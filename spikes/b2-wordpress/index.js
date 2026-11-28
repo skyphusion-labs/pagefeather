@@ -4934,7 +4934,11 @@ const site = {
 			if (env.PHP_IN_DO === 'on') {
 				return env.PHP_RUNTIME ? toPhpObject(req, env, url, ctx) : new Response('PHP_IN_DO=on needs the PHP_RUNTIME Durable Object binding', { status: 500 });
 			}
-			return sqlImport(req, env, url, dbHandler);
+			// #1478: under the PHP lock, like /_ocversions below. withPhp's withDbRun gives the import a connection of its
+			// own that ends with the request. Without it the lean client's module-level connection (opened by this
+			// request, or left by an earlier one) is shared across requests: "Cannot perform I/O on behalf of a
+			// different request" (measured on a real kind a site, 2026-11-28).
+			return withPhp(() => sqlImport(req, env, url, dbHandler), { tag: 'sqlimport' });
 		}
 		// The cache versions table and its triggers (#296 (2), cache-versions.mjs): approach A only.
 		// op=status (default), install (all or nothing; versioned false when the provider cannot make

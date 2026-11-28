@@ -260,6 +260,11 @@ jobs:
         # goes to the object, which runs it with that isolate's MySQL client. A fake
         # client only: no Cloudflare account and no live site.
         run: node --test spikes/b2-wordpress/tests/sqlimport-do.test.mjs
+      - name: approach A /_sqlimport runs on a connection of its own, on a real kind a env (issue #1478)
+        # A deployed kind a site has no PHP_IN_DO, so the 409 guard never fires and the worker branch runs. It must
+        # run sqlImport under the PHP lock (withDbRun), or a request reuses another request's socket. Source shape
+        # plus a fake socket with workerd's ownership rule: no Cloudflare account and no live site.
+        run: node --test spikes/b2-wordpress/tests/sqlimport-run-connection.test.mjs
       - name: Import media refusal tests
         # deploy/import/media.sh (issue #124): a refused or failed HEAD is retried, then fails; it never counts as missing.
         run: deploy/import/tests/media-refuse-test.sh
