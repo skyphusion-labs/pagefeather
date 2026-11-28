@@ -547,6 +547,7 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
   if (await scriptExists(ctx, { name: script, ns })) still.push(`the site code ${script}`);
   if (still.length) throw new Error(`site remove: ${still.join(' and ')} is still present after its delete; rerun site remove ${parsed.name} --delete-data`);
   out('  checked: the registry entry and the site code are gone');
+  for (const x of r.leftBehind || []) out(`  LEFT BEHIND: ${x.part} (${x.what}): ${x.why}. Delete it with a token that has the scope.`);
   return { ...r, checked: true };
 }
 
