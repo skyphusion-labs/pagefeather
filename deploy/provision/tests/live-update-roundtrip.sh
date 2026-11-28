@@ -20,8 +20,8 @@
 # A difference wins over could-not-measure.
 #
 # Data survival is measured (#1481): this script generates each site's SPIKE_TOKEN itself (PF_SPIKE_TOKEN, never
-# printed), writes one known row per site after add, and reads it back after update. wp: a wp_options row through
-# POST /_dbimport?append=1, read back from GET /_dbexport. a: a one-row table wp_pf1481probe through
+# printed), writes one known row per site after add, and reads it back after update. wp: a one-row table through
+# POST /_dbimport?append=1 into a table pf1481probe, read back from GET /_dbexport. a: a one-row table wp_pf1481probe through
 # POST /_sqlimport, read back from GET /_sqlimport?counts=1 (rows 1 and the same lowest id). The table stays in the
 # owner's database (the import route has no DROP): the operator drops wp_pf1481probe. Could-not-measure is
 # reported only when a read or write could not be done.
@@ -359,8 +359,9 @@ cf_get() {
   set +e
   curl -sS --proto '=https' --max-time 60 -H @"$AUTH_HDR" -w '\n%{http_code}' "$url" \
     | python3 -I "$WORK/rt.py" sanitize "$mode" "$out"
-  curl_rc=${PIPESTATUS[0]}
-  py_rc=${PIPESTATUS[1]}
+  local rcs=("${PIPESTATUS[@]}")  # PIPESTATUS is reset by the next command: copy both at once (#1481)
+  curl_rc=${rcs[0]}
+  py_rc=${rcs[1]}
   set -e
   [ "$curl_rc" -eq 0 ] && [ "$py_rc" -eq 0 ]
 }
@@ -499,9 +500,18 @@ read_secrets() {
 # Known rows (#1481). Every call is judged on its HTTP status and body, never on a missing answer.
 site_curl() { # site_curl <wp|a> <curl args...>: sets BODY and SC_CODE in THIS shell (never call it inside $( ))
   local who=$1; shift
-  local out
+  local out a host ip res=()
   BODY=""; SC_CODE=000
-  if out=$(curl -sS --proto '=https' --max-time 120 -K "$WORK/tok-$who.cfg" -w '\n%{http_code}' "$@" 2>"$WORK/curl.err"); then
+  # The hostname is new. A local resolver that answered NXDOMAIN for it earlier (an earlier run of this script made and
+  # removed the same name) keeps that answer for up to the zone's negative TTL, so resolve through 1.1.1.1 and pin it.
+  for a in "$@"; do
+    case "$a" in https://*) host=${a#https://}; host=${host%%[/?]*}; break ;; esac
+  done
+  if command -v dig >/dev/null 2>&1 && [ -n "${host:-}" ]; then
+    ip=$(dig +short +time=5 +tries=1 A "$host" @1.1.1.1 | grep -E '^[0-9.]+$' | head -1)
+    [ -n "$ip" ] && res=(--resolve "$host:443:$ip")
+  fi
+  if out=$(curl -sS --proto '=https' --max-time 120 ${res[@]+"${res[@]}"} -K "$WORK/tok-$who.cfg" -w '\n%{http_code}' "$@" 2>"$WORK/curl.err"); then
     SC_CODE=${out##*$'\n'}
     BODY=${out%$'\n'*}
     return 0
@@ -528,16 +538,17 @@ data_event() { # data_event <site> <kind> <phase> <ok|result>
 
 write_known_rows() {
   # wp: the PhpRuntime Durable Object, through the site's own import route.
-  printf '%s\n' "{\"sql\":\"INSERT INTO wp_options (option_name, option_value, autoload) VALUES ('$ROW', '$ROW', 'no')\"}" > "$WORK/wp-row.ndjson"
+  # A core-path site has no WordPress install to rely on, so the row goes into a table of its own (SQLite in the object).
+  printf '%s\n%s\n' '{"sql":"CREATE TABLE IF NOT EXISTS pf1481probe (id INTEGER PRIMARY KEY, v TEXT NOT NULL)"}' "{\"sql\":\"INSERT INTO pf1481probe (id, v) VALUES (1481, '$ROW')\"}" > "$WORK/wp-row.ndjson"
   site_curl wp -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/wp-row.ndjson" "https://$WP_HOST/_dbimport?append=1" || true
   if [ "$SC_CODE" = 200 ] && printf '%s' "$BODY" | grep -q '"ok":true'; then data_event "$WP_NAME" wp write written; WP_ROW_OK=1
-  else echo "wp known row not written (HTTP $SC_CODE)" >&2; data_event "$WP_NAME" wp write could-not-measure; CNM=1; fi
+  else echo "wp known row not written (HTTP $SC_CODE): ${BODY:0:300}" >&2; data_event "$WP_NAME" wp write could-not-measure; CNM=1; fi
   # a: a one-row table in the owner's MySQL, through the site's Hyperdrive binding.
   # shellcheck disable=SC2016
   printf '%s\n%s\n' '{"sql":"CREATE TABLE `wp_pf1481probe` (`id` bigint unsigned NOT NULL AUTO_INCREMENT, `v` varchar(64) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB"}' "{\"sql\":\"INSERT INTO \`wp_pf1481probe\` (\`id\`, \`v\`) VALUES (1481, '$ROW')\"}" > "$WORK/a-row.ndjson"
   site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-row.ndjson" "https://$A_HOST/_sqlimport" || true
   if [ "$SC_CODE" = 200 ] && printf '%s' "$BODY" | grep -q '"ok":true'; then data_event "$A_NAME" a write written; A_ROW_OK=1
-  else echo "a known row not written (HTTP $SC_CODE)" >&2; data_event "$A_NAME" a write could-not-measure; CNM=1; fi
+  else echo "a known row not written (HTTP $SC_CODE): ${BODY:0:300}" >&2; data_event "$A_NAME" a write could-not-measure; CNM=1; fi
 }
 
 # read_known_rows <phase>: sets WP_SEEN and A_SEEN to yes, no or unknown.
@@ -566,7 +577,7 @@ print("yes" if t.get("rows") == 1 and t.get("min_pk") == 1481 else "no")')
 }
 
 break_known_rows() { # PF_RT_BREAK=data: the update "lost" the rows; the check must notice
-  printf '%s\n' "{\"sql\":\"DELETE FROM wp_options WHERE option_name = '$ROW'\"}" > "$WORK/wp-del.ndjson"
+  printf '%s\n' "{\"sql\":\"DELETE FROM pf1481probe WHERE id = 1481\"}" > "$WORK/wp-del.ndjson"
   site_curl wp -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/wp-del.ndjson" "https://$WP_HOST/_dbimport?append=1" >/dev/null || true
   # shellcheck disable=SC2016
   printf '%s\n' '{"sql":"DELETE FROM `wp_pf1481probe` WHERE `id` = 1481"}' > "$WORK/a-del.ndjson"
