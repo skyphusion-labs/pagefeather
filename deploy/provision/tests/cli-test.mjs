@@ -1,6 +1,6 @@
 // Offline test of the CLI arg parsing (#154 stage 2). Pure, no IO.
 import assert from 'node:assert';
-import { parseArgs, genSecret, operatorSiteRefusal, resolveCliProvider, resolveCliKindA } from '../cli.mjs';
+import { parseArgs, genSecret, operatorSiteRefusal, resolveCliProvider, resolveCliKindA, spikeTokenFor } from '../cli.mjs';
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -18,6 +18,10 @@ ok('update <name> parses, with an optional placement', (() => { const a = parseA
 ok('update refuses a bad name', throws(() => parseArgs(['update', 'Bad_Name'])));
 ok('genSecret is hex of the requested length', /^[0-9a-f]{64}$/.test(genSecret(32)) && /^[0-9a-f]{48}$/.test(genSecret(24)));
 ok('two genSecret calls differ', genSecret() !== genSecret());
+// #1481: PF_SPIKE_TOKEN lets a harness supply the site's token; anything else is generated.
+ok('#1481 spikeTokenFor: unset or empty generates a 48-hex token', /^[0-9a-f]{48}$/.test(spikeTokenFor({})) && /^[0-9a-f]{48}$/.test(spikeTokenFor({ PF_SPIKE_TOKEN: '' })));
+ok('#1481 spikeTokenFor: a harness token is used as given', spikeTokenFor({ PF_SPIKE_TOKEN: 'ab'.repeat(24) }) === 'ab'.repeat(24));
+ok('#1481 spikeTokenFor: a short or non-hex token is refused', throws(() => spikeTokenFor({ PF_SPIKE_TOKEN: 'abc' })) && throws(() => spikeTokenFor({ PF_SPIKE_TOKEN: 'Z'.repeat(40) })));
 
 ok('add --kind a <name> --hyperdrive <id> parses (approach A)', (() => { const a = parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'abc123', '--placement', 'azure:westus2']); return a.kind === 'a' && a.name === 'astore' && a.hyperdrive === 'abc123'; })());
 ok('add --kind a REQUIRES --hyperdrive (the onboarding config id)', throws(() => parseArgs(['add', '--kind', 'a', 'astore'])));
