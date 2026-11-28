@@ -484,6 +484,20 @@ export async function hostnameCommand(ctx, parsed, env, { out = console.log, err
   return result;
 }
 
+// #1481: Cloudflare KV is eventually consistent (docs: "Cloudflare KV how it works": changes can take 60 seconds or more
+// to show at other locations, and a missing key is cached too), so one read of the registry entry proves neither
+// presence nor absence. Existence is judged from the strongly consistent script API instead, and the entry is
+// read again, bounded, before the removal is called failed. PF_KV_WAIT_MS is the pause between tries (default 5000).
+const kvPause = (env) => new Promise((r) => setTimeout(r, Number(env.PF_KV_WAIT_MS === undefined ? 5000 : env.PF_KV_WAIT_MS)));
+// Still there after the delete? Read until it reads absent, at most 18 times (about 90 s).
+async function entryStillThere(ctx, env, { kvId, hostname }) {
+  for (let i = 0; i < 18; i++) {
+    if (!await readSite(ctx, { kvId, hostname })) return false;
+    await kvPause(env);
+  }
+  return true;
+}
+
 // site remove <name> [--delete-data] [--no-entry] (#782): a SaaS-zone site, through the one removal
 // (provision.mjs removeNamespaceSite) that the demo reaper and the one-click undo also use. A dry run unless
 // --delete-data. After a real removal it reads back the entry and the script, and fails if either is still there.
@@ -491,11 +505,16 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
   if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw new Error('site remove: set WFP_KV_ID and WFP_NAMESPACE');
   const hostname = siteHostname(parsed.name, env);
   const kvId = env.WFP_KV_ID, ns = env.WFP_NAMESPACE;
-  const entry = await readSite(ctx, { kvId, hostname });
+  let entry = await readSite(ctx, { kvId, hostname });
+  // A fresh entry can read absent for a minute (KV caches a missing key). The site code in the namespace is the
+  // strongly consistent witness that the site is there: with it, remove by derived names and delete the key anyway
+  // (a delete of a key that is not there is a success).
+  let keyMayExist = false;
   if (!entry && !parsed.noEntry) {
-    throw new Error(`site remove: ${hostname} has no registry entry. For a half-made site, rerun with --delete-data --no-entry to remove its parts by their derived names. Nothing was changed.`);
+    if (await scriptExists(ctx, { name: `site-${parsed.name}`, ns })) keyMayExist = true;
+    else throw new Error(`site remove: ${hostname} has no registry entry and no site code. For a half-made site, rerun with --delete-data --no-entry to remove its parts by their derived names. Nothing was changed.`);
   }
-  const r = await removeNamespaceSite(ctx, { ns, kvId, hostname, name: parsed.name, entry, saasZoneId: env.WFP_SAAS_ZONE_ID, deleteData: parsed.deleteData, withEntry: !!entry });
+  const r = await removeNamespaceSite(ctx, { ns, kvId, hostname, name: parsed.name, entry, saasZoneId: env.WFP_SAAS_ZONE_ID, deleteData: parsed.deleteData, withEntry: !!entry || keyMayExist });
   out(`site remove ${parsed.name} (${hostname}):`);
   for (const x of r.plan) out(`  ${r.dryRun ? 'would delete' : 'deleted or absent'}: ${x.part} (${x.what})`);
   out(`  ${r.dataLoss}`);
@@ -511,7 +530,7 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
   }
   const script = (entry && typeof entry.script === 'string') ? entry.script : `site-${parsed.name}`;
   const still = [];
-  if (await readSite(ctx, { kvId, hostname })) still.push('the registry entry');
+  if (await entryStillThere(ctx, env, { kvId, hostname })) still.push('the registry entry');
   if (await scriptExists(ctx, { name: script, ns })) still.push(`the site code ${script}`);
   if (still.length) throw new Error(`site remove: ${still.join(' and ')} is still present after its delete; rerun site remove ${parsed.name} --delete-data`);
   out('  checked: the registry entry and the site code are gone');
