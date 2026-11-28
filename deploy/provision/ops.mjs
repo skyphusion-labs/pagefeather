@@ -236,10 +236,16 @@ export async function deployNamespaceScript(ctx, {
   if (migrations && migrations.new_sqlite_classes && migrations.new_sqlite_classes.length) {
     metadata.migrations = { new_tag: migrations.new_tag || 'v1', new_sqlite_classes: migrations.new_sqlite_classes };
   }
-  const form = buildScriptForm(metadata, modules);
-  const r = await cfFetch(ctx.token, 'PUT',
-    `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}`,
-    { body: form, fetchImpl: ctx.fetchImpl });
+  // #1481: an R2 bucket made a moment ago can answer 10085 "not found" to this upload (measured live, 2026-11-28,
+  // intermittent, same names as a run a minute before). Retry on that code only, bounded (8 tries, 4 s apart).
+  let r;
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    r = await cfFetch(ctx.token, 'PUT',
+      `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}`,
+      { body: buildScriptForm(metadata, modules), fetchImpl: ctx.fetchImpl });
+    if (r.ok || !(r.errors || []).some((e) => e.code === 10085) || attempt === 8) break;
+    await new Promise((res) => setTimeout(res, ctx.retryMs === undefined ? 4000 : ctx.retryMs));
+  }
   if (!r.ok) throw opError('deployNamespaceScript', name, r);
   return { name, ns };
 }
