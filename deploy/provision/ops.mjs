@@ -237,13 +237,15 @@ export async function deployNamespaceScript(ctx, {
     metadata.migrations = { new_tag: migrations.new_tag || 'v1', new_sqlite_classes: migrations.new_sqlite_classes };
   }
   // #1481: an R2 bucket made a moment ago can answer 10085 "not found" to this upload (measured live, 2026-11-28,
-  // intermittent, same names as a run a minute before). Retry on that code only, bounded (8 tries, 4 s apart).
+  // intermittent, same names as a run a minute before). The cause is UNCONFIRMED (Cloudflare documents no delay for a new
+  // bucket). This is a bounded workaround, not a fix: retry on that code only (8 tries, 4 s apart), and log every retry.
   let r;
   for (let attempt = 1; attempt <= 8; attempt++) {
     r = await cfFetch(ctx.token, 'PUT',
       `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}`,
       { body: buildScriptForm(metadata, modules), fetchImpl: ctx.fetchImpl });
     if (r.ok || !(r.errors || []).some((e) => e.code === 10085) || attempt === 8) break;
+    (ctx.log || console.error)(`deployNamespaceScript(${name}): 10085 bucket not found on try ${attempt} of 8, retrying (cause unconfirmed; no Cloudflare doc states a delay for a new bucket)`);
     await new Promise((res) => setTimeout(res, ctx.retryMs === undefined ? 4000 : ctx.retryMs));
   }
   if (!r.ok) throw opError('deployNamespaceScript', name, r);
