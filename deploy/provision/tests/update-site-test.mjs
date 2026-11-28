@@ -18,7 +18,7 @@ const okJ = (result) => res(200, { success: true, result });
 
 const ENV = {
   WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS',
-  WP_HOSTNAME: 'acme.skyphusionwp.dev', WFP_COMPAT: '2026-07-01',
+  WP_HOSTNAME: 'acme.skyphusionwp.dev', WFP_COMPAT: '2026-07-01', PF_KV_WAIT_MS: '0',
 };
 const ENTRY = { script: 'site-acme', kind: 'wp', customHostnameId: 'CH1' };
 const SECRET_VALUE = 'super-secret-value-not-for-payload';
