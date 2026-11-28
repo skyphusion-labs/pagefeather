@@ -128,7 +128,7 @@ ok('cli: remove refuses an unknown flag', throws(() => parseArgs(['remove', 'acm
 // A stateful stand-in: the entry and the script exist until deleted. sticky makes the entry DELETE a no-op.
 // hideGets: the first N GETs of a listed key answer 404 (a fresh key, edge-cached absent). staleGets: after the DELETE, the next N
 // GETs still answer the old value (edge-cached present). The key LIST always tells the truth (#1481).
-function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, body = { script: 'site-acme', kind: 'wp' } } = {}) {
+function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, vectorize = null, body = { script: 'site-acme', kind: 'wp' } } = {}) {
   const st = { entry, script: true, hide: hideGets, stale: 0 }; const calls = [];
   const fetchImpl = async (url, init) => {
     const p = url.split('/client/v4')[1]; const m = init.method; calls.push(`${m} ${p}`);
@@ -143,6 +143,7 @@ function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, body 
       if (m === 'GET') return st.script ? okJ({ script: { id: 'site-acme' } }) : res(404, { success: false, errors: [{ code: 10007, message: 'not found' }] });
       if (m === 'DELETE') { st.script = false; return okJ({}); }
     }
+    if (m === 'DELETE' && /\/vectorize\/v2\/indexes\//.test(p) && vectorize) return res(vectorize.status, { success: false, errors: [{ code: vectorize.code, message: 'stand-in' }] });
     if (m === 'GET' && /\?/.test(p)) return okJ([]);
     if (m === 'GET' && /\/objects/.test(p)) return res(404, { success: false, errors: [] });
     if (m === 'DELETE') return res(404, { success: false, errors: [] });
@@ -222,6 +223,22 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
   const L = live({ hideGets: 400, body }); let threw = null;
   try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 B1 an entry that never shows while the site code is there is refused, naming the custom hostname, nothing deleted', threw !== null && /custom hostname/.test(threw.message) && /Nothing was changed/.test(threw.message) && !L.calls.some((c) => c.startsWith('DELETE')));
+}
+// #1484: the restricted provisioning token has no Vectorize scope (Cloudflare 10000, an authentication error). The index is
+// reported by name as left behind and the removal finishes; any other error on that step still stops it.
+{
+  const L = live({ vectorize: { status: 403, code: 10000 } });
+  let threw = null; let r = null; const lines = [];
+  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
+  ok('#1484 a 10000 on the Vectorize delete does not stop the removal', threw === null && r && r.checked === true && L.st.script === false && L.st.entry === false);
+  ok('#1484 the index is reported by name as left behind', r && Array.isArray(r.leftBehind) && r.leftBehind.length === 1 && /wp-wfp-acme-search/.test(r.leftBehind[0].what) && lines.some((x) => /LEFT BEHIND/.test(x) && /wp-wfp-acme-search/.test(x)));
+  ok('#1484 the steps after Vectorize still ran (media bucket, entry)', L.calls.some((c) => c.startsWith('DELETE /accounts/ACCT/storage/kv/namespaces/MAP/values/acme')));
+}
+{
+  const L = live({ vectorize: { status: 500, code: 10001 } });
+  let threw = null;
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  ok('#1484 any other Vectorize error still stops the removal', threw !== null && /deleteVectorizeIndex/.test(threw.message));
 }
 console.log(fails + ' failing');
 process.exit(fails ? 1 : 0);
