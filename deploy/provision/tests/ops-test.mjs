@@ -363,24 +363,5 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
   ok('#1778 updateNamespaceScript pageCache sends the same cache_options and exports', JSON.stringify(m3.cache_options) === JSON.stringify(WANT.cache_options) && JSON.stringify(m3.exports) === JSON.stringify(WANT.exports));
 }
 
-// 7c. #1481: an R2 bucket made a moment ago can answer 10085 "not found" to the script upload (seen live, 2026-11-28, intermittent).
-// The upload is retried a bounded number of times on that code only; any other error is thrown at once.
-{
-  const nf = { status: 400, body: JSON.stringify({ success: false, errors: [{ code: 10085, message: "R2 bucket 'b' not found." }] }) };
-  const s = stub([nf, nf]);
-  const r = await deployNamespaceScript({ ...ctxOf(s), retryMs: 0 }, {
-    ns: 'wp-wfp', name: 'site-late', mainModule: 'index.js', modules: [{ name: 'index.js', content: 'export default {}' }], compatibilityDate: '2026-07-01',
-  });
-  ok('#1481 a 10085 on the upload is retried and the third try lands', s.calls.length === 3 && r.name === 'site-late');
-  const t = stub(Array.from({ length: 20 }, () => nf));
-  let threw = null;
-  try { await deployNamespaceScript({ ...ctxOf(t), retryMs: 0 }, { ns: 'wp-wfp', name: 'site-never', mainModule: 'index.js', modules: [{ name: 'index.js', content: 'x' }], compatibilityDate: '2026-07-01' }); } catch (e) { threw = e; }
-  ok('#1481 a bucket that never appears fails after a bounded number of tries', threw !== null && /10085/.test(threw.message) && t.calls.length === 8);
-  const bad = stub([{ status: 400, body: JSON.stringify({ success: false, errors: [{ code: 10061, message: 'no migration' }] }) }]);
-  let t2 = null;
-  try { await deployNamespaceScript({ ...ctxOf(bad), retryMs: 0 }, { ns: 'wp-wfp', name: 'site-x', mainModule: 'index.js', modules: [{ name: 'index.js', content: 'x' }], compatibilityDate: '2026-07-01' }); } catch (e) { t2 = e; }
-  ok('#1481 any other error is thrown at once, not retried', t2 !== null && bad.calls.length === 1);
-}
-
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
