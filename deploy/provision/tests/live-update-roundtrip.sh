@@ -27,7 +27,8 @@
 # reported only when a read or write could not be done.
 # Two runs need 60 s between them: R2 refuses to re-create a bucket name for 60 s after its delete (409, code 10073),
 # and this script makes the same site names every run. createR2Bucket now says so instead of failing later with 10085.
-# PF_RT_BREAK=data deletes both known rows after the update, so a run must exit 1 (red-first check of the check).
+# PF_RT_BREAK=data makes both read-backs wrong after the update (wp: the row is deleted; a: a second row is added), so a
+# run must exit 1 at the data check (red-first check of the check).
 # The Analytics Engine dataset is not checked: site remove does not delete it.
 set -euo pipefail
 
@@ -582,7 +583,8 @@ break_known_rows() { # PF_RT_BREAK=data: the update "lost" the rows; the check m
   printf '%s\n' "{\"sql\":\"DELETE FROM pf1481probe WHERE id = 1481\"}" > "$WORK/wp-del.ndjson"
   site_curl wp -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/wp-del.ndjson" "https://$WP_HOST/_dbimport?append=1" >/dev/null || true
   # shellcheck disable=SC2016
-  printf '%s\n' "{\"sql\":\"DELETE FROM \`$A_TABLE\` WHERE \`id\` = 1481\"}" > "$WORK/a-del.ndjson"
+  # The import route has no DELETE, so the a side is broken the other way: a second row, so the read-back no longer sees one row.
+  printf '%s\n' "{\"sql\":\"INSERT INTO \`$A_TABLE\` (\`v\`) VALUES ('pf1481-break')\"}" > "$WORK/a-del.ndjson"
   site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-del.ndjson" "https://$A_HOST/_sqlimport" >/dev/null || true
 }
 
