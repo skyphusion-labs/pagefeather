@@ -73,10 +73,97 @@ function tomlLiteral(label, v) {
   return t;
 }
 
+
+// #1479 A1/A4: the names that sit in comments, strings and resource names are checked by shape, not escaped.
+const SITE_RE = /^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$/;
+const NAMESPACE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
+const COMPAT_RE = /^\d{4}-\d{2}-\d{2}$/;
+const LOCATION_RE = /^[a-z]{2,10}$/;
+function refuseName(label, value, re) {
+  if (typeof value !== 'string' || !re.test(value)) {
+    throw new WranglerTomlError(`${label} is not a valid name for a generated config (a control character, quote or backslash is refused)`);
+  }
+}
+
+// #1479 A2 (T15): the emitter reads its own output. Fragments from the shell helpers are ready-made TOML, so the
+// final text is checked line by line against what a b-dosql user Worker may contain: the tables, the keys of each table
+// and the [vars] names. A table, key or var that is not listed, or a value that does not close on its own line, is refused
+// whoever produced it. A new fragment that adds a table, key or var must add it here too.
+const ALLOWED_TABLES = new Set([
+  'assets', 'cache', 'exports.default', 'exports.default.cache', 'exports.Pages', 'exports.Pages.cache', 'vars', 'images',
+  '[r2_buckets]', '[durable_objects.bindings]', '[migrations]', 'observability', 'observability.logs', 'ai', '[vectorize]', 'browser',
+]);
+const ALLOWED_KEYS = {
+  '': ['name', 'main', 'compatibility_date', 'compatibility_flags', 'rules', 'send_email'],
+  assets: ['directory', 'binding', 'run_worker_first'],
+  cache: ['enabled'],
+  'exports.default': ['type'], 'exports.default.cache': ['enabled'], 'exports.Pages': ['type'], 'exports.Pages.cache': ['enabled'],
+  images: ['binding'],
+  '[r2_buckets]': ['binding', 'bucket_name'],
+  '[durable_objects.bindings]': ['name', 'class_name', 'script_name'],
+  '[migrations]': ['tag', 'new_sqlite_classes'],
+  observability: ['enabled', 'head_sampling_rate'], 'observability.logs': ['enabled', 'invocation_logs'],
+  ai: ['binding'], '[vectorize]': ['binding', 'index_name'], browser: ['binding'],
+};
+const ALLOWED_VARS = new Set([
+  'PHP_ENV', 'SITE_ORIGIN', 'SITE_NAME', 'SITE_TITLE', 'HTTP_ALLOW_HOSTS', 'PHP_IN_DO', 'PHP_LOCATION', 'PHP_DO_POOL', 'DB_IN_DO',
+  'MAIL_FROM', 'MAIL_FROM_NAME', 'MAIL_ALLOWED_TO',
+  'TURNSTILE_SITEKEY', 'TURNSTILE_WOO', 'TURNSTILE_LOGIN', 'TURNSTILE_COMMENTS', 'TURNSTILE_REGISTER', 'TURNSTILE_WOO_REGISTER', 'TURNSTILE_LOSTPASSWORD',
+  'PHP_INI', 'LAZY_CACHE_MB', 'LAZY_ARENA', 'LAZY_ARENA_MB', 'HEADROOM_PROBE', 'PHP_RECYCLE', 'RECYCLE_WASM_MIB', 'PHP_MEMORY_REUSE', 'BOOT_GATE',
+  'MEM_LEDGER', 'PAGE_CACHE_PRODUCT_TTL', 'PAGE_CACHE_TTL', 'OPCACHE_MC', 'CRON_INTERVAL_MS',
+  'OPCACHE_REMOTE', 'SITE_REMOTE', 'REMOTE_FETCH_CAP', 'REMOTE_HOLD_KIB', 'SITE_FETCH_CAP', 'SITE_HOLD_KIB', 'SITE_RETRY_MS',
+  'REQUEST_FRAMES', 'WOO_EXTRAS', 'DEMO_LOCK', 'FAULT_INJECT', 'EMAIL_FAULT',
+  'OBJECT_CALL_DEADLINE_S', 'OBJECT_START_BY_S', 'OBJECT_DISCONNECT_SHED',
+]);
+// A value must open and close on its own line: strings (basic with backslash escapes, literal), arrays and inline tables
+// balanced, no multi-line strings, no comment.
+function valueCloses(v) {
+  if (v.includes('"""') || v.includes("'''")) return false;
+  let depth = 0; let q = '';
+  for (let i = 0; i < v.length; i++) {
+    const c = v[i];
+    if (q === '"') { if (c === '\\') i++; else if (c === '"') q = ''; continue; }
+    if (q === "'") { if (c === "'") q = ''; continue; }
+    if (c === '"' || c === "'") q = c;
+    else if (c === '[' || c === '{') depth++;
+    else if (c === ']' || c === '}') { depth--; if (depth < 0) return false; }
+    else if (c === '#') return false;
+  }
+  return q === '' && depth === 0;
+}
+// How many times a table may open. A list-table header repeated (a second [[r2_buckets]]) adds a binding, so it is counted.
+const MAX_TABLES = { '[r2_buckets]': 1, '[durable_objects.bindings]': 2, '[migrations]': 1, '[vectorize]': 1 };
+export function lintRendered(text) {
+  let table = '';
+  const opened = new Map();
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const at = `line ${i + 1}`;
+    if (line === '' || line.startsWith('#')) continue;
+    const h = /^(\[\[?)([A-Za-z0-9_.]+)\]\]?$/.exec(line);
+    if (h) {
+      const id = h[1] === '[[' ? `[${h[2]}]` : h[2];
+      if (!ALLOWED_TABLES.has(id)) throw new WranglerTomlError(`generated config ${at}: the table ${line} is not on the allow list`);
+      opened.set(id, (opened.get(id) || 0) + 1);
+      if (opened.get(id) > (MAX_TABLES[id] || 1)) throw new WranglerTomlError(`generated config ${at}: the table ${line} opens more often than it may`);
+      table = id;
+      continue;
+    }
+    const k = /^([A-Za-z_][A-Za-z0-9_]*) = (.+)$/.exec(line);
+    if (!k) throw new WranglerTomlError(`generated config ${at}: not a table header or a key = value line`);
+    const allowed = table === 'vars' ? ALLOWED_VARS : new Set(ALLOWED_KEYS[table] || []);
+    if (!allowed.has(k[1])) throw new WranglerTomlError(`generated config ${at}: ${table === 'vars' ? 'the [vars] name' : 'the key'} ${k[1]} is not on the allow list${table && table !== 'vars' ? ` for [${table}]` : ''}`);
+    if (!valueCloses(k[2])) throw new WranglerTomlError(`generated config ${at}: the value of ${k[1]} does not close on its own line`);
+  }
+}
+
 // Assemble the TOML text. Shape matches the former render_user heredoc byte for byte.
 // Bash $(...) strips trailing newlines from helper output, so $mail_vars / $ts_vars on their
 // own heredoc lines get exactly one terminating newline from the heredoc line itself.
 export function assembleWranglerToml(parts) {
+  refuseName('site', parts.site, SITE_RE);
+  refuseName('namespace', parts.namespace, NAMESPACE_RE);
   const names = siteNames(parts.site);
   if (parts.script && parts.script !== names.script) {
     throw new WranglerTomlError(`script drift: parts=${parts.script} siteNames=${names.script}`);
@@ -84,17 +171,20 @@ export function assembleWranglerToml(parts) {
   if (parts.media && parts.media !== names.mediaBucket) {
     throw new WranglerTomlError(`media drift: parts=${parts.media} siteNames=${names.mediaBucket}`);
   }
+  // script and media must equal the names derived from the (shape-checked) site, so they need no check of their own.
   const script = parts.script || names.script;
   const media = parts.media || names.mediaBucket;
   const phpLocation = parts.php_location || 'enam';
+  refuseName('compat', parts.compat, COMPAT_RE);
+  refuseName('php_location', phpLocation, LOCATION_RE);
   const mailVars = parts.mail_vars || '';
   const tsVars = parts.ts_vars || '';
 
   let out = '';
-  out += `# Generated by deploy/wfp for site ${parts.site} (b-dosql in namespace ${parts.namespace}). Do not edit.\n`;
-  out += `name = "${tomlBasic(script)}"\n`;
+  out += `# Generated by deploy/wfp for site ${parts.site} (b-dosql in namespace ${parts.namespace}). Do not edit.\n`; // both refused by shape above
+  out += `name = "${script}"\n`;
   out += `main = "index.js"\n`;
-  out += `compatibility_date = "${tomlBasic(parts.compat)}"\n`;
+  out += `compatibility_date = "${parts.compat}"\n`;
   out += `compatibility_flags = ["nodejs_compat", "enable_request_signal"]\n`;
   out += `rules = [{ type = "Data", globs = ["**/*.zip"], fallthrough = false }]\n`;
   out += `${parts.mail_binding}\n`;
@@ -113,19 +203,19 @@ export function assembleWranglerToml(parts) {
   out += `[vars]\n`;
   out += `PHP_ENV = '${tomlLiteral('PHP_ENV', parts.php_env)}'\n`;
   out += `SITE_ORIGIN = "${tomlBasic(parts.origin)}"\n`;
-  out += `SITE_NAME = "${tomlBasic(parts.site)}"\n`;
+  out += `SITE_NAME = "${parts.site}"\n`;
   out += `${mailVars}\n`;
   out += `HTTP_ALLOW_HOSTS = "${tomlBasic(parts.http_allow)}"\n`;
   out += `${tsVars}\n`;
   out += `PHP_IN_DO = "on"\n`;
-  out += `PHP_LOCATION = "${tomlBasic(phpLocation)}"\n`;
+  out += `PHP_LOCATION = "${phpLocation}"\n`;
   out += `PHP_DO_POOL = "1"\n`;
   out += `DB_IN_DO = "on"\n`;
   out += `[images]\n`;
   out += `binding = "IMAGES"\n`;
   out += `[[r2_buckets]]\n`;
   out += `binding = "MEDIA"\n`;
-  out += `bucket_name = "${tomlBasic(media)}"\n`;
+  out += `bucket_name = "${media}"\n`;
   out += `[[durable_objects.bindings]]\n`;
   out += `name = "PHP_RUNTIME"\n`;
   out += `class_name = "PhpRuntime"${parts.purge_suffix || ''}\n`;
@@ -135,6 +225,7 @@ export function assembleWranglerToml(parts) {
   out += parts.obs || '';
   out += parts.search || '';
   out += parts.browser || '';
+  lintRendered(out);
   return out;
 }
 
