@@ -630,6 +630,7 @@ jobs:
           node --test runtime/tests/ocv-missing.test.mjs
           node --test runtime/tests/remote-perf-boot.test.mjs
           node --test runtime/tests/boot-routes-end-packs.test.mjs
+          node --test runtime/tests/operator-routes.test.mjs
       - name: WP-CLI allowlist under the code lock (issue #1258)
         # wp-cli-allow.mjs decides. WP-CLI does not read DISALLOW_FILE_MODS.
         # user list and user get refuse user_pass and user_activation_key.
@@ -640,6 +641,8 @@ jobs:
           node --test runtime/tests/wp-cli-endpoint.test.mjs
           bash deploy/tests/wp-cli-endpoint-test.sh
           bash runtime/tests/wp-cli-bundle-test.sh
+          bash deploy/tests/operator-data-routes-test.sh
+          bash deploy/tests/rotate-token-test.sh
       - name: Every engine test is named in a workflow (#1010)
         # A *-test.php or *.test.mjs under runtime/tests/ that no workflow names fails this step.
         run: bash tests/ci/engine-tests-wired-test.sh

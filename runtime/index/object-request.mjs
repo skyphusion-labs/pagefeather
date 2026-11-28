@@ -1,4 +1,5 @@
 // Handles a request after the front Worker forwards it to the Durable Object.
+import { operatorGate } from '../operator-routes.mjs';
 import { runSiteWpCli } from './runtime-life.mjs';
 import { sqlImportRefusal } from '../sqlimport-route.mjs';
 import { MAX_BODY_BYTES, MAX_UPLOAD_BYTES, runMediaSweep } from './r2-ops.mjs';
@@ -231,6 +232,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 	}
 	const spikeOk = await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN);
 	if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });
+	{ const refused = operatorGate(req, url, env); if (refused) return refused; }
 	// MySQL import (#31, #551). The front Worker forwards here when PHP_IN_DO=on,
 	// because this isolate holds the MySQL client (index-a-lean.js). On WfP kind a,
 	// a streamed bulk import crosses the Durable Object request's I/O context and
