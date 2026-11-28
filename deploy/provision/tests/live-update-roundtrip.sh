@@ -25,6 +25,8 @@
 # POST /_sqlimport, read back from GET /_sqlimport?counts=1 (rows 1 and the same lowest id). The table stays in the
 # owner's database (the import route has no DROP): the operator drops wp_pf1481probe. Could-not-measure is
 # reported only when a read or write could not be done.
+# Two runs need 60 s between them: R2 refuses to re-create a bucket name for 60 s after its delete (409, code 10073),
+# and this script makes the same site names every run. createR2Bucket now says so instead of failing later with 10085.
 # PF_RT_BREAK=data deletes both known rows after the update, so a run must exit 1 (red-first check of the check).
 # The Analytics Engine dataset is not checked: site remove does not delete it.
 set -euo pipefail
