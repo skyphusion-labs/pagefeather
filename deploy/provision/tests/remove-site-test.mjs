@@ -224,21 +224,30 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
   try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 B1 an entry that never shows while the site code is there is refused, naming the custom hostname, nothing deleted', threw !== null && /custom hostname/.test(threw.message) && /Nothing was changed/.test(threw.message) && !L.calls.some((c) => c.startsWith('DELETE')));
 }
-// #1484: the restricted provisioning token has no Vectorize scope (Cloudflare 10000, an authentication error). The index is
-// reported by name as left behind and the removal finishes; any other error on that step still stops it.
+// #1484: the restricted provisioning token has no Vectorize scope (Cloudflare 10000, an authentication error). The removal
+// finishes every other part, then exits with the PARTIAL code (3), names the index and prints the command that finishes it.
+// An index holds site content, so a removal that left it must never read as done.
 {
   const L = live({ vectorize: { status: 403, code: 10000 } });
   let threw = null; let r = null; const lines = [];
   try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
-  ok('#1484 a 10000 on the Vectorize delete does not stop the removal', threw === null && r && r.checked === true && L.st.script === false && L.st.entry === false);
-  ok('#1484 the index is reported by name as left behind', r && Array.isArray(r.leftBehind) && r.leftBehind.length === 1 && /wp-wfp-acme-search/.test(r.leftBehind[0].what) && lines.some((x) => /LEFT BEHIND/.test(x) && /wp-wfp-acme-search/.test(x)));
-  ok('#1484 the steps after Vectorize still ran (media bucket, entry)', L.calls.some((c) => c.startsWith('DELETE /accounts/ACCT/storage/kv/namespaces/MAP/values/acme')));
+  ok('#1484 a 10000 on the Vectorize delete ends the removal as PARTIAL (exit code 3), not success', threw !== null && threw.exitCode === 3 && r === null);
+  ok('#1484 ... after every other part is gone (code, entry)', L.st.script === false && L.st.entry === false);
+  ok('#1484 ... naming the index and the command that finishes it', threw !== null && /wp-wfp-acme-search/.test(threw.message) && /vectorize delete wp-wfp-acme-search/.test(threw.message) && /PARTIAL/.test(threw.message));
+  ok('#1484 ... and the index is never printed as deleted', !lines.some((x) => /deleted or absent: search index/.test(x)) && lines.some((x) => /NOT deleted: search index \(wp-wfp-acme-search\)/.test(x)));
+  ok('#1484 the steps after Vectorize still ran (the entry key is deleted)', L.calls.some((c) => c.startsWith('DELETE /accounts/ACCT/storage/kv/namespaces/MAP/values/acme')));
 }
 {
   const L = live({ vectorize: { status: 500, code: 10001 } });
   let threw = null;
   try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
-  ok('#1484 any other Vectorize error still stops the removal', threw !== null && /deleteVectorizeIndex/.test(threw.message));
+  ok('#1484 any other Vectorize error still stops the removal as an ordinary failure (exit code 1)', threw !== null && /deleteVectorizeIndex/.test(threw.message) && threw.exitCode !== 3);
+}
+{
+  const L = live();
+  let threw = null; let r = null;
+  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  ok('#1484 a removal with nothing left behind still returns normally', threw === null && r && r.checked === true && (r.leftBehind || []).length === 0);
 }
 console.log(fails + ' failing');
 process.exit(fails ? 1 : 0);
