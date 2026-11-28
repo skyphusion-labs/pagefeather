@@ -27,8 +27,8 @@
 # reported only when a read or write could not be done.
 # Two runs need 60 s between them: R2 refuses to re-create a bucket name for 60 s after its delete (409, code 10073),
 # and this script makes the same site names every run. createR2Bucket now says so instead of failing later with 10085.
-# PF_RT_BREAK=data makes both read-backs wrong after the update (wp: the row is deleted; a: a second row is added), so a
-# run must exit 1 at the data check (red-first check of the check).
+# PF_RT_BREAK=data loses both known rows after the update (wp: the row is deleted; a: its table is dropped), so a run
+# must exit 1 at the data check (red-first check of the check).
 # The Analytics Engine dataset is not checked: site remove does not delete it.
 set -euo pipefail
 
@@ -68,6 +68,7 @@ on_exit() {
     WP_HOSTNAME="$A_HOST" node "$CLI" remove "$A_NAME" --delete-data || true
   fi
   [ -n "$AUTH_HDR" ] && rm -f "$AUTH_HDR"
+  [ "${HAVE_LOCK:-0}" = 1 ] && [ -n "${LOCK:-}" ] && rm -rf "${LOCK:?}"
   [ -n "$WORK" ] && rm -rf "$WORK"
   exit "$rc"
 }
@@ -130,6 +131,21 @@ command -v curl >/dev/null 2>&1 || die_cnm "curl is not on PATH"
 # site update must not inherit a date from the operator's shell. Add still has
 # its own default. Update reads the live script.
 unset WFP_COMPAT
+
+# One run at a time per namespace: the site names are fixed by the namespace, so a second run would add, update and
+# delete the first one's sites. mkdir is atomic; a lock whose pid is dead is stale and is taken over.
+LOCK="${TMPDIR:-/tmp}/pf1481-roundtrip-${WFP_NAMESPACE}.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  holder=$(cat "$LOCK/pid" 2>/dev/null || true)
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+    echo "refusing: another run (pid $holder) holds $LOCK; nothing was created" >&2
+    exit 2
+  fi
+  rm -rf "${LOCK:?}"
+  mkdir "$LOCK" 2>/dev/null || die_cnm "could not take the run lock $LOCK"
+fi
+printf '%s\n' "$$" > "$LOCK/pid"
+HAVE_LOCK=1
 
 slug=$(printf '%s' "$WFP_NAMESPACE" | tr -cd 'a-z0-9')
 slug=${slug:0:12}
@@ -569,10 +585,12 @@ read_known_rows() {
     if [ "$SC_CODE" = 200 ]; then
       A_SEEN=$(printf '%s' "$BODY" | python3 -I -c 'import json,sys
 try:
-    t = json.load(sys.stdin)["tables"][sys.argv[1]]
+    tables = json.load(sys.stdin)["tables"]
 except Exception:
     print("unknown"); sys.exit(0)
-print("yes" if t.get("rows") == 1 and t.get("min_pk") == 1481 else "no")' "$A_TABLE")
+# The table list was read. A table that is gone is a row that was lost, not a row that could not be measured.
+t = tables.get(sys.argv[1])
+print("yes" if t and t.get("rows") == 1 and t.get("min_pk") == 1481 else "no")' "$A_TABLE")
     fi
   fi
   data_event "$WP_NAME" wp "$phase" "$WP_SEEN"
@@ -583,9 +601,15 @@ break_known_rows() { # PF_RT_BREAK=data: the update "lost" the rows; the check m
   printf '%s\n' "{\"sql\":\"DELETE FROM pf1481probe WHERE id = 1481\"}" > "$WORK/wp-del.ndjson"
   site_curl wp -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/wp-del.ndjson" "https://$WP_HOST/_dbimport?append=1" >/dev/null || true
   # shellcheck disable=SC2016
-  # The import route has no DELETE, so the a side is broken the other way: a second row, so the read-back no longer sees one row.
-  printf '%s\n' "{\"sql\":\"INSERT INTO \`$A_TABLE\` (\`v\`) VALUES ('pf1481-break')\"}" > "$WORK/a-del.ndjson"
+  # The import route allows DROP TABLE IF EXISTS on the site's own tables, not DELETE: the a side loses its row with the table.
+  printf '%s\n' "{\"sql\":\"DROP TABLE IF EXISTS \`$A_TABLE\`\"}" > "$WORK/a-del.ndjson"
   site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-del.ndjson" "https://$A_HOST/_sqlimport" >/dev/null || true
+}
+
+drop_probe_table() { # the a probe table is the one thing this run leaves in the owner's database
+  printf '%s\n' "{\"sql\":\"DROP TABLE IF EXISTS \`$A_TABLE\`\"}" > "$WORK/a-drop.ndjson"
+  site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-drop.ndjson" "https://$A_HOST/_sqlimport" || true
+  if [ "$SC_CODE" = 200 ]; then data_event "$A_NAME" a cleanup dropped; else echo "$A_NAME: the probe table $A_TABLE could not be dropped (HTTP $SC_CODE); drop it" >&2; CNM=1; fi
 }
 
 judge_known_rows() {
@@ -813,6 +837,7 @@ check_placement "$A_NAME" "$A_SCRIPT"
 [ "${PF_RT_BREAK:-}" = data ] && break_known_rows
 read_known_rows after-update
 judge_known_rows
+drop_probe_table
 
 WP_HID=$(hostname_id_of "$WP_HOST") || WP_HID=cnm
 A_HID=$(hostname_id_of "$A_HOST") || A_HID=cnm
