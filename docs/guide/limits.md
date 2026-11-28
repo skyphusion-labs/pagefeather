@@ -156,6 +156,12 @@ One window is 16 batch product creates on one throwaway site. Run #1572. Build i
 
 #1042 is open. Parallel REST reads answer 503 with `x-sql-failure`. The same wc rows count that class: 2 tests on Paid DO, about 6 on WfP. No later wc row has re-run those tiers.
 
+**Re-measured on v0.2.0 (2026-11-28), not reproduced.** `tests/load/parallel_reads.py` (new) sends parallel logged-in REST reads (users/me, taxonomies, types, posts, settings, categories, a product search) and compares each 200 with the same route read once on a quiet site. Build `6106f93805ae-e187d5fa1-wooprimed`, throwaway b-dosql site, WooCommerce active, the pinned sample store.
+- **12 readers, 10 rounds:** 0 failed, 0 without an answer. (One route, `wc/v3/products`, differs on every read, so it was dropped: the instrument was wrong, not the site.)
+- **16 readers, 10 rounds, no writers:** 0 failed, 0 different. **16 readers with 4 editors saving drafts at the same time, 10 rounds:** 0 failed, 0 different. That is 160 reads with writers.
+- **What this does not show:** the wc suite's load on an isolate near the memory line. The one 503 that earlier tails traced to its error was `Network connection lost.` (the platform dropping the object's storage link; a read, so nothing was lost). The same error cut `/_dbexport` off in 3 of 36 attempts in the #1022 readback runs. The limit is that a read can answer 503 when the platform drops the object; it is honest and retryable.
+
+
 ## Requests to the site's own URL (#1157)
 
 A Worker cannot fetch its own site. Cloudflare refuses a same-zone `fetch()` without a service binding (error 1042, `workers.dev` included). The PHP runtime that asks is also busy with the request that asks. So a `wp_remote_get()` of the site's own URL (a "self-fetch") is answered in one of these ways, in this order:
