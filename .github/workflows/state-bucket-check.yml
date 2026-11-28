@@ -1,0 +1,27 @@
+name: state-bucket-check
+# #1522 (threat T18): the Terraform state bucket holds every site's tokens in plain text, so it is held to a rule
+# (deploy/wfp/README.md, "The state bucket"). This reads the bucket's settings once a week and goes red when it is
+# public (r2.dev ON, a custom domain, a CORS rule), has no multipart abort rule or a rule that expires state, or answers
+# an anonymous read. It changes nothing: deploy/wfp/state-bucket.sh harden is run by an operator.
+on:
+  schedule:
+    - cron: '41 10 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  state-bucket:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: The state bucket holds its rule
+        env:
+          # An account token with R2 read (Workers R2 Storage Read), the same one the snapshot freshness check uses.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PF_SNAPSHOT_FRESH_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "UNMEASURED: PF_SNAPSHOT_FRESH_TOKEN (secret) or CLOUDFLARE_ACCOUNT_ID (repo variable) is not set, so no bucket setting was read"
+            exit 2
+          fi
+          bash deploy/wfp/state-bucket.sh check

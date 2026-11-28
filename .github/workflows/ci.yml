@@ -739,6 +739,7 @@ jobs:
           node deploy/wfp/tests/dispatcher-test.mjs
           node deploy/wfp/tests/vendor-sync-test.mjs
           deploy/wfp/tests/render-test.sh
+          deploy/wfp/tests/state-bucket-test.sh
           deploy/wfp/tests/remote-assets-test.sh
           deploy/wfp/tests/remote-default-test.sh
           deploy/wfp/tests/snapshot-wiring-test.sh
