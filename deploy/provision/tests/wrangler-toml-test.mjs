@@ -74,6 +74,26 @@ ok(
     && /^HTTP_ALLOW_HOSTS = "\.wordpress\.org,\.woocommerce\.com,\.gravatar\.com"$/m.test(allow.stdout),
 );
 
+// #1479: a value that cannot sit raw in a TOML string is escaped (basic strings) or refused
+// (the literal PHP_ENV string), never emitted as broken TOML. Round-trip through tomllib.
+import { assembleWranglerToml } from '../wrangler-toml.mjs';
+const baseParts = {
+  site: 'one', namespace: 'ns', compat: '2026-01-01', mail_binding: '', php_env: 'production',
+  origin: 'https://wp-one.sub.workers.dev', http_allow: '.wordpress.org',
+};
+const parse = (toml) => spawnSync('python3', ['-I', '-c', 'import sys,tomllib,json; print(json.dumps(tomllib.loads(sys.stdin.read())))'], { input: toml, encoding: 'utf8' });
+const hostile = 'a"b\\c\nd';
+const t1 = assembleWranglerToml({ ...baseParts, origin: `https://x/${hostile}`, http_allow: hostile });
+const p1 = parse(t1);
+const v1 = p1.status === 0 ? JSON.parse(p1.stdout).vars : null;
+ok('a quote, backslash and newline in origin round-trip through TOML', !!v1 && v1.SITE_ORIGIN === `https://x/${hostile}`);
+ok('the same in HTTP_ALLOW_HOSTS round-trip', !!v1 && v1.HTTP_ALLOW_HOSTS === hostile);
+let refused = false;
+try { assembleWranglerToml({ ...baseParts, php_env: "pro'd" }); } catch (e) { refused = e instanceof WranglerTomlError && /PHP_ENV/.test(e.message); }
+ok('a single quote in php_env is refused by name', refused);
+const t0 = assembleWranglerToml(baseParts);
+ok('a plain value is emitted byte-for-byte as before', t0.includes('SITE_ORIGIN = "https://wp-one.sub.workers.dev"\n') && t0.includes("PHP_ENV = 'production'\n"));
+
 if (fail) {
   console.error(`${fail} failed, ${pass} passed`);
   process.exit(1);
