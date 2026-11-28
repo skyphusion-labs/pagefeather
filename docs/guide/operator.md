@@ -156,6 +156,25 @@ curl -sS -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\nheader = "x-ad
 
 A good answer is `{"ok":true,"user":"admin"}`. No token, or a wrong token, is refused.
 
+## The operator token: rotate it, watch it, switch the data routes off (#1521)
+
+Each site has one operator token (`SPIKE_TOKEN`, the Terraform output `spike_token`). With it, `/_dbexport` reads the whole database, and `/_dbimport` or `/_sqlimport` replaces it. Anyone who holds it can copy or wipe the site, so treat a leak as a data breach. There are three controls.
+
+**Rotate it.** For a site that `deploy/deploy.sh` made, from the machine that holds its Terraform state:
+
+```sh
+export CLOUDFLARE_API_TOKEN=... ACCOUNT_ID=...
+NAME=my-site SITE_ORIGIN=https://my-site.<your-subdomain>.workers.dev ./deploy/rotate-token.sh
+```
+
+It makes a new token in the state, pushes it as the Worker's `SPIKE_TOKEN` secret (a new version; no code deploy), and reads back from outside that the new token answers 200 and the old one 403 on `/_build`. It prints neither token. If the push fails after the state changed, run it again with `PUSH_ONLY=1`. Any request with the old token fails as soon as the new version serves. Do this for each site, for example in a loop over the names. **Not covered:** `deploy/wfp` sites keep their token in that tool's state; they have no rotation command yet.
+
+**Watch it.** Each destructive call writes one log line, `@event operator-call {...}`: its kind (`export` or `import`; a restore is an import), the route, the method, whether `replace=1` or `append=1` was set, and the outcome (`allowed` or `refused`). It holds no SQL, cookie, header or body, and no address (the token names no one; the platform's request log has the caller's address). Search your Workers Logs for `operator-call`. A request with a wrong token gets 403 and no event.
+
+**Switch the data routes off.** `OPERATOR_DATA_ROUTES=off` (a recorded setting, like the others; unset or `on` leaves the routes as they are, and that is the default because the deploy, update and restore tools use them) makes `/_dbexport`, `/_mysqlexport`, `/_dbimport` and `/_sqlimport` answer **403** `operator-data-routes-off`, and logs each refusal. Any value but `on` or `off` stops the deploy. To import, to update with a rollback point, or to restore, set it back to `on`, redeploy, do the work, and turn it off again. The switch does not touch the scheduled snapshot (its own key) or the page routes.
+
+Limits: the token is still one static secret with no rate limit on wrong guesses, and the Terraform state holds every site's token in plain text (so who reads the state, reads the token). Those are tracked in the threat model (#1519, T1 and T18).
+
 ## A SaaS-zone site (the provisioning CLI)
 
 The commands above are `deploy/wfp/site`. They manage a site that has a Terraform workspace. A site made on a SaaS zone (`WFP_SAAS_ZONE_ID` set) has no workspace. Use `deploy/provision/cli.mjs` for that site. With no SaaS zone, that CLI refuses and names `deploy/wfp/site`.
