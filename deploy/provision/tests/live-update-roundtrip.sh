@@ -21,9 +21,9 @@
 #
 # Data survival is measured (#1481): this script generates each site's SPIKE_TOKEN itself (PF_SPIKE_TOKEN, never
 # printed), writes one known row per site after add, and reads it back after update. wp: a one-row table through
-# POST /_dbimport?append=1 into a table pf1481probe, read back from GET /_dbexport. a: a one-row table wp_pf1481probe through
+# POST /_dbimport?append=1 into a table pf1481probe, read back from GET /_dbexport. a: a one-row table wp_pf1481_<run id> through
 # POST /_sqlimport, read back from GET /_sqlimport?counts=1 (rows 1 and the same lowest id). The table stays in the
-# owner's database (the import route has no DROP): the operator drops wp_pf1481probe. Could-not-measure is
+# owner's database (the import route has no DROP): the operator drops the wp_pf1481_* tables. Could-not-measure is
 # reported only when a read or write could not be done.
 # Two runs need 60 s between them: R2 refuses to re-create a bucket name for 60 s after its delete (409, code 10073),
 # and this script makes the same site names every run. createR2Bucket now says so instead of failing later with 10085.
@@ -148,6 +148,7 @@ chmod 600 "$AUTH_HDR"
 WP_TOK=$(openssl rand -hex 24)
 A_TOK=$(openssl rand -hex 24)
 ROW="pf1481-$(openssl rand -hex 6)"
+A_TABLE="wp_pf1481_${ROW#pf1481-}"   # a table per run: the import route cannot drop one, so a fixed name fails the second run
 for who in wp a; do
   t=$WP_TOK; [ "$who" = a ] && t=$A_TOK
   printf 'header = "x-spike-token: %s"\nheader = "user-agent: wp-on-cf-import/1"\n' "$t" > "$WORK/tok-$who.cfg"
@@ -546,8 +547,7 @@ write_known_rows() {
   if [ "$SC_CODE" = 200 ] && printf '%s' "$BODY" | grep -q '"ok":true'; then data_event "$WP_NAME" wp write written; WP_ROW_OK=1
   else echo "wp known row not written (HTTP $SC_CODE): ${BODY:0:300}" >&2; data_event "$WP_NAME" wp write could-not-measure; CNM=1; fi
   # a: a one-row table in the owner's MySQL, through the site's Hyperdrive binding.
-  # shellcheck disable=SC2016
-  printf '%s\n%s\n' '{"sql":"CREATE TABLE `wp_pf1481probe` (`id` bigint unsigned NOT NULL AUTO_INCREMENT, `v` varchar(64) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB"}' "{\"sql\":\"INSERT INTO \`wp_pf1481probe\` (\`id\`, \`v\`) VALUES (1481, '$ROW')\"}" > "$WORK/a-row.ndjson"
+  printf '%s\n%s\n' "{\"sql\":\"CREATE TABLE \`$A_TABLE\` (\`id\` bigint unsigned NOT NULL AUTO_INCREMENT, \`v\` varchar(64) NOT NULL, PRIMARY KEY (\`id\`)) ENGINE=InnoDB\"}" "{\"sql\":\"INSERT INTO \`$A_TABLE\` (\`id\`, \`v\`) VALUES (1481, '$ROW')\"}" > "$WORK/a-row.ndjson"
   site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-row.ndjson" "https://$A_HOST/_sqlimport" || true
   if [ "$SC_CODE" = 200 ] && printf '%s' "$BODY" | grep -q '"ok":true'; then data_event "$A_NAME" a write written; A_ROW_OK=1
   else echo "a known row not written (HTTP $SC_CODE): ${BODY:0:300}" >&2; data_event "$A_NAME" a write could-not-measure; CNM=1; fi
@@ -568,10 +568,10 @@ read_known_rows() {
     if [ "$SC_CODE" = 200 ]; then
       A_SEEN=$(printf '%s' "$BODY" | python3 -I -c 'import json,sys
 try:
-    t = json.load(sys.stdin)["tables"]["wp_pf1481probe"]
+    t = json.load(sys.stdin)["tables"][sys.argv[1]]
 except Exception:
     print("unknown"); sys.exit(0)
-print("yes" if t.get("rows") == 1 and t.get("min_pk") == 1481 else "no")')
+print("yes" if t.get("rows") == 1 and t.get("min_pk") == 1481 else "no")' "$A_TABLE")
     fi
   fi
   data_event "$WP_NAME" wp "$phase" "$WP_SEEN"
@@ -582,7 +582,7 @@ break_known_rows() { # PF_RT_BREAK=data: the update "lost" the rows; the check m
   printf '%s\n' "{\"sql\":\"DELETE FROM pf1481probe WHERE id = 1481\"}" > "$WORK/wp-del.ndjson"
   site_curl wp -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/wp-del.ndjson" "https://$WP_HOST/_dbimport?append=1" >/dev/null || true
   # shellcheck disable=SC2016
-  printf '%s\n' '{"sql":"DELETE FROM `wp_pf1481probe` WHERE `id` = 1481"}' > "$WORK/a-del.ndjson"
+  printf '%s\n' "{\"sql\":\"DELETE FROM \`$A_TABLE\` WHERE \`id\` = 1481\"}" > "$WORK/a-del.ndjson"
   site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-del.ndjson" "https://$A_HOST/_sqlimport" >/dev/null || true
 }
 
