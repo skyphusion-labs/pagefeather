@@ -255,6 +255,7 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   ok('a: secrets are secret_text bindings in the deploy (atomic)',
     meta.bindings.filter((b) => b.type === 'secret_text').map((b) => b.name).sort().join(',') === 'SPIKE_TOKEN,WP_SALT');
   ok('a: registry entry kind a, script site-alean, installed', r.entry.kind === 'a' && r.script === 'site-alean' && r.installed === true);
+  ok('#1480 a: the registry entry records placementRegion', r.entry.placementRegion === 'azure:westus2');
   ok('a: a proxied routing record is placed and /_install ran after routing',
     rec.calls.some((c) => c.method === 'POST' && /\/zones\/ZONE\/dns_records$/.test(c.url)) &&
     rec.calls.some((c) => c.method === 'POST' && /\/_install$/.test(c.url)));
