@@ -32,6 +32,11 @@
 
 export const REMOTE_FETCH_CAP = 64;
 export const REMOTE_HOLD_BYTES = 4096 * 1024;
+// #1078: READ-AHEAD. When PHP opens a file whose pack is not held, the next REMOTE_AHEAD packs (the build orders them
+// by cold-boot read, so the next pack is the likely next miss) start fetching AT ONCE, in parallel with the one PHP is
+// waiting for. Measured on a WfP kind a site (pfbwk, 2026-11-29): a boot is 23 packs, fetched one after another at
+// about 56 ms, 1,286 ms of its 1,731 ms. Each pack still goes through the same length and SHA-256 check as any other.
+export const REMOTE_AHEAD = 2;
 // #569 (Gate 2): site opens may go on to this per-request HARD cap (0.96 % of the Paid 10,000). The
 // measured cold admin request is about 44 fetches in all (#394 issuecomment-6879197224).
 export const SITE_FETCH_CAP = 96;
@@ -78,10 +83,13 @@ export function createFetchBudget({ soft = REMOTE_FETCH_CAP, hard = SITE_FETCH_C
 // retries/retryDelayMs/sleep: a failed fetch is tried again `retries` times after a fixed delay
 //   (site: 1, so one transient ASSETS hiccup is not a 500). Each retry is counted, and needs budget.
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE_FETCH_CAP, holdBytes = REMOTE_HOLD_BYTES, log = () => {}, prefix = 'rf', budget = null, limit = 'soft', retries = 0, retryDelayMs = 50, sleep = realSleep }) {
+export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE_FETCH_CAP, holdBytes = REMOTE_HOLD_BYTES, log = () => {}, prefix = 'rf', budget = null, limit = 'soft', retries = 0, retryDelayMs = 50, sleep = realSleep, ahead = 0 }) {
 	// packNo -> Map(name -> entry), this request only. A Map keeps insertion order: the first key is
 	// the least recently used pack (touch() moves a pack to the end).
 	const held = new Map();
+	// A read-ahead pack lands while PHP still reads the current one: the budget grows by `ahead` packs (about 1.2 MiB each)
+	// so the pack being read is never the one evicted to make room for the next.
+	const holdLimit = holdBytes + ahead * 1280 * 1024;
 	let heldBytes = 0;
 	let heldMax = 0;
 	let lastHeldMax = 0;
@@ -119,7 +127,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		heldBytes += size;
 		// Least recently used out first, but never the pack just fetched.
 		for (const k of held.keys()) {
-			if (heldBytes <= holdBytes || k === packNo) break;
+			if (heldBytes <= holdLimit || k === packNo) break;
 			held.delete(k);
 			heldBytes -= index.packs[k].bytes;
 		}
@@ -138,7 +146,8 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		if (h !== pk.sha256) throw new Error(pk.name + ': SHA-256 mismatch');
 		return bytes;
 	}
-	function load(packNo) {
+	const specs = new Set(); // packNo fetches started by a read-ahead, not by an open
+	function load(packNo, speculative = false) {
 		if (packNo === -1 ? hot !== null : held.has(packNo)) {
 			if (packNo !== -1) touch(packNo);
 			return null;
@@ -149,6 +158,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		if (!bud.take(lim)) return Promise.reject(capped(pk));
 		stats[K('N')]++;
 		distinct.add(packNo);
+		if (speculative) specs.add(packNo);
 		const t = Date.now();
 		const mine = epoch;
 		const p = (async () => {
@@ -174,13 +184,19 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		})().then(
 			() => {
 				stats[K('Ms')] += Date.now() - t;
-				if (mine === epoch) pending.delete(packNo);
+				if (mine === epoch) {
+					pending.delete(packNo);
+					specs.delete(packNo);
+				}
 			},
 			(e) => {
 				stats[K('Ms')] += Date.now() - t;
 				if (mine !== epoch) throw e; // an ended request's fetch: no count, no mark on the next request
 				stats[K('Fail')]++;
-				failed.add(packNo);
+				// A failed READ-AHEAD never poisons the request: the pack is not marked failed, so the next open of one of its
+				// files fetches it again, and judges it again. Only a fetch an open waited for marks the pack failed.
+				if (!specs.has(packNo)) failed.add(packNo);
+				specs.delete(packNo);
 				pending.delete(packNo);
 				log({ m: 'remote', kind: prefix, fail: String((e && e.message) || e).slice(0, 200) });
 				throw e;
@@ -193,12 +209,29 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		return p;
 	}
 
+	// Start the next `ahead` packs now. Never past the last pack, never one that is held, in flight or failed, and never past the
+	// request's fetch budget (a read-ahead that cannot be afforded is simply not started: no Capped count, no log). A
+	// read-ahead that fails is not an error of this request: the pack is fetched again, and judged, when PHP opens one of its files.
+	function readAhead(packNo) {
+		for (let n = packNo + 1; n <= packNo + ahead && n < index.packs.length; n++) {
+			if (held.has(n) || pending.has(n) || failed.has(n)) continue;
+			if (bud.n >= (lim === 'hard' ? bud.hard : bud.soft) - 1) return;
+			const p = load(n, true);
+			if (p) p.catch(() => {});
+		}
+	}
+
 	return {
 		files: index.files,
 		// null: no wait (not a remote file, or its pack is held). A promise: wait for the pack.
 		open(name) {
 			const f = index.files[name];
-			return f === undefined ? null : load(f[0]);
+			if (f === undefined) return null;
+			const p = load(f[0]);
+			if (p !== null && ahead > 0 && f[0] >= 0) readAhead(f[0]);
+			// An open that joins a read-ahead fetch still in flight: if that fetch fails, the open fetches the pack itself, once.
+			if (p !== null && specs.has(f[0])) return p.catch(() => load(f[0]) || undefined);
+			return p;
 		},
 		// The bytes of a remote file from its held pack, or null when the pack is not held.
 		data(name, out) {
