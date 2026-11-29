@@ -123,7 +123,8 @@ render_conf() {
   HTTP_ALLOW=$(node "$APP/http-allow.mjs")
   echo "HTTP_ALLOW_HOSTS = \"$HTTP_ALLOW\""
   # CRON_INTERVAL_MS (issue #185): the DO alarm cadence in ms; tune per deploy. index.js defaults to 60000.
-  [ -z "${CRON_INTERVAL_MS+x}" ] || echo "CRON_INTERVAL_MS = \"$CRON_INTERVAL_MS\""
+  # #1526: an empty value (site update's local -x for an unset one) writes nothing, so index.js keeps its default.
+  [ -z "${CRON_INTERVAL_MS:-}" ] || echo "CRON_INTERVAL_MS = \"$CRON_INTERVAL_MS\""
   # The Worker writes it into wp-runtime.php as a PHP constant.
   [ -z "${HYPERDRIVE_SQL_MODE+x}" ] || echo "HYPERDRIVE_SQL_MODE = \"$HYPERDRIVE_SQL_MODE\""
   # #666: the measured object cache and lazy nodes, from aVars (the provisioning path's one source).
