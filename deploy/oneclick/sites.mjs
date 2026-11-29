@@ -265,6 +265,8 @@ export async function undoStore(ctx, { name, kvId, namespace, hostname }) {
   // site entry last. A workers.dev site has no SaaS zone, so there is no hostname or DNS step.
   const r = await removeNamespaceSite(ctx, { ns: namespace, kvId, hostname, name, deleteData: true, keepGoing: true });
   for (const l of r.left) left.push(`the ${l.part} (reference ${logged(`undo ${l.part}`, l.error)})`);
+  // #1484: a part the token could not delete (the search index) is not in left; without this the undo would say everything was removed.
+  for (const l of r.leftBehind || []) left.push(`the ${l.part} ${l.what} (${l.why})`);
   return left;
 }
 

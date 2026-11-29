@@ -70,6 +70,7 @@ function withFetch(opts = {}) {
       if (e) return { ok: true, status: 200, text: async () => JSON.stringify(e) };
       return { ok: false, status: 404, text: async () => '{}' };
     }
+    if (init.method === 'DELETE' && opts.vectorizeDenied && /\/vectorize\/v2\/indexes\//.test(u)) return { ok: false, status: 403, text: async () => JSON.stringify({ success: false, errors: [{ code: 10000, message: 'stand-in: no vectorize scope' }] }) };
     if (init.method === 'GET' && /\/scripts\/[^/]+$/.test(u)) return { ok: false, status: 404, text: async () => '{}' };
     if (init.method === 'GET' && u.endsWith('/tokens')) return { ok: true, status: 200, text: async () => '{"success":true,"result":[]}' };
     if (init.method === 'GET' && /\/r2\/buckets\/[^/]+\/objects/.test(u)) return { ok: true, status: 200, text: async () => '{"success":true,"result":[]}' };
@@ -207,6 +208,18 @@ ok('validatePublicRequest: wp allowed', validatePublicRequest({ kind: 'wp' }).ki
     done = await teardownDemoSite(ctx, makeEnv(), 'demo-ccc.skyphusionwp.dev', { script: 'site-demo-ccc', mediaBucket: 'wp-wfp-demo-ccc-media', saasZoneId: 'SERVERZONE' });
   } finally { globalThis.fetch = real; }
   ok('teardownDemoSite: all four resources handled (script, bucket, dns, kv)', done.script && done.bucket && done.dns && done.kv);
+}
+
+// ---- reaper, ernst B1 (#1484): a site whose search index the token cannot delete is NOT counted reaped ----
+{
+  const host = 'demo-eee.skyphusionwp.dev';
+  const e = { script: 'site-demo-eee', kind: 'wp', demo: true, expiresAt: 1000, name: 'demo-eee', mediaBucket: 'wp-wfp-demo-eee-media', saasZoneId: 'SERVERZONE' };
+  const rec = withFetch({ liveDemos: [host], entries: { [host]: e }, vectorizeDenied: true });
+  const real = globalThis.fetch; globalThis.fetch = rec.impl;
+  let out;
+  try { out = await reapExpiredDemos(makeEnv(), 2000); } finally { globalThis.fetch = real; }
+  ok('reaper #1484: a leftover search index makes the site failed (PARTIAL), not reaped', out.reaped === 0 && out.failed === 1 && out.details.failed[0].partial === true);
+  ok('reaper #1484: the failure names the index', /PARTIAL/.test(out.details.failed[0].error) && /wp-wfp-demo-eee-search/.test(out.details.failed[0].error));
 }
 
 // ---- the gate holds under parallel requests (demo-gate.mjs) ----
