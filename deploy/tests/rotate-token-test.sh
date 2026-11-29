@@ -28,16 +28,17 @@ cat > "$W/bin/wr" <<'FAKE'
 echo "$*" >> "$FAKE/wr-args"
 [ -z "${FAKE_WR_FAIL:-}" ] || { echo "wrangler failed" >&2; exit 1; }
 v=$(cat)
-[ -n "${FAKE_WR_NOOP:-}" ] || printf '%s' "$v" > "$FAKE/worker"
+[ -n "${FAKE_WR_NOOP:-}" ] || { [ -z "${FAKE_WR_WRONG:-}" ] || v=somethingelse; printf '%s' "$v" > "$FAKE/worker"; }
 FAKE
 cat > "$W/bin/curl" <<'FAKE'
 #!/bin/bash
 cfg=$(cat); tok=$(printf '%s' "$cfg" | sed -n 's/.*x-spike-token: \(.*\)"$/\1/p')
+if [ -n "${FAKE_BOTH:-}" ] && [ "$tok" = "$(cat "$FAKE/old")" ]; then printf 200; exit 0; fi
 if [ "$tok" = "$(cat "$FAKE/worker")" ]; then printf 200; else printf 403; fi
 FAKE
 chmod +x "$W"/bin/*
 mkdir -p "$W/tf/sites"; : > "$W/tf/sites/site1.tfvars"
-fresh() { rm -f "$W/n" "$W/tf-args" "$W/wr-args"; printf OLDTOKEN > "$W/state"; printf OLDTOKEN > "$W/worker"; }
+fresh() { rm -f "$W/n" "$W/tf-args" "$W/wr-args"; printf OLDTOKEN > "$W/state"; printf OLDTOKEN > "$W/worker"; printf OLDTOKEN > "$W/old"; }
 # The script reads its Terraform root from ROOT/deploy/terraform; run a copy of it under a fake root.
 mkdir -p "$W/root/deploy"; cp "$ROOT/deploy/rotate-token.sh" "$W/root/deploy/"; ln -s "$W/tf" "$W/root/deploy/terraform"
 run() { env -i PATH="$PATH" FAKE="$W" TERRAFORM="$W/bin/terraform" WR="$W/bin/wr" CURL="$W/bin/curl" CLOUDFLARE_API_TOKEN=cf ACCOUNT_ID=acct NAME=site1 SITE_ORIGIN=https://site1.example.workers.dev VERIFY_S=2 "$@" bash "$W/root/deploy/rotate-token.sh"; }
@@ -53,6 +54,36 @@ ok "the read-back says old 403 and new 200" "$(grep -q 'new token answers 200 an
 # The gate can fail: a Worker that never takes the new secret must fail the run (watch it go red).
 fresh; out=$(run FAKE_WR_NOOP=1 2>&1); rc=$?
 ok "a Worker still on the old token fails the read-back (rc $rc)" "$([ $rc = 1 ] && grep -q 'read back FAILED: new token answers 403 (want 200), old token answers 200 (want 403)' <<<"$out" && echo 1 || echo 0)"
+
+# ernst D2: "the old token answers 403" is the whole claim. Each half of the read-back must be able to fail alone.
+# (1) A Worker that still accepts the OLD token while serving the new one must fail the run.
+fresh; out=$(run FAKE_BOTH=1 2>&1); rc=$?
+ok "a Worker that accepts both tokens fails the read-back (rc $rc)" "$([ $rc = 1 ] && grep -q 'new token answers 200 (want 200), old token answers 200 (want 403)' <<<"$out" && echo 1 || echo 0)"
+# (1b) A Worker that serves a third token (neither old nor new) must fail too: old 403 alone is not enough.
+fresh; out=$(run FAKE_WR_WRONG=1 2>&1); rc=$?
+ok "a Worker that answers 403 to the new token fails the read-back even though the old one is refused (rc $rc)" "$([ $rc = 1 ] && grep -q 'new token answers 403 (want 200), old token answers 403 (want 403)' <<<"$out" && echo 1 || echo 0)"
+# (2) A terraform that returns the same token must fail the run before the Worker is touched.
+cat > "$W/bin/terraform-same" <<'FAKE'
+#!/bin/bash
+case "$*" in
+  *"workspace select"*) exit 0 ;;
+  *"output -raw spike_token"*) cat "$FAKE/state"; exit 0 ;;
+  *apply*) exit 0 ;;
+esac
+exit 1
+FAKE
+chmod +x "$W/bin/terraform-same"
+fresh; out=$(run TERRAFORM="$W/bin/terraform-same" 2>&1); rc=$?
+ok "a terraform that returns the same token fails and the Worker is not touched (rc $rc)" "$([ $rc = 1 ] && grep -q 'the token did not change' <<<"$out" && [ ! -e "$W/wr-args" ] && echo 1 || echo 0)"
+# (3) A Worker that takes the new token but whose old-token probe never answers 403 (curl error) must fail too.
+cat > "$W/bin/curl-oldonly" <<'FAKE'
+#!/bin/bash
+cfg=$(cat); tok=$(printf '%s' "$cfg" | sed -n 's/.*x-spike-token: \(.*\)"$/\1/p')
+if [ "$tok" = "$(cat "$FAKE/old")" ]; then printf 000; elif [ "$tok" = "$(cat "$FAKE/worker")" ]; then printf 200; else printf 403; fi
+FAKE
+chmod +x "$W/bin/curl-oldonly"
+fresh; out=$(run CURL="$W/bin/curl-oldonly" 2>&1); rc=$?
+ok "an old token that answers neither 403 nor anything fails the read-back (rc $rc)" "$([ $rc = 1 ] && grep -q 'old token answers 000 (want 403)' <<<"$out" && echo 1 || echo 0)"
 
 # A failed push leaves the state ahead of the Worker; PUSH_ONLY recovers without making another token.
 fresh; out=$(run FAKE_WR_FAIL=1 2>&1); rc=$?

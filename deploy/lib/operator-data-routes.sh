@@ -12,7 +12,9 @@ operator_data_routes_check() {
     *) echo "OPERATOR_DATA_ROUTES must be on, off or unset, not ${OPERATOR_DATA_ROUTES}" >&2; return 2 ;;
   esac
 }
-# [vars] lines. Unset prints nothing, so a deploy without it is unchanged.
+# [vars] lines. Unset prints nothing, so a deploy without it is unchanged. Only ever the literal on or off, never the
+# operator's raw value (a value with a quote or a newline would add TOML); a value that is not on fails closed to off.
 operator_data_routes_vars() {
-  [ -z "${OPERATOR_DATA_ROUTES:-}" ] || printf 'OPERATOR_DATA_ROUTES = "%s"\n' "$OPERATOR_DATA_ROUTES"
+  [ -z "${OPERATOR_DATA_ROUTES:-}" ] && return 0
+  if [ "$OPERATOR_DATA_ROUTES" = on ]; then echo 'OPERATOR_DATA_ROUTES = "on"'; else echo 'OPERATOR_DATA_ROUTES = "off"'; fi
 }
