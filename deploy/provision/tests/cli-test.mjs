@@ -18,10 +18,14 @@ ok('update <name> parses, with an optional placement', (() => { const a = parseA
 ok('update refuses a bad name', throws(() => parseArgs(['update', 'Bad_Name'])));
 ok('genSecret is hex of the requested length', /^[0-9a-f]{64}$/.test(genSecret(32)) && /^[0-9a-f]{48}$/.test(genSecret(24)));
 ok('two genSecret calls differ', genSecret() !== genSecret());
-// #1481: PF_SPIKE_TOKEN lets a harness supply the site's token; anything else is generated.
-ok('#1481 spikeTokenFor: unset or empty generates a 48-hex token', /^[0-9a-f]{48}$/.test(spikeTokenFor({})) && /^[0-9a-f]{48}$/.test(spikeTokenFor({ PF_SPIKE_TOKEN: '' })));
-ok('#1481 spikeTokenFor: a harness token is used as given', spikeTokenFor({ PF_SPIKE_TOKEN: 'ab'.repeat(24) }) === 'ab'.repeat(24));
-ok('#1481 spikeTokenFor: a short or non-hex token is refused', throws(() => spikeTokenFor({ PF_SPIKE_TOKEN: 'abc' })) && throws(() => spikeTokenFor({ PF_SPIKE_TOKEN: 'Z'.repeat(40) })));
+// #1481: PF_HARNESS_SPIKE_TOKEN lets the round trip harness supply the site's token; anything else is generated.
+const TH = 'pfthrow-x';
+ok('#1481 spikeTokenFor: unset or empty generates a 48-hex token', /^[0-9a-f]{48}$/.test(spikeTokenFor({})) && /^[0-9a-f]{48}$/.test(spikeTokenFor({ PF_HARNESS_SPIKE_TOKEN: '' })));
+{ const w = []; const v = spikeTokenFor({ PF_HARNESS_SPIKE_TOKEN: 'ab'.repeat(24), WFP_NAMESPACE: TH }, (m) => w.push(m));
+  ok('#1481 spikeTokenFor: a harness token is used as given in a pfthrow- namespace, and a line says so without the value', v === 'ab'.repeat(24) && w.length === 1 && /PF_HARNESS_SPIKE_TOKEN/.test(w[0]) && !w[0].includes('ab'.repeat(24))); }
+ok('#1481 spikeTokenFor: a short or non-hex token is refused', throws(() => spikeTokenFor({ PF_HARNESS_SPIKE_TOKEN: 'abc', WFP_NAMESPACE: TH }, () => {})) && throws(() => spikeTokenFor({ PF_HARNESS_SPIKE_TOKEN: 'Z'.repeat(40), WFP_NAMESPACE: TH }, () => {})));
+ok('#1481 B2 spikeTokenFor: a harness token outside a pfthrow- namespace is refused (default refuse)', throws(() => spikeTokenFor({ PF_HARNESS_SPIKE_TOKEN: 'ab'.repeat(24), WFP_NAMESPACE: 'wp-wfp' }, () => {})) && throws(() => spikeTokenFor({ PF_HARNESS_SPIKE_TOKEN: 'ab'.repeat(24) }, () => {})));
+ok('#1481 B2 spikeTokenFor: the old PF_SPIKE_TOKEN name is ignored, so a leftover export from be-run.mjs gives a generated token', spikeTokenFor({ PF_SPIKE_TOKEN: 'ab'.repeat(24), WFP_NAMESPACE: 'wp-wfp' }) !== 'ab'.repeat(24));
 
 ok('add --kind a <name> --hyperdrive <id> parses (approach A)', (() => { const a = parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'abc123', '--placement', 'azure:westus2']); return a.kind === 'a' && a.name === 'astore' && a.hyperdrive === 'abc123'; })());
 ok('add --kind a REQUIRES --hyperdrive (the onboarding config id)', throws(() => parseArgs(['add', '--kind', 'a', 'astore'])));
