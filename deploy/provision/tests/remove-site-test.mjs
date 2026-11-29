@@ -128,15 +128,15 @@ ok('cli: remove refuses an unknown flag', throws(() => parseArgs(['remove', 'acm
 // A stateful stand-in: the entry and the script exist until deleted. sticky makes the entry DELETE a no-op.
 // hideGets: the first N GETs of a listed key answer 404 (a fresh key, edge-cached absent). staleGets: after the DELETE, the next N
 // GETs still answer the old value (edge-cached present). The key LIST always tells the truth (#1481).
-function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0 } = {}) {
+function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, body = { script: 'site-acme', kind: 'wp' } } = {}) {
   const st = { entry, script: true, hide: hideGets, stale: 0 }; const calls = [];
   const fetchImpl = async (url, init) => {
     const p = url.split('/client/v4')[1]; const m = init.method; calls.push(`${m} ${p}`);
     if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
       if (m === 'GET' && st.entry && st.hide > 0) { st.hide--; return res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] }); }
-      if (m === 'GET' && !st.entry && st.stale > 0) { st.stale--; return { ok: true, status: 200, text: async () => JSON.stringify({ script: 'site-acme', kind: 'wp' }) }; }
-      if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => JSON.stringify({ script: 'site-acme', kind: 'wp' }) } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
+      if (m === 'GET' && !st.entry && st.stale > 0) { st.stale--; return { ok: true, status: 200, text: async () => JSON.stringify(body) }; }
+      if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => JSON.stringify(body) } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
       if (m === 'DELETE') { if (!sticky) { st.entry = false; st.stale = staleGets; } return okJ({}); }
     }
     if (/\/dispatch\/namespaces\/NS\/scripts\/site-acme$/.test(p)) {
@@ -209,6 +209,19 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
   let threw = null;
   try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 no entry and no site code is refused, nothing deleted', threw !== null && /no registry entry/.test(threw.message) && !L.calls.some((c) => c.startsWith('DELETE')));
+}
+// ernst B1: an entry that holds customHostnameId reads absent. It must not be removed by derived names while the hostname stays live.
+{
+  const body = { script: 'site-acme', kind: 'wp', customHostnameId: 'CH1' };
+  const L = live({ hideGets: 2, body }); let threw = null;
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  ok('#1481 B1 an entry that reads absent once or twice is waited for, and its custom hostname IS deleted', threw === null && L.calls.some((c) => c.startsWith('DELETE') && /custom_hostnames\/CH1/.test(c)));
+}
+{
+  const body = { script: 'site-acme', kind: 'wp', customHostnameId: 'CH1' };
+  const L = live({ hideGets: 400, body }); let threw = null;
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  ok('#1481 B1 an entry that never shows while the site code is there is refused, naming the custom hostname, nothing deleted', threw !== null && /custom hostname/.test(threw.message) && /Nothing was changed/.test(threw.message) && !L.calls.some((c) => c.startsWith('DELETE')));
 }
 console.log(fails + ' failing');
 process.exit(fails ? 1 : 0);

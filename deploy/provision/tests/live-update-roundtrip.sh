@@ -19,7 +19,7 @@
 # command failed. Exit 2 when a check could not be measured and nothing differed.
 # A difference wins over could-not-measure.
 #
-# Data survival is measured (#1481): this script generates each site's SPIKE_TOKEN itself (PF_SPIKE_TOKEN, never
+# Data survival is measured (#1481): this script generates each site's SPIKE_TOKEN itself (PF_HARNESS_SPIKE_TOKEN, never
 # printed), writes one known row per site after add, and reads it back after update. wp: a one-row table through
 # POST /_dbimport?append=1 into a table pf1481probe, read back from GET /_dbexport. a: a one-row table wp_pf1481_<run id> through
 # POST /_sqlimport, read back from GET /_sqlimport?counts=1 (rows 1 and the same lowest id). The table stays in the
@@ -459,7 +459,7 @@ add_site() {
   local out rc
   out=$(mktemp "$WORK/add.XXXX")
   set +e
-  WP_HOSTNAME="$host" PF_SPIKE_TOKEN="$tok" node "$CLI" add --kind "$kind" "$name" "$@" >"$out" 2>"$WORK/add.err"
+  WP_HOSTNAME="$host" PF_HARNESS_SPIKE_TOKEN="$tok" node "$CLI" add --kind "$kind" "$name" "$@" >"$out" 2>"$WORK/add.err"
   rc=$?
   set -e
   if [ "$rc" -ne 0 ]; then
