@@ -111,7 +111,7 @@ test('with PHP_IN_DO=on, /_sqlimport reaches the PhpRuntime object and not the 4
 	);
 	const onAt = worker.indexOf("env.PHP_IN_DO === 'on'");
 	const fwdAt = worker.indexOf('toPhpObject(');
-	const importAt = worker.indexOf('sqlImport(');
+	const importAt = worker.indexOf('serveSqlImport(');
 	assert.ok(onAt >= 0 && fwdAt > onAt, 'PHP_IN_DO=on forwards into the object');
 	assert.ok(importAt > fwdAt, 'sqlImport runs in the worker only when PHP stays there');
 	assert.match(worker, /PHP_IN_DO=on needs the PHP_RUNTIME Durable Object binding/, 'a missing object binding is the usual 500, not the 404');
@@ -119,15 +119,15 @@ test('with PHP_IN_DO=on, /_sqlimport reaches the PhpRuntime object and not the 4
 
 	const fetch = objectFetch();
 	const gate = fetch.indexOf("pathname.startsWith('/_') && !spikeOk");
-	const refusedAt = fetch.indexOf("url.pathname === '/_sqlimport' && env.PHP_IN_DO === 'on' && env.DB_IN_DO !== 'on'");
-	const at = fetch.indexOf("if (url.pathname === '/_sqlimport') return sqlImport");
+	// The refusal is sqlimport-route.mjs sqlImportRefusal (its 409 and text are asserted behaviourally in
+	// sqlimport-run-connection.test.mjs); here only the order is checked: refusal, then the object's own client.
+	const at = fetch.indexOf("if (url.pathname === '/_sqlimport') return sqlImportRefusal(env, url) || sqlImport");
+	const refusedAt = fetch.indexOf('sqlImportRefusal(env, url)');
 	assert.ok(gate >= 0 && at > gate, 'the PhpRuntime object does not handle /_sqlimport after its own spike-token check');
-	assert.ok(refusedAt > gate && at > refusedAt, 'the external-MySQL Durable Object path must refuse /_sqlimport before calling sqlImport');
-	assert.match(fetch.slice(refusedAt, at), /status: 409/);
-	assert.match(fetch.slice(refusedAt, at), /MySQL client connected directly to the provider database/);
+	assert.ok(refusedAt > at && refusedAt < fetch.indexOf('|| sqlImport(', at), 'the object refuses (sqlImportRefusal) before it calls sqlImport, on one expression');
 	assert.match(
 		fetch.slice(at, fetch.indexOf('\n', at)),
-		/return sqlImport\(req, env, url, dbHandler\);/,
+		/\|\| sqlImport\(req, env, url, dbHandler\);/,
 		'the object runs the import with its own MySQL client',
 	);
 

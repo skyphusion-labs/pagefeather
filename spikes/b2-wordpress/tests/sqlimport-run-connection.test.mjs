@@ -1,12 +1,9 @@
-// /_sqlimport on a REAL kind a site: the import runs on a connection of its own (#1478).
+// /_sqlimport on a REAL kind a site (#1478, #1498). Behavioural: the route (sqlimport-route.mjs) is driven with the
+// real sql-import.js, the real withDbRun (db-lifecycle.mjs), a lock like withPhp, and a fake socket that follows
+// workerd's rule (a socket belongs to the I/O context that opened it).
 //   node --test spikes/b2-wordpress/tests/sqlimport-run-connection.test.mjs
-// Measured by strummer on a deployed kind a WfP site (2026-11-28, main 6106f93): the script's bindings are HYPERDRIVE
-// and PHP_RUNTIME. There is NO PHP_IN_DO and NO DB_IN_DO, so the #1498 409 guard (PHP_IN_DO=on) never fires, and the
-// request takes the worker branch, which called sqlImport with the lean client's module-level connection and no
-// per-run lifecycle: "Cannot perform I/O on behalf of a different request". index.js cannot be imported here
-// (cloudflare:workers), so the branch is checked as shipped source and the behaviour is checked with the real
-// sql-import.js and db-lifecycle.mjs against a fake socket that follows workerd's rule (a socket belongs to the I/O
-// context that opened it).
+// Measured on a deployed kind a WfP site (strummer, 2026-11-28): bindings HYPERDRIVE and PHP_RUNTIME, NO PHP_IN_DO and
+// NO DB_IN_DO. So the env below is that one, and the #1498 guard keyed on PHP_IN_DO could never fire on it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, copyFileSync, rmSync } from 'node:fs';
@@ -15,48 +12,34 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { withDbRun } from '../db-lifecycle.mjs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-
-// The bindings a deployed kind a site really has (strummer, rr1128a, read back): Hyperdrive and the runtime object.
 const kindAEnv = { HYPERDRIVE: { host: 'h' }, PHP_RUNTIME: {}, SPIKE_TOKEN: 'tok', PHP_ENV: '{"WP_TABLE_PREFIX":"wp_"}' };
 
-function workerBranch() {
-	const serve = src.slice(src.indexOf('async serve(req, env, ctx)'), src.indexOf('export class Pages'));
-	const at = serve.indexOf("url.pathname === '/_sqlimport'");
-	const end = serve.indexOf("url.pathname === '/_ocversions'");
-	assert.ok(at >= 0 && end > at, 'the worker has no /_sqlimport branch before /_ocversions');
-	return serve.slice(at, end);
-}
-
-test('the real kind a env takes the worker branch, and that branch runs sqlImport under the PHP lock', () => {
-	assert.equal(kindAEnv.PHP_IN_DO, undefined, 'a real kind a site has no PHP_IN_DO, so the 409 guard cannot fire');
-	const b = workerBranch();
-	const guard = b.indexOf("env.PHP_IN_DO === 'on'");
-	const run = b.indexOf('sqlImport(');
-	assert.ok(guard >= 0 && run > guard, 'the PHP_IN_DO=on forward comes first; the rest is the kind a (no PHP_IN_DO) path');
-	assert.match(b.slice(run - 40, run), /withPhp\(\(\) => $/, 'sqlImport must run inside withPhp (withDbRun: one connection per run, #1087)');
-	assert.doesNotMatch(b.replace(/withPhp\(\(\) => sqlImport\(/, ''), /return sqlImport\(/, 'no bare sqlImport call is left on the worker path');
-});
-
-async function loadSqlImport() {
+// The route module and sql-import.js are ESM that the package marks commonjs: load .mjs copies. ROUTE_FILE lets the
+// mutation run point at a mutated copy of the route.
+async function load() {
 	const dir = mkdtempSync(join(tmpdir(), 'sqlimport-run-'));
-	copyFileSync(new URL('../sql-import.js', import.meta.url), join(dir, 'sql-import.mjs'));
-	copyFileSync(new URL('../token-equal.mjs', import.meta.url), join(dir, 'token-equal.mjs'));
-	const mod = await import(pathToFileURL(join(dir, 'sql-import.mjs')).href);
+	for (const f of ['sql-import.js', 'token-equal.mjs', 'sqlimport-route.mjs']) {
+		const dest = f === 'sql-import.js' ? 'sql-import.mjs' : f;
+		const from = f === 'sqlimport-route.mjs' && process.env.ROUTE_FILE ? process.env.ROUTE_FILE : new URL('../' + f, import.meta.url);
+		copyFileSync(from, join(dir, dest));
+	}
+	const mod = await import(pathToFileURL(join(dir, 'sqlimport-route.mjs')).href);
+	const si = await import(pathToFileURL(join(dir, 'sql-import.mjs')).href);
 	rmSync(dir, { recursive: true, force: true });
-	return mod.sqlImport;
+	return { serveSqlImport: mod.serveSqlImport, sqlImportRefusal: mod.sqlImportRefusal, sqlImport: si.sqlImport };
 }
 
 // The lean bridge's shape (mysql-lean-bridge.js): ONE module-level connection, opened by the first statement.
 function fakeLeanBridge() {
 	let conn = null;
 	let ctx = 'none';
-	const log = { opened: 0, ended: 0 };
+	const log = { opened: 0, ended: 0, ran: [] };
 	return {
 		log,
 		setContext(c) { ctx = c; },
 		async query(_env, m) {
 			const sql = m.mysql;
+			log.ran.push(sql);
 			if (!conn) { conn = { owner: ctx }; log.opened++; }
 			if (conn.owner !== ctx) throw new Error('Cannot perform I/O on behalf of a different request');
 			if (sql === 'SELECT VERSION()') return { ok: true, rows: [['10.11.6-MariaDB']] };
@@ -70,33 +53,86 @@ function fakeLeanBridge() {
 	};
 }
 
-const call = async (sqlImport, db, context, wrap) => {
+// What index.js passes as the lock: withPhp = a mutex around withDbRun (one run at a time, one connection per run).
+function phpLock(db) {
+	let tail = Promise.resolve();
+	return (fn) => {
+		const run = tail.then(() => withDbRun(db, fn));
+		tail = run.catch(() => {});
+		return run;
+	};
+}
+
+async function request(mod, db, lock, context, { query = '?info=1', token = 'tok', env = kindAEnv } = {}) {
 	db.setContext(context);
-	const url = new URL('https://site.example/_sqlimport?info=1');
-	const req = new Request(url, { headers: { 'x-spike-token': 'tok' } });
-	const run = () => sqlImport(req, kindAEnv, url, db);
-	const r = await (wrap ? withDbRun(db, run) : run());
+	const url = new URL('https://site.example/_sqlimport' + query);
+	const req = new Request(url, { headers: { 'x-spike-token': token } });
+	const r = await mod.serveSqlImport(req, env, url, db, lock, mod.sqlImport);
 	return { status: r.status, text: await r.text() };
-};
+}
 
-test('RED: with no per-run lifecycle, the second request reuses the first request socket and fails (the 2026-11-28 finding)', async () => {
-	const sqlImport = await loadSqlImport();
+test('three requests in a row on the real kind a env each get a connection of their own, and none is left open', async () => {
+	const mod = await load();
 	const db = fakeLeanBridge();
-	const first = await call(sqlImport, db, 'request-1', false);
-	assert.equal(first.status, 200, first.text);
-	const second = await call(sqlImport, db, 'request-2', false);
-	assert.equal(second.status, 500, 'the old worker path answered an error here: ' + second.text);
-	assert.match(second.text, /different request/);
-});
-
-test('GREEN: under withDbRun (what withPhp does) each request opens its own socket and ends it', async () => {
-	const sqlImport = await loadSqlImport();
-	const db = fakeLeanBridge();
+	const lock = phpLock(db);
 	for (const c of ['request-1', 'request-2', 'request-3']) {
-		const r = await call(sqlImport, db, c, true);
+		const r = await request(mod, db, lock, c);
 		assert.equal(r.status, 200, c + ': ' + r.text);
 		assert.equal(db.held, null, 'nothing is left open after ' + c);
 	}
 	assert.equal(db.log.opened, 3);
 	assert.equal(db.log.ended, 3);
+});
+
+test('the lock is what saves it: run bare, the second request reuses the first request socket and fails (the 2026-11-28 finding)', async () => {
+	const mod = await load();
+	const db = fakeLeanBridge();
+	const bare = (fn) => fn();
+	assert.equal((await request(mod, db, bare, 'request-1')).status, 200);
+	const second = await request(mod, db, bare, 'request-2');
+	assert.equal(second.status, 500);
+	assert.match(second.text, /different request/);
+});
+
+test('replace=1 on the real kind a env (HYPERDRIVE, no PHP_IN_DO) answers 409 and runs no SQL at all', async () => {
+	const mod = await load();
+	assert.equal(kindAEnv.PHP_IN_DO, undefined);
+	const db = fakeLeanBridge();
+	const r = await request(mod, db, phpLock(db), 'request-1', { query: '?replace=1' });
+	assert.equal(r.status, 409);
+	assert.match(r.text, /MySQL client connected directly to the provider database/);
+	assert.equal(db.log.ran.length, 0, 'no statement ran: nothing was dropped');
+	assert.equal(db.log.opened, 0, 'no connection was opened');
+});
+
+test('an append load (no replace) is not refused on the real kind a env', async () => {
+	const mod = await load();
+	const db = fakeLeanBridge();
+	const r = await request(mod, db, phpLock(db), 'request-1', { query: '?replace=0&info=1' });
+	assert.equal(r.status, 200, r.text);
+});
+
+test('a stranger gets 403, never the 409 that would describe the site', async () => {
+	const mod = await load();
+	const db = fakeLeanBridge();
+	const r = await request(mod, db, phpLock(db), 'request-1', { query: '?replace=1', token: 'wrong' });
+	assert.equal(r.status, 403);
+});
+
+test('the older guard (#1498 shape, PHP_IN_DO=on without DB_IN_DO) still refuses; a site with neither binding is not refused', async () => {
+	const mod = await load();
+	const u = (q) => new URL('https://site.example/_sqlimport' + q);
+	assert.equal(mod.sqlImportRefusal({ PHP_IN_DO: 'on' }, u('')).status, 409);
+	assert.equal(mod.sqlImportRefusal({ PHP_IN_DO: 'on', DB_IN_DO: 'on' }, u('')), null);
+	assert.equal(mod.sqlImportRefusal({}, u('?replace=1')), null, 'no Hyperdrive: not this route (sqlImport answers 404 without a client)');
+});
+
+test('index.js wires the route: the refusal in the object, the lock (withPhp) in the worker branch', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src, /return serveSqlImport\(req, env, url, dbHandler, \(fn\) => withPhp\(fn, \{ tag: 'sqlimport' \}\), sqlImport\);/);
+	assert.match(src, /sqlImportRefusal\(env, url\) \|\| sqlImport\(req, env, url, dbHandler\)/);
+	assert.doesNotMatch(src, /return sqlImport\(req, env, url, dbHandler\);/, 'no bare sqlImport call is left');
+	const render = readFileSync(new URL('../../../deploy/render-conf.sh', import.meta.url), 'utf8');
+	const at = render.indexOf("echo 'PHP_IN_DO = \"on\"'");
+	assert.ok(at > 0 && /VARIANT" = b-do \] \|\| \[ "\$VARIANT" = b-dosql/.test(render.slice(at - 120, at)), 'the renderer writes PHP_IN_DO only for b-do and b-dosql, never for kind a (variant a)');
 });
