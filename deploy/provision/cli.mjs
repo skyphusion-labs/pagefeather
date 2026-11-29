@@ -510,7 +510,7 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
   if ((r.leftBehind || []).length) {
     for (const x of r.leftBehind) out(`  LEFT BEHIND: ${x.part} (${x.what}): ${x.why}`);
     const cmds = r.leftBehind.filter((x) => x.part === 'search index').map((x) => `deploy/wr vectorize delete ${x.what} --force`);
-    const e = new Error(`site remove ${parsed.name}: PARTIAL. Every other part is gone, but ${r.leftBehind.map((x) => `${x.part} ${x.what}`).join(', ')} is still there and holds the site's content. An operator with Vectorize write scope finishes it with: CLOUDFLARE_ACCOUNT_ID=<id> CLOUDFLARE_API_TOKEN=<token with Vectorize write> ${cmds.join(' && ')}`);
+    const e = new Error(`site remove ${parsed.name}: PARTIAL. Every other part is gone, but ${r.leftBehind.map((x) => `${x.part} ${x.what}`).join(', ')} may still be there (the token cannot tell whether it existed) and would hold the site's content. An operator with Vectorize write scope finishes it with: CLOUDFLARE_ACCOUNT_ID=<id> CLOUDFLARE_API_TOKEN=<token with Vectorize write> ${cmds.join(' && ')}`);
     e.exitCode = REMOVE_PARTIAL_EXIT;
     throw e;
   }
