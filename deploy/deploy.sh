@@ -92,6 +92,10 @@ custom_domain_prepare || exit 2
 # shellcheck source=lib/wp-cli-endpoint.sh
 . "$ROOT/deploy/lib/wp-cli-endpoint.sh"
 wp_cli_endpoint_check || exit 2
+# #1521: OPERATOR_DATA_ROUTES (on, off or unset) turns the operator import and export routes off. Checked before any step.
+# shellcheck source=lib/operator-data-routes.sh
+. "$ROOT/deploy/lib/operator-data-routes.sh"
+operator_data_routes_check || exit 2
 VARIANT=${VARIANT:-b-do}
 LOCATION=${LOCATION:-enam}
 MEDIA=${MEDIA:-0}
