@@ -53,9 +53,17 @@ print("P", t)') || { echo "the Hyperdrive config list cannot be read (page $page
   done
 }
 # hd_find <site>: the id of the site's config (by its name), or nothing. Exit 1 when the list cannot be read.
+# Exit 1, naming every id, when MORE THAN ONE config carries the name: a delete by name could then take another
+# deployment's config, and an update could bind the wrong one (ernst threat model, bw1129, item 2).
 hd_find() {
-  local l; l=$(hd_configs) || return 1
-  printf '%s\n' "$l" | awk -v n="$(hd_name "$1")" '$2 == n { print $1 }' | head -1
+  local l ids n; l=$(hd_configs) || return 1
+  ids=$(printf '%s\n' "$l" | awk -v n="$(hd_name "$1")" '$2 == n { print $1 }')
+  n=$(printf '%s' "$ids" | grep -c .)
+  if [ "$n" -gt 1 ]; then
+    echo "site $1: $n Hyperdrive configs are named $(hd_name "$1") ($(printf '%s' "$ids" | tr '\n' ' ' | sed 's/ $//')): refusing to pick one; delete the extras by id first" >&2
+    return 1
+  fi
+  printf '%s' "$ids"; [ -z "$ids" ] || echo
 }
 # hd_state <site>: yes, no or unknown, for site_footprint.
 hd_state() {
