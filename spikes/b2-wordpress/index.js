@@ -106,7 +106,7 @@ import OPCACHE_REMOTE from './build/opcache-remote-index.js';
 // null on a default build. There is NO runtime off switch: the bytes are not in the bundle, so the
 // rollback is a deploy without SITE_REMOTE.
 import SITE_REMOTE from './build/site-remote-index.js';
-import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
+import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
 // The build id baked at build time (build.sh writes build/build-id.js), so the
 // object can report which code version it runs (issue #35 slice 5).
 import BUILD_ID from './build/build-id.js';
@@ -2073,7 +2073,7 @@ async function boot(origin) {
 		siteHooks = null;
 		sitePacks = createRemotePacks({
 			index: SITE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, prefix: 'rs', budget: fetchBudget, limit: 'hard',
-			holdBytes: siteHold, retries: 1, retryDelayMs: intEnv(ENV.SITE_RETRY_MS, 0, 5000, 50), fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), log: (o) => console.error(JSON.stringify(o)),
+			holdBytes: siteHold, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, REMOTE_AHEAD), retries: 1, retryDelayMs: intEnv(ENV.SITE_RETRY_MS, 0, 5000, 50), fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), log: (o) => console.error(JSON.stringify(o)),
 		});
 		siteHooks = createSiteHooks(sitePacks);
 		for (const d of SITE_REMOTE.dirs) mkdirp('/' + d);
@@ -2139,7 +2139,7 @@ async function boot(origin) {
 		const cap = softCap;
 		const holdBytes = intEnv(ENV.REMOTE_HOLD_KIB, 0, 65536, REMOTE_HOLD_BYTES / 1024) * 1024;
 		// #569: the shared budget; OPcache opens stop at the soft cap (a compile), site opens go on.
-		remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, budget: fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, log: (o) => console.error(JSON.stringify(o)) });
+		remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, budget: fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, REMOTE_AHEAD), log: (o) => console.error(JSON.stringify(o)) });
 		let n = 0;
 		for (const [name, [, size]] of Object.entries(OPCACHE_REMOTE.files)) {
 			const full = OPCACHE_DIR + '/' + name;
