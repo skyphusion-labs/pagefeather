@@ -63,10 +63,12 @@ function phpLock(db) {
 	};
 }
 
-async function request(mod, db, lock, context, { query = '?info=1', token = 'tok', env = kindAEnv } = {}) {
+async function request(mod, db, lock, context, { query = '?info=1', token = 'tok', env = kindAEnv, lines = null } = {}) {
 	db.setContext(context);
 	const url = new URL('https://site.example/_sqlimport' + query);
-	const req = new Request(url, { headers: { 'x-spike-token': token } });
+	const init = { headers: { 'x-spike-token': token } };
+	if (lines) { init.method = 'POST'; init.body = lines.map((sql) => JSON.stringify({ sql })).join('\n') + '\n'; }
+	const req = new Request(url, init);
 	const r = await mod.serveSqlImport(req, env, url, db, lock, mod.sqlImport);
 	return { status: r.status, text: await r.text() };
 }
@@ -94,22 +96,46 @@ test('the lock is what saves it: run bare, the second request reuses the first r
 	assert.match(second.text, /different request/);
 });
 
-test('replace=1 on the real kind a env (HYPERDRIVE, no PHP_IN_DO) answers 409 and runs no SQL at all', async () => {
+// A real body, with statements in it: a GET with no body runs no statement with or without the guard, so it could not
+// go red (ernst E2). The mutant "run sqlImport, then return the 409" must fail these (it runs the DROP and the rest).
+const DROP_BODY = ['DROP TABLE IF EXISTS `wp_zlx`', 'CREATE TABLE `wp_zlx` (`a` int)', "INSERT INTO `wp_zlx` (`a`) VALUES (1)"];
+
+test('replace=1 with a real body on the real kind a env answers 409 and runs no SQL at all', async () => {
 	const mod = await load();
 	assert.equal(kindAEnv.PHP_IN_DO, undefined);
 	const db = fakeLeanBridge();
-	const r = await request(mod, db, phpLock(db), 'request-1', { query: '?replace=1' });
+	const r = await request(mod, db, phpLock(db), 'request-1', { query: '?replace=1', lines: DROP_BODY });
 	assert.equal(r.status, 409);
 	assert.match(r.text, /MySQL client connected directly to the provider database/);
 	assert.equal(db.log.ran.length, 0, 'no statement ran: nothing was dropped');
 	assert.equal(db.log.opened, 0, 'no connection was opened');
 });
 
-test('an append load (no replace) is not refused on the real kind a env', async () => {
+test('a body with a DROP and no replace (a plain mysqldump) answers 409 and runs no SQL at all (E1)', async () => {
 	const mod = await load();
 	const db = fakeLeanBridge();
-	const r = await request(mod, db, phpLock(db), 'request-1', { query: '?replace=0&info=1' });
+	const r = await request(mod, db, phpLock(db), 'request-1', { query: '', lines: DROP_BODY });
+	assert.equal(r.status, 409);
+	assert.match(r.text, /MySQL client connected directly to the provider database/);
+	assert.equal(db.log.ran.length, 0, 'no statement ran');
+	assert.equal(db.log.opened, 0);
+	// any case, any position, blanks before it
+	for (const sql of ['drop table if exists `wp_zlx`', '  DROP TABLE IF EXISTS `wp_zlx`']) {
+		const r2 = await request(mod, db, phpLock(db), 'request-2', { query: '', lines: ['CREATE TABLE `wp_zlx` (`a` int)', sql] });
+		assert.equal(r2.status, 409, sql);
+	}
+	assert.equal(db.log.ran.length, 0);
+});
+
+test('an append load with no DROP is not refused on the real kind a env and runs', async () => {
+	const mod = await load();
+	const db = fakeLeanBridge();
+	const r = await request(mod, db, phpLock(db), 'request-1', { query: '?replace=0', lines: DROP_BODY.slice(1) });
 	assert.equal(r.status, 200, r.text);
+	assert.ok(db.log.ran.some((q) => q.startsWith('CREATE TABLE')), 'the statements ran');
+	assert.equal(db.log.ran.some((q) => /DROP/i.test(q)), false);
+	const info = await request(mod, db, phpLock(db), 'request-2', { query: '?replace=0&info=1' });
+	assert.equal(info.status, 200, info.text);
 });
 
 test('a stranger gets 403, never the 409 that would describe the site', async () => {
