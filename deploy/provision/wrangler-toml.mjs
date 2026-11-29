@@ -114,6 +114,7 @@ const ALLOWED_VARS = new Set([
   'OPCACHE_REMOTE', 'SITE_REMOTE', 'REMOTE_FETCH_CAP', 'REMOTE_HOLD_KIB', 'SITE_FETCH_CAP', 'SITE_HOLD_KIB', 'SITE_RETRY_MS',
   'REQUEST_FRAMES', 'WOO_EXTRAS', 'DEMO_LOCK', 'FAULT_INJECT', 'EMAIL_FAULT',
   'OBJECT_CALL_DEADLINE_S', 'OBJECT_START_BY_S', 'OBJECT_DISCONNECT_SHED',
+  'APP_PASSWORD_HEADROOM', 'PRODUCT_HEADROOM', 'COMMENT_HEADROOM', 'NAV_HEADROOM',
 ]);
 // A value must open and close on its own line: strings (basic with backslash escapes, literal), arrays and inline tables
 // balanced, no multi-line strings, no comment.

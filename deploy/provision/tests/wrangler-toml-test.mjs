@@ -131,6 +131,9 @@ ok('A2 a malformed header is refused', frag('obs', '\n[observability\nenabled = 
 // A2 positive: what the shell helpers really emit still passes (the golden cases above), and the listed shapes do too.
 const okPurge = (() => { try { assembleWranglerToml({ ...baseParts, purge_suffix: '\n[[durable_objects.bindings]]\nname = "PURGE_BUDGET"\nclass_name = "PurgeBudget"\nscript_name = "pf-purge-budget"' }); return true; } catch { return false; } })();
 ok('A2 the purge budget binding the helper emits is accepted', okPurge);
+// A2 positive (#1008): the four per-route headroom gates render as vars (lib.sh headroom_off_vars), so the lint must accept them.
+const okGates = (() => { try { assembleWranglerToml({ ...baseParts, ts_vars: 'TURNSTILE_SITEKEY = "k"\nAPP_PASSWORD_HEADROOM = "off"\nPRODUCT_HEADROOM = "off"\nCOMMENT_HEADROOM = "off"\nNAV_HEADROOM = "off"' }); return true; } catch { return false; } })();
+ok('A2 the four headroom gates the helper emits are accepted by the lint (#1008)', okGates);
 // A3: every scalar call site, one escape or refusal each. A hostile value must not reach the output.
 const esc = (over, key) => { try { const t = assembleWranglerToml({ ...baseParts, ...over }); const r = parse(t); return r.status === 0 && JSON.parse(r.stdout).vars[key] !== undefined; } catch { return false; } };
 ok('A3 origin: a hostile value round-trips', esc({ origin: 'https://x/"\\\n[[services]]' }, 'SITE_ORIGIN'));
