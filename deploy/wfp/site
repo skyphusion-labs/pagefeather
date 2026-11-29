@@ -522,7 +522,15 @@ if [ "$cmd" = add ]; then
     SITE_HD_ID=$(hd_create "$s") || { echo "site $s: nothing else was made" >&2; exit 1; }
     export SITE_HD_ID
   fi
-  "$WFP/site.sh" up "$s" || { rc=$?; [ "$SITE_KIND" != a ] || echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; exit "$rc"; }
+  "$WFP/site.sh" up "$s" || { rc=$?
+    if [ "$SITE_KIND" = a ] && [ "$rc" = 42 ]; then
+      # #1545: the grants guard refused the MySQL user. Take every part made so far, read each back gone.
+      echo "site $s: removing every part made so far" >&2
+      "$WFP/site" remove "$s" || { echo "site $s: REFUSED, and the remove did not finish: run deploy/wfp/site remove $s" >&2; exit 1; }
+      echo "site add $s: REFUSED (the MySQL user reaches beyond $MYSQL_DATABASE); every part was removed" >&2
+      exit 2
+    fi
+    [ "$SITE_KIND" != a ] || echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; exit "$rc"; }
   fp=$(site_footprint "$s")
   footprint_present "$fp" || { echo "site $s: not every part is there after the add:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
   # Its scripts bind only its own resources (bindings.py, #35 slice 4).

@@ -130,6 +130,12 @@ if [ "$cmd" = up ]; then
 
   log "site $s: wait for $ORIGIN (the site itself, lib.sh wait_site), then install"
   wait_site "$ORIGIN"
+  # #1545: a kind a add refuses a MySQL user whose grants reach past MYSQL_DATABASE, BEFORE the install writes to it.
+  # Exit 42 tells site add to run the remove (a refusal leaves nothing). Only token-gated paths answer until then.
+  if [ "$SITE_KIND" = a ]; then
+    kind_a_grants_check "$ORIGIN" "$(out spike_token)" || { echo "site $s: the MySQL user is REFUSED (the grants guard, #1545); nothing was installed" >&2; exit 42; }
+    echo "  grants guard: the MySQL user reaches $MYSQL_DATABASE only (read back through the site's Hyperdrive binding)"
+  fi
   # #605: the SAME install check as deploy.sh (deploy/install.sh install_wordpress, #811), so the two cannot drift.
   # The one-read check here stopped a site add whose install had worked (an answer cut off in transit, TAG
   # 11162233) and passed an answer that said installed false. install_wordpress posts until the envelope's out
