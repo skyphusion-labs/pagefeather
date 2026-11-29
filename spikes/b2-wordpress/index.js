@@ -3865,7 +3865,8 @@ export class PhpRuntime extends DurableObject {
 		if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });
 		// #1521 (T1): one event per destructive operator call, and the OPERATOR_DATA_ROUTES switch (operator-routes.mjs). The object
 		// handles the data routes of every PHP_IN_DO site, so it logs and refuses here, after its own token check.
-		{ const refused = operatorGate(req, url, env); if (refused) return refused; }
+		const operatorRefused = operatorGate(req, url, env);
+		if (operatorRefused) return operatorRefused;
 		// MySQL import (#31, #551). The front Worker forwards here when PHP_IN_DO=on,
 		// because this isolate holds the MySQL client (index-a-lean.js). On WfP kind a,
 		// a streamed bulk import crosses the Durable Object request's I/O context and
@@ -4568,7 +4569,10 @@ const site = {
 		if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });
 		// #1521: the worker handles the data routes itself only when PHP does not run in the object (kind a, /_sqlimport);
 		// with PHP_IN_DO=on the object logs the call, so there is one event, not two.
-		if (env.PHP_IN_DO !== 'on') { const refused = operatorGate(req, url, env); if (refused) return refused; }
+		if (env.PHP_IN_DO !== 'on') {
+			const operatorRefused = operatorGate(req, url, env);
+			if (operatorRefused) return operatorRefused;
+		}
 		// #1152: the Worker's build and the cron object's (its /_build answers from the object's own code), so a deploy can
 		// tell whether the cron object moved to the new version. Spike token (the gate above).
 		if (url.pathname === CRON_BUILD_PATH) {

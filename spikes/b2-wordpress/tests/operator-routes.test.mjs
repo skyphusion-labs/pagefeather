@@ -70,19 +70,26 @@ test('the switch: unset and on leave the routes; off and any other value refuse 
 	}
 });
 
+// The gate must be a plain statement pair straight after the token check: the refusal is RETURNED, and nothing (an if
+// (false), a dropped return, a discarded result) stands between. ernst C1: both of those mutants stayed green.
+const SPIKE_CHECK = "if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });";
+function afterSpike(from) {
+	const at = src.indexOf(SPIKE_CHECK, from);
+	assert.ok(at > 0, 'the token check is there');
+	const rest = src.slice(at + SPIKE_CHECK.length);
+	// drop whole comment lines, then the next statement must be the gate
+	return rest.replace(/^(\s*\/\/[^\n]*\n)+/, '\n').replace(/^\s*\n/, '');
+}
 test('index.js runs the gate after the token check in the object and on the worker path that handles the data routes', () => {
 	assert.match(src, /import \{ operatorGate \} from '\.\/operator-routes\.mjs';/);
 	const obj = src.indexOf('async fetch(raw) {');
-	const objSpike = src.indexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });", obj);
-	const objGate = src.indexOf('operatorGate(', obj);
-	const objRoute = src.indexOf("url.pathname === '/_sqlimport'", obj);
-	assert.ok(objSpike > 0 && objGate > objSpike && objGate < objRoute, 'object: the token check, then the gate, then the routes');
+	const objAfter = afterSpike(obj);
+	assert.ok(objAfter.startsWith('\t\tconst operatorRefused = operatorGate(req, url, env);\n\t\tif (operatorRefused) return operatorRefused;\n'), 'object: the gate result is returned, as the next statements after the token check: ' + JSON.stringify(objAfter.slice(0, 120)));
 	const w = src.indexOf('async serve(req, env, ctx)');
-	const wSpike = src.indexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });", w);
-	const wGate = src.indexOf('operatorGate(', w);
-	assert.ok(wSpike > 0 && wGate > wSpike, 'worker: the gate comes after the token check');
-	const guard = src.slice(wGate - 160, wGate + 200);
-	assert.match(guard, /PHP_IN_DO !== 'on'/, 'the worker logs only when it handles the route itself (with PHP_IN_DO=on the object logs it: one event)');
+	const wAfter = afterSpike(w);
+	assert.ok(wAfter.startsWith("\t\tif (env.PHP_IN_DO !== 'on') {\n\t\t\tconst operatorRefused = operatorGate(req, url, env);\n\t\t\tif (operatorRefused) return operatorRefused;\n\t\t}\n"), 'worker: the gate result is returned, logged only when PHP does not run in the object (with PHP_IN_DO=on the object logs it: one event): ' + JSON.stringify(wAfter.slice(0, 160)));
+	const objRoute = src.indexOf("url.pathname === '/_sqlimport'", obj);
+	assert.ok(src.indexOf('operatorGate(', obj) < objRoute, 'object: the gate comes before the routes');
 });
 
 test('the routes the gate guards are the ones index.js serves', () => {

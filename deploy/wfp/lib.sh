@@ -731,6 +731,13 @@ print(json.dumps({k: os.environ.get("RU_"+k.upper(), "") for k in keys}))'
 render_user() { # render_user <site> <origin>
   # #1258: the same refusal as deploy.sh and render-conf.sh. Nothing here renders DEV_LOCAL.
   wp_cli_local_seam_check || return 2
+  # #1521 (ernst D1): OPERATOR_DATA_ROUTES is a deploy/deploy.sh setting. deploy/wfp does not record it, so a later
+  # `site update` without it would turn the routes back on with no message, and a b-dosql render never writes it.
+  # Refused for both kinds rather than half-supported. The kind a render is tracked in #1539.
+  if [ -n "${OPERATOR_DATA_ROUTES:-}" ]; then
+    echo "OPERATOR_DATA_ROUTES is not supported on deploy/wfp (kind a or b-dosql): the setting is not recorded there, so an update would silently turn the data routes back on (#1521, #1539). Use deploy/deploy.sh sites, or leave it unset" >&2
+    return 2
+  fi
   # #1319: a kind a site is approach A: the SAME render deploy.sh uses for variant a (render-conf.sh, RENDER_WFP=1).
   if [ "${SITE_KIND:-b-dosql}" = a ]; then render_user_a "$@"; return $?; fi
   # #1364: the per-query bound is the Hyperdrive bridges. A b-dosql site has no such query.
