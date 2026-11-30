@@ -3871,7 +3871,7 @@ export class PhpRuntime extends DurableObject {
 		// updates through this route are unavailable there too. No client (b-dosql,
 		// SQLite in the object): sqlImport answers 404, as before. The token was checked
 		// above; sqlImport checks it again. The prefix rule is unchanged.
-		if (url.pathname === '/_sqlimport' && env.PHP_IN_DO === 'on' && env.DB_IN_DO !== 'on') {
+		if (url.pathname === '/_sqlimport' && env.PHP_IN_DO === 'on' && env.DB_IN_DO !== 'on' && !(req.method === 'GET' && url.searchParams.get('grants') === '1')) {
 			return new Response('bulk MySQL import through /_sqlimport is unavailable on this approach A deployment; use a MySQL client connected directly to the provider database. See deploy/import/README.md#approach-a-on-wfp', { status: 409, headers: { 'cache-control': 'no-store' } });
 		}
 		if (url.pathname === '/_sqlimport') return sqlImport(req, env, url, dbHandler);

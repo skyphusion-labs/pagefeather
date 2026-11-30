@@ -159,6 +159,28 @@ hd_delete() {
   gone "Hyperdrive config $(hd_name "$s") ($id)" "/hyperdrive/configs/$id"
 }
 
+# kind_a_grants_check <origin> <token>: the grants guard (#1545). GET /_sqlimport?grants=1 answers, through the site's
+# Hyperdrive binding, the grants of the MySQL user the site connects as and its DATABASE(); grants_check.py refuses a
+# user that reaches any schema but MYSQL_DATABASE. FAIL CLOSED: a timeout, a 404, a 409, any non-200 or a body that
+# is not JSON is a refusal (exit 1). Only 5xx and no answer are retried (a cold boot), three tries 10 s apart.
+# The token reaches curl through -K on stdin, never argv. The reply goes to a mode-600 temp file and is removed.
+kind_a_grants_check() {
+  local origin=$1 token=$2 f code try=0 rc=1
+  f=$(mktemp); chmod 600 "$f"
+  while [ "$try" -lt 3 ]; do
+    try=$((try + 1))
+    code=$(printf 'header = "x-spike-token: %s"\n' "$token" | curl -s -K - -m 90 -A wp-on-cf-grants/1 -o "$f" -w '%{http_code}' "$origin/_sqlimport?grants=1") || code=000
+    case "$code" in 5*|000) [ "$try" -lt 3 ] && { sleep "${GRANTS_RETRY_S:-10}"; continue; } ;; esac
+    break
+  done
+  if [ "$code" != 200 ]; then
+    echo "grants guard: GET /_sqlimport?grants=1 answered HTTP $code after $try tries; the grants could not be read, so the site is refused (fail closed)" >&2
+  else
+    python3 -I "$WFP/grants_check.py" "$MYSQL_DATABASE" < "$f" && rc=0
+  fi
+  rm -f "$f"
+  return "$rc"
+}
 # kind_a_refuse <site>: after site_vars. restore and schedule are b-dosql's: they restore the object's own
 # SQLite, or arm its snapshot cron. A kind a site's data is the owner's MySQL, so each is refused before any
 # step. site import is allowed for kind a: it runs deploy/import.sh with VARIANT=a (Hyperdrive /_sqlimport),
