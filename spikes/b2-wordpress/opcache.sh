@@ -11,7 +11,13 @@ cd "$(dirname "$0")"
 # shellcheck source=local-creds.sh
 . ./local-creds.sh
 local_creds
-# PROFILE_HOT=1 (#582 M2b stage 5, opt-in, a lazy-body engine only): after the priming below, a SECOND pass runs the
+# #1556: the pinned lean engine is a lazy-body engine, so a plain build profiles the hot set (PROFILE_HOT defaults to 1
+# for it). An explicit PROFILE_HOT (0 or 1) wins. Without this a site built from main had lazy bodies and an EMPTY hot set
+# (live /_mem: hot_scripts 0, hot_loads 0), which is not the measured configuration.
+# shellcheck source=engine.sh
+. ./engine.sh
+PROFILE_HOT=${PROFILE_HOT:-$(engine_profile_default "$(sed -n "s/^export const PHP_ENGINE = '\\(.*\\)';$/\\1/p" vendor/engine.mjs 2>/dev/null)")}
+# PROFILE_HOT=1 (#582 M2b stage 5, opt-in except for the pinned lean engine, #1556, a lazy-body engine only): after the priming below, a SECOND pass runs the
 # same pages on the zip it made, with opcache.pagefeather_profile=1. Each body the lazy load reads is recorded, and
 # each script's set goes into <bin>.hot beside its .bin, in the runtime's file cache; the second dump ships both.
 # opcache.pagefeather_lazy_unit=hot then loads that hot set in one read. (No observer: one would change the system

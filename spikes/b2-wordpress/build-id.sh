@@ -9,6 +9,8 @@
 #   -e<8 hex>   PF_ENGINE_JS and PF_ENGINE_WASM: another engine (the lean engine, #592), the sha256 of
 #               the two files, so a lean and an npm build of one sha never share an id and an update
 #               that would drop the engine is not skipped as "already at build" (#642). npm: nothing;
+#   -hot        the hot-set profile pass runs (PROFILE_HOT, which defaults to on for the pinned lean engine, #1556): the
+#               same sha with and without a hot set are different builds, and an update must not skip one as "already at build";
 #   -c<8 hex>   the content inputs (PLUGINS, IMPORT_*), content-id.py, when any is set;
 #   -wpcli      WP_CLI_ENDPOINT=on: site.zip holds wp-cli.phar (#1258). Without this, an update
 #               that only turns the endpoint on would skip the upload as "already at build".
@@ -30,6 +32,8 @@ engine_resolve || exit 2
 # #827: the tag comes from engine_tag, the one computation prepare.sh and build.sh also use.
 e=$(engine_tag) || exit 2
 [ "$e" = npm ] || id="$id-$e"
+# #1556: the hot profile is part of the id, so /_mem, site update and a result row can say which config ran.
+[ "${PROFILE_HOT:-$(engine_profile_default "$PHP_ENGINE_RESOLVED")}" != 1 ] || id="$id-hot"
 # #1258: before -c and -wooprimed, so the content tail deploy/wfp matches is unchanged.
 [ "${WP_CLI_ENDPOINT:-}" != on ] || id="$id-wpcli"
 # The static files build.sh moved to build/public count too (a JS-only content change, #385 follow-up).
