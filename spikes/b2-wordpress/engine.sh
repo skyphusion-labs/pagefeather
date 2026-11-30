@@ -75,6 +75,12 @@ engine_tag() {
     echo npm
   fi
 }
+# engine_profile_default <engine name>: 1 for the pinned lean engine (PHP_ENGINE_RESOLVED, or the PHP_ENGINE of
+# vendor/engine.mjs), else 0 (#1556). The pinned lean engine has lazy bodies, so a plain build runs the hot-set profile
+# pass (opcache.sh PROFILE_HOT) and a site built from main gets the split with a hot set, not lazy bodies with an empty
+# one. npm and custom engines are not known to be lazy-body engines (the pass fails on one that is not), so they keep 0.
+# An explicit PROFILE_HOT wins. build-id.sh and opcache.sh both ask this, so the id and the build agree.
+engine_profile_default() { if [ "${1:-}" = lean ]; then echo 1; else echo 0; fi; }
 # engine_mjs: vendor/engine.mjs as prepare.sh writes it: the name, the default recycle line (index.js reads both) and
 # the tag (#827).
 engine_mjs() {

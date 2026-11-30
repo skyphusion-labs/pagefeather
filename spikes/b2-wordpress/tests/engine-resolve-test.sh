@@ -84,5 +84,14 @@ echo "4. the real engine.lock"
   . "$HERE/engine.lock"
   [ "$PHP_ENGINE_DEFAULT" = lean ] && [[ "$LEAN_WASM_SHA256" =~ ^[0-9a-f]{64}$ ]] && [[ "$LEAN_JS_SHA256" =~ ^[0-9a-f]{64}$ ]] && [[ "$LEAN_BASE_URL" == https://* ]] && [[ "$LEAN_BASE_URL" == *"$LEAN_TAG" ]] && [[ "$LEAN_WASM_ASSET$LEAN_JS_ASSET$LEAN_TAG" != *[Pp][Hh][Pp]* ]]
 ); ok "it pins lean by two sha256 values, at an https URL named by its tag, and no published name says PHP" "$([ $? = 0 ] && echo 1 || echo 0)"
+# #1556: the hot-set profile pass is the default for the pinned lean engine only; an explicit PROFILE_HOT is opcache.sh's to honour.
+printf "export const PHP_ENGINE = 'lean';\nexport const ENGINE_TAG = 'e12345678';\n" > "$T/lean.mjs"
+printf "export const PHP_ENGINE = 'npm';\nexport const ENGINE_TAG = 'npm';\n" > "$T/npm.mjs"
+printf "export const PHP_ENGINE = 'custom';\n" > "$T/custom.mjs"
+ok "engine_profile_default: the pinned lean engine profiles (1)" "$( . "$T/eng/engine.sh"; [ "$(engine_profile_default lean)" = 1 ] && echo 1 || echo 0)"
+ok "engine_profile_default: npm does not (0)" "$( . "$T/eng/engine.sh"; [ "$(engine_profile_default npm)" = 0 ] && echo 1 || echo 0)"
+ok "engine_profile_default: a custom engine does not (0)" "$( . "$T/eng/engine.sh"; [ "$(engine_profile_default custom)" = 0 ] && echo 1 || echo 0)"
+ok "engine_profile_default: no engine name: 0, never a guess" "$( . "$T/eng/engine.sh"; [ "$(engine_profile_default "")" = 0 ] && echo 1 || echo 0)"
+ok "opcache.sh and build-id.sh both take the PROFILE_HOT default from engine_profile_default (the id says -hot exactly when the pass runs)" "$(grep -q 'PROFILE_HOT=${PROFILE_HOT:-$(engine_profile_default' "$HERE/opcache.sh" && grep -q 'engine_profile_default "$PHP_ENGINE_RESOLVED"' "$HERE/build-id.sh" && echo 1 || echo 0)"
 echo "$fails failing case(s)"
 exit $((fails > 0))
