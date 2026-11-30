@@ -3,7 +3,7 @@
 opcache-remote.py with lazy-body files: the head and the hot bodies of a script go in the BOOT pack, its cold bodies in a
 COLD pack that comes after every boot pack; the index gives the ranges; joining the pieces by those ranges gives the file
 back, byte for byte; a file the plan cannot read stays whole; REMOTE_SPLIT=off keeps every file whole."""
-import hashlib, json, os, struct, subprocess, sys, tempfile, zipfile
+import hashlib, json, os, struct, subprocess, sys, tempfile, zipfile, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACK = os.path.join(HERE, '..', 'opcache-remote.py')
@@ -17,17 +17,19 @@ def ok(label, cond):
     fails += 0 if cond else 1
 
 HDR = 88
-def make(seed, n=4, boff=400, span=100, strs=50, sstr=30, hck=0xABCD1234):
+def make(seed, n=4, boff=400, span=100, strs=50, sstr=30, hck=0xABCD1234, trailer=8):
     mem = boff + n * span; bstr = n * sstr
-    head = bytearray((i * 7 + seed) & 0xFF for i in range(boff))
-    d0 = boff - n * S.ENTRY
-    for k in range(n):
-        struct.pack_into('<5I', head, d0 + k * S.ENTRY, boff + k * span, span, k * sstr, sstr, 1000 + k)
     tail = b''.join(bytes([(0x40 + k + seed) & 0xFF]) * span for k in range(n))
+    bs = b''.join(bytes([(0x60 + k + seed) & 0xFF]) * sstr for k in range(n))
+    head = bytearray((i * 7 + seed) & 0xFF for i in range(boff))
+    d0 = boff - trailer - n * S.ENTRY
+    for k in range(n):
+        ad = zlib.adler32(bs[k * sstr:(k + 1) * sstr], zlib.adler32(tail[k * span:(k + 1) * span])) & 0xFFFFFFFF
+        struct.pack_into('<5I', head, d0 + k * S.ENTRY, boff + k * span, span, k * sstr, sstr, ad)
     hdr = bytearray(HDR); hdr[:8] = b'OPCACHE\0'
     struct.pack_into('<III', hdr, 40, mem, strs, 24); struct.pack_into('<II', hdr, 68, boff, n * span)
     struct.pack_into('<I', hdr, 76, bstr); struct.pack_into('<II', hdr, 80, hck, 0)
-    return bytes(hdr) + bytes(head) + tail + bytes([0x20]) * strs + b''.join(bytes([(0x60 + k + seed) & 0xFF]) * sstr for k in range(n))
+    return bytes(hdr) + bytes(head) + tail + bytes([0x20]) * strs + bs
 def hotfile(hck, n, idx):
     return S.HOT_MAGIC + struct.pack('<III', hck, n, len(idx)) + struct.pack('<%dI' % len(idx), *idx)
 

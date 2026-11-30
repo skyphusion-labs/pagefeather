@@ -101,12 +101,16 @@ def main():
     boot, cold = Packer('oc'), Packer('ocold')
     cold_jobs = []  # (name, bytes) in script order
     n_split = n_whole = hot_bytes = cold_bytes = head_bytes = 0
+    reasons = {}
     for n in order:
         data = src.read(entries[n])
         plan = None
         if split_on and n.endswith('.bin'):
             hot = src.read(entries[n + '.hot']) if (n + '.hot') in entries else None
-            plan = SEG.plan(data, hot)
+            why = []
+            plan = SEG.plan(data, hot, why)
+            if plan is None and why:
+                reasons[why[0]] = reasons.get(why[0], 0) + 1
         pk = boot.group()
         if plan is None:
             boot.add(n, data)
@@ -132,8 +136,9 @@ def main():
         cold.add(n + '#c', blob)
     cold.close()
     if n_split:
-        print('opcache split (#582 E2): %d files split (head %.2f MiB, hot %.2f MiB, cold %.2f MiB uncompressed), %d kept whole' % (
-            n_split, head_bytes / 1048576, hot_bytes / 1048576, cold_bytes / 1048576, n_whole))
+        print('opcache split (#582 E2): %d files split (head %.2f MiB, hot %.2f MiB, cold %.2f MiB uncompressed), %d kept whole%s' % (
+            n_split, head_bytes / 1048576, hot_bytes / 1048576, cold_bytes / 1048576, n_whole,
+            (' (' + ', '.join('%s: %d' % kv for kv in sorted(reasons.items())) + ')') if reasons else ''))
     d = os.path.dirname(zpath)
     idx = {'id': build_id, 'packs': packs, 'files': files}
     zipfile.ZipFile(zpath, 'w').close()

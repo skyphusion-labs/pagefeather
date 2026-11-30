@@ -5,9 +5,10 @@
 #
 #   profile-pages.sh <port>        (the local dev server, local-spike-token, local-spike-password)
 #
-# What it walks, logged in as admin: the admin screens of a store (the dashboard, the post and product lists, the editor
-# of a post, a page and a product, a new post and a new product, WooCommerce settings and orders, plugins, themes,
-# media, comments, users, profile, general settings), then the front page, a post, the shop and a product as a visitor.
+# What it walks, logged in as admin: the screens an editor of a store works in (the dashboard, the post and product lists, the
+# editor of a post and of a product, a new post and a new product, the profile), then the front: a post, the shop, a product.
+# The hot set is the UNION of the bodies these pages call, so the list is short on purpose: every page added makes every
+# boot carry more bodies. Add a page here only for a screen the site is judged on.
 # It makes one product (REST) when the build has none, so the product editor opens. It fails loud: a page that answers
 # 5xx stops the build, because a hot set profiled on an error page is a hot set of the error page.
 set -euo pipefail
@@ -36,13 +37,10 @@ if [ -z "$PID" ]; then
 fi
 [ -n "$PID" ] || { echo "profile-pages: STOP: no product to open in the editor (WooCommerce is not active?)" >&2; exit 1; }
 for pass in 1 2; do
-  for path in /wp-admin/ /wp-admin/edit.php /wp-admin/edit.php?post_type=page '/wp-admin/edit.php?post_type=product' \
-    /wp-admin/post-new.php '/wp-admin/post-new.php?post_type=page' '/wp-admin/post-new.php?post_type=product' \
+  for path in /wp-admin/ /wp-admin/edit.php '/wp-admin/edit.php?post_type=product' \
+    /wp-admin/post-new.php '/wp-admin/post-new.php?post_type=product' \
     '/wp-admin/post.php?post=1&action=edit' "/wp-admin/post.php?post=$PID&action=edit" \
-    /wp-admin/upload.php /wp-admin/edit-comments.php /wp-admin/plugins.php /wp-admin/themes.php /wp-admin/users.php /wp-admin/profile.php \
-    /wp-admin/options-general.php '/wp-admin/admin.php?page=wc-settings' '/wp-admin/admin.php?page=wc-status' \
-    '/wp-admin/edit-tags.php?taxonomy=category' '/wp-admin/edit-tags.php?taxonomy=product_cat&post_type=product' \
-    '/?post_type=product' /?p=1 /shop/ "/?p=$PID"; do
+    /wp-admin/profile.php '/?post_type=product' /?p=1 /shop/ "/?p=$PID"; do
     get "$path"
   done
 done > "${PROFILE_PAGES_LOG:-build/profile-pages.log}"
