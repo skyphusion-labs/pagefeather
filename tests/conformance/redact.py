@@ -6,6 +6,9 @@ credentials in two shapes:
   - URL userinfo:  https://admin:<password>@host/...   becomes   https://admin:***@host/...
   - an Authorization header, in any quoting:  Authorization: Basic <token>  /  'authorization': 'Basic <token>'  /
     "authorization":"Bearer <token>"   becomes   ... Basic ***  (or Bearer ***)
+  - a WordPress auth cookie (#1573: a dead admin cookie was committed in a report once): the value of
+    wordpress_logged_in_<hash>=, wordpress_sec_<hash>= (and other wordpress_*_<hash>=), wp-settings-<n>= and
+    wp-settings-time-<n>=, and the whole value of a Cookie or Set-Cookie header, becomes ***.
 Usage: redact.py <file or directory>...  Directories are walked. A binary file (a NUL in its first 8 KiB, or a
 zip/png/webm/jpeg/gz) is left untouched: a trace.zip cannot be redacted without rewriting it, so traces stay on the
 laptop (docs/conformance.md). Prints one summary line. Exit 0, or 2 when a path is missing (a collect step must STOP).
@@ -16,6 +19,10 @@ import sys
 
 URL = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@\"'<>]+):([^@\s\"'<>/]+)@")
 AUTH = re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?\s*(?:basic|bearer)\s+)([A-Za-z0-9+/=._~-]{4,})")
+COOKIE_NAMED = re.compile(r"(\bwordpress_[a-z_]*?_?[0-9a-f]{16,}=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
+COOKIE_SETTINGS = re.compile(r"(\bwp-settings(?:-time)?-\d+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
+COOKIE_HDR = re.compile(r"(?i)(\b(?:set-)?cookie[\"']?\s*[:=]\s*[\"']?)([^\"'\r\n]{4,})")
+COOKIE_PAIR = re.compile(r"([A-Za-z0-9_.%-]+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 BINARY_EXT = (".zip", ".png", ".webm", ".jpg", ".jpeg", ".gz", ".tgz")
 
 
@@ -23,7 +30,17 @@ def redact_text(s):
     """Returns (text, count). Only the secret part changes; a clean text comes back identical."""
     s, a = URL.subn(lambda m: m.group(1) + m.group(2) + ":***@", s)
     s, b = AUTH.subn(lambda m: m.group(1) + "***", s)
-    return s, a + b
+    s, c = COOKIE_NAMED.subn(lambda m: m.group(1) + "***", s)
+    s, d = COOKIE_SETTINGS.subn(lambda m: m.group(1) + "***", s)
+    # every name=value pair of a Cookie or Set-Cookie header loses its value; the names stay, so the shape is readable
+    e = 0
+    def hdr(m):
+        nonlocal e
+        v, k = COOKIE_PAIR.subn(lambda q: q.group(1) + "***", m.group(2))
+        e += k
+        return m.group(1) + v
+    s = COOKIE_HDR.sub(hdr, s)
+    return s, a + b + c + d + e
 
 
 def is_binary(path):
