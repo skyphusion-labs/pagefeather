@@ -134,12 +134,16 @@ jobs:
         run: bash deploy/tests/install-retry-test.sh
       - name: Dialect tests
         run: php spikes/b2-wordpress/tests/dialect-test.php
+      - name: The browser installer is refused, and the operator's install is not
+        # The real php/wp-config.php on PHP's built-in server. A copy with the gate cut out must RUN the installer.
+        run: php spikes/b2-wordpress/tests/installer-gate-test.php
       - name: Engine tests that ran in no workflow (#1010)
         # Each was checked by a mutation: with its code under test broken, the test exits non-zero.
         run: |
           php spikes/b2-wordpress/tests/comment-rest-headroom-test.php
           php spikes/b2-wordpress/tests/wp-mail-queue-test.php
           node --test spikes/b2-wordpress/tests/slash-path.test.mjs
+          node --test spikes/b2-wordpress/tests/php-source-guard.test.mjs
           node --test spikes/b2-wordpress/tests/purge-after-php.test.mjs
           node --test spikes/b2-wordpress/tests/template-boot.test.mjs
           node --test spikes/b2-wordpress/tests/ocv-missing.test.mjs

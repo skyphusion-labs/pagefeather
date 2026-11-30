@@ -32,6 +32,7 @@ import { turnstileEnabled, turnstileForms, sanitizeSiteKey, verifyToken, siteHos
 import { analyticsEnabled, recordPageview } from './analytics.mjs';
 import { cfBridgeEnabled, aiEmbedOp, vectorizeOp } from './cf-bridge.mjs';
 import { demoLocked, lockDefines } from './site-lock.mjs';
+import { phpSourcePath, strictIsFile } from './php-source-guard.mjs';
 import { exportRequest } from './mysql-export.mjs';
 import { perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore, serverTimingPhp } from './perf-headers.mjs';
 import * as pageVersions from './page-versions.mjs';
@@ -2393,6 +2394,10 @@ async function boot(origin) {
 	const tCheck1 = Date.now(); // #1022 E2: after the self-check
 	php.onMessage(handleMessage);
 
+	// The handler sends any existing file whose spelled path does not end in .php as a static file. A path is a file
+	// for it only under the file's own name, so a spelling the file system forgives never yields PHP source
+	// (php-source-guard.mjs; the second layer behind phpSourcePath in the request path).
+	php.isFile = strictIsFile(php[__private__dont__use].FS, php.isFile.bind(php));
 	const handler = new PHPRequestHandler({
 		php,
 		documentRoot: DOCROOT,
@@ -5304,6 +5309,9 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				const tail = out.length > 6000 ? out.slice(-6000) : out;
 				return Response.json({ bootMs, ms: Date.now() - t0, out: tail, errors: String(errors).slice(0, 4000), d1: delta() });
 			}
+			// A path that names a PHP file but does not end in .php (a slash, %2F, a backslash or a NUL after the name) is
+			// refused here: the request handler below would send the file's SOURCE as a static file (php-source-guard.mjs).
+			if (phpSourcePath(url.pathname)) return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } });
 			const headers = {};
 			req.headers.forEach((v, k) => (headers[k] = v));
 			// The operator switches PHP reads (the AST-cache bypass #173, the object cache off, the memory trace and its

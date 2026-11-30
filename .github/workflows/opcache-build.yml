@@ -21,7 +21,9 @@ permissions:
 jobs:
   opcache-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 60: the job ran 44 min 31 s to 44 min 48 s on three heads on 2026-11-30 (runs 46392105111, 46372120946,
+    # 46365285362), and php-source-layers-e2e.sh adds about 30 s, so 45 cancelled the remote-pack steps (run 46393423626).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -106,9 +108,11 @@ jobs:
         # wp_mail_failed with its reason, so WordPress and its mail logs see it; a delivered one stays true.
         # wc-route-defer-e2e.sh (#768): WooCommerce's REST routes deferred, never removed: post-new.php's peak at least
         # 8 MiB lower, the editor preload, /wc/v3, the full index and a wc-admin page identical, deferred 13/13.
+        # php-source-layers-e2e.sh: PHP source is never sent, and the filter and the file system wrap each hold alone;
+        # with neither, the probe must see the source (php-source-guard.mjs).
         working-directory: spikes/b2-wordpress
         run: |
-          for t in tests/recycle-stack-e2e.sh tests/recycle-loop-e2e.sh tests/boot-race-e2e.sh tests/boot-gate-e2e.sh tests/spare-persist-e2e.sh tests/runcron-boot-e2e.sh tests/rest-list-memory-e2e.sh tests/false-404-e2e.sh tests/failed-read-rollback-e2e.sh tests/stranded-frame-e2e.sh tests/a-cron-e2e.sh tests/stale-lock-e2e.sh tests/frame-r2-orphan-e2e.sh tests/email-retry-e2e.sh tests/cron-idle-e2e.sh tests/deploy-flow-e2e.sh tests/wc-route-defer-e2e.sh tests/a-as-drain-e2e.sh tests/mail-truth-e2e.sh; do
+          for t in tests/recycle-stack-e2e.sh tests/php-source-layers-e2e.sh tests/recycle-loop-e2e.sh tests/boot-race-e2e.sh tests/boot-gate-e2e.sh tests/spare-persist-e2e.sh tests/runcron-boot-e2e.sh tests/rest-list-memory-e2e.sh tests/false-404-e2e.sh tests/failed-read-rollback-e2e.sh tests/stranded-frame-e2e.sh tests/a-cron-e2e.sh tests/stale-lock-e2e.sh tests/frame-r2-orphan-e2e.sh tests/email-retry-e2e.sh tests/cron-idle-e2e.sh tests/deploy-flow-e2e.sh tests/wc-route-defer-e2e.sh tests/a-as-drain-e2e.sh tests/mail-truth-e2e.sh; do
             if ! "$t"; then echo "::error::$t failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1; fi
           done
           for arm in "" "SELF_OFF=1" "FATAL=1"; do
