@@ -95,4 +95,16 @@ with tempfile.TemporaryDirectory() as d:
 with tempfile.TemporaryDirectory() as d:
     b, r, idx = build(d, split='off')
     ok('REMOTE_SPLIT=off: every file whole, no cold pack, [pack, size] everywhere', r.returncode == 0 and all(len(v) == 2 for v in idx['files'].values()) and not any(p['name'].startswith('ocold-') for p in idx['packs']))
+with tempfile.TemporaryDirectory() as d:
+    b, r, idx = build(d, split=None)
+with tempfile.TemporaryDirectory() as d:
+    # REMOTE_COLD_PACK_KIB=0: every script's cold entry gets its own cold pack (a miss costs one script's cold bytes, not a megabyte)
+    env0 = dict(os.environ); os.environ['REMOTE_COLD_PACK_KIB'] = '0'
+    try:
+        b, r, idx = build(d)
+    finally:
+        os.environ.clear(); os.environ.update(env0)
+    ncold = sum(1 for p in idx['packs'] if p['name'].startswith('ocold-'))
+    nscripts_with_cold = sum(1 for n, f in idx['files'].items() if len(f) == 3 and 'c' in f[2])
+    ok('REMOTE_COLD_PACK_KIB=0: one cold pack per script that has cold bodies (%d packs for %d scripts)' % (ncold, nscripts_with_cold), ncold == nscripts_with_cold and ncold >= 2)
 sys.exit(1 if fails else 0)

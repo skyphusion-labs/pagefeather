@@ -64,8 +64,8 @@ def main():
 
     class Packer:
         """Zip packs of about `limit` bytes, named <prefix>-<n>.zip, numbered on in the shared packs list."""
-        def __init__(self, prefix):
-            self.prefix, self.cur, self.curz = prefix, None, None
+        def __init__(self, prefix, size=None):
+            self.prefix, self.cur, self.curz, self.size = prefix, None, None, size if size is not None else limit
 
         def close(self):
             if self.curz is not None:
@@ -83,7 +83,7 @@ def main():
 
         def group(self):
             """A new group of entries (one script's) goes into one pack: the pack is closed first when it is full."""
-            if self.curz is None or self.cur.tell() >= limit:
+            if self.curz is None or self.cur.tell() >= self.size:
                 self.close()
                 self.cur = io.BytesIO()
                 self.curz = zipfile.ZipFile(self.cur, 'w', zipfile.ZIP_DEFLATED, compresslevel=6)
@@ -98,7 +98,11 @@ def main():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I does not put the script's directory on the path
     import opcache_segments as SEG
     split_on = os.environ.get('REMOTE_SPLIT', 'on') != 'off'
-    boot, cold = Packer('oc'), Packer('ocold')
+    # The cold packs are SMALL (REMOTE_COLD_PACK_KIB, default 128): a cold body is called rarely and a call fetches its whole pack, so
+    # the pack size is the cost of one miss. Measured on pfbwk (2026-11-29): 5.5 cold packs of about 1 MiB per boot, every cold pack
+    # touched by almost every boot, from misses scattered over many scripts.
+    cold_limit = int(os.environ.get('REMOTE_COLD_PACK_KIB', '128')) * 1024
+    boot, cold = Packer('oc'), Packer('ocold', cold_limit)
     cold_jobs = []  # (name, bytes) in script order
     n_split = n_whole = hot_bytes = cold_bytes = head_bytes = 0
     reasons = {}
