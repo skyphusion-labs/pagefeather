@@ -12,6 +12,7 @@ pinned lean engine by default (#771, #1027) and uses `engine/notices/lean-bundle
 for that. `PHP_ENGINE=npm` is this Playground engine, and it uses these files.
 
 `lean/NOTICE` and `lean/SOURCE` describe the custom build, variant s1-lean.
+The variant they name is the lock's `LEAN_VARIANT` (`engine.lock` or `engine-next.lock`): `package-notices.sh` writes it in (#1556), so a lean-lazy release says `s1-lean-lazy`. The committed text says s1-lean, which `licenses.py` generates.
 The lean prerelease calls `package-notices.sh <release-dir> "" lean`. That
 SOURCE names `engine/` at the release tag, the pins and licence texts in
 `engine/licenses.tsv`, and `.github/workflows/pagefeather-engine.yml`. Both
