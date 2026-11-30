@@ -77,8 +77,20 @@ export function createFetchBudget({ soft = REMOTE_FETCH_CAP, hard = SITE_FETCH_C
 //   budget of its own at `cap` (the #565 shape), reset by endRequest.
 // retries/retryDelayMs/sleep: a failed fetch is tried again `retries` times after a fixed delay
 //   (site: 1, so one transient ASSETS hiccup is not a 500). Each retry is counted, and needs budget.
+// A pack fetch is bounded (pagefeather#1549): workerd may drop a promise so it never settles, and a request awaiting it would hang
+// with no log line. On expiry the fetch REJECTS naming the pack and the limit: the existing failure path (logged, EIO to PHP, the
+// pack failed for this request only) takes over, and the next request fetches again. 0 turns it off.
+export const REMOTE_FETCH_TIMEOUT_MS = 15000;
+function withTimeout(promise, ms, what) {
+	if (!(ms > 0)) return promise;
+	let timer;
+	const limit = new Promise((_, reject) => {
+		timer = setTimeout(() => reject(new Error(what + ' did not finish within ' + ms + ' ms')), ms);
+	});
+	return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE_FETCH_CAP, holdBytes = REMOTE_HOLD_BYTES, log = () => {}, prefix = 'rf', budget = null, limit = 'soft', retries = 0, retryDelayMs = 50, sleep = realSleep }) {
+export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE_FETCH_CAP, holdBytes = REMOTE_HOLD_BYTES, log = () => {}, prefix = 'rf', budget = null, limit = 'soft', retries = 0, retryDelayMs = 50, fetchTimeoutMs = REMOTE_FETCH_TIMEOUT_MS, sleep = realSleep }) {
 	// packNo -> Map(name -> entry), this request only. A Map keeps insertion order: the first key is
 	// the least recently used pack (touch() moves a pack to the end).
 	const held = new Map();
@@ -132,7 +144,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		return new Error('remote fetch cap ' + (lim === 'hard' ? bud.hard : bud.soft) + ' reached');
 	}
 	async function fetchChecked(pk) {
-		const bytes = await fetchPack(pk.name);
+		const bytes = await withTimeout(fetchPack(pk.name), fetchTimeoutMs, pk.name);
 		if (bytes.length !== pk.bytes) throw new Error(pk.name + ': ' + bytes.length + ' bytes, the index says ' + pk.bytes);
 		const h = await sha256hex(bytes);
 		if (h !== pk.sha256) throw new Error(pk.name + ': SHA-256 mismatch');

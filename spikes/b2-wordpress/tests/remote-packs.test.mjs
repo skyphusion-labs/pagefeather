@@ -267,3 +267,26 @@ test('a stale fetch that rejects after its request ended is not an unhandled rej
 		process.off('unhandledRejection', onUnhandled);
 	}
 });
+
+test('a pack fetch that never settles is cut at the limit: the open rejects naming the pack, nothing stays pending, the next request fetches again (pagefeather#1549)', async () => {
+	const stats = {}; const logs = []; let hang = true; const fetched = [];
+	const r = createRemotePacks({ index, parse, stats, holdBytes: 3000, fetchTimeoutMs: 40, log: (o) => logs.push(o),
+		fetchPack: (name) => { fetched.push(name); return hang ? new Promise(() => {}) : Promise.resolve(bytes[Number(name.slice(3, 4))].slice()); } });
+	const t0 = Date.now();
+	await assert.rejects(open(r, 'f1'), /oc-1\.zip did not finish within 40 ms/);
+	assert.ok(Date.now() - t0 < 2000, 'the request is released, not hung');
+	assert.equal(stats.rfFail, 1);
+	assert.ok(logs.some((l) => l.fail && l.fail.includes('oc-1.zip')), 'the failure is logged and names the pack');
+	r.endRequest();
+	hang = false;
+	await open(r, 'f1');
+	assert.ok(r.data('f1'), 'the next request fetches again and holds the pack');
+	assert.deepEqual(fetched, ['oc-1.zip', 'oc-1.zip']);
+});
+
+test('a fetch timeout of 0 turns the limit off (the old behavior)', async () => {
+	const stats = {};
+	const r = createRemotePacks({ index, parse, stats, holdBytes: 3000, fetchTimeoutMs: 0, fetchPack: async (name) => { await new Promise((x) => setTimeout(x, 60)); return bytes[Number(name.slice(3, 4))].slice(); } });
+	await open(r, 'f0');
+	assert.ok(r.data('f0'));
+});
