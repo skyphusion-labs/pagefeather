@@ -77,6 +77,35 @@ for path in /wp-admin/ /wp-admin/post-new.php '/wp-admin/post-new.php?post_type=
     echo "$code $pass $path" >> build/file-trace-admin.log
   done
 done
+# #582 E2: the first request of a fresh isolate is often a REST call of the admin app (measured on pfbwk: 22 of 26 traced boots began
+# with /index.php?rest_route=...). Each route of profile-rest-routes.txt boots a fresh runtime too, cold then warm, so the boot
+# order of the packs (opcache-remote.py) follows REST-first boots as well as page-first ones, and they share their first packs.
+NONCE=$(bcurl -s -b "$J" "$B/wp-admin/admin-ajax.php?action=rest-nonce")
+while IFS= read -r route; do
+  [ -n "$route" ] || continue
+  bcurl "${ST[@]}" -s -o /dev/null -H 'x-runtime-recycle: force' "$B/?nocache=ft$RANDOM"
+  for pass in cold warm; do
+    code=$(bcurl -s -b "$J" -H "X-WP-Nonce: $NONCE" -o /dev/null -w '%{http_code}' "$B/?rest_route=$route")
+    echo "$code $pass REST $route" >> build/file-trace-admin.log
+  done
+done < profile-rest-routes.txt
+# ... and the admin-ajax calls of the product editor (profile-ajax.sh), each on a fresh runtime too
+# shellcheck source=profile-ajax.sh
+. ./profile-ajax.sh
+FT_PID=$(bcurl -s -b "$J" -H "X-WP-Nonce: $NONCE" "$B/?rest_route=/wc/v3/products&per_page=1&_fields=id" | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin); print(d[0]["id"] if d else "")
+except Exception:
+    print("")')
+if [ -n "$FT_PID" ]; then
+  pf_ajax_init "$FT_PID"
+  for call in heartbeat permalink variations; do
+    bcurl "${ST[@]}" -s -o /dev/null -H 'x-runtime-recycle: force' "$B/?nocache=ft$RANDOM"
+    for pass in cold warm; do
+      pf_ajax_call "$call" >> build/file-trace-admin.log || true
+    done
+  done
+fi
 rm -f "$J"
 bcurl "${ST[@]}" -sf "$B/_trace" > build/file-trace.json
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['on'], 'FILE_TRACE was not on'; print('file-trace.json:', len(d['requests']), 'requests,', d['dropped'], 'dropped')" build/file-trace.json

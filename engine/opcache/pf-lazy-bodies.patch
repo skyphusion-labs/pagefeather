@@ -636,7 +636,7 @@ index 8afc4a43..5758ccde 100644
  	efree(mem);
  	if (zend_file_cache_flock(fd, LOCK_UN) != 0) {
  		zend_accel_error(ACCEL_LOG_WARNING, "opcache cannot unlock file '%s': %s\n", filename, strerror(errno));
-@@ -1300,6 +1482,792 @@ static void zend_file_cache_unserialize_type(
+@@ -1300,6 +1482,790 @@ static void zend_file_cache_unserialize_type(
  	}
  }
  
@@ -703,6 +703,7 @@ index 8afc4a43..5758ccde 100644
 +	return lazy ? (size_t)info->pf_body_offset + info->str_size : (size_t)info->mem_size + info->str_size + info->pf_bstr_size;
 +}
 +
++static uint64_t pf_lb_pread_total = 0; /* bytes pf_lb_pread has read, whatever it was for: pf_lb_load_hot counts its own from this */
 +static bool pf_lb_pread(int fd, char *dst, size_t n, size_t off)
 +{
 +	if (!n) {
@@ -721,6 +722,7 @@ index 8afc4a43..5758ccde 100644
 +		}
 +		dst += r;
 +		n -= (size_t)r;
++		pf_lb_pread_total += (uint64_t)r;
 +	}
 +	return true;
 +}
@@ -998,42 +1000,30 @@ index 8afc4a43..5758ccde 100644
 +	return SUCCESS;
 +}
 +
-+/* pagefeather lazy bodies (#582 M2b stage 5): opcache.pagefeather_lazy_unit=hot. One open and one read of the
-+ * script's tail and body strings; the hot bodies and the called one (want) are copied out into their own chunks,
-+ * checked and unserialized one by one; the read buffer is freed. The cold bodies stay lazy per body. A body that
-+ * fails its check is not kept (the called one makes this load fail; a hot one just stays lazy). */
++/* pagefeather lazy bodies (#582 M2b stage 5): opcache.pagefeather_lazy_unit=hot. ONE open of the .bin, then, for each hot
++ * body and the called one (want), two reads: ITS span and ITS own strings, and nothing else. The cold bodies are never
++ * read, so a loader that keeps the cold byte ranges of a .bin apart (cold packs, #582 E2) is not asked for them. Each
++ * body is copied into its own chunk, checked and unserialized. A body that fails its read or its check is not kept
++ * (the called one makes this load fail; a hot one just stays lazy and loads alone at its own first call).
++ * pf_lb_hot_read_bytes counts the span and string bytes of the bodies read: the same bytes as body_bytes_loaded. */
 +static zend_result pf_lb_load_hot(pf_lb_desc *want)
 +{
 +	pf_lb_script *s = want->s;
-+	size_t tail = s->full_size - s->tail, len = tail + s->bstr_len;
-+	zend_hrtime_t t0 = zend_hrtime();
-+	char *buf = malloc(len ? len : 1);
-+	bool ok = buf != NULL;
++	zend_hrtime_t t0 = zend_hrtime(), p0, p1;
++	int fd;
 +	uint32_t i;
 +
-+	if (ok) {
-+		zend_hrtime_t p0 = zend_hrtime(), p1, p2;
-+		int fd = open(s->path, O_RDONLY | O_BINARY);
-+		p1 = zend_hrtime();
-+		ok = fd >= 0
-+			&& pf_lb_pread(fd, buf, tail, sizeof(zend_file_cache_metainfo) + s->tail)
-+			&& pf_lb_pread(fd, buf + tail, s->bstr_len, s->bstr_base);
-+		p2 = zend_hrtime();
-+		if (fd >= 0) {
-+			close(fd);
-+		}
-+		pf_lb_open_ns += (uint64_t)((p1 - p0) + (zend_hrtime() - p2));
-+		pf_lb_read_ns += (uint64_t)(p2 - p1);
-+	}
-+	if (!ok) {
-+		free(buf);
++	p0 = zend_hrtime();
++	fd = open(s->path, O_RDONLY | O_BINARY);
++	p1 = zend_hrtime();
++	pf_lb_open_ns += (uint64_t)(p1 - p0);
++	if (fd < 0) {
 +		pf_lb_body_fail++;
 +		pf_lb_body_load_ns += (uint64_t)(zend_hrtime() - t0);
 +		return FAILURE; /* nothing read: the next call tries the hot read again */
 +	}
 +	s->hot_done = true;
 +	pf_lb_hot_loads++;
-+	pf_lb_hot_read_bytes += len;
 +	for (i = 0; i < s->n; i++) {
 +		pf_lb_desc *x = &s->descs[i];
 +		const pf_body_dir_entry *e;
@@ -1055,13 +1045,19 @@ index 8afc4a43..5758ccde 100644
 +			pf_lb_body_fail++;
 +			continue;
 +		}
-+		memcpy(c, buf + (e->span_off - s->tail), e->span_len);
-+		memcpy(c + e->span_len, buf + tail + e->str_off, e->str_len);
++		p0 = zend_hrtime();
 +		{
-+			zend_hrtime_t p0 = zend_hrtime(), p1;
++			uint64_t before = pf_lb_pread_total;
++			good = pf_lb_pread(fd, c, e->span_len, sizeof(zend_file_cache_metainfo) + (size_t)e->span_off)
++				&& pf_lb_pread(fd, c + e->span_len, e->str_len, s->bstr_base + e->str_off);
++			pf_lb_hot_read_bytes += pf_lb_pread_total - before; /* what was really read, kept or not */
++		}
++		p1 = zend_hrtime();
++		pf_lb_read_ns += (uint64_t)(p1 - p0);
++		if (good) {
 +			good = zend_adler32(ADLER32_INIT, (unsigned char*)c, size) == e->adler;
++			pf_lb_check_ns += (uint64_t)(zend_hrtime() - p1);
 +			p1 = zend_hrtime();
-+			pf_lb_check_ns += (uint64_t)(p1 - p0);
 +			good = good && pf_lb_unserialize_into(x, c, size, c, c + e->span_len);
 +			pf_lb_unser_ns += (uint64_t)(zend_hrtime() - p1);
 +		}
@@ -1077,7 +1073,9 @@ index 8afc4a43..5758ccde 100644
 +		pf_lb_body_bytes_loaded += size;
 +		pf_lb_body_bytes_resident += size;
 +	}
-+	free(buf);
++	p0 = zend_hrtime();
++	close(fd);
++	pf_lb_open_ns += (uint64_t)(zend_hrtime() - p0);
 +	pf_lb_body_load_ns += (uint64_t)(zend_hrtime() - t0);
 +	return want->loaded ? SUCCESS : FAILURE;
 +}

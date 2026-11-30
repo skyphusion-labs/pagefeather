@@ -382,7 +382,12 @@ jobs:
       - name: b-dosql OPcache split into warm and boot (issue #394 L1)
         run: python3 -I spikes/b2-wordpress/tests/opcache-split-test.py
       - name: b-dosql every OPcache file to packs in cold-boot read order, opcache.zip empty, no boot pack (issue #563)
-        run: python3 -I spikes/b2-wordpress/tests/opcache-remote-pack-test.py
+        run: |
+          python3 -I spikes/b2-wordpress/tests/opcache-remote-pack-test.py
+          python3 -I spikes/b2-wordpress/tests/opcache-segments-test.py
+          python3 -I spikes/b2-wordpress/tests/opcache-remote-split-test.py
+      - name: The hot set is profiled on the admin screens and the front, and a page that errors stops the build (issue #582 E3)
+        run: bash spikes/b2-wordpress/tests/profile-pages-test.sh
       - name: b-dosql the site.zip trace report reads hand-computed fetches right (issue #569)
         run: python3 -I spikes/b2-wordpress/tests/site-trace-report-test.py
       - name: b-dosql site.zip to a hot pack and cold-boot-ordered packs, site.zip empty (issue #569)
@@ -939,7 +944,7 @@ jobs:
         # a short pack, a SHA-256 mismatch and the fetch cap each give a clean compile from source; a
         # loader copy without the import-pattern edit must NOT use the pack; no hook, no wrapped open().
         working-directory: spikes/b2-wordpress
-        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs
+        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/remote-segments.test.mjs
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.

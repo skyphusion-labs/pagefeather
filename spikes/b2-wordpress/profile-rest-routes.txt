@@ -1,0 +1,8 @@
+/wp/v2/users/me&context=edit
+/wc-admin/options&options=woocommerce_admin_install_timestamp
+/wc-analytics/admin/notes&page=1&per_page=25
+/wc-admin/onboarding/tasks
+/wc/v3/products&per_page=5
+/wp/v2/types
+/wp/v2/posts&per_page=5&context=edit
+/wc/store/v1/cart

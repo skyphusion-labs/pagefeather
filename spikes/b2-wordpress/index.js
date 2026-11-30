@@ -106,7 +106,8 @@ import OPCACHE_REMOTE from './build/opcache-remote-index.js';
 // null on a default build. There is NO runtime off switch: the bytes are not in the bundle, so the
 // rollback is a deploy without SITE_REMOTE.
 import SITE_REMOTE from './build/site-remote-index.js';
-import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
+import { createSegFile, splitUnitIni, readAheadDefault, holdDefault } from './remote-segments.mjs';
+import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
 // The build id baked at build time (build.sh writes build/build-id.js), so the
 // object can report which code version it runs (issue #35 slice 5).
 import BUILD_ID from './build/build-id.js';
@@ -695,6 +696,13 @@ function zipEntries(zip) {
 				const raw = zip.subarray(start, start + csize);
 				return method === 0 ? raw : inflateSync(raw, { out: (out && out(size)) || new Uint8Array(size) });
 			},
+			// #582 E2: a self-contained copy of the COMPRESSED bytes, which outlives the pack (a pack is dropped at the end of
+			// the request and evicted under the held budget). data() of the copy inflates it as often as it is asked.
+			raw() {
+				const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+				const copy = zip.slice(start, start + csize);
+				return { method, size, data: () => (method === 0 ? copy : inflateSync(copy, { out: new Uint8Array(size) })) };
+			},
 		});
 	}
 	return out;
@@ -745,7 +753,21 @@ const remoteOn = () => Boolean(OPCACHE_REMOTE && ENV && ENV.OPCACHE_REMOTE !== '
 // The loader's open() asks this first (prepare.sh, #563). null: open now. A promise: PHP waits for the
 // pack; if it rejects, the open fails with EIO and OPcache compiles the script from source.
 function remoteOpenHook(path) {
-	if (path.length > OPCACHE_DIR.length + 1 && path.startsWith(OPCACHE_DIR + '/')) return remotePacks ? remotePacks.open(path.slice(OPCACHE_DIR.length + 1)) : null;
+	if (path.length > OPCACHE_DIR.length + 1 && path.startsWith(OPCACHE_DIR + '/')) {
+		if (!remotePacks) return null;
+		const rel = path.slice(OPCACHE_DIR.length + 1);
+		const sf = segFiles.get(rel);
+		if (!sf) return remotePacks.open(rel);
+		// #582 E2, a split file: once its head was read and its hot entry is copied out, a later open (a body load) needs
+		// no pack. That is what stops the refetch of the boot pack on every body load.
+		if (sf.ready()) return null;
+		const p = remotePacks.open(rel);
+		if (p === null) {
+			sf.grab();
+			return null;
+		}
+		return p.then(() => sf.grab());
+	}
 	// #569: a site file (site.zip names have no leading slash). The hybrid: only a NON-.php is fetched at
 	// open (a .php at its first read, remoteReadHook). A directory or a file the index does not hold
 	// (one PHP wrote) is no fetch.
@@ -759,10 +781,20 @@ function remoteOpenHook(path) {
 function remoteCounters() {
 	return { rfN: stats.rfN, rfBytes: stats.rfBytes, rfMs: stats.rfMs, rfFail: stats.rfFail, rfCapped: stats.rfCapped, rsN: stats.rsN, rsBytes: stats.rsBytes, rsMs: stats.rsMs, rsFail: stats.rsFail, rsCapped: stats.rsCapped, rsRetry: stats.rsRetry };
 }
-function remoteReadHook(stream, kind) {
+function remoteReadHook(stream, kind, position, length) {
+	const sf = stream && stream.node && stream.node.pfSeg;
+	if (sf) {
+		// #582 E2: a read of a cold range of a split file waits for its cold pack (one fetch, checked like every pack). A
+		// failed or refused fetch rejects, the read fails with EIO, the body load fails and throws, and the next call tries again.
+		if (!sf.needsCold(position, length)) return null;
+		const name = stream.node.pfSegName;
+		const p = remotePacks && remotePacks.openCold(name);
+		return p ? p.then(() => sf.fillCold()) : (sf.fillCold(), null);
+	}
 	return siteHooks ? siteHooks.read(stream, kind) : null;
 }
 async function fetchRemotePack(name) {
+	if (ENV && ENV.REMOTE_TRACE === 'on') console.log(JSON.stringify({ m: 'rfetch', pack: name })); // a measurement: which pack, in what order (names only)
 	const r = await ENV.ASSETS.fetch(new Request('https://assets.local/_pf/' + (OPCACHE_REMOTE || SITE_REMOTE).id + '/' + name));
 	if (!r.ok) throw new Error(name + ' answered ' + r.status);
 	return new Uint8Array(await r.arrayBuffer());
@@ -786,7 +818,29 @@ function remoteSiteFile(FS, path, name, size) {
 		return b;
 	}, { src: 'site', path, pin: siteHooks.pinMode(name) });
 }
+// #582 E2: the split lazy-body files of the runtime booted last, by name (remote-segments.mjs).
+const segFiles = new Map();
+function remoteSegFile(FS, path, name, size, seg) {
+	FS.writeFile(path, new Uint8Array(0));
+	const node = FS.lookupPath(path).node;
+	const sf = createSegFile({ name, size, seg, packs: remotePacks, noteInflated, ErrnoError: FS.ErrnoError });
+	segFiles.set(name, sf);
+	node.pfSeg = sf;
+	node.pfSegName = name;
+	// stat() needs no bytes. A whole-file read of a split file has no honest answer (a cold range may not be here), so
+	// `contents` fails the access with EIO rather than hand out zeros; the engine reads through stream_ops.read.
+	Object.defineProperty(node, 'usedBytes', { configurable: true, get: () => size, set: () => {} });
+	Object.defineProperty(node, 'contents', { configurable: true, get() { throw new FS.ErrnoError(29); }, set() { throw new FS.ErrnoError(13); } });
+	const base = node.stream_ops;
+	node.stream_ops = Object.assign(Object.create(base), {
+		read: (stream, buffer, offset, length, position) => sf.read(buffer, offset, length, position),
+		// A packed .bin is never rewritten in place: a write fails with EACCES and OPcache goes on without the file cache entry.
+		write() { throw new FS.ErrnoError(13); },
+	});
+}
 function remoteFile(FS, path, name, size) {
+	const seg = remotePacks && remotePacks.seg(name);
+	if (seg) return remoteSegFile(FS, path, name, size, seg);
 	FS.writeFile(path, new Uint8Array(0));
 	attachLazyContents(FS.lookupPath(path).node, size, (out) => {
 		const b = remotePacks && remotePacks.data(name, out);
@@ -845,6 +899,7 @@ function dropBootPack(FS) {
 }
 function evictLazy() {
 	for (const drop of inflated.keys()) drop();
+	for (const sf of segFiles.values()) sf.evict(); // #582 E2: the compressed hot entries stay
 	if (inflateArena) inflateArena.evictAll(); // #394: the arena's entries too; the arena itself stays
 	inflated.clear();
 	inflatedBytes = 0;
@@ -1963,7 +2018,7 @@ async function boot(origin) {
 		// #563: only on an OPCACHE_REMOTE build. Without it the loader does not wrap open() at all.
 		...(remoteOn() || SITE_REMOTE ? { pagefeatherOpen: remoteOpenHook } : {}),
 		// #569: only on a SITE_REMOTE build. Without it no read path is wrapped at all.
-		...(SITE_REMOTE ? { pagefeatherRead: remoteReadHook } : {}),
+		...(SITE_REMOTE || remoteOn() ? { pagefeatherRead: remoteReadHook } : {}),
 		// #598 / #603: prepare.sh makes the engine import its memory; the loader takes this one when set.
 		...(reuse ? { pagefeatherMemory: reuse } : {}),
 		// #603: the loader installs its reuse guards (the in-flight count, the retired refusals) only for a reuse
@@ -2023,7 +2078,14 @@ async function boot(origin) {
 		'opcache.interned_strings_buffer': '4',
 		'opcache.max_accelerated_files': '4000',
 	};
-	await setPhpIniEntries(php, { ...INI_DEFAULTS, ...opcacheIni, ...deployIni, ...JSON.parse(ENV.PHP_INI || '{}') });
+	const userIni = JSON.parse(ENV.PHP_INI || '{}');
+	// #582 E2: a pack index with split lazy-body files is built for opcache.pagefeather_lazy_unit=hot (the hot bodies are in the boot
+	// packs and the cold ones in cold packs; the other units read whole tails or one body at a time). The loader sets it itself, BEFORE
+	// the PHP_INI spread, because kind a renders no PHP_INI: an explicit PHP_INI still wins (the ini a deploy asked for is obeyed). Another
+	// unit in PHP_INI on a split build is said loudly (it works, and costs the boot the split saves).
+	const { ini: splitIni, warn: splitWarn } = splitUnitIni(remoteOn() ? OPCACHE_REMOTE : null, userIni);
+	if (splitWarn) console.error(JSON.stringify({ m: 'split-unit', fail: splitWarn }));
+	await setPhpIniEntries(php, { ...INI_DEFAULTS, ...opcacheIni, ...deployIni, ...splitIni, ...userIni });
 	const tWasm = Date.now() - t0;
 	const mem = () => php[__private__dont__use].HEAPU8.length;
 	const memAt = { start: mem() };
@@ -2073,7 +2135,7 @@ async function boot(origin) {
 		siteHooks = null;
 		sitePacks = createRemotePacks({
 			index: SITE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, prefix: 'rs', budget: fetchBudget, limit: 'hard',
-			holdBytes: siteHold, retries: 1, retryDelayMs: intEnv(ENV.SITE_RETRY_MS, 0, 5000, 50), fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), log: (o) => console.error(JSON.stringify(o)),
+			holdBytes: siteHold, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), retries: 1, retryDelayMs: intEnv(ENV.SITE_RETRY_MS, 0, 5000, 50), fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), log: (o) => console.error(JSON.stringify(o)),
 		});
 		siteHooks = createSiteHooks(sitePacks);
 		for (const d of SITE_REMOTE.dirs) mkdirp('/' + d);
@@ -2137,9 +2199,10 @@ async function boot(origin) {
 		console.error(JSON.stringify({ m: 'remote', fallback: 'compile', why: 'no ASSETS binding' }));
 	} else if (OPCACHE_REMOTE) {
 		const cap = softCap;
-		const holdBytes = intEnv(ENV.REMOTE_HOLD_KIB, 0, 65536, REMOTE_HOLD_BYTES / 1024) * 1024;
+		const holdBytes = intEnv(ENV.REMOTE_HOLD_KIB, 0, 65536, holdDefault(OPCACHE_REMOTE, REMOTE_HOLD_BYTES) / 1024) * 1024;
 		// #569: the shared budget; OPcache opens stop at the soft cap (a compile), site opens go on.
-		remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, budget: fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, log: (o) => console.error(JSON.stringify(o)) });
+		segFiles.clear(); // #582 E2: this runtime's split files
+		remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, budget: fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
 		let n = 0;
 		for (const [name, [, size]] of Object.entries(OPCACHE_REMOTE.files)) {
 			const full = OPCACHE_DIR + '/' + name;
@@ -5084,7 +5147,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			if (!bootPromise) return Response.json({ booted: false });
 			const { php, bootMs } = await bootPromise;
 			const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
-			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}') });
+			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: remotePacks ? remotePacks.tuning() : null, split: [...segFiles.keys()].length });
 		}
 		if (url.pathname === '/_memprobe') {
 			// Decompose the Woo-warmed admin-upload working set (issue #189), so the biggest
