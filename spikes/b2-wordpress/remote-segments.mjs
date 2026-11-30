@@ -165,6 +165,17 @@ export function splitUnitIni(index, userIni = {}) {
 // order and a boot streams through them; 0 for a build with split files, whose boots (a REST call first, a screen first, the front)
 // wander through the packs in different orders, where a read-ahead fetched packs the boot then evicted (measured on pfbwk: 7.6
 // refetches per boot at 2, 6.3 to 6.9 at 0 with a 4 MiB hold, 2.1 at 0 with 8 MiB). One switch, keyed on the index kind.
+function isSplitIndex(index) {
+	return !!(index && index.files && Object.values(index.files).some((f) => f.length > 2));
+}
 export function readAheadDefault(index, wholeDefault) {
-	return index && index.files && Object.values(index.files).some((f) => f.length > 2) ? 0 : wholeDefault;
+	return isSplitIndex(index) ? 0 : wholeDefault;
+}
+
+// The held budget a pack index wants by default: REMOTE_HOLD_BYTES (4 MiB) for whole packs; SPLIT_HOLD_BYTES (8 MiB) for a split
+// build, whose boot packs are smaller and whose boot re-reads them in different orders (measured on pfbwk, 2026-11-29: 1.0 refetch
+// per boot at 8 MiB against 4.4 to 6.3 at 4 MiB). REMOTE_HOLD_KIB still overrides. Ships only while the final run shows 0 deaths.
+export const SPLIT_HOLD_BYTES = 8192 * 1024;
+export function holdDefault(index, wholeBytes) {
+	return isSplitIndex(index) ? SPLIT_HOLD_BYTES : wholeBytes;
 }

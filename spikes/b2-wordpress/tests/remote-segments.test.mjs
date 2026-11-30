@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRemotePacks, createFetchBudget } from '../remote-packs.mjs';
-import { createSegFile, splitUnitIni, readAheadDefault } from '../remote-segments.mjs';
+import { createSegFile, splitUnitIni, readAheadDefault, holdDefault } from '../remote-segments.mjs';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 // The files: 4 bytes of a letter per range, so a wrong range shows at once.
@@ -186,4 +186,12 @@ test('read-ahead defaults to 2 for a whole-pack index and to 0 for a split one: 
 	assert.equal(readAheadDefault(whole, 2), 2);
 	assert.equal(readAheadDefault(split, 2), 0);
 	assert.equal(readAheadDefault(null, 2), 2, 'no OPcache index (site packs only): the whole-pack default');
+});
+
+test('the held budget defaults to 4 MiB for a whole-pack index and to 8 MiB for a split one', () => {
+	const split = { files: { 'a.bin': [0, 70, { h: [0, 70], t: [] }] } };
+	const whole = { files: { 'a.bin': [0, 70] } };
+	assert.equal(holdDefault(whole, 4096 * 1024), 4096 * 1024);
+	assert.equal(holdDefault(split, 4096 * 1024), 8192 * 1024);
+	assert.equal(holdDefault(null, 4096 * 1024), 4096 * 1024);
 });
