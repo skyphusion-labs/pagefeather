@@ -103,6 +103,12 @@ fi
 if [ -n "${PLUGINS:-}" ]; then
   B=http://localhost:${P} ADMIN_PASSWORD=local-spike-password python3 ../../tests/plugins/plugins.py $PLUGINS > build/opcache-plugins.jsonl || { echo "plugins.py failed; no OPcache files saved"; exit 1; }
 fi
+# #582 E3: in the profile pass the hot set is profiled on more than e2e.sh and woo.py: the admin screens of a store and the
+# front, cold-boot pages included (profile-pages.sh). Its own step here, so the hot set rebuilds the same way every time.
+if [ "${PF_PROFILE_PASS:-0}" = 1 ]; then
+  ./profile-pages.sh "$P" > build/profile-pages.out 2>&1 || { echo "profile-pages.sh failed; no OPcache files saved. Last lines:"; tail -8 build/profile-pages.out; exit 1; }
+  tail -1 build/profile-pages.out
+fi
 # The dump must come from the server that ran the pages above.
 now=$(lsof -t -nP -iTCP:"$P" -sTCP:LISTEN 2>/dev/null | sort -u | head -1)
 [ "$now" = "$SERVER" ] || { echo "the server on port $P changed during the run (pid $SERVER, now ${now:-none}): no OPcache files saved"; exit 1; }

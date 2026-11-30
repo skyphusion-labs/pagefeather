@@ -61,27 +61,79 @@ def main():
         os.remove(os.path.join(out_dir, f))
     limit = int(os.environ.get('REMOTE_PACK_KIB', '1024')) * 1024
     packs, files = [], {}
-    cur = curz = None
 
-    def close():
-        if curz is not None:
-            curz.close()
-            data = cur.getvalue()
-            name = 'oc-%d.zip' % len(packs)
-            if len(data) > 25 * 1048576:
-                sys.exit('opcache-remote: %s is over the 25 MiB static asset limit' % name)
-            open(os.path.join(out_dir, name), 'wb').write(data)
-            packs.append({'name': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
+    class Packer:
+        """Zip packs of about `limit` bytes, named <prefix>-<n>.zip, numbered on in the shared packs list."""
+        def __init__(self, prefix):
+            self.prefix, self.cur, self.curz = prefix, None, None
 
+        def close(self):
+            if self.curz is not None:
+                self.curz.close()
+                data = self.cur.getvalue()
+                name = '%s-%d.zip' % (self.prefix, len(packs))
+                if len(data) > 25 * 1048576:
+                    sys.exit('opcache-remote: %s is over the 25 MiB static asset limit' % name)
+                open(os.path.join(out_dir, name), 'wb').write(data)
+                rec = {'name': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+                if self.prefix == 'ocold':
+                    rec['cold'] = True  # the loader never reads ahead into a cold pack (remote-packs.mjs)
+                packs.append(rec)
+                self.cur = self.curz = None
+
+        def group(self):
+            """A new group of entries (one script's) goes into one pack: the pack is closed first when it is full."""
+            if self.curz is None or self.cur.tell() >= limit:
+                self.close()
+                self.cur = io.BytesIO()
+                self.curz = zipfile.ZipFile(self.cur, 'w', zipfile.ZIP_DEFLATED, compresslevel=6)
+            return len(packs)  # the number this pack will have
+
+        def add(self, name, data):
+            self.curz.writestr(name, data)
+
+    # #582 E2: with REMOTE_SPLIT (default on) a lazy-body .bin is cut by byte range: the head and the hot bodies go in the
+    # boot pack, in the cold-boot order; the cold bodies go in cold packs (ocold-<n>.zip) that only a call of a body that is
+    # not hot fetches. The ranges of every file are in the index (files[name][2]); a file the plan cannot read stays whole.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I does not put the script's directory on the path
+    import opcache_segments as SEG
+    split_on = os.environ.get('REMOTE_SPLIT', 'on') != 'off'
+    boot, cold = Packer('oc'), Packer('ocold')
+    cold_jobs = []  # (name, bytes) in script order
+    n_split = n_whole = hot_bytes = cold_bytes = head_bytes = 0
     for n in order:
-        if curz is None or cur.tell() >= limit:
-            close()
-            cur = io.BytesIO()
-            curz = zipfile.ZipFile(cur, 'w', zipfile.ZIP_DEFLATED, compresslevel=6)
         data = src.read(entries[n])
-        curz.writestr(n, data)
-        files[n] = [len(packs), len(data)]
-    close()
+        plan = None
+        if split_on and n.endswith('.bin'):
+            hot = src.read(entries[n + '.hot']) if (n + '.hot') in entries else None
+            plan = SEG.plan(data, hot)
+        pk = boot.group()
+        if plan is None:
+            boot.add(n, data)
+            files[n] = [pk, len(data)]
+            if split_on and n.endswith('.bin') and len(data) >= 88 and data[:8] == b'OPCACHE\0':
+                n_whole += 1
+            continue
+        boot.add(n, SEG.cut(data, plan['head']))
+        if plan['hot']:
+            boot.add(n + '#h', SEG.cut(data, plan['hot']))
+        seg = {'h': [v for r in plan['head'] for v in r], 't': [v for r in plan['hot'] for v in r]}
+        if plan['cold']:
+            cold_jobs.append((n, SEG.cut(data, plan['cold'])))
+            seg['c'] = [None, [v for r in plan['cold'] for v in r]]
+        files[n] = [pk, len(data), seg]
+        n_split += 1
+        head_bytes += sum(x for _, x in plan['head'])
+        hot_bytes += sum(x for _, x in plan['hot'])
+        cold_bytes += sum(x for _, x in plan['cold'])
+    boot.close()
+    for n, blob in cold_jobs:
+        files[n][2]['c'][0] = cold.group()
+        cold.add(n + '#c', blob)
+    cold.close()
+    if n_split:
+        print('opcache split (#582 E2): %d files split (head %.2f MiB, hot %.2f MiB, cold %.2f MiB uncompressed), %d kept whole' % (
+            n_split, head_bytes / 1048576, hot_bytes / 1048576, cold_bytes / 1048576, n_whole))
     d = os.path.dirname(zpath)
     idx = {'id': build_id, 'packs': packs, 'files': files}
     zipfile.ZipFile(zpath, 'w').close()
@@ -93,6 +145,10 @@ def main():
     total = sum(p['bytes'] for p in packs)
     print('opcache remote (#563): %d files (%d traced, from %d boot request(s) first) in %d pack(s), %.2f MiB, under _pf/%s; opcache.zip empty, no boot pack' % (
         len(files), traced, sum(1 for r in reqs if r.get('boot')), len(packs), total / 1048576, build_id))
+    if os.environ.get('REMOTE_SPLIT_REPORT'):
+        bb = sum(p['bytes'] for p in packs if p['name'].startswith('oc-'))
+        cb = sum(p['bytes'] for p in packs if p['name'].startswith('ocold-'))
+        print('opcache packs: boot %.2f MiB, cold %.2f MiB' % (bb / 1048576, cb / 1048576))
 
 
 if __name__ == '__main__':

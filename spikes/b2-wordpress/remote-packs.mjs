@@ -226,6 +226,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 	// read-ahead that fails is not an error of this request: the pack is fetched again, and judged, when PHP opens one of its files.
 	function readAhead(packNo) {
 		for (let n = packNo + 1; n <= packNo + ahead && n < index.packs.length; n++) {
+			if (index.packs[n].cold) return; // the cold packs (#582 E2) follow every boot pack: a read-ahead never fetches one
 			if (held.has(n) || pending.has(n) || failed.has(n)) continue;
 			if (bud.n >= (lim === 'hard' ? bud.hard : bud.soft) - 1) return;
 			const p = load(n, true);
@@ -250,6 +251,37 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			const f = index.files[name];
 			const m = f === undefined ? null : f[0] === -1 ? hot : held.get(f[0]);
 			const e = m && m.get(name);
+			return e ? e.data(out) : null;
+		},
+		// #582 E2: the byte ranges of a split lazy-body .bin (index.files[name][2]), or null for a whole file.
+		seg(name) {
+			const f = index.files[name];
+			return f !== undefined && f.length > 2 ? f[2] : null;
+		},
+		// The hot entry of a split file, as a self-contained copy that outlives its pack (entry.raw()), or null when the
+		// boot pack is not held. A parse that gives no raw() hands the entry itself (tests).
+		hotEntry(name) {
+			const f = index.files[name];
+			const m = f === undefined ? null : held.get(f[0]);
+			const e = m && m.get(name + '#h');
+			return e ? (typeof e.raw === 'function' ? e.raw() : e) : null;
+		},
+		// null: the cold pack of this file is held (or the file has none). A promise: wait for it. A failed cold fetch is
+		// never marked failed in this request (a read-ahead's rule): a later call of a cold body fetches it again, once more
+		// at once if this open joined a fetch that failed.
+		openCold(name) {
+			const f = index.files[name];
+			const c = f !== undefined && f.length > 2 && f[2].c ? f[2].c[0] : -1;
+			if (c < 0) return null;
+			const p = load(c, true);
+			return p === null ? null : p.catch(() => load(c, true) || undefined);
+		},
+		// The cold entry of a split file inflated (its cold ranges joined), or null when its cold pack is not held.
+		coldData(name, out) {
+			const f = index.files[name];
+			const c = f !== undefined && f.length > 2 && f[2].c ? f[2].c[0] : -1;
+			const m = c < 0 ? null : held.get(c);
+			const e = m && m.get(name + '#c');
 			return e ? e.data(out) : null;
 		},
 		endRequest() {

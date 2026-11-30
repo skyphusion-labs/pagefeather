@@ -1,0 +1,45 @@
+#!/bin/bash
+# bash spikes/b2-wordpress/tests/profile-pages-test.sh   (#582 E3)
+# profile-pages.sh against a stub server: it walks the admin screens and the front twice, opens the product editor of the
+# product the REST list names, and STOPS (exit 1, naming the page) when a page answers 5xx, so a hot set is never profiled on
+# an error page. Also: opcache.sh runs it in the profile pass only.
+set -u
+cd "$(dirname "$0")/.."
+fail=0
+ok() { if [ "$2" = 1 ]; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/profile-pages-test.XXXXXX"); trap 'kill $srv 2>/dev/null; rm -rf "$work"' EXIT
+cat > "$work/stub.py" <<'PY'
+import http.server, os, sys
+BAD = os.environ.get("BAD", "")
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _send(self, code, body=b"ok"):
+        self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0); self.rfile.read(n); self._send(200)
+    def do_GET(self):
+        p = self.path
+        open(os.environ["SEEN"], "a").write(p + "\n")
+        if "action=rest-nonce" in p: return self._send(200, b"nonce123")
+        if "rest_route=/wc/v3/products" in p: return self._send(200, b'[{"id":42}]')
+        if BAD and BAD in p: return self._send(500, b"boom")
+        self._send(200)
+srv = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H); srv.serve_forever()
+PY
+run() { # BAD -> exit code ; output in $work/out
+  : > "$work/seen"; BAD="$1" SEEN="$work/seen" python3 "$work/stub.py" "$port" & srv=$!; sleep 0.6
+  PROFILE_PAGES_LOG="$work/log" ./profile-pages.sh "$port" > "$work/out" 2>&1; rc=$?
+  kill $srv 2>/dev/null; wait $srv 2>/dev/null; return $rc
+}
+port=$((20000 + RANDOM % 20000))
+run ""; rc=$?
+ok "all pages 200: exit 0" $([ "$rc" = 0 ] && echo 1 || echo 0)
+ok "the product editor opens the product the REST list named (42)" $(grep -q 'post=42&action=edit' "$work/seen" && echo 1 || echo 0)
+ok "the product list, the editor, the front and the shop are all walked" $([ "$(grep -c 'edit.php?post_type=product\|post-new.php?post_type=product\|/shop/\|?post_type=product' "$work/seen")" -ge 6 ] && echo 1 || echo 0)
+ok "two passes: the dashboard is requested twice" $([ "$(grep -c '^/wp-admin/$' "$work/seen")" -ge 2 ] && echo 1 || echo 0)
+port=$((20000 + RANDOM % 20000))
+run "post.php?post=42"; rc=$?
+ok "a page that answers 500 stops the build (exit 1)" $([ "$rc" = 1 ] && echo 1 || echo 0)
+ok "and the STOP line names the page" $(grep -q 'STOP: /wp-admin/post.php?post=42&action=edit answered 500' "$work/out" && echo 1 || echo 0)
+ok "opcache.sh runs profile-pages.sh only in the profile pass" $(grep -B1 -A2 'profile-pages.sh "\$P"' opcache.sh | grep -q 'PF_PROFILE_PASS' && echo 1 || echo 0)
+exit $fail
