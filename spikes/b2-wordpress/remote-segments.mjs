@@ -160,3 +160,11 @@ export function splitUnitIni(index, userIni = {}) {
 		warn: asked !== undefined && asked !== 'hot' ? 'PHP_INI sets opcache.pagefeather_lazy_unit to ' + JSON.stringify(asked) + ' on a build with split packs; it needs hot, and hot is used' : null,
 	};
 }
+
+// The read-ahead a pack index wants by default (#1078, #582 E2): REMOTE_AHEAD (2) for whole packs, whose order is the cold-boot read
+// order and a boot streams through them; 0 for a build with split files, whose boots (a REST call first, a screen first, the front)
+// wander through the packs in different orders, where a read-ahead fetched packs the boot then evicted (measured on pfbwk: 7.6
+// refetches per boot at 2, 6.3 to 6.9 at 0 with a 4 MiB hold, 2.1 at 0 with 8 MiB). One switch, keyed on the index kind.
+export function readAheadDefault(index, wholeDefault) {
+	return index && index.files && Object.values(index.files).some((f) => f.length > 2) ? 0 : wholeDefault;
+}

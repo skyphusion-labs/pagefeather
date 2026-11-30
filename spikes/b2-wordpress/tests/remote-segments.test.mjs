@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRemotePacks, createFetchBudget } from '../remote-packs.mjs';
-import { createSegFile, splitUnitIni } from '../remote-segments.mjs';
+import { createSegFile, splitUnitIni, readAheadDefault } from '../remote-segments.mjs';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 // The files: 4 bytes of a letter per range, so a wrong range shows at once.
@@ -178,4 +178,12 @@ test('a pack index with split files sets unit=hot itself; any other unit in PHP_
 	assert.equal(r.ini['opcache.pagefeather_lazy_unit'], 'hot', 'hot wins over a PHP_INI that says body');
 	assert.match(r.warn, /body.*needs hot/);
 	assert.equal(splitUnitIni(split, { 'opcache.pagefeather_lazy_unit': 'hot' }).warn, null);
+});
+
+test('read-ahead defaults to 2 for a whole-pack index and to 0 for a split one: one switch keyed on the index kind', () => {
+	const split = { files: { 'a.bin': [0, 70, { h: [0, 70], t: [] }] } };
+	const whole = { files: { 'a.bin': [0, 70] } };
+	assert.equal(readAheadDefault(whole, 2), 2);
+	assert.equal(readAheadDefault(split, 2), 0);
+	assert.equal(readAheadDefault(null, 2), 2, 'no OPcache index (site packs only): the whole-pack default');
 });

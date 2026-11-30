@@ -16,13 +16,17 @@ class H(http.server.BaseHTTPRequestHandler):
     def _send(self, code, body=b"ok"):
         self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
-        n = int(self.headers.get("Content-Length") or 0); self.rfile.read(n); self._send(200)
+        n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n).decode()
+        open(os.environ["SEEN"], "a").write("POST " + self.path + " " + body + "\n")
+        if BAD and BAD in body: return self._send(500, b"boom")
+        self._send(200)
     def do_GET(self):
         p = self.path
         open(os.environ["SEEN"], "a").write(p + "\n")
         if "action=rest-nonce" in p: return self._send(200, b"nonce123")
         if "rest_route=/wc/v3/products" in p: return self._send(200, b'[{"id":42}]')
         if BAD and BAD in p: return self._send(500, b"boom")
+        if "post.php?post=42" in p: return self._send(200, b'<script>var heartbeatSettings = {"nonce":"abc123"};</script><input type="hidden" id="samplepermalinknonce" name="samplepermalinknonce" value="def456" /><script>{"load_variations_nonce":"789abc"}</script>')
         self._send(200)
 srv = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H); srv.serve_forever()
 PY
@@ -37,10 +41,14 @@ ok "all pages 200: exit 0" $([ "$rc" = 0 ] && echo 1 || echo 0)
 ok "the product editor opens the product the REST list named (42)" $(grep -q 'post=42&action=edit' "$work/seen" && echo 1 || echo 0)
 ok "the product list, the editor, the front and the shop are all walked" $([ "$(grep -c 'edit.php?post_type=product\|post-new.php?post_type=product\|/shop/\|?post_type=product' "$work/seen")" -ge 6 ] && echo 1 || echo 0)
 ok "the REST calls of the admin screens are walked too (users/me, the WooCommerce admin routes)" $(grep -q "rest_route=/wp/v2/users/me" "$work/seen" && grep -q "rest_route=/wc-admin/onboarding/tasks" "$work/seen" && echo 1 || echo 0)
+ok "the admin-ajax calls of the product editor are made with the nonces read from its page (heartbeat, sample-permalink, load_variations)" $(grep -q "action=heartbeat.*_nonce=abc123" "$work/seen" && grep -q "action=sample-permalink.*samplepermalinknonce=def456" "$work/seen" && grep -q "action=woocommerce_load_variations.*security=789abc" "$work/seen" && echo 1 || echo 0)
 ok "two passes: the dashboard is requested twice" $([ "$(grep -c '^/wp-admin/$' "$work/seen")" -ge 2 ] && echo 1 || echo 0)
 port=$((20000 + RANDOM % 20000))
 run "wc-admin/onboarding"; rc=$?
 ok "a REST call that answers 500 stops the build" $([ "$rc" = 1 ] && grep -q "STOP: REST" "$work/out" && echo 1 || echo 0)
+port=$((20000 + RANDOM % 20000))
+run "action=sample-permalink"; rc=$?
+ok "an admin-ajax call that answers 500 stops the build" $([ "$rc" = 1 ] && grep -q "STOP: admin-ajax permalink" "$work/out" && echo 1 || echo 0)
 port=$((20000 + RANDOM % 20000))
 run "post.php?post=42"; rc=$?
 ok "a page that answers 500 stops the build (exit 1)" $([ "$rc" = 1 ] && echo 1 || echo 0)

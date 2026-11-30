@@ -13,6 +13,7 @@
 # 5xx stops the build, because a hot set profiled on an error page is a hot set of the error page.
 set -euo pipefail
 cd "$(dirname "$0")"
+HERE=$(pwd)
 P=${1:?port}
 B=http://localhost:$P
 PW=${ADMIN_PASSWORD:-local-spike-password}
@@ -36,6 +37,9 @@ if [ -z "$PID" ]; then
   PID=$(bcurl -s -b "$J" -H "X-WP-Nonce: $NONCE" -H 'content-type: application/json' -d '{"name":"profile product","type":"simple","regular_price":"9","status":"publish"}' "$B/?rest_route=/wc/v3/products" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
 fi
 [ -n "$PID" ] || { echo "profile-pages: STOP: no product to open in the editor (WooCommerce is not active?)" >&2; exit 1; }
+# shellcheck source=profile-ajax.sh
+. ./profile-ajax.sh
+pf_ajax_init "$PID"
 # The admin screens fire REST calls of their own (the WooCommerce admin app: onboarding tasks, notes, options, the current
 # user), and a request that is the FIRST of a fresh isolate runs their code cold. Measured on pfbwk (2026-11-29): boots
 # whose first request was one of these fetched 4 to 7 cold packs, because no page of the list below called those bodies.
@@ -53,9 +57,16 @@ for pass in 1 2; do
     /wp-admin/profile.php '/?post_type=product' /?p=1 /shop/ "/?p=$PID"; do
     get "$path"
   done
-  for route in '/wp/v2/users/me&context=edit' '/wc-admin/options&options=woocommerce_admin_install_timestamp' '/wc-analytics/admin/notes&page=1&per_page=25' \
-    /wc-admin/onboarding/tasks '/wc/v3/products&per_page=5' "/wc/v3/products/$PID" /wp/v2/types '/wp/v2/posts&per_page=5&context=edit' /wc/store/v1/cart; do
+  # the REST routes the admin screens call, one per line (profile-rest-routes.txt, also what file-trace.sh boots on); the product
+  # route needs the product id
+  while IFS= read -r route; do
+    [ -n "$route" ] || continue
     rest "$route"
+  done < "$HERE/profile-rest-routes.txt"
+  rest "/wc/v3/products/$PID"
+  # the admin-ajax calls of the product editor (profile-ajax.sh)
+  for call in heartbeat permalink variations; do
+    pf_ajax_call "$call" || { echo "profile-pages: STOP: admin-ajax $call answered 5xx: a hot set profiled on an error is the error's" >&2; exit 1; }
   done
 done > "${PROFILE_PAGES_LOG:-build/profile-pages.log}"
 echo "profile-pages: $(wc -l < "${PROFILE_PAGES_LOG:-build/profile-pages.log}" | tr -d ' ') requests, product $PID"
