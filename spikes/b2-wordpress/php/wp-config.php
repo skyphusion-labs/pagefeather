@@ -3,6 +3,28 @@
  * wp-config.php for the B2 spike. The database is D1 (see wp-content/db.php).
  * A deploy sets its keys through the WP_SALT Worker secret (see index.js).
  */
+// installer-gate:begin
+// The browser installer (wp-admin/install.php) is refused, on a new site and on an installed one. A site is
+// installed only by the operator: POST /_install with the spike token (index.js), which calls wp_install() itself
+// and never runs that script. Before this, a new site with an empty database served the installer to anyone, and
+// the first visitor could make the admin account. The check reads the script PHP runs, not the URL: many spellings
+// of the URL reach the same file (an encoded letter, a path after the name, a backslash), and all of them load this
+// file first, through wp-load.php. tests/installer-gate-test.php; tests/deploy-flow-e2e.sh on the built site.
+$pf_entry_scripts = array( (string) ( get_included_files()[0] ?? '' ), (string) ( $_SERVER['SCRIPT_FILENAME'] ?? '' ) );
+foreach ( $pf_entry_scripts as $pf_entry ) {
+	$pf_entry = str_replace( '\\', '/', $pf_entry );
+	if ( 0 === strcasecmp( basename( $pf_entry ), 'install.php' ) && 0 === strcasecmp( basename( dirname( $pf_entry ) ), 'wp-admin' ) ) {
+		if ( ! headers_sent() ) {
+			http_response_code( 403 );
+			header( 'Content-Type: text/plain; charset=utf-8' );
+			header( 'Cache-Control: no-store' );
+		}
+		echo "This site is not installed from the browser. Its operator installs it.\n";
+		exit;
+	}
+}
+unset( $pf_entry_scripts, $pf_entry );
+// installer-gate:end
 define( 'DB_USER', '' );
 define( 'DB_PASSWORD', '' );
 define( 'DB_HOST', '' );

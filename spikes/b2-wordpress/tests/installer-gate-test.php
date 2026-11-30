@@ -1,0 +1,143 @@
+<?php
+/**
+ * The browser installer is refused by php/wp-config.php, and the operator's install is not.
+ *
+ * The real wp-config.php is copied into a small tree with stub scripts, and PHP's built-in server serves it. Each
+ * stub loads wp-config.php the way the real script does and then prints a marker. The same requests are sent to a
+ * second tree whose wp-config.php has the gate cut out (the mutant): there the installer must RUN, or this test
+ * could not see a missing gate.
+ *
+ * Run: php spikes/b2-wordpress/tests/installer-gate-test.php
+ */
+
+$fails = 0;
+function ok( $label, $cond ) {
+	global $fails;
+	echo ( $cond ? 'PASS ' : 'FAIL ' ) . $label . "\n";
+	if ( ! $cond ) {
+		$fails++;
+	}
+}
+
+$root   = dirname( __DIR__ );
+$config = file_get_contents( $root . '/php/wp-config.php' );
+$begin  = strpos( $config, "// installer-gate:begin\n" );
+$end    = strpos( $config, "// installer-gate:end\n" );
+ok( 'wp-config.php has the gate, between its two markers', false !== $begin && false !== $end && $begin < $end );
+ok( 'the gate is before the first define, so nothing runs ahead of it', false !== $begin && $begin < strpos( $config, 'define(' ) );
+$mutant = ( false !== $begin && false !== $end ) ? substr( $config, 0, $begin ) . substr( $config, $end ) : $config;
+
+function tree( $config ) {
+	$t = sys_get_temp_dir() . '/installer-gate-' . bin2hex( random_bytes( 6 ) );
+	mkdir( "$t/wp-admin", 0700, true );
+	mkdir( "$t/internal", 0700, true );
+	file_put_contents( "$t/wp-config.php", $config );
+	file_put_contents( "$t/wp-settings.php", "<?php echo \"SETTINGS-LOADED\\n\";\n" );
+	$stub = "<?php define( 'WP_INSTALLING', true ); require dirname( __DIR__ ) . '/wp-config.php'; echo \"SCRIPT-RAN\\n\";\n";
+	file_put_contents( "$t/wp-admin/install.php", $stub );         // the browser installer
+	file_put_contents( "$t/wp-admin/plugin-install.php", $stub );  // a name that ends the same way
+	file_put_contents( "$t/wp-admin/upgrade.php", $stub );
+	file_put_contents( "$t/internal/eval.php", $stub );            // the shape of /_install: code run from /internal/eval.php
+	file_put_contents( "$t/install.php", "<?php define( 'WP_INSTALLING', true ); require __DIR__ . '/wp-config.php'; echo \"SCRIPT-RAN\\n\";\n" ); // the container's own installer
+	return $t;
+}
+function rmtree( $d ) {
+	foreach ( scandir( $d ) as $f ) {
+		if ( '.' === $f || '..' === $f ) {
+			continue;
+		}
+		is_dir( "$d/$f" ) ? rmtree( "$d/$f" ) : unlink( "$d/$f" );
+	}
+	rmdir( $d );
+}
+function serve( $docroot ) {
+	$s = stream_socket_server( 'tcp://127.0.0.1:0' );
+	$port = (int) substr( strrchr( stream_socket_get_name( $s, false ), ':' ), 1 );
+	fclose( $s );
+	$proc = proc_open( array( PHP_BINARY, '-S', "127.0.0.1:$port", '-t', $docroot ), array( array( 'file', '/dev/null', 'r' ), array( 'file', '/dev/null', 'w' ), array( 'file', '/dev/null', 'w' ) ), $pipes );
+	for ( $i = 0; $i < 100; $i++ ) {
+		$c = @fsockopen( '127.0.0.1', $port, $en, $es, 0.1 );
+		if ( $c ) {
+			fclose( $c );
+			return array( $proc, $port );
+		}
+		usleep( 50000 );
+	}
+	return array( $proc, 0 );
+}
+// One request, sent raw so the path is not changed on the way. Returns array( status, body ).
+function request( $port, $method, $path, $body = '' ) {
+	$c = @fsockopen( '127.0.0.1', $port, $en, $es, 5 );
+	if ( ! $c ) {
+		return array( 0, '' );
+	}
+	$h = "$method $path HTTP/1.0\r\nHost: 127.0.0.1\r\n";
+	if ( '' !== $body ) {
+		$h .= "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " . strlen( $body ) . "\r\n";
+	}
+	fwrite( $c, $h . "\r\n" . $body );
+	$raw = stream_get_contents( $c );
+	fclose( $c );
+	$parts = explode( "\r\n\r\n", $raw, 2 );
+	return array( (int) substr( $raw, 9, 3 ), $parts[1] ?? '' );
+}
+
+$good = tree( $config );
+$bad  = tree( $mutant );
+list( $gp, $gport ) = serve( $good );
+list( $bp, $bport ) = serve( $bad );
+ok( 'both test servers started', $gport > 0 && $bport > 0 );
+
+$installer = array(
+	array( 'GET', '/wp-admin/install.php', '' ),
+	array( 'GET', '/wp-admin/install.php?step=1', '' ),
+	array( 'POST', '/wp-admin/install.php?step=2', 'weblog_title=x&user_name=someone&admin_password=a-long-test-password&admin_password2=a-long-test-password&admin_email=a%40example.com' ),
+	array( 'GET', '/wp-admin/install.php/extra', '' ),
+	array( 'GET', '/wp-admin/%69nstall.php', '' ),
+	array( 'GET', '/wp-admin/install%2Ephp', '' ),
+	array( 'GET', '/wp-admin/./install.php', '' ),
+	array( 'GET', '/wp-admin/x/../install.php', '' ),
+	array( 'GET', '/wp-admin//install.php', '' ),
+);
+foreach ( $installer as $r ) {
+	list( $st, $body ) = request( $gport, $r[0], $r[1], $r[2] );
+	list( $mst, $mbody ) = request( $bport, $r[0], $r[1], $r[2] );
+	$ran = false !== strpos( $mbody, 'SCRIPT-RAN' );
+	if ( $ran ) {
+		ok( "$r[0] $r[1]: refused with 403, and neither the script nor WordPress ran (status $st)", 403 === $st && false === strpos( $body, 'SCRIPT-RAN' ) && false === strpos( $body, 'SETTINGS-LOADED' ) );
+	} else {
+		// This server does not send this spelling to the script, so it tests nothing here. It must still not run it.
+		ok( "$r[0] $r[1]: not routed to the script by the test server (mutant status $mst), and not run (status $st)", false === strpos( $body, 'SCRIPT-RAN' ) );
+	}
+}
+list( $mst, $mbody ) = request( $bport, 'GET', '/wp-admin/install.php' );
+ok( "mutant control: with the gate cut out, the installer RUNS (status $mst)", 200 === $mst && false !== strpos( $mbody, 'SCRIPT-RAN' ) && false !== strpos( $mbody, 'SETTINGS-LOADED' ) );
+list( $mst, $mbody ) = request( $bport, 'POST', '/wp-admin/install.php?step=2', 'user_name=someone' );
+ok( "mutant control: with the gate cut out, a step 2 POST RUNS (status $mst)", 200 === $mst && false !== strpos( $mbody, 'SCRIPT-RAN' ) );
+
+foreach ( array( '/wp-admin/plugin-install.php', '/wp-admin/upgrade.php', '/install.php', '/internal/eval.php' ) as $path ) {
+	list( $st, $body ) = request( $gport, 'GET', $path );
+	ok( "GET $path is not refused: it is not the browser installer (status $st)", 200 === $st && false !== strpos( $body, 'SCRIPT-RAN' ) && false !== strpos( $body, 'SETTINGS-LOADED' ) );
+}
+
+// The command line, as build tools and the container run PHP: only wp-admin/install.php is refused.
+$cli = function ( $script ) {
+	return (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $script ) . ' 2>&1' );
+};
+ok( 'command line: wp-admin/install.php is refused', false === strpos( $cli( "$good/wp-admin/install.php" ), 'SCRIPT-RAN' ) );
+ok( 'command line: internal/eval.php (the /_install shape) runs', false !== strpos( $cli( "$good/internal/eval.php" ), 'SCRIPT-RAN' ) );
+ok( 'command line mutant control: wp-admin/install.php runs with the gate cut out', false !== strpos( $cli( "$bad/wp-admin/install.php" ), 'SCRIPT-RAN' ) );
+
+foreach ( array( $gp, $bp ) as $p ) {
+	proc_terminate( $p );
+	proc_close( $p );
+}
+rmtree( $good );
+rmtree( $bad );
+
+$idx = file_get_contents( $root . '/index.js' );
+ok( 'index.js: /_install still runs wp_install() from its own code, not the browser installer', false !== strpos( $idx, "require '/wordpress/wp-load.php';\nrequire_once ABSPATH . 'wp-admin/includes/upgrade.php';\nif ( is_blog_installed() )" ) && false === strpos( $idx, "wp-admin/install.php'" ) );
+ok( 'build.sh copies php/wp-config.php into the site', false !== strpos( file_get_contents( $root . '/build.sh' ), 'cp php/wp-config.php "$wp/"' ) );
+
+echo $fails ? "FAILED: $fails\n" : "all passed\n";
+exit( $fails ? 1 : 0 );
