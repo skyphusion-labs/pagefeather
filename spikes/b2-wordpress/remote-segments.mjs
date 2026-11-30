@@ -146,3 +146,17 @@ export function createSegFile({ name, size, seg, packs, noteInflated = () => {},
 		},
 	};
 }
+
+// The php.ini entry a build with split files needs (#582 E2): opcache.pagefeather_lazy_unit=hot. `index` is the OPcache pack
+// index (null: none); `userIni` the site's PHP_INI. Returns { ini, warn }: ini is {} when no file is split; warn names a
+// PHP_INI that asks for another unit (the caller logs it and still uses hot: a split build on another unit is
+// a misconfiguration, never run silently).
+export function splitUnitIni(index, userIni = {}) {
+	const split = Boolean(index && index.files && Object.values(index.files).some((f) => f.length > 2));
+	if (!split) return { ini: {}, warn: null };
+	const asked = userIni['opcache.pagefeather_lazy_unit'];
+	return {
+		ini: { 'opcache.pagefeather_lazy_unit': 'hot' },
+		warn: asked !== undefined && asked !== 'hot' ? 'PHP_INI sets opcache.pagefeather_lazy_unit to ' + JSON.stringify(asked) + ' on a build with split packs; it needs hot, and hot is used' : null,
+	};
+}

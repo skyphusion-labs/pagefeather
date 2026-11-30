@@ -106,7 +106,7 @@ import OPCACHE_REMOTE from './build/opcache-remote-index.js';
 // null on a default build. There is NO runtime off switch: the bytes are not in the bundle, so the
 // rollback is a deploy without SITE_REMOTE.
 import SITE_REMOTE from './build/site-remote-index.js';
-import { createSegFile } from './remote-segments.mjs';
+import { createSegFile, splitUnitIni } from './remote-segments.mjs';
 import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
 // The build id baked at build time (build.sh writes build/build-id.js), so the
 // object can report which code version it runs (issue #35 slice 5).
@@ -2078,7 +2078,13 @@ async function boot(origin) {
 		'opcache.interned_strings_buffer': '4',
 		'opcache.max_accelerated_files': '4000',
 	};
-	await setPhpIniEntries(php, { ...INI_DEFAULTS, ...opcacheIni, ...deployIni, ...JSON.parse(ENV.PHP_INI || '{}') });
+	const userIni = JSON.parse(ENV.PHP_INI || '{}');
+	// #582 E2: a pack index with split lazy-body files is built for opcache.pagefeather_lazy_unit=hot (the hot bodies are in the boot
+	// packs and the cold ones in cold packs; the other units read whole tails or one body at a time). The loader sets it itself, after
+	// every other source, because kind a renders no PHP_INI. Another unit in PHP_INI is a misconfiguration: said loudly, and not obeyed.
+	const { ini: splitIni, warn: splitWarn } = splitUnitIni(remoteOn() ? OPCACHE_REMOTE : null, userIni);
+	if (splitWarn) console.error(JSON.stringify({ m: 'split-unit', fail: splitWarn }));
+	await setPhpIniEntries(php, { ...INI_DEFAULTS, ...opcacheIni, ...deployIni, ...userIni, ...splitIni });
 	const tWasm = Date.now() - t0;
 	const mem = () => php[__private__dont__use].HEAPU8.length;
 	const memAt = { start: mem() };
@@ -5140,7 +5146,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			if (!bootPromise) return Response.json({ booted: false });
 			const { php, bootMs } = await bootPromise;
 			const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
-			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}') });
+			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: remotePacks ? remotePacks.tuning() : null, split: [...segFiles.keys()].length });
 		}
 		if (url.pathname === '/_memprobe') {
 			// Decompose the Woo-warmed admin-upload working set (issue #189), so the biggest

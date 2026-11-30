@@ -253,6 +253,8 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			const e = m && m.get(name);
 			return e ? e.data(out) : null;
 		},
+		// What this runtime really uses (the live read-back of /_mem): the held budget, the read-ahead, the cap.
+		tuning: () => ({ holdKiB: Math.round(holdLimit / 1024), ahead, cap: lim === 'hard' ? bud.hard : bud.soft }),
 		// #582 E2: the byte ranges of a split lazy-body .bin (index.files[name][2]), or null for a whole file.
 		seg(name) {
 			const f = index.files[name];

@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRemotePacks, createFetchBudget } from '../remote-packs.mjs';
-import { createSegFile } from '../remote-segments.mjs';
+import { createSegFile, splitUnitIni } from '../remote-segments.mjs';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 // The files: 4 bytes of a letter per range, so a wrong range shows at once.
@@ -166,4 +166,16 @@ test('the fetch budget still caps cold fetches: a capped cold fetch rejects and 
 	await openFile(s, 0); // takes the one fetch
 	await assert.rejects(s.r.openCold(s.names[0]), /cap/);
 	assert.throws(() => s.nodes[0].read(buf(), 0, 10, 40), (e) => e.errno === 29);
+});
+
+test('a pack index with split files sets unit=hot itself; any other unit in PHP_INI is said and not obeyed', () => {
+	const split = { files: { 'a.bin': [0, 70, { h: [0, 70], t: [] }], 'b.php.bin': [0, 10] } };
+	const whole = { files: { 'a.bin': [0, 70], 'b.bin': [1, 10] } };
+	assert.deepEqual(splitUnitIni(split, {}), { ini: { 'opcache.pagefeather_lazy_unit': 'hot' }, warn: null });
+	assert.deepEqual(splitUnitIni(whole, {}), { ini: {}, warn: null }, 'a whole-file index changes nothing');
+	assert.deepEqual(splitUnitIni(null, {}), { ini: {}, warn: null });
+	const r = splitUnitIni(split, { 'opcache.pagefeather_lazy_unit': 'body' });
+	assert.equal(r.ini['opcache.pagefeather_lazy_unit'], 'hot', 'hot wins over a PHP_INI that says body');
+	assert.match(r.warn, /body.*needs hot/);
+	assert.equal(splitUnitIni(split, { 'opcache.pagefeather_lazy_unit': 'hot' }).warn, null);
 });
