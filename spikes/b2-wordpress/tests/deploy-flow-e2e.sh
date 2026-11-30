@@ -19,9 +19,16 @@ DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off PHP_MEMORY_REUSE:off BOOT_GATE:off" ./run.
 # The browser installer is refused on the built site while its database is empty, with no token, in each spelling
 # that reached it before the gate (php/wp-config.php). A step 2 POST with complete fields would have made an admin.
 G=0
-for u in '/wp-admin/install.php' '/wp-admin/install.php?step=1' '/wp-admin/%69nstall.php' '/wp-admin/install%2Ephp' '/wp-admin%2Finstall.php' '/wp-admin/install.php/x' '/wp-admin/install.php%00'; do
+for u in '/wp-admin/install.php' '/wp-admin/install.php?step=1' '/wp-admin/%69nstall.php' '/wp-admin/install%2Ephp' '/wp-admin%2Finstall.php' '/wp-admin/install.php/x'; do
   c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
   [ "$c" = 403 ] || { echo "deploy-flow: FAIL: GET $u answered $c on an empty database, not 403"; G=1; }
+done
+# A NUL after the name never reaches PHP, so the gate in wp-config.php does not answer it: the path names a PHP file
+# without ending in .php, and php-source-guard.mjs refuses it first with 404. Exactly 404: neither the installer nor
+# the file's source.
+for u in '/wp-admin/install.php%00'; do
+  c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
+  [ "$c" = 404 ] || { echo "deploy-flow: FAIL: GET $u answered $c on an empty database, not 404"; G=1; }
 done
 for u in '/wp-admin/install.php?step=2' '/wp-admin//install.php?step=2'; do
   c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 -X POST --data 'weblog_title=t&user_name=stranger&admin_password=a-long-test-password-1&admin_password2=a-long-test-password-1&admin_email=stranger%40example.com&blog_public=0' "$B$u")
