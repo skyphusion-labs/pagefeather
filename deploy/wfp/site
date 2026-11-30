@@ -94,6 +94,7 @@ update_one_inner() {
   local SITE_KIND=b-dosql
   if [ "${REC_KIND:-b-dosql}" = a ]; then
     SITE_KIND=a
+    hd_find "$s" >/dev/null || return 1  # two configs of the site's name: refused before any change
   fi
   local ORIGIN="https://$REC_HOST"
   echo "site $s: hostname $REC_HOST, custom domain $REC_CD (recorded or computed by lib.sh site_vars)"
@@ -498,6 +499,7 @@ if [ "$cmd" = add ]; then
     exit 2
   fi
   if [ "$SITE_KIND" = a ]; then
+    hd_find "$s" >/dev/null || exit 2  # a duplicate name (or an unread list) is refused before any step
     hd_limit_check || exit 2
     # #1020: approach A's packs and priming by default, as deploy.sh renders variant a (a_remote_pack_defaults).
     a_remote_pack_defaults
