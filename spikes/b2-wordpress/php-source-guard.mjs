@@ -47,3 +47,24 @@ export function phpSourcePath(pathname) {
 	}
 	return '/(a path encoded too many times)';
 }
+
+// The second layer, at the file system, for a spelling phpSourcePath does not know. The request handler asks
+// php.isFile(path) and then sends the file as static unless the spelled path ends in ".php". strictIsFile wraps
+// that question: a path is a file only when it is the file's OWN name, as the file system gives it back. So
+// "/wordpress/wp-config.php/" (the file system finds wp-config.php) is not a file, and the handler goes on to its
+// other rules, which run PHP or answer 404; it has no bytes to send. A file whose own name ends in .php in another
+// letter case is not a file here either: the handler would not run it, so it would send it.
+//   php.isFile = strictIsFile(FS, php.isFile.bind(php));   // index.js, before the handler is made
+export function strictIsFile(FS, isFile) {
+	return (path) => {
+		if (!isFile(path)) return false;
+		let own;
+		try {
+			own = FS.getPath(FS.lookupPath(path, { follow: true }).node);
+		} catch {
+			return false;
+		}
+		if (own !== path) return false;
+		return !/\.php$/i.test(own) || own.endsWith('.php');
+	};
+}

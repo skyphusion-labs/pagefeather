@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { phpSourcePath } from '../php-source-guard.mjs';
+import { phpSourcePath, strictIsFile } from '../php-source-guard.mjs';
 
 const pathnameOf = (spelled) => new URL('https://site.example' + spelled).pathname; // as the Worker reads it
 
@@ -67,11 +67,56 @@ test('a path that never stops decoding is refused', () => {
 
 test('index.js refuses such a path before the one call that hands a request to PHP', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-	assert.match(src, /import \{ phpSourcePath \} from '\.\/php-source-guard\.mjs';/);
+	assert.match(src, /import \{ phpSourcePath, strictIsFile \} from '\.\/php-source-guard\.mjs';/);
 	const guard = src.indexOf("if (phpSourcePath(url.pathname)) return new Response('Not Found', { status: 404");
 	const calls = [...src.matchAll(/handler\.request\(/g)].map((m) => m.index);
 	assert.equal(calls.length, 1, 'one call hands a web request to PHP; a second one needs its own guard');
 	assert.ok(guard > 0 && guard < calls[0], 'the guard is before that call');
 	// Nothing between the guard and the call may return a response built from the path another way.
 	assert.equal(src.slice(guard, calls[0]).includes('handler.'), false);
+});
+
+// A stand-in for the PHP file system: like the real one it finds a file under forgiving spellings (a slash after
+// the name, a doubled slash, a NUL and what follows), and gives the file's own name back.
+function fakeFs(files) {
+	const own = (path) => {
+		const nul = path.indexOf('\0');
+		const p = '/' + (nul < 0 ? path : path.slice(0, nul)).split('/').filter((s) => s !== '' && s !== '.').join('/');
+		return files.includes(p) ? p : null;
+	};
+	return {
+		isFile: (path) => own(path) !== null,
+		FS: {
+			lookupPath: (path) => { if (own(path) === null) throw new Error('ENOENT'); return { node: own(path) }; },
+			getPath: (node) => node,
+		},
+	};
+}
+
+test('strictIsFile: a path is a file only under the file\'s own name', () => {
+	const f = fakeFs(['/wordpress/wp-runtime.php', '/wordpress/license.txt', '/wordpress/old.PHP']);
+	const strict = strictIsFile(f.FS, f.isFile);
+	// The control: the plain isFile says yes to each forgiving spelling, which is the weakness.
+	for (const p of ['/wordpress/wp-runtime.php/', '/wordpress//wp-runtime.php', '/wordpress/wp-runtime.php\0x', '/wordpress/wp-runtime.php/.']) {
+		assert.equal(f.isFile(p), true, 'control ' + JSON.stringify(p));
+		assert.equal(strict(p), false, JSON.stringify(p));
+	}
+	assert.equal(strict('/wordpress/wp-runtime.php'), true); // the handler runs it
+	assert.equal(strict('/wordpress/license.txt'), true); // a real static file is still served
+	assert.equal(strict('/wordpress/license.txt/'), false);
+	assert.equal(strict('/wordpress/old.PHP'), false); // would be sent, not run
+	assert.equal(strict('/wordpress/none.php'), false);
+});
+
+test('strictIsFile: a lookup that throws is not a file', () => {
+	const strict = strictIsFile({ lookupPath: () => { throw new Error('EIO'); }, getPath: () => '' }, () => true);
+	assert.equal(strict('/wordpress/x'), false);
+});
+
+test('index.js puts strictIsFile on the runtime before the handler is made', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const wrap = src.indexOf('php.isFile = strictIsFile(php[__private__dont__use].FS, php.isFile.bind(php));');
+	const made = [...src.matchAll(/new PHPRequestHandler\(/g)].map((m) => m.index);
+	assert.equal(made.length, 1, 'one handler is made; a second one needs its own wrap');
+	assert.ok(wrap > 0 && wrap < made[0] && made[0] - wrap < 200, 'the wrap is right before it');
 });
