@@ -36,12 +36,26 @@ if [ -z "$PID" ]; then
   PID=$(bcurl -s -b "$J" -H "X-WP-Nonce: $NONCE" -H 'content-type: application/json' -d '{"name":"profile product","type":"simple","regular_price":"9","status":"publish"}' "$B/?rest_route=/wc/v3/products" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
 fi
 [ -n "$PID" ] || { echo "profile-pages: STOP: no product to open in the editor (WooCommerce is not active?)" >&2; exit 1; }
+# The admin screens fire REST calls of their own (the WooCommerce admin app: onboarding tasks, notes, options, the current
+# user), and a request that is the FIRST of a fresh isolate runs their code cold. Measured on pfbwk (2026-11-29): boots
+# whose first request was one of these fetched 4 to 7 cold packs, because no page of the list below called those bodies.
+# A 4xx is a route that ran and said no (still profiled); only a 5xx stops the build.
+rest() { # route -> http code
+  local code
+  code=$(bcurl -s -c "$J" -b "$J" -H "X-WP-Nonce: $NONCE" -o /dev/null -w '%{http_code}' "$B/?rest_route=$1")
+  case "$code" in 5*) echo "profile-pages: STOP: REST $1 answered $code: a hot set profiled on an error is the error's" >&2; exit 1 ;; esac
+  echo "$code REST $1"
+}
 for pass in 1 2; do
   for path in /wp-admin/ /wp-admin/edit.php '/wp-admin/edit.php?post_type=product' \
     /wp-admin/post-new.php '/wp-admin/post-new.php?post_type=product' \
     '/wp-admin/post.php?post=1&action=edit' "/wp-admin/post.php?post=$PID&action=edit" \
     /wp-admin/profile.php '/?post_type=product' /?p=1 /shop/ "/?p=$PID"; do
     get "$path"
+  done
+  for route in '/wp/v2/users/me&context=edit' '/wc-admin/options&options=woocommerce_admin_install_timestamp' '/wc-analytics/admin/notes&page=1&per_page=25' \
+    /wc-admin/onboarding/tasks '/wc/v3/products&per_page=5' "/wc/v3/products/$PID" /wp/v2/types '/wp/v2/posts&per_page=5&context=edit' /wc/store/v1/cart; do
+    rest "$route"
   done
 done > "${PROFILE_PAGES_LOG:-build/profile-pages.log}"
 echo "profile-pages: $(wc -l < "${PROFILE_PAGES_LOG:-build/profile-pages.log}" | tr -d ' ') requests, product $PID"

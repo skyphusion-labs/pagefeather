@@ -102,7 +102,10 @@ def main():
     cold_jobs = []  # (name, bytes) in script order
     n_split = n_whole = hot_bytes = cold_bytes = head_bytes = 0
     reasons = {}
+    emitted = set()  # a .bin.hot goes into the pack of its .bin (below), so it is not placed again by path
     for n in order:
+        if n in emitted:
+            continue
         data = src.read(entries[n])
         plan = None
         if split_on and n.endswith('.bin'):
@@ -112,9 +115,21 @@ def main():
             if plan is None and why:
                 reasons[why[0]] = reasons.get(why[0], 0) + 1
         pk = boot.group()
+        # #582 E2: the engine opens <bin>.hot when it loads the .bin. Left to the by-path order it sat at the end of the packs, so
+        # EVERY script load fetched another pack (measured on pfbwk: oc-10 to oc-14 fetched 3 to 5 times in one boot). It goes in the
+        # pack of its .bin, in the same group.
+        hot_name = n + '.hot'
+        if n.endswith('.bin') and hot_name in entries and hot_name not in emitted:
+            emitted.add(hot_name)
+            boot_hot = src.read(entries[hot_name])
+        else:
+            hot_name = None
         if plan is None:
             boot.add(n, data)
             files[n] = [pk, len(data)]
+            if hot_name:
+                boot.add(hot_name, boot_hot)
+                files[hot_name] = [pk, len(boot_hot)]
             if split_on and n.endswith('.bin') and len(data) >= 88 and data[:8] == b'OPCACHE\0':
                 n_whole += 1
             continue
@@ -126,6 +141,9 @@ def main():
             cold_jobs.append((n, SEG.cut(data, plan['cold'])))
             seg['c'] = [None, [v for r in plan['cold'] for v in r]]
         files[n] = [pk, len(data), seg]
+        if hot_name:
+            boot.add(hot_name, boot_hot)
+            files[hot_name] = [pk, len(boot_hot)]
         n_split += 1
         head_bytes += sum(x for _, x in plan['head'])
         hot_bytes += sum(x for _, x in plan['hot'])

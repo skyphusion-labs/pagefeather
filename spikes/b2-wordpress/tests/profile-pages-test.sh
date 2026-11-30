@@ -36,7 +36,11 @@ run ""; rc=$?
 ok "all pages 200: exit 0" $([ "$rc" = 0 ] && echo 1 || echo 0)
 ok "the product editor opens the product the REST list named (42)" $(grep -q 'post=42&action=edit' "$work/seen" && echo 1 || echo 0)
 ok "the product list, the editor, the front and the shop are all walked" $([ "$(grep -c 'edit.php?post_type=product\|post-new.php?post_type=product\|/shop/\|?post_type=product' "$work/seen")" -ge 6 ] && echo 1 || echo 0)
+ok "the REST calls of the admin screens are walked too (users/me, the WooCommerce admin routes)" $(grep -q "rest_route=/wp/v2/users/me" "$work/seen" && grep -q "rest_route=/wc-admin/onboarding/tasks" "$work/seen" && echo 1 || echo 0)
 ok "two passes: the dashboard is requested twice" $([ "$(grep -c '^/wp-admin/$' "$work/seen")" -ge 2 ] && echo 1 || echo 0)
+port=$((20000 + RANDOM % 20000))
+run "wc-admin/onboarding"; rc=$?
+ok "a REST call that answers 500 stops the build" $([ "$rc" = 1 ] && grep -q "STOP: REST" "$work/out" && echo 1 || echo 0)
 port=$((20000 + RANDOM % 20000))
 run "post.php?post=42"; rc=$?
 ok "a page that answers 500 stops the build (exit 1)" $([ "$rc" = 1 ] && echo 1 || echo 0)

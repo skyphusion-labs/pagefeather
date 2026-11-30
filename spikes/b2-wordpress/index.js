@@ -794,6 +794,7 @@ function remoteReadHook(stream, kind, position, length) {
 	return siteHooks ? siteHooks.read(stream, kind) : null;
 }
 async function fetchRemotePack(name) {
+	if (ENV && ENV.REMOTE_TRACE === 'on') console.log(JSON.stringify({ m: 'rfetch', pack: name })); // a measurement: which pack, in what order (names only)
 	const r = await ENV.ASSETS.fetch(new Request('https://assets.local/_pf/' + (OPCACHE_REMOTE || SITE_REMOTE).id + '/' + name));
 	if (!r.ok) throw new Error(name + ' answered ' + r.status);
 	return new Uint8Array(await r.arrayBuffer());

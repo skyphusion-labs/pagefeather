@@ -87,6 +87,7 @@ with tempfile.TemporaryDirectory() as d:
     ok('b (no profile): no hot entry, every body byte is cold', bb[2]['t'] == [] and ('s/w/b.php.bin#h' not in pack(b, idx, bb[0]).namelist()) and sum(x for _, x in pairs(bb[2]['c'][1])) == 4 * 130)
     ok('e (every body hot): no cold entry and no cold range', 'c' not in e[2] and 's/w/e.php.bin#c' not in [x for i in cold_n for x in pack(b, idx, i).namelist()])
     ok('the head and the hot entry of a script are in the same boot pack', 's/w/a.php.bin#h' in pack(b, idx, a[0]).namelist())
+    ok('a .bin.hot is in the pack of its .bin (the engine opens it when it loads the .bin), split or kept whole', all(f[n + '.hot'][0] == f[n][0] for n in ('s/w/a.php.bin', 's/w/c.php.bin', 's/w/e.php.bin')))
     ok('each pack length and SHA-256 match the index', all(hashlib.sha256(open(os.path.join(b, 'public', '_pf', 'bid', p['name']), 'rb').read()).hexdigest() == p['sha256'] and os.path.getsize(os.path.join(b, 'public', '_pf', 'bid', p['name'])) == p['bytes'] for p in idx['packs']))
     boot_bytes = sum(len(piece(f[n][0], n)) for n in ORDER if len(f[n]) == 3)
     ok('the split leaves the boot entries smaller than the files they came from', boot_bytes < sum(len(FILES[n]) for n in ORDER if len(f[n]) == 3))
