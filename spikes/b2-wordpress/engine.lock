@@ -7,6 +7,10 @@
 # the new build, then change these values in one PR.
 PHP_ENGINE_DEFAULT=lean
 LEAN_TAG=engine-lean-187d5fa1
+# LEAN_VARIANT is the artifact suffix (pagefeather-engine-s1-<variant>) the build was published from, and the variant the
+# notices and the release body name. LEAN_BUILD_RUN is the pagefeather-engine run that built it (#1556).
+LEAN_VARIANT=s1-lean
+LEAN_BUILD_RUN=43826507687
 LEAN_BASE_URL=https://github.com/skyphusion-labs/pagefeather/releases/download/engine-lean-187d5fa1
 LEAN_WASM_ASSET=pagefeather-engine-lean.wasm
 LEAN_JS_ASSET=pagefeather-engine-lean.js

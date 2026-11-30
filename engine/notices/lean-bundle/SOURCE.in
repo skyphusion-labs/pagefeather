@@ -1,6 +1,6 @@
 The pagefeather engine: corresponding source
 
-This bundle ships the custom pagefeather engine, variant s1-lean: the prerelease
+This bundle ships the custom pagefeather engine, variant @LEAN_VARIANT@: the prerelease
 @LEAN_TAG@ of this repository, built from engine/ at that tag by
 .github/workflows/pagefeather-engine.yml (its own SOURCE, NOTICE and LICENSES.tar.gz
 are published with it). The build inputs are engine/build.sh, engine/patches/,
