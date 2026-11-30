@@ -282,6 +282,7 @@ jobs:
         run: |
           bash tests/conformance/prepare-content-test.sh
           bash tests/conformance/vps-collect-test.sh
+          python3 -I tests/conformance/redact-test.py
           bash tests/conformance/vps-gb-browsers-test.sh
           python3 -I tests/conformance/runner_test.py
           python3 -I tests/conformance/matrix_test.py

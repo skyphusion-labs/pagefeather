@@ -86,7 +86,7 @@ They are throwaway admin application passwords. Even so, nothing that carries th
 - **A box or laptop script redacts its own run log** before uploading or sharing it: `tests/conformance/vps-run.sh redact <log>`.
 - **`trace.zip` files stay on the laptop.** A trace records request headers, `Authorization` among them, and a zip cannot be redacted without rewriting it. So `traces-*.tgz` and extracted traces never go into an artifact, an issue, a PR or a results row. Only their findings do: a status, a time, an x-pf-call, a ray.
 
-Check before you share a file: `grep -cE '://[^/ :@]+:[^@ /*]+@|[Aa]uthorization["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[[:space:]]*(Basic|Bearer)[[:space:]]+[A-Za-z0-9+/=._~-]{4,}' <file>` must print 0. Never print the matches themselves.
+Check before you share a file: `grep -cE '://[^/ :@]+:[^@ /*]+@|[Aa]uthorization["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[[:space:]]*(Basic|Bearer)[[:space:]]+[A-Za-z0-9+/=._~-]{4,}' <file>` must print 0. Never print the matches themselves. A WordPress auth cookie is a credential too (a dead admin cookie was in the first push of #1573): `grep -cE 'wordpress_(logged_in|sec)_[0-9a-f]{16,}=[^*;[:space:]]|wp-settings(-time)?-[0-9]+=[^*;[:space:]]' <file>` must print 0; `redact.py` redacts the value of every Cookie and Set-Cookie pair, and `tests/conformance/redact-test.py` holds a scanner that goes red on a leaked cookie and green on the redacted text. For a `.gz`, scan `gzip -dc <file> | grep ...`.
 
 ## Browsers on Cloudflare Browser Run
 
