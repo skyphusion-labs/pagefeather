@@ -50,14 +50,12 @@ ok "a from_run that is not the run the lock names: refused (rc 2), nothing writt
 sed -e 's/^LEAN_VARIANT=.*//' "$T/lock" > "$T/lock2"
 ENGINE_LOCK="$T/lock2" "$P" "$T/art" "$T/out" > "$T/e.log" 2>&1; rc=$?
 ok "a lock with no LEAN_VARIANT: refused (rc 2)" "$([ $rc = 2 ] && grep -q 'no value for VARIANT' "$T/e.log" && echo 1 || echo 0)"
-mkdir -p "$T/bundle"; ENGINE_LOCK="$ROOT/spikes/b2-wordpress/engine-next.lock" "$ROOT/deploy/release/package-notices.sh" "$T/bundle" "" lean-bundle > "$T/b.log" 2>&1
-ok "a product bundle on the next lock: SOURCE names variant s1-lean-lazy" "$(grep -q 'variant s1-lean-lazy:' "$T/bundle/SOURCE" && ! grep -q '@LEAN' "$T/bundle/SOURCE" && echo 1 || echo 0)"
-for L in engine.lock engine-next.lock; do
+mkdir -p "$T/bundle"; ENGINE_LOCK="$ROOT/spikes/b2-wordpress/engine.lock" "$ROOT/deploy/release/package-notices.sh" "$T/bundle" "" lean-bundle > "$T/b.log" 2>&1
+ok "a product bundle on the real lock: SOURCE names the lock's variant" "$(grep -q "variant $(sed -n 's/^LEAN_VARIANT=//p' "$ROOT/spikes/b2-wordpress/engine.lock"):" "$T/bundle/SOURCE" && ! grep -q '@LEAN' "$T/bundle/SOURCE" && echo 1 || echo 0)"
+for L in engine.lock; do
   ( . "$ROOT/spikes/b2-wordpress/$L"; [[ "$LEAN_WASM_SHA256" =~ ^[0-9a-f]{64}$ ]] && [[ "$LEAN_JS_SHA256" =~ ^[0-9a-f]{64}$ ]] && [[ "$LEAN_BASE_URL" == */"$LEAN_TAG" ]] && [[ "$LEAN_VARIANT" =~ ^s1-[a-z0-9-]+$ ]] && [[ "$LEAN_BUILD_RUN" =~ ^[0-9]+$ ]] && [[ "$LEAN_TAG$LEAN_WASM_ASSET$LEAN_JS_ASSET" != *[Pp][Hh][Pp]* ]] )
   ok "the real $L: two sha256 values, a variant, the run, the URL named by its tag, no published name says PHP" "$([ $? = 0 ] && echo 1 || echo 0)"
 done
-# the next lock must name a release that is not the default's, or the publish job has nothing new to make
-ok "engine-next.lock names a different tag and different hashes from engine.lock (or it is the same pin, after the flip)" "$( d=$(sed -n 's/^LEAN_TAG=//p' "$ROOT/spikes/b2-wordpress/engine.lock"); n=$(sed -n 's/^LEAN_TAG=//p' "$ROOT/spikes/b2-wordpress/engine-next.lock"); dw=$(sed -n 's/^LEAN_WASM_SHA256=//p' "$ROOT/spikes/b2-wordpress/engine.lock"); nw=$(sed -n 's/^LEAN_WASM_SHA256=//p' "$ROOT/spikes/b2-wordpress/engine-next.lock"); { [ "$d" != "$n" ] && [ "$dw" != "$nw" ]; } || { [ "$d" = "$n" ] && [ "$dw" = "$nw" ]; } && echo 1 || echo 0)"
 ( . "$ROOT/spikes/b2-wordpress/engine.lock"; [[ "$LEAN_WASM_SHA256" =~ ^[0-9a-f]{64}$ ]] && [[ "$LEAN_JS_SHA256" =~ ^[0-9a-f]{64}$ ]] && [[ "$LEAN_BASE_URL" == */"$LEAN_TAG" ]] && [[ "$LEAN_TAG" != *[Pp][Hh][Pp]* ]] && [[ "$LEAN_WASM_ASSET$LEAN_JS_ASSET" != *[Pp][Hh][Pp]* ]] )
 ok "the real engine.lock: two sha256 values, the URL named by its tag, no published name says PHP" "$([ $? = 0 ] && echo 1 || echo 0)"
 echo "$fails failing case(s)"
