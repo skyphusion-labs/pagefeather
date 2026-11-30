@@ -44,6 +44,20 @@ ledger() { # prints: <status> <booted> <memLive> <retiredMemMiB>
 read -r c0 booted0 live0 _ < <(ledger)
 echo "deploy-flow: after /_install and a page: status $c0, booted $booted0, memLive $live0"
 [ "$c0" = 200 ] && [ "$live0" = 1 ] || { echo "deploy-flow: FAIL: the first page: status $c0, memLive $live0"; exit 1; }
+# PHP source is never sent (php-source-guard.mjs): a path that names a PHP file without ending in .php answered 200
+# with the file's bytes, wp-runtime.php (the site's keys) included. No token. Two controls show the probe can see a
+# 200: a real static file from PHP's files, and a PHP page.
+S=0
+for u in '/wp-runtime.php/' '/wp-runtime.php%2F' '/wp-runtime.php%252F' '/wp-runtime.php/%2e' '/wp-runtime.php/%00' '/wp-runtime.php%5C' '/x/..%2Fwp-runtime.php%2F' '/wp-config.php/' '/wp-includes/version.php/' '/index.php/'; do
+  c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
+  [ "$c" = 404 ] || { echo "deploy-flow: FAIL: GET $u answered $c, not 404 (PHP source may be served)"; S=1; }
+done
+for u in '/license.txt' '/wp-login.php' '/index.php/2026/'; do
+  c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
+  case "$u:$c" in '/license.txt:200'|'/wp-login.php:200'|'/index.php/2026/:200'|'/index.php/2026/:404'|'/index.php/2026/:301') ;; *) echo "deploy-flow: FAIL: control GET $u answered $c"; S=1 ;; esac
+done
+[ "$S" = 0 ] || exit 1
+echo "deploy-flow: no PHP source is served for a path that names a PHP file without ending in .php"
 c=$(curl -s "${ST[@]}" -o /dev/null -w '%{http_code}' --max-time 120 "$B/_runcron")
 [ "$c" = 200 ] || { echo "deploy-flow: FAIL: /_runcron answered $c"; exit 1; }
 c=$(curl -s "${ST[@]}" -X POST -o "$A" -w '%{http_code}' --max-time 300 "$B/_activate?plugin=woocommerce/woocommerce.php")

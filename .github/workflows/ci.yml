@@ -143,6 +143,7 @@ jobs:
           php spikes/b2-wordpress/tests/comment-rest-headroom-test.php
           php spikes/b2-wordpress/tests/wp-mail-queue-test.php
           node --test spikes/b2-wordpress/tests/slash-path.test.mjs
+          node --test spikes/b2-wordpress/tests/php-source-guard.test.mjs
           node --test spikes/b2-wordpress/tests/purge-after-php.test.mjs
           node --test spikes/b2-wordpress/tests/template-boot.test.mjs
           node --test spikes/b2-wordpress/tests/ocv-missing.test.mjs
