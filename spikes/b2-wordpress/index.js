@@ -2074,7 +2074,7 @@ async function boot(origin) {
 		'opcache.file_cache_only': '0',
 		// #610: 64 MB for a store (OPCACHE_MC = "64", rendered by the deploy paths), 48 for every other site
 		// (opcache-size.mjs). PHP_INI is spread last, so an explicit opcache.memory_consumption still wins.
-		'opcache.memory_consumption': opcacheMemoryMib(ENV),
+		'opcache.memory_consumption': opcacheMemoryMib(ENV, remoteOn() ? OPCACHE_REMOTE : null),
 		'opcache.interned_strings_buffer': '4',
 		'opcache.max_accelerated_files': '4000',
 	};
