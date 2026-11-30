@@ -430,3 +430,22 @@ test('the length check holds for a read-ahead pack: a short pack is never held',
 	assert.equal(r.data('f1'), null, 'a pack of the wrong length is NOT held');
 	assert.equal(stats.rfFail, 1);
 });
+
+// pagefeather#1560: a COLD pack (a lazy file's bodies) has no compile fallback, so a capped fetch is a PHP fatal. It takes the
+// hard cap, not the soft one: a cold boot past the soft cap still serves its cold bodies.
+test('a cold pack past the soft cap is fetched (it takes the hard cap)', async () => {
+	const cb = [0, 1, 2, 3, 4].map((n) => new Uint8Array(1000).fill(n + 1));
+	const cidx = {
+		id: 'c',
+		packs: cb.map((b, n) => ({ name: (n < 2 ? 'oc-' : 'ocold-') + n + '.zip', cold: n >= 2, bytes: b.length, sha256: createHash('sha256').update(b).digest('hex') })),
+		files: { f0: [0, 4], f1: [1, 4], f2: [2, 4], f3: [3, 4], f4: [4, 4] },
+	};
+	const budget = createFetchBudget({ soft: 2, hard: 10 });
+	const stats = {};
+	const r = createRemotePacks({ index: cidx, parse: (b) => [{ name: 'f' + (b[0] - 1), data: () => b.subarray(0, 4) }], stats, budget, limit: 'soft', holdBytes: 100000, fetchPack: async (name) => cb[Number(name.match(/(\d)\.zip$/)[1])].slice() });
+	await open(r, 'f0');
+	await open(r, 'f1'); // the soft cap (2) is spent
+	for (const f of ['f2', 'f3', 'f4']) await open(r, f);
+	assert.ok(r.data('f2') && r.data('f3') && r.data('f4'), 'every cold pack was fetched past the soft cap');
+	assert.equal(stats.rfCapped || 0, 0, 'no Capped count for a cold pack');
+});

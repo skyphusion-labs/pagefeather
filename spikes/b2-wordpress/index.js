@@ -106,7 +106,7 @@ import OPCACHE_REMOTE from './build/opcache-remote-index.js';
 // null on a default build. There is NO runtime off switch: the bytes are not in the bundle, so the
 // rollback is a deploy without SITE_REMOTE.
 import SITE_REMOTE from './build/site-remote-index.js';
-import { createSegFile, splitUnitIni, readAheadDefault, holdDefault } from './remote-segments.mjs';
+import { createSegFile, splitUnitIni, readAheadDefault, holdDefault, fetchCapDefault } from './remote-segments.mjs';
 import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
 // The build id baked at build time (build.sh writes build/build-id.js), so the
 // object can report which code version it runs (issue #35 slice 5).
@@ -2110,7 +2110,7 @@ async function boot(origin) {
 	}
 	// #569: the request budget, shared by the OPcache and the site packs.
 	const intEnv = (v, lo, hi, dflt) => { const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi ? n : dflt; };
-	const softCap = intEnv(ENV.REMOTE_FETCH_CAP, 0, 1000, REMOTE_FETCH_CAP);
+	const softCap = intEnv(ENV.REMOTE_FETCH_CAP, 0, 1000, fetchCapDefault(OPCACHE_REMOTE, REMOTE_FETCH_CAP));
 	const hardCap = Math.max(softCap, intEnv(ENV.SITE_FETCH_CAP, 0, 1000, SITE_FETCH_CAP));
 	fetchBudget = createFetchBudget({ soft: softCap, hard: hardCap });
 	sitePacks = null;

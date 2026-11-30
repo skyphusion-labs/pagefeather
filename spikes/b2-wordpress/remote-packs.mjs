@@ -145,11 +145,11 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		}
 		if (heldBytes > heldMax) heldMax = heldBytes;
 	}
-	function capped(pk) {
+	function capped(pk, l = lim) {
 		stats[K('Capped')]++;
-		if (!cappedLogged) log({ m: 'remote', kind: prefix, capped: lim === 'hard' ? bud.hard : bud.soft, pack: pk.name }); // once per request, loudly
+		if (!cappedLogged) log({ m: 'remote', kind: prefix, capped: l === 'hard' ? bud.hard : bud.soft, pack: pk.name }); // once per request, loudly
 		cappedLogged = true;
-		return new Error('remote fetch cap ' + (lim === 'hard' ? bud.hard : bud.soft) + ' reached');
+		return new Error('remote fetch cap ' + (l === 'hard' ? bud.hard : bud.soft) + ' reached');
 	}
 	async function fetchChecked(pk) {
 		const bytes = await withTimeout(fetchPack(pk.name), fetchTimeoutMs, pk.name);
@@ -167,7 +167,10 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		if (pending.has(packNo)) return pending.get(packNo);
 		const pk = packAt(packNo);
 		if (failed.has(packNo)) return Promise.reject(new Error(pk.name + ' failed earlier in this request'));
-		if (!bud.take(lim)) return Promise.reject(capped(pk));
+		// A COLD pack (a lazy file's bodies, #582 E2) has no compile fallback: past the cap it is a PHP fatal, so it takes the
+		// hard cap, never the soft one (pagefeather#1560).
+		const lm = pk.cold ? 'hard' : lim;
+		if (!bud.take(lm)) return Promise.reject(capped(pk, lm));
 		stats[K('N')]++;
 		distinct.add(packNo);
 		if (speculative) specs.add(packNo);
@@ -184,7 +187,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 					stats[K('Retry')]++;
 					log({ m: 'remote', kind: prefix, retry: String((e && e.message) || e).slice(0, 200) });
 					await sleep(retryDelayMs);
-					if (!bud.take(lim)) throw capped(pk);
+					if (!bud.take(lm)) throw capped(pk, lm);
 					stats[K('N')]++;
 				}
 			}

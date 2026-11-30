@@ -179,3 +179,13 @@ export const SPLIT_HOLD_BYTES = 8192 * 1024;
 export function holdDefault(index, wholeBytes) {
 	return isSplitIndex(index) ? SPLIT_HOLD_BYTES : wholeBytes;
 }
+
+// The per-request fetch cap a pack index wants by default (pagefeather#1560). A whole-pack file past the cap is a compile from
+// source, free and correct. A lazy file has no such fallback: its cold bodies exist only in the pack, so a capped fetch is a PHP
+// fatal ("Cannot load the body of ..."). A cold boot of the big Woo sample store on a split build fetched 62 packs (18 MiB) in its
+// first request, past the whole-pack default of 64 once the boot and site packs were added. 256 is 4x that and far under the
+// platform's 10,000 subrequests per invocation. REMOTE_FETCH_CAP still overrides.
+export const SPLIT_FETCH_CAP = 256;
+export function fetchCapDefault(index, wholeCap) {
+	return isSplitIndex(index) ? Math.max(wholeCap, SPLIT_FETCH_CAP) : wholeCap;
+}
