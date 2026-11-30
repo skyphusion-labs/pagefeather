@@ -23,11 +23,12 @@ test('index.js uses it for opcache.memory_consumption, and PHP_INI is spread aft
 });
 
 const split = (name) => ({ files: { [name]: [0, 70, { h: [0, 70], t: [] }], 'wp-includes/a.php.bin': [0, 10] } });
-test('a split pack index with WooCommerce files (a split store) gets 32, whatever OPCACHE_MC says (pagefeather#1553)', () => {
+test('a split pack index with WooCommerce files (a split store) gets 32 by default; an explicit OPCACHE_MC=64 wins (pagefeather#1553)', () => {
 	const idx = split('wp-content/plugins/woocommerce/woocommerce.php.bin');
 	assert.equal(isSplitStoreIndex(idx), true);
 	assert.equal(opcacheMemoryMib({}, idx), '32');
-	assert.equal(opcacheMemoryMib({ OPCACHE_MC: '64' }, idx), '32');
+	assert.equal(opcacheMemoryMib({ OPCACHE_MC: '64' }, idx), '64', 'an operator who sets 64 gets 64');
+	assert.equal(opcacheMemoryMib({ OPCACHE_MC: '65' }, idx), '32', 'any other value is not an explicit size: the default');
 });
 test('32 is only for a split STORE: a split plain site, a whole-pack store, no index keep their size', () => {
 	assert.equal(opcacheMemoryMib({}, split('wp-includes/b.php.bin')), '48', 'split, no WooCommerce: 48');

@@ -6,7 +6,7 @@
 // paths render OPCACHE_MC = "64" when the build primes WooCommerce), every other site 48. Exactly "64" is accepted;
 // anything else is 48, never an unmeasured size. An explicit PHP_INI opcache.memory_consumption still wins (index.js
 // spreads PHP_INI last).
-// A STORE on a split pack index (pagefeather#1553, #582 piece 1 exit): 32. OPcache maps its whole segment at startup, so the peak
+// A STORE on a split pack index (pagefeather#1553, #582 piece 1 exit): 32 by DEFAULT (an explicit OPCACHE_MC=64 still gets 64). OPcache maps its whole segment at startup, so the peak
 // follows this size, not how lazy the bodies are. Measured on pfbwk (WfP kind a, big Woo sample store, 2 runs x 30 admin screens):
 // 32 MiB peaks at 81 to 83 MiB x-wasm-mib against 96 to 101 at 48, holds every script (5.6 to 7.6 MiB free, 0 wasted), 0 non-ok
 // outcomes. 24 MiB was full. Measured on ONE store's admin screens: a store with more plugins may fill 32 MiB, and a full OPcache
@@ -18,6 +18,6 @@ export function isSplitStoreIndex(index) {
 	return split && names.some((n) => n.includes('/plugins/woocommerce/'));
 }
 export function opcacheMemoryMib(env, index) {
-	if (isSplitStoreIndex(index)) return '32';
-	return env && env.OPCACHE_MC === '64' ? '64' : '48';
+	if (env && env.OPCACHE_MC === '64') return '64'; // an explicit size wins over the split-store default
+	return isSplitStoreIndex(index) ? '32' : '48';
 }
