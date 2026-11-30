@@ -157,7 +157,7 @@ export function splitUnitIni(index, userIni = {}) {
 	const asked = userIni['opcache.pagefeather_lazy_unit'];
 	return {
 		ini: { 'opcache.pagefeather_lazy_unit': 'hot' },
-		warn: asked !== undefined && asked !== 'hot' ? 'PHP_INI sets opcache.pagefeather_lazy_unit to ' + JSON.stringify(asked) + ' on a build with split packs; it needs hot, and hot is used' : null,
+		warn: asked !== undefined && asked !== 'hot' ? 'PHP_INI sets opcache.pagefeather_lazy_unit to ' + JSON.stringify(asked) + ' on a build with split packs; it is obeyed (an explicit PHP_INI wins), and the split is built for hot' : null,
 	};
 }
 

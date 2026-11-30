@@ -16,5 +16,8 @@ test('no env: 48', () => assert.equal(opcacheMemoryMib(undefined), '48'));
 test('index.js uses it for opcache.memory_consumption, and PHP_INI is spread after it (an explicit setting wins)', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 	assert.match(src, /'opcache\.memory_consumption': opcacheMemoryMib\(ENV\)/);
-	assert.match(src, /\.\.\.opcacheIni, \.\.\.deployIni, \.\.\.JSON\.parse\(ENV\.PHP_INI \|\| '\{\}'\)/);
+	// the ini entries are spread in this order; PHP_INI (userIni) is LAST, so an explicit setting wins over the size, the deploy ini and
+	// the loader's split unit (#582 E2: splitIni sits before userIni)
+	assert.match(src, /const userIni = JSON\.parse\(ENV\.PHP_INI \|\| '\{\}'\)/);
+	assert.match(src, /\.\.\.opcacheIni, \.\.\.deployIni, \.\.\.splitIni, \.\.\.userIni \}/);
 });

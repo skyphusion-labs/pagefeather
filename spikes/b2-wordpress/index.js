@@ -2080,11 +2080,12 @@ async function boot(origin) {
 	};
 	const userIni = JSON.parse(ENV.PHP_INI || '{}');
 	// #582 E2: a pack index with split lazy-body files is built for opcache.pagefeather_lazy_unit=hot (the hot bodies are in the boot
-	// packs and the cold ones in cold packs; the other units read whole tails or one body at a time). The loader sets it itself, after
-	// every other source, because kind a renders no PHP_INI. Another unit in PHP_INI is a misconfiguration: said loudly, and not obeyed.
+	// packs and the cold ones in cold packs; the other units read whole tails or one body at a time). The loader sets it itself, BEFORE
+	// the PHP_INI spread, because kind a renders no PHP_INI: an explicit PHP_INI still wins (the ini a deploy asked for is obeyed). Another
+	// unit in PHP_INI on a split build is said loudly (it works, and costs the boot the split saves).
 	const { ini: splitIni, warn: splitWarn } = splitUnitIni(remoteOn() ? OPCACHE_REMOTE : null, userIni);
 	if (splitWarn) console.error(JSON.stringify({ m: 'split-unit', fail: splitWarn }));
-	await setPhpIniEntries(php, { ...INI_DEFAULTS, ...opcacheIni, ...deployIni, ...userIni, ...splitIni });
+	await setPhpIniEntries(php, { ...INI_DEFAULTS, ...opcacheIni, ...deployIni, ...splitIni, ...userIni });
 	const tWasm = Date.now() - t0;
 	const mem = () => php[__private__dont__use].HEAPU8.length;
 	const memAt = { start: mem() };

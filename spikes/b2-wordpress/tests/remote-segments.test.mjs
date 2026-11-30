@@ -168,15 +168,15 @@ test('the fetch budget still caps cold fetches: a capped cold fetch rejects and 
 	assert.throws(() => s.nodes[0].read(buf(), 0, 10, 40), (e) => e.errno === 29);
 });
 
-test('a pack index with split files sets unit=hot itself; any other unit in PHP_INI is said and not obeyed', () => {
+test('a pack index with split files sets unit=hot itself; an explicit unit in PHP_INI wins (it is spread after) and a unit other than hot is said', () => {
 	const split = { files: { 'a.bin': [0, 70, { h: [0, 70], t: [] }], 'b.php.bin': [0, 10] } };
 	const whole = { files: { 'a.bin': [0, 70], 'b.bin': [1, 10] } };
 	assert.deepEqual(splitUnitIni(split, {}), { ini: { 'opcache.pagefeather_lazy_unit': 'hot' }, warn: null });
 	assert.deepEqual(splitUnitIni(whole, {}), { ini: {}, warn: null }, 'a whole-file index changes nothing');
 	assert.deepEqual(splitUnitIni(null, {}), { ini: {}, warn: null });
 	const r = splitUnitIni(split, { 'opcache.pagefeather_lazy_unit': 'body' });
-	assert.equal(r.ini['opcache.pagefeather_lazy_unit'], 'hot', 'hot wins over a PHP_INI that says body');
-	assert.match(r.warn, /body.*needs hot/);
+	assert.equal(r.ini['opcache.pagefeather_lazy_unit'], 'hot', 'the loader default is hot; index.js spreads PHP_INI after it, so an explicit unit wins');
+	assert.match(r.warn, /body.*obeyed.*built for hot/);
 	assert.equal(splitUnitIni(split, { 'opcache.pagefeather_lazy_unit': 'hot' }).warn, null);
 });
 
