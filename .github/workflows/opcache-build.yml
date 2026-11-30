@@ -21,7 +21,9 @@ permissions:
 jobs:
   opcache-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 60: the job ran 44 min 31 s to 44 min 48 s on three heads on 2026-11-30 (runs 46392105111, 46372120946,
+    # 46365285362), and php-source-layers-e2e.sh adds about 30 s, so 45 cancelled the remote-pack steps (run 46393423626).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
