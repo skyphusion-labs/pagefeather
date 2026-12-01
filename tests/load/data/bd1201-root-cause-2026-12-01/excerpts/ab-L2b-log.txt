@@ -1,0 +1,4 @@
+L2b update exit=0
+{"build":"d155948874c3-e43d4cb15-hot-c25b8dcb2-wooprimed","alarmBuild":"d155948874c3-e43d4cb15-hot-c25b8dcb2-wooprimed",
+
+window start 2026-12-01T15:14:22Z end 2026-12-01T15:18:43Z ok=0 of 16
