@@ -58,13 +58,13 @@ import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__do
 import { inflateSync } from 'fflate';
 import { createArena } from './inflate-arena.mjs';
 import { headroomStream } from './headroom.mjs';
-import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky } from './fault-inject.mjs';
+import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
 import { createUndoLog } from './undo-log.mjs';
 import { createRetirer } from './runtime-drop.mjs';
 import { gateSettings, decide, BootRefused, bootRefusedResponse, createGateClock, withBootRefusal } from './boot-gate.mjs'; // #598
 import { reuseOn, createSpare, bootTestDelayMs, bootTestDelayAt, moduleImportsMemory, offerWhenDrained } from './memory-reuse.mjs'; // #598 / #603
-import { createPhpLock, PHP_SHED, shedMsFor } from './php-lock.mjs';
+import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight } from './php-lock.mjs';
 import { withDbRun } from './db-lifecycle.mjs';
 import { isVersionedKey, l1ExpFor } from './oc-l1.mjs';
 import { aPerfLine, r2OpsSnapshot, r2OpsDelta } from './perf-line.mjs';
@@ -156,6 +156,9 @@ let faultReq = null; // its x-pf-req, for the log line
 let sqlFailAt = null; // #766: the piece of SQL whose first statement this request fails (fault-inject.mjs sqlFailNeedle)
 let sqlFailMsg = ''; // #766: and the message it throws (sqlFailMessage)
 const WRITE_LOSS_EVENT = 'write-loss'; // the counted event (write-loss.mjs); the newer lines (frame close #1576, cron leg #1581) name it by this constant
+let stallAtMs = 0; // x-pf-fault-stall-ms: the stalled statement resumes on its own after this long (0: only a release resumes it)
+let stallAt = null; // bd1201 (#1571): the armed stall needle (fault-inject.mjs stallNeedle)
+const stallResumes = new Map(); // and the resolvers of the statements that stalled, by needle
 let sqlFailCron = false; // bd1201 (#1581): the armed failure outlives its request, for the next cron leg (fault-inject.mjs sqlFailSticky)
 let endFailOn = false; // bd1201 (#1576): this request's frame close fails (fault-inject.mjs endFailNow)
 let killMsg = null; // bd1201 (#1580): this attempt is killed after PHP answers, before its frame closes, with this platform text (killNow)
@@ -513,6 +516,21 @@ const LOCK_STALE_MS = 60000;
 const LOCK_STALL_MS = 30000;
 // One line per contended event (php-lock.mjs: queued, granted, shed, stale), with this isolate's id.
 const phpLock = createPhpLock({ staleMs: LOCK_STALE_MS, stallMs: LOCK_STALL_MS, staleAction: 'wait', log: (e) => console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, ...e })) });
+// bd1201 (#1571): the RUN EPOCH. A head that made no progress for LOCK_STALL_MS and is LOCK_STALE_MS old is ENDED (abandonRun): the
+// epoch moves on, every bridge message of the old run is refused (fencedReply), its request answers the write-loss 500 and never
+// closes the NEW run's frame. Without it the lock was freed (or not) while the old run still owned module state (sqlDb, stats,
+// the armed frame) and its late statements landed in the next request.
+let runEpoch = 0;
+class RunEnded extends Error { constructor() { super('this PHP run was ended by the lock after it made no progress (php-lock stuck, #1571)'); this.runEnded = true; } }
+const RUN_ENDED_REPLY = JSON.stringify({ ok: false, error: 'this PHP run was ended by the lock (php-lock stuck, #1571)' });
+// The lock's bounds from the site settings (a deployed site keeps the defaults; the e2e shortens them).
+// PHP_LOCK_STALE_MS and PHP_LOCK_STALL_MS are read from the env on every fetch; they are NOT deploy settings (a site keeps the defaults) and exist so the
+// e2e can shorten the bounds. A deploy that sets them is out of contract.
+function lockBoundsFromEnv(env) {
+	const n = (v) => (/^[0-9]{4,6}$/.test(String(v || '')) ? Number(v) : NaN);
+	const s = n(env && env.PHP_LOCK_STALE_MS), m = n(env && env.PHP_LOCK_STALL_MS);
+	return { staleMs: s >= 1000 && s <= 600000 ? s : NaN, stallMs: m >= 1000 && m <= 600000 ? m : NaN };
+}
 let phpShedRefusedLogged = false;
 // #714: the overflowed requests this Worker isolate holds in flight now (PHP_OVERFLOW_MAX_HELD caps it).
 let ovHeld = 0;
@@ -559,6 +577,28 @@ function callTag(ctx) {
 	const call = (ctx && ctx.callId) || runCallId;
 	return call ? { call } : {};
 }
+// bd1201 (#1571): END the stuck run. Order matters: fence first (its late bridge messages are refused from now on), then undo what
+// it left open (its frame, exactly as a reset's recovery would), drop its runtime, and only then free the lock for the next waiter.
+function runEndedResponse(req, url) {
+	const wl = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), 'internal');
+	console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'internal', phase: 'run-ended', method: req.method, path: url.pathname, failed: 'unknown', answered: wl.status, ...callTag(null) }));
+	return new Response(wl.body, { status: wl.status, headers: wl.headers });
+}
+async function abandonRun(info = {}) {
+	runEpoch++;
+	let rb = null;
+	try { rb = undoLog && sqlDb ? undoLog.rollbackFrame(sqlDb, sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+	try { if (undoLog) await undoLog.finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
+	// The other rollback sites delete the frame's R2 files too (deleteFrameR2, #1039); the ended run's files go with its rows.
+	try { if (rb && rb.r2 && rb.r2.length) await deleteFrameR2(rb.req, rb.r2); } catch { /* a leftover file is swept by the upload sweep */ }
+	ocReqForget();
+	tickMail = null;
+	cronMoreGate = null;
+	if (bootPromise) runtimeDrops++;
+	dropRuntime();
+	console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'run-ended', epoch: runEpoch, undone: rb ? rb.undone : null, ...info }));
+	phpLock.forceRelease({ epoch: runEpoch });
+}
 function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, staleAction = 'wait' } = {}) {
 	if (held) return fn();
 	return phpLock.run(
@@ -582,6 +622,7 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			signal, // #721: the caller's request.signal (a disconnect sheds a waiter)
 			priority, // #962: a templates list GET runs before other queued boot calls
 			staleAction, // #1060: shed (request paths) or wait (everything else); never take over a live runtime
+			onStuck: abandonRun, // bd1201 (#1571): a stuck head is ended, not only shed around
 			onStale: () => {
 				if (bootPromise) runtimeDrops++;
 				dropRuntime(); // the old runtime's state is unknown; the stale run still counts as running, so it is released when that run ends too
@@ -1783,7 +1824,7 @@ function analyticsOp(op) {
 	}
 }
 
-async function handleMessage(raw) {
+async function handleMessage(raw, epoch = runEpoch) {
 	phpLock.progress(); // #1060: the running PHP run is working (slow is not stuck)
 	// #452: a message that is not a JSON object is refused with an error PHP can read, never a throw.
 	// Only its length is logged: the content may be anything PHP sent.
@@ -1793,8 +1834,15 @@ async function handleMessage(raw) {
 		return JSON.stringify({ ok: false, error: parsed.error });
 	}
 	const m = parsed.m;
-	if (m.http) return JSON.stringify(await httpOp(m.http));
+	if (m.http) {
+		// bd1201 (#1571, ruling on R1584-ERNST finding 3): an outbound call in flight is PROGRESS until its own timeout (httpOp's AbortSignal.timeout),
+		// so a slow call that works (a download, a gateway, a model) is never ended by the lock; the stall clock starts when it settles.
+		// Capped at 300 s (progressWhileInFlight), and only for the run that sent it: an ended run's call still in flight must not keep a NEW head alive.
+		const stopKeep = progressWhileInFlight(() => { if (epoch === runEpoch) phpLock.progress(); });
+		try { return JSON.stringify(await httpOp(m.http)); } finally { stopKeep(); }
+	}
 	if (m.txn) {
+		if (epoch !== runEpoch) return RUN_ENDED_REPLY; // bd1201 (#1571)
 		// bd1201 (#1577): a failed BEGIN, COMMIT or ROLLBACK is a statement failure like any other: counted, classed, answered.
 		// WooCommerce ignores the result of its COMMIT, so nothing else would tell the request. The seam (fault-inject.mjs) is
 		// the needle 'txn:commit' (or begin, rollback): the op fails with the armed message, once, and does not run.
@@ -1879,6 +1927,16 @@ async function handleMessage(raw) {
 		return '{}';
 	}
 	if (sqlDb) {
+		// bd1201 (#1571): the stall seam, and the fence AFTER it: a run ended while this statement waited never executes it.
+		if (stallAt && String(m.sql || '').includes(stallAt)) {
+			const stallAtNeedle = stallAt;
+			const stallForMs = stallAtMs;
+			stallAt = null;
+			console.log(JSON.stringify({ m: 'fault-inject', at: 'stall', sql: String(m.sql).slice(0, 80) }));
+			const needle = stallAtNeedle;
+			await new Promise((res) => { stallResumes.set(needle, res); if (stallForMs > 0) setTimeout(res, stallForMs); });
+		}
+		if (epoch !== runEpoch) { console.log(JSON.stringify({ m: 'php-lock', event: 'late-statement-refused', epoch: runEpoch })); return RUN_ENDED_REPLY; }
 		const reply = sqlStatement(sqlDb, m);
 		const out = JSON.stringify(reply);
 		if (ledgerActive) {
@@ -2408,7 +2466,8 @@ async function boot(origin) {
 	}
 
 	const tCheck1 = Date.now(); // #1022 E2: after the self-check
-	php.onMessage(handleMessage);
+	const bootEpoch = runEpoch;
+	php.onMessage((raw) => (bootEpoch === runEpoch ? handleMessage(raw, bootEpoch) : RUN_ENDED_REPLY)); // bd1201 (#1571): a run ended by the lock gets only refusals
 
 	// The handler sends any existing file whose spelled path does not end in .php as a static file. A path is a file
 	// for it only under the file's own name, so a spelling the file system forgives never yields PHP source
@@ -3646,6 +3705,7 @@ export class PhpRuntime extends DurableObject {
 						console.log(JSON.stringify({ m: 'cron', deferred: 'boot-refused', ...e.bootRefused }));
 						cr = { deferred: 'boot-refused' };
 					}
+					if (cr && cr.ended) cr = { deferred: 'ended' }; // bd1201 (#1571): the lock ended this leg; it touched nothing of the next run, and closes as a deferral
 					if (cr && cr.cleaned) await this.ctx.storage.put(CRON_CLEAN_KEY, Date.now());
 					// Finished (#471): the death count resets. A throw above leaves it unfinished, so it counts. A
 					// deferred leg ran nothing: closed, the deaths kept, the deferral recorded (#705 second review, 7).
@@ -3656,9 +3716,9 @@ export class PhpRuntime extends DurableObject {
 					if (!(cr && cr.lostWrites > 0)) await this.ctx.storage.put(CRON_RUN_KEY, cr && cr.deferred ? cronRunDeferred(runRec, Date.now(), cr.deferred) : cronRunDone(runRec, Date.now()));
 				} finally {
 					cronRunSink = null;
-					// A cron run that left a transaction open is rolled back, as a request is (MySQL rolls
-					// back on connection close); a throw is re-raised to the outer catch after this.
-					if (realTxn && undo().phpTxnOpen()) txnEnd(sql, this.ctx.storage); // main's line: a PHP transaction left open (the leg's frame is closed inside runCron's lock)
+					// #1589: no frame or PHP-transaction close here any more. A PHP transaction the leg left open is rolled back, and the leg's
+					// frame kept, by cronFrame's txnEnd INSIDE runCron's PHP lock (a close out here could only hit the transaction of a request
+					// that had already queued behind the leg).
 				}
 				// Send what runCron just enqueued (the deferred WC order mails). The request path drains
 				// pendingEmails at the end of a request; the alarm is the ONLY drain when no request
@@ -3778,6 +3838,7 @@ export class PhpRuntime extends DurableObject {
 		objStorage = this.ctx.storage; // #1057: this object's durable mail store (mailStoreFor decides whether it is the one)
 		const env = this.env;
 		ENV = env;
+		{ const b = lockBoundsFromEnv(env); phpLock.configure({ staleMs: b.staleMs, stallMs: b.stallMs }); } // bd1201 (#1571)
 		// #1277 probe (off unless PLACEMENT_PROBE_KEY): an object arm traces where THIS object runs, once, then serves the
 		// request as usual through its own fetch. The answer is never stored.
 		const objProbe = probeArm(raw, env);
@@ -4124,11 +4185,13 @@ export class PhpRuntime extends DurableObject {
 			faultReq = faultPending ? req.headers.get('x-pf-req') : null;
 			{ const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !sqlFailCron) sqlFailAt = needle; } // #766 (bd1201: an armed cron-seam needle outlives ordinary requests until a statement consumes it)
 			sqlFailMsg = sqlFailMessage(req.headers);
+			{ const sn = stallNeedle(env, spikeOk, req.headers); if (sn !== null) { stallAt = sn; stallAtMs = Math.min(60000, Math.max(0, Number.parseInt(req.headers.get('x-pf-fault-stall-ms') || '0', 10) || 0)); } if (stallReleaseNow(env, spikeOk, req.headers)) { const only = req.headers.get('x-pf-fault-stall-release-needle'); for (const [k, r] of [...stallResumes]) { if (!only || only === k) { stallResumes.delete(k); r(); } } } } // bd1201 (#1571) seam
 			sqlFailCron = sqlFailAt !== null && (sqlFailCron || sqlFailSticky(req.headers));
 			endFailOn = endFailNow(env, spikeOk, req.headers);
 			killMsg = killNow(env, spikeOk, req.headers, req.headers.get('x-pf-req'));
 			// One PHP run at a time (withPhp), so one slot holds this run's answer.
 			turnstileSlot.set(turnstileHeader);
+			const myEpoch = runEpoch; // bd1201 (#1571): the run this request belongs to
 			try {
 				// #809: a stranded frame (its rollback and the recovery above both failed) is still stored open. Nothing
 				// may write under it, so no PHP runs: the answer is the retryable platform failure, until a recovery
@@ -4138,7 +4201,14 @@ export class PhpRuntime extends DurableObject {
 					console.log(JSON.stringify({ '@event': 'frame-stranded-refused', m: 'frame-stranded-refused', method: req.method, path: url.pathname, answered: sf.status }));
 					return new Response(sf.body, { status: sf.status, headers: sf.headers });
 				}
-				const res = await handle(req, env, url, spikeOk, maxBody, ctx);
+				let res;
+				try {
+					res = await handle(req, env, url, spikeOk, maxBody, ctx);
+				} catch (e) {
+					if (e && e.runEnded) return runEndedResponse(req, url);
+					throw e;
+				}
+				if (myEpoch !== runEpoch) return runEndedResponse(req, url); // bd1201 (#1571): ended while it ran; its frame is the lock's to undo, never closed here
 				// bd1201 (#1580): the kill seam. The object dies here, after PHP answered and before the frame closes, once per call id.
 				if (killMsg) { const m = killMsg; killMsg = null; endFailOn = true; throw new Error(m); }
 				if (realTxn) {
@@ -4164,7 +4234,7 @@ export class PhpRuntime extends DurableObject {
 				if (!sqlFailCron) sqlFailAt = null; // #766: nor this (bd1201: unless the cron seam keeps it for the next leg)
 				sqlFailCron = sqlFailAt !== null && sqlFailCron; // kept only while armed and unconsumed
 				// A request that threw also ends its transaction (rolled back), and keeps its frame. Idempotent.
-				if (realTxn) txnEnd(sql, this.ctx.storage);
+				if (realTxn && myEpoch === runEpoch) txnEnd(sql, this.ctx.storage); // bd1201 (#1571): never end a NEW run's frame
 				endFailOn = false; // bd1201: after the close above, so a failing close fails here too, as a real one would (#1576, #1580)
 				killMsg = null;
 				phpPending--;
@@ -4226,10 +4296,12 @@ async function pruneDedupe(storage, now, ttlMs, limit = 128) {
 // closed whatever was armed, so the request ended with no frame (and a killed GET that wrote was retried onto a kept part).
 async function cronFrame(frame, fn) {
 	if (!frame || !frame.realTxn) return fn();
+	const myEpoch = runEpoch; // bd1201 (#1571, R1584-ERNST finding 4): a leg the lock ENDED touches nothing of the next run
 	const seq0 = failureSeq;
 	undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
 	try {
 		let out = await fn();
+		if (myEpoch !== runEpoch) return { ended: true, cleaned: false };
 		// A failure the PLATFORM caused inside the leg (the reset text, a storage reset, an unclassed storage text) rolls the leg back and is
 		// logged as a counted write-loss event. The action stays pending and runs again; the leg counts as a death (back-off).
 		const legLost = platformFailures(stats.failures.filter((f) => f.seq > seq0));
@@ -4245,7 +4317,7 @@ async function cronFrame(frame, fn) {
 		}
 		return out;
 	} finally {
-		txnEnd(frame.sql, frame.storage); // inside the lock: ends an open PHP transaction and KEEPS the leg's frame
+		if (myEpoch === runEpoch) txnEnd(frame.sql, frame.storage); // inside the lock: ends an open PHP transaction and KEEPS the leg's frame (never a NEW run's)
 	}
 }
 async function runCron(getBooted, cleanDue = false, mail = null, { held = false, frame = null } = {}) {
@@ -5061,6 +5133,7 @@ async function handle(req, env, url, spikeOk, maxBody, ctx) {
 	return withBootRefusal(() => handleInner(req, env, url, spikeOk, maxBody, ctx));
 }
 async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
+	const runEpochAtStart = runEpoch; // bd1201 (#1571)
 	probeTrace(req, 'php', { iso: ISOLATE_ID });
 	ocCtx = ctx; // for L2 (KV) object-cache write-through this request (#218)
 	if (ocL2W) ocL2W.beginRequest(); // #500: the per-request PUT cap starts again
@@ -5438,6 +5511,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			uploadRun = dbHandler ? [] : null;
 			lastMemTrace = null;
 			const r = await handler.request({ url: url.pathname + url.search, method: req.method, headers, body });
+			if (runEpochAtStart !== runEpoch) throw new RunEnded(); // bd1201 (#1571): this run was ended by the lock while it waited; nothing below may touch the new run
 			// #716: NOT CPU. Date.now() moves only at I/O on Cloudflare, so this is PHP's wall time at I/O points; a CPU-bound
 			// render reads near 0. Cite the invocation's $workers.cpuTimeMs for CPU (docs/perf-dosql.md, "Citing CPU").
 			const phpOnlyMs = Date.now() - tPhp;
@@ -5754,6 +5828,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// #598: a refused boot ran nothing: not a runtime drop. It is converted once, at handle() (boot() has
 			// already dropped the refused promise).
 			if (e && e.bootRefused) throw e;
+			if (e && e.runEnded) throw e; // bd1201 (#1571): converted once, in the object's fetch
+			if (runEpochAtStart !== runEpoch) throw new RunEnded(); // an ended run's throw of any kind must not roll back or drop the NEW run's frame and runtime
 			// #954: a thrown activate is not a finished request. Roll the plugin hold back before end() keeps the frame.
 			try { if (undoLog && sqlDb) undoLog.rollbackFrame(sqlDb, sqlStorage); } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
 			try { if (undoLog) await undoLog.finishCacheDrops(); } catch (err) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((err && err.message) || err).slice(0, 160) })); }
