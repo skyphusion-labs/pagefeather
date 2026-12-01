@@ -3,7 +3,7 @@
 object before each measured request (so the runtime is fresh) and, for the batch, creates 5 products per run.
 
     B=https://<throwaway> THROWAWAY=<its exact host> SPIKE_TOKEN=... ADMIN_PASSWORD=... [ADMIN_USER=admin] \\
-      [TURNSTILE_TEST_TOKEN=XXXX.DUMMY.TOKEN.XXXX] python3 tests/wfp/heap-owners.py run <label> [N] > <label>.jsonl
+      [TURNSTILE_TEST_TOKEN=XXXX.DUMMY.TOKEN.XXXX] [STATES=boot-rest,boot,dashboard,batch5] python3 tests/wfp/heap-owners.py run <label> [N] > <label>.jsonl
     python3 tests/wfp/heap-owners.py table <label>.jsonl
 
 The instrument is spikes/b2-wordpress/heap-reading.mjs (read the proof first: tests/heap-reading-proof.test.mjs). Per state it
@@ -12,7 +12,7 @@ at the end, and the cost of a live copy of the autoloaded options and the in-pro
 after the request, the memory ledger, OPcache and the extensions). Every row carries the build id read from /_build just before
 the row. A row is JSON: statuses, headers and the trace only, never a body or a cookie.
 States: boot-rest (a booted runtime, no request: /_heap?boot=1), boot (the first front page request on a fresh runtime),
-dashboard (the WooCommerce home dashboard on a fresh runtime, then again on the same runtime), batch5 (a 5 product
+dashboard (the WooCommerce home dashboard on a fresh runtime, then again on the same runtime; the store must have the onboarding skipped, or the page answers a 302 to the setup wizard), batch5 (a 5 product
 wc/v3/products/batch on a fresh runtime, then again on the same runtime)."""
 import json, os, re, statistics, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../spikes/b2-wordpress/tests"))
@@ -54,7 +54,7 @@ def hget(r, k):
 
 def row(label, state, step, i, bid, r, trace, after, extra=None):
     out = {"run": label, "state": state, "step": step, "i": i, "t": round(time.time(), 3), "build": bid, "code": r.get("code"), "s": r.get("s"),
-           "wasm": hget(r, "x-wasm-mib"), "boot": hget(r, "x-boot"), "reset": hget(r, "x-isolate-reset"), "writeLoss": hget(r, "x-write-loss"),
+           "wasm": hget(r, "x-wasm-mib"), "loc": (hget(r, "location") or "")[:60], "boot": hget(r, "x-boot"), "reset": hget(r, "x-isolate-reset"), "writeLoss": hget(r, "x-write-loss"),
            "trace": trace, "after": after}
     if extra:
         out.update(extra)
@@ -79,13 +79,14 @@ def run(label, n):
     if not target_ok(break_lib.B, os.environ.get("THROWAWAY")):
         sys.exit("heap-owners: B is not the THROWAWAY host; refusing (set THROWAWAY to the throwaway site's exact host)")
     o = opener()
+    states = set((os.environ.get("STATES") or "boot-rest,boot,dashboard,batch5").split(","))
     # the boot-rest state: a runtime booted, no request served
-    for i in range(n):
+    for i in range(n if "boot-rest" in states else 0):
         req(o, "/_evict", b"", None, "POST")
         bid = build_id(o, req)
         a = jbody(req(o, "/_heap?boot=1"))
         print(json.dumps(row(label, "boot-rest", "rest", i, bid, {"code": 200}, None, a)), flush=True)
-    for i in range(n):
+    for i in range(n if "boot" in states else 0):
         measured(o, req, label, "boot", "first-front-page", i, "GET", "/", None, None, True)
     req(o, "/wp-login.php")
     form = {"log": os.environ.get("ADMIN_USER", "admin"), "pwd": os.environ["ADMIN_PASSWORD"], "wp-submit": "Log In", "redirect_to": "/wp-admin/", "testcookie": "1"}
@@ -95,10 +96,10 @@ def run(label, n):
     assert r["code"] == 302, "login answered %s" % r["code"]
     nonce = (req(o, "/wp-admin/admin-ajax.php?action=rest-nonce").get("body") or b"").decode().strip()
     assert re.fullmatch(r"[a-f0-9]{10}", nonce), "no REST nonce"
-    for i in range(n):
+    for i in range(n if "dashboard" in states else 0):
         measured(o, req, label, "dashboard", "fresh-runtime", i, "GET", "/wp-admin/admin.php?page=wc-admin", None, None, True)
         measured(o, req, label, "dashboard", "same-runtime-2nd", i, "GET", "/wp-admin/admin.php?page=wc-admin", None, None, False)
-    for i in range(n):
+    for i in range(n if "batch5" in states else 0):
         for step, ev in (("fresh-runtime", True), ("same-runtime-2nd", False)):
             prods = [{"name": "hb1202 heap %s %d %d" % (label, i, k), "type": "simple", "regular_price": "%d.00" % (10 + k), "status": "publish"} for k in range(5)]
             measured(o, req, label, "batch5", step, i, "POST", "/?rest_route=/wc/v3/products/batch", json.dumps({"create": prods}).encode(),
