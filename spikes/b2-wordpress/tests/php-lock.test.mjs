@@ -4,7 +4,7 @@
 // isolate passed its memory limit, and every queued request died (80 exceededMemory, CPU p50 0.22 ms).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPhpLock, PHP_SHED, shedMsFor } from '../php-lock.mjs';
+import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS } from '../php-lock.mjs';
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.
 function fakeClock() {
@@ -583,4 +583,20 @@ test('#1571 forceRelease: false with no head; configure changes the bounds; a he
 	assert.equal(stuckCalls, 0, 'progress every 500 ms: slow is not stuck');
 	await h.c.advance(5000);
 	assert.equal(await w, PHP_SHED); assert.equal(stuckCalls, 1, 'no progress past the bounds: stuck');
+});
+
+test('#1571 progressWhileInFlight: progress every second while a call is in flight, NOT past the 300 s cap, and stop() ends it', () => {
+	assert.equal(OUTBOUND_PROGRESS_CAP_MS, 300000);
+	let t = 0, ticks = 0, tick = null, cleared = false;
+	const stop = progressWhileInFlight(() => { ticks++; }, { now: () => t, setIv: (fn, ms) => { assert.equal(ms, 1000); tick = fn; return 7; }, clearIv: (id) => { assert.equal(id, 7); cleared = true; } });
+	for (t = 1000; t <= 299000; t += 1000) tick();
+	assert.equal(ticks, 299, 'progress on every tick inside the cap');
+	t = 300000; tick(); t = 450000; tick();
+	assert.equal(ticks, 299, 'a call past 300 s is no longer progress, whatever timeout PHP asked for');
+	stop(); assert.equal(cleared, true);
+});
+test('#1571 index.js: the outbound call keeps the lock alive through the capped helper, for the run that sent it only', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src, /const stopKeep = progressWhileInFlight\(\(\) => \{ if \(epoch === runEpoch\) phpLock\.progress\(\); \}\);/);
+	assert.match(src, /try \{ return JSON\.stringify\(await httpOp\(m\.http\)\); \} finally \{ stopKeep\(\); \}/);
 });

@@ -64,7 +64,7 @@ import { createUndoLog } from './undo-log.mjs';
 import { createRetirer } from './runtime-drop.mjs';
 import { gateSettings, decide, BootRefused, bootRefusedResponse, createGateClock, withBootRefusal } from './boot-gate.mjs'; // #598
 import { reuseOn, createSpare, bootTestDelayMs, bootTestDelayAt, moduleImportsMemory, offerWhenDrained } from './memory-reuse.mjs'; // #598 / #603
-import { createPhpLock, PHP_SHED, shedMsFor } from './php-lock.mjs';
+import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight } from './php-lock.mjs';
 import { withDbRun } from './db-lifecycle.mjs';
 import { isVersionedKey, l1ExpFor } from './oc-l1.mjs';
 import { aPerfLine, r2OpsSnapshot, r2OpsDelta } from './perf-line.mjs';
@@ -1837,8 +1837,9 @@ async function handleMessage(raw, epoch = runEpoch) {
 	if (m.http) {
 		// bd1201 (#1571, ruling on R1584-ERNST finding 3): an outbound call in flight is PROGRESS until its own timeout (httpOp's AbortSignal.timeout),
 		// so a slow call that works (a download, a gateway, a model) is never ended by the lock; the stall clock starts when it settles.
-		const keep = setInterval(() => phpLock.progress(), 1000);
-		try { return JSON.stringify(await httpOp(m.http)); } finally { clearInterval(keep); }
+		// Capped at 300 s (progressWhileInFlight), and only for the run that sent it: an ended run's call still in flight must not keep a NEW head alive.
+		const stopKeep = progressWhileInFlight(() => { if (epoch === runEpoch) phpLock.progress(); });
+		try { return JSON.stringify(await httpOp(m.http)); } finally { stopKeep(); }
 	}
 	if (m.txn) {
 		if (epoch !== runEpoch) return RUN_ENDED_REPLY; // bd1201 (#1571)

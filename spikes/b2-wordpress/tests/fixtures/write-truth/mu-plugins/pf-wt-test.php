@@ -29,6 +29,7 @@ add_action( 'init', function () {
 		$wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('h3', 'written')" );
 		$out( 'twowrites' );
 	}
+	if ( 'txn2' === $op ) { $wpdb->query( 'START TRANSACTION' ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('txna', 'written')" ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('txnb', 'written')" ); $wpdb->query( 'COMMIT' ); $out( 'txn2' ); }
 	if ( 'twowrites2' === $op ) { $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('m1', 'written')" ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('m2', 'written')" ); $out( 'twowrites2' ); }
 	if ( 'savepoint' === $op ) { $wpdb->query( 'START TRANSACTION' ); $wpdb->query( 'ROLLBACK TO SAVEPOINT nope' ); $wpdb->query( 'COMMIT' ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('$k', '$v')" ); $out( 'savepoint' ); }
 	if ( 'cronsched' === $op ) { wp_schedule_single_event( 1000, 'pf_wt_cron' ); $out( 'scheduled' ); }

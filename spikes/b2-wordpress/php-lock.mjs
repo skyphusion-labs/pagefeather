@@ -306,3 +306,13 @@ export function shedMsFor(env, _inObject) {
 	if (n >= 1000 && n <= 120000) return { ms: n, source: 'PHP_QUEUE_SHED_MS' };
 	return { ms: def, source: 'default', refused: 'PHP_QUEUE_SHED_MS must be an integer from 1000 to 120000, or off, not ' + JSON.stringify(s) };
 }
+
+// bd1201 (#1571, R1584B-ERNST note 5, the lead's ruling): an outbound call in flight is progress, but only for CAP: WordPress's longest core timeout
+// (download_url, 300 s), whatever timeout PHP asked for. Past it the call counts as no progress, so a hung call cannot hold the lock for a plugin's
+// whole timeout. Returns stop(): call it when the call settles.
+export const OUTBOUND_PROGRESS_CAP_MS = 300000;
+export function progressWhileInFlight(progress, { capMs = OUTBOUND_PROGRESS_CAP_MS, everyMs = 1000, now = Date.now, setIv = setInterval, clearIv = clearInterval } = {}) {
+	const t0 = now();
+	const id = setIv(() => { if (now() - t0 < capMs) progress(); }, everyMs);
+	return () => clearIv(id);
+}
