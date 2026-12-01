@@ -889,6 +889,12 @@ jobs:
           python3 --version
           python3 -I tests/ci/doc_links_test.py
           python3 -I tests/ci/doc_links.py .
+      - name: README conformance table matches docs/results.md (#1541)
+        # tests/ci/readme_conformance.py regenerates the block between the conformance markers
+        # from the results rows; --check fails on a hand edit or a changed row. The test plants both.
+        run: |
+          python3 -I tests/ci/readme_conformance_test.py
+          python3 -I tests/ci/readme_conformance.py --check README.md docs/results.md
       - name: Secret scan
         run: |
           if git grep -nE 'AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|xox[bap]-[A-Za-z0-9-]{10,}'; then echo 'possible secret'; exit 1; fi

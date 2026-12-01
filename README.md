@@ -23,10 +23,43 @@ With the built-in database option, one site handles about 5 requests a second fo
 
 This is a young project. Some parts are measured and solid. Some are still being built. The pages below say which is which. Before 2026-11-13, the name of this repository was `wordpress-on-cloudflare`.
 
+## How close to stock WordPress
+
+We run the official WordPress and WooCommerce end-to-end test suites against each way of running a site, and against stock WordPress in Docker with the same suite pins. The goal is to match stock, not only to say "it works". This table is generated from [results](docs/results.md) by `tests/ci/readme_conformance.py`, and CI fails when it drifts.
+
+<!-- conformance:begin run=#1558 -->
+| Tier | Plan | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
+| --- | --- | --- | --- | --- | --- |
+| stock | stock wp-env (Docker, WP 7.1.5), no Pagefeather | 22 of 22 | 224 of 229 | 211 of 214 | reference |
+| approach A | Paid (approach A, Hyperdrive) | 21 of 22 | 204 of 229 | 214 of 214 | 4 suite; 24 latency; 2 not reproduced; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
+| WfP b-dosql | Paid (WfP, b-dosql) | 14 of 22 | not measured | not measured | ours (data loss); [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572) |
+| WfP kind a | Paid (WfP, kind a) | 22 of 22 | 203 of 229 | 214 of 214 | 9 suite; 20 latency; 1 not reproduced; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
+
+Passed tests of expected, per suite. Run #1558, 2026-11-30. Build 0bbec65, engine e187d5fa1. Suite pins: wordpress-develop 984163c9 (WP 7.1.5); woocommerce 67e007c3 (11.2.1). Every row, its command and its raw run: [results](docs/results.md). Each failing test with its class: [classification](docs/results-raw/ev1130/README.md).
+<!-- conformance:end -->
+
+What the classes mean: **suite** is a test that also fails or is flaky on stock. **latency** is a test that stock passes and ours fails while a server request in its window took 2 s or more; that is our slow-admin problem ([#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078)), and the class is a rule, not a proof. **not reproduced** failed once and passed on every repeat. **ours** is a defect of ours, with its issue linked.
+
+Read the table this way:
+
+- **MySQL (approach A and WfP kind a)** matches stock on WordPress (one approach A failure did not reproduce) and on the WooCommerce REST API. The WooCommerce browser suite fails more tests than stock, and every extra failure is latency or flaky. We found no new functional defect there.
+- **Built-in database (b-dosql)** loses writes under the WordPress suite and cannot run the WooCommerce suite at all ([#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). Use the MySQL option for a store until those are fixed.
+- **The installer is ready but no stranger has tested it yet.** No one outside the project has followed these docs on a fresh Cloudflare account and reported back ([#1557](https://github.com/skyphusion-labs/pagefeather/issues/1557)). If you do, please tell us in that issue.
+
+## Isolates, not containers
+
+Pagefeather runs PHP and WordPress as WebAssembly inside Workers isolates. It does not run a container. That is the point of the project.
+
+A container ships a whole PHP server, so it matches stock WordPress with no extra work. It pays for that in cold starts, idle cost and fixed capacity. An isolate starts in milliseconds, costs nothing at rest and scales from zero. The hard part is to make WordPress behave the same inside one. The table above is how we measure that.
+
+We tried containers. The [`c1` spike](spikes/c1-woo-container/) is one, and the ggc.sh store once ran in a Cloudflare Container. Isolates are the product. A side-by-side row against stock WordPress in a container on another serverless provider is planned and not measured yet ([#1562](https://github.com/skyphusion-labs/pagefeather/issues/1562)), so we claim no cost or speed win over containers here.
+
+Pagefeather runs on Cloudflare only, on purpose. Cloudflare is where this isolate architecture can run today. Other providers are not a goal.
+
 ## What works today, and where it stops
 
 - **Guest pages can come from the edge cache.** Logged-out pages often never reach PHP. In our load test, cached reads ran at about 26 to 30 requests a second per site, with a p50 near 200 ms ([evidence](docs/load-152.md), 2026-11-08). That figure is a lower bound set by the test client.
-- **Built-in database WooCommerce is a light storefront.** Cart, checkout, admin, and logged-in pages run PHP every time. Under load the site can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022); [limits](docs/guide/limits.md)). For a real store, use the MySQL option.
+- **Built-in database WooCommerce is a light storefront.** Cart, checkout, admin, and logged-in pages run PHP every time. Under load the site can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572); [limits](docs/guide/limits.md)). For a real store, use the MySQL option.
 - **The MySQL option runs WordPress and a real store on Workers Paid.** It needs an external MySQL server. A first request on a cold isolate can cost 3 to 9 s more at the client ([#1169](https://github.com/skyphusion-labs/pagefeather/issues/1169)). Checkout and admin timing limits are on the [limits](docs/guide/limits.md) page.
 - **How many plugins fit** is a per-request memory limit on the heaviest admin pages ([How many plugins fit](docs/guide/limits.md#how-many-plugins-fit)). You add plugins when you deploy, not from wp-admin ([plugins and themes](docs/guide/plugins-and-themes.md)).
 
