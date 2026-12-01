@@ -41,7 +41,7 @@ import { createTrace as createQueryTrace } from './qtrace.mjs';
 import { asyncEmailDefine } from './async-email-wiring.mjs';
 import { hostIsPublic } from './dns-public.mjs';
 import { hposCacheDefine } from './woo-hpos-cache.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, readRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
 import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
@@ -155,9 +155,10 @@ let faultPending = false;
 let faultReq = null; // its x-pf-req, for the log line
 let sqlFailAt = null; // #766: the piece of SQL whose first statement this request fails (fault-inject.mjs sqlFailNeedle)
 let sqlFailMsg = ''; // #766: and the message it throws (sqlFailMessage)
-let sqlFailCron = false;
-let endFailOn = false;
-let killOnce = false;
+const WRITE_LOSS_EVENT = 'write-loss'; // the counted event (write-loss.mjs); the newer lines (frame close #1576, cron leg #1581) name it by this constant
+let sqlFailCron = false; // bd1201 (#1581): the armed failure outlives its request, for the next cron leg (fault-inject.mjs sqlFailSticky)
+let endFailOn = false; // bd1201 (#1576): this request's frame close fails (fault-inject.mjs endFailNow)
+let killOnce = false; // bd1201 (#1580): this request is killed after PHP answers, before its frame closes (killOnceNow)
 const faultHeld = []; // the memory the kill holds, so nothing can be collected before the platform resets
 
 // Object cache across requests (php/object-cache.php, docs/perf-dosql.md), in
@@ -1794,12 +1795,17 @@ async function handleMessage(raw) {
 	const m = parsed.m;
 	if (m.http) return JSON.stringify(await httpOp(m.http));
 	if (m.txn) {
+		// bd1201 (#1577): a failed BEGIN, COMMIT or ROLLBACK is a statement failure like any other: counted, classed, answered.
+		// WooCommerce ignores the result of its COMMIT, so nothing else would tell the request. The seam (fault-inject.mjs) is
+		// the needle 'txn:commit' (or begin, rollback): the op fails with the armed message, once, and does not run.
+		let tr;
 		if (sqlFailAt && String(sqlFailAt).startsWith('txn:') && String(m.txn.op).toLowerCase() === String(sqlFailAt).slice(4).toLowerCase()) {
 			sqlFailAt = null;
 			console.log(JSON.stringify({ m: 'fault-inject', at: 'sql-fail', sql: 'txn:' + String(m.txn.op) }));
-			return JSON.stringify({ ok: false, error: sqlFailMsg });
-		}
-		return JSON.stringify(sqlDb ? txnOp(sqlDb, sqlStorage, m.txn) : { ok: false, error: 'no database in the object' });
+			tr = { ok: false, error: sqlFailMsg };
+		} else tr = sqlDb ? txnOp(sqlDb, sqlStorage, m.txn) : { ok: false, error: 'no database in the object' };
+		if (tr && tr.ok === false) noteFailure({ sql: 'transaction ' + String(m.txn.op).slice(0, 20), error: String(tr.error || 'transaction failed'), src: 'storage' });
+		return JSON.stringify(tr);
 	}
 	// #780: the whole database's size for SHOW TABLE STATUS (php/table-status-size.php). A Durable Object's SQLite
 	// reports only that (no dbstat, no PRAGMA page_count). Without the object's database: no size.
@@ -3112,12 +3118,25 @@ async function txnRecover(db, storage) {
 		return null;
 	}
 }
+// bd1201 (#1576): the same close, but its failure is RETURNED. The request that answered 2xx cannot keep a frame it failed to
+// close: the next isolate's recover() undoes it. txnEnd (below) stays for the finally and the cron, where nobody answers.
+function txnEndStrict(db, storage) {
+	try {
+		if (endFailOn) throw new Error(END_FAIL_MESSAGE);
+		undo().end(db, storage);
+		return null;
+	} catch (e) {
+		const msg = String((e && e.message) || e).slice(0, 200);
+		console.error(JSON.stringify({ m: 'txn', endFailed: msg }));
+		return msg;
+	}
+}
 // After a PHP run: a PHP transaction still open is rolled back (MySQL on connection close), and a frame is
 // KEPT. A run that saw an isolate reset cannot write any more: the frame stays open in storage, and the
 // next isolate rolls it back (that is the point), so a failure here is logged, never thrown.
 function txnEnd(db, storage) {
 	try {
-		if (endFailOn) throw new Error(END_FAIL_MESSAGE);
+		if (endFailOn) throw new Error(END_FAIL_MESSAGE); // bd1201 (#1576): the seam, the frame stays open
 		undo().end(db, storage);
 	} catch (e) {
 		console.error(JSON.stringify({ m: 'txn', endFailed: String((e && e.message) || e).slice(0, 200) }));
@@ -3215,7 +3234,7 @@ function sqlStatement(db, m) {
 	} catch (e) {
 		stats.ms += Date.now() - t;
 		const error = String((e && e.message) || e);
-		noteFailure({ sql: m.sql.slice(0, 400), error });
+		noteFailure({ sql: m.sql.slice(0, 400), error, src: 'storage' }); // bd1201 (#1578): src storage: an unclassed text fails closed
 		stats.log.push('ERR ' + m.sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + error.slice(0, 120));
 		return { ok: false, error };
 	}
@@ -3609,6 +3628,10 @@ export class PhpRuntime extends DurableObject {
 				if (realTxn) await txnRecover(sql, this.ctx.storage);
 				let cr;
 				let mail = null;
+				// bd1201 (#1581): the leg runs in a request frame, as a request does, so a leg that LOST a write can be rolled back whole
+				// (its Action Scheduler completion mark with it) and is counted, never marked done over a lost write.
+				const cronSeq0 = failureSeq;
+				if (realTxn) undo(this.env).arm(sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
 				try {
 					const cleanDue = cronCleanDue(await this.ctx.storage.get(CRON_CLEAN_KEY), Date.now());
 					mail = tickMailFor(this.env, this.ctx.storage);
@@ -3627,6 +3650,19 @@ export class PhpRuntime extends DurableObject {
 						console.log(JSON.stringify({ m: 'cron', deferred: 'boot-refused', ...e.bootRefused }));
 						cr = { deferred: 'boot-refused' };
 					}
+					// bd1201 (#1581): a failure the PLATFORM caused inside the leg (the reset text, a storage reset, an unclassed storage
+					// text) rolls the leg back and is logged as a counted write-loss event. The action stays pending and runs again.
+					const legLost = platformFailures(stats.failures.filter((f) => f.seq > cronSeq0));
+					if (realTxn && legLost > 0) {
+						let rb = null;
+						try { rb = undo().rollbackFrame(sql, this.ctx.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+						try { await undo().finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
+						ocReqForget(); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
+						const fr = rb ? undo().status(sql, rb.req) : null;
+						console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
+						cr = { ...(cr || {}), cleaned: false, lostWrites: legLost, rolledBack: frameProvesRollback(fr) };
+						dropRuntime(); // the runtime saw the failure; the next leg boots a new one
+					}
 					if (cr && cr.cleaned) await this.ctx.storage.put(CRON_CLEAN_KEY, Date.now());
 					// Finished (#471): the death count resets. A throw above leaves it unfinished, so it counts. A
 					// deferred leg ran nothing: closed, the deaths kept, the deferral recorded (#705 second review, 7).
@@ -3637,7 +3673,7 @@ export class PhpRuntime extends DurableObject {
 					cronRunSink = null;
 					// A cron run that left a transaction open is rolled back, as a request is (MySQL rolls
 					// back on connection close); a throw is re-raised to the outer catch after this.
-					if (realTxn && undo().phpTxnOpen()) txnEnd(sql, this.ctx.storage);
+					if (realTxn) txnEnd(sql, this.ctx.storage); // bd1201 (#1581): ends an open PHP transaction and KEEPS the leg's frame
 				}
 				// Send what runCron just enqueued (the deferred WC order mails). The request path drains
 				// pendingEmails at the end of a request; the alarm is the ONLY drain when no request
@@ -4118,8 +4154,18 @@ export class PhpRuntime extends DurableObject {
 					return new Response(sf.body, { status: sf.status, headers: sf.headers });
 				}
 				const res = await handle(req, env, url, spikeOk, maxBody, ctx);
+				// bd1201 (#1580): the kill seam. The object dies here, after PHP answered and before the frame closes, once per call id.
 				if (killOnce) { killOnce = false; endFailOn = true; throw new Error(KILL_MESSAGE); }
-				if (realTxn) txnEnd(sql, this.ctx.storage);
+				if (realTxn) {
+					// bd1201 (#1576): a frame close that fails is a failed request, never PHP's 2xx. The frame stays open in storage and
+					// the next isolate rolls it back, so nothing of this request is kept: "unknown" is the safe claim.
+					const endErr = txnEndStrict(sql, this.ctx.storage);
+					if (endErr) {
+						const wl = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), 'internal');
+						console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'internal', phase: 'frame-close', ...(await memIdOf(req, env)), method: req.method, path: url.pathname, failed: 'unknown', error: endErr.slice(0, 120), phpStatus: res.status, answered: wl.status, call: req.headers.get(CALL_HEADER) }));
+						return new Response(wl.body, { status: wl.status, headers: wl.headers });
+					}
+				}
 				try {
 					// inMs: from the start of fetch to the response (object clock). The
 					// Worker's object time minus inbox minus inMs is the wait to send the
@@ -4130,11 +4176,11 @@ export class PhpRuntime extends DurableObject {
 			} finally {
 				turnstileSlot.clear();
 				faultPending = false; // #730: never carried to the next request
-				if (!sqlFailCron) sqlFailAt = null;
+				if (!sqlFailCron) sqlFailAt = null; // #766: nor this (bd1201: unless the cron seam keeps it for the next leg)
 				sqlFailCron = false;
 				// A request that threw also ends its transaction (rolled back), and keeps its frame. Idempotent.
 				if (realTxn) txnEnd(sql, this.ctx.storage);
-				endFailOn = false;
+				endFailOn = false; // bd1201: after the close above, so a failing close fails here too, as a real one would (#1576, #1580)
 				killOnce = false;
 				phpPending--;
 				// Hold cron off briefly so an externally-armed alarm cannot run runCron in the
@@ -4387,7 +4433,12 @@ async function preverifyTurnstile(req, env, url) {
 // #352: ask the object (a NEW isolate after a reset) what became of a request's frame. One subrequest, on
 // the write-loss path only. null when it cannot answer: then the client gets today's message.
 async function frameProbe(env, name, id) {
-	if (env.REQUEST_FRAMES !== 'on' || !id) return null;
+	return (await frameProbeRaw(env, name, id)).frame;
+}
+// bd1201 (#1580): { ok, frame }. ok is true only when the object ANSWERED (frame null then means "no frame row: the request
+// wrote nothing"); a failed probe is ok false, which frameProbe flattens to null as before.
+async function frameProbeRaw(env, name, id) {
+	if (env.REQUEST_FRAMES !== 'on' || !id) return { ok: false, frame: null };
 	try {
 		const stub = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(name), env.PHP_LOCATION ? { locationHint: env.PHP_LOCATION } : undefined);
 		const r = await stub.fetch(new Request('https://php-object/_frame?id=' + encodeURIComponent(id)));
@@ -4396,11 +4447,11 @@ async function frameProbe(env, name, id) {
 		try { j = JSON.parse(text); } catch {}
 		// The raw answer, so a null state is never a blind spot: status, the body keys, the frame or the reason.
 		console.log(JSON.stringify({ m: 'frame-probe-raw', status: r.status, keys: j && typeof j === 'object' ? Object.keys(j) : null, frame: j ? j.frame ?? null : null, reason: j ? j.reason ?? null : null, body: j ? undefined : text.slice(0, 120) }));
-		if (!r.ok) return null;
-		return (j && j.frame) || null;
+		if (!r.ok) return { ok: false, frame: null };
+		return { ok: Boolean(j && typeof j === 'object' && !j.reason), frame: (j && j.frame) || null }; // a reason (no undo log) is no proof
 	} catch (e) {
 		console.log(JSON.stringify({ m: 'frame-probe-raw', error: String((e && e.message) || e).slice(0, 200) }));
-		return null;
+		return { ok: false, frame: null };
 	}
 }
 // target (#296 (3), overflow): { name, hint, overflow: true } sends the request to that pool object
@@ -4474,6 +4525,16 @@ async function toPhpObjectCall(req, env, url, ctx, target, callId) {
 		},
 		req.method,
 		async (e, a) => console.log(JSON.stringify({ m: isObjectCallDeadline(e) ? 'object-deadline-retry' : 'isolate-reset-retry', attempt: a, kind: classifyObjectError(e) || (isObjectCallDeadline(e) ? 'no-answer' : null), path: url.pathname, deadlineMs: e.deadlineMs || null, ...(await memIdOf(req, env)), error: String(e.message).slice(0, 200) })),
+		// bd1201 (#1580): retry only a dead attempt that kept nothing: no frame (it never wrote), or a frame proven rolled back.
+		// A frame the probe cannot read while frames are on is unknown, so it is not retried either.
+		async () => {
+			if (env.REQUEST_FRAMES !== 'on' || !pfReq) return true; // frames off: no proof is possible; today's retry
+			const pr = await frameProbeRaw(env, name, pfReq);
+			const fr = pr.frame;
+			const ok = pr.ok && (fr === null || frameProvesRollback(fr));
+			console.log(JSON.stringify({ m: 'retry-gate', answered: pr.ok, state: fr ? fr.state : null, points: fr ? fr.points : null, retry: ok, path: url.pathname }));
+			return ok;
+		},
 	).catch((e) => {
 		if (req.signal && req.signal.aborted) return { gone: true }; // #721: the caller disconnected (not an object error)
 		throw e;
@@ -4510,7 +4571,7 @@ async function toPhpObjectCall(req, env, url, ctx, target, callId) {
 		// or in a platform internal error (#1004): its earlier writes may be saved (#350; #398 saw
 		// a page create and a delete saved), so no 503 "try again" and never the dispatcher 502
 		// (write-loss.mjs). The frame probe answers rolled back only when it proves rollback.
-		if (objectErrorOutcome(kind, req.method) === 'write-loss') {
+		if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {
 			// #352: "nothing was saved" only when the object PROVES the frame rolled back.
 			const fr = await frameProbe(env, name, pfReq);
 			console.log(JSON.stringify({ m: 'frame-probe', phase: 'request-killed', state: fr ? fr.state : null, points: fr ? fr.points : null }));
@@ -5494,6 +5555,24 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
 					const sr = refusedReadResponse(refusal, wantsJson(url.pathname, url.search, req.headers.get('accept')), wrote);
 					console.log(JSON.stringify({ '@event': 'sql-refused', m: 'sql-refused', refused: refusal, method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, answered: sr.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)) }));
+					return new Response(sr.body, { status: sr.status, headers: sr.headers });
+				}
+				// bd1201 (#1579, the lead's ruling): a deterministically REFUSED WRITE (too big, too many variables, expression depth)
+				// fails the request too, as a refused read does: WordPress callers (update_option) ignore a false, so PHP's 2xx would
+				// follow a write that did not happen. The frame is rolled back first; the answer is the non-retryable 500 naming the
+				// refusal, and says "nothing was changed" only when the rollback is proven (refusedReadResponse's wrote flag).
+				const wrefusal = writeRefusal(d.failures);
+				if (wrefusal) {
+					const f = ocReqForget();
+					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
+					let rb = null;
+					try { rb = undoLog && sqlDb ? undoLog.rollbackFrame(sqlDb, sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+					try { if (undoLog) await undoLog.finishCacheDrops(); } catch (e) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+					const fr = rb && undoLog ? undoLog.status(sqlDb, rb.req) : null;
+					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true;
+					const saved = rb ? !(filesGone && frameProvesRollback(fr)) : wrote;
+					const sr = refusedReadResponse(wrefusal, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved);
+					console.log(JSON.stringify({ '@event': 'sql-refused', m: 'sql-refused', refused: wrefusal, write: true, method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, rolledBack: !!(rb && !saved), answered: sr.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 					return new Response(sr.body, { status: sr.status, headers: sr.headers });
 				}
 				const f = readFailed(d.failures) ? ocReqForget() : { n: 0 };

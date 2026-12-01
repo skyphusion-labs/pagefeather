@@ -80,7 +80,7 @@ test('mayHaveWritten: every method but GET and HEAD; those keep the #349 retry',
 });
 test('index.js toPhpObject: a writing method killed by a reset gets the 500 before the 503 is built', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-	const branch = src.indexOf("if (objectErrorOutcome(kind, req.method) === 'write-loss') {");
+	const branch = src.indexOf("if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {");
 	const wl = src.indexOf("writeLossResponse('unknown'", branch);
 	const h503 = src.indexOf('const headers = objectErrorHeaders(kind, name, OVERLOAD_RETRY_AFTER_S);', branch);
 	assert.ok(branch > 0 && wl > branch && h503 > wl, 'the write-loss answer comes before the 503 headers');
@@ -433,4 +433,30 @@ test('#1178 PLATFORM_FAILURE knows the lean bridge connection faults', async () 
 test('#1178 index.js: a platform failure counts a connection-fault write as maybe saved (500, check before retry)', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 	assert.match(src, /const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote\) \|\| writeOutcomeUnknown\(d\.failures\);/);
+});
+
+// bd1201 (#1578): the classifier fails closed for the storage layer; (#1579): a refused WRITE is found.
+import { isPlatformFailure, platformFailures as pf2, writeRefusal as wr2, DETERMINISTIC_FAILURE } from '../write-loss.mjs';
+test('#1578: the platform texts the front Worker knows are platform failures inside the object too', () => {
+	for (const e of [
+		'Internal error in Durable Object storage caused object to be reset; reference = abc123',
+		'internal error; reference = k3j2h1',
+		'Durable Object reset because its code was updated.',
+		"Durable Object's isolate exceeded its memory limit and was reset.",
+	]) assert.equal(isPlatformFailure({ error: e }), true, e);
+});
+test('#1578: a storage-layer failure with a text nobody classed fails CLOSED; a SQLite statement error stays deterministic; a PHP-reported failure is unchanged', () => {
+	assert.equal(isPlatformFailure({ error: 'a text nobody has seen', src: 'storage' }), true, 'unknown storage text: platform');
+	assert.equal(isPlatformFailure({ error: 'a text nobody has seen' }), false, 'unknown text PHP reported itself: wpdb path as before');
+	for (const e of ['no such table: wp_x: SQLITE_ERROR', 'UNIQUE constraint failed: wp_options.option_name: SQLITE_CONSTRAINT', 'near "FROM": syntax error', 'string or blob too big: SQLITE_TOOBIG', 'LIKE or GLOB pattern too complex'])
+		assert.equal(isPlatformFailure({ error: e, src: 'storage' }), false, e);
+	assert.equal(pf2([{ error: 'x', src: 'storage' }, { error: 'no such table: a: SQLITE_ERROR', src: 'storage' }]), 1);
+	assert.ok(DETERMINISTIC_FAILURE.test('SQLITE_ERROR'));
+});
+test('#1579: writeRefusal finds a refused INSERT or UPDATE and ignores a refused SELECT (that is #836\'s own path)', () => {
+	assert.equal(wr2([{ sql: 'UPDATE wp_options SET a = 1', error: 'string or blob too big' }]), 'too-big');
+	assert.equal(wr2([{ sql: 'INSERT INTO wp_x VALUES (1)', error: 'too many SQL variables' }]), 'too-many-variables');
+	assert.equal(wr2([{ sql: 'SELECT 1 FROM wp_x', error: 'string or blob too big' }]), null);
+	assert.equal(wr2([{ sql: 'UPDATE wp_options SET a = 1', error: 'no such table: wp_x' }]), null, 'a statement MySQL refuses too is not a platform refusal');
+	assert.equal(wr2([]), null);
 });
