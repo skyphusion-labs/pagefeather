@@ -329,7 +329,7 @@ test('#809 index.js: a stranded frame answers the retryable 503 before PHP runs,
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 	const rec = src.indexOf("if (realTxn) await txnRecover(sql, this.ctx.storage);\n\t\t\t// #352: arm the request frame");
 	const gate = src.indexOf('if (realTxn && undo(env).stranded()) {');
-	const php = src.indexOf('const res = await handle(req, env, url, spikeOk, maxBody, ctx);');
+	const php = src.indexOf('res = await handle(req, env, url, spikeOk, maxBody, ctx);');
 	assert.ok(rec > 0 && gate > rec && php > gate, 'the fetch path: recover, then the gate, then PHP');
 	assert.match(src.slice(gate, php), /statementFailureResponse\(1, wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), false\)/, 'nothing saved: the 503 with Retry-After');
 	const cgate = src.indexOf('if (realTxn && undo().stranded()) {');

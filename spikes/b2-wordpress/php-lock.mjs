@@ -126,9 +126,26 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 	}
 
 	return {
+		/** bd1201 (#1571): the bounds can be set after creation (index.js reads PHP_LOCK_STALE_MS and PHP_LOCK_STALL_MS from the env). */
 		configure({ staleMs: s, stallMs: m } = {}) {
 			if (Number.isFinite(s) && s > 0) staleMs = s;
 			if (m === null || (Number.isFinite(m) && m > 0)) stallMs = m;
+		},
+		/**
+		 * bd1201 (#1571): END the head. The caller (index.js abandonRun) has already fenced the run and cleaned up; this frees
+		 * the lock: the head no longer owns the queue (superseded, so its own end does not decrement again) and the next waiter
+		 * is granted. false when there is no head. The ended run is still counted as running until its promise settles.
+		 */
+		forceRelease(info = {}) {
+			if (headSince === null || headState === null) return false;
+			headState.superseded = true;
+			blocking = Math.max(0, blocking - 1);
+			log({ event: 'stuck-released', headMs: headMs(), sinceProgressMs: lastProgress === null ? null : now() - lastProgress, ...info });
+			headState = null;
+			headSince = null;
+			lastProgress = null;
+			pump();
+			return true;
 		},
 		get waiting() { return waiting; },
 		get running() { return running; },
@@ -143,7 +160,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 		// signal (#721): the caller's request.signal. A waiter whose caller disconnected sheds (why: disconnect) and never
 		// runs: on arrival, while it waits, or at its grant. A run that has started is never stopped by it.
 		// priority (#962): higher runs before an earlier lower waiter. Default 0 is arrival order.
-		run(fn, { shedMs = 0, onStale = () => {}, tag = null, shedWhy = null, recheck = null, signal = null, priority = 0, staleAction = defaultStaleAction } = {}) {
+		run(fn, { shedMs = 0, onStale = () => {}, onStuck = null, tag = null, shedWhy = null, recheck = null, signal = null, priority = 0, staleAction = defaultStaleAction } = {}) {
 			const lg = tag ? (e) => log({ ...e, ...tag }) : log;
 			if (signal && signal.aborted) {
 				// Gone before it queued: it takes no place in the order.
@@ -176,6 +193,9 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 				if (why === 'stale' && staleAction === 'shed' && waiters.includes(item)) {
 					drop(item);
 					lg({ event: 'shed', at: 'stale', waitMs, depth: waiting + running, headMs: headMs(), why: 'stuck', sinceProgressMs: lastProgress === null ? null : now() - lastProgress });
+					// bd1201 (#1571): a head with no progress for stallMs (and staleMs old) is ENDED, not only shed around: onStuck fences
+					// it and calls forceRelease, so the next request runs on a fresh runtime instead of finding the lock taken for minutes.
+					if (onStuck) { try { onStuck({ headMs: headMs(), sinceProgressMs: lastProgress === null ? null : now() - lastProgress }); } catch { /* the shed answer goes out either way */ } }
 					return PHP_SHED;
 				}
 				// Still in the queue: the timer shed, or the caller left, before a grant.
