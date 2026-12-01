@@ -21,7 +21,15 @@ add_action( 'init', function () {
 		$wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('g2', 'written')" );
 		$out( 'getwrites' );
 	}
-	if ( 'twowrites' === $op ) { $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('h1', 'written')" ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('h2', 'written')" ); $out( 'twowrites' ); }
+	if ( 'twowrites' === $op ) {
+		$wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('h1', 'written')" );
+		$wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('h2', 'written')" );
+		// #1571: what an ENDED run sends LATER: a plain bridge message (a log line when it is accepted) and one more write.
+		if ( function_exists( 'post_message_to_js' ) ) { post_message_to_js( json_encode( array( 'memMark' => 'pf1571late' ) ) ); }
+		$wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('h3', 'written')" );
+		$out( 'twowrites' );
+	}
+	if ( 'twowrites2' === $op ) { $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('m1', 'written')" ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('m2', 'written')" ); $out( 'twowrites2' ); }
 	if ( 'savepoint' === $op ) { $wpdb->query( 'START TRANSACTION' ); $wpdb->query( 'ROLLBACK TO SAVEPOINT nope' ); $wpdb->query( 'COMMIT' ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('$k', '$v')" ); $out( 'savepoint' ); }
 	if ( 'cronsched' === $op ) { wp_schedule_single_event( 1000, 'pf_wt_cron' ); $out( 'scheduled' ); }
 	if ( 'cronstate' === $op ) { $out( 'scheduled=' . ( false === wp_next_scheduled( 'pf_wt_cron' ) ? '0' : '1' ) . ' ran=' . (string) $wpdb->get_var( "SELECT v FROM wp_pf_wt WHERE k = 'cron'" ) ); }

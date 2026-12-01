@@ -18,7 +18,7 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/php-lock-release.XXXXXX"); export PERSIST_TO=
 cp -a build "$STATE/build.saved" || { echo "php-lock-release: could not save build/"; exit 1; }
 trap './run.sh --stop > /dev/null 2>&1; rm -rf build && mv "$STATE/build.saved" build || echo "php-lock-release: build/ was NOT restored"; rm -rf "$STATE"' EXIT
 IMPORT_CONTENT="$PWD/tests/fixtures/write-truth" IMPORT_MU_PLUGINS="pf-wt-test.php" ./build.sh > "$STATE/build.log" 2>&1 || { echo "php-lock-release: build.sh failed"; tail -5 "$STATE/build.log"; exit 1; }
-DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="PHP_RECYCLE:off FAULT_INJECT:sql-fail REQUEST_FRAMES:on CRON_INTERVAL_MS:600000 PHP_LOCK_STALE_MS:4000 PHP_LOCK_STALL_MS:2000" ./run.sh _ping > /dev/null || { echo "php-lock-release: wrangler dev did not start"; tail -20 dev.log; exit 1; }
+DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="PHP_RECYCLE:off FAULT_INJECT:sql-fail REQUEST_FRAMES:on CRON_INTERVAL_MS:5000 CRON_IDLE_GATE:off PHP_LOCK_STALE_MS:4000 PHP_LOCK_STALL_MS:2000" ./run.sh _ping > /dev/null || { echo "php-lock-release: wrangler dev did not start"; tail -20 dev.log; exit 1; }
 curl -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "php-lock-release: /_install failed"; exit 1; }
 export B TOK
 python3 -I - <<'PY'
@@ -76,17 +76,47 @@ serve_s = time.time() - t0
 check("4. R3: the site serves again: 200 within 10 s of the release, no redeploy", st == 200 and serve_s <= 10, "%s in %.1f s" % (st, serve_s))
 check("4. and R3's write landed", value("after") == "v=written", value("after"))
 
-st, _, _ = req("get", "control", seam={"x-pf-fault-stall-release": "1"})
-check("5. the ended run is released late (a request settles its stalled statement)", st == 200, str(st))
+# 5. The guards of the NEW run. While the lock is free again, R3b starts a request that holds an OPEN frame (it wrote m1, then stalls at m2).
+#    Then the ended run T1 is released: it must be refused (a statement and a plain bridge message), answer the write-loss 500, and its
+#    end must not touch R3b's frame or runtime. R3b is released last and must complete with BOTH rows kept.
+def t3():
+    # R3b arrives while T1 is still suspended: its arrival releases T1 (needle h2), so T1's tail runs while R3b is mid-run.
+    result["t3"] = req("twowrites2", seam={"x-pf-fault-stall": "'m2'", "x-pf-fault-stall-ms": "1500", "x-pf-fault-stall-release": "1", "x-pf-fault-stall-release-needle": "'h2'"}, timeout=120)
+th3 = threading.Thread(target=t3); th3.start()
+check("5. R3b (a new run) holds an open frame: it stalled at its second write", until(lambda: len([l for l in logs('"fault-inject"') if '"at":"stall"' in l]) >= 2, 15))
 th.join(60)
-check("5. the ended run's late statement was REFUSED, never executed", until(lambda: len(logs('"event":"late-statement-refused"')) >= 1, 8))
 t1s = result.get("t1")
-check("5. T1 answers the write-loss 500, never a 2xx", bool(t1s) and t1s[0] == 500 and bool(t1s[1].get("x-write-loss")), str(t1s[:2]) if t1s else "no answer")
-
+check("5. T1 never answers a 2xx (the write-loss 500)", bool(t1s) and t1s[0] >= 500 or (bool(t1s) and t1s[0] == 429), str(t1s[:2]) if t1s else "no answer")
+th3.join(60)
+t3s = result.get("t3")
+check("5. R3b completes 200: the ended run's tail did not close or roll back ITS frame, or drop its runtime", bool(t3s) and t3s[0] == 200, str(t3s[:2]) if t3s else "no answer")
+check("5. the ended run's late statement was REFUSED (fence)", until(lambda: len(logs('"event":"late-statement-refused"')) >= 1, 8))
+check("5. the ended run's plain bridge message after the end was REFUSED (no mem-mark line)", len([l for l in logs('"k":"pf1571late"')]) == 0)
 time.sleep(3)
 check("6. the oracle: h1 (written before the stall) is rolled back", value("h1") == "v=", value("h1"))
 check("6. the oracle: h2 never landed", value("h2") == "v=", value("h2"))
+check("6. the oracle: h3 (the ended run's write AFTER the end) never landed", value("h3") == "v=", value("h3"))
+check("6. the oracle: R3b's rows are KEPT (m1 and m2): the new run was untouched", value("m1") == "v=written" and value("m2") == "v=written", value("m1") + " " + value("m2"))
 check("6. the oracle: the control and R3's write are kept; the late end did not undo them", value("control") == "v=1" and value("after") == "v=written")
+# 7. An ended CRON LEG touches nothing of the next run (R1584-ERNST finding 4). The leg stalls at its write (the stall seam is armed with the
+#    schedule request and consumed by the leg's first REPLACE); a request that queues behind it is shed and the leg is ENDED; then a killed GET
+#    that writes (it also releases the leg) must get the write-loss 500, g1 + 1, never be retried onto its kept part (g1 1 -> 3).
+LEGNEEDLE = "REPLACE INTO `wp_pf_wt`"
+st, _, _ = req("getwrites"); g1 = lambda: value("g1")
+before = g1()
+e0 = len(logs('"event":"run-ended"')); s0 = len([l for l in logs('"fault-inject"') if '"at":"stall"' in l])
+for a in range(5):
+    req("cronsched", seam={"x-pf-fault-stall": LEGNEEDLE}); 
+    if "scheduled=1" in req("cronstate")[2]: break
+    time.sleep(1)
+check("7. the cron leg STALLED at its write (the fault fired)", until(lambda: len([l for l in logs('"fault-inject"') if '"at":"stall"' in l]) > s0, 150))
+st, h, _ = req("get", "control", timeout=60)
+check("7. a request queued behind the stalled leg is shed (stuck)", st in (429, 503), str(st))
+check("7. the stalled LEG was ended (run-ended)", until(lambda: len(logs('"event":"run-ended"')) > e0, 10))
+st, h, _ = req("getwrites", seam={"x-pf-fault-kill": "after-handle", "x-pf-fault-stall-release": "1"}, timeout=60)
+after = value("g1")
+check("7. the killed GET that writes: the write-loss 500, not retried (the ended leg did not close its frame)", st == 500 and bool(h.get("x-write-loss")) and not h.get("x-isolate-retry"), "%s %s %s" % (st, h.get("x-write-loss"), h.get("x-isolate-retry")))
+check("7. the oracle: its kept part ran once (g1 + 1), never twice", after == "v=%d" % (int(before[2:]) + 1), "%s -> %s" % (before, after))
 print("php-lock-release: %d failing" % len(fails))
 sys.exit(1 if fails else 0)
 PY

@@ -195,7 +195,7 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 					lg({ event: 'shed', at: 'stale', waitMs, depth: waiting + running, headMs: headMs(), why: 'stuck', sinceProgressMs: lastProgress === null ? null : now() - lastProgress });
 					// bd1201 (#1571): a head with no progress for stallMs (and staleMs old) is ENDED, not only shed around: onStuck fences
 					// it and calls forceRelease, so the next request runs on a fresh runtime instead of finding the lock taken for minutes.
-					if (onStuck) { try { onStuck({ headMs: headMs(), sinceProgressMs: lastProgress === null ? null : now() - lastProgress }); } catch { /* the shed answer goes out either way */ } }
+					if (onStuck) { try { await onStuck({ headMs: headMs(), sinceProgressMs: lastProgress === null ? null : now() - lastProgress }); } catch { /* the shed answer goes out either way */ } }
 					return PHP_SHED;
 				}
 				// Still in the queue: the timer shed, or the caller left, before a grant.
