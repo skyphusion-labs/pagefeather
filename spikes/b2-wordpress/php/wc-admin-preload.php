@@ -81,6 +81,11 @@ function pf_wc_admin_preload_paths( $screen_id, $page, $route, $now = 0 ) {
 			'/wc-analytics/admin/notes?page=1&per_page=100' . $notes_head . $notes_fields . '&is_read=false',
 			'/wc-admin/options?options=woocommerce_coming_soon,woocommerce_store_pages_only,woocommerce_private_link,woocommerce_share_key,woocommerce_admin_transient_notices_queue,woocommerce_admin_install_timestamp',
 			'/wc-admin/options?options=woocommerce_show_lys_tour',
+			// The app also reads four of those options one at a time (measured: 4 of the 7 calls left after the first pass).
+			'/wc-admin/options?options=woocommerce_store_pages_only',
+			'/wc-admin/options?options=woocommerce_private_link',
+			'/wc-admin/options?options=woocommerce_share_key',
+			'/wc-admin/options?options=woocommerce_admin_install_timestamp',
 			// Yesterday's whole window, which the dashboard asks for as a pair with today's: the window is in the key, so an
 			// answer is only ever used for the exact window it was read for.
 			'/wc-analytics/reports/performance-indicators?after=' . $win[0] . '&before=' . $win[1] . '&stats=revenue/total_sales,orders/orders_count',

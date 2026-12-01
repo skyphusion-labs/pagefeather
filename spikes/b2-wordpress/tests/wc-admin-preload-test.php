@@ -61,8 +61,8 @@ ok( 'wizard: the script installs the preloading middleware', false !== strpos( $
 $other = run( 'woocommerce_page_wc-admin', 'wc-admin', '/analytics/overview' );
 ok( 'wc-admin, another route: the shared paths only (6)', 6 === count( $other ) && ! in_array( '/wc-analytics/data/countries', $other, true ) && ! in_array( '/jetpack/v4/connection', $other, true ) );
 $dash = run( 'woocommerce_page_wc-admin', 'wc-admin' );
-ok( 'dashboard (no route): the shared paths and the 12 dashboard paths (18)', 18 === count( $dash ) && in_array( '/jetpack/v4/connection', $dash, true ) && in_array( '/wc/v3/orders?_fields[0]=id&page=1&per_page=1', $dash, true ) );
-ok( 'dashboard ("/"): the same list', 18 === count( run( 'woocommerce_page_wc-admin', 'wc-admin', '/' ) ) );
+ok( 'dashboard (no route): the shared paths and the 16 dashboard paths (22)', 22 === count( $dash ) && in_array( '/jetpack/v4/connection', $dash, true ) && in_array( '/wc/v3/orders?_fields[0]=id&page=1&per_page=1', $dash, true ) );
+ok( 'dashboard ("/"): the same list', 22 === count( run( 'woocommerce_page_wc-admin', 'wc-admin', '/' ) ) );
 ok( 'dashboard: not the wizard-only paths', ! in_array( '/wc-analytics/data/countries', $dash, true ) );
 $perf = array_values( array_filter( $dash, function ( $p ) { return 0 === strpos( $p, '/wc-analytics/reports/performance-indicators' ); } ) );
 ok( 'dashboard: exactly one performance-indicators path (yesterday, never today)', 1 === count( $perf ) );
