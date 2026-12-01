@@ -3715,9 +3715,9 @@ export class PhpRuntime extends DurableObject {
 					if (!(cr && cr.lostWrites > 0)) await this.ctx.storage.put(CRON_RUN_KEY, cr && cr.deferred ? cronRunDeferred(runRec, Date.now(), cr.deferred) : cronRunDone(runRec, Date.now()));
 				} finally {
 					cronRunSink = null;
-					// A cron run that left a transaction open is rolled back, as a request is (MySQL rolls
-					// back on connection close); a throw is re-raised to the outer catch after this.
-					if (realTxn && undo().phpTxnOpen()) txnEnd(sql, this.ctx.storage); // main's line: a PHP transaction left open (the leg's frame is closed inside runCron's lock)
+					// #1589: no frame or PHP-transaction close here any more. A PHP transaction the leg left open is rolled back, and the leg's
+					// frame kept, by cronFrame's txnEnd INSIDE runCron's PHP lock (a close out here could only hit the transaction of a request
+					// that had already queued behind the leg).
 				}
 				// Send what runCron just enqueued (the deferred WC order mails). The request path drains
 				// pendingEmails at the end of a request; the alarm is the ONLY drain when no request

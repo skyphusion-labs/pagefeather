@@ -220,6 +220,24 @@ def queued_behind_leg(name, cron_fault):
 queued_behind_leg("lossy leg", True)
 queued_behind_leg("clean leg", False)
 
+# I (#1589, ernst R1582C): the leg's frame close is TESTED. A clean leg, NO request after it, then a restart: recovery must not undo the finished
+# leg. (With the close removed the leg's frame stays open in storage and the next isolate's recovery undoes the leg's own write: ran= is empty.)
+req("put", "cron", "none")  # the oracle row starts at a value only the leg's own write can change
+i_m0 = leg_marks(); i_d0 = leg_dones()
+req("cronsched", extra={"x-oc-off": None})
+check("I: a clean leg ran the event", until(lambda: leg_marks() > i_m0 and leg_dones() > i_d0, 150))
+time.sleep(1)
+# The new isolate must not run the event AGAIN before the read (an undone leg would be re-run by the next leg and look kept): the restart
+# sets the cron interval to 10 minutes, so the alarm already stored finds no leg due.
+subprocess.run(["./run.sh", "--stop"], capture_output=True)
+quiet = os.environ["VARS"].replace("CRON_INTERVAL_MS:5000", "CRON_INTERVAL_MS:600000")
+r_ok = subprocess.run(["bash", "-c", "DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS=\"" + quiet + "\" ./run.sh _ping"], capture_output=True).returncode == 0
+check("I: workerd restarted with NO request after the leg (a new isolate, cron quiet)", r_ok)
+_, _, s = req("cronstate")
+check("I: the oracle: the finished leg's write is KEPT after the restart (its frame was closed)", "ran=ran" in s, s.strip())
+
+assert restart()  # back to the short cron interval for H
+
 # H (#1581, ernst R1582B finding 2): a leg that lost a write is left UNFINISHED, so it counts as a death and the leg after two in a row
 # BACKS OFF (2 minutes here) instead of rolling back every tick. Last case: it silences cron for the rest of the run.
 w0 = len(logs('"kind":"cron"')); b0 = len(logs('"skipped":"backoff"'))
