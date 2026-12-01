@@ -1,0 +1,18 @@
+start 2026-12-01T12:47:23Z
+{"n": 5, "pid": "bd1201-PC0-5", "status": 500, "s": 4.7, "x-wasm-mib": null, "x-isolate-reset": "storage", "x-write-loss": "rolled-back", "x-pf-call": "c8cc35b6-89be-404a-ab56-85420561572b", "x-d1-failures": null}
+{"n": 10, "pid": "bd1201-PC0-10", "status": 200, "s": 11.0, "x-wasm-mib": "116", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "416b52c0-b9d5-4590-ab65-f2d70296596a", "x-d1-failures": "0"}
+{"n": 10, "pid": "bd1201-PC0-10", "status": 200, "s": 10.1, "x-wasm-mib": "116", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "dcaf3618-d3fb-43a1-9eb7-07c812fe6ea4", "x-d1-failures": "0"}
+{"n": 25, "pid": "bd1201-PC0-25", "status": 200, "s": 15.9, "x-wasm-mib": "116", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "3bf033ac-7d46-409a-a155-0b0a3dbb33be", "x-d1-failures": "0"}
+{"n": 25, "pid": "bd1201-PC0-25", "status": 200, "s": 15.5, "x-wasm-mib": "116", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "b671c02f-a4c2-4d89-8a3c-2b3976a06378", "x-d1-failures": "0"}
+{"n": 50, "pid": "bd1201-PC0-50", "status": 200, "s": 28.7, "x-wasm-mib": "118", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "637c7e3a-e157-439b-85da-24c64b1fe90e", "x-d1-failures": "0"}
+{"n": 5, "pid": "bd1201-PC0-5", "status": 200, "s": 8.7, "x-wasm-mib": "114", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "3b2285a9-39d5-45af-9255-72e8d150c070", "x-d1-failures": "0"}
+{"n": 5, "pid": "bd1201-PC0-5", "status": 200, "s": 6.8, "x-wasm-mib": "112", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "6a3b7481-2c28-4058-999f-3da2a3d1f52d", "x-d1-failures": "0"}
+{"n": 5, "pid": "bd1201-PC0-5", "status": 200, "s": 8.6, "x-wasm-mib": "114", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "c1461f5d-0bc7-4107-a513-484b3033a29b", "x-d1-failures": "0"}
+{"n": 10, "pid": "bd1201-PC0-10", "status": 200, "s": 11.2, "x-wasm-mib": "117", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "50ab8c1b-b036-4d99-a8d3-fb4525fc645f", "x-d1-failures": "0"}
+{"n": 10, "pid": "bd1201-PC0-10", "status": 200, "s": 11.0, "x-wasm-mib": "117", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "b3d33d5b-0a36-41e0-93de-2dbe2ebd664f", "x-d1-failures": "0"}
+{"n": 25, "pid": "bd1201-PC0-25", "status": 200, "s": 14.1, "x-wasm-mib": "114", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "fc30a293-0a5d-42c9-945d-c722ade446f2", "x-d1-failures": "0"}
+{"n": 25, "pid": "bd1201-PC0-25", "status": 200, "s": 18.1, "x-wasm-mib": "117", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "83f35627-1099-4e12-8377-abe3282d0d99", "x-d1-failures": "0"}
+{"n": 50, "pid": "bd1201-PC0-50", "status": 500, "s": 30.1, "x-wasm-mib": null, "x-isolate-reset": "storage", "x-write-loss": "rolled-back", "x-pf-call": "60af59cf-a90f-404f-90e8-419cf04890f0", "x-d1-failures": null}
+{"n": 5, "pid": "bd1201-PC0-5", "status": 500, "s": 10.1, "x-wasm-mib": null, "x-isolate-reset": "storage", "x-write-loss": "unknown", "x-pf-call": "2bf4a609-33ea-490a-8ff9-cb1c0b12760a", "x-d1-failures": null}
+{"n": 5, "pid": "bd1201-PC0-5", "status": 200, "s": 6.0, "x-wasm-mib": "114", "x-isolate-reset": null, "x-write-loss": null, "x-pf-call": "f82ebcb8-27c6-4d56-b5ef-c14708394e8c", "x-d1-failures": "0"}
+end 2026-12-01T12:53:04Z
