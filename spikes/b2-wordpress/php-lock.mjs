@@ -27,7 +27,10 @@
 //          has ALSO made no progress (progress(): index.js calls it on every PHP bridge message) for stallMs: a slow run
 //          that is still working is never stale. staleAction per run: take (the old takeover, onStale), shed (the
 //          request paths: the waiter answers PHP_SHED, why stuck, a retryable 503), or wait (background runs: keep
-//          waiting for the head). index.js never takes over: a second runtime beside a live one is a certain reset.
+//          waiting for the head). index.js never TAKES OVER the lock for a waiter (a second runtime beside a LIVE one is a certain reset).
+//          #1571 REVERSES the old "never end a stuck head": a head that is stuck (no bridge message and no outbound call in flight for stallMs, and
+//          staleMs old) is ENDED by index.js abandonRun (onStuck): fenced, its frame undone, its runtime dropped, the lock freed with forceRelease.
+//          A slow run that is WORKING (an outbound call in flight is progress until its own timeout) is never ended (tests/stale-lock-e2e.sh).
 // Pure and clock-injected, so tests/php-lock.test.mjs drives it on a fake clock.
 
 export const PHP_SHED = Symbol('php-shed');
