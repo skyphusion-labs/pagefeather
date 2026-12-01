@@ -63,5 +63,31 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     ok("a run tag with no rows exits 2", rc == 2)
 
+# bd1201 (#1572): the optional limit block is generated from rows `| <tag> limit <window> |`, and a hand edit fails --check.
+LIMIT_RES = RES + """| #7 limit main 140 w1 | Paid (WfP, b-dosql) | 2026-12-01 | 4 | Main abcdef0, 16 batch creates | **10 of 16 ok, 6 write-loss, 6 resets** |
+| #7 limit lazy w1 | Paid (WfP, b-dosql) | 2026-12-02 | 4 | x | **2 of 16 ok, 14 write-loss, 5 resets** |
+"""
+LIMIT_README = README + "\n<!-- limit:begin run=#7 -->\nold\n<!-- limit:end -->\n"
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(LIMIT_RES)
+    open(os.path.join(d, "R.md"), "w").write(LIMIT_README)
+    rc, out = run(d, "--check")
+    ok("limit: --check is RED on a stale limit block", rc == 1 and "limit block differs" in out)
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("limit: the block is generated from the rows (numbers come from results.md)", "| main 140 w1 | Paid (WfP, b-dosql) | 2026-12-01 | 10 of 16 | 6 | 6 |" in got and "| lazy w1 |" in got)
+    rc, out = run(d, "--check")
+    ok("limit: --check is green after the rewrite", rc == 0)
+    open(os.path.join(d, "R.md"), "w").write(got.replace("10 of 16", "16 of 16"))
+    rc, out = run(d, "--check")
+    ok("limit: a hand edit of a number fails --check", rc == 1)
+    open(os.path.join(d, "res.md"), "w").write(LIMIT_RES.replace("**10 of 16 ok, 6 write-loss, 6 resets**", "**ten of sixteen**"))
+    open(os.path.join(d, "R.md"), "w").write(LIMIT_README)
+    rc, out = run(d)
+    ok("limit: a row whose result is not the three counts exits 2", rc == 2)
+    open(os.path.join(d, "res.md"), "w").write(RES)
+    rc, out = run(d)
+    ok("limit: a limit block with no rows exits 2", rc == 2)
+
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

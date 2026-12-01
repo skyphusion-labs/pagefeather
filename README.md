@@ -46,6 +46,23 @@ Read the table this way:
 - **Built-in database (b-dosql)** loses writes under the WordPress suite and cannot run the WooCommerce suite at all ([#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). Use the MySQL option for a store until those are fixed.
 - **The installer is ready but no stranger has tested it yet.** No one outside the project has followed these docs on a fresh Cloudflare account and reported back ([#1557](https://github.com/skyphusion-labs/pagefeather/issues/1557)). If you do, please tell us in that issue.
 
+### The built-in database with WooCommerce: a stated limit
+
+On the built-in database (b-dosql) with WooCommerce, a write-heavy request can make the platform reset the Durable Object. The request then fails with a visible 500 (a `skyphusion_write_loss` answer that says what may have been saved). It does not answer success over a write that was lost; the tests that hold that line are in [#1582](https://github.com/skyphusion-labs/pagefeather/pull/1582). The resets themselves are not fixed ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). The cause we measured: a booted WooCommerce runtime starts near the platform's memory wall and a heavy request or cron action takes it over. The lazy-body engine does not help on this workload ([#1564](https://github.com/skyphusion-labs/pagefeather/pull/1564) stays held). A real store should use the MySQL tiers. The measured rates, as the windows ran:
+
+<!-- limit:begin run=#1572 -->
+| Window | Plan | Date (UTC) | Batch writes answered ok | write-loss events | Isolate resets |
+| --- | --- | --- | --- | --- | --- |
+| main 140 window 1 | Paid (WfP, b-dosql) | 2026-12-01 | 10 of 16 | 6 | 6 |
+| main 140 window 2 | Paid (WfP, b-dosql) | 2026-12-01 | 16 of 16 | 0 | 0 |
+| main 140 window 3 | Paid (WfP, b-dosql) | 2026-12-01 | 12 of 16 | 4 | 5 |
+| lazy engine window 1 | Paid (WfP, b-dosql) | 2026-12-01 | 2 of 16 | 14 | 5 |
+| lazy engine window 2 | Paid (WfP, b-dosql) | 2026-12-01 | 0 of 16 | 16 | 4 |
+| lazy engine window 3 | Paid (WfP, b-dosql) | 2026-12-01 | 1 of 16 | 15 | 8 |
+
+One window is 16 batch product creates on one throwaway site. Run #1572. Build ids, the protocol and the raw lines: [results](docs/results.md).
+<!-- limit:end -->
+
 ## Isolates, not containers
 
 Pagefeather runs PHP and WordPress as WebAssembly inside Workers isolates. It does not run a container. That is the point of the project.
