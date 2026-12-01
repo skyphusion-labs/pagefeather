@@ -34,21 +34,22 @@
 function pf_wc_admin_preload_paths( $screen_id, $page, $route, $now = 0 ) {
 	$is_wc_admin = 'wc-admin' === $page;
 	$is_orders   = 'woocommerce_page_wc-orders' === $screen_id;
-	if ( ! $is_wc_admin && ! $is_orders ) {
+	// Every list below is what the app CONSUMED at load on that screen (measured 2026-12-01 on bd1201s with a middleware
+	// wrapper that logs which preloaded answers were used): a path the screen never asks is not preloaded, because it
+	// costs a REST dispatch in the document request for nothing.
+	$ces       = '/wc-admin/options?options=woocommerce_ces_tracks_queue';
+	$notes_25  = '/wc-analytics/admin/notes?page=1&per_page=25&type=error,update&status=unactioned';
+	$notice_ts = '/wc-admin/options?options=woocommerce_admin_transient_notices_queue,woocommerce_admin_install_timestamp';
+	if ( $is_orders && ! $is_wc_admin ) {
+		return array( $ces, $notes_25, $notice_ts );
+	}
+	if ( ! $is_wc_admin ) {
 		return array();
 	}
-	// What every WooCommerce Admin screen asks: the tracks queue, the task list, the inbox notes, and the options the
-	// header reads (the app asks the three options in more than one order, and the middleware matches the order).
-	$paths = array(
-		'/wc-admin/options?options=woocommerce_ces_tracks_queue',
-		'/wc-admin/onboarding/tasks',
-		'/wc-analytics/admin/notes?page=1&per_page=25&type=error,update&status=unactioned',
-		'/wc-admin/options?options=woocommerce_admin_transient_notices_queue,woocommerce_admin_install_timestamp',
-		'/wc-admin/options?options=woocommerce_allow_tracking,woocommerce_admin_transient_notices_queue,woocommerce_admin_install_timestamp',
-		'/wc-admin/options?options=woocommerce_admin_transient_notices_queue,woocommerce_admin_install_timestamp,woocommerce_allow_tracking',
-	);
-	if ( $is_wc_admin && '/setup-wizard' === $route ) {
-		$paths = array_merge( $paths, array(
+	if ( '/setup-wizard' === $route ) {
+		return array(
+			$ces,
+			$notice_ts,
 			'/wc-admin/plugins/active',
 			'/wc-admin/plugins/installed',
 			'/jetpack/v4/connection',
@@ -59,17 +60,22 @@ function pf_wc_admin_preload_paths( $screen_id, $page, $route, $now = 0 ) {
 			'/wc-analytics/settings/advanced/woocommerce_allow_tracking',
 			'/wc-admin/onboarding/profile/progress',
 			'/wc-admin/options?options=woocommerce_admin_install_timestamp',
-		) );
+		);
 	}
 	// The real home dashboard (wc-admin with no route, or "/"): the calls a configured store makes. Each path is EXACT:
 	// the middleware matches the path and its normalised query, so a call whose query differs is not served from here.
 	// NOT preloaded on purpose: the performance-indicators call for TODAY ("before" is the browser's clock to the second):
-	// it can never match, and serving a window other than the one asked would be stale data.
-	if ( $is_wc_admin && ( '' === $route || '/' === $route ) ) {
+	// it can never match, and serving a window other than the one asked would be stale data. Also not preloaded: the
+	// inbox call with per_page=100 (the dashboard asks it after load, and it went to the network in every run).
+	// Any other wc-admin route (analytics, marketing, and so on) is not measured, so it preloads nothing.
+	if ( '' === $route || '/' === $route ) {
 		$notes_fields = '&_fields[0]=id&_fields[1]=name&_fields[2]=title&_fields[3]=content&_fields[4]=type&_fields[5]=status&_fields[6]=actions&_fields[7]=date_created&_fields[8]=date_created_gmt&_fields[9]=layout&_fields[10]=image&_fields[11]=is_deleted&_fields[12]=is_read&_fields[13]=locale';
 		$notes_head   = '&status=unactioned&type[0]=info&type[1]=marketing&type[2]=survey&type[3]=warning&orderby=date&order=desc';
 		$win          = pf_wc_admin_yesterday_window( $now ? $now : time() );
-		$paths        = array_merge( $paths, array(
+		return array(
+			$ces,
+			'/wc-admin/onboarding/tasks',
+			$notes_25,
 			'/wc-admin/plugins/active',
 			'/wc-admin/plugins/installed',
 			'/jetpack/v4/connection',
@@ -78,10 +84,9 @@ function pf_wc_admin_preload_paths( $screen_id, $page, $route, $now = 0 ) {
 			'/wc/v3/products?status=publish&_fields[0]=id&page=1&per_page=1',
 			'/wc-analytics/activity-panel/counts',
 			'/wc-analytics/admin/notes?page=1&per_page=5' . $notes_head . $notes_fields,
-			'/wc-analytics/admin/notes?page=1&per_page=100' . $notes_head . $notes_fields . '&is_read=false',
 			'/wc-admin/options?options=woocommerce_coming_soon,woocommerce_store_pages_only,woocommerce_private_link,woocommerce_share_key,woocommerce_admin_transient_notices_queue,woocommerce_admin_install_timestamp',
 			'/wc-admin/options?options=woocommerce_show_lys_tour',
-			// The app also reads four of those options one at a time (measured: 4 of the 7 calls left after the first pass).
+			// The app also reads four of those options one at a time.
 			'/wc-admin/options?options=woocommerce_store_pages_only',
 			'/wc-admin/options?options=woocommerce_private_link',
 			'/wc-admin/options?options=woocommerce_share_key',
@@ -89,9 +94,9 @@ function pf_wc_admin_preload_paths( $screen_id, $page, $route, $now = 0 ) {
 			// Yesterday's whole window, which the dashboard asks for as a pair with today's: the window is in the key, so an
 			// answer is only ever used for the exact window it was read for.
 			'/wc-analytics/reports/performance-indicators?after=' . $win[0] . '&before=' . $win[1] . '&stats=revenue/total_sales,orders/orders_count',
-		) );
+		);
 	}
-	return $paths;
+	return array();
 }
 
 /** Yesterday, in the site's time zone: the start and the end second, as the dashboard writes them. */
@@ -127,9 +132,11 @@ function pf_wc_admin_preload() {
 	if ( empty( $preload ) ) {
 		return;
 	}
+	// JSON_HEX_TAG and JSON_HEX_AMP: an inbox note embeds third-party HTML, and a comment opener followed by a script opener
+	// in the JSON would end the inline script early and break the admin page.
 	wp_add_inline_script(
 		'wp-api-fetch',
-		'wp.apiFetch.use( wp.apiFetch.createPreloadingMiddleware( ' . wp_json_encode( $preload ) . ' ) );',
+		'wp.apiFetch.use( wp.apiFetch.createPreloadingMiddleware( ' . wp_json_encode( $preload, JSON_HEX_TAG | JSON_HEX_AMP ) . ' ) );',
 		'after'
 	);
 }

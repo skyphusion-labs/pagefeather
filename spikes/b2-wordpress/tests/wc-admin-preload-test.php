@@ -26,12 +26,14 @@ function apply_filters( $h, $v ) { return ( 'pf_wc_admin_preload_paths' === $h &
 function rest_preload_api_request( $memo, $path ) {
 	$GLOBALS['dispatched'][] = $path;
 	if ( $GLOBALS['throw_on'] === $path ) { throw new RuntimeException( 'boom' ); }
-	$memo[ $path ] = array( 'body' => array( 'path' => $path ), 'headers' => array() );
+	$body = array( 'path' => $path );
+	if ( false !== strpos( $path, '/notes?page=1&per_page=25' ) ) { $body['note'] = '<!--<script>alert(1)</script> & </script><b>hi</b>'; } // an inbox note embeds third-party HTML
+	$memo[ $path ] = array( 'body' => $body, 'headers' => array() );
 	return $memo;
 }
 function wp_timezone() { return new DateTimeZone( $GLOBALS['tz'] ); }
 $GLOBALS['tz'] = 'UTC';
-function wp_json_encode( $v ) { return json_encode( $v ); }
+function wp_json_encode( $v, $flags = 0 ) { return json_encode( $v, $flags ); }
 function wp_add_inline_script( $handle, $js, $where ) { $GLOBALS['scripts'][] = array( $handle, $js, $where ); return true; }
 require __DIR__ . '/../php/wc-admin-preload.php';
 
@@ -51,18 +53,18 @@ ok( 'hooks admin_enqueue_scripts', isset( $GLOBALS['actions']['admin_enqueue_scr
 ok( 'after the app registers its scripts (priority 20)', 20 === $GLOBALS['actions']['admin_enqueue_scripts'][1] );
 
 $wizard = run( 'woocommerce_page_wc-admin', 'wc-admin', '/setup-wizard' );
-ok( 'wizard: 16 paths', 16 === count( $wizard ) );
+ok( 'wizard: 12 paths, the ones the wizard consumes at load', 12 === count( $wizard ) );
 $wp = run( 'woocommerce_page_wc-admin', 'wc-admin', '/setup-wizard' );
 ok( 'wizard: the wizard paths are there', in_array( '/wc-analytics/data/countries', $wizard, true ) && in_array( '/wc-admin/onboarding/profile', $wizard, true ) );
-ok( 'wizard: the shared paths are there', in_array( '/wc-admin/onboarding/tasks', $wizard, true ) );
+ok( 'wizard: the tracks queue is there, the task list and the inbox are not (not consumed there)', in_array( '/wc-admin/options?options=woocommerce_ces_tracks_queue', $wizard, true ) && ! in_array( '/wc-admin/onboarding/tasks', $wizard, true ) );
 ok( 'wizard: the answers go to wp-api-fetch, after, once', 1 === count( $GLOBALS['scripts'] ) && 'wp-api-fetch' === $GLOBALS['scripts'][0][0] && 'after' === $GLOBALS['scripts'][0][2] );
-ok( 'wizard: the script installs the preloading middleware', false !== strpos( $GLOBALS['scripts'][0][1], 'createPreloadingMiddleware(' ) && false !== strpos( $GLOBALS['scripts'][0][1], 'onboarding\/tasks' ) );
+ok( 'wizard: the script installs the preloading middleware', false !== strpos( $GLOBALS['scripts'][0][1], 'createPreloadingMiddleware(' ) && false !== strpos( $GLOBALS['scripts'][0][1], 'woocommerce_ces_tracks_queue' ) );
 
 $other = run( 'woocommerce_page_wc-admin', 'wc-admin', '/analytics/overview' );
-ok( 'wc-admin, another route: the shared paths only (6)', 6 === count( $other ) && ! in_array( '/wc-analytics/data/countries', $other, true ) && ! in_array( '/jetpack/v4/connection', $other, true ) );
+ok( 'wc-admin, another route (not measured): nothing preloaded', array() === $other && array() === $GLOBALS['scripts'] );
 $dash = run( 'woocommerce_page_wc-admin', 'wc-admin' );
-ok( 'dashboard (no route): the shared paths and the 16 dashboard paths (22)', 22 === count( $dash ) && in_array( '/jetpack/v4/connection', $dash, true ) && in_array( '/wc/v3/orders?_fields[0]=id&page=1&per_page=1', $dash, true ) );
-ok( 'dashboard ("/"): the same list', 22 === count( run( 'woocommerce_page_wc-admin', 'wc-admin', '/' ) ) );
+ok( 'dashboard (no route): the 18 paths the dashboard consumes at load', 18 === count( $dash ) && in_array( '/jetpack/v4/connection', $dash, true ) && in_array( '/wc/v3/orders?_fields[0]=id&page=1&per_page=1', $dash, true ) );
+ok( 'dashboard ("/"): the same list', 18 === count( run( 'woocommerce_page_wc-admin', 'wc-admin', '/' ) ) );
 ok( 'dashboard: not the wizard-only paths', ! in_array( '/wc-analytics/data/countries', $dash, true ) );
 $perf = array_values( array_filter( $dash, function ( $p ) { return 0 === strpos( $p, '/wc-analytics/reports/performance-indicators' ); } ) );
 ok( 'dashboard: exactly one performance-indicators path (yesterday, never today)', 1 === count( $perf ) );
@@ -76,10 +78,11 @@ $np = array_values( array_filter( $ny, function ( $p ) { return false !== strpos
 ok( 'the window follows the site time zone (03:30 UTC is Nov 30 evening in New York: yesterday is Nov 29)', false !== strpos( $np[0], 'after=2026-11-29T00:00:00&before=2026-11-29T23:59:59' ) );
 $GLOBALS['tz'] = 'UTC';
 $notes = array_values( array_filter( $dash, function ( $p ) { return 0 === strpos( $p, '/wc-analytics/admin/notes?page=1&per_page=' ) && false !== strpos( $p, 'type[0]=info' ); } ) );
-ok( 'dashboard: the two inbox note calls, per_page 5 and 100 (100 with is_read=false)', 2 === count( $notes ) && false !== strpos( $notes[1], 'per_page=100' ) && '&is_read=false' === substr( $notes[1], -14 ) );
+ok( 'dashboard: one inbox call with _fields (per_page 5); the per_page=100 one is not preloaded', 1 === count( $notes ) && false !== strpos( $notes[0], 'per_page=5&' ) );
+ok( 'dashboard: nothing the dashboard never asks at load (the allow_tracking orderings, the notice/timestamp pair)', ! in_array( '/wc-admin/options?options=woocommerce_allow_tracking,woocommerce_admin_transient_notices_queue,woocommerce_admin_install_timestamp', $dash, true ) && ! in_array( '/wc-admin/options?options=woocommerce_admin_transient_notices_queue,woocommerce_admin_install_timestamp', $dash, true ) );
 
 $orders = run( 'woocommerce_page_wc-orders', 'wc-orders' );
-ok( 'orders: the shared paths (6)', 6 === count( $orders ) );
+ok( 'orders: the 3 paths it consumes (tracks queue, inbox 25, notice/timestamp options), not the task list', 3 === count( $orders ) && ! in_array( '/wc-admin/onboarding/tasks', $orders, true ) );
 
 foreach ( array( array( 'edit-product', '' ), array( 'product', '' ), array( 'edit-shop_order', '' ), array( 'dashboard', '' ), array( 'plugins', '' ), array( 'woocommerce_page_wc-settings', 'wc-settings' ), array( 'woocommerce_page_wc-reports', 'wc-reports' ) ) as $s ) {
 	ok( "{$s[0]}: nothing preloaded", array() === run( $s[0], $s[1] ) && array() === $GLOBALS['scripts'] );
@@ -87,9 +90,16 @@ foreach ( array( array( 'edit-product', '' ), array( 'product', '' ), array( 'ed
 
 ok( 'no manage_woocommerce: no dispatch, no script', array() === run( 'woocommerce_page_wc-admin', 'wc-admin', '/setup-wizard', false ) && array() === $GLOBALS['scripts'] );
 
+// An inbox note carries third-party HTML. Raw in an inline script, "<!--<script>" and "</script>" end the script early.
+$r = run( 'woocommerce_page_wc-orders', 'wc-orders' );
+$js = $GLOBALS['scripts'][0][1] ?? '';
+ok( 'hostile inbox note: no raw script closer in the inline script', false === stripos( $js, '</script' ) );
+ok( 'hostile inbox note: no raw comment opener in the inline script', false === strpos( $js, '<!--' ) );
+ok( 'hostile inbox note: no raw "<" or "&" at all in the JSON', false === strpos( $js, '<' ) && false === strpos( $js, '&' ) );
+ok( 'hostile inbox note: the data survives (decodes to the original)', false !== strpos( $js, '\\u003C!--\\u003Cscript\\u003Ealert(1)\\u003C\\/script\\u003E \\u0026 \\u003C\\/script\\u003E' ) );
 $GLOBALS['throw_on'] = '/wc-analytics/data/countries';
 $r = run( 'woocommerce_page_wc-admin', 'wc-admin', '/setup-wizard' );
-ok( 'a path that throws is skipped and the rest still go', 16 === count( $r ) && 1 === count( $GLOBALS['scripts'] ) && false === strpos( $GLOBALS['scripts'][0][1], 'data\/countries' ) && false !== strpos( $GLOBALS['scripts'][0][1], 'onboarding\/tasks' ) );
+ok( 'a path that throws is skipped and the rest still go', 12 === count( $r ) && 1 === count( $GLOBALS['scripts'] ) && false === strpos( $GLOBALS['scripts'][0][1], 'data\\/countries' ) && false !== strpos( $GLOBALS['scripts'][0][1], 'woocommerce_ces_tracks_queue' ) );
 $GLOBALS['throw_on'] = null;
 
 $GLOBALS['filter'] = function ( $p ) { return array(); };
