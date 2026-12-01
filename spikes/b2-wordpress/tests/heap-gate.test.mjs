@@ -1,0 +1,45 @@
+// node --test spikes/b2-wordpress/tests/heap-gate.test.mjs (hb1202, #1591). The heap instrument is operator only and OFF by
+// default. index.js cannot be imported under node (it loads php-wasm), so these read its source, as mem-trace.test.mjs does.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+
+const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const php = readFileSync(new URL('../php/mem-trace.php', import.meta.url), 'utf8');
+
+test('the heapRead bridge message answers {off:true} unless an operator request armed it', () => {
+	assert.ok(src.includes("if (m.heapRead) return JSON.stringify(heapOk ? heapSnap() : { off: true });"));
+});
+
+test('heapOk is armed by the spike token itself and the heap value, never by PERF_HEADERS=on, and only on the PHP request path', () => {
+	const lines = src.split('\n').filter((l) => /heapOk =/.test(l) && !/^\s*\/\//.test(l));
+	const arm = lines.filter((l) => /heapOk = spikeOk &&/.test(l));
+	assert.equal(arm.length, 1, 'one arming site');
+	assert.match(arm[0], /x-mem-trace/);
+	assert.doesNotMatch(arm[0].split(' // ')[0], /perfHeadersAllowed|PERF_HEADERS/, 'the code, not its comment');
+	// every other assignment turns it off: the initial value, a cron leg, the end of the request
+	const others = lines.filter((l) => !/heapOk = spikeOk &&/.test(l));
+	for (const l of others) assert.match(l, /heapOk = false/, l);
+	assert.ok(others.length >= 3, 'initial, cron leg and finally');
+	assert.ok(src.includes('} finally {\n\t\t\theapOk = false;'), 'cleared when the request ends, thrown or not');
+});
+
+test('the heap rides the ledger snapshot only when heapOk', () => {
+	assert.ok(src.includes('...(heapOk ? { heap: heapSnap() } : {})'));
+});
+
+test('/_heap sits behind the /_ spike gate and boots only on ?boot=1', () => {
+	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });", src.indexOf("url.pathname === '/_heap'"));
+	assert.ok(gate > 0, 'the gate comes before the route');
+	assert.ok(src.indexOf("url.pathname === '/_heap'") > gate);
+	assert.ok(src.includes("if (url.searchParams.get('boot') === '1') bootPromise ??= boot(origin);"));
+});
+
+test('mem-trace.php reads the heap only in heap mode, and the default trace is unchanged without it', () => {
+	assert.ok(php.includes("'heap'    => 'heap' === strtolower( trim( (string) $_SERVER['HTTP_X_MEM_TRACE'] ) ),"));
+	assert.ok(php.includes("if ( $GLOBALS['skyphusion_mem']['heap'] && ( $h = skyphusion_mem_heap() ) ) {"));
+	assert.ok(php.includes("if ( $t['heap'] && ( $h0 = skyphusion_mem_heap() ) ) {"));
+	assert.ok(php.includes("\t\tif ( $heap ) {\n\t\t\t$trace['h']"), 'the trace gains h and heap only with a heap reading');
+	// the only bridge call that reads the heap is inside skyphusion_mem_heap
+	assert.equal((php.match(/'heapRead'/g) || []).length, 1);
+});

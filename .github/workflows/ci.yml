@@ -308,6 +308,8 @@ jobs:
       - name: Admin memory trace is operator-only, and its harness summary (#434)
         run: |
           node --test spikes/b2-wordpress/tests/mem-trace.test.mjs
+          node --test spikes/b2-wordpress/tests/heap-reading.test.mjs
+          node --test spikes/b2-wordpress/tests/heap-gate.test.mjs
           node --test spikes/b2-wordpress/tests/operator-headers.test.mjs
           node --test spikes/b2-wordpress/tests/r2-trace.test.mjs
           node --test spikes/b2-wordpress/tests/upload-scope.test.mjs
@@ -951,6 +953,10 @@ jobs:
         # Boots the loader the step above built with USE_ZEND_ALLOC 0 and 1; each reader must tell them apart.
         working-directory: spikes/b2-wordpress
         run: node --test tests/allocator-reading.test.mjs
+      - name: The heap instrument reads a known allocation on the real engine (hb1202, #1591)
+        # PHP holds 1, 8, 32 and 64 MiB; the reader must see that much more in use, and the same less when freed.
+        working-directory: spikes/b2-wordpress
+        run: node --test tests/heap-reading-proof.test.mjs
       - name: OPcache files fetched while PHP pauses in open(), fail clean, a streaming held budget, default off (issue #563)
         # The real loader and PHP: a remote OPcache pack is used only when fetched and checked; a 404,
         # a short pack, a SHA-256 mismatch and the fetch cap each give a clean compile from source; a
