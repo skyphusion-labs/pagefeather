@@ -1,0 +1,15 @@
+requests(m=req) 0
+12:17:34 CRON-SKIP not-due
+12:18:34 BOOT
+12:18:38 CRON-START as woocommerce_run_product_attribute_lookup_update_callback id=30
+12:18:38 CRON-DONE legMs=4080 wasm=95
+12:19:34 CRON-DONE legMs=13 wasm=95
+12:19:34 CRON-START as woocommerce_run_product_attribute_lookup_update_callback id=31
+12:20:34 CRON-DONE legMs=52 wasm=95
+12:20:34 CRON-START as woocommerce_run_product_attribute_lookup_update_callback id=32
+12:21:34 CRON-DONE legMs=9 wasm=95
+12:21:34 CRON-START as woocommerce_run_product_attribute_lookup_update_callback id=33
+12:22:34 CRON-DONE legMs=10 wasm=95
+12:22:34 CRON-START as woocommerce_run_product_attribute_lookup_update_callback id=34
+12:23:34 CRON-DONE legMs=8 wasm=95
+12:23:34 CRON-START as woocommerce_run_product_attribute_lookup_update_callback id=35

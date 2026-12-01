@@ -1,0 +1,8 @@
+11:58:32 write-loss kind=memory GET / failed=16 phpStatus=200 answered=500 call=6e87fc30-1e7f-4faf-8fd9-44d5ff635d93
+12:01:13 platform-reset storage eventType=fetch
+12:01:14 write-loss kind=storage POST /wp-json/wc/v3/products/batch failed=unknown phpStatus=None answered=500 call=b56dc21a-7180-4703-967c-083ccab1b043
+12:01:30 platform-reset memory eventType=alarm
+12:03:28 platform-reset memory eventType=alarm
+12:04:39 platform-reset memory eventType=alarm
+12:24:27 platform-reset storage eventType=fetch
+12:24:28 write-loss kind=storage POST /wp-json/wc/v3/products/batch failed=unknown phpStatus=None answered=500 call=712547b6-9672-48d5-86d6-871213432b0e
