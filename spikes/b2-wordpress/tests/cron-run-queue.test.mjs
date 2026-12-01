@@ -77,6 +77,8 @@ if ( ! getenv( 'STUB_NO_BRIDGE' ) ) {
 	function post_message_to_js( $m ) {
 		$d = json_decode( $m, true );
 		if ( ! isset( $d['cronMore'] ) ) { return '1'; }
+		// #1572: the ask before the FIRST action (cronMore 0) is the heap gate, not the budget: it runs unless STUB_MORE_FIRST says stop.
+		if ( 0 === (int) $d['cronMore'] ) { return getenv( 'STUB_MORE_FIRST' ) ?: '1'; }
 		// STUB_MORE_SEQ: the Worker's answers in turn (for the 2nd action, the 3rd, ...), then 'budget'.
 		if ( getenv( 'STUB_MORE_SEQ' ) ) { static $i = 0; $seq = explode( ',', getenv( 'STUB_MORE_SEQ' ) ); return isset( $seq[ $i ] ) ? $seq[ $i++ ] : 'budget'; }
 		return getenv( 'STUB_MORE' ) ?: '1';
@@ -92,12 +94,12 @@ function cron(...hooks) {
 	return c;
 }
 
-function run({ code, crons, pending = 7, due = 3, more = '', noBridge = false, moreSeq = '', oldest = '', oldestTaken = false }) {
+function run({ code, crons, pending = 7, due = 3, more = '', moreFirst = '', noBridge = false, moreSeq = '', oldest = '', oldestTaken = false }) {
 	const d = mkdtempSync(join(tmpdir(), 'cron-run-queue-'));
 	try {
 		writeFileSync(join(d, 'stubs.php'), STUBS);
 		writeFileSync(join(d, 'cron.php'), code.replace("require '/wordpress/wp-load.php';", "require '" + join(d, 'stubs.php') + "';"));
-		const r = spawnSync('php', ['-n', join(d, 'cron.php')], { env: { ...process.env, STUB_CRON: JSON.stringify(crons), STUB_PENDING: String(pending), STUB_DUE: String(due), STUB_MORE: more, STUB_NO_BRIDGE: noBridge ? '1' : '', STUB_MORE_SEQ: moreSeq, STUB_OLDEST: String(oldest), STUB_OLDEST_TAKEN: oldestTaken ? '1' : '' }, encoding: 'utf8' });
+		const r = spawnSync('php', ['-n', join(d, 'cron.php')], { env: { ...process.env, STUB_CRON: JSON.stringify(crons), STUB_PENDING: String(pending), STUB_DUE: String(due), STUB_MORE: more, STUB_MORE_FIRST: moreFirst, STUB_NO_BRIDGE: noBridge ? '1' : '', STUB_MORE_SEQ: moreSeq, STUB_OLDEST: String(oldest), STUB_OLDEST_TAKEN: oldestTaken ? '1' : '' }, encoding: 'utf8' });
 		assert.equal(r.status, 0, r.stderr + r.stdout);
 		const out = JSON.parse(r.stdout.slice(r.stdout.lastIndexOf('{')));
 		return { out, spy: JSON.parse(r.stderr) };
@@ -147,6 +149,13 @@ test('#1120: the Worker stops the leg after the first action (budget), and the l
 	assert.deepEqual(spy.processed, [13], 'the first action (the newest, #1143) always runs; the second asked and was told to stop');
 	assert.equal(out.as_actions, 1);
 	assert.equal(out.as_stop, 'budget');
+});
+
+test('#1572: a runtime already at the heap stop runs NO action: the first ask says heap, nothing is processed, the claim is released', () => {
+	const { out, spy } = run({ code: render(3, 1), crons: cron('action_scheduler_run_queue'), pending: 900, due: 850, moreFirst: 'heap' });
+	assert.deepEqual(spy.processed, [], 'no action ran (before #1572 the first one always ran)');
+	assert.equal(out.as_actions, 0);
+	assert.equal(out.as_stop, 'heap');
 });
 
 test('#1120: with no bridge to the Worker, the leg runs one action (fails closed to the bound before #1120)', () => {

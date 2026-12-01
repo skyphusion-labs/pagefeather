@@ -1817,7 +1817,7 @@ async function handleMessage(raw) {
 	// leaves its marks in Workers Logs. Names and numbers only; mem-trace.php runs only for an
 	// operator request.
 	// #1120: the cron leg asks before each further Action Scheduler action: '1' runs it, 'budget' or 'heap' stops the leg.
-	if (m.cronMore !== undefined) { const why = cronMoreGate ? cronMoreGate() : 'stop'; return why || '1'; }
+	if (m.cronMore !== undefined) { const why = cronMoreGate ? cronMoreGate(Number(m.cronMore) || 0) : 'stop'; return why || '1'; }
 	// #1153: a PHP fatal or a 500 wp_die (php/php-fatal-line.php: the message is scrubbed there, the path has no query).
 	if (m.phpFatal) { const f = m.phpFatal || {}; const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : typeof v === 'number' ? v : null); console.log(JSON.stringify({ '@event': 'php-fatal', m: 'php-fatal', iso: ISOLATE_ID, ...(runCallId ? { call: runCallId } : {}), type: str(f.type, 10), msg: str(f.msg, 300), file: str(f.file, 160), line: Number(f.line) || 0, method: str(f.method, 10), path: str(f.path, 160), ...(f.status ? { status: Number(f.status) || null } : {}) })); return '1'; }
 	// #1156: a host WordPress's URL check must resolve for real (the engine's DNS is synthetic): '1' when every address is public.
@@ -4186,7 +4186,7 @@ async function runCron(getBooted, cleanDue = false, mail = null, { held = false 
 		const lineMib = recycleLine(ENV, ENGINE_RECYCLE_MIB).mib;
 		const heapNow = () => { try { return php[__private__dont__use].HEAPU8.length / 1048576; } catch { return undefined; } };
 		const startHeapMib = heapNow(); // #1120: the stop fires only on growth in THIS leg (the heap is a high-water mark)
-		cronMoreGate = () => cronMore({ n: ++asN, startedAt: legT0, now: Date.now(), budgetMs: asBudgetMs, heapMib: heapNow(), startHeapMib, lineMib });
+		cronMoreGate = (ran) => cronMore({ n: ++asN, ran, startedAt: legT0, now: Date.now(), budgetMs: asBudgetMs, heapMib: heapNow(), startHeapMib, lineMib });
 		let r;
 		try {
 		r = await php.run({ code: `<?php
@@ -4277,7 +4277,7 @@ async function runCron(getBooted, cleanDue = false, mail = null, { held = false 
 				}
 				foreach ( $as_ids as $as_id ) {
 					// #1120: before each further action, the Worker says whether the leg's time budget and heap allow it.
-					if ( $as_n > 0 ) { $as_more = function_exists( 'post_message_to_js' ) ? post_message_to_js( json_encode( array( 'cronMore' => $as_n ) ) ) : 'stop'; if ( '1' !== $as_more ) { $as_stop = $as_more; break; } }
+					{ $as_more = function_exists( 'post_message_to_js' ) ? post_message_to_js( json_encode( array( 'cronMore' => $as_n ) ) ) : ( $as_n > 0 ? 'stop' : '1' ); if ( '1' !== $as_more ) { $as_stop = $as_more; break; } }
 					$as_a = $as_store->fetch_action( $as_id ); $as_h = $as_a ? $as_a->get_hook() : '?';
 					$as_hooks[ $as_h ] = ( isset( $as_hooks[ $as_h ] ) ? $as_hooks[ $as_h ] : 0 ) + 1;
 					// The claimed action's scheduled date (#357), so a tick shows WHICH email it sent: a new one or the backlog.

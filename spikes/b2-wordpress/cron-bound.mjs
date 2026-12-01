@@ -105,11 +105,14 @@ export function cronBacklogDue(at, now, gapMs, slackMs = CRON_SLACK_MS) {
  * is a high-water mark: a leg stops when THIS leg grew it to or past the stop. A runtime already past the stop that
  * reuses its memory grows nothing and goes on; the heap is then bounded by the stop plus one action's growth. An
  * unreadable heap stops (fails closed). */
-export function cronMore({ n, startedAt, now, budgetMs, heapMib, startHeapMib, lineMib }) {
+export function cronMore({ n, ran = 1, startedAt, now, budgetMs, heapMib, startHeapMib, lineMib }) {
 	if (!(n > 0)) return null;
 	if (now - startedAt >= budgetMs) return 'budget';
 	if (!Number.isFinite(heapMib) || !Number.isFinite(startHeapMib)) return 'heap';
-	if (heapMib >= heapStopMib(lineMib) && heapMib > startHeapMib) return 'heap';
+	// bd1201 (#1572): the ask BEFORE the first action (ran 0) has no growth to compare. A runtime already at the stop
+	// runs nothing: one action there (the WooCommerce tracker, 12:03Z) took the isolate over the platform's wall and the
+	// leg died with its claim unmarked. After that, the leg stops only on growth, as before.
+	if (heapMib >= heapStopMib(lineMib) && (ran === 0 || heapMib > startHeapMib)) return 'heap';
 	return null;
 }
 
