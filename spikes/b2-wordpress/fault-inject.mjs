@@ -37,8 +37,47 @@ export const SQL_FAIL_BUSY_MESSAGE = 'SQLITE_BUSY: database is locked (injected,
 /** The message the armed statement throws: the platform's reset (the default), busy, or a deterministic error. */
 export function sqlFailMessage(headers) {
 	const k = headers ? headers.get(FAULT_SQL_KIND_HEADER) : null;
-	return k === 'other' ? SQL_FAIL_OTHER_MESSAGE : k === 'busy' ? SQL_FAIL_BUSY_MESSAGE : SQL_FAIL_MESSAGE;
+	return k === 'other' ? SQL_FAIL_OTHER_MESSAGE : k === 'busy' ? SQL_FAIL_BUSY_MESSAGE
+		: k === 'storage' ? SQL_FAIL_STORAGE_MESSAGE : k === 'internal' ? SQL_FAIL_INTERNAL_MESSAGE
+		: k === 'refused' ? SQL_FAIL_REFUSED_MESSAGE : k === 'unknown' ? SQL_FAIL_UNKNOWN_MESSAGE : SQL_FAIL_MESSAGE;
 }
+// bd1201 (#1578, #1579): the other texts the platform and SQLite send, so the object's classifier meets each one.
+export const SQL_FAIL_STORAGE_MESSAGE = 'Internal error in Durable Object storage caused object to be reset; reference = injected0000 (injected, a measurement)';
+export const SQL_FAIL_INTERNAL_MESSAGE = 'internal error; reference = injected0001';
+export const SQL_FAIL_REFUSED_MESSAGE = 'string or blob too big: SQLITE_TOOBIG (injected, a measurement)';
+export const SQL_FAIL_UNKNOWN_MESSAGE = 'a platform text nobody has seen before (injected, a measurement)';
+
+// bd1201 (#1576): the FRAME CLOSE failure. x-pf-fault-end: on makes this request's frame close (undo end()) throw the
+// platform's storage reset, so the frame stays open in storage as it does when the reset lands after PHP's last statement.
+export const FAULT_END_HEADER = 'x-pf-fault-end';
+export const END_FAIL_MESSAGE = 'Internal error in Durable Object storage caused object to be reset; reference = injected0002 (frame close, injected, a measurement)';
+/** true when this request's frame close must fail: the site var, the spike token, x-pf-fault: sql-fail and x-pf-fault-end: on. */
+export function endFailNow(env, spikeOk, headers) {
+	return Boolean(env) && env.FAULT_INJECT === FAULT_SQL_FAIL && spikeOk === true && Boolean(headers) && headers.get(FAULT_HEADER) === FAULT_SQL_FAIL && headers.get(FAULT_END_HEADER) === 'on';
+}
+// bd1201 (#1580): the KILL seam. x-pf-fault-kill: after-handle (the memory reset) or after-handle-internal (the #976 internal
+// error) makes the object throw that platform text after PHP answered and BEFORE the frame closes. It fires on the first N
+// attempts of a call id (x-pf-fault-kill-count, default 1, at most 3): a retry keeps its call id, so N 2 kills the retry too.
+export const FAULT_KILL_HEADER = 'x-pf-fault-kill';
+export const FAULT_KILL_COUNT_HEADER = 'x-pf-fault-kill-count';
+export const KILL_INTERNAL_MESSAGE = 'internal error; reference = injectedkill1';
+const killed = new Map();
+/** The platform text to throw now, or null: the site var, the spike token, x-pf-fault: sql-fail, the kill header, and a count left for this call id. */
+export function killNow(env, spikeOk, headers, callId) {
+	if (!env || env.FAULT_INJECT !== FAULT_SQL_FAIL || spikeOk !== true || !headers || headers.get(FAULT_HEADER) !== FAULT_SQL_FAIL || !callId) return null;
+	const kind = headers.get(FAULT_KILL_HEADER);
+	if (kind !== 'after-handle' && kind !== 'after-handle-internal') return null;
+	const max = Math.min(3, Math.max(1, Number.parseInt(headers.get(FAULT_KILL_COUNT_HEADER) || '1', 10) || 1));
+	const n = killed.get(callId) || 0;
+	if (n >= max) return null;
+	killed.set(callId, n + 1);
+	if (killed.size > 200) killed.clear();
+	return kind === 'after-handle-internal' ? KILL_INTERNAL_MESSAGE : SQL_FAIL_MESSAGE;
+}
+// bd1201 (#1581): x-pf-fault-sql-cron: on keeps the armed statement failure alive past this request, so the next matching
+// statement (in a cron leg) is the one that fails.
+export const FAULT_SQL_CRON_HEADER = 'x-pf-fault-sql-cron';
+export function sqlFailSticky(headers) { return Boolean(headers) && headers.get(FAULT_SQL_CRON_HEADER) === 'on'; }
 
 // #809: the UNDO failure, a MEASUREMENT for throwaway and local sites only, under the same rule as sql-fail (the site var
 // FAULT_INJECT is "sql-fail", the spike token, x-pf-fault: sql-fail). x-pf-fault-undo: on makes every frame rollback and

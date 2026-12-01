@@ -75,8 +75,8 @@ export function mayHaveWritten(method) {
  * GET, HEAD and OPTIONS stay 503. A full queue stays 503: the request never ran.
  * An unclassified error never gets here: it is thrown.
  */
-export function objectErrorOutcome(kind, method) {
-	return (isResetKind(kind) || kind === 'internal') && mayHaveWritten(method) ? 'write-loss' : '503';
+export function objectErrorOutcome(kind, method, unsafe = false) {
+	return (isResetKind(kind) || kind === 'internal') && (mayHaveWritten(method) || unsafe === true) ? 'write-loss' : '503';
 }
 
 
@@ -101,13 +101,18 @@ export function shouldRetryObjectError(kind, method, attempt) {
  * An error classifyObjectError does not know is thrown, as before. send makes its own stub and
  * request each time: a stub that saw the reset is not reused.
  */
-export async function fetchWithMemoryRetry(send, method, onRetry) {
+export async function fetchWithMemoryRetry(send, method, onRetry, canRetry = null) {
 	for (let attempt = 0; ; attempt++) {
 		try {
 			return { r: await send(attempt), attempts: attempt + 1 };
 		} catch (e) {
 			const kind = classifyObjectError(e);
 			if (kind) {
+				// bd1201 (#1580): a safe method may still have WRITTEN (a GET that trashes a post, WooCommerce's reset route). On EVERY
+				// classified failure of one (a reset, or the #976 internal error; first or second death; a full queue never ran it, so
+				// not that) canRetry asks whether the dead attempt's frame is proven rolled back, or never opened. If not, the answer is
+				// the write-loss 500 (unsafe: true): no retry onto a kept commit point, and never the 503 "try again" that repeats it.
+				if (canRetry && kind !== 'overloaded' && RETRY_METHODS.has(String(method || '').toUpperCase()) && !(await canRetry(e, attempt))) return { error: e, kind, attempts: attempt + 1, unsafe: true };
 				if (shouldRetryObjectError(kind, method, attempt)) {
 					if (onRetry) await onRetry(e, attempt);
 					continue;

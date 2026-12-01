@@ -57,7 +57,7 @@ export function rolledBackResponse(json = false, kind = 'memory', undone = 0) {
  * message is deterministic: a retry loop is worse than WordPress's own handling, and the log line names its class.
  */
 // #1178: the lean bridge's connection faults (socket closed mid-packet, connection lost or reset) belong here too.
-export const PLATFORM_FAILURE = /socket closed|mid-packet|connection (?:lost|reset|closed|refused)|ECONNRESET|EPIPE|broken pipe|lost earlier in this run|exceeded its memory limit|SQLITE_BUSY|database is locked|SQLITE_NOMEM|out of memory|SQLITE_FULL|database or disk is full|SQLITE_IOERR|disk I\/O error|timed out|timeout|network connection lost|overloaded|no reply from the Worker|storage (?:reset|limit)/i;
+export const PLATFORM_FAILURE = /socket closed|mid-packet|connection (?:lost|reset|closed|refused)|ECONNRESET|EPIPE|broken pipe|lost earlier in this run|exceeded its memory limit|SQLITE_BUSY|database is locked|SQLITE_NOMEM|out of memory|SQLITE_FULL|database or disk is full|SQLITE_IOERR|disk I\/O error|timed out|timeout|network connection lost|overloaded|no reply from the Worker|storage (?:reset|limit)|Durable Object storage caused object to be reset|^internal error; reference = [a-z0-9]+|reset because its code was updated/i;
 /**
  * #1178: a write that failed on a CONNECTION fault may have been applied (the packet can reach MySQL before the socket
  * dies), so the answer must say "check before you try again", never "nothing was saved". A write MySQL refused was not.
@@ -69,8 +69,21 @@ export function writeOutcomeUnknown(failures) {
 /** The statements of a run that failed by the platform's hand (the reset among them). */
 export function platformFailures(failures) {
 	let n = 0;
-	for (const f of failures || []) if (f && PLATFORM_FAILURE.test(String(f.error || ''))) n++;
+	for (const f of failures || []) if (f && isPlatformFailure(f)) n++;
 	return n;
+}
+/**
+ * bd1201 (#1578): the classifier FAILS CLOSED for the storage layer. The platform's own texts are named (PLATFORM_FAILURE,
+ * which now holds the #398 storage reset, the #976 internal error and the code-updated reset, the three the front Worker
+ * already knew). A failure raised by the object's SQL storage (src 'storage') is DETERMINISTIC only when SQLite names a
+ * statement error (DETERMINISTIC_FAILURE); any other text is a platform fault nobody has classed, and the request fails
+ * instead of answering PHP's 2xx. A failure PHP reported itself (a dialect miss, src unset) keeps wpdb's path.
+ */
+export const DETERMINISTIC_FAILURE = /SQLITE_(?:ERROR|CONSTRAINT\w*|MISMATCH|RANGE|TOOBIG|MISUSE|AUTH|NOTFOUND|FORMAT|SCHEMA|NOTADB)|no such (?:table|column|function|index|collation|savepoint)|syntax error|incomplete input|ambiguous column|has no column|datatype mismatch|(?:UNIQUE|NOT NULL|FOREIGN KEY|CHECK|PRIMARY KEY) constraint|already exists|duplicate column|too many (?:terms|columns|SQL variables)|pattern too complex|Expression tree is too large|parser stack overflow|string or blob too big|injected statement failure|SAVEPOINT .{0,80} does not exist|no such savepoint|no transaction is active|cannot (?:start|commit|rollback) a transaction|Wrong number of parameter bindings|SQL code did not contain a statement|only the last statement can have parameters/i;
+export function isPlatformFailure(f) {
+	const e = String((f && f.error) || '');
+	if (PLATFORM_FAILURE.test(e)) return true;
+	return Boolean(f && f.src === 'storage') && !DETERMINISTIC_FAILURE.test(e);
 }
 /**
  * #795: the answer to a request in which a SQL statement failed by the PLATFORM's hand, other than the isolate memory reset
@@ -142,6 +155,15 @@ export function refusedReadResponse(kind, json = false, wrote = false) {
 	const message = wrote ? WRITE_LOSS_MESSAGE : SQL_REFUSED_MESSAGE;
 	const body = json ? JSON.stringify({ code: SQL_REFUSED_CODE, message, data: { status: 500, refused: String(kind) } }) : message + '\n';
 	return { status: 500, headers, body };
+}
+/** bd1201 (#1579): the first refusal among the run's failed WRITES (not SELECT or WITH), or null. Reads keep #836's own path. */
+export function writeRefusal(failures) {
+	for (const f of failures || []) {
+		if (!f || /^\s*(SELECT|WITH)\b/i.test(String(f.sql || ''))) continue;
+		const kind = sqlRefusal(f.error);
+		if (kind) return kind;
+	}
+	return null;
 }
 /** Whether a /_frame answer PROVES the request kept nothing: rolled back, and no commit point passed. */
 export function frameProvesRollback(frame) {
