@@ -12,7 +12,7 @@
  *   Nothing is cached across requests: each answer is read from the database during THIS document request, as the
  *   logged-in user, through rest_preload_api_request (the same REST dispatch, so the same permission checks), and the
  *   middleware uses each answer once.
- *   SCOPE, on purpose small: wc-admin (admin.php?page=wc-admin) and the orders screen (woocommerce_page_wc-orders). The
+ *   SCOPE, on purpose small: wc-admin (admin.php?page=wc-admin: the setup wizard route and the home dashboard) and the orders screen (woocommerce_page_wc-orders). The
  *   product list, product edit and product new screens are NOT preloaded: their document request already runs near the
  *   memory limit, and the preload makes wc-route-defer register the WooCommerce route namespaces inside it (+15 to
  *   +19 MiB of wasm in the document, #1078 measurement).
@@ -28,9 +28,10 @@
  * @param string $screen_id The current screen id ('' when there is none).
  * @param string $page      $_GET['page'].
  * @param string $route     $_GET['path'] (the wc-admin route).
+ * @param int    $now       The time (a parameter so the test can fix it).
  * @return string[]
  */
-function pf_wc_admin_preload_paths( $screen_id, $page, $route ) {
+function pf_wc_admin_preload_paths( $screen_id, $page, $route, $now = 0 ) {
 	$is_wc_admin = 'wc-admin' === $page;
 	$is_orders   = 'woocommerce_page_wc-orders' === $screen_id;
 	if ( ! $is_wc_admin && ! $is_orders ) {
@@ -60,7 +61,39 @@ function pf_wc_admin_preload_paths( $screen_id, $page, $route ) {
 			'/wc-admin/options?options=woocommerce_admin_install_timestamp',
 		) );
 	}
+	// The real home dashboard (wc-admin with no route, or "/"): the calls a configured store makes. Each path is EXACT:
+	// the middleware matches the path and its normalised query, so a call whose query differs is not served from here.
+	// NOT preloaded on purpose: the performance-indicators call for TODAY ("before" is the browser's clock to the second):
+	// it can never match, and serving a window other than the one asked would be stale data.
+	if ( $is_wc_admin && ( '' === $route || '/' === $route ) ) {
+		$notes_fields = '&_fields[0]=id&_fields[1]=name&_fields[2]=title&_fields[3]=content&_fields[4]=type&_fields[5]=status&_fields[6]=actions&_fields[7]=date_created&_fields[8]=date_created_gmt&_fields[9]=layout&_fields[10]=image&_fields[11]=is_deleted&_fields[12]=is_read&_fields[13]=locale';
+		$notes_head   = '&status=unactioned&type[0]=info&type[1]=marketing&type[2]=survey&type[3]=warning&orderby=date&order=desc';
+		$win          = pf_wc_admin_yesterday_window( $now ? $now : time() );
+		$paths        = array_merge( $paths, array(
+			'/wc-admin/plugins/active',
+			'/wc-admin/plugins/installed',
+			'/jetpack/v4/connection',
+			'/wc-admin/onboarding/profile',
+			'/wc/v3/orders?_fields[0]=id&page=1&per_page=1',
+			'/wc/v3/products?status=publish&_fields[0]=id&page=1&per_page=1',
+			'/wc-analytics/activity-panel/counts',
+			'/wc-analytics/admin/notes?page=1&per_page=5' . $notes_head . $notes_fields,
+			'/wc-analytics/admin/notes?page=1&per_page=100' . $notes_head . $notes_fields . '&is_read=false',
+			'/wc-admin/options?options=woocommerce_coming_soon,woocommerce_store_pages_only,woocommerce_private_link,woocommerce_share_key,woocommerce_admin_transient_notices_queue,woocommerce_admin_install_timestamp',
+			'/wc-admin/options?options=woocommerce_show_lys_tour',
+			// Yesterday's whole window, which the dashboard asks for as a pair with today's: the window is in the key, so an
+			// answer is only ever used for the exact window it was read for.
+			'/wc-analytics/reports/performance-indicators?after=' . $win[0] . '&before=' . $win[1] . '&stats=revenue/total_sales,orders/orders_count',
+		) );
+	}
 	return $paths;
+}
+
+/** Yesterday, in the site's time zone: the start and the end second, as the dashboard writes them. */
+function pf_wc_admin_yesterday_window( $now ) {
+	$tz = function_exists( 'wp_timezone' ) ? wp_timezone() : new DateTimeZone( 'UTC' );
+	$d  = ( new DateTimeImmutable( '@' . (int) $now ) )->setTimezone( $tz )->modify( '-1 day' );
+	return array( $d->format( 'Y-m-d\T00:00:00' ), $d->format( 'Y-m-d\T23:59:59' ) );
 }
 
 /** Add the preloaded answers to wp-api-fetch for this admin page. */
