@@ -63,6 +63,7 @@ MU_PLUGINS=(
 	php/woo-hpos-cache.php
 	php/rest-route-cache.php
 	php/wc-route-defer.php
+	php/wc-admin-preload.php
 	php/rest-list-memory.php
 	php/theme-json-cache.php
 	php/http-bridge.php
