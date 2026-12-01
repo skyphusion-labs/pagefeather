@@ -41,10 +41,17 @@ test('#1120 cronMore: the first action always runs; later ones stop at the budge
 	assert.equal(cronMore({ ...base, n: 5, now: 2000, heapMib: undefined }), 'heap', 'an unreadable heap stops (fails closed)');
 	assert.equal(cronMore({ ...base, n: 5, now: 2000, heapMib: 108, startHeapMib: undefined }), 'heap', 'an unreadable start stops too');
 });
-test('#1120 the PHP loop asks cronMore before each further action, and the leg reports why it stopped', () => {
-	assert.match(src, /if \( \$as_n > 0 \) \{ \$as_more = function_exists\( 'post_message_to_js' \) \? post_message_to_js\( json_encode\( array\( 'cronMore' => \$as_n \) \) \) : 'stop'; if \( '1' !== \$as_more \) \{ \$as_stop = \$as_more; break; \} \}/);
+test('#1572 the first action is gated too: a runtime already at the heap stop runs none, and a runtime below it runs one', () => {
+	const base = { n: 1, ran: 0, startedAt: 1000, now: 1500, budgetMs: 20000, heapMib: 111, startHeapMib: 111, lineMib: 140 };
+	assert.equal(cronMore(base), null, 'below the stop (112): the first action runs');
+	assert.equal(cronMore({ ...base, heapMib: 112, startHeapMib: 112 }), 'heap', 'at the stop with no growth: the first action does NOT run (it did before #1572)');
+	assert.equal(cronMore({ ...base, heapMib: 120, startHeapMib: 120 }), 'heap');
+	assert.equal(cronMore({ ...base, ran: 3, heapMib: 120, startHeapMib: 120 }), null, 'after an action ran, the rule is growth only, as before');
+});
+test('#1120 the PHP loop asks cronMore before each action, and the leg reports why it stopped', () => {
+	assert.match(src, /\{ \$as_more = function_exists\( 'post_message_to_js' \) \? post_message_to_js\( json_encode\( array\( 'cronMore' => \$as_n \) \) \) : \( \$as_n > 0 \? 'stop' : '1' \); if \( '1' !== \$as_more \) \{ \$as_stop = \$as_more; break; \} \}/);
 	assert.match(src, /'as_stop' => \$as_stop/);
-	assert.match(src, /if \(m\.cronMore !== undefined\) \{ const why = cronMoreGate \? cronMoreGate\(\) : 'stop'; return why \|\| '1'; \}/);
+	assert.match(src, /if \(m\.cronMore !== undefined\) \{ const why = cronMoreGate \? cronMoreGate\(Number\(m\.cronMore\) \|\| 0\) : 'stop'; return why \|\| '1'; \}/);
 	assert.match(src, /const \{ actions, wpEvents \} = cronBounds\(ENV, \{ approachA: approachACronEnabled\(ENV\) \}\);/);
 	assert.match(src, /as_stop: cr\.as_stop/);
 });
