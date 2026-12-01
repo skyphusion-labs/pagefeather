@@ -426,6 +426,14 @@ conformance_var() {
   . "$WFP/../conformance.sh"
   ROOT="$WFP/../.." conformance_check "${1:-}" || return 2
 }
+# HEAP_PROBE (hb1202, #1591): the heap instrument. ONE rule: deploy/heap-probe.sh (on or off; on needs THROWAWAY=1 and a site that is not live).
+# heap_probe_var <site>: the [vars] line, nothing when unset; exit 2 with the reason when refused.
+heap_probe_var() {
+  # shellcheck source=../heap-probe.sh
+  . "$WFP/../heap-probe.sh"
+  ROOT="$WFP/../.." heap_probe_check "${1:-}" || return 2
+  heap_probe_line
+}
 headroom_var() {
   case "${HEADROOM_PROBE:-}" in
     "") ;;
@@ -692,6 +700,8 @@ render_user_parts() {
   local fault; fault=$(fault_inject_var "$s") || return 2
   conformance_var "$s" || return 2  # #764: the last guard, on the inputs this render builds from
   [ -z "$fault" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$fault
+  local heap_probe; heap_probe=$(heap_probe_var "$s") || return 2  # hb1202 (#1591): the heap instrument, throwaway only
+  [ -z "$heap_probe" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$heap_probe
   local otime; otime=$(object_time_vars) || return 1
   [ -z "$otime" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$otime
   # Sentinel printf keeps trailing newlines that $(...) would strip. Capture the

@@ -435,7 +435,7 @@ register_shutdown_function(
 				}
 			}
 			$ops = function_exists( 'opcache_get_status' ) ? @opcache_get_status( false ) : false;
-			if ( is_array( $ops ) ) {
+			if ( is_array( $ops ) && isset( $ops['memory_usage'], $ops['opcache_statistics'], $ops['interned_strings_usage'] ) ) {
 				$heap['opcache'] = array( $ops['memory_usage']['used_memory'], $ops['memory_usage']['free_memory'], $ops['memory_usage']['wasted_memory'], $ops['opcache_statistics']['num_cached_scripts'] );
 				$heap['interned'] = array( $ops['interned_strings_usage']['buffer_size'], $ops['interned_strings_usage']['used_memory'], $ops['interned_strings_usage']['number_of_strings'] );
 			}

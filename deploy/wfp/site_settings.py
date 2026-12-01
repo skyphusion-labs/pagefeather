@@ -74,6 +74,7 @@ PRESENCE = ("HTTP_ALLOW_HOSTS",)
 # persistence is the dangerous direction for them; silently going off is the safe one. A run that
 # exports one turns it on for that upload; the next update without it turns it OFF, and says so.
 #   HEADROOM_PROBE  GET /_headroom allocates until the isolate dies (#394): it KILLS the isolate.
+#   HEAP_PROBE      "on" arms the heap instrument (/_heap, x-mem-trace: heap; hb1202 #1591). Throwaway only (deploy/heap-probe.sh).
 #   MEM_LEDGER      "on" logs the isolate memory ledger on every request and cron leg: a steady
 #                   log and CPU cost, for a diagnosis only.
 #   WFP_PHP_ENV     a measurement build's PHP env (USE_ZEND_ALLOC=1 swaps PHP's allocator, #434).
@@ -81,7 +82,7 @@ PRESENCE = ("HTTP_ALLOW_HOSTS",)
 #                   request's chosen SQL statement as the memory ceiling does (#766). Throwaway only.
 #   DISPATCH_PERF_LOG "on": the dispatcher logs each request's operator x-perf-id with its times (#605). Throwaway only.
 # #1008: the four per-route headroom gates, "off" for a measurement arm only.
-MEASUREMENT = ("HEADROOM_PROBE", "MEM_LEDGER", "WFP_PHP_ENV", "FAULT_INJECT", "EMAIL_FAULT", "DISPATCH_PERF_LOG",
+MEASUREMENT = ("HEADROOM_PROBE", "HEAP_PROBE", "MEM_LEDGER", "WFP_PHP_ENV", "FAULT_INJECT", "EMAIL_FAULT", "DISPATCH_PERF_LOG",
                "APP_PASSWORD_HEADROOM", "PRODUCT_HEADROOM", "COMMENT_HEADROOM", "NAV_HEADROOM")
 SECRETS = ("TURNSTILE_SECRET",)
 # No log line carries data from SECRETS: a message about a secret is one fixed text, and which

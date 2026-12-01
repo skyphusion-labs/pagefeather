@@ -225,6 +225,13 @@ headroom() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads
 ok "no HEADROOM_PROBE var by default" "$(env -u HEADROOM_PROBE bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | headroom | grep -qx 'null' && echo 1 || echo 0)"
 ok "HEADROOM_PROBE=on renders it" "$(HEADROOM_PROBE=on render_user one https://wp-one.sub.workers.dev | headroom | grep -qx '"on"' && echo 1 || echo 0)"
 for bad in yes ON 1; do ok "HEADROOM_PROBE=$bad fails the render" "$(HEADROOM_PROBE=$bad render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
+# HEAP_PROBE (hb1202, #1591): the heap instrument. Throwaway only (deploy/heap-probe.sh); never rendered by default.
+heapp() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())["vars"].get("HEAP_PROBE")))'; }
+ok "no HEAP_PROBE var by default" "$(env -u HEAP_PROBE bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | heapp | grep -qx 'null' && echo 1 || echo 0)"
+ok "HEAP_PROBE=on THROWAWAY=1 renders it" "$(HEAP_PROBE=on THROWAWAY=1 render_user one https://wp-one.sub.workers.dev | heapp | grep -qx '"on"' && echo 1 || echo 0)"
+ok "HEAP_PROBE=on without THROWAWAY fails the render" "$(env -u THROWAWAY HEAP_PROBE=on bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "HEAP_PROBE=on on a live site (ggc-test) fails the render" "$(HEAP_PROBE=on THROWAWAY=1 render_user ggc-test https://wp-ggc-test.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"
+for bad in yes ON 1; do ok "HEAP_PROBE=$bad fails the render" "$(HEAP_PROBE=$bad THROWAWAY=1 render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
 # PHP_RECYCLE (#394 E1): only "off", only when asked.
 recyc() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())["vars"].get("PHP_RECYCLE")))'; }
 ok "no PHP_RECYCLE var by default" "$(env -u PHP_RECYCLE bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | recyc | grep -qx 'null' && echo 1 || echo 0)"

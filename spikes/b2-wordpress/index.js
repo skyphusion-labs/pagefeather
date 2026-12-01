@@ -443,7 +443,7 @@ let ledgerFailLogged = false;
 let ledgerInfl0 = { n: 0, b: 0, r: 0, ae: 0 };
 const heapOf = (p) => p[__private__dont__use].HEAPU8.length; // a runtime's wasm heap bytes (the ledger, the gate)
 // hb1202 (#1591): the heap instrument (heap-reading.mjs). memory_get_usage() reads 0 here, so the live malloc heap is read from
-// the wasm memory. OFF unless heapOk: set per request, only for a valid spike token AND x-mem-trace naming "heap"; a cron leg
+// the wasm memory. OFF unless heapOk: set per request, only for HEAP_PROBE=on (a throwaway, deploy/heap-probe.sh) AND a valid spike token AND x-mem-trace naming "heap"; a cron leg
 // clears it. Nothing here runs, and the heapRead bridge message answers {off:true}, when it is false.
 const heapReaders = new WeakMap();
 let heapOk = false;
@@ -5353,6 +5353,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// hb1202 (#1591): the heap instrument at rest. The spike token is already checked (every /_ path). ?boot=1 boots a
 			// runtime first, so the reading is of a booted runtime that has served no request. The JS side (heap-reading.mjs, the
 			// memory ledger) and the PHP-visible side (OPcache, extensions). It runs one small PHP request, like /_mem.
+			if (env.HEAP_PROBE !== 'on') return new Response('Not Found', { status: 404 }); // off by default, like /_headroom
 			if (url.searchParams.get('boot') === '1') bootPromise ??= boot(origin);
 			if (!bootPromise) return Response.json({ booted: false });
 			const { php } = await bootPromise;
@@ -5439,7 +5440,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		try {
 			if (!isolateStart) isolateStart = Date.now(); // #474: the isolate's first request
 			ledgerActive = ledgerOn(env, req.headers.get('x-mem-ledger'), await perfHeadersAllowed(req, env));
-			heapOk = spikeOk && /(^|,)\s*heap\s*(,|$)/i.test(req.headers.get('x-mem-trace') || ''); // hb1202 (#1591): the spike token itself, never PERF_HEADERS=on
+			heapOk = spikeOk && env.HEAP_PROBE === 'on' && /(^|,)\s*heap\s*(,|$)/i.test(req.headers.get('x-mem-trace') || ''); // hb1202 (#1591): the spike token itself, never PERF_HEADERS=on
 			qtrace = (await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN)) && req.headers.get('x-pf-qtrace') === '1' ? createQueryTrace() : null;
 			ledgerId = ledgerActive ? (await memIdOf(req, env)).id || null : null;
 			ledgerFailLogged = false;

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { stripOperatorHeaders } from '../operator-headers.mjs';
 
 const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 const php = readFileSync(new URL('../php/mem-trace.php', import.meta.url), 'utf8');
@@ -16,6 +17,7 @@ test('heapOk is armed by the spike token itself and the heap value, never by PER
 	const arm = lines.filter((l) => /heapOk = spikeOk &&/.test(l));
 	assert.equal(arm.length, 1, 'one arming site');
 	assert.match(arm[0], /x-mem-trace/);
+	assert.match(arm[0], /env\.HEAP_PROBE === 'on'/, 'its own flag, default off');
 	assert.doesNotMatch(arm[0].split(' // ')[0], /perfHeadersAllowed|PERF_HEADERS/, 'the code, not its comment');
 	// every other assignment turns it off: the initial value, a cron leg, the end of the request
 	const others = lines.filter((l) => !/heapOk = spikeOk &&/.test(l));
@@ -42,4 +44,26 @@ test('mem-trace.php reads the heap only in heap mode, and the default trace is u
 	assert.ok(php.includes("\t\tif ( $heap ) {\n\t\t\t$trace['h']"), 'the trace gains h and heap only with a heap reading');
 	// the only bridge call that reads the heap is inside skyphusion_mem_heap
 	assert.equal((php.match(/'heapRead'/g) || []).length, 1);
+});
+
+test('/_heap answers 404 unless HEAP_PROBE=on, checked before it boots or reads anything', () => {
+	const at = src.indexOf("if (url.pathname === '/_heap') {");
+	assert.ok(at > 0);
+	const flag = src.indexOf("if (env.HEAP_PROBE !== 'on') return new Response('Not Found', { status: 404 });", at);
+	assert.ok(flag > at && flag < src.indexOf('bootPromise ??= boot(origin)', at), 'the flag is the first thing the route checks');
+});
+
+test('x-mem-trace reaches PHP only with the spike token, under any spelling', () => {
+	for (const name of ['x-mem-trace', 'X-Mem-Trace', 'x_mem_trace', 'X_MEM_TRACE']) {
+		const h = { [name]: 'heap', accept: '*/*' };
+		stripOperatorHeaders(h, false);
+		assert.deepEqual(Object.keys(h), ['accept'], name + ' is removed without the token');
+	}
+	const h = { 'x-mem-trace': 'heap' };
+	assert.deepEqual(Object.keys(stripOperatorHeaders(h, true)), ['x-mem-trace'], 'kept with the token');
+});
+
+test('the heap read in JavaScript uses the header only after the token and the flag (a header read in JS has no strip test)', () => {
+	const line = src.split('\n').find((l) => /heapOk = spikeOk &&/.test(l));
+	assert.ok(line.indexOf('spikeOk') < line.indexOf('HEAP_PROBE') && line.indexOf('HEAP_PROBE') < line.indexOf('x-mem-trace'), 'token, flag, then the header');
 });
