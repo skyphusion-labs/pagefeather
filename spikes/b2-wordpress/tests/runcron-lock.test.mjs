@@ -97,7 +97,7 @@ function holdMode(code) {
 	const alarmStart = code.indexOf('async alarmRun()');
 	const alarmEnd = code.indexOf('\tasync fetch(raw) {', alarmStart);
 	const alarm = alarmStart >= 0 && alarmEnd > alarmStart ? code.slice(alarmStart, alarmEnd) : '';
-	const alarmPlain = alarm.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail);') && !alarm.includes('{ held');
+	const alarmPlain = alarm.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } });') && !alarm.includes('{ held');
 	if (explicit && forwards && alarmPlain) return 'explicit';
 	return 'unknown';
 }
@@ -200,7 +200,7 @@ function lockShape(code) {
 
 	const alarmStart = code.indexOf('async alarmRun()');
 	const alarm = code.slice(alarmStart, code.indexOf('\tasync fetch(raw) {', alarmStart));
-	const alarmUntouched = alarm.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail);')
+	const alarmUntouched = alarm.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } });')
 		&& !alarm.includes('runcronHoldsLock')
 		&& !alarm.includes('{ held')
 		&& !alarm.includes('withPhp(');

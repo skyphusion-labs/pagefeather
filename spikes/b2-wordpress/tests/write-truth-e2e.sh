@@ -39,6 +39,12 @@ def logs(needle):
         for l in open("dev.log", errors="replace"):
             if needle in l: out.append(l)
     return out
+def until(cond, secs):
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        if cond(): return True
+        time.sleep(0.25)
+    return cond()
 n = [0]
 def req(op, k="k", v="v", seam=None, extra=None, method="GET"):
     n[0] += 1
@@ -173,6 +179,59 @@ while time.time() - t0 < 60:
     if "ran=ran" in s: break
     time.sleep(2)
 check("F: the oracle: the event was NOT lost and NOT marked done over the lost write: it ran again (ran=ran)", "ran=ran" in s, s.strip())
+
+# G (#1581, ernst R1582B finding 1): a request that queues behind a cron leg keeps ITS OWN frame. The leg's frame is armed, judged and
+# closed inside the PHP lock; outside it, the request armed first and the leg's close then closed the request's frame, so a killed GET
+# that writes was retried onto its kept part (g1 1 -> 3). The slow leg makes outbound requests (they yield, so a request can enter).
+def leg_marks(): return len(logs('"hook":"pf_wt_cron"'))
+def leg_dones(): return len(logs('"m":"cron","done"'))
+def queued_behind_leg(name, cron_fault):
+    req("put", "slowleg", "1")
+    ok = False
+    for attempt in range(3):
+        before = g1()
+        m0 = leg_marks(); d0 = leg_dones()
+        seam = {"x-pf-fault-sql": NEEDLE, "x-pf-fault-sql-cron": "on"} if cron_fault else None
+        for a in range(5):
+            req("cronsched", seam=seam, extra={"x-oc-off": None})
+            if "scheduled=1" in req("cronstate")[2]: break
+            time.sleep(1)
+        t0 = time.time()
+        while leg_marks() <= m0 and time.time() - t0 < 150: time.sleep(0.03)
+        sent_in_leg = leg_dones() == d0  # the leg's done line has not been logged yet: the request is sent DURING the leg
+        st, h, _ = req("getwrites", seam={"x-pf-fault-kill": "after-handle"})
+        after = g1()
+        if sent_in_leg: ok = True; break
+        print("  (%s: the leg finished before the request was sent; trying again)" % name)
+    req("put", "slowleg", "0")
+    check("G %s: the request was sent while the leg ran (the race the review measured)" % name, ok)
+    check("G %s: the killed GET that writes is NOT told to try again and NOT repeated: the write-loss 500" % name, st == 500 and bool(h.get("x-write-loss")) and not h.get("x-isolate-retry"), "%s %s %s" % (st, h.get("x-write-loss"), h.get("x-isolate-retry")))
+    check("G %s: the oracle: its kept part ran once (g1 + 1), never twice" % name, after == before + 1, "%d -> %d" % (before, after))
+    if not cron_fault:
+        # A clean leg's own work must be KEPT (its frame closed inside the lock): a later request's recovery must not undo it.
+        req("get", "k"); req("get", "k")
+        s = ""
+        t1 = time.time()
+        while time.time() - t1 < 60:
+            _, _, s = req("cronstate")
+            if "ran=ran" in s: break
+            time.sleep(2)
+        check("G %s: the oracle: the clean leg's own write is kept after later requests (its frame was closed, not left open)" % name, "ran=ran" in s, s.strip())
+queued_behind_leg("lossy leg", True)
+queued_behind_leg("clean leg", False)
+
+# H (#1581, ernst R1582B finding 2): a leg that lost a write is left UNFINISHED, so it counts as a death and the leg after two in a row
+# BACKS OFF (2 minutes here) instead of rolling back every tick. Last case: it silences cron for the rest of the run.
+w0 = len(logs('"kind":"cron"')); b0 = len(logs('"skipped":"backoff"'))
+SEAM_CRON = {"x-pf-fault-sql": NEEDLE, "x-pf-fault-sql-cron": "on"}
+for a in range(5):
+    req("cronsched", seam=SEAM_CRON, extra={"x-oc-off": None})
+    if "scheduled=1" in req("cronstate")[2]: break
+    time.sleep(1)
+until(lambda: len(logs('"kind":"cron"')) >= w0 + 1, 150)
+req("get", "k", seam=SEAM_CRON)  # arm the failure again for the NEXT leg
+check("H: two lossy legs in a row (the fault fired twice)", until(lambda: len(logs('"kind":"cron"')) >= w0 + 2, 60), "%d -> %d" % (w0, len(logs('"kind":"cron"'))))
+check("H: the third leg BACKS OFF (skipped: backoff, deaths 2): a leg that fails every time does not roll back every tick", until(lambda: len(logs('"skipped":"backoff"')) > b0, 60), "%d -> %d" % (b0, len(logs('"skipped":"backoff"'))))
 print("write-truth: %d failing" % len(fails))
 sys.exit(1 if fails else 0)
 PY

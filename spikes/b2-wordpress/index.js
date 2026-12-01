@@ -3628,10 +3628,6 @@ export class PhpRuntime extends DurableObject {
 				if (realTxn) await txnRecover(sql, this.ctx.storage);
 				let cr;
 				let mail = null;
-				// bd1201 (#1581): the leg runs in a request frame, as a request does, so a leg that LOST a write can be rolled back whole
-				// (its Action Scheduler completion mark with it) and is counted, never marked done over a lost write.
-				const cronSeq0 = failureSeq;
-				if (realTxn) undo(this.env).arm(sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
 				try {
 					const cleanDue = cronCleanDue(await this.ctx.storage.get(CRON_CLEAN_KEY), Date.now());
 					mail = tickMailFor(this.env, this.ctx.storage);
@@ -3641,7 +3637,7 @@ export class PhpRuntime extends DurableObject {
 						if (realTxn && undo().stranded()) {
 							console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
 							cr = { deferred: 'frame-stranded' };
-						} else cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail);
+						} else cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }); // bd1201 (#1581): the leg's frame lives inside runCron's lock
 					} catch (e) {
 						if (!(e && e.bootRefused)) throw e;
 						// #598 part 2: the leg is deferred, not a death: it ran nothing, the run record closes as done
@@ -3649,19 +3645,6 @@ export class PhpRuntime extends DurableObject {
 						// boot() has already dropped the refused promise.
 						console.log(JSON.stringify({ m: 'cron', deferred: 'boot-refused', ...e.bootRefused }));
 						cr = { deferred: 'boot-refused' };
-					}
-					// bd1201 (#1581): a failure the PLATFORM caused inside the leg (the reset text, a storage reset, an unclassed storage
-					// text) rolls the leg back and is logged as a counted write-loss event. The action stays pending and runs again.
-					const legLost = platformFailures(stats.failures.filter((f) => f.seq > cronSeq0));
-					if (realTxn && legLost > 0) {
-						let rb = null;
-						try { rb = undo().rollbackFrame(sql, this.ctx.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-						try { await undo().finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
-						ocReqForget(); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
-						const fr = rb ? undo().status(sql, rb.req) : null;
-						console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
-						cr = { ...(cr || {}), cleaned: false, lostWrites: legLost, rolledBack: frameProvesRollback(fr) };
-						dropRuntime(); // the runtime saw the failure; the next leg boots a new one
 					}
 					if (cr && cr.cleaned) await this.ctx.storage.put(CRON_CLEAN_KEY, Date.now());
 					// Finished (#471): the death count resets. A throw above leaves it unfinished, so it counts. A
@@ -3675,7 +3658,7 @@ export class PhpRuntime extends DurableObject {
 					cronRunSink = null;
 					// A cron run that left a transaction open is rolled back, as a request is (MySQL rolls
 					// back on connection close); a throw is re-raised to the outer catch after this.
-					if (realTxn) txnEnd(sql, this.ctx.storage); // bd1201 (#1581): ends an open PHP transaction and KEEPS the leg's frame
+					if (realTxn && undo().phpTxnOpen()) txnEnd(sql, this.ctx.storage); // main's line: a PHP transaction left open (the leg's frame is closed inside runCron's lock)
 				}
 				// Send what runCron just enqueued (the deferred WC order mails). The request path drains
 				// pendingEmails at the end of a request; the alarm is the ONLY drain when no request
@@ -4238,12 +4221,40 @@ async function pruneDedupe(storage, now, ttlMs, limit = 128) {
 // runCron(getBooted): getBooted() resolves the runtime INSIDE the PHP lock (#603 B), so no cron boot starts outside
 // it, and a runtime a request released while this leg waited for the lock is never the one it runs on. held (#720):
 // the caller already holds the lock (/_runcron), so runCron's withPhp reuses it instead of waiting for itself.
-async function runCron(getBooted, cleanDue = false, mail = null, { held = false } = {}) {
+// bd1201 (#1581, ernst R1582B finding 1): the cron leg's request frame is armed, judged and CLOSED inside the PHP lock, as one unit with
+// the leg's PHP run. Outside the lock (the alarm's own code) a request queued behind a leg armed its frame before the leg's finally
+// closed whatever was armed, so the request ended with no frame (and a killed GET that wrote was retried onto a kept part).
+async function cronFrame(frame, fn) {
+	if (!frame || !frame.realTxn) return fn();
+	const seq0 = failureSeq;
+	undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+	try {
+		let out = await fn();
+		// A failure the PLATFORM caused inside the leg (the reset text, a storage reset, an unclassed storage text) rolls the leg back and is
+		// logged as a counted write-loss event. The action stays pending and runs again; the leg counts as a death (back-off).
+		const legLost = platformFailures(stats.failures.filter((f) => f.seq > seq0));
+		if (legLost > 0) {
+			let rb = null;
+			try { rb = undo().rollbackFrame(frame.sql, frame.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+			try { await undo().finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
+			ocReqForget(); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
+			const fr = rb ? undo().status(frame.sql, rb.req) : null;
+			console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
+			out = { ...(out || {}), cleaned: false, lostWrites: legLost, rolledBack: frameProvesRollback(fr) };
+			dropRuntime(); // the runtime saw the failure; the next leg boots a new one
+		}
+		return out;
+	} finally {
+		txnEnd(frame.sql, frame.storage); // inside the lock: ends an open PHP transaction and KEEPS the leg's frame
+	}
+}
+async function runCron(getBooted, cleanDue = false, mail = null, { held = false, frame = null } = {}) {
 		// A bounded tick (cron-bound.mjs, #291): our own claim/process loop, not the queue runner,
 		// which grew the runtime past the 128 MiB isolate on a big store even for one action.
 		const { actions, wpEvents } = cronBounds(ENV, { approachA: approachACronEnabled(ENV) });
 		const asBudgetMs = cronAsBudgetMs(ENV);
 		return withPhp(async () => {
+		return cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
 		const { php } = await getBooted();
 		// The tick's mail handoff (#362) is live only for this PHP run.
@@ -4411,6 +4422,7 @@ async function runCron(getBooted, cleanDue = false, mail = null, { held = false 
 		out.legMs = Date.now() - legT0;
 		try { out.wasmMib = Math.round(php[__private__dont__use].HEAPU8.length / 1048576); } catch { /* no heap to read */ }
 		return out;
+		});
 		}, { held });
 	}
 

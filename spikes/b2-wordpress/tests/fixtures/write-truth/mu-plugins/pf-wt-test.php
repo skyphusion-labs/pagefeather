@@ -1,7 +1,7 @@
 <?php
 // bd1201 (#1575 item 2) test fixture, an e2e build only (tests/write-truth-e2e.sh). One table, driven by request headers.
 // The writes are plain $wpdb queries on wp_pf_wt, so the first statement that contains "wp_pf_wt" is the write the seam fails.
-add_action( 'pf_wt_cron', function () { global $wpdb; $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('cron', 'ran')" ); } );
+add_action( 'pf_wt_cron', function () { global $wpdb; if ( '1' === (string) $wpdb->get_var( "SELECT v FROM wp_pf_wt WHERE k = 'slowleg'" ) ) { for ( $i = 0; $i < 8; $i++ ) { wp_remote_get( 'https://api.wordpress.org/core/version-check/1.7/' ); } } $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('cron', 'ran')" ); } );
 if ( empty( $_SERVER['HTTP_X_PF_WT'] ) ) { return; }
 add_action( 'init', function () {
 	global $wpdb;

@@ -252,7 +252,7 @@ test('index.js: runCron sets the tick mail inside its withPhp turn and always cl
 	assert.ok(rc.indexOf('tickMail = mail;') > w);
 	assert.ok(/\} finally \{\s*tickMail = null;/.test(rc));
 	// #603 (B): both pass a function, so the runtime is resolved inside runCron's PHP lock; #720: /_runcron holds it
-	assert.ok(src.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail);'), 'the alarm');
+	assert.ok(src.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } });'), 'the alarm');
 	assert.ok(src.includes('const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true });'), '/_runcron');
 	assert.ok(src.includes('resetFailTotal += resetFailures([f]);'));
 	assert.equal((src.match(/stats\.failures\.push\(/g) || []).length, 1, 'every failure is counted through noteFailure');
