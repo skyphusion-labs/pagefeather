@@ -50,9 +50,9 @@ Read the table this way:
 
 Pagefeather runs PHP and WordPress as WebAssembly inside Workers isolates. It does not run a container. That is the point of the project.
 
-A container ships a whole PHP server, so it matches stock WordPress with no extra work. It pays for that in cold starts, idle cost and fixed capacity. An isolate starts in milliseconds, costs nothing at rest and scales from zero. The hard part is to make WordPress behave the same inside one. The table above is how we measure that.
+A container ships a whole PHP server, so it matches stock WordPress with no extra work. We chose isolates because we expect them to cost less at rest and to scale from zero without capacity planning. That is our design intent, not a measured result. Isolates are not instant for WordPress either: a request that boots a cold isolate can take 3 to 9 s more ([#1169](https://github.com/skyphusion-labs/pagefeather/issues/1169)). The hard part is to make WordPress behave the same inside an isolate. The table above is how we measure that.
 
-We tried containers. The [`c1` spike](spikes/c1-woo-container/) is one, and the ggc.sh store once ran in a Cloudflare Container. Isolates are the product. A side-by-side row against stock WordPress in a container on another serverless provider is planned and not measured yet ([#1562](https://github.com/skyphusion-labs/pagefeather/issues/1562)), so we claim no cost or speed win over containers here.
+We tried containers. The [`c1` spike](spikes/c1-woo-container/) is one, and the ggc.sh store ran in a Cloudflare Container until it moved to this framework ([#1471](https://github.com/skyphusion-labs/pagefeather/issues/1471)). Isolates are the product. A side-by-side row against stock WordPress in a container on another serverless provider is planned and not measured yet ([#1562](https://github.com/skyphusion-labs/pagefeather/issues/1562)), so this README claims no cost or speed win over containers.
 
 Pagefeather runs on Cloudflare only, on purpose. Cloudflare is where this isolate architecture can run today. Other providers are not a goal.
 
