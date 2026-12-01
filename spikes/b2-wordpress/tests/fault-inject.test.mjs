@@ -99,3 +99,26 @@ test('#809 the undo-failure seam: only with the sql-fail site var, the spike tok
 	assert.equal(undoFailSet(env, true, hh({ [FAULT_UNDO_HEADER]: 'on' })), null, 'no x-pf-fault: sql-fail');
 	assert.ok(MEMORY_RESET.test(UNDO_FAIL_MESSAGE), 'it throws the platform reset, as the real ceiling would');
 });
+
+// bd1201: the seams of tests/write-truth-e2e.sh stay behind the same gate as sql-fail (site var, spike token, header).
+import { endFailNow, killOnceNow, sqlFailSticky, SQL_FAIL_STORAGE_MESSAGE, SQL_FAIL_INTERNAL_MESSAGE, SQL_FAIL_REFUSED_MESSAGE, SQL_FAIL_UNKNOWN_MESSAGE } from '../fault-inject.mjs';
+test('bd1201 seams: endFailNow and killOnceNow need the site var, the spike token and x-pf-fault: sql-fail; the kill is once per call id', () => {
+	const env = { FAULT_INJECT: 'sql-fail' };
+	const h = (o) => new Headers({ 'x-pf-fault': 'sql-fail', ...o });
+	assert.equal(endFailNow(env, true, h({ 'x-pf-fault-end': 'on' })), true);
+	assert.equal(endFailNow({}, true, h({ 'x-pf-fault-end': 'on' })), false, 'no site var');
+	assert.equal(endFailNow(env, false, h({ 'x-pf-fault-end': 'on' })), false, 'no spike token');
+	assert.equal(endFailNow(env, true, new Headers({ 'x-pf-fault-end': 'on' })), false, 'no x-pf-fault');
+	assert.equal(killOnceNow(env, true, h({ 'x-pf-fault-kill': 'after-handle' }), 'call-1'), true);
+	assert.equal(killOnceNow(env, true, h({ 'x-pf-fault-kill': 'after-handle' }), 'call-1'), false, 'the retry keeps its call id and is not killed again');
+	assert.equal(killOnceNow(env, true, h({ 'x-pf-fault-kill': 'after-handle' }), 'call-2'), true);
+	assert.equal(killOnceNow(env, false, h({ 'x-pf-fault-kill': 'after-handle' }), 'call-3'), false);
+	assert.equal(sqlFailSticky(new Headers({ 'x-pf-fault-sql-cron': 'on' })), true);
+	assert.equal(sqlFailSticky(new Headers()), false);
+});
+test('bd1201 seams: the failure kinds carry the texts the object must class', () => {
+	const k = (v) => sqlFailMessage(new Headers({ 'x-pf-fault-sql-kind': v }));
+	assert.equal(k('storage'), SQL_FAIL_STORAGE_MESSAGE); assert.match(SQL_FAIL_STORAGE_MESSAGE, /Durable Object storage caused object to be reset/);
+	assert.equal(k('internal'), SQL_FAIL_INTERNAL_MESSAGE); assert.match(SQL_FAIL_INTERNAL_MESSAGE, /^internal error; reference = [a-z0-9]+$/);
+	assert.equal(k('refused'), SQL_FAIL_REFUSED_MESSAGE); assert.equal(k('unknown'), SQL_FAIL_UNKNOWN_MESSAGE);
+});

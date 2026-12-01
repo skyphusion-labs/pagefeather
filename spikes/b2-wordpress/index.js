@@ -58,7 +58,7 @@ import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__do
 import { inflateSync } from 'fflate';
 import { createArena } from './inflate-arena.mjs';
 import { headroomStream } from './headroom.mjs';
-import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects } from './fault-inject.mjs';
+import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killOnceNow, sqlFailSticky, SQL_FAIL_MESSAGE as KILL_MESSAGE } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
 import { createUndoLog } from './undo-log.mjs';
 import { createRetirer } from './runtime-drop.mjs';
@@ -155,6 +155,9 @@ let faultPending = false;
 let faultReq = null; // its x-pf-req, for the log line
 let sqlFailAt = null; // #766: the piece of SQL whose first statement this request fails (fault-inject.mjs sqlFailNeedle)
 let sqlFailMsg = ''; // #766: and the message it throws (sqlFailMessage)
+let sqlFailCron = false;
+let endFailOn = false;
+let killOnce = false;
 const faultHeld = []; // the memory the kill holds, so nothing can be collected before the platform resets
 
 // Object cache across requests (php/object-cache.php, docs/perf-dosql.md), in
@@ -1790,7 +1793,14 @@ async function handleMessage(raw) {
 	}
 	const m = parsed.m;
 	if (m.http) return JSON.stringify(await httpOp(m.http));
-	if (m.txn) return JSON.stringify(sqlDb ? txnOp(sqlDb, sqlStorage, m.txn) : { ok: false, error: 'no database in the object' });
+	if (m.txn) {
+		if (sqlFailAt && String(sqlFailAt).startsWith('txn:') && String(m.txn.op).toLowerCase() === String(sqlFailAt).slice(4).toLowerCase()) {
+			sqlFailAt = null;
+			console.log(JSON.stringify({ m: 'fault-inject', at: 'sql-fail', sql: 'txn:' + String(m.txn.op) }));
+			return JSON.stringify({ ok: false, error: sqlFailMsg });
+		}
+		return JSON.stringify(sqlDb ? txnOp(sqlDb, sqlStorage, m.txn) : { ok: false, error: 'no database in the object' });
+	}
 	// #780: the whole database's size for SHOW TABLE STATUS (php/table-status-size.php). A Durable Object's SQLite
 	// reports only that (no dbstat, no PRAGMA page_count). Without the object's database: no size.
 	if (m.dbSize) return JSON.stringify(sqlDb ? { ok: true, bytes: sqlDb.databaseSize } : { ok: false, error: 'no database in the object' });
@@ -3107,6 +3117,7 @@ async function txnRecover(db, storage) {
 // next isolate rolls it back (that is the point), so a failure here is logged, never thrown.
 function txnEnd(db, storage) {
 	try {
+		if (endFailOn) throw new Error(END_FAIL_MESSAGE);
 		undo().end(db, storage);
 	} catch (e) {
 		console.error(JSON.stringify({ m: 'txn', endFailed: String((e && e.message) || e).slice(0, 200) }));
@@ -4092,6 +4103,9 @@ export class PhpRuntime extends DurableObject {
 			faultReq = faultPending ? req.headers.get('x-pf-req') : null;
 			sqlFailAt = sqlFailNeedle(env, spikeOk, req.headers); // #766
 			sqlFailMsg = sqlFailMessage(req.headers);
+			sqlFailCron = sqlFailAt !== null && sqlFailSticky(req.headers);
+			endFailOn = endFailNow(env, spikeOk, req.headers);
+			killOnce = killOnceNow(env, spikeOk, req.headers, req.headers.get('x-pf-req'));
 			// One PHP run at a time (withPhp), so one slot holds this run's answer.
 			turnstileSlot.set(turnstileHeader);
 			try {
@@ -4104,6 +4118,7 @@ export class PhpRuntime extends DurableObject {
 					return new Response(sf.body, { status: sf.status, headers: sf.headers });
 				}
 				const res = await handle(req, env, url, spikeOk, maxBody, ctx);
+				if (killOnce) { killOnce = false; endFailOn = true; throw new Error(KILL_MESSAGE); }
 				if (realTxn) txnEnd(sql, this.ctx.storage);
 				try {
 					// inMs: from the start of fetch to the response (object clock). The
@@ -4115,9 +4130,12 @@ export class PhpRuntime extends DurableObject {
 			} finally {
 				turnstileSlot.clear();
 				faultPending = false; // #730: never carried to the next request
-				sqlFailAt = null; // #766: nor this
+				if (!sqlFailCron) sqlFailAt = null;
+				sqlFailCron = false;
 				// A request that threw also ends its transaction (rolled back), and keeps its frame. Idempotent.
 				if (realTxn) txnEnd(sql, this.ctx.storage);
+				endFailOn = false;
+				killOnce = false;
 				phpPending--;
 				// Hold cron off briefly so an externally-armed alarm cannot run runCron in the
 				// /_install -> /_activate gap, where /_activate would reuse the cron runtime (#185).
