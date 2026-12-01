@@ -150,3 +150,19 @@ export function emailFaultRejects(env) {
 	emailRejectsLeft--;
 	return true;
 }
+
+// bd1201 (#1571): the STALL seam. x-pf-fault-stall: <needle> makes the first SQL statement of the request that contains the needle
+// await a promise that does not settle (a bridge call that never answers: a PHP run with no progress). x-pf-fault-stall-release: 1
+// on a LATER request settles it, so the ended run resumes and the test can prove its late statement is refused. Same gate as sql-fail.
+export const FAULT_STALL_HEADER = 'x-pf-fault-stall';
+export const FAULT_STALL_RELEASE_HEADER = 'x-pf-fault-stall-release';
+/** The piece of SQL whose statement stalls, or null: the site var, the spike token, x-pf-fault: sql-fail, 3 to 120 characters. */
+export function stallNeedle(env, spikeOk, headers) {
+	if (!env || env.FAULT_INJECT !== FAULT_SQL_FAIL || spikeOk !== true || !headers || headers.get(FAULT_HEADER) !== FAULT_SQL_FAIL) return null;
+	const n = String(headers.get(FAULT_STALL_HEADER) || '');
+	return n.length >= 3 && n.length <= 120 ? n : null;
+}
+/** true when this request releases the stalled statement (same gate). */
+export function stallReleaseNow(env, spikeOk, headers) {
+	return Boolean(env) && env.FAULT_INJECT === FAULT_SQL_FAIL && spikeOk === true && Boolean(headers) && headers.get(FAULT_HEADER) === FAULT_SQL_FAIL && headers.get(FAULT_STALL_RELEASE_HEADER) === '1';
+}

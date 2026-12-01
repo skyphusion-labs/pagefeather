@@ -58,7 +58,7 @@ import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__do
 import { inflateSync } from 'fflate';
 import { createArena } from './inflate-arena.mjs';
 import { headroomStream } from './headroom.mjs';
-import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky } from './fault-inject.mjs';
+import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
 import { createUndoLog } from './undo-log.mjs';
 import { createRetirer } from './runtime-drop.mjs';
@@ -156,6 +156,8 @@ let faultReq = null; // its x-pf-req, for the log line
 let sqlFailAt = null; // #766: the piece of SQL whose first statement this request fails (fault-inject.mjs sqlFailNeedle)
 let sqlFailMsg = ''; // #766: and the message it throws (sqlFailMessage)
 const WRITE_LOSS_EVENT = 'write-loss'; // the counted event (write-loss.mjs); the newer lines (frame close #1576, cron leg #1581) name it by this constant
+let stallAt = null;
+let stallResume = null;
 let sqlFailCron = false; // bd1201 (#1581): the armed failure outlives its request, for the next cron leg (fault-inject.mjs sqlFailSticky)
 let endFailOn = false; // bd1201 (#1576): this request's frame close fails (fault-inject.mjs endFailNow)
 let killMsg = null; // bd1201 (#1580): this attempt is killed after PHP answers, before its frame closes, with this platform text (killNow)
@@ -513,6 +515,11 @@ const LOCK_STALE_MS = 60000;
 const LOCK_STALL_MS = 30000;
 // One line per contended event (php-lock.mjs: queued, granted, shed, stale), with this isolate's id.
 const phpLock = createPhpLock({ staleMs: LOCK_STALE_MS, stallMs: LOCK_STALL_MS, staleAction: 'wait', log: (e) => console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, ...e })) });
+function lockBoundsFromEnv(env) {
+	const n = (v) => (/^[0-9]{4,6}$/.test(String(v || '')) ? Number(v) : NaN);
+	const s = n(env && env.PHP_LOCK_STALE_MS), m = n(env && env.PHP_LOCK_STALL_MS);
+	return { staleMs: s >= 1000 && s <= 600000 ? s : NaN, stallMs: m >= 1000 && m <= 600000 ? m : NaN };
+}
 let phpShedRefusedLogged = false;
 // #714: the overflowed requests this Worker isolate holds in flight now (PHP_OVERFLOW_MAX_HELD caps it).
 let ovHeld = 0;
@@ -1879,6 +1886,11 @@ async function handleMessage(raw) {
 		return '{}';
 	}
 	if (sqlDb) {
+		if (stallAt && String(m.sql || '').includes(stallAt)) {
+			stallAt = null;
+			console.log(JSON.stringify({ m: 'fault-inject', at: 'stall', sql: String(m.sql).slice(0, 80) }));
+			await new Promise((res) => { stallResume = res; });
+		}
 		const reply = sqlStatement(sqlDb, m);
 		const out = JSON.stringify(reply);
 		if (ledgerActive) {
@@ -3778,6 +3790,7 @@ export class PhpRuntime extends DurableObject {
 		objStorage = this.ctx.storage; // #1057: this object's durable mail store (mailStoreFor decides whether it is the one)
 		const env = this.env;
 		ENV = env;
+		{ const b = lockBoundsFromEnv(env); phpLock.configure({ staleMs: b.staleMs, stallMs: b.stallMs }); }
 		// #1277 probe (off unless PLACEMENT_PROBE_KEY): an object arm traces where THIS object runs, once, then serves the
 		// request as usual through its own fetch. The answer is never stored.
 		const objProbe = probeArm(raw, env);
@@ -4124,6 +4137,7 @@ export class PhpRuntime extends DurableObject {
 			faultReq = faultPending ? req.headers.get('x-pf-req') : null;
 			{ const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !sqlFailCron) sqlFailAt = needle; } // #766 (bd1201: an armed cron-seam needle outlives ordinary requests until a statement consumes it)
 			sqlFailMsg = sqlFailMessage(req.headers);
+			{ const sn = stallNeedle(env, spikeOk, req.headers); if (sn !== null) stallAt = sn; if (stallReleaseNow(env, spikeOk, req.headers) && stallResume) { const r = stallResume; stallResume = null; r(); } }
 			sqlFailCron = sqlFailAt !== null && (sqlFailCron || sqlFailSticky(req.headers));
 			endFailOn = endFailNow(env, spikeOk, req.headers);
 			killMsg = killNow(env, spikeOk, req.headers, req.headers.get('x-pf-req'));

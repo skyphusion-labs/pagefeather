@@ -126,6 +126,10 @@ export function createPhpLock({ staleMs = 60000, stallMs = null, staleAction: de
 	}
 
 	return {
+		configure({ staleMs: s, stallMs: m } = {}) {
+			if (Number.isFinite(s) && s > 0) staleMs = s;
+			if (m === null || (Number.isFinite(m) && m > 0)) stallMs = m;
+		},
 		get waiting() { return waiting; },
 		get running() { return running; },
 		/** #1060: the running PHP run made progress (a bridge message): it is slow, not stuck. */
