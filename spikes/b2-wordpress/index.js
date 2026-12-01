@@ -58,7 +58,7 @@ import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__do
 import { inflateSync } from 'fflate';
 import { createArena } from './inflate-arena.mjs';
 import { headroomStream } from './headroom.mjs';
-import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killOnceNow, sqlFailSticky, SQL_FAIL_MESSAGE as KILL_MESSAGE } from './fault-inject.mjs';
+import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
 import { createUndoLog } from './undo-log.mjs';
 import { createRetirer } from './runtime-drop.mjs';
@@ -158,7 +158,7 @@ let sqlFailMsg = ''; // #766: and the message it throws (sqlFailMessage)
 const WRITE_LOSS_EVENT = 'write-loss'; // the counted event (write-loss.mjs); the newer lines (frame close #1576, cron leg #1581) name it by this constant
 let sqlFailCron = false; // bd1201 (#1581): the armed failure outlives its request, for the next cron leg (fault-inject.mjs sqlFailSticky)
 let endFailOn = false; // bd1201 (#1576): this request's frame close fails (fault-inject.mjs endFailNow)
-let killOnce = false; // bd1201 (#1580): this request is killed after PHP answers, before its frame closes (killOnceNow)
+let killMsg = null; // bd1201 (#1580): this attempt is killed after PHP answers, before its frame closes, with this platform text (killNow)
 const faultHeld = []; // the memory the kill holds, so nothing can be collected before the platform resets
 
 // Object cache across requests (php/object-cache.php, docs/perf-dosql.md), in
@@ -3668,7 +3668,9 @@ export class PhpRuntime extends DurableObject {
 					// deferred leg ran nothing: closed, the deaths kept, the deferral recorded (#705 second review, 7).
 					cronRunSink = null;
 					const runRec = await this.ctx.storage.get(CRON_RUN_KEY);
-					await this.ctx.storage.put(CRON_RUN_KEY, cr && cr.deferred ? cronRunDeferred(runRec, Date.now(), cr.deferred) : cronRunDone(runRec, Date.now()));
+					// bd1201 (#1581): a leg that LOST a write (rolled back above) is left unfinished on purpose: the next leg counts it as a
+					// death, so a leg that fails every time backs off 2, 4, 8 ... minutes (cron-health.mjs) instead of rolling back each tick.
+					if (!(cr && cr.lostWrites > 0)) await this.ctx.storage.put(CRON_RUN_KEY, cr && cr.deferred ? cronRunDeferred(runRec, Date.now(), cr.deferred) : cronRunDone(runRec, Date.now()));
 				} finally {
 					cronRunSink = null;
 					// A cron run that left a transaction open is rolled back, as a request is (MySQL rolls
@@ -4137,11 +4139,11 @@ export class PhpRuntime extends DurableObject {
 			// #730: the post-INSERT fault, a measurement for throwaway sites only (fault-inject.mjs).
 			faultPending = faultArmed(env, spikeOk, req.headers);
 			faultReq = faultPending ? req.headers.get('x-pf-req') : null;
-			sqlFailAt = sqlFailNeedle(env, spikeOk, req.headers); // #766
+			{ const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !sqlFailCron) sqlFailAt = needle; } // #766 (bd1201: an armed cron-seam needle outlives ordinary requests until a statement consumes it)
 			sqlFailMsg = sqlFailMessage(req.headers);
-			sqlFailCron = sqlFailAt !== null && sqlFailSticky(req.headers);
+			sqlFailCron = sqlFailAt !== null && (sqlFailCron || sqlFailSticky(req.headers));
 			endFailOn = endFailNow(env, spikeOk, req.headers);
-			killOnce = killOnceNow(env, spikeOk, req.headers, req.headers.get('x-pf-req'));
+			killMsg = killNow(env, spikeOk, req.headers, req.headers.get('x-pf-req'));
 			// One PHP run at a time (withPhp), so one slot holds this run's answer.
 			turnstileSlot.set(turnstileHeader);
 			try {
@@ -4155,7 +4157,7 @@ export class PhpRuntime extends DurableObject {
 				}
 				const res = await handle(req, env, url, spikeOk, maxBody, ctx);
 				// bd1201 (#1580): the kill seam. The object dies here, after PHP answered and before the frame closes, once per call id.
-				if (killOnce) { killOnce = false; endFailOn = true; throw new Error(KILL_MESSAGE); }
+				if (killMsg) { const m = killMsg; killMsg = null; endFailOn = true; throw new Error(m); }
 				if (realTxn) {
 					// bd1201 (#1576): a frame close that fails is a failed request, never PHP's 2xx. The frame stays open in storage and
 					// the next isolate rolls it back, so nothing of this request is kept: "unknown" is the safe claim.
@@ -4177,11 +4179,11 @@ export class PhpRuntime extends DurableObject {
 				turnstileSlot.clear();
 				faultPending = false; // #730: never carried to the next request
 				if (!sqlFailCron) sqlFailAt = null; // #766: nor this (bd1201: unless the cron seam keeps it for the next leg)
-				sqlFailCron = false;
+				sqlFailCron = sqlFailAt !== null && sqlFailCron; // kept only while armed and unconsumed
 				// A request that threw also ends its transaction (rolled back), and keeps its frame. Idempotent.
 				if (realTxn) txnEnd(sql, this.ctx.storage);
 				endFailOn = false; // bd1201: after the close above, so a failing close fails here too, as a real one would (#1576, #1580)
-				killOnce = false;
+				killMsg = null;
 				phpPending--;
 				// Hold cron off briefly so an externally-armed alarm cannot run runCron in the
 				// /_install -> /_activate gap, where /_activate would reuse the cron runtime (#185).

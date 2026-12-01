@@ -24,7 +24,7 @@ VARS="PHP_RECYCLE:off FAULT_INJECT:sql-fail REQUEST_FRAMES:on CRON_INTERVAL_MS:5
 start() { DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="$VARS" ./run.sh _ping > /dev/null || { echo "write-truth: wrangler dev did not start"; tail -20 dev.log; exit 1; }; }
 start
 curl -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "write-truth: /_install failed"; exit 1; }
-export B TOK VARS ONLY=${ONLY:-ABCDEF}
+export B TOK VARS
 python3 -I - <<'PY'
 import json, os, subprocess, sys, time, urllib.request, urllib.error
 B, TOK = os.environ["B"], os.environ["TOK"]
@@ -40,12 +40,13 @@ def logs(needle):
             if needle in l: out.append(l)
     return out
 n = [0]
-def req(op, k="k", v="v", seam=None, extra=None):
+def req(op, k="k", v="v", seam=None, extra=None, method="GET"):
     n[0] += 1
     h = {"x-pf-wt": op, "x-pf-k": k, "x-pf-v": v, "x-oc-off": "1"}
     if seam: h.update({"x-pf-fault": "sql-fail", **seam})
     if extra: h.update(extra)
-    return get("/?wt=%d" % n[0], h)
+    h = {k: v for k, v in h.items() if v is not None}  # None drops a default header (F needs the object cache ON)
+    return get("/?wt=%d" % n[0], h, method)
 def value(k):
     st, _, b = req("get", k)
     return b.strip() if st == 200 else "(get answered %s)" % st
@@ -62,7 +63,6 @@ def fired(needle, before, name):
     check(name + ": the fault FIRED (%s)" % needle.strip('"'), after > before, "%d -> %d" % (before, after))
     return after
 def not2xx(st): return st >= 400
-def want(c): return c in os.environ.get('ONLY', 'ABCDEF')
 st, _, _ = req("setup"); check("setup: the fixture table exists", st == 200, str(st))
 SQL = {"x-pf-fault-sql": "wp_pf_wt"}
 
@@ -82,6 +82,7 @@ b0 = len(logs('"fault-inject"'))
 st, h, _ = req("commit", "commitb", "written", {**SQL, "x-pf-fault-sql": "txn:commit"})
 fired('"fault-inject"', b0, "B")
 check("B: the answer is not a 2xx (a failed COMMIT is a failed request)", not2xx(st), "%s %s" % (st, h.get("x-write-loss")))
+check("B: and it carries x-write-loss (the lost-write answer, not just any 5xx)", bool(h.get("x-write-loss")), str(h.get("x-write-loss")))
 v = value("commitb")
 check("B: the oracle: the row is NOT there", v == "v=", v)
 
@@ -95,6 +96,12 @@ for kind, expect_fail in (("storage", True), ("internal", True), ("unknown", Tru
     v = value("cls" + kind)
     check("C %s: the oracle: the row is NOT there" % kind, v == "v=", v)
 
+# C2 (#1578 review): ROLLBACK TO SAVEPOINT on a missing name is MySQL error 1305 too: deterministic, the request is NOT failed.
+st, h, _ = req("savepoint", "svp", "written")
+check("C savepoint: a missing SAVEPOINT keeps wpdb's answer (200), no false write-loss", st == 200 and not h.get("x-write-loss"), "%s %s" % (st, h.get("x-write-loss")))
+v = value("svp")
+check("C savepoint: and the write after it landed", v == "v=written", v)
+
 # D (#1579): a refused write
 b0 = len(logs('"fault-inject"'))
 st, h, _ = req("put", "refd", "written", {**SQL, "x-pf-fault-sql-kind": "refused"})
@@ -103,21 +110,54 @@ check("D: a non-retryable 500 naming the refusal (x-sql-refused, no Retry-After)
 v = value("refd")
 check("D: the oracle: the row is NOT there", v == "v=", v)
 
-# E (#1580): a GET that writes, killed after its commit point, is not retried onto the kept part
+# E (#1580): a GET that writes, killed after its commit point, is never repeated and never told "try again"
+def logs_n(*needles): return sum(len(logs(x)) for x in needles)
+def g1(): 
+    s = value("g1"); return int(s[2:]) if s[2:].isdigit() else -1
 st, _, _ = req("getwrites"); check("E: one plain run: g1 = 1", value("g1") == "v=1", value("g1"))
-r0 = len(logs('"isolate-reset-retry"')) + len(logs('"retry-gate"'))
-st, h, _ = req("getwrites", seam={"x-pf-fault-kill": "after-handle"})
-after = len(logs('"isolate-reset-retry"')) + len(logs('"retry-gate"')); t0 = time.time()
-while after <= r0 and time.time() - t0 < 8: time.sleep(0.5); after = len(logs('"isolate-reset-retry"')) + len(logs('"retry-gate"'))
-check("E: the fault FIRED (a reset reached the Worker's retry decision)", after > r0, "%d -> %d" % (r0, after))
-g1 = value("g1")
-print("  E: the killed GET answered %s; g1 after = %s" % (st, g1))
-check("E: the oracle: g1 is 2 (the kept part ran once), never 3 (the retry repeated it)", g1 == "v=2", g1)
+for name, seam in (("memory", {"x-pf-fault-kill": "after-handle"}), ("internal", {"x-pf-fault-kill": "after-handle-internal"})):
+    r0 = logs_n('"isolate-reset-retry"', '"retry-gate"', '"platform-internal"'); before = g1()
+    st, h, _ = req("getwrites", seam=seam)
+    t0 = time.time()
+    while logs_n('"isolate-reset-retry"', '"retry-gate"', '"platform-internal"') <= r0 and time.time() - t0 < 8: time.sleep(0.5)
+    check("E %s: the fault FIRED (the Worker's retry decision ran)" % name, logs_n('"isolate-reset-retry"', '"retry-gate"', '"platform-internal"') > r0)
+    check("E %s: the answer is not a 2xx and is the write-loss 500, not the 503 'try again'" % name, st == 500 and bool(h.get("x-write-loss")) and not h.get("retry-after"), "%s %s %s" % (st, h.get("x-write-loss"), h.get("retry-after")))
+    a1 = g1()
+    check("E %s: the oracle: the kept part ran once (g1 + 1), never twice" % name, a1 == before + 1, "%d -> %d" % (before, a1))
+# E4 a POST killed after its commit point: never retried (RETRY_METHODS holds only the safe methods)
+before = g1()
+st, h, _ = req("getwrites", seam={"x-pf-fault-kill": "after-handle"}, method="POST")
+check("E POST: the answer is the write-loss 500", st == 500 and bool(h.get("x-write-loss")), "%s %s" % (st, h.get("x-write-loss")))
+a1 = g1()
+check("E POST: the oracle: the kept part ran once, the POST was not retried", a1 == before + 1, "%d -> %d" % (before, a1))
+# E5 a GET that wrote NOTHING, killed: no frame, so the retry is allowed and answers 200 (the retry arm of the gate)
+r0 = logs_n('"retry-gate"')
+st, h, _ = req("get", "g1", seam={"x-pf-fault-kill": "after-handle"})
+check("E read: a killed GET that wrote nothing is retried, and answers 200", st == 200 and h.get("x-isolate-retry") == "1", "%s %s" % (st, h.get("x-isolate-retry")))
+t0 = time.time()
+while time.time() - t0 < 10 and not (logs_n('"retry-gate"') > r0 and any('"retry":true' in l for l in logs('"retry-gate"')[r0:])): time.sleep(0.5)  # dev.log may lag the response
+check("E read: and the gate probed first (retry-gate, retry true)", logs_n('"retry-gate"') > r0 and any('"retry":true' in l for l in logs('"retry-gate"')[r0:]))
+# E6 a second death after a permitted retry: the gate probes again; nothing was kept, so the 503 'try again' is allowed
+r0 = logs_n('"retry-gate"')
+st, h, _ = req("get", "g1", seam={"x-pf-fault-kill": "after-handle", "x-pf-fault-kill-count": "2"})
+check("E second death: a read killed twice answers the 503 (nothing kept)", st == 503, "%s" % st)
+t0 = time.time()
+while logs_n('"retry-gate"') - r0 < 2 and time.time() - t0 < 10: time.sleep(0.5)  # dev.log may lag the response
+check("E second death: the gate probed on BOTH deaths", logs_n('"retry-gate"') - r0 >= 2, "%d probes" % (logs_n('"retry-gate"') - r0))
 
 # F (#1581): a statement fails inside a cron leg
+NEEDLE = "REPLACE INTO `wp_pf_wt`"  # only the cron hook writes while F waits; the verifying reads contain no REPLACE
 c0 = len(logs('"fault-inject"')); w0 = len(logs('"kind":"cron"'))
-# One request schedules the event AND arms the failure for the next cron leg (the armed statement outlives its request), so no leg can run in between.
-st, _, _ = req("cronsched", seam={"x-pf-fault-sql": "wp_pf_wt", "x-pf-fault-sql-cron": "on"}); check("F: the cron event is scheduled", st == 200)
+# One request schedules the event AND arms the failure for the next cron leg (the armed statement outlives its request).
+# The cron cache is NOT bypassed (no x-oc-off) and the schedule is read back, so a leg that ran before it cannot write a stale
+# `cron` option over it unseen (ernst, R1582): retry the schedule until the database holds it.
+scheduled = False
+for attempt in range(5):
+    st, _, _ = req("cronsched", seam={"x-pf-fault-sql": NEEDLE, "x-pf-fault-sql-cron": "on"}, extra={"x-oc-off": None})
+    _, _, s = req("cronstate")
+    if "scheduled=1" in s: scheduled = True; break
+    time.sleep(1)
+check("F: the cron event is scheduled (read back from the database)", st == 200 and scheduled, s.strip())
 t0 = time.time()
 while len(logs('"fault-inject"')) <= c0 and time.time() - t0 < 150: time.sleep(1)
 fired('"fault-inject"', c0, "F")
@@ -125,7 +165,7 @@ time.sleep(3)
 w1 = len(logs('"kind":"cron"'))
 check("F: a counted write-loss event of kind cron is logged for the leg", w1 > w0, "%d -> %d" % (w0, w1))
 t0 = time.time(); s = ""
-while time.time() - t0 < 40:
+while time.time() - t0 < 60:
     _, _, s = req("cronstate")
     if "ran=ran" in s: break
     time.sleep(2)

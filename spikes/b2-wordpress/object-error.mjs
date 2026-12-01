@@ -108,11 +108,12 @@ export async function fetchWithMemoryRetry(send, method, onRetry, canRetry = nul
 		} catch (e) {
 			const kind = classifyObjectError(e);
 			if (kind) {
+				// bd1201 (#1580): a safe method may still have WRITTEN (a GET that trashes a post, WooCommerce's reset route). On EVERY
+				// classified failure of one (a reset, or the #976 internal error; first or second death; a full queue never ran it, so
+				// not that) canRetry asks whether the dead attempt's frame is proven rolled back, or never opened. If not, the answer is
+				// the write-loss 500 (unsafe: true): no retry onto a kept commit point, and never the 503 "try again" that repeats it.
+				if (canRetry && kind !== 'overloaded' && RETRY_METHODS.has(String(method || '').toUpperCase()) && !(await canRetry(e, attempt))) return { error: e, kind, attempts: attempt + 1, unsafe: true };
 				if (shouldRetryObjectError(kind, method, attempt)) {
-					// bd1201 (#1580): a safe method may still have WRITTEN (a GET that trashes a post, WooCommerce's reset route).
-					// canRetry asks whether the dead attempt's frame is proven rolled back, or never opened. If not, the retry would
-					// repeat what a commit point kept: no retry, and the caller answers the write-loss 500 (unsafe: true).
-					if (canRetry && !(await canRetry(e, attempt))) return { error: e, kind, attempts: attempt + 1, unsafe: true };
 					if (onRetry) await onRetry(e, attempt);
 					continue;
 				}

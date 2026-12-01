@@ -460,3 +460,8 @@ test('#1579: writeRefusal finds a refused INSERT or UPDATE and ignores a refused
 	assert.equal(wr2([{ sql: 'UPDATE wp_options SET a = 1', error: 'no such table: wp_x' }]), null, 'a statement MySQL refuses too is not a platform refusal');
 	assert.equal(wr2([]), null);
 });
+
+test('#1578 (ernst R1582 finding 4): a SAVEPOINT that does not exist (MySQL 1305) and the runtime\'s own statement errors are deterministic', () => {
+	for (const e of ['SAVEPOINT nope does not exist', 'Wrong number of parameter bindings for SQL query.', 'SQL code did not contain a statement.', 'When executing multiple SQL statements in a single call, only the last statement can have parameters.'])
+		assert.equal(isPlatformFailure({ error: e, src: 'storage' }), false, e);
+});

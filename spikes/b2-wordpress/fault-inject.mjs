@@ -55,17 +55,24 @@ export const END_FAIL_MESSAGE = 'Internal error in Durable Object storage caused
 export function endFailNow(env, spikeOk, headers) {
 	return Boolean(env) && env.FAULT_INJECT === FAULT_SQL_FAIL && spikeOk === true && Boolean(headers) && headers.get(FAULT_HEADER) === FAULT_SQL_FAIL && headers.get(FAULT_END_HEADER) === 'on';
 }
-// bd1201 (#1580): the KILL-ONCE seam. x-pf-fault-kill: after-handle makes the object throw the platform's memory reset after
-// PHP answered and BEFORE the frame closes, once per call id (a retry keeps its call id, so it is not killed again).
+// bd1201 (#1580): the KILL seam. x-pf-fault-kill: after-handle (the memory reset) or after-handle-internal (the #976 internal
+// error) makes the object throw that platform text after PHP answered and BEFORE the frame closes. It fires on the first N
+// attempts of a call id (x-pf-fault-kill-count, default 1, at most 3): a retry keeps its call id, so N 2 kills the retry too.
 export const FAULT_KILL_HEADER = 'x-pf-fault-kill';
-const killed = new Set();
-/** true once per call id when armed: the site var, the spike token, x-pf-fault: sql-fail and x-pf-fault-kill: after-handle. */
-export function killOnceNow(env, spikeOk, headers, callId) {
-	if (!env || env.FAULT_INJECT !== FAULT_SQL_FAIL || spikeOk !== true || !headers || headers.get(FAULT_HEADER) !== FAULT_SQL_FAIL || headers.get(FAULT_KILL_HEADER) !== 'after-handle' || !callId) return false;
-	if (killed.has(callId)) return false;
-	killed.add(callId);
+export const FAULT_KILL_COUNT_HEADER = 'x-pf-fault-kill-count';
+export const KILL_INTERNAL_MESSAGE = 'internal error; reference = injectedkill1';
+const killed = new Map();
+/** The platform text to throw now, or null: the site var, the spike token, x-pf-fault: sql-fail, the kill header, and a count left for this call id. */
+export function killNow(env, spikeOk, headers, callId) {
+	if (!env || env.FAULT_INJECT !== FAULT_SQL_FAIL || spikeOk !== true || !headers || headers.get(FAULT_HEADER) !== FAULT_SQL_FAIL || !callId) return null;
+	const kind = headers.get(FAULT_KILL_HEADER);
+	if (kind !== 'after-handle' && kind !== 'after-handle-internal') return null;
+	const max = Math.min(3, Math.max(1, Number.parseInt(headers.get(FAULT_KILL_COUNT_HEADER) || '1', 10) || 1));
+	const n = killed.get(callId) || 0;
+	if (n >= max) return null;
+	killed.set(callId, n + 1);
 	if (killed.size > 200) killed.clear();
-	return true;
+	return kind === 'after-handle-internal' ? KILL_INTERNAL_MESSAGE : SQL_FAIL_MESSAGE;
 }
 // bd1201 (#1581): x-pf-fault-sql-cron: on keeps the armed statement failure alive past this request, so the next matching
 // statement (in a cron leg) is the one that fails.
