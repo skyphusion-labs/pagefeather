@@ -13,6 +13,16 @@ is read. An Id is `<tag> <tier> <suite>`, where suite is wp, wc or wc-api (one r
 `**N expected, M unexpected of T**`, or `**STOP...**`. Nothing in the block is typed by hand,
 so the README cannot drift from the measured rows.
 
+A second, optional block holds the measured write-load limit of the built-in database (#1572):
+
+    <!-- limit:begin run=#1572 -->
+    ...generated...
+    <!-- limit:end -->
+
+Every docs/results.md row whose Id starts with `<tag> limit ` is read. Its bold result is
+`**N of T ok, W write-loss, R resets**`. The block is a table of those rows, so the README holds no number that
+docs/results.md does not.
+
 Usage:
   readme_conformance.py [--check] [README] [RESULTS]
 Without --check the block is rewritten in place. With --check the script exits 1 when the block
@@ -24,6 +34,9 @@ import sys
 
 BEGIN = re.compile(r"<!-- conformance:begin run=(#\d+) -->\n")
 END = "<!-- conformance:end -->"
+LIMIT_BEGIN = re.compile(r"<!-- limit:begin run=(#\d+) -->\n")
+LIMIT_END = "<!-- limit:end -->"
+LIMIT_RESULT = re.compile(r"^\*\*(\d+) of (\d+) ok, (\d+) write-loss, (\d+) resets\*\*")
 SUITES = ("wp", "wc", "wc-api")
 SUITE_NAMES = {"wp": "WordPress", "wc": "WooCommerce", "wc-api": "WooCommerce REST API"}
 RAN_OF = re.compile(r"^\*\*(\d+) of (\d+) expected, (\d+) unexpected\*\*")
@@ -141,6 +154,29 @@ def build(results_text, tag):
     return "\n".join(out) + "\n"
 
 
+def build_limit(results_text, tag):
+    """The write-load limit table (#1572), one line per docs/results.md row whose Id starts with '<tag> limit '."""
+    rows = []
+    for line in results_text.splitlines():
+        if not line.startswith("| " + tag + " limit "):
+            continue
+        c = cells(line)
+        if c is None:
+            die("limit row cannot be split into 6 cells: " + line[:80])
+        m = LIMIT_RESULT.match(c[-1])
+        if not m:
+            die("limit row result is not '**N of T ok, W write-loss, R resets**': " + c[0])
+        rows.append((c[0][len(tag) + 7:], c[1], c[2], m.groups()))
+    if not rows:
+        die("no docs/results.md row starts with '%s limit '" % tag)
+    out = ["| Window | Plan | Date (UTC) | Batch writes answered ok | write-loss events | Isolate resets |", "| --- | --- | --- | --- | --- | --- |"]
+    for name, plan, date, (ok, total, wl, rs) in rows:
+        out.append("| %s | %s | %s | %s of %s | %s | %s |" % (name, plan, date, ok, total, wl, rs))
+    out.append("")
+    out.append("One window is 16 batch product creates on one throwaway site. Run %s. Build ids, the protocol and the raw lines: [results](docs/results.md)." % tag)
+    return "\n".join(out) + "\n"
+
+
 def main(argv):
     check = "--check" in argv
     args = [a for a in argv if a != "--check"]
@@ -154,22 +190,34 @@ def main(argv):
     m = BEGIN.search(text)
     if not m or END not in text[m.end():]:
         die("markers not found in " + readme)
-    tag = m.group(1)
-    end = text.index(END, m.end())
-    want = build(rtext, tag)
-    have = text[m.end():end]
-    if check:
+    blocks = [(m, END, build(rtext, m.group(1)), "conformance")]
+    lm = LIMIT_BEGIN.search(text)
+    if lm:
+        if LIMIT_END not in text[lm.end():]:
+            die("limit end marker not found in " + readme)
+        blocks.append((lm, LIMIT_END, build_limit(rtext, lm.group(1)), "limit"))
+    # Rewrite from the last block to the first, so earlier offsets stay valid.
+    new = text
+    differs = []
+    for bm, endm, want, name in sorted(blocks, key=lambda b: -b[0].start()):
+        end = new.index(endm, bm.end())
+        have = new[bm.end():end]
         if have != want:
-            print("README conformance block differs from docs/results.md. Run tests/ci/readme_conformance.py. Expected:")
-            print(want)
+            differs.append((name, bm.group(1), want))
+            new = new[:bm.end()] + want + new[end:]
+    if check:
+        if differs:
+            for name, tag, want in differs:
+                print("README %s block differs from docs/results.md. Run tests/ci/readme_conformance.py. Expected:" % name)
+                print(want)
             return 1
-        print("README conformance block matches docs/results.md (%s)" % tag)
+        print("README blocks match docs/results.md (%s)" % ", ".join("%s %s" % (b[3], b[0].group(1)) for b in blocks))
         return 0
-    if have != want:
-        open(readme, "w", encoding="utf-8").write(text[:m.end()] + want + text[end:])
-        print("README conformance block rewritten (%s)" % tag)
+    if differs:
+        open(readme, "w", encoding="utf-8").write(new)
+        print("README blocks rewritten: " + ", ".join(d[0] for d in differs))
     else:
-        print("README conformance block already current (%s)" % tag)
+        print("README blocks already current")
     return 0
 
 
