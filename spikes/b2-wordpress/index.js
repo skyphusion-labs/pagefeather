@@ -22,7 +22,7 @@ import { startByMs, objectShedPlan, startByResponse, shedAnswer, startByExempt, 
 import { IMPORT_HOLD_KEY, IMPORT_HOLD_MS, cronHeld } from './import-hold.mjs';
 import { MOVE_HOLD_KEY, moveHoldRequest } from './move-hold.mjs';
 import { SNAPSHOT_PATH, snapshotGate, gateResponse, takeSnapshot } from './db-snapshot.mjs';
-import { cronBounds, cronCleanDue, cronLegDue, cronAsBudgetMs, cronMore, cronBacklogNext, cronBacklogDue, cronBacklogGapMs, backlogStreak } from './cron-bound.mjs';
+import { cronBounds, cronCleanDue, cronLegDue, cronAsBudgetMs, cronMore, cronHeapGate, cronBacklogNext, cronBacklogDue, cronBacklogGapMs, backlogStreak } from './cron-bound.mjs';
 import { CRON_RUN_KEY, cronBackoff, cronRunStart, cronRunDone, cronRunDeferred, cronMarkOf, cronFatalOf } from './cron-health.mjs';
 import { emailDueRoute, EMAIL_DUE_PATH, EMAIL_DUE_HEADER, aCronObjectOff, approachACronEnabled, approachACronScheduled, cronSelfTickOn, CRON_TICK_PATH, CRON_TICK_HEADER, CRON_OBJECT_NAME, CRON_BUILD_HEADER, CRON_BUILD_PATH, cronVersionAbort, cronBuildState, CRON_WAKE_PATH, CRON_WAKE_HEADER, cronWakeRoute, cronObjectWake } from './a-cron.mjs';
 import { isMediaUploadRequest, sweepUploadOrphans, markNewKey, clearMarkers } from './upload-intent.mjs';
@@ -425,6 +425,7 @@ const sqlMeter = createSqlMeter();
 let ledgerActive = false;
 // #1120: the running cron leg's gate (cronMore with its clock, budget and heap), or null outside a leg.
 let cronMoreGate = null;
+let cronHeapSkips = 0; // bd1201 (#1572 option A): consecutive legs skipped at the heap stop (this isolate)
 // #296 step 3: the query trace of THIS request (qtrace.mjs), or null. Spike token AND x-pf-qtrace: 1 only.
 let qtrace = null;
 let ledgerId = null;
@@ -3607,7 +3608,21 @@ export class PhpRuntime extends DurableObject {
 						if (realTxn && undo().stranded()) {
 							console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
 							cr = { deferred: 'frame-stranded' };
-						} else cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail);
+						} else {
+							// bd1201 (#1572 option A): a leg that finds the CURRENT runtime at the heap stop does not start (bounded, cron-bound.mjs).
+							let heapMib = null;
+							try { heapMib = bootPromise && lastBootedPhp ? lastBootedPhp[__private__dont__use].HEAPU8.length / 1048576 : null; } catch { heapMib = null; }
+							const verdict = cronHeapGate({ heapMib, lineMib: recycleLine(this.env, ENGINE_RECYCLE_MIB).mib, skips: cronHeapSkips });
+							if (verdict === 'skip') {
+								cronHeapSkips++;
+								console.log(JSON.stringify({ m: 'cron', skipped: 'heap', heapMib: Math.round(heapMib), skips: cronHeapSkips }));
+								cr = { deferred: 'heap' };
+							} else {
+								if (verdict === 'run-bound') console.log(JSON.stringify({ m: 'cron', heapSkipBound: cronHeapSkips, heapMib: Math.round(heapMib) }));
+								cronHeapSkips = 0;
+								cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail);
+							}
+						}
 					} catch (e) {
 						if (!(e && e.bootRefused)) throw e;
 						// #598 part 2: the leg is deferred, not a death: it ran nothing, the run record closes as done

@@ -55,3 +55,22 @@ test('#1120 the PHP loop asks cronMore before each action, and the leg reports w
 	assert.match(src, /const \{ actions, wpEvents \} = cronBounds\(ENV, \{ approachA: approachACronEnabled\(ENV\) \}\);/);
 	assert.match(src, /as_stop: cr\.as_stop/);
 });
+
+// bd1201 (#1572, option A): the leg-level heap gate.
+import { cronHeapGate, CRON_HEAP_SKIP_MAX } from '../cron-bound.mjs';
+test('#1572 A: a leg does not START on a runtime already at the heap stop, and the skip is bounded', () => {
+	const base = { lineMib: 140, skips: 0 };
+	assert.equal(cronHeapGate({ ...base, heapMib: 95 }), 'run', 'a booted runtime under the stop runs the leg');
+	assert.equal(cronHeapGate({ ...base, heapMib: 111.9 }), 'run');
+	assert.equal(cronHeapGate({ ...base, heapMib: 112 }), 'skip', 'at the stop (112): the leg is skipped');
+	assert.equal(cronHeapGate({ ...base, heapMib: 120, skips: CRON_HEAP_SKIP_MAX - 1 }), 'skip');
+	assert.equal(cronHeapGate({ ...base, heapMib: 120, skips: CRON_HEAP_SKIP_MAX }), 'run-bound', 'after the bound the leg runs: cron is never starved past it');
+	assert.equal(cronHeapGate({ ...base, heapMib: null }), 'run', 'no booted runtime: the leg boots its own, well under the stop');
+	assert.equal(cronHeapGate({ ...base, heapMib: NaN }), 'run');
+	assert.equal(cronHeapGate({ lineMib: 100, skips: 0, heapMib: 92 }), 'skip', 'a lower recycle line lowers the stop (line - 8), as heapStopMib does');
+});
+test('#1572 A: the alarm asks the gate before runCron and defers the leg as heap', () => {
+	assert.match(src, /cronHeapGate\(\{ heapMib, lineMib: recycleLine\(this\.env, ENGINE_RECYCLE_MIB\)\.mib, skips: cronHeapSkips \}\)/);
+	assert.match(src, /cr = \{ deferred: 'heap' \};/);
+	assert.ok(src.indexOf('cronHeapGate({') < src.indexOf('cr = await runCron('), 'the gate is before the run');
+});

@@ -37,6 +37,20 @@ export function heapStopMib(lineMib) {
 	const l = Number.isFinite(lineMib) ? lineMib - AS_HEAP_MARGIN_MIB : AS_HEAP_STOP_MIB;
 	return Math.min(AS_HEAP_STOP_MIB, l);
 }
+/**
+ * bd1201 (#1572, option A): may the cron leg START? The first-action guard (cronMore, above) stops a leg before its first
+ * action, but the leg's own prelude (wp-load, the claim, the cleaner) can take a runtime that is already at the stop over the
+ * platform's wall: the alarm resets in bd1201 came before any action mark. So a leg that finds the CURRENT runtime at the heap
+ * stop is skipped ('skip'), and the next tick tries again. The skip is bounded: after maxSkips in a row the leg runs
+ * ('run-bound'), so cron is never starved for more than maxSkips ticks (5 minutes at the 60 s interval).
+ * heapMib null (no runtime booted, or unreadable): run. The leg boots its own runtime, which starts well under the stop.
+ */
+export const CRON_HEAP_SKIP_MAX = 5;
+export function cronHeapGate({ heapMib, lineMib, skips = 0, maxSkips = CRON_HEAP_SKIP_MAX }) {
+	if (!Number.isFinite(heapMib)) return 'run';
+	if (heapMib < heapStopMib(lineMib)) return 'run';
+	return skips >= maxSkips ? 'run-bound' : 'skip';
+}
 // WP-Cron events per tick (the fixed 50 before). 0 skips WP-Cron in that tick.
 export const DEFAULT_WP_EVENTS = 1;
 
