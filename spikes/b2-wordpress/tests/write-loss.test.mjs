@@ -89,7 +89,10 @@ test('index.js toPhpObject: a writing method killed by a reset gets the 500 befo
 
 // The write-loss event logs the statement's verb and table only, never its values (a store's SQL can
 // hold an email or an address; Workers Logs is not a data store).
-import { sqlShape } from '../write-loss.mjs';
+import { sqlShape, setShapeTables } from '../write-loss.mjs';
+// #1619: a shape names a table only from the site's real table list; these are the ones the tests use.
+const TEST_TABLES = ['wp_posts', 'wp_postmeta', 'wp_options', 'wp_users', 'wp_usermeta', 'wp_wc_orders', 'wp_actionscheduler_actions', 'wp_z', 'wp_x', 'wp_a', 'wp_b', 'wp_c', 'wp_d', 'wp_e', 'wp_f', 'wp_g', 'wp_h', 'wp_i', 'wp_m', 'wp_t', 'wp_p'];
+setShapeTables(() => new Map(TEST_TABLES.map((n) => [n, n])));
 test('sqlShape keeps the verb and the table only', () => {
 	assert.equal(sqlShape("UPDATE `wp_options` SET `option_value` = COALESCE(CAST('6af65f8cad5a47.45896392|1794"), 'UPDATE wp_options');
 	assert.equal(sqlShape("INSERT INTO `wp_wc_orders` (`billing_email`) VALUES ('buyer@example.com')"), 'INSERT wp_wc_orders');
@@ -500,29 +503,77 @@ test('#1619: the numeric write-loss event in index.js carries failedStmts and fa
 	assert.match(src, /'@event': 'write-loss'[^\n]*failedStmts: failedStatements\(d\.failures\), failedTotal: d\.failures\.length/);
 });
 
-// #1619 (ernst RV-1620 finding 1): a word of a VALUE (string, comment, double-quoted value) never becomes the table.
-test('#1619 sqlShape never takes a table from a string, a comment or a double-quoted value', () => {
+// #1619 (ernst RV-1620 r1 and r2): FAIL CLOSED. A table is named only at paren depth 0, after FROM/INTO/UPDATE, and only if it is one
+// of the site's real tables; anything else is "VERB ?". No value can become the table unless a table has that name.
+test('#1619 sqlShape never takes a table from a string, a comment, a number or a double-quoted value', () => {
 	const cases = [
+		// r1 leak rows
 		["SELECT 'meet jane from SECRETVALUE9 now' AS note FROM wp_posts", 'SELECT wp_posts'],
 		["SELECT GET_LOCK('order from Tok3nABCDEF', 0)", 'SELECT ?'],
 		['SELECT * FROM "wp_posts" WHERE a = \'from Zed9\'', 'SELECT wp_posts'],
 		['SELECT /* from c0mmentleak */ ID FROM wp_posts', 'SELECT wp_posts'],
 		["SELECT 'a\nfrom\nLEAKME15' FROM wp_z", 'SELECT wp_z'],
 		["INSERT wp_x VALUES ('into LEAKME1')", 'INSERT ?'],
-		["SELECT 'it\\'s from BSLEAK' FROM wp_a", 'SELECT wp_a'],
-		["SELECT 'x''y from DQLEAK' FROM wp_b", 'SELECT wp_b'],
-		['SELECT a FROM wp_c -- from DASHLEAK', 'SELECT wp_c'],
-		['SELECT a FROM wp_d # from HASHLEAK', 'SELECT wp_d'],
-		['SELECT * FROM wp_e WHERE t = "tickets from london"', 'SELECT wp_e'],
+		// r2 finding 1: a double-quoted value after a function's FROM
+		['SELECT TRIM(BOTH FROM "jane@example.com secret") AS t FROM wp_users', 'SELECT wp_users'],
+		['SELECT TRIM(LEADING \'x\' FROM "LEAKA1 token") FROM wp_a', 'SELECT wp_a'],
+		['SELECT EXTRACT(YEAR FROM "LEAKA2") FROM wp_a', 'SELECT wp_a'],
+		['SELECT TRIM(TRAILING FROM "LEAKA3")', 'SELECT ?'],
+		// r2 finding 2: a backslash before the closing quote (SQLite) and -- with no space (MySQL) fail closed
+		["SELECT 'C:\\' AS p, ' from LEAKB1 ' AS q FROM wp_x", 'SELECT ?'],
+		['SELECT "C:\\" AS p, " from LEAKB2 " AS q FROM wp_x', 'SELECT ?'],
+		["SELECT IF(a>0--5, 'line1\nfoo from LEAKF1 bar', 1) FROM wp_m", 'SELECT ?'],
+		["SELECT 'C:\\' AS p, ' from wp_users ' AS q FROM wp_x", 'SELECT ?'],
+		['SELECT "C:\\" AS p, " from wp_users " AS q FROM wp_x', 'SELECT ?'],
+		// r2 note 4: ernst's four green mutants, each with the guard in the slot
+		['SELECT a -- from X\n FROM wp_c', 'SELECT wp_c'],
+		['SELECT a # from X\n FROM wp_d', 'SELECT wp_d'],
+		["SELECT TRIM(LEADING 'x' FROM 'X') FROM wp_e", 'SELECT wp_e'],
+		['SELECT SUBSTRING(a FROM 2) FROM wp_f', 'SELECT wp_f'],
+		["SELECT a FROM 'wp_posts'", 'SELECT ?'],
+		// the leaked word IS a real table name: only a real guard keeps it out
+		["SELECT 'from wp_users' AS n FROM wp_posts", 'SELECT wp_posts'],
+		['SELECT a -- from wp_users\n FROM wp_c', 'SELECT wp_c'],
+		['SELECT a # from wp_users\n FROM wp_d', 'SELECT wp_d'],
+		['SELECT /* from wp_users */ a FROM wp_e', 'SELECT wp_e'],
+		['SELECT TRIM(BOTH FROM "wp_users") AS t FROM wp_f', 'SELECT wp_f'],
+		["SELECT SUBSTRING(wp_users FROM 2) FROM wp_g", 'SELECT wp_g'],
+		["INSERT wp_x VALUES ('into wp_users')", 'INSERT ?'],
+		['SELECT a FROM 12345', 'SELECT ?'],
+		// the plain statements still name their table
 		["UPDATE wp_f SET a = 'x' WHERE b = 'from UPLEAK'", 'UPDATE wp_f'],
 		["DELETE FROM wp_g WHERE a = 'from DELLEAK'", 'DELETE wp_g'],
 		["REPLACE INTO wp_h VALUES ('into REPLEAK')", 'REPLACE wp_h'],
 		['SELECT * FROM `db`.`wp_i` WHERE a = 1', 'SELECT wp_i'],
+		['UPDATE `wp_options` SET a = 1', 'UPDATE wp_options'],
+		['SELECT * FROM WP_POSTS', 'SELECT wp_posts'],
+		['SELECT * FROM wp_unknown_table', 'SELECT ?'],
 	];
 	for (const [sql, want] of cases) {
 		const got = sqlShape(sql);
 		assert.equal(got, want, sql);
-		assert.ok(!/LEAK|Zed9|Tok3n|SECRETVALUE|london/i.test(got), 'no value word in ' + got);
+		assert.ok(!/LEAK|Zed9|Tok3n|SECRETVALUE|london|jane|secret/i.test(got), 'no value word in ' + got);
 	}
-	assert.ok(sqlShape('SELECT * FROM ' + 'a'.repeat(5000)).length <= 'SELECT '.length + 64);
+});
+test('#1619 sqlShape: no table list, or a provider that throws, names no table', () => {
+	setShapeTables(() => null);
+	assert.equal(sqlShape('SELECT * FROM wp_posts'), 'SELECT ?');
+	setShapeTables(() => { throw new Error('boom'); });
+	assert.equal(sqlShape('UPDATE wp_posts SET a = 1'), 'UPDATE ?');
+	assert.equal(sqlShape(''), 'OTHER');
+	setShapeTables(() => new Map(TEST_TABLES.map((n) => [n, n])));
+});
+test('#1619 sqlShape is bounded: a huge statement costs no scan beyond 400 characters', () => {
+	const big = 'SELECT a FROM wp_x WHERE id IN (' + '1,'.repeat(1000000) + '1)';
+	const t = process.hrtime.bigint();
+	assert.equal(sqlShape(big), 'SELECT wp_x');
+	assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 20, 'under 20 ms');
+	assert.equal(sqlShape('SELECT ' + '('.repeat(2000000)), 'SELECT ?');
+});
+
+test('#1619 index.js registers the table-name provider and reads it once before any failure needs it', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src, /setShapeTables\(shapeTableNames\);/);
+	assert.match(src, /FROM sqlite_master WHERE type = 'table'/);
+	assert.ok(src.indexOf('shapeTableNames(); // #1619') > src.indexOf('isolateStart = Date.now(); // #474'), 'warmed at the start of a request');
 });

@@ -251,15 +251,21 @@ export function failedStatements(failures, max = 8) {
 	return out;
 }
 
+// The SQL text a log shape ever looks at (#1619, ernst RV-1620 r2 finding 3): every noteFailure already slices to 400, this makes the
+// bound local, so a huge statement costs nothing after a memory failure.
+const SHAPE_MAX = 400;
+// The site's real table names (lowercase), from a provider the Worker registers (sqlite_master on b-dosql, read once and cached).
+// No provider, or no names yet: no table can be named, so a shape is "VERB ?".
+let tableProvider = () => null;
+export function setShapeTables(provider) { tableProvider = typeof provider === 'function' ? provider : () => null; }
+
 /**
- * The tokens of a SQL statement with every VALUE gone (#1619, ernst RV-1620): string literals ('..' with backslash and
- * doubled-quote escapes), comments (-- , # and block comments) and numbers are dropped; a backtick name is an
- * identifier; a double-quoted run is an identifier only where the caller says an identifier may stand (after FROM,
- * INTO, UPDATE, JOIN), else it is a literal and dropped. Returns [{ t: 'w'|'i'|'q'|'p', v }]: a word, a quoted
- * name, a double-quoted run, a punctuation char.
+ * The tokens of the first SHAPE_MAX characters, with every VALUE gone: string literals, comments and numbers are dropped.
+ * Returns [{ t: 'w'|'i'|'q'|'p', v }]: a word, a backtick name, a double-quoted run, a punctuation char. A value can still
+ * land in a 'w', 'i' or 'q' token when the dialect reads a quote differently than this scanner does; that is harmless
+ * only because sqlShape trusts such a token as a table NAME solely when it is one of the site's real table names.
  */
-function sqlTokens(sql) {
-	const s = String(sql || '');
+function sqlTokens(s) {
 	const out = [];
 	for (let i = 0; i < s.length; ) {
 		const c = s[i];
@@ -274,9 +280,7 @@ function sqlTokens(sql) {
 				if (s[j] === c) { if (s[j + 1] === c) { j += 2; continue; } break; }
 				j++;
 			}
-			if (c === '`') out.push({ t: 'i', v: s.slice(i + 1, j) });
-			else if (c === '"') out.push({ t: 'q', v: s.slice(i + 1, j) });
-			else out.push({ t: 's', v: '' });
+			out.push({ t: c === '`' ? 'i' : c === '"' ? 'q' : 's', v: c === "'" ? '' : s.slice(i + 1, j) });
 			i = j + 1;
 			continue;
 		}
@@ -287,33 +291,39 @@ function sqlTokens(sql) {
 	}
 	return out;
 }
-// The identifier after position k, only from an identifier slot: a word, a backtick name, or a double-quoted name,
-// with an optional db. prefix (the table is the last part). Anything else (a string, a number, a paren) is no table.
-function identAfter(tok, k) {
-	const t = tok[k];
-	if (!t || (t.t !== 'w' && t.t !== 'i' && t.t !== 'q')) return null;
-	let name = t;
-	if (tok[k + 1] && tok[k + 1].t === 'p' && tok[k + 1].v === '.' && tok[k + 2] && (tok[k + 2].t === 'w' || tok[k + 2].t === 'i' || tok[k + 2].t === 'q')) name = tok[k + 2];
-	const v = String(name.v).replace(/[^A-Za-z0-9_]/g, '').slice(0, 64);
-	return v || null;
-}
 /**
- * The verb and the table of a SQL statement, for a log line: never its values. A store's statements
- * can hold an email or an address, and Workers Logs is not a data store. The table is taken only from an
- * identifier slot after FROM, INTO, UPDATE or JOIN of the token stream, so a word inside a string, a comment or a
- * double-quoted value can never become the table. "OTHER" when the verb is not one of SELECT, INSERT, UPDATE,
- * DELETE, REPLACE (the binary form, an empty string); "?" for a table that is not found.
+ * The verb and the table of a SQL statement, for a log line: never its values. It FAILS CLOSED: the table is named only
+ * when (1) the keyword that introduces it (FROM, INTO, UPDATE) stands at parenthesis depth 0, (2) the next token is a
+ * name (a word, a backtick name or a double-quoted name, with an optional db. prefix), and (3) that name is one of the
+ * site's real table names (setShapeTables). Anything else is "VERB ?", so no value can become the table unless a table
+ * has that name, and the text printed is the table's own spelling from the list, never the token. A statement that
+ * the two dialects read differently (a backslash before a quote, a -- with no space after it) is "VERB ?" too.
+ * "OTHER" when the verb is not SELECT, INSERT, UPDATE, DELETE or REPLACE (the binary form, an empty string).
  */
 export function sqlShape(sql) {
-	const tok = sqlTokens(sql);
+	const text = String(sql || '').slice(0, SHAPE_MAX);
+	const tok = sqlTokens(text);
 	const first = tok[0];
 	if (!first || first.t !== 'w') return 'OTHER';
 	const verb = first.v.toUpperCase();
 	if (!['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'REPLACE'].includes(verb)) return 'OTHER';
+	if (/\\['"]/.test(text) || /--[^\s]/.test(text)) return verb + ' ?';
+	let names = null;
+	try { names = tableProvider(); } catch { names = null; }
+	if (!names || typeof names.get !== 'function') return verb + ' ?';
 	const key = verb === 'UPDATE' ? 'UPDATE' : verb === 'INSERT' || verb === 'REPLACE' ? 'INTO' : 'FROM';
-	let table = null;
-	for (let k = verb === 'UPDATE' ? 0 : 1; k < tok.length && !table; k++) {
-		if (tok[k].t === 'w' && tok[k].v.toUpperCase() === key) table = identAfter(tok, k + 1);
+	let depth = 0;
+	for (let k = 0; k < tok.length; k++) {
+		const t = tok[k];
+		if (t.t === 'p' && t.v === '(') depth++;
+		else if (t.t === 'p' && t.v === ')') depth = Math.max(0, depth - 1);
+		else if (depth === 0 && t.t === 'w' && t.v.toUpperCase() === key) {
+			let n = tok[k + 1];
+			if (n && tok[k + 2] && tok[k + 2].t === 'p' && tok[k + 2].v === '.' && tok[k + 3]) n = tok[k + 3];
+			if (!n || (n.t !== 'w' && n.t !== 'i' && n.t !== 'q')) continue;
+			const real = names.get(String(n.v).toLowerCase());
+			if (real) return verb + ' ' + real;
+		}
 	}
-	return verb + ' ' + (table || '?');
+	return verb + ' ?';
 }
