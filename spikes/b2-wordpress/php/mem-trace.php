@@ -124,6 +124,42 @@ function skyphusion_mem_at( $hook, $first, $last ) {
 
 skyphusion_mem_mark( 'mu' );
 
+// hb1202 (#1603): in heap mode, a mark at the first five calls of each REST and WooCommerce product save hook, so the heap
+// growth of a batch create is named per hook and per product. Hook names only; each callback returns its first argument
+// untouched (a filter and an action both work). Off in every other mode: the default trace is unchanged.
+if ( $GLOBALS['skyphusion_mem']['heap'] ) {
+	$GLOBALS['skyphusion_mem']['n'] = array();
+	foreach ( array(
+		'rest_api_init',
+		'rest_pre_dispatch',
+		'rest_request_before_callbacks',
+		'woocommerce_rest_pre_insert_product_object',
+		'woocommerce_before_product_object_save',
+		'wp_insert_post_data',
+		'wp_insert_post',
+		'woocommerce_new_product',
+		'woocommerce_after_product_object_save',
+		'woocommerce_rest_insert_product_object',
+		'woocommerce_rest_prepare_product_object',
+		'rest_request_after_callbacks',
+		'rest_post_dispatch',
+	) as $skyphusion_mem_hook ) {
+		$GLOBALS['skyphusion_mem']['n'][ $skyphusion_mem_hook ] = 0;
+		add_filter(
+			$skyphusion_mem_hook,
+			function ( $v = null ) use ( $skyphusion_mem_hook ) {
+				$n = ++$GLOBALS['skyphusion_mem']['n'][ $skyphusion_mem_hook ];
+				if ( $n <= 5 ) {
+					skyphusion_mem_mark( 'r:' . $skyphusion_mem_hook . '#' . $n );
+				}
+				return $v;
+			},
+			PHP_INT_MIN,
+			1
+		);
+	}
+}
+
 // ---- hooks mode (#504) ------------------------------------------------------------------------
 // The name of a callback's owner: Class::method or the function name, with the WooCommerce
 // namespace prefix cut, or closure@<file name>. Never an argument or a value. The second item says
@@ -413,6 +449,20 @@ register_shutdown_function(
 		$heap = null;
 		if ( $t['heap'] && ( $h0 = skyphusion_mem_heap() ) ) {
 			$heap = array( 'end' => $h0, 'copies' => array() );
+			// The SQL driver's AST cache (#1603): hits, misses and how many ASTs it holds. Counts only, never a query.
+			$heap['ast'] = class_exists( 'WP_MySQL_On_SQLite' ) && isset( WP_MySQL_On_SQLite::$ast_cache_hits )
+				? array( (int) WP_MySQL_On_SQLite::$ast_cache_hits, (int) WP_MySQL_On_SQLite::$ast_cache_misses, count( WP_MySQL_On_SQLite::$ast_cache ), (int) WP_MySQL_On_SQLite::$ast_cache_cap )
+				: null;
+			// The same cache by statement verb (select, insert, update, delete, other): counts only, the key's first word.
+			if ( is_array( $heap['ast'] ) ) {
+				$verbs = array();
+				foreach ( array_keys( WP_MySQL_On_SQLite::$ast_cache ) as $k ) {
+					$q = substr( $k, (int) strrpos( $k, "\x1e" ) + 1 );
+					$w = preg_match( '/^[\s(]*(select|insert|update|delete|replace|show|create|alter|drop)\b/i', $q, $mm ) ? strtolower( $mm[1] ) : 'other';
+					$verbs[ $w ] = isset( $verbs[ $w ] ) ? $verbs[ $w ] + 1 : 1;
+				}
+				$heap['ast_verbs'] = $verbs;
+			}
 			$copy = function ( $label, $value ) use ( &$heap ) {
 				$a = skyphusion_mem_heap();
 				if ( ! $a || $a['wasm'] > 100 || $a['inUse'] > 90 ) {

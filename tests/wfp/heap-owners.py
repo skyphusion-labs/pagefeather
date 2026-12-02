@@ -67,9 +67,10 @@ def measured(o, req, label, state, step, i, method, path, data, headers, evict):
     bid = build_id(o, req)
     h = {"x-mem-trace": "heap", "x-perf-id": "%s.%s.%s.%d.%d" % (label, state, step, i, int(time.time()))}
     h.update(headers or {})
+    h.update(json.loads(os.environ.get("EXTRA_HEADERS") or "{}"))  # an A/B arm, e.g. {"x-ast-cache-off": "1"}; the arm name (ARM) is recorded on the row
     r = req(o, path + ("&" if "?" in path else "?") + "nocache=%s-%d" % (label, int(time.time() * 1000)) if method == "GET" else path, data, h, method)
     after = jbody(req(o, "/_heap"))
-    print(json.dumps(row(label, state, step, i, bid, r, trace_of(r), after)), flush=True)
+    print(json.dumps(row(label, state, step, i, bid, r, trace_of(r), after, {"arm": os.environ.get("ARM")})), flush=True)
     return r
 
 
