@@ -27,13 +27,15 @@ function guardSource() {
 	const lines = [...patch.slice(a, b + 1).matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse('"' + m[1] + '"'));
 	return lines.join('');
 }
-async function skips(uri, wpAdmin) {
+async function skips(uri, wpAdmin, extra = '') {
 	const id = await loadPHPRuntime(loader, { ENV: { USE_ZEND_ALLOC: '0' }, instantiateWasm(imports, done) { const inst = new WebAssembly.Instance(wasm, imports); done(inst, wasm); return inst.exports; } });
 	const php = new PHP(id);
 	const r = await php.run({ code: `<?php
 		class WP_MySQL_On_SQLite { ${guardSource()} }
 		${wpAdmin ? "define('WP_ADMIN', true);" : ''}
 		${uri === null ? '' : `$_SERVER['REQUEST_URI'] = ${JSON.stringify(uri)};`}
+		${uri === null ? '' : "parse_str( (string) parse_url( $_SERVER['REQUEST_URI'], PHP_URL_QUERY ), $_GET ); $_REQUEST = $_GET;"}
+		${extra}
 		echo WP_MySQL_On_SQLite::ast_cache_skip() ? 'skip' : 'cache';` });
 	assert.equal(r.errors, '', 'PHP errors: ' + r.errors);
 	return r.text;
@@ -52,6 +54,15 @@ const CASES = [
 	[null, false, 'cache', 'no REQUEST_URI (cli, cron) keeps it'],
 ];
 for (const [uri, adm, want, why] of CASES) test(`${why}: ${uri} -> ${want}`, async () => assert.equal(await skips(uri, adm), want));
+// WordPress takes rest_route from the query string AND the POST body (the #1596 class), and defines REST_REQUEST once it knows
+const BODY = [
+	["a POST body rest_route, a REST batch, skips", "$_REQUEST['rest_route'] = '/wc/v3/products/batch'; $_POST['rest_route'] = '/wc/v3/products/batch';", 'skip'],
+	["a POST body rest_route to the Store API keeps the cache", "$_REQUEST['rest_route'] = '/wc/store/v1/checkout'; $_POST['rest_route'] = '/wc/store/v1/checkout';", 'cache'],
+	['REST_REQUEST defined (WordPress resolved a REST request some other way) skips', "define('REST_REQUEST', true);", 'skip'],
+	['a rest_route array value (a probe) skips, never an error', "$_REQUEST['rest_route'] = array('x');", 'skip'],
+	['a query rest_route with no body is the same, skips', "$_REQUEST['rest_route'] = '/wp/v2/posts';", 'skip'],
+];
+for (const [why, extra, want] of BODY) test(why, async () => assert.equal(await skips('/', false, extra), want));
 
 test('the parse block asks the guard, and BOOTSTRAP_AST_CACHE=off still wins', () => {
 	assert.ok(patch.includes("$ast_off = ( defined( 'BOOTSTRAP_AST_CACHE' ) && 'off' === BOOTSTRAP_AST_CACHE ) || self::ast_cache_skip();"));
