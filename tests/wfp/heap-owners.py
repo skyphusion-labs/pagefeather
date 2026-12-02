@@ -3,7 +3,7 @@
 object before each measured request (so the runtime is fresh) and, for the batch, creates 5 products per run.
 
     B=https://<throwaway> THROWAWAY=<its exact host> SPIKE_TOKEN=... ADMIN_PASSWORD=... [ADMIN_USER=admin] \\
-      [TURNSTILE_TEST_TOKEN=XXXX.DUMMY.TOKEN.XXXX] [STATES=boot-rest,boot,dashboard,batch5] python3 tests/wfp/heap-owners.py run <label> [N] > <label>.jsonl
+      [TURNSTILE_TEST_TOKEN=XXXX.DUMMY.TOKEN.XXXX] [STATES=boot-rest,boot,dashboard,batch5] [NPRODS=5] [EVICT_WAIT=0] [PRE_GET=<path>] [NO_TRACE=1] python3 tests/wfp/heap-owners.py run <label> [N] > <label>.jsonl
     python3 tests/wfp/heap-owners.py table <label>.jsonl
 
 The instrument is spikes/b2-wordpress/heap-reading.mjs (read the proof first: tests/heap-reading-proof.test.mjs). Per state it
@@ -54,7 +54,7 @@ def hget(r, k):
 
 def row(label, state, step, i, bid, r, trace, after, extra=None):
     out = {"run": label, "state": state, "step": step, "i": i, "t": round(time.time(), 3), "build": bid, "code": r.get("code"), "s": r.get("s"),
-           "wasm": hget(r, "x-wasm-mib"), "loc": (hget(r, "location") or "")[:60], "boot": hget(r, "x-boot"), "reset": hget(r, "x-isolate-reset"), "writeLoss": hget(r, "x-write-loss"),
+           "wasm": hget(r, "x-wasm-mib"), "loc": (hget(r, "location") or "")[:60], "boot": hget(r, "x-boot"), "reset": hget(r, "x-isolate-reset"), "platformError": hget(r, "x-platform-error"), "writeLoss": hget(r, "x-write-loss"),
            "trace": trace, "after": after}
     if extra:
         out.update(extra)
@@ -64,8 +64,11 @@ def row(label, state, step, i, bid, r, trace, after, extra=None):
 def measured(o, req, label, state, step, i, method, path, data, headers, evict):
     if evict:
         req(o, "/_evict", b"", None, "POST")
+        time.sleep(float(os.environ.get("EVICT_WAIT") or 0))  # time for the retired runtime to be collected before the measured request
+        if os.environ.get("PRE_GET"): req(o, os.environ["PRE_GET"])  # a cold isolate first served a read, then the measured request
     bid = build_id(o, req)
     h = {"x-mem-trace": "heap", "x-perf-id": "%s.%s.%s.%d.%d" % (label, state, step, i, int(time.time()))}
+    if os.environ.get("NO_TRACE"): h.pop("x-mem-trace", None)  # is the heap trace itself part of the failure?
     h.update(headers or {})
     h.update(json.loads(os.environ.get("EXTRA_HEADERS") or "{}"))  # an A/B arm, e.g. {"x-ast-cache-off": "1"}; the arm name (ARM) is recorded on the row
     r = req(o, path + ("&" if "?" in path else "?") + "nocache=%s-%d" % (label, int(time.time() * 1000)) if method == "GET" else path, data, h, method)
@@ -102,7 +105,7 @@ def run(label, n):
         measured(o, req, label, "dashboard", "same-runtime-2nd", i, "GET", "/wp-admin/admin.php?page=wc-admin", None, None, False)
     for i in range(n if "batch5" in states else 0):
         for step, ev in (("fresh-runtime", True), ("same-runtime-2nd", False)):
-            prods = [{"name": "hb1202 heap %s %d %d" % (label, i, k), "type": "simple", "regular_price": "%d.00" % (10 + k), "status": "publish"} for k in range(5)]
+            prods = [{"name": "hb1202 heap %s %d %d" % (label, i, k), "type": "simple", "regular_price": "%d.00" % (10 + k), "status": "publish"} for k in range(int(os.environ.get("NPRODS") or 5))]
             measured(o, req, label, "batch5", step, i, "POST", "/?rest_route=/wc/v3/products/batch", json.dumps({"create": prods}).encode(),
                      {"X-WP-Nonce": nonce, "Content-Type": "application/json"}, ev)
 
