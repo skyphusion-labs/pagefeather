@@ -54,6 +54,17 @@ for ulen in range(0, 10):
             if not k or any(c in t for c in redact.b64_alignments(V)):
                 miss.append((ulen, tail, enc.__name__))
 ok("by value: base64 of <user>:value is masked for user lengths 0-9 and every following text (%d misses)" % len(miss), not miss)
+# RV-1629c N1: a value whose base64 has "+" and "/" in it, so the standard and the urlsafe text DIFFER (the canaries above have
+# none, so a missing urlsafe alphabet stayed green). The text carries ONLY the urlsafe form (or only the standard one).
+W = "ab>>?>>?cd>>??>x9Zq"
+for ulen in (0, 1, 2):
+    std = base64.b64encode((("u" * ulen) + W).encode()).decode()
+    usf = base64.urlsafe_b64encode((("u" * ulen) + W).encode()).decode()
+    assert ("+" in std or "/" in std) and std != usf, "the test value must have different alphabets"
+    wf = redact.all_forms([W])
+    for label, w in (("standard", std), ("urlsafe", usf)):
+        t, k = redact.mask_values("tok %s end" % w, wf)
+        ok("by value: the %s base64 of a value with + and / (prefix %d) is masked" % (label, ulen), k >= 1 and not any(c in t for c in redact.b64_alignments(W)))
 ok("by value: base64 of shopmgr:value (a 7-byte user, not 3n with its colon) is masked", redact.mask_values("A " + base64.b64encode(("shopmgr:" + V).encode()).decode(), forms)[1] >= 1)
 ok("by value: a text without the value is unchanged", redact.mask_values("nothing here", forms) == ("nothing here", 0))
 try:

@@ -14,11 +14,14 @@
 # included) then: reads every sensitive terraform output of each added site (before it removes the site, whatever step
 # failed), removes both sites, copies the raw log into the stage, masks every known secret VALUE (redact.py --values-file;
 # raw, URL, JSON, and base64 at 3 alignments), deletes every file that is not an allowlisted regular text file (--enforce),
-# runs scan.py check (a positive control first, then the scan), tars, and scans the tar's contents again. Only then does it
-# move the stage files into /root/out. Any failure deletes the stage, leaves one STOP.txt in /root/out, and exits 20 or more.
-# That needs tests/conformance/scan.py at PF_SHA.
-# Test hooks: BOX_ROOT, BOX_OUT, BOX_FINALIZE_ONLY=1 with BOX_TEST_BODY=<file> (sourced as the job body), and
-# BOX_TEST_PAUSE=1 (finalize stops after the trap is cleared); tests/conformance/box-job-test.sh uses them.
+# runs scan.py check (a positive control first, then the scan), tars, extracts the tar and scans the extracted copy again.
+# /root/out is filled ONLY from that extracted copy (new inodes), then the stage is emptied: a process that still holds a
+# step log open writes to an inode that is no longer in /root/out (RV-1629c B2). Any failure deletes the stage, leaves one
+# STOP.txt in /root/out, and exits 20 or more. A site that was added (or that an arm read from) must give all 5 sensitive
+# outputs: fewer is a STOP, "not readable" is not "not there" (RV-1629c B1). That needs tests/conformance/scan.py at PF_SHA.
+# Test hooks: BOX_ROOT, BOX_OUT, BOX_FINALIZE_ONLY=1 with BOX_TEST_BODY=<file> (sourced as the job body),
+# BOX_TEST_PAUSE=1 (finalize stops after the trap is cleared) and BOX_TEST_AFTERSCAN=<script> (run with the stage dir
+# between the scan and the tar); tests/conformance/box-job-test.sh uses them.
 set -u
 export HOME=/root
 ROOT=${BOX_ROOT:-/root}; OUT=${BOX_OUT:-$ROOT/out}; RAW=$ROOT/job.raw; PFD=$ROOT/pf; C=tests/conformance; S=$PFD/$C
@@ -26,14 +29,21 @@ O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); f
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"
 exec >> "$RAW" 2>&1
 SITE_WP=${SITE_WP:-hb1202c}; SITE_WC=${SITE_WC:-hb1202d}
-ADDED=""; PRESEED_RAN=""   # sites this run started to add (the trap removes each); the site a preseed ran on
+ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
 log() { echo "$(date -u +%FT%TZ) $*"; }
 addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learned mid-run, masked by value at the end
+regname() { grep -qx "$2" "$ROOT/reg.$1" 2>/dev/null || echo "$2" >> "$ROOT/reg.$1"; }   # regname <site> <output name>: a name only, never a value
+regcount() { sort -u "$ROOT/reg.$1" 2>/dev/null | grep -c . || true; }   # distinct outputs of <site> registered so far
+# RV-1629c start: a stale stage or out from an earlier run on this root is emptied before anything is written (a value the new run does not know would ship)
+start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; }
 
 tmo() { timeout "$@"; }   # one place for the time limits; the box is Ubuntu (coreutils timeout)
 tf_out() { ( cd "$PFD" && . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && tfr site output -raw "$2" ); }
-site_secrets() {  # site_secrets <site>: sets APW and STOK for the arm (the masking itself is done by finalize, whatever step failed)
+site_secrets() {  # site_secrets <site>: sets APW and STOK for the arm and registers both the moment the job holds them (RV-1629c B1)
   APW=$(tf_out "$1" admin_password); STOK=$(tf_out "$1" spike_token)
+  ADDOK="$ADDOK $1"
+  [ -z "$APW" ] || { addval "$APW"; regname "$1" admin_password; }
+  [ -z "$STOK" ] || { addval "$STOK"; regname "$1" spike_token; }
 }
 # RV-1629b B2: every sensitive output of a site, read BEFORE the site is removed, registered for value masking.
 SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt"
@@ -41,7 +51,7 @@ register_site_values() {  # register_site_values <site>: prints a line for final
   local s=$1 n v got=0 miss=""
   for n in $SITE_SENSITIVE; do
     v=$(tmo 120 bash -c "$(declare -f tf_out); PFD=$PFD; tf_out $s $n" 2>/dev/null) || v=""
-    if [ -n "$v" ]; then addval "$v"; got=$((got+1)); else miss="$miss $n"; fi
+    if [ -n "$v" ]; then addval "$v"; regname "$s" "$n"; got=$((got+1)); else miss="$miss $n"; fi
   done
   echo "site $s: $got sensitive output(s) registered for masking; none read for:${miss:- (none missing)}"
 }
@@ -82,17 +92,21 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
 }
 
 finalize() {
-  local rc=$? s stop="" vf=$ROOT/vals.txt msg
+  local rc=$? s stop="" vf=$ROOT/vals.txt msg x="" live="" n
   trap - EXIT
   log "finalize start (job rc $rc)"
   for s in $ADDED; do register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; done   # B2: before the removal, whatever step failed
+  for s in $(printf '%s\n' $ADDOK | sort -u); do   # RV-1629c B1: a site that was added must give all 5 values (early or now); fewer is a STOP
+    n=$(regcount "$s")
+    [ "$n" -ge 5 ] || { stop="site $s was added but only $n of 5 sensitive outputs were registered (terraform was unreadable): its values cannot all be masked, nothing ships"; log "$stop"; }
+  done
   for s in $ADDED; do   # a site left up keeps its admin password live
     ( cd "$PFD" && . deploy/wfp/reference.env && export WFP_STATE=r2 && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) > "$O/remove-$s.log" 2>&1
     local rx=$?; log "site_remove_${s}_exit:$rx"
-    [ $rx = 0 ] || { log "SITE $s STILL UP: remove failed; its credential is live"; [ $rc != 0 ] || rc=21; }
+    [ $rx = 0 ] || { log "SITE $s STILL UP: remove failed; its credential is live"; live="$live $s"; [ $rc != 0 ] || rc=21; }
   done
   conditions
-  if [ ! -f "$S/scan.py" ] || [ ! -f "$S/redact.py" ]; then stop="no scan.py/redact.py at $PFD (PF_SHA must contain them): nothing can be redacted"; fi
+  if [ -z "$stop" ] && { [ ! -f "$S/scan.py" ] || [ ! -f "$S/redact.py" ]; }; then stop="no scan.py/redact.py at $PFD (PF_SHA must contain them): nothing can be redacted"; fi
   if [ -z "$stop" ]; then
     cp "$RAW" "$O/job.log"
     [ -z "${BOX_TEST_PAUSE:-}" ] || { : > "$ROOT/finalize.paused"; sleep 30; }   # test hook: a kill lands here, raw files are in the stage
@@ -108,24 +122,28 @@ finalize() {
   if [ -z "$stop" ]; then
     python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (see below)"
   fi
+  [ -z "${BOX_TEST_AFTERSCAN:-}" ] || bash "$BOX_TEST_AFTERSCAN" "$O"   # test hook: a late writer between the directory scan and the tar
   if [ -z "$stop" ]; then
     tar -czf "$ROOT/out.tgz.tmp" -C "$O" . || stop="tar failed"
   fi
-  if [ -z "$stop" ]; then   # the tar is the thing that is uploaded: scan its contents, not only the directory
-    local x; x=$(mktemp -d "$ROOT/tarcheck.XXXXXX")
+  if [ -z "$stop" ]; then   # the tar is the thing that is uploaded: scan its contents, and ship the EXTRACTED copy (RV-1629c B2)
+    x=$(mktemp -d "$ROOT/tarcheck.XXXXXX")
     tar -xzf "$ROOT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 \
       || stop="the scan of the tar contents failed"
-    rm -rf "$x"
   fi
   if [ -n "$stop" ]; then
-    local detail=""; [ ! -f "$O/finalize.log" ] || detail=$(grep -a '^scan: FINDING\|CONTROL FAILED' "$O/finalize.log" | head -20)
-    find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$ROOT/out.tgz.tmp"
-    printf 'STOPPED: %s\n%s\n' "$stop" "$detail" > "$OUT/STOP.txt"
+    local detail="" lv=""; [ ! -f "$O/finalize.log" ] || detail=$(grep -a '^scan: FINDING\|CONTROL FAILED' "$O/finalize.log" | head -20)
+    [ -z "$live" ] || lv="LIVE SITE LEFT UP:$live (site remove failed; its admin password and tokens are live; remove it by hand)"
+    find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$ROOT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"
+    printf 'STOPPED: %s\n%s\n%s\n' "$stop" "$lv" "$detail" > "$OUT/STOP.txt"
+    [ -z "$lv" ] || echo "box-job: $lv" >&2
     echo "box-job: STOP: $stop; /root/out holds only STOP.txt" >&2
     exit $(( rc > 20 ? rc : 20 ))
   fi
-  local mf   # nothing is in /root/out before this point; every file here passed redact, the allowlist, the scan and the tar scan
-  for mf in "$O"/*; do [ -f "$mf" ] && [ ! -L "$mf" ] && mv "$mf" "$OUT/"; done
+  local mf   # nothing is in /root/out before this point. /root/out gets the EXTRACTED copy the last scan read: new inodes, so a
+  # process that still holds a stage file open cannot write into /root/out (RV-1629c B2). The stage is emptied after.
+  for mf in "$x"/*; do [ -f "$mf" ] && [ ! -L "$mf" ] && mv "$mf" "$OUT/"; done
+  rm -rf "$x"; find "$O" -mindepth 1 -delete
   mv "$ROOT/out.tgz.tmp" "$OUT/out.tgz"
   log "finalize ok: redacted, allowlisted, scanned with a control, tar scanned (not in job.log, which was copied before this line)"
   exit "$rc"
@@ -134,6 +152,7 @@ trap finalize EXIT
 # shellcheck disable=SC1090
 if [ "${BOX_FINALIZE_ONLY:-}" = 1 ]; then [ -z "${BOX_TEST_BODY:-}" ] || . "$BOX_TEST_BODY"; exit 0; fi   # test hook
 
+start_clean   # RV-1629c N2
 PF_SHA=${PF_SHA:?set PF_SHA to the pagefeather commit to test (40 hex)}
 case $PF_SHA in *[!0-9a-f]*) log "PF_SHA is not a 40-hex commit"; exit 9;; esac
 [ ${#PF_SHA} = 40 ] || { log "PF_SHA is not a 40-hex commit"; exit 9; }
@@ -147,14 +166,19 @@ unzip -oq /tmp/tf.zip -d /usr/local/bin terraform
 log "versions: node $(node --version) npm $(npm --version) $(terraform version | head -1) $(python3 --version) $(php --version | head -1) $(uname -r)"
 git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD" && cd "$PFD" && git checkout -q "$PF_SHA" || { log "clone FAILED"; exit 13; }
 log "pagefeather HEAD $(git rev-parse HEAD)"
-[ -f "$S/scan.py" ] && [ -f "$S/redact.py" ] || { log "PF_SHA has no scan.py/redact.py: refusing to run a job whose outputs cannot be redacted"; exit 17; }
+[ -f "$S/scan.py" ] && [ -f "$S/redact.py" ] && [ -f "$S/token-expiry.py" ] || { log "PF_SHA has no scan.py/redact.py/token-expiry.py: refusing to run a job whose outputs cannot be redacted"; exit 17; }
 set -a; . "$ROOT/creds.env"; set +a
 printf %s "$BROWSER_RUN_TOKEN" > "$ROOT/br.token"; chmod 600 "$ROOT/br.token"
 export PF_BROWSER=browser-run PF_BROWSER_RUN_ACCOUNT=$CLOUDFLARE_ACCOUNT_ID PF_BROWSER_RUN_TOKEN_FILE=$ROOT/br.token PF_WORKERS=1
 # the token goes to curl by a config file read from a pipe, never in argv (RV-1629 N1)
 cfapi() { curl -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"; }
-tid=$(cfapi tokens/verify | jq -r .result.id)
+ver=$(cfapi tokens/verify) || ver=""
+tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
+# RV-1629c: the token must outlive the run (the job's own time budget). Refuse to start if its expiry is earlier; say so if it cannot be read.
+ARM_SECS=36000; BUDGET=$((3 * ARM_SECS + 7200))   # three arms at their time limit, plus installs, adds and the finalize
+printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
+[ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }
 AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1)
 export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY
 . deploy/wfp/reference.env; export ACCOUNT_ID WFP_STATE=r2
@@ -184,6 +208,8 @@ addsite() {  # addsite <site> <suite>
   ( cd "$PFD" && eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1
     deploy/wfp/site add $s ) > $O/add-$s.log 2>&1
   local rc=$?; log "site_add_${s}_exit:$rc"
+  # RV-1629c B1: a good add means terraform holds the site: read all 5 outputs NOW, while the per-run token is fresh
+  if [ $rc = 0 ]; then ADDOK="$ADDOK $s"; register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; fi
   grep -a "build id\|build-id\|^build" $O/add-$s.log | tail -3
   log "local build id: $(cat "$PFD/spikes/b2-wordpress/build/build-id.js" 2>/dev/null | tr -d '\n' | cut -c1-160)"
   return $rc
@@ -208,7 +234,7 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   local px=$?; log "arm ${label}_prepare_exit:$px"; [ $px = 0 ] || { log "arm $label: prepare refused: STOP"; return 1; }
   log "arm $label BUILD CHECK: live site config for $site read at $(date -u +%FT%TZ)"
   log "arm $label run start"
-  PF_TIER=WfP timeout 36000 bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
+  PF_TIER=WfP timeout "$ARM_SECS" bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
   log "arm ${label}_run_exit:$? end"
   python3 -I $C/runner.py summarize --report "$R/report.json" --out "$O/results-$label.json" > $O/summarize-$label.log 2>&1
   log "arm ${label}_summarize_exit:$?"

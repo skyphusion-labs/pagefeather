@@ -182,6 +182,109 @@ ok "nothing was tarred" "$([ ! -e "$R2/out/out.tgz" ] && echo 0 || echo 1)"
 ok "STOP.txt names the cause" "$(grep -q 'STOPPED' "$R2/out/STOP.txt" && echo 0 || echo 1)"
 ok "0 canaries in the stopped out dir, the stage and box.log" "$(leak "$R2/out" "$R2/box.log" "$R2/stage" && echo 1 || echo 0)"
 
+echo "== RV-1629c B1: terraform stops answering after the job held the values; the site must not ship unmasked"
+tfdie() { echo 'rm -f "$BOX_ROOT"/tfvals/*' ; }
+mkbody_arm() {  # mkbody_arm <root> <arm-style: arm|add|armnoclaim> [log of all 5 values]
+  local r=$1 st=$2
+  { echo 'ADDED=" hbsite"'
+    case $st in
+      arm) echo 'site_secrets hbsite' ;;                      # an arm read admin_password and spike_token (2 of 5)
+      add) echo 'register_site_values hbsite >> "$O/finalize-values.txt"' ;;   # what a good site add does: all 5, token fresh
+      armnoclaim) echo 'site_secrets hbsite; ADDOK=""' ;;     # test only: the site makes no claim, so only the values read must be masked
+    esac
+    tfdie
+    if [ "$st" = armnoclaim ]; then echo "echo \"arm used $APW and $SPK\"; echo \"b64 \$(printf %s \"shopmgr:$APW\" | base64)\""
+    else echo "echo \"all five: $APW $SPK $SNP $INV $SLT\"; echo \"b64 \$(printf %s \"shopmgr:$SLT\" | base64) \$(printf %s \"shopmgr:$APW\" | base64)\"; echo \"seed-wc: $APW\" > \"\$O/seed-wc.log\""
+    fi
+  } > "$r/body.sh"
+}
+R=$T/b1stop; mkroot "$R" "$here"; mkbody_arm "$R" arm; run "$R"
+ok "arm read 2 of 5, terraform dies, a log holds all 5: STOP (rc >= 20), only STOP.txt" "$([ "$(cat "$R/rc")" -ge 20 ] && [ "$(ls "$R/out")" = STOP.txt ] && echo 0 || echo 1)"
+ok "that STOP: 0 canaries in out, the stage and box.log" "$(leak "$R/out" "$R/stage" "$R/box.log" && echo 1 || echo 0)"
+ok "STOP.txt names the cause (2 of 5)" "$(grep -q 'only 2 of 5' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/b1live; mkroot "$R" "$here"; mkbody_arm "$R" arm; echo 1 > "$R/remove.rc"; run "$R"
+ok "the removal fails too: STOP, rc >= 21, 0 canaries" "$([ "$(cat "$R/rc")" -ge 21 ] && [ "$(ls "$R/out")" = STOP.txt ] && ! leak "$R/out" "$R/box.log" "$R/stage" && echo 0 || echo 1)"
+ok "STOP.txt says LOUDLY that a live site was left up" "$(grep -q 'LIVE SITE LEFT UP: hbsite' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/b1add; mkroot "$R" "$here"; mkbody_arm "$R" add; run "$R"
+ok "all 5 read right after the add, then terraform dies: ships (rc 0), 0 canaries in out, the tar and box.log" "$([ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/out.tgz" ] && mkdir "$R/x" && tar -xzf "$R/out/out.tgz" -C "$R/x" && ! leak "$R/out" "$R/x" "$R/box.log" && echo 0 || echo 1)"
+R=$T/b1noclaim; mkroot "$R" "$here"; mkbody_arm "$R" armnoclaim; run "$R"
+ok "an arm read 2 values, terraform dies, no claim: the 2 values are masked at once (0 canaries)" "$([ "$(cat "$R/rc")" = 0 ] && ! leak "$R/out" "$R/box.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/nostopn.sh" '[ "$n" -ge 5 ] ||' '[ "$n" -ge 0 ] ||'
+R=$T/m-b1stop; mkroot "$R" "$here"; mkbody_arm "$R" arm; run "$R" "$T/m/nostopn.sh"
+ok "MUTANT the count check removed: the 3 unregistered values LEAK (the test can go red)" "$(leak "$R/out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/noregadd.sh" 'if [ -n "$v" ]; then addval "$v"; regname' 'if [ -n "$v" ]; then regname'
+R=$T/m-b1add; mkroot "$R" "$here"; mkbody_arm "$R" add; run "$R" "$T/m/noregadd.sh"
+ok "MUTANT the early read counts but registers no value: the values LEAK" "$(leak "$R/out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/nosecadd.sh" '{ addval "$APW"; regname "$1" admin_password; }' '{ regname "$1" admin_password; }'
+R=$T/m-b1noclaim; mkroot "$R" "$here"; mkbody_arm "$R" armnoclaim; run "$R" "$T/m/nosecadd.sh"
+ok "MUTANT site_secrets does not register the password: the password LEAKS" "$(leak "$R/out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/nolive.sh" 'lv="LIVE SITE LEFT UP:$live' 'lv="x$live'
+R=$T/m-b1live; mkroot "$R" "$here"; mkbody_arm "$R" arm; echo 1 > "$R/remove.rc"; run "$R" "$T/m/nolive.sh"
+ok "MUTANT no live-site line: the STOP.txt assertion goes red" "$(grep -q 'LIVE SITE LEFT UP: hbsite' "$R/out/STOP.txt" && echo 1 || echo 0)"
+
+echo "== RV-1629c B2: a process that outlives the job shell must not write into /root/out"
+mkbody_late() {  # a child that holds a step log open: clean lines until leak.on exists, then the secret
+  cat >> "$1/body.sh" <<EOT
+( exec 3>>"\$O/run-late.log"; while [ ! -e "\$BOX_ROOT/child.stop" ]; do if [ -e "\$BOX_ROOT/leak.on" ]; then echo "late raw $SEED" >&3; else echo "clean line" >&3; fi; sleep 0.1; done ) > /dev/null 2>&1 &
+sleep 0.3; : > "\$BOX_ROOT/ready"; sleep 30 & wait \$!
+EOT
+}
+termrun() {  # termrun <root> <script> <secs after the exit before the check>: SIGTERM to the job shell ALONE, the child lives on
+  local r=$1 sc=$2 secs=$3
+  ( cd "$r" || exit 1; exec env BOX_ROOT="$r" BOX_OUT="$r/out" BOX_FINALIZE_ONLY=1 BOX_TEST_BODY="$r/body.sh" CLOUDFLARE_API_TOKEN=$CF BROWSER_RUN_TOKEN=$BR bash "$sc" > "$r/box.log" 2>&1 ) &
+  local pid=$! i=0
+  while [ ! -e "$r/ready" ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done
+  kill -TERM $pid; wait $pid 2>/dev/null; touch "$r/leak.on"; sleep "$secs"; : > "$r/child.stop"; sleep 0.3
+}
+R=$T/late; mkroot "$R" "$here"; mkbody_late "$R"; termrun "$R" "$here/box-job.sh" 10
+ok "the finalize ran on the SIGTERM and shipped (out.tgz and run-late.log are there)" "$([ -s "$R/out/out.tgz" ] && [ -f "$R/out/run-late.log" ] && echo 0 || echo 1)"
+ok "10 s after the exit, with the child writing the secret: 0 raw lines in /root/out" "$(leak "$R/out" && echo 1 || echo 0)"
+ok "the late writer's lines are not in the shipped copy either (the raw line count in out/run-late.log is 0)" "$([ "$(grep -ac "late raw" "$R/out/run-late.log")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/mvstage.sh" 'for mf in "$x"/*;' 'for mf in "$O"/*;'
+R=$T/m-late; mkroot "$R" "$here"; mkbody_late "$R"; termrun "$R" "$T/m/mvstage.sh" 3
+ok "MUTANT the stage inode is moved into /root/out: the late raw lines LEAK (the test can go red)" "$(leak "$R/out" && echo 0 || echo 1)"
+
+echo "== RV-1629c N1: the tar scan has a job a test can see (a writer between the scan and the tar)"
+cat > "$T/late.sh" <<EOT
+echo "late raw $SEED" >> "\$1/run-wc.log"
+EOT
+R=$T/tarscan; mkroot "$R" "$here"; run "$R" "$here/box-job.sh" BOX_TEST_AFTERSCAN="$T/late.sh"
+ok "a value written after the directory scan: STOP (rc >= 20), only STOP.txt, 0 canaries in out" "$([ "$(cat "$R/rc")" -ge 20 ] && [ "$(ls "$R/out")" = STOP.txt ] && ! leak "$R/out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/notarscan.sh" 'python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1' 'true'
+R=$T/m-tarscan; mkroot "$R" "$here"; run "$R" "$T/m/notarscan.sh" BOX_TEST_AFTERSCAN="$T/late.sh"
+ok "MUTANT the tar scan replaced by true: the late value LEAKS into /root/out" "$(leak "$R/out" && echo 0 || echo 1)"
+mkdir -p "$T/mu"; cp "$here"/redact.py "$here"/scan.py "$here"/redact-test.py "$T/mu/"
+python3 -I - "$T/mu/redact.py" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = "for enc in (base64.b64encode, base64.urlsafe_b64encode):\n            t = enc(raw)"
+assert s.count(old) == 1
+open(p, "w").write(s.replace(old, "for enc in (base64.b64encode,):\n            t = enc(raw)"))
+PY
+grep -q 'for enc in (base64.b64encode,):' "$T/mu/redact.py"; ok "the urlsafe mutant loaded (the edit is in the file)" $?
+python3 -I "$here/redact-test.py" > /dev/null 2>&1; ok "redact-test.py is green on the real tooling" $?
+python3 -I "$T/mu/redact-test.py" > /dev/null 2>&1; ok "MUTANT urlsafe alphabet removed: redact-test.py goes RED" "$([ $? != 0 ] && echo 0 || echo 1)"
+
+echo "== RV-1629c N2: a stale stage or out from an earlier run is emptied at the start of the job"
+stale() { echo "stale STALEunknownVALUE99xyz" > "$1/stage/old.log"; echo "stale STALEunknownVALUE99xyz" > "$1/out/old.txt"; }
+realrun() { local r=$1 sc=$2; ( cd "$r" && env BOX_ROOT="$r" BOX_OUT="$r/out" PF_SHA=notahexsha CLOUDFLARE_API_TOKEN=$CF BROWSER_RUN_TOKEN=$BR bash "$sc" > "$r/box.log" 2>&1 ); echo $? > "$r/rc"; }
+R=$T/stale; mkroot "$R" "$here"; rm -f "$R/stage"/*; stale "$R"; realrun "$R" "$here/box-job.sh"
+ok "the real start path (a bad PF_SHA: exit 9) ran the finalize and shipped nothing stale" "$([ "$(cat "$R/rc")" = 9 ] && [ -s "$R/out/out.tgz" ] && ! grep -rqa STALEunknown "$R/out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/nostale.sh" 'start_clean   # RV-1629c N2' ':'
+R=$T/m-stale; mkroot "$R" "$here"; rm -f "$R/stage"/*; stale "$R"; realrun "$R" "$T/m/nostale.sh"
+ok "MUTANT no start_clean: the stale value ships (the test can go red)" "$(grep -rqa STALEunknown "$R/out" && echo 0 || echo 1)"
+
+echo "== RV-1629c: the token must outlive the run"
+TE="$here/token-expiry.py"; NOW=1800000000
+exp_at() { python3 -I -c 'import sys,datetime; print("{\"result\":{\"expires_on\":\"%s\"}}" % datetime.datetime.fromtimestamp(float(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
+exp_at $((NOW+1000)) | python3 -I "$TE" --budget 5000 --now $NOW > /dev/null; ok "a token that expires inside the budget: exit 4 (the job refuses)" "$([ $? = 4 ] && echo 0 || echo 1)"
+exp_at $((NOW+999999)) | python3 -I "$TE" --budget 5000 --now $NOW > /dev/null; ok "a token that outlives the budget: exit 0" "$([ $? = 0 ] && echo 0 || echo 1)"
+echo '{"result":{"id":"x"}}' | python3 -I "$TE" --budget 5000 --now $NOW > "$T/te.out"; ec=$?
+ok "no expires_on: exit 5 and the line says NOT READABLE" "$([ $ec = 5 ] && grep -q 'NOT READABLE' "$T/te.out" && echo 0 || echo 1)"
+echo 'not json' | python3 -I "$TE" --budget 5000 --now $NOW > /dev/null; ok "an unreadable answer: exit 5, not a pass" "$([ $? = 5 ] && echo 0 || echo 1)"
+mutate "$TE" "$T/m/te.py" 'if left < a.budget:' 'if left < 0:'
+exp_at $((NOW+1000)) | python3 -I "$T/m/te.py" --budget 5000 --now $NOW > /dev/null; ok "MUTANT the comparison weakened: the expiring token is NOT refused (the test can go red)" "$([ $? = 0 ] && echo 0 || echo 1)"
+ok "box-job.sh runs token-expiry.py before any site is added and exits 18 on its exit 4 (structural: the real path needs a Cloudflare token)" "$(awk '/token-expiry.py" --budget/{a=NR} /exit 18/{b=NR} /site add \$s start/{c=NR} END{exit !(a&&b&&c&&a<b&&b<c)}' "$here/box-job.sh" && echo 0 || echo 1)"
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"
