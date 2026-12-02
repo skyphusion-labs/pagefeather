@@ -203,7 +203,7 @@ test('#596: the write-loss lines carry id for a valid x-perf-id, no id without o
 		url: { pathname: '/wp-admin/post.php' },
 		lost,
 		r: { httpStatusCode: 200 },
-		d: { failures: [{ sql }] },
+		d: { failures: [{ sql, error: "Durable Object's isolate exceeded its memory limit and was reset. tok3n-in-error" }] },
 		sqlShape,
 		failedStatements,
 		memIdOf,
@@ -225,6 +225,11 @@ test('#596: the write-loss lines carry id for a valid x-perf-id, no id without o
 	assert.deepEqual(withId.ocDroppedGroups, { 'post-queries': 3 }, '#766: and in which groups');
 	assert.equal(withId.rolledBack, false, '#794: the line says whether the frame was proven rolled back');
 	assert.equal(withId.firstSql, 'UPDATE wp_postmeta');
+	// #1619 (ernst RV-1620 finding 2): the event holds EXACTLY these keys, and neither the SQL value nor the error text anywhere in it.
+	assert.deepEqual(Object.keys(withId).sort(), ['@event', 'answered', 'call', 'failed', 'failedStmts', 'failedTotal', 'firstSql', 'id', 'm', 'method', 'ocDropped', 'ocDroppedGroups', 'path', 'phpStatus', 'rolledBack'].filter((k) => k !== 'call').sort());
+	assert.deepEqual(withId.failedStmts, [{ s: 'UPDATE wp_postmeta', c: 'memory' }]);
+	assert.equal(withId.failedTotal, 1);
+	assert.ok(!/secret@example|tok3n-in-error/.test(JSON.stringify(withId)), 'no value and no error text anywhere in the event');
 	assert.equal(withId['@event'], 'write-loss');
 	// 321 is not a real status: it proves the field is wl.status, not a hardcoded 500 and not phpStatus.
 	assert.equal((await logged(phpLine, { ...base, wl: { status: 321 } })).answered, 321);
@@ -467,9 +472,9 @@ test('#1578 (ernst R1582 finding 4): a SAVEPOINT that does not exist (MySQL 1305
 		assert.equal(isPlatformFailure({ error: e, src: 'storage' }), false, e);
 });
 
-// #1618: the write-loss event names the statements that failed: verb and table and the error CLASS, never a value.
+// #1619: the write-loss event names the statements that failed: verb and table and the error CLASS, never a value.
 import { failedStatements } from '../write-loss.mjs';
-test('#1618 failedStatements: verb, table and class; never the SQL values or the error text', () => {
+test('#1619 failedStatements: verb, table and class; never the SQL values or the error text', () => {
 	const f = [
 		{ sql: "INSERT INTO wp_posts (post_title) VALUES ('jane@example.com')", error: "Durable Object's isolate exceeded its memory limit and was reset. secret-token-123" },
 		{ sql: 'SELECT * FROM wp_posts WHERE ID = 7', error: 'Internal error in Durable Object storage caused object to be reset.' },
@@ -484,13 +489,40 @@ test('#1618 failedStatements: verb, table and class; never the SQL values or the
 	const text = JSON.stringify(out);
 	assert.ok(!/jane@example|secret-token|ID = 7/.test(text), 'no value and no error text leaks into the event');
 });
-test('#1618 failedStatements: capped at 8, tolerant of empty input', () => {
+test('#1619 failedStatements: capped at 8, tolerant of empty input', () => {
 	assert.equal(failedStatements(Array.from({ length: 20 }, () => ({ sql: 'SELECT 1 FROM wp_x', error: 'x' }))).length, 8);
 	assert.deepEqual(failedStatements([]), []);
 	assert.deepEqual(failedStatements(undefined), []);
 	assert.deepEqual(failedStatements([null]), [{ s: 'OTHER', c: 'other' }]);
 });
-test('#1618: the numeric write-loss event in index.js carries failedStmts and failedTotal', () => {
+test('#1619: the numeric write-loss event in index.js carries failedStmts and failedTotal', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 	assert.match(src, /'@event': 'write-loss'[^\n]*failedStmts: failedStatements\(d\.failures\), failedTotal: d\.failures\.length/);
+});
+
+// #1619 (ernst RV-1620 finding 1): a word of a VALUE (string, comment, double-quoted value) never becomes the table.
+test('#1619 sqlShape never takes a table from a string, a comment or a double-quoted value', () => {
+	const cases = [
+		["SELECT 'meet jane from SECRETVALUE9 now' AS note FROM wp_posts", 'SELECT wp_posts'],
+		["SELECT GET_LOCK('order from Tok3nABCDEF', 0)", 'SELECT ?'],
+		['SELECT * FROM "wp_posts" WHERE a = \'from Zed9\'', 'SELECT wp_posts'],
+		['SELECT /* from c0mmentleak */ ID FROM wp_posts', 'SELECT wp_posts'],
+		["SELECT 'a\nfrom\nLEAKME15' FROM wp_z", 'SELECT wp_z'],
+		["INSERT wp_x VALUES ('into LEAKME1')", 'INSERT ?'],
+		["SELECT 'it\\'s from BSLEAK' FROM wp_a", 'SELECT wp_a'],
+		["SELECT 'x''y from DQLEAK' FROM wp_b", 'SELECT wp_b'],
+		['SELECT a FROM wp_c -- from DASHLEAK', 'SELECT wp_c'],
+		['SELECT a FROM wp_d # from HASHLEAK', 'SELECT wp_d'],
+		['SELECT * FROM wp_e WHERE t = "tickets from london"', 'SELECT wp_e'],
+		["UPDATE wp_f SET a = 'x' WHERE b = 'from UPLEAK'", 'UPDATE wp_f'],
+		["DELETE FROM wp_g WHERE a = 'from DELLEAK'", 'DELETE wp_g'],
+		["REPLACE INTO wp_h VALUES ('into REPLEAK')", 'REPLACE wp_h'],
+		['SELECT * FROM `db`.`wp_i` WHERE a = 1', 'SELECT wp_i'],
+	];
+	for (const [sql, want] of cases) {
+		const got = sqlShape(sql);
+		assert.equal(got, want, sql);
+		assert.ok(!/LEAK|Zed9|Tok3n|SECRETVALUE|london/i.test(got), 'no value word in ' + got);
+	}
+	assert.ok(sqlShape('SELECT * FROM ' + 'a'.repeat(5000)).length <= 'SELECT '.length + 64);
 });
