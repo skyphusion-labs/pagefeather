@@ -390,7 +390,7 @@ jobs:
       - name: b-dosql the front keeps the object's write-loss kind, no false memory label (issue #1617)
         run: node --test spikes/b2-wordpress/tests/loss-kind.test.mjs
       - name: b-dosql a request with lost writes holds its mail (issue #368)
-        run: node --test spikes/b2-wordpress/tests/request-mail-hold.test.mjs
+        run: node --test spikes/b2-wordpress/tests/request-mail-hold.test.mjs spikes/b2-wordpress/tests/request-mail-fate.test.mjs
       - name: b-dosql bundle file trace, route classes (issue #394 M0)
         run: node --test spikes/b2-wordpress/tests/file-trace.test.mjs
       - name: b-dosql file-trace.sh bounds every request and names a hung URL (issue #1316)
