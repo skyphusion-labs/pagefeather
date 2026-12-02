@@ -185,9 +185,10 @@ ok "installed false: exit 1 on the first post" "$(cat "$T/rc") $(posts)" "1 1"
 ok "installed false: names the status and does not claim success" "$(grep -c 'install failed: last status 200;' "$T/err") $(grep -c 'user_id' "$T/out")" "1 0"
 run_install already INSTALL_WAIT_S=30 INSTALL_INTERVAL_S=0
 ok "installed already: exit 0, one post" "$(cat "$T/rc") $(posts)" "0 1"
+ok "#1566 installed already: says already installed, password unchanged" "$(grep -c '^already installed, password unchanged 4 ms$' "$T/out")" "1"
 run_install trunc INSTALL_WAIT_S=30 INSTALL_INTERVAL_S=0
 ok "#605 a cut-off answer (installed true in its first bytes), then already: exit 0, two posts" "$(cat "$T/rc") $(posts)" "0 2"
-ok "installed already: the success line" "$(grep -c '^{"installed": "already"} 4 ms$' "$T/out")" "1"
+ok "#1566 installed already after a cut-off try: says so, never a plain success" "$(grep -c '^already installed, password unchanged (an earlier try of this run' "$T/out")" "1"
 
 echo "4. no answer, and a body that is the password"
 CLOSED=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')

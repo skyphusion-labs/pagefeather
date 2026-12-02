@@ -25,7 +25,7 @@ function recorder(opts = {}) {
     calls.push({ url, method: init.method, body: init.body });
     if (/\/_ocversions\?op=status$/.test(url)) { const b = { ok: true, table: ocv, triggers: [], complete: ocv }; return { ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) }; }
     if (init.method === 'POST' && /\/_ocversions\?op=install$/.test(url)) { ocv = !opts.ocvNoTriggers; const b = ocv ? { ok: true, versioned: true, status: { complete: true } } : { ok: true, versioned: false, reason: 'no triggers' }; return { ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) }; }
-    if (init.method === 'POST' && url.endsWith('/_install')) return { ok: true, status: 200, json: async () => ({ out: '{"installed":true,"user_id":1}', ms: 5 }) };
+    if (init.method === 'POST' && url.endsWith('/_install')) return { ok: true, status: 200, json: async () => ({ out: opts.installOut || '{"installed":true,"user_id":1}', ms: 5 }) };
     if (init.method === 'POST' && /\/storage\/kv\/namespaces$/.test(url)) return { ok: true, status: 200, text: async () => '{"success":true,"result":{"id":"OCKVID","title":"oc"}}' };
     if (init.method === 'POST' && /\/queues$/.test(url)) return { ok: true, status: 200, text: async () => '{"success":true,"result":{"queue_id":"EMAILQID","queue_name":"q"}}' };
     if (init.method === 'GET' && /\/storage\/kv\/namespaces\/[^/]+\/values\//.test(url)) {
@@ -166,6 +166,19 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
     r.admin && r.admin.url === 'https://readyblog.skyphusionwp.dev/wp-admin/' && r.admin.user === 'admin' && typeof r.admin.password === 'string' && r.admin.password.length >= 12);
   ok('install: the registry entry records installed + adminUrl, NOT the password',
     r.entry.installed === true && r.entry.adminUrl === 'https://readyblog.skyphusionwp.dev/wp-admin/' && r.entry.adminPassword === undefined);
+}
+
+// #1566: /_install answers "already" (the site was installed before, e.g. a re-provision with no registry entry):
+// this run's password was never set, so it is NOT shown, and the result says so.
+{
+  const rec = recorder({ installOut: '{"installed":"already"}' });
+  const r = await provisionSite({ acct: ACCT, token: 'T', fetchImpl: rec.fetchImpl }, {
+    kind: 'wp', name: 'readyblog', namespace: 'wp-wfp', kvId: 'KV', hostname: 'readyblog.skyphusionwp.dev', saasZoneId: 'ZONE',
+    compatibilityDate: '2026-07-01', modules: [{ name: 'index.js', content: 'x' }],
+    secrets: { WP_SALT: 's1', SPIKE_TOKEN: 'spk' }, buckets: { media: 'wp-wfp-readyblog-media' },
+  });
+  ok('#1566 already: NO admin password is shown', r.admin && r.admin.password === undefined && r.admin.user === 'admin');
+  ok('#1566 already: reported as already installed, password unchanged', r.alreadyInstalled === true && r.installNote === 'already installed, password unchanged');
 }
 
 // #215: idempotent re-provision of an INSTALLED site returns existing, no re-install.
