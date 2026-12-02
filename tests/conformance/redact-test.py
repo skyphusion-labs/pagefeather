@@ -37,13 +37,24 @@ ok("a second pass changes nothing (the shape is idempotent)", redact.redact_text
 ok("URL userinfo redaction is idempotent", redact.redact_text("https://admin:***@h/x") == ("https://admin:***@h/x", 0))
 ok("a clean line with the word password in a sentence is unchanged", redact.redact_text("the password field is empty") == ("the password field is empty", 0))
 V = 'Pw"s/p+q=x9_Z'
-forms = redact.all_forms([V], ("admin",))
+forms = redact.all_forms([V])
 for label, enc in (("raw", V), ("url-encoded", urllib.parse.quote(V, safe="")), ("url-plus", urllib.parse.quote_plus(V)),
                    ("json-escaped", json.dumps(V)[1:-1]), ("base64", base64.b64encode(V.encode()).decode()),
                    ("base64 admin:value (Basic)", base64.b64encode(("admin:" + V).encode()).decode()),
                    ("base64 unpadded", base64.b64encode(V.encode()).decode().rstrip("="))):
     t, k = redact.mask_values("x %s y" % enc, forms)
     ok("by value: the %s form is masked" % label, k >= 1 and enc not in t)
+# RV-1629b B3b: base64 of user:value for ANY user name and ANY following text (every alignment), standard and urlsafe
+miss = []
+for ulen in range(0, 10):
+    for tail in ("", "x", "xy", "xyz", "\n"):
+        for enc in (base64.b64encode, base64.urlsafe_b64encode):
+            w = enc((("u" * ulen + ":" if ulen else "") + V + tail).encode()).decode()
+            t, k = redact.mask_values("tok %s end" % w, forms)
+            if not k or any(c in t for c in redact.b64_alignments(V)):
+                miss.append((ulen, tail, enc.__name__))
+ok("by value: base64 of <user>:value is masked for user lengths 0-9 and every following text (%d misses)" % len(miss), not miss)
+ok("by value: base64 of shopmgr:value (a 7-byte user, not 3n with its colon) is masked", redact.mask_values("A " + base64.b64encode(("shopmgr:" + V).encode()).decode(), forms)[1] >= 1)
 ok("by value: a text without the value is unchanged", redact.mask_values("nothing here", forms) == ("nothing here", 0))
 try:
     redact.load_values("/dev/null"); short_ok = True
@@ -59,6 +70,8 @@ try:
     open(os.path.join(out, "state.dat"), "w").write("cookie jar\n")
     open(os.path.join(out, "x.json"), "wb").write(b"\0{}")
     os.symlink("/etc/hosts", os.path.join(out, "ln.log"))
+    os.symlink(d, os.path.join(out, "lndir"))          # N2: a symlink to a DIRECTORY
+    os.mkfifo(os.path.join(out, "pipe.log"))            # N2: a FIFO with an allowlisted name
     rc = redact.main(["--values-file", vf, "--enforce", out])
     left = sorted(os.listdir(out))
     ok("--enforce keeps only the allowlisted text file", rc == 0 and left == ["a.log"])

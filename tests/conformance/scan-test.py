@@ -27,6 +27,11 @@ redact.allowed = lambda p: True                       # mutant: the allowlist le
 f3 = scan.control()
 redact.allowed = real_al
 ok("the control goes RED when the allowlist is open", any("trace.zip" in x or "binary" in x for x in f3))
+real_al2 = redact.b64_alignments
+redact.b64_alignments = lambda v: set()               # mutant: the 3-alignment base64 layer removed
+f4 = scan.control()
+redact.b64_alignments = real_al2
+ok("the control goes RED when the base64 alignment layer is removed (a 7-byte and a 6-byte user:value are named)", any("value-basic-b64-user7" in x for x in f4) and any("value-basic-b64-user6" in x for x in f4))
 d = tempfile.mkdtemp(prefix="scan-test-")
 try:
     open(os.path.join(d, "a.log"), "w").write("leak SECRETvalue_123456 here\n")
@@ -50,6 +55,18 @@ try:
     with redirect_stderr(io.StringIO()):
         rc = scan.main(["gather", "--out", of, "--env-file", ef])
     ok("gather STOPs on a secret-named value shorter than 6 characters", rc == 2)
+    # N1: an empty values file must not ship; N2: a directory symlink and a FIFO are findings
+    open(ef, "w").write("export WP_USERNAME=admin\n")
+    with redirect_stderr(io.StringIO()):
+        rc0 = scan.main(["gather", "--out", of, "--need", "NO_SUCH_VAR_FOR_TEST", "--env-file", ef])
+    ok("gather --need STOPs (exit 2) when a required variable is unset", rc0 == 2)
+    with redirect_stdout(io.StringIO()):
+        rc1 = scan.main(["gather", "--out", of, "--env-file", ef])
+    ok("gather with no --min still writes an empty file (the requirement is the caller's)", rc1 == 0)
+    t2 = os.path.join(d, "t2"); os.mkdir(t2)
+    os.symlink(d, os.path.join(t2, "lndir")); os.mkfifo(os.path.join(t2, "p.log"))
+    f2 = scan.scan_tree([t2], ())
+    ok("scan_tree reports a directory symlink and a FIFO", f2.get("lndir") == ["symlink"] and f2.get("p.log") == ["not-a-regular-file"])
 finally:
     shutil.rmtree(d, ignore_errors=True)
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)

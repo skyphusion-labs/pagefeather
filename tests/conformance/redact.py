@@ -13,12 +13,13 @@ credentials in two shapes:
     in a config echo, a JSON body or a query string, becomes ...: '***'.
 A pattern is never the gate (TM-WC1202 T14). Two more layers, both opt-in so the collect step keeps its old behaviour:
   --values-file F   a file of known secret values, one per line. Every occurrence of each value is masked in four
-                    encodings: raw, URL-encoded (quote and quote_plus), JSON-escaped, and base64 (also of user:value
-                    for each --users name, the Basic shape; padded, unpadded and urlsafe).
+                    encodings: raw, URL-encoded (quote and quote_plus), JSON-escaped, and base64 of the value at all 3
+                    byte alignments (standard and urlsafe, padding stripped). The 3 alignments find the value inside
+                    ANY longer base64 string, so user:value (the Basic shape) is masked for any user name.
   --enforce         an ALLOWLIST of what may leave the box: .log .json .txt that hold text. Any other file (a trace
                     zip, a HAR, a storage state, a video, a screenshot, an unknown type) is DELETED from a walked
                     directory, because redact cannot scan it. Prints the count by extension, never a value.
-Usage: redact.py [--values-file F] [--users a,b] [--enforce] <file or directory>...  Directories are walked.
+Usage: redact.py [--values-file F] [--enforce] <file or directory>...  Directories are walked.
 Without --enforce a binary file (a NUL in its first 8 KiB, or a zip/png/webm/jpeg/gz) is left untouched: a trace.zip cannot be
 redacted without rewriting it, so traces stay on the laptop (docs/conformance.md). Prints one summary line.
 Exit 0, or 2 when a path is missing or a value file is unreadable (a collect step must STOP).
@@ -64,16 +65,27 @@ def redact_text(s):
     return s, a + b + c + d + e + f
 
 
-def encodings(v, users=("admin",)):
+def b64_alignments(v):
+    """The base64 text that every encoding of v INSIDE a longer string contains, at the 3 alignments of v mod 3 (RV-1629b
+    B3b). Encoding k filler bytes + v, the first 0/2/3 characters depend on the filler and the last characters depend on
+    what follows v, so they are cut. What is left is the same whatever the user name or the next byte is."""
+    b = v.encode("utf-8", "surrogateescape")
+    out = set()
+    for k, skip in ((0, 0), (1, 2), (2, 3)):
+        raw = b"\0" * k + b
+        keep = len(raw) % 3                            # trailing chars decided by v alone: a partial group of r bytes keeps r
+        for enc in (base64.b64encode, base64.urlsafe_b64encode):
+            t = enc(raw).decode().rstrip("=")
+            full = (len(raw) // 3) * 4
+            out.add(t[skip:full + keep])
+    return out
+
+
+def encodings(v):
     """Every form of one secret value the job may print: raw, URL-encoded, JSON-escaped, base64 (T14)."""
     forms = {v, urllib.parse.quote(v, safe=""), urllib.parse.quote_plus(v), json.dumps(v)[1:-1],
              json.dumps(v, ensure_ascii=False)[1:-1]}
-    for raw in [v] + ["%s:%s" % (u, v) for u in users if u]:
-        b = raw.encode()
-        for enc in (base64.b64encode, base64.urlsafe_b64encode):
-            t = enc(b).decode()
-            forms.add(t)
-            forms.add(t.rstrip("="))
+    forms |= b64_alignments(v)
     return sorted((f for f in forms if len(f) >= MIN_VALUE), key=len, reverse=True)
 
 
@@ -89,10 +101,10 @@ def load_values(path):
     return vals
 
 
-def all_forms(values, users=("admin",)):
+def all_forms(values):
     out = []
     for v in values:
-        out += encodings(v, users)
+        out += encodings(v)
     return sorted(set(out), key=len, reverse=True)
 
 
@@ -134,25 +146,33 @@ def allowed(path):
     return path.lower().endswith(ALLOW_EXT) and not is_binary(path)
 
 
+def walk_entries(top):
+    """Every entry under top that is not a real directory: files, symlinks (a symlink to a directory too: os.walk lists it
+    among the directories and never enters it), FIFOs. N2: those two were invisible to --enforce and to the scan."""
+    out = []
+    for d, ds, ns in os.walk(top):
+        out += [os.path.join(d, n) for n in ns]
+        out += [os.path.join(d, n) for n in ds if os.path.islink(os.path.join(d, n))]
+    return out
+
+
 def main(argv):
-    values_file, users, enforce, paths = None, ("admin",), False, []
+    values_file, enforce, paths = None, False, []
     it = iter(argv)
     for a in it:
         if a == "--values-file":
             values_file = next(it, None)
-        elif a == "--users":
-            users = tuple(x for x in (next(it, "") or "").split(",") if x)
         elif a == "--enforce":
             enforce = True
         else:
             paths.append(a)
     if not paths:
-        print("usage: redact.py [--values-file F] [--users a,b] [--enforce] <file or directory>...", file=sys.stderr)
+        print("usage: redact.py [--values-file F] [--enforce] <file or directory>...", file=sys.stderr)
         return 2
     forms = ()
     if values_file:
         try:
-            forms = all_forms(load_values(values_file), users)
+            forms = all_forms(load_values(values_file))
         except (OSError, ValueError) as e:
             print("redact: STOP: %s" % e, file=sys.stderr)
             return 2
@@ -161,12 +181,13 @@ def main(argv):
         if not os.path.exists(p):
             print("redact: STOP: no such path %s" % p, file=sys.stderr)
             return 2
-        paths_ = [p] if os.path.isfile(p) else [os.path.join(d, n) for d, _ds, ns in os.walk(p) for n in ns]
+        paths_ = [p] if os.path.isfile(p) else walk_entries(p)
         for f in paths_:
-            if os.path.islink(f) or not os.path.isfile(f):
-                if enforce and os.path.islink(f):
+            if os.path.islink(f) or not os.path.isfile(f):   # a symlink (to a file or a directory), a FIFO, a socket, a device
+                if enforce:
+                    kind = "(symlink)" if os.path.islink(f) else "(not a regular file)"
                     os.unlink(f)
-                    dropped["(symlink)"] = dropped.get("(symlink)", 0) + 1
+                    dropped[kind] = dropped.get(kind, 0) + 1
                 continue
             if enforce and not allowed(f):
                 ext = os.path.splitext(f)[1].lower() or "(none)"

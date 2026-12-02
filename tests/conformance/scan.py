@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The pre-push and pre-tar scan for conformance outputs (#1630, TM-WC1202 T14). Exit non-zero means DO NOT SHIP.
 
-  scan.py check  [--values-file F] [--users a,b] <dir>...   control first, then scan. 0 clean, 1 finding, 3 control failed.
-  scan.py scan   [--values-file F] [--users a,b] <dir>...   scan only
+  scan.py check  [--values-file F] <dir>...         control first, then scan. 0 clean, 1 finding, 3 control failed.
+  scan.py scan   [--values-file F] <dir>...         scan only
   scan.py control                                            the positive control alone
-  scan.py gather --out F [--env NAME,...] [--env-file F]... [--lines-file F]...   build a values file (mode 600)
+  scan.py gather --out F [--need NAME,...] [--env NAME,...] [--env-file F]... [--lines-file F]...   build a values file (mode 600);
+                 a --need variable that is unset or empty is a STOP (exit 2): a run with no creds would ship with the scan "clean"
 
 A finding is one of: a file that is not an allowlisted text file (.log .json .txt); a known secret value in any of
 its encodings (redact.encodings); or a credential shape that redact.py would still change. The report names the file
@@ -42,16 +43,19 @@ def scan_file(path, forms, patterns=True):
 
 
 def scan_tree(dirs, forms, patterns=True):
-    """{relative path: [classes]} for every file with a finding. A symlink is a finding."""
+    """{relative path: [classes]} for every file with a finding. A symlink (to a file OR a directory), a FIFO, a socket and a
+    device are findings."""
     found = {}
     for d in dirs:
-        for root, _ds, ns in os.walk(d):
-            for n in ns:
+        for root, ds, ns in os.walk(d):
+            for n in ns + [x for x in ds if os.path.islink(os.path.join(root, x))]:
                 p = os.path.join(root, n)
                 rel = os.path.relpath(p, d)
                 if os.path.islink(p):
                     found[rel] = ["symlink"]
-                elif os.path.isfile(p):
+                elif not os.path.isfile(p):
+                    found[rel] = ["not-a-regular-file"]
+                else:
                     c = scan_file(p, forms, patterns)
                     if c:
                         found[rel] = c
@@ -67,7 +71,7 @@ def control():
         v = 'Cn"ry/p+w=%s' % secrets.token_hex(6)
         vf = os.path.join(base, "vals")
         open(vf, "w").write(v + "\n")
-        forms = redact.all_forms([v], ("admin",))
+        forms = redact.all_forms([v])
         d = os.path.join(base, "tree")
         os.mkdir(d)
         import base64, json, urllib.parse
@@ -77,6 +81,8 @@ def control():
             "value-json.json": '{"x": "%s"}\n' % json.dumps(v)[1:-1],
             "value-b64.txt": "noise %s noise\n" % base64.b64encode(v.encode()).decode(),
             "value-basic-b64.log": "noise %s noise\n" % base64.b64encode(("admin:" + v).encode()).decode(),
+            "value-basic-b64-user7.log": "noise %s noise\n" % base64.b64encode(("shopmgr:" + v).encode()).decode(),
+            "value-basic-b64-user6.log": "noise %s noise\n" % base64.b64encode(("user12:" + v).encode()).decode(),
             "shape-config-echo.log": "{ password: 'Zz9PlantedPw1' }\n",  # gitleaks:allow (a planted fake)
             "shape-query.log": "GET /x?consumer_key=ck_PlantedKey12&consumer_secret=cs_PlantedSec12\n",  # gitleaks:allow (a planted fake)
             "shape-basic.log": "Authorization: Basic cGxhbnRlZDpjYW5hcnk=\n",
@@ -118,7 +124,7 @@ def control():
     return fails
 
 
-def gather(out, env_names, env_files, lines_files):
+def gather(out, env_names, env_files, lines_files, need=()):
     vals = []
     for n in env_names:
         v = os.environ.get(n, "")
@@ -148,6 +154,10 @@ def gather(out, env_names, env_files, lines_files):
                         print("scan: STOP: a value in %s is shorter than %d characters" % (os.path.basename(f), redact.MIN_VALUE), file=sys.stderr)
                         return 2
                     vals.append(line)
+    missing = [n for n in need if not os.environ.get(n)]
+    if missing:
+        print("scan: STOP: the job must hold %s and does not: the scan would run with nothing to find" % ",".join(missing), file=sys.stderr)
+        return 2
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
         for v in sorted(set(vals)):
@@ -161,7 +171,7 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     cmd, rest = argv[0], argv[1:]
-    opts = {"--values-file": None, "--users": "admin", "--out": None, "--env": ""}
+    opts = {"--values-file": None, "--out": None, "--env": "", "--need": ""}
     lists = {"--env-file": [], "--lines-file": []}
     dirs, it = [], iter(rest)
     for a in it:
@@ -174,7 +184,7 @@ def main(argv):
     if cmd == "gather":
         if not opts["--out"]:
             return 2
-        return gather(opts["--out"], [x for x in opts["--env"].split(",") if x], lists["--env-file"], lists["--lines-file"])
+        return gather(opts["--out"], [x for x in opts["--env"].split(",") if x], lists["--env-file"], lists["--lines-file"], [x for x in opts["--need"].split(",") if x])
     if cmd not in ("check", "scan", "control"):
         print("scan: unknown command %s" % cmd, file=sys.stderr)
         return 2
@@ -191,7 +201,7 @@ def main(argv):
     forms = ()
     if opts["--values-file"]:
         try:
-            forms = redact.all_forms(redact.load_values(opts["--values-file"]), tuple(x for x in opts["--users"].split(",") if x))
+            forms = redact.all_forms(redact.load_values(opts["--values-file"]))
         except (OSError, ValueError) as e:
             print("scan: STOP: %s" % e, file=sys.stderr)
             return 2
