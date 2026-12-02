@@ -203,7 +203,7 @@ function plainTitle(label, value) {
   return t;
 }
 
-function bDosqlRuntimeVars({ siteOrigin, location = 'enam', cronIntervalMs, mailFrom, mailFromName, demo, codeLock, wooActive, importPlugins, plugins, pageCacheProductTtl, store, objectCallDeadlineS, objectStartByS, objectDisconnectShed, requestFrames, siteName, siteTitle, opcacheRemote, siteRemote } = {}) {
+function bDosqlRuntimeVars({ siteOrigin, location = 'enam', cronIntervalMs, mailFrom, mailFromName, demo, codeLock, wooActive, importPlugins, plugins, pageCacheProductTtl, store, objectCallDeadlineS, objectStartByS, objectDisconnectShed, requestFrames, siteName, siteTitle, opcacheRemote, siteRemote, lazyArena } = {}) {
   if (!siteOrigin) throw new Error('bDosqlVars: siteOrigin is required (the site WP_HOME origin, issue #33)');
   if (requestFrames !== undefined && requestFrames !== 'on' && requestFrames !== 'off') {
     throw new Error(`bDosqlVars: requestFrames must be 'on', 'off' or unset, not ${JSON.stringify(requestFrames)}`);
@@ -250,6 +250,8 @@ function bDosqlRuntimeVars({ siteOrigin, location = 'enam', cronIntervalMs, mail
   if (opcacheMc) vars.OPCACHE_MC = opcacheMc;
   assignObjectTime(vars, { objectCallDeadlineS, objectStartByS, objectDisconnectShed });
   assignRemotePacks(vars, { opcacheRemote, siteRemote });
+  // #1611: the LAZY_ARENA opt-out reaches a b-dosql site too (lib.sh render_user and render-conf.sh render it for this kind); on, off, or a throw.
+  if (lazyArena !== undefined && lazyArena !== null && lazyArena !== '') vars.LAZY_ARENA = lazyArenaInputs({ LAZY_ARENA: lazyArena }).lazyArena;
   return vars;
 }
 
