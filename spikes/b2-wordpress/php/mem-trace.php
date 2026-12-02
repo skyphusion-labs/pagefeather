@@ -449,6 +449,10 @@ register_shutdown_function(
 		$heap = null;
 		if ( $t['heap'] && ( $h0 = skyphusion_mem_heap() ) ) {
 			$heap = array( 'end' => $h0, 'copies' => array() );
+			// The SQL driver's AST cache (#1603): hits, misses and how many ASTs it holds. Counts only, never a query.
+			$heap['ast'] = class_exists( 'WP_MySQL_On_SQLite' ) && isset( WP_MySQL_On_SQLite::$ast_cache_hits )
+				? array( (int) WP_MySQL_On_SQLite::$ast_cache_hits, (int) WP_MySQL_On_SQLite::$ast_cache_misses, count( WP_MySQL_On_SQLite::$ast_cache ), (int) WP_MySQL_On_SQLite::$ast_cache_cap )
+				: null;
 			$copy = function ( $label, $value ) use ( &$heap ) {
 				$a = skyphusion_mem_heap();
 				if ( ! $a || $a['wasm'] > 100 || $a['inUse'] > 90 ) {
