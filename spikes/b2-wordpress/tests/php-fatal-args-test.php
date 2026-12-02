@@ -45,6 +45,9 @@ function skyphusion_caller( $secret ) {
 	skyphusion_callee( $secret );
 }
 function fatal_line_with( $setting ) {
+	// A runner php.ini can also set zend.exception_string_param_max_len=0 (a trace then prints '...'), which hides the value
+	// in BOTH arms. Pin the PHP default (15) so the fault arm shows a string argument.
+	ini_set( 'zend.exception_string_param_max_len', '15' );
 	$set = ini_set( 'zend.exception_ignore_args', $setting );
 	$GLOBALS['ini_set_ok'] = false !== $set && ini_get( 'zend.exception_ignore_args' ) === $setting;
 	$GLOBALS['bridge'] = array();
