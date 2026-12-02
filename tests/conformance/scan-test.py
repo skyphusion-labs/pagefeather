@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""tests/conformance/scan.py (#1630, TM-WC1202 T14): the control fires, a broken scanner is caught by it, gather refuses a
+short secret, and the scan reports a file and a class but never a value."""
+import io, os, shutil, sys, tempfile
+from contextlib import redirect_stderr, redirect_stdout
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import redact, scan
+fails = 0
+def ok(name, cond):
+    global fails
+    print(("  ok   " if cond else "  FAIL ") + name)
+    fails += 0 if cond else 1
+ok("the control passes on the real scanner (every canary class found, the clean file not)", scan.control() == [])
+real = redact.mask_values
+redact.mask_values = lambda s, forms: (s, 0)          # mutant: the value layer is blind
+f1 = scan.control()
+redact.mask_values = real
+ok("the control goes RED when the value layer is blind", any("value layer" in x for x in f1))
+real_rt = redact.redact_text
+redact.redact_text = lambda s: (s, 0)                 # mutant: the shape layer is blind
+f2 = scan.control()
+redact.redact_text = real_rt
+ok("the control goes RED when the shape layer is blind", any("shape layer" in x for x in f2))
+real_al = redact.allowed
+redact.allowed = lambda p: True                       # mutant: the allowlist lets everything out
+f3 = scan.control()
+redact.allowed = real_al
+ok("the control goes RED when the allowlist is open", any("trace.zip" in x or "binary" in x for x in f3))
+d = tempfile.mkdtemp(prefix="scan-test-")
+try:
+    open(os.path.join(d, "a.log"), "w").write("leak SECRETvalue_123456 here\n")
+    open(os.path.join(d, "b.log"), "w").write("clean\n")
+    found = scan.scan_tree([d], redact.all_forms(["SECRETvalue_123456"]))
+    ok("scan_tree flags the leaking file and only it", list(found) == ["a.log"] and found["a.log"] == ["known-value"])
+    err, out = io.StringIO(), io.StringIO()
+    vf = os.path.join(d, "v"); open(vf, "w").write("SECRETvalue_123456\n")
+    with redirect_stderr(err), redirect_stdout(out):
+        rc = scan.main(["scan", "--values-file", vf, d])
+    ok("scan exits 1 on a finding", rc == 1)
+    ok("the report never prints the value", "SECRETvalue_123456" not in err.getvalue() + out.getvalue() and "a.log" in err.getvalue())
+    ef = os.path.join(d, "e.env"); open(ef, "w").write("export WP_PASSWORD=Abcdef123456\nexport WP_USERNAME=admin\nCLOUDFLARE_ACCOUNT_ID=0123456789abcdef\n")  # gitleaks:allow (a planted fake)
+    of = os.path.join(d, "o")
+    with redirect_stdout(io.StringIO()):
+        rc = scan.main(["gather", "--out", of, "--env-file", ef])
+    got = open(of).read().split()
+    ok("gather takes the secret-named value, not the user name or the account id", rc == 0 and got == ["Abcdef123456"])
+    ok("the values file is mode 600", oct(os.stat(of).st_mode & 0o777) == "0o600")
+    open(ef, "w").write("export WP_PASSWORD=abc\n")
+    with redirect_stderr(io.StringIO()):
+        rc = scan.main(["gather", "--out", of, "--env-file", ef])
+    ok("gather STOPs on a secret-named value shorter than 6 characters", rc == 2)
+finally:
+    shutil.rmtree(d, ignore_errors=True)
+print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)

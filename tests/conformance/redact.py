@@ -9,21 +9,41 @@ credentials in two shapes:
   - a WordPress auth cookie (#1573: a dead admin cookie was committed in a report once): the value of
     wordpress_logged_in_<hash>=, wordpress_sec_<hash>= (and other wordpress_*_<hash>=), wp-settings-<n>= and
     wp-settings-time-<n>=, and the whole value of a Cookie or Set-Cookie header, becomes ***.
-Usage: redact.py <file or directory>...  Directories are walked. A binary file (a NUL in its first 8 KiB, or a
-zip/png/webm/jpeg/gz) is left untouched: a trace.zip cannot be redacted without rewriting it, so traces stay on the
-laptop (docs/conformance.md). Prints one summary line. Exit 0, or 2 when a path is missing (a collect step must STOP).
+  - a secret-named key (#1630): password: '<v>', "password":"<v>", admin_password=<v>, consumer_key=<v>, token: <v>,
+    in a config echo, a JSON body or a query string, becomes ...: '***'.
+A pattern is never the gate (TM-WC1202 T14). Two more layers, both opt-in so the collect step keeps its old behaviour:
+  --values-file F   a file of known secret values, one per line. Every occurrence of each value is masked in four
+                    encodings: raw, URL-encoded (quote and quote_plus), JSON-escaped, and base64 (also of user:value
+                    for each --users name, the Basic shape; padded, unpadded and urlsafe).
+  --enforce         an ALLOWLIST of what may leave the box: .log .json .txt that hold text. Any other file (a trace
+                    zip, a HAR, a storage state, a video, a screenshot, an unknown type) is DELETED from a walked
+                    directory, because redact cannot scan it. Prints the count by extension, never a value.
+Usage: redact.py [--values-file F] [--users a,b] [--enforce] <file or directory>...  Directories are walked.
+Without --enforce a binary file (a NUL in its first 8 KiB, or a zip/png/webm/jpeg/gz) is left untouched: a trace.zip cannot be
+redacted without rewriting it, so traces stay on the laptop (docs/conformance.md). Prints one summary line.
+Exit 0, or 2 when a path is missing or a value file is unreadable (a collect step must STOP).
 """
+import base64
+import json
 import os
 import re
 import sys
+import urllib.parse
 
-URL = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@\"'<>]+):([^@\s\"'<>/]+)@")
+URL = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@\"'<>]+):(?!\*\*\*@)([^@\s\"'<>/]+)@")
 AUTH = re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?\s*(?:basic|bearer)\s+)([A-Za-z0-9+/=._~-]{4,})")
 COOKIE_NAMED = re.compile(r"(\bwordpress_[a-z_]*?_?[0-9a-f]{16,}=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 COOKIE_SETTINGS = re.compile(r"(\bwp-settings(?:-time)?-\d+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 COOKIE_HDR = re.compile(r"(?i)(\b(?:set-)?cookie[\"']?\s*[:=]\s*[\"']?)([^\"'\r\n]{4,})")
 COOKIE_PAIR = re.compile(r"([A-Za-z0-9_.%-]+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
+# #1630: key (with an optional prefix or suffix and quote, a JSON-escaped quote too), the separator, the opening quote, then the value.
+_Q = r"(?:\\?[\"'])?"
+SECRET_KV = re.compile(
+    r"(?i)(" + _Q + r"[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key)[\w.-]*" + _Q
+    + r"\s*[:=]\s*" + _Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
 BINARY_EXT = (".zip", ".png", ".webm", ".jpg", ".jpeg", ".gz", ".tgz")
+ALLOW_EXT = (".log", ".json", ".txt")
+MIN_VALUE = 6
 
 
 def redact_text(s):
@@ -32,6 +52,7 @@ def redact_text(s):
     s, b = AUTH.subn(lambda m: m.group(1) + "***", s)
     s, c = COOKIE_NAMED.subn(lambda m: m.group(1) + "***", s)
     s, d = COOKIE_SETTINGS.subn(lambda m: m.group(1) + "***", s)
+    s, f = SECRET_KV.subn(lambda m: m.group(1) + "***", s)
     # every name=value pair of a Cookie or Set-Cookie header loses its value; the names stay, so the shape is readable
     e = 0
     def hdr(m):
@@ -40,7 +61,48 @@ def redact_text(s):
         e += k
         return m.group(1) + v
     s = COOKIE_HDR.sub(hdr, s)
-    return s, a + b + c + d + e
+    return s, a + b + c + d + e + f
+
+
+def encodings(v, users=("admin",)):
+    """Every form of one secret value the job may print: raw, URL-encoded, JSON-escaped, base64 (T14)."""
+    forms = {v, urllib.parse.quote(v, safe=""), urllib.parse.quote_plus(v), json.dumps(v)[1:-1],
+             json.dumps(v, ensure_ascii=False)[1:-1]}
+    for raw in [v] + ["%s:%s" % (u, v) for u in users if u]:
+        b = raw.encode()
+        for enc in (base64.b64encode, base64.urlsafe_b64encode):
+            t = enc(b).decode()
+            forms.add(t)
+            forms.add(t.rstrip("="))
+    return sorted((f for f in forms if len(f) >= MIN_VALUE), key=len, reverse=True)
+
+
+def load_values(path):
+    """One value per line. A value shorter than MIN_VALUE is refused (ValueError): it would mask by accident or not at all."""
+    vals = []
+    for line in open(path, encoding="utf-8", errors="surrogateescape").read().splitlines():
+        if not line:
+            continue
+        if len(line) < MIN_VALUE:
+            raise ValueError("a secret value shorter than %d characters in %s" % (MIN_VALUE, os.path.basename(path)))
+        vals.append(line)
+    return vals
+
+
+def all_forms(values, users=("admin",)):
+    out = []
+    for v in values:
+        out += encodings(v, users)
+    return sorted(set(out), key=len, reverse=True)
+
+
+def mask_values(s, forms):
+    n = 0
+    for f in forms:
+        if f in s:
+            n += s.count(f)
+            s = s.replace(f, "***")
+    return s, n
 
 
 def is_binary(path):
@@ -50,12 +112,14 @@ def is_binary(path):
         return b"\0" in f.read(8192)
 
 
-def redact_file(path):
+def redact_file(path, forms=()):
     if is_binary(path):
         return 0
     raw = open(path, "rb").read()
     text = raw.decode("utf-8", "surrogateescape")
-    out, n = redact_text(text)
+    out, n = mask_values(text, forms)   # by value first: a known secret inside a pattern match is gone before the shapes run
+    out, k = redact_text(out)
+    n += k
     if n:
         tmp = path + ".redact-tmp"
         with open(tmp, "wb") as f:
@@ -65,24 +129,57 @@ def redact_file(path):
     return n
 
 
+def allowed(path):
+    """True when the file may leave the box: an allowlisted extension AND text (no NUL in the first 8 KiB)."""
+    return path.lower().endswith(ALLOW_EXT) and not is_binary(path)
+
+
 def main(argv):
-    if not argv:
-        print("usage: redact.py <file or directory>...", file=sys.stderr)
+    values_file, users, enforce, paths = None, ("admin",), False, []
+    it = iter(argv)
+    for a in it:
+        if a == "--values-file":
+            values_file = next(it, None)
+        elif a == "--users":
+            users = tuple(x for x in (next(it, "") or "").split(",") if x)
+        elif a == "--enforce":
+            enforce = True
+        else:
+            paths.append(a)
+    if not paths:
+        print("usage: redact.py [--values-file F] [--users a,b] [--enforce] <file or directory>...", file=sys.stderr)
         return 2
-    files, total, changed = 0, 0, 0
-    for p in argv:
+    forms = ()
+    if values_file:
+        try:
+            forms = all_forms(load_values(values_file), users)
+        except (OSError, ValueError) as e:
+            print("redact: STOP: %s" % e, file=sys.stderr)
+            return 2
+    files, total, changed, dropped = 0, 0, 0, {}
+    for p in paths:
         if not os.path.exists(p):
             print("redact: STOP: no such path %s" % p, file=sys.stderr)
             return 2
-        paths = [p] if os.path.isfile(p) else [os.path.join(d, n) for d, _ds, ns in os.walk(p) for n in ns]
-        for f in paths:
+        paths_ = [p] if os.path.isfile(p) else [os.path.join(d, n) for d, _ds, ns in os.walk(p) for n in ns]
+        for f in paths_:
             if os.path.islink(f) or not os.path.isfile(f):
+                if enforce and os.path.islink(f):
+                    os.unlink(f)
+                    dropped["(symlink)"] = dropped.get("(symlink)", 0) + 1
+                continue
+            if enforce and not allowed(f):
+                ext = os.path.splitext(f)[1].lower() or "(none)"
+                os.unlink(f)
+                dropped[ext] = dropped.get(ext, 0) + 1
                 continue
             files += 1
-            n = redact_file(f)
+            n = redact_file(f, forms)
             total += n
             changed += 1 if n else 0
     print("redact: %d credential matches redacted in %d of %d files" % (total, changed, files))
+    if dropped:
+        print("redact: refused to ship (not an allowlisted text file), deleted: %s" % ", ".join("%s x%d" % kv for kv in sorted(dropped.items())))
     return 0
 
 
