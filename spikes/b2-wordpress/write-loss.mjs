@@ -34,6 +34,18 @@ function lossKindHeaders(kind) {
 	if (kind === 'internal') return { 'x-platform-error': 'internal' };
 	return { 'x-isolate-reset': kind === 'storage' ? 'storage' : 'memory' };
 }
+/**
+ * #1617: the kind of a write-loss the OBJECT answered, read from the markers the object put on it (lossKindHeaders): a memory
+ * or storage reset carries x-isolate-reset; an internal-kind loss (run ended, frame-close, request killed) carries
+ * x-platform-error: internal and no x-isolate-reset. Anything unmarked is internal: the front Worker never invents a memory reset.
+ * @param {{ get(name: string): string | null }} headers
+ */
+export function lossKindOf(headers) {
+	const reset = headers.get('x-isolate-reset');
+	if (reset === 'storage') return 'storage';
+	if (reset === 'memory') return 'memory';
+	return 'internal';
+}
 /** The #352 answer when the frame is proven rolled back: still a 500, never a 302 with half a save. */
 export function rolledBackResponse(json = false, kind = 'memory', undone = 0) {
 	const headers = {
