@@ -136,3 +136,11 @@ are the instrument, and the report says so. A row that says media works names th
   `DELETE FROM wp_woocommerce_tax_classes`, a table WooCommerce has not created since 3.7 (`wc_tax_rate_classes`). The
   reset goes on and answers 200, and its `TRUNCATE TABLE` works on our SQLite (measured locally, 2026-11-16).
 - **Upstream's `image-01.png` is a JPEG,** so WordPress stores it as `image-01.jpg`, on stock too. Match it by stem.
+
+## The WfP b-dosql run on one throwaway box (`box-job.sh`, #1593)
+
+`tests/conformance/box-job.sh` is the job script of one `deploy/box/box.py create <run> box-job.sh --creds` box (Ubuntu 24.04, `vhp-8c-16gb-amd`; set `PF_SHA`; creds: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BROWSER_RUN_TOKEN`). It builds two WfP b-dosql conformance sites, runs wp on the sample store, then wc and wc-api on a fresh store, all on Browser Run at 1 worker, then removes both sites. Four things the first run of it taught (hb1202):
+- the box needs `php-sqlite3` (the sample store import) and `php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql` (the wc `composer install` fails on a lock-file mismatch without them);
+- the wp build names `wp wc` (`prepare-content.sh <dir> wp wc`), or the wp seed refuses: the WooCommerce test plugins are not in the build;
+- on a FRESH store, `SEED_RESET_STORE=1` calls `wc-cleanup/v1/reset` before the seed activates `woocommerce-cleanup`, and it answers 404. The job runs a seed with no reset first (`preseed`). That is a different condition from a bare seed with a reset: say which one a row used;
+- seed directories are named per label and site, so a second arm on the same site seeds from its newest login.
