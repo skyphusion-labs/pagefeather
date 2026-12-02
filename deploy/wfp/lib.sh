@@ -379,7 +379,7 @@ lazy_cache_var() {
   echo "LAZY_CACHE_MB = \"$((10#$v))\""
 }
 # LAZY_ARENA (#394 step 2): "on" inflates bundle files into ONE reused arena per isolate instead of a
-# new buffer per file (index.js, inflate-arena.mjs); off or unset keeps today's path. LAZY_ARENA_MB sizes
+# new buffer per file (index.js, inflate-arena.mjs); ON by default since hb1202 #1607 (unset renders nothing and the runtime takes the default), `off` opts out. LAZY_ARENA_MB sizes
 # the arena (an integer 1 to 64; unset: the LAZY_CACHE_MB size). Read from the run's environment only.
 lazy_arena_var() {
   case "${LAZY_ARENA:-}" in

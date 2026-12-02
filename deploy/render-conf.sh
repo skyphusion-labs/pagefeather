@@ -134,7 +134,7 @@ render_conf() {
   # #598: b-dosql's two pack vars, from the ONE rule deploy/wfp renders them with (the config hash follows the flags).
   if [ "$VARIANT" = b-dosql ]; then opcache_remote_var || return 1; site_remote_var || return 1; fi
   # #1022: the recycle line and memory reuse on the DO tiers (a-settings.sh). Nothing when unset.
-  case "$VARIANT" in b-dosql|b-do) dosql_mem_vars || return 1 ;; esac
+  case "$VARIANT" in b-dosql|b-do) dosql_mem_vars || return 1; lazy_arena_line ;; esac # hb1202 #1607: variant a gets it from a-vars-toml.mjs
   [ "$VARIANT" != a ] || a_overflow_vars
   [ "$VARIANT" != a ] || a_cron_vars
   # #1310 route (b), rollins's engine half (#1325): on a namespace script no Cron Trigger fires, so each isolate kicks the cron

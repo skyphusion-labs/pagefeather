@@ -74,6 +74,8 @@
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/memory-reuse.sh" # #603: one rule with deploy/wfp/lib.sh
 # shellcheck source=SCRIPTDIR/db-query-timeout.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/db-query-timeout.sh" # #1364: DB_QUERY_TIMEOUT_MS
+# shellcheck source=SCRIPTDIR/lib/lazy-arena.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/lazy-arena.sh" # hb1202 #1607: LAZY_ARENA, the opt-out
 # shellcheck source=SCRIPTDIR/lib/remote-packs.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/remote-packs.sh" # #598: the b-dosql packs, one rule with deploy/wfp/lib.sh
 
@@ -91,6 +93,9 @@ a_settings_check() {
       [ -z "${!v:-}" ] || { echo "$v is for variant a only (deploy/wfp has its own settings for b-dosql)" >&2; return 2; }
     done
   fi
+  # hb1202 #1607: the arena opt-out is an engine setting (variants a, b-dosql, b-do); c1 runs no PHP runtime.
+  if [ "$variant" = c1 ] && [ -n "${LAZY_ARENA:-}" ]; then echo "LAZY_ARENA is for variant a, b-dosql or b-do only" >&2; return 2; fi
+  lazy_arena_check || return 2
   # #1364: the per-query bound. Unset keeps the engine's 30 s. A bad value stops the deploy.
   if [ "$variant" = a ]; then db_query_timeout_check || return 2; fi
   # #1022: the recycle line and memory reuse are engine settings, so b-dosql and b-do take them too, through the

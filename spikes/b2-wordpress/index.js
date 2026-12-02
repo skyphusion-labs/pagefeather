@@ -794,10 +794,10 @@ function zipEntries(zip) {
 // post-new died 60 of 100 rounds against 82 of 100 at 8, with boot time and inflates per boot unchanged
 // (repeat pair, 2026-11-13/14, #394 issuecomment-6868335297). LAZY_CACHE_MB overrides (#218).
 let LAZY_CACHE_BYTES = 2 * 1024 * 1024;
-// #394 step 2 (LAZY_ARENA=on, off by default): inflate into ONE reused arena per isolate instead of a
+// #394 step 2 (LAZY_ARENA, ON by default since hb1202 #1607; LAZY_ARENA=off opts out): inflate into ONE reused arena per isolate instead of a
 // new buffer per file (inflate-arena.mjs). LAZY_ARENA_MB sizes it (default: LAZY_CACHE_BYTES).
 let inflateArena = null;
-function arenaOn() { return !!(ENV && ENV.LAZY_ARENA === 'on'); }
+function arenaOn() { return !(ENV && ENV.LAZY_ARENA === 'off'); }
 function getArena() {
 	if (!inflateArena) {
 		const mb = Number(ENV && ENV.LAZY_ARENA_MB);
