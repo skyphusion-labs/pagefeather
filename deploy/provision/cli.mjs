@@ -288,6 +288,7 @@ async function buildCfg(parsed, env) {
       enable: bDosqlEnabledIntegrations(env),
       ...pageCacheInputs(env),
       ...objectTimeInputs(env),
+      ...lazyArenaInputs(env), // #1611: the opt-out reaches a b-dosql site, not only kind a
     };
     return {
       ...common, kind: 'wp', mainModule: env.WP_MAIN || 'index.js',
