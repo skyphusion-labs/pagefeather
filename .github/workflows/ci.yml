@@ -388,7 +388,7 @@ jobs:
         # write-loss.mjs: a 500 "may have been saved", no Retry-After, no Set-Cookie, on both reset paths; GET and HEAD keep the #349 retry.
         run: node --test spikes/b2-wordpress/tests/write-loss.test.mjs
       - name: b-dosql the front keeps the object's write-loss kind, no false memory label (issue #1617)
-        run: node --test spikes/b2-wordpress/tests/loss-kind.test.mjs
+        run: node --test spikes/b2-wordpress/tests/loss-kind.test.mjs spikes/b2-wordpress/tests/front-refused.test.mjs
       - name: b-dosql a request with lost writes holds its mail (issue #368)
         run: node --test spikes/b2-wordpress/tests/request-mail-hold.test.mjs
       - name: b-dosql bundle file trace, route classes (issue #394 M0)

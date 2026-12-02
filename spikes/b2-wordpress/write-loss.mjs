@@ -46,6 +46,20 @@ export function lossKindOf(headers) {
 	if (reset === 'memory') return 'memory';
 	return 'internal';
 }
+/**
+ * #1631 (RV-1622 N1): whether the front Worker asks the new isolate if the object's answer was rolled back (#352) and may then
+ * rewrite it as "Nothing was saved. You can try again". That is only for a 500 write-loss answer the object left open. A refused
+ * write or read (x-sql-refused, #1579, #836) is the object's own final answer: the same statement is refused again, so a retry
+ * label is wrong and the header is dropped by the rewrite. It passes through unchanged.
+ * @param {number} status
+ * @param {{ get(name: string): string | null }} headers
+ */
+export function frontProbesAnswer(status, headers) {
+	const wl = headers.get('x-write-loss');
+	if (status !== 500 || !wl || wl === 'rolled-back') return false;
+	if (headers.get('x-sql-refused')) return false;
+	return true;
+}
 /** The #352 answer when the frame is proven rolled back: still a 500, never a 302 with half a save. */
 export function rolledBackResponse(json = false, kind = 'memory', undone = 0) {
 	const headers = {

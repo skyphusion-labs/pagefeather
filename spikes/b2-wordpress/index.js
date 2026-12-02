@@ -41,7 +41,7 @@ import { createTrace as createQueryTrace } from './qtrace.mjs';
 import { asyncEmailDefine } from './async-email-wiring.mjs';
 import { hostIsPublic } from './dns-public.mjs';
 import { hposCacheDefine } from './woo-hpos-cache.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, lossKindOf, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, lossKindOf, frontProbesAnswer, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
 import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
@@ -4728,7 +4728,7 @@ async function toPhpObjectCall(req, env, url, ctx, target, callId) {
 	const r = res.r;
 	// #352: the object answered write-loss itself (its storage failed after a reset, PHP ran on): the frame
 	// was left open in storage; ask the new isolate whether it was rolled back.
-	if (pfReq && r.status === 500 && r.headers.get('x-write-loss') && r.headers.get('x-write-loss') !== 'rolled-back') {
+	if (pfReq && frontProbesAnswer(r.status, r.headers)) { // #1631: a refused write or read keeps its own answer
 		const fr = await frameProbe(env, name, pfReq);
 		console.log(JSON.stringify({ m: 'frame-probe', phase: 'object-answered', state: fr ? fr.state : null, points: fr ? fr.points : null }));
 		if (frameProvesRollback(fr)) {
