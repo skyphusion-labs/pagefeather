@@ -48,7 +48,11 @@ Read the table this way:
 
 ### The built-in database with WooCommerce: a stated limit
 
-On the built-in database (b-dosql) with WooCommerce, a write-heavy request, or a heavy read on a store with orders, can make the platform reset the Durable Object. The request then fails with a visible 500 (a `skyphusion_write_loss` answer that says what may have been saved). It does not answer success over a write that was lost; the tests that hold that line are in [#1582](https://github.com/skyphusion-labs/pagefeather/pull/1582). The resets themselves are not fixed ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). Reads on a real store are in the same class: on a store with orders, loading the WooCommerce admin dashboard alone met the reset class on most loads, in every mode we tried ([measured in #1572](https://github.com/skyphusion-labs/pagefeather/issues/1572#issuecomment-7321933064)). The cause we measured: a booted WooCommerce runtime starts near the platform's memory wall and a heavy request or cron action takes it over. The lazy-body engine does not help on this workload ([#1564](https://github.com/skyphusion-labs/pagefeather/pull/1564) stays held). A real store should use the MySQL tiers. The measured rates, as the windows ran:
+On the built-in database (b-dosql) with WooCommerce, a write-heavy request can still make the platform reset the Durable Object. The request then fails with a visible 500 (a `skyphusion_write_loss` answer that says what may have been saved). It does not answer success over a write that was lost; the tests that hold that line are in [#1582](https://github.com/skyphusion-labs/pagefeather/pull/1582).
+
+**What the sprint head (main `16ba925f9a0b`, [#1593](https://github.com/skyphusion-labs/pagefeather/issues/1593)) changed.** In the three windows below, no isolate memory reset happened, and 46 of 48 batch writes answered ok (the three main windows before it: 38 of 48). On a store with 900 orders, the three admin screens (dashboard, orders, products) measured warm, boots included, 36 loads each, have a p50 of about 1 s and a p95 under 5 s (the `#1593 item 4` rows in [results](docs/results.md); the document request only, not a browser's full load).
+
+**What is still true.** The first 50-product batch of a window failed in 2 of the 3 windows, each time with a storage reset (the second 50-product batch passed). A runtime that boots on every load (the cold worst case) has a p50 of 3.4 to 3.8 s on those screens, and 5 of 108 cold loads failed. A booted WooCommerce runtime still sits near 95 MiB of wasm, and a retired runtime beside a new boot can still stack past the platform's memory wall ([#598](https://github.com/skyphusion-labs/pagefeather/issues/598)); the cut of 20 MiB or more from the boot heap (item 2 of #1593) is not met. The lazy-body engine does not help on this workload ([#1564](https://github.com/skyphusion-labs/pagefeather/pull/1564) stays held). A real store should use the MySQL tiers. The measured windows:
 
 <!-- limit:begin run=#1572 -->
 | Window | Plan | Date (UTC) | Batch writes answered ok | write-loss events | Isolate resets |
@@ -59,6 +63,9 @@ On the built-in database (b-dosql) with WooCommerce, a write-heavy request, or a
 | lazy engine window 1 | Paid (WfP, b-dosql) | 2026-12-01 | 2 of 16 | 14 | 5 |
 | lazy engine window 2 | Paid (WfP, b-dosql) | 2026-12-01 | 0 of 16 | 16 | 4 |
 | lazy engine window 3 | Paid (WfP, b-dosql) | 2026-12-01 | 1 of 16 | 15 | 8 |
+| sprint head window 1 | Paid (WfP, b-dosql) | 2026-12-02 | 16 of 16 | 0 | 0 |
+| sprint head window 2 | Paid (WfP, b-dosql) | 2026-12-02 | 15 of 16 | 1 | 1 |
+| sprint head window 3 | Paid (WfP, b-dosql) | 2026-12-02 | 15 of 16 | 1 | 1 |
 
 One window is 16 batch product creates on one throwaway site. Run #1572. Build ids, the protocol and the raw lines: [results](docs/results.md).
 <!-- limit:end -->
