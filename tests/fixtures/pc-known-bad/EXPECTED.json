@@ -1,0 +1,9 @@
+{
+  "_written": "2026-12-02, before any run (TM-PC1202 MUST 7). The fixture fatals on activation after one read-only statement that SQLite cannot run.",
+  "_why": {
+    "b-dosql": "The statement fails on SQLite, so the window has statement-failure or sql-refused AND a php-fatal. sql is first in the rule order, so the cause is sql.",
+    "a": "On MySQL the statement RUNS and returns, so the window has only the php-fatal. No class above ours-other fits it. plugin needs a proof on stock WordPress that the harness cannot make, so it is not used."
+  },
+  "b-dosql": { "verdict": "breaks", "cause": "sql" },
+  "a": { "verdict": "breaks", "cause": "ours-other" }
+}
