@@ -122,7 +122,9 @@ const DOCROOT = '/wordpress';
 // php-wasm's defaults keep OPcache on with a file cache in PHP's in-memory
 // filesystem. That saves recompiling about 500 scripts per request (CPU), at
 // the cost of JS memory. Override through PHP_INI.
-const INI_DEFAULTS = {};
+// #1636 (TM-WC1202-T15): a stack trace carries no argument values. The php-fatal event line carries the start of PHP's
+// trace, and a frame's arguments are the one place a request value could ride into the operator's logs.
+const INI_DEFAULTS = { 'zend.exception_ignore_args': 'On' };
 // WebAssembly memory never shrinks. Past the recycle line, boot a fresh runtime for the next request.
 // OPcache shared memory (48 MB since #394) is part of it. Measured 2026-11-04 on Paid:
 // 81 MiB after the first page with OPcache on. The line is recycle-line.mjs's: RECYCLE_WASM_MIB, default
