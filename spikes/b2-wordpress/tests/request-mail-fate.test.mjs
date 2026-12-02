@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createMailGate, failedAnswerCount } from '../mail-gate.mjs';
+import { createMailGate, failedAnswerCount, holdPending } from '../mail-gate.mjs';
 import { heldRequestMail, resetFailures, platformFailures, readRefusal, writeRefusal } from '../write-loss.mjs';
 
 const MAILS = () => [{ to: ['a@example.com'], subject: 'Password Reset Request', as_action: 0 }];
@@ -15,18 +15,18 @@ const INSERT = 'INSERT INTO wp_users (user_login) VALUES (?)';
 const SELECT = 'SELECT option_value FROM wp_options WHERE option_name = ?';
 
 // A request's gate over a counting send binding.
-function rig() {
-	let pending = MAILS();
+function rig(list = { pending: MAILS() }) {
 	const sent = [];
 	const events = [];
+	const waited = [];
 	const gate = createMailGate({
-		peek: () => pending,
-		clear: () => { pending = []; },
-		send: () => { if (!pending.length) return null; const l = pending; pending = []; return Promise.resolve(sent.push(...l)); },
-		waitUntil: () => {},
+		peek: () => list.pending,
+		clear: () => { list.pending = []; },
+		send: () => { if (!list.pending.length) return null; const l = list.pending; list.pending = []; return Promise.resolve(sent.push(...l)); },
+		waitUntil: (p) => waited.push(p),
 		log: (e) => events.push(e),
 	});
-	return { gate, sent, events, pending: () => pending };
+	return { gate, sent, events, waited, list, pending: () => list.pending };
 }
 // handle()'s decision, as index.js writes it: the numeric loss, then the answered-failure count.
 function decide(failures, { sentOnce = false } = {}) {
@@ -78,6 +78,7 @@ test('#1633 row: frame close fails (#1576): the fault fires, 0 mails sent, one e
 	// the fault: txnEndStrict failed, the request answers 500. index.js calls hold at that return.
 	assert.equal(r.gate.hold('frame-close', { method: 'POST', path: '/wp-login.php' }), 1);
 	assert.equal(r.gate.release(), false, 'a later release has nothing to send');
+	assert.equal(r.pending().length, 0, 'the held mail is GONE from the list, so a later cron drain finds nothing (RV-1642 B2)');
 	assert.equal(r.sent.length, 0, '0 mails to the send binding');
 	assert.equal(r.events.length, 1);
 	assert.equal(r.events[0]['@event'], 'email-held');
@@ -88,6 +89,7 @@ test('#1633 row: the run ended (#1571), before or after handle returned: held', 
 		const r = rig();
 		if (where === 'epoch-mismatch') r.gate.defer();
 		assert.equal(r.gate.hold('run-ended', { method: 'POST', path: '/x' }), 1, where);
+		assert.equal(r.pending().length, 0, where + ': the list is empty after the hold');
 		assert.equal(r.sent.length, 0, where);
 		assert.equal(r.events[0].why, 'run-ended');
 	}
@@ -97,6 +99,7 @@ test('#1633 row: the kill seam throws after handle (#1580): the finally holds a 
 	r.gate.defer();
 	// index.js finally: if (gate.deferred) hold('threw')
 	if (r.gate.deferred) r.gate.hold('threw', { method: 'POST', path: '/x' });
+	assert.equal(r.pending().length, 0, 'the list is empty after the hold');
 	assert.equal(r.sent.length, 0);
 	assert.equal(r.events[0].why, 'threw');
 });
@@ -104,6 +107,8 @@ test('#1633 the success path: after the frame closed the deferred mail is releas
 	const r = rig();
 	r.gate.defer();
 	assert.equal(r.gate.release(), true);
+	assert.equal(r.waited.length, 1, 'the send promise was handed to waitUntil (RV-1642 G1)');
+	await r.waited[0];
 	assert.equal(r.sent.length, 1);
 	assert.equal(r.gate.release(), false, 'not sent twice');
 	assert.equal(r.events.length, 0, 'no hold event on a success');
@@ -125,4 +130,44 @@ test('#1633 index.js: the object fetch creates a gate, holds on every failure re
 	const holdAt = src.indexOf("ctx.mailGate.hold('frame-close'");
 	const relAt = src.indexOf('ctx.mailGate.release();');
 	assert.ok(holdAt > 0 && relAt > holdAt, 'the release comes after the frame-close failure return');
+});
+
+// RV-1642 B1: pendingEmails is the ISOLATE's list. A run the lock ended settles late, when the next run can already hold the list.
+test('#1633 B1: an ended run\'s LATE settle does not clear the next request\'s mail (two gates over one list)', async () => {
+	const list = { pending: [] };
+	const A = rig(list);
+	const B = rig(list);
+	list.pending = MAILS(); // A called wp_mail, stalled, and was ended by the lock; abandonRun held A's mail (below), so the list is empty
+	assert.equal(holdPending({ peek: () => list.pending, clear: () => { list.pending = []; }, log: () => {} }, 'run-ended', {}), 1, 'abandonRun holds the ended run\'s mail where it is ended');
+	assert.equal(list.pending.length, 0);
+	list.pending = [{ to: ['b@example.com'], subject: 'B: password reset', as_action: 0 }]; // B runs, calls wp_mail
+	B.gate.defer();
+	A.gate.defer();
+	// A wakes late (RunEnded): the epoch moved, so it does not own the list.
+	assert.equal(A.gate.hold('run-ended', { path: '/a' }, { owns: false }), 0, 'a late hold of an ended run logs and clears nothing');
+	assert.equal(A.events.length, 0);
+	assert.equal(list.pending.length, 1, 'B\'s mail is still in the list');
+	assert.equal(B.gate.release(), true);
+	await B.waited[0];
+	assert.equal(B.sent.length, 1, 'B\'s mail is sent exactly once');
+	assert.equal(B.events.length, 0);
+});
+test('#1633 B1: the OLD shape (a late hold that owns the list) drops the next request\'s mail: the fault, shown', () => {
+	const list = { pending: [{ to: ['b@example.com'], subject: 'B: password reset', as_action: 0 }] };
+	const A = rig(list);
+	A.gate.defer();
+	assert.equal(A.gate.hold('run-ended', { path: '/a' }), 1, 'owns by default: it clears B\'s mail');
+	assert.equal(list.pending.length, 0);
+	assert.equal(A.events[0].subject, 'B: password reset');
+});
+test('#1633 B1: an ended run\'s mail is held in abandonRun, so a cron drain cannot send it', () => {
+	const at = src.indexOf('async function abandonRun(');
+	const body = src.slice(at, src.indexOf('phpLock.forceRelease({ epoch: runEpoch });', at));
+	assert.match(body, /runEpoch\+\+;\n\tholdEndedRunMail\(\);/, 'held right after the epoch moves, before any await');
+	assert.match(src, /holdPending\(\{ peek: \(\) => pendingEmails, clear: \(\) => \{ pendingEmails = \[\]; \}/);
+});
+test('#1633 B1: the late paths do not own the list when the epoch moved', () => {
+	assert.match(src, /ctx\.mailGate\.hold\(e && e\.runEnded \? 'run-ended' : 'threw', \{ method: req\.method, path: url\.pathname \}, \{ owns: myEpoch === runEpoch \}\)/);
+	assert.match(src, /ctx\.mailGate\.hold\('run-ended', \{ method: req\.method, path: url\.pathname \}, \{ owns: false \}\)/);
+	assert.match(src, /if \(ctx\.mailGate\.deferred\) ctx\.mailGate\.hold\('threw', \{ method: req\.method, path: url\.pathname \}, \{ owns: myEpoch === runEpoch \}\)/);
 });

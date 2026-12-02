@@ -10,6 +10,17 @@
 import { heldRequestMail } from './write-loss.mjs';
 
 /**
+ * Hold every collected mail: one email-held event each (why: run-ended, frame-close, threw), then drop the list. The list is
+ * the ISOLATE's (index.js pendingEmails), so only the run that owns it may call this (RV-1642 B1). Returns the events logged.
+ */
+export function holdPending({ peek, clear, log }, why, req = {}) {
+	const plan = heldRequestMail(peek(), 1, { ...req, why });
+	for (const e of plan.events) log(e);
+	clear();
+	return plan.events.length;
+}
+
+/**
  * One gate per object request. Adapters keep it pure and testable:
  *   peek()  the collected mails, clear()  drop them, send()  the send promise (or null), waitUntil(p).
  */
@@ -27,13 +38,13 @@ export function createMailGate({ peek, clear, send, waitUntil, log }) {
 			if (p) waitUntil(p);
 			return true;
 		},
-		/** The request failed (why: run-ended, frame-close, threw): every collected mail is held, one event each. */
-		hold(why, req = {}) {
+		/**
+		 * The request failed: hold every collected mail. owns: false for a run the lock ENDED (#1571): its mail was held where it
+		 * was ended (abandonRun), the list now belongs to whoever holds the lock, and a late settle must not touch it.
+		 */
+		hold(why, req = {}, { owns = true } = {}) {
 			deferred = false;
-			const plan = heldRequestMail(peek(), 1, { ...req, why });
-			for (const e of plan.events) log(e);
-			clear();
-			return plan.events.length;
+			return owns ? holdPending({ peek, clear, log }, why, req) : 0;
 		},
 	};
 }

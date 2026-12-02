@@ -43,7 +43,7 @@ import { hostIsPublic } from './dns-public.mjs';
 import { hposCacheDefine } from './woo-hpos-cache.mjs';
 import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
-import { createMailGate, failedAnswerCount } from './mail-gate.mjs'; // #1633: a request's mail is decided after its last failure point
+import { createMailGate, failedAnswerCount, holdPending } from './mail-gate.mjs'; // #1633: a request's mail is decided after its last failure point
 import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
 import { createHeapReader, heapMiB } from './heap-reading.mjs'; // hb1202 (#1591): the live malloc heap, operator only
@@ -627,8 +627,15 @@ function runEndedResponse(req, url) {
 	console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'internal', phase: 'run-ended', method: req.method, path: url.pathname, failed: 'unknown', answered: wl.status, ...callTag(null) }));
 	return new Response(wl.body, { status: wl.status, headers: wl.headers });
 }
+// #1633 (RV-1642 B1): the mail of a run the lock ENDS is held where it is ended. pendingEmails is the isolate's, and one PHP run holds the
+// lock at a time, so at this point the list is the ended run's own: no cron drain (the alarm, /_runcron) can send it, and the run's late
+// settle (RunEnded in the fetch) must not touch the list, which by then may be the NEXT run's.
+function holdEndedRunMail() {
+	return holdPending({ peek: () => pendingEmails, clear: () => { pendingEmails = []; }, log: (e) => console.log(JSON.stringify(e)) }, 'run-ended', {});
+}
 async function abandonRun(info = {}) {
 	runEpoch++;
+	holdEndedRunMail();
 	let rb = null;
 	try { rb = undoLog && sqlDb ? undoLog.rollbackFrame(sqlDb, sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 	try { if (undoLog) await undoLog.finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
@@ -4250,11 +4257,11 @@ export class PhpRuntime extends DurableObject {
 				try {
 					res = await handle(req, env, url, spikeOk, maxBody, ctx);
 				} catch (e) {
-					ctx.mailGate.hold(e && e.runEnded ? 'run-ended' : 'threw', { method: req.method, path: url.pathname }); // #1633
+					ctx.mailGate.hold(e && e.runEnded ? 'run-ended' : 'threw', { method: req.method, path: url.pathname }, { owns: myEpoch === runEpoch }); // #1633: an ended run's mail was held in abandonRun
 					if (e && e.runEnded) return runEndedResponse(req, url);
 					throw e;
 				}
-				if (myEpoch !== runEpoch) { ctx.mailGate.hold('run-ended', { method: req.method, path: url.pathname }); return runEndedResponse(req, url); } // #1633 // bd1201 (#1571): ended while it ran; its frame is the lock's to undo, never closed here
+				if (myEpoch !== runEpoch) { ctx.mailGate.hold('run-ended', { method: req.method, path: url.pathname }, { owns: false }); return runEndedResponse(req, url); } // #1633: the list is the new run's now // bd1201 (#1571): ended while it ran; its frame is the lock's to undo, never closed here
 				// bd1201 (#1580): the kill seam. The object dies here, after PHP answered and before the frame closes, once per call id.
 				if (killMsg) { const m = killMsg; killMsg = null; endFailOn = true; throw new Error(m); }
 				if (realTxn) {
@@ -4277,7 +4284,7 @@ export class PhpRuntime extends DurableObject {
 				} catch {}
 				return res;
 			} finally {
-				if (ctx.mailGate.deferred) ctx.mailGate.hold('threw', { method: req.method, path: url.pathname }); // #1633: a throw after handle (the kill seam)
+				if (ctx.mailGate.deferred) ctx.mailGate.hold('threw', { method: req.method, path: url.pathname }, { owns: myEpoch === runEpoch }); // #1633: a throw after handle (the kill seam)
 				turnstileSlot.clear();
 				faultPending = false; // #730: never carried to the next request
 				if (!sqlFailCron) sqlFailAt = null; // #766: nor this (bd1201: unless the cron seam keeps it for the next leg)
