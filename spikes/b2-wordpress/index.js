@@ -4284,8 +4284,8 @@ export class PhpRuntime extends DurableObject {
 				} catch {}
 				return res;
 			} finally {
-				if (ctx.mailGate.deferred) ctx.mailGate.hold('threw', { method: req.method, path: url.pathname }, { owns: myEpoch === runEpoch }); // #1633: a throw after handle (the kill seam)
 				turnstileSlot.clear();
+				if (ctx.mailGate.deferred) ctx.mailGate.hold('threw', { method: req.method, path: url.pathname }, { owns: myEpoch === runEpoch }); // #1633: a throw after handle (the kill seam)
 				faultPending = false; // #730: never carried to the next request
 				if (!sqlFailCron) sqlFailAt = null; // #766: nor this (bd1201: unless the cron seam keeps it for the next leg)
 				sqlFailCron = sqlFailAt !== null && sqlFailCron; // kept only while armed and unconsumed
