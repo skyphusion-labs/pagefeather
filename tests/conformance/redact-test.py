@@ -25,4 +25,75 @@ ok("a clean text is unchanged", redact.redact_text(clean) == (clean, 0))
 cook = "\n".join(l for l in dirty.splitlines() if "ookie" in l)
 c1, _ = redact.redact_text(cook); c2, m = redact.redact_text(c1)
 ok("redacting a cookie line twice changes nothing more", c2 == c1 and m == 0)
+# ---- #1630 / TM-WC1202 T14: the config-echo shape, mask by value in four encodings, the allowlist ----
+import base64, json, tempfile, urllib.parse, shutil
+echo = ("{ user: 'admin', password: 'DUMMYsitePW12345', \"password\":\"DUMMYsitePW12345\", admin_password=DUMMYsitePW12345, "
+        "spike_token: 'DUMMYtok98765' }\nGET /wc/v3/orders?consumer_key=ck_DUMMYkey123&consumer_secret=cs_DUMMYsec123\n"  # gitleaks:allow (a planted fake)
+        "{\"body\":\"{\\\"password\\\":\\\"DUMMYsitePW12345\\\"}\"}\n")
+eo, en = redact.redact_text(echo)
+ok("the password config-echo shape and its quoted-key, = and query variants are masked", en >= 7 and "DUMMY" not in eo)
+ok("the key names stay", "password: '***'" in eo and "consumer_key=***" in eo)
+ok("a second pass changes nothing (the shape is idempotent)", redact.redact_text(eo) == (eo, 0))
+ok("URL userinfo redaction is idempotent", redact.redact_text("https://admin:***@h/x") == ("https://admin:***@h/x", 0))
+ok("a clean line with the word password in a sentence is unchanged", redact.redact_text("the password field is empty") == ("the password field is empty", 0))
+V = 'Pw"s/p+q=x9_Z'
+forms = redact.all_forms([V])
+for label, enc in (("raw", V), ("url-encoded", urllib.parse.quote(V, safe="")), ("url-plus", urllib.parse.quote_plus(V)),
+                   ("json-escaped", json.dumps(V)[1:-1]), ("base64", base64.b64encode(V.encode()).decode()),
+                   ("base64 admin:value (Basic)", base64.b64encode(("admin:" + V).encode()).decode()),
+                   ("base64 unpadded", base64.b64encode(V.encode()).decode().rstrip("="))):
+    t, k = redact.mask_values("x %s y" % enc, forms)
+    ok("by value: the %s form is masked" % label, k >= 1 and enc not in t)
+# RV-1629b B3b: base64 of user:value for ANY user name and ANY following text (every alignment), standard and urlsafe
+miss = []
+for ulen in range(0, 10):
+    for tail in ("", "x", "xy", "xyz", "\n"):
+        for enc in (base64.b64encode, base64.urlsafe_b64encode):
+            w = enc((("u" * ulen + ":" if ulen else "") + V + tail).encode()).decode()
+            t, k = redact.mask_values("tok %s end" % w, forms)
+            if not k or any(c in t for c in redact.b64_alignments(V)):
+                miss.append((ulen, tail, enc.__name__))
+ok("by value: base64 of <user>:value is masked for user lengths 0-9 and every following text (%d misses)" % len(miss), not miss)
+# RV-1629c N1: a value whose base64 has "+" and "/" in it, so the standard and the urlsafe text DIFFER (the canaries above have
+# none, so a missing urlsafe alphabet stayed green). The text carries ONLY the urlsafe form (or only the standard one).
+W = "ab>>?>>?cd>>??>x9Zq"
+for ulen in (0, 1, 2):
+    std = base64.b64encode((("u" * ulen) + W).encode()).decode()
+    usf = base64.urlsafe_b64encode((("u" * ulen) + W).encode()).decode()
+    assert ("+" in std or "/" in std) and std != usf, "the test value must have different alphabets"
+    wf = redact.all_forms([W])
+    for label, w in (("standard", std), ("urlsafe", usf)):
+        t, k = redact.mask_values("tok %s end" % w, wf)
+        ok("by value: the %s base64 of a value with + and / (prefix %d) is masked" % (label, ulen), k >= 1 and not any(c in t for c in redact.b64_alignments(W)))
+ok("by value: base64 of shopmgr:value (a 7-byte user, not 3n with its colon) is masked", redact.mask_values("A " + base64.b64encode(("shopmgr:" + V).encode()).decode(), forms)[1] >= 1)
+ok("by value: a text without the value is unchanged", redact.mask_values("nothing here", forms) == ("nothing here", 0))
+try:
+    redact.load_values("/dev/null"); short_ok = True
+except ValueError:
+    short_ok = False
+ok("an empty values file loads (no values)", short_ok)
+d = tempfile.mkdtemp(prefix="redact-test-")
+try:
+    vf = os.path.join(d, "v"); open(vf, "w").write(V + "\n")
+    out = os.path.join(d, "out"); os.mkdir(out)
+    open(os.path.join(out, "a.log"), "w").write("seen %s here\n" % base64.b64encode(("admin:" + V).encode()).decode())
+    open(os.path.join(out, "trace.zip"), "wb").write(b"PK\x03\x04")
+    open(os.path.join(out, "state.dat"), "w").write("cookie jar\n")
+    open(os.path.join(out, "x.json"), "wb").write(b"\0{}")
+    os.symlink("/etc/hosts", os.path.join(out, "ln.log"))
+    os.symlink(d, os.path.join(out, "lndir"))          # N2: a symlink to a DIRECTORY
+    os.mkfifo(os.path.join(out, "pipe.log"))            # N2: a FIFO with an allowlisted name
+    rc = redact.main(["--values-file", vf, "--enforce", out])
+    left = sorted(os.listdir(out))
+    ok("--enforce keeps only the allowlisted text file", rc == 0 and left == ["a.log"])
+    ok("--enforce masked the value inside the kept file", V not in open(os.path.join(out, "a.log")).read() and "***" in open(os.path.join(out, "a.log")).read())
+    short = os.path.join(d, "short"); open(short, "w").write("abc\n")
+    ok("a secret shorter than 6 characters is refused (exit 2)", redact.main(["--values-file", short, out]) == 2)
+    ok("a missing values file is refused (exit 2)", redact.main(["--values-file", os.path.join(d, "none"), out]) == 2)
+    # without --enforce the old behaviour holds: a binary stays
+    open(os.path.join(out, "t2.zip"), "wb").write(b"PK")
+    redact.main([out])
+    ok("without --enforce a binary file stays (the collect step is unchanged)", os.path.exists(os.path.join(out, "t2.zip")))
+finally:
+    shutil.rmtree(d, ignore_errors=True)
 print("%d failing case(s)" % fails); sys.exit(1 if fails else 0)
