@@ -124,6 +124,42 @@ function skyphusion_mem_at( $hook, $first, $last ) {
 
 skyphusion_mem_mark( 'mu' );
 
+// hb1202 (#1603): in heap mode, a mark at the first five calls of each REST and WooCommerce product save hook, so the heap
+// growth of a batch create is named per hook and per product. Hook names only; each callback returns its first argument
+// untouched (a filter and an action both work). Off in every other mode: the default trace is unchanged.
+if ( $GLOBALS['skyphusion_mem']['heap'] ) {
+	$GLOBALS['skyphusion_mem']['n'] = array();
+	foreach ( array(
+		'rest_api_init',
+		'rest_pre_dispatch',
+		'rest_request_before_callbacks',
+		'woocommerce_rest_pre_insert_product_object',
+		'woocommerce_before_product_object_save',
+		'wp_insert_post_data',
+		'wp_insert_post',
+		'woocommerce_new_product',
+		'woocommerce_after_product_object_save',
+		'woocommerce_rest_insert_product_object',
+		'woocommerce_rest_prepare_product_object',
+		'rest_request_after_callbacks',
+		'rest_post_dispatch',
+	) as $skyphusion_mem_hook ) {
+		$GLOBALS['skyphusion_mem']['n'][ $skyphusion_mem_hook ] = 0;
+		add_filter(
+			$skyphusion_mem_hook,
+			function ( $v = null ) use ( $skyphusion_mem_hook ) {
+				$n = ++$GLOBALS['skyphusion_mem']['n'][ $skyphusion_mem_hook ];
+				if ( $n <= 5 ) {
+					skyphusion_mem_mark( 'r:' . $skyphusion_mem_hook . '#' . $n );
+				}
+				return $v;
+			},
+			PHP_INT_MIN,
+			1
+		);
+	}
+}
+
 // ---- hooks mode (#504) ------------------------------------------------------------------------
 // The name of a callback's owner: Class::method or the function name, with the WooCommerce
 // namespace prefix cut, or closure@<file name>. Never an argument or a value. The second item says

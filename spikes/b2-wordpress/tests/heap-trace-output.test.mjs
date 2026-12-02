@@ -136,4 +136,16 @@ test('the heap code in mem-trace.php names no value source either', () => {
 	assert.deepEqual([...block.matchAll(/\$GLOBALS\[\s*'([a-z_]+)'\s*\]/g)].map((m) => m[1]).filter((x, i, arr) => arr.indexOf(x) === i), ['wp_object_cache']);
 });
 
+test('the per-hook marks of a batch create (#1603) exist only in heap mode and pass the first argument through', () => {
+	const php = readFileSync(join(B2, 'php/mem-trace.php'), 'utf8');
+	const a = php.indexOf("if ( $GLOBALS['skyphusion_mem']['heap'] ) {\n\t$GLOBALS['skyphusion_mem']['n']"), b = php.indexOf('\n}\n', a);
+	assert.ok(a > 0 && b > a, 'the block is inside the heap-mode guard');
+	const block = php.slice(a, b);
+	assert.ok(/return \$v;/.test(block), 'the filter returns its first argument');
+	assert.ok(block.includes('$n <= 5'), 'at most five marks per hook');
+	for (const bad of ['$_SERVER', 'get_defined_constants', 'getenv', 'print_r', 'var_dump', 'wp_salt', 'get_option']) assert.ok(!block.includes(bad), bad);
+	const names = [...block.matchAll(/^\t\t'([a-z_]+)',$/gm)].map((x) => x[1]);
+	assert.ok(names.length >= 10 && names.every((n) => /^(rest_|woocommerce_|wp_insert_post)/.test(n)), 'hook names only');
+});
+
 test.after(() => rmSync(dir, { recursive: true, force: true }));
