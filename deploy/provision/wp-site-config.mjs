@@ -114,6 +114,16 @@ function assignObjectTime(vars, { objectCallDeadlineS, objectStartByS, objectDis
   if (v.objectDisconnectShed !== undefined) vars.OBJECT_DISCONNECT_SHED = v.objectDisconnectShed;
 }
 
+// LAZY_ARENA (hb1202 #1607): the inflate arena is ON by default in the Worker; the only scripted setting is the opt-out.
+// "on" or "off"; unset or empty adds no var (the default, on). Any other value throws, so a callers refuses it before IO.
+// Returns { lazyArena } or {}.
+export function lazyArenaInputs(env = {}) {
+  const raw = env.LAZY_ARENA;
+  if (raw === undefined || raw === null || raw === '') return {};
+  if (raw !== 'on' && raw !== 'off') throw new Error(`LAZY_ARENA must be on, off or unset, not ${raw}`);
+  return { lazyArena: raw };
+}
+
 // DB_QUERY_TIMEOUT_MS (#1364, #1359): how long one MySQL query may take, in ms.
 // Digits only, 1 to 600000. Unset adds no var (the engine default, 30 s). A bad
 // value throws, so the callers refuse before a bundle is read or an API call is
@@ -635,6 +645,8 @@ export function aVars({
   opcacheRemote, siteRemote,
   // #1364: the per-query bound. Unset adds no var.
   dbQueryTimeoutMs,
+  // hb1202 #1607: 'off' is the opt-out of the arena default. Unset adds no var.
+  lazyArena,
 } = {}) {
   if (!siteOrigin) throw new Error('aVars: siteOrigin is required (the site WP_HOME origin, issue #33)');
   const vars = {
@@ -683,6 +695,7 @@ export function aVars({
   if (dbQueryTimeoutMs !== undefined && dbQueryTimeoutMs !== null && dbQueryTimeoutMs !== '') {
     vars.DB_QUERY_TIMEOUT_MS = dbQueryTimeoutInputs({ DB_QUERY_TIMEOUT_MS: dbQueryTimeoutMs }).dbQueryTimeoutMs;
   }
+  if (lazyArena !== undefined && lazyArena !== null && lazyArena !== '') vars.LAZY_ARENA = lazyArenaInputs({ LAZY_ARENA: lazyArena }).lazyArena;
   return Object.entries(vars).map(([name, text]) => ({ type: 'plain_text', name, text }));
 }
 
@@ -704,7 +717,7 @@ export function aBindings({
   mailFrom, mailFromName, extra = [],
   wooActive, importPlugins, plugins, pageCacheProductTtl, store,
   objectCallDeadlineS, objectStartByS, objectDisconnectShed,
-  dbQueryTimeoutMs,
+  dbQueryTimeoutMs, lazyArena,
   siteName, siteTitle,
   opcacheRemote, siteRemote,
 } = {}) {
@@ -716,7 +729,7 @@ export function aBindings({
   // only if the caller already knows it (e.g. a re-provision passing the id).
   if (ocKvNamespaceId) ocKv.namespace_id = ocKvNamespaceId;
   return [
-    ...aVars({ siteOrigin, tablePrefix, hyperdriveSqlMode, objectCacheGroups, objectCacheTtl, lazyCacheMb, mailFrom, mailFromName, objectCacheVersions, wooHposCache, wooActive, importPlugins, plugins, pageCacheProductTtl, store, objectCallDeadlineS, objectStartByS, objectDisconnectShed, dbQueryTimeoutMs, siteName, siteTitle, opcacheRemote, siteRemote }),
+    ...aVars({ siteOrigin, tablePrefix, hyperdriveSqlMode, objectCacheGroups, objectCacheTtl, lazyCacheMb, mailFrom, mailFromName, objectCacheVersions, wooHposCache, wooActive, importPlugins, plugins, pageCacheProductTtl, store, objectCallDeadlineS, objectStartByS, objectDisconnectShed, dbQueryTimeoutMs, lazyArena, siteName, siteTitle, opcacheRemote, siteRemote }),
     { type: 'images', name: 'IMAGES' },
     { type: 'r2_bucket', name: 'MEDIA', bucket_name: mediaBucket },
     { type: 'hyperdrive', name: 'HYPERDRIVE', id: hyperdriveId },

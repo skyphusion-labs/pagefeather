@@ -807,6 +807,7 @@ jobs:
           node deploy/provision/tests/page-cache-product-test.mjs
           node deploy/provision/tests/object-time-test.mjs
           node deploy/provision/tests/db-query-timeout-test.mjs
+          node deploy/provision/tests/lazy-arena-test.mjs
           node deploy/provision/tests/a-cache-inputs-test.mjs
           node deploy/provision/tests/wp-site-config-test.mjs
           node deploy/provision/tests/site-names-test.mjs

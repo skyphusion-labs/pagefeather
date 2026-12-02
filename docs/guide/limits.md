@@ -84,7 +84,7 @@ The engine code on this path was the same in both suite windows, and they gave 5
 | lever | result |
 |---|---|
 | Reuse the WebAssembly memory across a recycle (`PHP_MEMORY_REUSE`; the A/B and E1) | FAIL: deaths and lost writes rose; 76% of E1's deaths came 5 to 7.5 s after a reuse reboot |
-| One reused inflate buffer (`LAZY_ARENA`, E3) | FAIL on deaths: 9 against 14, where the bar was half. It is a large latency gain (guest p95 0.38x), parked as E4 |
+| One reused inflate buffer (`LAZY_ARENA`, E3) | FAIL on deaths: 9 against 14, where the bar was half. It is a large latency gain (guest p95 0.38x), parked as E4. Since hb1202 (#1607) it is ON by default, with the AST cache gate (#1604): alone each left the dashboard's isolate churn (arena 36 of 36 warm loads, the gate 7 of 8 and 8 of 8), together 2 of 8 and 0 of 8 |
 | Smaller OPcache, 32 MiB (E5) | stopped at its local pre-check: the heap high-water was higher than at 48 MiB |
 | A smaller boot file set (#1253) | closed: the file set is what WordPress and WooCommerce include; the engine already holds only what PHP opens |
 | OPcache 48 MiB on a store (E6) | queued: the last lever (Conrad, 2026-11-22). Its bars are on #1022 |
