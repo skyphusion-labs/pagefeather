@@ -78,6 +78,8 @@ Options:
 | Workers AI Read | with `WP_VECTORIZE_SEARCH=1`, the site's `AI` binding for the embeddings | in the measured set; not exercised (search off) |
 | Account Settings Read | no call in deploy/wfp was traced to it (`tokens/verify` needs no permission) | in the measured set; not shown to be needed |
 
+A `b-dosql` site needs no Hyperdrive permission: it has no Hyperdrive config, so `site remove` does not require Hyperdrive Read for it (#1590). When the token is refused the Hyperdrive list (HTTP 403) and the site's workspace is known to be `b-dosql`, the step prints "not read" and goes on. For a kind a site, or a site with no workspace (a failed kind a add), the read still fails closed. Kind a sites need Hyperdrive Edit (not measured).
+
 With `WFP_CUSTOM_DOMAIN=1` (phase B, CR gated), the site's Custom Domain also needs, on that zone: Workers Routes Edit and DNS Edit. Not measured.
 
 **For `up.sh` and `down.sh` (the shared pieces, `terraform/shared`)**, in addition to the dispatch namespace and the site map namespace (Workers Scripts and Workers KV Storage, above), on the SaaS zone (`saas_zone_id`): Zone WAF Edit (the managed, custom and rate-limit rulesets, `waf.tf`), Workers Routes Edit and DNS Edit (`saas-home.tf`); with `access_enabled`, Access: Apps and Policies Edit (`access.tf`). These are named from the Terraform resources and are not measured with a scoped token.
@@ -129,7 +131,7 @@ KIND=a PLACEMENT=azure:westus2 MYSQL_HOST=<server> MYSQL_DATABASE=<db> MYSQL_USE
   - an input is missing or bad (`MYSQL_*`, `PLACEMENT`);
   - `WFP_CUSTOM_DOMAIN=1` is set without the operator override `ALLOW_KIND_A_CUSTOM_DOMAIN=1` (phase A only, for now; the override exists for the ggc.sh Type A cutover, #1471);
   - the account has no Hyperdrive config left (`HYPERDRIVE_CONFIG_LIMIT`, 25 on Workers Paid).
-- **After a failure** past the Hyperdrive config, `./deploy/wfp/site remove <name>` takes every part. Every remove looks for the config `wp-wfp-<name>` and the namespace `wp-wfp-<name>-oc` by name, whatever the site's kind, so a config left by a failed add (even one that stopped before its workspace) is found and deleted, not left holding one of the account's 25.
+- **After a failure** past the Hyperdrive config, `./deploy/wfp/site remove <name>` takes every part. Every remove looks for the config `wp-wfp-<name>` and the namespace `wp-wfp-<name>-oc` by name, whatever the site's kind (a site whose workspace is known `b-dosql` skips the Hyperdrive read when the token has no Hyperdrive Read, #1590), so a config left by a failed add (even one that stopped before its workspace) is found and deleted, not left holding one of the account's 25.
 - **`site update` works on a kind a site.** It rebuilds the approach A bundle and uploads the user Worker again. It does not read or write MySQL. The upload uses the recorded Hyperdrive id.
   - Placement is this run's `PLACEMENT` when you set it.
   - Else it is a region, or `smart`, that the live script settings return.

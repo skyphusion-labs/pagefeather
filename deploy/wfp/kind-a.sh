@@ -150,8 +150,17 @@ sys.exit(0 if ok else 1)' "$(hd_name "$1")" || { echo "site $1: Hyperdrive confi
 }
 # hd_delete <site>: delete the site's config (found by name, so a config left by a failed add goes too), then
 # read it back 404. Nothing to delete is fine.
+# hd_skip_b: 0 only for a site whose workspace is KNOWN to be b-dosql (SITE_B_KNOWN=1, from site_vars REC_KIND) AND
+# when the token is refused the Hyperdrive list (HTTP 403, #1590). A b-dosql site has no Hyperdrive config by design,
+# and the documented deploy token has no Hyperdrive Read, so a remove must not need it. Every other case reads and
+# fails closed as before: a kind a site, a site with no workspace (a failed kind a add), a 5xx, a readable list.
+hd_skip_b() {
+  [ "${SITE_B_KNOWN:-0}" = 1 ] || return 1
+  [ "$(api_code GET "/hyperdrive/configs?per_page=1")" = 403 ]
+}
 hd_delete() {
   local s=$1 id code
+  if hd_skip_b; then echo "  Hyperdrive config $(hd_name "$s"): not read (b-dosql site, none by design; the token has no Hyperdrive Read)"; return 0; fi
   id=$(hd_find "$s") || { echo "  the Hyperdrive config list cannot be read: stopping" >&2; return 1; }
   [ -n "$id" ] || { echo "  Hyperdrive config $(hd_name "$s"): none"; return 0; }
   code=$(api_code DELETE "/hyperdrive/configs/$id")

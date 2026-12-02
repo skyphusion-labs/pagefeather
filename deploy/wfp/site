@@ -557,6 +557,7 @@ else
   if has_ws "$s"; then
     tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
     site_vars "$s" "$SUB" "$KV_ID" || exit 1
+    ! site_b_known || export SITE_B_KNOWN=1
     tfr site workspace select default >/dev/null
   fi
   fp=$(site_footprint "$s")
