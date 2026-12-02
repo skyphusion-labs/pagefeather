@@ -453,6 +453,16 @@ register_shutdown_function(
 			$heap['ast'] = class_exists( 'WP_MySQL_On_SQLite' ) && isset( WP_MySQL_On_SQLite::$ast_cache_hits )
 				? array( (int) WP_MySQL_On_SQLite::$ast_cache_hits, (int) WP_MySQL_On_SQLite::$ast_cache_misses, count( WP_MySQL_On_SQLite::$ast_cache ), (int) WP_MySQL_On_SQLite::$ast_cache_cap )
 				: null;
+			// The same cache by statement verb (select, insert, update, delete, other): counts only, the key's first word.
+			if ( is_array( $heap['ast'] ) ) {
+				$verbs = array();
+				foreach ( array_keys( WP_MySQL_On_SQLite::$ast_cache ) as $k ) {
+					$q = substr( $k, (int) strrpos( $k, "\x1e" ) + 1 );
+					$w = preg_match( '/^[\s(]*(select|insert|update|delete|replace|show|create|alter|drop)\b/i', $q, $mm ) ? strtolower( $mm[1] ) : 'other';
+					$verbs[ $w ] = isset( $verbs[ $w ] ) ? $verbs[ $w ] + 1 : 1;
+				}
+				$heap['ast_verbs'] = $verbs;
+			}
 			$copy = function ( $label, $value ) use ( &$heap ) {
 				$a = skyphusion_mem_heap();
 				if ( ! $a || $a['wasm'] > 100 || $a['inUse'] > 90 ) {
