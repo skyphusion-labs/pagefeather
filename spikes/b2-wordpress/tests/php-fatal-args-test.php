@@ -45,7 +45,8 @@ function skyphusion_caller( $secret ) {
 	skyphusion_callee( $secret );
 }
 function fatal_line_with( $setting ) {
-	ini_set( 'zend.exception_ignore_args', $setting );
+	$set = ini_set( 'zend.exception_ignore_args', $setting );
+	$GLOBALS['ini_set_ok'] = false !== $set && ini_get( 'zend.exception_ignore_args' ) === $setting;
 	$GLOBALS['bridge'] = array();
 	try {
 		skyphusion_caller( MARKER );
@@ -56,9 +57,14 @@ function fatal_line_with( $setting ) {
 	return $GLOBALS['bridge'] ? json_encode( $GLOBALS['bridge'][0]['phpFatal'] ) : '';
 }
 
-$off = fatal_line_with( 'Off' );
+$off = fatal_line_with( '0' );
+ok( 'the fault arm really has the setting off (a runner php.ini may set it On)', $GLOBALS['ini_set_ok'] && ! filter_var( ini_get( 'zend.exception_ignore_args' ), FILTER_VALIDATE_BOOLEAN ) );
 ok( 'fault fired: with the setting off the fatal line carries the argument value', '' !== $off && false !== strpos( $off, MARKER ) );
+if ( '' === $off || false === strpos( $off, MARKER ) ) {
+	echo 'diag: php ' . PHP_VERSION . ' line=' . substr( $off, 0, 300 ) . "\n";
+}
 $on = fatal_line_with( $engine );
+ok( 'the engine arm really has the setting on', $GLOBALS['ini_set_ok'] && filter_var( ini_get( 'zend.exception_ignore_args' ), FILTER_VALIDATE_BOOLEAN ) );
 ok( 'engine setting: the fatal line was sent', '' !== $on );
 ok( 'engine setting: the line has stack frames', false !== strpos( $on, 'skyphusion_callee' ) );
 ok( 'engine setting: the line has no argument value', false === strpos( $on, MARKER ) );
