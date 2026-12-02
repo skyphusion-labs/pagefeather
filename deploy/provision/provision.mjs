@@ -217,9 +217,12 @@ async function provisionNamespaceSite(ctx, cfg) {
   return {
     kind: cfg.kind, name: cfg.name, script, hostname: cfg.hostname, entry: finalEntry, steps,
     installed, alreadyInstalled: Boolean(install && install.already),
-    // The admin password is surfaced ONLY when the install actually ran (so it is
-    // valid); a deferred install returns the url + user and a note.
-    admin: installed ? { url: adminUrl, user: 'admin', password: adminPassword } : { url: adminUrl, user: 'admin' },
+    // The admin password is surfaced ONLY when THIS install set it (#1566): an "already" answer means WordPress was
+    // installed before and this run's password was never set, so showing it would hand over one that does not work.
+    // A deferred install returns the url + user and a note.
+    admin: installed && !(install && install.already)
+      ? { url: adminUrl, user: 'admin', password: adminPassword } : { url: adminUrl, user: 'admin' },
+    ...(installed && install && install.already ? { installNote: 'already installed, password unchanged' } : {}),
     ...(installError ? { installNote: `install deferred (finish via /_install): ${installError}` } : {}),
     ...(ocVersionsNote ? { ocVersionsNote } : {}),
   };
