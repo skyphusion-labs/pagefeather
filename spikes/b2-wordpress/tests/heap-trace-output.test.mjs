@@ -22,7 +22,7 @@ const wasm = new WebAssembly.Module(readFileSync(join(B2, 'vendor/php_8_3.wasm')
 const loader = await import(join(dir, 'loader.mjs'));
 const CANARIES = ['CANARY_OPTION_VALUE_9f3c', 'CANARY_CACHE_VALUE_71aa', 'CANARY_SALT_VALUE_c0de', 'CANARY_SPIKE_TOKEN_55b1', 'CANARY_HEADER_VALUE_e2e2'];
 
-async function trace(headerValue) {
+async function trace(headerValue, o = {}) {
 	const id = await loadPHPRuntime(loader, {
 		ENV: { USE_ZEND_ALLOC: '0' },
 		instantiateWasm(imports, done) { const inst = new WebAssembly.Instance(wasm, imports); done(inst, wasm); return inst.exports; },
@@ -39,17 +39,18 @@ async function trace(headerValue) {
 		if (m.memTrace) seen.traces.push(m.memTrace);
 		return '1';
 	});
-	await php.writeFile('/tmp/mem-trace.php', readFileSync(join(B2, 'php/mem-trace.php')));
+	await php.writeFile('/tmp/mem-trace.php', o.src ?? readFileSync(join(B2, 'php/mem-trace.php')));
 	const r = await php.run({ code: `<?php
 		$_SERVER['HTTP_X_MEM_TRACE'] = ${JSON.stringify(headerValue)};
 		$_SERVER['HTTP_X_SPIKE_TOKEN'] = 'CANARY_SPIKE_TOKEN_55b1';
 		$_SERVER['HTTP_X_OTHER'] = 'CANARY_HEADER_VALUE_e2e2';
 		define('AUTH_SALT', 'CANARY_SALT_VALUE_c0de');
-		function add_action() {} function add_filter() {}
+		${o.prelude ?? 'function add_action() {} function add_filter() {}'}
 		function wp_load_alloptions() { return array('siteurl' => 'http://x', 'secretish' => 'CANARY_OPTION_VALUE_9f3c'); }
 		class JS_Object_Cache { private $cache = array('g' => array('k' => 'CANARY_CACHE_VALUE_71aa')); }
 		$GLOBALS['wp_object_cache'] = new JS_Object_Cache();
 		require '/tmp/mem-trace.php';
+		${o.after ?? ''}
 		echo 'done';` });
 	assert.equal(r.errors, '', 'PHP errors: ' + r.errors);
 	return seen;
@@ -117,6 +118,60 @@ test('control: a probe mutated to return constant(AUTH_KEY) or wp_salt() IS caug
 		const r = await runProbe(probeSource() + '\n' + leak);
 		assert.ok(CANARIES.some((c) => r.out.includes(c)), 'the search missed: ' + leak);
 	}
+});
+
+// RV-1604 (1): the AST cache walk at shutdown (heap mode) is RUN with a driver class holding a planted canary statement as a key.
+// It reports counts and the key's first word only. The control runs a mutant that sends the whole statement as the key.
+const AST_CLASS = `class WP_MySQL_On_SQLite {
+	public static $ast_cache_hits = 3; public static $ast_cache_misses = 4; public static $ast_cache_cap = 512;
+	public static $ast_cache = array( "STRICT\\x1e8.0\\x1eSELECT 'CANARY_STMT_LITERAL_aa11' FROM wp_options" => 1, "STRICT\\x1e8.0\\x1eINSERT INTO t VALUES ('CANARY_STMT_LITERAL_aa11')" => 1 );
+}`;
+const WALK = '$verbs[ $w ] = isset( $verbs[ $w ] ) ? $verbs[ $w ] + 1 : 1;';
+test('the AST cache walk sends counts and the first word of each key, never a statement', async () => {
+	const src = readFileSync(join(B2, 'php/mem-trace.php'), 'utf8');
+	assert.ok(src.includes(WALK), 'the walk is where the test expects it');
+	const s = await trace('heap', { prelude: 'function add_action() {} function add_filter() {} ' + AST_CLASS });
+	const t = s.traces[0];
+	assert.deepEqual(t.heap.ast, [3, 4, 2, 512]);
+	assert.deepEqual(t.heap.ast_verbs, { select: 1, insert: 1 });
+	assert.ok(!s.all.join('\n').includes('CANARY_STMT_LITERAL_aa11'), 'a statement leaked');
+});
+test('control: a walk that sends the whole statement as the key IS caught by the same search', async () => {
+	const src = readFileSync(join(B2, 'php/mem-trace.php'), 'utf8').replace(WALK, '$verbs[ $q ] = 1;');
+	const s = await trace('heap', { src, prelude: 'function add_action() {} function add_filter() {} ' + AST_CLASS });
+	assert.ok(s.all.join('\n').includes('CANARY_STMT_LITERAL_aa11'), 'the search missed the leak');
+});
+
+// RV-1604 (2): the per-hook callbacks (heap mode) are RUN through a real add_filter and apply_filters. A mark name is the hook
+// name and a count; the hook argument is returned untouched and never reaches a mark.
+const FILTERS = `$GLOBALS['wp_f'] = array();
+function add_filter( $h, $cb, $p = 10, $n = 1 ) { $GLOBALS['wp_f'][ $h ][ $p ][] = $cb; ksort( $GLOBALS['wp_f'][ $h ] ); }
+function add_action( $h, $cb, $p = 10, $n = 1 ) { add_filter( $h, $cb, $p, $n ); }
+function apply_filters( $h, $v ) { if ( empty( $GLOBALS['wp_f'][ $h ] ) ) { return $v; } foreach ( $GLOBALS['wp_f'][ $h ] as $cbs ) { foreach ( $cbs as $cb ) { $v = $cb( $v, null, null, null ); } } return $v; }`;
+function hookList() {
+	const php = readFileSync(join(B2, 'php/mem-trace.php'), 'utf8');
+	const a = php.indexOf("foreach ( array(\n\t\t'rest_api_init'"), b = php.indexOf('as $skyphusion_mem_hook', a);
+	return [...php.slice(a, b).matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+}
+const HOOK_ARG = 'array( "x" => "CANARY_HOOK_ARG_77" )';
+async function runHooks(src) {
+	const hooks = hookList();
+	const after = `foreach ( ${JSON.stringify(hooks)} as $h ) { for ( $i = 0; $i < 7; $i++ ) { $arg = ${HOOK_ARG}; $out = apply_filters( $h, $arg ); if ( $out !== $arg ) { echo 'CHANGED ' . $h; } } }`;
+	return { hooks, s: await trace('heap', { src, prelude: FILTERS, after }) };
+}
+test('the 13 per-hook callbacks name the hook and a count only, and return the argument untouched', async () => {
+	const { hooks, s } = await runHooks(undefined);
+	assert.equal(hooks.length, 13, 'the 13 hooks are found in the source');
+	const names = s.traces[0].m.map((m) => m[0]).filter((n) => n.startsWith('r:'));
+	assert.deepEqual(names, hooks.flatMap((h) => [1, 2, 3, 4, 5].map((i) => `r:${h}#${i}`)), 'five marks per hook, in order, named by hook and count');
+	assert.ok(!s.all.join('\n').includes('CANARY_HOOK_ARG_77'), 'a hook argument leaked');
+});
+test('control: a callback that puts json_encode of the hook argument in the mark name IS caught', async () => {
+	const src = readFileSync(join(B2, 'php/mem-trace.php'), 'utf8');
+	const mark = "skyphusion_mem_mark( 'r:' . $skyphusion_mem_hook . '#' . $n );";
+	assert.ok(src.includes(mark));
+	const { s } = await runHooks(src.replace(mark, "skyphusion_mem_mark( 'r:' . json_encode( $v ) . '#' . $n );"));
+	assert.ok(s.all.join('\n').includes('CANARY_HOOK_ARG_77'), 'the search missed the leak');
 });
 
 test('the PHP probe of /_heap names no value source', () => {
