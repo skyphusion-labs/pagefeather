@@ -81,6 +81,44 @@ test('without heap in x-mem-trace the Worker is never asked for the heap, and th
 	}
 });
 
+// RV-1597 (1): the /_heap PHP probe is EXECUTED here, on the real engine, with a canary salt and key planted where a leak would
+// read them. A probe that returns constant('AUTH_KEY') or wp_salt() fails this test; the control runs a mutated probe and
+// must see the canary, so the search is known able to find one.
+async function runProbe(code) {
+	const id = await loadPHPRuntime(loader, {
+		ENV: { USE_ZEND_ALLOC: '0' },
+		instantiateWasm(imports, done) { const inst = new WebAssembly.Instance(wasm, imports); done(inst, wasm); return inst.exports; },
+	});
+	const php = new PHP(id);
+	await php.writeFile('/tmp/probe.php', code);
+	const r = await php.run({ code: `<?php
+		define('AUTH_KEY', 'CANARY_SALT_VALUE_c0de'); define('SECURE_AUTH_SALT', 'CANARY_SALT_VALUE_c0de');
+		function wp_salt( $s = 'auth' ) { return 'CANARY_SALT_VALUE_c0de'; }
+		$_SERVER['HTTP_X_SPIKE_TOKEN'] = 'CANARY_SPIKE_TOKEN_55b1';
+		putenv('CANARY_ENV=CANARY_HEADER_VALUE_e2e2');
+		$GLOBALS['canary_option'] = 'CANARY_OPTION_VALUE_9f3c';
+		require '/tmp/probe.php';` });
+	return { out: r.text, errors: r.errors };
+}
+function probeSource() {
+	const src = readFileSync(join(B2, 'index.js'), 'utf8');
+	const a = src.indexOf('const HEAP_PHP_PROBE = `') + 'const HEAP_PHP_PROBE = `'.length, b = src.indexOf('`;', a);
+	return new Function('return `' + src.slice(a, b) + '`')();
+}
+test('the /_heap PHP probe, executed with canaries, outputs numbers and code names and none of them', async () => {
+	const r = await runProbe(probeSource());
+	assert.equal(r.errors, '', 'PHP errors: ' + r.errors);
+	const o = JSON.parse(r.out);
+	assert.ok(Array.isArray(o.extensions) && o.extensions.length > 5, 'it ran and named extensions');
+	for (const c of CANARIES) assert.ok(!r.out.includes(c), 'leaked ' + c);
+});
+test('control: a probe mutated to return constant(AUTH_KEY) or wp_salt() IS caught by the same search', async () => {
+	for (const leak of ["echo constant('AUTH_KEY');", "echo wp_salt('auth');", "echo $_SERVER['HTTP_X_SPIKE_TOKEN'];", "echo getenv('CANARY_ENV');", "echo $GLOBALS['canary_option'];"]) {
+		const r = await runProbe(probeSource() + '\n' + leak);
+		assert.ok(CANARIES.some((c) => r.out.includes(c)), 'the search missed: ' + leak);
+	}
+});
+
 test('the PHP probe of /_heap names no value source', () => {
 	const src = readFileSync(join(B2, 'index.js'), 'utf8');
 	const a = src.indexOf('const HEAP_PHP_PROBE = `'), b = src.indexOf('`;', a);

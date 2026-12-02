@@ -22,7 +22,7 @@ MIB = 1048576
 
 def target_ok(b, throwaway):
     host = re.sub(r"^https?://", "", b or "").split("/")[0]
-    return bool(throwaway) and host == throwaway and "wispress.dev" not in host and "ggc" not in host
+    return bool(throwaway) and host == throwaway and not any(w in host for w in ("wispress", "ggc", "woocap", "zarapo"))
 
 
 def jbody(r):

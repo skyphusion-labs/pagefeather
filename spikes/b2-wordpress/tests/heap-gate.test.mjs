@@ -13,7 +13,7 @@ test('the heapRead bridge message answers {off:true} unless an operator request 
 });
 
 test('heapOk is armed by the spike token itself and the heap value, never by PERF_HEADERS=on, and only on the PHP request path', () => {
-	const lines = src.split('\n').filter((l) => /heapOk =/.test(l) && !/^\s*\/\//.test(l));
+	const lines = src.split('\n').filter((l) => /\bheapOk\s*(?:\|\||&&|\?\?|\*\*|<<|>>>?|[-+*\/%|&^])?=(?!=)/.test(l) && !/^\s*\/\//.test(l));
 	const arm = lines.filter((l) => /heapOk = spikeOk &&/.test(l));
 	assert.equal(arm.length, 1, 'one arming site');
 	assert.match(arm[0], /x-mem-trace/);

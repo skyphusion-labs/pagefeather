@@ -419,7 +419,7 @@ register_shutdown_function(
 					$heap['copies'][ $label ] = null; // too near the kill line to allocate a copy: skipped, not guessed
 					return;
 				}
-				$c = unserialize( serialize( $value ) );
+				$c = unserialize( serialize( $value ), array( 'allowed_classes' => false ) );
 				$b = skyphusion_mem_heap();
 				$heap['copies'][ $label ] = $b ? $b['inUseB'] - $a['inUseB'] : null;
 				unset( $c );
