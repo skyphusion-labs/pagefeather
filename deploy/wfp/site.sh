@@ -54,7 +54,7 @@ if [ "$cmd" = down ]; then
   tfr site init -input=false >/dev/null
   if tfr site workspace select "$s" >/dev/null 2>&1; then
     site_vars "$s" "$SUB" "$KV_ID" || exit 1
-    HOST=$REC_HOST; ORIGIN="https://$HOST"; CD=$REC_CD; VARS=("${REC_VARS[@]}"); [ "$REC_KIND" != a ] || SITE_KIND=a
+    HOST=$REC_HOST; ORIGIN="https://$HOST"; CD=$REC_CD; VARS=("${REC_VARS[@]}"); if [ "$REC_KIND" = a ]; then SITE_KIND=a; else export SITE_B_KNOWN=1; fi
     [ "$CD" = true ] && WFP_CUSTOM_DOMAIN=1
     tfr site workspace select default >/dev/null
   fi

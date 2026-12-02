@@ -1523,7 +1523,7 @@ site_footprint() { # site_footprint <name>
   # failed before its workspace leaves a config holding one of the account's 25, and a remove must find it whatever
   # the run says. A b-dosql add's footprint makes no call for them.
   if [ "${SITE_KIND:-b-dosql}" = a ] || [ "${FOOTPRINT_KIND_A:-0}" = 1 ] || { [ "${REC_SITE:-}" = "$s" ] && [ "${REC_KIND:-}" = a ]; }; then
-    echo "hyperdrive $(hd_state "$s")"
+    hd_skip_b || echo "hyperdrive $(hd_state "$s")"
     echo "ockv $(oc_kv_state "$s")"
   fi
 }
