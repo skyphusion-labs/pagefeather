@@ -89,7 +89,10 @@ test('index.js toPhpObject: a writing method killed by a reset gets the 500 befo
 
 // The write-loss event logs the statement's verb and table only, never its values (a store's SQL can
 // hold an email or an address; Workers Logs is not a data store).
-import { sqlShape } from '../write-loss.mjs';
+import { sqlShape, setShapeTables } from '../write-loss.mjs';
+// #1619: a shape names a table only from the site's real table list; these are the ones the tests use.
+const TEST_TABLES = ['wp_posts', 'wp_postmeta', 'wp_options', 'wp_users', 'wp_usermeta', 'wp_wc_orders', 'wp_actionscheduler_actions', 'wp_z', 'wp_x', 'wp_a', 'wp_b', 'wp_c', 'wp_d', 'wp_e', 'wp_f', 'wp_g', 'wp_h', 'wp_i', 'wp_m', 'wp_t', 'wp_p'];
+setShapeTables(() => new Map(TEST_TABLES.map((n) => [n, n])));
 test('sqlShape keeps the verb and the table only', () => {
 	assert.equal(sqlShape("UPDATE `wp_options` SET `option_value` = COALESCE(CAST('6af65f8cad5a47.45896392|1794"), 'UPDATE wp_options');
 	assert.equal(sqlShape("INSERT INTO `wp_wc_orders` (`billing_email`) VALUES ('buyer@example.com')"), 'INSERT wp_wc_orders');
@@ -203,8 +206,9 @@ test('#596: the write-loss lines carry id for a valid x-perf-id, no id without o
 		url: { pathname: '/wp-admin/post.php' },
 		lost,
 		r: { httpStatusCode: 200 },
-		d: { failures: [{ sql }] },
+		d: { failures: [{ sql, error: "Durable Object's isolate exceeded its memory limit and was reset. tok3n-in-error" }] },
 		sqlShape,
+		failedStatements,
 		memIdOf,
 		kind: 'memory',
 		wl: writeLossResponse(lost, wantsJson('/wp-admin/post.php', '', 'text/html')),
@@ -224,6 +228,11 @@ test('#596: the write-loss lines carry id for a valid x-perf-id, no id without o
 	assert.deepEqual(withId.ocDroppedGroups, { 'post-queries': 3 }, '#766: and in which groups');
 	assert.equal(withId.rolledBack, false, '#794: the line says whether the frame was proven rolled back');
 	assert.equal(withId.firstSql, 'UPDATE wp_postmeta');
+	// #1619 (ernst RV-1620 finding 2): the event holds EXACTLY these keys, and neither the SQL value nor the error text anywhere in it.
+	assert.deepEqual(Object.keys(withId).sort(), ['@event', 'answered', 'call', 'failed', 'failedStmts', 'failedTotal', 'firstSql', 'id', 'm', 'method', 'ocDropped', 'ocDroppedGroups', 'path', 'phpStatus', 'rolledBack'].filter((k) => k !== 'call').sort());
+	assert.deepEqual(withId.failedStmts, [{ s: 'UPDATE wp_postmeta', c: 'memory' }]);
+	assert.equal(withId.failedTotal, 1);
+	assert.ok(!/secret@example|tok3n-in-error/.test(JSON.stringify(withId)), 'no value and no error text anywhere in the event');
 	assert.equal(withId['@event'], 'write-loss');
 	// 321 is not a real status: it proves the field is wl.status, not a hardcoded 500 and not phpStatus.
 	assert.equal((await logged(phpLine, { ...base, wl: { status: 321 } })).answered, 321);
@@ -412,7 +421,7 @@ test('#1101: both write-loss lines carry the call id when the request has one', 
 	const killedLine = lines.find((l) => l.includes("phase: 'request-killed'"));
 	const scope = {
 		req: post({}), env: {}, url: { pathname: '/wp-admin/post.php' }, lost: 1, r: { httpStatusCode: 200 },
-		d: { failures: [{ sql: 'UPDATE wp_posts SET a = 1' }] }, sqlShape, memIdOf, kind: 'memory',
+		d: { failures: [{ sql: 'UPDATE wp_posts SET a = 1' }] }, sqlShape, failedStatements, memIdOf, kind: 'memory',
 		wl: writeLossResponse(1, false), ocForgot: { n: 0, groups: {} }, rolled: null,
 		ctx: null, callTag: () => ({ call: 'c-1101' }), callId: 'c-1101',
 	};
@@ -464,4 +473,107 @@ test('#1579: writeRefusal finds a refused INSERT or UPDATE and ignores a refused
 test('#1578 (ernst R1582 finding 4): a SAVEPOINT that does not exist (MySQL 1305) and the runtime\'s own statement errors are deterministic', () => {
 	for (const e of ['SAVEPOINT nope does not exist', 'Wrong number of parameter bindings for SQL query.', 'SQL code did not contain a statement.', 'When executing multiple SQL statements in a single call, only the last statement can have parameters.'])
 		assert.equal(isPlatformFailure({ error: e, src: 'storage' }), false, e);
+});
+
+// #1619: the write-loss event names the statements that failed: verb and table and the error CLASS, never a value.
+import { failedStatements } from '../write-loss.mjs';
+test('#1619 failedStatements: verb, table and class; never the SQL values or the error text', () => {
+	const f = [
+		{ sql: "INSERT INTO wp_posts (post_title) VALUES ('jane@example.com')", error: "Durable Object's isolate exceeded its memory limit and was reset. secret-token-123" },
+		{ sql: 'SELECT * FROM wp_posts WHERE ID = 7', error: 'Internal error in Durable Object storage caused object to be reset.' },
+		{ sql: 'UPDATE wp_options SET a = 1', error: 'no such table: wp_x' },
+	];
+	const out = failedStatements(f);
+	assert.deepEqual(out, [
+		{ s: 'INSERT wp_posts', c: 'memory' },
+		{ s: 'SELECT wp_posts', c: 'storage' },
+		{ s: 'UPDATE wp_options', c: 'other' },
+	]);
+	const text = JSON.stringify(out);
+	assert.ok(!/jane@example|secret-token|ID = 7/.test(text), 'no value and no error text leaks into the event');
+});
+test('#1619 failedStatements: capped at 8, tolerant of empty input', () => {
+	assert.equal(failedStatements(Array.from({ length: 20 }, () => ({ sql: 'SELECT 1 FROM wp_x', error: 'x' }))).length, 8);
+	assert.deepEqual(failedStatements([]), []);
+	assert.deepEqual(failedStatements(undefined), []);
+	assert.deepEqual(failedStatements([null]), [{ s: 'OTHER', c: 'other' }]);
+});
+test('#1619: the numeric write-loss event in index.js carries failedStmts and failedTotal', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src, /'@event': 'write-loss'[^\n]*failedStmts: failedStatements\(d\.failures\), failedTotal: d\.failures\.length/);
+});
+
+// #1619 (ernst RV-1620 r1 and r2): FAIL CLOSED. A table is named only at paren depth 0, after FROM/INTO/UPDATE, and only if it is one
+// of the site's real tables; anything else is "VERB ?". No value can become the table unless a table has that name.
+test('#1619 sqlShape never takes a table from a string, a comment, a number or a double-quoted value', () => {
+	const cases = [
+		// r1 leak rows
+		["SELECT 'meet jane from SECRETVALUE9 now' AS note FROM wp_posts", 'SELECT wp_posts'],
+		["SELECT GET_LOCK('order from Tok3nABCDEF', 0)", 'SELECT ?'],
+		['SELECT * FROM "wp_posts" WHERE a = \'from Zed9\'', 'SELECT wp_posts'],
+		['SELECT /* from c0mmentleak */ ID FROM wp_posts', 'SELECT wp_posts'],
+		["SELECT 'a\nfrom\nLEAKME15' FROM wp_z", 'SELECT wp_z'],
+		["INSERT wp_x VALUES ('into LEAKME1')", 'INSERT ?'],
+		// r2 finding 1: a double-quoted value after a function's FROM
+		['SELECT TRIM(BOTH FROM "jane@example.com secret") AS t FROM wp_users', 'SELECT wp_users'],
+		['SELECT TRIM(LEADING \'x\' FROM "LEAKA1 token") FROM wp_a', 'SELECT wp_a'],
+		['SELECT EXTRACT(YEAR FROM "LEAKA2") FROM wp_a', 'SELECT wp_a'],
+		['SELECT TRIM(TRAILING FROM "LEAKA3")', 'SELECT ?'],
+		// r2 finding 2: a backslash before the closing quote (SQLite) and -- with no space (MySQL) fail closed
+		["SELECT 'C:\\' AS p, ' from LEAKB1 ' AS q FROM wp_x", 'SELECT ?'],
+		['SELECT "C:\\" AS p, " from LEAKB2 " AS q FROM wp_x', 'SELECT ?'],
+		["SELECT IF(a>0--5, 'line1\nfoo from LEAKF1 bar', 1) FROM wp_m", 'SELECT ?'],
+		["SELECT 'C:\\' AS p, ' from wp_users ' AS q FROM wp_x", 'SELECT ?'],
+		['SELECT "C:\\" AS p, " from wp_users " AS q FROM wp_x', 'SELECT ?'],
+		// r2 note 4: ernst's four green mutants, each with the guard in the slot
+		['SELECT a -- from X\n FROM wp_c', 'SELECT wp_c'],
+		['SELECT a # from X\n FROM wp_d', 'SELECT wp_d'],
+		["SELECT TRIM(LEADING 'x' FROM 'X') FROM wp_e", 'SELECT wp_e'],
+		['SELECT SUBSTRING(a FROM 2) FROM wp_f', 'SELECT wp_f'],
+		["SELECT a FROM 'wp_posts'", 'SELECT ?'],
+		// the leaked word IS a real table name: only a real guard keeps it out
+		["SELECT 'from wp_users' AS n FROM wp_posts", 'SELECT wp_posts'],
+		['SELECT a -- from wp_users\n FROM wp_c', 'SELECT wp_c'],
+		['SELECT a # from wp_users\n FROM wp_d', 'SELECT wp_d'],
+		['SELECT /* from wp_users */ a FROM wp_e', 'SELECT wp_e'],
+		['SELECT TRIM(BOTH FROM "wp_users") AS t FROM wp_f', 'SELECT wp_f'],
+		["SELECT SUBSTRING(wp_users FROM 2) FROM wp_g", 'SELECT wp_g'],
+		["INSERT wp_x VALUES ('into wp_users')", 'INSERT ?'],
+		['SELECT a FROM 12345', 'SELECT ?'],
+		// the plain statements still name their table
+		["UPDATE wp_f SET a = 'x' WHERE b = 'from UPLEAK'", 'UPDATE wp_f'],
+		["DELETE FROM wp_g WHERE a = 'from DELLEAK'", 'DELETE wp_g'],
+		["REPLACE INTO wp_h VALUES ('into REPLEAK')", 'REPLACE wp_h'],
+		['SELECT * FROM `db`.`wp_i` WHERE a = 1', 'SELECT wp_i'],
+		['UPDATE `wp_options` SET a = 1', 'UPDATE wp_options'],
+		['SELECT * FROM WP_POSTS', 'SELECT wp_posts'],
+		['SELECT * FROM wp_unknown_table', 'SELECT ?'],
+	];
+	for (const [sql, want] of cases) {
+		const got = sqlShape(sql);
+		assert.equal(got, want, sql);
+		assert.ok(!/LEAK|Zed9|Tok3n|SECRETVALUE|london|jane|secret/i.test(got), 'no value word in ' + got);
+	}
+});
+test('#1619 sqlShape: no table list, or a provider that throws, names no table', () => {
+	setShapeTables(() => null);
+	assert.equal(sqlShape('SELECT * FROM wp_posts'), 'SELECT ?');
+	setShapeTables(() => { throw new Error('boom'); });
+	assert.equal(sqlShape('UPDATE wp_posts SET a = 1'), 'UPDATE ?');
+	assert.equal(sqlShape(''), 'OTHER');
+	setShapeTables(() => new Map(TEST_TABLES.map((n) => [n, n])));
+});
+test('#1619 sqlShape is bounded: a huge statement costs no scan beyond 400 characters', () => {
+	const big = 'SELECT a FROM wp_x WHERE id IN (' + '1,'.repeat(1000000) + '1)';
+	const t = process.hrtime.bigint();
+	assert.equal(sqlShape(big), 'SELECT wp_x');
+	assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 20, 'under 20 ms');
+	assert.equal(sqlShape('SELECT ' + '('.repeat(2000000)), 'SELECT ?');
+});
+
+test('#1619 index.js registers the table-name provider and reads it once before any failure needs it', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src, /setShapeTables\(shapeTableNames\);/);
+	assert.match(src, /FROM sqlite_master WHERE type = 'table'/);
+	assert.ok(src.indexOf('shapeTableNames(); // #1619') > src.indexOf('isolateStart = Date.now(); // #474'), 'warmed at the start of a request');
 });

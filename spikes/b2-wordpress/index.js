@@ -41,7 +41,7 @@ import { createTrace as createQueryTrace } from './qtrace.mjs';
 import { asyncEmailDefine } from './async-email-wiring.mjs';
 import { hostIsPublic } from './dns-public.mjs';
 import { hposCacheDefine } from './woo-hpos-cache.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
 import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
@@ -148,6 +148,20 @@ function dbConnStats() {
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
 // In the Worker it is always null and every statement goes to D1.
 let sqlDb = null;
+// #1619 (ernst RV-1620 r2): a log shape names a table only if it is one of the site's real tables, read once from sqlite_master
+// and cached. A table made later (DDL) shows as "?" until the isolate restarts; a read that fails leaves it unset (no table named).
+let shapeTables = null;
+function shapeTableNames() {
+	if (shapeTables) return shapeTables;
+	if (!sqlDb) return null;
+	try {
+		const m = new Map();
+		for (const r of sqlDb.exec("SELECT name FROM sqlite_master WHERE type = 'table'").raw()) if (typeof r[0] === 'string') m.set(r[0].toLowerCase(), r[0]);
+		if (m.size) shapeTables = m;
+	} catch { /* no names: a shape is VERB ? */ }
+	return shapeTables;
+}
+setShapeTables(shapeTableNames);
 // The object's storage, for transactionSync (real transactions, #60). Set with sqlDb.
 let sqlStorage = null;
 // #730 (#589 B): this object request asked for the post-INSERT fault (fault-inject.mjs: the site var, the spike
@@ -5439,6 +5453,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		}
 		try {
 			if (!isolateStart) isolateStart = Date.now(); // #474: the isolate's first request
+			shapeTableNames(); // #1619: read the table names once, before any failure needs them
 			ledgerActive = ledgerOn(env, req.headers.get('x-mem-ledger'), await perfHeadersAllowed(req, env));
 			heapOk = spikeOk && env.HEAP_PROBE === 'on' && /(^|,)\s*heap\s*(,|$)/i.test(req.headers.get('x-mem-trace') || ''); // hb1202 (#1591): the spike token itself, never PERF_HEADERS=on
 			qtrace = (await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN)) && req.headers.get('x-pf-qtrace') === '1' ? createQueryTrace() : null;
@@ -5625,7 +5640,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				const wl = writeLossResponse(lost, json);
 				const answer = rolled || wl;
 				// phpStatus is PHP's status before this replacement. answered is the status returned below (#596).
-				console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', method: req.method, path: url.pathname, failed: lost, rolledBack: !!rolled, ocDropped: ocForgot.n, ocDroppedGroups: ocForgot.groups, phpStatus: r.httpStatusCode, firstSql: sqlShape(d.failures[0].sql), ...(await memIdOf(req, env)), ...callTag(ctx), answered: wl.status }));
+				console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', method: req.method, path: url.pathname, failed: lost, rolledBack: !!rolled, ocDropped: ocForgot.n, ocDroppedGroups: ocForgot.groups, phpStatus: r.httpStatusCode, firstSql: sqlShape(d.failures[0].sql), failedStmts: failedStatements(d.failures), failedTotal: d.failures.length, ...(await memIdOf(req, env)), ...callTag(ctx), answered: wl.status }));
 				dropRuntime(); // the runtime saw the reset; the next request boots a new one
 				if (purgeRetry) purgeRetry(); // #1007: the statements before the reset may be saved, so their pages too
 				return new Response(answer.body, { status: answer.status, headers: answer.headers });
