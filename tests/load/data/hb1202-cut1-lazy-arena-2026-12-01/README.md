@@ -1,0 +1,4 @@
+# hb1202 cut 1: LAZY_ARENA off against on (#1598), 2026-12-01
+
+Rows of `tests/wfp/heap-owners.py` (`*-heap.jsonl`, 5 per state, fresh runtime) and `tests/wfp/admin-speed.py` (`*-speed.jsonl`, 36 document loads per screen and mode). Same site `hb1202`, same build id on every row: `defe4dd85d07-e187d5fa1-wooprimed` (read from `/_build` before each screen; pushed as branch `hb1202-cut1-rows-defe4dd`). Only `LAZY_ARENA` changed (`off`, then `on`; LAZY_CACHE_MB default 2). No row body, cookie or token is stored; scanned for the spike token, admin password, Cloudflare token and R2 secret: 0 hits.
+Near-miss, not in these files: a first run labelled `off` kept `LAZY_ARENA=on` from the site's recorded settings ("kept from the record"), so both of its arms were arena on. It was discarded; the second run set `LAZY_ARENA=off` explicitly and the update log said "set by this run (it replaces the recorded value)".
