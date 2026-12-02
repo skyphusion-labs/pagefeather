@@ -1,4 +1,5 @@
 #!/bin/bash
+echo "INJECTED FAILURE (throwaway proof 3 for 1592)"; exit 1
 # bd1201 (#1575 exit item 2; #1576 to #1581): NO 2xx FOLLOWS A WRITE THAT WAS NOT KEPT, end to end on the real object (workerd).
 # The oracle is the DATABASE after a new isolate (a restart of workerd on the same state, or the next request's recovery),
 # never the response. Each case first proves its fault FIRED (a log line of the seam), then judges the answer and the rows.
