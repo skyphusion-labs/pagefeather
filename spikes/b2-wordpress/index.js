@@ -41,7 +41,7 @@ import { createTrace as createQueryTrace } from './qtrace.mjs';
 import { asyncEmailDefine } from './async-email-wiring.mjs';
 import { hostIsPublic } from './dns-public.mjs';
 import { hposCacheDefine } from './woo-hpos-cache.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
 import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
@@ -5625,7 +5625,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				const wl = writeLossResponse(lost, json);
 				const answer = rolled || wl;
 				// phpStatus is PHP's status before this replacement. answered is the status returned below (#596).
-				console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', method: req.method, path: url.pathname, failed: lost, rolledBack: !!rolled, ocDropped: ocForgot.n, ocDroppedGroups: ocForgot.groups, phpStatus: r.httpStatusCode, firstSql: sqlShape(d.failures[0].sql), ...(await memIdOf(req, env)), ...callTag(ctx), answered: wl.status }));
+				console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', method: req.method, path: url.pathname, failed: lost, rolledBack: !!rolled, ocDropped: ocForgot.n, ocDroppedGroups: ocForgot.groups, phpStatus: r.httpStatusCode, firstSql: sqlShape(d.failures[0].sql), failedStmts: failedStatements(d.failures), failedTotal: d.failures.length, ...(await memIdOf(req, env)), ...callTag(ctx), answered: wl.status }));
 				dropRuntime(); // the runtime saw the reset; the next request boots a new one
 				if (purgeRetry) purgeRetry(); // #1007: the statements before the reset may be saved, so their pages too
 				return new Response(answer.body, { status: answer.status, headers: answer.headers });

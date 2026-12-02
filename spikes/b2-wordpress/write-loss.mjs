@@ -12,7 +12,7 @@ import { isConnectionFault, isWriteSql } from './mysql-fault.mjs'; // #1178
 // written first survived, the one written after did not). So the state may be partly saved, and a
 // blind retry can repeat what was saved (a second order). The answer is therefore a 500 that says
 // so, with no Retry-After and no Set-Cookie: never a 503 "try again", never PHP's own answer.
-import { MEMORY_RESET } from './object-error.mjs';
+import { MEMORY_RESET, classifyObjectError } from './object-error.mjs';
 
 /** How many of a run's statement failures are the isolate memory reset. */
 export function resetFailures(failures) {
@@ -234,6 +234,21 @@ export function heldRequestMail(pending, lostWrites, req = {}) {
 		recipients: (Array.isArray(e && e.to) ? e.to : [e && e.to]).filter(Boolean).length,
 	}));
 	return { send: [], events };
+}
+
+/**
+ * The statements that failed in a request, for the write-loss event (#1618): the verb and the table
+ * (sqlShape, never a value) and the error CLASS (memory, storage, internal, overloaded, or other), never the
+ * error text, which can carry a value. At most max entries, so one event stays small; the caller logs the
+ * full count beside it.
+ */
+export function failedStatements(failures, max = 8) {
+	const out = [];
+	for (const f of failures || []) {
+		if (out.length >= max) break;
+		out.push({ s: sqlShape(f && f.sql), c: classifyObjectError({ message: String((f && f.error) || '') }) || 'other' });
+	}
+	return out;
 }
 
 /**

@@ -205,6 +205,7 @@ test('#596: the write-loss lines carry id for a valid x-perf-id, no id without o
 		r: { httpStatusCode: 200 },
 		d: { failures: [{ sql }] },
 		sqlShape,
+		failedStatements,
 		memIdOf,
 		kind: 'memory',
 		wl: writeLossResponse(lost, wantsJson('/wp-admin/post.php', '', 'text/html')),
@@ -412,7 +413,7 @@ test('#1101: both write-loss lines carry the call id when the request has one', 
 	const killedLine = lines.find((l) => l.includes("phase: 'request-killed'"));
 	const scope = {
 		req: post({}), env: {}, url: { pathname: '/wp-admin/post.php' }, lost: 1, r: { httpStatusCode: 200 },
-		d: { failures: [{ sql: 'UPDATE wp_posts SET a = 1' }] }, sqlShape, memIdOf, kind: 'memory',
+		d: { failures: [{ sql: 'UPDATE wp_posts SET a = 1' }] }, sqlShape, failedStatements, memIdOf, kind: 'memory',
 		wl: writeLossResponse(1, false), ocForgot: { n: 0, groups: {} }, rolled: null,
 		ctx: null, callTag: () => ({ call: 'c-1101' }), callId: 'c-1101',
 	};
@@ -464,4 +465,32 @@ test('#1579: writeRefusal finds a refused INSERT or UPDATE and ignores a refused
 test('#1578 (ernst R1582 finding 4): a SAVEPOINT that does not exist (MySQL 1305) and the runtime\'s own statement errors are deterministic', () => {
 	for (const e of ['SAVEPOINT nope does not exist', 'Wrong number of parameter bindings for SQL query.', 'SQL code did not contain a statement.', 'When executing multiple SQL statements in a single call, only the last statement can have parameters.'])
 		assert.equal(isPlatformFailure({ error: e, src: 'storage' }), false, e);
+});
+
+// #1618: the write-loss event names the statements that failed: verb and table and the error CLASS, never a value.
+import { failedStatements } from '../write-loss.mjs';
+test('#1618 failedStatements: verb, table and class; never the SQL values or the error text', () => {
+	const f = [
+		{ sql: "INSERT INTO wp_posts (post_title) VALUES ('jane@example.com')", error: "Durable Object's isolate exceeded its memory limit and was reset. secret-token-123" },
+		{ sql: 'SELECT * FROM wp_posts WHERE ID = 7', error: 'Internal error in Durable Object storage caused object to be reset.' },
+		{ sql: 'UPDATE wp_options SET a = 1', error: 'no such table: wp_x' },
+	];
+	const out = failedStatements(f);
+	assert.deepEqual(out, [
+		{ s: 'INSERT wp_posts', c: 'memory' },
+		{ s: 'SELECT wp_posts', c: 'storage' },
+		{ s: 'UPDATE wp_options', c: 'other' },
+	]);
+	const text = JSON.stringify(out);
+	assert.ok(!/jane@example|secret-token|ID = 7/.test(text), 'no value and no error text leaks into the event');
+});
+test('#1618 failedStatements: capped at 8, tolerant of empty input', () => {
+	assert.equal(failedStatements(Array.from({ length: 20 }, () => ({ sql: 'SELECT 1 FROM wp_x', error: 'x' }))).length, 8);
+	assert.deepEqual(failedStatements([]), []);
+	assert.deepEqual(failedStatements(undefined), []);
+	assert.deepEqual(failedStatements([null]), [{ s: 'OTHER', c: 'other' }]);
+});
+test('#1618: the numeric write-loss event in index.js carries failedStmts and failedTotal', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src, /'@event': 'write-loss'[^\n]*failedStmts: failedStatements\(d\.failures\), failedTotal: d\.failures\.length/);
 });
