@@ -162,3 +162,4 @@ stays pinned at about 165 MiB (the lead, 2026-11-14), and that leak would swamp 
 5. If `rfN` on cold runtimes is high, regroup the packs by co-access before `site.zip` (#394 Gate 2).
 
 Not wired: approach A (`deploy/deploy.sh`). WfP b-dosql only.
+
