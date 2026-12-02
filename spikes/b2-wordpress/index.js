@@ -43,6 +43,7 @@ import { hostIsPublic } from './dns-public.mjs';
 import { hposCacheDefine } from './woo-hpos-cache.mjs';
 import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
+import { createMailGate, failedAnswerCount } from './mail-gate.mjs'; // #1633: a request's mail is decided after its last failure point
 import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
 import { createHeapReader, heapMiB } from './heap-reading.mjs'; // hb1202 (#1591): the live malloc heap, operator only
@@ -4123,6 +4124,7 @@ export class PhpRuntime extends DurableObject {
 		// also its cron driver (a pool object must never run cron), and an object cannot purge the Worker's page
 		// cache anyway (measured locally: "no cache API").
 		const ctx = { inObject: true, overflowed, storage: this.ctx.storage, waitUntil: (p) => this.ctx.waitUntil(p), requestPurge: overflowed ? async () => 'front' : () => this.requestPurge() };
+		ctx.mailGate = createMailGate({ peek: () => pendingEmails, clear: () => { pendingEmails = []; }, send: () => sendPending(env), waitUntil: (p) => this.ctx.waitUntil(p), log: (e) => console.log(JSON.stringify(e)) }); // #1633
 		ctx.callId = callId; // #708 review 2: per request, so overlapping runs (after a stale takeover) keep their own id
 		if (url.pathname === '/_d1ping') return d1ping(req, env, url, ctx);
 		// DB_IN_DO=on: WordPress's database is this object's SQLite (8j).
@@ -4248,10 +4250,11 @@ export class PhpRuntime extends DurableObject {
 				try {
 					res = await handle(req, env, url, spikeOk, maxBody, ctx);
 				} catch (e) {
+					ctx.mailGate.hold(e && e.runEnded ? 'run-ended' : 'threw', { method: req.method, path: url.pathname }); // #1633
 					if (e && e.runEnded) return runEndedResponse(req, url);
 					throw e;
 				}
-				if (myEpoch !== runEpoch) return runEndedResponse(req, url); // bd1201 (#1571): ended while it ran; its frame is the lock's to undo, never closed here
+				if (myEpoch !== runEpoch) { ctx.mailGate.hold('run-ended', { method: req.method, path: url.pathname }); return runEndedResponse(req, url); } // #1633 // bd1201 (#1571): ended while it ran; its frame is the lock's to undo, never closed here
 				// bd1201 (#1580): the kill seam. The object dies here, after PHP answered and before the frame closes, once per call id.
 				if (killMsg) { const m = killMsg; killMsg = null; endFailOn = true; throw new Error(m); }
 				if (realTxn) {
@@ -4259,11 +4262,13 @@ export class PhpRuntime extends DurableObject {
 					// the next isolate rolls it back, so nothing of this request is kept: "unknown" is the safe claim.
 					const endErr = txnEndStrict(sql, this.ctx.storage);
 					if (endErr) {
+						ctx.mailGate.hold('frame-close', { method: req.method, path: url.pathname }); // #1633: the frame is rolled back next isolate; no mail for a rolled-back change
 						const wl = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), 'internal');
 						console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'internal', phase: 'frame-close', ...(await memIdOf(req, env)), method: req.method, path: url.pathname, failed: 'unknown', error: endErr.slice(0, 120), phpStatus: res.status, answered: wl.status, call: req.headers.get(CALL_HEADER) }));
 						return new Response(wl.body, { status: wl.status, headers: wl.headers });
 					}
 				}
+				ctx.mailGate.release(); // #1633: the request's last failure point has passed; send what handle() deferred
 				try {
 					// inMs: from the start of fetch to the response (object clock). The
 					// Worker's object time minus inbox minus inMs is the wait to send the
@@ -4272,6 +4277,7 @@ export class PhpRuntime extends DurableObject {
 				} catch {}
 				return res;
 			} finally {
+				if (ctx.mailGate.deferred) ctx.mailGate.hold('threw', { method: req.method, path: url.pathname }); // #1633: a throw after handle (the kill seam)
 				turnstileSlot.clear();
 				faultPending = false; // #730: never carried to the next request
 				if (!sqlFailCron) sqlFailAt = null; // #766: nor this (bd1201: unless the cron seam keeps it for the next leg)
@@ -5613,9 +5619,13 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// sendPending drops them and says so. Decided only AFTER the lost writes are counted (#368,
 			// HOLD): a request with a loss sends no mail, and each held mail is an email-held event.
 			if (pendingEmails.length) {
-				const plan = heldRequestMail(pendingEmails, lost, { method: req.method, path: url.pathname });
+				// #1633: a request that answers a failure from its own statements (a platform failure that is not the memory text, a
+				// refused read or write) holds its mail too; the numeric loss is the only one counted above.
+				const failedAnswer = lost ? 0 : failedAnswerCount(d.failures, { platformFailures, readRefusal, writeRefusal });
+				const plan = heldRequestMail(pendingEmails, lost || failedAnswer, { method: req.method, path: url.pathname, ...(lost ? {} : { why: 'statement-failure' }) });
 				for (const e of plan.events) console.log(JSON.stringify(e));
 				if (plan.events.length) pendingEmails = [];
+				else if (ctx && ctx.mailGate) ctx.mailGate.defer(); // #1633: in an object, sent only after the frame closed (the fetch releases it)
 				else if (ctx && ctx.waitUntil) {
 					const sp = sendPending(env);
 					if (sp) ctx.waitUntil(sp);

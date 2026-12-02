@@ -228,6 +228,7 @@ export function heldRequestMail(pending, lostWrites, req = {}) {
 		m: 'email-held',
 		where: 'request',
 		lostWrites: Number(lostWrites),
+		...(req.why ? { why: String(req.why).slice(0, 40) } : {}), // #1633: why a request with no counted write loss is held
 		method: req.method || null,
 		path: req.path || null,
 		subject: String((e && e.subject) || '').slice(0, 80),
