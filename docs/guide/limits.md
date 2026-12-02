@@ -91,6 +91,16 @@ The engine code on this path was the same in both suite windows, and they gave 5
 
 E6 is the last lever on this path. After it, b-dosql keeps WooCommerce for a light storefront, and the work moves to the Hyperdrive tiers.
 
+### Cold-first-write failure after a runtime retire, and what was measured at line 140 (#1616, #598; wc1202, 2026-12-02)
+
+#1616 and #598 are open. This is a bounded limit, not a fix.
+
+- **The cause, for the retire paths.** A runtime that is retired (evict, recycle, or a forced low line) keeps its WebAssembly memory (about 95 MiB) until the garbage collector frees it. The next boot in the same isolate allocates a second memory and the isolate hits its limit. Measured on a throwaway site at main 0980b0f with the memory ledger on: all 5 cold writes that failed started with one retired memory live (94.9 to 97.2 MiB); the 3 that passed started with none. With `RECYCLE_WASM_MIB=90` and reuse off, 8 of 8 writes after a recycle failed; with `PHP_MEMORY_REUSE=on`, 0 of 24.
+- **Why reuse is not the default.** The levers table above records it as a FAIL under the wc load. The shipped-line A/B agrees in direction. At `RECYCLE_WASM_MIB=140`, 4 parallel clients, 8 minutes each: reuse off, 8 of 348 writes failed (12 `write-loss`, 22 boots); reuse on, 15 of 330 (15 `write-loss`, 27 boots), with 11 of 25 loss lines within 10 s of a reuse reboot. One run per arm, so this is direction, not proof.
+- **What the shipped line loses.** Of the 12 losses at line 140 with reuse off, 2 started beside a retired memory and 10 did not. Those 10 are a warm single runtime at 101 to 111 MiB at request start. A single sequential client lost 0 of 69 writes, so the loss needs concurrent requests. Heap growth inside a request is small (median 0, max 4.3 MiB).
+- **What to do.** Use approach A on Hyperdrive for a real store. On b-dosql, keep concurrent writes low. `PHP_MEMORY_REUSE=on` removes the retire-path failure and costs more losses under load; set it only for a site that retires often and is lightly loaded.
+- **Not measured.** The JavaScript heap beside the wasm memory; a continuous peak inside a request.
+
 ### Parallel REST reads can fail on the built-in database option (#1042)
 
 #1042 is open. Parallel REST reads answer 503 with `x-sql-failure`. The same wc rows count that class: 2 tests on Paid DO, about 6 on WfP. No later wc row has re-run those tiers.
