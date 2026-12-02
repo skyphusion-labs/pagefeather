@@ -41,7 +41,7 @@ import { createTrace as createQueryTrace } from './qtrace.mjs';
 import { asyncEmailDefine } from './async-email-wiring.mjs';
 import { hostIsPublic } from './dns-public.mjs';
 import { hposCacheDefine } from './woo-hpos-cache.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, lossKindOf, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
 import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
@@ -4730,7 +4730,7 @@ async function toPhpObjectCall(req, env, url, ctx, target, callId) {
 		const fr = await frameProbe(env, name, pfReq);
 		console.log(JSON.stringify({ m: 'frame-probe', phase: 'object-answered', state: fr ? fr.state : null, points: fr ? fr.points : null }));
 		if (frameProvesRollback(fr)) {
-			const rb = rolledBackResponse(wantsJson(url.pathname, url.search, req.headers.get('accept')), r.headers.get('x-isolate-reset') === 'storage' ? 'storage' : 'memory', fr.undone);
+			const rb = rolledBackResponse(wantsJson(url.pathname, url.search, req.headers.get('accept')), lossKindOf(r.headers), fr.undone); // #1617: carry the object's kind through, never relabel an internal loss as memory
 			rb.headers['x-php-object'] = name;
 			if (pfReq) rb.headers['x-pf-req'] = pfReq;
 			return new Response(rb.body, { status: rb.status, headers: rb.headers });
