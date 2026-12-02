@@ -45,6 +45,7 @@ import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse,
 import { MEMORY_RESET } from './object-error.mjs';
 import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
+import { createHeapReader, heapMiB } from './heap-reading.mjs'; // hb1202 (#1591): the live malloc heap, operator only
 import { recycleLine, recycleDecision } from './recycle-line.mjs';
 import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from './object-cache-cap.mjs';
 import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: written by prepare.sh
@@ -441,6 +442,33 @@ let ledgerFailLogged = false;
 // inflated so far in the request and in the isolate, the upper bound on that garbage.
 let ledgerInfl0 = { n: 0, b: 0, r: 0, ae: 0 };
 const heapOf = (p) => p[__private__dont__use].HEAPU8.length; // a runtime's wasm heap bytes (the ledger, the gate)
+// hb1202 (#1591): the heap instrument (heap-reading.mjs). memory_get_usage() reads 0 here, so the live malloc heap is read from
+// the wasm memory. OFF unless heapOk: set per request, only for HEAP_PROBE=on (a throwaway, deploy/heap-probe.sh) AND a valid spike token AND x-mem-trace naming "heap"; a cron leg
+// clears it. Nothing here runs, and the heapRead bridge message answers {off:true}, when it is false.
+const heapReaders = new WeakMap();
+let heapOk = false;
+function heapSnap() {
+	const php = lastBootedPhp;
+	if (!php) return { ok: false, reason: 'no runtime' };
+	try {
+		let rd = heapReaders.get(php);
+		if (!rd) heapReaders.set(php, (rd = createHeapReader()));
+		return heapMiB(rd.read(php[__private__dont__use].HEAPU8));
+	} catch (e) {
+		return { ok: false, reason: String((e && e.message) || e).slice(0, 80) };
+	}
+}
+// hb1202 (#1591): what PHP can say about its own memory owners, for /_heap. Numbers and names of extensions only.
+const HEAP_PHP_PROBE = `<?php
+$o = array('limit' => ini_get('memory_limit'), 'opcache_enable' => ini_get('opcache.enable'), 'opcache_mc_mib' => (int) ini_get('opcache.memory_consumption'), 'interned_buffer_mib' => (int) ini_get('opcache.interned_strings_buffer'));
+if (function_exists('opcache_get_status') && is_array($st = @opcache_get_status(false))) {
+	$m = isset($st['memory_usage']) ? $st['memory_usage'] : array();
+	$i = isset($st['interned_strings_usage']) ? $st['interned_strings_usage'] : array();
+	$o['opcache'] = array('used' => isset($m['used_memory']) ? $m['used_memory'] : null, 'free' => isset($m['free_memory']) ? $m['free_memory'] : null, 'wasted' => isset($m['wasted_memory']) ? $m['wasted_memory'] : null, 'scripts' => isset($st['opcache_statistics']['num_cached_scripts']) ? $st['opcache_statistics']['num_cached_scripts'] : null);
+	$o['interned'] = array('buffer' => isset($i['buffer_size']) ? $i['buffer_size'] : null, 'used' => isset($i['used_memory']) ? $i['used_memory'] : null, 'free' => isset($i['free_memory']) ? $i['free_memory'] : null, 'strings' => isset($i['number_of_strings']) ? $i['number_of_strings'] : null);
+}
+$o['extensions'] = get_loaded_extensions();
+echo json_encode($o);`;
 function ledgerSnapshot(at) {
 	const php = lastBootedPhp;
 	let memfs = null;
@@ -449,7 +477,7 @@ function ledgerSnapshot(at) {
 	} catch (e) {
 		memfs = { error: String((e && e.message) || e).slice(0, 80) };
 	}
-	return { at, iso: ISOLATE_ID, rt: runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(runtimeSerial, !!bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: spare.mib, lastOffer: lastSpareOffer, ...spare.counts }, memfs, inflatedMiB: LEDGER_MIB(inflatedBytes), ocMiB: LEDGER_MIB(objectCacheBytes), sql: sqlMeter.read(), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(inflateArena ? { arena: { mib: LEDGER_MIB(inflateArena.size), arenaEvict: inflateArena.counts.evicts - ledgerInfl0.ae, over: inflateArena.counts.over } } : {}) } };
+	return { at, iso: ISOLATE_ID, rt: runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(runtimeSerial, !!bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: spare.mib, lastOffer: lastSpareOffer, ...spare.counts }, memfs, inflatedMiB: LEDGER_MIB(inflatedBytes), ocMiB: LEDGER_MIB(objectCacheBytes), sql: sqlMeter.read(), ...(heapOk ? { heap: heapSnap() } : {}), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(inflateArena ? { arena: { mib: LEDGER_MIB(inflateArena.size), arenaEvict: inflateArena.counts.evicts - ledgerInfl0.ae, over: inflateArena.counts.over } } : {}) } };
 }
 // #394 /_headroom: the parts of the ledger that show memory arriving during the probe loop.
 function headroomLedger() {
@@ -1861,6 +1889,7 @@ async function handleMessage(raw, epoch = runEpoch) {
 	if (m.oc) return JSON.stringify(await objectCacheOp(m.oc));
 	if (m.mailDead) return JSON.stringify(await mailDeadForHealth(ENV)); // #1057: Site Health
 	if (m.probeMem) return JSON.stringify({ wasm: lastBootedPhp ? lastBootedPhp[__private__dont__use].HEAPU8.length : null });
+	if (m.heapRead) return JSON.stringify(heapOk ? heapSnap() : { off: true }); // hb1202 (#1591): the live heap, operator requests only
 	if (m.memTrace) { lastMemTrace = m.memTrace; return '1'; }
 	if (m.r2Trace) { lastR2Trace = m.r2Trace; return '1'; }
 	// #471: the job a cron leg is about to run (sent BEFORE it runs), and PHP's own fatal error. Logged
@@ -3665,7 +3694,7 @@ export class PhpRuntime extends DurableObject {
 				await this.ctx.storage.put(CRON_RUN_KEY, runStart.rec);
 				if (typeof this.ctx.storage.sync === 'function') await this.ctx.storage.sync();
 				// #394: the ledger at the start of a cron leg, when MEM_LEDGER=on (a cron leg has no operator header).
-				ledgerActive = this.env.MEM_LEDGER === 'on'; ledgerId = null; ledgerFailLogged = false; sqlMeter.reset();
+				heapOk = false; ledgerActive = this.env.MEM_LEDGER === 'on'; ledgerId = null; ledgerFailLogged = false; sqlMeter.reset();
 				ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: inflateArena ? inflateArena.counts.evicts : 0 };
 				if (ledgerActive) ledgerLog('cron-start');
 				const runStorage = this.ctx.storage;
@@ -5320,6 +5349,19 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
 			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: remotePacks ? remotePacks.tuning() : null, split: [...segFiles.keys()].length });
 		}
+		if (url.pathname === '/_heap') {
+			// hb1202 (#1591): the heap instrument at rest. The spike token is already checked (every /_ path). ?boot=1 boots a
+			// runtime first, so the reading is of a booted runtime that has served no request. The JS side (heap-reading.mjs, the
+			// memory ledger) and the PHP-visible side (OPcache, extensions). It runs one small PHP request, like /_mem.
+			if (env.HEAP_PROBE !== 'on') return new Response('Not Found', { status: 404 }); // off by default, like /_headroom
+			if (url.searchParams.get('boot') === '1') bootPromise ??= boot(origin);
+			if (!bootPromise) return Response.json({ booted: false });
+			const { php } = await bootPromise;
+			const r = await php.run({ code: HEAP_PHP_PROBE });
+			let phpSide;
+			try { phpSide = JSON.parse(r.text || '{}'); } catch { phpSide = { parse_error: true }; }
+			return Response.json({ iso: ISOLATE_ID, rt: runtimeSerial, served: runtimeServed, heap: heapSnap(), ledger: ledgerSnapshot('heap-route'), php: phpSide });
+		}
 		if (url.pathname === '/_memprobe') {
 			// Decompose the Woo-warmed admin-upload working set (issue #189), so the biggest
 			// FREEABLE chunk is visible. Bootstraps WordPress in the admin-upload context
@@ -5398,6 +5440,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		try {
 			if (!isolateStart) isolateStart = Date.now(); // #474: the isolate's first request
 			ledgerActive = ledgerOn(env, req.headers.get('x-mem-ledger'), await perfHeadersAllowed(req, env));
+			heapOk = spikeOk && env.HEAP_PROBE === 'on' && /(^|,)\s*heap\s*(,|$)/i.test(req.headers.get('x-mem-trace') || ''); // hb1202 (#1591): the spike token itself, never PERF_HEADERS=on
 			qtrace = (await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN)) && req.headers.get('x-pf-qtrace') === '1' ? createQueryTrace() : null;
 			ledgerId = ledgerActive ? (await memIdOf(req, env)).id || null : null;
 			ledgerFailLogged = false;
@@ -5841,6 +5884,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// #569: a SITE_REMOTE boot refusal says why (a fixed code and text; no internal path).
 			if (e && e.siteRemoteRefused) return new Response('site unavailable: ' + e.siteRemoteRefused + '\n', { status: 503, headers: { 'x-site-remote-refused': e.siteRemoteRefused, 'cache-control': 'no-store' } });
 			return new Response('internal error', { status: 500 });
+		} finally {
+			heapOk = false; // hb1202 (#1591): the heap instrument is on for one operator request only
 		}
 	}
 }

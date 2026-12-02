@@ -7,7 +7,7 @@
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-const MEASUREMENT_ONLY = ['HEADROOM_PROBE'];
+const MEASUREMENT_ONLY = ['HEADROOM_PROBE', 'HEAP_PROBE'];
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
 const here = dirname(fileURLToPath(import.meta.url));
