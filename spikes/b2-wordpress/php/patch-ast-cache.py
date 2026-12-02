@@ -11,7 +11,21 @@ n1 = ("\tprivate $last_sqlite_queries = array();\n\n"
       "\tpublic static $ast_cache = array();\n"
       "\tpublic static $ast_cache_hits = 0;\n"
       "\tpublic static $ast_cache_misses = 0;\n"
-      "\tpublic static $ast_cache_cap = 512;\n")
+      "\tpublic static $ast_cache_cap = 512;\n"
+      "\n"
+      "\t// hb1202 (#1603): the cache does not hold ASTs on the admin and REST paths. Its win is the storefront and the Store API\n"
+      "\t// checkout (#173: 58 percent of a checkout's queries repeat); on a wp-admin page 8 percent repeat, on a REST batch create\n"
+      "\t// the new statements are unique, and each held AST costs about 38 KiB of the heap until the request ends (measured\n"
+      "\t// 3 to 15 MiB at the peak of the dashboard and a 5 product batch). The request URI decides, per statement, so no state\n"
+      "\t// carries over: /wp-admin/ (admin-ajax too) and the REST routes (rest_route=, /wp-json/) skip the cache unless the route\n"
+      "\t// is the Store API (/wc/store). Such a request neither stores nor reads.\n"
+      "\tpublic static function ast_cache_skip() {\n"
+      "\t\t$u = isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '';\n"
+      "\t\tif ( false !== strpos( $u, '/wc/store' ) ) {\n"
+      "\t\t\treturn false;\n"
+      "\t\t}\n"
+      "\t\treturn ( defined( 'WP_ADMIN' ) && WP_ADMIN ) || false !== strpos( $u, '/wp-admin/' ) || false !== strpos( $u, 'rest_route=' ) || false !== strpos( $u, '/wp-json/' );\n"
+      "\t}\n")
 if s.count(o1) != 1: sys.exit("props count %d" % s.count(o1))
 s = s.replace(o1, n1)
 # 2. cache-aware parse block
@@ -27,7 +41,7 @@ o2 = ("\t\t\t// Parse the MySQL query.\n"
       "\t\t\t\tthrow $this->new_driver_exception( 'Multi-query is not supported.' );\n"
       "\t\t\t}\n")
 n2 = ("\t\t\t// Parse the MySQL query, through the AST cache (issue #173).\n"
-      "\t\t\t$ast_off = defined( 'BOOTSTRAP_AST_CACHE' ) && 'off' === BOOTSTRAP_AST_CACHE;\n"
+      "\t\t\t$ast_off = ( defined( 'BOOTSTRAP_AST_CACHE' ) && 'off' === BOOTSTRAP_AST_CACHE ) || self::ast_cache_skip();\n"
       "\t\t\t$ast_key = implode( ',', $this->get_active_sql_mode_names() ) . \"\\x1e\" . $this->mysql_version . \"\\x1e\" . $query;\n"
       "\t\t\tif ( ! $ast_off && isset( self::$ast_cache[ $ast_key ] ) ) {\n"
       "\t\t\t\t$ast = self::$ast_cache[ $ast_key ];\n"
