@@ -1573,6 +1573,8 @@ site_recorded() {
   fi
   echo "$host $cd $zone"
 }
+# site_b_known: 0 only when site_vars READ the state and found no object cache namespace (a b-dosql site).
+site_b_known() { [ "${REC_KIND:-}" = b-dosql ] && [ "${REC_STATE_LISTED:-0}" = 1 ]; }
 # The -var arguments for an EXISTING site: the recorded values when there are
 # some, else the computed ones (phase A, or WFP_CUSTOM_DOMAIN). Sets the
 # globals REC_HOST, REC_CD and REC_VARS. Needs the site's workspace selected.
@@ -1595,8 +1597,12 @@ site_vars() { # site_vars <site> <workers.dev subdomain> <kv id>
   REC_VARS+=(-var "data_hold=$hold")
   # #1319: the kind is the state's (its object cache namespace), never the run's, so an update or a remove cannot
   # flip it; and the recorded Hyperdrive id goes to every apply, so no apply drops it.
-  REC_KIND=b-dosql
-  if tfr site state list 2>/dev/null | grep -qxF 'cloudflare_workers_kv_namespace.oc[0]'; then
+  # #1590: b-dosql is only KNOWN when the state list itself succeeded and has no oc[0] (REC_STATE_LISTED=1). A list
+  # that FAILED leaves REC_KIND at its default but not known, so site_b_known stays false and nothing is skipped.
+  REC_KIND=b-dosql; REC_STATE_LISTED=0
+  local sl
+  if sl=$(tfr site state list 2>/dev/null); then REC_STATE_LISTED=1; fi
+  if printf '%s\n' "$sl" | grep -qxF 'cloudflare_workers_kv_namespace.oc[0]'; then
     REC_KIND=a
     local hd; hd=$(tfr site output -raw hyperdrive_id 2>/dev/null) || hd=""
     [[ "$hd" =~ ^[0-9a-f]{32}$ ]] || { echo "site_vars: a kind a site with no recorded Hyperdrive id; stopping" >&2; return 1; }

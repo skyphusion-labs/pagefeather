@@ -15,6 +15,7 @@ case "$STUB_MODE:$*" in
   apex:"output -raw hostname") printf ggc.sh ;;
   apex:"state list") printf 'cloudflare_r2_bucket.media\ncloudflare_workers_custom_domain.site[0]\ncloudflare_workers_kv.entry\n' ;;
   apex:"state show -no-color cloudflare_workers_custom_domain.site[0]") printf '    hostname    = "ggc.sh"\n    zone_id     = "8a3456a9f80165678f7fca9f7c913e0b"\n    zone_name   = "ggc.sh"\n' ;;
+  listfail:"output -raw hostname") printf wp-blog.example.workers.dev ;;
   phasea:"output -raw hostname"|held:"output -raw hostname") printf wp-blog.example.workers.dev ;;
   held:"output -raw data_hold") printf 'blog/aaaaaaaaaaaa-20261114T044525Z.ndjson' ;;
   held:"state list") printf 'cloudflare_r2_bucket.media\ncloudflare_workers_kv.entry\n' ;;
@@ -60,5 +61,20 @@ check "site_key: another site is still computed" "$(site_key blog)" "wp-blog.sub
 # entry_build, entry_config_hash, entry_data_hold (#515), site_footprint and entry_by_core (#294: who wrote the entry) each read site_key.
 check "entry_build, entry_config_hash, entry_data_hold, site_footprint and entry_by_core read site_key" "$(grep -c 'site_key "\$1"\|site_key "\$s"' "$HERE/../lib.sh")" "6"
 check "site remove reads the recorded values before its footprint" "$(grep -c 'so the footprint checks the right entry' "$HERE/../site")" "1"
+# #1590: b-dosql is KNOWN only when the state list SUCCEEDED and has no oc[0]. A failed list reads as the default kind
+# but must not be known, or a kind a site could skip its Hyperdrive step on a 403 and report every part gone.
+STUB_MODE=phasea; export STUB_MODE; REC_VARS=(); site_vars blog sub kv1 >/dev/null
+check "#1590 a state list that succeeded with no oc[0] is a KNOWN b-dosql site" "$(site_b_known && echo known || echo not)" "known"
+STUB_MODE=listfail; export STUB_MODE; REC_VARS=(); site_vars blog sub kv1 >/dev/null
+check "#1590 a state list that FAILED is not known b-dosql" "$(site_b_known && echo known || echo not)" "not"
+# The caller's rule (site, site.sh), then a 403 on the Hyperdrive list: the step must still FAIL closed.
+unset SITE_B_KNOWN; ! site_b_known || export SITE_B_KNOWN=1
+api() { printf '{}\n403'; }; api_code() { api "$@" | tail -1; }
+hd_delete blog >/dev/null 2>&1; rc=$?
+check "#1590 state list fails, then a 403: hd_delete FAILS closed" "$([ "$rc" != 0 ] && echo closed || echo skipped)" "closed"
+STUB_MODE=phasea; export STUB_MODE; REC_VARS=(); site_vars blog sub kv1 >/dev/null
+unset SITE_B_KNOWN; ! site_b_known || export SITE_B_KNOWN=1
+hd_delete blog >/dev/null 2>&1; rc=$?
+check "#1590 control: a read list and no oc[0], then a 403: skipped" "$([ "$rc" = 0 ] && echo skipped || echo closed)" "skipped"
 echo "$fails failing case(s)"
 exit $fails
