@@ -24,6 +24,7 @@ def link(name, target, hard=False):
 def d(name):
     i = tarfile.TarInfo(name); i.type = tarfile.DIRTYPE; i.mode = 0o755; t.addfile(i)
 {"clean": lambda: d("build"), "symlink-first": lambda: link("build/evil", "/etc/passwd"), "hardlink-first": lambda: link("build/h", "build/x", True),
+ "many-links": lambda: [link("build/l%d" % i, "x%d" % i) for i in range(25)],
  "outside-first": lambda: f("evil/index.js"), "dotdot-first": lambda: f("build/../x"), "abs-first": lambda: f("/etc/x")}[kind]()
 for i in range(30000): f("build/f%d" % i)
 t.close()
@@ -40,7 +41,7 @@ if s.count(old) != 1: print("NOT LOADED: edit text occurs %d times" % s.count(ol
 open(p, "w").write(s.replace(old, new))
 PYEOF
 mkdir -p "$T/tgz" "$T/sh"
-for k in clean symlink-first hardlink-first outside-first dotdot-first abs-first; do python3 -I "$T/mk.py" "$T/tgz/$k.tgz" "$k"; done
+for k in clean symlink-first hardlink-first many-links outside-first dotdot-first abs-first; do python3 -I "$T/mk.py" "$T/tgz/$k.tgz" "$k"; done
 
 # shims that DIE on a closed pipe (GNU tar and unzip do; the tar on a Mac does not), print 100000 lines, and may fail at the end
 cat > "$T/sh/tar" <<'SHEOF'
@@ -49,6 +50,7 @@ import os, signal, sys
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 mode = os.environ.get("SHIM_MODE", "clean"); v = "v" in sys.argv[1]
 line = lambda n: ("-rw-r--r-- 0/0 1 2026-01-01 00:00 " + n) if v else n
+if mode == "ctl-link" and v: print("lrwxrwxrwx 0/0 0 2026-01-01 00:00 build/e\x1b[31m\x01x -> t\x07")
 print(line("evil/index.js" if mode == "evil-first" else "build/x"))
 for i in range(100000): print(line("build/f%d" % i))
 sys.stdout.flush(); sys.exit(2 if mode == "fail" or (mode == "fail-list" and not v) or (mode == "fail-verbose" and v) else 0)
@@ -93,6 +95,26 @@ chmod +x "$T/sh/"*
 run_tgz() {  # run_tgz <dir> <tgz> [shim]: the return code of the REAL tgz_check, under the job's own set -euo pipefail
   ( set -euo pipefail; [ -z "${3:-}" ] || PATH="$T/sh:$PATH"
     eval "$(extract "$1/pc1202-s2-job.sh" tgzcheck)"; w=$(mktemp -d "$T/w.XXXXXX"); rc=0; tgz_check "$2" "$w" > /dev/null || rc=$?; echo "$rc" )
+}
+run_tgz_out() {  # run_tgz_out <dir> <tgz> [shim]: what the REAL tgz_check prints (pc1202s2c: it must name the entries it refuses)
+  ( set -euo pipefail; [ -z "${3:-}" ] || PATH="$T/sh:$PATH"
+    eval "$(extract "$1/pc1202-s2-job.sh" tgzcheck)"; w=$(mktemp -d "$T/w.XXXXXX"); tgz_check "$2" "$w" || true )
+}
+run_deref() {  # run_deref <dir> <case>: "<rc> <links left> <content check>" of the REAL deref_links on a build/ tree made for that case
+  ( set -u; A=$(mktemp -d "$T/dr.XXXXXX"); mkdir -p "$A/build/cache/up/src" "$A/build/cache/up/pkg/wp"; echo real > "$A/build/cache/up/src/f.php"; echo top > "$A/build/top"
+    case "$2" in
+      dirlink)  ln -s ../../src/ "$A/build/cache/up/pkg/wp/database"; ln -s f.php "$A/build/cache/up/src/inner";;  # a link inside the target too
+      filelink) ln -s ../src/f.php "$A/build/cache/up/pkg/g.php";;
+      chain)    ln -s ../src "$A/build/cache/up/pkg/l1"; ln -s l1 "$A/build/cache/up/pkg/l2";;
+      nolink)   ;;
+      outside)  mkdir -p "$A/out"; echo secret > "$A/out/s"; ln -s ../../out/s "$A/build/leak";;
+      abs)      ln -s /etc "$A/build/etc";;
+      dangling) ln -s nowhere "$A/build/d";;
+      loop)     ln -s b "$A/build/a"; ln -s a "$A/build/b";;
+      parent)   ln -s .. "$A/build/cache/up/self";;
+    esac
+    eval "$(extract "$1/pc1202-s2-untrusted.sh" derefcheck)"; rc=0; deref_links "$A/build" > /dev/null || rc=$?
+    echo "$rc $(find "$A/build" -type l | wc -l | tr -d ' ') $(cat "$A/build/cache/up/pkg/wp/database/f.php" "$A/build/cache/up/pkg/g.php" "$A/build/cache/up/pkg/l2/f.php" 2> /dev/null | tr '\n' ',')" )
 }
 run_zip() {  # run_zip <dir> <slugs>
   ( set -euo pipefail; PATH="$T/sh:$PATH"; W=$(mktemp -d "$T/z.XXXXXX")
@@ -234,6 +256,14 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   got=$(SHIM_MODE=clean run_tgz "$D" x shim);     [ "$got" = 0 ]  || echo "FAIL tgz shim clean (100001 entries) want 0 got $got"
   got=$(SHIM_MODE=evil-first run_tgz "$D" x shim); [ "$got" = 33 ] || echo "FAIL tgz writer that dies on a closed pipe, evil entry first: want 33 got $got"
   for k in fail fail-list fail-verbose; do got=$(SHIM_MODE=$k run_tgz "$D" x shim); [ "$got" = 30 ] || echo "FAIL tgz lister ($k) exits 2 after a clean list: want 30 got $got"; done
+  got=$(run_tgz_out "$D" "$T/tgz/symlink-first.tgz"); case "$got" in *"entry: "*"build/evil"*"/etc/passwd"*) ;; *) echo "FAIL tgz log: the refused link and its target are not named: $(printf %s "$got" | head -3 | cut -c1-120)";; esac
+  got=$(run_tgz_out "$D" "$T/tgz/many-links.tgz"); [ "$(printf '%s\n' "$got" | grep -c '^  entry: ')" = 20 ] || echo "FAIL tgz log: 25 links must log 20 entries"
+  case "$got" in *"... and 5 more"*) ;; *) echo "FAIL tgz log: no '... and 5 more' for 25 links";; esac
+  got=$(SHIM_MODE=ctl-link run_tgz_out "$D" x shim); [ -n "$got" ] && [ "$(printf %s "$got" | LC_ALL=C tr -d '[:print:]\n' | wc -c | tr -d ' ')" = 0 ] || echo "FAIL tgz log: a control byte reaches the log"
+  got=$(run_tgz_out "$D" "$T/tgz/clean.tgz"); [ -z "$got" ] || echo "FAIL tgz log: a clean tarball logs something"
+  for k in "dirlink 0 0 real," "filelink 0 0 real," "chain 0 0 real," "nolink 0 0 " "outside 28 1 " "abs 28 1 " "dangling 28 1 " "loop 28 2 "; do set -- $k
+    got=$(run_deref "$D" "$1"); [ "$got" = "$2 $3 ${4:-}" ] || echo "FAIL deref $1: want '$2 $3 ${4:-}' got '$got'"; done
+  got=$(run_deref "$D" parent); case "$got" in "28 1 "|"0 0 ") ;; *) echo "FAIL deref parent (a link to its own ancestor): want refusal 28 or no link left, got '$got'";; esac  # GNU cp refuses (28); the cp on a Mac copies
   got=$(SHIM_MODE=all run_zip "$D" "a b");        [ "$got" = 0 ]  || echo "FAIL zip: every plugin is listed, the lister dies on a closed pipe: want 0 got $got"
   got=$(SHIM_MODE=all run_zip "$D" "a c");        [ "$got" = 21 ] || echo "FAIL zip: slug c absent: want 21 got $got"
   got=$(SHIM_MODE=no-known run_zip "$D" "a b");   [ "$got" = 20 ] || echo "FAIL zip: pc-known-bad absent: want 20 got $got"
@@ -280,7 +310,14 @@ mutant B4-old-pipe-lines   $J --block:tgzcheck "$T/old-tgz.sh"
 mutant B4-zip-old-pipe     $U --block:zipcheck "$T/old-zip.sh"
 mutant B4-no-lister-exit   $J '  tar -tzf "$tgz" > "$L" 2> "$w/tar.err" || { echo "CHECK: build tarball cannot be listed"; return 30; }' '  tar -tzf "$tgz" > "$L" 2> "$w/tar.err" || true'
 mutant B4-no-verbose-exit  $J '  tar -tvzf "$tgz" > "$V" 2>> "$w/tar.err" || { echo "CHECK: build tarball cannot be listed (verbose)"; return 30; }' '  tar -tvzf "$tgz" > "$V" 2>> "$w/tar.err" || true'
-mutant B4-links-ok         $J "substr(\$0,1,1) !~ /^[-d]\$/" "substr(\$0,1,1) !~ /^.\$/"
+mutant B4-log-no-entry     $J 'print "  entry: " substr($0,1,300)' 'print ""'
+mutant B4-log-uncapped     $J 'if (n <= 20) print' 'if (n <= 2000) print'
+mutant B4-log-raw-bytes    $J "| LC_ALL=C tr -c '[:print:]\\n' '?'" ''
+mutant B4-log-no-more      $J 'END { if (n > 20) print "  ... and " n - 20 " more" }' 'END { }'
+mutant D-deref-keeps-link  $U 'rm "$l" && cp -RL "$t" "$l"' 'rm "$l" && cp -R "$t" "$l"'
+mutant D-deref-outside-ok  $U 'case "$t" in "$d"/*) ;; *) echo' 'case "$t" in *) ;; *) echo'
+mutant D-deref-nothing     $U 'rm "$l" && cp -RL "$t" "$l" ||' 'true ||'
+mutant B4-links-ok         $J "if ! awk 'substr(\$0,1,1) !~ /^[-d]\$/" "if ! awk 'substr(\$0,1,1) !~ /^.\$/"
 mutant B4-dotdot-ok        $J '\.\.(\/|$)/ { bad = 1 }' 'NEVER/ { bad = 1 }'
 mutant B4-outside-ok       $J "\$0 !~ /^build\\//" "\$0 !~ /./"
 mutant B4-zip-no-lister-exit $U 'unzip -l "$1" > "$W/zip.lst" || { echo "CHECK: site.zip cannot be listed"; return 23; }' 'unzip -l "$1" > "$W/zip.lst" || true'

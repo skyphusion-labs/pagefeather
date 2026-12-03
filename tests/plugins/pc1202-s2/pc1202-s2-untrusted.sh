@@ -101,6 +101,26 @@ build_a_pc() {
     if [ "${SITE_REMOTE:-0}" = 1 ]; then python3 -I site-remote.py build/site.zip build/file-trace.json build/build-id.js || exit 1; fi ) || return $?
   bundle_size_check
 }
+# BEGIN derefcheck
+# deref_links <build dir> (pc1202s2c): build.sh keeps an upstream git clone in build/cache (sqlite-database-integration) whose
+# packages/plugin-sqlite-database-integration/wp-includes/database is a symlink to ../../mysql-on-sqlite/src/. The trusted phase refuses every
+# link in the tarball (job.sh, return 31) and that is right, so each link is replaced here by a copy of its target (cp -RL, which also
+# resolves links inside the copy). A link whose target is not inside <build dir>, or does not exist, is refused (return 28): the tarball is
+# for root to check, never to carry a path out of build/. A link that is left after the one pass is refused too. Prints the count replaced.
+deref_links() {
+  local d l t n=0
+  d=$(cd "$1" && pwd -P) || return 28
+  while IFS= read -r -d '' l; do
+    [ -L "$l" ] || continue
+    t=$(cd "$(dirname "$l")" && readlink -f "$(readlink "$l")" 2> /dev/null) || t=""
+    case "$t" in "$d"/*) ;; *) echo "CHECK: a link in build/ points outside it or nowhere: refused"; return 28;; esac
+    rm "$l" && cp -RL "$t" "$l" || { echo "CHECK: a link in build/ could not be replaced by a copy"; return 28; }
+    n=$((n + 1))
+  done < <(find "$d" -type l -print0)
+  [ -z "$(find "$d" -type l -print -quit)" ] || { echo "CHECK: a link is left in build/ after the copies: refused"; return 28; }
+  echo "deref: $n link(s) replaced by copies"
+}
+# END derefcheck
 build_one() {  # build_one <b|a> <site name that will carry the fixture>
   local tier=$1 site=$2 id prc pmsg
   if [ "$tier" = b ]; then build_b "$site" || exit $?; else build_a_pc "$site" || exit $?; fi
@@ -109,6 +129,7 @@ build_one() {  # build_one <b|a> <site name that will carry the fixture>
   prc=0; pmsg=$(packs_check "$APP" "$id") || prc=$?
   [ "$prc" = 0 ] || { echo "$pmsg ($tier)"; exit "$prc"; }
   echo "$tier $id" >> "$W/build-ids.txt"
+  deref_links "$APP/build" || exit $?
   tar -C "$APP" -czf "$W/build-$tier.tgz" build
 }
 : > "$W/build-ids.txt"
