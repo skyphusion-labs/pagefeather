@@ -228,7 +228,8 @@ addsite() {  # addsite <site> <suite>
 }
 runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   local label=$1 site=$2 suite=$3 seedenv=$4 theme=${5:-}
-  local base="https://wp-$site.$SUB.workers.dev" D=$ROOT/seed-$label-$site R=$ROOT/run-$label W=$ROOT/work-$suite
+  local base="https://wp-$site.$SUB.workers.dev" D=$ROOT/seed-$label-$site R=$ROOT/run-$label W
+  case "$suite" in wc-api|wc-cpt) W=$ROOT/work-wc;; *) W=$ROOT/work-$suite;; esac   # same map as vps-run.sh: these suites run in the wc checkout (#1672)
   mkdir -p "$D"; chmod 700 "$D"
   local prev; prev=$(ls -t $ROOT/seed-*-$site/creds.env 2>/dev/null | head -1)
   local APW STOK; site_secrets "$site"

@@ -312,6 +312,29 @@ ok "#1656: no fixture file: the load fails, the arm does NOT run, conditions.txt
 mutate "$here/box-job.sh" "$T/m/samplebug.sh" 'SAMPLE_STORE=$sample tests' 'SAMPLE_STORE=$ROOT/sample-store.sql.gz tests'
 R=$T/m-sample; mkroot "$R" "$here"; samplebody "$R" 1; run "$R" "$T/m/samplebug.sh"
 ok "MUTANT \$ROOT read after the source (the original bug): the load fails on a present fixture (the test can go red)" "$([ ! -e "$R/arm.ran" ] && grep -q 'NOT loaded' "$R/out/conditions.txt" && echo 0 || echo 1)"
+echo "== #1672: each arm runs in a work dir the job installs (wp -> work-wp, wc and wc-api -> work-wc)"
+armdirs() {  # armdirs <script> <out file>: runs the real runarm for each suite with stubs; records the work dir vps-run.sh run is given
+  local sc=$1 out=$2 rcode
+  rcode=$(awk '/^runarm\(\)/{p=1} p{print} p&&/^}/{exit}' "$sc")
+  [ -n "$rcode" ] || return 1
+  ( ROOT=$out.root C=/c PFD=/ O=$T/armo SUB=s ARM_SECS=5; mkdir -p "$O" "$ROOT"; : > "$out"
+    log() { :; }; site_secrets() { APW=x; STOK=x; }; cp() { :; }; timeout() { shift; "$@"; }
+    python3() { case "$*" in *seed.py*) printf x > "$3/creds.env" 2>/dev/null;; esac; return 0; }
+    bash() { [ "${2:-}" = run ] && echo "$3 ${4#$ROOT/}" >> "$out"; return 0; }
+    eval "$rcode"
+    for s in wp wc wc-api wc-cpt; do runarm "$s" "site-$s" "$s" X=1; done ) > /dev/null 2>&1
+}
+armdirs "$here/box-job.sh" "$T/arms.txt"
+ok "#1672: wp runs in work-wp" "$(grep -qx 'wp work-wp' "$T/arms.txt" && echo 0 || echo 1)"
+ok "#1672: wc runs in work-wc" "$(grep -qx 'wc work-wc' "$T/arms.txt" && echo 0 || echo 1)"
+ok "#1672: wc-api runs in work-wc (the dir the job installs)" "$(grep -qx 'wc-api work-wc' "$T/arms.txt" && echo 0 || echo 1)"
+ok "#1672: wc-cpt runs in work-wc" "$(grep -qx 'wc-cpt work-wc' "$T/arms.txt" && echo 0 || echo 1)"
+inst=$(grep -o 'vps-run.sh install [a-z]* "\$ROOT/work-[a-z-]*"' "$here/box-job.sh" | grep -o 'work-[a-z-]*' | sort -u | tr '\n' ' ')
+alldirs_installed() { local d; for d in $(awk '{print $2}' "$1"); do [[ " $inst " == *" $d "* ]] || return 1; done; return 0; }
+ok "#1672: every work dir an arm uses is installed by the job (installed: $inst)" "$(alldirs_installed "$T/arms.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/workdir.sh" 'case "$suite" in wc-api|wc-cpt) W=$ROOT/work-wc;; *) W=$ROOT/work-$suite;; esac' 'W=$ROOT/work-$suite'
+armdirs "$T/m/workdir.sh" "$T/arms-m.txt"
+ok "MUTANT work dir from the suite name (the original bug): wc-api lands in work-wc-api (the test can go red)" "$(grep -qx 'wc-api work-wc-api' "$T/arms-m.txt" && echo 0 || echo 1)"
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"
