@@ -114,6 +114,12 @@ run_packs() {  # run_packs <dir> <case>: the return code of the REAL packs_check
     esac
     eval "$(extract "$1/pc1202-s2-untrusted.sh" packcheck)"; rc=0; packs_check "$A" "$id" > /dev/null || rc=$?; echo "$rc" )
 }
+run_bid() {  # run_bid <dir> <code>: the REAL buildid block of the job (id_form_ok, staged_id) with read_id over a made build-ids.txt; prints rc then the output
+  ( set -uo pipefail; HOMEJ=$T/hj; mkdir -p "$HOMEJ"
+    printf 'a %s\nb %s\n' "${BID_A-0123456789ab-a-e0123abcd}" "${BID_B-fedcba987654-wpcli-c01234567-wooprimed}" > "$HOMEJ/build-ids.txt"
+    read_id() { awk -v t="$1" '$1==t {print $2}' "$HOMEJ/build-ids.txt"; }
+    eval "$(extract "$1/pc1202-s2-job.sh" buildid)"; o=$(eval "$2"); echo "$? $o" )
+}
 run_apre() {  # run_apre <dir> <code>: the REAL box functions (apre block of the job) on shims, in a scratch checkout with a STUB pc_lib; prints rc
   ( set -uo pipefail
     cd "$T/pf"; RT=$T/rt; O=$T/o; mkdir -p "$RT" "$O"; SITE_A=pc1202a; SUB=sub; A_PREP_AT=2026-12-03T10:00:00Z; A_LOAD_PATH="SQL client load in s1 from the laptop (#1478); laptop prep record $A_PREP_AT"
@@ -151,6 +157,20 @@ cat > "$T/sh/php" <<'SHEOF'
 cat > /dev/null; printf '%s' "${PHP_OUT:-\$wp\$2y\$10\$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234}"
 SHEOF
 chmod +x "$T/sh/php"
+
+suite_bid() {  # B6: the staged build id form, and which tier gets which id (the harness gets it as PC_BUILD_ID)
+  local got id
+  got=$(run_bid "$D" 'staged_id a');       [ "$got" = "0 0123456789ab-a-e0123abcd" ] || echo "FAIL staged_id a: want the tier a id, got '$got'"
+  got=$(run_bid "$D" 'staged_id b-dosql'); [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id b-dosql: want the tier b id, got '$got'"
+  got=$(run_bid "$D" 'staged_id b');       [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id b: want the tier b id, got '$got'"
+  for id in 0123456789ab 0123456789ab-dirty 0123456789ab-a 0123456789ab-a-e0123abcd-wpcli-c01234567-wooprimed; do
+    got=$(BID_A=$id run_bid "$D" 'staged_id a'); [ "$got" = "0 $id" ] || echo "FAIL staged_id: the good id $id was refused ('$got')"; done
+  for id in "" pc1202a.example.org ../x 0123456789a 0123456789abc 0123456789AB ABCDEF012345 0123456789ab-a-extra 0123456789ab-e0123456 0123456789ab/x; do
+    got=$(BID_A=$id run_bid "$D" 'staged_id a'); case "$got" in "72 ") ;; *) echo "FAIL staged_id: the bad id '$id' gave '$got', want 72 and no output";; esac
+    got=$(BID_B=$id run_bid "$D" 'staged_id b-dosql'); case "$got" in "72 ") ;; *) echo "FAIL staged_id b-dosql: the bad id '$id' gave '$got', want 72";; esac
+  done
+  got=$(run_bid "$D" 'id_form_ok "$(printf "0123456789ab\nx")"; echo $?' ); [ "$got" = "0 1" ] || echo "FAIL id_form_ok: an id with a newline was accepted ('$got')"
+}
 
 suite_a() {  # the kind a checks: the BOX reads only; the LAPTOP prep does the database steps
   local got n
@@ -220,6 +240,7 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   got=$(SHIM_MODE=fail run_zip "$D" "a b");       [ "$got" = 23 ] || echo "FAIL zip: unzip fails: want 23 got $got"
   for k in "good 0" "edge-1mib 0" "big-site 24" "big-opcache 24" "no-site 24" "no-opcache 24" "no-dir 25" "no-oc 25" "no-st 25"; do set -- $k
     got=$(run_packs "$D" "$1"); [ "$got" = "$2" ] || echo "FAIL packs_check $1: want $2 got $got"; done
+  suite_bid
   suite_a
 }
 
@@ -291,6 +312,11 @@ mutant P-B5-build-field     $P 'get("worker")' 'get("build")'
 mutant P-B5-as-253de381     $P '"$A_URL/_cron-build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("worker")' '"$A_URL/_build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("build")'
 mutant P-pw-in-record       $P '"$OCV" "$BUILD" "$PRE_A" "$A_PREP_OUT"' '"$OCV" "$PW" "$PRE_A" "$A_PREP_OUT"'
 
+mutant B6-id-form-any       $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='.*'"
+mutant B6-id-form-unanchored $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='[0-9a-f]{12}'"
+mutant B6-staged-id-unchecked $J 'id_form_ok "$id" || return 72; printf' 'printf'
+mutant B6-staged-id-wrong-tier $J 'local t=${1%%-*} id;' 'local t=a id;'
+mutant B6-staged-id-newline-ok $J "[[ \$1 =~ \$re ]]; }" "[[ \"\${1%%\$'\\n'*}\" =~ \$re ]]; }"
 mutant N-packs-size-unchecked $U '-le 1048576 ]' '-le 99999999999 ]'
 mutant N-packs-no-oc-check    $U 'for p in oc st; do' 'for p in st; do'
 mutant N-packs-no-st-check    $U 'for p in oc st; do' 'for p in oc; do'

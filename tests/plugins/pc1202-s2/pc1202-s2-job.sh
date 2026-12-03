@@ -74,10 +74,17 @@ for t in a b; do
   [ "$trc" = 0 ] || { log "$tmsg ($t)"; exit "$trc"; }
 done
 read_id() { awk -v t="$1" '$1==t {print $2}' "$HOMEJ/build-ids.txt"; }
+# BEGIN buildid
+# A build id has the form of pc_lib.BUILD_ID_RE. The staged id is checked against it before it goes to terraform, to an R2 key (the rollback
+# artifact) or to the harness (RV4-PACKS NIT). staged_id <a|b|b-dosql>: the recorded id of that tier, or return 72 when it is empty or malformed.
+id_form_ok() { local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?$'; [[ $1 =~ $re ]]; }
+staged_id() { local t=${1%%-*} id; id=$(read_id "$t"); id_form_ok "$id" || return 72; printf '%s' "$id"; }
+# END buildid
 stage() {  # stage <a|b>: build/ of this tier into the trusted clone, no link, build id equals the recorded one
   rm -rf "$APP/build"; tar -xzf "$RT/build-$1.tgz" -C "$APP" --no-same-owner --no-same-permissions
   chown -R root:root "$APP/build"
   [ -z "$(find "$APP/build" -type l | head -1)" ] || { log "CHECK: a link in the staged build ($1)"; exit 34; }
+  id_form_ok "$(read_id "$1")" || { log "CHECK: the recorded build id of $1 is not a build id: STOP"; exit 38; }
   [ "$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")" = "$(read_id "$1")" ] || { log "CHECK: staged build id differs from the recorded one ($1)"; exit 35; }
   log "staged build $1: $(read_id "$1")"
 }
@@ -158,10 +165,12 @@ install_identity() {  # install_identity <site> <a|b>: the password goes through
 
 # ---- 5. the harness, per tier. The operator token goes to the tier's ONE route to read the build id, never in a plugin window (pc_run, tests in pc_test.py)
 run_harness() {  # run_harness <site> <a|b-dosql>
-  local s=$1 tier=$2 d host; host="wp-$s.$SUB.workers.dev"
+  local s=$1 tier=$2 d host bid; host="wp-$s.$SUB.workers.dev"
+  # B6: the harness is given the STAGED build id and stops (before any row) when the live site reports another one (pc_run, PC_BUILD_ID), for both tiers.
+  bid=$(staged_id "$tier") || { log "CHECK: no valid staged build id for tier $tier: STOP"; return 72; }
   install_identity "$s" "$([ "$tier" = a ] && echo a || echo b)"; d=$IDENT_DIR
   ( . "$d/env"
-    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root PC_BASE="https://$host" PC_ZONE="$SUB.workers.dev" PC_ADMIN_PASSWORD="$PC_ADMIN_PASSWORD" PC_OP_TOKEN="$(tf_out "$s" spike_token)" \
+    env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root PC_BASE="https://$host" PC_BUILD_ID="$bid" PC_ZONE="$SUB.workers.dev" PC_ADMIN_PASSWORD="$PC_ADMIN_PASSWORD" PC_OP_TOKEN="$(tf_out "$s" spike_token)" \
       PC_SECRET_VALUES_FILE="$RT/vals.extra" PC_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" PC_SERVICE="site-$s" PC_LOG_TOKEN="$PC_LOG_TOKEN" \
       python3 -I tests/plugins/pc_run.py --tier "$tier" --live --identity "$d/rec" --work "$RT/work-$s" --out "$O/rows-$s" ) > "$O/pc-run-$s.log" 2>&1
   local rx=$?; log "pc_run_${s}_exit:$rx"
