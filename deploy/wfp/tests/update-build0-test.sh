@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# #1669: site update honors BUILD=0 like site add. It deploys the build staged in $APP/build, builds nothing,
+# refuses (exit 2, before any change) when no usable build is staged, and records no build inputs for a build
+# it did not make. BUILD unset or 1 still rebuilds and records.
+# Offline. The test runs the REAL update_one_inner text of deploy/wfp/site (extracted by awk) with every helper
+# stubbed (each call is logged), and the REAL staged_build_check and
+# a_build_check of lib.sh over a made $APP with the real spikes/b2-wordpress/engine.sh. build_a and build_dosql
+# only record their call. The deploy (wrangler) is a stub that records its call. Nothing is uploaded.
+#   update-build0-test.sh            run the cases, then the mutants (each must go RED)
+#   SITE=<file> LIB=<file> update-build0-test.sh --cases    cases only, on another site and lib.sh text
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+WFP=$(cd "$HERE/.." && pwd)
+ROOT=$(cd "$WFP/../.." && pwd)
+SITE=${SITE:-$WFP/site}
+LIB=${LIB:-$WFP/lib.sh}
+fails=0
+ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+body=$(awk '/^update_one_inner\(\)/,/^}/' "$SITE")
+sbc=$(awk '/^staged_build_check\(\)/,/^}/' "$LIB")
+abc=$(awk '/^a_build_check\(\)/,/^}/' "$LIB")
+[ "$(printf '%s\n' "$body" | wc -l)" -gt 100 ] || { echo "FAIL: update_one_inner was not extracted from $SITE"; exit 1; }
+printf '%s\n' "$body" | grep -q 'ROLLING BACK' || { echo "FAIL: the extracted update_one_inner has no rollback: wrong extract"; exit 1; }
+[ -n "$abc" ] || { echo "FAIL: a_build_check was not extracted from $LIB"; exit 1; }
+
+# the harness: the real function text, then a stub for everything else
+{
+cat <<'H'
+set +e +u
+__stub() {
+  echo "$*" >> "$CALLS"
+  case "$1" in
+    site_vars) REC_HOST=h.example.test; REC_CD=""; REC_KIND=$KIND_TEST; return 0 ;;
+    tfr) case "$*" in "tfr site output -raw spike_token") echo tok ;; "tfr site output -raw r2_endpoint") echo ep ;; esac; return 0 ;;
+    entry_build) echo old-build ;;
+    entry_config_hash) echo h0 ;;
+    config_hash) echo h1 ;;
+    update_upload_reasons) echo "build id differs" ;;
+    woo_active_for_build) echo 0 ;;
+    store_api_code) echo 200 ;;
+    media_bucket) echo bkt ;;
+    save_rollback_tree) echo "no artifact (stub)"; return 1 ;;
+    search_on) return 1 ;;
+    build_a|build_dosql)
+      mkdir -p "$APP/build"; echo 'export default "rebuilt-a-1";' > "$APP/build/build-id.js"; return 0 ;;
+    *) return 0 ;;
+  esac
+}
+curl() { echo 200; }
+H
+# every function the real files define is a stub (bash 3.2 on the laptop has no command_not_found_handle)
+for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$LIB" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$SITE" | tr -d '()' | sort -u); do
+  case "$n" in update_one_inner|update_one|staged_build_check|a_build_check) continue ;; esac
+  printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
+done
+printf '%s\n' "$abc" "$sbc" "$body"
+} > "$T/h-common.sh"
+
+# mk_app <dir> <kind a|b> <variant>: a staged build. variants: good none notA noopc engine
+mk_app() {
+  local d=$1 kind=$2 v=$3
+  mkdir -p "$d/build" "$d/vendor"
+  cp "$ROOT/spikes/b2-wordpress/engine.sh" "$d/engine.sh"
+  echo "export const ENGINE_TAG = 'e0000000a';" > "$d/vendor/engine.mjs"
+  printf 'e0000000a\n' > "$d/build/engine-tag"
+  case "$kind" in a) echo 'export default "pf-a-staged1";' > "$d/build/build-id.js" ;; *) echo 'export default "pf-b-staged1";' > "$d/build/build-id.js"; : > "$d/build/opcache.log" ;; esac
+  case "$v" in
+    none) rm -f "$d/build/build-id.js" ;;
+    notA) echo 'export default "pf-b-staged1";' > "$d/build/build-id.js" ;;
+    noopc) rm -f "$d/build/opcache.log" ;;
+    engine) printf 'e0000000b\n' > "$d/build/engine-tag" ;;
+  esac
+}
+# run_case <kind> <variant> [BUILD value or UNSET]: sets rc, OUT, CALLS_TXT, DEPLOYED
+run_case() {
+  local kind=$1 v=$2 bld=${3:-UNSET} d; d=$(mktemp -d -p "$T")
+  mk_app "$d/app" "$kind" "$v"
+  : > "$d/calls"
+  printf '#!/bin/sh\necho deployed >> "%s/deployed"\nexit 0\n' "$d" > "$d/wr"; chmod +x "$d/wr"
+  printf 'import sys\nopen("%s/calls", "a").write("dbsnapshot " + " ".join(sys.argv[1:]) + "\\n")\n' "$d" > "$d/snap"
+  local benv=(); [ "$bld" = UNSET ] || benv=("BUILD=$bld")
+  env -u BUILD ${benv[@]+"${benv[@]}"} APP="$d/app" WR="$d/wr" WFP_SNAPSHOT="$d/snap" CALLS="$d/calls" KIND_TEST="$kind" NAMESPACE=ns WFP="$WFP" WDIR="$d/w" \
+    bash -c 'mkdir -p "$WDIR"; . "'"$T"'/h-common.sh"; update_one_inner shop; echo "RC=$?"' > "$d/out" 2>&1
+  [ -z "${DBG:-}" ] || { echo "--- $kind $v $bld"; cat "$d/out" "$d/calls"; }
+  OUT=$(cat "$d/out"); rc=$(sed -n 's/^RC=//p' "$d/out" | tail -1); CALLS_TXT=$(cat "$d/calls")
+  [ -f "$d/deployed" ] && DEPLOYED=1 || DEPLOYED=0
+}
+has() { printf '%s\n' "$CALLS_TXT" | grep -qE "$1"; }
+
+run_cases() {
+  local kind bn
+  for kind in a b; do
+    if [ "$kind" = a ]; then bn=build_a; else bn=build_dosql; fi
+    echo "kind $kind, BUILD=0, a good staged build"
+    run_case $kind good 0
+    ok "kind $kind BUILD=0: exit 0 (rc ${rc:-none})" "$([ "${rc:-}" = 0 ] && echo 1 || echo 0)"
+    ok "kind $kind BUILD=0: $bn is NOT called" "$(has "^$bn\$" && echo 0 || echo 1)"
+    ok "kind $kind BUILD=0: the staged build is deployed (wrangler stub ran)" "$DEPLOYED"
+    ok "kind $kind BUILD=0: record_build_inputs is NOT called" "$(has '^record_build_inputs' && echo 0 || echo 1)"
+    ok "kind $kind BUILD=0: the log says nothing is rebuilt" "$(printf '%s\n' "$OUT" | grep -q 'nothing is rebuilt' && echo 1 || echo 0)"
+    echo "kind $kind, BUILD=0, refusals (exit 2, nothing changed)"
+    local v
+    for v in none engine; do
+      run_case $kind $v 0
+      ok "kind $kind BUILD=0, staged build '$v': exit 2 (rc ${rc:-none}), no deploy, no build, no snapshot, no record" "$(
+        [ "${rc:-}" = 2 ] && [ "$DEPLOYED" = 0 ] && ! has "^$bn\$" && ! has '^dbsnapshot' && ! has '^record_build_inputs' && echo 1 || echo 0)"
+    done
+    if [ "$kind" = a ]; then v=notA; else v=noopc; fi
+    run_case $kind $v 0
+    ok "kind $kind BUILD=0, staged build '$v': exit 2 (rc ${rc:-none}), no deploy, no build" "$(
+      [ "${rc:-}" = 2 ] && [ "$DEPLOYED" = 0 ] && ! has "^$bn\$" && echo 1 || echo 0)"
+    echo "kind $kind, BUILD unset or 1: the default is unchanged (rebuild, record)"
+    for b in UNSET 1; do
+      run_case $kind good $b
+      ok "kind $kind BUILD=$b: $bn IS called, build deployed, inputs recorded (rc ${rc:-none})" "$(
+        [ "${rc:-}" = 0 ] && has "^$bn\$" && [ "$DEPLOYED" = 1 ] && has '^record_build_inputs' && echo 1 || echo 0)"
+    done
+    run_case $kind none UNSET
+    ok "kind $kind BUILD unset with NO staged build: still rebuilds (a build is not needed)" "$(has "^$bn\$" && echo 1 || echo 0)"
+  done
+}
+
+echo "== cases on $SITE"
+run_cases
+if [ "${1:-}" = --cases ]; then
+  [ "$fails" = 0 ] && { echo "all cases pass"; exit 0; } || { echo "$fails case(s) FAIL"; exit 1; }
+fi
+[ "$fails" = 0 ] || { echo "$fails case(s) FAIL on the real text; the mutants are not run"; exit 1; }
+
+# ---- mutants: each edits a copy of site or lib.sh; the cases must go RED, or the guard guards nothing
+muts=0; stayed=0
+mutant() {  # mutant <name> <site|lib> <old> <new>: one exact occurrence of <old> is replaced
+  local name=$1 which=$2 old=$3 new=$4 src dst
+  if [ "$which" = site ]; then src=$SITE; else src=$LIB; fi
+  dst="$T/mut-$name"
+  python3 -I - "$src" "$dst" "$old" "$new" <<'PY' || { echo "  FAIL mutant $name: the text to edit was not found exactly once"; fails=$((fails + 1)); return; }
+import sys
+s = open(sys.argv[1]).read()
+assert s.count(sys.argv[3]) == 1, "count %d" % s.count(sys.argv[3])
+open(sys.argv[2], "w").write(s.replace(sys.argv[3], sys.argv[4]))
+PY
+  cmp -s "$src" "$dst" && { echo "  FAIL mutant $name: did not load (file unchanged)"; fails=$((fails + 1)); return; }
+  muts=$((muts + 1))
+  local rc2
+  if [ "$which" = site ]; then SITE=$dst LIB=$LIB bash "$0" --cases >/dev/null 2>&1; rc2=$?; else SITE=$SITE LIB=$dst bash "$0" --cases >/dev/null 2>&1; rc2=$?; fi
+  if [ "$rc2" != 0 ]; then echo "  ok   mutant $name goes RED"; else echo "  FAIL mutant $name STAYED GREEN"; stayed=$((stayed + 1)); fails=$((fails + 1)); fi
+}
+echo "== mutants"
+mutant N-update-always-rebuilds site '[ "${BUILD-}" = 0 ]; then
+    echo "site $s: BUILD=0: the staged' '[ "${BUILD-}" = NEVER ]; then
+    echo "site $s: BUILD=0: the staged'
+mutant N-no-early-refusal site 'if [ "${BUILD-}" = 0 ]; then staged_build_check' 'if false; then staged_build_check'
+mutant N-records-inputs site 'if [ "${BUILD-}" = 0 ]; then echo "site $s: BUILD=0: no build inputs' 'if false; then echo "site $s: BUILD=0: no build inputs'
+mutant N-unset-skips-build site '[ "${BUILD-}" = 0 ]; then
+    echo "site $s: BUILD=0: the staged' '[ "${BUILD:-0}" = 0 ]; then
+    echo "site $s: BUILD=0: the staged'
+mutant N-any-build-skips site '[ "${BUILD-}" = 0 ]; then
+    echo "site $s: BUILD=0: the staged' '[ -n "${BUILD-}" ]; then
+    echo "site $s: BUILD=0: the staged'
+mutant N-no-staged-id-check lib '[ -n "$id" ] || { echo "BUILD=0: no build is staged' 'true || { echo "BUILD=0: no build is staged'
+mutant N-approach-a-unchecked lib 'if [ "$kind" = a ]; then a_build_check || return 2' 'if [ "$kind" = a ]; then :'
+mutant N-b-opcache-unchecked lib '[ -f "$APP/build/opcache.log" ] || { echo "BUILD=0: the staged' 'true || { echo "BUILD=0: the staged'
+mutant N-engine-unchecked lib '( . "$APP/engine.sh" && engine_build_check "$APP" ) || return 2
+  echo "  staged build' ':
+  echo "  staged build'
+echo "$muts mutants run, $stayed stayed green"
+[ "$fails" = 0 ] && { echo "all pass"; exit 0; } || { echo "$fails FAIL"; exit 1; }
