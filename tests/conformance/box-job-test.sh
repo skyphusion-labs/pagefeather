@@ -32,6 +32,7 @@ EOT
   cat > "$r/pf/deploy/wfp/site" <<'EOT'
 #!/bin/bash
 [ "$1" = remove ] || exit 2
+rm -f "$BOX_ROOT"/tfvals/*   # a removed site takes its terraform outputs with it (#1657): a read after the remove finds nothing
 [ ! -f "$BOX_ROOT/remove.sleep" ] || exec sleep "$(cat "$BOX_ROOT/remove.sleep")"
 exit "$(cat "$BOX_ROOT/remove.rc" 2>/dev/null || echo 0)"
 EOT
