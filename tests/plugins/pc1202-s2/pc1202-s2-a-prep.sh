@@ -51,8 +51,9 @@ a_ocv() {  # the versions table: read, install if it is not complete, read back.
     OCV=installed
   fi
 }
-a_build() {  # the build id the site reports; "unread" is recorded, not fatal
-  BUILD=$(curl -s -f -m 60 -K <(tokhdr) "$A_URL/_build" | python3 -I -c 'import json,re,sys; b=str(json.load(sys.stdin).get("build") or ""); print(b if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", b) else "unread")') || BUILD=unread
+a_build() {  # the build id the site reports; "unread" is recorded, not fatal. Kind a answers it at /_cron-build, field "worker", in the Worker.
+  # NEVER /_build here: kind a has no such route, so a tokened /_build falls through to PHP with the operator token (B5, RV3-CREDS-LATE).
+  BUILD=$(curl -s -f -m 60 -K <(tokhdr) "$A_URL/_cron-build" | python3 -I -c 'import json,re,sys; b=str(json.load(sys.stdin).get("worker") or ""); print(b if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", b) else "unread")') || BUILD=unread
   [ -n "$BUILD" ] || BUILD=unread
 }
 a_identity() {  # the identity is made by pc_lib itself; its password hash goes into user ID 1 through the SQL client, the SQL on stdin

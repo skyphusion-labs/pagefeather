@@ -77,7 +77,8 @@ cat > "$T/sh/curl" <<'SHEOF'
 echo "CURL $*" >> "$SH_LOG"
 case "$*" in
   *wc/store/v1/products*) printf 'HTTP/2 200\r\nx-wp-total: %s\r\n\r\n' "${APRE_PRODUCTS-2609}";;
-  *_build*) [ -n "${BUILD_FAIL:-}" ] && exit 22; echo '{"build":"abc-123"}';;
+  */_cron-build*) [ -n "${BUILD_FAIL:-}" ] && exit 22; echo '{"worker":"abc-123"}';;
+  */_build*) echo '{"build":"abc-123"}';;
   *op=install*) [ "${OCV_INSTALL:-ok}" = fail ] && exit 22; echo "${OCV_INSTALL:-ok}" > "$SH_DIR/ocv"; echo '{"ok":true}';;
   *op=status*) case "$(cat "$SH_DIR/ocv" 2>/dev/null || echo none)" in
       ok) echo '{"ok":true,"table":true,"triggers":["a","b","c"],"complete":true}';;
@@ -170,6 +171,7 @@ suite_a() {  # the kind a checks: the BOX reads only; the LAPTOP prep does the d
   grep -q "$PW0" "$T/shd/log" "$T/shd/stdin.sql" && echo "FAIL a_prep: the admin password is in an argv or in the SQL"
   grep -q 'UPDATE `wp_users`' "$T/shd/stdin.sql" || echo "FAIL a_prep: the identity UPDATE was not sent on stdin"
   grep -q 'op=install' "$T/shd/log" && echo "FAIL a_prep: a complete versions table was reinstalled"
+  grep -q '/_build' "$T/shd/log" && echo "FAIL a_prep: the token was sent to /_build, which kind a passes to PHP (B5)"
   fresh none;    got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" && grep -q '"versions_table": "installed"' "$T/out/rec.json" || echo "FAIL a_prep: a missing versions table is not installed and recorded (rc $got)"
   fresh two;     got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" || echo "FAIL a_prep: complete with 2 triggers was accepted without an install (rc $got)"
   fresh none;    got=$(OCV_INSTALL=partial run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep: install leaves 2 triggers: want 52 got $got"
@@ -266,6 +268,9 @@ mutant P-ident-rows         $P '[ "$hash" = 1 ]' 'true'
 mutant P-git-guard          $P '= true ]; then log "CHECK: $1 is inside' '= nevertrue ]; then log "CHECK: $1 is inside'
 mutant P-out-mode           $P 'chmod 600 "$A_PREP_OUT" "$A_PREP_OUT.creds"' 'chmod 644 "$A_PREP_OUT" "$A_PREP_OUT.creds"'
 mutant P-identity-first     $P 'a_reads && a_ocv && a_build && a_identity && a_write' 'a_identity && a_reads && a_ocv && a_build && a_write'
+mutant P-B5-build-route     $P '"$A_URL/_cron-build"' '"$A_URL/_build"'
+mutant P-B5-build-field     $P 'get("worker")' 'get("build")'
+mutant P-B5-as-253de381     $P '"$A_URL/_cron-build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("worker")' '"$A_URL/_build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("build")'
 mutant P-pw-in-record       $P '"$OCV" "$BUILD" "$PRE_A" "$A_PREP_OUT"' '"$OCV" "$PW" "$PRE_A" "$A_PREP_OUT"'
 
 echo "$fails failing check(s)"
