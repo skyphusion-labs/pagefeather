@@ -57,6 +57,10 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   { [ -n "$fb" ] && [ -n "$rb" ] && [ "$fb" -lt "$rb" ]; } || echo "untrusted: the b fixture is not added before the packs"
   { [ -n "$fa" ] && [ -n "$sr" ] && [ "$fa" -lt "$sr" ]; } || echo "untrusted: the a fixture is not added before the packs"
   grep -q 'packs_check "\$APP" "\$id"' "$u" || echo "untrusted: the packs are not checked after the build"
+  # pc1202s2c: build/ holds an upstream symlink (build/cache); the tarball is made only after deref_links, and the trusted job still refuses every link
+  [ "$(grep -c '^  deref_links "\$APP/build" || exit \$?$' "$u")" = 1 ] || echo "untrusted: deref_links is not called once before the tarball"
+  rb=$(lnof "$u" '^  deref_links "\$APP/build"'); sr=$(lnof "$u" 'tar -C "\$APP" -czf')
+  { [ -n "$rb" ] && [ -n "$sr" ] && [ "$rb" -lt "$sr" ]; } || echo "untrusted: deref_links does not run before the tarball"
   grep -nE '(^|[ ;(])(build_dosql|build_a|a_build_primed|\./build\.sh|\./opcache(-a)?\.sh|BUILD=1)' "$d/pc1202-s2-job.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/job builds: /'
   grep -q 'BUILD=0' "$d/pc1202-s2-job.sh" || echo "job: no BUILD=0 deploy"
   # B6: the staged id goes to the harness as PC_BUILD_ID on BOTH tiers (one run_harness), the job stops without one, and stage checks the id form
@@ -94,6 +98,8 @@ plant pc1202-s2-job.sh '$a\
 bash /home/pfjob/work/x.sh' "job executes pfjob data"
 plant pc1202-s2-job.sh 's/holds a link or a special file/holds nothing/' "no link check"
 plant pc1202-s2-job.sh 's/env -i /env /' "not run under env -i"
+plant pc1202-s2-untrusted.sh '/^  deref_links "$APP\/build" || exit $?$/d' "deref_links is not called once"
+plant pc1202-s2-untrusted.sh 's|^  deref_links "$APP/build" \|\| exit $?$|  : x|;s|^  tar -C "$APP" -czf|  deref_links "$APP/build" \|\| exit $?; tar -C "$APP" -czf|' "deref_links does not run before the tarball"
 plant pc1202-s2-job.sh '$a\
 ls /tmp | grep -q x' "job pipes into grep -q"
 plant pc1202-s2-untrusted.sh '$a\

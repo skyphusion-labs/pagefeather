@@ -61,7 +61,13 @@ tgz_check() {
   tar -tzf "$tgz" > "$L" 2> "$w/tar.err" || { echo "CHECK: build tarball cannot be listed"; return 30; }
   tar -tvzf "$tgz" > "$V" 2>> "$w/tar.err" || { echo "CHECK: build tarball cannot be listed (verbose)"; return 30; }
   [ -s "$L" ] || { echo "CHECK: build tarball is empty"; return 30; }
-  awk 'substr($0,1,1) !~ /^[-d]$/ { bad = 1 } END { exit bad }' "$V" || { echo "CHECK: build tarball holds a link or a special file: refused"; return 31; }
+  if ! awk 'substr($0,1,1) !~ /^[-d]$/ { bad = 1 } END { exit bad }' "$V"; then
+    echo "CHECK: build tarball holds a link or a special file: refused"
+    # pc1202s2c: the refusal named no entry. Log at most 20 as DATA (the listing line, which carries a link's target; never followed), every
+    # byte that is not printable replaced by ?, each line cut to 300 characters.
+    LC_ALL=C awk 'substr($0,1,1) !~ /^[-d]$/ { n++; if (n <= 20) print "  entry: " substr($0,1,300) } END { if (n > 20) print "  ... and " n - 20 " more" }' "$V" | LC_ALL=C tr -c '[:print:]\n' '?'
+    return 31
+  fi
   awk '$0 ~ /^\// || $0 ~ /(^|\/)\.\.(\/|$)/ { bad = 1 } END { exit bad }' "$L" || { echo "CHECK: build tarball has an absolute or .. path: refused"; return 32; }
   awk '$0 !~ /^build\// { bad = 1 } END { exit bad }' "$L" || { echo "CHECK: build tarball has an entry outside build/: refused"; return 33; }
   return 0
