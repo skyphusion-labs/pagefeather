@@ -77,6 +77,7 @@ cat > "$T/sh/curl" <<'SHEOF'
 echo "CURL $*" >> "$SH_LOG"
 case "$*" in
   *wc/store/v1/products*) printf 'HTTP/2 200\r\nx-wp-total: %s\r\n\r\n' "${APRE_PRODUCTS-2609}";;
+  *_build*) [ -n "${BUILD_FAIL:-}" ] && exit 22; echo '{"build":"abc-123"}';;
   *op=install*) [ "${OCV_INSTALL:-ok}" = fail ] && exit 22; echo "${OCV_INSTALL:-ok}" > "$SH_DIR/ocv"; echo '{"ok":true}';;
   *op=status*) case "$(cat "$SH_DIR/ocv" 2>/dev/null || echo none)" in
       ok) echo '{"ok":true,"table":true,"triggers":["a","b","c"],"complete":true}';;
@@ -96,15 +97,96 @@ run_zip() {  # run_zip <dir> <slugs>
   ( set -euo pipefail; PATH="$T/sh:$PATH"; W=$(mktemp -d "$T/z.XXXXXX")
     eval "$(extract "$1/pc1202-s2-untrusted.sh" zipcheck)"; rc=0; zip_check x.zip "$2" > /dev/null || rc=$?; echo "$rc" )
 }
-run_apre() {  # run_apre <dir> <fn and args>: the REAL a_pre / a_identity / tag_rows, on shims; prints rc
+run_apre() {  # run_apre <dir> <code>: the REAL box functions (apre block of the job) on shims, in a scratch checkout with a STUB pc_lib; prints rc
   ( set -uo pipefail
-    RT=$T/rt; O=$T/o; mkdir -p "$RT" "$O"; SITE_A=pc1202a; SUB=sub; A_LOAD_PATH="mysql client load in s1, #1478"
-    MYSQL_HOST=h MYSQL_USER=u MYSQL_PASSWORD=pw-zq7-secret MYSQL_DATABASE=d
+    cd "$T/pf"; RT=$T/rt; O=$T/o; mkdir -p "$RT" "$O"; SITE_A=pc1202a; SUB=sub; A_PREP_AT=2026-12-03T10:00:00Z; A_LOAD_PATH="SQL client load in s1 from the laptop (#1478); laptop prep record $A_PREP_AT"
+    PC_ADMIN_PASSWORD_A=${PWA-$PW0}
     log() { echo "$*" >> "$T/joblog"; }; addval() { :; }; tf_out() { echo tok-zq; }
     PATH="$T/sh:$PATH"; export SH_LOG SH_DIR
     eval "$(extract "$1/pc1202-s2-job.sh" apre)"; eval "$2"; echo "$?" )
 }
-fresh() { rm -rf "$T/rt" "$T/o" "$T/shd"; mkdir -p "$T/shd"; SH_LOG=$T/shd/log; SH_DIR=$T/shd; : > "$SH_LOG"; [ -z "${1:-}" ] || echo "$1" > "$SH_DIR/ocv"; }
+run_prep() {  # run_prep <dir> <code>: the REAL laptop functions (aprep block of pc1202-s2-a-prep.sh), sourced, on shims; prints rc
+  ( set -uo pipefail
+    cd "$T/pf"; RT=$T/rt; mkdir -p "$RT"; chmod 700 "$RT"; A_PREP_SOURCE_ONLY=1
+    A_MYSQL_ENV=$T/my.env; A_URL=https://wp-pc1202a.sub.workers.dev; A_SPIKE_TOKEN_FILE=$T/tok; A_PREP_OUT=${PREP_OUT:-$T/out/rec.json}
+    PATH="$T/sh:$PATH"; export SH_LOG SH_DIR
+    . "$1/pc1202-s2-a-prep.sh" 2>/dev/null; rc=0; eval "$2" || rc=$?; echo "$rc" )
+}
+fresh() { rm -rf "$T/rt" "$T/o" "$T/shd" "$T/out" "$T/repo"; mkdir -p "$T/shd" "$T/out"; SH_LOG=$T/shd/log; SH_DIR=$T/shd; : > "$SH_LOG"; [ -z "${1:-}" ] || echo "$1" > "$SH_DIR/ocv"
+  printf 'MYSQL_HOST=h\nMYSQL_USER=u\nMYSQL_PASSWORD=pw-zq7-secret\nMYSQL_DATABASE=d\n' > "$T/my.env"; chmod 600 "$T/my.env"; echo tok-zq7 > "$T/tok"; chmod 600 "$T/tok"; }
+mode600() { [ "$(ls -l "$1" 2>/dev/null | cut -c1-10)" = "-rw-------" ]; }
+PW0=$(python3 -I -c 'import secrets
+p = secrets.token_urlsafe(24)
+while p.startswith("-"): p = secrets.token_urlsafe(24)
+print(p)'); export PW0   # random per run, never a literal
+mkdir -p "$T/pf/tests/plugins"
+cat > "$T/pf/tests/plugins/pc_lib.py" <<'PYEOF'
+import json, os, sys
+IDENTITY_SOURCE = "stub-source (a stub encodes an assumption; the real pc_lib is on the harness branch)"
+def admin_identity(site): return "unused", "pc1202-%s@pc1202.invalid" % site
+if len(sys.argv) == 6 and sys.argv[1] == "identity":
+    site, vf, ef, rf = sys.argv[2:6]
+    pw = os.environ["PW0"]; open(vf, "a").write(pw + "\n"); open(ef, "w").write("PC_ADMIN_PASSWORD=%s\n" % pw)
+    open(rf, "w").write(json.dumps({"site": site, "source": IDENTITY_SOURCE, "email": "e", "login_used": False}))
+PYEOF
+cat > "$T/sh/php" <<'SHEOF'
+#!/bin/bash
+cat > /dev/null; printf '%s' "${PHP_OUT:-\$wp\$2y\$10\$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234}"
+SHEOF
+chmod +x "$T/sh/php"
+
+suite_a() {  # the kind a checks: the BOX reads only; the LAPTOP prep does the database steps
+  local got n
+  # ---- box a_pre: read-only. It has no database credential and never installs.
+  fresh ok;      got=$(run_apre "$D" a_pre); [ "$got" = 0 ] || echo "FAIL a_pre control (all good): want 0 got $got"
+  grep -q '^ARGV\|op=install\|-X POST' "$T/shd/log" && echo "FAIL a_pre: touched a database client or installed something"
+  fresh none;    got=$(run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre: versions table missing: want 60 (no install here) got $got"
+  grep -q 'op=install' "$T/shd/log" && echo "FAIL a_pre: it installed the versions table (that is the laptop prep)"
+  fresh partial; got=$(run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre: 2 triggers: want 60 got $got"
+  fresh two;     got=$(run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre: complete with 2 triggers: want 60 got $got"
+  fresh ok;      got=$(APRE_PRODUCTS=2608 run_apre "$D" a_pre); [ "$got" = 51 ] || echo "FAIL a_pre: 2608 products: want 51 got $got"
+  fresh ok;      got=$(APRE_PRODUCTS= run_apre "$D" a_pre);     [ "$got" = 51 ] || echo "FAIL a_pre: no products header: want 51 got $got"
+  fresh ok;      got=$(APRE_PRODUCTS=2608 run_apre "$D" a_pre); grep -q _ocversions "$T/shd/log" && echo "FAIL a_pre: the versions table was read after the counts failed"
+  # ---- box identity files from the password the laptop installed
+  fresh ok; rm -rf "$T/id"; mkdir -p "$T/id"
+  got=$(run_apre "$D" 'a_identity_files pc1202a "$T/id"'); [ "$got" = 0 ] || echo "FAIL a_identity_files control: want 0 got $got"
+  mode600 "$T/id/env" && mode600 "$T/id/rec" || echo "FAIL a_identity_files: env or rec is not mode 600"
+  [ "$(cat "$T/id/env" 2>/dev/null)" = "PC_ADMIN_PASSWORD=$PW0" ] || echo "FAIL a_identity_files: the env file is wrong"
+  python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r["source"].startswith("stub-source") and r["login_used"] is False and r["site"]=="pc1202a" and sys.argv[2] not in json.dumps(r) else 1)' "$T/id/rec" "$PW0" || echo "FAIL a_identity_files: the record is not the pc_lib shape, login_used is not false, or it holds the password"
+  for bad in "-Abc" "ab'cd" "ab cd" ""; do rm -rf "$T/id"; mkdir -p "$T/id"; got=$(PWA=$bad run_apre "$D" 'a_identity_files pc1202a "$T/id"'); [ "$got" != 0 ] || echo "FAIL a_identity_files: the password '$bad' was accepted"; done
+  # ---- every tier A row states the load path
+  printf '{"a":1}\n{"b":2}\n{"c":3}\n' > "$T/rows.jsonl"
+  got=$(run_apre "$D" 'tag_rows "$T/rows.jsonl" "load path: laptop prep record 2026-12-03T10:00:00Z"'); n=$(grep -c '"load_path": "load path: laptop prep record 2026-12-03T10:00:00Z"' "$T/rows.jsonl")
+  [ "$got" = 0 ] && [ "$n" = 3 ] || echo "FAIL tag_rows: rc $got, $n of 3 rows tagged"
+  : > "$T/empty.jsonl"; got=$(run_apre "$D" 'tag_rows "$T/empty.jsonl" x'); [ "$got" != 0 ] || echo "FAIL tag_rows: an empty rows file was accepted"
+  printf '[1]\n' > "$T/arr.jsonl"; got=$(run_apre "$D" 'tag_rows "$T/arr.jsonl" x'); [ "$got" != 0 ] || echo "FAIL tag_rows: a row that is not an object was accepted"
+  # ---- LAPTOP prep: the database steps. Control first.
+  fresh ok;      got=$(run_prep "$D" a_prep); [ "$got" = 0 ] || echo "FAIL a_prep control (all good): want 0 got $got"
+  python3 -I -c 'import json,re,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if (r["orders"],r["products"],r["versions_table"],r["build"],r["prefix"])==(900,2609,"present","abc-123","wp_") and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r["at"]) and sys.argv[2] not in open(sys.argv[1]).read() else 1)' "$T/out/rec.json" "$PW0" || echo "FAIL a_prep: the record is wrong or holds the password"
+  grep -q "^PC_ADMIN_PASSWORD_A=$PW0\$" "$T/out/rec.json.creds" && grep -q '^A_PREP_AT=20[0-9-]*T[0-9:]*Z$' "$T/out/rec.json.creds" || echo "FAIL a_prep: the creds lines are wrong"
+  mode600 "$T/out/rec.json" && mode600 "$T/out/rec.json.creds" || echo "FAIL a_prep: the record or the creds lines are not mode 600"
+  mode600 "$T/rt/my.cnf" || echo "FAIL a_prep: my.cnf is not mode 600"
+  grep -q 'password\|pw-zq7' "$T/shd/log" && echo "FAIL a_prep: the database password is in an argv"
+  grep -q "$PW0" "$T/shd/log" "$T/shd/stdin.sql" && echo "FAIL a_prep: the admin password is in an argv or in the SQL"
+  grep -q 'UPDATE `wp_users`' "$T/shd/stdin.sql" || echo "FAIL a_prep: the identity UPDATE was not sent on stdin"
+  grep -q 'op=install' "$T/shd/log" && echo "FAIL a_prep: a complete versions table was reinstalled"
+  fresh none;    got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" && grep -q '"versions_table": "installed"' "$T/out/rec.json" || echo "FAIL a_prep: a missing versions table is not installed and recorded (rc $got)"
+  fresh two;     got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" || echo "FAIL a_prep: complete with 2 triggers was accepted without an install (rc $got)"
+  fresh none;    got=$(OCV_INSTALL=partial run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep: install leaves 2 triggers: want 52 got $got"
+  fresh none;    got=$(OCV_INSTALL=fail run_prep "$D" a_prep);    [ "$got" = 52 ] || echo "FAIL a_prep: install fails: want 52 got $got"
+  fresh partial; got=$(OCV_INSTALL=partial run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep: 2 triggers stay 2: want 52 got $got"
+  fresh ok;      got=$(APRE_ORDERS=899 run_prep "$D" a_prep);    [ "$got" = 51 ] || echo "FAIL a_prep: 899 orders: want 51 got $got"
+  [ ! -e "$T/shd/stdin.sql" ] && [ ! -e "$T/out/rec.json.creds" ] || echo "FAIL a_prep: the identity was installed or the creds lines written after the orders failed"
+  fresh ok;      got=$(APRE_PRODUCTS=2608 run_prep "$D" a_prep); [ "$got" = 51 ] || echo "FAIL a_prep: 2608 products: want 51 got $got"
+  fresh ok;      got=$(APRE_PRODUCTS= run_prep "$D" a_prep);     [ "$got" = 51 ] || echo "FAIL a_prep: no products header: want 51 got $got"
+  fresh ok;      got=$(APRE_PREFIX= run_prep "$D" a_prep);       [ "$got" = 60 ] || echo "FAIL a_prep: no table prefix: want 60 got $got"
+  fresh ok;      got=$(IDENT_ROWS=0 run_prep "$D" a_prep);       [ "$got" = 61 ] && [ ! -e "$T/out/rec.json.creds" ] || echo "FAIL a_prep: 0 rows changed was accepted or creds lines written (rc $got)"
+  for bad in abc "ab'cdefghijklmnopqrstuvwxyz0123456789"; do fresh ok; got=$(PHP_OUT=$bad run_prep "$D" a_prep); [ "$got" = 61 ] && [ ! -e "$T/out/rec.json.creds" ] || echo "FAIL a_prep: the php hash '$bad' was accepted (rc $got)"; done
+  fresh ok;      got=$(BUILD_FAIL=1 run_prep "$D" a_prep);       [ "$got" = 0 ] && grep -q '"build": "unread"' "$T/out/rec.json" || echo "FAIL a_prep: an unreadable build id is not recorded as unread (rc $got)"
+  fresh ok; mkdir -p "$T/repo"; ( cd "$T/repo" && git init -q . ); got=$(PREP_OUT=$T/repo/rec.json run_prep "$D" a_prep); [ "$got" = 70 ] && [ ! -e "$T/repo/rec.json" ] || echo "FAIL a_prep: an output path inside a git work tree was accepted (rc $got)"
+  fresh ok;      got=$(PREP_OUT=$T/nodir/rec.json run_prep "$D" a_prep); [ "$got" = 70 ] || echo "FAIL a_prep: an output path with no parent was accepted (rc $got)"
+  printf 'MYSQL_HOST=h\nMYSQL_USER=u\nMYSQL_PASSWORD=pw"x\nMYSQL_DATABASE=d\n' > "$T/my.env"; got=$(run_prep "$D" a_prep); [ "$got" != 0 ] || echo "FAIL a_prep: a database value with a quote was accepted"
+}
 
 suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   local D=$1 k want got
@@ -118,34 +200,7 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   got=$(SHIM_MODE=all run_zip "$D" "a c");        [ "$got" = 21 ] || echo "FAIL zip: slug c absent: want 21 got $got"
   got=$(SHIM_MODE=no-known run_zip "$D" "a b");   [ "$got" = 20 ] || echo "FAIL zip: pc-known-bad absent: want 20 got $got"
   got=$(SHIM_MODE=fail run_zip "$D" "a b");       [ "$got" = 23 ] || echo "FAIL zip: unzip fails: want 23 got $got"
-  # kind a precondition: store read back, never imported; the versions table and its 3 triggers
-  fresh ok;      got=$(run_apre "$D" a_pre); [ "$got" = 0 ] || echo "FAIL a_pre control (all good): want 0 got $got"
-  grep -q 'password\|pw-zq7' "$T/shd/log" 2>/dev/null && echo "FAIL a_pre: the MySQL password is in an argv"
-  [ "$(ls -l "$T/rt/my.cnf" | cut -c1-10)" = "-rw-------" ] || echo "FAIL a_pre: my.cnf is not mode 600"
-  grep -q 'op=install' "$T/shd/log" && echo "FAIL a_pre: a complete versions table was reinstalled"
-  fresh none;    got=$(run_apre "$D" a_pre); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" || echo "FAIL a_pre: a missing versions table is not reinstalled (rc $got)"
-  fresh none;    got=$(OCV_INSTALL=partial run_apre "$D" a_pre); [ "$got" = 52 ] || echo "FAIL a_pre: install leaves 2 triggers: want 52 got $got"
-  fresh none;    got=$(OCV_INSTALL=fail run_apre "$D" a_pre);    [ "$got" = 52 ] || echo "FAIL a_pre: install fails: want 52 got $got"
-  fresh two;     got=$(run_apre "$D" a_pre); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" || echo "FAIL a_pre: a table that says complete with 2 triggers was accepted without an install (rc $got)"
-  fresh partial; got=$(OCV_INSTALL=partial run_apre "$D" a_pre); [ "$got" = 52 ] || echo "FAIL a_pre: 2 triggers stay 2 after the install: want 52 got $got"
-  fresh ok;      got=$(APRE_ORDERS=899 run_apre "$D" a_pre);    [ "$got" = 51 ] || echo "FAIL a_pre: 899 orders: want 51 got $got"
-  fresh ok;      got=$(APRE_PRODUCTS=2608 run_apre "$D" a_pre); [ "$got" = 51 ] || echo "FAIL a_pre: 2608 products: want 51 got $got"
-  fresh ok;      got=$(APRE_PRODUCTS= run_apre "$D" a_pre);     [ "$got" = 51 ] || echo "FAIL a_pre: no products header: want 51 got $got"
-  fresh ok;      got=$(APRE_PREFIX= run_apre "$D" a_pre);       [ "$got" = 60 ] || echo "FAIL a_pre: no table prefix: want 60 got $got"
-  fresh ok;      got=$(APRE_ORDERS=899 run_apre "$D" a_pre); grep -q _ocversions "$T/shd/log" && echo "FAIL a_pre: the versions table was touched after the counts failed"
-  # identity on kind a by the mysql client, the SQL on stdin
-  printf '%s' '$wp$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234' > "$T/hash"; printf '%s' "ab'cdefghijklmnopqrstuvwxyz0123456789" > "$T/hashq"
-  fresh ok;      got=$(run_apre "$D" 'PRE_A=wp_; mkdir -p "$T/d"; mysql_cnf; a_identity "$T/hash" "$T/d"'); [ "$got" = 0 ] || echo "FAIL a_identity control: want 0 got $got"
-  fresh ok;      got=$(run_apre "$D" 'PRE_A=wp_; mkdir -p "$T/d"; mysql_cnf; a_identity "$T/hashq" "$T/d"'); [ "$got" != 0 ] || echo "FAIL a_identity: a hash with a quote was accepted"
-  printf '%s' 'abc' > "$T/hashs"
-  fresh ok;      got=$(run_apre "$D" 'PRE_A=wp_; mkdir -p "$T/d"; mysql_cnf; a_identity "$T/hashs" "$T/d"'); [ "$got" != 0 ] || echo "FAIL a_identity: a 3 character hash was accepted"
-  fresh ok;      got=$(IDENT_ROWS=0 run_apre "$D" 'PRE_A=wp_; mkdir -p "$T/d"; mysql_cnf; a_identity "$T/hash" "$T/d"'); [ "$got" != 0 ] || echo "FAIL a_identity: 0 rows changed was accepted"
-  # every tier A row states the load path
-  printf '{"a":1}\n{"b":2}\n{"c":3}\n' > "$T/rows.jsonl"
-  got=$(run_apre "$D" 'tag_rows "$T/rows.jsonl" "mysql client load in s1, #1478"'); n=$(grep -c '"load_path": "mysql client load in s1, #1478"' "$T/rows.jsonl")
-  [ "$got" = 0 ] && [ "$n" = 3 ] || echo "FAIL tag_rows: rc $got, $n of 3 rows tagged"
-  : > "$T/empty.jsonl"; got=$(run_apre "$D" 'tag_rows "$T/empty.jsonl" x'); [ "$got" != 0 ] || echo "FAIL tag_rows: an empty rows file was accepted"
-  printf '[1]\n' > "$T/arr.jsonl"; got=$(run_apre "$D" 'tag_rows "$T/arr.jsonl" x'); [ "$got" != 0 ] || echo "FAIL tag_rows: a row that is not an object was accepted"
+  suite_a
 }
 
 out=$(suite "$D"); [ -z "$out" ] && ok "every behaviour check holds on the real scripts (the control run is GREEN)" || bad "$out"
@@ -188,18 +243,30 @@ mutant B4-links-ok         $J "substr(\$0,1,1) !~ /^[-d]\$/" "substr(\$0,1,1) !~
 mutant B4-dotdot-ok        $J '\.\.(\/|$)/ { bad = 1 }' 'NEVER/ { bad = 1 }'
 mutant B4-outside-ok       $J "\$0 !~ /^build\\//" "\$0 !~ /./"
 mutant B4-zip-no-lister-exit $U 'unzip -l "$1" > "$W/zip.lst" || { echo "CHECK: site.zip cannot be listed"; return 23; }' 'unzip -l "$1" > "$W/zip.lst" || true'
-mutant A-orders-unchecked  $J '[ "$orders" = 900 ]' 'true'
+P=pc1202-s2-a-prep.sh
 mutant A-products-unchecked $J '[ "$products" = 2609 ]' 'true'
-mutant A-prefix-unchecked  $J '[[ $PRE_A =~ ^[A-Za-z0-9_]{1,40}$ ]]' 'true'
-mutant A-no-reinstall      $J 'if ! ocv_complete "$st"; then' 'if false; then'
-mutant A-no-readback       $J 'ocv_complete "$st" || { log "CHECK: the versions table and its 3' 'true || { log "CHECK: the versions table and its 3'
-mutant A-triggers-any      $J 'len(d.get("triggers") or []) == 3' 'len(d.get("triggers") or []) >= 0'
-mutant A-password-in-argv  $J 'mysql --defaults-extra-file="$RT/my.cnf" -N -B -e "$1"' 'mysql --defaults-extra-file="$RT/my.cnf" --password="$MYSQL_PASSWORD" -N -B -e "$1"'
-mutant A-cnf-world-readable $J ': > "$RT/my.cnf"; chmod 600 "$RT/my.cnf"' ': > "$RT/my.cnf"; chmod 644 "$RT/my.cnf"'
-mutant A-ident-charset     $J '{20,100}' '{0,100}'
-mutant A-ident-rows        $J '[ "$r" = 1 ]' 'true'
-mutant A-rows-untagged     $J 'for r in rows: r["load_path"]=sys.argv[2]' 'for r in rows: pass'
-mutant A-rows-empty-ok     $J 'assert rows and all(' 'assert all('
+mutant A-ocv-unchecked      $J 'ocv_complete "$st" || { log "CHECK: the versions table with its 3' 'true || { log "CHECK: the versions table with its 3'
+mutant A-triggers-any       $J 'len(d.get("triggers") or []) == 3' 'len(d.get("triggers") or []) >= 0'
+mutant A-box-installs       $J 'return 60; }' 'curl -s -f -m 120 -X POST -K <(printf "header = \"x-spike-token: %s\"\n" "$tok") "$url/_ocversions?op=install" > /dev/null; return 60; }'
+mutant A-id-charset         $J 'all(c.isalnum() or c in "_-" for c in pw)' 'True'
+mutant A-id-mode            $J 'os.O_TRUNC, 0o600)' 'os.O_TRUNC, 0o644)'
+mutant A-id-login-used      $J '"login_used": False' '"login_used": True'
+mutant A-rows-untagged      $J 'for r in rows: r["load_path"]=sys.argv[2]' 'for r in rows: pass'
+mutant A-rows-empty-ok      $J 'assert rows and all(' 'assert all('
+mutant P-orders-unchecked   $P '[ "$ORDERS" = "$WANT_ORDERS" ]' 'true'
+mutant P-products-unchecked $P '[ "$PRODUCTS" = "$WANT_PRODUCTS" ]' 'true'
+mutant P-prefix-unchecked   $P '[[ $PRE_A =~ ^[A-Za-z0-9_]{1,40}$ ]]' 'true'
+mutant P-no-reinstall       $P 'if ! ocv_complete "$st"; then' 'if false; then'
+mutant P-no-readback        $P 'ocv_complete "$st" || { log "CHECK: the versions table and its 3' 'true || { log "CHECK: the versions table and its 3'
+mutant P-triggers-any       $P 'len(d.get("triggers") or []) == 3' 'len(d.get("triggers") or []) >= 0'
+mutant P-password-in-argv   $P 'mysql --defaults-extra-file="$RT/my.cnf" -N -B -e "$1"' 'mysql --defaults-extra-file="$RT/my.cnf" --password="$MYSQL_PASSWORD" -N -B -e "$1"'
+mutant P-cnf-world-readable $P ': > "$RT/my.cnf"; chmod 600 "$RT/my.cnf"' ': > "$RT/my.cnf"; chmod 644 "$RT/my.cnf"'
+mutant P-hash-charset       $P '{20,100}' '{0,100}'
+mutant P-ident-rows         $P '[ "$hash" = 1 ]' 'true'
+mutant P-git-guard          $P '= true ]; then log "CHECK: $1 is inside' '= nevertrue ]; then log "CHECK: $1 is inside'
+mutant P-out-mode           $P 'chmod 600 "$A_PREP_OUT" "$A_PREP_OUT.creds"' 'chmod 644 "$A_PREP_OUT" "$A_PREP_OUT.creds"'
+mutant P-identity-first     $P 'a_reads && a_ocv && a_build && a_identity && a_write' 'a_identity && a_reads && a_ocv && a_build && a_write'
+mutant P-pw-in-record       $P '"$OCV" "$BUILD" "$PRE_A" "$A_PREP_OUT"' '"$OCV" "$PW" "$PRE_A" "$A_PREP_OUT"'
 
 echo "$fails failing check(s)"
 exit $((fails > 0))

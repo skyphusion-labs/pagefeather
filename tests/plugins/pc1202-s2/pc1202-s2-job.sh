@@ -2,8 +2,8 @@
 # pc1202 stage s2, PHASE 3 of 3: the TRUSTED JOB. Root, WITH the creds, started by the box only after: the untrusted phase exited 0,
 # every pfjob process is dead (read back), build-done is marked, and /root/creds.env arrived. It fetches NOTHING from the network
 # but the Cloudflare API, the two sites and Vultr-independent R2 state: no zip, no package, no clone.
-# creds.env names (values never printed): CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID PC_LOG_TOKEN MYSQL_HOST MYSQL_USER MYSQL_DATABASE
-#   MYSQL_PASSWORD (the Hyperdrive origin for kind a; only `site update` of the existing pc1202a needs none of the MySQL names).
+# creds.env names (values never printed): CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID PC_LOG_TOKEN, and from the laptop prep PC_ADMIN_PASSWORD_A
+#   (the kind a admin password, already installed there) and A_PREP_AT (the UTC time of the prep record). NO database name: this box never gets one.
 # Outputs (BOX_OUTPUTS="out.tgz STOP.txt"): /root/out/ stays EMPTY until finalize ships the scanned copy. A failed step stops the job
 # (set -e) and an empty out.tgz marks the box FAILED (box.py, M6).
 # Order: stage check -> deploy both -> bindings read-back -> sample store b -> counts a and b -> identity install -> harness (kind a then
@@ -19,10 +19,12 @@ exec >> "$RAW" 2>&1
 log() { echo "$(date -u +%FT%TZ) $*"; }
 addval() { printf '%s\n' "$1" >> "$RT/vals.extra"; }
 SITE_A=pc1202a; SITE_B=pc1202b; ADDED=""   # pc1202a (made in s1, store loaded there) is NOT removed by this job: the lead removes it at item 7. ADDED lists only sites this job adds.
-A_LOAD_PATH="mysql client load in s1, #1478"   # kind a has no store import (409, #1478): every tier A row states how its store got there
 cd "$PFD"; C=tests/conformance; S=$PFD/$C
 set -a; . "$RT/creds.env"; set +a
-for v in "$CLOUDFLARE_API_TOKEN" "${PC_LOG_TOKEN:-}" "${MYSQL_PASSWORD:-}"; do [ -z "$v" ] || addval "$v"; done
+for v in "$CLOUDFLARE_API_TOKEN" "${PC_LOG_TOKEN:-}" "${PC_ADMIN_PASSWORD_A:-}"; do [ -z "$v" ] || addval "$v"; done
+[ -n "${PC_ADMIN_PASSWORD_A:-}" ] || { log "creds.env has no PC_ADMIN_PASSWORD_A (the laptop prep makes it)"; exit 16; }
+[[ ${A_PREP_AT:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { log "creds.env has no A_PREP_AT as a UTC time"; exit 17; }
+A_LOAD_PATH="SQL client load in s1 from the laptop (#1478); laptop prep record $A_PREP_AT"   # every tier A row states how its store got there
 cfapi() { curl -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"; }
 tid=$(cfapi tokens/verify | jq -r .result.id); [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 printf %s "$(cfapi tokens/verify)" | python3 -I "$S/token-expiry.py" --budget 28800 || [ $? != 4 ] || { log "token expires before the run can end"; exit 18; }
@@ -35,11 +37,10 @@ tf_out() { ( . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr
 finalize() {
   local rc=$? s stop="" vf=$RT/vals.txt x="" n
   trap - EXIT; log "finalize start (job rc $rc)"
-  rm -f "$RT/my.cnf"
   for s in $SITE_A $ADDED; do for n in admin_password spike_token snapshot_token invoice_token wp_salt; do v=$(tf_out "$s" "$n" 2>/dev/null) || v=""; [ -z "$v" ] || addval "$v"; done; done
   for s in $ADDED; do ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$s" ) > "$O/remove-$s.log" 2>&1 || { log "SITE $s STILL UP"; stop="site $s still up (remove failed)"; rc=${rc:-21}; [ $rc != 0 ] || rc=21; }; done
   cp "$RAW" "$O/job.log"
-  python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,AWS_SECRET_ACCESS_KEY,PC_LOG_TOKEN,MYSQL_PASSWORD --env-file "$RT/creds.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="${stop:-could not gather the secret values}"
+  python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,AWS_SECRET_ACCESS_KEY,PC_LOG_TOKEN,PC_ADMIN_PASSWORD_A --env-file "$RT/creds.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="${stop:-could not gather the secret values}"
   [ -n "$stop" ] || { python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"; }
   [ -n "$stop" ] || { python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed"; }
   [ -n "$stop" ] || { tar -czf "$RT/out.tgz.tmp" -C "$O" . || stop="tar failed"; }
@@ -102,45 +103,33 @@ for s in $SITE_A $SITE_B; do
   cfapi "workers/dispatch/namespaces/wp-wfp/scripts/site-$s/bindings" | jq -e '[.result[]? | select(.name=="MAIL_FROM")] | length == 0' >/dev/null || { log "CHECK: MAIL_FROM is set on $s"; exit 37; }
 done
 # the site was built with the pc1202 build id: read it back through the tier's one route (the harness does the same, token only there)
-# ---- 3. the sample store on b-dosql (kind a was loaded in s1 by the mysql client; it is read back in 3b, never imported)
+# ---- 3. the sample store on b-dosql (kind a was loaded in s1 from the laptop; it is read back in 3b, never imported, and the box holds no database credential)
 ( . tests/fixtures/sample-store.env; SAMPLE_STORE=$SS WFP_STATE=r2 tests/fixtures/load-sample-store.sh "$SITE_B" ) > "$O/sample-store-$SITE_B.log" 2>&1 || { log "CHECK: sample store did not load on $SITE_B: STOP"; echo "sample store: NOT loaded on $SITE_B" >> "$O/conditions.txt"; exit 50; }
 echo "sample store: loaded on $SITE_B (2609 / 900 / 1 read back by the loader)" >> "$O/conditions.txt"
-# ---- 3b. kind a: NO import here (/_sqlimport answers 409 on kind a, #1478). The store was loaded in s1 with a mysql client; this job only READS IT BACK.
+# ---- 3b. kind a: NO import here (409 on kind a, #1478) and NO database credential or route on this box. The store was loaded in s1 from the laptop; the
+# laptop prep (pc1202-s2-a-prep.sh) read the orders, installed the versions table if missing and the admin password. This job only READS the Store API and /_ocversions status.
 # BEGIN apre
-mysql_cnf() {  # the MySQL password goes through a root-only 0600 defaults file, never argv; finalize deletes it
-  case "$MYSQL_HOST$MYSQL_USER$MYSQL_DATABASE$MYSQL_PASSWORD" in *[\"\\]*) log "CHECK: a MySQL value has a quote or backslash"; return 1;; esac
-  [ -n "${MYSQL_HOST:-}" ] && [ -n "${MYSQL_USER:-}" ] && [ -n "${MYSQL_PASSWORD:-}" ] && [ -n "${MYSQL_DATABASE:-}" ] || { log "CHECK: the MySQL names are not all in creds.env"; return 1; }
-  : > "$RT/my.cnf"; chmod 600 "$RT/my.cnf"
-  printf '[client]\nhost="%s"\nuser="%s"\npassword="%s"\ndatabase="%s"\nssl-mode=REQUIRED\n' "$MYSQL_HOST" "$MYSQL_USER" "$MYSQL_PASSWORD" "$MYSQL_DATABASE" >> "$RT/my.cnf"
-}
-mq() { mysql --defaults-extra-file="$RT/my.cnf" -N -B -e "$1"; }
 ocv_complete() {  # the object-cache versions table is there, with exactly its 3 triggers, and the site calls it complete
   python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("ok") is True and d.get("table") and len(d.get("triggers") or []) == 3 and d.get("complete") is True else 1)' "$1" 2>/dev/null
 }
-a_pre() {  # a_pre: any mismatch returns non-zero BEFORE any plugin row
-  local url="https://wp-$SITE_A.$SUB.workers.dev" tok orders products st out
-  mysql_cnf || return 53
-  PRE_A=$(mq "SELECT SUBSTRING(table_name, 1, CHAR_LENGTH(table_name) - 5) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE '%\_users'") || PRE_A=""
-  [[ $PRE_A =~ ^[A-Za-z0-9_]{1,40}$ ]] || { log "CHECK: kind a table prefix unreadable or not one"; return 60; }
-  orders=$(mq "SELECT COUNT(*) FROM \`${PRE_A}wc_orders\`") || orders=""
-  [ "$orders" = 900 ] || { log "CHECK: orders on $SITE_A are '$orders', not 900: STOP"; return 51; }
+a_pre() {  # a_pre: READ-ONLY on kind a. This box has no database credential and no route to it. Any mismatch returns non-zero BEFORE any plugin row.
+  local url="https://wp-$SITE_A.$SUB.workers.dev" tok products st
   products=$(curl -s -o /dev/null -D - -m 120 "$url/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || products=""
   [ "$products" = 2609 ] || { log "CHECK: published products on $SITE_A (Store API) are '$products', not 2609: STOP"; return 51; }
   tok=$(tf_out "$SITE_A" spike_token); addval "$tok"
   st=$(curl -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") || st='{}'
-  if ! ocv_complete "$st"; then
-    out=$(curl -s -f -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=install") || { log "CHECK: the versions table install failed on $SITE_A"; return 52; }
-    st=$(curl -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") || st='{}'
-    ocv_complete "$st" || { log "CHECK: the versions table and its 3 triggers are not complete after the install on $SITE_A"; return 52; }
-    echo "object-cache versions: reinstalled on $SITE_A, read back complete (3 triggers)" >> "$O/conditions.txt"
-  fi
-  echo "sample store: kind a read back, not imported (2609 products by Store API, 900 orders by SELECT; ${A_LOAD_PATH}); versions table complete with 3 triggers" >> "$O/conditions.txt"
+  ocv_complete "$st" || { log "CHECK: the versions table with its 3 triggers is not complete on $SITE_A (the laptop prep installs it; this job never does): STOP"; return 60; }
+  echo "sample store: kind a read back here, not imported: 2609 products by the Store API, versions table complete with 3 triggers. Orders 900, the prefix and the identity were read and installed by the laptop prep at ${A_PREP_AT}. Load path: ${A_LOAD_PATH}" >> "$O/conditions.txt"
 }
-a_identity() {  # a_identity <hash file> <dir>: the admin password hash into user ID 1 by the mysql client (no import route on kind a); the SQL goes by stdin
-  local h=$1 d=$2 r
-  python3 -I -c 'import re,sys; h=open(sys.argv[2]).read(); assert re.fullmatch(r"[A-Za-z0-9./$]{20,100}", h); print("UPDATE `%susers` SET `user_pass` = \x27%s\x27, `user_activation_key` = \x27\x27 WHERE `ID` = 1; SELECT ROW_COUNT();" % (sys.argv[1], h))' "$PRE_A" "$h" > "$d/q.sql" || return 1
-  r=$(mysql --defaults-extra-file="$RT/my.cnf" -N -B < "$d/q.sql") || return 1
-  [ "$r" = 1 ]
+a_identity_files() {  # a_identity_files <site> <dir>: the env file and the run record from the password the LAPTOP installed (creds PC_ADMIN_PASSWORD_A); the record is built by pc_lib itself
+  local s=$1 d=$2
+  PC_A_PW=${PC_ADMIN_PASSWORD_A:-} python3 -I -c 'import json,os,sys
+sys.path.insert(0, "tests/plugins"); import pc_lib as P
+site, env, rec = sys.argv[1:4]; pw = os.environ["PC_A_PW"]
+assert pw and not pw.startswith("-") and all(c.isalnum() or c in "_-" for c in pw)
+for path, body in ((env, "PC_ADMIN_PASSWORD=%s\n" % pw), (rec, json.dumps({"site": site, "source": P.IDENTITY_SOURCE, "email": P.admin_identity(site)[1], "login_used": False}, sort_keys=True) + "\n")):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f: f.write(body)' "$s" "$d/env" "$d/rec"
 }
 tag_rows() {  # tag_rows <rows.jsonl> <text>: every row gets "load_path"; none, or a row that is not an object, fails
   python3 -I -c 'import json,sys
@@ -155,17 +144,14 @@ a_pre || { arc=$?; echo "sample store: kind a NOT intact" >> "$O/conditions.txt"
 # ---- 4. the harness identity: a random admin password per site, put into WordPress's admin row (ID 1) in its native form, then ONE login by pc_run
 install_identity() {  # install_identity <site> <a|b>: the password goes through a 600 file and stdin, never argv
   local s=$1 t=$2 d; d=$(mktemp -d "$RT/ident.XXXXXX"); chmod 700 "$d"
+  if [ "$t" = a ]; then a_identity_files "$s" "$d" || { log "CHECK: identity files for $s"; exit 62; }; log "identity for $s: from the laptop prep, installed there"; IDENT_DIR=$d; return 0; fi
   python3 -I tests/plugins/pc_lib.py identity "$s" "$RT/vals.extra" "$d/env" "$d/rec" >/dev/null
   # shellcheck disable=SC1091
   . "$d/env"; printf %s "$PC_ADMIN_PASSWORD" > "$d/pw"; unset PC_ADMIN_PASSWORD
   php -r '$p = stream_get_contents(STDIN); echo "\$wp" . password_hash(base64_encode(hash_hmac("sha384", $p, "wp-sha384", true)), PASSWORD_BCRYPT);' < "$d/pw" > "$d/hash"
   local tok; tok=$(tf_out "$s" spike_token); addval "$tok"; local O_="https://wp-$s.$SUB.workers.dev" r
-  if [ "$t" = a ]; then
-    a_identity "$d/hash" "$d" && r='"ok":true"statements":1' || r=""
-  else
-    python3 -I -c 'import json,sys; print(json.dumps({"sql": "UPDATE wp_users SET user_pass = ?, user_activation_key = ? WHERE ID = 1", "params": [open(sys.argv[1]).read(), ""]}))' "$d/hash" > "$d/q.ndjson"
-    r=$(curl -s -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") -H 'content-type: application/x-ndjson' --data-binary "@$d/q.ndjson" "$O_/_dbimport?append=1")
-  fi
+  python3 -I -c 'import json,sys; print(json.dumps({"sql": "UPDATE wp_users SET user_pass = ?, user_activation_key = ? WHERE ID = 1", "params": [open(sys.argv[1]).read(), ""]}))' "$d/hash" > "$d/q.ndjson"
+  r=$(curl -s -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") -H 'content-type: application/x-ndjson' --data-binary "@$d/q.ndjson" "$O_/_dbimport?append=1")
   case "$r" in *'"ok":true'*'"statements":1'*) log "identity installed on $s" ;; *) log "CHECK: identity install FAILED on $s"; exit 61 ;; esac
   rm -f "$d/pw" "$d/hash" "$d/q.ndjson" "$d/q.sql"; IDENT_DIR=$d
 }
@@ -187,6 +173,6 @@ run_harness() {  # run_harness <site> <a|b-dosql>
 HX=0
 run_harness "$SITE_A" a || HX=$?
 run_harness "$SITE_B" b-dosql || { rb=$?; [ "$HX" -ge "$rb" ] || HX=$rb; }
-echo "vantage: Vultr lax box; kind a placement azure:westus2 on Hyperdrive to wpref-mysql; sample store loaded on b (2609/900/1) and read back on a (loaded in s1, no import); conformance build flags; HTTP_ALLOW_HOSTS default; no mail/AI/search/queue binding; BUILD=0 deploys of a build made by pfjob" >> "$O/conditions.txt"
+echo "vantage: Vultr lax box; kind a placement azure:westus2 on Hyperdrive to the wpref database; sample store loaded on b (2609/900/1) and read back on a (loaded in s1 from the laptop, no import); conformance build flags; HTTP_ALLOW_HOSTS default; no mail/AI/search/queue binding; BUILD=0 deploys of a build made by pfjob" >> "$O/conditions.txt"
 [ "$HX" = 0 ] || { log "harness exit $HX"; exit "$HX"; }
 log "job end"

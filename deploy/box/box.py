@@ -316,7 +316,7 @@ def _ids(d):
 def creds_values(path, public=""):
     """The values of a creds file that the user-data check must refuse, and the public keys it did not find.
     Fail closed: every value is checked, unless its key is named in `public` (BOX_PUBLIC_KEYS: space-separated names of
-    known identifiers, such as MYSQL_USER MYSQL_DATABASE ACCOUNT_ID MYSQL_HOST). No name pattern decides it, because a
+    known identifiers, such as ACCOUNT_ID or a site name). No name pattern decides it, because a
     secret can sit under any name (a DATABASE_URL with a password in it). Returns (values, listed keys absent from the file)."""
     pub = set(public.split())
     vals, seen = [], set()

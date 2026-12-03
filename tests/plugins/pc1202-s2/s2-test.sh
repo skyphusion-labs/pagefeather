@@ -9,7 +9,7 @@ ok() { echo "  ok   $1"; }
 bad() { echo "  FAIL $1" >&2; fails=$((fails + 1)); }
 rules() {  # rules <dir> <label>: prints a line per violated rule
   local d=$1 f
-  for f in prep untrusted job; do bash -n "$d/pc1202-s2-$f.sh" 2>/dev/null || echo "syntax: $f"; done
+  for f in prep untrusted job a-prep; do bash -n "$d/pc1202-s2-$f.sh" 2>/dev/null || echo "syntax: $f"; done
   # the untrusted phase never names a credential, the creds file, a token or the metadata address
   grep -nE 'creds\.env|CLOUDFLARE_API_TOKEN|PC_LOG_TOKEN|MYSQL_PASSWORD|PC_OP_TOKEN|SPIKE_TOKEN|169\.254|sudo|/root' "$d/pc1202-s2-untrusted.sh" | grep -v '^[0-9]*:#' | sed 's/^/untrusted names a credential or root path: /'
   # the prep (no creds) never reads creds.env
@@ -23,9 +23,12 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   grep -q 'holds a link or a special file' "$d/pc1202-s2-job.sh" || echo "job: no link check of the staged build"
   grep -q 'absolute or \.\. path' "$d/pc1202-s2-job.sh" || echo "job: no path check of the staged build"
   # B4 family: no `cmd | grep -q` anywhere in the three scripts (under pipefail the writer dies on the closed pipe and the check reads 141)
-  for f in prep untrusted job; do
+  for f in prep untrusted job a-prep; do
     grep -nE '\|[[:space:]]*(e|f)?grep[[:space:]]+(-[A-Za-z]*q|--quiet)' "$d/pc1202-s2-$f.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed "s/^/$f pipes into grep -q: /"
   done
+  # the box job has NO database name, credential or port (lead ruling #1649): every database step is in pc1202-s2-a-prep.sh, on the laptop
+  grep -niE 'mysql|3306' "$d/pc1202-s2-job.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/job names a database: /'
+  grep -nE '_ocversions\?op=(install|remove)' "$d/pc1202-s2-job.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/job installs or removes the versions table: /'
   # kind a has no store import (/_sqlimport answers 409, #1478): the job names it only in comments, and tags every tier A row with the load path
   grep -nE '_sqlimport' "$d/pc1202-s2-job.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/job uses _sqlimport: /'
   grep -q 'tag_rows "\$O/rows-\$s.jsonl" "\$A_LOAD_PATH"' "$d/pc1202-s2-job.sh" || echo "job: tier A rows are not tagged with the load path"
@@ -68,6 +71,16 @@ plant pc1202-s2-prep.sh '$a\
 ls /tmp | grep -q x' "prep pipes into grep -q"
 plant pc1202-s2-job.sh '$a\
 curl -s "$x/_sqlimport?counts=1"' "job uses _sqlimport"
+plant pc1202-s2-job.sh '$a\
+echo "$MYSQL_HOST"' "job names a database"
+plant pc1202-s2-job.sh '$a\
+mysql -e x' "job names a database"
+plant pc1202-s2-job.sh '$a\
+nc db.example.org 3306' "job names a database"
+plant pc1202-s2-job.sh '$a\
+curl -X POST "$u/_ocversions?op=install"' "job installs or removes"
+plant pc1202-s2-a-prep.sh '$a\
+ls | grep -q x' "a-prep pipes into grep -q"
 plant pc1202-s2-job.sh 's/tag_rows "\$O/tag_rowz "\$O/' "tier A rows are not tagged"
 plant pc1202-s2-job.sh 's/ADDED=""/ADDED="$SITE_A"/' "pc1202a is in the removal list"
 plant pc1202-s2-prep.sh 's/set -euo pipefail/set -u/' "lacks set -euo pipefail"
