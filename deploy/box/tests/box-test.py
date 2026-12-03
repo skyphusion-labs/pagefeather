@@ -429,6 +429,8 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("s2 behaviour test: exists", os.path.isfile(s2b), True)
     pr = subprocess.run(["bash", s2b], capture_output=True, text=True)
     check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
+    if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; print the failing lines (cut to 12000 characters)
+        print("\n".join(l[:300] for l in (pr.stdout + pr.stderr).splitlines() if "FAIL" in l or "STAYED" in l or "NOT LOADED" in l or "failing check" in l)[:12000])
 # 11. MUTATION: each mutant is one real removal in a COPY of deploy/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
