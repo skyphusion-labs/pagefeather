@@ -31,7 +31,9 @@ class ReaderError(Exception):
     """The site's event log could not be read in full (a failed call, a row limit, a short read, a reply of another shape).
     A window whose read raised this is `not classified`, never `works` (RV-1655 B1). The text is a class name only."""
 # The cause classes, in the epic's rule order. not classified is the last, and only when no evidence exists.
-CAUSES = ("sql", "ext", "fs", "loopback", "cron", "memory", "outbound", "ours-other", "plugin", "not classified")
+CAUSES = ("sql", "ext", "fs", "loopback", "cron", "memory", "outbound", "ours-other", "plugin", "deploy", "not classified")
+# `deploy` (S2-ONE): the bundle with this plugin did not come up (the new build was deployed, the site did not answer, the deploy rolled itself back) and the site's own
+# Worker log names no memory error. A memory error in that log is `memory`, stated as an installed-set limit (#1673). Only the box job writes such a row (pc_deploy_row.py).
 VERDICTS = ("works", "degraded", "breaks", "not classified")
 STEP_VALUES = ("ok", "fail", "not-run")
 FEATURE_VALUES = STEP_VALUES + ("ok-no-mail",)  # ok-no-mail: the form ran to the mail step and mail failed, as it must on a throwaway with no mail (RV-1655 S4)
@@ -297,26 +299,31 @@ def validate_row(row, pins):
         bad("events")
 
 
-def controls_ok(results, expected):
+def controls_ok(results, expected, need=("classic-editor", "pc-known-bad")):
     """results: one dict per control run, {"tier","slug","row","listed","alive","events"} (events = the private full list).
     A control passes only on its EXACT expected evidence (RV-1653 B3): the plugin was read back as present in the build,
     the reader was alive in its window, and
       classic-editor  is `works`;
       pc-known-bad    has the expected verdict and cause, a php-fatal at the fixture's own file and line, and on b-dosql the
                       SQL event the fixture's statement makes. Any other event is not the evidence.
-    Both tiers present in results are judged. A missing control is a failure, not a pass. Returns (ok, [reasons])."""
+    Both tiers present in results are judged. A missing control is a failure, not a pass. Returns (ok, [reasons]).
+    need (S2-ONE): the controls this run owes. A one-plugin bundle holds only the fixture, so the box run asks for ("pc-known-bad",); the fixture is always owed."""
+    if "pc-known-bad" not in need or any(n not in ("classic-editor", "pc-known-bad") for n in need):
+        return False, ["the control set must hold pc-known-bad and only known controls"]
     why = []
     for tier in sorted({r["tier"] for r in results}):
         by = {r["slug"]: r for r in results if r["tier"] == tier}
         ce, fx = by.get("classic-editor"), by.get("pc-known-bad")
         for name, r in (("classic-editor", ce), ("pc-known-bad", fx)):
+            if name not in need:
+                continue
             if r is None:
                 why.append("%s: %s is missing" % (tier, name))
             elif not r.get("listed"):
                 why.append("%s: %s was not read back as present in the build" % (tier, name))
             elif not r.get("alive"):
                 why.append("%s: %s ran with a dead event reader" % (tier, name))
-        if ce and ce.get("listed") and ce["row"]["verdict"] != "works":
+        if "classic-editor" in need and ce and ce.get("listed") and ce["row"]["verdict"] != "works":
             why.append("%s: classic-editor is %s, want works" % (tier, ce["row"]["verdict"]))
         want = expected.get(tier)
         if fx and fx.get("listed"):

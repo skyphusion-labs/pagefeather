@@ -319,6 +319,7 @@ try:
         classic_noise = False
         noise_after = None       # classic-editor gets a write-loss once this many plugin activations have run
         dead_reader = False
+        base_row = False         # an always-active base plugin (WooCommerce on the pc1202 sites) in the plugin list
         hide = set()             # slugs the build does not carry
         forge = None
         hide_links = set()       # slugs whose row shows no deactivate (and no activate) link once active
@@ -430,6 +431,8 @@ try:
                     # core writes data-slug as the update slug or a sanitized NAME, and data-plugin as the file path (RV2-1653 S2)
                     rows += ('<tr data-slug="name-of-%s" data-plugin="%s/%s.php"><td><a href="plugins.php?action=%s&amp;plugin=%s&amp;_wpnonce=n">x</a>'
                              '<a href="options-writing.php">Settings</a></td></tr>' % (s, s, s, act, s)).encode()
+                if State.base_row:
+                    rows += b'<tr data-slug="woocommerce" data-plugin="woocommerce/woocommerce.php"><td><a href="plugins.php?action=deactivate&amp;plugin=woocommerce">x</a></td></tr>'
                 return self.send(200, b'<div id="wpbody-content">' + rows + b"</div>")
             if p.startswith("/wp-admin/options-writing.php"):
                 return self.send(200, b'<div id="wpbody-content"><form action="options.php" method="post"><input type="hidden" name="option_page" value="writing"><input type="hidden" name="_wpnonce" value="n1"><input type="radio" name="classic-editor-replace" value="classic"></form></div>')
@@ -466,7 +469,7 @@ try:
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         err = io.StringIO()
-        argv = ["--tier", tier] + (["--events", State.events] if flags is None else flags) + ["--identity", r_, "--work", work, "--out", out, "--settle", "0", "--list", lst]
+        argv = ["--tier", tier] + (["--events", State.events] if flags is None else [State.events if f == "@EV" else f for f in flags]) + ["--identity", r_, "--work", work, "--out", out, "--settle", "0", "--list", lst]
         if only:
             argv += ["--only", only]
         try:
@@ -501,6 +504,30 @@ try:
     rc, out, err, *_ = run_main("a", only="classic-editor")
     fxrow = [r for r in rows_of(out) if r["slug"] == "pc-known-bad"][0]
     check("runner tier a: the fixture is breaks, cause ours-other (EXPECTED.json)", (rc, fxrow["verdict"], fxrow["cause"]), (0, "breaks", "ours-other"))
+
+    # S2-ONE: a bundle of ONE plugin plus the fixture. The fixture is the only control (--controls pc-known-bad); an active base plugin (WooCommerce) is not stray.
+    one = lambda **k: run_main("b-dosql", only="p01", flags=["--events", "@EV", "--controls", "pc-known-bad", "--base-active", "woocommerce"], **k)
+    State.base_row = True
+    rc, out, err, work, *_ = one()
+    check("one-plugin bundle (--controls pc-known-bad): exit 0, rows are the plugin and the fixture only", (rc, sorted(r["slug"] for r in rows_of(out))), (0, ["p01", "pc-known-bad"]))
+    check("  the fixture ran at the start and at the end, classic-editor never (3 windows with the plugin)", sorted(json.loads(l)["slug"] for l in open(os.path.join(work, "evidence.jsonl"))), ["p01", "pc-known-bad", "pc-known-bad"])
+    rc, *_ = run_main("b-dosql", only="p01", flags=["--events", "@EV", "--controls", "pc-known-bad"])
+    check("  the same site WITHOUT --base-active is refused as stray (exit 2): an active WooCommerce is not shown as off", rc, 2)
+    State.base_row = False
+    rc, out, err, work, *_ = run_main("b-dosql", only="classic-editor", flags=["--events", "@EV", "--controls", "pc-known-bad"])
+    check("  classic-editor is an ordinary plugin of such a bundle (a row, then the fixture control)", (rc, sorted(r["slug"] for r in rows_of(out))), (0, ["classic-editor", "pc-known-bad"]))
+    State.hide = {"pc-known-bad"}
+    rc, out, err, *_ = one()
+    State.hide = set()
+    check("  a fixture that is not in the one-plugin bundle still stops the run with exit 3, nothing published", (rc, os.path.exists(out), "not read back as present" in err), (3, False, True))
+    rc, *_ = run_main("b-dosql", only="p01", flags=["--events", "@EV", "--controls", "classic-editor"])
+    check("  --controls without the fixture is refused (exit 2)", rc, 2)
+    rc, *_ = run_main("b-dosql", only="p01", flags=["--events", "@EV", "--base-active", "../x"])
+    check("  --base-active with a path is refused (exit 2)", rc, 2)
+    check("pc_lib.controls_ok(need=fixture only) passes on the fixture's exact evidence and ignores classic-editor",
+          (P.controls_ok([r for r in good_b if r["slug"] == "pc-known-bad"], EXP, need=("pc-known-bad",))[0], P.controls_ok([r for r in good_b if r["slug"] == "pc-known-bad"], EXP)[0]), (True, False))
+    check("pc_lib.controls_ok refuses a need list without the fixture", P.controls_ok(good_b, EXP, need=("classic-editor",))[0], False)
+    check("`deploy` is a cause class a row may carry (pc_deploy_row.py), after plugin and before not classified", P.CAUSES[-3:], ("plugin", "deploy", "not classified"))
 
     State.classic_noise = True
     rc, out, err, *_ = run_main("a", only="classic-editor")
@@ -785,6 +812,10 @@ MUTANTS = (
     ("token-everywhere", "op=False requests carry the token too", "tests/plugins/pc_run.py", "self._op if op else None, self.tier", "self._op, self.tier"),
     ("start-read-skipped", "a build id that is not read does not stop the start", "tests/plugins/pc_run.py", "if build is None or (want_build and build != want_build):", "if False:"),
     ("recheck-skipped", "the build id is not re-read before the control runs", "tests/plugins/pc_run.py", "if P.read_build_id(site, a.tier) != build:", "if False:"),
+    ("one-ctl-ignored", "--controls pc-known-bad still runs classic-editor as a control", "tests/plugins/pc_run.py", "got = [window(s) for s in ctl]", "got = [window(s) for s in CONTROLS]"),
+    ("need-ignored", "controls_ok asks for classic-editor whatever the run owes", "tests/plugins/pc_lib.py", "            if name not in need:\n                continue\n", ""),
+    ("fixture-optional", "a control set without the fixture is accepted", "tests/plugins/pc_lib.py", "if \"pc-known-bad\" not in need or any(", "if any("),
+    ("base-stray", "an active base plugin is still stray", "tests/plugins/pc_run.py", "if s not in CONTROLS and s not in keep_on]", "if s not in CONTROLS]"),
 )
 if not os.environ.get("PC_NO_MUTANTS"):
     import concurrent.futures

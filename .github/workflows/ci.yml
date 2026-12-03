@@ -283,6 +283,8 @@ jobs:
           # pc1202 live event reader (fixture replies, no live call) and the early-cut feature executors (canned pages).
           python3 -I tests/plugins/pc_events_test.py
           python3 -I tests/plugins/pc_features_test.py
+          # pc1202 S2-ONE: the row of a plugin whose deploy failed and rolled back (cause from the site's own Worker log; fake API, no live call).
+          python3 -I tests/plugins/pc_deploy_row_test.py
       - name: Conformance content and runner, offline (#759)
         # prepare-content.sh against stub git repos, into the real deploy/import/content.sh; runner.py
         # against a stub WordPress: the throwaway marker, the deny list, the #761 Basic stop, the cache
