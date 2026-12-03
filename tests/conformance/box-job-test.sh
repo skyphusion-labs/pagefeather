@@ -335,6 +335,28 @@ ok "#1672: every work dir an arm uses is installed by the job (installed: $inst)
 mutate "$here/box-job.sh" "$T/m/workdir.sh" 'case "$suite" in wc-api|wc-cpt) W=$ROOT/work-wc;; *) W=$ROOT/work-$suite;; esac' 'W=$ROOT/work-$suite'
 armdirs "$T/m/workdir.sh" "$T/arms-m.txt"
 ok "MUTANT work dir from the suite name (the original bug): wc-api lands in work-wc-api (the test can go red)" "$(grep -qx 'wc-api work-wc-api' "$T/arms-m.txt" && echo 0 || echo 1)"
+echo "== #1676: wc-api runs on its own fresh site (SITE_WCAPI), no arm resets a fresh wc-api store, finalize removes all three sites"
+armlines() { grep -a '^  runarm \|^  preseed ' "$1"; }   # the arm section of a job script
+ok "#1676: the wc-api arm runs on SITE_WCAPI" "$(grep -q '^  runarm wc-api "\$SITE_WCAPI" wc-api ' "$here/box-job.sh" && echo 0 || echo 1)"
+ok "#1676: no wc-api runarm uses SITE_WC" "$(grep -q '^  runarm wc-api "\$SITE_WC"' "$here/box-job.sh" && echo 1 || echo 0)"
+ok "#1676: the wc-api arm does not seed with SEED_RESET_STORE" "$(grep '^  runarm wc-api ' "$here/box-job.sh" | grep -q SEED_RESET_STORE && echo 1 || echo 0)"
+ok "#1676: the wc-api site is added with the wc suite and preseeded like the wc site" "$(grep -q '^if addsite "\$SITE_WCAPI" wc; then' "$here/box-job.sh" && grep -q '^  preseed "\$SITE_WCAPI" twentytwentythree' "$here/box-job.sh" && echo 0 || echo 1)"
+ok "#1676: the sites are ordered wp, wc, wc-api" "$(awk '/^if addsite "\$SITE_WP"/{a=NR} /^if addsite "\$SITE_WC" /{b=NR} /^if addsite "\$SITE_WCAPI"/{c=NR} END{exit !(a&&b&&c&&a<b&&b<c)}' "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/sameSite.sh" 'runarm wc-api "$SITE_WCAPI" wc-api "SEED_X=1"' 'runarm wc-api "$SITE_WC" wc-api "SEED_X=1"'
+ok "MUTANT wc-api back on SITE_WC: the own-site assertion goes red" "$(grep -q '^  runarm wc-api "\$SITE_WCAPI" wc-api ' "$T/m/sameSite.sh" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/resetOn.sh" 'runarm wc-api "$SITE_WCAPI" wc-api "SEED_X=1"' 'runarm wc-api "$SITE_WCAPI" wc-api "SEED_RESET_STORE=1"'
+ok "MUTANT wc-api seeds with SEED_RESET_STORE: the no-reset assertion goes red" "$(grep '^  runarm wc-api ' "$T/m/resetOn.sh" | grep -q SEED_RESET_STORE && echo 0 || echo 1)"
+three_body() {  # three_body <root>: the three sites added the way the job adds them
+  cat > "$1/body.sh" <<'EOT'
+ADDED=" $SITE_WP $SITE_WC $SITE_WCAPI"
+EOT
+}
+R=$T/three; mkroot "$R" "$here"; three_body "$R"; rm -f "$R/tfvals/media_bucket"; run "$R" "$here/box-job.sh" SITE_WP=sa SITE_WC=sb SITE_WCAPI=sc
+ok "#1676: finalize removes all three sites (remove-sa, remove-sb, remove-sc logs exist and the job log says each exit)" "$(grep -q 'site_remove_sa_exit:0' "$R/out/job.log" && grep -q 'site_remove_sb_exit:0' "$R/out/job.log" && grep -q 'site_remove_sc_exit:0' "$R/out/job.log" && echo 0 || echo 1)"
+ok "#1676: conditions.txt names all three sites" "$(grep -q 'sites: wp=sa wc=sb wc-api=sc' "$R/out/conditions.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/rm2.sh" '  for s in $ADDED; do   # a site left up' '  for s in $(printf "%s\n" $ADDED | head -2); do   # a site left up'
+R=$T/m-three; mkroot "$R" "$here"; three_body "$R"; run "$R" "$T/m/rm2.sh" SITE_WP=sa SITE_WC=sb SITE_WCAPI=sc
+ok "MUTANT finalize removes only two sites: the third removal assertion goes red" "$(grep -q 'site_remove_sc_exit:0' "$R/out/job.log" && echo 1 || echo 0)"
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"

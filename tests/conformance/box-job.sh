@@ -2,7 +2,8 @@
 # hb1202 conformance at the sprint head (#1593), strummer-hb1202c. One Vultr box, no inbound, creds by one-shot handoff.
 # Same harness and method as the #1558 rows (ev1130): vps-run.sh run, Browser Run, 1 worker, WfP b-dosql.
 #   site $SITE_WP (default hb1202c): conformance build, sample store (big store), wp suite
-#   site $SITE_WC (default hb1202d): conformance build, fresh store, wc then wc-api
+#   site $SITE_WC (default hb1202d): conformance build, fresh store, wc
+#   site $SITE_WCAPI (default hb1202e): conformance build (wc suite), fresh store, wc-api; its own site, so no store reset (#1676)
 # /root/creds.env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, BROWSER_RUN_TOKEN. Outputs in /root/out, redacted.
 # The token is per-run, short-lived and holds only the grants the job needs (#1327); it is deleted at teardown. The R2 key
 # derived from it has the token's R2 grant, no less (with WFP_STATE=r2 that reaches the shared state bucket), and every
@@ -12,7 +13,7 @@
 # step file to /root/stage, both OUTSIDE /root/out, and nothing reaches /root/box.log. /root/out stays EMPTY until the end,
 # so a job that dies any way (SIGKILL, a SIGTERM inside finalize) ships nothing. An EXIT trap (it runs on every exit, a stop
 # included) then: reads every sensitive terraform output of each added site (before it removes the site, whatever step
-# failed), removes both sites, copies the raw log into the stage, masks every known secret VALUE (redact.py --values-file;
+# failed), removes all three sites, copies the raw log into the stage, masks every known secret VALUE (redact.py --values-file;
 # raw, URL, JSON, and base64 at 3 alignments), deletes every file that is not an allowlisted regular text file (--enforce),
 # runs scan.py check (a positive control first, then the scan), tars, extracts the tar and scans the extracted copy again.
 # /root/out is filled ONLY from that extracted copy (new inodes), then the stage is emptied: a process that still holds a
@@ -28,7 +29,7 @@ ROOT=${BOX_ROOT:-/root}; OUT=${BOX_OUT:-$ROOT/out}; RAW=$ROOT/job.raw; PFD=$ROOT
 O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); finalize moves files to $OUT only after the scans pass
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"
 exec >> "$RAW" 2>&1
-SITE_WP=${SITE_WP:-hb1202c}; SITE_WC=${SITE_WC:-hb1202d}
+SITE_WP=${SITE_WP:-hb1202c}; SITE_WC=${SITE_WC:-hb1202d}; SITE_WCAPI=${SITE_WCAPI:-hb1202e}
 SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
 log() { echo "$(date -u +%FT%TZ) $*"; }
 addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learned mid-run, masked by value at the end
@@ -70,7 +71,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "recorded $(date -u +%FT%TZ) (a row compares these with hb1202c: fewer tests, a longer cron interval, a preseed, a renamed event or 4 login tries can each lower a count with no fix)"
     echo "pagefeather_sha=$(git -C "$PFD" rev-parse HEAD 2>/dev/null) requested=${PF_SHA:-unset}"
     echo "job_script_sha256=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)"
-    echo "sites: wp=$SITE_WP wc=$SITE_WC; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
+    echo "sites: wp=$SITE_WP wc=$SITE_WC wc-api=$SITE_WCAPI; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
     echo "cron_interval_ms: engine default $(cron_default | grep . || echo unreadable) (index.js at this sha)"
     for s in $ADDED; do echo "cron_interval_ms site $s (read back from the deploy record): $(cron_readback "$s")"; done
     [ -n "$ADDED" ] || echo "cron_interval_ms: no site was added, nothing to read back"
@@ -257,7 +258,7 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
 preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test plugins are active before the reset route is called
   local site=$1 theme=$2 D=$ROOT/seed-pre-$1
   mkdir -p "$D"; chmod 700 "$D"
-  local APW STOK; site_secrets "$site"; PRESEED_RAN=$site
+  local APW STOK; site_secrets "$site"; PRESEED_RAN="${PRESEED_RAN:+$PRESEED_RAN,}$site"
   ( ADMIN_PASSWORD="$APW" B="https://wp-$site.$SUB.workers.dev" SPIKE_TOKEN="$STOK"; export ADMIN_PASSWORD B SPIKE_TOKEN
     cd "$PFD" && python3 -I $C/seed.py "$D" --theme $theme ) > $O/seed-pre-$site.log 2>&1
   log "preseed_${site}_exit:$? (no store reset)"
@@ -271,12 +272,16 @@ if addsite "$SITE_WP" "wp wc"; then
     log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"
   fi
 fi
-# ---- wc and wc-api on $SITE_WC (fresh store) ----
+# ---- wc on $SITE_WC (fresh store) ----
 bash $C/vps-run.sh install wc "$ROOT/work-wc" > $O/install-wc.log 2>&1; log "install_wc_exit:$?"
 if addsite "$SITE_WC" wc; then
   preseed "$SITE_WC" twentytwentythree
-  runarm wc "$SITE_WC" wc "SEED_RESET_STORE=1" twentytwentythree && \
-  runarm wc-api "$SITE_WC" wc-api "SEED_RESET_STORE=1" twentytwentythree
+  runarm wc "$SITE_WC" wc "SEED_RESET_STORE=1" twentytwentythree
+fi
+# ---- wc-api on $SITE_WCAPI (its own fresh store, no reset: a reset after an hour of wc cost the row, #1676) ----
+if addsite "$SITE_WCAPI" wc; then
+  preseed "$SITE_WCAPI" twentytwentythree
+  runarm wc-api "$SITE_WCAPI" wc-api "SEED_X=1" twentytwentythree
 fi
 log "job end"
 # the EXIT trap removes the sites, then redacts, scans and tars (finalize above)
