@@ -177,24 +177,254 @@ ji = next((i for i, l in enumerate(lines) if "base64 -d > /root/job.sh" in l), N
 check("HOME: the user-data exports HOME=/root before the job", hi is not None and ji is not None and hi < ji, True)
 envrun = subprocess.run(["env", "-i", "PATH=/usr/bin:/bin", "bash", "-c", "set -u; " + lines[hi] + "; echo \"[$HOME]\""], capture_output=True, text=True)
 check("HOME: under env -i and set -u, that line gives a HOME", envrun.stdout.strip(), "[/root]")
-# 7. --creds-late (pc1202, TM-PC1202 MUST 3): the creds GET is polled only AFTER the job's build-done marker.
-late = box.build_userdata("echo hello\n", puts={"build-done": "https://r2/put?sig"}, get="https://r2/get?sig", secrets=[], late=True)
-i_wait, i_get = late.find("/root/build-done ] && break"), late.find("curl -fsS -o /root/creds.env")
-check("late: the job is started before the creds are polled", late.find("bash /root/job.sh &") != -1 and late.find("bash /root/job.sh &") < i_get, True)
-check("late: build-done is waited for BEFORE the creds GET", 0 <= i_wait < i_get, True)
-check("late: the creds URL variable is not set before the wait", late.find("GET_CREDS=") > i_wait, True)
-check("late: the job is never started after the creds poll", late.count("bash /root/job.sh"), 1)
-early = box.build_userdata("echo hello\n", puts={}, get="https://r2/get?sig", secrets=[])
-check("early (default): the creds are polled before the job, as before", early.find("curl -fsS -o /root/creds.env") < early.find("bash /root/job.sh"), True)
-# the guard can fail: a mutant that polls first is read as RED by the same predicate
-mut = early
-check("late predicate goes red on an early-order user-data", 0 <= mut.find("/root/build-done ] && break") < mut.find("curl -fsS -o /root/creds.env"), False)
-try:
-    box.build_userdata("echo " + list(creds.values())[0] + "\n", puts={}, get="https://r2/get?sig", secrets=creds.values(), late=True); got = "built"
-except box.SecretInUserData: got = "refused"
-check("late: a creds value in the job script is still refused", got, "refused")
+# 8. --creds-late, BEHAVIOUR (pc1202; ernst RV-CREDS-LATE M1, M2, M5, B1, B2, M3, M4, M6). The generated user-data is RUN under bash 4+
+# with stub curl, runuser, useradd, iptables, pkill, pgrep and timeout; /root, /home/pfjob and /var/lib/cloud are moved under a temp dir.
+# Limit, stated: a stub proves the shell logic, not cloud-init, the metadata service, a real useradd/iptables, or R2.
+import functools, shutil
+def find_bash():
+    for c in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash", "/bin/bash", shutil.which("bash") or ""):
+        if c and os.path.exists(c):
+            v = subprocess.run([c, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True).stdout.strip()
+            if v.isdigit() and int(v) >= 4: return c
+    return None
+BASH = find_bash()
+check("late: a bash 4+ is available to run the user-data (else every late check below is unreadable)", BASH is not None, True)
+STUBS = tempfile.mkdtemp(); TEMPS.append(STUBS)
+def stub(name, body):
+    p = os.path.join(STUBS, name); open(p, "w").write("#!/bin/bash\n" + body); os.chmod(p, 0o755)
+stub("curl", '''args=("$@"); url="${args[$#-1]}"; mode=GET; outf=""; up=""
+for ((i=0;i<$#;i++)); do case "${args[i]}" in -T) mode=PUT; up="${args[i+1]}";; -o) outf="${args[i+1]}";; esac; done
+case "$url" in
+  *169.254.169.254*) echo "meta-probe" >> "$STUB_LOG"; [ "${STUB_META:-closed}" = open ] && exit 0; exit 7;;
+  *put/*) n="${url##*put/}"; echo "PUT $n" >> "$STUB_LOG"; exit 0;;
+  *get/creds*) echo "GET creds -> $(basename "$outf")" >> "$STUB_LOG"; [ "${STUB_CREDS:-present}" = missing ] && exit 22; echo "K=v" > "$outf"; exit 0;;
+esac
+exit 22
+''')
+stub("useradd", 'echo "useradd" >> "$STUB_LOG"; mkdir -p "$STUB_HOME"')
+stub("iptables", 'echo "iptables $*" >> "$STUB_LOG"')
+stub("runuser", 'shift 2; [ "$1" = -- ] && shift; case "$*" in *build.sh*) echo "runuser build" >> "$STUB_LOG";; esac; case "$*" in "cat "*) { [ "${STUB_READ:-deny}" = ud ] && case "$*" in *user-data*) true;; *) false;; esac; } || { [ "${STUB_READ:-deny}" = root ] && case "$*" in *job.sh*) true;; *) false;; esac; } || exit 1;; esac; exec "$@"')
+stub("pkill", 'echo "pkill $*" >> "$STUB_LOG"')
+stub("pgrep", 'exit 1')
+stub("timeout", '''[ "$1" = -k ] && shift 2; n=$1; shift
+"$@" & p=$!; ( sleep "$n"; kill -9 $p 2>/dev/null; echo killed > "$STUB_HOME/.timeout" ) & w=$!
+wait $p; rc=$?; kill $w 2>/dev/null; [ -f "$STUB_HOME/.timeout" ] && { rm -f "$STUB_HOME/.timeout"; exit 124; }; exit $rc''')
+SEQ = ("sleep 0.05", "sleep 0.05")
+def run_ud(ud, env=None, limit=20):
+    """Run user-data on stubs. Returns (log lines, rc, root dir). Everything the box wrote is under the temp root."""
+    R = tempfile.mkdtemp(); TEMPS.append(R)
+    ud = ud.replace("/root", R + "/root").replace("/home/pfjob", R + "/home").replace("/var/lib/cloud", R + "/cloud")
+    os.makedirs(R + "/root"); os.makedirs(R + "/cloud"); os.makedirs(R + "/cloud/instance"); open(R + "/cloud/instance/user-data.txt", "w").write("user-data stand-in\n")
+    f = os.path.join(R, "ud.sh"); open(f, "w").write(ud)
+    e = {"PATH": STUBS + ":/usr/bin:/bin", "STUB_LOG": R + "/log", "STUB_HOME": R + "/home", "STUB_ROOT": R + "/root"}; e.update(env or {})
+    try:
+        p = subprocess.run([BASH, f], env=e, capture_output=True, text=True, timeout=limit); rc = p.returncode
+    except subprocess.TimeoutExpired:
+        rc = "timeout"
+    log = open(R + "/log").read().splitlines() if os.path.exists(R + "/log") else []
+    return log, rc, R
+PUTS = {m: "http://stub/put/" + m for m in box.MARKERS}; PUTS["box.log"] = "http://stub/put/box.log"; PUTS["out/summary.txt"] = "http://stub/put/out/summary.txt"
+GETU = "http://stub/get/creds"
+FAST = dict(build_timeout_s=1, creds_polls=2, creds_poll_s=0.05)
+JOB_OK = "echo K > /root/job-saw-creds; cat /root/creds.env > /dev/null && echo result > /root/out/summary.txt\n"
+def late_ud(build="true\n", job=JOB_OK, outputs=("summary.txt",), tune=FAST, secrets=()):
+    return box.build_userdata(job.replace("/root", "$STUB_ROOT"), PUTS, GETU, secrets, late=True, untrusted=build, prep="echo prep\n", outputs=outputs, tune=tune)
+def idx(log, pat): return next((i for i, l in enumerate(log) if pat in l), None)
+gets = lambda log: [l for l in log if l.startswith("GET creds")]
 
-import shutil
+lg, rc, R = run_ud(late_ud())
+check("late happy: ends done", ("PUT done" in lg, "PUT FAILED" in lg, rc), (True, False, 0))
+check("late happy: ZERO creds GETs before the build-done marker", (idx(lg, "PUT build-done") is not None) and all(i > idx(lg, "PUT build-done") for i, l in enumerate(lg) if l.startswith("GET creds")), True)
+check("late happy: pfjob is killed BEFORE root writes build-done", idx(lg, "pkill -KILL -u pfjob") is not None and idx(lg, "pkill -KILL -u pfjob") < idx(lg, "PUT build-done"), True)
+check("late happy: the build ran as pfjob, after the metadata block", idx(lg, "iptables") < idx(lg, "runuser build"), True)
+check("late happy: the creds went through a part file (N1), then the job saw them", (gets(lg) == ["GET creds -> creds.env.part"], os.path.exists(R + "/root/job-saw-creds")), (True, True))
+check("late happy: the creds file is gone at the end", os.path.exists(R + "/root/creds.env"), False)
+check("late happy: the output was shipped", "PUT out/summary.txt" in lg, True)
+lg, rc, R = run_ud(late_ud(build="exit 3\n"))
+check("late FAILED build: no creds GET, no build-done, marker FAILED", (gets(lg), "PUT build-done" in lg, "PUT FAILED" in lg, "PUT done" in lg), ([], False, True, False))
+lg, rc, R = run_ud(late_ud(build="sleep 30\n"), limit=15)
+check("late SLOW build: stopped by the time limit, no creds GET, FAILED (not a hang)", (rc, gets(lg), "PUT build-done" in lg, "PUT FAILED" in lg), (1, [], False, True))
+lg, rc, R = run_ud(late_ud(), env={"STUB_META": "open"})
+check("late: metadata reachable from pfjob: the build never runs, no GET, FAILED", ("runuser build" in lg, gets(lg), "PUT FAILED" in lg), (False, [], True))
+for rd, what in (("ud", "the user-data"), ("root", "/root")):
+    lg, rc, R = run_ud(late_ud(), env={"STUB_READ": rd})
+    check("late: pfjob can read %s: the build never runs, no GET, FAILED" % what, ("runuser build" in lg, gets(lg), "PUT FAILED" in lg), (False, [], True))
+lg, rc, R = run_ud(late_ud(), env={"STUB_CREDS": "missing"})
+check("late: build-done is marked, creds never arrive: the job does not run, FAILED", ("PUT build-done" in lg, os.path.exists(R + "/root/job-saw-creds"), "PUT FAILED" in lg), (True, False, True))
+lg, rc, R = run_ud(late_ud(job="set -e; : > /root/out/summary.txt\n"))
+check("M6 (late): a job that exits 0 with an EMPTY required output ends FAILED", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
+lg, rc, R = run_ud(late_ud(job="true\n"))
+check("M6 (late): a job that leaves the required output ABSENT ends FAILED", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
+lg, rc, R = run_ud(late_ud(job="false\n"))
+check("M6 (late): a job that exits 1 ends FAILED", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
+ud_early = box.build_userdata("echo r > $STUB_ROOT/out/summary.txt\n", PUTS, GETU, [], outputs=("summary.txt",), tune=FAST)
+lg, rc, R = run_ud(ud_early); check("early: a present required output ends done", ("PUT done" in lg, "PUT FAILED" in lg), (True, False))
+lg, rc, R = run_ud(box.build_userdata("true\n", PUTS, GETU, [], outputs=("summary.txt",), tune=FAST))
+check("M6 (early): an absent required output ends FAILED", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
+try:
+    late_ud(build="echo fixture-alpha-zq7\n", secrets=["fixture-alpha-zq7"]); got = "built"
+except box.SecretInUserData: got = "refused"
+check("late: a creds value in the untrusted script is refused (read in clear)", got, "refused")
+
+# 9. release gate (B1), release interrupted (M3), destroy and the creds object (M3).
+T2 = tempfile.mkdtemp(); TEMPS.append(T2); pf2 = os.path.join(T2, "port")
+fs2 = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "..", "..", "wfp", "tests", "fake-s3.py"), pf2])
+try:
+    for _ in range(50):
+        if os.path.exists(pf2) and open(pf2).read().strip(): break
+        time.sleep(0.1)
+    st2 = box.S3("http://127.0.0.1:%s" % open(pf2).read().strip(), "bkt", "kid", "sec")
+    def markers(run, **m):
+        for k in ("build-done", "FAILED", "done"): st2.delete("%s/%s" % (run, k))
+        for k, v in m.items():
+            if v: st2.put("%s/%s" % (run, k), b"t")
+    for label, run, m, want in (("no build-done yet", "g1", {}, False), ("build-done and FAILED", "g2", {"build-done": 1, "FAILED": 1}, False),
+                                ("build-done and done", "g3", {"build-done": 1, "done": 1}, False)):
+        markers(run, **m); r = box.release(st2, run, b"K=v\n", wait_s=0.3, poll_s=0.05, late=True)
+        check("B1: release of a late run REFUSES with %s, and puts nothing" % label, (r["ok"], r["put"], "refused" in r, st2.head(run + "/creds.env")), (False, None, True, 404))
+    markers("g4", **{"build-done": 1})
+    def reader():
+        time.sleep(0.2); st2.put("g4/creds-read", b"t")
+    threading.Thread(target=reader, daemon=True).start()
+    r = box.release(st2, "g4", b"K=v\n", wait_s=5, poll_s=0.05, late=True, creds_name="creds-ab.env")
+    check("B1: with build-done 200 and FAILED/done 404, release goes through (and the unique key is the one used)", (r["ok"], r["put"], st2.head("g4/creds-ab.env")), (True, 200, 404))
+    class Boom(box.S3):  # Ctrl-C while waiting
+        def head(self, key):
+            if key.endswith("creds-read"): raise KeyboardInterrupt
+            return super().head(key)
+    boom = Boom(st2.ep, "bkt", "kid", "sec"); markers("g5", **{"build-done": 1})
+    try:
+        box.release(boom, "g5", b"K=v\n", wait_s=5, poll_s=0.05, late=True); got = "returned"
+    except KeyboardInterrupt: got = "interrupted"
+    check("M3: Ctrl-C in release: it is interrupted AND the creds object reads 404", (got, st2.head("g5/creds.env")), ("interrupted", 404))
+    class Down(box.S3):  # the laptop loses the network: urlopen raises URLError
+        def presign(self, method, key, e):
+            return "http://127.0.0.1:1/x"
+    down = Down(st2.ep, "bkt", "kid", "sec")
+    r = box.release(down, "g6", b"K=v\n", wait_s=0.2, poll_s=0.05)
+    check("M3: a network error in release is a result (not an exception), and ok is False", (r["ok"], r["put"]), (False, 0))
+    st2.put("g7/creds-zz.env", b"K=v")
+    state2 = {"instances": {"i7": "x"}, "firewalls": {"f7"}}
+    class V2(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def j(self, code, obj):
+            b = json.dumps(obj).encode(); self.send_response(code); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
+        def do_DELETE(self):
+            p = self.path.split("?")[0]
+            if p.startswith("/v2/instances/"): state2["instances"].pop(p.rsplit("/", 1)[1], None)
+            else: state2["firewalls"].discard(p.rsplit("/", 1)[1])
+            self.send_response(204); self.end_headers()
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/v2/instances": self.j(200, {"instances": [{"id": k} for k in state2["instances"]]})
+            elif p == "/v2/firewalls": self.j(200, {"firewall_groups": [{"id": f} for f in state2["firewalls"]]})
+            else: self.j(404, {})
+    s2 = http.server.HTTPServer(("127.0.0.1", 0), V2); threading.Thread(target=s2.serve_forever, daemon=True).start()
+    a2 = box.Vultr("k", base="http://127.0.0.1:%d/v2" % s2.server_port)
+    d = box.destroy(a2, "i7", "f7", settle_s=0, st=st2, creds_key="g7/creds-zz.env")
+    check("M3: destroy finds the creds object, deletes it, reads 404, and is ok", (d["creds_found"], d["creds_left"], d["ok"], st2.head("g7/creds-zz.env")), (True, False, True, 404))
+    d = box.destroy(a2, "i7", "f7", settle_s=0, st=st2, creds_key="g7/creds-zz.env")
+    check("M3: destroy with no creds object reports not found and is ok", (d["creds_found"], d["ok"]), (False, True))
+    s2.shutdown()
+finally:
+    fs2.terminate(); fs2.wait()
+
+# 10. main: create passes the late flag through (ernst: `main` was never called), refuses a reused run name, records ids.
+class MV(http.server.BaseHTTPRequestHandler):
+    posted = {}
+    def log_message(self, *a): pass
+    def j(self, code, obj):
+        b = json.dumps(obj).encode(); self.send_response(code); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
+    def do_POST(self):
+        p = self.path.split("?")[0]; n = int(self.headers.get("content-length") or 0); b = json.loads(self.rfile.read(n) or b"{}")
+        if p == "/v2/firewalls": self.j(201, {"firewall_group": {"id": "fw1"}})
+        elif p.endswith("/rules"): self.j(201, {})
+        elif p == "/v2/instances": MV.posted = b; self.j(202, {"instance": {"id": "i1"}})
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/v2/plans": self.j(200, {"plans": [{"id": "vhf-3c-8gb", "locations": ["lax"], "hourly_cost": 0.066}]})
+        elif p.endswith("/rules"): self.j(200, {"firewall_rules": [{"id": 1}]})
+        elif p == "/v2/instances/i1": self.j(200, {"instance": {"id": "i1", "v6_main_ip": ""}})
+        else: self.j(404, {})
+mvs = http.server.HTTPServer(("127.0.0.1", 0), MV); threading.Thread(target=mvs.serve_forever, daemon=True).start()
+_Vultr = box.Vultr; box.Vultr = lambda key: _Vultr(key, base="http://127.0.0.1:%d/v2" % mvs.server_port)
+MD = tempfile.mkdtemp(); TEMPS.append(MD)
+for n, body in (("job.sh", "echo job\n"), ("build.sh", "echo build\n")): open(os.path.join(MD, n), "w").write(body)
+os.environ.update(BOX_R2_ENDPOINT="https://acct.r2.cloudflarestorage.com", BOX_R2_BUCKET="bkt", BOX_R2_KEY_ID="kid", BOX_R2_SECRET="fixture-r2-secret", VULTR_API_KEY="fixture-vultr-secret",
+                  BOX_STATE_DIR=MD + "/state", BOX_OUTPUTS="summary.txt")
+os.environ.pop("BOX_CREDS_FILE", None)
+import io, contextlib
+with contextlib.redirect_stdout(io.StringIO()):
+    rc1 = box.main(["box.py", "create", "run-main", MD + "/job.sh", "--creds-late", "--untrusted", MD + "/build.sh"])
+ud_posted = base64.b64decode(MV.posted.get("user_data", "")).decode()
+check("main: create --creds-late builds the LATE user-data (the pfjob wall, the build timeout, the required output)", (rc1, "useradd -m" in ud_posted, "timeout -k 30 7200" in ud_posted, "REQ=( 'summary.txt' )" in ud_posted), (0, True, True, True))
+ids = json.load(open(MD + "/state/ids.json"))
+check("main: ids.json records late and a unique creds name; the user-data's GET uses that key", (ids["late"], ids["creds_name"].startswith("creds-"), ids["creds_name"] in ud_posted), (True, True, True))
+check("main: the GET url is short-lived (X-Amz-Expires 12600), not 6 days", "X-Amz-Expires=12600" in ud_posted and "X-Amz-Expires=518340" in ud_posted, True)
+with contextlib.redirect_stderr(io.StringIO()):
+    rc2 = box.main(["box.py", "create", "run-main", MD + "/job.sh", "--creds-late", "--untrusted", MD + "/build.sh"])
+check("M4: a second create for the same run name is REFUSED and ids.json is unchanged", (rc2, json.load(open(MD + "/state/ids.json")) == ids), (2, True))
+os.environ["BOX_STATE_DIR"] = MD + "/state3"
+with contextlib.redirect_stderr(io.StringIO()):
+    rc3 = box.main(["box.py", "create", "run-main2", MD + "/job.sh", "--creds-late"])
+check("main: --creds-late without --untrusted is refused", rc3, 2)
+mvs.shutdown(); box.Vultr = _Vultr
+
+# 11. MUTATION: each mutant is one real removal in a COPY of deploy/box. Each is proved LOADED (the edit text occurred once, the file hash
+# changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
+# unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
+MUTANTS = (
+    ("M-gate", "poll the creds even when the build failed", 'if [ "$BRC" = 0 ]; then', 'if true; then'),
+    ("M-timeout", "no time limit on the build", '"timeout -k 30 %d runuser', '"runuser'),
+    ("M-timeout-arg", "(arg of the removed wrapper)", '% t["build_timeout_s"],', None),
+    ("M-late-flag", "create does not pass late to build_userdata", 'late=late, untrusted=untrusted', 'late=False, untrusted=untrusted'),
+    ("M-kill", "pfjob is not killed before build-done", "pkill -KILL -u pfjob;", "true;"),
+    ("M-meta", "the metadata check is skipped", "if runuser -u pfjob -- curl -s -m 5", "if false && runuser -u pfjob -- curl -s -m 5"),
+    ("M-userdata-read", "the user-data read check is skipped", "if runuser -u pfjob -- cat /var/lib/cloud/instance/user-data.txt", "if false && runuser -u pfjob -- cat /var/lib/cloud/instance/user-data.txt"),
+    ("M-root-read", "the /root read check is skipped", "if runuser -u pfjob -- cat /root/job.sh", "if false && runuser -u pfjob -- cat /root/job.sh"),
+    ("M-release-gate", "release of a late run is not gated", "    if late:\n        got = ", "    if False:\n        got = "),
+    ("M-finally", "release deletes only on a normal return",
+     '    finally:\n        if not _skip_delete_for_test:\n            out["delete"] = st.delete(k)\n        out["head_after"] = st.head(k)',
+     '    except ZeroDivisionError:\n        pass\n    if not _skip_delete_for_test:\n        out["delete"] = st.delete(k)\n    out["head_after"] = st.head(k)'),
+    ("M-destroy-creds", "destroy does not delete the creds object", "            st.delete(creds_key)", "            pass"),
+    ("M-required", "a missing or empty required output is not checked", "[ -s \"/root/out/$f\" ] ||", "true ||"),
+    ("M-ids", "create reuses a run name", 'if os.path.exists(os.path.join(d, "ids.json")):', 'if False:'),
+    ("M-expiry", "the GET url lives 6 days", "7200 + 3600 + 1800", "6 * 86400 - 60"),
+    ("M-partfile", "creds written in place (N1)", "-o /root/creds.env.part", "-o /root/creds.env"),
+)
+if not os.environ.get("BOX_NO_MUTANTS"):
+    import concurrent.futures, hashlib
+    SRC_BOX = os.path.join(HERE, "..")
+    def run_copy(name, edit):
+        root = tempfile.mkdtemp(); TEMPS.append(root)
+        shutil.copytree(SRC_BOX, root + "/deploy/box", ignore=shutil.ignore_patterns("__pycache__"))
+        os.makedirs(root + "/deploy/wfp/tests"); shutil.copy(os.path.join(HERE, "..", "..", "wfp", "tests", "fake-s3.py"), root + "/deploy/wfp/tests/fake-s3.py")
+        bp = root + "/deploy/box/box.py"; src = open(bp).read(); loaded = None
+        if edit:
+            a, b = edit
+            if src.count(a) != 1: return name, "NOT LOADED (edit text occurs %d times)" % src.count(a), None
+            new = src.replace(a, b)
+            try: compile(new, bp, "exec")
+            except SyntaxError as e_: return name, "NOT LOADED (the mutant does not compile: %s)" % e_, None
+            open(bp, "w").write(new)
+            loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], bp == root + "/deploy/box/box.py" and a not in new)
+        try:
+            p = subprocess.run([sys.executable, "-I", root + "/deploy/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), capture_output=True, text=True, timeout=240)
+            red = p.returncode != 0; fails_ = [l for l in p.stdout.splitlines() if l.startswith("FAIL")]
+        except subprocess.TimeoutExpired:
+            red, fails_ = True, ["timeout"]
+        return name, ("RED" if red else "GREEN"), (loaded, fails_[:2])
+    todo = [(n, (a, b)) for n, _d, a, b in MUTANTS if b is not None]
+    # M-timeout needs two edits (the wrapper and its argument): done as one edit on the two adjacent lines
+    todo = [(n, e) for n, e in todo if n != "M-timeout"] + [("M-timeout", ('"timeout -k 30 %d runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?" % t["build_timeout_s"],', '"runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?",'))]
+    with concurrent.futures.ThreadPoolExecutor(6) as ex:
+        ctl = ex.submit(run_copy, "control", None); res = list(ex.map(lambda t: run_copy(*t), todo)); cname, cres, _ = ctl.result()
+    check("mutation: the control (an unmutated copy) is GREEN", cres, "GREEN")
+    for n, verdict, info in res:
+        d_ = next(x for x in MUTANTS if x[0] == n)[1]
+        print("MUTANT %-16s %-52s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN", "" if info is None or info[0] is None else "loaded %s->%s; first red: %s" % (info[0][0], info[0][1], info[1][:1])))
+        check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
+
 for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)
 check("cleanup: every temp dir this test made is gone", [d for d in TEMPS if os.path.exists(d)], [])
 print("%d failing check(s)" % fails)
