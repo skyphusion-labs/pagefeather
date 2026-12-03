@@ -118,13 +118,13 @@ E.F.Api = lambda base, tok: (bases.append(base), orig_api(base, tok))[1]
 try:
     for extra in ({"PC_API_BASE": "https://evil.example.org", "PC_ALLOW_LOCAL": "0"}, {"PC_API_BASE": "http://127.0.0.1:1", "PC_ALLOW_LOCAL": "0"},
                   {"PC_API_BASE": "http://127.0.0.1:1@other.example", "PC_ALLOW_LOCAL": "1"}, {"PC_API_BASE": "http://other.example/127.0.0.1:1", "PC_ALLOW_LOCAL": "1"},
-                  {"PC_API_BASE": "http://127.0.0.1.other.example:1", "PC_ALLOW_LOCAL": "1"}, {"PC_API_BASE": "http://127.0.0.1", "PC_ALLOW_LOCAL": "1"}):
+                  {"PC_API_BASE": "http://127.0.0.1.other.example:1", "PC_ALLOW_LOCAL": "1"}, {"PC_API_BASE": "http://127.0.0.1", "PC_ALLOW_LOCAL": "1"}, {"PC_API_BASE": "https://127.0.0.1:1", "PC_ALLOW_LOCAL": "1"}):
         E.from_env({**env, **extra})
     E.from_env(env)
 finally:
     E.F.Api = orig_api
 check("  a PC_API_BASE is ignored unless its HOST is 127.0.0.1 under PC_ALLOW_LOCAL (the token never goes elsewhere; a user part, a lookalike host and a prefix do not pass)",
-      [x.startswith("https://api.cloudflare.com/client/v4/accounts/") for x in bases], [True] * 6 + [False])
+      [x.startswith("https://api.cloudflare.com/client/v4/accounts/") for x in bases], [True] * 7 + [False])
 srv.shutdown()
 # a redirect is not followed, so the Authorization header never leaves for another host (RV-1655 N3)
 hit = {}
@@ -134,6 +134,10 @@ class Dest(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def do_POST(self):
+        hit["auth"] = self.headers.get("Authorization")
+        self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+
+    def do_GET(self):  # urllib turns a 302 on a POST into a GET and keeps the headers
         hit["auth"] = self.headers.get("Authorization")
         self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
 
@@ -147,7 +151,7 @@ class Redir(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        self.send_response(307); self.send_header("Location", "http://127.0.0.1:%d/x" % dest.server_address[1]); self.end_headers()
+        self.send_response(302); self.send_header("Location", "http://127.0.0.1:%d/x" % dest.server_address[1]); self.end_headers()
 
 
 red = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redir)
@@ -194,6 +198,9 @@ def window(events_fn):
 EMPTY = fx("events-empty")["result"]
 check("run_plugin with a live reader that is alive and sees no evidence: works", window(E.live_events_fn(Api(EMPTY, cnt(0), cnt(3)), SVC)), ("works", None, True))
 dead = E.live_events_fn(Api(EMPTY, cnt(0), None), SVC)
+a_ = Api(EMPTY, cnt(0), cnt(3))
+rowx, privx = RUN.run_plugin(Stub(), {"slug": "pz", "version": "1.0", "group": "top"}, E.live_events_fn(a_, SVC), "a", "ab96cafab127", 0)
+check("the liveness count is read from the end marker, not from the window start", a_.bodies[-1]["timeframe"]["from"], privx["tm"])
 check("run_plugin with a reader whose liveness read fails: not classified, never works", window(dead), ("not classified", "not classified", False))
 check("run_plugin with a reader that saw no row after the marker (the log is late): not classified", window(E.live_events_fn(Api(EMPTY, cnt(0), cnt(0)), SVC)), ("not classified", "not classified", False))
 check("run_plugin with a file reader (no .seen_since): no line at or after the marker, not classified", window(lambda a, b: []), ("not classified", "not classified", False))

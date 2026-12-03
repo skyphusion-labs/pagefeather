@@ -629,6 +629,15 @@ try:
     check("N5: the resources CLI refuses to run with no values file", subprocess.run([sys.executable, "-I", os.path.join(HERE, "pc_lib.py"), "resources", os.path.join(T, "r.jsonl"), "add", "run", "x"],
           env={"PATH": os.environ["PATH"]}, capture_output=True, text=True).returncode, 2)
 
+    RUN.FEATURES["p03"] = lambda site: "ok-no-mail"
+    State.active = set()
+    rw, pv = RUN.run_plugin(st, {"slug": "p03", "version": "1.0", "group": "top"}, RUN.file_events(State.events), "a", BID, 0)
+    RUN.FEATURES["p03"] = lambda site: True
+    rw2, pv2 = RUN.run_plugin(st, {"slug": "p03", "version": "1.0", "group": "top"}, RUN.file_events(State.events), "a", BID, 0)
+    del RUN.FEATURES["p03"]
+    check("a feature result ok-no-mail is kept as its own value, True is ok", (pv["steps"]["feature"], pv2["steps"]["feature"]), ("ok-no-mail", "ok"))
+    P.validate_row(rw, {"p03": {"version": "1.0"}})
+    check("  and the published row accepts ok-no-mail", rw["feature"], "ok-no-mail")
     # RV-1655 S3: every flag and reader setting is checked before the login; a refusal leaves the identity unspent and the site unvisited
     for name, flags_, extra in (("both --events and --live", ["--events", "x", "--live"], None), ("neither --events nor --live", [], None),
                                 ("--live with no PC_SERVICE", ["--live"], {"PC_ACCOUNT_ID": "a" * 32, "PC_LOG_TOKEN": VALS[1]}),
