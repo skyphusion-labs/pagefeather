@@ -74,21 +74,29 @@ check("a php-fatal is breaks", P.classify("a", OKS, [ev("php-fatal")])["verdict"
 check("the telemetry key is m, @event alone is also read", P.classify("b-dosql", OKS, [{"@event": "sql-refused"}])["cause"], "sql")
 check("a line with neither key is not evidence", P.classify("a", OKS, [{"x": 1}]), {"verdict": "works", "cause": None})
 
-# ---- MUST 4: the operator token only on an exact allowlist of /_ routes ------------------------------------------
+# ---- MUST 4: the operator token goes to ONE exact route per tier (ernst RV-CREDS-LATE Review 3, conditions 1, 2, 3, 4) -------
 TOK = "tok-1234567890"
-check("the allowlist is exactly /_ping and /_build", sorted(P.OP_ROUTES), ["/_build", "/_ping"])
-for path, want in (("/_ping", True), ("/_build", True), ("/_ping?x=1", True), ("/_build?v=1", True),
-                   ("/_typo-not-a-route", False), ("/_runcron", False), ("/_activate", False), ("/_trace", False), ("/_heap", False),
-                   ("/_x/y.php", False), ("/_INSTALL", False), ("/_install", False), ("/_ping\n", False), ("/_ping/", False),
-                   ("/_ping/x", False), ("/wp-admin/", False), ("/", False), ("/wp-admin/plugins.php?action=activate", False),
-                   ("//_ping", False), ("/x/../_ping", False), ("/?p=/_ping", False), ("", False), ("/ _ping", False),
-                   ("//x.example/_ping", False), ("http://x.example/_build", False), ("_ping", False)):
-    check("header_for %-40r -> %s" % (path, "token" if want else "none"), bool(P.header_for(path, TOK)), want)
-check("no token given, no header, even on /_ping", P.header_for("/_ping", None), {})
+check("the allowlist is per tier: b-dosql /_build, kind a /_cron-build, nothing else", P.OP_ROUTES, {"b-dosql": "/_build", "a": "/_cron-build"})
+check("the build id field per tier: b-dosql build, kind a worker", P.BUILD_FIELD, {"b-dosql": "build", "a": "worker"})
+GOOD = {"b-dosql": "/_build", "a": "/_cron-build"}
+for tier in ("b-dosql", "a"):
+    other = "/_cron-build" if tier == "b-dosql" else "/_build"
+    for path, want in ((GOOD[tier], True), (GOOD[tier] + "?x=1", False), (GOOD[tier] + "/", False), (GOOD[tier].upper(), False),
+                       ("/_" + GOOD[tier][2:].title(), False), (GOOD[tier].replace("_", "%5f"), False), (GOOD[tier].replace("_", "%5F"), False),
+                       ("/" + GOOD[tier], False), (GOOD[tier] + ";x", False), (GOOD[tier] + "/.", False), (GOOD[tier] + "/../x", False),
+                       ("/x/.." + GOOD[tier], False), (GOOD[tier] + "x", False), (GOOD[tier][:-1], False), (GOOD[tier] + ".php", False),
+                       (GOOD[tier] + "\n", False), (GOOD[tier] + " ", False), ("http://x.example" + GOOD[tier], False), (GOOD[tier][1:], False),
+                       (other, False), ("/_ping", False), ("/_ping?x=1", False), ("/_typo-not-a-route", False), ("/_runcron", False),
+                       ("/wp-admin/", False), ("/", False), ("", False), ("/?p=" + GOOD[tier], False)):
+        check("header_for tier %-7s %-40r -> %s" % (tier, path, "token" if want else "none"), bool(P.header_for(path, TOK, tier)), want)
+    check("tier %s: no token given, no header, even on its own route" % tier, P.header_for(GOOD[tier], None, tier), {})
+for t_ in (None, "", "A", "b", "x", "b-dosql ", "a "):
+    check("an unknown tier %r: no header on either route" % (t_,), (P.header_for("/_build", TOK, t_), P.header_for("/_cron-build", TOK, t_)), ({}, {}))
 src = "".join(open(os.path.join(HERE, f)).read() for f in ("pc_lib.py", "pc_run.py"))
 check("the header name appears in code only inside header_for (one call site)", len(re.findall(r"""["']x-spike-token["']""", src)), 1)
 check("break_lib (sends the token on every request) is not imported by the runner", "break_lib" in re.sub(r'""".*?"""', "", src, flags=re.S).replace("break_lib sends", ""), False)
-check("the runner reads no PC_OP_TOKEN into a Site (held for no use)", "Site(base, env" in open(os.path.join(HERE, "pc_run.py")).read(), False)
+check("the runner reads PC_OP_TOKEN only into the one Site, with the tier (the build id read)", open(os.path.join(HERE, "pc_run.py")).read().count("Site(base, env[\"PC_OP_TOKEN\"], a.tier)"), 1)
+check("no code asks for /_ping with the token (it needs none)", len(re.findall(r"""op=True""", re.sub(r'""".*?"""', "", src, flags=re.S))), 1)
 
 # ---- MUST 6: identity ----------------------------------------------------------------------------------------------
 pws = {P.admin_identity("pc1202a")[0] for _ in range(300)}
@@ -299,6 +307,7 @@ try:
           [n for n in os.listdir(os.path.join(ROOT, "deploy/wfp/live-sites")) if n.startswith("pc1202")] if os.path.isdir(os.path.join(ROOT, "deploy/wfp/live-sites")) else [], [])
 
     # ---- the runner end to end against a fake WordPress ---------------------------------------------------------
+    OPTOK = val(31)
     SLUGS = ["classic-editor", "pc-known-bad"] + ["p%02d" % i for i in range(1, 13)]
     lst = os.path.join(T, "list.txt")
     open(lst, "w").write("".join("%s %s %s 1000 top | x\n" % (s, "1.7.0" if s == "classic-editor" else "1.0", "0" * 64) for s in SLUGS if s != "pc-known-bad"))
@@ -322,6 +331,11 @@ try:
         drop_marker = False      # the log lags: the end-marker request leaves no line
         acts = 0
         events = None
+        token_paths = []         # the path of every request that carried x-spike-token
+        pings = 0                # requests to /_ping that arrived (a followed redirect lands here)
+        build = "ab96cafab127"
+        build_answer = "ok"      # ok | forbidden | redirect | garbage | wrong-field | not-string | flip (a different id after the first read)
+        build_reads = 0
 
     def log(m, **k):
         if State.dead_reader and m == "php-lock":
@@ -365,6 +379,25 @@ try:
                 return self.send(302, loc="https://other.example/wp-admin/b?x=1")
             if p.startswith("/wp-admin/redir-b"):
                 return self.send(302, loc="https://other.example/elsewhere")
+            if self.headers.get("x-spike-token"):
+                State.token_paths.append(p)
+            if p.split("?")[0] == "/_ping":
+                State.pings += 1
+                return self.send(200, b"ok")
+            route = {"b-dosql": "/_build", "a": "/_cron-build"}[State.mode]
+            if p == route:
+                State.build_reads += 1
+                if State.build_answer == "forbidden" or not self.headers.get("x-spike-token"):
+                    return self.send(403, b"forbidden")
+                if State.build_answer == "redirect":
+                    return self.send(302, loc="/_ping?followed")
+                field = "build" if State.mode == "b-dosql" else "worker"
+                bid = "0123456789ab" if State.build_answer == "flip" and State.build_reads > 1 else State.build
+                body = {"garbage": b"<html>not json</html>", "wrong-field": json.dumps({"build" if field == "worker" else "worker": bid}).encode(),
+                        "not-string": json.dumps({field: 12345}).encode()}.get(State.build_answer, json.dumps({field: bid, "cron": None}).encode())
+                return self.send(200, body)
+            if p.startswith("/_"):  # kind a has no /_build route: it falls through to WordPress, which answers its own 404 page
+                return self.send(404, b"<html>WordPress: Page not found</html>")
             log("php-lock", event="granted", marker=("pc-end=" in p))  # one line of the site's own log per request: the reader is alive
             if p.startswith("/wp-admin/plugins.php"):
                 if "action=activate" in p:
@@ -414,6 +447,7 @@ try:
     def run_main(tier, only=None, vals=None, env_extra=None, base=None, drop=(), nest=False, strip_pw=False, flags=None):
         tag[0] += 1
         State.active = set(); State.seen_tokens = 0; State.mode = tier; State.acts = 0
+        State.token_paths = []; State.pings = 0; State.build = BID; State.build_reads = 0; State.build_answer = (env_extra or {}).pop("FAKE_BUILD", "ok") if env_extra else "ok"
         State.events = os.path.join(T, "events-%d.jsonl" % tag[0]); open(State.events, "w").close()
         work, out = os.path.join(T, "w-%d" % tag[0]), os.path.join(T, "o-%d" % tag[0])
         if nest:
@@ -421,12 +455,12 @@ try:
         v, e_, r_ = (os.path.join(T, n + "-%d" % tag[0]) for n in ("vals", "envf", "rec"))
         P.write_identity("pc1202", v, e_, r_)
         pwd = open(e_).read().strip().split("=", 1)[1]
-        for x in (vals if vals is not None else VALS[1:]):
+        for x in (vals if vals is not None else VALS[1:]) + [OPTOK]:
             open(v, "a").write(x + "\n")
         if strip_pw:
-            open(v, "w").write("".join(x + "\n" for x in (vals if vals is not None else VALS[1:]) + ["an-extra-value-so-the-count-holds"]))
+            open(v, "w").write("".join(x + "\n" for x in (vals if vals is not None else VALS[1:]) + [OPTOK, "an-extra-value-so-the-count-holds"]))
         env = {"PC_BASE": base or "http://pc1202.localhost:%d" % port, "PC_ADMIN_PASSWORD": pwd, "PC_BUILD_ID": BID, "PC_ALLOW_LOCAL": "1",
-               "PC_SECRET_VALUES_FILE": v, **(env_extra or {})}
+               "PC_SECRET_VALUES_FILE": v, "PC_OP_TOKEN": OPTOK, **(env_extra or {})}
         for k in drop:
             env.pop(k, None)
         old = {k: os.environ.get(k) for k in env}
@@ -452,7 +486,7 @@ try:
     check("runner b-dosql: exit 0", rc, 0)
     check("  classic-editor is works", (by["classic-editor"]["verdict"], by["classic-editor"]["cause"]), ("works", None))
     check("  the fixture is breaks, cause sql (EXPECTED.json)", (by["pc-known-bad"]["verdict"], by["pc-known-bad"]["cause"]), ("breaks", "sql"))
-    check("  the operator token reached the fake site 0 times (the runner holds none)", State.seen_tokens, 0)
+    check("  the operator token reached the fake site only at /_build (b-dosql), 3 times: start, controls start, controls end", (sorted(set(State.token_paths)), State.token_paths.count("/_build"), State.pings), (["/_build"], 3, 0))
     check("  classic-editor feature ran and passed", by["classic-editor"]["feature"], "ok")
     check("  only rows.jsonl leaves", os.listdir(out), ["rows.jsonl"])
     pub = open(os.path.join(out, "rows.jsonl")).read()
@@ -538,8 +572,8 @@ try:
     refused("no PC_BASE", "PC_BASE", drop=("PC_BASE",))
     refused("--out inside --work (N4)", "separate directories", nest=True)
     rc, out, err, work, rec_path, pwd = run_main("a", only="classic-editor")
-    saved = {k: os.environ.get(k) for k in ("PC_BASE", "PC_ADMIN_PASSWORD", "PC_BUILD_ID", "PC_ALLOW_LOCAL", "PC_SECRET_VALUES_FILE")}
-    os.environ.update({"PC_BASE": "http://pc1202.localhost:%d" % port, "PC_ADMIN_PASSWORD": pwd, "PC_BUILD_ID": BID, "PC_ALLOW_LOCAL": "1",
+    saved = {k: os.environ.get(k) for k in ("PC_BASE", "PC_ADMIN_PASSWORD", "PC_BUILD_ID", "PC_ALLOW_LOCAL", "PC_SECRET_VALUES_FILE", "PC_OP_TOKEN")}
+    os.environ.update({"PC_BASE": "http://pc1202.localhost:%d" % port, "PC_ADMIN_PASSWORD": pwd, "PC_BUILD_ID": BID, "PC_ALLOW_LOCAL": "1", "PC_OP_TOKEN": OPTOK,
                        "PC_SECRET_VALUES_FILE": os.path.join(T, "vals-%d" % tag[0])})
     try:
         e2 = io.StringIO()
@@ -660,9 +694,10 @@ try:
 
     # a plugin window really is closed to op=True: an executor that tries it is refused and the fake site sees no token
     State.seen_tokens = 0
-    sw = RUN.Site("http://127.0.0.1:%d" % port, TOK)
+    State.mode = "a"
+    sw = RUN.Site("http://127.0.0.1:%d" % port, TOK, "a")
     State.events = os.path.join(T, "events-op.jsonl"); open(State.events, "w").close()
-    RUN.FEATURES["p03"] = lambda site: site.req("/_ping", op=True)["code"] == 200
+    RUN.FEATURES["p03"] = lambda site: site.req("/_cron-build", op=True)["code"] == 200
     try:
         rw, pv = RUN.run_plugin(sw, {"slug": "p03", "version": "1.0", "group": "top"}, lambda a, b: [{"m": "php-lock", "ts": 10 ** 15}], "a", BID, 0)
     finally:
@@ -687,21 +722,101 @@ try:
     check("  the mask list holds no cookie value (session or page cookie)", ("c" * 30 in seen.get("v", []), "contact-form-7" in seen.get("v", [])), (False, False))
     check("  and no row is edited by it", sorted(r["slug"] for r in rows_of(out)), ["classic-editor", "pc-known-bad"])
 
-    # Site.req(op=True): the token goes to /_ping only, and never in a plugin window
-    State.seen_tokens = 0
-    s = RUN.Site("http://127.0.0.1:%d" % port, TOK)
-    s.req("/_ping", op=True)
-    check("an op=True request to /_ping carries the token (the fake site sees it once)", State.seen_tokens, 1)
-    s.req("/_typo-not-a-route", op=True)
-    s.req("/wp-admin/", op=False)
-    s.req("/_ping", op=False)
-    check("  a typo route and an op=False request (even to /_ping) carry none", State.seen_tokens, 1)
-    s.window = True
-    raises("  an op=True request while a plugin window is open is refused", lambda: s.req("/_ping", op=True), RuntimeError)
-    check("  and sent nothing", State.seen_tokens, 1)
+    # Site.req(op=True): per tier, the one exact route only, never in a plugin window, no redirect followed
+    for tier, route, other in (("a", "/_cron-build", "/_build"), ("b-dosql", "/_build", "/_cron-build")):
+        State.mode = tier; State.token_paths = []; State.build_reads = 0; State.build_answer = "ok"; State.pings = 0
+        s_ = RUN.Site("http://127.0.0.1:%d" % port, TOK, tier)
+        s_.req(route, op=True)
+        check("tier %s: an op=True request to %s carries the token (seen once)" % (tier, route), State.token_paths, [route])
+        s_.req(other, op=True); s_.req("/_ping", op=True); s_.req("/_typo-not-a-route", op=True); s_.req(route + "?x=1", op=True)
+        s_.req("/wp-admin/", op=False); s_.req(route, op=False); s_.req("/_ping", op=False)
+        check("  the other tier's route, /_ping, a typo, a query string and every op=False request carry none", State.token_paths, [route])
+        s_.window = True
+        raises("  an op=True request while a plugin window is open is refused", lambda: s_.req(route, op=True), RuntimeError)
+        check("  and sent nothing", State.token_paths, [route])
+        s_.window = False
+        State.build_answer = "ok"; State.build_reads = 0
+        check("  read_build_id returns the id from the tier's own field", P.read_build_id(s_, tier), BID)
+        for ans, why in (("forbidden", "a 403"), ("redirect", "a redirect"), ("garbage", "an answer that is not JSON"),
+                         ("wrong-field", "an answer with the other tier's field only"), ("not-string", "an id that is not a string")):
+            State.build_answer = ans; State.pings = 0
+            check("  read_build_id is None for %s" % why, P.read_build_id(s_, tier), None)
+            if ans == "redirect":
+                check("  and the redirect was NOT followed (the fake saw no request at its target)", State.pings, 0)
+        State.build_answer = "ok"
+    class DeadSite:
+        def req(self, *a, **k): return {"code": "EXC", "body": b"", "loc": ""}
+    check("read_build_id is None when the site does not answer", P.read_build_id(DeadSite(), "a"), None)
+    check("read_build_id is None for an unknown tier", P.read_build_id(RUN.Site("http://127.0.0.1:%d" % port, TOK, "x"), "x"), None)
+    # the runner: build id not read or changed stops it (conditions 5, 6); the token reaches only the tier's route
+    State.mode = "a"
+    rc, out, err, *_ = run_main("a", only="classic-editor")
+    check("runner kind a: exit 0; the token reached only /_cron-build, /_build was never sent, nothing went to /_ping", (rc, sorted(set(State.token_paths)), State.pings), (0, ["/_cron-build"], 0))
+    for ans in ("forbidden", "redirect", "garbage", "wrong-field", "not-string"):
+        rc, out, err, *_ = run_main("a", only="classic-editor", env_extra={"FAKE_BUILD": ans})
+        check("runner: %s at the start: exit 2, 'build id not read', no row written" % ans, (rc, "build id not read" in err, os.path.exists(out)), (2, True, False))
+    rc, out, err, *_ = run_main("a", only="classic-editor", env_extra={"PC_BUILD_ID": "000000000000"})
+    check("runner: PC_BUILD_ID differing from the live site refuses", (rc, "differs" in err, os.path.exists(out)), (2, True, False))
+    rc, out, err, *_ = run_main("b-dosql", only="classic-editor", env_extra={"FAKE_BUILD": "flip"})
+    check("runner: the build id changes between the start and the first control run: exit 3, no row is written", (rc, "BUILD ID NOT READ or CHANGED" in err, os.path.exists(out)), (3, True, False))
+    refused("no PC_OP_TOKEN (the build id cannot be read)", "PC_OP_TOKEN", drop=("PC_OP_TOKEN",))
     srv.shutdown()
 finally:
     shutil.rmtree(T, ignore_errors=True)
+
+
+# ---- MUTATION (ernst RV-CREDS-LATE Review 3, condition 8): each mutant is one real change to a COPY of this tree, proved LOADED
+# (the edit text occurs once, the result compiles, the hash changes) and must turn THIS suite red; the unmutated copy must stay
+# green. Skipped inside a mutant run (PC_NO_MUTANTS). The two the review names: a prefix rule, and the wrong tier's route.
+MUTANTS = (
+    ("prefix-rule", "the token goes to any path that starts with the route", "tests/plugins/pc_lib.py", "if token and route and path == route:", "if token and route and path.startswith(route):"),
+    ("wrong-tier-route", "kind a is given /_build (what falls through to PHP)", "tests/plugins/pc_lib.py", 'OP_ROUTES = {"b-dosql": "/_build", "a": "/_cron-build"}', 'OP_ROUTES = {"b-dosql": "/_build", "a": "/_build"}'),
+    ("ping-token", "/_ping carries the token", "tests/plugins/pc_lib.py", "if token and route and path == route:", 'if token and (path == "/_ping" or (route and path == route)):'),
+    ("tier-probing", "an unknown tier falls back to the b-dosql route", "tests/plugins/pc_lib.py", "route = OP_ROUTES.get(tier)\n    if token and route", 'route = OP_ROUTES.get(tier) or OP_ROUTES["b-dosql"]\n    if token and route'),
+    ("wrong-field", "kind a reads the build field, not worker", "tests/plugins/pc_lib.py", 'BUILD_FIELD = {"b-dosql": "build", "a": "worker"}', 'BUILD_FIELD = {"b-dosql": "build", "a": "build"}'),
+    ("follow-redirect", "a tokened (op) request follows redirects", "tests/plugins/pc_run.py", "resp = self.o.open(r, timeout=timeout)", "resp = (urllib.request.build_opener() if op else self.o).open(r, timeout=timeout)"),
+    ("window-open", "an operator request is allowed in a plugin window", "tests/plugins/pc_run.py", "if op and self.window:", "if False:"),
+    ("token-everywhere", "op=False requests carry the token too", "tests/plugins/pc_run.py", "self._op if op else None, self.tier", "self._op, self.tier"),
+    ("start-read-skipped", "a build id that is not read does not stop the start", "tests/plugins/pc_run.py", "if build is None or (want_build and build != want_build):", "if False:"),
+    ("recheck-skipped", "the build id is not re-read before the control runs", "tests/plugins/pc_run.py", "if P.read_build_id(site, a.tier) != build:", "if False:"),
+)
+if not os.environ.get("PC_NO_MUTANTS"):
+    import concurrent.futures
+    def run_copy(name, edit):
+        root = tempfile.mkdtemp(prefix="pcmut-")
+        try:
+            shutil.copytree(os.path.join(ROOT, "tests"), root + "/tests", ignore=shutil.ignore_patterns("__pycache__", "results"))
+            for rel in ("spikes/b2-wordpress/build.sh", "spikes/b2-wordpress/php", "deploy/doctor-lib"):  # doctor-lib: pc_events imports facts from it (when the tree has pc_events)
+                src_ = os.path.join(ROOT, rel)
+                if os.path.exists(src_):
+                    os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                    (shutil.copytree if os.path.isdir(src_) else shutil.copy)(src_, os.path.join(root, rel))
+            info = ""
+            if edit:
+                rel, a_, b_ = edit
+                fp = os.path.join(root, rel); src = open(fp).read()
+                if src.count(a_) != 1: return name, "NOT LOADED (edit text occurs %d times)" % src.count(a_), ""
+                new = src.replace(a_, b_)
+                try: compile(new, fp, "exec")
+                except SyntaxError as e_: return name, "NOT LOADED (does not compile: %s)" % e_, ""
+                open(fp, "w").write(new)
+                info = "loaded %s->%s" % (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8])
+            try:
+                pr = subprocess.run([sys.executable, "-I", root + "/tests/plugins/pc_test.py"], env=dict(os.environ, PC_NO_MUTANTS="1"), capture_output=True, text=True, timeout=300)
+                red = pr.returncode != 0; first = [l.strip() for l in pr.stdout.splitlines() if "FAIL" in l][:1] or (["(crash) " + pr.stderr.strip().splitlines()[-1]] if red and pr.stderr.strip() else [])
+            except subprocess.TimeoutExpired:
+                red, first = True, ["timeout"]
+            return name, "RED" if red else "GREEN", info + ("; first red: %s" % first[0][:110] if first else "")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+    with concurrent.futures.ThreadPoolExecutor(5) as ex:
+        ctl = ex.submit(run_copy, "control", None)
+        res = list(ex.map(lambda m: run_copy(m[0], m[2:]), MUTANTS))
+        cres = ctl.result()
+    check("mutation: the control (an unmutated copy) is GREEN", cres[1], "GREEN")
+    for (n, d_, *_), (_, verdict, info) in zip(MUTANTS, res):
+        print("  MUTANT %-20s %-58s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN" if verdict == "GREEN" else verdict, info))
+        check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
 
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)
