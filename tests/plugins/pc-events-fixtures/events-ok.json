@@ -1,0 +1,16 @@
+{
+  "_note": "A FIXTURE in the row shape of deploy/doctor-lib/tests/doctor-test.py (console line: $metadata.type cf-worker, fields in source, timestamp in ms). Not a recording of a pc1202 site.",
+  "result": {
+    "events": {
+      "events": [
+        {"timestamp": 1763200003000, "$metadata": {"type": "cf-worker", "service": "site-pc1202a"}, "source": {"m": "isolate-reset", "kind": "memory"}},
+        {"timestamp": 1763200001000, "$metadata": {"type": "cf-worker", "service": "site-pc1202a"}, "source": {"m": "php-fatal", "type": "Error", "file": "/app/wp-content/plugins/pc-known-bad/pc-known-bad.php", "line": 25, "call": "7c1b2c52-1111-4222-8333-444455556666"}},
+        {"timestamp": 1763200002000, "$metadata": {"type": "cf-worker", "service": "site-pc1202a"}, "source": {"m": "statement-failure", "class": "deterministic"}},
+        {"timestamp": 1763200004000, "$metadata": {"type": "cf-worker", "service": "site-pc1202a", "message": "plain text line"}, "source": "plain text line"},
+        {"timestamp": 1763199000000, "$metadata": {"type": "cf-worker", "service": "site-pc1202a"}, "source": {"m": "boot"}},
+        {"timestamp": true, "$metadata": {"type": "cf-worker", "service": "site-pc1202a"}, "source": {"m": "boot"}},
+        {"timestamp": 1763200005000, "$metadata": {"type": "cf-worker", "service": "site-pc1202a"}, "source": {"x": 1}}
+      ]
+    }
+  }
+}

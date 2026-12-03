@@ -328,6 +328,11 @@ try:
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             State.seen_tokens += 1 if self.headers.get("x-spike-token") else 0
+            log("php-lock", event="granted")
+            if self.path.startswith("/wp-admin/options.php"):
+                return self.send(302, loc="/wp-admin/options-writing.php?settings-updated=true")
+            if self.path.startswith("/wp-admin/post.php"):
+                return self.send(302, loc="/wp-admin/post.php?post=5&action=edit&message=10")
             self.send_response(302); self.send_header("Location", "/wp-admin/"); self.send_header("Set-Cookie", "wordpress_logged_in_x=" + "c" * 30 + "; Path=/"); self.end_headers()
 
         def do_GET(self):
@@ -361,8 +366,10 @@ try:
                     rows += ('<tr data-slug="%s"><td><a href="plugins.php?action=%s&amp;plugin=%s&amp;_wpnonce=n">x</a>'
                              '<a href="options-writing.php">Settings</a></td></tr>' % (s, act, s)).encode()
                 return self.send(200, b'<div id="wpbody-content">' + rows + b"</div>")
+            if p.startswith("/wp-admin/options-writing.php"):
+                return self.send(200, b'<div id="wpbody-content"><form action="options.php" method="post"><input type="hidden" name="option_page" value="writing"><input type="hidden" name="_wpnonce" value="n1"><input type="radio" name="classic-editor-replace" value="classic"></form></div>')
             if p.startswith("/wp-admin/post-new.php"):
-                return self.send(200, b'<div id="wpbody-content"><textarea class="wp-editor-area"></textarea></div>')
+                return self.send(200, b'<div id="wpbody-content"><form id="post" action="post.php"><input type="hidden" name="post_ID" value="5"><input type="hidden" name="_wpnonce" value="n2"><textarea class="wp-editor-area"></textarea></form></div>')
             if p.startswith("/wp-admin/"):
                 return self.send(200, b'<div id="wpbody-content">ok</div>')
             return self.send(200, b"front")
