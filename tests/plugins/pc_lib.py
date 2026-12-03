@@ -34,6 +34,7 @@ class ReaderError(Exception):
 CAUSES = ("sql", "ext", "fs", "loopback", "cron", "memory", "outbound", "ours-other", "plugin", "not classified")
 VERDICTS = ("works", "degraded", "breaks", "not classified")
 STEP_VALUES = ("ok", "fail", "not-run")
+FEATURE_VALUES = STEP_VALUES + ("ok-no-mail",)  # ok-no-mail: the form ran to the mail step and mail failed, as it must on a throwaway with no mail (RV-1655 S4)
 GROUPS = ("top", "woo", "control")
 # The site's own events a plugin window is read for (protocol step 4). Names are the `m` key of each log line
 # (NOT @event); sql-refused is the event behind the x-sql-refused answer header.
@@ -280,7 +281,7 @@ def validate_row(row, pins):
         bad("slug is not a pinned plugin")
     if not (isinstance(v, str) and VERSION_RE.fullmatch(v) and v == pins[s]["version"]):
         bad("version is not the pin")
-    for k, allowed in (("group", GROUPS), ("tier", TIERS), ("verdict", VERDICTS), ("feature", STEP_VALUES)):
+    for k, allowed in (("group", GROUPS), ("tier", TIERS), ("verdict", VERDICTS), ("feature", FEATURE_VALUES)):
         if row[k] not in allowed:
             bad(k)
     if row["cause"] is not None and row["cause"] not in CAUSES:

@@ -40,6 +40,7 @@ import pc_lib as P  # noqa: E402
 BAD = (b"There has been a critical error", b"Fatal error", b"Parse error", b"could not be activated because it triggered a fatal")
 CONTROLS = ("classic-editor", "pc-known-bad")
 CONTROL_EVERY = 10
+ALLOWED_HEADERS = ("x-wp-nonce",)  # the one header an executor may add (the REST nonce a page printed)
 TOKEN_ENVS = ("PC_OP_TOKEN", "PC_LOG_TOKEN", "CLOUDFLARE_API_TOKEN")  # a token in the environment must be in the values file
 
 
@@ -60,11 +61,12 @@ class Site:
         self.jar = http.cookiejar.CookieJar()
         self.o = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar), NoRedirect)
 
-    def req(self, path, data=None, op=False, timeout=120):
+    def req(self, path, data=None, op=False, timeout=120, headers=None):
         if op and self.window:
             raise RuntimeError("an operator request in a plugin window: refused (MUST 4)")
         h = {"User-Agent": "pc1202-harness"}
         h.update(P.header_for(path, self._op if op else None, self.tier))
+        h.update({k: v for k, v in (headers or {}).items() if k.lower() in ALLOWED_HEADERS})  # an ALLOWLIST (RV-1655 S2): no credential header, in any spelling
         if isinstance(data, dict):
             data = urllib.parse.urlencode(data).encode()
         r = urllib.request.Request(self.base + path, data=data, headers=h)
@@ -134,12 +136,8 @@ def settings_link(row):
 
 
 # One executor per plugin that has one (returns True/False). A plugin with none reports its feature as not-run.
-def feature_classic_editor(site):
-    r = site.get("/wp-admin/post-new.php")
-    return r["code"] == 200 and b"wp-editor-area" in r["body"]
-
-
-FEATURES = {"classic-editor": feature_classic_editor}
+import pc_features as PF  # noqa: E402
+FEATURES = PF.EXECUTORS
 
 
 def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None):
@@ -172,7 +170,8 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None):
             ex = FEATURES.get(slug)
             if ex:
                 try:
-                    steps["feature"] = "ok" if ex(site) else "fail"
+                    got = ex(site)
+                    steps["feature"] = got if got == "ok-no-mail" else ("ok" if got else "fail")
                 except Exception:
                     steps["feature"] = "fail"
         pg = site.get("/wp-admin/plugins.php")
@@ -193,10 +192,11 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None):
         site.window = False
     try:
         got = events_fn(t0, t1)
-    except P.ReaderError:  # a failed read is never a quiet window: no lines at all, so the window is not alive (RV-1655 B1)
-        got = []
+        # the log reached the END of the window: a row at or after the marker. Lag beyond settle reads not classified
+        alive = events_fn.seen_since(tm, t1) if hasattr(events_fn, "seen_since") else any(e["ts"] >= tm for e in got)
+    except P.ReaderError:  # ANY failed, capped or short read is never a quiet window (RV-1655 B1): no lines, not alive
+        got, alive = [], False
     ev = [e for e in got if e["ts"] < tm]
-    alive = any(e["ts"] >= tm for e in got)  # the log reached the END of the window: a line at or after the marker. Lag beyond settle reads not classified
     date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     prow = P.make_row(plugin, tier, build_id, date, steps, ev, reader_alive=alive, listed=listed)
     return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": t0, "t1": t1, "tm": tm, "row": prow}
@@ -254,7 +254,8 @@ def zone_ok(base, zone):
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--tier", required=True, choices=P.TIERS)
-    ap.add_argument("--events", required=True)
+    ap.add_argument("--events", help="a JSONL export of the site's own log lines (tests, or a saved export)")
+    ap.add_argument("--live", action="store_true", help="read the events live (pc_events.py: PC_ACCOUNT_ID, PC_SERVICE, PC_LOG_TOKEN)")
     ap.add_argument("--identity", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--out", required=True)
@@ -296,6 +297,16 @@ def main(argv):
     byslug = {p["slug"]: p for p in plugins}
     pins = {p["slug"]: p for p in plugins}
     want = [s for s in (a.only.split(",") if a.only else [p["slug"] for p in plugins]) if s in byslug and s not in CONTROLS]
+    if bool(a.events) == a.live:
+        return refuse("exactly one of --events and --live")
+    if a.live:
+        import pc_events as EV
+        try:
+            events = EV.from_env(env, lambda m: print(m, file=sys.stderr))
+        except ValueError as e:
+            return refuse(str(e))
+    else:
+        events = file_events(a.events)
     work, out = os.path.realpath(a.work), os.path.realpath(a.out)
     if work == out or out.startswith(work + os.sep) or work.startswith(out + os.sep):
         return refuse("--out and --work must be separate directories, neither inside the other")
@@ -318,7 +329,6 @@ def main(argv):
     if stray:
         print("refused: %d plugin(s) are not shown as off before the run; this site cannot be used: throw it away and make a new one with a new identity" % len(stray), file=sys.stderr)
         return 2
-    events = file_events(a.events)
     evfile = os.path.join(work, "evidence.jsonl")  # PRIVATE: never in the publish list
     fd = os.open(evfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.close(fd)

@@ -323,6 +323,9 @@ try:
         forge = None
         hide_links = set()       # slugs whose row shows no deactivate (and no activate) link once active
         stuck = set()            # slugs whose deactivate request does nothing
+        paths = []               # every GET path the fake saw
+        last_headers = {}
+        reqs = 0
         login_fail = False       # the login post is answered 200 (a wrong password)
         junk_cookie = False      # a plugin page sets a cookie whose value is public data
         drop_marker = False      # the log lags: the end-marker request leaves no line
@@ -352,15 +355,30 @@ try:
             self.end_headers(); self.wfile.write(body)
 
         def do_POST(self):
+            State.reqs += 1
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             if State.login_fail:
                 return self.send(200, b"login")
             State.seen_tokens += 1 if self.headers.get("x-spike-token") else 0
+            log("php-lock", event="granted")
+            if self.path.startswith("/wp-admin/options.php"):
+                return self.send(302, loc="/wp-admin/options-writing.php?settings-updated=true")
+            if self.path.startswith("/wp-admin/post.php"):
+                return self.send(302, loc="/wp-admin/post.php?post=5&action=edit&message=10")
             self.send_response(302); self.send_header("Location", "/wp-admin/"); self.send_header("Set-Cookie", "wordpress_logged_in_x=" + "c" * 30 + "; Path=/"); self.end_headers()
 
         def do_GET(self):
             State.seen_tokens += 1 if self.headers.get("x-spike-token") else 0
             p = self.path
+            State.reqs += 1
+            State.paths.append(p)
+            if p.startswith("/hdr"):
+                State.last_headers = {k.lower(): v for k, v in self.headers.items()}
+                return self.send(200, b"h")
+            if p.startswith("/wp-admin/redir-a"):
+                return self.send(302, loc="https://other.example/wp-admin/b?x=1")
+            if p.startswith("/wp-admin/redir-b"):
+                return self.send(302, loc="https://other.example/elsewhere")
             if self.headers.get("x-spike-token"):
                 State.token_paths.append(p)
             if p.split("?")[0] == "/_ping":
@@ -413,8 +431,10 @@ try:
                     rows += ('<tr data-slug="name-of-%s" data-plugin="%s/%s.php"><td><a href="plugins.php?action=%s&amp;plugin=%s&amp;_wpnonce=n">x</a>'
                              '<a href="options-writing.php">Settings</a></td></tr>' % (s, s, s, act, s)).encode()
                 return self.send(200, b'<div id="wpbody-content">' + rows + b"</div>")
+            if p.startswith("/wp-admin/options-writing.php"):
+                return self.send(200, b'<div id="wpbody-content"><form action="options.php" method="post"><input type="hidden" name="option_page" value="writing"><input type="hidden" name="_wpnonce" value="n1"><input type="radio" name="classic-editor-replace" value="classic"></form></div>')
             if p.startswith("/wp-admin/post-new.php"):
-                return self.send(200, b'<div id="wpbody-content"><textarea class="wp-editor-area"></textarea></div>')
+                return self.send(200, b'<div id="wpbody-content"><form id="post" action="post.php"><input type="hidden" name="post_ID" value="5"><input type="hidden" name="_wpnonce" value="n2"><textarea class="wp-editor-area"></textarea></form></div>')
             if p.startswith("/wp-admin/"):
                 return self.send(200, b'<div id="wpbody-content">ok</div>')
             return self.send(200, b"front")
@@ -424,7 +444,7 @@ try:
     port = srv.server_address[1]
     tag = [0]
 
-    def run_main(tier, only=None, vals=None, env_extra=None, base=None, drop=(), nest=False, strip_pw=False):
+    def run_main(tier, only=None, vals=None, env_extra=None, base=None, drop=(), nest=False, strip_pw=False, flags=None):
         tag[0] += 1
         State.active = set(); State.seen_tokens = 0; State.mode = tier; State.acts = 0
         State.token_paths = []; State.pings = 0; State.build = BID; State.build_reads = 0; State.build_answer = (env_extra or {}).pop("FAKE_BUILD", "ok") if env_extra else "ok"
@@ -446,7 +466,7 @@ try:
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         err = io.StringIO()
-        argv = ["--tier", tier, "--events", State.events, "--identity", r_, "--work", work, "--out", out, "--settle", "0", "--list", lst]
+        argv = ["--tier", tier] + (["--events", State.events] if flags is None else flags) + ["--identity", r_, "--work", work, "--out", out, "--settle", "0", "--list", lst]
         if only:
             argv += ["--only", only]
         try:
@@ -642,6 +662,35 @@ try:
     lst = lst_keep
     check("N5: the resources CLI refuses to run with no values file", subprocess.run([sys.executable, "-I", os.path.join(HERE, "pc_lib.py"), "resources", os.path.join(T, "r.jsonl"), "add", "run", "x"],
           env={"PATH": os.environ["PATH"]}, capture_output=True, text=True).returncode, 2)
+
+    RUN.FEATURES["p03"] = lambda site: "ok-no-mail"
+    State.active = set()
+    rw, pv = RUN.run_plugin(st, {"slug": "p03", "version": "1.0", "group": "top"}, RUN.file_events(State.events), "a", BID, 0)
+    RUN.FEATURES["p03"] = lambda site: True
+    rw2, pv2 = RUN.run_plugin(st, {"slug": "p03", "version": "1.0", "group": "top"}, RUN.file_events(State.events), "a", BID, 0)
+    del RUN.FEATURES["p03"]
+    check("a feature result ok-no-mail is kept as its own value, True is ok", (pv["steps"]["feature"], pv2["steps"]["feature"]), ("ok-no-mail", "ok"))
+    P.validate_row(rw, {"p03": {"version": "1.0"}})
+    check("  and the published row accepts ok-no-mail", rw["feature"], "ok-no-mail")
+    # RV-1655 S3: every flag and reader setting is checked before the login; a refusal leaves the identity unspent and the site unvisited
+    for name, flags_, extra in (("both --events and --live", ["--events", "x", "--live"], None), ("neither --events nor --live", [], None),
+                                ("--live with no PC_SERVICE", ["--live"], {"PC_ACCOUNT_ID": "a" * 32, "PC_LOG_TOKEN": VALS[1]}),
+                                ("--live with a malformed account id", ["--live"], {"PC_ACCOUNT_ID": "short", "PC_SERVICE": "s", "PC_LOG_TOKEN": VALS[1]})):
+        State.reqs = 0
+        rc, out, err, work, rec_path, pwd = run_main("a", only="classic-editor", flags=flags_, env_extra=extra)
+        check("%s: exit 2, the identity is NOT spent, the fake site saw 0 requests" % name, (rc, json.load(open(rec_path))["login_used"], State.reqs), (2, False, 0))
+    # RV-1655 S2: the header filter is an allowlist (the nonce header only), in every spelling
+    st2 = RUN.Site("http://127.0.0.1:%d" % port)
+    st2.req("/hdr", headers={"X_Spike_Token": "a", "X-Admin-Password": "b", "Authorization": "c", "x-spike-token": "d", "Cookie": "e", "X-WP-Nonce": "n1"})
+    got = State.last_headers
+    check("Site.req passes only X-WP-Nonce of the headers an executor gives", (got.get("x-wp-nonce"), [k for k in got if k in ("x_spike_token", "x-spike-token", "x-admin-password", "authorization")], "e" in got.values()), ("n1", [], False))
+    # RV-1655 S2: a Location is followed only as its /wp-admin/ path on OUR host
+    State.paths = []
+    st2.get("/wp-admin/redir-a")
+    check("Site.get follows an off-host Location as its /wp-admin/ path on our host", State.paths[-1], "/wp-admin/b?x=1")
+    State.paths = []
+    r_ = st2.get("/wp-admin/redir-b")
+    check("  a Location with no /wp-admin/ is not followed", (State.paths, r_["code"]), (["/wp-admin/redir-b"], 302))
 
     # a plugin window really is closed to op=True: an executor that tries it is refused and the fake site sees no token
     State.seen_tokens = 0

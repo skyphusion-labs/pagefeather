@@ -56,6 +56,14 @@ SLOW_PATHS = 5
 EXAMPLES = 5
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None  # a redirect is an error answer: urllib would otherwise keep the Authorization header across it
+
+
+_OPEN = urllib.request.build_opener(_NoRedirect)
+
+
 class Api(object):
     """POST and GET to the account API. base is .../client/v4/accounts/<account id>."""
 
@@ -72,7 +80,7 @@ class Api(object):
         if data is not None:
             req.add_header("content-type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with _OPEN.open(req, timeout=60) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             return {"success": False, "status": e.code}
