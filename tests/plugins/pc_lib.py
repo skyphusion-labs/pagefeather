@@ -25,10 +25,16 @@ sys.path.insert(0, os.path.join(HERE, "..", "conformance"))
 import redact as R  # noqa: E402  (mask by value and the text patterns; one copy, not a second implementation)
 
 TIERS = ("b-dosql", "a")
+
+
+class ReaderError(Exception):
+    """The site's event log could not be read in full (a failed call, a row limit, a short read, a reply of another shape).
+    A window whose read raised this is `not classified`, never `works` (RV-1655 B1). The text is a class name only."""
 # The cause classes, in the epic's rule order. not classified is the last, and only when no evidence exists.
 CAUSES = ("sql", "ext", "fs", "loopback", "cron", "memory", "outbound", "ours-other", "plugin", "not classified")
 VERDICTS = ("works", "degraded", "breaks", "not classified")
 STEP_VALUES = ("ok", "fail", "not-run")
+FEATURE_VALUES = STEP_VALUES + ("ok-no-mail",)  # ok-no-mail: the form ran to the mail step and mail failed, as it must on a throwaway with no mail (RV-1655 S4)
 GROUPS = ("top", "woo", "control")
 # The site's own events a plugin window is read for (protocol step 4). Names are the `m` key of each log line
 # (NOT @event); sql-refused is the event behind the x-sql-refused answer header.
@@ -129,8 +135,8 @@ OP_ROUTES = frozenset(("/_ping", "/_build"))
 def header_for(path, token):
     """The request headers for path. The operator token is added here and nowhere else, and only when the path (query
     cut off) is EXACTLY one of OP_ROUTES. Every wp-admin, front and REST request gets no token."""
-    p = urllib.parse.urlsplit(path).path
-    if token and p in OP_ROUTES and not re.search(r"[\x00-\x20\x7f]", path):  # urlsplit drops a line break: look at the raw path too
+    p = path.split("?", 1)[0].split("#", 1)[0]  # the RAW path, cut at ? (the same string the request sends; RV2-1653 N1)
+    if token and p in OP_ROUTES and not re.search(r"[\x00-\x20\x7f]", path):
         return {"x-spike-token": token}
     return {}
 
@@ -231,6 +237,14 @@ def make_row(plugin, tier, build_id, date, steps, events, stock_fails=None, read
             "feature": steps.get("feature", "not-run"), "events": count_events(events)}
 
 
+def validate_pins(plugins):
+    """Raises ValueError unless every list line has a slug, a version and a group that the published row will accept
+    (RV2-1653 N6): a bad line stops the run before the first window, not at the last step."""
+    for p in plugins:
+        if not (SLUG_RE.fullmatch(str(p.get("slug"))) and VERSION_RE.fullmatch(str(p.get("version"))) and p.get("group") in GROUPS):
+            raise ValueError("a plugin list line does not fit the row format (slug, version, group): %s" % re.sub(r"[^A-Za-z0-9._-]", "?", str(p.get("slug")))[:40])
+
+
 def validate_row(row, pins):
     """Raises ValueError unless every field of a row fits its pattern or enum, the version equals the pin, and the keys are
     exactly ROW_COLUMNS. pins: {slug: {"version", ...}}. No field is free text."""
@@ -243,7 +257,7 @@ def validate_row(row, pins):
         bad("slug is not a pinned plugin")
     if not (isinstance(v, str) and VERSION_RE.fullmatch(v) and v == pins[s]["version"]):
         bad("version is not the pin")
-    for k, allowed in (("group", GROUPS), ("tier", TIERS), ("verdict", VERDICTS), ("feature", STEP_VALUES)):
+    for k, allowed in (("group", GROUPS), ("tier", TIERS), ("verdict", VERDICTS), ("feature", FEATURE_VALUES)):
         if row[k] not in allowed:
             bad(k)
     if row["cause"] is not None and row["cause"] not in CAUSES:
@@ -391,8 +405,11 @@ def publish_rows(rows, pins, out_dir, secret_values, required=(), canaries=None)
     for r in rows:
         validate_row(r, pins)
     text = "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows)
+    validated = text
     text, _ = R.mask_values(text, R.all_forms(vals))
     text, _ = R.redact_text(text)
+    if text != validated:  # RV2-1653 S1: a mask that changes a fixed-column row means a secret equals public data: a stop, not an edit
+        raise ValueError("the mask would change a validated row (a secret value equals public data): refusing to publish")
     prove_scan(text, vals)
     if scan_leaks(text, vals):
         raise RuntimeError("a secret form is still in the rows: refusing to publish")
@@ -410,7 +427,10 @@ def main(argv):
       pc_lib.py resources <file> add <kind> <name> [id]     (PC_SECRET_VALUES_FILE, if set, is the refusal list)
       pc_lib.py identity <site> <values-file> <env-file> <record-file>"""
     if len(argv) >= 5 and argv[0] == "resources" and argv[2] == "add":
-        vals = R.load_values(os.environ["PC_SECRET_VALUES_FILE"]) if os.environ.get("PC_SECRET_VALUES_FILE") else []
+        if not os.environ.get("PC_SECRET_VALUES_FILE"):  # RV2-1653 N5: no values file, no refusal list: refuse to run, as the runner does
+            print("refused: PC_SECRET_VALUES_FILE is required", file=sys.stderr)
+            return 2
+        vals = R.load_values(os.environ["PC_SECRET_VALUES_FILE"])
         Resources(argv[1], vals).add(argv[3], argv[4], argv[5] if len(argv) > 5 else None)
         return 0
     if len(argv) == 5 and argv[0] == "identity":

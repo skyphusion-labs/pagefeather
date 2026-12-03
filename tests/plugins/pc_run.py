@@ -37,6 +37,7 @@ import pc_lib as P  # noqa: E402
 BAD = (b"There has been a critical error", b"Fatal error", b"Parse error", b"could not be activated because it triggered a fatal")
 CONTROLS = ("classic-editor", "pc-known-bad")
 CONTROL_EVERY = 10
+ALLOWED_HEADERS = ("x-wp-nonce",)  # the one header an executor may add (the REST nonce a page printed)
 TOKEN_ENVS = ("PC_OP_TOKEN", "PC_LOG_TOKEN", "CLOUDFLARE_API_TOKEN")  # a token in the environment must be in the values file
 
 
@@ -56,15 +57,12 @@ class Site:
         self.jar = http.cookiejar.CookieJar()
         self.o = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar), NoRedirect)
 
-    def cookie_values(self):
-        return [c.value for c in self.jar if c.value]
-
     def req(self, path, data=None, op=False, timeout=120, headers=None):
         if op and self.window:
             raise RuntimeError("an operator request in a plugin window: refused (MUST 4)")
         h = {"User-Agent": "pc1202-harness"}
         h.update(P.header_for(path, self._op if op else None))
-        h.update({k: v for k, v in (headers or {}).items() if not k.lower().startswith("x-spike")})
+        h.update({k: v for k, v in (headers or {}).items() if k.lower() in ALLOWED_HEADERS})  # an ALLOWLIST (RV-1655 S2): no credential header, in any spelling
         if isinstance(data, dict):
             data = urllib.parse.urlencode(data).encode()
         r = urllib.request.Request(self.base + path, data=data, headers=h)
@@ -97,18 +95,24 @@ def ok(r, admin=False):
 
 
 def plugin_row(html, slug):
-    """The <tr> of one plugin on plugins.php."""
-    m = re.search(rb'<tr[^>]*data-slug="' + re.escape(slug.encode()) + rb'"[^>]*>(.*?)</tr>', html, re.S)
+    """The <tr> of one plugin on plugins.php, found by data-plugin="<dir>/..." (the file path core always writes). NOT by
+    data-slug: that is the update-data slug or a sanitized plugin NAME, not the directory (RV2-1653 S2)."""
+    m = re.search(rb'<tr[^>]*data-plugin="' + re.escape(slug.encode()) + rb'/[^"]*"[^>]*>(.*?)</tr>', html, re.S)
     return m.group(1) if m else None
 
 
-def active_slugs(html):
-    """Every slug on plugins.php that has a deactivate link."""
+def not_proven_off(html):
+    """Every plugin dir on plugins.php whose row does NOT show an activate link. An activate link is the positive proof
+    that the plugin is off; a missing deactivate link proves nothing (RV2-1653 B1)."""
     out = []
-    for m in re.finditer(rb'<tr[^>]*data-slug="([a-z0-9-]+)"[^>]*>(.*?)</tr>', html, re.S):
-        if action_link(m.group(2), "deactivate"):
-            out.append(m.group(1).decode())
+    for m in re.finditer(rb'<tr[^>]*data-plugin="([^"/]+)/[^"]*"[^>]*>(.*?)</tr>', html, re.S):
+        if not action_link(m.group(2), "activate"):
+            out.append(m.group(1).decode(errors="replace"))
     return out
+
+
+class SiteDirty(Exception):
+    """A plugin could not be proven off after its window. Every later window would be measured with it active."""
 
 
 def action_link(row, action):
@@ -162,25 +166,36 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None):
             ex = FEATURES.get(slug)
             if ex:
                 try:
-                    steps["feature"] = "ok" if ex(site) else "fail"
+                    got = ex(site)
+                    steps["feature"] = got if got == "ok-no-mail" else ("ok" if got else "fail")
                 except Exception:
                     steps["feature"] = "fail"
         pg = site.get("/wp-admin/plugins.php")
         d = action_link(plugin_row(pg["body"], slug), "deactivate")  # also after a failed step: a plugin left active is a leak
         if d:
             site.get(d)
-            after = site.get("/wp-admin/plugins.php")
-            steps["deactivate"] = "ok" if action_link(plugin_row(after["body"], slug), "activate") else "fail"
+            pg = site.get("/wp-admin/plugins.php")
+            steps["deactivate"] = "ok" if action_link(plugin_row(pg["body"], slug), "activate") else "fail"
+        # OFF is proven by an activate link on the plugin's row (RV2-1653 B1), or by the plugin not being in the build at all
+        off = (not listed) or action_link(plugin_row(pg["body"], slug), "activate") is not None
         steps["after"] = "ok" if (ok(site.get("/wp-admin/"), True) and ok(site.get("/?pc=" + uuid.uuid4().hex[:8]))) else "fail"
+        time.sleep(0.005)  # log times are whole milliseconds: the marker must be later than every request before it
+        tm = int(time.time() * 1000)
+        site.get("/?pc-end=" + uuid.uuid4().hex[:8])  # the end marker: the log must reach this request before the window is read (liveness)
         time.sleep(settle)  # the log export lags the request
         t1 = int(time.time() * 1000)
     finally:
         site.window = False
-    ev = events_fn(t0, t1)
-    alive = (events_fn.alive(t0, t1) if hasattr(events_fn, "alive") else len(ev) > 0)  # the harness made requests in this window: a window with no line of the site's own log is a dead reader
+    try:
+        got = events_fn(t0, t1)
+        # the log reached the END of the window: a row at or after the marker. Lag beyond settle reads not classified
+        alive = events_fn.seen_since(tm, t1) if hasattr(events_fn, "seen_since") else any(e["ts"] >= tm for e in got)
+    except P.ReaderError:  # ANY failed, capped or short read is never a quiet window (RV-1655 B1): no lines, not alive
+        got, alive = [], False
+    ev = [e for e in got if e["ts"] < tm]
     date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     prow = P.make_row(plugin, tier, build_id, date, steps, ev, reader_alive=alive, listed=listed)
-    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "events": ev, "t0": t0, "t1": t1, "row": prow}
+    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": t0, "t1": t1, "tm": tm, "row": prow}
 
 
 def file_events(path):
@@ -262,30 +277,15 @@ def main(argv):
         return refuse("--identity must be the record that pc_lib.py identity wrote")
     if rec.get("source") != P.IDENTITY_SOURCE or rec.get("site") != host.split(".")[0] or rec.get("login_used") is not False:
         return refuse("the identity record is not for this site, or its login is already used (install a new identity)")
-    work, out = os.path.realpath(a.work), os.path.realpath(a.out)
-    if work == out or out.startswith(work + os.sep) or work.startswith(out + os.sep):
-        return refuse("--out and --work must be separate directories, neither inside the other")
-    os.makedirs(work, mode=0o700, exist_ok=True)
-    os.chmod(work, 0o700)
-    res = P.Resources(os.path.join(work, "resources.jsonl"), values)
-    res.add("run", host.split(".")[0])
-    site = Site(base)
-    if not site.login(env.get("PC_ADMIN_USER", "admin"), pw):
-        print("login failed", file=sys.stderr)
-        return 2
-    rec["login_used"] = True
-    with open(a.identity, "w") as f:
-        json.dump(rec, f, sort_keys=True)
-        f.write("\n")
-    stray = [s for s in active_slugs(site.get("/wp-admin/plugins.php")["body"]) if s not in CONTROLS]
-    if stray:
-        print("refused: a plugin is active before the run (%d); deactivate it and install a new identity" % len(stray), file=sys.stderr)
-        return 2
-    plugins = read_list(a.list) + [{"slug": "pc-known-bad", "version": "1.0.0", "sha": "", "group": "control"}]
+    try:
+        plugins = read_list(a.list) + [{"slug": "pc-known-bad", "version": "1.0.0", "sha": "", "group": "control"}]
+        P.validate_pins(plugins)
+        expected = json.load(open(os.path.join(HERE, "..", "fixtures", "pc-known-bad", "EXPECTED.json")))
+    except (OSError, ValueError, IndexError) as e:
+        return refuse("plugin list or EXPECTED.json: %s" % type(e).__name__)
     byslug = {p["slug"]: p for p in plugins}
     pins = {p["slug"]: p for p in plugins}
     want = [s for s in (a.only.split(",") if a.only else [p["slug"] for p in plugins]) if s in byslug and s not in CONTROLS]
-    expected = json.load(open(os.path.join(HERE, "..", "fixtures", "pc-known-bad", "EXPECTED.json")))
     if bool(a.events) == a.live:
         return refuse("exactly one of --events and --live")
     if a.live:
@@ -296,6 +296,25 @@ def main(argv):
             return refuse(str(e))
     else:
         events = file_events(a.events)
+    work, out = os.path.realpath(a.work), os.path.realpath(a.out)
+    if work == out or out.startswith(work + os.sep) or work.startswith(out + os.sep):
+        return refuse("--out and --work must be separate directories, neither inside the other")
+    os.makedirs(work, mode=0o700, exist_ok=True)
+    os.chmod(work, 0o700)
+    res = P.Resources(os.path.join(work, "resources.jsonl"), values)
+    res.add("run", host.split(".")[0])
+    site = Site(base)
+    rec["login_used"] = True  # written BEFORE the post: a failed login is also a spent identity (RV2-1653 N2, TM-PC1202 T3)
+    with open(a.identity, "w") as f:
+        json.dump(rec, f, sort_keys=True)
+        f.write("\n")
+    if not site.login(env.get("PC_ADMIN_USER", "admin"), pw):
+        print("login failed; the identity is spent, install a new one (a site that needs a new password is a new site)", file=sys.stderr)
+        return 2
+    stray = [s for s in not_proven_off(site.get("/wp-admin/plugins.php")["body"]) if s not in CONTROLS]
+    if stray:
+        print("refused: %d plugin(s) are not shown as off before the run; this site cannot be used: throw it away and make a new one with a new identity" % len(stray), file=sys.stderr)
+        return 2
     evfile = os.path.join(work, "evidence.jsonl")  # PRIVATE: never in the publish list
     fd = os.open(evfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.close(fd)
@@ -305,6 +324,8 @@ def main(argv):
         with open(evfile, "a") as f:
             f.write(json.dumps(priv, sort_keys=True, default=str) + "\n")
         print("%-40s %-14s %s" % (slug, row["verdict"], row["cause"] or "-"), file=sys.stderr)
+        if not priv["off"]:
+            raise SiteDirty(slug)
         return row, priv
 
     def controls(label):
@@ -319,26 +340,32 @@ def main(argv):
     def finish(code):
         if not last_controls:
             return code  # no good control ever: nothing is published
-        P.publish_rows(confirmed + last_controls, pins, a.out, values + [c for c in site.cookie_values() if len(c) >= 12], [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)])
+        # the mask list is the values file only: a page can set any cookie, and a cookie that equals public data would edit a row (RV2-1653 S1)
+        P.publish_rows(confirmed + last_controls, pins, a.out, values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)])
         return code
 
-    good, last = controls("start")
-    if not good:
-        return 3
-    last_controls = last
-    for i, slug in enumerate(want, 1):
-        row, _ = window(slug)
-        pending.append(row)
-        if i % CONTROL_EVERY == 0 and i != len(want):
-            good, last = controls("after %d plugins" % i)
-            if not good:
-                return finish(3)
-            confirmed, pending, last_controls = confirmed + pending, [], last
-    good, last = controls("end")
-    if not good:
+    try:
+        good, last = controls("start")
+        if not good:
+            return 3
+        last_controls = last
+        for i, slug in enumerate(want, 1):
+            row, _ = window(slug)
+            pending.append(row)
+            if i % CONTROL_EVERY == 0 and i != len(want):
+                good, last = controls("after %d plugins" % i)
+                if not good:
+                    return finish(3)
+                confirmed, pending, last_controls = confirmed + pending, [], last
+        good, last = controls("end")
+        if not good:
+            return finish(3)
+        confirmed, pending, last_controls = confirmed + pending, [], last
+        return finish(0)
+    except SiteDirty as e:
+        print("STOP: plugin %s could not be shown as off (no activate link on its row). Every later window would be measured with it active. "
+              "This site must be thrown away; only rows a good control already confirmed are published." % e, file=sys.stderr)
         return finish(3)
-    confirmed, pending, last_controls = confirmed + pending, [], last
-    return finish(0)
 
 
 if __name__ == "__main__":

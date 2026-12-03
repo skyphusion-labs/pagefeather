@@ -19,6 +19,9 @@ HONEST LIMITS (read before trusting a row):
                          block editor form), wordfence, all-in-one-wp-migration, updraftplus, wp-mail-smtp
                          (multi-step ajax with nonces only in page script), insert-headers-and-footers (admin slug and field
                          names not confirmed). Their feature is `not-run`, never `ok`.
+  - Data is not restored: an executor leaves its settings, draft posts or a rule behind (the classic-editor-replace option,
+    pc1202- drafts, a redirection rule). That is fine on a throwaway; the "site answers as before" check is about answers,
+    not about data.
   - Nothing here enables a redirect, connects an account, sends real mail, or writes outside the throwaway."""
 import json, re, urllib.parse
 
@@ -96,7 +99,10 @@ def feature_classic_editor(site):
 
 
 def feature_contact_form_7(site):
-    """Open the default form, submit it with mail sending off, read the response message."""
+    """Open the default form, submit it, read the answer status (RV-1655 S4). What keeps real mail from going out is MUST 5
+    (the throwaway has no mail binding), NOT this file. `mail_sent` is ok. `mail_failed` is `ok-no-mail`: the form ran to the
+    mail step and the mail failed, which is what a throwaway with no mail does; it is a separate result, never `ok`, and it
+    does not prove mail works. validation_failed, spam, aborted and anything else is False."""
     r = site.get("/wp-admin/admin.php?page=wpcf7")
     m = re.search(rb"page=wpcf7(?:&amp;|&)post=(\d+)(?:&amp;|&)action=edit", r["body"])
     if not (clean(r) and m):
@@ -109,7 +115,9 @@ def feature_contact_form_7(site):
         j = json.loads(s["body"])
     except ValueError:
         return False
-    return s["code"] == 200 and isinstance(j.get("message"), str) and j["message"] != "" and isinstance(j.get("status"), str)
+    if not (s["code"] == 200 and isinstance(j.get("message"), str) and j["message"] != ""):
+        return False
+    return {"mail_sent": True, "mail_failed": "ok-no-mail"}.get(j.get("status"), False)
 
 
 def feature_litespeed_cache(site):

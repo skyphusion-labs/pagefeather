@@ -78,9 +78,11 @@ def cf7(listing='<a href="admin.php?page=wpcf7&amp;post=12&amp;action=edit">Cont
 
 s = cf7()
 check("contact-form-7: ok, and it submits to the form id read from the list", (F.feature_contact_form_7(s), s.log[-1][1].count("/12/")), (True, 1))
-check("  a validation message counts (the check reads the message)", F.feature_contact_form_7(cf7(reply=(200, json.dumps({"status": "validation_failed", "message": "One or more fields have an error."})))), True)
+for st, want in (("mail_sent", True), ("mail_failed", "ok-no-mail"), ("validation_failed", False), ("spam", False), ("aborted", False), ("something_else", False)):
+    check("  answer status %s is %r (S4: ok only on mail_sent; mail_failed is its own result)" % (st, want), F.feature_contact_form_7(cf7(reply=(200, json.dumps({"status": st, "message": "m"})))), want)
 check("  no form in the list is False", F.feature_contact_form_7(cf7(listing="<p>none</p>")), False)
 check("  an empty message is False", F.feature_contact_form_7(cf7(reply=(200, json.dumps({"status": "mail_sent", "message": ""})))), False)
+check("  a reply with no status is False", F.feature_contact_form_7(cf7(reply=(200, json.dumps({"message": "m"})))), False)
 check("  a non-JSON reply is False", F.feature_contact_form_7(cf7(reply=(200, "<html>"))), False)
 check("  a 500 is False", F.feature_contact_form_7(cf7(reply=(500, json.dumps({"status": "x", "message": "m"})))), False)
 
@@ -91,6 +93,8 @@ def lsc(dash='<a href="admin.php?LSCWP_CTRL=purge_all&amp;LSCWP_NONCE=zz">Purge 
 
 s = lsc()
 check("litespeed-cache: ok, it follows the Purge All link from the dashboard", (F.feature_litespeed_cache(s), "LSCWP_NONCE=zz" in s.log[1][1] and "&amp;" not in s.log[1][1]), (True, True))
+s = lsc(dash='<a href="https://other.example/wp-admin/admin.php?LSCWP_CTRL=purge_all&amp;LSCWP_NONCE=zz">Purge All</a>')
+check("  an off-host Purge All link is cut to its /wp-admin/ path: the next request is on our side (RV-1655 S2, E21)", (F.feature_litespeed_cache(s), s.log[1][1]), (True, "/wp-admin/admin.php?LSCWP_CTRL=purge_all&LSCWP_NONCE=zz"))
 check("  no Purge All link is False", F.feature_litespeed_cache(lsc(dash="<p>x</p>")), False)
 s = lsc(dash="<p>x</p>")
 F.feature_litespeed_cache(s)

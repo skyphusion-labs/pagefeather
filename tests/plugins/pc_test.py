@@ -2,7 +2,7 @@
 """Offline tests of the pc1202 harness (#1649 item 2; RV-1653 fixes). No site, no token, no plugin zip.
     python3 -I tests/plugins/pc_test.py
 The runner runs end to end against a fake WordPress on localhost that fatals when pc-known-bad is activated."""
-import contextlib, hashlib, http.server, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import contextlib, hashlib, http.server, inspect, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -81,7 +81,8 @@ for path, want in (("/_ping", True), ("/_build", True), ("/_ping?x=1", True), ("
                    ("/_typo-not-a-route", False), ("/_runcron", False), ("/_activate", False), ("/_trace", False), ("/_heap", False),
                    ("/_x/y.php", False), ("/_INSTALL", False), ("/_install", False), ("/_ping\n", False), ("/_ping/", False),
                    ("/_ping/x", False), ("/wp-admin/", False), ("/", False), ("/wp-admin/plugins.php?action=activate", False),
-                   ("//_ping", False), ("/x/../_ping", False), ("/?p=/_ping", False), ("", False), ("/ _ping", False)):
+                   ("//_ping", False), ("/x/../_ping", False), ("/?p=/_ping", False), ("", False), ("/ _ping", False),
+                   ("//x.example/_ping", False), ("http://x.example/_build", False), ("_ping", False)):
     check("header_for %-40r -> %s" % (path, "token" if want else "none"), bool(P.header_for(path, TOK)), want)
 check("no token given, no header, even on /_ping", P.header_for("/_ping", None), {})
 src = "".join(open(os.path.join(HERE, f)).read() for f in ("pc_lib.py", "pc_run.py"))
@@ -94,6 +95,8 @@ pws = {P.admin_identity("pc1202a")[0] for _ in range(300)}
 p1, e1 = P.admin_identity("pc1202a")
 check("the admin password is random per call", len(pws), 300)
 check("  and long", len(p1) >= 30, True)
+check("  and not built from the site name", any("pc1202a" in p.lower() for p in pws), False)
+check("  and drawn from secrets.token_urlsafe(24) (a test cannot measure entropy: the source is pinned; RV2-1653 N3)", "secrets.token_urlsafe(24)" in inspect.getsource(P.admin_identity), True)
 check("  and never starts with a dash", any(p.startswith("-") for p in pws), False)
 check("the admin email is on the reserved .invalid domain", e1.endswith("@pc1202.invalid"), True)
 check("the run record names a source, not a value", p1 in P.IDENTITY_SOURCE, False)
@@ -125,7 +128,8 @@ try:
             raises("resources refuse " + nm, lambda kw=kw: r.add(**kw), ValueError)
     check("  and none of them was written", len(r.read()), 2)
     cli = os.path.join(T, "cli.jsonl")
-    rc = subprocess.run([sys.executable, "-I", os.path.join(HERE, "pc_lib.py"), "resources", cli, "add", "worker", "pc1202a-site", "id-1"], capture_output=True).returncode
+    open(os.path.join(T, "cli-vals"), "w").write(VALS[0] + "\n")
+    rc = subprocess.run([sys.executable, "-I", os.path.join(HERE, "pc_lib.py"), "resources", cli, "add", "worker", "pc1202a-site", "id-1"], capture_output=True, env={"PATH": os.environ["PATH"], "PC_SECRET_VALUES_FILE": os.path.join(T, "cli-vals")}).returncode
     check("the CLI adds a line a deploy or box step can call", (rc, [x["name"] for x in P.Resources(cli).read()]), (0, ["pc1202a-site"]))
     rc = subprocess.run([sys.executable, "-I", os.path.join(HERE, "pc_lib.py"), "resources", cli, "add", "token", "x=password: y"], capture_output=True).returncode
     check("the CLI refuses a bad line", rc != 0, True)
@@ -237,8 +241,8 @@ try:
     lrow = {**row, "slug": leaky_slug}
     lpins = {**pins, leaky_slug: {"version": "1.0"}}
     pubd = os.path.join(T, "pub4")
-    P.publish_rows([lrow], lpins, pubd, VALS + [leaky_slug])
-    check("the mask removes a secret that sits in a valid field", leaky_slug in open(os.path.join(pubd, "rows.jsonl")).read(), False)
+    raises("a secret that equals a valid field makes the mask change the row: refused, never an edit (RV2-1653 S1)", lambda: P.publish_rows([lrow], lpins, pubd, VALS + [leaky_slug]), ValueError)
+    check("  and nothing is written", os.path.exists(pubd), False)
     om, orx = P.R.mask_values, P.R.redact_text
     P.R.mask_values = lambda s, f: (s, 0)
     try:
@@ -308,11 +312,21 @@ try:
         dead_reader = False
         hide = set()             # slugs the build does not carry
         forge = None
+        hide_links = set()       # slugs whose row shows no deactivate (and no activate) link once active
+        stuck = set()            # slugs whose deactivate request does nothing
+        paths = []               # every GET path the fake saw
+        last_headers = {}
+        reqs = 0
+        login_fail = False       # the login post is answered 200 (a wrong password)
+        junk_cookie = False      # a plugin page sets a cookie whose value is public data
+        drop_marker = False      # the log lags: the end-marker request leaves no line
         acts = 0
         events = None
 
     def log(m, **k):
         if State.dead_reader and m == "php-lock":
+            return
+        if State.drop_marker and k.get("marker"):
             return
         with open(State.events, "a") as fh:
             fh.write(json.dumps({"ts": int(time.time() * 1000), "m": m, **k}) + "\n")
@@ -323,10 +337,14 @@ try:
         def send(self, code, body=b"", loc=None):
             self.send_response(code)
             if loc: self.send_header("Location", loc)
+            if State.junk_cookie: self.send_header("Set-Cookie", "pc_junk=contact-form-7; Path=/")
             self.end_headers(); self.wfile.write(body)
 
         def do_POST(self):
+            State.reqs += 1
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if State.login_fail:
+                return self.send(200, b"login")
             State.seen_tokens += 1 if self.headers.get("x-spike-token") else 0
             log("php-lock", event="granted")
             if self.path.startswith("/wp-admin/options.php"):
@@ -338,7 +356,16 @@ try:
         def do_GET(self):
             State.seen_tokens += 1 if self.headers.get("x-spike-token") else 0
             p = self.path
-            log("php-lock", event="granted")  # one line of the site's own log per request: the reader is alive
+            State.reqs += 1
+            State.paths.append(p)
+            if p.startswith("/hdr"):
+                State.last_headers = {k.lower(): v for k, v in self.headers.items()}
+                return self.send(200, b"h")
+            if p.startswith("/wp-admin/redir-a"):
+                return self.send(302, loc="https://other.example/wp-admin/b?x=1")
+            if p.startswith("/wp-admin/redir-b"):
+                return self.send(302, loc="https://other.example/elsewhere")
+            log("php-lock", event="granted", marker=("pc-end=" in p))  # one line of the site's own log per request: the reader is alive
             if p.startswith("/wp-admin/plugins.php"):
                 if "action=activate" in p:
                     slug = re.search(r"plugin=([a-z0-9-]+)", p).group(1)
@@ -356,15 +383,20 @@ try:
                             log(**e)
                     return self.send(302, loc="/wp-admin/plugins.php")
                 if "action=deactivate" in p:
-                    State.active.discard(re.search(r"plugin=([a-z0-9-]+)", p).group(1))
+                    if re.search(r"plugin=([a-z0-9-]+)", p).group(1) not in State.stuck:
+                        State.active.discard(re.search(r"plugin=([a-z0-9-]+)", p).group(1))
                     return self.send(302, loc="/wp-admin/plugins.php")
                 rows = b""
                 for s in SLUGS:
                     if s in State.hide:
                         continue
                     act = "deactivate" if s in State.active else "activate"
-                    rows += ('<tr data-slug="%s"><td><a href="plugins.php?action=%s&amp;plugin=%s&amp;_wpnonce=n">x</a>'
-                             '<a href="options-writing.php">Settings</a></td></tr>' % (s, act, s)).encode()
+                    if s in State.active and s in State.hide_links:
+                        rows += ('<tr data-slug="name-of-%s" data-plugin="%s/%s.php"><td>no links</td></tr>' % (s, s, s)).encode()
+                        continue
+                    # core writes data-slug as the update slug or a sanitized NAME, and data-plugin as the file path (RV2-1653 S2)
+                    rows += ('<tr data-slug="name-of-%s" data-plugin="%s/%s.php"><td><a href="plugins.php?action=%s&amp;plugin=%s&amp;_wpnonce=n">x</a>'
+                             '<a href="options-writing.php">Settings</a></td></tr>' % (s, s, s, act, s)).encode()
                 return self.send(200, b'<div id="wpbody-content">' + rows + b"</div>")
             if p.startswith("/wp-admin/options-writing.php"):
                 return self.send(200, b'<div id="wpbody-content"><form action="options.php" method="post"><input type="hidden" name="option_page" value="writing"><input type="hidden" name="_wpnonce" value="n1"><input type="radio" name="classic-editor-replace" value="classic"></form></div>')
@@ -379,7 +411,7 @@ try:
     port = srv.server_address[1]
     tag = [0]
 
-    def run_main(tier, only=None, vals=None, env_extra=None, base=None, drop=(), nest=False):
+    def run_main(tier, only=None, vals=None, env_extra=None, base=None, drop=(), nest=False, strip_pw=False, flags=None):
         tag[0] += 1
         State.active = set(); State.seen_tokens = 0; State.mode = tier; State.acts = 0
         State.events = os.path.join(T, "events-%d.jsonl" % tag[0]); open(State.events, "w").close()
@@ -391,6 +423,8 @@ try:
         pwd = open(e_).read().strip().split("=", 1)[1]
         for x in (vals if vals is not None else VALS[1:]):
             open(v, "a").write(x + "\n")
+        if strip_pw:
+            open(v, "w").write("".join(x + "\n" for x in (vals if vals is not None else VALS[1:]) + ["an-extra-value-so-the-count-holds"]))
         env = {"PC_BASE": base or "http://pc1202.localhost:%d" % port, "PC_ADMIN_PASSWORD": pwd, "PC_BUILD_ID": BID, "PC_ALLOW_LOCAL": "1",
                "PC_SECRET_VALUES_FILE": v, **(env_extra or {})}
         for k in drop:
@@ -398,7 +432,7 @@ try:
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         err = io.StringIO()
-        argv = ["--tier", tier, "--events", State.events, "--identity", r_, "--work", work, "--out", out, "--settle", "0", "--list", lst]
+        argv = ["--tier", tier] + (["--events", State.events] if flags is None else flags) + ["--identity", r_, "--work", work, "--out", out, "--settle", "0", "--list", lst]
         if only:
             argv += ["--only", only]
         try:
@@ -533,7 +567,87 @@ try:
         rc, out, err, *_ = run_main("a", only="classic-editor")
     finally:
         RUN.Site = keep
-    check("a plugin active at the start of the run is refused", (rc, "a plugin is active before the run" in err), (2, True))
+    check("a plugin active at the start of the run is refused", (rc, "not shown as off before the run" in err), (2, True))
+
+    # RV2-1653 B1: a plugin that does not leave stops the run, and no row since the last good control is published
+    for what, kw in (("hides its deactivate link", {"hide_links": {"p03"}}), ("ignores the deactivate request", {"stuck": {"p03"}})):
+        for k, v_ in kw.items():
+            setattr(State, k, v_)
+        rc, out, err, work, *_ = run_main("a", only="p01,p03,p04")
+        State.hide_links = set(); State.stuck = set()
+        wins = [json.loads(l)["slug"] for l in open(os.path.join(work, "evidence.jsonl"))]
+        check("a plugin that %s: exit 3, thrown-away message" % what, (rc, "thrown away" in err), (3, True))
+        check("  published: only the rows of the good start controls", sorted(r["slug"] for r in rows_of(out)), ["classic-editor", "pc-known-bad"])
+        check("  no window ran after it (p04 never ran)", wins, ["classic-editor", "pc-known-bad", "p01", "p03"])
+    State.stuck = {"classic-editor"}
+    rc, out, err, *_ = run_main("a", only="p01")
+    State.stuck = set()
+    check("a control that stays active stops the run before anything is published", (rc, os.path.exists(out)), (3, False))
+    State.hide_links = {"p05"}
+    State.active = set()
+    st = RUN.Site("http://127.0.0.1:%d" % port)
+    State.events = os.path.join(T, "events-b1.jsonl"); open(State.events, "w").close()
+    rw, pv = RUN.run_plugin(st, {"slug": "p05", "version": "1.0", "group": "top"}, RUN.file_events(State.events), "a", BID, 0)
+    State.hide_links = set()
+    check("run_plugin reports off=False for a plugin with no activate link at the end", pv["off"], False)
+    rw, pv = RUN.run_plugin(st, {"slug": "p06", "version": "1.0", "group": "top"}, RUN.file_events(State.events), "a", BID, 0)
+    check("  and off=True for a plugin that left", pv["off"], True)
+    # RV2-1653 S2: the row is found by data-plugin, not data-slug
+    page = b'<tr data-slug="yoast-seo-name" data-plugin="wordpress-seo/wp-seo.php"><td><a href="plugins.php?action=activate&amp;plugin=wordpress-seo%2Fwp-seo.php">a</a></td></tr>'
+    check("plugin_row finds a row by data-plugin even when data-slug is a name", RUN.plugin_row(page, "wordpress-seo") is not None, True)
+    check("  and does not find it by data-slug", RUN.plugin_row(page, "yoast-seo-name"), None)
+    check("  and a prefix of the dir does not match (p0 is not p01)", RUN.plugin_row(page, "wordpress"), None)
+    check("not_proven_off lists a row with no activate link, by dir", RUN.not_proven_off(b'<tr data-plugin="a/a.php"><td>x</td></tr>' + page), ["a"])
+    # RV2-1653 S3: liveness is the END marker, not any line
+    State.drop_marker = True
+    rc, out, err, *_ = run_main("a", only="classic-editor")
+    check("a log that lags (the end marker never arrives): controls read as a dead reader, exit 3", (rc, "dead event reader" in err, os.path.exists(out)), (3, True, False))
+    State.events = os.path.join(T, "events-lag.jsonl"); open(State.events, "w").close()
+    rw, pv = RUN.run_plugin(st, {"slug": "p07", "version": "1.0", "group": "top"}, RUN.file_events(State.events), "a", BID, 0)
+    State.drop_marker = False
+    check("a lagging window with early lines and no marker is not classified, never works", (rw["verdict"], rw["cause"], pv["alive"], len(pv["events"]) > 0), ("not classified", "not classified", False, True))
+    rw, pv = RUN.run_plugin(st, {"slug": "p08", "version": "1.0", "group": "top"}, RUN.file_events(State.events), "a", BID, 0)
+    check("  and the same window with the marker seen is works", (rw["verdict"], pv["alive"]), ("works", True))
+    check("  the marker line is not counted as evidence of the plugin window", all(e["ts"] < pv["tm"] for e in pv["events"]), True)
+
+    def failing(t0, t1):
+        raise P.ReaderError("query-failed")
+    rw, pv = RUN.run_plugin(st, {"slug": "p09", "version": "1.0", "group": "top"}, failing, "a", BID, 0)
+    check("a reader that raises ReaderError makes the window not classified", (rw["verdict"], pv["alive"]), ("not classified", False))
+    # refusals that cost nothing before the login, and the login is spent even if it fails
+    State.login_fail = True
+    rc, out, err, work, rec_path, pwd = run_main("a", only="classic-editor")
+    State.login_fail = False
+    check("a failed login still spends the identity (the record is written before the post; N2)", (rc, "identity is spent" in err, json.load(open(rec_path))["login_used"]), (2, True, True))
+    refused("an admin password missing from the values file (M11e)", "values file", strip_pw=True)
+    refused("an http site in our zone with no PC_ALLOW_LOCAL (X10: https is required)", "https, in PC_ZONE", base="http://pc1202a.example.org", env_extra={"PC_ALLOW_LOCAL": "0", "PC_ZONE": "example.org"})
+    bad = os.path.join(T, "badlist.txt"); open(bad, "w").write("zz-0 1.0 " + "0" * 64 + " 1000 ? | x\n")
+    lst_keep = lst
+    lst = bad
+    refused("a plugin list line with no group stops the run before the first window (N6)", "plugin list")
+    lst = lst_keep
+    check("N5: the resources CLI refuses to run with no values file", subprocess.run([sys.executable, "-I", os.path.join(HERE, "pc_lib.py"), "resources", os.path.join(T, "r.jsonl"), "add", "run", "x"],
+          env={"PATH": os.environ["PATH"]}, capture_output=True, text=True).returncode, 2)
+
+    # RV-1655 S3: every flag and reader setting is checked before the login; a refusal leaves the identity unspent and the site unvisited
+    for name, flags_, extra in (("both --events and --live", ["--events", "x", "--live"], None), ("neither --events nor --live", [], None),
+                                ("--live with no PC_SERVICE", ["--live"], {"PC_ACCOUNT_ID": "a" * 32, "PC_LOG_TOKEN": VALS[1]}),
+                                ("--live with a malformed account id", ["--live"], {"PC_ACCOUNT_ID": "short", "PC_SERVICE": "s", "PC_LOG_TOKEN": VALS[1]})):
+        State.reqs = 0
+        rc, out, err, work, rec_path, pwd = run_main("a", only="classic-editor", flags=flags_, env_extra=extra)
+        check("%s: exit 2, the identity is NOT spent, the fake site saw 0 requests" % name, (rc, json.load(open(rec_path))["login_used"], State.reqs), (2, False, 0))
+    # RV-1655 S2: the header filter is an allowlist (the nonce header only), in every spelling
+    st2 = RUN.Site("http://127.0.0.1:%d" % port)
+    st2.req("/hdr", headers={"X_Spike_Token": "a", "X-Admin-Password": "b", "Authorization": "c", "x-spike-token": "d", "Cookie": "e", "X-WP-Nonce": "n1"})
+    got = State.last_headers
+    check("Site.req passes only X-WP-Nonce of the headers an executor gives", (got.get("x-wp-nonce"), [k for k in got if k in ("x_spike_token", "x-spike-token", "x-admin-password", "authorization")], "e" in got.values()), ("n1", [], False))
+    # RV-1655 S2: a Location is followed only as its /wp-admin/ path on OUR host
+    State.paths = []
+    st2.get("/wp-admin/redir-a")
+    check("Site.get follows an off-host Location as its /wp-admin/ path on our host", State.paths[-1], "/wp-admin/b?x=1")
+    State.paths = []
+    r_ = st2.get("/wp-admin/redir-b")
+    check("  a Location with no /wp-admin/ is not followed", (State.paths, r_["code"]), (["/wp-admin/redir-b"], 302))
 
     # a plugin window really is closed to op=True: an executor that tries it is refused and the fake site sees no token
     State.seen_tokens = 0
@@ -541,12 +655,12 @@ try:
     State.events = os.path.join(T, "events-op.jsonl"); open(State.events, "w").close()
     RUN.FEATURES["p03"] = lambda site: site.req("/_ping", op=True)["code"] == 200
     try:
-        rw, pv = RUN.run_plugin(sw, {"slug": "p03", "version": "1.0", "group": "top"}, lambda a, b: [{"m": "php-lock"}], "a", BID, 0)
+        rw, pv = RUN.run_plugin(sw, {"slug": "p03", "version": "1.0", "group": "top"}, lambda a, b: [{"m": "php-lock", "ts": 10 ** 15}], "a", BID, 0)
     finally:
         del RUN.FEATURES["p03"]
     check("an executor that asks for the operator token in a plugin window fails its feature and sends no token", (pv["steps"]["feature"], State.seen_tokens), ("fail", 0))
     check("  and the window flag is cleared after the window", sw.window, False)
-    # the runner hands the session cookie values to the mask list
+    # the mask list is the values file only: no cookie goes into it (RV2-1653 S1)
     seen = {}
     real_pub = P.publish_rows
 
@@ -554,11 +668,15 @@ try:
         seen["v"] = list(values_)
         return real_pub(rows, pins_, out_, values_, req)
     P.publish_rows = spy
+    State.junk_cookie = True
     try:
-        run_main("a", only="classic-editor")
+        rc, out, err, *_ = run_main("a", only="classic-editor")
     finally:
         P.publish_rows = real_pub
-    check("the runner passes the session cookie value to the mask list", "c" * 30 in seen.get("v", []), True)
+        State.junk_cookie = False
+    check("a plugin page sets a cookie whose value is a plugin slug: the run still publishes", rc, 0)
+    check("  the mask list holds no cookie value (session or page cookie)", ("c" * 30 in seen.get("v", []), "contact-form-7" in seen.get("v", [])), (False, False))
+    check("  and no row is edited by it", sorted(r["slug"] for r in rows_of(out)), ["classic-editor", "pc-known-bad"])
 
     # Site.req(op=True): the token goes to /_ping only, and never in a plugin window
     State.seen_tokens = 0
