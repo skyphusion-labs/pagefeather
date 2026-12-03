@@ -737,7 +737,7 @@ if not os.environ.get("PC_NO_MUTANTS"):
         root = tempfile.mkdtemp(prefix="pcmut-")
         try:
             shutil.copytree(os.path.join(ROOT, "tests"), root + "/tests", ignore=shutil.ignore_patterns("__pycache__", "results"))
-            for rel in ("spikes/b2-wordpress/build.sh", "spikes/b2-wordpress/php"):
+            for rel in ("spikes/b2-wordpress/build.sh", "spikes/b2-wordpress/php", "deploy/doctor-lib"):  # doctor-lib: pc_events imports facts from it (when the tree has pc_events)
                 src_ = os.path.join(ROOT, rel)
                 if os.path.exists(src_):
                     os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
