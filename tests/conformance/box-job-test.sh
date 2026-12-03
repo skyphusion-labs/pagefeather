@@ -12,7 +12,7 @@ CF=CFcanaryTOKEN_aaaa1111bbbb; BR=BRcanaryTOKEN_cccc2222dddd; SEED=SEEDcanaryPW_
 APW=ADMINpwCANARY_k3Jv9QxLm2; SPK=SPIKEtokCANARY_p8Rz4TnWq7; SNP=SNAPtokCANARY_h5Yb1VcXd6; INV=INVtokCANARY_m2Wg7LsKa9; SLT=SALTCANARY_u4Ne8DfPr3
 
 mkroot() {  # mkroot <dir> <conformance dir>
-  local r=$1; mkdir -p "$r/pf/tests" "$r/pf/deploy/wfp" "$r/pf/spikes/b2-wordpress" "$r/seed-wc-x" "$r/out" "$r/stage" "$r/tfvals"
+  local r=$1; mkdir -p "$r/pf/tests/fixtures" "$r/pf/deploy/wfp" "$r/pf/spikes/b2-wordpress" "$r/seed-wc-x" "$r/out" "$r/stage" "$r/tfvals"
   ln -s "$2" "$r/pf/tests/conformance"
   printf 'CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=acct0123456789\nBROWSER_RUN_TOKEN=%s\n' "$CF" "$BR" > "$r/creds.env"
   printf 'export WP_USERNAME=admin\nexport WP_PASSWORD=%s\n' "$SEED" > "$r/seed-wc-x/creds.env"
@@ -23,6 +23,7 @@ mkroot() {  # mkroot <dir> <conformance dir>
   # stand-ins for the deploy tooling finalize calls (the real ones need a Cloudflare account): terraform outputs, the settings record, site remove
   echo 'export ACCOUNT_ID=acct0123456789' > "$r/pf/deploy/wfp/reference.env"
   cat > "$r/pf/deploy/wfp/lib.sh" <<'EOT'
+ROOT=/nonexistent-lib-root   # the real lib.sh sets ROOT to the repo root (#1656): a job that reads $ROOT after sourcing it gets this
 tfr() { local n=${!#}; case "$*" in *"output -raw"*) [ -f "$BOX_ROOT/tfvals/$n" ] && cat "$BOX_ROOT/tfvals/$n" || return 1;; esac; return 0; }
 EOT
   cat > "$r/pf/deploy/wfp/site_settings.py" <<'EOT'
@@ -36,6 +37,14 @@ EOT
 exit "$(cat "$BOX_ROOT/remove.rc" 2>/dev/null || echo 0)"
 EOT
   chmod +x "$r/pf/deploy/wfp/site"
+  cat > "$r/pf/tests/fixtures/load-sample-store.sh" <<'EOT'
+#!/bin/bash
+# stand-in: loads only when SAMPLE_STORE names a real file; prints readback lines in the real script's shape
+[ -s "${SAMPLE_STORE:-}" ] || { echo "sample store: no fixture file at ${SAMPLE_STORE:-unset}; nothing loaded" >&2; exit 1; }
+echo "  ok   published products (Store API x-wp-total): 2609"; echo "  ok   orders (wp_wc_orders): 900"
+echo "sample store: loaded into $1, every check passed"
+EOT
+  chmod +x "$r/pf/tests/fixtures/load-sample-store.sh"
   printf '%s\n' 'const x = Number((this.env && this.env.CRON_INTERVAL_MS) || 60000);' 'const y = Number(env.CRON_INTERVAL_MS || 60000);' > "$r/pf/spikes/b2-wordpress/index.js"
   printf %s "$APW" > "$r/tfvals/admin_password"; printf %s "$SPK" > "$r/tfvals/spike_token"; printf %s "$SNP" > "$r/tfvals/snapshot_token"
   printf %s "$INV" > "$r/tfvals/invoice_token"; printf %s "$SLT" > "$r/tfvals/wp_salt"; printf %s bkt-canary > "$r/tfvals/media_bucket"
@@ -285,6 +294,23 @@ echo 'not json' | python3 -I "$TE" --budget 5000 --now $NOW > /dev/null; ok "an 
 mutate "$TE" "$T/m/te.py" 'if left < a.budget:' 'if left < 0:'
 exp_at $((NOW+1000)) | python3 -I "$T/m/te.py" --budget 5000 --now $NOW > /dev/null; ok "MUTANT the comparison weakened: the expiring token is NOT refused (the test can go red)" "$([ $? = 0 ] && echo 0 || echo 1)"
 ok "box-job.sh runs token-expiry.py before any site is added and exits 18 on its exit 4 (structural: the real path needs a Cloudflare token)" "$(awk '/token-expiry.py" --budget/{a=NR} /exit 18/{b=NR} /site add \$s start/{c=NR} END{exit !(a&&b&&c&&a<b&&b<c)}' "$here/box-job.sh" && echo 0 || echo 1)"
+echo "== #1656: the sample store path survives sourcing lib.sh, and a failed load stops the arm"
+samplebody() {  # samplebody <root> <with fixture 1|0>: the job body calls load_sample, then runs a stand-in arm only when it returned 0
+  local r=$1
+  [ "$2" = 1 ] && printf 'sample-bytes' > "$r/sample-store.sql.gz"
+  cat > "$r/body.sh" <<'EOT'
+ADDED=" hbsite"
+if load_sample hbsite; then : > "$BOX_ROOT/arm.ran"; fi
+EOT
+}
+R=$T/sample-ok; mkroot "$R" "$here"; samplebody "$R" 1; run "$R"
+ok "#1656: the fixture is found after lib.sh is sourced and the arm runs" "$([ -e "$R/arm.ran" ] && echo 0 || echo 1)"
+ok "#1656: conditions.txt records the load and its readback counts" "$(grep -q 'sample store (wp arm, site [^)]*): loaded into hbsite (exit 0' "$R/out/conditions.txt" && grep -q 'sample readback:  ok   orders (wp_wc_orders): 900' "$R/out/conditions.txt" && echo 0 || echo 1)"
+R=$T/sample-miss; mkroot "$R" "$here"; samplebody "$R" 0; run "$R"
+ok "#1656: no fixture file: the load fails, the arm does NOT run, conditions.txt says NOT loaded" "$([ ! -e "$R/arm.ran" ] && grep -q 'sample store (wp arm, site [^)]*): NOT loaded into hbsite (exit 1)' "$R/out/conditions.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/samplebug.sh" 'SAMPLE_STORE=$sample tests' 'SAMPLE_STORE=$ROOT/sample-store.sql.gz tests'
+R=$T/m-sample; mkroot "$R" "$here"; samplebody "$R" 1; run "$R" "$T/m/samplebug.sh"
+ok "MUTANT \$ROOT read after the source (the original bug): the load fails on a present fixture (the test can go red)" "$([ ! -e "$R/arm.ran" ] && grep -q 'NOT loaded' "$R/out/conditions.txt" && echo 0 || echo 1)"
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"
