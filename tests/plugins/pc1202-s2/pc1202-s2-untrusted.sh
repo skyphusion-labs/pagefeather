@@ -36,16 +36,78 @@ zip_check() {
   return 0
 }
 # END zipcheck
-build_one() {  # build_one <b|a> <site name that will carry the fixture>
-  local tier=$1 site=$2 id
-  if [ "$tier" = b ]; then build_dosql; else export KIND=a OPCACHE_A=1; build_a; fi
-  # the known-bad control fixture goes into the tree (it is in no default build), then site.zip is rebuilt from that tree
-  PC_FIXTURE=1 THROWAWAY=1 SITE=$site tests/plugins/pc-fixture.sh "$APP/build/wordpress/wp-content/plugins"
-  ( cd "$APP/build" && zip -qr -9 site.zip wordpress )
+# BEGIN packcheck
+# packs_check <app dir> <build id>: after the pack step the bundle holds no site or OPcache zip (they left as packs under build/public/_pf/<id>/),
+# and that directory holds at least one oc-*.zip and one st-*.zip pack. Prints the refusal; returns 0, 24 (a zip is missing or not empty) or 25
+# (no pack). The first box (pc1202s2, 2026-12-03) built b-dosql WITHOUT remote_pack_defaults, so site.zip 187 MiB and opcache.zip 92 MiB stayed
+# in the bundle and the 62 MiB gate refused it. deploy/wfp/site add runs remote_pack_defaults before build_dosql; this phase must do the same.
+packs_check() {
+  local app=$1 id=$2 z p d="$1/build/public/_pf/$2"
+  for z in build/site.zip build/opcache.zip; do
+    [ -f "$app/$z" ] || { echo "CHECK: $z is missing after the pack step"; return 24; }
+    [ "$(wc -c < "$app/$z")" -le 1048576 ] || { echo "CHECK: $z is not empty after the pack step: the remote packs did not leave the bundle"; return 24; }
+  done
+  [ -d "$d" ] || { echo "CHECK: no pack directory build/public/_pf/$id"; return 25; }
+  for p in oc st; do
+    ls "$d"/$p-*.zip > /dev/null 2>&1 || { echo "CHECK: no $p-*.zip pack in build/public/_pf/$id"; return 25; }
+  done
+  return 0
+}
+# END packcheck
+# add_fixture <site>: from the app dir, after the LAST build.sh and BEFORE the remote packs are made. The packs take site.zip as it is then,
+# so the known-bad control fixture (in no default build) has to be in the tree and in site.zip by now; it is not in the OPcache prime or the
+# file trace (inactive, never requested). zip_check then proves the fixture and every plugin slug are in site.zip, while it still holds them.
+add_fixture() {
+  PC_FIXTURE=1 THROWAWAY=1 SITE=$1 "$PFD/tests/plugins/pc-fixture.sh" "$APP/build/wordpress/wp-content/plugins" || return 26
+  ( cd "$APP/build" && zip -qr -9 site.zip wordpress ) || return 27
   zrc=0; zmsg=$(zip_check "$APP/build/site.zip" "$PLUGINS") || zrc=$?
-  [ "$zrc" = 0 ] || { echo "$zmsg ($tier)"; exit "$zrc"; }
+  [ "$zrc" = 0 ] || { echo "$zmsg"; return "$zrc"; }
+  return 0
+}
+# build_b <site>: build_dosql (deploy/wfp/lib.sh) step by step, in its order, with add_fixture between build.sh and opcache.sh, so the packs carry
+# the fixture. remote_pack_defaults first, as deploy/wfp/site add does (OPCACHE_REMOTE=1, SITE_REMOTE=1).
+build_b() {
+  local site=$1 woo blog; woo=$(woo_active_for_build) || return 2
+  remote_pack_defaults
+  ( cd "$APP"
+    [ -d node_modules ] || npm ci --silent
+    engine_ensure || { echo "the PHP engine cannot be resolved"; exit 1; }
+    ./prepare.sh || { echo "prepare.sh failed: the loader was not rebuilt"; exit 1; }
+    blog=$(mktemp); WOO=$woo WOO_ACTIVE=$woo ./build.sh > "$blog" || { echo "build.sh failed:"; tail -25 "$blog"; rm -f "$blog"; exit 1; }
+    tail -1 "$blog"; rm -f "$blog"
+    add_fixture "$site" || exit $?
+    WOO_ACTIVE=$woo DEV_ENV=dosql-local ./opcache.sh > build/opcache.log 2>&1 || { echo "opcache.sh failed:"; tail -25 build/opcache.log; exit 1; }
+    tail -1 build/opcache.log
+    remote_pack_build "$woo" || exit 1 ) || return $?
+  bundle_size_check
+}
+# build_a_pc <site>: build_a and a_build_primed (deploy/wfp/lib.sh, deploy/a-settings.sh) in their order, with add_fixture after the last build.sh
+# (opcache-a.sh runs it) and before the packs.
+build_a_pc() {
+  local site=$1 alog
+  export KIND=a OPCACHE_A=1
+  a_remote_pack_defaults
+  ( . "$WFP/../a-settings.sh" && a_settings_check a ) || return 2
+  ( cd "$APP"
+    [ -d node_modules ] || npm ci --silent
+    engine_ensure || { echo "the PHP engine cannot be resolved"; exit 1; }
+    ./prepare.sh || { echo "prepare.sh failed: the loader was not rebuilt"; exit 1; }
+    . "$WFP/../a-settings.sh"
+    alog=$(mktemp); TRACE=${OPCACHE_REMOTE:-0} WOO_ACTIVE=${WOO_ACTIVE:-0} ./opcache-a.sh > "$alog" 2>&1 || { echo "opcache-a.sh failed:"; tail -25 "$alog"; rm -f "$alog"; exit 1; }
+    rm -f "$alog"
+    a_opcache_count build/opcache.zip || exit 1
+    add_fixture "$site" || exit $?
+    if [ "${OPCACHE_REMOTE:-0}" = 1 ]; then python3 -I opcache-remote.py build/opcache.zip build/file-trace.json build/build-id.js || exit 1; fi
+    if [ "${SITE_REMOTE:-0}" = 1 ]; then python3 -I site-remote.py build/site.zip build/file-trace.json build/build-id.js || exit 1; fi ) || return $?
+  bundle_size_check
+}
+build_one() {  # build_one <b|a> <site name that will carry the fixture>
+  local tier=$1 site=$2 id prc pmsg
+  if [ "$tier" = b ]; then build_b "$site" || exit $?; else build_a_pc "$site" || exit $?; fi
   id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")
   [ -n "$id" ] || { echo "no build id ($tier)"; exit 22; }
+  prc=0; pmsg=$(packs_check "$APP" "$id") || prc=$?
+  [ "$prc" = 0 ] || { echo "$pmsg ($tier)"; exit "$prc"; }
   echo "$tier $id" >> "$W/build-ids.txt"
   tar -C "$APP" -czf "$W/build-$tier.tgz" build
 }

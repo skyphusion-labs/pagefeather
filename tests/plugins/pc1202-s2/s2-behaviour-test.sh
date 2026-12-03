@@ -98,6 +98,22 @@ run_zip() {  # run_zip <dir> <slugs>
   ( set -euo pipefail; PATH="$T/sh:$PATH"; W=$(mktemp -d "$T/z.XXXXXX")
     eval "$(extract "$1/pc1202-s2-untrusted.sh" zipcheck)"; rc=0; zip_check x.zip "$2" > /dev/null || rc=$?; echo "$rc" )
 }
+run_packs() {  # run_packs <dir> <case>: the return code of the REAL packs_check on an app tree built for that case
+  ( set -euo pipefail; A=$(mktemp -d "$T/pk.XXXXXX"); id=pcid; mkdir -p "$A/build/public/_pf/$id"
+    python3 -I -c 'import sys, zipfile; [zipfile.ZipFile(f, "w").close() for f in sys.argv[1:]]' "$A/build/site.zip" "$A/build/opcache.zip" "$A/build/public/_pf/$id/oc-1.zip" "$A/build/public/_pf/$id/st-1.zip"
+    case "$2" in
+      good) ;;
+      edge-1mib) head -c 1048576 /dev/zero > "$A/build/site.zip";;
+      big-site) head -c 1048577 /dev/zero > "$A/build/site.zip";;
+      big-opcache) head -c 5000000 /dev/zero > "$A/build/opcache.zip";;
+      no-site) rm "$A/build/site.zip";;
+      no-opcache) rm "$A/build/opcache.zip";;
+      no-dir) rm -rf "$A/build/public/_pf/$id";;
+      no-oc) rm "$A/build/public/_pf/$id/oc-1.zip";;
+      no-st) rm "$A/build/public/_pf/$id/st-1.zip";;
+    esac
+    eval "$(extract "$1/pc1202-s2-untrusted.sh" packcheck)"; rc=0; packs_check "$A" "$id" > /dev/null || rc=$?; echo "$rc" )
+}
 run_apre() {  # run_apre <dir> <code>: the REAL box functions (apre block of the job) on shims, in a scratch checkout with a STUB pc_lib; prints rc
   ( set -uo pipefail
     cd "$T/pf"; RT=$T/rt; O=$T/o; mkdir -p "$RT" "$O"; SITE_A=pc1202a; SUB=sub; A_PREP_AT=2026-12-03T10:00:00Z; A_LOAD_PATH="SQL client load in s1 from the laptop (#1478); laptop prep record $A_PREP_AT"
@@ -202,6 +218,8 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   got=$(SHIM_MODE=all run_zip "$D" "a c");        [ "$got" = 21 ] || echo "FAIL zip: slug c absent: want 21 got $got"
   got=$(SHIM_MODE=no-known run_zip "$D" "a b");   [ "$got" = 20 ] || echo "FAIL zip: pc-known-bad absent: want 20 got $got"
   got=$(SHIM_MODE=fail run_zip "$D" "a b");       [ "$got" = 23 ] || echo "FAIL zip: unzip fails: want 23 got $got"
+  for k in "good 0" "edge-1mib 0" "big-site 24" "big-opcache 24" "no-site 24" "no-opcache 24" "no-dir 25" "no-oc 25" "no-st 25"; do set -- $k
+    got=$(run_packs "$D" "$1"); [ "$got" = "$2" ] || echo "FAIL packs_check $1: want $2 got $got"; done
   suite_a
 }
 
@@ -272,6 +290,13 @@ mutant P-B5-build-route     $P '"$A_URL/_cron-build"' '"$A_URL/_build"'
 mutant P-B5-build-field     $P 'get("worker")' 'get("build")'
 mutant P-B5-as-253de381     $P '"$A_URL/_cron-build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("worker")' '"$A_URL/_build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("build")'
 mutant P-pw-in-record       $P '"$OCV" "$BUILD" "$PRE_A" "$A_PREP_OUT"' '"$OCV" "$PW" "$PRE_A" "$A_PREP_OUT"'
+
+mutant N-packs-size-unchecked $U '-le 1048576 ]' '-le 99999999999 ]'
+mutant N-packs-no-oc-check    $U 'for p in oc st; do' 'for p in st; do'
+mutant N-packs-no-st-check    $U 'for p in oc st; do' 'for p in oc; do'
+mutant N-packs-ls-ignored     $U 'ls "$d"/$p-*.zip > /dev/null 2>&1 || {' 'ls "$d"/$p-*.zip > /dev/null 2>&1 || true || {'
+mutant N-packs-opcache-skipped $U 'for z in build/site.zip build/opcache.zip; do' 'for z in build/site.zip; do'
+mutant N-packs-site-skipped   $U 'for z in build/site.zip build/opcache.zip; do' 'for z in build/opcache.zip; do'
 
 echo "$fails failing check(s)"
 exit $((fails > 0))
