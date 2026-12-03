@@ -310,6 +310,21 @@ def login(user, pw):
 
 NONCE_HEADERS = ("x-pf-call", "x-wasm-mib", "x-isolate-reset", "x-write-loss", "x-sql-failure")
 WASM_UNREADABLE = "x-wasm-mib: not readable without the token"
+RESET_ANSWER_HEADERS = ("x-write-loss", "x-sql-failure", "x-pf-call")
+
+
+def reset_answer(status, body, headers):
+    """What the store-reset route answered, kept so a 500 can be classified (#1658): the status, the engine headers that
+    name a write loss, a SQL failure and the request (x-pf-call finds it in the logs), and a bounded body excerpt.
+    Whitespace is collapsed and the excerpt is capped, so a page of HTML cannot flood the event line."""
+    out = {"status": status}
+    for k in RESET_ANSWER_HEADERS:
+        v = headers.get(k) if headers else None
+        if v:
+            out[k] = v
+    text = (body or b"").decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body or "")
+    out["body"] = re.sub(r"\s+", " ", text).strip()[:300]
+    return out
 
 
 def wasm_mib_reading(value):
@@ -509,12 +524,15 @@ def main():
         uid, fresh_uuid, fresh = fresh_application_password(a, n)
         t0 = time.time()
         c = 0
+        ans = reset_answer(0, b"", None)
         try:
             if fresh and fresh_uuid:
                 tok = base64.b64encode(("%s:%s" % (ADMIN_USER, fresh)).encode()).decode()
                 c, _b, _h = req(jar(), "/?rest_route=/wc-cleanup/v1/reset", headers={"Authorization": "Basic " + tok})
-            check("store reset first (SEED_RESET_STORE, wc-cleanup/v1/reset)", c == 200, status=c, s=round(time.time() - t0, 1))
-            report["store_reset"] = {"status": c, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                ans = reset_answer(c, _b, _h)
+            # #1658: the answer's headers and body stay in the event, so a 500 can be classified from the log alone
+            check("store reset first (SEED_RESET_STORE, wc-cleanup/v1/reset)", c == 200, s=round(time.time() - t0, 1), **ans)
+            report["store_reset"] = dict(ans, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         finally:
             if fresh_uuid:
                 rc, _gone = rest(a, n, "/wp/v2/users/%s/application-passwords/%s" % (uid, fresh_uuid), None, "DELETE")

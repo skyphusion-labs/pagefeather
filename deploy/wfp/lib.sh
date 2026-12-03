@@ -1138,6 +1138,20 @@ a_build_check() {
   local id; id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true)
   case "$id" in *-a-*) echo "  build $id (approach A)" ;; *) echo "KIND=a: the build in $APP is not an approach A build (${id:-none}); run with BUILD=1" >&2; return 2 ;; esac
 }
+# staged_build_check <kind>: BUILD=0 on site update (#1669) deploys the build staged in $APP/build, so the
+# staged build must be usable BEFORE anything changes. Returns 2 with the reason when it holds no build, when a
+# kind a build is not an approach A build, when a b-dosql build has no opcache.log (the same test as site add), or
+# when the engine it was built for is not the one vendor/ holds (engine_build_check).
+staged_build_check() {
+  local kind=${1:-} id
+  id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true)
+  [ -n "$id" ] || { echo "BUILD=0: no build is staged in $APP/build (no build id); nothing to deploy: stage one, or run without BUILD=0 to rebuild" >&2; return 2; }
+  if [ "$kind" = a ]; then a_build_check || return 2
+  else [ -f "$APP/build/opcache.log" ] || { echo "BUILD=0: the staged build $id in $APP/build is not a b-dosql build (no opcache.log)" >&2; return 2; }
+  fi
+  ( . "$APP/engine.sh" && engine_build_check "$APP" ) || return 2
+  echo "  staged build $id: deployed in place, not rebuilt"
+}
 # The rollback artifact of one site update (#464). save_live_build <live build id> <dest dir> copies
 # $APP/build to <dest>/build only when build/ IS the live build of the site being updated: its
 # build-id.js equals the build id the site map records for that site. build/ is whatever this clone

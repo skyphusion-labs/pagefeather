@@ -254,6 +254,15 @@ class Site(BaseHTTPRequestHandler):
                 except Exception:
                     pw = None
             st.setdefault("reset_basic_pws", []).append(pw)
+            if st.get("reset_fail"):  # #1658: a failing reset with the engine's headers and a body
+                body = st["reset_fail"]["body"].encode()
+                self.send_response(st["reset_fail"]["status"])
+                for hk, hv in st["reset_fail"]["headers"].items():
+                    self.send_header(hk, hv)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             # #1151: revoke-all left no application password. Basic with the creds password is 401.
             # Basic with a password this stub just minted is 200. A cookie session stays 403.
             if st.get("revoked_basic"):
@@ -702,6 +711,19 @@ check("#1151: a failed revoke stops the seed and says the application password i
       p.returncode == 1 and left != [] and "still on the site" in err and "The seed is stopping." in err
       and state["app_pw"] not in err,
       (p.returncode, left, err[-240:]))
+# #1658: a failing reset keeps its status, the engine headers and a bounded body in the check event and in seed.json
+fail = {"status": 500, "headers": {"x-write-loss": "3", "x-sql-failure": "disk I/O error", "x-pf-call": "abcd1234-0000-1111-2222-333344445555"},
+        "body": '{"code":"internal_server_error","message":"' + ("boom " * 200) + '"}'}
+p, state, report = run_email_editor_seed({"SEED_RESET_STORE": "1"}, reset_fail=fail)
+ev = [json.loads(l.split(" ", 2)[2]) for l in (p.stdout or "").splitlines() if l.startswith("@event check ") and "wc-cleanup/v1/reset" in l]
+sr = (report or {}).get("store_reset") or {}
+check("#1658: a 500 reset keeps status, x-write-loss, x-sql-failure, x-pf-call and a bounded body in the event and seed.json",
+      len(ev) == 1 and ev[0].get("ok") is False and ev[0].get("status") == 500
+      and ev[0].get("x-write-loss") == "3" and ev[0].get("x-sql-failure") == "disk I/O error"
+      and ev[0].get("x-pf-call") == "abcd1234-0000-1111-2222-333344445555"
+      and "internal_server_error" in ev[0].get("body", "") and 0 < len(ev[0]["body"]) <= 300
+      and sr.get("status") == 500 and sr.get("x-pf-call") == fail["headers"]["x-pf-call"],
+      (ev, sr))
 p, state, report = run_email_editor_seed({"SEED_RESET_STORE": "1", "SEED_ALLOW_LOCAL": "1"}, no_marker=True)
 check("SEED_RESET_STORE on a local site without the marker: refused (2), no reset",
       p.returncode == 2 and "/wc-cleanup/v1/reset" not in [r for _m, r in state.get("routes", [])] and "needs the throwaway marker" in (p.stdout + p.stderr), (p.returncode, (p.stdout + p.stderr)[-200:]))
