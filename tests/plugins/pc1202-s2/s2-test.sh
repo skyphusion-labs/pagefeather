@@ -59,6 +59,11 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   grep -q 'packs_check "\$APP" "\$id"' "$u" || echo "untrusted: the packs are not checked after the build"
   grep -nE '(^|[ ;(])(build_dosql|build_a|a_build_primed|\./build\.sh|\./opcache(-a)?\.sh|BUILD=1)' "$d/pc1202-s2-job.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/job builds: /'
   grep -q 'BUILD=0' "$d/pc1202-s2-job.sh" || echo "job: no BUILD=0 deploy"
+  # B6: the staged id goes to the harness as PC_BUILD_ID on BOTH tiers (one run_harness), the job stops without one, and stage checks the id form
+  grep -q 'PC_BUILD_ID="\$bid"' "$d/pc1202-s2-job.sh" || echo "job: the harness is not given the staged build id (PC_BUILD_ID)"
+  grep -q 'bid=\$(staged_id "\$tier") ||' "$d/pc1202-s2-job.sh" || echo "job: run_harness does not stop without a staged build id"
+  grep -q 'id_form_ok "\$(read_id "\$1")" ||' "$d/pc1202-s2-job.sh" || echo "job: stage does not check the build id form"
+  [ "$(grep -cE '^run_harness "\$SITE_[AB]" ' "$d/pc1202-s2-job.sh")" = 2 ] || echo "job: run_harness is not called once per tier"
   if [ -f "$LIBROOT/deploy/wfp/lib.sh" ] && [ -f "$LIBROOT/deploy/a-settings.sh" ]; then
     [ -n "$(tokorder "$LIBROOT/deploy/wfp/lib.sh" build_dosql './prepare.sh|./build.sh >|./opcache.sh >|remote_pack_build "')" ] && [ -n "$(tokorder "$LIBROOT/deploy/a-settings.sh" a_build_primed './opcache-a.sh|a_opcache_count|opcache-remote.py|site-remote.py')" ] || echo "drift: the real functions were not found (a comparison of two empty lists proves nothing)"
     [ "$(tokorder "$LIBROOT/deploy/wfp/lib.sh" build_dosql './prepare.sh|./build.sh >|./opcache.sh >|remote_pack_build "')" = "$(tokorder "$u" build_b './prepare.sh|./build.sh >|./opcache.sh >|remote_pack_build "')" ] || echo "drift: build_b does not keep the order of build_dosql"
@@ -121,5 +126,9 @@ BUILD=1 deploy/wfp/site add x' "job builds"
 plant pc1202-s2-job.sh '$a\
 build_dosql' "job builds"
 plant pc1202-s2-job.sh 's/BUILD=0/BUILD=2/g' "job: no BUILD=0 deploy"
+plant pc1202-s2-job.sh 's/ PC_BUILD_ID="$bid"//' "the harness is not given the staged build id"
+plant pc1202-s2-job.sh 's/bid=$(staged_id "$tier") ||/bid=$(staged_id "$tier"); :/' "run_harness does not stop without a staged build id"
+plant pc1202-s2-job.sh 's/id_form_ok "$(read_id "$1")" ||/true ||/' "stage does not check the build id form"
+plant pc1202-s2-job.sh 's/^run_harness "$SITE_B" b-dosql/: run_harness "$SITE_B" b-dosql/' "run_harness is not called once per tier"
 echo "$fails failing check(s)"
 exit $((fails > 0))
