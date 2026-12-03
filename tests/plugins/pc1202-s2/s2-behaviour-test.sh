@@ -108,7 +108,7 @@ run_deref() {  # run_deref <dir> <case>: "<rc> <links left> <content check>" of 
       chain)    ln -s ../src "$A/build/cache/up/pkg/l1"; ln -s l1 "$A/build/cache/up/pkg/l2";;
       nolink)   ;;
       outside)  mkdir -p "$A/out"; echo secret > "$A/out/s"; ln -s ../out/s "$A/build/leak";;
-      abs)      ln -s /etc "$A/build/etc";;
+      abs)      mkdir -p "$A/out"; echo secret > "$A/out/s"; ln -s "$A/out" "$A/build/abs";;
       dangling) ln -s nowhere "$A/build/d";;
       loop)     ln -s b "$A/build/a"; ln -s a "$A/build/b";;
       parent)   ln -s .. "$A/build/cache/up/self";;
@@ -263,7 +263,7 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   got=$(run_tgz_out "$D" "$T/tgz/clean.tgz"); [ -z "$got" ] || echo "FAIL tgz log: a clean tarball logs something"
   for k in "dirlink 0 0 real," "filelink 0 0 real," "chain 0 0 real," "nolink 0 0 " "outside 28 1 " "abs 28 1 " "dangling 28 1 " "loop 28 2 "; do set -- $k
     got=$(run_deref "$D" "$1"); [ "$got" = "$2 $3 ${4:-}" ] || echo "FAIL deref $1: want '$2 $3 ${4:-}' got '$got'"; done
-  got=$(run_deref "$D" parent); case "$got" in "28 1 "|"0 0 ") ;; *) echo "FAIL deref parent (a link to its own ancestor): want refusal 28 or no link left, got '$got'";; esac  # GNU cp refuses (28); the cp on a Mac copies
+  got=$(run_deref "$D" parent); case "$got" in "28 "*|"0 0 ") ;; *) echo "FAIL deref parent (a link to its own ancestor): want refusal 28 or no link left, got '$got'";; esac  # GNU cp refuses (28, link already removed); the cp on a Mac copies
   got=$(SHIM_MODE=all run_zip "$D" "a b");        [ "$got" = 0 ]  || echo "FAIL zip: every plugin is listed, the lister dies on a closed pipe: want 0 got $got"
   got=$(SHIM_MODE=all run_zip "$D" "a c");        [ "$got" = 21 ] || echo "FAIL zip: slug c absent: want 21 got $got"
   got=$(SHIM_MODE=no-known run_zip "$D" "a b");   [ "$got" = 20 ] || echo "FAIL zip: pc-known-bad absent: want 20 got $got"
