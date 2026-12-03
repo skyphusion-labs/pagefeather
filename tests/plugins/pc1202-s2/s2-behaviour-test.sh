@@ -7,6 +7,7 @@
 #   bash tests/plugins/pc1202-s2/s2-behaviour-test.sh [dir]
 set -u
 D=${1:-$(cd "$(dirname "$0")" && pwd)}
+SPK=$(cd "$(dirname "$0")/../../../spikes/b2-wordpress" && pwd)   # the real http-allow.mjs, also for the mutant copies
 fails=0
 ok() { echo "  ok   $1"; }
 bad() { echo "  FAIL $1" >&2; fails=$((fails + 1)); }
@@ -156,6 +157,9 @@ run_stage() {  # run_stage <dir> <tgz> [rm|chown]: the REAL stage block, called 
     one() { stage p1; }
     drc=0; one || drc=$?; echo REACHED; chmod -R u+w "$APP" 2> /dev/null || true )
 }
+run_hosts() {  # run_hosts <dir> <tier, unused: one rule on both tiers> <value> [app dir]: the REAL httpallow block; prints the status of http_allow_ok with the default read from http-allow.mjs
+  ( set -uo pipefail; APP=${4:-$SPK}; eval "$(extract "$1/pc1202-s2-job.sh" httpallow)"; def=$(default_http_allow) || def=""; http_allow_ok "$3" "$def"; echo $? )
+}
 run_plain() { ( eval "$(extract "$1/pc1202-s2-job.sh" plainguard)"; plain_guard "$2" "$3"; echo $? ); }
 run_rb() {  # run_rb <dir> <live id> <front code> <want id>: the REAL rbread block over a shimmed live site
   ( set -uo pipefail; RB_SLEEP=0; LIVE=$2; FRONT=$3; live_id() { printf '%s' "$LIVE"; }; front_code() { printf '%s' "$FRONT"; }; eval "$(extract "$1/pc1202-s2-job.sh" rbread)"; rolled_back_ok "$4"; echo $? )
@@ -304,6 +308,21 @@ suite_s2e() {  # ernst RV7-ONE: B1 to B4, S1, S2 and the ALLOW_PLAIN_BUILD guard
   dfo 1 "B1: the data restore FAILED (kind b), with verify" "$up$nl$vf$nl$rbb$nl$rd${nl}site s: the data restore FAILED; the snapshot is b/_snapshots/k"
   dfo 1 "NOT re-deployed, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: no saved build artifact of this site's live build; the old code is NOT re-deployed."
   dfo 1 "ROLLBACK LEFT, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: ROLLBACK LEFT key k"
+  # s2e-b STOP: HTTP_ALLOW_HOSTS, absent or (tier b) exactly the default read from the deploy code
+  local hd; hd=$(grep -o "DEFAULT_HTTP_ALLOW_HOSTS = '[^']*'" "$SPK/http-allow.mjs" | sed "s/.*= '//; s/'$//")
+  [ -n "$hd" ] || echo "FAIL http-allow: the default list could not be read from spikes/b2-wordpress/http-allow.mjs"
+  g=$(run_hosts "$D" b "absent (engine default)"); [ "$g" = 0 ] || echo "FAIL http_allow_ok: tier b absent: want 0 got $g"
+  g=$(run_hosts "$D" a "absent (engine default)"); [ "$g" = 0 ] || echo "FAIL http_allow_ok: tier a absent: want 0 got $g"
+  g=$(run_hosts "$D" b "$hd");                     [ "$g" = 0 ] || echo "FAIL http_allow_ok: tier b with exactly the default list (the s2e-b case): want 0 got $g"
+  g=$(run_hosts "$D" a "$hd");                     [ "$g" = 0 ] || echo "FAIL http_allow_ok: tier a with exactly the default list (the s2e-a case): want 0 got $g"
+  g=$(run_hosts "$D" b "$hd,.example.org");        [ "$g" != 0 ] || echo "FAIL http_allow_ok: tier b with the default plus a host was accepted"
+  g=$(run_hosts "$D" b ".wordpress.org");          [ "$g" != 0 ] || echo "FAIL http_allow_ok: tier b with part of the default was accepted"
+  g=$(run_hosts "$D" b "*");                       [ "$g" != 0 ] || echo "FAIL http_allow_ok: tier b with * was accepted"
+  g=$(run_hosts "$D" b "");                        [ "$g" != 0 ] || echo "FAIL http_allow_ok: tier b with an EMPTY list (denies every host) was accepted"
+  g=$(run_hosts "$D" b "$hd" /nonexistent-app);    [ "$g" != 0 ] || echo "FAIL http_allow_ok: tier b with an unreadable default was accepted"
+  mkdir -p "$T/ha-app"; sed "s/\.wordpress\.org,\.woocommerce\.com,\.gravatar\.com/.changed.example,.other.example/" "$SPK/http-allow.mjs" > "$T/ha-app/http-allow.mjs"
+  g=$(run_hosts "$D" b ".changed.example,.other.example" "$T/ha-app"); [ "$g" = 0 ] || echo "FAIL http_allow_ok: the default is not read from http-allow.mjs (a changed file must change what is accepted): want 0 got $g"
+  g=$(run_hosts "$D" b "$hd" "$T/ha-app");                              [ "$g" != 0 ] || echo "FAIL http_allow_ok: the old default was accepted after the code changed it"
   # B3: stage stops the job by itself under `|| drc=$?`
   python3 -I -c 'import os, sys, tarfile, io
 good, cut = sys.argv[1:3]
@@ -469,6 +488,11 @@ mutant B3-stage-rm-unchecked    $J '|| { log "CHECK: the old build tree cannot b
 mutant S1-ids-repeat-ok         $J ' || ids[$3]++' ''
 mutant S2-rows-any              $J 'sys.exit(0 if got == sorted(want) and len(set(want)) == len(want) else 1)' 'sys.exit(0)'
 mutant S2-rows-control-counted  $J 'got = [s for s in got if s != "pc-known-bad"]' 'pass'
+mutant H-any-list-ok          $J '[ -n "$2" ] && [ "$1" = "$2" ]' '[ -n "$2" ]'
+mutant H-empty-default-ok     $J '[ -n "$2" ] && [ "$1" = "$2" ]' '[ "$1" = "$2" ]'
+mutant H-default-typed        $J 'default_http_allow() { env -u HTTP_ALLOW_HOSTS node "$APP/http-allow.mjs"; }' "default_http_allow() { printf '%s' '.wordpress.org,.woocommerce.com,.gravatar.com'; }"
+mutant H-default-never        $J '[ -n "$2" ] && [ "$1" = "$2" ]' 'false'
+mutant H-absent-unchecked     $J '[ "$1" = "absent (engine default)" ] && return 0' ':'
 mutant PB-guard-site-any        $J 'case ${1-} in pc1202a|pc1202b) ;; *) return 43 ;; esac;' 'case ${1-} in *) ;; esac;'
 mutant PB-guard-build-any       $J '[ "${2-}" = 0 ] || return 43;' ''
 mutant S1-cache-shipped       $U 'tar -C "$APP" --exclude=build/cache -czf' 'tar -C "$APP" -czf'

@@ -190,12 +190,22 @@ print(v if isinstance(v, str) else "")' "$field") || id=""
 }
 front_code() { curl -s -o /dev/null -w '%{http_code}' -m 60 "https://wp-$SITE.$SUB.workers.dev/?nocache=$RANDOM"; }
 KV_ID=$( . deploy/wfp/lib.sh && tfr shared init -input=false >/dev/null && tfr shared output -raw kv_namespace_id ); [ -n "$KV_ID" ] || { log "KV_ID unreadable"; exit 33; }
+# BEGIN httpallow
+# s2e-b STOP (2026-12-03): a new b-dosql site carries the engine DEFAULT list explicitly, so "absent only" refused it at plugin 1. Lead ruling: on tier b accept absent OR EXACTLY the
+# default list, read from the deploy code (spikes/b2-wordpress/http-allow.mjs, DEFAULT_HTTP_ALLOW_HOSTS, line 12 at 9c7259be) of root's own clone, never typed here. s2e-a STOP: kind a writes the default explicitly too (measured 2026-12-03), so the rule holds on BOTH tiers.
+default_http_allow() { env -u HTTP_ALLOW_HOSTS node "$APP/http-allow.mjs"; }   # the helper's own CLI, called as deploy/wfp/lib.sh:650 calls it: unset in the environment gives the default
+http_allow_ok() {  # http_allow_ok <value read from the site> <default list>: 0 when absent, or exactly the default; the default must be non-empty
+  [ "$1" = "absent (engine default)" ] && return 0
+  [ -n "$2" ] && [ "$1" = "$2" ]
+}
+# END httpallow
 check_bindings() {  # after every good deploy: the bindings of this tier's site, no forbidden type, no HTTP_ALLOW_HOSTS, no MAIL_FROM
-  local s=$SITE
+  local s=$SITE hdef
   ( NAMESPACE=wp-wfp KV_ID=$KV_ID python3 -I deploy/wfp/bindings.py "$s" ) > "$O/bindings-$s.json" 2> "$O/bindings-$s.err" || { log "bindings check FAILED ($s)"; exit 34; }
   if grep -aEq '"(browser|ai|queue|analytics_engine|vectorize) ' "$O/bindings-$s.json"; then log "a forbidden binding type is present ($s): STOP"; exit 35; fi
   cfapi "workers/dispatch/namespaces/wp-wfp/scripts/site-$s/bindings" | jq -r '[.. | objects | select(.name=="HTTP_ALLOW_HOSTS") | .text][0] // "absent (engine default)"' > "$O/http-allow-hosts-$s.txt"
-  grep -q 'absent' "$O/http-allow-hosts-$s.txt" || { log "CHECK: HTTP_ALLOW_HOSTS is set on $s"; exit 36; }
+  hdef=$(default_http_allow) || hdef=""
+  http_allow_ok "$(cat "$O/http-allow-hosts-$s.txt")" "$hdef" || { log "CHECK: HTTP_ALLOW_HOSTS on $s is neither absent nor exactly the default list: STOP"; exit 36; }
   cfapi "workers/dispatch/namespaces/wp-wfp/scripts/site-$s/bindings" | jq -e '[.result[]? | select(.name=="MAIL_FROM")] | length == 0' >/dev/null || { log "CHECK: MAIL_FROM is set on $s"; exit 37; }
 }
 # ---- 3. the store, ONCE, after the tier's first good deploy. b-dosql: the sample store is loaded (the DO's SQLite keeps it across the later updates). Kind a: NO import
@@ -301,6 +311,9 @@ sys.exit(0 if got == sorted(want) and len(set(want)) == len(want) else 1)' "$@"
 
 # ---- 6. the plugins of this box, in order, one bundle each
 STORE_DONE=0; B_ADDED=0; i=0; PRE_ID=""
+# C1 is a READ, not a stop (lead ruling 2026-12-03, after s2e-a left pc1202a on a -c build): the live id of the site before this box's first deploy goes into conditions.txt.
+if [ "$TIER" = a ]; then L0=$(live_id) || L0=unreadable; echo "site $SITE live build id before this box's first deploy: $L0 (read, not a stop)" >> "$O/conditions.txt"
+else echo "site $SITE: added by this box's first bundle (no earlier build)" >> "$O/conditions.txt"; fi
 for slug in $SLUGS; do
   i=$((i + 1)); log "plugin $i of $nsl: $slug"
   verb=update; [ "$TIER" = a ] || [ "$B_ADDED" = 1 ] || verb=add
