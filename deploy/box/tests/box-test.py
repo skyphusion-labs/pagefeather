@@ -177,6 +177,23 @@ ji = next((i for i, l in enumerate(lines) if "base64 -d > /root/job.sh" in l), N
 check("HOME: the user-data exports HOME=/root before the job", hi is not None and ji is not None and hi < ji, True)
 envrun = subprocess.run(["env", "-i", "PATH=/usr/bin:/bin", "bash", "-c", "set -u; " + lines[hi] + "; echo \"[$HOME]\""], capture_output=True, text=True)
 check("HOME: under env -i and set -u, that line gives a HOME", envrun.stdout.strip(), "[/root]")
+# 7. --creds-late (pc1202, TM-PC1202 MUST 3): the creds GET is polled only AFTER the job's build-done marker.
+late = box.build_userdata("echo hello\n", puts={"build-done": "https://r2/put?sig"}, get="https://r2/get?sig", secrets=[], late=True)
+i_wait, i_get = late.find("/root/build-done ] && break"), late.find("curl -fsS -o /root/creds.env")
+check("late: the job is started before the creds are polled", late.find("bash /root/job.sh &") != -1 and late.find("bash /root/job.sh &") < i_get, True)
+check("late: build-done is waited for BEFORE the creds GET", 0 <= i_wait < i_get, True)
+check("late: the creds URL variable is not set before the wait", late.find("GET_CREDS=") > i_wait, True)
+check("late: the job is never started after the creds poll", late.count("bash /root/job.sh"), 1)
+early = box.build_userdata("echo hello\n", puts={}, get="https://r2/get?sig", secrets=[])
+check("early (default): the creds are polled before the job, as before", early.find("curl -fsS -o /root/creds.env") < early.find("bash /root/job.sh"), True)
+# the guard can fail: a mutant that polls first is read as RED by the same predicate
+mut = early
+check("late predicate goes red on an early-order user-data", 0 <= mut.find("/root/build-done ] && break") < mut.find("curl -fsS -o /root/creds.env"), False)
+try:
+    box.build_userdata("echo " + list(creds.values())[0] + "\n", puts={}, get="https://r2/get?sig", secrets=creds.values(), late=True); got = "built"
+except box.SecretInUserData: got = "refused"
+check("late: a creds value in the job script is still refused", got, "refused")
+
 import shutil
 for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)
 check("cleanup: every temp dir this test made is gone", [d for d in TEMPS if os.path.exists(d)], [])

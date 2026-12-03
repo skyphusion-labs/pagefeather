@@ -27,6 +27,10 @@ python3 -I deploy/box/box.py destroy <run>                  # exit 0 only when b
 - Defaults: `BOX_REGION=lax`, `BOX_PLAN=vhf-3c-8gb` (3 vCPU, 8 GB, about $0.066/h). `create` reads `/plans?type=all` first and stops if the plan is not offered in the region. When that happens, read `/regions/<r>/availability` before deciding why (see #1327's notes).
 - The presigned urls last 6 days, the S3 presign maximum is 7. The box keeps them only for its own life, and destroying it ends that.
 
+## `create --creds-late`: no creds while third-party code runs (pc1202, TM-PC1202 MUST 3)
+
+With `--creds`, the creds are on the box before the job starts. A job that fetches and primes third-party code (plugin zips) must not have them. With `--creds-late` the job starts FIRST, alone. It writes `/root/build-done` after its untrusted steps (fetch, hash check, build, prime) and after it has stopped its local worker, then waits for `/root/creds.env`. The user-data puts the `build-done` marker and only then polls the creds GET. The operator runs `release` only after `status` shows `build-done`, so the creds object does not exist in R2 while the untrusted code runs. Limit: the presigned GET url is in the user-data from the start, so the control is that the object is absent until `release`, not that the url is hidden. Test: `box-test.py` case 7 (the creds poll comes after the build-done wait; a user-data in the old order reads red).
+
 ## Limits
 
 - The creds file is in R2 from `release` until the box reads it. That is up to 1 hour if the box is slow to boot, and the box polls every 15 s for at most 60 min. Run `release` only after `create`.

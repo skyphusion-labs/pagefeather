@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A throwaway Vultr box for a heavy job, with a one-shot creds handoff (#1327). Stdlib only.
 
-  box.py create  <run> <job-script> [--creds]   make the firewall (one sentinel rule: no inbound), then the box
+  box.py create  <run> <job-script> [--creds|--creds-late]   (--creds-late: the job runs FIRST with no creds; see build_userdata) make the firewall (one sentinel rule: no inbound), then the box
   box.py release <run> <creds-file>             put the creds at the box's ONE presigned GET, wait for its read marker,
                                                 delete them, read back 404 (a HEAD that still finds them FAILS)
   box.py status  <run>                          the box's markers in R2 (started, creds-read, done, FAILED)
@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import presign as _presign  # noqa: E402
 
 PREFIX = "box/"  # results and markers live under <bucket>/box/<run>/
-MARKERS = ("started", "creds-read", "done", "FAILED")
+MARKERS = ("started", "build-done", "creds-read", "done", "FAILED")
 
 
 class SecretInUserData(Exception):
@@ -52,9 +52,13 @@ class S3:
     def head(self, key): return self._do("HEAD", key)[0]
 
 
-def build_userdata(job_script, puts, get, secrets, outputs_note=True):
+def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False):
     """The cloud-init script: mark started, (if get) poll the presigned GET for creds.env, run the job, PUT /root/out/*.
-    puts: {name: presigned PUT url} (markers and output files); get: the presigned GET for the creds, or None."""
+    puts: {name: presigned PUT url} (markers and output files); get: the presigned GET for the creds, or None.
+    late (pc1202, TM-PC1202 MUST 3): the job starts FIRST, with no creds on the box. The user-data waits for /root/build-done (the job
+    writes it after its untrusted steps: fetch, hash check, build, prime; the local worker stopped), puts the `build-done` marker, and
+    only then polls the creds GET and writes /root/creds.env. The operator runs `release` only AFTER the marker, so the creds object
+    does not exist in R2 while third-party code runs. The job waits for /root/creds.env itself."""
     puts_decl = " ".join("[%s]=%s" % (n, _sh(u)) for n, u in sorted(puts.items()))
     lines = [
         "#!/bin/bash",
@@ -67,14 +71,34 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True):
         'mark() { date -u +%FT%TZ > /root/.m; put /root/.m "$1"; }',
         "mkdir -p /root/out; mark started",
     ]
-    if get:
+    if get and late:
+        lines += [
+            "echo %s | base64 -d > /root/job.sh" % _sh(base64.b64encode(job_script.encode()).decode()),
+            "rm -f /root/build-done /root/creds.env",
+            "bash /root/job.sh & JOBPID=$!",
+            'for i in $(seq 1 1440); do [ -f /root/build-done ] && break; kill -0 $JOBPID 2>/dev/null || break; sleep 5; done',
+            'NOCREDS=0',
+            'if [ -f /root/build-done ]; then',
+            '  mark build-done',
+            "  GET_CREDS=%s" % _sh(get),
+            '  for i in $(seq 1 240); do curl -fsS -o /root/creds.env "$GET_CREDS" 2>/dev/null && [ -s /root/creds.env ] && break; rm -f /root/creds.env; sleep 15; done',
+            '  if [ -s /root/creds.env ]; then chmod 600 /root/creds.env; mark creds-read; else echo "no creds.env"; NOCREDS=1; kill $JOBPID 2>/dev/null; fi',
+            'fi',
+            'wait $JOBPID; rc=$?; [ "$NOCREDS" = 0 ] || rc=1; echo "job rc $rc"',
+            "rm -f /root/creds.env",
+            'for f in /root/out/*; do [ -f "$f" ] && put "$f" "out/$(basename "$f")"; done',
+            "put /root/box.log box.log",
+            '[ "$rc" = 0 ] && mark done || mark FAILED',
+        ]
+    elif get:
         lines += [
             "GET_CREDS=%s" % _sh(get),
             'for i in $(seq 1 240); do curl -fsS -o /root/creds.env "$GET_CREDS" 2>/dev/null && [ -s /root/creds.env ] && break; rm -f /root/creds.env; sleep 15; done',
             '[ -s /root/creds.env ] || { echo "no creds.env"; mark FAILED; put /root/box.log box.log; exit 1; }',
             "chmod 600 /root/creds.env; mark creds-read",
         ]
-    lines += [
+    if not (get and late):
+      lines += [
         "echo %s | base64 -d > /root/job.sh" % _sh(base64.b64encode(job_script.encode()).decode()),
         "bash /root/job.sh; rc=$?; echo \"job rc $rc\"",
         "rm -f /root/creds.env",
@@ -219,7 +243,7 @@ def main(argv):
         print("run must be letters, digits and dashes", file=sys.stderr); return 2
     st, d, key = _env_s3(), _state(run), "%s%s" % (PREFIX, run)
     if cmd == "create":
-        job = open(argv[3]).read(); want_creds = "--creds" in argv[4:]
+        job = open(argv[3]).read(); late = "--creds-late" in argv[4:]; want_creds = "--creds" in argv[4:] or late
         exp = 6 * 86400 - 60
         names = list(MARKERS) + ["box.log"] + ["out/" + n for n in os.environ.get("BOX_OUTPUTS", "").split() if n]
         puts = {n: st.presign("PUT", "%s/%s" % (key, n), exp) for n in names}
@@ -230,7 +254,7 @@ def main(argv):
             if absent:
                 print("note: BOX_PUBLIC_KEYS names %s, not in BOX_CREDS_FILE" % " ".join(absent), file=sys.stderr)
         secrets = [os.environ["BOX_R2_SECRET"], os.environ["VULTR_API_KEY"]] + creds_vals
-        ud = build_userdata(job, puts, get, secrets)
+        ud = build_userdata(job, puts, get, secrets, late=late)
         r = create(Vultr(os.environ["VULTR_API_KEY"]), "pfbox-" + run, ud, os.environ.get("BOX_REGION", "lax"), os.environ.get("BOX_PLAN", "vhf-3c-8gb"))
         json.dump(r, open(os.path.join(d, "ids.json"), "w"))
         print("created", r, "user-data bytes", len(ud)); return 0
