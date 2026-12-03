@@ -107,7 +107,7 @@ run_deref() {  # run_deref <dir> <case>: "<rc> <links left> <content check>" of 
       filelink) ln -s ../src/f.php "$A/build/cache/up/pkg/g.php";;
       chain)    ln -s ../src "$A/build/cache/up/pkg/l1"; ln -s l1 "$A/build/cache/up/pkg/l2";;
       nolink)   ;;
-      outside)  mkdir -p "$A/out"; echo secret > "$A/out/s"; ln -s ../../out/s "$A/build/leak";;
+      outside)  mkdir -p "$A/out"; echo secret > "$A/out/s"; ln -s ../out/s "$A/build/leak";;
       abs)      ln -s /etc "$A/build/etc";;
       dangling) ln -s nowhere "$A/build/d";;
       loop)     ln -s b "$A/build/a"; ln -s a "$A/build/b";;

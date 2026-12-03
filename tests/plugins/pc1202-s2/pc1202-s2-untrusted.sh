@@ -113,7 +113,8 @@ deref_links() {
   while IFS= read -r -d '' l; do
     [ -L "$l" ] || continue
     t=$(cd "$(dirname "$l")" && readlink -f "$(readlink "$l")" 2> /dev/null) || t=""
-    case "$t" in "$d"/*) ;; *) echo "CHECK: a link in build/ points outside it or nowhere: refused"; return 28;; esac
+    [ -e "$t" ] || { echo "CHECK: a link in build/ points at nothing: refused"; return 28; }   # GNU readlink -f accepts a missing last component
+    case "$t" in "$d"/*) ;; *) echo "CHECK: a link in build/ points outside it: refused"; return 28;; esac
     rm "$l" && cp -RL "$t" "$l" || { echo "CHECK: a link in build/ could not be replaced by a copy"; return 28; }
     n=$((n + 1))
   done < <(find "$d" -type l -print0)
