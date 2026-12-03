@@ -370,6 +370,12 @@ with contextlib.redirect_stderr(io.StringIO()):
 check("main: --creds-late without --untrusted is refused", rc3, 2)
 mvs.shutdown(); box.Vultr = _Vultr
 
+# 10b. the s2 job scripts (ernst B2): static rules, each run against a planted violation that must be caught (tests/plugins/pc1202-s2/s2-test.sh).
+if not os.environ.get("BOX_NO_MUTANTS"):
+    s2t = os.path.join(HERE, "..", "..", "..", "tests", "plugins", "pc1202-s2", "s2-test.sh")
+    check("s2 job scripts: the static test exists", os.path.isfile(s2t), True)
+    pr = subprocess.run(["bash", s2t], capture_output=True, text=True)
+    check("s2 job scripts: every rule holds and every planted violation is caught", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
 # 11. MUTATION: each mutant is one real removal in a COPY of deploy/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
