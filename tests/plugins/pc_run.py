@@ -233,11 +233,18 @@ def refuse(msg):
     return 2
 
 
+def site_name(host):
+    """The site's name from its host: the first label, and a Workers for Platforms dispatcher host is `wp-<site>.<sub>.workers.dev`, so a
+    leading `wp-` is dropped only when the rest starts with pc1202 (`wp-other` stays `wp-other` and is refused)."""
+    label = host.split(".")[0]
+    return label[3:] if label.startswith("wp-pc1202") else label
+
+
 def zone_ok(base, zone):
     """N3: https and our zone, the first label starts with pc1202. PC_ALLOW_LOCAL=1 (tests only) allows http on *.localhost."""
     u = urllib.parse.urlsplit(base)
     host = u.hostname or ""
-    if not host.split(".")[0].startswith("pc1202"):
+    if not site_name(host).startswith("pc1202"):
         return False
     if os.environ.get("PC_ALLOW_LOCAL") == "1" and host.endswith(".localhost"):
         return True
@@ -279,7 +286,7 @@ def main(argv):
         rec = json.load(open(a.identity))
     except (OSError, ValueError):
         return refuse("--identity must be the record that pc_lib.py identity wrote")
-    if rec.get("source") != P.IDENTITY_SOURCE or rec.get("site") != host.split(".")[0] or rec.get("login_used") is not False:
+    if rec.get("source") != P.IDENTITY_SOURCE or rec.get("site") != site_name(host) or rec.get("login_used") is not False:
         return refuse("the identity record is not for this site, or its login is already used (install a new identity)")
     try:
         plugins = read_list(a.list) + [{"slug": "pc-known-bad", "version": "1.0.0", "sha": "", "group": "control"}]
@@ -306,7 +313,7 @@ def main(argv):
     os.makedirs(work, mode=0o700, exist_ok=True)
     os.chmod(work, 0o700)
     res = P.Resources(os.path.join(work, "resources.jsonl"), values)
-    res.add("run", host.split(".")[0])
+    res.add("run", site_name(host))
     site = Site(base, env["PC_OP_TOKEN"], a.tier)
     build = P.read_build_id(site, a.tier)
     if build is None or (want_build and build != want_build):

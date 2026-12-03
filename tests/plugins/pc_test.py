@@ -722,6 +722,12 @@ try:
     check("  the mask list holds no cookie value (session or page cookie)", ("c" * 30 in seen.get("v", []), "contact-form-7" in seen.get("v", [])), (False, False))
     check("  and no row is edited by it", sorted(r["slug"] for r in rows_of(out)), ["classic-editor", "pc-known-bad"])
 
+    # the dispatcher host form wp-<site>.<sub>.workers.dev is a pc1202 site; wp-<other> and lookalikes are not
+    for url_, want_ in (("https://wp-pc1202a.sub.workers.dev", True), ("https://wp-pc1202b.sub.workers.dev", True), ("https://pc1202a.sub.workers.dev", True),
+                        ("https://wp-other.sub.workers.dev", False), ("https://xwp-pc1202a.sub.workers.dev", False), ("https://wp-wp-pc1202a.sub.workers.dev", False),
+                        ("https://wp-pc1202a.other.workers.dev", False), ("http://wp-pc1202a.sub.workers.dev", False)):
+        check("zone_ok %-44s -> %s" % (url_, want_), RUN.zone_ok(url_, "sub.workers.dev"), want_)
+    check("site_name drops wp- only before pc1202", [RUN.site_name(h) for h in ("wp-pc1202a.x.y", "wp-other.x.y", "pc1202a.x.y")], ["pc1202a", "wp-other", "pc1202a"])
     # Site.req(op=True): per tier, the one exact route only, never in a plugin window, no redirect followed
     for tier, route, other in (("a", "/_cron-build", "/_build"), ("b-dosql", "/_build", "/_cron-build")):
         State.mode = tier; State.token_paths = []; State.build_reads = 0; State.build_answer = "ok"; State.pings = 0
