@@ -136,11 +136,40 @@ run_packs() {  # run_packs <dir> <case>: the return code of the REAL packs_check
     esac
     eval "$(extract "$1/pc1202-s2-untrusted.sh" packcheck)"; rc=0; packs_check "$A" "$id" > /dev/null || rc=$?; echo "$rc" )
 }
-run_bid() {  # run_bid <dir> <code>: the REAL buildid block of the job (id_form_ok, staged_id) with read_id over a made build-ids.txt; prints rc then the output
-  ( set -uo pipefail; HOMEJ=$T/hj; mkdir -p "$HOMEJ"
-    printf 'a %s\nb %s\n' "${BID_A-0123456789ab-a-e0123abcd}" "${BID_B-fedcba987654-wpcli-c01234567-wooprimed}" > "$HOMEJ/build-ids.txt"
-    read_id() { awk -v t="$1" '$1==t {print $2}' "$HOMEJ/build-ids.txt"; }
+run_bid() {  # run_bid <dir> <code> [tier]: the REAL read_id line and buildid block of the job (id_form_ok, staged_id) over a made build-ids.txt (both tiers hold the slug p1); prints rc then the output
+  ( set -uo pipefail; HOMEJ=$T/hj; mkdir -p "$HOMEJ"; TIER=${3:-a}
+    printf 'a p1 %s\nb p1 %s\nb p2 %s\n' "${BID_A-0123456789ab-a-e0123abcd}" "${BID_B-fedcba987654-wpcli-c01234567-wooprimed}" "${BID_B2-aaaaaaaaaaaa-wooprimed}" > "$HOMEJ/build-ids.txt"
+    eval "$(grep '^read_id()' "$1/pc1202-s2-job.sh")"
     eval "$(extract "$1/pc1202-s2-job.sh" buildid)"; o=$(eval "$2"); echo "$? $o" )
+}
+run_dfo() {  # run_dfo <dir> <log text>: the REAL deployfail block on a made deploy log; prints the status
+  ( set -uo pipefail; printf '%s\n' "$2" > "$T/dfo.log"; eval "$(extract "$1/pc1202-s2-job.sh" deployfail)"; deploy_failed_ok "$T/dfo.log"; echo $? )
+}
+run_stage() {  # run_stage <dir> <tgz> [rm|chown]: the REAL stage block, called as the job calls it (a function on the left of ||, so set -e is OFF inside); prints REACHED when stage returned, then rc=<exit>
+  ( set -euo pipefail; trap 'echo "rc=$?"' EXIT; HOMEJ=$T/stg-hj; APP=$T/stg-app; RT=$T/stg-rt; TIER=b; chmod -R u+w "$T/stg-app" 2> /dev/null || true; rm -rf "$HOMEJ" "$APP" "$RT"; mkdir -p "$HOMEJ" "$APP" "$RT"
+    cp "$2" "$RT/build-b-p1.tgz"; printf 'b p1 0123456789ab-wooprimed\n' > "$HOMEJ/build-ids.txt"
+    if [ "${3:-}" = rm ]; then rm() { if [ "${*: -1}" = "$APP/build" ]; then return 1; fi; command rm "$@"; }; fi   # an rm -rf of the build tree that fails
+    chown() { [ "${3:-}" != "" ] && [ "${STG_CHOWN_FAIL:-}" != 1 ]; }
+    [ "${3:-}" != chown ] || STG_CHOWN_FAIL=1
+    log() { echo "$*" >> "$T/stg.log"; }
+    eval "$(grep '^read_id()' "$1/pc1202-s2-job.sh")"; eval "$(extract "$1/pc1202-s2-job.sh" buildid)"; eval "$(extract "$1/pc1202-s2-job.sh" stage)"
+    one() { stage p1; }
+    drc=0; one || drc=$?; echo REACHED; chmod -R u+w "$APP" 2> /dev/null || true )
+}
+run_plain() { ( eval "$(extract "$1/pc1202-s2-job.sh" plainguard)"; plain_guard "$2" "$3"; echo $? ); }
+run_rb() {  # run_rb <dir> <live id> <front code> <want id>: the REAL rbread block over a shimmed live site
+  ( set -uo pipefail; RB_SLEEP=0; LIVE=$2; FRONT=$3; live_id() { printf '%s' "$LIVE"; }; front_code() { printf '%s' "$FRONT"; }; eval "$(extract "$1/pc1202-s2-job.sh" rbread)"; rolled_back_ok "$4"; echo $? )
+}
+run_ids() {  # run_ids <dir> <tier> <file text>: the REAL ids_ok on a made build-ids.txt
+  ( set -uo pipefail; printf '%s' "$3" > "$T/ids.txt"; eval "$(extract "$1/pc1202-s2-job.sh" idsok)"; ids_ok "$T/ids.txt" "$2"; echo $? )
+}
+run_rows() {  # run_rows <dir> <rows text or NOFILE> <slugs...>: the REAL rows_ok
+  ( set -uo pipefail; d=$1; t=$2; shift 2; rm -f "$T/rows.jsonl"; [ "$t" = NOFILE ] || printf '%b' "$t" > "$T/rows.jsonl"; eval "$(extract "$d/pc1202-s2-job.sh" rowcount)"; rows_ok "$T/rows.jsonl" "$@" > /dev/null 2>&1; echo $? )
+}
+run_tarx() {  # run_tarx <dir>: the REAL tar line of build_one (from the script text) on a tree with build/cache; prints the member names
+  ( set -uo pipefail; A=$T/tx-app; W=$T/tx-w; rm -rf "$A" "$W"; mkdir -p "$A/build/cache/clone" "$A/build/public" "$W"; echo x > "$A/build/cache/clone/f"; echo y > "$A/build/public/a.js"; echo z > "$A/build/build-id.js"
+    APP=$A; tier=b; slug=p1; line=$(grep -F 'tar -C "$APP" --exclude=build/cache -czf' "$1/pc1202-s2-untrusted.sh" | sed -n 1p | sed 's/^ *//'); eval "$line"
+    tar -tzf "$W/build-b-p1.tgz" | sort | tr '\n' ' ' )
 }
 run_apre() {  # run_apre <dir> <code>: the REAL box functions (apre block of the job) on shims, in a scratch checkout with a STUB pc_lib; prints rc
   ( set -uo pipefail
@@ -182,14 +211,18 @@ chmod +x "$T/sh/php"
 
 suite_bid() {  # B6: the staged build id form, and which tier gets which id (the harness gets it as PC_BUILD_ID)
   local got id
-  got=$(run_bid "$D" 'staged_id a');       [ "$got" = "0 0123456789ab-a-e0123abcd" ] || echo "FAIL staged_id a: want the tier a id, got '$got'"
-  got=$(run_bid "$D" 'staged_id b-dosql'); [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id b-dosql: want the tier b id, got '$got'"
-  got=$(run_bid "$D" 'staged_id b');       [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id b: want the tier b id, got '$got'"
+  got=$(run_bid "$D" 'staged_id p1' a);    [ "$got" = "0 0123456789ab-a-e0123abcd" ] || echo "FAIL staged_id p1 on a box of tier a: want the tier a id, got '$got'"
+  got=$(run_bid "$D" 'staged_id p1' b);    [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id p1 on a box of tier b: want the tier b id, got '$got'"
+  got=$(run_bid "$D" 'staged_id p2' b);    [ "$got" = "0 aaaaaaaaaaaa-wooprimed" ] || echo "FAIL staged_id p2: want its own id (one per plugin), got '$got'"
+  got=$(run_bid "$D" 'staged_id p2' a);    [ "$got" = "72 " ] || echo "FAIL staged_id p2 on tier a (no such bundle): want 72, got '$got'"
+  got=$(run_bid "$D" 'staged_id nope' b);  [ "$got" = "72 " ] || echo "FAIL staged_id of a slug with no bundle: want 72, got '$got'"
+  suite_s2e
+  got=$(run_tarx "$D"); [ "$got" = "build/ build/build-id.js build/public/ build/public/a.js " ] || echo "FAIL tarball: build/cache must stay out and the rest in: got '$got'"
   for id in 0123456789ab 0123456789ab-dirty 0123456789ab-a 0123456789ab-a-e0123abcd-wpcli-c01234567-wooprimed; do
-    got=$(BID_A=$id run_bid "$D" 'staged_id a'); [ "$got" = "0 $id" ] || echo "FAIL staged_id: the good id $id was refused ('$got')"; done
+    got=$(BID_A=$id run_bid "$D" 'staged_id p1' a); [ "$got" = "0 $id" ] || echo "FAIL staged_id: the good id $id was refused ('$got')"; done
   for id in "" pc1202a.example.org ../x 0123456789a 0123456789abc 0123456789AB ABCDEF012345 0123456789ab-a-extra 0123456789ab-e0123456 0123456789ab/x; do
-    got=$(BID_A=$id run_bid "$D" 'staged_id a'); case "$got" in "72 ") ;; *) echo "FAIL staged_id: the bad id '$id' gave '$got', want 72 and no output";; esac
-    got=$(BID_B=$id run_bid "$D" 'staged_id b-dosql'); case "$got" in "72 ") ;; *) echo "FAIL staged_id b-dosql: the bad id '$id' gave '$got', want 72";; esac
+    got=$(BID_A=$id run_bid "$D" 'staged_id p1' a); case "$got" in "72 ") ;; *) echo "FAIL staged_id: the bad id '$id' gave '$got', want 72 and no output";; esac
+    got=$(BID_B=$id run_bid "$D" 'staged_id p1' b); case "$got" in "72 ") ;; *) echo "FAIL staged_id b: the bad id '$id' gave '$got', want 72";; esac
   done
   got=$(run_bid "$D" 'id_form_ok "$(printf "0123456789ab\nx")"; echo $?' ); [ "$got" = "0 1" ] || echo "FAIL id_form_ok: an id with a newline was accepted ('$got')"
 }
@@ -246,6 +279,67 @@ suite_a() {  # the kind a checks: the BOX reads only; the LAPTOP prep does the d
   fresh ok; mkdir -p "$T/repo"; ( cd "$T/repo" && git init -q . ); got=$(PREP_OUT=$T/repo/rec.json run_prep "$D" a_prep); [ "$got" = 70 ] && [ ! -e "$T/repo/rec.json" ] || echo "FAIL a_prep: an output path inside a git work tree was accepted (rc $got)"
   fresh ok;      got=$(PREP_OUT=$T/nodir/rec.json run_prep "$D" a_prep); [ "$got" = 70 ] || echo "FAIL a_prep: an output path with no parent was accepted (rc $got)"
   printf 'MYSQL_HOST=h\nMYSQL_USER=u\nMYSQL_PASSWORD=pw"x\nMYSQL_DATABASE=d\n' > "$T/my.env"; got=$(run_prep "$D" a_prep); [ "$got" != 0 ] || echo "FAIL a_prep: a database value with a quote was accepted"
+}
+
+suite_s2e() {  # ernst RV7-ONE: B1 to B4, S1, S2 and the ALLOW_PLAIN_BUILD guard, on the REAL text of the job's functions
+  local up="site s: upload build X (was Y); reason: build changed" vf="site s: the site did not answer 200 after the update" nl=$'\n' g
+  local rba="site s: ROLLING BACK the code to Y. The database was not changed." rbb="site s: ROLLING BACK to Y. NOTE: a rollback drops any write made between the snapshot and now." rd="site s: re-deployed Y"
+  dfo() { g=$(run_dfo "$D" "$3"); [ "$g" = "$1" ] || echo "FAIL deploy_failed_ok: $2: want $1 got $g"; }
+  dfo 0 "kind a, the s2d log shape" "$up$nl$vf$nl$rba$nl$rd"
+  dfo 0 "B4: kind b with its REAL rollback text (ROLLING BACK to <id>. NOTE:)" "$up$nl$vf$nl$rbb$nl$rd"
+  dfo 0 "b-dosql wait_build text (did not go live)" "$up${nl}the new build X did not go live in 60 s (last: none)$nl$rbb$nl$rd"
+  dfo 0 "kind a wait text (did not go live)" "$up${nl}the new worker build X did not go live in 60 s (last: none)$nl$rba$nl$rd"
+  dfo 1 "no upload line is not a deploy of the bundle" "$vf$nl$rba$nl$rd"
+  dfo 1 "no rollback line" "$up$nl$vf$nl$rd"
+  dfo 1 "a rollback that never re-deployed" "$up$nl$vf$nl$rba"
+  dfo 1 "a refused update is not a plugin result" "site s: update refused; nothing was changed"
+  dfo 1 "B1: no verify failure line at all (an infrastructure fault is not data)" "$up$nl$rba$nl$rd"
+  dfo 1 "B1: the redaction read-back failed (real text), the verify step passed" "$up${nl}site s: UPLOADED, but the query-string redaction did NOT read back, so its logs are now OFF (or could not be turned off: read the line above); the update fails${nl}site s: verify the new build is live$nl$rba$nl$rd"
+  dfo 1 "B1: the site map entry was not written (real text), the verify step passed" "$up${nl}site s: the site map entry did not record build X${nl}site s: verify the new build is live$nl$rba$nl$rd"
+  dfo 1 "a text that only ends like the verify line is not the verify line" "$up${nl}site s: x the site did not answer 200 after the update$nl$rba$nl$rd"
+  dfo 1 "B1: redaction read-back failed AND verify failed" "$up$nl$vf${nl}site s: UPLOADED, but the query-string redaction did NOT read back, so its logs are now OFF$nl$rba$nl$rd"
+  dfo 1 "B1: the site map entry did not record, with verify" "$up$nl$vf${nl}site s: the site map entry did not record build X$nl$rba$nl$rd"
+  dfo 1 "B1: the old build did not return after the rollback (real text), with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: /_build did not return to Y after the rollback re-deploy"
+  dfo 1 "B1: the rollback was REFUSED, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: the rollback was REFUSED: its build and this config do not fit"
+  dfo 1 "B1: the data restore FAILED (kind b), with verify" "$up$nl$vf$nl$rbb$nl$rd${nl}site s: the data restore FAILED; the snapshot is b/_snapshots/k"
+  dfo 1 "NOT re-deployed, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: no saved build artifact of this site's live build; the old code is NOT re-deployed."
+  dfo 1 "ROLLBACK LEFT, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: ROLLBACK LEFT key k"
+  # B3: stage stops the job by itself under `|| drc=$?`
+  python3 -I -c 'import os, sys, tarfile, io
+good, cut = sys.argv[1:3]
+t = tarfile.open(good, "w:gz")
+def f(n, d):
+    i = tarfile.TarInfo(n); i.size = len(d); t.addfile(i, io.BytesIO(d))
+f("build/build-id.js", b"export default \"0123456789ab-wooprimed\";\n"); f("build/big", os.urandom(400000)); t.close()
+b = open(good, "rb").read(); open(cut, "wb").write(b[: len(b) * 6 // 10])' "$T/stg-good.tgz" "$T/stg-cut.tgz"
+  g=$(run_stage "$D" "$T/stg-good.tgz");        [ "$g" = "REACHED${nl}rc=0" ] || echo "FAIL stage: a good tarball must stage and return: got '$g'"
+  g=$(run_stage "$D" "$T/stg-cut.tgz");         [ "$g" = "rc=39" ] || echo "FAIL B3 stage: a cut tarball (tar fails, build-id.js already out) must stop the job with 39 under || : got '$g'"
+  g=$(run_stage "$D" "$T/stg-good.tgz" chown);  [ "$g" = "rc=39" ] || echo "FAIL B3 stage: a chown that fails must stop with 39: got '$g'"
+  g=$(run_stage "$D" "$T/stg-good.tgz" rm);     [ "$g" = "rc=39" ] || echo "FAIL B3 stage: an rm -rf that fails must stop with 39: got '$g'"
+  # B1: the site read back after a rollback
+  g=$(run_rb "$D" 0123456789ab-a 200 0123456789ab-a); [ "$g" = 0 ] || echo "FAIL rolled_back_ok: the old id and a 200 front page: want 0 got $g"
+  g=$(run_rb "$D" fedcba987654-a 200 0123456789ab-a); [ "$g" = 1 ] || echo "FAIL B1 rolled_back_ok: another build id is live after the rollback: want 1 got $g"
+  g=$(run_rb "$D" 0123456789ab-a 503 0123456789ab-a); [ "$g" = 1 ] || echo "FAIL B1 rolled_back_ok: the front page answers 503 after the rollback: want 1 got $g"
+  g=$(run_rb "$D" "" 200 0123456789ab-a);             [ "$g" = 1 ] || echo "FAIL B1 rolled_back_ok: the live id is not readable: want 1 got $g"
+  g=$(run_rb "$D" "" 200 "");                         [ "$g" = 1 ] || echo "FAIL B1 rolled_back_ok: an empty live id equals an empty old id and was accepted: want 1 got $g"
+  g=$(run_rb "$D" 0123456789ab-a 200 "");             [ "$g" = 1 ] || echo "FAIL B1 rolled_back_ok: no old id to compare with: want 1 got $g"
+  # the ALLOW_PLAIN_BUILD guard
+  for k in "pc1202a 0 0" "pc1202b 0 0" "pc1202c 0 43" "prod 0 43" "pc1202a 1 43" "pc1202b 1 43" "pc1202a 01 43"; do set -- $k
+    g=$(run_plain "$D" "$1" "${2:-}"); [ "$g" = "$3" ] || echo "FAIL plain_guard site '$1' BUILD '${2:-}': want $3 got $g"; done
+  g=$(run_plain "$D" "" 0); [ "$g" = 43 ] || echo "FAIL plain_guard: an empty site must be refused: got $g"
+  g=$(run_plain "$D" pc1202a ""); [ "$g" = 43 ] || echo "FAIL plain_guard: an empty BUILD must be refused: got $g"
+  # S1: a repeated build id; S2: one row per slug
+  g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\nb p2 bbbbbbbbbbbb\n'); [ "$g" = 0 ] || echo "FAIL ids_ok: two bundles with two ids: want 0 got $g"
+  g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\nb p2 aaaaaaaaaaaa\n'); [ "$g" != 0 ] || echo "FAIL S1 ids_ok: two slugs with the SAME build id were accepted"
+  g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\nb p1 bbbbbbbbbbbb\n'); [ "$g" != 0 ] || echo "FAIL ids_ok: a repeated slug was accepted"
+  g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\na p2 bbbbbbbbbbbb\n'); [ "$g" != 0 ] || echo "FAIL ids_ok: a line of another tier was accepted"
+  local r1='{"slug":"p1"}\n' r2='{"slug":"p2"}\n' rc='{"slug":"pc-known-bad"}\n'
+  g=$(run_rows "$D" "$r1$rc$r2$rc" p1 p2);  [ "$g" = 0 ] || echo "FAIL rows_ok: one row per slug and the control rows: want 0 got $g"
+  g=$(run_rows "$D" "$r1$rc" p1 p2);        [ "$g" != 0 ] || echo "FAIL S2 rows_ok: a plugin with no row was accepted"
+  g=$(run_rows "$D" "$r1$r2$r2$rc" p1 p2);  [ "$g" != 0 ] || echo "FAIL S2 rows_ok: a plugin with two rows was accepted"
+  g=$(run_rows "$D" "$r1$r2$rc" p1);        [ "$g" != 0 ] || echo "FAIL S2 rows_ok: a row of a plugin that is not this box's was accepted"
+  g=$(run_rows "$D" NOFILE p1);             [ "$g" != 0 ] || echo "FAIL S2 rows_ok: no rows file was accepted"
+  g=$(run_rows "$D" "$rc" p1);              [ "$g" != 0 ] || echo "FAIL S2 rows_ok: a file of control rows only was accepted"
 }
 
 suite() {  # suite <dir>: prints a FAIL line per check that does not hold
@@ -352,7 +446,32 @@ mutant P-pw-in-record       $P '"$OCV" "$BUILD" "$PRE_A" "$A_PREP_OUT"' '"$OCV" 
 mutant B6-id-form-any       $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='.*'"
 mutant B6-id-form-unanchored $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='[0-9a-f]{12}'"
 mutant B6-staged-id-unchecked $J 'id_form_ok "$id" || return 72; printf' 'printf'
-mutant B6-staged-id-wrong-tier $J 'local t=${1%%-*} id;' 'local t=a id;'
+mutant B6-read-id-any-tier    $J '$1 == t && $2 == s { print $3 }' '$2 == s { print $3 }'
+mutant B6-read-id-any-slug    $J '$1 == t && $2 == s { print $3 }' '$1 == t { print $3 }'
+mutant B1-dfo-no-upload       $J 'grep -Eq "${p}upload build " "$l" || return 1' 'true'
+mutant B1-dfo-no-rollback     $J 'grep -Eq "${p}ROLLING BACK (the code )?to " "$l" || return 1' 'true'
+mutant B4-dfo-kind-a-only     $J 'ROLLING BACK (the code )?to ' 'ROLLING BACK the code to '
+mutant B1-dfo-no-redeploy     $J 'grep -Eq "${p}re-deployed " "$l" || return 1' 'true'
+mutant B1-dfo-no-verify-line  $J '|^the new (worker )?build [^ ]+ did not go live in " "$l" || return 1' '|^the new (worker )?build [^ ]+ did not go live in |" "$l" || true'
+mutant B1-dfo-readback        $J "if grep -q 'did NOT read back' \"\$l\"; then return 1; fi" ':'
+mutant B1-dfo-did-not-record  $J "if grep -q 'did not record' \"\$l\"; then return 1; fi" ':'
+mutant B1-dfo-did-not-return  $J "if grep -q 'did not return to' \"\$l\"; then return 1; fi" ':'
+mutant B1-dfo-refused         $J "if grep -q 'REFUSED' \"\$l\"; then return 1; fi" ':'
+mutant B1-dfo-failed          $J "if grep -q 'FAILED' \"\$l\"; then return 1; fi" ':'
+mutant S1-dfo-not-redeployed  $J "if grep -q 'NOT re-deployed' \"\$l\"; then return 1; fi" ':'
+mutant S1-dfo-rollback-left   $J "if grep -q 'ROLLBACK LEFT' \"\$l\"; then return 1; fi" ':'
+mutant B1-rb-id-unchecked     $J 'if [ "$got" = "$want" ] && [ "$code" = 200 ]; then return 0; fi' 'if [ "$code" = 200 ]; then return 0; fi'
+mutant B1-rb-front-unchecked  $J 'if [ "$got" = "$want" ] && [ "$code" = 200 ]; then return 0; fi' 'if [ "$got" = "$want" ]; then return 0; fi'
+mutant B1-rb-no-old-id        $J '[ -n "$want" ] || return 1' ':'
+mutant B3-stage-tar-unchecked   $J '|| { log "CHECK: the build tarball did not extract ($1): STOP"; exit 39; }' ''
+mutant B3-stage-chown-unchecked $J '|| { log "CHECK: the staged build cannot be chowned ($1): STOP"; exit 39; }' ''
+mutant B3-stage-rm-unchecked    $J '|| { log "CHECK: the old build tree cannot be cleared ($1): STOP"; exit 39; }' ''
+mutant S1-ids-repeat-ok         $J ' || ids[$3]++' ''
+mutant S2-rows-any              $J 'sys.exit(0 if got == sorted(want) and len(set(want)) == len(want) else 1)' 'sys.exit(0)'
+mutant S2-rows-control-counted  $J 'got = [s for s in got if s != "pc-known-bad"]' 'pass'
+mutant PB-guard-site-any        $J 'case ${1-} in pc1202a|pc1202b) ;; *) return 43 ;; esac;' 'case ${1-} in *) ;; esac;'
+mutant PB-guard-build-any       $J '[ "${2-}" = 0 ] || return 43;' ''
+mutant S1-cache-shipped       $U 'tar -C "$APP" --exclude=build/cache -czf' 'tar -C "$APP" -czf'
 mutant B6-staged-id-newline-ok $J "[[ \$1 =~ \$re ]]; }" "[[ \"\${1%%\$'\\n'*}\" =~ \$re ]]; }"
 mutant N-packs-size-unchecked $U '-le 1048576 ]' '-le 99999999999 ]'
 mutant N-packs-no-oc-check    $U 'for p in oc st; do' 'for p in st; do'

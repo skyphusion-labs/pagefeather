@@ -38,7 +38,7 @@ sys.path.insert(0, HERE)
 import pc_lib as P  # noqa: E402
 
 BAD = (b"There has been a critical error", b"Fatal error", b"Parse error", b"could not be activated because it triggered a fatal")
-CONTROLS = ("classic-editor", "pc-known-bad")
+CONTROLS = ("classic-editor", "pc-known-bad")  # the default control set; --controls pc-known-bad is the one-plugin bundle (S2-ONE)
 CONTROL_EVERY = 10
 ALLOWED_HEADERS = ("x-wp-nonce",)  # the one header an executor may add (the REST nonce a page printed)
 TOKEN_ENVS = ("PC_OP_TOKEN", "PC_LOG_TOKEN", "CLOUDFLARE_API_TOKEN")  # a token in the environment must be in the values file
@@ -261,6 +261,8 @@ def main(argv):
     ap.add_argument("--out", required=True)
     ap.add_argument("--list", default=os.path.join(HERE, "pc-top.txt"))
     ap.add_argument("--only")
+    ap.add_argument("--controls", default=",".join(CONTROLS), help="the controls this run owes: both (default) or pc-known-bad alone (a bundle of one plugin plus the fixture, S2-ONE)")
+    ap.add_argument("--base-active", default="", help="slugs the base build keeps ACTIVE (WooCommerce on the pc1202 sites): not stray, never run as a plugin")
     ap.add_argument("--settle", type=int, default=15)
     a = ap.parse_args(argv)
     if "SPIKE_TOKEN" in os.environ:
@@ -294,9 +296,13 @@ def main(argv):
         expected = json.load(open(os.path.join(HERE, "..", "fixtures", "pc-known-bad", "EXPECTED.json")))
     except (OSError, ValueError, IndexError) as e:
         return refuse("plugin list or EXPECTED.json: %s" % type(e).__name__)
+    ctl = tuple(a.controls.split(","))
+    keep_on = tuple(x for x in a.base_active.split(",") if x)
+    if ctl not in (CONTROLS, ("pc-known-bad",)) or not all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", x) for x in keep_on) or any(x in CONTROLS for x in keep_on):
+        return refuse("--controls must be classic-editor,pc-known-bad or pc-known-bad; --base-active must be plain slugs that are not controls")
     byslug = {p["slug"]: p for p in plugins}
     pins = {p["slug"]: p for p in plugins}
-    want = [s for s in (a.only.split(",") if a.only else [p["slug"] for p in plugins]) if s in byslug and s not in CONTROLS]
+    want = [s for s in (a.only.split(",") if a.only else [p["slug"] for p in plugins]) if s in byslug and s not in ctl and s not in keep_on]
     if bool(a.events) == a.live:
         return refuse("exactly one of --events and --live")
     if a.live:
@@ -325,7 +331,7 @@ def main(argv):
     if not site.login(env.get("PC_ADMIN_USER", "admin"), pw):
         print("login failed; the identity is spent, install a new one (a site that needs a new password is a new site)", file=sys.stderr)
         return 2
-    stray = [s for s in not_proven_off(site.get("/wp-admin/plugins.php")["body"]) if s not in CONTROLS]
+    stray = [s for s in not_proven_off(site.get("/wp-admin/plugins.php")["body"]) if s not in CONTROLS and s not in keep_on]
     if stray:
         print("refused: %d plugin(s) are not shown as off before the run; this site cannot be used: throw it away and make a new one with a new identity" % len(stray), file=sys.stderr)
         return 2
@@ -346,8 +352,8 @@ def main(argv):
         if P.read_build_id(site, a.tier) != build:  # between windows only: the site must still be the build the run started on
             print("BUILD ID NOT READ or CHANGED (%s); the rows since the last good control are not published" % label, file=sys.stderr)
             return False, []
-        got = [window(s) for s in CONTROLS]
-        good, why = P.controls_ok([p for _, p in got], expected)
+        got = [window(s) for s in ctl]
+        good, why = P.controls_ok([p for _, p in got], expected, need=ctl)
         if not good:
             print("CONTROLS WRONG (%s), the rows since the last good control are not published:\n  %s" % (label, "\n  ".join(why)), file=sys.stderr)
         return good, [r for r, _ in got]
