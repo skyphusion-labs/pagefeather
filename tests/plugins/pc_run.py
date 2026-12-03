@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
 """Sprint pc1202 per-plugin runner (#1649 item 2). Use on a pc1202 THROWAWAY only, from the throwaway box (TM-PC1202).
 
-    PC_BASE=https://<throwaway> PC_ADMIN_PASSWORD=... PC_BUILD_ID=<read back from the live site> \\
-      python3 -I tests/plugins/pc_run.py --tier b-dosql|a --events <events.jsonl> --work <dir> --out <dir> [--only a,b]
+    PC_BASE=https://<throwaway> PC_ZONE=<our zone> PC_ADMIN_PASSWORD=... PC_BUILD_ID=<read back from the live site> \\
+    PC_SECRET_VALUES_FILE=<values> \\
+      python3 -I tests/plugins/pc_run.py --tier b-dosql|a --events <events.jsonl> --identity <record> --work <dir> --out <dir> [--only a,b]
 
 The protocol (epic #1649, with ruling D1): the plugin is already in the build (PLUGINS= through fetch.sh), so step 1
 is not here. For each plugin, one at a time: (2) activate in wp-admin; (3) load the dashboard, the plugin's own settings
 page, the front page, and the one feature if this file has an executor for it; (4) read the site's own events in the
-plugin's window; (5) deactivate and confirm the site answers as before. The two controls run first (classic-editor,
-pc-known-bad). If either is wrong, no row is published and the exit is 3.
+plugin's window; (5) deactivate and confirm the site answers as before.
+
+Controls (RV-1653 B3). The two controls (classic-editor, pc-known-bad) run first, again after every 10 plugins, and last.
+A control passes only on its exact expected evidence (pc_lib.controls_ok): read back as present in the build, a live event
+reader in its window, the fixture's own php-fatal (file and line) and, on b-dosql, its SQL event. When a control is wrong the
+run stops with exit 3; the rows since the last good control are dropped, and only rows confirmed by a good control are
+published. Every window must hold at least one line of the site's own log (the reader liveness check): a window with none
+is `not classified`, never `works`.
+
+What leaves (RV-1653 B1, B2): fixed columns only (pc_lib.make_row, validated field by field against the pins), then masked
+by value and scanned independently. The values file (PC_SECRET_VALUES_FILE) is REQUIRED and must hold the admin password,
+every token in use and one value per credential class. What does not leave: the private evidence file in --work (event
+text, call ids, files, steps), which is never in the publish list.
 
 Rules that are code, not habit (each has a test in pc_test.py):
-  - x-spike-token is sent only by Site.req(op=True) to a /_ path (pc_lib.header_for), never in a plugin window, and the
-    runner refuses to start with SPIKE_TOKEN in its environment (break_lib sends it on every request; this runner
-    does not use break_lib);
+  - x-spike-token is sent only by Site.req(op=True) to an exact /_ route (pc_lib.OP_ROUTES), never while a plugin window
+    is open; this runner holds no operator token, and refuses to start with SPIKE_TOKEN in its environment;
   - events are read from a JSONL export of the site's own log lines (key `m`; each line has ts in ms), in the window;
-  - what leaves: an allowlist of text files, masked by value, then a canary-proved scan (pc_lib.publish_files).
-Events: the live reader (the Workers log API with the log-read token, item 4) is NOT here; it writes the same
-JSONL. PHP warnings in plugin code are read only if the export carries them as events: not measured on this engine."""
+  - the admin password is given to wp-login.php once per identity record, on a site with no plugin active but the controls.
+Events: the live reader (the Workers log API with the log-read token) is pc_events.py; it writes the same JSONL."""
 import argparse, datetime, http.cookiejar, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +36,8 @@ import pc_lib as P  # noqa: E402
 
 BAD = (b"There has been a critical error", b"Fatal error", b"Parse error", b"could not be activated because it triggered a fatal")
 CONTROLS = ("classic-editor", "pc-known-bad")
+CONTROL_EVERY = 10
+TOKEN_ENVS = ("PC_OP_TOKEN", "PC_LOG_TOKEN", "CLOUDFLARE_API_TOKEN")  # a token in the environment must be in the values file
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -34,15 +46,22 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Site:
-    """One throwaway. Cookie login only for the plugin window. The operator token is held here and used for op=True."""
+    """One throwaway. Cookie login only for the plugin window. A token, if one is given, is used only for op=True
+    requests, and those are refused while a plugin window is open."""
 
     def __init__(self, base, op_token=None):
         self.base = base.rstrip("/")
         self._op = op_token
+        self.window = False
         self.jar = http.cookiejar.CookieJar()
         self.o = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar), NoRedirect)
 
+    def cookie_values(self):
+        return [c.value for c in self.jar if c.value]
+
     def req(self, path, data=None, op=False, timeout=120):
+        if op and self.window:
+            raise RuntimeError("an operator request in a plugin window: refused (MUST 4)")
         h = {"User-Agent": "pc1202-harness"}
         h.update(P.header_for(path, self._op if op else None))
         if isinstance(data, dict):
@@ -82,6 +101,15 @@ def plugin_row(html, slug):
     return m.group(1) if m else None
 
 
+def active_slugs(html):
+    """Every slug on plugins.php that has a deactivate link."""
+    out = []
+    for m in re.finditer(rb'<tr[^>]*data-slug="([a-z0-9-]+)"[^>]*>(.*?)</tr>', html, re.S):
+        if action_link(m.group(2), "deactivate"):
+            out.append(m.group(1).decode())
+    return out
+
+
 def action_link(row, action):
     m = re.search(rb'href="([^"]*action=' + action.encode() + rb'[^"]*)"', row or b"")
     if not m:
@@ -107,51 +135,60 @@ def feature_classic_editor(site):
 FEATURES = {"classic-editor": feature_classic_editor}
 
 
-def run_plugin(site, plugin, events_fn, tier, build_id, settle=15):
-    """Steps 2 to 5 for one plugin. Returns (row, window_start_ms, window_end_ms)."""
+def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None):
+    """Steps 2 to 5 for one plugin. Returns (row, private). The row is the published shape; private holds what stays on the
+    box: steps, the full event list, whether the plugin was listed, whether the event reader was alive in the window."""
     slug = plugin["slug"]
     steps = {k: "not-run" for k in ("activate", "dashboard", "settings", "front", "feature", "deactivate", "after")}
-    t0 = int(time.time() * 1000)
-    page = site.get("/wp-admin/plugins.php")
-    row = plugin_row(page["body"], slug)
-    link = action_link(row, "activate")
-    if link is None:
-        steps["activate"] = "fail"  # not listed: the build did not carry it, or the page broke
-    else:
-        r = site.get(link)
+    site.window = True
+    try:
+        t0 = int(time.time() * 1000)
+        page = site.get("/wp-admin/plugins.php")
+        row = plugin_row(page["body"], slug)
+        listed = row is not None
+        link = action_link(row, "activate")
+        if link is None:
+            steps["activate"] = "fail"  # not listed, or already active: nothing to run
+        else:
+            r = site.get(link)
+            pg = site.get("/wp-admin/plugins.php")
+            now = plugin_row(pg["body"], slug)
+            active = now is not None and action_link(now, "deactivate") is not None
+            steps["activate"] = "ok" if (active and not any(b in r["body"] + pg["body"] for b in BAD)) else "fail"
+            if active and res:
+                res.add("plugin-active", slug)
+        if steps["activate"] == "ok":
+            steps["dashboard"] = "ok" if ok(site.get("/wp-admin/"), True) else "fail"
+            s = settings_link(plugin_row(site.get("/wp-admin/plugins.php")["body"], slug))
+            steps["settings"] = ("ok" if ok(site.get(s), True) else "fail") if s else "not-run"
+            steps["front"] = "ok" if ok(site.get("/?pc=" + uuid.uuid4().hex[:8])) else "fail"
+            ex = FEATURES.get(slug)
+            if ex:
+                try:
+                    steps["feature"] = "ok" if ex(site) else "fail"
+                except Exception:
+                    steps["feature"] = "fail"
         pg = site.get("/wp-admin/plugins.php")
-        now = plugin_row(pg["body"], slug)
-        active = now is not None and action_link(now, "deactivate") is not None
-        steps["activate"] = "ok" if (active and not any(b in r["body"] + pg["body"] for b in BAD)) else "fail"
-    if steps["activate"] == "ok":
-        steps["dashboard"] = "ok" if ok(site.get("/wp-admin/"), True) else "fail"
-        s = settings_link(plugin_row(site.get("/wp-admin/plugins.php")["body"], slug))
-        steps["settings"] = ("ok" if ok(site.get(s), True) else "fail") if s else "not-run"
-        steps["front"] = "ok" if ok(site.get("/?pc=" + uuid.uuid4().hex[:8])) else "fail"
-        ex = FEATURES.get(slug)
-        if ex:
-            try:
-                steps["feature"] = "ok" if ex(site) else "fail"
-            except Exception:
-                steps["feature"] = "fail"
-        pg = site.get("/wp-admin/plugins.php")
-        d = action_link(plugin_row(pg["body"], slug), "deactivate")
+        d = action_link(plugin_row(pg["body"], slug), "deactivate")  # also after a failed step: a plugin left active is a leak
         if d:
             site.get(d)
             after = site.get("/wp-admin/plugins.php")
             steps["deactivate"] = "ok" if action_link(plugin_row(after["body"], slug), "activate") else "fail"
-    else:
-        # a failed activation: the site must still answer as before (step 5)
-        pass
-    steps["after"] = "ok" if (ok(site.get("/wp-admin/"), True) and ok(site.get("/?pc=" + uuid.uuid4().hex[:8]))) else "fail"
-    time.sleep(settle)  # the log export lags the request
-    t1 = int(time.time() * 1000)
+        steps["after"] = "ok" if (ok(site.get("/wp-admin/"), True) and ok(site.get("/?pc=" + uuid.uuid4().hex[:8]))) else "fail"
+        time.sleep(settle)  # the log export lags the request
+        t1 = int(time.time() * 1000)
+    finally:
+        site.window = False
     ev = events_fn(t0, t1)
-    return P.make_row(plugin, tier, build_id, datetime.datetime.utcnow().strftime("%Y-%m-%d"), steps, ev), t0, t1
+    alive = len(ev) > 0  # the harness made requests in this window: a window with no line of the site's own log is a dead reader
+    date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    prow = P.make_row(plugin, tier, build_id, date, steps, ev, reader_alive=alive, listed=listed)
+    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "events": ev, "t0": t0, "t1": t1, "row": prow}
 
 
 def file_events(path):
-    """events_fn over a JSONL export of the site's own log lines. Each line: ts (ms) and the event fields (key m)."""
+    """events_fn over a JSONL export of the site's own log lines. Each line: ts (ms) and the event fields (key m).
+    Every line of the window is returned, ours or not: that is what proves the reader is alive."""
     def fn(t0, t1):
         out = []
         for line in open(path, errors="replace"):
@@ -175,10 +212,27 @@ def read_list(path):
     return out
 
 
+def refuse(msg):
+    print("refused: " + msg, file=sys.stderr)
+    return 2
+
+
+def zone_ok(base, zone):
+    """N3: https and our zone, the first label starts with pc1202. PC_ALLOW_LOCAL=1 (tests only) allows http on *.localhost."""
+    u = urllib.parse.urlsplit(base)
+    host = u.hostname or ""
+    if not host.split(".")[0].startswith("pc1202"):
+        return False
+    if os.environ.get("PC_ALLOW_LOCAL") == "1" and host.endswith(".localhost"):
+        return True
+    return u.scheme == "https" and bool(zone) and host.endswith("." + zone)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--tier", required=True, choices=P.TIERS)
     ap.add_argument("--events", required=True)
+    ap.add_argument("--identity", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--list", default=os.path.join(HERE, "pc-top.txt"))
@@ -186,52 +240,98 @@ def main(argv):
     ap.add_argument("--settle", type=int, default=15)
     a = ap.parse_args(argv)
     if "SPIKE_TOKEN" in os.environ:
-        print("refused: SPIKE_TOKEN is in the environment; the plugin window must not carry the operator token (MUST 4)", file=sys.stderr)
-        return 2
-    base, pw, build = os.environ.get("PC_BASE", ""), os.environ.get("PC_ADMIN_PASSWORD", ""), os.environ.get("PC_BUILD_ID", "")
+        return refuse("SPIKE_TOKEN is in the environment; the plugin window must not carry the operator token (MUST 4)")
+    env = os.environ
+    base, pw, build = env.get("PC_BASE", ""), env.get("PC_ADMIN_PASSWORD", ""), env.get("PC_BUILD_ID", "")
     if not (base and pw and build):
-        print("refused: PC_BASE, PC_ADMIN_PASSWORD and PC_BUILD_ID (read back from the live site) are all needed", file=sys.stderr)
-        return 2
-    host = urllib.parse.urlsplit(base).hostname or ""
-    if not host.split(".")[0].startswith("pc1202"):
-        print("refused: the site name must start with pc1202", file=sys.stderr)
-        return 2
-    os.makedirs(a.work, mode=0o700, exist_ok=True)
-    res = P.Resources(os.path.join(a.work, "resources.jsonl"))
-    site = Site(base, os.environ.get("PC_OP_TOKEN"))
-    if not site.login(os.environ.get("PC_ADMIN_USER", "admin"), pw):
+        return refuse("PC_BASE, PC_ADMIN_PASSWORD and PC_BUILD_ID (read back from the live site) are all needed")
+    if not P.BUILD_ID_RE.fullmatch(build):
+        return refuse("PC_BUILD_ID is not a build id (build-id.sh format)")
+    if not zone_ok(base, env.get("PC_ZONE", "")):
+        return refuse("the site must be https, in PC_ZONE, with a name that starts with pc1202")
+    host = urllib.parse.urlsplit(base).hostname
+    vf = env.get("PC_SECRET_VALUES_FILE")
+    if not vf:
+        return refuse("PC_SECRET_VALUES_FILE is required (the admin password, every token in use, one value per credential class)")
+    try:
+        values = P.R.load_values(vf)
+        P.check_values(values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)])
+    except (OSError, ValueError) as e:
+        return refuse("values file: %s" % e)
+    try:
+        rec = json.load(open(a.identity))
+    except (OSError, ValueError):
+        return refuse("--identity must be the record that pc_lib.py identity wrote")
+    if rec.get("source") != P.IDENTITY_SOURCE or rec.get("site") != host.split(".")[0] or rec.get("login_used") is not False:
+        return refuse("the identity record is not for this site, or its login is already used (install a new identity)")
+    work, out = os.path.realpath(a.work), os.path.realpath(a.out)
+    if work == out or out.startswith(work + os.sep) or work.startswith(out + os.sep):
+        return refuse("--out and --work must be separate directories, neither inside the other")
+    os.makedirs(work, mode=0o700, exist_ok=True)
+    os.chmod(work, 0o700)
+    res = P.Resources(os.path.join(work, "resources.jsonl"), values)
+    res.add("run", host.split(".")[0])
+    site = Site(base)
+    if not site.login(env.get("PC_ADMIN_USER", "admin"), pw):
         print("login failed", file=sys.stderr)
         return 2
-    plugins = [p for p in read_list(a.list)] + [{"slug": "pc-known-bad", "version": "1.0.0", "sha": "", "group": "control"}]
+    rec["login_used"] = True
+    with open(a.identity, "w") as f:
+        json.dump(rec, f, sort_keys=True)
+        f.write("\n")
+    stray = [s for s in active_slugs(site.get("/wp-admin/plugins.php")["body"]) if s not in CONTROLS]
+    if stray:
+        print("refused: a plugin is active before the run (%d); deactivate it and install a new identity" % len(stray), file=sys.stderr)
+        return 2
+    plugins = read_list(a.list) + [{"slug": "pc-known-bad", "version": "1.0.0", "sha": "", "group": "control"}]
     byslug = {p["slug"]: p for p in plugins}
-    want = [s for s in (a.only.split(",") if a.only else [p["slug"] for p in plugins]) if s in byslug]
-    order = list(CONTROLS) + [s for s in want if s not in CONTROLS]
+    pins = {p["slug"]: p for p in plugins}
+    want = [s for s in (a.only.split(",") if a.only else [p["slug"] for p in plugins]) if s in byslug and s not in CONTROLS]
+    expected = json.load(open(os.path.join(HERE, "..", "fixtures", "pc-known-bad", "EXPECTED.json")))
     events = file_events(a.events)
-    rows = []
-    rowfile = os.path.join(a.work, "rows.jsonl")
-    open(rowfile, "w").close()
-    for slug in order:
-        row, t0, t1 = run_plugin(site, byslug[slug], events, a.tier, build, a.settle)
-        rows.append(row)
-        with open(rowfile, "a") as f:
-            f.write(json.dumps(row, sort_keys=True) + "\n")
-        print("%-40s %-9s %s" % (slug, row["verdict"], row["cause"] or "-"), file=sys.stderr)
-        if slug == CONTROLS[-1]:
-            expected = json.load(open(os.path.join(HERE, "..", "fixtures", "pc-known-bad", "EXPECTED.json")))
-            good, why = P.controls_ok(rows, expected)
+    evfile = os.path.join(work, "evidence.jsonl")  # PRIVATE: never in the publish list
+    fd = os.open(evfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.close(fd)
+
+    def window(slug):
+        row, priv = run_plugin(site, byslug[slug], events, a.tier, build, a.settle, res)
+        with open(evfile, "a") as f:
+            f.write(json.dumps(priv, sort_keys=True, default=str) + "\n")
+        print("%-40s %-14s %s" % (slug, row["verdict"], row["cause"] or "-"), file=sys.stderr)
+        return row, priv
+
+    def controls(label):
+        got = [window(s) for s in CONTROLS]
+        good, why = P.controls_ok([p for _, p in got], expected)
+        if not good:
+            print("CONTROLS WRONG (%s), the rows since the last good control are not published:\n  %s" % (label, "\n  ".join(why)), file=sys.stderr)
+        return good, [r for r, _ in got]
+
+    confirmed, pending, last_controls = [], [], []
+
+    def finish(code):
+        if not last_controls:
+            return code  # no good control ever: nothing is published
+        P.publish_rows(confirmed + last_controls, pins, a.out, values + [c for c in site.cookie_values() if len(c) >= 12], [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)])
+        return code
+
+    good, last = controls("start")
+    if not good:
+        return 3
+    last_controls = last
+    for i, slug in enumerate(want, 1):
+        row, _ = window(slug)
+        pending.append(row)
+        if i % CONTROL_EVERY == 0 and i != len(want):
+            good, last = controls("after %d plugins" % i)
             if not good:
-                print("CONTROLS WRONG, no row is published:\n  " + "\n  ".join(why), file=sys.stderr)
-                return 3
-    secrets_ = [pw, os.environ.get("PC_OP_TOKEN", "")]
-    extra = os.environ.get("PC_SECRET_VALUES_FILE")
-    if extra:
-        secrets_ += R_load(extra)
-    P.publish_files([rowfile], a.out, secrets_)
-    return 0
-
-
-def R_load(path):
-    return P.R.load_values(path)
+                return finish(3)
+            confirmed, pending, last_controls = confirmed + pending, [], last
+    good, last = controls("end")
+    if not good:
+        return finish(3)
+    confirmed, pending, last_controls = confirmed + pending, [], last
+    return finish(0)
 
 
 if __name__ == "__main__":
