@@ -278,6 +278,11 @@ jobs:
           bash tests/fixtures/tests/theme-unit-test.sh
           # fetch.sh (#457): THEMES, the unpinned-slug refusal, the SHA, link and parent-theme refusals.
           bash tests/plugins/fetch-test.sh
+          # pc1202 harness (#1649): classifier and cause order, the operator token on /_ paths only, masking and the canary scan, the known-bad fixture's gate, and the runner against a fake WordPress.
+          python3 -I tests/plugins/pc_test.py
+          # pc1202 live event reader (fixture replies, no live call) and the early-cut feature executors (canned pages).
+          python3 -I tests/plugins/pc_events_test.py
+          python3 -I tests/plugins/pc_features_test.py
       - name: Conformance content and runner, offline (#759)
         # prepare-content.sh against stub git repos, into the real deploy/import/content.sh; runner.py
         # against a stub WordPress: the throwaway marker, the deny list, the #761 Basic stop, the cache
