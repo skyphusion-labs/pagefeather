@@ -29,7 +29,7 @@ O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); f
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"
 exec >> "$RAW" 2>&1
 SITE_WP=${SITE_WP:-hb1202c}; SITE_WC=${SITE_WC:-hb1202d}
-ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
+SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
 log() { echo "$(date -u +%FT%TZ) $*"; }
 addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learned mid-run, masked by value at the end
 regname() { grep -qx "$2" "$ROOT/reg.$1" 2>/dev/null || echo "$2" >> "$ROOT/reg.$1"; }   # regname <site> <output name>: a name only, never a value
@@ -75,6 +75,8 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     for s in $ADDED; do echo "cron_interval_ms site $s (read back from the deploy record): $(cron_readback "$s")"; done
     [ -n "$ADDED" ] || echo "cron_interval_ms: no site was added, nothing to read back"
     if [ -n "$PRESEED_RAN" ]; then echo "preseed: ran on $PRESEED_RAN, a seed with NO store reset first"; else echo "preseed: none ran"; fi
+    echo "sample store (wp arm, site $SITE_WP): $SAMPLE_STATUS"
+    [ ! -f "$O/sample-store-c.log" ] || grep -a '^  \(ok\|FAIL\) ' "$O/sample-store-c.log" | sed 's/^/  sample readback:/'
     for arm in wp wc wc-api; do
       local rep=$O/report-$arm.json
       if [ -s "$rep" ]; then
@@ -147,6 +149,16 @@ finalize() {
   mv "$ROOT/out.tgz.tmp" "$OUT/out.tgz"
   log "finalize ok: redacted, allowlisted, scanned with a control, tar scanned (not in job.log, which was copied before this line)"
   exit "$rc"
+}
+load_sample() {  # load_sample <site>: the sample store into <site>; returns non-zero on any failure (#1656)
+  # The path is captured HERE, before deploy/wfp/lib.sh is sourced: lib.sh sets its own ROOT (the repo root), and a
+  # $ROOT written after the source pointed at a file that is not there, so the load never ran on the fixture.
+  local sample=$ROOT/sample-store.sql.gz
+  ( cd "$PFD" && . deploy/wfp/lib.sh && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
+  local rc=$?
+  log "sample_store_c_exit:$rc"
+  if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1 (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; fi
+  return $rc
 }
 trap finalize EXIT
 # shellcheck disable=SC1090
@@ -252,9 +264,11 @@ preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test p
 # ---- wp on $SITE_WP (sample store) ----
 bash $C/vps-run.sh install wp "$ROOT/work-wp" > $O/install-wp.log 2>&1; log "install_wp_exit:$?"
 if addsite "$SITE_WP" "wp wc"; then
-  ( cd "$PFD" && . deploy/wfp/lib.sh && SAMPLE_STORE=$ROOT/sample-store.sql.gz tests/fixtures/load-sample-store.sh "$SITE_WP" ) > $O/sample-store-c.log 2>&1
-  log "sample_store_c_exit:$?"
-  runarm wp "$SITE_WP" wp "SEED_X=1"
+  if load_sample "$SITE_WP"; then
+    runarm wp "$SITE_WP" wp "SEED_X=1"
+  else
+    log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"
+  fi
 fi
 # ---- wc and wc-api on $SITE_WC (fresh store) ----
 bash $C/vps-run.sh install wc "$ROOT/work-wc" > $O/install-wc.log 2>&1; log "install_wc_exit:$?"
