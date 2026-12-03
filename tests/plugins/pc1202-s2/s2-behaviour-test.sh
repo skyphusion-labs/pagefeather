@@ -1,0 +1,365 @@
+#!/bin/bash
+# BEHAVIOUR tests of the pc1202 s2 job scripts (ernst RV2-CREDS-LATE B4, and the kind a rulings). It RUNS the real function text of the
+# scripts (the lines between "# BEGIN x" and "# END x" markers are extracted and evaluated), on real tarballs and on shim tools that die
+# on a closed pipe like GNU tar and unzip do. A grep for message text is not a test; the stage lines of the scripts are the subject.
+# Every guard then gets a MUTANT (one real edit in a copy of the scripts) that must turn the suite RED, and the unmutated copy must stay
+# GREEN. Limit, stated: this proves the shell logic on this machine, not GNU tar or unzip on Ubuntu, a real MySQL, or the live sites.
+#   bash tests/plugins/pc1202-s2/s2-behaviour-test.sh [dir]
+set -u
+D=${1:-$(cd "$(dirname "$0")" && pwd)}
+fails=0
+ok() { echo "  ok   $1"; }
+bad() { echo "  FAIL $1" >&2; fails=$((fails + 1)); }
+T=$(mktemp -d "${TMPDIR:-/tmp}/s2beh.XXXXXX"); trap 'rm -rf "$T"' EXIT
+extract() { sed -n "/# BEGIN $2/,/# END $2/p" "$1"; }
+
+cat > "$T/mk.py" <<'PYEOF'
+import io, sys, tarfile
+out, kind = sys.argv[1:3]
+t = tarfile.open(out, "w:gz")
+def f(name, data=b"x"):
+    i = tarfile.TarInfo(name); i.size = len(data); t.addfile(i, io.BytesIO(data))
+def link(name, target, hard=False):
+    i = tarfile.TarInfo(name); i.type = tarfile.LNKTYPE if hard else tarfile.SYMTYPE; i.linkname = target; t.addfile(i)
+def d(name):
+    i = tarfile.TarInfo(name); i.type = tarfile.DIRTYPE; i.mode = 0o755; t.addfile(i)
+{"clean": lambda: d("build"), "symlink-first": lambda: link("build/evil", "/etc/passwd"), "hardlink-first": lambda: link("build/h", "build/x", True),
+ "many-links": lambda: [link("build/l%d" % i, "x%d" % i) for i in range(25)],
+ "outside-first": lambda: f("evil/index.js"), "dotdot-first": lambda: f("build/../x"), "abs-first": lambda: f("/etc/x")}[kind]()
+for i in range(30000): f("build/f%d" % i)
+t.close()
+PYEOF
+cat > "$T/mut.py" <<'PYEOF'
+import sys
+# mut.py <file> <old> <new>   |   mut.py --block <file> <name> <replacement file>: ONE edit, proved to occur once
+if sys.argv[1] == "--block":
+    p, name, rf = sys.argv[2:5]; s = open(p).read()
+    a = s.index("# BEGIN " + name); b = s.index("# END " + name) + len("# END " + name)
+    open(p, "w").write(s[:a] + open(rf).read().rstrip("\n") + s[b:]); sys.exit(0)
+p, old, new = sys.argv[1:4]; s = open(p).read()
+if s.count(old) != 1: print("NOT LOADED: edit text occurs %d times" % s.count(old)); sys.exit(1)
+open(p, "w").write(s.replace(old, new))
+PYEOF
+mkdir -p "$T/tgz" "$T/sh"
+for k in clean symlink-first hardlink-first many-links outside-first dotdot-first abs-first; do python3 -I "$T/mk.py" "$T/tgz/$k.tgz" "$k"; done
+
+# shims that DIE on a closed pipe (GNU tar and unzip do; the tar on a Mac does not), print 100000 lines, and may fail at the end
+cat > "$T/sh/tar" <<'SHEOF'
+#!/usr/bin/env python3
+import os, signal, sys
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+mode = os.environ.get("SHIM_MODE", "clean"); v = "v" in sys.argv[1]
+line = lambda n: ("-rw-r--r-- 0/0 1 2026-01-01 00:00 " + n) if v else n
+if mode == "ctl-link" and v: print("lrwxrwxrwx 0/0 0 2026-01-01 00:00 build/e\x1b[31m\x01x -> t\x07")
+print(line("evil/index.js" if mode == "evil-first" else "build/x"))
+for i in range(100000): print(line("build/f%d" % i))
+sys.stdout.flush(); sys.exit(2 if mode == "fail" or (mode == "fail-list" and not v) or (mode == "fail-verbose" and v) else 0)
+SHEOF
+cat > "$T/sh/unzip" <<'SHEOF'
+#!/usr/bin/env python3
+import os, signal, sys
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+mode = os.environ.get("SHIM_MODE", "all")
+head = [] if mode == "no-known" else ["plugins/pc-known-bad/x.php"]
+for n in head + ["plugins/a/x.php", "plugins/b/x.php"]: print("      10  2026-01-01 00:00   " + n)
+for i in range(100000): print("      10  2026-01-01 00:00   wordpress/f%d" % i)
+sys.stdout.flush(); sys.exit(9 if mode == "fail" else 0)
+SHEOF
+cat > "$T/sh/mysql" <<'SHEOF'
+#!/bin/bash
+echo "ARGV $*" >> "$SH_LOG"
+case "$*" in
+  *information_schema*) printf '%s\n' "${APRE_PREFIX-wp_}";;
+  *COUNT*) printf '%s\n' "${APRE_ORDERS-900}";;
+  *) cat > "$SH_DIR/stdin.sql"; printf '%s\n' "${IDENT_ROWS-1}";;
+esac
+SHEOF
+cat > "$T/sh/curl" <<'SHEOF'
+#!/bin/bash
+echo "CURL $*" >> "$SH_LOG"
+case "$*" in
+  *wc/store/v1/products*) printf 'HTTP/2 200\r\nx-wp-total: %s\r\n\r\n' "${APRE_PRODUCTS-2609}";;
+  */_cron-build*) [ -n "${BUILD_FAIL:-}" ] && exit 22; echo '{"worker":"abc-123"}';;
+  */_build*) echo '{"build":"abc-123"}';;
+  *op=install*) [ "${OCV_INSTALL:-ok}" = fail ] && exit 22; echo "${OCV_INSTALL:-ok}" > "$SH_DIR/ocv"; echo '{"ok":true}';;
+  *op=status*) case "$(cat "$SH_DIR/ocv" 2>/dev/null || echo none)" in
+      ok) echo '{"ok":true,"table":true,"triggers":["a","b","c"],"complete":true}';;
+      partial) echo '{"ok":true,"table":true,"triggers":["a","b"],"complete":false}';;
+      two) echo '{"ok":true,"table":true,"triggers":["a","b"],"complete":true}';;
+      *) echo '{"ok":true,"table":false,"triggers":[],"complete":false}';; esac;;
+  *) exit 22;;
+esac
+SHEOF
+chmod +x "$T/sh/"*
+
+run_tgz() {  # run_tgz <dir> <tgz> [shim]: the return code of the REAL tgz_check, under the job's own set -euo pipefail
+  ( set -euo pipefail; [ -z "${3:-}" ] || PATH="$T/sh:$PATH"
+    eval "$(extract "$1/pc1202-s2-job.sh" tgzcheck)"; w=$(mktemp -d "$T/w.XXXXXX"); rc=0; tgz_check "$2" "$w" > /dev/null || rc=$?; echo "$rc" )
+}
+run_tgz_out() {  # run_tgz_out <dir> <tgz> [shim]: what the REAL tgz_check prints (pc1202s2c: it must name the entries it refuses)
+  ( set -euo pipefail; [ -z "${3:-}" ] || PATH="$T/sh:$PATH"
+    eval "$(extract "$1/pc1202-s2-job.sh" tgzcheck)"; w=$(mktemp -d "$T/w.XXXXXX"); tgz_check "$2" "$w" || true )
+}
+run_deref() {  # run_deref <dir> <case>: "<rc> <links left> <content check>" of the REAL deref_links on a build/ tree made for that case
+  ( set -u; A=$(mktemp -d "$T/dr.XXXXXX"); mkdir -p "$A/build/cache/up/src" "$A/build/cache/up/pkg/wp"; echo real > "$A/build/cache/up/src/f.php"; echo top > "$A/build/top"
+    case "$2" in
+      dirlink)  ln -s ../../src/ "$A/build/cache/up/pkg/wp/database"; ln -s f.php "$A/build/cache/up/src/inner";;  # a link inside the target too
+      filelink) ln -s ../src/f.php "$A/build/cache/up/pkg/g.php";;
+      chain)    ln -s ../src "$A/build/cache/up/pkg/l1"; ln -s l1 "$A/build/cache/up/pkg/l2";;
+      nolink)   ;;
+      outside)  mkdir -p "$A/out"; echo secret > "$A/out/s"; ln -s ../out/s "$A/build/leak";;
+      abs)      mkdir -p "$A/out"; echo secret > "$A/out/s"; ln -s "$A/out" "$A/build/abs";;
+      dangling) ln -s nowhere "$A/build/d";;
+      loop)     ln -s b "$A/build/a"; ln -s a "$A/build/b";;
+      parent)   ln -s .. "$A/build/cache/up/self";;
+    esac
+    eval "$(extract "$1/pc1202-s2-untrusted.sh" derefcheck)"; rc=0; deref_links "$A/build" > /dev/null || rc=$?
+    echo "$rc $(find "$A/build" -type l | wc -l | tr -d ' ') $(cat "$A/build/cache/up/pkg/wp/database/f.php" "$A/build/cache/up/pkg/g.php" "$A/build/cache/up/pkg/l2/f.php" 2> /dev/null | tr '\n' ',')" )
+}
+run_zip() {  # run_zip <dir> <slugs>
+  ( set -euo pipefail; PATH="$T/sh:$PATH"; W=$(mktemp -d "$T/z.XXXXXX")
+    eval "$(extract "$1/pc1202-s2-untrusted.sh" zipcheck)"; rc=0; zip_check x.zip "$2" > /dev/null || rc=$?; echo "$rc" )
+}
+run_packs() {  # run_packs <dir> <case>: the return code of the REAL packs_check on an app tree built for that case
+  ( set -euo pipefail; A=$(mktemp -d "$T/pk.XXXXXX"); id=pcid; mkdir -p "$A/build/public/_pf/$id"
+    python3 -I -c 'import sys, zipfile; [zipfile.ZipFile(f, "w").close() for f in sys.argv[1:]]' "$A/build/site.zip" "$A/build/opcache.zip" "$A/build/public/_pf/$id/oc-1.zip" "$A/build/public/_pf/$id/st-1.zip"
+    case "$2" in
+      good) ;;
+      edge-1mib) head -c 1048576 /dev/zero > "$A/build/site.zip";;
+      big-site) head -c 1048577 /dev/zero > "$A/build/site.zip";;
+      big-opcache) head -c 5000000 /dev/zero > "$A/build/opcache.zip";;
+      no-site) rm "$A/build/site.zip";;
+      no-opcache) rm "$A/build/opcache.zip";;
+      no-dir) rm -rf "$A/build/public/_pf/$id";;
+      no-oc) rm "$A/build/public/_pf/$id/oc-1.zip";;
+      no-st) rm "$A/build/public/_pf/$id/st-1.zip";;
+    esac
+    eval "$(extract "$1/pc1202-s2-untrusted.sh" packcheck)"; rc=0; packs_check "$A" "$id" > /dev/null || rc=$?; echo "$rc" )
+}
+run_bid() {  # run_bid <dir> <code>: the REAL buildid block of the job (id_form_ok, staged_id) with read_id over a made build-ids.txt; prints rc then the output
+  ( set -uo pipefail; HOMEJ=$T/hj; mkdir -p "$HOMEJ"
+    printf 'a %s\nb %s\n' "${BID_A-0123456789ab-a-e0123abcd}" "${BID_B-fedcba987654-wpcli-c01234567-wooprimed}" > "$HOMEJ/build-ids.txt"
+    read_id() { awk -v t="$1" '$1==t {print $2}' "$HOMEJ/build-ids.txt"; }
+    eval "$(extract "$1/pc1202-s2-job.sh" buildid)"; o=$(eval "$2"); echo "$? $o" )
+}
+run_apre() {  # run_apre <dir> <code>: the REAL box functions (apre block of the job) on shims, in a scratch checkout with a STUB pc_lib; prints rc
+  ( set -uo pipefail
+    cd "$T/pf"; RT=$T/rt; O=$T/o; mkdir -p "$RT" "$O"; SITE_A=pc1202a; SUB=sub; A_PREP_AT=2026-12-03T10:00:00Z; A_LOAD_PATH="SQL client load in s1 from the laptop (#1478); laptop prep record $A_PREP_AT"
+    PC_ADMIN_PASSWORD_A=${PWA-$PW0}
+    log() { echo "$*" >> "$T/joblog"; }; addval() { :; }; tf_out() { echo tok-zq; }
+    PATH="$T/sh:$PATH"; export SH_LOG SH_DIR
+    eval "$(extract "$1/pc1202-s2-job.sh" apre)"; eval "$2"; echo "$?" )
+}
+run_prep() {  # run_prep <dir> <code>: the REAL laptop functions (aprep block of pc1202-s2-a-prep.sh), sourced, on shims; prints rc
+  ( set -uo pipefail
+    cd "$T/pf"; RT=$T/rt; mkdir -p "$RT"; chmod 700 "$RT"; A_PREP_SOURCE_ONLY=1
+    A_MYSQL_ENV=$T/my.env; A_URL=https://wp-pc1202a.sub.workers.dev; A_SPIKE_TOKEN_FILE=$T/tok; A_PREP_OUT=${PREP_OUT:-$T/out/rec.json}
+    PATH="$T/sh:$PATH"; export SH_LOG SH_DIR
+    . "$1/pc1202-s2-a-prep.sh" 2>/dev/null; rc=0; eval "$2" || rc=$?; echo "$rc" )
+}
+fresh() { rm -rf "$T/rt" "$T/o" "$T/shd" "$T/out" "$T/repo"; mkdir -p "$T/shd" "$T/out"; SH_LOG=$T/shd/log; SH_DIR=$T/shd; : > "$SH_LOG"; [ -z "${1:-}" ] || echo "$1" > "$SH_DIR/ocv"
+  printf 'MYSQL_HOST=h\nMYSQL_USER=u\nMYSQL_PASSWORD=pw-zq7-secret\nMYSQL_DATABASE=d\n' > "$T/my.env"; chmod 600 "$T/my.env"; echo tok-zq7 > "$T/tok"; chmod 600 "$T/tok"; }
+mode600() { [ "$(ls -l "$1" 2>/dev/null | cut -c1-10)" = "-rw-------" ]; }
+PW0=$(python3 -I -c 'import secrets
+p = secrets.token_urlsafe(24)
+while p.startswith("-"): p = secrets.token_urlsafe(24)
+print(p)'); export PW0   # random per run, never a literal
+mkdir -p "$T/pf/tests/plugins"
+cat > "$T/pf/tests/plugins/pc_lib.py" <<'PYEOF'
+import json, os, sys
+IDENTITY_SOURCE = "stub-source (a stub encodes an assumption; the real pc_lib is on the harness branch)"
+def admin_identity(site): return "unused", "pc1202-%s@pc1202.invalid" % site
+if len(sys.argv) == 6 and sys.argv[1] == "identity":
+    site, vf, ef, rf = sys.argv[2:6]
+    pw = os.environ["PW0"]; open(vf, "a").write(pw + "\n"); open(ef, "w").write("PC_ADMIN_PASSWORD=%s\n" % pw)
+    open(rf, "w").write(json.dumps({"site": site, "source": IDENTITY_SOURCE, "email": "e", "login_used": False}))
+PYEOF
+cat > "$T/sh/php" <<'SHEOF'
+#!/bin/bash
+cat > /dev/null; printf '%s' "${PHP_OUT:-\$wp\$2y\$10\$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234}"
+SHEOF
+chmod +x "$T/sh/php"
+
+suite_bid() {  # B6: the staged build id form, and which tier gets which id (the harness gets it as PC_BUILD_ID)
+  local got id
+  got=$(run_bid "$D" 'staged_id a');       [ "$got" = "0 0123456789ab-a-e0123abcd" ] || echo "FAIL staged_id a: want the tier a id, got '$got'"
+  got=$(run_bid "$D" 'staged_id b-dosql'); [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id b-dosql: want the tier b id, got '$got'"
+  got=$(run_bid "$D" 'staged_id b');       [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id b: want the tier b id, got '$got'"
+  for id in 0123456789ab 0123456789ab-dirty 0123456789ab-a 0123456789ab-a-e0123abcd-wpcli-c01234567-wooprimed; do
+    got=$(BID_A=$id run_bid "$D" 'staged_id a'); [ "$got" = "0 $id" ] || echo "FAIL staged_id: the good id $id was refused ('$got')"; done
+  for id in "" pc1202a.example.org ../x 0123456789a 0123456789abc 0123456789AB ABCDEF012345 0123456789ab-a-extra 0123456789ab-e0123456 0123456789ab/x; do
+    got=$(BID_A=$id run_bid "$D" 'staged_id a'); case "$got" in "72 ") ;; *) echo "FAIL staged_id: the bad id '$id' gave '$got', want 72 and no output";; esac
+    got=$(BID_B=$id run_bid "$D" 'staged_id b-dosql'); case "$got" in "72 ") ;; *) echo "FAIL staged_id b-dosql: the bad id '$id' gave '$got', want 72";; esac
+  done
+  got=$(run_bid "$D" 'id_form_ok "$(printf "0123456789ab\nx")"; echo $?' ); [ "$got" = "0 1" ] || echo "FAIL id_form_ok: an id with a newline was accepted ('$got')"
+}
+
+suite_a() {  # the kind a checks: the BOX reads only; the LAPTOP prep does the database steps
+  local got n
+  # ---- box a_pre: read-only. It has no database credential and never installs.
+  fresh ok;      got=$(run_apre "$D" a_pre); [ "$got" = 0 ] || echo "FAIL a_pre control (all good): want 0 got $got"
+  grep -q '^ARGV\|op=install\|-X POST' "$T/shd/log" && echo "FAIL a_pre: touched a database client or installed something"
+  fresh none;    got=$(run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre: versions table missing: want 60 (no install here) got $got"
+  grep -q 'op=install' "$T/shd/log" && echo "FAIL a_pre: it installed the versions table (that is the laptop prep)"
+  fresh partial; got=$(run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre: 2 triggers: want 60 got $got"
+  fresh two;     got=$(run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre: complete with 2 triggers: want 60 got $got"
+  fresh ok;      got=$(APRE_PRODUCTS=2608 run_apre "$D" a_pre); [ "$got" = 51 ] || echo "FAIL a_pre: 2608 products: want 51 got $got"
+  fresh ok;      got=$(APRE_PRODUCTS= run_apre "$D" a_pre);     [ "$got" = 51 ] || echo "FAIL a_pre: no products header: want 51 got $got"
+  fresh ok;      got=$(APRE_PRODUCTS=2608 run_apre "$D" a_pre); grep -q _ocversions "$T/shd/log" && echo "FAIL a_pre: the versions table was read after the counts failed"
+  # ---- box identity files from the password the laptop installed
+  fresh ok; rm -rf "$T/id"; mkdir -p "$T/id"
+  got=$(run_apre "$D" 'a_identity_files pc1202a "$T/id"'); [ "$got" = 0 ] || echo "FAIL a_identity_files control: want 0 got $got"
+  mode600 "$T/id/env" && mode600 "$T/id/rec" || echo "FAIL a_identity_files: env or rec is not mode 600"
+  [ "$(cat "$T/id/env" 2>/dev/null)" = "PC_ADMIN_PASSWORD=$PW0" ] || echo "FAIL a_identity_files: the env file is wrong"
+  python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r["source"].startswith("stub-source") and r["login_used"] is False and r["site"]=="pc1202a" and sys.argv[2] not in json.dumps(r) else 1)' "$T/id/rec" "$PW0" || echo "FAIL a_identity_files: the record is not the pc_lib shape, login_used is not false, or it holds the password"
+  for bad in "-Abc" "ab'cd" "ab cd" ""; do rm -rf "$T/id"; mkdir -p "$T/id"; got=$(PWA=$bad run_apre "$D" 'a_identity_files pc1202a "$T/id"'); [ "$got" != 0 ] || echo "FAIL a_identity_files: the password '$bad' was accepted"; done
+  # ---- every tier A row states the load path
+  printf '{"a":1}\n{"b":2}\n{"c":3}\n' > "$T/rows.jsonl"
+  got=$(run_apre "$D" 'tag_rows "$T/rows.jsonl" "load path: laptop prep record 2026-12-03T10:00:00Z"'); n=$(grep -c '"load_path": "load path: laptop prep record 2026-12-03T10:00:00Z"' "$T/rows.jsonl")
+  [ "$got" = 0 ] && [ "$n" = 3 ] || echo "FAIL tag_rows: rc $got, $n of 3 rows tagged"
+  : > "$T/empty.jsonl"; got=$(run_apre "$D" 'tag_rows "$T/empty.jsonl" x'); [ "$got" != 0 ] || echo "FAIL tag_rows: an empty rows file was accepted"
+  printf '[1]\n' > "$T/arr.jsonl"; got=$(run_apre "$D" 'tag_rows "$T/arr.jsonl" x'); [ "$got" != 0 ] || echo "FAIL tag_rows: a row that is not an object was accepted"
+  # ---- LAPTOP prep: the database steps. Control first.
+  fresh ok;      got=$(run_prep "$D" a_prep); [ "$got" = 0 ] || echo "FAIL a_prep control (all good): want 0 got $got"
+  python3 -I -c 'import json,re,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if (r["orders"],r["products"],r["versions_table"],r["build"],r["prefix"])==(900,2609,"present","abc-123","wp_") and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r["at"]) and sys.argv[2] not in open(sys.argv[1]).read() else 1)' "$T/out/rec.json" "$PW0" || echo "FAIL a_prep: the record is wrong or holds the password"
+  grep -q "^PC_ADMIN_PASSWORD_A=$PW0\$" "$T/out/rec.json.creds" && grep -q '^A_PREP_AT=20[0-9-]*T[0-9:]*Z$' "$T/out/rec.json.creds" || echo "FAIL a_prep: the creds lines are wrong"
+  mode600 "$T/out/rec.json" && mode600 "$T/out/rec.json.creds" || echo "FAIL a_prep: the record or the creds lines are not mode 600"
+  mode600 "$T/rt/my.cnf" || echo "FAIL a_prep: my.cnf is not mode 600"
+  grep -q 'password\|pw-zq7' "$T/shd/log" && echo "FAIL a_prep: the database password is in an argv"
+  grep -q "$PW0" "$T/shd/log" "$T/shd/stdin.sql" && echo "FAIL a_prep: the admin password is in an argv or in the SQL"
+  grep -q 'UPDATE `wp_users`' "$T/shd/stdin.sql" || echo "FAIL a_prep: the identity UPDATE was not sent on stdin"
+  grep -q 'op=install' "$T/shd/log" && echo "FAIL a_prep: a complete versions table was reinstalled"
+  grep -q '/_build' "$T/shd/log" && echo "FAIL a_prep: the token was sent to /_build, which kind a passes to PHP (B5)"
+  fresh none;    got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" && grep -q '"versions_table": "installed"' "$T/out/rec.json" || echo "FAIL a_prep: a missing versions table is not installed and recorded (rc $got)"
+  fresh two;     got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" || echo "FAIL a_prep: complete with 2 triggers was accepted without an install (rc $got)"
+  fresh none;    got=$(OCV_INSTALL=partial run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep: install leaves 2 triggers: want 52 got $got"
+  fresh none;    got=$(OCV_INSTALL=fail run_prep "$D" a_prep);    [ "$got" = 52 ] || echo "FAIL a_prep: install fails: want 52 got $got"
+  fresh partial; got=$(OCV_INSTALL=partial run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep: 2 triggers stay 2: want 52 got $got"
+  fresh ok;      got=$(APRE_ORDERS=899 run_prep "$D" a_prep);    [ "$got" = 51 ] || echo "FAIL a_prep: 899 orders: want 51 got $got"
+  [ ! -e "$T/shd/stdin.sql" ] && [ ! -e "$T/out/rec.json.creds" ] || echo "FAIL a_prep: the identity was installed or the creds lines written after the orders failed"
+  fresh ok;      got=$(APRE_PRODUCTS=2608 run_prep "$D" a_prep); [ "$got" = 51 ] || echo "FAIL a_prep: 2608 products: want 51 got $got"
+  fresh ok;      got=$(APRE_PRODUCTS= run_prep "$D" a_prep);     [ "$got" = 51 ] || echo "FAIL a_prep: no products header: want 51 got $got"
+  fresh ok;      got=$(APRE_PREFIX= run_prep "$D" a_prep);       [ "$got" = 60 ] || echo "FAIL a_prep: no table prefix: want 60 got $got"
+  fresh ok;      got=$(IDENT_ROWS=0 run_prep "$D" a_prep);       [ "$got" = 61 ] && [ ! -e "$T/out/rec.json.creds" ] || echo "FAIL a_prep: 0 rows changed was accepted or creds lines written (rc $got)"
+  for bad in abc "ab'cdefghijklmnopqrstuvwxyz0123456789"; do fresh ok; got=$(PHP_OUT=$bad run_prep "$D" a_prep); [ "$got" = 61 ] && [ ! -e "$T/out/rec.json.creds" ] || echo "FAIL a_prep: the php hash '$bad' was accepted (rc $got)"; done
+  fresh ok;      got=$(BUILD_FAIL=1 run_prep "$D" a_prep);       [ "$got" = 0 ] && grep -q '"build": "unread"' "$T/out/rec.json" || echo "FAIL a_prep: an unreadable build id is not recorded as unread (rc $got)"
+  fresh ok; mkdir -p "$T/repo"; ( cd "$T/repo" && git init -q . ); got=$(PREP_OUT=$T/repo/rec.json run_prep "$D" a_prep); [ "$got" = 70 ] && [ ! -e "$T/repo/rec.json" ] || echo "FAIL a_prep: an output path inside a git work tree was accepted (rc $got)"
+  fresh ok;      got=$(PREP_OUT=$T/nodir/rec.json run_prep "$D" a_prep); [ "$got" = 70 ] || echo "FAIL a_prep: an output path with no parent was accepted (rc $got)"
+  printf 'MYSQL_HOST=h\nMYSQL_USER=u\nMYSQL_PASSWORD=pw"x\nMYSQL_DATABASE=d\n' > "$T/my.env"; got=$(run_prep "$D" a_prep); [ "$got" != 0 ] || echo "FAIL a_prep: a database value with a quote was accepted"
+}
+
+suite() {  # suite <dir>: prints a FAIL line per check that does not hold
+  local D=$1 k want got
+  for k in "clean 0" "symlink-first 31" "hardlink-first 31" "outside-first 33" "dotdot-first 32"; do set -- $k
+    got=$(run_tgz "$D" "$T/tgz/$1.tgz"); [ "$got" = "$2" ] || echo "FAIL tgz $1 (30001 entries): want $2 got $got"; done
+  got=$(run_tgz "$D" "$T/tgz/abs-first.tgz"); [ "$got" != 0 ] || echo "FAIL tgz abs-first accepted"
+  got=$(SHIM_MODE=clean run_tgz "$D" x shim);     [ "$got" = 0 ]  || echo "FAIL tgz shim clean (100001 entries) want 0 got $got"
+  got=$(SHIM_MODE=evil-first run_tgz "$D" x shim); [ "$got" = 33 ] || echo "FAIL tgz writer that dies on a closed pipe, evil entry first: want 33 got $got"
+  for k in fail fail-list fail-verbose; do got=$(SHIM_MODE=$k run_tgz "$D" x shim); [ "$got" = 30 ] || echo "FAIL tgz lister ($k) exits 2 after a clean list: want 30 got $got"; done
+  got=$(run_tgz_out "$D" "$T/tgz/symlink-first.tgz"); case "$got" in *"entry: "*"build/evil"*"/etc/passwd"*) ;; *) echo "FAIL tgz log: the refused link and its target are not named: $(printf %s "$got" | head -3 | cut -c1-120)";; esac
+  got=$(run_tgz_out "$D" "$T/tgz/many-links.tgz"); [ "$(printf '%s\n' "$got" | grep -c '^  entry: ')" = 20 ] || echo "FAIL tgz log: 25 links must log 20 entries"
+  case "$got" in *"... and 5 more"*) ;; *) echo "FAIL tgz log: no '... and 5 more' for 25 links";; esac
+  got=$(SHIM_MODE=ctl-link run_tgz_out "$D" x shim); [ -n "$got" ] && [ "$(printf %s "$got" | LC_ALL=C tr -d '[:print:]\n' | wc -c | tr -d ' ')" = 0 ] || echo "FAIL tgz log: a control byte reaches the log"
+  got=$(run_tgz_out "$D" "$T/tgz/clean.tgz"); [ -z "$got" ] || echo "FAIL tgz log: a clean tarball logs something"
+  for k in "dirlink 0 0 real," "filelink 0 0 real," "chain 0 0 real," "nolink 0 0 " "outside 28 1 " "abs 28 1 " "dangling 28 1 " "loop 28 2 "; do set -- $k
+    got=$(run_deref "$D" "$1"); [ "$got" = "$2 $3 ${4:-}" ] || echo "FAIL deref $1: want '$2 $3 ${4:-}' got '$got'"; done
+  got=$(run_deref "$D" parent); case "$got" in "28 "*|"0 0 ") ;; *) echo "FAIL deref parent (a link to its own ancestor): want refusal 28 or no link left, got '$got'";; esac  # GNU cp refuses (28, link already removed); the cp on a Mac copies
+  got=$(SHIM_MODE=all run_zip "$D" "a b");        [ "$got" = 0 ]  || echo "FAIL zip: every plugin is listed, the lister dies on a closed pipe: want 0 got $got"
+  got=$(SHIM_MODE=all run_zip "$D" "a c");        [ "$got" = 21 ] || echo "FAIL zip: slug c absent: want 21 got $got"
+  got=$(SHIM_MODE=no-known run_zip "$D" "a b");   [ "$got" = 20 ] || echo "FAIL zip: pc-known-bad absent: want 20 got $got"
+  got=$(SHIM_MODE=fail run_zip "$D" "a b");       [ "$got" = 23 ] || echo "FAIL zip: unzip fails: want 23 got $got"
+  for k in "good 0" "edge-1mib 0" "big-site 24" "big-opcache 24" "no-site 24" "no-opcache 24" "no-dir 25" "no-oc 25" "no-st 25"; do set -- $k
+    got=$(run_packs "$D" "$1"); [ "$got" = "$2" ] || echo "FAIL packs_check $1: want $2 got $got"; done
+  suite_bid
+  suite_a
+}
+
+out=$(suite "$D"); [ -z "$out" ] && ok "every behaviour check holds on the real scripts (the control run is GREEN)" || bad "$out"
+
+# MUTANTS: one real edit in a copy; each must turn the suite RED
+cat > "$T/old-tgz.sh" <<'OLDEOF'
+# BEGIN tgzcheck
+tgz_check() { local tgz=$1
+  if tar -tvzf "$tgz" | cut -c1 | grep -qv '^[-d]'; then echo L; return 31; fi
+  if tar -tzf "$tgz" | grep -qE '(^/|(^|/)\.\.(/|$))'; then echo P; return 32; fi
+  tar -tzf "$tgz" | grep -qv '^build/' && { echo O; return 33; }
+  return 0
+}
+# END tgzcheck
+OLDEOF
+cat > "$T/old-zip.sh" <<'OLDEOF'
+# BEGIN zipcheck
+zip_check() {
+  unzip -l "$1" | grep -q 'plugins/pc-known-bad/' || return 20
+  local s; for s in $2; do unzip -l "$1" | grep -q "plugins/$s/" || return 21; done
+  return 0
+}
+# END zipcheck
+OLDEOF
+mutant() {  # mutant <name> <script> <old> <new>   (old = "--block:<name>" replaces a whole marked block with <new>, a file)
+  local n=$1 f=$2 o=$3 w=$4 m="$T/m-$1"
+  rm -rf "$m"; cp -R "$D" "$m"
+  if [ "${o#--block:}" != "$o" ]; then python3 -I "$T/mut.py" --block "$m/$f" "${o#--block:}" "$w" || { bad "mutant $n did not load"; return; }
+  else python3 -I "$T/mut.py" "$m/$f" "$o" "$w" > "$T/mut.out" || { bad "mutant $n: $(cat "$T/mut.out")"; return; }; fi
+  cmp -s "$D/$f" "$m/$f" && { bad "mutant $n: the file did not change"; return; }
+  local res; res=$(suite "$m")
+  if [ -n "$res" ]; then ok "mutant $n goes RED ($(printf '%s\n' "$res" | head -1 | cut -c1-110))"; else bad "mutant $n STAYED GREEN"; fi
+}
+J=pc1202-s2-job.sh; U=pc1202-s2-untrusted.sh
+mutant B4-old-pipe-lines   $J --block:tgzcheck "$T/old-tgz.sh"
+mutant B4-zip-old-pipe     $U --block:zipcheck "$T/old-zip.sh"
+mutant B4-no-lister-exit   $J '  tar -tzf "$tgz" > "$L" 2> "$w/tar.err" || { echo "CHECK: build tarball cannot be listed"; return 30; }' '  tar -tzf "$tgz" > "$L" 2> "$w/tar.err" || true'
+mutant B4-no-verbose-exit  $J '  tar -tvzf "$tgz" > "$V" 2>> "$w/tar.err" || { echo "CHECK: build tarball cannot be listed (verbose)"; return 30; }' '  tar -tvzf "$tgz" > "$V" 2>> "$w/tar.err" || true'
+mutant B4-log-no-entry     $J 'print "  entry: " substr($0,1,300)' 'print ""'
+mutant B4-log-uncapped     $J 'if (n <= 20) print' 'if (n <= 2000) print'
+mutant B4-log-raw-bytes    $J "| LC_ALL=C tr -c '[:print:]\\n' '?'" ''
+mutant B4-log-no-more      $J 'END { if (n > 20) print "  ... and " n - 20 " more" }' 'END { }'
+mutant D-deref-keeps-link  $U 'rm "$l" && cp -RL "$t" "$l"' 'rm "$l" && cp -R "$t" "$l"'
+mutant D-deref-outside-ok  $U 'case "$t" in "$d"/*) ;; *) echo' 'case "$t" in *) ;; *) echo'
+mutant D-deref-nothing     $U 'rm "$l" && cp -RL "$t" "$l" ||' 'true ||'
+mutant B4-links-ok         $J "if ! awk 'substr(\$0,1,1) !~ /^[-d]\$/" "if ! awk 'substr(\$0,1,1) !~ /^.\$/"
+mutant B4-dotdot-ok        $J '\.\.(\/|$)/ { bad = 1 }' 'NEVER/ { bad = 1 }'
+mutant B4-outside-ok       $J "\$0 !~ /^build\\//" "\$0 !~ /./"
+mutant B4-zip-no-lister-exit $U 'unzip -l "$1" > "$W/zip.lst" || { echo "CHECK: site.zip cannot be listed"; return 23; }' 'unzip -l "$1" > "$W/zip.lst" || true'
+P=pc1202-s2-a-prep.sh
+mutant A-products-unchecked $J '[ "$products" = 2609 ]' 'true'
+mutant A-ocv-unchecked      $J 'ocv_complete "$st" || { log "CHECK: the versions table with its 3' 'true || { log "CHECK: the versions table with its 3'
+mutant A-triggers-any       $J 'len(d.get("triggers") or []) == 3' 'len(d.get("triggers") or []) >= 0'
+mutant A-box-installs       $J 'return 60; }' 'curl -s -f -m 120 -X POST -K <(printf "header = \"x-spike-token: %s\"\n" "$tok") "$url/_ocversions?op=install" > /dev/null; return 60; }'
+mutant A-id-charset         $J 'all(c.isalnum() or c in "_-" for c in pw)' 'True'
+mutant A-id-mode            $J 'os.O_TRUNC, 0o600)' 'os.O_TRUNC, 0o644)'
+mutant A-id-login-used      $J '"login_used": False' '"login_used": True'
+mutant A-rows-untagged      $J 'for r in rows: r["load_path"]=sys.argv[2]' 'for r in rows: pass'
+mutant A-rows-empty-ok      $J 'assert rows and all(' 'assert all('
+mutant P-orders-unchecked   $P '[ "$ORDERS" = "$WANT_ORDERS" ]' 'true'
+mutant P-products-unchecked $P '[ "$PRODUCTS" = "$WANT_PRODUCTS" ]' 'true'
+mutant P-prefix-unchecked   $P '[[ $PRE_A =~ ^[A-Za-z0-9_]{1,40}$ ]]' 'true'
+mutant P-no-reinstall       $P 'if ! ocv_complete "$st"; then' 'if false; then'
+mutant P-no-readback        $P 'ocv_complete "$st" || { log "CHECK: the versions table and its 3' 'true || { log "CHECK: the versions table and its 3'
+mutant P-triggers-any       $P 'len(d.get("triggers") or []) == 3' 'len(d.get("triggers") or []) >= 0'
+mutant P-password-in-argv   $P 'mysql --defaults-extra-file="$RT/my.cnf" -N -B -e "$1"' 'mysql --defaults-extra-file="$RT/my.cnf" --password="$MYSQL_PASSWORD" -N -B -e "$1"'
+mutant P-cnf-world-readable $P ': > "$RT/my.cnf"; chmod 600 "$RT/my.cnf"' ': > "$RT/my.cnf"; chmod 644 "$RT/my.cnf"'
+mutant P-hash-charset       $P '{20,100}' '{0,100}'
+mutant P-ident-rows         $P '[ "$hash" = 1 ]' 'true'
+mutant P-git-guard          $P '= true ]; then log "CHECK: $1 is inside' '= nevertrue ]; then log "CHECK: $1 is inside'
+mutant P-out-mode           $P 'chmod 600 "$A_PREP_OUT" "$A_PREP_OUT.creds"' 'chmod 644 "$A_PREP_OUT" "$A_PREP_OUT.creds"'
+mutant P-identity-first     $P 'a_reads && a_ocv && a_build && a_identity && a_write' 'a_identity && a_reads && a_ocv && a_build && a_write'
+mutant P-B5-build-route     $P '"$A_URL/_cron-build"' '"$A_URL/_build"'
+mutant P-B5-build-field     $P 'get("worker")' 'get("build")'
+mutant P-B5-as-253de381     $P '"$A_URL/_cron-build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("worker")' '"$A_URL/_build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("build")'
+mutant P-pw-in-record       $P '"$OCV" "$BUILD" "$PRE_A" "$A_PREP_OUT"' '"$OCV" "$PW" "$PRE_A" "$A_PREP_OUT"'
+
+mutant B6-id-form-any       $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='.*'"
+mutant B6-id-form-unanchored $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='[0-9a-f]{12}'"
+mutant B6-staged-id-unchecked $J 'id_form_ok "$id" || return 72; printf' 'printf'
+mutant B6-staged-id-wrong-tier $J 'local t=${1%%-*} id;' 'local t=a id;'
+mutant B6-staged-id-newline-ok $J "[[ \$1 =~ \$re ]]; }" "[[ \"\${1%%\$'\\n'*}\" =~ \$re ]]; }"
+mutant N-packs-size-unchecked $U '-le 1048576 ]' '-le 99999999999 ]'
+mutant N-packs-no-oc-check    $U 'for p in oc st; do' 'for p in st; do'
+mutant N-packs-no-st-check    $U 'for p in oc st; do' 'for p in oc; do'
+mutant N-packs-ls-ignored     $U 'ls "$d"/$p-*.zip > /dev/null 2>&1 || {' 'ls "$d"/$p-*.zip > /dev/null 2>&1 || true || {'
+mutant N-packs-opcache-skipped $U 'for z in build/site.zip build/opcache.zip; do' 'for z in build/site.zip; do'
+mutant N-packs-site-skipped   $U 'for z in build/site.zip build/opcache.zip; do' 'for z in build/opcache.zip; do'
+
+echo "$fails failing check(s)"
+exit $((fails > 0))
