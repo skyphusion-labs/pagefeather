@@ -3,7 +3,7 @@
 pc_test.py proves every rule below offline.
 
   classify()        verdict (works / degraded / breaks) and cause class, by the epic's rule order
-  header_for()      the ONE place x-spike-token is added, only for an exact allowlisted /_ route (MUST 4)
+  header_for()      the ONE place x-spike-token is added, only for the tier's one exact /_ route (MUST 4); read_build_id() uses it
   admin_identity()  a random admin password and an admin email that reaches no person (MUST 6)
   Resources         a list written as each thing is made, by code and by the CLI below (MUST 12)
   make_row()        the published row: enums, a pinned version, a strict build id, counts of FIXED event names (MUST 11)
@@ -125,19 +125,43 @@ def classify(tier, steps, events, stock_fails=None):
     return {"verdict": verdict, "cause": "not classified"}
 
 
-# ---- MUST 4: the operator token goes to an exact allowlist of /_ routes, and never in a plugin window -------------
-# The routes this harness needs: /_ping (reachable?) and /_build (read the build id back from the live site). Nothing
-# else. A prefix rule would hand the token to PHP, and so to every active plugin, on any typo (RV-1653 S1, T1; #1650).
-OP_ROUTES = frozenset(("/_ping", "/_build"))
+# ---- MUST 4: the operator token goes to ONE exact route per tier, and never in a plugin window ---------------------
+# The one thing this harness asks the operator route for is the build id of the live site (RV-1653 S1, T1; #1650; ernst
+# RV-CREDS-LATE Review 3). Each tier has exactly one route, answered in the Worker or its object before PHP:
+#   b-dosql  /_build        (the PhpRuntime object; the id is the `build` field)
+#   a        /_cron-build   (answered in the Worker; the id is the `worker` field). /_build is NEVER sent to kind a: on kind a it
+#            falls through to PHP, so a tokened /_build would hand the operator token to WordPress and every active plugin.
+# /_ping needs no token (it answers before the gate), so it gets none, on either tier. The tier comes from the run config
+# (--tier); the harness never probes one route and then the other. A prefix rule would hand the token to PHP on any typo.
+OP_ROUTES = {"b-dosql": "/_build", "a": "/_cron-build"}
+BUILD_FIELD = {"b-dosql": "build", "a": "worker"}
 
 
-def header_for(path, token):
-    """The request headers for path. The operator token is added here and nowhere else, and only when the path (query
-    cut off) is EXACTLY one of OP_ROUTES. Every wp-admin, front and REST request gets no token."""
-    p = path.split("?", 1)[0].split("#", 1)[0]  # the RAW path, cut at ? (the same string the request sends; RV2-1653 N1)
-    if token and p in OP_ROUTES and not re.search(r"[\x00-\x20\x7f]", path):
+def header_for(path, token, tier):
+    """The request headers for path. The operator token is added here and nowhere else, and only when the path is EXACTLY
+    the tier's one route (no query string, no trailing slash, no other case, no encoded form). Every other request gets none."""
+    route = OP_ROUTES.get(tier)
+    if token and route and path == route:
         return {"x-spike-token": token}
     return {}
+
+
+def read_build_id(site, tier):
+    """The build id of the live site, read from the tier's route with the operator token. Returns the id, or None when the
+    answer is not exactly a 200 JSON object whose one field for this tier is a string of the build id form. Reads only that
+    one field. A redirect is not followed (Site.req), so a 3xx is None. None means "build id not read": no row may be written."""
+    route = OP_ROUTES.get(tier)
+    if route is None:
+        return None
+    r = site.req(route, op=True)
+    if r.get("code") != 200:
+        return None
+    try:
+        j = json.loads(r["body"])
+    except (ValueError, TypeError):
+        return None
+    v = j.get(BUILD_FIELD[tier]) if isinstance(j, dict) else None
+    return v if isinstance(v, str) and BUILD_ID_RE.fullmatch(v) else None
 
 
 # ---- MUST 6: admin identity ---------------------------------------------------------------------------------------

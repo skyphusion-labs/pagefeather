@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sprint pc1202 per-plugin runner (#1649 item 2). Use on a pc1202 THROWAWAY only, from the throwaway box (TM-PC1202).
 
-    PC_BASE=https://<throwaway> PC_ZONE=<our zone> PC_ADMIN_PASSWORD=... PC_BUILD_ID=<read back from the live site> \\
+    PC_BASE=https://<throwaway> PC_ZONE=<our zone> PC_ADMIN_PASSWORD=... PC_OP_TOKEN=<the site's operator token> [PC_BUILD_ID=<expected>] \\
     PC_SECRET_VALUES_FILE=<values> \\
       python3 -I tests/plugins/pc_run.py --tier b-dosql|a --events <events.jsonl> --identity <record> --work <dir> --out <dir> [--only a,b]
 
@@ -23,8 +23,11 @@ every token in use and one value per credential class. What does not leave: the 
 text, call ids, files, steps), which is never in the publish list.
 
 Rules that are code, not habit (each has a test in pc_test.py):
-  - x-spike-token is sent only by Site.req(op=True) to an exact /_ route (pc_lib.OP_ROUTES), never while a plugin window
-    is open; this runner holds no operator token, and refuses to start with SPIKE_TOKEN in its environment;
+  - x-spike-token is sent only by Site.req(op=True), only to the tier's ONE exact route (pc_lib.OP_ROUTES: b-dosql /_build,
+    kind a /_cron-build, never /_ping), only to read the build id (pc_lib.read_build_id), never while a plugin window is
+    open, and with no redirect followed; the build id is read at the start and before every control run, and a change or an
+    unreadable answer stops the run ("build id not read"; no row is written from that state); the token comes from
+    PC_OP_TOKEN only (it must be in the values file), and SPIKE_TOKEN in the environment refuses the start;
   - events are read from a JSONL export of the site's own log lines (key `m`; each line has ts in ms), in the window;
   - the admin password is given to wp-login.php once per identity record, on a site with no plugin active but the controls.
 Events: the live reader (the Workers log API with the log-read token) is pc_events.py; it writes the same JSONL."""
@@ -49,9 +52,10 @@ class Site:
     """One throwaway. Cookie login only for the plugin window. A token, if one is given, is used only for op=True
     requests, and those are refused while a plugin window is open."""
 
-    def __init__(self, base, op_token=None):
+    def __init__(self, base, op_token=None, tier=None):
         self.base = base.rstrip("/")
         self._op = op_token
+        self.tier = tier
         self.window = False
         self.jar = http.cookiejar.CookieJar()
         self.o = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar), NoRedirect)
@@ -60,7 +64,7 @@ class Site:
         if op and self.window:
             raise RuntimeError("an operator request in a plugin window: refused (MUST 4)")
         h = {"User-Agent": "pc1202-harness"}
-        h.update(P.header_for(path, self._op if op else None))
+        h.update(P.header_for(path, self._op if op else None, self.tier))
         if isinstance(data, dict):
             data = urllib.parse.urlencode(data).encode()
         r = urllib.request.Request(self.base + path, data=data, headers=h)
@@ -254,10 +258,10 @@ def main(argv):
     if "SPIKE_TOKEN" in os.environ:
         return refuse("SPIKE_TOKEN is in the environment; the plugin window must not carry the operator token (MUST 4)")
     env = os.environ
-    base, pw, build = env.get("PC_BASE", ""), env.get("PC_ADMIN_PASSWORD", ""), env.get("PC_BUILD_ID", "")
-    if not (base and pw and build):
-        return refuse("PC_BASE, PC_ADMIN_PASSWORD and PC_BUILD_ID (read back from the live site) are all needed")
-    if not P.BUILD_ID_RE.fullmatch(build):
+    base, pw, want_build = env.get("PC_BASE", ""), env.get("PC_ADMIN_PASSWORD", ""), env.get("PC_BUILD_ID", "")
+    if not (base and pw and env.get("PC_OP_TOKEN")):
+        return refuse("PC_BASE, PC_ADMIN_PASSWORD and PC_OP_TOKEN are all needed (the build id is read from the live site)")
+    if want_build and not P.BUILD_ID_RE.fullmatch(want_build):
         return refuse("PC_BUILD_ID is not a build id (build-id.sh format)")
     if not zone_ok(base, env.get("PC_ZONE", "")):
         return refuse("the site must be https, in PC_ZONE, with a name that starts with pc1202")
@@ -292,7 +296,10 @@ def main(argv):
     os.chmod(work, 0o700)
     res = P.Resources(os.path.join(work, "resources.jsonl"), values)
     res.add("run", host.split(".")[0])
-    site = Site(base)
+    site = Site(base, env["PC_OP_TOKEN"], a.tier)
+    build = P.read_build_id(site, a.tier)
+    if build is None or (want_build and build != want_build):
+        return refuse("build id not read%s" % ("" if build is None else " as expected (PC_BUILD_ID differs from the live site)"))
     rec["login_used"] = True  # written BEFORE the post: a failed login is also a spent identity (RV2-1653 N2, TM-PC1202 T3)
     with open(a.identity, "w") as f:
         json.dump(rec, f, sort_keys=True)
@@ -319,6 +326,9 @@ def main(argv):
         return row, priv
 
     def controls(label):
+        if P.read_build_id(site, a.tier) != build:  # between windows only: the site must still be the build the run started on
+            print("BUILD ID NOT READ or CHANGED (%s); the rows since the last good control are not published" % label, file=sys.stderr)
+            return False, []
         got = [window(s) for s in CONTROLS]
         good, why = P.controls_ok([p for _, p in got], expected)
         if not good:
