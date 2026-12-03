@@ -84,7 +84,11 @@ tgz_check() {
 SLUGS=$(awk -v t="$TIER" '$1 == t { print $2 }' "$HOMEJ/build-ids.txt" 2> /dev/null) || SLUGS=""
 nsl=$(wc -w <<< "$SLUGS" | tr -d ' ')
 [ "$nsl" -ge 1 ] && [ "$nsl" -le 20 ] || { log "CHECK: $nsl bundle(s) for tier $TIER in build-ids.txt (1 to 20 wanted)"; exit 30; }
-awk -v t="$TIER" 'NF != 3 || $1 != t || seen[$2]++ { bad = 1 } END { exit bad }' "$HOMEJ/build-ids.txt" || { log "CHECK: build-ids.txt has a line of another tier, a repeated plugin or a line that is not <tier> <slug> <id>"; exit 30; }
+# BEGIN idsok
+# S1 (ernst RV7-ONE): two slugs with the SAME build id would make the second `site update` "nothing to do" (exit 0) and the harness would run plugin 2 on bundle 1.
+ids_ok() { awk -v t="$2" 'NF != 3 || $1 != t || seen[$2]++ || ids[$3]++ { bad = 1 } END { exit bad }' "$1"; }
+# END idsok
+ids_ok "$HOMEJ/build-ids.txt" "$TIER" || { log "CHECK: build-ids.txt has a line of another tier, a repeated plugin, a repeated build id or a line that is not <tier> <slug> <id>"; exit 30; }
 for slug in $SLUGS; do
   [[ $slug =~ ^[a-z0-9][a-z0-9-]{0,60}$ ]] || { log "CHECK: a bundle slug is not a slug"; exit 30; }
   awk -v s="$slug" '!/^#/ && $1 == s && $1 != "pc-known-bad" { f = 1 } END { exit !f }' tests/plugins/pc-top.txt || { log "CHECK: bundle slug $slug is not in the plugin list"; exit 30; }
@@ -100,40 +104,91 @@ read_id() { awk -v t="$TIER" -v s="$1" '$1 == t && $2 == s { print $3 }' "$HOMEJ
 id_form_ok() { local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?$'; [[ $1 =~ $re ]]; }
 staged_id() { local id; id=$(read_id "$1"); id_form_ok "$id" || return 72; printf '%s' "$id"; }
 # END buildid
+# BEGIN stage
+# B3 (ernst RV7-ONE): `deploy_one ... || drc=$?` turns `set -e` OFF inside deploy_one and stage, so EVERY step here stops the job by itself.
 stage() {  # stage <slug>: build/ of this bundle into the trusted clone, no link, build id equals the recorded one
-  rm -rf "$APP/build"; tar -xzf "$RT/build-$TIER-$1.tgz" -C "$APP" --no-same-owner --no-same-permissions
-  chown -R root:root "$APP/build"
-  [ -z "$(find "$APP/build" -type l | head -1)" ] || { log "CHECK: a link in the staged build ($1)"; exit 34; }
+  rm -rf "$APP/build" || { log "CHECK: the old build tree cannot be cleared ($1): STOP"; exit 39; }
+  tar -xzf "$RT/build-$TIER-$1.tgz" -C "$APP" --no-same-owner --no-same-permissions || { log "CHECK: the build tarball did not extract ($1): STOP"; exit 39; }
+  chown -R root:root "$APP/build" || { log "CHECK: the staged build cannot be chowned ($1): STOP"; exit 39; }
+  find "$APP/build" -type l > "$RT/stage-links.txt" || { log "CHECK: the staged build cannot be searched for links ($1): STOP"; exit 39; }
+  [ ! -s "$RT/stage-links.txt" ] || { log "CHECK: a link in the staged build ($1)"; exit 34; }
   id_form_ok "$(read_id "$1")" || { log "CHECK: the recorded build id of $1 is not a build id: STOP"; exit 38; }
   [ "$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")" = "$(read_id "$1")" ] || { log "CHECK: staged build id differs from the recorded one ($1)"; exit 35; }
   log "staged build $TIER $1: $(read_id "$1")"
 }
+# END stage
 
 # ---- 2. deploy with BUILD=0, flags as the conformance throwaways, NO HTTP_ALLOW_HOSTS (the default of three hosts), no mail/AI/search/queue binding
 TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x00000000000000000000AA TURNSTILE_SECRET=1x0000000000000000000000000000000AA"
 # ALLOW_PLAIN_BUILD=1 (lead ruling S2-ONE (3), subject to ernst's ruling; option C, reading content from the staged id, is backlog on #1673): after one good deploy the
 # live build id ends in -c<8 hex> and a BUILD=0 update has no content input, so update_inputs_check (deploy/wfp/lib.sh) refuses the NEXT update. The flag drops ONLY
 # that content-id refusal; the Store API (WooCommerce) refusal stays. It is set for these two throwaway sites only.
+# BEGIN plainguard
+# ALLOW_PLAIN_BUILD=1 is ALLOWED (ernst RV7-ONE section 1) with BUILD=0 only, on the two pc1202 throwaways only. plain_guard <site> <BUILD value>: 0, or 43.
+plain_guard() { case ${1-} in pc1202a|pc1202b) ;; *) return 43 ;; esac; [ "${2-}" = 0 ] || return 43; return 0; }
+# END plainguard
 deploy_one() {  # deploy_one <slug> <add|update>: 0, or the status of `site`; the log is $O/deploy-<slug>.log
-  local slug=$1 verb=$2 rc=0; stage "$slug"
+  local slug=$1 verb=$2 rc=0; stage "$slug" || exit $?
   [ "$verb" != add ] || ADDED="$ADDED $SITE"   # before the add, so finalize removes a site whose add failed half way
   ( eval "export $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 WOO_ACTIVE=1 BUILD=0 ALLOW_PLAIN_BUILD=1
     if [ "$TIER" = a ]; then export KIND=a PLACEMENT=azure:westus2; fi
+    plain_guard "$SITE" "$BUILD" || exit 43
     deploy/wfp/site "$verb" "$SITE" ) > "$O/deploy-$slug.log" 2>&1 || rc=$?
+  [ "$rc" != 43 ] || { log "CHECK: the ALLOW_PLAIN_BUILD guard refused ($slug, $SITE): STOP"; exit 43; }
   grep -q 'fetch.sh' "$O/deploy-$slug.log" && { log "CHECK: a fetch.sh line after the creds arrived ($slug)"; exit 41; } || true
   return $rc
 }
 # BEGIN deployfail
-# deploy_failed_ok <log>: a failed `site update` is DATA for its plugin only when its log shows that the new build was uploaded AND the site rolled the code back
-# and re-deployed the saved build (deploy/wfp/site; s2d: the new build was live, the first GET failed with "Worker exceeded memory limit"). A refused update (no
-# upload), a rollback that did not re-deploy, or a key it could not put back is NOT data: the job stops. Returns 0 or 1.
+# deploy_failed_ok <log>: a failed `site update` is DATA for its plugin only when its log shows that the new build was uploaded, the VERIFY step failed (the build did
+# not go live, or the front page did not answer 200), and the site rolled the code back and re-deployed the saved build. Kind a prints "ROLLING BACK the code to", kind b
+# "ROLLING BACK to <id>. NOTE:" (deploy/wfp/site). Every other fault after the upload (redaction read-back, site map entry, the old build not returning, a restore that
+# FAILED, a refused rollback, a key not put back) is an infrastructure fault, NOT data (B1, B4): the job stops. Returns 0 or 1. The caller then reads the site back
+# (rolled_back_ok).
 deploy_failed_ok() {
-  grep -q ': upload build ' "$1" && grep -q 'ROLLING BACK the code' "$1" && grep -q ': re-deployed ' "$1" || return 1
-  if grep -q 'NOT re-deployed' "$1"; then return 1; fi
-  if grep -q 'ROLLBACK LEFT' "$1"; then return 1; fi
+  local l=$1 p='^site [A-Za-z0-9_-]+: '
+  grep -Eq "${p}upload build " "$l" || return 1
+  grep -Eq "${p}ROLLING BACK (the code )?to " "$l" || return 1
+  grep -Eq "${p}re-deployed " "$l" || return 1
+  grep -Eq "${p}the site did not answer 200 after the update|^the new (worker )?build [^ ]+ did not go live in " "$l" || return 1
+  if grep -q 'did NOT read back' "$l"; then return 1; fi
+  if grep -q 'did not record' "$l"; then return 1; fi
+  if grep -q 'did not return to' "$l"; then return 1; fi
+  if grep -q 'REFUSED' "$l"; then return 1; fi
+  if grep -q 'FAILED' "$l"; then return 1; fi
+  if grep -q 'NOT re-deployed' "$l"; then return 1; fi
+  if grep -q 'ROLLBACK LEFT' "$l"; then return 1; fi
   return 0
 }
 # END deployfail
+# BEGIN rbread
+# rolled_back_ok <old build id> (B1): after a clean rollback ROOT reads the site back: the live build id is the one that was live before this update and the front
+# page answers 200. Up to 3 reads, RB_SLEEP seconds apart (a rollback may still be settling). live_id and front_code read the live site (below). Returns 0 or 1.
+rolled_back_ok() {
+  local want=${1-} got code n
+  [ -n "$want" ] || return 1
+  for n in 1 2 3; do
+    got=$(live_id) || got=""
+    code=$(front_code) || code=""
+    if [ "$got" = "$want" ] && [ "$code" = 200 ]; then return 0; fi
+    [ "$n" = 3 ] || sleep "${RB_SLEEP:-10}"
+  done
+  return 1
+}
+# END rbread
+live_id() {  # the live build id of this tier's site from the tier's ONE route (b: /_build field build; a: /_cron-build field worker), or empty (pc_lib.OP_ROUTES)
+  local route=/_build field=build tok id
+  [ "$TIER" != a ] || { route=/_cron-build; field=worker; }
+  tok=$(tf_out "$SITE" spike_token) || return 1; addval "$tok"
+  id=$(curl -s -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "https://wp-$SITE.$SUB.workers.dev$route" | python3 -I -c 'import json,sys
+try:
+    d = json.load(sys.stdin); v = d.get(sys.argv[1]) if isinstance(d, dict) else None
+except Exception:
+    v = None
+print(v if isinstance(v, str) else "")' "$field") || id=""
+  id_form_ok "$id" || return 1
+  printf '%s' "$id"
+}
+front_code() { curl -s -o /dev/null -w '%{http_code}' -m 60 "https://wp-$SITE.$SUB.workers.dev/?nocache=$RANDOM"; }
 KV_ID=$( . deploy/wfp/lib.sh && tfr shared init -input=false >/dev/null && tfr shared output -raw kv_namespace_id ); [ -n "$KV_ID" ] || { log "KV_ID unreadable"; exit 33; }
 check_bindings() {  # after every good deploy: the bindings of this tier's site, no forbidden type, no HTTP_ALLOW_HOSTS, no MAIL_FROM
   local s=$SITE
@@ -191,10 +246,10 @@ store_check() {
 install_identity() {  # install_identity <site> <a|b>: the password goes through a 600 file and stdin, never argv
   local s=$1 t=$2 d; d=$(mktemp -d "$RT/ident.XXXXXX"); chmod 700 "$d"
   if [ "$t" = a ]; then a_identity_files "$s" "$d" || { log "CHECK: identity files for $s"; exit 62; }; log "identity for $s: from the laptop prep, installed there"; IDENT_DIR=$d; return 0; fi
-  python3 -I tests/plugins/pc_lib.py identity "$s" "$RT/vals.extra" "$d/env" "$d/rec" >/dev/null
+  python3 -I tests/plugins/pc_lib.py identity "$s" "$RT/vals.extra" "$d/env" "$d/rec" >/dev/null || { log "CHECK: the identity files for $s were not made"; exit 62; }
   # shellcheck disable=SC1091
-  . "$d/env"; printf %s "$PC_ADMIN_PASSWORD" > "$d/pw"; unset PC_ADMIN_PASSWORD
-  php -r '$p = stream_get_contents(STDIN); echo "\$wp" . password_hash(base64_encode(hash_hmac("sha384", $p, "wp-sha384", true)), PASSWORD_BCRYPT);' < "$d/pw" > "$d/hash"
+  . "$d/env" || { log "CHECK: the identity env of $s does not read"; exit 62; }; printf %s "$PC_ADMIN_PASSWORD" > "$d/pw" || exit 62; unset PC_ADMIN_PASSWORD
+  php -r '$p = stream_get_contents(STDIN); echo "\$wp" . password_hash(base64_encode(hash_hmac("sha384", $p, "wp-sha384", true)), PASSWORD_BCRYPT);' < "$d/pw" > "$d/hash" || { log "CHECK: the password hash for $s was not made"; exit 62; }
   local tok; tok=$(tf_out "$s" spike_token); addval "$tok"; local O_="https://wp-$s.$SUB.workers.dev" r
   python3 -I -c 'import json,sys; print(json.dumps({"sql": "UPDATE wp_users SET user_pass = ?, user_activation_key = ? WHERE ID = 1", "params": [open(sys.argv[1]).read(), ""]}))' "$d/hash" > "$d/q.ndjson"
   r=$(curl -s -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") -H 'content-type: application/x-ndjson' --data-binary "@$d/q.ndjson" "$O_/_dbimport?append=1")
@@ -223,7 +278,8 @@ collect_rows() {  # collect_rows <slug>: the plugin's row file joins the site's 
   local slug=$1 f=$O/rows-$1.jsonl
   [ -f "$f" ] || return 0
   if [ "$TIER" = a ]; then tag_rows "$O/rows-$slug.jsonl" "$A_LOAD_PATH" || { log "CHECK: the kind a rows are not tagged with the load path"; return 71; }; fi
-  cat "$f" >> "$O/rows-$SITE.jsonl"; rm -f "$f"
+  cat "$f" >> "$O/rows-$SITE.jsonl" || { log "CHECK: the rows of $slug could not be added to the site file"; return 74; }
+  rm -f "$f"
 }
 deploy_row() {  # deploy_row <slug> <since ms>: the row of a plugin whose deploy failed and rolled back, its cause read from the site's own Worker outcome
   local slug=$1 since=$2 bid tier; tier=b-dosql; [ "$TIER" != a ] || tier=a
@@ -232,17 +288,30 @@ deploy_row() {  # deploy_row <slug> <since ms>: the row of a plugin whose deploy
     python3 -I tests/plugins/pc_deploy_row.py --slug "$slug" --tier "$tier" --build-id "$bid" --since-ms "$since" --out "$O/rows-$slug.jsonl" >> "$O/deploy-row-$slug.log" 2>&1
 }
 
+# BEGIN rowcount
+# S2 (ernst RV7-ONE): exactly one row per slug of this box, not counting the control row (pc-known-bad), and no other row. rows_ok <rows.jsonl> <slug>...: 0 or non-zero.
+rows_ok() {
+  python3 -I -c 'import json,sys
+f, want = sys.argv[1], sys.argv[2:]
+got = sorted(str(json.loads(l).get("slug")) for l in open(f) if l.strip())
+got = [s for s in got if s != "pc-known-bad"]
+sys.exit(0 if got == sorted(want) and len(set(want)) == len(want) else 1)' "$@"
+}
+# END rowcount
+
 # ---- 6. the plugins of this box, in order, one bundle each
-STORE_DONE=0; B_ADDED=0; i=0
+STORE_DONE=0; B_ADDED=0; i=0; PRE_ID=""
 for slug in $SLUGS; do
   i=$((i + 1)); log "plugin $i of $nsl: $slug"
   verb=update; [ "$TIER" = a ] || [ "$B_ADDED" = 1 ] || verb=add
+  if [ "$verb" = update ]; then PRE_ID=$(live_id) || PRE_ID=""; [ -n "$PRE_ID" ] || { log "CHECK: the live build id of $SITE before the update of $slug is not readable: STOP"; exit 42; }; fi
   since=$(( $(date +%s) * 1000 )); drc=0
   deploy_one "$slug" "$verb" || drc=$?
   if [ "$drc" != 0 ]; then
     [ "$verb" = update ] || { log "deploy $SITE FAILED on its first add ($slug): STOP"; exit 40; }
     deploy_failed_ok "$O/deploy-$slug.log" || { log "deploy $SITE FAILED ($slug) and its log does not show a clean rollback: STOP"; exit 40; }
-    log "deploy of $slug FAILED and rolled back: a row (breaks, cause from the site's own log)"
+    rolled_back_ok "$PRE_ID" || { log "CHECK: after the rollback of $slug the site does not read the old build $PRE_ID with a 200 front page: STOP"; exit 44; }
+    log "deploy of $slug FAILED and rolled back, and the site reads the old build $PRE_ID with a 200 front page: a row (breaks, cause from the site's own log)"
     echo "$slug: the deploy failed and the site rolled back by itself; no control ran for this bundle because it never went live (the fixture is in it, but not served)." >> "$O/conditions.txt"
     deploy_row "$slug" "$since" || { log "CHECK: no row for the failed deploy of $slug"; exit 73; }
     collect_rows "$slug" || exit $?
@@ -255,5 +324,6 @@ for slug in $SLUGS; do
   collect_rows "$slug" || { crx=$?; [ "$hx" != 0 ] || hx=$crx; }
   [ "$hx" = 0 ] || { log "harness exit $hx on $slug: STOP"; exit "$hx"; }
 done
+rows_ok "$O/rows-$SITE.jsonl" $SLUGS || { log "CHECK: the rows of $SITE are not exactly one per plugin of this box ($nsl): STOP"; exit 45; }
 echo "vantage: Vultr lax box, tier $TIER only; one bundle per plugin (WooCommerce base, the plugin, the known-bad fixture) on the SAME site, updated in turn; kind a placement azure:westus2 on Hyperdrive to the wpref database, its store loaded in s1 from the laptop (no import) and read back; b-dosql sample store loaded once (2609/900/1); conformance build flags; HTTP_ALLOW_HOSTS default; no mail/AI/search/queue binding; BUILD=0 deploys of builds made by pfjob (ALLOW_PLAIN_BUILD=1, throwaway sites)" >> "$O/conditions.txt"
 log "job end"

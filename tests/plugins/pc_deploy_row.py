@@ -7,9 +7,11 @@
 The box job calls it only after `site update` failed AND the site rolled itself back (pc1202-s2-job.sh deploy_failed_ok). The new build was live for a
 moment and its first request failed. s2d (2026-12-03): the Worker log held {"$metadata.error": "Worker exceeded memory limit."} for the GET / of the
 verify step. Cause rule (the epic's classes, pc_lib.CAUSES):
-  memory          an error row of the site's own Worker since --since-ms matches MEMORY_RE ("exceeded memory limit", "out of memory");
-  deploy          the log was read in full, held no such error (it may hold another error, or none);
-  not classified  the log could not be read (a failed call, a reply of another shape, the row limit): an absent reading is never evidence.
+  memory          a row of the site's own Worker since --since-ms has `$workers.outcome` = exceededMemory, or a `$metadata.error` that matches MEMORY_RE
+                  ("exceeded memory limit", "out of memory"). Only these two platform fields are read: a console line of the site's code (`$metadata.message`) is not evidence (S3);
+  deploy          the log was read in full, held at least one row, and none of them shows memory;
+  not classified  the log could not be read (a failed call, a reply of another shape, the row limit) or held NO row (root itself sent requests in the window, so 0 rows means the
+                  log is not alive): an absent reading is never evidence (S4).
 The log lags: it is polled until an error row shows or PC_DEPLOY_ROW_WAIT seconds (default 150) have passed; a row with no error never ends the wait early.
 The verdict is `breaks`. The row has the fixed columns only (pc_lib.make_row shape, validated by pc_lib.validate_row against the pin): no event text leaves.
 A `memory` row is an INSTALLED-SET limit of the throwaway (base plus this plugin plus the fixture on one isolate), stated so in the report, not a verdict on the plugin
@@ -32,7 +34,7 @@ class Unread(Exception):
 
 
 def error_texts(api, service, t0, t1):
-    """The error and message texts of the site's own Worker rows in [t0, t1] (ms), at most 300 characters each. Raises Unread."""
+    """(error texts, outcomes, row count) of the site's own Worker rows in [t0, t1] (ms): `$metadata.error` (at most 300 characters each) and `$workers.outcome`. Raises Unread."""
     body = {"queryId": "pc1202-deploy-cause", "timeframe": {"from": int(t0), "to": int(t1)}, "view": "events", "limit": ROW_LIMIT,
             "parameters": {"datasets": [F.DATASET], "filters": [F._svc(service)]}}
     res = api.query(body)
@@ -44,16 +46,19 @@ def error_texts(api, service, t0, t1):
         raise Unread("unexpected-shape")
     if len(rows) >= ROW_LIMIT:
         raise Unread("row-limit")
-    out = []
+    out, outcomes = [], []
     for r in rows:
-        md = r.get("$metadata") if isinstance(r, dict) else None
-        if not isinstance(md, dict):
+        if not isinstance(r, dict):
             continue
-        for k in ("error", "message"):
-            v = md.get(k)
-            if isinstance(v, str) and v:
-                out.append(v[:300])
-    return out
+        md = r.get("$metadata")
+        v = md.get("error") if isinstance(md, dict) else None   # S3: the platform's own error field only. `message` is a console line of the site's code.
+        if isinstance(v, str) and v:
+            out.append(v[:300])
+        wk = r.get("$workers")
+        oc = wk.get("outcome") if isinstance(wk, dict) else r.get("$workers.outcome")   # the platform's own outcome of the invocation
+        if isinstance(oc, str):
+            outcomes.append(oc[:40])
+    return out, outcomes, len(rows)
 
 
 def cause_of(api, service, since_ms, wait_s, now=time.time, sleep=time.sleep, step=10):
@@ -61,13 +66,13 @@ def cause_of(api, service, since_ms, wait_s, now=time.time, sleep=time.sleep, st
     end = now() + wait_s
     while True:
         try:
-            errs = error_texts(api, service, since_ms, int(now() * 1000) + 60000)
+            errs, outcomes, n = error_texts(api, service, since_ms, int(now() * 1000) + 60000)
         except Unread:
             return "not classified"
-        if any(MEMORY_RE.search(e) for e in errs):
+        if any(MEMORY_RE.search(e) for e in errs) or "exceededMemory" in outcomes:
             return "memory"
         if now() >= end:
-            return "deploy"
+            return "deploy" if n > 0 else "not classified"   # S4: 0 rows is a log that is not alive (root itself sent requests), never `deploy`
         sleep(step)
 
 

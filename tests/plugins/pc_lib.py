@@ -323,6 +323,10 @@ def controls_ok(results, expected, need=("classic-editor", "pc-known-bad")):
                 why.append("%s: %s was not read back as present in the build" % (tier, name))
             elif not r.get("alive"):
                 why.append("%s: %s ran with a dead event reader" % (tier, name))
+        # B2 (ernst RV7-ONE): the fixture window reads a healthy base. `after` is the dashboard and the front page with everything off; a base that is sick in a
+        # steady way would otherwise read every plugin degraded or breaks and the run would still end 0.
+        if fx and fx.get("listed") and (fx.get("steps") or {}).get("after") != "ok":
+            why.append("%s: the base is not healthy in the pc-known-bad window (step after is %s, want ok)" % (tier, (fx.get("steps") or {}).get("after")))
         if "classic-editor" in need and ce and ce.get("listed") and ce["row"]["verdict"] != "works":
             why.append("%s: classic-editor is %s, want works" % (tier, ce["row"]["verdict"]))
         want = expected.get(tier)

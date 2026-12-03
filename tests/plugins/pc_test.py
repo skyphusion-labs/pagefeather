@@ -179,8 +179,8 @@ try:
     check("a plugin the build did not carry is `not classified`, not breaks", (nr["verdict"], nr["cause"]), ("not classified", "not classified"))
 
     # ---- controls: exact evidence ------------------------------------------------------------------------------------
-    def ctl(tier, slug, verdict, cause, events, listed=True, alive=True):
-        return {"tier": tier, "slug": slug, "listed": listed, "alive": alive, "events": events,
+    def ctl(tier, slug, verdict, cause, events, listed=True, alive=True, after="ok"):
+        return {"tier": tier, "slug": slug, "listed": listed, "alive": alive, "events": events, "steps": {"after": after},
                 "row": {"verdict": verdict, "cause": cause}}
     fxev = ev("php-fatal", file="/app/" + FXFILE, line=25)
     sqlev = ev("statement-failure")
@@ -200,7 +200,15 @@ try:
              [good_b[0], ctl("b-dosql", "pc-known-bad", "breaks", "sql", [ev("write-loss"), sqlev])]),
             ("b-dosql with the php-fatal but not the SQL event", [good_b[0], ctl("b-dosql", "pc-known-bad", "breaks", "sql", [fxev])]),
             ("a php-fatal at another file", [good_a[0], ctl("a", "pc-known-bad", "breaks", "ours-other", [ev("php-fatal", file="/app/wp-content/plugins/other/o.php", line=25)])]),
-            ("a php-fatal at another line", [good_a[0], ctl("a", "pc-known-bad", "breaks", "ours-other", [ev("php-fatal", file=FXFILE, line=26)])])):
+            ("a php-fatal at another line", [good_a[0], ctl("a", "pc-known-bad", "breaks", "ours-other", [ev("php-fatal", file=FXFILE, line=26)])]),
+            ("B2: a sick base, the fixture window step `after` is fail (b-dosql)", [good_b[0], ctl("b-dosql", "pc-known-bad", "breaks", "sql", [sqlev, fxev], after="fail")]),
+            ("B2: a sick base, the fixture window step `after` is fail (tier a)", [good_a[0], ctl("a", "pc-known-bad", "breaks", "ours-other", [fxev], after="fail")]),
+            ("B2: the fixture window has no step `after` at all", [good_a[0], {k: v for k, v in good_a[1].items() if k != "steps"}]),
+            ("B2: the fixture alone (need=fixture) with step `after` not-run", None)):
+        if res is None:
+            ok_, why_ = P.controls_ok([ctl("a", "pc-known-bad", "breaks", "ours-other", [fxev], after="not-run")], EXP, need=("pc-known-bad",))
+            check("controls fail: " + nm, ok_, False)
+            continue
         check("controls fail: " + nm, P.controls_ok(res, EXP)[0], False)
 
     # ---- MUST 11: required values, independent scan, planted encodings -----------------------------------------------
@@ -814,6 +822,7 @@ MUTANTS = (
     ("recheck-skipped", "the build id is not re-read before the control runs", "tests/plugins/pc_run.py", "if P.read_build_id(site, a.tier) != build:", "if False:"),
     ("one-ctl-ignored", "--controls pc-known-bad still runs classic-editor as a control", "tests/plugins/pc_run.py", "got = [window(s) for s in ctl]", "got = [window(s) for s in CONTROLS]"),
     ("need-ignored", "controls_ok asks for classic-editor whatever the run owes", "tests/plugins/pc_lib.py", "            if name not in need:\n                continue\n", ""),
+    ("sick-base-passes", "B2: controls_ok no longer asks the fixture window for a healthy base", "tests/plugins/pc_lib.py", '(fx.get("steps") or {}).get("after") != "ok":\n            why.append("%s: the base is not healthy', 'False:\n            why.append("%s: the base is not healthy'),
     ("fixture-optional", "a control set without the fixture is accepted", "tests/plugins/pc_lib.py", "if \"pc-known-bad\" not in need or any(", "if any("),
     ("base-stray", "an active base plugin is still stray", "tests/plugins/pc_run.py", "if s not in CONTROLS and s not in keep_on]", "if s not in CONTROLS]"),
 )

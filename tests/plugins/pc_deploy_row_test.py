@@ -27,11 +27,13 @@ class State:
     auth = []
     bodies = []
 
-def ev(err=None, msg=None):
+def ev(err=None, msg=None, outcome=None):
     md = {"type": "cf-worker"}
     if err: md["error"] = err
     if msg: md["message"] = msg
-    return {"$metadata": md, "timestamp": 1796314941934}
+    r = {"$metadata": md, "timestamp": 1796314941934}
+    if outcome: r["$workers"] = {"outcome": outcome}
+    return r
 
 def reply(rows):
     return {"success": True, "result": {"events": {"events": rows}}}
@@ -84,6 +86,17 @@ rc, rows, _ = run([reply([ev(), ev()])])
 check("a log read in full with no memory error gives cause deploy", (rc, [r["cause"] for r in rows]), (0, ["deploy"]))
 rc, rows, _ = run([reply([ev(err="Uncaught exception in the Worker")])])
 check("  another error is `deploy`, never `memory`", [r["cause"] for r in rows], ["deploy"])
+rc, rows, _ = run([reply([ev(msg="out of memory while rendering the cart"), ev(msg="Worker exceeded memory limit.")])])
+check("S3: a console line (`$metadata.message`) of the site's code that says out of memory is NOT evidence: cause deploy", [r["cause"] for r in rows], ["deploy"])
+rc, rows, _ = run([reply([ev(), ev(outcome="exceededMemory")])])
+check("S3: the platform's own outcome exceededMemory (`$workers.outcome`) is memory", [r["cause"] for r in rows], ["memory"])
+rc, rows, _ = run([reply([ev(outcome="ok"), ev(outcome="exception")])])
+check("  another outcome is `deploy`", [r["cause"] for r in rows], ["deploy"])
+rc, rows, _ = run([reply([])])
+check("S4: a log read in full with NO row at all is `not classified`, never `deploy` (root sent requests in the window)", (rc, [r["cause"] for r in rows]), (0, ["not classified"]))
+sl = []
+rc, rows, _ = run([reply([]), reply([]), reply([ev()])], wait=60, sleeps=sl)
+check("  an empty log is polled to the end of the wait: rows that show later are read (`deploy`, more than one call)", ([r["cause"] for r in rows], State.calls > 1), (["deploy"], True))
 for nm, rep in (("a failed call", ("raw", 500)), ("a reply of another shape", {"success": True, "result": {"events": "x"}}), ("the row limit", reply([ev() for _ in range(1000)]))):
     rc, rows, _ = run([rep])
     check("an unreadable log (%s) is `not classified`, never `deploy`" % nm, (rc, [r["cause"] for r in rows]), (0, ["not classified"]))
@@ -107,9 +120,12 @@ check("`deploy` is a cause class the row validator accepts", "deploy" in P.CAUSE
 MUTANTS = (
     ("memory-never", "a memory error is not recognised", "tests/plugins/pc_deploy_row.py", 'MEMORY_RE = re.compile(r"(?i)(exceeded (its )?memory limit|out of memory)")', 'MEMORY_RE = re.compile(r"(?!)")'),
     ("unread-is-deploy", "an unreadable log is called `deploy`", "tests/plugins/pc_deploy_row.py", '        except Unread:\n            return "not classified"', '        except Unread:\n            return "deploy"'),
-    ("no-poll", "the log is read once and a quiet read ends the wait", "tests/plugins/pc_deploy_row.py", '        if now() >= end:\n            return "deploy"\n        sleep(step)', '        return "deploy"'),
+    ("no-poll", "the log is read once and a quiet read ends the wait", "tests/plugins/pc_deploy_row.py", '        if now() >= end:\n', '        if True:\n'),
     ("window-ignored", "the read starts at 0, not at --since-ms", "tests/plugins/pc_deploy_row.py", 'api.query(body)\n    if res is None:', 'api.query(dict(body, timeframe={"from": 0, "to": t1}))\n    if res is None:'),
     ("service-unchecked", "any service name is accepted", "tests/plugins/pc_deploy_row.py", 'or not svc.startswith("site-pc1202")', 'or False'),
+    ("message-read", "S3: a console line is read as an error text again", "tests/plugins/pc_deploy_row.py", 'v = md.get("error") if isinstance(md, dict) else None', 'v = (md.get("error") or md.get("message")) if isinstance(md, dict) else None'),
+    ("outcome-ignored", "S3: the platform outcome exceededMemory is not read", "tests/plugins/pc_deploy_row.py", ' or "exceededMemory" in outcomes:', ' or False:'),
+    ("empty-is-deploy", "S4: a log with no row is called `deploy`", "tests/plugins/pc_deploy_row.py", 'return "deploy" if n > 0 else "not classified"', 'return "deploy"'),
     ("cause-from-text", "the error text goes into the row", "tests/plugins/pc_deploy_row.py", '"feature": "not-run", "events": {}}', '"feature": "not-run", "events": {}, "text": cause}'),
 )
 if not os.environ.get("PC_NO_MUTANTS"):
