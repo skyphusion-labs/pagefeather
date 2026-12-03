@@ -21,10 +21,17 @@ cd "$PFD" && git checkout -q "$PF_SHA"
 . deploy/wfp/reference.env; export ACCOUNT_ID
 . deploy/wfp/lib.sh
 # every slug of the plugin list is in the build (the harness runs them one at a time, each activated by the harness)
+# S2-ONE (lead ruling, #1649 7384819342; #1673): ONE box per tier, and every bundle is the base plus ONE plugin plus the known-bad fixture. All 60
+# installed plugins together run the isolate out of memory (s2d), so the installed set stays small. TIER is a or b; BATCH is N-M, a 1-based line range of
+# the plugins of pc-top.txt (pc-known-bad is not one), at most 20 (pc1202t1 measured 148 to 237 s per bundle on the 8 vCPU box: 20 bundles take 50 to 80 min).
+TIER=__TIER__
+BATCH=__BATCH__
+case $TIER in a|b) ;; *) echo "TIER is not a or b"; exit 9;; esac
+[[ $BATCH =~ ^[0-9]{1,3}-[0-9]{1,3}$ ]] || { echo "BATCH is not N-M"; exit 9; }
 SUITE=pc-top.txt
-PLUGINS=$(awk '!/^#/ && NF && $1 !~ /^pc-known-bad$/ {print $1}' tests/plugins/pc-top.txt | tr '\n' ' ')
-[ "$(wc -w <<<"$PLUGINS")" -ge 50 ] || { echo "the plugin list gave $(wc -w <<<"$PLUGINS") slugs"; exit 15; }
-export SUITE PLUGINS WOO_ACTIVE=1 THROWAWAY=1 CONFORMANCE=on
+SLUGS=$(awk '!/^#/ && NF && $1 !~ /^pc-known-bad$/ {print $1}' tests/plugins/pc-top.txt | sed -n "${BATCH%-*},${BATCH#*-}p" | tr '\n' ' ')
+[ "$(wc -w <<<"$SLUGS")" -ge 1 ] && [ "$(wc -w <<<"$SLUGS")" -le 20 ] || { echo "the batch $BATCH gave $(wc -w <<<"$SLUGS") slugs (1 to 20 wanted)"; exit 15; }
+export SUITE WOO_ACTIVE=1 THROWAWAY=1 CONFORMANCE=on
 # BEGIN zipcheck
 # zip_check <zip> <slugs> (B4 family): the listing goes to a FILE and unzip's own status is read, then grep reads the file. NEVER
 # `unzip -l | grep -q` under pipefail: grep -q exits at the first hit, unzip dies on the closed pipe, and the pipeline reads 141 for a
@@ -122,18 +129,23 @@ deref_links() {
   echo "deref: $n link(s) replaced by copies"
 }
 # END derefcheck
-build_one() {  # build_one <b|a> <site name that will carry the fixture>
-  local tier=$1 site=$2 id prc pmsg
+build_one() {  # build_one <b|a> <site name that will carry the fixture> <plugin slug>: PLUGINS (exported) is that one slug
+  local tier=$1 site=$2 slug=$3 id prc pmsg
+  [[ $slug =~ ^[a-z0-9][a-z0-9-]{0,60}$ ]] || { echo "bad plugin slug"; exit 15; }
   if [ "$tier" = b ]; then build_b "$site" || exit $?; else build_a_pc "$site" || exit $?; fi
   id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")
   [ -n "$id" ] || { echo "no build id ($tier)"; exit 22; }
   prc=0; pmsg=$(packs_check "$APP" "$id") || prc=$?
   [ "$prc" = 0 ] || { echo "$pmsg ($tier)"; exit "$prc"; }
-  echo "$tier $id" >> "$W/build-ids.txt"
+  echo "$tier $slug $id" >> "$W/build-ids.txt"
   deref_links "$APP/build" || exit $?
-  tar -C "$APP" -czf "$W/build-$tier.tgz" build
+  # build/cache (the WordPress zip and the upstream clone, 80 to 105 MiB) stays in the tree for the next bundle but is not shipped: nothing in the
+  # trusted path reads it (BUILD=0; ernst RV6-LINKS section 3), and without it a tarball is smaller and cannot carry a link from the clone.
+  tar -C "$APP" --exclude=build/cache -czf "$W/build-$tier-$slug.tgz" build
 }
 : > "$W/build-ids.txt"
-build_one b pc1202b
-build_one a pc1202a
-echo "untrusted phase ok: $(cat "$W/build-ids.txt" | tr '\n' ';')"
+for slug in $SLUGS; do
+  PLUGINS=$slug; export PLUGINS
+  build_one "$TIER" "pc1202$TIER" "$slug"
+done
+echo "untrusted phase ok: $TIER, $(wc -l < "$W/build-ids.txt" | tr -d ' ') bundle(s)"

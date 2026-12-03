@@ -1,18 +1,20 @@
 # pc1202 stage s2: the box job (three phases)
 
+**S2-ONE (lead ruling, #1649 comment 7384819342; #1673).** s2d showed that the 60 plugins installed together run the isolate out of memory, even with none active. So: **one box per tier**, and **every bundle is the base (WooCommerce, active) plus ONE plugin plus the known-bad fixture**; the fixture is that bundle's own control. A box builds up to 20 bundles (a batch `N-M` of the lines of `pc-top.txt`); pc1202t1 measured 148 to 237 s per bundle on the 8 vCPU box, so 20 take 50 to 80 min against the 2 h limit of phase 2. The trusted job deploys the bundles in turn on the tier's ONE site (kind b: `site add` for the first, `site update` for the rest; kind a: `site update` for all), runs the harness for that one plugin, and goes on. A deploy that fails and rolls itself back is DATA for that plugin (a row: verdict `breaks`, cause `memory` or `deploy`, read from the site's own Worker log, see `tests/plugins/pc_deploy_row.py`); a refused update, a rollback that did not re-deploy, a failed first `site add` or a wrong control STOPS the job. `build/cache` stays out of the tarballs. `ALLOW_PLAIN_BUILD=1` is set for the two throwaway sites (the second `site update` of a site is otherwise refused by `update_inputs_check`, RV5 C2); reading the content from the staged id is backlog on #1673.
+
 Sprint pc1202 (#1649). The job is split so that third-party code never runs with a credential on the box (`deploy/box/README.md`, `create --creds-late`).
 
 | Phase | File | Runs as | Creds on box | What it does |
 | --- | --- | --- | --- | --- |
 | 1 prep | `pc1202-s2-prep.sh` | root | no | tools from pinned sources, a root-owned clone at PF_SHA, packages and engine, the sample store (pin checked) |
-| 2 untrusted | `pc1202-s2-untrusted.sh` | `pfjob`, 2 h limit | no | its own clone at PF_SHA, plugin fetch (sha256 pins), unzip, both builds, opcache prime, the control fixture, `build-*.tgz` |
-| 3 job | `pc1202-s2-job.sh` | root | yes (after build-done) | checks the tarballs as data, extracts them into the root clone, deploys with `BUILD=0`, bindings read-back, sample store, identity, harness per tier, finalize |
+| 2 untrusted | `pc1202-s2-untrusted.sh` | `pfjob`, 2 h limit | no | its own clone at PF_SHA, then for each plugin of the batch: plugin fetch (sha256 pin), unzip, the build of the tier, opcache prime, the control fixture, `build-<tier>-<slug>.tgz` (without `build/cache`) |
+| 3 job | `pc1202-s2-job.sh` | root | yes (after build-done) | checks every tarball as data, then per plugin: extracts it into the root clone, deploys with `BUILD=0`, bindings read-back, the tier's store once, identity, the harness for that one plugin (`--controls pc-known-bad --base-active woocommerce`), a row for a failed-and-rolled-back deploy; finalize |
 
 Operator steps (the lead runs them; nothing here is a secret):
 
-1. Replace `__PF_SHA__` (prep and untrusted) and `__FIXTURE_URL__` (prep, a 1 h presigned GET of the sample store) with `sed`, read the files back.
-2. `BOX_OUTPUTS="out.tgz STOP.txt" python3 -I deploy/box/box.py create pc1202s2 pc1202-s2-job.sh --creds-late --prep pc1202-s2-prep.sh --untrusted pc1202-s2-untrusted.sh`
-3. `box.py status pc1202s2` until `build-done` is true and `FAILED` is false. Only then `box.py release pc1202s2 <creds.env>` (it refuses otherwise).
+1. Replace `__PF_SHA__` (prep and untrusted), `__TIER__` (prep and untrusted: `a` or `b`), `__BATCH__` (untrusted: `1-20`, `21-40` or `41-60`) and `__FIXTURE_URL__` (prep, a 1 h presigned GET of the sample store) with a script that asserts each value is byte-equal and no `__X__` is left; read the files back.
+2. One run per tier and batch, with its own run name: `BOX_OUTPUTS="out.tgz STOP.txt" python3 -I deploy/box/box.py create <run> pc1202-s2-job.sh --creds-late --prep prep.sh --untrusted untrusted.sh`. The creds of the `a` box hold `PC_ADMIN_PASSWORD_A` and `A_PREP_AT`; the `b` box needs neither.
+3. `box.py status <run>` until a line `build-done True` reads and `FAILED` is false. Only then `box.py release <run> <creds.env>` (it refuses otherwise).
 4. `box.py fetch`, `box.py destroy` (reads the creds object back 404).
 
 Tests (both run by `deploy/box/tests/box-test.py`, so by CI): `s2-test.sh` checks static rules of the three scripts (no `cmd | grep -q`, no `_sqlimport`, database name, port 3306 or versions install in the job, tier A rows tagged) and runs each rule against a planted violation. `s2-behaviour-test.sh` RUNS the real functions of the scripts (the tarball check, the site.zip check, the box's read-only kind a precondition, the laptop prep, the identity files, the row tagging) on real tarballs and on shims that die on a closed pipe, then mutates every guard and demands RED.
@@ -38,3 +40,11 @@ The lead appends the two lines of `$A_PREP_OUT.creds` (`PC_ADMIN_PASSWORD_A`, `A
 - Native code in phase 2 is walled by user, file modes and an iptables owner rule, checked from pfjob's side on the box. A kernel bug or a mistake in the wall is not covered.
 - Phase 1 (prep) is trusted by choice: apt, node, npm packages and terraform run as root before the wall, with no creds on the box.
 - The build tarballs are uploaded to Cloudflare as the product bundle; root only checks paths, links and the build id, it does not read the code.
+
+## Not proven until the S2-ONE run (stated, not hidden)
+
+- The per-plugin loop of the trusted job has never run on a box: the repeated `site update` of one site (with `ALLOW_PLAIN_BUILD=1`, pending ernst), `site add` of kind b with the first bundle, the harness with `--controls pc-known-bad --base-active woocommerce` against a live site, and the identity install once per bundle. The behaviour test runs the real text of `deploy_failed_ok`, `read_id`, `staged_id` and the tar line; the loop itself is checked by static rules only.
+- A failed deploy has no control: the bundle never went live. The row says `breaks` and the cause; `conditions.txt` says that no control ran for it. The cause rests on the site's Worker log, measured once (s2d, 2026-12-03: `$metadata.error` "Worker exceeded memory limit." on the verify GET); the reply shape for other errors is not measured. A log that cannot be read gives `not classified`.
+- A `memory` row is a limit of the installed set on one isolate (base, plugin, fixture), not a verdict on the plugin alone (#1673).
+- The wait for the log is 150 s per failed deploy; a longer ingestion lag reads `deploy`, not `memory`.
+- An active base plugin other than WooCommerce is not handled (`--base-active` names it, and the job passes only `woocommerce`).

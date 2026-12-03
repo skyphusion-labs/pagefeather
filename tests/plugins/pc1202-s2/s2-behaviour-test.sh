@@ -136,11 +136,19 @@ run_packs() {  # run_packs <dir> <case>: the return code of the REAL packs_check
     esac
     eval "$(extract "$1/pc1202-s2-untrusted.sh" packcheck)"; rc=0; packs_check "$A" "$id" > /dev/null || rc=$?; echo "$rc" )
 }
-run_bid() {  # run_bid <dir> <code>: the REAL buildid block of the job (id_form_ok, staged_id) with read_id over a made build-ids.txt; prints rc then the output
-  ( set -uo pipefail; HOMEJ=$T/hj; mkdir -p "$HOMEJ"
-    printf 'a %s\nb %s\n' "${BID_A-0123456789ab-a-e0123abcd}" "${BID_B-fedcba987654-wpcli-c01234567-wooprimed}" > "$HOMEJ/build-ids.txt"
-    read_id() { awk -v t="$1" '$1==t {print $2}' "$HOMEJ/build-ids.txt"; }
+run_bid() {  # run_bid <dir> <code> [tier]: the REAL read_id line and buildid block of the job (id_form_ok, staged_id) over a made build-ids.txt (both tiers hold the slug p1); prints rc then the output
+  ( set -uo pipefail; HOMEJ=$T/hj; mkdir -p "$HOMEJ"; TIER=${3:-a}
+    printf 'a p1 %s\nb p1 %s\nb p2 %s\n' "${BID_A-0123456789ab-a-e0123abcd}" "${BID_B-fedcba987654-wpcli-c01234567-wooprimed}" "${BID_B2-aaaaaaaaaaaa-wooprimed}" > "$HOMEJ/build-ids.txt"
+    eval "$(grep '^read_id()' "$1/pc1202-s2-job.sh")"
     eval "$(extract "$1/pc1202-s2-job.sh" buildid)"; o=$(eval "$2"); echo "$? $o" )
+}
+run_dfo() {  # run_dfo <dir> <log text>: the REAL deployfail block on a made deploy log; prints the status
+  ( set -uo pipefail; printf '%s\n' "$2" > "$T/dfo.log"; eval "$(extract "$1/pc1202-s2-job.sh" deployfail)"; deploy_failed_ok "$T/dfo.log"; echo $? )
+}
+run_tarx() {  # run_tarx <dir>: the REAL tar line of build_one (from the script text) on a tree with build/cache; prints the member names
+  ( set -uo pipefail; A=$T/tx-app; W=$T/tx-w; rm -rf "$A" "$W"; mkdir -p "$A/build/cache/clone" "$A/build/public" "$W"; echo x > "$A/build/cache/clone/f"; echo y > "$A/build/public/a.js"; echo z > "$A/build/build-id.js"
+    APP=$A; tier=b; slug=p1; line=$(grep -F 'tar -C "$APP" --exclude=build/cache -czf' "$1/pc1202-s2-untrusted.sh" | sed -n 1p | sed 's/^ *//'); eval "$line"
+    tar -tzf "$W/build-b-p1.tgz" | sort | tr '\n' ' ' )
 }
 run_apre() {  # run_apre <dir> <code>: the REAL box functions (apre block of the job) on shims, in a scratch checkout with a STUB pc_lib; prints rc
   ( set -uo pipefail
@@ -182,14 +190,36 @@ chmod +x "$T/sh/php"
 
 suite_bid() {  # B6: the staged build id form, and which tier gets which id (the harness gets it as PC_BUILD_ID)
   local got id
-  got=$(run_bid "$D" 'staged_id a');       [ "$got" = "0 0123456789ab-a-e0123abcd" ] || echo "FAIL staged_id a: want the tier a id, got '$got'"
-  got=$(run_bid "$D" 'staged_id b-dosql'); [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id b-dosql: want the tier b id, got '$got'"
-  got=$(run_bid "$D" 'staged_id b');       [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id b: want the tier b id, got '$got'"
+  got=$(run_bid "$D" 'staged_id p1' a);    [ "$got" = "0 0123456789ab-a-e0123abcd" ] || echo "FAIL staged_id p1 on a box of tier a: want the tier a id, got '$got'"
+  got=$(run_bid "$D" 'staged_id p1' b);    [ "$got" = "0 fedcba987654-wpcli-c01234567-wooprimed" ] || echo "FAIL staged_id p1 on a box of tier b: want the tier b id, got '$got'"
+  got=$(run_bid "$D" 'staged_id p2' b);    [ "$got" = "0 aaaaaaaaaaaa-wooprimed" ] || echo "FAIL staged_id p2: want its own id (one per plugin), got '$got'"
+  got=$(run_bid "$D" 'staged_id p2' a);    [ "$got" = "72 " ] || echo "FAIL staged_id p2 on tier a (no such bundle): want 72, got '$got'"
+  got=$(run_bid "$D" 'staged_id nope' b);  [ "$got" = "72 " ] || echo "FAIL staged_id of a slug with no bundle: want 72, got '$got'"
+  got=$(run_dfo "$D" "site s: upload build X (was Y); reason: build changed
+site s: the site did not answer 200 after the update
+site s: ROLLING BACK the code to Y. The database was not changed.
+site s: re-deployed Y");   [ "$got" = 0 ] || echo "FAIL deploy_failed_ok: the s2d log shape (upload, rolling back, re-deployed) must be data: got $got"
+  got=$(run_dfo "$D" "site s: ROLLING BACK the code to Y.
+site s: re-deployed Y");   [ "$got" != 0 ] || echo "FAIL deploy_failed_ok: no upload line is not a deploy of the bundle"
+  got=$(run_dfo "$D" "site s: upload build X (was Y)
+site s: re-deployed Y");   [ "$got" != 0 ] || echo "FAIL deploy_failed_ok: no rollback line accepted"
+  got=$(run_dfo "$D" "site s: upload build X (was Y)
+site s: ROLLING BACK the code to Y.");   [ "$got" != 0 ] || echo "FAIL deploy_failed_ok: a rollback that never re-deployed was accepted"
+  got=$(run_dfo "$D" "site s: upload build X (was Y)
+site s: ROLLING BACK the code to Y.
+site s: re-deployed Y
+site s: no saved build artifact of this site's live build; the old code is NOT re-deployed.");   [ "$got" != 0 ] || echo "FAIL deploy_failed_ok: NOT re-deployed was accepted"
+  got=$(run_dfo "$D" "site s: upload build X (was Y)
+site s: ROLLING BACK the code to Y.
+site s: re-deployed Y
+site s: ROLLBACK LEFT key k");   [ "$got" != 0 ] || echo "FAIL deploy_failed_ok: ROLLBACK LEFT was accepted"
+  got=$(run_dfo "$D" "site s: update refused; nothing was changed");   [ "$got" != 0 ] || echo "FAIL deploy_failed_ok: a refused update was taken for a plugin result"
+  got=$(run_tarx "$D"); [ "$got" = "build/ build/build-id.js build/public/ build/public/a.js " ] || echo "FAIL tarball: build/cache must stay out and the rest in: got '$got'"
   for id in 0123456789ab 0123456789ab-dirty 0123456789ab-a 0123456789ab-a-e0123abcd-wpcli-c01234567-wooprimed; do
-    got=$(BID_A=$id run_bid "$D" 'staged_id a'); [ "$got" = "0 $id" ] || echo "FAIL staged_id: the good id $id was refused ('$got')"; done
+    got=$(BID_A=$id run_bid "$D" 'staged_id p1' a); [ "$got" = "0 $id" ] || echo "FAIL staged_id: the good id $id was refused ('$got')"; done
   for id in "" pc1202a.example.org ../x 0123456789a 0123456789abc 0123456789AB ABCDEF012345 0123456789ab-a-extra 0123456789ab-e0123456 0123456789ab/x; do
-    got=$(BID_A=$id run_bid "$D" 'staged_id a'); case "$got" in "72 ") ;; *) echo "FAIL staged_id: the bad id '$id' gave '$got', want 72 and no output";; esac
-    got=$(BID_B=$id run_bid "$D" 'staged_id b-dosql'); case "$got" in "72 ") ;; *) echo "FAIL staged_id b-dosql: the bad id '$id' gave '$got', want 72";; esac
+    got=$(BID_A=$id run_bid "$D" 'staged_id p1' a); case "$got" in "72 ") ;; *) echo "FAIL staged_id: the bad id '$id' gave '$got', want 72 and no output";; esac
+    got=$(BID_B=$id run_bid "$D" 'staged_id p1' b); case "$got" in "72 ") ;; *) echo "FAIL staged_id b: the bad id '$id' gave '$got', want 72";; esac
   done
   got=$(run_bid "$D" 'id_form_ok "$(printf "0123456789ab\nx")"; echo $?' ); [ "$got" = "0 1" ] || echo "FAIL id_form_ok: an id with a newline was accepted ('$got')"
 }
@@ -352,7 +382,14 @@ mutant P-pw-in-record       $P '"$OCV" "$BUILD" "$PRE_A" "$A_PREP_OUT"' '"$OCV" 
 mutant B6-id-form-any       $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='.*'"
 mutant B6-id-form-unanchored $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='[0-9a-f]{12}'"
 mutant B6-staged-id-unchecked $J 'id_form_ok "$id" || return 72; printf' 'printf'
-mutant B6-staged-id-wrong-tier $J 'local t=${1%%-*} id;' 'local t=a id;'
+mutant B6-read-id-any-tier    $J '$1 == t && $2 == s { print $3 }' '$2 == s { print $3 }'
+mutant B6-read-id-any-slug    $J '$1 == t && $2 == s { print $3 }' '$1 == t { print $3 }'
+mutant S1-dfo-no-upload       $J "grep -q ': upload build ' \"\$1\" && " ''
+mutant S1-dfo-no-rollback     $J "grep -q 'ROLLING BACK the code' \"\$1\" && " ''
+mutant S1-dfo-no-redeploy     $J "grep -q ': re-deployed ' \"\$1\" || return 1" 'true || return 1'
+mutant S1-dfo-not-redeployed  $J "if grep -q 'NOT re-deployed' \"\$1\"; then return 1; fi" ':'
+mutant S1-dfo-rollback-left   $J "if grep -q 'ROLLBACK LEFT' \"\$1\"; then return 1; fi" ':'
+mutant S1-cache-shipped       $U 'tar -C "$APP" --exclude=build/cache -czf' 'tar -C "$APP" -czf'
 mutant B6-staged-id-newline-ok $J "[[ \$1 =~ \$re ]]; }" "[[ \"\${1%%\$'\\n'*}\" =~ \$re ]]; }"
 mutant N-packs-size-unchecked $U '-le 1048576 ]' '-le 99999999999 ]'
 mutant N-packs-no-oc-check    $U 'for p in oc st; do' 'for p in st; do'

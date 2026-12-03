@@ -10,7 +10,9 @@
 # NOT RUN yet: the first real run is s2. Everything marked CHECK below is a read-back that stops the box when it does not hold.
 set -euo pipefail
 PF_SHA=__PF_SHA__
+TIER=__TIER__   # S2-ONE: one box per tier; the trusted job reads /root/tier (root-owned), never the untrusted phase's word for it
 FIXTURE_URL='__FIXTURE_URL__'
+case $TIER in a|b) ;; *) echo "TIER is not a or b"; exit 9;; esac
 case $PF_SHA in __*|*[!0-9a-f]*) echo "PF_SHA is not a 40-hex commit"; exit 9;; esac
 [ ${#PF_SHA} = 40 ] || { echo "PF_SHA is not 40 hex"; exit 9; }
 case $FIXTURE_URL in __*|'') echo "FIXTURE_URL not set"; exit 9;; esac
@@ -25,7 +27,7 @@ echo "versions: node $(node --version) npm $(npm --version) $(terraform version 
 git clone -q https://github.com/skyphusion-labs/pagefeather.git /root/pf
 cd /root/pf && git checkout -q "$PF_SHA"
 [ "$(git rev-parse HEAD)" = "$PF_SHA" ] || { echo "CHECK: clone HEAD is not PF_SHA"; exit 13; }
-for f in tests/conformance/scan.py tests/conformance/redact.py tests/conformance/token-expiry.py tests/plugins/pc_run.py tests/plugins/pc-top.txt tests/plugins/pc-fixture.sh tests/fixtures/sample-store.env tests/plugins/pc1202-s2/pc1202-s2-job.sh; do
+for f in tests/conformance/scan.py tests/conformance/redact.py tests/conformance/token-expiry.py tests/plugins/pc_run.py tests/plugins/pc_deploy_row.py tests/plugins/pc_events.py deploy/doctor-lib/facts.py tests/plugins/pc-top.txt tests/plugins/pc-fixture.sh tests/fixtures/sample-store.env tests/plugins/pc1202-s2/pc1202-s2-job.sh; do
   [ -f "$f" ] || { echo "CHECK: PF_SHA has no $f"; exit 17; }
 done
 # Packages and engine for the deploy tools, from the lock file, as root, no creds. (Third-party package scripts run here: trusted by choice, no creds yet.)
@@ -36,4 +38,5 @@ curl -fsSL -o /root/sample-store.sql.gz "$FIXTURE_URL"
 . tests/fixtures/sample-store.env
 echo "$SAMPLE_STORE_SHA256  /root/sample-store.sql.gz" | sha256sum -c - || { echo "CHECK: sample store sha256 is not the pin"; exit 14; }
 chmod 600 /root/sample-store.sql.gz
+printf %s "$TIER" > /root/tier; chmod 600 /root/tier
 echo "prep ok"

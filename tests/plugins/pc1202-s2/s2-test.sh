@@ -36,7 +36,7 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   grep -nE '_ocversions\?op=(install|remove)' "$d/pc1202-s2-job.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/job installs or removes the versions table: /'
   # kind a has no store import (/_sqlimport answers 409, #1478): the job names it only in comments, and tags every tier A row with the load path
   grep -nE '_sqlimport' "$d/pc1202-s2-job.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/job uses _sqlimport: /'
-  grep -q 'tag_rows "\$O/rows-\$s.jsonl" "\$A_LOAD_PATH"' "$d/pc1202-s2-job.sh" || echo "job: tier A rows are not tagged with the load path"
+  grep -q 'tag_rows "\$O/rows-\$slug.jsonl" "\$A_LOAD_PATH"' "$d/pc1202-s2-job.sh" || echo "job: tier A rows are not tagged with the load path"
   grep -q '^SITE_A=pc1202a; SITE_B=pc1202b; ADDED=""' "$d/pc1202-s2-job.sh" || echo "job: pc1202a is in the removal list (the lead removes it at item 7)"
   # placeholders are explicit, and the scripts stop on them
   grep -q "__PF_SHA__" "$d/pc1202-s2-prep.sh" && grep -q "__PF_SHA__" "$d/pc1202-s2-untrusted.sh" || echo "placeholders: PF_SHA"
@@ -59,15 +59,26 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   grep -q 'packs_check "\$APP" "\$id"' "$u" || echo "untrusted: the packs are not checked after the build"
   # pc1202s2c: build/ holds an upstream symlink (build/cache); the tarball is made only after deref_links, and the trusted job still refuses every link
   [ "$(grep -c '^  deref_links "\$APP/build" || exit \$?$' "$u")" = 1 ] || echo "untrusted: deref_links is not called once before the tarball"
-  rb=$(lnof "$u" '^  deref_links "\$APP/build"'); sr=$(lnof "$u" 'tar -C "\$APP" -czf')
+  rb=$(lnof "$u" '^  deref_links "\$APP/build"'); sr=$(lnof "$u" 'tar -C "\$APP" --exclude=build/cache -czf')
   { [ -n "$rb" ] && [ -n "$sr" ] && [ "$rb" -lt "$sr" ]; } || echo "untrusted: deref_links does not run before the tarball"
   grep -nE '(^|[ ;(])(build_dosql|build_a|a_build_primed|\./build\.sh|\./opcache(-a)?\.sh|BUILD=1)' "$d/pc1202-s2-job.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/job builds: /'
   grep -q 'BUILD=0' "$d/pc1202-s2-job.sh" || echo "job: no BUILD=0 deploy"
   # B6: the staged id goes to the harness as PC_BUILD_ID on BOTH tiers (one run_harness), the job stops without one, and stage checks the id form
   grep -q 'PC_BUILD_ID="\$bid"' "$d/pc1202-s2-job.sh" || echo "job: the harness is not given the staged build id (PC_BUILD_ID)"
-  grep -q 'bid=\$(staged_id "\$tier") ||' "$d/pc1202-s2-job.sh" || echo "job: run_harness does not stop without a staged build id"
+  grep -q 'bid=\$(staged_id "\$slug") ||' "$d/pc1202-s2-job.sh" || echo "job: run_harness does not stop without a staged build id"
   grep -q 'id_form_ok "\$(read_id "\$1")" ||' "$d/pc1202-s2-job.sh" || echo "job: stage does not check the build id form"
-  [ "$(grep -cE '^run_harness "\$SITE_[AB]" ' "$d/pc1202-s2-job.sh")" = 2 ] || echo "job: run_harness is not called once per tier"
+  [ "$(grep -cE '^  hx=0; run_harness "\$slug" \|\| hx=\$\?$' "$d/pc1202-s2-job.sh")" = 1 ] || echo "job: run_harness is not called once per plugin"
+  # S2-ONE: one box per tier, one bundle per plugin (base + the plugin + the fixture), the fixture is the control, WooCommerce is the active base
+  grep -q 'PC_BUILD_ID="\$bid"' "$d/pc1202-s2-job.sh" && grep -q -- '--only "\$slug" --controls pc-known-bad --base-active woocommerce' "$d/pc1202-s2-job.sh" || echo "job: the harness is not run for ONE plugin with the fixture as its control"
+  grep -q '^TIER=\$(cat /root/tier 2> /dev/null)' "$d/pc1202-s2-job.sh" && grep -q 'printf %s "\$TIER" > /root/tier; chmod 600' "$d/pc1202-s2-prep.sh" || echo "tier: the job does not read the root-owned /root/tier that the prep writes"
+  grep -q '^TIER=__TIER__' "$d/pc1202-s2-prep.sh" && grep -q '^TIER=__TIER__' "$d/pc1202-s2-untrusted.sh" && grep -q '^BATCH=__BATCH__' "$d/pc1202-s2-untrusted.sh" || echo "placeholders: TIER and BATCH"
+  grep -q 'le 20 \] || { echo "the batch' "$u" || echo "untrusted: the batch is not bounded to 20 plugins"
+  grep -q 'build_one "\$TIER" "pc1202\$TIER" "\$slug"' "$u" || echo "untrusted: one bundle per plugin is not built"
+  grep -q 'WOO_ACTIVE=1 BUILD=0 ALLOW_PLAIN_BUILD=1' "$d/pc1202-s2-job.sh" || echo "job: no ALLOW_PLAIN_BUILD=1 (the second update of a site is refused without it)"
+  grep -q 'deploy_failed_ok "\$O/deploy-\$slug.log" ||' "$d/pc1202-s2-job.sh" || echo "job: a failed deploy is not checked for a clean rollback before the job goes on"
+  grep -q 'FAILED on its first add' "$d/pc1202-s2-job.sh" || echo "job: a failed first add (tier b) does not stop the job"
+  grep -q 'build-\$TIER-\$slug.tgz' "$d/pc1202-s2-job.sh" || echo "job: one tarball per plugin is not read"
+  grep -q 'pc_deploy_row.py' "$d/pc1202-s2-job.sh" || echo "job: a failed deploy has no row"
   if [ -f "$LIBROOT/deploy/wfp/lib.sh" ] && [ -f "$LIBROOT/deploy/a-settings.sh" ]; then
     [ -n "$(tokorder "$LIBROOT/deploy/wfp/lib.sh" build_dosql './prepare.sh|./build.sh >|./opcache.sh >|remote_pack_build "')" ] && [ -n "$(tokorder "$LIBROOT/deploy/a-settings.sh" a_build_primed './opcache-a.sh|a_opcache_count|opcache-remote.py|site-remote.py')" ] || echo "drift: the real functions were not found (a comparison of two empty lists proves nothing)"
     [ "$(tokorder "$LIBROOT/deploy/wfp/lib.sh" build_dosql './prepare.sh|./build.sh >|./opcache.sh >|remote_pack_build "')" = "$(tokorder "$u" build_b './prepare.sh|./build.sh >|./opcache.sh >|remote_pack_build "')" ] || echo "drift: build_b does not keep the order of build_dosql"
@@ -99,7 +110,7 @@ bash /home/pfjob/work/x.sh' "job executes pfjob data"
 plant pc1202-s2-job.sh 's/holds a link or a special file/holds nothing/' "no link check"
 plant pc1202-s2-job.sh 's/env -i /env /' "not run under env -i"
 plant pc1202-s2-untrusted.sh '/^  deref_links "$APP\/build" || exit $?$/d' "deref_links is not called once"
-plant pc1202-s2-untrusted.sh 's|^  deref_links "$APP/build" \|\| exit $?$|  : x|;s|^  tar -C "$APP" -czf|  deref_links "$APP/build" \|\| exit $?; tar -C "$APP" -czf|' "deref_links does not run before the tarball"
+plant pc1202-s2-untrusted.sh 's|^  deref_links "$APP/build" \|\| exit $?$|  : x|;s|^  tar -C "$APP" --exclude=build/cache -czf|  deref_links "$APP/build" \|\| exit $?; tar -C "$APP" --exclude=build/cache -czf|' "deref_links does not run before the tarball"
 plant pc1202-s2-job.sh '$a\
 ls /tmp | grep -q x' "job pipes into grep -q"
 plant pc1202-s2-untrusted.sh '$a\
@@ -133,8 +144,22 @@ plant pc1202-s2-job.sh '$a\
 build_dosql' "job builds"
 plant pc1202-s2-job.sh 's/BUILD=0/BUILD=2/g' "job: no BUILD=0 deploy"
 plant pc1202-s2-job.sh 's/ PC_BUILD_ID="$bid"//' "the harness is not given the staged build id"
-plant pc1202-s2-job.sh 's/bid=$(staged_id "$tier") ||/bid=$(staged_id "$tier"); :/' "run_harness does not stop without a staged build id"
+plant pc1202-s2-job.sh 's/bid=$(staged_id "$slug") ||/bid=$(staged_id "$slug"); :/' "run_harness does not stop without a staged build id"
 plant pc1202-s2-job.sh 's/id_form_ok "$(read_id "$1")" ||/true ||/' "stage does not check the build id form"
-plant pc1202-s2-job.sh 's/^run_harness "$SITE_B" b-dosql/: run_harness "$SITE_B" b-dosql/' "run_harness is not called once per tier"
+plant pc1202-s2-job.sh 's/^  hx=0; run_harness "$slug" || hx=$?$/  hx=0; : run_harness "$slug"/' "run_harness is not called once per plugin"
+plant pc1202-s2-job.sh 's/ --controls pc-known-bad / /' "the harness is not run for ONE plugin"
+plant pc1202-s2-job.sh 's/--base-active woocommerce/--base-active none/' "the harness is not run for ONE plugin"
+plant pc1202-s2-job.sh 's|^TIER=$(cat /root/tier|TIER=$(cat /root/tierx|' "the job does not read the root-owned /root/tier"
+plant pc1202-s2-prep.sh 's|printf %s "$TIER" > /root/tier|printf %s "$TIER" > /root/tierx|' "the job does not read the root-owned /root/tier"
+plant pc1202-s2-untrusted.sh 's/^BATCH=__BATCH__/BATCH=1-20/' "placeholders: TIER and BATCH"
+plant pc1202-s2-prep.sh 's/^TIER=__TIER__/TIER=a/' "placeholders: TIER and BATCH"
+plant pc1202-s2-untrusted.sh 's/ -le 20 \] || { echo "the batch/ -le 99 ] || { echo "the batch/' "the batch is not bounded to 20"
+plant pc1202-s2-untrusted.sh 's/^  build_one "$TIER" "pc1202$TIER" "$slug"$/  : build_one/' "one bundle per plugin is not built"
+plant pc1202-s2-job.sh 's/ ALLOW_PLAIN_BUILD=1//' "no ALLOW_PLAIN_BUILD=1"
+plant pc1202-s2-job.sh 's/deploy_failed_ok "$O\/deploy-$slug.log" ||/deploy_failed_ok "$O\/deploy-$slug.log"; :/' "a failed deploy is not checked for a clean rollback"
+plant pc1202-s2-job.sh 's/FAILED on its first add/failed early/' "a failed first add (tier b) does not stop the job"
+plant pc1202-s2-job.sh 's/build-\$TIER-\$slug.tgz/build-$TIER.tgz/g' "one tarball per plugin is not read"
+plant pc1202-s2-job.sh 's/pc_deploy_row.py/pc_deploy_rowx.py/' "a failed deploy has no row"
+plant pc1202-s2-untrusted.sh 's/--exclude=build\/cache //' "deref_links does not run before the tarball"
 echo "$fails failing check(s)"
 exit $((fails > 0))
