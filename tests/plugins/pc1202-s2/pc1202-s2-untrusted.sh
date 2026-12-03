@@ -25,14 +25,25 @@ SUITE=pc-top.txt
 PLUGINS=$(awk '!/^#/ && NF && $1 !~ /^pc-known-bad$/ {print $1}' tests/plugins/pc-top.txt | tr '\n' ' ')
 [ "$(wc -w <<<"$PLUGINS")" -ge 50 ] || { echo "the plugin list gave $(wc -w <<<"$PLUGINS") slugs"; exit 15; }
 export SUITE PLUGINS WOO_ACTIVE=1 THROWAWAY=1 CONFORMANCE=on
+# BEGIN zipcheck
+# zip_check <zip> <slugs> (B4 family): the listing goes to a FILE and unzip's own status is read, then grep reads the file. NEVER
+# `unzip -l | grep -q` under pipefail: grep -q exits at the first hit, unzip dies on the closed pipe, and the pipeline reads 141 for a
+# plugin that IS in the zip. Prints the refusal; returns 0, 23 (cannot list), 20 (pc-known-bad absent) or 21 (a slug absent).
+zip_check() {
+  unzip -l "$1" > "$W/zip.lst" || { echo "CHECK: site.zip cannot be listed"; return 23; }
+  grep -qF 'plugins/pc-known-bad/' "$W/zip.lst" || { echo "CHECK: pc-known-bad is not in site.zip"; return 20; }
+  local s; for s in $2; do grep -qF "plugins/$s/" "$W/zip.lst" || { echo "CHECK: $s is not in site.zip"; return 21; }; done
+  return 0
+}
+# END zipcheck
 build_one() {  # build_one <b|a> <site name that will carry the fixture>
   local tier=$1 site=$2 id
   if [ "$tier" = b ]; then build_dosql; else export KIND=a OPCACHE_A=1; build_a; fi
   # the known-bad control fixture goes into the tree (it is in no default build), then site.zip is rebuilt from that tree
   PC_FIXTURE=1 THROWAWAY=1 SITE=$site tests/plugins/pc-fixture.sh "$APP/build/wordpress/wp-content/plugins"
   ( cd "$APP/build" && zip -qr -9 site.zip wordpress )
-  unzip -l "$APP/build/site.zip" | grep -q 'plugins/pc-known-bad/' || { echo "CHECK: pc-known-bad is not in site.zip ($tier)"; exit 20; }
-  for s in $PLUGINS; do unzip -l "$APP/build/site.zip" | grep -q "plugins/$s/" || { echo "CHECK: $s is not in site.zip ($tier)"; exit 21; }; done
+  zrc=0; zmsg=$(zip_check "$APP/build/site.zip" "$PLUGINS") || zrc=$?
+  [ "$zrc" = 0 ] || { echo "$zmsg ($tier)"; exit "$zrc"; }
   id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")
   [ -n "$id" ] || { echo "no build id ($tier)"; exit 22; }
   echo "$tier $id" >> "$W/build-ids.txt"

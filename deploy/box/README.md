@@ -35,10 +35,10 @@ With `--creds`, the creds are on the box before the job starts. A job that fetch
 python3 -I deploy/box/box.py create <run> <post-creds-job.sh> --creds-late --untrusted <build.sh> [--prep <prep.sh>]
 ```
 
-1. **Wall.** Root makes the user `pfjob`, closes `/root` and `/var/lib/cloud` to others, REJECTS pfjob's traffic to the metadata address, then checks all three from pfjob's side (curl to the metadata address, read of the user-data, read of `/root`). A check that fails ends the box FAILED before any third-party code runs.
+1. **Wall.** Root makes the user `pfjob`, closes `/root` and `/var/lib/cloud` to others, REJECTS pfjob's traffic to the metadata address, names pfjob in `/etc/cron.deny` and `/etc/at.deny`, makes a POSITIVE control first (root reaches the metadata address, reads a non-empty user-data and `/root/job.sh`, and a `grep -rIl X-Amz-Signature` sweep finds the signed urls as root; a wall check that passes only because the read failed proves nothing), then checks all three and the same sweep from pfjob's side (curl to the metadata address, read of the user-data, read of `/root`). A check that fails ends the box FAILED before any third-party code runs.
 2. **Prep** (`--prep`, optional, root, no creds): pinned installs of the tools the trusted job will run (apt, node, terraform with a checksum).
 3. **Untrusted** (`--untrusted`, as `pfjob`, `timeout -k 30 7200`): fetch, unzip, build, prime. Native code runs here as a user that cannot read the user-data, the presigned urls, `/root` or the creds, and cannot reach the metadata service. A build that exits non-zero or hits the limit ends the box FAILED and the creds are never polled.
-4. **build-done.** Root kills every process of `pfjob` (read back: none left), THEN writes the `build-done` marker. Only root writes it.
+4. **build-done.** Root locks `pfjob`, drops its crontab and at jobs, ends its systemd user manager and lingering, REJECTS all its traffic, kills every process (`-u` and `-U`), then READS BACK zero processes, cron entries, at jobs, user-manager entries and lingering; any survivor ends the box FAILED. THEN it writes the `build-done` marker. Only root writes it.
 5. **Creds.** Root polls the creds GET, writes `/root/creds.env.part`, `chmod 600`, renames it to `/root/creds.env`, and writes `creds-read`.
 6. **Job** (`<post-creds-job.sh>`, root): runs with the creds. Files `pfjob` left in `/home/pfjob` are DATA to it: it must not execute them as root with the creds (tools come from the prep phase).
 

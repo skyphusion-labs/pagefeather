@@ -71,8 +71,9 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
          check all three from pfjob's side (a check that fails stops the box with FAILED);
       2. root: `prep` (optional, no creds: pinned installs of the tools the trusted job will run);
       3. pfjob: `untrusted` under a time limit (tune build_timeout_s, default 2 h). Native code (unzip, fetch, build) runs here;
-         it cannot read the user-data, the presigned urls, /root, or the creds;
-      4. root: kill every process of pfjob (read back none left), THEN write the `build-done` marker. Only root writes it;
+         it cannot read the user-data, the presigned urls, /root, or the creds. The wall checks each have a positive control from root;
+      4. root: lock pfjob, drop its cron and at jobs, end its user manager and lingering, REJECT its traffic, kill every process, read back
+         zero of each (else FAILED), THEN write the `build-done` marker. Only root writes it;
       5. root: poll the creds GET, write the creds to a part file, chmod 600, rename to /root/creds.env, mark creds-read;
       6. root: `job_script` (the trusted post-creds job). Files pfjob left (in /home/pfjob) are DATA to it, never code to run
          as root with the creds.
@@ -96,16 +97,37 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         "REQ=( %s )" % req,
         # finish <rc>: ONE exit path. The creds file is removed, every output is shipped, a required output that is absent or empty
         # turns rc into 1 (pc1202 M6), and the terminal marker is written.
-        'finish() { local rc=$1 f; rm -f /root/creds.env /root/creds.env.part',
+        'finish() { local rc=$1 f; rm -f /root/creds.env /root/creds.env.part /root/get.cfg',
         '  for f in /root/out/*; do [ -f "$f" ] && put "$f" "out/$(basename "$f")"; done',
         '  for f in "${REQ[@]}"; do [ -s "/root/out/$f" ] || { echo "required output missing or empty: $f"; rc=1; }; done',
         '  echo "job rc $rc"; put /root/box.log box.log; [ "$rc" = 0 ] && mark done || mark FAILED; exit "$rc"; }',
+        # M7 (ernst RV2 M7): after the untrusted phase root closes every way pfjob could run again, then READS BACK that none is left.
+        # reap: lock the account, deny cron and at, drop its crontab and at jobs, end its systemd user manager and lingering, REJECT all its
+        # traffic, kill every process (real uid and effective uid).
+        'reap() { usermod -L -s /usr/sbin/nologin pfjob; passwd -l pfjob > /dev/null 2>&1',
+        '  loginctl disable-linger pfjob 2>/dev/null; loginctl terminate-user pfjob 2>/dev/null',
+        '  crontab -r -u pfjob 2>/dev/null; rm -f /var/spool/cron/crontabs/pfjob',
+        "  atq > /root/atq.txt 2>/dev/null; for j in $(awk '$NF==\"pfjob\" {print $1}' /root/atq.txt); do atrm \"$j\"; done",
+        '  iptables -I OUTPUT -m owner --uid-owner pfjob -j REJECT',
+        '  for i in $(seq 1 10); do pkill -KILL -u pfjob; pkill -KILL -U pfjob; if ! pgrep -u pfjob > /dev/null && ! pgrep -U pfjob > /dev/null; then break; fi; sleep 1; done; }',
+        # reap_check: zero pfjob processes, cron entries, at jobs and user-manager entries, or it returns 1 (the run is FAILED)
+        'reap_check() { local bad=0',
+        "  if pgrep -u pfjob > /dev/null; then echo 'pfjob process (euid) survives the kill'; bad=1; fi",
+        "  if pgrep -U pfjob > /dev/null; then echo 'pfjob process (ruid) survives the kill'; bad=1; fi",
+        "  if [ -e /var/spool/cron/crontabs/pfjob ]; then echo 'pfjob has a cron entry'; bad=1; fi",
+        "  atq > /root/atq.txt 2>/dev/null; if [ -n \"$(awk '$NF==\"pfjob\"' /root/atq.txt)\" ]; then echo 'pfjob has an at job'; bad=1; fi",
+        "  loginctl list-users --no-legend > /root/lu.txt 2>/dev/null; if [ -n \"$(awk '$2==\"pfjob\"' /root/lu.txt)\" ]; then echo 'pfjob has a systemd user manager'; bad=1; fi",
+        "  if [ -e /var/lib/systemd/linger/pfjob ]; then echo 'pfjob has lingering enabled'; bad=1; fi",
+        '  return $bad; }',
         "mkdir -p /root/out; mark started",
         "echo %s | base64 -d > /root/job.sh" % b64(job_script),
     ]
     poll = lambda ind: [
         ind + "GET_CREDS=%s" % _sh(get),
-        ind + 'for i in $(seq 1 %d); do curl -fsS -o /root/creds.env.part "$GET_CREDS" 2>/dev/null && [ -s /root/creds.env.part ] && break; rm -f /root/creds.env.part; sleep %s; done' % (t["creds_polls"], t["creds_poll_s"]),
+        # the url goes into a root-only 0600 config read with curl -K (printf is a builtin: the url is in no argv), deleted after the fetch
+        ind + ': > /root/get.cfg; chmod 600 /root/get.cfg; printf \'url = "%s"\\n\' "$GET_CREDS" >> /root/get.cfg',
+        ind + 'for i in $(seq 1 %d); do curl -fsS -K /root/get.cfg -o /root/creds.env.part 2>/dev/null && [ -s /root/creds.env.part ] && break; rm -f /root/creds.env.part; sleep %s; done' % (t["creds_polls"], t["creds_poll_s"]),
+        ind + 'rm -f /root/get.cfg',
         ind + '[ -s /root/creds.env.part ] && chmod 600 /root/creds.env.part && mv /root/creds.env.part /root/creds.env',
     ]
     if late:
@@ -115,11 +137,20 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
             "rm -f /root/build-done /root/creds.env",
             "useradd -m -s /bin/bash pfjob || { echo 'useradd failed'; finish 1; }",
             "chmod 700 /root; chmod -R go-rwx /var/lib/cloud 2>/dev/null",
+            "echo pfjob >> /etc/cron.deny; echo pfjob >> /etc/at.deny",
             "iptables -I OUTPUT -m owner --uid-owner pfjob -d 169.254.169.254 -j REJECT || { echo 'no metadata block'; finish 1; }",
+            # M8 (ernst RV2 M8): a wall check passes when the read FAILS, so each needs a POSITIVE control from root first. If root cannot do
+            # the thing, the pfjob denial proves nothing (a wrong path, a service that does not answer) and the box ends FAILED.
+            "curl -s -m 5 -o /dev/null http://169.254.169.254/ || { echo 'control: root cannot reach the metadata service, so the pfjob check proves nothing'; finish 1; }",
+            "[ -s /var/lib/cloud/instance/user-data.txt ] || { echo 'control: root cannot read a non-empty user-data'; finish 1; }",
+            "[ -s /root/job.sh ] || { echo 'control: root cannot read a non-empty /root/job.sh'; finish 1; }",
+            "grep -rIl X-Amz-Signature /var/lib/cloud /run/cloud-init /var/log /tmp > /root/sweep.root 2>/dev/null; [ -s /root/sweep.root ] || { echo 'control: the signed-url sweep finds nothing as root'; finish 1; }",
             # the checks are made from pfjob's side: they pass only when the wall holds
             "if runuser -u pfjob -- curl -s -m 5 -o /dev/null http://169.254.169.254/; then echo 'pfjob reaches the metadata service'; finish 1; fi",
             "if runuser -u pfjob -- cat /var/lib/cloud/instance/user-data.txt > /dev/null 2>&1; then echo 'pfjob reads the user-data'; finish 1; fi",
             "if runuser -u pfjob -- cat /root/job.sh > /dev/null 2>&1; then echo 'pfjob reads /root'; finish 1; fi",
+            # the sweep finds a COPY of the signed urls the fixed paths above do not name; status above 2 means grep itself did not run
+            "runuser -u pfjob -- grep -rIl X-Amz-Signature /var/lib/cloud /run/cloud-init /var/log /tmp > /root/sweep.pf 2>/dev/null; SRC=$?; if [ \"$SRC\" -gt 2 ] || [ -s /root/sweep.pf ]; then echo 'pfjob can read a copy of a signed url (or the sweep did not run)'; finish 1; fi",
         ]
         if prep:
             lines += ["echo %s | base64 -d > /root/prep.sh" % b64(prep), "bash /root/prep.sh || { echo 'prep failed'; finish 1; }"]
@@ -129,8 +160,8 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
             "timeout -k 30 %d runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?" % t["build_timeout_s"],
             "echo \"build rc $BRC\"",
             # nothing of pfjob may live past this line: root writes build-done only after the kill is read back
-            'for i in $(seq 1 10); do pkill -KILL -u pfjob; pgrep -u pfjob > /dev/null || break; sleep 1; done',
-            "if pgrep -u pfjob > /dev/null; then echo 'pfjob processes survive the kill'; BRC=1; fi",
+            "reap",
+            "reap_check || BRC=1",
             'if [ "$BRC" = 0 ]; then',
             "  mark build-done",
         ] + poll("  ") + [

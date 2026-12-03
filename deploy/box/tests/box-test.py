@@ -192,10 +192,14 @@ check("late: a bash 4+ is available to run the user-data (else every late check 
 STUBS = tempfile.mkdtemp(); TEMPS.append(STUBS)
 def stub(name, body):
     p = os.path.join(STUBS, name); open(p, "w").write("#!/bin/bash\n" + body); os.chmod(p, 0o755)
-stub("curl", '''args=("$@"); url="${args[$#-1]}"; mode=GET; outf=""; up=""
-for ((i=0;i<$#;i++)); do case "${args[i]}" in -T) mode=PUT; up="${args[i+1]}";; -o) outf="${args[i+1]}";; esac; done
+stub("curl", '''args=("$@"); url="${args[$#-1]}"; mode=GET; outf=""; up=""; cfg=""
+echo "ARGV $*" >> "$STUB_LOG"
+for ((i=0;i<$#;i++)); do case "${args[i]}" in -T) mode=PUT; up="${args[i+1]}";; -o) outf="${args[i+1]}";; -K) cfg="${args[i+1]}";; esac; done
+if [ -n "$cfg" ]; then echo "CFGMODE $(ls -l "$cfg" | cut -c1-10)" >> "$STUB_LOG"; url=$(sed -n 's/^url = "\\(.*\\)"$/\\1/p' "$cfg"); fi
 case "$url" in
-  *169.254.169.254*) echo "meta-probe" >> "$STUB_LOG"; [ "${STUB_META:-closed}" = open ] && exit 0; exit 7;;
+  *169.254.169.254*) echo "meta-probe" >> "$STUB_LOG"
+    if [ -n "${AS_PFJOB:-}" ]; then [ "${STUB_META:-closed}" = open ] && exit 0; exit 7; fi
+    [ "${STUB_ROOT_META:-up}" = down ] && exit 7; exit 0;;
   *put/*) n="${url##*put/}"; echo "PUT $n" >> "$STUB_LOG"; exit 0;;
   *get/creds*) echo "GET creds -> $(basename "$outf")" >> "$STUB_LOG"; [ "${STUB_CREDS:-present}" = missing ] && exit 22; echo "K=v" > "$outf"; exit 0;;
 esac
@@ -203,20 +207,29 @@ exit 22
 ''')
 stub("useradd", 'echo "useradd" >> "$STUB_LOG"; mkdir -p "$STUB_HOME"')
 stub("iptables", 'echo "iptables $*" >> "$STUB_LOG"')
-stub("runuser", 'shift 2; [ "$1" = -- ] && shift; case "$*" in *build.sh*) echo "runuser build" >> "$STUB_LOG";; esac; case "$*" in "cat "*) { [ "${STUB_READ:-deny}" = ud ] && case "$*" in *user-data*) true;; *) false;; esac; } || { [ "${STUB_READ:-deny}" = root ] && case "$*" in *job.sh*) true;; *) false;; esac; } || exit 1;; esac; exec "$@"')
-stub("pkill", 'echo "pkill $*" >> "$STUB_LOG"')
-stub("pgrep", 'exit 1')
+stub("runuser", 'shift 2; [ "$1" = -- ] && shift; case "$*" in *build.sh*) echo "runuser build" >> "$STUB_LOG";; esac; case "$*" in "cat "*) { [ "${STUB_READ:-deny}" = ud ] && case "$*" in *user-data*) true;; *) false;; esac; } || { [ "${STUB_READ:-deny}" = root ] && case "$*" in *job.sh*) true;; *) false;; esac; } || exit 1;; esac; case "$1" in grep) [ "${STUB_SWEEP:-clean}" = hit ] && echo /var/lib/cloud/leaked-copy; exit ${STUB_SWEEP_RC:-1};; esac; AS_PFJOB=1 exec "$@"')
+stub("pkill", '''echo "pkill $*" >> "$STUB_LOG"
+case "${STUB_RESPAWN:-}" in cron) : > "$STUB_R/spool/crontabs/pfjob";; linger) : > "$STUB_R/linger/pfjob";; at|unit|proc|procU) : > "$STUB_R/.resp-$STUB_RESPAWN";; esac''')
+stub("pgrep", '''[ -f "$STUB_R/.resp-proc" ] && [ "$1" = -u ] && exit 0; [ -f "$STUB_R/.resp-procU" ] && [ "$1" = -U ] && exit 0; exit 1''')
+for _n in ("usermod", "passwd", "crontab", "atrm"): stub(_n, 'echo "%s $*" >> "$STUB_LOG"' % _n)
+stub("atq", '[ -f "$STUB_R/.resp-at" ] && printf "7\\tThu Dec  3 10:00:00 2026 a pfjob\\n"; exit 0')
+stub("loginctl", '''echo "loginctl $*" >> "$STUB_LOG"
+case "$1" in list-users) [ -f "$STUB_R/.resp-unit" ] && echo "1001 pfjob"; exit 0;; disable-linger) rm -f "$STUB_R/linger/pfjob";; esac; exit 0''')
 stub("timeout", '''[ "$1" = -k ] && shift 2; n=$1; shift
 "$@" & p=$!; ( sleep "$n"; kill -9 $p 2>/dev/null; echo killed > "$STUB_HOME/.timeout" ) & w=$!
 wait $p; rc=$?; kill $w 2>/dev/null; [ -f "$STUB_HOME/.timeout" ] && { rm -f "$STUB_HOME/.timeout"; exit 124; }; exit $rc''')
 SEQ = ("sleep 0.05", "sleep 0.05")
-def run_ud(ud, env=None, limit=20):
+def run_ud(ud, env=None, limit=20, udtext="user-data stand-in X-Amz-Signature=stub\n"):
     """Run user-data on stubs. Returns (log lines, rc, root dir). Everything the box wrote is under the temp root."""
     R = tempfile.mkdtemp(); TEMPS.append(R)
-    ud = ud.replace("/root", R + "/root").replace("/home/pfjob", R + "/home").replace("/var/lib/cloud", R + "/cloud")
-    os.makedirs(R + "/root"); os.makedirs(R + "/cloud"); os.makedirs(R + "/cloud/instance"); open(R + "/cloud/instance/user-data.txt", "w").write("user-data stand-in\n")
+    import re as _re
+    MAP_ = {"/root": "/root", "/home/pfjob": "/home", "/var/lib/cloud": "/cloud", "/var/spool/cron": "/spool", "/var/lib/systemd/linger": "/linger", "/etc/cron.deny": "/etc/cron.deny", "/etc/at.deny": "/etc/at.deny", "/run/cloud-init": "/run", "/var/log": "/varlog", "/tmp": "/tmp"}
+    ud = _re.sub("|".join(_re.escape(k) for k in sorted(MAP_, key=len, reverse=True)), lambda m_: R + MAP_[m_.group(0)], ud)  # ONE pass: R itself contains /tmp
+    for d_ in ("root", "cloud/instance", "spool/crontabs", "linger", "etc", "run", "varlog", "tmp"): os.makedirs(R + "/" + d_)
+    open(R + "/cloud/instance/user-data.txt", "w").write(udtext or "")
+    if udtext is None: os.remove(R + "/cloud/instance/user-data.txt"); open(R + "/cloud/other.txt", "w").write("X-Amz-Signature=elsewhere\n")  # no user-data file, but a signed url elsewhere: only the read control can catch it
     f = os.path.join(R, "ud.sh"); open(f, "w").write(ud)
-    e = {"PATH": STUBS + ":/usr/bin:/bin", "STUB_LOG": R + "/log", "STUB_HOME": R + "/home", "STUB_ROOT": R + "/root"}; e.update(env or {})
+    e = {"PATH": STUBS + ":/usr/bin:/bin", "STUB_LOG": R + "/log", "STUB_HOME": R + "/home", "STUB_ROOT": R + "/root", "STUB_R": R}; e.update(env or {})
     try:
         p = subprocess.run([BASH, f], env=e, capture_output=True, text=True, timeout=limit); rc = p.returncode
     except subprocess.TimeoutExpired:
@@ -265,6 +278,41 @@ try:
     late_ud(build="echo fixture-alpha-zq7\n", secrets=["fixture-alpha-zq7"]); got = "built"
 except box.SecretInUserData: got = "refused"
 check("late: a creds value in the untrusted script is refused (read in clear)", got, "refused")
+
+# 8b. M7 (ernst RV2): after the untrusted phase root locks pfjob, drops its cron and at jobs, ends its user manager, and READS BACK zero
+# of each; any survivor ends the box FAILED with no build-done and no creds poll. Each survivor is simulated by a stub pkill that
+# brings it back (the shape of a cron entry that fires again after the kill).
+lg, rc, R = run_ud(late_ud())
+for pat, what in (("usermod -L", "locks the account"), ("crontab -r -u pfjob", "drops its crontab"), ("loginctl disable-linger pfjob", "ends lingering"),
+                  ("loginctl terminate-user pfjob", "ends its user manager"), ("pkill -KILL -U pfjob", "kills by real uid too"),
+                  ("iptables -I OUTPUT -m owner --uid-owner pfjob -j REJECT", "rejects all its traffic")):
+    check("M7: root %s BEFORE build-done" % what, idx(lg, pat) is not None and idx(lg, pat) < idx(lg, "PUT build-done"), True)
+check("M7: pfjob is named in cron.deny and at.deny before the build", (open(R + "/etc/cron.deny").read().split(), open(R + "/etc/at.deny").read().split()), (["pfjob"], ["pfjob"]))
+for rs, msg in (("cron", "cron entry"), ("at", "at job"), ("unit", "systemd user manager"), ("linger", "lingering"), ("proc", "process (euid)"), ("procU", "process (ruid)")):
+    lg, rc, R = run_ud(late_ud(), env={"STUB_RESPAWN": rs}, limit=40)
+    boxlog = open(R + "/root/box.log").read()
+    check("M7: a pfjob %s that comes back: FAILED, no build-done, no creds GET" % msg, (("pfjob has" in boxlog or "survives" in boxlog) and msg.split()[0] in boxlog, "PUT build-done" in lg, gets(lg), "PUT FAILED" in lg, "PUT done" in lg), (True, False, [], True, False))
+# the creds GET url: never in argv, in a 0600 config read with -K, gone before the job runs
+JOB_CFG = "[ -e /root/get.cfg ] && echo present > /root/cfg-present; echo r > /root/out/summary.txt\n"
+lg, rc, R = run_ud(late_ud(job=JOB_CFG))
+check("M7: the creds GET url is in no curl argv", any(GETU in l for l in lg if l.startswith("ARGV")), False)
+check("M7: the creds GET went through curl -K on a 0600 file", ("CFGMODE -rw-------" in lg, gets(lg)), (True, ["GET creds -> creds.env.part"]))
+check("M7: the GET config is deleted after the fetch (before the job runs)", (os.path.exists(R + "/root/cfg-present"), os.path.exists(R + "/root/get.cfg")), (False, False))
+# 8c. M8: each wall check has a POSITIVE control; a missing positive ends FAILED before the build
+lg, rc, R = run_ud(late_ud(), env={"STUB_ROOT_META": "down"})
+check("M8: root cannot reach the metadata service (the pfjob denial would be empty): FAILED, build never runs", ("runuser build" in lg, "PUT FAILED" in lg), (False, True))
+lg, rc, R = run_ud(late_ud(), udtext="")
+check("M8: root reads an EMPTY user-data: FAILED, build never runs", ("runuser build" in lg, "PUT FAILED" in lg), (False, True))
+lg, rc, R = run_ud(late_ud(), udtext=None)
+check("M8: root cannot read the user-data file at all (a signed url sits elsewhere): FAILED, build never runs", ("runuser build" in lg, "PUT FAILED" in lg), (False, True))
+lg, rc, R = run_ud(late_ud(), udtext="no signed url in here\n")
+check("M8: the sweep finds nothing as root (control): FAILED, build never runs", ("runuser build" in lg, "PUT FAILED" in lg), (False, True))
+lg, rc, R = run_ud(late_ud(), env={"STUB_SWEEP": "hit"})
+check("M8: the sweep as pfjob finds a copy of a signed url: FAILED, build never runs", ("runuser build" in lg, "PUT FAILED" in lg), (False, True))
+lg, rc, R = run_ud(late_ud(), env={"STUB_SWEEP_RC": "127"})
+check("M8: the sweep as pfjob did not run (status 127): FAILED, build never runs", ("runuser build" in lg, "PUT FAILED" in lg), (False, True))
+lg, rc, R = run_ud(late_ud())
+check("M8: control: with every positive true and every negative true the run reaches build-done", ("runuser build" in lg, "PUT build-done" in lg), (True, True))
 
 # 9. release gate (B1), release interrupted (M3), destroy and the creds object (M3).
 T2 = tempfile.mkdtemp(); TEMPS.append(T2); pf2 = os.path.join(T2, "port")
@@ -376,6 +424,11 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("s2 job scripts: the static test exists", os.path.isfile(s2t), True)
     pr = subprocess.run(["bash", s2t], capture_output=True, text=True)
     check("s2 job scripts: every rule holds and every planted violation is caught", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
+if not os.environ.get("BOX_NO_MUTANTS"):
+    s2b = os.path.join(HERE, "..", "..", "..", "tests", "plugins", "pc1202-s2", "s2-behaviour-test.sh")
+    check("s2 behaviour test: exists", os.path.isfile(s2b), True)
+    pr = subprocess.run(["bash", s2b], capture_output=True, text=True)
+    check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
 # 11. MUTATION: each mutant is one real removal in a COPY of deploy/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
@@ -397,6 +450,21 @@ MUTANTS = (
     ("M-ids", "create reuses a run name", 'if os.path.exists(os.path.join(d, "ids.json")):', 'if False:'),
     ("M-expiry", "the GET url lives 6 days", "7200 + 3600 + 1800", "6 * 86400 - 60"),
     ("M-partfile", "creds written in place (N1)", "-o /root/creds.env.part", "-o /root/creds.env"),
+    ("M7-readback", "the reap read-back is not acted on", '"reap_check || BRC=1",', '"reap_check; true",'),
+    ("M7-cron", "a cron entry is not counted", "'pfjob has a cron entry'; bad=1", "'pfjob has a cron entry'; bad=0"),
+    ("M7-at", "an at job is not counted", "'pfjob has an at job'; bad=1", "'pfjob has an at job'; bad=0"),
+    ("M7-unit", "a user manager is not counted", "'pfjob has a systemd user manager'; bad=1", "'pfjob has a systemd user manager'; bad=0"),
+    ("M7-linger", "lingering is not counted", "'pfjob has lingering enabled'; bad=1", "'pfjob has lingering enabled'; bad=0"),
+    ("M7-ruid", "a process by real uid is not counted", "'pfjob process (ruid) survives the kill'; bad=1", "'pfjob process (ruid) survives the kill'; bad=0"),
+    ("M7-euid", "a process by effective uid is not counted", "'pfjob process (euid) survives the kill'; bad=1", "'pfjob process (euid) survives the kill'; bad=0"),
+    ("M7-lock", "the account is not locked", "reap() { usermod -L -s /usr/sbin/nologin pfjob;", "reap() { true;"),
+    ("M7-deny", "pfjob is not named in cron.deny", '"echo pfjob >> /etc/cron.deny; echo pfjob >> /etc/at.deny",', '"true",'),
+    ("M7-argv", "the GET url is back in curl argv", "curl -fsS -K /root/get.cfg -o /root/creds.env.part 2>/dev/null", 'curl -fsS -o /root/creds.env.part "$GET_CREDS" 2>/dev/null'),
+    ("M7-cfg-rm", "the GET config is kept", "        ind + 'rm -f /root/get.cfg',\n", ""),
+    ("M8-meta", "no positive control: root reaches the metadata service", '"curl -s -m 5 -o /dev/null http://169.254.169.254/ || {', '"true || {'),
+    ("M8-ud", "no positive control: root reads the user-data", '"[ -s /var/lib/cloud/instance/user-data.txt ] || {', '"true || {'),
+    ("M8-sweep-ctl", "no positive control: the sweep finds a url as root", "[ -s /root/sweep.root ] || {", "true || {"),
+    ("M8-sweep", "the pfjob sweep result is not read", '|| [ -s /root/sweep.pf ]; then', "|| false; then"),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):
     import concurrent.futures, hashlib

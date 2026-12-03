@@ -15,7 +15,9 @@ Operator steps (the lead runs them; nothing here is a secret):
 3. `box.py status pc1202s2` until `build-done` is true and `FAILED` is false. Only then `box.py release pc1202s2 <creds.env>` (it refuses otherwise).
 4. `box.py fetch`, `box.py destroy` (reads the creds object back 404).
 
-Tests: `s2-test.sh` (run by `deploy/box/tests/box-test.py`, so by CI) checks static rules of the three scripts and runs each rule against a planted violation. It proves shape, not behaviour.
+Tests (both run by `deploy/box/tests/box-test.py`, so by CI): `s2-test.sh` checks static rules of the three scripts (no `cmd | grep -q`, no `_sqlimport` in the job, tier A rows tagged) and runs each rule against a planted violation. `s2-behaviour-test.sh` RUNS the real functions of the scripts (the tarball check, the site.zip check, the kind a precondition, the identity update, the row tagging) on real tarballs and on shims that die on a closed pipe, then mutates every guard and demands RED.
+
+Kind a (pc1202a) has no store import (`/_sqlimport` answers 409, #1478). The store was loaded in s1 with a mysql client; the job only READS IT BACK (2609 products by the Store API, 900 orders by a SELECT, the object-cache versions table with its 3 triggers, reinstalled if missing) and stops before any plugin row on a mismatch. Every tier A row carries `load_path`. The job does not remove pc1202a; the lead does at item 7. The kind a admin password goes into user ID 1 by the mysql client with the creds file's MYSQL_* names (a 0600 defaults file, deleted at finalize).
 
 ## Not proven until the first run (stated, not hidden)
 

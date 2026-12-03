@@ -22,6 +22,14 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   # the trusted job reads the creds only after the staged builds were checked, and checks links and paths
   grep -q 'holds a link or a special file' "$d/pc1202-s2-job.sh" || echo "job: no link check of the staged build"
   grep -q 'absolute or \.\. path' "$d/pc1202-s2-job.sh" || echo "job: no path check of the staged build"
+  # B4 family: no `cmd | grep -q` anywhere in the three scripts (under pipefail the writer dies on the closed pipe and the check reads 141)
+  for f in prep untrusted job; do
+    grep -nE '\|[[:space:]]*(e|f)?grep[[:space:]]+(-[A-Za-z]*q|--quiet)' "$d/pc1202-s2-$f.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed "s/^/$f pipes into grep -q: /"
+  done
+  # kind a has no store import (/_sqlimport answers 409, #1478): the job names it only in comments, and tags every tier A row with the load path
+  grep -nE '_sqlimport' "$d/pc1202-s2-job.sh" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/job uses _sqlimport: /'
+  grep -q 'tag_rows "\$O/rows-\$s.jsonl" "\$A_LOAD_PATH"' "$d/pc1202-s2-job.sh" || echo "job: tier A rows are not tagged with the load path"
+  grep -q '^SITE_A=pc1202a; SITE_B=pc1202b; ADDED=""' "$d/pc1202-s2-job.sh" || echo "job: pc1202a is in the removal list (the lead removes it at item 7)"
   # placeholders are explicit, and the scripts stop on them
   grep -q "__PF_SHA__" "$d/pc1202-s2-prep.sh" && grep -q "__PF_SHA__" "$d/pc1202-s2-untrusted.sh" || echo "placeholders: PF_SHA"
   grep -q 'set -euo pipefail' "$d/pc1202-s2-prep.sh" && grep -q 'set -euo pipefail' "$d/pc1202-s2-untrusted.sh" && grep -q 'set -euo pipefail' "$d/pc1202-s2-job.sh" || echo "a script lacks set -euo pipefail"
@@ -52,6 +60,16 @@ plant pc1202-s2-job.sh '$a\
 bash /home/pfjob/work/x.sh' "job executes pfjob data"
 plant pc1202-s2-job.sh 's/holds a link or a special file/holds nothing/' "no link check"
 plant pc1202-s2-job.sh 's/env -i /env /' "not run under env -i"
+plant pc1202-s2-job.sh '$a\
+ls /tmp | grep -q x' "job pipes into grep -q"
+plant pc1202-s2-untrusted.sh '$a\
+ls /tmp | grep -qv x' "untrusted pipes into grep -q"
+plant pc1202-s2-prep.sh '$a\
+ls /tmp | grep -q x' "prep pipes into grep -q"
+plant pc1202-s2-job.sh '$a\
+curl -s "$x/_sqlimport?counts=1"' "job uses _sqlimport"
+plant pc1202-s2-job.sh 's/tag_rows "\$O/tag_rowz "\$O/' "tier A rows are not tagged"
+plant pc1202-s2-job.sh 's/ADDED=""/ADDED="$SITE_A"/' "pc1202a is in the removal list"
 plant pc1202-s2-prep.sh 's/set -euo pipefail/set -u/' "lacks set -euo pipefail"
 echo "$fails failing check(s)"
 exit $((fails > 0))
