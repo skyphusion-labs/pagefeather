@@ -216,6 +216,34 @@ try:
     raises("a credential in use that is not in the values file is refused", lambda: P.check_values(VALS, ["not-in-the-list-xyz"]), ValueError)
     raises("a short value is refused", lambda: P.check_values(VALS + ["short"]), ValueError)
     check("a complete values file is accepted", len(P.check_values(VALS, [VALS[0]])), len(VALS))
+    # RULING VALS-CLASSES (#1649): a caller that holds fewer than 8 classes NAMES them; the laptop default stays all 8
+    BOX = ("admin-password", "operator-token", "cf-deploy-token", "cf-log-token", "r2-key")
+    LAB = {c: [VALS[i]] for i, c in enumerate(BOX)}
+    check("named classes: the 5 the box holds are accepted (the s2g-b refusal)", len(P.check_values(VALS[:5], [VALS[0]], BOX, LAB)), 5)
+    raises("  the same 5 values, default classes: refused", lambda: P.check_values(VALS[:5], [VALS[0]]), ValueError)
+    raises("named classes: a class with no value is refused", lambda: P.check_values(VALS[:5], [], BOX, {k: v for k, v in LAB.items() if k != "r2-key"}), ValueError)
+    raises("named classes: an unknown class is refused", lambda: P.check_values(VALS[:6], [], BOX + ("not-a-class",), {**LAB, "not-a-class": [VALS[5]]}), ValueError)
+    raises("named classes: an empty list is refused", lambda: P.check_values(VALS[:5], [], (), LAB), ValueError)
+    raises("named classes: a duplicate class name is refused", lambda: P.check_values(VALS[:5], [], BOX + ("r2-key",), LAB), ValueError)
+    raises("named classes: a class held but not declared is refused", lambda: P.check_values(VALS[:6], [], BOX, {**LAB, "vultr-key": [VALS[5]]}), ValueError)
+    raises("named classes: a labelled value that is not in the values file is refused", lambda: P.check_values(VALS[:4], [], BOX, LAB), ValueError)
+    raises("named classes: one value under two classes is refused", lambda: P.check_values(VALS[:5], [], BOX, {**LAB, "r2-key": [VALS[0]]}), ValueError)
+    raises("named classes: a class list with no labels is refused", lambda: P.check_values(VALS[:5], [], BOX, None), ValueError)
+    raises("labels with no class list are refused", lambda: P.check_values(VALS, [], None, LAB), ValueError)
+    raises("named classes: a short value is still refused", lambda: P.check_values(VALS[:5] + ["short"], [], BOX, LAB), ValueError)
+    raises("named classes: a required credential that is not in the file is still refused", lambda: P.check_values(VALS[:5], ["not-in-the-list-xyz"], BOX, LAB), ValueError)
+    lf = os.path.join(T, "labelled"); open(lf, "w").write("".join("%s=%s\n" % (c, v[0]) for c, v in LAB.items()) + "admin-password=%s\n" % VALS[5])
+    check("load_labelled reads class=value, several values per class", sorted(P.load_labelled(lf)["admin-password"]), sorted([VALS[0], VALS[5]]))
+    open(lf, "w").write("admin-password\n")
+    raises("load_labelled refuses a line with no =", lambda: P.load_labelled(lf), ValueError)
+    open(lf, "w").write("admin-password=\n")
+    raises("load_labelled refuses an empty value", lambda: P.load_labelled(lf), ValueError)
+    check("classes_from_env: neither variable is the laptop path", P.classes_from_env({}), (None, None))
+    raises("classes_from_env: the class list without the file is refused", lambda: P.classes_from_env({"PC_VALUE_CLASSES": "r2-key"}), ValueError)
+    raises("classes_from_env: the file without the class list is refused", lambda: P.classes_from_env({"PC_VALUE_CLASS_FILE": lf}), ValueError)
+    open(lf, "w").write("".join("%s=%s\n" % (c, v[0]) for c, v in LAB.items()))
+    check("classes_from_env: both read", P.classes_from_env({"PC_VALUE_CLASSES": ",".join(BOX), "PC_VALUE_CLASS_FILE": lf}), (list(BOX), LAB))
+    check("classes_from_env: an empty list reads as empty (refused later)", P.classes_from_env({"PC_VALUE_CLASSES": "", "PC_VALUE_CLASS_FILE": lf})[0], [])
     clean = json.dumps(row, sort_keys=True) + "\n"
     check("the scan is silent on clean text", P.scan_leaks(clean, VALS), set())
     for i in (0, 1, 4):
@@ -252,6 +280,8 @@ try:
     raises("publish_rows refuses a row that fails validation", lambda: P.publish_rows([{**row, "build_id": "host.example.org"}], pins, os.path.join(T, "pub2"), VALS), ValueError)
     check("  and writes nothing", os.path.exists(os.path.join(T, "pub2")), False)
     raises("publish_rows refuses a values file that is too small", lambda: P.publish_rows([row], pins, os.path.join(T, "pub3"), VALS[:2]), ValueError)
+    check("publish_rows with named classes publishes on 5 values", os.path.basename(P.publish_rows([row], pins, os.path.join(T, "pubc1"), VALS[:5], [VALS[0]], None, BOX, LAB)), "rows.jsonl")
+    raises("publish_rows with named classes refuses a missing class", lambda: P.publish_rows([row], pins, os.path.join(T, "pubc2"), VALS[:5], [], None, BOX, {k: v for k, v in LAB.items() if k != "r2-key"}), ValueError)
     # the second layer can go red: a secret that IS a valid field (a slug) and a mask that missed it
     leaky_slug = "zk" + hashlib.sha256(b"leak").hexdigest()[:24]
     lrow = {**row, "slug": leaky_slug}
@@ -455,7 +485,7 @@ try:
     port = srv.server_address[1]
     tag = [0]
 
-    def run_main(tier, only=None, vals=None, env_extra=None, base=None, drop=(), nest=False, strip_pw=False, flags=None):
+    def run_main(tier, only=None, vals=None, env_extra=None, base=None, drop=(), nest=False, strip_pw=False, flags=None, cls=False):
         tag[0] += 1
         State.active = set(); State.seen_tokens = 0; State.mode = tier; State.acts = 0
         State.token_paths = []; State.pings = 0; State.build = BID; State.build_reads = 0; State.build_answer = (env_extra or {}).pop("FAKE_BUILD", "ok") if env_extra else "ok"
@@ -470,6 +500,10 @@ try:
             open(v, "a").write(x + "\n")
         if strip_pw:
             open(v, "w").write("".join(x + "\n" for x in (vals if vals is not None else VALS[1:]) + [OPTOK, "an-extra-value-so-the-count-holds"]))
+        if cls:  # the box path (RULING VALS-CLASSES): 5 classes named and labelled, 5 values only (admin password, operator token, 3 more)
+            lab = os.path.join(T, "lab-%d" % tag[0])
+            open(lab, "w").write("admin-password=%s\noperator-token=%s\ncf-deploy-token=%s\ncf-log-token=%s\nr2-key=%s\n" % (pwd, OPTOK, VALS[1], VALS[2], VALS[3]))
+            env_extra = {**(env_extra or {}), "PC_VALUE_CLASSES": "admin-password,operator-token,cf-deploy-token,cf-log-token,r2-key", "PC_VALUE_CLASS_FILE": lab}
         env = {"PC_BASE": base or "http://pc1202.localhost:%d" % port, "PC_ADMIN_PASSWORD": pwd, "PC_BUILD_ID": BID, "PC_ALLOW_LOCAL": "1",
                "PC_SECRET_VALUES_FILE": v, "PC_OP_TOKEN": OPTOK, **(env_extra or {})}
         for k in drop:
@@ -500,6 +534,10 @@ try:
     check("  the operator token reached the fake site only at /_build (b-dosql), 3 times: start, controls start, controls end", (sorted(set(State.token_paths)), State.token_paths.count("/_build"), State.pings), (["/_build"], 3, 0))
     check("  classic-editor feature ran and passed", by["classic-editor"]["feature"], "ok")
     check("  only rows.jsonl leaves", os.listdir(out), ["rows.jsonl"])
+    rcc, outc, errc, *_ = run_main("b-dosql", only="classic-editor,p01", vals=VALS[1:4], cls=True)
+    check("runner on the box path (named classes, 5 values): exit 0 and rows published (the s2g-b refusal)", (rcc, os.path.exists(os.path.join(outc, "rows.jsonl"))), (0, True))
+    rcd, outd, errd, *_ = run_main("b-dosql", only="classic-editor,p01", vals=VALS[1:4])
+    check("  the same 5 values with no class list: refused, exit 2", (rcd, "values file" in errd), (2, True))
     pub = open(os.path.join(out, "rows.jsonl")).read()
     check("  the published rows hold no call id, file, path or event text", [t for t in ("call-1", "pc-known-bad.php", "Call to undefined", "pc1202.localhost", "/app/") if t in pub], [])
     evtext = open(os.path.join(work, "evidence.jsonl")).read()
@@ -598,6 +636,8 @@ try:
         check("%s: exit 2 and the message names it" % name, (rc, want_text in err, os.path.exists(out)), (2, True, False))
     refused("no values file", "PC_SECRET_VALUES_FILE is required", drop=("PC_SECRET_VALUES_FILE",))
     refused("a values file with too few values", "values file", vals=VALS[1:3])
+    refused("named classes with no labelled file", "go together", env_extra={"PC_VALUE_CLASSES": "r2-key"})
+    refused("named classes with an empty list", "declared class list is empty", env_extra={"PC_VALUE_CLASSES": "", "PC_VALUE_CLASS_FILE": os.path.join(T, "labelled")})
     refused("a token in the environment that is not in the values file", "values file", env_extra={"PC_LOG_TOKEN": "tok-not-in-the-values-file"})
     refused("SPIKE_TOKEN in the environment (all three PC_ variables set)", "SPIKE_TOKEN", env_extra={"SPIKE_TOKEN": "x"})
     refused("an http site that is not local", "https, in PC_ZONE", base="http://pc1202a.example.org", env_extra={"PC_ALLOW_LOCAL": "0"})
@@ -745,7 +785,7 @@ try:
 
     def spy(rows, pins_, out_, values_, req=(), **k):
         seen["v"] = list(values_)
-        return real_pub(rows, pins_, out_, values_, req)
+        return real_pub(rows, pins_, out_, values_, req, **k)
     P.publish_rows = spy
     State.junk_cookie = True
     try:
@@ -824,6 +864,13 @@ MUTANTS = (
     ("need-ignored", "controls_ok asks for classic-editor whatever the run owes", "tests/plugins/pc_lib.py", "            if name not in need:\n                continue\n", ""),
     ("sick-base-passes", "B2: controls_ok no longer asks the fixture window for a healthy base", "tests/plugins/pc_lib.py", '(fx.get("steps") or {}).get("after") != "ok":\n            why.append("%s: the base is not healthy', 'False:\n            why.append("%s: the base is not healthy'),
     ("fixture-optional", "a control set without the fixture is accepted", "tests/plugins/pc_lib.py", "if \"pc-known-bad\" not in need or any(", "if any("),
+    ("class-value-dropped", "a declared class with no value is accepted", "tests/plugins/pc_lib.py", "        if not cv:\n", "        if False:\n"),
+    ("class-unknown", "a class name outside CANARY_CLASSES is accepted", "tests/plugins/pc_lib.py", "    if unknown:\n", "    if False:\n"),
+    ("class-list-empty", "an empty class list is accepted", "tests/plugins/pc_lib.py", "    if not classes:\n        raise ValueError(\"the declared class list is empty\")", "    if False:\n        raise ValueError(\"the declared class list is empty\")"),
+    ("class-undeclared", "a credential held but not declared is accepted", "tests/plugins/pc_lib.py", "    if extra:\n", "    if False:\n"),
+    ("count-restored", "the 8-count is back on the named-class path", "tests/plugins/pc_lib.py", "        check_classes(classes, labelled, set(vals))\n", "        check_classes(classes, labelled, set(vals))\n        if len(set(vals)) < MIN_SECRET_VALUES:\n            raise ValueError(\"count\")\n"),
+    ("classes-not-published", "pc_run passes no class list to publish_rows", "tests/plugins/pc_run.py", "env.get(t)], classes=classes, labelled=labelled)", "env.get(t)])"),
+    ("classes-not-checked", "pc_run checks the values with no class list", "tests/plugins/pc_run.py", "env.get(t)], classes, labelled)", "env.get(t)])"),
     ("base-stray", "an active base plugin is still stray", "tests/plugins/pc_run.py", "if s not in CONTROLS and s not in keep_on]", "if s not in CONTROLS]"),
 )
 if not os.environ.get("PC_NO_MUTANTS"):

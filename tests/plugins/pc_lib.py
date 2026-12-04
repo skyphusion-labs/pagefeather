@@ -419,24 +419,85 @@ def prove_scan(text, values):
                 raise RuntimeError("the scan missed a planted secret (%s): refusing to publish" % name)
 
 
-def check_values(values, required=()):
-    """The values file is REQUIRED and must be complete: at least one value per credential class, every `required` value
-    present, none shorter than the mask minimum."""
+def load_labelled(path):
+    """`class=value` lines (the box job writes them next to the plain values file). Returns {class: [values]}. A line with no `=`
+    or an empty class or value is refused: a label that cannot be read is a class that cannot be proven."""
+    out = {}
+    for line in open(path, encoding="utf-8", errors="surrogateescape").read().splitlines():
+        if not line:
+            continue
+        cls, sep, v = line.partition("=")
+        if not sep or not cls or not v:
+            raise ValueError("a labelled line is not class=value in %s" % os.path.basename(path))
+        out.setdefault(cls, []).append(v)
+    return out
+
+
+def check_classes(classes, labelled, vals):
+    """RULING VALS-CLASSES (#1649): a caller that cannot hold all 8 classes (the box job holds 5) NAMES the classes it holds, a FIXED list.
+    Refused: an empty list, a class that is not in CANARY_CLASSES, a duplicate name, a declared class with no value, a labelled class
+    that was not declared (a credential held but not declared), a labelled value that is not in the values file, one value under two classes.
+    Never padded: a made-up value would hide exactly what this checks."""
+    classes = list(classes)
+    if not classes:
+        raise ValueError("the declared class list is empty")
+    unknown = [c for c in classes if c not in CANARY_CLASSES]
+    if unknown:
+        raise ValueError("a declared class is not a credential class: %s" % ", ".join(sorted(set(unknown))))
+    if len(set(classes)) != len(classes):
+        raise ValueError("a credential class is declared twice")
+    lab = labelled or {}
+    extra = sorted(set(lab) - set(classes))
+    if extra:
+        raise ValueError("a credential class is held but not declared: %s" % ", ".join(extra))
+    seen = {}
+    for c in classes:
+        cv = [v for v in lab.get(c, []) if v]
+        if not cv:
+            raise ValueError("the declared class %s has no value" % c)
+        for v in cv:
+            if v not in vals:
+                raise ValueError("a value labelled %s is not in the values file" % c)
+            if seen.setdefault(v, c) != c:
+                raise ValueError("one value is labelled with two classes (%s and %s)" % (seen[v], c))
+
+
+def classes_from_env(env):
+    """(classes, labelled) from PC_VALUE_CLASSES (comma list) and PC_VALUE_CLASS_FILE (class=value lines), or (None, None) when neither is
+    set (the laptop path: all 8 classes). One without the other is refused. A set but empty PC_VALUE_CLASSES is an empty list: refused later."""
+    has_c, has_f = "PC_VALUE_CLASSES" in env, bool(env.get("PC_VALUE_CLASS_FILE"))
+    if not has_c and not has_f:
+        return None, None
+    if not (has_c and has_f):
+        raise ValueError("PC_VALUE_CLASSES and PC_VALUE_CLASS_FILE go together")
+    classes = [c for c in env["PC_VALUE_CLASSES"].split(",") if c]
+    return classes, load_labelled(env["PC_VALUE_CLASS_FILE"])
+
+
+def check_values(values, required=(), classes=None, labelled=None):
+    """The values file is REQUIRED and must be complete: every `required` value present, none shorter than the mask minimum, and
+    either (default, the laptop path) at least one distinct value per credential class (8), or (`classes` given, the box job) the
+    NAMED classes each with a labelled value (check_classes)."""
     vals = [v for v in values if v]
     if any(len(v) < R.MIN_VALUE for v in vals):
         raise ValueError("a secret value shorter than %d characters would mask by accident or not at all" % R.MIN_VALUE)
-    if len(set(vals)) < MIN_SECRET_VALUES:
-        raise ValueError("the values file holds %d distinct values, want at least %d (one per credential class)" % (len(set(vals)), MIN_SECRET_VALUES))
+    if classes is None:
+        if labelled is not None:
+            raise ValueError("labelled values without a declared class list")
+        if len(set(vals)) < MIN_SECRET_VALUES:
+            raise ValueError("the values file holds %d distinct values, want at least %d (one per credential class)" % (len(set(vals)), MIN_SECRET_VALUES))
+    else:
+        check_classes(classes, labelled, set(vals))
     for r in required:
         if r and r not in vals:
             raise ValueError("a credential in use is not in the values file")
     return vals
 
 
-def publish_rows(rows, pins, out_dir, secret_values, required=(), canaries=None):
+def publish_rows(rows, pins, out_dir, secret_values, required=(), canaries=None, classes=None, labelled=None):
     """Validate every row, mask by value and by pattern (second layer), prove the scan, scan, and only then write
     out_dir/rows.jsonl. Raises on any refusal; nothing is written on failure. Returns the path."""
-    vals = check_values(secret_values, required) + list((canaries or new_canaries()).values())
+    vals = check_values(secret_values, required, classes, labelled) + list((canaries or new_canaries()).values())
     for r in rows:
         validate_row(r, pins)
     text = "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows)

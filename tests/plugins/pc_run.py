@@ -19,7 +19,9 @@ is `not classified`, never `works`.
 
 What leaves (RV-1653 B1, B2): fixed columns only (pc_lib.make_row, validated field by field against the pins), then masked
 by value and scanned independently. The values file (PC_SECRET_VALUES_FILE) is REQUIRED and must hold the admin password,
-every token in use and one value per credential class. What does not leave: the private evidence file in --work (event
+every token in use and one value per credential class (8, the laptop default). A caller that cannot hold all 8 (the box job holds 5)
+names the classes it holds, a fixed list: PC_VALUE_CLASSES (comma list) with PC_VALUE_CLASS_FILE (class=value lines); every declared class
+needs a value, an unknown class, an empty list or a held-but-undeclared class is refused (RULING VALS-CLASSES, #1649). What does not leave: the private evidence file in --work (event
 text, call ids, files, steps), which is never in the publish list.
 
 Rules that are code, not habit (each has a test in pc_test.py):
@@ -281,7 +283,8 @@ def main(argv):
         return refuse("PC_SECRET_VALUES_FILE is required (the admin password, every token in use, one value per credential class)")
     try:
         values = P.R.load_values(vf)
-        P.check_values(values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)])
+        classes, labelled = P.classes_from_env(env)
+        P.check_values(values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)], classes, labelled)
     except (OSError, ValueError) as e:
         return refuse("values file: %s" % e)
     try:
@@ -364,7 +367,7 @@ def main(argv):
         if not last_controls:
             return code  # no good control ever: nothing is published
         # the mask list is the values file only: a page can set any cookie, and a cookie that equals public data would edit a row (RV2-1653 S1)
-        P.publish_rows(confirmed + last_controls, pins, a.out, values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)])
+        P.publish_rows(confirmed + last_controls, pins, a.out, values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)], classes=classes, labelled=labelled)
         return code
 
     try:
