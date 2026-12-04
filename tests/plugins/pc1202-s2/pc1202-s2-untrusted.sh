@@ -124,7 +124,7 @@ deref_links() {
     case "$t" in "$d"/*) ;; *) echo "CHECK: a link in build/ points outside it: refused"; return 28;; esac
     rm "$l" && cp -RL "$t" "$l" || { echo "CHECK: a link in build/ could not be replaced by a copy"; return 28; }
     n=$((n + 1))
-  done < <(find "$d" -type l -print0)
+  done < <(find "$d" -type l -print0 | LC_ALL=C sort -z)   # a fixed order, the whole list read before the first copy: the order of find is not one (Ubuntu vs APFS), and a link inside a copied directory is only seen when the outer link goes first
   [ -z "$(find "$d" -type l -print -quit)" ] || { echo "CHECK: a link is left in build/ after the copies: refused"; return 28; }
   echo "deref: $n link(s) replaced by copies"
 }

@@ -118,7 +118,7 @@ stage() {  # stage <slug>: build/ of this bundle into the trusted clone, no link
 }
 # END stage
 
-# ---- 2. deploy with BUILD=0, flags as the conformance throwaways, NO HTTP_ALLOW_HOSTS (the default of three hosts), no mail/AI/search/queue binding
+# ---- 2. deploy with BUILD=0, flags as the conformance throwaways, HTTP_ALLOW_HOSTS absent or exactly the engine default list, no browser/AI/search/queue/analytics binding, MAIL_FROM unset (every site carries the EMAIL send_email binding; measured on both tiers)
 TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x00000000000000000000AA TURNSTILE_SECRET=1x0000000000000000000000000000000AA"
 # ALLOW_PLAIN_BUILD=1 (lead ruling S2-ONE (3), subject to ernst's ruling; option C, reading content from the staged id, is backlog on #1673): after one good deploy the
 # live build id ends in -c<8 hex> and a BUILD=0 update has no content input, so update_inputs_check (deploy/wfp/lib.sh) refuses the NEXT update. The flag drops ONLY
@@ -127,6 +127,16 @@ TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x000000000
 # ALLOW_PLAIN_BUILD=1 is ALLOWED (ernst RV7-ONE section 1) with BUILD=0 only, on the two pc1202 throwaways only. plain_guard <site> <BUILD value>: 0, or 43.
 plain_guard() { case ${1-} in pc1202a|pc1202b) ;; *) return 43 ;; esac; [ "${2-}" = 0 ] || return 43; return 0; }
 # END plainguard
+# BEGIN fetchcheck
+# fetch_absent_ok <deploy log>: 0 when the log is a REAL deploy log (at least one "site <name>: " line; measured on the three real logs of s1/s2d/s2e, both tiers) and
+# names no fetch.sh. 1: fetch.sh is named. 2: the log is missing or empty or is not a deploy log: "absent" proves nothing there (a missing file also made `grep -q` exit 2, which
+# the old `grep -q ... && exit 41 || true` read as "no fetch.sh").
+fetch_absent_ok() {
+  grep -Eq '^site [A-Za-z0-9_-]+: ' "$1" 2> /dev/null || return 2
+  if grep -q 'fetch.sh' "$1"; then return 1; fi
+  return 0
+}
+# END fetchcheck
 deploy_one() {  # deploy_one <slug> <add|update>: 0, or the status of `site`; the log is $O/deploy-<slug>.log
   local slug=$1 verb=$2 rc=0; stage "$slug" || exit $?
   [ "$verb" != add ] || ADDED="$ADDED $SITE"   # before the add, so finalize removes a site whose add failed half way
@@ -135,7 +145,7 @@ deploy_one() {  # deploy_one <slug> <add|update>: 0, or the status of `site`; th
     plain_guard "$SITE" "$BUILD" || exit 43
     deploy/wfp/site "$verb" "$SITE" ) > "$O/deploy-$slug.log" 2>&1 || rc=$?
   [ "$rc" != 43 ] || { log "CHECK: the ALLOW_PLAIN_BUILD guard refused ($slug, $SITE): STOP"; exit 43; }
-  grep -q 'fetch.sh' "$O/deploy-$slug.log" && { log "CHECK: a fetch.sh line after the creds arrived ($slug)"; exit 41; } || true
+  fetch_absent_ok "$O/deploy-$slug.log" || { log "CHECK: a fetch.sh line after the creds arrived, or no real deploy log ($slug)"; exit 41; }
   return $rc
 }
 # BEGIN deployfail
@@ -190,13 +200,41 @@ print(v if isinstance(v, str) else "")' "$field") || id=""
 }
 front_code() { curl -s -o /dev/null -w '%{http_code}' -m 60 "https://wp-$SITE.$SUB.workers.dev/?nocache=$RANDOM"; }
 KV_ID=$( . deploy/wfp/lib.sh && tfr shared init -input=false >/dev/null && tfr shared output -raw kv_namespace_id ); [ -n "$KV_ID" ] || { log "KV_ID unreadable"; exit 33; }
-check_bindings() {  # after every good deploy: the bindings of this tier's site, no forbidden type, no HTTP_ALLOW_HOSTS, no MAIL_FROM
-  local s=$SITE
+# BEGIN httpallow
+# s2e-b STOP (2026-12-03): a new b-dosql site carries the engine DEFAULT list explicitly, so "absent only" refused it at plugin 1. Lead ruling: on tier b accept absent OR EXACTLY the
+# default list, read from the deploy code (spikes/b2-wordpress/http-allow.mjs, DEFAULT_HTTP_ALLOW_HOSTS, line 12 at 9c7259be) of root's own clone, never typed here. s2e-a STOP: kind a writes the default explicitly too (measured 2026-12-03), so the rule holds on BOTH tiers.
+default_http_allow() { env -u HTTP_ALLOW_HOSTS node "$APP/http-allow.mjs"; }   # the helper's own CLI, called as deploy/wfp/lib.sh:650 calls it: unset in the environment gives the default
+http_allow_ok() {  # http_allow_ok <value read from the site> <default list>: 0 when absent, or exactly the default; the default must be non-empty
+  [ "$1" = "absent (engine default)" ] && return 0
+  [ -n "$2" ] && [ "$1" = "$2" ]
+}
+# END httpallow
+# BEGIN bindread
+# What a binding read can PROVE. An empty, truncated or error reply reads as "no HTTP_ALLOW_HOSTS" and "no MAIL_FROM" exactly like a healthy site, so each absence is
+# trusted only after the reply is shown to be a real one. The reply of GET .../dispatch/namespaces/wp-wfp/scripts/site-<s>/bindings is {"result":[{"name","type","text"?}...]}
+# (deploy/wfp/bindings.py listed(), line 204); both tiers bind SPIKE_TOKEN as secret_text (measured s2e, 2026-12-03).
+bindings_read_ok() { jq -e '(.result | type == "array") and ([.result[] | select(.name == "SPIKE_TOKEN")] | length == 1)' "$1" > /dev/null 2>&1; }
+http_allow_read() {  # the value of HTTP_ALLOW_HOSTS, "absent (engine default)", or a marker when it is set without a text value or more than once
+  jq -r '[.result[] | select(.name == "HTTP_ALLOW_HOSTS")] | if length == 0 then "absent (engine default)" elif length == 1 then (.[0].text // "set, no text value") else "set more than once" end' "$1"
+}
+mail_from_absent() { jq -e '[.result[] | select(.name == "MAIL_FROM")] | length == 0' "$1" > /dev/null 2>&1; }
+# forbidden_ok <bindings.py output>: no forbidden type, AND the file is a real read (both tiers bind the PHP_RUNTIME Durable Object; a file that lacks it proves nothing)
+forbidden_ok() {
+  grep -aq '"durable_object_namespace PHP_RUNTIME"' "$1" || return 1
+  if grep -aEq '"(browser|ai|queue|analytics_engine|vectorize) ' "$1"; then return 1; fi
+  return 0
+}
+# END bindread
+check_bindings() {  # after every good deploy: the bindings of this tier's site, no forbidden type, HTTP_ALLOW_HOSTS absent or the default, no MAIL_FROM; each absence read from a reply shown to be real
+  local s=$SITE hdef B=$RT/bindings-api-$s.json
   ( NAMESPACE=wp-wfp KV_ID=$KV_ID python3 -I deploy/wfp/bindings.py "$s" ) > "$O/bindings-$s.json" 2> "$O/bindings-$s.err" || { log "bindings check FAILED ($s)"; exit 34; }
-  if grep -aEq '"(browser|ai|queue|analytics_engine|vectorize) ' "$O/bindings-$s.json"; then log "a forbidden binding type is present ($s): STOP"; exit 35; fi
-  cfapi "workers/dispatch/namespaces/wp-wfp/scripts/site-$s/bindings" | jq -r '[.. | objects | select(.name=="HTTP_ALLOW_HOSTS") | .text][0] // "absent (engine default)"' > "$O/http-allow-hosts-$s.txt"
-  grep -q 'absent' "$O/http-allow-hosts-$s.txt" || { log "CHECK: HTTP_ALLOW_HOSTS is set on $s"; exit 36; }
-  cfapi "workers/dispatch/namespaces/wp-wfp/scripts/site-$s/bindings" | jq -e '[.result[]? | select(.name=="MAIL_FROM")] | length == 0' >/dev/null || { log "CHECK: MAIL_FROM is set on $s"; exit 37; }
+  forbidden_ok "$O/bindings-$s.json" || { log "a forbidden binding type is present, or the bindings.py output is not a real read ($s): STOP"; exit 35; }
+  cfapi "workers/dispatch/namespaces/wp-wfp/scripts/site-$s/bindings" > "$B" || { log "CHECK: the bindings of $s cannot be read from the API: STOP"; exit 46; }
+  bindings_read_ok "$B" || { log "CHECK: the bindings reply of $s is not a real one (no result array, or no SPIKE_TOKEN once): absence proves nothing: STOP"; exit 46; }
+  http_allow_read "$B" > "$O/http-allow-hosts-$s.txt"
+  hdef=$(default_http_allow) || hdef=""
+  http_allow_ok "$(cat "$O/http-allow-hosts-$s.txt")" "$hdef" || { log "CHECK: HTTP_ALLOW_HOSTS on $s is neither absent nor exactly the default list: STOP"; exit 36; }
+  mail_from_absent "$B" || { log "CHECK: MAIL_FROM is set on $s"; exit 37; }
 }
 # ---- 3. the store, ONCE, after the tier's first good deploy. b-dosql: the sample store is loaded (the DO's SQLite keeps it across the later updates). Kind a: NO import
 # here (409 on kind a, #1478) and NO database credential or route on this box; the store was loaded in s1 from the laptop and the laptop prep (pc1202-s2-a-prep.sh) read the
@@ -301,6 +339,9 @@ sys.exit(0 if got == sorted(want) and len(set(want)) == len(want) else 1)' "$@"
 
 # ---- 6. the plugins of this box, in order, one bundle each
 STORE_DONE=0; B_ADDED=0; i=0; PRE_ID=""
+# C1 is a READ, not a stop (lead ruling 2026-12-03, after s2e-a left pc1202a on a -c build): the live id of the site before this box's first deploy goes into conditions.txt.
+if [ "$TIER" = a ]; then L0=$(live_id) || L0=unreadable; echo "site $SITE live build id before this box's first deploy: $L0 (read, not a stop)" >> "$O/conditions.txt"
+else echo "site $SITE: added by this box's first bundle (no earlier build)" >> "$O/conditions.txt"; fi
 for slug in $SLUGS; do
   i=$((i + 1)); log "plugin $i of $nsl: $slug"
   verb=update; [ "$TIER" = a ] || [ "$B_ADDED" = 1 ] || verb=add
@@ -325,5 +366,5 @@ for slug in $SLUGS; do
   [ "$hx" = 0 ] || { log "harness exit $hx on $slug: STOP"; exit "$hx"; }
 done
 rows_ok "$O/rows-$SITE.jsonl" $SLUGS || { log "CHECK: the rows of $SITE are not exactly one per plugin of this box ($nsl): STOP"; exit 45; }
-echo "vantage: Vultr lax box, tier $TIER only; one bundle per plugin (WooCommerce base, the plugin, the known-bad fixture) on the SAME site, updated in turn; kind a placement azure:westus2 on Hyperdrive to the wpref database, its store loaded in s1 from the laptop (no import) and read back; b-dosql sample store loaded once (2609/900/1); conformance build flags; HTTP_ALLOW_HOSTS default; no mail/AI/search/queue binding; BUILD=0 deploys of builds made by pfjob (ALLOW_PLAIN_BUILD=1, throwaway sites)" >> "$O/conditions.txt"
+echo "vantage: Vultr lax box, tier $TIER only; one bundle per plugin (WooCommerce base, the plugin, the known-bad fixture) on the SAME site, updated in turn; kind a placement azure:westus2 on Hyperdrive to the wpref database, its store loaded in s1 from the laptop (no import) and read back; b-dosql sample store loaded once (2609/900/1); conformance build flags; HTTP_ALLOW_HOSTS absent or the engine default list (read back at every deploy); no browser/AI/search/queue/analytics binding and MAIL_FROM unset (the EMAIL send_email binding every site carries is present on both tiers, measured 2026-12-03); BUILD=0 deploys of builds made by pfjob (ALLOW_PLAIN_BUILD=1, throwaway sites)" >> "$O/conditions.txt"
 log "job end"
