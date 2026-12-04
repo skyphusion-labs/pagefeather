@@ -109,6 +109,22 @@ try:
     check("run name: and lets bl1203ok through", (rc, made), (0, ["pfbox-bl1203ok"]))
     del os.environ["BOX_RUN_MUST_CONTAIN"]
     box.create = real_create
+    # 3c. RV-1685 m7: a marker that cannot be READ (403, 500, no answer) counts as present; only a 404 is free. The mutant is box.py
+    # itself with that one edit, loaded from its source (a mutant that did not load proves nothing: the edit must apply once).
+    class HeadSt:
+        def __init__(self, code): self.code = code
+        def head(self, k): return self.code
+    for code in (403, 500, 0, 200):
+        check("run name: a marker that answers %d counts as present (fail closed): all %d markers listed" % (code, len(box.MARKERS)),
+              len(box.run_markers(HeadSt(code), "box/x")), len(box.MARKERS))
+    check("run name: positive control: every marker 404 gives an unused name", box.run_markers(HeadSt(404), "box/x"), [])
+    src = open(os.path.join(HERE, "..", "box.py")).read()
+    edit = 'st.head("%s/%s" % (key, m)) != 404]'
+    check("run name: the mutant edit applies exactly once", src.count(edit), 1)
+    mod = {"__name__": "box_mutant", "__file__": os.path.join(HERE, "..", "box.py")}
+    exec(compile(src.replace(edit, 'st.head("%s/%s" % (key, m)) == 200]'), "box_mutant.py", "exec"), mod)
+    check("run name: MUTANT an unreadable marker (403) counts as free: the used-name check no longer fails closed (the test can go red)",
+          len(mod["run_markers"](HeadSt(403), "box/x")), 0)
 finally:
     fs.terminate(); fs.wait()
 

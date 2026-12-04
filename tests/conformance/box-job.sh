@@ -32,6 +32,12 @@
 # leaves it, and the box has NO firewall rule). Per arm tag T in WP, WC, WCAPI: MYSQL_DATABASE_T and MYSQL_USER_T (both must be
 # pfa_bl1203<x>), MYSQL_PASSWORD_T; and MYSQL_HOST, PLACEMENT (e.g. azure:westus2), optional MYSQL_PORT. Every site name must
 # carry bl1203; none may carry pc1202. A password is read by mysql_pw into ONE deploy subshell, never the job env (MUST 7).
+#   WP_STORE=preloaded (approach-a only): the lead loaded the sample store into the wp database on the laptop; the wp arm runs on it
+#   with no loader, and conditions.txt says "store preloaded by the lead". Unset (the default) keeps the wp arm refused on approach-a.
+# The creds.env KEY NAMES are an allowlist per tier (the preflight refuses any other key, RV-1685 m5): b-dosql has only
+# CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and BROWSER_RUN_TOKEN; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
+# A refused preflight ships its reason in /root/out/STOP.txt (names only, no value) and exits 19, with no clone and no API call.
+# A MySQL site whose add failed or was refused stops the tier and is removed AT ONCE, not at finalize (RV-1685 m1, m4).
 # Exit codes added: 19 the tier preflight refused (before any API call), 22 a step failed or an arm has no report or no
 # expected total (the box then marks FAILED; whatever was measured still ships, redacted).
 # Finalize removes Cloudflare parts only (sites, Hyperdrive configs, KV, state). It never drops a database or user.
@@ -42,7 +48,7 @@ O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); f
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"
 exec >> "$RAW" 2>&1
 SITE_WP=${SITE_WP:-hb1202c}; SITE_WC=${SITE_WC:-hb1202d}; SITE_WCAPI=${SITE_WCAPI:-hb1202e}
-SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; TIER_BAD=""
+SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
 DB_PREFIX=pfa_bl1203; SITE_TAG=bl1203; FORBID_TAG=pc1202; STATE_BUCKET_NAME=wp-on-cf-tfstate   # TM-BL1203 MUST 3: bl1203 names only, never pc1202
 DB_RE="^${DB_PREFIX}[a-z0-9_]{1,40}\$"; SITE_RE='^[a-z0-9]{3,24}$'
 case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lists read (BL1681-ANSWER); SITE_SENSITIVE: the sensitive terraform outputs finalize must read (F7)
@@ -161,9 +167,37 @@ site_remove() {  # site_remove <site>: ONE exact site name, no glob and no prefi
     *) ( cd "$PFD" && . deploy/wfp/reference.env && export WFP_STATE=r2 && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
   esac
 }
+failed_site_remove() {  # failed_site_remove <site>: a MySQL site whose add failed or was refused is taken down NOW, not at finalize (RV-1685 m4); the tier is already stopped
+  local s=$1 n keep=""
+  register_site_values "$s" >> "$O/finalize-values.txt" 2>&1   # its outputs are read for masking BEFORE the remove (RV-1629b B2); a site that never got terraform reads none
+  site_remove "$s" > "$O/remove-$s.log" 2>&1
+  local rx=$?; log "site_remove_${s}_exit:$rx (at once, after the failed add)"
+  if [ $rx = 0 ]; then for n in $ADDED; do [ "$n" = "$s" ] || keep="$keep $n"; done; ADDED=$keep   # gone: finalize does not remove it again
+  else log "site $s: the remove after the failed add did NOT finish; finalize tries again"; fi
+}
+creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY NAME on the allowlist of the tier; any other key refuses the job. Prints names only, never a value
+  local f=$ROOT/creds.env ln=0 line k bad=0
+  [ -s "$f" ] || { echo "creds.env is missing or empty"; return 1; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln + 1)); case $line in ""|"#"*) continue;; esac
+    case $line in *=*) ;; *) echo "creds.env line $ln is not KEY=value: refused"; bad=1; continue;; esac
+    k=${line#export }; k=${k%%=*}
+    [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]{0,59}$ ]] || { echo "creds.env line $ln has a key that is not a plain name: refused"; bad=1; continue; }
+    case $k in
+      CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|BROWSER_RUN_TOKEN) ;;
+      MYSQL_HOST|MYSQL_PORT|PLACEMENT|HYPERDRIVE_SQL_MODE|MYSQL_DATABASE_WP|MYSQL_DATABASE_WC|MYSQL_DATABASE_WCAPI|MYSQL_USER_WP|MYSQL_USER_WC|MYSQL_USER_WCAPI|MYSQL_PASSWORD_WP|MYSQL_PASSWORD_WC|MYSQL_PASSWORD_WCAPI)
+        [ "$SITE_KIND" != b-dosql ] || { echo "creds.env key $k is not allowed on tier b-dosql: refused"; bad=1; } ;;
+      *) echo "creds.env key $k is not on the allowlist: refused (the job takes no other key)"; bad=1 ;;
+    esac
+  done < "$f"
+  [ "$bad" = 0 ]
+}
 tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs BEFORE any API call (MUST 1, 3). Reads names and the creds file; never prints a password
   local bad=0 s t a d u p seen=""
   [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a or approach-a, not $SITE_KIND"; bad=1; }
+  creds_keys_check || bad=1
+  case $WP_STORE in ""|preloaded) ;; *) echo "WP_STORE must be unset or preloaded, not $WP_STORE"; bad=1;; esac
+  [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" = approach-a ] || { echo "WP_STORE=preloaded is for approach-a only (kind a loads the store itself)"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
   for a in $ARMS; do case $a in wp|wc|wc-api) ;; *) echo "ARMS may name wp, wc and wc-api, not $a"; bad=1;; esac; done
   for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do
@@ -172,14 +206,14 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   done
   { [ "$SITE_WP" != "$SITE_WC" ] && [ "$SITE_WP" != "$SITE_WCAPI" ] && [ "$SITE_WC" != "$SITE_WCAPI" ]; } || { echo "the three site names must differ"; bad=1; }
   if [ "$SITE_KIND" != b-dosql ]; then
-    if [ "$SITE_KIND" = approach-a ]; then case " $ARMS " in *" wp "*) echo "approach-a has no sample-store loader (load-sample-store.sh reads the deploy/wfp site workspace): ARMS must not name wp"; bad=1;; esac; fi
+    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "approach-a has no sample-store loader (load-sample-store.sh reads the deploy/wfp site workspace): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
     for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do case $s in *"$SITE_TAG"*) ;; *) echo "site name $s does not carry $SITE_TAG: refused on a MySQL tier"; bad=1;; esac; done
     d=$(cred MYSQL_HOST); [[ $d =~ ^[A-Za-z0-9.-]{1,253}$ ]] || { echo "MYSQL_HOST is missing or not a host name"; bad=1; }
     [ -n "$(cred PLACEMENT)" ] || { echo "PLACEMENT (the database region, for example azure:westus2) is missing"; bad=1; }
     for t in $(arm_tags); do
       d=$(cred "MYSQL_DATABASE_$t"); u=$(cred "MYSQL_USER_$t")
       [[ $d =~ $DB_RE ]] || { echo "MYSQL_DATABASE_$t [$d] is not $DB_PREFIX<x> of a-z, 0-9, _: refused"; bad=1; }
-      [[ $u =~ $DB_RE ]] || { echo "MYSQL_USER_$t [$u] is not $DB_PREFIX<x> of a-z, 0-9, _: refused (the admin login never rides to a box)"; bad=1; }
+      [[ $u =~ $DB_RE ]] || { echo "MYSQL_USER_$t is not $DB_PREFIX<x> of a-z, 0-9, _: refused (the admin login never rides to a box; its value is not printed)"; bad=1; }
       case "$d $u" in *"$FORBID_TAG"*) echo "a MySQL name for $t contains $FORBID_TAG: refused"; bad=1;; esac
       case " $seen " in *" $d "*|*" $u "*) echo "a MySQL database or user name is used twice ($t)"; bad=1;; esac; seen="$seen $d $u"
       p=$(mysql_pw "$t"); [ "${#p}" -ge 12 ] || { echo "MYSQL_PASSWORD_$t is missing or shorter than 12"; bad=1; }; p=""
@@ -326,7 +360,11 @@ case $PF_SHA in *[!0-9a-f]*) log "PF_SHA is not a 40-hex commit"; exit 9;; esac
 [ ${#PF_SHA} = 40 ] || { log "PF_SHA is not a 40-hex commit"; exit 9; }
 log "job start, pagefeather $PF_SHA"
 # TM-BL1203 MUST 1, 3, 6: names, creds shape and tier are checked BEFORE the first apt, curl or API call
-tier_preflight > "$ROOT/preflight.out" 2>&1 || { log "tier preflight REFUSED the run (no API call was made): $(tr '\n' ';' < "$ROOT/preflight.out")"; exit 19; }
+tier_preflight > "$ROOT/preflight.out" 2>&1 || {
+  why=$(tr '\n' ';' < "$ROOT/preflight.out" | LC_ALL=C tr -cd '[:print:]' | cut -c1-1500)   # names only; no clone exists yet, so finalize cannot ship anything: STOP.txt is written here (RV-1685 m2)
+  log "tier preflight REFUSED the run (no API call was made): $why"
+  trap - EXIT; find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null
+  printf 'STOPPED: the tier preflight refused the run (exit 19, no API call was made): %s\n' "$why" > "$OUT/STOP.txt"; exit 19; }
 log "tier $SITE_KIND, PF_TIER=$PF_TIER_VAL, arms: $ARMS"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q && apt-get install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql >/dev/null || { log "apt FAILED"; exit 10; }
@@ -385,14 +423,16 @@ addsite() {  # addsite <site> <suite>
   local rc=$?; log "site_add_${s}_exit:$rc"
   # RV-1629c B1: a good add means terraform holds the site: read all 5 outputs NOW, while the per-run token is fresh
   if [ $rc = 0 ]; then ADDOK="$ADDOK $s"; register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; fi
-  [ $rc != 42 ] || : > "$ROOT/tier.stop"   # site add own grants refusal (kind a) stops the tier too
   if [ $rc = 0 ] && [ "$SITE_KIND" != b-dosql ]; then   # MUST 6: the grants guard on EVERY MySQL site, approach A included, before any seed write
-    grants_guard "$(site_url "$s")" "$(tf_out "$s" spike_token)" "$(cred "MYSQL_DATABASE_$t")" || { rc=42; : > "$ROOT/tier.stop"; }
+    grants_guard "$(site_url "$s")" "$(tf_out "$s" spike_token)" "$(cred "MYSQL_DATABASE_$t")" || rc=42
   fi
   if [ $rc = 0 ] && [ "$SITE_KIND" = approach-a ]; then   # the positive control for the state read-back at teardown (MUST 13): the probe must SEE the state now
     [ "$(state_code "$s")" = 200 ] || { log "state probe: the state object of $s does not read 200 after the deploy: a 404 at teardown would prove nothing"; jobfail "state probe has no positive control on $s"; }
   fi
   [ $rc = 0 ] || jobfail "site add $s failed (exit $rc)"
+  # RV-1685 m1, m4: on a MySQL tier ANY failed or refused add stops the tier (deploy/wfp/site answers 2 after it removed a refused
+  # site, 1 when that remove did not finish, 42 only inside site.sh; the exit code is not the test) and the site comes down NOW
+  if [ $rc != 0 ] && [ "$SITE_KIND" != b-dosql ]; then : > "$ROOT/tier.stop"; failed_site_remove "$s"; fi
   grep -a "build id\|build-id\|^build" $O/add-$s.log | tail -3
   log "local build id: $(cat "$PFD/spikes/b2-wordpress/build/build-id.js" 2>/dev/null | tr -d '\n' | cut -c1-160)"
   return $rc
@@ -439,15 +479,22 @@ preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test p
     cd "$PFD" && python3 -I $C/seed.py "$D" --theme $theme ) > $O/seed-pre-$site.log 2>&1
   local px=$?; log "preseed_${site}_exit:$px (no store reset)"; [ $px = 0 ] || jobfail "preseed $site exit $px"
 }
+wp_arm_run() {  # the wp arm: the site, then its store (the loader, or a store the lead preloaded into the wp database), then the suite
+  if addsite "$SITE_WP" "wp wc"; then
+    if [ "$WP_STORE" = preloaded ]; then   # approach-a has no loader; the lead loaded the store on the laptop (BL1203-LEAD). This job does not load or verify it
+      SAMPLE_STATUS="store preloaded by the lead into $(cred MYSQL_DATABASE_WP) (no loader ran; this job did not load or check it)"
+      log "arm wp: $SAMPLE_STATUS"
+      runarm wp "$SITE_WP" wp "SEED_X=1"
+    elif load_sample "$SITE_WP"; then
+      runarm wp "$SITE_WP" wp "SEED_X=1"
+    else
+      log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"
+    fi
+  fi
+}
 # ---- wp on $SITE_WP (sample store) ----
 bash $C/vps-run.sh install wp "$ROOT/work-wp" > $O/install-wp.log 2>&1; log "install_wp_exit:$?"
-if addsite "$SITE_WP" "wp wc"; then
-  if load_sample "$SITE_WP"; then
-    runarm wp "$SITE_WP" wp "SEED_X=1"
-  else
-    log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"
-  fi
-fi
+wp_arm_run
 # ---- wc on $SITE_WC (fresh store) ----
 bash $C/vps-run.sh install wc "$ROOT/work-wc" > $O/install-wc.log 2>&1; log "install_wc_exit:$?"
 if addsite "$SITE_WC" wc; then
