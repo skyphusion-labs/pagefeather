@@ -12,8 +12,27 @@ lnof() { grep -n "$2" "$1" | grep -v '^[0-9]*:[[:space:]]*#' | sed -n 1p | cut -
 tokorder() {  # tokorder <file> <function> <a|b|c tokens>: the tokens of the function body in line order, as one line
   awk -v fn="$2" -v toks="$3" 'BEGIN { n = split(toks, t, "|") } $0 ~ "^" fn "\\(\\)" { on = 1 } on { for (i = 1; i <= n; i++) if (index($0, t[i]) && $0 !~ /^[ \t]*#/) printf "%s;", t[i] } on && /^}/ { on = 0 }' "$1"
 }
+valclass_rules() {  # valclass_rules <job.sh>: RULING VALS-CLASSES (#1649). Every credential value the job adds goes through addval WITH a literal declared class, both ways.
+  local j=$1 canary a b m calls c w
+  canary=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import pc_lib; print(" ".join(pc_lib.CANARY_CLASSES))' "$LIBROOT/tests/plugins") || { echo "valclasses: could not read pc_lib.CANARY_CLASSES"; return; }
+  a=$(sed -n 's/^CLASSES_A="\([^"]*\)"$/\1/p' "$j"); b=$(sed -n 's/^CLASSES_B="\([^"]*\)"$/\1/p' "$j"); m=$(sed -n 's/^MASK_ONLY="\([^"]*\)"$/\1/p' "$j")
+  [ -n "$a" ] && [ -n "$b" ] || { echo "valclasses: CLASSES_A and CLASSES_B must be literal, non-empty lists"; return; }
+  case "$a$b$m" in *'$'*|*'`'*) echo "valclasses: a class list is computed, not a constant" ;; esac
+  for c in $a $b; do case " $canary " in *" $c "*) ;; *) echo "valclasses: the declared class $c is not a pc_lib.CANARY_CLASSES class" ;; esac; done
+  for c in $m; do case " $canary " in *" $c "*) echo "valclasses: $c is MASK_ONLY but is a harness class (it would hide a missing one)" ;; esac; done
+  [ "$(grep -cE '(>>|tee)[^#]*vals\.extra' "$j")" = 1 ] || echo "valclasses: vals.extra is written outside addval (or addval is gone)"
+  grep -qF "  printf '%s\n' \"\$v\" >> \"\$RT/vals.extra\"" "$j" || echo "valclasses: the one vals.extra write is not addval's"
+  calls=$(grep -vE '^[[:space:]]*#' "$j" | grep -vE '^(addval|tfadd)\(\)' | grep -oE '(addval [^ ;)]+|tfadd "\$s" [a-z_]+ [a-z-]+)' | sed 's/^addval //; s/^tfadd "\$s" [a-z_]* //')
+  [ -n "$calls" ] || echo "valclasses: no addval call at all"
+  for w in $calls; do case "$w" in [a-z]*) ;; *) echo "valclasses: an addval call with a class that is not a literal word: $w" ;; esac; done
+  for w in $calls; do case " $a $b $m " in *" $w "*) ;; *) echo "valclasses: a value of the class $w is added but no tier declares it" ;; esac; done
+  for c in $a $b $m; do case " $(echo $calls) " in *" $c "*) ;; *) echo "valclasses: the class $c is declared but nothing adds a value of it" ;; esac; done
+  grep -qF 'PC_VALUE_CLASSES="${CLASSES// /,}" PC_VALUE_CLASS_FILE="$RT/vals.classes"' "$j" || echo "valclasses: the harness is not given the class list and the labelled file"
+  grep -q '^CLASSES=\$CLASSES_B; \[ "\$TIER" != a \] || CLASSES=\$CLASSES_A$' "$j" || echo "valclasses: the tier does not pick its fixed list"
+}
 rules() {  # rules <dir> <label>: prints a line per violated rule
   local d=$1 f
+  valclass_rules "$d/pc1202-s2-job.sh"
   for f in prep untrusted job a-prep; do bash -n "$d/pc1202-s2-$f.sh" 2>/dev/null || echo "syntax: $f"; done
   # the untrusted phase never names a credential, the creds file, a token or the metadata address
   grep -nE 'creds\.env|CLOUDFLARE_API_TOKEN|PC_LOG_TOKEN|MYSQL_PASSWORD|PC_OP_TOKEN|SPIKE_TOKEN|169\.254|sudo|/root' "$d/pc1202-s2-untrusted.sh" | grep -v '^[0-9]*:#' | sed 's/^/untrusted names a credential or root path: /'
@@ -192,5 +211,18 @@ plant pc1202-s2-job.sh 's/mail_from_absent "\$B" ||/mail_from_absent "$B"; :/' "
 plant pc1202-s2-job.sh '$a\
 # there is no mail binding here' "job claims no mail binding"
 plant pc1202-s2-untrusted.sh 's/ | LC_ALL=C sort -z)/)/' "deref_links does not take the links in a fixed order"
+# RULING VALS-CLASSES (#1649): each rule of valclass_rules goes red on a planted edit
+plant pc1202-s2-job.sh 's/addval r2-key "$AWS_SECRET_ACCESS_KEY"/addval browser-run-token "$AWS_SECRET_ACCESS_KEY"/' "added but no tier declares it"
+plant pc1202-s2-job.sh 's/addval cf-log-token "${PC_LOG_TOKEN:-}"; //' "the class cf-log-token is declared but nothing adds"
+plant pc1202-s2-job.sh '/^CLASSES_[AB]=/s/ r2-key//' "a value of the class r2-key is added but no tier declares it"
+plant pc1202-s2-job.sh '/^CLASSES_A=/s/r2-key/x-key/' "is not a pc_lib.CANARY_CLASSES class"
+plant pc1202-s2-job.sh '$a\
+echo x >> "$RT/vals.extra"' "vals.extra is written outside addval"
+plant pc1202-s2-job.sh 's/addval operator-token/addval "$cls"/' "not a literal word"
+plant pc1202-s2-job.sh '/^CLASSES_B=/s/=.*/=""/' "must be literal, non-empty lists"
+plant pc1202-s2-job.sh 's/ PC_VALUE_CLASSES="${CLASSES\/\/ \/,}"//' "the harness is not given the class list"
+plant pc1202-s2-job.sh 's/^CLASSES_A="\([^"]*\)"/CLASSES_A="$(echo \1)"/' "a class list is computed"
+plant pc1202-s2-job.sh 's/^MASK_ONLY="/MASK_ONLY="vultr-key /' "is MASK_ONLY but is a harness class"
+plant pc1202-s2-job.sh 's/^CLASSES=$CLASSES_B; /CLASSES=$CLASSES_B; CLASSES=$CLASSES_B; /' "the tier does not pick its fixed list"
 echo "$fails failing check(s)"
 exit $((fails > 0))

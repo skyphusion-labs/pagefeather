@@ -18,15 +18,32 @@ export HOME=/root
 RT=/root; OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; HOMEJ=/home/pfjob/work
 SS=/root/sample-store.sql.gz           # RT, not ROOT: deploy/wfp/lib.sh reassigns ROOT (#1656); lib.sh is sourced only in subshells here
 APP=$PFD/spikes/b2-wordpress
-mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; : > "$RT/vals.extra"; chmod 600 "$RT/vals.extra"
+mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; : > "$RT/vals.extra"; chmod 600 "$RT/vals.extra"; : > "$RT/vals.classes"; chmod 600 "$RT/vals.classes"
 exec >> "$RAW" 2>&1
 log() { echo "$(date -u +%FT%TZ) $*"; }
-addval() { printf '%s\n' "$1" >> "$RT/vals.extra"; }
 TIER=$(cat /root/tier 2> /dev/null) || TIER=""; case $TIER in a|b) ;; *) echo "no tier (the prep writes /root/tier)"; exit 9;; esac
+# BEGIN valclasses
+# RULING VALS-CLASSES (#1649): the credential classes THIS box holds, a fixed list per tier (never computed). The box has no vultr key, no
+# database credential and no browser-run token, so it names 5 of the 8 pc_lib.CANARY_CLASSES and the harness checks exactly those (PC_VALUE_CLASSES).
+# Every value is added WITH its class (addval <class> <value>): vals.extra holds the plain values (the mask list), vals.classes the class=value lines.
+# A value of a class that is in neither list stops the job. MASK_ONLY values are masked by value and are not checked by the harness.
+CLASSES_A="admin-password operator-token cf-deploy-token cf-log-token r2-key"
+CLASSES_B="admin-password operator-token cf-deploy-token cf-log-token r2-key"
+MASK_ONLY="snapshot-token invoice-token wp-salt"
+CLASSES=$CLASSES_B; [ "$TIER" != a ] || CLASSES=$CLASSES_A
+addval() {  # addval <class> <value>: an empty value is skipped (a declared class with no value is refused later, by the harness)
+  local c=$1 v=${2-} k ok=""
+  for k in $CLASSES $MASK_ONLY; do [ "$k" != "$c" ] || ok=1; done
+  [ -n "$ok" ] || { echo "addval: the class '$c' is not declared for tier $TIER"; exit 63; }
+  [ -n "$v" ] || return 0
+  printf '%s\n' "$v" >> "$RT/vals.extra"
+  case " $CLASSES " in *" $c "*) printf '%s=%s\n' "$c" "$v" >> "$RT/vals.classes" ;; esac
+}
+# END valclasses
 SITE_A=pc1202a; SITE_B=pc1202b; ADDED=""   # pc1202a (made in s1, store loaded there) is NOT removed by this job: the lead removes it at item 7. ADDED lists only sites this job adds.
 cd "$PFD"; C=tests/conformance; S=$PFD/$C
 set -a; . "$RT/creds.env"; set +a
-for v in "$CLOUDFLARE_API_TOKEN" "${PC_LOG_TOKEN:-}" "${PC_ADMIN_PASSWORD_A:-}"; do [ -z "$v" ] || addval "$v"; done
+addval cf-deploy-token "$CLOUDFLARE_API_TOKEN"; addval cf-log-token "${PC_LOG_TOKEN:-}"; addval admin-password "${PC_ADMIN_PASSWORD_A:-}"
 SITE=$SITE_B; [ "$TIER" != a ] || SITE=$SITE_A
 [ "$TIER" = b ] || [ -n "${PC_ADMIN_PASSWORD_A:-}" ] || { log "creds.env has no PC_ADMIN_PASSWORD_A (the laptop prep makes it)"; exit 16; }
 [ "$TIER" = b ] || [[ ${A_PREP_AT:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { log "creds.env has no A_PREP_AT as a UTC time"; exit 17; }
@@ -34,16 +51,17 @@ A_LOAD_PATH="SQL client load in s1 from the laptop (#1478); laptop prep record $
 cfapi() { curl -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"; }
 tid=$(cfapi tokens/verify | jq -r .result.id); [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 printf %s "$(cfapi tokens/verify)" | python3 -I "$S/token-expiry.py" --budget 28800 || [ $? != 4 ] || { log "token expires before the run can end"; exit 18; }
-export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY; AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1); addval "$AWS_SECRET_ACCESS_KEY"
+export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY; AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1); addval r2-key "$AWS_SECRET_ACCESS_KEY"
 . deploy/wfp/reference.env; export ACCOUNT_ID WFP_STATE=r2
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain); [ -n "$SUB" ] && [ "$SUB" != null ] || { log "no workers subdomain"; exit 15; }
 tf_out() { ( . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && tfr site output -raw "$2" ); }
+tfadd() { local v; v=$(tf_out "$1" "$2" 2>/dev/null) || v=""; [ -z "$v" ] || addval "$3" "$v"; }   # tfadd <site> <output name> <class>
 
 # ---- finalize: the shape of tests/conformance/box-job.sh (RV-1629 lessons): remove the sites, mask by value, scan with a control, tar, scan the tar, ship the EXTRACTED copy
 finalize() {
   local rc=$? s stop="" vf=$RT/vals.txt x="" n
   trap - EXIT; log "finalize start (job rc $rc)"
-  for s in $SITE_A $ADDED; do for n in admin_password spike_token snapshot_token invoice_token wp_salt; do v=$(tf_out "$s" "$n" 2>/dev/null) || v=""; [ -z "$v" ] || addval "$v"; done; done
+  for s in $SITE_A $ADDED; do tfadd "$s" admin_password admin-password; tfadd "$s" spike_token operator-token; tfadd "$s" snapshot_token snapshot-token; tfadd "$s" invoice_token invoice-token; tfadd "$s" wp_salt wp-salt; done
   for s in $ADDED; do ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$s" ) > "$O/remove-$s.log" 2>&1 || { log "SITE $s STILL UP"; stop="site $s still up (remove failed)"; rc=${rc:-21}; [ $rc != 0 ] || rc=21; }; done
   cp "$RAW" "$O/job.log"
   python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,AWS_SECRET_ACCESS_KEY,PC_LOG_TOKEN,PC_ADMIN_PASSWORD_A --env-file "$RT/creds.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="${stop:-could not gather the secret values}"
@@ -188,7 +206,7 @@ rolled_back_ok() {
 live_id() {  # the live build id of this tier's site from the tier's ONE route (b: /_build field build; a: /_cron-build field worker), or empty (pc_lib.OP_ROUTES)
   local route=/_build field=build tok id
   [ "$TIER" != a ] || { route=/_cron-build; field=worker; }
-  tok=$(tf_out "$SITE" spike_token) || return 1; addval "$tok"
+  tok=$(tf_out "$SITE" spike_token) || return 1; addval operator-token "$tok"
   id=$(curl -s -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "https://wp-$SITE.$SUB.workers.dev$route" | python3 -I -c 'import json,sys
 try:
     d = json.load(sys.stdin); v = d.get(sys.argv[1]) if isinstance(d, dict) else None
@@ -250,7 +268,7 @@ a_pre() {  # a_pre: READ-ONLY on kind a. This box has no database credential and
   local url="https://wp-$SITE_A.$SUB.workers.dev" tok products st
   products=$(curl -s -o /dev/null -D - -m 120 "$url/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || products=""
   [ "$products" = 2609 ] || { log "CHECK: published products on $SITE_A (Store API) are '$products', not 2609: STOP"; return 51; }
-  tok=$(tf_out "$SITE_A" spike_token); addval "$tok"
+  tok=$(tf_out "$SITE_A" spike_token); addval operator-token "$tok"
   st=$(curl -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") || st='{}'
   ocv_complete "$st" || { log "CHECK: the versions table with its 3 triggers is not complete on $SITE_A (the laptop prep installs it; this job never does): STOP"; return 60; }
   echo "sample store: kind a read back here, not imported: 2609 products by the Store API, versions table complete with 3 triggers. Orders 900, the prefix and the identity were read and installed by the laptop prep at ${A_PREP_AT}. Load path: ${A_LOAD_PATH}" >> "$O/conditions.txt"
@@ -291,7 +309,7 @@ install_identity() {  # install_identity <site> <a|b>: the password goes through
   # shellcheck disable=SC1091
   . "$d/env" || { log "CHECK: the identity env of $s does not read"; exit 62; }; printf %s "$PC_ADMIN_PASSWORD" > "$d/pw" || exit 62; unset PC_ADMIN_PASSWORD
   php -r '$p = stream_get_contents(STDIN); echo "\$wp" . password_hash(base64_encode(hash_hmac("sha384", $p, "wp-sha384", true)), PASSWORD_BCRYPT);' < "$d/pw" > "$d/hash" || { log "CHECK: the password hash for $s was not made"; exit 62; }
-  local tok; tok=$(tf_out "$s" spike_token); addval "$tok"; local O_="https://wp-$s.$SUB.workers.dev" r
+  local tok; tok=$(tf_out "$s" spike_token); addval operator-token "$tok"; addval admin-password "$(cat "$d/pw")"; local O_="https://wp-$s.$SUB.workers.dev" r
   python3 -I -c 'import json,sys; print(json.dumps({"sql": "UPDATE wp_users SET user_pass = ?, user_activation_key = ? WHERE ID = 1", "params": [open(sys.argv[1]).read(), ""]}))' "$d/hash" > "$d/q.ndjson"
   r=$(curl -s -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") -H 'content-type: application/x-ndjson' --data-binary "@$d/q.ndjson" "$O_/_dbimport?append=1")
   case "$r" in *'"ok":true'*'"statements":1'*) log "identity installed on $s" ;; *) log "CHECK: identity install FAILED on $s"; exit 61 ;; esac
@@ -308,7 +326,7 @@ run_harness() {  # run_harness <slug>
   install_identity "$s" "$TIER"; d=$IDENT_DIR
   ( . "$d/env"
     env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root PC_BASE="https://$host" PC_BUILD_ID="$bid" PC_ZONE="$SUB.workers.dev" PC_ADMIN_PASSWORD="$PC_ADMIN_PASSWORD" PC_OP_TOKEN="$(tf_out "$s" spike_token)" \
-      PC_SECRET_VALUES_FILE="$RT/vals.extra" PC_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" PC_SERVICE="site-$s" PC_LOG_TOKEN="$PC_LOG_TOKEN" \
+      PC_SECRET_VALUES_FILE="$RT/vals.extra" PC_VALUE_CLASSES="${CLASSES// /,}" PC_VALUE_CLASS_FILE="$RT/vals.classes" PC_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" PC_SERVICE="site-$s" PC_LOG_TOKEN="$PC_LOG_TOKEN" \
       python3 -I tests/plugins/pc_run.py --tier "$tier" --live --identity "$d/rec" --work "$RT/work-$s-$slug" --out "$O/rows-$slug" --only "$slug" --controls pc-known-bad --base-active woocommerce ) > "$O/pc-run-$slug.log" 2>&1
   local rx=$?; log "pc_run_${slug}_exit:$rx"
   [ -f "$O/rows-$slug/rows.jsonl" ] && cp "$O/rows-$slug/rows.jsonl" "$O/rows-$slug.jsonl"

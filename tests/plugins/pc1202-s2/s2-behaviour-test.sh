@@ -422,6 +422,42 @@ suite_cb() {  # check_bindings itself (s2f-b STOP: a `local B=...$s` on the line
   g=$(run_cb "$D" FAIL "$bp");                                                                                                  [ "$g" = 46 ] || echo "FAIL check_bindings: the API read fails: want 46 got $g"
 }
 
+PCLIB=$(cd "$(dirname "$0")/.." && pwd)   # tests/plugins: the real pc_lib.py, also for the mutant copies
+run_vc() {  # run_vc <dir> <tier> <fill|undeclared|fill-without:<class>>: the REAL valclasses block of the job, then the REAL pc_lib check on the files it wrote
+  local D=$1 t=$2 mode=$3 w; w=$(mktemp -d "$T/vc.XXXXXX")
+  ( RT=$w; TIER=$t; : > "$RT/vals.extra"; : > "$RT/vals.classes"
+    # shellcheck disable=SC1090
+    eval "$(extract "$D/pc1202-s2-job.sh" valclasses)"
+    echo "classes=$CLASSES"
+    case $mode in
+      undeclared) ( addval mysql-password "xxxxxxxxxxxxxxxx0123" ) > /dev/null 2>&1; echo "rc=$?" ;;
+      *) for c in $CLASSES; do [ "$c" = "${mode#fill-without:}" ] || addval "$c" "val-$c-$t-0123456789abcdef"; done
+         addval wp-salt "val-salt-$t-0123456789abcdef"; addval cf-log-token "" ;;
+    esac
+    echo "extra_lines=$(grep -c . "$RT/vals.extra")" "class_lines=$(grep -c . "$RT/vals.classes")"
+    PC_VALUE_CLASSES="${CLASSES// /,}" PC_VALUE_CLASS_FILE="$RT/vals.classes" python3 -I -c 'import os, sys
+sys.path.insert(0, sys.argv[1]); import pc_lib as P
+try:
+    classes, lab = P.classes_from_env(os.environ)
+    P.check_values(P.R.load_values(sys.argv[2]), [], classes, lab); print("check=ok")
+except (OSError, ValueError) as e:
+    print("check=refused: %s" % e)' "$PCLIB" "$RT/vals.extra" 2>&1 | head -2
+  ) 2>&1 | tr '\n' ' '
+}
+suite_vc() {  # RULING VALS-CLASSES (#1649): one case per tier, the 5 classes the box holds, the harness check on the real files, each class dropped, an undeclared class
+  local t g want="admin-password operator-token cf-deploy-token cf-log-token r2-key" c
+  for t in a b; do
+    g=$(run_vc "$D" "$t" fill)
+    case "$g" in "classes=$want extra_lines=6 class_lines=5 check=ok "*) ;; *) echo "FAIL valclasses tier $t: want the 5 declared classes, 6 masked values, 5 labelled, check ok; got: $g" ;; esac
+    for c in $want; do
+      g=$(run_vc "$D" "$t" "fill-without:$c")
+      case "$g" in *"check=refused"*) ;; *) echo "FAIL valclasses tier $t: the class $c has no value and the harness check did not refuse: $g" ;; esac
+    done
+    g=$(run_vc "$D" "$t" undeclared)
+    case "$g" in *"rc=63"*"extra_lines=0 class_lines=0"*) ;; *) echo "FAIL valclasses tier $t: a class that no tier declares must stop addval (63) and write nothing: $g" ;; esac
+  done
+}
+
 suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   local D=$1 k got
   for k in "clean 0" "symlink-first 31" "hardlink-first 31" "outside-first 33" "dotdot-first 32"; do set -- $k
@@ -448,6 +484,7 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   suite_a
   suite_sweep
   suite_cb
+  suite_vc
 }
 
 out=$(suite "$D"); [ -z "$out" ] && ok "every behaviour check holds on the real scripts (the control run is GREEN)" || bad "$out"
@@ -589,6 +626,16 @@ mutant N-packs-no-st-check    $U 'for p in oc st; do' 'for p in oc; do'
 mutant N-packs-ls-ignored     $U 'ls "$d"/$p-*.zip > /dev/null 2>&1 || {' 'ls "$d"/$p-*.zip > /dev/null 2>&1 || true || {'
 mutant N-packs-opcache-skipped $U 'for z in build/site.zip build/opcache.zip; do' 'for z in build/site.zip; do'
 mutant N-packs-site-skipped   $U 'for z in build/site.zip build/opcache.zip; do' 'for z in build/opcache.zip; do'
+
+mutant VC-undeclared-accepted $J '  [ -n "$ok" ] || { echo "addval: the class' '  [ -n "$ok" ] || : || { echo "addval: the class'
+mutant VC-label-not-written   $J '  case " $CLASSES " in *" $c "*) printf' '  case " $CLASSES " in *" $c XX "*) printf'
+mutant VC-maskonly-labelled   $J '  case " $CLASSES " in *" $c "*) printf' '  case " $CLASSES $MASK_ONLY " in *" $c "*) printf'
+mutant VC-empty-value-written $J '  [ -n "$v" ] || return 0' '  :'
+mutant VC-class-dropped-b     $J 'CLASSES_B="admin-password operator-token cf-deploy-token cf-log-token r2-key"' 'CLASSES_B="admin-password operator-token cf-deploy-token cf-log-token"'
+mutant VC-class-dropped-a     $J 'CLASSES_A="admin-password operator-token cf-deploy-token cf-log-token r2-key"' 'CLASSES_A="admin-password operator-token cf-deploy-token r2-key"'
+mutant VC-class-unknown       $J 'CLASSES_B="admin-password operator-token cf-deploy-token cf-log-token r2-key"' 'CLASSES_B="admin-password operator-token cf-deploy-token cf-log-token r2-key x-key"'
+mutant VC-list-empty          $J 'CLASSES_A="admin-password operator-token cf-deploy-token cf-log-token r2-key"' 'CLASSES_A=""'
+mutant VC-count-of-8          $J 'addval() {  # addval <class> <value>' 'addval() { printf "pad-%s\n" 1 2 3 >> "$RT/vals.extra"; : #'
 
 echo "$fails failing check(s)"
 exit $((fails > 0))
