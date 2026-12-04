@@ -1,0 +1,7 @@
+site bl1203ar (approach-a)
+worker bl1203ar
+hyperdrive-config bl1203ar
+kv-namespace bl1203ar-oc
+r2-bucket bl1203ar-media
+terraform-state env:/bl1203ar/deploy/bl1203ar/terraform.tfstate in wp-on-cf-tfstate
+mysql-database pfa_bl1203a user pfa_bl1203au (made and dropped by the lead on the laptop, never by this job)

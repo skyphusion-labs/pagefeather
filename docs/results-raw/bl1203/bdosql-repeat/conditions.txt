@@ -1,0 +1,27 @@
+recorded 2026-12-04T10:33:49Z (a row compares these with hb1202c: fewer tests, a longer cron interval, a preseed, a renamed event or 4 login tries can each lower a count with no fix)
+pagefeather_sha=22d24a59e63a9b90e9f3f5bc5c5ad400a03527d8 requested=22d24a59e63a9b90e9f3f5bc5c5ad400a03527d8
+job_script_sha256=3528a88ed53d22072ae1303b75c407c6affba71d117514f872957e09c272ef2f
+sites: wp=bl1203du wc=bl1203dv wc-api=bl1203dr; browser=browser-run workers=1
+tier: kind=b-dosql PF_TIER=WfP arms=wc-api (b-dosql: WfP; kind a and approach A: Hyperdrive, BL1681-ANSWER)
+  arm wc-api PF_TIER=WfP
+job failures: none
+files changed since v0.3.0 (15a39f0) at this sha: README.md deploy/box/README.md deploy/box/box.py deploy/box/tests/box-test.py docs/conformance.md docs/guide/limits.md docs/results.md tests/conformance/box-job-test.sh tests/conformance/box-job.sh tests/conformance/seed-test.py tests/conformance/seed.py 
+cron_interval_ms: engine default 60000 (index.js at this sha)
+cron_interval_ms site bl1203dr (read back from the deploy record): not set in the record (the engine default applies)
+preseed: ran on bl1203dr, a seed with NO store reset first
+sample store (wp arm, site bl1203du): not run (the wp site was not added)
+arm wp tests: no report (the arm did not run to a report)
+arm wc tests: no report (the arm did not run to a report)
+arm wc-api tests: {"expected":240,"unexpected":2,"skipped":2,"flaky":0,"duration":265941.868}
+arm wc-api total: 244 of expected 244 for tier b-dosql (MATCH)
+seed seed-pre-bl1203dr.log: login_attempts": 1 
+seed seed-wc-api.log: login_attempts": 1 
+event-name 'write-loss' occurs 197 time(s) in spikes/b2-wordpress at this sha (0 = renamed or gone)
+event-name 'php-fatal' occurs 22 time(s) in spikes/b2-wordpress at this sha (0 = renamed or gone)
+event-name 'frame-stranded' occurs 11 time(s) in spikes/b2-wordpress at this sha (0 = renamed or gone)
+event-name 'frame-rollback-failed' occurs 6 time(s) in spikes/b2-wordpress at this sha (0 = renamed or gone)
+event-name 'frame-recover' occurs 10 time(s) in spikes/b2-wordpress at this sha (0 = renamed or gone)
+event-name 'memory-reset' occurs 1 time(s) in spikes/b2-wordpress at this sha (0 = renamed or gone)
+event-name 'x-write-loss' occurs 67 time(s) in spikes/b2-wordpress at this sha (0 = renamed or gone)
+event-name 'x-platform-error' occurs 17 time(s) in spikes/b2-wordpress at this sha (0 = renamed or gone)
+log query: not run on the box; the row's query must state its cap (2,000 events per slice) and the window of each arm from job.log
