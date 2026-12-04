@@ -91,6 +91,37 @@ The engine code on this path was the same in both suite windows, and they gave 5
 
 E6 is the last lever on this path. After it, b-dosql keeps WooCommerce for a light storefront, and the work moves to the Hyperdrive tiers.
 
+### WooCommerce on the built-in database: the measured write-load windows (#1572, #1593, #1632)
+
+This section moved here from the README on 2026-12-04 (#1686), word for word. The live table is in [results](../results.md) (rows `#1572 limit`).
+
+
+On the built-in database (b-dosql) with WooCommerce, a write-heavy request can still make the platform reset the Durable Object. The request then fails with a visible 500 (a `skyphusion_write_loss` answer that says what may have been saved). It does not answer success over a write that was lost; the tests that hold that line are in [#1582](https://github.com/skyphusion-labs/pagefeather/pull/1582).
+
+**What to use it for.** The built-in database is for WordPress sites and a light shop. A real store should use the MySQL option. This is the project's decision (2026-12-02): we will not keep cutting memory from the built-in database to make it carry a busy store.
+
+**What the sprint head (main `16ba925f9a0b`, [#1593](https://github.com/skyphusion-labs/pagefeather/issues/1593)) changed.** In the three windows below, no isolate memory reset happened, and 46 of 48 batch writes answered ok (the three main windows before it: 38 of 48; not a like-for-like pair: the new windows ran 3.3 minutes, not 4.5 to 5.5, on a newer main, with one extra `site update` before window 1, and not all of the seed's images loaded). On a store with 900 orders, the three admin screens (dashboard, orders, products) measured warm, boots included, 36 loads each, have a p50 of about 1 s and a p95 under 5 s (the `#1593 item 4` rows in [results](../results.md); the document request only, not a browser's full load). At the v0.3.0 freeze head (main `bc039be`, [#1632](https://github.com/skyphusion-labs/pagefeather/issues/1632), the `#1632 item 7` rows) the same three screens, warm, 36 loads each, have a p50 of 1.1 to 1.4 s and a p95 of 1.4 to 2.2 s; 2 of those 108 warm loads got no answer (client exceptions, one after 123 s).
+
+**What is still true.** The first 50-product batch of a window failed in 2 of the 3 windows, each time with a storage reset (the second 50-product batch passed). A runtime that boots on every load (the cold worst case) has a p50 of 3.4 to 3.8 s on those screens, and 5 of 108 cold loads failed. At the freeze head `bc039be` a cold load has a p50 of 3.9 to 4.05 s and a p95 of 4.4 to 4.75 s, and 4 of 108 cold loads failed (one 500, three 503, two of them after about 59 s). A booted WooCommerce runtime sits near 80 MiB of wasm and a request takes it to a peak of 95 to 110 MiB, close to the platform's memory wall. A retired runtime beside a new boot can stack past that wall ([#598](https://github.com/skyphusion-labs/pagefeather/issues/598)), and a boot beside a retired runtime can fail its first INSERT with the memory-limit error ([#1616](https://github.com/skyphusion-labs/pagefeather/issues/1616)). The no-memory-reset result is for the three windows only: the seed on the same fresh site met a memory-labelled reset on an image upload ([#1617](https://github.com/skyphusion-labs/pagefeather/issues/1617)), and the hb1202 throwaway logged 41 platform memory-limit events in 14 hours, all in the cron leg (`PhpRuntime.alarm`, [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570); counted in [#1593](https://github.com/skyphusion-labs/pagefeather/issues/1593#issuecomment-7337178909)). The lazy-body engine does not help on this workload ([#1564](https://github.com/skyphusion-labs/pagefeather/pull/1564) stays held). **What the last throwaway test (2026-12-02, main `0980b0f`) showed.** Four clients wrote to a WooCommerce store at the same time for 8 minutes per run. One client sending one request at a time lost 0 of 69 writes, so the losses need concurrent requests. Of the requests that started with the PHP runtime below 100 MiB of wasm, 0 of 110 lost a write in one run and 1 of 125 in another; losses came at 101 to 115 MiB. Three remedies did not help (one run each): keeping the memory across a runtime restart (`PHP_MEMORY_REUSE`) lost more writes, 15 of 330 against 8 of 348; a time limit on the wait queue (`PHP_QUEUE_SHED_MS` 3000) shed 7 requests and the lost-write events did not fall, 20 against 12; a cap of 2 waiting requests answered 503 to 44 requests and left 12 lost-write events, the same as without it. The rows are in [#1632](https://github.com/skyphusion-labs/pagefeather/issues/1632). A real store should use the MySQL tiers. The measured windows:
+
+| Window | Plan | Date (UTC) | Batch writes answered ok | write-loss events | Isolate resets |
+| --- | --- | --- | --- | --- | --- |
+| main 140 window 1 | Paid (WfP, b-dosql) | 2026-12-01 | 10 of 16 | 6 | 6 |
+| main 140 window 2 | Paid (WfP, b-dosql) | 2026-12-01 | 16 of 16 | 0 | 0 |
+| main 140 window 3 | Paid (WfP, b-dosql) | 2026-12-01 | 12 of 16 | 4 | 5 |
+| lazy engine window 1 | Paid (WfP, b-dosql) | 2026-12-01 | 2 of 16 | 14 | 5 |
+| lazy engine window 2 | Paid (WfP, b-dosql) | 2026-12-01 | 0 of 16 | 16 | 4 |
+| lazy engine window 3 | Paid (WfP, b-dosql) | 2026-12-01 | 1 of 16 | 15 | 8 |
+| sprint head window 1 | Paid (WfP, b-dosql) | 2026-12-02 | 16 of 16 | 0 | 0 |
+| sprint head window 2 | Paid (WfP, b-dosql) | 2026-12-02 | 15 of 16 | 1 | 1 |
+| sprint head window 3 | Paid (WfP, b-dosql) | 2026-12-02 | 15 of 16 | 1 | 1 |
+
+One window is 16 batch product creates on one throwaway site. Run #1572. Build ids, the protocol and the raw lines: [results](../results.md).
+
+#### Conformance notes for this tier (from the README, 2026-12-04)
+
+- **Built-in database (b-dosql)** loses writes under the WordPress suite ([#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). The WooCommerce suites now run to the end on b-dosql, but the result is not stable because of the memory limit ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)): the REST API suite (wc-api) passed 193 of 244 in its one run, and the WooCommerce suite (wc) passed between 49 and 110 of 229 across three runs on the same product code. Use the MySQL option for a store until those are fixed. The table above is run #1558. Newer runs on this tier (v0.3.0 product code, the sample store loaded, runs wc1202s, wc1202w, wc1202k and wc1202g) passed 18 to 20 of 22 in the WordPress suite across four runs; the failures were memory resets, the accepted limit below ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). In the three runs that measured WooCommerce, wc passed 110, 49 and 60 of 229 (wc1202w, wc1202k, wc1202g). wc-api ran only in wc1202g; in the other two it did not run, because of a harness defect ([#1672](https://github.com/skyphusion-labs/pagefeather/issues/1672)) and a store reset that lost a write ([#1676](https://github.com/skyphusion-labs/pagefeather/issues/1676)). The rows are `#1632 wc1202s`, `#1632 wc1202w`, `#1632 wc1202k` and `#1632 wc1202g` (WfP b-dosql) in [results](../results.md); they are not in the table because the table holds one run.
+
 ### Cold-first-write failure after a runtime retire, and what was measured at line 140 (#1616, #598; wc1202, 2026-12-02)
 
 #1616 and #598 are open. This is a bounded limit, not a fix.
