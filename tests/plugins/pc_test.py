@@ -7,6 +7,7 @@ import contextlib, hashlib, http.server, inspect, io, json, os, re, shutil, subp
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import pc_lib as P  # noqa: E402
+import pc_events as EV  # noqa: E402
 import pc_run as RUN  # noqa: E402
 
 fails = 0
@@ -367,6 +368,7 @@ try:
         base_row = False         # an always-active base plugin (WooCommerce on the pc1202 sites) in the plugin list
         hide = set()             # slugs the build does not carry
         forge = None
+        break_site = set()       # while one of these is active, every admin page but plugins.php and the front page answer 500 (the site is SHOWN broken)
         hide_links = set()       # slugs whose row shows no deactivate (and no activate) link once active
         stuck = set()            # slugs whose deactivate request does nothing
         paths = []               # every GET path the fake saw
@@ -445,6 +447,8 @@ try:
             if p.startswith("/_"):  # kind a has no /_build route: it falls through to WordPress, which answers its own 404 page
                 return self.send(404, b"<html>WordPress: Page not found</html>")
             log("php-lock", event="granted", marker=("pc-end=" in p))  # one line of the site's own log per request: the reader is alive
+            if (State.active & State.break_site) and not p.startswith("/wp-admin/plugins.php"):
+                return self.send(500, b"There has been a critical error")
             if p.startswith("/wp-admin/plugins.php"):
                 if "action=activate" in p:
                     slug = re.search(r"plugin=([a-z0-9-]+)", p).group(1)
@@ -690,22 +694,27 @@ try:
     # RV2-1653 B1: a plugin that does not leave stops the run, and no row since the last good control is published
     # RULING BRICK (#1649): after a `breaks` verdict the not-off result is DATA (the row is published with deactivate fail and site_left_broken true, exit 4); after
     # any other verdict (here: the deactivate request does nothing, which reads degraded) it stays the integrity stop, exit 3, and that plugin's row is not published.
-    for what, kw, want_rc, want_pub in (("hides its deactivate link (reads breaks)", {"hide_links": {"p03"}}, 4, ["classic-editor", "p03", "pc-known-bad"]),
+    for what, kw, want_rc, want_pub in (("hides its deactivate link on a site that still answers (reads breaks, after ok)", {"hide_links": {"p03"}}, 3, ["classic-editor", "pc-known-bad"]),
+                                        ("hides its deactivate link and the site is shown broken with it on (reads breaks, after fail)", {"hide_links": {"p03"}, "break_site": {"p03"}}, 4, ["classic-editor", "p03", "pc-known-bad"]),
                                         ("ignores the deactivate request (reads degraded)", {"stuck": {"p03"}}, 3, ["classic-editor", "pc-known-bad"])):
         for k, v_ in kw.items():
             setattr(State, k, v_)
         rc, out, err, work, *_ = run_main("a", only="p01,p03,p04")
-        State.hide_links = set(); State.stuck = set()
+        State.hide_links = set(); State.stuck = set(); State.break_site = set()
         wins = [json.loads(l)["slug"] for l in open(os.path.join(work, "evidence.jsonl"))]
-        check("a plugin that %s: exit %d, %s message" % (what, want_rc, "brick" if want_rc == 4 else "thrown-away"), (rc, ("BRICK:" if want_rc == 4 else "thrown away") in err), (want_rc, True))
+        check("a plugin that %s: exit %d, %s message" % (what, want_rc, "brick" if want_rc == 4 else "thrown-away"), (rc, ("BRICK:" if want_rc == 4 else "thrown away") in err, ("BRICK:" in err) == (want_rc == 4)), (want_rc, True, True))
         check("  published: %s" % want_pub, sorted(r["slug"] for r in rows_of(out)), want_pub)
         check("  no window ran after it (p04 never ran)", wins, ["classic-editor", "pc-known-bad", "p01", "p03"])
         brk = [r for r in rows_of(out) if r["slug"] == "p03"]
-        check("  the bricked row carries deactivate fail and site_left_broken true, and only that row", ([(r.get("deactivate"), r.get("site_left_broken"), r["verdict"]) for r in brk], [r for r in rows_of(out) if "site_left_broken" in r and r["slug"] != "p03"]), ([("fail", True, "breaks")] if want_rc == 4 else [], []))
+        check("  the bricked row carries deactivate fail and site_left_broken true, and only that row; a healthy site never gets the field", ([(r.get("deactivate"), r.get("site_left_broken"), r["verdict"]) for r in brk], [r for r in rows_of(out) if "site_left_broken" in r and r["slug"] != "p03"]), ([("fail", True, "breaks")] if want_rc == 4 else [], []))
+        if want_rc == 4:
+            check("  the BRICK line prints every step enum", "steps: activate=fail dashboard=not-run settings=not-run front=not-run feature=not-run deactivate=not-run after=fail" in err, True)
+        if what.startswith("hides its deactivate link on a site that"):
+            check("  the STOP line prints every step enum, and no row of it is published", ("steps: activate=fail dashboard=not-run settings=not-run front=not-run feature=not-run deactivate=not-run after=ok" in err, brk), (True, []))
     # RULING BRICK: a CONTROL that cannot be shown as off is an integrity stop (exit 3), even when it reads breaks (the fixture does, by design); nothing is published
-    State.hide_links = {"pc-known-bad"}
+    State.hide_links = {"pc-known-bad"}; State.break_site = {"pc-known-bad"}  # even with the site shown broken (after fail), a control is never a brick row
     rc, out, err, *_ = run_main("a", only="p01")
-    State.hide_links = set()
+    State.hide_links = set(); State.break_site = set()
     check("a control (pc-known-bad, reads breaks) that hides its deactivate link: exit 3, not 4, nothing published", (rc, "BRICK:" in err, "thrown away" in err, os.path.exists(out)), (3, False, True, False))
     State.stuck = {"classic-editor"}
     rc, out, err, *_ = run_main("a", only="p01")
@@ -926,6 +935,120 @@ try:
     check("S2H3: the marker row never shows: not alive at the bound, never works, nothing counted or read", (err, pv and pv["alive"], rw and rw["verdict"], calls.count("count"), calls.count("read")), ("", False, "not classified", 0, 0))
     rw, pv, calls, took, err = lag_run(5, [("req", 2), ("php-fatal", 28)], short_reads=2)
     check("S2H3: two short reads are retried and COUNTED in the evidence, then the window is read", (err, pv and pv["retries"], pv and pv["alive"], pv and "php-fatal" in [e["m"] for e in pv["events"]]), ("", 2, True, True))
+    # ---- RULING RV9 M5(a): a row is provisional until its bundle's END control passes; then the window is counted again (confirm_window)
+    ft = FT()
+    fn, calls = exporter(ft, 5, [("req", 2), ("php-fatal", 50)])  # the fatal is exported at +50 s, after the 35 s floor and two equal counts
+    real = RUN.time
+    RUN.time = ft
+    try:
+        State.active = set()
+        PL = {"slug": "p05", "version": "1.0", "group": "top"}
+        rw, pv = RUN.run_plugin(st, PL, fn, "a", BID, 0, None, bound=180, interval=5.0, floor=35)
+        check("M5: the poll reads the window at the floor and sees no fatal yet: works (provisional)", (rw["verdict"], pv["count"], pv["final"], pv["reclassified"]), ("works", 1, 1, False))
+        ft.t += 80.0  # the END control has passed, much later
+        rw2, pv2 = RUN.confirm_window(fn, PL, pv, "a", BID)
+        check("M5: the recount sees the late fatal, the window is read again and CLASSIFIED again: breaks", (rw2["verdict"], rw2["cause"], pv2["count"], pv2["final"], pv2["reclassified"]), ("breaks", "ours-other", 1, 2, True))
+        check("  the later read wins: the evidence holds both rows; the row is the new one", ([e["m"] for e in pv2["events"]], rw2 == pv2["row"], pv["row"]["verdict"]), (["req", "php-fatal"], True, "works"))
+        line = RUN.window_line("p05", pv2)
+        check("  the window line: t0, tm, first count, final count, retries, reclassified", line, "WINDOW p05 t0=%d tm=%d first=1 final=2 retries=0 reclassified=1" % (pv["t0"], pv["tm"]))
+        fn3, _ = exporter(ft, 5, [("req", 2), ("php-fatal", 28)])  # nothing late: the recount equals the read
+        ft.t = 1800000000.0
+        State.active = set()
+        rw3, pv3 = RUN.run_plugin(st, PL, fn3, "a", BID, 0, None, bound=180, interval=5.0, floor=35)
+        ft.t += 80.0
+        rw4, pv4 = RUN.confirm_window(fn3, PL, pv3, "a", BID)
+        check("M5: a window whose recount equals the read is unchanged, not reclassified", (rw4, pv4["reclassified"], pv4["final"], pv4["retries"]), (rw3, False, 2, 0))
+        # a recount that cannot be made leaves the window unconfirmed: a quiet works is not classified
+        fn5, _ = exporter(ft, 5, [("req", 2)])
+        ft.t = 1800000000.0
+        State.active = set()
+        rw5, pv5 = RUN.run_plugin(st, PL, fn5, "a", BID, 0, None, bound=180, interval=5.0, floor=35)
+        def dead_count(t0, t1):
+            raise P.ReaderError("count-failed")
+        fn5.count_before = dead_count
+        rw6, pv6 = RUN.confirm_window(fn5, PL, pv5, "a", BID)
+        check("M5: a recount that fails every try: unconfirmed, a quiet works becomes not classified, the retries are counted", (rw5["verdict"], rw6["verdict"], rw6["cause"], pv6["retries"] - pv5["retries"]), ("works", "not classified", "not classified", RUN.RECOUNT_TRIES))
+    finally:
+        RUN.time = real
+    # M5(b) end to end: one WINDOW line per window on stderr, integers only
+    rc, out, err, work, *_ = run_main("a", only="p01,p02")
+    wl = [l for l in err.splitlines() if l.startswith("WINDOW ")]
+    wins = [json.loads(l) for l in open(os.path.join(work, "evidence.jsonl"))]
+    check("M5(b): one WINDOW line per window (controls at once, plugins after their END control)", (rc, sorted(l.split()[1] for l in wl)), (0, sorted(w["slug"] for w in wins)))
+    pat = lambda w: re.compile(r"WINDOW %s t0=%d tm=%d first=(\d+) final=(\d+) retries=0 reclassified=0" % (w["slug"], w["t0"], w["tm"]))
+    mm = [pat(w).fullmatch(l) for w in wins for l in wl if l.split()[1] == w["slug"] and ("t0=%d " % w["t0"]) in l]
+    check("  each line carries that window's own t0 and tm, first == final, retries 0, reclassified 0", (len(mm), all(m and m.group(1) == m.group(2) for m in mm)), (len(wins), True))
+    State.noise_after = 5
+    rc, out, err, work, *_ = run_main("a")
+    State.noise_after = None
+    wl = [l for l in err.splitlines() if l.startswith("WINDOW ")]
+    wins = [json.loads(l)["slug"] for l in open(os.path.join(work, "evidence.jsonl"))]
+    check("M5(a): a bundle whose END control fails publishes none of it, and its provisional windows say final `-`", (rc, sum(1 for l in wl if " final=-" in l) >= 5, len(wl) >= len(wins) - 1), (3, True, True))
+
+    # ---- RULING RV9 M6: --live builds a reader that can count, window() passes the floor and the bound, a reader that cannot count is refused
+    check("M6: the live reader has seen_since AND count_before", (hasattr(EV.live_events_fn(object(), "s"), "seen_since"), hasattr(EV.live_events_fn(object(), "s"), "count_before")), (True, True))
+    class Lag:
+        """A fake Cloudflare query API over the fake site's own log: a row is visible FATAL_LAG s after it was written (php-fatal) or LAG s (every other row)."""
+        LAG, FATAL_LAG = 0.2, 0.5
+        def __init__(self):
+            self.reads, self.counts = [], []
+        def rows(self, t0, t1):
+            out = []
+            for l in open(State.events):
+                e = json.loads(l)
+                if t0 <= e["ts"] <= t1 and time.time() >= e["ts"] / 1000.0 + (self.FATAL_LAG if e["m"] == "php-fatal" else self.LAG):
+                    out.append(e)
+            return out
+        def query(self, body):
+            tf = body["timeframe"]
+            rows = self.rows(tf["from"], tf["to"])
+            if body["view"] == "calculations":
+                self.counts.append((time.time(), tf["from"], tf["to"]))
+                return {"calculations": [{"alias": "n", "aggregates": [{"value": len(rows), "count": len(rows)}]}]}
+            self.reads.append((time.time(), tf["from"], tf["to"]))
+            return {"events": {"events": [{"timestamp": e["ts"], "source": {k: v for k, v in e.items() if k != "ts"}} for e in rows]}}
+    keep = (EV.from_env, RUN.LIVE_POLL_FLOOR, RUN.LIVE_POLL_BOUND, RUN.POLL_INTERVAL)
+    RUN.LIVE_POLL_FLOOR, RUN.LIVE_POLL_BOUND, RUN.POLL_INTERVAL = 1.2, 8, 0.2
+    try:
+        lag = Lag()
+        EV.from_env = lambda env, log=None: EV.live_events_fn(lag, "site-pc1202", log)
+        rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
+        marks = sorted(json.loads(l)["ts"] for l in open(State.events) if json.loads(l).get("marker"))
+        early = [r for r in lag.reads if not any(r[0] >= m / 1000.0 + RUN.LIVE_POLL_FLOOR - 0.15 for m in marks if m > r[2])]
+        check("M6: run_main --live: exit 0 with the reader lagging 0.5 s behind a fatal; every window read after the floor and with the fatal in it", (rc, len(lag.reads) >= 5, early), (0, True, []))
+        check("  the control's php-fatal was read (pc-known-bad is breaks, cause plugin or sql, from the exported fatal)", sorted((r["slug"], r["verdict"]) for r in rows_of(out) if r["slug"] == "pc-known-bad"), [("pc-known-bad", "breaks")])
+        # RV9 M5(a) end to end: p01's window gets one more row after its read (a late export); the END control passes, the recount differs, the row is re-read and reclassified
+        base_reader = EV.live_events_fn(lag, "site-pc1202")
+        late = {"win": None, "reads": 0}
+        def late_fn(t0, t1):
+            r = base_reader(t0, t1)
+            late["reads"] += 1
+            if late["reads"] == 3:  # classic-editor, pc-known-bad, then p01
+                late["win"] = (t0, t1)
+            elif late["win"] == (t0, t1):
+                r = r + [{"m": "php-fatal", "ts": t0 + 1, "file": "wp-content/plugins/p01/p01.php", "line": 3}]
+            return r
+        def late_count(t0, t1):
+            return base_reader.count_before(t0, t1) + (1 if late["win"] == (t0, t1) else 0)
+        late_fn.seen_since, late_fn.count_before = base_reader.seen_since, late_count
+        EV.from_env = lambda env, log=None: late_fn
+        rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
+        p01 = [r for r in rows_of(out) if r["slug"] == "p01"]
+        wl = [l for l in err.splitlines() if l.startswith("WINDOW p01 ")]
+        mm = re.fullmatch(r"WINDOW p01 t0=\d+ tm=\d+ first=(\d+) final=(\d+) retries=0 reclassified=1", wl[0]) if len(wl) == 1 else None
+        check("M5(a) run_main --live: a late row seen only by the recount: p01 is re-read and published as breaks, the line says first, final+1, reclassified", (rc, [r["verdict"] for r in p01], bool(mm) and int(mm.group(2)) == int(mm.group(1)) + 1), (0, ["breaks"], True))
+        # a live reader that cannot count is REFUSED, never read marker-only
+        def no_count(env, log=None):
+            f = EV.live_events_fn(lag, "site-pc1202", log)
+            del f.count_before
+            return f
+        EV.from_env = no_count
+        lag.reads, lag.counts = [], []
+        rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
+        check("M6: --live with a reader that has no count_before is refused (exit 2), nothing read, nothing published", (rc, "count_before" in err, lag.reads, lag.counts, os.path.exists(out)), (2, True, [], [], False))
+        raises("M6: run_plugin with a bound and a reader without count_before raises, it does not fall back to one pass", lambda: RUN.run_plugin(st, {"slug": "p05", "version": "1.0", "group": "top"}, no_count({}), "a", BID, 0, None, bound=10), ValueError)
+    finally:
+        EV.from_env, RUN.LIVE_POLL_FLOOR, RUN.LIVE_POLL_BOUND, RUN.POLL_INTERVAL = keep
     srv.shutdown()
 finally:
     shutil.rmtree(T, ignore_errors=True)
@@ -958,17 +1081,28 @@ MUTANTS = (
     ("classes-not-checked", "pc_run checks the values with no class list", "tests/plugins/pc_run.py", "env.get(t)], classes, labelled)", "env.get(t)])"),
     ("poll-early-return", "S2H3: the poll stops after its first pass", "tests/plugins/pc_run.py", "if alive or not polled or time.time() >= deadline:", "if True:"),
     ("poll-bound-ignored", "S2H3: the poll never stops at its bound", "tests/plugins/pc_run.py", "if alive or not polled or time.time() >= deadline:", "if alive or not polled:"),
-    ("old-fixed-settle", "S2H3: no poll at all, one pass (the old fixed settle)", "tests/plugins/pc_run.py", "polled = bound > 0 and hasattr", "polled = False and hasattr"),
+    ("old-fixed-settle", "S2H3: no poll at all, one pass (the old fixed settle)", "tests/plugins/pc_run.py", "    polled = bound > 0\n    if polled and not", "    polled = False\n    if polled and not"),
     ("marker-only", "S2H3: the visible end-marker row alone makes the window live", "tests/plugins/pc_run.py", "if events_fn.seen_since(tm, int(time.time() * 1000)) and time.time() >= floor_t:\n                    n = events_fn.count_before(t0, tm - 1)\n                    if prev is not None and n == prev:", "if events_fn.seen_since(tm, int(time.time() * 1000)):\n                    n = events_fn.count_before(t0, tm - 1)\n                    if True:"),
     ("no-floor", "S2H3: no 35 s wait after the marker before counting", "tests/plugins/pc_run.py", " and time.time() >= floor_t:", ":"),
     ("no-stability", "S2H3: the first count is taken as final (no two equal counts)", "tests/plugins/pc_run.py", "if prev is not None and n == prev:", "if True:"),
-    ("retries-uncounted", "S2H3: a short-read retry is not counted", "tests/plugins/pc_run.py", "            retries += 1\n", "            pass\n"),
+    ("retries-uncounted", "S2H3: a short-read retry is not counted", "tests/plugins/pc_run.py", "            got, alive, prev = [], False, None\n            retries += 1\n", "            got, alive, prev = [], False, None\n            pass\n"),
     ("floor-gone", "S2H3: --live accepts a bound or floor under the minimum", "tests/plugins/pc_run.py", "(a.live and (bound < LIVE_POLL_BOUND or floor < LIVE_POLL_FLOOR))", "False"),
-    ("brick-any-verdict", "RULING BRICK: a not-off plugin that did not read breaks is published and exits 4", "tests/plugins/pc_run.py", 'and e.row["verdict"] == "breaks":', "and True:"),
     ("brick-row-dropped", "RULING BRICK: the bricked plugin row is not published", "tests/plugins/pc_run.py", 'return finish(4, [{**e.row, "deactivate": "fail", "site_left_broken": True}])', "return finish(4)"),
     ("brick-control", "RULING BRICK: a control that cannot be shown as off exits 4 as data", "tests/plugins/pc_run.py", "if e.row is not None and str(e) not in CONTROLS and", "if e.row is not None and"),
     ("brick-exit-3", "RULING BRICK: the bricked row exits 3 (the old stop)", "tests/plugins/pc_run.py", "return finish(4, [{**e.row,", "return finish(3, [{**e.row,"),
     ("brick-columns-loose", "RULING BRICK: validate_row takes site_left_broken with any verdict", "tests/plugins/pc_lib.py", 'row["site_left_broken"] is True and row.get("verdict") == "breaks"', 'row["site_left_broken"] is True'),
+    ("recount-gone", "RV9 M5: no recount of the window after the END control", "tests/plugins/pc_run.py", 'n = window_count(events_fn, t0, tm, priv["polled"])', "n = cur"),
+    ("reclassify-gone", "RV9 M5: a changed count is counted but the row is not classified again", "tests/plugins/pc_run.py", "if reread or not confirmed:", "if not confirmed:"),
+    ("unconfirmed-published", "RV9 M5: a recount that cannot be made leaves a quiet works as works", "tests/plugins/pc_run.py", "reader_alive=confirmed, listed", "reader_alive=True, listed"),
+    ("settle-gone", "RV9 M5: pending rows are confirmed without the recount", "tests/plugins/pc_run.py", "row2, priv2 = confirm_window(events, byslug[row[\"slug\"]], priv, a.tier, build, tries=RECOUNT_TRIES)", "row2, priv2 = row, priv"),
+    ("window-line-gone", "RV9 M5(b): no WINDOW line", "tests/plugins/pc_run.py", "            print(window_line(row[\"slug\"], priv2), file=sys.stderr)\n", "            pass\n"),
+    ("brick-after-ok", "RV9 M7: a plugin not shown off while the site answers (after ok) is a brick", "tests/plugins/pc_run.py", ' and e.priv["steps"]["after"] == "fail"', ""),
+    ("brick-steps-unprinted", "RV9 M7: the BRICK line prints no step enums", "tests/plugins/pc_run.py", "steps: %s. Its row is published", "steps: -. Its row is published"),
+    ("live-no-count-before", "RV9 M6: the live reader has no count_before", "tests/plugins/pc_events.py", "    fn.count_before = count_before\n", ""),
+    ("floor-not-wired", "RV9 M6: window() passes no floor", "tests/plugins/pc_run.py", "interval=POLL_INTERVAL, floor=floor)", "interval=POLL_INTERVAL)"),
+    ("bound-not-wired", "RV9 M6: window() passes no bound", "tests/plugins/pc_run.py", "res, bound=bound, interval=POLL_INTERVAL", "res, interval=POLL_INTERVAL"),
+    ("main-refusal-gone", "RV9 M6: --live with a reader that cannot count is not refused", "tests/plugins/pc_run.py", "    if bound > 0 and not (hasattr(events, \"seen_since\")", "    if False and not (hasattr(events, \"seen_since\")"),
+    ("run-plugin-fallback", "RV9 M6: run_plugin falls back to one pass for a reader that cannot count", "tests/plugins/pc_run.py", "    polled = bound > 0\n    if polled and not (hasattr(events_fn, \"seen_since\") and hasattr(events_fn, \"count_before\")):", "    polled = bound > 0 and hasattr(events_fn, \"count_before\")\n    if False:"),
     ("base-stray", "an active base plugin is still stray", "tests/plugins/pc_run.py", "if s not in CONTROLS and s not in keep_on]", "if s not in CONTROLS]"),
 )
 if not os.environ.get("PC_NO_MUTANTS"):
