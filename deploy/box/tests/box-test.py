@@ -77,6 +77,38 @@ try:
     # No read marker in time: the creds are still deleted (never left waiting), and the release reports not read.
     r3 = box.release(st, "r2", b"FIXTURE_A=y\n", wait_s=0.5, poll_s=0.1)
     check("handoff: no read marker: deleted anyway, reported unread", (r3["read"], r3["head_after"], r3["ok"]), (False, 404, False))
+    # 3b. a run name is never used twice (TM-BL1203 MUST 15, #1668): create reads the run's markers first and refuses on any.
+    import io, contextlib
+    BD = tempfile.mkdtemp(); TEMPS.append(BD)
+    jobf = os.path.join(BD, "job.sh"); open(jobf, "w").write("#!/bin/bash\necho hi\n")
+    envs = {"BOX_R2_ENDPOINT": ep, "BOX_R2_BUCKET": "bkt", "BOX_R2_KEY_ID": "kid", "BOX_R2_SECRET": "sec", "VULTR_API_KEY": "vk-zq7-fixture",  # gitleaks:allow (a planted fake)
+            "BOX_STATE_DIR": os.path.join(BD, "state")}
+    os.environ.update(envs)
+    made = []
+    real_create = box.create
+    box.create = lambda api, label, ud, region, plan, **k: (made.append(label) or {"instance": "i", "firewall": "f"})
+    def create_run(run):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = box.main(["box.py", "create", run, jobf])
+        return rc, err.getvalue()
+    rc, _ = create_run("bl1203fresh")
+    check("run name: a fresh name creates (positive control: the check lets a clean name through)", (rc, made), (0, ["pfbox-bl1203fresh"]))
+    box.PREFIX = "box/"; st.put("box/bl1203used/done", b"t")
+    made.clear(); rc, msg = create_run("bl1203used")
+    check("run name: a name with a `done` marker in R2 is REFUSED (exit 3), nothing created", (rc, made, "was used before" in msg), (3, [], True))
+    real_rm = box.run_markers
+    box.run_markers = lambda *a, **k: []
+    made.clear(); rc, _ = create_run("bl1203used")
+    box.run_markers = real_rm
+    check("run name: MUTANT without the marker read creates on a used name (the test can go red)", (rc, made), (0, ["pfbox-bl1203used"]))
+    os.environ["BOX_RUN_MUST_CONTAIN"] = "bl1203"
+    made.clear(); rc, msg = create_run("pc1202x")
+    check("run name: BOX_RUN_MUST_CONTAIN=bl1203 refuses pc1202x (exit 2), nothing created", (rc, made), (2, []))
+    rc, _ = create_run("bl1203ok")
+    check("run name: and lets bl1203ok through", (rc, made), (0, ["pfbox-bl1203ok"]))
+    del os.environ["BOX_RUN_MUST_CONTAIN"]
+    box.create = real_create
 finally:
     fs.terminate(); fs.wait()
 
