@@ -106,6 +106,15 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   grep -q 'FAILED on its first add' "$d/pc1202-s2-job.sh" || echo "job: a failed first add (tier b) does not stop the job"
   grep -q 'build-\$TIER-\$slug.tgz' "$d/pc1202-s2-job.sh" || echo "job: one tarball per plugin is not read"
   grep -q 'pc_deploy_row.py' "$d/pc1202-s2-job.sh" || echo "job: a failed deploy has no row"
+  # RULING BRICK (#1649): exit 4 on tier a stops the tier; on tier b the bricked site is masked, removed, read back gone and replaced (a fresh add, the store reloaded); never reused
+  local j=$d/pc1202-s2-job.sh bm bs
+  grep -qF 'if [ "$hx" = 4 ] && [ "$TIER" = a ]; then log "tier a: $slug left the site broken (exit 4): its row is kept and the tier STOPS (the store cannot be reloaded from the box)"; exit 4; fi' "$j" || echo "brick: exit 4 on tier a does not stop the tier"
+  grep -qF '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0' "$j" || echo "brick: the replacement does not reset B_ADDED and STORE_DONE (a bricked site would be reused)"
+  grep -qF "grep -q 'every part is gone' \"\$l\" ||" "$j" || echo "brick: the removal is not read back as every part gone"
+  grep -qF 'brick_replace_b "$slug" || exit $?' "$j" || echo "brick: exit 4 on tier b does not replace the site"
+  bm=$(lnof "$j" '    brick_mask || '); bs=$(lnof "$j" '    brick_replace_b "\$slug"')
+  { [ -n "$bm" ] && [ -n "$bs" ] && [ "$bm" -lt "$bs" ]; } || echo "brick: the secrets are not read before the site is removed"
+  grep -qF '[ -n "$(tf_out "$s" "$o" 2>/dev/null)" ] || return 1; done' "$j" || echo "brick: an empty secret read is not a stop"
   # the "absent only" sweep: each absence is read from a reply shown to be real; the job never claims "no mail binding" (every site carries EMAIL send_email); links in a fixed order
   grep -q 'fetch_absent_ok "\$O/deploy-\$slug.log" ||' "$d/pc1202-s2-job.sh" || echo "job: the deploy log is not checked with fetch_absent_ok"
   grep -q 'forbidden_ok "\$O/bindings-\$s.json" ||' "$d/pc1202-s2-job.sh" || echo "job: check_bindings does not use forbidden_ok"
@@ -211,6 +220,14 @@ plant pc1202-s2-job.sh 's/mail_from_absent "\$B" ||/mail_from_absent "$B"; :/' "
 plant pc1202-s2-job.sh '$a\
 # there is no mail binding here' "job claims no mail binding"
 plant pc1202-s2-untrusted.sh 's/ | LC_ALL=C sort -z)/)/' "deref_links does not take the links in a fixed order"
+# RULING BRICK (#1649): each brick rule goes red on a planted edit
+plant pc1202-s2-job.sh 's/exit 4; fi$/: ; fi/' "brick: exit 4 on tier a does not stop the tier"
+plant pc1202-s2-job.sh 's/ B_ADDED=0; STORE_DONE=0$/ STORE_DONE=0/' "a bricked site would be reused"
+plant pc1202-s2-job.sh 's/ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0/ADDED=${ADDED% $SITE}; B_ADDED=0/' "a bricked site would be reused"
+plant pc1202-s2-job.sh "s/grep -q 'every part is gone'/grep -q 'done'/" "the removal is not read back as every part gone"
+plant pc1202-s2-job.sh 's/^    brick_replace_b "$slug" || exit $?$/    : replace/' "does not replace the site"
+plant pc1202-s2-job.sh 's/^    brick_mask || /    : brick_mask || /;s/^    brick_replace_b "$slug" || exit $?$/    brick_replace_b "$slug" || exit $?/' "the secrets are not read before the site is removed"
+plant pc1202-s2-job.sh 's/ || return 1; done$/ || :; done/' "an empty secret read is not a stop"
 # RULING VALS-CLASSES (#1649): each rule of valclass_rules goes red on a planted edit
 plant pc1202-s2-job.sh 's/addval r2-key "$AWS_SECRET_ACCESS_KEY"/addval browser-run-token "$AWS_SECRET_ACCESS_KEY"/' "added but no tier declares it"
 plant pc1202-s2-job.sh 's/addval cf-log-token "${PC_LOG_TOKEN:-}"; //' "the class cf-log-token is declared but nothing adds"

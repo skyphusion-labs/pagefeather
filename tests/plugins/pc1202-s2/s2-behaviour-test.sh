@@ -180,6 +180,12 @@ run_plain() { ( eval "$(extract "$1/pc1202-s2-job.sh" plainguard)"; plain_guard 
 run_rb() {  # run_rb <dir> <live id> <front code> <want id>: the REAL rbread block over a shimmed live site
   ( set -uo pipefail; RB_SLEEP=0; LIVE=$2; FRONT=$3; live_id() { printf '%s' "$LIVE"; }; front_code() { printf '%s' "$FRONT"; }; eval "$(extract "$1/pc1202-s2-job.sh" rbread)"; rolled_back_ok "$4"; echo $? )
 }
+run_brick() {  # run_brick <dir> <remove exit code> <remove log line>: the REAL brick block (brick_replace_b) over a shim `deploy/wfp/site`; prints rc and the three variables it resets
+  ( set -uo pipefail; w=$(mktemp -d "$T/brick.XXXXXX"); mkdir -p "$w/deploy/wfp" "$w/o"; : > "$w/deploy/wfp/reference.env"
+    printf '#!/bin/bash\necho "%s"\nexit %s\n' "$3" "$2" > "$w/deploy/wfp/site"; chmod +x "$w/deploy/wfp/site"
+    cd "$w" || exit 99; O=$w/o; SITE=pc1202b; ADDED=" pc1202b"; B_ADDED=1; STORE_DONE=1; log() { :; }
+    eval "$(extract "$1/pc1202-s2-job.sh" brick)"; rc=0; brick_replace_b p1 || rc=$?; echo "rc=$rc ADDED='$ADDED' B=$B_ADDED S=$STORE_DONE" )
+}
 run_ids() {  # run_ids <dir> <tier> <file text>: the REAL ids_ok on a made build-ids.txt
   ( set -uo pipefail; printf '%s' "$3" > "$T/ids.txt"; eval "$(extract "$1/pc1202-s2-job.sh" idsok)"; ids_ok "$T/ids.txt" "$2"; echo $? )
 }
@@ -369,6 +375,10 @@ b = open(good, "rb").read(); open(cut, "wb").write(b[: len(b) * 6 // 10])' "$T/s
   g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\nb p2 aaaaaaaaaaaa\n'); [ "$g" != 0 ] || echo "FAIL S1 ids_ok: two slugs with the SAME build id were accepted"
   g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\nb p1 bbbbbbbbbbbb\n'); [ "$g" != 0 ] || echo "FAIL ids_ok: a repeated slug was accepted"
   g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\na p2 bbbbbbbbbbbb\n'); [ "$g" != 0 ] || echo "FAIL ids_ok: a line of another tier was accepted"
+  # RULING BRICK: a bricked b site is replaced only after its removal reads back gone, and the next bundle is then a fresh add with the store reloaded
+  g=$(run_brick "$D" 0 "site remove pc1202b: done, every part is gone"); [ "$g" = "rc=0 ADDED='' B=0 S=0" ] || echo "FAIL brick_replace_b: a clean removal must reset the site list, B_ADDED and STORE_DONE: got '$g'"
+  g=$(run_brick "$D" 0 "site remove pc1202b: done");                      [ "$g" = "rc=48 ADDED=' pc1202b' B=1 S=1" ] || echo "FAIL brick_replace_b: a removal that does not read every part gone must stop (48) and reset nothing: got '$g'"
+  g=$(run_brick "$D" 3 "every part is gone");                              [ "$g" = "rc=47 ADDED=' pc1202b' B=1 S=1" ] || echo "FAIL brick_replace_b: a removal that fails (even printing the phrase) must stop (47) and reset nothing: got '$g'"
   local r1='{"slug":"p1"}\n' r2='{"slug":"p2"}\n' rc='{"slug":"pc-known-bad"}\n'
   g=$(run_rows "$D" "$r1$rc$r2$rc" p1 p2);  [ "$g" = 0 ] || echo "FAIL rows_ok: one row per slug and the control rows: want 0 got $g"
   g=$(run_rows "$D" "$r1$rc" p1 p2);        [ "$g" != 0 ] || echo "FAIL S2 rows_ok: a plugin with no row was accepted"
@@ -636,6 +646,12 @@ mutant VC-class-dropped-a     $J 'CLASSES_A="admin-password operator-token cf-de
 mutant VC-class-unknown       $J 'CLASSES_B="admin-password operator-token cf-deploy-token cf-log-token r2-key"' 'CLASSES_B="admin-password operator-token cf-deploy-token cf-log-token r2-key x-key"'
 mutant VC-list-empty          $J 'CLASSES_A="admin-password operator-token cf-deploy-token cf-log-token r2-key"' 'CLASSES_A=""'
 mutant VC-count-of-8          $J 'addval() {  # addval <class> <value>' 'addval() { printf "pad-%s\n" 1 2 3 >> "$RT/vals.extra"; : #'
+
+mutant BK-site-reused         $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0' '  ADDED=${ADDED% $SITE}; STORE_DONE=0'
+mutant BK-store-not-reloaded  $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0' '  ADDED=${ADDED% $SITE}; B_ADDED=0'
+mutant BK-added-kept          $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0' '  B_ADDED=0; STORE_DONE=0'
+mutant BK-gone-unread         $J "  grep -q 'every part is gone' \"\$l\" ||" "  :"
+mutant BK-remove-rc-ignored   $J 'timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || {' 'timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || true || {'
 
 echo "$fails failing check(s)"
 exit $((fails > 0))

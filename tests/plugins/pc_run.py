@@ -118,7 +118,12 @@ def not_proven_off(html):
 
 
 class SiteDirty(Exception):
-    """A plugin could not be proven off after its window. Every later window would be measured with it active."""
+    """A plugin could not be proven off after its window. Every later window would be measured with it active.
+    .row is that window's row (RULING BRICK: after a `breaks` verdict it is data, after anything else it is an integrity stop)."""
+    def __init__(self, slug, row=None, priv=None):
+        super().__init__(slug)
+        self.row = row
+        self.priv = priv
 
 
 def action_link(row, action):
@@ -142,13 +147,19 @@ import pc_features as PF  # noqa: E402
 FEATURES = PF.EXECUTORS
 
 
-LIVE_POLL_FLOOR = 120  # READER-LAG ruling: the least a live run waits for the log to reach the end marker
+LIVE_POLL_BOUND = 180  # RULING S2H3: seconds from the end marker a live run waits for the window to be complete (the bound)
+LIVE_POLL_FLOOR = 35  # and the least it waits after the marker before counting (measured export lag max 30.2 s, plus a margin)
+POLL_INTERVAL = 5.0
 
 
-def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bound=0, interval=2.0):
+def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bound=0, interval=5.0, floor=0):
     """Steps 2 to 5 for one plugin. Returns (row, private). The row is the published shape; private holds what stays on the
     box: steps, the full event list, whether the plugin was listed, whether the event reader was alive in the window."""
     slug = plugin["slug"]
+    polled = bound > 0
+    if polled and not (hasattr(events_fn, "seen_since") and hasattr(events_fn, "count_before")):
+        # M6 (RV9): a live poll NEVER falls back to the marker alone (the s2h2-a defect): a reader that cannot count is refused
+        raise ValueError("the event reader has no seen_since and count_before: a poll with a bound never falls back to the end marker alone")
     steps = {k: "not-run" for k in ("activate", "dashboard", "settings", "front", "feature", "deactivate", "after")}
     site.window = True
     try:
@@ -192,32 +203,91 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bou
         tm = int(time.time() * 1000)
         site.get("/?pc-end=" + uuid.uuid4().hex[:8])  # the end marker: the log must reach this request before the window is read (liveness)
         time.sleep(settle)  # the log export lags the request: a first pause only, the poll below is what waits
-        deadline = time.time() + bound  # READER-LAG: measured export lag on a live site was 18.5 s to 30.2 s (p50 25 s), above the old fixed 15 s
         t1 = int(time.time() * 1000)
     finally:
         site.window = False
-    # LIVENESS first (poll until the log has a row at or after the END marker, or the bound is spent), THEN one window read. A window
-    # read before liveness has passed is never used: rows the log has not exported yet are not a quiet window.
-    got, alive = [], False
+    # LIVENESS (RULING S2H3, after s2h2-a): the end-marker row is NECESSARY, not sufficient: the log exports rows out of order, so a visible marker does not mean the
+    # window's own earlier rows (a plugin's late php-fatal) are there yet. After the marker is visible AND `floor` s have passed since tm, the count of our rows in
+    # [t0, tm) is polled every `interval` s until two consecutive counts are equal; then ONE read of the same window, rows read equal rows counted (pc_events.read_window).
+    # The bound (s, from tm) spent = not alive, never a quiet window. Every ReaderError on the way (a short read among them) is counted in priv["retries"].
+    # bound 0 (tests, --events): one pass, no waiting. A reader without count_before is read as before (one pass).
+    got, alive, retries, prev, first = [], False, 0, None, None
+    floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + bound
     while True:
         try:
-            if hasattr(events_fn, "seen_since"):
+            if polled:
+                if events_fn.seen_since(tm, int(time.time() * 1000)) and time.time() >= floor_t:
+                    n = events_fn.count_before(t0, tm - 1)
+                    if prev is not None and n == prev:
+                        got = events_fn(t0, tm - 1)
+                        alive, first = True, n
+                    prev = n
+                else:
+                    prev = None
+            elif hasattr(events_fn, "seen_since"):
                 alive = bool(events_fn.seen_since(tm, t1))
                 if alive:
-                    got = events_fn(t0, t1)  # rows read must equal rows counted (pc_events.read_window), else ReaderError
+                    got = events_fn(t0, t1)
             else:
                 got = events_fn(t0, t1)
                 alive = any(e["ts"] >= tm for e in got)
         except P.ReaderError:  # ANY failed, capped or short read is never a quiet window (RV-1655 B1): no lines, not alive
-            got, alive = [], False
-        if alive or time.time() >= deadline:
+            got, alive, prev = [], False, None
+            retries += 1
+        if alive or not polled or time.time() >= deadline:
             break
         time.sleep(interval)
+    if polled:
         t1 = int(time.time() * 1000)
     ev = [e for e in got if e["ts"] < tm]
+    if not polled:
+        first = len(ev)
     date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     prow = P.make_row(plugin, tier, build_id, date, steps, ev, reader_alive=alive, listed=listed)
-    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": t0, "t1": t1, "tm": tm, "row": prow}
+    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": t0, "t1": t1, "tm": tm, "retries": retries, "row": prow,
+                  "polled": polled, "count": first, "final": first, "reclassified": False}
+
+
+def window_count(events_fn, t0, tm, polled):
+    """The count of the plugin window [t0, tm) (ms): the reader's own count when it polled, else the rows of a read."""
+    if polled:
+        return events_fn.count_before(t0, tm - 1)
+    return len([e for e in events_fn(t0, tm - 1) if e["ts"] < tm])
+
+
+RECOUNT_TRIES = 3
+
+
+def confirm_window(events_fn, plugin, priv, tier, build_id, tries=RECOUNT_TRIES):
+    """RULING RV9 M5(a): a plugin's row is PROVISIONAL until its bundle's END control passes. Then its window [t0, tm) is counted again. A count that changed since the
+    read means rows were exported late: the window is read again and classified again on the full rows (the later read wins; `reclassified` and the new count go in
+    the evidence). A recount that cannot be made, or never settles, leaves the window unconfirmed (reader_alive false: a quiet `works` is `not classified`).
+    Returns (row, priv)."""
+    out = dict(priv)
+    if not priv["alive"]:
+        return priv["row"], out  # nothing was read: the row is already not classified
+    t0, tm, cur, ev, reread, retries, confirmed = priv["t0"], priv["tm"], priv["count"], priv["events"], False, 0, False
+    for _ in range(tries):
+        try:
+            n = window_count(events_fn, t0, tm, priv["polled"])
+            if n == cur:
+                confirmed = True
+                break
+            ev = [e for e in events_fn(t0, tm - 1) if e["ts"] < tm]
+            cur, reread = n, True
+        except P.ReaderError:
+            retries += 1
+    row = priv["row"]
+    if reread or not confirmed:
+        row = P.make_row(plugin, tier, build_id, priv["row"]["date"], priv["steps"], ev, reader_alive=confirmed, listed=priv["listed"])
+    out.update(events=ev, final=cur, retries=priv["retries"] + retries, reclassified=reread, row=row)
+    return row, out
+
+
+def window_line(slug, priv):
+    """M5(b): one stderr line per window (it ships in pc-run-<slug>.log): integers and the pinned slug only. final `-` = never confirmed."""
+    f = lambda v: "-" if v is None else "%d" % v
+    return "WINDOW %s t0=%d tm=%d first=%s final=%s retries=%d reclassified=%d" % (slug, priv["t0"], priv["tm"], f(priv["count"]), f(priv["final"]), priv["retries"], 1 if priv["reclassified"] else 0)
 
 
 def file_events(path):
@@ -282,7 +352,8 @@ def main(argv):
     ap.add_argument("--controls", default=",".join(CONTROLS), help="the controls this run owes: both (default) or pc-known-bad alone (a bundle of one plugin plus the fixture, S2-ONE)")
     ap.add_argument("--base-active", default="", help="slugs the base build keeps ACTIVE (WooCommerce on the pc1202 sites): not stray, never run as a plugin")
     ap.add_argument("--settle", type=int, default=15, help="a first pause after the end marker, before the liveness poll")
-    ap.add_argument("--poll-bound", type=int, default=None, help="seconds the liveness poll waits for the log to reach the end marker; --live: default 120 and never less (the export lag was measured at up to 30.2 s); --events: default 0")
+    ap.add_argument("--poll-bound", type=int, default=None, help="seconds from the end marker the window-complete poll waits; --live: default 180 and never less; --events: default 0 (one pass)")
+    ap.add_argument("--poll-floor", type=int, default=None, help="seconds after the end marker before the window rows are counted; --live: default 35 and never less (measured export lag max 30.2 s); --events: default 0")
     a = ap.parse_args(argv)
     if "SPIKE_TOKEN" in os.environ:
         return refuse("SPIKE_TOKEN is in the environment; the plugin window must not carry the operator token (MUST 4)")
@@ -325,9 +396,10 @@ def main(argv):
     want = [s for s in (a.only.split(",") if a.only else [p["slug"] for p in plugins]) if s in byslug and s not in ctl and s not in keep_on]
     if bool(a.events) == a.live:
         return refuse("exactly one of --events and --live")
-    bound = a.poll_bound if a.poll_bound is not None else (LIVE_POLL_FLOOR if a.live else 0)
-    if bound < 0 or (a.live and bound < LIVE_POLL_FLOOR):
-        return refuse("--poll-bound must be at least %d seconds with --live (the log export lags the request by up to 30 s)" % LIVE_POLL_FLOOR)
+    bound = a.poll_bound if a.poll_bound is not None else (LIVE_POLL_BOUND if a.live else 0)
+    floor = a.poll_floor if a.poll_floor is not None else (LIVE_POLL_FLOOR if a.live else 0)
+    if bound < 0 or floor < 0 or (a.live and (bound < LIVE_POLL_BOUND or floor < LIVE_POLL_FLOOR)):
+        return refuse("--poll-bound must be at least %d and --poll-floor at least %d seconds with --live (the log export lags the request by up to 30 s and out of order)" % (LIVE_POLL_BOUND, LIVE_POLL_FLOOR))
     if a.live:
         import pc_events as EV
         try:
@@ -336,6 +408,8 @@ def main(argv):
             return refuse(str(e))
     else:
         events = file_events(a.events)
+    if bound > 0 and not (hasattr(events, "seen_since") and hasattr(events, "count_before")):
+        return refuse("the event reader cannot count a window (seen_since and count_before); a poll with a bound never falls back to the end marker alone")
     work, out = os.path.realpath(a.work), os.path.realpath(a.out)
     if work == out or out.startswith(work + os.sep) or work.startswith(out + os.sep):
         return refuse("--out and --work must be separate directories, neither inside the other")
@@ -363,12 +437,14 @@ def main(argv):
     os.close(fd)
 
     def window(slug):
-        row, priv = run_plugin(site, byslug[slug], events, a.tier, build, a.settle, res, bound=bound)
+        row, priv = run_plugin(site, byslug[slug], events, a.tier, build, a.settle, res, bound=bound, interval=POLL_INTERVAL, floor=floor)
         with open(evfile, "a") as f:
             f.write(json.dumps(priv, sort_keys=True, default=str) + "\n")
         print("%-40s %-14s %s" % (slug, row["verdict"], row["cause"] or "-"), file=sys.stderr)
+        if slug in ctl or not priv["off"]:  # a control is confirmed by controls_ok, a plugin that cannot be shown off has no bundle: their line is final now
+            print(window_line(slug, priv), file=sys.stderr)
         if not priv["off"]:
-            raise SiteDirty(slug)
+            raise SiteDirty(slug, row, priv)
         return row, priv
 
     def controls(label):
@@ -383,11 +459,22 @@ def main(argv):
 
     confirmed, pending, last_controls = [], [], []
 
-    def finish(code):
+    def settle(items):
+        """M5(a): the bundle's END control passed; count each pending window again (see confirm_window) and say so, one line each."""
+        out = []
+        for row, priv in items:
+            row2, priv2 = confirm_window(events, byslug[row["slug"]], priv, a.tier, build, tries=RECOUNT_TRIES)
+            print(window_line(row["slug"], priv2), file=sys.stderr)
+            out.append(row2)
+        return out
+
+    def finish(code, extra=()):
+        for row, priv in pending:  # provisional rows no END control confirmed: they are not published, and their line says final `-`
+            print(window_line(row["slug"], {**priv, "final": None}), file=sys.stderr)
         if not last_controls:
             return code  # no good control ever: nothing is published
         # the mask list is the values file only: a page can set any cookie, and a cookie that equals public data would edit a row (RV2-1653 S1)
-        P.publish_rows(confirmed + last_controls, pins, a.out, values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)], classes=classes, labelled=labelled)
+        P.publish_rows(confirmed + last_controls + list(extra), pins, a.out, values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)], classes=classes, labelled=labelled)
         return code
 
     try:
@@ -396,21 +483,28 @@ def main(argv):
             return 3
         last_controls = last
         for i, slug in enumerate(want, 1):
-            row, _ = window(slug)
-            pending.append(row)
+            pending.append(window(slug))
             if i % CONTROL_EVERY == 0 and i != len(want):
                 good, last = controls("after %d plugins" % i)
                 if not good:
                     return finish(3)
-                confirmed, pending, last_controls = confirmed + pending, [], last
+                confirmed, pending, last_controls = confirmed + settle(pending), [], last
         good, last = controls("end")
         if not good:
             return finish(3)
-        confirmed, pending, last_controls = confirmed + pending, [], last
+        confirmed, pending, last_controls = confirmed + settle(pending), [], last
         return finish(0)
     except SiteDirty as e:
-        print("STOP: plugin %s could not be shown as off (no activate link on its row). Every later window would be measured with it active. "
-              "This site must be thrown away; only rows a good control already confirmed are published." % e, file=sys.stderr)
+        # RULING BRICK (#1649): a regular plugin whose window read `breaks` and which could not then be shown as off BRICKED the site. That is the plugin's
+        # result: its row is published with deactivate fail and site_left_broken true, and the exit is 4 (the job throws the site away). The rows of
+        # earlier plugins in this run that no later control confirmed stay out, as before. A control, any other verdict, or a site that still answers (after ok:
+        # the plugin only hides its row links) is an integrity stop: rc 3 (RULING RV9 M7). site_left_broken says the site is SHOWN broken with the plugin still on.
+        stp = " ".join("%s=%s" % kv for kv in e.priv["steps"].items()) if e.priv else "-"
+        if e.row is not None and str(e) not in CONTROLS and e.priv["steps"]["after"] == "fail" and e.row["verdict"] == "breaks":
+            print("BRICK: plugin %s read breaks, the site could not be shown as off and was shown broken with it active. steps: %s. Its row is published with site_left_broken; the site must be thrown away (exit 4)." % (e, stp), file=sys.stderr)
+            return finish(4, [{**e.row, "deactivate": "fail", "site_left_broken": True}])
+        print("STOP: plugin %s could not be shown as off (no activate link on its row). Every later window would be measured with it active. steps: %s. "
+              "This site must be thrown away; only rows a good control already confirmed are published." % (e, stp), file=sys.stderr)
         return finish(3)
 
 
