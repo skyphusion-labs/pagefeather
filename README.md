@@ -25,15 +25,15 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 
 We run the official WordPress and WooCommerce test suites against every way of running a site, and against stock WordPress with the same versions. The goal is to match stock. CI builds this table from the [measured results](docs/results.md), so it cannot drift.
 
-<!-- conformance:begin run=#1558 -->
+<!-- conformance:begin run=#1558,#1682 -->
 | Tier | Plan | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
 | --- | --- | --- | --- | --- | --- |
 | stock | stock wp-env (Docker, WP 7.1.5), no Pagefeather | 22 of 22 | 224 of 229 | 211 of 214 | reference |
-| approach A | Paid (approach A, Hyperdrive) | 21 of 22 | 204 of 229 | 214 of 214 | 4 suite; 24 latency; 2 not reproduced; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
-| WfP b-dosql | Paid (WfP, b-dosql) | 14 of 22 | not measured | not measured | ours (data loss); [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572) |
-| WfP kind a | Paid (WfP, kind a) | 22 of 22 | 203 of 229 | 214 of 214 | 9 suite; 20 latency; 1 not reproduced; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
+| approach A | Paid (approach A, Hyperdrive) | 22 of 22 | 219 of 229 | 214 of 214 | 2 suite; 6 latency; 2 unexplained; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
+| WfP b-dosql | Paid (WfP, b-dosql) | 19 of 22 | 82 of 229 | 240 of 244 | 63 ours (data loss); 11 suite; 15 latency; 41 unexplained; [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
+| WfP kind a | Paid (WfP, kind a) | 21 of 22 | 196 of 229 | 214 of 214 | 6 suite; 19 latency; 1 unexplained; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
 
-Passed tests of expected, per suite. Run #1558, 2026-11-30. Build 0bbec65, engine e187d5fa1. Suite pins: wordpress-develop 984163c9 (WP 7.1.5); woocommerce 67e007c3 (11.2.1). Every row, its command and its raw run: [results](docs/results.md). Each failing test with its class: [classification](docs/results-raw/ev1130/README.md).
+Passed tests of expected, per suite. Stock: run #1558, 2026-11-30; Pagefeather: run #1682, 2026-12-04, build 22d24a59. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/bl1203/README.md).
 <!-- conformance:end -->
 
 In plain words:
