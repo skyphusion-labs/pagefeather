@@ -389,33 +389,33 @@ mutate "$here/box-job.sh" "$T/m/p-pc.sh" 'site name $s contains $FORBID_TAG: ref
 R=$T/m-p-pc; mkroot "$R" "$here"; prerun "$R" "$T/m/p-pc.sh" SITE_WP=pc1202a
 ok "MUTANT pc1202 site check removed: the run reaches the first API call (the test can go red)" "$(wentOn "$R")"
 
-R=$T/p-adm; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203a wpadmin; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a
+R=$T/p-adm; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203a wpadmin; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "MUST 1: the admin login name as MYSQL_USER_WP is refused before any API call, and its value is not in STOP.txt" "$(refused "$R" && grep -q 'MYSQL_USER_WP is not pfa_bl1203' "$R/out/STOP.txt" && ! grep -q wpadmin "$R/out/STOP.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/p-adm.sh" '[[ $u =~ $DB_RE ]] ||' 'true ||'
-R=$T/m-p-adm; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203a wpadmin; prerun "$R" "$T/m/p-adm.sh" $MYSITES SITE_KIND=a
+R=$T/m-p-adm; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203a wpadmin; prerun "$R" "$T/m/p-adm.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "MUTANT user-name check removed: the run reaches the first API call" "$(wentOn "$R")"
 
-R=$T/p-pcdb; mkroot "$R" "$here"; mysql_creds "$R" pfa_pc1202; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a
+R=$T/p-pcdb; mkroot "$R" "$here"; mysql_creds "$R" pfa_pc1202; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "MUST 3: MYSQL_DATABASE_WP=pfa_pc1202 is refused before any API call" "$(refused "$R" && grep -q 'MYSQL_DATABASE_WP \[pfa_pc1202\]' "$R/out/STOP.txt" && echo 0 || echo 1)"
-R=$T/p-other; mkroot "$R" "$here"; mysql_creds "$R" pfa_other; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a
+R=$T/p-other; mkroot "$R" "$here"; mysql_creds "$R" pfa_other; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "MUST 3: a database that is not pfa_bl1203<x> (pfa_other) is refused" "$(refused "$R" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/p-db.sh" '[[ $d =~ $DB_RE ]] ||' 'true ||'
-R=$T/m-p-db; mkroot "$R" "$here"; mysql_creds "$R" pfa_other; prerun "$R" "$T/m/p-db.sh" $MYSITES SITE_KIND=a
+R=$T/m-p-db; mkroot "$R" "$here"; mysql_creds "$R" pfa_other; prerun "$R" "$T/m/p-db.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "MUTANT database-name pattern removed: pfa_other gets through to the first API call" "$(wentOn "$R")"
-R=$T/p-fb; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203pc1202x; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a
+R=$T/p-fb; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203pc1202x; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "MUST 3: pfa_bl1203pc1202x matches the prefix but names pc1202: refused by the second layer" "$(refused "$R" && grep -q 'name for WP contains pc1202' "$R/out/STOP.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/p-fb.sh" 'for $t contains $FORBID_TAG: refused"; bad=1;;' 'for $t contains $FORBID_TAG: refused";;'
-R=$T/m-p-fb; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203pc1202x; prerun "$R" "$T/m/p-fb.sh" $MYSITES SITE_KIND=a
+R=$T/m-p-fb; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203pc1202x; prerun "$R" "$T/m/p-fb.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "MUTANT the pc1202 second layer removed: that name gets through" "$(wentOn "$R")"
-R=$T/p-tag; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" SITE_KIND=a
+R=$T/p-tag; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" SITE_KIND=a WP_STORE=preloaded
 ok "MUST 3: a MySQL tier with the default site names (no bl1203 in them) is refused" "$(refused "$R" && grep -q 'does not carry bl1203' "$R/out/STOP.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/p-tag.sh" 'does not carry $SITE_TAG: refused on a MySQL tier"; bad=1;;' 'does not carry $SITE_TAG: refused on a MySQL tier";;'
-R=$T/m-p-tag; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/p-tag.sh" SITE_KIND=a
+R=$T/m-p-tag; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/p-tag.sh" SITE_KIND=a WP_STORE=preloaded
 ok "MUTANT the bl1203 tag check removed: the default names get through" "$(wentOn "$R")"
-R=$T/p-bad; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=zzz
+R=$T/p-bad; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=zzz WP_STORE=preloaded
 ok "a SITE_KIND that is not a tier is refused" "$(refused "$R" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/p-bad.sh" '[ -z "$TIER_BAD" ] ||' 'true ||'
-R=$T/m-p-bad; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/p-bad.sh" $MYSITES SITE_KIND=zzz
+R=$T/m-p-bad; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/p-bad.sh" $MYSITES SITE_KIND=zzz WP_STORE=preloaded
 ok "MUTANT the tier check removed: an unknown tier gets through" "$(wentOn "$R")"
 R=$T/p-aawp; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a
 ok "approach-a with the wp arm (no sample-store loader exists for it) is refused" "$(refused "$R" && grep -q 'ARMS must not name wp' "$R/out/STOP.txt" && echo 0 || echo 1)"
@@ -685,7 +685,7 @@ R=$T/m-p-nopf; mkroot "$R" "$here"; rm -rf "$R/pf"; prerun "$R" "$T/m/m2.sh" SIT
 ok "MUTANT the finalize trap stays armed (the old path): the run ends exit 20 with the reason 'no scan.py/redact.py', not 19 (the test can go red)" "$([ "$(cat "$R/rc")" = 20 ] && grep -q 'no scan.py' "$R/out/STOP.txt" && ! grep -q 'pc1202' "$R/out/STOP.txt" && echo 0 || echo 1)"
 
 echo "-- RV-1685 m5: the creds.env key names are an allowlist; any other key refuses the job"
-R=$T/k-stray; mkroot "$R" "$here"; mysql_creds "$R"; echo 'MYSQL_USER=wpadminFIXTURE' >> "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a  # gitleaks:allow (a planted fake)
+R=$T/k-stray; mkroot "$R" "$here"; mysql_creds "$R"; echo 'MYSQL_USER=wpadminFIXTURE' >> "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded  # gitleaks:allow (a planted fake)
 ok "m5: a stray MYSQL_USER key (the admin login under a name the job does not use) is refused; the key NAME is in STOP.txt, the value is not" "$(refused "$R" && grep -q 'creds.env key MYSQL_USER is not on the allowlist' "$R/out/STOP.txt" && ! grep -q wpadminFIXTURE "$R/out/STOP.txt" && echo 0 || echo 1)"
 R=$T/k-pw; mkroot "$R" "$here"; echo 'WPADMIN_PASSWORD=zzFIXTURE123456' >> "$R/creds.env"; prerun "$R" "$here/box-job.sh"  # gitleaks:allow (a planted fake)
 ok "m5: b-dosql, an admin password under another name is refused" "$(refused "$R" && grep -q 'creds.env key WPADMIN_PASSWORD is not on the allowlist' "$R/out/STOP.txt" && ! grep -q zzFIXTURE "$R/out/STOP.txt" && echo 0 || echo 1)"
@@ -696,22 +696,22 @@ ok "m5: a line that is not KEY=value is refused by its line number, and its text
 R=$T/k-exp; mkroot "$R" "$here"; sed -i.bak 's/^CLOUDFLARE_ACCOUNT_ID=/export CLOUDFLARE_ACCOUNT_ID=/' "$R/creds.env"; prerun "$R" "$here/box-job.sh"
 ok "m5 positive control: an allowed key with an export prefix, and the three b-dosql keys, pass (the run reaches apt-get)" "$([ "$(cat "$R/rc")" = 10 ] && [ -s "$R/apicalls" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/k1.sh" '*) echo "creds.env key $k is not on the allowlist: refused (the job takes no other key)"; bad=1 ;;' '*) ;;'
-R=$T/m-k-stray; mkroot "$R" "$here"; mysql_creds "$R"; echo 'MYSQL_USER=wpadminFIXTURE' >> "$R/creds.env"; prerun "$R" "$T/m/k1.sh" $MYSITES SITE_KIND=a  # gitleaks:allow (a planted fake)
+R=$T/m-k-stray; mkroot "$R" "$here"; mysql_creds "$R"; echo 'MYSQL_USER=wpadminFIXTURE' >> "$R/creds.env"; prerun "$R" "$T/m/k1.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded  # gitleaks:allow (a planted fake)
 ok "MUTANT the allowlist has no catch-all: the stray MYSQL_USER key gets through to the first API call (the test can go red)" "$(wentOn "$R")"
 mutate "$here/box-job.sh" "$T/m/k2.sh" '[ "$SITE_KIND" != b-dosql ] || { echo "creds.env key $k is not allowed on tier b-dosql: refused"; bad=1; } ;;' ': ;;'
 R=$T/m-k-bh; mkroot "$R" "$here"; echo 'MYSQL_HOST=wpref-mysql.example.test' >> "$R/creds.env"; prerun "$R" "$T/m/k2.sh"
 ok "MUTANT b-dosql allows the MySQL keys: MYSQL_HOST gets through" "$(wentOn "$R")"
 
 echo "-- RV-1685 m7 (ernst mutants 2, 4, 5, 8): the name anchors, MUST 10 on approach A, a failed preseed, an unreadable marker"
-R=$T/p-lead; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203a wpadmin_pfa_bl1203au; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a
+R=$T/p-lead; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203a wpadmin_pfa_bl1203au; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "m7: a user name that only ENDS in a pfa_bl1203 name (wpadmin_pfa_bl1203au) is refused" "$(refused "$R" && grep -q 'MYSQL_USER_WP is not' "$R/out/STOP.txt" && echo 0 || echo 1)"
-R=$T/p-trail; mkroot "$R" "$here"; mysql_creds "$R" 'pfa_bl1203a x' pfa_bl1203au; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a
+R=$T/p-trail; mkroot "$R" "$here"; mysql_creds "$R" 'pfa_bl1203a x' pfa_bl1203au; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "m7: a database name with something after it (pfa_bl1203a x) is refused" "$(refused "$R" && grep -q 'MYSQL_DATABASE_WP' "$R/out/STOP.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/re1.sh" 'DB_RE="^${DB_PREFIX}' 'DB_RE="${DB_PREFIX}'
-R=$T/m-p-lead; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203a wpadmin_pfa_bl1203au; prerun "$R" "$T/m/re1.sh" $MYSITES SITE_KIND=a
+R=$T/m-p-lead; mkroot "$R" "$here"; mysql_creds "$R" pfa_bl1203a wpadmin_pfa_bl1203au; prerun "$R" "$T/m/re1.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "MUTANT DB_RE without the start anchor: wpadmin_pfa_bl1203au gets through (the test can go red)" "$(wentOn "$R")"
 mutate "$here/box-job.sh" "$T/m/re2.sh" '{1,40}\$"; SITE_RE' '{1,40}"; SITE_RE'
-R=$T/m-p-trail; mkroot "$R" "$here"; mysql_creds "$R" 'pfa_bl1203a x' pfa_bl1203au; prerun "$R" "$T/m/re2.sh" $MYSITES SITE_KIND=a
+R=$T/m-p-trail; mkroot "$R" "$here"; mysql_creds "$R" 'pfa_bl1203a x' pfa_bl1203au; prerun "$R" "$T/m/re2.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "MUTANT DB_RE without the end anchor: pfa_bl1203a x gets through" "$(wentOn "$R")"
 R=$T/pw-aa; mkroot "$R" "$here"; mkaa "$R"; plant_body "$R"; echo 404 > "$R/state.code"; aarun "$R"
 ok "m7, MUST 10 on approach A: the 3 MySQL passwords planted in a stage file (raw, base64, basic, urlsafe): shipped, 0 passwords in out.tgz, out and box.log" "$(mkdir -p "$R/x" && tar -xzf "$R/out/out.tgz" -C "$R/x" && [ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/seed-x.log" ] && ! pwleak "$R/x" "$R/out" "$R/box.log" && echo 0 || echo 1)"
@@ -742,10 +742,22 @@ echo "-- approach A wp arm on a store the lead preloaded (WP_STORE=preloaded; th
 R=$T/p-pre; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded
 ok "approach-a with the wp arm and WP_STORE=preloaded passes the preflight (reaches apt-get) and logs its tier" "$([ "$(cat "$R/rc")" = 10 ] && [ -s "$R/apicalls" ] && grep -q 'tier approach-a, PF_TIER=Hyperdrive, arms: wp wc wc-api' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/p-pre-a; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
-ok "WP_STORE=preloaded on kind a is refused (kind a loads the store itself)" "$(refused "$R" && grep -q 'WP_STORE=preloaded is for approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
+ok "kind a with the wp arm and WP_STORE=preloaded passes the preflight (reaches apt-get) and logs its tier (D-K1)" "$([ "$(cat "$R/rc")" = 10 ] && [ -s "$R/apicalls" ] && grep -q 'tier a, PF_TIER=Hyperdrive, arms: wp wc wc-api' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/p-pre-b; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh" SITE_KIND=b-dosql WP_STORE=preloaded
+ok "WP_STORE=preloaded on b-dosql is refused (b-dosql loads the store itself)" "$(refused "$R" && grep -q 'WP_STORE=preloaded is for the MySQL tiers' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/pre3.sh" '[ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] ||' '[ "$WP_STORE" != preloaded ] || true ||'
+R=$T/m-p-pre-b; mkroot "$R" "$here"; prerun "$R" "$T/m/pre3.sh" SITE_KIND=b-dosql WP_STORE=preloaded
+ok "MUTANT the b-dosql refusal of WP_STORE=preloaded removed: it gets through" "$(wentOn "$R")"
+R=$T/p-aka; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a
+ok "kind a with the wp arm and no WP_STORE is refused (no working loader at v0.3.0, #1478)" "$(refused "$R" && grep -q 'ARMS must not name wp' "$R/out/STOP.txt" && grep -q 'tier a has no working sample-store loader' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/p-aka2; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a ARMS="wc wc-api"
+ok "kind a without the wp arm needs no WP_STORE (reaches apt-get)" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/pre4.sh" '    if [ "$WP_STORE" != preloaded ]; then case " $ARMS "' '    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS "'
+R=$T/m-p-aka; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/pre4.sh" $MYSITES SITE_KIND=a
+ok "MUTANT the wp-arm refusal is approach-a only again: kind a with wp and no WP_STORE gets through (the test can go red)" "$(wentOn "$R")"
 R=$T/p-pre-x; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=yes
 ok "WP_STORE=yes (not preloaded) is refused" "$(refused "$R" && grep -q 'WP_STORE must be unset or preloaded' "$R/out/STOP.txt" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/pre1.sh" 'if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then' 'if [ "$SITE_KIND" = approach-a ] && false; then'
+mutate "$here/box-job.sh" "$T/m/pre1.sh" '    if [ "$WP_STORE" != preloaded ]; then case " $ARMS "' '    if false; then case " $ARMS "'
 R=$T/m-p-aawp; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/pre1.sh" $MYSITES SITE_KIND=approach-a
 ok "MUTANT the refusal no longer depends on WP_STORE: the DEFAULT approach-a wp arm gets through (the test can go red)" "$(wentOn "$R")"
 wpbody() {  # wpbody <root>: the real wp_arm_run with the edges stubbed; records which of the loader and the arm ran
@@ -753,18 +765,65 @@ wpbody() {  # wpbody <root>: the real wp_arm_run with the edges stubbed; records
   cat > "$1/body.sh" <<'EOT'
 ADDED=""
 . "$BOX_ROOT/wparm.src"
-addsite() { return 0; }; load_sample() { echo loader >> "$BOX_ROOT/calls"; SAMPLE_STATUS="loaded into $1 (stub)"; return 0; }
+addsite() { return 0; }; preloaded_ready() { echo "ready $1" >> "$BOX_ROOT/calls"; return "${READY_RC:-0}"; }; load_sample() { echo loader >> "$BOX_ROOT/calls"; SAMPLE_STATUS="loaded into $1 (stub)"; return 0; }
 runarm() { echo "runarm $1 $2" >> "$BOX_ROOT/calls"; }
 wp_arm_run
 EOT
 }
 R=$T/wp-pre; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
 ok "preloaded: the loader does NOT run, the wp arm does, and conditions.txt says the store was preloaded by the lead (names the database)" "$(! grep -q loader "$R/calls" && grep -q 'runarm wp bl1203a' "$R/calls" && grep -q 'sample store (wp arm, site bl1203a): store preloaded by the lead into pfa_bl1203a' "$R/out/conditions.txt" && echo 0 || echo 1)"
-R=$T/wp-def; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R"; run "$R" "$here/box-job.sh" SITE_KIND=a SITE_WP=bl1203a
-ok "default (no WP_STORE): the loader runs, then the arm, and conditions.txt does not say preloaded" "$(grep -q loader "$R/calls" && grep -q 'runarm wp bl1203a' "$R/calls" && ! grep -q 'preloaded by the lead' "$R/out/conditions.txt" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/pre2.sh" 'if [ "$WP_STORE" = preloaded ]; then   # approach-a' 'if false; then   # approach-a'
+R=$T/wp-pre-a; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R"; run "$R" "$here/box-job.sh" SITE_KIND=a WP_STORE=preloaded SITE_WP=bl1203a
+ok "kind a preloaded: the loader does NOT run, the store is checked, then the wp arm runs, and conditions.txt names the database" "$(! grep -q loader "$R/calls" && grep -q 'ready bl1203a' "$R/calls" && grep -q 'runarm wp bl1203a' "$R/calls" && grep -q 'store preloaded by the lead into pfa_bl1203a' "$R/out/conditions.txt" && echo 0 || echo 1)"
+R=$T/wp-pre-nr; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R"; run "$R" "$here/box-job.sh" SITE_KIND=a WP_STORE=preloaded SITE_WP=bl1203a READY_RC=1
+ok "kind a preloaded, store not ready: the wp arm does NOT run" "$(grep -q 'ready bl1203a' "$R/calls" && ! grep -q 'runarm' "$R/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/pre5.sh" 'if preloaded_ready "$SITE_WP"; then runarm wp "$SITE_WP" wp "SEED_X=1"' 'if true; then runarm wp "$SITE_WP" wp "SEED_X=1"'
+R=$T/m-wp-nr; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R" "$T/m/pre5.sh"; run "$R" "$T/m/pre5.sh" SITE_KIND=a WP_STORE=preloaded SITE_WP=bl1203a READY_RC=1
+ok "MUTANT the readiness result ignored: the wp arm runs on a store that is not ready (the test can go red)" "$(grep -q 'runarm' "$R/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/pre2.sh" 'if [ "$WP_STORE" = preloaded ]; then   # a MySQL tier' 'if false; then   # a MySQL tier'
 R=$T/m-wp-pre; mkroot "$R" "$here"; mysql_creds "$R"; wpbody "$R" "$T/m/pre2.sh"; run "$R" "$T/m/pre2.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
 ok "MUTANT the preloaded branch never taken: the loader runs on a store the lead made (the test can go red)" "$(grep -q loader "$R/calls" && echo 0 || echo 1)"
+
+echo "-- preloaded_ready: the admin password and the product count (stub curl; the password goes by stdin, never argv)"
+prl() {  # prl <root> <script> <admin reply> <product count>: runs the real function with the edges stubbed; rc in <root>/prc
+  local r=$1 sc=$2
+  mkroot "$r" "$here"
+  { for f in log addval regname jobfail site_url site_secrets tf_out tmo; do fn "$sc" $f; done; fn "$sc" preloaded_ready; } > "$r/prl.src"
+  cat > "$r/body.sh" <<'EOT'
+ROOT=$BOX_ROOT; ADDED=""; ADDOK=""; SUB=skyphusion; SITE_KIND=a; PFD=$BOX_ROOT/pf; PRELOAD_RETRY_S=0
+log() { echo "$*" >> "$BOX_ROOT/prl.log"; }
+. "$BOX_ROOT/prl.src"
+log() { echo "$*" >> "$BOX_ROOT/prl.log"; }
+curl() {
+  local a
+  printf '%s\n' "$*" >> "$BOX_ROOT/curl.argv"
+  for a in "$@"; do
+    case "$a" in
+      *_admin-password) cat > "$BOX_ROOT/curl.stdin"; echo "$ADMIN_REPLY"; return 0;;
+      *rest_route*) printf 'HTTP/2 200\r\nx-wp-total: %s\r\n\r\n' "$PRODUCTS"; return 0;;
+    esac
+  done
+  return 1
+}
+SAMPLE_STATUS="store preloaded by the lead into pfa_bl1203a"
+preloaded_ready bl1203ka; echo $? > "$BOX_ROOT/prc"
+EOT
+  ( cd "$r" && env BOX_ROOT="$r" ADMIN_REPLY="$3" PRODUCTS="$4" bash "$r/body.sh" > "$r/box.log" 2>&1 )
+}
+R=$T/prl-ok; prl "$R" "$here/box-job.sh" '{"ok":true,"user":"admin"}' 2609
+ok "preloaded_ready: password set and 2609 products read back: rc 0" "$([ "$(cat "$R/prc")" = 0 ] && grep -q 'Store API products 2609' "$R/prl.log" && echo 0 || echo 1)"
+ok "preloaded_ready: the site's admin password and spike token went by stdin, not argv" "$(grep -q "x-admin-password: $APW" "$R/curl.stdin" && grep -q "x-spike-token: $SPK" "$R/curl.stdin" && ! grep -q "$APW\|$SPK" "$R/curl.argv" && echo 0 || echo 1)"
+R=$T/prl-pw; prl "$R" "$here/box-job.sh" '{"ok":false,"error":"not-installed"}' 2609
+ok "preloaded_ready: /_admin-password not ok: rc 1, a job failure, and the product count is not even read" "$([ "$(cat "$R/prc")" = 1 ] && grep -q 'admin password was not set' "$R/jobfail.txt" && ! grep -q rest_route "$R/curl.argv" && echo 0 || echo 1)"
+R=$T/prl-n; prl "$R" "$here/box-job.sh" '{"ok":true,"user":"admin"}' 2600
+ok "preloaded_ready: 2600 products, not 2609: rc 1 and a job failure that names both" "$([ "$(cat "$R/prc")" = 1 ] && grep -q 'products 2600, want 2609' "$R/jobfail.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/prl1.sh" '*'"'"'"ok":true'"'"'*) ;; *) log "preloaded store: /_admin-password' '*) ;; *) log "preloaded store: /_admin-password'
+R=$T/m-prl-pw; prl "$R" "$T/m/prl1.sh" '{"ok":false,"error":"not-installed"}' 2609
+ok "MUTANT a failed /_admin-password is accepted: rc 0 (the test can go red)" "$([ "$(cat "$R/prc")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/prl2.sh" '  if [ "$n" != "$want" ]; then
+    SAMPLE_STATUS="preloaded store NOT' '  if false; then
+    SAMPLE_STATUS="preloaded store NOT'
+R=$T/m-prl-n; prl "$R" "$T/m/prl2.sh" '{"ok":true,"user":"admin"}' 2600
+ok "MUTANT the product count is not compared: 2600 passes (the test can go red)" "$([ "$(cat "$R/prc")" = 0 ] && echo 0 || echo 1)"
 
 echo "-- MUST 15 (run names) and the lead items: see deploy/box/tests/box-test.py (run name) and the PR body (MUST 2, 4, 5, 8, 9, 14 table, 13 laptop side)"
 echo "== red path: no scan.py at the tested sha"
