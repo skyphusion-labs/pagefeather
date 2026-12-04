@@ -196,13 +196,13 @@ def window(events_fn):
 
 
 EMPTY = fx("events-empty")["result"]
-check("run_plugin with a live reader that is alive and sees no evidence: works", window(E.live_events_fn(Api(EMPTY, cnt(0), cnt(3)), SVC)), ("works", None, True))
-dead = E.live_events_fn(Api(EMPTY, cnt(0), None), SVC)
-a_ = Api(EMPTY, cnt(0), cnt(3))
+check("run_plugin with a live reader that is alive and sees no evidence: works", window(E.live_events_fn(Api(cnt(3), EMPTY, cnt(0)), SVC)), ("works", None, True))
+dead = E.live_events_fn(Api(None, EMPTY, cnt(0)), SVC)  # READER-LAG: the liveness read goes FIRST, then the window rows and their count
+a_ = Api(cnt(3), EMPTY, cnt(0))
 rowx, privx = RUN.run_plugin(Stub(), {"slug": "pz", "version": "1.0", "group": "top"}, E.live_events_fn(a_, SVC), "a", "ab96cafab127", 0)
-check("the liveness count is read from the end marker, not from the window start", a_.bodies[-1]["timeframe"]["from"], privx["tm"])
+check("the liveness count is read from the end marker, not from the window start", a_.bodies[0]["timeframe"]["from"], privx["tm"])
 check("run_plugin with a reader whose liveness read fails: not classified, never works", window(dead), ("not classified", "not classified", False))
-check("run_plugin with a reader that saw no row after the marker (the log is late): not classified", window(E.live_events_fn(Api(EMPTY, cnt(0), cnt(0)), SVC)), ("not classified", "not classified", False))
+check("run_plugin with a reader that saw no row after the marker (the log is late): not classified", window(E.live_events_fn(Api(cnt(0), EMPTY, cnt(0)), SVC)), ("not classified", "not classified", False))
 check("run_plugin with a file reader (no .seen_since): no line at or after the marker, not classified", window(lambda a, b: []), ("not classified", "not classified", False))
 # RV-1655 B1: a window that holds a php-fatal and whose events read fails in any way, with a good liveness read, is NOT works
 FATAL = {"events": {"events": [{"timestamp": 1, "source": {"m": "php-fatal", "file": "/app/x.php", "line": 3}}]}}
@@ -210,7 +210,7 @@ BIG = {"events": {"events": [{"timestamp": 1, "source": {"m": "php-fatal"}}] + [
 for name, evreply, cntreply in (("the events read fails", None, cnt(1)), ("the row limit is hit", BIG, cnt(1001)), ("the reply is of another shape", {"calculations": []}, cnt(1)),
                                 ("the rows read are fewer than the count", FATAL, cnt(900)), ("the count read fails", FATAL, None)):
     for lo in (0,):
-        r = window(E.live_events_fn(Api(evreply, cntreply, cnt(5)), SVC))
+        r = window(E.live_events_fn(Api(cnt(5), evreply, cntreply), SVC))
         check("a php-fatal window where %s and the liveness read is good: not classified, never works (B1)" % name, r[0] in ("not classified", "breaks") and r[0] != "works" and r[2] is False, True)
 good = lambda a, b: [{"m": "php-fatal", "ts": a}]
 good.seen_since = lambda tm, t1: True

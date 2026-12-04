@@ -176,5 +176,18 @@ check( 'parentheses around UNION parts are removed', preg_replace( '/\s+/', ' ',
 list( $s ) = D1_Dialect::rewrite( "SELECT * FROM ( ( SELECT `d` FROM `a` ORDER BY `d` LIMIT 1 ) UNION ( SELECT `d` FROM `b` ) ) AS `t`", array(), $none );
 check( 'a UNION part with LIMIT becomes a subquery', preg_replace( '/\s+/', ' ', $s ), "SELECT * FROM ( SELECT * FROM ( SELECT `d` FROM `a` ORDER BY `d` LIMIT 1 ) UNION SELECT `d` FROM `b` ) AS `t`" );
 
+// RULING FIXTURE-PREMISE (#1649 comment 7410683465): tests/fixtures/pc-known-bad. INET_ATON of a CONSTANT is computed in PHP and the statement
+// SUCCEEDS on b-dosql (so the s2h-b control window held no SQL event); INET_ATON of a COLUMN is refused. The fixture must use the second.
+list( $s ) = D1_Dialect::rewrite( "SELECT INET_ATON('127.0.0.1')", array(), $none );
+check( 'INET_ATON of a constant is inlined, no error (the old pc-known-bad statement)', $s, "SELECT 2130706433" );
+try {
+	D1_Dialect::rewrite( "SELECT INET_ATON(option_name) FROM wp_options LIMIT 1", array(), $none );
+	check( 'INET_ATON of a column is refused (the pc-known-bad statement)', 'no exception', 'exception' );
+} catch ( D1_Dialect_Unsupported $e ) {
+	check( 'INET_ATON of a column is refused (the pc-known-bad statement)', $e->getMessage(), 'inet_aton() with a non-constant argument' );
+}
+$fx = file_get_contents( __DIR__ . '/../../../tests/fixtures/pc-known-bad/pc-known-bad/pc-known-bad.php' );
+check( 'the fixture file carries the refused statement and not the constant one', array( false !== strpos( $fx, 'SELECT INET_ATON(option_name) FROM {$wpdb->options} LIMIT 1' ), false !== strpos( $fx, "INET_ATON('127.0.0.1')" ) ), array( true, false ) );
+
 echo $fail ? "$fail failed\n" : "all passed\n";
 exit( $fail ? 1 : 0 );

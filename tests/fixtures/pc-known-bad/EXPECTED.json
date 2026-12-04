@@ -1,7 +1,7 @@
 {
   "_written": "2026-12-02, before any run (TM-PC1202 MUST 7); the exact-evidence fields added the same day for RV-1653 B3. The fixture fatals on activation after one read-only statement that SQLite cannot run.",
   "_why": {
-    "b-dosql": "The statement fails on SQLite, so the window has statement-failure or sql-refused AND a php-fatal. sql is first in the rule order, so the cause is sql.",
+    "b-dosql": "The statement is refused by the b-dosql dialect (a non-constant INET_ATON argument throws D1_Dialect_Unsupported, d1-dialect.php:792), so the window has statement-failure or sql-refused AND a php-fatal. sql is first in the rule order, so the cause is sql. PREMISE CORRECTED 2026-12-04 (RULING FIXTURE-PREMISE, #1649 comment 7410683465): written 2026-12-02 as SELECT INET_ATON('127.0.0.1') and assumed SQLite cannot run it; the run s2h-b measured no SQL event, because the dialect computes INET_ATON in PHP for a CONSTANT argument (d1-dialect.php:787-792) and the statement succeeded. The statement now takes a column.",
     "a": "On MySQL the statement RUNS and returns, so the window has only the php-fatal. No class above ours-other fits it. plugin needs a proof on stock WordPress that the harness cannot make, so it is not used.",
     "evidence": "A control passes only when its window holds the php-fatal at the fixture's own file (suffix) and line (the call of the missing function in pc-known-bad.php; pc_test.py checks the number against the file), and on b-dosql one of the SQL events. Any other event is not this evidence."
   },
