@@ -358,6 +358,24 @@ sys.exit(0 if got == sorted(want) and len(set(want)) == len(want) else 1)' "$@"
 }
 # END rowcount
 
+# BEGIN brick
+# RULING BRICK (#1649): a plugin that left the b-dosql site broken (pc_run exit 4: it read breaks and could not then be shown as off) is DATA, and the run goes on on a
+# FRESH site: the secrets of the bricked site are read first (finalize cannot read them once it is gone), the site is removed, the removal must read back every part gone,
+# and the next bundle is a `site add` again with the sample store reloaded. A bricked site is never reused. On tier a nothing is replaced: the MySQL store cannot be reloaded
+# from the box (no database credential, by design), so exit 4 on tier a stops the tier (the lead reloads pfa_pc1202 from the laptop before any later tier a box).
+brick_mask() {  # the five terraform secrets of $SITE into the mask, each read must be non-empty (an empty read is not "no secret", M1)
+  local s=$SITE o
+  for o in admin_password spike_token snapshot_token invoice_token wp_salt; do [ -n "$(tf_out "$s" "$o" 2>/dev/null)" ] || return 1; done
+  tfadd "$s" admin_password admin-password; tfadd "$s" spike_token operator-token; tfadd "$s" snapshot_token snapshot-token; tfadd "$s" invoice_token invoice-token; tfadd "$s" wp_salt wp-salt
+}
+brick_replace_b() {  # brick_replace_b <slug>: remove $SITE, read back every part gone, make the next bundle a fresh add with the store reloaded. 0, or 47 / 48.
+  local l=$O/remove-brick-$1.log
+  ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || { log "CHECK: the bricked site $SITE could not be removed ($1): STOP"; return 47; }
+  grep -q 'every part is gone' "$l" || { log "CHECK: the removal of $SITE does not read back every part gone ($1): STOP"; return 48; }
+  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0
+}
+# END brick
+
 # ---- 6. the plugins of this box, in order, one bundle each
 STORE_DONE=0; B_ADDED=0; i=0; PRE_ID=""
 # C1 is a READ, not a stop (lead ruling 2026-12-03, after s2e-a left pc1202a on a -c build): the live id of the site before this box's first deploy goes into conditions.txt.
@@ -384,6 +402,14 @@ for slug in $SLUGS; do
   [ "$STORE_DONE" = 1 ] || store_check
   hx=0; run_harness "$slug" || hx=$?
   collect_rows "$slug" || { crx=$?; [ "$hx" != 0 ] || hx=$crx; }
+  if [ "$hx" = 4 ] && [ "$TIER" = a ]; then log "tier a: $slug left the site broken (exit 4): its row is kept and the tier STOPS (the store cannot be reloaded from the box)"; exit 4; fi
+  if [ "$hx" = 4 ]; then
+    log "plugin $slug left $SITE broken (exit 4): its row is kept, the site is thrown away and replaced"
+    echo "$slug: left $SITE broken after activation (breaks, site_left_broken); the site was removed (read back gone) and the next bundle is a fresh site with the store reloaded." >> "$O/conditions.txt"
+    brick_mask || { log "CHECK: the secrets of $SITE cannot all be read before its removal ($slug): STOP"; exit 49; }
+    brick_replace_b "$slug" || exit $?
+    continue
+  fi
   [ "$hx" = 0 ] || { log "harness exit $hx on $slug: STOP"; exit "$hx"; }
 done
 rows_ok "$O/rows-$SITE.jsonl" $SLUGS || { log "CHECK: the rows of $SITE are not exactly one per plugin of this box ($nsl): STOP"; exit 45; }

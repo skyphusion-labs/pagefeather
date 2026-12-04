@@ -118,7 +118,11 @@ def not_proven_off(html):
 
 
 class SiteDirty(Exception):
-    """A plugin could not be proven off after its window. Every later window would be measured with it active."""
+    """A plugin could not be proven off after its window. Every later window would be measured with it active.
+    .row is that window's row (RULING BRICK: after a `breaks` verdict it is data, after anything else it is an integrity stop)."""
+    def __init__(self, slug, row=None):
+        super().__init__(slug)
+        self.row = row
 
 
 def action_link(row, action):
@@ -368,7 +372,7 @@ def main(argv):
             f.write(json.dumps(priv, sort_keys=True, default=str) + "\n")
         print("%-40s %-14s %s" % (slug, row["verdict"], row["cause"] or "-"), file=sys.stderr)
         if not priv["off"]:
-            raise SiteDirty(slug)
+            raise SiteDirty(slug, row)
         return row, priv
 
     def controls(label):
@@ -383,11 +387,11 @@ def main(argv):
 
     confirmed, pending, last_controls = [], [], []
 
-    def finish(code):
+    def finish(code, extra=()):
         if not last_controls:
             return code  # no good control ever: nothing is published
         # the mask list is the values file only: a page can set any cookie, and a cookie that equals public data would edit a row (RV2-1653 S1)
-        P.publish_rows(confirmed + last_controls, pins, a.out, values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)], classes=classes, labelled=labelled)
+        P.publish_rows(confirmed + last_controls + list(extra), pins, a.out, values, [pw] + [env[t] for t in TOKEN_ENVS if env.get(t)], classes=classes, labelled=labelled)
         return code
 
     try:
@@ -409,6 +413,12 @@ def main(argv):
         confirmed, pending, last_controls = confirmed + pending, [], last
         return finish(0)
     except SiteDirty as e:
+        # RULING BRICK (#1649): a regular plugin whose window read `breaks` and which could not then be shown as off BRICKED the site. That is the plugin's
+        # result: its row is published with deactivate fail and site_left_broken true, and the exit is 4 (the job throws the site away). The rows of
+        # earlier plugins in this run that no later control confirmed stay out, as before. A control, or any other verdict, is an integrity stop: rc 3.
+        if e.row is not None and str(e) not in CONTROLS and e.row["verdict"] == "breaks":
+            print("BRICK: plugin %s read breaks and the site could not be shown as off. Its row is published with site_left_broken; the site must be thrown away (exit 4)." % e, file=sys.stderr)
+            return finish(4, [{**e.row, "deactivate": "fail", "site_left_broken": True}])
         print("STOP: plugin %s could not be shown as off (no activate link on its row). Every later window would be measured with it active. "
               "This site must be thrown away; only rows a good control already confirmed are published." % e, file=sys.stderr)
         return finish(3)

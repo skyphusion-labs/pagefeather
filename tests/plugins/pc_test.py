@@ -169,6 +169,13 @@ try:
         if "extra" in nm:
             bad = {**row, **mut}
         raises("validate_row refuses " + nm, lambda bad=bad: P.validate_row(bad, pins), ValueError)
+    # RULING BRICK (#1649): the two extra columns come together, only with `breaks`, only as fail / true
+    brk = {**row, "deactivate": "fail", "site_left_broken": True}
+    check("a bricked row (breaks, deactivate fail, site_left_broken true) validates", (row["verdict"], P.validate_row(brk, pins)), ("breaks", None))
+    for nm, bad in (("only site_left_broken", {**row, "site_left_broken": True}), ("only deactivate", {**row, "deactivate": "fail"}),
+                    ("site_left_broken false", {**brk, "site_left_broken": False}), ("site_left_broken as text", {**brk, "site_left_broken": "true"}),
+                    ("deactivate ok", {**brk, "deactivate": "ok"}), ("a degraded verdict", {**brk, "verdict": "degraded"}), ("a works verdict", {**brk, "verdict": "works", "cause": None})):
+        raises("validate_row refuses a bricked row with " + nm, lambda bad=bad: P.validate_row(bad, pins), ValueError)
     for good in (BID, BID + "-dirty", BID + "-a-e0123abcd-wpcli-c89abcdef-wooprimed"):
         check("build id accepted: " + good, bool(P.BUILD_ID_RE.fullmatch(good)), True)
     nr = P.make_row(pl, "a", BID, "2026-12-02", OKS, [ev("boot")], reader_alive=False)
@@ -446,6 +453,8 @@ try:
                         if State.mode == "b-dosql":
                             log("statement-failure", **{"class": "deterministic"})
                         log("php-fatal", msg="Call to undefined function pc_known_bad_this_function_does_not_exist()", file="/app/" + FXFILE, line=25, call="call-1")
+                        if slug in State.hide_links:
+                            State.active.add(slug)  # RULING BRICK test: the fixture's fatal leaves it active with no links (the control cannot be shown as off)
                         return self.send(500, b"There has been a critical error")
                     State.active.add(slug)
                     if slug == "classic-editor" and (State.classic_noise or (State.noise_after is not None and State.acts > State.noise_after)):
@@ -679,15 +688,25 @@ try:
     check("a plugin active at the start of the run is refused", (rc, "not shown as off before the run" in err), (2, True))
 
     # RV2-1653 B1: a plugin that does not leave stops the run, and no row since the last good control is published
-    for what, kw in (("hides its deactivate link", {"hide_links": {"p03"}}), ("ignores the deactivate request", {"stuck": {"p03"}})):
+    # RULING BRICK (#1649): after a `breaks` verdict the not-off result is DATA (the row is published with deactivate fail and site_left_broken true, exit 4); after
+    # any other verdict (here: the deactivate request does nothing, which reads degraded) it stays the integrity stop, exit 3, and that plugin's row is not published.
+    for what, kw, want_rc, want_pub in (("hides its deactivate link (reads breaks)", {"hide_links": {"p03"}}, 4, ["classic-editor", "p03", "pc-known-bad"]),
+                                        ("ignores the deactivate request (reads degraded)", {"stuck": {"p03"}}, 3, ["classic-editor", "pc-known-bad"])):
         for k, v_ in kw.items():
             setattr(State, k, v_)
         rc, out, err, work, *_ = run_main("a", only="p01,p03,p04")
         State.hide_links = set(); State.stuck = set()
         wins = [json.loads(l)["slug"] for l in open(os.path.join(work, "evidence.jsonl"))]
-        check("a plugin that %s: exit 3, thrown-away message" % what, (rc, "thrown away" in err), (3, True))
-        check("  published: only the rows of the good start controls", sorted(r["slug"] for r in rows_of(out)), ["classic-editor", "pc-known-bad"])
+        check("a plugin that %s: exit %d, %s message" % (what, want_rc, "brick" if want_rc == 4 else "thrown-away"), (rc, ("BRICK:" if want_rc == 4 else "thrown away") in err), (want_rc, True))
+        check("  published: %s" % want_pub, sorted(r["slug"] for r in rows_of(out)), want_pub)
         check("  no window ran after it (p04 never ran)", wins, ["classic-editor", "pc-known-bad", "p01", "p03"])
+        brk = [r for r in rows_of(out) if r["slug"] == "p03"]
+        check("  the bricked row carries deactivate fail and site_left_broken true, and only that row", ([(r.get("deactivate"), r.get("site_left_broken"), r["verdict"]) for r in brk], [r for r in rows_of(out) if "site_left_broken" in r and r["slug"] != "p03"]), ([("fail", True, "breaks")] if want_rc == 4 else [], []))
+    # RULING BRICK: a CONTROL that cannot be shown as off is an integrity stop (exit 3), even when it reads breaks (the fixture does, by design); nothing is published
+    State.hide_links = {"pc-known-bad"}
+    rc, out, err, *_ = run_main("a", only="p01")
+    State.hide_links = set()
+    check("a control (pc-known-bad, reads breaks) that hides its deactivate link: exit 3, not 4, nothing published", (rc, "BRICK:" in err, "thrown away" in err, os.path.exists(out)), (3, False, True, False))
     State.stuck = {"classic-editor"}
     rc, out, err, *_ = run_main("a", only="p01")
     State.stuck = set()
@@ -930,6 +949,11 @@ MUTANTS = (
     ("old-fixed-settle", "READER-LAG: the bound is dropped, one read after the fixed settle (the old behaviour)", "tests/plugins/pc_run.py", "deadline = time.time() + bound", "deadline = 0"),
     ("read-before-liveness", "READER-LAG: the window is read whether or not liveness passed", "tests/plugins/pc_run.py", "                if alive:\n                    got = events_fn(t0, t1)", "                got = events_fn(t0, t1)"),
     ("floor-gone", "READER-LAG: --live accepts a poll bound under 120 s", "tests/plugins/pc_run.py", "(a.live and bound < LIVE_POLL_FLOOR)", "False"),
+    ("brick-any-verdict", "RULING BRICK: a not-off plugin that did not read breaks is published and exits 4", "tests/plugins/pc_run.py", 'and e.row["verdict"] == "breaks":', "and True:"),
+    ("brick-row-dropped", "RULING BRICK: the bricked plugin row is not published", "tests/plugins/pc_run.py", 'return finish(4, [{**e.row, "deactivate": "fail", "site_left_broken": True}])', "return finish(4)"),
+    ("brick-control", "RULING BRICK: a control that cannot be shown as off exits 4 as data", "tests/plugins/pc_run.py", "if e.row is not None and str(e) not in CONTROLS and", "if e.row is not None and"),
+    ("brick-exit-3", "RULING BRICK: the bricked row exits 3 (the old stop)", "tests/plugins/pc_run.py", "return finish(4, [{**e.row,", "return finish(3, [{**e.row,"),
+    ("brick-columns-loose", "RULING BRICK: validate_row takes site_left_broken with any verdict", "tests/plugins/pc_lib.py", 'row["site_left_broken"] is True and row.get("verdict") == "breaks"', 'row["site_left_broken"] is True'),
     ("base-stray", "an active base plugin is still stray", "tests/plugins/pc_run.py", "if s not in CONTROLS and s not in keep_on]", "if s not in CONTROLS]"),
 )
 if not os.environ.get("PC_NO_MUTANTS"):

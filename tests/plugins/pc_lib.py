@@ -231,6 +231,9 @@ class Resources:
 
 # ---- rows ---------------------------------------------------------------------------------------------------------
 ROW_COLUMNS = ("slug", "version", "group", "tier", "build_id", "date", "verdict", "cause", "feature", "events")
+# RULING BRICK (#1649): a plugin whose activation left the site unable to show it off is DATA. Its row, and ONLY its row, carries these two extra
+# columns, both or neither: deactivate "fail" and site_left_broken true, and only with the verdict breaks.
+BRICK_COLUMNS = ("deactivate", "site_left_broken")
 # bin/build-id.sh: <12 hex sha>, then -dirty, -a, -wpcli, -wooprimed, -e<8 hex>, -c<8 hex> in that order (any subset).
 BUILD_ID_RE = re.compile(r"[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?")
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -276,8 +279,10 @@ def validate_row(row, pins):
     exactly ROW_COLUMNS. pins: {slug: {"version", ...}}. No field is free text."""
     def bad(why):
         raise ValueError("row refused: " + why)
-    if not isinstance(row, dict) or sorted(row) != sorted(ROW_COLUMNS):
+    if not isinstance(row, dict) or sorted(row) not in (sorted(ROW_COLUMNS), sorted(ROW_COLUMNS + BRICK_COLUMNS)):
         bad("columns")
+    if "site_left_broken" in row and not (row["deactivate"] == "fail" and row["site_left_broken"] is True and row.get("verdict") == "breaks"):
+        bad("a bricked row is deactivate fail, site_left_broken true and breaks")
     s, v = row["slug"], row["version"]
     if not (isinstance(s, str) and SLUG_RE.fullmatch(s) and s in pins):
         bad("slug is not a pinned plugin")
