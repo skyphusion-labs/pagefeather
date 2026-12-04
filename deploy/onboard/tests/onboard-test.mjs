@@ -174,6 +174,17 @@ await ok('planetscale: CF-sign, pscale create, direct host, SQL_MODE set, signat
     && dbCreate.args.includes('--cloudflare-billing') && sig.signature === 'sig'
     && noSecret(io, r, 'psSecretPW');
 });
+await ok('planetscale: create WAITS for a ready database before the password, and the password names the org (ps1204)', async () => {
+  const fetchImpl = fakeFetch(cfHandler);
+  const run = psRun();
+  const io = makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'site-db' }, fetchImpl, run });
+  await onboard('planetscale', io);
+  const iCreate = run.calls.findIndex((c) => c.cmd === 'pscale' && c.args[0] === 'database' && c.args[1] === 'create');
+  const iPw = run.calls.findIndex((c) => c.cmd === 'pscale' && c.args[0] === 'password');
+  const pw = run.calls[iPw];
+  return iCreate >= 0 && iPw > iCreate && run.calls[iCreate].args.includes('--wait')
+    && pw.args.includes('--org') && pw.args[pw.args.indexOf('--org') + 1] === 'org';
+});
 await ok('planetscale DEFAULT (ps1204, #1707): no PS_REGION gives us-east, the direct us-east host, never the anycast host', async () => {
   const fetchImpl = fakeFetch(cfHandler);
   const run = psRun();

@@ -180,14 +180,16 @@ async function resolvePlanetscale(io) {
     { fetchImpl: io.fetchImpl });
   if (!sigRes.ok || !sigRes.result) throw opError('createDatabaseSignature', 'planetScale', sigRes);
   const signaturePayload = JSON.stringify(sigRes.result); // { account_id, timestamp, signature }
-  // 2. pscale database create, signature piped on stdin (@-).
+  // 2. pscale database create, signature piped on stdin (@-). --wait: the password and the
+  //    Hyperdrive config need a ready database; without it Hyperdrive's connect test fails with
+  //    "vtgate connection error: no endpoints" (measured by the lead, ps1204, 2026-12-04).
   log(`pscale: database create ${db} (org ${org}, region ${region}, ${clusterSize}, CF-billed)`);
   const create = await run('pscale', ['database', 'create', db, '--org', org, '--region', region,
-    '--cluster-size', clusterSize, '--cloudflare-billing', '@-', '--format', 'json'], { input: signaturePayload });
+    '--cluster-size', clusterSize, '--cloudflare-billing', '@-', '--wait', '--format', 'json'], { input: signaturePayload });
   if (create.code !== 0) throw new Error(`pscale database create failed (code ${create.code}): ${create.stderr.trim()}`);
   // 3. Branch password for the Hyperdrive origin.
   log(`pscale: password create ${db} main ${pwName}`);
-  const pw = await run('pscale', ['password', 'create', db, 'main', pwName, '--format', 'json']);
+  const pw = await run('pscale', ['password', 'create', db, 'main', pwName, '--org', org, '--format', 'json']);
   if (pw.code !== 0) throw new Error(`pscale password create failed (code ${pw.code}): ${pw.stderr.trim()}`);
   let creds;
   try { creds = JSON.parse(pw.stdout); } catch { throw new Error('pscale password create did not return JSON'); }
