@@ -30,7 +30,7 @@ We run the official WordPress and WooCommerce test suites against every way of r
 | --- | --- | --- | --- | --- | --- |
 | stock | stock wp-env (Docker, WP 7.1.5), no Pagefeather | 22 of 22 | 224 of 229 | 211 of 214 | reference |
 | approach A | Paid (approach A, Hyperdrive) | 22 of 22 | 219 of 229 | 214 of 214 | 2 suite; 6 latency; 2 unexplained; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
-| WfP b-dosql | Paid (WfP, b-dosql) | 19 of 22 | 82 of 229 | 240 of 244 | ours (data loss); 11 suite; 15 latency; 41 unexplained; [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
+| WfP b-dosql | Paid (WfP, b-dosql) | 19 of 22 | 82 of 229 | 240 of 244 | 63 ours (data loss); 11 suite; 15 latency; 41 unexplained; [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
 | WfP kind a | Paid (WfP, kind a) | 21 of 22 | 196 of 229 | 214 of 214 | 6 suite; 19 latency; 1 unexplained; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
 
 Passed tests of expected, per suite. Stock: run #1558, 2026-11-30; Pagefeather: run #1682, 2026-12-04, build 22d24a59. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/bl1203/README.md).

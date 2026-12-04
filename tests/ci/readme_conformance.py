@@ -95,7 +95,7 @@ def cell(result):
 
 
 CLASS_NAMES = {"SUITE": "suite", "LATENCY": "latency", "NOT REPRODUCED": "not reproduced", "OPEN": "unexplained"}
-CLASS_ALT = "SUITE|LATENCY|NOT REPRODUCED|OPEN"
+CLASS_ALT = "SUITE|LATENCY|NOT REPRODUCED|OPEN|OURS(?!-new)"
 # "N CLASS", "All N are CLASS", "The one failure (...) is CLASS" (a row with one or all failures named in prose).
 COUNTS = (re.compile(r"(\d+) (%s)\b" % CLASS_ALT), re.compile(r"All (\d+) are (%s)\b" % CLASS_ALT),
           re.compile(r"The one failure[^:]*? is (%s)\b" % CLASS_ALT))
@@ -121,7 +121,9 @@ def notes(rows, skip_issues=()):
             if "#" + i not in skip_issues and i not in issues:
                 issues.append(i)
     parts = []
-    if ours:
+    if classes.get("OURS"):
+        parts.append("%d ours (data loss)" % classes["OURS"])
+    elif ours:
         parts.append("ours (data loss)")
     for k in ("SUITE", "LATENCY", "OPEN", "NOT REPRODUCED"):
         if k in classes:

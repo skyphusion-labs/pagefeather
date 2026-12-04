@@ -124,5 +124,19 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     ok("multi: a listed run with no rows exits 2", rc == 2)
 
+# The OURS count leads the class cell: "All 3 are OURS" (wp) and "60 OURS" (wc) add to "63 ours (data loss)".
+OURS_RES = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #4 stock wp | stock | 2026-01-01 | n/a | x | **5 of 5 expected, 0 unexpected** |
+| #4 bd wp | Paid (bd) | 2026-01-01 | 4 | x | **2 expected, 3 unexpected of 5**. All 3 are OURS (#1572). |
+| #4 bd wc | Paid (bd) | 2026-01-01 | 4 | x | **1 expected, 9 unexpected of 10**. 60 OURS (#1572), 15 LATENCY (#1078), 39 OPEN, 11 SUITE; 0 OURS-new. |
+"""
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(OURS_RES)
+    open(os.path.join(d, "R.md"), "w").write(README.replace("#9", "#4"))
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("ours: the OURS count (3 + 60) leads the class cell", "| 63 ours (data loss); 11 suite; 15 latency; 39 unexplained;" in got)
+
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)
