@@ -240,3 +240,27 @@ WfP b-dosql wc, the 125 failing tests:
 | create-page.spec.ts | can create new page | full pass; isolated pass/pass/pass | 09:22:24Z | /favicon.ico 2447 ms | 1/0/0 | OURS (#1572: write-loss event in the window) |
 | create-post.spec.ts | can create new post | full pass; isolated n/a/n/a/n/a | 09:22:40Z | /wp-json/wp/v2/posts 80 ms | 0/0/0 | OPEN: no write-loss and no slow request, one run, no repeat |
 | post-comments.spec.ts | logged-in customer can comment on a post | full pass; isolated n/a/n/a/n/a | 09:23:04Z | /wp-json/wp/v2/posts 80 ms | 0/0/0 | OPEN: no write-loss and no slow request, one run, no repeat |
+
+
+---
+
+# Repeats (BL1203-REPEATS): approach A wp and WfP b-dosql wc-api
+
+2026-12-04, one repeat each of the two cells that did not run above, in parallel on two boxes (run names `bl1203ar-appa2`, `bl1203dr-bdosql2`), same main `22d24a59`, same job, Chrome 156.0.8078.4. Raw: `appa-repeat/` and `bdosql-repeat/` (same layout as `appa/`). Finalize scans: 15 files and 16 files, 0 findings; the laptop `scan.py check` repeated with the control first (control ok) and a planted real value in a copy of `job.log` was found each time. The three site names of the job are distinct and carry bl1203; the two arms not in ARMS got never-added names (`bl1203au`, `bl1203av`; `bl1203du`, `bl1203dv`) and the job logged "arm ... is not in ARMS: site ... is not added" for each.
+
+## Approach A wp (site `bl1203ar`, the sample store preloaded into `pfa_bl1203a` by the lead): 22 expected, 0 unexpected of 22
+
+Window 10:28:13Z to 10:34:40Z. Stock 22 of 22 (#1558 stock). The deploy, the grants guard (reaches `pfa_bl1203a` only) and the preloaded-store check (Store API 2,609) passed as before, then the seed ran (10:26:56Z to 10:28:07Z) and the suite finished 22 of 22. No failing test, so nothing to classify. Teardown state read-back HTTP 404 (job and laptop).
+
+**What the first run's 503 was.** From the Workers Logs of the removed `bl1203aa` (08:09:28Z to 08:09:55Z): after `POST /wp-login.php` answered 302 a request queued on the PHP lock (`php-lock queued` 08:09:35Z); 13 s later the engine logged `stuck-released` and `shed, why: stuck`, the "site is busy" 503. The request that held the lock never finished, so it has no `perf` line and its identity is not in the logs; the hang's cause is not established. It did not recur in this run. This is one observation each way: the first run lost the arm to a lock shed, the repeat passed.
+
+## WfP b-dosql wc-api (site `bl1203dr`, a fresh site, `PF_TIER=WfP`): 240 expected, 2 unexpected, 2 skipped of 244
+
+Window 10:28:53Z to 10:33:41Z (the first run's wc-api arm was refused by the job's check-state, an admin 500). Stock 211 of 214 (the 30 `[Hyperdrive]` tests are included on WfP, BL1681-ANSWER, so 244). wc1202g (Chrome 152) had 193 of 244 on this tier.
+
+| spec | test | stock | window start | slowest server request | write-loss/memory-reset/php-fatal events | class |
+| --- | --- | --- | --- | --- | --- | --- |
+| coupons.test.ts | can add coupon to an order | pass (ev1130 stock-wc-api) | 10:29:24Z | /wp-json/wc/v3/coupons/23 1532 ms | 0/0/0 | OPEN: the server answered 500 (expected 201), no slow request of 2 s or more, no marker event, one run, no repeat |
+| product-list.test.ts | before / after | not in stock results | 10:31:06Z | /wp-json/wc/v3/products/45 455 ms | 0/0/0 | OPEN: expected 4 products, received 5; no slow request, no marker event, one run, no repeat |
+
+The 2 skipped are `product-list.test.ts` "rating (asc)" and "popularity (asc)", the tests that follow "before / after" in that spec. 0 OURS (#1572) here: no failing window holds a `write-loss`, `memory-reset` or `php-fatal` event. Classification is at the same limit as above: one run.
