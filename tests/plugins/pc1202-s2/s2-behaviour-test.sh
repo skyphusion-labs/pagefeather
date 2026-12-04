@@ -160,6 +160,13 @@ run_stage() {  # run_stage <dir> <tgz> [rm|chown]: the REAL stage block, called 
 run_hosts() {  # run_hosts <dir> <tier, unused: one rule on both tiers> <value> [app dir]: the REAL httpallow block; prints the status of http_allow_ok with the default read from http-allow.mjs
   ( set -uo pipefail; APP=${4:-$SPK}; eval "$(extract "$1/pc1202-s2-job.sh" httpallow)"; def=$(default_http_allow) || def=""; http_allow_ok "$3" "$def"; echo $? )
 }
+run_bind() {  # run_bind <dir> <function> <file text or NOFILE>: the REAL bindread block over a made reply; prints the status, or for http_allow_read what it prints
+  ( set -uo pipefail; rm -f "$T/br.json"; [ "$3" = NOFILE ] || printf '%s' "$3" > "$T/br.json"; eval "$(extract "$1/pc1202-s2-job.sh" bindread)"
+    if [ "$2" = http_allow_read ]; then "$2" "$T/br.json" 2> /dev/null; else "$2" "$T/br.json"; echo $?; fi )
+}
+run_fetch() {  # run_fetch <dir> <log text or NOFILE>: the status of the REAL fetch_absent_ok on a made deploy log
+  ( set -uo pipefail; rm -f "$T/fl.log"; [ "$2" = NOFILE ] || printf '%b' "$2" > "$T/fl.log"; eval "$(extract "$1/pc1202-s2-job.sh" fetchcheck)"; fetch_absent_ok "$T/fl.log"; echo $? )
+}
 run_plain() { ( eval "$(extract "$1/pc1202-s2-job.sh" plainguard)"; plain_guard "$2" "$3"; echo $? ); }
 run_rb() {  # run_rb <dir> <live id> <front code> <want id>: the REAL rbread block over a shimmed live site
   ( set -uo pipefail; RB_SLEEP=0; LIVE=$2; FRONT=$3; live_id() { printf '%s' "$LIVE"; }; front_code() { printf '%s' "$FRONT"; }; eval "$(extract "$1/pc1202-s2-job.sh" rbread)"; rolled_back_ok "$4"; echo $? )
@@ -320,6 +327,7 @@ suite_s2e() {  # ernst RV7-ONE: B1 to B4, S1, S2 and the ALLOW_PLAIN_BUILD guard
   g=$(run_hosts "$D" b "*");                       [ "$g" != 0 ] || echo "FAIL http_allow_ok: tier b with * was accepted"
   g=$(run_hosts "$D" b "");                        [ "$g" != 0 ] || echo "FAIL http_allow_ok: tier b with an EMPTY list (denies every host) was accepted"
   g=$(run_hosts "$D" b "$hd" /nonexistent-app);    [ "$g" != 0 ] || echo "FAIL http_allow_ok: tier b with an unreadable default was accepted"
+  g=$(run_hosts "$D" b "" /nonexistent-app);      [ "$g" != 0 ] || echo "FAIL http_allow_ok: an EMPTY value with an UNREADABLE (empty) default was accepted (\"\" = \"\")"
   mkdir -p "$T/ha-app"; sed "s/\.wordpress\.org,\.woocommerce\.com,\.gravatar\.com/.changed.example,.other.example/" "$SPK/http-allow.mjs" > "$T/ha-app/http-allow.mjs"
   g=$(run_hosts "$D" b ".changed.example,.other.example" "$T/ha-app"); [ "$g" = 0 ] || echo "FAIL http_allow_ok: the default is not read from http-allow.mjs (a changed file must change what is accepted): want 0 got $g"
   g=$(run_hosts "$D" b "$hd" "$T/ha-app");                              [ "$g" != 0 ] || echo "FAIL http_allow_ok: the old default was accepted after the code changed it"
@@ -361,6 +369,37 @@ b = open(good, "rb").read(); open(cut, "wb").write(b[: len(b) * 6 // 10])' "$T/s
   g=$(run_rows "$D" "$rc" p1);              [ "$g" != 0 ] || echo "FAIL S2 rows_ok: a file of control rows only was accepted"
 }
 
+suite_sweep() {  # the "absent only" sweep: every absence is read from a reply that is first shown to be a real one (a fixture of the real reply shape, deploy/wfp/bindings.py listed())
+  local g sp='{"name":"SPIKE_TOKEN","type":"secret_text"}' sn='{"name":"SITE_NAME","type":"plain_text","text":"s"}' hh='{"name":"HTTP_ALLOW_HOSTS","type":"plain_text","text":"x.org"}' mf='{"name":"MAIL_FROM","type":"plain_text","text":"a@b.c"}' nl=$'\n'
+  local good="{\"result\":[$sp,$sn],\"success\":true}"
+  # bindings_read_ok: a real reply holds a result ARRAY with SPIKE_TOKEN once
+  g=$(run_bind "$D" bindings_read_ok "$good");                                  [ "$g" = 0 ] || echo "FAIL bindings_read_ok: a real reply: want 0 got $g"
+  for k in '{"result":[],"success":true}' '{"result":null,"success":false,"errors":[{"code":10000}]}' '{}' '' 'garbage[1,2' "{\"result\":[$sn]}" "{\"result\":{\"x\":$sp}}" "{\"result\":[$sp,$sp]}"; do
+    g=$(run_bind "$D" bindings_read_ok "$k"); [ "$g" != 0 ] || echo "FAIL bindings_read_ok: an empty, error, odd or doubled reply was accepted as real: '$k'"; done
+  g=$(run_bind "$D" bindings_read_ok NOFILE); [ "$g" != 0 ] || echo "FAIL bindings_read_ok: no reply file was accepted"
+  # http_allow_read: absent only when the binding is not there; a binding without a text value is NOT absent
+  g=$(run_bind "$D" http_allow_read "$good");                                   [ "$g" = "absent (engine default)" ] || echo "FAIL http_allow_read: no binding: want absent got '$g'"
+  g=$(run_bind "$D" http_allow_read "{\"result\":[$sp,$hh]}");                  [ "$g" = "x.org" ] || echo "FAIL http_allow_read: the text value: got '$g'"
+  g=$(run_bind "$D" http_allow_read "{\"result\":[$sp,{\"name\":\"HTTP_ALLOW_HOSTS\",\"type\":\"secret_text\"}]}"); [ "$g" = "set, no text value" ] || echo "FAIL http_allow_read: a binding with no text value read as '$g', not as set"
+  g=$(run_bind "$D" http_allow_read "{\"result\":[$sp,$hh,$hh]}");              [ "$g" = "set more than once" ] || echo "FAIL http_allow_read: a doubled binding read as '$g'"
+  # mail_from_absent
+  g=$(run_bind "$D" mail_from_absent "$good");                                  [ "$g" = 0 ] || echo "FAIL mail_from_absent: no MAIL_FROM: want 0 got $g"
+  g=$(run_bind "$D" mail_from_absent "{\"result\":[$sp,$mf]}");                 [ "$g" != 0 ] || echo "FAIL mail_from_absent: MAIL_FROM set (plain_text) was accepted"
+  g=$(run_bind "$D" mail_from_absent "{\"result\":[$sp,{\"name\":\"MAIL_FROM\",\"type\":\"secret_text\"}]}"); [ "$g" != 0 ] || echo "FAIL mail_from_absent: MAIL_FROM set (secret_text) was accepted"
+  # forbidden_ok: the real shape of the bindings.py output of a tier (s2e, 2026-12-03: assets, PHP_RUNTIME, images, kv OC_KV, send_email EMAIL, plain and secret text)
+  fbfile() { printf '{"sites":{"s":{"user":[\n   "assets ASSETS",\n   "durable_object_namespace PHP_RUNTIME",\n   "kv_namespace OC_KV",\n%s   "send_email EMAIL"\n  ]}}}' "${1-}"; }
+  g=$(run_bind "$D" forbidden_ok "$(fbfile)"); [ "$g" = 0 ] || echo "FAIL forbidden_ok: the real tier shape (send_email and kv_namespace are allowed): want 0 got $g"
+  for t in "browser BROWSER" "ai AI" "queue Q" "analytics_engine AE" "vectorize V"; do
+    g=$(run_bind "$D" forbidden_ok "$(fbfile "   \"$t\",$nl")"); [ "$g" != 0 ] || echo "FAIL forbidden_ok: the type '$t' was accepted"; done
+  g=$(run_bind "$D" forbidden_ok '{"sites":{"s":{"user":["assets ASSETS"]}}}'); [ "$g" != 0 ] || echo "FAIL forbidden_ok: a file without the PHP_RUNTIME control was accepted (an empty read has no forbidden type either)"
+  g=$(run_bind "$D" forbidden_ok ''); [ "$g" != 0 ] || echo "FAIL forbidden_ok: an empty file was accepted"
+  g=$(run_bind "$D" forbidden_ok NOFILE); [ "$g" != 0 ] || echo "FAIL forbidden_ok: no file was accepted"
+  # fetch_absent_ok: absence of a fetch.sh line counts only in a real deploy log
+  g=$(run_fetch "$D" 'site pc1202b: remote packs OPCACHE_REMOTE=1\nsite pc1202b: up\n'); [ "$g" = 0 ] || echo "FAIL fetch_absent_ok: a real log with no fetch.sh: want 0 got $g"
+  g=$(run_fetch "$D" 'site pc1202b: up\n  ./fetch.sh run\n');                      [ "$g" = 1 ] || echo "FAIL fetch_absent_ok: a fetch.sh line: want 1 got $g"
+  for k in NOFILE '' 'error: no such command\n' '  ./fetch.sh run\n'; do g=$(run_fetch "$D" "$k"); [ "$g" = 2 ] || echo "FAIL fetch_absent_ok: a missing, empty or non-deploy log '$k': want 2 got $g"; done
+}
+
 suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   local D=$1 k want got
   for k in "clean 0" "symlink-first 31" "hardlink-first 31" "outside-first 33" "dotdot-first 32"; do set -- $k
@@ -385,6 +424,7 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
     got=$(run_packs "$D" "$1"); [ "$got" = "$2" ] || echo "FAIL packs_check $1: want $2 got $got"; done
   suite_bid
   suite_a
+  suite_sweep
 }
 
 out=$(suite "$D"); [ -z "$out" ] && ok "every behaviour check holds on the real scripts (the control run is GREEN)" || bad "$out"
@@ -493,6 +533,24 @@ mutant H-empty-default-ok     $J '[ -n "$2" ] && [ "$1" = "$2" ]' '[ "$1" = "$2"
 mutant H-default-typed        $J 'default_http_allow() { env -u HTTP_ALLOW_HOSTS node "$APP/http-allow.mjs"; }' "default_http_allow() { printf '%s' '.wordpress.org,.woocommerce.com,.gravatar.com'; }"
 mutant H-default-never        $J '[ -n "$2" ] && [ "$1" = "$2" ]' 'false'
 mutant H-absent-unchecked     $J '[ "$1" = "absent (engine default)" ] && return 0' ':'
+mutant BR-control-dropped     $J ' and ([.result[] | select(.name == "SPIKE_TOKEN")] | length == 1)' ''
+mutant BR-array-unchecked     $J '(.result | type == "array") and ' ''
+mutant BR-spike-once-only     $J 'select(.name == "SPIKE_TOKEN")] | length == 1' 'select(.name == "SPIKE_TOKEN")] | length >= 1'
+mutant BR-read-unchecked      $J 'bindings_read_ok() { jq -e' 'bindings_read_ok() { return 0; jq -e'
+mutant HR-secret-reads-absent $J '(.[0].text // "set, no text value")' '(.[0].text // "absent (engine default)")'
+mutant HR-doubled-ignored     $J 'elif length == 1 then (.[0].text // "set, no text value") else "set more than once" end' 'else (.[0].text // "set, no text value") end'
+mutant HR-always-absent       $J 'if length == 0 then "absent (engine default)"' 'if true then "absent (engine default)"'
+mutant HR-name-typo           $J 'select(.name == "HTTP_ALLOW_HOSTS")' 'select(.name == "HTTP_ALLOW_HOST")'
+mutant M-mail-ignored         $J 'mail_from_absent() { jq -e' 'mail_from_absent() { return 0; jq -e'
+mutant M-mail-name-typo       $J 'select(.name == "MAIL_FROM")' 'select(.name == "MAIL_FROMX")'
+mutant F-no-browser           $J '"(browser|ai|queue|analytics_engine|vectorize) ' '"(ai|queue|analytics_engine|vectorize) '
+mutant F-no-ai                $J '"(browser|ai|queue|analytics_engine|vectorize) ' '"(browser|queue|analytics_engine|vectorize) '
+mutant F-no-queue             $J '"(browser|ai|queue|analytics_engine|vectorize) ' '"(browser|ai|analytics_engine|vectorize) '
+mutant F-no-analytics         $J '"(browser|ai|queue|analytics_engine|vectorize) ' '"(browser|ai|queue|vectorize) '
+mutant F-no-vectorize         $J '"(browser|ai|queue|analytics_engine|vectorize) ' '"(browser|ai|queue|analytics_engine) '
+mutant F-control-dropped      $J "PHP_RUNTIME\"' \"\$1\" || return 1" "PHP_RUNTIME\"' \"\$1\" || true"
+mutant FA-fetch-unchecked     $J "if grep -q 'fetch.sh' \"\$1\"; then return 1; fi" ':'
+mutant FA-real-log-unchecked  $J "grep -Eq '^site [A-Za-z0-9_-]+: ' \"\$1\" 2> /dev/null || return 2" ':'
 mutant PB-guard-site-any        $J 'case ${1-} in pc1202a|pc1202b) ;; *) return 43 ;; esac;' 'case ${1-} in *) ;; esac;'
 mutant PB-guard-build-any       $J '[ "${2-}" = 0 ] || return 43;' ''
 mutant S1-cache-shipped       $U 'tar -C "$APP" --exclude=build/cache -czf' 'tar -C "$APP" -czf'

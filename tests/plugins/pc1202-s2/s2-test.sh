@@ -87,6 +87,14 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   grep -q 'FAILED on its first add' "$d/pc1202-s2-job.sh" || echo "job: a failed first add (tier b) does not stop the job"
   grep -q 'build-\$TIER-\$slug.tgz' "$d/pc1202-s2-job.sh" || echo "job: one tarball per plugin is not read"
   grep -q 'pc_deploy_row.py' "$d/pc1202-s2-job.sh" || echo "job: a failed deploy has no row"
+  # the "absent only" sweep: each absence is read from a reply shown to be real; the job never claims "no mail binding" (every site carries EMAIL send_email); links in a fixed order
+  grep -q 'fetch_absent_ok "\$O/deploy-\$slug.log" ||' "$d/pc1202-s2-job.sh" || echo "job: the deploy log is not checked with fetch_absent_ok"
+  grep -q 'forbidden_ok "\$O/bindings-\$s.json" ||' "$d/pc1202-s2-job.sh" || echo "job: check_bindings does not use forbidden_ok"
+  grep -q 'bindings_read_ok "\$B" ||' "$d/pc1202-s2-job.sh" || echo "job: check_bindings does not prove the bindings reply is real"
+  grep -q 'http_allow_read "\$B" >' "$d/pc1202-s2-job.sh" || echo "job: HTTP_ALLOW_HOSTS is not read with http_allow_read"
+  grep -q 'mail_from_absent "\$B" ||' "$d/pc1202-s2-job.sh" || echo "job: MAIL_FROM is not checked with mail_from_absent"
+  grep -n 'no mail' "$d/pc1202-s2-job.sh" | sed 's/^/job claims no mail binding: /'
+  grep -q 'done < <(find "\$d" -type l -print0 | LC_ALL=C sort -z)' "$u" || echo "untrusted: deref_links does not take the links in a fixed order"
   if [ -f "$LIBROOT/deploy/wfp/lib.sh" ] && [ -f "$LIBROOT/deploy/a-settings.sh" ]; then
     [ -n "$(tokorder "$LIBROOT/deploy/wfp/lib.sh" build_dosql './prepare.sh|./build.sh >|./opcache.sh >|remote_pack_build "')" ] && [ -n "$(tokorder "$LIBROOT/deploy/a-settings.sh" a_build_primed './opcache-a.sh|a_opcache_count|opcache-remote.py|site-remote.py')" ] || echo "drift: the real functions were not found (a comparison of two empty lists proves nothing)"
     [ "$(tokorder "$LIBROOT/deploy/wfp/lib.sh" build_dosql './prepare.sh|./build.sh >|./opcache.sh >|remote_pack_build "')" = "$(tokorder "$u" build_b './prepare.sh|./build.sh >|./opcache.sh >|remote_pack_build "')" ] || echo "drift: build_b does not keep the order of build_dosql"
@@ -176,5 +184,13 @@ plant pc1202-s2-job.sh 's/FAILED on its first add/failed early/' "a failed first
 plant pc1202-s2-job.sh 's/build-\$TIER-\$slug.tgz/build-$TIER.tgz/g' "one tarball per plugin is not read"
 plant pc1202-s2-job.sh 's/pc_deploy_row.py/pc_deploy_rowx.py/' "a failed deploy has no row"
 plant pc1202-s2-untrusted.sh 's/--exclude=build\/cache //' "deref_links does not run before the tarball"
+plant pc1202-s2-job.sh 's/fetch_absent_ok "\$O/fetch_absent_okk "$O/' "the deploy log is not checked with fetch_absent_ok"
+plant pc1202-s2-job.sh 's/forbidden_ok "\$O/forbidden_okk "$O/' "check_bindings does not use forbidden_ok"
+plant pc1202-s2-job.sh 's/bindings_read_ok "\$B" ||/bindings_read_ok "$B"; :/' "does not prove the bindings reply is real"
+plant pc1202-s2-job.sh 's/http_allow_read "\$B" >/http_allow_readd "$B" >/' "not read with http_allow_read"
+plant pc1202-s2-job.sh 's/mail_from_absent "\$B" ||/mail_from_absent "$B"; :/' "MAIL_FROM is not checked with mail_from_absent"
+plant pc1202-s2-job.sh '$a\
+# there is no mail binding here' "job claims no mail binding"
+plant pc1202-s2-untrusted.sh 's/ | LC_ALL=C sort -z)/)/' "deref_links does not take the links in a fixed order"
 echo "$fails failing check(s)"
 exit $((fails > 0))
