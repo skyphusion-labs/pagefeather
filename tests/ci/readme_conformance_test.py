@@ -41,12 +41,12 @@ with tempfile.TemporaryDirectory() as d:
     text = open(os.path.join(d, "R.md")).read()
     ok("the generator rewrites the block", rc == 0 and "old\n" not in text)
     ok("text outside the markers is kept", text.startswith("# T\n\n") and text.endswith("<!-- conformance:end -->\n\ntail\n"))
-    ok("stock comes first and reads as reference", "| stock | stock | 5 of 5 | not run | not run | reference |" in text)
+    ok("stock comes first and reads as reference", "| stock | stock | 5 of 5 | not measured | not measured | reference |" in text)
     ok("both count spellings become N of T", "| tierx | Paid (x) | 4 of 5 |" in text)
-    ok("a STOP row reads not measured for both suites it names", "| tiery | Paid (y) | not run | not measured | not measured |" in text)
+    ok("a STOP row reads not measured for both suites it names", "| tiery | Paid (y) | not measured | not measured | not measured |" in text)
     ok("classes and our issues are linked", "1 latency" in text and "issues/1078)" in text and "ours (data loss)" in text and "issues/1572)" in text)
     ok("rows of another run are left out", "other" not in text)
-    ok("build, engine and pins are read from the rows", "Build 1234567, engine 89abcde" in text and "wp-dev abc1234 (WP 9.9)" in text)
+    ok("the run, its date and build are read from the rows", "Pagefeather: run #9, 2026-01-02, build 1234567" in text and "Stock: run #9" not in text)
     rc, out = run(d, "--check")
     ok("--check is GREEN after the rewrite", rc == 0)
     open(os.path.join(d, "R.md"), "w").write(text.replace("4 of 5", "5 of 5"))
@@ -88,6 +88,41 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(d, "res.md"), "w").write(RES)
     rc, out = run(d)
     ok("limit: a limit block with no rows exits 2", rc == 2)
+
+# bl1203 (#1683): several runs in one block. Stock from the older run, the rest from the newer run; a `, repeat` row
+# is the cell; a NOT RUN row, or no row, reads "not measured"; M comes from the row as given; a zero OURS is not ours.
+MULTI = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #5 stock wp | stock | 2026-01-01 | n/a | x | **5 of 5 expected, 0 unexpected**, skipped 0. |
+| #5 stock wc-api | stock | 2026-01-01 | n/a | x | **7 of 8 expected, 1 unexpected** |
+| #5 old wp | Paid (old) | 2026-01-01 | 4 | Main aaaaaaa | **1 expected, 4 unexpected of 5**. 4 OURS (#5000). |
+| #6 old wp | Paid (old) | 2026-01-02 | 4 | Main bbbbbbb | **NOT RUN, no result.** The seed refused. |
+| #6 old wp, repeat | Paid (old) | 2026-01-03 | 4 | Main ccccccc | **5 expected, 0 unexpected of 5**, skipped 0. 0 OURS. |
+| #6 old wc-api | Paid (old) | 2026-01-02 | 4 | Main bbbbbbb | **240 expected, 2 unexpected, 2 skipped of 244.** Stock 7 of 8 (#5 stock). 2 OPEN. Raw: `docs/results-raw/bl1203/old/`. |
+| #6 new wp | Paid (new) | 2026-01-02 | 4 | Main bbbbbbb | **NOT RUN, no result.** |
+"""
+MULTI_README = "# T\n\n<!-- conformance:begin run=#5,#6 -->\nold\n<!-- conformance:end -->\n"
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(MULTI)
+    open(os.path.join(d, "R.md"), "w").write(MULTI_README)
+    rc, out = run(d, "--check")
+    ok("multi: --check is RED on a stale block", rc == 1)
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("multi: stock cells come from the older run", "| stock | stock | 5 of 5 | not measured | 7 of 8 | reference |" in got)
+    ok("multi: the repeat row is the cell, over the NOT RUN first row", "| old | Paid (old) | 5 of 5 | not measured | 240 of 244 |" in got)
+    ok("multi: M is the row's own total and a zero OURS is not ours", "240 of 244" in got and "ours (data loss)" not in got and "2 unexplained" in got)
+    ok("multi: a NOT RUN row with no repeat reads not measured", "| new | Paid (new) | not measured | not measured | not measured | none |" in got)
+    ok("multi: the older run's own rows are not used where a newer run has the tier", "1 of 5" not in got and "#5000" not in got)
+    ok("multi: the line names both runs and links the classification", "Stock: run #5, 2026-01-01" in got and "Pagefeather: run #6" in got and "build ccccccc" not in got and "[classification](docs/results-raw/bl1203/README.md)" in got)
+    rc, out = run(d, "--check")
+    ok("multi: --check is GREEN after the rewrite", rc == 0)
+    open(os.path.join(d, "R.md"), "w").write(got.replace("240 of 244", "244 of 244"))
+    rc, out = run(d, "--check")
+    ok("multi: a hand edit of a cell fails --check", rc == 1)
+    open(os.path.join(d, "R.md"), "w").write(MULTI_README.replace("#5,#6", "#5,#4"))
+    rc, out = run(d)
+    ok("multi: a listed run with no rows exits 2", rc == 2)
 
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)
