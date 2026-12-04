@@ -5,6 +5,8 @@
 # Every guard then gets a MUTANT (one real edit in a copy of the scripts) that must turn the suite RED, and the unmutated copy must stay
 # GREEN. Limit, stated: this proves the shell logic on this machine, not GNU tar or unzip on Ubuntu, a real MySQL, or the live sites.
 #   bash tests/plugins/pc1202-s2/s2-behaviour-test.sh [dir]
+# shellcheck disable=SC2034,SC1007
+# (SC2034: the variables a subshell sets are read by the function text eval'd from the script under test; SC1007: `VAR= cmd` sets an EMPTY value on purpose, as a case)
 set -u
 D=${1:-$(cd "$(dirname "$0")" && pwd)}
 SPK=$(cd "$(dirname "$0")/../../../spikes/b2-wordpress" && pwd)   # the real http-allow.mjs, also for the mutant copies
@@ -166,6 +168,13 @@ run_bind() {  # run_bind <dir> <function> <file text or NOFILE>: the REAL bindre
 }
 run_fetch() {  # run_fetch <dir> <log text or NOFILE>: the status of the REAL fetch_absent_ok on a made deploy log
   ( set -uo pipefail; rm -f "$T/fl.log"; [ "$2" = NOFILE ] || printf '%b' "$2" > "$T/fl.log"; eval "$(extract "$1/pc1202-s2-job.sh" fetchcheck)"; fetch_absent_ok "$T/fl.log"; echo $? )
+}
+run_cb() {  # run_cb <dir> <cfapi reply text, or FAIL> <bindings.py output text>: the exit status of the REAL check_bindings under the job's own set -euo pipefail, with its three outside calls stubbed (cfapi, bindings.py, the clock of the log)
+  ( set -euo pipefail; R=$T/cb; rm -rf "$R"; mkdir -p "$R/deploy/wfp" "$R/o" "$R/rt"; cd "$R"; O=$R/o; RT=$R/rt; SITE=pc1202b; KV_ID=k; APP=$SPK
+    printf 'import sys\nprint(open(sys.argv[0].replace("deploy/wfp/bindings.py", "bpy.out")).read())\n' > deploy/wfp/bindings.py; printf '%s' "$3" > bpy.out; printf '%s' "$2" > reply.json
+    log() { :; }; cfapi() { [ "$(cat reply.json)" != FAIL ] || return 22; cat reply.json; }
+    eval "$(extract "$1/pc1202-s2-job.sh" httpallow)"; eval "$(extract "$1/pc1202-s2-job.sh" bindread)"; eval "$(extract "$1/pc1202-s2-job.sh" checkbind)"
+    rc=0; ( check_bindings ) > /dev/null 2>&1 || rc=$?; echo "$rc" )
 }
 run_plain() { ( eval "$(extract "$1/pc1202-s2-job.sh" plainguard)"; plain_guard "$2" "$3"; echo $? ); }
 run_rb() {  # run_rb <dir> <live id> <front code> <want id>: the REAL rbread block over a shimmed live site
@@ -400,8 +409,21 @@ suite_sweep() {  # the "absent only" sweep: every absence is read from a reply t
   for k in NOFILE '' 'error: no such command\n' '  ./fetch.sh run\n'; do g=$(run_fetch "$D" "$k"); [ "$g" = 2 ] || echo "FAIL fetch_absent_ok: a missing, empty or non-deploy log '$k': want 2 got $g"; done
 }
 
+suite_cb() {  # check_bindings itself (s2f-b STOP: a `local B=...$s` on the line that sets s died with "s: unbound variable" and no check covered the function, only its parts)
+  local g sp='{"name":"SPIKE_TOKEN","type":"secret_text"}' hd='.wordpress.org,.woocommerce.com,.gravatar.com' nl=$'\n'
+  local bp='{"sites":{"s":{"user":[\n "durable_object_namespace PHP_RUNTIME",\n "send_email EMAIL"\n]}}}'
+  bp=$(printf "$bp")
+  g=$(run_cb "$D" "{\"result\":[$sp]}" "$bp");                                                                                 [ "$g" = 0 ]  || echo "FAIL check_bindings: a good site (no HTTP_ALLOW_HOSTS, no MAIL_FROM): want 0 got $g"
+  g=$(run_cb "$D" "{\"result\":[$sp,{\"name\":\"HTTP_ALLOW_HOSTS\",\"type\":\"plain_text\",\"text\":\"$hd\"}]}" "$bp");   [ "$g" = 0 ]  || echo "FAIL check_bindings: the default list set explicitly (both tiers): want 0 got $g"
+  g=$(run_cb "$D" "{\"result\":[$sp,{\"name\":\"HTTP_ALLOW_HOSTS\",\"type\":\"plain_text\",\"text\":\"x.org\"}]}" "$bp");  [ "$g" = 36 ] || echo "FAIL check_bindings: another HTTP_ALLOW_HOSTS list: want 36 got $g"
+  g=$(run_cb "$D" "{\"result\":[$sp,{\"name\":\"MAIL_FROM\",\"type\":\"plain_text\",\"text\":\"a@b.c\"}]}" "$bp");       [ "$g" = 37 ] || echo "FAIL check_bindings: MAIL_FROM set: want 37 got $g"
+  g=$(run_cb "$D" "{\"result\":[$sp]}" "${bp%]*}, \"browser B\"${nl}]}}}");                                                     [ "$g" = 35 ] || echo "FAIL check_bindings: a browser binding: want 35 got $g"
+  g=$(run_cb "$D" '{}' "$bp");                                                                                                  [ "$g" = 46 ] || echo "FAIL check_bindings: an empty reply: want 46 got $g"
+  g=$(run_cb "$D" FAIL "$bp");                                                                                                  [ "$g" = 46 ] || echo "FAIL check_bindings: the API read fails: want 46 got $g"
+}
+
 suite() {  # suite <dir>: prints a FAIL line per check that does not hold
-  local D=$1 k want got
+  local D=$1 k got
   for k in "clean 0" "symlink-first 31" "hardlink-first 31" "outside-first 33" "dotdot-first 32"; do set -- $k
     got=$(run_tgz "$D" "$T/tgz/$1.tgz"); [ "$got" = "$2" ] || echo "FAIL tgz $1 (30001 entries): want $2 got $got"; done
   got=$(run_tgz "$D" "$T/tgz/abs-first.tgz"); [ "$got" != 0 ] || echo "FAIL tgz abs-first accepted"
@@ -425,6 +447,7 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   suite_bid
   suite_a
   suite_sweep
+  suite_cb
 }
 
 out=$(suite "$D"); [ -z "$out" ] && ok "every behaviour check holds on the real scripts (the control run is GREEN)" || bad "$out"
@@ -551,6 +574,11 @@ mutant F-no-vectorize         $J '"(browser|ai|queue|analytics_engine|vectorize)
 mutant F-control-dropped      $J "PHP_RUNTIME\"' \"\$1\" || return 1" "PHP_RUNTIME\"' \"\$1\" || true"
 mutant FA-fetch-unchecked     $J "if grep -q 'fetch.sh' \"\$1\"; then return 1; fi" ':'
 mutant FA-real-log-unchecked  $J "grep -Eq '^site [A-Za-z0-9_-]+: ' \"\$1\" 2> /dev/null || return 2" ':'
+mutant CB-local-unbound       $J '  local s=$SITE hdef B   #' '  local s=$SITE hdef B=$RT/bindings-api-$s.json   #'
+mutant CB-http-unchecked      $J 'is neither absent nor exactly the default list: STOP"; exit 36; }' 'is neither absent nor exactly the default list: STOP"; }'
+mutant CB-mail-unchecked      $J 'log "CHECK: MAIL_FROM is set on $s"; exit 37; }' 'log "CHECK: MAIL_FROM is set on $s"; }'
+mutant CB-forbidden-unchecked $J 'not a real read ($s): STOP"; exit 35; }' 'not a real read ($s): STOP"; }'
+mutant CB-reply-unchecked     $J 'absence proves nothing: STOP"; exit 46; }' 'absence proves nothing: STOP"; }'
 mutant PB-guard-site-any        $J 'case ${1-} in pc1202a|pc1202b) ;; *) return 43 ;; esac;' 'case ${1-} in *) ;; esac;'
 mutant PB-guard-build-any       $J '[ "${2-}" = 0 ] || return 43;' ''
 mutant S1-cache-shipped       $U 'tar -C "$APP" --exclude=build/cache -czf' 'tar -C "$APP" -czf'

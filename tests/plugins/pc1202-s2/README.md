@@ -48,3 +48,5 @@ The lead appends the two lines of `$A_PREP_OUT.creds` (`PC_ADMIN_PASSWORD_A`, `A
 - A `memory` row is a limit of the installed set on one isolate (base, plugin, fixture), not a verdict on the plugin alone (#1673).
 - The wait for the log is 150 s per failed deploy; a longer ingestion lag reads `deploy`, not `memory`.
 - An active base plugin other than WooCommerce is not handled (`--base-active` names it, and the job passes only `woocommerce`).
+
+`shellcheck-test.sh` (a CI step) runs `shellcheck -S warning` over every script in this directory and fails red on any finding; its control plants the s2f-b line (`local s=$SITE hdef B=...$s`, SC2318) in a copy of the job and demands a failure. `s2-behaviour-test.sh` also runs the real `check_bindings` under `set -euo pipefail` (suite_cb) with its three outside calls stubbed.

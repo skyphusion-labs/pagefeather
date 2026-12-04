@@ -225,8 +225,10 @@ forbidden_ok() {
   return 0
 }
 # END bindread
+# BEGIN checkbind
 check_bindings() {  # after every good deploy: the bindings of this tier's site, no forbidden type, HTTP_ALLOW_HOSTS absent or the default, no MAIL_FROM; each absence read from a reply shown to be real
-  local s=$SITE hdef B=$RT/bindings-api-$s.json
+  local s=$SITE hdef B   # NOT `local ... B=...$s`: the $s of the same local line is expanded before s is set (s2f-b STOP, rc 1, "s: unbound variable", 2026-12-04)
+  B=$RT/bindings-api-$s.json
   ( NAMESPACE=wp-wfp KV_ID=$KV_ID python3 -I deploy/wfp/bindings.py "$s" ) > "$O/bindings-$s.json" 2> "$O/bindings-$s.err" || { log "bindings check FAILED ($s)"; exit 34; }
   forbidden_ok "$O/bindings-$s.json" || { log "a forbidden binding type is present, or the bindings.py output is not a real read ($s): STOP"; exit 35; }
   cfapi "workers/dispatch/namespaces/wp-wfp/scripts/site-$s/bindings" > "$B" || { log "CHECK: the bindings of $s cannot be read from the API: STOP"; exit 46; }
@@ -236,6 +238,7 @@ check_bindings() {  # after every good deploy: the bindings of this tier's site,
   http_allow_ok "$(cat "$O/http-allow-hosts-$s.txt")" "$hdef" || { log "CHECK: HTTP_ALLOW_HOSTS on $s is neither absent nor exactly the default list: STOP"; exit 36; }
   mail_from_absent "$B" || { log "CHECK: MAIL_FROM is set on $s"; exit 37; }
 }
+# END checkbind
 # ---- 3. the store, ONCE, after the tier's first good deploy. b-dosql: the sample store is loaded (the DO's SQLite keeps it across the later updates). Kind a: NO import
 # here (409 on kind a, #1478) and NO database credential or route on this box; the store was loaded in s1 from the laptop and the laptop prep (pc1202-s2-a-prep.sh) read the
 # orders, installed the versions table if missing and the admin password. This job only READS the Store API and /_ocversions status.
