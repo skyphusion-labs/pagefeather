@@ -20,7 +20,7 @@
 # a_placement_lines (#1054): the [placement] block of a variant a Worker. PLACEMENT is
 #   host                    host = "<MYSQL_HOST>:<MYSQL_PORT or 3306>": Cloudflare probes the database
 #                           host and runs the Worker next to it (docs: layer 4 host hint, experimental);
-#   <aws|gcp|azure>:<region> region = that cloud region (for example azure:westus2);
+#   <aws|gcp|azure>:<region> region = that cloud region (for example aws:us-east-1);
 #   smart                   mode = "smart" (needs steady traffic from several locations);
 #   unset                   MYSQL=vultr: region = "aws:us-east-2" (deploy/mysql's own box is in ord, Chicago,
 #                           which that region serves). Any other MySQL: REFUSED, naming PLACEMENT.

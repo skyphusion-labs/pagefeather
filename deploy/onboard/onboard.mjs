@@ -3,7 +3,8 @@
 //
 //   node deploy/onboard/onboard.mjs <provider> --name <config-name> [--out FILE] [--dry-run]
 //
-// provider is one of: azure, planetscale, vultr, external. The step sets up the
+// provider is one of: planetscale (the default for a new site), azure (legacy), vultr,
+// external. The step sets up the
 // provider's backing (where needed), creates a Hyperdrive config with caching
 // DISABLED pointing at it, and prints the Phase 2 contract: the config id and
 // whether HYPERDRIVE_SQL_MODE is required. Phase 2 (site add --kind a <name>
@@ -40,6 +41,10 @@ export const AZURE_LIVE_HYPERDRIVE_ID = '84ab72d4ef5d479a99348b436b44f717';
 // PlanetScale's anycast "optimized" host: ~27 ms slower per query through
 // Hyperdrive (docs/approach-a2.md result 1). The onboarding step refuses it.
 export const PS_ANYCAST_HOST = 'aws.connect.psdb.cloud';
+// New sites default to PlanetScale in us-east (AWS us-east-1, ps1204, #1707). The direct
+// host is derived from the region; the Worker is placed next to it with aws:us-east-1.
+export const PS_DEFAULT_REGION = 'us-east';
+export const psDirectHost = (region) => `${region}.connect.psdb.cloud`;
 // Vultr plans that measured flaky under concurrent load this session.
 export const VULTR_SMALL_PLAN_PREFIX = 'vc2-1c';
 
@@ -165,7 +170,7 @@ async function resolvePlanetscale(io) {
   const { env, run, log } = io;
   requireEnv(env, ['PSCALE_ORG', 'PS_DB_NAME'], 'planetscale');
   const org = env.PSCALE_ORG, db = env.PS_DB_NAME;
-  const region = envOr(env, 'PS_REGION', 'us-west');
+  const region = envOr(env, 'PS_REGION', PS_DEFAULT_REGION);
   const clusterSize = envOr(env, 'PS_CLUSTER_SIZE', 'PS-10');
   const pwName = envOr(env, 'PS_PASSWORD_NAME', 'hyperdrive');
   // 1. CF-billed signature (one Cloudflare bill). Works with the CF API token.
@@ -190,7 +195,7 @@ async function resolvePlanetscale(io) {
   const password = creds.plain_text || creds.plaintext || creds.password;
   if (!user || !password) throw new Error('pscale password create JSON had no username/password');
   // 4. DIRECT region host, never the anycast optimized host.
-  const host = env.PS_DIRECT_HOST || `${region}.connect.psdb.cloud`;
+  const host = env.PS_DIRECT_HOST || psDirectHost(region);
   if (host === PS_ANYCAST_HOST) {
     throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
   }
@@ -207,7 +212,7 @@ function planFor(provider, name, env) {
   if (provider === 'azure') return { ...base, host: envOr(env, 'AZ_MYSQL_HOST', AZURE_DEFAULT_HOST), database: envOr(env, 'AZ_MYSQL_DATABASE', 'wordpress'), user: envOr(env, 'AZ_MYSQL_USER', 'wpadmin'), note: 'would relax sql_mode (if AZ_RESOURCE_GROUP/AZ_SERVER_NAME set), then create or reuse a config' };
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
   if (provider === 'vultr') return { ...base, hostname: env.MYSQL_HOST || '(MYSQL_HOST)', region: envOr(env, 'MYSQL_REGION', 'ord'), plan: envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb'), note: 'would terraform apply deploy/mysql, then create a config to the host' };
-  return { ...base, org: env.PSCALE_ORG || '(PSCALE_ORG)', database: env.PS_DB_NAME || '(PS_DB_NAME)', region: envOr(env, 'PS_REGION', 'us-west'), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: 'would CF-sign, pscale database+password create, then a config to the direct host' };
+  return { ...base, org: env.PSCALE_ORG || '(PSCALE_ORG)', database: env.PS_DB_NAME || '(PS_DB_NAME)', region: envOr(env, 'PS_REGION', PS_DEFAULT_REGION), direct_host: env.PS_DIRECT_HOST || psDirectHost(envOr(env, 'PS_REGION', PS_DEFAULT_REGION)), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: 'would CF-sign, pscale database+password create, then a config to the direct host' };
 }
 
 // Orchestrate one onboarding. io: { env, run, fetchImpl, log, acct, token, name,

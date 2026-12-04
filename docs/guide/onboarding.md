@@ -32,8 +32,8 @@ Pick the one that suits you. The short table below is enough to choose. The full
 
 | Choice | Pick it when |
 | --- | --- |
-| PlanetScale, billed through Cloudflare | You want one Cloudflare bill and the least to manage. |
-| Azure Database for MySQL | You want the fastest measured checkout and have an Azure account or credit. |
+| PlanetScale, billed through Cloudflare (the default for a new site) | You want one Cloudflare bill and the least to manage. |
+| Azure Database for MySQL (legacy) | Only the existing pc1202 run uses it, until #1705. Do not start a new site on it. |
 | An existing managed MySQL you already have | You already run Azure, PlanetScale, or another managed host. |
 
 Do not stand up a VPS only to host MySQL for approach A. Prefer a managed host.
@@ -66,6 +66,22 @@ node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 
 It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPERDRIVE_ID` and `SQL_MODE` (the file carries no secret, only the config id and the mode string). `SQL_MODE` is set for PlanetScale only, whose Vitess engine is strict. Azure is relaxed at the server during onboarding, so its `SQL_MODE` stays empty, as it does for the other providers. Add `--dry-run` to print the plan without creating anything. See [deploy/onboard/onboard.mjs](../../deploy/onboard/onboard.mjs) (PR #242).
 
+### PlanetScale for a new site
+
+This is the default path for every new site, throwaway and test site (ps1204, #1707). Use one PlanetScale database per site.
+
+1. Run the onboarding step with a new database name. Without `PS_REGION` it uses `us-east` (AWS us-east-1) and the direct host `us-east.connect.psdb.cloud`. It never uses the optimized host `aws.connect.psdb.cloud`.
+
+   ```sh
+   PSCALE_ORG=<your org> PS_DB_NAME=<a name for this site> \
+     node deploy/onboard/onboard.mjs planetscale --name <site>-db --out onboard.env
+   ```
+
+2. Add the site with `MYSQL_HOST=us-east.connect.psdb.cloud` and `PLACEMENT=aws:us-east-1`. For the namespace, see [deploy/wfp/README.md](../../deploy/wfp/README.md#kind-a-an-approach-a-site-in-the-namespace-1319). For `deploy.sh`, see [start-here-mysql.md](start-here-mysql.md).
+3. Keep `HYPERDRIVE_SQL_MODE` (the `SQL_MODE` in `onboard.env`). PlanetScale is strict.
+
+Limits: a mysqldump loads as it is, except the `SET UNIQUE_CHECKS` line, which PlanetScale refuses (VT12001); `deploy/import/mysql-prepare.py` already drops it (it skips every conditional comment). Measured by the lead on 2026-12-04: the pinned sample store loaded (52 tables, 2609 products, 900 orders, 1 user). A table can lag across pooled connections, so an install may need a re-run.
+
 ### Step 3: add a type-a site
 
 A type-a site is a user Worker that runs WordPress and talks to the database through the Hyperdrive configuration from step 2. In the tests, each site used its own table prefix in a shared database.
@@ -76,10 +92,10 @@ Source the file from step 2 and add the site. Pass the Hyperdrive id, and the SQ
 source onboard.env   # HYPERDRIVE_ID, SQL_MODE
 export WFP_SAAS_ZONE_ID=<the SaaS zone id> WP_HOSTNAME=myshop.<your SaaS zone>
 node deploy/provision/cli.mjs add --kind a myshop \
-  --hyperdrive "$HYPERDRIVE_ID" --hyperdrive-sql-mode "$SQL_MODE" --placement azure:westus2
+  --hyperdrive "$HYPERDRIVE_ID" --hyperdrive-sql-mode "$SQL_MODE" --placement aws:us-east-1
 ```
 
-`--hyperdrive` is required for `--kind a` (it is the config id from onboarding). `--placement` is required too (#1063): the database's region as `<aws|gcp|azure>:<region>`, for example `azure:westus2`, so the Worker runs next to its database. Measured on #1054, a Worker across the country from its database was 2 to 5 times slower. `--placement none` places none, on purpose. `--hyperdrive-sql-mode` is only needed for a strict provider; leave it off when `SQL_MODE` is empty. There is no SQLite migration step: the database lives in your provider, not in a Durable Object. See [deploy/provision/cli.mjs](../../deploy/provision/cli.mjs) (PR #243).
+`--hyperdrive` is required for `--kind a` (it is the config id from onboarding). `--placement` is required too (#1063): the database's region as `<aws|gcp|azure>:<region>`, for example `aws:us-east-1` (PlanetScale `us-east`) or `azure:westus2`, so the Worker runs next to its database. Measured on #1054, a Worker across the country from its database was 2 to 5 times slower. `--placement none` places none, on purpose. `--hyperdrive-sql-mode` is only needed for a strict provider; leave it off when `SQL_MODE` is empty. There is no SQLite migration step: the database lives in your provider, not in a Durable Object. See [deploy/provision/cli.mjs](../../deploy/provision/cli.mjs) (PR #243).
 
 Compare with the b-dosql kind, which is `site add --kind wp` in [framework.md](framework.md).
 

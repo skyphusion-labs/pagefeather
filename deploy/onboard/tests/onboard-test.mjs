@@ -9,7 +9,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
 import { WP_SQL_MODE } from '../hyperdrive.mjs';
-import { parseArgs, onboard, PROVIDERS, AZURE_LIVE_HYPERDRIVE_ID, PS_ANYCAST_HOST } from '../onboard.mjs';
+import { parseArgs, onboard, PROVIDERS, AZURE_LIVE_HYPERDRIVE_ID, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
 
 let pass = 0, fail = 0;
 async function ok(n, fn) {
@@ -174,6 +174,18 @@ await ok('planetscale: CF-sign, pscale create, direct host, SQL_MODE set, signat
     && dbCreate.args.includes('--cloudflare-billing') && sig.signature === 'sig'
     && noSecret(io, r, 'psSecretPW');
 });
+await ok('planetscale DEFAULT (ps1204, #1707): no PS_REGION gives us-east, the direct us-east host, never the anycast host', async () => {
+  const fetchImpl = fakeFetch(cfHandler);
+  const run = psRun();
+  const io = makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'site-db' }, fetchImpl, run });
+  const r = await onboard('planetscale', io);
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  const dbCreate = run.calls.find((c) => c.cmd === 'pscale' && c.args[0] === 'database');
+  const region = dbCreate.args[dbCreate.args.indexOf('--region') + 1];
+  return PS_DEFAULT_REGION === 'us-east' && region === 'us-east'
+    && r.host === 'us-east.connect.psdb.cloud' && post.body.origin.host === 'us-east.connect.psdb.cloud'
+    && r.host !== PS_ANYCAST_HOST && post.body.origin.host !== PS_ANYCAST_HOST;
+});
 await ok('planetscale: refuses the anycast optimized host', async () =>
   rejects(() => onboard('planetscale', makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_DIRECT_HOST: PS_ANYCAST_HOST }, fetchImpl: fakeFetch(cfHandler), run: psRun() }))));
 
@@ -188,7 +200,7 @@ await ok('dry-run: plans without a fetch, a run, or a secret', async () => {
 await ok('dry-run: planetscale plan shows the SQL_MODE requirement', async () => {
   const io = makeIo({ env: { PSCALE_ORG: 'o', PS_DB_NAME: 'd' }, fetchImpl: fakeFetch(cfHandler), run: fakeRun(() => ({ code: 0 })), dryRun: true });
   const r = await onboard('planetscale', io);
-  return r.sql_mode === WP_SQL_MODE;
+  return r.sql_mode === WP_SQL_MODE && r.region === 'us-east' && r.direct_host === 'us-east.connect.psdb.cloud';
 });
 
 // ---- --out contract file ----------------------------------------------------

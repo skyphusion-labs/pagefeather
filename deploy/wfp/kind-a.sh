@@ -99,7 +99,7 @@ a_inputs_check() {
   [[ "${MYSQL_PORT:-3306}" =~ ^[0-9]{1,5}$ ]] || { echo "MYSQL_PORT must be a port number" >&2; return 2; }
   [[ "$MYSQL_DATABASE" =~ ^[A-Za-z0-9_$-]{1,64}$ ]] || { echo "MYSQL_DATABASE must be a database name" >&2; return 2; }
   [[ "$MYSQL_USER" =~ ^[A-Za-z0-9_.@-]{1,80}$ ]] || { echo "MYSQL_USER must be a user name" >&2; return 2; }
-  [ -n "${PLACEMENT:-}" ] || { echo "KIND=a needs PLACEMENT, the database region (for example azure:westus2), so the site runs next to it (#1054)" >&2; return 2; }
+  [ -n "${PLACEMENT:-}" ] || { echo "KIND=a needs PLACEMENT, the database region (for example aws:us-east-1), so the site runs next to it (#1054)" >&2; return 2; }
   ( . "$WFP/../render-conf.sh" >/dev/null 2>&1; placement_check ) || return 2
   # ALLOW_KIND_A_CUSTOM_DOMAIN=1: operator override for an apex Custom Domain on kind a
   # (ggc.sh Type A cutover, #1471). Default remains refuse.
@@ -380,7 +380,7 @@ else:
     kind_a_take_recorded "$s" "The live settings could not be read as placement." || rc=$?
     [ "$rc" = 0 ] && return 0
     [ "$rc" = 2 ] && return 2
-    echo "site $s: kind a update needs PLACEMENT. The live script settings have no placement region. Set PLACEMENT (for example azure:westus2). Nothing was changed." >&2
+    echo "site $s: kind a update needs PLACEMENT. The live script settings have no placement region. Set PLACEMENT (for example aws:us-east-1). Nothing was changed." >&2
     return 2
   }
   kind=$(printf '%s\n' "$parsed" | sed -n '1p')
@@ -430,11 +430,11 @@ else:
       kind_a_take_recorded "$s" "The live script settings have no region (placement ${value})." || rc=$?
       [ "$rc" = 0 ] && return 0
       [ "$rc" = 2 ] && return 2
-      echo "site $s: kind a update needs PLACEMENT. The live script settings have no region (placement ${value}). No placement is recorded. Set PLACEMENT (for example azure:westus2). This update records it. Nothing was changed." >&2
+      echo "site $s: kind a update needs PLACEMENT. The live script settings have no region (placement ${value}). No placement is recorded. Set PLACEMENT (for example aws:us-east-1). This update records it. Nothing was changed." >&2
       return 2
       ;;
     *)
-      echo "site $s: kind a update needs PLACEMENT. The live script settings have no placement region. Set PLACEMENT (for example azure:westus2). Nothing was changed." >&2
+      echo "site $s: kind a update needs PLACEMENT. The live script settings have no placement region. Set PLACEMENT (for example aws:us-east-1). Nothing was changed." >&2
       return 2
       ;;
   esac

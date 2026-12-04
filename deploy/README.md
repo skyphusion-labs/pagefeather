@@ -241,7 +241,7 @@ The hint is not a promise. An `enam` object landed in EWR two times in three and
 | --- | --- | --- |
 | `NAME` | (required) | Site name: the Worker, the D1 database and the bucket |
 | `LOCATION` | `enam` | Region hint for D1 and the PHP object |
-| `PLACEMENT` | required for an external MySQL | Variant `a`: where the Worker runs, next to its database (#1054). `<aws\|gcp\|azure>:<region>` (for example `azure:westus2`), `host` (Cloudflare probes `MYSQL_HOST`:`MYSQL_PORT`), or `smart`. `MYSQL=vultr` defaults to `aws:us-east-2` (deploy/mysql's box is in ord). Measured on cf759hw: `aws:us-east-2` against an Azure westus2 database ran 2 to 5 times slower than `azure:westus2`; `host` placed in ORD, not next to the database. |
+| `PLACEMENT` | required for an external MySQL | Variant `a`: where the Worker runs, next to its database (#1054). `<aws\|gcp\|azure>:<region>` (for example `aws:us-east-1`, the PlanetScale `us-east` region that new sites use), `host` (Cloudflare probes `MYSQL_HOST`:`MYSQL_PORT`), or `smart`. `MYSQL=vultr` defaults to `aws:us-east-2` (deploy/mysql's box is in ord). Measured on cf759hw: `aws:us-east-2` against an Azure westus2 database ran 2 to 5 times slower than `azure:westus2`; `host` placed in ORD, not next to the database. |
 | `MEDIA` | `0` | `1` makes an R2 bucket for uploads. Without it, uploads do not persist. R2 must be turned on for the account first. |
 | `DESTROY_MEDIA` | unset | `1` lets this run delete the site's media bucket and every upload in it. Without it, a deploy that would delete an existing media bucket is refused before any change (#1108): an existing site with a bucket and `MEDIA` not `1`, or any plan that deletes an R2 bucket. Pass `MEDIA=1` on every deploy of a site that has media. |
 | `REPLACE_INPUTS` | unset | Each deploy records its inputs (the settings in `deploy/lib/recorded-inputs.sh`, never a secret) in the site's Terraform state. The next deploy of that site is refused if its inputs differ, with each difference printed, including a setting given last time and missing now. `1` replaces the record on purpose (#1108). A key in that record that this build does not know stops the deploy and names the key. `1` drops those keys and names each one (#1285). A site deployed before #1108 has no record, and records on its next deploy. |
@@ -363,7 +363,7 @@ cd deploy/terraform && terraform workspace select my-site && terraform output -r
 
 ## Onboarding Phase 1: provider choice to a Hyperdrive config
 
-For variant `a`, `deploy/onboard/onboard.mjs` turns a database PROVIDER choice (`azure`, `planetscale`, `vultr`, `external`) into a ready Hyperdrive config (caching disabled) pointing at it, and prints its id, so a site can then be spun up against it. The output is `HYPERDRIVE_ID` and `SQL_MODE` (set only for PlanetScale, which is strict). It does not deploy a Worker. See [onboard/README.md](onboard/README.md).
+For variant `a`, `deploy/onboard/onboard.mjs` turns a database PROVIDER choice (`planetscale`, the default for a new site, `azure` (legacy), `vultr`, `external`) into a ready Hyperdrive config (caching disabled) pointing at it, and prints its id, so a site can then be spun up against it. The output is `HYPERDRIVE_ID` and `SQL_MODE` (set only for PlanetScale, which is strict). It does not deploy a Worker. See [onboard/README.md](onboard/README.md).
 
 ## Not yet in this directory
 
