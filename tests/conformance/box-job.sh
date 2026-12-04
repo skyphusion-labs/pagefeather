@@ -26,14 +26,17 @@
 # TIERS (#1680, TM-BL1203, BL1203-RULINGS D1). Set at the top of the job script text (never a secret):
 #   SITE_KIND=b-dosql (default; WfP, PF_TIER=WfP) | a (WfP kind a, MySQL through Hyperdrive, PF_TIER=Hyperdrive)
 #            | approach-a (deploy/deploy.sh VARIANT=a, a standalone Worker, PF_TIER=Hyperdrive; BL1681-ANSWER)
-#   ARMS="wp wc wc-api" (default): the arms to run. approach-a refuses wp: tests/fixtures/load-sample-store.sh reads the
-#   deploy/wfp site workspace, which an approach A site does not have (no loader exists; parked, see the PR).
+#   ARMS="wp wc wc-api" (default): the arms to run. Both MySQL tiers refuse wp unless WP_STORE=preloaded: approach-a has no loader
+#   (tests/fixtures/load-sample-store.sh reads the deploy/wfp site workspace) and on kind a the loader's /_sqlimport fails at v0.3.0 (#1478).
 # The MySQL tiers need these creds.env keys (the LEAD makes every database and user on the laptop; the admin login never
 # leaves it, and the box has NO firewall rule). Per arm tag T in WP, WC, WCAPI: MYSQL_DATABASE_T and MYSQL_USER_T (both must be
 # pfa_bl1203<x>), MYSQL_PASSWORD_T; and MYSQL_HOST, PLACEMENT (e.g. azure:westus2), optional MYSQL_PORT. Every site name must
 # carry bl1203; none may carry pc1202. A password is read by mysql_pw into ONE deploy subshell, never the job env (MUST 7).
-#   WP_STORE=preloaded (approach-a only): the lead loaded the sample store into the wp database on the laptop; the wp arm runs on it
-#   with no loader, and conditions.txt says "store preloaded by the lead". Unset (the default) keeps the wp arm refused on approach-a.
+#   WP_STORE=preloaded (a and approach-a; refused on b-dosql): the lead loaded the sample store into the wp database on the laptop
+#   BEFORE the box; the wp arm runs on it with no loader, and conditions.txt says "store preloaded by the lead". After the add, the job
+#   sets the site's own admin password through /_admin-password (the install read "already", so the dump's password is still there)
+#   and reads the Store API product count back (SAMPLE_STORE_PRODUCTS); a failure of either is a job failure and the arm does not run.
+#   Unset (the default) keeps the wp arm refused on both MySQL tiers.
 # The creds.env KEY NAMES are an allowlist per tier (the preflight refuses any other key, RV-1685 m5): b-dosql has only
 # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and BROWSER_RUN_TOKEN; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
 # A refused preflight ships its reason in /root/out/STOP.txt (names only, no value) and exits 19, with no clone and no API call.
@@ -197,7 +200,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a or approach-a, not $SITE_KIND"; bad=1; }
   creds_keys_check || bad=1
   case $WP_STORE in ""|preloaded) ;; *) echo "WP_STORE must be unset or preloaded, not $WP_STORE"; bad=1;; esac
-  [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" = approach-a ] || { echo "WP_STORE=preloaded is for approach-a only (kind a loads the store itself)"; bad=1; }
+  [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: b-dosql loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
   for a in $ARMS; do case $a in wp|wc|wc-api) ;; *) echo "ARMS may name wp, wc and wc-api, not $a"; bad=1;; esac; done
   for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do
@@ -206,7 +209,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   done
   { [ "$SITE_WP" != "$SITE_WC" ] && [ "$SITE_WP" != "$SITE_WCAPI" ] && [ "$SITE_WC" != "$SITE_WCAPI" ]; } || { echo "the three site names must differ"; bad=1; }
   if [ "$SITE_KIND" != b-dosql ]; then
-    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "approach-a has no sample-store loader (load-sample-store.sh reads the deploy/wfp site workspace): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
+    if [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "tier $SITE_KIND has no working sample-store loader at v0.3.0 (approach-a: none, load-sample-store.sh reads the deploy/wfp site workspace; a: /_sqlimport fails, #1478): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
     for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do case $s in *"$SITE_TAG"*) ;; *) echo "site name $s does not carry $SITE_TAG: refused on a MySQL tier"; bad=1;; esac; done
     d=$(cred MYSQL_HOST); [[ $d =~ ^[A-Za-z0-9.-]{1,253}$ ]] || { echo "MYSQL_HOST is missing or not a host name"; bad=1; }
     [ -n "$(cred PLACEMENT)" ] || { echo "PLACEMENT (the database region, for example azure:westus2) is missing"; bad=1; }
@@ -479,12 +482,40 @@ preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test p
     cd "$PFD" && python3 -I $C/seed.py "$D" --theme $theme ) > $O/seed-pre-$site.log 2>&1
   local px=$?; log "preseed_${site}_exit:$px (no store reset)"; [ $px = 0 ] || jobfail "preseed $site exit $px"
 }
+preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded store installed ("already"), so the admin password is still the dump's: set the site's own (/_admin-password, #1375), then read the product count back. Non-zero = the arm does not run
+  local s=$1 origin try r n want APW STOK
+  origin=$(site_url "$s"); site_secrets "$s"
+  want=$(sed -n 's/^SAMPLE_STORE_PRODUCTS=//p' "$PFD/tests/fixtures/sample-store.env" 2>/dev/null | head -1)
+  [ -n "$want" ] || want=2609
+  r=""; try=0
+  while [ "$try" -lt 3 ]; do   # the token and the password reach curl by -K on stdin, never argv
+    try=$((try + 1))
+    r=$(printf 'header = "x-spike-token: %s"\nheader = "x-admin-password: %s"\nheader = "x-admin-user: admin"\n' "$STOK" "$APW" | curl -s -K - -m 120 -X POST -A pf-box-preload/1 "$origin/_admin-password") || r=""
+    case "$r" in *'"ok":true'*) break;; esac
+    [ "$try" -lt 3 ] && sleep "${PRELOAD_RETRY_S:-10}"
+  done
+  case "$r" in *'"ok":true'*) ;; *) log "preloaded store: /_admin-password did not answer ok on $s after $try tries: ${r:0:120}"; jobfail "preloaded store on $s: the admin password was not set"; return 1;; esac
+  try=0; n=""
+  while [ "$try" -lt 3 ]; do
+    try=$((try + 1))
+    n=$(curl -s -o /dev/null -D - -m 120 -A pf-box-preload/1 "$origin/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || n=""
+    [ "$n" = "$want" ] && break
+    [ "$try" -lt 3 ] && sleep "${PRELOAD_RETRY_S:-10}"
+  done
+  if [ "$n" != "$want" ]; then
+    SAMPLE_STATUS="preloaded store NOT as expected on $s: Store API products ${n:-none}, want $want: the arm did not run"
+    log "preloaded store: $SAMPLE_STATUS"; jobfail "preloaded store on $s: products ${n:-none}, want $want"; return 1
+  fi
+  SAMPLE_STATUS="$SAMPLE_STATUS; admin password set through /_admin-password; Store API products $n (want $want)"
+  log "preloaded store: $SAMPLE_STATUS"
+}
 wp_arm_run() {  # the wp arm: the site, then its store (the loader, or a store the lead preloaded into the wp database), then the suite
   if addsite "$SITE_WP" "wp wc"; then
-    if [ "$WP_STORE" = preloaded ]; then   # approach-a has no loader; the lead loaded the store on the laptop (BL1203-LEAD). This job does not load or verify it
-      SAMPLE_STATUS="store preloaded by the lead into $(cred MYSQL_DATABASE_WP) (no loader ran; this job did not load or check it)"
+    if [ "$WP_STORE" = preloaded ]; then   # a MySQL tier has no working loader at v0.3.0; the lead loaded the store on the laptop before the box (BL1203-LEAD, D-K1)
+      SAMPLE_STATUS="store preloaded by the lead into $(cred MYSQL_DATABASE_WP) (no loader ran; this job did not load it)"
       log "arm wp: $SAMPLE_STATUS"
-      runarm wp "$SITE_WP" wp "SEED_X=1"
+      if preloaded_ready "$SITE_WP"; then runarm wp "$SITE_WP" wp "SEED_X=1"
+      else log "arm wp: the preloaded store is not ready, STOP (no suite run)"; fi
     elif load_sample "$SITE_WP"; then
       runarm wp "$SITE_WP" wp "SEED_X=1"
     else
