@@ -146,10 +146,12 @@ import pc_features as PF  # noqa: E402
 FEATURES = PF.EXECUTORS
 
 
-LIVE_POLL_FLOOR = 120  # READER-LAG ruling: the least a live run waits for the log to reach the end marker
+LIVE_POLL_BOUND = 180  # RULING S2H3: seconds from the end marker a live run waits for the window to be complete (the bound)
+LIVE_POLL_FLOOR = 35  # and the least it waits after the marker before counting (measured export lag max 30.2 s, plus a margin)
+POLL_INTERVAL = 5.0
 
 
-def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bound=0, interval=2.0):
+def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bound=0, interval=5.0, floor=0):
     """Steps 2 to 5 for one plugin. Returns (row, private). The row is the published shape; private holds what stays on the
     box: steps, the full event list, whether the plugin was listed, whether the event reader was alive in the window."""
     slug = plugin["slug"]
@@ -196,32 +198,47 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bou
         tm = int(time.time() * 1000)
         site.get("/?pc-end=" + uuid.uuid4().hex[:8])  # the end marker: the log must reach this request before the window is read (liveness)
         time.sleep(settle)  # the log export lags the request: a first pause only, the poll below is what waits
-        deadline = time.time() + bound  # READER-LAG: measured export lag on a live site was 18.5 s to 30.2 s (p50 25 s), above the old fixed 15 s
         t1 = int(time.time() * 1000)
     finally:
         site.window = False
-    # LIVENESS first (poll until the log has a row at or after the END marker, or the bound is spent), THEN one window read. A window
-    # read before liveness has passed is never used: rows the log has not exported yet are not a quiet window.
-    got, alive = [], False
+    # LIVENESS (RULING S2H3, after s2h2-a): the end-marker row is NECESSARY, not sufficient: the log exports rows out of order, so a visible marker does not mean the
+    # window's own earlier rows (a plugin's late php-fatal) are there yet. After the marker is visible AND `floor` s have passed since tm, the count of our rows in
+    # [t0, tm) is polled every `interval` s until two consecutive counts are equal; then ONE read of the same window, rows read equal rows counted (pc_events.read_window).
+    # The bound (s, from tm) spent = not alive, never a quiet window. Every ReaderError on the way (a short read among them) is counted in priv["retries"].
+    # bound 0 (tests, --events): one pass, no waiting. A reader without count_before is read as before (one pass).
+    got, alive, retries, prev = [], False, 0, None
+    polled = bound > 0 and hasattr(events_fn, "seen_since") and hasattr(events_fn, "count_before")
+    floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + bound
     while True:
         try:
-            if hasattr(events_fn, "seen_since"):
+            if polled:
+                if events_fn.seen_since(tm, int(time.time() * 1000)) and time.time() >= floor_t:
+                    n = events_fn.count_before(t0, tm - 1)
+                    if prev is not None and n == prev:
+                        got = events_fn(t0, tm - 1)
+                        alive = True
+                    prev = n
+                else:
+                    prev = None
+            elif hasattr(events_fn, "seen_since"):
                 alive = bool(events_fn.seen_since(tm, t1))
                 if alive:
-                    got = events_fn(t0, t1)  # rows read must equal rows counted (pc_events.read_window), else ReaderError
+                    got = events_fn(t0, t1)
             else:
                 got = events_fn(t0, t1)
                 alive = any(e["ts"] >= tm for e in got)
         except P.ReaderError:  # ANY failed, capped or short read is never a quiet window (RV-1655 B1): no lines, not alive
-            got, alive = [], False
-        if alive or time.time() >= deadline:
+            got, alive, prev = [], False, None
+            retries += 1
+        if alive or not polled or time.time() >= deadline:
             break
         time.sleep(interval)
+    if polled:
         t1 = int(time.time() * 1000)
     ev = [e for e in got if e["ts"] < tm]
     date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     prow = P.make_row(plugin, tier, build_id, date, steps, ev, reader_alive=alive, listed=listed)
-    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": t0, "t1": t1, "tm": tm, "row": prow}
+    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": t0, "t1": t1, "tm": tm, "retries": retries, "row": prow}
 
 
 def file_events(path):
@@ -286,7 +303,8 @@ def main(argv):
     ap.add_argument("--controls", default=",".join(CONTROLS), help="the controls this run owes: both (default) or pc-known-bad alone (a bundle of one plugin plus the fixture, S2-ONE)")
     ap.add_argument("--base-active", default="", help="slugs the base build keeps ACTIVE (WooCommerce on the pc1202 sites): not stray, never run as a plugin")
     ap.add_argument("--settle", type=int, default=15, help="a first pause after the end marker, before the liveness poll")
-    ap.add_argument("--poll-bound", type=int, default=None, help="seconds the liveness poll waits for the log to reach the end marker; --live: default 120 and never less (the export lag was measured at up to 30.2 s); --events: default 0")
+    ap.add_argument("--poll-bound", type=int, default=None, help="seconds from the end marker the window-complete poll waits; --live: default 180 and never less; --events: default 0 (one pass)")
+    ap.add_argument("--poll-floor", type=int, default=None, help="seconds after the end marker before the window rows are counted; --live: default 35 and never less (measured export lag max 30.2 s); --events: default 0")
     a = ap.parse_args(argv)
     if "SPIKE_TOKEN" in os.environ:
         return refuse("SPIKE_TOKEN is in the environment; the plugin window must not carry the operator token (MUST 4)")
@@ -329,9 +347,10 @@ def main(argv):
     want = [s for s in (a.only.split(",") if a.only else [p["slug"] for p in plugins]) if s in byslug and s not in ctl and s not in keep_on]
     if bool(a.events) == a.live:
         return refuse("exactly one of --events and --live")
-    bound = a.poll_bound if a.poll_bound is not None else (LIVE_POLL_FLOOR if a.live else 0)
-    if bound < 0 or (a.live and bound < LIVE_POLL_FLOOR):
-        return refuse("--poll-bound must be at least %d seconds with --live (the log export lags the request by up to 30 s)" % LIVE_POLL_FLOOR)
+    bound = a.poll_bound if a.poll_bound is not None else (LIVE_POLL_BOUND if a.live else 0)
+    floor = a.poll_floor if a.poll_floor is not None else (LIVE_POLL_FLOOR if a.live else 0)
+    if bound < 0 or floor < 0 or (a.live and (bound < LIVE_POLL_BOUND or floor < LIVE_POLL_FLOOR)):
+        return refuse("--poll-bound must be at least %d and --poll-floor at least %d seconds with --live (the log export lags the request by up to 30 s and out of order)" % (LIVE_POLL_BOUND, LIVE_POLL_FLOOR))
     if a.live:
         import pc_events as EV
         try:
@@ -367,7 +386,7 @@ def main(argv):
     os.close(fd)
 
     def window(slug):
-        row, priv = run_plugin(site, byslug[slug], events, a.tier, build, a.settle, res, bound=bound)
+        row, priv = run_plugin(site, byslug[slug], events, a.tier, build, a.settle, res, bound=bound, interval=POLL_INTERVAL, floor=floor)
         with open(evfile, "a") as f:
             f.write(json.dumps(priv, sort_keys=True, default=str) + "\n")
         print("%-40s %-14s %s" % (slug, row["verdict"], row["cause"] or "-"), file=sys.stderr)

@@ -105,7 +105,15 @@ def live_events_fn(api, service, log=None):
         except ReaderError as e:
             say(e)
             raise
+    def count_before(t0, t1):
+        """The count of our console lines (with an m field) in [t0, t1]; the stability poll of pc_run (RULING S2H3). Raises ReaderError."""
+        try:
+            return _count(api, t0, t1, _ours(service))
+        except ReaderError as e:
+            say(e)
+            raise
     fn.seen_since = seen_since
+    fn.count_before = count_before
     return fn
 
 

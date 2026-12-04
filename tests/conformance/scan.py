@@ -91,15 +91,21 @@ def control():
         }
         for n, t in plant.items():
             open(os.path.join(d, n), "w").write(t)
+        open(os.path.join(d, "rows-canary.jsonl"), "w").write('{"slug": "x", "note": "%s"}\n' % v)   # S2H3: a planted secret in a rows file
+        open(os.path.join(d, "other.jsonl"), "w").write('{"slug": "x"}\n')                         # S2H3: any other .jsonl is not allowlisted
         open(os.path.join(d, "trace.zip"), "wb").write(b"PK\x03\x04" + b"\0" * 16)
         open(os.path.join(d, "binary.json"), "wb").write(b"\0\0{}")
         open(os.path.join(d, "clean.log"), "w").write("GET /wp-json/ 200 in 123 ms; Cookie check passes\n")
         found = scan_tree([d], forms)
-        for n in list(plant) + ["trace.zip", "binary.json"]:
+        for n in list(plant) + ["trace.zip", "binary.json", "rows-canary.jsonl", "other.jsonl"]:
             if n not in found:
                 fails.append("control: planted %s was NOT found" % n)
         if "clean.log" in found:
             fails.append("control: the clean file was flagged")
+        if "known-value" not in found.get("rows-canary.jsonl", []):
+            fails.append("control: the planted secret in a rows file was not found as a known value")
+        if found.get("other.jsonl") != ["not-allowlisted"]:
+            fails.append("control: another .jsonl was not refused as not-allowlisted")
         # the value layer must find the value canaries with every shape pattern OFF (it is not the patterns doing it)
         vonly = scan_tree([d], forms, patterns=False)
         for n in [k for k in plant if k.startswith("value-")]:
@@ -117,6 +123,8 @@ def control():
         left = scan_tree([d], forms)
         if left:
             fails.append("control: after redact --enforce the scan still finds %s" % sorted(left))
+        if os.path.exists(os.path.join(d, "other.jsonl")):
+            fails.append("control: another .jsonl survived --enforce")
         if os.path.exists(os.path.join(d, "trace.zip")) or os.path.exists(os.path.join(d, "binary.json")):
             fails.append("control: a binary file survived --enforce")
     finally:

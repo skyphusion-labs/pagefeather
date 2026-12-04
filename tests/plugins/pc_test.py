@@ -770,7 +770,8 @@ try:
     for name, flags_, extra in (("both --events and --live", ["--events", "x", "--live"], None), ("neither --events nor --live", [], None),
                                 ("--live with no PC_SERVICE", ["--live"], {"PC_ACCOUNT_ID": "a" * 32, "PC_LOG_TOKEN": VALS[1]}),
                                 ("--live with a malformed account id", ["--live"], {"PC_ACCOUNT_ID": "short", "PC_SERVICE": "s", "PC_LOG_TOKEN": VALS[1]}),
-                                ("--live with --poll-bound 60 (under the 120 s floor)", ["--live", "--poll-bound", "60"], {"PC_ACCOUNT_ID": "a" * 32, "PC_SERVICE": "s", "PC_LOG_TOKEN": VALS[1]}),
+                                ("--live with --poll-bound 60 (under the 180 s bound)", ["--live", "--poll-bound", "60"], {"PC_ACCOUNT_ID": "a" * 32, "PC_SERVICE": "s", "PC_LOG_TOKEN": VALS[1]}),
+                                ("--live with --poll-floor 10 (under the 35 s floor)", ["--live", "--poll-floor", "10"], {"PC_ACCOUNT_ID": "a" * 32, "PC_SERVICE": "s", "PC_LOG_TOKEN": VALS[1]}),
                                 ("--poll-bound -1", ["--events", "x", "--poll-bound", "-1"], None)):
         State.reqs = 0
         rc, out, err, work, rec_path, pwd = run_main("a", only="classic-editor", flags=flags_, env_extra=extra)
@@ -862,8 +863,9 @@ try:
     rc, out, err, *_ = run_main("b-dosql", only="classic-editor", env_extra={"FAKE_BUILD": "flip"})
     check("runner: the build id changes between the start and the first control run: exit 3, no row is written", (rc, "BUILD ID NOT READ or CHANGED" in err, os.path.exists(out)), (3, True, False))
     refused("no PC_OP_TOKEN (the build id cannot be read)", "PC_OP_TOKEN", drop=("PC_OP_TOKEN",))
-    # ---- READER-LAG (s2h-b STOP): the log export lags the request by 18.5 s to 30.2 s (p50 25 s, measured on a live site); the old fixed
-    # settle was 15 s. Liveness is POLLED up to a bound, THEN the window is read. A fake reader that makes a row queryable `lag` s after it.
+    # ---- READER-LAG + RULING S2H3: the log exports rows late AND out of order (export lag 18.5 s to 30.2 s; on s2h2-a the marker row was visible and the
+    # control's own php-fatal was not). The marker row is necessary, not sufficient: wait `floor` s past tm, then poll the window count every `interval` s until two
+    # consecutive counts are equal, then ONE read. The bound (from tm) spent = not alive. Fake reader on a fake clock: each row is queryable `avail` s after tm.
     class FT:
         def __init__(self):
             self.t, self.slept = 1800000000.0, 0.0
@@ -874,46 +876,56 @@ try:
             self.slept += d
             if self.slept > 5000:
                 raise RuntimeError("the poll ran past any bound")
-    def lagged(ft, lag):
-        calls, mem = [], {}
+    def exporter(ft, marker_avail, rows, grow=False, short_reads=0):
+        calls, mem = [], {"short": short_reads}
+        def avail_rows(t0, t1):
+            tm = mem["tm"]
+            out = [(t0 + 1 + k, m) for k, (m, a) in enumerate(rows) if ft.t >= tm / 1000.0 + a]
+            if grow:
+                out += [(t0 + 1, "req") for k in range(int(max(0.0, ft.t - tm / 1000.0) // 5))]
+            return [r for r in out if t0 <= r[0] <= t1]
         def seen(tm, t1):
             mem["tm"] = tm
             calls.append("seen")
-            return ft.t * 1000 >= tm + lag * 1000
+            return ft.t >= tm / 1000.0 + marker_avail
+        def count_before(t0, t1):
+            calls.append("count")
+            return len(avail_rows(t0, t1))
         def fn(t0, t1):
             calls.append("read")
-            out = []
-            for ts, m in ((t0 + 1, "php-fatal"), (mem.get("tm", 10 ** 18) + 1, "req")):
-                if ft.t * 1000 >= ts + lag * 1000 and t0 <= ts <= t1:
-                    out.append({"m": m, "ts": ts, "file": "wp-content/plugins/pc-known-bad/pc-known-bad.php", "line": 25})
-            return out
-        fn.seen_since = seen
+            if mem["short"] > 0:
+                mem["short"] -= 1
+                raise P.ReaderError("short-read")
+            return [{"m": m, "ts": ts, "file": "wp-content/plugins/pc-known-bad/pc-known-bad.php", "line": 25} for ts, m in avail_rows(t0, t1)]
+        fn.seen_since, fn.count_before = seen, count_before
         return fn, calls
-    def lag_run(lag, settle, bound, interval=2.0):
+    def lag_run(marker_avail, rows, bound=180, floor=35, interval=5.0, settle=0, **kw):
         ft = FT()
-        fn, calls = lagged(ft, lag)
+        fn, calls = exporter(ft, marker_avail, rows, **kw)
         real = RUN.time
         RUN.time = ft
         try:
             State.active = set()
-            rw, pv = RUN.run_plugin(st, {"slug": "p05", "version": "1.0", "group": "top"}, fn, "a", BID, settle, None, bound=bound, interval=interval)
+            rw, pv = RUN.run_plugin(st, {"slug": "p05", "version": "1.0", "group": "top"}, fn, "a", BID, settle, None, bound=bound, interval=interval, floor=floor)
             err = ""
         except RuntimeError as e:
             rw, pv, err = None, None, str(e)
         finally:
             RUN.time = real
         return rw, pv, calls, ft.slept, err
-    rw, pv, calls, took, err = lag_run(40, 15, 120)
-    check("READER-LAG: a 40 s export lag, settle 15 and bound 120: the poll waits and the row is alive, with the php-fatal read", (err, pv and pv["alive"], pv and [e["m"] for e in pv["events"]]), ("", True, ["php-fatal"]))
-    check("  it waited for the lag (not less than 40 s) and not past it by more than one interval and the end-marker pause", (took >= 40, took <= 40 + 2.0 + 0.01), (True, True))
-    check("  the window rows are read ONCE, and only after a liveness read said yes", (calls.count("read"), calls[-2:]), (1, ["seen", "read"]))
-    rw, pv, calls, took, err = lag_run(400, 15, 120)
-    check("READER-LAG: a lag past the bound: not alive, the row is not classified, never works", (err, pv and pv["alive"], rw and rw["verdict"], rw and rw["cause"]), ("", False, "not classified", "not classified"))
-    check("  the poll stopped at the bound (settle 15 + 120, plus one interval), and no window rows were read", (took >= 120, took <= 15 + 120 + 2.0 + 0.01, calls.count("read")), (True, True, 0))
-    rw, pv, calls, took, err = lag_run(0, 15, 120)
-    check("READER-LAG: no lag: alive on the first liveness read, no wait past settle", (err, pv and pv["alive"], took <= 15 + 0.01, calls), ("", True, True, ["seen", "read"]))
-    rw, pv, calls, took, err = lag_run(40, 0, 0)
-    check("READER-LAG: bound 0 (the tests and --events default) reads once and does not poll: a 40 s lag is not alive", (err, pv and pv["alive"], calls), ("", False, ["seen"]))
+    rw, pv, calls, took, err = lag_run(5, [("req", 2), ("php-fatal", 28)])
+    check("S2H3: marker row at 5 s, php-fatal row only at 28 s: alive, php-fatal IS read", (err, pv and pv["alive"], pv and sorted(e["m"] for e in pv["events"])), ("", True, ["php-fatal", "req"]))
+    check("  waited past the 35 s floor, stopped on two equal counts", (took >= 35, took <= 35 + 2 * 5.0 + 0.1), (True, True))
+    check("  the window is read ONCE, last, after a count", (calls.count("read"), calls[-2:]), (1, ["count", "read"]))
+    rw, pv, calls, took, err = lag_run(5, [("req", 2), ("php-fatal", 40)])
+    check("S2H3: a row exported at 40 s (after the floor): the count changes, then two equal counts, the read has the php-fatal", (err, pv and pv["alive"], pv and "php-fatal" in [e["m"] for e in pv["events"]]), ("", True, True))
+    rw, pv, calls, took, err = lag_run(5, [("req", 2)], grow=True)
+    check("S2H3: a count that grows forever: not alive at the bound, never works, nothing read", (err, pv and pv["alive"], rw and rw["verdict"], rw and rw["cause"], calls.count("read")), ("", False, "not classified", "not classified", 0))
+    check("  the poll stopped at the bound (180 s from the marker, plus one interval)", (took >= 180, took <= 180 + 5.0 + 0.1), (True, True))
+    rw, pv, calls, took, err = lag_run(10 ** 6, [("req", 2), ("php-fatal", 28)])
+    check("S2H3: the marker row never shows: not alive at the bound, never works, nothing counted or read", (err, pv and pv["alive"], rw and rw["verdict"], calls.count("count"), calls.count("read")), ("", False, "not classified", 0, 0))
+    rw, pv, calls, took, err = lag_run(5, [("req", 2), ("php-fatal", 28)], short_reads=2)
+    check("S2H3: two short reads are retried and COUNTED in the evidence, then the window is read", (err, pv and pv["retries"], pv and pv["alive"], pv and "php-fatal" in [e["m"] for e in pv["events"]]), ("", 2, True, True))
     srv.shutdown()
 finally:
     shutil.rmtree(T, ignore_errors=True)
@@ -944,11 +956,14 @@ MUTANTS = (
     ("count-restored", "the 8-count is back on the named-class path", "tests/plugins/pc_lib.py", "        check_classes(classes, labelled, set(vals))\n", "        check_classes(classes, labelled, set(vals))\n        if len(set(vals)) < MIN_SECRET_VALUES:\n            raise ValueError(\"count\")\n"),
     ("classes-not-published", "pc_run passes no class list to publish_rows", "tests/plugins/pc_run.py", "env.get(t)], classes=classes, labelled=labelled)", "env.get(t)])"),
     ("classes-not-checked", "pc_run checks the values with no class list", "tests/plugins/pc_run.py", "env.get(t)], classes, labelled)", "env.get(t)])"),
-    ("poll-early-return", "READER-LAG: the liveness poll returns after its first read", "tests/plugins/pc_run.py", "if alive or time.time() >= deadline:", "if True:"),
-    ("poll-bound-ignored", "READER-LAG: the poll never stops at its bound", "tests/plugins/pc_run.py", "if alive or time.time() >= deadline:", "if alive:"),
-    ("old-fixed-settle", "READER-LAG: the bound is dropped, one read after the fixed settle (the old behaviour)", "tests/plugins/pc_run.py", "deadline = time.time() + bound", "deadline = 0"),
-    ("read-before-liveness", "READER-LAG: the window is read whether or not liveness passed", "tests/plugins/pc_run.py", "                if alive:\n                    got = events_fn(t0, t1)", "                got = events_fn(t0, t1)"),
-    ("floor-gone", "READER-LAG: --live accepts a poll bound under 120 s", "tests/plugins/pc_run.py", "(a.live and bound < LIVE_POLL_FLOOR)", "False"),
+    ("poll-early-return", "S2H3: the poll stops after its first pass", "tests/plugins/pc_run.py", "if alive or not polled or time.time() >= deadline:", "if True:"),
+    ("poll-bound-ignored", "S2H3: the poll never stops at its bound", "tests/plugins/pc_run.py", "if alive or not polled or time.time() >= deadline:", "if alive or not polled:"),
+    ("old-fixed-settle", "S2H3: no poll at all, one pass (the old fixed settle)", "tests/plugins/pc_run.py", "polled = bound > 0 and hasattr", "polled = False and hasattr"),
+    ("marker-only", "S2H3: the visible end-marker row alone makes the window live", "tests/plugins/pc_run.py", "if events_fn.seen_since(tm, int(time.time() * 1000)) and time.time() >= floor_t:\n                    n = events_fn.count_before(t0, tm - 1)\n                    if prev is not None and n == prev:", "if events_fn.seen_since(tm, int(time.time() * 1000)):\n                    n = events_fn.count_before(t0, tm - 1)\n                    if True:"),
+    ("no-floor", "S2H3: no 35 s wait after the marker before counting", "tests/plugins/pc_run.py", " and time.time() >= floor_t:", ":"),
+    ("no-stability", "S2H3: the first count is taken as final (no two equal counts)", "tests/plugins/pc_run.py", "if prev is not None and n == prev:", "if True:"),
+    ("retries-uncounted", "S2H3: a short-read retry is not counted", "tests/plugins/pc_run.py", "            retries += 1\n", "            pass\n"),
+    ("floor-gone", "S2H3: --live accepts a bound or floor under the minimum", "tests/plugins/pc_run.py", "(a.live and (bound < LIVE_POLL_BOUND or floor < LIVE_POLL_FLOOR))", "False"),
     ("brick-any-verdict", "RULING BRICK: a not-off plugin that did not read breaks is published and exits 4", "tests/plugins/pc_run.py", 'and e.row["verdict"] == "breaks":', "and True:"),
     ("brick-row-dropped", "RULING BRICK: the bricked plugin row is not published", "tests/plugins/pc_run.py", 'return finish(4, [{**e.row, "deactivate": "fail", "site_left_broken": True}])', "return finish(4)"),
     ("brick-control", "RULING BRICK: a control that cannot be shown as off exits 4 as data", "tests/plugins/pc_run.py", "if e.row is not None and str(e) not in CONTROLS and", "if e.row is not None and"),

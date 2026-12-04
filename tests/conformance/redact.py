@@ -16,7 +16,7 @@ A pattern is never the gate (TM-WC1202 T14). Two more layers, both opt-in so the
                     encodings: raw, URL-encoded (quote and quote_plus), JSON-escaped, and base64 of the value at all 3
                     byte alignments (standard and urlsafe, padding stripped). The 3 alignments find the value inside
                     ANY longer base64 string, so user:value (the Basic shape) is masked for any user name.
-  --enforce         an ALLOWLIST of what may leave the box: .log .json .txt that hold text. Any other file (a trace
+  --enforce         an ALLOWLIST of what may leave the box: .log .json .txt that hold text, plus the harness rows file by its exact name (rows-<name>.jsonl). Any other file (a trace
                     zip, a HAR, a storage state, a video, a screenshot, an unknown type) is DELETED from a walked
                     directory, because redact cannot scan it. Prints the count by extension, never a value.
 Usage: redact.py [--values-file F] [--enforce] <file or directory>...  Directories are walked.
@@ -44,6 +44,9 @@ SECRET_KV = re.compile(
     + r"\s*[:=]\s*" + _Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
 BINARY_EXT = (".zip", ".png", ".webm", ".jpg", ".jpeg", ".gz", ".tgz")
 ALLOW_EXT = (".log", ".json", ".txt")
+# RULING S2H3: the ONE .jsonl that may leave the box is the harness rows file, by its exact name (rows-<slug>.jsonl, rows-<site>.jsonl).
+# Any other .jsonl is not allowlisted. The file is still text and is still read by the value and shape layers (and by scan.py).
+ROWS_NAME = re.compile(r"rows-[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl")
 MIN_VALUE = 6
 
 
@@ -142,8 +145,9 @@ def redact_file(path, forms=()):
 
 
 def allowed(path):
-    """True when the file may leave the box: an allowlisted extension AND text (no NUL in the first 8 KiB)."""
-    return path.lower().endswith(ALLOW_EXT) and not is_binary(path)
+    """True when the file may leave the box: an allowlisted extension (or the exact harness rows-<name>.jsonl) AND text (no NUL in the first 8 KiB)."""
+    base = os.path.basename(path)
+    return (path.lower().endswith(ALLOW_EXT) or ROWS_NAME.fullmatch(base) is not None) and not is_binary(path)
 
 
 def walk_entries(top):
