@@ -123,8 +123,8 @@ export function parseArgs(argv) {
     // (a per-statement sql_mode relax for strict backends; fail early on a typo).
     if (hyperdriveSqlMode !== undefined && !/^[A-Za-z_,]*$/.test(hyperdriveSqlMode)) throw new Error('--hyperdrive-sql-mode must match [A-Za-z_,]* (e.g. ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION)');
     // #1063: where an approach A Worker runs, next to its database. REQUIRED for kind a; "none" places none on purpose.
-    if (kind === 'a' && placement === undefined) throw new Error('add --kind a needs --placement <aws|gcp|azure>:<region> (the database\'s region, for example azure:westus2), or --placement none to place none on purpose (#1063)');
-    if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example azure:westus2) or none');
+    if (kind === 'a' && placement === undefined) throw new Error('add --kind a needs --placement <aws|gcp|azure>:<region> (the database\'s region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)');
+    if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
     if (kind !== 'a' && placement !== undefined) throw new Error('--placement is for --kind a only');
   }
   if (cmd === 'remove') {
@@ -134,7 +134,7 @@ export function parseArgs(argv) {
   if (cmd === 'update') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('update needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
     if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) {
-      throw new Error('--placement must be <aws|gcp|azure>:<region> (for example azure:westus2)');
+      throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1)');
     }
     if (compatDate !== undefined) compatDate = assertCompatDate(compatDate);
     if (compatFlags !== undefined) compatFlags = assertCompatFlags(compatFlags);

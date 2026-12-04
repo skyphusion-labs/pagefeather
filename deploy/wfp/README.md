@@ -111,7 +111,7 @@ Two steps need a key that reaches only one site's media bucket: `site down` and 
 A kind a site runs approach A: PHP in the site's user Worker, and the data in the owner's own MySQL 8 database, reached through Hyperdrive. The other sites in the namespace are `b-dosql` (the default kind).
 
 ```sh
-KIND=a PLACEMENT=azure:westus2 MYSQL_HOST=<server> MYSQL_DATABASE=<db> MYSQL_USER=<user> MYSQL_PASSWORD=<password> \
+KIND=a PLACEMENT=aws:us-east-1 MYSQL_HOST=us-east.connect.psdb.cloud MYSQL_DATABASE=<db> MYSQL_USER=<user> MYSQL_PASSWORD=<password> \
   BUILD=1 WOO_ACTIVE=1 ./deploy/wfp/site add shop
 ./deploy/wfp/site remove shop
 ```

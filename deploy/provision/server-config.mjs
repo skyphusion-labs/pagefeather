@@ -281,7 +281,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
     if (demo) throw new Error('buildServerCfg: a demo site is kind wp only');
     // #1063: the database's region, so the Worker runs next to it. Optional here: the caller decides when it is
     // required (the site manager requires it for a NEW store). placement: null means none on purpose (CLI --placement none).
-    if (placementRegion !== undefined && !PLACEMENT_REGION_RE.test(String(placementRegion))) throw new BadRequest(`buildServerCfg: the placement region must be <aws|gcp|azure>:<region>, for example azure:westus2`);
+    if (placementRegion !== undefined && !PLACEMENT_REGION_RE.test(String(placementRegion))) throw new BadRequest(`buildServerCfg: the placement region must be <aws|gcp|azure>:<region>, for example aws:us-east-1`);
     if (placementOpt !== undefined && placementOpt !== null) {
       if (!placementOpt || placementOpt.mode !== 'targeted' || !PLACEMENT_REGION_RE.test(String(placementOpt.region || ''))) {
         throw new BadRequest('buildServerCfg: placement must be {mode:"targeted",region:"<aws|gcp|azure>:<region>"} or null');
@@ -409,13 +409,13 @@ export function parseOperatorApproachA(body, name) {
     throw new BadRequest('kind a needs database (or hyperdriveId): a Hyperdrive config id (32 lower-case hex), the same as cli.mjs --hyperdrive');
   }
   if (body.placement === undefined || body.placement === null || body.placement === '') {
-    throw new BadRequest('kind a needs placement: <aws|gcp|azure>:<region> (for example azure:westus2), or none (#1063; same as cli.mjs --placement)');
+    throw new BadRequest('kind a needs placement: <aws|gcp|azure>:<region> (for example aws:us-east-1), or none (#1063; same as cli.mjs --placement)');
   }
   const rawPlacement = String(body.placement).trim().toLowerCase();
   let placement;
   if (rawPlacement === 'none') placement = null;
   else if (!PLACEMENT_REGION_RE.test(rawPlacement)) {
-    throw new BadRequest('placement must be <aws|gcp|azure>:<region> (for example azure:westus2) or none');
+    throw new BadRequest('placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
   } else placement = { mode: 'targeted', region: rawPlacement };
 
   let tablePrefix = typeof body.tablePrefix === 'string' ? body.tablePrefix : tablePrefixForName(name);

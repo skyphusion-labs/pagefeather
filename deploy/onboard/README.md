@@ -15,7 +15,7 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
 
     node deploy/onboard/onboard.mjs <provider> --name <config-name> [--out FILE] [--dry-run]
 
-- `<provider>`: `azure`, `planetscale`, `vultr`, or `external`.
+- `<provider>`: `planetscale`, `azure`, `vultr`, or `external`. A new site uses `planetscale` (ps1204, #1707). `azure` is legacy: only the pc1202 conformance run still uses it, until #1705.
 - `--name`: the Hyperdrive config name (lower case, digits, hyphens, 1 to 40).
   May also be given as `ONBOARD_NAME`.
 - `--out FILE`: also write `HYPERDRIVE_ID=...` and `SQL_MODE=...` to FILE (0600),
@@ -64,7 +64,10 @@ Access (CR #141, no public port, no SSL on the box).
 
     node deploy/onboard/onboard.mjs external --name wp-acme
 
-### azure
+### azure (legacy, pc1202 only until #1705)
+
+Do not use this for a new site. New sites, throwaways and test sites use `planetscale`. Azure stays here
+only because the live pc1202 conformance run (epic #1649) still reads `wpref-mysql`.
 
 Azure Database for MySQL Flexible Server. The server `sql_mode` is relaxed to
 `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` (idempotent) with the `az`
@@ -86,7 +89,11 @@ no new config):
     HYPERDRIVE_ID=84ab72d4ef5d479a99348b436b44f717 \
       node deploy/onboard/onboard.mjs azure --name wpref-a
 
-### planetscale
+### planetscale (the default for a new site)
+
+One PlanetScale database per site (`PS_DB_NAME`). The database is the isolation boundary, so
+the grants guard (a user reaches only its own `MYSQL_DATABASE`) keeps its meaning. Do not share
+one database between sites with table prefixes.
 
 CF-billed PlanetScale (Vitess MySQL, one Cloudflare bill). The step asks
 Cloudflare for a database signature, pipes it to `pscale database create
@@ -95,17 +102,22 @@ to the DIRECT region host. `pscale` must be authenticated first (`pscale auth
 login`). This backend REQUIRES `SQL_MODE` (Vitess is strict).
 
     PSCALE_ORG, PS_DB_NAME                 required
-    PS_REGION           default us-west
+    PS_REGION           default us-east (AWS us-east-1; was us-west before ps1204)
     PS_CLUSTER_SIZE     default PS-10  (a paid plan; see Cost)
     PS_PASSWORD_NAME    default hyperdrive
     PS_DIRECT_HOST      default <PS_REGION>.connect.psdb.cloud
 
 The anycast "optimized" host `aws.connect.psdb.cloud` is about 27 ms per query
-slower through Hyperdrive (`docs/approach-a2.md`, result 1); the step REFUSES it.
+slower through Hyperdrive (`docs/approach-a2.md`, result 1); the step REFUSES it. Set the Worker
+placement next to the direct host: `PLACEMENT=aws:us-east-1`. PlanetScale org `conrad-skyphusion`,
+region slug `us-east`, `PS-10` (measured by the lead, 2026-12-04).
 Vitess schema-propagation lag: a WordPress install or plugin activation may need
 a re-run.
 
     node deploy/onboard/onboard.mjs planetscale --name wp-a2 --out build/a2.env
+
+Then add the site with `MYSQL_HOST=us-east.connect.psdb.cloud` and `PLACEMENT=aws:us-east-1`. The
+steps are in [docs/guide/onboarding.md](../../docs/guide/onboarding.md#planetscale-for-a-new-site).
 
 ### vultr
 
@@ -141,7 +153,7 @@ name, local by default.
 - `azure`-create: free config; the Azure server is an existing paid resource.
 - `planetscale`: `PS-10` is a paid plan (about $39 a month, measured for
   `wp-on-cf-a2`), on the single Cloudflare bill.
-- Prefer Azure or PlanetScale for approach A. Do not pitch a VPS MySQL box.
+- Prefer PlanetScale for approach A. Do not pitch a VPS MySQL box.
   The `vultr` provider remains for measured tests only.
 
 ## Tests

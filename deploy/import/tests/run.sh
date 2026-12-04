@@ -173,6 +173,9 @@ check "mysql: prefix in content kept" "$(sq 'see the wpx_options table and wpx_u
 check "mysql: user_roles key" "$(sq "'wp_user_roles'"):$(sq "'wpx_user_roles'")" "1:0"
 check "mysql: meta key not starting with the prefix kept" "$(sq "'not_wpx_key'")" "1"
 check "mysql: SET_VAR hint on every INSERT" "$(sq 'INSERT /*+ SET_VAR(sql_mode='"'"'NO_AUTO_VALUE_ON_ZERO'"'"') */ INTO'):$(sq 'INSERT')" "6:6"
+# ps1204 (#1707): PlanetScale (Vitess) refuses SET UNIQUE_CHECKS (VT12001). The fixture holds that line inside a
+# mysqldump conditional comment; prepare must not send it. The first count proves the fixture can trip the guard.
+check "mysql: no UNIQUE_CHECKS session setting reaches the endpoint" "$(grep -c 'UNIQUE_CHECKS' "$HERE/fixture.sql"):$(sq 'UNIQUE_CHECKS')" "1:0"
 check "mysql: address changed, guid kept" "$(sq 'https://wp.acct.workers.dev/hello/'):$(sq 'https://old.example.com/?p=1')" "1:1"
 check "mysql: row with id 0 kept as 0" "$(sq "(0,0,'0000-00-00 00:00:00','row with id zero'")" "1"
 python3 "$IMP/mysql-prepare.py" "$HERE/fixture.sql" "$T/maria.jsonl" --prefix wpx_ --to-prefix wp_ --flavour mariadb --max-statement 1048576 > /dev/null
