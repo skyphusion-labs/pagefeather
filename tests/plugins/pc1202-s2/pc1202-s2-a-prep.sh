@@ -22,7 +22,10 @@ log() { echo "$(date -u +%FT%TZ) $*" >&2; }
 # BEGIN aprep
 sqlcnf() {  # the database password goes through a 0600 defaults file in $RT, never argv; the trap removes $RT
   [ -f "$A_MYSQL_ENV" ] || { log "CHECK: no A_MYSQL_ENV file"; return 1; }
-  set -a; . "$A_MYSQL_ENV"; set +a
+  set -a
+  # shellcheck source=/dev/null
+  . "$A_MYSQL_ENV"
+  set +a
   case "$MYSQL_HOST$MYSQL_USER$MYSQL_DATABASE$MYSQL_PASSWORD" in *[\"\\]*) log "CHECK: a database value has a quote or backslash"; return 1;; esac
   [ -n "${MYSQL_HOST:-}" ] && [ -n "${MYSQL_USER:-}" ] && [ -n "${MYSQL_PASSWORD:-}" ] && [ -n "${MYSQL_DATABASE:-}" ] || { log "CHECK: the four database names are not all in the env file"; return 1; }
   : > "$RT/my.cnf"; chmod 600 "$RT/my.cnf"
@@ -42,10 +45,10 @@ a_reads() {  # prefix, orders, products: a mismatch returns 60, 51 or 51 before 
   [ "$PRODUCTS" = "$WANT_PRODUCTS" ] || { log "CHECK: published products (Store API) are '$PRODUCTS', not $WANT_PRODUCTS: STOP"; return 51; }
 }
 a_ocv() {  # the versions table: read, install if it is not complete, read back. Sets OCV to "present" or "installed".
-  local st out; OCV=present
+  local st; OCV=present
   st=$(curl -s -f -m 60 -K <(tokhdr) "$A_URL/_ocversions?op=status") || st='{}'
   if ! ocv_complete "$st"; then
-    out=$(curl -s -f -m 120 -X POST -K <(tokhdr) "$A_URL/_ocversions?op=install") || { log "CHECK: the versions table install failed"; return 52; }
+    curl -s -f -m 120 -X POST -K <(tokhdr) "$A_URL/_ocversions?op=install" > /dev/null || { log "CHECK: the versions table install failed"; return 52; }
     st=$(curl -s -f -m 60 -K <(tokhdr) "$A_URL/_ocversions?op=status") || st='{}'
     ocv_complete "$st" || { log "CHECK: the versions table and its 3 triggers are not complete after the install"; return 52; }
     OCV=installed
