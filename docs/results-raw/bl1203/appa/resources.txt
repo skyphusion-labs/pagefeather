@@ -1,0 +1,21 @@
+site bl1203aa (approach-a)
+worker bl1203aa
+hyperdrive-config bl1203aa
+kv-namespace bl1203aa-oc
+r2-bucket bl1203aa-media
+terraform-state env:/bl1203aa/deploy/bl1203aa/terraform.tfstate in wp-on-cf-tfstate
+mysql-database pfa_bl1203a user pfa_bl1203au (made and dropped by the lead on the laptop, never by this job)
+site bl1203ab (approach-a)
+worker bl1203ab
+hyperdrive-config bl1203ab
+kv-namespace bl1203ab-oc
+r2-bucket bl1203ab-media
+terraform-state env:/bl1203ab/deploy/bl1203ab/terraform.tfstate in wp-on-cf-tfstate
+mysql-database pfa_bl1203b user pfa_bl1203bu (made and dropped by the lead on the laptop, never by this job)
+site bl1203ac (approach-a)
+worker bl1203ac
+hyperdrive-config bl1203ac
+kv-namespace bl1203ac-oc
+r2-bucket bl1203ac-media
+terraform-state env:/bl1203ac/deploy/bl1203ac/terraform.tfstate in wp-on-cf-tfstate
+mysql-database pfa_bl1203c user pfa_bl1203cu (made and dropped by the lead on the laptop, never by this job)
