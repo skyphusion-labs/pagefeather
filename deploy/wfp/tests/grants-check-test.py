@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """#1545: the grants guard (deploy/wfp/grants_check.py). Security surface: every refusal case is also run against
 MUTANTS of the guard (an edited copy that is loaded and shown to differ); each mutant must turn a case red."""
-import importlib.util, os, shutil, subprocess, sys, tempfile
+import importlib.util, json, os, shutil, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -58,6 +58,7 @@ CASES = [  # (name, answer, must_pass)
     ("Vitess: connection on another database", vit(DB, database="other"), False),
     ("not Vitess: the same *.* line is still refused", dict(vit(DB), version="8.0.46-azure"), False),
     ("version that only contains Vitess is not Vitess", dict(vit(DB), version="8.0-Vitess-like"), False),
+    ("Vitess: a case-different system schema is refused", vit(DB, "INFORMATION_SCHEMA"), False),
 ]
 fails = 0
 
@@ -92,6 +93,10 @@ r = cli("not json")
 ok("cli: non-JSON (a timeout page, a 409 body) exits 1", r.returncode == 1)
 r = cli('{"grants": ["%s", "%s"], "database": "pfa_bw1129s"}' % (USAGE.replace("'", "'"), OWN))
 ok("cli: the good user exits 0", r.returncode == 0)
+r = cli(json.dumps(vit(DB, "information_schema", "mysql", "sys", "performance_schema")))
+ok("cli: a Vitess login with only its own database exits 0", r.returncode == 0)
+r = cli(json.dumps(vit(DB, "information_schema", "pfa_bw1129x")))
+ok("cli: a Vitess login that lists a second database exits 1 and names it", r.returncode == 1 and "pfa_bw1129x" in r.stderr)
 
 # Mutants: each edit must LOAD (differ from the source) and turn at least one case red.
 text = open(SRC).read()

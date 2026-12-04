@@ -341,11 +341,13 @@ export async function sqlImport(req, env, url, db) {
 			const g = await one(db, env, 'SHOW GRANTS FOR CURRENT_USER()');
 			const d = await one(db, env, 'SELECT DATABASE()');
 			const v = await one(db, env, 'SELECT VERSION()');
-			const s = await one(db, env, 'SHOW DATABASES');
+			// SHOW DATABASES can be refused (MariaDB skip-show-database): answer null, which only the Vitess branch reads.
+			let s = { rows: null };
+			try { s = await one(db, env, 'SHOW DATABASES'); } catch { s = { rows: null }; }
 			const grants = (g.rows || []).map((x) => cell(x[0]));
 			const database = d.rows && d.rows[0] ? cell(d.rows[0][0]) : null;
 			const version = v.rows && v.rows[0] ? cell(v.rows[0][0]) : null;
-			const databases = (s.rows || []).map((x) => cell(x[0]));
+			const databases = Array.isArray(s.rows) ? s.rows.map((x) => cell(x[0])) : null;
 			return json({ grants, database, version, databases });
 		}
 		if (req.method === 'GET' && url.searchParams.get('counts') === '1') {

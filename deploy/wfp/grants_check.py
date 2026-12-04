@@ -19,7 +19,10 @@ every role. It describes Vitess's internal app user, not the login. The login's 
 Vitess: another database is "unknown database ... in vschema" (VT05003; measured by the lead 2026-12-04). So when
 `version` ends in "-Vitess", the guard does not judge the grant lines. It requires `databases` (SHOW DATABASES) to be
 exactly MYSQL_DATABASE plus the system schemas information_schema, mysql, sys and performance_schema, and DATABASE()
-to be MYSQL_DATABASE. A missing or malformed `databases` is a refusal (fail closed).
+to be MYSQL_DATABASE. A missing or malformed `databases` is a refusal (fail closed). Limits, stated: the Vitess
+branch trusts the server's own version string (an operator could set it on their own server; a plugin cannot), and
+it judges vtgate's vschema (SHOW DATABASES is AllKeyspace plus four fixed system names), not grants. Names compare
+exactly, so a case-different name is refused.
 Limit, stated: an unescaped _ in a database grant is a one-character wildcard in MySQL; SHOW GRANTS prints it the
 way it was granted, so the guard compares the name with _ taken literally and cannot see a sibling schema that
 differs in that one character. Grant with \\_ to remove the limit.
