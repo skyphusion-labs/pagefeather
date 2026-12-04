@@ -1,0 +1,12 @@
+site bl1203ka (a)
+hyperdrive-config wp-wfp-bl1203ka
+kv-namespace wp-wfp-bl1203ka-oc
+mysql-database pfa_bl1203a user pfa_bl1203au (made and dropped by the lead on the laptop, never by this job)
+site bl1203kb (a)
+hyperdrive-config wp-wfp-bl1203kb
+kv-namespace wp-wfp-bl1203kb-oc
+mysql-database pfa_bl1203b user pfa_bl1203bu (made and dropped by the lead on the laptop, never by this job)
+site bl1203kc (a)
+hyperdrive-config wp-wfp-bl1203kc
+kv-namespace wp-wfp-bl1203kc-oc
+mysql-database pfa_bl1203c user pfa_bl1203cu (made and dropped by the lead on the laptop, never by this job)
