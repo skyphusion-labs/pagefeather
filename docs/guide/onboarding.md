@@ -123,7 +123,7 @@ On Linux, download the `.deb` or `.rpm` from the [PlanetScale CLI releases](http
 
   Measured by the lead on 2026-12-05 (#1742, pscale 0.360.0): the organization access `create_databases`, alone, was enough to make a Cloudflare-billed database and an admin password. `pscale org list` works with any service token. `pscale database list` does not, until the token has made a database. To delete a database later with a service token, it also needs `delete_databases`.
 
-Whichever way you chose, later steps use `PSCALE_ORG`. If you did not set it above, set it now:
+Steps 8 and the "Stop it" commands below use `PSCALE_ORG`, your organization name (`pscale org list` shows it). The onboarding step does not need it when you can see only one organization. If you did not set it above, set it now:
 
 ```sh
 export PSCALE_ORG=...
@@ -149,17 +149,15 @@ node deploy/onboard/onboard.mjs planetscale --name my-store --out onboard.env
 
 Without `PS_REGION`, the database is in `us-east` (AWS us-east-1) and the Worker connects to the direct host `us-east.connect.psdb.cloud`. The step never uses the optimized host `aws.connect.psdb.cloud`. The cluster size is `PS-10` (see "Cost" below).
 
-**7. Add the site.** It needs your Cloudflare account id, the placement, and the shared Workers for Platforms pieces from `up.sh` (once per account, see [operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). Use the account id and the placement that step 6 printed:
+**7. Add the site.** It needs the shared Workers for Platforms pieces from `up.sh` (once per account, see [operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). It reads the placement from `onboard.env`, and it finds your Cloudflare account id from the token when the token can see only one account (#1745). It prints both. `ACCOUNT_ID` or `PLACEMENT`, set by you, wins.
 
 ```sh
-export ACCOUNT_ID=...
-export PLACEMENT=aws:us-east-1
 KIND=a ONBOARD_ENV=onboard.env ./deploy/wfp/site add my-store
 ```
 
 What this needs, and what it does not:
 
-- **It needs no MySQL user and no MySQL password.** The site door adopts the Hyperdrive configuration that the onboarding step made (#1721). It reads the host, the database and the user back from that configuration, and it records the configuration id. `ONBOARD_ENV` names the file from step 6. The file holds only the configuration id, the SQL mode and the provider. It holds no secret.
+- **It needs no MySQL user and no MySQL password.** The site door adopts the Hyperdrive configuration that the onboarding step made (#1721). It reads the host, the database and the user back from that configuration, and it records the configuration id. `ONBOARD_ENV` names the file from step 6. The file holds only the configuration id, the SQL mode, the provider and the placement. It holds no secret.
 - **It records the provider settings.** From the provider (`planetscale`), it derives `HYPERDRIVE_SQL_MODE` and `OBJECT_CACHE_VERSIONS`, and it records both with the site. A plain `site update` keeps them. See "Object cache versions" below.
 - **One configuration belongs to one site.** `site remove` deletes the adopted configuration. Do not use the same `onboard.env` for a second site.
 - **Terraform state is local by default.** It stays in your clone. See "State in R2" below if you want it in R2.
@@ -198,10 +196,11 @@ The same record keeps `HYPERDRIVE_SQL_MODE`. PlanetScale is strict, and without 
 
 By default, Terraform keeps the state of the sites in your clone. To keep it in R2, set `WFP_STATE=r2`. This needs Terraform 1.10 or later, and an R2 bucket named `wp-on-cf-tfstate` in your account. The name is fixed in `deploy/wfp/lib.sh`, and Terraform does not make the bucket. Without the R2 credentials below, Terraform fails with "No valid credential sources found".
 
-The credentials are an S3 key made from your API token, as `tests/conformance/box-job.sh` does it. The key id is the token id. The secret is the SHA-256 of the token value.
+The credentials are an S3 key made from your API token, as `tests/conformance/box-job.sh` does it. The key id is the token id. The secret is the SHA-256 of the token value. Replace the dots with your Cloudflare account id.
 
 ```sh
-export AWS_ACCESS_KEY_ID=$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/tokens/verify" | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["id"])')
+export ACCOUNT_ID=...
+export AWS_ACCESS_KEY_ID=$(curl -q -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/tokens/verify" | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["id"])')
 export AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | shasum -a 256 | cut -d' ' -f1)
 export WFP_STATE=r2
 ```
@@ -222,11 +221,9 @@ A type-a site is a user Worker that runs WordPress and talks to the database thr
 
 There are two commands. Use the one that fits your account.
 
-**With no SaaS zone: `deploy/wfp/site`.** It makes the site in your dispatch namespace, as a type-a site when you set `KIND=a` (#1319). Without `KIND=a` it makes a b-dosql site. It needs the shared pieces from `up.sh` once per account ([operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). It needs `PLACEMENT` (the database region, for example `aws:us-east-1`) and `ACCOUNT_ID`. For the Hyperdrive configuration from step 2, give it `ONBOARD_ENV=onboard.env`. It then needs no database user and no password. See [deploy/wfp/README.md](../../deploy/wfp/README.md#kind-a-an-approach-a-site-in-the-namespace-1319) and the PlanetScale steps above.
+**With no SaaS zone: `deploy/wfp/site`.** It makes the site in your dispatch namespace, as a type-a site when you set `KIND=a` (#1319). Without `KIND=a` it makes a b-dosql site. It needs the shared pieces from `up.sh` once per account ([operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). For the Hyperdrive configuration from step 2, give it `ONBOARD_ENV=onboard.env`. It then needs no database user and no password, it reads `PLACEMENT` from that file, and it finds `ACCOUNT_ID` from the token when the token sees one account (#1745). See [deploy/wfp/README.md](../../deploy/wfp/README.md#kind-a-an-approach-a-site-in-the-namespace-1319) and the PlanetScale steps above.
 
 ```sh
-export ACCOUNT_ID=...
-export PLACEMENT=aws:us-east-1
 KIND=a ONBOARD_ENV=onboard.env ./deploy/wfp/site add myshop
 ```
 
