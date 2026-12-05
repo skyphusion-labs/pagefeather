@@ -7,6 +7,8 @@
 //   Path B (public):  POST /demo     Turnstile, demo-tier b-dosql only, ephemeral.
 import { provisionSite } from './provision.mjs';
 import { readSite } from './registry.mjs';
+import { postInstallCheck } from './site-check.mjs';
+import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import {
   authorize, enforceRateLimit, callerKey,
   validateRequest, selectToken, deriveTarget, buildServerCfg, BadRequest, UpstreamError,
@@ -32,6 +34,10 @@ const PATH_A_ENV = ['CF_ACCOUNT_ID', 'WP_PROVISION_TOKEN', 'WFP_KV_ID', 'WFP_BAS
 const PATH_B_ENV = ['CF_ACCOUNT_ID', 'WP_PROVISION_TOKEN', 'WFP_KV_ID', 'WFP_BASES', 'BUNDLES', 'TURNSTILE_SECRET', 'DEMO_KV', 'DEMO_GATE', 'DEMO_BASE'];
 
 const json = (obj, status) => Response.json(obj, { status });
+
+// The post-install check's timing (pagefeather#1767). A test seam only: nothing a request carries reaches it. About 10 subrequests,
+// up to 10 more while a new hostname starts to answer (waitMs / retryMs).
+export const POST_CHECK = { timeoutMs: 15000, waitMs: 30000, retryMs: 3000, settleMs: 2000 };
 
 export default {
   async fetch(request, env) {
@@ -85,7 +91,16 @@ async function handleOperator(request, env) {
     }
     const cfg = await buildServerCfg(env, { ...req, ...aOpts });
     const r = await provisionSite(ctx, cfg);
-    return json({ ok: true, provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname, existing: !!r.existing, installed: !!r.installed, admin: r.admin }, 200);
+    const reply = { ok: true, provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname, existing: !!r.existing, installed: !!r.installed, admin: r.admin };
+    // #1767: judge a NEW site as the operator and as a visitor, with the token the core minted (it is in cfg, never in the reply).
+    // An existing site is not checked (its token is not known here). A red check leaves the site and the reply stays 200.
+    if (!r.existing) {
+      reply.check = await postInstallCheck({
+        hostname: r.hostname, token: cfg.secrets && cfg.secrets.SPIKE_TOKEN, kind: r.kind,
+        woo: undefined, versionsOn: versionsFlagOn(cfg.resourceBindings), ...POST_CHECK,
+      });
+    }
+    return json(reply, 200);
   } catch (e) {
     if (e instanceof BadRequest) return json({ ok: false, error: e.message }, 400);
     if (e instanceof UpstreamError) return json({ ok: false, error: e.message }, e.status || 502);

@@ -10,7 +10,8 @@
 // the Location host. The origin is the caller's, never one read from a reply (the product page is only a PATH).
 // x-d1-first-failure holds SQL text, which can hold site data: it is cut to the error number and 120 characters, and it is
 // left out when withholdFirstFailure is true (CI). It never goes into docs/results.md.
-// Runs in node and in a Worker (fetch and AbortSignal only). The one-click flow does not call it yet (see the PR).
+// Runs in node and in a Worker (fetch and AbortSignal only). Callers: cli.mjs add, deploy/wfp/site, deploy/doctor, and (through
+// postInstallCheck below) the provisioning Worker Path A and the one-click site manager (pagefeather#1767).
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
 const TOKEN_RE = /^[A-Za-z0-9._~+/=-]+$/;
 const PRODUCT_PATH_RE = /^\/[A-Za-z0-9._~%/-]*$/;
@@ -157,4 +158,25 @@ export async function checkSite({
 
 export function formatCheck(r) {
   return r.results.map((x) => (x.level === 'NOTE' ? `      ${x.text}` : `${x.level.padEnd(4)}  ${x.text}`)).join('\n') + `\nsite check: ${r.ok ? 'passed' : 'FAILED'}`;
+}
+
+// The reply shape of the two Worker doors (pagefeather#1767): { passed, items: [{ status, detail }] }. status is PASS, WARN, FAIL,
+// SKIP or NOTE. It holds the check's own lines and nothing else: never the token, never the origin's replies beyond what
+// checkSite already prints (the first-failure SQL is withheld). It never throws and a red check undoes nothing: a refusal to run
+// (a token or origin checkSite will not accept) is one FAIL item with checkSite's own fixed text.
+export function checkReply(r) {
+  return { passed: r.ok === true, items: r.results.map((x) => ({ status: x.level, detail: x.text })) };
+}
+
+// Run the check for a Worker door. hostname is the site's host (no scheme); kind is the provisioning kind (a or wp).
+export async function postInstallCheck({ hostname, token, kind, woo, versionsOn = true, fetchImpl, timeoutMs = 15000, waitMs = 30000, retryMs = 3000, settleMs = 2000 }) {
+  try {
+    const r = await checkSite({
+      origin: `https://${hostname}`, token, kind: kind === 'a' ? 'a' : 'b-dosql', woo, versionsOn,
+      timeoutMs, waitMs, retryMs, settleMs, withholdFirstFailure: true, ...(fetchImpl ? { fetchImpl } : {}),
+    });
+    return checkReply(r);
+  } catch (e) {
+    return { passed: false, items: [{ status: 'FAIL', detail: `the check did not run: ${san((e && e.message) || e)}` }] };
+  }
 }
