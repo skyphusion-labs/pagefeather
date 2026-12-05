@@ -333,6 +333,13 @@ for (const [kind, tok] of [['LF', 'DUMMYTOK\nEN'], ['CR', 'DUMMYTOK\rEN']]) {
     return r.status === 1 && r.stderr.includes('malformed') && !/DUMMYTOK/.test(r.stdout + r.stderr);
   });
 }
+await ok('CLI: main prints through describeError (a message that echoes a secret value is shown with it removed)', () => {
+  // The config-name error echoes the name; here the name is the token value, so only the redaction in main hides it.
+  const r = spawnSync(process.execPath, [ONBOARD, 'azure', '--name', 'Abc123SECRETxyz'], {
+    env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'ACCT', CLOUDFLARE_API_TOKEN: 'Abc123SECRETxyz' }, encoding: 'utf8', // gitleaks:allow (a dummy value, not a credential)
+  });
+  return r.status === 1 && r.stderr.includes('config name') && !/Abc123SECRETxyz/.test(r.stdout + r.stderr);
+});
 
 // ---- version probes get a minimal environment (review of #1755, finding 2) -------------
 await ok('probes: a fake tool that dumps its env sees PATH, HOME and LANG and NO credential name', async () => {
