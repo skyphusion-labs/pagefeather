@@ -377,6 +377,10 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
   }
   const cfg = await buildServerCfg(penv, { kind, name: req.name, domain: 'workers.dev', codeLock: true, ...aOpts, store });
   cfg.outbound = false;
+  // #1063: the entry records the store's placement, so any later upload of it (an update) carries the same one.
+  // pagefeather#1782: it goes in provisionSite's own write; the entry is never read back to add it.
+  const placementFields = kind === 'a' ? { database: db.id, tablePrefix: aOpts.tablePrefix, ...(aOpts.placementRegion ? { placementRegion: aOpts.placementRegion } : {}) } : null;
+  if (placementFields) cfg.entryFields = placementFields;
 
   if (kind === 'wp') {
     const r = await provisionSite(ctx, cfg);
@@ -409,8 +413,8 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFet
     if (!r.existing && r.alreadyInstalled) { taken = true; throw new Error(`table prefix ${aOpts.tablePrefix} already holds WordPress`); }
     if (!r.existing && !r.installed) throw new Error(`install: ${r.installNote || 'not installed'}`);
     await deployFrontDoor(ctx, { name: req.name, kvId, namespace, source: dispatcherSource, compatibilityDate: cfg.compatibilityDate });
-    // #1063: the entry records the store's placement, so any later upload of it (an update) carries the same one.
-    await updateSite(ctx, { kvId, hostname, patch: { database: db.id, tablePrefix: aOpts.tablePrefix, ...(aOpts.placementRegion ? { placementRegion: aOpts.placementRegion } : {}) } });
+    // An existing store is returned as found (no write by provisionSite): fold the fields into that entry in hand.
+    if (r.existing) await upsertSite(ctx, { kvId, hostname, entry: { ...r.entry, ...placementFields } });
   } catch (e) {
     if (ours) throw e;
     const ref = logged('add Hyperdrive store', (e && e.stack) || e);

@@ -162,6 +162,9 @@ async function provisionNamespaceSite(ctx, cfg) {
     script, kind: cfg.kind, outbound: cfg.outbound !== false, ...(cfg.limits || {}),
     // Demo lane (#182 Path B): stamp everything the reaper needs to tear this
     // site down fully (script, bucket, zone) plus the expiry it reaps on.
+    // pagefeather#1782: fields the caller wants in the FIRST write (the store's database and placement), so no
+    // later read-modify-write is needed.
+    ...(cfg.entryFields || {}),
     ...(cfg.demo ? { demo: true, expiresAt: cfg.expiresAt, name: cfg.name, mediaBucket: cfg.buckets.media, saasZoneId: cfg.saasZoneId } : {}),
   };
   // Routing FIRST: write the site-map entry so the dispatcher can route by Host,

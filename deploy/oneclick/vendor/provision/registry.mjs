@@ -53,7 +53,11 @@ export async function removeSite(ctx, { kvId, hostname }) {
 // A customer-owned (delegated) domain means we never touch their DNS and they
 // can repoint away any time; an agency-owned (managed) domain is one we control.
 export async function updateSite(ctx, { kvId, hostname, patch }) {
-  const cur = (await readSite(ctx, { kvId, hostname })) || {};
+  // pagefeather#1782: never write an entry that could not be read. KV is eventually consistent, so a read made just
+  // after a write can answer 404; merging into {} would replace the whole entry with the patch alone (no script, and
+  // the site then answers 500 bad-entry). A partial entry is worse than a failed update: throw, the caller retries.
+  const cur = await readSite(ctx, { kvId, hostname });
+  if (!cur || typeof cur !== 'object') throw new Error(`updateSite: no readable entry for ${hostname}; nothing was written (the map may not have caught up yet, try again)`);
   const entry = { ...cur, ...patch };
   await writeKVMapEntry(ctx, { kvId, key: hostname, value: entry });
   return entry;
