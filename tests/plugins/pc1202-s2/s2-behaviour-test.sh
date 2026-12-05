@@ -186,6 +186,12 @@ run_brick() {  # run_brick <dir> <remove exit code> <remove log line>: the REAL 
     cd "$w" || exit 99; O=$w/o; SITE=pc1202b; ADDED=" pc1202b"; B_ADDED=1; STORE_DONE=1; log() { :; }
     eval "$(extract "$1/pc1202-s2-job.sh" brick)"; rc=0; brick_replace_b p1 || rc=$?; echo "rc=$rc ADDED='$ADDED' B=$B_ADDED S=$STORE_DONE" )
 }
+run_mask() {  # run_mask <dir> <mode>: the REAL brick_mask over a shim tf_out that answers a value ONCE per output (a second read of the same output is empty, a fault between two reads); prints rc, the addval lines and the read counts
+  ( set -uo pipefail; w=$(mktemp -d "$T/mask.XXXXXX"); mkdir -p "$w/n"; SITE=pc1202b; MODE=$2
+    tf_out() { local n=$w/n/$2; [ ! -e "$n" ] || return 1; : > "$n"; case "$MODE:$2" in empty:wp_salt) return 0;; fail:snapshot_token) printf "val-%s" "$2"; return 1;; esac; printf 'val-%s' "$2"; }
+    addval() { printf '%s=%s;' "$1" "$2" >> "$w/added"; }; log() { :; }
+    eval "$(extract "$1/pc1202-s2-job.sh" brick)"; rc=0; brick_mask || rc=$?; echo "rc=$rc added=$(cat "$w/added" 2>/dev/null) reads=$(ls "$w/n" | wc -l | tr -d ' ')" )
+}
 run_ids() {  # run_ids <dir> <tier> <file text>: the REAL ids_ok on a made build-ids.txt
   ( set -uo pipefail; printf '%s' "$3" > "$T/ids.txt"; eval "$(extract "$1/pc1202-s2-job.sh" idsok)"; ids_ok "$T/ids.txt" "$2"; echo $? )
 }
@@ -379,6 +385,10 @@ b = open(good, "rb").read(); open(cut, "wb").write(b[: len(b) * 6 // 10])' "$T/s
   g=$(run_brick "$D" 0 "site remove pc1202b: done, every part is gone"); [ "$g" = "rc=0 ADDED='' B=0 S=0" ] || echo "FAIL brick_replace_b: a clean removal must reset the site list, B_ADDED and STORE_DONE: got '$g'"
   g=$(run_brick "$D" 0 "site remove pc1202b: done");                      [ "$g" = "rc=48 ADDED=' pc1202b' B=1 S=1" ] || echo "FAIL brick_replace_b: a removal that does not read every part gone must stop (48) and reset nothing: got '$g'"
   g=$(run_brick "$D" 3 "every part is gone");                              [ "$g" = "rc=47 ADDED=' pc1202b' B=1 S=1" ] || echo "FAIL brick_replace_b: a removal that fails (even printing the phrase) must stop (47) and reset nothing: got '$g'"
+  # #1696 M8: brick_mask reads each of the five outputs ONCE into a variable and adds that variable; an empty or failed read stops (rc 1)
+  g=$(run_mask "$D" ok); [ "$g" = "rc=0 added=admin-password=val-admin_password;operator-token=val-spike_token;snapshot-token=val-snapshot_token;invoice-token=val-invoice_token;wp-salt=val-wp_salt; reads=5" ] || echo "FAIL brick_mask: one read per output, the same value added with its class: got '$g'"
+  g=$(run_mask "$D" empty); case $g in rc=1\ *) ;; *) echo "FAIL brick_mask: an empty read must stop with rc 1: got '$g'";; esac
+  g=$(run_mask "$D" fail);  case $g in rc=1\ *) ;; *) echo "FAIL brick_mask: a failed read must stop with rc 1: got '$g'";; esac
   local r1='{"slug":"p1"}\n' r2='{"slug":"p2"}\n' rc='{"slug":"pc-known-bad"}\n'
   g=$(run_rows "$D" "$r1$rc$r2$rc" p1 p2);  [ "$g" = 0 ] || echo "FAIL rows_ok: one row per slug and the control rows: want 0 got $g"
   g=$(run_rows "$D" "$r1$rc" p1 p2);        [ "$g" != 0 ] || echo "FAIL S2 rows_ok: a plugin with no row was accepted"
@@ -652,6 +662,12 @@ mutant BK-store-not-reloaded  $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE
 mutant BK-added-kept          $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0' '  B_ADDED=0; STORE_DONE=0'
 mutant BK-gone-unread         $J "  grep -q 'every part is gone' \"\$l\" ||" "  :"
 mutant BK-remove-rc-ignored   $J 'timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || {' 'timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || true || {'
+mutant BM-second-read         $J 'addval operator-token "$v"' 'addval operator-token "$(tf_out "$s" spike_token 2>/dev/null)"'
+mutant BM-empty-passes        $J 'wp_salt 2>/dev/null) || return 1; [ -n "$v" ] || return 1;' 'wp_salt 2>/dev/null) || return 1;'
+mutant BM-fail-passes         $J 'snapshot_token 2>/dev/null) || return 1;' 'snapshot_token 2>/dev/null) || true;'
+mutant BM-class-swapped       $J 'addval operator-token "$v"' 'addval snapshot-token "$v"'
+mutant BM-output-dropped      $J 'v=$(tf_out "$s" wp_salt 2>/dev/null) || return 1; [ -n "$v" ] || return 1; addval wp-salt "$v"' ':'
+mutant BM-early-return        $J 'addval admin-password "$v"' 'addval admin-password "$v"; return 0'
 
 echo "$fails failing check(s)"
 exit $((fails > 0))

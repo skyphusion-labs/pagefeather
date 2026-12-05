@@ -114,7 +114,7 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   grep -qF 'brick_replace_b "$slug" || exit $?' "$j" || echo "brick: exit 4 on tier b does not replace the site"
   bm=$(lnof "$j" '    brick_mask || '); bs=$(lnof "$j" '    brick_replace_b "\$slug"')
   { [ -n "$bm" ] && [ -n "$bs" ] && [ "$bm" -lt "$bs" ]; } || echo "brick: the secrets are not read before the site is removed"
-  grep -qF '[ -n "$(tf_out "$s" "$o" 2>/dev/null)" ] || return 1; done' "$j" || echo "brick: an empty secret read is not a stop"
+  { [ "$(grep -cF '|| return 1; [ -n "$v" ] || return 1; addval' "$j")" = 5 ] && [ "$(grep -cF 'v=$(tf_out "$s" ' "$j")" = 5 ]; } || echo "brick: an empty secret read is not a stop (each of the five outputs is read once, checked, and that value added)"
   # the "absent only" sweep: each absence is read from a reply shown to be real; the job never claims "no mail binding" (every site carries EMAIL send_email); links in a fixed order
   grep -q 'fetch_absent_ok "\$O/deploy-\$slug.log" ||' "$d/pc1202-s2-job.sh" || echo "job: the deploy log is not checked with fetch_absent_ok"
   grep -q 'forbidden_ok "\$O/bindings-\$s.json" ||' "$d/pc1202-s2-job.sh" || echo "job: check_bindings does not use forbidden_ok"
@@ -227,7 +227,7 @@ plant pc1202-s2-job.sh 's/ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0/ADDED=$
 plant pc1202-s2-job.sh "s/grep -q 'every part is gone'/grep -q 'done'/" "the removal is not read back as every part gone"
 plant pc1202-s2-job.sh 's/^    brick_replace_b "$slug" || exit $?$/    : replace/' "does not replace the site"
 plant pc1202-s2-job.sh 's/^    brick_mask || /    : brick_mask || /;s/^    brick_replace_b "$slug" || exit $?$/    brick_replace_b "$slug" || exit $?/' "the secrets are not read before the site is removed"
-plant pc1202-s2-job.sh 's/ || return 1; done$/ || :; done/' "an empty secret read is not a stop"
+plant pc1202-s2-job.sh 's/ || return 1; \[ -n "\$v" \] || return 1; addval wp-salt/ || return 1; addval wp-salt/' "an empty secret read is not a stop"
 # RULING VALS-CLASSES (#1649): each rule of valclass_rules goes red on a planted edit
 plant pc1202-s2-job.sh 's/addval r2-key "$AWS_SECRET_ACCESS_KEY"/addval browser-run-token "$AWS_SECRET_ACCESS_KEY"/' "added but no tier declares it"
 plant pc1202-s2-job.sh 's/addval cf-log-token "${PC_LOG_TOKEN:-}"; //' "the class cf-log-token is declared but nothing adds"

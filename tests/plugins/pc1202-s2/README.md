@@ -13,7 +13,7 @@ Sprint pc1202 (#1649). The job is split so that third-party code never runs with
 Operator steps (the lead runs them; nothing here is a secret):
 
 1. Replace `__PF_SHA__` (prep and untrusted), `__TIER__` (prep and untrusted: `a` or `b`), `__BATCH__` (untrusted: `1-20`, `21-40` or `41-60`) and `__FIXTURE_URL__` (prep, a 1 h presigned GET of the sample store) with a script that asserts each value is byte-equal and no `__X__` is left; read the files back.
-2. One run per tier and batch, with its own run name: `BOX_OUTPUTS="out.tgz STOP.txt" python3 -I deploy/box/box.py create <run> pc1202-s2-job.sh --creds-late --prep prep.sh --untrusted untrusted.sh`. The creds of the `a` box hold `PC_ADMIN_PASSWORD_A` and `A_PREP_AT`; the `b` box needs neither.
+2. One run per tier and batch, with its own run name: `BOX_OUTPUTS="out.tgz STOP.txt?" python3 -I deploy/box/box.py create <run> pc1202-s2-job.sh --creds-late --prep prep.sh --untrusted untrusted.sh`. The creds of the `a` box hold `PC_ADMIN_PASSWORD_A` and `A_PREP_AT`; the `b` box needs neither.
 3. `box.py status <run>` until a line `build-done True` reads and `FAILED` is false. Only then `box.py release <run> <creds.env>` (it refuses otherwise).
 4. `box.py fetch`, `box.py destroy` (reads the creds object back 404).
 
