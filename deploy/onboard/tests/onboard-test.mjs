@@ -5,11 +5,12 @@
 // (no recreate), the PlanetScale direct-host guard, the Vultr small-plan warning,
 // --dry-run leaking no secret, and that a password never reaches a log or stdout.
 import assert from 'node:assert';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
 import { WP_SQL_MODE } from '../hyperdrive.mjs';
-import { parseArgs, onboard, PROVIDERS, AZURE_LIVE_HYPERDRIVE_ID, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
+import { parseArgs, onboard, contractFile, PROVIDERS, AZURE_LIVE_HYPERDRIVE_ID, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
 
 let pass = 0, fail = 0;
 async function ok(n, fn) {
@@ -41,7 +42,7 @@ function fakeRun(impl) {
 // as real CF does), plus a planetScale signature on the signature route.
 function cfHandler(m, p, b) {
   if (p.endsWith('/createDatabaseSignature')) return { obj: { success: true, result: { account_id: 'ACCT', timestamp: 1, signature: 'sig' }, errors: [] } };
-  if (m === 'POST' && p.endsWith('/hyperdrive/configs')) return { obj: { success: true, result: { id: 'cfg-new', name: b.name, origin: { scheme: 'mysql', host: b.origin.host, database: b.origin.database, user: b.origin.user }, caching: { disabled: true } }, errors: [] } };
+  if (m === 'POST' && p.endsWith('/hyperdrive/configs')) return { obj: { success: true, result: { id: '0123456789abcdef0123456789abcdef', name: b.name, origin: { scheme: 'mysql', host: b.origin.host, database: b.origin.database, user: b.origin.user }, caching: { disabled: true } }, errors: [] } };
   if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: p.split('/').pop(), origin: { host: 'wpref-mysql.mysql.database.azure.com', database: 'wordpress', user: 'wpadmin' } }, errors: [] } };
   return { obj: { success: true, result: null, errors: [] } };
 }
@@ -80,7 +81,7 @@ await ok('external: creates a caching-disabled config and carries no SQL_MODE', 
   const io = makeIo({ env: { MYSQL_HOST: 'db.example.com', MYSQL_USER: 'wp', MYSQL_PASSWORD: 'extSecretPW', MYSQL_DATABASE: 'wordpress' }, fetchImpl });
   const r = await onboard('external', io);
   const post = fetchImpl.calls.find((c) => c.method === 'POST');
-  return r.hyperdrive_id === 'cfg-new' && r.sql_mode === '' && r.host === 'db.example.com'
+  return r.hyperdrive_id === '0123456789abcdef0123456789abcdef' && r.sql_mode === '' && r.host === 'db.example.com'
     && post.body.caching.disabled === true && post.body.origin.port === 3306
     && post.body.origin.password === 'extSecretPW'
     && noSecret(io, r, 'extSecretPW');
@@ -102,7 +103,7 @@ await ok('azure: relaxes sql_mode via az then creates a config, SQL_MODE empty',
   const io = makeIo({ env: { AZ_RESOURCE_GROUP: 'rg', AZ_SERVER_NAME: 'wpref-mysql', AZ_MYSQL_PASSWORD: 'azSecretPW' }, fetchImpl, run });
   const r = await onboard('azure', io);
   const az = run.calls.find((c) => c.cmd === 'az');
-  return r.sql_mode === '' && r.hyperdrive_id === 'cfg-new'
+  return r.sql_mode === '' && r.hyperdrive_id === '0123456789abcdef0123456789abcdef'
     && az && az.args.includes('sql_mode') && az.args.includes(WP_SQL_MODE)
     && noSecret(io, r, 'azSecretPW');
 });
@@ -111,7 +112,7 @@ await ok('azure: with no resource group the relax is skipped, config still made'
   const run = fakeRun(() => ({ code: 0 }));
   const io = makeIo({ env: { AZ_MYSQL_PASSWORD: 'pw' }, fetchImpl, run });
   const r = await onboard('azure', io);
-  return r.hyperdrive_id === 'cfg-new' && run.calls.every((c) => c.cmd !== 'az');
+  return r.hyperdrive_id === '0123456789abcdef0123456789abcdef' && run.calls.every((c) => c.cmd !== 'az');
 });
 await ok('azure REUSE: with HYPERDRIVE_ID it verifies and does NOT recreate', async () => {
   const fetchImpl = fakeFetch(cfHandler);
@@ -235,6 +236,81 @@ await ok('--out refuses an id with a newline, and writes no file', async () => {
   const wrote = await readFile(outPath, 'utf8').then(() => true, () => false);
   await rm(outPath, { force: true });
   return threw && !wrote;
+});
+
+
+// ---- #1721 (R1): admin role by name, and the --out file ---------------------
+await ok('planetscale: the branch password is made with --role admin, BY NAME (R1)', async () => {
+  const run = psRun();
+  await onboard('planetscale', makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'site-db' }, fetchImpl: fakeFetch(cfHandler), run }));
+  const pw = run.calls.find((c) => c.cmd === 'pscale' && c.args[0] === 'password');
+  const i = pw.args.indexOf('--role');
+  return i > 0 && pw.args[i + 1] === 'admin';
+});
+
+const HEXID = '0123456789abcdef0123456789abcdef';
+async function outDir() { return mkdtemp(join(process.env.TMPDIR || tmpdir(), 'onboard-out-')); }
+const psIo = (out, extra = {}) => makeIo({ env: { PSCALE_ORG: 'o', PS_DB_NAME: 'd', PS_REGION: 'us-west', ...extra }, fetchImpl: fakeFetch(cfHandler), run: psRun(), out });
+
+await ok('--out writes HYPERDRIVE_ID, SQL_MODE and PROVIDER, mode 600, and no secret', async () => {
+  const dir = await outDir(), f = join(dir, 'onboard.env');
+  const old = process.umask(0); // a loose umask must not widen the file
+  let io, r;
+  try { io = psIo(f); r = await onboard('planetscale', io); } finally { process.umask(old); }
+  const text = await readFile(f, 'utf8'); const st = await stat(f);
+  await rm(dir, { recursive: true, force: true });
+  return text === `HYPERDRIVE_ID=${HEXID}\nSQL_MODE=${WP_SQL_MODE}\nPROVIDER=planetscale\n` && (st.mode & 0o777) === 0o600
+    && !text.includes('psSecretPW') && noSecret(io, r, 'psSecretPW');
+});
+await ok('--out refuses an existing file and leaves it as it was (exclusive create)', async () => {
+  const dir = await outDir(), f = join(dir, 'onboard.env');
+  await writeFile(f, 'KEEP=me\n', { mode: 0o644 });
+  const threw = await rejects(() => onboard('planetscale', psIo(f)));
+  const text = await readFile(f, 'utf8'); const st = await stat(f);
+  await rm(dir, { recursive: true, force: true });
+  return threw && text === 'KEEP=me\n' && (st.mode & 0o777) === 0o644;
+});
+await ok('--out refuses a symlink and writes nothing through it', async () => {
+  const dir = await outDir(), target = join(dir, 'target.env'), f = join(dir, 'onboard.env');
+  await writeFile(target, 'TARGET=untouched\n', { mode: 0o600 });
+  await symlink(target, f);
+  const threw = await rejects(() => onboard('planetscale', psIo(f)));
+  const text = await readFile(target, 'utf8');
+  await rm(dir, { recursive: true, force: true });
+  return threw && text === 'TARGET=untouched\n';
+});
+await ok('--out refuses a path that is a directory, and a missing parent', async () => {
+  const dir = await outDir(); await mkdir(join(dir, 'sub'));
+  const a = await rejects(() => onboard('planetscale', psIo(join(dir, 'sub'))));
+  const b = await rejects(() => onboard('planetscale', psIo(join(dir, 'nope', 'onboard.env'))));
+  await rm(dir, { recursive: true, force: true });
+  return a && b;
+});
+await ok('--out: no file is made when a value is refused (a non-hex id)', async () => {
+  const dir = await outDir(), f = join(dir, 'onboard.env');
+  const evil = (m, p, b) => (m === 'POST' && p.endsWith('/hyperdrive/configs')
+    ? { obj: { success: true, result: { id: 'cfg-not-hex', name: b.name, origin: { scheme: 'mysql', host: b.origin.host, database: b.origin.database, user: b.origin.user }, caching: { disabled: true } }, errors: [] } }
+    : cfHandler(m, p, b));
+  const io = makeIo({ env: { PSCALE_ORG: 'o', PS_DB_NAME: 'd', PS_REGION: 'us-west' }, fetchImpl: fakeFetch(evil), run: psRun(), out: f });
+  const threw = await rejects(() => onboard('planetscale', io));
+  const made = await stat(f).then(() => true, () => false);
+  await rm(dir, { recursive: true, force: true });
+  return threw && !made;
+});
+await ok('contractFile: the mode is checked against the allowlist, the provider against the fixed set', () => {
+  const base = { hyperdrive_id: HEXID, sql_mode: WP_SQL_MODE, provider: 'planetscale' };
+  return contractFile(base).includes('PROVIDER=planetscale')
+    && throws(() => contractFile({ ...base, sql_mode: 'NO_BACKSLASH_ESCAPES' }))
+    && throws(() => contractFile({ ...base, sql_mode: 'ANSI_QUOTES' }))
+    && throws(() => contractFile({ ...base, sql_mode: 'PIPES_AS_CONCAT' }))
+    && throws(() => contractFile({ ...base, sql_mode: 'A\nB' }))
+    && throws(() => contractFile({ ...base, provider: '__proto__' }))
+    && throws(() => contractFile({ ...base, provider: 'constructor' }))
+    && throws(() => contractFile({ ...base, hyperdrive_id: HEXID + '\nEVIL=1' }));
+});
+await ok('onboard.env is in .gitignore', async () => {
+  const gi = await readFile(new URL('../../../.gitignore', import.meta.url), 'utf8');
+  return gi.split('\n').includes('onboard.env');
 });
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

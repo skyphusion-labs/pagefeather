@@ -13,6 +13,7 @@ lazy_arena_check() {
 
 # lazy_arena_line: the [vars] line when it is set. Run lazy_arena_check first.
 lazy_arena_line() {
+  lazy_arena_check || return 1  # #1721: the value is checked at the line that writes it
   [ -z "${LAZY_ARENA:-}" ] || echo "LAZY_ARENA = \"${LAZY_ARENA}\""
   return 0
 }

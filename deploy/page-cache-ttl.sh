@@ -24,5 +24,6 @@ page_cache_ttl_check() {
 
 # page_cache_ttl_line: the [vars] line, nothing when unset. Call page_cache_ttl_check first.
 page_cache_ttl_line() {
+  page_cache_ttl_check || return 2  # #1721: the value is checked at the line that writes it
   [ -z "${PAGE_CACHE_TTL:-}" ] || echo "PAGE_CACHE_TTL = \"${PAGE_CACHE_TTL}\""
 }

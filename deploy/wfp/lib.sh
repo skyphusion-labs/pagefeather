@@ -26,6 +26,8 @@ WFP=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=../purge-budget/budget.sh
 . "$WFP/../purge-budget/budget.sh" # #699 part B: PURGE_BUDGET_BIND and the binding render_user appends
 ROOT=$(cd "$WFP/../.." && pwd -P)
+# shellcheck source=../lib/provider.sh
+. "$WFP/../lib/provider.sh" # #1721: provider_apply, the provider table (provider-caps.mjs) asked from bash
 # The pinned Wrangler. A test points WR at a stub.
 WR=${WR:-$ROOT/deploy/wr}
 # A test sets APP to a stand-in tree. A deploy leaves it unset.
@@ -987,7 +989,7 @@ use_recorded_inputs() {
 # unset is the default list, and set, including empty, is that exact list. site update
 # remembers which one this run is, in http_allow_mode, before local -x collapses unset
 # into empty. Empty denies every host, so a drop sets the mode to unset.
-SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK"
+SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER"
 # The measurement flags (HEADROOM_PROBE MEM_LEDGER WFP_PHP_ENV, site_settings.py MEASUREMENT) are
 # never recorded: ON only for the run that exports them; the next update without one turns it off.
 # A setting render_user reads that is not in this list is DROPPED by an update that does not export
@@ -1599,13 +1601,14 @@ site_vars() { # site_vars <site> <workers.dev subdomain> <kv id>
   # flip it; and the recorded Hyperdrive id goes to every apply, so no apply drops it.
   # #1590: b-dosql is only KNOWN when the state list itself succeeded and has no oc[0] (REC_STATE_LISTED=1). A list
   # that FAILED leaves REC_KIND at its default but not known, so site_b_known stays false and nothing is skipped.
-  REC_KIND=b-dosql; REC_STATE_LISTED=0
+  REC_KIND=b-dosql; REC_STATE_LISTED=0; REC_HD_ID=""
   local sl
   if sl=$(tfr site state list 2>/dev/null); then REC_STATE_LISTED=1; fi
   if printf '%s\n' "$sl" | grep -qxF 'cloudflare_workers_kv_namespace.oc[0]'; then
     REC_KIND=a
     local hd; hd=$(tfr site output -raw hyperdrive_id 2>/dev/null) || hd=""
     [[ "$hd" =~ ^[0-9a-f]{32}$ ]] || { echo "site_vars: a kind a site with no recorded Hyperdrive id; stopping" >&2; return 1; }
+    REC_HD_ID=$hd  # #1721: a remove deletes this config by its id too (an adopted onboard config is not named wp-wfp-<site>)
     REC_VARS+=(-var "kind=a" -var "hyperdrive_id=$hd")
   fi
 }

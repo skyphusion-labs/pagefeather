@@ -47,6 +47,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -63,7 +64,8 @@ SETTINGS = ("PHP_INI", "LAZY_CACHE_MB", "LAZY_ARENA", "LAZY_ARENA_MB", "PHP_RECY
             "MAIL_FROM", "MAIL_FROM_NAME", "MAIL_ALLOWED_TO", "PHP_LOCATION", "WP_VECTORIZE_SEARCH", "OPCACHE_SPLIT", "OPCACHE_REMOTE", "SITE_REMOTE",
             "REMOTE_FETCH_CAP", "REMOTE_HOLD_KIB", "SITE_FETCH_CAP", "SITE_HOLD_KIB", "SITE_RETRY_MS", "REQUEST_FRAMES", "PAGE_CACHE_PRODUCT_TTL", "WOO_EXTRAS",
             "OBJECT_CALL_DEADLINE_S", "OBJECT_START_BY_S", "OBJECT_DISCONNECT_SHED", "HTTP_ALLOW_HOSTS", "PDF_INVOICE", "PAGE_CACHE_TTL",
-            "OBSERVABILITY", "SITE_TITLE", "DB_QUERY_TIMEOUT_MS", "DEMO_LOCK")
+            "OBSERVABILITY", "SITE_TITLE", "DB_QUERY_TIMEOUT_MS", "DEMO_LOCK",
+            "HYPERDRIVE_SQL_MODE", "OBJECT_CACHE_VERSIONS", "HYPERDRIVE_PROVIDER")
 # #1050: the OBSERVABILITY values a record may hold. full carries client IPs: per run only.
 RECORDABLE = {"OBSERVABILITY": ("0", "1")}
 # Three states (#564): absent from the environment means the default list; present, including
@@ -97,9 +99,40 @@ DROPPABLE_VARS = ("PHP_INI", "LAZY_CACHE_MB", "LAZY_ARENA", "LAZY_ARENA_MB", "PH
                   "MAIL_FROM_NAME", "OPCACHE_REMOTE", "SITE_REMOTE",
                   "REMOTE_FETCH_CAP", "REMOTE_HOLD_KIB", "SITE_FETCH_CAP", "SITE_HOLD_KIB", "SITE_RETRY_MS", "REQUEST_FRAMES", "PAGE_CACHE_PRODUCT_TTL", "WOO_EXTRAS",
                   "OBJECT_CALL_DEADLINE_S", "OBJECT_START_BY_S", "OBJECT_DISCONNECT_SHED", "PAGE_CACHE_TTL", "SITE_TITLE",
-                  "DB_QUERY_TIMEOUT_MS", "DEMO_LOCK")  # each renders its var only when on (#563, #569, #667, #759, #1098, #1364)
+                  "DB_QUERY_TIMEOUT_MS", "DEMO_LOCK", "HYPERDRIVE_SQL_MODE")  # each renders its var only when on (#563, #569, #667, #759, #1098, #1364, #1721)
+# #1721: three provider settings of a kind a site, recorded so a plain `site update` keeps them.
+#   HYPERDRIVE_SQL_MODE    the per-statement sql_mode (droppable: it renders its var only when set; a PlanetScale site
+#                          without it fails a statement on every storefront page)
+#   OBJECT_CACHE_VERSIONS  0 or 1. Not in DROPPABLE_VARS: its var renders by DEFAULT (on), so a dropped record is the default
+#   HYPERDRIVE_PROVIDER    the provider name (provider-caps.mjs), record only: no var of its own, no secret. It lets an update
+#                          derive the two above for a site recorded before them.
+# A recorded value is INPUT: it passes the same check as a value from the operator before it is used (valid_setting).
 # HTTP_ALLOW_HOSTS is not droppable here: render_user always writes the var (the default list
 # when unset), so the live bindings cannot show that a custom list became the default (#564).
+
+
+# The settings the rollback does not put back one by one: HYPERDRIVE_PROVIDER has no [vars] line (record only) and
+# OBJECT_CACHE_VERSIONS renders "on" for 1 or unset, so rollback_conf maps it by hand.
+ROLLBACK_SKIP = ("HYPERDRIVE_PROVIDER", "OBJECT_CACHE_VERSIONS")
+PROVIDER_CAPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "provision", "provider-caps.mjs")
+
+
+def valid_setting(k, v):
+    """True when a value for the settings that need a check of their own passes it. The sql_mode and the provider
+    are asked of the ONE table (provider-caps.mjs, through node): no second list lives here. Fails closed when node
+    cannot run. Every other setting is checked by the function that renders it (lib.sh, render-conf.sh)."""
+    v = str(v)
+    if k == "CRON_INTERVAL_MS":
+        return re.fullmatch(r"[0-9]{5,8}", v) is not None and 60000 <= int(v) <= 86400000
+    if k == "OBJECT_CACHE_VERSIONS":
+        return v in ("0", "1")
+    if k in ("HYPERDRIVE_SQL_MODE", "HYPERDRIVE_PROVIDER"):
+        cmd = "check-mode" if k == "HYPERDRIVE_SQL_MODE" else "check-provider"
+        try:
+            return subprocess.run(["node", PROVIDER_CAPS, cmd, v], capture_output=True, timeout=30).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return True
 
 
 # #394: the default-on remote packs, which a run turns off with the value 0 (lib.sh remote_pack_defaults).
@@ -147,6 +180,10 @@ def env_json(env=os.environ):
         if env.get(k):
             if k in RECORDABLE and env[k] not in RECORDABLE[k]:
                 continue
+            if not valid_setting(k, env[k]):
+                # The render refused it before this point; this is the record's own line. Never write it.
+                print("site settings: %s is not a valid value: not recorded" % k, file=sys.stderr)
+                sys.exit(2)
             settings[k] = env[k]
     return {"v": 1, "settings": settings, "secrets": [k for k in SECRETS if env.get(k)]}
 
@@ -196,6 +233,11 @@ def merge(record, env=os.environ):
             print("  settings: %s DROPPED on purpose (DROP_SETTINGS)" % k, file=sys.stderr)
         elif env.get(k):
             print("  settings: %s is set by this run%s" % (k, "" if env[k] == v else " (it replaces the recorded value)"), file=sys.stderr)
+        elif not valid_setting(k, v):
+            # A recorded value is input: it must pass the check a value from the operator passes. It is not kept and not
+            # dropped in silence: the update stops and names the key. (The value is never printed: it may hold a newline.)
+            print("  settings: the recorded %s is not a valid value: refused. Set it in this run, or drop it on purpose with DROP_SETTINGS=%s" % (k, k), file=sys.stderr)
+            rc = 7
         else:
             lines.append("export %s=%s" % (k, shlex.quote(str(v))))
             print("  settings: %s kept from the record" % k, file=sys.stderr)
@@ -365,10 +407,14 @@ def rollback_conf(conf_in, record_path, conf_out, env=os.environ):
                 return i
         return None
     for k in SETTINGS + MEASUREMENT:
-        if k in BUILD_SHAPE or (k in PRESENCE and k not in vars_):
-            continue  # follows the build; or a presence key this config does not render at all
+        if k in BUILD_SHAPE or k in ROLLBACK_SKIP or (k in PRESENCE and k not in vars_):
+            continue  # follows the build; a record-only or mapped key (below); or a presence key this config does not render at all
         w, r = want(k), ran(k)
         if w == r:
+            continue
+        if w is not None and not valid_setting(k, w):
+            # #1721: the recorded value is input too. It is not written into the config; it is named.
+            left.append(k)
             continue
         i = var_line(k)
         if i is None:
@@ -380,6 +426,20 @@ def rollback_conf(conf_in, record_path, conf_out, env=os.environ):
         else:
             lines[i] = "%s = %s" % (k, json.dumps(w))
             print("  rollback: %s restored to the recorded value" % k, file=sys.stderr)
+    # #1721: OBJECT_CACHE_VERSIONS renders "on" for 1 and for unset (the default), nothing for 0. Only for a config that
+    # has the var or a record that names it (a b-dosql config renders neither, and is left alone).
+    ocv = "OBJECT_CACHE_VERSIONS"
+    if ocv in settings or ocv in vars_:
+        rec_v = str(settings.get(ocv, "1"))
+        if rec_v not in ("0", "1"):
+            left.append(ocv)
+        elif (rec_v == "1") != (ocv in vars_):
+            i = var_line(ocv)
+            if rec_v == "0" and i is not None:
+                lines.pop(i)
+                print("  rollback: %s restored to the recorded value (off)" % ocv, file=sys.stderr)
+            else:
+                left.append(ocv)
     code = 0
     if left:
         print("site settings: ROLLBACK LEFT A SETTING LIVE: %s (no [vars] line of its own to put back; set it back by hand)" % " ".join(sorted(left)), file=sys.stderr)

@@ -15,13 +15,15 @@
 // logged. Only non-secret fields (config id, host, db, user, sql_mode) are
 // printed. See deploy/onboard/README.md for the full env matrix per provider.
 import { spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
+import { constants as fsc } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, WP_SQL_MODE,
 } from './hyperdrive.mjs';
 import { cfFetch, opError } from '../provision/cf.mjs';
+import { sqlModeOk, providerCaps } from '../provision/provider-caps.mjs';
 
 export const PROVIDERS = ['azure', 'planetscale', 'vultr', 'external'];
 
@@ -187,9 +189,11 @@ async function resolvePlanetscale(io) {
   const create = await run('pscale', ['database', 'create', db, '--org', org, '--region', region,
     '--cluster-size', clusterSize, '--cloudflare-billing', '@-', '--wait', '--format', 'json'], { input: signaturePayload });
   if (create.code !== 0) throw new Error(`pscale database create failed (code ${create.code}): ${create.stderr.trim()}`);
-  // 3. Branch password for the Hyperdrive origin.
-  log(`pscale: password create ${db} main ${pwName}`);
-  const pw = await run('pscale', ['password', 'create', db, 'main', pwName, '--org', org, '--format', 'json']);
+  // 3. Branch password for the Hyperdrive origin. --role admin is passed BY NAME, never left to the tool's
+  //    default (not measured): WordPress installs and updates run DDL, and only admin may on PlanetScale. An
+  //    admin login can drop the database's tables; it goes to Hyperdrive only, and is on no disk (#1721, R1).
+  log(`pscale: password create ${db} main ${pwName} (role admin)`);
+  const pw = await run('pscale', ['password', 'create', db, 'main', pwName, '--org', org, '--role', 'admin', '--format', 'json']);
   if (pw.code !== 0) throw new Error(`pscale password create failed (code ${pw.code}): ${pw.stderr.trim()}`);
   let creds;
   try { creds = JSON.parse(pw.stdout); } catch { throw new Error('pscale password create did not return JSON'); }
@@ -249,19 +253,27 @@ export async function onboard(provider, io) {
   return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, host, database, user, note, reused: false });
 }
 
-// Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE) for
-// Phase 2 to source. The file holds only the config id and the mode string, no
-// secret; written 0600 anyway.
+// Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE, PROVIDER) for Phase 2 (deploy/wfp
+// site add, which PARSES it with deploy/wfp/adopt_env.py: never sourced). The file holds only the config id, the
+// mode string and the provider name, no secret. It is made with exclusive create (flag wx: an existing file, a
+// symlink or a path that is not a regular file is refused) and mode 0600 from the first byte, and is checked
+// before any byte is written. Each value is allowlisted at this line: the id is 32 hex, the mode is a list of
+// allowed names (provider-caps.mjs), the provider is in the fixed set.
+export function contractFile(result) {
+  const id = String(result.hyperdrive_id), mode = String(result.sql_mode), provider = String(result.provider);
+  if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('refusing to write the contract file: HYPERDRIVE_ID is not a 32-hex id');
+  if (!sqlModeOk(mode)) throw new Error('refusing to write the contract file: SQL_MODE is not a list of allowed mode names');
+  if (!providerCaps(provider)) throw new Error('refusing to write the contract file: PROVIDER is not in the fixed set');
+  return `HYPERDRIVE_ID=${id}\nSQL_MODE=${mode}\nPROVIDER=${provider}\n`;
+}
 async function finish(io, result) {
   if (io.out) {
-    // The file is sourced by Phase 2, so a value with a newline or a shell
-    // metacharacter would add a line or a command. Both come from an API reply
-    // or a constant; refuse anything that is not a plain token.
-    for (const [k, v] of [['HYPERDRIVE_ID', result.hyperdrive_id], ['SQL_MODE', result.sql_mode]]) {
-      if (!/^[A-Za-z0-9_,-]*$/.test(String(v))) throw new Error(`refusing to write ${io.out}: ${k} is not a plain token`);
-    }
-    await writeFile(io.out, `HYPERDRIVE_ID=${result.hyperdrive_id}\nSQL_MODE=${result.sql_mode}\n`, { mode: 0o600 });
-    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE)`);
+    const body = contractFile(result); // checked before the file exists
+    let fh;
+    try { fh = await open(io.out, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, 0o600); }
+    catch (e) { throw new Error(`refusing to write ${io.out}: it must not exist yet (${e.code || 'error'}); remove it or pick another path`); }
+    try { await fh.chmod(0o600); await fh.writeFile(body); } finally { await fh.close(); }
+    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE, PROVIDER; no secret; delete it after site add)`);
   }
   return result;
 }
