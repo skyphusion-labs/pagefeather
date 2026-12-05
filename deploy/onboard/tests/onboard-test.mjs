@@ -270,6 +270,19 @@ await ok('--out refuses an existing file and leaves it as it was (exclusive crea
   await rm(dir, { recursive: true, force: true });
   return threw && text === 'KEEP=me\n' && (st.mode & 0o777) === 0o644;
 });
+await ok('--out is checked BEFORE any provider step: an existing file or a missing directory makes no database, password or config (N1)', async () => {
+  const dir = await outDir(), f = join(dir, 'onboard.env');
+  await writeFile(f, 'KEEP=me\n', { mode: 0o600 });
+  const res = [];
+  for (const out of [f, join(dir, 'nope', 'onboard.env')]) {
+    const run = psRun(), fetchImpl = fakeFetch(cfHandler);
+    const io = makeIo({ env: { PSCALE_ORG: 'o', PS_DB_NAME: 'd', PS_REGION: 'us-west' }, fetchImpl, run, out });
+    const threw = await rejects(() => onboard('planetscale', io));
+    res.push(threw && run.calls.length === 0 && fetchImpl.calls.length === 0);
+  }
+  await rm(dir, { recursive: true, force: true });
+  return res.every(Boolean);
+});
 await ok('--out refuses a symlink and writes nothing through it', async () => {
   const dir = await outDir(), target = join(dir, 'target.env'), f = join(dir, 'onboard.env');
   await writeFile(target, 'TARGET=untouched\n', { mode: 0o600 });

@@ -15,7 +15,7 @@
 // logged. Only non-secret fields (config id, host, db, user, sql_mode) are
 // printed. See deploy/onboard/README.md for the full env matrix per provider.
 import { spawn } from 'node:child_process';
-import { open } from 'node:fs/promises';
+import { open, lstat, stat } from 'node:fs/promises';
 import { constants as fsc } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -234,6 +234,10 @@ export async function onboard(provider, io) {
   }
 
   if (!io.acct || !io.token) throw new Error('set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN');
+  // The output file is checked BEFORE the first provider step: an existing file stops the run here, not after the
+  // database, the admin login and the Hyperdrive config are made (their ids would be in the log only). The exclusive
+  // create at the write stays: this is the early answer, that is the guard.
+  await outPathFree(io.out);
   const ctx = { acct: io.acct, token: io.token, fetchImpl: io.fetchImpl };
 
   // Azure reuse: with HYPERDRIVE_ID given, do NOT recreate (the live config is
@@ -259,6 +263,15 @@ export async function onboard(provider, io) {
 // symlink or a path that is not a regular file is refused) and mode 0600 from the first byte, and is checked
 // before any byte is written. Each value is allowlisted at this line: the id is 32 hex, the mode is a list of
 // allowed names (provider-caps.mjs), the provider is in the fixed set.
+export async function outPathFree(out) {
+  if (!out) return;
+  let st = null;
+  try { st = await lstat(out); } catch (e) { if (e.code !== 'ENOENT') throw new Error(`refusing: cannot check ${out} (${e.code || 'error'}); nothing was made`); }
+  if (st) throw new Error(`refusing to write ${out}: it already exists (remove it or pick another path); nothing was made`);
+  let pst = null;
+  try { pst = await stat(dirname(out)); } catch { /* reported below */ }
+  if (!pst || !pst.isDirectory()) throw new Error(`refusing to write ${out}: its directory does not exist; nothing was made`);
+}
 export function contractFile(result) {
   const id = String(result.hyperdrive_id), mode = String(result.sql_mode), provider = String(result.provider);
   if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('refusing to write the contract file: HYPERDRIVE_ID is not a 32-hex id');

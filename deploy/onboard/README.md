@@ -121,9 +121,9 @@ region slug `us-east`, `PS-10` (measured by the lead, 2026-12-04).
 Vitess schema-propagation lag: a WordPress install or plugin activation may need
 a re-run.
 
-    node deploy/onboard/onboard.mjs planetscale --name wp-a2 --out build/a2.env
+    node deploy/onboard/onboard.mjs planetscale --name wp-a2 --out build/a2.onboard.env
 
-Then add the site by ADOPTING the config this step made: `ONBOARD_ENV=build/a2.env PLACEMENT=aws:us-east-1 KIND=a
+Then add the site by ADOPTING the config this step made: `ONBOARD_ENV=build/a2.onboard.env PLACEMENT=aws:us-east-1 KIND=a
 deploy/wfp/site add <name>`. No `MYSQL_USER` or `MYSQL_PASSWORD` is needed: the login stays inside Hyperdrive. The
 steps are in [docs/guide/onboarding.md](../../docs/guide/onboarding.md#planetscale-for-a-new-site).
 

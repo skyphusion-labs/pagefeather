@@ -498,7 +498,7 @@ if [ "$cmd" = add ]; then
   if [ "$SITE_KIND" = a ]; then
     # #1721 (R1): adopt the Hyperdrive config deploy/onboard made (HYPERDRIVE_ID, or ONBOARD_ENV the --out file), which
     # needs no MYSQL_USER or MYSQL_PASSWORD; else the old MYSQL_* path. Then the provider: its mode and versions default.
-    a_adopt_resolve || exit 2
+    a_adopt_resolve "$s" || exit 2
     a_inputs_check || exit 2
     provider_apply a || exit 2
     # The login goes to Hyperdrive only (hd_create): not into the build, wrangler or Terraform, which inherit this run.

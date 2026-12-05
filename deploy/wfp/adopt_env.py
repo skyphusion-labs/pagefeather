@@ -34,25 +34,28 @@ def fail(msg):
 
 
 def parse(path):
-    try:
-        st = os.lstat(path)
-    except OSError:
-        fail("the onboard file %s cannot be read" % path)
-    if not stat.S_ISREG(st.st_mode):
-        fail("%s is not a regular file (a symlink or another kind of file is refused)" % path)
-    if st.st_uid != os.geteuid():
-        fail("%s is not owned by the caller; refused" % path)
-    if st.st_mode & 0o077:
-        fail("%s has group or other permission bits (mode %o); it must be 600 or stricter" % (path, stat.S_IMODE(st.st_mode)))
-    if st.st_size > 4096:
-        fail("%s is larger than 4 KiB; refused" % path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # Open FIRST (no symlink followed, no block on a FIFO), then judge the DESCRIPTOR: the file judged is the file read,
+    # whatever the path is changed to between two calls.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
-        with os.fdopen(fd, "rb") as f:
-            raw = f.read(4097)
+    except OSError:
+        fail("the onboard file %s cannot be read (a symlink is refused)" % path)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            fail("%s is not a regular file (a symlink or another kind of file is refused)" % path)
+        if st.st_uid != os.geteuid():
+            fail("%s is not owned by the caller; refused" % path)
+        if st.st_mode & 0o077:
+            fail("%s has group or other permission bits (mode %o); it must be 600 or stricter" % (path, stat.S_IMODE(st.st_mode)))
+        if st.st_size > 4096:
+            fail("%s is larger than 4 KiB; refused" % path)
+        raw = os.read(fd, 4097)
     except OSError:
         fail("the onboard file %s cannot be read" % path)
+    finally:
+        os.close(fd)
     try:
         text = raw.decode("ascii")
     except UnicodeDecodeError:

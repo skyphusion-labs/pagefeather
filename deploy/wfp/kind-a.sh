@@ -198,7 +198,7 @@ hd_delete() {
   done <<< "$ids"
 }
 
-# a_adopt_resolve: R1 (#1721). Before a_inputs_check. When HYPERDRIVE_ID is in the environment, or ONBOARD_ENV names
+# a_adopt_resolve <site>: R1 (#1721). Before a_inputs_check. When HYPERDRIVE_ID is in the environment, or ONBOARD_ENV names
 # the file deploy/onboard wrote (--out), the site ADOPTS that Hyperdrive config: site add makes none, and needs no
 # MYSQL_USER or MYSQL_PASSWORD (the admin login lives only inside Hyperdrive, on no disk). The file is PARSED
 # (adopt_env.py: known keys, each value checked, never sourced). Sets ADOPT_HD_ID, and from the file or the config:
@@ -206,9 +206,12 @@ hd_delete() {
 # MYSQL_PORT, MYSQL_DATABASE and MYSQL_USER, read back from the config (non-secret; Cloudflare never returns the
 # password). The config must be MySQL with query caching off. Without either input: nothing, the old MYSQL_* path.
 a_adopt_resolve() {
-  local lines k v out code parsed f_mode="" f_prov="" have_mode=0 have_prov=0
+  local lines k v out code parsed f_mode="" f_prov="" have_mode=0 have_prov=0 cname=""
   ADOPT_HD_ID=""
   [ -n "${ONBOARD_ENV:-}" ] || [ -n "${HYPERDRIVE_ID:-}" ] || return 0
+  # The login is not needed and not wanted in any child (every call below, the build, wrangler, Terraform): it goes
+  # out of this run first, before the first request.
+  if [ -n "${MYSQL_PASSWORD:-}" ]; then unset MYSQL_PASSWORD; echo "  adopt: MYSQL_PASSWORD is not used (the adopted config holds the login) and is removed from this run"; fi
   lines=$(python3 -I "$WFP/adopt_env.py" "${ONBOARD_ENV:-}") || return 2
   while read -r k v; do
     case "$k" in
@@ -235,7 +238,7 @@ a_adopt_resolve() {
   out=$(api GET "/hyperdrive/configs/$ADOPT_HD_ID") || { ADOPT_HD_ID=""; return 2; }
   code=${out##*$'\n'}
   [ "$code" = 200 ] || { echo "adopt: Hyperdrive config $ADOPT_HD_ID does not read (HTTP $code); nothing was changed" >&2; ADOPT_HD_ID=""; return 2; }
-  parsed=$(printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
+  parsed=$(printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, re, sys
 r = json.load(sys.stdin).get("result") or {}
 o = r.get("origin") or {}
 if o.get("scheme") != "mysql" or (r.get("caching") or {}).get("disabled") is not True:
@@ -243,17 +246,23 @@ if o.get("scheme") != "mysql" or (r.get("caching") or {}).get("disabled") is not
 for k, v in (("HOST", o.get("host")), ("DATABASE", o.get("database")), ("USER", o.get("user")), ("PORT", o.get("port") or 3306)):
     if not isinstance(v, (str, int)) or isinstance(v, bool) or "\n" in str(v) or " " in str(v):
         sys.exit(1)
-    print(k, v)') || { echo "adopt: Hyperdrive config $ADOPT_HD_ID is not a MySQL config with query caching off, or has no host, database and user; nothing was changed" >&2; ADOPT_HD_ID=""; return 2; }
+    print(k, v)
+n = r.get("name")
+print("NAME", n if isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", n) else "?")') || { echo "adopt: Hyperdrive config $ADOPT_HD_ID is not a MySQL config with query caching off, or has no host, database and user; nothing was changed" >&2; ADOPT_HD_ID=""; return 2; }
   while read -r k v; do
     case "$k" in
       HOST) a_adopt_take MYSQL_HOST "$v" || return 2 ;;
       DATABASE) a_adopt_take MYSQL_DATABASE "$v" || return 2 ;;
       USER) a_adopt_take MYSQL_USER "$v" || return 2 ;;
       PORT) a_adopt_take MYSQL_PORT "$v" || return 2 ;;
+      NAME) cname=$v ;;
     esac
   done <<< "$parsed"
-  # The login is not needed and not wanted in any child (the build, wrangler, Terraform).
-  if [ -n "${MYSQL_PASSWORD:-}" ]; then unset MYSQL_PASSWORD; echo "  adopt: MYSQL_PASSWORD is not used (the adopted config holds the login) and is removed from this run"; fi
+  # N7: a config named wp-wfp-<site> belongs to the site of that name (a remove finds and deletes it by that name).
+  # Adopting one that belongs to ANOTHER site would let this site's remove delete that site's database config.
+  case "$cname" in
+    wp-wfp-*) [ "$cname" = "$(hd_name "${1:-}")" ] || { echo "adopt: Hyperdrive config $ADOPT_HD_ID is named $cname, which belongs to another site; refused" >&2; ADOPT_HD_ID=""; return 2; } ;;
+  esac
   echo "  adopt: Hyperdrive config $ADOPT_HD_ID (MySQL, query caching off, read back): host ${MYSQL_HOST}, database ${MYSQL_DATABASE}"
 }
 # a_adopt_take <var> <value>: set the variable from the config, or refuse when the run set a different one.

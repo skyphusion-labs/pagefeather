@@ -238,7 +238,7 @@ echo "9. R1: a_adopt_resolve, hd_state and hd_delete (the API is a stub)"
 ); sub=$?; fails=$((fails + sub))
 
 echo "10. wiring in deploy/wfp/site and deploy.sh"
-ok "site add adopts BEFORE the inputs check, then applies the provider" "$(awk '/a_adopt_resolve \|\| exit 2/{a=NR} /a_inputs_check \|\| exit 2/{b=NR} /provider_apply a \|\| exit 2/{c=NR} END{exit !(a && b && c && a<b && b<c)}' "$WFP/site" && echo 1 || echo 0)"
+ok "site add adopts BEFORE the inputs check, then applies the provider" "$(awk '/a_adopt_resolve "\$s" \|\| exit 2/{a=NR} /a_inputs_check \|\| exit 2/{b=NR} /provider_apply a \|\| exit 2/{c=NR} END{exit !(a && b && c && a<b && b<c)}' "$WFP/site" && echo 1 || echo 0)"
 ok "site add keeps the login out of the build: unset after the check, passed to hd_create only" "$(grep -q 'SITE_HD_PW=${MYSQL_PASSWORD:-}; unset MYSQL_PASSWORD' "$WFP/site" && grep -q 'SITE_HD_ID=$(MYSQL_PASSWORD=$SITE_HD_PW hd_create "$s")' "$WFP/site" && echo 1 || echo 0)"
 ok "an adopted add makes no config (hd_create is on the else branch only)" "$(awk '/if \[ -n "\$ADOPT_HD_ID" \]; then/{f=1} f&&/hd_readback "\$s" "\$SITE_HD_ID" adopted/{a=1} f&&/else/{e=1} f&&e&&/hd_create/{c=1} END{exit !(a&&c)}' "$WFP/site" && echo 1 || echo 0)"
 ok "site update applies the provider after the record is merged and before the render" "$(awk '/keep_settings "\$bucket"/{k=NR} /provider_apply "\$SITE_KIND"/{p=NR} /conformance_var "\$s"/{c=NR} END{exit !(k && p && c && k<p && p<c)}' "$WFP/site" && echo 1 || echo 0)"
@@ -281,5 +281,60 @@ for _ in $(seq 1 50); do [ -s "$T/s3port" ] && break; sleep 0.1; done
 )
 sub=$?; kill "$S3PID" 2>/dev/null; wait "$S3PID" 2>/dev/null; [ "$sub" = 0 ] || fails=$((fails + 1))
 ok "the end-to-end block ran with no setup error" "$([ ! -s "$T/e2e.err" ] && echo 1 || echo 0)"
+
+echo "12. review fixes: the login is out of every child after the adopt (a real site add, fake children), the other-site config name, the descriptor check, the remove order"
+# N4: the REAL deploy/wfp/site add runs, with fake terraform and curl on PATH that record their environment. The canary
+# login is in this run's environment. Positive control: the first child (terraform init) sees it, so the recorder can see
+# it; from the adopt request on, no child sees it. The run stops at the build check (no build here); the children a
+# build would start are not covered, and this says so.
+FB="$T/fakebin"; mkdir -p "$FB"; : > "$T/envlog"
+for c in terraform wr wrangler npm; do
+  printf '#!/bin/bash\n{ echo "== %s $*"; env; } >> "%s"\ncase "$*" in *"output -raw kv_namespace_id"*) printf aaaabbbbccccddddeeeeffff00001111 ;; *"output -raw"*) printf x ;; esac\nexit 0\n' "$c" "$T/envlog" > "$FB/$c"
+done
+cat > "$FB/curl" <<CURL
+#!/bin/bash
+{ echo "== curl \$*"; env; } >> "$T/envlog"
+case "\$*" in
+  *hyperdrive/configs/$ID*) printf '{"success":true,"result":{"id":"$ID","name":"onboard-x","origin":{"scheme":"mysql","host":"h.psdb.cloud","port":3306,"database":"shop","user":"psuser"},"caching":{"disabled":true}}}\n200' ;;
+  *workers/subdomain*) printf '{"success":true,"result":{"subdomain":"acct"}}\n200' ;;
+  *hyperdrive/configs\?*|*storage/kv/namespaces\?*) printf '{"success":true,"result":[],"result_info":{"total_pages":1,"total_count":0}}\n200' ;;
+  *) printf '{"success":true,"result":null}\n404' ;;
+esac
+CURL
+chmod +x "$FB"/*
+printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\nPROVIDER=planetscale\n' "$ID" "$PS_MODE" > "$T/n4.env"; chmod 600 "$T/n4.env"
+env -i PATH="$FB:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" HOME="$T" ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=tok CLOUDFLARE_ACCOUNT_ID=acct \
+  KIND=a PLACEMENT=aws:us-east-1 ONBOARD_ENV="$T/n4.env" MYSQL_PASSWORD="$CANARY" bash "$WFP/site" add pwtest > "$T/n4.out" 2> "$T/n4.err"; rc=$?
+ok "the real site add reached the adopt step and removed the login from the run (rc $rc)" "$(grep -q 'adopt: MYSQL_PASSWORD is not used' "$T/n4.out" && grep -q 'adopt: Hyperdrive config' "$T/n4.out" && echo 1 || echo 0)"
+ok "positive control: the first child (terraform init) did see the canary, so the recorder can" "$(awk '/^== /{n++} n==1' "$T/envlog" | grep -q "MYSQL_PASSWORD=$CANARY" && echo 1 || echo 0)"
+ok "no child from the adopt request on holds the canary (a request to the adopted config, then every later child)" "$(awk -v id="hyperdrive/configs/$ID" '/^== /{on = (on || index($0, id) > 0)} on' "$T/envlog" | grep -q "$CANARY" && echo 0 || echo 1)"
+ok "...and that window holds children (a window with none proves nothing)" "$([ "$(awk -v id="hyperdrive/configs/$ID" '/^== /{on = (on || index($0, id) > 0)} on && /^== /' "$T/envlog" | wc -l)" -ge 3 ] && echo 1 || echo 0)"
+ok "the canary is in no output line of the add" "$(grep -q "$CANARY" "$T/n4.out" "$T/n4.err" && echo 0 || echo 1)"
+
+# N7: a config named wp-wfp-<another site> is not adopted
+( fails=0; export ROOT WFP; . "$WFP/kind-a.sh"; . "$ROOT/deploy/lib/provider.sh"
+  BODY=""; CODE=200
+  api() { printf '%s\n%s' "$BODY" "$CODE"; }
+  nm() { printf '{"success":true,"result":{"id":"%s","name":"%s","origin":{"scheme":"mysql","host":"h.psdb.cloud","port":3306,"database":"shop","user":"psuser"},"caching":{"disabled":true}}}' "$ID" "$1"; }
+  A7() { ADOPT_HD_ID=; ( ONBOARD_ENV="$T/o.env"; export ONBOARD_ENV; a_adopt_resolve "$1" >/dev/null 2>"$T/a7.err"; echo "rc=$? id=${ADOPT_HD_ID:-}" ); }
+  BODY=$(nm wp-wfp-other); r=$(A7 mine); ok "a config named wp-wfp-other is refused for site mine ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && grep -q 'belongs to another site' "$T/a7.err" && echo 1 || echo 0)"
+  BODY=$(nm wp-wfp-mine); r=$(A7 mine); ok "a config named wp-wfp-mine is the site's own: adopted ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
+  BODY=$(nm onboard-x); r=$(A7 mine); ok "a config with another name (onboard's) is adopted ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
+  BODY=$(nm wp-wfp-); r=$(A7 mine); ok "the bare prefix wp-wfp- is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+  exit "$fails"
+); fails=$((fails + $?))
+
+# N3: the descriptor is judged, the path is not looked at twice
+printf 'HYPERDRIVE_ID=%s\n' "$ID" > "$T/f3.env"; chmod 600 "$T/f3.env"
+python3 -I "$WFP/adopt_env.py" "$T/f3.env" >/dev/null 2>&1; ok "adopt_env: a regular 600 file passes (positive control)" "$([ $? = 0 ] && echo 1 || echo 0)"
+mkfifo "$T/fifo.env"; chmod 600 "$T/fifo.env"
+perl -e 'alarm 10; exec @ARGV' python3 -I "$WFP/adopt_env.py" "$T/fifo.env" >/dev/null 2>"$T/fifo.err"; rc=$?
+ok "adopt_env: a FIFO is refused and does not hang (rc $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
+ln -s "$T/f3.env" "$T/ln.env"; python3 -I "$WFP/adopt_env.py" "$T/ln.env" >/dev/null 2>&1; rc=$?; ok "adopt_env: a symlink is refused (rc $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
+ok "adopt_env: no lstat or stat of the path; the descriptor is judged (os.fstat)" "$(grep -q 'os.fstat(fd)' "$WFP/adopt_env.py" && ! grep -Eq 'os\.(lstat|stat)\(' "$WFP/adopt_env.py" && echo 1 || echo 0)"
+
+# N6: the Hyperdrive config is deleted BEFORE the workspace is destroyed
+ok "site.sh down deletes the Hyperdrive config before it destroys the workspace" "$(awk '/hd_delete "\$s"/{a=NR} /tfr site destroy -input=false -auto-approve "\$\{VARS\[@\]\}" >\/dev\/null$/{b=NR} END{exit !(a && b && a<b)}' "$WFP/site.sh" && echo 1 || echo 0)"
+ok "a failed delete names the way back (run site remove again)" "$(grep -q 'was NOT removed and the workspace is still there' "$WFP/site.sh" && echo 1 || echo 0)"
 
 [ "$fails" = 0 ] && echo "provider-settings-test: all ok" || { echo "provider-settings-test: $fails failed"; exit 1; }
