@@ -15,6 +15,10 @@ export async function createR2Bucket(ctx, name) {
     { body: { name }, fetchImpl: ctx.fetchImpl });
   if (r.ok) return { name, created: true };
   // 10004 = bucket already exists; a 409 is the same case.
+  // #1481: 10073 is also a 409 but means the NAME was deleted less than 60 s ago and cannot be re-created yet (measured
+  // 2026-11-28: "same-name recreation is blocked until <time>"). It is not "exists": swallowing it left no bucket, and the
+  // script upload then failed with 10085. Throw it, with the unblock time in the message.
+  if (r.errors.some((e) => e.code === 10073)) throw opError('createR2Bucket', name, r);
   if (r.status === 409 || r.errors.some((e) => e.code === 10004)) return { name, created: false, existed: true };
   throw opError('createR2Bucket', name, r);
 }
