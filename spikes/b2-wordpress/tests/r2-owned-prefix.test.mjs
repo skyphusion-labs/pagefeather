@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { normalizeKey, isDeployOwned, mutatedKeys, refuseOp } from '../r2-owned-prefix.mjs';
 import * as guard from '../r2-owned-prefix.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { createUndoLog } from '../undo-log.mjs';
 
 const SPELLINGS = [
 	'_build/settings.json',
@@ -23,6 +25,12 @@ const SPELLINGS = [
 	'_build\\settings.json',
 	'uploads/%2e%2e/_build/settings.json',
 	'_build',
+	// The key as written: R2 keys are literal, so these are objects under _build/ (normalization resolves them away).
+	'_build/../x',
+	'_build/artifact/../../x',
+	'_build/%2e%2e/x',
+	'_build/..\\x',
+	'_build/..',
 ];
 
 test('every spelling of a _build key is deploy-owned', () => {
@@ -112,4 +120,54 @@ test('r2opInner still serves a normal media key, and reads under _build/', async
 test('refuseOp is null for an unknown op and for no op', () => {
 	assert.equal(refuseOp({ op: 'nope', key: '_build/x' }), null);
 	assert.equal(refuseOp(undefined), null);
+});
+
+// deleteFrameR2 deletes keys read from _wp_frame_r2, a table in the SQLite site statements run on.
+// The REAL deleteFrameR2 from index.js, with a real undo log on node:sqlite and a fake bucket.
+function frameDb() {
+	const d = new DatabaseSync(':memory:');
+	const exec = (sql, ...params) => {
+		const st = d.prepare(sql);
+		if (st.columns().length) {
+			st.setReturnArrays(true);
+			const rows = st.all(...params);
+			return { raw: () => rows[Symbol.iterator](), rowsWritten: 0 };
+		}
+		return { raw: () => [][Symbol.iterator](), rowsWritten: st.run(...params).changes };
+	};
+	return { exec, raw: d };
+}
+function loadDeleteFrame(deleted, undoLog, sqlDb) {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const a = src.indexOf('async function deleteFrameR2(req, keys) {');
+	const b = src.indexOf('\n}\n', a);
+	assert.ok(a > 0 && b > a, 'deleteFrameR2 found in index.js');
+	const ctx = { ENV: { MEDIA: { delete: async (k) => deleted.push(k) } }, releaseReservedKey: async () => {}, undoLog, sqlDb, isDeployOwned: guard.isDeployOwned };
+	const names = Object.keys(ctx);
+	return new Function(...names, src.slice(a, b + 2) + '\nreturn deleteFrameR2;')(...names.map((n) => ctx[n]));
+}
+
+test('deleteFrameR2 skips a planted _build/ row and still deletes a normal key', async () => {
+	const db = frameDb();
+	const u = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, objectCacheDrop() {}, dropOptionsCache: () => Promise.resolve(''), log() {}, frames: true });
+	u.arm(db, 'r1');
+	assert.equal(u.r2Created(db, 'uploads/2026/12/a.jpg'), true);
+	// Rows a site statement planted straight into the table (the guard at insert time is bypassed).
+	for (const k of ['_build/settings.json', '_build/../x', '_BUILD/inputs.json']) db.raw.prepare('INSERT INTO _wp_frame_r2 (req, key) VALUES (?, ?)').run('r1', k);
+	const keys = u.r2Keys(db, 'r1');
+	assert.equal(keys.length, 4);
+	const deleted = [];
+	const del = loadDeleteFrame(deleted, u, db);
+	assert.equal(await del('r1', keys), true);
+	assert.deepEqual(deleted, ['uploads/2026/12/a.jpg']);
+	assert.deepEqual(u.r2Keys(db, 'r1'), [], 'the record is forgotten');
+});
+
+test('r2Created does not record a deploy-owned key, and records a normal one', () => {
+	const db = frameDb();
+	const u = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, objectCacheDrop() {}, dropOptionsCache: () => Promise.resolve(''), log() {}, frames: true });
+	u.arm(db, 'r2');
+	assert.equal(u.r2Created(db, '_build/settings.json'), false);
+	assert.equal(u.r2Created(db, 'uploads/b.jpg'), true);
+	assert.deepEqual(u.r2Keys(db, 'r2'), ['uploads/b.jpg']);
 });

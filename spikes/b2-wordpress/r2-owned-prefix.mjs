@@ -29,10 +29,12 @@ export function normalizeKey(key) {
 	return out.join('/');
 }
 
-// True when the key is, or is under, a deploy-owned prefix.
+// True when the key is, or is under, a deploy-owned prefix, judged as written (R2 keys are literal,
+// so '_build/../x' is an object under _build/) OR as normalized (a spelling that resolves into it).
 export function isDeployOwned(key) {
-	const n = normalizeKey(key);
-	return DEPLOY_OWNED_PREFIXES.some((p) => n === p || n.startsWith(p + '/'));
+	const raw = String(key == null ? '' : key);
+	const n = normalizeKey(raw);
+	return DEPLOY_OWNED_PREFIXES.some((p) => raw === p || raw.startsWith(p + '/') || n === p || n.startsWith(p + '/'));
 }
 
 // The answer for a refused mutation, or null when the key is free to change.

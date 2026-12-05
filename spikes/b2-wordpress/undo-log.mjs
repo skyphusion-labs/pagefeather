@@ -40,6 +40,8 @@
 // storage.transactionSync, so it commits whole or not at all. The trigger bodies insert into
 // _wp_undo by name, so they do not change.
 
+import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
+
 const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2']);
 // #1039: the R2 keys an armed request CREATED (a put of a key that did not exist), so a proven rollback of its frame can
 // delete them. Outside the undo triggers (UNDO_TABLES): a rollback must not erase its own record.
@@ -606,6 +608,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		 */
 		r2Created(db, key) {
 			if (!framesOn() || !armedReq || stranded) return false;
+			if (isDeployOwned(key)) return false; // never recorded, so never named for deletion
 			own(db.exec(R2_DDL));
 			own(db.exec('INSERT OR IGNORE INTO _wp_frame_r2 (req, key) VALUES (?, ?)', armedReq, String(key)));
 			return true;
