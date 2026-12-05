@@ -6,10 +6,13 @@
 //
 // SECRETS: no token is printed, put on argv or put in a message. pscale reads its service token from the
 // environment (PLANETSCALE_SERVICE_TOKEN_ID, PLANETSCALE_SERVICE_TOKEN); Cloudflare gets its token in a header.
+// The Cloudflare token shape is checked before any request (a bad shape makes fetch throw an error that quotes the
+// header), and a request error is reported as a fixed text plus a safe code, never its message. A version probe
+// runs with a minimal environment: PATH, HOME, LANG, and no credential name.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { cfFetch } from '../provision/cf.mjs';
+import { cfFetch, cfTokenShapeOk, safeErrCode } from '../provision/cf.mjs';
 import { listHyperdriveConfigs } from './hyperdrive.mjs';
 
 export const GUIDE_ANCHOR = 'docs/guide/onboarding.md#get-planetscale-through-cloudflare';
@@ -30,6 +33,12 @@ export function cmpVersion(a, b) {
   return 0;
 }
 
+// The only variables a child gets. Version probes: PATH, HOME, LANG. `pscale org list` also reads its own login
+// (HOME, XDG_CONFIG_HOME) and service token.
+const pick = (env, names) => Object.fromEntries(names.filter((k) => env[k] !== undefined).map((k) => [k, env[k]]));
+export const probeEnv = (env) => pick(env, ['PATH', 'HOME', 'LANG']);
+export const pscaleEnv = (env) => pick(env, ['PATH', 'HOME', 'LANG', 'XDG_CONFIG_HOME', 'PLANETSCALE_SERVICE_TOKEN_ID', 'PLANETSCALE_SERVICE_TOKEN']);
+
 const item = (id, level, msg, fix) => ({ id, level, msg, ...(fix ? { fix } : {}) });
 
 // One local tool: present on PATH, and at or above its floor. Installs nothing.
@@ -37,7 +46,7 @@ export async function checkTool(t, { run, env }) {
   const floor = t.floorWhen && env[t.floorWhen.env] === t.floorWhen.value ? t.floorWhen.floor : t.floor;
   const install = `macOS (Homebrew): ${t.brew}\n    Debian/Ubuntu: ${t.apt}`;
   let r;
-  try { r = await run(t.cmd, t.args, { env }); }
+  try { r = await run(t.cmd, t.args, { env: probeEnv(env) }); }
   catch (e) {
     const why = e && (e.code === 'ENOENT' || e.code === 'EACCES') ? 'not found on PATH' : `could not run (${(e && e.code) || 'error'})`;
     return item(`tool:${t.id}`, 'fail', `${t.id}: ${why}${floor ? `; needs ${floor} or later` : ''}`, install);
@@ -63,7 +72,7 @@ async function checkPscale({ run, env }) {
       'set both PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN, or unset both and run pscale auth login'));
   }
   let r;
-  try { r = await run('pscale', ['org', 'list', '--format', 'json'], { env }); } catch { r = { code: 127, stdout: '', stderr: '' }; }
+  try { r = await run('pscale', ['org', 'list', '--format', 'json'], { env: pscaleEnv(env) }); } catch { r = { code: 127, stdout: '', stderr: '' }; }
   if (r.code !== 0) {
     if (idSet === tokSet) {
       out.push(item('pscale-auth', 'fail',
@@ -91,9 +100,10 @@ async function checkPscale({ run, env }) {
 }
 
 // The Cloudflare token verifies, can reach Hyperdrive, and createDatabaseSignature answers. The signature is a
-// signed payload for a LATER `pscale database create`; asking for one creates no database, no config and no bill
-// (the spend is the pscale create). It is never printed.
-async function checkCloudflare({ acct, token, fetchImpl }) {
+// signed payload for a LATER `pscale database create`. That asking for one creates nothing is read from the
+// vendor flow, NOT measured. It is never printed. On a real run the create step asks for it once, so the preflight
+// does not (withSignature false); --check asks once.
+async function checkCloudflare({ acct, token, fetchImpl }, { withSignature = true } = {}) {
   const ctx = { acct, token, fetchImpl };
   const fix = 'make the Cloudflare API token as the guide says, and set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN';
   if (!acct || !token) {
@@ -103,23 +113,36 @@ async function checkCloudflare({ acct, token, fetchImpl }) {
       item('cf-signature', 'skip', 'createDatabaseSignature: not checked, no Cloudflare credentials'),
     ];
   }
+  if (!cfTokenShapeOk(token)) {
+    return [
+      item('cf-token', 'fail', `Cloudflare: CLOUDFLARE_API_TOKEN is malformed (printable ASCII, no space or line break inside; the value is not shown)`, fix),
+      item('cf-hyperdrive', 'skip', 'Hyperdrive: not checked, the Cloudflare token is malformed'),
+      ...(withSignature ? [item('cf-signature', 'skip', 'createDatabaseSignature: not checked, the Cloudflare token is malformed')] : []),
+    ];
+  }
   const out = [];
   const verified = async (p) => { try { const r = await cfFetch(token, 'GET', p, { fetchImpl }); return r.ok && (!r.result || !r.result.status || r.result.status === 'active'); } catch { return false; } };
   if (await verified(`/accounts/${acct}/tokens/verify`) || await verified('/user/tokens/verify')) {
     out.push(item('cf-token', 'pass', 'Cloudflare: the API token verifies'));
   } else out.push(item('cf-token', 'fail', 'Cloudflare: the API token does not verify (inactive, expired or wrong)', fix));
   try { const l = await listHyperdriveConfigs(ctx); out.push(item('cf-hyperdrive', 'pass', `Hyperdrive: reachable (${l.length} config${l.length === 1 ? '' : 's'})`)); }
-  catch (e) { out.push(item('cf-hyperdrive', 'fail', `Hyperdrive: the token cannot list configs (${e.message})`, 'add the Hyperdrive Edit permission to the Cloudflare API token, for this account')); }
+  catch (e) {
+    // An error with a status is built from the Cloudflare reply (code and message of each error). Any other error is a
+    // failed request: a fixed text and a safe code, never its message.
+    const why = e && Number.isInteger(e.status) ? e.message : `the request failed (${safeErrCode(e)})`;
+    out.push(item('cf-hyperdrive', 'fail', `Hyperdrive: the token cannot list configs (${why})`, 'add the Hyperdrive Edit permission to the Cloudflare API token, for this account'));
+  }
+  if (!withSignature) return out;
   try {
     const r = await cfFetch(token, 'POST', `/accounts/${acct}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature`, { fetchImpl });
-    if (r.ok && r.result && r.result.signature) out.push(item('cf-signature', 'pass', 'createDatabaseSignature: answered (creates nothing)'));
+    if (r.ok && r.result && r.result.signature) out.push(item('cf-signature', 'pass', 'createDatabaseSignature: answered (it signs a payload for a later create; that it creates nothing is read from the vendor flow, not measured)'));
     else {
       const detail = r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`;
       out.push(item('cf-signature', 'fail', `createDatabaseSignature (Cloudflare Hyperdrive PlanetScale integration) failed: ${detail}`,
         'this headless path is undocumented by Cloudflare and PlanetScale and may have changed: use the dashboard flow in the guide instead, then re-run'));
     }
   } catch (e) {
-    out.push(item('cf-signature', 'fail', `createDatabaseSignature (Cloudflare Hyperdrive PlanetScale integration) failed: ${e.message}`,
+    out.push(item('cf-signature', 'fail', `createDatabaseSignature (Cloudflare Hyperdrive PlanetScale integration) failed: the request failed (${safeErrCode(e)})`,
       'check the network, or use the dashboard flow in the guide'));
   }
   return out;
@@ -135,7 +158,7 @@ export async function preflight(io, { provider = 'planetscale', scope = 'install
   if (havePscale && havePscale.level !== 'pass') {
     items.push(item('pscale-auth', 'skip', 'pscale login and PSCALE_ORG: not checked, pscale is missing'));
   } else items.push(...await checkPscale({ run, env }));
-  items.push(...await checkCloudflare(io));
+  items.push(...await checkCloudflare(io, { withSignature: scope === 'install' }));
   return { items, ok: !items.some((i) => i.level === 'fail') };
 }
 

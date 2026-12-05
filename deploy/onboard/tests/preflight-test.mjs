@@ -1,11 +1,13 @@
 // Offline tests for the onboard preflight (#1742 item 2, #1746). Tools are checked with the REAL runner against a
 // fake PATH (a temp dir of tiny scripts); pscale and Cloudflare use an injected runner and fetch. Nothing is
 // created, no network, no pscale, no spend. Each check is shown going red with its line.
-import { mkdtemp, mkdir, writeFile, chmod, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, chmod, rm, readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CF_API } from '../../provision/cf.mjs';
-import { onboard, parseArgs, makeRunner } from '../onboard.mjs';
+import { CF_API, cfFetch } from '../../provision/cf.mjs';
+import { onboard, parseArgs, makeRunner, describeError } from '../onboard.mjs';
 import { preflight, formatReport, loadTools, parseVersion, cmpVersion, GUIDE_ANCHOR } from '../preflight.mjs';
 
 let pass = 0, fail = 0;
@@ -146,7 +148,9 @@ await ok('pscale: a rejected service token goes red and says so', async () => {
 await ok('pscale: only half a service token goes red naming the missing half', async () => {
   const a = await preflight(mkIo({ env: { PLANETSCALE_SERVICE_TOKEN_ID: 'id1' } }));
   const b = await preflight(mkIo({ env: { PLANETSCALE_SERVICE_TOKEN: 'S' } }));
-  return find(a, 'pscale-auth').msg.includes('PLANETSCALE_SERVICE_TOKEN is missing') && find(b, 'pscale-auth').msg.includes('PLANETSCALE_SERVICE_TOKEN_ID is missing');
+  const fa = find(a, 'pscale-auth'), fb = find(b, 'pscale-auth');
+  return fa.level === 'fail' && fb.level === 'fail' && a.ok === false && b.ok === false
+    && fa.msg.includes('PLANETSCALE_SERVICE_TOKEN is missing') && fb.msg.includes('PLANETSCALE_SERVICE_TOKEN_ID is missing');
 });
 await ok('pscale: PSCALE_ORG unset goes red; an org the login cannot see goes red and lists what it sees', async () => {
   const none = await preflight(mkIo({ env: { PSCALE_ORG: '' } }));
@@ -249,6 +253,131 @@ await ok('onboard planetscale: a passing preflight lets the run create (and a re
   const r = await onboard('planetscale', io);
   const checkedCmds = run.calls.filter((c) => c.args[0] === '--version' || c.args[0] === 'version').map((c) => c.cmd);
   return r.hyperdrive_id === '0123456789abcdef0123456789abcdef' && checkedCmds.sort().join(',') === 'node,pscale';
+});
+
+
+// ---- the Cloudflare token shape, and error text (review of #1755, finding 1) ----------
+// A fetch that validates headers the way a real Request does: a line feed, carriage return or NUL in a value throws an
+// error that QUOTES the value (node's own text), as the real fetch does.
+function strictFetch(inner) {
+  const f = async (url, opts) => {
+    f.attempts++;
+    new Request(url, { method: opts.method, headers: opts.headers });
+    return inner(url, opts);
+  };
+  f.attempts = 0;
+  return f;
+}
+const BADTOKENS = { LF: 'DUMMYTOK\nEN', CR: 'DUMMYTOK\rEN', NUL: 'DUMMYTOK\u0000EN' };
+await ok('control: the strict fetch really throws, and quotes the value, on a bad header', async () => {
+  try { await strictFetch(async () => reply(200, {}))('https://x.test/', { method: 'GET', headers: { authorization: 'Bearer DUMMYTOK\nEN' } }); return false; }
+  catch (e) { return /DUMMYTOK/.test(e.message); }
+});
+for (const [kind, tok] of Object.entries(BADTOKENS)) {
+  await ok(`token ${kind}: the preflight fails cf-token with a fixed line, skips the rest, makes no request, and shows no token text`, async () => {
+    const f = strictFetch(cfFake());
+    const rep = await preflight(mkIo({ fetchImpl: f, rest: { token: tok } }));
+    const all = JSON.stringify(rep) + lines(rep);
+    return find(rep, 'cf-token').level === 'fail' && find(rep, 'cf-token').msg.includes('malformed') && find(rep, 'cf-hyperdrive').level === 'skip'
+      && find(rep, 'cf-signature').level === 'skip' && rep.ok === false && f.attempts === 0 && !/DUMMYTOK/.test(all);
+  });
+  await ok(`token ${kind}: a real onboard planetscale run refuses before any call, and the thrown message has no token text`, async () => {
+    const f = strictFetch(cfFake()), run = psFake();
+    const io = { ...mkIo({ fetchImpl: f, run, env: { PSCALE_ORG: 'my-org', PS_DB_NAME: 'd' }, rest: { token: tok } }), name: 'wp-x', mysqlTfDir: '/nonexistent' };
+    let msg = null;
+    try { await onboard('planetscale', io); } catch (e) { msg = e.message; }
+    return msg !== null && msg.includes('malformed') && !msg.includes('DUMMYTOK') && f.attempts === 0 && run.calls.length === 0;
+  });
+  for (const provider of ['azure', 'external', 'vultr']) {
+    await ok(`token ${kind}: onboard ${provider} refuses before any provider step or request, with no token text`, async () => {
+      const f = strictFetch(cfFake());
+      const run = async () => { throw new Error('a provider step ran'); };
+      const env = { HYPERDRIVE_ID: 'abc', MYSQL_HOST: 'h', MYSQL_USER: 'u', MYSQL_PASSWORD: 'p', MYSQL_DATABASE: 'd', AZ_MYSQL_PASSWORD: 'p', VULTR_API_KEY: 'k', MYSQL_ZONE_ID: 'z' };
+      const io = { env, run, fetchImpl: f, acct: 'ACCT', token: tok, log: () => {}, name: 'wp-x', mysqlTfDir: '/nonexistent' };
+      let msg = null;
+      try { await onboard(provider, io); } catch (e) { msg = e.message; }
+      return msg !== null && msg.includes('malformed') && !msg.includes('DUMMYTOK') && !msg.includes('provider step') && f.attempts === 0;
+    });
+  }
+}
+await ok('cfFetch alone: a bad token shape throws a fixed text without the value, before fetch is called', async () => {
+  const f = strictFetch(cfFake());
+  let msg = null;
+  try { await cfFetch('DUMMYTOK\nEN', 'GET', '/x', { fetchImpl: f }); } catch (e) { msg = e.message; }
+  return msg !== null && !msg.includes('DUMMYTOK') && f.attempts === 0;
+});
+await ok('cfFetch: an error thrown by fetch (valid token) is reported as a fixed text and a safe code, never its message', async () => {
+  const boom = async () => { const e = new TypeError('Headers.append: "Bearer GOODTOKEN123" is an invalid header value.'); e.cause = { code: 'ECONNRESET' }; throw e; };
+  let err = null;
+  try { await cfFetch('GOODTOKEN123', 'GET', '/x', { fetchImpl: boom }); } catch (e) { err = e; }
+  return err !== null && err.message === 'Cloudflare request failed (ECONNRESET)' && !err.message.includes('GOODTOKEN123') && err.cause === undefined;
+});
+await ok('preflight: a fetch that throws gives fixed text and a safe code on the Hyperdrive and signature lines, not the message', async () => {
+  const boom = async () => { const e = new TypeError('quote "Bearer CFTOKENSECRET" inside'); e.cause = { code: 'ECONNRESET' }; throw e; };
+  const rep = await preflight(mkIo({ fetchImpl: boom }));
+  const h = find(rep, 'cf-hyperdrive'), g = find(rep, 'cf-signature');
+  return h.level === 'fail' && h.msg.includes('the request failed (ECONNRESET)') && g.level === 'fail' && g.msg.includes('the request failed (ECONNRESET)')
+    && !/CFTOKENSECRET|quote/.test(lines(rep));
+});
+await ok('describeError: removes the token, each piece of a multi-line token, and the pscale token from any message', () => {
+  const env = { CLOUDFLARE_API_TOKEN: 'AAAAA\nBBBBB', PLANETSCALE_SERVICE_TOKEN: 'SVCSECRET', PLANETSCALE_SERVICE_TOKEN_ID: 'idid1' };
+  const m = describeError(new Error('x AAAAA y BBBBB z SVCSECRET w idid1 end'), env);
+  return !/AAAAA|BBBBB|SVCSECRET|idid1/.test(m) && m.includes('end') && describeError(new Error('plain'), env) === 'plain';
+});
+const ONBOARD = join(fileURLToPath(new URL('..', import.meta.url)), 'onboard.mjs');
+for (const [kind, tok] of [['LF', 'DUMMYTOK\nEN'], ['CR', 'DUMMYTOK\rEN']]) {
+  await ok(`CLI with a ${kind} token (azure reuse path, real fetch): exit 1, stdout and stderr have no token text`, () => {
+    const r = spawnSync(process.execPath, [ONBOARD, 'azure', '--name', 'wp-x'], {
+      env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'ACCT', CLOUDFLARE_API_TOKEN: tok, HYPERDRIVE_ID: '84ab72d4ef5d479a99348b436b44f717' }, encoding: 'utf8',
+    });
+    return r.status === 1 && r.stderr.includes('malformed') && !/DUMMYTOK/.test(r.stdout + r.stderr);
+  });
+}
+
+// ---- version probes get a minimal environment (review of #1755, finding 2) -------------
+await ok('probes: a fake tool that dumps its env sees PATH, HOME and LANG and NO credential name', async () => {
+  const dir = await fakePath(GOOD);
+  const dump = join(dir, 'envdump.txt');
+  await writeFile(join(dir, 'git'), `#!/bin/sh\n/usr/bin/env > '${dump}'\necho 'git version 2.43.0'\n`);
+  await chmod(join(dir, 'git'), 0o755);
+  try {
+    const env = { PATH: dir, HOME: '/h', LANG: 'C', CLOUDFLARE_API_TOKEN: 'CFTOKENSECRET', PLANETSCALE_SERVICE_TOKEN_ID: 'idx', PLANETSCALE_SERVICE_TOKEN: 'SVCSECRET', PSCALE_ORG: 'o', PS_DB_NAME: 'd', MYSQL_PASSWORD: 'p' };
+    await preflight(mkIo({ env, run: realRun }));
+    const seen = (await readFile(dump, 'utf8')).split('\n').map((l) => l.split('=')[0]);
+    return seen.includes('PATH') && seen.includes('HOME') && !seen.some((k) => /TOKEN|PLANETSCALE|PSCALE|PS_DB|MYSQL|CLOUDFLARE/.test(k));
+  } finally { await rm(dir, { recursive: true }); }
+});
+await ok('probes: `pscale org list` gets the two service token names and no Cloudflare or MySQL name', async () => {
+  const run = psFake();
+  const env = { PATH: '/p', HOME: '/h', PLANETSCALE_SERVICE_TOKEN_ID: 'idx', PLANETSCALE_SERVICE_TOKEN: 'SVCSECRET', CLOUDFLARE_API_TOKEN: 'CFTOKENSECRET', MYSQL_PASSWORD: 'p', PSCALE_ORG: 'my-org' };
+  await preflight(mkIo({ env, run }));
+  const org = run.calls.find((c) => c.cmd === 'pscale' && c.args[0] === 'org');
+  const keys = Object.keys(org.opt.env).sort().join(',');
+  return keys === 'HOME,PATH,PLANETSCALE_SERVICE_TOKEN,PLANETSCALE_SERVICE_TOKEN_ID' && run.calls.filter((c) => c.opt && c.opt.env).every((c) => !('CLOUDFLARE_API_TOKEN' in c.opt.env));
+});
+
+// ---- the signature call and its wording (review of #1755, finding 3) -------------------
+const sigCalls = (f) => f.calls.filter((c) => c.path.endsWith('/createDatabaseSignature')).length;
+await ok('signature: --check calls createDatabaseSignature once', async () => {
+  const f = cfFake();
+  await onboard('planetscale', { ...mkIo({ fetchImpl: f }), check: true });
+  return sigCalls(f) === 1;
+});
+await ok('signature: a REAL planetscale run calls createDatabaseSignature exactly once (the create step)', async () => {
+  const f = cfFake();
+  const wrapped = async (url, opts) => (opts.method === 'POST' && url.endsWith('/hyperdrive/configs')
+    ? reply(200, { success: true, result: { id: '0123456789abcdef0123456789abcdef', origin: {} }, errors: [] }) : f(url, opts));
+  wrapped.calls = f.calls;
+  const io = { ...mkIo({ fetchImpl: wrapped, env: { PSCALE_ORG: 'my-org', PS_DB_NAME: 'd' } }), name: 'wp-x', mysqlTfDir: '/nonexistent' };
+  await onboard('planetscale', io);
+  return sigCalls(f) === 1;
+});
+await ok('signature: the pass line and the README do not state "creates nothing" as fact; both say it is read from the vendor flow, not measured', async () => {
+  const rep = await preflight(mkIo());
+  const msg = find(rep, 'cf-signature').msg;
+  const readme = await readFile(join(fileURLToPath(new URL('..', import.meta.url)), 'README.md'), 'utf8');
+  return msg.includes('signs a payload for a later create') && msg.includes('not measured') && !/answered \(creates nothing\)/.test(msg)
+    && readme.includes('read from the vendor flow, not measured') && !/it makes no database and no bill/.test(readme);
 });
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

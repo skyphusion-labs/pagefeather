@@ -23,7 +23,7 @@ import { dirname, join } from 'node:path';
 import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, WP_SQL_MODE,
 } from './hyperdrive.mjs';
-import { cfFetch, opError } from '../provision/cf.mjs';
+import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
 import { sqlModeOk, providerCaps } from '../provision/provider-caps.mjs';
 import { preflight, formatReport } from './preflight.mjs';
 
@@ -243,6 +243,10 @@ export async function onboard(provider, io) {
     return { dryRun: true, ...planFor(provider, name, io.env) };
   }
 
+  // The Cloudflare token shape, once, before any request or provider step, on every provider path (a bad value makes
+  // fetch throw an error that quotes it). The message is fixed and never carries the value.
+  if (io.token && !cfTokenShapeOk(io.token)) throw new Error(BAD_TOKEN_SHAPE);
+
   // The preflight runs BEFORE anything is created and reports every failure at once. skipPreflight is for tests.
   if (provider === 'planetscale' && !io.skipPreflight) {
     const rep = await preflight(io, { provider, scope: 'onboard' });
@@ -307,6 +311,21 @@ async function finish(io, result) {
   return result;
 }
 
+// The text main prints for a failure. The message is ours or from a Cloudflare reply, and no request error carries a
+// header (cfFetch keeps only a safe code); as a last line, any secret value in the environment, and each piece of a
+// multi-line one, is removed from it, so a token cannot reach stderr by any path.
+export function describeError(e, env = {}) {
+  let m = String((e && e.message) || e);
+  const secrets = [env.CLOUDFLARE_API_TOKEN, env.PLANETSCALE_SERVICE_TOKEN, env.PLANETSCALE_SERVICE_TOKEN_ID];
+  for (const v of secrets) {
+    if (!v) continue;
+    for (const piece of [String(v), ...String(v).split(/[\r\n\0]+/)]) {
+      if (piece.trim().length >= 3) m = m.split(piece.trim()).join('[hidden]');
+    }
+  }
+  return m;
+}
+
 async function main() {
   const { provider, opts } = parseArgs(process.argv.slice(2));
   const env = process.env;
@@ -326,5 +345,5 @@ async function main() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main().catch((e) => { console.error('error:', e.message); process.exit(1); });
+  main().catch((e) => { console.error('error:', describeError(e, process.env)); process.exit(1); });
 }
