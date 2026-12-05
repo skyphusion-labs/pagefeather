@@ -229,14 +229,15 @@ KIND=a ONBOARD_ENV=onboard.env ./deploy/wfp/site add myshop
 
 **With a SaaS zone: `deploy/provision/cli.mjs`.** A type-a site on a SaaS zone is made by the provisioning core. Without `WFP_SAAS_ZONE_ID` the CLI refuses the site, because nothing would route to it (#294).
 
+Put your SaaS zone id and your SaaS zone name in place of the dots:
+
 ```sh
-source onboard.env   # HYPERDRIVE_ID, SQL_MODE
-export WFP_SAAS_ZONE_ID=<the SaaS zone id> WP_HOSTNAME=myshop.<your SaaS zone>
-node deploy/provision/cli.mjs add --kind a myshop \
-  --hyperdrive "$HYPERDRIVE_ID" --hyperdrive-sql-mode "$SQL_MODE" --placement aws:us-east-1
+. ./onboard.env
+export WFP_SAAS_ZONE_ID=... WP_HOSTNAME=myshop.<your SaaS zone>
+node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID"
 ```
 
-`--hyperdrive` is required for `--kind a` (it is the config id from onboarding). `--placement` is required too (#1063): the database's region as `<aws|gcp|azure>:<region>`, for example `aws:us-east-1` (PlanetScale `us-east`) or `azure:westus2`, so the Worker runs next to its database. Measured on #1054, a Worker across the country from its database was 2 to 5 times slower. `--placement none` places none, on purpose. `--hyperdrive-sql-mode` is only needed for a strict provider; leave it off when `SQL_MODE` is empty. There is no SQLite migration step: the database lives in your provider, not in a Durable Object. See [deploy/provision/cli.mjs](../../deploy/provision/cli.mjs) (PR #243).
+`--hyperdrive` is required for `--kind a` (it is the config id from onboarding). The CLI reads the configuration: a PlanetScale host gives the provider (and from it the SQL mode and the object cache versions off, #1722) and, for a direct host such as `us-east.connect.psdb.cloud`, the placement `aws:us-east-1` (#1766). It prints what it found. For another provider, `--placement` is required (#1063): the database's region as `<aws|gcp|azure>:<region>`, for example `azure:westus2`, so the Worker runs next to its database. Measured on #1054, a Worker across the country from its database was 2 to 5 times slower. `--placement none` places none, on purpose. `--hyperdrive-sql-mode` is only for a strict provider that the CLI cannot tell from the host. There is no SQLite migration step: the database lives in your provider, not in a Durable Object. See [deploy/provision/cli.mjs](../../deploy/provision/cli.mjs) (PR #243).
 
 Compare with the b-dosql kind, which is `site add --kind wp` in [framework.md](framework.md).
 
