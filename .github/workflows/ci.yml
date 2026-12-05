@@ -773,6 +773,12 @@ jobs:
         # Offline: fake mysql on PATH and a stand-in site. No password on any argv, the option file is mode 600 and gone
         # after the run, /_sqlimport gets only read-only steps and the versions reinstall.
         run: tests/fixtures/tests/sample-store-mysql-client-test.sh
+      - name: sample-store loader finds the site from every install path (pagefeather#1772)
+        # Offline: a fake terraform, a fake curl and a stand-in Cloudflare API. deploy.sh workspace, registry entry, the new SPIKE_TOKEN
+        # secret and its read-back; then one mutation per new source that must turn the test red.
+        run: |
+          tests/fixtures/tests/sample-store-sources-test.sh
+          tests/fixtures/tests/sample-store-sources-mutate.sh
       - name: zone cache ruleset tests
         # deploy/zone: the bypass rule is last and keeps every per-user and operator request out of the edge cache.
         run: node --test deploy/zone/tests/cache-ruleset.test.mjs
