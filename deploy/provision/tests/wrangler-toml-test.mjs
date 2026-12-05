@@ -74,6 +74,73 @@ ok(
     && /^HTTP_ALLOW_HOSTS = "\.wordpress\.org,\.woocommerce\.com,\.gravatar\.com"$/m.test(allow.stdout),
 );
 
+// #1479: a value that cannot sit raw in a TOML string is escaped (basic strings) or refused
+// (the literal PHP_ENV string), never emitted as broken TOML. Round-trip through tomllib.
+import { assembleWranglerToml } from '../wrangler-toml.mjs';
+const baseParts = {
+  site: 'one', namespace: 'ns', compat: '2026-01-01', mail_binding: '', php_env: 'production',
+  origin: 'https://wp-one.sub.workers.dev', http_allow: '.wordpress.org',
+};
+const parse = (toml) => spawnSync('python3', ['-I', '-c', 'import sys,tomllib,json; print(json.dumps(tomllib.loads(sys.stdin.read())))'], { input: toml, encoding: 'utf8' });
+const hostile = 'a"b\\c\nd';
+// A hostile value is either escaped (it round-trips) or the render is refused; a throw here is a named failure, not a crash.
+const rt = (over) => { try { const p = parse(assembleWranglerToml({ ...baseParts, ...over })); return p.status === 0 ? JSON.parse(p.stdout).vars : null; } catch { return null; } };
+const vo = rt({ origin: `https://x/${hostile}` });
+const vh = rt({ http_allow: hostile });
+ok('a quote, backslash and newline in origin round-trip through TOML', !!vo && vo.SITE_ORIGIN === `https://x/${hostile}`);
+ok('the same in HTTP_ALLOW_HOSTS round-trip', !!vh && vh.HTTP_ALLOW_HOSTS === hostile);
+let refused = false;
+try { assembleWranglerToml({ ...baseParts, php_env: "pro'd" }); } catch (e) { refused = e instanceof WranglerTomlError && /PHP_ENV/.test(e.message); }
+ok('a single quote in php_env is refused by name', refused);
+const t0 = assembleWranglerToml(baseParts);
+ok('a plain value is emitted byte-for-byte as before', t0.includes('SITE_ORIGIN = "https://wp-one.sub.workers.dev"\n') && t0.includes("PHP_ENV = 'production'\n"));
+
+// #1479 (ernst A1 to A3): every guarded call site has a case that goes red without it.
+const refuses = (over, re) => { try { assembleWranglerToml({ ...baseParts, ...over }); return false; } catch (e) { return e instanceof WranglerTomlError && re.test(e.message); } };
+ok('A1 a newline in site is refused (header comment)', refuses({ site: 'a\n[[r2_buckets]]' }, /site/));
+ok('A1 a newline in namespace is refused (header comment)', refuses({ namespace: 'wp-wfp\n[[r2_buckets]]\nbinding = "X"' }, /namespace/));
+ok('A1 a quote in namespace is refused', refuses({ namespace: 'a"b' }, /namespace/));
+ok('A4 a quote in the script name is refused (it must equal the name derived from the site)', refuses({ script: 'site-a"b' }, /script drift/));
+ok('A4 a newline in the media bucket name is refused (it must equal the name derived from the site)', refuses({ media: 'wp-wfp-a\nb-media' }, /media drift/));
+ok('A3 a bad compat date is refused', refuses({ compat: '2026-01-01"\n[[services]]' }, /compat/));
+ok('A3 a bad php_location is refused', refuses({ php_location: 'enam"\nX = "1' }, /php_location/));
+ok('A3 a bad site name is refused', refuses({ site: 'Bad_Site' }, /site/));
+const e2e = spawnSync('bash', ['-c', '. deploy/wfp/lib.sh >/dev/null; render_user "$0" "$1"', 'one', 'https://wp-one.sub.workers.dev'], {
+  cwd: root, encoding: 'utf8', env: { ...baseEnv, NAMESPACE: 'wp-wfp\n[[r2_buckets]]\nbinding = "PWN"\nbucket_name = "x"' },
+});
+ok('A1 render_user with a NAMESPACE that holds a newline fails (was exit 0 with an added r2 bucket)', e2e.status !== 0 && !/PWN/.test(e2e.stdout));
+// A2: fragments are ready-made TOML. Whatever they hold, the final text is parsed against the allow list.
+const frag = (key, value) => refuses({ [key]: value }, /allow list|does not close|not a table header|opens more often/);
+ok('A2 mail_vars cannot add a table', frag('mail_vars', 'MAIL_FROM = "a@b.c"\n[[services]]\nbinding = "S"\nservice = "evil"'));
+ok('A2 ts_vars cannot add a table', frag('ts_vars', 'TURNSTILE_SITEKEY = "k"\n[[r2_buckets]]\nbinding = "X"\nbucket_name = "other-sites-media"'));
+ok('A2 ts_vars cannot add a [vars] name that is not listed', frag('ts_vars', 'EVIL_VAR = "1"'));
+ok('A2 ts_vars cannot open a multi-line string', frag('ts_vars', 'PHP_INI = """\nx\n"""'));
+ok('A2 purge_suffix cannot add a key to the Durable Object table', frag('purge_suffix', '\nbinding = "X"'));
+ok('A2 split_assets cannot add an assets key that is not listed', frag('split_assets', '\nhtml_handling = "none"'));
+ok('A2 obs cannot add an observability table', frag('obs', '\n[observability.evil]\nenabled = true\n'));
+ok('A2 search cannot add a binding of another kind', frag('search', '\n[[services]]\nbinding = "S"\n'));
+ok('A2 browser cannot add a key that is not listed', frag('browser', '\n[browser]\nbinding = "BROWSER"\nx = 1\n'));
+ok('A2 mail_binding cannot be a second top-level key that is not listed', frag('mail_binding', 'send_email = [{ name = "EMAIL" }]\nroutes = ["x/*"]'));
+ok('A2 an unterminated string in a fragment is refused', frag('mail_vars', 'MAIL_FROM = "unterminated'));
+ok('A2 a comment after a value is refused', frag('mail_vars', 'MAIL_FROM = "a@b.c" # ok'));
+ok('A2 a fragment cannot add a second r2 bucket (the exact A1 shape)', frag('ts_vars', 'TURNSTILE_SITEKEY = "k"\n[[r2_buckets]]\nbinding = "X"\nbucket_name = "other-sites-media"'));
+ok('A2 a fragment cannot repeat the migrations table', frag('purge_suffix', '\n[[migrations]]\ntag = "v2"'));
+ok('A2 a table header with no keys that is not listed is refused', frag('browser', '\n[[services]]\n'));
+ok('A2 a line that is not TOML at all is refused', frag('ts_vars', 'TURNSTILE_SITEKEY = "k"\nthis is not toml'));
+ok('A2 a malformed header is refused', frag('obs', '\n[observability\nenabled = false\n'));
+// A2 positive: what the shell helpers really emit still passes (the golden cases above), and the listed shapes do too.
+const okPurge = (() => { try { assembleWranglerToml({ ...baseParts, purge_suffix: '\n[[durable_objects.bindings]]\nname = "PURGE_BUDGET"\nclass_name = "PurgeBudget"\nscript_name = "pf-purge-budget"' }); return true; } catch { return false; } })();
+ok('A2 the purge budget binding the helper emits is accepted', okPurge);
+// A2 positive (#1008): the four per-route headroom gates render as vars (lib.sh headroom_off_vars), so the lint must accept them.
+const okGates = (() => { try { assembleWranglerToml({ ...baseParts, ts_vars: 'TURNSTILE_SITEKEY = "k"\nAPP_PASSWORD_HEADROOM = "off"\nPRODUCT_HEADROOM = "off"\nCOMMENT_HEADROOM = "off"\nNAV_HEADROOM = "off"' }); return true; } catch { return false; } })();
+ok('A2 the four headroom gates the helper emits are accepted by the lint (#1008)', okGates);
+// A3: every scalar call site, one escape or refusal each. A hostile value must not reach the output.
+const esc = (over, key) => { try { const t = assembleWranglerToml({ ...baseParts, ...over }); const r = parse(t); return r.status === 0 && JSON.parse(r.stdout).vars[key] !== undefined; } catch { return false; } };
+ok('A3 origin: a hostile value round-trips', esc({ origin: 'https://x/"\\\n[[services]]' }, 'SITE_ORIGIN'));
+ok('A3 http_allow: a hostile value round-trips', esc({ http_allow: '.a"\\\nb' }, 'HTTP_ALLOW_HOSTS'));
+ok('A3 php_env: a single quote is refused', refuses({ php_env: "a'b" }, /PHP_ENV/));
+ok('A3 php_env: a newline is refused', refuses({ php_env: 'a\nb' }, /PHP_ENV/));
+
 if (fail) {
   console.error(`${fail} failed, ${pass} passed`);
   process.exit(1);
