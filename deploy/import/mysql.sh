@@ -49,8 +49,28 @@ if r["not_imported"]:
 PY
 }
 
+# A_LOAD_VIA=mysql (#1478): the bulk load goes through the `mysql` client against the provider database, with the
+# login from the environment only (mysql-login.sh). The same statements (mysql-prepare.py: DROP, CREATE, INSERT) run
+# in one stream; the first failing statement stops it, and the database is then partial: the message says so.
+a_load_client() {
+  # shellcheck source=SCRIPTDIR/mysql-login.sh
+  . "$IMP/mysql-login.sh"
+  mysql_login_check || exit 1
+  local d rc=0
+  d=$(mktemp -d "$WORK/mysql-login.XXXXXX") && chmod 700 "$d" || exit 1
+  mysql_login_file "$d/client.cnf" || { rm -rf "$d"; exit 1; }
+  python3 -I -c 'import json, sys
+for l in open(sys.argv[1]):
+    s = json.loads(l)["sql"]
+    sys.stdout.write(s + ";\n")' "$WORK/mysql.jsonl" > "$d/load.sql" || { rm -rf "$d"; exit 1; }
+  echo "a: loading $(wc -l < "$WORK/mysql.jsonl" | tr -d " ") statements with the mysql client (login from the environment, option file removed after)"
+  mysql --defaults-extra-file="$d/client.cnf" --default-character-set=utf8mb4 --binary-mode "$MYSQL_DATABASE" < "$d/load.sql" || rc=$?
+  rm -rf "$d"
+  [ "$rc" = 0 ] || { echo "a: the mysql client stopped (exit $rc); the site's tables were dropped first, so the database is now EMPTY or PARTIAL. Fix the cause and load again" >&2; exit 1; }
+}
+
 a_load() {
-python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace
+if [ "${A_LOAD_VIA:-}" = mysql ]; then a_load_client; else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
 python3 "$IMP/sqlimport.py" counts "$URL" > "$WORK/counts.json"
 python3 - "$WORK/mysql.json" "$WORK/counts.json" "$WORK/mysql.jsonl" <<'PY'
 import json, re, sys
@@ -62,4 +82,7 @@ if diff:
     sys.exit(f"a: ROWS DIFFER (dump, database): {diff}")
 print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tables)")
 PY
+# A whole-database load drops the object-cache versions table and its triggers (#1659): install them again and read
+# them back, or the site runs without them and no error shows.
+python3 "$IMP/sqlimport.py" versions "$URL"
 }

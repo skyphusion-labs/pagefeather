@@ -40,6 +40,7 @@ function fakeLeanBridge() {
 		async query(_env, m) {
 			const sql = m.mysql;
 			log.ran.push(sql);
+			if (log.throwOn && sql.startsWith(log.throwOn)) throw new Error('boom: the socket died');
 			if (!conn) { conn = { owner: ctx }; log.opened++; }
 			if (conn.owner !== ctx) throw new Error('Cannot perform I/O on behalf of a different request');
 			if (sql === 'SELECT VERSION()') return { ok: true, rows: [['10.11.6-MariaDB']] };
@@ -136,6 +137,38 @@ test('an append load with no DROP is not refused on the real kind a env and runs
 	assert.equal(db.log.ran.some((q) => /DROP/i.test(q)), false);
 	const info = await request(mod, db, phpLock(db), 'request-2', { query: '?replace=0&info=1' });
 	assert.equal(info.status, 200, info.text);
+});
+
+test('a stranger with a real body gets 403 and nothing touches the database: no statement, no connection (ernst MUST 1)', async () => {
+	const mod = await load();
+	for (const token of ['wrong', '']) {
+		for (const query of ['', '?replace=1', '?info=1']) {
+			const db = fakeLeanBridge();
+			const r = await request(mod, db, phpLock(db), 'request-1', { query, token, lines: DROP_BODY });
+			assert.equal(r.status, 403, `token [${token}] ${query}`);
+			assert.equal(db.log.ran.length, 0, 'no statement ran');
+			assert.equal(db.log.opened, 0, 'no connection was opened');
+		}
+	}
+});
+
+test('the own connection closes on every exit: a throw from the client in the middle of a load', async () => {
+	const mod = await load();
+	// a throw from the client in the middle of a load
+	const db = fakeLeanBridge();
+	db.log.throwOn = 'INSERT INTO';
+	const lock = phpLock(db);
+	const r = await request(mod, db, lock, 'request-1', { query: '', lines: DROP_BODY.slice(1) });
+	assert.notEqual(r.status, 200, 'the throw is an error reply, not an ok');
+	assert.equal(db.held, null, 'the connection is closed after the throw');
+	assert.ok(db.log.ended >= 1 && db.log.ended === db.log.opened, 'every connection that was opened was ended');
+	assert.doesNotMatch(r.text, /\bh\b.*HYPERDRIVE|SPIKE_TOKEN|tok\b/, 'the error reply holds no binding or token');
+	// the next request is not poisoned by the failed one
+	db.log.throwOn = null;
+	db.setContext('request-2');
+	const again = await request(mod, db, lock, 'request-2');
+	assert.equal(again.status, 200, again.text);
+	assert.equal(db.held, null);
 });
 
 test('a stranger gets 403, never the 409 that would describe the site', async () => {

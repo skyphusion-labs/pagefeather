@@ -4,6 +4,7 @@
   sqlimport.py info   <base-url>                 server version, flavour, max_allowed_packet
   sqlimport.py counts <base-url>                 rows and lowest auto_increment id per table of the site's prefix (#487)
   sqlimport.py load   <base-url> <file.jsonl> [--replace]
+  sqlimport.py versions <base-url>               install the object-cache versions table and triggers, read them back (#1659)
 
 SPIKE_TOKEN in the environment is sent as x-spike-token, with User-Agent
 wp-on-cf-import/1 (the edge refuses urllib's default, #72). load sends the
@@ -89,6 +90,27 @@ def main(a):
             total += o["statements"]
             print(f"part {i}: {o['statements']} statements" + (f", {o['dropped']} tables dropped first" if o.get("dropped") else ""))
         print(f"imported {total} statements")
+        return
+    if len(a) >= 3 and a[1] == "versions":
+        # A whole-database load drops the versions table and its triggers (#1659): put them back and read them back.
+        # /_ocversions is approach A only and POST for install (cache-versions.mjs). versioned false is an honest answer
+        # (the provider cannot make triggers): the site keeps its unversioned cache posture; ok false is a failure.
+        base = a[2].rstrip("/") + "/_ocversions"
+        code, o = call("POST", base + "?op=install", b"")
+        if code != 200 or not o.get("ok"):
+            print(f"VERSIONS INSTALL FAILED ({code}): {json.dumps(o)[:300]}", file=sys.stderr)
+            sys.exit(1)
+        code, st = call("GET", base + "?op=status")
+        if code != 200 or not st.get("ok"):
+            print(f"VERSIONS STATUS FAILED ({code}): {json.dumps(st)[:300]}", file=sys.stderr)
+            sys.exit(1)
+        if o.get("versioned"):
+            if not st.get("complete"):
+                print(f"VERSIONS READ-BACK INCOMPLETE: {json.dumps(st)[:300]}", file=sys.stderr)
+                sys.exit(1)
+            print("versions: table and triggers installed and read back")
+        else:
+            print(f"versions: not installed, the cache stays unversioned ({o.get('reason')})")
         return
     sys.exit(__doc__)
 
