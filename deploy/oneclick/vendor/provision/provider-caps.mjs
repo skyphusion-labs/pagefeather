@@ -73,25 +73,5 @@ export function sqlModeRefusal(v, name = 'HYPERDRIVE_SQL_MODE') {
   return `${name} must be a comma list of these mode names: ${ALLOWED_SQL_MODES.join(' ')} (got ${JSON.stringify(String(v).slice(0, 80))})`;
 }
 
-// bash door: node provider-caps.mjs <cmd> <arg>
-//   check-provider <p>   exit 0 when p is in the set, else 2 (names the set)
-//   mode-for <p>         the provider's sql_mode (prints it, may be empty)
-//   triggers <p>         prints 1 or 0
-//   check-mode <v>       exit 0 when v passes sqlModeOk, else 2 (names the list)
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const [cmd, arg = ''] = process.argv.slice(2);
-  if (cmd === 'check-provider') {
-    if (!providerCaps(arg)) { console.error(`provider must be one of: ${PROVIDER_NAMES.join(' ')} (got ${JSON.stringify(arg.slice(0, 40))})`); process.exit(2); }
-  } else if (cmd === 'mode-for') {
-    if (!providerCaps(arg)) { console.error(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`); process.exit(2); }
-    process.stdout.write(providerSqlMode(arg));
-  } else if (cmd === 'triggers') {
-    const c = providerCaps(arg);
-    if (!c) { console.error(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`); process.exit(2); }
-    process.stdout.write(c.triggers ? '1' : '0');
-  } else if (cmd === 'check-mode') {
-    if (!sqlModeOk(arg)) { console.error(sqlModeRefusal(arg)); process.exit(2); }
-  } else {
-    console.error('usage: provider-caps.mjs check-provider <p> | mode-for <p> | triggers <p> | check-mode <v>'); process.exit(2);
-  }
-}
+// The bash and Python door is provider-caps-cli.mjs, a separate file that always runs: no "am I the main module" test here
+// (that test is false for a path with a space or a symlink, and the callers then read silence as a pass).

@@ -16,6 +16,7 @@
 # shellcheck source=SCRIPTDIR/pdf-invoice.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pdf-invoice.sh"
 # shellcheck source=SCRIPTDIR/lib/wp-cli-endpoint.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/provider.sh" # #1721: caps_check_mode (fails closed on silence)
 . "$(dirname "${BASH_SOURCE[0]}")/lib/wp-cli-endpoint.sh"
 # a_placement_lines (#1054): the [placement] block of a variant a Worker. PLACEMENT is
 #   host                    host = "<MYSQL_HOST>:<MYSQL_PORT or 3306>": Cloudflare probes the database
@@ -139,7 +140,7 @@ render_conf() {
   # (NO_BACKSLASH_ESCAPES, ANSI_QUOTES, PIPES_AS_CONCAT) is not on it.
   if [ -n "${HYPERDRIVE_SQL_MODE:-}" ]; then
     [ "$VARIANT" = a ] || { echo "HYPERDRIVE_SQL_MODE is for variant a only, not $VARIANT" >&2; return 2; }
-    node "$ROOT/deploy/provision/provider-caps.mjs" check-mode "$HYPERDRIVE_SQL_MODE" || return 2
+    caps_check_mode "$HYPERDRIVE_SQL_MODE" || return 2
     echo "HYPERDRIVE_SQL_MODE = \"$HYPERDRIVE_SQL_MODE\""
   fi
   # #666: the measured object cache and lazy nodes, from aVars (the provisioning path's one source).

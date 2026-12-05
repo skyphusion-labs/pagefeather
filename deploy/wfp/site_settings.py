@@ -114,24 +114,26 @@ DROPPABLE_VARS = ("PHP_INI", "LAZY_CACHE_MB", "LAZY_ARENA", "LAZY_ARENA_MB", "PH
 # The settings the rollback does not put back one by one: HYPERDRIVE_PROVIDER has no [vars] line (record only) and
 # OBJECT_CACHE_VERSIONS renders "on" for 1 or unset, so rollback_conf maps it by hand.
 ROLLBACK_SKIP = ("HYPERDRIVE_PROVIDER", "OBJECT_CACHE_VERSIONS")
-PROVIDER_CAPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "provision", "provider-caps.mjs")
+PROVIDER_CAPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "provision", "provider-caps-cli.mjs")
 
 
 def valid_setting(k, v):
     """True when a value for the settings that need a check of their own passes it. The sql_mode and the provider
     are asked of the ONE table (provider-caps.mjs, through node): no second list lives here. Fails closed when node
-    cannot run. Every other setting is checked by the function that renders it (lib.sh, render-conf.sh)."""
+    cannot run or prints nothing (the positive word is required, not only exit 0). Every other setting is checked by the function that renders it (lib.sh, render-conf.sh)."""
     v = str(v)
     if k == "CRON_INTERVAL_MS":
         return re.fullmatch(r"[0-9]{5,8}", v) is not None and 60000 <= int(v) <= 86400000
     if k == "OBJECT_CACHE_VERSIONS":
         return v in ("0", "1")
     if k in ("HYPERDRIVE_SQL_MODE", "HYPERDRIVE_PROVIDER"):
-        cmd = "check-mode" if k == "HYPERDRIVE_SQL_MODE" else "check-provider"
+        cmd, word = ("check-mode", b"mode-ok") if k == "HYPERDRIVE_SQL_MODE" else ("check-provider", b"provider-ok")
         try:
-            return subprocess.run(["node", PROVIDER_CAPS, cmd, v], capture_output=True, timeout=30).returncode == 0
+            r = subprocess.run(["node", PROVIDER_CAPS, cmd, v], capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             return False
+        # exit 0 is not enough: the positive word must be on stdout, so a node that printed nothing is a refusal
+        return r.returncode == 0 and r.stdout.strip() == word
     return True
 
 

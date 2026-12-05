@@ -80,7 +80,7 @@
 # `wrangler deploy --dry-run` and deploys nothing. .github/workflows/deploy-workers.yml runs it for
 # the sites in deploy/live-sites/.
 set -euo pipefail
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P) # physical, as deploy/wfp/lib.sh: a symlinked checkout path is the same tree
 TF="$ROOT/deploy/terraform"
 APP="$ROOT/spikes/b2-wordpress"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"

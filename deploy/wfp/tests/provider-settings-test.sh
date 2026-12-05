@@ -6,7 +6,7 @@
 #   bash deploy/wfp/tests/provider-settings-test.sh
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); WFP=$(cd "$HERE/.." && pwd); ROOT=$(cd "$WFP/../.." && pwd)
-SS="$WFP/site_settings.py"; CAPS="$ROOT/deploy/provision/provider-caps.mjs"
+SS="$WFP/site_settings.py"; CAPS="$ROOT/deploy/provision/provider-caps-cli.mjs"
 T=$(mktemp -d "${TMPDIR:-/tmp}/provider-settings-test.XXXXXX"); trap 'rm -rf "${T:?}"' EXIT
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
@@ -15,14 +15,14 @@ ID=0123456789abcdef0123456789abcdef; ID2=fedcba9876543210fedcba9876543210
 CANARY=Cnry-5ecret-pw-7731
 
 echo "1. the table and the allowlist (provider-caps.mjs, the one source)"
-ok "planetscale: the mode is WP_SQL_MODE and it has no triggers" "$([ "$(node "$CAPS" mode-for planetscale)" = "$PS_MODE" ] && [ "$(node "$CAPS" triggers planetscale)" = 0 ] && echo 1 || echo 0)"
-ok "azure: no mode, triggers on" "$([ -z "$(node "$CAPS" mode-for azure)" ] && [ "$(node "$CAPS" triggers azure)" = 1 ] && echo 1 || echo 0)"
+ok "planetscale: the mode is WP_SQL_MODE and it has no triggers" "$([ "$(node "$CAPS" mode-for planetscale)" = "mode:$PS_MODE" ] && [ "$(node "$CAPS" triggers planetscale)" = 0 ] && echo 1 || echo 0)"
+ok "azure: no mode, triggers on" "$([ "$(node "$CAPS" mode-for azure)" = "mode:" ] && [ "$(node "$CAPS" triggers azure)" = 1 ] && echo 1 || echo 0)"
 for p in constructor __proto__ toString PlanetScale planetscale\  '' hasOwnProperty; do
   node "$CAPS" check-provider "$p" 2>/dev/null; rc=$?
   ok "provider '$p' is refused (exit $rc), never a default" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
 done
-node "$CAPS" check-mode "$PS_MODE" 2>/dev/null; ok "the PlanetScale mode passes the allowlist" "$([ $? = 0 ] && echo 1 || echo 0)"
-node "$CAPS" check-mode "STRICT_TRANS_TABLES,NO_ZERO_DATE" 2>/dev/null; ok "a list of other allowed names passes" "$([ $? = 0 ] && echo 1 || echo 0)"
+ok "the PlanetScale mode passes the allowlist (the word mode-ok, not only exit 0)" "$([ "$(node "$CAPS" check-mode "$PS_MODE" 2>/dev/null)" = mode-ok ] && echo 1 || echo 0)"
+ok "a list of other allowed names passes" "$([ "$(node "$CAPS" check-mode "STRICT_TRANS_TABLES,NO_ZERO_DATE" 2>/dev/null)" = mode-ok ] && echo 1 || echo 0)"
 for m in NO_BACKSLASH_ESCAPES ANSI_QUOTES PIPES_AS_CONCAT ANSI IGNORE_SPACE "NO_ENGINE_SUBSTITUTION,NO_BACKSLASH_ESCAPES" "NO_ENGINE_SUBSTITUTION,ANSI_QUOTES" \
   "A'B" 'A"B' "NO_ENGINE_SUBSTITUTION NO_ZERO_DATE" "no_engine_substitution" "NO_ENGINE_SUBSTITUTION,,NO_ZERO_DATE" "NO_ENGINE_SUBSTITUTION," "NO_ZERO_DATE,NO_ZERO_DATE" $'NO_ZERO_DATE\nANSI_QUOTES' $'NO_ZERO_DATE\n'; do
   node "$CAPS" check-mode "$m" 2>/dev/null; rc=$?
