@@ -290,6 +290,16 @@ def window_line(slug, priv):
     return "WINDOW %s t0=%d tm=%d first=%s final=%s retries=%d reclassified=%d" % (slug, priv["t0"], priv["tm"], f(priv["count"]), f(priv["final"]), priv["retries"], 1 if priv["reclassified"] else 0)
 
 
+def event_classes_line(slug, evs):
+    """R2: one stderr line for a control window that failed: the event classes (m) and integer counts, nothing else. A class that is not a plain name prints as `other`."""
+    n = {}
+    for e in evs:
+        m = e.get("m") or e.get("@event")
+        m = m if isinstance(m, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,40}", m) else "other"
+        n[m] = n.get(m, 0) + 1
+    return "CONTROL EVENTS %s: %s" % (slug, " ".join("%s=%d" % kv for kv in sorted(n.items())) or "none")
+
+
 def file_events(path):
     """events_fn over a JSONL export of the site's own log lines. Each line: ts (ms) and the event fields (key m).
     Every line of the window is returned, ours or not: that is what proves the reader is alive."""
@@ -441,7 +451,7 @@ def main(argv):
         with open(evfile, "a") as f:
             f.write(json.dumps(priv, sort_keys=True, default=str) + "\n")
         print("%-40s %-14s %s" % (slug, row["verdict"], row["cause"] or "-"), file=sys.stderr)
-        if slug in ctl or not priv["off"]:  # a control is confirmed by controls_ok, a plugin that cannot be shown off has no bundle: their line is final now
+        if not priv["off"]:  # a plugin that cannot be shown off has no bundle: its line is final now. A control's line prints in controls(), after its recount (R1)
             print(window_line(slug, priv), file=sys.stderr)
         if not priv["off"]:
             raise SiteDirty(slug, row, priv)
@@ -454,6 +464,16 @@ def main(argv):
         got = [window(s) for s in ctl]
         good, why = P.controls_ok([p for _, p in got], expected, need=ctl)
         if not good:
+            # R1 (RULING S2H4-SCOPE): a failed control window gets the plugin-window recount (wait to bound, two equal counts). A changed count means the rows
+            # were exported late: it is read again and judged again, and only that can pass it. An unchanged count that still fails stays a failure.
+            got = [confirm_window(events, byslug[s], p, a.tier, build, tries=RECOUNT_TRIES) for s, (_, p) in zip(ctl, got)]
+            if any(p["reclassified"] for _, p in got):
+                good, why = P.controls_ok([p for _, p in got], expected, need=ctl)
+        for s, (_, p) in zip(ctl, got):
+            print(window_line(s, p), file=sys.stderr)
+        if not good:
+            for s, (_, p) in zip(ctl, got):  # R2: the classes of the window (m names and counts, never a value), so a failed control can be read without the evidence file
+                print(event_classes_line(s, p["events"]), file=sys.stderr)
             print("CONTROLS WRONG (%s), the rows since the last good control are not published:\n  %s" % (label, "\n  ".join(why)), file=sys.stderr)
         return good, [r for r, _ in got]
 
@@ -497,12 +517,16 @@ def main(argv):
     except SiteDirty as e:
         # RULING BRICK (#1649): a regular plugin whose window read `breaks` and which could not then be shown as off BRICKED the site. That is the plugin's
         # result: its row is published with deactivate fail and site_left_broken true, and the exit is 4 (the job throws the site away). The rows of
-        # earlier plugins in this run that no later control confirmed stay out, as before. A control, any other verdict, or a site that still answers (after ok:
-        # the plugin only hides its row links) is an integrity stop: rc 3 (RULING RV9 M7). site_left_broken says the site is SHOWN broken with the plugin still on.
+        # earlier plugins in this run that no later control confirmed stay out, as before. RULING NOT-OFF (#1649, after s2h3-b: wordpress-seo): a regular plugin whose
+        # window read `breaks` and which cannot be shown as off is DATA in both cases. after fail (the site is SHOWN broken with the plugin on): deactivate fail and
+        # site_left_broken true. after ok (the site still answers; the plugin only shows no activate link): deactivate fail ONLY. Exit 4 either way. A control, or any
+        # verdict other than breaks, is an integrity stop: rc 3.
         stp = " ".join("%s=%s" % kv for kv in e.priv["steps"].items()) if e.priv else "-"
-        if e.row is not None and str(e) not in CONTROLS and e.priv["steps"]["after"] == "fail" and e.row["verdict"] == "breaks":
-            print("BRICK: plugin %s read breaks, the site could not be shown as off and was shown broken with it active. steps: %s. Its row is published with site_left_broken; the site must be thrown away (exit 4)." % (e, stp), file=sys.stderr)
-            return finish(4, [{**e.row, "deactivate": "fail", "site_left_broken": True}])
+        if e.row is not None and str(e) not in CONTROLS and e.row["verdict"] == "breaks":
+            broken = e.priv["steps"]["after"] == "fail"
+            print("BRICK: plugin %s read breaks and could not be shown as off; the site %s. steps: %s. Its row is published with deactivate fail%s; the site must be thrown away (exit 4)."
+                  % (e, "was shown broken with it active (after fail)" if broken else "still answered (after ok)", stp, " and site_left_broken" if broken else " only"), file=sys.stderr)
+            return finish(4, [{**e.row, "deactivate": "fail", **({"site_left_broken": True} if broken else {})}])
         print("STOP: plugin %s could not be shown as off (no activate link on its row). Every later window would be measured with it active. steps: %s. "
               "This site must be thrown away; only rows a good control already confirmed are published." % (e, stp), file=sys.stderr)
         return finish(3)

@@ -170,13 +170,17 @@ try:
         if "extra" in nm:
             bad = {**row, **mut}
         raises("validate_row refuses " + nm, lambda bad=bad: P.validate_row(bad, pins), ValueError)
-    # RULING BRICK (#1649): the two extra columns come together, only with `breaks`, only as fail / true
+    # RULING BRICK + RULING NOT-OFF (#1649): `deactivate` fail alone (after ok) or with site_left_broken true (after fail); only with `breaks`
     brk = {**row, "deactivate": "fail", "site_left_broken": True}
+    brk1 = {**row, "deactivate": "fail"}
     check("a bricked row (breaks, deactivate fail, site_left_broken true) validates", (row["verdict"], P.validate_row(brk, pins)), ("breaks", None))
-    for nm, bad in (("only site_left_broken", {**row, "site_left_broken": True}), ("only deactivate", {**row, "deactivate": "fail"}),
+    check("a not-off row (breaks, deactivate fail alone) validates", P.validate_row(brk1, pins), None)
+    for nm, bad in (("only site_left_broken", {**row, "site_left_broken": True}),
                     ("site_left_broken false", {**brk, "site_left_broken": False}), ("site_left_broken as text", {**brk, "site_left_broken": "true"}),
-                    ("deactivate ok", {**brk, "deactivate": "ok"}), ("a degraded verdict", {**brk, "verdict": "degraded"}), ("a works verdict", {**brk, "verdict": "works", "cause": None})):
-        raises("validate_row refuses a bricked row with " + nm, lambda bad=bad: P.validate_row(bad, pins), ValueError)
+                    ("deactivate ok", {**brk, "deactivate": "ok"}), ("a degraded verdict", {**brk, "verdict": "degraded"}), ("a works verdict", {**brk, "verdict": "works", "cause": None}),
+                    ("deactivate alone and a degraded verdict", {**brk1, "verdict": "degraded"}), ("deactivate alone and a works verdict", {**brk1, "verdict": "works", "cause": None}),
+                    ("deactivate alone and ok", {**brk1, "deactivate": "ok"})):
+        raises("validate_row refuses a not-off row with " + nm, lambda bad=bad: P.validate_row(bad, pins), ValueError)
     for good in (BID, BID + "-dirty", BID + "-a-e0123abcd-wpcli-c89abcdef-wooprimed"):
         check("build id accepted: " + good, bool(P.BUILD_ID_RE.fullmatch(good)), True)
     nr = P.make_row(pl, "a", BID, "2026-12-02", OKS, [ev("boot")], reader_alive=False)
@@ -694,9 +698,13 @@ try:
     # RV2-1653 B1: a plugin that does not leave stops the run, and no row since the last good control is published
     # RULING BRICK (#1649): after a `breaks` verdict the not-off result is DATA (the row is published with deactivate fail and site_left_broken true, exit 4); after
     # any other verdict (here: the deactivate request does nothing, which reads degraded) it stays the integrity stop, exit 3, and that plugin's row is not published.
-    for what, kw, want_rc, want_pub in (("hides its deactivate link on a site that still answers (reads breaks, after ok)", {"hide_links": {"p03"}}, 3, ["classic-editor", "pc-known-bad"]),
-                                        ("hides its deactivate link and the site is shown broken with it on (reads breaks, after fail)", {"hide_links": {"p03"}, "break_site": {"p03"}}, 4, ["classic-editor", "p03", "pc-known-bad"]),
-                                        ("ignores the deactivate request (reads degraded)", {"stuck": {"p03"}}, 3, ["classic-editor", "pc-known-bad"])):
+    PUB = ["classic-editor", "p03", "pc-known-bad"]
+    AF = "steps: activate=fail dashboard=not-run settings=not-run front=not-run feature=not-run deactivate=not-run after=fail"
+    AO = "steps: activate=fail dashboard=not-run settings=not-run front=not-run feature=not-run deactivate=not-run after=ok"
+    for what, kw, want_rc, want_pub, want_row, stepsline in (
+            ("hides its deactivate link on a site that still answers (reads breaks, after ok)", {"hide_links": {"p03"}}, 4, PUB, ("fail", None, "breaks"), AO),
+            ("hides its deactivate link and the site is shown broken with it on (reads breaks, after fail)", {"hide_links": {"p03"}, "break_site": {"p03"}}, 4, PUB, ("fail", True, "breaks"), AF),
+            ("ignores the deactivate request (reads degraded)", {"stuck": {"p03"}}, 3, ["classic-editor", "pc-known-bad"], None, None)):
         for k, v_ in kw.items():
             setattr(State, k, v_)
         rc, out, err, work, *_ = run_main("a", only="p01,p03,p04")
@@ -706,11 +714,11 @@ try:
         check("  published: %s" % want_pub, sorted(r["slug"] for r in rows_of(out)), want_pub)
         check("  no window ran after it (p04 never ran)", wins, ["classic-editor", "pc-known-bad", "p01", "p03"])
         brk = [r for r in rows_of(out) if r["slug"] == "p03"]
-        check("  the bricked row carries deactivate fail and site_left_broken true, and only that row; a healthy site never gets the field", ([(r.get("deactivate"), r.get("site_left_broken"), r["verdict"]) for r in brk], [r for r in rows_of(out) if "site_left_broken" in r and r["slug"] != "p03"]), ([("fail", True, "breaks")] if want_rc == 4 else [], []))
-        if want_rc == 4:
-            check("  the BRICK line prints every step enum", "steps: activate=fail dashboard=not-run settings=not-run front=not-run feature=not-run deactivate=not-run after=fail" in err, True)
-        if what.startswith("hides its deactivate link on a site that"):
-            check("  the STOP line prints every step enum, and no row of it is published", ("steps: activate=fail dashboard=not-run settings=not-run front=not-run feature=not-run deactivate=not-run after=ok" in err, brk), (True, []))
+        check("  the not-off row carries deactivate fail (and site_left_broken true only when the site was shown broken), and only that row", ([(r.get("deactivate"), r.get("site_left_broken"), r["verdict"]) for r in brk], [r for r in rows_of(out) if ("site_left_broken" in r or "deactivate" in r) and r["slug"] != "p03"]), ([want_row] if want_row else [], []))
+        if want_row:
+            check("  the BRICK line prints every step enum and says which kind it is", (stepsline in err, ("deactivate fail and site_left_broken;" in err) == (want_row[1] is True), ("deactivate fail only;" in err) == (want_row[1] is None)), (True, True, True))
+        else:
+            check("  the STOP line prints every step enum, and no row of it is published", (("steps: activate=" in err and " after=" in err), brk), (True, []))
     # RULING BRICK: a CONTROL that cannot be shown as off is an integrity stop (exit 3), even when it reads breaks (the fixture does, by design); nothing is published
     State.hide_links = {"pc-known-bad"}; State.break_site = {"pc-known-bad"}  # even with the site shown broken (after fail), a control is never a brick row
     rc, out, err, *_ = run_main("a", only="p01")
@@ -1037,6 +1045,34 @@ try:
         wl = [l for l in err.splitlines() if l.startswith("WINDOW p01 ")]
         mm = re.fullmatch(r"WINDOW p01 t0=\d+ tm=\d+ first=(\d+) final=(\d+) retries=0 reclassified=1", wl[0]) if len(wl) == 1 else None
         check("M5(a) run_main --live: a late row seen only by the recount: p01 is re-read and published as breaks, the line says first, final+1, reclassified", (rc, [r["verdict"] for r in p01], bool(mm) and int(mm.group(2)) == int(mm.group(1)) + 1), (0, ["breaks"], True))
+        # RULING S2H4-SCOPE R1: a control window whose fatal is exported late. The first read misses it (count one short), the recount sees the full window:
+        # the control is read again and judged again, and the run passes. R2: when a control fails for good, its window's event classes print (names and counts).
+        hide = {"reads": 0, "released": False}
+        def hide_fn(t0, t1):
+            r = base_reader(t0, t1)
+            hide["reads"] += 1
+            if hide["reads"] == 2 and not hide["released"]:  # pc-known-bad, the fixture, on its first read
+                hide["released"] = True
+                r = [e for e in r if e.get("m") != "php-fatal"]
+            return r
+        def hide_count(t0, t1):
+            return base_reader.count_before(t0, t1) - (0 if hide["released"] or hide["reads"] < 1 else 1)
+        hide_fn.seen_since, hide_fn.count_before = base_reader.seen_since, hide_count
+        EV.from_env = lambda env, log=None: hide_fn
+        rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
+        kb = [l for l in err.splitlines() if l.startswith("WINDOW pc-known-bad ")]
+        check("R1 run_main --live: a control whose fatal is exported late is recounted, read again and judged again: exit 0, the start window's line says reclassified=1 (the end window's 0), no CONTROLS WRONG", (rc, len(kb), [l.endswith("reclassified=1") for l in kb].count(True), "CONTROLS WRONG" in err), (0, 2, 1, False))
+        check("  and the fixture row is published as breaks", [r["verdict"] for r in rows_of(out) if r["slug"] == "pc-known-bad"], ["breaks"])
+        def strip_fn(t0, t1):
+            return [e for e in base_reader(t0, t1) if e.get("m") != "php-fatal"]
+        strip_fn.seen_since, strip_fn.count_before = base_reader.seen_since, base_reader.count_before
+        EV.from_env = lambda env, log=None: strip_fn
+        rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
+        cl = [l for l in err.splitlines() if l.startswith("CONTROL EVENTS ")]
+        kb = [l for l in err.splitlines() if l.startswith("WINDOW pc-known-bad ")]
+        check("R1: a control that still fails after the recount stays exit 3, the recount line says reclassified=0", (rc, len(kb), kb and kb[0].endswith("reclassified=0"), "CONTROLS WRONG" in err, os.path.exists(out)), (3, 1, True, True, False))
+        check("R2: on a control failure every control's window prints its event classes: names and integer counts only", (sorted(l.split()[2] for l in cl), all(re.fullmatch(r"CONTROL EVENTS [a-z-]+: (none|([A-Za-z0-9_.:-]+=\d+)( [A-Za-z0-9_.:-]+=\d+)*)", l) for l in cl)), (["classic-editor:", "pc-known-bad:"], True))
+        check("R2: the classes of a window are counted, a class that is not a plain name prints as other, an empty window prints none", (RUN.event_classes_line("x", [{"m": "a"}, {"m": "a"}, {"@event": "b"}, {"m": "a b=1"}, {"m": 5}]), RUN.event_classes_line("x", [])), ("CONTROL EVENTS x: a=2 b=1 other=2", "CONTROL EVENTS x: none"))
         # a live reader that cannot count is REFUSED, never read marker-only
         def no_count(env, log=None):
             f = EV.live_events_fn(lag, "site-pc1202", log)
@@ -1087,16 +1123,24 @@ MUTANTS = (
     ("no-stability", "S2H3: the first count is taken as final (no two equal counts)", "tests/plugins/pc_run.py", "if prev is not None and n == prev:", "if True:"),
     ("retries-uncounted", "S2H3: a short-read retry is not counted", "tests/plugins/pc_run.py", "            got, alive, prev = [], False, None\n            retries += 1\n", "            got, alive, prev = [], False, None\n            pass\n"),
     ("floor-gone", "S2H3: --live accepts a bound or floor under the minimum", "tests/plugins/pc_run.py", "(a.live and (bound < LIVE_POLL_BOUND or floor < LIVE_POLL_FLOOR))", "False"),
-    ("brick-row-dropped", "RULING BRICK: the bricked plugin row is not published", "tests/plugins/pc_run.py", 'return finish(4, [{**e.row, "deactivate": "fail", "site_left_broken": True}])', "return finish(4)"),
     ("brick-control", "RULING BRICK: a control that cannot be shown as off exits 4 as data", "tests/plugins/pc_run.py", "if e.row is not None and str(e) not in CONTROLS and", "if e.row is not None and"),
-    ("brick-exit-3", "RULING BRICK: the bricked row exits 3 (the old stop)", "tests/plugins/pc_run.py", "return finish(4, [{**e.row,", "return finish(3, [{**e.row,"),
-    ("brick-columns-loose", "RULING BRICK: validate_row takes site_left_broken with any verdict", "tests/plugins/pc_lib.py", 'row["site_left_broken"] is True and row.get("verdict") == "breaks"', 'row["site_left_broken"] is True'),
     ("recount-gone", "RV9 M5: no recount of the window after the END control", "tests/plugins/pc_run.py", 'n = window_count(events_fn, t0, tm, priv["polled"])', "n = cur"),
     ("reclassify-gone", "RV9 M5: a changed count is counted but the row is not classified again", "tests/plugins/pc_run.py", "if reread or not confirmed:", "if not confirmed:"),
     ("unconfirmed-published", "RV9 M5: a recount that cannot be made leaves a quiet works as works", "tests/plugins/pc_run.py", "reader_alive=confirmed, listed", "reader_alive=True, listed"),
     ("settle-gone", "RV9 M5: pending rows are confirmed without the recount", "tests/plugins/pc_run.py", "row2, priv2 = confirm_window(events, byslug[row[\"slug\"]], priv, a.tier, build, tries=RECOUNT_TRIES)", "row2, priv2 = row, priv"),
+    ("control-recount-gone", "R1: a failed control window is not recounted", "tests/plugins/pc_run.py", "got = [confirm_window(events, byslug[s], p, a.tier, build, tries=RECOUNT_TRIES) for s, (_, p) in zip(ctl, got)]", "pass"),
+    ("control-rejudge-gone", "R1: a control window is recounted and read again but not judged again", "tests/plugins/pc_run.py", 'if any(p["reclassified"] for _, p in got):', "if False:"),
+    ("control-classes-gone", "R2: a failed control prints no event classes", "tests/plugins/pc_run.py", "print(event_classes_line(s, p[\"events\"]), file=sys.stderr)", "pass"),
     ("window-line-gone", "RV9 M5(b): no WINDOW line", "tests/plugins/pc_run.py", "            print(window_line(row[\"slug\"], priv2), file=sys.stderr)\n", "            pass\n"),
-    ("brick-after-ok", "RV9 M7: a plugin not shown off while the site answers (after ok) is a brick", "tests/plugins/pc_run.py", ' and e.priv["steps"]["after"] == "fail"', ""),
+    ("brick-any-verdict", "NOT-OFF: a not-off plugin that did not read breaks is published and exits 4", "tests/plugins/pc_run.py", 'and e.row["verdict"] == "breaks":', "and True:"),
+    ("brick-row-dropped", "NOT-OFF: the not-off plugin row is not published", "tests/plugins/pc_run.py", 'return finish(4, [{**e.row, "deactivate": "fail", **({"site_left_broken": True} if broken else {})}])', "return finish(4)"),
+    ("brick-exit-3", "NOT-OFF: the not-off row exits 3 (the old stop)", "tests/plugins/pc_run.py", "return finish(4, [{**e.row,", "return finish(3, [{**e.row,"),
+    ("not-off-after-ok-stops", "NOT-OFF: a not-off plugin with after ok is an integrity stop again (exit 3, RV9)", "tests/plugins/pc_run.py", 'if e.row is not None and str(e) not in CONTROLS and e.row["verdict"] == "breaks":', 'if e.row is not None and str(e) not in CONTROLS and e.row["verdict"] == "breaks" and e.priv["steps"]["after"] == "fail":'),
+    ("not-off-flag-on-ok", "NOT-OFF: site_left_broken is set although the site still answered (after ok)", "tests/plugins/pc_run.py", '**({"site_left_broken": True} if broken else {})', '**{"site_left_broken": True}'),
+    ("not-off-flag-dropped", "NOT-OFF: site_left_broken is dropped although the site was shown broken (after fail)", "tests/plugins/pc_run.py", '**({"site_left_broken": True} if broken else {})', "**{}"),
+    ("not-off-columns-loose", "NOT-OFF: validate_row takes deactivate with any verdict", "tests/plugins/pc_lib.py", 'row["deactivate"] == "fail" and row.get("verdict") == "breaks" and', 'row["deactivate"] == "fail" and'),
+    ("not-off-flag-alone", "NOT-OFF: validate_row takes site_left_broken without deactivate", "tests/plugins/pc_lib.py", "sorted(ROW_COLUMNS + (\"deactivate\",)),", "sorted(ROW_COLUMNS + (\"deactivate\",)), sorted(ROW_COLUMNS + (\"site_left_broken\",)),"),
+    ("not-off-deactivate-unchecked", "NOT-OFF: validate_row takes any deactivate value", "tests/plugins/pc_lib.py", 'row["deactivate"] == "fail" and row.get("verdict")', 'row.get("verdict")'),
     ("brick-steps-unprinted", "RV9 M7: the BRICK line prints no step enums", "tests/plugins/pc_run.py", "steps: %s. Its row is published", "steps: -. Its row is published"),
     ("live-no-count-before", "RV9 M6: the live reader has no count_before", "tests/plugins/pc_events.py", "    fn.count_before = count_before\n", ""),
     ("floor-not-wired", "RV9 M6: window() passes no floor", "tests/plugins/pc_run.py", "interval=POLL_INTERVAL, floor=floor)", "interval=POLL_INTERVAL)"),

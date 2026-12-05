@@ -61,6 +61,13 @@ class S3:
     def head(self, key): return self._do("HEAD", key)[0]
 
 
+def split_outputs(spec):
+    """BOX_OUTPUTS -> (required, optional). A name ending in ? is OPTIONAL (R3): it gets a presigned PUT and is fetched when the job
+    wrote it, but its absence does not fail the box. Every other name is required (pc1202 M6)."""
+    names = [n for n in spec.split() if n]
+    return [n for n in names if not n.endswith("?")], [n[:-1] for n in names if n.endswith("?") and len(n) > 1]
+
+
 def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False, untrusted=None, prep=None, outputs=(), tune=None):
     """The cloud-init script: mark started, (if get) obtain creds.env, run the job, PUT /root/out/*.
     puts: {name: presigned PUT url} (markers and output files); get: the presigned GET for the creds, or None.
@@ -350,8 +357,8 @@ def main(argv):
         if late and untrusted is None:
             print("--creds-late needs --untrusted <file>", file=sys.stderr); return 2
         exp = 6 * 86400 - 60
-        outs = [n for n in os.environ.get("BOX_OUTPUTS", "").split() if n]
-        names = list(MARKERS) + ["box.log"] + ["out/" + n for n in outs]
+        outs, opt_outs = split_outputs(os.environ.get("BOX_OUTPUTS", ""))
+        names = list(MARKERS) + ["box.log"] + ["out/" + n for n in outs + opt_outs]
         puts = {n: st.presign("PUT", "%s/%s" % (key, n), exp) for n in names}
         # the creds object has a key no other run shares, and its GET url outlives the build limit, the creds poll and a margin, not 6 days
         creds_name = "creds-%s.env" % _secrets.token_hex(8)
@@ -378,7 +385,7 @@ def main(argv):
         return 0
     if cmd == "fetch":
         od = argv[3]; os.makedirs(od, exist_ok=True)
-        for n in ["box.log"] + ["out/" + x for x in os.environ.get("BOX_OUTPUTS", "").split() if x]:
+        for n in ["box.log"] + ["out/" + x for x in sum(split_outputs(os.environ.get("BOX_OUTPUTS", "")), [])]:
             code, body = st.get("%s/%s" % (key, n))
             if code == 200: open(os.path.join(od, n.replace("/", "_")), "wb").write(body)
             print(n, code)

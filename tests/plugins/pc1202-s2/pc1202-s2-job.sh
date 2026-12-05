@@ -4,7 +4,7 @@
 # but the Cloudflare API, the two sites and Vultr-independent R2 state: no zip, no package, no clone.
 # creds.env names (values never printed): CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID PC_LOG_TOKEN, and from the laptop prep PC_ADMIN_PASSWORD_A
 #   (the kind a admin password, already installed there) and A_PREP_AT (the UTC time of the prep record). NO database name: this box never gets one.
-# Outputs (BOX_OUTPUTS="out.tgz STOP.txt"): /root/out/ stays EMPTY until finalize ships the scanned copy. A failed step stops the job
+# Outputs (BOX_OUTPUTS="out.tgz STOP.txt?"): /root/out/ stays EMPTY until finalize ships the scanned copy. A failed step stops the job
 # (set -e) and an empty out.tgz marks the box FAILED (box.py, M6).
 # S2-ONE (lead ruling, #1649 7384819342): ONE box per tier (/root/tier, written by prep), and each bundle holds the base plus ONE plugin plus the known-bad
 # fixture. Order: check every tarball -> per plugin (in order): stage, deploy (the first of tier b is `site add`, every other is `site update`),
@@ -359,14 +359,17 @@ sys.exit(0 if got == sorted(want) and len(set(want)) == len(want) else 1)' "$@"
 # END rowcount
 
 # BEGIN brick
-# RULING BRICK (#1649): a plugin that left the b-dosql site broken (pc_run exit 4: it read breaks and could not then be shown as off) is DATA, and the run goes on on a
+# RULING BRICK and RULING NOT-OFF (#1649): a plugin that left the b-dosql site broken or not shown as off (pc_run exit 4: it read breaks and could not then be shown as off) is DATA, and the run goes on on a
 # FRESH site: the secrets of the bricked site are read first (finalize cannot read them once it is gone), the site is removed, the removal must read back every part gone,
 # and the next bundle is a `site add` again with the sample store reloaded. A bricked site is never reused. On tier a nothing is replaced: the MySQL store cannot be reloaded
 # from the box (no database credential, by design), so exit 4 on tier a stops the tier (the lead reloads pfa_pc1202 from the laptop before any later tier a box).
-brick_mask() {  # the five terraform secrets of $SITE into the mask, each read must be non-empty (an empty read is not "no secret", M1)
-  local s=$SITE o
-  for o in admin_password spike_token snapshot_token invoice_token wp_salt; do [ -n "$(tf_out "$s" "$o" 2>/dev/null)" ] || return 1; done
-  tfadd "$s" admin_password admin-password; tfadd "$s" spike_token operator-token; tfadd "$s" snapshot_token snapshot-token; tfadd "$s" invoice_token invoice-token; tfadd "$s" wp_salt wp-salt
+brick_mask() {  # the five terraform secrets of $SITE into the mask: each is read ONCE into $v, an empty or failed read stops (return 1), and that same $v is added (#1696 M1 and M8: no second read that could fail open)
+  local s=$SITE v
+  v=$(tf_out "$s" admin_password 2>/dev/null) || return 1; [ -n "$v" ] || return 1; addval admin-password "$v"
+  v=$(tf_out "$s" spike_token 2>/dev/null) || return 1; [ -n "$v" ] || return 1; addval operator-token "$v"
+  v=$(tf_out "$s" snapshot_token 2>/dev/null) || return 1; [ -n "$v" ] || return 1; addval snapshot-token "$v"
+  v=$(tf_out "$s" invoice_token 2>/dev/null) || return 1; [ -n "$v" ] || return 1; addval invoice-token "$v"
+  v=$(tf_out "$s" wp_salt 2>/dev/null) || return 1; [ -n "$v" ] || return 1; addval wp-salt "$v"
 }
 brick_replace_b() {  # brick_replace_b <slug>: remove $SITE, read back every part gone, make the next bundle a fresh add with the store reloaded. 0, or 47 / 48.
   local l=$O/remove-brick-$1.log
@@ -405,7 +408,7 @@ for slug in $SLUGS; do
   if [ "$hx" = 4 ] && [ "$TIER" = a ]; then log "tier a: $slug left the site broken (exit 4): its row is kept and the tier STOPS (the store cannot be reloaded from the box)"; exit 4; fi
   if [ "$hx" = 4 ]; then
     log "plugin $slug left $SITE broken (exit 4): its row is kept, the site is thrown away and replaced"
-    echo "$slug: left $SITE broken after activation (breaks, site_left_broken); the site was removed (read back gone) and the next bundle is a fresh site with the store reloaded." >> "$O/conditions.txt"
+    echo "$slug: could not be shown as off on $SITE (breaks; the row carries deactivate fail, and site_left_broken only when the site was shown broken); the site was removed (read back gone) and the next bundle is a fresh site with the store reloaded." >> "$O/conditions.txt"
     brick_mask || { log "CHECK: the secrets of $SITE cannot all be read before its removal ($slug): STOP"; exit 49; }
     brick_replace_b "$slug" || exit $?
     continue

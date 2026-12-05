@@ -270,6 +270,15 @@ lg, rc, R = run_ud(late_ud(job="true\n"))
 check("M6 (late): a job that leaves the required output ABSENT ends FAILED", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
 lg, rc, R = run_ud(late_ud(job="false\n"))
 check("M6 (late): a job that exits 1 ends FAILED", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
+# R3: out.tgz-style required output plus an OPTIONAL one (name?). A clean job that writes no STOP.txt ends done; one that writes it ships it.
+check("R3: split_outputs reads a trailing ? as optional", (box.split_outputs("out.tgz STOP.txt?"), box.split_outputs("a b")), ((["out.tgz"], ["STOP.txt"]), (["a", "b"], [])))
+PUTS_R3 = dict(PUTS); PUTS_R3["out/STOP.txt"] = "http://stub/put/out/STOP.txt"
+ud_r3 = box.build_userdata("echo r > $STUB_ROOT/out/summary.txt\n", PUTS_R3, GETU, [], outputs=("summary.txt",), tune=FAST)
+lg, rc, R = run_ud(ud_r3); check("R3: a clean job with no optional STOP.txt ends done (FAILED False)", ("PUT done" in lg, "PUT FAILED" in lg, "STOP.txt" in " ".join(lg)), (True, False, False))
+ud_r3b = box.build_userdata("echo r > $STUB_ROOT/out/summary.txt; echo stop > $STUB_ROOT/out/STOP.txt\n", PUTS_R3, GETU, [], outputs=("summary.txt",), tune=FAST)
+lg, rc, R = run_ud(ud_r3b); check("R3: an optional STOP.txt the job wrote is shipped", ("PUT done" in lg, any("out/STOP.txt" in l for l in lg)), (True, True))
+ud_r3c = box.build_userdata("echo stop > $STUB_ROOT/out/STOP.txt\n", PUTS_R3, GETU, [], outputs=("summary.txt",), tune=FAST)
+lg, rc, R = run_ud(ud_r3c); check("R3: STOP.txt alone does not stand in for the required output (FAILED)", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
 ud_early = box.build_userdata("echo r > $STUB_ROOT/out/summary.txt\n", PUTS, GETU, [], outputs=("summary.txt",), tune=FAST)
 lg, rc, R = run_ud(ud_early); check("early: a present required output ends done", ("PUT done" in lg, "PUT FAILED" in lg), (True, False))
 lg, rc, R = run_ud(box.build_userdata("true\n", PUTS, GETU, [], outputs=("summary.txt",), tune=FAST))
@@ -449,6 +458,7 @@ MUTANTS = (
      '    except ZeroDivisionError:\n        pass\n    if not _skip_delete_for_test:\n        out["delete"] = st.delete(k)\n    out["head_after"] = st.head(k)'),
     ("M-destroy-creds", "destroy does not delete the creds object", "            st.delete(creds_key)", "            pass"),
     ("M-required", "a missing or empty required output is not checked", "[ -s \"/root/out/$f\" ] ||", "true ||"),
+    ("M-optional", "an optional output (name?) is treated as required", 'return [n for n in names if not n.endswith("?")], ', 'return names, '),
     ("M-ids", "create reuses a run name", 'if os.path.exists(os.path.join(d, "ids.json")):', 'if False:'),
     ("M-expiry", "the GET url lives 6 days", "7200 + 3600 + 1800", "6 * 86400 - 60"),
     ("M-partfile", "creds written in place (N1)", "-o /root/creds.env.part", "-o /root/creds.env"),
