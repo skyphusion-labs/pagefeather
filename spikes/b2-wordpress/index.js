@@ -1,5 +1,6 @@
 // Spike B2: WordPress in a Worker, database on D1.
 import { sqlImport } from './sql-import.js';
+import { refuseOp } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from './r2-reserve.mjs';
 import { sender, replyTo, deliverableRecipients, bindingAddress, precheckRecipients } from './mail-from.mjs';
 import { collapsedSlashRedirect } from './slash-path.mjs';
@@ -2678,6 +2679,9 @@ async function r2op(op) {
 
 async function r2opInner(op) {
 	try {
+		// #1729: _build/ is written by the deploy tool only; a write, copy target, move source or delete there is refused.
+		const refused = refuseOp(op);
+		if (refused) return refused;
 		const B = ENV.MEDIA;
 		if (op.op === 'get') {
 			const o = await B.get(op.key, op.length ? { range: { offset: op.offset || 0, length: op.length } } : undefined);
