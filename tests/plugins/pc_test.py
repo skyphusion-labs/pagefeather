@@ -1072,7 +1072,50 @@ try:
         kb = [l for l in err.splitlines() if l.startswith("WINDOW pc-known-bad ")]
         check("R1: a control that still fails after the recount stays exit 3, the recount line says reclassified=0", (rc, len(kb), kb and kb[0].endswith("reclassified=0"), "CONTROLS WRONG" in err, os.path.exists(out)), (3, 1, True, True, False))
         check("R2: on a control failure every control's window prints its event classes: names and integer counts only", (sorted(l.split()[2] for l in cl), all(re.fullmatch(r"CONTROL EVENTS [a-z-]+: (none|([A-Za-z0-9_.:-]+=\d+)( [A-Za-z0-9_.:-]+=\d+)*)", l) for l in cl)), (["classic-editor:", "pc-known-bad:"], True))
-        check("R2: the classes of a window are counted, a class that is not a plain name prints as other, an empty window prints none", (RUN.event_classes_line("x", [{"m": "a"}, {"m": "a"}, {"@event": "b"}, {"m": "a b=1"}, {"m": 5}]), RUN.event_classes_line("x", [])), ("CONTROL EVENTS x: a=2 b=1 other=2", "CONTROL EVENTS x: none"))
+        check("R2/M11: the classes of a window are counted by a FIXED list (pc_lib OUR_EVENTS); any other name, plain or not, prints as other; an empty window prints none", (RUN.event_classes_line("x", [{"m": "php-fatal"}, {"m": "php-fatal"}, {"@event": "cron"}, {"m": "abc"}, {"m": "a b=1"}, {"m": 5}]), RUN.event_classes_line("x", [])), ("CONTROL EVENTS x: cron=1 other=3 php-fatal=2", "CONTROL EVENTS x: none"))
+        # RV10 M10: a fatal exported 5 s late (bound 8 s): the first read of each control misses it, the recount WAITS for it and the run passes
+        lag.FATAL_LAG = 5.0
+        EV.from_env = lambda env, log=None: EV.live_events_fn(lag, "site-pc1202", log)
+        rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
+        kb = [l for l in err.splitlines() if l.startswith("WINDOW pc-known-bad ")]
+        check("M10 run_main --live: a control fatal exported 5 s late, bound 8 s: the recount waits for it, exit 0, a start-control line says reclassified=1", (rc, [l.endswith("reclassified=1") for l in kb].count(True) >= 1, "CONTROLS WRONG" in err), (0, True, False))
+        lag.FATAL_LAG = 0.5
+        # RV10 M9: the recount passes a control only if it SETTLED, the reader stayed alive and the count did not go down. Scripted reader, fixture window only.
+        class Scr:
+            def __init__(self, scen):
+                self.scen, self.reads, self.win, self.released, self.cn = scen, 0, None, False, 0
+            def seen_since(self, a, b):
+                return False if (self.scen == "dead" and self.released and self.win is not None and a == self.win[1] + 1) else base_reader.seen_since(a, b)  # dead only for the fixture window's own recount
+            def count_before(self, t0, t1):
+                n = base_reader.count_before(t0, t1)
+                if self.reads == 0 or (self.win is not None and self.win != (t0, t1)):
+                    return n
+                if not self.released:
+                    return n + (1 if self.scen == "down" else -1)
+                if self.scen == "grow":
+                    self.cn += 1
+                    return n + self.cn
+                return n
+            def __call__(self, t0, t1):
+                self.reads += 1
+                r = base_reader(t0, t1)
+                if self.reads == 2:
+                    self.win, self.released = (t0, t1), True
+                    r = [e for e in r if e.get("m") != "php-fatal"]
+                    if self.scen == "down":
+                        r = r + [{"m": "cron", "ts": t0 + 1}, {"m": "cron", "ts": t0 + 2}]
+                elif self.win == (t0, t1) and self.scen == "bad":
+                    r = [e for e in r if e.get("m") != "php-fatal"] + [{"m": "cron", "ts": t0 + 1}]
+                return r
+        def scripted(scen):
+            f_ = Scr(scen)  # the instance is the events_fn: seen_since and count_before are its methods
+            EV.from_env = lambda env, log=None: f_
+            return run_main("a", only="p01", flags=["--live"])
+        RUN.LIVE_POLL_BOUND = 6
+        for scen, want in (("ok", 0), ("bad", 3), ("down", 3), ("grow", 3), ("dead", 3)):
+            rc, out, err, work, *_ = scripted(scen)
+            check("M9 run_main --live: scenario %s (%s)" % (scen, {"ok": "changed, settled, alive, up: passes", "bad": "changed but STILL BAD: rc 3", "down": "count went DOWN: rc 3", "grow": "never settles: rc 3", "dead": "reader not alive in the recount: rc 3"}[scen]), (rc, "CONTROLS WRONG" in err), (want, want == 3))
+        RUN.LIVE_POLL_BOUND = 8
         # a live reader that cannot count is REFUSED, never read marker-only
         def no_count(env, log=None):
             f = EV.live_events_fn(lag, "site-pc1202", log)
@@ -1128,9 +1171,15 @@ MUTANTS = (
     ("reclassify-gone", "RV9 M5: a changed count is counted but the row is not classified again", "tests/plugins/pc_run.py", "if reread or not confirmed:", "if not confirmed:"),
     ("unconfirmed-published", "RV9 M5: a recount that cannot be made leaves a quiet works as works", "tests/plugins/pc_run.py", "reader_alive=confirmed, listed", "reader_alive=True, listed"),
     ("settle-gone", "RV9 M5: pending rows are confirmed without the recount", "tests/plugins/pc_run.py", "row2, priv2 = confirm_window(events, byslug[row[\"slug\"]], priv, a.tier, build, tries=RECOUNT_TRIES)", "row2, priv2 = row, priv"),
-    ("control-recount-gone", "R1: a failed control window is not recounted", "tests/plugins/pc_run.py", "got = [confirm_window(events, byslug[s], p, a.tier, build, tries=RECOUNT_TRIES) for s, (_, p) in zip(ctl, got)]", "pass"),
-    ("control-rejudge-gone", "R1: a control window is recounted and read again but not judged again", "tests/plugins/pc_run.py", 'if any(p["reclassified"] for _, p in got):', "if False:"),
+    ("control-recount-gone", "R1: a failed control window is not recounted", "tests/plugins/pc_run.py", "got = [control_recount(events, byslug[s], p, a.tier, build, floor, bound, interval=POLL_INTERVAL) for s, (_, p) in zip(ctl, got)]", "pass"),
+    ("control-rejudge-gone", "R1: a control window is recounted and read again but not judged again", "tests/plugins/pc_run.py", 'if any(p["reclassified"] for _, p in got) and all(', "if False and all("),
     ("control-classes-gone", "R2: a failed control prints no event classes", "tests/plugins/pc_run.py", "print(event_classes_line(s, p[\"events\"]), file=sys.stderr)", "pass"),
+    ('rejudge-is-pass', 'RV10 M9: a control that was read again passes without being judged again', "tests/plugins/pc_run.py", '                good, why = P.controls_ok([p for _, p in got], expected, need=ctl)\n        for s, (_, p)', '                good, why = True, []\n        for s, (_, p)'),
+    ('recount-unsettled-ok', 'RV10 M9: a recount that never settled can pass', "tests/plugins/pc_run.py", 'all(p["settled"] and p["final"]', 'all(p["final"]'),
+    ('recount-dead-ok', 'RV10 M9: a recount with a reader that is not alive can pass', "tests/plugins/pc_run.py", 'alive=priv["alive"] and seen', 'alive=priv["alive"]'),
+    ('recount-down-ok', 'RV10 M9: a recount whose count went down can pass', "tests/plugins/pc_run.py", ' and p["final"] >= p["count"] for _, p in got)', ' for _, p in got)'),
+    ('control-recount-instant', 'RV10 M10: the control recount does not wait (one instant read)', "tests/plugins/pc_run.py", 'floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + bound\n    prev, cur', 'floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + floor\n    prev, cur'),
+    ('classes-any-name', 'RV10 M11: CONTROL EVENTS prints any plain string name', "tests/plugins/pc_run.py", 'm = m if m in P.OUR_EVENTS else "other"', 'm = m if isinstance(m, str) else "other"'),
     ("window-line-gone", "RV9 M5(b): no WINDOW line", "tests/plugins/pc_run.py", "            print(window_line(row[\"slug\"], priv2), file=sys.stderr)\n", "            pass\n"),
     ("brick-any-verdict", "NOT-OFF: a not-off plugin that did not read breaks is published and exits 4", "tests/plugins/pc_run.py", 'and e.row["verdict"] == "breaks":', "and True:"),
     ("brick-row-dropped", "NOT-OFF: the not-off plugin row is not published", "tests/plugins/pc_run.py", 'return finish(4, [{**e.row, "deactivate": "fail", **({"site_left_broken": True} if broken else {})}])', "return finish(4)"),
