@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { sha256Hex, r2BucketResource } from '../cf.mjs';
 import {
   createR2Bucket, mintScopedR2Token, putSecret, writeKVMapEntry,
-  deployNamespaceScript, deployContainerWorkerFromDigest, activeVersionBindings, scriptExists, installWordPress, ensureKVNamespace,
+  deployNamespaceScript, updateNamespaceScript, deployContainerWorkerFromDigest, activeVersionBindings, scriptExists, installWordPress, ensureKVNamespace,
   createKvNamespace, createQueue, createVectorizeIndex, placeNamespaceScript,
 } from '../ops.mjs';
 import { upsertSite, readSite, listSites, removeSite } from '../registry.mjs';
@@ -342,6 +342,25 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
   let threw = false;
   try { await placeNamespaceScript(ctxOf(s4), { ns: 'n', name: 'site-x', placement: { mode: 'targeted', region: 'azure:westus2' } }); } catch (e) { threw = /did not echo the placement/.test(e.message); }
   ok('#1063 placeNamespaceScript fails when the answer does not echo the placement', threw);
+}
+
+// #1778: the Workers Cache config in the upload metadata, as wrangler 4.107.0 sends it for
+// [cache] enabled = true + [exports.default.cache] false + [exports.Pages.cache] true.
+{
+  const WANT = { cache_options: { enabled: true }, exports: { default: { type: 'worker', cache: { enabled: false } }, Pages: { type: 'worker', cache: { enabled: true } } } };
+  const s = stub();
+  await deployNamespaceScript(ctxOf(s), { ns: 'n', name: 'site-c', mainModule: 'index.js', modules: [], compatibilityDate: '2026-07-01', pageCache: true });
+  const m = JSON.parse(await s.calls[0].body.get('metadata').text());
+  ok('#1778 deployNamespaceScript pageCache sends cache_options enabled', JSON.stringify(m.cache_options) === JSON.stringify(WANT.cache_options));
+  ok('#1778 deployNamespaceScript pageCache sends exports: default uncached, Pages cached', JSON.stringify(m.exports) === JSON.stringify(WANT.exports));
+  const s2 = stub();
+  await deployNamespaceScript(ctxOf(s2), { ns: 'n', name: 'site-c', mainModule: 'index.js', modules: [], compatibilityDate: '2026-07-01' });
+  const m2 = JSON.parse(await s2.calls[0].body.get('metadata').text());
+  ok('#1778 control: pageCache not asked, no cache_options and no exports', m2.cache_options === undefined && m2.exports === undefined);
+  const s3 = stub();
+  await updateNamespaceScript(ctxOf(s3), { ns: 'n', name: 'site-c', mainModule: 'index.js', modules: [], compatibilityDate: '2026-07-01', pageCache: true });
+  const m3 = JSON.parse(await s3.calls[0].body.get('metadata').text());
+  ok('#1778 updateNamespaceScript pageCache sends the same cache_options and exports', JSON.stringify(m3.cache_options) === JSON.stringify(WANT.cache_options) && JSON.stringify(m3.exports) === JSON.stringify(WANT.exports));
 }
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

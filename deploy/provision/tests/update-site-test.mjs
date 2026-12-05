@@ -318,6 +318,7 @@ async function metaOf(uploaded) {
     threw === null && meta && meta.compatibility_date === LIVE_DATE && JSON.stringify(meta.compatibility_flags) === JSON.stringify(LIVE_FLAGS)
     && meta.compatibility_date !== ENV.WFP_COMPAT && meta.compatibility_date !== DISK_DATE
     && !JSON.stringify(meta.compatibility_flags).includes('enable_request_signal'));
+  ok('#1778 update: the re-upload carries the Workers Cache config again (a PUT replaces the script)', meta && meta.cache_options && meta.cache_options.enabled === true && meta.exports && meta.exports.Pages.cache.enabled === true && meta.exports.default.cache.enabled === false);
   ok('update: the output names the live script as the source',
     threw === null && txt.includes(`compatibility_date: ${LIVE_DATE} (from the live script)`)
     && txt.includes('compatibility_flags: nodejs_compat (from the live script)')
