@@ -3,7 +3,8 @@
 #   CLOUDFLARE_API_TOKEN=... deploy/wfp/site add <name>
 #   CLOUDFLARE_API_TOKEN=... KIND=a PLACEMENT=<cloud:region> MYSQL_HOST=... MYSQL_DATABASE=... MYSQL_USER=... \
 #     MYSQL_PASSWORD=... [MYSQL_PORT=3306] deploy/wfp/site add <name>     (#1319: approach A, deploy/wfp/kind-a.sh)
-#   CLOUDFLARE_API_TOKEN=... KIND=a PLACEMENT=<cloud:region> ONBOARD_ENV=<deploy/onboard --out file> deploy/wfp/site add <name>
+#   CLOUDFLARE_API_TOKEN=... KIND=a ONBOARD_ENV=<deploy/onboard --out file> deploy/wfp/site add <name>
+#     (psi1205, #1745: PLACEMENT is read from the file when unset, and ACCOUNT_ID is derived from the token when it sees one account)
 #     (#1721: ADOPTS the Hyperdrive config deploy/onboard made; no MYSQL_USER or MYSQL_PASSWORD; HYPERDRIVE_ID=<id> instead of the
 #     file works too; HYPERDRIVE_PROVIDER, HYPERDRIVE_SQL_MODE and OBJECT_CACHE_VERSIONS are derived from the provider and recorded)
 #   CLOUDFLARE_API_TOKEN=... deploy/wfp/site remove <name>
@@ -24,6 +25,19 @@
 # workspace gone. Neither reads or writes another site's resources:
 # isolation.sh proves it live with snapshots of the other sites.
 set -euo pipefail
+# psi1205 (#1745): the account is derived when it is not given: the token sees exactly one account (deploy/onboard/derive.mjs).
+# ACCOUNT_ID, or CLOUDFLARE_ACCOUNT_ID (the name onboard uses), wins. More than one account stops here and lists them; none
+# or a failed call falls through to need_account's own message. DERIVE_CF_API is a test seam.
+if [ -z "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then ACCOUNT_ID=$CLOUDFLARE_ACCOUNT_ID; fi
+if [ -z "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  derive_rc=0
+  derived_account=$(node "$(dirname "$0")/../onboard/derive-cli.mjs" account) || derive_rc=$?
+  case "$derive_rc" in
+    0) ACCOUNT_ID=$derived_account; echo "derived: ACCOUNT_ID=$ACCOUNT_ID (the only account this token sees)" ;;
+    2) exit 2 ;;
+  esac
+fi
+export ACCOUNT_ID
 . "$(dirname "$0")/lib.sh"
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"

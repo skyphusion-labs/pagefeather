@@ -169,6 +169,13 @@ refuse() { # refuse <label> <file>
   envrun python3 -I "$AE" "$2" > "$T/ae.out" 2> "$T/ae.err"; rc=$?
   ok "$1: refused (exit $rc), nothing printed" "$([ "$rc" = 2 ] && [ ! -s "$T/ae.out" ] && echo 1 || echo 0)"
 }
+# psi1205 (#1745): PLACEMENT rides in the onboard file (derived from the PlanetScale region), checked at this line.
+printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\nPROVIDER=planetscale\nPLACEMENT=aws:us-east-1\n' "$ID" "$PS_MODE" > "$T/o-pl.env"; chmod 600 "$T/o-pl.env"
+r=$(envrun python3 -I "$AE" "$T/o-pl.env" 2>/dev/null); rc=$?
+ok "a file with PLACEMENT: it is printed after the provider (exit $rc)" "$([ "$rc" = 0 ] && [ "$r" = "HYPERDRIVE_ID $ID
+SQL_MODE $PS_MODE
+PROVIDER planetscale
+PLACEMENT aws:us-east-1" ] && echo 1 || echo 0)"
 good "$T/o644.env"; chmod 644 "$T/o644.env"; refuse "mode 644" "$T/o644.env"
 good "$T/o660.env"; chmod 660 "$T/o660.env"; refuse "mode 660" "$T/o660.env"
 ln -sf "$T/o.env" "$T/o-link.env"; refuse "a symlink" "$T/o-link.env"
@@ -179,6 +186,12 @@ ok "the file was never evaluated (no file was made by it)" "$([ ! -e "$T/pwned" 
 printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s; touch %s/pwned2\n' "$ID" "$PS_MODE" "$T" > "$T/o-semi.env"; chmod 600 "$T/o-semi.env"; refuse "a value with a shell command" "$T/o-semi.env"
 printf 'HYPERDRIVE_ID=%s\nSQL_MODE=NO_BACKSLASH_ESCAPES\nPROVIDER=planetscale\n' "$ID" > "$T/o-mode.env"; chmod 600 "$T/o-mode.env"; refuse "a mode off the allowlist" "$T/o-mode.env"
 printf 'HYPERDRIVE_ID=%s\nSQL_MODE=\nPROVIDER=__proto__\n' "$ID" > "$T/o-prov.env"; chmod 600 "$T/o-prov.env"; refuse "a provider off the set" "$T/o-prov.env"
+for pv in 'us-east-1' 'aws:' 'aws:x' 'AWS:us-east-1' 'aws:us east' 'aws:us-east-1;id' 'aws:us-east-1:x' '$(id)' 'aws:'$(printf 'a%.0s' $(seq 1 41)); do
+  printf 'HYPERDRIVE_ID=%s\nPLACEMENT=%s\n' "$ID" "$pv" > "$T/o-badpl.env"; chmod 600 "$T/o-badpl.env"; refuse "a PLACEMENT of $pv" "$T/o-badpl.env"
+done
+printf 'HYPERDRIVE_ID=%s\nPROVIDER=aws:planetscale\n' "$ID" > "$T/o-colon.env"; chmod 600 "$T/o-colon.env"; refuse "a colon in a value that is not PLACEMENT" "$T/o-colon.env"
+printf 'HYPERDRIVE_ID=%s\nPLACEMENT=host\n' "$ID" > "$T/o-host.env"; chmod 600 "$T/o-host.env"; r=$(envrun python3 -I "$AE" "$T/o-host.env" 2>/dev/null); ok "PLACEMENT host is accepted (placement_check allows it)" "$([ "$r" = "HYPERDRIVE_ID $ID
+PLACEMENT host" ] && echo 1 || echo 0)"
 printf 'HYPERDRIVE_ID=%s\nHYPERDRIVE_ID=%s\n' "$ID" "$ID2" > "$T/o-dup.env"; chmod 600 "$T/o-dup.env"; refuse "a key twice" "$T/o-dup.env"
 printf 'HYPERDRIVE_ID=%s\nMYSQL_PASSWORD=%s\n' "$ID" "$CANARY" > "$T/o-pw.env"; chmod 600 "$T/o-pw.env"; refuse "an unknown key (a password is never a known key)" "$T/o-pw.env"
 ok "the refusal does not echo a secret value" "$(grep -q "$CANARY" "$T/ae.err" "$T/ae.out" && echo 0 || echo 1)"
@@ -212,6 +225,13 @@ echo "9. R1: a_adopt_resolve, hd_state and hd_delete (the API is a stub)"
   printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\n' "$ID" "$PS_MODE" > "$T/o-old.env"; chmod 600 "$T/o-old.env"
   r=$(A ONBOARD_ENV="$T/o-old.env"); ok "a file with a mode and no provider is refused: OBJECT_CACHE_VERSIONS could not be derived ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && grep -q 'no PROVIDER' "$T/ad.err" && echo 1 || echo 0)"
   r=$(A ONBOARD_ENV="$T/o-old.env" HYPERDRIVE_PROVIDER=planetscale); ok "...unless the run names the provider ($r)" "$(printf '%s' "$r" | grep -q '^rc=0 id=' && echo 1 || echo 0)"
+  # psi1205 (#1745): PLACEMENT from the onboard file when the run set none; the run's own wins; none anywhere stays empty
+  P() { ( for a in "$@"; do export "$a"; done; a_adopt_resolve > "$T/pl.out" 2> "$T/pl.err"; echo "rc=$? placement=${PLACEMENT:-}" ); }
+  BODY=$(cfg true)
+  r=$(P ONBOARD_ENV="$T/o-pl.env"); ok "PLACEMENT is taken from the onboard file when the run has none ($r)" "$([ "$r" = "rc=0 placement=aws:us-east-1" ] && echo 1 || echo 0)"
+  ok "...and the run says where it came from" "$(grep -q 'PLACEMENT aws:us-east-1 (from the onboard file)' "$T/pl.out" && echo 1 || echo 0)"
+  r=$(P ONBOARD_ENV="$T/o-pl.env" PLACEMENT=aws:eu-west-1); ok "an explicit PLACEMENT wins over the file ($r)" "$([ "$r" = "rc=0 placement=aws:eu-west-1" ] && echo 1 || echo 0)"
+  r=$(P ONBOARD_ENV="$T/o.env"); ok "a file with no PLACEMENT and a run with none leaves it unset ($r)" "$([ "$r" = "rc=0 placement=" ] && echo 1 || echo 0)"
   # a_inputs_check: an adopted run needs no user and no password
   r=$( (ADOPT_HD_ID=$ID; MYSQL_HOST=h.example; MYSQL_DATABASE=shop; MYSQL_USER=psuser; PLACEMENT=aws:us-east-1; unset MYSQL_PASSWORD; WFP_CUSTOM_DOMAIN=0; a_inputs_check >/dev/null 2>"$T/ai.err"; echo $?) )
   ok "a_inputs_check passes an adopted run with no MYSQL_PASSWORD (rc $r)" "$([ "$r" = 0 ] && echo 1 || echo 0)"

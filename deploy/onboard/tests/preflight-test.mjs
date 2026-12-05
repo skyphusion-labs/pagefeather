@@ -152,11 +152,49 @@ await ok('pscale: only half a service token goes red naming the missing half', a
   return fa.level === 'fail' && fb.level === 'fail' && a.ok === false && b.ok === false
     && fa.msg.includes('PLANETSCALE_SERVICE_TOKEN is missing') && fb.msg.includes('PLANETSCALE_SERVICE_TOKEN_ID is missing');
 });
-await ok('pscale: PSCALE_ORG unset goes red; an org the login cannot see goes red and lists what it sees', async () => {
+await ok('pscale: PSCALE_ORG unset with SEVERAL orgs goes red and lists them; an org the login cannot see goes red and lists what it sees', async () => {
   const none = await preflight(mkIo({ env: { PSCALE_ORG: '' } }));
   const wrong = await preflight(mkIo({ env: { PSCALE_ORG: 'nope' } }));
-  return find(none, 'pscale-org').level === 'fail' && find(none, 'pscale-org').msg.includes('not set')
+  return find(none, 'pscale-org').level === 'fail' && find(none, 'pscale-org').msg.includes('2 organizations') && find(none, 'pscale-org').msg.includes('my-org, other')
     && find(wrong, 'pscale-org').level === 'fail' && find(wrong, 'pscale-org').msg.includes('my-org, other');
+});
+// ---- psi1205 (#1745): derived account, organization, placement ------------------
+const A1 = 'a'.repeat(32), A2 = 'b'.repeat(32);
+const acctList = (list) => ({ '/accounts?per_page=50': reply(200, { success: true, result: list, result_info: { total_count: list.length }, errors: [] }) });
+await ok('derive: PSCALE_ORG unset with exactly ONE org is derived and passes (--check needs no PSCALE_ORG)', async () => {
+  const rep = await preflight(mkIo({ env: { PSCALE_ORG: '' }, run: psFake({ org: { code: 0, stdout: '[{"name":"solo"}]', stderr: '' } }) }));
+  const f = find(rep, 'pscale-org');
+  return f.level === 'pass' && f.msg.includes('derived solo') && rep.ok === true;
+});
+await ok('derive: PSCALE_ORG unset with ZERO orgs goes red', async () => {
+  const rep = await preflight(mkIo({ env: { PSCALE_ORG: '' }, run: psFake({ org: { code: 0, stdout: '[]', stderr: '' } }) }));
+  return find(rep, 'pscale-org').level === 'fail' && find(rep, 'pscale-org').msg.includes('no organization') && rep.ok === false;
+});
+await ok('derive: no account id, a token that sees ONE account: derived, shown, and used for the calls', async () => {
+  const f = cfFake(acctList([{ id: A1, name: 'Acct One' }]));
+  const rep = await preflight(mkIo({ fetchImpl: f, rest: { acct: '' } }));
+  const it = find(rep, 'cf-account');
+  return it.level === 'pass' && it.msg.includes(A1) && rep.ok === true && f.calls.some((c) => c.path === `/accounts/${A1}/tokens/verify`);
+});
+await ok('derive: no account id, a token that sees SEVERAL accounts goes red and lists them; ZERO goes red', async () => {
+  const two = await preflight(mkIo({ fetchImpl: cfFake(acctList([{ id: A1, name: 'One' }, { id: A2, name: 'Two' }])), rest: { acct: '' } }));
+  const none = await preflight(mkIo({ fetchImpl: cfFake(acctList([])), rest: { acct: '' } }));
+  const t = find(two, 'cf-account');
+  return t.level === 'fail' && t.msg.includes(A1) && t.msg.includes(A2) && two.ok === false
+    && find(none, 'cf-account').level === 'fail' && none.ok === false;
+});
+await ok('derive: a given account id is never replaced by a listing (no /accounts call)', async () => {
+  const f = cfFake(acctList([{ id: A1, name: 'One' }, { id: A2, name: 'Two' }]));
+  await preflight(mkIo({ fetchImpl: f }));
+  return !f.calls.some((c) => c.path.startsWith('/accounts?'));
+});
+await ok('derive: --check reports PLACEMENT derived from the region; an unknown region and a bad PLACEMENT go red; a set PLACEMENT wins', async () => {
+  const ok1 = await preflight(mkIo({}));
+  const bad = await preflight(mkIo({ env: { PS_REGION: 'mars-1' } }));
+  const set = await preflight(mkIo({ env: { PS_REGION: 'mars-1', PLACEMENT: 'aws:eu-west-1' } }));
+  const evil = await preflight(mkIo({ env: { PLACEMENT: 'aws:x y' } }));
+  return find(ok1, 'placement').level === 'pass' && find(ok1, 'placement').msg.includes('aws:us-east-1')
+    && find(bad, 'placement').level === 'fail' && find(set, 'placement').level === 'pass' && find(evil, 'placement').level === 'fail';
 });
 await ok('pscale: a non-JSON org list is a WARN, not a pass and not a failure', async () => {
   const rep = await preflight(mkIo({ run: psFake({ org: { code: 0, stdout: 'table output', stderr: '' } }) }));
