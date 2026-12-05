@@ -162,6 +162,8 @@ async function provisionNamespaceSite(ctx, cfg) {
     script, kind: cfg.kind, outbound: cfg.outbound !== false, ...(cfg.limits || {}),
     // Demo lane (#182 Path B): stamp everything the reaper needs to tear this
     // site down fully (script, bucket, zone) plus the expiry it reaps on.
+    // #1480: record the region an approach A site was placed in, so `site update` can fall back to it.
+    ...(cfg.kind === 'a' && cfg.placement && typeof cfg.placement.region === 'string' ? { placementRegion: cfg.placement.region } : {}),
     ...(cfg.demo ? { demo: true, expiresAt: cfg.expiresAt, name: cfg.name, mediaBucket: cfg.buckets.media, saasZoneId: cfg.saasZoneId } : {}),
   };
   // Routing FIRST: write the site-map entry so the dispatcher can route by Host,

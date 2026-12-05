@@ -548,11 +548,18 @@ export async function updateCommand(ctx, parsed, env, { out = console.log } = {}
     compatibilityDate, compatibilityFlags,
     liveBindings: live, placement,
   });
+  // #1480: keep the registry in step with the placement this upload applied (kind a only).
+  let placementNote = '';
+  if (placement && entry.placementRegion !== placement.region) {
+    try { await updateSite(ctx, { kvId, hostname, patch: { placementRegion: placement.region } }); }
+    catch (e) { placementNote = `  warning: the registry entry could not record placementRegion ${placement.region}: ${e && e.message ? e.message : e}`; }
+  }
   out(`site update ${parsed.name} (${hostname}): uploaded ${r.script}`);
   out(`  kept bindings: ${r.bindings.map((b) => b.name).join(' ')}`);
   out(`  kept secrets: ${r.secrets.join(' ')} (names only; the values were not sent)`);
   out(compatLine('compatibility_date', liveDate, compatibilityDate, parsed.compatDate !== undefined ? '--compat-date' : ''));
   out(compatLine('compatibility_flags', liveFlags.join(' '), compatibilityFlags.join(' '), parsed.compatFlags !== undefined ? '--compat-flags' : ''));
+  if (placementNote) out(placementNote);
   return r;
 }
 
