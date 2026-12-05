@@ -486,15 +486,16 @@ run_clock() {  # run_clock <dir> <ok|fail|none>: the REAL clocklog block over a 
     fail) printf '#!/bin/bash\n[ "$1" = tracking ] || exit 2\necho "506 Cannot talk to daemon"\nexit 1\n' > "$w/bin/chronyc";;
   esac
   [ "$2" = none ] || chmod +x "$w/bin/chronyc"
+  printf '#!/bin/bash\necho "State  Recv-Q Send-Q Local Address:Port"\necho "UNCONN 0      0      127.0.0.1:323"\n' > "$w/bin/ss"; chmod +x "$w/bin/ss"
   { echo 'set -euo pipefail'; echo "log() { echo \"\$*\" >> \"$w/log\"; }"; extract "$1/pc1202-s2-job.sh" clocklog; echo 'clocklog'
-    echo "echo \"rc=0 lines=\$(grep -c '^clock:' \"$w/log\") offset=\$(grep -c 'seconds fast' \"$w/log\") nochrony=\$(grep -c 'chronyc not found' \"$w/log\")\""; } > "$w/run.sh"
+    echo "echo \"rc=0 lines=\$(grep -c '^clock:' \"$w/log\") offset=\$(grep -c 'seconds fast' \"$w/log\") nochrony=\$(grep -c 'chronyc not found' \"$w/log\") ss=\$(grep -c 'clock: ss -lun' \"$w/log\")\""; } > "$w/run.sh"
   PATH="$w/bin:/usr/bin:/bin" /bin/bash "$w/run.sh" 2>/dev/null || echo "STOPPED"
 }
 suite_clock() {  # RULING PC-CLOCK: chronyc tracking at job start; a missing or failing chronyc is a line, never a stop
   local got
-  got=$(run_clock "$D" ok);   [ "$got" = "rc=0 lines=3 offset=1 nochrony=0" ] || echo "FAIL PC-CLOCK: chronyc tracking is not logged at job start: $got"
-  got=$(run_clock "$D" fail); [ "$got" = "rc=0 lines=2 offset=0 nochrony=0" ] || echo "FAIL PC-CLOCK: a failing chronyc must be a line, the job goes on: $got"
-  got=$(run_clock "$D" none); [ "$got" = "rc=0 lines=2 offset=0 nochrony=1" ] || echo "FAIL PC-CLOCK: no chronyc must be a line, the job goes on: $got"
+  got=$(run_clock "$D" ok);   [ "$got" = "rc=0 lines=4 offset=1 nochrony=0 ss=1" ] || echo "FAIL PC-CLOCK: chronyc tracking and ss -lun are not logged at job start: $got"
+  got=$(run_clock "$D" fail); [ "$got" = "rc=0 lines=3 offset=0 nochrony=0 ss=1" ] || echo "FAIL PC-CLOCK: a failing chronyc must be a line, the job goes on: $got"
+  got=$(run_clock "$D" none); [ "$got" = "rc=0 lines=3 offset=0 nochrony=1 ss=1" ] || echo "FAIL PC-CLOCK: no chronyc must be a line, the job goes on: $got"
   grep -qx 'clocklog' "$D/pc1202-s2-job.sh" || echo "FAIL PC-CLOCK: the job never calls clocklog at its start"
   grep -q 'apt-get install -yq git chrony ' "$D/pc1202-s2-prep.sh" || echo "FAIL PC-CLOCK: chrony is not in the prep package list"
 }
@@ -694,6 +695,7 @@ mutant BM-early-return        $J 'addval admin-password "$v"' 'addval admin-pass
 mutant CK-failing-chronyc-stops $J '"clock: $l"; done || true' '"clock: $l"; done'
 mutant CK-wrong-subcommand      $J 'chronyc tracking 2>&1' 'chronyc sources 2>&1'
 mutant CK-not-logged            $J $'# END clocklog\nclocklog\n' $'# END clocklog\n'
+mutant CK-ss-not-logged         $J 'if command -v ss > /dev/null 2>&1; then log "clock: ss -lun:' 'if false; then log "clock: ss -lun:'
 mutant CK-chrony-not-installed  pc1202-s2-prep.sh 'apt-get install -yq git chrony ' 'apt-get install -yq git '
 
 echo "$fails failing check(s)"

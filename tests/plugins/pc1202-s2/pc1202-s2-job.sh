@@ -31,6 +31,7 @@ clocklog() {  # RULING PC-CLOCK: the box clock against its time source, logged o
   else
     log "clock: chronyc not found, no offset read"
   fi
+  if command -v ss > /dev/null 2>&1; then log "clock: ss -lun: $(ss -lun 2>&1 | tr '\n' ';')"; else log "clock: ss not found"; fi  # N6: what the box listens on over UDP (chrony serves no client by default)
 }
 # END clocklog
 clocklog

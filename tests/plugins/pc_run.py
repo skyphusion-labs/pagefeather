@@ -154,6 +154,12 @@ LIVE_POLL_FLOOR = 35  # and the least it waits after the marker before counting 
 POLL_INTERVAL = 5.0
 
 
+def http_code(r):
+    """The status of a marker request as an integer for the CLOCK line (-1 when the request raised: a timeout is a result, not a crash)."""
+    c = r.get("code") if isinstance(r, dict) else None
+    return c if isinstance(c, int) and not isinstance(c, bool) else -1
+
+
 def marker_bounds(events_fn, mk_s, mk_e, s_box, e_box):
     """RULING PC-CLOCK: the window bounds on the LOG clock. mk_s and mk_e are the unique tokens of the start and end marker requests; s_box and e_box are the box clock
     (ms) just before and just after each request. Returns (t0, tm) = the log time of the start marker row and of the end marker row, or None while either row is not
@@ -179,12 +185,13 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bou
     use_mk = polled and hasattr(events_fn, "find_marker")
     mk_s = mk_e = None
     s_box = e_box = None
+    c_s = c_e = -1
     site.window = True
     try:
         t0 = int(time.time() * 1000)
         if use_mk:
             mk_s = "pc-start-" + uuid.uuid4().hex[:12]
-            site.get("/" + mk_s + "/")
+            c_s = http_code(site.get("/" + mk_s + "/"))
             s_box = (t0, int(time.time() * 1000))
         page = site.get("/wp-admin/plugins.php")
         row = plugin_row(page["body"], slug)
@@ -225,7 +232,7 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bou
         tm = int(time.time() * 1000)
         if use_mk:
             mk_e = "pc-end-" + uuid.uuid4().hex[:12]
-            site.get("/" + mk_e + "/")  # the end marker (a unique path: the log keeps the path, not the query): its row is the window end and the liveness proof
+            c_e = http_code(site.get("/" + mk_e + "/"))  # the end marker (a unique path: the log keeps the path, not the query): its row is the window end and the liveness proof
             e_box = (tm, int(time.time() * 1000))
         else:
             site.get("/?pc-end=" + uuid.uuid4().hex[:8])  # the end marker: the log must reach this request before the window is read (liveness)
@@ -276,7 +283,7 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bou
         first = len(ev)
     date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     prow = P.make_row(plugin, tier, build_id, date, steps, ev, reader_alive=alive, listed=listed)
-    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": wlo, "t1": t1, "tm": whi, "retries": retries, "markers_wanted": use_mk, "clock": ({"t0_box": t0, "tm_box": tm, "start_off": bnd[0] - s_box[0], "end_off": bnd[1] - e_box[0]} if bnd else None), "row": prow,
+    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": wlo, "t1": t1, "tm": whi, "retries": retries, "markers_wanted": use_mk, "clock": ({"t0_box": t0, "tm_box": tm, "start_off": bnd[0] - s_box[0], "end_off": bnd[1] - e_box[0], "start_code": c_s, "end_code": c_e} if bnd else None), "row": prow,
                   "polled": polled, "count": first, "final": first, "reclassified": False}
 
 
@@ -367,7 +374,7 @@ def clock_line(slug, priv):
     request time. `markers=none` = a live window whose marker rows were not both found (its row is not classified)."""
     c = priv.get("clock")
     if c:
-        return "CLOCK %s box_t0=%d box_tm=%d log_t0=%d log_tm=%d start_off=%d end_off=%d" % (slug, c["t0_box"], c["tm_box"], priv["t0"], priv["tm"], c["start_off"], c["end_off"])
+        return "CLOCK %s box_t0=%d box_tm=%d log_t0=%d log_tm=%d start_off=%d end_off=%d start_code=%d end_code=%d" % (slug, c["t0_box"], c["tm_box"], priv["t0"], priv["tm"], c["start_off"], c["end_off"], c["start_code"], c["end_code"])
     return "CLOCK %s markers=none" % slug if priv.get("polled") and priv.get("markers_wanted") else None
 
 
@@ -507,6 +514,8 @@ def main(argv):
         events = file_events(a.events)
     if bound > 0 and not (hasattr(events, "seen_since") and hasattr(events, "count_before")):
         return refuse("the event reader cannot count a window (seen_since and count_before); a poll with a bound never falls back to the end marker alone")
+    if bound > 0 and not hasattr(events, "find_marker"):
+        return refuse("the event reader cannot find a marker row (find_marker); a live window never falls back to the box clock (RULING PC-CLOCK)")
     work, out = os.path.realpath(a.work), os.path.realpath(a.out)
     if work == out or out.startswith(work + os.sep) or work.startswith(out + os.sep):
         return refuse("--out and --work must be separate directories, neither inside the other")

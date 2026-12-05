@@ -946,16 +946,32 @@ try:
     # ---- RULING PC-CLOCK T2/T3: the window is the rows AFTER the start marker row and BEFORE the end marker row, on the log clock. Fake reader on the fake clock: the start marker
     # row is at S (the fake box t0), the end marker row at S+3000; each fake row sits at S+offset.
     def marker_reader(rows, found=True):
+        # found: True (both rows), False (neither), "start-only", "end-only", "inverted" (end row before the start row), "equal" (end row at the start row's time)
         S = int(1800000000.0 * 1000)
+        calls = {"count": 0, "read": 0}
         def fm(token, a, b):
-            if not found:
+            st = token.startswith("pc-start-")
+            if found is False:
                 return None
-            return S if token.startswith("pc-start-") else S + 3000
+            if found == "start-only":
+                return S if st else None
+            if found == "end-only":
+                return None if st else S + 3000
+            if found == "inverted":
+                return S if st else S - 5
+            if found == "equal":
+                return S
+            return S if st else S + 3000
         def inwin(lo, hi):
             return [{"m": m, "ts": S + o, "file": "wp-content/plugins/pc-known-bad/pc-known-bad.php", "line": 25} for o, m in rows if lo <= S + o <= hi]
         def fn(lo, hi):
+            calls["read"] += 1
             return inwin(lo, hi)
-        fn.find_marker, fn.seen_since, fn.count_before = fm, (lambda tm, t1: True), (lambda lo, hi: len(inwin(lo, hi)))
+        def cb(lo, hi):
+            calls["count"] += 1
+            return len(inwin(lo, hi))
+        fn.find_marker, fn.seen_since, fn.count_before = fm, (lambda tm, t1: True), cb
+        fn.calls = calls
         return fn, S
     def marker_run(rows, found=True):
         ft = FT()
@@ -967,12 +983,14 @@ try:
             rw, pv = RUN.run_plugin(st, {"slug": "p05", "version": "1.0", "group": "top"}, fn, "a", BID, 0, None, bound=180, interval=5.0, floor=35)
         finally:
             RUN.time = real
-        return rw, pv, S
-    rw, pv, S = marker_run([(-1, "php-fatal"), (1, "req"), (400, "req"), (2500, "req")])
-    check("PC-CLOCK T2: a row of the PREVIOUS request, 1 ms before the start marker row, is NOT in the window; the rows after it are", (sorted(e["ts"] - S for e in pv["events"]), pv["alive"], rw["verdict"]), ([1, 400, 2500], True, "works"))
+        return rw, pv, S, fn.calls
+    rw, pv, S, _ = marker_run([(-1, "php-fatal"), (1, "req"), (400, "req"), (2500, "req"), (3000, "req")])
+    check("PC-CLOCK T2: a row of the PREVIOUS request, 1 ms before the start marker row, is NOT in the window; the rows after it are; a row AT the end marker row (+3000) is out too (N7)", (sorted(e["ts"] - S for e in pv["events"]), pv["alive"], rw["verdict"]), ([1, 400, 2500], True, "works"))
     check("  the window bounds in the evidence are the marker rows (log clock), not the box clock", (pv["t0"] - S, pv["tm"] - S, pv["clock"] is not None), (1, 3000, True))
-    rw, pv, S = marker_run([(-1, "php-fatal"), (1, "req")], found=False)
-    check("PC-CLOCK T3: the marker rows never show: not alive at the bound, never works, no clock", (pv["alive"], rw["verdict"], rw["cause"], pv["clock"]), (False, "not classified", "not classified", None))
+    for mode, what in ((False, "neither marker row shows"), ("start-only", "the START row shows and the END row never does (M1)"), ("end-only", "the END row shows and the START row never does (M1)"),
+                       ("inverted", "the end row is BEFORE the start row (N1)"), ("equal", "the end row is AT the start row (N1)")):
+        rw, pv, S, calls = marker_run([(-1, "php-fatal"), (1, "req")], found=mode)
+        check("PC-CLOCK T3: %s: not alive at the bound, never works, no clock, nothing counted or read" % what, (pv["alive"], rw["verdict"], rw["cause"], pv["clock"], calls), (False, "not classified", "not classified", None, {"count": 0, "read": 0}))
     # ---- RULING RV9 M5(a): a row is provisional until its bundle's END control passes; then the window is counted again (confirm_window)
     ft = FT()
     fn, calls = exporter(ft, 5, [("req", 2), ("php-fatal", 50)])  # the fatal is exported at +50 s, after the 35 s floor and two equal counts
@@ -1066,6 +1084,7 @@ try:
         offs = [int(m.group(1)) for l in cl for m in [re.search(r" start_off=(-?\d+) end_off=", l)] if m]
         check("PC-CLOCK T1: the log 600 ms behind the box clock: the fixture's php-fatal is still in its window, the run passes (exit 0)", (rc, sorted((r["slug"], r["verdict"]) for r in rows_of(out) if r["slug"] == "pc-known-bad")), (0, [("pc-known-bad", "breaks")]))
         check("  one CLOCK line per window (integers: box and log time of both bounds), and the start offset shows the box ahead (negative)", (len(cl) >= 3, len(offs) == len(cl), bool(offs) and max(offs) < 0), (True, True, True))
+        check("  each CLOCK line carries both marker request HTTP codes as integers (N5)", [bool(re.search(r" start_code=-?\d+ end_code=-?\d+$", l)) for l in cl], [True] * len(cl))
         # RV9 M5(a) end to end: p01's window gets one more row after its read (a late export); the END control passes, the recount differs, the row is re-read and reclassified
         base_reader = EV.live_events_fn(lag, "site-pc1202")
         late = {"win": None, "reads": 0}
@@ -1079,7 +1098,7 @@ try:
             return r
         def late_count(t0, t1):
             return base_reader.count_before(t0, t1) + (1 if late["win"] == (t0, t1) else 0)
-        late_fn.seen_since, late_fn.count_before = base_reader.seen_since, late_count
+        late_fn.seen_since, late_fn.count_before, late_fn.find_marker = base_reader.seen_since, late_count, base_reader.find_marker
         EV.from_env = lambda env, log=None: late_fn
         rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
         p01 = [r for r in rows_of(out) if r["slug"] == "p01"]
@@ -1098,7 +1117,7 @@ try:
             return r
         def hide_count(t0, t1):
             return base_reader.count_before(t0, t1) - (0 if hide["released"] or hide["reads"] < 1 else 1)
-        hide_fn.seen_since, hide_fn.count_before = base_reader.seen_since, hide_count
+        hide_fn.seen_since, hide_fn.count_before, hide_fn.find_marker = base_reader.seen_since, hide_count, base_reader.find_marker
         EV.from_env = lambda env, log=None: hide_fn
         rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
         kb = [l for l in err.splitlines() if l.startswith("WINDOW pc-known-bad ")]
@@ -1106,7 +1125,7 @@ try:
         check("  and the fixture row is published as breaks", [r["verdict"] for r in rows_of(out) if r["slug"] == "pc-known-bad"], ["breaks"])
         def strip_fn(t0, t1):
             return [e for e in base_reader(t0, t1) if e.get("m") != "php-fatal"]
-        strip_fn.seen_since, strip_fn.count_before = base_reader.seen_since, base_reader.count_before
+        strip_fn.seen_since, strip_fn.count_before, strip_fn.find_marker = base_reader.seen_since, base_reader.count_before, base_reader.find_marker
         EV.from_env = lambda env, log=None: strip_fn
         rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
         cl = [l for l in err.splitlines() if l.startswith("CONTROL EVENTS ")]
@@ -1125,6 +1144,8 @@ try:
         class Scr:
             def __init__(self, scen):
                 self.scen, self.reads, self.win, self.released, self.cn = scen, 0, None, False, 0
+            def find_marker(self, token, a, b):
+                return base_reader.find_marker(token, a, b)
             def seen_since(self, a, b):
                 return False if (self.scen == "dead" and self.released and self.win is not None and a == self.win[1] + 1) else base_reader.seen_since(a, b)  # dead only for the fixture window's own recount
             def count_before(self, t0, t1):
@@ -1163,9 +1184,17 @@ try:
             del f.count_before
             return f
         EV.from_env = no_count
+        def no_mark(env, log=None):
+            f = EV.live_events_fn(lag, "site-pc1202", log)
+            del f.find_marker
+            return f
         lag.reads, lag.counts = [], []
         rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
         check("M6: --live with a reader that has no count_before is refused (exit 2), nothing read, nothing published", (rc, "count_before" in err, lag.reads, lag.counts, os.path.exists(out)), (2, True, [], [], False))
+        EV.from_env = no_mark
+        lag.reads, lag.counts = [], []
+        rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
+        check("PC-CLOCK N2: --live with a reader that has no find_marker is refused (exit 2), nothing read, nothing published (never the box clock)", (rc, "find_marker" in err, lag.reads, lag.counts, os.path.exists(out)), (2, True, [], [], False))
         raises("M6: run_plugin with a bound and a reader without count_before raises, it does not fall back to one pass", lambda: RUN.run_plugin(st, {"slug": "p05", "version": "1.0", "group": "top"}, no_count({}), "a", BID, 0, None, bound=10), ValueError)
     finally:
         EV.from_env, RUN.LIVE_POLL_FLOOR, RUN.LIVE_POLL_BOUND, RUN.POLL_INTERVAL = keep
@@ -1240,6 +1269,11 @@ MUTANTS = (
     ("box-clock-bounds", "PC-CLOCK T1: the window bounds stay the box clock although the marker rows are found", "tests/plugins/pc_run.py", "wlo, whi = bnd[0] + 1, bnd[1]", "wlo, whi = t0, tm"),
     ("start-padded", "PC-CLOCK T2: the window starts before the start marker row (a padded start)", "tests/plugins/pc_run.py", "wlo, whi = bnd[0] + 1, bnd[1]", "wlo, whi = bnd[0] - 2000, bnd[1]"),
     ("marker-not-needed", "PC-CLOCK T3: a window with no marker row is read on the box clock and is live", "tests/plugins/pc_run.py", "if (bnd is not None if use_mk else events_fn.seen_since(tm, int(time.time() * 1000))) and time.time() >= floor_t:", "if (True if use_mk else events_fn.seen_since(tm, int(time.time() * 1000))) and time.time() >= floor_t:"),
+    ("start-missing-ok", "PC-CLOCK M1: a missing START marker row is replaced by the box clock", "tests/plugins/pc_run.py", "if s is None or e is None or e <= s:", "if s is None:\n        s = s_box[0]\n    if e is None or e <= s:"),
+    ("end-missing-ok", "PC-CLOCK M1: a missing END marker row is replaced by the box clock", "tests/plugins/pc_run.py", "if s is None or e is None or e <= s:", "if e is None:\n        e = e_box[1]\n    if s is None or e <= s:"),
+    ("end-before-start-ok", "PC-CLOCK N1: an end row at or before the start row is accepted", "tests/plugins/pc_run.py", "if s is None or e is None or e <= s:", "if s is None or e is None:"),
+    ("end-inclusive", "PC-CLOCK N7: the end marker row itself is inside the window", "tests/plugins/pc_run.py", "wlo, whi = bnd[0] + 1, bnd[1]", "wlo, whi = bnd[0] + 1, bnd[1] + 1"),
+    ("main-no-marker-refusal", "PC-CLOCK N2: main does not refuse --live without find_marker", "tests/plugins/pc_run.py", "if bound > 0 and not hasattr(events, \"find_marker\"):", "if False and not hasattr(events, \"find_marker\"):"),
     ("clock-line-gone", "PC-CLOCK: no CLOCK line per window", "tests/plugins/pc_run.py", "        if clock_line(slug, priv):\n            print(clock_line(slug, priv), file=sys.stderr)\n", "        pass\n"),
     ("live-no-find-marker", "PC-CLOCK T1: the live reader has no find_marker (so the window is the box clock again)", "tests/plugins/pc_events.py", "    fn.find_marker = lambda token, t0, t1: _marker(api, service, token, t0, t1, say)\n", ""),
     ("marker-any-path", "PC-CLOCK T1: find_marker takes the newest row with ANY path, not the marker's", "tests/plugins/pc_events.py", 'if isinstance(x.get("path"), str) and token in x["path"]]', 'if isinstance(x.get("path"), str)]'),
