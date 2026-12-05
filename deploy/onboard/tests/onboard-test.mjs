@@ -49,7 +49,7 @@ function cfHandler(m, p, b) {
 function makeIo({ env = {}, fetchImpl, run, name = 'wp-site', out, dryRun = false }) {
   const logs = [];
   return {
-    env, fetchImpl, run, name, out, dryRun,
+    env, fetchImpl, run, name, out, dryRun, skipPreflight: true, // the preflight has its own suite: preflight-test.mjs
     log: (mm) => logs.push(String(mm)),
     acct: 'ACCT', token: 'TOKEN', mysqlTfDir: '/nonexistent',
     _logs: logs,

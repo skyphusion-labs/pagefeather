@@ -97,6 +97,17 @@ no new config):
 
 ### planetscale (the default for a new site)
 
+**Preflight (#1742, #1746).** `node deploy/onboard/onboard.mjs planetscale --check` runs only the preflight, creates
+nothing, and exits 0 only if every check passes. It reports ALL failures in one run, each with its fix and the
+guide anchor `docs/guide/onboarding.md#get-planetscale-through-cloudflare`. It checks: the local tools and version
+floors in [`tools.json`](tools.json) (the one list; it prints the tool, the version found, the floor, and the
+macOS Homebrew and Debian/Ubuntu install lines, and installs nothing); `pscale` logged in or both
+`PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` set; `PSCALE_ORG` visible; the Cloudflare token
+verifies and can list Hyperdrive configs; and `createDatabaseSignature` answers (it only signs a payload for a later
+`pscale database create`; it makes no database and no bill). A real `onboard planetscale` run does the same before
+it creates anything, limited to the tools onboard itself needs (`node`, `pscale`). The headless signature path is
+undocumented by the vendors: if it fails, the line names that step and points to the dashboard flow.
+
 One PlanetScale database per site (`PS_DB_NAME`). The database is the isolation boundary, so
 the grants guard (a user reaches only its own `MYSQL_DATABASE`) keeps its meaning. Do not share
 one database between sites with table prefixes.

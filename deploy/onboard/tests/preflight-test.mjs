@@ -1,0 +1,255 @@
+// Offline tests for the onboard preflight (#1742 item 2, #1746). Tools are checked with the REAL runner against a
+// fake PATH (a temp dir of tiny scripts); pscale and Cloudflare use an injected runner and fetch. Nothing is
+// created, no network, no pscale, no spend. Each check is shown going red with its line.
+import { mkdtemp, mkdir, writeFile, chmod, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CF_API } from '../../provision/cf.mjs';
+import { onboard, parseArgs, makeRunner } from '../onboard.mjs';
+import { preflight, formatReport, loadTools, parseVersion, cmpVersion, GUIDE_ANCHOR } from '../preflight.mjs';
+
+let pass = 0, fail = 0;
+async function ok(n, fn) {
+  try { const r = await fn(); if (r) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } }
+  catch (e) { fail++; console.log('FAIL', n, '- threw -', e.message); }
+}
+async function rejects(fn) { try { await fn(); return false; } catch { return true; } }
+
+const TOOLS = loadTools();
+const GOOD = { git: 'git version 2.43.0', node: 'v22.3.0', python3: 'Python 3.12.1', curl: 'curl 8.4.0', zip: 'Zip 3.0', unzip: 'UnZip 6.00', lsof: 'lsof 4.99', terraform: 'Terraform v1.10.2', pscale: 'pscale version 0.250.0' };
+
+// A fake PATH: a temp dir holding one script per tool, each printing the given text.
+async function fakePath(versions) {
+  const dir = await mkdtemp(join(tmpdir(), 'pf-onb-path-'));
+  for (const [cmd, text] of Object.entries(versions)) {
+    const f = join(dir, cmd);
+    await writeFile(f, `#!/bin/sh\necho '${text}'\n`);
+    await chmod(f, 0o755);
+  }
+  return dir;
+}
+const realRun = makeRunner();
+
+// ---- CF and pscale fakes ------------------------------------------------------
+const reply = (status, obj) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(obj) });
+function cfFake(over = {}) {
+  const calls = [];
+  const impl = async (url, opts) => {
+    const path = url.replace(CF_API, '');
+    calls.push({ method: opts.method, path, headers: opts.headers });
+    if (over[path]) return over[path];
+    if (path.endsWith('/tokens/verify')) return reply(200, { success: true, result: { id: 'x', status: 'active' }, errors: [] });
+    if (path.endsWith('/hyperdrive/configs')) return reply(200, { success: true, result: [{ id: 'a' }], errors: [] });
+    if (path.endsWith('/createDatabaseSignature')) return reply(200, { success: true, result: { account_id: 'ACCT', timestamp: 1, signature: 'SIGSECRET' }, errors: [] });
+    return reply(404, { success: false, errors: [{ code: 7003, message: 'no route' }] });
+  };
+  impl.calls = calls;
+  return impl;
+}
+const ORGS = JSON.stringify([{ name: 'my-org' }, { name: 'other' }]);
+function psFake(over = {}) {
+  const calls = [];
+  const f = async (cmd, args, opt) => {
+    calls.push({ cmd, args, opt });
+    if (cmd === 'pscale' && args[0] === 'org') return over.org || { code: 0, stdout: ORGS, stderr: '' };
+    if (cmd === 'pscale' && (args[0] === 'database' || args[0] === 'password')) return { code: 0, stdout: JSON.stringify({ username: 'u', plain_text: 'pw' }), stderr: '' };
+    return { code: 0, stdout: GOOD[cmd] || 'v99', stderr: '' };
+  };
+  f.calls = calls;
+  return f;
+}
+function mkIo(o = {}) {
+  return { env: { PSCALE_ORG: 'my-org', ...(o.env || {}) }, run: o.run || psFake(), fetchImpl: o.fetchImpl || cfFake(), acct: 'ACCT', token: 'CFTOKENSECRET', log: () => {}, ...o.rest };
+}
+const find = (rep, id) => rep.items.find((i) => i.id === id);
+const lines = (rep) => formatReport(rep);
+
+// ---- version helpers ----------------------------------------------------------
+await ok('parseVersion and cmpVersion read the shapes the tools print', () =>
+  parseVersion('v22.1.0')[0] === 22 && parseVersion('Python 3.11.2').join('.') === '3.11.2' && parseVersion('Terraform v1.5.7').join('.') === '1.5.7'
+  && parseVersion('no digits') === null && cmpVersion([3, 11], [3, 11, 0]) === 0 && cmpVersion([3, 10, 9], [3, 11]) === -1 && cmpVersion([1, 10], [1, 9]) === 1);
+
+// ---- local tools, real runner, fake PATH ---------------------------------------
+await ok('tools: the one list names every tool the issue lists, with both install lines', () => {
+  const ids = TOOLS.map((t) => t.id).sort().join(',');
+  return ids === 'curl,git,lsof,node,pscale,python3,terraform,unzip,zip'
+    && TOOLS.every((t) => t.brew && t.apt) && TOOLS.find((t) => t.id === 'node').floor === '22'
+    && TOOLS.find((t) => t.id === 'python3').floor === '3.11' && TOOLS.find((t) => t.id === 'terraform').floor === '1.5'
+    && TOOLS.find((t) => t.id === 'terraform').floorWhen.floor === '1.10';
+});
+await ok('tools: all present and at the floor gives no tool failure', async () => {
+  const dir = await fakePath(GOOD);
+  try {
+    const rep = await preflight(mkIo({ env: { PATH: dir }, run: realRun, rest: {} }));
+    return TOOLS.every((t) => find(rep, `tool:${t.id}`).level === 'pass');
+  } finally { await rm(dir, { recursive: true }); }
+});
+for (const t of TOOLS) {
+  await ok(`tools: ${t.id} MISSING goes red with the tool, the floor, and both install lines (only that one fails)`, async () => {
+    const dir = await fakePath(Object.fromEntries(Object.entries(GOOD).filter(([k]) => k !== t.cmd)));
+    try {
+      const rep = await preflight(mkIo({ env: { PATH: dir }, run: realRun }));
+      const f = find(rep, `tool:${t.id}`);
+      const txt = lines(rep);
+      return f.level === 'fail' && f.msg.includes(`${t.id}: not found on PATH`) && (!t.floor || f.msg.includes(`${t.floor} or later`))
+        && f.fix.includes(t.brew) && f.fix.includes('Debian/Ubuntu') && txt.includes(GUIDE_ANCHOR)
+        && TOOLS.filter((o) => o.id !== t.id).every((o) => find(rep, `tool:${o.id}`).level === 'pass');
+    } finally { await rm(dir, { recursive: true }); }
+  });
+  if (t.floor) {
+    await ok(`tools: ${t.id} TOO OLD goes red with the version found and the floor`, async () => {
+      const old = { git: '', node: 'v20.9.0', python3: 'Python 3.10.12', terraform: 'Terraform v1.4.6' }[t.id];
+      const dir = await fakePath({ ...GOOD, [t.cmd]: old });
+      try {
+        const rep = await preflight(mkIo({ env: { PATH: dir }, run: realRun }));
+        const f = find(rep, `tool:${t.id}`);
+        return f.level === 'fail' && f.msg.includes(`found ${parseVersion(old).join('.')}, floor ${t.floor}`) && f.fix.includes(t.brew) && f.fix.includes(t.apt);
+      } finally { await rm(dir, { recursive: true }); }
+    });
+  }
+}
+await ok('tools: terraform 1.9 passes the 1.5 floor and fails the 1.10 floor when WFP_STATE=r2', async () => {
+  const dir = await fakePath({ ...GOOD, terraform: 'Terraform v1.9.8' });
+  try {
+    const a = await preflight(mkIo({ env: { PATH: dir }, run: realRun }));
+    const b = await preflight(mkIo({ env: { PATH: dir, WFP_STATE: 'r2' }, run: realRun }));
+    return find(a, 'tool:terraform').level === 'pass' && find(b, 'tool:terraform').level === 'fail' && find(b, 'tool:terraform').msg.includes('floor 1.10');
+  } finally { await rm(dir, { recursive: true }); }
+});
+await ok('tools: an unreadable version on a floored tool fails; every missing tool is reported in ONE run', async () => {
+  const dir = await fakePath({ node: 'garbage' });
+  try {
+    const rep = await preflight(mkIo({ env: { PATH: dir }, run: realRun }));
+    const bad = rep.items.filter((i) => i.id.startsWith('tool:') && i.level === 'fail');
+    return find(rep, 'tool:node').msg.includes('version not readable') && bad.length === TOOLS.length && rep.ok === false;
+  } finally { await rm(dir, { recursive: true }); }
+});
+
+// ---- pscale login, service token, org ------------------------------------------
+await ok('pscale: logged in and the org visible passes', async () => {
+  const rep = await preflight(mkIo());
+  return find(rep, 'pscale-auth').level === 'pass' && find(rep, 'pscale-org').level === 'pass';
+});
+await ok('pscale: not logged in and no service token goes red naming both fixes', async () => {
+  const rep = await preflight(mkIo({ run: psFake({ org: { code: 1, stdout: '', stderr: 'not authenticated' } }) }));
+  const a = find(rep, 'pscale-auth');
+  return a.level === 'fail' && a.msg.includes('not logged in') && a.fix.includes('pscale auth login') && a.fix.includes('PLANETSCALE_SERVICE_TOKEN_ID');
+});
+await ok('pscale: a service token works the same as a login (accepted when pscale answers)', async () => {
+  const rep = await preflight(mkIo({ env: { PLANETSCALE_SERVICE_TOKEN_ID: 'id1', PLANETSCALE_SERVICE_TOKEN: 'SVCSECRET' } }));
+  return find(rep, 'pscale-auth').msg.includes('service token accepted');
+});
+await ok('pscale: a rejected service token goes red and says so', async () => {
+  const rep = await preflight(mkIo({ env: { PLANETSCALE_SERVICE_TOKEN_ID: 'id1', PLANETSCALE_SERVICE_TOKEN: 'SVCSECRET' }, run: psFake({ org: { code: 1, stdout: '', stderr: 'x' } }) }));
+  return find(rep, 'pscale-auth').level === 'fail' && find(rep, 'pscale-auth').msg.includes('service token was rejected');
+});
+await ok('pscale: only half a service token goes red naming the missing half', async () => {
+  const a = await preflight(mkIo({ env: { PLANETSCALE_SERVICE_TOKEN_ID: 'id1' } }));
+  const b = await preflight(mkIo({ env: { PLANETSCALE_SERVICE_TOKEN: 'S' } }));
+  return find(a, 'pscale-auth').msg.includes('PLANETSCALE_SERVICE_TOKEN is missing') && find(b, 'pscale-auth').msg.includes('PLANETSCALE_SERVICE_TOKEN_ID is missing');
+});
+await ok('pscale: PSCALE_ORG unset goes red; an org the login cannot see goes red and lists what it sees', async () => {
+  const none = await preflight(mkIo({ env: { PSCALE_ORG: '' } }));
+  const wrong = await preflight(mkIo({ env: { PSCALE_ORG: 'nope' } }));
+  return find(none, 'pscale-org').level === 'fail' && find(none, 'pscale-org').msg.includes('not set')
+    && find(wrong, 'pscale-org').level === 'fail' && find(wrong, 'pscale-org').msg.includes('my-org, other');
+});
+await ok('pscale: a non-JSON org list is a WARN, not a pass and not a failure', async () => {
+  const rep = await preflight(mkIo({ run: psFake({ org: { code: 0, stdout: 'table output', stderr: '' } }) }));
+  return find(rep, 'pscale-org').level === 'warn' && rep.ok === true;
+});
+await ok('pscale: missing pscale skips the login check (the tool line carries the failure)', async () => {
+  const dir = await fakePath(Object.fromEntries(Object.entries(GOOD).filter(([k]) => k !== 'pscale')));
+  try {
+    const rep = await preflight(mkIo({ env: { PATH: dir, PSCALE_ORG: 'my-org' }, run: realRun }));
+    return find(rep, 'tool:pscale').level === 'fail' && find(rep, 'pscale-auth').level === 'skip';
+  } finally { await rm(dir, { recursive: true }); }
+});
+
+// ---- Cloudflare token, Hyperdrive, signature -------------------------------------
+await ok('cf: good token, Hyperdrive reachable, signature answers', async () => {
+  const rep = await preflight(mkIo());
+  return ['cf-token', 'cf-hyperdrive', 'cf-signature'].every((id) => find(rep, id).level === 'pass');
+});
+await ok('cf: no credentials goes red and skips the dependents', async () => {
+  const rep = await preflight({ ...mkIo(), token: undefined });
+  return find(rep, 'cf-token').level === 'fail' && find(rep, 'cf-hyperdrive').level === 'skip' && rep.ok === false;
+});
+await ok('cf: a token that does not verify goes red', async () => {
+  const f = cfFake({ '/accounts/ACCT/tokens/verify': reply(401, { success: false, errors: [{ code: 1000, message: 'bad' }] }), '/user/tokens/verify': reply(401, { success: false, errors: [] }) });
+  const rep = await preflight(mkIo({ fetchImpl: f }));
+  return find(rep, 'cf-token').level === 'fail' && find(rep, 'cf-token').msg.includes('does not verify');
+});
+await ok('cf: a token that cannot list Hyperdrive goes red with the permission to add', async () => {
+  const f = cfFake({ '/accounts/ACCT/hyperdrive/configs': reply(403, { success: false, errors: [{ code: 10000, message: 'Authentication error' }] }) });
+  const rep = await preflight(mkIo({ fetchImpl: f }));
+  const h = find(rep, 'cf-hyperdrive');
+  return h.level === 'fail' && h.msg.includes('10000') && h.fix.includes('Hyperdrive');
+});
+await ok('cf: a failing signature call names the STEP, says the path is undocumented, and points to the dashboard', async () => {
+  const f = cfFake({ '/accounts/ACCT/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature': reply(404, { success: false, errors: [{ code: 7003, message: 'no route' }] }) });
+  const rep = await preflight(mkIo({ fetchImpl: f }));
+  const s = find(rep, 'cf-signature');
+  return s.level === 'fail' && s.msg.includes('createDatabaseSignature') && s.msg.includes('7003') && s.fix.includes('undocumented') && s.fix.includes('dashboard');
+});
+await ok('cf: the preflight creates nothing (only GETs and the signature POST; pscale only org list and version calls)', async () => {
+  const f = cfFake(), run = psFake();
+  await preflight(mkIo({ fetchImpl: f, run }));
+  const posts = f.calls.filter((c) => c.method !== 'GET');
+  return posts.length === 1 && posts[0].path.endsWith('/createDatabaseSignature')
+    && run.calls.every((c) => c.cmd !== 'pscale' || (c.args[0] === 'org' && c.args[1] === 'list') || c.args[0] === 'version');
+});
+
+// ---- secrets ----------------------------------------------------------------------
+await ok('secrets: no token or signature reaches the report or any argv; the CF token is only a header', async () => {
+  const f = cfFake(), run = psFake();
+  const env = { PLANETSCALE_SERVICE_TOKEN_ID: 'id1', PLANETSCALE_SERVICE_TOKEN: 'SVCSECRET' };
+  const rep = await preflight(mkIo({ fetchImpl: f, run, env }));
+  const bad = await preflight(mkIo({ fetchImpl: cfFake({ '/accounts/ACCT/hyperdrive/configs': reply(403, { success: false, errors: [] }) }), run: psFake({ org: { code: 1, stdout: '', stderr: 'SVCSECRET' } }), env }));
+  const txt = lines(rep) + lines(bad);
+  const argv = run.calls.map((c) => c.args.join(' ')).join(' ');
+  return !/CFTOKENSECRET|SVCSECRET|SIGSECRET/.test(txt) && !/CFTOKENSECRET|SVCSECRET|SIGSECRET/.test(argv)
+    && f.calls.every((c) => c.headers.authorization === 'Bearer CFTOKENSECRET');
+});
+
+// ---- wiring: --check, and the preflight before create -------------------------------
+await ok('parseArgs: --check is planetscale only and excludes --dry-run and --out', () => {
+  const a = parseArgs(['planetscale', '--check']);
+  const bad = (argv) => { try { parseArgs(argv); return false; } catch { return true; } };
+  return a.opts.check === true && bad(['azure', '--check']) && bad(['planetscale', '--check', '--dry-run']) && bad(['planetscale', '--check', '--out', '/x']);
+});
+await ok('onboard --check: runs only the preflight, needs no --name, creates nothing, reports ok', async () => {
+  const f = cfFake(), run = psFake();
+  const io = { ...mkIo({ fetchImpl: f, run }), check: true, name: undefined };
+  const r = await onboard('planetscale', io);
+  return r.check === true && r.ok === true && !f.calls.some((c) => c.path.endsWith('/hyperdrive/configs') && c.method === 'POST')
+    && !run.calls.some((c) => c.cmd === 'pscale' && (c.args[0] === 'database' || c.args[0] === 'password'));
+});
+await ok('onboard --check: reports ok:false when a check fails, and formatReport says so', async () => {
+  const io = { ...mkIo({ run: psFake({ org: { code: 1, stdout: '', stderr: '' } }) }), check: true };
+  const r = await onboard('planetscale', io);
+  return r.ok === false && formatReport(r).includes('check failed; nothing was created') && formatReport(r).includes(GUIDE_ANCHOR);
+});
+await ok('onboard planetscale: a failing preflight stops BEFORE any database, password or Hyperdrive config, and lists every failure', async () => {
+  const f = cfFake({ '/accounts/ACCT/hyperdrive/configs': reply(403, { success: false, errors: [{ code: 10000, message: 'Authentication error' }] }) });
+  const run = psFake({ org: { code: 1, stdout: '', stderr: '' } });
+  const io = { ...mkIo({ fetchImpl: f, run, env: { PSCALE_ORG: 'my-org', PS_DB_NAME: 'd' } }), name: 'wp-x', mysqlTfDir: '/nonexistent' };
+  let msg = '';
+  try { await onboard('planetscale', io); } catch (e) { msg = e.message; }
+  return msg.includes('not logged in') && msg.includes('Hyperdrive') && msg.includes('nothing was created')
+    && !run.calls.some((c) => c.cmd === 'pscale' && (c.args[0] === 'database' || c.args[0] === 'password'))
+    && !f.calls.some((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+});
+await ok('onboard planetscale: a passing preflight lets the run create (and a real run checks only the onboard tools)', async () => {
+  const run = psFake();
+  const f = cfFake({ '/accounts/ACCT/hyperdrive/configs': reply(200, { success: true, result: [], errors: [] }) });
+  const wrapped = async (url, opts) => (opts.method === 'POST' && url.endsWith('/hyperdrive/configs')
+    ? reply(200, { success: true, result: { id: '0123456789abcdef0123456789abcdef', origin: {} }, errors: [] }) : f(url, opts));
+  const io = { ...mkIo({ fetchImpl: wrapped, run, env: { PSCALE_ORG: 'my-org', PS_DB_NAME: 'd' } }), name: 'wp-x', mysqlTfDir: '/nonexistent' };
+  const r = await onboard('planetscale', io);
+  const checkedCmds = run.calls.filter((c) => c.args[0] === '--version' || c.args[0] === 'version').map((c) => c.cmd);
+  return r.hyperdrive_id === '0123456789abcdef0123456789abcdef' && checkedCmds.sort().join(',') === 'node,pscale';
+});
+
+console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
+process.exit(fail === 0 ? 0 : 1);
