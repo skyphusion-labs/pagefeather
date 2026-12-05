@@ -31,6 +31,7 @@ Rules that are code, not habit (each has a test in pc_test.py):
     unreadable answer stops the run ("build id not read"; no row is written from that state); the token comes from
     PC_OP_TOKEN only (it must be in the values file), and SPIKE_TOKEN in the environment refuses the start;
   - events are read from a JSONL export of the site's own log lines (key `m`; each line has ts in ms), in the window;
+  - (RULING PC-CLOCK) in a live run the window is [start marker row, end marker row) on the LOG clock (pc_events.find_marker), never the box clock; --events keeps the box clock;
   - the admin password is given to wp-login.php once per identity record, on a site with no plugin active but the controls.
 Events: the live reader (the Workers log API with the log-read token) is pc_events.py; it writes the same JSONL."""
 import argparse, datetime, http.cookiejar, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request, uuid
@@ -147,9 +148,27 @@ import pc_features as PF  # noqa: E402
 FEATURES = PF.EXECUTORS
 
 
+MARK_SLACK_MS = 20000  # RULING PC-CLOCK: a marker row is looked for this far either side of the box clock time of its request (the box clock was measured 0.6 s off the log clock)
 LIVE_POLL_BOUND = 180  # RULING S2H3: seconds from the end marker a live run waits for the window to be complete (the bound)
 LIVE_POLL_FLOOR = 35  # and the least it waits after the marker before counting (measured export lag max 30.2 s, plus a margin)
 POLL_INTERVAL = 5.0
+
+
+def http_code(r):
+    """The status of a marker request as an integer for the CLOCK line (-1 when the request raised: a timeout is a result, not a crash)."""
+    c = r.get("code") if isinstance(r, dict) else None
+    return c if isinstance(c, int) and not isinstance(c, bool) else -1
+
+
+def marker_bounds(events_fn, mk_s, mk_e, s_box, e_box):
+    """RULING PC-CLOCK: the window bounds on the LOG clock. mk_s and mk_e are the unique tokens of the start and end marker requests; s_box and e_box are the box clock
+    (ms) just before and just after each request. Returns (t0, tm) = the log time of the start marker row and of the end marker row, or None while either row is not
+    there yet (or the end is not after the start). Raises ReaderError like any read."""
+    s = events_fn.find_marker(mk_s, s_box[0] - MARK_SLACK_MS, s_box[1] + MARK_SLACK_MS)
+    e = events_fn.find_marker(mk_e, e_box[0] - MARK_SLACK_MS, e_box[1] + MARK_SLACK_MS)
+    if s is None or e is None or e <= s:
+        return None
+    return s, e
 
 
 def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bound=0, interval=5.0, floor=0):
@@ -161,9 +180,19 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bou
         # M6 (RV9): a live poll NEVER falls back to the marker alone (the s2h2-a defect): a reader that cannot count is refused
         raise ValueError("the event reader has no seen_since and count_before: a poll with a bound never falls back to the end marker alone")
     steps = {k: "not-run" for k in ("activate", "dashboard", "settings", "front", "feature", "deactivate", "after")}
+    # RULING PC-CLOCK: with a live reader (it can find a marker row) both window bounds come from the LOG clock: the rows of a unique start marker request and a
+    # unique end marker request. The box clock is only where to look for them. Without it (tests, --events) the bounds are the box clock, as before.
+    use_mk = polled and hasattr(events_fn, "find_marker")
+    mk_s = mk_e = None
+    s_box = e_box = None
+    c_s = c_e = -1
     site.window = True
     try:
         t0 = int(time.time() * 1000)
+        if use_mk:
+            mk_s = "pc-start-" + uuid.uuid4().hex[:12]
+            c_s = http_code(site.get("/" + mk_s + "/"))
+            s_box = (t0, int(time.time() * 1000))
         page = site.get("/wp-admin/plugins.php")
         row = plugin_row(page["body"], slug)
         listed = row is not None
@@ -201,7 +230,12 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bou
         steps["after"] = "ok" if (ok(site.get("/wp-admin/"), True) and ok(site.get("/?pc=" + uuid.uuid4().hex[:8]))) else "fail"
         time.sleep(0.005)  # log times are whole milliseconds: the marker must be later than every request before it
         tm = int(time.time() * 1000)
-        site.get("/?pc-end=" + uuid.uuid4().hex[:8])  # the end marker: the log must reach this request before the window is read (liveness)
+        if use_mk:
+            mk_e = "pc-end-" + uuid.uuid4().hex[:12]
+            c_e = http_code(site.get("/" + mk_e + "/"))  # the end marker (a unique path: the log keeps the path, not the query): its row is the window end and the liveness proof
+            e_box = (tm, int(time.time() * 1000))
+        else:
+            site.get("/?pc-end=" + uuid.uuid4().hex[:8])  # the end marker: the log must reach this request before the window is read (liveness)
         time.sleep(settle)  # the log export lags the request: a first pause only, the poll below is what waits
         t1 = int(time.time() * 1000)
     finally:
@@ -213,13 +247,18 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bou
     # bound 0 (tests, --events): one pass, no waiting. A reader without count_before is read as before (one pass).
     got, alive, retries, prev, first = [], False, 0, None, None
     floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + bound
+    tbox, wlo, whi, bnd = (t0, tm), t0, tm, None  # the window [wlo, whi): the box clock until the markers give the log clock
     while True:
         try:
             if polled:
-                if events_fn.seen_since(tm, int(time.time() * 1000)) and time.time() >= floor_t:
-                    n = events_fn.count_before(t0, tm - 1)
+                if use_mk and bnd is None:
+                    bnd = marker_bounds(events_fn, mk_s, mk_e, s_box, e_box)
+                    if bnd:
+                        wlo, whi = bnd[0] + 1, bnd[1]  # the rows AFTER the start marker row and BEFORE the end marker row: a row of the request before the marker is not ours
+                if (bnd is not None if use_mk else events_fn.seen_since(tm, int(time.time() * 1000))) and time.time() >= floor_t:
+                    n = events_fn.count_before(wlo, whi - 1)
                     if prev is not None and n == prev:
-                        got = events_fn(t0, tm - 1)
+                        got = events_fn(wlo, whi - 1)
                         alive, first = True, n
                     prev = n
                 else:
@@ -239,12 +278,12 @@ def run_plugin(site, plugin, events_fn, tier, build_id, settle=15, res=None, bou
         time.sleep(interval)
     if polled:
         t1 = int(time.time() * 1000)
-    ev = [e for e in got if e["ts"] < tm]
+    ev = [e for e in got if e["ts"] < whi]
     if not polled:
         first = len(ev)
     date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     prow = P.make_row(plugin, tier, build_id, date, steps, ev, reader_alive=alive, listed=listed)
-    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": t0, "t1": t1, "tm": tm, "retries": retries, "row": prow,
+    return prow, {"slug": slug, "tier": tier, "steps": steps, "listed": listed, "alive": alive, "off": off, "events": ev, "t0": wlo, "t1": t1, "tm": whi, "retries": retries, "markers_wanted": use_mk, "clock": ({"t0_box": t0, "tm_box": tm, "start_off": bnd[0] - s_box[0], "end_off": bnd[1] - e_box[0], "start_code": c_s, "end_code": c_e} if bnd else None), "row": prow,
                   "polled": polled, "count": first, "final": first, "reclassified": False}
 
 
@@ -327,6 +366,16 @@ def control_recount(events_fn, plugin, priv, tier, build_id, floor, bound, inter
         settled = True  # an unchanged count to the bound: nothing arrived, nothing changed (the control still fails as it did)
     out.update(events=ev, final=cur, retries=priv["retries"] + retries, reclassified=reread, row=row, settled=settled, alive=priv["alive"] and seen)
     return row, out
+
+
+def clock_line(slug, priv):
+    """RULING PC-CLOCK: one stderr line per live window with its box and log clock readings (integers only): start_off is the start marker row's log time minus the box
+    time just before that request, end_off the same for the end marker. A box clock ahead of the log clock shows as a small or negative number; the normal value is the
+    request time. `markers=none` = a live window whose marker rows were not both found (its row is not classified)."""
+    c = priv.get("clock")
+    if c:
+        return "CLOCK %s box_t0=%d box_tm=%d log_t0=%d log_tm=%d start_off=%d end_off=%d start_code=%d end_code=%d" % (slug, c["t0_box"], c["tm_box"], priv["t0"], priv["tm"], c["start_off"], c["end_off"], c["start_code"], c["end_code"])
+    return "CLOCK %s markers=none" % slug if priv.get("polled") and priv.get("markers_wanted") else None
 
 
 def window_line(slug, priv):
@@ -465,6 +514,8 @@ def main(argv):
         events = file_events(a.events)
     if bound > 0 and not (hasattr(events, "seen_since") and hasattr(events, "count_before")):
         return refuse("the event reader cannot count a window (seen_since and count_before); a poll with a bound never falls back to the end marker alone")
+    if bound > 0 and not hasattr(events, "find_marker"):
+        return refuse("the event reader cannot find a marker row (find_marker); a live window never falls back to the box clock (RULING PC-CLOCK)")
     work, out = os.path.realpath(a.work), os.path.realpath(a.out)
     if work == out or out.startswith(work + os.sep) or work.startswith(out + os.sep):
         return refuse("--out and --work must be separate directories, neither inside the other")
@@ -496,6 +547,8 @@ def main(argv):
         with open(evfile, "a") as f:
             f.write(json.dumps(priv, sort_keys=True, default=str) + "\n")
         print("%-40s %-14s %s" % (slug, row["verdict"], row["cause"] or "-"), file=sys.stderr)
+        if clock_line(slug, priv):
+            print(clock_line(slug, priv), file=sys.stderr)
         if not priv["off"]:  # a plugin that cannot be shown off has no bundle: its line is final now. A control's line prints in controls(), after its recount (R1)
             print(window_line(slug, priv), file=sys.stderr)
         if not priv["off"]:

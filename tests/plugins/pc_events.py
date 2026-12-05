@@ -79,10 +79,26 @@ def read_window(api, service, t0, t1):
     return out
 
 
+def find_marker(api, service, token, t0, t1):
+    """RULING PC-CLOCK: the LOG clock time (ms) of the request whose path holds `token` (a unique marker path), read in [t0, t1] (box clock, widened by the caller), or
+    None when no row of the site's own log has it yet. The newest row of that request: its perf and req rows carry the path and are written when the request ends,
+    after its frame-open row. Raises ReaderError like read_window."""
+    ts = [x["ts"] for x in read_window(api, service, t0, t1) if isinstance(x.get("path"), str) and token in x["path"]]
+    return max(ts) if ts else None
+
+
 def any_rows(api, service, t0, t1):
     """True when the site's own log has a console line or an invocation row in [t0, t1]; raises ReaderError when it cannot
     be read. Counts come from the calculations view (complete by construction, facts.py)."""
     return _count(api, t0, t1, _filters(service)) > 0
+
+
+def _marker(api, service, token, t0, t1, say):
+    try:
+        return find_marker(api, service, token, t0, t1)
+    except ReaderError as err:
+        say(err)
+        raise
 
 
 def live_events_fn(api, service, log=None):
@@ -114,6 +130,7 @@ def live_events_fn(api, service, log=None):
             raise
     fn.seen_since = seen_since
     fn.count_before = count_before
+    fn.find_marker = lambda token, t0, t1: _marker(api, service, token, t0, t1, say)
     return fn
 
 

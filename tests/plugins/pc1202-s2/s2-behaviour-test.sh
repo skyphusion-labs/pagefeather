@@ -478,6 +478,28 @@ suite_vc() {  # RULING VALS-CLASSES (#1649): one case per tier, the 5 classes th
   done
 }
 
+# ---- RULING PC-CLOCK: the job logs the box clock offset (chronyc tracking) at start; a missing or failing chronyc is a line, never a stop
+run_clock() {  # run_clock <dir> <ok|fail|none>: the REAL clocklog block over a shim chronyc (it answers only `tracking`), run by its OWN `bash -e -o pipefail` (errexit is off inside a subshell tested with ||); prints rc, the clock: lines and the offset line count
+  local w; w=$(mktemp -d "$T/clk.XXXXXX"); mkdir -p "$w/bin"; : > "$w/log"
+  case $2 in
+    ok) printf '#!/bin/bash\n[ "$1" = tracking ] || exit 2\necho "Reference ID    : 0A000001 (ntp.example)"\necho "System time     : 0.000612345 seconds fast of NTP time"\n' > "$w/bin/chronyc";;
+    fail) printf '#!/bin/bash\n[ "$1" = tracking ] || exit 2\necho "506 Cannot talk to daemon"\nexit 1\n' > "$w/bin/chronyc";;
+  esac
+  [ "$2" = none ] || chmod +x "$w/bin/chronyc"
+  printf '#!/bin/bash\necho "State  Recv-Q Send-Q Local Address:Port"\necho "UNCONN 0      0      127.0.0.1:323"\n' > "$w/bin/ss"; chmod +x "$w/bin/ss"
+  local x; for x in date tr grep cat; do ln -s "$(command -v $x)" "$w/bin/$x"; done  # the PATH is ONLY this dir: a chronyc or ss on the machine (the ubuntu-latest runner has both) must not leak into the none case
+  { echo 'set -euo pipefail'; echo "log() { echo \"\$*\" >> \"$w/log\"; }"; extract "$1/pc1202-s2-job.sh" clocklog; echo 'clocklog'
+    echo "echo \"rc=0 lines=\$(grep -c '^clock:' \"$w/log\") offset=\$(grep -c 'seconds fast' \"$w/log\") nochrony=\$(grep -c 'chronyc not found' \"$w/log\") ss=\$(grep -c 'clock: ss -lun' \"$w/log\")\""; } > "$w/run.sh"
+  PATH="$w/bin" /bin/bash "$w/run.sh" 2>/dev/null || echo "STOPPED"
+}
+suite_clock() {  # RULING PC-CLOCK: chronyc tracking at job start; a missing or failing chronyc is a line, never a stop
+  local got
+  got=$(run_clock "$D" ok);   [ "$got" = "rc=0 lines=4 offset=1 nochrony=0 ss=1" ] || echo "FAIL PC-CLOCK: chronyc tracking and ss -lun are not logged at job start: $got"
+  got=$(run_clock "$D" fail); [ "$got" = "rc=0 lines=3 offset=0 nochrony=0 ss=1" ] || echo "FAIL PC-CLOCK: a failing chronyc must be a line, the job goes on: $got"
+  got=$(run_clock "$D" none); [ "$got" = "rc=0 lines=3 offset=0 nochrony=1 ss=1" ] || echo "FAIL PC-CLOCK: no chronyc must be a line, the job goes on: $got"
+  grep -qx 'clocklog' "$D/pc1202-s2-job.sh" || echo "FAIL PC-CLOCK: the job never calls clocklog at its start"
+  grep -q 'apt-get install -yq git chrony ' "$D/pc1202-s2-prep.sh" || echo "FAIL PC-CLOCK: chrony is not in the prep package list"
+}
 suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   local D=$1 k got
   for k in "clean 0" "symlink-first 31" "hardlink-first 31" "outside-first 33" "dotdot-first 32"; do set -- $k
@@ -505,6 +527,7 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   suite_sweep
   suite_cb
   suite_vc
+  suite_clock
 }
 
 out=$(suite "$D"); [ -z "$out" ] && ok "every behaviour check holds on the real scripts (the control run is GREEN)" || bad "$out"
@@ -669,6 +692,12 @@ mutant BM-fail-passes         $J 'snapshot_token 2>/dev/null) || return 1;' 'sna
 mutant BM-class-swapped       $J 'addval operator-token "$v"' 'addval snapshot-token "$v"'
 mutant BM-output-dropped      $J 'v=$(tf_out "$s" wp_salt 2>/dev/null) || return 1; [ -n "$v" ] || return 1; addval wp-salt "$v"' ':'
 mutant BM-early-return        $J 'addval admin-password "$v"' 'addval admin-password "$v"; return 0'
+
+mutant CK-failing-chronyc-stops $J '"clock: $l"; done || true' '"clock: $l"; done'
+mutant CK-wrong-subcommand      $J 'chronyc tracking 2>&1' 'chronyc sources 2>&1'
+mutant CK-not-logged            $J $'# END clocklog\nclocklog\n' $'# END clocklog\n'
+mutant CK-ss-not-logged         $J 'if command -v ss > /dev/null 2>&1; then log "clock: ss -lun:' 'if false; then log "clock: ss -lun:'
+mutant CK-chrony-not-installed  pc1202-s2-prep.sh 'apt-get install -yq git chrony ' 'apt-get install -yq git '
 
 echo "$fails failing check(s)"
 exit $((fails > 0))
