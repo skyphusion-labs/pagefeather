@@ -26,6 +26,8 @@ import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScri
 import { updateSite, readSite } from './registry.mjs';
 import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
+import { versionsFlagOn } from './hyperdrive-gate.mjs';
+import { checkSite, formatCheck } from './site-check.mjs';
 
 // genSecret lives in shared.mjs (the Worker uses it too); re-export so the CLI
 // surface and cli-test are unchanged.
@@ -586,6 +588,19 @@ async function main() {
   const cfg = await buildCfg(parsed, env);
   const r = await provisionSite(ctx, cfg);
   console.log(JSON.stringify({ provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname }, null, 2));
+  // psi1205 (pagefeather#1723): judge a new approach A site as the operator and as a visitor before calling it done. The
+  // report goes to stderr (stdout stays the JSON above); a red check exits 1 and leaves the site (a remove is the operator's call).
+  if (cfg.kind === 'a') {
+    if (env.POST_CHECK === '0') { console.error('site check: SKIPPED (POST_CHECK=0)'); return; }
+    const ci = Boolean(env.CI || env.GITHUB_ACTIONS);
+    const check = await checkSite({
+      origin: `https://${cfg.hostname}`, token: cfg.secrets && cfg.secrets.SPIKE_TOKEN, kind: 'a',
+      woo: env.WOO_ACTIVE === '1' ? true : env.WOO_ACTIVE === '0' ? false : undefined,
+      versionsOn: versionsFlagOn(cfg.resourceBindings), waitMs: Number(env.POST_CHECK_WAIT_S || 90) * 1000, withholdFirstFailure: ci,
+    });
+    console.error(formatCheck(check));
+    if (!check.ok) { console.error(`site add ${r.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause, then run: SPIKE_TOKEN=... deploy/doctor --check https://${cfg.hostname}`); process.exitCode = 1; }
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

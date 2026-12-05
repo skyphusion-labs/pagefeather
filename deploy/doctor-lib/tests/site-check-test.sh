@@ -1,0 +1,182 @@
+#!/bin/bash
+# Test of deploy/doctor --check (deploy/doctor-lib/site-check.sh, pagefeather#1723) against a FAKE curl and a FAKE python3.
+#   deploy/doctor-lib/tests/site-check-test.sh [site-check.sh to test]
+# The fakes sit first on PATH. The fake curl logs its argument list and the config it read on stdin, and answers per
+# scenario (FAKE_SCN). The fake python3 logs its argument list and runs the real one. The worlds:
+#   good            every check passes                          -> exit 0
+#   failures2       operator / answers x-d1-failures 2          -> red
+#   bypass2         the second guest GET is BYPASS              -> red
+#   notable         OBJECT_CACHE_VERSIONS on, no table, no fail-safe header -> red (before #1720)
+#   notable_hdr     the same, with x-oc-versions: no-table      -> exit 0 and a WARN (after #1720)
+#   tableincomplete table true, complete false (with the header)-> red (before and after #1720)
+#   nohdr           no x-d1-failures header                      -> red (fail closed)
+#   s500, redirect, timeout, badjson                            -> red (fail closed)
+# The token rules (ernst-psi1205 on pagefeather#1725, #1723 MUST 1 to 5) are asserted on the logs of every run.
+# Needs bash, python3. Exits 0 only when every case holds. A mutation of each guard is run by site-check-mutations.sh.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+SUT=${1:-$HERE/../site-check.sh}
+T=$(mktemp -d "${TMPDIR:-/tmp}/site-check-test.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+REAL_PY=$(command -v python3)
+fails=0
+check() { if [ "$2" = "$3" ]; then printf '%s\n' "PASS $1"; else printf '%s\n' "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
+has() { grep -qF -- "$2" "$3" && echo yes || echo no; } # has <label> <fixed text> <file>
+
+mkdir -p "$T/bin"
+cat > "$T/bin/curl" << 'FAKE'
+#!/bin/bash
+# fake curl: logs, answers by scenario. Only the options site-check.sh uses.
+printf '%s\n' "$*" >> "$FAKE_DIR/curl.args"
+hf=""; of=""; fmt=""; kcfg=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -K) kcfg=$2; shift 2 ;;
+    -m|-A) shift 2 ;;
+    -D) hf=$2; shift 2 ;;
+    -o) of=$2; shift 2 ;;
+    -w) fmt=$2; shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+op=0
+if [ "$kcfg" = - ]; then op=1; cat > "$FAKE_DIR/curl.stdin.$$"; cat "$FAKE_DIR/curl.stdin.$$" >> "$FAKE_DIR/curl.stdins"; rm -f "$FAKE_DIR/curl.stdin.$$"; fi
+path=${url#*://}; path=/${path#*/}
+printf '%s %s\n' "$([ "$op" = 1 ] && echo op || echo guest)" "$path" >> "$FAKE_DIR/curl.reqs"
+code=200; hdrs=""; body=""
+n=0
+if [ "$op" = 0 ]; then
+  key=$(printf '%s' "$path" | tr -c 'A-Za-z0-9' _)
+  n=$(cat "$FAKE_DIR/n.$key" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_DIR/n.$key"
+fi
+case "$path" in
+  /wp-json/wc/store/v1/products*)
+    body='[{"id":7,"permalink":"https://evil.example/product/hoodie/"}]' ;;
+  /_ocversions)
+    case "$FAKE_SCN" in
+      notable|notable_hdr) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false}' ;;
+      tableincomplete) body='{"ok":true,"table":true,"triggers":["a"],"versions":{"posts":1},"complete":false}' ;;
+      badjson) body='<html>not json' ;;
+      *) body='{"ok":true,"table":true,"triggers":["a","b","c"],"versions":{"posts":1},"complete":true}' ;;
+    esac ;;
+  *)
+    if [ "$op" = 1 ]; then
+      hdrs="x-d1-failures: 0"
+      case "$FAKE_SCN" in
+        failures2) [ "$path" = / ] && hdrs="x-d1-failures: 2
+x-d1-first-failure: Table 'ggc.wp_skyph_cache_versions' doesn't exist (errno 1146) | SELECT grp, v FROM wp_skyph_cache_versions WHERE site = 'customer-secret-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" ;;
+        nohdr) [ "$path" = / ] && hdrs="" ;;
+        s500) [ "$path" = / ] && code=500 ;;
+        redirect) [ "$path" = / ] && { code=301; hdrs="location: https://other.example/shop"; } ;;
+        notable_hdr) hdrs="x-d1-failures: 0
+x-oc-versions: no-table" ;;
+      esac
+    else
+      st=MISS; [ "$n" -ge 2 ] && st=HIT
+      [ "$FAKE_SCN" = bypass2 ] && st=BYPASS
+      hdrs="cf-cache-status: $st
+cache-control: private, no-store"
+    fi
+esac
+[ -n "$hf" ] && printf 'HTTP/2 %s\r\n%s\r\n\r\n' "$code" "$(printf '%s' "$hdrs" | sed 's/$/\r/')" > "$hf"
+[ -n "$of" ] && printf '%s' "$body" > "$of"
+[ "$fmt" = '%{http_code}' ] && printf '%s' "$code"
+# a timeout: curl answers what it had (a 200 and good headers) and exits 28; only the exit status says it failed
+[ "$FAKE_SCN" = timeout ] && [ "$op" = 1 ] && exit 28
+exit 0
+FAKE
+cat > "$T/bin/python3" << 'FAKE'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_DIR/python.args"
+exec "$REAL_PY" "$@"
+FAKE
+chmod 755 "$T/bin/curl" "$T/bin/python3"
+
+TOK="tok1723test${RANDOM}${RANDOM}"
+# run <scenario> [env assignments...]: stdout+stderr in $T/out, exit code in $rc, logs fresh.
+run() {
+  local scn=$1; shift
+  export FAKE_DIR="$T/fake.$scn"
+  rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"
+  : > "$FAKE_DIR/curl.args"; : > "$FAKE_DIR/python.args"; : > "$FAKE_DIR/curl.stdins"; : > "$FAKE_DIR/curl.reqs"
+  env FAKE_SCN="$scn" FAKE_DIR="$FAKE_DIR" REAL_PY="$REAL_PY" PATH="$T/bin:$PATH" SITE_CHECK_SETTLE_S=0 \
+    SPIKE_TOKEN="$TOK" CHECK_KIND=a "$@" /bin/bash "$SUT" https://shop.example > "$T/out.$scn" 2>&1
+  rc=$?
+}
+# The rules that hold in EVERY world.
+rules() { # <scn>
+  local d="$T/fake.$1" o="$T/out.$1"
+  check "$1: the token is in no curl argument" "$(has x "$TOK" "$d/curl.args")" no
+  check "$1: the token is in no python3 argument" "$(has x "$TOK" "$d/python.args")" no
+  check "$1: the token is not in the output" "$(has x "$TOK" "$o")" no
+  check "$1: no curl call follows a redirect (no -L, no --location)" "$(grep -Eq -- '(^| )(-L|--location|-[A-Za-z]*L[A-Za-z]*)( |$)' "$d/curl.args" && echo yes || echo no)" no
+  check "$1: the token went to curl on stdin (-K -)" "$(has x "x-spike-token: $TOK" "$d/curl.stdins")" yes
+  check "$1: every operator request carried -K -, no guest request did (guest requests carry no token)" "$(awk '/^op /{o++} END{print o+0}' "$d/curl.reqs")/$(grep -c -- '-K -' "$d/curl.args")" "$(awk '/^op /{o++} END{print o+0}' "$d/curl.reqs")/$(awk '/^op /{o++} END{print o+0}' "$d/curl.reqs")"
+  check "$1: no request went to another host" "$(grep -c 'other.example\|evil.example' "$d/curl.args")" 0
+}
+
+run good; rules good
+check "good: exit 0" "$rc" 0
+check "good: names a pass" "$(has x 'site check: passed' "$T/out.good")" yes
+check "good: the product page came from the Store API, as a path on the named origin" "$(has x 'guest GET /product/hoodie/: second answer cf-cache-status HIT' "$T/out.good")" yes
+check "good: a guest page was fetched twice (first, then the second)" "$(grep -c '^guest /shop/$' "$T/fake.good/curl.reqs")" 2
+
+run failures2; rules failures2
+check "failures2: red" "$rc" 1
+check "failures2: names x-d1-failures 2" "$(has x 'x-d1-failures is 2' "$T/out.failures2")" yes
+check "failures2: prints the error number" "$(has x 'errno 1146' "$T/out.failures2")" yes
+check "failures2: the first failure is cut to 120 characters" "$(grep 'first failure' "$T/out.failures2" | grep -c 'AAAAAAAAAAAAAAAAAAAA')" 0
+check "failures2: says the line can hold site data" "$(has x 'can hold site data' "$T/out.failures2")" yes
+run failures2 CI=true; rules failures2
+check "failures2 under CI: red" "$rc" 1
+check "failures2 under CI: the first failure is withheld" "$(has x 'withheld' "$T/out.failures2")" yes
+check "failures2 under CI: no SQL text in the output" "$(has x 'SELECT grp' "$T/out.failures2")" no
+
+run bypass2; rules bypass2
+check "bypass2: red" "$rc" 1
+check "bypass2: names the status" "$(has x 'cf-cache-status [BYPASS]' "$T/out.bypass2")" yes
+
+run notable; rules notable
+check "notable: red (versions on, no table, no fail-safe header)" "$rc" 1
+run notable OBJECT_CACHE_VERSIONS=0; rules notable
+check "notable with OBJECT_CACHE_VERSIONS=0: not red" "$rc" 0
+
+run notable_hdr; rules notable_hdr
+check "notable_hdr: exit 0 (the fail-safe)" "$rc" 0
+check "notable_hdr: a WARN says options stay per request" "$(has x 'WARN  /_ocversions' "$T/out.notable_hdr")" yes
+
+run tableincomplete; rules tableincomplete
+check "tableincomplete: red" "$rc" 1
+check "tableincomplete: names table true, complete false" "$(has x 'table true, complete false' "$T/out.tableincomplete")" yes
+run tableincomplete OBJECT_CACHE_VERSIONS=0; rules tableincomplete
+check "tableincomplete with the flag off: still red (a bad state either way)" "$rc" 1
+
+run nohdr; rules nohdr
+check "nohdr: red (fail closed on a missing header)" "$rc" 1
+run s500; rules s500
+check "s500: red (fail closed on a non-200)" "$rc" 1
+run redirect; rules redirect
+check "redirect: red" "$rc" 1
+check "redirect: names the Location host" "$(has x 'other.example' "$T/out.redirect")" yes
+run timeout; rules timeout
+check "timeout: red (fail closed)" "$rc" 1
+run badjson; rules badjson
+check "badjson: red (the body does not parse)" "$rc" 1
+
+run good CHECK_KIND=b-dosql; check "b-dosql: no /_ocversions read, exit 0" "$rc/$(grep -c '_ocversions' "$T/fake.good/curl.reqs")" "0/0"
+run good WOO_ACTIVE=0; check "WOO_ACTIVE=0: only / is checked" "$(grep -c '^op ' "$T/fake.good/curl.reqs")" 2
+check "WOO_ACTIVE=0: exit 0" "$rc" 0
+
+# usage and the token's own guards
+env -u SPIKE_TOKEN PATH="$T/bin:$PATH" /bin/bash "$SUT" https://shop.example >/dev/null 2>&1; check "no SPIKE_TOKEN: exit 2" "$?" 2
+SPIKE_TOKEN='a"b' PATH="$T/bin:$PATH" /bin/bash "$SUT" https://shop.example >/dev/null 2>&1; check "a token with a quote is refused (exit 2)" "$?" 2
+SPIKE_TOKEN="$TOK" PATH="$T/bin:$PATH" /bin/bash "$SUT" https://shop.example/path >/dev/null 2>&1; check "an origin with a path is refused (exit 2)" "$?" 2
+# the doctor entry point routes --check
+export FAKE_DIR="$T/fake.good" FAKE_SCN=good REAL_PY
+SPIKE_TOKEN="$TOK" CHECK_KIND=a PATH="$T/bin:$PATH" SITE_CHECK_SETTLE_S=0 /bin/bash "$HERE/../../doctor" --check https://shop.example >/dev/null 2>&1; check "deploy/doctor --check routes to the check (exit 0)" "$?" 0
+# no temp dir left behind
+check "no pf-sitecheck dir is left in TMPDIR" "$(ls -d "${TMPDIR:-/tmp}"/pf-sitecheck.* 2>/dev/null | wc -l | tr -d ' ')" 0
+
+printf '%s\n' "$fails failing case(s)"
+exit "$fails"

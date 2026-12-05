@@ -1,0 +1,51 @@
+#!/bin/bash
+# Mutation run of deploy/doctor-lib/site-check.sh (pagefeather#1723): each guard is broken in a COPY, the copy is
+# proved to differ from the original (the edit LOADED), and site-check-test.sh run against it must go RED. The
+# original is run before and after and must be green (restored). Exit 0 only when every mutant is killed.
+#   deploy/doctor-lib/tests/site-check-mutations.sh
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC=$HERE/../site-check.sh
+T=$(mktemp -d "${TMPDIR:-/tmp}/site-check-mut.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+bad=0
+base() { /bin/bash "$HERE/site-check-test.sh" "$SRC" > "$T/base.$1" 2>&1; }
+base before; rc=$?
+if [ "$rc" != 0 ]; then echo "FAIL the original is not green before the mutations"; tail -5 "$T/base.before"; exit 1; fi
+echo "PASS the original is green before the mutations"
+n=0
+mutate() { # <name> <old> <new>: python3 replaces exactly one occurrence
+  n=$((n + 1))
+  local f=$T/m$n.sh
+  python3 -I - "$SRC" "$f" "$2" "$3" << 'PY' || { echo "FAIL $1: the mutation did not apply (the text to break is not in site-check.sh once)"; bad=$((bad + 1)); return; }
+import sys
+src, dst, old, new = sys.argv[1:5]
+s = open(src).read()
+if s.count(old) != 1:
+    raise SystemExit(1)
+open(dst, "w").write(s.replace(old, new))
+PY
+  if cmp -s "$SRC" "$f"; then echo "FAIL $1: the copy equals the original (the edit did not load)"; bad=$((bad + 1)); return; fi
+  /bin/bash "$HERE/site-check-test.sh" "$f" > "$T/out.$n" 2>&1
+  if [ $? != 0 ]; then echo "PASS $1: red ($(grep -c '^FAIL' "$T/out.$n") case(s))"; else echo "FAIL $1: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
+}
+mutate "token on argv (-H)" "printf 'header = \"x-spike-token: %s\"\\n' \"\$TOK\" | curl -s -K - -m" 'curl -s -H "x-spike-token: $TOK" -m'
+mutate "operator follows redirects (-L)" 'curl -s -K - -m' 'curl -s -L -K - -m'
+mutate "failures other than 0 pass" 'if [ "$f" != 0 ]; then' 'if [ "$f" = never ]; then'
+mutate "a missing x-d1-failures header passes" 'if ! f=$(hdr x-d1-failures); then fail' 'f=$(hdr x-d1-failures || echo 0); if false; then fail'
+mutate "a non-200 operator answer passes" 'if [ "$code" != 200 ]; then why_not_200 "operator GET $1" "$code"; return; fi' 'if false; then why_not_200 "operator GET $1" "$code"; return; fi'
+mutate "a timeout passes" '"$ORIGIN$2") || code=000
+  else' '"$ORIGIN$2") || code=200
+  else'
+mutate "a guest request carries the token" 'code=$(curl -s -m "$T"' 'code=$(printf '"'"'header = "x-spike-token: %s"\n'"'"' "$TOK" | curl -s -K - -m "$T"'
+mutate "any second guest answer passes (no HIT needed)" 'HIT) pass "guest GET' '*) pass "guest GET'
+mutate "table true, complete false passes" 'TF) fail' 'TF) warn'
+mutate "no table passes without the fail-safe header" 'else fail "/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false)' 'else warn "/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false)'
+mutate "an unparsed /_ocversions body passes" 'bad) fail' 'bad) pass'
+mutate "the first failure is not cut to 120 characters" ' | cut -c1-120)"' ')"'
+mutate "the first failure is printed under CI" 'if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then' 'if false; then'
+mutate "the token is passed to python3" ')'"'"' < "$W/b") || st=bad' ')'"'"' "$TOK" < "$W/b") || st=bad'
+base after; rc=$?
+if [ "$rc" != 0 ]; then echo "FAIL the original is not green after the mutations (restore)"; bad=$((bad + 1)); else echo "PASS the original is green after the mutations (restored)"; fi
+echo "$n mutants, $bad problem(s)"
+exit "$bad"

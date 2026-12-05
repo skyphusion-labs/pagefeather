@@ -402,4 +402,20 @@ CLOUDFLARE_API_TOKEN=... ACCOUNT_ID=... deploy/doctor <site> [--hours 24] [--ser
 - It never prints a query string, SQL text, a client IP or a token. It warns when the site's logs do not hide query strings.
 - Exit status: 0 no failures found, 1 problems found, 3 cannot see the site, cannot count failures, or a read failed, 2 a usage error.
 
+### The post-install check: `deploy/doctor --check <origin>` (#1723)
+
+A new or updated site is judged as the operator and as a visitor before it is called done. Three checks, each fail closed (a missing header, a non-200, a timeout or a body that does not parse is red):
+
+1. The operator GETs `/`, `/shop/` (when WooCommerce is on) and one product page. `x-d1-failures` must be `0`. A red check prints the error number and the first 120 characters of `x-d1-first-failure`. That text can hold site data: it is not for `docs/results.md` or an issue, and it is left out when `CI` is set.
+2. A guest GETs each page twice. The second answer must be `cf-cache-status: HIT`. A `BYPASS` names the page as not edge-cached; read check 1 for the cause (a failed statement is never cached, #766).
+3. Approach A: `/_ocversions`. With `OBJECT_CACHE_VERSIONS` on (the default on kind a), a missing table is red, unless the Worker answers `x-oc-versions: no-table` (the #1720 fail-safe), which is a warning. A table with a missing trigger is red always.
+
+```
+SPIKE_TOKEN=<the site operator token> [CHECK_KIND=a|b-dosql] [WOO_ACTIVE=0|1] [OBJECT_CACHE_VERSIONS=0|1] deploy/doctor --check https://site.example
+```
+
+The token is one environment variable of that one process. It is never an argument (curl gets it by `-K` on stdin), no request that carries it follows a redirect, and the origin is the one you name, never one read from a reply. Exit 0: passed. 1: a check failed. 2: usage.
+
+Where it runs: the end of `deploy/wfp/site add` and `site update` (a red check fails the command, the site stays as it is; `POST_CHECK=0` skips it and says so), and `deploy/provision/cli.mjs add --kind a` (`deploy/provision/site-check.mjs`, the same checks in node; the report goes to stderr; `POST_CHECK=0` skips it). The one-click manager (a Worker) does not run it: a Worker cannot judge its own edge cache from inside the request, so it needs a screen of its own (pagefeather#1734). Tests: `deploy/doctor-lib/tests/site-check-test.sh`, `site-check-mutations.sh` and `deploy/provision/tests/site-check-test.mjs`.
+
 The facts are in `deploy/doctor-lib/facts.py`. The wording is a first draft in `deploy/doctor-lib/words.py`; new wording goes there only. Test: `python3 -I deploy/doctor-lib/tests/doctor-test.py`.

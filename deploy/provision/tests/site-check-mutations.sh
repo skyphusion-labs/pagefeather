@@ -1,0 +1,42 @@
+#!/bin/bash
+# Mutation run of deploy/provision/site-check.mjs (pagefeather#1723): each guard is broken in a COPY, the copy is proved to
+# differ from the original (the edit LOADED), and site-check-test.mjs run against it must go RED. The original is run before
+# and after and must be green (restored). Exit 0 only when every mutant is killed.
+#   deploy/provision/tests/site-check-mutations.sh
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC=$HERE/../site-check.mjs
+T=$(mktemp -d "${TMPDIR:-/tmp}/site-check-mjs-mut.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+bad=0; n=0
+node "$HERE/site-check-test.mjs" "$SRC" > "$T/before" 2>&1 || { echo "FAIL the original is not green before the mutations"; tail -3 "$T/before"; exit 1; }
+echo "PASS the original is green before the mutations"
+mutate() { # <name> <old> <new>
+  n=$((n + 1))
+  local f=$T/m$n.mjs
+  python3 -I - "$SRC" "$f" "$2" "$3" << 'PY' || { echo "FAIL $1: the mutation did not apply (the text to break is not in site-check.mjs once)"; bad=$((bad + 1)); return; }
+import sys
+src, dst, old, new = sys.argv[1:5]
+s = open(src).read()
+if s.count(old) != 1:
+    raise SystemExit(1)
+open(dst, "w").write(s.replace(old, new))
+PY
+  if cmp -s "$SRC" "$f"; then echo "FAIL $1: the copy equals the original"; bad=$((bad + 1)); return; fi
+  node "$HERE/site-check-test.mjs" "$f" > "$T/out.$n" 2>&1
+  if [ $? != 0 ]; then echo "PASS $1: red ($(grep -c '^FAIL' "$T/out.$n") case(s))"; else echo "FAIL $1: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
+}
+mutate "token in the URL" 'await fetchImpl(origin + path, {' "await fetchImpl(origin + path + (mode === 'op' ? (path.includes('?') ? '&' : '?') + 't=' + token : ''), {"
+mutate "a request follows redirects" "method: 'GET', redirect: 'manual'" "method: 'GET', redirect: 'follow'"
+mutate "a guest request carries the token" "headers: mode === 'op' ? {" "headers: true ? {"
+mutate "failures other than 0 pass" "if (f !== '0') {" "if (f === 'never') {"
+mutate "a missing x-d1-failures header passes" "const f = r.h.get('x-d1-failures');" "const f = r.h.get('x-d1-failures') ?? '0';"
+mutate "a non-200 operator answer passes" 'if (r.status !== 200) { notOk(`operator GET ${p}`, r); continue; }' 'if (false) { notOk(`operator GET ${p}`, r); continue; }'
+mutate "any second guest answer passes" "if (st && st.toUpperCase() === 'HIT')" 'if (true)'
+mutate "table true, complete false passes" "else if (d.table) fail('/_ocversions: table true" "else if (d.table) add('WARN', '/_ocversions: table true"
+mutate "no table passes without the fail-safe header" "else fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete" "else add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete"
+mutate "the first failure is not cut" 'first.slice(0, 120)' 'first'
+mutate "the first failure is printed under CI" 'if (withholdFirstFailure)' 'if (false)'
+node "$HERE/site-check-test.mjs" "$SRC" > "$T/after" 2>&1 && echo "PASS the original is green after the mutations (restored)" || { echo "FAIL the original is not green after the mutations"; bad=$((bad + 1)); }
+echo "$n mutants, $bad problem(s)"
+exit "$bad"

@@ -1,0 +1,143 @@
+// The post-install check of one site (psi1205, pagefeather#1723), the node twin of deploy/doctor-lib/site-check.sh.
+// The same three checks, the same rules, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does
+// not parse is red, never green):
+//   1. operator GET of /, /shop/ (WooCommerce on) and one product page: x-d1-failures must be 0.
+//   2. guest GET of each, twice: the second must answer cf-cache-status HIT.
+//   3. approach A: /_ocversions. OBJECT_CACHE_VERSIONS on and the table not complete is red. No table, with the Worker
+//      answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN. Table true with a missing trigger is red always.
+// The token lives in memory and goes only in the x-spike-token header of an operator request. It is never in the result,
+// in a URL or in a log line. No request that carries it follows a redirect (redirect: 'manual'); a 3xx is red and names
+// the Location host. The origin is the caller's, never one read from a reply (the product page is only a PATH).
+// x-d1-first-failure holds SQL text, which can hold site data: it is cut to the error number and 120 characters, and it is
+// left out when withholdFirstFailure is true (CI). It never goes into docs/results.md.
+// Runs in node and in a Worker (fetch and AbortSignal only). The one-click flow does not call it yet (see the PR).
+const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
+const TOKEN_RE = /^[A-Za-z0-9._~+/=-]+$/;
+const PRODUCT_PATH_RE = /^\/[A-Za-z0-9._~%/-]*$/;
+
+export async function checkSite({
+  origin, token, kind = 'a', woo, versionsOn = true, fetchImpl = fetch,
+  timeoutMs = 60000, settleMs = 2000, waitMs = 0, retryMs = 3000, withholdFirstFailure = false,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+}) {
+  const results = [];
+  const add = (level, text) => results.push({ level, text });
+  const fail = (t) => add('FAIL', t);
+  if (typeof origin !== 'string' || !ORIGIN_RE.test(origin)) throw new Error('checkSite: the origin is a scheme and a host only (https://host[:port])');
+  if (typeof token !== 'string' || !token || !TOKEN_RE.test(token)) throw new Error('checkSite: no usable operator token (A-Za-z0-9._~+/=-)');
+  if (kind !== 'a' && kind !== 'b-dosql') throw new Error('checkSite: kind is a or b-dosql');
+
+  // One request. Never follows a redirect. A transport failure or a timeout is status 0.
+  const get = async (mode, path) => {
+    try {
+      const res = await fetchImpl(origin + path, {
+        method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+        headers: mode === 'op' ? { 'x-spike-token': token, 'user-agent': 'pagefeather-site-check/1' } : { 'user-agent': 'pagefeather-site-check/1' },
+      });
+      const text = await res.text();
+      return { status: res.status, h: res.headers, text };
+    } catch { return { status: 0, h: new Headers(), text: '' }; }
+  };
+  const notOk = (label, r) => {
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.h.get('location') || '';
+      const host = loc.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '');
+      fail(`${label}: HTTP ${r.status}, a redirect to host [${host || 'none'}]; the check never follows one with the token`);
+    } else if (r.status === 0) fail(`${label}: no answer within ${Math.round(timeoutMs / 1000)}s (a timeout or a connection failure)`);
+    else fail(`${label}: HTTP ${r.status}, not 200`);
+  };
+
+  // A new site's hostname can need a moment: wait for / to answer 200 before judging anything.
+  if (waitMs > 0) {
+    const until = Date.now() + waitMs;
+    for (;;) {
+      const r = await get('guest', '/');
+      if (r.status === 200 || Date.now() >= until) break;
+      await sleep(retryMs);
+    }
+  }
+
+  let paths = ['/'];
+  let wooOn = woo;
+  let product = '';
+  if (wooOn !== false) {
+    const r = await get('guest', '/wp-json/wc/store/v1/products?per_page=1');
+    if (wooOn === undefined || wooOn === null) {
+      if (r.status === 200) wooOn = true;
+      else if (r.status === 404) wooOn = false;
+      else { fail(`WooCommerce detection: GET /wp-json/wc/store/v1/products answered [${r.status}], neither 200 nor 404; say which with woo`); wooOn = false; }
+    }
+    if (wooOn) {
+      paths = ['/', '/shop/'];
+      if (r.status !== 200) fail(`product page: GET /wp-json/wc/store/v1/products answered [${r.status}] (WooCommerce is on); no product page to check`);
+      else {
+        let permalink = '';
+        try { const d = JSON.parse(r.text); permalink = Array.isArray(d) && d[0] && typeof d[0].permalink === 'string' ? d[0].permalink : ''; }
+        catch { fail('product page: the Store API answer did not parse (fail closed)'); permalink = null; }
+        if (permalink !== null) {
+          // Only the PATH of the permalink: the origin is the one the caller named.
+          const m = /^https?:\/\/[^/]+(\/[^?#]*)?$/.exec(permalink);
+          product = m ? (m[1] || '') : '';
+          if (product && PRODUCT_PATH_RE.test(product)) paths.push(product);
+          else add('WARN', 'product page: the store has no product with a usable permalink, so none was checked');
+        }
+      }
+    }
+  }
+
+  let noTable = false;
+  for (const p of paths) {
+    const r = await get('op', p);
+    if (r.status !== 200) { notOk(`operator GET ${p}`, r); continue; }
+    const f = r.h.get('x-d1-failures');
+    if (f === null) { fail(`operator GET ${p}: no x-d1-failures header (the answer cannot be judged; fail closed)`); continue; }
+    if (!/^[0-9]+$/.test(f)) { fail(`operator GET ${p}: x-d1-failures is [${f}], not a number`); continue; }
+    if (f !== '0') {
+      fail(`operator GET ${p}: x-d1-failures is ${f}`);
+      const first = r.h.get('x-d1-first-failure');
+      if (first !== null) {
+        if (withholdFirstFailure) add('NOTE', 'first failure: withheld (CI is set; it can hold site data)');
+        else {
+          const en = /errno[ =:]*([0-9]+)/.exec(first);
+          add('NOTE', `first failure${en ? ` (errno ${en[1]})` : ''}: ${first.slice(0, 120)}`);
+          add('NOTE', '(this can hold site data: do not paste it into docs/results.md or an issue)');
+        }
+      }
+      continue;
+    }
+    add('PASS', `operator GET ${p}: x-d1-failures 0`);
+    if (r.h.get('x-oc-versions') === 'no-table') noTable = true;
+  }
+
+  for (const p of paths) {
+    const r1 = await get('guest', p);
+    if (r1.status !== 200) { notOk(`guest GET ${p} (first)`, r1); continue; }
+    if (settleMs > 0) await sleep(settleMs);
+    const r2 = await get('guest', p);
+    if (r2.status !== 200) { notOk(`guest GET ${p} (second)`, r2); continue; }
+    const st = r2.h.get('cf-cache-status');
+    if (st && st.toUpperCase() === 'HIT') add('PASS', `guest GET ${p}: second answer cf-cache-status HIT`);
+    else fail(`guest GET ${p}: second answer is not a HIT (cf-cache-status [${st || 'absent'}], cache-control [${r2.h.get('cache-control') || 'absent'}]); the page is not edge-cached. Read x-d1-failures as the operator for the cause`);
+  }
+
+  if (kind === 'a') {
+    const r = await get('op', '/_ocversions');
+    if (r.status !== 200) notOk('operator GET /_ocversions', r);
+    else {
+      let d = null;
+      try { d = JSON.parse(r.text); } catch { /* fail closed below */ }
+      if (!d || d.ok !== true || typeof d.table !== 'boolean' || typeof d.complete !== 'boolean') fail('/_ocversions: the answer did not parse as {ok:true, table, complete} (fail closed)');
+      else if (d.table && d.complete) add('PASS', '/_ocversions: the versions table and its triggers are complete');
+      else if (d.table) fail('/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options');
+      else if (!versionsOn) add('PASS', '/_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)');
+      else if (noTable) add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe)');
+      else fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached');
+    }
+  } else add('SKIP', `/_ocversions: kind ${kind} has no versions table`);
+
+  return { ok: !results.some((x) => x.level === 'FAIL'), results };
+}
+
+export function formatCheck(r) {
+  return r.results.map((x) => (x.level === 'NOTE' ? `      ${x.text}` : `${x.level.padEnd(4)}  ${x.text}`)).join('\n') + `\nsite check: ${r.ok ? 'passed' : 'FAILED'}`;
+}

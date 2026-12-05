@@ -50,6 +50,14 @@ has_ws() { list_sites | grep -qx "$1"; }
 # render-conf.sh reads Terraform outputs by this name (site.sh defines the same one).
 # A kind a update uses it for the recorded Hyperdrive id and the object cache id.
 out() { tfr site output -raw "$1"; }
+# psi1205 (pagefeather#1723): the post-install check, deploy/doctor --check (operator x-d1-failures, a guest cache HIT on the
+# second GET, /_ocversions). post_check <origin> <kind a|b-dosql> <token>. The token goes to the check in ONE environment
+# variable of that one process, never an argument. POST_CHECK=0 skips it, says so, and is the only way to.
+post_check() {
+  if [ "${POST_CHECK:-1}" = 0 ]; then echo "site ${s:-}: the post-install check is SKIPPED (POST_CHECK=0)"; return 0; fi
+  SPIKE_TOKEN=$3 CHECK_KIND=$2 WOO_ACTIVE="$(case "${WOO_ACTIVE:-}" in 0|1) echo "$WOO_ACTIVE" ;; esac)" \
+    OBJECT_CACHE_VERSIONS="${OBJECT_CACHE_VERSIONS:-1}" "$ROOT/deploy/doctor" --check "$1"
+}
 # The operator's PLACEMENT, before a kind a update assigns PLACEMENT for one site (#1502).
 WFP_PLACEMENT_RUN=${PLACEMENT-}
 # The operator's MySQL host and port, before one kind a update assigns them (#1502).
@@ -279,6 +287,9 @@ update_one_inner() {
     # The rollback artifact of the build now live (#466), also when the record failed: the code is
     # live either way. Keeps this one and $rollback.
     write_rollback_artifact "$bucket" "$new" "${rollback:-}"
+    # psi1205 (#1723): the new build is live and recorded; judge it as a visitor and as the operator. A red check does not roll
+    # the code back (the cause is usually a setting, not the code) but the update FAILS, so nothing reads it as done.
+    post_check "$ORIGIN" "$SITE_KIND" "$TOK" || { echo "site $s: UPDATED, but the post-install check FAILED (read it above); the new build stays live. Fix the cause and run: SPIKE_TOKEN=... deploy/doctor --check $ORIGIN" >&2; rec_rc=1; }
     return "$rec_rc"
   fi
   if [ "$SITE_KIND" = a ]; then
@@ -567,6 +578,10 @@ if [ "$cmd" = add ]; then
     record_build_inputs "$(media_bucket "$s")" "$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")" "$W" || echo "site $s: ADDED, but its build inputs were NOT recorded (#379): the first update must pass them" >&2
     rm -rf "$W"
   fi
+  # psi1205 (#1723): judge the new site as a visitor and as the operator before calling it done. The site stays (a remove is the
+  # operator's call); the add fails so a script never reads a BYPASS store as installed.
+  tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  post_check "https://$(site_host "$s" "$SUB")" "$SITE_KIND" "$(tfr site output -raw spike_token)" || { echo "site add $s: ADDED, but the post-install check FAILED (read it above). The site is up at https://$(site_host "$s" "$SUB"); fix the cause, then run: SPIKE_TOKEN=... deploy/doctor --check https://$(site_host "$s" "$SUB")" >&2; exit 1; }
   echo "site add $s: done, https://$(site_host "$s" "$SUB")"
 else
   # #1319: every remove checks the kind a parts by name (lib.sh site_footprint), so a config left by a kind a add that

@@ -1,0 +1,185 @@
+#!/bin/bash
+# deploy/doctor --check <origin>   (psi1205, pagefeather#1723)
+# The post-install check of ONE site: the instrument ggc.sh lacked when every page was BYPASS for hours.
+#   SPIKE_TOKEN=<site operator token> [CHECK_KIND=a|b-dosql] [WOO_ACTIVE=0|1] [OBJECT_CACHE_VERSIONS=0|1] \
+#     deploy/doctor --check https://site.example
+# Three checks, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does not parse is red):
+#   1. operator GET of /, /shop/ (WooCommerce active) and one product page: x-d1-failures must be 0.
+#   2. guest GET of each, twice: the second must answer cf-cache-status HIT.
+#   3. kind a: /_ocversions. OBJECT_CACHE_VERSIONS on (the default on kind a) and the table not complete is red.
+#      table false, with the Worker answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN.
+#      table true with a missing trigger is red always.
+# The token: one environment variable for this process (SPIKE_TOKEN), never an argument. It reaches curl through
+# -K on stdin (a printf builtin), is unset before any other child runs, and no request that carries it follows a
+# redirect (no -L). The origin is the one the caller names, never one read from a reply (the product page is a path).
+# x-d1-first-failure holds SQL text, which can hold site data: it is cut to the error number and 120 characters,
+# printed for the operator only, and withheld when CI is set. Never put it in docs/results.md.
+# Exit: 0 every check passed (warnings allowed), 1 a check failed, 2 usage. Runs on macOS /bin/bash 3.2.
+# Test: deploy/doctor-lib/tests/site-check-test.sh (a fake curl and a fake python3, no account).
+set -u
+ORIGIN=${1:-}
+case "$ORIGIN" in
+  http://*|https://*) ;;
+  *) echo "usage: SPIKE_TOKEN=... deploy/doctor --check <origin> (https://host, no path)" >&2; exit 2 ;;
+esac
+case "$ORIGIN" in
+  *[!A-Za-z0-9.:/-]*|*://*/*) echo "check: the origin is a scheme and a host only (https://host[:port])" >&2; exit 2 ;;
+esac
+TOK=${SPIKE_TOKEN:-}
+unset SPIKE_TOKEN
+if [ -z "$TOK" ]; then echo "check: SPIKE_TOKEN is not set (the site's operator token, in the environment of this one process)" >&2; exit 2; fi
+case "$TOK" in
+  *[!A-Za-z0-9._~+/=-]*) echo "check: SPIKE_TOKEN holds a character outside A-Za-z0-9._~+/=- ; refused (it goes into a curl config)" >&2; exit 2 ;;
+esac
+KIND=${CHECK_KIND:-a}
+VERS=${OBJECT_CACHE_VERSIONS:-1}
+case "$KIND" in a|b-dosql) ;; *) echo "check: CHECK_KIND is a or b-dosql" >&2; exit 2 ;; esac
+case "${WOO_ACTIVE:-}" in ""|0|1) ;; *) echo "check: WOO_ACTIVE is 0 or 1" >&2; exit 2 ;; esac
+T=${SITE_CHECK_TIMEOUT_S:-60}
+SETTLE=${SITE_CHECK_SETTLE_S:-2}
+UA=pagefeather-site-check/1
+W=$(mktemp -d "${TMPDIR:-/tmp}/pf-sitecheck.XXXXXX") || exit 2
+chmod 700 "$W"
+trap 'rm -rf "$W"' EXIT
+fails=0
+fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
+pass() { echo "PASS  $*"; }
+warn() { echo "WARN  $*"; }
+
+# fetch op|guest <path>: the status code on stdout; headers in $W/h, body in $W/b. A curl failure is 000.
+fetch() {
+  local code
+  rm -f "$W/h" "$W/b"
+  if [ "$1" = op ]; then
+    code=$(printf 'header = "x-spike-token: %s"\n' "$TOK" | curl -s -K - -m "$T" -A "$UA" -D "$W/h" -o "$W/b" -w '%{http_code}' "$ORIGIN$2") || code=000
+  else
+    code=$(curl -s -m "$T" -A "$UA" -D "$W/h" -o "$W/b" -w '%{http_code}' "$ORIGIN$2") || code=000
+  fi
+  printf '%s' "$code"
+}
+# hdr <name>: the last value of a header in $W/h; exit 1 when the header is absent.
+hdr() {
+  awk -v n="$1" 'BEGIN { n = tolower(n) }
+    { i = index($0, ":"); if (i && tolower(substr($0, 1, i - 1)) == n) { v = substr($0, i + 1); sub(/^[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v); found = 1 } }
+    END { if (found) print v; exit !found }' "$W/h" 2>/dev/null
+}
+# why_not_200 <label> <code>: names the redirect host of a 3xx, never follows it.
+why_not_200() {
+  local loc host
+  case "$2" in
+    3??) loc=$(hdr location) || loc=""
+         host=$(printf '%s' "$loc" | sed -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' -e 's#[/?#].*##')
+         fail "$1: HTTP $2, a redirect to host [${host:-none}]; the check never follows one with the token (the site's recorded host may differ from its siteurl)" ;;
+    000) fail "$1: no answer within ${T}s (a timeout or a connection failure)" ;;
+    *) fail "$1: HTTP $2, not 200" ;;
+  esac
+}
+
+# 1. operator
+op_check() { # path
+  local code f first
+  code=$(fetch op "$1")
+  if [ "$code" != 200 ]; then why_not_200 "operator GET $1" "$code"; return; fi
+  if ! f=$(hdr x-d1-failures); then fail "operator GET $1: no x-d1-failures header (the answer cannot be judged; fail closed)"; return; fi
+  case "$f" in
+    ''|*[!0-9]*) fail "operator GET $1: x-d1-failures is [$f], not a number"; return ;;
+  esac
+  if [ "$f" != 0 ]; then
+    fail "operator GET $1: x-d1-failures is $f"
+    if first=$(hdr x-d1-first-failure); then
+      if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+        echo "      first failure: withheld (CI is set; it can hold site data)"
+      else
+        errno=$(printf '%s' "$first" | sed -n 's/.*errno[ =:]*\([0-9][0-9]*\).*/\1/p' | head -1)
+        echo "      first failure${errno:+ (errno $errno)}: $(printf '%s' "$first" | cut -c1-120)"
+        echo "      (this can hold site data: do not paste it into docs/results.md or an issue)"
+      fi
+    fi
+    return
+  fi
+  pass "operator GET $1: x-d1-failures 0"
+  if nv=$(hdr x-oc-versions); then [ "$nv" = no-table ] && NO_TABLE=1; fi
+}
+# 2. guest, twice
+guest_check() { # path
+  local code st cc
+  code=$(fetch guest "$1")
+  if [ "$code" != 200 ]; then why_not_200 "guest GET $1 (first)" "$code"; return; fi
+  [ "$SETTLE" = 0 ] || sleep "$SETTLE"
+  code=$(fetch guest "$1")
+  if [ "$code" != 200 ]; then why_not_200 "guest GET $1 (second)" "$code"; return; fi
+  st=$(hdr cf-cache-status) || st=""
+  cc=$(hdr cache-control) || cc=""
+  case "$(printf '%s' "$st" | tr a-z A-Z)" in
+    HIT) pass "guest GET $1: second answer cf-cache-status HIT" ;;
+    *) fail "guest GET $1: second answer is not a HIT (cf-cache-status [${st:-absent}], cache-control [${cc:-absent}]); the page is not edge-cached. Read x-d1-failures as the operator (check 1) for the cause" ;;
+  esac
+}
+
+NO_TABLE=0
+paths="/"
+product=""
+woo=${WOO_ACTIVE:-}
+# The Store API is the one read that says whether WooCommerce is on and names a product (as a guest, no token).
+if [ "$woo" != 0 ]; then
+  code=$(fetch guest "/wp-json/wc/store/v1/products?per_page=1")
+  if [ -z "$woo" ]; then
+    case "$code" in
+      200) woo=1 ;;
+      404) woo=0 ;;
+      *) fail "WooCommerce detection: GET /wp-json/wc/store/v1/products answered [$code], neither 200 nor 404; set WOO_ACTIVE=0 or 1 to say which"; woo=0 ;;
+    esac
+  fi
+  if [ "$woo" = 1 ]; then
+    if [ "$code" != 200 ]; then
+      fail "product page: GET /wp-json/wc/store/v1/products answered [$code] (WooCommerce is on); no product page to check"
+    elif product=$(python3 -I -c 'import json, re, sys
+try:
+    d = json.load(sys.stdin)
+    p = d[0]["permalink"] if isinstance(d, list) and d else ""
+except Exception:
+    raise SystemExit(3)
+m = re.match(r"^https?://[^/]+(/[A-Za-z0-9._~%/-]*)?$", p) if isinstance(p, str) else None
+print((m.group(1) or "") if m else "")' < "$W/b"); then
+      # Only the PATH of the permalink is used: the origin is the one the caller named, never one read from a reply.
+      paths="/ /shop/"
+      if [ -n "$product" ]; then paths="$paths $product"; else warn "product page: the store has no product with a usable permalink, so none was checked"; fi
+    else
+      fail "product page: the Store API answer did not parse (fail closed)"
+      paths="/ /shop/"
+    fi
+  fi
+fi
+echo "site check $ORIGIN (kind $KIND, WooCommerce $woo)"
+for p in $paths; do op_check "$p"; done
+for p in $paths; do guest_check "$p"; done
+
+# 3. kind a: the options versions table
+if [ "$KIND" = a ]; then
+  code=$(fetch op "/_ocversions")
+  if [ "$code" != 200 ]; then why_not_200 "operator GET /_ocversions" "$code"
+  else
+    st=$(python3 -I -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+    assert d.get("ok") is True and isinstance(d.get("table"), bool) and isinstance(d.get("complete"), bool)
+except Exception:
+    raise SystemExit(3)
+print(("T" if d["table"] else "F") + ("T" if d["complete"] else "F"))' < "$W/b") || st=bad
+    case "$st" in
+      TT) pass "/_ocversions: the versions table and its triggers are complete" ;;
+      bad) fail "/_ocversions: the answer did not parse as {ok:true, table, complete} (fail closed)" ;;
+      TF) fail "/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options" ;;
+      *) # no table
+         if [ "$VERS" = 0 ]; then pass "/_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)"
+         elif [ "$NO_TABLE" = 1 ]; then warn "/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe). Set OBJECT_CACHE_VERSIONS=0 to say so"
+         else fail "/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached. Set OBJECT_CACHE_VERSIONS=0 or install the table (POST /_ocversions?op=install)"
+         fi ;;
+    esac
+  fi
+else
+  echo "SKIP  /_ocversions: kind $KIND has no versions table"
+fi
+
+if [ "$fails" -gt 0 ]; then echo "site check: FAILED ($fails)"; exit 1; fi
+echo "site check: passed"
