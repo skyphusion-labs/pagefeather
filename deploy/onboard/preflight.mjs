@@ -101,7 +101,7 @@ async function checkPscale({ run, env }) {
 
 // The Cloudflare token verifies, can reach Hyperdrive, and createDatabaseSignature answers. The signature is a
 // signed payload for a LATER `pscale database create`. That asking for one creates nothing is read from the
-// vendor flow, NOT measured. It is never printed. On a real run the create step asks for it once, so the preflight
+// vendor flow at first and has been MEASURED live since (pagefeather#1742, comment 7442019038). It is never printed. On a real run the create step asks for it once, so the preflight
 // does not (withSignature false); --check asks once.
 async function checkCloudflare({ acct, token, fetchImpl }, { withSignature = true } = {}) {
   const ctx = { acct, token, fetchImpl };
@@ -135,7 +135,7 @@ async function checkCloudflare({ acct, token, fetchImpl }, { withSignature = tru
   if (!withSignature) return out;
   try {
     const r = await cfFetch(token, 'POST', `/accounts/${acct}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature`, { fetchImpl });
-    if (r.ok && r.result && r.result.signature) out.push(item('cf-signature', 'pass', 'createDatabaseSignature: answered (it signs a payload for a later create; that it creates nothing is read from the vendor flow, not measured)'));
+    if (r.ok && r.result && r.result.signature) out.push(item('cf-signature', 'pass', 'createDatabaseSignature: answered (it signs a payload for a later create and creates nothing: measured live, pagefeather#1742 comment 7442019038)'));
     else {
       const detail = r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`;
       out.push(item('cf-signature', 'fail', `createDatabaseSignature (Cloudflare Hyperdrive PlanetScale integration) failed: ${detail}`,

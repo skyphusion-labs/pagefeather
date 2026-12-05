@@ -113,12 +113,15 @@ if [ "$CODE_ONLY" = 1 ]; then
 elif [ "$DRY_RUN" = 1 ]; then
   echo "DRY_RUN=1 is for CODE_ONLY=1 only" >&2; exit 2
 fi
+# shellcheck source=SCRIPTDIR/lib/provider.sh
+. "$ROOT/deploy/lib/provider.sh"
+# #1766: variant a with a PlanetScale MYSQL_HOST derives HYPERDRIVE_PROVIDER from the one host table, so the strict-mode
+# sql_mode and OBJECT_CACHE_VERSIONS=0 follow with nothing typed. An explicit provider wins; one that disagrees with the host is refused.
+if [ "$VARIANT" = a ]; then provider_from_host || exit 2; fi
 if [ -n "${HYPERDRIVE_SQL_MODE+x}" ] || [ -n "${HYPERDRIVE_PROVIDER:-}" ]; then
   [ "$VARIANT" = a ] || { echo "HYPERDRIVE_SQL_MODE and HYPERDRIVE_PROVIDER are for variant a only" >&2; exit 2; }
   # #1721: one allowlist of sql_mode names and one provider table (deploy/provision/provider-caps.mjs), the same ones
   # deploy/wfp and aVars read. HYPERDRIVE_PROVIDER=planetscale derives the mode and turns OBJECT_CACHE_VERSIONS off.
-  # shellcheck source=SCRIPTDIR/lib/provider.sh
-  . "$ROOT/deploy/lib/provider.sh"
   provider_apply a || exit 2
 fi
 # The #394 admin fixes for variant a, and the engine pair (deploy/a-settings.sh): checked here,
@@ -207,6 +210,8 @@ fi
 obs_check "$VARIANT" || exit 2
 # #1054: PLACEMENT (variant a's [placement]): checked after the other checks (each refuses first, as its tests pin) and before any step (render-conf.sh placement_check).
 if [ "$VARIANT" = a ]; then
+  # #1766: a PlanetScale direct host gives PLACEMENT from the region table (an explicit PLACEMENT wins).
+  placement_from_host || exit 2
   # shellcheck source=SCRIPTDIR/render-conf.sh
   ( . "$ROOT/deploy/render-conf.sh"; placement_check ) || exit 2
 elif [ -n "${PLACEMENT:-}" ]; then

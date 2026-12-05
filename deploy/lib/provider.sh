@@ -8,7 +8,7 @@
 # exits 0) is a refusal, so none of these fails open. Each returns 2 and says why.
 caps_ask() { # caps_ask <cmd> <arg>: print node's stdout, or return 2
   local cli="$ROOT/deploy/provision/provider-caps-cli.mjs" o
-  o=$(node "$cli" "$1" "$2") || return 2
+  o=$(node "$cli" "$@") || return 2
   [ -n "$o" ] || { echo "provider table: no answer to $1 (empty output from $cli): refused" >&2; return 2; }
   printf '%s' "$o"
 }
@@ -16,6 +16,40 @@ caps_check_mode() { local o; o=$(caps_ask check-mode "$1") || return 2; [ "$o" =
 caps_check_provider() { local o; o=$(caps_ask check-provider "$1") || return 2; [ "$o" = provider-ok ] || { echo "provider table: check-provider gave no positive answer: refused" >&2; return 2; }; }
 caps_mode_for() { local o; o=$(caps_ask mode-for "$1") || return 2; case "$o" in mode:*) printf '%s' "${o#mode:}" ;; *) echo "provider table: mode-for gave no positive answer: refused" >&2; return 2 ;; esac; }
 caps_triggers() { local o; o=$(caps_ask triggers "$1") || return 2; case "$o" in 0|1) printf '%s' "$o" ;; *) echo "provider table: triggers must answer 0 or 1: refused" >&2; return 2 ;; esac; }
+
+# provider_from_host (#1766): the provider of a variant a site from MYSQL_HOST, by the one host table (provider-caps.mjs,
+# an exact `.connect.psdb.cloud` suffix is PlanetScale). With HYPERDRIVE_PROVIDER unset it is derived and printed; an explicit
+# value wins, and one that disagrees with the host is refused (resolveProvider, as deploy/provision/cli.mjs does). A host
+# with no known suffix derives nothing. Exit 2 with the reason on a refusal. Run before provider_apply.
+provider_from_host() {
+  local h=${MYSQL_HOST:-} p=${HYPERDRIVE_PROVIDER:-} o
+  [ -n "$h" ] || return 0
+  if [ -n "$p" ]; then
+    o=$(caps_ask resolve-provider "$p" "$h") || return 2
+    case "$o" in resolved:*) return 0 ;; *) echo "provider table: resolve-provider gave no positive answer: refused" >&2; return 2 ;; esac
+  fi
+  o=$(caps_ask provider-from-host "$h") || return 2
+  case "$o" in
+    host-provider:) return 0 ;;
+    host-provider:*) HYPERDRIVE_PROVIDER=${o#host-provider:}; export HYPERDRIVE_PROVIDER
+      echo "  derived: HYPERDRIVE_PROVIDER=$HYPERDRIVE_PROVIDER (MYSQL_HOST $h is a PlanetScale host)" ;;
+    *) echo "provider table: provider-from-host gave no positive answer: refused" >&2; return 2 ;;
+  esac
+}
+# placement_from_host (#1766): PLACEMENT for a PlanetScale direct host `<region>.connect.psdb.cloud`, from the region table in
+# deploy/onboard/derive.mjs. An explicit PLACEMENT wins. Not a PlanetScale host, or a region not in the table: nothing is set
+# and the caller's own "PLACEMENT is required" message stands (a region not in the table also says why on stderr).
+placement_from_host() {
+  local h=${MYSQL_HOST:-} o rc=0
+  [ -z "${PLACEMENT:-}" ] && [ -n "$h" ] || return 0
+  o=$(node "$ROOT/deploy/onboard/derive-cli.mjs" placement-from-host "$h") || rc=$?
+  case "$rc" in
+    0) [ -n "$o" ] || { echo "derive: placement-from-host gave no answer: refused" >&2; return 2; }
+       PLACEMENT=$o; export PLACEMENT; echo "  derived: PLACEMENT=$PLACEMENT (the PlanetScale region of MYSQL_HOST $h)" ;;
+    3) return 0 ;;
+    *) echo "derive: placement-from-host failed (exit $rc): refused" >&2; return 2 ;;
+  esac
+}
 
 # provider_apply <variant>: check HYPERDRIVE_SQL_MODE, and when HYPERDRIVE_PROVIDER is set derive what the provider
 # needs from the table, for any value the run did not set itself:
