@@ -19,12 +19,13 @@ cat > "$T/bin/mysql" <<'FAKE'
 #!/bin/bash
 printf '%s\n' "$@" > "$FAKE_OUT/argv"
 cfg=""
-for a in "$@"; do case "$a" in --defaults-extra-file=*) cfg=${a#--defaults-extra-file=} ;; esac; done
+for a in "$@"; do case "$a" in --defaults-file=*) cfg=${a#--defaults-file=} ;; esac; done
 if [ -n "$cfg" ] && [ -f "$cfg" ]; then
   python3 -c 'import os,sys,stat; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)), oct(stat.S_IMODE(os.stat(os.path.dirname(sys.argv[1])).st_mode)))' "$cfg" > "$FAKE_OUT/modes"
   cp "$cfg" "$FAKE_OUT/cfg-copy"; echo "$cfg" > "$FAKE_OUT/cfg-path"
 fi
 cat > "$FAKE_OUT/stdin"
+if [ -n "${FAKE_HANG:-}" ]; then : > "$FAKE_OUT/hanging"; sleep 30; fi
 echo called >> "$FAKE_OUT/calls"
 exit "${FAKE_RC:-0}"
 FAKE
@@ -43,11 +44,13 @@ check "client load succeeds with a fake mysql" "$rc" 0
 check "mysql was called once" "$(wc -l < "$T/calls" | tr -d ' ')" 1
 check "the password is on no argv" "$(grep -cF -e 'pw-Z9' -e 'secret' "$T/argv")" 0
 check "the user is on no argv" "$(grep -c 'admin-user' "$T/argv")" 0
-check "argv names the option file first" "$(head -1 "$T/argv" | grep -c '^--defaults-extra-file=')" 1
+check "argv names the option file first, with --defaults-file (only our file is read, ~/.my.cnf cannot override)" "$(head -1 "$T/argv" | grep -c '^--defaults-file=')" 1
+check "argv has no --defaults-extra-file" "$(grep -c -e 'defaults-extra-file' "$T/argv")" 0
+check "the option file says ssl-mode=VERIFY_IDENTITY by default" "$(grep -c '^ssl-mode=VERIFY_IDENTITY$' "$T/cfg-copy")" 1
 check "the option file was mode 600 in a mode-700 dir while mysql ran" "$(cat "$T/modes")" "0o600 0o700"
 check "the option file holds the escaped password" "$(grep -c '^password="pw-Z9\\"q\\\\x#secret"$' "$T/cfg-copy")" 1
 check "the option file is gone after the run" "$([ -e "$(cat "$T/cfg-path")" ] && echo present || echo gone)" gone
-check "no login dir is left in WORK" "$(ls -d "$T"/work/mysql-login.* 2>/dev/null | wc -l | tr -d ' ')" 0
+check "no load dir is left in WORK" "$(ls -d "$T"/work/mysql-load.* 2>/dev/null | wc -l | tr -d ' ')" 0
 check "the statements reach mysql on stdin, each ended by a semicolon" "$(grep -c ';$' "$T/stdin")" 3
 check "stdin holds the DROP, CREATE and INSERT" "$(grep -c -e '^DROP TABLE' -e '^CREATE TABLE' -e '^INSERT INTO' "$T/stdin")" 3
 check "the password is not in the output" "$(grep -c 'pw-Z9' "$T/out")" 0
@@ -68,25 +71,99 @@ check "a password with a line break is refused" "$rc:$([ -e "$T/calls" ] && echo
 login; MYSQL_HOST='h;rm' run_client; rc=$?
 check "a host name with a semicolon is refused" "$rc" 1
 
-# --- a_load with a stand-in site: the kind a path sends /_sqlimport only read-only steps and the versions reinstall ---
-python3 -I "$HERE/fake-site.py" "$T/requests" > "$T/port" & SRV=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/port" ] && break; sleep 0.3; done
-PORT=$(cat "$T/port")
-login; : > "$T/requests"
-( set -e; WORK=$T/work IMP=$IMP URL="http://127.0.0.1:$PORT"; export SPIKE_TOKEN=tok A_LOAD_VIA=mysql PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load ) >"$T/load.out" 2>&1; rc=$?
+# --- a_load with a stand-in site: versions removed BEFORE the client, installed after, nothing else sent ---
+start_site() { stop_site; : > "$T/requests"; rm -f "$T/requests.scenario" "$T/requests.state" "$T/port"
+  python3 -I "$HERE/fake-site.py" "$T/requests" > "$T/port" & SRV=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/port" ] && break; sleep 0.3; done
+  PORT=$(cat "$T/port"); }
+stop_site() { [ -z "$SRV" ] || { kill "$SRV"; wait "$SRV"; } 2>/dev/null; SRV=""; }
+run_load() { ( set -e; WORK=$T/work IMP=$IMP URL="http://127.0.0.1:$PORT"; export SPIKE_TOKEN=tok A_LOAD_VIA=mysql PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load ) >"$T/load.out" 2>&1; }
+seq_() { cut -d' ' -f1,2 "$T/requests" | tr '\n' ','; }
+state_() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["table"], s["triggers"])' "$T/requests.state"; }
+mysql_calls() { if [ -e "$T/calls" ]; then wc -l < "$T/calls" | tr -d ' '; else echo 0; fi; }
+
+start_site; login; rm -f "$T/calls"
+run_load; rc=$?
 check "a_load via mysql passes against the stand-in site" "$rc" 0
-check "the site saw a counts read, a versions install and a status read" "$(cut -d' ' -f1,2 "$T/requests" | tr '\n' ',')" "GET /_sqlimport?counts=1,POST /_ocversions?op=install,GET /_ocversions?op=status,"
+check "order: remove, status (before the client), counts, install, status" "$(seq_)" "POST /_ocversions?op=remove,GET /_ocversions?op=status,GET /_sqlimport?counts=1,POST /_ocversions?op=install,GET /_ocversions?op=status,"
 check "no request carried replace=1 or a load part" "$(grep -c -e 'replace=1' -e 'preflight' "$T/requests")" 0
-check "every request carried the token" "$(grep -c 'token=yes' "$T/requests")" 3
-check "the load output says the versions were reinstalled" "$(grep -c 'versions: table and triggers installed and read back' "$T/load.out")" 1
+check "every request carried the token" "$(grep -c 'token=yes' "$T/requests")" 5
+check "the load output says the versions were removed and reinstalled" "$(grep -c -e 'versions: table and triggers removed and read back' -e 'versions: table and triggers installed and read back' "$T/load.out")" 2
+check "the versions are back in place after a good load" "$(state_)" "True 15"
+check "mysql ran once, after the remove" "$(mysql_calls)" 1
+
+# the client stops after its DROP: the versions step never ran, and no versions row is left (remove ran first)
+start_site; login; rm -f "$T/calls"; FAKE_RC=1 run_load; rc=$?
+check "client stop: the load fails" "$rc" 1
+check "client stop: remove ran, install never ran" "$(grep -c 'op=remove' "$T/requests"):$(grep -c 'op=install' "$T/requests")" "1:0"
+check "client stop: no versions table and no trigger is left" "$(state_)" "False 0"
+# rows differ after the client: same
+start_site; echo counts-differ > "$T/requests.scenario"; login; run_load; rc=$?
+check "ROWS DIFFER: the load fails, install never ran" "$rc:$(grep -c 'op=install' "$T/requests")" "1:0"
+check "ROWS DIFFER: no versions table and no trigger is left" "$(state_)" "False 0"
+# the remove is not read back as table false: nothing is dropped, the client never runs
+start_site; echo remove-leaves-table > "$T/requests.scenario"; login; rm -f "$T/calls"; run_load; rc=$?
+check "remove not read back: the load fails and mysql is NOT run (nothing dropped)" "$rc:$(mysql_calls)" "1:0"
+check "remove not read back: says so" "$(grep -c 'VERSIONS REMOVE NOT READ BACK' "$T/load.out")" 1
+# install answers versioned false, removed false, and the status reads table true, triggers 0 (ernst's stand-in)
+start_site; echo install-unversioned > "$T/requests.scenario"; login; run_load; rc=$?
+check "install versioned:false but a table is left: the load fails" "$rc" 1
+check "install versioned:false but a table is left: says so" "$(grep -c 'A PART IS LEFT' "$T/load.out")" 1
+# install says versioned true but the status is not complete
+start_site; echo status-incomplete > "$T/requests.scenario"; login; run_load; rc=$?
+check "install versioned:true but status incomplete: the load fails" "$rc:$(grep -c 'READ-BACK INCOMPLETE' "$T/load.out")" "1:1"
+stop_site
+
+# --- a signal to the process group removes the option dir, also when a_load_client is run directly (no loader) ---
+SIGPY=$T/sig.py
+cat > "$SIGPY" <<'PYEND'
+import os, signal, subprocess, sys, time
+sig, T, IMP = getattr(signal, "SIG" + sys.argv[1]), sys.argv[2], sys.argv[3]
+env = dict(os.environ, FAKE_HANG="1", WORK=T + "/work", IMP=IMP, PATH=T + "/bin:" + os.environ["PATH"])
+p = subprocess.Popen(["bash", "-c", '. "$IMP/mysql.sh"; a_load_client'], env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+for _ in range(100):
+    if os.path.exists(T + "/hanging"): break
+    time.sleep(0.1)
+else:
+    print("never hung"); os.killpg(p.pid, signal.SIGKILL); sys.exit(2)
+os.killpg(p.pid, sig); p.wait(timeout=10)
+print("done")
+PYEND
+for sg in INT TERM HUP; do
+  login; rm -f "$T/hanging" "$T/cfg-path"
+  out=$(python3 -I "$SIGPY" "$sg" "$T" "$IMP")
+  cfgp=$(cat "$T/cfg-path" 2>/dev/null)
+  check "SIG$sg to the process group: the run ended" "$out" done
+  check "SIG$sg: the option file is gone" "$([ -n "$cfgp" ] && [ ! -e "$cfgp" ] && echo gone || echo "present:$cfgp")" gone
+  check "SIG$sg: no login or load dir is left in WORK" "$(ls -d "$T"/work/mysql-load.* 2>/dev/null | wc -l | tr -d ' ')" 0
+done
+
+# --- staging: the password leaves the environment, the staged file is used, PREFERRED is refused ---
+( . "$IMP/mysql-login.sh"; login; mysql_login_stage "$T/work" || exit 9
+  [ -z "${MYSQL_PASSWORD:-}" ] || exit 1
+  [ -f "$MYSQL_STAGED_CNF" ] || exit 2
+  [ "$(env | grep -c '^MYSQL_PASSWORD=')" = 0 ] || exit 3
+  [ "$(grep -c 'pw-Z9' "$MYSQL_STAGED_CNF")" = 1 ] || exit 4
+  rm -rf "$MYSQL_STAGE_DIR" ); rc=$?
+check "staging: MYSQL_PASSWORD is unset in the shell and in every child, the file holds it" "$rc" 0
+login; rm -f "$T/calls" "$T/cfg-path" "$T/staged-kept"
+( . "$IMP/mysql-login.sh"; mysql_login_stage "$T/work" && WORK=$T/work IMP=$IMP PATH="$T/bin:$PATH" && . "$IMP/mysql.sh" && a_load_client; r=$?; [ -f "$MYSQL_STAGED_CNF" ] && echo kept > "$T/staged-kept"; rm -rf "$MYSQL_STAGE_DIR"; exit $r ) >"$T/out" 2>&1; rc=$?
+check "a staged login: the client runs with the staged file and the password is not in the output" "$rc:$(mysql_calls):$(grep -c 'pw-Z9' "$T/out")" "0:1:0"
+check "a staged login: the caller's file is still there after the client (the caller owns it)" "$(cat "$T/staged-kept" 2>/dev/null)" kept
+login; MYSQL_SSL_MODE=PREFERRED run_client; rc=$?
+check "MYSQL_SSL_MODE=PREFERRED is refused" "$rc:$(grep -c 'PREFERRED' "$T/out")" "1:1"
+login; MYSQL_SSL_MODE=REQUIRED run_client; rc=$?
+check "MYSQL_SSL_MODE=REQUIRED is still allowed (named by the operator)" "$rc" 0
+imp=$(grep -n 'mysql_login_stage' "$ROOT/deploy/import.sh" | head -1 | cut -d: -f1); prep=$(grep -n '^  a_prepare' "$ROOT/deploy/import.sh" | head -1 | cut -d: -f1)
+check "import.sh stages the login, with INT, TERM and HUP traps, before a_prepare" "$([ -n "$imp" ] && [ "$imp" -lt "$prep" ] && echo before):$(grep -c "trap 'exit 143' TERM" "$ROOT/deploy/import.sh")" "before:1"
 
 # --- the loader: the login is checked, and A_LOAD_VIA set, before the import is called ---
 L=$FX/load-sample-store.sh
 chk=$(grep -n 'mysql_login_check' "$L" | head -1 | cut -d: -f1); exp=$(grep -n 'export A_LOAD_VIA=mysql' "$L" | head -1 | cut -d: -f1); imp=$(grep -n 'deploy/wfp/site" import' "$L" | head -1 | cut -d: -f1)
 check "loader: login check, then A_LOAD_VIA, then the site import" "$([ -n "$chk" ] && [ -n "$exp" ] && [ -n "$imp" ] && [ "$chk" -lt "$exp" ] && [ "$exp" -lt "$imp" ] && echo ordered || echo not)" ordered
-check "loader: the kind a branch is keyed on KIND = a" "$(sed -n "$((chk-4)),${chk}p" "$L" | grep -c 'if \[ "\$KIND" = a \]')" 1
+check "loader: the kind a branch is keyed on KIND = a" "$(sed -n "$((chk-3)),${chk}p" "$L" | grep -c 'if \[ "\$KIND" = a \]')" 1
 check "loader: no password on a command line (no -p, no --password)" "$(grep -c -e '--password' -e 'mysql -p' "$L")" 0
-check "mysql.sh: mysql runs with the option file and no -p/--password/--user" "$(grep -c -e '--defaults-extra-file=' "$IMP/mysql.sh")" 1
+check "mysql.sh: mysql runs with --defaults-file; --defaults-extra-file is only named in a comment" "$(grep -c -e '^    mysql --defaults-file=' "$IMP/mysql.sh"):$(grep -v '^ *#' "$IMP/mysql.sh" | grep -c 'defaults-extra-file')" "1:0"
 check "mysql.sh: no login value on the mysql line" "$(grep -E '^\s*mysql ' "$IMP/mysql.sh" | grep -c -e 'MYSQL_PASSWORD' -e 'MYSQL_USER' -e '--password' -e ' -p')" 0
 
 echo "sample-store-mysql-client-test: $fails failing"

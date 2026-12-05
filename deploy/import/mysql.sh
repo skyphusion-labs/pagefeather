@@ -56,21 +56,40 @@ a_load_client() {
   # shellcheck source=SCRIPTDIR/mysql-login.sh
   . "$IMP/mysql-login.sh"
   mysql_login_check || exit 1
-  local d rc=0
-  d=$(mktemp -d "$WORK/mysql-login.XXXXXX") && chmod 700 "$d" || exit 1
-  mysql_login_file "$d/client.cnf" || { rm -rf "$d"; exit 1; }
-  python3 -I -c 'import json, sys
+  # Run in a subshell so its traps (EXIT, INT, TERM, HUP) are its own: they remove the option directory this step made,
+  # also when deploy/import.sh or `site import` is run directly and a signal arrives during the long load. A signal to
+  # the process group ends mysql too; the subshell then exits and the EXIT trap runs. When the caller staged the login
+  # already (MYSQL_STAGED_CNF), the caller owns that directory and its own trap; this step makes no second copy.
+  local rc=0
+  (
+    d=""
+    trap 'rm -rf "$d"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    d=$(mktemp -d "$WORK/mysql-load.XXXXXX") && chmod 700 "$d" || exit 1
+    if [ -n "${MYSQL_STAGED_CNF:-}" ]; then cnf=$MYSQL_STAGED_CNF
+    else mysql_login_file "$d/client.cnf" || exit 1; cnf=$d/client.cnf; fi
+    python3 -I -c 'import json, sys
 for l in open(sys.argv[1]):
     s = json.loads(l)["sql"]
-    sys.stdout.write(s + ";\n")' "$WORK/mysql.jsonl" > "$d/load.sql" || { rm -rf "$d"; exit 1; }
-  echo "a: loading $(wc -l < "$WORK/mysql.jsonl" | tr -d " ") statements with the mysql client (login from the environment, option file removed after)"
-  mysql --defaults-extra-file="$d/client.cnf" --default-character-set=utf8mb4 --binary-mode "$MYSQL_DATABASE" < "$d/load.sql" || rc=$?
-  rm -rf "$d"
+    sys.stdout.write(s + ";\n")' "$WORK/mysql.jsonl" > "$d/load.sql" || exit 1
+    echo "a: loading $(wc -l < "$WORK/mysql.jsonl" | tr -d " ") statements with the mysql client (login from the environment, option file removed after)"
+    # --defaults-file, first: ONLY our file is read. --defaults-extra-file is read BEFORE ~/.my.cnf, which then wins
+    # (a host, a user or ssl-mode=DISABLED from there would override ours).
+    mysql --defaults-file="$cnf" --default-character-set=utf8mb4 --binary-mode "$MYSQL_DATABASE" < "$d/load.sql"
+  ) || rc=$?
   [ "$rc" = 0 ] || { echo "a: the mysql client stopped (exit $rc); the site's tables were dropped first, so the database is now EMPTY or PARTIAL. Fix the cause and load again" >&2; exit 1; }
 }
 
 a_load() {
-if [ "${A_LOAD_VIA:-}" = mysql ]; then a_load_client; else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
+if [ "${A_LOAD_VIA:-}" = mysql ]; then
+  # The versions schema goes FIRST (#1659, ernst on #1537): a whole-database load drops <prefix>options and its triggers
+  # but not the versions table, which would keep its row with no trigger behind it (the runtime reads only the row). With
+  # the table and triggers removed and read back BEFORE the client runs, a stop anywhere after the DROP leaves no row.
+  python3 "$IMP/sqlimport.py" unversion "$URL"
+  a_load_client
+else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
 python3 "$IMP/sqlimport.py" counts "$URL" > "$WORK/counts.json"
 python3 - "$WORK/mysql.json" "$WORK/counts.json" "$WORK/mysql.jsonl" <<'PY'
 import json, re, sys
@@ -82,7 +101,8 @@ if diff:
     sys.exit(f"a: ROWS DIFFER (dump, database): {diff}")
 print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tables)")
 PY
-# A whole-database load drops the object-cache versions table and its triggers (#1659): install them again and read
-# them back, or the site runs without them and no error shows.
+# Install a fresh versions table and triggers (#1659) and read them back, or the site runs without them and no error
+# shows. The table was removed before the load, so install makes it new: every group starts at 0, there is no old number
+# to keep (the INSERT IGNORE in cache-versions.mjs has nothing to ignore).
 python3 "$IMP/sqlimport.py" versions "$URL"
 }

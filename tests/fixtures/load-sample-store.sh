@@ -14,14 +14,14 @@
 # KIND A (#1478): /_sqlimport refuses replace=1 and any DROP body on kind a (409), so the bulk dump is loaded with
 # the `mysql` client against the provider database (deploy/import/mysql-prepare.py makes the statements, then
 # `mysql`; the path the pc1202 and ggc loads proved). The login comes from the ENVIRONMENT ONLY, never argv:
-#   MYSQL_HOST MYSQL_USER MYSQL_PASSWORD MYSQL_DATABASE   (optional MYSQL_PORT, MYSQL_SSL_MODE; default REQUIRED)
+#   MYSQL_HOST MYSQL_USER MYSQL_PASSWORD MYSQL_DATABASE   (optional MYSQL_PORT, MYSQL_SSL_MODE; default VERIFY_IDENTITY)
 # It is written to a client option file, mode 600, in a private temp dir that is removed when the client ends
 # (deploy/import/mysql-login.sh). On PlanetScale the login is a short-lived password, made for this load and
 # deleted after it:
 #   pscale password create <db> main <name> --role admin --ttl 2h      (host, username, password: shown once)
 #   export MYSQL_HOST=... MYSQL_USER=... MYSQL_PASSWORD=... MYSQL_DATABASE=<db>
 #   tests/fixtures/load-sample-store.sh <site>
-#   pscale password delete <db> main <name> --force
+#   pscale password delete <db> main --name <name> --force
 # /_sqlimport is used on kind a only for append-only steps: info, counts, the object-cache versions reinstall
 # (#1659) and the one admin-password UPDATE. The mysql client must be on PATH; the source IP must be allowed.
 #
@@ -56,6 +56,12 @@ got=$(sha "$SAMPLE_STORE")
 echo "sample store: sha256 matches the pin ($SAMPLE_STORE_BYTES bytes expected, $(wc -c < "$SAMPLE_STORE" | tr -d " ") read)"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sample-store.XXXXXX"); chmod 700 "$WORK"
 trap 'rm -rf "$WORK"' EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+# Kind a (#1478): when a login is in the environment, write it into a mode-600 option file in WORK and unset
+# MYSQL_PASSWORD NOW, so the terraform, curl, php and python steps below never inherit it. Only the mysql step reads it.
+# shellcheck disable=SC1091
+. "$ROOT/deploy/import/mysql-login.sh"
+if [ -n "${MYSQL_PASSWORD:-}" ]; then mysql_login_stage "$WORK" || { echo "sample store: the database login is unusable; nothing loaded" >&2; exit 1; }; fi
 gzip -dc "$SAMPLE_STORE" > "$WORK/store.sql"
 tail -c 200 "$WORK/store.sql" | grep -q "Dump completed" || { echo "sample store: the dump has no Dump completed footer; nothing loaded" >&2; exit 1; }
 # The admin login, from the dump itself (ID 1).
@@ -72,9 +78,8 @@ case "$KIND" in a|b-dosql) ;; *) KIND=b-dosql ;; esac
 # refuses replace=1 and any DROP body there (409). The login is checked HERE, before anything is touched; it is read
 # from the environment by deploy/import/mysql.sh and never goes in argv.
 if [ "$KIND" = a ]; then
-  # shellcheck disable=SC1091
-  . "$ROOT/deploy/import/mysql-login.sh"
-  mysql_login_check || { echo "sample store: kind a site $s: no database login in the environment; nothing loaded" >&2; exit 1; }
+  [ -n "${MYSQL_STAGED_CNF:-}" ] || { echo "sample store: kind a site $s: no database login in the environment (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE); nothing loaded" >&2; exit 1; }
+  mysql_login_check || { echo "sample store: kind a site $s: the database login is unusable; nothing loaded" >&2; exit 1; }
   command -v mysql >/dev/null 2>&1 || { echo "sample store: kind a site $s needs the mysql client on PATH; nothing loaded" >&2; exit 1; }
   export A_LOAD_VIA=mysql
 fi

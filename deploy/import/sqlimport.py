@@ -4,6 +4,7 @@
   sqlimport.py info   <base-url>                 server version, flavour, max_allowed_packet
   sqlimport.py counts <base-url>                 rows and lowest auto_increment id per table of the site's prefix (#487)
   sqlimport.py load   <base-url> <file.jsonl> [--replace]
+  sqlimport.py unversion <base-url>              remove the object-cache versions table and triggers, read back table false and no triggers
   sqlimport.py versions <base-url>               install the object-cache versions table and triggers, read them back (#1659)
 
 SPIKE_TOKEN in the environment is sent as x-spike-token, with User-Agent
@@ -61,6 +62,16 @@ def parts_of(lines):
         yield b"".join(part)
 
 
+def versions_gone(base):
+    """True when /_ocversions status reads table false and no triggers; else a short description of what it read."""
+    code, st = call("GET", base + "?op=status")
+    if code != 200 or not st.get("ok"):
+        return f"status {code}: {json.dumps(st)[:200]}"
+    if st.get("table") is not False or st.get("triggers") != []:
+        return json.dumps(st)[:200]
+    return True
+
+
 def main(a):
     if len(a) >= 3 and a[1] in ("info", "counts"):
         code, o = call("GET", a[2].rstrip("/") + "/_sqlimport?" + a[1] + "=1")
@@ -91,10 +102,25 @@ def main(a):
             print(f"part {i}: {o['statements']} statements" + (f", {o['dropped']} tables dropped first" if o.get("dropped") else ""))
         print(f"imported {total} statements")
         return
+    if len(a) >= 3 and a[1] == "unversion":
+        # BEFORE a client load drops <prefix>options (#1478): its triggers go with it but the versions table stays, and a
+        # row with no trigger is a salt that never moves (the runtime reads only the row). Remove both first, read back.
+        base = a[2].rstrip("/") + "/_ocversions"
+        code, o = call("POST", base + "?op=remove", b"")
+        if code != 200 or not o.get("ok"):
+            print(f"VERSIONS REMOVE FAILED ({code}): {json.dumps(o)[:300]}", file=sys.stderr)
+            sys.exit(1)
+        gone = versions_gone(base)
+        if gone is not True:
+            print(f"VERSIONS REMOVE NOT READ BACK (want table false and no triggers): {gone}", file=sys.stderr)
+            sys.exit(1)
+        print("versions: table and triggers removed and read back (table false, no triggers)")
+        return
     if len(a) >= 3 and a[1] == "versions":
         # A whole-database load drops the versions table and its triggers (#1659): put them back and read them back.
         # /_ocversions is approach A only and POST for install (cache-versions.mjs). versioned false is an honest answer
-        # (the provider cannot make triggers): the site keeps its unversioned cache posture; ok false is a failure.
+        # (the provider cannot make triggers) ONLY when the status then reads table false and no triggers: a row left with
+        # no trigger is a salt that never moves. ok false is a failure.
         base = a[2].rstrip("/") + "/_ocversions"
         code, o = call("POST", base + "?op=install", b"")
         if code != 200 or not o.get("ok"):
@@ -110,7 +136,10 @@ def main(a):
                 sys.exit(1)
             print("versions: table and triggers installed and read back")
         else:
-            print(f"versions: not installed, the cache stays unversioned ({o.get('reason')})")
+            if st.get("table") is not False or st.get("triggers") != []:
+                print(f"VERSIONS NOT INSTALLED BUT A PART IS LEFT (want table false, no triggers): {json.dumps(st)[:300]}", file=sys.stderr)
+                sys.exit(1)
+            print(f"versions: not installed, the cache stays unversioned ({o.get('reason')}); status reads table false, no triggers")
         return
     sys.exit(__doc__)
 

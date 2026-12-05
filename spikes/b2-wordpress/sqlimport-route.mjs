@@ -15,9 +15,10 @@ import { tokensEqual } from './token-equal.mjs';
 
 const REFUSAL = 'bulk MySQL import through /_sqlimport is unavailable on this approach A deployment; use a MySQL client connected directly to the provider database. See deploy/import/README.md#approach-a-on-wfp';
 
-export function sqlImportRefusal(env, url) {
-	// Legacy shape (#1498): PHP_IN_DO=on with the client in the object. The renderer never makes it for kind a.
-	const legacy = env.PHP_IN_DO === 'on' && env.DB_IN_DO !== 'on';
+export function sqlImportRefusal(env, url, method = 'GET') {
+	// Legacy shape (#1498): PHP_IN_DO=on with the client in the object. The renderer never makes it for kind a. It keeps
+	// the old guard's one exception, a GET with grants=1 (a read-only privilege check, #1710), so nothing changes there.
+	const legacy = env.PHP_IN_DO === 'on' && env.DB_IN_DO !== 'on' && !(method === 'GET' && url.searchParams.get('grants') === '1');
 	// The real shape: a Hyperdrive binding. replace=1 is refused here; a DROP in the body is refused in serveSqlImport.
 	const replace = Boolean(env.HYPERDRIVE) && url.searchParams.get('replace') === '1';
 	if (!legacy && !replace) return null;
@@ -42,7 +43,7 @@ export function bodyHasDrop(text) {
 export async function serveSqlImport(req, env, url, db, lock, sqlImport) {
 	// The token first: a stranger gets 403 whatever the query, never a 409 that tells him the shape of the site.
 	if (!(await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN))) return new Response('forbidden', { status: 403 });
-	const refused = sqlImportRefusal(env, url);
+	const refused = sqlImportRefusal(env, url, req.method);
 	if (refused) return refused;
 	// Approach A (Hyperdrive) only; the body is read from a clone so sqlImport still reads it, and before the lock.
 	if (env.HYPERDRIVE && req.method === 'POST' && bodyHasDrop(await req.clone().text())) {

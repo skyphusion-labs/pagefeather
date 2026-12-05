@@ -4103,7 +4103,7 @@ export class PhpRuntime extends DurableObject {
 		// SQLite in the object): sqlImport answers 404, as before. The token was checked
 		// above; sqlImport checks it again. The prefix rule is unchanged.
 		// The token was checked above (spikeOk), so the refusal cannot be probed by a stranger.
-		if (url.pathname === '/_sqlimport') return sqlImportRefusal(env, url) || sqlImport(req, env, url, dbHandler);
+		if (url.pathname === '/_sqlimport') return sqlImportRefusal(env, url, req.method) || sqlImport(req, env, url, dbHandler);
 		// Spike: the URL the object got, and the origin it uses.
 		if (url.pathname === '/_origin') return Response.json({ objectUrl: raw.url, publicOrigin: origin, used: url.href });
 		// The purge state of this object (issue #78): pending, last sent, the last 20 sends, the next alarm.

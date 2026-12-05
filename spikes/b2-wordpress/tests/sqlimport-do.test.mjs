@@ -121,8 +121,8 @@ test('with PHP_IN_DO=on, /_sqlimport reaches the PhpRuntime object and not the 4
 	const gate = fetch.indexOf("pathname.startsWith('/_') && !spikeOk");
 	// The refusal is sqlimport-route.mjs sqlImportRefusal (its 409 and text are asserted behaviourally in
 	// sqlimport-run-connection.test.mjs); here only the order is checked: refusal, then the object's own client.
-	const at = fetch.indexOf("if (url.pathname === '/_sqlimport') return sqlImportRefusal(env, url) || sqlImport");
-	const refusedAt = fetch.indexOf('sqlImportRefusal(env, url)');
+	const at = fetch.indexOf("if (url.pathname === '/_sqlimport') return sqlImportRefusal(env, url, req.method) || sqlImport");
+	const refusedAt = fetch.indexOf("sqlImportRefusal(env, url, req.method)");
 	assert.ok(gate >= 0 && at > gate, 'the PhpRuntime object does not handle /_sqlimport after its own spike-token check');
 	assert.ok(refusedAt > at && refusedAt < fetch.indexOf('|| sqlImport(', at), 'the object refuses (sqlImportRefusal) before it calls sqlImport, on one expression');
 	assert.match(

@@ -189,9 +189,50 @@ test('the older guard (#1498 shape, PHP_IN_DO=on without DB_IN_DO) still refuses
 test('index.js wires the route: the refusal in the object, the lock (withPhp) in the worker branch', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 	assert.match(src, /return serveSqlImport\(req, env, url, dbHandler, \(fn\) => withPhp\(fn, \{ tag: 'sqlimport' \}\), sqlImport\);/);
-	assert.match(src, /sqlImportRefusal\(env, url\) \|\| sqlImport\(req, env, url, dbHandler\)/);
+	assert.match(src, /sqlImportRefusal\(env, url, req\.method\) \|\| sqlImport\(req, env, url, dbHandler\)/);
 	assert.doesNotMatch(src, /return sqlImport\(req, env, url, dbHandler\);/, 'no bare sqlImport call is left');
 	const render = readFileSync(new URL('../../../deploy/render-conf.sh', import.meta.url), 'utf8');
 	const at = render.indexOf("echo 'PHP_IN_DO = \"on\"'");
 	assert.ok(at > 0 && /VARIANT" = b-do \] \|\| \[ "\$VARIANT" = b-dosql/.test(render.slice(at - 120, at)), 'the renderer writes PHP_IN_DO only for b-do and b-dosql, never for kind a (variant a)');
+});
+
+// ernst on #1537, item 4: the key of the guard. On this env a replace=1 load with a body that has NO DROP must still be
+// refused: that is the only test that fails when the guard is keyed on PHP_IN_DO again (the defect this change fixes),
+// because the body check answers 409 first for every body that has a DROP.
+test('replace=1 with a body that has no DROP, on the real kind a env (HYPERDRIVE, no PHP_IN_DO), answers 409 and runs 0 statements', async () => {
+	const mod = await load();
+	assert.equal(kindAEnv.PHP_IN_DO, undefined);
+	const db = fakeLeanBridge();
+	const r = await request(mod, db, phpLock(db), 'request-1', { query: '?replace=1', lines: DROP_BODY.slice(1) });
+	assert.equal(r.status, 409);
+	assert.equal(db.log.ran.length, 0, 'no statement ran');
+	assert.equal(db.log.opened, 0, 'no connection was opened');
+});
+
+// ernst on #1537, MUST 1 second half: a stranger's request must not cost a body read. A request that counts clone().
+test('a wrong or missing token never reads the body (before the refusal, before the lock, before sqlImport)', async () => {
+	const mod = await load();
+	for (const token of ['wrong', '']) {
+		for (const query of ['', '?replace=1']) {
+			let reads = 0, locked = 0, imported = 0;
+			const req = { method: 'POST', headers: new Headers({ 'x-spike-token': token }), clone() { reads++; return { text: async () => { reads++; return ''; } }; }, text: async () => { reads++; return ''; } };
+			const r = await mod.serveSqlImport(req, kindAEnv, new URL('https://site.example/_sqlimport' + query), {}, (fn) => { locked++; return fn(); }, async () => { imported++; return new Response('x'); });
+			assert.equal(r.status, 403, `token [${token}] ${query}`);
+			assert.deepEqual([reads, locked, imported], [0, 0, 0], `body reads, lock calls, sqlImport calls for token [${token}] ${query}`);
+		}
+	}
+	// and with the right token the body IS read (so the zero above is the token, not a dead counter)
+	let reads = 0;
+	const req = { method: 'POST', headers: new Headers({ 'x-spike-token': 'tok' }), clone() { reads++; return { text: async () => '' }; } };
+	await mod.serveSqlImport(req, kindAEnv, new URL('https://site.example/_sqlimport'), {}, (fn) => fn(), async () => new Response('x'));
+	assert.equal(reads, 1);
+});
+
+// The legacy shape keeps the old guard's one exception: a read-only grants=1 GET (the old guard had it, #1710).
+test('legacy shape (PHP_IN_DO=on, no DB_IN_DO): a GET with grants=1 is not refused, any other request is', async () => {
+	const mod = await load();
+	const u = (q) => new URL('https://site.example/_sqlimport' + q);
+	assert.equal(mod.sqlImportRefusal({ PHP_IN_DO: 'on' }, u('?grants=1'), 'GET'), null);
+	assert.equal(mod.sqlImportRefusal({ PHP_IN_DO: 'on' }, u('?grants=1'), 'POST').status, 409);
+	assert.equal(mod.sqlImportRefusal({ PHP_IN_DO: 'on' }, u('?info=1'), 'GET').status, 409);
 });
