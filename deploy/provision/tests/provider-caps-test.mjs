@@ -92,8 +92,13 @@ ok('cli.mjs passes provider into aBindings', /provider: parsed\.provider \|\| en
 
 // #1722: a provider from the Hyperdrive origin host, and the stated/host cross-check
 ok('1722: x.connect.psdb.cloud is planetscale', providerFromHost('aws-us-east-1-1.connect.psdb.cloud') === 'planetscale');
-for (const h of ['connect.psdb.cloud', '.connect.psdb.cloud', 'evil-psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud', 'A.connect.psdb.cloud', 'a.connect.psdb.cloud.example.com', 'A.CONNECT.PSDB.CLOUD', 'a.connect.psdb.cloud ', 'a.connect.psdb.cloud\n', '', null, undefined, 5, ['a.connect.psdb.cloud'], 'a'.repeat(300) + '.connect.psdb.cloud']) {
+for (const h of ['connect.psdb.cloud', '.connect.psdb.cloud', 'evil-psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud', 'a.connect.psdb.cloud.example.com', 'a.connect.psdb.cloud..', 'a.connect.psdb.cloud/x', 'a b.connect.psdb.cloud', 'a\nb.connect.psdb.cloud', 'a.connect.psdb.cloud\u0000', '', null, undefined, 5, ['a.connect.psdb.cloud'], 'a'.repeat(300) + '.connect.psdb.cloud']) {
   ok(`1722: host ${JSON.stringify(h)} is not a provider host`, providerFromHost(h) === null);
+}
+// #1753: a capital, one trailing dot, or white space around the host is still a PlanetScale host (and the cross-check applies)
+for (const h of ['US-EAST.connect.psdb.cloud', 'us-east.connect.psdb.cloud.', ' us-east.connect.psdb.cloud ', 'A.CONNECT.PSDB.CLOUD', 'a.connect.psdb.cloud\n', '\tUs-East.Connect.PSDB.cloud.\n']) {
+  ok(`1753: host ${JSON.stringify(h)} is planetscale`, providerFromHost(h) === 'planetscale');
+  ok(`1753: host ${JSON.stringify(h)}: stated azure is refused, nothing stated resolves`, throws(() => resolveProvider('azure', h)) && resolveProvider(undefined, h) === 'planetscale');
 }
 const PSH = 'x.connect.psdb.cloud';
 ok('1722: resolve: nothing stated, PlanetScale host -> planetscale', resolveProvider(undefined, PSH) === 'planetscale' && resolveProvider('', PSH) === 'planetscale' && resolveProvider(null, PSH) === 'planetscale');

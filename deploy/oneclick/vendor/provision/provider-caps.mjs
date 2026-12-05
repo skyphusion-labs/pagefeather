@@ -57,15 +57,24 @@ export function providerSqlMode(provider) {
   return c ? c.sqlMode : '';
 }
 
-// #1722: a provider read from a Hyperdrive origin host. An EXACT suffix match on the lower-case host, with the leading
-// dot: `connect.psdb.cloud.example.com`, `evil-psdb.cloud` and `connect.psdb.cloud` itself are not PlanetScale. Returns
+// #1722, #1753: a provider read from a Hyperdrive origin host. The host is normalised in ONE place before the match (trim,
+// lower case, strip ONE trailing dot: a DNS name spelled `US-EAST.connect.psdb.cloud.` or with white space around it is the
+// same host), then judged for form (`^[a-z0-9.-]+$`: no `/`, no inner space, no line break). The host is only ever matched
+// here, never written back, so it is normalised and not refused. An EXACT suffix match with the leading dot follows:
+// `connect.psdb.cloud.example.com`, `evil-psdb.cloud` and `connect.psdb.cloud` itself are not PlanetScale. Returns
 // a provider name or null (null is "not known from the host", never a default).
 const HOST_SUFFIXES = Object.freeze([['.connect.psdb.cloud', 'planetscale']]);
-export function providerFromHost(host) {
+export function normalizeHost(host) {
   if (typeof host !== 'string' || host.length > 255) return null;
-  if (host !== host.toLowerCase()) return null;
+  let h = host.trim().toLowerCase();
+  if (h.endsWith('.')) h = h.slice(0, -1);
+  return /^[a-z0-9.-]+$/.test(h) ? h : null;
+}
+export function providerFromHost(host) {
+  const h = normalizeHost(host);
+  if (h === null) return null;
   for (const [suffix, provider] of HOST_SUFFIXES) {
-    if (host.length > suffix.length && host.endsWith(suffix)) return provider;
+    if (h.length > suffix.length && h.endsWith(suffix)) return provider;
   }
   return null;
 }

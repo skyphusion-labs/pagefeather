@@ -314,12 +314,21 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   ok('1722: body planetscale on a host that is not PlanetScale is a 400, nothing written', dis2.res.status === 400 && /disagrees/.test(dis2.json.error) && !wrote(dis2));
 
   // look-alike hosts are not PlanetScale
-  for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'x.CONNECT.PSDB.CLOUD', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud', 'A.connect.psdb.cloud', '.connect.psdb.cloud']) {
+  for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud', '.connect.psdb.cloud', 'x.connect.psdb.cloud..']) {
     const r = await run(makeEnv(), req(base), { hyperdriveHost: h });
     const v = await varsOfRun(r);
     ok(`1722: host ${JSON.stringify(h)} is not PlanetScale (no derived mode)`, r.res.status === 200 && v && !('HYPERDRIVE_SQL_MODE' in v));
     const r2 = await run(makeEnv(), req({ ...base, provider: 'planetscale' }), { hyperdriveHost: h });
     ok(`1722: body planetscale on host ${JSON.stringify(h)} is refused`, r2.res.status === 400 && !wrote(r2));
+  }
+
+  // #1753: a capital, one trailing dot, or white space around a PlanetScale host is still PlanetScale: the caps and the cross-check apply
+  for (const h of ['x.CONNECT.PSDB.CLOUD', 'A.connect.psdb.cloud', 'x.connect.psdb.cloud.', ' x.connect.psdb.cloud ']) {
+    const r = await run(makeEnv(), req(base), { hyperdriveHost: h });
+    const v = await varsOfRun(r);
+    ok(`1753: host ${JSON.stringify(h)} is PlanetScale (derived mode)`, r.res.status === 200 && v && 'HYPERDRIVE_SQL_MODE' in v);
+    const r2 = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: h });
+    ok(`1753: body azure on host ${JSON.stringify(h)} is refused`, r2.res.status === 400 && /disagrees/.test(r2.json.error) && !wrote(r2));
   }
 
   // bad provider values: a fixed 400, before the Hyperdrive read, nothing written
