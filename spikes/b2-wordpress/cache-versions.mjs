@@ -82,12 +82,14 @@ export async function remove(q, prefix) {
 
 // Install, all or nothing: the table and its rows, then every trigger. If ANY trigger cannot be
 // made, everything is removed again and the site stays unversioned (versioned: false, reason).
-export async function install(q, prefix) {
+// The rows start at the install time in ms (now), not at 0: a table made new (after a whole-database load) then cannot count
+// through a number the old table held, which a cache entry salted with it would read as current again.
+export async function install(q, prefix, now = Date.now()) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
 	const vt = versionsTable(prefix);
 	const steps = [
 		`CREATE TABLE IF NOT EXISTS ${vt} (grp VARCHAR(32) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB`,
-		`INSERT IGNORE INTO ${vt} (grp, v) VALUES ${GROUPS.map(({ grp }) => `('${grp}', 0)`).join(', ')}`,
+		`INSERT IGNORE INTO ${vt} (grp, v) VALUES ${GROUPS.map(({ grp }) => `('${grp}', ${Math.trunc(now)})`).join(', ')}`,
 	];
 	for (const s of steps) {
 		const r = await q(s);

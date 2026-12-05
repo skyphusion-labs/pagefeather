@@ -267,6 +267,11 @@ jobs:
         # goes to the object, which runs it with that isolate's MySQL client. A fake
         # client only: no Cloudflare account and no live site.
         run: node --test spikes/b2-wordpress/tests/sqlimport-do.test.mjs
+      - name: approach A /_sqlimport runs on a connection of its own, on a real kind a env (issue #1478)
+        # A deployed kind a site has no PHP_IN_DO, so the 409 guard never fires and the worker branch runs. It must
+        # run sqlImport under the PHP lock (withDbRun), or a request reuses another request's socket. Source shape
+        # plus a fake socket with workerd's ownership rule: no Cloudflare account and no live site.
+        run: node --test spikes/b2-wordpress/tests/sqlimport-run-connection.test.mjs
       - name: Import media refusal tests
         # deploy/import/media.sh (issue #124): a refused or failed HEAD is retried, then fails; it never counts as missing.
         run: deploy/import/tests/media-refuse-test.sh
@@ -760,6 +765,10 @@ jobs:
       - name: sample-store approach A path keeps the 2609-product pin
         # Offline: pin >= 2000, kind a import uses VARIANT=a, bad pin loads nothing.
         run: tests/fixtures/tests/sample-store-a-path-test.sh
+      - name: sample-store kind a loads through the mysql client (#1478)
+        # Offline: fake mysql on PATH and a stand-in site. No password on any argv, the option file is mode 600 and gone
+        # after the run, /_sqlimport gets only read-only steps and the versions reinstall.
+        run: tests/fixtures/tests/sample-store-mysql-client-test.sh
       - name: zone cache ruleset tests
         # deploy/zone: the bypass rule is last and keeps every per-user and operator request out of the edge cache.
         run: node --test deploy/zone/tests/cache-ruleset.test.mjs

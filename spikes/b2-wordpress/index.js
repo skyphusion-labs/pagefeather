@@ -1,6 +1,7 @@
 // Spike B2: WordPress in a Worker, database on D1.
 import { sqlImport } from './sql-import.js';
 import { refuseOp, isDeployOwned } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
+import { sqlImportRefusal, serveSqlImport } from './sqlimport-route.mjs';
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from './r2-reserve.mjs';
 import { sender, replyTo, deliverableRecipients, bindingAddress, precheckRecipients } from './mail-from.mjs';
 import { collapsedSlashRedirect } from './slash-path.mjs';
@@ -4101,10 +4102,8 @@ export class PhpRuntime extends DurableObject {
 		// updates through this route are unavailable there too. No client (b-dosql,
 		// SQLite in the object): sqlImport answers 404, as before. The token was checked
 		// above; sqlImport checks it again. The prefix rule is unchanged.
-		if (url.pathname === '/_sqlimport' && env.PHP_IN_DO === 'on' && env.DB_IN_DO !== 'on' && !(req.method === 'GET' && url.searchParams.get('grants') === '1')) {
-			return new Response('bulk MySQL import through /_sqlimport is unavailable on this approach A deployment; use a MySQL client connected directly to the provider database. See deploy/import/README.md#approach-a-on-wfp', { status: 409, headers: { 'cache-control': 'no-store' } });
-		}
-		if (url.pathname === '/_sqlimport') return sqlImport(req, env, url, dbHandler);
+		// The token was checked above (spikeOk), so the refusal cannot be probed by a stranger.
+		if (url.pathname === '/_sqlimport') return sqlImportRefusal(env, url, req.method) || sqlImport(req, env, url, dbHandler);
 		// Spike: the URL the object got, and the origin it uses.
 		if (url.pathname === '/_origin') return Response.json({ objectUrl: raw.url, publicOrigin: origin, used: url.href });
 		// The purge state of this object (issue #78): pending, last sent, the last 20 sends, the next alarm.
@@ -4934,7 +4933,10 @@ const site = {
 			if (env.PHP_IN_DO === 'on') {
 				return env.PHP_RUNTIME ? toPhpObject(req, env, url, ctx) : new Response('PHP_IN_DO=on needs the PHP_RUNTIME Durable Object binding', { status: 500 });
 			}
-			return sqlImport(req, env, url, dbHandler);
+			// #1478, #1498 (sqlimport-route.mjs): replace=1 is refused with a 409 (keyed on the HYPERDRIVE binding a real
+			// kind a site has, not on PHP_IN_DO); the import runs under the PHP lock (withPhp's withDbRun), on a
+			// connection of its own that ends with the request.
+			return serveSqlImport(req, env, url, dbHandler, (fn) => withPhp(fn, { tag: 'sqlimport' }), sqlImport);
 		}
 		// The cache versions table and its triggers (#296 (2), cache-versions.mjs): approach A only.
 		// op=status (default), install (all or nothing; versioned false when the provider cannot make

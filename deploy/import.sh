@@ -90,6 +90,25 @@ WORK=${WORK:-${TMPDIR:-/tmp}/wp-import-$(date -u +%Y%m%dT%H%M%SZ)}
 mkdir -p "$WORK"; chmod 700 "$WORK"
 echo "work files: $WORK"
 
+# Kind a client load (#1478): write the login into a mode-600 option file NOW and unset MYSQL_PASSWORD, so no later child
+# (terraform, curl, php, python, the R2 steps) inherits it; only the mysql step reads the file. A loader that staged it
+# already (tests/fixtures/load-sample-store.sh) sets MYSQL_STAGED_CNF and owns the directory. The directory goes on EXIT
+# and on INT, TERM and HUP, also when this script is run directly.
+if [ "$VARIANT" = a ] && [ "${A_LOAD_VIA:-}" = mysql ] && [ -z "${MYSQL_STAGED_CNF:-}" ]; then
+  # shellcheck source=SCRIPTDIR/import/mysql-login.sh
+  . "$IMP/mysql-login.sh"
+  MYSQL_STAGE_DIR=""
+  trap '[ -z "$MYSQL_STAGE_DIR" ] || rm -rf "$MYSQL_STAGE_DIR"' EXIT
+  trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+  mysql_login_stage "$WORK" || exit 1
+fi
+# A staged login from the environment (the loader made it) is checked NOW, before any step: it must be this run's own.
+if [ "$VARIANT" = a ] && [ "${A_LOAD_VIA:-}" = mysql ] && [ -n "${MYSQL_STAGED_CNF:-}" ]; then
+  # shellcheck source=SCRIPTDIR/import/mysql-login.sh
+  . "$IMP/mysql-login.sh"
+  mysql_login_check || exit 1
+fi
+
 # 0. SSH input: read the source over SSH (deploy/import/remote-export.sh).
 if [ -n "${SSH:-}" ]; then
   read -r -a ssh_cmd <<< "${SSH_CMD:-ssh}"

@@ -11,8 +11,22 @@
 # SAMPLE_STORE_ORDERS). That is the full catalog seed for prealpha Type A testing
 # (ggc.sh as the approach A example).
 #
+# KIND A (#1478): /_sqlimport refuses replace=1 and any DROP body on kind a (409), so the bulk dump is loaded with
+# the `mysql` client against the provider database (deploy/import/mysql-prepare.py makes the statements, then
+# `mysql`; the path the pc1202 and ggc loads proved). The login comes from the ENVIRONMENT ONLY, never argv:
+#   MYSQL_HOST MYSQL_USER MYSQL_PASSWORD MYSQL_DATABASE   (optional MYSQL_PORT, MYSQL_SSL_MODE; default VERIFY_IDENTITY)
+# It is written to a client option file, mode 600, in a private temp dir that is removed when the client ends
+# (deploy/import/mysql-login.sh). On PlanetScale the login is a short-lived password, made for this load and
+# deleted after it:
+#   pscale password create <db> main <name> --role admin --ttl 2h      (host, username, password: shown once)
+#   export MYSQL_HOST=... MYSQL_USER=... MYSQL_PASSWORD=... MYSQL_DATABASE=<db>
+#   tests/fixtures/load-sample-store.sh <site>
+#   pscale password delete <db> main --name <name> --force
+# /_sqlimport is used on kind a only for append-only steps: info, counts, the object-cache versions reinstall
+# (#1659) and the one admin-password UPDATE. The mysql client must be on PATH; the source IP must be allowed.
+#
 # Steps: check the pin -> gunzip into a mode-700 work dir -> deploy/wfp/site import
-# (b-dosql: dump to SQLite; kind a / VARIANT=a: Hyperdrive /_sqlimport) -> clear this
+# (b-dosql: dump to SQLite; kind a / VARIANT=a: the mysql client, above) -> clear this
 # site's uploads (the fixture is the dump only, so the bucket must not keep the
 # previous store's files) -> replace the admin password with this site's own
 # Terraform admin_password (WordPress's $wp bcrypt form; the password and the
@@ -42,15 +56,18 @@ got=$(sha "$SAMPLE_STORE")
 echo "sample store: sha256 matches the pin ($SAMPLE_STORE_BYTES bytes expected, $(wc -c < "$SAMPLE_STORE" | tr -d " ") read)"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sample-store.XXXXXX"); chmod 700 "$WORK"
 trap 'rm -rf "$WORK"' EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+# Kind a (#1478): the password leaves the ENVIRONMENT now, so the terraform, curl, php and python steps below never
+# inherit it; it is held in a shell variable (not exported) until the kind is known. Only a kind a load stages it into a
+# mode-600 option file (mysql_login_stage, below); a b-dosql load never looks at the login.
+# shellcheck disable=SC1091
+. "$ROOT/deploy/import/mysql-login.sh"
+LOGIN_PW=${MYSQL_PASSWORD:-}; unset MYSQL_PASSWORD
 gzip -dc "$SAMPLE_STORE" > "$WORK/store.sql"
 tail -c 200 "$WORK/store.sql" | grep -q "Dump completed" || { echo "sample store: the dump has no Dump completed footer; nothing loaded" >&2; exit 1; }
 # The admin login, from the dump itself (ID 1).
 LOGIN=$(python3 -I "$HERE/sample-store-admin.py" "$WORK/store.sql")
 [ -n "$LOGIN" ] || { echo "sample store: no admin (ID 1) row in the dump" >&2; exit 1; }
-
-# import.sh work files (the site data) go inside WORK, so the trap removes them too.
-mkdir -m 700 "$WORK/import"
-DUMP="$WORK/store.sql" WORK="$WORK/import" "$ROOT/deploy/wfp/site" import "$s"
 
 # shellcheck disable=SC1091
 . "$ROOT/deploy/wfp/lib.sh"
@@ -58,6 +75,23 @@ tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
 HOST=$(tfr site output -raw hostname); O="https://$HOST"
 KIND=$(tfr site output -raw kind 2>/dev/null || echo b-dosql)
 case "$KIND" in a|b-dosql) ;; *) KIND=b-dosql ;; esac
+# Kind a (#1478): the bulk dump goes through the mysql client against the provider database, because /_sqlimport
+# refuses replace=1 and any DROP body there (409). The login is staged and checked HERE, before anything is touched; it is read
+# from the environment by deploy/import/mysql.sh and never goes in argv.
+if [ "$KIND" = a ]; then
+  [ -n "$LOGIN_PW" ] || { echo "sample store: kind a site $s: no database login in the environment (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE); nothing loaded" >&2; exit 1; }
+  command -v mysql >/dev/null 2>&1 || { echo "sample store: kind a site $s needs the mysql client on PATH; nothing loaded" >&2; exit 1; }
+  MYSQL_PASSWORD=$LOGIN_PW; LOGIN_PW=""
+  mysql_login_stage "$WORK" || { echo "sample store: kind a site $s: the database login is unusable; nothing loaded" >&2; exit 1; }
+  export A_LOAD_VIA=mysql
+else
+  LOGIN_PW=""
+fi
+
+# import.sh work files (the site data) go inside WORK, so the trap removes them too.
+mkdir -m 700 "$WORK/import"
+DUMP="$WORK/store.sql" WORK="$WORK/import" "$ROOT/deploy/wfp/site" import "$s"
+tfr site workspace select "$s" >/dev/null
 tfr site output -raw spike_token > "$WORK/tok"; tfr site output -raw admin_password > "$WORK/pw"
 # The pin matched and the import replaced the database. The fixture ships no media
 # files, so drop uploads/ in this site's own bucket. A wrong prefix is refused
