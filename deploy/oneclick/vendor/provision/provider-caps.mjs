@@ -57,6 +57,32 @@ export function providerSqlMode(provider) {
   return c ? c.sqlMode : '';
 }
 
+// #1722: a provider read from a Hyperdrive origin host. An EXACT suffix match on the lower-case host, with the leading
+// dot: `connect.psdb.cloud.example.com`, `evil-psdb.cloud` and `connect.psdb.cloud` itself are not PlanetScale. Returns
+// a provider name or null (null is "not known from the host", never a default).
+const HOST_SUFFIXES = Object.freeze([['.connect.psdb.cloud', 'planetscale']]);
+export function providerFromHost(host) {
+  if (typeof host !== 'string' || host.length > 255) return null;
+  if (host !== host.toLowerCase()) return null;
+  for (const [suffix, provider] of HOST_SUFFIXES) {
+    if (host.length > suffix.length && host.endsWith(suffix)) return provider;
+  }
+  return null;
+}
+
+// #1722: the provider of a kind a site from what the caller said and what the Hyperdrive origin host shows. Returns a
+// provider name, or undefined when neither knows one. THROWS a plain Error (the caller wraps it for its own door) when
+// the two disagree: a body that says `azure` on a PlanetScale host, or `planetscale` on a host that is not one. The text
+// holds no host and no value, only provider names from the fixed set.
+export function resolveProvider(stated, host) {
+  const fromHost = providerFromHost(host);
+  if (stated === undefined || stated === null || stated === '') return fromHost === null ? undefined : fromHost;
+  if (!providerCaps(stated)) throw new Error(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
+  if (fromHost !== null && fromHost !== stated) throw new Error(`provider ${stated} disagrees with the provider of the Hyperdrive origin host (${fromHost}); refused`);
+  if (fromHost === null && stated === 'planetscale') throw new Error('provider planetscale disagrees with the Hyperdrive origin host (not a PlanetScale host); refused');
+  return stated;
+}
+
 // true when the value is a comma list of names from ALLOWED_SQL_MODES: no space, no empty item, no
 // repeat, no quote, no newline. The empty string is "no mode" and is true; callers decide whether an
 // empty value is allowed to be written.

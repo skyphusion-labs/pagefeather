@@ -5,7 +5,7 @@
 // are refused where the old character class passed them.
 //   node deploy/provision/tests/provider-caps-test.mjs
 import { readFileSync } from 'node:fs';
-import { ALLOWED_SQL_MODES, PROVIDER_CAPS, WP_SQL_MODE, providerCaps, providerSqlMode, sqlModeOk } from '../provider-caps.mjs';
+import { ALLOWED_SQL_MODES, PROVIDER_CAPS, WP_SQL_MODE, providerCaps, providerSqlMode, sqlModeOk, providerFromHost, resolveProvider } from '../provider-caps.mjs';
 import { aVars, aBindings, aCacheInputs } from '../wp-site-config.mjs';
 import { parseArgs } from '../cli.mjs';
 import { parseOperatorApproachA } from '../server-config.mjs';
@@ -89,6 +89,18 @@ ok('server-config.mjs (Path A) no longer carries the character class', !/\[A-Za-
 const cl = readFileSync(new URL('../cli.mjs', import.meta.url), 'utf8');
 ok('cli.mjs no longer carries the character class', !/\[A-Za-z_,\]\*/.test(cl));
 ok('cli.mjs passes provider into aBindings', /provider: parsed\.provider \|\| env\.HYPERDRIVE_PROVIDER/.test(cl));
+
+// #1722: a provider from the Hyperdrive origin host, and the stated/host cross-check
+ok('1722: x.connect.psdb.cloud is planetscale', providerFromHost('aws-us-east-1-1.connect.psdb.cloud') === 'planetscale');
+for (const h of ['connect.psdb.cloud', '.connect.psdb.cloud', 'evil-psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud', 'A.connect.psdb.cloud', 'a.connect.psdb.cloud.example.com', 'A.CONNECT.PSDB.CLOUD', 'a.connect.psdb.cloud ', 'a.connect.psdb.cloud\n', '', null, undefined, 5, ['a.connect.psdb.cloud'], 'a'.repeat(300) + '.connect.psdb.cloud']) {
+  ok(`1722: host ${JSON.stringify(h)} is not a provider host`, providerFromHost(h) === null);
+}
+const PSH = 'x.connect.psdb.cloud';
+ok('1722: resolve: nothing stated, PlanetScale host -> planetscale', resolveProvider(undefined, PSH) === 'planetscale' && resolveProvider('', PSH) === 'planetscale' && resolveProvider(null, PSH) === 'planetscale');
+ok('1722: resolve: nothing stated, unknown host -> undefined', resolveProvider(undefined, 'db.example.com') === undefined);
+ok('1722: resolve: agreeing', resolveProvider('planetscale', PSH) === 'planetscale' && resolveProvider('azure', 'db.example.com') === 'azure');
+ok('1722: resolve: disagreeing is refused both ways', throws(() => resolveProvider('azure', PSH)) && throws(() => resolveProvider('planetscale', 'db.example.com')));
+for (const p of ['__proto__', 'constructor', 'PlanetScale', 5, ['planetscale'], {}, true]) ok(`1722: resolve: stated ${JSON.stringify(p)} is refused`, throws(() => resolveProvider(p, PSH)));
 
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

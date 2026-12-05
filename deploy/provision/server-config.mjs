@@ -11,7 +11,7 @@
 import { SITE_NAME_RE, assertValidName, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlResourceCreateOps, bDosqlSecrets, mediaBucketName, aBindings, ocKvNamespaceName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { cfFetch } from './cf.mjs';
-import { sqlModeOk } from './provider-caps.mjs';
+import { sqlModeOk, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 
 // ---- 1. Caller auth (operator baseline) --------------------------------------
 // A shared operator secret in env.PROVISION_AUTH, sent as `Authorization:
@@ -271,7 +271,7 @@ export const HYPERDRIVE_ID_RE = /^[0-9a-f]{32}$/;
 // ending in an underscore, at most 40 characters (several stores share a database).
 export const TABLE_PREFIX_RE = /^[A-Za-z0-9_]{1,39}_$/;
 
-export async function buildServerCfg(env, { kind, name, domain, demo = false, expiresAt, codeLock = false, hyperdriveId, tablePrefix, hyperdriveSqlMode, store = false, placementRegion, placement: placementOpt }) {
+export async function buildServerCfg(env, { kind, name, domain, demo = false, expiresAt, codeLock = false, hyperdriveId, tablePrefix, hyperdriveSqlMode, provider, store = false, placementRegion, placement: placementOpt }) {
   // #706: refuse a bad TTL or a bad WOO_ACTIVE before the bundle is read.
   try { pageCacheProductTtl(pageCacheInputs(env, { store })); objectTimeInputs(env); aCacheInputs(env); dbQueryTimeoutInputs(env); lazyArenaInputs(env); }
   catch (e) { throw new BadRequest(e.message); }
@@ -345,7 +345,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
       ...common, kind: 'a', mainModule: env.A_MAIN || 'index-a-lean.js',
       hostname: target.hostname,
       resourceBindings: aBindings({
-        mediaBucket, hyperdriveId, tablePrefix, hyperdriveSqlMode,
+        mediaBucket, hyperdriveId, tablePrefix, hyperdriveSqlMode, provider, // #1722
         siteOrigin: `https://${target.hostname}`,
         mailFrom: target.workersDev ? undefined : `wordpress@${domain}`, mailFromName: name,
         siteName: name,
@@ -429,11 +429,20 @@ export function parseOperatorApproachA(body, name) {
     }
     hyperdriveSqlMode = body.hyperdriveSqlMode;
   }
+  // #1722: the provider is one of the fixed set (provider-caps.mjs), by name; anything else (a non-string, `__proto__`,
+  // `constructor`, a different case) is a 400 with a fixed text. It gives the mode and the versions default; the
+  // worker cross-checks it with the Hyperdrive origin host (resolveApproachAProvider).
+  let provider;
+  if (body.provider !== undefined && body.provider !== null && body.provider !== '') {
+    if (!providerCaps(body.provider)) throw new BadRequest(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
+    provider = body.provider;
+  }
   const store = body.store === true;
   return {
     hyperdriveId,
     tablePrefix,
     placement,
+    ...(provider !== undefined ? { provider } : {}),
     ...(hyperdriveSqlMode !== undefined ? { hyperdriveSqlMode } : {}),
     store,
   };
@@ -469,6 +478,12 @@ export async function assertApproachAHyperdrive(ctx, hyperdriveId) {
     throw new BadRequest(`Hyperdrive config ${hyperdriveId} caches queries (caching.disabled is not true); turn caching off (#650, #431)`);
   }
   return { id: hyperdriveId, name: String(c.name || ''), host: String(o.host || ''), database: String(o.database || '') };
+}
+
+// #1722: the provider of a kind a site, from the body and the Hyperdrive origin host (assertApproachAHyperdrive's
+// `host`). A disagreement is a 400. The host is never put in the reply.
+export function resolveApproachAProvider(stated, host) {
+  try { return resolveProvider(stated, host); } catch (e) { throw new BadRequest(e.message); }
 }
 
 // ---- Path B (public demo) controls ------------------------------------------

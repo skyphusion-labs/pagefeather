@@ -1,6 +1,6 @@
 // Offline test of the CLI arg parsing (#154 stage 2). Pure, no IO.
 import assert from 'node:assert';
-import { parseArgs, genSecret, operatorSiteRefusal } from '../cli.mjs';
+import { parseArgs, genSecret, operatorSiteRefusal, resolveCliProvider } from '../cli.mjs';
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -37,5 +37,32 @@ ok('remove and list with no zone name deploy/wfp/site too', operatorSiteRefusal(
 ok('a SaaS-zone site is the core path (no refusal)', operatorSiteRefusal('add', 'blog', { WFP_SUBDOMAIN: 'sub', WFP_SAAS_ZONE_ID: 'z1' }) === null);
 ok('a custom WP_HOSTNAME with NO SaaS zone is refused too (the core places no route for it)', typeof operatorSiteRefusal('add', 'blog', { WP_HOSTNAME: 'blog.example.com' }) === 'string');
 ok('a custom WP_HOSTNAME WITH a SaaS zone is the core path', operatorSiteRefusal('add', 'blog', { WP_HOSTNAME: 'blog.skyphusionwp.dev', WFP_SAAS_ZONE_ID: 'z1' }) === null);
+// --- #1722: cli add --kind a derives the provider from the Hyperdrive origin host ---
+{
+  const HD = 'd'.repeat(32);
+  const hdFetch = (host) => async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { id: HD, name: 'hd', origin: { scheme: 'mysql', host, database: 'd' }, caching: { disabled: true } } }) });
+  const ctxFor = (host) => ({ acct: 'ACCT', token: 'TOK', fetchImpl: hdFetch(host) });
+  const parsed = (extra = {}) => ({ cmd: 'add', kind: 'a', name: 'psite', hyperdrive: HD, ...extra });
+  const rej = async (f) => { try { await f(); return null; } catch (e) { return e.message; } };
+  const PS = 'aws-us-east-1-1.connect.psdb.cloud';
+  ok('1722: a PlanetScale host gives planetscale with no flag', await resolveCliProvider(ctxFor(PS), parsed(), {}) === 'planetscale');
+  ok('1722: --provider planetscale on a PlanetScale host agrees', await resolveCliProvider(ctxFor(PS), parsed({ provider: 'planetscale' }), {}) === 'planetscale');
+  ok('1722: HYPERDRIVE_PROVIDER planetscale on a PlanetScale host agrees', await resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: 'planetscale' }) === 'planetscale');
+  ok('1722: an unknown host and no flag: no provider (as before)', await resolveCliProvider(ctxFor('db.example.com'), parsed(), {}) === undefined);
+  ok('1722: --provider azure on a non-PlanetScale host is kept', await resolveCliProvider(ctxFor('db.example.com'), parsed({ provider: 'azure' }), {}) === 'azure');
+  const d1 = await rej(() => resolveCliProvider(ctxFor(PS), parsed({ provider: 'azure' }), {}));
+  ok('1722: --provider azure on a PlanetScale host is refused, no host in the text', /disagrees/.test(d1 || '') && !(d1 || '').includes('psdb'));
+  ok('1722: HYPERDRIVE_PROVIDER azure on a PlanetScale host is refused', /disagrees/.test(await rej(() => resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: 'azure' })) || ''));
+  ok('1722: --provider planetscale on a non-PlanetScale host is refused', /disagrees/.test(await rej(() => resolveCliProvider(ctxFor('db.example.com'), parsed({ provider: 'planetscale' }), {})) || ''));
+  for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'x.CONNECT.PSDB.CLOUD', 'a-connect.psdb.cloud', 'A.connect.psdb.cloud']) {
+    ok(`1722: look-alike host ${JSON.stringify(h)} is not PlanetScale`, await resolveCliProvider(ctxFor(h), parsed(), {}) === undefined);
+  }
+  for (const p of ['__proto__', 'constructor', 'PlanetScale']) {
+    ok(`1722: HYPERDRIVE_PROVIDER ${p} is refused`, /provider must be one of/.test(await rej(() => resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: p })) || ''));
+    ok(`1722: --provider ${p} is refused at parse`, throws(() => parseArgs(['add', '--kind', 'a', 'x', '--hyperdrive', 'id', '--placement', 'none', '--provider', p])));
+  }
+  ok('1722: a Hyperdrive config that cannot be read stops the add (fail closed)', /BLOCKED|could not read|No Hyperdrive/.test(await rej(() => resolveCliProvider({ acct: 'A', token: 'T', fetchImpl: async () => ({ ok: false, status: 403, text: async () => '{"success":false,"errors":[]}' }) }, parsed(), {})) || ''));
+}
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
