@@ -9,6 +9,7 @@ The scenario is read from <log-file>.scenario on every request (default "ok"):
   install-unversioned   install answers versioned false, removed false and leaves table true, triggers 0 (ernst on #1537)
   status-incomplete     install answers versioned true but status reads complete false
   remove-leaves-table   remove answers ok but the status still reads table true
+  remove-leaves-triggers remove answers ok, status reads table false but three triggers (the table-only read-back misses it)
   counts-differ         counts read a different row count than the dump
 """
 import http.server
@@ -70,7 +71,9 @@ class H(http.server.BaseHTTPRequestHandler):
         self.note()
         sc = scenario()
         if "/_ocversions" in self.path and "op=remove" in self.path:
-            if sc != "remove-leaves-table":
+            if sc == "remove-leaves-triggers":
+                state.update(table=False, triggers=3)
+            elif sc != "remove-leaves-table":
                 state.update(table=False, triggers=0)
             save()
             self.reply({"ok": True, "errors": []})

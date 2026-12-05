@@ -57,11 +57,12 @@ echo "sample store: sha256 matches the pin ($SAMPLE_STORE_BYTES bytes expected, 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sample-store.XXXXXX"); chmod 700 "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
-# Kind a (#1478): when a login is in the environment, write it into a mode-600 option file in WORK and unset
-# MYSQL_PASSWORD NOW, so the terraform, curl, php and python steps below never inherit it. Only the mysql step reads it.
+# Kind a (#1478): the password leaves the ENVIRONMENT now, so the terraform, curl, php and python steps below never
+# inherit it; it is held in a shell variable (not exported) until the kind is known. Only a kind a load stages it into a
+# mode-600 option file (mysql_login_stage, below); a b-dosql load never looks at the login.
 # shellcheck disable=SC1091
 . "$ROOT/deploy/import/mysql-login.sh"
-if [ -n "${MYSQL_PASSWORD:-}" ]; then mysql_login_stage "$WORK" || { echo "sample store: the database login is unusable; nothing loaded" >&2; exit 1; }; fi
+LOGIN_PW=${MYSQL_PASSWORD:-}; unset MYSQL_PASSWORD
 gzip -dc "$SAMPLE_STORE" > "$WORK/store.sql"
 tail -c 200 "$WORK/store.sql" | grep -q "Dump completed" || { echo "sample store: the dump has no Dump completed footer; nothing loaded" >&2; exit 1; }
 # The admin login, from the dump itself (ID 1).
@@ -75,13 +76,16 @@ HOST=$(tfr site output -raw hostname); O="https://$HOST"
 KIND=$(tfr site output -raw kind 2>/dev/null || echo b-dosql)
 case "$KIND" in a|b-dosql) ;; *) KIND=b-dosql ;; esac
 # Kind a (#1478): the bulk dump goes through the mysql client against the provider database, because /_sqlimport
-# refuses replace=1 and any DROP body there (409). The login is checked HERE, before anything is touched; it is read
+# refuses replace=1 and any DROP body there (409). The login is staged and checked HERE, before anything is touched; it is read
 # from the environment by deploy/import/mysql.sh and never goes in argv.
 if [ "$KIND" = a ]; then
-  [ -n "${MYSQL_STAGED_CNF:-}" ] || { echo "sample store: kind a site $s: no database login in the environment (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE); nothing loaded" >&2; exit 1; }
-  mysql_login_check || { echo "sample store: kind a site $s: the database login is unusable; nothing loaded" >&2; exit 1; }
+  [ -n "$LOGIN_PW" ] || { echo "sample store: kind a site $s: no database login in the environment (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE); nothing loaded" >&2; exit 1; }
   command -v mysql >/dev/null 2>&1 || { echo "sample store: kind a site $s needs the mysql client on PATH; nothing loaded" >&2; exit 1; }
+  MYSQL_PASSWORD=$LOGIN_PW; LOGIN_PW=""
+  mysql_login_stage "$WORK" || { echo "sample store: kind a site $s: the database login is unusable; nothing loaded" >&2; exit 1; }
   export A_LOAD_VIA=mysql
+else
+  LOGIN_PW=""
 fi
 
 # import.sh work files (the site data) go inside WORK, so the trap removes them too.

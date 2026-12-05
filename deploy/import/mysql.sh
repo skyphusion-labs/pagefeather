@@ -51,8 +51,11 @@ PY
 
 # A_LOAD_VIA=mysql (#1478): the bulk load goes through the `mysql` client against the provider database, with the
 # login from the environment only (mysql-login.sh). The same statements (mysql-prepare.py: DROP, CREATE, INSERT) run
-# in one stream; the first failing statement stops it, and the database is then partial: the message says so.
-a_load_client() {
+# in one stream; the first failing statement stops it, and the database may then be partial: the message says so.
+# a_mysql_session probe: a SELECT 1 through the SAME option file, run BEFORE anything is changed, so a TLS, CA or login
+# fault stops the run with nothing touched. a_mysql_session load: the statements.
+a_mysql_session() {
+  local mode=$1
   # shellcheck source=SCRIPTDIR/mysql-login.sh
   . "$IMP/mysql-login.sh"
   mysql_login_check || exit 1
@@ -70,23 +73,35 @@ a_load_client() {
     d=$(mktemp -d "$WORK/mysql-load.XXXXXX") && chmod 700 "$d" || exit 1
     if [ -n "${MYSQL_STAGED_CNF:-}" ]; then cnf=$MYSQL_STAGED_CNF
     else mysql_login_file "$d/client.cnf" || exit 1; cnf=$d/client.cnf; fi
+    # --defaults-file, first: ONLY our file is read. --defaults-extra-file is read BEFORE ~/.my.cnf, which then wins
+    # (a host, a user or ssl-mode=DISABLED from there would override ours).
+    if [ "$mode" = probe ]; then
+      got=$(mysql --defaults-file="$cnf" --batch --skip-column-names -e 'SELECT 1' "$MYSQL_DATABASE" < /dev/null) || exit 1
+      [ "$got" = 1 ] || { echo "a: the connection check (SELECT 1) answered [$got], not 1" >&2; exit 1; }
+      exit 0
+    fi
     python3 -I -c 'import json, sys
 for l in open(sys.argv[1]):
     s = json.loads(l)["sql"]
     sys.stdout.write(s + ";\n")' "$WORK/mysql.jsonl" > "$d/load.sql" || exit 1
     echo "a: loading $(wc -l < "$WORK/mysql.jsonl" | tr -d " ") statements with the mysql client (login from the environment, option file removed after)"
-    # --defaults-file, first: ONLY our file is read. --defaults-extra-file is read BEFORE ~/.my.cnf, which then wins
-    # (a host, a user or ssl-mode=DISABLED from there would override ours).
     mysql --defaults-file="$cnf" --default-character-set=utf8mb4 --binary-mode "$MYSQL_DATABASE" < "$d/load.sql"
   ) || rc=$?
-  [ "$rc" = 0 ] || { echo "a: the mysql client stopped (exit $rc); the site's tables were dropped first, so the database is now EMPTY or PARTIAL. Fix the cause and load again" >&2; exit 1; }
+  if [ "$rc" != 0 ] && [ "$mode" = probe ]; then
+    echo "a: the connection check failed (exit $rc): the login, the host, the TLS mode or the CA file is wrong. NOTHING was changed; the site is as it was. Fix the cause and run again" >&2; exit 1
+  fi
+  [ "$rc" = 0 ] || { echo "a: the mysql client stopped (exit $rc); the load drops the site's tables first, so the database may now be EMPTY or PARTIAL, and its versions schema was removed. Fix the cause and load again (a load installs the versions schema at its end)" >&2; exit 1; }
 }
+a_load_client() { a_mysql_session load; }
+a_load_probe() { a_mysql_session probe; }
 
 a_load() {
 if [ "${A_LOAD_VIA:-}" = mysql ]; then
   # The versions schema goes FIRST (#1659, ernst on #1537): a whole-database load drops <prefix>options and its triggers
   # but not the versions table, which would keep its row with no trigger behind it (the runtime reads only the row). With
   # the table and triggers removed and read back BEFORE the client runs, a stop anywhere after the DROP leaves no row.
+  # The connection is proved FIRST (SELECT 1, same option file): a TLS, CA or login fault then changes nothing.
+  a_load_probe
   python3 "$IMP/sqlimport.py" unversion "$URL"
   a_load_client
 else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
@@ -103,6 +118,7 @@ print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tabl
 PY
 # Install a fresh versions table and triggers (#1659) and read them back, or the site runs without them and no error
 # shows. The table was removed before the load, so install makes it new: every group starts at 0, there is no old number
-# to keep (the INSERT IGNORE in cache-versions.mjs has nothing to ignore).
+# to keep (the INSERT IGNORE in cache-versions.mjs has nothing to ignore). The start value is the install time in ms, so a number
+# the old table held cannot come back (an isolate that still holds an entry under v7 cannot read it as valid).
 python3 "$IMP/sqlimport.py" versions "$URL"
 }

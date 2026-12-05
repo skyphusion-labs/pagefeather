@@ -102,6 +102,12 @@ if [ "$VARIANT" = a ] && [ "${A_LOAD_VIA:-}" = mysql ] && [ -z "${MYSQL_STAGED_C
   trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
   mysql_login_stage "$WORK" || exit 1
 fi
+# A staged login from the environment (the loader made it) is checked NOW, before any step: it must be this run's own.
+if [ "$VARIANT" = a ] && [ "${A_LOAD_VIA:-}" = mysql ] && [ -n "${MYSQL_STAGED_CNF:-}" ]; then
+  # shellcheck source=SCRIPTDIR/import/mysql-login.sh
+  . "$IMP/mysql-login.sh"
+  mysql_login_check || exit 1
+fi
 
 # 0. SSH input: read the source over SSH (deploy/import/remote-export.sh).
 if [ -n "${SSH:-}" ]; then

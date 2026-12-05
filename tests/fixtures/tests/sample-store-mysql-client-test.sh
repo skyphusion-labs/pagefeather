@@ -24,6 +24,12 @@ if [ -n "$cfg" ] && [ -f "$cfg" ]; then
   python3 -c 'import os,sys,stat; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)), oct(stat.S_IMODE(os.stat(os.path.dirname(sys.argv[1])).st_mode)))' "$cfg" > "$FAKE_OUT/modes"
   cp "$cfg" "$FAKE_OUT/cfg-copy"; echo "$cfg" > "$FAKE_OUT/cfg-path"
 fi
+probe=""; for a in "$@"; do [ "$a" != "SELECT 1" ] || probe=1; done
+if [ -n "$probe" ]; then   # the connection check: no statements, a stdout of 1, or the real client's TLS refusal
+  echo x >> "$FAKE_OUT/probe-calls"; cp "$FAKE_OUT/argv" "$FAKE_OUT/probe-argv"
+  [ -z "${FAKE_PROBE_RC:-}" ] || { echo "ERROR 2026 (HY000): SSL connection error" >&2; exit "$FAKE_PROBE_RC"; }
+  echo 1; exit 0
+fi
 cat > "$FAKE_OUT/stdin"
 if [ -n "${FAKE_HANG:-}" ]; then : > "$FAKE_OUT/hanging"; sleep 30; fi
 echo called >> "$FAKE_OUT/calls"
@@ -35,7 +41,8 @@ printf '%s\n' '{"sql": "DROP TABLE IF EXISTS `wp_a`"}' '{"sql": "CREATE TABLE `w
 echo '{"rows": {"wp_a": 1}}' > "$T/work/mysql.json"
 
 IMP=$ROOT/deploy/import
-login() { export MYSQL_HOST=db.example.com MYSQL_USER=admin-user MYSQL_PASSWORD="$SECRET" MYSQL_DATABASE=pfa_test; }
+echo ca > "$T/ca.pem"; echo ca > "$T/sys.pem"
+login() { export MYSQL_HOST=db.example.com MYSQL_USER=admin-user MYSQL_PASSWORD="$SECRET" MYSQL_DATABASE=pfa_test MYSQL_SSL_CA="$T/ca.pem"; unset MYSQL_STAGED_CNF MYSQL_SSL_MODE FAKE_PROBE_RC; }
 # --- the client step alone ---
 run_client() { ( set -e; WORK=$T/work IMP=$IMP PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load_client ) >"$T/out" 2>&1; }
 login; rm -f "$T/calls"
@@ -47,6 +54,7 @@ check "the user is on no argv" "$(grep -c 'admin-user' "$T/argv")" 0
 check "argv names the option file first, with --defaults-file (only our file is read, ~/.my.cnf cannot override)" "$(head -1 "$T/argv" | grep -c '^--defaults-file=')" 1
 check "argv has no --defaults-extra-file" "$(grep -c -e 'defaults-extra-file' "$T/argv")" 0
 check "the option file says ssl-mode=VERIFY_IDENTITY by default" "$(grep -c '^ssl-mode=VERIFY_IDENTITY$' "$T/cfg-copy")" 1
+check "the option file names ssl-ca (the VERIFY modes cannot connect without one, ERROR 2026)" "$(grep -cFx "ssl-ca=\"$T/ca.pem\"" "$T/cfg-copy")" 1
 check "the option file was mode 600 in a mode-700 dir while mysql ran" "$(cat "$T/modes")" "0o600 0o700"
 check "the option file holds the escaped password" "$(grep -c '^password="pw-Z9\\"q\\\\x#secret"$' "$T/cfg-copy")" 1
 check "the option file is gone after the run" "$([ -e "$(cat "$T/cfg-path")" ] && echo present || echo gone)" gone
@@ -90,7 +98,8 @@ check "no request carried replace=1 or a load part" "$(grep -c -e 'replace=1' -e
 check "every request carried the token" "$(grep -c 'token=yes' "$T/requests")" 5
 check "the load output says the versions were removed and reinstalled" "$(grep -c -e 'versions: table and triggers removed and read back' -e 'versions: table and triggers installed and read back' "$T/load.out")" 2
 check "the versions are back in place after a good load" "$(state_)" "True 15"
-check "mysql ran once, after the remove" "$(mysql_calls)" 1
+check "mysql ran once for the load, and the connection check once before it" "$(mysql_calls):$(wc -l < "$T/probe-calls" | tr -d ' ')" "1:1"
+check "the connection check used --defaults-file and SELECT 1" "$(head -1 "$T/probe-argv" | grep -c '^--defaults-file='):$(grep -c '^SELECT 1$' "$T/probe-argv")" "1:1"
 
 # the client stops after its DROP: the versions step never ran, and no versions row is left (remove ran first)
 start_site; login; rm -f "$T/calls"; FAKE_RC=1 run_load; rc=$?
@@ -113,6 +122,66 @@ check "install versioned:false but a table is left: says so" "$(grep -c 'A PART 
 start_site; echo status-incomplete > "$T/requests.scenario"; login; run_load; rc=$?
 check "install versioned:true but status incomplete: the load fails" "$rc:$(grep -c 'READ-BACK INCOMPLETE' "$T/load.out")" "1:1"
 stop_site
+
+# --- R1 (ernst on #1537): the CA, and a connection check BEFORE anything is changed ---
+nreq() { wc -l < "$T/requests" | tr -d ' '; }
+probes() { if [ -e "$T/probe-calls" ]; then wc -l < "$T/probe-calls" | tr -d ' '; else echo 0; fi; }
+# default mode (VERIFY_IDENTITY), no MYSQL_SSL_CA, and no system bundle found: refused, no request to the site, no mysql
+start_site; login; unset MYSQL_SSL_CA; export MYSQL_CA_SEARCH="$T/none1:$T/none2"; rm -f "$T/calls" "$T/probe-calls"; run_load; rc=$?
+check "VERIFY mode, no CA given or found: the load is refused" "$rc" 1
+check "VERIFY mode, no CA: NO request reached the site (nothing unversioned)" "$(nreq)" 0
+check "VERIFY mode, no CA: mysql never ran, not even the check" "$(mysql_calls):$(probes)" "0:0"
+check "VERIFY mode, no CA: the message says what to set" "$(grep -c 'needs a CA file.*MYSQL_SSL_CA' "$T/load.out")" 1
+# a system bundle found in the list is used, written as ssl-ca
+start_site; login; unset MYSQL_SSL_CA; export MYSQL_CA_SEARCH="$T/none1:$T/sys.pem:$T/ca.pem"; rm -f "$T/calls" "$T/probe-calls"; run_load; rc=$?
+check "VERIFY mode, no MYSQL_SSL_CA: the first system bundle found is used and the load passes" "$rc" 0
+check "the default CA is the first FOUND in the list, written as ssl-ca" "$(grep -cFx "ssl-ca=\"$T/sys.pem\"" "$T/cfg-copy")" 1
+unset MYSQL_CA_SEARCH
+# MYSQL_SSL_CA that is not a readable file, or holds a line break: refused, nothing sent
+for bad in "$T/missing.pem" "$T/ca.pem"$'\n'"ssl-mode=DISABLED"; do
+  start_site; login; export MYSQL_SSL_CA=$bad; rm -f "$T/calls" "$T/probe-calls"; run_load; rc=$?
+  check "a bad MYSQL_SSL_CA is refused before any request" "$rc:$(nreq):$(mysql_calls)" "1:0:0"
+done
+# REQUIRED needs no CA (it does not check the certificate): no ssl-ca line
+login; unset MYSQL_SSL_CA; export MYSQL_CA_SEARCH="$T/none1"; MYSQL_SSL_MODE=REQUIRED run_client; rc=$?
+check "REQUIRED with no CA: allowed, and no ssl-ca line is written" "$rc:$(grep -c '^ssl-ca' "$T/cfg-copy")" "0:0"
+login; unset MYSQL_SSL_CA; MYSQL_SSL_MODE=VERIFY_CA run_client; rc=$?
+check "VERIFY_CA with no CA is refused too" "$rc" 1
+unset MYSQL_CA_SEARCH
+# the connection check fails (the real client's ERROR 2026 or a wrong login): 0 requests, no load, says NOTHING was changed
+start_site; login; rm -f "$T/calls" "$T/probe-calls"; FAKE_PROBE_RC=1 run_load; rc=$?
+check "connection check fails: the load fails" "$rc" 1
+check "connection check fails: 0 requests reached the site, so /_ocversions is untouched" "$(nreq)" 0
+check "connection check fails: the load statements never ran" "$(mysql_calls):$(probes)" "0:1"
+check "connection check fails: the site is still versioned (table true, 15 triggers)" "$(state_)" "True 15"
+check "connection check fails: the message says nothing was changed, and does not claim a drop" "$(grep -c 'NOTHING was changed' "$T/load.out"):$(grep -c -e 'were dropped' -e 'EMPTY or PARTIAL' "$T/load.out")" "1:0"
+# the remove answers ok but a trigger is left (table false): not read back, the client never runs
+start_site; echo remove-leaves-triggers > "$T/requests.scenario"; login; rm -f "$T/calls" "$T/probe-calls"; run_load; rc=$?
+check "remove leaves triggers (table false): not read back, the load fails and mysql did not load" "$rc:$(mysql_calls):$(grep -c 'VERSIONS REMOVE NOT READ BACK' "$T/load.out")" "1:0:1"
+stop_site
+# MYSQL_STAGED_CNF from the environment is trusted only when this run made it
+printf '[client]\n' > "$T/stale.cnf"; mkdir -p "$T/other/mysql-login.AAAAAA"; printf '[client]\n' > "$T/other/mysql-login.AAAAAA/client.cnf"
+login; rm -f "$T/calls"; MYSQL_STAGED_CNF=$T/stale.cnf run_client; rc=$?
+check "a stale MYSQL_STAGED_CNF (not a mysql-login.* dir): refused, mysql not run" "$rc:$(mysql_calls):$(grep -c 'not a file this run made' "$T/out")" "1:0:1"
+login; rm -f "$T/calls"; MYSQL_STAGED_CNF=$T/other/mysql-login.AAAAAA/client.cnf run_client; rc=$?
+check "a mysql-login.* file outside this run's WORK: refused, mysql not run" "$rc:$(mysql_calls):$(grep -c 'not under this run' "$T/out")" "1:0:1"
+
+# --- deploy/import.sh run for real: the option dir is gone on EXIT (a failing first step; the EXIT trap, by running it) ---
+cat > "$T/bin/fakessh" <<'FAKESSH'
+#!/bin/bash
+if [ -n "${MYSQL_STAGED_CNF:-}" ] && [ -f "$MYSQL_STAGED_CNF" ]; then echo "$MYSQL_STAGED_CNF" > "$FAKE_OUT/imp-cnf"; fi
+env | grep -c '^MYSQL_PASSWORD=' > "$FAKE_OUT/imp-pwenv"
+exit 1
+FAKESSH
+chmod +x "$T/bin/fakessh"; rm -f "$T/imp-cnf" "$T/imp-pwenv"
+( login; export SSH=h SSH_WP=/x SSH_CMD="$T/bin/fakessh" SPIKE_TOKEN=t URL=http://127.0.0.1:9 WORK=$T/impwork VARIANT=a A_LOAD_VIA=mysql; "$ROOT/deploy/import.sh" ) >"$T/imp.out" 2>&1; rc=$?
+impcnf=$(cat "$T/imp-cnf" 2>/dev/null)
+check "import.sh run for real: the staged option file existed while the first step ran" "$([ -n "$impcnf" ] && echo yes || echo no)" yes
+check "import.sh run for real: the step ended in failure" "$rc" 1
+check "import.sh run for real: no MYSQL_PASSWORD reached the child" "$(cat "$T/imp-pwenv" 2>/dev/null)" 0
+check "import.sh run for real: the option file is gone after the script ended (EXIT trap)" "$([ -n "$impcnf" ] && [ ! -e "$impcnf" ] && echo gone || echo "present:$impcnf")" gone
+( login; export SSH=h SSH_WP=/x SSH_CMD="$T/bin/fakessh" SPIKE_TOKEN=t URL=http://127.0.0.1:9 WORK=$T/impwork2 VARIANT=a A_LOAD_VIA=mysql MYSQL_STAGED_CNF=$T/stale.cnf; "$ROOT/deploy/import.sh" ) >"$T/imp2.out" 2>&1; rc=$?
+check "import.sh run for real: a stale MYSQL_STAGED_CNF stops it before the first step" "$rc:$(grep -c 'not a file this run made' "$T/imp2.out")" "1:1"
 
 # --- a signal to the process group removes the option dir, also when a_load_client is run directly (no loader) ---
 SIGPY=$T/sig.py
@@ -159,9 +228,10 @@ check "import.sh stages the login, with INT, TERM and HUP traps, before a_prepar
 
 # --- the loader: the login is checked, and A_LOAD_VIA set, before the import is called ---
 L=$FX/load-sample-store.sh
-chk=$(grep -n 'mysql_login_check' "$L" | head -1 | cut -d: -f1); exp=$(grep -n 'export A_LOAD_VIA=mysql' "$L" | head -1 | cut -d: -f1); imp=$(grep -n 'deploy/wfp/site" import' "$L" | head -1 | cut -d: -f1)
+chk=$(grep -n '^  mysql_login_stage' "$L" | head -1 | cut -d: -f1); kl=$(grep -n '^KIND=' "$L" | head -1 | cut -d: -f1); upw=$(grep -n 'unset MYSQL_PASSWORD' "$L" | head -1 | cut -d: -f1); exp=$(grep -n 'export A_LOAD_VIA=mysql' "$L" | head -1 | cut -d: -f1); imp=$(grep -n 'deploy/wfp/site" import' "$L" | head -1 | cut -d: -f1)
+check "loader: the login is staged only AFTER the kind is known (KIND=), and the password left the environment BEFORE it" "$([ -n "$chk" ] && [ -n "$kl" ] && [ -n "$upw" ] && [ "$upw" -lt "$kl" ] && [ "$kl" -lt "$chk" ] && echo ordered || echo not)" ordered
 check "loader: login check, then A_LOAD_VIA, then the site import" "$([ -n "$chk" ] && [ -n "$exp" ] && [ -n "$imp" ] && [ "$chk" -lt "$exp" ] && [ "$exp" -lt "$imp" ] && echo ordered || echo not)" ordered
-check "loader: the kind a branch is keyed on KIND = a" "$(sed -n "$((chk-3)),${chk}p" "$L" | grep -c 'if \[ "\$KIND" = a \]')" 1
+check "loader: the kind a branch is keyed on KIND = a" "$(sed -n "$((chk-6)),${chk}p" "$L" | grep -c 'if \[ "\$KIND" = a \]')" 1
 check "loader: no password on a command line (no -p, no --password)" "$(grep -c -e '--password' -e 'mysql -p' "$L")" 0
 check "mysql.sh: mysql runs with --defaults-file; --defaults-extra-file is only named in a comment" "$(grep -c -e '^    mysql --defaults-file=' "$IMP/mysql.sh"):$(grep -v '^ *#' "$IMP/mysql.sh" | grep -c 'defaults-extra-file')" "1:0"
 check "mysql.sh: no login value on the mysql line" "$(grep -E '^\s*mysql ' "$IMP/mysql.sh" | grep -c -e 'MYSQL_PASSWORD' -e 'MYSQL_USER' -e '--password' -e ' -p')" 0
