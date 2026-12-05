@@ -1,0 +1,160 @@
+// versions-guard.mjs (#1720): a missing versions table is not a failed statement, and nothing else is excused.
+// A fake MySQL stands in for q(): it keeps a set of tables and answers 1146 for a table it does not have.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createVersionsGuard, versionsReadSql, isVersionsRead, isNoTable, NO_TABLE_TTL_MS } from '../versions-guard.mjs';
+
+const P = 'wp_';
+function fakeDb({ tables = ['wp_options'], versionsRows = [['options', '3']], override = null } = {}) {
+	const db = { tables: new Set(tables), hits: [], versionsHits: 0 };
+	db.q = async (sql) => {
+		db.hits.push(sql);
+		if (sql === versionsReadSql(P)) db.versionsHits++;
+		if (override) { const o = override(sql); if (o) return o; }
+		const m = sql.match(/FROM (\w+)/);
+		if (m && !db.tables.has(m[1])) return { ok: false, errno: 1146, error: `Table '${m[1]}' doesn't exist` };
+		if (m && m[1] === 'wp_skyph_cache_versions') return { ok: true, rows: versionsRows };
+		return { ok: true, rows: [['x']] };
+	};
+	return db;
+}
+// One request as the Worker sees it: PHP reads the versions, then wp_options; returns the failures counted.
+async function request(guard, db, extra = []) {
+	let failed = 0; const replies = [];
+	for (const sql of [versionsReadSql(P), 'SELECT option_value FROM wp_options WHERE option_name = \'siteurl\'', ...extra]) {
+		const v = await guard.run(sql, P, () => db.q(sql));
+		if (v.failed) failed++;
+		replies.push(v);
+	}
+	return { failed, replies };
+}
+
+test('no versions table: no request counts a failure, and only the first reads the table', async () => {
+	const db = fakeDb({ tables: ['wp_options'] });
+	const g = createVersionsGuard();
+	for (let i = 0; i < 6; i++) {
+		const r = await request(g, db);
+		assert.equal(r.failed, 0, `request ${i}: x-d1-failures stays 0`);
+		const v = r.replies[0];
+		assert.equal(v.versions, true);
+		assert.equal(v.noTable, true);
+		// options stay per request: no row for PHP, so no version, no salt, no cross-request keys
+		const rows = v.reply.rows || [];
+		assert.equal(rows.length, 0, `request ${i}: the answer holds no version row`);
+	}
+	assert.equal(db.versionsHits, 1, 'the table is read once (the probe), never per request');
+	assert.equal(g.absent(), true);
+});
+
+test('the skipped read answers ok with no rows (unversioned), never a version', async () => {
+	const db = fakeDb();
+	const g = createVersionsGuard();
+	await g.run(versionsReadSql(P), P, () => db.q(versionsReadSql(P)));
+	const v = await g.run(versionsReadSql(P), P, () => { throw new Error('must not reach the database'); });
+	assert.deepEqual(v.reply, { ok: true, rows: [] });
+	assert.equal(v.skipped, true);
+});
+
+test('a table that exists is read every request and the answer is never cached', async () => {
+	const db = fakeDb({ tables: ['wp_options', 'wp_skyph_cache_versions'] });
+	const g = createVersionsGuard();
+	for (let i = 0; i < 4; i++) { const r = await request(g, db); assert.equal(r.failed, 0); assert.deepEqual(r.replies[0].reply.rows, [['options', '3']]); }
+	assert.equal(db.versionsHits, 4);
+	assert.equal(g.absent(), false);
+});
+
+test('any other error on the versions read still counts as a failed statement', async () => {
+	for (const bad of [
+		{ ok: false, errno: 2013, error: 'lost connection' },
+		{ ok: false, errno: 1205, error: 'lock wait timeout' },
+		{ ok: false, error: 'timed out', timedOut: true },
+		{ ok: false, errno: undefined, error: 'no reply' },
+		{ ok: false, errno: null, error: 'no reply' },
+		{ ok: false, errno: '', error: 'no reply' },
+		{ ok: false, errno: 1045, error: 'access denied' },
+		{ ok: false, errno: 1142, error: 'SELECT command denied' },
+	]) {
+		const db = fakeDb({ override: (sql) => (sql === versionsReadSql(P) ? bad : null) });
+		const g = createVersionsGuard();
+		const v = await g.run(versionsReadSql(P), P, () => db.q(versionsReadSql(P)));
+		assert.equal(v.failed, true, JSON.stringify(bad));
+		assert.equal(v.noTable, false);
+		assert.equal(g.absent(), false, 'it caches nothing');
+	}
+});
+
+test('1146 on any other statement still counts: a missing wp_options is a failed statement', async () => {
+	const db = fakeDb({ tables: [] });
+	const g = createVersionsGuard();
+	const sql = 'SELECT option_value FROM wp_options WHERE option_name = \'siteurl\'';
+	const v = await g.run(sql, P, () => db.q(sql));
+	assert.equal(v.reply.errno, 1146);
+	assert.equal(v.failed, true);
+	assert.equal(v.versions, false);
+	// and a versions table of ANOTHER prefix, or a near-miss statement, is not "the versions read"
+	for (const s of ['SELECT grp, v FROM wp2_skyph_cache_versions', 'SELECT grp, v FROM wp_skyph_cache_versions WHERE grp = 1', 'SELECT v FROM wp_skyph_cache_versions']) {
+		const w = await g.run(s, P, async () => ({ ok: false, errno: 1146, error: 'no table' }));
+		assert.equal(w.failed, true, s);
+	}
+	assert.equal(g.absent(), false, 'a 1146 elsewhere never arms the skip');
+});
+
+test('a failed statement after a cached "no table" is not hidden: the skip is only for the versions read', async () => {
+	const db = fakeDb({ tables: ['wp_options'] });
+	const g = createVersionsGuard();
+	await request(g, db); // arms the skip
+	const sql = 'SELECT 1 FROM wp_posts';
+	const v = await g.run(sql, P, () => db.q(sql));
+	assert.equal(v.failed, true, 'wp_posts missing is still a failure');
+});
+
+test('the cached answer expires, a table installed later is read, and a bad reply clears the cache', async () => {
+	let t = 1000;
+	const db = fakeDb({ tables: ['wp_options'] });
+	const g = createVersionsGuard({ now: () => t });
+	await request(g, db);
+	assert.equal(db.versionsHits, 1);
+	t += NO_TABLE_TTL_MS - 1; await request(g, db);
+	assert.equal(db.versionsHits, 1, 'inside the window the read is skipped');
+	t += 2; // expired
+	db.tables.add('wp_skyph_cache_versions');
+	const r = await request(g, db);
+	assert.equal(db.versionsHits, 2, 'after the window it reads again');
+	assert.deepEqual(r.replies[0].reply.rows, [['options', '3']]);
+	assert.equal(g.absent(), false);
+	// reset() (an install or remove through /_ocversions)
+	db.tables.delete('wp_skyph_cache_versions');
+	await request(g, db); assert.equal(g.absent(), true);
+	g.reset(); assert.equal(g.absent(), false);
+});
+
+test('a prefix change is a different statement: the cached answer never carries over', async () => {
+	const g = createVersionsGuard();
+	const s1 = versionsReadSql('wp_'), s2 = versionsReadSql('wq_');
+	await g.run(s1, 'wp_', async () => ({ ok: false, errno: 1146, error: 'x' }));
+	const v = await g.run(s2, 'wq_', async () => ({ ok: true, rows: [['options', '1']] }));
+	assert.equal(v.skipped, false);
+	assert.deepEqual(v.reply.rows, [['options', '1']]);
+});
+
+test('helpers: isVersionsRead is an exact match; isNoTable is errno 1146 on a failed reply only', () => {
+	assert.equal(isVersionsRead(versionsReadSql(P), P), true);
+	assert.equal(isVersionsRead(versionsReadSql(P) + ' ', P), false);
+	assert.equal(isVersionsRead(undefined, P), false);
+	assert.equal(isNoTable({ ok: false, errno: 1146 }), true);
+	assert.equal(isNoTable({ ok: false, errno: '1146' }), true);
+	assert.equal(isNoTable({ ok: true, errno: 1146 }), false);
+	assert.equal(isNoTable({ ok: false, errno: 1147 }), false);
+	assert.equal(isNoTable(null), false);
+});
+
+test('index.js wiring: the statement path counts a failure only when the guard says so, and install resets it', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src, /import \{ createVersionsGuard \} from '\.\/versions-guard\.mjs'/);
+	assert.match(src, /const verdict = await versionsGuard\.run\(sql, tablePrefix\(ENV\), \(\) => dbHandler\.query\(ENV, m\)\)/);
+	assert.match(src, /if \(verdict\.noTable\) stats\.log\.push\([^\n]*\n\t\telse if \(reply\.ok\) stats\.log\.push\([^\n]*\n\t\telse \{\n\t\t\tnoteFailure\(\{ sql: sql\.slice\(0, 400\), error: reply\.error \}\);/);
+	assert.match(src, /if \(op !== 'status'\) versionsGuard\.reset\(\)/);
+	assert.match(src, /versionsGuard\.absent\(\)\) out\.set\('x-oc-versions', 'no-table'\)/);
+	assert.doesNotMatch(src, /dbHandler\.query\(ENV, m\);\n\t\tstats\.ms/, 'the raw query call is gone from the statement path');
+});

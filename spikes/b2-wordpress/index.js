@@ -62,6 +62,7 @@ import { createArena } from './inflate-arena.mjs';
 import { headroomStream } from './headroom.mjs';
 import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
+import { createVersionsGuard } from './versions-guard.mjs';
 import { createUndoLog } from './undo-log.mjs';
 import { createRetirer } from './runtime-drop.mjs';
 import { gateSettings, decide, BootRefused, bootRefusedResponse, createGateClock, withBootRefusal } from './boot-gate.mjs'; // #598
@@ -257,6 +258,8 @@ function ocStore(k, v, exp) {
 	for (const kk of objectCache.keys()) { if (objectCacheBytes <= objectCacheCap) break; objectCacheDrop(kk); }
 	return true;
 }
+// #1720: the versions read's own verdict (versions-guard.mjs): per isolate, a missing table skips the read for a short time.
+const versionsGuard = createVersionsGuard();
 // #734: a missing versions table is logged once per isolate (m: ocv), so deploy/doctor can warn.
 let ocvMissLogged = false;
 async function objectCacheOp(op) {
@@ -1963,11 +1966,14 @@ async function handleMessage(raw, epoch = runEpoch) {
 		const t = Date.now();
 		stats.calls++;
 		if (m.mysql !== undefined) countTable(String(m.mysql));
-		const reply = await dbHandler.query(ENV, m);
+		const sql = String(m.mysql !== undefined ? m.mysql : '(binary SQL)');
+		// #1720: the versions read, with no versions table (1146 on that statement only), is not a failed statement.
+		const verdict = await versionsGuard.run(sql, tablePrefix(ENV), () => dbHandler.query(ENV, m));
+		const reply = verdict.reply;
 		stats.ms += Date.now() - t;
 		if (qtrace && m.mysql !== undefined) qtrace.add(String(m.mysql), Date.now() - t, typeof m.c === 'string' ? m.c : undefined);
-		const sql = String(m.mysql !== undefined ? m.mysql : '(binary SQL)');
-		if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
+		if (verdict.noTable) stats.log.push('ocv no versions table (' + (verdict.skipped ? 'read skipped' : 'probe') + '): options stay per request');
+		else if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
 		else {
 			noteFailure({ sql: sql.slice(0, 400), error: reply.error });
 			stats.log.push('ERR ' + sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + String(reply.error).slice(0, 120));
@@ -4931,6 +4937,7 @@ const site = {
 			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
 			const q = (sql) => dbHandler.query(env, { mysql: sql });
 			const out = await withPhp(() => cacheVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
+			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
 			return Response.json(out, { status: out.ok ? 200 : 500 });
 		}
 		// The page version counter and its triggers (#296 step 1, page-versions.mjs): approach A only.
@@ -5778,6 +5785,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			out.set('x-d1-calls', String(d.calls));
 			out.set('x-d1-ms', String(d.ms));
 			out.set('x-d1-failures', String(d.failures.length));
+			if (versionsGuard.absent()) out.set('x-oc-versions', 'no-table'); // #1720: the operator still sees it; it is not a failure
 			if (d.failures.length && spikeOk && env.SPIKE_TOKEN) out.set('x-d1-first-failure', (d.failures[0].error + ' | ' + d.failures[0].sql).replace(/[^\x20-\x7e]/g, ' ').slice(0, 600));
 			out.set('x-php-ms', String(Date.now() - t0)); // #716: wall time at I/O points, not CPU (as phpMs)
 			out.set('x-boot', booted ? '1' : '0');
