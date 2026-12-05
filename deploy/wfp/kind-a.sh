@@ -202,11 +202,12 @@ hd_delete() {
 # the file deploy/onboard wrote (--out), the site ADOPTS that Hyperdrive config: site add makes none, and needs no
 # MYSQL_USER or MYSQL_PASSWORD (the admin login lives only inside Hyperdrive, on no disk). The file is PARSED
 # (adopt_env.py: known keys, each value checked, never sourced). Sets ADOPT_HD_ID, and from the file or the config:
-# HYPERDRIVE_SQL_MODE and HYPERDRIVE_PROVIDER (unless the run set them; a different value is refused), then MYSQL_HOST,
+# HYPERDRIVE_SQL_MODE and HYPERDRIVE_PROVIDER (unless the run set them; a different value is refused), PLACEMENT (when the run
+# set none; the run's own wins), then MYSQL_HOST,
 # MYSQL_PORT, MYSQL_DATABASE and MYSQL_USER, read back from the config (non-secret; Cloudflare never returns the
 # password). The config must be MySQL with query caching off. Without either input: nothing, the old MYSQL_* path.
 a_adopt_resolve() {
-  local lines k v out code parsed f_mode="" f_prov="" have_mode=0 have_prov=0 cname=""
+  local lines k v out code parsed f_mode="" f_prov="" f_place="" have_mode=0 have_prov=0 cname=""
   ADOPT_HD_ID=""
   [ -n "${ONBOARD_ENV:-}" ] || [ -n "${HYPERDRIVE_ID:-}" ] || return 0
   # The login is not needed and not wanted in any child (every call below, the build, wrangler, Terraform): it goes
@@ -218,9 +219,16 @@ a_adopt_resolve() {
       HYPERDRIVE_ID) ADOPT_HD_ID=$v ;;
       SQL_MODE) f_mode=$v; have_mode=1 ;;
       PROVIDER) f_prov=$v; have_prov=1 ;;
+      PLACEMENT) f_place=$v ;;
     esac
   done <<< "$lines"
   [[ "$ADOPT_HD_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "adopt: no valid HYPERDRIVE_ID" >&2; ADOPT_HD_ID=""; return 2; }
+  # psi1205 (#1745): PLACEMENT from the onboard file (derived there from the PlanetScale region) when the run set none. The
+  # run's own PLACEMENT wins. The value was checked in adopt_env.py; a_inputs_check runs placement_check on it again.
+  if [ -z "${PLACEMENT:-}" ] && [ -n "$f_place" ]; then
+    PLACEMENT=$f_place; export PLACEMENT
+    echo "  adopt: PLACEMENT $PLACEMENT (from the onboard file)"
+  fi
   if [ "$have_prov" = 1 ]; then
     if [ -n "${HYPERDRIVE_PROVIDER:-}" ] && [ "$HYPERDRIVE_PROVIDER" != "$f_prov" ]; then
       echo "adopt: HYPERDRIVE_PROVIDER in the environment differs from PROVIDER in the onboard file; refused" >&2; ADOPT_HD_ID=""; return 2

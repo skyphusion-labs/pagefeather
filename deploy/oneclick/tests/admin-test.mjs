@@ -172,7 +172,32 @@ const access = (email = OWNER, aud = 'aud-1') => ({ access: { aud, getIdentity: 
 const get = (path, headers = {}) => new Request(`https://pagefeather.acme.workers.dev${path}`, { headers });
 const post = (path, body, headers = { 'content-type': 'application/json', 'x-pagefeather': '1', origin: 'https://pagefeather.acme.workers.dev' }) =>
   new Request(`https://pagefeather.acme.workers.dev${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
-const call = (req, env, ctx, cf) => handle(req, env, ctx, { fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+// pagefeather#1767: the post-install check reaches the new site through its OWN injected fetch (checkFetchImpl), never the
+// Cloudflare API stub and never the network. Every case here runs against a fake site; scn: good | failures | nohit.
+import { POST_CHECK } from '../sites.mjs';
+POST_CHECK.waitMs = 0; POST_CHECK.settleMs = 0;
+function siteWorld(scn = 'good') {
+  const seen = { tokens: new Set(), urls: [] };
+  const counts = new Map();
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    const h = init.headers || {};
+    seen.urls.push(String(url));
+    const op = h['x-spike-token'] !== undefined;
+    if (op) seen.tokens.add(h['x-spike-token']);
+    if (u.pathname === '/wp-json/wc/store/v1/products') return Response.json([{ id: 1, permalink: `https://${u.host}/product/hat/` }]);
+    if (u.pathname === '/_ocversions') return Response.json({ ok: true, table: true, complete: true });
+    if (op) {
+      const hdr = { 'x-d1-failures': scn === 'failures' ? '1' : '0' };
+      if (scn === 'failures') hdr['x-d1-first-failure'] = "SELECT secret_row_data FROM wp_options WHERE x = 'PRIVATE-SITE-DATA'";
+      return new Response('<html>', { status: 200, headers: hdr });
+    }
+    const n = (counts.get(u.pathname) || 0) + 1; counts.set(u.pathname, n);
+    return new Response('<html>', { status: 200, headers: { 'cf-cache-status': scn !== 'nohit' && n >= 2 ? 'HIT' : 'MISS' } });
+  };
+  return { fetchImpl, seen };
+}
+const call = (req, env, ctx, cf, world = siteWorld()) => handle(req, env, ctx, { fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: world.fetchImpl });
 
 // ---- fail closed ---------------------------------------------------------------
 await ok('no Access identity: every screen and API is refused, and the account is never touched', async () => {
@@ -1035,6 +1060,59 @@ await ok('PROVIDERS and CAPS_PROVIDER name the same providers, and each maps to 
   const { providerCaps } = await import('../vendor/provision/provider-caps.mjs');
   assert(JSON.stringify(Object.keys(PROVIDERS).sort()) === JSON.stringify(Object.keys(CAPS_PROVIDER).sort()), 'key sets differ');
   for (const v of Object.values(CAPS_PROVIDER)) assert(providerCaps(v), `${v} not in the caps table`);
+});
+
+// ---- pagefeather#1767: the post-install check on the Add Site result ----------------
+await ok('1767: a store (standard) passes the check: reply has check, the check is WooCommerce-aware, no token in the reply', async () => {
+  const cf = fakeCloudflare(); const w = siteWorld('good');
+  const r = await (await call(post('/api/sites', { name: 'myshop', store: true }), makeEnv(), access(), cf, w)).json();
+  assert(r.ok && r.check && r.check.passed === true, JSON.stringify(r.check));
+  assert(r.check.items.every((i) => Object.keys(i).sort().join() === 'detail,status'), 'item shape');
+  assert(w.seen.urls.every((u) => u.startsWith('https://wp-myshop.acme.workers.dev/')), `urls ${w.seen.urls}`);
+  assert(w.seen.urls.some((u) => u.includes('/shop/')) && w.seen.urls.some((u) => u.includes('/product/hat/')), 'no /shop/ or product request for a store');
+  const tok = [...w.seen.tokens][0];
+  assert(w.seen.tokens.size === 1 && tok.length >= 16 && !JSON.stringify(r).includes(tok), 'token in the reply');
+});
+await ok('1767: a blog is checked without the WooCommerce probes', async () => {
+  const cf = fakeCloudflare(); const w = siteWorld('good');
+  const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, w)).json();
+  assert(r.ok && r.check && r.check.passed === true, JSON.stringify(r.check));
+  assert(!w.seen.urls.some((u) => u.includes('wc/store') || u.includes('/shop/')), 'a blog was probed as a store');
+});
+await ok('1767: a failing world (x-d1-failures 1): FAILED, the site STAYS, no first-failure SQL or token in the reply', async () => {
+  const cf = fakeCloudflare(); const w = siteWorld('failures');
+  const res = await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, w);
+  const r = await res.json(); const text = JSON.stringify(r);
+  assert(res.status === 200 && r.ok === true && r.installed === true, 'the add did not stand');
+  assert(r.check.passed === false && r.check.items.some((i) => i.status === 'FAIL' && /x-d1-failures is 1/.test(i.detail)), JSON.stringify(r.check));
+  assert(!text.includes('PRIVATE-SITE-DATA') && !text.includes('secret_row_data') && !text.includes([...w.seen.tokens][0]), 'withheld text or token leaked');
+  assert([...cf.kv].some(([k]) => k.endsWith('/wp-blog.acme.workers.dev')), 'the site entry was removed');
+  assert(!cf.calls.some((c) => c.method === 'DELETE'), 'a failed check undid something');
+});
+await ok('1767: no cache HIT is FAILED, still 200', async () => {
+  const cf = fakeCloudflare();
+  const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, siteWorld('nohit'))).json();
+  assert(r.ok && r.check.passed === false && r.check.items.some((i) => /not a HIT/.test(i.detail)), JSON.stringify(r.check));
+});
+await ok('1767: a re-add of an existing site is not checked (no token to judge it with)', async () => {
+  const cf = fakeCloudflare(); const env = makeEnv();
+  await call(post('/api/sites', { name: 'blog' }), env, access(), cf);
+  const w = siteWorld('good');
+  const r = await (await call(post('/api/sites', { name: 'blog' }), env, access(), cf, w)).json();
+  assert(r.ok && r.existing === true && !('check' in r) && w.seen.urls.length === 0, JSON.stringify(r));
+});
+await ok('1767: the Hyperdrive store passes the check (approach A: /_ocversions read), and a failing world is FAILED with the store kept', async () => {
+  const { cf, env } = await connectedEnv(); const w = siteWorld('good');
+  const r = await (await call(post('/api/sites', { name: 'big-shop', tier: 'a', database: HD }), env, access(), cf, w)).json();
+  assert(r.ok && r.tier === 'a' && r.check && r.check.passed === true, JSON.stringify(r));
+  assert(w.seen.urls.some((u) => u.endsWith('/_ocversions')), 'no /_ocversions read for approach A');
+  const c2 = await connectedEnv(); const w2 = siteWorld('failures');
+  const r2 = await (await call(post('/api/sites', { name: 'big-shop', tier: 'a', database: HD }), c2.env, access(), c2.cf, w2)).json();
+  assert(r2.ok && r2.check.passed === false && !JSON.stringify(r2).includes([...w2.seen.tokens][0]) && !JSON.stringify(r2).includes('PRIVATE-SITE-DATA'), JSON.stringify(r2.check));
+  assert([...c2.cf.kv].some(([k]) => k.endsWith('/wp-big-shop.acme.workers.dev')), 'the failed-check store was undone');
+});
+await ok('1767: the Add Site screen script shows the check line, FAILED or passed', async () => {
+  assert(JS.includes('s-check') && JS.includes('Site check: FAILED') && JS.includes('Site check: passed'), 'ui text missing');
 });
 
 console.log(`cases_run=${run} failed=${failed}`);

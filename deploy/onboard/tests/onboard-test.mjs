@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
 import { WP_SQL_MODE } from '../hyperdrive.mjs';
 import { parseArgs, onboard, contractFile, PROVIDERS, AZURE_LIVE_HYPERDRIVE_ID, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
+import { derivePlacement, checkDbName, deriveAccount, deriveOrg, PS_REGION_PLACEMENT } from '../derive.mjs';
 
 let pass = 0, fail = 0;
 async function ok(n, fn) {
@@ -259,7 +260,7 @@ await ok('--out writes HYPERDRIVE_ID, SQL_MODE and PROVIDER, mode 600, and no se
   try { io = psIo(f); r = await onboard('planetscale', io); } finally { process.umask(old); }
   const text = await readFile(f, 'utf8'); const st = await stat(f);
   await rm(dir, { recursive: true, force: true });
-  return text === `HYPERDRIVE_ID=${HEXID}\nSQL_MODE=${WP_SQL_MODE}\nPROVIDER=planetscale\n` && (st.mode & 0o777) === 0o600
+  return text === `HYPERDRIVE_ID=${HEXID}\nSQL_MODE=${WP_SQL_MODE}\nPROVIDER=planetscale\nPLACEMENT=aws:us-west-2\n` && (st.mode & 0o777) === 0o600
     && !text.includes('psSecretPW') && noSecret(io, r, 'psSecretPW');
 });
 await ok('--out refuses an existing file and leaves it as it was (exclusive create)', async () => {
@@ -324,6 +325,132 @@ await ok('contractFile: the mode is checked against the allowlist, the provider 
 await ok('onboard.env is in .gitignore', async () => {
   const gi = await readFile(new URL('../../../.gitignore', import.meta.url), 'utf8');
   return gi.split('\n').includes('onboard.env');
+});
+
+// ---- psi1205 (#1745): derived values ----------------------------------------
+// One unit test per derived value, and each "more than one" (and zero) case stops BEFORE anything is created.
+const A1 = 'a'.repeat(32), A2 = 'b'.repeat(32);
+const acctHandler = (list) => (m, p, b) => (m === 'GET' && p.startsWith('/accounts?') ? { obj: { success: true, result: list, result_info: { total_count: list.length }, errors: [] } } : cfHandler(m, p, b));
+function derivIo({ env = {}, list = [{ id: A1, name: 'Acct One' }], orgs = ['solo-org'], name = 'my-store', out, noAcct = true } = {}) {
+  const io = makeIo({ env, fetchImpl: fakeFetch(acctHandler(list)), run: orgRunWith(orgs), name, out });
+  if (noAcct) io.acct = '';
+  return io;
+}
+// A runner that answers `pscale org list` and delegates the rest to psRun's answers.
+function orgRunWith(orgs) {
+  return fakeRun((cmd, args) => {
+    if (cmd === 'pscale' && args[0] === 'org') return { code: 0, stdout: JSON.stringify(orgs.map((n) => ({ name: n }))), stderr: '' };
+    if (cmd === 'pscale' && args[0] === 'database') return { code: 0, stdout: '{"name":"x"}', stderr: '' };
+    if (cmd === 'pscale' && args[0] === 'password') return { code: 0, stdout: JSON.stringify({ username: 'psuser', plain_text: 'psSecretPW' }), stderr: '' };
+    return { code: 0 };
+  });
+}
+const created = (io) => io.run.calls.some((c) => c.cmd === 'pscale' && (c.args[0] === 'database' || c.args[0] === 'password'))
+  || io.fetchImpl.calls.some((c) => c.method === 'POST');
+
+await ok('derive PLACEMENT: us-east gives aws:us-east-1, and every table value is a placement_check shape', () =>
+  derivePlacement('us-east').value === 'aws:us-east-1' && derivePlacement('us-west').value === 'aws:us-west-2'
+  && Object.values(PS_REGION_PLACEMENT).every((v) => /^(aws|gcp):[a-z0-9-]{2,40}$/.test(v)));
+await ok('derive PLACEMENT: a region not in the table (and a prototype key) is a stop with a message, not a guess', () => {
+  const a = derivePlacement('mars-1'), b = derivePlacement('constructor'), c = derivePlacement('azure-eastus2'), d = derivePlacement('');
+  return [a, b, c, d].every((x) => !x.value && /not in the placement table/.test(x.stop) && /set PLACEMENT/.test(x.stop));
+});
+await ok('derive PS_DB_NAME: the PlanetScale name rules, and a bad name is refused', () =>
+  checkDbName('my-store').value === 'my-store' && checkDbName('a').value === 'a' && checkDbName('a'.repeat(63)).value
+  && ['', 'My-Store', '-a', 'a-', 'a b', 'a.b', 'a'.repeat(64), 'a;b', 'a\nb'].every((n) => !!checkDbName(n).stop));
+await ok('derive account: exactly one visible account is derived (and its id is used for the calls)', async () => {
+  const f = fakeFetch(acctHandler([{ id: A1, name: 'Acct One' }]));
+  const r = await deriveAccount({ token: 'TOKEN', fetchImpl: f });
+  return r.value === A1 && f.calls[0].path.startsWith('/accounts?');
+});
+await ok('derive account: MORE than one stops and lists the ids and names; ZERO stops', async () => {
+  const two = await deriveAccount({ token: 'TOKEN', fetchImpl: fakeFetch(acctHandler([{ id: A1, name: 'One' }, { id: A2, name: 'Two' }])) });
+  const none = await deriveAccount({ token: 'TOKEN', fetchImpl: fakeFetch(acctHandler([])) });
+  const denied = await deriveAccount({ token: 'TOKEN', fetchImpl: fakeFetch(() => ({ status: 403, obj: { success: false, errors: [{ code: 9109, message: 'no' }] } })) });
+  return !two.value && two.stop.includes(A1) && two.stop.includes('(One)') && two.stop.includes(A2) && two.stop.includes('(Two)') && /set CLOUDFLARE_ACCOUNT_ID/.test(two.stop)
+    && !none.value && /no account/.test(none.stop) && !denied.value && /9109/.test(denied.stop);
+});
+await ok('derive account: a listing longer than one page counts as more than one', async () => {
+  const f = fakeFetch(() => ({ obj: { success: true, result: [{ id: A1, name: 'One' }], result_info: { total_count: 3 }, errors: [] } }));
+  const r = await deriveAccount({ token: 'TOKEN', fetchImpl: f });
+  return !r.value && /3 accounts/.test(r.stop);
+});
+await ok('derive org: exactly one organization is derived; none and several stop (several are listed)', async () => {
+  const one = await deriveOrg({ run: orgRunWith(['solo']), env: {} });
+  const two = await deriveOrg({ run: orgRunWith(['org-a', 'org-b']), env: {} });
+  const none = await deriveOrg({ run: orgRunWith([]), env: {} });
+  const bad = await deriveOrg({ run: fakeRun(() => ({ code: 1, stdout: '', stderr: '' })), env: {} });
+  return one.value === 'solo' && !two.value && two.stop.includes('org-a, org-b') && /set PSCALE_ORG/.test(two.stop)
+    && !none.value && /no organization/.test(none.stop) && !bad.value && /pscale org list failed/.test(bad.stop);
+});
+await ok('onboard planetscale: with only the token, a login and --name, every value is derived, printed BEFORE the create, and used', async () => {
+  const io = derivIo({ name: 'my-store' });
+  const r = await onboard('planetscale', io);
+  const create = io.run.calls.find((c) => c.cmd === 'pscale' && c.args[0] === 'database' && c.args[1] === 'create');
+  const post = io.fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/createDatabaseSignature'));
+  const logs = io._logs.join('\n');
+  const iLog = io._logs.findIndex((l) => l.includes('PLACEMENT=aws:us-east-1'));
+  return create.args[2] === 'my-store' && create.args[create.args.indexOf('--org') + 1] === 'solo-org'
+    && post.path === `/accounts/${A1}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature`
+    && r.placement === 'aws:us-east-1' && iLog >= 0
+    && logs.includes(`CLOUDFLARE_ACCOUNT_ID=${A1}`) && logs.includes('PSCALE_ORG=solo-org') && logs.includes('PS_DB_NAME=my-store')
+    && logs.indexOf('derived: PLACEMENT') < logs.indexOf('pscale: database create')
+    && noSecret(io, r, 'psSecretPW');
+});
+await ok('onboard planetscale: more than one account stops before anything is created, and lists them', async () => {
+  const io = derivIo({ list: [{ id: A1, name: 'One' }, { id: A2, name: 'Two' }] });
+  let msg = '';
+  try { await onboard('planetscale', io); } catch (e) { msg = e.message; }
+  return msg.includes(A1) && msg.includes(A2) && !created(io);
+});
+await ok('onboard planetscale: more than one organization stops before anything is created, and lists them', async () => {
+  const io = derivIo({ orgs: ['org-a', 'org-b'] });
+  let msg = '';
+  try { await onboard('planetscale', io); } catch (e) { msg = e.message; }
+  return msg.includes('org-a, org-b') && !created(io);
+});
+await ok('onboard planetscale: zero organizations and zero accounts each stop before anything is created', async () => {
+  const a = derivIo({ orgs: [] }), b = derivIo({ list: [] });
+  const ra = await rejects(() => onboard('planetscale', a)), rb = await rejects(() => onboard('planetscale', b));
+  return ra && rb && !created(a) && !created(b);
+});
+await ok('onboard planetscale: a region not in the table stops with no request at all; an explicit PLACEMENT wins over it', async () => {
+  const a = derivIo({ env: { PS_REGION: 'mars-1' } });
+  const stopped = await rejects(() => onboard('planetscale', a));
+  const b = derivIo({ env: { PS_REGION: 'mars-1', PLACEMENT: 'aws:eu-west-1' } });
+  const r = await onboard('planetscale', b);
+  return stopped && a.fetchImpl.calls.length === 0 && a.run.calls.length === 0 && r.placement === 'aws:eu-west-1';
+});
+await ok('onboard planetscale: a database name PlanetScale would refuse stops before any request (PS_DB_NAME or the name)', async () => {
+  const a = derivIo({ env: { PS_DB_NAME: 'Bad Name' } });
+  const stopped = await rejects(() => onboard('planetscale', a));
+  return stopped && a.fetchImpl.calls.length === 0 && a.run.calls.length === 0;
+});
+await ok('onboard planetscale: an explicit PS_DB_NAME, PSCALE_ORG and CLOUDFLARE account still win; nothing is derived or listed', async () => {
+  const io = derivIo({ env: { PS_DB_NAME: 'chosen-db', PSCALE_ORG: 'given-org' }, noAcct: false });
+  await onboard('planetscale', io);
+  const create = io.run.calls.find((c) => c.cmd === 'pscale' && c.args[0] === 'database' && c.args[1] === 'create');
+  return create.args[2] === 'chosen-db' && create.args[create.args.indexOf('--org') + 1] === 'given-org'
+    && !io.run.calls.some((c) => c.args[0] === 'org') && !io.fetchImpl.calls.some((c) => c.path.startsWith('/accounts?'))
+    && !io._logs.some((l) => l.includes('PS_DB_NAME=') || l.includes('PSCALE_ORG='));
+});
+await ok('--out carries PLACEMENT (derived from the region) next to HYPERDRIVE_ID, SQL_MODE and PROVIDER', async () => {
+  const dir = await outDir(), f = join(dir, 'onboard.env');
+  const io = derivIo({ out: f });
+  const r = await onboard('planetscale', io);
+  const text = await readFile(f, 'utf8');
+  await rm(dir, { recursive: true, force: true });
+  return text === `HYPERDRIVE_ID=${HEXID}\nSQL_MODE=${WP_SQL_MODE}\nPROVIDER=planetscale\nPLACEMENT=aws:us-east-1\n` && r.placement === 'aws:us-east-1';
+});
+await ok('contractFile: PLACEMENT is checked at the write (a newline or a shell word is refused); absent when none is given', () => {
+  const base = { hyperdrive_id: HEXID, sql_mode: WP_SQL_MODE, provider: 'planetscale' };
+  return !contractFile(base).includes('PLACEMENT') && contractFile({ ...base, placement: 'gcp:us-central1' }).endsWith('PLACEMENT=gcp:us-central1\n')
+    && throws(() => contractFile({ ...base, placement: 'aws:us-east-1\nEVIL=1' })) && throws(() => contractFile({ ...base, placement: '$(id)' })) && throws(() => contractFile({ ...base, placement: '' }));
+});
+await ok('dry-run planetscale: shows the derived database name and placement, with no request', async () => {
+  const io = makeIo({ env: {}, fetchImpl: fakeFetch(cfHandler), run: fakeRun(() => ({ code: 0 })), dryRun: true, name: 'my-store' });
+  const r = await onboard('planetscale', io);
+  return r.database === 'my-store' && r.placement === 'aws:us-east-1' && io.fetchImpl.calls.length === 0 && io.run.calls.length === 0;
 });
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

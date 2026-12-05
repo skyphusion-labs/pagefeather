@@ -5,7 +5,7 @@
 // Each read was a failed statement, and pageCacheHeaders never edge-caches an answer made while a
 // statement failed (#766), so every guest page was BYPASS.
 //
-// The exception is narrow on purpose. It covers ONE statement (the versions read, matched whole) and
+// The exception is narrow on purpose. It covers ONE statement (the versions read, matched whole, plain or with the one SET_VAR hint the Worker adds) and
 // ONE error (errno 1146, no such table). A timeout, a lost connection or any other error on that read
 // is still a failed statement. A missing wp_options is still a failed statement. No table means
 // unversioned: the reply PHP gets holds no rows, so options stay per request (never "unchanged").
@@ -22,8 +22,29 @@ export const NO_TABLE_TTL_MS = 60000;
 export function versionsReadSql(prefix) {
 	return `SELECT grp, v FROM ${prefix}skyph_cache_versions`;
 }
+// The ONE hint form the PHP side adds when HYPERDRIVE_SQL_MODE is set (php/hyperdrive-sql-mode.php skyphusion_hd_hint):
+// `SELECT /*+ SET_VAR(sql_mode='<MODE>') */ grp, v FROM ...`, MODE a comma list of names, upper case. Without this form the
+// read of a site with a sql_mode (PlanetScale, Azure) never matched and stayed a failed statement (#1720 reopened). It is
+// matched whole: the mode names must all be in the allowlist, and nothing else may be in the statement. The list is a copy of
+// ALLOWED_SQL_MODES (deploy/provision/provider-caps.mjs; this file is bundled alone); versions-guard.test.mjs fails if they differ.
+export const HINT_SQL_MODES = Object.freeze([
+	'ALLOW_INVALID_DATES', 'ERROR_FOR_DIVISION_BY_ZERO', 'NO_AUTO_VALUE_ON_ZERO', 'NO_DIR_IN_CREATE', 'NO_ENGINE_SUBSTITUTION',
+	'NO_UNSIGNED_SUBTRACTION', 'NO_ZERO_DATE', 'NO_ZERO_IN_DATE', 'ONLY_FULL_GROUP_BY', 'PAD_CHAR_TO_FULL_LENGTH', 'REAL_AS_FLOAT',
+	'STRICT_ALL_TABLES', 'STRICT_TRANS_TABLES', 'TIME_TRUNCATE_FRACTIONAL', 'TRADITIONAL',
+]);
+const HINT_MODES = new Set(HINT_SQL_MODES);
+const HINT_HEAD = "SELECT /*+ SET_VAR(sql_mode='";
+const HINT_MID = "') */ ";
+function hintedMode(sql, prefix) {
+	if (!sql.startsWith(HINT_HEAD)) return null;
+	const tail = `${HINT_MID}grp, v FROM ${prefix}skyph_cache_versions`;
+	if (!sql.endsWith(tail)) return null;
+	const modes = sql.slice(HINT_HEAD.length, sql.length - tail.length);
+	if (!modes || !modes.split(',').every((m) => HINT_MODES.has(m))) return null;
+	return modes;
+}
 export function isVersionsRead(sql, prefix) {
-	return typeof sql === 'string' && sql === versionsReadSql(prefix);
+	return typeof sql === 'string' && (sql === versionsReadSql(prefix) || hintedMode(sql, prefix) !== null);
 }
 // errno 1146 only. A string "1146" from a driver counts; a missing errno (a timeout) never does.
 export function isNoTable(reply) {

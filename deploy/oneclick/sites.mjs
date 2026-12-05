@@ -9,11 +9,16 @@ import { provisionSite, removeNamespaceSite } from './vendor/provision/provision
 import { readSite, upsertSite, removeSite, updateSite } from './vendor/provision/registry.mjs';
 import { validateRequest, buildServerCfg, BadRequest, HYPERDRIVE_ID_RE, TABLE_PREFIX_RE, PLACEMENT_REGION_RE } from './vendor/provision/server-config.mjs';
 import { resolveProvider, normalizeHost } from './vendor/provision/provider-caps.mjs';
+import { postInstallCheck } from './vendor/provision/site-check.mjs';
+import { versionsFlagOn } from './vendor/provision/hyperdrive-gate.mjs';
 import { shown, logged } from './errors.mjs';
 
 export const SITE_MAP_TITLE_DEFAULT = 'pagefeather-sites';
 export const NAMESPACE_DEFAULT = 'pagefeather';
 export const WOO_PLUGIN = 'woocommerce/woocommerce.php';
+
+// The post-install check's timing (pagefeather#1767). A test seam only: nothing a request carries reaches it.
+export const POST_CHECK = { timeoutMs: 15000, waitMs: 30000, retryMs: 3000, settleMs: 2000 };
 
 const frontDoorName = (name) => `wp-${name}`;
 
@@ -306,12 +311,23 @@ export async function activateWoo(ctx, { script, spikeToken }) {
   } catch (e) { return { activated: false, ref: logged('WooCommerce activation', (e && e.stack) || e) }; }
 }
 
+// #1767: the post-install check of a NEW site, as the operator (with the SPIKE_TOKEN just minted, which stays in cfg) and as a
+// visitor. The answer is { passed, items: [{ status, detail }] }: no token, and the first-failure SQL is withheld. It never
+// throws and a red check undoes nothing: the site stays and the screen says FAILED. An existing site is not checked (its token
+// is not known here). A store is checked as WooCommerce (the /shop/ and a product page); a blog is not.
+async function siteCheck(cfg, { hostname, store, fetchImpl }) {
+  return postInstallCheck({
+    hostname, token: cfg.secrets && cfg.secrets.SPIKE_TOKEN, kind: cfg.kind, woo: store === true,
+    versionsOn: versionsFlagOn(cfg.resourceBindings), fetchImpl, ...POST_CHECK,
+  });
+}
+
 // Add a site. body: { name, store, tier, database }. Returns what the success screen
 // shows. The request chooses a name, a checkbox, the store kind and (for a
 // Hyperdrive store) one of the manager's own connected databases by ID; it
 // configures nothing else. The Hyperdrive ID that reaches the site comes from the
 // manager's checked record, read again here, never straight from the body.
-export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
+export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFetchImpl }) {
   if (!body || typeof body !== 'object') throw new BadRequest('body must be a JSON object');
   const kind = body.tier === 'a' ? 'a' : 'wp';
   // A Hyperdrive store is always a store.
@@ -367,11 +383,12 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
     await deployFrontDoor(ctx, { name: req.name, kvId, namespace, source: dispatcherSource, compatibilityDate: cfg.compatibilityDate });
     let woo = null;
     if (store && !r.existing) woo = await activateWoo(ctx, { script: r.script, spikeToken: cfg.secrets.SPIKE_TOKEN });
+    const check = r.existing ? undefined : await siteCheck(cfg, { hostname, store, fetchImpl: checkFetchImpl });
     return {
       ok: true, name: req.name, existing: !!r.existing, installed: !!r.installed,
       url: `https://${hostname}/`, loginUrl: `https://${hostname}/wp-login.php`,
       user: r.admin && r.admin.user, password: r.admin && r.admin.password,
-      store, woo, tier: 'wp',
+      store, woo, tier: 'wp', ...(check ? { check } : {}),
       // The install note can carry an upstream message, so it is logged, not shown.
       ...(r.installNote ? { note: `WordPress did not finish installing. Open the site to finish it (reference ${logged('install', r.installNote)}).` } : {}),
     };
@@ -405,11 +422,12 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
     throw new BadRequest(`The store was not made (reference ${ref}). ${left.length ? `These could not be removed, remove them in Cloudflare: ${left.join('; ')}.` : 'Everything it had made in Cloudflare was removed.'} Your database was not changed by the removal; tables WordPress already wrote stay in it under the prefix ${aOpts.tablePrefix}.`);
   }
   const woo = r.existing ? null : await activateWoo(ctx, { script: r.script, spikeToken: cfg.secrets.SPIKE_TOKEN });
+  const check = r.existing ? undefined : await siteCheck(cfg, { hostname, store: true, fetchImpl: checkFetchImpl });
   return {
     ok: true, name: req.name, existing: !!r.existing, installed: !!r.installed,
     url: `https://${hostname}/`, loginUrl: `https://${hostname}/wp-login.php`,
     user: r.admin && r.admin.user, password: r.admin && r.admin.password,
-    store: true, woo, tier: 'a', tablePrefix: aOpts.tablePrefix,
+    store: true, woo, tier: 'a', tablePrefix: aOpts.tablePrefix, ...(check ? { check } : {}),
   };
 }
 

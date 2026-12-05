@@ -16,7 +16,9 @@
 #   import one    no SQLITE or DUMP: refused before any call
 #   import nine   nothing of nine exists: refused
 #   import Bad_Name  a bad name: refused before any call
-# Exits 0 only when every case gives what it must. Needs bash, curl, python3.
+#   (psi1205, #1745) no ACCOUNT_ID: derived when the token sees exactly one account; several are listed and refused; none
+#   falls back to "set ACCOUNT_ID"; a given ACCOUNT_ID or CLOUDFLARE_ACCOUNT_ID is never replaced by a listing.
+# Exits 0 only when every case gives what it must. Needs bash, curl, python3, node.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SITE=${1:-$HERE/../site}
@@ -31,8 +33,10 @@ cat > "$T/state.json" <<'JSON'
  "ns_list_shape": "top"}
 JSON
 python3 -I "$HERE/fake-account.py" "$T/port" "$T/state.json" & pid=$!
-trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -rf "$T"' EXIT
-for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
+python3 -I "$HERE/fake-accounts-list.py" "$T/aport" "$T/accts.json" & apid=$!
+echo '[]' > "$T/accts.json"
+trap 'kill $pid $apid 2>/dev/null; wait $pid $apid 2>/dev/null; rm -rf "$T"' EXIT
+for _ in $(seq 1 50); do [ -s "$T/port" ] && [ -s "$T/aport" ] && break; sleep 0.1; done
 mkdir -p "$T/bin"
 cat > "$T/bin/terraform" <<'SH'
 #!/bin/sh
@@ -46,6 +50,9 @@ esac
 SH
 chmod +x "$T/bin/terraform"
 export PATH="$T/bin:$PATH" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=test-account
+unset CLOUDFLARE_ACCOUNT_ID
+A1=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; A2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+export DERIVE_CF_API="http://127.0.0.1:$(cat "$T/aport")"
 fails=0
 run_case() {
 	local args=$1 want=$2 rc out
@@ -57,6 +64,19 @@ run_case() {
 }
 # No account: refused before any call, with the variable named (no default account).
 ACCOUNT_ID= run_case "add one" "set ACCOUNT_ID"
+# psi1205 (#1745): the account derived from the token. No ACCOUNT_ID: one visible account is used, and shown.
+echo "[{\"id\":\"$A1\",\"name\":\"One\"}]" > "$T/accts.json"
+out=$(ACCOUNT_ID= "$SITE" add one 2>&1); rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q "derived: ACCOUNT_ID=$A1" && printf '%s' "$out" | grep -q "already exists"; then echo "PASS site add one: the one account is derived, shown, and the run goes on"; else echo "FAIL site add one with one account: exit $rc"; printf '%s\n' "$out" | sed 's/^/   /'; fails=$((fails + 1)); fi
+echo "[{\"id\":\"$A1\",\"name\":\"One\"},{\"id\":\"$A2\",\"name\":\"Two\"}]" > "$T/accts.json"
+ACCOUNT_ID= run_case "add one" "can see 2 accounts"
+out=$(ACCOUNT_ID= "$SITE" add one 2>&1)
+if printf '%s' "$out" | grep -q "$A1" && printf '%s' "$out" | grep -q "$A2"; then echo "PASS site add one: both accounts are listed in the refusal"; else echo "FAIL the refusal does not list both accounts"; fails=$((fails + 1)); fi
+: > "$T/accts.json.hits"
+ACCOUNT_ID=test-account run_case "add one" "already exists"
+ACCOUNT_ID= CLOUDFLARE_ACCOUNT_ID=test-account run_case "add one" "already exists"
+if [ ! -s "$T/accts.json.hits" ]; then echo "PASS a given ACCOUNT_ID or CLOUDFLARE_ACCOUNT_ID makes no /accounts call"; else echo "FAIL an account was listed although one was given"; fails=$((fails + 1)); fi
+echo '[]' > "$T/accts.json"
 run_case "add one" "already exists"
 run_case "add three" "bucket yes"
 run_case "add four" "workspace four"
