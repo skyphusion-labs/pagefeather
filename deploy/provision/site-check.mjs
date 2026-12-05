@@ -14,6 +14,8 @@
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
 const TOKEN_RE = /^[A-Za-z0-9._~+/=-]+$/;
 const PRODUCT_PATH_RE = /^\/[A-Za-z0-9._~%/-]*$/;
+const HTTP_OK_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/; // http:// sends the token in clear text: loopback only
+const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is printed as printable ASCII only
 
 export async function checkSite({
   origin, token, kind = 'a', woo, versionsOn = true, fetchImpl = fetch,
@@ -24,6 +26,7 @@ export async function checkSite({
   const add = (level, text) => results.push({ level, text });
   const fail = (t) => add('FAIL', t);
   if (typeof origin !== 'string' || !ORIGIN_RE.test(origin)) throw new Error('checkSite: the origin is a scheme and a host only (https://host[:port])');
+  if (origin.startsWith('http://') && !HTTP_OK_RE.test(origin)) throw new Error('checkSite: an http:// origin sends the token in clear text; use https:// (http:// is for localhost and 127.0.0.1 only)');
   if (typeof token !== 'string' || !token || !TOKEN_RE.test(token)) throw new Error('checkSite: no usable operator token (A-Za-z0-9._~+/=-)');
   if (kind !== 'a' && kind !== 'b-dosql') throw new Error('checkSite: kind is a or b-dosql');
 
@@ -41,7 +44,7 @@ export async function checkSite({
   const notOk = (label, r) => {
     if (r.status >= 300 && r.status < 400) {
       const loc = r.h.get('location') || '';
-      const host = loc.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '');
+      const host = san(loc).replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '');
       fail(`${label}: HTTP ${r.status}, a redirect to host [${host || 'none'}]; the check never follows one with the token`);
     } else if (r.status === 0) fail(`${label}: no answer within ${Math.round(timeoutMs / 1000)}s (a timeout or a connection failure)`);
     else fail(`${label}: HTTP ${r.status}, not 200`);
@@ -78,7 +81,8 @@ export async function checkSite({
           // Only the PATH of the permalink: the origin is the one the caller named.
           const m = /^https?:\/\/[^/]+(\/[^?#]*)?$/.exec(permalink);
           product = m ? (m[1] || '') : '';
-          if (product && PRODUCT_PATH_RE.test(product)) paths.push(product);
+          if (product.startsWith('/_')) add('WARN', 'product page: the permalink path starts with /_ (an operator path); it was not requested');
+          else if (product && PRODUCT_PATH_RE.test(product)) paths.push(product);
           else add('WARN', 'product page: the store has no product with a usable permalink, so none was checked');
         }
       }
@@ -91,15 +95,16 @@ export async function checkSite({
     if (r.status !== 200) { notOk(`operator GET ${p}`, r); continue; }
     const f = r.h.get('x-d1-failures');
     if (f === null) { fail(`operator GET ${p}: no x-d1-failures header (the answer cannot be judged; fail closed)`); continue; }
-    if (!/^[0-9]+$/.test(f)) { fail(`operator GET ${p}: x-d1-failures is [${f}], not a number`); continue; }
+    if (!/^[0-9]+$/.test(f)) { fail(`operator GET ${p}: x-d1-failures is [${san(f)}], not a number`); continue; }
     if (f !== '0') {
       fail(`operator GET ${p}: x-d1-failures is ${f}`);
       const first = r.h.get('x-d1-first-failure');
       if (first !== null) {
         if (withholdFirstFailure) add('NOTE', 'first failure: withheld (CI is set; it can hold site data)');
         else {
-          const en = /errno[ =:]*([0-9]+)/.exec(first);
-          add('NOTE', `first failure${en ? ` (errno ${en[1]})` : ''}: ${first.slice(0, 120)}`);
+          const clean = san(first);
+          const en = /errno[ =:]*([0-9]+)/.exec(clean);
+          add('NOTE', `first failure${en ? ` (errno ${en[1]})` : ''}: ${clean.slice(0, 120)}`);
           add('NOTE', '(this can hold site data: do not paste it into docs/results.md or an issue)');
         }
       }
@@ -117,7 +122,7 @@ export async function checkSite({
     if (r2.status !== 200) { notOk(`guest GET ${p} (second)`, r2); continue; }
     const st = r2.h.get('cf-cache-status');
     if (st && st.toUpperCase() === 'HIT') add('PASS', `guest GET ${p}: second answer cf-cache-status HIT`);
-    else fail(`guest GET ${p}: second answer is not a HIT (cf-cache-status [${st || 'absent'}], cache-control [${r2.h.get('cache-control') || 'absent'}]); the page is not edge-cached. Read x-d1-failures as the operator for the cause`);
+    else fail(`guest GET ${p}: second answer is not a HIT (cf-cache-status [${san(st || 'absent')}], cache-control [${san(r2.h.get('cache-control') || 'absent')}]); the page is not edge-cached. Read x-d1-failures as the operator for the cause`);
   }
 
   if (kind === 'a') {

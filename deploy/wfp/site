@@ -54,9 +54,11 @@ out() { tfr site output -raw "$1"; }
 # second GET, /_ocversions). post_check <origin> <kind a|b-dosql> <token>. The token goes to the check in ONE environment
 # variable of that one process, never an argument. POST_CHECK=0 skips it, says so, and is the only way to.
 post_check() {
+  local woo=""
   if [ "${POST_CHECK:-1}" = 0 ]; then echo "site ${s:-}: the post-install check is SKIPPED (POST_CHECK=0)"; return 0; fi
-  SPIKE_TOKEN=$3 CHECK_KIND=$2 WOO_ACTIVE="$(case "${WOO_ACTIVE:-}" in 0|1) echo "$WOO_ACTIVE" ;; esac)" \
-    OBJECT_CACHE_VERSIONS="${OBJECT_CACHE_VERSIONS:-1}" "$ROOT/deploy/doctor" --check "$1"
+  # No case inside a $( ): bash 3.2 (macOS /bin/bash, this shebang) ends the $( at the ) of the first case pattern.
+  if [ "${WOO_ACTIVE:-}" = 0 ] || [ "${WOO_ACTIVE:-}" = 1 ]; then woo=$WOO_ACTIVE; fi
+  SPIKE_TOKEN=$3 CHECK_KIND=$2 WOO_ACTIVE=$woo OBJECT_CACHE_VERSIONS="${OBJECT_CACHE_VERSIONS:-1}" "$ROOT/deploy/doctor" --check "$1"
 }
 # The operator's PLACEMENT, before a kind a update assigns PLACEMENT for one site (#1502).
 WFP_PLACEMENT_RUN=${PLACEMENT-}

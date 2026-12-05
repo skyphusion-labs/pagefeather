@@ -35,8 +35,17 @@ mutate "a non-200 operator answer passes" 'if (r.status !== 200) { notOk(`operat
 mutate "any second guest answer passes" "if (st && st.toUpperCase() === 'HIT')" 'if (true)'
 mutate "table true, complete false passes" "else if (d.table) fail('/_ocversions: table true" "else if (d.table) add('WARN', '/_ocversions: table true"
 mutate "no table passes without the fail-safe header" "else fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete" "else add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete"
-mutate "the first failure is not cut" 'first.slice(0, 120)' 'first'
+mutate "the first failure is not cut" 'clean.slice(0, 120)' 'clean'
 mutate "the first failure is printed under CI" 'if (withholdFirstFailure)' 'if (false)'
+mutate "a guest request carries a cookie" "{ 'user-agent': 'pagefeather-site-check/1' },
+      });" "{ 'user-agent': 'pagefeather-site-check/1', cookie: 'a=b' },
+      });"
+mutate "an http:// origin is accepted for any host" "if (origin.startsWith('http://') && !HTTP_OK_RE.test(origin))" "if (false)"
+mutate "a product path that starts with /_ is requested" "if (product.startsWith('/_')) add(" "if (false) add("
+mutate "the Location host is printed raw" 'const host = san(loc).replace(' 'const host = loc.replace('
+mutate "cache-control is printed raw" "san(r2.h.get('cache-control') || 'absent')" "(r2.h.get('cache-control') || 'absent')"
+mutate "x-d1-failures is printed raw" 'is [${san(f)}], not a number' 'is [${f}], not a number'
+mutate "the first failure is printed raw" 'const clean = san(first);' 'const clean = first;'
 node "$HERE/site-check-test.mjs" "$SRC" > "$T/after" 2>&1 && echo "PASS the original is green after the mutations (restored)" || { echo "FAIL the original is not green after the mutations"; bad=$((bad + 1)); }
 echo "$n mutants, $bad problem(s)"
 exit "$bad"

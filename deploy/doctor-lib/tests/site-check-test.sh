@@ -28,11 +28,14 @@ cat > "$T/bin/curl" << 'FAKE'
 #!/bin/bash
 # fake curl: logs, answers by scenario. Only the options site-check.sh uses.
 printf '%s\n' "$*" >> "$FAKE_DIR/curl.args"
+env >> "$FAKE_DIR/curl.env"
+[ "${1:-}" = -q ] || echo "$*" >> "$FAKE_DIR/curl.noq"
+ESC=$(printf '\033')
 hf=""; of=""; fmt=""; kcfg=""; url=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -K) kcfg=$2; shift 2 ;;
-    -m|-A) shift 2 ;;
+    -m|-A|-b|-c|-H|-e) shift 2 ;;
     -D) hf=$2; shift 2 ;;
     -o) of=$2; shift 2 ;;
     -w) fmt=$2; shift 2 ;;
@@ -52,7 +55,8 @@ if [ "$op" = 0 ]; then
 fi
 case "$path" in
   /wp-json/wc/store/v1/products*)
-    body='[{"id":7,"permalink":"https://evil.example/product/hoodie/"}]' ;;
+    body='[{"id":7,"permalink":"https://evil.example/product/hoodie/"}]'
+    [ "$FAKE_SCN" = opproduct ] && body='[{"id":7,"permalink":"https://shop.example/_install"}]' ;;
   /_ocversions)
     case "$FAKE_SCN" in
       notable|notable_hdr) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false}' ;;
@@ -65,18 +69,22 @@ case "$path" in
       hdrs="x-d1-failures: 0"
       case "$FAKE_SCN" in
         failures2) [ "$path" = / ] && hdrs="x-d1-failures: 2
-x-d1-first-failure: Table 'ggc.wp_skyph_cache_versions' doesn't exist (errno 1146) | SELECT grp, v FROM wp_skyph_cache_versions WHERE site = 'customer-secret-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" ;;
+x-d1-first-failure: Table 'ggc.wp_skyph_cache_versions' doesn't exist (errno 1146)$ESC[31m | SELECT grp, v FROM wp_skyph_cache_versions WHERE site = 'customer-secret-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" ;;
         nohdr) [ "$path" = / ] && hdrs="" ;;
         s500) [ "$path" = / ] && code=500 ;;
         redirect) [ "$path" = / ] && { code=301; hdrs="location: https://other.example/shop"; } ;;
         notable_hdr) hdrs="x-d1-failures: 0
 x-oc-versions: no-table" ;;
+        ctl) [ "$path" = / ] && hdrs="x-d1-failures: x$ESC[31mRED" ;;
+        ctlredirect) [ "$path" = / ] && { code=301; hdrs="location: https://oth${ESC}[2Jer.example/shop"; } ;;
       esac
     else
       st=MISS; [ "$n" -ge 2 ] && st=HIT
       [ "$FAKE_SCN" = bypass2 ] && st=BYPASS
+      [ "$FAKE_SCN" = ctl ] && st="BYPASS$ESC[1;31m"
       hdrs="cf-cache-status: $st
 cache-control: private, no-store"
+      [ "$FAKE_SCN" = ctl ] && hdrs="$hdrs$ESC[2Jx"
     fi
 esac
 [ -n "$hf" ] && printf 'HTTP/2 %s\r\n%s\r\n\r\n' "$code" "$(printf '%s' "$hdrs" | sed 's/$/\r/')" > "$hf"
@@ -89,6 +97,7 @@ FAKE
 cat > "$T/bin/python3" << 'FAKE'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_DIR/python.args"
+env >> "$FAKE_DIR/python.env"
 exec "$REAL_PY" "$@"
 FAKE
 chmod 755 "$T/bin/curl" "$T/bin/python3"
@@ -99,7 +108,7 @@ run() {
   local scn=$1; shift
   export FAKE_DIR="$T/fake.$scn"
   rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"
-  : > "$FAKE_DIR/curl.args"; : > "$FAKE_DIR/python.args"; : > "$FAKE_DIR/curl.stdins"; : > "$FAKE_DIR/curl.reqs"
+  : > "$FAKE_DIR/curl.args"; : > "$FAKE_DIR/python.args"; : > "$FAKE_DIR/curl.env"; : > "$FAKE_DIR/python.env"; : > "$FAKE_DIR/curl.noq"; : > "$FAKE_DIR/curl.stdins"; : > "$FAKE_DIR/curl.reqs"
   env FAKE_SCN="$scn" FAKE_DIR="$FAKE_DIR" REAL_PY="$REAL_PY" PATH="$T/bin:$PATH" SITE_CHECK_SETTLE_S=0 \
     SPIKE_TOKEN="$TOK" CHECK_KIND=a "$@" /bin/bash "$SUT" https://shop.example > "$T/out.$scn" 2>&1
   rc=$?
@@ -113,6 +122,12 @@ rules() { # <scn>
   check "$1: no curl call follows a redirect (no -L, no --location)" "$(grep -Eq -- '(^| )(-L|--location|-[A-Za-z]*L[A-Za-z]*)( |$)' "$d/curl.args" && echo yes || echo no)" no
   check "$1: the token went to curl on stdin (-K -)" "$(has x "x-spike-token: $TOK" "$d/curl.stdins")" yes
   check "$1: every operator request carried -K -, no guest request did (guest requests carry no token)" "$(awk '/^op /{o++} END{print o+0}' "$d/curl.reqs")/$(grep -c -- '-K -' "$d/curl.args")" "$(awk '/^op /{o++} END{print o+0}' "$d/curl.reqs")/$(awk '/^op /{o++} END{print o+0}' "$d/curl.reqs")"
+  check "$1: every curl call starts with -q (the caller's curl config is ignored)" "$([ -s "$d/curl.noq" ] && echo no || echo yes)/$([ -s "$d/curl.args" ] && echo calls || echo none)" yes/calls
+  check "$1: the token is in the environment of no curl child" "$(has x "$TOK" "$d/curl.env")" no
+  check "$1: the token is in the environment of no python3 child" "$(has x "$TOK" "$d/python.env")" no
+  check "$1: SPIKE_TOKEN is not set in any child (unset ran)" "$(grep -c '^SPIKE_TOKEN=' "$d/curl.env" "$d/python.env" | awk -F: '{s+=$2} END {print s+0}')" 0
+  check "$1: the environment of every curl call was recorded (the instrument can see)" "$(grep -c '^FAKE_SCN=' "$d/curl.env")" "$(wc -l < "$d/curl.args" | tr -d ' ')"
+  check "$1: no guest or operator request carries a cookie or a header option (-b -c -H -e --cookie --header)" "$(grep -Eq -- '(^| )(-b|-c|-H|-e|--cookie|--cookie-jar|--header|--referer)( |$)' "$d/curl.args" && echo yes || echo no)" no
   check "$1: no request went to another host" "$(grep -c 'other.example\|evil.example' "$d/curl.args")" 0
 }
 
@@ -126,6 +141,7 @@ run failures2; rules failures2
 check "failures2: red" "$rc" 1
 check "failures2: names x-d1-failures 2" "$(has x 'x-d1-failures is 2' "$T/out.failures2")" yes
 check "failures2: prints the error number" "$(has x 'errno 1146' "$T/out.failures2")" yes
+check "failures2: no ESC byte in the output (the first failure held one)" "$(grep -c "$(printf '\033')" "$T/out.failures2")" 0
 check "failures2: the first failure is cut to 120 characters" "$(grep 'first failure' "$T/out.failures2" | grep -c 'AAAAAAAAAAAAAAAAAAAA')" 0
 check "failures2: says the line can hold site data" "$(has x 'can hold site data' "$T/out.failures2")" yes
 run failures2 CI=true; rules failures2
@@ -164,6 +180,16 @@ check "timeout: red (fail closed)" "$rc" 1
 run badjson; rules badjson
 check "badjson: red (the body does not parse)" "$rc" 1
 
+# a product permalink path that starts with /_ is an operator path: never requested
+run opproduct; rules opproduct
+check "opproduct: exit 0, a WARN, and /_install was never requested" "$rc/$(has x 'starts with /_' "$T/out.opproduct")/$(grep -c '_install' "$T/fake.opproduct/curl.reqs")" "0/yes/0"
+# reply values are printed as printable ASCII: no ESC byte reaches the output
+ESCB=$(printf '\033')
+run ctl; rules ctl
+check "ctl: red, and no ESC byte in the output" "$rc/$(grep -c "$ESCB" "$T/out.ctl")" "1/0"
+check "ctl: the printable part is still named" "$(has x 'cf-cache-status [BYPASS[1;31m]' "$T/out.ctl")/$(has x 'is [x[31mRED], not a number' "$T/out.ctl")" yes/yes
+run ctlredirect; rules ctlredirect
+check "ctlredirect: red, no ESC byte, the host is named without it" "$rc/$(grep -c "$ESCB" "$T/out.ctlredirect")/$(has x 'host [oth[2Jer.example]' "$T/out.ctlredirect")" "1/0/yes"
 run good CHECK_KIND=b-dosql; check "b-dosql: no /_ocversions read, exit 0" "$rc/$(grep -c '_ocversions' "$T/fake.good/curl.reqs")" "0/0"
 run good WOO_ACTIVE=0; check "WOO_ACTIVE=0: only / is checked" "$(grep -c '^op ' "$T/fake.good/curl.reqs")" 2
 check "WOO_ACTIVE=0: exit 0" "$rc" 0
@@ -172,6 +198,13 @@ check "WOO_ACTIVE=0: exit 0" "$rc" 0
 env -u SPIKE_TOKEN PATH="$T/bin:$PATH" /bin/bash "$SUT" https://shop.example >/dev/null 2>&1; check "no SPIKE_TOKEN: exit 2" "$?" 2
 SPIKE_TOKEN='a"b' PATH="$T/bin:$PATH" /bin/bash "$SUT" https://shop.example >/dev/null 2>&1; check "a token with a quote is refused (exit 2)" "$?" 2
 SPIKE_TOKEN="$TOK" PATH="$T/bin:$PATH" /bin/bash "$SUT" https://shop.example/path >/dev/null 2>&1; check "an origin with a path is refused (exit 2)" "$?" 2
+# http:// sends the token in clear text: refused unless the host is exactly localhost or 127.0.0.1
+for o in http://shop.example http://localhost.evil.example http://127.0.0.1.evil.example:8787; do
+  SPIKE_TOKEN="$TOK" PATH="$T/bin:$PATH" /bin/bash "$SUT" "$o" >/dev/null 2>&1; check "an http origin [$o] is refused (exit 2)" "$?" 2
+done
+for o in http://127.0.0.1:8787 http://localhost http://localhost:8787 https://shop.example; do
+  run good; env FAKE_SCN=good FAKE_DIR="$T/fake.good" REAL_PY="$REAL_PY" PATH="$T/bin:$PATH" SITE_CHECK_SETTLE_S=0 SPIKE_TOKEN="$TOK" CHECK_KIND=b-dosql WOO_ACTIVE=0 /bin/bash "$SUT" "$o" >/dev/null 2>&1; check "the origin [$o] is accepted (exit 0)" "$?" 0
+done
 # the doctor entry point routes --check
 export FAKE_DIR="$T/fake.good" FAKE_SCN=good REAL_PY
 SPIKE_TOKEN="$TOK" CHECK_KIND=a PATH="$T/bin:$PATH" SITE_CHECK_SETTLE_S=0 /bin/bash "$HERE/../../doctor" --check https://shop.example >/dev/null 2>&1; check "deploy/doctor --check routes to the check (exit 0)" "$?" 0

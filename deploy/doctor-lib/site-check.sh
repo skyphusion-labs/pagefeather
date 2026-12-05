@@ -9,6 +9,8 @@
 #   3. kind a: /_ocversions. OBJECT_CACHE_VERSIONS on (the default on kind a) and the table not complete is red.
 #      table false, with the Worker answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN.
 #      table true with a missing trigger is red always.
+# Hardening: every curl call starts with -q, so the caller's curl config (~/.curlrc, CURL_HOME) cannot add -L, -v or anything else.
+# An http:// origin is refused unless the host is localhost or 127.0.0.1. Reply values are printed as printable ASCII only.
 # The token: one environment variable for this process (SPIKE_TOKEN), never an argument. It reaches curl through
 # -K on stdin (a printf builtin), is unset before any other child runs, and no request that carries it follows a
 # redirect (no -L). The origin is the one the caller names, never one read from a reply (the product page is a path).
@@ -24,6 +26,15 @@ case "$ORIGIN" in
 esac
 case "$ORIGIN" in
   *[!A-Za-z0-9.:/-]*|*://*/*) echo "check: the origin is a scheme and a host only (https://host[:port])" >&2; exit 2 ;;
+esac
+# http:// would send the token in clear text before any redirect: only a loopback host may use it (a local wrangler dev).
+case "$ORIGIN" in
+  http://*)
+    h=${ORIGIN#http://}; h=${h%%:*}
+    case "$h" in
+      localhost|127.0.0.1) ;;
+      *) echo "check: an http:// origin sends the token in clear text; use https:// (http:// is for localhost and 127.0.0.1 only)" >&2; exit 2 ;;
+    esac ;;
 esac
 TOK=${SPIKE_TOKEN:-}
 unset SPIKE_TOKEN
@@ -42,6 +53,8 @@ W=$(mktemp -d "${TMPDIR:-/tmp}/pf-sitecheck.XXXXXX") || exit 2
 chmod 700 "$W"
 trap 'rm -rf "$W"' EXIT
 fails=0
+# san <text>: printable ASCII only. A reply value is printed through it, so a reply cannot move the cursor or recolor a terminal.
+san() { printf '%s' "$1" | LC_ALL=C tr -cd ' -~'; }
 fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
 pass() { echo "PASS  $*"; }
 warn() { echo "WARN  $*"; }
@@ -51,9 +64,9 @@ fetch() {
   local code
   rm -f "$W/h" "$W/b"
   if [ "$1" = op ]; then
-    code=$(printf 'header = "x-spike-token: %s"\n' "$TOK" | curl -s -K - -m "$T" -A "$UA" -D "$W/h" -o "$W/b" -w '%{http_code}' "$ORIGIN$2") || code=000
+    code=$(printf 'header = "x-spike-token: %s"\n' "$TOK" | curl -q -s -K - -m "$T" -A "$UA" -D "$W/h" -o "$W/b" -w '%{http_code}' "$ORIGIN$2") || code=000
   else
-    code=$(curl -s -m "$T" -A "$UA" -D "$W/h" -o "$W/b" -w '%{http_code}' "$ORIGIN$2") || code=000
+    code=$(curl -q -s -m "$T" -A "$UA" -D "$W/h" -o "$W/b" -w '%{http_code}' "$ORIGIN$2") || code=000
   fi
   printf '%s' "$code"
 }
@@ -68,7 +81,7 @@ why_not_200() {
   local loc host
   case "$2" in
     3??) loc=$(hdr location) || loc=""
-         host=$(printf '%s' "$loc" | sed -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' -e 's#[/?#].*##')
+         host=$(san "$loc" | sed -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' -e 's#[/?#].*##')
          fail "$1: HTTP $2, a redirect to host [${host:-none}]; the check never follows one with the token (the site's recorded host may differ from its siteurl)" ;;
     000) fail "$1: no answer within ${T}s (a timeout or a connection failure)" ;;
     *) fail "$1: HTTP $2, not 200" ;;
@@ -82,11 +95,12 @@ op_check() { # path
   if [ "$code" != 200 ]; then why_not_200 "operator GET $1" "$code"; return; fi
   if ! f=$(hdr x-d1-failures); then fail "operator GET $1: no x-d1-failures header (the answer cannot be judged; fail closed)"; return; fi
   case "$f" in
-    ''|*[!0-9]*) fail "operator GET $1: x-d1-failures is [$f], not a number"; return ;;
+    ''|*[!0-9]*) fail "operator GET $1: x-d1-failures is [$(san "$f")], not a number"; return ;;
   esac
   if [ "$f" != 0 ]; then
     fail "operator GET $1: x-d1-failures is $f"
     if first=$(hdr x-d1-first-failure); then
+      first=$(san "$first")
       if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
         echo "      first failure: withheld (CI is set; it can hold site data)"
       else
@@ -112,7 +126,7 @@ guest_check() { # path
   cc=$(hdr cache-control) || cc=""
   case "$(printf '%s' "$st" | tr a-z A-Z)" in
     HIT) pass "guest GET $1: second answer cf-cache-status HIT" ;;
-    *) fail "guest GET $1: second answer is not a HIT (cf-cache-status [${st:-absent}], cache-control [${cc:-absent}]); the page is not edge-cached. Read x-d1-failures as the operator (check 1) for the cause" ;;
+    *) fail "guest GET $1: second answer is not a HIT (cf-cache-status [$(san "${st:-absent}")], cache-control [$(san "${cc:-absent}")]); the page is not edge-cached. Read x-d1-failures as the operator (check 1) for the cause" ;;
   esac
 }
 
@@ -143,7 +157,12 @@ m = re.match(r"^https?://[^/]+(/[A-Za-z0-9._~%/-]*)?$", p) if isinstance(p, str)
 print((m.group(1) or "") if m else "")' < "$W/b"); then
       # Only the PATH of the permalink is used: the origin is the one the caller named, never one read from a reply.
       paths="/ /shop/"
-      if [ -n "$product" ]; then paths="$paths $product"; else warn "product page: the store has no product with a usable permalink, so none was checked"; fi
+      # A path that starts with /_ is an operator path (/_ocversions, /_install): site data chose it, so the token never goes there.
+      case "$product" in
+        /_*) warn "product page: the permalink path starts with /_ (an operator path); it was not requested"; product="" ;;
+        "") warn "product page: the store has no product with a usable permalink, so none was checked" ;;
+      esac
+      if [ -n "$product" ]; then paths="$paths $product"; fi
     else
       fail "product page: the Store API answer did not parse (fail closed)"
       paths="/ /shop/"

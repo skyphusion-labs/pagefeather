@@ -28,7 +28,7 @@ function world(scn) {
     if (scn === 'timeout' && op) throw new Error('timeout');
     const n = (counts.get(`${op}:${path}`) || 0) + 1; counts.set(`${op}:${path}`, n);
     const j = (body, status = 200, hdr = {}) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: hdr });
-    if (u.pathname === '/wp-json/wc/store/v1/products') return j([{ id: 7, permalink: 'https://evil.example/product/hoodie/' }]);
+    if (u.pathname === '/wp-json/wc/store/v1/products') return j([{ id: 7, permalink: scn === 'opproduct' ? 'https://shop.example/_install' : 'https://evil.example/product/hoodie/' }]);
     if (u.pathname === '/_ocversions') {
       if (scn === 'notable' || scn === 'notable_hdr') return j({ ok: true, table: false, triggers: [], versions: null, complete: false });
       if (scn === 'tableincomplete') return j({ ok: true, table: true, triggers: ['a'], versions: { posts: 1 }, complete: false });
@@ -37,15 +37,17 @@ function world(scn) {
     }
     if (op) {
       const hdr = { 'x-d1-failures': '0' };
-      if (scn === 'failures2' && u.pathname === '/') { hdr['x-d1-failures'] = '2'; hdr['x-d1-first-failure'] = `Table 'ggc.wp_skyph_cache_versions' doesn't exist (errno 1146) | SELECT v FROM t WHERE s = '${LONG}'`; }
+      if (scn === 'failures2' && u.pathname === '/') { hdr['x-d1-failures'] = '2'; hdr['x-d1-first-failure'] = `Table 'ggc.wp_skyph_cache_versions' doesn't exist (errno 1146)\u001b[31m | SELECT v FROM t WHERE s = '${LONG}'`; }
       if (scn === 'nohdr' && u.pathname === '/') delete hdr['x-d1-failures'];
+      if (scn === 'ctl' && u.pathname === '/') hdr['x-d1-failures'] = 'x\u001b[31mRED';
+      if (scn === 'ctlredirect' && u.pathname === '/') return j('', 301, { location: 'https://oth\u001b[2Jer.example/shop' });
       if (scn === 's500' && u.pathname === '/') return j('boom', 500, hdr);
       if (scn === 'redirect' && u.pathname === '/') return j('', 301, { location: 'https://other.example/shop' });
       if (scn === 'notable_hdr') hdr['x-oc-versions'] = 'no-table';
       return j('<html>', 200, hdr);
     }
-    const st = scn === 'bypass2' ? 'BYPASS' : n >= 2 ? 'HIT' : 'MISS';
-    return j('<html>', 200, { 'cf-cache-status': st, 'cache-control': 'private, no-store' });
+    const st = scn === 'ctl' ? 'BYPASS\u001b[1;31m' : scn === 'bypass2' ? 'BYPASS' : n >= 2 ? 'HIT' : 'MISS';
+    return j('<html>', 200, { 'cf-cache-status': st, 'cache-control': scn === 'ctl' ? 'private\u001b[2Jx' : 'private, no-store' });
   };
   return { reqs, fetchImpl };
 }
@@ -58,6 +60,7 @@ const run = async (scn, extra = {}) => {
 const rules = (n, { text, w }) => {
   ok(`${n}: the token is in no URL`, !w.reqs.some((q) => q.url.includes(TOK)));
   ok(`${n}: the token is in the x-spike-token header of operator requests only`, w.reqs.every((q) => (q.op ? q.headers['x-spike-token'] === TOK : !JSON.stringify(q.headers).includes(TOK))));
+  ok(`${n}: no request, operator or guest, carries a cookie or an authorization header, or sends credentials`, w.reqs.every((q) => !Object.keys(q.headers).some((k) => /cookie|authorization/i.test(k)) && q.init.credentials === undefined));
   ok(`${n}: guest requests carry no token and no cookie`, w.reqs.filter((q) => !q.op).every((q) => !Object.keys(q.headers).some((k) => /cookie|x-spike-token|authorization/i.test(k))));
   ok(`${n}: no request follows a redirect (redirect: manual)`, w.reqs.every((q) => q.init.redirect === 'manual'));
   ok(`${n}: the token is not in the report`, !text.includes(TOK));
@@ -72,6 +75,7 @@ ok('good: a guest page is fetched twice', x.w.reqs.filter((q) => !q.op && q.url.
 x = await run('failures2'); rules('failures2', x);
 ok('failures2: red, names x-d1-failures 2', !x.r.ok && x.text.includes('x-d1-failures is 2'));
 ok('failures2: prints the error number', x.text.includes('errno 1146'));
+ok('failures2: no control character in the report (the first failure held an ESC)', !/[^\x20-\x7e\n]/.test(x.text));
 ok('failures2: the first failure is cut to 120 characters', !x.text.includes('AAAAAAAAAAAAAAAAAAAA') && x.text.includes('can hold site data'));
 x = await run('failures2', { withholdFirstFailure: true }); rules('failures2 CI', x);
 ok('failures2 under CI: withheld, no SQL in the report', x.text.includes('withheld') && !x.text.includes('SELECT v'));
@@ -97,6 +101,12 @@ for (const scn of ['nohdr', 's500', 'redirect', 'timeout', 'badjson']) {
 x = await run('redirect');
 ok('redirect: names the Location host', x.text.includes('other.example'));
 
+x = await run('opproduct'); rules('opproduct', x);
+ok('opproduct: ok, a WARN, and /_install was never requested', x.r.ok && x.text.includes('starts with /_') && !x.w.reqs.some((q) => q.url.includes('/_install')));
+x = await run('ctl'); rules('ctl', x);
+ok('ctl: red, no control character in the report, the printable part is named', !x.r.ok && !/[^\x20-\x7e\n]/.test(x.text) && x.text.includes('cf-cache-status [BYPASS[1;31m]') && x.text.includes('is [x[31mRED], not a number') && x.text.includes('cache-control [private[2Jx]'));
+x = await run('ctlredirect'); rules('ctlredirect', x);
+ok('ctlredirect: red, no control character in the report, the host is named without it', !x.r.ok && !/[^\x20-\x7e\n]/.test(x.text) && x.text.includes('host [oth[2Jer.example]'));
 x = await run('good', { kind: 'b-dosql' });
 ok('b-dosql: no /_ocversions read, ok', x.r.ok && !x.w.reqs.some((q) => q.url.includes('_ocversions')));
 x = await run('good', { woo: false });
@@ -106,6 +116,12 @@ const throws = async (a) => { try { await checkSite({ fetchImpl: async () => { t
 ok('a token with a quote is refused', await throws({ origin: 'https://shop.example', token: 'a"b' }));
 ok('no token is refused', await throws({ origin: 'https://shop.example', token: '' }));
 ok('an origin with a path is refused', await throws({ origin: 'https://shop.example/x', token: TOK }));
+for (const o of ['http://shop.example', 'http://localhost.evil.example', 'http://127.0.0.1.evil.example:8787']) ok(`an http origin [${o}] is refused (the token would be in clear text)`, await throws({ origin: o, token: TOK }));
+for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:8787']) {
+  let r = null;
+  try { r = await checkSite({ origin: o, token: TOK, kind: 'b-dosql', woo: false, settleMs: 0, fetchImpl: async () => new Response('<html>', { status: 200, headers: { 'x-d1-failures': '0', 'cf-cache-status': 'HIT' } }) }); } catch { /* r stays null */ }
+  ok(`the loopback origin [${o}] is accepted`, r !== null && r.ok === true);
+}
 
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

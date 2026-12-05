@@ -29,15 +29,15 @@ PY
   /bin/bash "$HERE/site-check-test.sh" "$f" > "$T/out.$n" 2>&1
   if [ $? != 0 ]; then echo "PASS $1: red ($(grep -c '^FAIL' "$T/out.$n") case(s))"; else echo "FAIL $1: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
 }
-mutate "token on argv (-H)" "printf 'header = \"x-spike-token: %s\"\\n' \"\$TOK\" | curl -s -K - -m" 'curl -s -H "x-spike-token: $TOK" -m'
-mutate "operator follows redirects (-L)" 'curl -s -K - -m' 'curl -s -L -K - -m'
+mutate "token on argv (-H)" "printf 'header = \"x-spike-token: %s\"\\n' \"\$TOK\" | curl -q -s -K - -m" 'curl -q -s -H "x-spike-token: $TOK" -m'
+mutate "operator follows redirects (-L)" 'curl -q -s -K - -m' 'curl -q -s -L -K - -m'
 mutate "failures other than 0 pass" 'if [ "$f" != 0 ]; then' 'if [ "$f" = never ]; then'
 mutate "a missing x-d1-failures header passes" 'if ! f=$(hdr x-d1-failures); then fail' 'f=$(hdr x-d1-failures || echo 0); if false; then fail'
 mutate "a non-200 operator answer passes" 'if [ "$code" != 200 ]; then why_not_200 "operator GET $1" "$code"; return; fi' 'if false; then why_not_200 "operator GET $1" "$code"; return; fi'
 mutate "a timeout passes" '"$ORIGIN$2") || code=000
   else' '"$ORIGIN$2") || code=200
   else'
-mutate "a guest request carries the token" 'code=$(curl -s -m "$T"' 'code=$(printf '"'"'header = "x-spike-token: %s"\n'"'"' "$TOK" | curl -s -K - -m "$T"'
+mutate "a guest request carries the token" 'code=$(curl -q -s -m "$T"' 'code=$(printf '"'"'header = "x-spike-token: %s"\n'"'"' "$TOK" | curl -q -s -K - -m "$T"'
 mutate "any second guest answer passes (no HIT needed)" 'HIT) pass "guest GET' '*) pass "guest GET'
 mutate "table true, complete false passes" 'TF) fail' 'TF) warn'
 mutate "no table passes without the fail-safe header" 'else fail "/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false)' 'else warn "/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false)'
@@ -45,6 +45,24 @@ mutate "an unparsed /_ocversions body passes" 'bad) fail' 'bad) pass'
 mutate "the first failure is not cut to 120 characters" ' | cut -c1-120)"' ')"'
 mutate "the first failure is printed under CI" 'if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then' 'if false; then'
 mutate "the token is passed to python3" ')'"'"' < "$W/b") || st=bad' ')'"'"' "$TOK" < "$W/b") || st=bad'
+mutate "the operator curl drops -q" 'curl -q -s -K - -m' 'curl -s -K - -m'
+mutate "the guest curl drops -q" 'curl -q -s -m "$T"' 'curl -s -m "$T"'
+mutate "TOK is exported to every child" '
+unset SPIKE_TOKEN
+' '
+unset SPIKE_TOKEN; export TOK
+'
+mutate "SPIKE_TOKEN is not unset (children inherit it)" '
+unset SPIKE_TOKEN
+' '
+'
+mutate "a guest request carries a cookie (-b)" 'curl -q -s -m "$T"' 'curl -q -s -b "a=b" -m "$T"'
+mutate "an http:// origin is accepted for any host" 'localhost|127.0.0.1) ;;' '*) ;;'
+mutate "a product path that starts with /_ is requested" '/_*) warn "product page: the permalink' '/_never) warn "product page: the permalink'
+mutate "the Location host is printed raw" 'host=$(san "$loc" |' 'host=$(printf '"'"'%s'"'"' "$loc" |'
+mutate "cache-control is printed raw" '$(san "${cc:-absent}")' '${cc:-absent}'
+mutate "x-d1-failures is printed raw" '[$(san "$f")], not a number' '[$f], not a number'
+mutate "the first failure is printed raw" 'first=$(san "$first")' 'first=$first'
 base after; rc=$?
 if [ "$rc" != 0 ]; then echo "FAIL the original is not green after the mutations (restore)"; bad=$((bad + 1)); else echo "PASS the original is green after the mutations (restored)"; fi
 echo "$n mutants, $bad problem(s)"
