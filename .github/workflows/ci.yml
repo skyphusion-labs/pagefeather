@@ -862,6 +862,7 @@ jobs:
           deploy/oneclick/tests/dryrun-test.sh
           node deploy/oneclick-live/tests/live-test.mjs
           python3 deploy/wfp/tests/bindings-test.py
+          bash deploy/wfp/tests/bindings-callers-test.sh
           bash deploy/wfp/tests/kind-a-pages-test.sh
           bash deploy/wfp/tests/kind-a-update-test.sh
           bash deploy/wfp/tests/hd-duplicate-test.sh

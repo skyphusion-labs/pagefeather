@@ -207,6 +207,7 @@ echo "9. R1: a_adopt_resolve, hd_state and hd_delete (the API is a stub)"
   export ROOT WFP; . "$WFP/kind-a.sh"; . "$ROOT/deploy/lib/provider.sh"
   BODY=""; CODE=200
   api() { printf '%s\n%s' "$BODY" "$CODE"; }
+  list_sites() { :; }  # #1786: no other site records anything (the workspaces are read before an adopt)
   cfg() { printf '{"success":true,"result":{"id":"%s","name":"onboard-x","origin":{"scheme":"mysql","host":"us-east.connect.psdb.cloud","port":3306,"database":"shop","user":"psuser"},"caching":{"disabled":%s}}}' "$ID" "$1"; }
   A() { ADOPT_HD_ID=; ( for a in "$@"; do export "$a"; done; a_adopt_resolve > "$T/ad.out" 2> "$T/ad.err"; rc=$?; echo "rc=$rc id=${ADOPT_HD_ID:-} host=${MYSQL_HOST:-} db=${MYSQL_DATABASE:-} user=${MYSQL_USER:-} port=${MYSQL_PORT:-} pw=${MYSQL_PASSWORD:-gone} mode=${HYPERDRIVE_SQL_MODE:-} prov=${HYPERDRIVE_PROVIDER:-}" ); }
   BODY=$(cfg true)
@@ -343,12 +344,24 @@ ok "the canary is in no output line of the add" "$(grep -q "$CANARY" "$T/n4.out"
 ( fails=0; export ROOT WFP; . "$WFP/kind-a.sh"; . "$ROOT/deploy/lib/provider.sh"
   BODY=""; CODE=200
   api() { printf '%s\n%s' "$BODY" "$CODE"; }
+  list_sites() { :; }  # #1786: no other site records anything (the workspaces are read before an adopt)
   nm() { printf '{"success":true,"result":{"id":"%s","name":"%s","origin":{"scheme":"mysql","host":"h.psdb.cloud","port":3306,"database":"shop","user":"psuser"},"caching":{"disabled":true}}}' "$ID" "$1"; }
   A7() { ADOPT_HD_ID=; ( ONBOARD_ENV="$T/o.env"; export ONBOARD_ENV; a_adopt_resolve "$1" >/dev/null 2>"$T/a7.err"; echo "rc=$? id=${ADOPT_HD_ID:-}" ); }
   BODY=$(nm wp-wfp-other); r=$(A7 mine); ok "a config named wp-wfp-other is refused for site mine ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && grep -q 'belongs to another site' "$T/a7.err" && echo 1 || echo 0)"
   BODY=$(nm wp-wfp-mine); r=$(A7 mine); ok "a config named wp-wfp-mine is the site's own: adopted ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
   BODY=$(nm onboard-x); r=$(A7 mine); ok "a config with another name (onboard's) is adopted ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
   BODY=$(nm wp-wfp-); r=$(A7 mine); ok "the bare prefix wp-wfp- is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+  # #1786: a config id another workspace records is not adopted (two sites on one login; a remove would delete the other's config)
+  BODY=$(nm onboard-x)
+  list_sites() { printf 'blog\nmine\nshop\n'; }
+  tfr() { case "$TF_WORKSPACE" in blog) printf '%s' "$ID2" ;; shop) printf '%s' "$ID" ;; mine) printf '%s' "$ID" ;; esac; }
+  r=$(A7 mine); ok "#1786 an id another workspace (shop) records is refused, naming it ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && grep -q 'already recorded by site shop' "$T/a7.err" && echo 1 || echo 0)"
+  tfr() { case "$TF_WORKSPACE" in blog) printf '%s' "$ID2" ;; shop) printf '%s' "$ID2" ;; mine) printf '%s' "$ID" ;; esac; }
+  r=$(A7 mine); ok "#1786 the site's OWN workspace recording the id is not a conflict (a re-add) ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
+  tfr() { return 1; }
+  r=$(A7 mine); ok "#1786 a workspace whose output cannot be read records none: adopted ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
+  list_sites() { return 1; }
+  r=$(A7 mine); ok "#1786 workspaces that cannot be listed: refused, fail closed ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && grep -q 'fail closed' "$T/a7.err" && echo 1 || echo 0)"
   exit "$fails"
 ); fails=$((fails + $?))
 

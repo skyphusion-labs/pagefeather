@@ -210,7 +210,7 @@ hd_delete() {
 # MYSQL_PORT, MYSQL_DATABASE and MYSQL_USER, read back from the config (non-secret; Cloudflare never returns the
 # password). The config must be MySQL with query caching off. Without either input: nothing, the old MYSQL_* path.
 a_adopt_resolve() {
-  local lines k v out code parsed f_mode="" f_prov="" f_place="" have_mode=0 have_prov=0 cname=""
+  local lines k v out code parsed f_mode="" f_prov="" f_place="" have_mode=0 have_prov=0 cname="" owner trc
   ADOPT_HD_ID=""
   [ -n "${ONBOARD_ENV:-}" ] || [ -n "${HYPERDRIVE_ID:-}" ] || return 0
   # The login is not needed and not wanted in any child (every call below, the build, wrangler, Terraform): it goes
@@ -274,7 +274,29 @@ print("NAME", n if isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", 
   case "$cname" in
     wp-wfp-*) [ "$cname" = "$(hd_name "${1:-}")" ] || { echo "adopt: Hyperdrive config $ADOPT_HD_ID is named $cname, which belongs to another site; refused" >&2; ADOPT_HD_ID=""; return 2; } ;;
   esac
+  # #1786: a config id belongs to ONE site. The bindings audit takes the recorded id as the site's own, so a second site
+  # adopting it would put two sites on one database login, and removing one would delete the other's config. Refused
+  # before anything is made when another workspace records it; fail closed when the workspaces cannot be read.
+  owner=$(a_adopt_taken_by "$ADOPT_HD_ID" "${1:-}"); trc=$?
+  case "$trc" in
+    0) echo "adopt: Hyperdrive config $ADOPT_HD_ID is already recorded by site $owner; a config belongs to one site, so it is refused. Nothing was changed." >&2; ADOPT_HD_ID=""; return 2 ;;
+    1) ;;
+    *) echo "adopt: the other sites' workspaces could not be read, so it cannot be shown that Hyperdrive config $ADOPT_HD_ID is free; refused (fail closed). Nothing was changed." >&2; ADOPT_HD_ID=""; return 2 ;;
+  esac
   echo "  adopt: Hyperdrive config $ADOPT_HD_ID (MySQL, query caching off, read back): host ${MYSQL_HOST}, database ${MYSQL_DATABASE}"
+}
+# a_adopt_taken_by <id> <self>: prints the site (not <self>) whose workspace records Hyperdrive config <id> and returns 0;
+# 1 when none does; 2 when the workspaces cannot be listed. A workspace whose output cannot be read records none.
+# TF_WORKSPACE picks each workspace for one command, so the selected workspace on disk is not changed.
+a_adopt_taken_by() {
+  local sites o hd
+  sites=$(list_sites) || return 2
+  while read -r o; do
+    [ -n "$o" ] && [ "$o" != "$2" ] || continue
+    hd=$(TF_WORKSPACE=$o tfr site output -raw hyperdrive_id 2>/dev/null) || hd=""
+    [ "$hd" = "$1" ] && { printf '%s' "$o"; return 0; }
+  done <<< "$sites"
+  return 1
 }
 # a_adopt_take <var> <value>: set the variable from the config, or refuse when the run set a different one.
 a_adopt_take() {
@@ -282,6 +304,22 @@ a_adopt_take() {
     echo "adopt: $1 in the environment differs from the adopted config's value; refused" >&2; ADOPT_HD_ID=""; return 1
   fi
   printf -v "$1" '%s' "$2"; export "${1?}"
+}
+
+# bindings_args <site>...: the bindings.py arguments (#1786), one per line: <site>=<id> when the site's workspace records
+# a Hyperdrive id (32 hex), else <site> (the name rule). A failed workspace select records nothing: the select and the
+# output are ONE chain, so a site is never audited with the previous site's id.
+bindings_args() {
+  local s hd
+  for s in "$@"; do
+    hd=$(cd "$WFP/terraform/site" && terraform workspace select "$s" >/dev/null 2>&1 && terraform output -raw hyperdrive_id 2>/dev/null) || hd=""
+    if [[ "$hd" =~ ^[0-9a-f]{32}$ ]]; then printf '%s=%s\n' "$s" "$hd"; else printf '%s\n' "$s"; fi
+  done
+}
+# bindings_site_arg <site>: the bindings.py argument for the one site `site add` just made (#1786): its id only for a
+# kind a add that made or adopted one; a SITE_HD_ID left in the environment never reaches a kind b add.
+bindings_site_arg() {
+  if [ "${SITE_KIND:-}" = a ] && [[ "${SITE_HD_ID:-}" =~ ^[0-9a-f]{32}$ ]]; then printf '%s=%s' "$1" "$SITE_HD_ID"; else printf '%s' "$1"; fi
 }
 
 # kind_a_grants_check <origin> <token>: the grants guard (#1545). GET /_sqlimport?grants=1 answers, through the site's

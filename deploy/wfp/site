@@ -581,7 +581,7 @@ if [ "$cmd" = add ]; then
   fp=$(site_footprint "$s")
   footprint_present "$fp" || { echo "site $s: not every part is there after the add:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
   # Its scripts bind only its own resources (bindings.py, #35 slice 4).
-  NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "$s$([ "$SITE_KIND" = a ] && [ -n "${SITE_HD_ID:-}" ] && printf "=%s" "$SITE_HD_ID")"  # #1786: a kind a site: the config this add made or adopted, by id
+  NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "$(bindings_site_arg "$s")"  # #1786: a kind a site by the config this add made or adopted
   # The rollback artifact of the build this add deployed (#466): the first update can roll back to it.
   write_rollback_artifact "$(media_bucket "$s")" "$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")"
   # The settings this add rendered (#558), so the first update keeps them.

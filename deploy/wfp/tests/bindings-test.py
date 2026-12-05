@@ -73,9 +73,9 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 env = dict(os.environ, WFP_API="http://127.0.0.1:%d" % srv.server_port, CLOUDFLARE_API_TOKEN="t", CLOUDFLARE_ACCOUNT_ID="acc", NAMESPACE="wp-wfp", KV_ID="kv1")
 
 
-def run(user, disp, arg="one"):
+def run(user, disp, *args):
     state["user"], state["disp"] = user, disp
-    r = subprocess.run([sys.executable, "-I", PROG, arg], capture_output=True, text=True, env=env)
+    r = subprocess.run([sys.executable, "-I", PROG, *(args or ("one",))], capture_output=True, text=True, env=env)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -141,6 +141,11 @@ cases += [
     ("#1786 adopted: two Hyperdrive bindings fail even when both are the recorded id", hd(ADOPT_HD) + [{"type": "hyperdrive", "name": "HYPERDRIVE", "id": ADOPT_HD}], GOOD_DISP, 1, "not exactly one", H),
     ("#1786 adopted: the recorded id plus a second (another site's) config fails", hd(ADOPT_HD) + [{"type": "hyperdrive", "name": "HD2", "id": OTHER_HD}], GOOD_DISP, 1, "not exactly one", H),
     ("#1786 adopted: an id that is not 32 hex is refused before any check", hd(ADOPT_HD), GOOD_DISP, 1, "32 lower-case hex", "one=../../x"),
+    # F1 (ernst): one recorded id for two sites in one run (up.sh) fails both, by name, whatever else they bind.
+    ("#1786 one id for two sites in one run fails both (one=B two=B)", hd(ADOPT_HD), GOOD_DISP, 1, "a config belongs to one site", "one=" + ADOPT_HD, "two=" + ADOPT_HD),
+    ("#1786 two sites with two different ids: no duplicate finding", hd(ADOPT_HD), GOOD_DISP, 1, "site-two: its bindings cannot be read", "one=" + ADOPT_HD, "two=" + OTHER_HD),
+    # F3 (ernst): a trailing newline is not 32 hex (fullmatch, not match with $).
+    ("#1786 an id with a trailing newline is refused before any check", hd(ADOPT_HD), GOOD_DISP, 1, "32 lower-case hex", "one=" + ADOPT_HD + "\n"),
     ("#1786 adopted: a site with no Hyperdrive binding passes with a recorded id (a kind b site)", GOOD_USER, GOOD_DISP, 0, None, H),
 ]
 for case in cases:

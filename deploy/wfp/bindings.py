@@ -124,7 +124,7 @@ def own_oc_kv(s):
     return None
 
 
-HD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+HD_ID_RE = re.compile(r"[0-9a-f]{32}")  # used with fullmatch: a trailing newline is not 32 hex (#1786)
 
 
 def check_user(s, bs, recorded=None):
@@ -205,10 +205,13 @@ def check_dispatcher(s, bs):
 
 def main(args):
     out, bad = {"sites": {}}, []
+    ids = {}
     for a in args:
         s, _, hid = a.partition("=")
-        if "=" in a and not HD_ID_RE.match(hid):
+        if "=" in a and not HD_ID_RE.fullmatch(hid):
             sys.exit("bindings.py: %s: the Hyperdrive id after = must be 32 lower-case hex" % s)
+        if hid:
+            ids.setdefault(hid, []).append(s)
         rec = {}
         st, d = api("/workers/dispatch/namespaces/%s/scripts/site-%s/bindings" % (ENV["NAMESPACE"], s))
         ub = listed(d)
@@ -224,6 +227,12 @@ def main(args):
             rec["dispatcher"] = sorted("%s %s" % (b.get("type"), b.get("name")) for b in db)
             bad += check_dispatcher(s, db)
         out["sites"][s] = rec
+    # #1786: a recorded id belongs to ONE site. Under the name rule two sites could not share a config; under the id
+    # rule "its own" is what the caller passes, so one id for two sites in one run fails both (two sites, one login, #35).
+    for hid, owners in sorted(ids.items()):
+        if len(set(owners)) > 1:
+            for o in sorted(set(owners)):
+                bad.append("site-%s: its recorded Hyperdrive config %s is also recorded for %s; a config belongs to one site" % (o, hid, ", ".join(x for x in sorted(set(owners)) if x != o)))
     out["failed"] = bad
     print(json.dumps(out, indent=1))
     return 1 if bad else 0
