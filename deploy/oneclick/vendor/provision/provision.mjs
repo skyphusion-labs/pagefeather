@@ -154,6 +154,7 @@ async function provisionNamespaceSite(ctx, cfg) {
     migrations: { new_tag: cfg.migrationTag || 'v1', new_sqlite_classes: sqliteClasses },
     placement: cfg.placement || undefined, // #1063: approach A only, next to its database (null: none, on purpose)
     assets,
+    pageCache: true, // #1778: kind wp and a both export Pages
   });
   steps.push({ deployed: script, ns: cfg.namespace, sqliteClasses });
   const entry = {
@@ -304,6 +305,7 @@ export async function updateNamespaceSite(ctx, {
     compatibilityDate, compatibilityFlags,
     keepBindings: UPDATE_KEEP_BINDINGS,
     placement: placement || undefined,
+    pageCache: true, // #1778: a re-upload replaces the script, so it must carry the cache config again
   });
   return { script, bindings, secrets, keepBindings: UPDATE_KEEP_BINDINGS };
 }
