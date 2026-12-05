@@ -487,9 +487,10 @@ run_clock() {  # run_clock <dir> <ok|fail|none>: the REAL clocklog block over a 
   esac
   [ "$2" = none ] || chmod +x "$w/bin/chronyc"
   printf '#!/bin/bash\necho "State  Recv-Q Send-Q Local Address:Port"\necho "UNCONN 0      0      127.0.0.1:323"\n' > "$w/bin/ss"; chmod +x "$w/bin/ss"
+  local x; for x in date tr grep cat; do ln -s "$(command -v $x)" "$w/bin/$x"; done  # the PATH is ONLY this dir: a chronyc or ss on the machine (the ubuntu-latest runner has both) must not leak into the none case
   { echo 'set -euo pipefail'; echo "log() { echo \"\$*\" >> \"$w/log\"; }"; extract "$1/pc1202-s2-job.sh" clocklog; echo 'clocklog'
     echo "echo \"rc=0 lines=\$(grep -c '^clock:' \"$w/log\") offset=\$(grep -c 'seconds fast' \"$w/log\") nochrony=\$(grep -c 'chronyc not found' \"$w/log\") ss=\$(grep -c 'clock: ss -lun' \"$w/log\")\""; } > "$w/run.sh"
-  PATH="$w/bin:/usr/bin:/bin" /bin/bash "$w/run.sh" 2>/dev/null || echo "STOPPED"
+  PATH="$w/bin" /bin/bash "$w/run.sh" 2>/dev/null || echo "STOPPED"
 }
 suite_clock() {  # RULING PC-CLOCK: chronyc tracking at job start; a missing or failing chronyc is a line, never a stop
   local got
