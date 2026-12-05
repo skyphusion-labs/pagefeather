@@ -6,9 +6,9 @@
 import { cfFetch, opError } from './vendor/provision/cf.mjs';
 import { ensureKVNamespace, scriptExists, enableWorkersDevSubdomain, placeNamespaceScript } from './vendor/provision/ops.mjs';
 import { provisionSite, removeNamespaceSite } from './vendor/provision/provision.mjs';
-import { readSite, listSites, upsertSite, removeSite, updateSite } from './vendor/provision/registry.mjs';
+import { readSite, upsertSite, removeSite, updateSite } from './vendor/provision/registry.mjs';
 import { validateRequest, buildServerCfg, BadRequest, HYPERDRIVE_ID_RE, TABLE_PREFIX_RE, PLACEMENT_REGION_RE } from './vendor/provision/server-config.mjs';
-import { resolveProvider } from './vendor/provision/provider-caps.mjs';
+import { resolveProvider, normalizeHost } from './vendor/provision/provider-caps.mjs';
 import { shown, logged } from './errors.mjs';
 
 export const SITE_MAP_TITLE_DEFAULT = 'pagefeather-sites';
@@ -38,7 +38,27 @@ export const CAPS_PROVIDER = { planetscale: 'planetscale', azure: 'azure', mysql
 // PlanetScale only on a PlanetScale host (resolveProvider, #1722). The text holds no host and no value.
 function checkProviderHost(provider, host) {
   try { resolveProvider(CAPS_PROVIDER[provider], host); }
-  catch { throw new BadRequest('The provider does not match the database server name. A PlanetScale database connects through a host that ends in .connect.psdb.cloud (for example us-east.connect.psdb.cloud); choose the provider that matches your database.'); }
+  catch (e) {
+    // #1753: a host that is not in plain form is a refusal of its own; the text holds no host.
+    if (e && /not in plain form/.test(String(e.message))) throw new BadRequest('The database server name in this Hyperdrive configuration is not in a plain form (letters, numbers, hyphens and single dots only), so it was refused. Check the host in Cloudflare.');
+    throw new BadRequest('The provider does not match the database server name. A PlanetScale database connects through a host that ends in .connect.psdb.cloud (for example us-east.connect.psdb.cloud); choose the provider that matches your database.');
+  }
+}
+
+// Every key under a prefix, following the KV cursor (listSites reads one page, 1000 keys by default). A page cap
+// stops a cursor that never ends.
+async function listAllKeys(ctx, kvId, prefix) {
+  const out = [];
+  let cursor = '';
+  for (let page = 0; page < 1000; page++) {
+    const q = `?${prefix ? `prefix=${encodeURIComponent(prefix)}&` : ''}${cursor ? `cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const r = await cfFetch(ctx.token, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${kvId}/keys${q}`, { fetchImpl: ctx.fetchImpl });
+    if (!r.ok) throw opError('listSites', prefix || '*', r);
+    for (const k of r.result || []) out.push(k.name);
+    cursor = r.json && r.json.result_info && typeof r.json.result_info.cursor === 'string' ? r.json.result_info.cursor : '';
+    if (!cursor) return out;
+  }
+  throw new Error('the site map has too many keys to read');
 }
 
 // Read one Hyperdrive configuration and check it is a MySQL origin with caching off.
@@ -84,7 +104,7 @@ export async function connectDatabase(env, { body, fetchImpl }) {
 export async function databaseList(env, { fetchImpl, max = 50 }) {
   const ctx = await context(env, fetchImpl);
   const kvId = await siteMap(ctx, env);
-  const keys = (await listSites(ctx, { kvId, prefix: DB_KEY_PREFIX })).slice(0, max);
+  const keys = (await listAllKeys(ctx, kvId, DB_KEY_PREFIX)).slice(0, max);
   const out = [];
   for (const k of keys) {
     const e = await readSite(ctx, { kvId, hostname: k });
@@ -94,14 +114,31 @@ export async function databaseList(env, { fetchImpl, max = 50 }) {
   return out;
 }
 
-async function sitesUsing(ctx, kvId, id) {
-  const keys = (await listSites(ctx, { kvId })).filter((k) => !k.startsWith(DB_KEY_PREFIX));
+// The sites that use any of these Hyperdrive ids (ids is a Set).
+async function sitesUsing(ctx, kvId, ids) {
+  const set = ids instanceof Set ? ids : new Set([ids]);
+  const keys = (await listAllKeys(ctx, kvId, '')).filter((k) => !k.startsWith(DB_KEY_PREFIX));
   const users = [];
   for (const k of keys) {
     const e = await readSite(ctx, { kvId, hostname: k });
-    if (e && e.database === id) users.push(k);
+    if (e && set.has(e.database)) users.push(k);
   }
   return users;
+}
+
+// #1709: the same PlanetScale database under another Hyperdrive configuration is still the same database. A database is
+// its server name in plain form plus its database name; the ids of every connected record that names it (the one given
+// included) come back, so the second-store rule cannot be passed by connecting a database twice.
+async function idsOfDatabase(ctx, kvId, host, database) {
+  const want = normalizeHost(host);
+  const ids = new Set();
+  if (want === null || !database) return ids;
+  for (const k of await listAllKeys(ctx, kvId, DB_KEY_PREFIX)) {
+    const e = await readSite(ctx, { kvId, hostname: k });
+    if (!e || typeof e.id !== 'string' || !HYPERDRIVE_ID_RE.test(e.id)) continue;
+    if (typeof e.host === 'string' && typeof e.database === 'string' && normalizeHost(e.host) === want && e.database === database) ids.add(e.id);
+  }
+  return ids;
 }
 
 // Set a connected database's region (#1063): body { id, region }. Every store on that database is then re-placed
@@ -308,15 +345,18 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
     if (!region && !ours) throw new BadRequest(`Set this database's region first: in Databases, enter where it runs (for example ${REGION_EXAMPLE}). The store then runs next to its database; without it, pages were 2 to 5 times slower.`);
     // psi1205 #1709: the provider is the STORED one, never the request's; an unknown stored value is refused, not defaulted.
     if (typeof db.provider !== 'string' || !Object.hasOwn(PROVIDERS, db.provider)) throw new BadRequest('Connect this database again, and choose where it runs.');
-    // PlanetScale: every store on one database shares one login, so a store can read another's tables. One database
-    // per store: a SECOND store on this database is refused. A re-add of the same site is not (ours).
-    if (db.provider === 'planetscale') {
-      const others = (await sitesUsing(ctx, kvId, db.id)).filter((h) => h !== hostname);
-      if (others.length) throw new BadRequest(`This PlanetScale database already holds a store (${others.join(', ')}). Stores on one database share one login and can read each other's tables, so use one PlanetScale database for each store. Make another database, connect it in Databases, then choose it here.`);
-    }
     // Read it again now: the configuration may have changed since it was connected.
     const fresh = await readHyperdrive(ctx, db.id);
     checkProviderHost(db.provider, fresh.host);
+    // PlanetScale: every store on one database shares one login, so a store can read another's tables. One database
+    // per store: a SECOND store on this database is refused, whichever Hyperdrive configuration names it (the same
+    // server name in plain form and the same database name). A re-add of the same site is not (ours).
+    if (db.provider === 'planetscale') {
+      const ids = await idsOfDatabase(ctx, kvId, fresh.host, fresh.database);
+      ids.add(db.id);
+      const others = (await sitesUsing(ctx, kvId, ids)).filter((h) => h !== hostname);
+      if (others.length) throw new BadRequest(`This PlanetScale database already holds a store (${others.join(', ')}). Stores on one database share one login and can read each other's tables, so use one PlanetScale database for each store. Make another database, connect it in Databases, then choose it here. (A database is the server name and the database name together, so a second Hyperdrive configuration for the same database counts as the same database.)`);
+    }
     aOpts = { hyperdriveId: db.id, tablePrefix: tablePrefixFor(req.name), provider: CAPS_PROVIDER[db.provider], ...(region ? { placementRegion: region } : {}) };
   }
   const cfg = await buildServerCfg(penv, { kind, name: req.name, domain: 'workers.dev', codeLock: true, ...aOpts, store });
@@ -377,7 +417,7 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
 export async function siteList(env, { fetchImpl, max = 100 }) {
   const ctx = await context(env, fetchImpl);
   const kvId = await siteMap(ctx, env);
-  const keys = (await listSites(ctx, { kvId })).filter((k) => !k.startsWith(DB_KEY_PREFIX)).slice(0, max);
+  const keys = (await listAllKeys(ctx, kvId, '')).filter((k) => !k.startsWith(DB_KEY_PREFIX)).slice(0, max);
   const out = [];
   for (const hostname of keys) {
     const e = await readSite(ctx, { kvId, hostname });
