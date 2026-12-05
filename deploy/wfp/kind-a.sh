@@ -115,7 +115,10 @@ a_inputs_check() {
   done
   [[ "$MYSQL_HOST" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || { echo "MYSQL_HOST must be a host name" >&2; return 2; }
   [[ "${MYSQL_PORT:-3306}" =~ ^[0-9]{1,5}$ ]] || { echo "MYSQL_PORT must be a port number" >&2; return 2; }
-  [[ "$MYSQL_DATABASE" =~ ^[A-Za-z0-9_$-]{1,64}$ ]] || { echo "MYSQL_DATABASE must be a database name" >&2; return 2; }
+  # The pattern lives in a single-quoted variable: unquoted, bash expands $- inside
+  # the bracket to the shell's option flags and the hyphen drops out (#1773).
+  local db_re='^[A-Za-z0-9_$-]{1,64}$'
+  [[ "$MYSQL_DATABASE" =~ $db_re ]] || { echo "MYSQL_DATABASE must be a database name" >&2; return 2; }
   [[ "$MYSQL_USER" =~ ^[A-Za-z0-9_.@-]{1,80}$ ]] || { echo "MYSQL_USER must be a user name" >&2; return 2; }
   [ -n "${PLACEMENT:-}" ] || { echo "KIND=a needs PLACEMENT, the database region (for example aws:us-east-1), so the site runs next to it (#1054)" >&2; return 2; }
   ( . "$WFP/../render-conf.sh" >/dev/null 2>&1; placement_check ) || return 2

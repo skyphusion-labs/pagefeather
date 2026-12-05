@@ -78,6 +78,10 @@ login; MYSQL_PASSWORD=$'a\nb' run_client; rc=$?
 check "a password with a line break is refused" "$rc:$([ -e "$T/calls" ] && echo ran || echo none)" "1:none"
 login; MYSQL_HOST='h;rm' run_client; rc=$?
 check "a host name with a semicolon is refused" "$rc" 1
+login; rm -f "$T/calls"; MYSQL_DATABASE=pf-store run_client; rc=$?
+check "a database name with a hyphen is accepted (#1773: \$- in an unquoted pattern dropped it)" "$rc:$(mysql_n=$( [ -e "$T/calls" ] && wc -l < "$T/calls" | tr -d ' ' || echo 0); echo $mysql_n)" "0:1"
+login; MYSQL_DATABASE='a b' run_client; rc=$?
+check "a database name with a space is still refused" "$rc" 1
 
 # --- a_load with a stand-in site: versions removed BEFORE the client, installed after, nothing else sent ---
 start_site() { stop_site; : > "$T/requests"; rm -f "$T/requests.scenario" "$T/requests.state" "$T/port"

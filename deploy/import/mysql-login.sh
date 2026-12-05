@@ -52,7 +52,9 @@ mysql_login_check() {
     case "$val" in *$'\n'*|*$'\r'*) echo "mysql login: $v holds a line break; refusing" >&2; return 1 ;; esac
   done
   [[ "$MYSQL_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "mysql login: MYSQL_HOST is not a host name; refusing" >&2; return 1; }
-  [[ "$MYSQL_DATABASE" =~ ^[A-Za-z0-9_.$-]+$ ]] || { echo "mysql login: MYSQL_DATABASE has a character outside A-Za-z0-9_.-\$; refusing" >&2; return 1; }
+  # Single-quoted variable: unquoted, bash expands $- in the bracket and drops the hyphen (#1773).
+  local db_re='^[A-Za-z0-9_.$-]+$'
+  [[ "$MYSQL_DATABASE" =~ $db_re ]] || { echo "mysql login: MYSQL_DATABASE has a character outside A-Za-z0-9_.-\$; refusing" >&2; return 1; }
   [[ "${MYSQL_PORT:-3306}" =~ ^[0-9]{1,5}$ ]] || { echo "mysql login: MYSQL_PORT is not a port number; refusing" >&2; return 1; }
   case "${MYSQL_SSL_MODE:-VERIFY_IDENTITY}" in
     VERIFY_IDENTITY|VERIFY_CA|REQUIRED) ;;
