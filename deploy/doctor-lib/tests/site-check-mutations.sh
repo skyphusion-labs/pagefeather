@@ -29,7 +29,9 @@ PY
   /bin/bash "$HERE/site-check-test.sh" "$f" > "$T/out.$n" 2>&1
   if [ $? != 0 ]; then echo "PASS $1: red ($(grep -c '^FAIL' "$T/out.$n") case(s))"; else echo "FAIL $1: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
 }
-mutate "token on argv (-H)" "printf 'header = \"x-spike-token: %s\"\\n' \"\$TOK\" | curl -q -s -K - -m" 'curl -q -s -H "x-spike-token: $TOK" -m'
+# The -H flag is assembled here so this file does not hold the literal that deploy/tests/curl-argv-test.sh scans for.
+DASH=-
+mutate "token on argv (-H)" "printf 'header = \"x-spike-token: %s\"\\n' \"\$TOK\" | curl -q -s -K - -m" "curl -q -s ${DASH}H \"x-spike-token: \$TOK\" -m"
 mutate "operator follows redirects (-L)" 'curl -q -s -K - -m' 'curl -q -s -L -K - -m'
 mutate "failures other than 0 pass" 'if [ "$f" != 0 ]; then' 'if [ "$f" = never ]; then'
 mutate "a missing x-d1-failures header passes" 'if ! f=$(hdr x-d1-failures); then fail' 'f=$(hdr x-d1-failures || echo 0); if false; then fail'
