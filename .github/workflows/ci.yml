@@ -120,6 +120,13 @@ jobs:
         run: |
           bash -n deploy/doctor
           python3 -I deploy/doctor-lib/tests/doctor-test.py
+      - name: deploy/doctor --check fails on failed statements, an uncached storefront and an incomplete versions table (#1723)
+        # A fake curl and a fake python3 on PATH: the token is never an argument, no -L, fail closed. Then a mutation of each guard:
+        # the edit loads, the suite goes red, the original is green again.
+        run: |
+          bash -n deploy/doctor-lib/site-check.sh
+          bash deploy/doctor-lib/tests/site-check-test.sh
+          bash deploy/doctor-lib/tests/site-check-mutations.sh
       - name: Wrangler is pinned and called through deploy/wr
         # deploy/tools holds the exact version; a bare npx call runs whatever is installed or the latest.
         run: bash deploy/tests/wrangler-pin-test.sh
@@ -703,6 +710,9 @@ jobs:
           deploy/wfp/tests/build-inputs-test.sh
           deploy/wfp/tests/kv-build-test.sh
           deploy/wfp/tests/config-hash-test.sh
+          bash -n deploy/wfp/site
+          deploy/wfp/tests/post-check-test.sh
+          deploy/wfp/tests/post-check-mutations.sh
       - name: deploy/zone owner guard (issue #282)
         # apply.sh and destroy.sh refuse to overwrite a cache phase another root owns.
         run: deploy/zone/tests/owner-guard-test.sh
@@ -812,6 +822,8 @@ jobs:
           node deploy/provision/tests/remove-site-test.mjs
           node deploy/provision/tests/update-site-test.mjs
           node deploy/provision/tests/cli-test.mjs
+          node deploy/provision/tests/site-check-test.mjs
+          bash deploy/provision/tests/site-check-mutations.sh
           node deploy/provision/tests/worker-test.mjs
           node deploy/provision/tests/server-config-test.mjs
           node deploy/provision/tests/memory-reuse-provision-test.mjs
