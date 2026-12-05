@@ -52,7 +52,7 @@ __stub() {
 curl() { echo 200; }
 H
 # every function the real files define is a stub (bash 3.2 on the laptop has no command_not_found_handle)
-for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$LIB" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$SITE" | tr -d '()' | sort -u); do
+for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$LIB" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
   case "$n" in update_one_inner|update_one|staged_build_check|a_build_check) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
