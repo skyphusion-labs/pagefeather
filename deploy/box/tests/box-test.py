@@ -425,6 +425,27 @@ os.environ["BOX_STATE_DIR"] = MD + "/state3"
 with contextlib.redirect_stderr(io.StringIO()):
     rc3 = box.main(["box.py", "create", "run-main2", MD + "/job.sh", "--creds-late"])
 check("main: --creds-late without --untrusted is refused", rc3, 2)
+# R3 (RV10 NITs): optional outputs through main(). create: the required name is in REQ, the optional one has a PUT url and is not in REQ; out.tgz? is refused; fetch asks for both.
+os.environ.update(BOX_STATE_DIR=MD + "/state4", BOX_OUTPUTS="out.tgz STOP.txt?")
+MV.posted = {}
+with contextlib.redirect_stdout(io.StringIO()):
+    rc4 = box.main(["box.py", "create", "run-opt", MD + "/job.sh"])
+ud4 = base64.b64decode(MV.posted.get("user_data", "")).decode()
+check("R3 main: create with BOX_OUTPUTS='out.tgz STOP.txt?': REQ holds out.tgz only, both have a PUT url", (rc4, "REQ=( 'out.tgz' )" in ud4, "/out/out.tgz?" in ud4, "/out/STOP.txt?" in ud4), (0, True, True, True))
+os.environ.update(BOX_STATE_DIR=MD + "/state5", BOX_OUTPUTS="out.tgz? STOP.txt?")
+MV.posted = {}
+with contextlib.redirect_stderr(io.StringIO()):
+    rc5 = box.main(["box.py", "create", "run-opt2", MD + "/job.sh"])
+check("R3 main: out.tgz? is refused (exit 2), nothing created", (rc5, MV.posted), (2, {}))
+class FetchSt:
+    def __init__(self): self.keys = []
+    def get(self, k): self.keys.append(k.rsplit("/", 1)[-1]); return (404 if k.endswith("STOP.txt") else 200), b"x"
+_env_s3 = box._env_s3; fst = FetchSt(); box._env_s3 = lambda: fst
+os.environ.update(BOX_STATE_DIR=MD + "/state4", BOX_OUTPUTS="out.tgz STOP.txt?")
+with contextlib.redirect_stdout(io.StringIO()):
+    rc6 = box.main(["box.py", "fetch", "run-opt", MD + "/fetched"])
+box._env_s3 = _env_s3
+check("R3 main: fetch asks for box.log, out.tgz and the optional STOP.txt; a 404 on the optional one is not an error", (rc6, fst.keys, os.path.exists(MD + "/fetched/out_out.tgz"), os.path.exists(MD + "/fetched/out_STOP.txt")), (0, ["box.log", "out.tgz", "STOP.txt"], True, False))
 mvs.shutdown(); box.Vultr = _Vultr
 
 # 10b. the s2 job scripts (ernst B2): static rules, each run against a planted violation that must be caught (tests/plugins/pc1202-s2/s2-test.sh).
@@ -459,6 +480,9 @@ MUTANTS = (
     ("M-destroy-creds", "destroy does not delete the creds object", "            st.delete(creds_key)", "            pass"),
     ("M-required", "a missing or empty required output is not checked", "[ -s \"/root/out/$f\" ] ||", "true ||"),
     ("M-optional", "an optional output (name?) is treated as required", 'return [n for n in names if not n.endswith("?")], ', 'return names, '),
+    ("M-opt-names", "an optional output gets no PUT url", 'for n in outs + opt_outs]', 'for n in outs]'),
+    ("M-opt-fetch", "fetch skips the optional outputs", 'for x in sum(split_outputs(os.environ.get("BOX_OUTPUTS", "")), [])]', 'for x in split_outputs(os.environ.get("BOX_OUTPUTS", ""))[0]]'),
+    ("M-opt-refuse", "out.tgz? is accepted", 'if "out.tgz" in opt_outs:', 'if False:'),
     ("M-ids", "create reuses a run name", 'if os.path.exists(os.path.join(d, "ids.json")):', 'if False:'),
     ("M-expiry", "the GET url lives 6 days", "7200 + 3600 + 1800", "6 * 86400 - 60"),
     ("M-partfile", "creds written in place (N1)", "-o /root/creds.env.part", "-o /root/creds.env"),

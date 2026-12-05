@@ -183,8 +183,8 @@ run_rb() {  # run_rb <dir> <live id> <front code> <want id>: the REAL rbread blo
 run_brick() {  # run_brick <dir> <remove exit code> <remove log line>: the REAL brick block (brick_replace_b) over a shim `deploy/wfp/site`; prints rc and the three variables it resets
   ( set -uo pipefail; w=$(mktemp -d "$T/brick.XXXXXX"); mkdir -p "$w/deploy/wfp" "$w/o"; : > "$w/deploy/wfp/reference.env"
     printf '#!/bin/bash\necho "%s"\nexit %s\n' "$3" "$2" > "$w/deploy/wfp/site"; chmod +x "$w/deploy/wfp/site"
-    cd "$w" || exit 99; O=$w/o; SITE=pc1202b; ADDED=" pc1202b"; B_ADDED=1; STORE_DONE=1; log() { :; }
-    eval "$(extract "$1/pc1202-s2-job.sh" brick)"; rc=0; brick_replace_b p1 || rc=$?; echo "rc=$rc ADDED='$ADDED' B=$B_ADDED S=$STORE_DONE" )
+    cd "$w" || exit 99; O=$w/o; SITE=pc1202b; ADDED=" pc1202b"; B_ADDED=1; STORE_DONE=1; log() { :; }; RB_COOLDOWN=2; t0=$SECONDS
+    eval "$(extract "$1/pc1202-s2-job.sh" brick)"; rc=0; brick_replace_b p1 || rc=$?; echo "rc=$rc ADDED='$ADDED' B=$B_ADDED S=$STORE_DONE w=$([ $((SECONDS - t0)) -ge $RB_COOLDOWN ] && echo waited || echo nowait)" )
 }
 run_mask() {  # run_mask <dir> <mode>: the REAL brick_mask over a shim tf_out that answers a value ONCE per output (a second read of the same output is empty, a fault between two reads); prints rc, the addval lines and the read counts
   ( set -uo pipefail; w=$(mktemp -d "$T/mask.XXXXXX"); mkdir -p "$w/n"; SITE=pc1202b; MODE=$2
@@ -382,9 +382,9 @@ b = open(good, "rb").read(); open(cut, "wb").write(b[: len(b) * 6 // 10])' "$T/s
   g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\nb p1 bbbbbbbbbbbb\n'); [ "$g" != 0 ] || echo "FAIL ids_ok: a repeated slug was accepted"
   g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\na p2 bbbbbbbbbbbb\n'); [ "$g" != 0 ] || echo "FAIL ids_ok: a line of another tier was accepted"
   # RULING BRICK: a bricked b site is replaced only after its removal reads back gone, and the next bundle is then a fresh add with the store reloaded
-  g=$(run_brick "$D" 0 "site remove pc1202b: done, every part is gone"); [ "$g" = "rc=0 ADDED='' B=0 S=0" ] || echo "FAIL brick_replace_b: a clean removal must reset the site list, B_ADDED and STORE_DONE: got '$g'"
-  g=$(run_brick "$D" 0 "site remove pc1202b: done");                      [ "$g" = "rc=48 ADDED=' pc1202b' B=1 S=1" ] || echo "FAIL brick_replace_b: a removal that does not read every part gone must stop (48) and reset nothing: got '$g'"
-  g=$(run_brick "$D" 3 "every part is gone");                              [ "$g" = "rc=47 ADDED=' pc1202b' B=1 S=1" ] || echo "FAIL brick_replace_b: a removal that fails (even printing the phrase) must stop (47) and reset nothing: got '$g'"
+  g=$(run_brick "$D" 0 "site remove pc1202b: done, every part is gone"); [ "$g" = "rc=0 ADDED='' B=0 S=0 w=waited" ] || echo "FAIL brick_replace_b: a clean removal must reset the site list, B_ADDED and STORE_DONE: got '$g'"
+  g=$(run_brick "$D" 0 "site remove pc1202b: done");                      [ "$g" = "rc=48 ADDED=' pc1202b' B=1 S=1 w=nowait" ] || echo "FAIL brick_replace_b: a removal that does not read every part gone must stop (48) and reset nothing: got '$g'"
+  g=$(run_brick "$D" 3 "every part is gone");                              [ "$g" = "rc=47 ADDED=' pc1202b' B=1 S=1 w=nowait" ] || echo "FAIL brick_replace_b: a removal that fails (even printing the phrase) must stop (47) and reset nothing: got '$g'"
   # #1696 M8: brick_mask reads each of the five outputs ONCE into a variable and adds that variable; an empty or failed read stops (rc 1)
   g=$(run_mask "$D" ok); [ "$g" = "rc=0 added=admin-password=val-admin_password;operator-token=val-spike_token;snapshot-token=val-snapshot_token;invoice-token=val-invoice_token;wp-salt=val-wp_salt; reads=5" ] || echo "FAIL brick_mask: one read per output, the same value added with its class: got '$g'"
   g=$(run_mask "$D" empty); case $g in rc=1\ *) ;; *) echo "FAIL brick_mask: an empty read must stop with rc 1: got '$g'";; esac
@@ -662,6 +662,7 @@ mutant BK-store-not-reloaded  $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE
 mutant BK-added-kept          $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0' '  B_ADDED=0; STORE_DONE=0'
 mutant BK-gone-unread         $J "  grep -q 'every part is gone' \"\$l\" ||" "  :"
 mutant BK-remove-rc-ignored   $J 'timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || {' 'timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || true || {'
+mutant BR-no-wait            $J 'while [ $(( $(date +%s) - rm_done )) -lt' 'while false && [ $(( $(date +%s) - rm_done )) -lt'
 mutant BM-second-read         $J 'addval operator-token "$v"' 'addval operator-token "$(tf_out "$s" spike_token 2>/dev/null)"'
 mutant BM-empty-passes        $J 'wp_salt 2>/dev/null) || return 1; [ -n "$v" ] || return 1;' 'wp_salt 2>/dev/null) || return 1;'
 mutant BM-fail-passes         $J 'snapshot_token 2>/dev/null) || return 1;' 'snapshot_token 2>/dev/null) || true;'

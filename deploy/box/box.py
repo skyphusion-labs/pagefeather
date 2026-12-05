@@ -358,6 +358,8 @@ def main(argv):
             print("--creds-late needs --untrusted <file>", file=sys.stderr); return 2
         exp = 6 * 86400 - 60
         outs, opt_outs = split_outputs(os.environ.get("BOX_OUTPUTS", ""))
+        if "out.tgz" in opt_outs:
+            print("out.tgz is the required output of the conformance job and cannot be optional (out.tgz?): refused, nothing created", file=sys.stderr); return 2
         names = list(MARKERS) + ["box.log"] + ["out/" + n for n in outs + opt_outs]
         puts = {n: st.presign("PUT", "%s/%s" % (key, n), exp) for n in names}
         # the creds object has a key no other run shares, and its GET url outlives the build limit, the creds poll and a margin, not 6 days

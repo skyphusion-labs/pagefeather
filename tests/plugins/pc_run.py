@@ -280,7 +280,52 @@ def confirm_window(events_fn, plugin, priv, tier, build_id, tries=RECOUNT_TRIES)
     row = priv["row"]
     if reread or not confirmed:
         row = P.make_row(plugin, tier, build_id, priv["row"]["date"], priv["steps"], ev, reader_alive=confirmed, listed=priv["listed"])
-    out.update(events=ev, final=cur, retries=priv["retries"] + retries, reclassified=reread, row=row)
+    out.update(events=ev, final=cur, retries=priv["retries"] + retries, reclassified=reread, row=row, settled=confirmed)
+    return row, out
+
+
+def control_recount(events_fn, plugin, priv, tier, build_id, floor, bound, interval=POLL_INTERVAL):
+    """RULING RV10 M10: the recount of a FAILED control WAITS. A failed control is waiting for a row that has not been exported yet, so one instant read proves nothing.
+    From the control's own end marker (tm) it waits at least `floor` s, then polls the window's count every `interval` s: a count that differs from the first read
+    and is then equal twice in a row is SETTLED (the window is read again and classified again, the later read wins; a changed count is read again even if it never settles, and M9 then refuses it). A count that never changes is not a
+    change: it waits out the bound (s from tm) and the row stays as it was. Returns (row, priv); priv["settled"] is True only for two equal counts after a change
+    or an unchanged count to the bound, and priv["alive"] drops to False if the reader stopped seeing the end marker or a read failed at the end.
+    bound 0 (no live reader): one instant recount, as confirm_window does."""
+    if not priv["alive"] or bound <= 0 or not priv["polled"]:
+        return confirm_window(events_fn, plugin, priv, tier, build_id)
+    t0, tm, first = priv["t0"], priv["tm"], priv["count"]
+    floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + bound
+    prev, cur, retries, settled, seen = None, first, 0, False, True
+    while True:
+        try:
+            now = time.time()
+            if now >= floor_t:
+                seen = bool(events_fn.seen_since(tm, int(now * 1000)))
+                n = events_fn.count_before(t0, tm - 1)
+                if n != first and prev is not None and n == prev:
+                    cur, settled = n, True
+                    break
+                prev = n
+                cur = n
+        except P.ReaderError:
+            prev, retries = None, retries + 1
+        if time.time() >= deadline:
+            break
+        time.sleep(interval)
+    out = dict(priv)
+    row = priv["row"]
+    ev = priv["events"]
+    reread = False
+    if cur != first:  # read it again even when the count never settled: the guard (M9) decides, not this read
+        try:
+            ev = [e for e in events_fn(t0, tm - 1) if e["ts"] < tm]
+            reread = True
+            row = P.make_row(plugin, tier, build_id, priv["row"]["date"], priv["steps"], ev, reader_alive=True, listed=priv["listed"])
+        except P.ReaderError:
+            retries, settled = retries + 1, False
+    if not settled and cur == first:
+        settled = True  # an unchanged count to the bound: nothing arrived, nothing changed (the control still fails as it did)
+    out.update(events=ev, final=cur, retries=priv["retries"] + retries, reclassified=reread, row=row, settled=settled, alive=priv["alive"] and seen)
     return row, out
 
 
@@ -291,11 +336,11 @@ def window_line(slug, priv):
 
 
 def event_classes_line(slug, evs):
-    """R2: one stderr line for a control window that failed: the event classes (m) and integer counts, nothing else. A class that is not a plain name prints as `other`."""
+    """R2: one stderr line for a control window that failed: the event classes (m) and integer counts, nothing else. A class that is not in pc_lib OUR_EVENTS prints as `other`."""
     n = {}
     for e in evs:
         m = e.get("m") or e.get("@event")
-        m = m if isinstance(m, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,40}", m) else "other"
+        m = m if m in P.OUR_EVENTS else "other"  # RV10 M11: a fixed list (the site's own event names pc_lib reads), never a name the site chose
         n[m] = n.get(m, 0) + 1
     return "CONTROL EVENTS %s: %s" % (slug, " ".join("%s=%d" % kv for kv in sorted(n.items())) or "none")
 
@@ -464,10 +509,11 @@ def main(argv):
         got = [window(s) for s in ctl]
         good, why = P.controls_ok([p for _, p in got], expected, need=ctl)
         if not good:
-            # R1 (RULING S2H4-SCOPE): a failed control window gets the plugin-window recount (wait to bound, two equal counts). A changed count means the rows
-            # were exported late: it is read again and judged again, and only that can pass it. An unchanged count that still fails stays a failure.
-            got = [confirm_window(events, byslug[s], p, a.tier, build, tries=RECOUNT_TRIES) for s, (_, p) in zip(ctl, got)]
-            if any(p["reclassified"] for _, p in got):
+            # R1 (RULING S2H4-SCOPE, M9 and M10 of RV10): a failed control window is recounted by WAITING (control_recount: the floor and a stable-count poll up to
+            # the bound, from that control's own end marker). A changed count means the rows were exported late: it is read again and judged again. It can pass only
+            # if the recount SETTLED and the count did not go down (M9), and controls_ok judges it again with the reader's liveness the recount left in priv["alive"]; anything else, and any control that still fails, is rc 3.
+            got = [control_recount(events, byslug[s], p, a.tier, build, floor, bound, interval=POLL_INTERVAL) for s, (_, p) in zip(ctl, got)]
+            if any(p["reclassified"] for _, p in got) and all(p["settled"] and p["final"] >= p["count"] for _, p in got):
                 good, why = P.controls_ok([p for _, p in got], expected, need=ctl)
         for s, (_, p) in zip(ctl, got):
             print(window_line(s, p), file=sys.stderr)
