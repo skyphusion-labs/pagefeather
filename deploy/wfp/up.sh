@@ -103,7 +103,15 @@ fi
 
 # Every script binds only its own resources (bindings.py, #35 slice 4).
 log "bindings: read back from the API"
-NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" $SITES
+# #1786: a kind a site is audited against the Hyperdrive id its workspace records (an adopted onboard config is not named
+# wp-wfp-<site>); a site with none recorded keeps the name rule.
+BARGS=()
+for s in $SITES; do
+  hd=$(cd "$WFP/terraform/site" && terraform workspace select "$s" >/dev/null 2>&1 && terraform output -raw hyperdrive_id 2>/dev/null) || hd=""
+  [[ "$hd" =~ ^[0-9a-f]{32}$ ]] && BARGS+=("$s=$hd") || BARGS+=("$s")
+done
+(cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)
+NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "${BARGS[@]}"
 
 if [ "${CHECK:-1}" = 1 ]; then
   log "check.py"
