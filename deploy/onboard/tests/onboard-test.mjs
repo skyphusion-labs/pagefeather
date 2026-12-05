@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
 import { WP_SQL_MODE } from '../hyperdrive.mjs';
 import { parseArgs, onboard, contractFile, PROVIDERS, AZURE_LIVE_HYPERDRIVE_ID, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
-import { derivePlacement, checkDbName, deriveAccount, deriveOrg, PS_REGION_PLACEMENT } from '../derive.mjs';
+import { derivePlacement, placementFromHost, checkDbName, deriveAccount, deriveOrg, PS_REGION_PLACEMENT } from '../derive.mjs';
 
 let pass = 0, fail = 0;
 async function ok(n, fn) {
@@ -451,6 +451,13 @@ await ok('dry-run planetscale: shows the derived database name and placement, wi
   const io = makeIo({ env: {}, fetchImpl: fakeFetch(cfHandler), run: fakeRun(() => ({ code: 0 })), dryRun: true, name: 'my-store' });
   const r = await onboard('planetscale', io);
   return r.database === 'my-store' && r.placement === 'aws:us-east-1' && io.fetchImpl.calls.length === 0 && io.run.calls.length === 0;
+});
+await ok('derive placementFromHost (#1766): a PlanetScale direct host gives the region placement; the anycast host, an unknown region and a non-PlanetScale host do not', () => {
+  const a = placementFromHost('us-east.connect.psdb.cloud'), b = placementFromHost('US-WEST.connect.psdb.cloud.');
+  const any = placementFromHost('aws.connect.psdb.cloud'), unk = placementFromHost('mars-1.connect.psdb.cloud');
+  const non = [placementFromHost('db.example.com'), placementFromHost('us-east.connect.psdb.cloud.example.com'), placementFromHost('a.b.connect.psdb.cloud'), placementFromHost(''), placementFromHost(undefined)];
+  return a.value === 'aws:us-east-1' && b.value === 'aws:us-west-2' && !any.value && /not in the placement table/.test(any.stop) && !unk.value && !!unk.stop
+    && non.every((x) => !x.value && !x.stop);
 });
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
