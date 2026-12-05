@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """#1545: the grants guard (deploy/wfp/grants_check.py). Security surface: every refusal case is also run against
 MUTANTS of the guard (an edited copy that is loaded and shown to differ); each mutant must turn a case red."""
-import importlib.util, os, shutil, subprocess, sys, tempfile
+import importlib.util, json, os, shutil, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -17,6 +17,15 @@ def load(path):
 
 def ans(*g, database=DB):
     return {"grants": list(g), "database": database}
+
+
+VT_APP = "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP ON *.* TO `vt_app`@`localhost`"
+
+
+def vit(*dbs, databases="list", database=DB):
+    a = {"grants": [VT_APP], "database": database, "version": "8.4.13-Vitess"}
+    a["databases"] = list(dbs) if databases == "list" else databases
+    return a
 
 
 USAGE = "GRANT USAGE ON *.* TO `pf`@`%` IDENTIFIED BY PASSWORD '*ABC'"
@@ -37,6 +46,19 @@ CASES = [  # (name, answer, must_pass)
     ("no grant lines (fail closed)", ans(), False),
     ("not a dict (fail closed)", None, False),
     ("grants not a list (fail closed)", {"grants": "x", "database": DB}, False),
+    # #1710: Vitess (PlanetScale). SHOW GRANTS is Vitess's own app user there, so SHOW DATABASES is judged.
+    ("Vitess: own database and the system schemas only (measured shape)", vit(DB, "information_schema", "mysql", "sys", "performance_schema"), True),
+    ("Vitess: own database only", vit(DB), True),
+    ("Vitess: a second user database is listed", vit(DB, "information_schema", "pfa_bw1129x"), False),
+    ("Vitess: own database missing from SHOW DATABASES", vit("information_schema", "other"), False),
+    ("Vitess: only system schemas listed (own database missing)", vit("information_schema", "mysql"), False),
+    ("Vitess: no databases answer (fail closed)", vit(databases=None), False),
+    ("Vitess: databases not a list of names (fail closed)", vit(databases=[1, 2]), False),
+    ("Vitess: empty databases (fail closed)", vit(databases=[]), False),
+    ("Vitess: connection on another database", vit(DB, database="other"), False),
+    ("not Vitess: the same *.* line is still refused", dict(vit(DB), version="8.0.46-azure"), False),
+    ("version that only contains Vitess is not Vitess", dict(vit(DB), version="8.0-Vitess-like"), False),
+    ("Vitess: a case-different system schema is refused", vit(DB, "INFORMATION_SCHEMA"), False),
 ]
 fails = 0
 
@@ -48,7 +70,14 @@ def ok(name, cond):
 
 
 def run(mod):
-    return [(n, not mod.check(DB, a)) for n, a, _ in CASES]
+    # An exception is a result that differs from both accept and refuse (None): red for the source, a kill for a mutant.
+    out = []
+    for n, a, _ in CASES:
+        try:
+            out.append((n, not mod.check(DB, a)))
+        except Exception:
+            out.append((n, None))
+    return out
 
 
 good = load(SRC)
@@ -64,6 +93,10 @@ r = cli("not json")
 ok("cli: non-JSON (a timeout page, a 409 body) exits 1", r.returncode == 1)
 r = cli('{"grants": ["%s", "%s"], "database": "pfa_bw1129s"}' % (USAGE.replace("'", "'"), OWN))
 ok("cli: the good user exits 0", r.returncode == 0)
+r = cli(json.dumps(vit(DB, "information_schema", "mysql", "sys", "performance_schema")))
+ok("cli: a Vitess login with only its own database exits 0", r.returncode == 0)
+r = cli(json.dumps(vit(DB, "information_schema", "pfa_bw1129x")))
+ok("cli: a Vitess login that lists a second database exits 1 and names it", r.returncode == 1 and "pfa_bw1129x" in r.stderr)
 
 # Mutants: each edit must LOAD (differ from the source) and turn at least one case red.
 text = open(SRC).read()
@@ -74,6 +107,12 @@ MUTANTS = {
     "unparsable lines pass": ('bad.append("a grant line that is not understood: %s" % g[:80])\n            continue', 'continue'),
     "accepts a % pattern": ('"%" in name or re.search(r"\\\\", name) or name != db', 'name != db and "%" not in name'),
     "empty grants pass": ('or not answer["grants"] \\', '\\'),
+    "Vitess: accepts any database": ('for other in sorted(seen - VITESS_SYSTEM - {db}):', 'for other in []:'),
+    "Vitess: own database need not be listed": ('    if db not in seen:', '    if False:'),
+    "Vitess: missing databases pass": ('if not isinstance(databases, list) or not databases or', 'if False and'),
+    "Vitess: branch removed (PlanetScale refused again)": ('if isinstance(version, str) and version.endswith("-Vitess"):', 'if False:'),
+    "Vitess: contains instead of endswith": ('version.endswith("-Vitess")', '"Vitess" in version'),
+    "Vitess: DATABASE() ignored": ('        return bad + vitess_check(', '        return vitess_check('),
 }
 d = tempfile.mkdtemp(prefix="grants-mutant-")
 for label, (old, new) in MUTANTS.items():
