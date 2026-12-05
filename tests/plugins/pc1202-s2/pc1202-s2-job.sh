@@ -22,6 +22,18 @@ mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; : > "
 exec >> "$RAW" 2>&1
 log() { echo "$(date -u +%FT%TZ) $*"; }
 TIER=$(cat /root/tier 2> /dev/null) || TIER=""; case $TIER in a|b) ;; *) echo "no tier (the prep writes /root/tier)"; exit 9;; esac
+# BEGIN clocklog
+clocklog() {  # RULING PC-CLOCK: the box clock against its time source, logged once at job start. A missing or failing chronyc is a line, never a stop (the window bounds no longer use this clock).
+  local l
+  log "clock: box utc $(date -u +%s.%N)"
+  if command -v chronyc > /dev/null 2>&1; then
+    chronyc tracking 2>&1 | while IFS= read -r l; do log "clock: $l"; done || true
+  else
+    log "clock: chronyc not found, no offset read"
+  fi
+}
+# END clocklog
+clocklog
 # BEGIN valclasses
 # RULING VALS-CLASSES (#1649): the credential classes THIS box holds, a fixed list per tier (never computed). The box has no vultr key, no
 # database credential and no browser-run token, so it names 5 of the 8 pc_lib.CANARY_CLASSES and the harness checks exactly those (PC_VALUE_CLASSES).

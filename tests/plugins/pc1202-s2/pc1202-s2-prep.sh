@@ -17,7 +17,7 @@ case $PF_SHA in __*|*[!0-9a-f]*) echo "PF_SHA is not a 40-hex commit"; exit 9;; 
 [ ${#PF_SHA} = 40 ] || { echo "PF_SHA is not 40 hex"; exit 9; }
 case $FIXTURE_URL in __*|'') echo "FIXTURE_URL not set"; exit 9;; esac
 export DEBIAN_FRONTEND=noninteractive HOME=/root
-apt-get update -q && apt-get install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null
+apt-get update -q && apt-get install -yq git chrony python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null
 curl -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null
 curl -fsSL -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
 echo "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  /tmp/tf.zip" | sha256sum -c - || { echo "terraform checksum FAILED"; exit 12; }

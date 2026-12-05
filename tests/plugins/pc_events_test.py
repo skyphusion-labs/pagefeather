@@ -220,5 +220,15 @@ good = lambda a, b: [{"m": "php-fatal", "ts": a}]
 good.seen_since = lambda tm, t1: True
 check("  the control for the same stub: a good read of a php-fatal, with the log seen after the marker, is breaks", window(good)[:1], ("breaks",))
 
+# RULING PC-CLOCK: find_marker returns the LOG time of the request whose path holds the token (the newest row of that request), None while no row has it
+MK = {"events": {"events": [
+    {"timestamp": T0 + 10, "source": {"m": "perf", "path": "/pc-start-abc123/"}}, {"timestamp": T0 + 10, "source": {"m": "req", "path": "/pc-start-abc123/"}},
+    {"timestamp": T0 + 4, "source": {"m": "frame-open", "by": "REPLACE wp_options"}}, {"timestamp": T0 + 500, "source": {"m": "req", "path": "/wp-admin/plugins.php"}}]}}
+check("find_marker: the log time of the marker request's own rows (path holds the token), not of any other row", E.find_marker(Api(MK, cnt(4)), SVC, "pc-start-abc123", T0, T1), T0 + 10)
+check("  no row has the token yet: None (the poll waits, it never guesses)", E.find_marker(Api(MK, cnt(4)), SVC, "pc-end-zzz", T0, T1), None)
+raises_class("  a failed read is a ReaderError, not None", lambda: E.find_marker(Api(None, cnt(1)), SVC, "pc-start-abc123", T0, T1), "query-failed")
+check("  the live reader has find_marker (RULING PC-CLOCK)", hasattr(E.live_events_fn(Api(MK, cnt(4)), SVC), "find_marker"), True)
+check("  and it finds the marker through the same read_window the window uses", E.live_events_fn(Api(MK, cnt(4)), SVC).find_marker("pc-start-abc123", T0, T1), T0 + 10)
+
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)
