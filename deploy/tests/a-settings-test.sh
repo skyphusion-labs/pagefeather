@@ -100,7 +100,7 @@ PYSTUB
 ocv_case() { # ocv_case <mode> <port>: runs a_ocv_install; the calls (the readiness probe GET / is not one), rc, output
   local mode=$1 port=$2; : > "$T/ocv-$mode.log"
   python3 -I "$STUB" "$port" "$mode" "$T/ocv-$mode.log" & local p=$!
-  for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
+  for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
   env -i PATH="$PATH" bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install http://127.0.0.1:$port tok" > "$T/ocv-$mode.out" 2>&1; echo $? > "$T/ocv-$mode.rc"
   kill $p 2>/dev/null; wait $p 2>/dev/null
 }

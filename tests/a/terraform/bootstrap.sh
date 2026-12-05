@@ -10,7 +10,7 @@ OUT="${TFSTATE_ENV:-$HOME/.wp-on-cf-tfstate.env}"
 CLOUDFLARE_ENV_FILE="${CLOUDFLARE_ENV_FILE:-$HOME/cloudflare-mcp.env}"
 [ ! -s "$OUT" ] || { echo "$OUT exists: already bootstrapped"; exit 0; }
 set -a; . "$CLOUDFLARE_ENV_FILE"; set +a
-cf() { curl -sf -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' "$@"; }
+cf() { curl -q -sf -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' "$@"; }
 cf -X POST "https://api.cloudflare.com/client/v4/accounts/$A/r2/buckets" -d '{"name":"wp-on-cf-tfstate","locationHint":"enam"}' > /dev/null
 umask 077
 cf -X POST "https://api.cloudflare.com/client/v4/accounts/$A/tokens" -d "{\"name\":\"wp-on-cf-tfstate\",\"policies\":[{\"effect\":\"allow\",\"permission_groups\":[{\"id\":\"6a018a9f2fc74eb6b293b0c548f38b39\"},{\"id\":\"2efd5506f9c8494dacb1fa10a3e7d5b6\"}],\"resources\":{\"com.cloudflare.edge.r2.bucket.${A}_default_wp-on-cf-tfstate\":\"*\"}}]}" \

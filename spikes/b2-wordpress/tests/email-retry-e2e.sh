@@ -14,9 +14,9 @@ B=http://localhost:$PORT; PW=${ADMIN_PASSWORD:-local-spike-password}; TOK=${SPIK
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/email-retry.XXXXXX"); export PERSIST_TO=$STATE
 trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE"' EXIT
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="FAULT_INJECT:sql-fail EMAIL_FAULT:reject-1 MAIL_FROM:wordpress@skyphusion.org CRON_INTERVAL_MS:10000" ./run.sh _ping > /dev/null || { echo "email-retry: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -m 300 -H "x-spike-token: $TOK" -H "x-admin-email: pf1057-test@skyphusion.org" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "email-retry: /_install failed"; exit 1; }
-curl -s -m 60 -o /dev/null "$B/" # a real request arms the cron alarm
-curl -s -m 120 -o /dev/null -X POST --data-urlencode "user_login=admin" "$B/wp-login.php?action=lostpassword"
+curl -q -sf -m 300 -H "x-spike-token: $TOK" -H "x-admin-email: pf1057-test@skyphusion.org" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "email-retry: /_install failed"; exit 1; }
+curl -q -s -m 60 -o /dev/null "$B/" # a real request arms the cron alarm
+curl -q -s -m 120 -o /dev/null -X POST --data-urlencode "user_login=admin" "$B/wp-login.php?action=lostpassword"
 python3 -I - <<'PY'
 import re, sys, time
 fails = []

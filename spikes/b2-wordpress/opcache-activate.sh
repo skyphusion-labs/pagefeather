@@ -35,7 +35,7 @@ server_alive() {
     printf 'the local dev server died: pid %s is not running\n' "$SERVER"
     return 1
   fi
-  if ! curl -s -m 5 -o /dev/null -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" "localhost:${PORT}/_ping"; then
+  if ! curl -q -s -m 5 -o /dev/null -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" "localhost:${PORT}/_ping"; then
     printf 'the local dev server died: nothing answers /_ping on port %s\n' "$PORT"
     return 1
   fi
@@ -47,7 +47,7 @@ server_alive() {
 install_dev() {
   local code
   mkdir -p build
-  code=$(curl -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -m 300 -o build/install.out -w '%{http_code}' \
+  code=$(curl -q -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -m 300 -o build/install.out -w '%{http_code}' \
     -X POST -H "x-admin-password: ${ADMIN_PASSWORD:-local-spike-password}" "localhost:${PORT}/_install") || code=000
   if ! server_alive; then
     echo "Last lines of dev.log:"
@@ -75,7 +75,7 @@ woo_activate() {
     return 1
   fi
   for try in 1 2; do
-    code=$(curl -s -m 300 -o build/activate.out -w '%{http_code}' -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -X POST \
+    code=$(curl -q -s -m 300 -o build/activate.out -w '%{http_code}' -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -X POST \
       -H "x-admin-password: ${ADMIN_PASSWORD:-local-spike-password}" "localhost:${PORT}/_activate?plugin=woocommerce/woocommerce.php") || code=000
     if [ "$code" = 200 ] && grep -q '\\"active\\":true' build/activate.out; then return 0; fi
     if ! server_alive; then

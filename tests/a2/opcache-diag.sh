@@ -33,8 +33,8 @@ B=http://localhost:$PORT
 
 echo "== the home page before e2e.sh (as opcache.sh lines 11 and 12 make it)"
 ./run.sh _ping > "$O/run.txt" 2>&1; cat "$O/run.txt"
-curl -s -X POST "$B/_install" > "$O/install.json"; echo "install: $(head -c 200 "$O/install.json")"
-curl -s -D "$O/home.headers" -o "$O/home.html" "$B/"
+curl -q -s -X POST "$B/_install" > "$O/install.json"; echo "install: $(head -c 200 "$O/install.json")"
+curl -q -s -D "$O/home.headers" -o "$O/home.html" "$B/"
 echo "GET / : $(head -1 "$O/home.headers" | tr -d '\r')  $(wc -c < "$O/home.html") bytes"
 echo "links in it (href and src), first 15:"
 grep -o -E '(href|src)="[^"]*"' "$O/home.html" | sort | uniq -c | sort -rn | head -15

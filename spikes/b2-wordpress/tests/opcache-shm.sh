@@ -32,14 +32,14 @@ server_port || exit 1
 B=http://localhost:$PORT
 T=(-H "x-spike-token: ${SPIKE_TOKEN}")
 PW=${ADMIN_PASSWORD}
-curl -sf "${T[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "opcache-shm: /_install failed"; exit 1; }
-curl -sf "${T[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null || { echo "opcache-shm: activating WooCommerce failed"; exit 1; }
+curl -q -sf "${T[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "opcache-shm: /_install failed"; exit 1; }
+curl -q -sf "${T[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null || { echo "opcache-shm: activating WooCommerce failed"; exit 1; }
 e2e_start=$(date +%s)
 ./e2e.sh > build/opcache-shm-e2e.log 2>&1 || { echo "opcache-shm: e2e.sh failed; last lines:"; tail -15 build/opcache-shm-e2e.log; exit 1; }
 e2e_s=$(( $(date +%s) - e2e_start ))
 mkdir -p "$(dirname "$out")"
-curl -sf "${T[@]}" -D build/opcache-shm.headers -o "${out}.mem" "$B/_mem" || { echo "opcache-shm: /_mem failed"; exit 1; }
-curl -sf "${T[@]}" -o "${out}.dump.zip" "$B/_opcache-dump" || { echo "opcache-shm: /_opcache-dump failed"; exit 1; }
+curl -q -sf "${T[@]}" -D build/opcache-shm.headers -o "${out}.mem" "$B/_mem" || { echo "opcache-shm: /_mem failed"; exit 1; }
+curl -q -sf "${T[@]}" -o "${out}.dump.zip" "$B/_opcache-dump" || { echo "opcache-shm: /_opcache-dump failed"; exit 1; }
 x_wasm=$(grep -i '^x-wasm-mib:' build/opcache-shm.headers | head -1 | tr -d '\r' | awk '{print $2}')
 js=${PF_ENGINE_JS:-vendor/php_8_3.js}
 wasm=${PF_ENGINE_WASM:-vendor/php_8_3.wasm}

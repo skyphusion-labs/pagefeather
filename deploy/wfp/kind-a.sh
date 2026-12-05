@@ -283,7 +283,7 @@ kind_a_grants_check() {
   f=$(mktemp); chmod 600 "$f"
   while [ "$try" -lt 3 ]; do
     try=$((try + 1))
-    code=$(printf 'header = "x-spike-token: %s"\n' "$token" | curl -s -K - -m 90 -A wp-on-cf-grants/1 -o "$f" -w '%{http_code}' "$origin/_sqlimport?grants=1") || code=000
+    code=$(printf 'header = "x-spike-token: %s"\n' "$token" | curl -q -s -K - -m 90 -A wp-on-cf-grants/1 -o "$f" -w '%{http_code}' "$origin/_sqlimport?grants=1") || code=000
     case "$code" in 5*|000) [ "$try" -lt 3 ] && { sleep "${GRANTS_RETRY_S:-10}"; continue; } ;; esac
     break
   done

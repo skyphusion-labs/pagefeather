@@ -344,7 +344,7 @@ jobs:
               echo "port $PORT"
             fi
             B=http://localhost:$PORT
-            curl -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
+            curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
             echo "== $arm"
             B=$B ADMIN_PASSWORD=$PW python3 tests/upload-sniff.py "$RUNNER_TEMP/fx" "$RUNNER_TEMP/up-$arm.json"
             ./run.sh --stop > /dev/null 2>&1 || true
@@ -382,7 +382,7 @@ jobs:
           set -euo pipefail
           . engine/UPSTREAM
           url="https://www.php.net/distributions/php-$PHP_VERSION.tar.xz"
-          curl -sfL --retry 2 -o "$RUNNER_TEMP/php.tar.xz" "$url" || { echo "::error::the php-src tarball fetch failed: $url"; exit 1; }
+          curl -q -sfL --retry 2 -o "$RUNNER_TEMP/php.tar.xz" "$url" || { echo "::error::the php-src tarball fetch failed: $url"; exit 1; }
           echo "$PHP_TARBALL_SHA256  $RUNNER_TEMP/php.tar.xz" | sha256sum -c - || { echo "::error::$url is not the pinned tarball"; exit 1; }
           mkdir "$RUNNER_TEMP/src"; tar xf "$RUNNER_TEMP/php.tar.xz" -C "$RUNNER_TEMP/src"
           src="$RUNNER_TEMP/src/php-$PHP_VERSION"; echo "PF_SRC=$src" >> "$GITHUB_ENV"
@@ -481,7 +481,7 @@ jobs:
           . ./port.sh
           server_port || { echo "::error::run.sh did not record a port"; exit 1; }
           ST=(-H "x-spike-token: local-spike-token"); B=http://localhost:$PORT
-          curl -sf "${ST[@]}" -X POST -H "x-admin-password: local-spike-password" "$B/_install" > /dev/null
+          curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: local-spike-password" "$B/_install" > /dev/null
           printf 'B=%s\nSPIKE_TOKEN=local-spike-token\nADMIN_PASSWORD=local-spike-password\n' "$B" > "$RUNNER_TEMP/run.env"
           rc=0; RUN_ENV="$RUNNER_TEMP/run.env" OUT="$RUNNER_TEMP/m2c-smoke" ARMS=body BOOTS=2 WARM=1 tests/m2c/vps-run.sh || rc=$?
           ./run.sh --stop > /dev/null 2>&1 || true
@@ -597,8 +597,8 @@ jobs:
             echo "port $PORT"
           fi
           B=http://localhost:$PORT
-          echo "install: $(curl -s -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install")"
-          echo "activate woocommerce: $(curl -s -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php")"
+          echo "install: $(curl -q -s -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install")"
+          echo "activate woocommerce: $(curl -q -s -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php")"
           B=$B ADMIN_PASSWORD=$PW python3 tests/opcache-stats.py 2 "$RUNNER_TEMP/opcache-stats.jsonl"
           ./run.sh --stop > /dev/null 2>&1 || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

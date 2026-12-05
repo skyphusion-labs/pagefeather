@@ -40,7 +40,7 @@ PY
 DEV_LOCAL=1 ./run.sh _ping > /dev/null || { echo "FAIL wrangler dev did not start"; exit 1; }
 server_port || exit 1
 B=http://localhost:$PORT
-out=$(curl -s -m 60 "$B/pf-guard-test.php")
+out=$(curl -q -s -m 60 "$B/pf-guard-test.php")
 echo "answer: $out"
 bad=0
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; bad=1; fi; }

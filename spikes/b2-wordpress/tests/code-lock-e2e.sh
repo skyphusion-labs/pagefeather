@@ -24,14 +24,14 @@ start() { # start <DEV_VARS>
   DEV_LOCAL=1 DEV_VARS="$1" ./run.sh _ping > /dev/null || { echo "FAIL wrangler dev did not start"; exit 1; }
   server_port || { echo "FAIL no port"; exit 1; }
   B=http://localhost:$PORT
-  curl -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
+  curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
   ./e2e.sh "$B" > /dev/null 2>&1
-  rm -f "$J"; curl -s -c "$J" -b "$J" -o /dev/null "$B/wp-login.php"
-  curl -s -c "$J" -b "$J" -o /dev/null --data-urlencode "pwd=$PW" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$B/wp-login.php"
-  N=$(curl -s -c "$J" -b "$J" "$B/wp-admin/admin-ajax.php?action=rest-nonce")
+  rm -f "$J"; curl -q -s -c "$J" -b "$J" -o /dev/null "$B/wp-login.php"
+  curl -q -s -c "$J" -b "$J" -o /dev/null --data-urlencode "pwd=$PW" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$B/wp-login.php"
+  N=$(curl -q -s -c "$J" -b "$J" "$B/wp-admin/admin-ajax.php?action=rest-nonce")
 }
-page() { curl -s -c "$J" -b "$J" -o "$J.body" -w '%{http_code}' "$B$1"; }
-rest() { local out; out=$(curl -s -c "$J" -b "$J" -X "$1" -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' ${3:+-d "$3"} -w '\n%{http_code}' "$B/?rest_route=$2"); T=${out##*$'\n'}; R=${out%$'\n'*}; }
+page() { curl -q -s -c "$J" -b "$J" -o "$J.body" -w '%{http_code}' "$B$1"; }
+rest() { local out; out=$(curl -q -s -c "$J" -b "$J" -X "$1" -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' ${3:+-d "$3"} -w '\n%{http_code}' "$B/?rest_route=$2"); T=${out##*$'\n'}; R=${out%$'\n'*}; }
 
 start ""
 c=$(page /wp-admin/plugin-install.php); ok "locked: Add New is not offered (plugin-install.php $c, $(grep -c 'Sorry, you are not allowed' "$J.body") refusal)" "$( { [ "$c" != 200 ] || grep -q 'Sorry, you are not allowed' "$J.body"; } && echo 1 || echo 0)"

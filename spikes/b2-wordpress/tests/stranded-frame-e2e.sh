@@ -35,7 +35,7 @@ add_action( 'init', function () {
 PHP
 IMPORT_CONTENT="$STATE/content" IMPORT_MU_PLUGINS="pf-derived-test.php" ./build.sh > "$STATE/build.log" 2>&1 || { echo "stranded-frame: build.sh failed"; tail -5 "$STATE/build.log"; exit 1; }
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="PHP_RECYCLE:off FAULT_INJECT:sql-fail REQUEST_FRAMES:on CRON_INTERVAL_MS:5000" ./run.sh _ping > /dev/null || { echo "stranded-frame: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "stranded-frame: /_install failed"; exit 1; }
+curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "stranded-frame: /_install failed"; exit 1; }
 B=$B TOK=$TOK python3 -I - <<'PY'
 import json, os, sys, time, urllib.request, urllib.error
 B, TOK = os.environ["B"], os.environ["TOK"]

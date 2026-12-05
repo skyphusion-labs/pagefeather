@@ -24,27 +24,27 @@ for mode in off on; do
   DEV_LOCAL=1 DEV_VARS="REQUEST_FRAMES:$mode" ./run.sh _ping > /dev/null || { echo "FAIL $mode: wrangler dev did not start"; bad=1; continue; }
   server_port || { echo "FAIL $mode: no port"; bad=1; continue; }
   B=http://localhost:$PORT
-  curl -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
-  curl -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null
+  curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
+  curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null
   ./e2e.sh "$B" > "build/frames-e2e-$mode.log" 2>&1; e=$?
   ok "$mode: e2e.sh (pages, login, admin, editor, REST write)" "$([ $e = 0 ] && echo 1 || echo 0)"
   B=$B ADMIN_PASSWORD=$PW python3 tests/woo.py > "build/frames-woo-$mode.log" 2>&1; w=$?
   ok "$mode: tests/woo.py (the store and a checkout)" "$([ $w = 0 ] && echo 1 || echo 0)"
   # The cost: log in, take the REST nonce from post-new.php, create one post, then time saves of it.
   T=$(mktemp -d); J=$T/jar
-  curl -s -c "$J" -b "$J" -o /dev/null --data-urlencode "pwd=$PW" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$B/wp-login.php"
-  curl -s -c "$J" -b "$J" -o "$T/pn" "$B/wp-admin/post-new.php"
+  curl -q -s -c "$J" -b "$J" -o /dev/null --data-urlencode "pwd=$PW" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$B/wp-login.php"
+  curl -q -s -c "$J" -b "$J" -o "$T/pn" "$B/wp-admin/post-new.php"
   N=$(grep -o 'createNonceMiddleware( "[a-f0-9]*' "$T/pn" | grep -o '[a-f0-9]*$')
-  id=$(curl -s -c "$J" -b "$J" -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' -d '{"title":"frame cost","content":"<p>v0</p>","status":"publish"}' "$B/?rest_route=/wp/v2/posts" | python3 -c "import json,sys; print(json.load(sys.stdin).get('id',''))")
+  id=$(curl -q -s -c "$J" -b "$J" -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' -d '{"title":"frame cost","content":"<p>v0</p>","status":"publish"}' "$B/?rest_route=/wp/v2/posts" | python3 -c "import json,sys; print(json.load(sys.stdin).get('id',''))")
   # #760: the post's own link: /?p=<id> answers 301 to it under pretty permalinks (a fresh site's default),
   # and the x-perf of a redirect is not the cost of a render.
-  pl=$(curl -s "$B/?rest_route=/wp/v2/posts/$id" | python3 -c "import json,sys,urllib.parse; u=urllib.parse.urlsplit(json.load(sys.stdin).get('link','')); print((u.path or '/?p=$id') + ('?'+u.query if u.query else ''))")
+  pl=$(curl -q -s "$B/?rest_route=/wp/v2/posts/$id" | python3 -c "import json,sys,urllib.parse; u=urllib.parse.urlsplit(json.load(sys.stdin).get('link','')); print((u.path or '/?p=$id') + ('?'+u.query if u.query else ''))")
   case "$pl" in *\?*) sep='&' ;; *) sep='?' ;; esac
   : > "$T/perf"
   for i in $(seq 1 10); do
-    curl -s -c "$J" -b "$J" "${ST[@]}" -D - -o /dev/null -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' -d "{\"content\":\"<p>v$i $(head -c 2000 /dev/zero | tr '\0' x)</p>\"}" "$B/?rest_route=/wp/v2/posts/$id" | tr -d '\r' | grep -i -E '^(x-perf|x-db-rows):' | sed "s/^/save /" >> "$T/perf"
-    curl -s -c "$J" -b "$J" "${ST[@]}" -D - -o /dev/null "$B/wp-admin/post-new.php" | tr -d '\r' | grep -i -E '^(x-perf|x-db-rows):' | sed "s/^/postnew /" >> "$T/perf"
-    curl -s "${ST[@]}" -D - -o /dev/null "$B$pl${sep}nocache=$RANDOM" | tr -d '\r' | grep -i -E '^(x-perf|x-db-rows):' | sed "s/^/public /" >> "$T/perf"
+    curl -q -s -c "$J" -b "$J" "${ST[@]}" -D - -o /dev/null -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' -d "{\"content\":\"<p>v$i $(head -c 2000 /dev/zero | tr '\0' x)</p>\"}" "$B/?rest_route=/wp/v2/posts/$id" | tr -d '\r' | grep -i -E '^(x-perf|x-db-rows):' | sed "s/^/save /" >> "$T/perf"
+    curl -q -s -c "$J" -b "$J" "${ST[@]}" -D - -o /dev/null "$B/wp-admin/post-new.php" | tr -d '\r' | grep -i -E '^(x-perf|x-db-rows):' | sed "s/^/postnew /" >> "$T/perf"
+    curl -q -s "${ST[@]}" -D - -o /dev/null "$B$pl${sep}nocache=$RANDOM" | tr -d '\r' | grep -i -E '^(x-perf|x-db-rows):' | sed "s/^/public /" >> "$T/perf"
   done
   python3 - "$T/perf" "$mode" <<'PY' > "$T/out"
 import json, re, statistics, sys
@@ -102,7 +102,7 @@ PY
   # read null and a proven rollback still got today's message). Frames on: it must read state kept.
   if [ "$mode" = on ]; then
     fid=$(grep '^save x-perf' "$T/perf" | tail -1 | cut -d' ' -f3- | python3 -c "import json,sys; print(((json.loads(sys.stdin.read()) or {}).get('frame') or {}).get('req') or '')")
-    fst=$(curl -s "${ST[@]}" "$B/_frame?id=$fid" | python3 -c "import json,sys; print(((json.load(sys.stdin) or {}).get('frame') or {}).get('state', 'null'))" 2>/dev/null)
+    fst=$(curl -q -s "${ST[@]}" "$B/_frame?id=$fid" | python3 -c "import json,sys; print(((json.load(sys.stdin) or {}).get('frame') or {}).get('state', 'null'))" 2>/dev/null)
     echo "FRAME-READ on save id=${fid:-none} state=$fst"
     ok "on: the Worker reads a kept frame back over /_frame" "$([ -n "$fid" ] && [ "$fst" = kept ] && echo 1 || echo 0)"
   fi

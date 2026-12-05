@@ -18,8 +18,8 @@ cache=build/cache
 mkdir -p "$cache"
 
 if [ ! -f "$cache/wordpress-$WP_VERSION.zip" ]; then
-  curl -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip" -o "$cache/wordpress-$WP_VERSION.zip"
-  curl -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" -o "$cache/wordpress-$WP_VERSION.zip.sha1"
+  curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip" -o "$cache/wordpress-$WP_VERSION.zip"
+  curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" -o "$cache/wordpress-$WP_VERSION.zip.sha1"
 fi
 [ "$(cat "$cache/wordpress-$WP_VERSION.zip.sha1")" = "$WP_SHA1" ] || { echo "build.sh: wordpress.org's sha1 for $WP_VERSION is not WP_SHA1" >&2; exit 1; }
 echo "$WP_SHA1  $cache/wordpress-$WP_VERSION.zip" | shasum -a 1 -c - >/dev/null
@@ -28,7 +28,7 @@ if [ ! -d "$cache/sqlite-database-integration" ]; then
 fi
 git -C "$cache/sqlite-database-integration" checkout -q "$SQLITE_DI_REF"
 if [ ! -f "$cache/woocommerce-$WOO_VERSION.zip" ]; then
-  curl -sfL "https://downloads.wordpress.org/plugin/woocommerce.$WOO_VERSION.zip" -o "$cache/woocommerce-$WOO_VERSION.zip"
+  curl -q -sfL "https://downloads.wordpress.org/plugin/woocommerce.$WOO_VERSION.zip" -o "$cache/woocommerce-$WOO_VERSION.zip"
 fi
 echo "$WOO_SHA256  $cache/woocommerce-$WOO_VERSION.zip" | shasum -a 256 -c - >/dev/null
 

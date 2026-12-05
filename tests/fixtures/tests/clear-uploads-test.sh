@@ -25,7 +25,7 @@ mkdir -p "$T/bin"
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$CURL_LOG"
-exec /usr/bin/curl "$@"
+exec /usr/bin/curl -q "$@"
 EOF
 chmod +x "$T/bin/curl"
 export PATH="$T/bin:$PATH" CURL_LOG=$T/curl.log

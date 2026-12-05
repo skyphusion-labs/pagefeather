@@ -20,7 +20,7 @@ seed_load() {
 	old=$(umask); umask 077
 	printf 'user = "%s:%s"\n' "$LITESTREAM_ACCESS_KEY_ID" "$LITESTREAM_SECRET_ACCESS_KEY" > "$conf"
 	umask "$old"
-	if ! curl -sSf --retry 3 -K "$conf" --aws-sigv4 "aws:amz:auto:s3" -o "$data/seed.part" "$R2_ENDPOINT/$R2_BUCKET/$REPLICA_PATH.seed.sqlite"; then
+	if ! curl -q -sSf --retry 3 -K "$conf" --aws-sigv4 "aws:amz:auto:s3" -o "$data/seed.part" "$R2_ENDPOINT/$R2_BUCKET/$REPLICA_PATH.seed.sqlite"; then
 		rm -f "$conf" "$data/seed.part"
 		echo "seed: download failed: stopping" >&2
 		exit 1

@@ -60,7 +60,7 @@ if rc:
 sys.exit(0)' "$R2_CRED_FILE" "${R2_REFRESH_MIN_S:-20}" "$R2_CRED_REFRESH" >&2 || echo "r2: the credential refresh did not run" >&2
 }
 r2_key_set || { echo "set R2_KEY_ID and R2_SECRET, or R2_CRED_FILE" >&2; exit 2; }
-s3() { curl -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:auto:s3" "$@"; }
+s3() { curl -q -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:auto:s3" "$@"; }
 RETRY_S=${R2_RETRY_S:-90}; STEP=${R2_RETRY_STEP:-5}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 now() { date +%s; }

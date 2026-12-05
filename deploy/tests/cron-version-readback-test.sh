@@ -39,7 +39,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
 python3 -I "$T/stub.py" "$PORT" "$T" & SP=$!
-for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
+for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
 . "$ROOT/deploy/lib/cron-version.sh"
 # run [wait s] [A_CRON] [VARIANT]
 run() { rm -f "$T/log"; CRON_VERSION_WAIT_S=${1:-3} CRON_VERSION_EVERY_S=1 A_CRON=${2:-1} VARIANT=${3:-a} cron_version_readback "http://127.0.0.1:$PORT" tok > "$T/out" 2>&1; echo $? > "$T/rc"; }

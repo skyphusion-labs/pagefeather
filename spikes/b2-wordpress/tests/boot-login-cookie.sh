@@ -26,19 +26,19 @@ bad=0
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; bad=1; fi; }
 DEV_LOCAL=1 ./run.sh _ping > /dev/null || { echo "FAIL wrangler dev did not start"; exit 1; }
 auth=(-H "x-spike-token: $TOKEN" -H "x-admin-password: $PW")
-code=$(curl -sS -m 180 -o /tmp/boot-login-install.json -w '%{http_code}' -X POST "${auth[@]}" "$B/_install")
+code=$(curl -q -sS -m 180 -o /tmp/boot-login-install.json -w '%{http_code}' -X POST "${auth[@]}" "$B/_install")
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if '\"installed\":true' in d.get('out','') or '\"installed\": \"already\"' in d.get('out','') or 'already' in d.get('out','') else 1)" /tmp/boot-login-install.json
 installed=$?
 ok "install (http $code)" "$([ "$code" = 200 ] && [ "$installed" = 0 ] && echo 1 || echo 0)"
 if [ "$installed" != 0 ]; then echo "install body:"; python3 -c "import pathlib; print(pathlib.Path('/tmp/boot-login-install.json').read_text(errors='replace')[-500:])"; fi
-code=$(curl -sS -m 240 -o /tmp/boot-login-activate.json -w '%{http_code}' -X POST "${auth[@]}" "$B/_activate?plugin=woocommerce/woocommerce.php")
+code=$(curl -q -sS -m 240 -o /tmp/boot-login-activate.json -w '%{http_code}' -X POST "${auth[@]}" "$B/_activate?plugin=woocommerce/woocommerce.php")
 active=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('1' if '\"active\":true' in d.get('out','') else '0')" /tmp/boot-login-activate.json 2>/dev/null || echo 0)
 ok "WooCommerce active (http $code)" "$([ "$code" = 200 ] && [ "$active" = 1 ] && echo 1 || echo 0)"
 if [ "$active" != 1 ]; then echo "activate body:"; python3 -c "import pathlib; print(pathlib.Path('/tmp/boot-login-activate.json').read_text(errors='replace')[-800:])"; fi
 # #798: activation no longer drops the runtime, so a forced recycle does (spike-gated). The GET after it is the first
 # request a new runtime serves.
-curl -sS -m 60 -o /dev/null -H "x-spike-token: $TOKEN" -H 'x-runtime-recycle: force' "$B/?nocache=blc$RANDOM"
-curl -sS -m 180 -D /tmp/boot-login.hdr -o /tmp/boot-login.body -H "x-spike-token: $TOKEN" "$B/wp-login.php"
+curl -q -sS -m 60 -o /dev/null -H "x-spike-token: $TOKEN" -H 'x-runtime-recycle: force' "$B/?nocache=blc$RANDOM"
+curl -q -sS -m 180 -D /tmp/boot-login.hdr -o /tmp/boot-login.body -H "x-spike-token: $TOKEN" "$B/wp-login.php"
 python3 - << 'PY'
 import pathlib, sys
 h = pathlib.Path('/tmp/boot-login.hdr').read_text(errors='replace')

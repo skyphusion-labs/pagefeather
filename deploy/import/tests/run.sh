@@ -297,7 +297,7 @@ seed_run() { # data-dir sha [replica-path] -> exit code; output in $T/seed.out
   set -e
   return $rc
 }
-curl -sS -o /dev/null -K <(printf 'user = "test:test"\n') --aws-sigv4 "aws:amz:auto:s3" -T "$T/fx.sqlite" "$EP/replica/import-x.seed.sqlite"
+curl -q -sS -o /dev/null -K <(printf 'user = "test:test"\n') --aws-sigv4 "aws:amz:auto:s3" -T "$T/fx.sqlite" "$EP/replica/import-x.seed.sqlite"
 SHA=$(shasum -a 256 "$T/fx.sqlite" | cut -d' ' -f1)
 seed_run "$T/d1" "$SHA" && rc=0 || rc=$?
 check "c1 seed: loaded" "$rc:$(cmp -s "$T/fx.sqlite" "$T/d1/wordpress.sqlite" && echo same)" "0:same"

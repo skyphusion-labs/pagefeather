@@ -40,7 +40,7 @@ PY
 api() {
   PORTN=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I "$T/api.py" "$PORTN" "$1" & SRV=$!
-  for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORTN/_state" && return 0; sleep 0.1; done
+  for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$PORTN/_state" && return 0; sleep 0.1; done
   return 1
 }
 stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; SRV=; }
@@ -57,11 +57,11 @@ red() {
   env -i PATH="$PATH" HOME="${HOME:-/tmp}" WFP_API="http://127.0.0.1:$PORTN" CLOUDFLARE_API_TOKEN=test OBS_READBACK_DELAYS=0 \
     bash -c ". '$LIB' && obs_redact_site wfp-ns site-x '$T/c.toml'" > "$T/red.out" 2>&1
 }
-api broken; red full; rc=$?; st=$(curl -s "http://127.0.0.1:$PORTN/_state"); stop
+api broken; red full; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop
 ok "full: a redaction that does not read back fails (rc $rc) and turns the logs OFF" "$([ "$rc" != 0 ] && grep -q '"enabled": false' <<<"$st" && echo 1 || echo 0)"
-api good; red 1; rc=$?; st=$(curl -s "http://127.0.0.1:$PORTN/_state"); stop
+api good; red 1; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop
 ok "1: a good redaction passes (rc $rc) and reads back redact_query_string true" "$([ "$rc" = 0 ] && grep -q '"redact_query_string": true' <<<"$st" && echo 1 || echo 0)"
-api good; red unset; rc=$?; st=$(curl -s "http://127.0.0.1:$PORTN/_state"); stop
+api good; red unset; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop
 ok "unset: no redaction call (rc $rc)" "$([ "$rc" = 0 ] && grep -q '"calls": 0' <<<"$st" && echo 1 || echo 0)"
 
 echo "2. full on a live-site name is refused before any upload or build"

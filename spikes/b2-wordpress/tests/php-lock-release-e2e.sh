@@ -19,7 +19,7 @@ cp -a build "$STATE/build.saved" || { echo "php-lock-release: could not save bui
 trap './run.sh --stop > /dev/null 2>&1; rm -rf build && mv "$STATE/build.saved" build || echo "php-lock-release: build/ was NOT restored"; rm -rf "$STATE"' EXIT
 IMPORT_CONTENT="$PWD/tests/fixtures/write-truth" IMPORT_MU_PLUGINS="pf-wt-test.php" ./build.sh > "$STATE/build.log" 2>&1 || { echo "php-lock-release: build.sh failed"; tail -5 "$STATE/build.log"; exit 1; }
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="PHP_RECYCLE:off FAULT_INJECT:sql-fail REQUEST_FRAMES:on CRON_INTERVAL_MS:5000 CRON_IDLE_GATE:off PHP_LOCK_STALE_MS:4000 PHP_LOCK_STALL_MS:2000" ./run.sh _ping > /dev/null || { echo "php-lock-release: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "php-lock-release: /_install failed"; exit 1; }
+curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "php-lock-release: /_install failed"; exit 1; }
 export B TOK
 python3 -I - <<'PY'
 import os, sys, threading, time, urllib.request, urllib.error

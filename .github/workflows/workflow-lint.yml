@@ -30,7 +30,7 @@ jobs:
       - name: Install actionlint (pinned, checksum verified)
         run: |
           f="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$f"
+          curl -q -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$f"
           echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/al" && tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/al" actionlint
           echo "ACTIONLINT=$RUNNER_TEMP/al/actionlint" >> "$GITHUB_ENV"

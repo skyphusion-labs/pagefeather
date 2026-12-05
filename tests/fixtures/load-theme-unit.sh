@@ -45,7 +45,7 @@ hdr() { printf 'header = "x-spike-token: %s"\n' "$(cat "$WORK/tok")"; }
 # The admin password: this site's own, in WordPress's native form (as load-sample-store.sh does).
 php -r '$p = rtrim(stream_get_contents(STDIN), "\n"); echo "\$wp" . password_hash(base64_encode(hash_hmac("sha384", $p, "wp-sha384", true)), PASSWORD_BCRYPT);' < "$WORK/pw" > "$WORK/hash"
 python3 -I -c 'import json, sys; print(json.dumps({"sql": "UPDATE wp_users SET user_pass = ?, user_activation_key = ? WHERE ID = 1", "params": [open(sys.argv[1]).read(), ""]}))' "$WORK/hash" > "$WORK/pw.ndjson"
-r=$(curl -s -m 120 -X POST -K <(hdr) -H 'content-type: application/x-ndjson' --data-binary "@$WORK/pw.ndjson" "$O/_dbimport?append=1")
+r=$(curl -q -s -m 120 -X POST -K <(hdr) -H 'content-type: application/x-ndjson' --data-binary "@$WORK/pw.ndjson" "$O/_dbimport?append=1")
 case "$r" in *'"ok":true'*'"statements":1'*) echo "theme unit: admin password replaced (user ID 1, $LOGIN)" ;; *) echo "theme unit: the password update failed: ${r:0:200}" >&2; exit 1 ;; esac
 
 fails=0; skipped=0
@@ -60,7 +60,7 @@ rc() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get(s
 want "posts (every status but trash and auto-draft)" "$(rc posts)" "$THEME_UNIT_POSTS"
 want "pages (every status but trash and auto-draft)" "$(rc pages)" "$THEME_UNIT_PAGES"
 want "media" "$(rc media)" "$THEME_UNIT_ATTACHMENTS"
-curl -s -m 120 -K <(hdr) "$O/_dbcounts" > "$WORK/counts.json"
+curl -q -s -m 120 -K <(hdr) "$O/_dbcounts" > "$WORK/counts.json"
 c() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["rows"].get(sys.argv[2], "none"))' "$WORK/counts.json" "$1"; }
 want "comments (wp_comments)" "$(c wp_comments)" "$THEME_UNIT_COMMENTS"
 want "users (wp_users)" "$(c wp_users)" "$THEME_UNIT_USERS"

@@ -34,7 +34,7 @@ PY
 api() {
   PORTN=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I "$T/api.py" "$PORTN" "$1" & SRV=$!
-  for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORTN/_state" && return 0; sleep 0.1; done
+  for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$PORTN/_state" && return 0; sleep 0.1; done
   return 1
 }
 stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; SRV=; }
@@ -55,13 +55,13 @@ red() { # red <OBSERVABILITY value of the rendered config>: obs_redact_site for 
     bash -c ". '$LIB' && obs_redact_site wfp-ns site-x '$T/c.toml'" > "$T/red.out" 2>&1
 }
 for v in 1 full; do
-  api good; red "$v"; rc=$?; st=$(curl -s "http://127.0.0.1:$PORTN/_state"); stop
+  api good; red "$v"; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop
   ok "OBSERVABILITY=$v: a good redaction passes (rc $rc) on the dispatch-namespace path" "$([ $rc = 0 ] && grep -q '"redact_query_string": true' <<<"$st" && grep -q 'dispatch/namespaces/wfp-ns/scripts/site-x/settings' <<<"$st" && echo 1 || echo 0)"
-  api broken; red "$v"; rc=$?; st=$(curl -s "http://127.0.0.1:$PORTN/_state"); stop
+  api broken; red "$v"; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop
   ok "OBSERVABILITY=$v: a redaction that does not read back fails (rc $rc) and turns the logs OFF" "$([ $rc != 0 ] && grep -q '"enabled": false' <<<"$st" && echo 1 || echo 0)"
 done
 for v in '' 0 none; do
-  api good; red "$v"; rc=$?; st=$(curl -s "http://127.0.0.1:$PORTN/_state"); stop
+  api good; red "$v"; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop
   ok "OBSERVABILITY='$v': no redaction call (rc $rc)" "$([ $rc = 0 ] && grep -q '"calls": 0' <<<"$st" && echo 1 || echo 0)"
 done
 ok "site update redacts right after its upload, by its rendered config" "$(awk '/"\$WR" deploy --config "\$CONF" --dispatch-namespace/ {u=NR} /obs_redact_site "\$NAMESPACE" "site-\$s" "\$CONF"/ && u && !r {r=NR} /tfr site apply/ && u && !a {a=NR} END {print (u && r && a && u < r && r < a) ? 1 : 0}' "$HERE/../site")"

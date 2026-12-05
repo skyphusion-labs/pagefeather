@@ -20,14 +20,14 @@ run_arm() {
 	cp "$conf" /etc/nginx/nginx.conf
 	nginx -t -q || { echo "FAIL $name: nginx -t"; return 1; }
 	/usr/local/bin/c1-serve.sh > /tmp/route-$name.log 2>&1 & local S=$!
-	for i in $(seq 1 30); do curl -s -o /dev/null -m 1 http://127.0.0.1/ping && break; sleep 0.3; done
+	for i in $(seq 1 30); do curl -q -s -o /dev/null -m 1 http://127.0.0.1/ping && break; sleep 0.3; done
 	# method path want: php (x-c1-pid present), static:<body>, or 301:<location>
 	# Local, and declared BEFORE the loop: "read -r m p want" once overwrote the
 	# caller's m (the mutant 1 count), so the verdict read it empty. Declared
 	# inside the loop, local would blank the values read just before it.
 	local m p want h body code loc pid ok i
 	while read -r m p want; do
-		h=$(curl -s -m 10 -X "$m" -D - -o /tmp/route.body "http://127.0.0.1$p")
+		h=$(curl -q -s -m 10 -X "$m" -D - -o /tmp/route.body "http://127.0.0.1$p")
 		body=$(head -c 40 /tmp/route.body)
 		code=$(printf '%s' "$h" | head -1 | cut -d" " -f2)
 		loc=$(printf '%s' "$h" | tr -d "\r" | awk -F": " 'tolower($1) == "location" { print $2 }')

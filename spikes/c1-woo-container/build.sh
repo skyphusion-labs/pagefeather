@@ -15,15 +15,15 @@ OC_REF=f611f5bff7c02c3808320250631591012df3912a
 OC_SHA256=afa6d39aa2e664706136825f574c68ba267c1f96581b433255739aeaff319c01
 cache=../b2-wordpress/build/cache   # shared download cache with spike B2
 mkdir -p "$cache"
-[ -f "$cache/wordpress-$WP_VERSION.zip" ] || curl -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip" -o "$cache/wordpress-$WP_VERSION.zip"
-[ -f "$cache/wordpress-$WP_VERSION.zip.sha1" ] || curl -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" -o "$cache/wordpress-$WP_VERSION.zip.sha1"
+[ -f "$cache/wordpress-$WP_VERSION.zip" ] || curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip" -o "$cache/wordpress-$WP_VERSION.zip"
+[ -f "$cache/wordpress-$WP_VERSION.zip.sha1" ] || curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" -o "$cache/wordpress-$WP_VERSION.zip.sha1"
 [ "$(cat "$cache/wordpress-$WP_VERSION.zip.sha1")" = "$WP_SHA1" ] || { echo "build.sh: wordpress.org's sha1 for $WP_VERSION is not WP_SHA1" >&2; exit 1; }
 echo "$WP_SHA1  $cache/wordpress-$WP_VERSION.zip" | shasum -a 1 -c - >/dev/null
 [ -d "$cache/sqlite-database-integration" ] || git clone -q https://github.com/WordPress/sqlite-database-integration "$cache/sqlite-database-integration"
 git -C "$cache/sqlite-database-integration" checkout -q "$SQLITE_DI_REF"
-[ -f "$cache/woocommerce-$WOO_VERSION.zip" ] || curl -sfL "https://downloads.wordpress.org/plugin/woocommerce.$WOO_VERSION.zip" -o "$cache/woocommerce-$WOO_VERSION.zip"
+[ -f "$cache/woocommerce-$WOO_VERSION.zip" ] || curl -q -sfL "https://downloads.wordpress.org/plugin/woocommerce.$WOO_VERSION.zip" -o "$cache/woocommerce-$WOO_VERSION.zip"
 echo "$WOO_SHA256  $cache/woocommerce-$WOO_VERSION.zip" | shasum -a 256 -c - >/dev/null
-[ -f "$cache/object-cache-apcu-$OC_REF.php" ] || curl -sfL "https://raw.githubusercontent.com/l3rady/object-cache-apcu/$OC_REF/object-cache.php" -o "$cache/object-cache-apcu-$OC_REF.php"
+[ -f "$cache/object-cache-apcu-$OC_REF.php" ] || curl -q -sfL "https://raw.githubusercontent.com/l3rady/object-cache-apcu/$OC_REF/object-cache.php" -o "$cache/object-cache-apcu-$OC_REF.php"
 echo "$OC_SHA256  $cache/object-cache-apcu-$OC_REF.php" | shasum -a 256 -c - >/dev/null
 
 rm -rf build && mkdir -p build

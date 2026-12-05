@@ -14,7 +14,7 @@ opcache.validate_timestamps=0
 memory_limit=512M
 INI
 cp /etc/php/$PHPV/apache2/conf.d/99-bench.ini /etc/php/$PHPV/cli/conf.d/99-bench.ini 2>/dev/null || true
-curl -fsSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o /usr/local/bin/wp && chmod +x /usr/local/bin/wp
+curl -q -fsSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o /usr/local/bin/wp && chmod +x /usr/local/bin/wp
 a2enmod rewrite
 # log request processing time (%D microseconds) for server-time measurement
 sed -i 's#%O\\" combined#%O %D\\" benchtime#' /etc/apache2/apache2.conf 2>/dev/null || true

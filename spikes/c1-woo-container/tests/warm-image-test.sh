@@ -93,7 +93,7 @@ serve() {
 	/usr/local/bin/c1-serve.sh > /tmp/warm-serve.log 2>&1 & S=$!
 	local i
 	# A 200, not any answer: nginx answers 502 until PHP-FPM accepts.
-	for i in $(seq 1 120); do [ "$(curl -s -o /dev/null -w '%{http_code}' -m 1 http://127.0.0.1/_fpm-ping)" = 200 ] && return 0; sleep 0.5; done
+	for i in $(seq 1 120); do [ "$(curl -q -s -o /dev/null -w '%{http_code}' -m 1 http://127.0.0.1/_fpm-ping)" = 200 ] && return 0; sleep 0.5; done
 	say "FAIL the servers did not answer"; cat /tmp/warm-serve.log; exit 1
 }
 pristine() {
@@ -118,7 +118,7 @@ $snap = function () use ($db) {
 	return $o;
 };
 $b = $snap();
-$rc = (int) trim((string) shell_exec("curl -s -m 300 -D /tmp/warm.h -o /tmp/warm.b " . escapeshellarg($argv[1]) . "; echo $?"));
+$rc = (int) trim((string) shell_exec("curl -q -s -m 300 -D /tmp/warm.h -o /tmp/warm.b " . escapeshellarg($argv[1]) . "; echo $?"));
 $a = $snap();
 $added = array_values(array_diff(array_keys($a["options"]), array_keys($b["options"])));
 $removed = array_values(array_diff(array_keys($b["options"]), array_keys($a["options"])));
@@ -164,22 +164,22 @@ echo $extra ? 0 : 1;')"
 say "== shipped: a site that has served (pristine, a GET /, then the warm-up)"
 nowrite_case served
 check "nowrite (nothing written after a GET /)" "$([ "$(wrote /tmp/served.warm.json)" = 0 ] && echo 1 || echo 0)"
-curl -s -m 30 -D /tmp/warm.h -o /dev/null http://127.0.0.1/_warm
+curl -q -s -m 30 -D /tmp/warm.h -o /dev/null http://127.0.0.1/_warm
 check "port80 (no x-c1-warm on port 80; got $(head -1 /tmp/warm.h | cut -d' ' -f2))" "$([ -z "$(hdr x-c1-warm)" ] && echo 1 || echo 0)"
 ip=$(php -r 'echo gethostbyname(gethostname());')
-curl -s -m 5 -o /dev/null "http://$ip:8081/_warm"; rc=$?
+curl -q -s -m 5 -o /dev/null "http://$ip:8081/_warm"; rc=$?
 check "eth0 ($ip:8081 refused, curl exit $rc)" "$([ "$rc" = 7 ] && echo 1 || echo 0)"
 check "listen (8081 on: $(listening | awk '$2 == "1F91" { printf "%s ", $1 }'))" "$(loopback_only)"
 
 say "== bound: WARM_MAX_FILES=5"
 WARM_MAX_FILES=5 serve
-curl -s -m 300 -D /tmp/warm.h -o /dev/null http://127.0.0.1:8081/_warm; w=$(hdr x-c1-warm); say "  $w"
+curl -q -s -m 300 -D /tmp/warm.h -o /dev/null http://127.0.0.1:8081/_warm; w=$(hdr x-c1-warm); say "  $w"
 check "bound (compiled 5, stop max files)" "$(php -r '$w = json_decode($argv[1], true); echo is_array($w) && $w["compiled"] === 5 && $w["stop"] === "max files" ? 1 : 0;' "$w")"
 say "== lowmem: opcache.memory_consumption=40"
 mkdir -p /tmp/ini && echo "opcache.memory_consumption=40" > /tmp/ini/zz-low.ini
 PHP_INI_SCAN_DIR=":/tmp/ini" serve
-curl -s -m 300 -D /tmp/warm.h -o /dev/null http://127.0.0.1:8081/_warm; w=$(hdr x-c1-warm); say "  $w"
-oom=$(curl -s -H "x-spike-token: t" "http://127.0.0.1/_stats.php?what=info" | php -r '$i = json_decode(stream_get_contents(STDIN), true); echo $i["opcache"]["oom"] ?? "none";')
+curl -q -s -m 300 -D /tmp/warm.h -o /dev/null http://127.0.0.1:8081/_warm; w=$(hdr x-c1-warm); say "  $w"
+oom=$(curl -q -s -H "x-spike-token: t" "http://127.0.0.1/_stats.php?what=info" | php -r '$i = json_decode(stream_get_contents(STDIN), true); echo $i["opcache"]["oom"] ?? "none";')
 check "lowmem (stop at free below 16 MiB, oom $oom)" "$(php -r '$w = json_decode($argv[1], true); echo is_array($w) && $w["stop"] === "opcache free below 16 MiB" && $argv[2] === "0" ? 1 : 0;' "$w" "$oom")"
 rm -rf /tmp/ini
 
@@ -211,7 +211,7 @@ check "trigfail (warm: failed (HTTP 404), no done)" "$(trig_failed404)"
 cp /tmp/nginx.shipped.conf /etc/nginx/nginx.conf
 
 say "== arm: c1-serve.sh waits for any /_fpm-ping answer (the 2026-11-06 trigger)"
-perl -pe 's{\[ "\$\(curl -s -o /dev/null -w .%\{http_code\}. -m 2 http://127\.0\.0\.1/_fpm-ping\)" = 200 \] && \{ ready=1; break; \}}{curl -s -o /dev/null -m 2 http://127.0.0.1/_fpm-ping && { ready=1; break; }}' /tmp/c1-serve.shipped.sh > "$CS"
+perl -pe 's{\[ "\$\(curl -q -s -o /dev/null -w .%\{http_code\}. -m 2 http://127\.0\.0\.1/_fpm-ping\)" = 200 \] && \{ ready=1; break; \}}{curl -q -s -o /dev/null -m 2 http://127.0.0.1/_fpm-ping && { ready=1; break; }}' /tmp/c1-serve.shipped.sh > "$CS"
 cmp -s "$CS" /tmp/c1-serve.shipped.sh && { say "  FAIL the wait arm did not apply"; fails=$((fails + 1)); }
 trigger_case "any answer"
 must_fail "wait for any /_fpm-ping answer" trigger "$(trig_done)"
@@ -228,12 +228,12 @@ sed 's/listen 127\.0\.0\.1:8081;/listen 0.0.0.0:8081;/' /tmp/nginx.shipped.conf 
 serve
 say "  8081 on: $(listening | awk '$2 == "1F91" { printf "%s ", $1 }')"
 must_fail "listen 0.0.0.0:8081" listen "$(loopback_only)"
-c=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://$ip:8081/_warm"); rc=$?; say "  eth0 answer $c (the deny line), curl exit $rc"
+c=$(curl -q -s -m 5 -o /dev/null -w '%{http_code}' "http://$ip:8081/_warm"); rc=$?; say "  eth0 answer $c (the deny line), curl exit $rc"
 must_fail "listen 0.0.0.0:8081" eth0 "$([ "$rc" = 7 ] && echo 1 || echo 0)"
 say "== arm: listen 0.0.0.0:8081, no allow and deny"
 sed 's/listen 127\.0\.0\.1:8081;/listen 0.0.0.0:8081;/; /allow 127\.0\.0\.1;/d; /deny all;/d' /tmp/nginx.shipped.conf > /etc/nginx/nginx.conf
 serve
-curl -s -m 60 -D /tmp/warm.h -o /dev/null "http://$ip:8081/_warm"; rc=$?; say "  eth0 answer $(head -1 /tmp/warm.h | cut -d' ' -f2), x-c1-warm $([ -n "$(hdr x-c1-warm)" ] && echo present || echo absent)"
+curl -q -s -m 60 -D /tmp/warm.h -o /dev/null "http://$ip:8081/_warm"; rc=$?; say "  eth0 answer $(head -1 /tmp/warm.h | cut -d' ' -f2), x-c1-warm $([ -n "$(hdr x-c1-warm)" ] && echo present || echo absent)"
 must_fail "listen 0.0.0.0:8081, no allow and deny" eth0 "$([ "$rc" = 7 ] && echo 1 || echo 0)"
 say "== arm: an extra listen [::]:8081"
 # Docker turns IPv6 off in a container on a network without it, and nginx then
@@ -250,19 +250,19 @@ say "== arm: /_warm on port 80"
 perl -0pe 's{(\t\tlocation = /_fpm-ping \{)}{\t\tlocation = /_warm {\n\t\t\tinclude fastcgi.conf;\n\t\t\tfastcgi_param SCRIPT_FILENAME /opt/wp/warm.php;\n\t\t\tfastcgi_pass php;\n\t\t}\n$1}' /tmp/nginx.shipped.conf > /etc/nginx/nginx.conf
 cmp -s /etc/nginx/nginx.conf /tmp/nginx.shipped.conf && { say "  FAIL the port-80 arm did not apply"; fails=$((fails + 1)); }
 serve
-curl -s -m 60 -D /tmp/warm.h -o /dev/null http://127.0.0.1/_warm
+curl -q -s -m 60 -D /tmp/warm.h -o /dev/null http://127.0.0.1/_warm
 must_fail "/_warm on port 80" port80 "$([ -z "$(hdr x-c1-warm)" ] && echo 1 || echo 0)"
 cp /tmp/nginx.shipped.conf /etc/nginx/nginx.conf
 
 say "== arm: a plugin sets a cookie on init"
 printf '%s\n' '<?php add_action( "init", function () { setcookie( "c1_test", "1" ); } );' > "$MU/zz-warm-test-cookie.php"
 serve
-curl -s -m 300 -D /tmp/warm.h -o /dev/null http://127.0.0.1:8081/_warm
+curl -q -s -m 300 -D /tmp/warm.h -o /dev/null http://127.0.0.1:8081/_warm
 check "cookie, with the plugin cookie (the shipped warm.php drops it)" "$([ -z "$(hdr set-cookie)" ] && echo 1 || echo 0)"
 grep -v '^header_remove();' /tmp/warm.shipped.php > "$W"
 cmp -s "$W" /tmp/warm.shipped.php && { say "  FAIL the header_remove arm did not apply"; fails=$((fails + 1)); }
 serve
-curl -s -m 300 -D /tmp/warm.h -o /dev/null http://127.0.0.1:8081/_warm; say "  set-cookie: $(hdr set-cookie | cut -c1-40)"
+curl -q -s -m 300 -D /tmp/warm.h -o /dev/null http://127.0.0.1:8081/_warm; say "  set-cookie: $(hdr set-cookie | cut -c1-40)"
 must_fail "warm.php minus header_remove(), with the plugin cookie" cookie "$([ -z "$(hdr set-cookie)" ] && echo 1 || echo 0)"
 cp /tmp/warm.shipped.php "$W"; rm -f "$MU/zz-warm-test-cookie.php"
 

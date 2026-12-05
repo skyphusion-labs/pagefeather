@@ -136,7 +136,7 @@ grants_guard() {  # grants_guard <origin> <token> <database>: the grants guard (
   f=$(mktemp); chmod 600 "$f"
   while [ "$try" -lt 3 ]; do
     try=$((try + 1))
-    code=$(printf 'header = "x-spike-token: %s"\n' "$2" | curl -s -K - -m 90 -A pf-box-grants/1 -o "$f" -w '%{http_code}' "$1/_sqlimport?grants=1") || code=000
+    code=$(printf 'header = "x-spike-token: %s"\n' "$2" | curl -q -s -K - -m 90 -A pf-box-grants/1 -o "$f" -w '%{http_code}' "$1/_sqlimport?grants=1") || code=000
     case "$code" in 5*|000) [ "$try" -lt 3 ] && { sleep "${GRANTS_RETRY_S:-10}"; continue; } ;; esac
     break
   done
@@ -153,7 +153,7 @@ grants_guard() {  # grants_guard <origin> <token> <database>: the grants guard (
 state_code() {  # state_code <site>: the HTTP status of a presigned HEAD of the site Terraform state object in the R2 state bucket (MUST 13); 000 = could not ask
   local u
   u=$(PFD="$PFD" SB="$STATE_BUCKET_NAME" python3 -I -c 'import os, sys; sys.path.insert(0, os.environ["PFD"] + "/deploy/box"); import presign; n = sys.argv[1]; print(presign.presign("HEAD", "https://%s.r2.cloudflarestorage.com" % os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["SB"], "env:/%s/deploy/%s/terraform.tfstate" % (n, n), os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"], 300))' "$1") || { echo 000; return 0; }
-  curl -s -o /dev/null -I -m 60 -w '%{http_code}' -K <(printf 'url = "%s"\n' "$u") || echo 000
+  curl -q -s -o /dev/null -I -m 60 -w '%{http_code}' -K <(printf 'url = "%s"\n' "$u") || echo 000
 }
 state_gone() {  # state_gone <site>: 0 only when the state object reads 404; any other answer is NOT shown gone (MUST 13)
   local c; c=$(state_code "$1")
@@ -371,8 +371,8 @@ tier_preflight > "$ROOT/preflight.out" 2>&1 || {
 log "tier $SITE_KIND, PF_TIER=$PF_TIER_VAL, arms: $ARMS"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q && apt-get install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql >/dev/null || { log "apt FAILED"; exit 10; }
-curl -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null || { log "node FAILED"; exit 11; }
-curl -fsSL -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
+curl -q -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null || { log "node FAILED"; exit 11; }
+curl -q -fsSL -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
 echo "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  /tmp/tf.zip" | sha256sum -c - || { log "terraform checksum FAILED"; exit 12; }
 unzip -oq /tmp/tf.zip -d /usr/local/bin terraform
 log "versions: node $(node --version) npm $(npm --version) $(terraform version | head -1) $(python3 --version) $(php --version | head -1) $(uname -r)"
@@ -383,7 +383,7 @@ load_creds
 printf %s "$BROWSER_RUN_TOKEN" > "$ROOT/br.token"; chmod 600 "$ROOT/br.token"
 export PF_BROWSER=browser-run PF_BROWSER_RUN_ACCOUNT=$CLOUDFLARE_ACCOUNT_ID PF_BROWSER_RUN_TOKEN_FILE=$ROOT/br.token PF_WORKERS=1
 # the token goes to curl by a config file read from a pipe, never in argv (RV-1629 N1)
-cfapi() { curl -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"; }
+cfapi() { curl -q -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"; }
 ver=$(cfapi tokens/verify) || ver=""
 tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
@@ -408,7 +408,7 @@ bk = [l.split("=",1)[1].strip() for l in env.splitlines() if l.startswith("SAMPL
 u = presign.presign("GET", "https://%s.r2.cloudflarestorage.com" % os.environ["CLOUDFLARE_ACCOUNT_ID"], bk, key, os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"], 600)
 open("/root/fixture.url", "w").write(u)
 PY
-curl -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
+curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
 
 addsite() {  # addsite <site> <suite>
   local s=$1 suite=$2 line t="" arm=""
@@ -490,7 +490,7 @@ preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded 
   r=""; try=0
   while [ "$try" -lt 3 ]; do   # the token and the password reach curl by -K on stdin, never argv
     try=$((try + 1))
-    r=$(printf 'header = "x-spike-token: %s"\nheader = "x-admin-password: %s"\nheader = "x-admin-user: admin"\n' "$STOK" "$APW" | curl -s -K - -m 120 -X POST -A pf-box-preload/1 "$origin/_admin-password") || r=""
+    r=$(printf 'header = "x-spike-token: %s"\nheader = "x-admin-password: %s"\nheader = "x-admin-user: admin"\n' "$STOK" "$APW" | curl -q -s -K - -m 120 -X POST -A pf-box-preload/1 "$origin/_admin-password") || r=""
     case "$r" in *'"ok":true'*) break;; esac
     [ "$try" -lt 3 ] && sleep "${PRELOAD_RETRY_S:-10}"
   done
@@ -498,7 +498,7 @@ preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded 
   try=0; n=""
   while [ "$try" -lt 3 ]; do
     try=$((try + 1))
-    n=$(curl -s -o /dev/null -D - -m 120 -A pf-box-preload/1 "$origin/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || n=""
+    n=$(curl -q -s -o /dev/null -D - -m 120 -A pf-box-preload/1 "$origin/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || n=""
     [ "$n" = "$want" ] && break
     [ "$try" -lt 3 ] && sleep "${PRELOAD_RETRY_S:-10}"
   done

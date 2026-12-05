@@ -35,7 +35,7 @@ R="$HERE/run.sh"
 ok "run.sh calls local_scheme before it starts wrangler" "$(awk '/^local_scheme( |$)/{l=NR} /"\$WR" dev /{w=NR} END{print (l && w && l < w) ? 1 : 0}' "$R")"
 ok "run.sh passes the protocol flag to wrangler dev" "$(grep -c '"\$WR" dev "\${LOCAL_PROTO_ARGS\[@\]}"' "$R" | grep -qx 1 && echo 1 || echo 0)"
 ok "run.sh's SITE_ORIGIN takes the scheme" "$(grep -c 'SITE_ORIGIN:\$LOCAL_SCHEME://localhost:\$PORT' "$R" | grep -qx 1 && echo 1 || echo 0)"
-ok "run.sh's ping and its one request both use the scheme and curl's flag" "$(grep -c 'curl "\${LOCAL_CURL_K\[@\]}" .*"\$LOCAL_SCHEME://localhost:\$PORT/' "$R" | grep -qx 2 && echo 1 || echo 0)"
+ok "run.sh's ping and its one request both use the scheme and curl's flag" "$(grep -c 'curl -q "\${LOCAL_CURL_K\[@\]}" .*"\$LOCAL_SCHEME://localhost:\$PORT/' "$R" | grep -qx 2 && echo 1 || echo 0)"
 ok "run.sh has no http-only localhost URL left" "$(grep -qE '"(http://)?localhost:\$PORT/' "$R" && echo 0 || echo 1)"
 
 echo "$fails failing case(s)"

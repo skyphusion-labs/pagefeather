@@ -25,7 +25,7 @@ bput() {
 		printf 'user = "%s:%s"\n' "$LITESTREAM_ACCESS_KEY_ID" "$LITESTREAM_SECRET_ACCESS_KEY" > /run/boot.curl
 		umask "$old"
 	fi
-	curl -sS -m 20 -o /dev/null -K /run/boot.curl --aws-sigv4 "aws:amz:auto:s3" -T "$BOOT_LOG" "$R2_ENDPOINT/$R2_BUCKET/$BOOT_KEY" 2>/dev/null || true
+	curl -q -sS -m 20 -o /dev/null -K /run/boot.curl --aws-sigv4 "aws:amz:auto:s3" -T "$BOOT_LOG" "$R2_ENDPOINT/$R2_BUCKET/$BOOT_KEY" 2>/dev/null || true
 }
 # A snapshot: who runs (pid, ppid, state, uid, name), which ports listen, and
 # whether nginx and PHP-FPM answer from inside.
@@ -38,7 +38,7 @@ bsnap() {
 		blog "  proc $s uid $u"
 	done
 	awk '$4 == "0A" { print $2 }' /proc/net/tcp /proc/net/tcp6 2>/dev/null | while read -r a; do blog "  listen $a"; done
-	blog "  inside /ping $(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1/ping), /_fpm-ping $(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1/_fpm-ping)"
+	blog "  inside /ping $(curl -q -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1/ping), /_fpm-ping $(curl -q -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1/_fpm-ping)"
 	bput
 }
 # Upload every 10 s for 10 minutes, then every 60 s, when the file grew.
