@@ -216,6 +216,11 @@ export SITE_CRED_DIR=$T/cred8; mkdir -p "$T/cred8"; mkdir -m 755 "$T/cred8/$SITE
 run creds
 check "registry creds: an existing mode-755 directory is refused, left at 755, zero secret PUTs" "$(var rc) $(mode "$T/cred8/$SITE_HOSTNAME") $(( $(cnt "$S/put.log") - before ))" "1 0o755 0"
 
+# the stand-in itself never turns a request path into a path outside its state dir
+printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" > "$T/auth.cfg"
+code=$(/usr/bin/curl -q -s -o /dev/null -w '%{http_code}' -K "$T/auth.cfg" --path-as-is "http://127.0.0.1:$PORT/client/v4/accounts/acct1/storage/kv/namespaces/$WFP_KV_ID/values/..%2F..%2Fx")
+check "fake API: a host with a slash or dots is a 404, never a file name" "$code" 404
+
 # ---------- the loader ----------
 SAMPLE_STORE=/nonexistent SITE_SOURCE=nope "$LOADER" alpha > "$T/l1.out" 2>&1; rc=$?
 check "loader: an unknown SITE_SOURCE is refused (exit 2)" "$rc:$(grep -c 'SITE_SOURCE must be' "$T/l1.out")" "2:1"
