@@ -105,7 +105,7 @@ fi
 log "bindings: read back from the API"
 # #1786: a kind a site is audited against the Hyperdrive id its workspace records (an adopted onboard config is not named
 # wp-wfp-<site>); a site with none recorded keeps the name rule.
-BARGS=(); while IFS= read -r a; do BARGS+=("$a"); done < <(bindings_args $SITES)
+BARGS=(); while IFS= read -r a; do [ -n "$a" ] && BARGS+=("$a"); done <<< "$(bindings_args $SITES)"  # no process substitution (macOS bash 3.2)
 (cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)
 NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "${BARGS[@]}"
 
