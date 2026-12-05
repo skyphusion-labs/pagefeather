@@ -157,11 +157,19 @@ m = re.match(r"^https?://[^/]+(/[A-Za-z0-9._~%/-]*)?$", p) if isinstance(p, str)
 print((m.group(1) or "") if m else "")' < "$W/b"); then
       # Only the PATH of the permalink is used: the origin is the one the caller named, never one read from a reply.
       paths="/ /shop/"
-      # A path that starts with /_ is an operator path (/_ocversions, /_install): site data chose it, so the token never goes there.
-      case "$product" in
-        /_*) warn "product page: the permalink path starts with /_ (an operator path); it was not requested"; product="" ;;
-        "") warn "product page: the store has no product with a usable permalink, so none was checked" ;;
-      esac
+      # Site data chose this path, so the operator token goes only to a plain product path (a stricter rule): it starts with /, has
+      # no empty segment (//), no . or .. segment, no % and no backslash or control character (the charset above leaves those out),
+      # and its first segment does not start with _.
+      if [ -z "$product" ]; then warn "product page: the store has no product with a usable permalink, so none was checked"
+      else
+        ppbad=0
+        case "$product" in /_*) ppbad=1 ;; esac
+        case "$product" in *//*) ppbad=1 ;; esac
+        case "$product" in */.|*/./*) ppbad=1 ;; esac
+        case "$product" in */..|*/../*) ppbad=1 ;; esac
+        case "$product" in *%*) ppbad=1 ;; esac
+        if [ "$ppbad" = 1 ]; then warn "product page: the permalink path is not a plain product path; it was not requested"; product=""; fi
+      fi
       if [ -n "$product" ]; then paths="$paths $product"; fi
     else
       fail "product page: the Store API answer did not parse (fail closed)"

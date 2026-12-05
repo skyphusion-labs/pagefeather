@@ -56,7 +56,8 @@ fi
 case "$path" in
   /wp-json/wc/store/v1/products*)
     body='[{"id":7,"permalink":"https://evil.example/product/hoodie/"}]'
-    [ "$FAKE_SCN" = opproduct ] && body='[{"id":7,"permalink":"https://shop.example/_install"}]' ;;
+    [ "$FAKE_SCN" = opproduct ] && body='[{"id":7,"permalink":"https://shop.example/_install"}]'
+    [ -n "${FAKE_PERMA:-}" ] && body='[{"id":7,"permalink":"https://shop.example'"$FAKE_PERMA"'"}]' ;;
   /_ocversions)
     case "$FAKE_SCN" in
       notable|notable_hdr) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false}' ;;
@@ -109,7 +110,7 @@ run() {
   export FAKE_DIR="$T/fake.$scn"
   rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"
   : > "$FAKE_DIR/curl.args"; : > "$FAKE_DIR/python.args"; : > "$FAKE_DIR/curl.env"; : > "$FAKE_DIR/python.env"; : > "$FAKE_DIR/curl.noq"; : > "$FAKE_DIR/curl.stdins"; : > "$FAKE_DIR/curl.reqs"
-  env FAKE_SCN="$scn" FAKE_DIR="$FAKE_DIR" REAL_PY="$REAL_PY" PATH="$T/bin:$PATH" SITE_CHECK_SETTLE_S=0 \
+  env -u CI -u GITHUB_ACTIONS FAKE_SCN="$scn" FAKE_DIR="$FAKE_DIR" REAL_PY="$REAL_PY" PATH="$T/bin:$PATH" SITE_CHECK_SETTLE_S=0 \
     SPIKE_TOKEN="$TOK" CHECK_KIND=a "$@" /bin/bash "$SUT" https://shop.example > "$T/out.$scn" 2>&1
   rc=$?
 }
@@ -148,6 +149,12 @@ run failures2 CI=true; rules failures2
 check "failures2 under CI: red" "$rc" 1
 check "failures2 under CI: the first failure is withheld" "$(has x 'withheld' "$T/out.failures2")" yes
 check "failures2 under CI: no SQL text in the output" "$(has x 'SELECT grp' "$T/out.failures2")" no
+run failures2 GITHUB_ACTIONS=true; rules failures2
+check "failures2 under GITHUB_ACTIONS alone (CI unset): the first failure is withheld, no SQL text" "$(has x 'withheld' "$T/out.failures2")/$(has x 'SELECT grp' "$T/out.failures2")" yes/no
+run failures2 CI=true GITHUB_ACTIONS=; rules failures2
+check "failures2 under CI alone (GITHUB_ACTIONS empty): the first failure is withheld, no SQL text" "$(has x 'withheld' "$T/out.failures2")/$(has x 'SELECT grp' "$T/out.failures2")" yes/no
+run failures2 CI= GITHUB_ACTIONS=; rules failures2
+check "failures2 with neither set: the first failure is printed" "$(has x 'withheld' "$T/out.failures2")/$(has x 'errno 1146' "$T/out.failures2")" no/yes
 
 run bypass2; rules bypass2
 check "bypass2: red" "$rc" 1
@@ -182,7 +189,14 @@ check "badjson: red (the body does not parse)" "$rc" 1
 
 # a product permalink path that starts with /_ is an operator path: never requested
 run opproduct; rules opproduct
-check "opproduct: exit 0, a WARN, and /_install was never requested" "$rc/$(has x 'starts with /_' "$T/out.opproduct")/$(grep -c '_install' "$T/fake.opproduct/curl.reqs")" "0/yes/0"
+check "opproduct: exit 0, a WARN, and /_install was never requested" "$rc/$(has x 'not a plain product path' "$T/out.opproduct")/$(grep -c '_install' "$T/fake.opproduct/curl.reqs")" "0/yes/0"
+# the stricter product-path rule: each form is a JSON string (FAKE_PERMA); the marker zq says which requests are the product's
+for pp in '/a/../_zq' '/./_zq' '/%2e%2e/_zq' '//_zq' '/%5Fzq' '/a//zq' '/a/./zq' '/zq/..' '/zq/.' '/a%20zq' '/a\\_zq' '/a\tzq' '/_zq'; do
+  run opperma "FAKE_PERMA=$pp"; rules opperma
+  check "product path [$pp]: exit 0, a WARN, no request carried it" "$rc/$(has x "WARN  product page" "$T/out.opperma")/$(grep -c 'zq' "$T/fake.opperma/curl.reqs")" "0/yes/0"
+done
+run opperma 'FAKE_PERMA=/product/a.b_zq/'; rules opperma
+check "product path [/product/a.b_zq/]: a plain path is requested" "$rc/$(grep -c '^op /product/a.b_zq/$' "$T/fake.opperma/curl.reqs")" "0/1"
 # reply values are printed as printable ASCII: no ESC byte reaches the output
 ESCB=$(printf '\033')
 run ctl; rules ctl

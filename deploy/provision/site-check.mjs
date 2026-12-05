@@ -14,6 +14,18 @@
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
 const TOKEN_RE = /^[A-Za-z0-9._~+/=-]+$/;
 const PRODUCT_PATH_RE = /^\/[A-Za-z0-9._~%/-]*$/;
+// Site data chose a product path, so the operator token goes only to a plain one (a stricter rule): it starts with /, has no empty
+// segment (//), no . or .. segment, no % and no backslash or control character (PRODUCT_PATH_RE leaves those out), and its first
+// segment does not start with _. One line per rule.
+function plainProductPath(p) {
+  if (!PRODUCT_PATH_RE.test(p)) return false;
+  if (p.startsWith('/_')) return false;
+  if (p.includes('//')) return false;
+  if (p.split('/').includes('.')) return false;
+  if (p.split('/').includes('..')) return false;
+  if (p.includes('%')) return false;
+  return true;
+}
 const HTTP_OK_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/; // http:// sends the token in clear text: loopback only
 const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is printed as printable ASCII only
 
@@ -81,9 +93,9 @@ export async function checkSite({
           // Only the PATH of the permalink: the origin is the one the caller named.
           const m = /^https?:\/\/[^/]+(\/[^?#]*)?$/.exec(permalink);
           product = m ? (m[1] || '') : '';
-          if (product.startsWith('/_')) add('WARN', 'product page: the permalink path starts with /_ (an operator path); it was not requested');
-          else if (product && PRODUCT_PATH_RE.test(product)) paths.push(product);
-          else add('WARN', 'product page: the store has no product with a usable permalink, so none was checked');
+          if (!product) add('WARN', 'product page: the store has no product with a usable permalink, so none was checked');
+          else if (plainProductPath(product)) paths.push(product);
+          else add('WARN', 'product page: the permalink path is not a plain product path; it was not requested');
         }
       }
     }

@@ -41,7 +41,12 @@ mutate "a guest request carries a cookie" "{ 'user-agent': 'pagefeather-site-che
       });" "{ 'user-agent': 'pagefeather-site-check/1', cookie: 'a=b' },
       });"
 mutate "an http:// origin is accepted for any host" "if (origin.startsWith('http://') && !HTTP_OK_RE.test(origin))" "if (false)"
-mutate "a product path that starts with /_ is requested" "if (product.startsWith('/_')) add(" "if (false) add("
+mutate "a product path that starts with /_ is requested" "if (p.startsWith('/_')) return false;" "if (false) return false;"
+mutate "a product path with an empty segment (//) is requested" "if (p.includes('//')) return false;" "if (false) return false;"
+mutate "a product path with a . segment is requested" "if (p.split('/').includes('.')) return false;" "if (false) return false;"
+mutate "a product path with a .. segment is requested" "if (p.split('/').includes('..')) return false;" "if (false) return false;"
+mutate "a product path with a % is requested" "if (p.includes('%')) return false;" "if (false) return false;"
+mutate "the path charset admits a backslash or a control character" "const PRODUCT_PATH_RE = /^\\/[A-Za-z0-9._~%/-]*\$/;" "const PRODUCT_PATH_RE = /^\\/[^?#]*\$/;"
 mutate "the Location host is printed raw" 'const host = san(loc).replace(' 'const host = loc.replace('
 mutate "cache-control is printed raw" "san(r2.h.get('cache-control') || 'absent')" "(r2.h.get('cache-control') || 'absent')"
 mutate "x-d1-failures is printed raw" 'is [${san(f)}], not a number' 'is [${f}], not a number'

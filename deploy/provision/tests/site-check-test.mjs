@@ -16,7 +16,7 @@ const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++;
 const TOK = 'tok1723mjs' + Math.random().toString(36).slice(2);
 const LONG = 'customer-secret-' + 'A'.repeat(200);
 
-function world(scn) {
+function world(scn, perma = '') {
   const reqs = [];
   const counts = new Map();
   const fetchImpl = async (url, init = {}) => {
@@ -28,7 +28,7 @@ function world(scn) {
     if (scn === 'timeout' && op) throw new Error('timeout');
     const n = (counts.get(`${op}:${path}`) || 0) + 1; counts.set(`${op}:${path}`, n);
     const j = (body, status = 200, hdr = {}) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: hdr });
-    if (u.pathname === '/wp-json/wc/store/v1/products') return j([{ id: 7, permalink: scn === 'opproduct' ? 'https://shop.example/_install' : 'https://evil.example/product/hoodie/' }]);
+    if (u.pathname === '/wp-json/wc/store/v1/products') return j([{ id: 7, permalink: perma ? 'https://shop.example' + perma : scn === 'opproduct' ? 'https://shop.example/_install' : 'https://evil.example/product/hoodie/' }]);
     if (u.pathname === '/_ocversions') {
       if (scn === 'notable' || scn === 'notable_hdr') return j({ ok: true, table: false, triggers: [], versions: null, complete: false });
       if (scn === 'tableincomplete') return j({ ok: true, table: true, triggers: ['a'], versions: { posts: 1 }, complete: false });
@@ -51,8 +51,8 @@ function world(scn) {
   };
   return { reqs, fetchImpl };
 }
-const run = async (scn, extra = {}) => {
-  const w = world(scn);
+const run = async (scn, { perma, ...extra } = {}) => {
+  const w = world(scn, perma);
   const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl: w.fetchImpl, settleMs: 0, ...extra });
   const text = formatCheck(r);
   return { r, text, w };
@@ -102,7 +102,14 @@ x = await run('redirect');
 ok('redirect: names the Location host', x.text.includes('other.example'));
 
 x = await run('opproduct'); rules('opproduct', x);
-ok('opproduct: ok, a WARN, and /_install was never requested', x.r.ok && x.text.includes('starts with /_') && !x.w.reqs.some((q) => q.url.includes('/_install')));
+ok('opproduct: ok, a WARN, and /_install was never requested', x.r.ok && x.text.includes('not a plain product path') && !x.w.reqs.some((q) => q.url.includes('/_install')));
+// the stricter product-path rule: each form is a path on the named origin; the marker zq says which requests are the product's
+for (const pp of ['/a/../_zq', '/./_zq', '/%2e%2e/_zq', '//_zq', '/%5Fzq', '/a//zq', '/a/./zq', '/zq/..', '/zq/.', '/a%20zq', '/a\\_zq', '/a\tzq', '/a\u0001zq', '/_zq']) {
+  x = await run('opperma', { perma: pp }); rules('opperma', x);
+  ok(`product path [${JSON.stringify(pp)}]: ok, a WARN, no request carried it`, x.r.ok && x.text.includes('not a plain product path') && !x.w.reqs.some((q) => q.url.includes('zq')));
+}
+x = await run('opperma', { perma: '/product/a.b_zq/' }); rules('opperma', x);
+ok('product path [/product/a.b_zq/]: a plain path is requested', x.r.ok && x.w.reqs.some((q) => q.op && new URL(q.url).pathname === '/product/a.b_zq/'));
 x = await run('ctl'); rules('ctl', x);
 ok('ctl: red, no control character in the report, the printable part is named', !x.r.ok && !/[^\x20-\x7e\n]/.test(x.text) && x.text.includes('cf-cache-status [BYPASS[1;31m]') && x.text.includes('is [x[31mRED], not a number') && x.text.includes('cache-control [private[2Jx]'));
 x = await run('ctlredirect'); rules('ctlredirect', x);
