@@ -11,7 +11,7 @@ import {
   authorize, enforceRateLimit, callerKey,
   validateRequest, selectToken, deriveTarget, buildServerCfg, BadRequest, UpstreamError,
   verifyTurnstile, validatePublicRequest,
-  refuseImpossibleOperatorPlan, parseOperatorApproachA, assertApproachAHyperdrive,
+  refuseImpossibleOperatorPlan, parseOperatorApproachA, assertApproachAHyperdrive, resolveApproachAProvider,
 } from './server-config.mjs';
 import {
   assignDemoName, DEMO_TTL_MS, DEMO_MAX_PER_IP_PER_HOUR, DEMO_MAX_GLOBAL_PER_HOUR, DEMO_MAX_CONCURRENT,
@@ -78,7 +78,10 @@ async function handleOperator(request, env) {
     let aOpts = {};
     if (req.kind === 'a') {
       aOpts = parseOperatorApproachA(body, req.name);
-      await assertApproachAHyperdrive(ctx, aOpts.hyperdriveId);
+      const hd = await assertApproachAHyperdrive(ctx, aOpts.hyperdriveId);
+      // #1722: the provider (and with it the sql_mode and the versions default) from the body and the origin host.
+      const provider = resolveApproachAProvider(aOpts.provider, hd.host);
+      if (provider !== undefined) aOpts.provider = provider; else delete aOpts.provider;
     }
     const cfg = await buildServerCfg(env, { ...req, ...aOpts });
     const r = await provisionSite(ctx, cfg);

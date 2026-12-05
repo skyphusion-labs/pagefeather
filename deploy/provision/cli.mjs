@@ -24,8 +24,8 @@ import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
 import { updateSite, readSite } from './registry.mjs';
-import { sqlModeOk, sqlModeRefusal, providerCaps, PROVIDER_NAMES } from './provider-caps.mjs';
-import { PLACEMENT_REGION_RE } from './server-config.mjs';
+import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
+import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
 
 // genSecret lives in shared.mjs (the Worker uses it too); re-export so the CLI
 // surface and cli-test are unchanged.
@@ -561,6 +561,15 @@ export async function updateCommand(ctx, parsed, env, { out = console.log } = {}
   return r;
 }
 
+// #1722: the provider of a kind a site: --provider or HYPERDRIVE_PROVIDER, cross-checked with the Hyperdrive config's
+// origin host (an exact .connect.psdb.cloud suffix is PlanetScale). A PlanetScale Hyperdrive then needs no
+// --hyperdrive-sql-mode and gets the versions flag off, with no flag from the operator. A disagreement is refused.
+export async function resolveCliProvider(ctx, parsed, env) {
+  const hd = await assertApproachAHyperdrive(ctx, parsed.hyperdrive);
+  const stated = parsed.provider || env.HYPERDRIVE_PROVIDER || undefined;
+  try { return resolveProvider(stated, hd.host); } catch (e) { throw new Error(`add --kind a: ${e.message}`); }
+}
+
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   const env = process.env;
@@ -573,6 +582,7 @@ async function main() {
   if (parsed.cmd === 'remove') { await removeCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'update') { await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
+  if (parsed.kind === 'a') parsed.provider = await resolveCliProvider(ctx, parsed, env); // #1722
   const cfg = await buildCfg(parsed, env);
   const r = await provisionSite(ctx, cfg);
   console.log(JSON.stringify({ provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname }, null, 2));
