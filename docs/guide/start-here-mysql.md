@@ -24,7 +24,7 @@ We use two names, as on [Start here](start-here.md):
 
   To test the connection from your computer, first install a MySQL client (on Ubuntu: `sudo apt-get install -y mysql-client`; on macOS: `brew install mysql-client`, then follow brew's note to add it to your PATH). Then run `mysql --ssl-mode=REQUIRED -h <host> -u <user> -p <database>` and type the password. If it does not connect, your server may also need to allow your computer's IP address for this test. Cloudflare's IP ranges alone are enough for the site.
 
-  No server yet? Choose a managed provider in the [onboarding guide](onboarding.md). Use PlanetScale for a new site; Azure is legacy. Both are measured for approach A ([evidence](../approach-a-overview.md#choose-a-database-provider)).
+  No server yet? Choose a managed provider in the [onboarding guide](onboarding.md). Use PlanetScale for a new site; with no PlanetScale account yet, start at [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare). Azure is legacy. Both are measured for approach A ([evidence](../approach-a-overview.md#choose-a-database-provider)).
 
 ### Step 1: set up Cloudflare (in your browser)
 
@@ -37,6 +37,7 @@ We use two names, as on [Start here](start-here.md):
    - Account, **Workers KV Storage**, Edit
    - Account, **Workers R2 Storage**, Edit
    - Account, **Hyperdrive**, Edit
+   - Account, **Hyperdrive PlanetScale Setup** (only for a new PlanetScale database made through Cloudflare, see [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare); Hyperdrive Edit does not cover it)
    - Account, **Account Settings**, Read
 
    Select **Continue to summary**, then **Create Token**. Copy the token now. Cloudflare shows it only once.
