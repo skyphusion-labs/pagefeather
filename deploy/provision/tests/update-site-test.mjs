@@ -18,7 +18,7 @@ const okJ = (result) => res(200, { success: true, result });
 
 const ENV = {
   WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS',
-  WP_HOSTNAME: 'acme.skyphusionwp.dev', WFP_COMPAT: '2026-07-01',
+  WP_HOSTNAME: 'acme.skyphusionwp.dev', WFP_COMPAT: '2026-07-01', PF_KV_WAIT_MS: '0',
 };
 const ENTRY = { script: 'site-acme', kind: 'wp', customHostnameId: 'CH1' };
 const SECRET_VALUE = 'super-secret-value-not-for-payload';
@@ -287,6 +287,23 @@ const at = (calls, s) => calls.findIndex((c) => c.startsWith(s));
     'DELETE /accounts/ACCT/storage/kv/namespaces/MAP/values/acme.example',
   ];
   ok('undoStore: the same API calls as before', threw === null && calls.join('\n') === want.join('\n'));
+}
+
+// 8b. ernst B2 (#1484): a Vectorize index the token cannot delete (10000) is returned by undoStore, not lost.
+{
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const p = String(url).split('/client/v4')[1];
+    calls.push(`${init.method} ${p}`);
+    const okBody = (result) => ({ ok: true, status: 200, text: async () => JSON.stringify({ success: true, result }) });
+    if (init.method === 'DELETE' && /\/vectorize\/v2\/indexes\//.test(p)) return { ok: false, status: 403, text: async () => JSON.stringify({ success: false, errors: [{ code: 10000, message: 'stand-in' }] }) };
+    if (init.method === 'GET' && /\/objects/.test(p)) return okBody({ objects: [] });
+    if (init.method === 'GET') return okBody([]);
+    return okBody({});
+  };
+  const left = await sites.undoStore({ acct: 'ACCT', token: 'tok', fetchImpl }, { name: 'acme', kvId: 'MAP', namespace: 'NS', hostname: 'acme.example' });
+  ok('undoStore #1484: the search index the token cannot delete is reported as left', Array.isArray(left) && left.length === 1 && /wp-wfp-acme-search/.test(left[0]));
+  ok('undoStore #1484: the steps after the index still ran', calls.some((c) => c.startsWith('DELETE /accounts/ACCT/storage/kv/namespaces/MAP/values/acme.example')));
 }
 
 // 9. compatibility_date and compatibility_flags come from the live script details,

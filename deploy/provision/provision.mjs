@@ -251,18 +251,27 @@ export async function removeNamespaceSite(ctx, { ns, kvId, hostname, name, entry
   steps.push({ part: 'object cache', what: ocKvNamespaceName(name), run: () => deleteKVNamespaceByTitle(ctx, ocKvNamespaceName(name)) });
   steps.push({ part: 'email queues', what: `${emailQueueName(name)}, ${emailDlqName(name)}`,
     run: async () => [await deleteQueueByName(ctx, emailQueueName(name)), await deleteQueueByName(ctx, emailDlqName(name))] });
-  steps.push({ part: 'search index', what: searchIndexName(name), run: () => deleteVectorizeIndex(ctx, searchIndexName(name)) });
+  // #1484: wp-provision-restricted has no Vectorize scope, so this step can answer 10000 (authentication). That one error
+  // is reported by name as left behind (tolerateAuth) and the removal goes on; every other error still stops it.
+  steps.push({ part: 'search index', what: searchIndexName(name), tolerateAuth: true, run: () => deleteVectorizeIndex(ctx, searchIndexName(name)) });
   const bucket = typeof e.mediaBucket === 'string' ? e.mediaBucket : mediaBucketName(name);
   steps.push({ part: 'media bucket', what: bucket, run: () => deleteR2Bucket(ctx, bucket) });
   if (withEntry) steps.push({ part: 'site entry', what: hostname, run: () => removeSite(ctx, { kvId, hostname }) });
   const plan = steps.map(({ part, what }) => ({ part, what }));
   if (!deleteData) return { dryRun: true, plan, done: [], left: [], dataLoss: REMOVE_DATA_LOSS };
-  const done = [], left = [];
+  const done = [], left = [], leftBehind = [];
   for (const st of steps) {
     try { done.push({ part: st.part, what: st.what, result: await st.run() }); }
-    catch (err) { if (!keepGoing) throw err; left.push({ part: st.part, what: st.what, error: (err && err.message) || String(err) }); }
+    catch (err) {
+      if (st.tolerateAuth && err && Array.isArray(err.errors) && err.errors.some((x) => x.code === 10000)) {
+        leftBehind.push({ part: st.part, what: st.what, why: 'the token cannot delete it (Cloudflare 10000, no Vectorize write scope)' });
+        continue;
+      }
+      if (!keepGoing) throw err;
+      left.push({ part: st.part, what: st.what, error: (err && err.message) || String(err) });
+    }
   }
-  return { dryRun: false, plan, done, left, dataLoss: REMOVE_DATA_LOSS };
+  return { dryRun: false, plan, done, left, leftBehind, dataLoss: REMOVE_DATA_LOSS };
 }
 
 // #782: split a bindings read into the non-secret bindings (re-sent as read) and the
