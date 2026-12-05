@@ -74,15 +74,17 @@ mk_app() {
     engine) printf 'e0000000b\n' > "$d/build/engine-tag" ;;
   esac
 }
-# run_case <kind> <variant> [BUILD value or UNSET]: sets rc, OUT, CALLS_TXT, DEPLOYED
+# run_case <kind> <variant> [BUILD value or UNSET] [BUILD_ID: AUTO = the staged id, NONE = unset, or a value]: sets rc, OUT, CALLS_TXT, DEPLOYED
 run_case() {
-  local kind=$1 v=$2 bld=${3:-UNSET} d; d=$(mktemp -d -p "$T")
+  local kind=$1 v=$2 bld=${3:-UNSET} bid=${4-AUTO} d; d=$(mktemp -d -p "$T")
   mk_app "$d/app" "$kind" "$v"
+  [ "$bid" != AUTO ] || bid=$(sed -n 's/export default "\(.*\)";/\1/p' "$d/app/build/build-id.js" 2>/dev/null)
+  local ienv=(); [ "$bid" = NONE ] || ienv=("BUILD_ID=$bid")
   : > "$d/calls"
   printf '#!/bin/sh\necho deployed >> "%s/deployed"\nexit 0\n' "$d" > "$d/wr"; chmod +x "$d/wr"
   printf 'import sys\nopen("%s/calls", "a").write("dbsnapshot " + " ".join(sys.argv[1:]) + "\\n")\n' "$d" > "$d/snap"
   local benv=(); [ "$bld" = UNSET ] || benv=("BUILD=$bld")
-  env -u BUILD ${benv[@]+"${benv[@]}"} APP="$d/app" WR="$d/wr" WFP_SNAPSHOT="$d/snap" CALLS="$d/calls" KIND_TEST="$kind" NAMESPACE=ns WFP="$WFP" WDIR="$d/w" \
+  env -u BUILD -u BUILD_ID ${benv[@]+"${benv[@]}"} ${ienv[@]+"${ienv[@]}"} APP="$d/app" WR="$d/wr" WFP_SNAPSHOT="$d/snap" CALLS="$d/calls" KIND_TEST="$kind" NAMESPACE=ns WFP="$WFP" WDIR="$d/w" \
     bash -c 'mkdir -p "$WDIR"; . "'"$T"'/h-common.sh"; update_one_inner shop; echo "RC=$?"' > "$d/out" 2>&1
   [ -z "${DBG:-}" ] || { echo "--- $kind $v $bld"; cat "$d/out" "$d/calls"; }
   OUT=$(cat "$d/out"); rc=$(sed -n 's/^RC=//p' "$d/out" | tail -1); CALLS_TXT=$(cat "$d/calls")
@@ -112,6 +114,15 @@ run_cases() {
     run_case $kind $v 0
     ok "kind $kind BUILD=0, staged build '$v': exit 2 (rc ${rc:-none}), no deploy, no build" "$(
       [ "${rc:-}" = 2 ] && [ "$DEPLOYED" = 0 ] && ! has "^$bn\$" && echo 1 || echo 0)"
+    echo "kind $kind, BUILD=0 names the build (#1670 M1): BUILD_ID must equal the staged id"
+    local bi
+    for bi in NONE "" other-build-id "${kind}-x"; do
+      run_case $kind good 0 "$bi"
+      ok "kind $kind BUILD=0, BUILD_ID '${bi:-<empty>}': exit 2 (rc ${rc:-none}), no deploy, no build, no snapshot, no record, and it says BUILD_ID" "$(
+        [ "${rc:-}" = 2 ] && [ "$DEPLOYED" = 0 ] && ! has "^$bn\$" && ! has '^dbsnapshot' && ! has '^record_build_inputs' && printf '%s\n' "$OUT" | grep -q 'BUILD_ID' && echo 1 || echo 0)"
+    done
+    run_case $kind good UNSET other-build-id
+    ok "kind $kind: BUILD unset with a BUILD_ID that is not the staged id: BUILD_ID has no effect, the build is made ($bn called, rc ${rc:-none})" "$(has "^$bn\$" && [ "${rc:-}" = 0 ] && echo 1 || echo 0)"
     echo "kind $kind, BUILD unset or 1: the default is unchanged (rebuild, record)"
     for b in UNSET 1; do
       run_case $kind good $b
@@ -123,8 +134,37 @@ run_cases() {
   done
 }
 
+# #1670 M1: `site update --all` with BUILD=0 is refused (exit 2, before the first site). Two views: the REAL function of lib.sh, and the REAL script (a copy of $SITE in the wfp dir, so it finds its neighbours)
+# with a terraform stub that makes any step past the refusal visible (it prints TERRAFORM STUB and exits 99).
+b0=$(awk '/^build0_all_check\(\)/,/^}/' "$LIB")
+[ -n "$b0" ] || { echo "FAIL: build0_all_check was not extracted from $LIB"; exit 1; }
+run_all_fn() {  # run_all_fn <BUILD value or UNSET> <arg>: the status of the real build0_all_check
+  local benv=(); [ "$1" = UNSET ] || benv=("BUILD=$1")
+  env -u BUILD ${benv[@]+"${benv[@]}"} bash -c "$b0"'
+build0_all_check "$1" 2> /dev/null; echo $?' x "$2"
+}
+run_all_script() {  # run_all_script <BUILD value or UNSET> <arg>: sets rc and OUT of the real script, and STUBBED=1 when a step past the check ran
+  local d s benv=(); d=$(mktemp -d -p "$T"); mkdir -p "$d/bin"; printf '#!/bin/sh\necho "TERRAFORM STUB $*" >&2\nexit 99\n' > "$d/bin/terraform"; chmod +x "$d/bin/terraform"
+  [ "$1" = UNSET ] || benv=("BUILD=$1")
+  s="$WFP/.b0-site-$$"; cp "$SITE" "$s"
+  env -u BUILD ${benv[@]+"${benv[@]}"} PATH="$d/bin:$PATH" ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=x WFP_STATE=local bash "$s" update "$2" > "$d/out" 2>&1; rc=$?
+  rm -f "$s"; OUT=$(cat "$d/out"); STUBBED=0; grep -q 'TERRAFORM STUB' "$d/out" && STUBBED=1
+}
+run_all_cases() {
+  echo "update --all and BUILD=0"
+  ok "build0_all_check: BUILD=0 with --all: 2" "$([ "$(run_all_fn 0 --all)" = 2 ] && echo 1 || echo 0)"
+  ok "build0_all_check: BUILD=0 with one site: 0" "$([ "$(run_all_fn 0 shop)" = 0 ] && echo 1 || echo 0)"
+  ok "build0_all_check: BUILD=1 with --all: 0 (the default path is unchanged)" "$([ "$(run_all_fn 1 --all)" = 0 ] && echo 1 || echo 0)"
+  ok "build0_all_check: BUILD unset with --all: 0" "$([ "$(run_all_fn UNSET --all)" = 0 ] && echo 1 || echo 0)"
+  run_all_script 0 --all
+  ok "the real site script: BUILD=0 update --all exits 2 BEFORE the first site (rc ${rc:-none}), no terraform step ran, and it says why" "$(
+    [ "${rc:-}" = 2 ] && [ "$STUBBED" = 0 ] && printf '%s\n' "$OUT" | grep -q 'update --all with BUILD=0 is refused' && echo 1 || echo 0)"
+  run_all_script UNSET --all
+  ok "the real site script: update --all without BUILD=0 is NOT refused by this check (it goes on to the terraform stub)" "$([ "$STUBBED" = 1 ] && ! printf '%s\n' "$OUT" | grep -q 'update --all with BUILD=0 is refused' && echo 1 || echo 0)"
+}
 echo "== cases on $SITE"
 run_cases
+run_all_cases
 if [ "${1:-}" = --cases ]; then
   [ "$fails" = 0 ] && { echo "all cases pass"; exit 0; } || { echo "$fails case(s) FAIL"; exit 1; }
 fi
@@ -160,6 +200,12 @@ mutant N-unset-skips-build site '[ "${BUILD-}" = 0 ]; then
 mutant N-any-build-skips site '[ "${BUILD-}" = 0 ]; then
     echo "site $s: BUILD=0: the staged' '[ -n "${BUILD-}" ]; then
     echo "site $s: BUILD=0: the staged'
+mutant N-site-all-call-gone site 'if [ "$cmd" = update ]; then build0_all_check "$s" || exit 2; fi' ':'
+mutant N-all-check-gone lib '[ "${BUILD-}" = 0 ] && [ "${1-}" = "--all" ] || return 0' 'return 0'
+mutant N-all-any-build lib '[ "${BUILD-}" = 0 ] && [ "${1-}" = "--all" ] || return 0' '[ -n "${BUILD-}" ] && [ "${1-}" = "--all" ] || return 0'
+mutant N-all-any-name lib '[ "${BUILD-}" = 0 ] && [ "${1-}" = "--all" ] || return 0' '[ "${BUILD-}" = 0 ] || return 0'
+mutant N-build-id-unchecked lib '[ "${BUILD_ID-}" = "$id" ] || { echo "BUILD=0: name the build' 'true || { echo "BUILD=0: name the build'
+mutant N-build-id-any-value lib '[ "${BUILD_ID-}" = "$id" ] || { echo "BUILD=0: name the build' '[ -n "${BUILD_ID-}" ] || { echo "BUILD=0: name the build'
 mutant N-no-staged-id-check lib '[ -n "$id" ] || { echo "BUILD=0: no build is staged' 'true || { echo "BUILD=0: no build is staged'
 mutant N-approach-a-unchecked lib 'if [ "$kind" = a ]; then a_build_check || return 2' 'if [ "$kind" = a ]; then :'
 mutant N-b-opcache-unchecked lib '[ -f "$APP/build/opcache.log" ] || { echo "BUILD=0: the staged' 'true || { echo "BUILD=0: the staged'

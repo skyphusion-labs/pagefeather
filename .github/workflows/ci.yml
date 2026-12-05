@@ -881,6 +881,7 @@ jobs:
           python3 deploy/wfp/tests/bindings-test.py
           bash deploy/wfp/tests/kind-a-pages-test.sh
           bash deploy/wfp/tests/kind-a-update-test.sh
+          bash deploy/wfp/tests/update-build0-test.sh
           bash deploy/wfp/tests/hd-duplicate-test.sh
           bash deploy/wfp/tests/hd-skip-b-test.sh
           bash deploy/wfp/tests/provider-settings-test.sh

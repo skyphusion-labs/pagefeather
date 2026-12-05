@@ -12,6 +12,11 @@
 # (its own control is the fixture) -> finalize (sites removed, values masked, scan with control, tar scanned, extracted copy shipped).
 # A deploy that fails AND rolled back itself is DATA for that plugin (verdict breaks, cause memory or deploy, from the site's own Worker outcome in
 # Workers Observability) and the job goes on; a refused update, a failed rollback, a failed `site add` or a wrong control STOPS the job.
+# #1696 M2: before creds.env is read, its key NAMES must be exactly the fixed set of the tier (creds_keys_ok); any other name, a missing or repeated one,
+# a line that is not KEY=value or a value with a shell character stops the job (exit 19) and names the key, never a value.
+# #1696 M4 (the LIMIT, chosen over a product change): the temporary R2 credentials minted ON this box (tier b: the sample store loader and `site remove`, deploy/wfp/r2_temp.py, read by
+# r2-empty.sh and clear-uploads.sh as R2_CRED_FILE) are in no value class and no mask, because the product code writes them to a file it removes and never hands them to this job.
+# Proven by test, not by mask: deploy/wfp/tests/r2-temp-test.sh (no value is printed, none is in a curl argv) and s2-test.sh (this limit stays stated here and in conditions.txt).
 # NOT RUN yet: the first real run is s2. Steps marked CHECK stop the job when the read-back does not hold.
 set -euo pipefail
 export HOME=/root
@@ -55,6 +60,27 @@ addval() {  # addval <class> <value>: an empty value is skipped (a declared clas
 # END valclasses
 SITE_A=pc1202a; SITE_B=pc1202b; ADDED=""   # pc1202a (made in s1, store loaded there) is NOT removed by this job: the lead removes it at item 7. ADDED lists only sites this job adds.
 cd "$PFD"; C=tests/conformance; S=$PFD/$C
+# BEGIN credskeys
+# #1696 M2: creds.env is SOURCED, so it is read only after its key names are proven to be the fixed set of the tier, each once, as KEY=value lines (blank lines allowed).
+# The value is checked for a shell character too (a quote, a space, $, a backtick or ; would run when sourced). The reason names a KEY or a line NUMBER, never a value.
+creds_keys_ok() {  # creds_keys_ok <file> <tier>: 0, or 1 with the reason on stdout
+  local f=$1 t=$2 want line k v n=0 seen=" "
+  want="CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID PC_LOG_TOKEN"; [ "$t" != a ] || want="$want PC_ADMIN_PASSWORD_A A_PREP_AT"
+  [ -r "$f" ] || { echo "creds.env cannot be read"; return 1; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1)); [ -n "$line" ] || continue
+    [[ $line =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || { echo "creds.env line $n is not KEY=value"; return 1; }
+    k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+    case " $want " in *" $k "*) ;; *) echo "creds.env has the key $k, which is not in the fixed set of tier $t"; return 1 ;; esac
+    case $seen in *" $k "*) echo "creds.env names the key $k twice"; return 1 ;; esac
+    seen="$seen$k "
+    [[ $v =~ ^[A-Za-z0-9_.:@+/=-]*$ ]] || { echo "creds.env: the value of $k has a character outside A-Za-z0-9_.:@+/=-"; return 1; }
+  done < "$f"
+  for k in $want; do case $seen in *" $k "*) ;; *) echo "creds.env lacks the key $k"; return 1 ;; esac; done
+  return 0
+}
+# END credskeys
+ckmsg=$(creds_keys_ok "$RT/creds.env" "$TIER") || { log "CHECK: $ckmsg: STOP"; exit 19; }
 set -a; . "$RT/creds.env"; set +a
 addval cf-deploy-token "$CLOUDFLARE_API_TOKEN"; addval cf-log-token "${PC_LOG_TOKEN:-}"; addval admin-password "${PC_ADMIN_PASSWORD_A:-}"
 SITE=$SITE_B; [ "$TIER" != a ] || SITE=$SITE_A
@@ -68,13 +94,20 @@ export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY; AWS_SECRET_ACCESS_KEY=$(pri
 . deploy/wfp/reference.env; export ACCOUNT_ID WFP_STATE=r2
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain); [ -n "$SUB" ] && [ "$SUB" != null ] || { log "no workers subdomain"; exit 15; }
 tf_out() { ( . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && tfr site output -raw "$2" ); }
-tfadd() { local v; v=$(tf_out "$1" "$2" 2>/dev/null) || v=""; [ -z "$v" ] || addval "$3" "$v"; }   # tfadd <site> <output name> <class>
+# BEGIN tfsecrets
+# #1696 M1 (and M8): a failed or EMPTY read of one of a site's five terraform secrets is a failure, never a skipped value (the old tfadd turned it into "" and went on, so the output could ship with
+# that secret out of the mask). tfadd returns 1 on it. tf_secrets tries all five (the others are still masked) and returns 1 when any failed. tf_final is the finalize rule: the site this job
+# OWNS ($SITE) must read in full, else the ship stops; a failed read of another site is only a result the caller may ignore.
+tfadd() { local v; v=$(tf_out "$1" "$2" 2>/dev/null) && [ -n "$v" ] || return 1; addval "$3" "$v"; }   # tfadd <site> <output name> <class>
+tf_secrets() { local s=$1 rc=0; tfadd "$s" admin_password admin-password || rc=1; tfadd "$s" spike_token operator-token || rc=1; tfadd "$s" snapshot_token snapshot-token || rc=1; tfadd "$s" invoice_token invoice-token || rc=1; tfadd "$s" wp_salt wp-salt || rc=1; return $rc; }
+tf_final() { tf_secrets "$1" || [ "$1" != "$SITE" ]; }   # tf_final <site>: 1 when the site this job owns could not be read in full
+# END tfsecrets
 
 # ---- finalize: the shape of tests/conformance/box-job.sh (RV-1629 lessons): remove the sites, mask by value, scan with a control, tar, scan the tar, ship the EXTRACTED copy
 finalize() {
   local rc=$? s stop="" vf=$RT/vals.txt x="" n
   trap - EXIT; log "finalize start (job rc $rc)"
-  for s in $SITE_A $ADDED; do tfadd "$s" admin_password admin-password; tfadd "$s" spike_token operator-token; tfadd "$s" snapshot_token snapshot-token; tfadd "$s" invoice_token invoice-token; tfadd "$s" wp_salt wp-salt; done
+  for s in $SITE_A $ADDED; do tf_final "$s" || { log "CHECK: the terraform secrets of $s cannot all be read: STOP"; stop="the terraform secrets of $s could not all be read (they would be missing from the mask)"; }; done
   for s in $ADDED; do ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$s" ) > "$O/remove-$s.log" 2>&1 || { log "SITE $s STILL UP"; stop="site $s still up (remove failed)"; rc=${rc:-21}; [ $rc != 0 ] || rc=21; }; done
   cp "$RAW" "$O/job.log"
   python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,AWS_SECRET_ACCESS_KEY,PC_LOG_TOKEN,PC_ADMIN_PASSWORD_A --env-file "$RT/creds.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="${stop:-could not gather the secret values}"
@@ -174,6 +207,7 @@ deploy_one() {  # deploy_one <slug> <add|update>: 0, or the status of `site`; th
   ( eval "export $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 WOO_ACTIVE=1 BUILD=0 ALLOW_PLAIN_BUILD=1
     if [ "$TIER" = a ]; then export KIND=a PLACEMENT=azure:westus2; fi
     plain_guard "$SITE" "$BUILD" || exit 43
+    BUILD_ID=$(staged_id "$slug") || exit 72; export BUILD_ID   # #1670 M1: BUILD=0 names the build it deploys, and `site update` refuses a name that is not the staged id
     deploy/wfp/site "$verb" "$SITE" ) > "$O/deploy-$slug.log" 2>&1 || rc=$?
   [ "$rc" != 43 ] || { log "CHECK: the ALLOW_PLAIN_BUILD guard refused ($slug, $SITE): STOP"; exit 43; }
   fetch_absent_ok "$O/deploy-$slug.log" || { log "CHECK: a fetch.sh line after the creds arrived, or no real deploy log ($slug)"; exit 41; }
@@ -384,13 +418,13 @@ brick_mask() {  # the five terraform secrets of $SITE into the mask: each is rea
   v=$(tf_out "$s" invoice_token 2>/dev/null) || return 1; [ -n "$v" ] || return 1; addval invoice-token "$v"
   v=$(tf_out "$s" wp_salt 2>/dev/null) || return 1; [ -n "$v" ] || return 1; addval wp-salt "$v"
 }
-brick_replace_b() {  # brick_replace_b <slug>: remove $SITE, read back every part gone, make the next bundle a fresh add with the store reloaded. 0, or 47 / 48.
-  local l=$O/remove-brick-$1.log
+brick_replace_b() {  # brick_replace_b <slug> [cooldown s, default 75; the test passes a short one, no environment knob]: remove $SITE, read back every part gone, wait, make the next bundle a fresh add with the store reloaded. 0, or 47 / 48. RB_WAITED = the seconds waited.
+  local l=$O/remove-brick-$1.log cool=${2:-75} rm_done
   ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || { log "CHECK: the bricked site $SITE could not be removed ($1): STOP"; return 47; }
   grep -q 'every part is gone' "$l" || { log "CHECK: the removal of $SITE does not read back every part gone ($1): STOP"; return 48; }
   # RULING R2-WAIT (s2h4-b): Cloudflare refuses a same-name R2 bucket for 60 s after it was deleted (10073). The next add of this name waits until 75 s have passed since the removal FINISHED.
   # A 10073 on a FIRST add (no removal before it) is not waited out: it stays a STOP.
-  rm_done=$(date +%s); while [ $(( $(date +%s) - rm_done )) -lt "${RB_COOLDOWN:-75}" ]; do sleep 1; done
+  rm_done=$(date +%s); while [ $(( $(date +%s) - rm_done )) -lt "$cool" ]; do sleep 1; done; RB_WAITED=$(( $(date +%s) - rm_done ))
   ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0
 }
 # END brick
@@ -400,6 +434,7 @@ STORE_DONE=0; B_ADDED=0; i=0; PRE_ID=""
 # C1 is a READ, not a stop (lead ruling 2026-12-03, after s2e-a left pc1202a on a -c build): the live id of the site before this box's first deploy goes into conditions.txt.
 if [ "$TIER" = a ]; then L0=$(live_id) || L0=unreadable; echo "site $SITE live build id before this box's first deploy: $L0 (read, not a stop)" >> "$O/conditions.txt"
 else echo "site $SITE: added by this box's first bundle (no earlier build)" >> "$O/conditions.txt"; fi
+echo "limit (#1696 M4): the temporary R2 credentials minted on this box (tier b: the sample store loader and site remove) are in no value class and no mask; they are never printed and never in a curl argv (deploy/wfp/tests/r2-temp-test.sh), the file is removed after the step, and each reaches only its own bucket, which this job removes." >> "$O/conditions.txt"
 for slug in $SLUGS; do
   i=$((i + 1)); log "plugin $i of $nsl: $slug"
   verb=update; [ "$TIER" = a ] || [ "$B_ADDED" = 1 ] || verb=add
@@ -418,15 +453,17 @@ for slug in $SLUGS; do
   fi
   [ "$verb" != add ] || B_ADDED=1
   check_bindings
-  [ "$STORE_DONE" = 1 ] || store_check
+  # #1696 M1: right after the tier's first good deploy the five secrets of the site are read into the mask (tier b needs its admin_password in the harness list before the loader uses it); a failed read stops
+  [ "$STORE_DONE" = 1 ] || { tf_secrets "$SITE" || { log "CHECK: the five terraform secrets of $SITE cannot all be read after its first good deploy: STOP"; exit 49; }; store_check; }
   hx=0; run_harness "$slug" || hx=$?
   collect_rows "$slug" || { crx=$?; [ "$hx" != 0 ] || hx=$crx; }
   if [ "$hx" = 4 ] && [ "$TIER" = a ]; then log "tier a: $slug left the site broken (exit 4): its row is kept and the tier STOPS (the store cannot be reloaded from the box)"; exit 4; fi
   if [ "$hx" = 4 ]; then
     log "plugin $slug left $SITE broken (exit 4): its row is kept, the site is thrown away and replaced"
-    echo "$slug: could not be shown as off on $SITE (breaks; the row carries deactivate fail, and site_left_broken only when the site was shown broken); the site was removed (read back gone), the next add waited 75 s after the removal (Cloudflare refuses a same-name R2 bucket for 60 s, error 10073), and the next bundle is a fresh site with the store reloaded." >> "$O/conditions.txt"
+    echo "$slug: could not be shown as off on $SITE (breaks; the row carries deactivate fail, and site_left_broken only when the site was shown broken); the site is thrown away and the next bundle is a fresh site with the store reloaded." >> "$O/conditions.txt"
     brick_mask || { log "CHECK: the secrets of $SITE cannot all be read before its removal ($slug): STOP"; exit 49; }
     brick_replace_b "$slug" || exit $?
+    echo "$slug: $SITE was removed and read back gone; the next add waited ${RB_WAITED} s after the removal finished (Cloudflare refuses a same-name R2 bucket for 60 s, error 10073)." >> "$O/conditions.txt"
     continue
   fi
   [ "$hx" = 0 ] || { log "harness exit $hx on $slug: STOP"; exit "$hx"; }

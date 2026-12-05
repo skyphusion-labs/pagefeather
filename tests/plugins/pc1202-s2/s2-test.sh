@@ -29,6 +29,10 @@ valclass_rules() {  # valclass_rules <job.sh>: RULING VALS-CLASSES (#1649). Ever
   for c in $a $b $m; do case " $(echo $calls) " in *" $c "*) ;; *) echo "valclasses: the class $c is declared but nothing adds a value of it" ;; esac; done
   grep -qF 'PC_VALUE_CLASSES="${CLASSES// /,}" PC_VALUE_CLASS_FILE="$RT/vals.classes"' "$j" || echo "valclasses: the harness is not given the class list and the labelled file"
   grep -q '^CLASSES=\$CLASSES_B; \[ "\$TIER" != a \] || CLASSES=\$CLASSES_A$' "$j" || echo "valclasses: the tier does not pick its fixed list"
+  # #1696 M3: the lines (comments aside) that NAME vals.extra or vals.classes are pinned, in order, in vals-lines.pin: a truncate (`: > "$RT/vals.extra"`), a python or other write, a moved or removed
+  # reader changes the set and goes red. The limit, stated: a path built in pieces (a variable that is not spelled vals.extra) is not seen by a text rule.
+  [ -s "$(dirname "$j")/vals-lines.pin" ] || echo "valclasses: vals-lines.pin is missing or empty"
+  grep -vE '^[[:space:]]*#' "$j" | grep -E 'vals\.(extra|classes)' | cmp -s - "$(dirname "$j")/vals-lines.pin" || echo "valclasses: the lines that name vals.extra or vals.classes are not the pinned set (vals-lines.pin)"
 }
 rules() {  # rules <dir> <label>: prints a line per violated rule
   local d=$1 f
@@ -106,6 +110,26 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   grep -q 'FAILED on its first add' "$d/pc1202-s2-job.sh" || echo "job: a failed first add (tier b) does not stop the job"
   grep -q 'build-\$TIER-\$slug.tgz' "$d/pc1202-s2-job.sh" || echo "job: one tarball per plugin is not read"
   grep -q 'pc_deploy_row.py' "$d/pc1202-s2-job.sh" || echo "job: a failed deploy has no row"
+  local j=$d/pc1202-s2-job.sh bg bw ck cs
+  # #1696 M2: the key names of creds.env are checked, before the file is sourced, against the fixed set of the tier (the function itself is run in s2-behaviour-test.sh)
+  ck=$(lnof "$j" '^ckmsg=\$(creds_keys_ok "\$RT/creds.env" "\$TIER") || { log "CHECK: \$ckmsg: STOP"; exit 19; }$'); cs=$(lnof "$j" '^set -a; \. "\$RT/creds.env"; set +a$')
+  { [ -n "$ck" ] && [ -n "$cs" ] && [ "$ck" -lt "$cs" ]; } || echo "creds: the key names are not checked before creds.env is read"
+  [ "$(grep -cE '^[^#]*(\.|source) +"?\$RT/creds\.env' "$j")" = 1 ] || echo "creds: creds.env is not read in exactly one place"
+  grep -qF 'want="CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID PC_LOG_TOKEN"; [ "$t" != a ] || want="$want PC_ADMIN_PASSWORD_A A_PREP_AT"' "$j" || echo "creds: the fixed key set of the tier is not the ruled one"
+  # #1696 M1 and M8: a failed read of a secret of the owned site stops the ship; the five are also read right after the tier's first good deploy
+  grep -qF 'tfadd() { local v; v=$(tf_out "$1" "$2" 2>/dev/null) && [ -n "$v" ] || return 1; addval "$3" "$v"; }' "$j" || echo "mask: tfadd does not fail on a failed or empty read"
+  grep -qF 'tf_final() { tf_secrets "$1" || [ "$1" != "$SITE" ]; }' "$j" || echo "mask: tf_final does not stop on the owned site"
+  grep -qF 'for s in $SITE_A $ADDED; do tf_final "$s" || { log "CHECK: the terraform secrets of $s cannot all be read: STOP"; stop=' "$j" || echo "mask: finalize does not stop when the terraform secrets of the owned site cannot be read"
+  grep -qF '[ "$STORE_DONE" = 1 ] || { tf_secrets "$SITE" || { log "CHECK: the five terraform secrets of $SITE cannot all be read after its first good deploy: STOP"; exit 49; }; store_check; }' "$j" || echo "mask: the five secrets are not read after the first good deploy"
+  # #1696 M4: the limit on the box-minted temporary R2 credentials is stated in the job header and in conditions.txt
+  grep -qF '#1696 M4 (the LIMIT' "$j" && grep -qF 'echo "limit (#1696 M4): the temporary R2 credentials minted on this box' "$j" || echo "limit: the temporary R2 credential limit is not stated in the header and in conditions.txt"
+  # #1670 M1: BUILD=0 names the staged build it deploys
+  grep -qF 'BUILD_ID=$(staged_id "$slug") || exit 72; export BUILD_ID' "$j" || echo "job: BUILD=0 is not given the staged build id (BUILD_ID)"
+  # RV11 N11, N12: the wait is 75 s by default, taken as an argument (no environment knob), and its clock starts AFTER the removal read back gone
+  grep -qF 'local l=$O/remove-brick-$1.log cool=${2:-75} rm_done' "$j" || echo "brick: the wait is not 75 s by default, or rm_done is not local"
+  grep -n 'RB_COOLDOWN' "$j" | grep -v '^[0-9]*:[[:space:]]*#' | sed 's/^/brick: an environment knob for the wait: /'
+  bg=$(lnof "$j" "grep -q 'every part is gone'"); bw=$(lnof "$j" '^  rm_done=\$(date +%s); while \[ \$(( \$(date +%s) - rm_done )) -lt "\$cool" \]')
+  { [ -n "$bg" ] && [ -n "$bw" ] && [ "$bg" -lt "$bw" ]; } || echo "brick: the wait does not start after the removal read back every part gone"
   # RULING BRICK (#1649): exit 4 on tier a stops the tier; on tier b the bricked site is masked, removed, read back gone and replaced (a fresh add, the store reloaded); never reused
   local j=$d/pc1202-s2-job.sh bm bs
   grep -qF 'if [ "$hx" = 4 ] && [ "$TIER" = a ]; then log "tier a: $slug left the site broken (exit 4): its row is kept and the tier STOPS (the store cannot be reloaded from the box)"; exit 4; fi' "$j" || echo "brick: exit 4 on tier a does not stop the tier"
@@ -241,5 +265,28 @@ plant pc1202-s2-job.sh 's/ PC_VALUE_CLASSES="${CLASSES\/\/ \/,}"//' "the harness
 plant pc1202-s2-job.sh 's/^CLASSES_A="\([^"]*\)"/CLASSES_A="$(echo \1)"/' "a class list is computed"
 plant pc1202-s2-job.sh 's/^MASK_ONLY="/MASK_ONLY="vultr-key /' "is MASK_ONLY but is a harness class"
 plant pc1202-s2-job.sh 's/^CLASSES=$CLASSES_B; /CLASSES=$CLASSES_B; CLASSES=$CLASSES_B; /' "the tier does not pick its fixed list"
+# #1696 M1 to M4 and RV11 N11, N12: each new rule goes red on a planted edit
+plant pc1202-s2-job.sh '$a\
+: > "$RT/vals.extra"' "not the pinned set"
+plant pc1202-s2-job.sh '$a\
+python3 -I -c '"'"'open(__import__("sys").argv[1], "w").close()'"'"' "$RT/vals.extra"' "not the pinned set"
+plant pc1202-s2-job.sh '$a\
+echo x | tee -a "$RT/vals.classes"' "not the pinned set"
+plant pc1202-s2-job.sh 's/ >> "$RT\/vals.classes" ;; esac$/ ;; esac/' "not the pinned set"
+plant pc1202-s2-job.sh 's/^ckmsg=$(creds_keys_ok "$RT\/creds.env" "$TIER") ||/ckmsg=$(true) ||/' "the key names are not checked before creds.env"
+plant pc1202-s2-job.sh 's/ PC_ADMIN_PASSWORD_A A_PREP_AT"/ PC_ADMIN_PASSWORD_A A_PREP_AT EXTRA"/' "the fixed key set of the tier is not the ruled one"
+plant pc1202-s2-job.sh 's/^\(ckmsg=.*\)$/set +x/;s/^set -a; \. "$RT\/creds.env"; set +a$/set -a; . "$RT\/creds.env"; set +a\
+ckmsg=$(creds_keys_ok "$RT\/creds.env" "$TIER") || { log "CHECK: $ckmsg: STOP"; exit 19; }/' "the key names are not checked before creds.env"
+plant pc1202-s2-job.sh 's/v=$(tf_out "$1" "$2" 2>\/dev\/null) \&\& \[ -n "$v" \] || return 1; addval/v=$(tf_out "$1" "$2" 2>\/dev\/null) || return 0; addval/' "tfadd does not fail on a failed or empty read"
+plant pc1202-s2-job.sh 's/tf_final() { tf_secrets "$1" || \[ "$1" != "$SITE" \]; }/tf_final() { tf_secrets "$1" || true; }/' "tf_final does not stop on the owned site"
+plant pc1202-s2-job.sh 's/for s in $SITE_A $ADDED; do tf_final "$s" ||/for s in $SITE_A $ADDED; do tf_final "$s" || true ||/' "finalize does not stop when the terraform secrets"
+plant pc1202-s2-job.sh 's/\[ "$STORE_DONE" = 1 \] || { tf_secrets "$SITE" || {/[ "$STORE_DONE" = 1 ] || { : || {/' "the five secrets are not read after the first good deploy"
+plant pc1202-s2-job.sh 's/echo "limit (#1696 M4)/echo "note (#1696 M4)/' "the temporary R2 credential limit is not stated"
+plant pc1202-s2-job.sh 's/ BUILD_ID=$(staged_id "$slug") || exit 72; export BUILD_ID//;s/^    BUILD_ID=$(staged_id "$slug") || exit 72; export BUILD_ID .*$/    :/' "BUILD=0 is not given the staged build id"
+plant pc1202-s2-job.sh 's/cool=${2:-75} rm_done/cool=${2:-10} rm_done/' "the wait is not 75 s by default"
+plant pc1202-s2-job.sh 's/cool=${2:-75} rm_done/cool=${2:-75}/' "the wait is not 75 s by default, or rm_done is not local"
+plant pc1202-s2-job.sh 's/cool=${2:-75}/cool=${RB_COOLDOWN:-75}/;s/^  \(rm_done=$(date +%s); while\)/  : RB_COOLDOWN \1/' "an environment knob for the wait"
+plant pc1202-s2-job.sh 's/^\(  grep -q .every part is gone. "$l" .*\)$/  rm_done=$(date +%s); while [ $(( $(date +%s) - rm_done )) -lt "$cool" ]; do sleep 1; done\
+\1/' "the wait does not start after the removal"
 echo "$fails failing check(s)"
 exit $((fails > 0))

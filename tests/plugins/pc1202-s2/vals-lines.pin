@@ -1,0 +1,6 @@
+mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; : > "$RT/vals.extra"; chmod 600 "$RT/vals.extra"; : > "$RT/vals.classes"; chmod 600 "$RT/vals.classes"
+  printf '%s\n' "$v" >> "$RT/vals.extra"
+  case " $CLASSES " in *" $c "*) printf '%s=%s\n' "$c" "$v" >> "$RT/vals.classes" ;; esac
+  python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,AWS_SECRET_ACCESS_KEY,PC_LOG_TOKEN,PC_ADMIN_PASSWORD_A --env-file "$RT/creds.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="${stop:-could not gather the secret values}"
+  python3 -I tests/plugins/pc_lib.py identity "$s" "$RT/vals.extra" "$d/env" "$d/rec" >/dev/null || { log "CHECK: the identity files for $s were not made"; exit 62; }
+      PC_SECRET_VALUES_FILE="$RT/vals.extra" PC_VALUE_CLASSES="${CLASSES// /,}" PC_VALUE_CLASS_FILE="$RT/vals.classes" PC_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" PC_SERVICE="site-$s" PC_LOG_TOKEN="$PC_LOG_TOKEN" \

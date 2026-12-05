@@ -1006,7 +1006,7 @@ try:
         check("M5: the recount sees the late fatal, the window is read again and CLASSIFIED again: breaks", (rw2["verdict"], rw2["cause"], pv2["count"], pv2["final"], pv2["reclassified"]), ("breaks", "ours-other", 1, 2, True))
         check("  the later read wins: the evidence holds both rows; the row is the new one", ([e["m"] for e in pv2["events"]], rw2 == pv2["row"], pv["row"]["verdict"]), (["req", "php-fatal"], True, "works"))
         line = RUN.window_line("p05", pv2)
-        check("  the window line: t0, tm, first count, final count, retries, reclassified", line, "WINDOW p05 t0=%d tm=%d first=1 final=2 retries=0 reclassified=1" % (pv["t0"], pv["tm"]))
+        check("  the window line: t0, tm, first count, final count, retries, reclassified", line, "WINDOW p05 t0=%d tm=%d first=1 final=2 retries=0 reclassified=1 settled=1" % (pv["t0"], pv["tm"]))
         fn3, _ = exporter(ft, 5, [("req", 2), ("php-fatal", 28)])  # nothing late: the recount equals the read
         ft.t = 1800000000.0
         State.active = set()
@@ -1024,6 +1024,44 @@ try:
         fn5.count_before = dead_count
         rw6, pv6 = RUN.confirm_window(fn5, PL, pv5, "a", BID)
         check("M5: a recount that fails every try: unconfirmed, a quiet works becomes not classified, the retries are counted", (rw5["verdict"], rw6["verdict"], rw6["cause"], pv6["retries"] - pv5["retries"]), ("works", "not classified", "not classified", RUN.RECOUNT_TRIES))
+        # ---- RV11 N8 to N10 and the deadline of a recount: control_recount over a SCRIPTED reader (count_before answers the list in order, None = a failed read), started long after the bound
+        class Rd:
+            def __init__(self, counts):
+                self.counts, self.i = counts, 0
+            def seen_since(self, a, b):
+                return True
+            def count_before(self, t0, t1):
+                c = self.counts[min(self.i, len(self.counts) - 1)]
+                self.i += 1
+                if c is None:
+                    raise P.ReaderError("count-failed")
+                return c
+            def __call__(self, t0, t1):
+                return [{"m": "req", "ts": t0 + 1}]
+        def late_recount(counts):
+            ft.t = 1800000000.0
+            State.active = set()
+            fnx, _ = exporter(ft, 5, [("req", 2)])
+            _rw, pvx = RUN.run_plugin(st, PL, fnx, "a", BID, 0, None, bound=180, interval=5.0, floor=35)
+            ft.t = pvx["tm"] / 1000.0 + 400.0  # the recount starts 400 s after the end marker: long past the 180 s bound
+            ft.slept = 0.0
+            rd = Rd(counts)
+            rwc, pvc = RUN.control_recount(rd, PL, pvx, "a", BID, 35, 180, interval=5.0)
+            return pvx, pvc, rd, ft.slept
+        px, pc, rd, slept = late_recount([2])
+        check("N9: a recount that starts after the bound takes ONE more count (two equal counts after a change): settled, read again, classified again, two requests, and no wait (the deadline counts from the END MARKER, not from now)", (pc["settled"], pc["reclassified"], pc["final"], pc["alive"], rd.i, slept), (True, True, 2, True, 2, 0.0))
+        px2, pg, rd2, slept2 = late_recount([2, 3, 4, 5])
+        check("N9: a count that keeps changing never settles, however late the recount starts: not settled, read again, one extra request, no wait", (pg["settled"], pg["reclassified"], pg["final"], rd2.i, slept2), (False, True, 3, 2, 0.0))
+        px3, pu, rd3, slept3 = late_recount([1])
+        check("N9: an unchanged count after the bound: settled, not reclassified, one request", (pu["settled"], pu["reclassified"], pu["final"], rd3.i, slept3), (True, False, 1, 1, 0.0))
+        px4, pe, rd4, slept4 = late_recount([None])
+        check("N10: every read failed: NOT settled and NOT alive (it was settled=True alive=True), not reclassified, the failure counted", (pe["settled"], pe["alive"], pe["reclassified"], pe["final"], pe["retries"] - px4["retries"]), (False, False, False, 1, 1))
+        check("N10: the WINDOW line says settled (1 after two equal counts, 0 when never settled or unread, - for a window not recounted)", (RUN.window_line("p05", pc)[-10:], RUN.window_line("p05", pg)[-10:], RUN.window_line("p05", pe)[-10:], RUN.window_line("p05", px)[-10:]), (" settled=1", " settled=0", " settled=0", " settled=-"))
+        deadp = dict(px, alive=False)
+        rwd, pvd = RUN.confirm_window(Rd([1]), PL, deadp, "a", BID)
+        check("N8: confirm_window of a window that was not alive returns settled False (the key a control recount reads)", pvd.get("settled"), False)
+        check("N8: two controls, one not alive and one read again and settled: the judge-again guard is False and does not crash", RUN.recount_passes([pvd, pc]), False)
+        check("N8: both settled, one read again, the count did not go down: True; the count went down: False; none read again: False", (RUN.recount_passes([pc, pc]), RUN.recount_passes([pc, dict(pc, final=0)]), RUN.recount_passes([pu, pu])), (True, False, False))
     finally:
         RUN.time = real
     # M5(b) end to end: one WINDOW line per window on stderr, integers only
@@ -1031,7 +1069,7 @@ try:
     wl = [l for l in err.splitlines() if l.startswith("WINDOW ")]
     wins = [json.loads(l) for l in open(os.path.join(work, "evidence.jsonl"))]
     check("M5(b): one WINDOW line per window (controls at once, plugins after their END control)", (rc, sorted(l.split()[1] for l in wl)), (0, sorted(w["slug"] for w in wins)))
-    pat = lambda w: re.compile(r"WINDOW %s t0=%d tm=%d first=(\d+) final=(\d+) retries=0 reclassified=0" % (w["slug"], w["t0"], w["tm"]))
+    pat = lambda w: re.compile(r"WINDOW %s t0=%d tm=%d first=(\d+) final=(\d+) retries=0 reclassified=0 settled=[01-]" % (w["slug"], w["t0"], w["tm"]))
     mm = [pat(w).fullmatch(l) for w in wins for l in wl if l.split()[1] == w["slug"] and ("t0=%d " % w["t0"]) in l]
     check("  each line carries that window's own t0 and tm, first == final, retries 0, reclassified 0", (len(mm), all(m and m.group(1) == m.group(2) for m in mm)), (len(wins), True))
     State.noise_after = 5
@@ -1103,7 +1141,7 @@ try:
         rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
         p01 = [r for r in rows_of(out) if r["slug"] == "p01"]
         wl = [l for l in err.splitlines() if l.startswith("WINDOW p01 ")]
-        mm = re.fullmatch(r"WINDOW p01 t0=\d+ tm=\d+ first=(\d+) final=(\d+) retries=0 reclassified=1", wl[0]) if len(wl) == 1 else None
+        mm = re.fullmatch(r"WINDOW p01 t0=\d+ tm=\d+ first=(\d+) final=(\d+) retries=0 reclassified=1 settled=[01-]", wl[0]) if len(wl) == 1 else None
         check("M5(a) run_main --live: a late row seen only by the recount: p01 is re-read and published as breaks, the line says first, final+1, reclassified", (rc, [r["verdict"] for r in p01], bool(mm) and int(mm.group(2)) == int(mm.group(1)) + 1), (0, ["breaks"], True))
         # RULING S2H4-SCOPE R1: a control window whose fatal is exported late. The first read misses it (count one short), the recount sees the full window:
         # the control is read again and judged again, and the run passes. R2: when a control fails for good, its window's event classes print (names and counts).
@@ -1121,7 +1159,7 @@ try:
         EV.from_env = lambda env, log=None: hide_fn
         rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
         kb = [l for l in err.splitlines() if l.startswith("WINDOW pc-known-bad ")]
-        check("R1 run_main --live: a control whose fatal is exported late is recounted, read again and judged again: exit 0, the start window's line says reclassified=1 (the end window's 0), no CONTROLS WRONG", (rc, len(kb), [l.endswith("reclassified=1") for l in kb].count(True), "CONTROLS WRONG" in err), (0, 2, 1, False))
+        check("R1 run_main --live: a control whose fatal is exported late is recounted, read again and judged again: exit 0, the start window's line says reclassified=1 (the end window's 0), no CONTROLS WRONG", (rc, len(kb), [(" reclassified=1 " in l) for l in kb].count(True), "CONTROLS WRONG" in err), (0, 2, 1, False))
         check("  and the fixture row is published as breaks", [r["verdict"] for r in rows_of(out) if r["slug"] == "pc-known-bad"], ["breaks"])
         def strip_fn(t0, t1):
             return [e for e in base_reader(t0, t1) if e.get("m") != "php-fatal"]
@@ -1130,7 +1168,7 @@ try:
         rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
         cl = [l for l in err.splitlines() if l.startswith("CONTROL EVENTS ")]
         kb = [l for l in err.splitlines() if l.startswith("WINDOW pc-known-bad ")]
-        check("R1: a control that still fails after the recount stays exit 3, the recount line says reclassified=0", (rc, len(kb), kb and kb[0].endswith("reclassified=0"), "CONTROLS WRONG" in err, os.path.exists(out)), (3, 1, True, True, False))
+        check("R1: a control that still fails after the recount stays exit 3, the recount line says reclassified=0", (rc, len(kb), kb and (" reclassified=0 " in kb[0]), "CONTROLS WRONG" in err, os.path.exists(out)), (3, 1, True, True, False))
         check("R2: on a control failure every control's window prints its event classes: names and integer counts only", (sorted(l.split()[2] for l in cl), all(re.fullmatch(r"CONTROL EVENTS [a-z-]+: (none|([A-Za-z0-9_.:-]+=\d+)( [A-Za-z0-9_.:-]+=\d+)*)", l) for l in cl)), (["classic-editor:", "pc-known-bad:"], True))
         check("R2/M11: the classes of a window are counted by a FIXED list (pc_lib OUR_EVENTS); any other name, plain or not, prints as other; an empty window prints none", (RUN.event_classes_line("x", [{"m": "php-fatal"}, {"m": "php-fatal"}, {"@event": "cron"}, {"m": "abc"}, {"m": "a b=1"}, {"m": 5}]), RUN.event_classes_line("x", [])), ("CONTROL EVENTS x: cron=1 other=3 php-fatal=2", "CONTROL EVENTS x: none"))
         # RV10 M10: a fatal exported 5 s late (bound 8 s): the first read of each control misses it, the recount WAITS for it and the run passes
@@ -1138,7 +1176,7 @@ try:
         EV.from_env = lambda env, log=None: EV.live_events_fn(lag, "site-pc1202", log)
         rc, out, err, work, *_ = run_main("a", only="p01", flags=["--live"])
         kb = [l for l in err.splitlines() if l.startswith("WINDOW pc-known-bad ")]
-        check("M10 run_main --live: a control fatal exported 5 s late, bound 8 s: the recount waits for it, exit 0, a start-control line says reclassified=1", (rc, [l.endswith("reclassified=1") for l in kb].count(True) >= 1, "CONTROLS WRONG" in err), (0, True, False))
+        check("M10 run_main --live: a control fatal exported 5 s late, bound 8 s: the recount waits for it, exit 0, a start-control line says reclassified=1", (rc, [(" reclassified=1 " in l) for l in kb].count(True) >= 1, "CONTROLS WRONG" in err), (0, True, False))
         lag.FATAL_LAG = 0.5
         # RV10 M9: the recount passes a control only if it SETTLED, the reader stayed alive and the count did not go down. Scripted reader, fixture window only.
         class Scr:
@@ -1242,14 +1280,20 @@ MUTANTS = (
     ("unconfirmed-published", "RV9 M5: a recount that cannot be made leaves a quiet works as works", "tests/plugins/pc_run.py", "reader_alive=confirmed, listed", "reader_alive=True, listed"),
     ("settle-gone", "RV9 M5: pending rows are confirmed without the recount", "tests/plugins/pc_run.py", "row2, priv2 = confirm_window(events, byslug[row[\"slug\"]], priv, a.tier, build, tries=RECOUNT_TRIES)", "row2, priv2 = row, priv"),
     ("control-recount-gone", "R1: a failed control window is not recounted", "tests/plugins/pc_run.py", "got = [control_recount(events, byslug[s], p, a.tier, build, floor, bound, interval=POLL_INTERVAL) for s, (_, p) in zip(ctl, got)]", "pass"),
-    ("control-rejudge-gone", "R1: a control window is recounted and read again but not judged again", "tests/plugins/pc_run.py", 'if any(p["reclassified"] for _, p in got) and all(', "if False and all("),
+    ("control-rejudge-gone", "R1: a control window is recounted and read again but not judged again", "tests/plugins/pc_run.py", 'if recount_passes([p for _, p in got]):', "if False:"),
     ("control-classes-gone", "R2: a failed control prints no event classes", "tests/plugins/pc_run.py", "print(event_classes_line(s, p[\"events\"]), file=sys.stderr)", "pass"),
     ('rejudge-is-pass', 'RV10 M9: a control that was read again passes without being judged again', "tests/plugins/pc_run.py", '                good, why = P.controls_ok([p for _, p in got], expected, need=ctl)\n        for s, (_, p)', '                good, why = True, []\n        for s, (_, p)'),
     ('recount-unsettled-ok', 'RV10 M9: a recount that never settled can pass', "tests/plugins/pc_run.py", 'all(p["settled"] and p["final"]', 'all(p["final"]'),
     ('recount-dead-ok', 'RV10 M9: a recount with a reader that is not alive can pass', "tests/plugins/pc_run.py", 'alive=priv["alive"] and seen', 'alive=priv["alive"]'),
-    ('recount-down-ok', 'RV10 M9: a recount whose count went down can pass', "tests/plugins/pc_run.py", ' and p["final"] >= p["count"] for _, p in got)', ' for _, p in got)'),
+    ('recount-down-ok', 'RV10 M9: a recount whose count went down can pass', "tests/plugins/pc_run.py", ' and p["final"] >= p["count"] for p in privs)', ' for p in privs)'),
     ('control-recount-instant', 'RV10 M10: the control recount does not wait (one instant read)', "tests/plugins/pc_run.py", 'floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + bound\n    prev, cur', 'floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + floor\n    prev, cur'),
     ('classes-any-name', 'RV10 M11: CONTROL EVENTS prints any plain string name', "tests/plugins/pc_run.py", 'm = m if m in P.OUR_EVENTS else "other"', 'm = m if isinstance(m, str) else "other"'),
+    ('n8-settled-missing', 'RV11 N8: a window that was not alive has no settled key (the judge-again guard raises)', "tests/plugins/pc_run.py", '        out["settled"] = False  # RV11 N8', '        pass  # RV11 N8'),
+    ('n9-no-second-count', 'RV11 N9: a recount that starts after the bound takes one count and cannot settle', "tests/plugins/pc_run.py", 'if not settled and samples == 1 and cur != first:', 'if False:'),
+    ('n10-settled-unread', 'RV11 N10: a recount where every read failed is settled', "tests/plugins/pc_run.py", 'if samples and not settled and cur == first:', 'if not settled and cur == first:'),
+    ('n10-alive-unread', 'RV11 N10: a recount where every read failed is alive', "tests/plugins/pc_run.py", 'and seen and samples > 0)', 'and seen)'),
+    ('n10-line-no-settled', 'RV11 N10: the WINDOW line does not say settled', "tests/plugins/pc_run.py", 'st = {True: "1", False: "0"}.get(priv.get("settled"), "-")', 'st = "-"'),
+    ('rv11-bound-from-now', 'RV11 N14: the recount deadline counts from now, not from the end marker', "tests/plugins/pc_run.py", 'floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + bound\n    prev, cur', 'floor_t, deadline = tm / 1000.0 + floor, time.time() + bound\n    prev, cur'),
     ("window-line-gone", "RV9 M5(b): no WINDOW line", "tests/plugins/pc_run.py", "            print(window_line(row[\"slug\"], priv2), file=sys.stderr)\n", "            pass\n"),
     ("brick-any-verdict", "NOT-OFF: a not-off plugin that did not read breaks is published and exits 4", "tests/plugins/pc_run.py", 'and e.row["verdict"] == "breaks":', "and True:"),
     ("brick-row-dropped", "NOT-OFF: the not-off plugin row is not published", "tests/plugins/pc_run.py", 'return finish(4, [{**e.row, "deactivate": "fail", **({"site_left_broken": True} if broken else {})}])', "return finish(4)"),
@@ -1301,14 +1345,14 @@ if not os.environ.get("PC_NO_MUTANTS"):
                 open(fp, "w").write(new)
                 info = "loaded %s->%s" % (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8])
             try:
-                pr = subprocess.run([sys.executable, "-I", root + "/tests/plugins/pc_test.py"], env=dict(os.environ, PC_NO_MUTANTS="1"), capture_output=True, text=True, timeout=300)
+                pr = subprocess.run([sys.executable, "-I", root + "/tests/plugins/pc_test.py"], env=dict(os.environ, PC_NO_MUTANTS="1"), capture_output=True, text=True, timeout=900)
                 red = pr.returncode != 0; first = [l.strip() for l in pr.stdout.splitlines() if "FAIL" in l][:1] or (["(crash) " + pr.stderr.strip().splitlines()[-1]] if red and pr.stderr.strip() else [])
             except subprocess.TimeoutExpired:
                 red, first = True, ["timeout"]
             return name, "RED" if red else "GREEN", info + ("; first red: %s" % first[0][:110] if first else "")
         finally:
             shutil.rmtree(root, ignore_errors=True)
-    with concurrent.futures.ThreadPoolExecutor(5) as ex:
+    with concurrent.futures.ThreadPoolExecutor(4) as ex:
         ctl = ex.submit(run_copy, "control", None)
         res = list(ex.map(lambda m: run_copy(m[0], m[2:]), MUTANTS))
         cres = ctl.result()

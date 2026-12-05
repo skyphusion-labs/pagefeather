@@ -1148,11 +1148,20 @@ staged_build_check() {
   local kind=${1:-} id
   id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true)
   [ -n "$id" ] || { echo "BUILD=0: no build is staged in $APP/build (no build id); nothing to deploy: stage one, or run without BUILD=0 to rebuild" >&2; return 2; }
+  # #1670 M1: the staged build is whatever this clone built LAST, not a build of THIS site. The operator names the build: BUILD_ID must equal the staged id, so a wrong build/ is refused.
+  [ "${BUILD_ID-}" = "$id" ] || { echo "BUILD=0: name the build you mean to deploy: BUILD_ID must equal the staged build id $id in $APP/build (BUILD_ID is '${BUILD_ID-}'); nothing was changed" >&2; return 2; }
   if [ "$kind" = a ]; then a_build_check || return 2
   else [ -f "$APP/build/opcache.log" ] || { echo "BUILD=0: the staged build $id in $APP/build is not a b-dosql build (no opcache.log)" >&2; return 2; }
   fi
   ( . "$APP/engine.sh" && engine_build_check "$APP" ) || return 2
   echo "  staged build $id: deployed in place, not rebuilt"
+}
+# build0_all_check <site|--all>: BUILD=0 deploys the ONE build staged in $APP/build (#1669), so `site update --all` with BUILD=0 would put that one build on every site of the kind. Refused,
+# exit 2 before the first site and before any change (#1670 M1). One site with BUILD=0 is allowed and needs BUILD_ID (staged_build_check).
+build0_all_check() {
+  [ "${BUILD-}" = 0 ] && [ "${1-}" = "--all" ] || return 0
+  echo "site update --all with BUILD=0 is refused: it would deploy ONE staged build to every site. Name one site and the build: BUILD=0 BUILD_ID=<staged build id> site update <name>. Nothing was changed." >&2
+  return 2
 }
 # The rollback artifact of one site update (#464). save_live_build <live build id> <dest dir> copies
 # $APP/build to <dest>/build only when build/ IS the live build of the site being updated: its

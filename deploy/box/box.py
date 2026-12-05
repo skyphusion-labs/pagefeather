@@ -24,7 +24,7 @@ Environment: VULTR_API_KEY; BOX_CREDS_FILE (every value is checked against the u
 its keys that are identifiers, exempt; #1405); BOX_R2_ENDPOINT, BOX_R2_BUCKET, BOX_R2_KEY_ID, BOX_R2_SECRET (an R2 S3 key for the results
 bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
 """
-import base64, json, os, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, json, os, re, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import presign as _presign  # noqa: E402
@@ -66,6 +66,21 @@ def split_outputs(spec):
     wrote it, but its absence does not fail the box. Every other name is required (pc1202 M6)."""
     names = [n for n in spec.split() if n]
     return [n for n in names if not n.endswith("?")], [n[:-1] for n in names if n.endswith("?") and len(n) > 1]
+
+
+OUT_NAME = re.compile(r"[A-Za-z0-9._-]+\??")
+
+
+def outputs_error(spec, job_text=None):
+    """RV11 N13: why a BOX_OUTPUTS spec is refused, or None. Every token is a plain file name ([A-Za-z0-9._-]+, no `..`) with at most ONE trailing ? (so `out.tgz??`, `./out.tgz?` and a lone `?` are refused,
+    not read as some other name). When the job script names out.tgz (the conformance job and the s2 job both ship it), out.tgz must be a REQUIRED output: an optional or absent one would let a box
+    that shipped nothing end `done`."""
+    for t in spec.split():
+        if not OUT_NAME.fullmatch(t) or ".." in t:
+            return "BOX_OUTPUTS token %r is not a plain file name ([A-Za-z0-9._-]+, no .., at most one trailing ?): refused, nothing created" % t
+    if job_text is not None and "out.tgz" in job_text and "out.tgz" not in split_outputs(spec)[0]:
+        return "the job script names out.tgz, so BOX_OUTPUTS must list out.tgz as a REQUIRED output (no trailing ?): refused, nothing created"
+    return None
 
 
 def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False, untrusted=None, prep=None, outputs=(), tune=None):
@@ -369,6 +384,9 @@ def main(argv):
         if late and untrusted is None:
             print("--creds-late needs --untrusted <file>", file=sys.stderr); return 2
         exp = 6 * 86400 - 60
+        why = outputs_error(os.environ.get("BOX_OUTPUTS", ""), job)
+        if why:
+            print(why, file=sys.stderr); return 2
         outs, opt_outs = split_outputs(os.environ.get("BOX_OUTPUTS", ""))
         if "out.tgz" in opt_outs:
             print("out.tgz is the required output of the conformance job and cannot be optional (out.tgz?): refused, nothing created", file=sys.stderr); return 2
@@ -398,6 +416,9 @@ def main(argv):
         for m in MARKERS: print(m, st.head("%s/%s" % (key, m)) == 200)  # build-done is set only by --creds-late
         return 0
     if cmd == "fetch":
+        why = outputs_error(os.environ.get("BOX_OUTPUTS", ""))
+        if why:
+            print(why, file=sys.stderr); return 2
         od = argv[3]; os.makedirs(od, exist_ok=True)
         for n in ["box.log"] + ["out/" + x for x in sum(split_outputs(os.environ.get("BOX_OUTPUTS", "")), [])]:
             code, body = st.get("%s/%s" % (key, n))

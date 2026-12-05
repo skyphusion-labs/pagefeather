@@ -304,6 +304,7 @@ def confirm_window(events_fn, plugin, priv, tier, build_id, tries=RECOUNT_TRIES)
     Returns (row, priv)."""
     out = dict(priv)
     if not priv["alive"]:
+        out["settled"] = False  # RV11 N8: nothing was read, so nothing settled (a control recount reads this key of every control)
         return priv["row"], out  # nothing was read: the row is already not classified
     t0, tm, cur, ev, reread, retries, confirmed = priv["t0"], priv["tm"], priv["count"], priv["events"], False, 0, False
     for _ in range(tries):
@@ -334,13 +335,14 @@ def control_recount(events_fn, plugin, priv, tier, build_id, floor, bound, inter
         return confirm_window(events_fn, plugin, priv, tier, build_id)
     t0, tm, first = priv["t0"], priv["tm"], priv["count"]
     floor_t, deadline = tm / 1000.0 + floor, tm / 1000.0 + bound
-    prev, cur, retries, settled, seen = None, first, 0, False, True
+    prev, cur, retries, settled, seen, samples = None, first, 0, False, False, 0  # samples: counts that were really read (RV11 N10)
     while True:
         try:
             now = time.time()
             if now >= floor_t:
                 seen = bool(events_fn.seen_since(tm, int(now * 1000)))
                 n = events_fn.count_before(t0, tm - 1)
+                samples += 1
                 if n != first and prev is not None and n == prev:
                     cur, settled = n, True
                     break
@@ -351,6 +353,17 @@ def control_recount(events_fn, plugin, priv, tier, build_id, floor, bound, inter
         if time.time() >= deadline:
             break
         time.sleep(interval)
+    if not settled and samples == 1 and cur != first:
+        # RV11 N9: a recount that started after the bound took ONE count, so no two counts could be compared. One more count after the bound (one request): equal = settled.
+        try:
+            n = events_fn.count_before(t0, tm - 1)
+            samples += 1
+            if n == cur:
+                settled = True
+            else:
+                cur = n
+        except P.ReaderError:
+            retries += 1
     out = dict(priv)
     row = priv["row"]
     ev = priv["events"]
@@ -362,10 +375,15 @@ def control_recount(events_fn, plugin, priv, tier, build_id, floor, bound, inter
             row = P.make_row(plugin, tier, build_id, priv["row"]["date"], priv["steps"], ev, reader_alive=True, listed=priv["listed"])
         except P.ReaderError:
             retries, settled = retries + 1, False
-    if not settled and cur == first:
-        settled = True  # an unchanged count to the bound: nothing arrived, nothing changed (the control still fails as it did)
-    out.update(events=ev, final=cur, retries=priv["retries"] + retries, reclassified=reread, row=row, settled=settled, alive=priv["alive"] and seen)
+    if samples and not settled and cur == first:
+        settled = True  # an unchanged count to the bound: nothing arrived, nothing changed (the control still fails as it did). With NO count read (every poll failed) nothing is settled (RV11 N10)
+    out.update(events=ev, final=cur, retries=priv["retries"] + retries, reclassified=reread, row=row, settled=settled, alive=priv["alive"] and seen and samples > 0)
     return row, out
+
+
+def recount_passes(privs):
+    """RULING RV10 M9: the controls may be judged again only when a control was read again, every control's recount settled (a control that was not alive settled nothing), and no count went down."""
+    return any(p["reclassified"] for p in privs) and all(p["settled"] and p["final"] >= p["count"] for p in privs)
 
 
 def clock_line(slug, priv):
@@ -381,7 +399,8 @@ def clock_line(slug, priv):
 def window_line(slug, priv):
     """M5(b): one stderr line per window (it ships in pc-run-<slug>.log): integers and the pinned slug only. final `-` = never confirmed."""
     f = lambda v: "-" if v is None else "%d" % v
-    return "WINDOW %s t0=%d tm=%d first=%s final=%s retries=%d reclassified=%d" % (slug, priv["t0"], priv["tm"], f(priv["count"]), f(priv["final"]), priv["retries"], 1 if priv["reclassified"] else 0)
+    st = {True: "1", False: "0"}.get(priv.get("settled"), "-")  # RV11 N10: 1 = two equal counts or an unchanged count to the bound, 0 = never settled, - = no recount
+    return "WINDOW %s t0=%d tm=%d first=%s final=%s retries=%d reclassified=%d settled=%s" % (slug, priv["t0"], priv["tm"], f(priv["count"]), f(priv["final"]), priv["retries"], 1 if priv["reclassified"] else 0, st)
 
 
 def event_classes_line(slug, evs):
@@ -566,7 +585,7 @@ def main(argv):
             # the bound, from that control's own end marker). A changed count means the rows were exported late: it is read again and judged again. It can pass only
             # if the recount SETTLED and the count did not go down (M9), and controls_ok judges it again with the reader's liveness the recount left in priv["alive"]; anything else, and any control that still fails, is rc 3.
             got = [control_recount(events, byslug[s], p, a.tier, build, floor, bound, interval=POLL_INTERVAL) for s, (_, p) in zip(ctl, got)]
-            if any(p["reclassified"] for _, p in got) and all(p["settled"] and p["final"] >= p["count"] for _, p in got):
+            if recount_passes([p for _, p in got]):
                 good, why = P.controls_ok([p for _, p in got], expected, need=ctl)
         for s, (_, p) in zip(ctl, got):
             print(window_line(s, p), file=sys.stderr)

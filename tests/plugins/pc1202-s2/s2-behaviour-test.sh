@@ -180,11 +180,22 @@ run_plain() { ( eval "$(extract "$1/pc1202-s2-job.sh" plainguard)"; plain_guard 
 run_rb() {  # run_rb <dir> <live id> <front code> <want id>: the REAL rbread block over a shimmed live site
   ( set -uo pipefail; RB_SLEEP=0; LIVE=$2; FRONT=$3; live_id() { printf '%s' "$LIVE"; }; front_code() { printf '%s' "$FRONT"; }; eval "$(extract "$1/pc1202-s2-job.sh" rbread)"; rolled_back_ok "$4"; echo $? )
 }
-run_brick() {  # run_brick <dir> <remove exit code> <remove log line>: the REAL brick block (brick_replace_b) over a shim `deploy/wfp/site`; prints rc and the three variables it resets
+run_brick() {  # run_brick <dir> <remove exit code> <remove log line>: the REAL brick block (brick_replace_b, cooldown 1 s as an ARGUMENT) over a shim `deploy/wfp/site` whose removal takes 1 s; prints rc, the three variables it resets, whether the wait came AFTER the removal ended (w) and RB_WAITED (rbw)
   ( set -uo pipefail; w=$(mktemp -d "$T/brick.XXXXXX"); mkdir -p "$w/deploy/wfp" "$w/o"; : > "$w/deploy/wfp/reference.env"
-    printf '#!/bin/bash\necho "%s"\nexit %s\n' "$3" "$2" > "$w/deploy/wfp/site"; chmod +x "$w/deploy/wfp/site"
-    cd "$w" || exit 99; O=$w/o; SITE=pc1202b; ADDED=" pc1202b"; B_ADDED=1; STORE_DONE=1; log() { :; }; RB_COOLDOWN=2; t0=$SECONDS
-    eval "$(extract "$1/pc1202-s2-job.sh" brick)"; rc=0; brick_replace_b p1 || rc=$?; echo "rc=$rc ADDED='$ADDED' B=$B_ADDED S=$STORE_DONE w=$([ $((SECONDS - t0)) -ge $RB_COOLDOWN ] && echo waited || echo nowait)" )
+    printf '#!/bin/bash\nsleep 1\ndate +%%s > "%s/rm_end"\necho "%s"\nexit %s\n' "$w" "$3" "$2" > "$w/deploy/wfp/site"; chmod +x "$w/deploy/wfp/site"
+    cd "$w" || exit 99; O=$w/o; SITE=pc1202b; ADDED=" pc1202b"; B_ADDED=1; STORE_DONE=1; log() { :; }
+    eval "$(extract "$1/pc1202-s2-job.sh" brick)"; rc=0; brick_replace_b p1 1 || rc=$?
+    echo "rc=$rc ADDED='$ADDED' B=$B_ADDED S=$STORE_DONE w=$([ $(( $(date +%s) - $(cat "$w/rm_end") )) -ge 1 ] && echo waited || echo nowait) rbw=$([ "${RB_WAITED:-x}" -ge 1 ] 2> /dev/null && echo y || echo n)" )
+}
+run_tf() {  # run_tf <dir> <mode ok|empty:<output>|fail:<output>> <tf_secrets|tf_final> <site>: the REAL tfsecrets block over a shim tf_out (empty = prints nothing, rc 0; fail = prints a value, rc 1) and addval; prints rc and the class=value lines added
+  ( set -uo pipefail; w=$(mktemp -d "$T/tf.XXXXXX"); SITE=pc1202b; MODE=$2
+    tf_out() { case "$MODE" in "empty:$2") return 0 ;; "fail:$2") printf 'val-%s-%s' "$1" "$2"; return 1 ;; esac; printf 'val-%s-%s' "$1" "$2"; }
+    addval() { printf '%s=%s;' "$1" "$2" >> "$w/added"; }
+    eval "$(extract "$1/pc1202-s2-job.sh" tfsecrets)"; rc=0; "$3" "$4" || rc=$?; echo "rc=$rc n=$(tr ';' '\n' < "$w/added" 2> /dev/null | grep -c .) added=$(cat "$w/added" 2> /dev/null)" )
+}
+run_ck() {  # run_ck <dir> <tier> <file text, printf %b>: the REAL credskeys block over a made creds file; prints rc and the reason
+  ( set -uo pipefail; cd "$T" || exit 99; rm -f "$T/ck.pwn"; printf '%b' "$3" > "$T/ck.env"; [ "$3" != UNREADABLE ] || { rm -f "$T/ck.env"; }
+    eval "$(extract "$1/pc1202-s2-job.sh" credskeys)"; rc=0; msg=$(creds_keys_ok "$T/ck.env" "$2") || rc=$?; echo "rc=$rc $msg$([ -e "$T/ck.pwn" ] && echo ' PWNED')" )
 }
 run_mask() {  # run_mask <dir> <mode>: the REAL brick_mask over a shim tf_out that answers a value ONCE per output (a second read of the same output is empty, a fault between two reads); prints rc, the addval lines and the read counts
   ( set -uo pipefail; w=$(mktemp -d "$T/mask.XXXXXX"); mkdir -p "$w/n"; SITE=pc1202b; MODE=$2
@@ -382,9 +393,9 @@ b = open(good, "rb").read(); open(cut, "wb").write(b[: len(b) * 6 // 10])' "$T/s
   g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\nb p1 bbbbbbbbbbbb\n'); [ "$g" != 0 ] || echo "FAIL ids_ok: a repeated slug was accepted"
   g=$(run_ids "$D" b $'b p1 aaaaaaaaaaaa\na p2 bbbbbbbbbbbb\n'); [ "$g" != 0 ] || echo "FAIL ids_ok: a line of another tier was accepted"
   # RULING BRICK: a bricked b site is replaced only after its removal reads back gone, and the next bundle is then a fresh add with the store reloaded
-  g=$(run_brick "$D" 0 "site remove pc1202b: done, every part is gone"); [ "$g" = "rc=0 ADDED='' B=0 S=0 w=waited" ] || echo "FAIL brick_replace_b: a clean removal must reset the site list, B_ADDED and STORE_DONE: got '$g'"
-  g=$(run_brick "$D" 0 "site remove pc1202b: done");                      [ "$g" = "rc=48 ADDED=' pc1202b' B=1 S=1 w=nowait" ] || echo "FAIL brick_replace_b: a removal that does not read every part gone must stop (48) and reset nothing: got '$g'"
-  g=$(run_brick "$D" 3 "every part is gone");                              [ "$g" = "rc=47 ADDED=' pc1202b' B=1 S=1 w=nowait" ] || echo "FAIL brick_replace_b: a removal that fails (even printing the phrase) must stop (47) and reset nothing: got '$g'"
+  g=$(run_brick "$D" 0 "site remove pc1202b: done, every part is gone"); [ "$g" = "rc=0 ADDED='' B=0 S=0 w=waited rbw=y" ] || echo "FAIL brick_replace_b: a clean removal must reset the site list, B_ADDED and STORE_DONE: got '$g'"
+  g=$(run_brick "$D" 0 "site remove pc1202b: done");                      [ "$g" = "rc=48 ADDED=' pc1202b' B=1 S=1 w=nowait rbw=n" ] || echo "FAIL brick_replace_b: a removal that does not read every part gone must stop (48) and reset nothing: got '$g'"
+  g=$(run_brick "$D" 3 "every part is gone");                              [ "$g" = "rc=47 ADDED=' pc1202b' B=1 S=1 w=nowait rbw=n" ] || echo "FAIL brick_replace_b: a removal that fails (even printing the phrase) must stop (47) and reset nothing: got '$g'"
   # #1696 M8: brick_mask reads each of the five outputs ONCE into a variable and adds that variable; an empty or failed read stops (rc 1)
   g=$(run_mask "$D" ok); [ "$g" = "rc=0 added=admin-password=val-admin_password;operator-token=val-spike_token;snapshot-token=val-snapshot_token;invoice-token=val-invoice_token;wp-salt=val-wp_salt; reads=5" ] || echo "FAIL brick_mask: one read per output, the same value added with its class: got '$g'"
   g=$(run_mask "$D" empty); case $g in rc=1\ *) ;; *) echo "FAIL brick_mask: an empty read must stop with rc 1: got '$g'";; esac
@@ -398,6 +409,42 @@ b = open(good, "rb").read(); open(cut, "wb").write(b[: len(b) * 6 // 10])' "$T/s
   g=$(run_rows "$D" "$rc" p1);              [ "$g" != 0 ] || echo "FAIL S2 rows_ok: a file of control rows only was accepted"
 }
 
+suite_tf() {  # #1696 M1: a failed or empty read of one of the five secrets of a site is a failure; the others are still masked; finalize stops only for the site this job owns (SITE)
+  local g o cls n="admin_password:admin-password spike_token:operator-token snapshot_token:snapshot-token invoice_token:invoice-token wp_salt:wp-salt"
+  g=$(run_tf "$D" ok tf_secrets pc1202b); case $g in "rc=0 n=5 added=admin-password=val-pc1202b-admin_password;operator-token=val-pc1202b-spike_token;snapshot-token=val-pc1202b-snapshot_token;invoice-token=val-pc1202b-invoice_token;wp-salt=val-pc1202b-wp_salt;") ;; *) echo "FAIL tf_secrets: five reads, each value added with its class: got '$g'" ;; esac
+  for o in $n; do
+    g=$(run_tf "$D" "empty:${o%%:*}" tf_secrets pc1202b); case $g in "rc=1 n=4 "*) ;; *) echo "FAIL tf_secrets: an EMPTY read of ${o%%:*} must return 1 and still add the other four: got '$g'" ;; esac
+    g=$(run_tf "$D" "fail:${o%%:*}" tf_secrets pc1202b);  case $g in "rc=1 n=4 "*) ;; *) echo "FAIL tf_secrets: a FAILED read of ${o%%:*} (it printed a value and returned 1) must return 1 and add only the other four: got '$g'" ;; esac
+    g=$(run_tf "$D" "empty:${o%%:*}" tf_final pc1202b); case $g in "rc=1 "*) ;; *) echo "FAIL tf_final: an empty read of ${o%%:*} on the OWNED site must stop (1): got '$g'" ;; esac
+    g=$(run_tf "$D" "fail:${o%%:*}" tf_final pc1202b);  case $g in "rc=1 "*) ;; *) echo "FAIL tf_final: a failed read of ${o%%:*} on the OWNED site must stop (1): got '$g'" ;; esac
+    g=$(run_tf "$D" "empty:${o%%:*}" tf_final pc1202a); case $g in "rc=0 "*) ;; *) echo "FAIL tf_final: an empty read on a site this job does not own must not stop: got '$g'" ;; esac
+  done
+  g=$(run_tf "$D" ok tf_final pc1202b); case $g in "rc=0 n=5 "*) ;; *) echo "FAIL tf_final: a full read of the owned site: want 0 and 5 values: got '$g'" ;; esac
+}
+suite_ck() {  # #1696 M2: the key names of creds.env are the fixed set of the tier before the file is sourced; the reason never holds a value
+  local g b='CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\nPC_LOG_TOKEN=logzq9\n' a k
+  a="${b}PC_ADMIN_PASSWORD_A=pwzq9secretvalue\nA_PREP_AT=2026-12-03T10:00:00Z\n"
+  g=$(run_ck "$D" b "$b");                                    [ "$g" = "rc=0 " ] || echo "FAIL creds_keys_ok: tier b with its 3 keys: want 0 got '$g'"
+  g=$(run_ck "$D" a "$a");                                    [ "$g" = "rc=0 " ] || echo "FAIL creds_keys_ok: tier a with its 5 keys: want 0 got '$g'"
+  g=$(run_ck "$D" b "\n${b}\n");                              [ "$g" = "rc=0 " ] || echo "FAIL creds_keys_ok: blank lines are allowed: want 0 got '$g'"
+  g=$(run_ck "$D" b "CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\nPC_LOG_TOKEN=logzq9");  [ "$g" = "rc=0 " ] || echo "FAIL creds_keys_ok: no newline at the end of the last line: want 0 got '$g'"
+  g=$(run_ck "$D" b "${b}EXTRA_SECRET=pwzq9secretvalue\n");   case $g in "rc=1 "*EXTRA_SECRET*) ;; *) echo "FAIL creds_keys_ok: an extra key on tier b must stop and name the key: got '$g'" ;; esac
+  g=$(run_ck "$D" b "$a");                                    case $g in "rc=1 "*PC_ADMIN_PASSWORD_A*) ;; *) echo "FAIL creds_keys_ok: the tier a keys on a tier b box must stop: got '$g'" ;; esac
+  g=$(run_ck "$D" a "${b}PC_ADMIN_PASSWORD_A=pwzq9secretvalue\n");  case $g in "rc=1 "*A_PREP_AT*) ;; *) echo "FAIL creds_keys_ok: tier a without A_PREP_AT must stop: got '$g'" ;; esac
+  g=$(run_ck "$D" b "CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\n"); case $g in "rc=1 "*PC_LOG_TOKEN*) ;; *) echo "FAIL creds_keys_ok: a missing key must stop and name it: got '$g'" ;; esac
+  g=$(run_ck "$D" b "${b}PC_LOG_TOKEN=logzq9\n");             case $g in "rc=1 "*PC_LOG_TOKEN*) ;; *) echo "FAIL creds_keys_ok: a repeated key must stop: got '$g'" ;; esac
+  g=$(run_ck "$D" b "");                                      case $g in "rc=1 "*) ;; *) echo "FAIL creds_keys_ok: an empty file must stop: got '$g'" ;; esac
+  g=$(run_ck "$D" b "cloudflare_api_token=tokzq9\n${b}");     case $g in "rc=1 "*cloudflare_api_token*) ;; *) echo "FAIL creds_keys_ok: a key of another case must stop: got '$g'" ;; esac
+  for k in "${b}garbage pwzq9secretvalue\n" "${b}export X=pwzq9secretvalue\n" "${b}# comment pwzq9secretvalue\n" "${b}=pwzq9secretvalue\n" "${b}1BAD=pwzq9secretvalue\n"; do
+    g=$(run_ck "$D" b "$k"); case $g in "rc=1 creds.env line 4 is not KEY=value") ;; *) echo "FAIL creds_keys_ok: a line that is not KEY=value must stop, naming the line and no value: '$k' gave '$g'" ;; esac
+  done
+  for k in 'PC_LOG_TOKEN=logzq9$(touch ck.pwn)' 'PC_LOG_TOKEN=logzq9;touch ck.pwn' 'PC_LOG_TOKEN="logzq9"' 'PC_LOG_TOKEN=log zq9' 'PC_LOG_TOKEN=`touch ck.pwn`'; do
+    g=$(run_ck "$D" b "CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\n$k\n"); case $g in "rc=1 creds.env: the value of PC_LOG_TOKEN has a character outside"*) ;; *) echo "FAIL creds_keys_ok: a value with a shell character must stop and never run: '$k' gave '$g'" ;; esac
+  done
+  for k in "${b}EXTRA_SECRET=pwzq9secretvalue\n" "${b}garbage pwzq9secretvalue\n" "$a${b}"; do
+    g=$(run_ck "$D" b "$k"); case $g in *secretvalue*|*tokzq9*|*logzq9*) echo "FAIL creds_keys_ok: the reason holds a value: '$g'" ;; esac
+  done
+}
 suite_sweep() {  # the "absent only" sweep: every absence is read from a reply that is first shown to be a real one (a fixture of the real reply shape, deploy/wfp/bindings.py listed())
   local g sp='{"name":"SPIKE_TOKEN","type":"secret_text"}' sn='{"name":"SITE_NAME","type":"plain_text","text":"s"}' hh='{"name":"HTTP_ALLOW_HOSTS","type":"plain_text","text":"x.org"}' mf='{"name":"MAIL_FROM","type":"plain_text","text":"a@b.c"}' nl=$'\n'
   local good="{\"result\":[$sp,$sn],\"success\":true}"
@@ -527,6 +574,8 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   suite_sweep
   suite_cb
   suite_vc
+  suite_tf
+  suite_ck
   suite_clock
 }
 
@@ -680,6 +729,27 @@ mutant VC-class-unknown       $J 'CLASSES_B="admin-password operator-token cf-de
 mutant VC-list-empty          $J 'CLASSES_A="admin-password operator-token cf-deploy-token cf-log-token r2-key"' 'CLASSES_A=""'
 mutant VC-count-of-8          $J 'addval() {  # addval <class> <value>' 'addval() { printf "pad-%s\n" 1 2 3 >> "$RT/vals.extra"; : #'
 
+mutant TF-empty-ok            $J 'v=$(tf_out "$1" "$2" 2>/dev/null) && [ -n "$v" ] || return 1; addval' 'v=$(tf_out "$1" "$2" 2>/dev/null); [ -n "$v" ] || return 1; addval'
+mutant TF-failed-ok           $J 'v=$(tf_out "$1" "$2" 2>/dev/null) && [ -n "$v" ] || return 1; addval' 'v=$(tf_out "$1" "$2" 2>/dev/null); addval'
+mutant TF-fail-skipped        $J 'v=$(tf_out "$1" "$2" 2>/dev/null) && [ -n "$v" ] || return 1; addval' 'v=$(tf_out "$1" "$2" 2>/dev/null) && [ -n "$v" ] || return 0; addval'
+mutant TF-first-failure-stops $J 'tfadd "$s" admin_password admin-password || rc=1;' 'tfadd "$s" admin_password admin-password || return 1;'
+mutant TF-rc-lost             $J 'tfadd "$s" wp_salt wp-salt || rc=1; return $rc; }' 'tfadd "$s" wp_salt wp-salt || rc=1; return 0; }'
+mutant TF-output-dropped      $J 'tfadd "$s" wp_salt wp-salt || rc=1;' ':;'
+mutant TF-class-swapped       $J 'tfadd "$s" spike_token operator-token' 'tfadd "$s" spike_token snapshot-token'
+mutant TF-final-never-stops   $J 'tf_final() { tf_secrets "$1" || [ "$1" != "$SITE" ]; }' 'tf_final() { tf_secrets "$1" || true; }'
+mutant TF-final-always-stops  $J 'tf_final() { tf_secrets "$1" || [ "$1" != "$SITE" ]; }' 'tf_final() { tf_secrets "$1"; }'
+mutant CK-extra-key-ok        $J 'not in the fixed set of tier $t"; return 1 ;;' 'not in the fixed set of tier $t"; return 0 ;;'
+mutant CK-missing-key-ok      $J 'echo "creds.env lacks the key $k"; return 1' 'echo "creds.env lacks the key $k"; :'
+mutant CK-repeat-ok           $J 'names the key $k twice"; return 1' 'names the key $k twice"; :'
+mutant CK-malformed-ok        $J 'is not KEY=value"; return 1; }' 'is not KEY=value"; continue; }'
+mutant CK-value-unchecked     $J '[[ $v =~ ^[A-Za-z0-9_.:@+/=-]*$ ]] ||' 'true ||'
+mutant CK-tier-b-gets-a-keys  $J '[ "$t" != a ] || want="$want PC_ADMIN_PASSWORD_A A_PREP_AT"' 'want="$want PC_ADMIN_PASSWORD_A A_PREP_AT"'
+mutant CK-tier-a-gets-b-keys  $J '[ "$t" != a ] || want="$want PC_ADMIN_PASSWORD_A A_PREP_AT"' '[ "$t" != x ] || want="$want PC_ADMIN_PASSWORD_A A_PREP_AT"'
+mutant CK-prints-value        $J 'not in the fixed set of tier $t"; return 1' 'not in the fixed set of tier $t ($v)"; return 1'
+mutant CK-last-line-dropped   $J 'while IFS= read -r line || [ -n "$line" ]; do' 'while IFS= read -r line; do'
+mutant CK-line-number-gone    $J 'creds.env line $n is not KEY=value' 'creds.env line is not KEY=value'
+mutant BR-clock-early         $J 'rm_done=$(date +%s); while' 'rm_done=$(( $(date +%s) - 1 )); while'
+mutant BR-waited-unset        $J '; RB_WAITED=$(( $(date +%s) - rm_done ))' ''
 mutant BK-site-reused         $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0' '  ADDED=${ADDED% $SITE}; STORE_DONE=0'
 mutant BK-store-not-reloaded  $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0' '  ADDED=${ADDED% $SITE}; B_ADDED=0'
 mutant BK-added-kept          $J '  ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0' '  B_ADDED=0; STORE_DONE=0'

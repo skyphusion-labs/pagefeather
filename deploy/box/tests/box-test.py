@@ -88,6 +88,7 @@ try:
     real_create = box.create
     box.create = lambda api, label, ud, region, plan, **k: (made.append(label) or {"instance": "i", "firewall": "f"})
     def create_run(run):
+        os.environ["BOX_STATE_DIR"] = os.path.join(BD, "state-" + run)  # one state dir per run: a shared one makes main refuse the second create on ids.json (M4), which is not what these cases test
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             rc = box.main(["box.py", "create", run, jobf])
@@ -486,6 +487,18 @@ MV.posted = {}
 with contextlib.redirect_stderr(io.StringIO()):
     rc5 = box.main(["box.py", "create", "run-opt2", MD + "/job.sh"])
 check("R3 main: out.tgz? is refused (exit 2), nothing created", (rc5, MV.posted), (2, {}))
+# RV11 N13: out.tgz is REQUIRED when the job script names it, and every BOX_OUTPUTS token is a plain name with at most one trailing ?
+open(MD + "/job-out.sh", "w").write("tar -czf /root/x.tgz .\nmv /root/x.tgz /root/out/out.tgz\n")
+def create_with(outputs, jobfile, n):
+    os.environ.update(BOX_STATE_DIR=MD + "/stN%d" % n, BOX_OUTPUTS=outputs)
+    MV.posted = {}
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        rc_ = box.main(["box.py", "create", "run-n13-%d" % n, MD + "/" + jobfile])
+    return rc_, bool(MV.posted)
+for i_, (spec, jobf, want_rc) in enumerate((("out.tgz?? STOP.txt?", "job.sh", 2), ("./out.tgz?", "job.sh", 2), ("out.tgz ../x", "job.sh", 2), ("out.tgz a/b", "job.sh", 2), ("out.tgz ?", "job.sh", 2), ("out.tgz ..", "job.sh", 2),
+                                           ("out.tgz STOP.txt??", "job-out.sh", 2), ("STOP.txt?", "job-out.sh", 2), ("summary.txt", "job-out.sh", 2), ("out.tgz?", "job-out.sh", 2), ("out.tgz STOP.txt?", "job-out.sh", 0), ("out.tgz", "job-out.sh", 0), ("summary.txt STOP.txt?", "job.sh", 0))):
+    rc_, made = create_with(spec, jobf, i_)
+    check("N13 create: BOX_OUTPUTS=%r with %s: exit %d%s" % (spec, jobf, want_rc, ", nothing created" if want_rc else ""), (rc_, made), (want_rc, want_rc == 0))
 class FetchSt:
     def __init__(self): self.keys = []
     def get(self, k): self.keys.append(k.rsplit("/", 1)[-1]); return (404 if k.endswith("STOP.txt") else 200), b"x"
@@ -495,6 +508,13 @@ with contextlib.redirect_stdout(io.StringIO()):
     rc6 = box.main(["box.py", "fetch", "run-opt", MD + "/fetched"])
 box._env_s3 = _env_s3
 check("R3 main: fetch asks for box.log, out.tgz and the optional STOP.txt; a 404 on the optional one is not an error", (rc6, fst.keys, os.path.exists(MD + "/fetched/out_out.tgz"), os.path.exists(MD + "/fetched/out_STOP.txt")), (0, ["box.log", "out.tgz", "STOP.txt"], True, False))
+fst.keys = []
+box._env_s3 = lambda: fst
+os.environ.update(BOX_STATE_DIR=MD + "/state4", BOX_OUTPUTS="out.tgz?? ../x")
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    rc7 = box.main(["box.py", "fetch", "run-opt", MD + "/fetched7"])
+box._env_s3 = _env_s3
+check("N13 fetch: a BOX_OUTPUTS token that is not a plain name is refused (exit 2), nothing fetched", (rc7, fst.keys, os.path.exists(MD + "/fetched7")), (2, [], False))
 mvs.shutdown(); box.Vultr = _Vultr
 
 # 10b. the s2 job scripts (ernst B2): static rules, each run against a planted violation that must be caught (tests/plugins/pc1202-s2/s2-test.sh).
@@ -532,6 +552,10 @@ MUTANTS = (
     ("M-opt-names", "an optional output gets no PUT url", 'for n in outs + opt_outs]', 'for n in outs]'),
     ("M-opt-fetch", "fetch skips the optional outputs", 'for x in sum(split_outputs(os.environ.get("BOX_OUTPUTS", "")), [])]', 'for x in split_outputs(os.environ.get("BOX_OUTPUTS", ""))[0]]'),
     ("M-opt-refuse", "out.tgz? is accepted", 'if "out.tgz" in opt_outs:', 'if False:'),
+    ("M-names", "BOX_OUTPUTS tokens are not checked as plain names", 'if not OUT_NAME.fullmatch(t) or ".." in t:', 'if False:'),
+    ("M-need-out", "a job that names out.tgz may leave it out of BOX_OUTPUTS", 'if job_text is not None and "out.tgz" in job_text and "out.tgz" not in split_outputs(spec)[0]:', 'if False:'),
+    ("M-fetch-names", "fetch does not check the BOX_OUTPUTS names", 'why = outputs_error(os.environ.get("BOX_OUTPUTS", ""))\n', 'why = None\n'),
+    ("M-create-names", "create does not check the BOX_OUTPUTS names", 'why = outputs_error(os.environ.get("BOX_OUTPUTS", ""), job)\n', 'why = None\n'),
     ("M-ids", "create reuses a run name", 'if os.path.exists(os.path.join(d, "ids.json")):', 'if False:'),
     ("M-expiry", "the GET url lives 6 days", "7200 + 3600 + 1800", "6 * 86400 - 60"),
     ("M-partfile", "creds written in place (N1)", "-o /root/creds.env.part", "-o /root/creds.env"),
