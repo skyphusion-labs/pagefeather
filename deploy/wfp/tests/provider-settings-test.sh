@@ -237,6 +237,14 @@ echo "9. R1: a_adopt_resolve, hd_state and hd_delete (the API is a stub)"
   ok "a_inputs_check passes an adopted run with no MYSQL_PASSWORD (rc $r)" "$([ "$r" = 0 ] && echo 1 || echo 0)"
   r=$( (ADOPT_HD_ID=; MYSQL_HOST=h.example; MYSQL_DATABASE=shop; MYSQL_USER=psuser; PLACEMENT=aws:us-east-1; unset MYSQL_PASSWORD; a_inputs_check >/dev/null 2>"$T/ai.err"; echo $?) )
   ok "...and still refuses the old path with no MYSQL_PASSWORD (rc $r)" "$([ "$r" = 2 ] && grep -q MYSQL_PASSWORD "$T/ai.err" && echo 1 || echo 0)"
+  r=$( (ADOPT_HD_ID=$ID; MYSQL_HOST=h.example; MYSQL_DATABASE=my-store; MYSQL_USER=psuser; PLACEMENT=aws:us-east-1; unset MYSQL_PASSWORD; WFP_CUSTOM_DOMAIN=0; a_inputs_check >/dev/null 2>"$T/ai.err"; echo $?) )
+  ok "a_inputs_check passes a database name with a hyphen, the guide's my-store (#1773) (rc $r)" "$([ "$r" = 0 ] && echo 1 || echo 0)"
+  r=$( (ADOPT_HD_ID=$ID; MYSQL_HOST=h.example; MYSQL_DATABASE='my store'; MYSQL_USER=psuser; PLACEMENT=aws:us-east-1; unset MYSQL_PASSWORD; WFP_CUSTOM_DOMAIN=0; a_inputs_check >/dev/null 2>"$T/ai.err"; echo $?) )
+  ok "...and still refuses a name with a space (rc $r)" "$([ "$r" = 2 ] && grep -q 'must be a database name' "$T/ai.err" && echo 1 || echo 0)"
+  for bad in -f --skip-ssl; do
+    r=$( (ADOPT_HD_ID=$ID; MYSQL_HOST=h.example; MYSQL_DATABASE=$bad; MYSQL_USER=psuser; PLACEMENT=aws:us-east-1; unset MYSQL_PASSWORD; WFP_CUSTOM_DOMAIN=0; a_inputs_check >/dev/null 2>"$T/ai.err"; echo $?) )
+    ok "...and refuses a name starting with a hyphen, $bad (rc $r)" "$([ "$r" = 2 ] && grep -q 'must be a database name' "$T/ai.err" && echo 1 || echo 0)"
+  done
   # hd_state / hd_delete by the recorded id
   : > "$T/calls"
   hd_configs() { :; }                      # no config is named wp-wfp-adopted
