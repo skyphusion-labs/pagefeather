@@ -286,14 +286,19 @@ print("NAME", n if isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", 
   echo "  adopt: Hyperdrive config $ADOPT_HD_ID (MySQL, query caching off, read back): host ${MYSQL_HOST}, database ${MYSQL_DATABASE}"
 }
 # a_adopt_taken_by <id> <self>: prints the site (not <self>) whose workspace records Hyperdrive config <id> and returns 0;
-# 1 when none does; 2 when the workspaces cannot be listed. A workspace whose output cannot be read records none.
+# 1 when none does; 2 when the workspaces cannot be listed. A workspace whose state cannot be read is 2 too (fail closed).
 # TF_WORKSPACE picks each workspace for one command, so the selected workspace on disk is not changed.
 a_adopt_taken_by() {
-  local sites o hd
+  local sites o hd js
   sites=$(list_sites) || return 2
   while read -r o; do
     [ -n "$o" ] && [ "$o" != "$2" ] || continue
-    hd=$(TF_WORKSPACE=$o tfr site output -raw hyperdrive_id 2>/dev/null) || hd=""
+    # `output -json` answers rc 0 for every honest "none" (an empty or kind b workspace, a state with no hyperdrive_id) and a
+    # non-zero rc only when the state cannot be read: that is a refusal, never "records none" (-raw cannot tell them apart).
+    js=$(TF_WORKSPACE=$o tfr site output -json 2>/dev/null) || return 2
+    hd=$(printf '%s' "$js" | python3 -I -c 'import json, sys
+v = (json.load(sys.stdin).get("hyperdrive_id") or {}).get("value")
+print(v if isinstance(v, str) else "")') || return 2
     [ "$hd" = "$1" ] && { printf '%s' "$o"; return 0; }
   done <<< "$sites"
   return 1
