@@ -35,5 +35,5 @@ i=$(grep -n 'install_wordpress "\$ORIGIN"' "$SH" | head -1 | cut -d: -f1)
 ok "site.sh: wait_site, then the grants check, then the install" "$([ -n "$w" ] && [ -n "$g" ] && [ -n "$i" ] && [ "$w" -lt "$g" ] && [ "$g" -lt "$i" ] && echo 1 || echo 0)"
 ok "site.sh: a refusal exits 42" "$(grep -c 'REFUSED (the grants guard, #1545); nothing was installed" >&2; exit 42' "$SH" | grep -qx 1 && echo 1 || echo 0)"
 ok "site add: exit 42 runs the remove, then exits 2" "$(grep -F -c '"$WFP/site" remove "$s"' "$WFP/site" | grep -qx 1 && grep -F -c '[ "$rc" = 42 ]' "$WFP/site" | grep -qx 1 && echo 1 || echo 0)"
-ok "index.js: grants=1 is the ONLY /_sqlimport variant exempt from the 409" "$(grep -F -c "env.DB_IN_DO !== 'on' && !(req.method === 'GET' && url.searchParams.get('grants') === '1')" "$WFP/../../spikes/b2-wordpress/index.js" | grep -qx 1 && echo 1 || echo 0)"
+ok "sqlImportRefusal: grants=1 is the ONLY /_sqlimport variant exempt from the 409 (behavioural)" "$(node "$HERE/sqlimport-grants-exempt-test.mjs" >/dev/null 2>&1 && echo 1 || echo 0)"
 [ "$fails" = 0 ] && echo "grants-flow-test: all ok" || { echo "grants-flow-test: $fails failed"; exit 1; }
