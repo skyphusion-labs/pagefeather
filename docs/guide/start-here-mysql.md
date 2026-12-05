@@ -24,7 +24,7 @@ We use two names, as on [Start here](start-here.md):
 
   To test the connection from your computer, first install a MySQL client (on Ubuntu: `sudo apt-get install -y mysql-client`; on macOS: `brew install mysql-client`, then follow brew's note to add it to your PATH). Then run `mysql --ssl-mode=REQUIRED -h <host> -u <user> -p <database>` and type the password. If it does not connect, your server may also need to allow your computer's IP address for this test. Cloudflare's IP ranges alone are enough for the site.
 
-  No server yet? Choose a managed provider in the [onboarding guide](onboarding.md). Use PlanetScale for a new site; Azure is legacy. Both are measured for approach A ([evidence](../approach-a-overview.md#choose-a-database-provider)).
+  No server yet? Choose a managed provider in the [onboarding guide](onboarding.md). Use PlanetScale for a new site; with no PlanetScale account yet, start at [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare). Azure is legacy. Both are measured for approach A ([evidence](../approach-a-overview.md#choose-a-database-provider)).
 
 ### Step 1: set up Cloudflare (in your browser)
 
@@ -37,6 +37,7 @@ We use two names, as on [Start here](start-here.md):
    - Account, **Workers KV Storage**, Edit
    - Account, **Workers R2 Storage**, Edit
    - Account, **Hyperdrive**, Edit
+   - Account, **Hyperdrive PlanetScale Setup** (only for a new PlanetScale database made through Cloudflare, see [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare); Hyperdrive Edit does not cover it)
    - Account, **Account Settings**, Read
 
    Select **Continue to summary**, then **Create Token**. Copy the token now. Cloudflare shows it only once.
@@ -62,8 +63,8 @@ git switch --detach '<release-tag>'
 ### Step 4: make your store
 
 1. Put your values in place of the dots. Choose a short site name in place of `my-store`: lower-case letters, numbers and dashes.
-2. Set `PLACEMENT` to your server's cloud and region, in place of `aws:us-east-1` (the PlanetScale `us-east` region, host `us-east.connect.psdb.cloud`). It is required.
-3. On a strict server (Azure, PlanetScale, or MySQL 8 as it comes), keep the `HYPERDRIVE_SQL_MODE` line. On another server, delete that line.
+2. **PlanetScale** (a host that ends in `.connect.psdb.cloud`): delete the `PLACEMENT` and the `HYPERDRIVE_SQL_MODE` lines. The deploy works out the placement from the host's region (`us-east` gives `aws:us-east-1`), the SQL mode from the provider, and turns the object cache versions off. It prints what it found (#1766). For a new PlanetScale database and its login, see "A new PlanetScale database for this step" below.
+3. **Another server:** set `PLACEMENT` to your server's cloud and region, in place of `aws:us-east-1`. It is required. On a strict server (Azure, or MySQL 8 as it comes), keep the `HYPERDRIVE_SQL_MODE` line. On a relaxed server, delete that line.
 
 ```sh
 export CLOUDFLARE_API_TOKEN=...
@@ -76,6 +77,20 @@ VARIANT=a MYSQL=external \
 ```
 
 It connects Cloudflare to your database, makes the site in your account, and installs WordPress and WooCommerce into your database. At the end it prints your site's address. On our test machine (Linux, 3 CPUs) it took 15 minutes. 10 of those minutes were a wait for the site's background jobs to start, which happens on a new site today (#1381). The deploy still ends with success.
+
+**A new PlanetScale database for this step.** Make the database with steps 1 to 6 of [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare), with your site name in place of `my-store`. Then make a login for this deploy (`--role admin`: WordPress makes tables, and only admin may on PlanetScale). Use your site name and your organization in place of `my-store` and the dots:
+
+```sh
+export PSCALE_ORG=...
+pscale password create my-store main deploy --role admin --org "$PSCALE_ORG"
+```
+
+Use the `username` and the `password` it prints as `MYSQL_USER` and `MYSQL_PASSWORD`, `us-east.connect.psdb.cloud` as `MYSQL_HOST` (not the `aws.connect.psdb.cloud` host it prints), and your site name as `MYSQL_DATABASE`. The password is shown once. This deploy makes its own Hyperdrive configuration, so the one that step 6 made is not used. Delete it after the deploy, with the id in `onboard.env`:
+
+```sh
+. ./onboard.env
+./deploy/wr hyperdrive delete "$HYPERDRIVE_ID"
+```
 
 If the deploy waits with "database not ready yet", Cloudflare could not set up the connection, most often because it cannot reach your server. Check the list in "What you need": the host name, SSL, port 3306, the user and the password. A wrong token looks the same. After 10 minutes it stops and prints the error.
 
