@@ -591,6 +591,25 @@ async function connectedEnv(over = {}, { region = 'azure:westus2' } = {}) {
   return { cf, env };
 }
 
+await ok('add a Hyperdrive store on a stale KV (a read right after the write answers 404): the entry keeps script AND the placement fields (pagefeather#1782)', async () => {
+  const { cf, env } = await connectedEnv();
+  const written = new Set();
+  const real = cf.fetchImpl;
+  const stale = async (url, init = {}) => {
+    const m = String(url).match(/\/storage\/kv\/namespaces\/[^/]+\/values\/([^?]+)/);
+    const key = m && decodeURIComponent(m[1]);
+    if (m && init.method === 'PUT') written.add(key);
+    if (m && (!init.method || init.method === 'GET') && written.has(key) && !key.startsWith('_db/')) return new Response(JSON.stringify({ success: false, errors: [{ code: 10009, message: 'key not found' }] }), { status: 404 });
+    return real(url, init);
+  };
+  const res = await call(post('/api/sites', { name: 'stalestore', tier: 'a', database: HD }), env, access(), { ...cf, fetchImpl: stale });
+  const r = await res.json();
+  assert(res.status === 200 && r.ok, JSON.stringify(r));
+  const entry = JSON.parse([...cf.kv].find(([k]) => k.endsWith('/wp-stalestore.acme.workers.dev'))[1]);
+  assert(typeof entry.script === 'string' && entry.script === 'site-stalestore', `no script in the entry: ${JSON.stringify(entry)}`);
+  assert(entry.database === HD && entry.tablePrefix === 'wp_stalestore_' && entry.placementRegion === 'azure:westus2', `placement fields: ${JSON.stringify(entry)}`);
+});
+
 await ok('add a Hyperdrive store: approach-A code, the connected Hyperdrive ID, a table prefix from the name, no SQLite class, its own cache, WooCommerce on', async () => {
   const { cf, env } = await connectedEnv();
   const res = await call(post('/api/sites', { name: 'big-shop', tier: 'a', database: HD, hyperdriveId: HD2 }), env, access(), cf);
