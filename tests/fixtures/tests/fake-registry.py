@@ -19,35 +19,33 @@ file <dir>/current (the token the site accepts), else 403 "forbidden". Each is l
 import http.server
 import json
 import os
-import re
 import sys
 
 D = sys.argv[1]
 
 
-HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
 FIXED = {"current", "pending", "pending_n", "scenario", "put.log", "put.body", "probe.log"}
 
 
-def safe_name(name):
-    """A state file is one of the fixed names, or entry.<host> with a host of letters, digits, hyphens and dots (no
-    empty label, so no ".." and no slash). Anything else never becomes a path."""
-    if name in FIXED:
-        return name
-    if name.startswith("entry.") and len(name) < 270 and HOST_RE.match(name[6:]):
-        return name
-    raise ValueError("bad state name")
+def entry_path(host):
+    """The path of entry.<host>, taken from the directory listing: the request's text is only compared with the names
+    that are there, never joined onto a path."""
+    for n in os.listdir(D):
+        if n == "entry." + host:
+            return os.path.join(D, n)
+    return None
 
 
 def rd(name, default=""):
     try:
-        return open(os.path.join(D, safe_name(name))).read()
-    except (OSError, ValueError):
+        return open(os.path.join(D, name)).read() if name in FIXED else default
+    except OSError:
         return default
 
 
 def wr(name, text):
-    with open(os.path.join(D, safe_name(name)), "w") as f:
+    assert name in FIXED
+    with open(os.path.join(D, name), "w") as f:
         f.write(text)
 
 
@@ -75,7 +73,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.send(200, {"success": True, "result": {"subdomain": "acme"}})
             if "/storage/kv/namespaces/" + "1" * 32 + "/values/" in p:
                 host = p.rsplit("/", 1)[1]
-                e = rd("entry." + host, None)
+                ep = entry_path(host)
+                e = open(ep).read() if ep else None
                 if e is None:
                     return self.send(404, {"success": False, "errors": [{"code": 10009, "message": "key not found"}]})
                 return self.send(200, e)
