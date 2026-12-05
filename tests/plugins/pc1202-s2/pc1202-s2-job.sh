@@ -375,6 +375,9 @@ brick_replace_b() {  # brick_replace_b <slug>: remove $SITE, read back every par
   local l=$O/remove-brick-$1.log
   ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || { log "CHECK: the bricked site $SITE could not be removed ($1): STOP"; return 47; }
   grep -q 'every part is gone' "$l" || { log "CHECK: the removal of $SITE does not read back every part gone ($1): STOP"; return 48; }
+  # RULING R2-WAIT (s2h4-b): Cloudflare refuses a same-name R2 bucket for 60 s after it was deleted (10073). The next add of this name waits until 75 s have passed since the removal FINISHED.
+  # A 10073 on a FIRST add (no removal before it) is not waited out: it stays a STOP.
+  rm_done=$(date +%s); while [ $(( $(date +%s) - rm_done )) -lt "${RB_COOLDOWN:-75}" ]; do sleep 1; done
   ADDED=${ADDED% $SITE}; B_ADDED=0; STORE_DONE=0
 }
 # END brick
@@ -408,7 +411,7 @@ for slug in $SLUGS; do
   if [ "$hx" = 4 ] && [ "$TIER" = a ]; then log "tier a: $slug left the site broken (exit 4): its row is kept and the tier STOPS (the store cannot be reloaded from the box)"; exit 4; fi
   if [ "$hx" = 4 ]; then
     log "plugin $slug left $SITE broken (exit 4): its row is kept, the site is thrown away and replaced"
-    echo "$slug: could not be shown as off on $SITE (breaks; the row carries deactivate fail, and site_left_broken only when the site was shown broken); the site was removed (read back gone) and the next bundle is a fresh site with the store reloaded." >> "$O/conditions.txt"
+    echo "$slug: could not be shown as off on $SITE (breaks; the row carries deactivate fail, and site_left_broken only when the site was shown broken); the site was removed (read back gone), the next add waited 75 s after the removal (Cloudflare refuses a same-name R2 bucket for 60 s, error 10073), and the next bundle is a fresh site with the store reloaded." >> "$O/conditions.txt"
     brick_mask || { log "CHECK: the secrets of $SITE cannot all be read before its removal ($slug): STOP"; exit 49; }
     brick_replace_b "$slug" || exit $?
     continue
