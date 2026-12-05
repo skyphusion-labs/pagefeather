@@ -910,6 +910,7 @@ jobs:
         run: |
           node deploy/onboard/tests/hyperdrive-test.mjs
           node deploy/onboard/tests/onboard-test.mjs
+          node deploy/onboard/tests/preflight-test.mjs
       - name: Licence tarballs are read from a local directory, and a missing one names the row (issue #604)
         # engine/tools/licenses-test.py: a fake archive and its pinned sha256, with no network; a
         # missing archive fails and names the row; an HTML 200 is not retried.

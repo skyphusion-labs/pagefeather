@@ -2,6 +2,7 @@
 // Onboarding Phase 1 (issue #240): PROVIDER choice -> a ready Hyperdrive config.
 //
 //   node deploy/onboard/onboard.mjs <provider> --name <config-name> [--out FILE] [--dry-run]
+//   node deploy/onboard/onboard.mjs planetscale --check     (preflight only: creates nothing, exit 0 only if all pass)
 //
 // provider is one of: planetscale (the default for a new site), azure (legacy), vultr,
 // external. The step sets up the
@@ -22,8 +23,9 @@ import { dirname, join } from 'node:path';
 import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, WP_SQL_MODE,
 } from './hyperdrive.mjs';
-import { cfFetch, opError } from '../provision/cf.mjs';
+import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
 import { sqlModeOk, providerCaps } from '../provision/provider-caps.mjs';
+import { preflight, formatReport } from './preflight.mjs';
 
 export const PROVIDERS = ['azure', 'planetscale', 'vultr', 'external'];
 
@@ -53,7 +55,7 @@ export const VULTR_SMALL_PLAN_PREFIX = 'vc2-1c';
 export function parseArgs(argv) {
   const [provider, ...rest] = argv;
   if (!provider || !PROVIDERS.includes(provider)) {
-    throw new Error(`usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run]; provider is one of: ${PROVIDERS.join(', ')}`);
+    throw new Error(`usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check]; provider is one of: ${PROVIDERS.join(', ')}`);
   }
   const opts = {};
   for (let i = 0; i < rest.length; i++) {
@@ -61,8 +63,11 @@ export function parseArgs(argv) {
     if (a === '--name') opts.name = rest[++i];
     else if (a === '--out') opts.out = rest[++i];
     else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--check') opts.check = true;
     else throw new Error(`unknown option: ${a} (secrets and provider params come from the environment, see README)`);
   }
+  if (opts.check && provider !== 'planetscale') throw new Error('--check is only for the planetscale provider');
+  if (opts.check && (opts.dryRun || opts.out)) throw new Error('--check runs the preflight only: do not combine it with --dry-run or --out');
   return { provider, opts };
 }
 
@@ -78,8 +83,8 @@ function requireEnv(env, keys, provider) {
 // A default shell runner: spawn a command, feed optional stdin, collect output.
 // Injected (io.run) so tests drive every provider path with no real CLI.
 export function makeRunner() {
-  return (cmd, args, { cwd, input } = {}) => new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  return (cmd, args, { cwd, input, env } = {}) => new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     p.stdout.on('data', (d) => { stdout += d; });
     p.stderr.on('data', (d) => { stderr += d; });
@@ -224,6 +229,11 @@ function planFor(provider, name, env) {
 // Orchestrate one onboarding. io: { env, run, fetchImpl, log, acct, token, name,
 // out, dryRun, mysqlTfDir }. Returns the Phase 2 contract object.
 export async function onboard(provider, io) {
+  // --check: the preflight alone. It creates nothing and needs no --name.
+  if (io.check) {
+    if (provider !== 'planetscale') throw new Error('--check is only for the planetscale provider');
+    return { check: true, ...(await preflight(io, { provider, scope: 'install' })) };
+  }
   const name = io.name;
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
@@ -233,6 +243,16 @@ export async function onboard(provider, io) {
     return { dryRun: true, ...planFor(provider, name, io.env) };
   }
 
+  // The Cloudflare token shape, once, before any request or provider step, on every provider path (a bad value makes
+  // fetch throw an error that quotes it). The message is fixed and never carries the value.
+  if (io.token && !cfTokenShapeOk(io.token)) throw new Error(BAD_TOKEN_SHAPE);
+
+  // The preflight runs BEFORE anything is created and reports every failure at once. skipPreflight is for tests.
+  if (provider === 'planetscale' && !io.skipPreflight) {
+    const rep = await preflight(io, { provider, scope: 'onboard' });
+    if (!rep.ok) throw new Error(`${formatReport(rep)}\n(run: node deploy/onboard/onboard.mjs planetscale --check, for the full list)`);
+    io.log('preflight: ok');
+  }
   if (!io.acct || !io.token) throw new Error('set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN');
   // The output file is checked BEFORE the first provider step: an existing file stops the run here, not after the
   // database, the admin login and the Hyperdrive config are made (their ids would be in the log only). The exclusive
@@ -291,6 +311,21 @@ async function finish(io, result) {
   return result;
 }
 
+// The text main prints for a failure. The message is ours or from a Cloudflare reply, and no request error carries a
+// header (cfFetch keeps only a safe code); as a last line, any secret value in the environment, and each piece of a
+// multi-line one, is removed from it, so a token cannot reach stderr by any path.
+export function describeError(e, env = {}) {
+  let m = String((e && e.message) || e);
+  const secrets = [env.CLOUDFLARE_API_TOKEN, env.PLANETSCALE_SERVICE_TOKEN, env.PLANETSCALE_SERVICE_TOKEN_ID];
+  for (const v of secrets) {
+    if (!v) continue;
+    for (const piece of [String(v), ...String(v).split(/[\r\n\0]+/)]) {
+      if (piece.trim().length >= 3) m = m.split(piece.trim()).join('[hidden]');
+    }
+  }
+  return m;
+}
+
 async function main() {
   const { provider, opts } = parseArgs(process.argv.slice(2));
   const env = process.env;
@@ -298,13 +333,17 @@ async function main() {
   const io = {
     env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
     acct: env.CLOUDFLARE_ACCOUNT_ID || env.ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
-    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun),
+    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun), check: Boolean(opts.check),
     mysqlTfDir: join(here, '..', 'mysql'),
   };
   const result = await onboard(provider, io);
+  if (result.check) {
+    console.log(formatReport(result));
+    process.exit(result.ok ? 0 : 1);
+  }
   console.log(JSON.stringify(result, null, 2));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main().catch((e) => { console.error('error:', e.message); process.exit(1); });
+  main().catch((e) => { console.error('error:', describeError(e, process.env)); process.exit(1); });
 }
