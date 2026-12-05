@@ -5,6 +5,7 @@
 // SECRETS: nothing here reads or returns a secret. The Cloudflare token goes to cfFetch only (a header); a request
 // error is reduced to a safe code. The accounts and organizations printed are names and ids, not credentials.
 import { cfFetch, cfTokenShapeOk, safeErrCode, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
+import { providerFromHost, normalizeHost } from '../provision/provider-caps.mjs';
 
 // PlanetScale region slug to a Cloudflare Worker placement (<cloud>:<region>), so the Worker runs next to the database.
 // Read 2026-12-05 from https://planetscale.com/docs/vitess/regions ("Available regions", each slug with its cloud
@@ -43,6 +44,18 @@ export function derivePlacement(region) {
     return { stop: `PlanetScale region ${JSON.stringify(slug.slice(0, 60))} is not in the placement table (deploy/onboard/derive.mjs, read 2026-12-05): set PLACEMENT yourself (for example aws:us-east-1), so the Worker runs next to the database` };
   }
   return { value: p };
+}
+
+// #1766: the placement of a PlanetScale DIRECT host `<region>.connect.psdb.cloud`: the region label through the same table.
+// Returns { value } for a host in the table; { stop } for a PlanetScale host whose region is not in it (the caller keeps
+// its own "PLACEMENT is required" message, and may add this reason); {} when the host is not a PlanetScale direct host
+// (nothing to derive, nothing to say). The anycast host `aws.connect.psdb.cloud` has no region in the table: a stop.
+export function placementFromHost(host) {
+  if (providerFromHost(host) !== 'planetscale') return {};
+  const h = normalizeHost(host);
+  const region = h.slice(0, h.length - '.connect.psdb.cloud'.length);
+  if (region.includes('.')) return {};
+  return derivePlacement(region);
 }
 
 // PlanetScale database names: the docs say lower case letters, digits and underscores

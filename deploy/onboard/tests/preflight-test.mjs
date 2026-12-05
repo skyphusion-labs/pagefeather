@@ -417,12 +417,12 @@ await ok('signature: a REAL planetscale run calls createDatabaseSignature exactl
   await onboard('planetscale', io);
   return sigCalls(f) === 1;
 });
-await ok('signature: the pass line and the README do not state "creates nothing" as fact; both say it is read from the vendor flow, not measured', async () => {
+await ok('signature: the pass line and the README say "creates nothing" is MEASURED and cite the measurement (#1742 comment 7442019038), not "read from the vendor flow"', async () => {
   const rep = await preflight(mkIo());
   const msg = find(rep, 'cf-signature').msg;
   const readme = await readFile(join(fileURLToPath(new URL('..', import.meta.url)), 'README.md'), 'utf8');
-  return msg.includes('signs a payload for a later create') && msg.includes('not measured') && !/answered \(creates nothing\)/.test(msg)
-    && readme.includes('read from the vendor flow, not measured') && !/it makes no database and no bill/.test(readme);
+  return msg.includes('signs a payload for a later create') && msg.includes('measured live') && msg.includes('7442019038') && !/not measured|vendor flow/.test(msg)
+    && readme.includes('is measured') && readme.includes('7442019038') && !/read from the vendor flow|not measured\)/.test(readme);
 });
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

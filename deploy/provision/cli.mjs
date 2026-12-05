@@ -26,6 +26,7 @@ import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScri
 import { updateSite, readSite } from './registry.mjs';
 import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
+import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 
@@ -128,8 +129,9 @@ export function parseArgs(argv) {
     if (hyperdriveSqlMode !== undefined && !sqlModeOk(hyperdriveSqlMode)) throw new Error(`--hyperdrive-sql-mode: ${sqlModeRefusal(hyperdriveSqlMode, 'the mode')} (e.g. ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION)`);
     // #1721: the database provider is one of a fixed set (provider-caps.mjs); it gives the sql_mode and the versions default.
     if (provider !== undefined && !providerCaps(provider)) throw new Error(`--provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
-    // #1063: where an approach A Worker runs, next to its database. REQUIRED for kind a; "none" places none on purpose.
-    if (kind === 'a' && placement === undefined) throw new Error('add --kind a needs --placement <aws|gcp|azure>:<region> (the database\'s region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)');
+    // #1063: where an approach A Worker runs, next to its database. REQUIRED for kind a ("none" places none on purpose), unless it
+    // can be derived (#1766): a PlanetScale Hyperdrive origin host `<region>.connect.psdb.cloud` gives it from the region table.
+    // That needs the Hyperdrive config's host, so the "required" refusal is in resolveCliKindA, before any create.
     if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
     if (kind !== 'a' && placement !== undefined) throw new Error('--placement is for --kind a only');
   }
@@ -567,9 +569,30 @@ export async function updateCommand(ctx, parsed, env, { out = console.log } = {}
 // origin host (an exact .connect.psdb.cloud suffix is PlanetScale). A PlanetScale Hyperdrive then needs no
 // --hyperdrive-sql-mode and gets the versions flag off, with no flag from the operator. A disagreement is refused.
 export async function resolveCliProvider(ctx, parsed, env) {
+  return (await readKindA(ctx, parsed, env)).provider;
+}
+async function readKindA(ctx, parsed, env) {
   const hd = await assertApproachAHyperdrive(ctx, parsed.hyperdrive);
   const stated = parsed.provider || env.HYPERDRIVE_PROVIDER || undefined;
-  try { return resolveProvider(stated, hd.host); } catch (e) { throw new Error(`add --kind a: ${e.message}`); }
+  let provider;
+  try { provider = resolveProvider(stated, hd.host); } catch (e) { throw new Error(`add --kind a: ${e.message}`); }
+  return { hd, stated, provider };
+}
+
+// #1722, #1766: what `add --kind a` works out from the Hyperdrive config (one read): the provider, and --placement when it was not
+// given and the origin host is a PlanetScale direct host whose region is in the table (deploy/onboard/derive.mjs). Each derived
+// value is told to `log` (stderr) before anything is created. A placement that cannot be derived stays REQUIRED, with the
+// message it always had (the reason is added for a PlanetScale host whose region is not in the table). Returns { provider, placement }.
+export async function resolveCliKindA(ctx, parsed, env, log = (m) => console.error(m)) {
+  const { hd, stated, provider } = await readKindA(ctx, parsed, env);
+  if (provider !== undefined && !stated) log(`derived: provider ${provider} (the Hyperdrive origin host is a PlanetScale host)`);
+  let placement = parsed.placement;
+  if (placement === undefined) {
+    const d = placementFromHost(hd.host);
+    if (d.value) { placement = d.value; log(`derived: --placement ${placement} (the PlanetScale region of the Hyperdrive origin host)`); }
+    else throw new Error(`add --kind a needs --placement <aws|gcp|azure>:<region> (the database's region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)${d.stop ? `; ${d.stop}` : ''}`);
+  }
+  return { provider, placement };
 }
 
 async function main() {
@@ -584,7 +607,7 @@ async function main() {
   if (parsed.cmd === 'remove') { await removeCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'update') { await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
-  if (parsed.kind === 'a') parsed.provider = await resolveCliProvider(ctx, parsed, env); // #1722
+  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
   const cfg = await buildCfg(parsed, env);
   const r = await provisionSite(ctx, cfg);
   console.log(JSON.stringify({ provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname }, null, 2));
