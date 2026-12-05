@@ -22,7 +22,10 @@
 # HYPERDRIVE_SQL_MODE (variant a on a strict MySQL such as PlanetScale: the
 # sql_mode each statement carries, e.g.
 # ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; see
-# spikes/b2-wordpress/php/hyperdrive-sql-mode.php. Unset: no change),
+# spikes/b2-wordpress/php/hyperdrive-sql-mode.php. Unset: no change; a comma list of the
+# allowed mode names, deploy/provision/provider-caps.mjs),
+# HYPERDRIVE_PROVIDER (variant a: planetscale, azure, vultr or external; planetscale
+# derives HYPERDRIVE_SQL_MODE and turns OBJECT_CACHE_VERSIONS off, #1721),
 # WOO_EXTRAS=off (every variant's Worker config): the b2 mu-plugin forces
 # WooCommerce order attribution, usage tracking, marketplace suggestions and
 # remote logging off. Unset leaves WooCommerce's defaults. Analytics stays on.
@@ -77,7 +80,7 @@
 # `wrangler deploy --dry-run` and deploys nothing. .github/workflows/deploy-workers.yml runs it for
 # the sites in deploy/live-sites/.
 set -euo pipefail
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P) # physical, as deploy/wfp/lib.sh: a symlinked checkout path is the same tree
 TF="$ROOT/deploy/terraform"
 APP="$ROOT/spikes/b2-wordpress"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"
@@ -110,9 +113,13 @@ if [ "$CODE_ONLY" = 1 ]; then
 elif [ "$DRY_RUN" = 1 ]; then
   echo "DRY_RUN=1 is for CODE_ONLY=1 only" >&2; exit 2
 fi
-if [ -n "${HYPERDRIVE_SQL_MODE+x}" ]; then
-  [ "$VARIANT" = a ] || { echo "HYPERDRIVE_SQL_MODE is for variant a only" >&2; exit 2; }
-  [[ "$HYPERDRIVE_SQL_MODE" =~ ^[A-Za-z_,]*$ ]] || { echo "HYPERDRIVE_SQL_MODE: mode names and commas only" >&2; exit 2; }
+if [ -n "${HYPERDRIVE_SQL_MODE+x}" ] || [ -n "${HYPERDRIVE_PROVIDER:-}" ]; then
+  [ "$VARIANT" = a ] || { echo "HYPERDRIVE_SQL_MODE and HYPERDRIVE_PROVIDER are for variant a only" >&2; exit 2; }
+  # #1721: one allowlist of sql_mode names and one provider table (deploy/provision/provider-caps.mjs), the same ones
+  # deploy/wfp and aVars read. HYPERDRIVE_PROVIDER=planetscale derives the mode and turns OBJECT_CACHE_VERSIONS off.
+  # shellcheck source=SCRIPTDIR/lib/provider.sh
+  . "$ROOT/deploy/lib/provider.sh"
+  provider_apply a || exit 2
 fi
 # The #394 admin fixes for variant a, and the engine pair (deploy/a-settings.sh): checked here,
 # before any Terraform, build or deploy step.

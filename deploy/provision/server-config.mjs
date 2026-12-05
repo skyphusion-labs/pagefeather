@@ -11,6 +11,7 @@
 import { SITE_NAME_RE, assertValidName, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlResourceCreateOps, bDosqlSecrets, mediaBucketName, aBindings, ocKvNamespaceName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { cfFetch } from './cf.mjs';
+import { sqlModeOk } from './provider-caps.mjs';
 
 // ---- 1. Caller auth (operator baseline) --------------------------------------
 // A shared operator secret in env.PROVISION_AUTH, sent as `Authorization:
@@ -423,8 +424,8 @@ export function parseOperatorApproachA(body, name) {
 
   let hyperdriveSqlMode;
   if (body.hyperdriveSqlMode !== undefined && body.hyperdriveSqlMode !== null && body.hyperdriveSqlMode !== '') {
-    if (typeof body.hyperdriveSqlMode !== 'string' || !/^[A-Za-z_,]*$/.test(body.hyperdriveSqlMode)) {
-      throw new BadRequest('hyperdriveSqlMode must match [A-Za-z_,]*');
+    if (!sqlModeOk(body.hyperdriveSqlMode)) {
+      throw new BadRequest('hyperdriveSqlMode must be a comma list of allowed sql_mode names');
     }
     hyperdriveSqlMode = body.hyperdriveSqlMode;
   }

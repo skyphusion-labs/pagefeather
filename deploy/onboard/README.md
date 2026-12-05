@@ -18,8 +18,11 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
 - `<provider>`: `planetscale`, `azure`, `vultr`, or `external`. A new site uses `planetscale` (ps1204, #1707). `azure` is legacy: only the pc1202 conformance run still uses it, until #1705.
 - `--name`: the Hyperdrive config name (lower case, digits, hyphens, 1 to 40).
   May also be given as `ONBOARD_NAME`.
-- `--out FILE`: also write `HYPERDRIVE_ID=...` and `SQL_MODE=...` to FILE (0600),
-  for Phase 2 to source. May also be given as `ONBOARD_OUT`.
+- `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...` and `PROVIDER=...` to FILE, for Phase 2
+  (`deploy/wfp/site add`, `ONBOARD_ENV=FILE`) to READ. May also be given as `ONBOARD_OUT`. The file holds
+  no secret. It is made with exclusive create (an existing file, a symlink or a path that is not a regular file is
+  refused) and mode 600 from the first byte, and each value is checked as it is written. Phase 2 PARSES it
+  (`deploy/wfp/adopt_env.py`); never `source` it. Delete it after `site add`. The name `onboard.env` is in `.gitignore`.
 - `--dry-run`: print the plan (no secrets, no API calls, no spend) and exit.
 
 Output on stdout is one JSON object. Progress goes to stderr. No secret value is
@@ -41,6 +44,9 @@ Every run prints, and `--out` stores:
 - `HYPERDRIVE_ID`: the Hyperdrive config id.
 - `SQL_MODE`: `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` for
   `planetscale`, EMPTY for the others.
+- `PROVIDER` (in the `--out` file): the provider name. Phase 2 derives from it, in one table
+  (`deploy/provision/provider-caps.mjs`): the mode above, and `OBJECT_CACHE_VERSIONS=0` for `planetscale`
+  (Vitess has no triggers; with the flag on, no page is edge-cached).
 
 `SQL_MODE`, when set, is what Phase 2 passes as `HYPERDRIVE_SQL_MODE` so each
 statement carries the mode on a strict server that will not keep a session `SET`
@@ -98,8 +104,9 @@ one database between sites with table prefixes.
 CF-billed PlanetScale (Vitess MySQL, one Cloudflare bill). The step asks
 Cloudflare for a database signature, pipes it to `pscale database create
 --cloudflare-billing`, makes a branch password, and creates a Hyperdrive config
-to the DIRECT region host. `pscale` must be authenticated first (`pscale auth
-login`). This backend REQUIRES `SQL_MODE` (Vitess is strict).
+to the DIRECT region host. The branch password is made with `--role admin`, passed by name (WordPress runs DDL, and only
+admin may on PlanetScale; an admin login can drop the database's tables). It goes to Hyperdrive and is on no disk.
+`pscale` must be authenticated first (`pscale auth login`). This backend REQUIRES `SQL_MODE` (Vitess is strict).
 
     PSCALE_ORG, PS_DB_NAME                 required
     PS_REGION           default us-east (AWS us-east-1; was us-west before ps1204)
@@ -114,9 +121,10 @@ region slug `us-east`, `PS-10` (measured by the lead, 2026-12-04).
 Vitess schema-propagation lag: a WordPress install or plugin activation may need
 a re-run.
 
-    node deploy/onboard/onboard.mjs planetscale --name wp-a2 --out build/a2.env
+    node deploy/onboard/onboard.mjs planetscale --name wp-a2 --out build/a2.onboard.env
 
-Then add the site with `MYSQL_HOST=us-east.connect.psdb.cloud` and `PLACEMENT=aws:us-east-1`. The
+Then add the site by ADOPTING the config this step made: `ONBOARD_ENV=build/a2.onboard.env PLACEMENT=aws:us-east-1 KIND=a
+deploy/wfp/site add <name>`. No `MYSQL_USER` or `MYSQL_PASSWORD` is needed: the login stays inside Hyperdrive. The
 steps are in [docs/guide/onboarding.md](../../docs/guide/onboarding.md#planetscale-for-a-new-site).
 
 ### vultr

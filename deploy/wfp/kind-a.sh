@@ -4,7 +4,10 @@
 #
 # What a kind a site adds to a b-dosql site's parts (site add makes them, site remove reads each back gone):
 #   the Hyperdrive config wp-wfp-<name>   query caching OFF; made through the API (hd_create), never Terraform,
-#                                         so the database password goes to Hyperdrive and is in no state file
+#                                         so the database password goes to Hyperdrive and is in no state file.
+#                                         OR (#1721, R1) the config deploy/onboard already made, ADOPTED by its id
+#                                         (a_adopt_resolve): site add makes none, needs no database login, and site
+#                                         remove deletes it by the id the workspace records
 #   the KV namespace wp-wfp-<name>-oc     the object cache (#666), in the site workspace (terraform/site)
 # The database itself is the owner's: deploy/wfp never makes, changes or drops it.
 #
@@ -66,9 +69,20 @@ hd_find() {
   printf '%s' "$ids"; [ -z "$ids" ] || echo
 }
 # hd_state <site>: yes, no or unknown, for site_footprint.
+# #1721: a config the site ADOPTED is not named wp-wfp-<site>, so it is also read by the id the run or the workspace
+# records (SITE_HD_ID on an add, REC_HD_ID after site_vars).
 hd_state() {
-  local id; id=$(hd_find "$1" 2>/dev/null) || { echo unknown; return 0; }
-  if [ -n "$id" ]; then echo yes; else echo no; fi
+  local id rid="" c
+  id=$(hd_find "$1" 2>/dev/null) || { echo unknown; return 0; }
+  if [ -n "$id" ]; then echo yes; return 0; fi
+  [ "${REC_SITE:-}" != "$1" ] || rid=${REC_HD_ID:-}
+  [ -n "$rid" ] || rid=${SITE_HD_ID:-}
+  if [[ "$rid" =~ ^[0-9a-f]{32}$ ]]; then
+    c=$(api_code GET "/hyperdrive/configs/$rid")
+    case "$c" in 200) echo yes ;; 404) echo no ;; *) echo unknown ;; esac
+    return 0
+  fi
+  echo no
 }
 # oc_kv_state <site>: yes, no or unknown: the KV namespace wp-wfp-<site>-oc, by its title.
 oc_kv_state() {
@@ -92,7 +106,11 @@ a_inputs_check() {
   local v
   # #1364: before the database checks, so a bad bound stops the add before any step.
   ( . "$WFP/../db-query-timeout.sh" && db_query_timeout_check ) || return 2
-  for v in MYSQL_HOST MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD; do
+  # #1721: an ADOPTED config (a_adopt_resolve) carries the database login inside Hyperdrive, so no MYSQL_USER or
+  # MYSQL_PASSWORD is needed; the host, database and user are read back from the config.
+  local need="MYSQL_HOST MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD"
+  [ -z "${ADOPT_HD_ID:-}" ] || need="MYSQL_HOST MYSQL_DATABASE MYSQL_USER"
+  for v in $need; do
     [ -n "${!v:-}" ] || { echo "KIND=a needs $v (the owner's MySQL database)" >&2; return 2; }
   done
   [[ "$MYSQL_HOST" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || { echo "MYSQL_HOST must be a host name" >&2; return 2; }
@@ -136,7 +154,8 @@ print(i)') || { echo "site $s: the Hyperdrive config was NOT made (HTTP $code; t
   hd_readback "$s" "$id" || return 1
   printf '%s\n' "$id"
 }
-# hd_readback <site> <id>: the config is there, under the site's name, MySQL, with caching off.
+# hd_readback <site> <id> [adopted]: the config is there, under the site's name, MySQL, with caching off. An ADOPTED
+# config keeps the name onboard gave it (#1721): the name is not judged, the scheme and caching are.
 hd_readback() {
   local out code
   out=$(api GET "/hyperdrive/configs/$2") || return 1
@@ -144,9 +163,10 @@ hd_readback() {
   [ "$code" = 200 ] || { echo "site $1: Hyperdrive config $2 does not read back (HTTP $code)" >&2; return 1; }
   printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
 r = json.load(sys.stdin).get("result") or {}
-ok = r.get("name") == sys.argv[1] and (r.get("origin") or {}).get("scheme") == "mysql" and (r.get("caching") or {}).get("disabled") is True
-sys.exit(0 if ok else 1)' "$(hd_name "$1")" || { echo "site $1: Hyperdrive config $2 reads back with another name, scheme or caching on" >&2; return 1; }
-  echo "  Hyperdrive config $(hd_name "$1") ($2): MySQL, query caching off (read back)" >&2
+ok = (sys.argv[2] == "adopted" or r.get("name") == sys.argv[1]) and (r.get("origin") or {}).get("scheme") == "mysql" and (r.get("caching") or {}).get("disabled") is True
+sys.exit(0 if ok else 1)' "$(hd_name "$1")" "${3:-}" || { echo "site $1: Hyperdrive config $2 reads back with another name, scheme or caching on" >&2; return 1; }
+  if [ "${3:-}" = adopted ]; then echo "  Hyperdrive config $2 (adopted, made by deploy/onboard): MySQL, query caching off (read back)" >&2
+  else echo "  Hyperdrive config $(hd_name "$1") ($2): MySQL, query caching off (read back)" >&2; fi
 }
 # hd_delete <site>: delete the site's config (found by name, so a config left by a failed add goes too), then
 # read it back 404. Nothing to delete is fine.
@@ -158,14 +178,99 @@ hd_skip_b() {
   [ "${SITE_B_KNOWN:-0}" = 1 ] || return 1
   [ "$(api_code GET "/hyperdrive/configs?per_page=1")" = 403 ]
 }
+# #1721: a config the site ADOPTED (the one deploy/onboard made) is not named wp-wfp-<site>. It is deleted by the id the
+# workspace records (REC_HD_ID, lib.sh site_vars), as well as the one found by name; each is read back gone.
 hd_delete() {
-  local s=$1 id code
+  local s=$1 id rid="" ids code n=0 d
   if hd_skip_b; then echo "  Hyperdrive config $(hd_name "$s"): not read (b-dosql site, none by design; the token has no Hyperdrive Read)"; return 0; fi
   id=$(hd_find "$s") || { echo "  the Hyperdrive config list cannot be read: stopping" >&2; return 1; }
-  [ -n "$id" ] || { echo "  Hyperdrive config $(hd_name "$s"): none"; return 0; }
-  code=$(api_code DELETE "/hyperdrive/configs/$id")
-  case "$code" in 200|404) ;; *) echo "  Hyperdrive config $(hd_name "$s") ($id): the delete answered HTTP $code: stopping" >&2; return 1 ;; esac
-  gone "Hyperdrive config $(hd_name "$s") ($id)" "/hyperdrive/configs/$id"
+  [ "${REC_SITE:-}" != "$s" ] || rid=${REC_HD_ID:-}
+  [[ "$rid" =~ ^[0-9a-f]{32}$ ]] || rid=""
+  ids=$id
+  [ -z "$rid" ] || [ "$rid" = "$id" ] || ids=${ids:+$ids$'\n'}$rid
+  [ -n "$ids" ] || { echo "  Hyperdrive config $(hd_name "$s"): none"; return 0; }
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    code=$(api_code DELETE "/hyperdrive/configs/$d")
+    case "$code" in 200|404) ;; *) echo "  Hyperdrive config $d (site $s): the delete answered HTTP $code: stopping" >&2; return 1 ;; esac
+    gone "Hyperdrive config $d (site $s)" "/hyperdrive/configs/$d" || return 1
+    n=$((n + 1))
+  done <<< "$ids"
+}
+
+# a_adopt_resolve <site>: R1 (#1721). Before a_inputs_check. When HYPERDRIVE_ID is in the environment, or ONBOARD_ENV names
+# the file deploy/onboard wrote (--out), the site ADOPTS that Hyperdrive config: site add makes none, and needs no
+# MYSQL_USER or MYSQL_PASSWORD (the admin login lives only inside Hyperdrive, on no disk). The file is PARSED
+# (adopt_env.py: known keys, each value checked, never sourced). Sets ADOPT_HD_ID, and from the file or the config:
+# HYPERDRIVE_SQL_MODE and HYPERDRIVE_PROVIDER (unless the run set them; a different value is refused), then MYSQL_HOST,
+# MYSQL_PORT, MYSQL_DATABASE and MYSQL_USER, read back from the config (non-secret; Cloudflare never returns the
+# password). The config must be MySQL with query caching off. Without either input: nothing, the old MYSQL_* path.
+a_adopt_resolve() {
+  local lines k v out code parsed f_mode="" f_prov="" have_mode=0 have_prov=0 cname=""
+  ADOPT_HD_ID=""
+  [ -n "${ONBOARD_ENV:-}" ] || [ -n "${HYPERDRIVE_ID:-}" ] || return 0
+  # The login is not needed and not wanted in any child (every call below, the build, wrangler, Terraform): it goes
+  # out of this run first, before the first request.
+  if [ -n "${MYSQL_PASSWORD:-}" ]; then unset MYSQL_PASSWORD; echo "  adopt: MYSQL_PASSWORD is not used (the adopted config holds the login) and is removed from this run"; fi
+  lines=$(python3 -I "$WFP/adopt_env.py" "${ONBOARD_ENV:-}") || return 2
+  while read -r k v; do
+    case "$k" in
+      HYPERDRIVE_ID) ADOPT_HD_ID=$v ;;
+      SQL_MODE) f_mode=$v; have_mode=1 ;;
+      PROVIDER) f_prov=$v; have_prov=1 ;;
+    esac
+  done <<< "$lines"
+  [[ "$ADOPT_HD_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "adopt: no valid HYPERDRIVE_ID" >&2; ADOPT_HD_ID=""; return 2; }
+  if [ "$have_prov" = 1 ]; then
+    if [ -n "${HYPERDRIVE_PROVIDER:-}" ] && [ "$HYPERDRIVE_PROVIDER" != "$f_prov" ]; then
+      echo "adopt: HYPERDRIVE_PROVIDER in the environment differs from PROVIDER in the onboard file; refused" >&2; ADOPT_HD_ID=""; return 2
+    fi
+    HYPERDRIVE_PROVIDER=$f_prov; export HYPERDRIVE_PROVIDER
+  fi
+  if [ "$have_mode" = 1 ] && [ -n "$f_mode" ]; then
+    if [ -n "${HYPERDRIVE_SQL_MODE:-}" ] && [ "$HYPERDRIVE_SQL_MODE" != "$f_mode" ]; then
+      echo "adopt: HYPERDRIVE_SQL_MODE in the environment differs from SQL_MODE in the onboard file; refused" >&2; ADOPT_HD_ID=""; return 2
+    fi
+    HYPERDRIVE_SQL_MODE=$f_mode; export HYPERDRIVE_SQL_MODE
+    # A mode with no provider would leave OBJECT_CACHE_VERSIONS on: say which input is missing.
+    [ -n "${HYPERDRIVE_PROVIDER:-}" ] || { echo "adopt: the onboard file has SQL_MODE but no PROVIDER (an older onboard): set HYPERDRIVE_PROVIDER (planetscale), so OBJECT_CACHE_VERSIONS is derived" >&2; ADOPT_HD_ID=""; return 2; }
+  fi
+  out=$(api GET "/hyperdrive/configs/$ADOPT_HD_ID") || { ADOPT_HD_ID=""; return 2; }
+  code=${out##*$'\n'}
+  [ "$code" = 200 ] || { echo "adopt: Hyperdrive config $ADOPT_HD_ID does not read (HTTP $code); nothing was changed" >&2; ADOPT_HD_ID=""; return 2; }
+  parsed=$(printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, re, sys
+r = json.load(sys.stdin).get("result") or {}
+o = r.get("origin") or {}
+if o.get("scheme") != "mysql" or (r.get("caching") or {}).get("disabled") is not True:
+    sys.exit(1)
+for k, v in (("HOST", o.get("host")), ("DATABASE", o.get("database")), ("USER", o.get("user")), ("PORT", o.get("port") or 3306)):
+    if not isinstance(v, (str, int)) or isinstance(v, bool) or "\n" in str(v) or " " in str(v):
+        sys.exit(1)
+    print(k, v)
+n = r.get("name")
+print("NAME", n if isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", n) else "?")') || { echo "adopt: Hyperdrive config $ADOPT_HD_ID is not a MySQL config with query caching off, or has no host, database and user; nothing was changed" >&2; ADOPT_HD_ID=""; return 2; }
+  while read -r k v; do
+    case "$k" in
+      HOST) a_adopt_take MYSQL_HOST "$v" || return 2 ;;
+      DATABASE) a_adopt_take MYSQL_DATABASE "$v" || return 2 ;;
+      USER) a_adopt_take MYSQL_USER "$v" || return 2 ;;
+      PORT) a_adopt_take MYSQL_PORT "$v" || return 2 ;;
+      NAME) cname=$v ;;
+    esac
+  done <<< "$parsed"
+  # N7: a config named wp-wfp-<site> belongs to the site of that name (a remove finds and deletes it by that name).
+  # Adopting one that belongs to ANOTHER site would let this site's remove delete that site's database config.
+  case "$cname" in
+    wp-wfp-*) [ "$cname" = "$(hd_name "${1:-}")" ] || { echo "adopt: Hyperdrive config $ADOPT_HD_ID is named $cname, which belongs to another site; refused" >&2; ADOPT_HD_ID=""; return 2; } ;;
+  esac
+  echo "  adopt: Hyperdrive config $ADOPT_HD_ID (MySQL, query caching off, read back): host ${MYSQL_HOST}, database ${MYSQL_DATABASE}"
+}
+# a_adopt_take <var> <value>: set the variable from the config, or refuse when the run set a different one.
+a_adopt_take() {
+  if [ -n "${!1:-}" ] && [ "${!1}" != "$2" ]; then
+    echo "adopt: $1 in the environment differs from the adopted config's value; refused" >&2; ADOPT_HD_ID=""; return 1
+  fi
+  printf -v "$1" '%s' "$2"; export "${1?}"
 }
 
 # kind_a_grants_check <origin> <token>: the grants guard (#1545). GET /_sqlimport?grants=1 answers, through the site's

@@ -7,3 +7,7 @@ gen/
 
 # The CodeQL c-cpp build tree (engine/opcache/codeql-build.sh, #608)
 codeql-build/
+
+# The onboard contract file (deploy/onboard --out): no secret, but it never belongs in a commit (#1721)
+onboard.env
+*.onboard.env

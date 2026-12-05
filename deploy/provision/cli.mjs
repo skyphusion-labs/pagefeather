@@ -24,6 +24,7 @@ import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
 import { updateSite, readSite } from './registry.mjs';
+import { sqlModeOk, sqlModeRefusal, providerCaps, PROVIDER_NAMES } from './provider-caps.mjs';
 import { PLACEMENT_REGION_RE } from './server-config.mjs';
 
 // genSecret lives in shared.mjs (the Worker uses it too); re-export so the CLI
@@ -96,12 +97,13 @@ export function parseArgs(argv) {
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
     throw new Error('usage: site add --kind wp|a <name> ... | site list | site remove <name> [--delete-data] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
   }
-  let kind, name, hyperdrive, hyperdriveSqlMode, placement, deleteData = false, noEntry = false, compatDate, compatFlags;
+  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, compatDate, compatFlags;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--kind') kind = rest[++i];
     else if (a === '--hyperdrive') hyperdrive = rest[++i];
     else if (a === '--hyperdrive-sql-mode') hyperdriveSqlMode = rest[++i];
+    else if (a === '--provider') provider = rest[++i];
     else if (a === '--placement') placement = rest[++i];
     else if (cmd === 'update' && a === '--compat-date') compatDate = rest[++i];
     else if (cmd === 'update' && a === '--compat-flags') compatFlags = rest[++i];
@@ -121,7 +123,9 @@ export function parseArgs(argv) {
     if (kind === 'a' && !hyperdrive) throw new Error('add --kind a needs --hyperdrive <HYPERDRIVE_ID> (the Hyperdrive config id from onboarding)');
     // HYPERDRIVE_SQL_MODE, when given, must be the charset index.js will emit
     // (a per-statement sql_mode relax for strict backends; fail early on a typo).
-    if (hyperdriveSqlMode !== undefined && !/^[A-Za-z_,]*$/.test(hyperdriveSqlMode)) throw new Error('--hyperdrive-sql-mode must match [A-Za-z_,]* (e.g. ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION)');
+    if (hyperdriveSqlMode !== undefined && !sqlModeOk(hyperdriveSqlMode)) throw new Error(`--hyperdrive-sql-mode: ${sqlModeRefusal(hyperdriveSqlMode, 'the mode')} (e.g. ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION)`);
+    // #1721: the database provider is one of a fixed set (provider-caps.mjs); it gives the sql_mode and the versions default.
+    if (provider !== undefined && !providerCaps(provider)) throw new Error(`--provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
     // #1063: where an approach A Worker runs, next to its database. REQUIRED for kind a; "none" places none on purpose.
     if (kind === 'a' && placement === undefined) throw new Error('add --kind a needs --placement <aws|gcp|azure>:<region> (the database\'s region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)');
     if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
@@ -140,7 +144,7 @@ export function parseArgs(argv) {
     if (compatFlags !== undefined) compatFlags = assertCompatFlags(compatFlags);
     return { cmd, name, placement, compatDate, compatFlags };
   }
-  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, placement };
+  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, provider, placement };
 }
 
 // site hostname add|status (#248). Pure arg parse; the ops call is in
@@ -337,6 +341,7 @@ async function buildCfg(parsed, env) {
         siteTitle: env.SITE_TITLE || undefined,
         tablePrefix: env.WP_TABLE_PREFIX || 'wp_',
         hyperdriveSqlMode: parsed.hyperdriveSqlMode || env.HYPERDRIVE_SQL_MODE || undefined,
+        provider: parsed.provider || env.HYPERDRIVE_PROVIDER || undefined, // #1721
         mailFrom: env.WP_MAIL_FROM,
         mailFromName: env.WP_MAIL_FROM_NAME,
         extra: JSON.parse(env.WP_BINDINGS || '[]'),

@@ -1,0 +1,340 @@
+#!/bin/bash
+# #1721: the provider settings of a kind a site (HYPERDRIVE_SQL_MODE, OBJECT_CACHE_VERSIONS, HYPERDRIVE_PROVIDER) are
+# recorded and kept by a plain `site update`; one table and one sql_mode allowlist on every door; a recorded value is
+# checked before it is used and again at the line that renders it; the onboard Hyperdrive config is adopted (R1).
+# Offline: no Cloudflare call, no account, no database. The API is a stub where a function calls it.
+#   bash deploy/wfp/tests/provider-settings-test.sh
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd); WFP=$(cd "$HERE/.." && pwd); ROOT=$(cd "$WFP/../.." && pwd)
+SS="$WFP/site_settings.py"; CAPS="$ROOT/deploy/provision/provider-caps-cli.mjs"
+T=$(mktemp -d "${TMPDIR:-/tmp}/provider-settings-test.XXXXXX"); trap 'rm -rf "${T:?}"' EXIT
+fails=0
+ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
+PS_MODE=ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+ID=0123456789abcdef0123456789abcdef; ID2=fedcba9876543210fedcba9876543210
+CANARY=Cnry-5ecret-pw-7731
+
+echo "1. the table and the allowlist (provider-caps.mjs, the one source)"
+ok "planetscale: the mode is WP_SQL_MODE and it has no triggers" "$([ "$(node "$CAPS" mode-for planetscale)" = "mode:$PS_MODE" ] && [ "$(node "$CAPS" triggers planetscale)" = 0 ] && echo 1 || echo 0)"
+ok "azure: no mode, triggers on" "$([ "$(node "$CAPS" mode-for azure)" = "mode:" ] && [ "$(node "$CAPS" triggers azure)" = 1 ] && echo 1 || echo 0)"
+for p in constructor __proto__ toString PlanetScale planetscale\  '' hasOwnProperty; do
+  node "$CAPS" check-provider "$p" 2>/dev/null; rc=$?
+  ok "provider '$p' is refused (exit $rc), never a default" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
+done
+ok "the PlanetScale mode passes the allowlist (the word mode-ok, not only exit 0)" "$([ "$(node "$CAPS" check-mode "$PS_MODE" 2>/dev/null)" = mode-ok ] && echo 1 || echo 0)"
+ok "a list of other allowed names passes" "$([ "$(node "$CAPS" check-mode "STRICT_TRANS_TABLES,NO_ZERO_DATE" 2>/dev/null)" = mode-ok ] && echo 1 || echo 0)"
+for m in NO_BACKSLASH_ESCAPES ANSI_QUOTES PIPES_AS_CONCAT ANSI IGNORE_SPACE "NO_ENGINE_SUBSTITUTION,NO_BACKSLASH_ESCAPES" "NO_ENGINE_SUBSTITUTION,ANSI_QUOTES" \
+  "A'B" 'A"B' "NO_ENGINE_SUBSTITUTION NO_ZERO_DATE" "no_engine_substitution" "NO_ENGINE_SUBSTITUTION,,NO_ZERO_DATE" "NO_ENGINE_SUBSTITUTION," "NO_ZERO_DATE,NO_ZERO_DATE" $'NO_ZERO_DATE\nANSI_QUOTES' $'NO_ZERO_DATE\n'; do
+  node "$CAPS" check-mode "$m" 2>/dev/null; rc=$?
+  ok "mode $(printf '%q' "$m") is refused (exit $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
+done
+# A reachable world where the OLD check passes and this one refuses: the old character class took these three.
+for m in NO_BACKSLASH_ESCAPES ANSI_QUOTES PIPES_AS_CONCAT; do
+  ok "the old [A-Za-z_,]* class passed $m (the gap the allowlist closes)" "$([[ "$m" =~ ^[A-Za-z_,]*$ ]] && echo 1 || echo 0)"
+done
+
+echo "2. the record: a plain update keeps the provider settings; this run's value wins; DROP_SETTINGS drops one"
+envrun() { env -i PATH="$PATH" "$@"; }
+envrun HYPERDRIVE_PROVIDER=planetscale HYPERDRIVE_SQL_MODE="$PS_MODE" OBJECT_CACHE_VERSIONS=0 MYSQL_PASSWORD="$CANARY" python3 -I "$SS" env-json > "$T/rec.json"; rc=$?
+ok "env-json records the three, exit $rc" "$(python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1]))["settings"]; sys.exit(0 if s.get("HYPERDRIVE_PROVIDER")=="planetscale" and s.get("HYPERDRIVE_SQL_MODE")==sys.argv[2] and s.get("OBJECT_CACHE_VERSIONS")=="0" else 1)' "$T/rec.json" "$PS_MODE" && echo 1 || echo 0)"
+ok "CANARY: the login is not in the record (names and values)" "$(grep -q "$CANARY" "$T/rec.json" && echo 0 || ! grep -q MYSQL_PASSWORD "$T/rec.json" && echo 1 || echo 0)"
+merge() { envrun "$@" python3 -I "$SS" merge "$T/rec.json" > "$T/m.out" 2> "$T/m.err"; echo $? > "$T/m.rc"; }
+merge
+ok "a plain update (no env) exports all three from the record, exit $(cat "$T/m.rc")" "$([ "$(cat "$T/m.rc")" = 0 ] && grep -q "export HYPERDRIVE_SQL_MODE=$PS_MODE" "$T/m.out" && grep -q 'export OBJECT_CACHE_VERSIONS=0' "$T/m.out" && grep -q 'export HYPERDRIVE_PROVIDER=planetscale' "$T/m.out" && echo 1 || echo 0)"
+merge HYPERDRIVE_SQL_MODE=STRICT_TRANS_TABLES
+ok "this run's mode replaces the recorded one" "$([ "$(cat "$T/m.rc")" = 0 ] && grep -q 'HYPERDRIVE_SQL_MODE is set by this run (it replaces' "$T/m.err" && ! grep -q 'export HYPERDRIVE_SQL_MODE' "$T/m.out" && echo 1 || echo 0)"
+merge DROP_SETTINGS=HYPERDRIVE_SQL_MODE
+ok "DROP_SETTINGS=HYPERDRIVE_SQL_MODE drops it on purpose (an empty export), the others stay" "$([ "$(cat "$T/m.rc")" = 0 ] && grep -q "export HYPERDRIVE_SQL_MODE=''" "$T/m.out" && grep -q 'export OBJECT_CACHE_VERSIONS=0' "$T/m.out" && echo 1 || echo 0)"
+# the round trip: merge, export, env-json again, the record is the same
+out=$(envrun python3 -I "$SS" merge "$T/rec.json" 2>/dev/null)
+envrun bash -c 'eval "$1"; exec python3 -I "$2" env-json' _ "$out" "$SS" > "$T/rec2.json"
+ok "after a plain update the record is unchanged (keep, then record)" "$(cmp -s "$T/rec.json" "$T/rec2.json" && echo 1 || echo 0)"
+
+echo "3. a recorded value is input: one that fails the check stops the update and names the key"
+bad() { # bad <label> <key> <json value>
+  printf '{"v":1,"settings":{%s:%s},"secrets":[]}' "\"$2\"" "$3" > "$T/bad.json"
+  envrun python3 -I "$SS" merge "$T/bad.json" > "$T/b.out" 2> "$T/b.err"; rc=$?
+  ok "$1: refused (exit $rc), the key is named, the value is not echoed" "$([ "$rc" = 7 ] && grep -q "recorded $2 is not a valid value" "$T/b.err" && ! grep -q 'export' "$T/b.out" && echo 1 || echo 0)"
+}
+bad "recorded NO_BACKSLASH_ESCAPES" HYPERDRIVE_SQL_MODE '"NO_BACKSLASH_ESCAPES"'
+bad "recorded ANSI_QUOTES in a list" HYPERDRIVE_SQL_MODE '"NO_ENGINE_SUBSTITUTION,ANSI_QUOTES"'
+bad "recorded mode with a quote" HYPERDRIVE_SQL_MODE '"A\"B"'
+bad "recorded mode with a newline" HYPERDRIVE_SQL_MODE '"NO_ZERO_DATE\nANSI_QUOTES"'
+bad "recorded provider __proto__" HYPERDRIVE_PROVIDER '"__proto__"'
+bad "recorded provider constructor" HYPERDRIVE_PROVIDER '"constructor"'
+bad "recorded OBJECT_CACHE_VERSIONS 2" OBJECT_CACHE_VERSIONS '"2"'
+bad "recorded CRON_INTERVAL_MS with a quote" CRON_INTERVAL_MS '"60000\" x"'
+bad "recorded CRON_INTERVAL_MS with a newline" CRON_INTERVAL_MS '"60000\nFOO = 1"'
+bad "recorded CRON_INTERVAL_MS below the floor" CRON_INTERVAL_MS '"100"'
+printf '{"v":1,"settings":{"HYPERDRIVE_SQL_MODE":"NO_BACKSLASH_ESCAPES"},"secrets":[]}' > "$T/bad.json"
+envrun HYPERDRIVE_SQL_MODE=NO_ZERO_DATE python3 -I "$SS" merge "$T/bad.json" > /dev/null 2>&1; rc=$?
+ok "a bad recorded value does not stop a run that sets its own (the run's value is checked at its own door)" "$([ "$rc" = 0 ] && echo 1 || echo 0)"
+envrun DROP_SETTINGS=HYPERDRIVE_SQL_MODE python3 -I "$SS" merge "$T/bad.json" > /dev/null 2>&1; rc=$?
+ok "or one that drops it on purpose" "$([ "$rc" = 0 ] && echo 1 || echo 0)"
+envrun HYPERDRIVE_SQL_MODE=NO_BACKSLASH_ESCAPES python3 -I "$SS" env-json > /dev/null 2>&1; rc=$?
+ok "env-json never writes a run's bad mode into the record (exit $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
+
+echo "4. the render: a value is checked at the line that writes it (kind a and b-dosql take the same record)"
+APP="$ROOT/spikes/b2-wordpress"; COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
+render() { # render <out> <variant> [VAR=value ...]
+  local dst=$1 variant=$2; shift 2
+  # shellcheck disable=SC2016
+  env -i PATH="$PATH" HOME="$T" ROOT="$ROOT" APP="$APP" COMPAT="$COMPAT" NAME=pfa-render VARIANT="$variant" LOCATION=wnam \
+    SITE_ORIGIN=https://pfa-render.example.workers.dev BUCKET=MEDIA_BUCKET AI=0 PLACEMENT=aws:us-east-1 THROWAWAY=1 "$@" bash -c '
+      . "$ROOT/deploy/a-settings.sh"; . "$ROOT/deploy/observability.sh"; . "$ROOT/deploy/render-conf.sh"
+      out() { case "$1" in hyperdrive_id) echo HYPERDRIVE_ID ;; oc_kv_id) echo OC_KV_ID ;; d1_name) echo D1 ;; d1_id) echo D1ID ;; *) return 1 ;; esac; }
+      cd "$APP" && render_conf' > "$dst" 2> "$T/render.err"
+}
+render "$T/ok.toml" a HYPERDRIVE_SQL_MODE="$PS_MODE" CRON_INTERVAL_MS=120000 OBJECT_CACHE_VERSIONS=0 HYPERDRIVE_PROVIDER=planetscale; rc=$?
+ok "kind a, PlanetScale: renders the mode, the cron interval, and no versions var (rc $rc)" "$([ $rc = 0 ] && grep -qx "HYPERDRIVE_SQL_MODE = \"$PS_MODE\"" "$T/ok.toml" && grep -qx 'CRON_INTERVAL_MS = "120000"' "$T/ok.toml" && ! grep -q OBJECT_CACHE_VERSIONS "$T/ok.toml" && echo 1 || echo 0)"
+ok "the provider name has no line of its own in the config" "$(grep -q planetscale "$T/ok.toml" && echo 0 || echo 1)"
+render "$T/def.toml" a; rc=$?
+ok "no provider and no mode: the config has no mode line, and versions stay on by default (rc $rc)" "$([ $rc = 0 ] && ! grep -q '^HYPERDRIVE_SQL_MODE' "$T/def.toml" && grep -qx 'OBJECT_CACHE_VERSIONS = "on"' "$T/def.toml" && echo 1 || echo 0)"
+render "$T/emp.toml" a HYPERDRIVE_SQL_MODE=; rc=$?
+ok "an EMPTY mode (site update's local -x for an unset one) renders no line (rc $rc)" "$([ $rc = 0 ] && ! grep -q '^HYPERDRIVE_SQL_MODE' "$T/emp.toml" && echo 1 || echo 0)"
+render_bad() { # render_bad <label> <variant> <VAR=value>
+  render "$T/rb.toml" "$2" "$3"; rc=$?
+  ok "$1: refused (rc $rc) and the bad value is in no config line" "$([ $rc != 0 ] && ! grep -q 'ANSI_QUOTES\|FOO = 1\|EVIL' "$T/rb.toml" && echo 1 || echo 0)"
+}
+render_bad "HYPERDRIVE_SQL_MODE with a quote and a newline" a HYPERDRIVE_SQL_MODE=$'NO_ZERO_DATE"\nEVIL = "1'
+render_bad "HYPERDRIVE_SQL_MODE with a quote" a HYPERDRIVE_SQL_MODE='NO_ZERO_DATE"'
+render_bad "HYPERDRIVE_SQL_MODE with a newline" a HYPERDRIVE_SQL_MODE=$'NO_ZERO_DATE\nFOO = 1'
+render_bad "HYPERDRIVE_SQL_MODE NO_BACKSLASH_ESCAPES" a HYPERDRIVE_SQL_MODE=NO_BACKSLASH_ESCAPES
+render_bad "HYPERDRIVE_SQL_MODE ANSI_QUOTES" a HYPERDRIVE_SQL_MODE=NO_ZERO_DATE,ANSI_QUOTES
+render_bad "HYPERDRIVE_SQL_MODE on b-dosql" b-dosql HYPERDRIVE_SQL_MODE=NO_ZERO_DATE
+render_bad "CRON_INTERVAL_MS with a quote and a newline, kind a" a CRON_INTERVAL_MS=$'60000"\nFOO = 1'
+render_bad "CRON_INTERVAL_MS with a newline, kind a" a CRON_INTERVAL_MS=$'120000\nFOO = 1'
+render_bad "CRON_INTERVAL_MS with a quote, b-dosql" b-dosql CRON_INTERVAL_MS='60000" #'
+render_bad "CRON_INTERVAL_MS below the floor" a CRON_INTERVAL_MS=1000
+render_bad "PAGE_CACHE_TTL with a quote, b-dosql" b-dosql PAGE_CACHE_TTL='60" #'
+render_bad "LAZY_ARENA with a quote, b-dosql" b-dosql LAZY_ARENA='on" #'
+render "$T/cb.toml" b-dosql CRON_INTERVAL_MS=0120000; rc=$?
+ok "CRON_INTERVAL_MS 0120000 renders its canonical digits (rc $rc)" "$([ $rc = 0 ] && grep -qx 'CRON_INTERVAL_MS = "120000"' "$T/cb.toml" && echo 1 || echo 0)"
+render "$T/pv.toml" a HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=1; rc=$?
+ok "aVars (a-vars-toml.mjs) refuses versions on for planetscale (rc $rc)" "$([ $rc != 0 ] && echo 1 || echo 0)"
+render "$T/pu.toml" a HYPERDRIVE_PROVIDER=__proto__; rc=$?
+ok "aVars refuses an unknown provider (rc $rc)" "$([ $rc != 0 ] && echo 1 || echo 0)"
+render "$T/pd.toml" a HYPERDRIVE_PROVIDER=planetscale; rc=$?
+ok "aVars with the provider only: versions off (derived), no mode var of its own (render-conf writes it) (rc $rc)" "$([ $rc = 0 ] && ! grep -q OBJECT_CACHE_VERSIONS "$T/pd.toml" && echo 1 || echo 0)"
+
+echo "5. CANARY: no login in the rendered config, the secrets JSON, the record or the hash input"
+render "$T/can.toml" a HYPERDRIVE_SQL_MODE="$PS_MODE" HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=0 MYSQL_PASSWORD="$CANARY" MYSQL_USER=canary-user MYSQL_HOST=h.example MYSQL_DATABASE=d
+envrun HYPERDRIVE_PROVIDER=planetscale HYPERDRIVE_SQL_MODE="$PS_MODE" OBJECT_CACHE_VERSIONS=0 MYSQL_PASSWORD="$CANARY" MYSQL_USER=canary-user python3 -I "$SS" env-json > "$T/can-rec.json"
+python3 -I "$WFP/config_hash.py" "$T/can.toml" > "$T/can.hash" 2>&1 || true
+ok "the canary is in none of: the config, the record, the hash output" "$(cat "$T/can.toml" "$T/can-rec.json" "$T/can.hash" | grep -q "$CANARY" && echo 0 || echo 1)"
+ok "MYSQL_PASSWORD, MYSQL_USER are not settings (no name in the record)" "$(grep -q 'MYSQL_' "$T/can-rec.json" && echo 0 || echo 1)"
+
+echo "6. provider_apply: the table, derived once, for add, update and deploy.sh"
+pa() { ( . "$ROOT/deploy/lib/provider.sh"; unset HYPERDRIVE_PROVIDER HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS; for a in "${@:2}"; do export "$a"; done; provider_apply "$1" >/dev/null 2>"$T/pa.err"; rc=$?; echo "rc=$rc mode=${HYPERDRIVE_SQL_MODE:-} ocv=${OBJECT_CACHE_VERSIONS:-} prov=${HYPERDRIVE_PROVIDER:-}" ); }
+export ROOT
+r=$(pa a HYPERDRIVE_PROVIDER=planetscale); ok "planetscale derives the mode and OCV=0 ($r)" "$([ "$r" = "rc=0 mode=$PS_MODE ocv=0 prov=planetscale" ] && echo 1 || echo 0)"
+r=$(pa a HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=1); ok "planetscale with OBJECT_CACHE_VERSIONS=1 is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+r=$(pa a HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=0 HYPERDRIVE_SQL_MODE=STRICT_TRANS_TABLES); ok "a mode the run sets is kept ($r)" "$([ "$r" = "rc=0 mode=STRICT_TRANS_TABLES ocv=0 prov=planetscale" ] && echo 1 || echo 0)"
+r=$(pa a HYPERDRIVE_PROVIDER=azure); ok "azure: no mode, OCV untouched ($r)" "$([ "$r" = "rc=0 mode= ocv= prov=azure" ] && echo 1 || echo 0)"
+r=$(pa a HYPERDRIVE_PROVIDER=__proto__); ok "an unknown provider is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+r=$(pa a HYPERDRIVE_SQL_MODE=NO_BACKSLASH_ESCAPES); ok "a bad mode with no provider is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+r=$(pa b-dosql HYPERDRIVE_PROVIDER=planetscale); ok "b-dosql refuses the provider ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+r=$(pa b-dosql); ok "b-dosql with none of them is untouched ($r)" "$([ "$r" = "rc=0 mode= ocv= prov=" ] && echo 1 || echo 0)"
+
+echo "7. the dropcheck and the rollback"
+printf 'name = "x"\n[vars]\nSITE_ORIGIN = "x"\n' > "$T/c-nomode.toml"; printf 'name = "x"\n[vars]\nSITE_ORIGIN = "x"\nHYPERDRIVE_SQL_MODE = "%s"\n' "$PS_MODE" > "$T/c-mode.toml"
+printf '{"result":[{"type":"plain_text","name":"HYPERDRIVE_SQL_MODE","text":"%s"}]}' "$PS_MODE" > "$T/live.json"; echo '[]' > "$T/sec.json"
+envrun python3 -I "$SS" dropcheck "$T/c-nomode.toml" "$T/live.json" "$T/sec.json" 2> "$T/dc.err"; rc=$?
+ok "an update that would drop a live HYPERDRIVE_SQL_MODE is refused (exit $rc)" "$([ "$rc" = 6 ] && grep -q HYPERDRIVE_SQL_MODE "$T/dc.err" && echo 1 || echo 0)"
+envrun DROP_SETTINGS=HYPERDRIVE_SQL_MODE python3 -I "$SS" dropcheck "$T/c-nomode.toml" "$T/live.json" "$T/sec.json" 2>/dev/null; rc=$?
+ok "unless DROP_SETTINGS names it (exit $rc)" "$([ "$rc" = 0 ] && echo 1 || echo 0)"
+envrun python3 -I "$SS" dropcheck "$T/c-mode.toml" "$T/live.json" "$T/sec.json" 2>/dev/null; rc=$?
+ok "an update that keeps it passes (exit $rc)" "$([ "$rc" = 0 ] && echo 1 || echo 0)"
+# rollback: the update rendered a different mode; the record holds the PlanetScale one
+printf 'name = "x"\n[vars]\nSITE_ORIGIN = "x"\nHYPERDRIVE_SQL_MODE = "NO_ZERO_DATE"\nOBJECT_CACHE_VERSIONS = "on"\n' > "$T/rb-in.toml"
+printf '{"v":1,"settings":{"HYPERDRIVE_SQL_MODE":"%s","OBJECT_CACHE_VERSIONS":"0","HYPERDRIVE_PROVIDER":"planetscale"},"secrets":[]}' "$PS_MODE" > "$T/rb-rec.json"
+envrun HYPERDRIVE_SQL_MODE=NO_ZERO_DATE python3 -I "$SS" rollback-conf "$T/rb-in.toml" "$T/rb-rec.json" "$T/rb-out.toml" 2> "$T/rb.err"; rc=$?
+ok "rollback puts the recorded mode back and versions off, names nothing LEFT (exit $rc)" "$([ "$rc" = 0 ] && grep -qx "HYPERDRIVE_SQL_MODE = \"$PS_MODE\"" "$T/rb-out.toml" && ! grep -q OBJECT_CACHE_VERSIONS "$T/rb-out.toml" && ! grep -q 'ROLLBACK LEFT' "$T/rb.err" && echo 1 || echo 0)"
+printf 'name = "x"\n[vars]\nSITE_ORIGIN = "x"\n' > "$T/rb-in2.toml"
+envrun python3 -I "$SS" rollback-conf "$T/rb-in2.toml" "$T/rb-rec.json" "$T/rb-out2.toml" 2> "$T/rb2.err"; rc=$?
+ok "a mode the config has no line for is NAMED in ROLLBACK LEFT, exit 4 (exit $rc)" "$([ "$rc" = 4 ] && grep -q 'ROLLBACK LEFT.*HYPERDRIVE_SQL_MODE' "$T/rb2.err" && echo 1 || echo 0)"
+printf '{"v":1,"settings":{"HYPERDRIVE_SQL_MODE":"NO_BACKSLASH_ESCAPES"},"secrets":[]}' > "$T/rb-bad.json"
+envrun HYPERDRIVE_SQL_MODE=NO_ZERO_DATE python3 -I "$SS" rollback-conf "$T/rb-in.toml" "$T/rb-bad.json" "$T/rb-out3.toml" 2> "$T/rb3.err"; rc=$?
+ok "a bad recorded mode is never written back into the config; it is named (exit $rc)" "$([ "$rc" = 4 ] && ! grep -q NO_BACKSLASH_ESCAPES "$T/rb-out3.toml" && grep -q 'HYPERDRIVE_SQL_MODE' "$T/rb3.err" && echo 1 || echo 0)"
+
+echo "8. R1: the onboard file is PARSED (adopt_env.py), never sourced"
+AE="$WFP/adopt_env.py"
+good() { printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\nPROVIDER=planetscale\n' "$ID" "$PS_MODE" > "$1"; chmod 600 "$1"; }
+good "$T/o.env"
+r=$(envrun python3 -I "$AE" "$T/o.env" 2>/dev/null); rc=$?
+ok "a good file: the id, the mode and the provider (exit $rc)" "$([ "$rc" = 0 ] && [ "$r" = "HYPERDRIVE_ID $ID
+SQL_MODE $PS_MODE
+PROVIDER planetscale" ] && echo 1 || echo 0)"
+refuse() { # refuse <label> <file>
+  envrun python3 -I "$AE" "$2" > "$T/ae.out" 2> "$T/ae.err"; rc=$?
+  ok "$1: refused (exit $rc), nothing printed" "$([ "$rc" = 2 ] && [ ! -s "$T/ae.out" ] && echo 1 || echo 0)"
+}
+good "$T/o644.env"; chmod 644 "$T/o644.env"; refuse "mode 644" "$T/o644.env"
+good "$T/o660.env"; chmod 660 "$T/o660.env"; refuse "mode 660" "$T/o660.env"
+ln -sf "$T/o.env" "$T/o-link.env"; refuse "a symlink" "$T/o-link.env"
+mkdir -p "$T/adir"; refuse "a directory" "$T/adir"
+refuse "a missing file" "$T/nope.env"
+printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\n$(touch %s/pwned)\n' "$ID" "$PS_MODE" "$T" > "$T/o-cmd.env"; chmod 600 "$T/o-cmd.env"; refuse "a command line in the file" "$T/o-cmd.env"
+ok "the file was never evaluated (no file was made by it)" "$([ ! -e "$T/pwned" ] && echo 1 || echo 0)"
+printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s; touch %s/pwned2\n' "$ID" "$PS_MODE" "$T" > "$T/o-semi.env"; chmod 600 "$T/o-semi.env"; refuse "a value with a shell command" "$T/o-semi.env"
+printf 'HYPERDRIVE_ID=%s\nSQL_MODE=NO_BACKSLASH_ESCAPES\nPROVIDER=planetscale\n' "$ID" > "$T/o-mode.env"; chmod 600 "$T/o-mode.env"; refuse "a mode off the allowlist" "$T/o-mode.env"
+printf 'HYPERDRIVE_ID=%s\nSQL_MODE=\nPROVIDER=__proto__\n' "$ID" > "$T/o-prov.env"; chmod 600 "$T/o-prov.env"; refuse "a provider off the set" "$T/o-prov.env"
+printf 'HYPERDRIVE_ID=%s\nHYPERDRIVE_ID=%s\n' "$ID" "$ID2" > "$T/o-dup.env"; chmod 600 "$T/o-dup.env"; refuse "a key twice" "$T/o-dup.env"
+printf 'HYPERDRIVE_ID=%s\nMYSQL_PASSWORD=%s\n' "$ID" "$CANARY" > "$T/o-pw.env"; chmod 600 "$T/o-pw.env"; refuse "an unknown key (a password is never a known key)" "$T/o-pw.env"
+ok "the refusal does not echo a secret value" "$(grep -q "$CANARY" "$T/ae.err" "$T/ae.out" && echo 0 || echo 1)"
+printf 'HYPERDRIVE_ID=%s\n' "NOTHEX" > "$T/o-id.env"; chmod 600 "$T/o-id.env"; refuse "an id that is not 32 hex" "$T/o-id.env"
+printf "HYPERDRIVE_ID='%s'\n" "$ID" > "$T/o-q.env"; chmod 600 "$T/o-q.env"; refuse "a quoted value" "$T/o-q.env"
+printf 'export HYPERDRIVE_ID=%s\n' "$ID" > "$T/o-ex.env"; chmod 600 "$T/o-ex.env"; refuse "an export line" "$T/o-ex.env"
+r=$(envrun HYPERDRIVE_ID="$ID" python3 -I "$AE" 2>/dev/null); ok "no file: the id from the environment" "$([ "$r" = "HYPERDRIVE_ID $ID" ] && echo 1 || echo 0)"
+envrun HYPERDRIVE_ID="$ID2" python3 -I "$AE" "$T/o.env" >/dev/null 2>&1; rc=$?; ok "the file and the environment disagree: refused (exit $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
+envrun python3 -I "$AE" >/dev/null 2>&1; rc=$?; ok "no file and no id: refused (exit $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
+
+echo "9. R1: a_adopt_resolve, hd_state and hd_delete (the API is a stub)"
+( # a subshell: the stubs and the sourced file stay here
+  export ROOT WFP; . "$WFP/kind-a.sh"; . "$ROOT/deploy/lib/provider.sh"
+  BODY=""; CODE=200
+  api() { printf '%s\n%s' "$BODY" "$CODE"; }
+  cfg() { printf '{"success":true,"result":{"id":"%s","name":"onboard-x","origin":{"scheme":"mysql","host":"us-east.connect.psdb.cloud","port":3306,"database":"shop","user":"psuser"},"caching":{"disabled":%s}}}' "$ID" "$1"; }
+  A() { ADOPT_HD_ID=; ( for a in "$@"; do export "$a"; done; a_adopt_resolve > "$T/ad.out" 2> "$T/ad.err"; rc=$?; echo "rc=$rc id=${ADOPT_HD_ID:-} host=${MYSQL_HOST:-} db=${MYSQL_DATABASE:-} user=${MYSQL_USER:-} port=${MYSQL_PORT:-} pw=${MYSQL_PASSWORD:-gone} mode=${HYPERDRIVE_SQL_MODE:-} prov=${HYPERDRIVE_PROVIDER:-}" ); }
+  BODY=$(cfg true)
+  r=$(A ONBOARD_ENV="$T/o.env" MYSQL_PASSWORD="$CANARY")
+  ok "adopt from the file: id, host, database, user and port read back; no login needed; the password is removed from the run ($r)" "$([ "$r" = "rc=0 id=$ID host=us-east.connect.psdb.cloud db=shop user=psuser port=3306 pw=gone mode=$PS_MODE prov=planetscale" ] && echo 1 || echo 0)"
+  ok "the password is in no output line" "$(grep -q "$CANARY" "$T/ad.out" "$T/ad.err" && echo 0 || echo 1)"
+  r=$(A HYPERDRIVE_ID="$ID" HYPERDRIVE_PROVIDER=planetscale); ok "adopt from the environment id ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID " && echo 1 || echo 0)"
+  r=$(A); ok "no id and no file: nothing adopted, rc 0, the old MYSQL_* path ($r)" "$(printf '%s' "$r" | grep -q '^rc=0 id= ' && echo 1 || echo 0)"
+  BODY=$(cfg false); r=$(A ONBOARD_ENV="$T/o.env")
+  ok "a config with query caching ON is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && echo 1 || echo 0)"
+  BODY=$(cfg true); CODE=404; r=$(A ONBOARD_ENV="$T/o.env")
+  ok "a config that does not read back is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && echo 1 || echo 0)"
+  CODE=200
+  r=$(A ONBOARD_ENV="$T/o.env" MYSQL_HOST=other.example); ok "a MYSQL_HOST that differs from the config is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && echo 1 || echo 0)"
+  r=$(A ONBOARD_ENV="$T/o.env" HYPERDRIVE_SQL_MODE=NO_ZERO_DATE); ok "a mode that differs from the file's is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && echo 1 || echo 0)"
+  printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\n' "$ID" "$PS_MODE" > "$T/o-old.env"; chmod 600 "$T/o-old.env"
+  r=$(A ONBOARD_ENV="$T/o-old.env"); ok "a file with a mode and no provider is refused: OBJECT_CACHE_VERSIONS could not be derived ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && grep -q 'no PROVIDER' "$T/ad.err" && echo 1 || echo 0)"
+  r=$(A ONBOARD_ENV="$T/o-old.env" HYPERDRIVE_PROVIDER=planetscale); ok "...unless the run names the provider ($r)" "$(printf '%s' "$r" | grep -q '^rc=0 id=' && echo 1 || echo 0)"
+  # a_inputs_check: an adopted run needs no user and no password
+  r=$( (ADOPT_HD_ID=$ID; MYSQL_HOST=h.example; MYSQL_DATABASE=shop; MYSQL_USER=psuser; PLACEMENT=aws:us-east-1; unset MYSQL_PASSWORD; WFP_CUSTOM_DOMAIN=0; a_inputs_check >/dev/null 2>"$T/ai.err"; echo $?) )
+  ok "a_inputs_check passes an adopted run with no MYSQL_PASSWORD (rc $r)" "$([ "$r" = 0 ] && echo 1 || echo 0)"
+  r=$( (ADOPT_HD_ID=; MYSQL_HOST=h.example; MYSQL_DATABASE=shop; MYSQL_USER=psuser; PLACEMENT=aws:us-east-1; unset MYSQL_PASSWORD; a_inputs_check >/dev/null 2>"$T/ai.err"; echo $?) )
+  ok "...and still refuses the old path with no MYSQL_PASSWORD (rc $r)" "$([ "$r" = 2 ] && grep -q MYSQL_PASSWORD "$T/ai.err" && echo 1 || echo 0)"
+  # hd_state / hd_delete by the recorded id
+  : > "$T/calls"
+  hd_configs() { :; }                      # no config is named wp-wfp-adopted
+  api_code() { echo "$1 $2" >> "$T/calls"; if [ "$1" = GET ] && [ -f "$T/deleted" ]; then echo 404; else echo 200; fi; }
+  gone() { echo "gone-check $2" >> "$T/calls"; [ -f "$T/deleted" ]; }
+  REC_SITE=adopted; REC_HD_ID=$ID
+  ok "hd_state reads an adopted config by the recorded id: yes" "$([ "$(hd_state adopted)" = yes ] && echo 1 || echo 0)"
+  api_code() { echo "$1 $2" >> "$T/calls"; [ "$1" = DELETE ] && : > "$T/deleted"; if [ "$1" = GET ] && [ -f "$T/deleted" ]; then echo 404; else echo 200; fi; }
+  hd_delete adopted > /dev/null 2>&1; rc=$?
+  ok "hd_delete (site remove) deletes the adopted config by id and reads it back gone (rc $rc)" "$([ "$rc" = 0 ] && grep -qx "DELETE /hyperdrive/configs/$ID" "$T/calls" && grep -qx "gone-check /hyperdrive/configs/$ID" "$T/calls" && echo 1 || echo 0)"
+  rm -f "$T/deleted"; : > "$T/calls"; REC_SITE=other
+  hd_delete adopted > /dev/null 2>&1
+  ok "a remove of a site that does not own the recorded id deletes nothing" "$(grep -q DELETE "$T/calls" && echo 0 || echo 1)"
+  api_code() { echo "$1 $2" >> "$T/calls"; [ "$1" = DELETE ] && : > "$T/deleted"; if [ -f "$T/deleted" ]; then echo 404; else echo 200; fi; }
+  rm -f "$T/deleted"; : > "$T/calls"; REC_SITE=adopted; REC_HD_ID=$ID
+  hd_state adopted >/dev/null; ok "hd_state: yes while the config is there" "$([ "$(hd_state adopted)" = yes ] && echo 1 || echo 0)"
+  : > "$T/deleted"; ok "hd_state: no once it reads 404" "$([ "$(hd_state adopted)" = no ] && echo 1 || echo 0)"
+  exit "$fails"
+); sub=$?; fails=$((fails + sub))
+
+echo "10. wiring in deploy/wfp/site and deploy.sh"
+ok "site add adopts BEFORE the inputs check, then applies the provider" "$(awk '/a_adopt_resolve "\$s" \|\| exit 2/{a=NR} /a_inputs_check \|\| exit 2/{b=NR} /provider_apply a \|\| exit 2/{c=NR} END{exit !(a && b && c && a<b && b<c)}' "$WFP/site" && echo 1 || echo 0)"
+ok "site add keeps the login out of the build: unset after the check, passed to hd_create only" "$(grep -q 'SITE_HD_PW=${MYSQL_PASSWORD:-}; unset MYSQL_PASSWORD' "$WFP/site" && grep -q 'SITE_HD_ID=$(MYSQL_PASSWORD=$SITE_HD_PW hd_create "$s")' "$WFP/site" && echo 1 || echo 0)"
+ok "an adopted add makes no config (hd_create is on the else branch only)" "$(awk '/if \[ -n "\$ADOPT_HD_ID" \]; then/{f=1} f&&/hd_readback "\$s" "\$SITE_HD_ID" adopted/{a=1} f&&/else/{e=1} f&&e&&/hd_create/{c=1} END{exit !(a&&c)}' "$WFP/site" && echo 1 || echo 0)"
+ok "site update applies the provider after the record is merged and before the render" "$(awk '/keep_settings "\$bucket"/{k=NR} /provider_apply "\$SITE_KIND"/{p=NR} /conformance_var "\$s"/{c=NR} END{exit !(k && p && c && k<p && p<c)}' "$WFP/site" && echo 1 || echo 0)"
+ok "SITE_SETTINGS (lib.sh), the update's local -x line (site) and SETTINGS (site_settings.py) all carry the three" "$(for k in HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER; do grep -q "SITE_SETTINGS=.*\b$k\b" "$WFP/lib.sh" && grep -q "$k=\"\${$k:-}\"" "$WFP/site" && grep -q "\"$k\"" "$SS" || echo bad; done | grep -q bad && echo 0 || echo 1)"
+ok "HYPERDRIVE_SQL_MODE is in DROPPABLE_VARS" "$(python3 -I -c 'import sys; sys.dont_write_bytecode=True; sys.path.insert(0, sys.argv[1]); import site_settings as s; sys.exit(0 if "HYPERDRIVE_SQL_MODE" in s.DROPPABLE_VARS else 1)' "$WFP" && echo 1 || echo 0)"
+ok "deploy.sh runs provider_apply and has no [A-Za-z_,]* check left" "$(grep -q 'provider_apply a || exit 2' "$ROOT/deploy/deploy.sh" && ! grep -q 'A-Za-z_,\]\*' "$ROOT/deploy/deploy.sh" && echo 1 || echo 0)"
+ok "no door keeps the old [A-Za-z_,]* class for the mode (cli, server-config, aVars)" "$(grep -n 'A-Za-z_,\]\*' "$ROOT"/deploy/provision/cli.mjs "$ROOT"/deploy/provision/server-config.mjs "$ROOT"/deploy/provision/wp-site-config.mjs "$ROOT"/deploy/onboard/onboard.mjs | grep -v '^[^:]*:[0-9]*:\s*//' | grep -q . && echo 0 || echo 1)"
+
+echo "11. end to end through the real record_settings and keep_settings (a stand-in R2): site add records, a plain site update keeps"
+python3 -I "$HERE/fake-s3.py" "$T/s3port" & S3PID=$!
+for _ in $(seq 1 50); do [ -s "$T/s3port" ] && break; sleep 0.1; done
+(
+  export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/s3port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=test ACCOUNT_ID=test
+  # shellcheck disable=SC1091
+  . "$WFP/lib.sh"
+  W=$T/e2e; mkdir -p "$W"; B=pf-e2e-bucket
+  # site add on PlanetScale: the run carries the provider only; add derives and records
+  ( export HYPERDRIVE_PROVIDER=planetscale SITE_KIND=a PLACEMENT=aws:us-east-1 MYSQL_PASSWORD="$CANARY"
+    . "$ROOT/deploy/lib/provider.sh"; provider_apply a > /dev/null 2>&1 || exit 9
+    record_settings "$B" "$W" > "$T/e2e-add.out" 2>&1 ) || echo "add rc $?" >> "$T/e2e.err"
+  ok "site add records the mode, the versions flag and the provider" "$(python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1]))["settings"]; sys.exit(0 if s.get("HYPERDRIVE_SQL_MODE")==sys.argv[2] and s.get("OBJECT_CACHE_VERSIONS")=="0" and s.get("HYPERDRIVE_PROVIDER")=="planetscale" else 1)' "$W/settings-rec.json" "$PS_MODE" && echo 1 || echo 0)"
+  ok "CANARY: the record in the bucket holds no login" "$(python3 -I "$SS" get "$B" "$W/stored.json" && ! grep -q "$CANARY" "$W/stored.json" && echo 1 || echo 0)"
+  # a PLAIN site update: nothing from the add is in the environment (update_one's local -x turns each into empty)
+  ( unset HYPERDRIVE_PROVIDER HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS MYSQL_PASSWORD
+    export HYPERDRIVE_SQL_MODE="" OBJECT_CACHE_VERSIONS="" HYPERDRIVE_PROVIDER="" SITE_KIND=a PLACEMENT=aws:us-east-1 # a kind a update stamps its placement, as the add did
+    SETTINGS_RECORDED=0; keep_settings "$B" "$W" > /dev/null 2> "$T/e2e-keep.err" || exit 9
+    [ "$HYPERDRIVE_SQL_MODE" = "$PS_MODE" ] && [ "$OBJECT_CACHE_VERSIONS" = 0 ] && [ "$HYPERDRIVE_PROVIDER" = planetscale ] || exit 8
+    provider_apply a > /dev/null 2>&1 || exit 7
+    record_settings "$B" "$W" > /dev/null 2>&1 || exit 6
+    echo "$HYPERDRIVE_SQL_MODE $OBJECT_CACHE_VERSIONS $HYPERDRIVE_PROVIDER" > "$T/e2e-after.txt" )
+  rc=$?
+  ok "a plain update keeps all three (rc $rc: 9 keep refused, 8 values lost, 7 provider refused, 6 record failed)" "$([ "$rc" = 0 ] && [ "$(cat "$T/e2e-after.txt")" = "$PS_MODE 0 planetscale" ] && echo 1 || echo 0)"
+  python3 -I "$SS" get "$B" "$W/stored2.json" && ok "and the record is the same after the update" "$(cmp -s "$W/stored.json" "$W/stored2.json" && echo 1 || echo 0)"
+  # the same update, the record holds a bad mode: it stops and names the key
+  printf '{"v":1,"settings":{"HYPERDRIVE_SQL_MODE":"NO_BACKSLASH_ESCAPES","HYPERDRIVE_PROVIDER":"planetscale"},"secrets":[]}' > "$W/badrec.json"
+  python3 -I "$SS" put "$B" "$W/badrec.json" 2>/dev/null
+  ( export HYPERDRIVE_SQL_MODE="" OBJECT_CACHE_VERSIONS="" HYPERDRIVE_PROVIDER=""; keep_settings "$B" "$W" > /dev/null 2> "$T/e2e-bad.err" ); rc=$?
+  ok "a recorded bad mode: keep_settings refuses the update (rc $rc) and names HYPERDRIVE_SQL_MODE" "$([ "$rc" = 2 ] && grep -q 'recorded HYPERDRIVE_SQL_MODE is not a valid value' "$T/e2e-bad.err" && echo 1 || echo 0)"
+  exit "$fails"
+)
+sub=$?; kill "$S3PID" 2>/dev/null; wait "$S3PID" 2>/dev/null; [ "$sub" = 0 ] || fails=$((fails + 1))
+ok "the end-to-end block ran with no setup error" "$([ ! -s "$T/e2e.err" ] && echo 1 || echo 0)"
+
+echo "12. review fixes: the login is out of every child after the adopt (a real site add, fake children), the other-site config name, the descriptor check, the remove order"
+# N4: the REAL deploy/wfp/site add runs, with fake terraform and curl on PATH that record their environment. The canary
+# login is in this run's environment. Positive control: the first child (terraform init) sees it, so the recorder can see
+# it; from the adopt request on, no child sees it. The run stops at the build check (no build here); the children a
+# build would start are not covered, and this says so.
+FB="$T/fakebin"; mkdir -p "$FB"; : > "$T/envlog"
+for c in terraform wr wrangler npm; do
+  printf '#!/bin/bash\n{ echo "== %s $*"; env; } >> "%s"\ncase "$*" in *"output -raw kv_namespace_id"*) printf aaaabbbbccccddddeeeeffff00001111 ;; *"output -raw"*) printf x ;; esac\nexit 0\n' "$c" "$T/envlog" > "$FB/$c"
+done
+cat > "$FB/curl" <<CURL
+#!/bin/bash
+{ echo "== curl \$*"; env; } >> "$T/envlog"
+case "\$*" in
+  *hyperdrive/configs/$ID*) printf '{"success":true,"result":{"id":"$ID","name":"onboard-x","origin":{"scheme":"mysql","host":"h.psdb.cloud","port":3306,"database":"shop","user":"psuser"},"caching":{"disabled":true}}}\n200' ;;
+  *workers/subdomain*) printf '{"success":true,"result":{"subdomain":"acct"}}\n200' ;;
+  *hyperdrive/configs\?*|*storage/kv/namespaces\?*) printf '{"success":true,"result":[],"result_info":{"total_pages":1,"total_count":0}}\n200' ;;
+  *) printf '{"success":true,"result":null}\n404' ;;
+esac
+CURL
+chmod +x "$FB"/*
+printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\nPROVIDER=planetscale\n' "$ID" "$PS_MODE" > "$T/n4.env"; chmod 600 "$T/n4.env"
+env -i PATH="$FB:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" HOME="$T" ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=tok CLOUDFLARE_ACCOUNT_ID=acct \
+  KIND=a PLACEMENT=aws:us-east-1 ONBOARD_ENV="$T/n4.env" MYSQL_PASSWORD="$CANARY" bash "$WFP/site" add pwtest > "$T/n4.out" 2> "$T/n4.err"; rc=$?
+ok "the real site add reached the adopt step and removed the login from the run (rc $rc)" "$(grep -q 'adopt: MYSQL_PASSWORD is not used' "$T/n4.out" && grep -q 'adopt: Hyperdrive config' "$T/n4.out" && echo 1 || echo 0)"
+ok "positive control: the first child (terraform init) did see the canary, so the recorder can" "$(awk '/^== /{n++} n==1' "$T/envlog" | grep -q "MYSQL_PASSWORD=$CANARY" && echo 1 || echo 0)"
+ok "no child from the adopt request on holds the canary (a request to the adopted config, then every later child)" "$(awk -v id="hyperdrive/configs/$ID" '/^== /{on = (on || index($0, id) > 0)} on' "$T/envlog" | grep -q "$CANARY" && echo 0 || echo 1)"
+ok "...and that window holds children (a window with none proves nothing)" "$([ "$(awk -v id="hyperdrive/configs/$ID" '/^== /{on = (on || index($0, id) > 0)} on && /^== /' "$T/envlog" | wc -l)" -ge 3 ] && echo 1 || echo 0)"
+ok "the canary is in no output line of the add" "$(grep -q "$CANARY" "$T/n4.out" "$T/n4.err" && echo 0 || echo 1)"
+
+# N7: a config named wp-wfp-<another site> is not adopted
+( fails=0; export ROOT WFP; . "$WFP/kind-a.sh"; . "$ROOT/deploy/lib/provider.sh"
+  BODY=""; CODE=200
+  api() { printf '%s\n%s' "$BODY" "$CODE"; }
+  nm() { printf '{"success":true,"result":{"id":"%s","name":"%s","origin":{"scheme":"mysql","host":"h.psdb.cloud","port":3306,"database":"shop","user":"psuser"},"caching":{"disabled":true}}}' "$ID" "$1"; }
+  A7() { ADOPT_HD_ID=; ( ONBOARD_ENV="$T/o.env"; export ONBOARD_ENV; a_adopt_resolve "$1" >/dev/null 2>"$T/a7.err"; echo "rc=$? id=${ADOPT_HD_ID:-}" ); }
+  BODY=$(nm wp-wfp-other); r=$(A7 mine); ok "a config named wp-wfp-other is refused for site mine ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && grep -q 'belongs to another site' "$T/a7.err" && echo 1 || echo 0)"
+  BODY=$(nm wp-wfp-mine); r=$(A7 mine); ok "a config named wp-wfp-mine is the site's own: adopted ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
+  BODY=$(nm onboard-x); r=$(A7 mine); ok "a config with another name (onboard's) is adopted ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
+  BODY=$(nm wp-wfp-); r=$(A7 mine); ok "the bare prefix wp-wfp- is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+  exit "$fails"
+); fails=$((fails + $?))
+
+# N3: the descriptor is judged, the path is not looked at twice
+printf 'HYPERDRIVE_ID=%s\n' "$ID" > "$T/f3.env"; chmod 600 "$T/f3.env"
+python3 -I "$WFP/adopt_env.py" "$T/f3.env" >/dev/null 2>&1; ok "adopt_env: a regular 600 file passes (positive control)" "$([ $? = 0 ] && echo 1 || echo 0)"
+mkfifo "$T/fifo.env"; chmod 600 "$T/fifo.env"
+perl -e 'alarm 10; exec @ARGV' python3 -I "$WFP/adopt_env.py" "$T/fifo.env" >/dev/null 2>"$T/fifo.err"; rc=$?
+ok "adopt_env: a FIFO is refused and does not hang (rc $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
+ln -s "$T/f3.env" "$T/ln.env"; python3 -I "$WFP/adopt_env.py" "$T/ln.env" >/dev/null 2>&1; rc=$?; ok "adopt_env: a symlink is refused (rc $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
+ok "adopt_env: no lstat or stat of the path; the descriptor is judged (os.fstat)" "$(grep -q 'os.fstat(fd)' "$WFP/adopt_env.py" && ! grep -Eq 'os\.(lstat|stat)\(' "$WFP/adopt_env.py" && echo 1 || echo 0)"
+
+# N6: the Hyperdrive config is deleted BEFORE the workspace is destroyed
+ok "site.sh down deletes the Hyperdrive config before it destroys the workspace" "$(awk '/hd_delete "\$s"/{a=NR} /tfr site destroy -input=false -auto-approve "\$\{VARS\[@\]\}" >\/dev\/null$/{b=NR} END{exit !(a && b && a<b)}' "$WFP/site.sh" && echo 1 || echo 0)"
+ok "a failed delete names the way back (run site remove again)" "$(grep -q 'was NOT removed and the workspace is still there' "$WFP/site.sh" && echo 1 || echo 0)"
+
+[ "$fails" = 0 ] && echo "provider-settings-test: all ok" || { echo "provider-settings-test: $fails failed"; exit 1; }

@@ -1,0 +1,29 @@
+// The bash and Python door to provider-caps.mjs (#1721): node provider-caps-cli.mjs <cmd> <arg>
+//   check-provider <p>   prints provider-ok and exits 0 when p is in the set; else exit 2 (names the set)
+//   check-mode <v>       prints mode-ok and exits 0 when v passes sqlModeOk; else exit 2 (names the list)
+//   mode-for <p>         prints mode:<the provider's sql_mode> (the part after the colon may be empty)
+//   triggers <p>         prints 1 or 0
+//   anything else        exit 2
+// This file is a script and nothing else: it has no "am I the main module" test, so it always runs, from any path (a
+// space, a symlink). A caller must read the positive word above on stdout, not only exit 0: silence is a refusal.
+import { PROVIDER_NAMES, providerCaps, providerSqlMode, sqlModeOk, sqlModeRefusal } from './provider-caps.mjs';
+
+const [cmd, arg = ''] = process.argv.slice(2);
+const noProvider = () => { console.error(`provider must be one of: ${PROVIDER_NAMES.join(' ')} (got ${JSON.stringify(arg.slice(0, 40))})`); process.exit(2); };
+if (cmd === 'check-provider') {
+  if (!providerCaps(arg)) noProvider();
+  process.stdout.write('provider-ok\n');
+} else if (cmd === 'mode-for') {
+  if (!providerCaps(arg)) noProvider();
+  process.stdout.write(`mode:${providerSqlMode(arg)}\n`);
+} else if (cmd === 'triggers') {
+  const c = providerCaps(arg);
+  if (!c) noProvider();
+  process.stdout.write(c.triggers ? '1\n' : '0\n');
+} else if (cmd === 'check-mode') {
+  if (!sqlModeOk(arg)) { console.error(sqlModeRefusal(arg)); process.exit(2); }
+  process.stdout.write('mode-ok\n');
+} else {
+  console.error('usage: provider-caps-cli.mjs check-provider <p> | mode-for <p> | triggers <p> | check-mode <v>');
+  process.exit(2);
+}

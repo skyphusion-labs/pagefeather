@@ -818,6 +818,7 @@ jobs:
           node deploy/provision/tests/db-query-timeout-test.mjs
           node deploy/provision/tests/lazy-arena-test.mjs
           node deploy/provision/tests/a-cache-inputs-test.mjs
+          node deploy/provision/tests/provider-caps-test.mjs
           node deploy/provision/tests/wp-site-config-test.mjs
           node deploy/provision/tests/site-names-test.mjs
           node deploy/provision/tests/wrangler-toml-test.mjs
@@ -838,6 +839,8 @@ jobs:
           bash deploy/wfp/tests/kind-a-update-test.sh
           bash deploy/wfp/tests/hd-duplicate-test.sh
           bash deploy/wfp/tests/hd-skip-b-test.sh
+          bash deploy/wfp/tests/provider-settings-test.sh
+          bash deploy/wfp/tests/provider-path-test.sh
           python3 -I deploy/wfp/tests/grants-check-test.py
           bash deploy/wfp/tests/grants-flow-test.sh
           python3 -I deploy/wfp/tests/bindings-render-test.py

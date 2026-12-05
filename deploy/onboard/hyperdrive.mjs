@@ -7,21 +7,15 @@
 // serves stale WordPress reads after a write; the a2 measurements deploy with it
 // off (docs/approach-a2.md, deploy/terraform caching = { disabled = true }).
 import { cfFetch, opError } from '../provision/cf.mjs';
+import { WP_SQL_MODE, providerSqlMode } from '../provision/provider-caps.mjs';
 
-// The sql_mode WordPress needs on a STRICT server that will not keep a session
-// SET: carried per statement by spikes/b2-wordpress/php/hyperdrive-sql-mode.php.
-export const WP_SQL_MODE = 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
-
-// Which provider backends need that mode carried per statement, and which do not.
-// Only PlanetScale (Vitess) does: it is strict, and through Hyperdrive's pooled
-// connections a `SET SESSION sql_mode` does not hold from one statement to the
-// next (docs/approach-a2.md, result 2). MariaDB (vultr) and Azure MySQL are
-// relaxed at the SERVER instead (the Vultr box ships relaxed; Azure is relaxed
-// with `az ... parameter set`), so they need no per-statement mode. This map is
-// the single source for the SQL_MODE half of the Phase 2 contract.
-export function providerSqlMode(provider) {
-  return provider === 'planetscale' ? WP_SQL_MODE : '';
-}
+// The provider-capabilities table and the sql_mode allowlist live in ONE place (#1721):
+// deploy/provision/provider-caps.mjs, so deploy/wfp, deploy.sh, aVars and every other door read the same table.
+// providerSqlMode(provider) is the SQL_MODE half of the Phase 2 contract: PlanetScale (Vitess) is strict and, through
+// Hyperdrive's pooled connections, a `SET SESSION sql_mode` does not hold from one statement to the next
+// (docs/approach-a2.md, result 2), so it needs the mode carried per statement; MariaDB (vultr) and Azure MySQL are
+// relaxed at the SERVER and need none.
+export { WP_SQL_MODE, providerSqlMode };
 
 // Build a Hyperdrive origin. Two shapes, exactly as deploy/terraform/main.tf:
 //   public: host on a port, SSL at the server (deploy/mysql, Azure, PlanetScale,
