@@ -162,7 +162,7 @@ The login is in the environment only, never argv: `MYSQL_HOST`, `MYSQL_USER`, `M
 ```
 pscale password create <db> main <name> --role admin --ttl 2h   # host, username, password: shown once
 export MYSQL_HOST=... MYSQL_USER=... MYSQL_PASSWORD=... MYSQL_DATABASE=<db>
-A_LOAD_VIA=mysql ... deploy/import.sh     # or tests/fixtures/load-sample-store.sh <site>
+A_LOAD_VIA=mysql ... deploy/import.sh     # or tests/fixtures/load-sample-store.sh <site> (SITE_SOURCE=wfp|deploy|registry: see its header)
 pscale password delete <db> main --name <name> --force
 ```
 

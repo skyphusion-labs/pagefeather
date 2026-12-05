@@ -5,6 +5,30 @@
 #   . deploy/wfp/reference.env && WFP_STATE=r2 SAMPLE_STORE=<file.sql.gz> \
 #     tests/fixtures/load-sample-store.sh <site>
 #
+# WHERE THE SITE COMES FROM (SITE_SOURCE, psi1205, pagefeather#1772). The default, wfp, is the only source that
+# existed and is unchanged. The other two read the site's address, kind, bucket and secrets from where that install
+# path keeps them (tests/fixtures/sample-store-source.sh has the detail):
+#   wfp       (default) a site made by deploy/wfp/site add: the deploy/wfp/terraform/site workspace <site>.
+#   deploy    a site made by deploy/deploy.sh (VARIANT=a or b-dosql), NAME=<site>: the deploy/terraform workspace of
+#             that name (DEPLOY_STATE=r2 with STATE_BUCKET and STATE_ENDPOINT for the R2 state). The origin is
+#             SITE_ORIGIN (what deploy.sh printed as "site origin"; it must be THIS site's origin: a workers.dev one is checked, a
+#             custom domain is not; unset a stale one, the provisioner reads it too), else https://<site>.<subdomain>.workers.dev.
+#             Needs ACCOUNT_ID and CLOUDFLARE_API_TOKEN (the R2 clear). The token and password are Terraform outputs.
+#   registry  a namespace site from the KV registry: deploy/provision/cli.mjs add, the provisioning Worker Path A, or
+#             the one-click site manager. Needs ACCOUNT_ID, CLOUDFLARE_API_TOKEN and WFP_KV_ID (and WFP_NAMESPACE if
+#             not wp-wfp). The hostname is SITE_HOSTNAME (the site's registry key), else
+#             wp-<site>.<account workers.dev subdomain>.workers.dev.
+#             Such a site has no Terraform state and its operator token was never given to anyone, so the loader
+#             sets a NEW random SPIKE_TOKEN on the site's namespace script (Workers secrets API) and reads back that
+#             the site accepts it; the old token stops working. The new token and a new admin password are written
+#             to mode-600 files in <dir>/<host>/ (dir = SITE_CRED_DIR, default ~/.local/state/pagefeather/sites; the host is always
+#             added, so two sites never share a file; an existing <dir>/<host> must be a mode-700 directory of yours) and the paths are printed, never the values. A second load reuses a token file the
+#             site still accepts. After the load, as the operator:
+#               SPIKE_TOKEN=$(cat <spike_token file>) deploy/doctor --check https://<host>
+#             (for a deploy source the token is `terraform output -raw spike_token` in deploy/terraform, workspace <site>).
+#             A refusal before the import leaves the database alone; the token step is the one change that can come
+#             before it, and it is run only after every other refusal.
+#
 # SAMPLE_STORE is the fixture file (from R2 wp-test-fixtures, key SAMPLE_STORE_KEY in
 # sample-store.env). Its sha256 must equal the pin, or nothing is loaded.
 # The pin is 2,609 published products and 900 orders (SAMPLE_STORE_PRODUCTS /
@@ -47,6 +71,8 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 s=${1:?usage: load-sample-store.sh <site>}
+SOURCE=${SITE_SOURCE:-wfp}
+case "$SOURCE" in wfp|deploy|registry) ;; *) echo "sample store: SITE_SOURCE must be wfp, deploy or registry, not '$SOURCE'; nothing loaded" >&2; exit 2 ;; esac
 # shellcheck disable=SC1091
 . "$HERE/sample-store.env"
 : "${SAMPLE_STORE:?set SAMPLE_STORE to the fixture file (R2 $SAMPLE_STORE_BUCKET/$SAMPLE_STORE_KEY)}"
@@ -71,10 +97,18 @@ LOGIN=$(python3 -I "$HERE/sample-store-admin.py" "$WORK/store.sql")
 
 # shellcheck disable=SC1091
 . "$ROOT/deploy/wfp/lib.sh"
-tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
-HOST=$(tfr site output -raw hostname); O="https://$HOST"
-KIND=$(tfr site output -raw kind 2>/dev/null || echo b-dosql)
-case "$KIND" in a|b-dosql) ;; *) KIND=b-dosql ;; esac
+# shellcheck disable=SC1091
+. "$HERE/sample-store-source.sh"
+case "$SOURCE" in
+wfp)
+  tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  HOST=$(tfr site output -raw hostname); O="https://$HOST"
+  KIND=$(tfr site output -raw kind 2>/dev/null || echo b-dosql)
+  case "$KIND" in a|b-dosql) ;; *) KIND=b-dosql ;; esac
+  ;;
+deploy) src_deploy_resolve "$s" || exit 1; O="https://$HOST" ;;
+registry) src_registry_resolve "$s" || exit 1; O="https://$HOST" ;;
+esac
 # Kind a (#1478): the bulk dump goes through the mysql client against the provider database, because /_sqlimport
 # refuses replace=1 and any DROP body there (409). The login is staged and checked HERE, before anything is touched; it is read
 # from the environment by deploy/import/mysql.sh and never goes in argv.
@@ -90,24 +124,43 @@ fi
 
 # import.sh work files (the site data) go inside WORK, so the trap removes them too.
 mkdir -m 700 "$WORK/import"
-DUMP="$WORK/store.sql" WORK="$WORK/import" "$ROOT/deploy/wfp/site" import "$s"
-tfr site workspace select "$s" >/dev/null
-tfr site output -raw spike_token > "$WORK/tok"; tfr site output -raw admin_password > "$WORK/pw"
+CLEAR_NAMING=wfp
+case "$SOURCE" in
+wfp)
+  DUMP="$WORK/store.sql" WORK="$WORK/import" "$ROOT/deploy/wfp/site" import "$s"
+  tfr site workspace select "$s" >/dev/null
+  tfr site output -raw spike_token > "$WORK/tok"; tfr site output -raw admin_password > "$WORK/pw"
+  EP=$(tfr site output -raw r2_endpoint)
+  B=$(media_bucket "$s")
+  ;;
+deploy)
+  # deploy.sh names its bucket <name>-media (deploy/terraform/main.tf), not wp-wfp-<name>-media.
+  CLEAR_NAMING=deploy
+  src_import_direct
+  ;;
+registry)
+  # The one step that changes the site before the import: its operator token (see the header).
+  src_registry_creds || exit 1
+  src_import_direct
+  ;;
+esac
 # The pin matched and the import replaced the database. The fixture ships no media
 # files, so drop uploads/ in this site's own bucket. A wrong prefix is refused
-# before any request (clear-uploads.sh).
-EP=$(tfr site output -raw r2_endpoint)
-B=$(media_bucket "$s")
-ttl=${R2_TEMP_TTL:-21600}
-cf=$WORK/r2.cred
-r2_temp_mint "$B" "$ttl" "$cf" || { rm -f "$cf"; echo "sample store: no temporary credential for $B; uploads were not cleared" >&2; exit 1; }
-R2_CRED_FILE=$cf R2_CRED_REFRESH="$(r2_temp_refresh_cmd "$B" "$ttl" "$cf")" \
-  "${CLEAR_UPLOADS:-$HERE/clear-uploads.sh}" "$s" "$EP" "$B" "uploads/" \
-  || { rm -f "$cf" "$cf.flock" "$cf.minted"; echo "sample store: uploads were not cleared on $s; the database was already replaced" >&2; exit 1; }
-rm -f "$cf" "$cf.flock" "$cf.minted"
+# before any request (clear-uploads.sh). EP and B came from the source (wfp: above).
+if [ -z "$B" ]; then
+  echo "sample store: $s has no media bucket (deploy.sh MEDIA is off); there are no uploads to clear"
+else
+  ttl=${R2_TEMP_TTL:-21600}
+  cf=$WORK/r2.cred
+  r2_temp_mint "$B" "$ttl" "$cf" || { rm -f "$cf"; echo "sample store: no temporary credential for $B; uploads were not cleared" >&2; exit 1; }
+  CLEAR_BUCKET_NAMING=$CLEAR_NAMING R2_CRED_FILE=$cf R2_CRED_REFRESH="$(r2_temp_refresh_cmd "$B" "$ttl" "$cf")" \
+    "${CLEAR_UPLOADS:-$HERE/clear-uploads.sh}" "$s" "$EP" "$B" "uploads/" \
+    || { rm -f "$cf" "$cf.flock" "$cf.minted"; echo "sample store: uploads were not cleared on $s; the database was already replaced" >&2; exit 1; }
+  rm -f "$cf" "$cf.flock" "$cf.minted"
+fi
 natt=$(python3 -I "$HERE/attachment-count.py" "$WORK/store.sql")
 echo "sample store: dump attachment rows: $natt; the fixture ships no media files, so the upload object count must be 0"
-tfr site workspace select default >/dev/null
+if [ "$SOURCE" = wfp ]; then tfr site workspace select default >/dev/null; fi
 hdr() { printf 'header = "x-spike-token: %s"\n' "$(cat "$WORK/tok")"; }
 
 fails=0; skipped=0
@@ -160,3 +213,7 @@ fi
 [ "$fails" = 0 ] || { echo "sample store: $fails check(s) failed on $s" >&2; exit 1; }
 if [ "$skipped" = 0 ]; then echo "sample store: loaded into $s ($O), every check passed"
 else echo "sample store: loaded into $s ($O), every check that ran passed; $skipped not checked (see skip lines above)"; fi
+if [ "$SOURCE" = registry ]; then
+  echo "sample store: operator token file: $SRC_TOKEN_FILE (mode 600); admin password file: $SRC_PW_FILE (mode 600); neither value was printed"
+  echo "sample store: check the site as the operator: SPIKE_TOKEN=\$(cat $SRC_TOKEN_FILE) deploy/doctor --check $O"
+fi

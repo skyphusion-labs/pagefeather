@@ -236,7 +236,7 @@ check "import.sh stages the login, with INT, TERM and HUP traps, before a_prepar
 
 # --- the loader: the login is checked, and A_LOAD_VIA set, before the import is called ---
 L=$FX/load-sample-store.sh
-chk=$(grep -n '^  mysql_login_stage' "$L" | head -1 | cut -d: -f1); kl=$(grep -n '^KIND=' "$L" | head -1 | cut -d: -f1); upw=$(grep -n 'unset MYSQL_PASSWORD' "$L" | head -1 | cut -d: -f1); exp=$(grep -n 'export A_LOAD_VIA=mysql' "$L" | head -1 | cut -d: -f1); imp=$(grep -n 'deploy/wfp/site" import' "$L" | head -1 | cut -d: -f1)
+chk=$(grep -n '^  mysql_login_stage' "$L" | head -1 | cut -d: -f1); kl=$(grep -n '^ *KIND=' "$L" | head -1 | cut -d: -f1); upw=$(grep -n 'unset MYSQL_PASSWORD' "$L" | head -1 | cut -d: -f1); exp=$(grep -n 'export A_LOAD_VIA=mysql' "$L" | head -1 | cut -d: -f1); imp=$(grep -n 'deploy/wfp/site" import' "$L" | head -1 | cut -d: -f1)
 check "loader: the login is staged only AFTER the kind is known (KIND=), and the password left the environment BEFORE it" "$([ -n "$chk" ] && [ -n "$kl" ] && [ -n "$upw" ] && [ "$upw" -lt "$kl" ] && [ "$kl" -lt "$chk" ] && echo ordered || echo not)" ordered
 check "loader: login check, then A_LOAD_VIA, then the site import" "$([ -n "$chk" ] && [ -n "$exp" ] && [ -n "$imp" ] && [ "$chk" -lt "$exp" ] && [ "$exp" -lt "$imp" ] && echo ordered || echo not)" ordered
 check "loader: the kind a branch is keyed on KIND = a" "$(sed -n "$((chk-6)),${chk}p" "$L" | grep -c 'if \[ "\$KIND" = a \]')" 1
