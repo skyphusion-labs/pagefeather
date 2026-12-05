@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Read the onboard contract file for `site add` KIND=a (#1721, R1). PARSED, never sourced.
 
-    adopt_env.py <file>      print "HYPERDRIVE_ID <id>", then "SQL_MODE <v>" and "PROVIDER <v>" when the file has them
+    adopt_env.py <file>      print "HYPERDRIVE_ID <id>", then "SQL_MODE <v>", "PROVIDER <v>" and "PLACEMENT <v>" when the file has them
     adopt_env.py             no file: the id is HYPERDRIVE_ID in the environment
 
-deploy/onboard writes the file (`--out`): HYPERDRIVE_ID=<32 hex>, SQL_MODE=<names>, PROVIDER=<name>. It holds no
+deploy/onboard writes the file (`--out`): HYPERDRIVE_ID=<32 hex>, SQL_MODE=<names>, PROVIDER=<name>, and for planetscale
+PLACEMENT=<cloud:region> (psi1205, #1745: derived from the PlanetScale region). It holds no
 secret (the database login goes to Hyperdrive inside onboard and is on no disk). Rules, each a refusal (exit 2):
   - the file is a regular file (a symlink is refused), owned by the caller, with no group or other permission bits
     (mode 600 or stricter), and at most 4 KiB;
   - known keys only, one value per key, `KEY=value` with no quote, no space and no `export`: a line that is a shell
     command or a second assignment is an unknown key, so it is refused, and nothing is ever evaluated;
   - each value is checked at this line: the id is 32 hex, SQL_MODE is a list of allowed mode names, PROVIDER is in
-    the fixed set (provider-caps.mjs, asked through site_settings.valid_setting);
+    the fixed set (provider-caps.mjs, asked through site_settings.valid_setting), PLACEMENT is <aws|gcp|azure>:<region>
+    (the shape render-conf.sh placement_check accepts), host or smart;
   - with both a file and HYPERDRIVE_ID in the environment, they must agree.
 The values are printed one "KEY value" per line for the caller to read; they have all been checked, so none holds a
 space or a newline."""
@@ -24,8 +26,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from site_settings import valid_setting  # noqa: E402
 
-KEYS = ("HYPERDRIVE_ID", "SQL_MODE", "PROVIDER")
+KEYS = ("HYPERDRIVE_ID", "SQL_MODE", "PROVIDER", "PLACEMENT")
 ID_RE = re.compile(r"[0-9a-f]{32}")
+PLACEMENT_RE = re.compile(r"(?:(?:aws|gcp|azure):[a-z0-9-]{2,40}|host|smart)")
 
 
 def fail(msg):
@@ -64,8 +67,10 @@ def parse(path):
     for line in text.split("\n"):
         if line == "":
             continue
-        m = re.fullmatch(r"([A-Z_]+)=([A-Za-z0-9_,-]*)", line)
+        m = re.fullmatch(r"([A-Z_]+)=([A-Za-z0-9_,:-]*)", line)
         if not m or m.group(1) not in KEYS:
+            fail("%s has a line that is not KEY=value for a known key (%s); refused" % (path, " ".join(KEYS)))
+        if ":" in m.group(2) and m.group(1) != "PLACEMENT":
             fail("%s has a line that is not KEY=value for a known key (%s); refused" % (path, " ".join(KEYS)))
         if m.group(1) in out:
             fail("%s names %s more than once; refused" % (path, m.group(1)))
@@ -86,8 +91,10 @@ def main(argv):
         fail("SQL_MODE is not a list of allowed sql_mode names; refused")
     if "PROVIDER" in rec and not valid_setting("HYPERDRIVE_PROVIDER", rec["PROVIDER"]):
         fail("PROVIDER is not in the fixed set; refused")
+    if "PLACEMENT" in rec and not PLACEMENT_RE.fullmatch(rec["PLACEMENT"]):
+        fail("PLACEMENT is not <aws|gcp|azure>:<region>, host or smart; refused")
     print("HYPERDRIVE_ID %s" % hid)
-    for k in ("SQL_MODE", "PROVIDER"):
+    for k in ("SQL_MODE", "PROVIDER", "PLACEMENT"):
         if k in rec:
             print("%s %s" % (k, rec[k]))
     return 0

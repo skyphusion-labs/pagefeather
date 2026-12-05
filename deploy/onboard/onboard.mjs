@@ -4,6 +4,11 @@
 //   node deploy/onboard/onboard.mjs <provider> --name <config-name> [--out FILE] [--dry-run]
 //   node deploy/onboard/onboard.mjs planetscale --check     (preflight only: creates nothing, exit 0 only if all pass)
 //
+// psi1205 (#1745): a value the tools can work out is not asked for. Given the Cloudflare token, a PlanetScale login and
+// --name, planetscale derives PS_DB_NAME (the name), PSCALE_ORG (the one organization), CLOUDFLARE_ACCOUNT_ID (the one
+// account) and PLACEMENT (from the region, deploy/onboard/derive.mjs). An explicit variable still wins. Each derived
+// value is printed before anything is created; more than one account or organization is a stop that lists them.
+//
 // provider is one of: planetscale (the default for a new site), azure (legacy), vultr,
 // external. The step sets up the
 // provider's backing (where needed), creates a Hyperdrive config with caching
@@ -26,6 +31,7 @@ import {
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
 import { sqlModeOk, providerCaps } from '../provision/provider-caps.mjs';
 import { preflight, formatReport } from './preflight.mjs';
+import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE } from './derive.mjs';
 
 export const PROVIDERS = ['azure', 'planetscale', 'vultr', 'external'];
 
@@ -216,6 +222,26 @@ async function resolvePlanetscale(io) {
 
 const RESOLVERS = { azure: resolveAzure, external: resolveExternal, planetscale: resolvePlanetscale };
 
+// The pure part of the PlanetScale derivation: the database name (PS_DB_NAME, else the --name) and the placement
+// (PLACEMENT, else from the region). Throws the stop message. No request, no secret.
+export function psDerive(name, env) {
+  const dbDerived = !env.PS_DB_NAME;
+  const db = envOr(env, 'PS_DB_NAME', name);
+  const dn = checkDbName(db);
+  if (dn.stop) throw new Error(dn.stop);
+  let placement;
+  const placementDerived = !env.PLACEMENT;
+  if (env.PLACEMENT) {
+    if (!PLACEMENT_RE.test(env.PLACEMENT)) throw new Error(`PLACEMENT ${JSON.stringify(String(env.PLACEMENT).slice(0, 60))} is not host, smart, or <aws|gcp|azure>:<region>`);
+    placement = env.PLACEMENT;
+  } else {
+    const p = derivePlacement(envOr(env, 'PS_REGION', PS_DEFAULT_REGION));
+    if (p.stop) throw new Error(p.stop);
+    placement = p.value;
+  }
+  return { db, placement, dbDerived, placementDerived };
+}
+
 // A dry-run PLAN: no secrets, no create, no side effects. It states the provider,
 // the non-secret target it would use, and that caching is disabled.
 function planFor(provider, name, env) {
@@ -223,7 +249,8 @@ function planFor(provider, name, env) {
   if (provider === 'azure') return { ...base, host: envOr(env, 'AZ_MYSQL_HOST', AZURE_DEFAULT_HOST), database: envOr(env, 'AZ_MYSQL_DATABASE', 'wordpress'), user: envOr(env, 'AZ_MYSQL_USER', 'wpadmin'), note: 'would relax sql_mode (if AZ_RESOURCE_GROUP/AZ_SERVER_NAME set), then create or reuse a config' };
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
   if (provider === 'vultr') return { ...base, hostname: env.MYSQL_HOST || '(MYSQL_HOST)', region: envOr(env, 'MYSQL_REGION', 'ord'), plan: envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb'), note: 'would terraform apply deploy/mysql, then create a config to the host' };
-  return { ...base, org: env.PSCALE_ORG || '(PSCALE_ORG)', database: env.PS_DB_NAME || '(PS_DB_NAME)', region: envOr(env, 'PS_REGION', PS_DEFAULT_REGION), direct_host: env.PS_DIRECT_HOST || psDirectHost(envOr(env, 'PS_REGION', PS_DEFAULT_REGION)), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: 'would CF-sign, pscale database+password create, then a config to the direct host' };
+  const dbPlan = psDerive(name, env);
+  return { ...base, org: env.PSCALE_ORG || '(derived from pscale org list at run time)', database: dbPlan.db, placement: dbPlan.placement, region: envOr(env, 'PS_REGION', PS_DEFAULT_REGION), direct_host: env.PS_DIRECT_HOST || psDirectHost(envOr(env, 'PS_REGION', PS_DEFAULT_REGION)), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: 'would CF-sign, pscale database+password create, then a config to the direct host' };
 }
 
 // Orchestrate one onboarding. io: { env, run, fetchImpl, log, acct, token, name,
@@ -239,6 +266,11 @@ export async function onboard(provider, io) {
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
   const sqlMode = providerSqlMode(provider);
 
+  // psi1205 (#1745): the pure PlanetScale derivations first (a stop here costs no request): the database name and the
+  // placement. An explicit PS_DB_NAME or PLACEMENT wins.
+  let derived = null;
+  if (provider === 'planetscale') derived = psDerive(name, io.env);
+
   if (io.dryRun) {
     return { dryRun: true, ...planFor(provider, name, io.env) };
   }
@@ -246,6 +278,28 @@ export async function onboard(provider, io) {
   // The Cloudflare token shape, once, before any request or provider step, on every provider path (a bad value makes
   // fetch throw an error that quotes it). The message is fixed and never carries the value.
   if (io.token && !cfTokenShapeOk(io.token)) throw new Error(BAD_TOKEN_SHAPE);
+
+  // The account and the organization, when they are not given: exactly one is derived, more than one is a stop.
+  const shown = [];
+  if (!io.acct) {
+    const a = await deriveAccount({ token: io.token, fetchImpl: io.fetchImpl });
+    if (a.stop) throw new Error(a.stop);
+    io.acct = a.value;
+    shown.push(`CLOUDFLARE_ACCOUNT_ID=${a.value}${a.name ? ` (${a.name})` : ''} (the only account this token sees)`);
+  }
+  if (provider === 'planetscale') {
+    let org = io.env.PSCALE_ORG;
+    if (!org) {
+      const g = await deriveOrg(io);
+      if (g.stop) throw new Error(g.stop);
+      org = g.value;
+      shown.push(`PSCALE_ORG=${org} (the only organization this login sees)`);
+    }
+    io.env = { ...io.env, PSCALE_ORG: org, PS_DB_NAME: derived.db };
+    if (derived.dbDerived) shown.push(`PS_DB_NAME=${derived.db} (the --name)`);
+    shown.push(`PLACEMENT=${derived.placement} (${derived.placementDerived ? `from the PlanetScale region ${envOr(io.env, 'PS_REGION', PS_DEFAULT_REGION)}` : 'set'})`);
+  }
+  for (const s of shown) io.log(`derived: ${s}`);
 
   // The preflight runs BEFORE anything is created and reports every failure at once. skipPreflight is for tests.
   if (provider === 'planetscale' && !io.skipPreflight) {
@@ -274,10 +328,10 @@ export async function onboard(provider, io) {
   const { origin, host, database, user, note } = await resolver(io);
   const cfg = await createHyperdriveConfig(ctx, { name, origin });
   io.log(`hyperdrive: created config ${cfg.id} (caching disabled) for ${provider}`);
-  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, host, database, user, note, reused: false });
+  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), host, database, user, note, reused: false });
 }
 
-// Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE, PROVIDER) for Phase 2 (deploy/wfp
+// Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE, PROVIDER, and PLACEMENT for planetscale) for Phase 2 (deploy/wfp
 // site add, which PARSES it with deploy/wfp/adopt_env.py: never sourced). The file holds only the config id, the
 // mode string and the provider name, no secret. It is made with exclusive create (flag wx: an existing file, a
 // symlink or a path that is not a regular file is refused) and mode 0600 from the first byte, and is checked
@@ -297,7 +351,13 @@ export function contractFile(result) {
   if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('refusing to write the contract file: HYPERDRIVE_ID is not a 32-hex id');
   if (!sqlModeOk(mode)) throw new Error('refusing to write the contract file: SQL_MODE is not a list of allowed mode names');
   if (!providerCaps(provider)) throw new Error('refusing to write the contract file: PROVIDER is not in the fixed set');
-  return `HYPERDRIVE_ID=${id}\nSQL_MODE=${mode}\nPROVIDER=${provider}\n`;
+  // psi1205 (#1745): PLACEMENT (the Worker region next to the database) rides along when onboard derived or was given one.
+  let placement = '';
+  if (result.placement !== undefined) {
+    if (!PLACEMENT_RE.test(String(result.placement))) throw new Error('refusing to write the contract file: PLACEMENT is not host, smart, or <aws|gcp|azure>:<region>');
+    placement = `PLACEMENT=${result.placement}\n`;
+  }
+  return `HYPERDRIVE_ID=${id}\nSQL_MODE=${mode}\nPROVIDER=${provider}\n${placement}`;
 }
 async function finish(io, result) {
   if (io.out) {
@@ -306,7 +366,7 @@ async function finish(io, result) {
     try { fh = await open(io.out, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, 0o600); }
     catch (e) { throw new Error(`refusing to write ${io.out}: it must not exist yet (${e.code || 'error'}); remove it or pick another path`); }
     try { await fh.chmod(0o600); await fh.writeFile(body); } finally { await fh.close(); }
-    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE, PROVIDER; no secret; delete it after site add)`);
+    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE, PROVIDER${result.placement !== undefined ? ', PLACEMENT' : ''}; no secret; delete it after site add)`);
   }
   return result;
 }
