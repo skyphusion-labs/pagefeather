@@ -59,16 +59,18 @@ export function providerSqlMode(provider) {
 
 // #1722, #1753: a provider read from a Hyperdrive origin host. The host is normalised in ONE place before the match (trim,
 // lower case, strip ONE trailing dot: a DNS name spelled `US-EAST.connect.psdb.cloud.` or with white space around it is the
-// same host), then judged for form (`^[a-z0-9.-]+$`: no `/`, no inner space, no line break). The host is only ever matched
-// here, never written back, so it is normalised and not refused. An EXACT suffix match with the leading dot follows:
+// same host), then judged for form (non-empty labels of `[a-z0-9-]` joined by single dots: no `/`, no inner space, no line break, no empty label). The host is only ever matched
+// here, never written back. A non-empty host that fails the form check is REFUSED by resolveProvider (#1753): it is not
+// "not known", because a far resolver may read it as a PlanetScale host (a full-width letter or full stop, a zero-width
+// space). The length rule (255) runs after the trim. An EXACT suffix match with the leading dot follows:
 // `connect.psdb.cloud.example.com`, `evil-psdb.cloud` and `connect.psdb.cloud` itself are not PlanetScale. Returns
-// a provider name or null (null is "not known from the host", never a default).
+// a provider name or null (null is "a plain host with no known suffix", never a default; also null for a malformed host, which resolveProvider refuses).
 const HOST_SUFFIXES = Object.freeze([['.connect.psdb.cloud', 'planetscale']]);
 export function normalizeHost(host) {
-  if (typeof host !== 'string' || host.length > 255) return null;
+  if (typeof host !== 'string') return null;
   let h = host.trim().toLowerCase();
   if (h.endsWith('.')) h = h.slice(0, -1);
-  return /^[a-z0-9.-]+$/.test(h) ? h : null;
+  return h.length <= 255 && /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(h) ? h : null;
 }
 export function providerFromHost(host) {
   const h = normalizeHost(host);
@@ -84,6 +86,8 @@ export function providerFromHost(host) {
 // the two disagree: a body that says `azure` on a PlanetScale host, or `planetscale` on a host that is not one. The text
 // holds no host and no value, only provider names from the fixed set.
 export function resolveProvider(stated, host) {
+  // #1753: a non-empty host that is not in plain form is refused, not "not known". An empty or non-string host is "not known".
+  if (typeof host === 'string' && host !== '' && normalizeHost(host) === null) throw new Error('the Hyperdrive origin host is not in plain form; refused');
   const fromHost = providerFromHost(host);
   if (stated === undefined || stated === null || stated === '') return fromHost === null ? undefined : fromHost;
   if (!providerCaps(stated)) throw new Error(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`);

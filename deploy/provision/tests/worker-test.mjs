@@ -314,7 +314,7 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   ok('1722: body planetscale on a host that is not PlanetScale is a 400, nothing written', dis2.res.status === 400 && /disagrees/.test(dis2.json.error) && !wrote(dis2));
 
   // look-alike hosts are not PlanetScale
-  for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud', '.connect.psdb.cloud', 'x.connect.psdb.cloud..']) {
+  for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud']) {
     const r = await run(makeEnv(), req(base), { hyperdriveHost: h });
     const v = await varsOfRun(r);
     ok(`1722: host ${JSON.stringify(h)} is not PlanetScale (no derived mode)`, r.res.status === 200 && v && !('HYPERDRIVE_SQL_MODE' in v));
@@ -329,6 +329,14 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
     ok(`1753: host ${JSON.stringify(h)} is PlanetScale (derived mode)`, r.res.status === 200 && v && 'HYPERDRIVE_SQL_MODE' in v);
     const r2 = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: h });
     ok(`1753: body azure on host ${JSON.stringify(h)} is refused`, r2.res.status === 400 && /disagrees/.test(r2.json.error) && !wrote(r2));
+  }
+
+  // #1753: a malformed host is a 400 with a fixed text, nothing written, no host in the reply, for any stated provider or none
+  for (const h of ['ｕs-east.connect.psdb.cloud', 'us-east。connect。psdb。cloud', 'us-east．connect．psdb．cloud', 'us-east.connect.psdb.cloud​', 'us-east.connect.psdb.cloud..', 'us-east.connect.psdb.cloud. .', 'us-east.connect.psdb.cloud .', 'us-east .connect.psdb.cloud', 'us-east\t.connect.psdb.cloud', 'us-east.connect.psdb.cloud\u0000', 'us-east\u0000.connect.psdb.cloud', 'us-east.connect.psdb.cloud:3306', 'us-east%2Econnect.psdb.cloud', 'us-east.connect.psdb.cloud%20', 'mysql://us-east.connect.psdb.cloud', 'u@us-east.connect.psdb.cloud', '[us-east.connect.psdb.cloud]', 'us-east.connect.psdb.cloud\u0085', 'us_east.connect.psdb.cloud', 'a'.repeat(300) + '.connect.psdb.cloud', '.connect.psdb.cloud', 'us-east..connect.psdb.cloud']) {
+    for (const body of [base, { ...base, provider: 'azure' }, { ...base, provider: 'planetscale' }]) {
+      const r = await run(makeEnv(), req(body), { hyperdriveHost: h });
+      ok(`1753: malformed host ${JSON.stringify(h.length > 60 ? h.length : h)} is a 400, nothing written, no host in the reply`, r.res.status === 400 && /not in plain form/.test(r.json.error) && !wrote(r) && !JSON.stringify(r.json).includes('psdb'));
+    }
   }
 
   // bad provider values: a fixed 400, before the Hyperdrive read, nothing written
