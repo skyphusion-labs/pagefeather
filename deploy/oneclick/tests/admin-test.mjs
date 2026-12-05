@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { handle } from '../admin.mjs';
 import { reservedRule, JS, sitesScreen } from '../ui.mjs';
+import { WP_SQL_MODE } from '../vendor/provision/provider-caps.mjs';
 import { RESERVED_NAMES } from '../vendor/provision/shared.mjs';
 import { deriveTarget } from '../vendor/provision/server-config.mjs';
 import { buildManifest, sha256Hex } from '../vendor/release/bundle-manifest.mjs';
@@ -494,6 +495,9 @@ const aBundle = () => ({
   'bundles/a/v0.1.0/index-a-lean.js': 'export default { fetch(){} }',
   'bundles/a/v0.1.0/php.wasm': new Uint8Array([0, 97, 115, 109]),
 });
+// psi1205 #1709: a PlanetScale origin: the direct host, which ends in .connect.psdb.cloud.
+const PS_HOST = 'us-east.connect.psdb.cloud';
+const psConfig = (over = {}) => hdConfig({ origin: { scheme: 'mysql', host: PS_HOST, port: 3306, database: 'shop', user: 'u', planted: SECRET_HD }, ...over });
 const connect = (env, cf, body) => call(post('/api/databases', body), env, access(), cf);
 
 await ok('connect a database: refused for a bad ID, an unknown ID, a key that cannot read, a non-MySQL origin, caching on, no provider; nothing is stored', async () => {
@@ -504,7 +508,13 @@ await ok('connect a database: refused for a bad ID, an unknown ID, a key that ca
     [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: hdConfig({ origin: { scheme: 'postgres', host: 'h', database: 'd' } }) }, 0, /postgres, not MySQL/],
     [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: hdConfig({ caching: { disabled: false } }) }, 0, /Caching is on/],
     [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: hdConfig({ caching: undefined }) }, 0, /Caching is on/],
-    [{ hyperdriveId: HD, provider: 'planetscale' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: 'oracle' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: 'constructor' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: '__proto__' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: ['azure'] }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: 'planetscale' }, { [HD]: hdConfig() }, 0, /does not match the database server name/],
+    [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: psConfig() }, 0, /does not match the database server name/],
+    [{ hyperdriveId: HD, provider: 'mysql' }, { [HD]: psConfig() }, 0, /does not match the database server name/],
   ];
   for (const [body, hyperdrive, hyperdriveStatus, re] of cases) {
     const cf = fakeCloudflare({ hyperdrive, hyperdriveStatus });
@@ -800,6 +810,102 @@ await ok('deriveTarget: a workers.dev base gives wp-<name>.<sub>.workers.dev and
   let threw = false;
   try { deriveTarget({ ...env, WFP_BASES: JSON.stringify({ 'workers.dev': { workersDev: true, subdomain: 'a.b' } }) }, { kind: 'wp', name: 'blog', domain: 'workers.dev' }); } catch { threw = true; }
   assert(threw, 'a dotted subdomain was accepted');
+});
+
+// ---- psi1205 #1709: PlanetScale is a provider; the mode is derived on the server ---------------------------
+const siteVars = (cf, script) => {
+  const site = cf.calls.find((c) => c.method === 'PUT' && c.path.endsWith(`/scripts/${script}`));
+  assert(site, `no upload of ${script}`);
+  return Object.fromEntries(site.metadata.bindings.filter((b) => b.type === 'plain_text').map((b) => [b.name, b.text]));
+};
+async function psEnv({ second = false, over = {} } = {}) {
+  const hyperdrive = { [HD]: psConfig(), ...(second ? { [HD2]: psConfig({ id: HD2, name: 'shopdb2' }) } : {}) };
+  const cf = fakeCloudflare({ hyperdrive, ...over });
+  const env = makeEnv({ BUNDLES: bucket(aBundle()) });
+  for (const id of second ? [HD, HD2] : [HD]) {
+    const c = await (await connect(env, cf, { hyperdriveId: id, provider: 'planetscale', region: 'aws:us-east-1' })).json();
+    assert(c.ok && c.database.provider === 'planetscale', `connect: ${JSON.stringify(c)}`);
+  }
+  return { cf, env };
+}
+
+await ok('#1709 a PlanetScale store gets HYPERDRIVE_SQL_MODE from the stored provider and the versions flag OFF; a body that types a mode or a provider changes nothing', async () => {
+  const { cf, env } = await psEnv();
+  const res = await call(post('/api/sites', { name: 'psshop', tier: 'a', database: HD, hyperdriveSqlMode: 'ANSI', provider: 'azure', sqlMode: 'ANSI_QUOTES', HYPERDRIVE_SQL_MODE: 'ANSI' }), env, access(), cf);
+  const r = await res.json();
+  assert(res.status === 200 && r.ok, `${res.status} ${JSON.stringify(r)}`);
+  const vars = siteVars(cf, 'site-psshop');
+  assert(vars.HYPERDRIVE_SQL_MODE === WP_SQL_MODE && WP_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION', `mode ${vars.HYPERDRIVE_SQL_MODE}`);
+  assert(!('OBJECT_CACHE_VERSIONS' in vars), `versions flag present: ${vars.OBJECT_CACHE_VERSIONS}`);
+  assert(JSON.stringify(vars).indexOf('ANSI') === -1, 'a typed mode reached the site');
+});
+
+await ok('#1709 control: an Azure store gets NO sql_mode and the versions flag on; the page has no sql_mode field', async () => {
+  const { cf, env } = await connectedEnv();
+  const res = await call(post('/api/sites', { name: 'azshop', tier: 'a', database: HD }), env, access(), cf);
+  assert(res.status === 200, `${res.status}`);
+  const vars = siteVars(cf, 'site-azshop');
+  assert(!('HYPERDRIVE_SQL_MODE' in vars) && vars.OBJECT_CACHE_VERSIONS === 'on', JSON.stringify(vars));
+  for (const path of ['/add', '/databases']) {
+    const page = await (await call(get(path), env, access(), cf)).text();
+    assert(!/<(input|select|textarea)[^>]*(sql_?mode|HYPERDRIVE_SQL)/i.test(page), `${path} has a sql_mode field`);
+    assert(!/<(input|select|textarea)[^>]*name="(mode|sqlMode)"/i.test(page), `${path} has a mode field`);
+  }
+});
+
+await ok('#1709 a SECOND store on a PlanetScale database is refused, nothing is made; a re-add of the same store, a second PlanetScale database, and a second store on Azure still work', async () => {
+  const { cf, env } = await psEnv({ second: true });
+  const first = await call(post('/api/sites', { name: 'one', tier: 'a', database: HD }), env, access(), cf);
+  assert(first.status === 200, `first ${first.status}`);
+  const before = cf.calls.length;
+  const res = await call(post('/api/sites', { name: 'two', tier: 'a', database: HD }), env, access(), cf);
+  const t = await res.json();
+  assert(res.status === 400 && /already holds a store \(wp-one\.acme\.workers\.dev\)/.test(t.error) && /read each other's tables/.test(t.error), `${res.status} ${t.error}`);
+  const writes = cf.calls.slice(before).filter((c) => c.method !== 'GET' && !(c.method === 'POST' && c.path.endsWith('/storage/kv/namespaces')));
+  assert(!writes.length, `something was made ${JSON.stringify(writes.map((c) => c.method + c.path))}`);
+  const again = await call(post('/api/sites', { name: 'one', tier: 'a', database: HD }), env, access(), cf);
+  assert(again.status === 200 && (await again.json()).existing === true, 're-add of the same store was refused');
+  const other = await call(post('/api/sites', { name: 'two', tier: 'a', database: HD2 }), env, access(), cf);
+  assert(other.status === 200, `second database ${other.status}`);
+  const az = await connectedEnv();
+  assert((await call(post('/api/sites', { name: 'a1', tier: 'a', database: HD }), az.env, access(), az.cf)).status === 200, 'azure a1');
+  assert((await call(post('/api/sites', { name: 'a2', tier: 'a', database: HD }), az.env, access(), az.cf)).status === 200, 'azure shares one database');
+});
+
+await ok('#1709 a stored provider that is not in the fixed set is refused at add (never defaulted), and a stored PlanetScale record whose host is not PlanetScale is refused', async () => {
+  for (const [label, patch, re] of [
+    ['constructor', { provider: 'constructor' }, /Connect this database again/],
+    ['__proto__', { provider: '__proto__' }, /Connect this database again/],
+    ['array', { provider: ['azure'] }, /Connect this database again/],
+    ['missing', { provider: undefined }, /Connect this database again/],
+    ['planetscale on a non-PlanetScale host', { provider: 'planetscale' }, /does not match the database server name/],
+  ]) {
+    const { cf, env } = await connectedEnv();
+    const key = [...cf.kv.keys()].find((k) => k.endsWith(`/_db/${HD}`));
+    cf.kv.set(key, JSON.stringify({ ...JSON.parse(cf.kv.get(key)), ...patch }));
+    const before = cf.calls.length;
+    const res = await call(post('/api/sites', { name: 'bad', tier: 'a', database: HD }), env, access(), cf);
+    const t = await res.json();
+    assert(res.status === 400 && re.test(t.error), `${label}: ${res.status} ${t.error}`);
+    const writes = cf.calls.slice(before).filter((c) => c.method !== 'GET' && !(c.method === 'POST' && c.path.endsWith('/storage/kv/namespaces')));
+    assert(!writes.length, `${label}: something was made`);
+  }
+});
+
+await ok('#1709 the screens: PlanetScale is the recommended, checked provider with the direct host and region; the label is escaped; no password field', async () => {
+  const { cf, env } = await psEnv();
+  const key = [...cf.kv.keys()].find((k) => k.endsWith(`/_db/${HD}`));
+  const rec = JSON.parse(cf.kv.get(key));
+  const page = await (await call(get('/databases'), env, access(), cf)).text();
+  assert(/<input type="radio" name="provider" value="planetscale" checked> PlanetScale \(recommended\)/.test(page), 'PlanetScale is not the checked recommended radio');
+  assert(!/value="azure" checked/.test(page) && !/Azure Database for MySQL \(recommended\)/.test(page), 'Azure is still recommended');
+  for (const s of ['us-east.connect.psdb.cloud', 'aws:us-east-1', 'one database for each store']) assert(page.includes(s), `missing ${s}`);
+  assert(/<td class="hide-sm">PlanetScale<\/td>/.test(page), 'the list does not say PlanetScale');
+  assert(!/type="password"/.test(page), 'a password field');
+  // A hostile stored host and provider are escaped or fall back to a fixed label.
+  cf.kv.set(key, JSON.stringify({ ...rec, host: '<img src=x onerror=alert(1)>', provider: '<b>x</b>' }));
+  const bad = await (await call(get('/databases'), env, access(), cf)).text();
+  assert(!bad.includes('<img src=x') && bad.includes('&lt;img src=x') && !bad.includes('<b>x</b>') && bad.includes('Another MySQL 8'), 'unescaped or unfixed label');
 });
 
 console.log(`cases_run=${run} failed=${failed}`);

@@ -8,6 +8,7 @@ import { ensureKVNamespace, scriptExists, enableWorkersDevSubdomain, placeNamesp
 import { provisionSite, removeNamespaceSite } from './vendor/provision/provision.mjs';
 import { readSite, listSites, upsertSite, removeSite, updateSite } from './vendor/provision/registry.mjs';
 import { validateRequest, buildServerCfg, BadRequest, HYPERDRIVE_ID_RE, TABLE_PREFIX_RE, PLACEMENT_REGION_RE } from './vendor/provision/server-config.mjs';
+import { resolveProvider } from './vendor/provision/provider-caps.mjs';
 import { shown, logged } from './errors.mjs';
 
 export const SITE_MAP_TITLE_DEFAULT = 'pagefeather-sites';
@@ -25,9 +26,20 @@ const frontDoorName = (name) => `wp-${name}`;
 // reading a configuration back never returns it (Cloudflare API reference,
 // "Get Hyperdrive Configuration": the password is write-only).
 export const DB_KEY_PREFIX = '_db/';
-// The providers the store choice offers (#431 ruling 2: PlanetScale is left out; it
-// completed 0 orders under concurrent checkout, docs/results.md 2026-11-09).
-export const PROVIDERS = { azure: 'Azure Database for MySQL', mysql: 'Another MySQL 8' };
+// The providers the store choice offers: a FIXED set, read with Object.hasOwn (a plain lookup answers for
+// `constructor` and `__proto__`). PlanetScale is the recommended one again (psi1205, #1709); it was left out under
+// #431 ruling 2. Each is mapped to a name in the capabilities table (deploy/provision/provider-caps.mjs), which gives
+// the per-statement sql_mode and whether the versions table is on. The mode is NEVER typed: addSite derives it from
+// the stored provider, on the server.
+export const PROVIDERS = { planetscale: 'PlanetScale', azure: 'Azure Database for MySQL', mysql: 'Another MySQL 8' };
+export const CAPS_PROVIDER = { planetscale: 'planetscale', azure: 'azure', mysql: 'external' };
+
+// The provider must agree with the server name Hyperdrive holds: a PlanetScale host only for PlanetScale, and
+// PlanetScale only on a PlanetScale host (resolveProvider, #1722). The text holds no host and no value.
+function checkProviderHost(provider, host) {
+  try { resolveProvider(CAPS_PROVIDER[provider], host); }
+  catch { throw new BadRequest('The provider does not match the database server name. A PlanetScale database connects through a host that ends in .connect.psdb.cloud (for example us-east.connect.psdb.cloud); choose the provider that matches your database.'); }
+}
 
 // Read one Hyperdrive configuration and check it is a MySQL origin with caching off.
 // Returns ONLY { id, name, host, database }; nothing else from the answer is kept.
@@ -57,11 +69,12 @@ export function databaseRegion(raw) {
 // Connect a database: body { hyperdriveId, provider, region? }.
 export async function connectDatabase(env, { body, fetchImpl }) {
   if (!body || typeof body !== 'object') throw new BadRequest('body must be a JSON object');
-  if (!Object.hasOwn(PROVIDERS, body.provider)) throw new BadRequest('Choose where the database runs.');
+  if (typeof body.provider !== 'string' || !Object.hasOwn(PROVIDERS, body.provider)) throw new BadRequest('Choose where the database runs.');
   const region = databaseRegion(body.region);
   const ctx = await context(env, fetchImpl);
   const kvId = await siteMap(ctx, env);
   const hd = await readHyperdrive(ctx, typeof body.hyperdriveId === 'string' ? body.hyperdriveId.trim().toLowerCase() : '');
+  checkProviderHost(body.provider, hd.host);
   const entry = { ...hd, provider: body.provider, ...(region ? { region } : {}), connectedAt: new Date().toISOString() };
   await upsertSite(ctx, { kvId, hostname: DB_KEY_PREFIX + hd.id, entry });
   return { ok: true, database: entry };
@@ -76,7 +89,7 @@ export async function databaseList(env, { fetchImpl, max = 50 }) {
   for (const k of keys) {
     const e = await readSite(ctx, { kvId, hostname: k });
     if (!e || typeof e.id !== 'string' || !HYPERDRIVE_ID_RE.test(e.id)) continue;
-    out.push({ id: e.id, name: e.name || '', host: e.host || '', database: e.database || '', provider: Object.hasOwn(PROVIDERS, e.provider) ? e.provider : 'mysql', region: typeof e.region === 'string' && PLACEMENT_REGION_RE.test(e.region) ? e.region : '' });
+    out.push({ id: e.id, name: e.name || '', host: e.host || '', database: e.database || '', provider: typeof e.provider === 'string' && Object.hasOwn(PROVIDERS, e.provider) ? e.provider : 'mysql', region: typeof e.region === 'string' && PLACEMENT_REGION_RE.test(e.region) ? e.region : '' });
   }
   return out;
 }
@@ -293,9 +306,18 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
     // (ours) is never refused for it: it keeps serving as it is, and Databases offers the region.
     const region = typeof db.region === 'string' && PLACEMENT_REGION_RE.test(db.region) ? db.region : '';
     if (!region && !ours) throw new BadRequest(`Set this database's region first: in Databases, enter where it runs (for example ${REGION_EXAMPLE}). The store then runs next to its database; without it, pages were 2 to 5 times slower.`);
+    // psi1205 #1709: the provider is the STORED one, never the request's; an unknown stored value is refused, not defaulted.
+    if (typeof db.provider !== 'string' || !Object.hasOwn(PROVIDERS, db.provider)) throw new BadRequest('Connect this database again, and choose where it runs.');
+    // PlanetScale: every store on one database shares one login, so a store can read another's tables. One database
+    // per store: a SECOND store on this database is refused. A re-add of the same site is not (ours).
+    if (db.provider === 'planetscale') {
+      const others = (await sitesUsing(ctx, kvId, db.id)).filter((h) => h !== hostname);
+      if (others.length) throw new BadRequest(`This PlanetScale database already holds a store (${others.join(', ')}). Stores on one database share one login and can read each other's tables, so use one PlanetScale database for each store. Make another database, connect it in Databases, then choose it here.`);
+    }
     // Read it again now: the configuration may have changed since it was connected.
-    await readHyperdrive(ctx, db.id);
-    aOpts = { hyperdriveId: db.id, tablePrefix: tablePrefixFor(req.name), ...(region ? { placementRegion: region } : {}) };
+    const fresh = await readHyperdrive(ctx, db.id);
+    checkProviderHost(db.provider, fresh.host);
+    aOpts = { hyperdriveId: db.id, tablePrefix: tablePrefixFor(req.name), provider: CAPS_PROVIDER[db.provider], ...(region ? { placementRegion: region } : {}) };
   }
   const cfg = await buildServerCfg(penv, { kind, name: req.name, domain: 'workers.dev', codeLock: true, ...aOpts, store });
   cfg.outbound = false;
