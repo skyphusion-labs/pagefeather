@@ -436,6 +436,8 @@ jobs:
         run: node --test spikes/b2-wordpress/tests/cron-idle.test.mjs spikes/b2-wordpress/tests/cron-self-tick.test.mjs
       - name: "Approach A upload orphans: a killed upload's files go after 15 minutes, a live attachment stays (#1039)"
         run: node --test spikes/b2-wordpress/tests/upload-intent.test.mjs
+      - name: "The R2 op path refuses a write, copy target, move source and delete under _build/ (#1729)"
+        run: node --test spikes/b2-wordpress/tests/r2-owned-prefix.test.mjs
       - name: b-dosql the scheduled snapshot route (issue #533)
         # db-snapshot.mjs: SNAPSHOT_TOKEN only, gzip into the site's own bucket, read back; held, cut, too big and failed dumps store nothing.
         run: node --test spikes/b2-wordpress/tests/db-snapshot.test.mjs

@@ -1,5 +1,6 @@
 // Spike B2: WordPress in a Worker, database on D1.
 import { sqlImport } from './sql-import.js';
+import { refuseOp, isDeployOwned } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from './r2-reserve.mjs';
 import { sender, replyTo, deliverableRecipients, bindingAddress, precheckRecipients } from './mail-from.mjs';
 import { collapsedSlashRedirect } from './slash-path.mjs';
@@ -2684,6 +2685,9 @@ async function r2op(op) {
 
 async function r2opInner(op) {
 	try {
+		// #1729: _build/ is written by the deploy tool only; a write, copy target, move source or delete there is refused.
+		const refused = refuseOp(op);
+		if (refused) return refused;
 		const B = ENV.MEDIA;
 		if (op.op === 'get') {
 			const o = await B.get(op.key, op.length ? { range: { offset: op.offset || 0, length: op.length } } : undefined);
@@ -2786,7 +2790,13 @@ async function r2RecordIfNew(B, key) {
 async function deleteFrameR2(req, keys) {
 	if (!keys || !keys.length) return true;
 	let failed = 0;
+	let skipped = 0;
 	for (const k of keys) {
+		// The list comes from _wp_frame_r2, a table in the SQLite site statements run on: never delete a deploy-owned key.
+		if (isDeployOwned(k)) {
+			skipped++;
+			continue;
+		}
 		try {
 			await releaseReservedKey(k);
 			await ENV.MEDIA.delete(k);
@@ -2794,7 +2804,7 @@ async function deleteFrameR2(req, keys) {
 			failed++;
 		}
 	}
-	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: keys.length - failed, failed }));
+	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: keys.length - failed - skipped, failed, skipped }));
 	if (!failed && undoLog && sqlDb) undoLog.r2Forget(sqlDb, req);
 	return failed === 0;
 }
