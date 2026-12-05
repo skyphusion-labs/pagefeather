@@ -41,13 +41,13 @@ print("PHP_INI:" + json.dumps(ini, separators=(",", ":")) if ini else "")')
 DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off${mc_vars:+ $mc_vars}" ./run.sh _ping > /dev/null || { echo "lazy-bodies-e2e: wrangler dev did not start"; tail -20 dev.log; exit 1; }
 server_port || exit 1
 B=http://localhost:$PORT; T=(-H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}"); PW=${ADMIN_PASSWORD:-local-spike-password}
-curl -sf "${T[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "lazy-bodies-e2e: /_install failed"; exit 1; }
-curl -sf "${T[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null || { echo "lazy-bodies-e2e: activating WooCommerce failed"; exit 1; }
+curl -q -sf "${T[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "lazy-bodies-e2e: /_install failed"; exit 1; }
+curl -q -sf "${T[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null || { echo "lazy-bodies-e2e: activating WooCommerce failed"; exit 1; }
 ./e2e.sh > build/lazy-bodies-e2e.log 2>&1 || { echo "lazy-bodies-e2e: e2e.sh failed; last lines:"; tail -15 build/lazy-bodies-e2e.log; exit 1; }
 if [ "${LB_PRIMED:-0}" = 1 ]; then
   B=$B ADMIN_PASSWORD=$PW python3 tests/woo.py > build/lazy-bodies-woo.log 2>&1 || { echo "lazy-bodies-e2e: woo.py failed; last lines:"; tail -15 build/lazy-bodies-woo.log; exit 1; }
 fi
-curl -sf "${T[@]}" "$B/_mem" > "$out" || { echo "lazy-bodies-e2e: /_mem failed"; exit 1; }
+curl -q -sf "${T[@]}" "$B/_mem" > "$out" || { echo "lazy-bodies-e2e: /_mem failed"; exit 1; }
 python3 -I - "$out" <<'PY' || exit 1
 import json, sys
 m = json.load(open(sys.argv[1]))
@@ -93,11 +93,11 @@ DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off${mc_vars:+ $mc_vars}" ./run.sh _ping > /de
 server_port || exit 1
 B=http://localhost:$PORT
 J=$(mktemp "${TMPDIR:-/tmp}/lazy-bodies-jar.XXXXXX")
-curl -s -c "$J" -b "$J" -o /dev/null "$B/wp-login.php"
-curl -s -c "$J" -b "$J" -o /dev/null --data-urlencode "pwd=$PW" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$B/wp-login.php"
-curl -sf "${T[@]}" "$B/_mem" > "$out.m2c-a" || { echo "lazy-bodies-e2e: /_mem before post-new.php failed"; exit 1; }
-wall=$(curl -s -c "$J" -b "$J" -o /dev/null -D "$out.m2c-h" -w '%{http_code} %{time_total}' "$B/wp-admin/post-new.php")
-curl -sf "${T[@]}" "$B/_mem" > "$out.m2c-b" || { echo "lazy-bodies-e2e: /_mem after post-new.php failed"; exit 1; }
+curl -q -s -c "$J" -b "$J" -o /dev/null "$B/wp-login.php"
+curl -q -s -c "$J" -b "$J" -o /dev/null --data-urlencode "pwd=$PW" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$B/wp-login.php"
+curl -q -sf "${T[@]}" "$B/_mem" > "$out.m2c-a" || { echo "lazy-bodies-e2e: /_mem before post-new.php failed"; exit 1; }
+wall=$(curl -q -s -c "$J" -b "$J" -o /dev/null -D "$out.m2c-h" -w '%{http_code} %{time_total}' "$B/wp-admin/post-new.php")
+curl -q -sf "${T[@]}" "$B/_mem" > "$out.m2c-b" || { echo "lazy-bodies-e2e: /_mem after post-new.php failed"; exit 1; }
 rm -f "$J"
 python3 -I - "$out" "$wall" <<'PY'
 import json, sys

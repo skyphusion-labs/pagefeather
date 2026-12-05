@@ -82,7 +82,7 @@ PORT=$P
 # The isolate before any page (the dump answers 409 with its id): the dump at the
 # end must come from the same one. A reload by wrangler dev makes a new isolate.
 hdr() { grep -i "^$1:" "$2" | tr -d '\r' | awk '{print $2}'; }
-curl -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -D build/opcache.headers.start -o /dev/null localhost:$P/_opcache-dump
+curl -q -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -D build/opcache.headers.start -o /dev/null localhost:$P/_opcache-dump
 ISO0=$(hdr x-isolate build/opcache.headers.start)
 [ -n "$ISO0" ] || { echo "/_opcache-dump gave no x-isolate before the pages: no OPcache files saved"; exit 1; }
 # "already" when installed. #677: install_dev keeps the answer and runs server_alive before activation.
@@ -93,7 +93,7 @@ if [ "${WOO_ACTIVE:-0}" = 1 ]; then
 fi
 ./e2e.sh > build/opcache-e2e.log 2>&1 || { echo "e2e failed; no OPcache files saved. Last lines of build/opcache-e2e.log:"; tail -15 build/opcache-e2e.log; exit 1; }
 # WooCommerce pages too, when it is active (tests/woo.py buys a product).
-if curl -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -sf "localhost:${P}/?rest_route=/wc/store/v1/cart" > /dev/null; then
+if curl -q -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -sf "localhost:${P}/?rest_route=/wc/store/v1/cart" > /dev/null; then
   B=http://localhost:${P} ADMIN_PASSWORD=local-spike-password python3 tests/woo.py > /dev/null || { echo "woo.py failed; no OPcache files saved"; exit 1; }
 elif [ "${WOO_ACTIVE:-0}" = 1 ]; then
   echo "WOO_ACTIVE=1 but the WooCommerce Store API did not answer: the store pages were not primed. No OPcache files saved (#313)"; exit 1
@@ -112,7 +112,7 @@ fi
 # The dump must come from the server that ran the pages above.
 now=$(lsof -t -nP -iTCP:"$P" -sTCP:LISTEN 2>/dev/null | sort -u | head -1)
 [ "$now" = "$SERVER" ] || { echo "the server on port $P changed during the run (pid $SERVER, now ${now:-none}): no OPcache files saved"; exit 1; }
-code=$(curl -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -D build/opcache.headers -o build/opcache.zip.new -w '%{http_code}' localhost:$P/_opcache-dump)
+code=$(curl -q -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -D build/opcache.headers -o build/opcache.zip.new -w '%{http_code}' localhost:$P/_opcache-dump)
 iso=$(hdr x-isolate build/opcache.headers); drops=$(hdr x-runtime-drops build/opcache.headers)
 [ "$iso" = "$ISO0" ] || { echo "/_opcache-dump came from another isolate ($ISO0 at the start, now ${iso:-none}): wrangler dev reloaded the worker during the run (a file it watches changed). No OPcache files saved."; exit 1; }
 if [ "$code" = 409 ]; then

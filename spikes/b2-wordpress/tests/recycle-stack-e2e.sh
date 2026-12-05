@@ -23,8 +23,8 @@ trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE" "$J" "$H"' EXIT
 DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off PHP_MEMORY_REUSE:${REUSE:-on} BOOT_GATE:${GATE:-on}" ./run.sh _ping > /dev/null || { echo "recycle-stack: wrangler dev did not start"; tail -20 dev.log; exit 1; }
 server_port || exit 1
 B=http://localhost:$PORT
-curl -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "recycle-stack: /_install failed"; exit 1; }
-req() { curl -s -c "$J" -b "$J" -o /dev/null -D "$H" -w '%{http_code}' "$@"; }
+curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "recycle-stack: /_install failed"; exit 1; }
+req() { curl -q -s -c "$J" -b "$J" -o /dev/null -D "$H" -w '%{http_code}' "$@"; }
 # a page first, so a runtime is CURRENT when /_activate runs (before #798 it dropped and rebooted here)
 c=$(req "$B/wp-login.php"); [ "$c" = 200 ] || { echo "recycle-stack: deploy flow: wp-login.php answered $c"; exit 1; }
 c=$(req "${ST[@]}" -X POST "$B/_activate?plugin=woocommerce/woocommerce.php")

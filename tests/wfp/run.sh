@@ -40,7 +40,7 @@ log "terraform: namespace, D1, R2"
 out() { (cd "$TF" && terraform output -raw "$1"); }
 ACCOUNT_ID=$(out account_id); NS=$(out namespace); D1_ID=$(out d1_id); D1_NAME=$(out d1_name); R2=$(out r2_bucket); PREFIX=$(out prefix)
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
-SUB=$(curl -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+SUB=$(curl -q -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
   "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
   | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["subdomain"])')
 COMPAT=2026-07-01

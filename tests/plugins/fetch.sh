@@ -33,8 +33,8 @@ while read -r slug ver sha _; do
   # Some plugins have no zip for their current version (no tag): duplicate-page
   # 4.5.9 answered 404 at <slug>.<ver>.zip and is at <slug>.zip (2026-11-05).
   # The SHA-256 check below refuses the fallback once the plugin moves on.
-  [ -f "$z" ] || curl -sfL "https://downloads.wordpress.org/$kind/$slug.$ver.zip" -o "$z" \
-    || curl -sfL "https://downloads.wordpress.org/$kind/$slug.zip" -o "$z"
+  [ -f "$z" ] || curl -q -sfL "https://downloads.wordpress.org/$kind/$slug.$ver.zip" -o "$z" \
+    || curl -q -sfL "https://downloads.wordpress.org/$kind/$slug.zip" -o "$z"
   echo "$sha  $z" | shasum -a 256 -c - >/dev/null || { echo "fetch: $kind $slug $ver: the zip does not match the pinned SHA-256; refused" >&2; exit 1; }
   rm -rf "${dest:?}/$slug"
   unzip -q "$z" -d "$dest"

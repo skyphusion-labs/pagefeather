@@ -27,7 +27,7 @@ trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE" "$H"' EXIT
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="PHP_RECYCLE:off PHP_MEMORY_REUSE:off BOOT_GATE:on BOOT_GATE_MAX_REFUSE_S:3 CRON_INTERVAL_MS:3600000" ./run.sh _ping > /dev/null || { echo "boot-gate-e2e: wrangler dev did not start"; tail -20 dev.log; exit 1; }
 server_port || exit 1
 B=http://localhost:$PORT
-curl -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "boot-gate-e2e: /_install failed"; exit 1; }
+curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "boot-gate-e2e: /_install failed"; exit 1; }
 B=$B SPIKE_TOKEN=${SPIKE_TOKEN:-local-spike-token} ADMIN_PASSWORD=$PW python3 -I - <<'PY'
 import json, os, subprocess, time
 B = os.environ["B"]

@@ -83,7 +83,7 @@ want() { if [ "$2" = "$3" ]; then echo "  ok   $1: $2"; else echo "  FAIL $1: go
 # bcrypt of base64(HMAC-SHA384(password, "wp-sha384"))). Password on stdin, hash in a file.
 php -r '$p = rtrim(stream_get_contents(STDIN), "\n"); echo "\$wp" . password_hash(base64_encode(hash_hmac("sha384", $p, "wp-sha384", true)), PASSWORD_BCRYPT);' < "$WORK/pw" > "$WORK/hash"
 if [ "$KIND" = a ]; then
-  PREFIX=$(curl -s -m 60 -K <(hdr) "$O/_sqlimport?info=1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("prefix") or "")')
+  PREFIX=$(curl -q -s -m 60 -K <(hdr) "$O/_sqlimport?info=1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("prefix") or "")')
   [ -n "$PREFIX" ] || { echo "sample store: kind a site did not report its table prefix (/_sqlimport?info=1); dump admin password left; stopping" >&2; exit 1; }
   python3 -I -c "
 import json, re, sys
@@ -97,28 +97,28 @@ lit = h.replace(chr(39), chr(39) * 2)
 sql = 'UPDATE \`%susers\` SET \`user_pass\` = \'%s\', \`user_activation_key\` = \'\' WHERE \`ID\` = 1' % (prefix, lit)
 print(json.dumps({'sql': sql}))
 " "$PREFIX" "$WORK/hash" > "$WORK/pw.ndjson"
-  r=$(curl -s -m 120 -X POST -K <(hdr) -H 'content-type: application/x-ndjson' --data-binary "@$WORK/pw.ndjson" "$O/_sqlimport")
+  r=$(curl -q -s -m 120 -X POST -K <(hdr) -H 'content-type: application/x-ndjson' --data-binary "@$WORK/pw.ndjson" "$O/_sqlimport")
   case "$r" in *'"ok":true'*'"statements":1'*) echo "sample store: admin password replaced (kind a /_sqlimport, user ID 1, $LOGIN)" ;; *) echo "sample store: kind a password update failed (dump admin password may remain): ${r:0:200}" >&2; exit 1 ;; esac
 else
   python3 -I -c 'import json, sys; print(json.dumps({"sql": "UPDATE wp_users SET user_pass = ?, user_activation_key = ? WHERE ID = 1", "params": [open(sys.argv[1]).read(), ""]}))' "$WORK/hash" > "$WORK/pw.ndjson"
-  r=$(curl -s -m 120 -X POST -K <(hdr) -H 'content-type: application/x-ndjson' --data-binary "@$WORK/pw.ndjson" "$O/_dbimport?append=1")
+  r=$(curl -q -s -m 120 -X POST -K <(hdr) -H 'content-type: application/x-ndjson' --data-binary "@$WORK/pw.ndjson" "$O/_dbimport?append=1")
   case "$r" in *'"ok":true'*'"statements":1'*) echo "sample store: admin password replaced (user ID 1, $LOGIN)" ;; *) echo "sample store: the password update failed: ${r:0:200}" >&2; exit 1 ;; esac
 fi
 # shellcheck disable=SC1091
 . "$HERE/sample-store-login.sh"
 admin_login_check "$O" "$LOGIN" "$WORK/pw" "$WORK"
 
-products=$(curl -s -o /dev/null -D - -m 120 "$O/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}')
+products=$(curl -q -s -o /dev/null -D - -m 120 "$O/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}')
 want "published products (Store API x-wp-total)" "${products:-none}" "$SAMPLE_STORE_PRODUCTS"
 
 if [ "$KIND" = a ]; then
-  curl -s -m 120 -K <(hdr) "$O/_sqlimport?counts=1" > "$WORK/counts.json"
+  curl -q -s -m 120 -K <(hdr) "$O/_sqlimport?counts=1" > "$WORK/counts.json"
   : "${PREFIX:?}"
   c() { python3 -I -c 'import json, sys; t=json.load(open(sys.argv[1])).get("tables") or {}; print((t.get(sys.argv[2]) or {}).get("rows", "none"))' "$WORK/counts.json" "$1"; }
   want "orders (${PREFIX}wc_orders)" "$(c "${PREFIX}wc_orders")" "$SAMPLE_STORE_ORDERS"
   want "users (${PREFIX}users)" "$(c "${PREFIX}users")" "$SAMPLE_STORE_USERS"
 else
-  curl -s -m 120 -K <(hdr) "$O/_dbcounts" > "$WORK/counts.json"
+  curl -q -s -m 120 -K <(hdr) "$O/_dbcounts" > "$WORK/counts.json"
   c() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["rows"].get(sys.argv[2], "none"))' "$WORK/counts.json" "$1"; }
   want "orders (wp_wc_orders)" "$(c wp_wc_orders)" "$SAMPLE_STORE_ORDERS"
   want "users (wp_users)" "$(c wp_users)" "$SAMPLE_STORE_USERS"

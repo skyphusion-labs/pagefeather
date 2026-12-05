@@ -8,12 +8,12 @@ bcurl() {
   local max=${FILE_TRACE_CURL_MAX_S:-180} rc=0 url
   url=${!#}
   # #1317 review: `|| rc=$?`, so a caller under set -e still reaches the STOP line below; the return then stops it.
-  curl --max-time "$max" "$@" || rc=$?
+  curl -q --max-time "$max" "$@" || rc=$?
   if [ "$rc" -ne 0 ]; then
     if [ "$rc" = 28 ]; then
-      echo "file-trace: STOP: no answer from $url within $max s (curl exit 28)" >&2
+      echo "file-trace: STOP: no answer from $url within $max s (curl -q exit 28)" >&2
     else
-      echo "file-trace: STOP: a request to $url failed (curl exit $rc)" >&2
+      echo "file-trace: STOP: a request to $url failed (curl -q exit $rc)" >&2
     fi
   fi
   return "$rc"

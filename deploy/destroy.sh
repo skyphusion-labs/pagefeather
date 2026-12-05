@@ -43,7 +43,7 @@ W=$(mktemp -d "${TMPDIR:-/tmp}/wp-destroy.XXXXXX"); trap 'rm -rf "${W:?}"' EXIT
 # for deploy/tests/destroy-test.sh.
 CF_API=${CF_API:-https://api.cloudflare.com/client/v4}
 worker_status() { # -> HTTP status of GET .../workers/scripts/NAME
-  curl -s -o /dev/null -w '%{http_code}' -m 30 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$NAME" || echo 000
+  curl -q -s -o /dev/null -w '%{http_code}' -m 30 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$NAME" || echo 000
 }
 worker_gone_state() { gone_http_state "$(worker_status)"; }
 delete_worker() { # delete_worker <command...>

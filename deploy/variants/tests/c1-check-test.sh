@@ -26,7 +26,7 @@ run_case() {
 		ROOT=$ROOT; log() { :; }
 		# shellcheck disable=SC1090
 		. "$C1SH"
-		c1_up() { local t0=$SECONDS; while [ $((SECONDS - t0)) -lt 5 ]; do [ "$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$URL/")" = 200 ] && return 0; sleep 1; done; return 1; }
+		c1_up() { local t0=$SECONDS; while [ $((SECONDS - t0)) -lt 5 ]; do [ "$(curl -q -s -o /dev/null -m 2 -w '%{http_code}' "$URL/")" = 200 ] && return 0; sleep 1; done; return 1; }
 		URL=http://127.0.0.1:$port SPIKE_TOKEN=test OBJECT_CACHE=apcu CHECK_WAIT=5
 		c1_check 2>&1
 	); rc=$?

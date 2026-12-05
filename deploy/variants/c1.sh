@@ -121,7 +121,7 @@ c1_config() {
   # workers.dev subdomain.
   if [ -z "${PUBLIC_HOST:-}" ]; then
     # The token goes to curl in a config on a pipe, not in the arguments (ps).
-    sub=$(curl -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
+    sub=$(curl -q -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
       | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["subdomain"])')
     PUBLIC_HOST="$NAME.$sub.workers.dev"
   fi
@@ -160,7 +160,7 @@ json.dump({"WP_SALT": o["wp_salt"], "ADMIN_PASSWORD": o["admin_password"], "SPIK
 c1_up() {
   local t0=$SECONDS code
   while :; do
-    code=$(curl -s -o /dev/null -m 120 -w '%{http_code}' "$URL/?nocache=$RANDOM$RANDOM" || true)
+    code=$(curl -q -s -o /dev/null -m 120 -w '%{http_code}' "$URL/?nocache=$RANDOM$RANDOM" || true)
     [ "$code" = 200 ] && { echo $((SECONDS - t0)); return 0; }
     [ $((SECONDS - t0)) -lt "${START_TIMEOUT:-900}" ] || { echo "no 200 from $URL/ after ${START_TIMEOUT:-900} s (last $code)" >&2; return 1; }
     sleep 5
@@ -185,7 +185,7 @@ c1_up() {
 c1_rollout_state() {
   local api=$1 t code_a code_g code_r id
   t=$(mktemp -d)
-  code_a=$(curl -s -m 30 -o "$t/apps" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$api/applications?name=$NAME-store" || true)
+  code_a=$(curl -q -s -m 30 -o "$t/apps" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$api/applications?name=$NAME-store" || true)
   id=$(python3 -c '
 import json, sys
 try:
@@ -201,8 +201,8 @@ print(apps[0].get("id", "") if len(apps) == 1 else "")' "$t/apps" "$NAME-store" 
   # version, and the health, come from the single GET.
   code_g=000; code_r=000
   if [ "$code_a" = 200 ] && [ -n "$id" ]; then
-    code_g=$(curl -s -m 30 -o "$t/app" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$api/applications/$id" || true)
-    code_r=$(curl -s -m 30 -o "$t/rollouts" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$api/applications/$id/rollouts?limit=10" || true)
+    code_g=$(curl -q -s -m 30 -o "$t/app" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$api/applications/$id" || true)
+    code_r=$(curl -q -s -m 30 -o "$t/rollouts" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$api/applications/$id/rollouts?limit=10" || true)
   fi
   python3 -c '
 import json, sys
@@ -339,7 +339,7 @@ c1_wait() {
   # after 98 s). The deploy check after this still finds an old container.
   sb=$(mktemp)
   stop_epoch=$(date +%s)
-  scode=$(curl -s -m 60 -o "$sb" -w '%{http_code}' -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL/_store-stop" || true)
+  scode=$(curl -q -s -m 60 -o "$sb" -w '%{http_code}' -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL/_store-stop" || true)
   stop=$(python3 -c 'import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -412,7 +412,7 @@ c1_up_watch() {
 #    too) and check the next one, once.
 # Still wrong: fail, so no measurement runs on the wrong settings.
 c1_info() {
-  curl -s -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL$1" | python3 -c 'import json, sys
+  curl -q -s -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL$1" | python3 -c 'import json, sys
 try:
     d = json.load(sys.stdin)
 except ValueError:
@@ -423,7 +423,7 @@ print(str(d.get(k)).lower() if k in d else "unknown", d.get("do_version") or "-"
 c1_check() {
   local want cur got sapi t0=$SECONDS try code
   # A container that answers a static file (no WordPress) is not stuck (#93).
-  code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$URL/_boot.txt" || true)
+  code=$(curl -q -s -o /dev/null -m 15 -w '%{http_code}' "$URL/_boot.txt" || true)
   [ "$code" = 200 ] || { echo "the container does not answer a static file (/_boot.txt: $code): probably stuck (issue #93)" >&2; return 1; }
   echo "container answers a static file (/_boot.txt: 200)"
   want=false; [ "$OBJECT_CACHE" = apcu ] && want=true
@@ -447,7 +447,7 @@ c1_check() {
       # child. Probed before this point, it could reach the previous container
       # (php -S has no ping, so WordPress answered with a 301) and fail a good
       # deploy (seen 2026-11-06, arm 3b).
-      code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$URL/_fpm-ping" || true)
+      code=$(curl -q -s -o /dev/null -m 15 -w '%{http_code}' "$URL/_fpm-ping" || true)
       [ "$code" = 200 ] || { echo "PHP does not answer (/_fpm-ping: $code): probably stuck (issue #93)" >&2; return 1; }
       echo "PHP answers (/_fpm-ping: 200)"
       return 0
@@ -456,7 +456,7 @@ c1_check() {
     [ "$try" = 2 ] && break
     # The stop answers still_running true when the container did not stop in
     # 30 s; then the object is not reset (durability), and the check fails.
-    if curl -s -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL/_store-stop" | grep -q '"still_running":true'; then
+    if curl -q -s -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL/_store-stop" | grep -q '"still_running":true'; then
       echo "the container did not stop in 30 s; the Store object was not reset" >&2; return 1
     fi
     START_TIMEOUT=300 c1_up > /dev/null || return 1
@@ -476,11 +476,11 @@ c1_measure() {
   w=$(mktemp -d)
   SPIKE_TOKEN=$SPIKE_TOKEN ADMIN_PASSWORD=$ADMIN_PASSWORD "$ROOT/spikes/b2-wordpress/e2e.sh" "$URL" > "$w/e2e" 2>&1 || e2e_exit=$?
   B=$URL ADMIN_PASSWORD=$ADMIN_PASSWORD N=${N:-10} python3 "$ROOT/tests/a/bench.py" > "$w/bench" 2>&1 || true
-  boot0=$(curl -s -m 30 "$URL/_boot.txt" || true)
-  curl -s -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL/_store-stop" > /dev/null || true
+  boot0=$(curl -q -s -m 30 "$URL/_boot.txt" || true)
+  curl -q -s -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL/_store-stop" > /dev/null || true
   t0=$SECONDS
   while [ $((SECONDS - t0)) -lt 300 ]; do
-    b=$(curl -s -m 120 "$URL/_boot.txt" || true)
+    b=$(curl -q -s -m 120 "$URL/_boot.txt" || true)
     if [ -n "$b" ] && [ "$b" != "$boot0" ] && [ ${#b} -eq 36 ]; then
       if START_TIMEOUT=300 c1_up > /dev/null; then cold=$((SECONDS - t0)); fi
       break

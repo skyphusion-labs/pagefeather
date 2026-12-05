@@ -27,7 +27,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if c == 200: return self.send(200, json.dumps({"out": json.dumps({"active": True}, separators=(",", ":"))}, separators=(",", ":")).encode())
         self.send(c, b"PHP Fatal error: Uncaught Error: Call to undefined function wc_example() in /wordpress/wp-content/plugins/x.php:12")
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$PORT" "$1" "$T/count" & SP=$!
-  for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/_ping" && break; sleep 0.1; done
+  for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$PORT/_ping" && break; sleep 0.1; done
 }
 stop() { kill "$SP" 2>/dev/null; wait "$SP" 2>/dev/null; SP=; }
 act() { # act <server pid>: run woo_activate in a fresh shell; prints its output, returns its rc

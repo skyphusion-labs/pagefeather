@@ -20,7 +20,7 @@ cp -a build "$STATE/build.saved" || { echo "mail-truth: could not save build/"; 
 trap './run.sh --stop > /dev/null 2>&1; rm -rf build && mv "$STATE/build.saved" build || echo "mail-truth: build/ was NOT restored"; rm -rf "$STATE"' EXIT
 IMPORT_CONTENT="$PWD/tests/fixtures/mail-truth" IMPORT_MU_PLUGINS=pf1135-mail.php ./build.sh > "$STATE/build.log" 2>&1 || { echo "mail-truth: build failed"; tail -5 "$STATE/build.log"; exit 1; }
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="FAULT_INJECT:sql-fail EMAIL_FAULT:reject-1 MAIL_FROM:wordpress@skyphusion.org MAIL_ALLOWED_TO:pf1135-test@skyphusion.org CRON_INTERVAL_MS:3600000" ./run.sh _ping > /dev/null || { echo "mail-truth: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -m 300 -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "mail-truth: /_install failed"; exit 1; }
+curl -q -sf -m 300 -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "mail-truth: /_install failed"; exit 1; }
 B=$B TOK=$TOK python3 -I - <<'PY'
 import json, os, sys, time, urllib.request
 B = os.environ["B"]; TOK = os.environ["TOK"]

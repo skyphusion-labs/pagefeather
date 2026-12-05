@@ -930,7 +930,7 @@ tree_clean_check() {
 # 1 when this run has a content input (the rule content-id.py uses), else 0.
 content_inputs_set() { if [ -n "${PLUGINS:-}${THEMES:-}${IMPORT_CONTENT:-}" ]; then echo 1; else echo 0; fi; }
 # The HTTP code of the site's Store API index (200: WooCommerce active, 404: not), 000 on no answer.
-store_api_code() { curl -s -o /dev/null -m 60 -w '%{http_code}' "$1/?rest_route=/wc/store/v1" 2>/dev/null || true; }
+store_api_code() { curl -q -s -o /dev/null -m 60 -w '%{http_code}' "$1/?rest_route=/wc/store/v1" 2>/dev/null || true; }
 # The recorded build inputs of a site (#379, build_inputs.py): _build/inputs.json and the content
 # tree _build/<content id>.tar.gz in the site's own media bucket (private outside uploads/).
 # use_recorded_inputs <bucket> <work dir>, called by update_one, which declares the inputs
@@ -1275,7 +1275,7 @@ curl_cfg() {
   q=$(printf '%q' "$cfg")
   (
     trap "rm -f $q" EXIT
-    curl -K "$cfg" "$@"
+    curl -q -K "$cfg" "$@"
   )
 }
 # API calls: the token goes to curl in that mode-600 file, never in argv.
@@ -1444,7 +1444,7 @@ wait_site() { # wait_site <origin>
   cap=$(site_wait_cap)
   t=$(mktemp -d)
   while :; do
-    code=$(curl -s -o "$t/b" -D "$t/h" -w '%{http_code}' -m 60 "$1/_dbping?nocache=$RANDOM$RANDOM" 2>/dev/null) || code=000
+    code=$(curl -q -s -o "$t/b" -D "$t/h" -w '%{http_code}' -m 60 "$1/_dbping?nocache=$RANDOM$RANDOM" 2>/dev/null) || code=000
     err=$(tr -d '\r' < "$t/h" 2>/dev/null | awk -F': ' 'tolower($1) == "x-wfp-error" { print $2 }')
     # The sentinel keeps a trailing newline, which $(...) would strip. The gate
     # match is exact ("forbidden"); the edge match allows surrounding whitespace.
@@ -1625,7 +1625,7 @@ list_sites() {
 # <title> contains <want>. Used by cross.sh's setup-green gate (issue #35).
 site_title_ok() { # site_title_ok <url> <want>
   local body code title
-  body=$(curl -s -m 60 -w '\n%{http_code}' "$1" 2>/dev/null) || return 1
+  body=$(curl -q -s -m 60 -w '\n%{http_code}' "$1" 2>/dev/null) || return 1
   code=${body##*$'\n'}; body=${body%$'\n'*}
   [ "$code" = 200 ] || return 1
   title=$(printf '%s' "$body" | sed -n 's/.*<title>\([^<]*\)<\/title>.*/\1/p' | head -1)

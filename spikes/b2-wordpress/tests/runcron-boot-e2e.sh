@@ -17,14 +17,14 @@ trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE" "$H"' EXIT
 DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off PHP_MEMORY_REUSE:on BOOT_GATE:on" ./run.sh _ping > /dev/null || { echo "runcron-boot: wrangler dev did not start"; tail -20 dev.log; exit 1; }
 server_port || exit 1
 B=http://localhost:$PORT
-curl -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "runcron-boot: /_install failed"; exit 1; }
+curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "runcron-boot: /_install failed"; exit 1; }
 ledger() {
-  local c; c=$(curl -s "${ST[@]}" -H 'x-mem-ledger: 1' -o /dev/null -D "$H" -w '%{http_code}' "$B/wp-login.php")
+  local c; c=$(curl -q -s "${ST[@]}" -H 'x-mem-ledger: 1' -o /dev/null -D "$H" -w '%{http_code}' "$B/wp-login.php")
   grep -qi '^x-perf:' "$H" || { echo "runcron-boot: no ledger: status $c" >&2; echo "x x"; return; }
   grep -i '^x-perf:' "$H" | cut -d' ' -f2- | python3 -I -c 'import json,sys; r=(json.loads(sys.stdin.read() or "{}").get("mem") or {}).get("runtimes") or {}; print(r.get("booted"), r.get("memLive"))'
 }
 read -r booted0 _ < <(ledger)
-t=$(curl -s "${ST[@]}" -o /dev/null -w '%{http_code} %{time_total}' --max-time 120 "$B/_runcron")
+t=$(curl -q -s "${ST[@]}" -o /dev/null -w '%{http_code} %{time_total}' --max-time 120 "$B/_runcron")
 read -r booted1 live1 < <(ledger)
 echo "runcron-boot: /_runcron $t s; booted $booted0 -> $booted1, memLive $live1"
 s=${t#* }; c=${t%% *}

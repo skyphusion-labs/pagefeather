@@ -112,7 +112,7 @@ if [ "${QUEUE_RUNNER:-local}" = local ]; then
 		while sleep "${CRON_SECONDS:-10}"; do
 			# No ?doing_wp_cron=: wp-cron.php then takes its own lock. With a key that
 			# no spawn_cron() set, it returns at once and runs nothing (seen locally).
-			curl -s -o /dev/null -m 120 http://127.0.0.1/wp-cron.php || true
+			curl -q -s -o /dev/null -m 120 http://127.0.0.1/wp-cron.php || true
 		done
 	) &
 fi

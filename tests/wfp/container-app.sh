@@ -16,7 +16,7 @@ set -euo pipefail
 A=${ACCOUNT_ID:-fabcb25d9c7eb087110ec474a03e50d2}
 SCRIPT=${1:?script}; CLASS=${2:?class}
 IMAGE=${3:-docker.io/library/httpd:2.4}; TYPE=${4:-lite}
-api() { curl -sS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$@"; }
+api() { curl -q -sS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$@"; }
 B="https://api.cloudflare.com/client/v4/accounts/$A"
 NSID=$(api "$B/workers/durable_objects/namespaces?per_page=1000" | python3 -c '
 import json, sys

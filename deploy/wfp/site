@@ -265,7 +265,7 @@ update_one_inner() {
   else
     wait_build "$ORIGIN" "$TOK" "$new" || ok=0
   fi
-  [ "$ok" = 1 ] && { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 60 "$ORIGIN/?nocache=$RANDOM")" = 200 ] || { echo "site $s: the site did not answer 200 after the update" >&2; ok=0; }; }
+  [ "$ok" = 1 ] && { [ "$(curl -q -s -o /dev/null -w '%{http_code}' -m 60 "$ORIGIN/?nocache=$RANDOM")" = 200 ] || { echo "site $s: the site did not answer 200 after the update" >&2; ok=0; }; }
   # A test hook (issue #35 slice 5): force the verify to fail, to exercise the
   # rollback path against an otherwise-good new build. Off unless FORCE_FAIL=verify.
   [ "${FORCE_FAIL:-}" = verify ] && { echo "site $s: FORCE_FAIL=verify, forcing a verify failure to exercise the rollback" >&2; ok=0; }

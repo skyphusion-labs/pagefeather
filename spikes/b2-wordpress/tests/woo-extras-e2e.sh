@@ -27,9 +27,9 @@ for mode in unset off; do
   vars=""
   [ "$mode" = off ] && vars="WOO_EXTRAS:off"
   DEV_LOCAL=1 DEV_VARS="$vars" ./run.sh _ping > /dev/null || { echo "FAIL $mode: wrangler dev did not start"; bad=1; continue; }
-  inst=$(curl -s -m 300 "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install")
+  inst=$(curl -q -s -m 300 "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install")
   ok "$mode: install" "$(printf '%s' "$inst" | grep -q installed && echo 1 || echo 0)"
-  act=$(curl -s -m 180 "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php")
+  act=$(curl -q -s -m 180 "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php")
   # The Worker wraps PHP's JSON in {"out":"..."}, so the quotes are escaped.
   ok "$mode: activate WooCommerce" "$(printf '%s' "$act" | grep -q '\\"active\\":true' && echo 1 || echo 0)"
   WOO_EXTRAS_EXPECT=$mode B=$B ADMIN_PASSWORD=$PW SPIKE_TOKEN=$SPIKE_TOKEN python3 tests/woo_extras.py > "build/woo-extras-$mode.log" 2>&1

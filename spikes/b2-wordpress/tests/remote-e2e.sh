@@ -40,13 +40,13 @@ trap './run.sh --stop >/dev/null 2>&1; [ -n "$STATE" ] && rm -rf "$STATE"' EXIT
 # perf_sum <field>...: boot a NEW runtime (a forced recycle after /_install drops it, #756), GET a few pages, print the summed
 # x-perf fields and the boot's remote state, as "rfN=.. rfFail=.. rfCapped=.. remote=..".
 perf_sum() {
-  curl -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
+  curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
   # #756: /_install keeps its runtime now, so a forced recycle of a page (x-runtime-recycle: force, spike-gated)
   # drops it, and the NEXT request boots a new runtime.
-  curl -s -o /dev/null "${ST[@]}" -H "x-runtime-recycle: force" "$B/?nocache=fr$RANDOM"
+  curl -q -s -o /dev/null "${ST[@]}" -H "x-runtime-recycle: force" "$B/?nocache=fr$RANDOM"
   local f; f=$(mktemp)
   for u in "/?nocache=r$RANDOM" "/?post_type=product&nocache=r$RANDOM" "/wp-login.php" "/?rest_route=/wp/v2/types&nocache=r$RANDOM"; do
-    curl -s -D - -o /dev/null "${ST[@]}" -H 'x-mem-ledger: 1' "$B$u" | grep -i '^x-perf:' >> "$f"
+    curl -q -s -D - -o /dev/null "${ST[@]}" -H 'x-mem-ledger: 1' "$B$u" | grep -i '^x-perf:' >> "$f"
   done
   python3 - "$f" <<'PY'
 import json, sys
@@ -76,8 +76,8 @@ run_case() { # run_case <label> <DEV_VARS> <python test on the perf_sum line>
   DEV_LOCAL=1 DEV_VARS="$vars" ./run.sh _ping > /dev/null || { echo "FAIL $label: wrangler dev did not start"; bad=1; return; }
   server_port || { echo "FAIL $label: no port"; bad=1; return; }
   B=http://localhost:$PORT
-  curl -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
-  curl -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null
+  curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
+  curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null
   ./e2e.sh "$B" > "build/remote-e2e-$label.log" 2>&1; local e2e=$?
   ok "$label: e2e.sh (pages, login, admin, editor, REST write)" "$([ $e2e = 0 ] && echo 1 || echo 0)"
   B=$B ADMIN_PASSWORD=$PW python3 tests/woo.py > "build/remote-woo-$label.log" 2>&1; local woo=$?
@@ -91,8 +91,8 @@ site_ok = (n('rsN') > 0 and n('rsFail') == 0 and n('rsCapped') == 0 and d['site'
 print(1 if ($want) and site_ok else 0)" "$line" "$SITE")"
   local c1 c2
   local pk=oc-0.zip; [ "$SITE" = 1 ] && pk=st-0.zip
-  c1=$(curl -s -o /dev/null -w '%{http_code}' "$B/_pf/$ID/$pk")
-  c2=$(curl -s -o /dev/null -w '%{http_code}' "${ST[@]}" "$B/_pf/$ID/$pk")
+  c1=$(curl -q -s -o /dev/null -w '%{http_code}' "$B/_pf/$ID/$pk")
+  c2=$(curl -q -s -o /dev/null -w '%{http_code}' "${ST[@]}" "$B/_pf/$ID/$pk")
   ok "$label: /_pf/ packs are never served (stranger $c1, with the spike token $c2)" "$([ "$c1" = 404 ] && [ "$c2" = 404 ] && echo 1 || echo 0)"
 }
 # The held budget is REMOTE_HOLD_KIB (default 4096) plus the read-ahead packs (REMOTE_AHEAD, default 2, about 1.25 MiB each, #1078)
@@ -115,7 +115,7 @@ if [ "$SITE" = 1 ]; then
   if [ -n "${PORT:-}" ]; then
     B=http://localhost:$PORT
   fi
-  r=$(curl -s -D - -o /dev/null "$B/?nocache=off$RANDOM" | tr -d '\r')
+  r=$(curl -q -s -D - -o /dev/null "$B/?nocache=off$RANDOM" | tr -d '\r')
   code=$(printf '%s\n' "$r" | head -1 | awk '{print $2}')
   why=$(printf '%s\n' "$r" | grep -i '^x-site-remote-refused:' | awk '{print $2}')
   ok "off: OPCACHE_REMOTE=off with SITE_REMOTE is REFUSED loudly (got $code, x-site-remote-refused: ${why:-none})" "$([ "$code" = 503 ] && [ "$why" = opcache-off ] && echo 1 || echo 0)"

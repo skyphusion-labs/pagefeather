@@ -16,10 +16,10 @@ trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE" "$H"' EXIT
 DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off PHP_MEMORY_REUSE:on BOOT_GATE:on" ./run.sh _ping > /dev/null || { echo "spare-persist: wrangler dev did not start"; tail -20 dev.log; exit 1; }
 server_port || exit 1
 B=http://localhost:$PORT
-curl -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "spare-persist: /_install failed"; exit 1; }
+curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "spare-persist: /_install failed"; exit 1; }
 # reuse [curl args]: "taken memLive status" of one wp-login.php request; a reading it cannot take says why on stderr
 reuse() {
-  local c; c=$(curl -s "${ST[@]}" -H 'x-mem-ledger: 1' "$@" -o /dev/null -D "$H" -w '%{http_code}' "$B/wp-login.php")
+  local c; c=$(curl -q -s "${ST[@]}" -H 'x-mem-ledger: 1' "$@" -o /dev/null -D "$H" -w '%{http_code}' "$B/wp-login.php")
   grep -qi '^x-perf:' "$H" || echo "spare-persist: no ledger: status $c, $(grep -i '^x-runtime-wait' "$H" | tr -d '\r' | tr '\n' ' ')" >&2
   grep -i '^x-perf:' "$H" | cut -d' ' -f2- | python3 -I -c 'import json,sys; m=json.loads(sys.stdin.read() or "{}").get("mem") or {}; print((m.get("memReuse") or {}).get("taken"), (m.get("runtimes") or {}).get("memLive"), sys.argv[1])' "$c"
 }

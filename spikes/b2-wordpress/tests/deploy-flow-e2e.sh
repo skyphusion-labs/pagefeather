@@ -20,32 +20,32 @@ DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off PHP_MEMORY_REUSE:off BOOT_GATE:off" ./run.
 # that reached it before the gate (php/wp-config.php). A step 2 POST with complete fields would have made an admin.
 G=0
 for u in '/wp-admin/install.php' '/wp-admin/install.php?step=1' '/wp-admin/%69nstall.php' '/wp-admin/install%2Ephp' '/wp-admin%2Finstall.php' '/wp-admin/install.php/x'; do
-  c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
+  c=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
   [ "$c" = 403 ] || { echo "deploy-flow: FAIL: GET $u answered $c on an empty database, not 403"; G=1; }
 done
 # A NUL after the name never reaches PHP, so the gate in wp-config.php does not answer it: the path names a PHP file
 # without ending in .php, and php-source-guard.mjs refuses it first with 404. Exactly 404: neither the installer nor
 # the file's source.
 for u in '/wp-admin/install.php%00'; do
-  c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
+  c=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
   [ "$c" = 404 ] || { echo "deploy-flow: FAIL: GET $u answered $c on an empty database, not 404"; G=1; }
 done
 for u in '/wp-admin/install.php?step=2' '/wp-admin//install.php?step=2'; do
-  c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 -X POST --data 'weblog_title=t&user_name=stranger&admin_password=a-long-test-password-1&admin_password2=a-long-test-password-1&admin_email=stranger%40example.com&blog_public=0' "$B$u")
+  c=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 -X POST --data 'weblog_title=t&user_name=stranger&admin_password=a-long-test-password-1&admin_password2=a-long-test-password-1&admin_email=stranger%40example.com&blog_public=0' "$B$u")
   [ "$c" = 403 ] || { echo "deploy-flow: FAIL: POST $u answered $c on an empty database, not 403"; G=1; }
 done
 [ "$G" = 0 ] || exit 1
 # The operator's install, right after those refusals, must be the FIRST install: "already" here means a stranger got in.
-curl -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" -o "$A" || { echo "deploy-flow: /_install failed"; exit 1; }
+curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" -o "$A" || { echo "deploy-flow: /_install failed"; exit 1; }
 python3 -I -c 'import json, sys; out = json.load(open(sys.argv[1])).get("out") or ""; sys.exit(0 if out.rstrip().endswith("}") and json.loads(out[out.rindex("{\"installed\""):]).get("installed") is True else 1)' "$A" \
   || { echo "deploy-flow: FAIL: /_install did not answer installed true after the refused installer requests"; exit 1; }
-c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 -X POST -H 'Cookie: wordpress_test_cookie=WP%20Cookie%20check' --data 'log=stranger&pwd=a-long-test-password-1&wp-submit=Log+In&testcookie=1' "$B/wp-login.php")
+c=$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 120 -X POST -H 'Cookie: wordpress_test_cookie=WP%20Cookie%20check' --data 'log=stranger&pwd=a-long-test-password-1&wp-submit=Log+In&testcookie=1' "$B/wp-login.php")
 [ "$c" = 200 ] || { echo "deploy-flow: FAIL: the stranger account can log in (wp-login answered $c, not 200)"; exit 1; }
-c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 -X POST -H 'Cookie: wordpress_test_cookie=WP%20Cookie%20check' --data-urlencode 'log=admin' --data-urlencode "pwd=$PW" --data 'wp-submit=Log+In&testcookie=1' "$B/wp-login.php")
+c=$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 120 -X POST -H 'Cookie: wordpress_test_cookie=WP%20Cookie%20check' --data-urlencode 'log=admin' --data-urlencode "pwd=$PW" --data 'wp-submit=Log+In&testcookie=1' "$B/wp-login.php")
 [ "$c" = 302 ] || { echo "deploy-flow: FAIL: the operator admin cannot log in after /_install (wp-login answered $c, not 302)"; exit 1; }
 echo "deploy-flow: the browser installer is refused on an empty database; /_install installed; the operator admin logs in"
 ledger() { # prints: <status> <booted> <memLive> <retiredMemMiB>
-  local c; c=$(curl -s "${ST[@]}" -H 'x-mem-ledger: 1' -o /dev/null -D "$H" -w '%{http_code}' "$B/wp-login.php")
+  local c; c=$(curl -q -s "${ST[@]}" -H 'x-mem-ledger: 1' -o /dev/null -D "$H" -w '%{http_code}' "$B/wp-login.php")
   grep -i '^x-perf:' "$H" | cut -d' ' -f2- | python3 -I -c 'import json,sys; r=(json.loads(sys.stdin.read() or "{}").get("mem") or {}).get("runtimes") or {}; print(sys.argv[1], r.get("booted"), r.get("memLive"), r.get("retiredMemMiB"))' "$c"
 }
 read -r c0 booted0 live0 _ < <(ledger)
@@ -56,18 +56,18 @@ echo "deploy-flow: after /_install and a page: status $c0, booted $booted0, memL
 # 200: a real static file from PHP's files, and a PHP page.
 S=0
 for u in '/wp-runtime.php/' '/wp-runtime.php%2F' '/wp-runtime.php%252F' '/wp-runtime.php/%2e' '/wp-runtime.php/%00' '/wp-runtime.php%5C' '/x/..%2Fwp-runtime.php%2F' '/wp-config.php/' '/wp-includes/version.php/' '/index.php/'; do
-  c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
+  c=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
   [ "$c" = 404 ] || { echo "deploy-flow: FAIL: GET $u answered $c, not 404 (PHP source may be served)"; S=1; }
 done
 for u in '/license.txt' '/wp-login.php' '/index.php/2026/'; do
-  c=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
+  c=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
   case "$u:$c" in '/license.txt:200'|'/wp-login.php:200'|'/index.php/2026/:200'|'/index.php/2026/:404'|'/index.php/2026/:301') ;; *) echo "deploy-flow: FAIL: control GET $u answered $c"; S=1 ;; esac
 done
 [ "$S" = 0 ] || exit 1
 echo "deploy-flow: no PHP source is served for a path that names a PHP file without ending in .php"
-c=$(curl -s "${ST[@]}" -o /dev/null -w '%{http_code}' --max-time 120 "$B/_runcron")
+c=$(curl -q -s "${ST[@]}" -o /dev/null -w '%{http_code}' --max-time 120 "$B/_runcron")
 [ "$c" = 200 ] || { echo "deploy-flow: FAIL: /_runcron answered $c"; exit 1; }
-c=$(curl -s "${ST[@]}" -X POST -o "$A" -w '%{http_code}' --max-time 300 "$B/_activate?plugin=woocommerce/woocommerce.php")
+c=$(curl -q -s "${ST[@]}" -X POST -o "$A" -w '%{http_code}' --max-time 300 "$B/_activate?plugin=woocommerce/woocommerce.php")
 act=$(python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1])); out = d.get("out") or ""

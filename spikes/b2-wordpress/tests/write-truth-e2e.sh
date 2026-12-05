@@ -23,7 +23,7 @@ IMPORT_CONTENT="$PWD/tests/fixtures/write-truth" IMPORT_MU_PLUGINS="pf-wt-test.p
 VARS="PHP_RECYCLE:off FAULT_INJECT:sql-fail REQUEST_FRAMES:on CRON_INTERVAL_MS:5000"
 start() { DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="$VARS" ./run.sh _ping > /dev/null || { echo "write-truth: wrangler dev did not start"; tail -20 dev.log; exit 1; }; }
 start
-curl -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "write-truth: /_install failed"; exit 1; }
+curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "write-truth: /_install failed"; exit 1; }
 export B TOK VARS
 python3 -I - <<'PY'
 import json, os, subprocess, sys, time, urllib.request, urllib.error

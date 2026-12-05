@@ -17,11 +17,11 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/like-cap.XXXXXX"); export PERSIST_TO=$STATE
 trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE"; ./build.sh > /dev/null 2>&1' EXIT
 IMPORT_CONTENT="$PWD/tests/fixtures/like-cap" IMPORT_MU_PLUGINS=pf805-get-users.php ./build.sh > /dev/null 2>&1 || { echo "like-cap: build with the fixture failed"; exit 1; }
 DEV_LOCAL=1 ./run.sh _ping > /dev/null || { echo "like-cap: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "like-cap: /_install failed"; exit 1; }
+curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "like-cap: /_install failed"; exit 1; }
 LOGIN="pf805-$(python3 -c "print('x' * 50)")"
 fails=0
 for shape in exact prefix both; do
-  out=$(curl -s "${ST[@]}" -G --data-urlencode "pf805_users=$LOGIN" --data-urlencode "shape=$shape" --data-urlencode "nocache=$RANDOM" "$B/")
+  out=$(curl -q -s "${ST[@]}" -G --data-urlencode "pf805_users=$LOGIN" --data-urlencode "shape=$shape" --data-urlencode "nocache=$RANDOM" "$B/")
   read -r found err < <(python3 -I -c 'import json,sys
 try:
     d = json.loads(sys.stdin.read())

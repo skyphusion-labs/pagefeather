@@ -379,7 +379,7 @@ fi
 # or the workers.dev address, from the account's subdomain. The token goes to
 # curl in a config on a pipe, not in the arguments.
 if [ -z "${SITE_ORIGIN:-}" ]; then
-  SUB=$(curl -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  SUB=$(curl -q -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
     "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
     | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["subdomain"])')
   SITE_ORIGIN="https://$NAME.$SUB.workers.dev"
@@ -477,7 +477,7 @@ W=$(mktemp -d)
 # Database time per statement: D1 or Hyperdrive (/_d1ping), or the object's
 # own SQLite for b-dosql (/_dbping?db=object).
 PING_PATH=$([ "$VARIANT" = b-dosql ] && echo "/_dbping?db=object&n=200&" || echo "/_d1ping?")
-for i in 1 2 3; do curl -s -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL${PING_PATH}nocache=$RANDOM$i"; echo; done > "$W/ping"
+for i in 1 2 3; do curl -q -s -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL${PING_PATH}nocache=$RANDOM$i"; echo; done > "$W/ping"
 # A failing e2e.sh is a result to record, so it must not stop the script (set -e).
 E2E_EXIT=0
 SPIKE_TOKEN=$SPIKE_TOKEN ADMIN_PASSWORD=$ADMIN_PASSWORD ./e2e.sh "$URL" > "$W/e2e" 2>&1 || E2E_EXIT=$?

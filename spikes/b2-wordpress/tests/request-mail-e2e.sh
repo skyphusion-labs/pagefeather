@@ -20,8 +20,8 @@ cp -a build "$STATE/build.saved" || { echo "request-mail: could not save build/"
 trap './run.sh --stop > /dev/null 2>&1; rm -rf build && mv "$STATE/build.saved" build || echo "request-mail: build/ was NOT restored"; rm -rf "$STATE"' EXIT
 IMPORT_CONTENT="$PWD/tests/fixtures/request-mail" IMPORT_MU_PLUGINS="pf1633-mail.php" ./build.sh > "$STATE/build.log" 2>&1 || { echo "request-mail: build.sh failed"; tail -5 "$STATE/build.log"; exit 1; }
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="PHP_RECYCLE:off FAULT_INJECT:sql-fail REQUEST_FRAMES:on MAIL_FROM:wordpress@skyphusion.org CRON_INTERVAL_MS:3600000 CRON_IDLE_GATE:off PHP_LOCK_STALE_MS:4000 PHP_LOCK_STALL_MS:2000" ./run.sh _ping > /dev/null || { echo "request-mail: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -m 300 -H "x-spike-token: $TOK" -H "x-admin-email: pf1633-test@skyphusion.org" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "request-mail: /_install failed"; exit 1; }
-curl -s -m 60 -o /dev/null "$B/"
+curl -q -sf -m 300 -H "x-spike-token: $TOK" -H "x-admin-email: pf1633-test@skyphusion.org" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "request-mail: /_install failed"; exit 1; }
+curl -q -s -m 60 -o /dev/null "$B/"
 B=$B TOK=$TOK python3 -I - <<'PY'
 import os, re, sys, threading, time, urllib.parse, urllib.request
 B = os.environ["B"]; TOK = os.environ["TOK"]

@@ -23,7 +23,7 @@ tree() {
 # Stub: log argv; a deploy (not --dry-run) resets the redaction of every script, as the real upload does.
 printf '%s\n' "$*" >> "$STUB_LOG"
 [ "${STUB_FAIL:-0}" = 1 ] && { echo "stub: deploy failed" >&2; exit 7; }
-case " $* " in *" deploy "*) case " $* " in *" --dry-run "*) ;; *) curl -s -o /dev/null -X POST "$WFP_API/_reset" ;; esac ;; esac
+case " $* " in *" deploy "*) case " $* " in *" --dry-run "*) ;; *) curl -q -s -o /dev/null -X POST "$WFP_API/_reset" ;; esac ;; esac
 exit 0
 SH
   chmod +x "$1/deploy/tools/node_modules/.bin/wrangler"
@@ -62,10 +62,10 @@ api() {
   [ -n "$SRV" ] && { kill "$SRV"; wait "$SRV" 2>/dev/null; SRV=; }
   PORTN=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I "$T/api.py" "$PORTN" "$1" & SRV=$!
-  for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORTN/_state" && return 0; sleep 0.1; done
+  for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$PORTN/_state" && return 0; sleep 0.1; done
   return 1
 }
-st() { curl -s "http://127.0.0.1:$PORTN/_state"; }
+st() { curl -q -s "http://127.0.0.1:$PORTN/_state"; }
 # redacted <settings path>: the stand-in's redact_query_string for that path, as GET answers it
 redacted() { python3 -I -c 'import json,sys,urllib.request; print(json.load(urllib.request.urlopen(sys.argv[1]+sys.argv[2]))["result"]["observability"].get("redact_query_string"))' "http://127.0.0.1:$PORTN" "$1"; }
 # wr <tree> <dir> <args...>: run that tree's deploy/wr from <dir>, offline env

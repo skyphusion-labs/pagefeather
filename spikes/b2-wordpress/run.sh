@@ -353,12 +353,12 @@ for _ in $(seq 1 "$DEV_WAIT_S"); do
 	grep -q 'ERROR' dev.log && { devlog; stop_port "$PORT" || true; exit 1; }
 	# wrangler dev exited (a start failure that prints no ERROR): say so now, with its log.
 	kill -0 "$started" 2>/dev/null || { echo "wrangler dev exited before it answered on port $PORT; last lines of dev.log:" >&2; devlog; stop_port "$PORT" || true; exit 1; }
-	curl "${LOCAL_CURL_K[@]}" -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -m 2 -o /dev/null "$LOCAL_SCHEME://localhost:$PORT/_ping" 2>/dev/null && { up=1; break; }
+	curl -q "${LOCAL_CURL_K[@]}" -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -m 2 -o /dev/null "$LOCAL_SCHEME://localhost:$PORT/_ping" 2>/dev/null && { up=1; break; }
 	sleep 1
 done
 [ "$up" = 1 ] || { echo "wrangler dev did not answer on port $PORT in $DEV_WAIT_S s; last lines of dev.log:" >&2; devlog; stop_port "$PORT" || true; exit 1; }
 # The port was free before the start. Record the listener and the whole tree.
 record_server "$started" "$PORT"
-curl "${LOCAL_CURL_K[@]}" -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -m 120 "$LOCAL_SCHEME://localhost:$PORT/${1:-}" -o out.json; echo "http_exit=$?"
+curl -q "${LOCAL_CURL_K[@]}" -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -s -m 120 "$LOCAL_SCHEME://localhost:$PORT/${1:-}" -o out.json; echo "http_exit=$?"
 head -c 2000 out.json; echo
 grep -v '^\s*$' dev.log | grep -v '🪵' | tail -8 | cut -c1-400
