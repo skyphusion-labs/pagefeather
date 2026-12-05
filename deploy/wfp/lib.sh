@@ -1619,7 +1619,11 @@ list_sites() {
     echo "list_sites: terraform init of deploy/wfp/terraform/site failed (WFP_STATE=${WFP_STATE:-local}; with r2 it needs the R2 state credentials AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY loaded)" >&2
     return 1
   }
-  tfr site workspace list | tr -d ' *' | grep -v '^default$' | grep -v '^$' || true
+  # #1786: a failed `workspace list` is a failure, never an empty list (an adopt reads "no sites" as "this id is free").
+  # A site with zero workspaces is still rc 0 with empty output.
+  local ws
+  ws=$(tfr site workspace list) || { echo "list_sites: terraform workspace list of deploy/wfp/terraform/site failed" >&2; return 1; }
+  printf '%s\n' "$ws" | tr -d ' *' | grep -v '^default$' | grep -v '^$' || true
 }
 # A site answers its OWN title through its dispatcher: HTTP 200 and the page
 # <title> contains <want>. Used by cross.sh's setup-green gate (issue #35).
