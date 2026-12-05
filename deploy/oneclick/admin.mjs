@@ -20,7 +20,7 @@ const html = (body, status = 200) => new Response(body, { status, headers: { 'co
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...SECURITY_HEADERS } });
 const asset = (body, type) => new Response(body, { headers: { 'content-type': type, ...SECURITY_HEADERS, 'cache-control': 'public, max-age=300' } });
 
-export async function handle(request, env, ctx, { fetchImpl = fetch, dispatcherSource } = {}) {
+export async function handle(request, env, ctx, { fetchImpl = fetch, dispatcherSource, checkFetchImpl } = {}) {
   const url = new URL(request.url);
   if (request.method === 'GET' && url.pathname === '/admin.css') return asset(CSS, 'text/css; charset=utf-8');
   if (request.method === 'GET' && url.pathname === '/admin.js') return asset(JS, 'text/javascript; charset=utf-8');
@@ -38,7 +38,7 @@ export async function handle(request, env, ctx, { fetchImpl = fetch, dispatcherS
       try { body = await request.json(); } catch { return json({ ok: false, error: 'body is not JSON' }, 400); }
       if (url.pathname === '/api/sites') {
         if (typeof dispatcherSource !== 'string' || !dispatcherSource) throw new Error('the site front door code is missing');
-        return json(await addSite(env, { body, fetchImpl, dispatcherSource }));
+        return json(await addSite(env, { body, fetchImpl, dispatcherSource, checkFetchImpl }));
       }
       if (url.pathname === '/api/bundle') return json(await installBundle(env, { fetchImpl }));
       if (url.pathname === '/api/databases') return json(await connectDatabase(env, { body, fetchImpl }));

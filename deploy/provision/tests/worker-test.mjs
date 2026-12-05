@@ -5,7 +5,8 @@
 // 401; an injected modules/namespace/kvId/saasZoneId/secrets is IGNORED; a bad
 // name or unknown domain is a 400; idempotency returns the existing site; and wp
 // vs shop build the correct SERVER-side cfg (never the caller's).
-import worker from '../worker.mjs';
+import worker, { POST_CHECK } from '../worker.mjs';
+POST_CHECK.waitMs = 0; POST_CHECK.settleMs = 0; // pagefeather#1767: no real waiting in a test
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -53,6 +54,7 @@ function withFetch(opts = {}) {
   const calls = [];
   const impl = async (url, init) => {
     calls.push({ url, method: init.method, body: init.body });
+    if (opts.site && /^https:\/\/[^/]*skyphusionwp\.dev\//.test(url)) return opts.site(url, init);
     if (init.method === 'POST' && String(url).endsWith('/_install')) return { ok: true, status: 200, json: async () => ({ out: '{"installed":true,"user_id":1}', ms: 5 }) };
     if (init.method === 'GET' && /\/hyperdrive\/configs\//.test(url)) {
       if (opts.hyperdriveForbidden) return { ok: false, status: 403, text: async () => '{"success":false,"errors":[]}' };
@@ -363,6 +365,55 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   // an existing site is changed by nothing, whatever the provider says
   const ex = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: PS_HOST, existing: { kind: 'a', script: 'site-psite', installed: true } });
   ok('1722: an existing site returns as is (provider not applied)', ex.res.status === 200 && ex.json.existing === true && !wrote(ex));
+}
+
+// --- pagefeather#1767: Path A runs the post-install check and returns it ---
+{
+  // A fake new site, reached through the injected global fetch. scn: good | failures | nohit.
+  const siteWorld = (scn) => {
+    const seen = { tokens: new Set(), urls: [] };
+    const counts = new Map();
+    const site = async (url, init = {}) => {
+      const u = new URL(url);
+      const h = init.headers || {};
+      seen.urls.push(String(url));
+      const op = h['x-spike-token'] !== undefined;
+      if (op) seen.tokens.add(h['x-spike-token']);
+      if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
+      if (u.pathname === '/_ocversions') return Response.json({ ok: true, table: true, complete: true });
+      if (op) {
+        const hdr = { 'x-d1-failures': scn === 'failures' ? '1' : '0' };
+        if (scn === 'failures') hdr['x-d1-first-failure'] = "SELECT secret_row_data FROM wp_options WHERE x = 'PRIVATE-SITE-DATA'";
+        return new Response('<html>', { status: 200, headers: hdr });
+      }
+      const n = (counts.get(u.pathname) || 0) + 1; counts.set(u.pathname, n);
+      return new Response('<html>', { status: 200, headers: { 'cf-cache-status': scn !== 'nohit' && n >= 2 ? 'HIT' : 'MISS' } });
+    };
+    return { site, seen };
+  };
+  const aBody = { kind: 'a', name: 'chk', domain: 'skyphusionwp.dev', database: HD_OK, placement: 'azure:westus2' };
+
+  const good = siteWorld('good');
+  const g = await run(makeEnv(), req(aBody), { site: good.site });
+  ok('1767: a passing world: 200, check.passed true, items are { status, detail }', g.res.status === 200 && g.json.check && g.json.check.passed === true && g.json.check.items.length > 0 && g.json.check.items.every((i) => typeof i.status === 'string' && typeof i.detail === 'string' && Object.keys(i).length === 2));
+  ok('1767: the check ran against https://<hostname> with the minted token as the operator', good.seen.urls.every((u) => u.startsWith('https://chk.skyphusionwp.dev/')) && good.seen.tokens.size === 1);
+  const tok = [...good.seen.tokens][0];
+  ok('1767: the reply never holds the SPIKE_TOKEN', typeof tok === 'string' && tok.length >= 16 && !JSON.stringify(g.json).includes(tok));
+
+  const bad = siteWorld('failures');
+  const f = await run(makeEnv(), req(aBody), { site: bad.site });
+  ok('1767: x-d1-failures 1: still 200 and installed (the site stays), check.passed false, a FAIL item names it', f.res.status === 200 && f.json.ok === true && f.json.installed === true && f.json.check.passed === false && f.json.check.items.some((i) => i.status === 'FAIL' && /x-d1-failures is 1/.test(i.detail)));
+  ok('1767: the first-failure SQL and the token are NOT in the reply (withheld)', !JSON.stringify(f.json).includes('PRIVATE-SITE-DATA') && !JSON.stringify(f.json).includes('secret_row_data') && !JSON.stringify(f.json).includes([...bad.seen.tokens][0]));
+
+  const nh = await run(makeEnv(), req(aBody), { site: siteWorld('nohit').site });
+  ok('1767: no cache HIT: check.passed false, still 200', nh.res.status === 200 && nh.json.check.passed === false && nh.json.check.items.some((i) => i.status === 'FAIL' && /not a HIT/.test(i.detail)));
+
+  const wp = await run(makeEnv(), req({ kind: 'wp', name: 'chkwp', domain: 'skyphusionwp.dev' }), { site: siteWorld('good').site });
+  ok('1767: kind wp is checked too (b-dosql, no /_ocversions)', wp.res.status === 200 && wp.json.check && wp.json.check.passed === true && wp.json.check.items.some((i) => i.status === 'SKIP'));
+
+  const ex = siteWorld('good');
+  const e = await run(makeEnv(), req(aBody), { site: ex.site, existing: { kind: 'a', script: 'site-chk', installed: true } });
+  ok('1767: an existing site is replayed with no check and no request to the site', e.res.status === 200 && e.json.existing === true && !('check' in e.json) && ex.seen.urls.length === 0);
 }
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

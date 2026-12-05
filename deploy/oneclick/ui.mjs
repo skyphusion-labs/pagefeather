@@ -91,7 +91,7 @@ export function addScreen({ subdomain, databases = [] }) {
 </form>
 <div id="creating" class="card" hidden><h2>Creating your site</h2><p>This can take a minute. Please do not leave this page.</p>
 <ul class="steps"><li>Making storage</li><li>Copying WordPress</li><li>Installing WordPress</li><li id="step-woo" hidden>Turning on WooCommerce</li></ul></div>
-<div id="success" class="install" hidden><h1>Success!</h1><p>WordPress has been installed. Thank you, and enjoy!</p>
+<div id="success" class="install" hidden><h1>Success!</h1><p>WordPress has been installed. Thank you, and enjoy!</p><p id="s-check" hidden></p>
 <table class="form-table" role="presentation"><tr><th>Username</th><td id="s-user"></td></tr>
 <tr><th>Password</th><td><code id="s-pass"></code><p class="description"><b>Important:</b> Copy this password now. It is shown only once.</p></td></tr>
 <tr><th>Address</th><td id="s-url"></td></tr></table>
@@ -289,6 +289,12 @@ export const JS = `(function () {
         var note = [];
         if (r.note) note.push(r.note);
         if (r.store && r.woo && !r.woo.activated) note.push('WooCommerce did not turn on. Turn it on in Plugins.');
+        if (r.check) {
+          var bad = (r.check.items || []).filter(function (i) { return i.status === 'FAIL'; });
+          var line = document.getElementById('s-check');
+          line.textContent = r.check.passed ? 'Site check: passed.' : 'Site check: FAILED. The site is made and stays. ' + bad.map(function (i) { return i.detail; }).join(' ');
+          line.hidden = false;
+        }
         if (note.length) { var n = document.getElementById('s-note'); n.textContent = note.join(' '); n.hidden = false; }
         document.getElementById('success').hidden = false;
       }, function () {

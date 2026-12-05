@@ -26,6 +26,7 @@ PAIRS=(
   "deploy/provision/registry.mjs vendor/provision/registry.mjs"
   "deploy/provision/server-config.mjs vendor/provision/server-config.mjs"
   "deploy/provision/shared.mjs vendor/provision/shared.mjs"
+  "deploy/provision/site-check.mjs vendor/provision/site-check.mjs"
   "deploy/provision/wp-site-config.mjs vendor/provision/wp-site-config.mjs"
   "deploy/release/bundle-manifest.mjs vendor/release/bundle-manifest.mjs"
   "deploy/wfp/dispatcher/worker.js vendor/wfp-dispatcher/worker.js"
