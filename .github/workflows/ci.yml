@@ -246,6 +246,8 @@ jobs:
         run: |
           php spikes/b2-wordpress/tests/object-cache-options-versions-test.php
           node --test spikes/b2-wordpress/tests/cache-versions.test.mjs
+      - name: A missing versions table is not a failed statement, and nothing else is excused (#1720)
+        run: node --test spikes/b2-wordpress/tests/versions-guard.test.mjs
       - name: Approach A object cache source invariants (issue #218)
         # spikes/b2-wordpress/index.js: the approach-A gate, the x-oc-off bracket, and
         # the per-table / per-group instrumentation, as shipped-source invariants.
