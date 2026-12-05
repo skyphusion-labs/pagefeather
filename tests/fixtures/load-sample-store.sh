@@ -11,17 +11,18 @@
 #   wfp       (default) a site made by deploy/wfp/site add: the deploy/wfp/terraform/site workspace <site>.
 #   deploy    a site made by deploy/deploy.sh (VARIANT=a or b-dosql), NAME=<site>: the deploy/terraform workspace of
 #             that name (DEPLOY_STATE=r2 with STATE_BUCKET and STATE_ENDPOINT for the R2 state). The origin is
-#             SITE_ORIGIN (what deploy.sh printed as "site origin"), else https://<site>.<subdomain>.workers.dev.
+#             SITE_ORIGIN (what deploy.sh printed as "site origin"; it must be THIS site's origin: a workers.dev one is checked, a
+#             custom domain is not; unset a stale one, the provisioner reads it too), else https://<site>.<subdomain>.workers.dev.
 #             Needs ACCOUNT_ID and CLOUDFLARE_API_TOKEN (the R2 clear). The token and password are Terraform outputs.
 #   registry  a namespace site from the KV registry: deploy/provision/cli.mjs add, the provisioning Worker Path A, or
 #             the one-click site manager. Needs ACCOUNT_ID, CLOUDFLARE_API_TOKEN and WFP_KV_ID (and WFP_NAMESPACE if
-#             not wp-wfp). The hostname is SITE_HOSTNAME (the site's registry key), else WP_HOSTNAME, else
+#             not wp-wfp). The hostname is SITE_HOSTNAME (the site's registry key), else
 #             wp-<site>.<account workers.dev subdomain>.workers.dev.
 #             Such a site has no Terraform state and its operator token was never given to anyone, so the loader
 #             sets a NEW random SPIKE_TOKEN on the site's namespace script (Workers secrets API) and reads back that
 #             the site accepts it; the old token stops working. The new token and a new admin password are written
-#             to mode-600 files in SITE_CRED_DIR (default ~/.local/state/pagefeather/sites/<host>/spike_token and
-#             admin_password) and the paths are printed, never the values. A second load reuses a token file the
+#             to mode-600 files in <dir>/<host>/ (dir = SITE_CRED_DIR, default ~/.local/state/pagefeather/sites; the host is always
+#             added, so two sites never share a file; an existing <dir>/<host> must be a mode-700 directory of yours) and the paths are printed, never the values. A second load reuses a token file the
 #             site still accepts. After the load, as the operator:
 #               SPIKE_TOKEN=$(cat <spike_token file>) deploy/doctor --check https://<host>
 #             (for a deploy source the token is `terraform output -raw spike_token` in deploy/terraform, workspace <site>).

@@ -34,6 +34,10 @@ open(dst, "w").write(t.replace(old, new))' "$ORIG" "$m" "$2" "$3" || { echo "FAI
 mutate deploy-token-from-wrong-output 'terraform output -raw spike_token > "$WORK/tok"' 'terraform output -raw admin_password > "$WORK/tok"'
 mutate registry-secret-wrong-name '"name": "SPIKE_TOKEN"' '"name": "WP_SALT"'
 mutate registry-no-read-back '      [ "$code" = 200 ] && break' '      break'
+mutate registry-no-script-check 'if sc != "site-" + sys.argv[1] or not re.fullmatch' 'if not re.fullmatch'
+mutate registry-cred-dir-without-host '}/pagefeather/sites}/$HOST' '}/pagefeather/sites/$HOST}'
+mutate registry-stale-file-mode 'os.fchmod(fd, 0o600)
+os.write(fd, v.encode())' 'os.write(fd, v.encode())'
 
 echo "sample-store-sources-mutate: $fails failing"
 exit $((fails > 0))

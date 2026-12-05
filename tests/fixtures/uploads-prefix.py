@@ -53,6 +53,8 @@ def refuse_reason(site, bucket, prefix, naming="wfp"):
     if not valid_site(site):
         return "bad site name"
     owned = media_bucket(site, naming)
+    if naming == "deploy" and BUCKET_RE.match(bucket or ""):
+        return "not this site's media bucket"  # a wp-wfp-<x>-media name is a wfp site's bucket, never a deploy.sh one
     if bucket != owned:
         m = BUCKET_RE.match(bucket or "")
         if m and m.group(1) != site:

@@ -29,9 +29,9 @@ PORT=$(cat "$T/port")
 
 cat > "$T/bin/curl" <<'FAKE'
 #!/bin/bash
-from="https://$FAKE_SITE_HOST"; to="http://127.0.0.1:$FAKE_PORT"
+to="http://127.0.0.1:$FAKE_PORT"
 args=()
-for a in "$@"; do args+=("${a//"$from"/$to}"); done
+for a in "$@"; do for h in $FAKE_SITE_HOSTS; do from="https://$h"; a=${a//"$from"/$to}; done; args+=("$a"); done
 printf '%s\n' "${args[@]}" >> "$FAKE_OUT/curl.argv"
 exec /usr/bin/curl -q "${args[@]}"
 FAKE
@@ -46,7 +46,7 @@ esac
 exit 1
 FAKE
 chmod +x "$T/bin/curl" "$T/bin/terraform"
-export PATH="$T/bin:$PATH" FAKE_OUT=$T FAKE_PORT=$PORT FAKE_SITE_HOST=wp-alpha.acme.workers.dev
+export PATH="$T/bin:$PATH" FAKE_OUT=$T FAKE_PORT=$PORT FAKE_SITE_HOSTS='wp-alpha.acme.workers.dev wp-beta.acme.workers.dev alpha.acme.workers.dev'
 export ACCOUNT_ID=acct1 CLOUDFLARE_API_TOKEN=cf-test-token WFP_API="http://127.0.0.1:$PORT/client/v4/accounts/acct1"
 export WFP_KV_ID=11111111111111111111111111111111 SRC_TOKEN_POLL_S=0.2 SRC_TOKEN_WAIT_S=20
 unset SITE_HOSTNAME WP_HOSTNAME WFP_SUBDOMAIN WFP_NAMESPACE SITE_ORIGIN DEPLOY_STATE SITE_CRED_DIR
@@ -67,9 +67,9 @@ cnt() { if [ -e "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
 
 # ---------- deploy.sh ----------
 export ROOT FAKE_TF_WS=alpha FAKE_TF_VARIANT=a FAKE_TF_SPIKE_TOKEN=tok-D1-secret FAKE_TF_ADMIN_PASSWORD=pw-D1-secret FAKE_TF_MEDIA_BUCKET=alpha-media
-SITE_ORIGIN=https://alpha.example.workers.dev run src_deploy_resolve alpha
+SITE_ORIGIN=https://alpha.acme.workers.dev run src_deploy_resolve alpha
 check "deploy: resolves, rc 0" "$(var rc)" 0
-check "deploy: host from SITE_ORIGIN, kind from the variant output, bucket and endpoint" "$(var HOST) $(var KIND) $(var B) $(var EP)" "alpha.example.workers.dev a alpha-media https://acct1.r2.cloudflarestorage.com"
+check "deploy: host from SITE_ORIGIN, kind from the variant output, bucket and endpoint" "$(var HOST) $(var KIND) $(var B) $(var EP)" "alpha.acme.workers.dev a alpha-media https://acct1.r2.cloudflarestorage.com"
 check "deploy: the token is the spike_token output" "$(cat "$W/tok")" tok-D1-secret
 check "deploy: the password is the admin_password output" "$(cat "$W/pw")" pw-D1-secret
 check "deploy: token and password files are mode 600" "$(mode "$W/tok") $(mode "$W/pw")" "0o600 0o600"
@@ -77,17 +77,17 @@ check "deploy: the workspace is selected, never made" "$(grep -c '^workspace sel
 check "deploy: neither secret is in the output" "$(grep -c -e tok-D1-secret -e pw-D1-secret "$W/out")" 0
 run src_deploy_resolve alpha
 check "deploy: no SITE_ORIGIN reads the account subdomain from the API" "$(var rc) $(var HOST)" "0 alpha.acme.workers.dev"
-FAKE_TF_VARIANT=c1 SITE_ORIGIN=https://alpha.example.workers.dev run src_deploy_resolve alpha
+FAKE_TF_VARIANT=c1 SITE_ORIGIN=https://alpha.acme.workers.dev run src_deploy_resolve alpha
 check "deploy: a variant the loader does not load (c1) is refused" "$(var rc):$(grep -c 'loads variant a and b-dosql only' "$W/out")" "1:1"
-FAKE_TF_VARIANT=b-dosql SITE_ORIGIN=https://alpha.example.workers.dev run src_deploy_resolve alpha
+FAKE_TF_VARIANT=b-dosql SITE_ORIGIN=https://alpha.acme.workers.dev run src_deploy_resolve alpha
 check "deploy: b-dosql is kind b-dosql" "$(var rc) $(var KIND)" "0 b-dosql"
-FAKE_TF_WS=other SITE_ORIGIN=https://alpha.example.workers.dev run src_deploy_resolve alpha
+FAKE_TF_WS=other SITE_ORIGIN=https://alpha.acme.workers.dev run src_deploy_resolve alpha
 check "deploy: a site with no workspace is refused, nothing written" "$(var rc):$([ -e "$W/tok" ] && echo wrote || echo none)" "1:none"
-SITE_ORIGIN=https://alpha.example.workers.dev:8443/x run src_deploy_resolve alpha
+SITE_ORIGIN=https://alpha.acme.workers.dev:8443/x run src_deploy_resolve alpha
 check "deploy: SITE_ORIGIN with a port or a path is refused" "$(var rc)" 1
-SITE_ORIGIN=http://alpha.example.workers.dev run src_deploy_resolve alpha
+SITE_ORIGIN=http://alpha.acme.workers.dev run src_deploy_resolve alpha
 check "deploy: an http:// origin is refused (the token must not go in clear)" "$(var rc)" 1
-FAKE_TF_MEDIA_BUCKET='' SITE_ORIGIN=https://alpha.example.workers.dev run src_deploy_resolve alpha
+FAKE_TF_MEDIA_BUCKET='' SITE_ORIGIN=https://alpha.acme.workers.dev run src_deploy_resolve alpha
 check "deploy: a site with no media bucket reads B empty" "$(var rc):[$(var B)]" "0:[]"
 CLEAR=$FX/uploads-prefix.py
 CLEAR_BUCKET_NAMING=deploy python3 -I "$CLEAR" check alpha alpha-media uploads/ 2>/dev/null; a=$?
@@ -96,7 +96,15 @@ CLEAR_BUCKET_NAMING=deploy python3 -I "$CLEAR" check alpha beta-media uploads/ 2
 CLEAR_BUCKET_NAMING=deploy python3 -I "$CLEAR" check alpha wp-wfp-alpha-media uploads/ 2>/dev/null; d=$?
 CLEAR_BUCKET_NAMING=deploy python3 -I "$CLEAR" check alpha alpha-media "" 2>/dev/null; e=$?
 python3 -I "$CLEAR" check alpha wp-wfp-alpha-media uploads/ 2>/dev/null; f=$?
-check "clear guard: <site>-media passes only with the deploy naming; another site's bucket, an empty prefix and the wfp name under the deploy naming are refused; the wfp default is unchanged" "$a $b $c $d $e $f" "0 2 2 2 2 0"
+CLEAR_BUCKET_NAMING=deploy python3 -I "$CLEAR" check wp-wfp-foo wp-wfp-foo-media uploads/ 2>/dev/null; g=$?
+check "clear guard: <site>-media passes only with the deploy naming; another site's bucket, an empty prefix and the wfp name under the deploy naming (also for a site named wp-wfp-foo) are refused; the wfp default is unchanged" "$a $b $c $d $e $f $g" "0 2 2 2 2 0 2"
+
+SITE_ORIGIN=https://beta.acme.workers.dev run src_deploy_resolve alpha
+check "deploy: a workers.dev SITE_ORIGIN of another site is refused, nothing written" "$(var rc):$([ -e "$W/tok" ] && echo wrote || echo none)" "1:none"
+SITE_ORIGIN=https://alpha.other.workers.dev run src_deploy_resolve alpha
+check "deploy: a workers.dev SITE_ORIGIN on another account subdomain is refused" "$(var rc)" 1
+SITE_ORIGIN=https://shop.example.com run src_deploy_resolve alpha
+check "deploy: a custom-domain SITE_ORIGIN is accepted (it cannot be derived)" "$(var rc) $(var HOST)" "0 shop.example.com"
 
 # ---------- the registry ----------
 export SITE_HOSTNAME=wp-alpha.acme.workers.dev
@@ -123,8 +131,8 @@ check "registry: no entry is refused" "$(var rc):$(grep -c 'no registry entry' "
 printf '%s' "$ENTRY" > "$S/entry.$SITE_HOSTNAME"
 
 # creds: a site with no token of ours. The site accepts "old-token" (nobody holds it).
-CRED=$T/cred1
-export SITE_CRED_DIR=$CRED
+CRED=$T/cred1/$SITE_HOSTNAME
+export SITE_CRED_DIR=$T/cred1
 printf '%s' old-token > "$S/current"; : > "$S/put.log"; : > "$S/probe.log"; : > "$T/curl.argv"
 creds() { src_registry_resolve alpha && src_registry_creds; }
 run creds
@@ -160,16 +168,53 @@ check "registry creds: a secret that goes live late is waited for (bad answers, 
 export SITE_CRED_DIR=$T/cred3; printf '%s' never > "$S/scenario"; printf '%s' old-token > "$S/current"
 SRC_TOKEN_WAIT_S=1 run creds
 check "registry creds: a secret that never takes effect fails the load, before anything is loaded" "$(var rc):$(grep -c 'does not accept the new token' "$W/out")" "1:1"
-check "registry creds: the new token is kept in its file for the next run" "$([ -s "$T/cred3/spike_token" ] && echo kept || echo lost)" kept
+check "registry creds: the new token is kept in its file for the next run" "$([ -s "$T/cred3/$SITE_HOSTNAME/spike_token" ] && echo kept || echo lost)" kept
 # the API refuses the secret: the site is unchanged, no file
 export SITE_CRED_DIR=$T/cred4; printf '%s' put-refused > "$S/scenario"; printf '%s' old-token > "$S/current"
 run creds
-check "registry creds: a refused secret PUT fails the load and leaves no token file" "$(var rc):$(grep -c 'was refused (HTTP 403)' "$W/out"):$(find "$T/cred4" -name spike_token 2>/dev/null | wc -l | tr -d " ")" "1:1:0"
+check "registry creds: a refused secret PUT fails the load and leaves no token file" "$(var rc):$(grep -c 'was refused (HTTP 403)' "$W/out"):$(find "$T/cred4/$SITE_HOSTNAME" -name spike_token 2>/dev/null | wc -l | tr -d " ")" "1:1:0"
 # kind wp probes /_dbcounts
 export SITE_CRED_DIR=$T/cred5; printf '%s' ok > "$S/scenario"; printf '%s' old-token > "$S/current"; : > "$S/probe.log"
 printf '%s' '{"script":"site-alpha","kind":"wp"}' > "$S/entry.$SITE_HOSTNAME"
 run creds
 check "registry creds: a b-dosql site is read back on /_dbcounts" "$(var rc) $(cut -d' ' -f1 "$S/probe.log" | sort -u | tr '\n' ,)" "0 /_dbcounts,"
+
+# F1: the argument, the host and the entry's script are one site
+export SITE_CRED_DIR=$T/cred6; printf '%s' ok > "$S/scenario"; printf '%s' old-token > "$S/current"
+printf '%s' '{"script":"site-alpha","kind":"a"}' > "$S/entry.wp-alpha.acme.workers.dev"
+printf '%s' '{"script":"site-beta","kind":"a"}' > "$S/entry.wp-beta.acme.workers.dev"
+before=$(cnt "$S/put.log")
+SITE_HOSTNAME=wp-beta.acme.workers.dev run creds
+check "registry: the host of site beta with the argument alpha is refused, zero secret PUTs, no token file" "$(var rc) $(( $(cnt "$S/put.log") - before )) $(find "$T/cred6" -name 'spike_token*' 2>/dev/null | wc -l | tr -d ' ')" "1 0 0"
+SITE_HOSTNAME=wp-alpha.acme.workers.dev WP_HOSTNAME=wp-beta.acme.workers.dev run src_registry_resolve alpha
+check "registry: a stale WP_HOSTNAME is not read" "$(var rc) $(var HOST) $(var SCRIPT)" "0 wp-alpha.acme.workers.dev site-alpha"
+hold=$SITE_HOSTNAME; unset SITE_HOSTNAME; WP_HOSTNAME=wp-beta.acme.workers.dev run src_registry_resolve alpha; export SITE_HOSTNAME=$hold
+check "registry: with no SITE_HOSTNAME a stale WP_HOSTNAME still gives the site's own name" "$(var rc) $(var HOST)" "0 wp-alpha.acme.workers.dev"
+printf '%s' '{"script":"site-alphax","kind":"a"}' > "$S/entry.wp-alpha.acme.workers.dev"
+SITE_HOSTNAME=wp-alpha.acme.workers.dev run src_registry_resolve alpha
+check "registry: an entry whose script is another name is refused" "$(var rc)" 1
+printf '%s' '{"script":"site-alpha","kind":"a"}' > "$S/entry.wp-alpha.acme.workers.dev"
+
+# F2: two sites, one SITE_CRED_DIR: separate files, the first site's token is never sent to the second host
+export SITE_CRED_DIR=$T/shared; printf '%s' old-token > "$S/current"; before=$(cnt "$S/put.log")
+SITE_HOSTNAME=wp-alpha.acme.workers.dev run creds
+atok=$(cat "$T/shared/wp-alpha.acme.workers.dev/spike_token" 2>/dev/null)
+credsb() { src_registry_resolve beta && src_registry_creds; }
+SITE_HOSTNAME=wp-beta.acme.workers.dev run credsb
+btok=$(cat "$T/shared/wp-beta.acme.workers.dev/spike_token" 2>/dev/null)
+check "registry creds: two sites in one SITE_CRED_DIR get two token files, two passwords, two secrets" "$(var rc) $(( $(cnt "$S/put.log") - before )) $([ -n "$atok" ] && [ -n "$btok" ] && [ "$atok" != "$btok" ] && echo apart || echo shared) $([ "$(cat "$T/shared/wp-alpha.acme.workers.dev/admin_password")" != "$(cat "$T/shared/wp-beta.acme.workers.dev/admin_password")" ] && echo pw-apart || echo pw-shared)" "0 2 apart pw-apart"
+check "registry creds: the first site's token file is still there and unchanged" "$([ "$(cat "$T/shared/wp-alpha.acme.workers.dev/spike_token")" = "$atok" ] && echo same || echo changed)" same
+
+# F3: a stale group-readable file does not pass its mode to the token
+export SITE_CRED_DIR=$T/cred7; mkdir -p -m 700 "$T/cred7/$SITE_HOSTNAME"; printf 'junk' > "$T/cred7/$SITE_HOSTNAME/spike_token.new"; chmod 644 "$T/cred7/$SITE_HOSTNAME/spike_token.new"
+printf '%s' old-token > "$S/current"
+run creds
+check "registry creds: a stale mode-644 spike_token.new does not make the token mode 644" "$(var rc) $(mode "$T/cred7/$SITE_HOSTNAME/spike_token")" "0 0o600"
+
+# F5: an existing credentials directory is not chmodded; one that is not private is refused, no secret set
+export SITE_CRED_DIR=$T/cred8; mkdir -p "$T/cred8"; mkdir -m 755 "$T/cred8/$SITE_HOSTNAME"; before=$(cnt "$S/put.log")
+run creds
+check "registry creds: an existing mode-755 directory is refused, left at 755, zero secret PUTs" "$(var rc) $(mode "$T/cred8/$SITE_HOSTNAME") $(( $(cnt "$S/put.log") - before ))" "1 0o755 0"
 
 # ---------- the loader ----------
 SAMPLE_STORE=/nonexistent SITE_SOURCE=nope "$LOADER" alpha > "$T/l1.out" 2>&1; rc=$?

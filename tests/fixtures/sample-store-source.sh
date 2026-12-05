@@ -15,7 +15,7 @@
 #             printed as "site origin"), else https://<site>.<account workers.dev subdomain>.workers.dev.
 #   registry  a namespace site (deploy/provision/cli.mjs add, the provisioning Worker Path A, the one-click site
 #             manager): there is no Terraform state. The registry entry (the KV site map, WFP_KV_ID) gives the kind
-#             and the script; the hostname is SITE_HOSTNAME, else WP_HOSTNAME, else wp-<site>.<subdomain>.workers.dev
+#             and the script; the entry must be THIS site (script site-<site>, else nothing is changed); the hostname is SITE_HOSTNAME, else wp-<site>.<subdomain>.workers.dev
 #             (the rule of cli.mjs siteHostname and the Worker; <subdomain> is the account's workers.dev subdomain, read from the API, not lib.sh's WFP_SUBDOMAIN). The operator never received that site's SPIKE_TOKEN
 #             (cli.mjs, worker.mjs: it is put on the script as a secret and not returned), so src_registry_creds makes
 #             one: a new random SPIKE_TOKEN is set on the namespace script through the Workers secrets API
@@ -31,13 +31,21 @@ src_host_ok() { [[ "$1" =~ ^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$ ]]; }
 # src_mode600 <file>: 0 when the file is owned by us with no group or other access
 src_mode600() { python3 -I -c 'import os, stat, sys; st = os.stat(sys.argv[1]); sys.exit(0 if st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) & 0o077 == 0 else 1)' "$1"; }
 
+# src_mode700 <dir>: 0 when the directory is ours with no group or other access
+src_mode700() { python3 -I -c 'import os, stat, sys; st = os.stat(sys.argv[1]); sys.exit(0 if st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) & 0o077 == 0 else 1)' "$1"; }
+
 # src_write_secret <file> <kind>: a new random value into <file>, mode 600 from the first byte, no line break
 src_write_secret() {
   python3 -I -c '
 import os, secrets, sys
 path, kind = sys.argv[1], sys.argv[2]
 v = secrets.token_hex(24) if kind == "token" else secrets.token_urlsafe(18)
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+os.fchmod(fd, 0o600)
 os.write(fd, v.encode())
 os.close(fd)' "$1" "$2"
 }
@@ -65,6 +73,13 @@ src_deploy_resolve() { # src_deploy_resolve <site>
     origin="https://$s.$sub.workers.dev"
   fi
   [[ "$origin" =~ ^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$ ]] || { echo "sample store: SITE_ORIGIN must be https://<host> with no port or path; nothing loaded" >&2; return 1; }
+  # A workers.dev origin must be this site's own name on this account; a custom domain cannot be derived from the state,
+  # so SITE_ORIGIN must then be this site's origin (the variable is also read by the provisioner: unset a stale one).
+  case "$origin" in
+    *.workers.dev)
+      sub=$(subdomain) || sub=""
+      [ -n "$sub" ] && [ "$origin" = "https://$s.$sub.workers.dev" ] || { echo "sample store: SITE_ORIGIN $origin is not https://$s.<this account's subdomain>.workers.dev; nothing loaded" >&2; return 1; } ;;
+  esac
   HOST=${origin#https://}
   # mode 600 from the first byte, inside the mode-700 WORK
   ( umask 077; cd "$TF" && terraform output -raw spike_token > "$WORK/tok" ) || { echo "sample store: no spike_token in the state of $s; nothing loaded" >&2; return 1; }
@@ -81,7 +96,9 @@ src_registry_resolve() { # src_registry_resolve <site>
   SRC_NS=${WFP_NAMESPACE:-$NAMESPACE}
   [[ "$SRC_NS" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "sample store: bad namespace name; nothing loaded" >&2; return 1; }
   valid_site "$s" || { echo "sample store: bad site name '$s'; nothing loaded" >&2; return 1; }
-  HOST=${SITE_HOSTNAME:-${WP_HOSTNAME:-}}
+  # WP_HOSTNAME is NOT read: it stays exported from an add and would name another site's host. Only SITE_HOSTNAME,
+  # set for this load, or the site's own default name.
+  HOST=${SITE_HOSTNAME:-}
   if [ -z "$HOST" ]; then
     sub=$(subdomain) || sub=""
     [ -n "$sub" ] || { echo "sample store: cannot read the workers.dev subdomain; set SITE_HOSTNAME to the site's registry key; nothing loaded" >&2; return 1; }
@@ -100,9 +117,11 @@ except ValueError:
 if not isinstance(e, dict) or e.get("kind") not in ("a", "wp"):
     sys.exit(1)
 sc = e.get("script")
-if not isinstance(sc, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,63}", sc):
+# every namespace path names the script site-<name> (wp-site-config.mjs siteNames, server-config.mjs): the entry must be
+# THIS site, not another one the host happens to name
+if sc != "site-" + sys.argv[1] or not re.fullmatch(r"[A-Za-z0-9_-]{1,63}", sc):
     sys.exit(1)
-print("a" if e["kind"] == "a" else "b-dosql", sc)') || { echo "sample store: the registry entry for $HOST has no kind a or wp and a script name; nothing loaded" >&2; return 1; }
+print("a" if e["kind"] == "a" else "b-dosql", sc)' "$s") || { echo "sample store: the registry entry for $HOST is not site $s (kind a or wp and script site-$s); nothing loaded" >&2; return 1; }
   read -r KIND SRC_SCRIPT <<< "$parsed"
   B=$(media_bucket "$s")
   EP="https://$ACCOUNT_ID.r2.cloudflarestorage.com"
@@ -122,12 +141,17 @@ src_probe() {
 }
 
 # src_registry_creds: the operator token and the admin password of a registry site, in a mode-700 directory
-# (SITE_CRED_DIR, else $XDG_STATE_HOME/pagefeather/sites/<host>, else ~/.local/state/pagefeather/sites/<host>), and
+# (<SITE_CRED_DIR, else $XDG_STATE_HOME/pagefeather/sites, else ~/.local/state/pagefeather/sites>/<host>), and
 # copied to $WORK/tok and $WORK/pw. Run it AFTER every refusal that changes nothing: it changes the site's secret.
 src_registry_creds() {
   local dir tokf pwf code deadline
-  dir=${SITE_CRED_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/pagefeather/sites/$HOST}
-  ( umask 077; mkdir -p "$dir" ) && chmod 700 "$dir" || { echo "sample store: cannot make $dir; nothing loaded" >&2; return 1; }
+  # One directory per host, also under a SITE_CRED_DIR the operator names, so two sites never share a token or a password.
+  dir=${SITE_CRED_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/pagefeather/sites}/$HOST
+  if [ -e "$dir" ]; then
+    [ -d "$dir" ] && [ ! -L "$dir" ] && src_mode700 "$dir" || { echo "sample store: $dir exists and is not a mode-700 directory of ours; fix it or remove it; nothing loaded" >&2; return 1; }
+  else
+    ( umask 077; mkdir -p "$dir" ) || { echo "sample store: cannot make $dir; nothing loaded" >&2; return 1; }
+  fi
   tokf=$dir/spike_token; pwf=$dir/admin_password
   if [ -s "$tokf" ]; then
     src_mode600 "$tokf" || { echo "sample store: $tokf is not mode 600 or not ours; remove it or fix it; nothing loaded" >&2; return 1; }
@@ -142,7 +166,12 @@ src_registry_creds() {
     src_write_secret "$tokf.new" token || { rm -f "$tokf.new"; echo "sample store: cannot write the new token; nothing loaded" >&2; return 1; }
     python3 -I -c '
 import json, os, sys
-fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+try:
+    os.unlink(sys.argv[2])
+except FileNotFoundError:
+    pass
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+os.fchmod(fd, 0o600)
 os.write(fd, json.dumps({"name": "SPIKE_TOKEN", "text": open(sys.argv[1]).read(), "type": "secret_text"}).encode())
 os.close(fd)' "$tokf.new" "$WORK/secret.json" || { rm -f "$tokf.new" "$WORK/secret.json"; return 1; }
     code=$(api PUT "/workers/dispatch/namespaces/$SRC_NS/scripts/$SRC_SCRIPT/secrets" -H 'content-type: application/json' --data-binary "@$WORK/secret.json" | tail -1) || code=000
