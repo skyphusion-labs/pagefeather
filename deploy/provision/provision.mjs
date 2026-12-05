@@ -154,6 +154,7 @@ async function provisionNamespaceSite(ctx, cfg) {
     migrations: { new_tag: cfg.migrationTag || 'v1', new_sqlite_classes: sqliteClasses },
     placement: cfg.placement || undefined, // #1063: approach A only, next to its database (null: none, on purpose)
     assets,
+    pageCache: true, // #1778: kind wp and a both export Pages
   });
   steps.push({ deployed: script, ns: cfg.namespace, sqliteClasses });
   const entry = {
@@ -162,6 +163,9 @@ async function provisionNamespaceSite(ctx, cfg) {
     script, kind: cfg.kind, outbound: cfg.outbound !== false, ...(cfg.limits || {}),
     // Demo lane (#182 Path B): stamp everything the reaper needs to tear this
     // site down fully (script, bucket, zone) plus the expiry it reaps on.
+    // pagefeather#1782: fields the caller wants in the FIRST write (the store's database and placement), so no
+    // later read-modify-write is needed.
+    ...(cfg.entryFields || {}),
     ...(cfg.demo ? { demo: true, expiresAt: cfg.expiresAt, name: cfg.name, mediaBucket: cfg.buckets.media, saasZoneId: cfg.saasZoneId } : {}),
   };
   // Routing FIRST: write the site-map entry so the dispatcher can route by Host,
@@ -301,6 +305,7 @@ export async function updateNamespaceSite(ctx, {
     compatibilityDate, compatibilityFlags,
     keepBindings: UPDATE_KEEP_BINDINGS,
     placement: placement || undefined,
+    pageCache: true, // #1778: a re-upload replaces the script, so it must carry the cache config again
   });
   return { script, bindings, secrets, keepBindings: UPDATE_KEEP_BINDINGS };
 }

@@ -20,8 +20,8 @@ B=http://localhost:$PORT; PW=${ADMIN_PASSWORD:-local-spike-password}; TOK=${SPIK
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/wc-route-defer.XXXXXX"); export PERSIST_TO=$STATE
 trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE"' EXIT
 DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off" ./run.sh _ping > /dev/null || { echo "wc-route-defer: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "wc-route-defer: /_install failed"; exit 1; }
-[ "$(curl -s -o /dev/null -w '%{http_code}' -H "x-spike-token: $TOK" -X POST "$B/_activate?plugin=woocommerce/woocommerce.php")" = 200 ] || { echo "wc-route-defer: activating WooCommerce failed"; exit 1; }
+curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "wc-route-defer: /_install failed"; exit 1; }
+[ "$(curl -q -s -o /dev/null -w '%{http_code}' -H "x-spike-token: $TOK" -X POST "$B/_activate?plugin=woocommerce/woocommerce.php")" = 200 ] || { echo "wc-route-defer: activating WooCommerce failed"; exit 1; }
 B=$B SPIKE_TOKEN=$TOK ADMIN_PASSWORD=$PW python3 -I - <<'PY'
 import json, os, re, statistics, sys, time
 sys.path.insert(0, os.path.join(os.getcwd(), "tests")); import break_lib as BL

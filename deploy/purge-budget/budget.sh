@@ -14,7 +14,7 @@ PURGE_BUDGET_SCRIPT=pf-purge-budget
 purge_budget_present() {
   local acct=${ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-}} base=${PURGE_BUDGET_API:-https://api.cloudflare.com/client/v4} code
   if [ -z "$acct" ] || [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then echo unknown; return 0; fi
-  code=$(curl -s -o /dev/null -m 30 -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  code=$(curl -q -s -o /dev/null -m 30 -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
     "$base/accounts/$acct/workers/scripts/$PURGE_BUDGET_SCRIPT/settings") || code=000
   case "$code" in 200) echo yes ;; 404) echo no ;; *) echo unknown ;; esac
 }

@@ -23,7 +23,9 @@ if (cmd === 'vars') {
 	let timeout;
 	try { timeout = { ...dbQueryTimeoutInputs(process.env), ...lazyArenaInputs(process.env) }; }
 	catch (e) { console.error(e.message); process.exit(2); }
-	const vars = aVars({ siteOrigin: process.env.SITE_ORIGIN, objectCacheVersions: process.env.OBJECT_CACHE_VERSIONS !== '0', wooHposCache: process.env.WOO_HPOS_CACHE !== 'off', objectCacheL2: process.env.OBJECT_CACHE_L2 === '1', ...timeout }); // #697
+	let vars;
+	try { vars = aVars({ siteOrigin: process.env.SITE_ORIGIN, objectCacheVersions: process.env.OBJECT_CACHE_VERSIONS === '0' ? false : process.env.OBJECT_CACHE_VERSIONS === '1' ? true : undefined, provider: process.env.HYPERDRIVE_PROVIDER || undefined, wooHposCache: process.env.WOO_HPOS_CACHE !== 'off', objectCacheL2: process.env.OBJECT_CACHE_L2 === '1', ...timeout }); } // #697
+	catch (e) { console.error(e.message); process.exit(2); } // #1721: a provider or a mode that is refused stops the render
 	for (const v of vars) if (!OWN.has(v.name)) console.log(line(v.name, v.text));
 } else if (cmd === 'kv') {
 	if (!/^[A-Za-z0-9_-]{1,64}$/.test(arg || '')) { console.error('a-vars-toml: kv needs the namespace id (Terraform output oc_kv_id)'); process.exit(2); }

@@ -29,7 +29,7 @@ SELF=" CRON_SELF_TICK:on"; [ "${SELF_OFF:-0}" = 1 ] && SELF=""
 [ "${FATAL:-0}" = 1 ] && SELF="$SELF CRON_TEST_FATAL:1"
 SCHED=""; [ "${BOTH:-0}" = 1 ] && SCHED=1
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_TEST_SCHEDULED=$SCHED DEV_VARS="CRON_INTERVAL_MS:10000$SELF" ./run.sh _ping > /dev/null || { echo "a-cron-self: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "a-cron-self: /_install failed"; exit 1; }
+curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "a-cron-self: /_install failed"; exit 1; }
 B=$B SPIKE_TOKEN=$TOK ADMIN_PASSWORD=$PW SELF_OFF=${SELF_OFF:-0} FATAL=${FATAL:-0} BOTH=${BOTH:-0} python3 -I - <<'PY'
 import datetime, json, os, re, sys, time, urllib.request
 sys.path.insert(0, os.path.join(os.getcwd(), "tests"))

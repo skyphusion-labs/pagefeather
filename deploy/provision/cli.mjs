@@ -24,7 +24,11 @@ import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
 import { updateSite, readSite } from './registry.mjs';
-import { PLACEMENT_REGION_RE } from './server-config.mjs';
+import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
+import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
+import { placementFromHost } from '../onboard/derive.mjs';
+import { versionsFlagOn } from './hyperdrive-gate.mjs';
+import { checkSite, formatCheck } from './site-check.mjs';
 
 // genSecret lives in shared.mjs (the Worker uses it too); re-export so the CLI
 // surface and cli-test are unchanged.
@@ -96,12 +100,13 @@ export function parseArgs(argv) {
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
     throw new Error('usage: site add --kind wp|a <name> ... | site list | site remove <name> [--delete-data] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
   }
-  let kind, name, hyperdrive, hyperdriveSqlMode, placement, deleteData = false, noEntry = false, compatDate, compatFlags;
+  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, compatDate, compatFlags;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--kind') kind = rest[++i];
     else if (a === '--hyperdrive') hyperdrive = rest[++i];
     else if (a === '--hyperdrive-sql-mode') hyperdriveSqlMode = rest[++i];
+    else if (a === '--provider') provider = rest[++i];
     else if (a === '--placement') placement = rest[++i];
     else if (cmd === 'update' && a === '--compat-date') compatDate = rest[++i];
     else if (cmd === 'update' && a === '--compat-flags') compatFlags = rest[++i];
@@ -121,10 +126,13 @@ export function parseArgs(argv) {
     if (kind === 'a' && !hyperdrive) throw new Error('add --kind a needs --hyperdrive <HYPERDRIVE_ID> (the Hyperdrive config id from onboarding)');
     // HYPERDRIVE_SQL_MODE, when given, must be the charset index.js will emit
     // (a per-statement sql_mode relax for strict backends; fail early on a typo).
-    if (hyperdriveSqlMode !== undefined && !/^[A-Za-z_,]*$/.test(hyperdriveSqlMode)) throw new Error('--hyperdrive-sql-mode must match [A-Za-z_,]* (e.g. ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION)');
-    // #1063: where an approach A Worker runs, next to its database. REQUIRED for kind a; "none" places none on purpose.
-    if (kind === 'a' && placement === undefined) throw new Error('add --kind a needs --placement <aws|gcp|azure>:<region> (the database\'s region, for example azure:westus2), or --placement none to place none on purpose (#1063)');
-    if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example azure:westus2) or none');
+    if (hyperdriveSqlMode !== undefined && !sqlModeOk(hyperdriveSqlMode)) throw new Error(`--hyperdrive-sql-mode: ${sqlModeRefusal(hyperdriveSqlMode, 'the mode')} (e.g. ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION)`);
+    // #1721: the database provider is one of a fixed set (provider-caps.mjs); it gives the sql_mode and the versions default.
+    if (provider !== undefined && !providerCaps(provider)) throw new Error(`--provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
+    // #1063: where an approach A Worker runs, next to its database. REQUIRED for kind a ("none" places none on purpose), unless it
+    // can be derived (#1766): a PlanetScale Hyperdrive origin host `<region>.connect.psdb.cloud` gives it from the region table.
+    // That needs the Hyperdrive config's host, so the "required" refusal is in resolveCliKindA, before any create.
+    if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
     if (kind !== 'a' && placement !== undefined) throw new Error('--placement is for --kind a only');
   }
   if (cmd === 'remove') {
@@ -134,13 +142,13 @@ export function parseArgs(argv) {
   if (cmd === 'update') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('update needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
     if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) {
-      throw new Error('--placement must be <aws|gcp|azure>:<region> (for example azure:westus2)');
+      throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1)');
     }
     if (compatDate !== undefined) compatDate = assertCompatDate(compatDate);
     if (compatFlags !== undefined) compatFlags = assertCompatFlags(compatFlags);
     return { cmd, name, placement, compatDate, compatFlags };
   }
-  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, placement };
+  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, provider, placement };
 }
 
 // site hostname add|status (#248). Pure arg parse; the ops call is in
@@ -337,6 +345,7 @@ async function buildCfg(parsed, env) {
         siteTitle: env.SITE_TITLE || undefined,
         tablePrefix: env.WP_TABLE_PREFIX || 'wp_',
         hyperdriveSqlMode: parsed.hyperdriveSqlMode || env.HYPERDRIVE_SQL_MODE || undefined,
+        provider: parsed.provider || env.HYPERDRIVE_PROVIDER || undefined, // #1721
         mailFrom: env.WP_MAIL_FROM,
         mailFromName: env.WP_MAIL_FROM_NAME,
         extra: JSON.parse(env.WP_BINDINGS || '[]'),
@@ -556,6 +565,36 @@ export async function updateCommand(ctx, parsed, env, { out = console.log } = {}
   return r;
 }
 
+// #1722: the provider of a kind a site: --provider or HYPERDRIVE_PROVIDER, cross-checked with the Hyperdrive config's
+// origin host (an exact .connect.psdb.cloud suffix is PlanetScale). A PlanetScale Hyperdrive then needs no
+// --hyperdrive-sql-mode and gets the versions flag off, with no flag from the operator. A disagreement is refused.
+export async function resolveCliProvider(ctx, parsed, env) {
+  return (await readKindA(ctx, parsed, env)).provider;
+}
+async function readKindA(ctx, parsed, env) {
+  const hd = await assertApproachAHyperdrive(ctx, parsed.hyperdrive);
+  const stated = parsed.provider || env.HYPERDRIVE_PROVIDER || undefined;
+  let provider;
+  try { provider = resolveProvider(stated, hd.host); } catch (e) { throw new Error(`add --kind a: ${e.message}`); }
+  return { hd, stated, provider };
+}
+
+// #1722, #1766: what `add --kind a` works out from the Hyperdrive config (one read): the provider, and --placement when it was not
+// given and the origin host is a PlanetScale direct host whose region is in the table (deploy/onboard/derive.mjs). Each derived
+// value is told to `log` (stderr) before anything is created. A placement that cannot be derived stays REQUIRED, with the
+// message it always had (the reason is added for a PlanetScale host whose region is not in the table). Returns { provider, placement }.
+export async function resolveCliKindA(ctx, parsed, env, log = (m) => console.error(m)) {
+  const { hd, stated, provider } = await readKindA(ctx, parsed, env);
+  if (provider !== undefined && !stated) log(`derived: provider ${provider} (the Hyperdrive origin host is a PlanetScale host)`);
+  let placement = parsed.placement;
+  if (placement === undefined) {
+    const d = placementFromHost(hd.host);
+    if (d.value) { placement = d.value; log(`derived: --placement ${placement} (the PlanetScale region of the Hyperdrive origin host)`); }
+    else throw new Error(`add --kind a needs --placement <aws|gcp|azure>:<region> (the database's region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)${d.stop ? `; ${d.stop}` : ''}`);
+  }
+  return { provider, placement };
+}
+
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   const env = process.env;
@@ -568,9 +607,23 @@ async function main() {
   if (parsed.cmd === 'remove') { await removeCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'update') { await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
+  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
   const cfg = await buildCfg(parsed, env);
   const r = await provisionSite(ctx, cfg);
   console.log(JSON.stringify({ provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname }, null, 2));
+  // psi1205 (pagefeather#1723): judge a new approach A site as the operator and as a visitor before calling it done. The
+  // report goes to stderr (stdout stays the JSON above); a red check exits 1 and leaves the site (a remove is the operator's call).
+  if (cfg.kind === 'a') {
+    if (env.POST_CHECK === '0') { console.error('site check: SKIPPED (POST_CHECK=0)'); return; }
+    const ci = Boolean(env.CI || env.GITHUB_ACTIONS);
+    const check = await checkSite({
+      origin: `https://${cfg.hostname}`, token: cfg.secrets && cfg.secrets.SPIKE_TOKEN, kind: 'a',
+      woo: env.WOO_ACTIVE === '1' ? true : env.WOO_ACTIVE === '0' ? false : undefined,
+      versionsOn: versionsFlagOn(cfg.resourceBindings), waitMs: Number(env.POST_CHECK_WAIT_S || 90) * 1000, withholdFirstFailure: ci,
+    });
+    console.error(formatCheck(check));
+    if (!check.ok) { console.error(`site add ${r.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause, then run: SPIKE_TOKEN=... deploy/doctor --check https://${cfg.hostname}`); process.exitCode = 1; }
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

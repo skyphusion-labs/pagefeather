@@ -39,7 +39,7 @@ Approach A works with any MySQL (or MariaDB) server that Hyperdrive can reach. F
 
 How to choose:
 
-- **Want one bill and the least to manage?** PlanetScale through Cloudflare.
+- **Want one bill and the least to manage?** PlanetScale through Cloudflare. It is the default for every new site (ps1204, #1707), in `us-east` (the rows above were measured in `us-west`).
 - **Want the fastest checkout and have credit or a cloud account?** Azure, co-located with the Hyperdrive region.
 - **Already have a managed MySQL?** Use it with `MYSQL=external`.
 

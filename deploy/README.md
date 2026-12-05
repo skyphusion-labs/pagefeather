@@ -241,7 +241,7 @@ The hint is not a promise. An `enam` object landed in EWR two times in three and
 | --- | --- | --- |
 | `NAME` | (required) | Site name: the Worker, the D1 database and the bucket |
 | `LOCATION` | `enam` | Region hint for D1 and the PHP object |
-| `PLACEMENT` | required for an external MySQL | Variant `a`: where the Worker runs, next to its database (#1054). `<aws\|gcp\|azure>:<region>` (for example `azure:westus2`), `host` (Cloudflare probes `MYSQL_HOST`:`MYSQL_PORT`), or `smart`. `MYSQL=vultr` defaults to `aws:us-east-2` (deploy/mysql's box is in ord). Measured on cf759hw: `aws:us-east-2` against an Azure westus2 database ran 2 to 5 times slower than `azure:westus2`; `host` placed in ORD, not next to the database. |
+| `PLACEMENT` | required for an external MySQL | Variant `a`: where the Worker runs, next to its database (#1054). `<aws\|gcp\|azure>:<region>` (for example `aws:us-east-1`, the PlanetScale `us-east` region that new sites use), `host` (Cloudflare probes `MYSQL_HOST`:`MYSQL_PORT`), or `smart`. `MYSQL=vultr` defaults to `aws:us-east-2` (deploy/mysql's box is in ord). Measured on cf759hw: `aws:us-east-2` against an Azure westus2 database ran 2 to 5 times slower than `azure:westus2`; `host` placed in ORD, not next to the database. |
 | `MEDIA` | `0` | `1` makes an R2 bucket for uploads. Without it, uploads do not persist. R2 must be turned on for the account first. |
 | `DESTROY_MEDIA` | unset | `1` lets this run delete the site's media bucket and every upload in it. Without it, a deploy that would delete an existing media bucket is refused before any change (#1108): an existing site with a bucket and `MEDIA` not `1`, or any plan that deletes an R2 bucket. Pass `MEDIA=1` on every deploy of a site that has media. |
 | `REPLACE_INPUTS` | unset | Each deploy records its inputs (the settings in `deploy/lib/recorded-inputs.sh`, never a secret) in the site's Terraform state. The next deploy of that site is refused if its inputs differ, with each difference printed, including a setting given last time and missing now. `1` replaces the record on purpose (#1108). A key in that record that this build does not know stops the deploy and names the key. `1` drops those keys and names each one (#1285). A site deployed before #1108 has no record, and records on its next deploy. |
@@ -363,7 +363,7 @@ cd deploy/terraform && terraform workspace select my-site && terraform output -r
 
 ## Onboarding Phase 1: provider choice to a Hyperdrive config
 
-For variant `a`, `deploy/onboard/onboard.mjs` turns a database PROVIDER choice (`azure`, `planetscale`, `vultr`, `external`) into a ready Hyperdrive config (caching disabled) pointing at it, and prints its id, so a site can then be spun up against it. The output is `HYPERDRIVE_ID` and `SQL_MODE` (set only for PlanetScale, which is strict). It does not deploy a Worker. See [onboard/README.md](onboard/README.md).
+For variant `a`, `deploy/onboard/onboard.mjs` turns a database PROVIDER choice (`planetscale`, the default for a new site, `azure` (legacy), `vultr`, `external`) into a ready Hyperdrive config (caching disabled) pointing at it, and prints its id, so a site can then be spun up against it. The output is `HYPERDRIVE_ID` and `SQL_MODE` (set only for PlanetScale, which is strict). It does not deploy a Worker. See [onboard/README.md](onboard/README.md).
 
 ## Not yet in this directory
 
@@ -401,5 +401,21 @@ CLOUDFLARE_API_TOKEN=... ACCOUNT_ID=... deploy/doctor <site> [--hours 24] [--ser
 - It says "memory resets happened" or not. It never counts the runtime's reset line, because that line is not one per failed request.
 - It never prints a query string, SQL text, a client IP or a token. It warns when the site's logs do not hide query strings.
 - Exit status: 0 no failures found, 1 problems found, 3 cannot see the site, cannot count failures, or a read failed, 2 a usage error.
+
+### The post-install check: `deploy/doctor --check <origin>` (#1723)
+
+A new or updated site is judged as the operator and as a visitor before it is called done. Three checks, each fail closed (a missing header, a non-200, a timeout or a body that does not parse is red):
+
+1. The operator GETs `/`, `/shop/` (when WooCommerce is on) and one product page. `x-d1-failures` must be `0`. A red check prints the error number and the first 120 characters of `x-d1-first-failure`. That text can hold site data: it is not for `docs/results.md` or an issue, and it is left out when `CI` is set.
+2. A guest GETs each page twice. The second answer must be `cf-cache-status: HIT`. A `BYPASS` names the page as not edge-cached; read check 1 for the cause (a failed statement is never cached, #766).
+3. Approach A: `/_ocversions`. With `OBJECT_CACHE_VERSIONS` on (the default on kind a), a missing table is red, unless the Worker answers `x-oc-versions: no-table` (the #1720 fail-safe), which is a warning. A table with a missing trigger is red always.
+
+```
+SPIKE_TOKEN=<the site operator token> [CHECK_KIND=a|b-dosql] [WOO_ACTIVE=0|1] [OBJECT_CACHE_VERSIONS=0|1] deploy/doctor --check https://site.example
+```
+
+The token is one environment variable of that one process. It is never an argument (curl gets it by `-K` on stdin), no request that carries it follows a redirect, and the origin is the one you name, never one read from a reply. Hardening: the check ignores the caller's curl config (every curl call starts with `-q`); an `http://` origin is refused unless the host is `localhost` or `127.0.0.1`; a product path is requested only if it is plain (it starts with `/`; has no empty segment (`//`), no `.` or `..` segment, no `%`, no backslash and no control character; and its first segment does not start with `_`), otherwise it is skipped with a warning; reply values are printed as printable ASCII only. Exit 0: passed. 1: a check failed. 2: usage.
+
+Where it runs: the end of `deploy/wfp/site add` and `site update` (a red check fails the command, the site stays as it is; `POST_CHECK=0` skips it and says so), and `deploy/provision/cli.mjs add --kind a` (`deploy/provision/site-check.mjs`, the same checks in node; the report goes to stderr; `POST_CHECK=0` skips it). The one-click manager (a Worker) does not run it: a Worker cannot judge its own edge cache from inside the request, so it needs a screen of its own (pagefeather#1734). Tests: `deploy/doctor-lib/tests/site-check-test.sh`, `site-check-mutations.sh`, `deploy/provision/tests/site-check-test.mjs`, and `deploy/wfp/tests/post-check-test.sh` (the real `post_check` body of `deploy/wfp/site`, run under `/bin/bash` and every other bash version on PATH; run it on macOS too, because CI has bash 5 only and the bash 3.2 parse error is seen only there).
 
 The facts are in `deploy/doctor-lib/facts.py`. The wording is a first draft in `deploy/doctor-lib/words.py`; new wording goes there only. Test: `python3 -I deploy/doctor-lib/tests/doctor-test.py`.

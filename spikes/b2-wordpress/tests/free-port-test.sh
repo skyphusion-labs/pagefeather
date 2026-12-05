@@ -283,7 +283,7 @@ set +e
     # shellcheck source=port.sh
     . ./port.sh
     server_port || exit 1
-    code=$(curl -s -m 3 -o /dev/null -w "%{http_code}" "http://127.0.0.1:${PORT}/_ping")
+    code=$(curl -q -s -m 3 -o /dev/null -w "%{http_code}" "http://127.0.0.1:${PORT}/_ping")
     printf "port=%s code=%s\n" "$PORT" "$code"
     [ "$PORT" = "'"$CHOSEN"'" ] && [ "$code" = 200 ]
   '

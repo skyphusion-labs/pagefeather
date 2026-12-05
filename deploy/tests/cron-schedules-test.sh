@@ -23,7 +23,7 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
 PORT=$((20000 + RANDOM % 20000)); echo empty > "$T/mode"
 python3 -I "$T/stub.py" "$PORT" "$T/mode" & SP=$!
-for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
+for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
 export CF_API_BASE="http://127.0.0.1:$PORT" CLOUDFLARE_API_TOKEN=test-token CLOUDFLARE_ACCOUNT_ID=acct
 run() { cron_schedules_readback site "$1" > "$T/out" 2>&1; echo $?; }
 echo empty > "$T/mode"; ok "cron off, schedules empty: ok (rc 0)" "$([ "$(run off)" = 0 ] && grep -q "no Cron Trigger" "$T/out" && echo 1 || echo 0)"

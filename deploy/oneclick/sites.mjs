@@ -6,13 +6,19 @@
 import { cfFetch, opError } from './vendor/provision/cf.mjs';
 import { ensureKVNamespace, scriptExists, enableWorkersDevSubdomain, placeNamespaceScript } from './vendor/provision/ops.mjs';
 import { provisionSite, removeNamespaceSite } from './vendor/provision/provision.mjs';
-import { readSite, listSites, upsertSite, removeSite, updateSite } from './vendor/provision/registry.mjs';
+import { readSite, upsertSite, removeSite, updateSite } from './vendor/provision/registry.mjs';
 import { validateRequest, buildServerCfg, BadRequest, HYPERDRIVE_ID_RE, TABLE_PREFIX_RE, PLACEMENT_REGION_RE } from './vendor/provision/server-config.mjs';
+import { resolveProvider, normalizeHost } from './vendor/provision/provider-caps.mjs';
+import { postInstallCheck } from './vendor/provision/site-check.mjs';
+import { versionsFlagOn } from './vendor/provision/hyperdrive-gate.mjs';
 import { shown, logged } from './errors.mjs';
 
 export const SITE_MAP_TITLE_DEFAULT = 'pagefeather-sites';
 export const NAMESPACE_DEFAULT = 'pagefeather';
 export const WOO_PLUGIN = 'woocommerce/woocommerce.php';
+
+// The post-install check's timing (pagefeather#1767). A test seam only: nothing a request carries reaches it.
+export const POST_CHECK = { timeoutMs: 15000, waitMs: 30000, retryMs: 3000, settleMs: 2000 };
 
 const frontDoorName = (name) => `wp-${name}`;
 
@@ -25,9 +31,40 @@ const frontDoorName = (name) => `wp-${name}`;
 // reading a configuration back never returns it (Cloudflare API reference,
 // "Get Hyperdrive Configuration": the password is write-only).
 export const DB_KEY_PREFIX = '_db/';
-// The providers the store choice offers (#431 ruling 2: PlanetScale is left out; it
-// completed 0 orders under concurrent checkout, docs/results.md 2026-11-09).
-export const PROVIDERS = { azure: 'Azure Database for MySQL', mysql: 'Another MySQL 8' };
+// The providers the store choice offers: a FIXED set, read with Object.hasOwn (a plain lookup answers for
+// `constructor` and `__proto__`). PlanetScale is the recommended one again (psi1205, #1709); it was left out under
+// #431 ruling 2. Each is mapped to a name in the capabilities table (deploy/provision/provider-caps.mjs), which gives
+// the per-statement sql_mode and whether the versions table is on. The mode is NEVER typed: addSite derives it from
+// the stored provider, on the server.
+export const PROVIDERS = { planetscale: 'PlanetScale', azure: 'Azure Database for MySQL', mysql: 'Another MySQL 8' };
+export const CAPS_PROVIDER = { planetscale: 'planetscale', azure: 'azure', mysql: 'external' };
+
+// The provider must agree with the server name Hyperdrive holds: a PlanetScale host only for PlanetScale, and
+// PlanetScale only on a PlanetScale host (resolveProvider, #1722). The text holds no host and no value.
+function checkProviderHost(provider, host) {
+  try { resolveProvider(CAPS_PROVIDER[provider], host); }
+  catch (e) {
+    // #1753: a host that is not in plain form is a refusal of its own; the text holds no host.
+    if (e && /not in plain form/.test(String(e.message))) throw new BadRequest('The database server name in this Hyperdrive configuration is not in a plain form (letters, numbers, hyphens and single dots only), so it was refused. Check the host in Cloudflare.');
+    throw new BadRequest('The provider does not match the database server name. A PlanetScale database connects through a host that ends in .connect.psdb.cloud (for example us-east.connect.psdb.cloud); choose the provider that matches your database.');
+  }
+}
+
+// Every key under a prefix, following the KV cursor (listSites reads one page, 1000 keys by default). A page cap
+// stops a cursor that never ends.
+async function listAllKeys(ctx, kvId, prefix) {
+  const out = [];
+  let cursor = '';
+  for (let page = 0; page < 1000; page++) {
+    const q = `?${prefix ? `prefix=${encodeURIComponent(prefix)}&` : ''}${cursor ? `cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const r = await cfFetch(ctx.token, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${kvId}/keys${q}`, { fetchImpl: ctx.fetchImpl });
+    if (!r.ok) throw opError('listSites', prefix || '*', r);
+    for (const k of r.result || []) out.push(k.name);
+    cursor = r.json && r.json.result_info && typeof r.json.result_info.cursor === 'string' ? r.json.result_info.cursor : '';
+    if (!cursor) return out;
+  }
+  throw new Error('the site map has too many keys to read');
+}
 
 // Read one Hyperdrive configuration and check it is a MySQL origin with caching off.
 // Returns ONLY { id, name, host, database }; nothing else from the answer is kept.
@@ -57,11 +94,12 @@ export function databaseRegion(raw) {
 // Connect a database: body { hyperdriveId, provider, region? }.
 export async function connectDatabase(env, { body, fetchImpl }) {
   if (!body || typeof body !== 'object') throw new BadRequest('body must be a JSON object');
-  if (!Object.hasOwn(PROVIDERS, body.provider)) throw new BadRequest('Choose where the database runs.');
+  if (typeof body.provider !== 'string' || !Object.hasOwn(PROVIDERS, body.provider)) throw new BadRequest('Choose where the database runs.');
   const region = databaseRegion(body.region);
   const ctx = await context(env, fetchImpl);
   const kvId = await siteMap(ctx, env);
   const hd = await readHyperdrive(ctx, typeof body.hyperdriveId === 'string' ? body.hyperdriveId.trim().toLowerCase() : '');
+  checkProviderHost(body.provider, hd.host);
   const entry = { ...hd, provider: body.provider, ...(region ? { region } : {}), connectedAt: new Date().toISOString() };
   await upsertSite(ctx, { kvId, hostname: DB_KEY_PREFIX + hd.id, entry });
   return { ok: true, database: entry };
@@ -71,24 +109,41 @@ export async function connectDatabase(env, { body, fetchImpl }) {
 export async function databaseList(env, { fetchImpl, max = 50 }) {
   const ctx = await context(env, fetchImpl);
   const kvId = await siteMap(ctx, env);
-  const keys = (await listSites(ctx, { kvId, prefix: DB_KEY_PREFIX })).slice(0, max);
+  const keys = (await listAllKeys(ctx, kvId, DB_KEY_PREFIX)).slice(0, max);
   const out = [];
   for (const k of keys) {
     const e = await readSite(ctx, { kvId, hostname: k });
     if (!e || typeof e.id !== 'string' || !HYPERDRIVE_ID_RE.test(e.id)) continue;
-    out.push({ id: e.id, name: e.name || '', host: e.host || '', database: e.database || '', provider: Object.hasOwn(PROVIDERS, e.provider) ? e.provider : 'mysql', region: typeof e.region === 'string' && PLACEMENT_REGION_RE.test(e.region) ? e.region : '' });
+    out.push({ id: e.id, name: e.name || '', host: e.host || '', database: e.database || '', provider: typeof e.provider === 'string' && Object.hasOwn(PROVIDERS, e.provider) ? e.provider : 'mysql', region: typeof e.region === 'string' && PLACEMENT_REGION_RE.test(e.region) ? e.region : '' });
   }
   return out;
 }
 
-async function sitesUsing(ctx, kvId, id) {
-  const keys = (await listSites(ctx, { kvId })).filter((k) => !k.startsWith(DB_KEY_PREFIX));
+// The sites that use any of these Hyperdrive ids (ids is a Set).
+async function sitesUsing(ctx, kvId, ids) {
+  const set = ids instanceof Set ? ids : new Set([ids]);
+  const keys = (await listAllKeys(ctx, kvId, '')).filter((k) => !k.startsWith(DB_KEY_PREFIX));
   const users = [];
   for (const k of keys) {
     const e = await readSite(ctx, { kvId, hostname: k });
-    if (e && e.database === id) users.push(k);
+    if (e && set.has(e.database)) users.push(k);
   }
   return users;
+}
+
+// #1709: the same PlanetScale database under another Hyperdrive configuration is still the same database. A database is
+// its server name in plain form plus its database name; the ids of every connected record that names it (the one given
+// included) come back, so the second-store rule cannot be passed by connecting a database twice.
+async function idsOfDatabase(ctx, kvId, host, database) {
+  const want = normalizeHost(host);
+  const ids = new Set();
+  if (want === null || !database) return ids;
+  for (const k of await listAllKeys(ctx, kvId, DB_KEY_PREFIX)) {
+    const e = await readSite(ctx, { kvId, hostname: k });
+    if (!e || typeof e.id !== 'string' || !HYPERDRIVE_ID_RE.test(e.id)) continue;
+    if (typeof e.host === 'string' && typeof e.database === 'string' && normalizeHost(e.host) === want && e.database === database) ids.add(e.id);
+  }
+  return ids;
 }
 
 // Set a connected database's region (#1063): body { id, region }. Every store on that database is then re-placed
@@ -256,12 +311,23 @@ export async function activateWoo(ctx, { script, spikeToken }) {
   } catch (e) { return { activated: false, ref: logged('WooCommerce activation', (e && e.stack) || e) }; }
 }
 
+// #1767: the post-install check of a NEW site, as the operator (with the SPIKE_TOKEN just minted, which stays in cfg) and as a
+// visitor. The answer is { passed, items: [{ status, detail }] }: no token, and the first-failure SQL is withheld. It never
+// throws and a red check undoes nothing: the site stays and the screen says FAILED. An existing site is not checked (its token
+// is not known here). A store is checked as WooCommerce (the /shop/ and a product page); a blog is not.
+async function siteCheck(cfg, { hostname, store, fetchImpl }) {
+  return postInstallCheck({
+    hostname, token: cfg.secrets && cfg.secrets.SPIKE_TOKEN, kind: cfg.kind, woo: store === true,
+    versionsOn: versionsFlagOn(cfg.resourceBindings), fetchImpl, ...POST_CHECK,
+  });
+}
+
 // Add a site. body: { name, store, tier, database }. Returns what the success screen
 // shows. The request chooses a name, a checkbox, the store kind and (for a
 // Hyperdrive store) one of the manager's own connected databases by ID; it
 // configures nothing else. The Hyperdrive ID that reaches the site comes from the
 // manager's checked record, read again here, never straight from the body.
-export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
+export async function addSite(env, { body, fetchImpl, dispatcherSource, checkFetchImpl }) {
   if (!body || typeof body !== 'object') throw new BadRequest('body must be a JSON object');
   const kind = body.tier === 'a' ? 'a' : 'wp';
   // A Hyperdrive store is always a store.
@@ -293,23 +359,40 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
     // (ours) is never refused for it: it keeps serving as it is, and Databases offers the region.
     const region = typeof db.region === 'string' && PLACEMENT_REGION_RE.test(db.region) ? db.region : '';
     if (!region && !ours) throw new BadRequest(`Set this database's region first: in Databases, enter where it runs (for example ${REGION_EXAMPLE}). The store then runs next to its database; without it, pages were 2 to 5 times slower.`);
+    // psi1205 #1709: the provider is the STORED one, never the request's; an unknown stored value is refused, not defaulted.
+    if (typeof db.provider !== 'string' || !Object.hasOwn(PROVIDERS, db.provider)) throw new BadRequest('Connect this database again, and choose where it runs.');
     // Read it again now: the configuration may have changed since it was connected.
-    await readHyperdrive(ctx, db.id);
-    aOpts = { hyperdriveId: db.id, tablePrefix: tablePrefixFor(req.name), ...(region ? { placementRegion: region } : {}) };
+    const fresh = await readHyperdrive(ctx, db.id);
+    checkProviderHost(db.provider, fresh.host);
+    // PlanetScale: every store on one database shares one login, so a store can read another's tables. One database
+    // per store: a SECOND store on this database is refused, whichever Hyperdrive configuration names it (the same
+    // server name in plain form and the same database name). A re-add of the same site is not (ours).
+    if (db.provider === 'planetscale') {
+      const ids = await idsOfDatabase(ctx, kvId, fresh.host, fresh.database);
+      ids.add(db.id);
+      const others = (await sitesUsing(ctx, kvId, ids)).filter((h) => h !== hostname);
+      if (others.length) throw new BadRequest(`This PlanetScale database already holds a store (${others.join(', ')}). Stores on one database share one login and can read each other's tables, so use one PlanetScale database for each store. Make another database, connect it in Databases, then choose it here. (A database is the server name and the database name together, so a second Hyperdrive configuration for the same database counts as the same database.)`);
+    }
+    aOpts = { hyperdriveId: db.id, tablePrefix: tablePrefixFor(req.name), provider: CAPS_PROVIDER[db.provider], ...(region ? { placementRegion: region } : {}) };
   }
   const cfg = await buildServerCfg(penv, { kind, name: req.name, domain: 'workers.dev', codeLock: true, ...aOpts, store });
   cfg.outbound = false;
+  // #1063: the entry records the store's placement, so any later upload of it (an update) carries the same one.
+  // pagefeather#1782: it goes in provisionSite's own write; the entry is never read back to add it.
+  const placementFields = kind === 'a' ? { database: db.id, tablePrefix: aOpts.tablePrefix, ...(aOpts.placementRegion ? { placementRegion: aOpts.placementRegion } : {}) } : null;
+  if (placementFields) cfg.entryFields = placementFields;
 
   if (kind === 'wp') {
     const r = await provisionSite(ctx, cfg);
     await deployFrontDoor(ctx, { name: req.name, kvId, namespace, source: dispatcherSource, compatibilityDate: cfg.compatibilityDate });
     let woo = null;
     if (store && !r.existing) woo = await activateWoo(ctx, { script: r.script, spikeToken: cfg.secrets.SPIKE_TOKEN });
+    const check = r.existing ? undefined : await siteCheck(cfg, { hostname, store, fetchImpl: checkFetchImpl });
     return {
       ok: true, name: req.name, existing: !!r.existing, installed: !!r.installed,
       url: `https://${hostname}/`, loginUrl: `https://${hostname}/wp-login.php`,
       user: r.admin && r.admin.user, password: r.admin && r.admin.password,
-      store, woo, tier: 'wp',
+      store, woo, tier: 'wp', ...(check ? { check } : {}),
       // The install note can carry an upstream message, so it is logged, not shown.
       ...(r.installNote ? { note: `WordPress did not finish installing. Open the site to finish it (reference ${logged('install', r.installNote)}).` } : {}),
     };
@@ -330,8 +413,8 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
     if (!r.existing && r.alreadyInstalled) { taken = true; throw new Error(`table prefix ${aOpts.tablePrefix} already holds WordPress`); }
     if (!r.existing && !r.installed) throw new Error(`install: ${r.installNote || 'not installed'}`);
     await deployFrontDoor(ctx, { name: req.name, kvId, namespace, source: dispatcherSource, compatibilityDate: cfg.compatibilityDate });
-    // #1063: the entry records the store's placement, so any later upload of it (an update) carries the same one.
-    await updateSite(ctx, { kvId, hostname, patch: { database: db.id, tablePrefix: aOpts.tablePrefix, ...(aOpts.placementRegion ? { placementRegion: aOpts.placementRegion } : {}) } });
+    // An existing store is returned as found (no write by provisionSite): fold the fields into that entry in hand.
+    if (r.existing) await upsertSite(ctx, { kvId, hostname, entry: { ...r.entry, ...placementFields } });
   } catch (e) {
     if (ours) throw e;
     const ref = logged('add Hyperdrive store', (e && e.stack) || e);
@@ -343,11 +426,12 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
     throw new BadRequest(`The store was not made (reference ${ref}). ${left.length ? `These could not be removed, remove them in Cloudflare: ${left.join('; ')}.` : 'Everything it had made in Cloudflare was removed.'} Your database was not changed by the removal; tables WordPress already wrote stay in it under the prefix ${aOpts.tablePrefix}.`);
   }
   const woo = r.existing ? null : await activateWoo(ctx, { script: r.script, spikeToken: cfg.secrets.SPIKE_TOKEN });
+  const check = r.existing ? undefined : await siteCheck(cfg, { hostname, store: true, fetchImpl: checkFetchImpl });
   return {
     ok: true, name: req.name, existing: !!r.existing, installed: !!r.installed,
     url: `https://${hostname}/`, loginUrl: `https://${hostname}/wp-login.php`,
     user: r.admin && r.admin.user, password: r.admin && r.admin.password,
-    store: true, woo, tier: 'a', tablePrefix: aOpts.tablePrefix,
+    store: true, woo, tier: 'a', tablePrefix: aOpts.tablePrefix, ...(check ? { check } : {}),
   };
 }
 
@@ -355,7 +439,7 @@ export async function addSite(env, { body, fetchImpl, dispatcherSource }) {
 export async function siteList(env, { fetchImpl, max = 100 }) {
   const ctx = await context(env, fetchImpl);
   const kvId = await siteMap(ctx, env);
-  const keys = (await listSites(ctx, { kvId })).filter((k) => !k.startsWith(DB_KEY_PREFIX)).slice(0, max);
+  const keys = (await listAllKeys(ctx, kvId, '')).filter((k) => !k.startsWith(DB_KEY_PREFIX)).slice(0, max);
   const out = [];
   for (const hostname of keys) {
     const e = await readSite(ctx, { kvId, hostname });

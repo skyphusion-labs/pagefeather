@@ -58,7 +58,7 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
   SP=$!
   i=0
   while [ "$i" -lt 50 ]; do
-    curl -s -o /dev/null "http://127.0.0.1:$PORT/_ping" && break
+    curl -q -s -o /dev/null "http://127.0.0.1:$PORT/_ping" && break
     i=$((i + 1))
     sleep 0.1
   done

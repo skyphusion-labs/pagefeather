@@ -31,8 +31,8 @@ B=http://localhost:$PORT; PW=${ADMIN_PASSWORD:-local-spike-password}; TOK=${SPIK
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/a-as-drain.XXXXXX"); export PERSIST_TO=$STATE
 trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE"' EXIT
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_TEST_SCHEDULED=1 DEV_VARS="CRON_INTERVAL_MS:${INTERVAL_MS:-10000} ${STOP_VARS:-} A_CRON:off" ./run.sh _ping > /dev/null || { echo "a-as-drain: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -m 300 -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "a-as-drain: /_install failed"; exit 1; }
-curl -sf -m 300 -H "x-spike-token: $TOK" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null || { echo "a-as-drain: WooCommerce did not activate"; exit 1; }
+curl -q -sf -m 300 -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "a-as-drain: /_install failed"; exit 1; }
+curl -q -sf -m 300 -H "x-spike-token: $TOK" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null || { echo "a-as-drain: WooCommerce did not activate"; exit 1; }
 B=$B SPIKE_TOKEN=$TOK ADMIN_PASSWORD=$PW ORDERS=${ORDERS:-50} MAX_LEGS=${MAX_LEGS:-6} EXPECT_STOP=${EXPECT_STOP:-} DRAIN_WITHIN_S=${DRAIN_WITHIN_S:-} python3 -I - <<'PY'
 import json, os, re, sys, time, urllib.request
 sys.path.insert(0, os.path.join(os.getcwd(), "tests"))

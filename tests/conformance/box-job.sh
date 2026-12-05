@@ -2,7 +2,8 @@
 # hb1202 conformance at the sprint head (#1593), strummer-hb1202c. One Vultr box, no inbound, creds by one-shot handoff.
 # Same harness and method as the #1558 rows (ev1130): vps-run.sh run, Browser Run, 1 worker, WfP b-dosql.
 #   site $SITE_WP (default hb1202c): conformance build, sample store (big store), wp suite
-#   site $SITE_WC (default hb1202d): conformance build, fresh store, wc then wc-api
+#   site $SITE_WC (default hb1202d): conformance build, fresh store, wc
+#   site $SITE_WCAPI (default hb1202e): conformance build (wc suite), fresh store, wc-api; its own site, so no store reset (#1676)
 # /root/creds.env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, BROWSER_RUN_TOKEN. Outputs in /root/out, redacted.
 # The token is per-run, short-lived and holds only the grants the job needs (#1327); it is deleted at teardown. The R2 key
 # derived from it has the token's R2 grant, no less (with WFP_STATE=r2 that reaches the shared state bucket), and every
@@ -12,7 +13,7 @@
 # step file to /root/stage, both OUTSIDE /root/out, and nothing reaches /root/box.log. /root/out stays EMPTY until the end,
 # so a job that dies any way (SIGKILL, a SIGTERM inside finalize) ships nothing. An EXIT trap (it runs on every exit, a stop
 # included) then: reads every sensitive terraform output of each added site (before it removes the site, whatever step
-# failed), removes both sites, copies the raw log into the stage, masks every known secret VALUE (redact.py --values-file;
+# failed), removes all three sites, copies the raw log into the stage, masks every known secret VALUE (redact.py --values-file;
 # raw, URL, JSON, and base64 at 3 alignments), deletes every file that is not an allowlisted regular text file (--enforce),
 # runs scan.py check (a positive control first, then the scan), tars, extracts the tar and scans the extracted copy again.
 # /root/out is filled ONLY from that extracted copy (new inodes), then the stage is emptied: a process that still holds a
@@ -22,23 +23,207 @@
 # Test hooks: BOX_ROOT, BOX_OUT, BOX_FINALIZE_ONLY=1 with BOX_TEST_BODY=<file> (sourced as the job body),
 # BOX_TEST_PAUSE=1 (finalize stops after the trap is cleared) and BOX_TEST_AFTERSCAN=<script> (run with the stage dir
 # between the scan and the tar); tests/conformance/box-job-test.sh uses them.
+# TIERS (#1680, TM-BL1203, BL1203-RULINGS D1). Set at the top of the job script text (never a secret):
+#   SITE_KIND=b-dosql (default; WfP, PF_TIER=WfP) | a (WfP kind a, MySQL through Hyperdrive, PF_TIER=Hyperdrive)
+#            | approach-a (deploy/deploy.sh VARIANT=a, a standalone Worker, PF_TIER=Hyperdrive; BL1681-ANSWER)
+#   ARMS="wp wc wc-api" (default): the arms to run. Both MySQL tiers refuse wp unless WP_STORE=preloaded: approach-a has no loader
+#   (tests/fixtures/load-sample-store.sh reads the deploy/wfp site workspace) and on kind a the loader's /_sqlimport fails at v0.3.0 (#1478).
+# The MySQL tiers need these creds.env keys (the LEAD makes every database and user on the laptop; the admin login never
+# leaves it, and the box has NO firewall rule). Per arm tag T in WP, WC, WCAPI: MYSQL_DATABASE_T and MYSQL_USER_T (both must be
+# pfa_bl1203<x>), MYSQL_PASSWORD_T; and MYSQL_HOST, PLACEMENT (e.g. azure:westus2), optional MYSQL_PORT. Every site name must
+# carry bl1203; none may carry pc1202. A password is read by mysql_pw into ONE deploy subshell, never the job env (MUST 7).
+#   WP_STORE=preloaded (a and approach-a; refused on b-dosql): the lead loaded the sample store into the wp database on the laptop
+#   BEFORE the box; the wp arm runs on it with no loader, and conditions.txt says "store preloaded by the lead". After the add, the job
+#   sets the site's own admin password through /_admin-password (the install read "already", so the dump's password is still there)
+#   and reads the Store API product count back (SAMPLE_STORE_PRODUCTS); a failure of either is a job failure and the arm does not run.
+#   Unset (the default) keeps the wp arm refused on both MySQL tiers.
+# The creds.env KEY NAMES are an allowlist per tier (the preflight refuses any other key, RV-1685 m5): b-dosql has only
+# CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and BROWSER_RUN_TOKEN; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
+# A refused preflight ships its reason in /root/out/STOP.txt (names only, no value) and exits 19, with no clone and no API call.
+# A MySQL site whose add failed or was refused stops the tier and is removed AT ONCE, not at finalize (RV-1685 m1, m4).
+# Exit codes added: 19 the tier preflight refused (before any API call), 22 a step failed or an arm has no report or no
+# expected total (the box then marks FAILED; whatever was measured still ships, redacted).
+# Finalize removes Cloudflare parts only (sites, Hyperdrive configs, KV, state). It never drops a database or user.
 set -u
 export HOME=/root
 ROOT=${BOX_ROOT:-/root}; OUT=${BOX_OUT:-$ROOT/out}; RAW=$ROOT/job.raw; PFD=$ROOT/pf; C=tests/conformance; S=$PFD/$C
 O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); finalize moves files to $OUT only after the scans pass
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"
 exec >> "$RAW" 2>&1
-SITE_WP=${SITE_WP:-hb1202c}; SITE_WC=${SITE_WC:-hb1202d}
+SITE_WP=${SITE_WP:-hb1202c}; SITE_WC=${SITE_WC:-hb1202d}; SITE_WCAPI=${SITE_WCAPI:-hb1202e}
+SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
+DB_PREFIX=pfa_bl1203; SITE_TAG=bl1203; FORBID_TAG=pc1202; STATE_BUCKET_NAME=wp-on-cf-tfstate   # TM-BL1203 MUST 3: bl1203 names only, never pc1202
+DB_RE="^${DB_PREFIX}[a-z0-9_]{1,40}\$"; SITE_RE='^[a-z0-9]{3,24}$'
+case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lists read (BL1681-ANSWER); SITE_SENSITIVE: the sensitive terraform outputs finalize must read (F7)
+  b-dosql)    PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
+  a)          PF_TIER_VAL=Hyperdrive; SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
+  approach-a) PF_TIER_VAL=Hyperdrive; SITE_SENSITIVE="admin_password spike_token invoice_token wp_salt" ;;
+  *)          PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt"; TIER_BAD=1 ;;
+esac
+NSENS=$(set -- $SITE_SENSITIVE; echo $#)
+export SITE_KIND STATE_BUCKET_NAME
 SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
 log() { echo "$(date -u +%FT%TZ) $*"; }
 addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learned mid-run, masked by value at the end
 regname() { grep -qx "$2" "$ROOT/reg.$1" 2>/dev/null || echo "$2" >> "$ROOT/reg.$1"; }   # regname <site> <output name>: a name only, never a value
 regcount() { sort -u "$ROOT/reg.$1" 2>/dev/null | grep -c . || true; }   # distinct outputs of <site> registered so far
 # RV-1629c start: a stale stage or out from an earlier run on this root is emptied before anything is written (a value the new run does not know would ship)
-start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; }
+start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/arm-tier.txt" "$ROOT/resources.txt" "$ROOT/tier.stop"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; }
 
 tmo() { timeout "$@"; }   # one place for the time limits; the box is Ubuntu (coreutils timeout)
-tf_out() { ( cd "$PFD" && . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && tfr site output -raw "$2" ); }
+tf_out() {  # tf_out <site> <output>: approach A keeps its state in deploy/terraform (deploy.sh), the other tiers in deploy/wfp/terraform/site
+  if [ "${SITE_KIND:-b-dosql}" = approach-a ]; then
+    ( cd "$PFD" && export NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=${STATE_BUCKET_NAME:-wp-on-cf-tfstate} STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" && . deploy/tf-backend.sh && site_state deploy/terraform >/dev/null && cd deploy/terraform && terraform output -raw "$2" )
+  else
+    ( cd "$PFD" && . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && tfr site output -raw "$2" )
+  fi
+}
+cred() { grep -E "^(export )?$1=" "$ROOT/creds.env" 2>/dev/null | head -1 | cut -d= -f2- | sed "s/^['\"]//; s/['\"]\$//"; }
+mysql_pw() { cred "MYSQL_PASSWORD_$1"; }
+load_creds() {  # MUST 7: every creds.env line EXCEPT MYSQL_PASSWORD_* is loaded for the whole job; a password is read by mysql_pw into one deploy subshell only
+  local f=$ROOT/creds.nopw; grep -vE '^(export )?MYSQL_PASSWORD' "$ROOT/creds.env" > "$f"; chmod 600 "$f"
+  set -a
+  # shellcheck disable=SC1090
+  . "$f"
+  set +a; rm -f "$f"
+}
+mysql_env() {  # mysql_env <tag>: exports the site's MySQL settings, the password included, into the CALLING subshell only (MUST 7)
+  local p
+  MYSQL_HOST=$(cred MYSQL_HOST); MYSQL_DATABASE=$(cred "MYSQL_DATABASE_$1"); MYSQL_USER=$(cred "MYSQL_USER_$1"); MYSQL_PASSWORD=$(mysql_pw "$1"); PLACEMENT=$(cred PLACEMENT)
+  export MYSQL_HOST MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD PLACEMENT
+  p=$(cred MYSQL_PORT); [ -z "$p" ] || export MYSQL_PORT=$p
+  # Azure MySQL 8 is strict and rejects WordPress zero dates: the documented value (results.md #218, #1500). creds.env may override it.
+  p=$(cred HYPERDRIVE_SQL_MODE); export HYPERDRIVE_SQL_MODE=${p:-ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION}
+}
+arm_tags() { local a; for a in $ARMS; do case $a in wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; esac; done; }
+mysql_need_tags() { [ "$SITE_KIND" = b-dosql ] || arm_tags; }
+mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; echo "$out"; }
+want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
+jobfail() { echo "$*" >> "$ROOT/jobfail.txt"; }
+site_url() { case $SITE_KIND in approach-a) echo "https://$1.$SUB.workers.dev";; *) echo "https://wp-$1.$SUB.workers.dev";; esac; }
+expected_total() {  # expected_total <arm> <kind>: the test total a README cell needs (MUST 11; BL1681-ANSWER: wc-api is 214 on the Hyperdrive tiers and stock, 244 on b-dosql)
+  case $1 in wp) echo 22;; wc) echo 229;; wc-api) if [ "$2" = b-dosql ]; then echo 244; else echo 214; fi;; *) echo 0;; esac
+}
+report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' "$1" 2>/dev/null || echo unreadable; }
+total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1" "$SITE_KIND")" ]; }
+job_verdict() {  # the last step of the job: a failed step, a requested arm with no report, or a wrong total makes the job FAIL (MUST 11, pc1202 M6)
+  local a
+  for a in $ARMS; do [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report"; done
+  if [ -s "$ROOT/jobfail.txt" ]; then log "job FAILED: $(tr '\n' ';' < "$ROOT/jobfail.txt")"; exit 22; fi
+  log "job end"
+}
+resources_add() {  # resources_add <site> <tag>: names only, written BEFORE the first create of this site (MUST 14); finalize ships the file
+  local s=$1 t=$2
+  {
+    echo "site $s ($SITE_KIND)"
+    case $SITE_KIND in
+      a) echo "hyperdrive-config wp-wfp-$s"; echo "kv-namespace wp-wfp-$s-oc" ;;
+      approach-a) echo "worker $s"; echo "hyperdrive-config $s"; echo "kv-namespace $s-oc"; echo "r2-bucket $s-media"; echo "terraform-state env:/$s/deploy/$s/terraform.tfstate in $STATE_BUCKET_NAME" ;;
+    esac
+    [ -z "$t" ] || [ "$SITE_KIND" = b-dosql ] || echo "mysql-database $(cred "MYSQL_DATABASE_$t") user $(cred "MYSQL_USER_$t") (made and dropped by the lead on the laptop, never by this job)"
+  } >> "$ROOT/resources.txt"
+}
+deploy_site() {  # deploy_site <site> <tag>: the add itself, run INSIDE addsite's subshell; the MySQL password is exported in a nested subshell for this one command (MUST 7)
+  local s=$1 t=$2
+  case $SITE_KIND in
+    a) ( mysql_env "$t"; export KIND=a; deploy/wfp/site add "$s" ) ;;
+    approach-a) ( mysql_env "$t"; export NAME=$s VARIANT=a MYSQL=external DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" BENCH=0 MEDIA=1; deploy/deploy.sh ) ;;   # MEDIA=1: the media bucket every other tier makes; destroy.sh empties it
+    *) deploy/wfp/site add "$s" ;;
+  esac
+}
+grants_guard() {  # grants_guard <origin> <token> <database>: the grants guard (#1545) for a tier that site add does not guard; FAIL CLOSED (MUST 6, F4)
+  local f code try=0 rc=1
+  f=$(mktemp); chmod 600 "$f"
+  while [ "$try" -lt 3 ]; do
+    try=$((try + 1))
+    code=$(printf 'header = "x-spike-token: %s"\n' "$2" | curl -q -s -K - -m 90 -A pf-box-grants/1 -o "$f" -w '%{http_code}' "$1/_sqlimport?grants=1") || code=000
+    case "$code" in 5*|000) [ "$try" -lt 3 ] && { sleep "${GRANTS_RETRY_S:-10}"; continue; } ;; esac
+    break
+  done
+  if [ "$code" != 200 ]; then
+    log "grants guard: GET /_sqlimport?grants=1 answered HTTP $code after $try tries: the site is REFUSED (fail closed)"
+  elif python3 -I "$PFD/deploy/wfp/grants_check.py" "$3" < "$f"; then
+    rc=0; log "grants guard: the MySQL user reaches $3 only (read back through the site Hyperdrive binding)"
+  else
+    log "grants guard: the MySQL user is REFUSED (reasons above); nothing was seeded"
+  fi
+  rm -f "$f"
+  return "$rc"
+}
+state_code() {  # state_code <site>: the HTTP status of a presigned HEAD of the site Terraform state object in the R2 state bucket (MUST 13); 000 = could not ask
+  local u
+  u=$(PFD="$PFD" SB="$STATE_BUCKET_NAME" python3 -I -c 'import os, sys; sys.path.insert(0, os.environ["PFD"] + "/deploy/box"); import presign; n = sys.argv[1]; print(presign.presign("HEAD", "https://%s.r2.cloudflarestorage.com" % os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["SB"], "env:/%s/deploy/%s/terraform.tfstate" % (n, n), os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"], 300))' "$1") || { echo 000; return 0; }
+  curl -q -s -o /dev/null -I -m 60 -w '%{http_code}' -K <(printf 'url = "%s"\n' "$u") || echo 000
+}
+state_gone() {  # state_gone <site>: 0 only when the state object reads 404; any other answer is NOT shown gone (MUST 13)
+  local c; c=$(state_code "$1")
+  if [ "$c" = 404 ]; then echo "state read-back: env:/$1/deploy/$1/terraform.tfstate HTTP 404 (gone)"; return 0; fi
+  echo "state read-back: env:/$1/deploy/$1/terraform.tfstate HTTP $c: NOT shown gone (still there, or could not measure)"; return 1
+}
+site_remove() {  # site_remove <site>: ONE exact site name, no glob and no prefix loop (MUST 3); non-zero when it is still up or its state is not read back gone
+  local s=$1
+  case $s in ""|*[!a-z0-9]*) echo "site_remove: refusing a name that is not a plain site name: [$s]"; return 64 ;; esac
+  case $SITE_KIND in
+    approach-a)
+      ( cd "$PFD" && . deploy/wfp/reference.env && export NAME=$s DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$ACCOUNT_ID.r2.cloudflarestorage.com" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/destroy.sh ) || return $?
+      state_gone "$s" ;;
+    *) ( cd "$PFD" && . deploy/wfp/reference.env && export WFP_STATE=r2 && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
+  esac
+}
+failed_site_remove() {  # failed_site_remove <site>: a MySQL site whose add failed or was refused is taken down NOW, not at finalize (RV-1685 m4); the tier is already stopped
+  local s=$1 n keep=""
+  register_site_values "$s" >> "$O/finalize-values.txt" 2>&1   # its outputs are read for masking BEFORE the remove (RV-1629b B2); a site that never got terraform reads none
+  site_remove "$s" > "$O/remove-$s.log" 2>&1
+  local rx=$?; log "site_remove_${s}_exit:$rx (at once, after the failed add)"
+  if [ $rx = 0 ]; then for n in $ADDED; do [ "$n" = "$s" ] || keep="$keep $n"; done; ADDED=$keep   # gone: finalize does not remove it again
+  else log "site $s: the remove after the failed add did NOT finish; finalize tries again"; fi
+}
+creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY NAME on the allowlist of the tier; any other key refuses the job. Prints names only, never a value
+  local f=$ROOT/creds.env ln=0 line k bad=0
+  [ -s "$f" ] || { echo "creds.env is missing or empty"; return 1; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln + 1)); case $line in ""|"#"*) continue;; esac
+    case $line in *=*) ;; *) echo "creds.env line $ln is not KEY=value: refused"; bad=1; continue;; esac
+    k=${line#export }; k=${k%%=*}
+    [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]{0,59}$ ]] || { echo "creds.env line $ln has a key that is not a plain name: refused"; bad=1; continue; }
+    case $k in
+      CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|BROWSER_RUN_TOKEN) ;;
+      MYSQL_HOST|MYSQL_PORT|PLACEMENT|HYPERDRIVE_SQL_MODE|MYSQL_DATABASE_WP|MYSQL_DATABASE_WC|MYSQL_DATABASE_WCAPI|MYSQL_USER_WP|MYSQL_USER_WC|MYSQL_USER_WCAPI|MYSQL_PASSWORD_WP|MYSQL_PASSWORD_WC|MYSQL_PASSWORD_WCAPI)
+        [ "$SITE_KIND" != b-dosql ] || { echo "creds.env key $k is not allowed on tier b-dosql: refused"; bad=1; } ;;
+      *) echo "creds.env key $k is not on the allowlist: refused (the job takes no other key)"; bad=1 ;;
+    esac
+  done < "$f"
+  [ "$bad" = 0 ]
+}
+tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs BEFORE any API call (MUST 1, 3). Reads names and the creds file; never prints a password
+  local bad=0 s t a d u p seen=""
+  [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a or approach-a, not $SITE_KIND"; bad=1; }
+  creds_keys_check || bad=1
+  case $WP_STORE in ""|preloaded) ;; *) echo "WP_STORE must be unset or preloaded, not $WP_STORE"; bad=1;; esac
+  [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: b-dosql loads the store itself"; bad=1; }
+  [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
+  for a in $ARMS; do case $a in wp|wc|wc-api) ;; *) echo "ARMS may name wp, wc and wc-api, not $a"; bad=1;; esac; done
+  for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do
+    case $s in *"$FORBID_TAG"*) echo "site name $s contains $FORBID_TAG: refused"; bad=1;; esac
+    [[ $s =~ $SITE_RE ]] || { echo "site name must be 3 to 24 characters of a-z and 0-9: $s"; bad=1; }
+  done
+  { [ "$SITE_WP" != "$SITE_WC" ] && [ "$SITE_WP" != "$SITE_WCAPI" ] && [ "$SITE_WC" != "$SITE_WCAPI" ]; } || { echo "the three site names must differ"; bad=1; }
+  if [ "$SITE_KIND" != b-dosql ]; then
+    if [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "tier $SITE_KIND has no working sample-store loader at v0.3.0 (approach-a: none, load-sample-store.sh reads the deploy/wfp site workspace; a: /_sqlimport fails, #1478): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
+    for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do case $s in *"$SITE_TAG"*) ;; *) echo "site name $s does not carry $SITE_TAG: refused on a MySQL tier"; bad=1;; esac; done
+    d=$(cred MYSQL_HOST); [[ $d =~ ^[A-Za-z0-9.-]{1,253}$ ]] || { echo "MYSQL_HOST is missing or not a host name"; bad=1; }
+    [ -n "$(cred PLACEMENT)" ] || { echo "PLACEMENT (the database region, for example azure:westus2) is missing"; bad=1; }
+    for t in $(arm_tags); do
+      d=$(cred "MYSQL_DATABASE_$t"); u=$(cred "MYSQL_USER_$t")
+      [[ $d =~ $DB_RE ]] || { echo "MYSQL_DATABASE_$t [$d] is not $DB_PREFIX<x> of a-z, 0-9, _: refused"; bad=1; }
+      [[ $u =~ $DB_RE ]] || { echo "MYSQL_USER_$t is not $DB_PREFIX<x> of a-z, 0-9, _: refused (the admin login never rides to a box; its value is not printed)"; bad=1; }
+      case "$d $u" in *"$FORBID_TAG"*) echo "a MySQL name for $t contains $FORBID_TAG: refused"; bad=1;; esac
+      case " $seen " in *" $d "*|*" $u "*) echo "a MySQL database or user name is used twice ($t)"; bad=1;; esac; seen="$seen $d $u"
+      p=$(mysql_pw "$t"); [ "${#p}" -ge 12 ] || { echo "MYSQL_PASSWORD_$t is missing or shorter than 12"; bad=1; }; p=""
+    done
+  fi
+  [ "$bad" = 0 ]
+}
 site_secrets() {  # site_secrets <site>: sets APW and STOK for the arm and registers both the moment the job holds them (RV-1629c B1)
   APW=$(tf_out "$1" admin_password); STOK=$(tf_out "$1" spike_token)
   ADDOK="$ADDOK $1"
@@ -46,7 +231,7 @@ site_secrets() {  # site_secrets <site>: sets APW and STOK for the arm and regis
   [ -z "$STOK" ] || { addval "$STOK"; regname "$1" spike_token; }
 }
 # RV-1629b B2: every sensitive output of a site, read BEFORE the site is removed, registered for value masking.
-SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt"
+# SITE_SENSITIVE (per tier) is set with the tier at the top; NSENS is its length.
 register_site_values() {  # register_site_values <site>: prints a line for finalize.log; never prints a value
   local s=$1 n v got=0 miss=""
   for n in $SITE_SENSITIVE; do
@@ -58,6 +243,7 @@ register_site_values() {  # register_site_values <site>: prints a line for final
 cron_default() { grep -aoE 'CRON_INTERVAL_MS\)? \|\| [0-9]+' "$PFD/spikes/b2-wordpress/index.js" 2>/dev/null | head -1 | grep -o '[0-9]*$' || true; }
 cron_readback() {  # cron_readback <site>: the value the deploy recorded for the site, read from its media bucket
   local s=$1 b j v; j=$ROOT/settings-$s.json
+  [ "$SITE_KIND" != approach-a ] || { echo "not read back here (approach A: deploy.sh reads it; there is no deploy/wfp record)"; return 0; }
   b=$(tf_out "$s" media_bucket 2>/dev/null) && [ -n "$b" ] || { echo "unreadable (no media bucket name from terraform)"; return 0; }
   ( cd "$PFD" && . deploy/wfp/reference.env && export WFP_STATE=r2 && tmo 60 python3 -I deploy/wfp/site_settings.py get "$b" "$j" ) >/dev/null 2>&1 || { echo "unreadable (no settings record in the bucket)"; return 0; }
   v=$(jq -r '.settings.CRON_INTERVAL_MS // empty' "$j" 2>/dev/null); rm -f "$j"
@@ -70,7 +256,11 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "recorded $(date -u +%FT%TZ) (a row compares these with hb1202c: fewer tests, a longer cron interval, a preseed, a renamed event or 4 login tries can each lower a count with no fix)"
     echo "pagefeather_sha=$(git -C "$PFD" rev-parse HEAD 2>/dev/null) requested=${PF_SHA:-unset}"
     echo "job_script_sha256=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)"
-    echo "sites: wp=$SITE_WP wc=$SITE_WC; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
+    echo "sites: wp=$SITE_WP wc=$SITE_WC wc-api=$SITE_WCAPI; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
+    echo "tier: kind=$SITE_KIND PF_TIER=$PF_TIER_VAL arms=$ARMS (b-dosql: WfP; kind a and approach A: Hyperdrive, BL1681-ANSWER)"
+    [ ! -s "$ROOT/arm-tier.txt" ] || sed 's/^/  /' "$ROOT/arm-tier.txt"
+    echo "job failures: $( [ -s "$ROOT/jobfail.txt" ] && tr '\n' ';' < "$ROOT/jobfail.txt" || echo none)"
+    echo "files changed since v0.3.0 (15a39f0) at this sha: $(git -C "$PFD" diff --name-only 15a39f0 HEAD 2>/dev/null | tr '\n' ' ' | grep . || echo 'none, or the diff could not be read')"
     echo "cron_interval_ms: engine default $(cron_default | grep . || echo unreadable) (index.js at this sha)"
     for s in $ADDED; do echo "cron_interval_ms site $s (read back from the deploy record): $(cron_readback "$s")"; done
     [ -n "$ADDED" ] || echo "cron_interval_ms: no site was added, nothing to read back"
@@ -81,6 +271,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
       local rep=$O/report-$arm.json
       if [ -s "$rep" ]; then
         echo "arm $arm tests: $(jq -c '.stats | {expected,unexpected,skipped,flaky,duration}' "$rep" 2>/dev/null || echo unreadable)"
+        echo "arm $arm total: $(report_total "$rep") of expected $(expected_total "$arm" "$SITE_KIND") for tier $SITE_KIND ($(total_ok "$arm" "$rep" && echo MATCH || echo 'MISMATCH, a README cell reads not measured'))"
       else echo "arm $arm tests: no report (the arm did not run to a report)"; fi
     done
     for f2 in "$O"/seed-*.log; do [ -f "$f2" ] || continue
@@ -100,21 +291,23 @@ finalize() {
   for s in $ADDED; do register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; done   # B2: before the removal, whatever step failed
   for s in $(printf '%s\n' $ADDOK | sort -u); do   # RV-1629c B1: a site that was added must give all 5 values (early or now); fewer is a STOP
     n=$(regcount "$s")
-    [ "$n" -ge 5 ] || { stop="site $s was added but only $n of 5 sensitive outputs were registered (terraform was unreadable): its values cannot all be masked, nothing ships"; log "$stop"; }
+    [ "$n" -ge "$NSENS" ] || { stop="site $s was added but only $n of $NSENS sensitive outputs were registered (terraform was unreadable): its values cannot all be masked, nothing ships"; log "$stop"; }
   done
   conditions   # BEFORE the removal (#1657): the cron read-back needs the site terraform workspace and its bucket, both gone after remove
   for s in $ADDED; do   # a site left up keeps its admin password live
-    ( cd "$PFD" && . deploy/wfp/reference.env && export WFP_STATE=r2 && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) > "$O/remove-$s.log" 2>&1
+    site_remove "$s" > "$O/remove-$s.log" 2>&1
     local rx=$?; log "site_remove_${s}_exit:$rx"
     [ $rx = 0 ] || { log "SITE $s STILL UP: remove failed; its credential is live"; live="$live $s"; [ $rc != 0 ] || rc=21; }
   done
   if [ -z "$stop" ] && { [ ! -f "$S/scan.py" ] || [ ! -f "$S/redact.py" ]; }; then stop="no scan.py/redact.py at $PFD (PF_SHA must contain them): nothing can be redacted"; fi
   if [ -z "$stop" ]; then
-    cp "$RAW" "$O/job.log"
+    cp "$RAW" "$O/job.log"; [ ! -f "$ROOT/resources.txt" ] || cp "$ROOT/resources.txt" "$O/resources.txt"
     [ -z "${BOX_TEST_PAUSE:-}" ] || { : > "$ROOT/finalize.paused"; sleep 30; }   # test hook: a kill lands here, raw files are in the stage
     local envf=(); local f
     for f in "$ROOT"/creds.env "$ROOT"/seed-*/creds.env; do [ -f "$f" ] && envf+=(--env-file "$f"); done
-    python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN --env CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN,AWS_SECRET_ACCESS_KEY ${envf[@]+"${envf[@]}"} --lines-file "$ROOT/vals.extra" > "$ROOT/gather.out" 2>&1 \
+    local mysql_need pwenv=() t; mysql_need=$(mysql_need_names)
+    for t in $(mysql_need_tags); do pwenv+=("MYSQL_PASSWORD_$t=$(mysql_pw "$t")"); done   # the passwords reach ONLY this gather process (MUST 10); an absent one is a STOP through --need
+    env ${pwenv[@]+"${pwenv[@]}"} python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN${mysql_need:+,$mysql_need} --env CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN,AWS_SECRET_ACCESS_KEY${mysql_need:+,$mysql_need} ${envf[@]+"${envf[@]}"} --lines-file "$ROOT/vals.extra" > "$ROOT/gather.out" 2>&1 \
       || stop="could not gather the secret values: $(tr -d '\n' < "$ROOT/gather.out" | cut -c1-120)"
   fi
   if [ -z "$stop" ]; then
@@ -157,7 +350,7 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   ( cd "$PFD" && . deploy/wfp/lib.sh && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
   local rc=$?
   log "sample_store_c_exit:$rc"
-  if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1 (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; fi
+  if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1 (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
   return $rc
 }
 trap finalize EXIT
@@ -169,21 +362,28 @@ PF_SHA=${PF_SHA:?set PF_SHA to the pagefeather commit to test (40 hex)}
 case $PF_SHA in *[!0-9a-f]*) log "PF_SHA is not a 40-hex commit"; exit 9;; esac
 [ ${#PF_SHA} = 40 ] || { log "PF_SHA is not a 40-hex commit"; exit 9; }
 log "job start, pagefeather $PF_SHA"
+# TM-BL1203 MUST 1, 3, 6: names, creds shape and tier are checked BEFORE the first apt, curl or API call
+tier_preflight > "$ROOT/preflight.out" 2>&1 || {
+  why=$(tr '\n' ';' < "$ROOT/preflight.out" | LC_ALL=C tr -cd '[:print:]' | cut -c1-1500)   # names only; no clone exists yet, so finalize cannot ship anything: STOP.txt is written here (RV-1685 m2)
+  log "tier preflight REFUSED the run (no API call was made): $why"
+  trap - EXIT; find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null
+  printf 'STOPPED: the tier preflight refused the run (exit 19, no API call was made): %s\n' "$why" > "$OUT/STOP.txt"; exit 19; }
+log "tier $SITE_KIND, PF_TIER=$PF_TIER_VAL, arms: $ARMS"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q && apt-get install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql >/dev/null || { log "apt FAILED"; exit 10; }
-curl -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null || { log "node FAILED"; exit 11; }
-curl -fsSL -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
+curl -q -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null || { log "node FAILED"; exit 11; }
+curl -q -fsSL -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
 echo "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  /tmp/tf.zip" | sha256sum -c - || { log "terraform checksum FAILED"; exit 12; }
 unzip -oq /tmp/tf.zip -d /usr/local/bin terraform
 log "versions: node $(node --version) npm $(npm --version) $(terraform version | head -1) $(python3 --version) $(php --version | head -1) $(uname -r)"
 git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD" && cd "$PFD" && git checkout -q "$PF_SHA" || { log "clone FAILED"; exit 13; }
 log "pagefeather HEAD $(git rev-parse HEAD)"
 [ -f "$S/scan.py" ] && [ -f "$S/redact.py" ] && [ -f "$S/token-expiry.py" ] || { log "PF_SHA has no scan.py/redact.py/token-expiry.py: refusing to run a job whose outputs cannot be redacted"; exit 17; }
-set -a; . "$ROOT/creds.env"; set +a
+load_creds
 printf %s "$BROWSER_RUN_TOKEN" > "$ROOT/br.token"; chmod 600 "$ROOT/br.token"
 export PF_BROWSER=browser-run PF_BROWSER_RUN_ACCOUNT=$CLOUDFLARE_ACCOUNT_ID PF_BROWSER_RUN_TOKEN_FILE=$ROOT/br.token PF_WORKERS=1
 # the token goes to curl by a config file read from a pipe, never in argv (RV-1629 N1)
-cfapi() { curl -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"; }
+cfapi() { curl -q -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"; }
 ver=$(cfapi tokens/verify) || ver=""
 tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
@@ -208,27 +408,43 @@ bk = [l.split("=",1)[1].strip() for l in env.splitlines() if l.startswith("SAMPL
 u = presign.presign("GET", "https://%s.r2.cloudflarestorage.com" % os.environ["CLOUDFLARE_ACCOUNT_ID"], bk, key, os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"], 600)
 open("/root/fixture.url", "w").write(u)
 PY
-curl -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
+curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
 
 addsite() {  # addsite <site> <suite>
-  local s=$1 suite=$2 line
+  local s=$1 suite=$2 line t="" arm=""
+  case $s in "$SITE_WP") t=WP; arm="wp";; "$SITE_WC") t=WC; arm="wc";; "$SITE_WCAPI") t=WCAPI; arm="wc-api";; esac
+  want_arm "$arm" || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
+  [ ! -e "$ROOT/tier.stop" ] || { log "tier stopped by an earlier refusal: site $s is NOT added"; jobfail "site $s not added: the tier was stopped"; return 1; }
+  resources_add "$s" "$t"   # BEFORE the first create of this site (MUST 14): a box that dies leaves the list
   ADDED="$ADDED $s"
   line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s" $suite | tail -1) || { log "prepare-content FAILED"; return 1; }
   case $line in IMPORT_CONTENT=*) ;; *) log "prepare-content gave no IMPORT_CONTENT= line: refused"; return 1;; esac
   case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter: refused"; return 1;; esac
-  log "site add $s start ($suite)"
+  log "site add $s start ($suite, tier $SITE_KIND)"
   ( cd "$PFD" && eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1
-    deploy/wfp/site add $s ) > $O/add-$s.log 2>&1
+    deploy_site "$s" "$t" ) > $O/add-$s.log 2>&1
   local rc=$?; log "site_add_${s}_exit:$rc"
   # RV-1629c B1: a good add means terraform holds the site: read all 5 outputs NOW, while the per-run token is fresh
   if [ $rc = 0 ]; then ADDOK="$ADDOK $s"; register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; fi
+  if [ $rc = 0 ] && [ "$SITE_KIND" != b-dosql ]; then   # MUST 6: the grants guard on EVERY MySQL site, approach A included, before any seed write
+    grants_guard "$(site_url "$s")" "$(tf_out "$s" spike_token)" "$(cred "MYSQL_DATABASE_$t")" || rc=42
+  fi
+  if [ $rc = 0 ] && [ "$SITE_KIND" = approach-a ]; then   # the positive control for the state read-back at teardown (MUST 13): the probe must SEE the state now
+    [ "$(state_code "$s")" = 200 ] || { log "state probe: the state object of $s does not read 200 after the deploy: a 404 at teardown would prove nothing"; jobfail "state probe has no positive control on $s"; }
+  fi
+  [ $rc = 0 ] || jobfail "site add $s failed (exit $rc)"
+  # RV-1685 m1, m4: on a MySQL tier ANY failed or refused add stops the tier (deploy/wfp/site answers 2 after it removed a refused
+  # site, 1 when that remove did not finish, 42 only inside site.sh; the exit code is not the test) and the site comes down NOW
+  if [ $rc != 0 ] && [ "$SITE_KIND" != b-dosql ]; then : > "$ROOT/tier.stop"; failed_site_remove "$s"; fi
   grep -a "build id\|build-id\|^build" $O/add-$s.log | tail -3
   log "local build id: $(cat "$PFD/spikes/b2-wordpress/build/build-id.js" 2>/dev/null | tr -d '\n' | cut -c1-160)"
   return $rc
 }
 runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   local label=$1 site=$2 suite=$3 seedenv=$4 theme=${5:-}
-  local base="https://wp-$site.$SUB.workers.dev" D=$ROOT/seed-$label-$site R=$ROOT/run-$label W=$ROOT/work-$suite
+  local base D=$ROOT/seed-$label-$site R=$ROOT/run-$label W arm_tier=$PF_TIER_VAL
+  base=$(site_url "$site")
+  case "$suite" in wc-api|wc-cpt) W=$ROOT/work-wc;; *) W=$ROOT/work-$suite;; esac   # same map as vps-run.sh: these suites run in the wc checkout (#1672)
   mkdir -p "$D"; chmod 700 "$D"
   local prev; prev=$(ls -t $ROOT/seed-*-$site/creds.env 2>/dev/null | head -1)
   local APW STOK; site_secrets "$site"
@@ -241,41 +457,85 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
     export "$seedenv"
     cd "$PFD" && python3 -I $C/seed.py "$D" ${theme:+--theme $theme} ) > $O/seed-$label.log 2>&1
   local sx=$?; log "arm ${label}_seed_exit:$sx"
-  [ -s "$D/creds.env" ] && [ $sx = 0 ] || { log "arm $label: SEED FAILED, STOP (no suite run)"; return 1; }
+  [ -s "$D/creds.env" ] && [ $sx = 0 ] || { log "arm $label: SEED FAILED, STOP (no suite run)"; jobfail "arm $label seed failed"; return 1; }
   ( set -a; . "$D/creds.env"; set +a; python3 -I $C/runner.py prepare --suite $suite --base-url "$base" --cache on --run-dir "$R" ) > $O/prepare-$label.log 2>&1
-  local px=$?; log "arm ${label}_prepare_exit:$px"; [ $px = 0 ] || { log "arm $label: prepare refused: STOP"; return 1; }
+  local px=$?; log "arm ${label}_prepare_exit:$px"; [ $px = 0 ] || { log "arm $label: prepare refused: STOP"; jobfail "arm $label prepare refused"; return 1; }
   log "arm $label BUILD CHECK: live site config for $site read at $(date -u +%FT%TZ)"
   log "arm $label run start"
-  PF_TIER=WfP timeout "$ARM_SECS" bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
-  log "arm ${label}_run_exit:$? end"
+  echo "arm $label PF_TIER=$arm_tier" >> "$ROOT/arm-tier.txt"   # what this arm was given (BL1681-ANSWER); conditions.txt lists it
+  PF_TIER=$arm_tier timeout "$ARM_SECS" bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
+  local rx=$?; log "arm ${label}_run_exit:$rx end"
+  # Playwright exits 1 when tests fail (that is a result); anything else (a STOP 2 or 3, a timeout 124, a kill) is a failed run
+  [ $rx = 0 ] || [ $rx = 1 ] || jobfail "arm $label run exit $rx"
   python3 -I $C/runner.py summarize --report "$R/report.json" --out "$O/results-$label.json" > $O/summarize-$label.log 2>&1
-  log "arm ${label}_summarize_exit:$?"
+  local sm=$?; log "arm ${label}_summarize_exit:$sm"; [ $sm = 0 ] || jobfail "arm $label summarize exit $sm"
   cp "$R/report.json" "$O/report-$label.json" 2>/dev/null
+  [ -s "$O/report-$label.json" ] || jobfail "arm $label: no report"
+  [ ! -s "$O/report-$label.json" ] || total_ok "$label" "$O/report-$label.json" || jobfail "arm $label: test total $(report_total "$O/report-$label.json") is not the expected $(expected_total "$label" "$SITE_KIND") for tier $SITE_KIND: not measured"
 }
 
 preseed() {  # preseed <site> <theme>: a seed with no store reset, so the test plugins are active before the reset route is called
   local site=$1 theme=$2 D=$ROOT/seed-pre-$1
   mkdir -p "$D"; chmod 700 "$D"
-  local APW STOK; site_secrets "$site"; PRESEED_RAN=$site
-  ( ADMIN_PASSWORD="$APW" B="https://wp-$site.$SUB.workers.dev" SPIKE_TOKEN="$STOK"; export ADMIN_PASSWORD B SPIKE_TOKEN
+  local APW STOK; site_secrets "$site"; PRESEED_RAN="${PRESEED_RAN:+$PRESEED_RAN,}$site"
+  ( ADMIN_PASSWORD="$APW" B="$(site_url "$site")" SPIKE_TOKEN="$STOK"; export ADMIN_PASSWORD B SPIKE_TOKEN
     cd "$PFD" && python3 -I $C/seed.py "$D" --theme $theme ) > $O/seed-pre-$site.log 2>&1
-  log "preseed_${site}_exit:$? (no store reset)"
+  local px=$?; log "preseed_${site}_exit:$px (no store reset)"; [ $px = 0 ] || jobfail "preseed $site exit $px"
+}
+preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded store installed ("already"), so the admin password is still the dump's: set the site's own (/_admin-password, #1375), then read the product count back. Non-zero = the arm does not run
+  local s=$1 origin try r n want APW STOK
+  origin=$(site_url "$s"); site_secrets "$s"
+  want=$(sed -n 's/^SAMPLE_STORE_PRODUCTS=//p' "$PFD/tests/fixtures/sample-store.env" 2>/dev/null | head -1)
+  [ -n "$want" ] || want=2609
+  r=""; try=0
+  while [ "$try" -lt 3 ]; do   # the token and the password reach curl by -K on stdin, never argv
+    try=$((try + 1))
+    r=$(printf 'header = "x-spike-token: %s"\nheader = "x-admin-password: %s"\nheader = "x-admin-user: admin"\n' "$STOK" "$APW" | curl -q -s -K - -m 120 -X POST -A pf-box-preload/1 "$origin/_admin-password") || r=""
+    case "$r" in *'"ok":true'*) break;; esac
+    [ "$try" -lt 3 ] && sleep "${PRELOAD_RETRY_S:-10}"
+  done
+  case "$r" in *'"ok":true'*) ;; *) log "preloaded store: /_admin-password did not answer ok on $s after $try tries: ${r:0:120}"; jobfail "preloaded store on $s: the admin password was not set"; return 1;; esac
+  try=0; n=""
+  while [ "$try" -lt 3 ]; do
+    try=$((try + 1))
+    n=$(curl -q -s -o /dev/null -D - -m 120 -A pf-box-preload/1 "$origin/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || n=""
+    [ "$n" = "$want" ] && break
+    [ "$try" -lt 3 ] && sleep "${PRELOAD_RETRY_S:-10}"
+  done
+  if [ "$n" != "$want" ]; then
+    SAMPLE_STATUS="preloaded store NOT as expected on $s: Store API products ${n:-none}, want $want: the arm did not run"
+    log "preloaded store: $SAMPLE_STATUS"; jobfail "preloaded store on $s: products ${n:-none}, want $want"; return 1
+  fi
+  SAMPLE_STATUS="$SAMPLE_STATUS; admin password set through /_admin-password; Store API products $n (want $want)"
+  log "preloaded store: $SAMPLE_STATUS"
+}
+wp_arm_run() {  # the wp arm: the site, then its store (the loader, or a store the lead preloaded into the wp database), then the suite
+  if addsite "$SITE_WP" "wp wc"; then
+    if [ "$WP_STORE" = preloaded ]; then   # a MySQL tier has no working loader at v0.3.0; the lead loaded the store on the laptop before the box (BL1203-LEAD, D-K1)
+      SAMPLE_STATUS="store preloaded by the lead into $(cred MYSQL_DATABASE_WP) (no loader ran; this job did not load it)"
+      log "arm wp: $SAMPLE_STATUS"
+      if preloaded_ready "$SITE_WP"; then runarm wp "$SITE_WP" wp "SEED_X=1"
+      else log "arm wp: the preloaded store is not ready, STOP (no suite run)"; fi
+    elif load_sample "$SITE_WP"; then
+      runarm wp "$SITE_WP" wp "SEED_X=1"
+    else
+      log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"
+    fi
+  fi
 }
 # ---- wp on $SITE_WP (sample store) ----
 bash $C/vps-run.sh install wp "$ROOT/work-wp" > $O/install-wp.log 2>&1; log "install_wp_exit:$?"
-if addsite "$SITE_WP" "wp wc"; then
-  if load_sample "$SITE_WP"; then
-    runarm wp "$SITE_WP" wp "SEED_X=1"
-  else
-    log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"
-  fi
-fi
-# ---- wc and wc-api on $SITE_WC (fresh store) ----
+wp_arm_run
+# ---- wc on $SITE_WC (fresh store) ----
 bash $C/vps-run.sh install wc "$ROOT/work-wc" > $O/install-wc.log 2>&1; log "install_wc_exit:$?"
 if addsite "$SITE_WC" wc; then
   preseed "$SITE_WC" twentytwentythree
-  runarm wc "$SITE_WC" wc "SEED_RESET_STORE=1" twentytwentythree && \
-  runarm wc-api "$SITE_WC" wc-api "SEED_RESET_STORE=1" twentytwentythree
+  runarm wc "$SITE_WC" wc "SEED_RESET_STORE=1" twentytwentythree
 fi
-log "job end"
+# ---- wc-api on $SITE_WCAPI (its own fresh store, no reset: a reset after an hour of wc cost the row, #1676) ----
+if addsite "$SITE_WCAPI" wc; then
+  preseed "$SITE_WCAPI" twentytwentythree
+  runarm wc-api "$SITE_WCAPI" wc-api "SEED_X=1" twentytwentythree
+fi
+job_verdict
 # the EXIT trap removes the sites, then redacts, scans and tars (finalize above)

@@ -48,7 +48,7 @@ elif [ -n "${WP_CLI_BUNDLE_TEST:-}" ] && [ -z "${WP_CLI_PHAR_URL:-}" ]; then
 	exit 2
 else
 	rm -f "$phar"
-	curl -fsSL "$URL" -o "$phar.tmp" || { rm -f "$phar.tmp"; echo "wp-cli-bundle.sh: fetch failed: $URL" >&2; exit 2; }
+	curl -q -fsSL "$URL" -o "$phar.tmp" || { rm -f "$phar.tmp"; echo "wp-cli-bundle.sh: fetch failed: $URL" >&2; exit 2; }
 	mv "$phar.tmp" "$phar"
 fi
 got=$(sum_of "$phar")

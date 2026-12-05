@@ -33,11 +33,11 @@ HANG=$!
 trap 'kill $HANG 2>/dev/null; ./run.sh --stop > /dev/null 2>&1; rm -rf build && mv "$STATE/build.saved" build || echo "stale-lock: build/ was NOT restored"; rm -rf "$STATE"' EXIT
 IMPORT_CONTENT="$PWD/tests/fixtures/stale-lock" IMPORT_MU_PLUGINS=pf1060-hang.php ./build.sh > "$STATE/build.log" 2>&1 || { echo "stale-lock: build failed"; tail -5 "$STATE/build.log"; exit 1; }
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="HTTP_ALLOW_HOSTS:127.0.0.1 PHP_LOCK_STALE_MS:6000 PHP_LOCK_STALL_MS:3000" ./run.sh _ping > /dev/null || { echo "stale-lock: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -m 300 -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "stale-lock: /_install failed"; exit 1; }
-curl -s -m 60 -o /dev/null -H "x-spike-token: $TOK" "$B/?pf1060=ok" # the runtime is booted and warm
+curl -q -sf -m 300 -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "stale-lock: /_install failed"; exit 1; }
+curl -q -s -m 60 -o /dev/null -H "x-spike-token: $TOK" "$B/?pf1060=ok" # the runtime is booted and warm
 boots0=$(grep -c '"m":"boot"' dev.log)
 OUT=$STATE/out; mkdir -p "$OUT"
-probe() { curl -s -m 200 -o "$OUT/$1.body" -D "$OUT/$1.hdr" -w '%{http_code} %{time_total}' -H "x-spike-token: $TOK" "$B/$2" > "$OUT/$1.st"; }
+probe() { curl -q -s -m 200 -o "$OUT/$1.body" -D "$OUT/$1.hdr" -w '%{http_code} %{time_total}' -H "x-spike-token: $TOK" "$B/$2" > "$OUT/$1.st"; }
 probe A "?pf1060=hang&port=$HANG_PORT" &
 sleep 2
 for n in B C D; do probe $n "?pf1060=ok&n=$n" & sleep 1; done

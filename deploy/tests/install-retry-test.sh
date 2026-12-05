@@ -125,7 +125,7 @@ start_stub() {
   SPID=$!
   disown "$SPID" 2>/dev/null || true
   local i
-  for i in $(seq 1 50); do curl -s -o /dev/null -m 1 "http://127.0.0.1:$PORT/ready" && return 0; sleep 0.05; done
+  for i in $(seq 1 50); do curl -q -s -o /dev/null -m 1 "http://127.0.0.1:$PORT/ready" && return 0; sleep 0.05; done
   echo "stub did not start" >&2
   return 1
 }

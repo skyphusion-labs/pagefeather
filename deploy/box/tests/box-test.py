@@ -77,6 +77,54 @@ try:
     # No read marker in time: the creds are still deleted (never left waiting), and the release reports not read.
     r3 = box.release(st, "r2", b"FIXTURE_A=y\n", wait_s=0.5, poll_s=0.1)
     check("handoff: no read marker: deleted anyway, reported unread", (r3["read"], r3["head_after"], r3["ok"]), (False, 404, False))
+    # 3b. a run name is never used twice (TM-BL1203 MUST 15, #1668): create reads the run's markers first and refuses on any.
+    import io, contextlib
+    BD = tempfile.mkdtemp(); TEMPS.append(BD)
+    jobf = os.path.join(BD, "job.sh"); open(jobf, "w").write("#!/bin/bash\necho hi\n")
+    envs = {"BOX_R2_ENDPOINT": ep, "BOX_R2_BUCKET": "bkt", "BOX_R2_KEY_ID": "kid", "BOX_R2_SECRET": "sec", "VULTR_API_KEY": "vk-zq7-fixture",  # gitleaks:allow (a planted fake)
+            "BOX_STATE_DIR": os.path.join(BD, "state")}
+    os.environ.update(envs)
+    made = []
+    real_create = box.create
+    box.create = lambda api, label, ud, region, plan, **k: (made.append(label) or {"instance": "i", "firewall": "f"})
+    def create_run(run):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = box.main(["box.py", "create", run, jobf])
+        return rc, err.getvalue()
+    rc, _ = create_run("bl1203fresh")
+    check("run name: a fresh name creates (positive control: the check lets a clean name through)", (rc, made), (0, ["pfbox-bl1203fresh"]))
+    box.PREFIX = "box/"; st.put("box/bl1203used/done", b"t")
+    made.clear(); rc, msg = create_run("bl1203used")
+    check("run name: a name with a `done` marker in R2 is REFUSED (exit 3), nothing created", (rc, made, "was used before" in msg), (3, [], True))
+    real_rm = box.run_markers
+    box.run_markers = lambda *a, **k: []
+    made.clear(); rc, _ = create_run("bl1203used")
+    box.run_markers = real_rm
+    check("run name: MUTANT without the marker read creates on a used name (the test can go red)", (rc, made), (0, ["pfbox-bl1203used"]))
+    os.environ["BOX_RUN_MUST_CONTAIN"] = "bl1203"
+    made.clear(); rc, msg = create_run("pc1202x")
+    check("run name: BOX_RUN_MUST_CONTAIN=bl1203 refuses pc1202x (exit 2), nothing created", (rc, made), (2, []))
+    rc, _ = create_run("bl1203ok")
+    check("run name: and lets bl1203ok through", (rc, made), (0, ["pfbox-bl1203ok"]))
+    del os.environ["BOX_RUN_MUST_CONTAIN"]
+    box.create = real_create
+    # 3c. RV-1685 m7: a marker that cannot be READ (403, 500, no answer) counts as present; only a 404 is free. The mutant is box.py
+    # itself with that one edit, loaded from its source (a mutant that did not load proves nothing: the edit must apply once).
+    class HeadSt:
+        def __init__(self, code): self.code = code
+        def head(self, k): return self.code
+    for code in (403, 500, 0, 200):
+        check("run name: a marker that answers %d counts as present (fail closed): all %d markers listed" % (code, len(box.MARKERS)),
+              len(box.run_markers(HeadSt(code), "box/x")), len(box.MARKERS))
+    check("run name: positive control: every marker 404 gives an unused name", box.run_markers(HeadSt(404), "box/x"), [])
+    src = open(os.path.join(HERE, "..", "box.py")).read()
+    edit = 'st.head("%s/%s" % (key, m)) != 404]'
+    check("run name: the mutant edit applies exactly once", src.count(edit), 1)
+    mod = {"__name__": "box_mutant", "__file__": os.path.join(HERE, "..", "box.py")}
+    exec(compile(src.replace(edit, 'st.head("%s/%s" % (key, m)) == 200]'), "box_mutant.py", "exec"), mod)
+    check("run name: MUTANT an unreadable marker (403) counts as free: the used-name check no longer fails closed (the test can go red)",
+          len(mod["run_markers"](HeadSt(403), "box/x")), 0)
 finally:
     fs.terminate(); fs.wait()
 
@@ -411,6 +459,7 @@ os.environ.update(BOX_R2_ENDPOINT="https://acct.r2.cloudflarestorage.com", BOX_R
                   BOX_STATE_DIR=MD + "/state", BOX_OUTPUTS="summary.txt")
 os.environ.pop("BOX_CREDS_FILE", None)
 import io, contextlib
+_real_rm = box.run_markers; box.run_markers = lambda *a, **k: []  # no R2 here: the markers check has its own cases (main #1668)
 with contextlib.redirect_stdout(io.StringIO()):
     rc1 = box.main(["box.py", "create", "run-main", MD + "/job.sh", "--creds-late", "--untrusted", MD + "/build.sh"])
 ud_posted = base64.b64decode(MV.posted.get("user_data", "")).decode()

@@ -31,16 +31,16 @@ row() {
   # A redirect must stay on this site. (PHP in a Durable Object once redirected
   # every logged-out page to http://<host>:443/, docs/approach-b.md 8i.)
   case "$code" in 3*) loc=$(val location); same_site_location "$B" "$loc" || { echo "   redirect to another origin: $loc"; bad=1; } ;; esac
-  f=$(val x-d1-failures); [ -z "$f" ] || [ "$f" = "0" ] || { bad=1; curl -s "${ST[@]}" "$B/_last" | python3 -c "
+  f=$(val x-d1-failures); [ -z "$f" ] || [ "$f" = "0" ] || { bad=1; curl -q -s "${ST[@]}" "$B/_last" | python3 -c "
 import json,sys
 for f in json.load(sys.stdin).get('failures',[])[:3]: print('   ', f['error'][:140], '|', f['sql'][:160])"; }
 }
-get() { curl -s -c "$J" -b "$J" -o "$T/body" -D "$H" -w '%{time_total}' "$B$2" > "$T/t"; row "$1"; }
+get() { curl -q -s -c "$J" -b "$J" -o "$T/body" -D "$H" -w '%{time_total}' "$B$2" > "$T/t"; row "$1"; }
 # getl: a page GET that follows WordPress's canonical redirect (#760). A fresh install has pretty permalinks
 # now, as stock does, so /?p=1 answers 301 to its pretty link, and a GET that stopped there primed and
 # checked no template. Every hop's Location must stay on this site; the row is the final answer.
 getl() {
-  curl -s -L --max-redirs 5 -c "$J" -b "$J" -o "$T/body" -D "$T/hops" -w '%{time_total}' "$B$2" > "$T/t"
+  curl -q -s -L --max-redirs 5 -c "$J" -b "$J" -o "$T/body" -D "$T/hops" -w '%{time_total}' "$B$2" > "$T/t"
   local loc
   grep -i '^location:' "$T/hops" | cut -d: -f2- | tr -d ' \r' > "$T/locs" || true
   while read -r loc; do same_site_location "$B" "$loc" || { echo "   redirect to another origin: $loc"; bad=1; }; done < "$T/locs"
@@ -68,7 +68,7 @@ for s in sorted(set(html.unescape(m) for m in found)):
     # Command substitution, not `read < <(...)`: macOS /bin/bash 3.2 keeps each process
     # substitution's descriptor open until the function returns, so ~256 assets in one call
     # exhausted the descriptor limit and the build died with SIGTRAP (Trace/BPT trap: 5).
-    out=$(curl -s -b "$J" -o /dev/null -w '%{http_code} %{size_download}' "$u")
+    out=$(curl -q -s -b "$J" -o /dev/null -w '%{http_code} %{size_download}' "$u")
     code=${out%% *}; size=${out##* }
     if [ "$code" != 200 ] || [ "$size" -lt 32 ]; then echo "   $label file answered $code with $size bytes: $u"; bad=1; fi
   done
@@ -99,13 +99,13 @@ get 'GET REST oembed' "/?rest_route=/oembed/1.0/embed&url=$(python3 -c "import s
 grep -q 'receiveEmbedMessage' "$T/body" && echo "oembed wp-embed script inline: present" || { echo "   oembed html: wp-embed script is empty (#578)"; bad=1; }
 get 'GET REST posts' '/?rest_route=/wp/v2/posts'
 get 'GET wp-login.php' /wp-login.php
-curl -s -c "$J" -b "$J" -o /dev/null -D "$H" --data-urlencode "pwd=$PW" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$B/wp-login.php"; row 'POST wp-login.php'
+curl -q -s -c "$J" -b "$J" -o /dev/null -D "$H" --data-urlencode "pwd=$PW" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$B/wp-login.php"; row 'POST wp-login.php'
 get 'GET /wp-admin/' /wp-admin/
 scripts_ok 'GET /wp-admin/'
 get 'GET post-new.php' '/wp-admin/post-new.php'
 scripts_ok 'GET post-new.php'
 N=$(grep -o 'createNonceMiddleware( "[a-f0-9]*' "$T/body" | grep -o '[a-f0-9]*$')
-curl -s -c "$J" -b "$J" -o "$T/post" -D "$H" -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' \
+curl -q -s -c "$J" -b "$J" -o "$T/post" -D "$H" -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' \
   -d '{"title":"Written to D1","content":"<!-- wp:paragraph --><p>This post lives in Cloudflare D1.</p><!-- /wp:paragraph -->","status":"publish"}' \
   "$B/?rest_route=/wp/v2/posts"; row 'POST REST create post'
 id=$(python3 -c "import json; print(json.load(open('$T/post')).get('id',''))")

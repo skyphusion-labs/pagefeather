@@ -17,6 +17,7 @@
 // concern tracked for the box-gate; see HARDENING.md.
 
 import { genSecret } from './shared.mjs';
+import { providerCaps, sqlModeOk, sqlModeRefusal } from './provider-caps.mjs';
 import { freshKVNamespace, createQueue, createVectorizeIndex } from './ops.mjs';
 
 // PAGE_CACHE_PRODUCT_TTL (#706). The same rule as deploy/wfp lib.sh page_cache_product_var.
@@ -89,7 +90,9 @@ export function aCacheInputs(env = {}) {
   const v = env.OBJECT_CACHE_VERSIONS, h = env.WOO_HPOS_CACHE;
   if (!(v === undefined || v === null || v === '' || v === '0' || v === '1')) throw new Error(`OBJECT_CACHE_VERSIONS must be 0 or 1, not ${v}`);
   if (!(h === undefined || h === null || h === '' || h === 'on' || h === 'off')) throw new Error(`WOO_HPOS_CACHE must be on or off, not ${h}`);
-  return { objectCacheVersions: v !== '0', wooHposCache: h !== 'off' };
+  // #1721: unset is undefined, not true: aVars derives it from the provider (a backend with no triggers is off), and is
+  // on when there is no provider (the #296 default). An explicit 0 or 1 is passed as a boolean.
+  return { objectCacheVersions: v === '0' ? false : v === '1' ? true : undefined, wooHposCache: h !== 'off' };
 }
 
 export function objectTimeInputs(env = {}) {
@@ -631,7 +634,10 @@ export function aVars({
   // #296 (2) / #643: options and transients across isolates under exact versions. Off by default. provisionSite
   // refuses it when the site's Hyperdrive config caches queries (#650, hyperdrive-gate.mjs).
   // #296 step 3 (the lead's ruling): ON by default, with #697 below. false turns it off; anything but a boolean throws.
-  objectCacheVersions = true,
+  // #1721: unset (undefined) is derived from `provider`: on, unless the provider cannot make the versions triggers
+  // (PlanetScale), where it is off, because with the flag on every request reads a table that cannot exist and the page
+  // cache never stores. An explicit true on such a provider throws.
+  objectCacheVersions,
   // #697: WooCommerce HPOS Data Caching (per request on A). Off by default; only a real true turns it on.
   wooHposCache = true,
   // #1078: the object cache's KV L2 on approach A. OFF by default. Measured on cf759hl (Hyperdrive, westus2): a KV miss is
@@ -649,8 +655,19 @@ export function aVars({
   dbQueryTimeoutMs,
   // hb1202 #1607: 'off' is the opt-out of the arena default. Unset adds no var.
   lazyArena,
+  // #1721: the database provider, from the fixed set in provider-caps.mjs. It gives the sql_mode and the versions default.
+  provider,
 } = {}) {
   if (!siteOrigin) throw new Error('aVars: siteOrigin is required (the site WP_HOME origin, issue #33)');
+  let caps = null;
+  if (provider !== undefined && provider !== null && provider !== '') {
+    caps = providerCaps(provider);
+    if (!caps) throw new Error(`aVars: provider must be one of the fixed set (got ${JSON.stringify(String(provider).slice(0, 40))})`);
+  }
+  if (objectCacheVersions === undefined || objectCacheVersions === null) objectCacheVersions = caps ? caps.triggers : true;
+  else if (caps && !caps.triggers && objectCacheVersions === true) {
+    throw new Error(`aVars: OBJECT_CACHE_VERSIONS cannot be on for provider ${provider}: it cannot make the versions triggers, and with the flag on no page is edge-cached`);
+  }
   const vars = {
     // PHP_ENV carries BOTH the allocator setting and the WP table prefix (the
     // approach-A install shares the MySQL schema by prefix, #218).
@@ -678,11 +695,13 @@ export function aVars({
   // ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION). index.js emits it into
   // wp-config only when it matches /^[A-Za-z_,]*$/, so reject anything else here
   // rather than ship a value the site will silently drop.
+  // #1721: a comma list of mode NAMES from the one allowlist (provider-caps.mjs), not a character class; unset is the
+  // provider's own mode, when it has one.
   if (hyperdriveSqlMode !== undefined && hyperdriveSqlMode !== null && hyperdriveSqlMode !== '') {
-    if (!/^[A-Za-z_,]*$/.test(hyperdriveSqlMode)) {
-      throw new Error(`aVars: HYPERDRIVE_SQL_MODE must match [A-Za-z_,]* (got ${JSON.stringify(hyperdriveSqlMode)})`);
-    }
+    if (!sqlModeOk(hyperdriveSqlMode)) throw new Error(`aVars: ${sqlModeRefusal(hyperdriveSqlMode)}`);
     vars.HYPERDRIVE_SQL_MODE = hyperdriveSqlMode;
+  } else if (caps && caps.sqlMode) {
+    vars.HYPERDRIVE_SQL_MODE = caps.sqlMode;
   }
   // MAIL_FROM: same rule as b-dosql (#186); a SaaS site sends from the onboarded
   // base domain, not its own subdomain. Optional.
@@ -722,6 +741,7 @@ export function aBindings({
   dbQueryTimeoutMs, lazyArena,
   siteName, siteTitle,
   opcacheRemote, siteRemote,
+  provider,
 } = {}) {
   if (!mediaBucket) throw new Error('aBindings: mediaBucket is required');
   if (!hyperdriveId) throw new Error('aBindings: hyperdriveId is required (the Hyperdrive config id from onboarding)');
@@ -731,7 +751,7 @@ export function aBindings({
   // only if the caller already knows it (e.g. a re-provision passing the id).
   if (ocKvNamespaceId) ocKv.namespace_id = ocKvNamespaceId;
   return [
-    ...aVars({ siteOrigin, tablePrefix, hyperdriveSqlMode, objectCacheGroups, objectCacheTtl, lazyCacheMb, mailFrom, mailFromName, objectCacheVersions, wooHposCache, wooActive, importPlugins, plugins, pageCacheProductTtl, store, objectCallDeadlineS, objectStartByS, objectDisconnectShed, dbQueryTimeoutMs, lazyArena, siteName, siteTitle, opcacheRemote, siteRemote }),
+    ...aVars({ siteOrigin, tablePrefix, hyperdriveSqlMode, objectCacheGroups, objectCacheTtl, lazyCacheMb, mailFrom, mailFromName, objectCacheVersions, wooHposCache, wooActive, importPlugins, plugins, pageCacheProductTtl, store, objectCallDeadlineS, objectStartByS, objectDisconnectShed, dbQueryTimeoutMs, lazyArena, siteName, siteTitle, opcacheRemote, siteRemote, provider }),
     { type: 'images', name: 'IMAGES' },
     { type: 'r2_bucket', name: 'MEDIA', bucket_name: mediaBucket },
     { type: 'hyperdrive', name: 'HYPERDRIVE', id: hyperdriveId },

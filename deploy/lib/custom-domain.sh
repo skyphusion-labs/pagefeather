@@ -10,7 +10,7 @@
 
 custom_domain_zone() { # custom_domain_zone <host>: prints "<zone name> <zone id>" of the zone that holds <host>, or nothing; 1 on a failed read
   local host=$1 base=${CF_API_BASE:-https://api.cloudflare.com/client/v4} body
-  body=$(curl -sS -m 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  body=$(curl -q -sS -m 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
     "$base/zones?account.id=$ACCOUNT_ID&per_page=50&status=active") || return 1
   HOST="$host" BODY="$body" python3 -I -c '
 import json, os, sys
@@ -31,7 +31,7 @@ print("%s %s" % hits[0] if hits else "", end="")
 # failed read. The account's custom domains, so another Worker's claim is seen before wrangler could take it over.
 custom_domain_owner() {
   local host=$1 base=${CF_API_BASE:-https://api.cloudflare.com/client/v4} body
-  body=$(curl -sS -m 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  body=$(curl -q -sS -m 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
     "$base/accounts/$ACCOUNT_ID/workers/domains?hostname=$host") || return 1
   HOST="$host" BODY="$body" python3 -I -c '
 import json, os, sys
@@ -51,7 +51,7 @@ print(own[0] if own else "", end="")
 # Zone DNS:Read on the zone: a 403 is a failed read, and the caller refuses (fail closed).
 custom_domain_dns_records() {
   local zid=$1 host=$2 base=${CF_API_BASE:-https://api.cloudflare.com/client/v4} body
-  body=$(curl -sS -m 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  body=$(curl -q -sS -m 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
     "$base/zones/$zid/dns_records?name=$host&per_page=100") || return 1
   HOST="$host" BODY="$body" python3 -I -c '
 import json, os, sys
@@ -101,7 +101,7 @@ custom_domain_prepare() {
 # DNS record) behind. CF_API is the API base (destroy.sh's, so deploy/tests/destroy-test.sh can stub it).
 custom_domain_detach() {
   local svc=$1 base=${CF_API:-https://api.cloudflare.com/client/v4} ids id body
-  _cd_list() { curl -sS -m 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$base/accounts/$ACCOUNT_ID/workers/domains?service=$svc"; }
+  _cd_list() { curl -q -sS -m 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$base/accounts/$ACCOUNT_ID/workers/domains?service=$svc"; }
   _cd_ids() { BODY="$1" SVC="$svc" python3 -I -c '
 import json, os, sys
 try:
@@ -119,7 +119,7 @@ for x in d.get("result") or []:
   [ -n "$ids" ] || { echo "destroy: no Worker custom domain on $svc"; return 0; }
   while read -r id host; do
     [ -n "$id" ] || continue
-    curl -sS -m 60 -o /dev/null -w '%{http_code}' -X DELETE -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+    curl -q -sS -m 60 -o /dev/null -w '%{http_code}' -X DELETE -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
       "$base/accounts/$ACCOUNT_ID/workers/domains/$id" | grep -qx 200 || { echo "destroy: the custom domain $host ($id) of $svc could not be deleted; stopping (#1262)" >&2; return 1; }
     echo "destroy: custom domain $host removed from $svc"
   done <<< "$ids"

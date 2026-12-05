@@ -11,6 +11,7 @@
 import { SITE_NAME_RE, assertValidName, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlResourceCreateOps, bDosqlSecrets, mediaBucketName, aBindings, ocKvNamespaceName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { cfFetch } from './cf.mjs';
+import { sqlModeOk, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 
 // ---- 1. Caller auth (operator baseline) --------------------------------------
 // A shared operator secret in env.PROVISION_AUTH, sent as `Authorization:
@@ -270,7 +271,7 @@ export const HYPERDRIVE_ID_RE = /^[0-9a-f]{32}$/;
 // ending in an underscore, at most 40 characters (several stores share a database).
 export const TABLE_PREFIX_RE = /^[A-Za-z0-9_]{1,39}_$/;
 
-export async function buildServerCfg(env, { kind, name, domain, demo = false, expiresAt, codeLock = false, hyperdriveId, tablePrefix, hyperdriveSqlMode, store = false, placementRegion, placement: placementOpt }) {
+export async function buildServerCfg(env, { kind, name, domain, demo = false, expiresAt, codeLock = false, hyperdriveId, tablePrefix, hyperdriveSqlMode, provider, store = false, placementRegion, placement: placementOpt }) {
   // #706: refuse a bad TTL or a bad WOO_ACTIVE before the bundle is read.
   try { pageCacheProductTtl(pageCacheInputs(env, { store })); objectTimeInputs(env); aCacheInputs(env); dbQueryTimeoutInputs(env); lazyArenaInputs(env); }
   catch (e) { throw new BadRequest(e.message); }
@@ -281,7 +282,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
     if (demo) throw new Error('buildServerCfg: a demo site is kind wp only');
     // #1063: the database's region, so the Worker runs next to it. Optional here: the caller decides when it is
     // required (the site manager requires it for a NEW store). placement: null means none on purpose (CLI --placement none).
-    if (placementRegion !== undefined && !PLACEMENT_REGION_RE.test(String(placementRegion))) throw new BadRequest(`buildServerCfg: the placement region must be <aws|gcp|azure>:<region>, for example azure:westus2`);
+    if (placementRegion !== undefined && !PLACEMENT_REGION_RE.test(String(placementRegion))) throw new BadRequest(`buildServerCfg: the placement region must be <aws|gcp|azure>:<region>, for example aws:us-east-1`);
     if (placementOpt !== undefined && placementOpt !== null) {
       if (!placementOpt || placementOpt.mode !== 'targeted' || !PLACEMENT_REGION_RE.test(String(placementOpt.region || ''))) {
         throw new BadRequest('buildServerCfg: placement must be {mode:"targeted",region:"<aws|gcp|azure>:<region>"} or null');
@@ -344,7 +345,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
       ...common, kind: 'a', mainModule: env.A_MAIN || 'index-a-lean.js',
       hostname: target.hostname,
       resourceBindings: aBindings({
-        mediaBucket, hyperdriveId, tablePrefix, hyperdriveSqlMode,
+        mediaBucket, hyperdriveId, tablePrefix, hyperdriveSqlMode, provider, // #1722
         siteOrigin: `https://${target.hostname}`,
         mailFrom: target.workersDev ? undefined : `wordpress@${domain}`, mailFromName: name,
         siteName: name,
@@ -409,13 +410,13 @@ export function parseOperatorApproachA(body, name) {
     throw new BadRequest('kind a needs database (or hyperdriveId): a Hyperdrive config id (32 lower-case hex), the same as cli.mjs --hyperdrive');
   }
   if (body.placement === undefined || body.placement === null || body.placement === '') {
-    throw new BadRequest('kind a needs placement: <aws|gcp|azure>:<region> (for example azure:westus2), or none (#1063; same as cli.mjs --placement)');
+    throw new BadRequest('kind a needs placement: <aws|gcp|azure>:<region> (for example aws:us-east-1), or none (#1063; same as cli.mjs --placement)');
   }
   const rawPlacement = String(body.placement).trim().toLowerCase();
   let placement;
   if (rawPlacement === 'none') placement = null;
   else if (!PLACEMENT_REGION_RE.test(rawPlacement)) {
-    throw new BadRequest('placement must be <aws|gcp|azure>:<region> (for example azure:westus2) or none');
+    throw new BadRequest('placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
   } else placement = { mode: 'targeted', region: rawPlacement };
 
   let tablePrefix = typeof body.tablePrefix === 'string' ? body.tablePrefix : tablePrefixForName(name);
@@ -423,16 +424,25 @@ export function parseOperatorApproachA(body, name) {
 
   let hyperdriveSqlMode;
   if (body.hyperdriveSqlMode !== undefined && body.hyperdriveSqlMode !== null && body.hyperdriveSqlMode !== '') {
-    if (typeof body.hyperdriveSqlMode !== 'string' || !/^[A-Za-z_,]*$/.test(body.hyperdriveSqlMode)) {
-      throw new BadRequest('hyperdriveSqlMode must match [A-Za-z_,]*');
+    if (!sqlModeOk(body.hyperdriveSqlMode)) {
+      throw new BadRequest('hyperdriveSqlMode must be a comma list of allowed sql_mode names');
     }
     hyperdriveSqlMode = body.hyperdriveSqlMode;
+  }
+  // #1722: the provider is one of the fixed set (provider-caps.mjs), by name; anything else (a non-string, `__proto__`,
+  // `constructor`, a different case) is a 400 with a fixed text. It gives the mode and the versions default; the
+  // worker cross-checks it with the Hyperdrive origin host (resolveApproachAProvider).
+  let provider;
+  if (body.provider !== undefined && body.provider !== null && body.provider !== '') {
+    if (!providerCaps(body.provider)) throw new BadRequest(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
+    provider = body.provider;
   }
   const store = body.store === true;
   return {
     hyperdriveId,
     tablePrefix,
     placement,
+    ...(provider !== undefined ? { provider } : {}),
     ...(hyperdriveSqlMode !== undefined ? { hyperdriveSqlMode } : {}),
     store,
   };
@@ -468,6 +478,12 @@ export async function assertApproachAHyperdrive(ctx, hyperdriveId) {
     throw new BadRequest(`Hyperdrive config ${hyperdriveId} caches queries (caching.disabled is not true); turn caching off (#650, #431)`);
   }
   return { id: hyperdriveId, name: String(c.name || ''), host: String(o.host || ''), database: String(o.database || '') };
+}
+
+// #1722: the provider of a kind a site, from the body and the Hyperdrive origin host (assertApproachAHyperdrive's
+// `host`). A disagreement is a 400. The host is never put in the reply.
+export function resolveApproachAProvider(stated, host) {
+  try { return resolveProvider(stated, host); } catch (e) { throw new BadRequest(e.message); }
 }
 
 // ---- Path B (public demo) controls ------------------------------------------

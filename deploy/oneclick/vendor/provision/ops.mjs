@@ -184,12 +184,28 @@ export async function uploadDispatchAssets(ctx, { ns, name, files, runWorkerFirs
   return { jwt, runWorkerFirst };
 }
 
+// #1778: the Workers Cache config of a namespace script, exactly what wrangler 4.107.0 puts in the
+// upload metadata for the [cache] enabled = true and [exports.default] / [exports.Pages] blocks that
+// deploy/provision/wrangler-toml.mjs renders for deploy/wfp/site (createWorkerUploadForm: cache_options
+// from config.cache, exports from the worker-type exports). Only the Pages entrypoint is cached; the
+// default entrypoint is the gateway. Both the kind wp (index.js) and kind a (index-a.js) bundles export
+// Pages. Without it a site has no page cache (the live script settings carry no cache_options).
+export function pageCacheMetadata() {
+  return {
+    cache_options: { enabled: true },
+    exports: {
+      default: { type: 'worker', cache: { enabled: false } },
+      Pages: { type: 'worker', cache: { enabled: true } },
+    },
+  };
+}
+
 // 5. wp / b-dosql: upload the user Worker into the dispatch namespace. The
 // b-dosql code is in the uploaded bundle (modules), so there is NO build. PUT
 // replaces the script, so it is idempotent.
 export async function deployNamespaceScript(ctx, {
   ns, name, mainModule, modules, bindings = [], compatibilityDate, compatibilityFlags = [],
-  migrations, placement, assets,
+  migrations, placement, assets, pageCache = false,
 }) {
   let bound = bindings;
   const metadata = {
@@ -201,6 +217,7 @@ export async function deployNamespaceScript(ctx, {
   // Measured live 2026-11-20: a dispatched namespace user Worker with it runs in that region (SEA for
   // azure:westus2), and without it next to the visitor.
   if (placement) metadata.placement = placement;
+  if (pageCache) Object.assign(metadata, pageCacheMetadata());
   // #1036: packs under /_pf/ are static assets. The completion jwt comes from uploadDispatchAssets.
   // run_worker_first keeps the asset router from serving the packs (PHP source and compiled PHP).
   if (assets && assets.jwt) {
@@ -233,7 +250,7 @@ export async function deployNamespaceScript(ctx, {
 // applied tag is refused (412, 10079), and omitting it keeps the Durable Object data.
 export async function updateNamespaceScript(ctx, {
   ns, name, mainModule, modules, bindings = [], compatibilityDate, compatibilityFlags = [],
-  keepBindings, placement,
+  keepBindings, placement, pageCache = false,
 }) {
   const metadata = {
     main_module: mainModule,
@@ -243,6 +260,7 @@ export async function updateNamespaceScript(ctx, {
   };
   if (keepBindings && keepBindings.length) metadata.keep_bindings = keepBindings;
   if (placement) metadata.placement = placement;
+  if (pageCache) Object.assign(metadata, pageCacheMetadata());
   const form = buildScriptForm(metadata, modules);
   const r = await cfFetch(ctx.token, 'PUT',
     `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}`,

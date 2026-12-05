@@ -17,7 +17,7 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/a-cron.XXXXXX"); export PERSIST_TO=$STATE
 trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE"' EXIT
 EXTRA=""; [ "${A_CRON_OFF:-0}" = 1 ] && EXTRA=" A_CRON:off"
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_TEST_SCHEDULED=1 DEV_VARS="CRON_INTERVAL_MS:10000$EXTRA" ./run.sh _ping > /dev/null || { echo "a-cron: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "a-cron: /_install failed"; exit 1; }
+curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "a-cron: /_install failed"; exit 1; }
 B=$B SPIKE_TOKEN=$TOK ADMIN_PASSWORD=$PW python3 -I - <<'PY'
 import datetime, json, os, re, subprocess, sys, time, urllib.request
 sys.path.insert(0, os.path.join(os.getcwd(), "tests"))

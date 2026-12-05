@@ -70,12 +70,12 @@ if [ "${WARM_WP:-on}" = on ]; then
 	(
 		ready=0
 		for i in $(seq 1 120); do
-			[ "$(curl -s -o /dev/null -w '%{http_code}' -m 2 http://127.0.0.1/_fpm-ping)" = 200 ] && { ready=1; break; }
+			[ "$(curl -q -s -o /dev/null -w '%{http_code}' -m 2 http://127.0.0.1/_fpm-ping)" = 200 ] && { ready=1; break; }
 			sleep 0.5
 		done
 		[ "$ready" = 1 ] || { echo "c1-serve: warm: failed (no 200 from /_fpm-ping in 60 s)" >&2; exit 0; }
 		echo "c1-serve: warm: start"
-		w=$(curl -s -m 300 -w '\n%{http_code}' http://127.0.0.1:8081/_warm 2>/dev/null) || true
+		w=$(curl -q -s -m 300 -w '\n%{http_code}' http://127.0.0.1:8081/_warm 2>/dev/null) || true
 		code=${w##*$'\n'}
 		body=${w%$'\n'*}
 		case "$code:$body" in

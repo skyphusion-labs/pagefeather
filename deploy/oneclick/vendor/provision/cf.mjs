@@ -52,7 +52,23 @@ export async function assetContentHash(bytes, name) {
 // exists in a Worker and in node 22+. A string body is sent verbatim (the caller
 // pre-encoded it, e.g. a KV value); a FormData body is sent as-is (multipart
 // script upload); any other object body is JSON-encoded.
+// The token shape, checked BEFORE any request: printable ASCII with no space, after the edge white space that
+// fetch trims. A line feed, carriage return or NUL inside the value makes fetch throw an error that QUOTES the
+// whole Authorization value, so the value must never reach fetch. Used by cfFetch and by the onboard preflight.
+export const cfTokenShapeOk = (t) => typeof t === 'string' && /^[\x21-\x7e]+$/.test(t.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''));
+export const BAD_TOKEN_SHAPE = 'the Cloudflare API token is malformed (it must be printable ASCII, with no space or line break inside); check the value and set it again';
+
+// A short, safe label for an error: a system code (ECONNRESET), else the HTTP status, else a fixed word. It never
+// reads the message, so it cannot carry a header or a token.
+export function safeErrCode(e) {
+  const c = e && (e.netCode || e.code || (e.cause && e.cause.code));
+  if (typeof c === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(c)) return c;
+  if (e && Number.isInteger(e.status)) return `HTTP ${e.status}`;
+  return 'error';
+}
+
 export async function cfFetch(token, method, path, { body, headers, fetchImpl = fetch } = {}) {
+  if (!cfTokenShapeOk(token)) throw new Error(BAD_TOKEN_SHAPE);
   const h = { authorization: `Bearer ${token}`, ...(headers || {}) };
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   let payload;
@@ -64,7 +80,15 @@ export async function cfFetch(token, method, path, { body, headers, fetchImpl = 
     if (!h['content-type']) h['content-type'] = 'application/json';
     payload = JSON.stringify(body);
   }
-  const r = await fetchImpl(`${CF_API}${path}`, { method, headers: h, body: payload });
+  let r;
+  try { r = await fetchImpl(`${CF_API}${path}`, { method, headers: h, body: payload }); }
+  catch (e) {
+    // A fetch error can quote the request headers (the token): keep only a safe code, never the message.
+    const code = safeErrCode(e);
+    const err = new Error(`Cloudflare request failed (${code})`);
+    err.netCode = code;
+    throw err;
+  }
   const raw = await r.text();
   let json = null;
   try { json = raw ? JSON.parse(raw) : null; } catch { /* non-JSON response */ }

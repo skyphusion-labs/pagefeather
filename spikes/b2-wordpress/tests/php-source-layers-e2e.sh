@@ -37,12 +37,12 @@ arm() { # arm <name> <expect: source|none> [line to remove ...]
 	. ./port.sh; server_port || { echo "php-source-layers: FAIL: arm $name: no port recorded"; FAIL=1; return; }
 	local B=http://localhost:$PORT u out served=0
 	for u in "${SPELLINGS[@]}"; do
-		out=$(curl -s --path-as-is -o /dev/null -w '%{http_code} %{content_type}' --max-time 120 "$B$u")
+		out=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code} %{content_type}' --max-time 120 "$B$u")
 		case "$out" in "200 application/octet-stream"*) served=$((served + 1)); [ "$expect" = source ] || { echo "php-source-layers: FAIL: arm $name: GET $u sent a file ($out)"; FAIL=1; } ;; 200*) echo "php-source-layers: FAIL: arm $name: GET $u answered $out"; FAIL=1 ;; esac
 	done
 	if [ "$expect" = source ] && [ "$served" != "${#SPELLINGS[@]}" ]; then echo "php-source-layers: FAIL: arm $name (the control): only $served of ${#SPELLINGS[@]} spellings sent the file; the probe cannot see the weakness"; FAIL=1; fi
 	for u in /license.txt /wp-runtime.php; do
-		out=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
+		out=$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
 		[ "$out" = 200 ] || { echo "php-source-layers: FAIL: arm $name: control GET $u answered $out, not 200"; FAIL=1; }
 	done
 	echo "php-source-layers: arm $name: $served of ${#SPELLINGS[@]} spellings sent the file (expected: $([ "$expect" = source ] && echo all || echo 0))"

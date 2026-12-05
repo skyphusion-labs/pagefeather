@@ -196,6 +196,12 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
     return ud
 
 
+def run_markers(st, key):
+    """The markers already in R2 under this run name (HEAD must read 404 for each; anything else counts as present, fail
+    closed). A reused name reads the old run's `done` as the new run's (#1668, TM-BL1203 MUST 15)."""
+    return [m for m in MARKERS if st.head("%s/%s" % (key, m)) != 404]
+
+
 def _sh(s):
     return "'" + str(s).replace("'", "'\\''") + "'"
 
@@ -347,6 +353,12 @@ def main(argv):
         print("run must be letters, digits and dashes", file=sys.stderr); return 2
     st, d, key = _env_s3(), _state(run), "%s%s" % (PREFIX, run)
     if cmd == "create":
+        need = os.environ.get("BOX_RUN_MUST_CONTAIN", "")  # a sprint tag every run name must carry (TM-BL1203 MUST 3)
+        if need and need not in run:
+            print("run name %s does not contain %s (BOX_RUN_MUST_CONTAIN): refused" % (run, need), file=sys.stderr); return 2
+        used = run_markers(st, key)
+        if used:
+            print("run name %s was used before (markers present or unreadable: %s): pick a new name, nothing was created" % (run, " ".join(used)), file=sys.stderr); return 3
         if os.path.exists(os.path.join(d, "ids.json")):
             print("run %s already has an ids.json in %s: refused (a second create would lose the first box's ids and reuse its urls)" % (run, d), file=sys.stderr); return 2
         flags = argv[4:]

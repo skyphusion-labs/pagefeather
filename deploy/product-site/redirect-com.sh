@@ -22,7 +22,7 @@ WWW_NAME="www.${ZONE_NAME}"
 
 cf() {
   local m=$1 p=$2; shift 2
-  curl -s -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  curl -q -s -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
     -H 'content-type: application/json' -w '\n%{http_code}' "$API$p" "$@"
 }
 cf_ok() {

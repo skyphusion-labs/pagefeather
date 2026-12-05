@@ -71,15 +71,15 @@ PY
 api() { # api <mode>: start the stand-in; sets SRV and PORTN
   PORTN=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I "$T/api.py" "$PORTN" "$1" & SRV=$!
-  for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORTN/_state" && return 0; sleep 0.1; done
+  for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$PORTN/_state" && return 0; sleep 0.1; done
   return 1
 }
 red() { env -i PATH="$PATH" WFP_API="http://127.0.0.1:$PORTN" CLOUDFLARE_API_TOKEN=test OBS_READBACK_DELAYS=0 ROOT="$ROOT" OBSERVABILITY=1 bash -c ". '$O' && obs_redact pf-refusal-test" > "$T/red.out" 2>&1; }
 api good; red; rc=$?
-st=$(curl -s "http://127.0.0.1:$PORTN/_state"); kill "$SRV"; wait "$SRV" 2>/dev/null; SRV=
+st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); kill "$SRV"; wait "$SRV" 2>/dev/null; SRV=
 ok "a good redaction passes (rc $rc), on the ordinary-Worker path" "$([ $rc = 0 ] && grep -q '/workers/scripts/pf-refusal-test/settings' <<<"$st" && grep -q '"redact_query_string": true' <<<"$st" && echo 1 || echo 0)"
 api broken; red; rc=$?
-st=$(curl -s "http://127.0.0.1:$PORTN/_state"); kill "$SRV"; wait "$SRV" 2>/dev/null; SRV=
+st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); kill "$SRV"; wait "$SRV" 2>/dev/null; SRV=
 ok "a redaction that does not read back FAILS (rc $rc)" "$([ $rc != 0 ] && echo 1 || echo 0)"
 ok "  and it turns the logs OFF (fail closed: enabled false, read back)" "$(grep -q '"enabled": false' <<<"$st" && echo 1 || echo 0)"
 ok "  and says the site is deployed with its logs off" "$(grep -q 'logs are OFF' "$T/red.out" && echo 1 || echo 0)"

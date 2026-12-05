@@ -24,7 +24,7 @@ login_gate() {
 # admin_login_check <origin> <login> <password file> <work dir>
 admin_login_check() {
   local O=$1 LOGIN=$2 PW=$3 WORK=$4 gate token="" code
-  curl -s -m 120 "$O/wp-login.php" > "$WORK/login.page" || true
+  curl -q -s -m 120 "$O/wp-login.php" > "$WORK/login.page" || true
   gate=$(login_gate "$WORK/login.page")
   if [ "$gate" = real ]; then
     echo "  skip admin login: not checked (Turnstile gate on with a site key that cannot be passed from here)"
@@ -36,7 +36,7 @@ admin_login_check() {
   python3 -I -c 'import sys, urllib.parse; f = "log=" + urllib.parse.quote(sys.argv[1]) + "&pwd=" + urllib.parse.quote(open(sys.argv[2]).read().rstrip("\n")) + "&testcookie=1"
 if sys.argv[3]: f += "&cf-turnstile-response=" + urllib.parse.quote(sys.argv[3])
 print(f)' "$LOGIN" "$PW" "$token" > "$WORK/login.form"
-  code=$(curl -s -o /dev/null -D "$WORK/login.h" -m 120 -b "wordpress_test_cookie=WP+Cookie+check" --data-binary "@$WORK/login.form" -w '%{http_code}' "$O/wp-login.php")
+  code=$(curl -q -s -o /dev/null -D "$WORK/login.h" -m 120 -b "wordpress_test_cookie=WP+Cookie+check" --data-binary "@$WORK/login.form" -w '%{http_code}' "$O/wp-login.php")
   want "admin login (302)" "$code" 302
   want "admin login sets a logged-in cookie" "$(grep -ic '^set-cookie: wordpress_logged_in' "$WORK/login.h")" 1
 }

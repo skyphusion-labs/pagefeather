@@ -13,7 +13,11 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addSite, connectDatabase } from '../sites.mjs';
+import { addSite, connectDatabase, POST_CHECK } from '../sites.mjs';
+// pagefeather#1767: addSite runs the post-install check; these cases read the pack upload, not the check, so it gets a fetch that
+// answers nothing (the check reads red, no request leaves the test) and does not wait.
+POST_CHECK.waitMs = 0; POST_CHECK.settleMs = 0;
+const noSite = async () => { throw new Error('no network in this test'); };
 import { installBundle } from '../bundle.mjs';
 import { buildManifest, sha256Hex } from '../vendor/release/bundle-manifest.mjs';
 
@@ -197,7 +201,7 @@ function sitePut(cf, script) {
 
 await ok('a b-dosql one-click site renders the packs: OPCACHE_REMOTE, SITE_REMOTE, /_pf/* first, assets uploaded', async () => {
   const cf = fakeCloudflare();
-  const r = await addSite(envWith(dosqlFiles), { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+  const r = await addSite(envWith(dosqlFiles), { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   assert(r.ok, JSON.stringify(r));
   assert(!cf.calls.some((c) => c.unknown), `unknown ${JSON.stringify(cf.calls.filter((c) => c.unknown).map((c) => c.method + ' ' + c.path))}`);
   const site = sitePut(cf, 'site-blog');
@@ -220,7 +224,7 @@ await ok('OPCACHE_REMOTE=0 on a bundle that carries the pack index is refused (r
   const cf = fakeCloudflare();
   let msg = '';
   try {
-    await addSite(envWith(dosqlFiles, { OPCACHE_REMOTE: '0' }), { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+    await addSite(envWith(dosqlFiles, { OPCACHE_REMOTE: '0' }), { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   } catch (e) { msg = e.message; }
   assert(/cannot be turned off/.test(msg), `not refused: ${msg}`);
   assert(!cf.calls.some((c) => c.method === 'PUT' && /\/scripts\/site-blog$/.test(c.path)), 'the site script was uploaded');
@@ -231,7 +235,7 @@ await ok('SITE_REMOTE=0 on a bundle that carries the pack index is refused the s
   const cf = fakeCloudflare();
   let msg = '';
   try {
-    await addSite(envWith(dosqlFiles, { SITE_REMOTE: '0' }), { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+    await addSite(envWith(dosqlFiles, { SITE_REMOTE: '0' }), { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   } catch (e) { msg = e.message; }
   assert(/cannot be turned off/.test(msg), `not refused: ${msg}`);
   assert(!cf.calls.some((c) => c.method === 'PUT' && /\/scripts\/site-blog$/.test(c.path)), 'the site script was uploaded');
@@ -241,7 +245,7 @@ await ok('SITE_REMOTE=0 on a bundle that carries the pack index is refused the s
 await ok('OPCACHE_REMOTE=0 on a bundle with no pack index (the build opt-out) still adds the site', async () => {
   const cf = fakeCloudflare();
   const files = { 'bundles/b-dosql/v0.1.0/index.js': realMain };
-  const r = await addSite(envWith(files, { OPCACHE_REMOTE: '0', SITE_REMOTE: '0' }), { body: { name: 'plain' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+  const r = await addSite(envWith(files, { OPCACHE_REMOTE: '0', SITE_REMOTE: '0' }), { body: { name: 'plain' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   assert(r.ok, JSON.stringify(r));
   const site = sitePut(cf, 'site-plain');
   const vars = varsOf(site.metadata);
@@ -255,7 +259,7 @@ await ok('manifest.json names assetsIndexSha256 but the pack index is missing: r
   files['bundles/b-dosql/v0.1.0/manifest.json'] = new TextEncoder().encode(JSON.stringify({ assetsIndexSha256: 'a'.repeat(64) }));
   let msg = '';
   try {
-    await addSite(envWith(files), { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+    await addSite(envWith(files), { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   } catch (e) { msg = e.message; }
   assert(/remote-packs-index.json is missing/.test(msg), `not refused: ${msg}`);
   assert(!cf.calls.some((c) => c.method === 'PUT' && /\/scripts\/site-blog$/.test(c.path)), 'the site script was uploaded');
@@ -268,11 +272,11 @@ await ok('a re-add does not read the packs, so a bad index does not fail it', as
   const orig = b.get;
   b.get = async (key) => { reads.push(key); return orig(key); };
   const env = envWith(dosqlFiles, { BUNDLES: b });
-  const first = await addSite(env, { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+  const first = await addSite(env, { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   assert(first.ok && !first.existing, JSON.stringify(first));
   b.store.set('bundles/b-dosql/v0.1.0/remote-packs-index.json', new TextEncoder().encode('not-json'));
   reads.length = 0;
-  const second = await addSite(env, { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+  const second = await addSite(env, { body: { name: 'blog' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   assert(second.ok && second.existing === true && !second.password, JSON.stringify(second));
   const packReads = reads.filter((k) => k.endsWith('remote-packs-index.json') || k.includes('/assets/_pf/'));
   assert(packReads.length === 0, `packs were read on re-add: ${packReads.join(', ')}`);
@@ -281,7 +285,7 @@ await ok('a re-add does not read the packs, so a bad index does not fail it', as
 await ok('a bundle with no pack index (the opt-out build, and every older release) renders no packs', async () => {
   const cf = fakeCloudflare();
   const files = { 'bundles/b-dosql/v0.1.0/index.js': 'export default { fetch(){} }' };
-  const r = await addSite(envWith(files), { body: { name: 'plain' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+  const r = await addSite(envWith(files), { body: { name: 'plain' }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   assert(r.ok, JSON.stringify(r));
   const site = sitePut(cf, 'site-plain');
   const vars = varsOf(site.metadata);
@@ -296,7 +300,7 @@ await ok('an approach A one-click store renders the primed packs (OPCACHE_A inde
   // #1063: a new Hyperdrive store needs the database region, or addSite refuses before the packs render.
   const c = await connectDatabase(env, { body: { hyperdriveId: HD, provider: 'azure', region: 'azure:westus2' }, fetchImpl: cf.fetchImpl });
   assert(c.ok, JSON.stringify(c));
-  const r = await addSite(env, { body: { name: 'bigshop', tier: 'a', database: HD }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+  const r = await addSite(env, { body: { name: 'bigshop', tier: 'a', database: HD }, fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: noSite });
   assert(r.ok && r.tier === 'a', JSON.stringify(r));
   assert(!cf.calls.some((c) => c.unknown), `unknown ${JSON.stringify(cf.calls.filter((c) => c.unknown).map((c) => c.method + ' ' + c.path))}`);
   const site = sitePut(cf, 'site-bigshop');

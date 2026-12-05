@@ -14,8 +14,8 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/cron-idle.XXXXXX"); export PERSIST_TO=$STATE
 trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE"' EXIT
 EXTRA=""; [ "${IDLE_GATE_OFF:-0}" = 1 ] && EXTRA=" CRON_IDLE_GATE:off"
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="CRON_INTERVAL_MS:10000$EXTRA" ./run.sh _ping > /dev/null || { echo "cron-idle: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf -m 300 -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "cron-idle: /_install failed"; exit 1; }
-curl -s -m 60 -o /dev/null "$B/" # a real request arms the cron alarm
+curl -q -sf -m 300 -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "cron-idle: /_install failed"; exit 1; }
+curl -q -s -m 60 -o /dev/null "$B/" # a real request arms the cron alarm
 B=$B SPIKE_TOKEN=$TOK ADMIN_PASSWORD=$PW python3 -I - <<'PY'
 import datetime, json, os, re, sys, time
 sys.path.insert(0, os.path.join(os.getcwd(), "tests"))

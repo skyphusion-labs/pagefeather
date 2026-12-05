@@ -393,8 +393,20 @@ class Site(BaseHTTPRequestHandler):
             st.setdefault("media_deleted", []).append(route)
             return self._json(200, {"deleted": True})
         if route == "/wp/v2/media" and method == "POST":
-            st.setdefault("media_posted", []).append(self.headers.get("Content-Disposition") or "")
-            return self._json(201, {"id": 99, "source_url": "http://127.0.0.1/wp-content/uploads/x.png"})
+            disp = self.headers.get("Content-Disposition") or ""
+            st.setdefault("media_posted", []).append(disp)
+            mf = st.get("media_fail")  # #1664: the first `times` uploads fail with these headers (times None = every upload)
+            if mf and (mf["times"] is None or len(st["media_posted"]) <= mf["times"]):
+                body = b'{"code":"internal_server_error"}'
+                self.send_response(500)
+                for hk, hv in mf["headers"].items():
+                    self.send_header(hk, hv)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            fn = re.search(r'filename="([^"]+)"', disp)
+            return self._json(201, {"id": 99, "source_url": "http://127.0.0.1/wp-content/uploads/%s" % (fn.group(1) if fn else "x.png")})
         if route == "/wp/v2/plugins":
             gb = st.get("gb", {})
             return self._json(200, [{"plugin": pid, "status": "active"} for pid in PLUGINS] + [{"plugin": k, "status": v} for k, v in gb.items()])
@@ -438,7 +450,7 @@ def run_email_editor_seed(extra_env=None, **flags):
     out = os.path.join(os.environ.get("TMPDIR", "/tmp"), "seed-email-%d" % os.getpid())
     stub = "http://127.0.0.1:%d" % srv.server_address[1]
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "B": stub, "ADMIN_PASSWORD": "x",
-           "SEED_GH_API": stub + "/gh-api", "SEED_GH_RAW": stub + "/gh-raw"}
+           "SEED_GH_API": stub + "/gh-api", "SEED_GH_RAW": stub + "/gh-raw", "SEED_RETRY_BACKOFF": "0"}
     env.update(extra_env or {})
     p = subprocess.run([sys.executable, "-I", SEED, out], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
     srv.shutdown()
@@ -724,6 +736,31 @@ check("#1658: a 500 reset keeps status, x-write-loss, x-sql-failure, x-pf-call a
       and "internal_server_error" in ev[0].get("body", "") and 0 < len(ev[0]["body"]) <= 300
       and sr.get("status") == 500 and sr.get("x-pf-call") == fail["headers"]["x-pf-call"],
       (ev, sr))
+# #1664: a write answered x-write-loss: rolled-back is retried (2 retries at most); every other loss STOPs at once
+RB = {"x-write-loss": "rolled-back", "x-pf-call": "641e3f81-5787-458b-922b-b1e6e7a29c67"}
+UPCHK = "image image-02.png uploads under its own stem"
+def retry_run(times, headers):
+    p, state, report = run_email_editor_seed({"SEED_RETRY_BACKOFF": "0"}, missing_files=["image-02-150x150.png"], media_fail={"times": times, "headers": headers})
+    evs = [json.loads(l.split(" ", 2)[2]) for l in (p.stdout or "").splitlines() if l.startswith("@event seed-retry ")]
+    ups = [d for d in state.get("media_posted", []) if "image-02.png" in d]
+    return p, evs, ups, ((report or {}).get("checks") or {}).get(UPCHK)
+p, evs, ups, chk = retry_run(1, RB)
+check("#1664: rolled-back once then 201: one retry event naming step, attempt, status, x-pf-call and x-write-loss; the upload passes",
+      len(ups) == 2 and len(evs) == 1 and evs[0].get("attempt") == 1 and evs[0].get("status") == 500 and evs[0].get("x-write-loss") == "rolled-back"
+      and evs[0].get("x-pf-call") == RB["x-pf-call"] and "image-02.png" in evs[0].get("step", "") and (chk is None or chk.get("ok") is True)
+      and "image-02" not in " ".join((json.loads(l.split(" ", 2)[2]).get("name", "") for l in (p.stdout or "").splitlines() if l.startswith("@event check ") and '"ok": false' in l)),
+      (len(ups), evs, chk, p.stdout[-400:]))
+p, evs, ups, chk = retry_run(None, RB)
+check("#1664: always rolled-back: 3 attempts (2 retries), 2 retry events, then the step STOPs the seed (exit 1)",
+      len(ups) == 3 and len(evs) == 2 and [e["attempt"] for e in evs] == [1, 2] and chk is not None and chk.get("ok") is False and p.returncode == 1,
+      (len(ups), evs, chk, p.returncode))
+for label, hdrs in (("another x-write-loss value", {"x-write-loss": "3", "x-pf-call": "aaaa"}),
+                    ("x-sql-failure", {"x-sql-failure": "disk I/O error", "x-pf-call": "aaaa"}),
+                    ("x-sql-failure beside rolled-back", {"x-write-loss": "rolled-back", "x-sql-failure": "disk I/O error"}),
+                    ("a plain 500, no loss header", {"x-pf-call": "aaaa"})):
+    p, evs, ups, chk = retry_run(None, hdrs)
+    check("#1664: %s: one attempt, no retry event, the step STOPs" % label,
+          len(ups) == 1 and not evs and chk is not None and chk.get("ok") is False and p.returncode == 1, (len(ups), evs, chk, p.returncode))
 p, state, report = run_email_editor_seed({"SEED_RESET_STORE": "1", "SEED_ALLOW_LOCAL": "1"}, no_marker=True)
 check("SEED_RESET_STORE on a local site without the marker: refused (2), no reset",
       p.returncode == 2 and "/wc-cleanup/v1/reset" not in [r for _m, r in state.get("routes", [])] and "needs the throwaway marker" in (p.stdout + p.stderr), (p.returncode, (p.stdout + p.stderr)[-200:]))

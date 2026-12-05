@@ -197,7 +197,7 @@ python3 -I "$T/api.py" "$PORTN" "$STUB_STATE" "$STUB_MODE" "$STUB_PATHS" "$V_PAT
 SRV=$!
 api_up=0
 for _ in $(seq 1 50); do
-  curl -sf -o /dev/null "http://127.0.0.1:$PORTN/_state" && api_up=1 && break
+  curl -q -sf -o /dev/null "http://127.0.0.1:$PORTN/_state" && api_up=1 && break
   sleep 0.1
 done
 

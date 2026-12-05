@@ -1,5 +1,7 @@
 // Spike B2: WordPress in a Worker, database on D1.
 import { sqlImport } from './sql-import.js';
+import { refuseOp, isDeployOwned } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
+import { sqlImportRefusal, serveSqlImport } from './sqlimport-route.mjs';
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from './r2-reserve.mjs';
 import { sender, replyTo, deliverableRecipients, bindingAddress, precheckRecipients } from './mail-from.mjs';
 import { collapsedSlashRedirect } from './slash-path.mjs';
@@ -62,6 +64,7 @@ import { createArena } from './inflate-arena.mjs';
 import { headroomStream } from './headroom.mjs';
 import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
+import { createVersionsGuard } from './versions-guard.mjs';
 import { createUndoLog } from './undo-log.mjs';
 import { createRetirer } from './runtime-drop.mjs';
 import { gateSettings, decide, BootRefused, bootRefusedResponse, createGateClock, withBootRefusal } from './boot-gate.mjs'; // #598
@@ -257,6 +260,8 @@ function ocStore(k, v, exp) {
 	for (const kk of objectCache.keys()) { if (objectCacheBytes <= objectCacheCap) break; objectCacheDrop(kk); }
 	return true;
 }
+// #1720: the versions read's own verdict (versions-guard.mjs): per isolate, a missing table skips the read for a short time.
+const versionsGuard = createVersionsGuard();
 // #734: a missing versions table is logged once per isolate (m: ocv), so deploy/doctor can warn.
 let ocvMissLogged = false;
 async function objectCacheOp(op) {
@@ -1963,11 +1968,14 @@ async function handleMessage(raw, epoch = runEpoch) {
 		const t = Date.now();
 		stats.calls++;
 		if (m.mysql !== undefined) countTable(String(m.mysql));
-		const reply = await dbHandler.query(ENV, m);
+		const sql = String(m.mysql !== undefined ? m.mysql : '(binary SQL)');
+		// #1720: the versions read, with no versions table (1146 on that statement only), is not a failed statement.
+		const verdict = await versionsGuard.run(sql, tablePrefix(ENV), () => dbHandler.query(ENV, m));
+		const reply = verdict.reply;
 		stats.ms += Date.now() - t;
 		if (qtrace && m.mysql !== undefined) qtrace.add(String(m.mysql), Date.now() - t, typeof m.c === 'string' ? m.c : undefined);
-		const sql = String(m.mysql !== undefined ? m.mysql : '(binary SQL)');
-		if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
+		if (verdict.noTable) stats.log.push('ocv no versions table (' + (verdict.skipped ? 'read skipped' : 'probe') + '): options stay per request');
+		else if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
 		else {
 			noteFailure({ sql: sql.slice(0, 400), error: reply.error });
 			stats.log.push('ERR ' + sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + String(reply.error).slice(0, 120));
@@ -2678,6 +2686,9 @@ async function r2op(op) {
 
 async function r2opInner(op) {
 	try {
+		// #1729: _build/ is written by the deploy tool only; a write, copy target, move source or delete there is refused.
+		const refused = refuseOp(op);
+		if (refused) return refused;
 		const B = ENV.MEDIA;
 		if (op.op === 'get') {
 			const o = await B.get(op.key, op.length ? { range: { offset: op.offset || 0, length: op.length } } : undefined);
@@ -2780,7 +2791,13 @@ async function r2RecordIfNew(B, key) {
 async function deleteFrameR2(req, keys) {
 	if (!keys || !keys.length) return true;
 	let failed = 0;
+	let skipped = 0;
 	for (const k of keys) {
+		// The list comes from _wp_frame_r2, a table in the SQLite site statements run on: never delete a deploy-owned key.
+		if (isDeployOwned(k)) {
+			skipped++;
+			continue;
+		}
 		try {
 			await releaseReservedKey(k);
 			await ENV.MEDIA.delete(k);
@@ -2788,7 +2805,7 @@ async function deleteFrameR2(req, keys) {
 			failed++;
 		}
 	}
-	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: keys.length - failed, failed }));
+	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: keys.length - failed - skipped, failed, skipped }));
 	if (!failed && undoLog && sqlDb) undoLog.r2Forget(sqlDb, req);
 	return failed === 0;
 }
@@ -4085,10 +4102,8 @@ export class PhpRuntime extends DurableObject {
 		// updates through this route are unavailable there too. No client (b-dosql,
 		// SQLite in the object): sqlImport answers 404, as before. The token was checked
 		// above; sqlImport checks it again. The prefix rule is unchanged.
-		if (url.pathname === '/_sqlimport' && env.PHP_IN_DO === 'on' && env.DB_IN_DO !== 'on' && !(req.method === 'GET' && url.searchParams.get('grants') === '1')) {
-			return new Response('bulk MySQL import through /_sqlimport is unavailable on this approach A deployment; use a MySQL client connected directly to the provider database. See deploy/import/README.md#approach-a-on-wfp', { status: 409, headers: { 'cache-control': 'no-store' } });
-		}
-		if (url.pathname === '/_sqlimport') return sqlImport(req, env, url, dbHandler);
+		// The token was checked above (spikeOk), so the refusal cannot be probed by a stranger.
+		if (url.pathname === '/_sqlimport') return sqlImportRefusal(env, url, req.method) || sqlImport(req, env, url, dbHandler);
 		// Spike: the URL the object got, and the origin it uses.
 		if (url.pathname === '/_origin') return Response.json({ objectUrl: raw.url, publicOrigin: origin, used: url.href });
 		// The purge state of this object (issue #78): pending, last sent, the last 20 sends, the next alarm.
@@ -4918,7 +4933,10 @@ const site = {
 			if (env.PHP_IN_DO === 'on') {
 				return env.PHP_RUNTIME ? toPhpObject(req, env, url, ctx) : new Response('PHP_IN_DO=on needs the PHP_RUNTIME Durable Object binding', { status: 500 });
 			}
-			return sqlImport(req, env, url, dbHandler);
+			// #1478, #1498 (sqlimport-route.mjs): replace=1 is refused with a 409 (keyed on the HYPERDRIVE binding a real
+			// kind a site has, not on PHP_IN_DO); the import runs under the PHP lock (withPhp's withDbRun), on a
+			// connection of its own that ends with the request.
+			return serveSqlImport(req, env, url, dbHandler, (fn) => withPhp(fn, { tag: 'sqlimport' }), sqlImport);
 		}
 		// The cache versions table and its triggers (#296 (2), cache-versions.mjs): approach A only.
 		// op=status (default), install (all or nothing; versioned false when the provider cannot make
@@ -4931,6 +4949,7 @@ const site = {
 			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
 			const q = (sql) => dbHandler.query(env, { mysql: sql });
 			const out = await withPhp(() => cacheVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
+			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
 			return Response.json(out, { status: out.ok ? 200 : 500 });
 		}
 		// The page version counter and its triggers (#296 step 1, page-versions.mjs): approach A only.
@@ -5778,6 +5797,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			out.set('x-d1-calls', String(d.calls));
 			out.set('x-d1-ms', String(d.ms));
 			out.set('x-d1-failures', String(d.failures.length));
+			if (versionsGuard.absent()) out.set('x-oc-versions', 'no-table'); // #1720: the operator still sees it; it is not a failure
 			if (d.failures.length && spikeOk && env.SPIKE_TOKEN) out.set('x-d1-first-failure', (d.failures[0].error + ' | ' + d.failures[0].sql).replace(/[^\x20-\x7e]/g, ' ').slice(0, 600));
 			out.set('x-php-ms', String(Date.now() - t0)); // #716: wall time at I/O points, not CPU (as phpMs)
 			out.set('x-boot', booted ? '1' : '0');

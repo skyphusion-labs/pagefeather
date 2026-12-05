@@ -108,7 +108,7 @@ list "$SRC" nul > "$W/list" 2> "$W/skipped"
 n=$(( $(tr -cd '\0' < "$W/list" | wc -c) / 4 ))
 echo "media: $n files to check ($(tr -d '#' < "$W/skipped" | xargs))"
 
-s3() { curl -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:auto:s3" "$@"; }
+s3() { curl -q -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:auto:s3" "$@"; }
 tries=0
 while :; do
   code=$(s3 -o /dev/null -w '%{http_code}' "$EP/$B?list-type=2&max-keys=1")
@@ -122,7 +122,7 @@ done
 # One file: HEAD, then PUT if it is missing (404) or has another size.
 one() {
   local key=$1 path=$2 ctype=$3 size=$4 have hc code t0=$SECONDS refreshed=""
-  s3() { curl -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:auto:s3" "$@"; }
+  s3() { curl -q -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:auto:s3" "$@"; }
   while :; do
     have=$(s3 -I -o /dev/null -w '%{http_code} %header{content-length}' "$EP/$B/$key" 2>/dev/null) || have="000 -"
     hc=${have%% *}

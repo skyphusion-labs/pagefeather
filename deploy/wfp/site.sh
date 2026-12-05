@@ -183,6 +183,14 @@ elif [ "$cmd" = down ]; then
   log "site $s: search index (after the user Worker that binds it)"
   remove_search_index "$s" || exit 1
 
+  # #1319: the Hyperdrive config wp-wfp-<name>, after the user Worker that binds it, on EVERY down: by its name, so a
+  # config left by a failed kind a add (no workspace, no recorded kind) goes too, and (#1721) by the id the workspace
+  # records, which is the only place an ADOPTED config's id is kept. So it goes BEFORE the workspace: were the delete to
+  # fail after the workspace was gone, a second remove could no longer find an adopted config (N6). The workspace holds
+  # the id as a variable only, no Hyperdrive resource, so nothing in it needs the config to exist.
+  log "site $s: Hyperdrive config $(hd_name "$s") (and the config the workspace records), before the workspace"
+  hd_delete "$s" || { echo "site $s: the Hyperdrive config was NOT removed and the workspace is still there, so run site remove $s again (it reads the recorded id)" >&2; exit 1; }
+
   log "site $s: media bucket emptied, then the workspace destroyed"
   # A down never creates: no workspace means no data plane to remove.
   tfr site init -input=false >/dev/null
@@ -197,12 +205,10 @@ elif [ "$cmd" = down ]; then
   fi
   gone "site map entry $HOST" "/storage/kv/namespaces/$KV_ID/values/$HOST"
   gone "bucket $(media_bucket "$s")" "/r2/buckets/$(media_bucket "$s")"
-  # #1319: the Hyperdrive config wp-wfp-<name>, after the user Worker that binds it and the workspace, on EVERY down:
-  # by its name, so a config left by a failed kind a add (no workspace, no recorded kind) goes too. The object cache
-  # namespace went with the workspace; read back by its title. A b-dosql site has neither and reads "none".
+  # #1319: the object cache namespace went with the workspace; read back by its title. A b-dosql site has none and reads
+  # "none". (The Hyperdrive config is deleted BEFORE the workspace: see above.)
   {
-    log "site $s: Hyperdrive config $(hd_name "$s") and object cache namespace $(oc_kv_title "$s")"
-    hd_delete "$s" || exit 1
+    log "site $s: object cache namespace $(oc_kv_title "$s")"
     case "$(oc_kv_state "$s")" in
       no) echo "  object cache namespace $(oc_kv_title "$s"): none (read back)" ;;
       *) echo "  object cache namespace $(oc_kv_title "$s") is NOT known to be gone: stopping" >&2; exit 1 ;;

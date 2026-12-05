@@ -49,7 +49,7 @@ r2_cfg_write() {
   } > "$W/curl.cfg"
   chmod 600 "$W/curl.cfg"
 }
-s3() { r2_cfg_write; curl -sS -K "$W/curl.cfg" --aws-sigv4 "aws:amz:auto:s3" "$@"; }
+s3() { r2_cfg_write; curl -q -sS -K "$W/curl.cfg" --aws-sigv4 "aws:amz:auto:s3" "$@"; }
 urlenc() { python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
 keyenc() { python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$1"; }
 

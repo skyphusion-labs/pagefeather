@@ -68,7 +68,7 @@ pf_print_serving_version() {
   # pipefail stays inside the subshell, so a curl failure is not python's exit.
   vid=$(
     set -o pipefail
-    curl -sf --max-time 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+    curl -q -sf --max-time 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
       "$base/workers/scripts/$NAME/deployments" | python3 -I -c '
 import json, sys
 try:
