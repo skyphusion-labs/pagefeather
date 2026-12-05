@@ -36,8 +36,14 @@ mutate registry-secret-wrong-name '"name": "SPIKE_TOKEN"' '"name": "WP_SALT"'
 mutate registry-no-read-back '      [ "$code" = 200 ] && break' '      break'
 mutate registry-no-script-check 'if sc != "site-" + sys.argv[1] or not re.fullmatch' 'if not re.fullmatch'
 mutate registry-cred-dir-without-host '}/pagefeather/sites}/$HOST' '}/pagefeather/sites/$HOST}'
-mutate registry-stale-file-mode 'os.fchmod(fd, 0o600)
-os.write(fd, v.encode())' 'os.write(fd, v.encode())'
+mutate registry-stale-file-mode 'try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+os.fchmod(fd, 0o600)
+os.write(fd, v.encode())' 'fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, v.encode())'
 
 echo "sample-store-sources-mutate: $fails failing"
 exit $((fails > 0))
