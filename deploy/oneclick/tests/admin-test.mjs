@@ -453,10 +453,19 @@ await ok('an unexpected error with a secret-looking string never reaches the res
     const { value: res, lines } = await capture(() => handle(req, env, access(), { fetchImpl: leakyFetch, dispatcherSource: DISPATCHER_SRC }));
     const body = await res.text();
     const where = `${req.method} ${new URL(req.url).pathname}`;
+    const viaCf = where !== 'POST /api/bundle';
     assert(!body.includes(SECRET) && !body.includes('upstream said'), `${where}: the error text is in the body`);
     const ref = (body.match(/reference ([0-9a-f]{12})/) || [])[1];
     assert(ref, `${where}: no reference in the body: ${body.slice(0, 200)}`);
-    assert(lines.some((l) => l.includes(ref) && l.includes(SECRET)), `${where}: the log does not carry the reference and the real error`);
+    // Every path logs the reference. A path whose error goes through cfFetch logs only its safe message, never the secret.
+    // The release download (/api/bundle) is not a Cloudflare call, so its real error is still logged.
+    assert(lines.some((l) => l.includes(ref)), `${where}: the log does not carry the reference`);
+    if (viaCf) {
+      assert(!lines.some((l) => l.includes(SECRET)), `${where}: the secret reached the log`);
+      assert(lines.some((l) => l.includes(ref) && l.includes('Cloudflare request failed')), `${where}: the log does not carry the reference and the safe error`);
+    } else {
+      assert(lines.some((l) => l.includes(ref) && l.includes(SECRET)), `${where}: the log does not carry the reference and the real error`);
+    }
   }
 });
 
