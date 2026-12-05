@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createVersionsGuard, versionsReadSql, isVersionsRead, isNoTable, NO_TABLE_TTL_MS } from '../versions-guard.mjs';
+import { createVersionsGuard, versionsReadSql, isVersionsRead, isNoTable, NO_TABLE_TTL_MS, HINT_SQL_MODES } from '../versions-guard.mjs';
+import { ALLOWED_SQL_MODES, WP_SQL_MODE } from '../../../deploy/provision/provider-caps.mjs';
 
 const P = 'wp_';
 function fakeDb({ tables = ['wp_options'], versionsRows = [['options', '3']], override = null } = {}) {
@@ -157,4 +158,61 @@ test('index.js wiring: the statement path counts a failure only when the guard s
 	assert.match(src, /if \(op !== 'status'\) versionsGuard\.reset\(\)/);
 	assert.match(src, /versionsGuard\.absent\(\)\) out\.set\('x-oc-versions', 'no-table'\)/);
 	assert.doesNotMatch(src, /dbHandler\.query\(ENV, m\);\n\t\tstats\.ms/, 'the raw query call is gone from the statement path');
+});
+
+// ---- #1720 reopened: the read as PHP sends it when HYPERDRIVE_SQL_MODE is set (php/hyperdrive-sql-mode.php skyphusion_hd_hint) ----
+const hinted = (mode, prefix = P) => `SELECT /*+ SET_VAR(sql_mode='${mode}') */ grp, v FROM ${prefix}skyph_cache_versions`;
+
+test('the hinted versions read (the WordPress mode) is the versions read, and a missing table is not a failure', async () => {
+	assert.equal(isVersionsRead(hinted(WP_SQL_MODE), P), true);
+	const db = fakeDb({ tables: ['wp_options'] });
+	const g = createVersionsGuard();
+	const sql = hinted(WP_SQL_MODE);
+	for (let i = 0; i < 4; i++) {
+		const v = await g.run(sql, P, () => db.q(sql));
+		assert.equal(v.versions, true, `read ${i}`);
+		assert.equal(v.failed, false, `read ${i}: x-d1-failures stays 0`);
+		assert.deepEqual(v.reply.rows || [], [], `read ${i}: no version row`);
+	}
+	assert.equal(db.hits.length, 1, 'the table is read once, then skipped');
+	assert.equal(g.absent(), true);
+});
+
+test('the hinted read stays narrow: a mode outside the list, extra text, another table or another shape is a failed statement', async () => {
+	const no = [
+		hinted('NO_BACKSLASH_ESCAPES'), hinted('ANSI_QUOTES'), hinted('ERROR_FOR_DIVISION_BY_ZERO,PIPES_AS_CONCAT'),
+		hinted(''), hinted('ERROR_FOR_DIVISION_BY_ZERO,'), hinted('error_for_division_by_zero'), hinted("NO_ENGINE_SUBSTITUTION') */ UNION SELECT 1 /*"),
+		hinted(WP_SQL_MODE) + ' WHERE 1=1', hinted(WP_SQL_MODE) + '; DROP TABLE x', hinted(WP_SQL_MODE, 'wp_other_'),
+		hinted(WP_SQL_MODE).replace('SELECT', 'select'), hinted(WP_SQL_MODE).replace('SET_VAR', 'SET_VAR '),
+		hinted(WP_SQL_MODE).replace('grp, v', 'grp,v'), hinted(WP_SQL_MODE).replace('/*+', '/*'),
+		`/*+ SET_VAR(sql_mode='${WP_SQL_MODE}') */ ` + versionsReadSql(P), hinted(WP_SQL_MODE).replace('grp, v FROM', 'grp, v, x FROM'),
+	];
+	for (const sql of no) assert.equal(isVersionsRead(sql, P), false, sql);
+	// a hinted statement that is NOT the versions read: a missing wp_options is still a failed statement
+	const db = fakeDb({ tables: [] });
+	const g = createVersionsGuard();
+	const other = `SELECT /*+ SET_VAR(sql_mode='${WP_SQL_MODE}') */ option_value FROM wp_options`;
+	const v = await g.run(other, P, () => db.q(other));
+	assert.equal(v.versions, false); assert.equal(v.failed, true);
+	// the prefix is part of the match
+	assert.equal(isVersionsRead(hinted(WP_SQL_MODE, 'wp_a_'), 'wp_a_'), true);
+	assert.equal(isVersionsRead(hinted(WP_SQL_MODE, 'wp_a_'), P), false);
+});
+
+test('any other error on the hinted read still counts as a failed statement', async () => {
+	const g = createVersionsGuard();
+	const sql = hinted(WP_SQL_MODE);
+	const v = await g.run(sql, P, async () => ({ ok: false, errno: null, error: 'timeout' }));
+	assert.equal(v.versions, true); assert.equal(v.failed, true);
+});
+
+test('the mode allowlist here is the one in provider-caps.mjs (no drift), and the WordPress mode is on it', () => {
+	assert.deepEqual([...HINT_SQL_MODES].sort(), [...ALLOWED_SQL_MODES].sort());
+	assert.ok(WP_SQL_MODE.split(',').every((m) => HINT_SQL_MODES.includes(m)));
+});
+
+test('the hint form is the one the PHP adds (php/hyperdrive-sql-mode.php)', () => {
+	const php = readFileSync(new URL('../php/hyperdrive-sql-mode.php', import.meta.url), 'utf8');
+	assert.ok(php.includes(`$set = "SET_VAR(sql_mode='" . $mode . "')";`), 'the SET_VAR text moved');
+	assert.ok(php.includes(`$head . ' /*+ ' . $set . ' */' . $rest`), 'the hint placement moved');
 });
