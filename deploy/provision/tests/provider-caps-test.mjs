@@ -92,9 +92,24 @@ ok('cli.mjs passes provider into aBindings', /provider: parsed\.provider \|\| en
 
 // #1722: a provider from the Hyperdrive origin host, and the stated/host cross-check
 ok('1722: x.connect.psdb.cloud is planetscale', providerFromHost('aws-us-east-1-1.connect.psdb.cloud') === 'planetscale');
-for (const h of ['connect.psdb.cloud', '.connect.psdb.cloud', 'evil-psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud', 'A.connect.psdb.cloud', 'a.connect.psdb.cloud.example.com', 'A.CONNECT.PSDB.CLOUD', 'a.connect.psdb.cloud ', 'a.connect.psdb.cloud\n', '', null, undefined, 5, ['a.connect.psdb.cloud'], 'a'.repeat(300) + '.connect.psdb.cloud']) {
+for (const h of ['connect.psdb.cloud', '.connect.psdb.cloud', 'evil-psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud', 'a.connect.psdb.cloud.example.com', 'a.connect.psdb.cloud..', 'a.connect.psdb.cloud/x', 'a b.connect.psdb.cloud', 'a\nb.connect.psdb.cloud', 'a.connect.psdb.cloud\u0000', '', null, undefined, 5, ['a.connect.psdb.cloud'], 'a'.repeat(300) + '.connect.psdb.cloud']) {
   ok(`1722: host ${JSON.stringify(h)} is not a provider host`, providerFromHost(h) === null);
 }
+// #1753: a capital, one trailing dot, or white space around the host is still a PlanetScale host (and the cross-check applies)
+for (const h of ['US-EAST.connect.psdb.cloud', 'us-east.connect.psdb.cloud.', ' us-east.connect.psdb.cloud ', 'A.CONNECT.PSDB.CLOUD', 'a.connect.psdb.cloud\n', '\tUs-East.Connect.PSDB.cloud.\n']) {
+  ok(`1753: host ${JSON.stringify(h)} is planetscale`, providerFromHost(h) === 'planetscale');
+  ok(`1753: host ${JSON.stringify(h)}: stated azure is refused, nothing stated resolves`, throws(() => resolveProvider('azure', h)) && resolveProvider(undefined, h) === 'planetscale');
+}
+const MALFORMED_HOSTS = ['ｕs-east.connect.psdb.cloud', 'us-east。connect。psdb。cloud', 'us-east．connect．psdb．cloud', 'us-east.connect.psdb.cloud​', 'us-east.connect.psdb.cloud..', 'us-east.connect.psdb.cloud. .', 'us-east.connect.psdb.cloud .', 'us-east .connect.psdb.cloud', 'us-east\t.connect.psdb.cloud', 'us-east.connect.psdb.cloud\u0000', 'us-east\u0000.connect.psdb.cloud', 'us-east.connect.psdb.cloud:3306', 'us-east%2Econnect.psdb.cloud', 'us-east.connect.psdb.cloud%20', 'mysql://us-east.connect.psdb.cloud', 'u@us-east.connect.psdb.cloud', '[us-east.connect.psdb.cloud]', 'us-east.connect.psdb.cloud\u0085', 'us_east.connect.psdb.cloud', 'a'.repeat(300) + '.connect.psdb.cloud', '.connect.psdb.cloud', 'us-east..connect.psdb.cloud'];
+// #1753: a malformed host is REFUSED, never read as "not known" (every stated provider, and nothing stated)
+for (const h of MALFORMED_HOSTS) {
+  const label = JSON.stringify(h.length > 60 ? h.slice(0, 20) + '...' + h.length : h);
+  ok(`1753: malformed host ${label} is refused: stated azure, vultr, external, planetscale and nothing stated`,
+    ['azure', 'vultr', 'external', 'planetscale', undefined, '', null].every((st) => throws(() => resolveProvider(st, h))));
+}
+ok('1753: 300 spaces after a plain PlanetScale host are trimmed: planetscale (length is judged after the trim)', providerFromHost('us-east.connect.psdb.cloud' + ' '.repeat(300)) === 'planetscale' && throws(() => resolveProvider('azure', 'us-east.connect.psdb.cloud' + ' '.repeat(300))));
+ok('1753: the refusal text holds no host', (() => { try { resolveProvider('azure', 'secret-host\u200b.example.com'); } catch (e) { return !/secret|example/.test(e.message) && /not in plain form/.test(e.message); } return false; })());
+ok('1753: an empty or non-string host is "not known", not a refusal', resolveProvider(undefined, '') === undefined && resolveProvider('azure', '') === 'azure' && resolveProvider(undefined, undefined) === undefined && resolveProvider('azure', null) === 'azure' && resolveProvider(undefined, 5) === undefined);
 const PSH = 'x.connect.psdb.cloud';
 ok('1722: resolve: nothing stated, PlanetScale host -> planetscale', resolveProvider(undefined, PSH) === 'planetscale' && resolveProvider('', PSH) === 'planetscale' && resolveProvider(null, PSH) === 'planetscale');
 ok('1722: resolve: nothing stated, unknown host -> undefined', resolveProvider(undefined, 'db.example.com') === undefined);

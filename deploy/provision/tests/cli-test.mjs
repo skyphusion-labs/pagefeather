@@ -54,8 +54,18 @@ ok('a custom WP_HOSTNAME WITH a SaaS zone is the core path', operatorSiteRefusal
   ok('1722: --provider azure on a PlanetScale host is refused, no host in the text', /disagrees/.test(d1 || '') && !(d1 || '').includes('psdb'));
   ok('1722: HYPERDRIVE_PROVIDER azure on a PlanetScale host is refused', /disagrees/.test(await rej(() => resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: 'azure' })) || ''));
   ok('1722: --provider planetscale on a non-PlanetScale host is refused', /disagrees/.test(await rej(() => resolveCliProvider(ctxFor('db.example.com'), parsed({ provider: 'planetscale' }), {})) || ''));
-  for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'x.CONNECT.PSDB.CLOUD', 'a-connect.psdb.cloud', 'A.connect.psdb.cloud']) {
+  for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'a-connect.psdb.cloud']) {
     ok(`1722: look-alike host ${JSON.stringify(h)} is not PlanetScale`, await resolveCliProvider(ctxFor(h), parsed(), {}) === undefined);
+  }
+  for (const h of ['x.CONNECT.PSDB.CLOUD', 'A.connect.psdb.cloud', 'x.connect.psdb.cloud.', ' x.connect.psdb.cloud ']) {
+    ok(`1753: host ${JSON.stringify(h)} is PlanetScale`, await resolveCliProvider(ctxFor(h), parsed(), {}) === 'planetscale');
+    ok(`1753: --provider azure on host ${JSON.stringify(h)} is refused`, /disagrees/.test(await rej(() => resolveCliProvider(ctxFor(h), parsed({ provider: 'azure' }), {})) || ''));
+  }
+  for (const h of ['ｕs-east.connect.psdb.cloud', 'us-east。connect。psdb。cloud', 'us-east．connect．psdb．cloud', 'us-east.connect.psdb.cloud​', 'us-east.connect.psdb.cloud..', 'us-east.connect.psdb.cloud. .', 'us-east.connect.psdb.cloud .', 'us-east .connect.psdb.cloud', 'us-east\t.connect.psdb.cloud', 'us-east.connect.psdb.cloud\u0000', 'us-east\u0000.connect.psdb.cloud', 'us-east.connect.psdb.cloud:3306', 'us-east%2Econnect.psdb.cloud', 'us-east.connect.psdb.cloud%20', 'mysql://us-east.connect.psdb.cloud', 'u@us-east.connect.psdb.cloud', '[us-east.connect.psdb.cloud]', 'us-east.connect.psdb.cloud\u0085', 'us_east.connect.psdb.cloud', 'a'.repeat(300) + '.connect.psdb.cloud', '.connect.psdb.cloud', 'us-east..connect.psdb.cloud']) {
+    for (const parsedArg of [parsed(), parsed({ provider: 'azure' }), parsed({ provider: 'planetscale' })]) {
+      const d = await rej(() => resolveCliProvider(ctxFor(h), parsedArg, {}));
+      ok(`1753: malformed host ${JSON.stringify(h.length > 60 ? h.length : h)} is refused, no host in the text`, /not in plain form/.test(d || '') && !(d || '').includes('psdb'));
+    }
   }
   for (const p of ['__proto__', 'constructor', 'PlanetScale']) {
     ok(`1722: HYPERDRIVE_PROVIDER ${p} is refused`, /provider must be one of/.test(await rej(() => resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: p })) || ''));
