@@ -5,7 +5,7 @@ variable "free_hyperdrive_token" {
 }
 
 variable "free_admin_token" {
-  description = "Free test account general token (file $CF_TESTING_TOKEN_FILE, default $HOME/.cf-testing.token)"
+  description = "Free test account general token (file $CF_TESTING_TOKEN_FILE, no default, set it per run)"
   type        = string
   sensitive   = true
 }

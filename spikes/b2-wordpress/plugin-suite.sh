@@ -5,16 +5,16 @@
 # Usage: ./plugin-suite.sh [group-number ...]   (no number: all groups)
 # ENGINE=a runs approach A (MySQL through Hyperdrive) instead of B: envs a-free and
 # a-paid, OPcache primed against the local MariaDB (wp-a-local-mysql), results in a-*.jsonl.
-# Needs: $CF_TESTING_TOKEN_FILE (default ~/.cf-testing.token, Free account),
-# $WP_ON_D1_PAID_ENV / $WP_ON_D1_SPIKE_ENV (defaults under $HOME). For ENGINE=a,
+# Needs: $CF_TESTING_TOKEN_FILE (no default, per-run token, Free account),
+# $WP_ON_D1_PAID_ENV / $WP_ON_D1_SPIKE_ENV (no defaults, set both). For ENGINE=a,
 # also $WP_A_LOCAL_ENV and $CLOUDFLARE_ENV_FILE (defaults under $HOME).
 set -uo pipefail
 cd "$(dirname "$0")"
 # The pinned Wrangler (deploy/wr, #371), never a global one.
 WR=${WR:-$(cd ../.. && pwd)/deploy/wr}
-CF_TESTING_TOKEN_FILE="${CF_TESTING_TOKEN_FILE:-$HOME/.cf-testing.token}"
-WP_ON_D1_PAID_ENV="${WP_ON_D1_PAID_ENV:-$HOME/.wp-on-d1-paid.env}"
-WP_ON_D1_SPIKE_ENV="${WP_ON_D1_SPIKE_ENV:-$HOME/.wp-on-d1-spike.env}"
+: "${CF_TESTING_TOKEN_FILE:?set to a per-run token file (the old default, ~/.cf-testing.token, is dead and deleted; #1518)}"
+: "${WP_ON_D1_PAID_ENV:?set to the paid env file (the old default is deleted; #1518)}"
+: "${WP_ON_D1_SPIKE_ENV:?set to the spike env file (the old default is deleted; #1518)}"
 WP_A_LOCAL_ENV="${WP_A_LOCAL_ENV:-$HOME/.wp-a-local.env}"
 CLOUDFLARE_ENV_FILE="${CLOUDFLARE_ENV_FILE:-$HOME/cloudflare-mcp.env}"
 WP_A_FREE_ENV="${WP_A_FREE_ENV:-$HOME/.wp-a-free.env}"
