@@ -12,10 +12,21 @@ set -euo pipefail
 PF_SHA=__PF_SHA__
 TIER=__TIER__   # S2-ONE: one box per tier; the trusted job reads /root/tier (root-owned), never the untrusted phase's word for it
 FIXTURE_URL='__FIXTURE_URL__'
+# #1820: what the tier a site is, as inputs (tier b: none for all three). Nothing here is a secret.
+A_PLACEMENT=__A_PLACEMENT__   # the database region the Worker is placed in, <cloud>:<region> (aws:us-east-1 for PlanetScale us-east)
+A_HOST_LABEL='__A_HOST_LABEL__'   # the database host in words, for conditions.txt (PlanetScale us-east PS-10)
+A_OCV=__A_OCV__   # the OBJECT_CACHE_VERSIONS the site records: 0 on PlanetScale (Vitess has no triggers), 1 where the versions table and its 3 triggers exist
 case $TIER in a|b) ;; *) echo "TIER is not a or b"; exit 9;; esac
 case $PF_SHA in __*|*[!0-9a-f]*) echo "PF_SHA is not a 40-hex commit"; exit 9;; esac
 [ ${#PF_SHA} = 40 ] || { echo "PF_SHA is not 40 hex"; exit 9; }
 case $FIXTURE_URL in __*|'') echo "FIXTURE_URL not set"; exit 9;; esac
+if [ "$TIER" = b ]; then
+  [ "$A_PLACEMENT/$A_HOST_LABEL/$A_OCV" = "none/none/none" ] || { echo "tier b: A_PLACEMENT, A_HOST_LABEL and A_OCV must be none"; exit 9; }
+else
+  [[ $A_PLACEMENT =~ ^[a-z]{3,5}:[a-z0-9-]{3,30}$ ]] || { echo "A_PLACEMENT is not <cloud>:<region>"; exit 9; }
+  [[ $A_HOST_LABEL =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{2,59}$ ]] || { echo "A_HOST_LABEL is not 3 to 60 plain characters"; exit 9; }
+  [[ $A_OCV =~ ^[01]$ ]] || { echo "A_OCV is not 0 or 1"; exit 9; }
+fi
 export DEBIAN_FRONTEND=noninteractive HOME=/root
 apt-get update -q && apt-get install -yq git chrony python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null
 curl -q -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null
@@ -39,4 +50,5 @@ curl -q -fsSL -o /root/sample-store.sql.gz "$FIXTURE_URL"
 echo "$SAMPLE_STORE_SHA256  /root/sample-store.sql.gz" | sha256sum -c - || { echo "CHECK: sample store sha256 is not the pin"; exit 14; }
 chmod 600 /root/sample-store.sql.gz
 printf %s "$TIER" > /root/tier; chmod 600 /root/tier
+printf %s "$A_PLACEMENT" > /root/a-placement; printf %s "$A_HOST_LABEL" > /root/a-host-label; printf %s "$A_OCV" > /root/a-ocv; chmod 600 /root/a-placement /root/a-host-label /root/a-ocv
 echo "prep ok"
