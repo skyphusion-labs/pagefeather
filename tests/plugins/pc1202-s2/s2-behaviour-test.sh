@@ -428,18 +428,27 @@ suite_ck() {  # #1696 M2: the key names of creds.env are the fixed set of the ti
   g=$(run_ck "$D" a "$a");                                    [ "$g" = "rc=0 " ] || echo "FAIL creds_keys_ok: tier a with its 5 keys: want 0 got '$g'"
   g=$(run_ck "$D" b "\n${b}\n");                              [ "$g" = "rc=0 " ] || echo "FAIL creds_keys_ok: blank lines are allowed: want 0 got '$g'"
   g=$(run_ck "$D" b "CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\nPC_LOG_TOKEN=logzq9");  [ "$g" = "rc=0 " ] || echo "FAIL creds_keys_ok: no newline at the end of the last line: want 0 got '$g'"
-  g=$(run_ck "$D" b "${b}EXTRA_SECRET=pwzq9secretvalue\n");   case $g in "rc=1 "*EXTRA_SECRET*) ;; *) echo "FAIL creds_keys_ok: an extra key on tier b must stop and name the key: got '$g'" ;; esac
-  g=$(run_ck "$D" b "$a");                                    case $g in "rc=1 "*PC_ADMIN_PASSWORD_A*) ;; *) echo "FAIL creds_keys_ok: the tier a keys on a tier b box must stop: got '$g'" ;; esac
+  g=$(run_ck "$D" b "${b}EXTRA_SECRET=pwzq9secretvalue\n");   case $g in "rc=1 creds.env line 4 has a key that is not in the fixed set of tier b") ;; *) echo "FAIL creds_keys_ok: an extra key on tier b must stop and name the line, not the key: got '$g'" ;; esac
+  g=$(run_ck "$D" b "$a");                                    case $g in "rc=1 creds.env line 4 has a key that is not in the fixed set of tier b") ;; *) echo "FAIL creds_keys_ok: the tier a keys on a tier b box must stop, naming the line: got '$g'" ;; esac
   g=$(run_ck "$D" a "${b}PC_ADMIN_PASSWORD_A=pwzq9secretvalue\n");  case $g in "rc=1 "*A_PREP_AT*) ;; *) echo "FAIL creds_keys_ok: tier a without A_PREP_AT must stop: got '$g'" ;; esac
   g=$(run_ck "$D" b "CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\n"); case $g in "rc=1 "*PC_LOG_TOKEN*) ;; *) echo "FAIL creds_keys_ok: a missing key must stop and name it: got '$g'" ;; esac
   g=$(run_ck "$D" b "${b}PC_LOG_TOKEN=logzq9\n");             case $g in "rc=1 "*PC_LOG_TOKEN*) ;; *) echo "FAIL creds_keys_ok: a repeated key must stop: got '$g'" ;; esac
   g=$(run_ck "$D" b "");                                      case $g in "rc=1 "*) ;; *) echo "FAIL creds_keys_ok: an empty file must stop: got '$g'" ;; esac
-  g=$(run_ck "$D" b "cloudflare_api_token=tokzq9\n${b}");     case $g in "rc=1 "*cloudflare_api_token*) ;; *) echo "FAIL creds_keys_ok: a key of another case must stop: got '$g'" ;; esac
+  g=$(run_ck "$D" b "cloudflare_api_token=tokzq9\n${b}");     case $g in "rc=1 creds.env line 1 has a key that is not in the fixed set of tier b") ;; *) echo "FAIL creds_keys_ok: a key of another case must stop, naming the line: got '$g'" ;; esac
   for k in "${b}garbage pwzq9secretvalue\n" "${b}export X=pwzq9secretvalue\n" "${b}# comment pwzq9secretvalue\n" "${b}=pwzq9secretvalue\n" "${b}1BAD=pwzq9secretvalue\n"; do
     g=$(run_ck "$D" b "$k"); case $g in "rc=1 creds.env line 4 is not KEY=value") ;; *) echo "FAIL creds_keys_ok: a line that is not KEY=value must stop, naming the line and no value: '$k' gave '$g'" ;; esac
   done
   for k in 'PC_LOG_TOKEN=logzq9$(touch ck.pwn)' 'PC_LOG_TOKEN=logzq9;touch ck.pwn' 'PC_LOG_TOKEN="logzq9"' 'PC_LOG_TOKEN=log zq9' 'PC_LOG_TOKEN=`touch ck.pwn`'; do
     g=$(run_ck "$D" b "CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\n$k\n"); case $g in "rc=1 creds.env: the value of PC_LOG_TOKEN has a character outside"*) ;; *) echo "FAIL creds_keys_ok: a value with a shell character must stop and never run: '$k' gave '$g'" ;; esac
+  done
+  # #1817: a bare value of letters, digits and underscores that ends in base64 padding matches the line regex WHOLE as a key. The job writes the reason to STOP.txt
+  # ("STOPPED: <reason>", which ships to the results bucket unmasked), so no 8-character run of such a value may be in it.
+  for k in "Zq9xK3mP7vLw2NbY5tRu8Hd=" "Zq9xK3mP7vLw2NbY5tRu8Hd==" "A1b2C3d4_E5f6G7h8_i9J0k1L2=" "secret=x"; do
+    for g in "${b}$k\n" "$k\n${b}"; do
+      r=$(run_ck "$D" b "$g"); stop="STOPPED: ${r#rc=1 }"
+      case $r in "rc=1 creds.env line "[1-4]" has a key that is not in the fixed set of tier b") ;; *) echo "FAIL creds_keys_ok #1817: a value-shaped line '$k' must stop with a line number only: got '$r'" ;; esac
+      for ((i = 0; i + 8 <= ${#k}; i++)); do case $stop in *"${k:i:8}"*) echo "FAIL creds_keys_ok #1817: STOP.txt holds the 8-character run '${k:i:8}' of a value-shaped line"; break ;; esac; done
+    done
   done
   for k in "${b}EXTRA_SECRET=pwzq9secretvalue\n" "${b}garbage pwzq9secretvalue\n" "$a${b}"; do
     g=$(run_ck "$D" b "$k"); case $g in *secretvalue*|*tokzq9*|*logzq9*) echo "FAIL creds_keys_ok: the reason holds a value: '$g'" ;; esac
@@ -626,6 +635,7 @@ mutant B4-links-ok         $J "if ! awk 'substr(\$0,1,1) !~ /^[-d]\$/" "if ! awk
 mutant B4-dotdot-ok        $J '\.\.(\/|$)/ { bad = 1 }' 'NEVER/ { bad = 1 }'
 mutant B4-outside-ok       $J "\$0 !~ /^build\\//" "\$0 !~ /./"
 mutant B4-zip-no-lister-exit $U 'unzip -l "$1" > "$W/zip.lst" || { echo "CHECK: site.zip cannot be listed"; return 23; }' 'unzip -l "$1" > "$W/zip.lst" || true'
+mutant K-stop-names-the-key $J 'echo "creds.env line $n has a key that is not in the fixed set of tier $t"' 'echo "creds.env has the key $k, which is not in the fixed set of tier $t"'
 P=pc1202-s2-a-prep.sh
 mutant A-products-unchecked $J '[ "$products" = 2609 ]' 'true'
 mutant A-ocv-unchecked      $J 'ocv_complete "$st" || { log "CHECK: the versions table with its 3' 'true || { log "CHECK: the versions table with its 3'
