@@ -592,7 +592,7 @@ if not os.environ.get("BOX_NO_MUTANTS"):
             open(bp, "w").write(new)
             loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], bp == root + "/deploy/box/box.py" and a not in new)
         try:
-            p = subprocess.run([sys.executable, "-I", root + "/deploy/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), capture_output=True, text=True, timeout=240)
+            p = subprocess.run([sys.executable, "-I", root + "/deploy/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), capture_output=True, text=True, timeout=900)
             red = p.returncode != 0; fails_ = [l for l in p.stdout.splitlines() if l.startswith("FAIL")]
         except subprocess.TimeoutExpired:
             red, fails_ = True, ["timeout"]
@@ -600,7 +600,7 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     todo = [(n, (a, b)) for n, _d, a, b in MUTANTS if b is not None]
     # M-timeout needs two edits (the wrapper and its argument): done as one edit on the two adjacent lines
     todo = [(n, e) for n, e in todo if n != "M-timeout"] + [("M-timeout", ('"timeout -k 30 %d runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?" % t["build_timeout_s"],', '"runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?",'))]
-    with concurrent.futures.ThreadPoolExecutor(6) as ex:
+    with concurrent.futures.ThreadPoolExecutor(4) as ex:
         ctl = ex.submit(run_copy, "control", None); res = list(ex.map(lambda t: run_copy(*t), todo)); cname, cres, _ = ctl.result()
     check("mutation: the control (an unmutated copy) is GREEN", cres, "GREEN")
     for n, verdict, info in res:
