@@ -842,6 +842,7 @@ jobs:
           node deploy/provision/tests/remove-site-test.mjs
           node deploy/provision/tests/update-site-test.mjs
           node deploy/provision/tests/cli-test.mjs
+          node deploy/provision/tests/cli-add-test.mjs
           node deploy/provision/tests/site-check-test.mjs
           bash deploy/provision/tests/site-check-mutations.sh
           node deploy/provision/tests/worker-test.mjs
