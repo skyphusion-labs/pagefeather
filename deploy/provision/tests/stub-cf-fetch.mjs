@@ -7,8 +7,8 @@ const res = (status, body) => ({ ok: status >= 200 && status < 300, status, text
 const okJ = (result) => res(200, { success: true, errors: [], result });
 globalThis.fetch = async (url, init) => {
   const p = String(url).split('/client/v4')[1]; const m = init.method;
-  if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
-  if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
+  if (m === 'GET' && /\/storage\/kv\/namespaces\/[0-9a-f]{32}\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
+  if (/\/storage\/kv\/namespaces\/[0-9a-f]{32}\/values\//.test(p)) {
     if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => JSON.stringify({ script: 'site-acme', kind: 'wp' }) } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
     if (m === 'DELETE') { st.entry = false; return okJ({}); }
   }

@@ -253,7 +253,7 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
 // ernst B3: the exit code is a process property. Run the CLI as a process against the stand-in (tests/stub-cf-fetch.mjs) and read $?.
 {
   const run = (mode) => spawnSync(process.execPath, ['--import', new URL('./stub-cf-fetch.mjs', import.meta.url).pathname, new URL('../cli.mjs', import.meta.url).pathname, 'remove', 'acme', '--delete-data'], {
-    encoding: 'utf8', env: { PATH: process.env.PATH, STUB_VECTORIZE: mode, CLOUDFLARE_ACCOUNT_ID: 'ACCT', CLOUDFLARE_API_TOKEN: 'tok', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', WFP_SAAS_ZONE_ID: 'ZONE', WP_HOSTNAME: 'acme.skyphusionwp.dev', PF_KV_WAIT_MS: '0' },
+    encoding: 'utf8', env: { PATH: process.env.PATH, STUB_VECTORIZE: mode, CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef', CLOUDFLARE_API_TOKEN: 'tok', WFP_KV_ID: '0123456789abcdef0123456789abcdef', WFP_NAMESPACE: 'NS', WFP_SAAS_ZONE_ID: '0123456789abcdef0123456789abcdef', WP_HOSTNAME: 'acme.skyphusionwp.dev', PF_KV_WAIT_MS: '0' },
   });
   const a = run('denied'), b = run('ok'), c = run('fail');
   ok('#1484 B3 the process exits 3 when the Vectorize index is left behind, and says PARTIAL', a.status === 3 && /PARTIAL/.test(a.stderr));
