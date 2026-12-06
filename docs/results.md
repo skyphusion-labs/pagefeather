@@ -486,3 +486,53 @@ Date 2026-12-06, run 13:45Z to 13:48Z. The first kind a run (12:03Z to 12:11Z) i
 | 25 | 7.62 | 1.9 s | 6.0 s | 123 | 3.5 s | 0 | 0 | 5.9% / 26% | 0.06 |
 | 50 | 12.71 | 3.2 s | 5.8 s | 226 | 3.5 s | 0 | 0 | 11.2% / 69% | 0.09 |
 | 100 | 18.66 | 3.5 s | 8.7 s | 368 | 4.9 s | 0 | 0 | 18.2% / 99% | 1.47 |
+
+## #1837 load on Azure eastus, approach A (control, sprint azctl1206)
+
+Date 2026-12-06, run 17:01:47Z to 17:04:53Z. This is the control for the #1706 comparison. The #1706 row against Azure row 187 changed three things at once: database, region (Azure West US 2 against us-east) and client (laptop against a Vultr ewr box). Here the client, method, script and site build are the #1706 ones and only the database changes: a throwaway approach A site on Azure MySQL in East US.
+
+- **Script and method:** `tests/load/load.py` (sha256 `ac1e839d529a441d0164ea37028e25b5855a07034dcb8ee47632af7216700603`, checked on the box, the same file as #1706), `SETUP=0 CLEANUP=0 ADMINS=0`, `LOAD_MODE=nocache`, `BUYERS=0.2`, 20 s per level, one `load.py` run per level (1, 5, 10, 25, 50, 100 users), client CPU sampled once a second (`/proc/stat`). Job: `tests/load/ps-load-job.sh` with the kind a url `none`. The job held only the site url: no admin password, operator token or key. The box's own checkout reads `e1595009` (the commit its copy of `load.py` came from); the site was built from main `3bc5df19`. Preflight `GET /` was 200.
+- **Client box:** Vultr `vhf-3c-8gb` (3 vCPU, 8 GB), region `ewr`, Ubuntu 24.04, kernel 6.8.0-151, Python 3.12.3, made by `deploy/box/box.py create` with no `--creds`, destroyed after the run (instance and firewall read back gone).
+- **Site:** approach A `pf-azctl` (standalone Worker, `deploy.sh` cron on every minute), `https://pf-azctl.skyphusion.workers.dev`, `VARIANT=a MYSQL=external WOO_ACTIVE=1 MEDIA=1 HYPERDRIVE_PROVIDER=azure PLACEMENT=azure:eastus`, built from main `3bc5df19`, build `3bc5df197356-a-e187d5fa1-wooprimed` (read back from `/_cron-build`: worker, cron and alarm the same id, before the run). Database: Azure Database for MySQL Flexible Server 8.0 (the server reported `8.0.46-azure`), Standard_B1ms (the SKU of row 187), East US, public access with TLS, `sql_mode` relaxed. `cf-placement: remote-IAD`. The same sample store as `psa1206-aa`: 2,614 published products (2,609 from the fixture and the 5 "Load Mug" products of the next bullet), 900 orders, 1 user.
+- **Sample store route differed from `psa1206-aa`.** `tests/fixtures/load-sample-store.sh` ran its checks, but the bulk load could not run from this laptop: its network blocks outbound port 3306 (a TCP test to the server and to `portquiz.net` on 3306 and 3307 timed out, port 443 passed), and `/_sqlimport` refuses `replace=1` and any DROP body on approach A (409, #1478). So the loader's own prepare step ran locally (`deploy/import.sh` with `DRY_RUN=1`: 136 statements, 93,495 rows, the site address replaced in 4 values, 900 pending order emails canceled), and the resulting stream (the DDL dry run, then the DROP, CREATE and INSERT statements) was loaded with the same `mysql` client flags (`VERIFY_IDENTITY`, utf8mb4, binary mode) from a short-lived Vultr box (`deploy/box/box.py create --creds`, then `release`; the one secret, this throwaway server's password, was put at one presigned GET, read, deleted and read back 404; box destroyed). The box read back `products_published=2609`, `orders=900`, `users=1`. The versions table was removed before and reinstalled after the load; the admin password, the login check, the Store API and `/_sqlimport?counts=1` read-backs then ran from the laptop as in the loader. The data is the same dump with the same pin (sha256 `e84daed3...868c`); only the path to the database differed.
+- **`SETUP=1` once.** The fixture has no purchasable product without a stock limit, and `load.py` with `SETUP=0` exits without one. `load.py` `SETUP=1 LEVELS=1 SECONDS=8 BUYERS=1 CLEANUP=1` ran once before the run: it created 5 "Load Mug" products (hence 2,614), turned on cash on delivery and turned coming soon off, and one buy loop checked out (cart 200, add item 200, checkout 201). Its cleanup removed the test order (orders 900 again). #1706 ran `SETUP=0` on a site whose setup is stated from the sprint dispatch and not re-measured (see above), so `psa1206-aa` had its Load Mug products too.
+- **Reading the columns:** as in the #1706 section. rps is requests over the level's wall time (longer than 20 s because requests in flight at the end are waited for); a low-user level's browse n is small, so its p95 is the slowest few requests. Checkout is cash on delivery.
+- **Client-bound levels: none.** Client CPU mean stayed at or under 14.2% of 3 vCPU and 1-minute load at or under 0.16 of 3; one one-second sample hit 99% at 100 users (the per-second samples carry no timestamps here, so the cause is not read), and the mean and load1 show the client was not the limit.
+- **Totals:** 0 errors and 0 1102 at all 6 levels (1,279 requests, read from the 6 step lines). Raw job output: not committed; the step lines are the source.
+
+### Approach A on Azure eastus B1ms (#1837)
+
+| users | rps | browse p50 | browse p95 | browse n | checkout p50 | errors | 1102 | client CPU mean / max (3 vCPU) | client load1 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 0.27 | 4.2 s | 4.6 s | 6 | n/a | 0 | 0 | 0.4% / 5% | 0.15 |
+| 5 | 1.86 | 2.0 s | 5.4 s | 34 | 3.1 s | 0 | 0 | 1.2% / 7% | 0.16 |
+| 10 | 3.62 | 1.5 s | 6.1 s | 62 | 3.5 s | 0 | 0 | 2.6% / 15% | 0.10 |
+| 25 | 8.08 | 1.8 s | 5.4 s | 132 | 3.1 s | 0 | 0 | 6.1% / 38% | 0.06 |
+| 50 | 11.64 | 3.2 s | 6.7 s | 224 | 3.8 s | 0 | 0 | 9.6% / 57% | 0.14 |
+| 100 | 16.63 | 4.1 s | 10.2 s | 317 | 6.0 s | 0 | 0 | 14.2% / 99% | 0.13 |
+
+### Three databases, approach A, side by side (#1837)
+
+| users | Azure West US 2 legacy (row 187, 2026-11-09, laptop client): rps / browse p50 | Azure eastus (this run, Vultr ewr client): rps / browse p50 | PlanetScale us-east (#1706, Vultr ewr client): rps / browse p50 |
+| --- | --- | --- | --- |
+| 1 | 0.26 / 3.5 s | 0.27 / 4.2 s | 0.24 / 3.7 s |
+| 5 | 1.08 / 3.7 s | 1.86 / 2.0 s | 2.19 / 1.7 s |
+| 10 | 1.98 / 3.6 s | 3.62 / 1.5 s | 4.08 / 1.6 s |
+| 25 | 5.07 / 3.7 s | 8.08 / 1.8 s | 7.13 / 1.9 s |
+| 50 | 6.02 / 4.0 s | 11.64 / 3.2 s | 13.45 / 3.0 s |
+| 100 | not run | 16.63 / 4.1 s | 16.24 / 3.7 s |
+
+Reading, from the numbers only. From West US 2 to PlanetScale at 50 users the rate rose 7.43 rps (6.02 to 13.45); Azure eastus reached 11.64 of it, 5.62 rps or 76%, and the database change on top of that (eastus to PlanetScale, same client and method) was 1.81 rps or 24%. At 10 users the split is 1.64 of 2.10 rps (78%) from the region step and 0.46 (22%) from the database. At 25 and 100 users the Azure eastus run is level with or above PlanetScale (8.08 against 7.13; 16.63 against 16.24); at 5 and 10 users PlanetScale is ahead by 0.33 and 0.46 rps; its browse p50 is 0.3 s faster at 5 users (1.7 s against 2.0 s) and 0.1 s slower at 10 users (1.6 s against 1.5 s).
+
+Limits. One run of each. The first step (West US 2 to eastus) also changes the client (laptop to a Vultr ewr box) and the build (row 187 is 2026-11-09 code), so the 76% is a bound on the combination of region, client and code, not region alone; only the second step (eastus to PlanetScale) changes the database alone. Row 187 has no 100 user level. The 1 and 5 user levels have a browse n of 6 and 34, so their p95 is the slowest few requests; the differences at 1 and 5 users, and between eastus and PlanetScale at 25 and 100 users, are inside what one run of this size can show.
+
+What this run does not measure: availability. Both tiers here were measured as one primary serving traffic; neither run failed a node. The default is PlanetScale for setup (billing through Cloudflare, `onboard.mjs`) and for redundancy, not for speed, and the vendors' own plan pages (read 2026-12-06) state the redundancy difference:
+
+| | PlanetScale PS-10 (Vitess, Base plan) | Azure MySQL Flexible Server B1ms (Burstable) |
+| --- | --- | --- |
+| Nodes | 1 primary + 2 replicas in a production branch ([pricing](https://planetscale.com/pricing)), across multiple availability zones in the region ([replicas](https://planetscale.com/docs/concepts/replicas)) | One server. "The burstable compute tier doesn't support high availability" ([HA concepts](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-high-availability)); General Purpose or Memory-Optimized is needed for it ([service tiers](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-service-tiers-storage)) |
+| Failover | Automatic: a replica is elected primary, including on an availability-zone failure ([replicas](https://planetscale.com/docs/concepts/replicas)) | None on this tier; with HA on a higher tier, failover "typically" takes 60 to 120 s ([HA concepts](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-high-availability)) |
+| Backups | Automatic every 12 hours; their disk is not counted against the plan's storage ([plans](https://planetscale.com/docs/concepts/planetscale-plans)) | Automatic, retention 1 to 35 days configurable ([service tiers](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-service-tiers-storage)) |
+| List price | $39 a month for PS-10, as used in the plans page's resize billing example; the pages read do not state its vCPU, memory or region ([plans](https://planetscale.com/docs/concepts/planetscale-plans)) | Not read here |
+
+Limits of this table: neither vendor page states an uptime SLA figure for these tiers, PlanetScale's pages do not state backup retention, and Azure's do not state its default retention or whether backups are billed separately. Development branches on PlanetScale have no replicas, so this applies to a production branch only.
