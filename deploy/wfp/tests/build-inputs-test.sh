@@ -252,9 +252,10 @@ l_use=$(grep -n '  use_recorded_inputs "$bucket" "$WDIR"' "$S" | cut -d: -f1)
 l_chk=$(grep -n 'update_inputs_check "${rollback' "$S" | cut -d: -f1)
 l_snap=$(grep -n 'snapshot the data to' "$S" | head -1 | cut -d: -f1)
 l_upd=$(grep -n 'echo "site $s: updated $rollback -> $new"' "$S" | cut -d: -f1)
-l_rec=$(grep -n '    record_build_inputs "$bucket" "$new" "$WDIR"' "$S" | cut -d: -f1)
+# #1669: the record sits in the else of the BUILD=0 guard, a few lines after the update line.
+l_rec=$(grep -n 'record_build_inputs "$bucket" "$new" "$WDIR"' "$S" | head -1 | cut -d: -f1)
 check "the record is read before the #378 refusals and the snapshot" "$([ -n "$l_use" ] && [ "$l_use" -lt "$l_chk" ] && [ "$l_use" -lt "$l_snap" ] && echo yes || echo no)" yes
-check "the record is written right after a good update" "$([ -n "$l_rec" ] && [ "$l_rec" = $((l_upd + 1)) ] && echo yes || echo no)" yes
+check "the record is written right after a good update" "$([ -n "$l_rec" ] && [ "$l_rec" -gt "$l_upd" ] && [ "$l_rec" -le $((l_upd + 3)) ] && echo yes || echo no)" yes
 check "the inputs are local -x in the update" "$(grep -c '  local -x PLUGINS=' "$S")" 1
 check "update_one removes its work dir however it ends" "$(grep -A4 '^update_one() {' "$S" | grep -c 'rm -rf "$WDIR"')" 1
 

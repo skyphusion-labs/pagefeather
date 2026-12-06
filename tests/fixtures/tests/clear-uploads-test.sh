@@ -29,7 +29,7 @@ exec /usr/bin/curl -q "$@"
 EOF
 chmod +x "$T/bin/curl"
 export PATH="$T/bin:$PATH" CURL_LOG=$T/curl.log
-export R2_KEY_ID=test-key R2_SECRET=test-secret
+export R2_KEY_ID=test-key R2_SECRET=test-secret R2_SESSION_TOKEN=test-session
 : > "$CURL_LOG"
 
 put() { python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(urllib.request.Request(sys.argv[1], data=sys.argv[2].encode(), method="PUT"))' "$1" "$2"; }
@@ -66,6 +66,8 @@ put "$EP/wp-wfp-beta-media/uploads/2026/11/keep.jpg" "beta"
 rc=0
 "$CLEAR" alpha "$EP" wp-wfp-alpha-media uploads/ >"$T/clear.out" 2>"$T/clear.err" || rc=$?
 check "clear exits 0" "$rc" 0
+# #1696 M4 N15: no credential value in the curl log or in the output (control: the log is not empty, and the key is on the shell side of the test).
+check "  no credential value in the CURL_LOG or the output (control: the log holds the calls)" "$(cat "$CURL_LOG" "$T/clear.out" "$T/clear.err" | grep -c -e test-key -e test-secret -e test-session || true):$([ "$(grep -c . "$CURL_LOG")" -gt 2 ] && echo calls || echo none)" "0:calls"
 check "  it names the count before any delete" "$(grep -c '^uploads: will delete 2 object(s) under uploads/ in wp-wfp-alpha-media$' "$T/clear.out")" 1
 check "  it lists image-01.jpg and image-02.png" "$(grep -c '^uploads/2026/11/image-0[12]\.\(jpg\|png\)$' "$T/clear.out")" 2
 # The list is printed before the delete line, and the read-back is after.

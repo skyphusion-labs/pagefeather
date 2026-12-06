@@ -54,7 +54,7 @@ Before the install, `site.sh up` waits for the site to answer from its own user 
 
 Options:
 - `SITES`;
-- `BUILD=0` (use the build that is there);
+- `BUILD=0` (use the build that is there). On `site update` it also needs `BUILD_ID=<the staged build id>` (the id in `spikes/b2-wordpress/build/build-id.js`), or the update is refused before any change, and `site update --all` with `BUILD=0` is refused (#1670);
 - `WFP_STATE=r2` (requires Terraform 1.10 or later for state locking in the R2 state bucket `wp-on-cf-tfstate`, with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`);
 - `CHECK=0`;
 - `SITE_WAIT` (seconds to wait for a new site, default 300).
