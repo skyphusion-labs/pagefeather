@@ -427,3 +427,38 @@ Every path, in this run: a time-limited token expired during the run three times
    - The PlanetScale organization then held only `pagefeather`, `common-thread` and `ggc`; every `pfpsi-*` database answers "does not exist".
    - The throwaway site manager, its Access application and its key, the guide token, the four measure tokens and the three PlanetScale service tokens of the run are deleted.
 8. The #1744 rows are this table. The guide starts from a user with no PlanetScale organization: onboarding "Get PlanetScale through Cloudflare" step 1 (#1742).
+
+## #1706 load on PlanetScale, approach A (sprint psa1206)
+
+Date 2026-12-06, run 12:03Z to 12:11Z. The WfP kind a half of the run (#1819) was dropped: the kind a site `psa1206-ka` was built without WooCommerce primed (#1824), so it measured a misbuilt site. Kind a is re-measured later under #1819 (#1819 stays open).
+
+- **Script:** `tests/load/load.py` from main `e1595009` (sha256 `ac1e839d529a441d0164ea37028e25b5855a07034dcb8ee47632af7216700603`, checked on the box). Job: `tests/load/ps-load-job.sh`.
+- **Method:** `SETUP=0 CLEANUP=0 ADMINS=0`, `LOAD_MODE=nocache`, `BUYERS=0.2`, 20 s per level (the same method as the Azure row 187 and the 2026-12-05 laptop run), one `load.py` run per level (1, 5, 10, 25, 50, 100 users) so client CPU is sampled over exactly that level (`/proc/stat`, once a second). The job held only the two site urls: no admin password, operator token or key (R1). The approach A target was a fresh throwaway made by rollins-psa1206 with its own PlanetScale database (us-east, PS-10, direct host), `PLACEMENT=aws:us-east-1`, the big sample store (site setup stated from the sprint dispatch, not re-measured here). Admin speed (#1738) had finished and no other traffic was on either site. No cached-mode run: the Azure and laptop tables have none. The same box job also ran the kind a site; those results are not published here.
+- **Client box:** Vultr `vhf-3c-8gb` (3 vCPU, 8 GB), region `ewr`, Ubuntu, Python 3.12.3, made by `deploy/box/box.py create` with no `--creds` (no inbound, no IPv6, no SSH key), destroyed after the run.
+- **Site:** approach A `psa1206-aa` (standalone Worker, `deploy.sh` cron on every minute).
+- **Reading the columns:** rps is requests over the level's wall time; a level's wall time is longer than 20 s because requests in flight at the end are waited for. Checkout is cash on delivery; a level's browse n is small at low users, so its p95 is the slowest few requests, not a percentile of a population. Errors counts non-200/201 and client exceptions; 1102 counts the Worker resource-limit error body.
+- **Client-bound levels: none.** Client CPU mean stayed at or under 14% of 3 vCPU at every level, and 1-minute load stayed at or under 1.08 of 3. One one-second sample hit 100% (100 users); the per-second samples carry no timestamps here, so the cause is not read, but the mean (14%) and load1 (1.08 of 3) show the client was not the limit, so the 100-user rows are published as site numbers.
+- **Totals:** 0 errors and 0 1102 at all 6 levels (1,372 requests, read from the 6 step lines).
+
+### Approach A on PlanetScale (#1706)
+
+| users | rps | browse p50 | browse p95 | browse n | checkout p50 | errors | 1102 | client CPU mean / max (3 vCPU) | client load1 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 0.24 | 3.7 s | 6.3 s | 5 | n/a | 0 | 0 | 0.2% / 2% | 0.08 |
+| 5 | 2.19 | 1.7 s | 3.9 s | 32 | 2.6 s | 0 | 0 | 1.3% / 5% | 0.05 |
+| 10 | 4.08 | 1.6 s | 4.7 s | 64 | 2.8 s | 0 | 0 | 2.8% / 15% | 0.03 |
+| 25 | 7.13 | 1.9 s | 4.6 s | 128 | 2.9 s | 0 | 0 | 5.2% / 26% | 0.07 |
+| 50 | 13.45 | 3.0 s | 5.2 s | 216 | 3.8 s | 0 | 0 | 9.2% / 38% | 0.10 |
+| 100 | 16.24 | 3.7 s | 9.5 s | 324 | 4.9 s | 0 | 0 | 13.9% / 100% | 1.08 |
+
+### Earlier rows these compare to (kept, not redone)
+
+| users | Azure approach A rps (results.md row 187, 2026-11-09, laptop client, Azure West US 2 B1ms legacy) | Azure browse p50 | laptop interim kind a on PlanetScale rps (#1706 comment, 2026-12-05, client-bound at 50) | interim browse p50 |
+| --- | --- | --- | --- | --- |
+| 1 | 0.26 | 3.5 s | 0.41 | 1.9 s |
+| 5 | 1.08 | 3.7 s | 2.12 | 1.8 s |
+| 10 | 1.98 | 3.6 s | 3.92 | 2.0 s |
+| 25 | 5.07 | 3.7 s | 7.01 | 2.3 s |
+| 50 | 6.02 | 4.0 s | 3.27 (not a clean reading) | 5.0 s |
+
+The Azure figures are approach A; the interim figures are kind a, from a laptop client (4 to 5 of 6 cores at 50 users). Both are labelled and not mixed with the table above.
