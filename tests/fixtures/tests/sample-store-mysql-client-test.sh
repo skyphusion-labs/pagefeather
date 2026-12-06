@@ -31,6 +31,9 @@ if [ -n "$probe" ]; then   # the connection check: no statements, a stdout of 1,
   echo 1; exit 0
 fi
 cat > "$FAKE_OUT/stdin"
+if grep -q "impchk_" "$FAKE_OUT/stdin"; then   # the DDL dry run (#1795): kept apart, so the load counts stay as they were
+  cp "$FAKE_OUT/stdin" "$FAKE_OUT/ddl-stdin"; echo ddl >> "$FAKE_OUT/ddl-calls"; exit "${FAKE_DDL_RC:-0}"
+fi
 if [ -n "${FAKE_HANG:-}" ]; then : > "$FAKE_OUT/hanging"; sleep 30; fi
 echo called >> "$FAKE_OUT/calls"
 exit "${FAKE_RC:-0}"
@@ -42,7 +45,7 @@ echo '{"rows": {"wp_a": 1}}' > "$T/work/mysql.json"
 
 IMP=$ROOT/deploy/import
 echo ca > "$T/ca.pem"; echo ca > "$T/sys.pem"
-login() { export MYSQL_HOST=db.example.com MYSQL_USER=admin-user MYSQL_PASSWORD="$SECRET" MYSQL_DATABASE=pfa_test MYSQL_SSL_CA="$T/ca.pem"; unset MYSQL_STAGED_CNF MYSQL_SSL_MODE FAKE_PROBE_RC; }
+login() { export MYSQL_HOST=db.example.com MYSQL_USER=admin-user MYSQL_PASSWORD="$SECRET" MYSQL_DATABASE=pfa_test MYSQL_SSL_CA="$T/ca.pem"; unset MYSQL_STAGED_CNF MYSQL_SSL_MODE FAKE_PROBE_RC FAKE_DDL_RC HYPERDRIVE_PROVIDER HYPERDRIVE_SQL_MODE; }
 # --- the client step alone ---
 run_client() { ( set -e; WORK=$T/work IMP=$IMP PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load_client ) >"$T/out" 2>&1; }
 login; rm -f "$T/calls"
@@ -93,7 +96,7 @@ start_site() { stop_site; : > "$T/requests"; rm -f "$T/requests.scenario" "$T/re
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/port" ] && break; sleep 0.3; done
   PORT=$(cat "$T/port"); }
 stop_site() { [ -z "$SRV" ] || { kill "$SRV"; wait "$SRV"; } 2>/dev/null; SRV=""; }
-run_load() { ( set -e; WORK=$T/work IMP=$IMP URL="http://127.0.0.1:$PORT"; export SPIKE_TOKEN=tok A_LOAD_VIA=mysql PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load ) >"$T/load.out" 2>&1; }
+run_load() { ( set -e; WORK=$T/work IMP=$IMP TO_PREFIX=wp_ URL="http://127.0.0.1:$PORT"; export SPIKE_TOKEN=tok A_LOAD_VIA=mysql PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load ) >"$T/load.out" 2>&1; }
 seq_() { cut -d' ' -f1,2 "$T/requests" | tr '\n' ','; }
 state_() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["table"], s["triggers"])' "$T/requests.state"; }
 mysql_calls() { if [ -e "$T/calls" ]; then wc -l < "$T/calls" | tr -d ' '; else echo 0; fi; }
@@ -129,6 +132,46 @@ check "install versioned:false but a table is left: says so" "$(grep -c 'A PART 
 # install says versioned true but the status is not complete
 start_site; echo status-incomplete > "$T/requests.scenario"; login; run_load; rc=$?
 check "install versioned:true but status incomplete: the load fails" "$rc:$(grep -c 'READ-BACK INCOMPLETE' "$T/load.out")" "1:1"
+stop_site
+
+# --- #1795: the DDL runs under the site's sql_mode (a strict server refuses DEFAULT '0000-00-00 00:00:00', ERROR 1067) ---
+# The mode comes from the ONE provider table (provider-caps.mjs); the test asks the same table, so it holds no mode literal.
+PSMODE=$(node "$ROOT/deploy/provision/provider-caps-cli.mjs" mode-for planetscale | sed 's/^mode://')
+run_ddl() { ( set -e; WORK=$T/work IMP=$IMP TO_PREFIX=wp_ PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load_ddl ) >"$T/out" 2>&1; }
+first() { head -1 "$1"; }
+nreq() { wc -l < "$T/requests" | tr -d " "; }
+unset HYPERDRIVE_PROVIDER HYPERDRIVE_SQL_MODE
+check "the table gives PlanetScale a non-empty mode" "$([ -n "$PSMODE" ] && echo yes || echo no)" yes
+login; export MYSQL_HOST=us-east.connect.psdb.cloud; rm -f "$T/calls" "$T/ddl-calls"; run_client; rc=$?
+check "PlanetScale host: the client input STARTS with SET SESSION sql_mode=<the provider mode>" "$rc:$(first "$T/stdin")" "0:SET SESSION sql_mode='$PSMODE';"
+check "PlanetScale host: the DROP, CREATE and INSERT follow the SET, unchanged" "$(sed -n 2,4p "$T/stdin" | grep -c -e '^DROP TABLE' -e '^CREATE TABLE' -e '^INSERT INTO')" 3
+login; export MYSQL_HOST=us-east.connect.psdb.cloud; rm -f "$T/ddl-calls" "$T/ddl-stdin"; run_ddl; rc=$?
+check "DDL dry run: starts with the same SET, then each CREATE under a scratch name, dropped at once" "$rc:$(first "$T/ddl-stdin"):$(grep -c '^CREATE TABLE .wp_impchk_1. ' "$T/ddl-stdin"):$(grep -c '^DROP TABLE .wp_impchk_1.;$' "$T/ddl-stdin")" "0:SET SESSION sql_mode='$PSMODE';:1:1"
+check "DDL dry run: never names the site's own table (nothing of the site is touched)" "$(grep -c -e '`wp_a`' "$T/ddl-stdin")" 0
+login; export HYPERDRIVE_PROVIDER=planetscale MYSQL_HOST=db.example.com; rm -f "$T/calls"; run_client; rc=$?
+check "HYPERDRIVE_PROVIDER=planetscale on a non-PlanetScale host: refused (the table's host check), mysql not run" "$rc:$(mysql_calls)" "1:0"
+login; export HYPERDRIVE_SQL_MODE=NO_ENGINE_SUBSTITUTION; rm -f "$T/calls"; run_client; rc=$?
+check "the site's recorded HYPERDRIVE_SQL_MODE is the mode, with no provider known" "$rc:$(first "$T/stdin")" "0:SET SESSION sql_mode='NO_ENGINE_SUBSTITUTION';"
+login; export HYPERDRIVE_PROVIDER=azure; rm -f "$T/calls" "$T/stdin"; run_client; rc=$?
+check "a provider with no mode (azure) emits no SET" "$rc:$(grep -c -i '^SET ' "$T/stdin"):$(first "$T/stdin" | cut -c1-10)" "0:0:DROP TABLE"
+login; rm -f "$T/calls" "$T/stdin"; run_client; rc=$?
+check "no provider and no recorded mode (a MariaDB or MySQL 8 host): no SET, the load is as before" "$rc:$(grep -c -i '^SET ' "$T/stdin")" "0:0"
+for bad in "NO_ZERO_DATE'; DROP TABLE x; --" "NOT_A_MODE" "NO_ENGINE_SUBSTITUTION, ERROR_FOR_DIVISION_BY_ZERO" "A,A" $'NO_ENGINE_SUBSTITUTION\nDROP TABLE x'; do
+  login; export HYPERDRIVE_SQL_MODE=$bad; rm -f "$T/calls" "$T/ddl-calls"; run_client; rc=$?
+  check "a bad mode is refused before the client runs: $(printf '%s' "$bad" | head -1 | cut -c1-30)" "$rc:$(mysql_calls):$(grep -c 'NOTHING was changed' "$T/out")" "1:0:1"
+done
+unset HYPERDRIVE_SQL_MODE HYPERDRIVE_PROVIDER
+# The dry run comes BEFORE the drop: a DDL the server refuses leaves the site as it was (no unversion request, no load).
+start_site; login; export MYSQL_HOST=us-east.connect.psdb.cloud; rm -f "$T/calls" "$T/ddl-calls" "$T/probe-calls"; FAKE_DDL_RC=1 run_load; rc=$?
+check "DDL refused (stand-in for ERROR 1067): the load fails" "$rc" 1
+check "DDL refused: ran once, the load statements never ran" "$(wc -l < "$T/ddl-calls" | tr -d ' '):$(mysql_calls)" "1:0"
+check "DDL refused: NO request reached the site (versions not removed, nothing dropped)" "$(nreq)" 0
+check "DDL refused: says nothing was dropped" "$(grep -c 'NOTHING was dropped or changed' "$T/load.out")" 1
+check "DDL refused: the site is still versioned (table true, 15 triggers)" "$(state_)" "True 15"
+# and a passing dry run goes before the unversion request, the load after
+start_site; login; export MYSQL_HOST=us-east.connect.psdb.cloud; rm -f "$T/calls" "$T/ddl-calls"; run_load; rc=$?
+check "DDL passes: the load runs once and the first load line is the SET" "$rc:$(mysql_calls):$(first "$T/stdin")" "0:1:SET SESSION sql_mode='$PSMODE';"
+check "DDL passes: one dry run, before the first request to the site (the versions removal)" "$(wc -l < "$T/ddl-calls" | tr -d ' '):$(seq_ | cut -d, -f1)" "1:POST /_ocversions?op=remove"
 stop_site
 
 # --- R1 (ernst on #1537): the CA, and a connection check BEFORE anything is changed ---

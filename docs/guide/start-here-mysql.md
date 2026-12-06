@@ -39,6 +39,7 @@ We use two names, as on [Start here](start-here.md):
    - Account, **Hyperdrive**, Edit
    - Account, **Hyperdrive PlanetScale Setup** (only for a new PlanetScale database made through Cloudflare, see [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare); Hyperdrive Edit does not cover it)
    - Account, **Account Settings**, Read
+   - Zone, **DNS**, Edit, on your SaaS zone (only if you make sites with a SaaS zone through `deploy/provision/cli.mjs`; see [the onboarding guide](onboarding.md#step-3-add-a-type-a-site))
 
    Select **Continue to summary**, then **Create Token**. Copy the token now. Cloudflare shows it only once.
 6. Copy your **Account ID**. It is on the right side of the **Workers & Pages** page.
@@ -85,14 +86,18 @@ export PSCALE_ORG=...
 pscale password create my-store main deploy --role admin --org "$PSCALE_ORG"
 ```
 
-Use the `username` and the `password` it prints as `MYSQL_USER` and `MYSQL_PASSWORD`, `us-east.connect.psdb.cloud` as `MYSQL_HOST` (not the `aws.connect.psdb.cloud` host it prints), and your site name as `MYSQL_DATABASE`. The password is shown once. This deploy makes its own Hyperdrive configuration, so the one that step 6 made is not used. Delete it after the deploy, with the id in `onboard.env`:
+Use the `username` and the `password` it prints as `MYSQL_USER` and `MYSQL_PASSWORD`, `us-east.connect.psdb.cloud` as `MYSQL_HOST` (not the `aws.connect.psdb.cloud` host it prints), and your site name as `MYSQL_DATABASE`. The password is shown once.
+
+**Delete the Hyperdrive configuration that onboarding made, BEFORE the deploy.** Step 6 of onboarding makes a Hyperdrive configuration named after your site. This deploy makes its own configuration with the same name, and Cloudflare refuses a second one (error 2017, "A Hyperdrive config with the given name already exists"). The deploy does not use the first one, so delete it now, with the id in `onboard.env`. This does not touch the database or the login you just made:
 
 ```sh
 . ./onboard.env
 ./deploy/wr hyperdrive delete "$HYPERDRIVE_ID"
 ```
 
-If the deploy waits with "database not ready yet", Cloudflare could not set up the connection, most often because it cannot reach your server. Check the list in "What you need": the host name, SSL, port 3306, the user and the password. A wrong token looks the same. After 10 minutes it stops and prints the error.
+(If you skip this, the deploy stops at once with error 2017 and tells you to do it. Delete the configuration, then run the deploy again.)
+
+If the deploy waits with "database not ready yet", Cloudflare could not connect to your database yet. It tries again for up to 10 minutes, and only for that reason. Check the list in "What you need": the host name, SSL, port 3306, the user and the password. Any other error (a name that already exists, a wrong token) stops the deploy at once and prints its message.
 
 ### Step 5: get your admin password
 

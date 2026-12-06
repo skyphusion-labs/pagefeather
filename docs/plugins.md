@@ -2,6 +2,169 @@
 
 Most WordPress sites depend on plugins, so a setup is only useful to you if the common plugins work on it. This page shows how we test that, and what we found. The goal, in Conrad's words (2026-11-05): "test each setup with a standard suite of plugins, SEO, standard stuff".
 
+## The top 60 plugins (sprint pc1202, 2026-12-05)
+
+Sprint pc1202 measured the 60 most popular plugins on wordpress.org, one at a time, on throwaway sites. The source of every row is epic #1649: comment PC-EARLY-CUT ([7435576191](https://github.com/skyphusion-labs/pagefeather/issues/1649#issuecomment-7435576191)) for plugins 1 to 20, and PC-FINAL-CUT ([7447377876](https://github.com/skyphusion-labs/pagefeather/issues/1649#issuecomment-7447377876)) for all 60.
+
+**The tiers:**
+- **Tier b** is the built-in database (`b-dosql`: PHP and SQLite in the site's Durable Object). All 60 plugins ran on it.
+- **Tier a** is MySQL through Hyperdrive. Only plugins 1 to 20 ran on it, on the legacy Azure MySQL host. Tier a for plugins 21 to 60 moves to PlanetScale (#1726).
+
+**The cut rule:**
+- **works:** works on every tier that was measured.
+- **limited:** degraded on at least one tier, and breaks on none.
+- **not yet:** breaks on at least one tier.
+
+**Tally:** 40 works (7 of them on both tiers), 12 limited, 8 not yet. Plugins 1 to 20: 7 works, 8 limited, 5 not yet. Plugins 21 to 60: 33 works, 4 limited, 3 not yet.
+
+### What this table does not tell you
+
+- **Plugins 21 to 60 are tier b only.** "works" for them means works on the built-in database. MySQL is not measured for them yet (#1726).
+- **Features are not measured for plugins 21 to 60.** Their rows say that the plugin activates, runs and deactivates without breaking the site. They do not say that its features work.
+- **One run per plugin per tier.** There is no repeat measurement.
+- **"not classified"** means a feature step failed and no event names the cause. We do not guess one.
+- **A site that was replaced** (marked "site replaced" or "site bricked") shows that the test harness recovers. It does not show that the plugin is safe.
+- **One plugin at a time.** A set of plugins active together can run out of memory where each one alone does not. See [How many plugins fit](guide/limits.md#how-many-plugins-fit).
+
+The Cloudflare column says why a site may not need the plugin. It never changes the measured verdict. See [Cloudflare does this](#cloudflare-does-this) below.
+
+| # | Plugin | Tier a (MySQL) | Tier b (built-in database) | Cut | Cloudflare or stack overlap |
+| --- | --- | --- | --- | --- | --- |
+| 1 | elementor | breaks, ours-other (php-fatal) | breaks, ours-other, site bricked and replaced | **not yet** | |
+| 2 | wordpress-seo | degraded, ours-other (statement-failure) | breaks, sql, deactivate fail (#1714) | **not yet** | |
+| 3 | contact-form-7 | degraded, not classified (feature fail) | degraded, not classified (feature fail) | limited | |
+| 4 | classic-editor | works | works | **works** | |
+| 5 | litespeed-cache | degraded, ours-other | degraded, not classified (feature fail) | limited | page cache |
+| 6 | google-site-kit | works | works | **works** | |
+| 7 | akismet | works | works | **works** | |
+| 8 | wpforms-lite | works | degraded, memory | limited | |
+| 9 | wordfence | breaks, outbound | breaks, memory | **not yet** | WAF and rate limiting (needs a zone) |
+| 10 | all-in-one-wp-migration | works | works | **works** | |
+| 11 | wp-mail-smtp | degraded, ours-other | works | limited | none: see [Mail plugins](#mail-plugins-api-mailers-only) |
+| 12 | seo-by-rank-math | degraded, ours-other | works | limited | |
+| 13 | updraftplus | works | works | **works** | |
+| 14 | duplicate-post | degraded, not classified (feature fail) | degraded, not classified (feature fail) | limited | |
+| 15 | duplicate-page | works | works | **works** | |
+| 16 | jetpack | breaks, ours-other (php-fatal) | works | **not yet** | partial |
+| 17 | really-simple-ssl | degraded, loopback | degraded, loopback | limited | TLS at the edge |
+| 18 | insert-headers-and-footers | works | works | **works** | |
+| 19 | redirection | degraded, ours-other (feature fail) | degraded, sql (feature fail) | limited | partial |
+| 20 | all-in-one-seo-pack | degraded, ours-other | breaks, sql, deactivate fail, site replaced | **not yet** | |
+| 21 | wordpress-importer | not measured | works | **works** | |
+| 22 | google-analytics-for-wordpress | not measured | works | **works** | |
+| 23 | classic-widgets | not measured | works | **works** | |
+| 24 | wps-hide-login | not measured | works | **works** | partial: Access or a WAF rule on wp-login |
+| 25 | header-footer-elementor | not measured | works | **works** | |
+| 26 | advanced-custom-fields | not measured | works | **works** | |
+| 27 | code-snippets | not measured | works | **works** | |
+| 28 | tinymce-advanced | not measured | works | **works** | |
+| 29 | essential-addons-for-elementor-lite | not measured | works | **works** | |
+| 30 | elementskit-lite | not measured | works | **works** | |
+| 31 | limit-login-attempts-reloaded | not measured | degraded, loopback | limited | rate limiting (needs a zone) |
+| 32 | astra-sites | not measured | works | **works** | |
+| 33 | mailchimp-for-wp | not measured | works | **works** | |
+| 34 | wp-super-cache | not measured | degraded, loopback | limited | page cache |
+| 35 | loco-translate | not measured | works | **works** | |
+| 36 | disable-comments | not measured | works | **works** | |
+| 37 | complianz-gdpr | not measured | breaks, sql (activate fail; deactivate fail, site replaced) | **not yet** | |
+| 38 | cookie-law-info | not measured | works | **works** | |
+| 39 | better-search-replace | not measured | works | **works** | |
+| 40 | duplicator | not measured | breaks, ours-other | **not yet** | |
+| 41 | loginizer | not measured | works | **works** | rate limiting (needs a zone) |
+| 42 | wp-file-manager | not measured | works | **works** | none: no writable disk, so file editing cannot work (not measured) |
+| 43 | wp-fastest-cache | not measured | works | **works** | page cache |
+| 44 | svg-support | not measured | works | **works** | |
+| 45 | custom-post-type-ui | not measured | works | **works** | |
+| 46 | safe-svg | not measured | works | **works** | |
+| 47 | wp-optimize | not measured | degraded, loopback | limited | page cache and image compression |
+| 48 | optinmonster | not measured | works | **works** | |
+| 49 | all-in-one-wp-security-and-firewall | not measured | degraded, sql | limited | WAF and rate limiting (needs a zone) |
+| 50 | worker | not measured | works | **works** | |
+| 51 | google-listings-and-ads | not measured | breaks, ours-other (site bricked, replaced) | **not yet** | |
+| 52 | woocommerce-payments | not measured | works | **works** | |
+| 53 | woocommerce-paypal-payments | not measured | works | **works** | |
+| 54 | woocommerce-gateway-stripe | not measured | works | **works** | |
+| 55 | woocommerce-services | not measured | works | **works** | |
+| 56 | woo-checkout-field-editor-pro | not measured | works | **works** | |
+| 57 | facebook-for-woocommerce | not measured | works | **works** | |
+| 58 | yith-woocommerce-wishlist | not measured | works | **works** | |
+| 59 | woocommerce-pdf-invoices-packing-slips | not measured | works | **works** | |
+| 60 | woo-variation-swatches | not measured | works | **works** | |
+
+**Words in the verdicts:**
+- **ours-other:** the failure is in our stack, in a class that has no name of its own yet. The tier a statement-failures are #1715.
+- **sql:** a SQL statement the built-in database did not accept. The tier b activation and deactivate failures of wordpress-seo and all-in-one-seo-pack are the #1714 class.
+- **loopback:** the plugin calls the site's own URL. See [Requests to the site's own URL](guide/limits.md#requests-to-the-sites-own-url-1157).
+- **memory:** the request ran out of memory.
+- **outbound:** an outbound request from PHP failed.
+
+**Open issues for the breaks:** #1714 (wordpress-seo, all-in-one-seo-pack on tier b), #1715 (tier a statement-failures and fatals), #1719 (wordfence and wpforms-lite memory on tier b), #1790 (complianz-gdpr, duplicator and google-listings-and-ads on tier b).
+
+## Cloudflare does this
+
+Some popular plugins do a job that Cloudflare or this stack already does. For those, a site may not need the plugin at all. Source: PC-REDUNDANCY on #1649 ([7439282597](https://github.com/skyphusion-labs/pagefeather/issues/1649#issuecomment-7439282597)), checked against the docs named in each part.
+
+**The rule:** an overlap never changes a measured verdict. It is a reason that a site may not need the plugin. It never moves a plugin to "works", and it never hides an engine break. Wordfence is still "not yet", even if a zone WAF covers its firewall.
+
+### Page cache and optimization plugins: not needed, and they cannot work as designed
+
+These plugins write their page cache as files under `wp-content`. There is no writable local disk on this stack ([from-lamp.md](guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)). The stack already caches guest pages in two layers:
+
+- **The Worker's own page cache** (Workers Cache in front of the Worker, purged when content changes). On a hit, no PHP runs ([approach-b.md](approach-b.md), section 8c).
+- **The zone cache** (Cloudflare Cache Rules, `deploy/zone`). It bypasses carts, checkout, logged-in users and the other per-user requests. On a hit, the Worker is not invoked at all ([deploy/zone/README.md](../deploy/zone/README.md)). It needs a real zone: a `*.workers.dev` address has no zone cache.
+
+| Plugin | In the 60? | What Cloudflare or the stack covers | What the plugin still does that Cloudflare does not |
+| --- | --- | --- | --- |
+| litespeed-cache | 5 | Its page cache needs a LiteSpeed web server, so it does nothing here. The Worker cache and the zone cache cover it. | Its image and CSS tools, which need the QUIC.cloud service. |
+| wp-super-cache | 34 | Page cache on disk. Covered. | Nothing that matters here. |
+| wp-fastest-cache | 43 | Page cache on disk. Covered. | Minify (see autoptimize). |
+| wp-optimize | 47 | Page cache, and image compression. Image resizing goes to Cloudflare Images ([approach-b.md](approach-b.md), `php/cf-images-editor.php`). | Database cleanup (revisions, transients). |
+| w3-total-cache | not measured | Page, object and browser cache, and CDN rewrite. Covered by the two cache layers, the stack's object cache drop-in and the edge. | Nothing that matters here. |
+| autoptimize | not measured | Joining CSS and JS files gains less when the edge serves HTTP/2 or HTTP/3. Not measured here. | **Minify. This is not an overlap:** Cloudflare deprecated Auto Minify on 2024-08-05 ([Cloudflare API deprecations](https://developers.cloudflare.com/fundamentals/api/reference/deprecations/#2024-08-05), read 2026-12-05). |
+
+### Security plugins: covered only with a zone in front
+
+The Cloudflare WAF, rate limiting rules and Access cover most of what these plugins do. All of them need a real zone. A `*.workers.dev` address has no rate limiting rule, so each failed login there costs CPU ([approach-b.md](approach-b.md), the break test, round 3).
+
+Who sets these rules up:
+- **The multi-tenant setup (Workers for Platforms):** `deploy/wfp/terraform/shared/waf.tf` holds the Cloudflare Managed Ruleset with its WordPress rules, a challenge on more than 5 `wp-login.php` POSTs per IP in 60 s, and a block on `xmlrpc.php` POST floods. `deploy/wfp/terraform/shared/access.tf` is an optional Access application on `/wp-admin`, off by default. See [framework.md](guide/framework.md#edge-security-zone-level). The managed ruleset and these rate limits need a Pro zone or higher, and a Pro zone allows only 2 rate limiting rules. Whether a given zone has them applied is the operator's step.
+- **A dedicated zone (one site on its own domain):** `deploy/zone` sets the cache rules only. It sets no WAF, rate limiting or Access rule. The operator sets those on the zone.
+
+| Plugin | In the 60? | What Cloudflare covers (with a zone) | What the plugin still does that Cloudflare does not |
+| --- | --- | --- | --- |
+| wordfence | 9 | Firewall and login rate limit: WAF and rate limiting. | Malware file scan, login 2FA. |
+| all-in-one-wp-security-and-firewall | 49 | Firewall and brute-force limit. Its `.htaccess` rules do nothing here, because there is no Apache. | User and file-change audit, 2FA. |
+| limit-login-attempts-reloaded | 31 | Rate limiting on `/wp-login.php`. | Lockout per user name. |
+| loginizer | 41 | Rate limiting on `/wp-login.php`. | Lockout per user name, 2FA (paid version). |
+| wps-hide-login | 24 | Partial. Access, or a WAF rule on `/wp-login.php`, protects the login better than a hidden address. | Nothing that matters when Access is on. |
+| really-simple-ssl | 17 | Cloudflare issues and renews the certificate ([byo-domain.md](guide/byo-domain.md)). The HTTP to HTTPS redirect is a zone setting ([Always Use HTTPS](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/)) that the operator sets; no pagefeather IaC sets it. | Security headers. A Cloudflare [Response Header Transform Rule](https://developers.cloudflare.com/rules/transform/response-header-modification/) also does this. |
+
+### Partial overlap
+
+| Plugin | In the 60? | What Cloudflare or the stack covers | What the plugin still does that Cloudflare does not |
+| --- | --- | --- | --- |
+| jetpack | 16 | Image CDN and site stats overlap the edge cache, Cloudflare Images and [Web Analytics](https://developers.cloudflare.com/web-analytics/). | Most of Jetpack: backups, social, forms, search. |
+| redirection | 19 | Static redirects can be Cloudflare [redirect rules](https://developers.cloudflare.com/rules/url-forwarding/single-redirects/) on the zone. | The 404 log, and redirects that editors manage in wp-admin. |
+| wp-file-manager | 42 | Not an overlap. There is no writable disk, so it cannot do its job. Its row says only that it activates cleanly; file editing was not measured. | |
+
+## Mail plugins: API mailers only
+
+Ruling (Conrad, 2026-12-05, #1754): **API mailers only. SMTP is not supported.**
+
+By default, `wp_mail()` goes through the Worker to Cloudflare Email Service ([from-lamp.md](guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)). A mail plugin such as wp-mail-smtp replaces that transport, so a site can send through its own provider.
+
+- **SMTP does not work.** SMTP (port 587 or 465) needs a TCP socket from PHP. PHP has no socket on this stack: outbound HTTP from PHP goes through the Worker's `fetch()`. We do not build a socket bridge for it. This is a stated limit of the stack.
+- **API mailers are the supported path.** In a mail plugin, choose the provider's API option (for example SendGrid, Mailgun, Postmark, Brevo or Amazon SES), not "Other SMTP". An API mailer sends over HTTP through `wp_remote_*`.
+- **Not measured yet.** pc1202 measured wp-mail-smtp (plugin 11) as limited. Its feature check used the PHP mailer, so the plugin's own mailers were not tested. An API mailer is measured under #1754.
+
+A mail plugin is not an overlap. A site needs one when it must send through its own provider.
+
+## Backups: not covered yet
+
+Backup and migration plugins (updraftplus, all-in-one-wp-migration, duplicator) are not covered by this page. Their rows above say only whether the plugin activates without breaking the site. They do not say that a backup or a restore works. What pagefeather offers for backups is a later step.
+
+The sections below are the first suite run of 2026-11-05 and the Gate 2 harness. They are kept as the record.
+
 ## The suite
 
 The 20 most popular plugins on wordpress.org (`browse=popular`, read 2026-11-05), without WooCommerce (it has its own test, `tests/woo.py`) and Hostinger (a host's own plugin): 18 plugins. Versions and SHA-256 of each zip are pinned in [tests/plugins/suite.txt](../tests/plugins/suite.txt).

@@ -210,7 +210,7 @@ hd_delete() {
 # MYSQL_PORT, MYSQL_DATABASE and MYSQL_USER, read back from the config (non-secret; Cloudflare never returns the
 # password). The config must be MySQL with query caching off. Without either input: nothing, the old MYSQL_* path.
 a_adopt_resolve() {
-  local lines k v out code parsed f_mode="" f_prov="" f_place="" have_mode=0 have_prov=0 cname=""
+  local lines k v out code parsed f_mode="" f_prov="" f_place="" have_mode=0 have_prov=0 cname="" owner trc
   ADOPT_HD_ID=""
   [ -n "${ONBOARD_ENV:-}" ] || [ -n "${HYPERDRIVE_ID:-}" ] || return 0
   # The login is not needed and not wanted in any child (every call below, the build, wrangler, Terraform): it goes
@@ -274,7 +274,55 @@ print("NAME", n if isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", 
   case "$cname" in
     wp-wfp-*) [ "$cname" = "$(hd_name "${1:-}")" ] || { echo "adopt: Hyperdrive config $ADOPT_HD_ID is named $cname, which belongs to another site; refused" >&2; ADOPT_HD_ID=""; return 2; } ;;
   esac
+  # #1786: a config id belongs to ONE site. The bindings audit takes the recorded id as the site's own, so a second site
+  # adopting it would put two sites on one database login, and removing one would delete the other's config. Refused
+  # before anything is made when another workspace records it; fail closed when the workspaces cannot be read.
+  owner=$(a_adopt_taken_by "$ADOPT_HD_ID" "${1:-}"); trc=$?
+  case "$trc" in
+    0) echo "adopt: Hyperdrive config $ADOPT_HD_ID is already recorded by site $owner; a config belongs to one site, so it is refused. Nothing was changed." >&2; ADOPT_HD_ID=""; return 2 ;;
+    1) ;;
+    *) echo "adopt: the other sites' workspaces could not be read, so it cannot be shown that Hyperdrive config $ADOPT_HD_ID is free; refused (fail closed). Nothing was changed." >&2; ADOPT_HD_ID=""; return 2 ;;
+  esac
   echo "  adopt: Hyperdrive config $ADOPT_HD_ID (MySQL, query caching off, read back): host ${MYSQL_HOST}, database ${MYSQL_DATABASE}"
+}
+# a_provider_recover (#1794): site update, kind a, after keep_settings and before provider_apply. A site whose record has no
+# HYPERDRIVE_PROVIDER (made before the record held it, or an add that stopped before it recorded) would otherwise render
+# no HYPERDRIVE_SQL_MODE and be refused by the dropcheck. The provider is derived from the host of the Hyperdrive config
+# the workspace records (REC_HD_ID), through the one host table (provider_from_host), exactly as site add derives it.
+# Not run when the run or the record already holds a provider, or DROP_SETTINGS names HYPERDRIVE_PROVIDER. A config that
+# cannot be read, or a host with no known provider, derives nothing: the dropcheck then refuses, as it did.
+a_provider_recover() {
+  local out code host
+  [ "${SITE_KIND:-}" = a ] && [ -z "${HYPERDRIVE_PROVIDER:-}" ] || return 0
+  [[ "${DROP_SETTINGS:-}" =~ (^|[[:space:],])HYPERDRIVE_PROVIDER($|[[:space:],]) ]] && return 0
+  [[ "${REC_HD_ID:-}" =~ ^[0-9a-f]{32}$ ]] || return 0
+  out=$(api GET "/hyperdrive/configs/$REC_HD_ID") || return 0
+  code=${out##*$'\n'}
+  [ "$code" = 200 ] || { echo "  provider: the site's Hyperdrive config does not read (HTTP $code); no provider is derived" >&2; return 0; }
+  host=$(printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
+h = ((json.load(sys.stdin).get("result") or {}).get("origin") or {}).get("host")
+if isinstance(h, str) and h and all(c.isalnum() or c in ".-" for c in h):
+    print(h)') || return 0
+  [ -n "$host" ] || return 0
+  provider_from_host "$host" || return 2
+}
+# a_adopt_taken_by <id> <self>: prints the site (not <self>) whose workspace records Hyperdrive config <id> and returns 0;
+# 1 when none does; 2 when the workspaces cannot be listed. A workspace whose state cannot be read is 2 too (fail closed).
+# TF_WORKSPACE picks each workspace for one command, so the selected workspace on disk is not changed.
+a_adopt_taken_by() {
+  local sites o hd js
+  sites=$(list_sites) || return 2
+  while read -r o; do
+    [ -n "$o" ] && [ "$o" != "$2" ] || continue
+    # `output -json` answers rc 0 for every honest "none" (an empty or kind b workspace, a state with no hyperdrive_id) and a
+    # non-zero rc only when the state cannot be read: that is a refusal, never "records none" (-raw cannot tell them apart).
+    js=$(TF_WORKSPACE=$o tfr site output -json 2>/dev/null) || return 2
+    hd=$(printf '%s' "$js" | python3 -I -c 'import json, sys
+v = (json.load(sys.stdin).get("hyperdrive_id") or {}).get("value")
+print(v if isinstance(v, str) else "")') || return 2
+    [ "$hd" = "$1" ] && { printf '%s' "$o"; return 0; }
+  done <<< "$sites"
+  return 1
 }
 # a_adopt_take <var> <value>: set the variable from the config, or refuse when the run set a different one.
 a_adopt_take() {
@@ -282,6 +330,22 @@ a_adopt_take() {
     echo "adopt: $1 in the environment differs from the adopted config's value; refused" >&2; ADOPT_HD_ID=""; return 1
   fi
   printf -v "$1" '%s' "$2"; export "${1?}"
+}
+
+# bindings_args <site>...: the bindings.py arguments (#1786), one per line: <site>=<id> when the site's workspace records
+# a Hyperdrive id (32 hex), else <site> (the name rule). A failed workspace select records nothing: the select and the
+# output are ONE chain, so a site is never audited with the previous site's id.
+bindings_args() {
+  local s hd
+  for s in "$@"; do
+    hd=$(cd "$WFP/terraform/site" && terraform workspace select "$s" >/dev/null 2>&1 && terraform output -raw hyperdrive_id 2>/dev/null) || hd=""
+    if [[ "$hd" =~ ^[0-9a-f]{32}$ ]]; then printf '%s=%s\n' "$s" "$hd"; else printf '%s\n' "$s"; fi
+  done
+}
+# bindings_site_arg <site>: the bindings.py argument for the one site `site add` just made (#1786): its id only for a
+# kind a add that made or adopted one; a SITE_HD_ID left in the environment never reaches a kind b add.
+bindings_site_arg() {
+  if [ "${SITE_KIND:-}" = a ] && [[ "${SITE_HD_ID:-}" =~ ^[0-9a-f]{32}$ ]]; then printf '%s=%s' "$1" "$SITE_HD_ID"; else printf '%s' "$1"; fi
 }
 
 # kind_a_grants_check <origin> <token>: the grants guard (#1545). GET /_sqlimport?grants=1 answers, through the site's

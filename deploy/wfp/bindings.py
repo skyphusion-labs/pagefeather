@@ -2,7 +2,7 @@
 """Read every script's bindings back from the API, and check that each binds
 only its own site's resources (issue #35, slice 4).
 
-  bindings.py <site>...
+  bindings.py <site>[=<hyperdrive-id>]...
 
 For each site <s>:
 - the user Worker site-<s> (GET .../dispatch/namespaces/<ns>/scripts/site-<s>/bindings)
@@ -21,7 +21,10 @@ For each site <s>:
   dataset (analytics_engine with dataset wp-wfp-<s>-analytics), and its own
   Vectorize search index (vectorize with index_name wp-wfp-<s>-search). A kind a site (#1319) may also bind its
   own Hyperdrive config (hyperdrive named HYPERDRIVE, the id of the config named wp-wfp-<s>), and its OC_KV must
-  then be its own namespace (the id of the namespace titled wp-wfp-<s>-oc). Any other binding type (D1, a service, a dispatch
+  then be its own namespace (the id of the namespace titled wp-wfp-<s>-oc). A site may be given as <site>=<id> (32 hex):
+  the id its workspace records, or the config it adopted from deploy/onboard (#1786, #1721), which is not named
+  wp-wfp-<s>. Then that id, and only that id, is the site's own config: no name lookup, and the config named
+  wp-wfp-<s> no longer passes if it differs. There must be exactly ONE hyperdrive binding, named HYPERDRIVE. Any other binding type (D1, a service, a dispatch
   namespace, a foreign queue or KV namespace, ...) fails.
 - the dispatcher wp-<s> (GET .../workers/scripts/wp-<s>/settings) may bind
   only: the site map (kv_namespace SITES, id KV_ID) and the namespace
@@ -121,15 +124,22 @@ def own_oc_kv(s):
     return None
 
 
-def check_user(s, bs):
+HD_ID_RE = re.compile(r"[0-9a-f]{32}")  # used with fullmatch: a trailing newline is not 32 hex (#1786)
+
+
+def check_user(s, bs, recorded=None):
+    """recorded (#1786): the Hyperdrive id the site's workspace records, or the id it adopted. Given, it is the ONLY
+    config the site may bind (by id); not given, the config named wp-wfp-<s> is (#1319)."""
     bad = []
     hd = [b for b in bs if b.get("type") == "hyperdrive"]
     if hd:
         # A kind a site: its one Hyperdrive config, and its own object cache namespace, both by id.
-        want = own_hyperdrive(s)
+        want = recorded if recorded else own_hyperdrive(s)
+        if len(hd) > 1:
+            bad.append("site-%s binds %d Hyperdrive configs, not exactly one" % (s, len(hd)))
         for b in hd:
             if b.get("name") != "HYPERDRIVE" or not want or b.get("id") != want:
-                bad.append("site-%s binds the Hyperdrive config %s as %s, not its own wp-wfp-%s" % (s, b.get("id"), b.get("name"), s))
+                bad.append("site-%s binds the Hyperdrive config %s as %s, not its own %s" % (s, b.get("id"), b.get("name"), "recorded config" if recorded else "wp-wfp-" + s))
         kv = [b for b in bs if b.get("type") == "kv_namespace"]
         if kv:
             wkv = own_oc_kv(s)
@@ -193,9 +203,15 @@ def check_dispatcher(s, bs):
     return bad
 
 
-def main(sites):
+def main(args):
     out, bad = {"sites": {}}, []
-    for s in sites:
+    ids = {}
+    for a in args:
+        s, _, hid = a.partition("=")
+        if "=" in a and not HD_ID_RE.fullmatch(hid):
+            sys.exit("bindings.py: %s: the Hyperdrive id after = must be 32 lower-case hex" % s)
+        if hid:
+            ids.setdefault(hid, []).append(s)
         rec = {}
         st, d = api("/workers/dispatch/namespaces/%s/scripts/site-%s/bindings" % (ENV["NAMESPACE"], s))
         ub = listed(d)
@@ -203,7 +219,7 @@ def main(sites):
             bad.append("site-%s: its bindings cannot be read (HTTP %s)" % (s, st))
         else:
             rec["user"] = sorted("%s %s" % (b.get("type"), b.get("name")) for b in ub)
-            bad += check_user(s, ub)
+            bad += check_user(s, ub, hid or None)
         st, db = active_bindings("wp-%s" % s)
         if st != 200 or db is None:
             bad.append("wp-%s: its bindings cannot be read (HTTP %s)" % (s, st))
@@ -211,6 +227,12 @@ def main(sites):
             rec["dispatcher"] = sorted("%s %s" % (b.get("type"), b.get("name")) for b in db)
             bad += check_dispatcher(s, db)
         out["sites"][s] = rec
+    # #1786: a recorded id belongs to ONE site. Under the name rule two sites could not share a config; under the id
+    # rule "its own" is what the caller passes, so one id for two sites in one run fails both (two sites, one login, #35).
+    for hid, owners in sorted(ids.items()):
+        if len(set(owners)) > 1:
+            for o in sorted(set(owners)):
+                bad.append("site-%s: its recorded Hyperdrive config %s is also recorded for %s; a config belongs to one site" % (o, hid, ", ".join(x for x in sorted(set(owners)) if x != o)))
     out["failed"] = bad
     print(json.dumps(out, indent=1))
     return 1 if bad else 0

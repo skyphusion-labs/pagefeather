@@ -1,7 +1,10 @@
 // The post-install check of one site (psi1205, pagefeather#1723), the node twin of deploy/doctor-lib/site-check.sh.
 // The same three checks, the same rules, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does
 // not parse is red, never green):
-//   1. operator GET of /, /shop/ (WooCommerce on) and one product page: x-d1-failures must be 0.
+//   1. operator GET of /, the shop (WooCommerce on) and one product page: x-d1-failures must be 0. The shop and product paths follow
+//      the permalink mode the Store API shows (pagefeather#1799), the same rule as site-check.sh: path form (pretty) is /shop/ and the
+//      product path; query form (plain) is /?post_type=product and /?product=<slug>. The only query form requested is exactly
+//      /?product=<slug>, slug a-z0-9- (200 characters at most); any other query is a WARN and is never requested.
 //   2. guest GET of each, twice: the second must answer cf-cache-status HIT.
 //   3. approach A: /_ocversions. OBJECT_CACHE_VERSIONS on and the table not complete is red. No table, with the Worker
 //      answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN. Table true with a missing trigger is red always.
@@ -27,6 +30,8 @@ function plainProductPath(p) {
   if (p.includes('%')) return false;
   return true;
 }
+// The one query form the token may go to (plain permalinks): /?product=<slug>. Same slug rule as deploy/doctor-lib/site-check.sh.
+const QUERY_PRODUCT_RE = /^\/\?product=[a-z0-9][a-z0-9-]{0,199}$/;
 const HTTP_OK_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/; // http:// sends the token in clear text: loopback only
 const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is printed as printable ASCII only
 
@@ -92,11 +97,19 @@ export async function checkSite({
         catch { fail('product page: the Store API answer did not parse (fail closed)'); permalink = null; }
         if (permalink !== null) {
           // Only the PATH of the permalink: the origin is the one the caller named.
-          const m = /^https?:\/\/[^/]+(\/[^?#]*)?$/.exec(permalink);
-          product = m ? (m[1] || '') : '';
-          if (!product) add('WARN', 'product page: the store has no product with a usable permalink, so none was checked');
-          else if (plainProductPath(product)) paths.push(product);
-          else add('WARN', 'product page: the permalink path is not a plain product path; it was not requested');
+          const h = /^https?:\/\/[^/?#]+([\s\S]*)$/.exec(permalink);
+          if (h && h[1].includes('?')) {
+            // Query form: plain permalinks. The shop is the product archive (a constant path); only /?product=<slug> is requested.
+            paths[1] = '/?post_type=product';
+            if (QUERY_PRODUCT_RE.test(h[1])) paths.push(h[1]);
+            else add('WARN', 'product page: the permalink is a query that is not exactly ?product=<slug> (a-z, 0-9, -); it was not requested');
+          } else {
+            const m = /^https?:\/\/[^/]+(\/[^?#]*)?$/.exec(permalink);
+            product = m ? (m[1] || '') : '';
+            if (!product) add('WARN', 'product page: the store has no product with a usable permalink, so none was checked');
+            else if (plainProductPath(product)) paths.push(product);
+            else add('WARN', 'product page: the permalink path is not a plain product path; it was not requested');
+          }
         }
       }
     }

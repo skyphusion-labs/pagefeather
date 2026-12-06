@@ -90,6 +90,10 @@ cache-control: private, no-store"
 esac
 [ -n "$hf" ] && printf 'HTTP/2 %s\r\n%s\r\n\r\n' "$code" "$(printf '%s' "$hdrs" | sed 's/$/\r/')" > "$hf"
 [ -n "$of" ] && printf '%s' "$body" > "$of"
+# Plain permalinks (FAKE_PLAIN=1): /shop/ is a correct 404, the archive and the product answer. Pretty permalinks: the query paths are 404.
+if [ -n "${FAKE_PLAIN:-}" ]; then [ "$path" = /shop/ ] && code=404; else
+  case "$path" in "/?post_type=product"|"/?product="*) code=404 ;; esac
+fi
 [ "$fmt" = '%{http_code}' ] && printf '%s' "$code"
 # a timeout: curl answers what it had (a 200 and good headers) and exits 28; only the exit status says it failed
 [ "$FAKE_SCN" = timeout ] && [ "$op" = 1 ] && exit 28
@@ -197,6 +201,24 @@ for pp in '/a/../_zq' '/./_zq' '/%2e%2e/_zq' '//_zq' '/%5Fzq' '/a//zq' '/a/./zq'
 done
 run opperma 'FAKE_PERMA=/product/a.b_zq/'; rules opperma
 check "product path [/product/a.b_zq/]: a plain path is requested" "$rc/$(grep -c '^op /product/a.b_zq/$' "$T/fake.opperma/curl.reqs")" "0/1"
+# pagefeather#1799: the shop and product paths follow the permalink mode the product permalink shows.
+# plain mode: the query-form permalink, /shop/ is a 404 on this fake, the archive and /?product=<slug> are the paths
+run plain 'FAKE_PLAIN=1' 'FAKE_PERMA=/?product=edge-mug-1794219179'; rules plain
+check "plain mode: exit 0 (a plain store goes green)" "$rc" 0
+check "plain mode: the operator asked for the archive and the product, never /shop/" "$(grep -c '^op /?post_type=product$' "$T/fake.plain/curl.reqs")/$(grep -c '^op /?product=edge-mug-1794219179$' "$T/fake.plain/curl.reqs")/$(grep -c '/shop/' "$T/fake.plain/curl.reqs")" "1/1/0"
+check "plain mode: guest HIT on the second answer for the archive and the product" "$(has x 'guest GET /?post_type=product: second answer cf-cache-status HIT' "$T/out.plain")/$(has x 'guest GET /?product=edge-mug-1794219179: second answer cf-cache-status HIT' "$T/out.plain")" yes/yes
+# pretty mode: unchanged (/shop/ and the path; the query paths are 404 on this fake and are never asked for)
+run pretty 'FAKE_PERMA=/product/hoodie/'; rules pretty
+check "pretty mode: exit 0, /shop/ and the product path asked, no query path asked" "$rc/$(grep -c '^op /shop/$' "$T/fake.pretty/curl.reqs")/$(grep -c '^op /product/hoodie/$' "$T/fake.pretty/curl.reqs")/$(grep -c "^[a-z]* /?" "$T/fake.pretty/curl.reqs")" "0/1/1/0"
+# a query that is not exactly /?product=<slug>: refused with a WARN, never requested (token or guest), and the shop is still the archive
+for q in '/?product=x&rest_route=/x' '/?product=../x' '/?product=x/y' '/?product=x%2fy' '/?product=x#z' '/?product=X' '/?product=-x' '/?product=' '/?product=a=b' '/?page_id=1' '/?p=7' '/?product=x&product=y' '/index.php?product=x' '/a/?product=x' '/?post_type=product' '/?product=x\n'; do
+  run qloose "FAKE_PLAIN=1" "FAKE_PERMA=$q"; rules qloose
+  check "query permalink [$q]: exit 0, a WARN, no request carried it (only the archive and /)" "$rc/$(has x 'WARN  product page' "$T/out.qloose")/$(grep -v '^[a-z]* \(/\|/?post_type=product\|/wp-json/wc/store/v1/products?per_page=1\|/_ocversions\)$' "$T/fake.qloose/curl.reqs" | wc -l | tr -d ' ')" "0/yes/0"
+done
+# a slug of 200 characters is requested, 201 is not
+s200=$(printf 'a%.0s' $(seq 1 200)); s201=${s200}a
+run qlen "FAKE_PLAIN=1" "FAKE_PERMA=/?product=$s200"; check "slug of 200 characters: requested" "$rc/$(grep -c "^op /?product=$s200\$" "$T/fake.qlen/curl.reqs")" "0/1"
+run qlen "FAKE_PLAIN=1" "FAKE_PERMA=/?product=$s201"; check "slug of 201 characters: refused, not requested" "$rc/$(grep -c "product=$s201" "$T/fake.qlen/curl.reqs")" "0/0"
 # reply values are printed as printable ASCII: no ESC byte reaches the output
 ESCB=$(printf '\033')
 run ctl; rules ctl

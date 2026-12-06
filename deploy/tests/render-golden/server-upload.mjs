@@ -8,9 +8,9 @@ import { makeRecorder, stable } from './capture.mjs';
 const [site, envJson] = process.argv.slice(2);
 const bundle = { key: 'bundles/b-dosql/current/index.js', text: 'export default {};\n' };
 const env = {
-  CF_ACCOUNT_ID: 'account-test', WP_PROVISION_TOKEN: 'token-test-not-real',
-  WFP_KV_ID: 'kv-sites-test-id', WFP_NAMESPACE: 'wp-wfp',
-  WFP_BASES: JSON.stringify({ 'sites.example': { saasZoneId: 'zone-test-id', workersSubdomain: 'sub' } }),
+  CF_ACCOUNT_ID: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', WP_PROVISION_TOKEN: 'token-test-not-real',
+  WFP_KV_ID: '0123456789abcdef0123456789abcdef', WFP_NAMESPACE: 'wp-wfp',
+  WFP_BASES: JSON.stringify({ 'sites.example': { saasZoneId: 'fedcba9876543210fedcba9876543210', workersSubdomain: 'sub' } }),
   BUNDLES: {
     list: async () => ({ objects: [{ key: bundle.key }] }),
     get: async (k) => (k === bundle.key ? { text: async () => bundle.text, arrayBuffer: async () => new TextEncoder().encode(bundle.text).buffer } : null),

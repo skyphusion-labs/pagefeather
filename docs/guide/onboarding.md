@@ -229,13 +229,32 @@ KIND=a ONBOARD_ENV=onboard.env ./deploy/wfp/site add myshop
 
 **With a SaaS zone: `deploy/provision/cli.mjs`.** A type-a site on a SaaS zone is made by the provisioning core. Without `WFP_SAAS_ZONE_ID` the CLI refuses the site, because nothing would route to it (#294).
 
+The CLI needs these settings. It finds the first two itself (#1777), the rest you set:
+
+| Setting | Where it comes from |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | The token from [Start here, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). For this path it also needs **Zone, DNS, Edit** on your SaaS zone: the CLI writes the site's routing record there. |
+| `CLOUDFLARE_ACCOUNT_ID` | Found from the token when it sees one account (as `deploy/wfp/site` does, #1745). With more than one account the CLI stops and lists them; then set it. `onboard.env` sets it too. |
+| `WFP_KV_ID` | Found as the KV namespace titled `wp-wfp-sites`, the site map that `deploy/wfp/up.sh` makes. Set it to use another. |
+| `WFP_NAMESPACE` | The dispatch namespace. The default is `wp-wfp`. The CLI checks it exists. |
+| `WFP_SAAS_ZONE_ID` | The zone id of your SaaS zone. Required. |
+| `WP_HOSTNAME` | The site's host name, `<name>.<your SaaS zone>`. |
+| `A_BUNDLE_DIR` | The folder of the built approach A bundle's modules. Build it once: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <an empty folder>`, then use that folder's `modules` directory (see [deploy/release/README.md](../../deploy/release/README.md)). No script downloads a published copy. The provisioning Worker reads its copy from the R2 bucket `wp-provision-bundles`, under `bundles/a/current/`. |
+| `A_PACKS_DIR` | The folder with the bundle's remote packs: `a.remote-packs-index.json` and the packs it lists. The default build writes them to `<the folder you built into>/release`, next to `modules`, so leave this unset when `A_BUNDLE_DIR` is that build's `modules` folder: the CLI looks in `<A_BUNDLE_DIR>/../release`. Set it only when you moved the release folder. The CLI checks each pack's path, size and sha256 against the index and uploads the packs with the site. A default build's pack zips in `modules` are empty, so a bundle with no index beside it is refused before anything is made (the site would answer 503 `no-assets`). A build made with `OPCACHE_REMOTE=0` has no packs and needs no folder. |
+| `DNS_WAIT_S` | Optional. After the CLI writes the site's routing record, it waits up to this many seconds (default `180`) for a public resolver (Cloudflare DoH) to answer for the host name, and only then installs. This keeps your own resolver from caching "no such host". `0` skips the wait. If the time runs out, the install is still tried; when it fails, the CLI prints the finish step and how to flush the resolver cache. |
+
+Before it makes anything, the CLI checks all of this and reports every problem in one message: the account, the site map, the namespace, the bundle folder and its main module (`index-a-lean.js`), the remote packs next to it (present and matching their index), and that the token can read the zone's DNS records. That last check proves the token reaches the zone and reads DNS. Cloudflare has no read-only test for DNS write, so a token with DNS Read only passes it and fails when the record is written.
+
 Put your SaaS zone id and your SaaS zone name in place of the dots:
 
 ```sh
 . ./onboard.env
 export WFP_SAAS_ZONE_ID=... WP_HOSTNAME=myshop.<your SaaS zone>
-node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID"
+export A_BUNDLE_DIR=<the modules folder of the built bundle>   # its release folder beside it is found by itself
+node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID" --token-file ./myshop.token
 ```
+
+`add` prints the admin address, user and password once (#1779); copy the password then. `--token-file` saves the site token to a new file, mode 600 (a file that already exists is refused). You need that token to run the post-install check by hand or to finish a failed install, and it cannot be read back from the Worker. If the install fails, `add` exits 1 and prints the one step that finishes it.
 
 `--hyperdrive` is required for `--kind a` (it is the config id from onboarding). The CLI reads the configuration: a PlanetScale host gives the provider (and from it the SQL mode and the object cache versions off, #1722) and, for a direct host such as `us-east.connect.psdb.cloud`, the placement `aws:us-east-1` (#1766). It prints what it found. For another provider, `--placement` is required (#1063): the database's region as `<aws|gcp|azure>:<region>`, for example `azure:westus2`, so the Worker runs next to its database. Measured on #1054, a Worker across the country from its database was 2 to 5 times slower. `--placement none` places none, on purpose. `--hyperdrive-sql-mode` is only for a strict provider that the CLI cannot tell from the host. There is no SQLite migration step: the database lives in your provider, not in a Durable Object. See [deploy/provision/cli.mjs](../../deploy/provision/cli.mjs) (PR #243).
 

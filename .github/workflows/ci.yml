@@ -92,6 +92,7 @@ jobs:
         run: |
           bash deploy/tests/a-settings-test.sh
           bash deploy/tests/derive-doors-test.sh
+          bash deploy/tests/apply-retry-test.sh
           bash deploy/tests/activate-installed-test.sh
           bash deploy/tests/dosql-remote-test.sh
           bash deploy/tests/a-remote-test.sh
@@ -852,6 +853,10 @@ jobs:
           node deploy/provision/tests/remove-site-test.mjs
           node deploy/provision/tests/update-site-test.mjs
           node deploy/provision/tests/cli-test.mjs
+          node deploy/provision/tests/cli-add-test.mjs
+          node deploy/provision/tests/cli-packs-test.mjs
+          node deploy/provision/tests/preflight-test.mjs
+          node deploy/provision/tests/preflight-cli-test.mjs
           node deploy/provision/tests/site-check-test.mjs
           bash deploy/provision/tests/site-check-mutations.sh
           node deploy/provision/tests/worker-test.mjs
@@ -879,6 +884,7 @@ jobs:
           deploy/oneclick/tests/dryrun-test.sh
           node deploy/oneclick-live/tests/live-test.mjs
           python3 deploy/wfp/tests/bindings-test.py
+          bash deploy/wfp/tests/bindings-callers-test.sh
           bash deploy/wfp/tests/kind-a-pages-test.sh
           bash deploy/wfp/tests/kind-a-update-test.sh
           bash deploy/wfp/tests/update-build0-test.sh
@@ -886,6 +892,7 @@ jobs:
           bash deploy/wfp/tests/hd-skip-b-test.sh
           bash deploy/wfp/tests/provider-settings-test.sh
           bash deploy/wfp/tests/provider-path-test.sh
+          bash deploy/wfp/tests/provider-recover-test.sh
           python3 -I deploy/wfp/tests/grants-check-test.py
           bash deploy/wfp/tests/grants-flow-test.sh
           python3 -I deploy/wfp/tests/bindings-render-test.py
