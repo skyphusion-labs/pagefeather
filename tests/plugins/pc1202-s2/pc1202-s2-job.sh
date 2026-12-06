@@ -63,7 +63,7 @@ SITE_A=pc1202a; SITE_B=pc1202b; ADDED=""   # pc1202a (made in s1, store loaded t
 cd "$PFD"; C=tests/conformance; S=$PFD/$C
 # BEGIN credskeys
 # #1696 M2: creds.env is SOURCED, so it is read only after its key names are proven to be the fixed set of the tier, each once, as KEY=value lines (blank lines allowed).
-# The value is checked for a shell character too (a quote, a space, $, a backtick or ; would run when sourced). The reason names a KEY or a line NUMBER, never a value.
+# The value is checked for a shell character too (a quote, a space, $, a backtick or ; would run when sourced). The reason names a line NUMBER for a key outside the fixed set (that "key" can be a whole bare secret that ends in base64 padding, #1817), a key of the fixed set, or a missing key; never a value.
 creds_keys_ok() {  # creds_keys_ok <file> <tier>: 0, or 1 with the reason on stdout
   local f=$1 t=$2 want line k v n=0 seen=" "
   want="CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID PC_LOG_TOKEN"; [ "$t" != a ] || want="$want PC_ADMIN_PASSWORD_A A_PREP_AT"
@@ -72,7 +72,7 @@ creds_keys_ok() {  # creds_keys_ok <file> <tier>: 0, or 1 with the reason on std
     n=$((n + 1)); [ -n "$line" ] || continue
     [[ $line =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || { echo "creds.env line $n is not KEY=value"; return 1; }
     k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
-    case " $want " in *" $k "*) ;; *) echo "creds.env has the key $k, which is not in the fixed set of tier $t"; return 1 ;; esac
+    case " $want " in *" $k "*) ;; *) echo "creds.env line $n has a key that is not in the fixed set of tier $t"; return 1 ;; esac
     case $seen in *" $k "*) echo "creds.env names the key $k twice"; return 1 ;; esac
     seen="$seen$k "
     [[ $v =~ ^[A-Za-z0-9_.:@+/=-]*$ ]] || { echo "creds.env: the value of $k has a character outside A-Za-z0-9_.:@+/=-"; return 1; }
