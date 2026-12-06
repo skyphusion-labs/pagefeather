@@ -31,6 +31,9 @@ import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { preflightAdd, resolveAccount } from './preflight.mjs';
+import { loadLocalPacks } from './local-packs.mjs';
+import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
+import { waitForDns, DNS_FLUSH_HINT } from './dns-wait.mjs';
 
 // genSecret lives in shared.mjs (the Worker uses it too); re-export so the CLI
 // surface and cli-test are unchanged.
@@ -347,7 +350,7 @@ async function buildCfg(parsed, env) {
     // sets the lean MySQL client); the bundle is built with ENGINE=a WOO=1.
     const mediaBucket = mediaBucketName(name);
     const hostname = assertSiteHostname(siteHostname(name, env));
-    return {
+    const cfgA = {
       ...common, kind: 'a', mainModule: env.A_MAIN || 'index-a-lean.js',
       hostname,
       modules: await loadModules(env.A_BUNDLE_DIR),
@@ -385,6 +388,16 @@ async function buildCfg(parsed, env) {
       secrets: { WP_SALT: genSecret(), SPIKE_TOKEN: genSecret(24) },
       buckets: { media: mediaBucket },
     };
+    // #1813: the remote packs (the /_pf/ assets and the OPCACHE_REMOTE / SITE_REMOTE bindings), read from disk the way the
+    // provisioning Worker reads them from R2 (server-config.mjs). Attached by provisionSite after the existing-site return,
+    // so a re-add does not hash them. A bundle with no index gets no assets, as before.
+    // `this`, not cfgA: addCommand hands provisionSite a COPY of the cfg ({...cfg, ...overrides}), and the packs must land on that.
+    cfgA.attachRemotePacks = async function attachRemotePacks() {
+      const got = remotePackConfig(env, await loadLocalPacks(env));
+      if (got.assets) this.assets = got.assets;
+      this.resourceBindings = applyRemotePackBindings(this.resourceBindings, got);
+    };
+    return cfgA;
   }
   throw new Error(`buildCfg: only kind 'wp' (b-dosql) and 'a' (approach A) are supported (c1 'shop' store retired #214), got ${kind}`);
 }
@@ -646,8 +659,22 @@ export function installFinishHint(name, hostname, tokenFile) {
 // site add (#1779): build the config, save the token, provision, then say what happened. stdout is JSON, and it carries the
 // admin login ONCE (the password only when THIS run set it, #1566). A failed install exits 1 and names the way to finish.
 // The result is returned too, so a test asserts on the value. out/err/provision are injectable.
-export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch } = {}) {
+export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, dnsFetch, dnsOpts = {} } = {}) {
   const cfg = await buildCfg(parsed, env);
+  // #1813: before the first request to the new host, wait for a public resolver (DoH) to answer for it, so this machine's
+  // resolver does not cache NXDOMAIN. DNS_WAIT_S (default 180) bounds it; 0 skips it. A caller with a fake Cloudflare
+  // fetch (ctx.fetchImpl, a test) gets no real DoH call unless it passes dnsFetch.
+  let dnsTimedOut = false;
+  const dnsWaitS = env.DNS_WAIT_S === undefined || env.DNS_WAIT_S === '' ? 180 : Number(env.DNS_WAIT_S);
+  if (!Number.isFinite(dnsWaitS) || dnsWaitS < 0) throw new Error('DNS_WAIT_S must be a number of seconds, 0 or more (0 skips the wait). Nothing was made.');
+  const dohFetch = dnsFetch || (ctx.fetchImpl ? null : fetch);
+  if (cfg.saasZoneId && dnsWaitS > 0 && dohFetch) {
+    cfg.beforeInstall = async () => {
+      const w = await waitForDns(cfg.hostname, { fetchImpl: dohFetch, timeoutMs: dnsWaitS * 1000, log: err, ...dnsOpts });
+      if (w.ok) err(`dns: ${cfg.hostname} resolves on a public resolver (${w.polls} poll${w.polls === 1 ? '' : 's'}, ${Math.round(w.waitedMs / 1000)}s)`);
+      else { dnsTimedOut = true; err(`dns: ${cfg.hostname} did not resolve on a public resolver within ${dnsWaitS}s. The install is tried anyway.`); }
+    };
+  }
   const token = cfg.secrets && cfg.secrets.SPIKE_TOKEN;
   // Before anything is made: a token file that cannot be made stops here.
   const absTokenFile = parsed.tokenFile ? resolve(parsed.tokenFile) : undefined;
@@ -689,6 +716,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   if (!r.installed) {
     err(`site add ${r.name}: ADDED, but the WordPress install FAILED or did not run (${r.installNote || 'not installed'}). The site is deployed and cannot be logged into yet.`);
     err(installFinishHint(r.name, cfg.hostname, tokenFile));
+    if (dnsTimedOut) err(DNS_FLUSH_HINT);
     return { exitCode: 1, result: r, summary };
   }
   if (cfg.kind !== 'a') return { exitCode: 0, result: r, summary };

@@ -11,6 +11,7 @@
 import { SITE_NAME_RE, assertValidName, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlResourceCreateOps, bDosqlSecrets, mediaBucketName, aBindings, ocKvNamespaceName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { cfFetch } from './cf.mjs';
+import { assertPackIndex, assertPackPath, assertPackBytes, packSet, remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { sqlModeOk, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 
 // ---- 1. Caller auth (operator baseline) --------------------------------------
@@ -160,10 +161,6 @@ function bundlePrefixFor(env, kind) {
   if (kind === 'a') return env.A_BUNDLE_PREFIX || 'bundles/a/current/';
   return env.C1_BUNDLE_PREFIX || 'bundles/c1/current/';
 }
-async function sha256HexBytes(bytes) {
-  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('');
-}
 async function loadBundle(env, kind) {
   if (!env.BUNDLES) throw new Error('the Worker is missing the BUNDLES R2 binding');
   const prefix = bundlePrefixFor(env, kind);
@@ -217,49 +214,17 @@ async function loadPackAssets(env, kind) {
   }
   let index;
   try { index = JSON.parse(await obj.text()); } catch { throw new Error('remote-packs-index.json is not JSON'); }
-  if (!index || index.schema !== 1 || !Array.isArray(index.files) || !index.files.length) {
-    throw new Error('remote-packs-index.json is not a pack index');
-  }
+  assertPackIndex(index);
   const files = [];
   for (const f of index.files) {
-    if (!f || typeof f.path !== 'string' || !f.path.startsWith('/_pf/') || f.path.includes('..')) {
-      throw new Error('remote-packs-index.json has a bad path');
-    }
+    assertPackPath(f);
     const got = await env.BUNDLES.get(prefix + 'assets' + f.path);
     if (!got) throw new Error(`missing pack ${f.path}`);
     const bytes = new Uint8Array(await got.arrayBuffer());
-    if (bytes.byteLength !== f.size) throw new Error(`${f.path}: size ${bytes.byteLength}, index says ${f.size}`);
-    const h = await sha256HexBytes(bytes);
-    if (h !== f.sha256) throw new Error(`${f.path}: sha256 does not match the pack index`);
+    await assertPackBytes(f, bytes);
     files.push({ path: f.path, bytes, hash: f.hash, kind: f.kind });
   }
-  return { buildId: index.buildId, opcache: index.opcache || null, site: index.site || null, files };
-}
-
-// Unset is on when the bundle carries packs. OPCACHE_REMOTE=0 and SITE_REMOTE=0 are the build's
-// knobs: a bundle that carries the index already imported it, and the zips are empty, so turning
-// either knob off here would answer 503. A bundle with no index renders nothing, the same as every
-// site before #1036, and the knobs do nothing.
-function remotePackConfig(env, packs) {
-  if (!packs) return { opcacheRemote: false, siteRemote: false, assets: null };
-  if (env.OPCACHE_REMOTE === '0' || env.SITE_REMOTE === '0') {
-    throw new BadRequest('this bundle carries remote packs, so OPCACHE_REMOTE and SITE_REMOTE cannot be turned off when the site is added. Only the build can opt out (OPCACHE_REMOTE=0 while the bundle is built).');
-  }
-  const siteRemote = packs.site != null;
-  const files = siteRemote ? packs.files : packs.files.filter((f) => f.kind !== 'site');
-  if (!files.length) return { opcacheRemote: false, siteRemote: false, assets: null };
-  return { opcacheRemote: true, siteRemote, assets: { files, runWorkerFirst: ['/_pf/*'] } };
-}
-
-function applyRemotePackBindings(bindings, remote) {
-  const next = [];
-  for (const b of bindings || []) {
-    if (b && b.type === 'plain_text' && (b.name === 'OPCACHE_REMOTE' || b.name === 'SITE_REMOTE')) continue;
-    next.push(b);
-  }
-  if (remote.opcacheRemote) next.push({ type: 'plain_text', name: 'OPCACHE_REMOTE', text: 'on' });
-  if (remote.siteRemote) next.push({ type: 'plain_text', name: 'SITE_REMOTE', text: 'on' });
-  return next;
+  return packSet(index, files);
 }
 
 // ---- 8. Build the full server-side cfg --------------------------------------
@@ -301,7 +266,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
   };
   const finish = (cfg) => {
     cfg.attachRemotePacks = async () => {
-      const got = remotePackConfig(env, await loadPackAssets(env, kind));
+      const got = remotePackConfig(env, await loadPackAssets(env, kind), BadRequest);
       if (got.assets) cfg.assets = got.assets;
       cfg.resourceBindings = applyRemotePackBindings(cfg.resourceBindings, got);
     };

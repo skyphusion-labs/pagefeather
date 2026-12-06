@@ -8,7 +8,8 @@
 //      does since #1745). More than one account stops and lists them.
 //   2. WFP_KV_ID: the env value, else the KV namespace titled `wp-wfp-sites` (the title deploy/wfp/terraform/shared makes).
 //   3. the dispatch namespace (WFP_NAMESPACE, default wp-wfp) exists: a definite 404 is a refusal.
-//   4. the bundle dir (BDOSQL_BUNDLE_DIR for wp, A_BUNDLE_DIR for a) is a directory holding the main module.
+//   4. the bundle dir (BDOSQL_BUNDLE_DIR for wp, A_BUNDLE_DIR for a) is a directory holding the main module. For a, the
+//      remote packs next to it (A_PACKS_DIR, default <A_BUNDLE_DIR>/../release) are whole, or the bundle has none (#1813).
 //   5. the SaaS zone: WFP_SAAS_ZONE_ID is set and the token can READ its DNS records.
 // LIMIT, stated: step 5 proves the token reaches the zone and can read DNS records. Cloudflare has no read-only way to
 // prove DNS WRITE, so a token with DNS Read only passes here and fails at the record write. The token with "Zone, DNS,
@@ -19,6 +20,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cfFetch, cfTokenShapeOk, safeErrCode, BAD_TOKEN_SHAPE } from './cf.mjs';
 import { deriveAccount } from '../onboard/derive.mjs';
+import { packProblems } from './local-packs.mjs';
 
 export const KV_MAP_TITLE = 'wp-wfp-sites';
 const ACCT_RE = /^[0-9a-f]{32}$/;
@@ -87,6 +89,9 @@ export async function preflightAdd(ctx, parsed, env, { log = (m) => console.erro
     try { if ((await stat(dir)).isDirectory()) names = await readdir(dir); } catch { /* names stays null */ }
     if (!names) problems.push(`${dirVar}=${dir} is not a folder`);
     else if (!names.includes(main)) problems.push(`${dirVar}=${dir} has no ${main} (the bundle's main module); point it at the bundle's modules folder`);
+    // #1813: the remote packs (the /_pf/ assets) of an approach A bundle: found, whole, and matching the index. A remote-packs
+    // build has empty pack zips, so a modules folder with no index beside it would deploy a site that answers 503.
+    else if (kindA) problems.push(...await packProblems(env));
   }
 
   // 5. the zone

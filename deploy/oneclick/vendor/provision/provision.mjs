@@ -177,6 +177,8 @@ async function provisionNamespaceSite(ctx, cfg) {
   // saasZoneId is set the core places it. Idempotent: an existing record is success.
   if (cfg.saasZoneId) {
     steps.push(await ensureProxiedHostname(ctx, { zoneId: cfg.saasZoneId, hostname: cfg.hostname }));
+    // #1813: the CLI waits here for a public resolver to answer, so its first request is not cached as NXDOMAIN.
+    if (typeof cfg.beforeInstall === 'function') await cfg.beforeInstall();
   }
   // Install (#215): the site serves but lands at /wp-admin/install.php until the
   // WP install runs. Trigger it over HTTP against the site itself (authorized by

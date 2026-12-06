@@ -24,6 +24,7 @@ PAIRS=(
   "deploy/provision/provider-caps.mjs vendor/provision/provider-caps.mjs"
   "deploy/provision/provision.mjs vendor/provision/provision.mjs"
   "deploy/provision/registry.mjs vendor/provision/registry.mjs"
+  "deploy/provision/remote-packs.mjs vendor/provision/remote-packs.mjs"
   "deploy/provision/server-config.mjs vendor/provision/server-config.mjs"
   "deploy/provision/shared.mjs vendor/provision/shared.mjs"
   "deploy/provision/site-check.mjs vendor/provision/site-check.mjs"
