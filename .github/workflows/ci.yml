@@ -774,6 +774,10 @@ jobs:
         # Offline: fake mysql on PATH and a stand-in site. No password on any argv, the option file is mode 600 and gone
         # after the run, /_sqlimport gets only read-only steps and the versions reinstall.
         run: tests/fixtures/tests/sample-store-mysql-client-test.sh
+      - name: sample-store loader refuses a build not primed with WooCommerce (pagefeather#1824)
+        # Offline: a stand-in site answers /_cron-build and /_build behind the token; the gate runs before the import on every
+        # source; mutations (no source, no gate per branch, a gate that always passes) must turn it red.
+        run: tests/fixtures/tests/sample-store-build-test.sh
       - name: sample-store loader finds the site from every install path (pagefeather#1772)
         # Offline: a fake terraform, a fake curl and a stand-in Cloudflare API. deploy.sh workspace, registry entry, the new SPIKE_TOKEN
         # secret and its read-back; then one mutation per new source that must turn the test red.

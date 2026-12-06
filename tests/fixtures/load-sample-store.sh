@@ -29,6 +29,12 @@
 #             A refusal before the import leaves the database alone; the token step is the one change that can come
 #             before it, and it is run only after every other refusal.
 #
+# THE BUILD GATE (#1824, sample-store-build.sh). The sample store is a WooCommerce store, so the site must run a build
+# primed with WooCommerce (its build id ends in -wooprimed: WOO_ACTIVE=1 at site add or deploy). Otherwise nearly every
+# request compiles WooCommerce and boots a new PHP runtime (33 to 36 boots in 36 admin loads, measured on #1824). The
+# loader reads the live build (kind a /_cron-build, b-dosql /_build, with the operator token) before the import and
+# refuses anything else, exit 2, nothing loaded. For a registry site this runs after the token step.
+#
 # SAMPLE_STORE is the fixture file (from R2 wp-test-fixtures, key SAMPLE_STORE_KEY in
 # sample-store.env). Its sha256 must equal the pin, or nothing is loaded.
 # The pin is 2,609 published products and 900 orders (SAMPLE_STORE_PRODUCTS /
@@ -99,6 +105,8 @@ LOGIN=$(python3 -I "$HERE/sample-store-admin.py" "$WORK/store.sql")
 . "$ROOT/deploy/wfp/lib.sh"
 # shellcheck disable=SC1091
 . "$HERE/sample-store-source.sh"
+# shellcheck disable=SC1091
+. "$HERE/sample-store-build.sh"
 case "$SOURCE" in
 wfp)
   tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
@@ -127,6 +135,9 @@ mkdir -m 700 "$WORK/import"
 CLEAR_NAMING=wfp
 case "$SOURCE" in
 wfp)
+  # #1824: the build gate reads the live build with the operator token, before the import.
+  ( umask 077; tfr site output -raw spike_token > "$WORK/tok" ) || { echo "sample store: no spike_token in the workspace of $s; nothing loaded" >&2; exit 1; }
+  sample_store_build_gate "$s" "$KIND" "$O" "$WORK/tok" || exit 2
   DUMP="$WORK/store.sql" WORK="$WORK/import" "$ROOT/deploy/wfp/site" import "$s"
   tfr site workspace select "$s" >/dev/null
   tfr site output -raw spike_token > "$WORK/tok"; tfr site output -raw admin_password > "$WORK/pw"
@@ -136,11 +147,13 @@ wfp)
 deploy)
   # deploy.sh names its bucket <name>-media (deploy/terraform/main.tf), not wp-wfp-<name>-media.
   CLEAR_NAMING=deploy
+  sample_store_build_gate "$s" "$KIND" "$O" "$WORK/tok" || exit 2   # #1824; src_deploy_resolve wrote the token
   src_import_direct
   ;;
 registry)
   # The one step that changes the site before the import: its operator token (see the header).
   src_registry_creds || exit 1
+  sample_store_build_gate "$s" "$KIND" "$O" "$WORK/tok" || exit 2   # #1824; after the token step (the gate needs it)
   src_import_direct
   ;;
 esac
