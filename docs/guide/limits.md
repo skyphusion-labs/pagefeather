@@ -4,6 +4,20 @@ This page lists what does not work yet, or works only with care, so you can plan
 
 **Names on this page.** The built-in database option is `b-dosql`, and the MySQL option is approach A (MySQL through Hyperdrive). An **isolate** is one running copy of the site's code, with its own memory. The figures below are measured per isolate, so this page keeps the word.
 
+## Which tier, and the b-dosql limits
+
+**We recommend MySQL on PlanetScale** (WfP kind a, or approach A) for setup and redundancy. Setup: Cloudflare bills the database, and `deploy/onboard/onboard.mjs` makes it ([onboarding](onboarding.md#get-planetscale-through-cloudflare)). Redundancy: a PS-10 database is one primary and 2 replicas across availability zones, with automatic failover. Azure Burstable has no high availability. The vendor sources are in [results](../results.md), section "#1837 load on Azure eastus", in [PR #1838](https://github.com/skyphusion-labs/pagefeather/pull/1838) (not yet merged). This is not a speed claim. With the database in the same region as the Worker, Azure B1ms and PlanetScale served about the same load (same PR). Put the database in the same region as the Worker's placement (`PLACEMENT`, [deploy reference](../../deploy/README.md#options)). Azure rows stay in [results](../results.md) as legacy.
+
+PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale, approach A" and "#1819 load on PlanetScale, WfP kind a", and the "#1738 admin speed" rows.
+
+**The built-in database (b-dosql) is for small or simple sites.** Measured in run #1682 (2026-12-04, [results](../results.md)): WooCommerce passes 82 of 229 on WfP b-dosql, against 219 of 229 on approach A and 196 of 229 on WfP kind a. These defects are open (checked on GitHub 2026-12-06):
+- [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572): write loss and Durable Object memory resets with WooCommerce.
+- [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570): the engine exceeds the isolate memory limit in the cron alarm path on a big store.
+- [#1702](https://github.com/skyphusion-labs/pagefeather/issues/1702): Elementor activation resets the Durable Object; WooCommerce then fatals.
+- [#1719](https://github.com/skyphusion-labs/pagefeather/issues/1719): wordfence and wpforms-lite fail on memory.
+- [#1714](https://github.com/skyphusion-labs/pagefeather/issues/1714): wordpress-seo activation fails.
+- [#1790](https://github.com/skyphusion-labs/pagefeather/issues/1790): complianz-gdpr, duplicator and google-listings-and-ads break a site.
+
 ## Open from the sb1120 conformance runs (#759)
 
 The rows are in the results table ([evidence](../results.md)), 2026-11-20 and 2026-11-21. The support matrix summary has the per-tier counts.
