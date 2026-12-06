@@ -240,15 +240,17 @@ The CLI needs these settings. It finds the first two itself (#1777), the rest yo
 | `WFP_SAAS_ZONE_ID` | The zone id of your SaaS zone. Required. |
 | `WP_HOSTNAME` | The site's host name, `<name>.<your SaaS zone>`. |
 | `A_BUNDLE_DIR` | The folder of the built approach A bundle's modules. Build it once: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <an empty folder>`, then use that folder's `modules` directory (see [deploy/release/README.md](../../deploy/release/README.md)). No script downloads a published copy. The provisioning Worker reads its copy from the R2 bucket `wp-provision-bundles`, under `bundles/a/current/`. |
+| `A_PACKS_DIR` | The folder with the bundle's remote packs: `a.remote-packs-index.json` and the packs it lists. The default build writes them to `<the folder you built into>/release`, next to `modules`, so leave this unset when `A_BUNDLE_DIR` is that build's `modules` folder: the CLI looks in `<A_BUNDLE_DIR>/../release`. Set it only when you moved the release folder. The CLI checks each pack's path, size and sha256 against the index and uploads the packs with the site. A default build's pack zips in `modules` are empty, so a bundle with no index beside it is refused before anything is made (the site would answer 503 `no-assets`). A build made with `OPCACHE_REMOTE=0` has no packs and needs no folder. |
+| `DNS_WAIT_S` | Optional. After the CLI writes the site's routing record, it waits up to this many seconds (default `180`) for a public resolver (Cloudflare DoH) to answer for the host name, and only then installs. This keeps your own resolver from caching "no such host". `0` skips the wait. If the time runs out, the install is still tried; when it fails, the CLI prints the finish step and how to flush the resolver cache. |
 
-Before it makes anything, the CLI checks all of this and reports every problem in one message: the account, the site map, the namespace, the bundle folder and its main module (`index-a-lean.js`), and that the token can read the zone's DNS records. That last check proves the token reaches the zone and reads DNS. Cloudflare has no read-only test for DNS write, so a token with DNS Read only passes it and fails when the record is written.
+Before it makes anything, the CLI checks all of this and reports every problem in one message: the account, the site map, the namespace, the bundle folder and its main module (`index-a-lean.js`), the remote packs next to it (present and matching their index), and that the token can read the zone's DNS records. That last check proves the token reaches the zone and reads DNS. Cloudflare has no read-only test for DNS write, so a token with DNS Read only passes it and fails when the record is written.
 
 Put your SaaS zone id and your SaaS zone name in place of the dots:
 
 ```sh
 . ./onboard.env
 export WFP_SAAS_ZONE_ID=... WP_HOSTNAME=myshop.<your SaaS zone>
-export A_BUNDLE_DIR=<the modules folder of the built bundle>
+export A_BUNDLE_DIR=<the modules folder of the built bundle>   # its release folder beside it is found by itself
 node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID" --token-file ./myshop.token
 ```
 

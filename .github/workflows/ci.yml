@@ -843,6 +843,7 @@ jobs:
           node deploy/provision/tests/update-site-test.mjs
           node deploy/provision/tests/cli-test.mjs
           node deploy/provision/tests/cli-add-test.mjs
+          node deploy/provision/tests/cli-packs-test.mjs
           node deploy/provision/tests/preflight-test.mjs
           node deploy/provision/tests/preflight-cli-test.mjs
           node deploy/provision/tests/site-check-test.mjs

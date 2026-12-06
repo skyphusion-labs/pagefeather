@@ -5,7 +5,12 @@ import { writeFileSync } from 'node:fs';
 import { makeRecorder, stable } from './capture.mjs';
 
 const rec = makeRecorder();
-globalThis.fetch = rec.fetchImpl;
+// #1813: the cli waits for a public resolver (DoH) before its first request to a new host. The stand-in answers that GET at once
+// and does not record it: the golden records what the cli uploads, and the Worker path has no such wait.
+const DOH = /^https:\/\/cloudflare-dns\.com\/dns-query\?/;
+globalThis.fetch = (url, init) => (DOH.test(String(url))
+  ? Promise.resolve(new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '192.0.2.1' }, { type: 28, data: '2001:db8::1' }] }), { status: 200, headers: { 'content-type': 'application/dns-json' } }))
+  : rec.fetchImpl(url, init));
 // The cli's preflight (#1777) makes four kinds of READ before it makes a site. The stand-in answers each, and the golden does
 // not record them: it records what the cli uploads, and the Worker path (which has no preflight) must stay comparable.
 // preflight-cli-test.mjs covers the preflight's own requests.
