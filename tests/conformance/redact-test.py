@@ -83,9 +83,16 @@ try:
     os.symlink("/etc/hosts", os.path.join(out, "ln.log"))
     os.symlink(d, os.path.join(out, "lndir"))          # N2: a symlink to a DIRECTORY
     os.mkfifo(os.path.join(out, "pipe.log"))            # N2: a FIFO with an allowlisted name
+    open(os.path.join(out, "rows-p05.jsonl"), "w").write('{"slug": "p05", "k": "%s"}\n' % V)   # S2H3: the harness rows file ships, masked
+    open(os.path.join(out, "rows-site-b.jsonl"), "w").write('{"slug": "p06"}\n')
+    for bad in ("other.jsonl", "rows.jsonl", "rows-.jsonl", "xrows-p05.jsonl", "rows-p05.jsonl.bak", "rows-p05.JSON1", "events.jsonl"):
+        open(os.path.join(out, bad), "w").write('{"slug": "p05"}\n')
+    os.mkdir(os.path.join(out, "sub")); open(os.path.join(out, "sub", "notes.jsonl"), "w").write("{}\n")
     rc = redact.main(["--values-file", vf, "--enforce", out])
     left = sorted(os.listdir(out))
-    ok("--enforce keeps only the allowlisted text file", rc == 0 and left == ["a.log"])
+    ok("--enforce keeps the allowlisted text file and exactly the harness rows files, nothing else with .jsonl", rc == 0 and left == ["a.log", "rows-p05.jsonl", "rows-site-b.jsonl", "sub"])
+    ok("--enforce deleted the other .jsonl inside a subdirectory", os.listdir(os.path.join(out, "sub")) == [])
+    ok("--enforce masked the planted secret inside the rows file", V not in open(os.path.join(out, "rows-p05.jsonl")).read() and "***" in open(os.path.join(out, "rows-p05.jsonl")).read())
     ok("--enforce masked the value inside the kept file", V not in open(os.path.join(out, "a.log")).read() and "***" in open(os.path.join(out, "a.log")).read())
     short = os.path.join(d, "short"); open(short, "w").write("abc\n")
     ok("a secret shorter than 6 characters is refused (exit 2)", redact.main(["--values-file", short, out]) == 2)

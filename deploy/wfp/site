@@ -46,6 +46,8 @@ if [ "$cmd" = list ]; then list_sites; exit 0; fi
 case "$cmd" in add|remove|update|import|restore|schedule) ;; *) echo "usage: site add|remove|update|import|restore|schedule <name> | site update --all | site list" >&2; exit 2 ;; esac
 # #1385: site update needs Python 3.11+ (tomllib in the rollback); refused before anything else.
 if [ "$cmd" = update ]; then python_floor_check || exit 2; fi
+# #1670 M1: BUILD=0 with --all is refused here, before shared init and before the first site.
+if [ "$cmd" = update ]; then build0_all_check "$s" || exit 2; fi
 # #639, #693: OBSERVABILITY=full on a live site (deploy/live-sites/<name>.env or
 # deploy/wfp/live-sites/<name>) is refused before shared init, the build, or any
 # upload. 1 and unset are unchanged. update --all checks each site in update_one.
@@ -196,6 +198,8 @@ update_one_inner() {
   echo "site $s: the live Store API answers $code; this build primes WooCommerce: $woo; content inputs: $(content_inputs_set)"
   update_inputs_check "${rollback:-}" "$code" "$woo" "$(content_inputs_set)" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   tree_clean_check || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
+  # #1669: BUILD=0 deploys the build staged in $APP/build, as site add does; unset or 1 rebuilds. Refused before any change.
+  if [ "${BUILD-}" = 0 ]; then staged_build_check "$SITE_KIND" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }; fi
   [ "${COUNT_ROWS:-0}" = 1 ] && echo "site $s: rows before: $(row_count "$ORIGIN" "$TOK")"
   # #1502: kind a has no SQLite snapshot. The database is the owner's MySQL.
   if [ "$SITE_KIND" = a ]; then
@@ -227,12 +231,16 @@ update_one_inner() {
     echo "site $s: NO code rollback artifact: $why. If this update fails, the data is restored but the code is not." >&2
     fi
   fi
-  echo "site $s: rebuild from the current tree"
   # Stop on a failed build, before any upload (#464): set -e is off here.
   # #1502: kind a rebuilds approach A (build_a). b-dosql stays on build_dosql.
-  if [ "$SITE_KIND" = a ]; then
+  # #1669: BUILD=0 builds nothing (the staged build was checked above).
+  if [ "${BUILD-}" = 0 ]; then
+    echo "site $s: BUILD=0: the staged build is deployed in place; nothing is rebuilt"
+  elif [ "$SITE_KIND" = a ]; then
+    echo "site $s: rebuild from the current tree"
     build_a || { echo "site $s: the build failed; nothing was uploaded" >&2; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   else
+  echo "site $s: rebuild from the current tree"
   build_dosql || { echo "site $s: the build failed; nothing was uploaded" >&2; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   fi
   new=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true)
@@ -300,7 +308,10 @@ update_one_inner() {
     [ "${COUNT_ROWS:-0}" = 1 ] && echo "site $s: rows after (updated): $(row_count "$ORIGIN" "$TOK")"
     local rec_rc=0
     echo "site $s: updated $rollback -> $new"
-    record_build_inputs "$bucket" "$new" "$WDIR" || { echo "site $s: UPDATED, but its build inputs were NOT recorded (#379): run the update again with the same inputs" >&2; rec_rc=1; }
+    # #1669: a BUILD=0 update did not make the build, so it records no build inputs for it (as site add does).
+    if [ "${BUILD-}" = 0 ]; then echo "site $s: BUILD=0: no build inputs recorded for a build this run did not make"
+    else record_build_inputs "$bucket" "$new" "$WDIR" || { echo "site $s: UPDATED, but its build inputs were NOT recorded (#379): run the update again with the same inputs" >&2; rec_rc=1; }
+    fi
     record_settings "$bucket" "$WDIR" || { echo "site $s: UPDATED, but its settings were NOT recorded (#558): run the update again with the same settings" >&2; rec_rc=1; }
     # The rollback artifact of the build now live (#466), also when the record failed: the code is
     # live either way. Keeps this one and $rollback.

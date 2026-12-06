@@ -27,6 +27,20 @@ redact.allowed = lambda p: True                       # mutant: the allowlist le
 f3 = scan.control()
 redact.allowed = real_al
 ok("the control goes RED when the allowlist is open", any("trace.zip" in x or "binary" in x for x in f3))
+real_al3 = redact.allowed
+redact.allowed = lambda p: real_al3(p) or p.endswith(".jsonl")        # mutant (S2H3): any .jsonl may leave, not only the harness rows file
+f5 = scan.control()
+redact.allowed = real_al3
+ok("the control goes RED when any .jsonl is allowed (S2H3)", any("other.jsonl" in x for x in f5))
+redact.allowed = lambda p: real_al3(p) and not p.endswith(".jsonl")    # mutant (S2H3): the rows file is refused (and so never scanned for a secret)
+f6 = scan.control()
+redact.allowed = real_al3
+ok("the control goes RED when the rows file is not allowed, so the planted secret in it is not read as a value (S2H3)", any("rows file" in x for x in f6))
+real_mv = redact.mask_values
+redact.mask_values = lambda s, forms: (s, 0) if "rows-canary" in s or '"slug": "x"' in s else real_mv(s, forms)   # mutant (S2H3): the value layer skips the rows file
+f7 = scan.control()
+redact.mask_values = real_mv
+ok("the control goes RED when the value layer does not read the rows file (S2H3)", any("rows file" in x for x in f7))
 real_al2 = redact.b64_alignments
 redact.b64_alignments = lambda v: set()               # mutant: the 3-alignment base64 layer removed
 f4 = scan.control()

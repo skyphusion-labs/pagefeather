@@ -1,0 +1,93 @@
+# Sprint pc1202 plugin list (#1649, item 1): the plugins the compatibility sweep runs.
+# Part of #1649. TEXT ONLY: no plugin is unzipped or run on the laptop (TM-PC1202 MUST 2). The
+# zips are fetched, checked and built on a throwaway box through fetch.sh (SUITE=pc-top.txt).
+#
+# Line format (fetch.sh reads the first three fields and ignores the rest):
+#   slug version sha256-of-zip active-installs group | feature check
+#   group = top (top 50) or woo (top 10 free WooCommerce extensions). The text after " | " is the
+#   ONE feature the run uses after the dashboard, settings and front page (protocol step 3), written
+#   before any run. "needs an account, not run" means the feature needs a vendor account or licence
+#   key; TM-PC1202 forbids connecting one, so that plugin gets the page-loads check only, and the
+#   row says so.
+#
+# QUERY (public, no key), read 2026-12-02T23:28Z (UTC); sorted as the API returns it:
+#   https://api.wordpress.org/plugins/info/1.2/?action=query_plugins&request[browse]=popular&request[per_page]=250&request[page]=1
+#   Fields used: slug, version, active_installs, download_link, requires_plugins.
+# RULES:
+#   top  = the first 50 of that list in API order, after these exclusions: woocommerce (the platform
+#          every site already loads; the sample store runs on it), any plugin whose requires_plugins
+#          holds woocommerce (they are in the woo group), and the web hosts own plugins (hostinger,
+#          hostinger-reach, sg-cachepress, sg-ai-studio, sg-security; suite.txt drops hostinger the
+#          same way). The 50th is inside a 1,000,000 installs tie; the API order breaks it.
+#   woo  = the first 10 of that list, in API order, whose requires_plugins holds woocommerce, except
+#          woocommerce itself. The API shows installs as rounded steps, so ties are common.
+#   Premium is out: every entry is a zip that wordpress.org serves for free, so no paid plugin can be
+#   here. A free plugin with a paid upgrade stays in, and runs as the free zip. A feature that needs a
+#   paid licence or account is marked "needs an account, not run" (above).
+# PIN: version is the API version on the date above. sha256 is the SHA-256 of the zip bytes from
+#   https://downloads.wordpress.org/plugin/<slug>.<version>.zip (or <slug>.zip where no versioned zip
+#   exists, as fetch.sh does), hashed in a stream and never unzipped. classic-editor and akismet
+#   match the pins in suite.txt. LIMIT: the hash is trust on first use. It proves the bytes did not
+#   change after the pin; it does not prove wordpress.org served good bytes on that date (T7).
+# To change a pin: re-read the API, re-hash the new zip, and change version and sha256 together.
+# slug version sha256 active-installs group | feature check
+elementor 4.4.2 e767e637b89254293a219d4a3e3f2db0140e392de18b027df1585cf90c4a3ed5 10000000 top | create a page with a heading widget in the editor, save, view it on the front
+wordpress-seo 29.0 d4d85f0aec12aef0a14021944c443ce94c6c23c717a7c814e93716d029b69043 10000000 top | set a focus keyphrase and meta description on a post, save, read the title tag on the front
+contact-form-7 6.2.6 888061ac9498860ea6576ef1f82548e2ecbf55bb8dfaa0631f16149605d1247a 10000000 top | open the default form, submit it from the front page with mail sending off, read the response message
+classic-editor 1.7.0 7cc7799b0b7d820fbb7528dbff8027c736e52513992416cb37279f44d3d9dd77 8000000 top | open Settings > Writing, set classic as the editor, open a post in the classic editor and save
+litespeed-cache 7.9.4 cc3aff716a9843356de06b34aeacbdcee97947217c4eed6cd2d8eb20171fe0a5 7000000 top | open the dashboard and run Purge All; no CDN or QUIC.cloud account
+google-site-kit 1.193.0 575f6985d71d0bf30df54a14e95a001b5f79f24c35c965cd99de86141bc47988 5000000 top | needs an account (Google sign-in), not run; check only that the setup screen loads
+akismet 5.7.2 e76d9ad61b95fb36c99b580e23c23e16a2cf9fd8483baa16d756d47f1994126d 5000000 top | needs an account (API key), not run; check only that the key screen loads
+wpforms-lite 2.0.5.2 48bc21d8bd0c95627eaf82cb973e4410b2ab6420ccbdd509ab6b7c30e6139f2e 5000000 top | build a one-field form in the builder, save, embed it in a page, view it on the front
+wordfence 9.2.0 cd4ee9cbac33c9cacb341003fb06c92514ec47b341d954ecaea764218eb39a1a 5000000 top | open the dashboard and start a scan (no licence key); read that it starts
+all-in-one-wp-migration 7.114 15f8375f82fc7c1082d36d581d133224b9f32ba880f3b888ca15a1af73a65394 5000000 top | open Export and build an export to file; read that the archive step completes
+wp-mail-smtp 4.10.5 5c8b2b07a7eda08b55ffaa1f1b685105d6a17a86f47cb597017896e828d4ce46 4000000 top | open the settings, choose the PHP mailer option, send the test email to the plugin test address (no real mail binding, so the send is expected to be refused)
+seo-by-rank-math 1.0.283 873f3df9496b1ade5f684b866f9bb8c1eddc900838e4aed983b38d298b116088 4000000 top | skip the setup wizard, set a meta title on a post, read the title tag on the front
+updraftplus 1.26.16 7a729dc614c248cf634ce9ea94d704b3edc87e120e2496f8d197a66d34821d3d 4000000 top | run a files backup to local storage and read that the backup entry appears
+duplicate-post 4.7 8353825ecf9a6b6c40d0d386b05b16c7772c6a9b2c1c2fe9129d0ddc39a3a2bc 3000000 top | clone a post from the posts list and read that the copy exists as a draft
+duplicate-page 4.5.9 021efd37f011dbee266de4007fa12b4747f0aaa340049179cbad13518ac3e2d1 3000000 top | duplicate a page from the pages list and read that the copy exists as a draft
+jetpack 16.4 7252ef239f6763b6d09bdd5cbbaf6ed52e6e30044e1a48ae8fd10d16b075c9f2 3000000 top | needs an account (WordPress.com connect), not run; check only that the My Jetpack page loads
+really-simple-ssl 9.8.5 3b39eb9bd5b51a6de113b0162d3e8e032ea1fef4fc575af6bc4414126bc947e3 3000000 top | open the settings and read the SSL status screen; do not enable the redirect
+insert-headers-and-footers 2.4.2 ca42a8fd1f5ae2ca3f2f8af6dd4a31c75bd3e7836eb718fe81762b488abeae85 3000000 top | add a header script comment, save, read it in the front page source
+redirection 5.10.1 f68a4be447ecba00c64e8a39d7517807ed49cc18e77b7a364c20cb31848235b7 2000000 top | add a 301 rule for a test path, request the path, read the redirect
+all-in-one-seo-pack 5.0.6.1 a13217ceca4f0b1485d6659d6a931ae4bea2bea17666374cf807ca62b3a4778f 2000000 top | skip the setup wizard, set a meta title on a post, read the title tag on the front
+wordpress-importer 0.9.7 d1b4d5c516351a5433fd98a58e1ff965c7822048d63de38840b6c7c506f422a6 2000000 top | open Tools > Import and run the WordPress importer with a one-post WXR file
+google-analytics-for-wordpress 11.3.0 9155c41b94723c5bfddb937a6066bcb57392ca5a2b3fb260c7041da0e676f663 2000000 top | needs an account (Google sign-in), not run; check only that the settings page loads
+classic-widgets 0.3 1729916d7794fbe9db38a43490e151cbf80d7c4b9dc7b0ccdee674b02b33aafb 2000000 top | open Appearance > Widgets and add a text widget in the classic screen, save, read it on the front
+wps-hide-login 1.9.20 86fc072944700163a221c11ea4d132bd907e04229d38c3e98030e47a46ba6b72 2000000 top | set a new login slug, request that slug, read the login form, then restore the default slug
+header-footer-elementor 2.9.8 4e934f0a909862383ace8eb069ccd6a7a66d90c9b9001a2d7bd43dbe0240be07 2000000 top | create a header template in Elementor Headers and read it on the front page
+advanced-custom-fields 6.8.12 90c26bf11d8cccb68de485a0a91272db71dab4e9bf05bfb3c0f42caa109b49a7 2000000 top | create a field group with one text field, add it to a post, save a value, read it with get_field in the post
+code-snippets 4.1.1 739e9439460be581ad42a278106e181c1ae205b31a11f7f4cec38e98e76760e6 1000000 top | add a PHP snippet that echoes a short text in the footer, activate it, read the text on the front
+tinymce-advanced 5.10.1 d82aed60e1898756d9b0d5cc74d7ed05d2414d3e733f140c6d0a6ebdf0e74181 1000000 top | open the classic editor settings, add a toolbar button, open a post and read the button
+essential-addons-for-elementor-lite 6.8.11 6c39a7fab829ad4b31ae71d759874c4d0a32f0928ee4157683b921b80cd368e6 1000000 top | enable one element in the plugin settings, add that widget to a page, view it on the front
+elementskit-lite 4.3.0 9abc9a0361bd7b4199b1a7d03ea8dd1ad9967b648d98c3263786d585aae6ad4f 1000000 top | add one ElementsKit widget to a page in Elementor, save, view it on the front
+limit-login-attempts-reloaded 3.4.11 8ac8ce2fc72522d52ae53dd5bd02c7c8381d04d627ee23dc9f26012fd225b26c 1000000 top | fail three logins with a test user, read that the lockout counter rises; no cloud app sign-up
+astra-sites 4.7.13 4be40b8581f648b41c6620e06cdca4ffbf7a6febd0276d04c3775e2d71af7f4a 1000000 top | needs an account (remote template library), not run; check only that the Starter Templates page loads
+mailchimp-for-wp 4.15.0 1da07a954c0f538818f4a3815813013350b1f3d45fccdce8e1bd0acb5b33aa57 1000000 top | needs an account (API key), not run; check only that the settings page loads
+wp-super-cache 3.1.5 5a1af59e8a8289083de64d28ded9fb1dfb56ee996d4a84d3ed1f76c5f2224eb6 1000000 top | turn caching on, load the front page twice, read the cache header or footer comment, then clear the cache
+loco-translate 2.8.10 d888400aaa2e7513d4e00b5e14b3d655d09e85616860627d35b87a5d1e30834f 1000000 top | create a new language for the plugin itself, save, read that the .po file is written
+disable-comments 2.9.2 5b5c3697d9f217388f762fede0acf7053e72bec294801656bd6dcf67b7359b9e 1000000 top | disable comments for all post types, open a post, read that the comment form is gone
+complianz-gdpr 7.5.9 94df004d8de3cbdfeed523cf28a091ad9ce3690e2f7fa75b937ed1dd6b92ccc9 1000000 top | skip the wizard and licence, read that the cookie banner shows on the front page; no account
+cookie-law-info 3.5.10 54b677736a65fd813246f1c71a398b6799746ee034cbee337223556fd156c604 1000000 top | open the banner settings, save, read that the cookie banner shows on the front page
+better-search-replace 1.4.11 eec185472be4ca570468b8f12dcd4f222930eaa786057cc31da1d9a86f0c8af3 1000000 top | run a dry run of a search for a test word in the posts table and read the counts
+duplicator 5.2.0 e32d560bc0606df6655d5361287b0c825314c391e3eca549451743639c60e70d 1000000 top | run Packages > Create New through scan and build; read that the build completes
+loginizer 2.1.4 34a6e6596ecf26ad78f0174c71278fb5c9011c60231c75737c3492f32428a38e 1000000 top | open the dashboard, fail three logins with a test user, read the failed attempts list
+wp-file-manager 8.0.7 57b8de527b28837f6e7e3f45d11476f9ba05aeb3e239a706acbe93234273044e 1000000 top | open the file manager and list the uploads folder; do not upload anything
+wp-fastest-cache 1.5.5 3be539baca18db9ac337720235705ea84cf80590053072b569bece579388514b 1000000 top | enable cache, load the front page twice, read the cache comment, then delete the cache
+svg-support 2.6.4 08f006a7559404e78fe39285d75d5bc367a32121d917e5dd0084b20c8d1ebe3b 1000000 top | enable SVG upload in the settings, upload one small SVG file in Media, read that it is in the library
+custom-post-type-ui 1.19.3 14eec933dbf076367b758efec60fa3bf1aedf44956066bd6ea2defa6a248bd63 1000000 top | add a post type, save, read that its menu appears and the front rewrite works
+safe-svg 2.5.2 1a8611c7861ad9ee357432876b7caee7a12fc6c3176fb130085a114844f5df40 1000000 top | upload one small clean SVG file in Media and read that it is in the library with a preview
+wp-optimize 4.7.1 d04e8c96dc2d254d3cf626be6066d461afa6b8a3d691e55f7d312cbb75f3f4bb 1000000 top | run the database clean up for post revisions and read the result; no image compress account
+optinmonster 2.18.0 e453a1e28e37612e9da8345c6246e0ceb6bd4260eca1ffc89e2bc306716ea270 1000000 top | needs an account (API key), not run; check only that the connect screen loads
+all-in-one-wp-security-and-firewall 5.5.1 ecf522c6675d1ce7468dec4ab916e37521623a9746572c86de67709bdf8c6b2f 1000000 top | open the dashboard, run a file scan or a settings change, read that it saves
+worker 4.9.39 597d48f4d4cb5051285b061bbe931f69a3fb3fcd8130d4fcaab7885f80e09298 1000000 top | needs an account (ManageWP link), not run; check only that the plugin page loads
+google-listings-and-ads 3.11.0 42066971c64a87c104c25613e582eaa9216a6a9ae1f1de734d440c9e5fd272a4 800000 woo | needs an account (Google and WooCommerce.com sign-in), not run; check only that the setup screen loads
+woocommerce-payments 11.3.0 c4692cf2960255f1f6419763415099a11ecae053e6bd36bef4546c08e0c5984f 800000 woo | needs an account (WooCommerce.com connect), not run; check only that the setup screen loads and the checkout still renders
+woocommerce-paypal-payments 4.2.2 a6be233ea1ee9ed51c67496aed75a1497900e2020f09b5e9fd3e321d2456aa6d 700000 woo | needs an account (PayPal connect), not run; check only that the settings load and the checkout still renders
+woocommerce-gateway-stripe 11.2.0 98703e4529bd0fe3238a1b3707a357f5611147c29c3b7525ca1e84ef52b4a4cf 700000 woo | needs an account (Stripe keys), not run; check only that the settings load and the checkout still renders
+woocommerce-services 3.7.7 ddcf905b12e014ddd27979e022c3db39a8f704e5fb9fdd515cbd1ae55b784484 500000 woo | needs an account (WooCommerce.com connect), not run; check only that the shipping settings page loads
+woo-checkout-field-editor-pro 2.2.1 05a8f4c0c17a9888b487339080c8876b868e087fd81d873f2881e0731149780a 400000 woo | add one custom checkout field, save, read it on the checkout page
+facebook-for-woocommerce 3.7.9 4b7ec01889dd3ba8e1a530b0f6f2992550d3b272de943feb3062dfdaa1dd128b 400000 woo | needs an account (Meta sign-in), not run; check only that the setup screen loads
+yith-woocommerce-wishlist 4.21.1 8ca0c67ec5d42a677e49c8551a620bd9652d091440be211f0e86047ad78a5892 400000 woo | add a product to the wishlist from the product page, read it on the wishlist page
+woocommerce-pdf-invoices-packing-slips 6.0.1 2cc5bb4c3027c449c5c7cbdedd0d3e3df57d201e04811eb515cd1eab6a32031b 300000 woo | open an order and read that the packing slip link is there; PDF build only if the plugin makes it without an external service
+woo-variation-swatches 2.6.2 aa85869da3ff70015c4b08245712c3582b76dd5f30204abcb228370ca928ae64 300000 woo | turn on swatches for a variable product attribute, read the swatch on the product page
