@@ -14,20 +14,24 @@ base before; rc=$?
 if [ "$rc" != 0 ]; then echo "FAIL the original is not green before the mutations"; tail -5 "$T/base.before"; exit 1; fi
 echo "PASS the original is green before the mutations"
 n=0
-mutate() { # <name> <old> <new>: python3 replaces exactly one occurrence
+mutate() { # <name> <old> <new> [<old2> <new2> ...]: python3 replaces exactly one occurrence of each old text
   n=$((n + 1))
-  local f=$T/m$n.sh
-  python3 -I - "$SRC" "$f" "$2" "$3" << 'PY' || { echo "FAIL $1: the mutation did not apply (the text to break is not in site-check.sh once)"; bad=$((bad + 1)); return; }
+  local f=$T/m$n.sh name=$1
+  shift
+  python3 -I - "$SRC" "$f" "$@" << 'PY' || { echo "FAIL $name: the mutation did not apply (the text to break is not in site-check.sh once)"; bad=$((bad + 1)); return; }
 import sys
-src, dst, old, new = sys.argv[1:5]
+src, dst = sys.argv[1:3]
+rest = sys.argv[3:]
 s = open(src).read()
-if s.count(old) != 1:
-    raise SystemExit(1)
-open(dst, "w").write(s.replace(old, new))
+for old, new in zip(rest[0::2], rest[1::2]):
+    if s.count(old) != 1:
+        raise SystemExit(1)
+    s = s.replace(old, new)
+open(dst, "w").write(s)
 PY
-  if cmp -s "$SRC" "$f"; then echo "FAIL $1: the copy equals the original (the edit did not load)"; bad=$((bad + 1)); return; fi
+  if cmp -s "$SRC" "$f"; then echo "FAIL $name: the copy equals the original (the edit did not load)"; bad=$((bad + 1)); return; fi
   /bin/bash "$HERE/site-check-test.sh" "$f" > "$T/out.$n" 2>&1
-  if [ $? != 0 ]; then echo "PASS $1: red ($(grep -c '^FAIL' "$T/out.$n") case(s))"; else echo "FAIL $1: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
+  if [ $? != 0 ]; then echo "PASS $name: red ($(grep -c '^FAIL' "$T/out.$n") case(s))"; else echo "FAIL $name: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
 }
 # The -H flag is assembled here so this file does not hold the literal that deploy/tests/curl-argv-test.sh scans for.
 DASH=-
@@ -72,6 +76,15 @@ mutate "the Location host is printed raw" 'host=$(san "$loc" |' 'host=$(printf '
 mutate "cache-control is printed raw" '$(san "${cc:-absent}")' '${cc:-absent}'
 mutate "x-d1-failures is printed raw" '[$(san "$f")], not a number' '[$f], not a number'
 mutate "the first failure is printed raw" 'first=$(san "$first")' 'first=$first'
+# pagefeather#1799: the permalink mode picks the shop and product paths; the query form is exactly /?product=<slug>
+mutate "plain mode keeps the hardcoded /shop/" 'if [ "$mode" = Q ]; then shop="/?post_type=product"; fi' 'if false; then shop="/?post_type=product"; fi'
+mutate "pretty mode asks for the plain archive" 'shop=/shop/
+' 'shop="/?post_type=product"
+'
+mutate "any query permalink is requested (both slug layers loose)" 're.fullmatch(r"/\?product=[a-z0-9][a-z0-9-]{0,199}", h.group(1))' 're.match(r"/\?", h.group(1))' 'case "$slug" in ""|-*|*[!a-z0-9-]*) qbad=1 ;; esac' ':' '[ "$product" = "/?product=$slug" ] || qbad=1' ':' '[ "${#slug}" -le 200 ] || qbad=1' ':'
+# The shell slug check and the python3 slug check are two layers of one rule: removing ONE leaves the suite green by design,
+# so the mutants break both layers together.
+mutate "a too-long slug is requested (python3 and shell length)" '{0,199}' '{0,1999}' '[ "${#slug}" -le 200 ] || qbad=1' ':'
 base after; rc=$?
 if [ "$rc" != 0 ]; then echo "FAIL the original is not green after the mutations (restore)"; bad=$((bad + 1)); else echo "PASS the original is green after the mutations (restored)"; fi
 echo "$n mutants, $bad problem(s)"

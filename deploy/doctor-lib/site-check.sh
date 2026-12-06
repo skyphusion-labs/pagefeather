@@ -4,7 +4,10 @@
 #   SPIKE_TOKEN=<site operator token> [CHECK_KIND=a|b-dosql] [WOO_ACTIVE=0|1] [OBJECT_CACHE_VERSIONS=0|1] \
 #     deploy/doctor --check https://site.example
 # Three checks, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does not parse is red):
-#   1. operator GET of /, /shop/ (WooCommerce active) and one product page: x-d1-failures must be 0.
+#   1. operator GET of /, the shop (WooCommerce active) and one product page: x-d1-failures must be 0.
+#      The shop and product paths follow the permalink mode the Store API shows (pagefeather#1799): path form
+#      (pretty permalinks) is /shop/ and the product path; query form (plain permalinks, /?product=<slug>) is
+#      /?post_type=product and /?product=<slug>. The only query form requested is exactly /?product=<slug>, slug a-z0-9-.
 #   2. guest GET of each, twice: the second must answer cf-cache-status HIT.
 #   3. kind a: /_ocversions. OBJECT_CACHE_VERSIONS on (the default on kind a) and the table not complete is red.
 #      table false, with the Worker answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN.
@@ -19,6 +22,8 @@
 # Exit: 0 every check passed (warnings allowed), 1 a check failed, 2 usage. Runs on macOS /bin/bash 3.2.
 # Test: deploy/doctor-lib/tests/site-check-test.sh (a fake curl and a fake python3, no account).
 set -u
+# No pathname expansion: a path from a reply or a built-in path (/?post_type=product) holds ? and must never be a glob.
+set -f
 ORIGIN=${1:-}
 case "$ORIGIN" in
   http://*|https://*) ;;
@@ -147,20 +152,41 @@ if [ "$woo" != 0 ]; then
   if [ "$woo" = 1 ]; then
     if [ "$code" != 200 ]; then
       fail "product page: GET /wp-json/wc/store/v1/products answered [$code] (WooCommerce is on); no product page to check"
-    elif product=$(python3 -I -c 'import json, re, sys
+    elif pout=$(python3 -I -c 'import json, re, sys
 try:
     d = json.load(sys.stdin)
     p = d[0]["permalink"] if isinstance(d, list) and d else ""
 except Exception:
     raise SystemExit(3)
-m = re.match(r"^https?://[^/]+(/[A-Za-z0-9._~%/-]*)?$", p) if isinstance(p, str) else None
-print((m.group(1) or "") if m else "")' < "$W/b"); then
+if not isinstance(p, str):
+    p = ""
+h = re.match(r"^https?://[^/?#]+(.*)\Z", p, re.S)
+if h and "?" in h.group(1):
+    # query form (plain permalinks): exactly /?product=<slug>, nothing else
+    print("Q" + (h.group(1) if re.fullmatch(r"/\?product=[a-z0-9][a-z0-9-]{0,199}", h.group(1)) else ""))
+else:
+    m = re.match(r"^https?://[^/]+(/[A-Za-z0-9._~%/-]*)?$", p)
+    print("P" + ((m.group(1) or "") if m else ""))' < "$W/b"); then
       # Only the PATH of the permalink is used: the origin is the one the caller named, never one read from a reply.
-      paths="/ /shop/"
+      # The first character of the answer is the permalink mode: P path form (pretty permalinks), Q query form (plain permalinks).
+      mode=${pout:0:1}; product=${pout:1}
+      shop=/shop/
+      # Plain mode: the shop page is not /shop/ (a correct 404) but the product archive, a constant path (no site data in it).
+      if [ "$mode" = Q ]; then shop="/?post_type=product"; fi
+      paths="/ $shop"
       # Site data chose this path, so the operator token goes only to a plain product path (a stricter rule): it starts with /, has
       # no empty segment (//), no . or .. segment, no % and no backslash or control character (the charset above leaves those out),
       # and its first segment does not start with _.
-      if [ -z "$product" ]; then warn "product page: the store has no product with a usable permalink, so none was checked"
+      if [ -z "$product" ] && [ "$mode" = Q ]; then warn "product page: the permalink is a query that is not exactly ?product=<slug> (a-z, 0-9, -); it was not requested"
+      elif [ -z "$product" ]; then warn "product page: the store has no product with a usable permalink, so none was checked"
+      elif [ "$mode" = Q ]; then
+        # The only query form: /?product=<slug>. The slug is checked again here, so the rule does not rest on the python3 step alone.
+        slug=${product#"/?product="}
+        qbad=0
+        [ "$product" = "/?product=$slug" ] || qbad=1
+        case "$slug" in ""|-*|*[!a-z0-9-]*) qbad=1 ;; esac
+        [ "${#slug}" -le 200 ] || qbad=1
+        if [ "$qbad" = 1 ]; then warn "product page: the permalink is a query that is not exactly ?product=<slug> (a-z, 0-9, -); it was not requested"; product=""; fi
       else
         ppbad=0
         case "$product" in /_*) ppbad=1 ;; esac
