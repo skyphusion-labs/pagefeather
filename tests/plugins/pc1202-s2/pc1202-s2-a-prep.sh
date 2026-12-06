@@ -1,6 +1,6 @@
 #!/bin/bash
 # pc1202 stage s2, KIND A PREP. Runs on the LAPTOP, as strummer, BEFORE the box is created (the database is PlanetScale, reached with a password over TLS: no firewall rule, #1820).
-# It It is NEVER run on the box: the box gets no database name, no password and no route to the database (lead ruling, #1649).
+# It is NEVER run on the box: the box gets no database name, no password and no route to the database (lead ruling, #1649).
 # It does every database step kind a needs, and only those:
 #   1. reads the table prefix and counts the orders (must be 900) with a SQL client, as the site's own database user;
 #   2. reads the published products through the Store API (must be 2609);
@@ -12,7 +12,7 @@
 #        $A_PREP_OUT.creds   two lines for the lead to append to the creds.env of the box: PC_ADMIN_PASSWORD_A=... and A_PREP_AT=...
 # Inputs (environment; values are never printed):
 #   A_MYSQL_ENV           a 0600 env file with MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE: on PlanetScale a password for the site's OWN database
-#                         (`pscale password create <db> main <name> --role admin --ttl 2h`; host us-east.connect.psdb.cloud, not the aws.connect one). A file that
+#                         (`pscale password create <db> main <name> --role readwriter --ttl 2h`; host us-east.connect.psdb.cloud, not the aws.connect one). A file that
 #                         group or others can read is refused. It never goes in the box creds.env (creds_keys_ok refuses any other key). Delete it, and the
 #                         password, when the prep ends (ernst R10).
 #   A_OCV                 0 or 1: the OBJECT_CACHE_VERSIONS the site records (0 on PlanetScale). No default: a wrong guess would install triggers or skip a check

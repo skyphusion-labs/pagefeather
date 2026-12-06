@@ -423,14 +423,16 @@ suite_tf() {  # #1696 M1: a failed or empty read of one of the five secrets of a
   done
   g=$(run_tf "$D" ok tf_final pc1202b); case $g in "rc=0 n=5 "*) ;; *) echo "FAIL tf_final: a full read of the owned site: want 0 and 5 values: got '$g'" ;; esac
 }
-run_ai() {  # run_ai <dir> <tier> <placement> <host label> <ocv>: the REAL read_a_inputs (ainputs block) over made root-owned input files; prints rc, the reason and the three values
-  ( set -uo pipefail; w=$(mktemp -d "$T/ai.XXXXXX"); printf %s "$3" > "$w/a-placement"; printf %s "$4" > "$w/a-host-label"; printf %s "$5" > "$w/a-ocv"
+run_ai() {  # run_ai <dir> <tier> <placement> <host label> <ocv>: the REAL ainputs block, INCLUDING its call line, run in ONE shell under set -euo pipefail (F1) over made input files; prints rc (1 for any stop; the exit code 21 is checked apart), the reason and the three values
+  ( w=$(mktemp -d "$T/ai.XXXXXX"); printf %s "$3" > "$w/a-placement"; printf %s "$4" > "$w/a-host-label"; printf %s "$5" > "$w/a-ocv"
     [ "$3" != UNSET ] || rm -f "$w/a-placement"
-    eval "$(extract "$1/pc1202-s2-job.sh" ainputs)"; rc=0; msg=$(read_a_inputs "$2" "$w") || rc=$?
-    [ "$rc" != 0 ] || read_a_inputs "$2" "$w" > /dev/null; echo "rc=$rc ${msg:-$A_PLACEMENT|$A_HOST_LABEL|$A_OCV}" )
+    rc=0; out=$( set -euo pipefail; TIER=$2; RT=$w; log() { echo "$*"; }; eval "$(extract "$1/pc1202-s2-job.sh" ainputs)"; echo "$A_PLACEMENT|$A_HOST_LABEL|$A_OCV" 2>&1 ) || rc=$?
+    case $rc in 0) echo "rc=0 $out" ;; 21) echo "rc=1 exit21 $out" ;; *) echo "rc=1 exit$rc $out" ;; esac )
 }
-run_te() {  # run_te <dir> <tier> <placement>: the KIND and PLACEMENT the REAL tier_env exports for a `site` call
-  ( set -uo pipefail; TIER=$2; A_PLACEMENT=$3; unset KIND PLACEMENT; eval "$(extract "$1/pc1202-s2-job.sh" ainputs)"; tier_env; echo "KIND=${KIND:-} PLACEMENT=${PLACEMENT:-}" )
+run_te() {  # run_te <dir> <tier> <placement>: the KIND and PLACEMENT the REAL tier_env exports for a `site` call, after the real ainputs block ran in the same shell
+  ( w=$(mktemp -d "$T/te.XXXXXX"); if [ "$2" = a ]; then printf %s "$3" > "$w/a-placement"; printf %s "PlanetScale us-east PS-10" > "$w/a-host-label"; printf %s 0 > "$w/a-ocv"
+    else printf none > "$w/a-placement"; printf none > "$w/a-host-label"; printf none > "$w/a-ocv"; fi
+    set -euo pipefail; TIER=$2; RT=$w; log() { echo "$*"; }; unset KIND PLACEMENT; eval "$(extract "$1/pc1202-s2-job.sh" ainputs)"; tier_env; echo "KIND=${KIND:-} PLACEMENT=${PLACEMENT:-}" )
 }
 suite_ps() {  # #1820: tier a on PlanetScale. The placement and the host come from inputs, and a site with OBJECT_CACHE_VERSIONS=0 (no triggers) passes; every guard has a mutant
   local g c
@@ -441,6 +443,7 @@ suite_ps() {  # #1820: tier a on PlanetScale. The placement and the host come fr
   g=$(run_ai "$D" b aws:us-east-1 "PlanetScale us-east PS-10" 0);  case $g in "rc=1 "*) ;; *) echo "FAIL read_a_inputs: tier b must take none: got '$g'" ;; esac
   for c in "" "us-east-1" "AWS:us-east-1" "aws:" "aws:us east" "aws:us-east-1;x" 'aws:$(x)aaa'; do
     g=$(run_ai "$D" a "$c" "PlanetScale us-east PS-10" 0); case $g in "rc=1 "*) ;; *) echo "FAIL read_a_inputs: the placement '$c' was accepted: '$g'" ;; esac; done
+  g=$(run_ai "$D" a aws:us-east-1 "PlanetScale us-east PS-10" 2); case $g in "rc=1 exit21 CHECK: a-ocv is not 0 or 1: STOP") ;; *) echo "FAIL ainputs: bad input must exit 21 with the reason in the log: got '$g'" ;; esac
   g=$(run_ai "$D" a UNSET "PlanetScale us-east PS-10" 0);          case $g in "rc=1 "*) ;; *) echo "FAIL read_a_inputs: a missing placement file was accepted: '$g'" ;; esac
   for c in "" "ab" 'PlanetScale; rm' 'Plan"et' 'x`y`zz' "$(printf 'a\nb cde')"; do
     g=$(run_ai "$D" a aws:us-east-1 "$c" 0); case $g in "rc=1 "*) ;; *) echo "FAIL read_a_inputs: the host label '$c' was accepted: '$g'" ;; esac; done
@@ -475,7 +478,7 @@ suite_ps() {  # #1820: tier a on PlanetScale. The placement and the host come fr
   # the database password file: private, and no other key may carry it to the box
   fresh ok; chmod 644 "$T/my.env"; got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 1 ] && ! grep -q . "$T/shd/log" || echo "FAIL a_prep: a group or world readable A_MYSQL_ENV was accepted (rc $got)"
   fresh ok; chmod 640 "$T/my.env"; got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 1 ] || echo "FAIL a_prep: a group readable A_MYSQL_ENV was accepted (rc $got)"
-  fresh ok; chmod 600 "$T/my.env"; got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 52 ] || [ "$got" = 0 ] || echo "FAIL a_prep: a 0600 A_MYSQL_ENV was refused (rc $got)"
+  fresh none; chmod 600 "$T/my.env"; got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 0 ] || echo "FAIL a_prep: a 0600 A_MYSQL_ENV was refused (rc $got)"
   g=$(run_ck "$D" a "CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\nPC_LOG_TOKEN=logzq9\nPC_ADMIN_PASSWORD_A=pwzq9secretvalue\nA_PREP_AT=2026-12-03T10:00:00Z\nMYSQL_PASSWORD=pwzq9dbvalue\n")
   case $g in "rc=1 "*"not in the fixed set of tier a") ;; *) echo "FAIL creds_keys_ok: a MYSQL_PASSWORD line in the box creds.env must stop (R10): got '$g'" ;; esac
 }
@@ -707,6 +710,7 @@ mutant L-ocv0-table-ok      $J 'd.get("table") is False and d.get("triggers") ==
 mutant L-ocv0-triggers-ok   $J 'd.get("table") is False and d.get("triggers") == [] and d.get("complete") is False' 'd.get("table") is False and d.get("complete") is False'
 mutant L-ocv0-not-ok-true   $J 'sys.exit(0 if d.get("ok") is True and d.get("table") is False' 'sys.exit(0 if d.get("table") is False'
 mutant L-conditions-host    $J 'no triggers: $A_HOST_LABEL has none)' 'no triggers: wpref has none)'
+mutant F1-subshell-call     $J 'read_a_inputs "$TIER" "$RT" > "$RT/ainputs.msg" || { log "CHECK: $(cat "$RT/ainputs.msg"): STOP"; exit 21; }' 'aimsg=$(read_a_inputs "$TIER" "$RT") || { log "CHECK: $aimsg: STOP"; exit 21; }'
 mutant L-input-placement    $J '[[ $p =~ ^[a-z]{3,5}:[a-z0-9-]{3,30}$ ]]' 'true'
 mutant L-input-label        $J '[[ $h =~ $re_h ]]' 'true'
 mutant L-input-ocv          $J '[[ $o =~ ^[01]$ ]]' 'true'

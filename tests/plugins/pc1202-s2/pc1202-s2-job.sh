@@ -47,8 +47,9 @@ read_a_inputs() {  # read_a_inputs <tier> <dir>: sets A_PLACEMENT A_HOST_LABEL A
 tier_env() {  # the kind a environment of a `site` call: the placement is the INPUT, never a constant; `site update` otherwise keeps the recorded one (#1502)
   if [ "$TIER" = a ]; then export KIND=a PLACEMENT="$A_PLACEMENT"; fi
 }
+# F1 (RV-PSA1206-1827): the call runs in THIS shell, never in $(...): a command substitution is a subshell and A_PLACEMENT, A_HOST_LABEL and A_OCV would never reach a_pre. The reason goes to a file.
+read_a_inputs "$TIER" "$RT" > "$RT/ainputs.msg" || { log "CHECK: $(cat "$RT/ainputs.msg"): STOP"; exit 21; }
 # END ainputs
-aimsg=$(read_a_inputs "$TIER" "$RT") || { log "CHECK: $aimsg: STOP"; exit 21; }
 # BEGIN clocklog
 clocklog() {  # RULING PC-CLOCK: the box clock against its time source, logged once at job start. A missing or failing chronyc is a line, never a stop (the window bounds no longer use this clock).
   local l
