@@ -18,6 +18,7 @@
 // (WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK), matching how the SaaS home is
 // configured (zone skyphusionwp.dev, fallback.skyphusionwp.dev).
 import { readFile, readdir } from 'node:fs/promises';
+import { openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } from 'node:fs';
 import { join } from 'node:path';
 import { provisionSite, removeNamespaceSite, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
@@ -98,9 +99,9 @@ export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
-    throw new Error('usage: site add --kind wp|a <name> ... | site list | site remove <name> [--delete-data] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
+    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
   }
-  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, compatDate, compatFlags;
+  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, compatDate, compatFlags, tokenFile;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--kind') kind = rest[++i];
@@ -108,6 +109,7 @@ export function parseArgs(argv) {
     else if (a === '--hyperdrive-sql-mode') hyperdriveSqlMode = rest[++i];
     else if (a === '--provider') provider = rest[++i];
     else if (a === '--placement') placement = rest[++i];
+    else if (cmd === 'add' && a === '--token-file') tokenFile = rest[++i] ?? '';
     else if (cmd === 'update' && a === '--compat-date') compatDate = rest[++i];
     else if (cmd === 'update' && a === '--compat-flags') compatFlags = rest[++i];
     else if (cmd === 'remove' && a === '--delete-data') deleteData = true;
@@ -134,6 +136,8 @@ export function parseArgs(argv) {
     // That needs the Hyperdrive config's host, so the "required" refusal is in resolveCliKindA, before any create.
     if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
     if (kind !== 'a' && placement !== undefined) throw new Error('--placement is for --kind a only');
+    // #1779: the site token goes to a file the operator names, never to argv or a log.
+    if (tokenFile !== undefined && (!tokenFile || tokenFile.startsWith('--'))) throw new Error('--token-file needs a path (a new file; the site token is written to it, mode 600)');
   }
   if (cmd === 'remove') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('remove needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
@@ -148,7 +152,7 @@ export function parseArgs(argv) {
     if (compatFlags !== undefined) compatFlags = assertCompatFlags(compatFlags);
     return { cmd, name, placement, compatDate, compatFlags };
   }
-  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, provider, placement };
+  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, tokenFile };
 }
 
 // site hostname add|status (#248). Pure arg parse; the ops call is in
@@ -595,6 +599,93 @@ export async function resolveCliKindA(ctx, parsed, env, log = (m) => console.err
   return { provider, placement };
 }
 
+// #1779: the site token (SPIKE_TOKEN) is a Worker secret that cannot be read back, and it authorizes /_install and
+// the operator checks. `add --token-file <path>` saves it to a NEW file, mode 600. O_EXCL: an existing path
+// (a file or a symlink) is refused, so the token is never written over or through anything. The token never goes on argv,
+// into the JSON on stdout or into a log line.
+export function openTokenFile(path) {
+  try { return openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600); }
+  catch (e) {
+    if (e && e.code === 'EEXIST') throw new Error(`add: --token-file ${path} already exists. Name a new file; the site token is never written over an existing one. Nothing was made.`);
+    throw new Error(`add: --token-file ${path} could not be created (${(e && e.code) || 'error'}). Nothing was made.`);
+  }
+}
+const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+
+// The way to finish a failed install by hand: the one HTTP step provisionSite runs (installWordPress in ops.mjs). The cli has no
+// install command of its own. The token is read from its file and the password from the environment, both through curl -K on
+// stdin, so neither is on any argv.
+export function installFinishHint(name, hostname, tokenFile) {
+  if (!tokenFile) {
+    return `The site token was not saved (no --token-file) and cannot be read back from the Worker, so the install cannot be finished by hand. `
+      + `Remove the site and add it again with a token file: site remove ${name} --delete-data, then site add ... --token-file <new file>.`;
+  }
+  return `Finish it by hand. The cli has no install command; the step is POST https://${hostname}/_install with the headers x-spike-token (the token in ${tokenFile}) and x-admin-password (a password you choose, 12 or more characters). `
+    + `With neither on a command line: ADMIN_PASSWORD='<new password>' ; printf 'header = "x-spike-token: %s"\\nheader = "x-admin-password: %s"\\n' "$(cat ${shq(tokenFile)})" "$ADMIN_PASSWORD" | curl -sS -K - -X POST https://${hostname}/_install . `
+    + `The answer holds installed. Log in at https://${hostname}/wp-admin/ as admin with that password.`;
+}
+
+// site add (#1779): build the config, save the token, provision, then say what happened. stdout is JSON, and it carries the
+// admin login ONCE (the password only when THIS run set it, #1566). A failed install exits 1 and names the way to finish.
+// The result is returned too, so a test asserts on the value. out/err/provision are injectable.
+export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch } = {}) {
+  const cfg = await buildCfg(parsed, env);
+  const token = cfg.secrets && cfg.secrets.SPIKE_TOKEN;
+  // Before anything is made: a token file that cannot be made stops here.
+  if (parsed.tokenFile) {
+    const fd = openTokenFile(parsed.tokenFile);
+    try { writeSync(fd, `${token}\n`); } finally { closeSync(fd); }
+  }
+  let tokenFile = parsed.tokenFile;
+  let r;
+  try { r = await provisionSite(ctx, { ...cfg, ...provisionOverrides }); }
+  catch (e) {
+    if (tokenFile) err(`site add ${parsed.name}: the provision stopped part way. The site token is in ${tokenFile} (keep it if a Worker was uploaded).`);
+    throw e;
+  }
+  if (r.existing && tokenFile) {
+    // The site was made before: this run's token was never deployed, so the file would hold a token that opens nothing.
+    try { unlinkSync(tokenFile); } catch { /* already gone */ }
+    err(`site add ${parsed.name}: the site already exists, so nothing was made and the token in ${tokenFile} was removed (it was never deployed).`);
+    tokenFile = undefined;
+  }
+  const admin = r.admin ? { ...r.admin } : { url: `https://${cfg.hostname}/wp-admin/`, user: 'admin' };
+  const summary = {
+    provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname,
+    installed: Boolean(r.installed),
+    ...(r.installNote ? { installNote: r.installNote } : {}),
+    admin,
+    ...(admin.password ? { adminPasswordNote: 'Copy this password now. It is shown only once.' } : {}),
+    ...(tokenFile ? { siteTokenFile: tokenFile } : {}),
+  };
+  out(JSON.stringify(summary, null, 2));
+  if (!r.installed) {
+    err(`site add ${r.name}: ADDED, but the WordPress install FAILED or did not run (${r.installNote || 'not installed'}). The site is deployed and cannot be logged into yet.`);
+    err(installFinishHint(r.name, cfg.hostname, tokenFile));
+    return { exitCode: 1, result: r, summary };
+  }
+  if (cfg.kind !== 'a') return { exitCode: 0, result: r, summary };
+  // psi1205 (pagefeather#1723): judge a new approach A site as the operator and as a visitor before calling it done. The
+  // report goes to stderr (stdout stays the JSON above); a red check exits 1 and leaves the site (a remove is the operator's call).
+  if (env.POST_CHECK === '0') { err('site check: SKIPPED (POST_CHECK=0)'); return { exitCode: 0, result: r, summary }; }
+  const ci = Boolean(env.CI || env.GITHUB_ACTIONS);
+  const check = await checkSite({
+    origin: `https://${cfg.hostname}`, token, kind: 'a',
+    woo: env.WOO_ACTIVE === '1' ? true : env.WOO_ACTIVE === '0' ? false : undefined,
+    versionsOn: versionsFlagOn(cfg.resourceBindings), waitMs: Number(env.POST_CHECK_WAIT_S || 90) * 1000, withholdFirstFailure: ci,
+    ...(checkFetch ? { fetchImpl: checkFetch, settleMs: 0, retryMs: 0 } : {}),
+  });
+  err(formatCheck(check));
+  if (!check.ok) {
+    const how = tokenFile
+      ? `fix the cause, then run: SPIKE_TOKEN="$(cat ${shq(tokenFile)})" deploy/doctor --check https://${cfg.hostname}`
+      : `the site token was not saved (no --token-file), so the check cannot be rerun by hand; fix the cause, or remove the site and add it again with --token-file <new file>`;
+    err(`site add ${r.name}: ADDED, but the post-install check FAILED (read it above). The site stays; ${how}`);
+    return { exitCode: 1, result: r, summary, check };
+  }
+  return { exitCode: 0, result: r, summary, check };
+}
+
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   const env = process.env;
@@ -608,22 +699,8 @@ async function main() {
   if (parsed.cmd === 'update') { await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
   if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
-  const cfg = await buildCfg(parsed, env);
-  const r = await provisionSite(ctx, cfg);
-  console.log(JSON.stringify({ provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname }, null, 2));
-  // psi1205 (pagefeather#1723): judge a new approach A site as the operator and as a visitor before calling it done. The
-  // report goes to stderr (stdout stays the JSON above); a red check exits 1 and leaves the site (a remove is the operator's call).
-  if (cfg.kind === 'a') {
-    if (env.POST_CHECK === '0') { console.error('site check: SKIPPED (POST_CHECK=0)'); return; }
-    const ci = Boolean(env.CI || env.GITHUB_ACTIONS);
-    const check = await checkSite({
-      origin: `https://${cfg.hostname}`, token: cfg.secrets && cfg.secrets.SPIKE_TOKEN, kind: 'a',
-      woo: env.WOO_ACTIVE === '1' ? true : env.WOO_ACTIVE === '0' ? false : undefined,
-      versionsOn: versionsFlagOn(cfg.resourceBindings), waitMs: Number(env.POST_CHECK_WAIT_S || 90) * 1000, withholdFirstFailure: ci,
-    });
-    console.error(formatCheck(check));
-    if (!check.ok) { console.error(`site add ${r.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause, then run: SPIKE_TOKEN=... deploy/doctor --check https://${cfg.hostname}`); process.exitCode = 1; }
-  }
+  const { exitCode } = await addCommand(ctx, parsed, env);
+  if (exitCode) process.exitCode = exitCode;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

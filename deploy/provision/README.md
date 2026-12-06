@@ -95,7 +95,8 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   (not stuck at install.php), and returns the admin credential once. WooCommerce
   is NOT installed here; the site owner enables it inside the site.
 - `cli.mjs`: `add --kind wp <name>` or
-  `add --kind a <name> --hyperdrive <HYPERDRIVE_ID> --placement <aws|gcp|azure>:<region>|none [--hyperdrive-sql-mode <mode>]`
+  `add --kind a <name> --hyperdrive <HYPERDRIVE_ID> --placement <aws|gcp|azure>:<region>|none [--hyperdrive-sql-mode <mode>] [--token-file <new file>]`
+  (#1779: stdout is JSON with the install state and the admin URL, user and password, the password once; `--token-file` saves the site token, mode 600, to a NEW file, and the token is never printed; a failed install exits 1 and names the way to finish)
   (#1063: the core refuses an approach A upload with no placement field; `none` is an explicit null)
   (node), `remove <name> [--delete-data] [--no-entry]`, and `update <name> [--placement <region>]` (#782).
   Implements `add`, `hostname`, `remove` and `update`, for a SaaS-zone site only: with no
