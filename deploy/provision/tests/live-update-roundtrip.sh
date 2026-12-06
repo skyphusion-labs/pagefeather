@@ -531,7 +531,7 @@ site_curl() { # site_curl <wp|a> <curl args...>: sets BODY and SC_CODE in THIS s
     ip=$(dig +short +time=5 +tries=1 A "$host" @1.1.1.1 | grep -E '^[0-9.]+$' | head -1)
     [ -n "$ip" ] && res=(--resolve "$host:443:$ip")
   fi
-  if out=$(curl -sS --proto '=https' --max-time 120 ${res[@]+"${res[@]}"} -K "$WORK/tok-$who.cfg" -w '\n%{http_code}' "$@" 2>"$WORK/curl.err"); then
+  if out=$(curl -q -sS --proto '=https' --max-time 120 ${res[@]+"${res[@]}"} -K "$WORK/tok-$who.cfg" -w '\n%{http_code}' "$@" 2>"$WORK/curl.err"); then
     SC_CODE=${out##*$'\n'}
     BODY=${out%$'\n'*}
     return 0
