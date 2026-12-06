@@ -172,12 +172,14 @@ test.describe('missing preconditions and present ones (#1241)', { concurrency: 1
 	});
 
 	test('MAGIC_FILE missing, CI unset: the known-diff test skips and the run exits 0', slow, () => {
-		const r = run([SNIFF]);
+		// The pinned default engine carries the trimmed magic database, so its known differences DO differ and the test
+		// runs. The skip is for an engine with the full database: the upstream npm engine (#1556).
+		const r = run([SNIFF], { extraEnv: upstreamEnv() });
 		assertSkipped(r, KNOWN_NAME, REASON_MAGIC);
 	});
 
 	test('MAGIC_FILE missing, CI set: the known-diff test fails with the same reason', slow, () => {
-		const r = run([SNIFF], { ci: true });
+		const r = run([SNIFF], { ci: true, extraEnv: upstreamEnv() });
 		assertFailed(r, KNOWN_NAME, REASON_MAGIC);
 	});
 

@@ -2,8 +2,12 @@
 # #504 (PR #840): WooCommerce registers no blocks on the admin screens that render none (php/woo-blocks-scope.php).
 # dosql-local, a WooCommerce site; every comparison is ONE build with the plugin on and off (x-mem-off: wcscope, an
 # operator switch). A fresh runtime before each measured request; 3 each; the median.
-#   1. The peak (wasm1MiB) of a listed screen is at least MIN_SAVE_MIB under off: the profile GET, the profile save
-#      (POST), and options-general.php.
+#   1. The switch's direct effect: a listed screen registers FEWER WooCommerce block types on than off (the profile GET,
+#      the profile save (POST), and options-general.php). The count comes from the operator-only x-mem-trace header
+#      (php/mem-trace.php, wc_blocks). It replaced a peak bar of MIN_SAVE_MIB (4 MiB): with the lazy-body engine as the
+#      default (#1556) the peak gain shrank to 0 to 2 MiB (it was 6 to 8 MiB on the old lean engine), because lazy bodies
+#      already skip the unused block code, so a peak bar could no longer tell a working switch from a broken one.
+#      The peak is still measured and printed (the @event line), no longer a bar.
 #   2. Their HTML is byte-identical, on against off, with the values that change on every load blanked
 #      (profile.php's suggested password, the userSettings time, the settings clock); a control shows off against off is identical too.
 #   3. SCOPE: post-new.php and post.php (the editors, not listed) peak the same on and off (within 3 MiB).
@@ -20,12 +24,11 @@ trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE"' EXIT
 DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off" ./run.sh _ping > /dev/null || { echo "woo-blocks-scope: wrangler dev did not start"; tail -20 dev.log; exit 1; }
 curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "woo-blocks-scope: /_install failed"; exit 1; }
 [ "$(curl -q -s -o /dev/null -w '%{http_code}' -H "x-spike-token: $TOK" -X POST "$B/_activate?plugin=woocommerce/woocommerce.php")" = 200 ] || { echo "woo-blocks-scope: activating WooCommerce failed"; exit 1; }
-B=$B SPIKE_TOKEN=$TOK ADMIN_PASSWORD=$PW MIN_SAVE_MIB=${MIN_SAVE_MIB:-4} SAME_MIB=${SAME_MIB:-3} python3 -I - <<'PY'
+B=$B SPIKE_TOKEN=$TOK ADMIN_PASSWORD=$PW SAME_MIB=${SAME_MIB:-3} python3 -I - <<'PY'
 import json, os, re, statistics, sys, time
 sys.path.insert(0, os.path.join(os.getcwd(), "tests")); import break_lib as BL
 o = BL.login()
 OFF = {"x-mem-off": "wcscope"}
-MIN = float(os.environ["MIN_SAVE_MIB"])
 SAME = float(os.environ["SAME_MIB"])
 fails = []
 def check(name, cond, detail=""):
@@ -47,6 +50,14 @@ form = {"_wpnonce": m.group(1).decode(), "_wp_http_referer": "/wp-admin/profile.
         "description": "woo-blocks-scope", "action": "update", "submit": "Update Profile"}
 def save_peak(h):
     fresh(); return peak_of(BL.req(o, "/wp-admin/profile.php", form, headers={"x-mem-ledger": "1", **h}, timeout=300))
+def blocks_of(r):
+    if r["code"] not in (200, 302): return None
+    try: return json.loads((r["h"] or {}).get("x-mem-trace") or "{}").get("wc_blocks")
+    except ValueError: return None
+def get_blocks(path, h):
+    fresh(); return blocks_of(BL.req(o, path, headers={"x-mem-trace": "1", **h}, timeout=300))
+def save_blocks(h):
+    fresh(); return blocks_of(BL.req(o, "/wp-admin/profile.php", form, headers={"x-mem-trace": "1", **h}, timeout=300))
 def pair(fn):
     on, off = [], []
     for _ in range(3):
@@ -54,12 +65,14 @@ def pair(fn):
     return on, off
 def num(xs): return all(isinstance(v, (int, float)) for v in xs)
 results = {}
-for name, fn in (("profile GET", lambda h: get_peak("/wp-admin/profile.php", h)),
-                 ("profile save", save_peak),
-                 ("options-general.php", lambda h: get_peak("/wp-admin/options-general.php", h))):
+blocks = {}
+for name, fn, bfn in (("profile GET", lambda h: get_peak("/wp-admin/profile.php", h), lambda h: get_blocks("/wp-admin/profile.php", h)),
+                      ("profile save", save_peak, save_blocks),
+                      ("options-general.php", lambda h: get_peak("/wp-admin/options-general.php", h), lambda h: get_blocks("/wp-admin/options-general.php", h))):
     on, off = pair(fn); results[name] = (on, off)
-    ok = num(on + off) and statistics.median(on) <= statistics.median(off) - MIN
-    check("1. %s: the peak is at least %g MiB lower" % (name, MIN), ok, "on %s, off %s" % (on, off))
+    b_on, b_off = bfn({}), bfn(OFF); blocks[name] = {"on": b_on, "off": b_off}
+    ok = isinstance(b_on, int) and isinstance(b_off, int) and b_off > 0 and b_on < b_off
+    check("1. %s: fewer WooCommerce block types registered with the switch on than off" % name, ok, "block types on %s, off %s; peak MiB on %s, off %s (a measurement, not a bar)" % (b_on, b_off, on, off))
 def body(path, h):
     r = BL.req(o, path, headers=h, timeout=300); return r["code"], r["body"]
 # These values change on EVERY load (or every minute), plugin or not: the suggested new password on profile.php (data-pw, from
@@ -89,6 +102,7 @@ for name, path in (("post-new.php", "/wp-admin/post-new.php"), ("post.php", "/wp
     ok = num(on + off) and abs(statistics.median(on) - statistics.median(off)) <= SAME
     check("3. %s (an editor, not listed): the same peak on and off, within %g MiB" % (name, SAME), ok, "on %s, off %s" % (on, off))
 print("@event woo-blocks-scope " + json.dumps({k: {"on": v[0], "off": v[1]} for k, v in results.items()}))
+print("@event woo-blocks-scope-blocks " + json.dumps(blocks))
 print("woo-blocks-scope: %d failing" % len(fails))
 sys.exit(1 if fails else 0)
 PY

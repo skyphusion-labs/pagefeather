@@ -98,8 +98,10 @@ jobs:
             echo "::error::frames-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
           fi
       - name: No WooCommerce block registration on admin screens that render none, on against off (issue #504)
-        # On the primed bundled build: the profile GET, the profile save and options-general.php peak at least 4 MiB
-        # lower (measured 7); their HTML is identical once the per-load values are blanked; the editors are unchanged.
+        # On the primed bundled build: the profile GET, the profile save and options-general.php register fewer
+        # WooCommerce block types with the switch on than off (#1556: this replaced a 4 MiB peak bar, which the
+        # lazy-body engine took to 0 to 2 MiB); their HTML is identical once the per-load values are blanked; the editors
+        # peak the same on and off. The peak is still printed.
         working-directory: spikes/b2-wordpress
         run: |
           if ! tests/woo-blocks-scope-e2e.sh; then
