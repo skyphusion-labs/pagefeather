@@ -55,7 +55,8 @@ export function renderUserParts(site, origin, env = process.env) {
 // #1479: every interpolated value passes through here. A TOML basic string needs
 // backslash, double quote and control characters escaped; escaping leaves a plain value unchanged.
 function tomlBasic(v) {
-  return String(v).replace(/[\\"\u0000-\u001f\u007f]/g, (c) => {
+  if (typeof v !== 'string') throw new WranglerTomlError(`a value to write is not a string (got ${typeof v})`);
+  return v.replace(/[\\"\u0000-\u001f\u007f]/g, (c) => {
     if (c === '\\') return '\\\\';
     if (c === '"') return '\\"';
     if (c === '\n') return '\\n';
@@ -66,7 +67,8 @@ function tomlBasic(v) {
 }
 // A TOML literal string (single quotes) has no escapes: refuse what it cannot hold.
 function tomlLiteral(label, v) {
-  const t = String(v);
+  if (typeof v !== 'string') throw new WranglerTomlError(`${label} is not a string (got ${typeof v})`);
+  const t = v;
   if (/['\u0000-\u001f\u007f]/.test(t)) {
     throw new WranglerTomlError(`${label} cannot be written as a TOML literal string (single quote or control character)`);
   }
@@ -114,7 +116,7 @@ const ALLOWED_VARS = new Set([
   'OPCACHE_REMOTE', 'SITE_REMOTE', 'REMOTE_FETCH_CAP', 'REMOTE_HOLD_KIB', 'SITE_FETCH_CAP', 'SITE_HOLD_KIB', 'SITE_RETRY_MS',
   'REQUEST_FRAMES', 'WOO_EXTRAS', 'DEMO_LOCK', 'FAULT_INJECT', 'EMAIL_FAULT',
   'OBJECT_CALL_DEADLINE_S', 'OBJECT_START_BY_S', 'OBJECT_DISCONNECT_SHED',
-  'APP_PASSWORD_HEADROOM', 'PRODUCT_HEADROOM', 'COMMENT_HEADROOM', 'NAV_HEADROOM',
+  'HEAP_PROBE', 'APP_PASSWORD_HEADROOM', 'PRODUCT_HEADROOM', 'COMMENT_HEADROOM', 'NAV_HEADROOM',
 ]);
 // A value must open and close on its own line: strings (basic with backslash escapes, literal), arrays and inline tables
 // balanced, no multi-line strings, no comment.

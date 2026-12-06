@@ -97,6 +97,9 @@ ok('a plain value is emitted byte-for-byte as before', t0.includes('SITE_ORIGIN 
 
 // #1479 (ernst A1 to A3): every guarded call site has a case that goes red without it.
 const refuses = (over, re) => { try { assembleWranglerToml({ ...baseParts, ...over }); return false; } catch (e) { return e instanceof WranglerTomlError && re.test(e.message); } };
+// ernst N6: a value that is not a string is refused, not written as the text "undefined".
+ok('N6 a missing php_env is refused, not rendered as undefined', refuses({ php_env: undefined }, /PHP_ENV/));
+ok('N6 a missing origin is refused, not rendered as undefined', refuses({ origin: undefined }, /not a string/));
 ok('A1 a newline in site is refused (header comment)', refuses({ site: 'a\n[[r2_buckets]]' }, /site/));
 ok('A1 a newline in namespace is refused (header comment)', refuses({ namespace: 'wp-wfp\n[[r2_buckets]]\nbinding = "X"' }, /namespace/));
 ok('A1 a quote in namespace is refused', refuses({ namespace: 'a"b' }, /namespace/));
