@@ -515,6 +515,7 @@ with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.St
     rc7 = box.main(["box.py", "fetch", "run-opt", MD + "/fetched7"])
 box._env_s3 = _env_s3
 check("N13 fetch: a BOX_OUTPUTS token that is not a plain name is refused (exit 2), nothing fetched", (rc7, fst.keys, os.path.exists(MD + "/fetched7")), (2, [], False))
+os.environ.pop("BOX_OUTPUTS", None)  # the mutant copies inherit this environment: a leftover bad BOX_OUTPUTS made every copy refuse its create (and the control read RED)
 mvs.shutdown(); box.Vultr = _Vultr
 
 # 10b. the s2 job scripts (ernst B2): static rules, each run against a planted violation that must be caught (tests/plugins/pc1202-s2/s2-test.sh).
