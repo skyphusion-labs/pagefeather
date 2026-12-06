@@ -28,6 +28,28 @@ mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; : > "
 exec >> "$RAW" 2>&1
 log() { echo "$(date -u +%FT%TZ) $*"; }
 TIER=$(cat /root/tier 2> /dev/null) || TIER=""; case $TIER in a|b) ;; *) echo "no tier (the prep writes /root/tier)"; exit 9;; esac
+# BEGIN ainputs
+# #1820: what the tier a site IS is an input the prep wrote (root-owned, like /root/tier), never a constant in this file: the database region the Worker is placed in
+# (<cloud>:<region>), the host in words for conditions.txt, and the OBJECT_CACHE_VERSIONS the site records (0 on a provider with no triggers, such as PlanetScale; 1 where the
+# versions table and its 3 triggers exist). A tier b box takes "none" for all three.
+read_a_inputs() {  # read_a_inputs <tier> <dir>: sets A_PLACEMENT A_HOST_LABEL A_OCV; 0, or 1 with the reason on stdout
+  local t=$1 d=$2 p h o re_h='^[A-Za-z0-9][A-Za-z0-9 ._-]{2,59}$'
+  p=$(cat "$d/a-placement" 2> /dev/null) || p=""; h=$(cat "$d/a-host-label" 2> /dev/null) || h=""; o=$(cat "$d/a-ocv" 2> /dev/null) || o=""
+  if [ "$t" = b ]; then
+    [ "$p/$h/$o" = "none/none/none" ] || { echo "tier b takes no kind a input (a-placement, a-host-label, a-ocv must read none)"; return 1; }
+  else
+    [[ $p =~ ^[a-z]{3,5}:[a-z0-9-]{3,30}$ ]] || { echo "a-placement is not <cloud>:<region>"; return 1; }
+    [[ $h =~ $re_h ]] || { echo "a-host-label is not 3 to 60 plain characters"; return 1; }
+    [[ $o =~ ^[01]$ ]] || { echo "a-ocv is not 0 or 1"; return 1; }
+  fi
+  A_PLACEMENT=$p; A_HOST_LABEL=$h; A_OCV=$o
+}
+tier_env() {  # the kind a environment of a `site` call: the placement is the INPUT, never a constant; `site update` otherwise keeps the recorded one (#1502)
+  if [ "$TIER" = a ]; then export KIND=a PLACEMENT="$A_PLACEMENT"; fi
+}
+# F1 (RV-PSA1206-1827): the call runs in THIS shell, never in $(...): a command substitution is a subshell and A_PLACEMENT, A_HOST_LABEL and A_OCV would never reach a_pre. The reason goes to a file.
+read_a_inputs "$TIER" "$RT" > "$RT/ainputs.msg" || { log "CHECK: $(cat "$RT/ainputs.msg"): STOP"; exit 21; }
+# END ainputs
 # BEGIN clocklog
 clocklog() {  # RULING PC-CLOCK: the box clock against its time source, logged once at job start. A missing or failing chronyc is a line, never a stop (the window bounds no longer use this clock).
   local l
@@ -206,7 +228,7 @@ deploy_one() {  # deploy_one <slug> <add|update>: 0, or the status of `site`; th
   local slug=$1 verb=$2 rc=0; stage "$slug" || exit $?
   [ "$verb" != add ] || ADDED="$ADDED $SITE"   # before the add, so finalize removes a site whose add failed half way
   ( eval "export $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 WOO_ACTIVE=1 BUILD=0 ALLOW_PLAIN_BUILD=1
-    if [ "$TIER" = a ]; then export KIND=a PLACEMENT=azure:westus2; fi
+    tier_env
     plain_guard "$SITE" "$BUILD" || exit 43
     BUILD_ID=$(staged_id "$slug") || exit 72; export BUILD_ID   # #1670 M1: BUILD=0 names the build it deploys, and `site update` refuses a name that is not the staged id
     deploy/wfp/site "$verb" "$SITE" ) > "$O/deploy-$slug.log" 2>&1 || rc=$?
@@ -312,14 +334,21 @@ check_bindings() {  # after every good deploy: the bindings of this tier's site,
 ocv_complete() {  # the object-cache versions table is there, with exactly its 3 triggers, and the site calls it complete
   python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("ok") is True and d.get("table") and len(d.get("triggers") or []) == 3 and d.get("complete") is True else 1)' "$1" 2>/dev/null
 }
+ocv_none() {  # #1820: the passing state of a site that records OBJECT_CACHE_VERSIONS=0 (no triggers, Vitess): a real answer (ok true) that says there is no table and no trigger. Checked by name: a reply with a table or a trigger fails
+  python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("ok") is True and d.get("table") is False and d.get("triggers") == [] and d.get("complete") is False else 1)' "$1" 2>/dev/null
+}
+ocv_expected() {  # ocv_expected <status json> <0|1>: the versions state the site records, read back
+  if [ "$2" = 0 ]; then ocv_none "$1"; else ocv_complete "$1"; fi
+}
 a_pre() {  # a_pre: READ-ONLY on kind a. This box has no database credential and no route to it. Any mismatch returns non-zero BEFORE any plugin row.
-  local url="https://wp-$SITE_A.$SUB.workers.dev" tok products st
+  local url="https://wp-$SITE_A.$SUB.workers.dev" tok products st ocvtxt
   products=$(curl -q -s -o /dev/null -D - -m 120 "$url/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || products=""
   [ "$products" = 2609 ] || { log "CHECK: published products on $SITE_A (Store API) are '$products', not 2609: STOP"; return 51; }
   tok=$(tf_out "$SITE_A" spike_token); addval operator-token "$tok"
   st=$(curl -q -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") || st='{}'
-  ocv_complete "$st" || { log "CHECK: the versions table with its 3 triggers is not complete on $SITE_A (the laptop prep installs it; this job never does): STOP"; return 60; }
-  echo "sample store: kind a read back here, not imported: 2609 products by the Store API, versions table complete with 3 triggers. Orders 900, the prefix and the identity were read and installed by the laptop prep at ${A_PREP_AT}. Load path: ${A_LOAD_PATH}" >> "$O/conditions.txt"
+  ocv_expected "$st" "$A_OCV" || { log "CHECK: the versions state on $SITE_A is not what the site records (OBJECT_CACHE_VERSIONS=$A_OCV: 1 means the table with its 3 triggers, 0 means no table and no trigger; the laptop prep installs it for 1; this job never does): STOP"; return 60; }
+  if [ "$A_OCV" = 0 ]; then ocvtxt="OBJECT_CACHE_VERSIONS=0 read back (no versions table, no triggers: $A_HOST_LABEL has none)"; else ocvtxt="versions table complete with 3 triggers"; fi
+  echo "sample store: kind a read back here, not imported: 2609 products by the Store API, $ocvtxt. Orders 900, the prefix and the identity were read and installed by the laptop prep at ${A_PREP_AT}. Load path: ${A_LOAD_PATH}" >> "$O/conditions.txt"
 }
 a_identity_files() {  # a_identity_files <site> <dir>: the env file and the run record from the password the LAPTOP installed (creds PC_ADMIN_PASSWORD_A); the record is built by pc_lib itself
   local s=$1 d=$2
@@ -470,5 +499,6 @@ for slug in $SLUGS; do
   [ "$hx" = 0 ] || { log "harness exit $hx on $slug: STOP"; exit "$hx"; }
 done
 rows_ok "$O/rows-$SITE.jsonl" $SLUGS || { log "CHECK: the rows of $SITE are not exactly one per plugin of this box ($nsl): STOP"; exit 45; }
-echo "vantage: Vultr lax box, tier $TIER only; one bundle per plugin (WooCommerce base, the plugin, the known-bad fixture) on the SAME site, updated in turn; kind a placement azure:westus2 on Hyperdrive to the wpref database, its store loaded in s1 from the laptop (no import) and read back; b-dosql sample store loaded once (2609/900/1); conformance build flags; HTTP_ALLOW_HOSTS absent or the engine default list (read back at every deploy); no browser/AI/search/queue/analytics binding and MAIL_FROM unset (the EMAIL send_email binding every site carries is present on both tiers, measured 2026-12-03); BUILD=0 deploys of builds made by pfjob (ALLOW_PLAIN_BUILD=1, throwaway sites)" >> "$O/conditions.txt"
+if [ "$TIER" = a ]; then kat="kind a placement $A_PLACEMENT on Hyperdrive to the $A_HOST_LABEL database (versions flag OBJECT_CACHE_VERSIONS=$A_OCV), its store loaded in s1 from the laptop (no import) and read back"; else kat="no kind a site on this box"; fi
+echo "vantage: Vultr lax box, tier $TIER only; one bundle per plugin (WooCommerce base, the plugin, the known-bad fixture) on the SAME site, updated in turn; $kat; b-dosql sample store loaded once (2609/900/1); conformance build flags; HTTP_ALLOW_HOSTS absent or the engine default list (read back at every deploy); no browser/AI/search/queue/analytics binding and MAIL_FROM unset (the EMAIL send_email binding every site carries is present on both tiers, measured 2026-12-03); BUILD=0 deploys of builds made by pfjob (ALLOW_PLAIN_BUILD=1, throwaway sites)" >> "$O/conditions.txt"
 log "job end"

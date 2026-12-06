@@ -96,6 +96,10 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   grep -q '^TIER=\$(cat /root/tier 2> /dev/null)' "$d/pc1202-s2-job.sh" && grep -q 'printf %s "\$TIER" > /root/tier; chmod 600' "$d/pc1202-s2-prep.sh" || echo "tier: the job does not read the root-owned /root/tier that the prep writes"
   grep -q '^TIER=__TIER__' "$d/pc1202-s2-prep.sh" && grep -q '^TIER=__TIER__' "$d/pc1202-s2-untrusted.sh" && grep -q '^BATCH=__BATCH__' "$d/pc1202-s2-untrusted.sh" || echo "placeholders: TIER and BATCH"
   grep -q 'le 20 \] || { echo "the batch' "$u" || echo "untrusted: the batch is not bounded to 20 plugins"
+  # #1820: tier a is on PlanetScale. What the site is comes from inputs, so no earlier host's name is in the job or the kind a prep, and the prep has the three input placeholders
+  grep -qiE 'azure|wpref' "$d/pc1202-s2-job.sh" "$d/pc1202-s2-a-prep.sh" && echo "kind a: the job or the prep names azure or wpref (the placement and the host come from inputs, #1820)"
+  grep -q '^A_PLACEMENT=__A_PLACEMENT__' "$d/pc1202-s2-prep.sh" && grep -q "^A_HOST_LABEL='__A_HOST_LABEL__'" "$d/pc1202-s2-prep.sh" && grep -q '^A_OCV=__A_OCV__' "$d/pc1202-s2-prep.sh" || echo "placeholders: A_PLACEMENT, A_HOST_LABEL and A_OCV"
+  grep -q 'export KIND=a PLACEMENT="\$A_PLACEMENT"' "$d/pc1202-s2-job.sh" || echo "kind a: the placement of a site call is not the input A_PLACEMENT"
   grep -q 'build_one "\$TIER" "pc1202\$TIER" "\$slug"' "$u" || echo "untrusted: one bundle per plugin is not built"
   grep -q 'WOO_ACTIVE=1 BUILD=0 ALLOW_PLAIN_BUILD=1' "$d/pc1202-s2-job.sh" || echo "job: no ALLOW_PLAIN_BUILD=1 (the second update of a site is refused without it)"
   grep -q 'deploy_failed_ok "\$O/deploy-\$slug.log" ||' "$d/pc1202-s2-job.sh" || echo "job: a failed deploy is not checked for a clean rollback before the job goes on"
@@ -290,5 +294,14 @@ plant pc1202-s2-job.sh 's/cool=${2:-75} rm_done/cool=${2:-75}/' "the wait is not
 plant pc1202-s2-job.sh 's/cool=${2:-75}/cool=${RB_COOLDOWN:-75}/;s/^  \(rm_done=$(date +%s); while\)/  : RB_COOLDOWN \1/' "an environment knob for the wait"
 plant pc1202-s2-job.sh 's/^\(  grep -q .every part is gone. "$l" .*\)$/  rm_done=$(date +%s); while [ $(( $(date +%s) - rm_done )) -lt "$cool" ]; do sleep 1; done\
 \1/' "the wait does not start after the removal"
+# #1820
+plant pc1202-s2-job.sh 's/export KIND=a PLACEMENT="$A_PLACEMENT"/export KIND=a PLACEMENT=azure:westus2/' "names azure or wpref"
+plant pc1202-s2-job.sh '$a\
+# the wpref database' "names azure or wpref"
+plant pc1202-s2-a-prep.sh '$a\
+# Azure firewall rule' "names azure or wpref"
+plant pc1202-s2-job.sh 's/export KIND=a PLACEMENT="$A_PLACEMENT"/export KIND=a PLACEMENT=aws:us-east-1/' "not the input A_PLACEMENT"
+plant pc1202-s2-prep.sh 's/^A_OCV=__A_OCV__/A_OCV=0/' "placeholders: A_PLACEMENT, A_HOST_LABEL and A_OCV"
+plant pc1202-s2-prep.sh 's/^A_PLACEMENT=__A_PLACEMENT__/A_PLACEMENT=aws:us-east-1/' "placeholders: A_PLACEMENT, A_HOST_LABEL and A_OCV"
 echo "$fails failing check(s)"
 exit $((fails > 0))

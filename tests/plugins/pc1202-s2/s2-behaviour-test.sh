@@ -89,6 +89,8 @@ case "$*" in
       ok) echo '{"ok":true,"table":true,"triggers":["a","b","c"],"complete":true}';;
       partial) echo '{"ok":true,"table":true,"triggers":["a","b"],"complete":false}';;
       two) echo '{"ok":true,"table":true,"triggers":["a","b"],"complete":true}';;
+      trigonly) echo '{"ok":true,"table":false,"triggers":["a"],"complete":false}';;
+      notok) echo '{"ok":false,"table":false,"triggers":[],"complete":false}';;
       *) echo '{"ok":true,"table":false,"triggers":[],"complete":false}';; esac;;
   *) exit 22;;
 esac
@@ -216,7 +218,7 @@ run_tarx() {  # run_tarx <dir>: the REAL tar line of build_one (from the script 
 }
 run_apre() {  # run_apre <dir> <code>: the REAL box functions (apre block of the job) on shims, in a scratch checkout with a STUB pc_lib; prints rc
   ( set -uo pipefail
-    cd "$T/pf"; RT=$T/rt; O=$T/o; mkdir -p "$RT" "$O"; SITE_A=pc1202a; SUB=sub; A_PREP_AT=2026-12-03T10:00:00Z; A_LOAD_PATH="SQL client load in s1 from the laptop (#1478); laptop prep record $A_PREP_AT"
+    cd "$T/pf"; RT=$T/rt; O=$T/o; mkdir -p "$RT" "$O"; SITE_A=pc1202a; SUB=sub; A_OCV=${AOCV-1}; A_HOST_LABEL=${AHOST-"PlanetScale us-east PS-10"}; A_PREP_AT=2026-12-03T10:00:00Z; A_LOAD_PATH="SQL client load in s1 from the laptop (#1478); laptop prep record $A_PREP_AT"
     PC_ADMIN_PASSWORD_A=${PWA-$PW0}
     log() { echo "$*" >> "$T/joblog"; }; addval() { :; }; tf_out() { echo tok-zq; }
     PATH="$T/sh:$PATH"; export SH_LOG SH_DIR
@@ -421,6 +423,65 @@ suite_tf() {  # #1696 M1: a failed or empty read of one of the five secrets of a
   done
   g=$(run_tf "$D" ok tf_final pc1202b); case $g in "rc=0 n=5 "*) ;; *) echo "FAIL tf_final: a full read of the owned site: want 0 and 5 values: got '$g'" ;; esac
 }
+run_ai() {  # run_ai <dir> <tier> <placement> <host label> <ocv>: the REAL ainputs block, INCLUDING its call line, run in ONE shell under set -euo pipefail (F1) over made input files; prints rc (1 for any stop; the exit code 21 is checked apart), the reason and the three values
+  ( w=$(mktemp -d "$T/ai.XXXXXX"); printf %s "$3" > "$w/a-placement"; printf %s "$4" > "$w/a-host-label"; printf %s "$5" > "$w/a-ocv"
+    [ "$3" != UNSET ] || rm -f "$w/a-placement"
+    rc=0; out=$( set -euo pipefail; TIER=$2; RT=$w; log() { echo "$*"; }; eval "$(extract "$1/pc1202-s2-job.sh" ainputs)"; echo "$A_PLACEMENT|$A_HOST_LABEL|$A_OCV" 2>&1 ) || rc=$?
+    case $rc in 0) echo "rc=0 $out" ;; 21) echo "rc=1 exit21 $out" ;; *) echo "rc=1 exit$rc $out" ;; esac )
+}
+run_te() {  # run_te <dir> <tier> <placement>: the KIND and PLACEMENT the REAL tier_env exports for a `site` call, after the real ainputs block ran in the same shell
+  ( w=$(mktemp -d "$T/te.XXXXXX"); if [ "$2" = a ]; then printf %s "$3" > "$w/a-placement"; printf %s "PlanetScale us-east PS-10" > "$w/a-host-label"; printf %s 0 > "$w/a-ocv"
+    else printf none > "$w/a-placement"; printf none > "$w/a-host-label"; printf none > "$w/a-ocv"; fi
+    set -euo pipefail; TIER=$2; RT=$w; log() { echo "$*"; }; unset KIND PLACEMENT; eval "$(extract "$1/pc1202-s2-job.sh" ainputs)"; tier_env; echo "KIND=${KIND:-} PLACEMENT=${PLACEMENT:-}" )
+}
+suite_ps() {  # #1820: tier a on PlanetScale. The placement and the host come from inputs, and a site with OBJECT_CACHE_VERSIONS=0 (no triggers) passes; every guard has a mutant
+  local g c
+  # the inputs
+  g=$(run_ai "$D" a aws:us-east-1 "PlanetScale us-east PS-10" 0);  [ "$g" = "rc=0 aws:us-east-1|PlanetScale us-east PS-10|0" ] || echo "FAIL read_a_inputs control: tier a on PlanetScale: got '$g'"
+  g=$(run_ai "$D" a aws:us-east-1 "Some Host 1" 1);                [ "$g" = "rc=0 aws:us-east-1|Some Host 1|1" ] || echo "FAIL read_a_inputs: ocv 1: got '$g'"
+  g=$(run_ai "$D" b none none none);                               [ "$g" = "rc=0 none|none|none" ] || echo "FAIL read_a_inputs: tier b with none: got '$g'"
+  g=$(run_ai "$D" b aws:us-east-1 "PlanetScale us-east PS-10" 0);  case $g in "rc=1 "*) ;; *) echo "FAIL read_a_inputs: tier b must take none: got '$g'" ;; esac
+  for c in "" "us-east-1" "AWS:us-east-1" "aws:" "aws:us east" "aws:us-east-1;x" 'aws:$(x)aaa'; do
+    g=$(run_ai "$D" a "$c" "PlanetScale us-east PS-10" 0); case $g in "rc=1 "*) ;; *) echo "FAIL read_a_inputs: the placement '$c' was accepted: '$g'" ;; esac; done
+  g=$(run_ai "$D" a aws:us-east-1 "PlanetScale us-east PS-10" 2); case $g in "rc=1 exit21 CHECK: a-ocv is not 0 or 1: STOP") ;; *) echo "FAIL ainputs: bad input must exit 21 with the reason in the log: got '$g'" ;; esac
+  g=$(run_ai "$D" a UNSET "PlanetScale us-east PS-10" 0);          case $g in "rc=1 "*) ;; *) echo "FAIL read_a_inputs: a missing placement file was accepted: '$g'" ;; esac
+  for c in "" "ab" 'PlanetScale; rm' 'Plan"et' 'x`y`zz' "$(printf 'a\nb cde')"; do
+    g=$(run_ai "$D" a aws:us-east-1 "$c" 0); case $g in "rc=1 "*) ;; *) echo "FAIL read_a_inputs: the host label '$c' was accepted: '$g'" ;; esac; done
+  for c in "" 2 00 x "0 "; do g=$(run_ai "$D" a aws:us-east-1 "PlanetScale us-east PS-10" "$c"); case $g in "rc=1 "*) ;; *) echo "FAIL read_a_inputs: the ocv '$c' was accepted: '$g'" ;; esac; done
+  # the placement a `site` call gets is the input
+  g=$(run_te "$D" a aws:us-east-1);   [ "$g" = "KIND=a PLACEMENT=aws:us-east-1" ] || echo "FAIL tier_env: tier a with aws:us-east-1: got '$g'"
+  g=$(run_te "$D" a gcp:us-central1); [ "$g" = "KIND=a PLACEMENT=gcp:us-central1" ] || echo "FAIL tier_env: the placement must follow the input: got '$g'"
+  g=$(run_te "$D" b none);            [ "$g" = "KIND= PLACEMENT=" ] || echo "FAIL tier_env: tier b must export nothing: got '$g'"
+  # the box a_pre on a site with OBJECT_CACHE_VERSIONS=0 (no triggers)
+  fresh none;    got=$(AOCV=0 run_apre "$D" a_pre); [ "$got" = 0 ] || echo "FAIL a_pre ocv 0: no table, no trigger is the passing state: want 0 got $got"
+  grep -q 'op=install' "$T/shd/log" && echo "FAIL a_pre ocv 0: it installed something"
+  grep -q 'OBJECT_CACHE_VERSIONS=0 read back' "$T/o/conditions.txt" && grep -q 'PlanetScale us-east PS-10 has none' "$T/o/conditions.txt" || echo "FAIL a_pre ocv 0: conditions.txt does not name the recorded flag and the real host"
+  grep -qiE 'azure|wpref' "$T/o/conditions.txt" && echo "FAIL a_pre ocv 0: conditions.txt names Azure or wpref"
+  fresh ok;      got=$(AOCV=0 run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre ocv 0: a complete table with triggers on a site that records none: want 60 got $got"
+  fresh partial; got=$(AOCV=0 run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre ocv 0: a table with 2 triggers: want 60 got $got"
+  fresh two;     got=$(AOCV=0 run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre ocv 0: a table, 2 triggers, complete: want 60 got $got"
+  fresh trigonly; got=$(AOCV=0 run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre ocv 0: a trigger with no table: want 60 got $got"
+  fresh notok;   got=$(AOCV=0 run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre ocv 0: an answer with ok false: want 60 got $got"
+  fresh none;    got=$(AOCV=1 run_apre "$D" a_pre); [ "$got" = 60 ] || echo "FAIL a_pre ocv 1: no table on a site that records the versions: want 60 got $got"
+  fresh ok;      got=$(AOCV=1 run_apre "$D" a_pre); [ "$got" = 0 ] && grep -q 'versions table complete with 3 triggers' "$T/o/conditions.txt" || echo "FAIL a_pre ocv 1: the complete table must still pass and be stated (rc $got)"
+  fresh none;    got=$(AOCV=0 APRE_PRODUCTS=2608 run_apre "$D" a_pre); [ "$got" = 51 ] || echo "FAIL a_pre ocv 0: 2608 products must still stop: want 51 got $got"
+  # the laptop prep on a site with OBJECT_CACHE_VERSIONS=0
+  fresh none;    got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 0 ] || echo "FAIL a_prep ocv 0: no table, no trigger passes: want 0 got $got"
+  grep -q 'op=install' "$T/shd/log" && echo "FAIL a_prep ocv 0: it installed the versions table (no triggers exist on this provider)"
+  grep -q '"versions_table": "none"' "$T/out/rec.json" || echo "FAIL a_prep ocv 0: the record does not say none"
+  fresh ok;      got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep ocv 0: a complete table on a site that records none: want 52 got $got"
+  fresh partial; got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep ocv 0: a table with 2 triggers: want 52 got $got"
+  grep -q 'op=install' "$T/shd/log" && echo "FAIL a_prep ocv 0: it installed over an unexpected table"
+  fresh trigonly; got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep ocv 0: a trigger with no table: want 52 got $got"
+  fresh notok;   got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep ocv 0: an answer with ok false: want 52 got $got"
+  fresh none;    got=$(A_OCV=1 run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" || echo "FAIL a_prep ocv 1: a missing table is still installed (rc $got)"
+  # the database password file: private, and no other key may carry it to the box
+  fresh ok; chmod 644 "$T/my.env"; got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 1 ] && ! grep -q . "$T/shd/log" || echo "FAIL a_prep: a group or world readable A_MYSQL_ENV was accepted (rc $got)"
+  fresh ok; chmod 640 "$T/my.env"; got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 1 ] || echo "FAIL a_prep: a group readable A_MYSQL_ENV was accepted (rc $got)"
+  fresh none; chmod 600 "$T/my.env"; got=$(A_OCV=0 run_prep "$D" a_prep); [ "$got" = 0 ] || echo "FAIL a_prep: a 0600 A_MYSQL_ENV was refused (rc $got)"
+  g=$(run_ck "$D" a "CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\nPC_LOG_TOKEN=logzq9\nPC_ADMIN_PASSWORD_A=pwzq9secretvalue\nA_PREP_AT=2026-12-03T10:00:00Z\nMYSQL_PASSWORD=pwzq9dbvalue\n")
+  case $g in "rc=1 "*"not in the fixed set of tier a") ;; *) echo "FAIL creds_keys_ok: a MYSQL_PASSWORD line in the box creds.env must stop (R10): got '$g'" ;; esac
+}
 suite_ck() {  # #1696 M2: the key names of creds.env are the fixed set of the tier before the file is sourced; the reason never holds a value
   local g b='CLOUDFLARE_API_TOKEN=tokzq9\nCLOUDFLARE_ACCOUNT_ID=acc01\nPC_LOG_TOKEN=logzq9\n' a k
   a="${b}PC_ADMIN_PASSWORD_A=pwzq9secretvalue\nA_PREP_AT=2026-12-03T10:00:00Z\n"
@@ -576,6 +637,7 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   suite_vc
   suite_tf
   suite_ck
+  suite_ps
   suite_clock
 }
 
@@ -628,7 +690,7 @@ mutant B4-outside-ok       $J "\$0 !~ /^build\\//" "\$0 !~ /./"
 mutant B4-zip-no-lister-exit $U 'unzip -l "$1" > "$W/zip.lst" || { echo "CHECK: site.zip cannot be listed"; return 23; }' 'unzip -l "$1" > "$W/zip.lst" || true'
 P=pc1202-s2-a-prep.sh
 mutant A-products-unchecked $J '[ "$products" = 2609 ]' 'true'
-mutant A-ocv-unchecked      $J 'ocv_complete "$st" || { log "CHECK: the versions table with its 3' 'true || { log "CHECK: the versions table with its 3'
+mutant A-ocv-unchecked      $J 'ocv_expected "$st" "$A_OCV" || { log "CHECK: the versions state on' 'true || { log "CHECK: the versions state on'
 mutant A-triggers-any       $J 'len(d.get("triggers") or []) == 3' 'len(d.get("triggers") or []) >= 0'
 mutant A-box-installs       $J 'return 60; }' 'curl -s -f -m 120 -X POST -K <(printf "header = \"x-spike-token: %s\"\n" "$tok") "$url/_ocversions?op=install" > /dev/null; return 60; }'
 mutant A-id-charset         $J 'all(c.isalnum() or c in "_-" for c in pw)' 'True'
@@ -640,6 +702,23 @@ mutant P-orders-unchecked   $P '[ "$ORDERS" = "$WANT_ORDERS" ]' 'true'
 mutant P-products-unchecked $P '[ "$PRODUCTS" = "$WANT_PRODUCTS" ]' 'true'
 mutant P-prefix-unchecked   $P '[[ $PRE_A =~ ^[A-Za-z0-9_]{1,40}$ ]]' 'true'
 mutant P-no-reinstall       $P 'if ! ocv_complete "$st"; then' 'if false; then'
+mutant L-placement-const    $J 'export KIND=a PLACEMENT="$A_PLACEMENT"' 'export KIND=a PLACEMENT=aws:us-east-1'
+mutant L-placement-azure    $J 'export KIND=a PLACEMENT="$A_PLACEMENT"' 'export KIND=a PLACEMENT=azure:westus2'
+mutant L-ocv0-needs-table   $J 'if [ "$2" = 0 ]; then ocv_none "$1"; else ocv_complete "$1"; fi' 'ocv_complete "$1"'
+mutant L-ocv0-anything      $J 'if [ "$2" = 0 ]; then ocv_none "$1"; else ocv_complete "$1"; fi' 'if [ "$2" = 0 ]; then true; else ocv_complete "$1"; fi'
+mutant L-ocv0-table-ok      $J 'd.get("table") is False and d.get("triggers") == [] and' ''
+mutant L-ocv0-triggers-ok   $J 'd.get("table") is False and d.get("triggers") == [] and d.get("complete") is False' 'd.get("table") is False and d.get("complete") is False'
+mutant L-ocv0-not-ok-true   $J 'sys.exit(0 if d.get("ok") is True and d.get("table") is False' 'sys.exit(0 if d.get("table") is False'
+mutant L-conditions-host    $J 'no triggers: $A_HOST_LABEL has none)' 'no triggers: wpref has none)'
+mutant F1-subshell-call     $J 'read_a_inputs "$TIER" "$RT" > "$RT/ainputs.msg" || { log "CHECK: $(cat "$RT/ainputs.msg"): STOP"; exit 21; }' 'aimsg=$(read_a_inputs "$TIER" "$RT") || { log "CHECK: $aimsg: STOP"; exit 21; }'
+mutant L-input-placement    $J '[[ $p =~ ^[a-z]{3,5}:[a-z0-9-]{3,30}$ ]]' 'true'
+mutant L-input-label        $J '[[ $h =~ $re_h ]]' 'true'
+mutant L-input-ocv          $J '[[ $o =~ ^[01]$ ]]' 'true'
+mutant L-input-tier-b       $J '[ "$p/$h/$o" = "none/none/none" ]' 'true'
+mutant L-prep-ocv0-installs $P 'ocv_none "$st" || { log "CHECK: A_OCV=0 but the versions state is not' 'true || { log "CHECK: A_OCV=0 but the versions state is not'
+mutant L-prep-ocv0-no-check $P 'if [ "${A_OCV:-}" = 0 ]; then' 'if false; then'
+mutant L-prep-ocv-none-any  $P 'd.get("table") is False and d.get("triggers") == [] and' ''
+mutant L-prep-env-mode      $P '[ "$(ls -ld "$A_MYSQL_ENV" | cut -c5-10)" = "------" ]' 'true'
 mutant P-no-readback        $P 'ocv_complete "$st" || { log "CHECK: the versions table and its 3' 'true || { log "CHECK: the versions table and its 3'
 mutant P-triggers-any       $P 'len(d.get("triggers") or []) == 3' 'len(d.get("triggers") or []) >= 0'
 mutant P-password-in-argv   $P 'mysql --defaults-extra-file="$RT/my.cnf" -N -B -e "$1"' 'mysql --defaults-extra-file="$RT/my.cnf" --password="$MYSQL_PASSWORD" -N -B -e "$1"'
