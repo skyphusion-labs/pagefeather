@@ -151,6 +151,13 @@ ok('N6: --token-file - is refused', await rej(() => parseArgs(['add', '--kind', 
   const x = await run(api2, tf2);
   ok('N4: existing installed site: exit 0, file removed', x.r.exitCode === 0 && !existsSync(tf2));
 }
+// CodeQL 44/45: a malformed WP_BINDINGS (it can hold a secret_text value) is refused with a fixed message, not JSON.parse's
+// own text, which quotes the start of the input.
+{
+  const api = fakeApi();
+  const msg = await rej(() => run(api, undefined, { WP_BINDINGS: '[{"type":"secret_text","name":"X","text":SECRETTEXT123}]' }));
+  ok('WP_BINDINGS that is not JSON: refused, the value is not in the message, nothing made', /WP_BINDINGS is not valid JSON/.test(msg || '') && !/SECRETTEXT123|secret_text/.test(msg || '') && api.mutating().length === 0);
+}
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

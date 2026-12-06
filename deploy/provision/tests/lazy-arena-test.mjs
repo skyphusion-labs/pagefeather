@@ -66,7 +66,7 @@ const cli = (extra) => {
   const cap = join(mkdtempSync(join(tmpdir(), 'pf1611-')), 'cap.json');
   const r = spawnSync(process.execPath, ['--import', join(ROOT, 'deploy/tests/render-golden/cli-preload.mjs'), 'deploy/provision/cli.mjs', 'add', '--kind', 'wp', 'store'], {
     cwd: ROOT, encoding: 'utf8',
-    env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'account-test', CLOUDFLARE_API_TOKEN: 'token-test-not-real', WFP_KV_ID: 'kv-sites-test-id', WFP_SAAS_ZONE_ID: 'zone-test-id', WFP_SUBDOMAIN: 'sub', WP_HOSTNAME: 'store.example.com', SITE_ORIGIN: 'https://store.example.com', BDOSQL_BUNDLE_DIR: join(ROOT, 'deploy/tests/render-golden/bundle'), GOLDEN_CAPTURE: cap, ...extra },
+    env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', CLOUDFLARE_API_TOKEN: 'token-test-not-real', WFP_KV_ID: '0123456789abcdef0123456789abcdef', WFP_SAAS_ZONE_ID: 'fedcba9876543210fedcba9876543210', WFP_SUBDOMAIN: 'sub', WP_HOSTNAME: 'store.example.com', SITE_ORIGIN: 'https://store.example.com', BDOSQL_BUNDLE_DIR: join(ROOT, 'deploy/tests/render-golden/bundle'), GOLDEN_CAPTURE: cap, ...extra },
   });
   let calls = null; try { calls = JSON.parse(readFileSync(cap, 'utf8')); } catch { calls = null; }
   const put = calls && calls.find((c) => c.method === 'PUT' && /\/scripts\/site-store$/.test(c.path));

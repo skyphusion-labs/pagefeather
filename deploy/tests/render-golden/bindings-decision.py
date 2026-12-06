@@ -19,7 +19,7 @@ if len(up) != 1:
     sys.exit("expected one namespace script upload in %s, found %d" % (capture, len(up)))
 USER = up[0]["body"]["metadata"]["bindings"]
 DISP = [
-    {"type": "kv_namespace", "name": "SITES", "namespace_id": "kv-sites-test-id"},
+    {"type": "kv_namespace", "name": "SITES", "namespace_id": "0123456789abcdef0123456789abcdef"},
     {"type": "dispatch_namespace", "name": "DISPATCHER", "namespace": "wp-wfp"},
 ]
 
@@ -47,8 +47,8 @@ class H(http.server.BaseHTTPRequestHandler):
 srv = http.server.HTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 env = {"PATH": os.environ.get("PATH", ""), "WFP_API": "http://127.0.0.1:%d" % srv.server_port,
-       "CLOUDFLARE_API_TOKEN": "token-test-not-real", "CLOUDFLARE_ACCOUNT_ID": "account-test",
-       "NAMESPACE": "wp-wfp", "KV_ID": "kv-sites-test-id"}
+       "CLOUDFLARE_API_TOKEN": "token-test-not-real", "CLOUDFLARE_ACCOUNT_ID": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+       "NAMESPACE": "wp-wfp", "KV_ID": "0123456789abcdef0123456789abcdef"}
 r = subprocess.run([sys.executable, "-I", PROG, site], capture_output=True, text=True, env=env)
 try:
     out = json.loads(r.stdout)
