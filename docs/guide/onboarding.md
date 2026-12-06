@@ -249,8 +249,10 @@ Put your SaaS zone id and your SaaS zone name in place of the dots:
 . ./onboard.env
 export WFP_SAAS_ZONE_ID=... WP_HOSTNAME=myshop.<your SaaS zone>
 export A_BUNDLE_DIR=<the modules folder of the built bundle>
-node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID"
+node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID" --token-file ./myshop.token
 ```
+
+`add` prints the admin address, user and password once (#1779); copy the password then. `--token-file` saves the site token to a new file, mode 600 (a file that already exists is refused). You need that token to run the post-install check by hand or to finish a failed install, and it cannot be read back from the Worker. If the install fails, `add` exits 1 and prints the one step that finishes it.
 
 `--hyperdrive` is required for `--kind a` (it is the config id from onboarding). The CLI reads the configuration: a PlanetScale host gives the provider (and from it the SQL mode and the object cache versions off, #1722) and, for a direct host such as `us-east.connect.psdb.cloud`, the placement `aws:us-east-1` (#1766). It prints what it found. For another provider, `--placement` is required (#1063): the database's region as `<aws|gcp|azure>:<region>`, for example `azure:westus2`, so the Worker runs next to its database. Measured on #1054, a Worker across the country from its database was 2 to 5 times slower. `--placement none` places none, on purpose. `--hyperdrive-sql-mode` is only for a strict provider that the CLI cannot tell from the host. There is no SQLite migration step: the database lives in your provider, not in a Durable Object. See [deploy/provision/cli.mjs](../../deploy/provision/cli.mjs) (PR #243).
 
