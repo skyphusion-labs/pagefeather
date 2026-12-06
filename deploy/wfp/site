@@ -174,6 +174,8 @@ update_one_inner() {
   # #1721: the recorded provider settings are input. HYPERDRIVE_PROVIDER (recorded, or this run's) derives the mode and
   # the versions default for what is still unset; every value passes the one allowlist (provider-caps.mjs). Both
   # render-conf.sh and the recorder check again at the line that writes the value.
+  # #1794: a record with no provider (or no record) re-derives it from the recorded Hyperdrive config's host.
+  a_provider_recover || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   provider_apply "$SITE_KIND" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   # #764: the RECORDED inputs can carry conformance content too: checked again on them, before the snapshot,
   # the build and the upload. #1002: after keep_settings, so the gate reads the settings this upload renders
@@ -580,14 +582,15 @@ if [ "$cmd" = add ]; then
     [ "$SITE_KIND" != a ] || echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; exit "$rc"; }
   fp=$(site_footprint "$s")
   footprint_present "$fp" || { echo "site $s: not every part is there after the add:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
+  # #1794: the settings this add rendered are recorded FIRST. Every step below can stop the add under set -e (the bindings
+  # check did, #1787); a site that is up must have its record, or its first update refuses to drop what it derived.
+  W=$(mktemp -d); chmod 700 "$W"
+  record_settings "$(media_bucket "$s")" "$W" || echo "site $s: ADDED, but its settings were NOT recorded (#558): the first update must pass them" >&2
+  rm -rf "$W"
   # Its scripts bind only its own resources (bindings.py, #35 slice 4).
   NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "$(bindings_site_arg "$s")"  # #1786: a kind a site by the config this add made or adopted
   # The rollback artifact of the build this add deployed (#466): the first update can roll back to it.
   write_rollback_artifact "$(media_bucket "$s")" "$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")"
-  # The settings this add rendered (#558), so the first update keeps them.
-  W=$(mktemp -d); chmod 700 "$W"
-  record_settings "$(media_bucket "$s")" "$W" || echo "site $s: ADDED, but its settings were NOT recorded (#558): the first update must pass them" >&2
-  rm -rf "$W"
   # A build made by this run is recorded (#379); with no BUILD=1 the build came from elsewhere.
   if [ "${BUILD:-0}" != 0 ]; then
     W=$(mktemp -d); chmod 700 "$W"

@@ -875,6 +875,7 @@ jobs:
           bash deploy/wfp/tests/hd-skip-b-test.sh
           bash deploy/wfp/tests/provider-settings-test.sh
           bash deploy/wfp/tests/provider-path-test.sh
+          bash deploy/wfp/tests/provider-recover-test.sh
           python3 -I deploy/wfp/tests/grants-check-test.py
           bash deploy/wfp/tests/grants-flow-test.sh
           python3 -I deploy/wfp/tests/bindings-render-test.py
