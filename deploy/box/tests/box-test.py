@@ -10,12 +10,21 @@ Cases:
   destroy: deletes the instance, then the firewall, and reads both back gone; a firewall still listed FAILS;
   create: asks for no IPv6 address and reads back v6_main_ip; a box that has one FAILS and is destroyed.
 """
-import base64, http.server, json, os, subprocess, sys, tempfile, threading, time, urllib.parse
+import base64, faulthandler, http.server, json, os, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+# Whole-run watchdog (psa1206, #1807): if ANY step of this test hangs, dump every thread's stack and exit non-zero, so a hang reads as a red
+# check with a stack in the log, never a stuck CI job. The budget is far above a healthy run (the mutation phase runs about 40 copies).
+faulthandler.dump_traceback_later(int(os.environ.get("BOX_TEST_WATCHDOG_S", "5400")), exit=True)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 fails = 0
+LAST = ["(start)", time.time()]
+def _heartbeat():  # a line every 5 minutes with the last check and the time since it: a stuck step shows WHERE in the CI log
+    while True:
+        time.sleep(300); print("HEARTBEAT last check: %s (%d s ago)" % (LAST[0], time.time() - LAST[1]), flush=True)
+threading.Thread(target=_heartbeat, daemon=True).start()
 def check(name, got, want):
     global fails
+    LAST[0], LAST[1] = name, time.time()
     if got == want: print("PASS " + name)
     else: print("FAIL %s: got [%s], want [%s]" % (name, got, want)); fails += 1
 
@@ -268,6 +277,28 @@ stub("timeout", '''[ "$1" = -k ] && shift 2; n=$1; shift
 "$@" & p=$!; ( sleep "$n"; kill -9 $p 2>/dev/null; echo killed > "$STUB_HOME/.timeout" ) & w=$!
 wait $p; rc=$?; kill $w 2>/dev/null; [ -f "$STUB_HOME/.timeout" ] && { rm -f "$STUB_HOME/.timeout"; exit 124; }; exit $rc''')
 SEQ = ("sleep 0.05", "sleep 0.05")
+def run_bounded(argv, env=None, limit=20, text=True):
+    """Run argv in its OWN session and process group; return (rc, stdout, stderr). rc is "timeout" when it ran past `limit`.
+    On a timeout, and after any run, the whole group is killed: a child the script left behind (an orphan holding the output pipes)
+    can no longer keep this test, or the CI job, waiting. The reads after the kill are bounded too."""
+    p = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text, start_new_session=True)
+    out = err = ""
+    try:
+        out, err = p.communicate(timeout=limit); rc = p.returncode
+    except subprocess.TimeoutExpired:
+        rc = "timeout"
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    if rc == "timeout":
+        try:
+            out, err = p.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.stdout.close(); p.stderr.close()
+        try: p.wait(timeout=10)
+        except subprocess.TimeoutExpired: pass
+    return rc, out, err
 def run_ud(ud, env=None, limit=20, udtext="user-data stand-in X-Amz-Signature=stub\n"):
     """Run user-data on stubs. Returns (log lines, rc, root dir). Everything the box wrote is under the temp root."""
     R = tempfile.mkdtemp(); TEMPS.append(R)
@@ -279,10 +310,7 @@ def run_ud(ud, env=None, limit=20, udtext="user-data stand-in X-Amz-Signature=st
     if udtext is None: os.remove(R + "/cloud/instance/user-data.txt"); open(R + "/cloud/other.txt", "w").write("X-Amz-Signature=elsewhere\n")  # no user-data file, but a signed url elsewhere: only the read control can catch it
     f = os.path.join(R, "ud.sh"); open(f, "w").write(ud)
     e = {"PATH": STUBS + ":/usr/bin:/bin", "STUB_LOG": R + "/log", "STUB_HOME": R + "/home", "STUB_ROOT": R + "/root", "STUB_R": R}; e.update(env or {})
-    try:
-        p = subprocess.run([BASH, f], env=e, capture_output=True, text=True, timeout=limit); rc = p.returncode
-    except subprocess.TimeoutExpired:
-        rc = "timeout"
+    rc, _o, _e = run_bounded([BASH, f], env=e, limit=limit)
     log = open(R + "/log").read().splitlines() if os.path.exists(R + "/log") else []
     return log, rc, R
 PUTS = {m: "http://stub/put/" + m for m in box.MARKERS}; PUTS["box.log"] = "http://stub/put/box.log"; PUTS["out/summary.txt"] = "http://stub/put/out/summary.txt"
@@ -350,6 +378,16 @@ for rs, msg in (("cron", "cron entry"), ("at", "at job"), ("unit", "systemd user
     lg, rc, R = run_ud(late_ud(), env={"STUB_RESPAWN": rs}, limit=40)
     boxlog = open(R + "/root/box.log").read()
     check("M7: a pfjob %s that comes back: FAILED, no build-done, no creds GET" % msg, (("pfjob has" in boxlog or "survives" in boxlog) and msg.split()[0] in boxlog, "PUT build-done" in lg, gets(lg), "PUT FAILED" in lg, "PUT done" in lg), (True, False, [], True, False))
+# The harness bound (psa1206, #1807): a user-data that never ends, with a child that holds the output pipes, is a bounded FAILED check, not a hang.
+_t0 = time.time()
+lg, rc, R = run_ud("#!/bin/bash\nsleep 300 &\necho $! > /root/orphan.pid\nsleep 300\n", limit=2)
+_opid = int(open(R + "/root/orphan.pid").read())
+for _ in range(30):
+    try: os.kill(_opid, 0); time.sleep(0.1)
+    except ProcessLookupError: break
+try: os.kill(_opid, 0); _orphan_alive = True
+except ProcessLookupError: _orphan_alive = False
+check("harness: a user-data that runs past its limit ends as a timeout in bounded time, and its orphan child is killed too", (rc, time.time() - _t0 < 25, _orphan_alive), ("timeout", True, False))
 # the creds GET url: never in argv, in a 0600 config read with -K, gone before the job runs
 JOB_CFG = "[ -e /root/get.cfg ] && echo present > /root/cfg-present; echo r > /root/out/summary.txt\n"
 lg, rc, R = run_ud(late_ud(job=JOB_CFG))
@@ -523,12 +561,16 @@ mvs.shutdown(); box.Vultr = _Vultr
 if not os.environ.get("BOX_NO_MUTANTS"):
     s2t = os.path.join(HERE, "..", "..", "..", "tests", "plugins", "pc1202-s2", "s2-test.sh")
     check("s2 job scripts: the static test exists", os.path.isfile(s2t), True)
-    pr = subprocess.run(["bash", s2t], capture_output=True, text=True)
+    _rc, _so, _se = run_bounded(["bash", s2t], limit=int(os.environ.get("BOX_S2T_LIMIT_S", "900")))  # bounded, own process group (psa1206, #1807)
+    class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
     check("s2 job scripts: every rule holds and every planted violation is caught", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
 if not os.environ.get("BOX_NO_MUTANTS"):
     s2b = os.path.join(HERE, "..", "..", "..", "tests", "plugins", "pc1202-s2", "s2-behaviour-test.sh")
     check("s2 behaviour test: exists", os.path.isfile(s2b), True)
-    pr = subprocess.run(["bash", s2b], capture_output=True, text=True)
+    # bounded and in its own process group (psa1206, #1807): this call had no limit, and the suite it runs shims tar and unzip and runs 20+
+    # mutant copies, so a child that outlives it would hold the pipes and stall the step. A timeout here is a failed check.
+    _rc, _so, _se = run_bounded(["bash", s2b], limit=int(os.environ.get("BOX_S2B_LIMIT_S", "2400")))
+    class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
     check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
     if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; print the failing lines (cut to 12000 characters)
         print("\n".join(l[:300] for l in (pr.stdout + pr.stderr).splitlines() if "FAIL" in l or "STAYED" in l or "NOT LOADED" in l or "failing check" in l)[:12000])
@@ -594,11 +636,9 @@ if not os.environ.get("BOX_NO_MUTANTS"):
             except SyntaxError as e_: return name, "NOT LOADED (the mutant does not compile: %s)" % e_, None
             open(bp, "w").write(new)
             loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], bp == root + "/deploy/box/box.py" and a not in new)
-        try:
-            p = subprocess.run([sys.executable, "-I", root + "/deploy/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), capture_output=True, text=True, timeout=900)
-            red = p.returncode != 0; fails_ = [l for l in p.stdout.splitlines() if l.startswith("FAIL")]
-        except subprocess.TimeoutExpired:
-            red, fails_ = True, ["timeout"]
+        rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/deploy/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), limit=900)
+        if rc_ == "timeout": red, fails_ = True, ["timeout"]
+        else: red = rc_ != 0; fails_ = [l for l in out_.splitlines() if l.startswith("FAIL")]
         return name, ("RED" if red else "GREEN"), (loaded, fails_[:2])
     todo = [(n, (a, b)) for n, _d, a, b in MUTANTS if b is not None]
     # M-timeout needs two edits (the wrapper and its argument): done as one edit on the two adjacent lines

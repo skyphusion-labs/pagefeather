@@ -757,6 +757,7 @@ jobs:
         # every build is stamped -dirty. terraform providers lock for linux and darwin, amd64 and arm64, must add nothing.
         run: deploy/tests/tf-lock-platforms-test.sh
       - name: deploy/box throwaway box tool (issue #1327)
+        timeout-minutes: 100  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
         # No credential in the user-data (refused, plain or base64; BOX_PUBLIC_KEYS exempts only named identifiers); the
         # one-shot creds pass only on a 404 read-back and FAIL when the object is left in place; no IPv6 address (read back);
         # HOME set for the job; teardown reads back; the SigV4 presigning matches botocore's (#1327, #1405).
