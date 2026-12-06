@@ -271,9 +271,27 @@ Measured on a real store imported for skyphusion-labs/ggc#101. It runs WooCommer
 
 So memory, not the code, decides whether a store this heavy runs on b-dosql. With Rank Math the requests reach 119 MiB of wasm: the top of the measured write ceiling (117 to 119 MiB, the figure that binds; see the three figures above). The isolate cap itself is 128 MB. The bundle has a limit too: the Worker limit is 64 MiB uncompressed. `deploy/wfp/lib.sh bundle_size_check` stops an upload above `BUNDLE_MAX_MIB` (default 62), and `build_dosql`, `site.sh up` and `site update` all run it. If your store needs Rank Math, or a plugin set this heavy, approach A (MySQL through Hyperdrive) is the better fit, rather than b-dosql.
 
+## The top 60 plugins (sprint pc1202)
+
+Sprint pc1202 measured the 60 most popular plugins, one at a time: 40 works, 12 limited, 8 not yet. The full table, the cut rule and the plugins that Cloudflare makes unneeded are in [plugins.md](../plugins.md#the-top-60-plugins-sprint-pc1202-2026-12-05). Source: #1649, comment PC-FINAL-CUT.
+
+What that table does not tell you:
+- **Plugins 21 to 60 ran on the built-in database only.** MySQL for them moves to PlanetScale (#1726).
+- **Features are not measured for plugins 21 to 60.** A row says the plugin activates, runs and deactivates without breaking the site, not that its features work.
+- **One run per plugin per tier,** with no repeat, and **one plugin at a time** (see [How many plugins fit](#how-many-plugins-fit)).
+- **Not yet (a break on at least one tier):** elementor, wordpress-seo, wordfence, jetpack, all-in-one-seo-pack, complianz-gdpr, duplicator, google-listings-and-ads. Tracked in #1714, #1715, #1719 and #1790.
+
+**Mail plugins: SMTP is not supported.** PHP has no socket on this stack, so a plugin's SMTP mailer (port 587 or 465) cannot connect. Choose the plugin's API mailer (SendGrid, Mailgun, Postmark, Brevo, Amazon SES and others), which sends over HTTP. This is Conrad's ruling of 2026-12-05 (#1754). API mailers are not measured yet (#1754).
+
+**Page cache plugins cannot write their cache.** There is no writable disk, and the Worker cache plus the zone cache already cover guest pages. See [Cloudflare does this](../plugins.md#cloudflare-does-this).
+
+**Security plugins overlap the WAF and rate limiting only with a zone in front.** A `*.workers.dev` address has no rate limiting rule.
+
+**Backup plugins are not covered yet.** Their rows say only that the plugin activates without breaking the site, not that a backup or a restore works.
+
 ## The 18 checked plugins
 
-These are pinned and checked, so you can add them with `PLUGINS="slug slug"` when you deploy. Pinned does not mean it fits: see [How many plugins fit](#how-many-plugins-fit), which names the ones that are too big. The pinned versions are in the evidence file ([evidence](../../tests/plugins/suite.txt)).
+These are the first suite (2026-11-05). They are pinned and checked, so you can add them with `PLUGINS="slug slug"` when you deploy. Pinned does not mean it fits: see [How many plugins fit](#how-many-plugins-fit), which names the ones that are too big. The pinned versions are in the evidence file ([evidence](../../tests/plugins/suite.txt)).
 
 | Plugin | Slug |
 | --- | --- |
