@@ -22,7 +22,7 @@ caps_triggers() { local o; o=$(caps_ask triggers "$1") || return 2; case "$o" in
 # value wins, and one that disagrees with the host is refused (resolveProvider, as deploy/provision/cli.mjs does). A host
 # with no known suffix derives nothing. Exit 2 with the reason on a refusal. Run before provider_apply.
 provider_from_host() {
-  local h=${MYSQL_HOST:-} p=${HYPERDRIVE_PROVIDER:-} o
+  local h=${1:-${MYSQL_HOST:-}} p=${HYPERDRIVE_PROVIDER:-} o  # #1794: an optional host argument (site update reads the recorded config's host)
   [ -n "$h" ] || return 0
   if [ -n "$p" ]; then
     o=$(caps_ask resolve-provider "$p" "$h") || return 2

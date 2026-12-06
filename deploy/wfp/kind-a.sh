@@ -285,6 +285,27 @@ print("NAME", n if isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", 
   esac
   echo "  adopt: Hyperdrive config $ADOPT_HD_ID (MySQL, query caching off, read back): host ${MYSQL_HOST}, database ${MYSQL_DATABASE}"
 }
+# a_provider_recover (#1794): site update, kind a, after keep_settings and before provider_apply. A site whose record has no
+# HYPERDRIVE_PROVIDER (made before the record held it, or an add that stopped before it recorded) would otherwise render
+# no HYPERDRIVE_SQL_MODE and be refused by the dropcheck. The provider is derived from the host of the Hyperdrive config
+# the workspace records (REC_HD_ID), through the one host table (provider_from_host), exactly as site add derives it.
+# Not run when the run or the record already holds a provider, or DROP_SETTINGS names HYPERDRIVE_PROVIDER. A config that
+# cannot be read, or a host with no known provider, derives nothing: the dropcheck then refuses, as it did.
+a_provider_recover() {
+  local out code host
+  [ "${SITE_KIND:-}" = a ] && [ -z "${HYPERDRIVE_PROVIDER:-}" ] || return 0
+  [[ "${DROP_SETTINGS:-}" =~ (^|[[:space:],])HYPERDRIVE_PROVIDER($|[[:space:],]) ]] && return 0
+  [[ "${REC_HD_ID:-}" =~ ^[0-9a-f]{32}$ ]] || return 0
+  out=$(api GET "/hyperdrive/configs/$REC_HD_ID") || return 0
+  code=${out##*$'\n'}
+  [ "$code" = 200 ] || { echo "  provider: the site's Hyperdrive config does not read (HTTP $code); no provider is derived" >&2; return 0; }
+  host=$(printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
+h = ((json.load(sys.stdin).get("result") or {}).get("origin") or {}).get("host")
+if isinstance(h, str) and h and all(c.isalnum() or c in ".-" for c in h):
+    print(h)') || return 0
+  [ -n "$host" ] || return 0
+  provider_from_host "$host" || return 2
+}
 # a_adopt_taken_by <id> <self>: prints the site (not <self>) whose workspace records Hyperdrive config <id> and returns 0;
 # 1 when none does; 2 when the workspaces cannot be listed. A workspace whose state cannot be read is 2 too (fail closed).
 # TF_WORKSPACE picks each workspace for one command, so the selected workspace on disk is not changed.
