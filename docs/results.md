@@ -463,3 +463,23 @@ Date 2026-12-06, run 12:03Z to 12:11Z. The WfP kind a half of the run (#1819) wa
 | 50 | 6.02 | 4.0 s | 3.27 (not a clean reading) | 5.0 s |
 
 The Azure figures are approach A; the interim figures are kind a, from a laptop client (4 to 5 of 6 cores at 50 users). Both are labelled and not mixed with the table above.
+
+## #1819 load on PlanetScale, WfP kind a (sprint psa1206)
+
+Date 2026-12-06, run 13:45Z to 13:48Z. The first kind a run (12:03Z to 12:11Z) is discarded and not published: `psa1206-ka` was then built without WooCommerce primed (#1824), so it measured a misbuilt site. The site was rebuilt primed (live build `e1595009883a-a-e187d5fa1-wooprimed`, read from the site record by the lead at 13:44:07Z) and this run is the one published. The approach A table is in the section for #1706 above.
+
+- **Script and method:** the same as the approach A run: `tests/load/load.py` from main `e1595009` (sha256 `ac1e839d529a441d0164ea37028e25b5855a07034dcb8ee47632af7216700603`, checked on the box), `SETUP=0 CLEANUP=0 ADMINS=0`, `LOAD_MODE=nocache`, `BUYERS=0.2`, 20 s per level, one run per level (1, 5, 10, 25, 50, 100), client CPU sampled once a second (`/proc/stat`). One-tier box job: `tests/load/ps-load-job.sh` with the approach A url set to `none`. The job held only the site url (R1).
+- **Client box:** Vultr `vhf-3c-8gb` (3 vCPU, 8 GB), region `ewr`, Ubuntu, Python 3.12.3, made by `deploy/box/box.py create` with no `--creds`, destroyed and read back gone after the run.
+- **Site:** WfP kind a `wp-psa1206-ka` (own PlanetScale database, us-east PS-10, `PLACEMENT=aws:us-east-1`, `cf-placement: remote-IAD`), no other traffic on it during the run (admin speed, #1738, had ended at 13:43Z).
+- **Reading the columns:** as in the approach A section: rps is requests over the level's wall time (longer than 20 s because requests in flight at the end are waited for); a low-user level's browse n is small, so its p95 is the slowest few requests.
+- **Client-bound levels: none.** Client CPU mean stayed at or under 18% of 3 vCPU and 1-minute load at or under 1.47 of 3; one one-second sample hit 99% at 100 users (the per-second samples carry no timestamps here, so the cause is not read), and the mean and load1 show the client was not the limit.
+- **Totals:** 0 errors and 0 1102 at all 6 levels (1347 requests, read from the 6 step lines).
+
+| users | rps | browse p50 | browse p95 | browse n | checkout p50 | errors | 1102 | client CPU mean / max (3 vCPU) | client load1 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 0.30 | 2.2 s | 5.9 s | 3 | 4.6 s | 0 | 0 | 0.4% / 4% | 0.12 |
+| 5 | 1.66 | 2.2 s | 4.1 s | 20 | 3.5 s | 0 | 0 | 1.2% / 8% | 0.08 |
+| 10 | 3.85 | 1.7 s | 4.4 s | 58 | 2.9 s | 0 | 0 | 2.6% / 15% | 0.11 |
+| 25 | 7.62 | 1.9 s | 6.0 s | 123 | 3.5 s | 0 | 0 | 5.9% / 26% | 0.06 |
+| 50 | 12.71 | 3.2 s | 5.8 s | 226 | 3.5 s | 0 | 0 | 11.2% / 69% | 0.09 |
+| 100 | 18.66 | 3.5 s | 8.7 s | 368 | 4.9 s | 0 | 0 | 18.2% / 99% | 1.47 |

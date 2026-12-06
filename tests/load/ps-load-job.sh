@@ -29,7 +29,7 @@ command -v python3 >/dev/null || { echo "no python3"; exit 4; }
   echo "nproc $(nproc)"; echo "mem_kib $(awk '/MemTotal/{print $2}' /proc/meminfo)"
   echo "kernel $(uname -r)"; echo "python $(python3 -V 2>&1)"
   echo "method LEVELS=$LEVELS_LIST SECONDS=$SECS LOAD_MODE=nocache BUYERS=0.2 SETUP=0 CLEANUP=0 ADMINS=0"; echo "note approach A (tier A) runs the deploy.sh cron every minute; tier K is WfP kind a"
-  for b in "$B_A" "$B_K"; do echo "preflight $b GET / $(curl -q -s -o /dev/null -m 60 -w '%{http_code} %{time_total}s' "$b/")"; done
+  for b in "$B_A" "$B_K"; do [ "$b" = none ] && continue; echo "preflight $b GET / $(curl -q -s -o /dev/null -m 60 -w '%{http_code} %{time_total}s' "$b/")"; done
 } > $OUT/info.txt
 
 cpu() { awk '/^cpu /{idle=$5+$6; t=0; for(i=2;i<=9;i++) t+=$i; print idle, t}' /proc/stat; }
@@ -61,6 +61,7 @@ run_level() { # tier url users
 fail=0
 for pair in "A $B_A" "K $B_K"; do
   tier=${pair%% *}; url=${pair#* }
+  [ "$url" = none ] && continue   # a tier whose url is "none" is not run (a one-tier job)
   : > $OUT/tier-$tier.txt
   for n in $LEVELS_LIST; do run_level "$tier" "$url" "$n"; done
   sleep 30
