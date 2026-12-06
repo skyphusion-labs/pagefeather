@@ -86,6 +86,7 @@ Put a deploy script and a test in `tests/<id>/`. Deploy to an account on the pla
 - [Plugin persistence](../design-407-plugin-persistence.md). Design so plugins and themes installed in wp-admin persist (#407).
 - [Admin memory](../design-434-admin-memory.md). Where admin memory goes, and what can move out (#434, for #394).
 - [Move to Hyperdrive](../design-479-move-to-hyperdrive.md). Design for moving a standard store to a Hyperdrive store (#479).
+- [index.js map](index-js-map.md). A map of `spikes/b2-wordpress/index.js`: its sections, module state, pure functions, imports, and a proposed order for splitting it into modules (#1320, step 1).
 
 ## Results
 
