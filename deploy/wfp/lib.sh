@@ -26,6 +26,8 @@ WFP=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=../purge-budget/budget.sh
 . "$WFP/../purge-budget/budget.sh" # #699 part B: PURGE_BUDGET_BIND and the binding render_user appends
 ROOT=$(cd "$WFP/../.." && pwd -P)
+# shellcheck source=../lib/provider.sh
+. "$WFP/../lib/provider.sh" # #1721: provider_apply, the provider table (provider-caps.mjs) asked from bash
 # The pinned Wrangler. A test points WR at a stub.
 WR=${WR:-$ROOT/deploy/wr}
 # A test sets APP to a stand-in tree. A deploy leaves it unset.
@@ -379,7 +381,7 @@ lazy_cache_var() {
   echo "LAZY_CACHE_MB = \"$((10#$v))\""
 }
 # LAZY_ARENA (#394 step 2): "on" inflates bundle files into ONE reused arena per isolate instead of a
-# new buffer per file (index.js, inflate-arena.mjs); off or unset keeps today's path. LAZY_ARENA_MB sizes
+# new buffer per file (index.js, inflate-arena.mjs); ON by default since hb1202 #1607 (unset renders nothing and the runtime takes the default), `off` opts out. LAZY_ARENA_MB sizes
 # the arena (an integer 1 to 64; unset: the LAZY_CACHE_MB size). Read from the run's environment only.
 lazy_arena_var() {
   case "${LAZY_ARENA:-}" in
@@ -425,6 +427,14 @@ conformance_var() {
   # shellcheck source=../conformance.sh
   . "$WFP/../conformance.sh"
   ROOT="$WFP/../.." conformance_check "${1:-}" || return 2
+}
+# HEAP_PROBE (hb1202, #1591): the heap instrument. ONE rule: deploy/heap-probe.sh (on or off; on needs THROWAWAY=1 and a site that is not live).
+# heap_probe_var <site>: the [vars] line, nothing when unset; exit 2 with the reason when refused.
+heap_probe_var() {
+  # shellcheck source=../heap-probe.sh
+  . "$WFP/../heap-probe.sh"
+  ROOT="$WFP/../.." heap_probe_check "${1:-}" || return 2
+  heap_probe_line
 }
 headroom_var() {
   case "${HEADROOM_PROBE:-}" in
@@ -692,6 +702,8 @@ render_user_parts() {
   local fault; fault=$(fault_inject_var "$s") || return 2
   conformance_var "$s" || return 2  # #764: the last guard, on the inputs this render builds from
   [ -z "$fault" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$fault
+  local heap_probe; heap_probe=$(heap_probe_var "$s") || return 2  # hb1202 (#1591): the heap instrument, throwaway only
+  [ -z "$heap_probe" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$heap_probe
   local otime; otime=$(object_time_vars) || return 1
   [ -z "$otime" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$otime
   # Sentinel printf keeps trailing newlines that $(...) would strip. Capture the
@@ -760,7 +772,9 @@ render_user_a() {
     *) echo "DEMO_LOCK must be on or unset, not ${demo_lock}" >&2; return 1 ;;
   esac
   if wfp_demo_site "$s"; then demo_lock=on; fi
-  conf=$( . "$WFP/../a-settings.sh" && . "$WFP/../observability.sh" && . "$WFP/../render-conf.sh" &&
+  # #1526: site update's local -x turns an unset HTTP_ALLOW_HOSTS into an empty one, and render-conf.sh writes a
+  # set-but-empty value (empty denies every host). http_allow_mode=unset (#564) means the list is unset: hide it here, as render_user does.
+  conf=$( { [ "${http_allow_mode:-env}" != unset ] || unset HTTP_ALLOW_HOSTS; } && . "$WFP/../a-settings.sh" && . "$WFP/../observability.sh" && . "$WFP/../render-conf.sh" &&
     DEMO_LOCK=$demo_lock NAME=$s VARIANT=a LOCATION=${PHP_LOCATION:-enam} SITE_ORIGIN=$origin COMPAT=$(compat_date) BUCKET=$(media_bucket "$s") AI=0 \
       RENDER_WFP=1 RENDER_SCRIPT=$(user_script "$s") && cd "$APP" && render_conf ) || rc=$?
   [ "$rc" = 0 ] || return "$rc"
@@ -916,7 +930,7 @@ tree_clean_check() {
 # 1 when this run has a content input (the rule content-id.py uses), else 0.
 content_inputs_set() { if [ -n "${PLUGINS:-}${THEMES:-}${IMPORT_CONTENT:-}" ]; then echo 1; else echo 0; fi; }
 # The HTTP code of the site's Store API index (200: WooCommerce active, 404: not), 000 on no answer.
-store_api_code() { curl -s -o /dev/null -m 60 -w '%{http_code}' "$1/?rest_route=/wc/store/v1" 2>/dev/null || true; }
+store_api_code() { curl -q -s -o /dev/null -m 60 -w '%{http_code}' "$1/?rest_route=/wc/store/v1" 2>/dev/null || true; }
 # The recorded build inputs of a site (#379, build_inputs.py): _build/inputs.json and the content
 # tree _build/<content id>.tar.gz in the site's own media bucket (private outside uploads/).
 # use_recorded_inputs <bucket> <work dir>, called by update_one, which declares the inputs
@@ -975,7 +989,7 @@ use_recorded_inputs() {
 # unset is the default list, and set, including empty, is that exact list. site update
 # remembers which one this run is, in http_allow_mode, before local -x collapses unset
 # into empty. Empty denies every host, so a drop sets the mode to unset.
-SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK"
+SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER"
 # The measurement flags (HEADROOM_PROBE MEM_LEDGER WFP_PHP_ENV, site_settings.py MEASUREMENT) are
 # never recorded: ON only for the run that exports them; the next update without one turns it off.
 # A setting render_user reads that is not in this list is DROPPED by an update that does not export
@@ -1126,6 +1140,29 @@ a_build_check() {
   local id; id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true)
   case "$id" in *-a-*) echo "  build $id (approach A)" ;; *) echo "KIND=a: the build in $APP is not an approach A build (${id:-none}); run with BUILD=1" >&2; return 2 ;; esac
 }
+# staged_build_check <kind>: BUILD=0 on site update (#1669) deploys the build staged in $APP/build, so the
+# staged build must be usable BEFORE anything changes. Returns 2 with the reason when it holds no build, when a
+# kind a build is not an approach A build, when a b-dosql build has no opcache.log (the same test as site add), or
+# when the engine it was built for is not the one vendor/ holds (engine_build_check).
+staged_build_check() {
+  local kind=${1:-} id
+  id=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true)
+  [ -n "$id" ] || { echo "BUILD=0: no build is staged in $APP/build (no build id); nothing to deploy: stage one, or run without BUILD=0 to rebuild" >&2; return 2; }
+  # #1670 M1: the staged build is whatever this clone built LAST, not a build of THIS site. The operator names the build: BUILD_ID must equal the staged id, so a wrong build/ is refused.
+  [ "${BUILD_ID-}" = "$id" ] || { echo "BUILD=0: name the build you mean to deploy: BUILD_ID must equal the staged build id $id in $APP/build (BUILD_ID is '${BUILD_ID-}'); nothing was changed" >&2; return 2; }
+  if [ "$kind" = a ]; then a_build_check || return 2
+  else [ -f "$APP/build/opcache.log" ] || { echo "BUILD=0: the staged build $id in $APP/build is not a b-dosql build (no opcache.log)" >&2; return 2; }
+  fi
+  ( . "$APP/engine.sh" && engine_build_check "$APP" ) || return 2
+  echo "  staged build $id: deployed in place, not rebuilt"
+}
+# build0_all_check <site|--all>: BUILD=0 deploys the ONE build staged in $APP/build (#1669), so `site update --all` with BUILD=0 would put that one build on every site of the kind. Refused,
+# exit 2 before the first site and before any change (#1670 M1). One site with BUILD=0 is allowed and needs BUILD_ID (staged_build_check).
+build0_all_check() {
+  [ "${BUILD-}" = 0 ] && [ "${1-}" = "--all" ] || return 0
+  echo "site update --all with BUILD=0 is refused: it would deploy ONE staged build to every site. Name one site and the build: BUILD=0 BUILD_ID=<staged build id> site update <name>. Nothing was changed." >&2
+  return 2
+}
 # The rollback artifact of one site update (#464). save_live_build <live build id> <dest dir> copies
 # $APP/build to <dest>/build only when build/ IS the live build of the site being updated: its
 # build-id.js equals the build id the site map records for that site. build/ is whatever this clone
@@ -1261,7 +1298,7 @@ curl_cfg() {
   q=$(printf '%q' "$cfg")
   (
     trap "rm -f $q" EXIT
-    curl -K "$cfg" "$@"
+    curl -q -K "$cfg" "$@"
   )
 }
 # API calls: the token goes to curl in that mode-600 file, never in argv.
@@ -1430,7 +1467,7 @@ wait_site() { # wait_site <origin>
   cap=$(site_wait_cap)
   t=$(mktemp -d)
   while :; do
-    code=$(curl -s -o "$t/b" -D "$t/h" -w '%{http_code}' -m 60 "$1/_dbping?nocache=$RANDOM$RANDOM" 2>/dev/null) || code=000
+    code=$(curl -q -s -o "$t/b" -D "$t/h" -w '%{http_code}' -m 60 "$1/_dbping?nocache=$RANDOM$RANDOM" 2>/dev/null) || code=000
     err=$(tr -d '\r' < "$t/h" 2>/dev/null | awk -F': ' 'tolower($1) == "x-wfp-error" { print $2 }')
     # The sentinel keeps a trailing newline, which $(...) would strip. The gate
     # match is exact ("forbidden"); the edge match allows surrounding whitespace.
@@ -1511,7 +1548,7 @@ site_footprint() { # site_footprint <name>
   # failed before its workspace leaves a config holding one of the account's 25, and a remove must find it whatever
   # the run says. A b-dosql add's footprint makes no call for them.
   if [ "${SITE_KIND:-b-dosql}" = a ] || [ "${FOOTPRINT_KIND_A:-0}" = 1 ] || { [ "${REC_SITE:-}" = "$s" ] && [ "${REC_KIND:-}" = a ]; }; then
-    echo "hyperdrive $(hd_state "$s")"
+    hd_skip_b || echo "hyperdrive $(hd_state "$s")"
     echo "ockv $(oc_kv_state "$s")"
   fi
 }
@@ -1561,6 +1598,8 @@ site_recorded() {
   fi
   echo "$host $cd $zone"
 }
+# site_b_known: 0 only when site_vars READ the state and found no object cache namespace (a b-dosql site).
+site_b_known() { [ "${REC_KIND:-}" = b-dosql ] && [ "${REC_STATE_LISTED:-0}" = 1 ]; }
 # The -var arguments for an EXISTING site: the recorded values when there are
 # some, else the computed ones (phase A, or WFP_CUSTOM_DOMAIN). Sets the
 # globals REC_HOST, REC_CD and REC_VARS. Needs the site's workspace selected.
@@ -1583,11 +1622,16 @@ site_vars() { # site_vars <site> <workers.dev subdomain> <kv id>
   REC_VARS+=(-var "data_hold=$hold")
   # #1319: the kind is the state's (its object cache namespace), never the run's, so an update or a remove cannot
   # flip it; and the recorded Hyperdrive id goes to every apply, so no apply drops it.
-  REC_KIND=b-dosql
-  if tfr site state list 2>/dev/null | grep -qxF 'cloudflare_workers_kv_namespace.oc[0]'; then
+  # #1590: b-dosql is only KNOWN when the state list itself succeeded and has no oc[0] (REC_STATE_LISTED=1). A list
+  # that FAILED leaves REC_KIND at its default but not known, so site_b_known stays false and nothing is skipped.
+  REC_KIND=b-dosql; REC_STATE_LISTED=0; REC_HD_ID=""
+  local sl
+  if sl=$(tfr site state list 2>/dev/null); then REC_STATE_LISTED=1; fi
+  if printf '%s\n' "$sl" | grep -qxF 'cloudflare_workers_kv_namespace.oc[0]'; then
     REC_KIND=a
     local hd; hd=$(tfr site output -raw hyperdrive_id 2>/dev/null) || hd=""
     [[ "$hd" =~ ^[0-9a-f]{32}$ ]] || { echo "site_vars: a kind a site with no recorded Hyperdrive id; stopping" >&2; return 1; }
+    REC_HD_ID=$hd  # #1721: a remove deletes this config by its id too (an adopted onboard config is not named wp-wfp-<site>)
     REC_VARS+=(-var "kind=a" -var "hyperdrive_id=$hd")
   fi
 }
@@ -1598,13 +1642,17 @@ list_sites() {
     echo "list_sites: terraform init of deploy/wfp/terraform/site failed (WFP_STATE=${WFP_STATE:-local}; with r2 it needs the R2 state credentials AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY loaded)" >&2
     return 1
   }
-  tfr site workspace list | tr -d ' *' | grep -v '^default$' | grep -v '^$' || true
+  # #1786: a failed `workspace list` is a failure, never an empty list (an adopt reads "no sites" as "this id is free").
+  # A site with zero workspaces is still rc 0 with empty output.
+  local ws
+  ws=$(tfr site workspace list) || { echo "list_sites: terraform workspace list of deploy/wfp/terraform/site failed" >&2; return 1; }
+  printf '%s\n' "$ws" | tr -d ' *' | grep -v '^default$' | grep -v '^$' || true
 }
 # A site answers its OWN title through its dispatcher: HTTP 200 and the page
 # <title> contains <want>. Used by cross.sh's setup-green gate (issue #35).
 site_title_ok() { # site_title_ok <url> <want>
   local body code title
-  body=$(curl -s -m 60 -w '\n%{http_code}' "$1" 2>/dev/null) || return 1
+  body=$(curl -q -s -m 60 -w '\n%{http_code}' "$1" 2>/dev/null) || return 1
   code=${body##*$'\n'}; body=${body%$'\n'*}
   [ "$code" = 200 ] || return 1
   title=$(printf '%s' "$body" | sed -n 's/.*<title>\([^<]*\)<\/title>.*/\1/p' | head -1)

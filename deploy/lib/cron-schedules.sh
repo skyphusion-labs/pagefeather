@@ -13,7 +13,7 @@ cron_schedules_readback() {
   local script=$1 want=$2 sched=${3:-* * * * *} base=${CF_API_BASE:-https://api.cloudflare.com/client/v4}
   local acct=${CLOUDFLARE_ACCOUNT_ID:-${ACCOUNT_ID:-}} body got
   [ -n "$acct" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo "ERROR (#1186): cron schedules readback needs CLOUDFLARE_API_TOKEN and the account id" >&2; return 1; }
-  body=$(curl -s -m 30 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$base/accounts/$acct/workers/scripts/$script/schedules" 2>/dev/null)
+  body=$(curl -q -s -m 30 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$base/accounts/$acct/workers/scripts/$script/schedules" 2>/dev/null)
   got=$(printf '%s' "$body" | python3 -I -c 'import json,sys
 try:
     d = json.load(sys.stdin)

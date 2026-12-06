@@ -74,6 +74,8 @@
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/memory-reuse.sh" # #603: one rule with deploy/wfp/lib.sh
 # shellcheck source=SCRIPTDIR/db-query-timeout.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/db-query-timeout.sh" # #1364: DB_QUERY_TIMEOUT_MS
+# shellcheck source=SCRIPTDIR/lib/lazy-arena.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/lazy-arena.sh" # hb1202 #1607: LAZY_ARENA, the opt-out
 # shellcheck source=SCRIPTDIR/lib/remote-packs.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/remote-packs.sh" # #598: the b-dosql packs, one rule with deploy/wfp/lib.sh
 
@@ -91,6 +93,9 @@ a_settings_check() {
       [ -z "${!v:-}" ] || { echo "$v is for variant a only (deploy/wfp has its own settings for b-dosql)" >&2; return 2; }
     done
   fi
+  # hb1202 #1607: the arena opt-out is an engine setting (variants a, b-dosql, b-do); c1 runs no PHP runtime.
+  if [ "$variant" = c1 ] && [ -n "${LAZY_ARENA:-}" ]; then echo "LAZY_ARENA is for variant a, b-dosql or b-do only" >&2; return 2; fi
+  lazy_arena_check || return 2
   # #1364: the per-query bound. Unset keeps the engine's 30 s. A bad value stops the deploy.
   if [ "$variant" = a ]; then db_query_timeout_check || return 2; fi
   # #1022: the recycle line and memory reuse are engine settings, so b-dosql and b-do take them too, through the
@@ -190,18 +195,18 @@ a_vars() {
 # said loudly. A failed read or install stops the deploy: the default's state would be unknown. No token is printed.
 a_ocv_install() {
   local url=$1 tok=$2 st out
-  st=$(curl -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") \
+  st=$(curl -q -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") \
     || { echo "versions table: the status read failed; OBJECT_CACHE_VERSIONS is on and its state is unknown, so the deploy stops (#734)" >&2; return 1; }
   if python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("complete") is True else 1)' "$st" 2>/dev/null; then
     echo "  versions table: already complete"; return 0
   fi
-  out=$(curl -s -f -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=install") \
+  out=$(curl -q -s -f -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=install") \
     || { echo "versions table: the install failed; the deploy stops (#734)" >&2; return 1; }
   if python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("versioned") is False else 1)' "$out" 2>/dev/null; then
     echo "  WARNING: OBJECT_CACHE_VERSIONS is on but INERT on this site: $(python3 -I -c 'import json, sys; print(str(json.loads(sys.argv[1]).get("reason", ""))[:200])' "$out"). Options stay per request (safe). Deploy with OBJECT_CACHE_VERSIONS=0 to make that explicit."
     return 0
   fi
-  st=$(curl -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") || st='{}'
+  st=$(curl -q -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") || st='{}'
   if python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("complete") is True else 1)' "$st" 2>/dev/null; then
     echo "  versions table: installed, complete"; return 0
   fi

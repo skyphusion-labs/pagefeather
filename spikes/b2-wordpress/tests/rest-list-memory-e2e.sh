@@ -22,7 +22,7 @@ trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE"' EXIT
 DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off" ./run.sh _ping > /dev/null || { echo "rest-list-mem: wrangler dev did not start"; tail -20 dev.log; exit 1; }
 server_port || exit 1
 B=http://localhost:$PORT
-curl -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "rest-list-mem: /_install failed"; exit 1; }
+curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "rest-list-mem: /_install failed"; exit 1; }
 B=$B SPIKE_TOKEN=$TOK ADMIN_USER=admin ADMIN_PASSWORD=$PW ROUNDS=120 REST_CONTENT_KIB=512 python3 tests/measure394.py seed rest > "$STATE/seed.jsonl" 2> "$STATE/seed.err" || { echo "rest-list-mem: seeding failed"; tail -5 "$STATE/seed.err"; exit 1; }
 B=$B TOK=$TOK PW=$PW python3 -I - <<'PY'
 import http.cookiejar, json, os, re, sys, urllib.request, urllib.parse

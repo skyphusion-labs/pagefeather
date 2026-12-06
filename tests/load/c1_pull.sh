@@ -11,7 +11,7 @@ set -euo pipefail
 D=${1:?usage: B=... SPIKE_TOKEN=... c1_pull.sh <dir>}
 : "${B:?set B}" "${SPIKE_TOKEN:?set SPIKE_TOKEN}"
 mkdir -p "$D"
-get() { curl -sf -m "${2:-60}" -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$B$1"; }
+get() { curl -q -sf -m "${2:-60}" -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$B$1"; }
 date -u +%FT%TZ > "$D/pulled_utc"
 get /_store-info > "$D/store-info.json"
 for w in req samples purge; do get "/_stats.php?what=$w" 120 > "$D/$w.log"; done

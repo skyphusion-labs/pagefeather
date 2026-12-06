@@ -84,12 +84,53 @@ The engine code on this path was the same in both suite windows, and they gave 5
 | lever | result |
 |---|---|
 | Reuse the WebAssembly memory across a recycle (`PHP_MEMORY_REUSE`; the A/B and E1) | FAIL: deaths and lost writes rose; 76% of E1's deaths came 5 to 7.5 s after a reuse reboot |
-| One reused inflate buffer (`LAZY_ARENA`, E3) | FAIL on deaths: 9 against 14, where the bar was half. It is a large latency gain (guest p95 0.38x), parked as E4 |
+| One reused inflate buffer (`LAZY_ARENA`, E3) | FAIL on deaths: 9 against 14, where the bar was half. It is a large latency gain (guest p95 0.38x), parked as E4. Since hb1202 (#1607) it is ON by default, with the AST cache gate (#1604): alone each left the dashboard's isolate churn (arena 36 of 36 warm loads, the gate 7 of 8 and 8 of 8), together 2 of 8 and 0 of 8 |
 | Smaller OPcache, 32 MiB (E5) | stopped at its local pre-check: the heap high-water was higher than at 48 MiB |
 | A smaller boot file set (#1253) | closed: the file set is what WordPress and WooCommerce include; the engine already holds only what PHP opens |
 | OPcache 48 MiB on a store (E6) | queued: the last lever (Conrad, 2026-11-22). Its bars are on #1022 |
 
 E6 is the last lever on this path. After it, b-dosql keeps WooCommerce for a light storefront, and the work moves to the Hyperdrive tiers.
+
+### WooCommerce on the built-in database: the measured write-load windows (#1572, #1593, #1632)
+
+This section moved here from the README on 2026-12-04 (#1686), word for word. The live table is in [results](../results.md) (rows `#1572 limit`).
+
+
+On the built-in database (b-dosql) with WooCommerce, a write-heavy request can still make the platform reset the Durable Object. The request then fails with a visible 500 (a `skyphusion_write_loss` answer that says what may have been saved). It does not answer success over a write that was lost; the tests that hold that line are in [#1582](https://github.com/skyphusion-labs/pagefeather/pull/1582).
+
+**What to use it for.** The built-in database is for WordPress sites and a light shop. A real store should use the MySQL option. This is the project's decision (2026-12-02): we will not keep cutting memory from the built-in database to make it carry a busy store.
+
+**What the sprint head (main `16ba925f9a0b`, [#1593](https://github.com/skyphusion-labs/pagefeather/issues/1593)) changed.** In the three windows below, no isolate memory reset happened, and 46 of 48 batch writes answered ok (the three main windows before it: 38 of 48; not a like-for-like pair: the new windows ran 3.3 minutes, not 4.5 to 5.5, on a newer main, with one extra `site update` before window 1, and not all of the seed's images loaded). On a store with 900 orders, the three admin screens (dashboard, orders, products) measured warm, boots included, 36 loads each, have a p50 of about 1 s and a p95 under 5 s (the `#1593 item 4` rows in [results](../results.md); the document request only, not a browser's full load). At the v0.3.0 freeze head (main `bc039be`, [#1632](https://github.com/skyphusion-labs/pagefeather/issues/1632), the `#1632 item 7` rows) the same three screens, warm, 36 loads each, have a p50 of 1.1 to 1.4 s and a p95 of 1.4 to 2.2 s; 2 of those 108 warm loads got no answer (client exceptions, one after 123 s).
+
+**What is still true.** The first 50-product batch of a window failed in 2 of the 3 windows, each time with a storage reset (the second 50-product batch passed). A runtime that boots on every load (the cold worst case) has a p50 of 3.4 to 3.8 s on those screens, and 5 of 108 cold loads failed. At the freeze head `bc039be` a cold load has a p50 of 3.9 to 4.05 s and a p95 of 4.4 to 4.75 s, and 4 of 108 cold loads failed (one 500, three 503, two of them after about 59 s). A booted WooCommerce runtime sits near 80 MiB of wasm and a request takes it to a peak of 95 to 110 MiB, close to the platform's memory wall. A retired runtime beside a new boot can stack past that wall ([#598](https://github.com/skyphusion-labs/pagefeather/issues/598)), and a boot beside a retired runtime can fail its first INSERT with the memory-limit error ([#1616](https://github.com/skyphusion-labs/pagefeather/issues/1616)). The no-memory-reset result is for the three windows only: the seed on the same fresh site met a memory-labelled reset on an image upload ([#1617](https://github.com/skyphusion-labs/pagefeather/issues/1617)), and the hb1202 throwaway logged 41 platform memory-limit events in 14 hours, all in the cron leg (`PhpRuntime.alarm`, [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570); counted in [#1593](https://github.com/skyphusion-labs/pagefeather/issues/1593#issuecomment-7337178909)). The lazy-body engine does not help on this workload ([#1564](https://github.com/skyphusion-labs/pagefeather/pull/1564) stays held). **What the last throwaway test (2026-12-02, main `0980b0f`) showed.** Four clients wrote to a WooCommerce store at the same time for 8 minutes per run. One client sending one request at a time lost 0 of 69 writes, so the losses need concurrent requests. Of the requests that started with the PHP runtime below 100 MiB of wasm, 0 of 110 lost a write in one run and 1 of 125 in another; losses came at 101 to 115 MiB. Three remedies did not help (one run each): keeping the memory across a runtime restart (`PHP_MEMORY_REUSE`) lost more writes, 15 of 330 against 8 of 348; a time limit on the wait queue (`PHP_QUEUE_SHED_MS` 3000) shed 7 requests and the lost-write events did not fall, 20 against 12; a cap of 2 waiting requests answered 503 to 44 requests and left 12 lost-write events, the same as without it. The rows are in [#1632](https://github.com/skyphusion-labs/pagefeather/issues/1632). A real store should use the MySQL tiers. The measured windows:
+
+| Window | Plan | Date (UTC) | Batch writes answered ok | write-loss events | Isolate resets |
+| --- | --- | --- | --- | --- | --- |
+| main 140 window 1 | Paid (WfP, b-dosql) | 2026-12-01 | 10 of 16 | 6 | 6 |
+| main 140 window 2 | Paid (WfP, b-dosql) | 2026-12-01 | 16 of 16 | 0 | 0 |
+| main 140 window 3 | Paid (WfP, b-dosql) | 2026-12-01 | 12 of 16 | 4 | 5 |
+| lazy engine window 1 | Paid (WfP, b-dosql) | 2026-12-01 | 2 of 16 | 14 | 5 |
+| lazy engine window 2 | Paid (WfP, b-dosql) | 2026-12-01 | 0 of 16 | 16 | 4 |
+| lazy engine window 3 | Paid (WfP, b-dosql) | 2026-12-01 | 1 of 16 | 15 | 8 |
+| sprint head window 1 | Paid (WfP, b-dosql) | 2026-12-02 | 16 of 16 | 0 | 0 |
+| sprint head window 2 | Paid (WfP, b-dosql) | 2026-12-02 | 15 of 16 | 1 | 1 |
+| sprint head window 3 | Paid (WfP, b-dosql) | 2026-12-02 | 15 of 16 | 1 | 1 |
+
+One window is 16 batch product creates on one throwaway site. Run #1572. Build ids, the protocol and the raw lines: [results](../results.md).
+
+#### Conformance notes for this tier (from the README, 2026-12-04)
+
+- **Built-in database (b-dosql)** loses writes under the WordPress suite ([#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). The WooCommerce suites now run to the end on b-dosql, but the result is not stable because of the memory limit ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)): the REST API suite (wc-api) passed 193 of 244 in its one run, and the WooCommerce suite (wc) passed between 49 and 110 of 229 across three runs on the same product code. Use the MySQL option for a store until those are fixed. The table above is run #1558. Newer runs on this tier (v0.3.0 product code, the sample store loaded, runs wc1202s, wc1202w, wc1202k and wc1202g) passed 18 to 20 of 22 in the WordPress suite across four runs; the failures were memory resets, the accepted limit below ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). In the three runs that measured WooCommerce, wc passed 110, 49 and 60 of 229 (wc1202w, wc1202k, wc1202g). wc-api ran only in wc1202g; in the other two it did not run, because of a harness defect ([#1672](https://github.com/skyphusion-labs/pagefeather/issues/1672)) and a store reset that lost a write ([#1676](https://github.com/skyphusion-labs/pagefeather/issues/1676)). The rows are `#1632 wc1202s`, `#1632 wc1202w`, `#1632 wc1202k` and `#1632 wc1202g` (WfP b-dosql) in [results](../results.md); they are not in the table because the table holds one run.
+
+### Cold-first-write failure after a runtime retire, and what was measured at line 140 (#1616, #598; wc1202, 2026-12-02)
+
+#1616 and #598 are open. This is a bounded limit, not a fix.
+
+- **The cause, for the retire paths.** A runtime that is retired (evict, recycle, or a forced low line) keeps its WebAssembly memory (about 95 MiB) until the garbage collector frees it. The next boot in the same isolate allocates a second memory and the isolate hits its limit. Measured on a throwaway site at main 0980b0f with the memory ledger on: all 5 cold writes that failed started with one retired memory live (94.9 to 97.2 MiB); the 3 that passed started with none. With `RECYCLE_WASM_MIB=90` and reuse off, 8 of 8 writes after a recycle failed; with `PHP_MEMORY_REUSE=on`, 0 of 24.
+- **Why reuse is not the default.** The levers table above records it as a FAIL under the wc load. The shipped-line A/B agrees in direction. At `RECYCLE_WASM_MIB=140`, 4 parallel clients, 8 minutes each: reuse off, 8 of 348 writes failed (12 `write-loss`, 22 boots); reuse on, 15 of 330 (15 `write-loss`, 27 boots), with 11 of 25 loss lines within 10 s of a reuse reboot. One run per arm, so this is direction, not proof.
+- **What the shipped line loses.** Of the 12 losses at line 140 with reuse off, 2 started beside a retired memory and 10 did not. Those 10 are a warm single runtime at 101 to 111 MiB at request start. A single sequential client lost 0 of 69 writes, so the loss needs concurrent requests. Heap growth inside a request is small (median 0, max 4.3 MiB).
+- **What to do.** Use approach A on Hyperdrive for a real store. On b-dosql, keep concurrent writes low. `PHP_MEMORY_REUSE=on` removes the retire-path failure and costs more losses under load; set it only for a site that retires often and is lightly loaded.
+- **Not measured.** The JavaScript heap beside the wasm memory; a continuous peak inside a request.
 
 ### Parallel REST reads can fail on the built-in database option (#1042)
 
@@ -230,9 +271,27 @@ Measured on a real store imported for skyphusion-labs/ggc#101. It runs WooCommer
 
 So memory, not the code, decides whether a store this heavy runs on b-dosql. With Rank Math the requests reach 119 MiB of wasm: the top of the measured write ceiling (117 to 119 MiB, the figure that binds; see the three figures above). The isolate cap itself is 128 MB. The bundle has a limit too: the Worker limit is 64 MiB uncompressed. `deploy/wfp/lib.sh bundle_size_check` stops an upload above `BUNDLE_MAX_MIB` (default 62), and `build_dosql`, `site.sh up` and `site update` all run it. If your store needs Rank Math, or a plugin set this heavy, approach A (MySQL through Hyperdrive) is the better fit, rather than b-dosql.
 
+## The top 60 plugins (sprint pc1202)
+
+Sprint pc1202 measured the 60 most popular plugins, one at a time: 40 works, 12 limited, 8 not yet. The full table, the cut rule and the plugins that Cloudflare makes unneeded are in [plugins.md](../plugins.md#the-top-60-plugins-sprint-pc1202-2026-12-05). Source: #1649, comment PC-FINAL-CUT.
+
+What that table does not tell you:
+- **Plugins 21 to 60 ran on the built-in database only.** MySQL for them moves to PlanetScale (#1726).
+- **Features are not measured for plugins 21 to 60.** A row says the plugin activates, runs and deactivates without breaking the site, not that its features work.
+- **One run per plugin per tier,** with no repeat, and **one plugin at a time** (see [How many plugins fit](#how-many-plugins-fit)).
+- **Not yet (a break on at least one tier):** elementor, wordpress-seo, wordfence, jetpack, all-in-one-seo-pack, complianz-gdpr, duplicator, google-listings-and-ads. Tracked in #1714, #1715, #1719 and #1790.
+
+**Mail plugins: SMTP is not supported.** PHP has no socket on this stack, so a plugin's SMTP mailer (port 587 or 465) cannot connect. Choose the plugin's API mailer (SendGrid, Mailgun, Postmark, Brevo, Amazon SES and others), which sends over HTTP. This is Conrad's ruling of 2026-12-05 (#1754). API mailers are not measured yet (#1754).
+
+**Page cache plugins cannot write their cache.** There is no writable disk, and the Worker cache plus the zone cache already cover guest pages. See [Cloudflare does this](../plugins.md#cloudflare-does-this).
+
+**Security plugins overlap the WAF and rate limiting only with a zone in front.** A `*.workers.dev` address has no rate limiting rule.
+
+**Backup plugins are not covered yet.** Their rows say only that the plugin activates without breaking the site, not that a backup or a restore works.
+
 ## The 18 checked plugins
 
-These are pinned and checked, so you can add them with `PLUGINS="slug slug"` when you deploy. Pinned does not mean it fits: see [How many plugins fit](#how-many-plugins-fit), which names the ones that are too big. The pinned versions are in the evidence file ([evidence](../../tests/plugins/suite.txt)).
+These are the first suite (2026-11-05). They are pinned and checked, so you can add them with `PLUGINS="slug slug"` when you deploy. Pinned does not mean it fits: see [How many plugins fit](#how-many-plugins-fit), which names the ones that are too big. The pinned versions are in the evidence file ([evidence](../../tests/plugins/suite.txt)).
 
 | Plugin | Slug |
 | --- | --- |

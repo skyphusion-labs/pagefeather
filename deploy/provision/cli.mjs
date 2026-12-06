@@ -18,13 +18,22 @@
 // (WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK), matching how the SaaS home is
 // configured (zone skyphusionwp.dev, fallback.skyphusionwp.dev).
 import { readFile, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { provisionSite, removeNamespaceSite, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
-import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs } from './wp-site-config.mjs';
+import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
 import { updateSite, readSite } from './registry.mjs';
-import { PLACEMENT_REGION_RE } from './server-config.mjs';
+import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
+import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
+import { placementFromHost } from '../onboard/derive.mjs';
+import { versionsFlagOn } from './hyperdrive-gate.mjs';
+import { checkSite, formatCheck } from './site-check.mjs';
+import { preflightAdd, resolveAccount } from './preflight.mjs';
+import { loadLocalPacks } from './local-packs.mjs';
+import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
+import { waitForDns, DNS_FLUSH_HINT } from './dns-wait.mjs';
 
 // genSecret lives in shared.mjs (the Worker uses it too); re-export so the CLI
 // surface and cli-test are unchanged.
@@ -94,15 +103,17 @@ export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
-    throw new Error('usage: site add --kind wp|a <name> ... | site list | site remove <name> [--delete-data] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
+    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
   }
-  let kind, name, hyperdrive, hyperdriveSqlMode, placement, deleteData = false, noEntry = false, compatDate, compatFlags;
+  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, compatDate, compatFlags, tokenFile;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--kind') kind = rest[++i];
     else if (a === '--hyperdrive') hyperdrive = rest[++i];
     else if (a === '--hyperdrive-sql-mode') hyperdriveSqlMode = rest[++i];
+    else if (a === '--provider') provider = rest[++i];
     else if (a === '--placement') placement = rest[++i];
+    else if (cmd === 'add' && a === '--token-file') tokenFile = rest[++i] ?? '';
     else if (cmd === 'update' && a === '--compat-date') compatDate = rest[++i];
     else if (cmd === 'update' && a === '--compat-flags') compatFlags = rest[++i];
     else if (cmd === 'remove' && a === '--delete-data') deleteData = true;
@@ -121,11 +132,16 @@ export function parseArgs(argv) {
     if (kind === 'a' && !hyperdrive) throw new Error('add --kind a needs --hyperdrive <HYPERDRIVE_ID> (the Hyperdrive config id from onboarding)');
     // HYPERDRIVE_SQL_MODE, when given, must be the charset index.js will emit
     // (a per-statement sql_mode relax for strict backends; fail early on a typo).
-    if (hyperdriveSqlMode !== undefined && !/^[A-Za-z_,]*$/.test(hyperdriveSqlMode)) throw new Error('--hyperdrive-sql-mode must match [A-Za-z_,]* (e.g. ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION)');
-    // #1063: where an approach A Worker runs, next to its database. REQUIRED for kind a; "none" places none on purpose.
-    if (kind === 'a' && placement === undefined) throw new Error('add --kind a needs --placement <aws|gcp|azure>:<region> (the database\'s region, for example azure:westus2), or --placement none to place none on purpose (#1063)');
-    if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example azure:westus2) or none');
+    if (hyperdriveSqlMode !== undefined && !sqlModeOk(hyperdriveSqlMode)) throw new Error(`--hyperdrive-sql-mode: ${sqlModeRefusal(hyperdriveSqlMode, 'the mode')} (e.g. ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION)`);
+    // #1721: the database provider is one of a fixed set (provider-caps.mjs); it gives the sql_mode and the versions default.
+    if (provider !== undefined && !providerCaps(provider)) throw new Error(`--provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
+    // #1063: where an approach A Worker runs, next to its database. REQUIRED for kind a ("none" places none on purpose), unless it
+    // can be derived (#1766): a PlanetScale Hyperdrive origin host `<region>.connect.psdb.cloud` gives it from the region table.
+    // That needs the Hyperdrive config's host, so the "required" refusal is in resolveCliKindA, before any create.
+    if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
     if (kind !== 'a' && placement !== undefined) throw new Error('--placement is for --kind a only');
+    // #1779: the site token goes to a file the operator names, never to argv or a log.
+    if (tokenFile !== undefined && (!tokenFile || tokenFile.startsWith('-'))) throw new Error('--token-file needs a path that does not start with - (a new file; the site token is written to it, mode 600)');
   }
   if (cmd === 'remove') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('remove needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
@@ -134,13 +150,13 @@ export function parseArgs(argv) {
   if (cmd === 'update') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('update needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
     if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) {
-      throw new Error('--placement must be <aws|gcp|azure>:<region> (for example azure:westus2)');
+      throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1)');
     }
     if (compatDate !== undefined) compatDate = assertCompatDate(compatDate);
     if (compatFlags !== undefined) compatFlags = assertCompatFlags(compatFlags);
     return { cmd, name, placement, compatDate, compatFlags };
   }
-  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, placement };
+  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, tokenFile };
 }
 
 // site hostname add|status (#248). Pure arg parse; the ops call is in
@@ -243,12 +259,26 @@ function bDosqlEnabledIntegrations(env) {
   return enable;
 }
 
+// A malformed JSON setting is refused with a fixed message. JSON.parse quotes the start of its input in its error
+// ("Unexpected token 'S', \"S...\" is not valid JSON"), and WP_BINDINGS can hold a secret_text binding, so that text must
+// never reach the `error:` line of main().
+function parseJsonEnv(name, text) {
+  try { return JSON.parse(text); } catch { throw new Error(`${name} is not valid JSON (the value is not shown)`); }
+}
+
+// #1779: the site host name reaches URLs and, in a hint, a shell line: refuse anything but an FQDN before anything is made.
+function assertSiteHostname(h) {
+  if (typeof h !== 'string' || !DOMAIN_RE.test(h)) throw new Error(`the site host name ${JSON.stringify(String(h).slice(0, 80))} (WP_HOSTNAME) is not a valid FQDN. Nothing was made.`);
+  return h;
+}
+
 async function buildCfg(parsed, env) {
   // #706: refuse a bad TTL or a bad WOO_ACTIVE before the bundle is read.
   pageCacheProductTtl(pageCacheInputs(env));
   objectTimeInputs(env); // #715 review3 6: refused here too, before the bundle is read
   aCacheInputs(env); // #296: a bad cache value is refused before any IO too
   dbQueryTimeoutInputs(env); // #1364: a bad query bound is refused before any IO too
+  lazyArenaInputs(env); // hb1202 #1607: and a bad LAZY_ARENA
   const { kind, name } = parsed;
   const namespace = env.WFP_NAMESPACE || 'wp-wfp';
   const kvId = env.WFP_KV_ID;
@@ -257,7 +287,7 @@ async function buildCfg(parsed, env) {
   const common = { name, namespace, kvId, compatibilityDate, compatibilityFlags: ['nodejs_compat', 'enable_request_signal'] }; // #721
   if (kind === 'wp') {
     const mediaBucket = mediaBucketName(name);
-    const hostname = siteHostname(name, env);
+    const hostname = assertSiteHostname(siteHostname(name, env));
     // The b-dosql integration-descriptor opts (#201 Phase 1): ONE options object
     // feeds the descriptor reducer for bindings, generated secrets and the
     // provision-time resource ops, so an opt-in integration (PDF invoices today;
@@ -271,7 +301,7 @@ async function buildCfg(parsed, env) {
       siteTitle: env.SITE_TITLE || undefined,
       location: env.PHP_LOCATION || 'enam',
       cronIntervalMs: env.CRON_INTERVAL_MS,
-      extra: JSON.parse(env.WP_BINDINGS || '[]'),
+      extra: parseJsonEnv('WP_BINDINGS', env.WP_BINDINGS || '[]'),
       // Zone edge-cache purge-on-publish (#205/#256): the zone the site terminates
       // on and the SHARED platform Zone.Cache Purge token (minted by the lead). Read
       // only by the zone-purge descriptor, which the enable gate turns on only when
@@ -287,6 +317,7 @@ async function buildCfg(parsed, env) {
       enable: bDosqlEnabledIntegrations(env),
       ...pageCacheInputs(env),
       ...objectTimeInputs(env),
+      ...lazyArenaInputs(env), // #1611: the opt-out reaches a b-dosql site, not only kind a
     };
     return {
       ...common, kind: 'wp', mainModule: env.WP_MAIN || 'index.js',
@@ -298,7 +329,7 @@ async function buildCfg(parsed, env) {
       resourceBindings: bDosqlBindings(bdosqlOpts),
       // The b-dosql bundle defines the PhpRuntime SQLite DO; declaring it in a
       // migration is mandatory (API 10061 otherwise, #158).
-      sqliteClasses: JSON.parse(env.WP_SQLITE_CLASSES || '["PhpRuntime"]'),
+      sqliteClasses: parseJsonEnv('WP_SQLITE_CLASSES', env.WP_SQLITE_CLASSES || '["PhpRuntime"]'),
       // Optional: the SaaS zone whose */* dispatcher serves the site. When set,
       // the core places the routing record so the site is reachable with no
       // operator step.
@@ -318,8 +349,8 @@ async function buildCfg(parsed, env) {
     // Hyperdrive binding. The entry is index-a-lean.js (it imports index.js and
     // sets the lean MySQL client); the bundle is built with ENGINE=a WOO=1.
     const mediaBucket = mediaBucketName(name);
-    const hostname = siteHostname(name, env);
-    return {
+    const hostname = assertSiteHostname(siteHostname(name, env));
+    const cfgA = {
       ...common, kind: 'a', mainModule: env.A_MAIN || 'index-a-lean.js',
       hostname,
       modules: await loadModules(env.A_BUNDLE_DIR),
@@ -335,13 +366,15 @@ async function buildCfg(parsed, env) {
         siteTitle: env.SITE_TITLE || undefined,
         tablePrefix: env.WP_TABLE_PREFIX || 'wp_',
         hyperdriveSqlMode: parsed.hyperdriveSqlMode || env.HYPERDRIVE_SQL_MODE || undefined,
+        provider: parsed.provider || env.HYPERDRIVE_PROVIDER || undefined, // #1721
         mailFrom: env.WP_MAIL_FROM,
         mailFromName: env.WP_MAIL_FROM_NAME,
-        extra: JSON.parse(env.WP_BINDINGS || '[]'),
+        extra: parseJsonEnv('WP_BINDINGS', env.WP_BINDINGS || '[]'),
         ...pageCacheInputs(env),
         ...objectTimeInputs(env),
         ...aCacheInputs(env), // #296: the escape hatch for the two cache defaults
         ...dbQueryTimeoutInputs(env), // #1364
+        ...lazyArenaInputs(env), // hb1202 #1607
       }),
       // Approach A runs PHP in the WORKER: NO Durable Object, so NO SQLite
       // migration (an empty class list leaves the migration unset in ops).
@@ -355,6 +388,16 @@ async function buildCfg(parsed, env) {
       secrets: { WP_SALT: genSecret(), SPIKE_TOKEN: genSecret(24) },
       buckets: { media: mediaBucket },
     };
+    // #1813: the remote packs (the /_pf/ assets and the OPCACHE_REMOTE / SITE_REMOTE bindings), read from disk the way the
+    // provisioning Worker reads them from R2 (server-config.mjs). Attached by provisionSite after the existing-site return,
+    // so a re-add does not hash them. A bundle with no index gets no assets, as before.
+    // `this`, not cfgA: addCommand hands provisionSite a COPY of the cfg ({...cfg, ...overrides}), and the packs must land on that.
+    cfgA.attachRemotePacks = async function attachRemotePacks() {
+      const got = remotePackConfig(env, await loadLocalPacks(env));
+      if (got.assets) this.assets = got.assets;
+      this.resourceBindings = applyRemotePackBindings(this.resourceBindings, got);
+    };
+    return cfgA;
   }
   throw new Error(`buildCfg: only kind 'wp' (b-dosql) and 'a' (approach A) are supported (c1 'shop' store retired #214), got ${kind}`);
 }
@@ -553,21 +596,173 @@ export async function updateCommand(ctx, parsed, env, { out = console.log } = {}
   return r;
 }
 
+// #1722: the provider of a kind a site: --provider or HYPERDRIVE_PROVIDER, cross-checked with the Hyperdrive config's
+// origin host (an exact .connect.psdb.cloud suffix is PlanetScale). A PlanetScale Hyperdrive then needs no
+// --hyperdrive-sql-mode and gets the versions flag off, with no flag from the operator. A disagreement is refused.
+export async function resolveCliProvider(ctx, parsed, env) {
+  return (await readKindA(ctx, parsed, env)).provider;
+}
+async function readKindA(ctx, parsed, env) {
+  const hd = await assertApproachAHyperdrive(ctx, parsed.hyperdrive);
+  const stated = parsed.provider || env.HYPERDRIVE_PROVIDER || undefined;
+  let provider;
+  try { provider = resolveProvider(stated, hd.host); } catch (e) { throw new Error(`add --kind a: ${e.message}`); }
+  return { hd, stated, provider };
+}
+
+// #1722, #1766: what `add --kind a` works out from the Hyperdrive config (one read): the provider, and --placement when it was not
+// given and the origin host is a PlanetScale direct host whose region is in the table (deploy/onboard/derive.mjs). Each derived
+// value is told to `log` (stderr) before anything is created. A placement that cannot be derived stays REQUIRED, with the
+// message it always had (the reason is added for a PlanetScale host whose region is not in the table). Returns { provider, placement }.
+export async function resolveCliKindA(ctx, parsed, env, log = (m) => console.error(m)) {
+  const { hd, stated, provider } = await readKindA(ctx, parsed, env);
+  if (provider !== undefined && !stated) log(`derived: provider ${provider} (the Hyperdrive origin host is a PlanetScale host)`);
+  let placement = parsed.placement;
+  if (placement === undefined) {
+    const d = placementFromHost(hd.host);
+    if (d.value) { placement = d.value; log(`derived: --placement ${placement} (the PlanetScale region of the Hyperdrive origin host)`); }
+    else throw new Error(`add --kind a needs --placement <aws|gcp|azure>:<region> (the database's region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)${d.stop ? `; ${d.stop}` : ''}`);
+  }
+  return { provider, placement };
+}
+
+// #1779: the site token (SPIKE_TOKEN) is a Worker secret that cannot be read back, and it authorizes /_install and
+// the operator checks. `add --token-file <path>` saves it to a NEW file, mode 600. O_EXCL: an existing path
+// (a file or a symlink) is refused, so the token is never written over or through anything. The token never goes on argv,
+// into the JSON on stdout or into a log line.
+export function openTokenFile(path) {
+  try { return openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600); }
+  catch (e) {
+    if (e && e.code === 'EEXIST') throw new Error(`add: --token-file ${path} already exists. Name a new file; the site token is never written over an existing one. Nothing was made.`);
+    throw new Error(`add: --token-file ${path} could not be created (${(e && e.code) || 'error'}). Nothing was made.`);
+  }
+}
+const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+
+// The one HTTP step that finishes an install by hand: the step provisionSite runs (installWordPress in ops.mjs); the cli
+// has no install command. The password is read without echo, so it is not in shell history. The token is read from its
+// file and both go out as RAW header lines through `curl -H @-` on stdin: on no argv, and not parsed by curl (a `curl -K`
+// config value would rewrite a quote, a backslash or a tab, and the install would set a different password).
+export function installFinishCommand(hostname, tokenFile) {
+  return `IFS= read -rs ADMIN_PASSWORD ; printf 'x-spike-token: %s\\nx-admin-password: %s\\n' "$(cat ${shq(tokenFile)})" "$ADMIN_PASSWORD" | curl -sS -H @- -X POST ${shq(`https://${hostname}/_install`)}`;
+}
+export function installFinishHint(name, hostname, tokenFile) {
+  if (!tokenFile) {
+    return `The site token was not saved (no --token-file) and cannot be read back from the Worker, so the install cannot be finished by hand. `
+      + `Remove the site and add it again with a token file: site remove ${name} --delete-data, then site add ... --token-file <new file>.`;
+  }
+  return `Finish it by hand. The cli has no install command; the step is POST https://${hostname}/_install with the headers x-spike-token (the token in ${tokenFile}) and x-admin-password (a password you choose, 12 or more characters). `
+    + `Run this, then type the new password (it is not echoed or kept in history): ${installFinishCommand(hostname, tokenFile)} . `
+    + `The answer holds installed. Then log in at https://${hostname}/wp-admin/ as admin with that password.`;
+}
+
+// site add (#1779): build the config, save the token, provision, then say what happened. stdout is JSON, and it carries the
+// admin login ONCE (the password only when THIS run set it, #1566). A failed install exits 1 and names the way to finish.
+// The result is returned too, so a test asserts on the value. out/err/provision are injectable.
+export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, dnsFetch, dnsOpts = {} } = {}) {
+  const cfg = await buildCfg(parsed, env);
+  // #1813: before the first request to the new host, wait for a public resolver (DoH) to answer for it, so this machine's
+  // resolver does not cache NXDOMAIN. DNS_WAIT_S (default 180) bounds it; 0 skips it. A caller with a fake Cloudflare
+  // fetch (ctx.fetchImpl, a test) gets no real DoH call unless it passes dnsFetch.
+  let dnsTimedOut = false;
+  const dnsWaitS = env.DNS_WAIT_S === undefined || env.DNS_WAIT_S === '' ? 180 : Number(env.DNS_WAIT_S);
+  if (!Number.isFinite(dnsWaitS) || dnsWaitS < 0) throw new Error('DNS_WAIT_S must be a number of seconds, 0 or more (0 skips the wait). Nothing was made.');
+  const dohFetch = dnsFetch || (ctx.fetchImpl ? null : fetch);
+  if (cfg.saasZoneId && dnsWaitS > 0 && dohFetch) {
+    cfg.beforeInstall = async () => {
+      const w = await waitForDns(cfg.hostname, { fetchImpl: dohFetch, timeoutMs: dnsWaitS * 1000, log: err, ...dnsOpts });
+      if (w.ok) err(`dns: ${cfg.hostname} resolves on a public resolver (${w.polls} poll${w.polls === 1 ? '' : 's'}, ${Math.round(w.waitedMs / 1000)}s)`);
+      else { dnsTimedOut = true; err(`dns: ${cfg.hostname} did not resolve on a public resolver within ${dnsWaitS}s. The install is tried anyway.`); }
+    };
+  }
+  const token = cfg.secrets && cfg.secrets.SPIKE_TOKEN;
+  // Before anything is made: a token file that cannot be made stops here.
+  const absTokenFile = parsed.tokenFile ? resolve(parsed.tokenFile) : undefined;
+  if (absTokenFile) {
+    const fd = openTokenFile(absTokenFile);
+    try { writeSync(fd, `${token}\n`); } finally { closeSync(fd); }
+  }
+  let tokenFile = absTokenFile;
+  let r;
+  try { r = await provisionSite(ctx, { ...cfg, ...provisionOverrides }); }
+  catch (e) {
+    if (tokenFile) err(`site add ${parsed.name}: the provision stopped part way. The site token is in ${tokenFile} (keep it if a Worker was uploaded).`);
+    throw e;
+  }
+  if (r.existing && tokenFile) {
+    // The site was made before: this run's token was never deployed, so the file would hold a token that opens nothing.
+    try { unlinkSync(tokenFile); } catch { /* already gone */ }
+    err(`site add ${parsed.name}: the site already exists, so nothing was made and the token in ${tokenFile} was removed (it was never deployed).`);
+    tokenFile = undefined;
+  }
+  const admin = r.admin ? { ...r.admin } : { url: `https://${cfg.hostname}/wp-admin/`, user: 'admin' };
+  const summary = {
+    provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname,
+    installed: Boolean(r.installed),
+    ...(r.installNote ? { installNote: r.installNote } : {}),
+    admin,
+    ...(admin.password ? { adminPasswordNote: 'Copy this password now. It is shown only once.' } : {}),
+    ...(tokenFile ? { siteTokenFile: tokenFile } : {}),
+  };
+  // N7: a public Actions log must not print the password: mask it before the JSON that holds it.
+  if (env.GITHUB_ACTIONS && admin.password) out(`::add-mask::${admin.password}`);
+  out(JSON.stringify(summary, null, 2));
+  if (!r.installed && r.existing) {
+    err(`site add ${r.name}: the site ALREADY EXISTS, so nothing was made and no install ran. Its WordPress install did not finish on the earlier run.`);
+    err(`Finish it with the token file you saved on that run (the token cannot be read back from the Worker): ${installFinishCommand(cfg.hostname, '<the earlier token file>')} . `
+      + `If that file is lost, the site cannot be finished by hand; site remove ${r.name} (a dry run) lists what a remove would take.`);
+    return { exitCode: 1, result: r, summary };
+  }
+  if (!r.installed) {
+    err(`site add ${r.name}: ADDED, but the WordPress install FAILED or did not run (${r.installNote || 'not installed'}). The site is deployed and cannot be logged into yet.`);
+    err(installFinishHint(r.name, cfg.hostname, tokenFile));
+    if (dnsTimedOut) err(DNS_FLUSH_HINT);
+    return { exitCode: 1, result: r, summary };
+  }
+  if (cfg.kind !== 'a') return { exitCode: 0, result: r, summary };
+  // psi1205 (pagefeather#1723): judge a new approach A site as the operator and as a visitor before calling it done. The
+  // report goes to stderr (stdout stays the JSON above); a red check exits 1 and leaves the site (a remove is the operator's call).
+  if (env.POST_CHECK === '0') { err('site check: SKIPPED (POST_CHECK=0)'); return { exitCode: 0, result: r, summary }; }
+  const ci = Boolean(env.CI || env.GITHUB_ACTIONS);
+  const check = await checkSite({
+    origin: `https://${cfg.hostname}`, token, kind: 'a',
+    woo: env.WOO_ACTIVE === '1' ? true : env.WOO_ACTIVE === '0' ? false : undefined,
+    versionsOn: versionsFlagOn(cfg.resourceBindings), waitMs: Number(env.POST_CHECK_WAIT_S || 90) * 1000, withholdFirstFailure: ci,
+    ...(checkFetch ? { fetchImpl: checkFetch, settleMs: 0, retryMs: 0 } : {}),
+  });
+  err(formatCheck(check));
+  if (!check.ok) {
+    const how = tokenFile
+      ? `fix the cause, then run: SPIKE_TOKEN="$(cat ${shq(tokenFile)})" deploy/doctor --check ${shq(`https://${cfg.hostname}`)}`
+      : `the site token was not saved (no --token-file), so the check cannot be rerun by hand; fix the cause, or remove the site and add it again with --token-file <new file>`;
+    err(`site add ${r.name}: ADDED, but the post-install check FAILED (read it above). The site stays; ${how}`);
+    return { exitCode: 1, result: r, summary, check };
+  }
+  return { exitCode: 0, result: r, summary, check };
+}
+
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
-  const env = process.env;
-  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_API_TOKEN) throw new Error('set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN');
-  const ctx = { acct: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN };
-  if (parsed.cmd === 'hostname') { await hostnameCommand(ctx, parsed, env); return; }
+  let env = process.env;
   // Before any API call: a reference-deployment site belongs to deploy/wfp/site (#294).
-  const refusal = operatorSiteRefusal(parsed.cmd, parsed.name, env);
-  if (refusal) throw new Error(refusal);
+  if (parsed.cmd !== 'hostname') {
+    const refusal = operatorSiteRefusal(parsed.cmd, parsed.name, env);
+    if (refusal) throw new Error(refusal);
+  }
+  // #1777: the account is CLOUDFLARE_ACCOUNT_ID, else the one account the token sees (as `site add` does, #1745).
+  const acct = await resolveAccount(env);
+  if (acct.stop) throw new Error(acct.stop);
+  if (acct.derived) console.error(`derived: CLOUDFLARE_ACCOUNT_ID=${acct.value} (the only account this token sees)`);
+  const ctx = { acct: acct.value, token: env.CLOUDFLARE_API_TOKEN };
+  if (parsed.cmd === 'hostname') { await hostnameCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'remove') { await removeCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'update') { await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
-  const cfg = await buildCfg(parsed, env);
-  const r = await provisionSite(ctx, cfg);
-  console.log(JSON.stringify({ provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname }, null, 2));
+  // #1777: every missing setting is found, and every refusal made, before the first thing is created (#1776).
+  env = (await preflightAdd(ctx, parsed, env)).env;
+  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
+  const { exitCode } = await addCommand(ctx, parsed, env);
+  if (exitCode) process.exitCode = exitCode;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

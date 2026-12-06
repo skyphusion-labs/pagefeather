@@ -8,9 +8,9 @@ rm -f out.json; : > dev.log
 ("$WR" dev --port 8798 --log-level warn > dev.log 2>&1 &)
 for i in $(seq 1 60); do
   grep -q 'ERROR' dev.log && { grep -v '^\s*$' dev.log | grep -v '🪵' | head -20 | cut -c1-400; exit 1; }
-  curl -s -m 2 -o /dev/null localhost:8798/_ping 2>/dev/null && break
+  curl -q -s -m 2 -o /dev/null localhost:8798/_ping 2>/dev/null && break
   sleep 1
 done
-curl -s -m 120 "localhost:8798/${1:-}" -o out.json; echo "http_exit=$?"
+curl -q -s -m 120 "localhost:8798/${1:-}" -o out.json; echo "http_exit=$?"
 head -c 2000 out.json; echo
 grep -v '^\s*$' dev.log | grep -v '🪵' | tail -8 | cut -c1-400

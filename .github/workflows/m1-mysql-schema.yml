@@ -40,10 +40,10 @@ jobs:
           echo "WordPress $WP_VERSION, WooCommerce $WOO_VERSION"
           d="$RUNNER_TEMP/m1"
           mkdir -p "$d"
-          curl -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip" -o "$d/wp.zip"
-          curl -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" -o "$d/wp.zip.sha1"
+          curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip" -o "$d/wp.zip"
+          curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" -o "$d/wp.zip.sha1"
           echo "$(cat "$d/wp.zip.sha1")  $d/wp.zip" | sha1sum -c -
-          curl -sfL "https://downloads.wordpress.org/plugin/woocommerce.$WOO_VERSION.zip" -o "$d/woo.zip"
+          curl -q -sfL "https://downloads.wordpress.org/plugin/woocommerce.$WOO_VERSION.zip" -o "$d/woo.zip"
           echo "$WOO_SHA256  $d/woo.zip" | sha256sum -c -
           unzip -q "$d/wp.zip" -d "$d"
           unzip -q "$d/woo.zip" -d "$d/wordpress/wp-content/plugins"

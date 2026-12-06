@@ -240,7 +240,42 @@ def jar():
     return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect)
 
 
-def req(o, path, data=None, headers=None, method=None, timeout=120):
+# #1664: a write the engine rolled back (Durable Object memory reset, the accepted b-dosql limit, #1572) leaves no
+# state and says so in x-write-loss. Such an answer is retried, at most WRITE_RETRIES times, after a short backoff.
+# Any other loss kind (x-write-loss with another value, x-sql-failure) and a plain 5xx are NOT retried.
+WRITE_RETRIES = 2
+ROLLED_BACK = "rolled-back"
+
+
+def retry_backoff():
+    try:
+        return float(os.environ.get("SEED_RETRY_BACKOFF", "4"))
+    except ValueError:
+        return 4.0
+
+
+def rolled_back(status, headers):
+    """True when the answer is an error that names a rolled-back write (and only that)."""
+    if status < 400 or not headers:
+        return False
+    return (headers.get("x-write-loss") or "").strip().lower() == ROLLED_BACK and not headers.get("x-sql-failure")
+
+
+def req(o, path, data=None, headers=None, method=None, timeout=120, step=None):
+    """One request. An answer with x-write-loss: rolled-back is retried (WRITE_RETRIES, #1664); each retry is its own
+    @event seed-retry. The last answer is returned, so the caller STOPs on it as before. step names the seed step."""
+    name = step or "%s %s" % (method or ("POST" if data is not None else "GET"), re.sub(r"=([^&]*)", "=_", path)[:120])
+    attempt = 0
+    while True:
+        c, b, h = req_once(o, path, data, headers, method, timeout)
+        if attempt >= WRITE_RETRIES or not rolled_back(c, h):
+            return c, b, h
+        attempt += 1
+        event("seed-retry", step=name, attempt=attempt, of=WRITE_RETRIES, status=c, **{"x-pf-call": h.get("x-pf-call") or "", "x-write-loss": h.get("x-write-loss")})
+        time.sleep(retry_backoff())
+
+
+def req_once(o, path, data=None, headers=None, method=None, timeout=120):
     h = dict(UA, **(headers or {}))
     url = path if path.startswith("http") else B + path
     # x-wasm-mib leaves the Worker only with this token (#1271). Never send it to any other host.
@@ -310,6 +345,21 @@ def login(user, pw):
 
 NONCE_HEADERS = ("x-pf-call", "x-wasm-mib", "x-isolate-reset", "x-write-loss", "x-sql-failure")
 WASM_UNREADABLE = "x-wasm-mib: not readable without the token"
+RESET_ANSWER_HEADERS = ("x-write-loss", "x-sql-failure", "x-pf-call")
+
+
+def reset_answer(status, body, headers):
+    """What the store-reset route answered, kept so a 500 can be classified (#1658): the status, the engine headers that
+    name a write loss, a SQL failure and the request (x-pf-call finds it in the logs), and a bounded body excerpt.
+    Whitespace is collapsed and the excerpt is capped, so a page of HTML cannot flood the event line."""
+    out = {"status": status}
+    for k in RESET_ANSWER_HEADERS:
+        v = headers.get(k) if headers else None
+        if v:
+            out[k] = v
+    text = (body or b"").decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body or "")
+    out["body"] = re.sub(r"\s+", " ", text).strip()[:300]
+    return out
 
 
 def wasm_mib_reading(value):
@@ -509,12 +559,15 @@ def main():
         uid, fresh_uuid, fresh = fresh_application_password(a, n)
         t0 = time.time()
         c = 0
+        ans = reset_answer(0, b"", None)
         try:
             if fresh and fresh_uuid:
                 tok = base64.b64encode(("%s:%s" % (ADMIN_USER, fresh)).encode()).decode()
                 c, _b, _h = req(jar(), "/?rest_route=/wc-cleanup/v1/reset", headers={"Authorization": "Basic " + tok})
-            check("store reset first (SEED_RESET_STORE, wc-cleanup/v1/reset)", c == 200, status=c, s=round(time.time() - t0, 1))
-            report["store_reset"] = {"status": c, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                ans = reset_answer(c, _b, _h)
+            # #1658: the answer's headers and body stay in the event, so a 500 can be classified from the log alone
+            check("store reset first (SEED_RESET_STORE, wc-cleanup/v1/reset)", c == 200, s=round(time.time() - t0, 1), **ans)
+            report["store_reset"] = dict(ans, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         finally:
             if fresh_uuid:
                 rc, _gone = rest(a, n, "/wp/v2/users/%s/application-passwords/%s" % (uid, fresh_uuid), None, "DELETE")
@@ -709,7 +762,7 @@ def main():
             if not (want and blob == want):
                 check("image %s matches the pin" % name, False, wc_sha=sha, upstream_blob=want, got_blob=blob)
                 continue
-            c, b, uh = req(a, "/?rest_route=/wp/v2/media", data, {"X-WP-Nonce": n, "Content-Type": "image/png", "Content-Disposition": 'attachment; filename="%s"' % name}, "POST")
+            c, b, uh = req(a, "/?rest_route=/wp/v2/media", data, {"X-WP-Nonce": n, "Content-Type": "image/png", "Content-Disposition": 'attachment; filename="%s"' % name}, "POST", step="image %s uploads under its own stem" % name)
             r = js(b)
             if c == 201 and isinstance(r, dict) and stem(r.get("source_url")) == st_:
                 have.append(name); stored[st_] = r["source_url"].rsplit("/", 1)[-1]

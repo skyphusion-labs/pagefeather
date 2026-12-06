@@ -184,6 +184,16 @@ for v in b-dosql b-do; do
 	render "$T/m0-$v.toml" VARIANT=$v; rc=$?
 	ok "#1022 $v unset renders neither (the defaults unchanged) (rc $rc)" "$([ $rc = 0 ] && ! grep -qE '^(RECYCLE_WASM_MIB|PHP_MEMORY_REUSE|BOOT_GATE) = ' "$T/m0-$v.toml" && echo 1 || echo 0)"
 done
+# #1526: a kind a site update with HTTP_ALLOW_HOSTS and CRON_INTERVAL_MS unset must not write them empty.
+r1526() { env -i PATH="$PATH" HOME="$T" ACCOUNT_ID=x MYSQL_HOST=h.example MYSQL_DATABASE=d MYSQL_USER=u MYSQL_PASSWORD=p PLACEMENT=azure:westus2 WFP_NAMESPACE=wp-wfp ROOT="$ROOT" MODE="$1" bash -c '
+  cd "$ROOT"; . deploy/wfp/lib.sh >/dev/null 2>&1; out() { echo stub; }
+  f() { local -x HTTP_ALLOW_HOSTS="${HTTP_ALLOW_HOSTS:-}" CRON_INTERVAL_MS="${CRON_INTERVAL_MS:-}"; local http_allow_mode=$MODE; render_user_a pfa1526 https://pfa1526.example.workers.dev; }
+  f' 2>/dev/null; }
+r1526 unset > "$T/u1526.toml"
+ok "#1526 http_allow_mode=unset keeps the default allow-list, not an empty one" "$(grep -qx 'HTTP_ALLOW_HOSTS = ".wordpress.org,.woocommerce.com,.gravatar.com"' "$T/u1526.toml" && echo 1 || echo 0)"
+ok "#1526 an empty CRON_INTERVAL_MS writes no CRON_INTERVAL_MS line" "$(grep -q '^CRON_INTERVAL_MS' "$T/u1526.toml" && echo 0 || echo 1)"
+r1526 set > "$T/s1526.toml"
+ok "#1526 http_allow_mode=set with an empty list still denies every host" "$(grep -qx 'HTTP_ALLOW_HOSTS = ""' "$T/s1526.toml" && echo 1 || echo 0)"
 echo "#1319: RENDER_WFP=1, deploy/wfp's kind a site: deploy.sh's variant a lines from the same render, minus four"
 # The ONE source (lib.sh render_user_a calls render_conf): the WfP render must equal deploy.sh's, setting by setting,
 # except the name (site-<name>), workers_dev (none in a namespace), [triggers] (a Cron Trigger never fires on a

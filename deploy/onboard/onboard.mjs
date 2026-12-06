@@ -2,8 +2,15 @@
 // Onboarding Phase 1 (issue #240): PROVIDER choice -> a ready Hyperdrive config.
 //
 //   node deploy/onboard/onboard.mjs <provider> --name <config-name> [--out FILE] [--dry-run]
+//   node deploy/onboard/onboard.mjs planetscale --check     (preflight only: creates nothing, exit 0 only if all pass)
 //
-// provider is one of: azure, planetscale, vultr, external. The step sets up the
+// psi1205 (#1745): a value the tools can work out is not asked for. Given the Cloudflare token, a PlanetScale login and
+// --name, planetscale derives PS_DB_NAME (the name), PSCALE_ORG (the one organization), CLOUDFLARE_ACCOUNT_ID (the one
+// account) and PLACEMENT (from the region, deploy/onboard/derive.mjs). An explicit variable still wins. Each derived
+// value is printed before anything is created; more than one account or organization is a stop that lists them.
+//
+// provider is one of: planetscale (the default for a new site), azure (legacy), vultr,
+// external. The step sets up the
 // provider's backing (where needed), creates a Hyperdrive config with caching
 // DISABLED pointing at it, and prints the Phase 2 contract: the config id and
 // whether HYPERDRIVE_SQL_MODE is required. Phase 2 (site add --kind a <name>
@@ -14,13 +21,17 @@
 // logged. Only non-secret fields (config id, host, db, user, sql_mode) are
 // printed. See deploy/onboard/README.md for the full env matrix per provider.
 import { spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { open, lstat, stat } from 'node:fs/promises';
+import { constants as fsc } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, WP_SQL_MODE,
 } from './hyperdrive.mjs';
-import { cfFetch, opError } from '../provision/cf.mjs';
+import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
+import { sqlModeOk, providerCaps } from '../provision/provider-caps.mjs';
+import { preflight, formatReport } from './preflight.mjs';
+import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE } from './derive.mjs';
 
 export const PROVIDERS = ['azure', 'planetscale', 'vultr', 'external'];
 
@@ -40,13 +51,17 @@ export const AZURE_LIVE_HYPERDRIVE_ID = '84ab72d4ef5d479a99348b436b44f717';
 // PlanetScale's anycast "optimized" host: ~27 ms slower per query through
 // Hyperdrive (docs/approach-a2.md result 1). The onboarding step refuses it.
 export const PS_ANYCAST_HOST = 'aws.connect.psdb.cloud';
+// New sites default to PlanetScale in us-east (AWS us-east-1, ps1204, #1707). The direct
+// host is derived from the region; the Worker is placed next to it with aws:us-east-1.
+export const PS_DEFAULT_REGION = 'us-east';
+export const psDirectHost = (region) => `${region}.connect.psdb.cloud`;
 // Vultr plans that measured flaky under concurrent load this session.
 export const VULTR_SMALL_PLAN_PREFIX = 'vc2-1c';
 
 export function parseArgs(argv) {
   const [provider, ...rest] = argv;
   if (!provider || !PROVIDERS.includes(provider)) {
-    throw new Error(`usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run]; provider is one of: ${PROVIDERS.join(', ')}`);
+    throw new Error(`usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check]; provider is one of: ${PROVIDERS.join(', ')}`);
   }
   const opts = {};
   for (let i = 0; i < rest.length; i++) {
@@ -54,8 +69,11 @@ export function parseArgs(argv) {
     if (a === '--name') opts.name = rest[++i];
     else if (a === '--out') opts.out = rest[++i];
     else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--check') opts.check = true;
     else throw new Error(`unknown option: ${a} (secrets and provider params come from the environment, see README)`);
   }
+  if (opts.check && provider !== 'planetscale') throw new Error('--check is only for the planetscale provider');
+  if (opts.check && (opts.dryRun || opts.out)) throw new Error('--check runs the preflight only: do not combine it with --dry-run or --out');
   return { provider, opts };
 }
 
@@ -71,8 +89,8 @@ function requireEnv(env, keys, provider) {
 // A default shell runner: spawn a command, feed optional stdin, collect output.
 // Injected (io.run) so tests drive every provider path with no real CLI.
 export function makeRunner() {
-  return (cmd, args, { cwd, input } = {}) => new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  return (cmd, args, { cwd, input, env } = {}) => new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     p.stdout.on('data', (d) => { stdout += d; });
     p.stderr.on('data', (d) => { stderr += d; });
@@ -165,7 +183,7 @@ async function resolvePlanetscale(io) {
   const { env, run, log } = io;
   requireEnv(env, ['PSCALE_ORG', 'PS_DB_NAME'], 'planetscale');
   const org = env.PSCALE_ORG, db = env.PS_DB_NAME;
-  const region = envOr(env, 'PS_REGION', 'us-west');
+  const region = envOr(env, 'PS_REGION', PS_DEFAULT_REGION);
   const clusterSize = envOr(env, 'PS_CLUSTER_SIZE', 'PS-10');
   const pwName = envOr(env, 'PS_PASSWORD_NAME', 'hyperdrive');
   // 1. CF-billed signature (one Cloudflare bill). Works with the CF API token.
@@ -175,14 +193,18 @@ async function resolvePlanetscale(io) {
     { fetchImpl: io.fetchImpl });
   if (!sigRes.ok || !sigRes.result) throw opError('createDatabaseSignature', 'planetScale', sigRes);
   const signaturePayload = JSON.stringify(sigRes.result); // { account_id, timestamp, signature }
-  // 2. pscale database create, signature piped on stdin (@-).
+  // 2. pscale database create, signature piped on stdin (@-). --wait: the password and the
+  //    Hyperdrive config need a ready database; without it Hyperdrive's connect test fails with
+  //    "vtgate connection error: no endpoints" (measured by the lead, ps1204, 2026-12-04).
   log(`pscale: database create ${db} (org ${org}, region ${region}, ${clusterSize}, CF-billed)`);
   const create = await run('pscale', ['database', 'create', db, '--org', org, '--region', region,
-    '--cluster-size', clusterSize, '--cloudflare-billing', '@-', '--format', 'json'], { input: signaturePayload });
+    '--cluster-size', clusterSize, '--cloudflare-billing', '@-', '--wait', '--format', 'json'], { input: signaturePayload });
   if (create.code !== 0) throw new Error(`pscale database create failed (code ${create.code}): ${create.stderr.trim()}`);
-  // 3. Branch password for the Hyperdrive origin.
-  log(`pscale: password create ${db} main ${pwName}`);
-  const pw = await run('pscale', ['password', 'create', db, 'main', pwName, '--format', 'json']);
+  // 3. Branch password for the Hyperdrive origin. --role admin is passed BY NAME, never left to the tool's
+  //    default (not measured): WordPress installs and updates run DDL, and only admin may on PlanetScale. An
+  //    admin login can drop the database's tables; it goes to Hyperdrive only, and is on no disk (#1721, R1).
+  log(`pscale: password create ${db} main ${pwName} (role admin)`);
+  const pw = await run('pscale', ['password', 'create', db, 'main', pwName, '--org', org, '--role', 'admin', '--format', 'json']);
   if (pw.code !== 0) throw new Error(`pscale password create failed (code ${pw.code}): ${pw.stderr.trim()}`);
   let creds;
   try { creds = JSON.parse(pw.stdout); } catch { throw new Error('pscale password create did not return JSON'); }
@@ -190,7 +212,7 @@ async function resolvePlanetscale(io) {
   const password = creds.plain_text || creds.plaintext || creds.password;
   if (!user || !password) throw new Error('pscale password create JSON had no username/password');
   // 4. DIRECT region host, never the anycast optimized host.
-  const host = env.PS_DIRECT_HOST || `${region}.connect.psdb.cloud`;
+  const host = env.PS_DIRECT_HOST || psDirectHost(region);
   if (host === PS_ANYCAST_HOST) {
     throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
   }
@@ -200,6 +222,26 @@ async function resolvePlanetscale(io) {
 
 const RESOLVERS = { azure: resolveAzure, external: resolveExternal, planetscale: resolvePlanetscale };
 
+// The pure part of the PlanetScale derivation: the database name (PS_DB_NAME, else the --name) and the placement
+// (PLACEMENT, else from the region). Throws the stop message. No request, no secret.
+export function psDerive(name, env) {
+  const dbDerived = !env.PS_DB_NAME;
+  const db = envOr(env, 'PS_DB_NAME', name);
+  const dn = checkDbName(db);
+  if (dn.stop) throw new Error(dn.stop);
+  let placement;
+  const placementDerived = !env.PLACEMENT;
+  if (env.PLACEMENT) {
+    if (!PLACEMENT_RE.test(env.PLACEMENT)) throw new Error(`PLACEMENT ${JSON.stringify(String(env.PLACEMENT).slice(0, 60))} is not host, smart, or <aws|gcp|azure>:<region>`);
+    placement = env.PLACEMENT;
+  } else {
+    const p = derivePlacement(envOr(env, 'PS_REGION', PS_DEFAULT_REGION));
+    if (p.stop) throw new Error(p.stop);
+    placement = p.value;
+  }
+  return { db, placement, dbDerived, placementDerived };
+}
+
 // A dry-run PLAN: no secrets, no create, no side effects. It states the provider,
 // the non-secret target it would use, and that caching is disabled.
 function planFor(provider, name, env) {
@@ -207,22 +249,69 @@ function planFor(provider, name, env) {
   if (provider === 'azure') return { ...base, host: envOr(env, 'AZ_MYSQL_HOST', AZURE_DEFAULT_HOST), database: envOr(env, 'AZ_MYSQL_DATABASE', 'wordpress'), user: envOr(env, 'AZ_MYSQL_USER', 'wpadmin'), note: 'would relax sql_mode (if AZ_RESOURCE_GROUP/AZ_SERVER_NAME set), then create or reuse a config' };
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
   if (provider === 'vultr') return { ...base, hostname: env.MYSQL_HOST || '(MYSQL_HOST)', region: envOr(env, 'MYSQL_REGION', 'ord'), plan: envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb'), note: 'would terraform apply deploy/mysql, then create a config to the host' };
-  return { ...base, org: env.PSCALE_ORG || '(PSCALE_ORG)', database: env.PS_DB_NAME || '(PS_DB_NAME)', region: envOr(env, 'PS_REGION', 'us-west'), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: 'would CF-sign, pscale database+password create, then a config to the direct host' };
+  const dbPlan = psDerive(name, env);
+  return { ...base, org: env.PSCALE_ORG || '(derived from pscale org list at run time)', database: dbPlan.db, placement: dbPlan.placement, region: envOr(env, 'PS_REGION', PS_DEFAULT_REGION), direct_host: env.PS_DIRECT_HOST || psDirectHost(envOr(env, 'PS_REGION', PS_DEFAULT_REGION)), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: 'would CF-sign, pscale database+password create, then a config to the direct host' };
 }
 
 // Orchestrate one onboarding. io: { env, run, fetchImpl, log, acct, token, name,
 // out, dryRun, mysqlTfDir }. Returns the Phase 2 contract object.
 export async function onboard(provider, io) {
+  // --check: the preflight alone. It creates nothing and needs no --name.
+  if (io.check) {
+    if (provider !== 'planetscale') throw new Error('--check is only for the planetscale provider');
+    return { check: true, ...(await preflight(io, { provider, scope: 'install' })) };
+  }
   const name = io.name;
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
   const sqlMode = providerSqlMode(provider);
 
+  // psi1205 (#1745): the pure PlanetScale derivations first (a stop here costs no request): the database name and the
+  // placement. An explicit PS_DB_NAME or PLACEMENT wins.
+  let derived = null;
+  if (provider === 'planetscale') derived = psDerive(name, io.env);
+
   if (io.dryRun) {
     return { dryRun: true, ...planFor(provider, name, io.env) };
   }
 
+  // The Cloudflare token shape, once, before any request or provider step, on every provider path (a bad value makes
+  // fetch throw an error that quotes it). The message is fixed and never carries the value.
+  if (io.token && !cfTokenShapeOk(io.token)) throw new Error(BAD_TOKEN_SHAPE);
+
+  // The account and the organization, when they are not given: exactly one is derived, more than one is a stop.
+  const shown = [];
+  if (!io.acct) {
+    const a = await deriveAccount({ token: io.token, fetchImpl: io.fetchImpl });
+    if (a.stop) throw new Error(a.stop);
+    io.acct = a.value;
+    shown.push(`CLOUDFLARE_ACCOUNT_ID=${a.value}${a.name ? ` (${a.name})` : ''} (the only account this token sees)`);
+  }
+  if (provider === 'planetscale') {
+    let org = io.env.PSCALE_ORG;
+    if (!org) {
+      const g = await deriveOrg(io);
+      if (g.stop) throw new Error(g.stop);
+      org = g.value;
+      shown.push(`PSCALE_ORG=${org} (the only organization this login sees)`);
+    }
+    io.env = { ...io.env, PSCALE_ORG: org, PS_DB_NAME: derived.db };
+    if (derived.dbDerived) shown.push(`PS_DB_NAME=${derived.db} (the --name)`);
+    shown.push(`PLACEMENT=${derived.placement} (${derived.placementDerived ? `from the PlanetScale region ${envOr(io.env, 'PS_REGION', PS_DEFAULT_REGION)}` : 'set'})`);
+  }
+  for (const s of shown) io.log(`derived: ${s}`);
+
+  // The preflight runs BEFORE anything is created and reports every failure at once. skipPreflight is for tests.
+  if (provider === 'planetscale' && !io.skipPreflight) {
+    const rep = await preflight(io, { provider, scope: 'onboard' });
+    if (!rep.ok) throw new Error(`${formatReport(rep)}\n(run: node deploy/onboard/onboard.mjs planetscale --check, for the full list)`);
+    io.log('preflight: ok');
+  }
   if (!io.acct || !io.token) throw new Error('set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN');
+  // The output file is checked BEFORE the first provider step: an existing file stops the run here, not after the
+  // database, the admin login and the Hyperdrive config are made (their ids would be in the log only). The exclusive
+  // create at the write stays: this is the early answer, that is the guard.
+  await outPathFree(io.out);
   const ctx = { acct: io.acct, token: io.token, fetchImpl: io.fetchImpl };
 
   // Azure reuse: with HYPERDRIVE_ID given, do NOT recreate (the live config is
@@ -239,24 +328,62 @@ export async function onboard(provider, io) {
   const { origin, host, database, user, note } = await resolver(io);
   const cfg = await createHyperdriveConfig(ctx, { name, origin });
   io.log(`hyperdrive: created config ${cfg.id} (caching disabled) for ${provider}`);
-  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, host, database, user, note, reused: false });
+  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), host, database, user, note, reused: false });
 }
 
-// Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE) for
-// Phase 2 to source. The file holds only the config id and the mode string, no
-// secret; written 0600 anyway.
+// Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE, PROVIDER, and PLACEMENT for planetscale) for Phase 2 (deploy/wfp
+// site add, which PARSES it with deploy/wfp/adopt_env.py: never sourced). The file holds only the config id, the
+// mode string and the provider name, no secret. It is made with exclusive create (flag wx: an existing file, a
+// symlink or a path that is not a regular file is refused) and mode 0600 from the first byte, and is checked
+// before any byte is written. Each value is allowlisted at this line: the id is 32 hex, the mode is a list of
+// allowed names (provider-caps.mjs), the provider is in the fixed set.
+export async function outPathFree(out) {
+  if (!out) return;
+  let st = null;
+  try { st = await lstat(out); } catch (e) { if (e.code !== 'ENOENT') throw new Error(`refusing: cannot check ${out} (${e.code || 'error'}); nothing was made`); }
+  if (st) throw new Error(`refusing to write ${out}: it already exists (remove it or pick another path); nothing was made`);
+  let pst = null;
+  try { pst = await stat(dirname(out)); } catch { /* reported below */ }
+  if (!pst || !pst.isDirectory()) throw new Error(`refusing to write ${out}: its directory does not exist; nothing was made`);
+}
+export function contractFile(result) {
+  const id = String(result.hyperdrive_id), mode = String(result.sql_mode), provider = String(result.provider);
+  if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('refusing to write the contract file: HYPERDRIVE_ID is not a 32-hex id');
+  if (!sqlModeOk(mode)) throw new Error('refusing to write the contract file: SQL_MODE is not a list of allowed mode names');
+  if (!providerCaps(provider)) throw new Error('refusing to write the contract file: PROVIDER is not in the fixed set');
+  // psi1205 (#1745): PLACEMENT (the Worker region next to the database) rides along when onboard derived or was given one.
+  let placement = '';
+  if (result.placement !== undefined) {
+    if (!PLACEMENT_RE.test(String(result.placement))) throw new Error('refusing to write the contract file: PLACEMENT is not host, smart, or <aws|gcp|azure>:<region>');
+    placement = `PLACEMENT=${result.placement}\n`;
+  }
+  return `HYPERDRIVE_ID=${id}\nSQL_MODE=${mode}\nPROVIDER=${provider}\n${placement}`;
+}
 async function finish(io, result) {
   if (io.out) {
-    // The file is sourced by Phase 2, so a value with a newline or a shell
-    // metacharacter would add a line or a command. Both come from an API reply
-    // or a constant; refuse anything that is not a plain token.
-    for (const [k, v] of [['HYPERDRIVE_ID', result.hyperdrive_id], ['SQL_MODE', result.sql_mode]]) {
-      if (!/^[A-Za-z0-9_,-]*$/.test(String(v))) throw new Error(`refusing to write ${io.out}: ${k} is not a plain token`);
-    }
-    await writeFile(io.out, `HYPERDRIVE_ID=${result.hyperdrive_id}\nSQL_MODE=${result.sql_mode}\n`, { mode: 0o600 });
-    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE)`);
+    const body = contractFile(result); // checked before the file exists
+    let fh;
+    try { fh = await open(io.out, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, 0o600); }
+    catch (e) { throw new Error(`refusing to write ${io.out}: it must not exist yet (${e.code || 'error'}); remove it or pick another path`); }
+    try { await fh.chmod(0o600); await fh.writeFile(body); } finally { await fh.close(); }
+    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE, PROVIDER${result.placement !== undefined ? ', PLACEMENT' : ''}; no secret; delete it after site add)`);
   }
   return result;
+}
+
+// The text main prints for a failure. The message is ours or from a Cloudflare reply, and no request error carries a
+// header (cfFetch keeps only a safe code); as a last line, any secret value in the environment, and each piece of a
+// multi-line one, is removed from it, so a token cannot reach stderr by any path.
+export function describeError(e, env = {}) {
+  let m = String((e && e.message) || e);
+  const secrets = [env.CLOUDFLARE_API_TOKEN, env.PLANETSCALE_SERVICE_TOKEN, env.PLANETSCALE_SERVICE_TOKEN_ID];
+  for (const v of secrets) {
+    if (!v) continue;
+    for (const piece of [String(v), ...String(v).split(/[\r\n\0]+/)]) {
+      if (piece.trim().length >= 3) m = m.split(piece.trim()).join('[hidden]');
+    }
+  }
+  return m;
 }
 
 async function main() {
@@ -266,13 +393,17 @@ async function main() {
   const io = {
     env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
     acct: env.CLOUDFLARE_ACCOUNT_ID || env.ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
-    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun),
+    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun), check: Boolean(opts.check),
     mysqlTfDir: join(here, '..', 'mysql'),
   };
   const result = await onboard(provider, io);
+  if (result.check) {
+    console.log(formatReport(result));
+    process.exit(result.ok ? 0 : 1);
+  }
   console.log(JSON.stringify(result, null, 2));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main().catch((e) => { console.error('error:', e.message); process.exit(1); });
+  main().catch((e) => { console.error('error:', describeError(e, process.env)); process.exit(1); });
 }

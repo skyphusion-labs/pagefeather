@@ -15,11 +15,14 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
 
     node deploy/onboard/onboard.mjs <provider> --name <config-name> [--out FILE] [--dry-run]
 
-- `<provider>`: `azure`, `planetscale`, `vultr`, or `external`.
+- `<provider>`: `planetscale`, `azure`, `vultr`, or `external`. A new site uses `planetscale` (ps1204, #1707). `azure` is legacy: only the pc1202 conformance run still uses it, until #1705.
 - `--name`: the Hyperdrive config name (lower case, digits, hyphens, 1 to 40).
   May also be given as `ONBOARD_NAME`.
-- `--out FILE`: also write `HYPERDRIVE_ID=...` and `SQL_MODE=...` to FILE (0600),
-  for Phase 2 to source. May also be given as `ONBOARD_OUT`.
+- `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...`, `PROVIDER=...` (and, for `planetscale`, `PLACEMENT=...`) to FILE, for Phase 2
+  (`deploy/wfp/site add`, `ONBOARD_ENV=FILE`) to READ. May also be given as `ONBOARD_OUT`. The file holds
+  no secret. It is made with exclusive create (an existing file, a symlink or a path that is not a regular file is
+  refused) and mode 600 from the first byte, and each value is checked as it is written. Phase 2 PARSES it
+  (`deploy/wfp/adopt_env.py`); never `source` it. Delete it after `site add`. The name `onboard.env` is in `.gitignore`.
 - `--dry-run`: print the plan (no secrets, no API calls, no spend) and exit.
 
 Output on stdout is one JSON object. Progress goes to stderr. No secret value is
@@ -27,12 +30,20 @@ ever printed or written.
 
 ### Always needed
 
-    CLOUDFLARE_ACCOUNT_ID   the Cloudflare account (or ACCOUNT_ID)
     CLOUDFLARE_API_TOKEN    a token that can create Hyperdrive configs (and, for
                             planetscale, call the PlanetScale integration)
+    CLOUDFLARE_ACCOUNT_ID   the Cloudflare account (or ACCOUNT_ID). OPTIONAL: when it is
+                            not set, it is derived from the token (see below).
 
 These come from the environment. Account id is never hard-coded (IaC rule).
 Export `CLOUDFLARE_API_TOKEN` from your local secrets store before you run.
+
+**Derived, not asked for (psi1205, #1745).** When `CLOUDFLARE_ACCOUNT_ID` (or `ACCOUNT_ID`) is not set, onboard lists
+the accounts the token can see (`GET /accounts`) and uses the one, when there is exactly one. Several accounts, or none,
+is a STOP that lists the ids and names (several) or says so (none): set `CLOUDFLARE_ACCOUNT_ID` to the one to use. A
+token with only `Hyperdrive Write` or only `Hyperdrive PlanetScale Setup` can list its one account (measured
+2026-12-05). The value is printed (`derived: CLOUDFLARE_ACCOUNT_ID=...`) before anything is created. A value you set
+always wins.
 
 ## The contract handed to Phase 2
 
@@ -41,6 +52,9 @@ Every run prints, and `--out` stores:
 - `HYPERDRIVE_ID`: the Hyperdrive config id.
 - `SQL_MODE`: `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` for
   `planetscale`, EMPTY for the others.
+- `PROVIDER` (in the `--out` file): the provider name. Phase 2 derives from it, in one table
+  (`deploy/provision/provider-caps.mjs`): the mode above, and `OBJECT_CACHE_VERSIONS=0` for `planetscale`
+  (Vitess has no triggers; with the flag on, no page is edge-cached).
 
 `SQL_MODE`, when set, is what Phase 2 passes as `HYPERDRIVE_SQL_MODE` so each
 statement carries the mode on a strict server that will not keep a session `SET`
@@ -64,7 +78,10 @@ Access (CR #141, no public port, no SSL on the box).
 
     node deploy/onboard/onboard.mjs external --name wp-acme
 
-### azure
+### azure (legacy, pc1202 only until #1705)
+
+Do not use this for a new site. New sites, throwaways and test sites use `planetscale`. Azure stays here
+only because the live pc1202 conformance run (epic #1649) still reads `wpref-mysql`.
 
 Azure Database for MySQL Flexible Server. The server `sql_mode` is relaxed to
 `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` (idempotent) with the `az`
@@ -86,26 +103,75 @@ no new config):
     HYPERDRIVE_ID=84ab72d4ef5d479a99348b436b44f717 \
       node deploy/onboard/onboard.mjs azure --name wpref-a
 
-### planetscale
+### planetscale (the default for a new site)
+
+**Preflight (#1742, #1746).** `node deploy/onboard/onboard.mjs planetscale --check` runs only the preflight, creates
+nothing, and exits 0 only if every check passes. It reports ALL failures in one run, each with its fix and the
+guide anchor `docs/guide/onboarding.md#get-planetscale-through-cloudflare`. It checks: the local tools and version
+floors in [`tools.json`](tools.json) (the one list; it prints the tool, the version found, the floor, and the
+macOS Homebrew and Debian/Ubuntu install lines, and installs nothing); `pscale` logged in or both
+`PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` set; `PSCALE_ORG` visible; the Cloudflare token
+verifies and can list Hyperdrive configs; and `createDatabaseSignature` answers (it only signs a payload for a later
+`pscale database create`; that asking for it creates nothing is measured: the config list and the database list were identical before and after four calls, pagefeather#1742 comment 7442019038, 2026-12-05). The
+Cloudflare token must be printable ASCII with no space or line break inside; a bad value is refused before any request,
+and the value is never shown. A real `onboard planetscale` run does the same before it creates anything, limited to
+the tools onboard itself needs (`node`, `pscale`), and calls `createDatabaseSignature` once, in the create step. The
+version probes run with `PATH`, `HOME` and `LANG` only, with no credential in their environment. The headless signature path is
+undocumented by the vendors: if it fails, the line names that step and points to the dashboard flow.
+
+One PlanetScale database per site (`PS_DB_NAME`). The database is the isolation boundary, so
+the grants guard (a user reaches only its own `MYSQL_DATABASE`) keeps its meaning. Do not share
+one database between sites with table prefixes.
 
 CF-billed PlanetScale (Vitess MySQL, one Cloudflare bill). The step asks
 Cloudflare for a database signature, pipes it to `pscale database create
 --cloudflare-billing`, makes a branch password, and creates a Hyperdrive config
-to the DIRECT region host. `pscale` must be authenticated first (`pscale auth
-login`). This backend REQUIRES `SQL_MODE` (Vitess is strict).
+to the DIRECT region host. The branch password is made with `--role admin`, passed by name (WordPress runs DDL, and only
+admin may on PlanetScale; an admin login can drop the database's tables). It goes to Hyperdrive and is on no disk.
+`pscale` must be authenticated first (`pscale auth login`). This backend REQUIRES `SQL_MODE` (Vitess is strict).
 
-    PSCALE_ORG, PS_DB_NAME                 required
-    PS_REGION           default us-west
+    PSCALE_ORG          default: the one organization `pscale org list` shows (psi1205, #1745). None, or more
+                        than one, is a STOP that lists them: set PSCALE_ORG to the one to use.
+                        Works under a service token with no access grants (measured 2026-12-05).
+    PS_DB_NAME          default: the --name value. It is checked against PlanetScale's name rules (lower case
+                        letters, digits, underscore and hyphen; 1 to 63; starts and ends with a letter or digit)
+                        BEFORE any request; a name PlanetScale would refuse stops the run.
+    PLACEMENT           default: from the PlanetScale region, through the table in `derive.mjs` (region slug to
+                        `<cloud>:<region>`, read 2026-12-05 from PlanetScale's region list; `us-east` gives
+                        `aws:us-east-1`). A region not in the table is a STOP: set PLACEMENT yourself. It is
+                        written to the `--out` file for `site add` to read.
+    PS_REGION           default us-east (AWS us-east-1; was us-west before ps1204)
     PS_CLUSTER_SIZE     default PS-10  (a paid plan; see Cost)
     PS_PASSWORD_NAME    default hyperdrive
     PS_DIRECT_HOST      default <PS_REGION>.connect.psdb.cloud
 
 The anycast "optimized" host `aws.connect.psdb.cloud` is about 27 ms per query
-slower through Hyperdrive (`docs/approach-a2.md`, result 1); the step REFUSES it.
+slower through Hyperdrive (`docs/approach-a2.md`, result 1); the step REFUSES it. The Worker placement
+next to the direct host is derived from the region (`PLACEMENT`, above; `aws:us-east-1` for `us-east`). PlanetScale
+org `conrad-skyphusion`, region slug `us-east`, `PS-10` (measured by the lead, 2026-12-04).
+
+Every derived value is printed to stderr (`derived: NAME=value (why)`) before anything is created, and an explicit
+variable still wins. So the whole PlanetScale path asks for the Cloudflare token, a PlanetScale login (or service
+token) and a site name:
+
+    export CLOUDFLARE_API_TOKEN=...
+    export PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...   # or pscale auth login
+    node deploy/onboard/onboard.mjs planetscale --check
+    node deploy/onboard/onboard.mjs planetscale --name my-store --out onboard.env
+    KIND=a ONBOARD_ENV=onboard.env deploy/wfp/site add my-store
+
+`--check` derives the account, the organization and the placement the same way and reports them (it needs no
+`PSCALE_ORG`, and no `CLOUDFLARE_ACCOUNT_ID`, when one of each is visible). `site add` takes `PLACEMENT` from the
+onboard file when the run sets none (its own `PLACEMENT` wins), and derives the account from the token the same way
+when `ACCOUNT_ID` and `CLOUDFLARE_ACCOUNT_ID` are both unset (more than one account stops and lists them).
 Vitess schema-propagation lag: a WordPress install or plugin activation may need
 a re-run.
 
-    node deploy/onboard/onboard.mjs planetscale --name wp-a2 --out build/a2.env
+    node deploy/onboard/onboard.mjs planetscale --name wp-a2 --out build/a2.onboard.env
+
+Then add the site by ADOPTING the config this step made: `ONBOARD_ENV=build/a2.onboard.env KIND=a
+deploy/wfp/site add <name>` (the placement is in the file). No `MYSQL_USER` or `MYSQL_PASSWORD` is needed: the login stays inside Hyperdrive. The
+steps are in [docs/guide/onboarding.md](../../docs/guide/onboarding.md#planetscale-for-a-new-site).
 
 ### vultr
 
@@ -141,15 +207,16 @@ name, local by default.
 - `azure`-create: free config; the Azure server is an existing paid resource.
 - `planetscale`: `PS-10` is a paid plan (about $39 a month, measured for
   `wp-on-cf-a2`), on the single Cloudflare bill.
-- Prefer Azure or PlanetScale for approach A. Do not pitch a VPS MySQL box.
+- Prefer PlanetScale for approach A. Do not pitch a VPS MySQL box.
   The `vultr` provider remains for measured tests only.
 
 ## Tests
 
     node deploy/onboard/tests/hyperdrive-test.mjs
     node deploy/onboard/tests/onboard-test.mjs
+    node deploy/onboard/tests/preflight-test.mjs
 
-Both are offline: a fake CF fetch and a fake CLI runner drive every provider
+All are offline: a fake CF fetch and a fake CLI runner drive every provider
 path, so no network, no `az`, no `pscale`, no `terraform`, no spend. They assert
 the CF request shape, caching always disabled, the SQL_MODE contract, the Azure
 reuse branch, the PlanetScale direct-host guard, the Vultr small-plan warning,

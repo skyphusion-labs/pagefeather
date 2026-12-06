@@ -5,7 +5,8 @@
 // 401; an injected modules/namespace/kvId/saasZoneId/secrets is IGNORED; a bad
 // name or unknown domain is a 400; idempotency returns the existing site; and wp
 // vs shop build the correct SERVER-side cfg (never the caller's).
-import worker from '../worker.mjs';
+import worker, { POST_CHECK } from '../worker.mjs';
+POST_CHECK.waitMs = 0; POST_CHECK.settleMs = 0; // pagefeather#1767: no real waiting in a test
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -53,6 +54,7 @@ function withFetch(opts = {}) {
   const calls = [];
   const impl = async (url, init) => {
     calls.push({ url, method: init.method, body: init.body });
+    if (opts.site && /^https:\/\/[^/]*skyphusionwp\.dev\//.test(url)) return opts.site(url, init);
     if (init.method === 'POST' && String(url).endsWith('/_install')) return { ok: true, status: 200, json: async () => ({ out: '{"installed":true,"user_id":1}', ms: 5 }) };
     if (init.method === 'GET' && /\/hyperdrive\/configs\//.test(url)) {
       if (opts.hyperdriveForbidden) return { ok: false, status: 403, text: async () => '{"success":false,"errors":[]}' };
@@ -60,7 +62,7 @@ function withFetch(opts = {}) {
       if (opts.hyperdriveCaching) {
         return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { id: HD_OK, origin: { scheme: 'mysql', host: 'h', database: 'd' }, caching: { disabled: false } } }) };
       }
-      return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { id: HD_OK, name: 'hd', origin: { scheme: 'mysql', host: 'h', database: 'd' }, caching: { disabled: true } } }) };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { id: HD_OK, name: 'hd', origin: { scheme: 'mysql', host: opts.hyperdriveHost || 'h', database: 'd' }, caching: { disabled: true } } }) };
     }
     if (init.method === 'GET' && /\/storage\/kv\/namespaces\/[^/]+\/values\//.test(url)) {
       if (opts.existing) return { ok: true, status: 200, text: async () => JSON.stringify(opts.existing) };
@@ -277,6 +279,141 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   ok('kind a injection: still provisions from server bundle', inj.res.status === 200 && inj.json.ok === true);
   const injDeploy = inj.calls.find((c) => c.method === 'PUT' && /site-ainject$/.test(c.url));
   ok('kind a injection: evil.js not uploaded', injDeploy && injDeploy.body.get('evil.js') === null);
+}
+
+// --- #1722: provider on the callable door (kind a) ---
+{
+  const PS_HOST = 'aws-us-east-1-1.connect.psdb.cloud';
+  const base = { kind: 'a', name: 'psite', domain: 'skyphusionwp.dev', database: HD_OK, placement: 'aws:us-east-1' };
+  const varsOfRun = async (r) => {
+    const d = r.calls.find((c) => c.method === 'PUT' && /\/scripts\/site-psite$/.test(c.url));
+    if (!d) return null;
+    const m = await metaOf(d);
+    return Object.fromEntries(m.bindings.filter((b) => b.type === 'plain_text').map((b) => [b.name, b.text]));
+  };
+  const wrote = (r) => r.calls.some((c) => c.method !== 'GET');
+
+  // derived from the origin host alone
+  const ps = await run(makeEnv(), req(base), { hyperdriveHost: PS_HOST });
+  const pv = await varsOfRun(ps);
+  ok('1722: a PlanetScale host, no provider in the body: the WordPress sql_mode', ps.res.status === 200 && pv && pv.HYPERDRIVE_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION');
+  ok('1722: a PlanetScale host: OBJECT_CACHE_VERSIONS is absent (no triggers on Vitess)', pv && !('OBJECT_CACHE_VERSIONS' in pv));
+  // an explicit matching provider
+  const ps2 = await run(makeEnv(), req({ ...base, provider: 'planetscale' }), { hyperdriveHost: PS_HOST });
+  ok('1722: body provider planetscale on a PlanetScale host: same mode', ps2.res.status === 200 && (await varsOfRun(ps2)).HYPERDRIVE_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION');
+  // a non-PlanetScale site is unchanged
+  const az = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: 'x.mysql.database.azure.com' });
+  const av = await varsOfRun(az);
+  ok('1722: azure on an azure host: no sql_mode, versions on', az.res.status === 200 && av && !('HYPERDRIVE_SQL_MODE' in av) && av.OBJECT_CACHE_VERSIONS === 'on');
+  const none = await run(makeEnv(), req(base));
+  const nv = await varsOfRun(none);
+  ok('1722: no provider and an unknown host: as before (no mode, versions on)', none.res.status === 200 && nv && !('HYPERDRIVE_SQL_MODE' in nv) && nv.OBJECT_CACHE_VERSIONS === 'on');
+
+  // disagreement is refused, before any write, and the reply names no host
+  const dis = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: PS_HOST });
+  ok('1722: body azure on a PlanetScale host is a 400 and nothing is written', dis.res.status === 400 && /disagrees/.test(dis.json.error) && !wrote(dis) && !dis.json.error.includes('psdb'));
+  const dis2 = await run(makeEnv(), req({ ...base, provider: 'planetscale' }), { hyperdriveHost: 'x.mysql.database.azure.com' });
+  ok('1722: body planetscale on a host that is not PlanetScale is a 400, nothing written', dis2.res.status === 400 && /disagrees/.test(dis2.json.error) && !wrote(dis2));
+
+  // look-alike hosts are not PlanetScale
+  for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'xconnect.psdb.cloud', 'a-connect.psdb.cloud']) {
+    const r = await run(makeEnv(), req(base), { hyperdriveHost: h });
+    const v = await varsOfRun(r);
+    ok(`1722: host ${JSON.stringify(h)} is not PlanetScale (no derived mode)`, r.res.status === 200 && v && !('HYPERDRIVE_SQL_MODE' in v));
+    const r2 = await run(makeEnv(), req({ ...base, provider: 'planetscale' }), { hyperdriveHost: h });
+    ok(`1722: body planetscale on host ${JSON.stringify(h)} is refused`, r2.res.status === 400 && !wrote(r2));
+  }
+
+  // #1753: a capital, one trailing dot, or white space around a PlanetScale host is still PlanetScale: the caps and the cross-check apply
+  for (const h of ['x.CONNECT.PSDB.CLOUD', 'A.connect.psdb.cloud', 'x.connect.psdb.cloud.', ' x.connect.psdb.cloud ']) {
+    const r = await run(makeEnv(), req(base), { hyperdriveHost: h });
+    const v = await varsOfRun(r);
+    ok(`1753: host ${JSON.stringify(h)} is PlanetScale (derived mode)`, r.res.status === 200 && v && 'HYPERDRIVE_SQL_MODE' in v);
+    const r2 = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: h });
+    ok(`1753: body azure on host ${JSON.stringify(h)} is refused`, r2.res.status === 400 && /disagrees/.test(r2.json.error) && !wrote(r2));
+  }
+
+  // #1753: a malformed host is a 400 with a fixed text, nothing written, no host in the reply, for any stated provider or none
+  for (const h of ['ｕs-east.connect.psdb.cloud', 'us-east。connect。psdb。cloud', 'us-east．connect．psdb．cloud', 'us-east.connect.psdb.cloud​', 'us-east.connect.psdb.cloud..', 'us-east.connect.psdb.cloud. .', 'us-east.connect.psdb.cloud .', 'us-east .connect.psdb.cloud', 'us-east\t.connect.psdb.cloud', 'us-east.connect.psdb.cloud\u0000', 'us-east\u0000.connect.psdb.cloud', 'us-east.connect.psdb.cloud:3306', 'us-east%2Econnect.psdb.cloud', 'us-east.connect.psdb.cloud%20', 'mysql://us-east.connect.psdb.cloud', 'u@us-east.connect.psdb.cloud', '[us-east.connect.psdb.cloud]', 'us-east.connect.psdb.cloud\u0085', 'us_east.connect.psdb.cloud', 'a'.repeat(300) + '.connect.psdb.cloud', '.connect.psdb.cloud', 'us-east..connect.psdb.cloud']) {
+    for (const body of [base, { ...base, provider: 'azure' }, { ...base, provider: 'planetscale' }]) {
+      const r = await run(makeEnv(), req(body), { hyperdriveHost: h });
+      ok(`1753: malformed host ${JSON.stringify(h.length > 60 ? h.length : h)} is a 400, nothing written, no host in the reply`, r.res.status === 400 && /not in plain form/.test(r.json.error) && !wrote(r) && !JSON.stringify(r.json).includes('psdb'));
+    }
+  }
+
+  // bad provider values: a fixed 400, before the Hyperdrive read, nothing written
+  const bad = ['__proto__', 'constructor', 'toString', 'PlanetScale', 'PLANETSCALE', ' planetscale', ['planetscale'], { a: 1 }, 5, true, 'x'.repeat(10240)];
+  for (const p of bad) {
+    const raw = `{"kind":"a","name":"psite","domain":"skyphusionwp.dev","database":"${HD_OK}","placement":"aws:us-east-1","provider":${typeof p === 'string' && p === '__proto__' ? '"__proto__"' : JSON.stringify(p)}}`;
+    const rq = new Request('https://p/', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${SECRET}` }, body: raw });
+    const r = await run(makeEnv(), rq, { hyperdriveHost: PS_HOST });
+    const label = typeof p === 'string' ? JSON.stringify(p.slice(0, 20)) : Object.prototype.toString.call(p);
+    ok(`1722: provider ${label} is a 400 with a fixed text`, r.res.status === 400 && /provider must be one of/.test(r.json.error) && r.json.error.length < 200 && !wrote(r) && r.calls.every((c) => !/hyperdrive/.test(c.url)));
+  }
+  // a free-text sql_mode off the list is still refused, and the old character class no longer passes NO_BACKSLASH_ESCAPES
+  for (const m of ['NO_BACKSLASH_ESCAPES', 'ANSI_QUOTES', "A'B", 'A\nB', 'A B']) {
+    const r = await run(makeEnv(), req({ ...base, hyperdriveSqlMode: m }), { hyperdriveHost: PS_HOST });
+    ok(`1722: hyperdriveSqlMode ${JSON.stringify(m)} is a 400`, r.res.status === 400 && !wrote(r));
+  }
+
+  // order: auth, then rate limit, then body; a provider field read before auth would show here
+  const noAuth = await run(makeEnv(), req({ ...base, provider: '__proto__' }, { auth: null }));
+  ok('1722: no bearer is 401 before the provider is read', noAuth.res.status === 401 && noAuth.calls.length === 0);
+  const rl = await run(makeEnv({ RATE_LIMITER: { limit: async () => ({ success: false }) } }), req({ ...base, provider: '__proto__' }));
+  ok('1722: rate limited is 429 before the provider is read', rl.res.status === 429 && rl.calls.length === 0);
+
+  // an existing site is changed by nothing, whatever the provider says
+  const ex = await run(makeEnv(), req({ ...base, provider: 'azure' }), { hyperdriveHost: PS_HOST, existing: { kind: 'a', script: 'site-psite', installed: true } });
+  ok('1722: an existing site returns as is (provider not applied)', ex.res.status === 200 && ex.json.existing === true && !wrote(ex));
+}
+
+// --- pagefeather#1767: Path A runs the post-install check and returns it ---
+{
+  // A fake new site, reached through the injected global fetch. scn: good | failures | nohit.
+  const siteWorld = (scn) => {
+    const seen = { tokens: new Set(), urls: [] };
+    const counts = new Map();
+    const site = async (url, init = {}) => {
+      const u = new URL(url);
+      const h = init.headers || {};
+      seen.urls.push(String(url));
+      const op = h['x-spike-token'] !== undefined;
+      if (op) seen.tokens.add(h['x-spike-token']);
+      if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
+      if (u.pathname === '/_ocversions') return Response.json({ ok: true, table: true, complete: true });
+      if (op) {
+        const hdr = { 'x-d1-failures': scn === 'failures' ? '1' : '0' };
+        if (scn === 'failures') hdr['x-d1-first-failure'] = "SELECT secret_row_data FROM wp_options WHERE x = 'PRIVATE-SITE-DATA'";
+        return new Response('<html>', { status: 200, headers: hdr });
+      }
+      const n = (counts.get(u.pathname) || 0) + 1; counts.set(u.pathname, n);
+      return new Response('<html>', { status: 200, headers: { 'cf-cache-status': scn !== 'nohit' && n >= 2 ? 'HIT' : 'MISS' } });
+    };
+    return { site, seen };
+  };
+  const aBody = { kind: 'a', name: 'chk', domain: 'skyphusionwp.dev', database: HD_OK, placement: 'azure:westus2' };
+
+  const good = siteWorld('good');
+  const g = await run(makeEnv(), req(aBody), { site: good.site });
+  ok('1767: a passing world: 200, check.passed true, items are { status, detail }', g.res.status === 200 && g.json.check && g.json.check.passed === true && g.json.check.items.length > 0 && g.json.check.items.every((i) => typeof i.status === 'string' && typeof i.detail === 'string' && Object.keys(i).length === 2));
+  ok('1767: the check ran against https://<hostname> with the minted token as the operator', good.seen.urls.every((u) => u.startsWith('https://chk.skyphusionwp.dev/')) && good.seen.tokens.size === 1);
+  const tok = [...good.seen.tokens][0];
+  ok('1767: the reply never holds the SPIKE_TOKEN', typeof tok === 'string' && tok.length >= 16 && !JSON.stringify(g.json).includes(tok));
+
+  const bad = siteWorld('failures');
+  const f = await run(makeEnv(), req(aBody), { site: bad.site });
+  ok('1767: x-d1-failures 1: still 200 and installed (the site stays), check.passed false, a FAIL item names it', f.res.status === 200 && f.json.ok === true && f.json.installed === true && f.json.check.passed === false && f.json.check.items.some((i) => i.status === 'FAIL' && /x-d1-failures is 1/.test(i.detail)));
+  ok('1767: the first-failure SQL and the token are NOT in the reply (withheld)', !JSON.stringify(f.json).includes('PRIVATE-SITE-DATA') && !JSON.stringify(f.json).includes('secret_row_data') && !JSON.stringify(f.json).includes([...bad.seen.tokens][0]));
+
+  const nh = await run(makeEnv(), req(aBody), { site: siteWorld('nohit').site });
+  ok('1767: no cache HIT: check.passed false, still 200', nh.res.status === 200 && nh.json.check.passed === false && nh.json.check.items.some((i) => i.status === 'FAIL' && /not a HIT/.test(i.detail)));
+
+  const wp = await run(makeEnv(), req({ kind: 'wp', name: 'chkwp', domain: 'skyphusionwp.dev' }), { site: siteWorld('good').site });
+  ok('1767: kind wp is checked too (b-dosql, no /_ocversions)', wp.res.status === 200 && wp.json.check && wp.json.check.passed === true && wp.json.check.items.some((i) => i.status === 'SKIP'));
+
+  const ex = siteWorld('good');
+  const e = await run(makeEnv(), req(aBody), { site: ex.site, existing: { kind: 'a', script: 'site-chk', installed: true } });
+  ok('1767: an existing site is replayed with no check and no request to the site', e.res.status === 200 && e.json.existing === true && !('check' in e.json) && ex.seen.urls.length === 0);
 }
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

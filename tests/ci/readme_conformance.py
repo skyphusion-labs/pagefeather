@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""README conformance table, generated from docs/results.md (#1541).
+
+The README holds a block between two markers:
+
+    <!-- conformance:begin run=#1558,#1682 -->
+    ...generated...
+    <!-- conformance:end -->
+
+The `run=` value is one or more run tags, comma separated, oldest first. Every docs/results.md row
+whose Id starts with a tag is read. An Id is `<tag> <tier> <suite>`, where suite is wp, wc or wc-api
+(one row may hold `wc and wc-api`; a row may end `, repeat`). A tier is the plan text of its rows.
+A table cell comes from the LAST listed run that has a row for that tier and suite; inside that run
+a `, repeat` row wins over the first row. The cell is the row's own bold result:
+`**N of T expected, ...**`, `**N expected, M unexpected of T**` (M skipped may follow), or
+`**STOP...**` / `**NOT RUN...**` (read as "not measured"). No row at all also reads "not measured".
+Nothing in the block is typed by hand, so the README cannot drift from the measured rows.
+
+A second, optional block holds the measured write-load limit of the built-in database (#1572):
+
+    <!-- limit:begin run=#1572 -->
+    ...generated...
+    <!-- limit:end -->
+
+Every docs/results.md row whose Id starts with `<tag> limit ` is read. Its bold result is
+`**N of T ok, W write-loss, R resets**`. The block is a table of those rows, so the README holds no number that
+docs/results.md does not.
+
+Usage:
+  readme_conformance.py [--check] [README] [RESULTS]
+Without --check the block is rewritten in place. With --check the script exits 1 when the block
+differs from what docs/results.md gives, and prints the expected block.
+Exit 2 when the markers, the run tag or any row is missing or cannot be read.
+"""
+import re
+import sys
+
+BEGIN = re.compile(r"<!-- conformance:begin run=(#\d+(?:,#\d+)*) -->\n")
+RAW_DIR = re.compile(r"docs/results-raw/([A-Za-z0-9_-]+)/")
+END = "<!-- conformance:end -->"
+LIMIT_BEGIN = re.compile(r"<!-- limit:begin run=(#\d+) -->\n")
+LIMIT_END = "<!-- limit:end -->"
+LIMIT_RESULT = re.compile(r"^\*\*(\d+) of (\d+) ok, (\d+) write-loss, (\d+) resets\*\*")
+SUITES = ("wp", "wc", "wc-api")
+SUITE_NAMES = {"wp": "WordPress", "wc": "WooCommerce", "wc-api": "WooCommerce REST API"}
+RAN_OF = re.compile(r"^\*\*(\d+) of (\d+) expected, (\d+) unexpected\*\*")
+RAN_UN = re.compile(r"^\*\*(\d+) expected, (\d+) unexpected(?:, (\d+) skipped)? of (\d+)\.?\*\*")
+STOP = re.compile(r"^\*\*(STOP|NOT RUN)")
+ISSUE = re.compile(r"#(\d{3,5})\b")
+REPO = "https://github.com/skyphusion-labs/pagefeather/issues/"
+
+
+def die(msg):
+    print("readme_conformance: " + msg, file=sys.stderr)
+    sys.exit(2)
+
+
+def cells(line):
+    parts = [c.strip() for c in line.strip().strip("|").split(" | ")]
+    return parts if len(parts) >= 6 else None
+
+
+def read_rows(results_text, tag):
+    rows = []
+    for line in results_text.splitlines():
+        if not line.startswith("| " + tag + " "):
+            continue
+        c = cells(line)
+        if c is None:
+            die("row cannot be split into 6 cells: " + line[:80])
+        rid, plan, date, _wr, command, result = c[0], c[1], c[2], c[3], " | ".join(c[4:-1]), c[-1]
+        name = rid[len(tag) + 1:]
+        m = re.match(r"^(.*?) (wc and wc-api|wp|wc|wc-api)(, repeat)?$", name)
+        if not m:
+            die("row Id does not end in a suite: " + rid)
+        tier = m.group(1)
+        suites = ("wc", "wc-api") if m.group(2) == "wc and wc-api" else (m.group(2),)
+        rows.append({"tier": tier, "plan": plan, "date": date, "command": command, "result": result,
+                     "suites": suites, "repeat": bool(m.group(3)), "tag": tag})
+    if not rows:
+        die("no docs/results.md row starts with " + tag)
+    return rows
+
+
+def cell(result):
+    m = RAN_OF.match(result)
+    if m:
+        return "%s of %s" % (m.group(1), m.group(2))
+    m = RAN_UN.match(result)
+    if m:
+        return "%s of %s" % (m.group(1), m.group(4))
+    if STOP.match(result):
+        return "not measured"
+    die("result cell has no bold count or STOP: " + result[:80])
+
+
+CLASS_NAMES = {"SUITE": "suite", "LATENCY": "latency", "NOT REPRODUCED": "not reproduced", "OPEN": "unexplained"}
+CLASS_ALT = "SUITE|LATENCY|NOT REPRODUCED|OPEN|OURS(?!-new)"
+# "N CLASS", "All N are CLASS", "The one failure (...) is CLASS" (a row with one or all failures named in prose).
+COUNTS = (re.compile(r"(\d+) (%s)\b" % CLASS_ALT), re.compile(r"All (\d+) are (%s)\b" % CLASS_ALT),
+          re.compile(r"The one failure[^:]*? is (%s)\b" % CLASS_ALT))
+OURS_RE = re.compile(r"(?:(\d+) |All (\d+) are )?OURS\b(?!-new)")
+
+
+def notes(rows, skip_issues=()):
+    """Failure classes and our open bugs, read from the result cells of the rows a tier's cells came from."""
+    classes = {}
+    ours = False
+    issues = []
+    for r in rows:
+        txt = r["result"]
+        for n, k in COUNTS[0].findall(txt) + COUNTS[1].findall(txt):
+            classes[k] = classes.get(k, 0) + int(n)
+        for k in COUNTS[2].findall(txt):
+            classes[k] = classes.get(k, 0) + 1
+        for m in OURS_RE.finditer(txt):
+            n = m.group(1) or m.group(2)
+            if n is None or int(n) > 0:
+                ours = True
+        for i in ISSUE.findall(txt):
+            if "#" + i not in skip_issues and i not in issues:
+                issues.append(i)
+    parts = []
+    if classes.get("OURS"):
+        parts.append("%d ours (data loss)" % classes["OURS"])
+    elif ours:
+        parts.append("ours (data loss)")
+    for k in ("SUITE", "LATENCY", "OPEN", "NOT REPRODUCED"):
+        if k in classes:
+            parts.append("%d %s" % (classes[k], CLASS_NAMES[k]))
+    if issues:
+        parts.append(", ".join("[#%s](%s%s)" % (i, REPO, i) for i in issues))
+    return "; ".join(parts) if parts else "none"
+
+
+def build(results_text, tags):
+    """One table from several runs. Tier identity is the plan text. A cell comes from the last run with a row
+    for that tier and suite, and inside that run a ', repeat' row wins. Tier names come from the first run."""
+    per = [(t, read_rows(results_text, t)) for t in tags]
+    names, order = {}, []
+    for _t, rows in per:
+        for r in rows:
+            if r["plan"] not in names:
+                names[r["plan"]] = r["tier"]
+                order.append(r["plan"])
+    stock = [p for p in order if names[p].startswith("stock")]
+    order = stock + [p for p in order if p not in stock]
+    used = []
+    out = ["| Tier | Plan | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " | Failures by class, our open bugs |",
+           "| --- | --- | " + " | ".join("---" for _ in SUITES) + " | --- |"]
+    for p in order:
+        by, chosen = {}, []
+        for s in SUITES:
+            pick = None
+            for _t, rows in per:  # later runs overwrite earlier ones
+                cand = [r for r in rows if r["plan"] == p and s in r["suites"]]
+                if cand:
+                    pick = ([r for r in cand if r["repeat"]] or cand)[-1]
+            if pick:
+                by[s] = cell(pick["result"])
+                if pick not in chosen:
+                    chosen.append(pick)
+        used += chosen
+        note = "reference" if names[p].startswith("stock") else notes(chosen, tags)
+        out.append("| %s | %s | %s | %s |" % (names[p], p, " | ".join(by.get(s, "not measured") for s in SUITES), note))
+    out.append("")
+    parts = []
+    for t in tags:
+        rows = [r for r in used if r["tag"] == t]
+        if not rows:
+            continue
+        who = "Stock" if all(r["plan"] in stock for r in rows) else "Pagefeather"
+        dates = ", ".join(sorted({r["date"] for r in rows}))
+        builds = sorted({m for r in rows for m in re.findall(r"\bMain ([0-9a-f]{7,40})\b", r["command"])})
+        parts.append("%s: run %s, %s%s" % (who, t, dates, ", build " + ", ".join(builds) if builds else ""))
+    # The classification page is the raw-run directory the newest run's own rows cite.
+    raw = None
+    for r in used:
+        if r["tag"] == tags[-1]:
+            m = RAW_DIR.search(r["result"] + " " + r["command"])
+            if m:
+                raw = "docs/results-raw/%s/README.md" % m.group(1)
+                break
+    out.append("Passed tests of expected, per suite. %s. Every row and its command: [results](docs/results.md)." % "; ".join(parts)
+               + (" Why each test failed: [classification](%s)." % raw if raw else ""))
+    return "\n".join(out) + "\n"
+
+
+def build_limit(results_text, tag):
+    """The write-load limit table (#1572), one line per docs/results.md row whose Id starts with '<tag> limit '."""
+    rows = []
+    for line in results_text.splitlines():
+        if not line.startswith("| " + tag + " limit "):
+            continue
+        c = cells(line)
+        if c is None:
+            die("limit row cannot be split into 6 cells: " + line[:80])
+        m = LIMIT_RESULT.match(c[-1])
+        if not m:
+            die("limit row result is not '**N of T ok, W write-loss, R resets**': " + c[0])
+        rows.append((c[0][len(tag) + 7:], c[1], c[2], m.groups()))
+    if not rows:
+        die("no docs/results.md row starts with '%s limit '" % tag)
+    out = ["| Window | Plan | Date (UTC) | Batch writes answered ok | write-loss events | Isolate resets |", "| --- | --- | --- | --- | --- | --- |"]
+    for name, plan, date, (ok, total, wl, rs) in rows:
+        out.append("| %s | %s | %s | %s of %s | %s | %s |" % (name, plan, date, ok, total, wl, rs))
+    out.append("")
+    out.append("One window is 16 batch product creates on one throwaway site. Run %s. Build ids, the protocol and the raw lines: [results](docs/results.md)." % tag)
+    return "\n".join(out) + "\n"
+
+
+def main(argv):
+    check = "--check" in argv
+    args = [a for a in argv if a != "--check"]
+    readme = args[0] if len(args) > 0 else "README.md"
+    results = args[1] if len(args) > 1 else "docs/results.md"
+    try:
+        text = open(readme, encoding="utf-8").read()
+        rtext = open(results, encoding="utf-8").read()
+    except OSError as e:
+        die(str(e))
+    m = BEGIN.search(text)
+    if not m or END not in text[m.end():]:
+        die("markers not found in " + readme)
+    blocks = [(m, END, build(rtext, m.group(1).split(",")), "conformance")]
+    lm = LIMIT_BEGIN.search(text)
+    if lm:
+        if LIMIT_END not in text[lm.end():]:
+            die("limit end marker not found in " + readme)
+        blocks.append((lm, LIMIT_END, build_limit(rtext, lm.group(1)), "limit"))
+    # Rewrite from the last block to the first, so earlier offsets stay valid.
+    new = text
+    differs = []
+    for bm, endm, want, name in sorted(blocks, key=lambda b: -b[0].start()):
+        end = new.index(endm, bm.end())
+        have = new[bm.end():end]
+        if have != want:
+            differs.append((name, bm.group(1), want))
+            new = new[:bm.end()] + want + new[end:]
+    if check:
+        if differs:
+            for name, tag, want in differs:
+                print("README %s block differs from docs/results.md. Run tests/ci/readme_conformance.py. Expected:" % name)
+                print(want)
+            return 1
+        print("README blocks match docs/results.md (%s)" % ", ".join("%s %s" % (b[3], b[0].group(1)) for b in blocks))
+        return 0
+    if differs:
+        open(readme, "w", encoding="utf-8").write(new)
+        print("README blocks rewritten: " + ", ".join(d[0] for d in differs))
+    else:
+        print("README blocks already current")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

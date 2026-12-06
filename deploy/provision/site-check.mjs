@@ -1,0 +1,195 @@
+// The post-install check of one site (psi1205, pagefeather#1723), the node twin of deploy/doctor-lib/site-check.sh.
+// The same three checks, the same rules, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does
+// not parse is red, never green):
+//   1. operator GET of /, the shop (WooCommerce on) and one product page: x-d1-failures must be 0. The shop and product paths follow
+//      the permalink mode the Store API shows (pagefeather#1799), the same rule as site-check.sh: path form (pretty) is /shop/ and the
+//      product path; query form (plain) is /?post_type=product and /?product=<slug>. The only query form requested is exactly
+//      /?product=<slug>, slug a-z0-9- (200 characters at most); any other query is a WARN and is never requested.
+//   2. guest GET of each, twice: the second must answer cf-cache-status HIT.
+//   3. approach A: /_ocversions. OBJECT_CACHE_VERSIONS on and the table not complete is red. No table, with the Worker
+//      answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN. Table true with a missing trigger is red always.
+// The token lives in memory and goes only in the x-spike-token header of an operator request. It is never in the result,
+// in a URL or in a log line. No request that carries it follows a redirect (redirect: 'manual'); a 3xx is red and names
+// the Location host. The origin is the caller's, never one read from a reply (the product page is only a PATH).
+// x-d1-first-failure holds SQL text, which can hold site data: it is cut to the error number and 120 characters, and it is
+// left out when withholdFirstFailure is true (CI). It never goes into docs/results.md.
+// Runs in node and in a Worker (fetch and AbortSignal only). Callers: cli.mjs add, deploy/wfp/site, deploy/doctor, and (through
+// postInstallCheck below) the provisioning Worker Path A and the one-click site manager (pagefeather#1767).
+const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
+const TOKEN_RE = /^[A-Za-z0-9._~+/=-]+$/;
+const PRODUCT_PATH_RE = /^\/[A-Za-z0-9._~%/-]*$/;
+// Site data chose a product path, so the operator token goes only to a plain one (a stricter rule): it starts with /, has no empty
+// segment (//), no . or .. segment, no % and no backslash or control character (PRODUCT_PATH_RE leaves those out), and its first
+// segment does not start with _. One line per rule.
+function plainProductPath(p) {
+  if (!PRODUCT_PATH_RE.test(p)) return false;
+  if (p.startsWith('/_')) return false;
+  if (p.includes('//')) return false;
+  if (p.split('/').includes('.')) return false;
+  if (p.split('/').includes('..')) return false;
+  if (p.includes('%')) return false;
+  return true;
+}
+// The one query form the token may go to (plain permalinks): /?product=<slug>. Same slug rule as deploy/doctor-lib/site-check.sh.
+const QUERY_PRODUCT_RE = /^\/\?product=[a-z0-9][a-z0-9-]{0,199}$/;
+const HTTP_OK_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/; // http:// sends the token in clear text: loopback only
+const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is printed as printable ASCII only
+
+export async function checkSite({
+  origin, token, kind = 'a', woo, versionsOn = true, fetchImpl = fetch,
+  timeoutMs = 60000, settleMs = 2000, waitMs = 0, retryMs = 3000, withholdFirstFailure = false,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+}) {
+  const results = [];
+  const add = (level, text) => results.push({ level, text });
+  const fail = (t) => add('FAIL', t);
+  if (typeof origin !== 'string' || !ORIGIN_RE.test(origin)) throw new Error('checkSite: the origin is a scheme and a host only (https://host[:port])');
+  if (origin.startsWith('http://') && !HTTP_OK_RE.test(origin)) throw new Error('checkSite: an http:// origin sends the token in clear text; use https:// (http:// is for localhost and 127.0.0.1 only)');
+  if (typeof token !== 'string' || !token || !TOKEN_RE.test(token)) throw new Error('checkSite: no usable operator token (A-Za-z0-9._~+/=-)');
+  if (kind !== 'a' && kind !== 'b-dosql') throw new Error('checkSite: kind is a or b-dosql');
+
+  // One request. Never follows a redirect. A transport failure or a timeout is status 0.
+  const get = async (mode, path) => {
+    try {
+      const res = await fetchImpl(origin + path, {
+        method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+        headers: mode === 'op' ? { 'x-spike-token': token, 'user-agent': 'pagefeather-site-check/1' } : { 'user-agent': 'pagefeather-site-check/1' },
+      });
+      const text = await res.text();
+      return { status: res.status, h: res.headers, text };
+    } catch { return { status: 0, h: new Headers(), text: '' }; }
+  };
+  const notOk = (label, r) => {
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.h.get('location') || '';
+      const host = san(loc).replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '');
+      fail(`${label}: HTTP ${r.status}, a redirect to host [${host || 'none'}]; the check never follows one with the token`);
+    } else if (r.status === 0) fail(`${label}: no answer within ${Math.round(timeoutMs / 1000)}s (a timeout or a connection failure)`);
+    else fail(`${label}: HTTP ${r.status}, not 200`);
+  };
+
+  // A new site's hostname can need a moment: wait for / to answer 200 before judging anything.
+  if (waitMs > 0) {
+    const until = Date.now() + waitMs;
+    for (;;) {
+      const r = await get('guest', '/');
+      if (r.status === 200 || Date.now() >= until) break;
+      await sleep(retryMs);
+    }
+  }
+
+  let paths = ['/'];
+  let wooOn = woo;
+  let product = '';
+  if (wooOn !== false) {
+    const r = await get('guest', '/wp-json/wc/store/v1/products?per_page=1');
+    if (wooOn === undefined || wooOn === null) {
+      if (r.status === 200) wooOn = true;
+      else if (r.status === 404) wooOn = false;
+      else { fail(`WooCommerce detection: GET /wp-json/wc/store/v1/products answered [${r.status}], neither 200 nor 404; say which with woo`); wooOn = false; }
+    }
+    if (wooOn) {
+      paths = ['/', '/shop/'];
+      if (r.status !== 200) fail(`product page: GET /wp-json/wc/store/v1/products answered [${r.status}] (WooCommerce is on); no product page to check`);
+      else {
+        let permalink = '';
+        try { const d = JSON.parse(r.text); permalink = Array.isArray(d) && d[0] && typeof d[0].permalink === 'string' ? d[0].permalink : ''; }
+        catch { fail('product page: the Store API answer did not parse (fail closed)'); permalink = null; }
+        if (permalink !== null) {
+          // Only the PATH of the permalink: the origin is the one the caller named.
+          const h = /^https?:\/\/[^/?#]+([\s\S]*)$/.exec(permalink);
+          if (h && h[1].includes('?')) {
+            // Query form: plain permalinks. The shop is the product archive (a constant path); only /?product=<slug> is requested.
+            paths[1] = '/?post_type=product';
+            if (QUERY_PRODUCT_RE.test(h[1])) paths.push(h[1]);
+            else add('WARN', 'product page: the permalink is a query that is not exactly ?product=<slug> (a-z, 0-9, -); it was not requested');
+          } else {
+            const m = /^https?:\/\/[^/]+(\/[^?#]*)?$/.exec(permalink);
+            product = m ? (m[1] || '') : '';
+            if (!product) add('WARN', 'product page: the store has no product with a usable permalink, so none was checked');
+            else if (plainProductPath(product)) paths.push(product);
+            else add('WARN', 'product page: the permalink path is not a plain product path; it was not requested');
+          }
+        }
+      }
+    }
+  }
+
+  let noTable = false;
+  for (const p of paths) {
+    const r = await get('op', p);
+    if (r.status !== 200) { notOk(`operator GET ${p}`, r); continue; }
+    const f = r.h.get('x-d1-failures');
+    if (f === null) { fail(`operator GET ${p}: no x-d1-failures header (the answer cannot be judged; fail closed)`); continue; }
+    if (!/^[0-9]+$/.test(f)) { fail(`operator GET ${p}: x-d1-failures is [${san(f)}], not a number`); continue; }
+    if (f !== '0') {
+      fail(`operator GET ${p}: x-d1-failures is ${f}`);
+      const first = r.h.get('x-d1-first-failure');
+      if (first !== null) {
+        if (withholdFirstFailure) add('NOTE', 'first failure: withheld (CI is set; it can hold site data)');
+        else {
+          const clean = san(first);
+          const en = /errno[ =:]*([0-9]+)/.exec(clean);
+          add('NOTE', `first failure${en ? ` (errno ${en[1]})` : ''}: ${clean.slice(0, 120)}`);
+          add('NOTE', '(this can hold site data: do not paste it into docs/results.md or an issue)');
+        }
+      }
+      continue;
+    }
+    add('PASS', `operator GET ${p}: x-d1-failures 0`);
+    if (r.h.get('x-oc-versions') === 'no-table') noTable = true;
+  }
+
+  for (const p of paths) {
+    const r1 = await get('guest', p);
+    if (r1.status !== 200) { notOk(`guest GET ${p} (first)`, r1); continue; }
+    if (settleMs > 0) await sleep(settleMs);
+    const r2 = await get('guest', p);
+    if (r2.status !== 200) { notOk(`guest GET ${p} (second)`, r2); continue; }
+    const st = r2.h.get('cf-cache-status');
+    if (st && st.toUpperCase() === 'HIT') add('PASS', `guest GET ${p}: second answer cf-cache-status HIT`);
+    else fail(`guest GET ${p}: second answer is not a HIT (cf-cache-status [${san(st || 'absent')}], cache-control [${san(r2.h.get('cache-control') || 'absent')}]); the page is not edge-cached. Read x-d1-failures as the operator for the cause`);
+  }
+
+  if (kind === 'a') {
+    const r = await get('op', '/_ocversions');
+    if (r.status !== 200) notOk('operator GET /_ocversions', r);
+    else {
+      let d = null;
+      try { d = JSON.parse(r.text); } catch { /* fail closed below */ }
+      if (!d || d.ok !== true || typeof d.table !== 'boolean' || typeof d.complete !== 'boolean') fail('/_ocversions: the answer did not parse as {ok:true, table, complete} (fail closed)');
+      else if (d.table && d.complete) add('PASS', '/_ocversions: the versions table and its triggers are complete');
+      else if (d.table) fail('/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options');
+      else if (!versionsOn) add('PASS', '/_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)');
+      else if (noTable) add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe)');
+      else fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached');
+    }
+  } else add('SKIP', `/_ocversions: kind ${kind} has no versions table`);
+
+  return { ok: !results.some((x) => x.level === 'FAIL'), results };
+}
+
+export function formatCheck(r) {
+  return r.results.map((x) => (x.level === 'NOTE' ? `      ${x.text}` : `${x.level.padEnd(4)}  ${x.text}`)).join('\n') + `\nsite check: ${r.ok ? 'passed' : 'FAILED'}`;
+}
+
+// The reply shape of the two Worker doors (pagefeather#1767): { passed, items: [{ status, detail }] }. status is PASS, WARN, FAIL,
+// SKIP or NOTE. It holds the check's own lines and nothing else: never the token, never the origin's replies beyond what
+// checkSite already prints (the first-failure SQL is withheld). It never throws and a red check undoes nothing: a refusal to run
+// (a token or origin checkSite will not accept) is one FAIL item with checkSite's own fixed text.
+export function checkReply(r) {
+  return { passed: r.ok === true, items: r.results.map((x) => ({ status: x.level, detail: x.text })) };
+}
+
+// Run the check for a Worker door. hostname is the site's host (no scheme); kind is the provisioning kind (a or wp).
+export async function postInstallCheck({ hostname, token, kind, woo, versionsOn = true, fetchImpl, timeoutMs = 15000, waitMs = 30000, retryMs = 3000, settleMs = 2000 }) {
+  try {
+    const r = await checkSite({
+      origin: `https://${hostname}`, token, kind: kind === 'a' ? 'a' : 'b-dosql', woo, versionsOn,
+      timeoutMs, waitMs, retryMs, settleMs, withholdFirstFailure: true, ...(fetchImpl ? { fetchImpl } : {}),
+    });
+    return checkReply(r);
+  } catch (e) {
+    return { passed: false, items: [{ status: 'FAIL', detail: `the check did not run: ${san((e && e.message) || e)}` }] };
+  }
+}

@@ -25,7 +25,7 @@ function recorder(opts = {}) {
     calls.push({ url, method: init.method, body: init.body });
     if (/\/_ocversions\?op=status$/.test(url)) { const b = { ok: true, table: ocv, triggers: [], complete: ocv }; return { ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) }; }
     if (init.method === 'POST' && /\/_ocversions\?op=install$/.test(url)) { ocv = !opts.ocvNoTriggers; const b = ocv ? { ok: true, versioned: true, status: { complete: true } } : { ok: true, versioned: false, reason: 'no triggers' }; return { ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) }; }
-    if (init.method === 'POST' && url.endsWith('/_install')) return { ok: true, status: 200, json: async () => ({ out: '{"installed":true,"user_id":1}', ms: 5 }) };
+    if (init.method === 'POST' && url.endsWith('/_install')) return { ok: true, status: 200, json: async () => ({ out: opts.installOut || '{"installed":true,"user_id":1}', ms: 5 }) };
     if (init.method === 'POST' && /\/storage\/kv\/namespaces$/.test(url)) return { ok: true, status: 200, text: async () => '{"success":true,"result":{"id":"OCKVID","title":"oc"}}' };
     if (init.method === 'POST' && /\/queues$/.test(url)) return { ok: true, status: 200, text: async () => '{"success":true,"result":{"queue_id":"EMAILQID","queue_name":"q"}}' };
     if (init.method === 'GET' && /\/storage\/kv\/namespaces\/[^/]+\/values\//.test(url)) {
@@ -79,6 +79,7 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   ok('wp: secrets are secret_text bindings in the deploy (atomic)', secretNames.join(',') === 'SPIKE_TOKEN,WP_SALT');
   ok('wp: resource binding carried too', meta.bindings.some((b) => b.type === 'durable_object_namespace' && b.name === 'PHP'));
   ok('wp: migration declares the SQLite DO class (fixes live 10061)', meta.migrations && meta.migrations.new_sqlite_classes.includes('PhpRuntime'));
+  ok('#1778 wp: the deploy carries the Workers Cache config (cache_options, Pages cached)', meta.cache_options && meta.cache_options.enabled === true && meta.exports && meta.exports.Pages && meta.exports.Pages.cache.enabled === true && meta.exports.default.cache.enabled === false);
   ok('wp: registry entry kind wp', r.entry.kind === 'wp' && r.script === 'site-blog');
   ok('wp: an idempotency read happened before any create', rec.calls[0].method === 'GET' && /\/values\/wp-blog/.test(rec.calls[0].url));
   ok('wp: an anti-clobber script check happened before any create', rec.calls.some((c) => c.method === 'GET' && /\/scripts\/site-blog$/.test(c.url)));
@@ -168,6 +169,19 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
     r.entry.installed === true && r.entry.adminUrl === 'https://readyblog.skyphusionwp.dev/wp-admin/' && r.entry.adminPassword === undefined);
 }
 
+// #1566: /_install answers "already" (the site was installed before, e.g. a re-provision with no registry entry):
+// this run's password was never set, so it is NOT shown, and the result says so.
+{
+  const rec = recorder({ installOut: '{"installed":"already"}' });
+  const r = await provisionSite({ acct: ACCT, token: 'T', fetchImpl: rec.fetchImpl }, {
+    kind: 'wp', name: 'readyblog', namespace: 'wp-wfp', kvId: 'KV', hostname: 'readyblog.skyphusionwp.dev', saasZoneId: 'ZONE',
+    compatibilityDate: '2026-07-01', modules: [{ name: 'index.js', content: 'x' }],
+    secrets: { WP_SALT: 's1', SPIKE_TOKEN: 'spk' }, buckets: { media: 'wp-wfp-readyblog-media' },
+  });
+  ok('#1566 already: NO admin password is shown', r.admin && r.admin.password === undefined && r.admin.user === 'admin');
+  ok('#1566 already: reported as already installed, password unchanged', r.alreadyInstalled === true && r.installNote === 'already installed, password unchanged');
+}
+
 // #215: idempotent re-provision of an INSTALLED site returns existing, no re-install.
 {
   const rec = recorder({ existing: { script: 'site-readyblog', kind: 'wp', installed: true, adminUrl: 'https://readyblog.skyphusionwp.dev/wp-admin/', adminUser: 'admin' } });
@@ -240,6 +254,7 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   const byType = (t) => meta.bindings.filter((b) => b.type === t);
   const varOf = (n) => byType('plain_text').find((b) => b.name === n);
   ok('a: NO SQLite migration (PHP runs in the Worker, not a DO)', !('migrations' in meta));
+  ok('#1778 a: the upload carries the Workers Cache config (cache_options, Pages cached, default not)', meta.cache_options && meta.cache_options.enabled === true && meta.exports && meta.exports.Pages && meta.exports.Pages.cache.enabled === true && meta.exports.default.cache.enabled === false);
   ok('#1063 a: the upload carries the placement', JSON.stringify(meta.placement) === JSON.stringify({ mode: 'targeted', region: 'azure:westus2' }));
   ok('a: binds HYPERDRIVE to the given config id', byType('hyperdrive').some((b) => b.name === 'HYPERDRIVE' && b.id === 'HDID'));
   ok('a: binds OC_KV with the CREATED namespace id injected', byType('kv_namespace').some((b) => b.name === 'OC_KV' && b.namespace_id === 'OCKVID'));

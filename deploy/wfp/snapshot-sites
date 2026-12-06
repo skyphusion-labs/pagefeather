@@ -1,3 +1,9 @@
 # The sites whose scheduled snapshot (#533) the freshness check reads, one name a line.
 # A site is listed only once its cron is live (site add, or site schedule), so a red here is a
-# real miss. The rollout adds them in order: a throwaway is never listed; then ggc-test; then ggc.
+# real miss. A throwaway is never listed. ggc is not listed: it is a kind a site (its data is in
+# the owner's MySQL), so it has no scheduled snapshot here (#1502); its only backups are the
+# database provider's own (Azure daily, 7 days, same provider, no geo copy: measured 2026-11-28).
+# Measured 2026-11-28: each site below had the cron `17 7 * * *` and a snapshot 15.8 h old.
+cf759a
+ggc-test
+wispress

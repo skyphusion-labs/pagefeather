@@ -104,7 +104,7 @@ jobs:
           # woocap shipped 615 files without it (run 43317524968). Store API 200 = WooCommerce is active.
           origin="$(sed -n 's/^SITE_ORIGIN=//p' "$f")"
           woo="$(sed -n 's/^WOO_ACTIVE=//p' "$f")"
-          code="$(curl -s -o /dev/null -m 60 -w '%{http_code}' "$origin/?rest_route=/wc/store/v1" || true)"
+          code="$(curl -q -s -o /dev/null -m 60 -w '%{http_code}' "$origin/?rest_route=/wc/store/v1" || true)"
           echo "store api on the live site: $code; WOO_ACTIVE=${woo:-unset}"
           case "$code" in
             200) [ "$woo" = 1 ] || { echo "::error::$WORKER has WooCommerce active (Store API 200) but $f does not set WOO_ACTIVE=1: the OPcache would ship without WooCommerce"; exit 1; } ;;

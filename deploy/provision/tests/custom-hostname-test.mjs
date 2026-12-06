@@ -83,5 +83,19 @@ const custWrites = (calls) => calls.filter((c) => c.url.includes(`/zones/${CUST}
   ok('updateSite writes the merged entry back', JSON.parse(put.body).customHostname === 'shop.customer.com');
 }
 
+// pagefeather#1782: updateSite on a stale KV read (GET 404 right after the entry was written) throws and writes nothing.
+{
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, method: init.method });
+    if (init.method === 'GET') return { ok: false, status: 404, text: async () => '{"success":false,"errors":[{"code":10009,"message":"key not found"}]}' };
+    return resp('{"success":true,"result":{}}');
+  };
+  let err = null;
+  try { await updateSite({ acct: 'A', token: 'T', fetchImpl }, { kvId: 'KV', hostname: 'fresh.workers.dev', patch: { database: 'D', tablePrefix: 'wp_x_' } }); } catch (e) { err = e; }
+  ok('updateSite throws when the entry cannot be read (stale KV 404)', err && /no readable entry/.test(err.message));
+  ok('updateSite does not PUT a partial entry after a 404 read', !calls.some((c) => c.method === 'PUT'));
+}
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

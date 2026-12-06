@@ -2,7 +2,8 @@
 """The only uploads a sample-store load may delete.
 
 A deploy/wfp site's media bucket is wp-wfp-<site>-media (deploy/wfp/lib.sh
-media_bucket). The Worker serves /wp-content/uploads/<path> from the key
+media_bucket); a deploy.sh site's is <site>-media (CLEAR_BUCKET_NAMING=deploy, set by
+load-sample-store.sh for SITE_SOURCE=deploy only). The Worker serves /wp-content/uploads/<path> from the key
 uploads/<path> (spikes/b2-wordpress/index.js serveUpload, php/r2-uploads.php).
 That prefix, in that bucket, is the only set of keys a clear may remove.
 
@@ -16,6 +17,7 @@ another site's prefix, or anything other than uploads/. vet exits 2 when a
 listed key could leave that prefix. wanted is the read-back rule: 0 when the
 fixture ships no media files, otherwise the dump's attachment count.
 """
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -34,11 +36,15 @@ def valid_site(site):
     return SITE_RE.match(site) is not None
 
 
-def media_bucket(site):
+def media_bucket(site, naming="wfp"):
+    """wfp: wp-wfp-<site>-media (deploy/wfp, the provisioner). deploy: <site>-media (deploy/terraform/main.tf, deploy.sh).
+    The loader names the naming from the source it was given; there is no other bucket name."""
+    if naming == "deploy":
+        return "%s-media" % site
     return "wp-wfp-%s-media" % site
 
 
-def refuse_reason(site, bucket, prefix):
+def refuse_reason(site, bucket, prefix, naming="wfp"):
     """None when a clear may list and delete. Else a short reason."""
     if prefix is None or prefix == "":
         return "empty prefix"
@@ -46,7 +52,9 @@ def refuse_reason(site, bucket, prefix):
         return "root prefix"
     if not valid_site(site):
         return "bad site name"
-    owned = media_bucket(site)
+    owned = media_bucket(site, naming)
+    if naming == "deploy" and BUCKET_RE.match(bucket or ""):
+        return "not this site's media bucket"  # a wp-wfp-<x>-media name is a wfp site's bucket, never a deploy.sh one
     if bucket != owned:
         m = BUCKET_RE.match(bucket or "")
         if m and m.group(1) != site:
@@ -101,7 +109,11 @@ def main(argv):
         site = argv[2] if len(argv) > 2 else ""
         bucket = argv[3] if len(argv) > 3 else ""
         prefix = argv[4] if len(argv) > 4 else ""
-        reason = refuse_reason(site, bucket, prefix)
+        naming = os.environ.get("CLEAR_BUCKET_NAMING", "wfp")
+        if naming not in ("wfp", "deploy"):
+            sys.stderr.write("refused: unknown bucket naming\n")
+            return 2
+        reason = refuse_reason(site, bucket, prefix, naming)
         if reason:
             sys.stderr.write("refused: %s\n" % reason)
             return 2

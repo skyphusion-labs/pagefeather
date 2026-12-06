@@ -95,7 +95,8 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   (not stuck at install.php), and returns the admin credential once. WooCommerce
   is NOT installed here; the site owner enables it inside the site.
 - `cli.mjs`: `add --kind wp <name>` or
-  `add --kind a <name> --hyperdrive <HYPERDRIVE_ID> --placement <aws|gcp|azure>:<region>|none [--hyperdrive-sql-mode <mode>]`
+  `add --kind a <name> --hyperdrive <HYPERDRIVE_ID> --placement <aws|gcp|azure>:<region>|none [--hyperdrive-sql-mode <mode>] [--token-file <new file>]`
+  (#1779: stdout is JSON with the install state and the admin URL, user and password, the password once; `--token-file` saves the site token, mode 600, to a NEW file, and the token is never printed; a failed install exits 1 and names the way to finish)
   (#1063: the core refuses an approach A upload with no placement field; `none` is an explicit null)
   (node), `remove <name> [--delete-data] [--no-entry]`, and `update <name> [--placement <region>]` (#782).
   Implements `add`, `hostname`, `remove` and `update`, for a SaaS-zone site only: with no
@@ -146,7 +147,16 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   same inputs as `cli.mjs add --kind a`. The Worker still builds modules,
   bindings, namespace, kv, zone and secrets. It reads the Hyperdrive config
   (MySQL, caching off) before mint. `plan: "free"` with `kind: "a"` is
-  **BLOCKED** (measured Fail: `docs/results.md` A Free 2026-11-05). Free
+  **BLOCKED** (measured Fail: `docs/results.md` A Free 2026-11-05).
+  **Provider (#1722):** the body may add `provider` (one of `planetscale`,
+  `azure`, `vultr`, `external`, the fixed set in `provider-caps.mjs`); the same
+  as `cli.mjs add --kind a --provider`. The Worker also reads the provider from
+  the Hyperdrive origin host (an exact `.connect.psdb.cloud` suffix on the
+  lower-case host is `planetscale`). A body provider that disagrees with the
+  host is a 400. The provider gives the sql_mode and the versions default, so a
+  PlanetScale Hyperdrive needs no `hyperdriveSqlMode` and no flag from the
+  caller; `cli.mjs add --kind a` does the same by reading the Hyperdrive config
+  (it now needs Hyperdrive Read, as the Worker does). Free
   single-site is `deploy/deploy.sh`, not this Worker. Path B (`/demo`) stays
   `wp` only. A live HTTP Path A measure row is not yet in `docs/results.md`
   (unmeasured until that deploy).

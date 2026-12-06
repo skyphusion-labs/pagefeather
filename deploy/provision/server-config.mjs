@@ -9,8 +9,10 @@
 // bundle in the Worker's own R2 bucket. The caller chooses a type and a name,
 // and picks an OWNED base domain from an allowlist; it configures nothing.
 import { SITE_NAME_RE, assertValidName, isCallerReservedName, genSecret } from './shared.mjs';
-import { bDosqlBindings, bDosqlResourceCreateOps, bDosqlSecrets, mediaBucketName, aBindings, ocKvNamespaceName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs } from './wp-site-config.mjs';
+import { bDosqlBindings, bDosqlResourceCreateOps, bDosqlSecrets, mediaBucketName, aBindings, ocKvNamespaceName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { cfFetch } from './cf.mjs';
+import { assertPackIndex, assertPackPath, assertPackBytes, packSet, remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
+import { sqlModeOk, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 
 // ---- 1. Caller auth (operator baseline) --------------------------------------
 // A shared operator secret in env.PROVISION_AUTH, sent as `Authorization:
@@ -159,10 +161,6 @@ function bundlePrefixFor(env, kind) {
   if (kind === 'a') return env.A_BUNDLE_PREFIX || 'bundles/a/current/';
   return env.C1_BUNDLE_PREFIX || 'bundles/c1/current/';
 }
-async function sha256HexBytes(bytes) {
-  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('');
-}
 async function loadBundle(env, kind) {
   if (!env.BUNDLES) throw new Error('the Worker is missing the BUNDLES R2 binding');
   const prefix = bundlePrefixFor(env, kind);
@@ -216,49 +214,17 @@ async function loadPackAssets(env, kind) {
   }
   let index;
   try { index = JSON.parse(await obj.text()); } catch { throw new Error('remote-packs-index.json is not JSON'); }
-  if (!index || index.schema !== 1 || !Array.isArray(index.files) || !index.files.length) {
-    throw new Error('remote-packs-index.json is not a pack index');
-  }
+  assertPackIndex(index);
   const files = [];
   for (const f of index.files) {
-    if (!f || typeof f.path !== 'string' || !f.path.startsWith('/_pf/') || f.path.includes('..')) {
-      throw new Error('remote-packs-index.json has a bad path');
-    }
+    assertPackPath(f);
     const got = await env.BUNDLES.get(prefix + 'assets' + f.path);
     if (!got) throw new Error(`missing pack ${f.path}`);
     const bytes = new Uint8Array(await got.arrayBuffer());
-    if (bytes.byteLength !== f.size) throw new Error(`${f.path}: size ${bytes.byteLength}, index says ${f.size}`);
-    const h = await sha256HexBytes(bytes);
-    if (h !== f.sha256) throw new Error(`${f.path}: sha256 does not match the pack index`);
+    await assertPackBytes(f, bytes);
     files.push({ path: f.path, bytes, hash: f.hash, kind: f.kind });
   }
-  return { buildId: index.buildId, opcache: index.opcache || null, site: index.site || null, files };
-}
-
-// Unset is on when the bundle carries packs. OPCACHE_REMOTE=0 and SITE_REMOTE=0 are the build's
-// knobs: a bundle that carries the index already imported it, and the zips are empty, so turning
-// either knob off here would answer 503. A bundle with no index renders nothing, the same as every
-// site before #1036, and the knobs do nothing.
-function remotePackConfig(env, packs) {
-  if (!packs) return { opcacheRemote: false, siteRemote: false, assets: null };
-  if (env.OPCACHE_REMOTE === '0' || env.SITE_REMOTE === '0') {
-    throw new BadRequest('this bundle carries remote packs, so OPCACHE_REMOTE and SITE_REMOTE cannot be turned off when the site is added. Only the build can opt out (OPCACHE_REMOTE=0 while the bundle is built).');
-  }
-  const siteRemote = packs.site != null;
-  const files = siteRemote ? packs.files : packs.files.filter((f) => f.kind !== 'site');
-  if (!files.length) return { opcacheRemote: false, siteRemote: false, assets: null };
-  return { opcacheRemote: true, siteRemote, assets: { files, runWorkerFirst: ['/_pf/*'] } };
-}
-
-function applyRemotePackBindings(bindings, remote) {
-  const next = [];
-  for (const b of bindings || []) {
-    if (b && b.type === 'plain_text' && (b.name === 'OPCACHE_REMOTE' || b.name === 'SITE_REMOTE')) continue;
-    next.push(b);
-  }
-  if (remote.opcacheRemote) next.push({ type: 'plain_text', name: 'OPCACHE_REMOTE', text: 'on' });
-  if (remote.siteRemote) next.push({ type: 'plain_text', name: 'SITE_REMOTE', text: 'on' });
-  return next;
+  return packSet(index, files);
 }
 
 // ---- 8. Build the full server-side cfg --------------------------------------
@@ -270,9 +236,9 @@ export const HYPERDRIVE_ID_RE = /^[0-9a-f]{32}$/;
 // ending in an underscore, at most 40 characters (several stores share a database).
 export const TABLE_PREFIX_RE = /^[A-Za-z0-9_]{1,39}_$/;
 
-export async function buildServerCfg(env, { kind, name, domain, demo = false, expiresAt, codeLock = false, hyperdriveId, tablePrefix, hyperdriveSqlMode, store = false, placementRegion, placement: placementOpt }) {
+export async function buildServerCfg(env, { kind, name, domain, demo = false, expiresAt, codeLock = false, hyperdriveId, tablePrefix, hyperdriveSqlMode, provider, store = false, placementRegion, placement: placementOpt }) {
   // #706: refuse a bad TTL or a bad WOO_ACTIVE before the bundle is read.
-  try { pageCacheProductTtl(pageCacheInputs(env, { store })); objectTimeInputs(env); aCacheInputs(env); dbQueryTimeoutInputs(env); }
+  try { pageCacheProductTtl(pageCacheInputs(env, { store })); objectTimeInputs(env); aCacheInputs(env); dbQueryTimeoutInputs(env); lazyArenaInputs(env); }
   catch (e) { throw new BadRequest(e.message); }
   // Kind 'a' (#431): checked before any IO, so a bad call loads no bundle.
   if (kind === 'a') {
@@ -281,7 +247,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
     if (demo) throw new Error('buildServerCfg: a demo site is kind wp only');
     // #1063: the database's region, so the Worker runs next to it. Optional here: the caller decides when it is
     // required (the site manager requires it for a NEW store). placement: null means none on purpose (CLI --placement none).
-    if (placementRegion !== undefined && !PLACEMENT_REGION_RE.test(String(placementRegion))) throw new BadRequest(`buildServerCfg: the placement region must be <aws|gcp|azure>:<region>, for example azure:westus2`);
+    if (placementRegion !== undefined && !PLACEMENT_REGION_RE.test(String(placementRegion))) throw new BadRequest(`buildServerCfg: the placement region must be <aws|gcp|azure>:<region>, for example aws:us-east-1`);
     if (placementOpt !== undefined && placementOpt !== null) {
       if (!placementOpt || placementOpt.mode !== 'targeted' || !PLACEMENT_REGION_RE.test(String(placementOpt.region || ''))) {
         throw new BadRequest('buildServerCfg: placement must be {mode:"targeted",region:"<aws|gcp|azure>:<region>"} or null');
@@ -300,7 +266,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
   };
   const finish = (cfg) => {
     cfg.attachRemotePacks = async () => {
-      const got = remotePackConfig(env, await loadPackAssets(env, kind));
+      const got = remotePackConfig(env, await loadPackAssets(env, kind), BadRequest);
       if (got.assets) cfg.assets = got.assets;
       cfg.resourceBindings = applyRemotePackBindings(cfg.resourceBindings, got);
     };
@@ -313,7 +279,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
     // async-email-queue descriptors provision their per-site backing resource on the
     // HOSTED provisioning path too. Without resourceCreateOps here, the OC_KV /
     // EMAIL_QUEUE bindings would deploy with no namespace / queue behind them.
-    const bdosqlOpts = { mediaBucket, siteOrigin: `https://${target.hostname}`, location: env.WFP_LOCATION || 'enam', cronIntervalMs: env.WFP_CRON_INTERVAL_MS, mailFrom: target.workersDev ? undefined : `wordpress@${domain}`, mailFromName: name, demo: demo === true, codeLock: codeLock === true, siteName: name, ...pageCacheInputs(env, { store }), ...objectTimeInputs(env), opcacheRemote: false, siteRemote: false };
+    const bdosqlOpts = { mediaBucket, siteOrigin: `https://${target.hostname}`, location: env.WFP_LOCATION || 'enam', cronIntervalMs: env.WFP_CRON_INTERVAL_MS, mailFrom: target.workersDev ? undefined : `wordpress@${domain}`, mailFromName: name, demo: demo === true, codeLock: codeLock === true, siteName: name, ...pageCacheInputs(env, { store }), ...objectTimeInputs(env), opcacheRemote: false, siteRemote: false, ...lazyArenaInputs(env) }; // #1611
     return finish({
       ...common, kind: 'wp', mainModule: env.WP_MAIN || 'index.js',
       hostname: target.hostname,
@@ -344,7 +310,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
       ...common, kind: 'a', mainModule: env.A_MAIN || 'index-a-lean.js',
       hostname: target.hostname,
       resourceBindings: aBindings({
-        mediaBucket, hyperdriveId, tablePrefix, hyperdriveSqlMode,
+        mediaBucket, hyperdriveId, tablePrefix, hyperdriveSqlMode, provider, // #1722
         siteOrigin: `https://${target.hostname}`,
         mailFrom: target.workersDev ? undefined : `wordpress@${domain}`, mailFromName: name,
         siteName: name,
@@ -353,6 +319,7 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
         ...aCacheInputs(env), // #296: the escape hatch for the two cache defaults
         opcacheRemote: false, siteRemote: false, // #1036: attachRemotePacks turns these on when the bundle carries packs
         ...dbQueryTimeoutInputs(env), // #1364
+        ...lazyArenaInputs(env), // hb1202 #1607: the opt-out of the arena default
       }),
       sqliteClasses: [],
       // #1063: explicit placement (including null) wins; else placementRegion from oneclick / older callers.
@@ -408,13 +375,13 @@ export function parseOperatorApproachA(body, name) {
     throw new BadRequest('kind a needs database (or hyperdriveId): a Hyperdrive config id (32 lower-case hex), the same as cli.mjs --hyperdrive');
   }
   if (body.placement === undefined || body.placement === null || body.placement === '') {
-    throw new BadRequest('kind a needs placement: <aws|gcp|azure>:<region> (for example azure:westus2), or none (#1063; same as cli.mjs --placement)');
+    throw new BadRequest('kind a needs placement: <aws|gcp|azure>:<region> (for example aws:us-east-1), or none (#1063; same as cli.mjs --placement)');
   }
   const rawPlacement = String(body.placement).trim().toLowerCase();
   let placement;
   if (rawPlacement === 'none') placement = null;
   else if (!PLACEMENT_REGION_RE.test(rawPlacement)) {
-    throw new BadRequest('placement must be <aws|gcp|azure>:<region> (for example azure:westus2) or none');
+    throw new BadRequest('placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
   } else placement = { mode: 'targeted', region: rawPlacement };
 
   let tablePrefix = typeof body.tablePrefix === 'string' ? body.tablePrefix : tablePrefixForName(name);
@@ -422,16 +389,25 @@ export function parseOperatorApproachA(body, name) {
 
   let hyperdriveSqlMode;
   if (body.hyperdriveSqlMode !== undefined && body.hyperdriveSqlMode !== null && body.hyperdriveSqlMode !== '') {
-    if (typeof body.hyperdriveSqlMode !== 'string' || !/^[A-Za-z_,]*$/.test(body.hyperdriveSqlMode)) {
-      throw new BadRequest('hyperdriveSqlMode must match [A-Za-z_,]*');
+    if (!sqlModeOk(body.hyperdriveSqlMode)) {
+      throw new BadRequest('hyperdriveSqlMode must be a comma list of allowed sql_mode names');
     }
     hyperdriveSqlMode = body.hyperdriveSqlMode;
+  }
+  // #1722: the provider is one of the fixed set (provider-caps.mjs), by name; anything else (a non-string, `__proto__`,
+  // `constructor`, a different case) is a 400 with a fixed text. It gives the mode and the versions default; the
+  // worker cross-checks it with the Hyperdrive origin host (resolveApproachAProvider).
+  let provider;
+  if (body.provider !== undefined && body.provider !== null && body.provider !== '') {
+    if (!providerCaps(body.provider)) throw new BadRequest(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
+    provider = body.provider;
   }
   const store = body.store === true;
   return {
     hyperdriveId,
     tablePrefix,
     placement,
+    ...(provider !== undefined ? { provider } : {}),
     ...(hyperdriveSqlMode !== undefined ? { hyperdriveSqlMode } : {}),
     store,
   };
@@ -467,6 +443,12 @@ export async function assertApproachAHyperdrive(ctx, hyperdriveId) {
     throw new BadRequest(`Hyperdrive config ${hyperdriveId} caches queries (caching.disabled is not true); turn caching off (#650, #431)`);
   }
   return { id: hyperdriveId, name: String(c.name || ''), host: String(o.host || ''), database: String(o.database || '') };
+}
+
+// #1722: the provider of a kind a site, from the body and the Hyperdrive origin host (assertApproachAHyperdrive's
+// `host`). A disagreement is a 400. The host is never put in the reply.
+export function resolveApproachAProvider(stated, host) {
+  try { return resolveProvider(stated, host); } catch (e) { throw new BadRequest(e.message); }
 }
 
 // ---- Path B (public demo) controls ------------------------------------------

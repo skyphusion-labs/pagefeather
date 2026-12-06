@@ -110,6 +110,8 @@ config_hash() { echo h-new; }
 search_on() { return 1; }
 bundle_size_check() { return 0; }
 wait_build() { return 0; }
+# psi1205 (#1723): the post-install check stand-in. It logs the origin and kind (never the token) and answers PC_RC.
+post_check() { echo "$1 $2 token-len=${#3}" >> "$T/pc.log"; return "${PC_RC:-0}"; }
 curl() { printf 200; }   # the front page check; the S3 calls run the real curl (a subprocess)
 record_build_inputs() { return 0; }
 # #558: the settings record and the live drop check (config-hash-test.sh covers them).
@@ -185,7 +187,22 @@ check "  it stores its artifact and prunes all but it and the build before it" "
 check "  another site's bucket is untouched" "$(keys | grep -c '^/c466-sitea-media/')" 1
 out=$(T2=$(mktemp -d "$T/g.XXXX"); python3 -I "$WFP/rollback_artifact.py" get ok-siteb-media dddddddddddd-wooprimed "$T2" >/dev/null && head -1 "$T2/index.js")
 check "  the stored artifact holds the tree that was deployed" "$out" "// current tree"
+check "#1723: site add runs the post-install check before it says done, and fails the add on a red one" "$(awk '/post_check "https:\/\/\$\(site_host/ {a=NR} /site add \$s: done,/ {d=NR} END {print (a > 0 && d > a) ? "ordered" : "not"}' "$SITE"):$(grep -c 'ADDED, but the post-install check FAILED' "$SITE")" "ordered:1"
 check "site add stores the artifact of the build it deployed" "$(grep -c '^  write_rollback_artifact "$(media_bucket "$s")"' "$SITE")" 1
+# psi1205 (#1723): a good update ends with the post-install check, handed the origin, the kind and the token; a red check
+# fails the update (the new build stays live) and says so; the check is not run on a failed update.
+: > "$T/pc.log"
+run_update aaaaaaaaaaaa-wooprimed BKT=ok
+check "#1723: a good update runs the post-install check once, with the origin and the kind, and the token" "$(cat "$T/pc.log")" "https://127.0.0.1:9 b-dosql token-len=18"
+check "#1723: the token is not in the update's output" "$(grep -c SECRET-SPIKE-TOKEN "$T/out")" 0
+: > "$T/pc.log"
+run_update aaaaaaaaaaaa-wooprimed BKT=ok PC_RC=1
+check "#1723: a red post-install check fails the update" "$(grep -c '^rc=1$' "$T/out")" 1
+check "  and the log says UPDATED, but the check FAILED" "$(grep -c 'UPDATED, but the post-install check FAILED' "$T/out")" 1
+check "  and no rollback ran for it" "$(grep -c 'ROLLING BACK' "$T/out")" 0
+: > "$T/pc.log"
+run_update "$LIVE_B" FORCE_FAIL=verify BKT=ctl
+check "#1723: a failed update does not run the post-install check" "$(wc -c < "$T/pc.log" | tr -d ' ')" 0
 # #515: the rollback's data restore FAILS. The update exits 3 (not 1), marks the entry, and prints
 # the recovery; the next update refuses before it changes anything; site restore clears the hold.
 rm -f "$T/hold" "$T/tfr.log"; : > "$T/snap.log"

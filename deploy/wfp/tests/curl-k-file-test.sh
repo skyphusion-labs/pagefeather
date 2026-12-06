@@ -57,7 +57,7 @@ if [ -z "$PORT" ]; then
   printf '%s\n' "$fails failing case(s)"
   exit "$fails"
 fi
-for _ in $(seq 1 50); do curl -s -o /dev/null -m 1 "http://127.0.0.1:$PORT/ready" && break; sleep 0.05; done
+for _ in $(seq 1 50); do curl -q -s -o /dev/null -m 1 "http://127.0.0.1:$PORT/ready" && break; sleep 0.05; done
 
 mkdir -p "$T/tmp"
 cat > "$T/ok.sh" << EOF

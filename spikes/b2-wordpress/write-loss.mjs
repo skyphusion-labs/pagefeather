@@ -12,7 +12,7 @@ import { isConnectionFault, isWriteSql } from './mysql-fault.mjs'; // #1178
 // written first survived, the one written after did not). So the state may be partly saved, and a
 // blind retry can repeat what was saved (a second order). The answer is therefore a 500 that says
 // so, with no Retry-After and no Set-Cookie: never a 503 "try again", never PHP's own answer.
-import { MEMORY_RESET } from './object-error.mjs';
+import { MEMORY_RESET, classifyObjectError } from './object-error.mjs';
 
 /** How many of a run's statement failures are the isolate memory reset. */
 export function resetFailures(failures) {
@@ -33,6 +33,32 @@ export const ROLLED_BACK_MESSAGE = 'The request did not complete. Nothing was sa
 function lossKindHeaders(kind) {
 	if (kind === 'internal') return { 'x-platform-error': 'internal' };
 	return { 'x-isolate-reset': kind === 'storage' ? 'storage' : 'memory' };
+}
+/**
+ * #1617: the kind of a write-loss the OBJECT answered, read from the markers the object put on it (lossKindHeaders): a memory
+ * or storage reset carries x-isolate-reset; an internal-kind loss (run ended, frame-close, request killed) carries
+ * x-platform-error: internal and no x-isolate-reset. Anything unmarked is internal: the front Worker never invents a memory reset.
+ * @param {{ get(name: string): string | null }} headers
+ */
+export function lossKindOf(headers) {
+	const reset = headers.get('x-isolate-reset');
+	if (reset === 'storage') return 'storage';
+	if (reset === 'memory') return 'memory';
+	return 'internal';
+}
+/**
+ * #1631 (RV-1622 N1): whether the front Worker asks the new isolate if the object's answer was rolled back (#352) and may then
+ * rewrite it as "Nothing was saved. You can try again". That is only for a 500 write-loss answer the object left open. A refused
+ * write or read (x-sql-refused, #1579, #836) is the object's own final answer: the same statement is refused again, so a retry
+ * label is wrong and the header is dropped by the rewrite. It passes through unchanged.
+ * @param {number} status
+ * @param {{ get(name: string): string | null }} headers
+ */
+export function frontProbesAnswer(status, headers) {
+	const wl = headers.get('x-write-loss');
+	if (status !== 500 || !wl || wl === 'rolled-back') return false;
+	if (headers.get('x-sql-refused')) return false;
+	return true;
 }
 /** The #352 answer when the frame is proven rolled back: still a 500, never a 302 with half a save. */
 export function rolledBackResponse(json = false, kind = 'memory', undone = 0) {
@@ -57,7 +83,7 @@ export function rolledBackResponse(json = false, kind = 'memory', undone = 0) {
  * message is deterministic: a retry loop is worse than WordPress's own handling, and the log line names its class.
  */
 // #1178: the lean bridge's connection faults (socket closed mid-packet, connection lost or reset) belong here too.
-export const PLATFORM_FAILURE = /socket closed|mid-packet|connection (?:lost|reset|closed|refused)|ECONNRESET|EPIPE|broken pipe|lost earlier in this run|exceeded its memory limit|SQLITE_BUSY|database is locked|SQLITE_NOMEM|out of memory|SQLITE_FULL|database or disk is full|SQLITE_IOERR|disk I\/O error|timed out|timeout|network connection lost|overloaded|no reply from the Worker|storage (?:reset|limit)/i;
+export const PLATFORM_FAILURE = /socket closed|mid-packet|connection (?:lost|reset|closed|refused)|ECONNRESET|EPIPE|broken pipe|lost earlier in this run|exceeded its memory limit|SQLITE_BUSY|database is locked|SQLITE_NOMEM|out of memory|SQLITE_FULL|database or disk is full|SQLITE_IOERR|disk I\/O error|timed out|timeout|network connection lost|overloaded|no reply from the Worker|storage (?:reset|limit)|Durable Object storage caused object to be reset|^internal error; reference = [a-z0-9]+|reset because its code was updated/i;
 /**
  * #1178: a write that failed on a CONNECTION fault may have been applied (the packet can reach MySQL before the socket
  * dies), so the answer must say "check before you try again", never "nothing was saved". A write MySQL refused was not.
@@ -69,8 +95,21 @@ export function writeOutcomeUnknown(failures) {
 /** The statements of a run that failed by the platform's hand (the reset among them). */
 export function platformFailures(failures) {
 	let n = 0;
-	for (const f of failures || []) if (f && PLATFORM_FAILURE.test(String(f.error || ''))) n++;
+	for (const f of failures || []) if (f && isPlatformFailure(f)) n++;
 	return n;
+}
+/**
+ * bd1201 (#1578): the classifier FAILS CLOSED for the storage layer. The platform's own texts are named (PLATFORM_FAILURE,
+ * which now holds the #398 storage reset, the #976 internal error and the code-updated reset, the three the front Worker
+ * already knew). A failure raised by the object's SQL storage (src 'storage') is DETERMINISTIC only when SQLite names a
+ * statement error (DETERMINISTIC_FAILURE); any other text is a platform fault nobody has classed, and the request fails
+ * instead of answering PHP's 2xx. A failure PHP reported itself (a dialect miss, src unset) keeps wpdb's path.
+ */
+export const DETERMINISTIC_FAILURE = /SQLITE_(?:ERROR|CONSTRAINT\w*|MISMATCH|RANGE|TOOBIG|MISUSE|AUTH|NOTFOUND|FORMAT|SCHEMA|NOTADB)|no such (?:table|column|function|index|collation|savepoint)|syntax error|incomplete input|ambiguous column|has no column|datatype mismatch|(?:UNIQUE|NOT NULL|FOREIGN KEY|CHECK|PRIMARY KEY) constraint|already exists|duplicate column|too many (?:terms|columns|SQL variables)|pattern too complex|Expression tree is too large|parser stack overflow|string or blob too big|injected statement failure|SAVEPOINT .{0,80} does not exist|no such savepoint|no transaction is active|cannot (?:start|commit|rollback) a transaction|Wrong number of parameter bindings|SQL code did not contain a statement|only the last statement can have parameters/i;
+export function isPlatformFailure(f) {
+	const e = String((f && f.error) || '');
+	if (PLATFORM_FAILURE.test(e)) return true;
+	return Boolean(f && f.src === 'storage') && !DETERMINISTIC_FAILURE.test(e);
 }
 /**
  * #795: the answer to a request in which a SQL statement failed by the PLATFORM's hand, other than the isolate memory reset
@@ -143,6 +182,15 @@ export function refusedReadResponse(kind, json = false, wrote = false) {
 	const body = json ? JSON.stringify({ code: SQL_REFUSED_CODE, message, data: { status: 500, refused: String(kind) } }) : message + '\n';
 	return { status: 500, headers, body };
 }
+/** bd1201 (#1579): the first refusal among the run's failed WRITES (not SELECT or WITH), or null. Reads keep #836's own path. */
+export function writeRefusal(failures) {
+	for (const f of failures || []) {
+		if (!f || /^\s*(SELECT|WITH)\b/i.test(String(f.sql || ''))) continue;
+		const kind = sqlRefusal(f.error);
+		if (kind) return kind;
+	}
+	return null;
+}
 /** Whether a /_frame answer PROVES the request kept nothing: rolled back, and no commit point passed. */
 export function frameProvesRollback(frame) {
 	return !!(frame && frame.state === 'rolled-back' && Number(frame.points) === 0);
@@ -206,6 +254,7 @@ export function heldRequestMail(pending, lostWrites, req = {}) {
 		m: 'email-held',
 		where: 'request',
 		lostWrites: Number(lostWrites),
+		...(req.why ? { why: String(req.why).slice(0, 40) } : {}), // #1633: why a request with no counted write loss is held
 		method: req.method || null,
 		path: req.path || null,
 		subject: String((e && e.subject) || '').slice(0, 80),
@@ -215,27 +264,93 @@ export function heldRequestMail(pending, lostWrites, req = {}) {
 }
 
 /**
- * The verb and the table of a SQL statement, for a log line: never its values. A store's statements
- * can hold an email or an address, and Workers Logs is not a data store. "OTHER" when it is not one
- * of the verbs below (the binary form, an empty string).
+ * The statements that failed in a request, for the write-loss event (#1619): the verb and the table
+ * (sqlShape, never a value) and the error CLASS (memory, storage, internal, overloaded, or other), never the
+ * error text, which can carry a value. At most max entries, so one event stays small; the caller logs the
+ * full count beside it.
+ */
+export function failedStatements(failures, max = 8) {
+	const out = [];
+	for (const f of failures || []) {
+		if (out.length >= max) break;
+		out.push({ s: sqlShape(f && f.sql), c: classifyObjectError({ message: String((f && f.error) || '') }) || 'other' });
+	}
+	return out;
+}
+
+// The SQL text a log shape ever looks at (#1619, ernst RV-1620 r2 finding 3): every noteFailure already slices to 400, this makes the
+// bound local, so a huge statement costs nothing after a memory failure.
+const SHAPE_MAX = 400;
+// The site's real table names (lowercase), from a provider the Worker registers (sqlite_master on b-dosql, read once and cached).
+// No provider, or no names yet: no table can be named, so a shape is "VERB ?".
+let tableProvider = () => null;
+export function setShapeTables(provider) { tableProvider = typeof provider === 'function' ? provider : () => null; }
+
+/**
+ * The tokens of the first SHAPE_MAX characters, with every VALUE gone: string literals, comments and numbers are dropped.
+ * Returns [{ t: 'w'|'i'|'q'|'p', v }]: a word, a backtick name, a double-quoted run, a punctuation char. A value can still
+ * land in a 'w', 'i' or 'q' token when the dialect reads a quote differently than this scanner does; that is harmless
+ * only because sqlShape trusts such a token as a table NAME solely when it is one of the site's real table names.
+ */
+function sqlTokens(s) {
+	const out = [];
+	for (let i = 0; i < s.length; ) {
+		const c = s[i];
+		if (/\s/.test(c)) { i++; continue; }
+		if (c === '-' && s[i + 1] === '-') { const e = s.indexOf('\n', i); i = e < 0 ? s.length : e + 1; continue; }
+		if (c === '#') { const e = s.indexOf('\n', i); i = e < 0 ? s.length : e + 1; continue; }
+		if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); i = e < 0 ? s.length : e + 2; continue; }
+		if (c === "'" || c === '"' || c === '`') {
+			let j = i + 1;
+			while (j < s.length) {
+				if (s[j] === '\\' && c !== '`') { j += 2; continue; }
+				if (s[j] === c) { if (s[j + 1] === c) { j += 2; continue; } break; }
+				j++;
+			}
+			out.push({ t: c === '`' ? 'i' : c === '"' ? 'q' : 's', v: c === "'" ? '' : s.slice(i + 1, j) });
+			i = j + 1;
+			continue;
+		}
+		if (/[A-Za-z_$]/.test(c)) { let j = i + 1; while (j < s.length && /[A-Za-z0-9_$]/.test(s[j])) j++; out.push({ t: 'w', v: s.slice(i, j) }); i = j; continue; }
+		if (/[0-9]/.test(c)) { let j = i + 1; while (j < s.length && /[A-Za-z0-9_.]/.test(s[j])) j++; out.push({ t: 'n', v: '' }); i = j; continue; }
+		out.push({ t: 'p', v: c });
+		i++;
+	}
+	return out;
+}
+/**
+ * The verb and the table of a SQL statement, for a log line: never its values. It FAILS CLOSED: the table is named only
+ * when (1) the keyword that introduces it (FROM, INTO, UPDATE) stands at parenthesis depth 0, (2) the next token is a
+ * name (a word, a backtick name or a double-quoted name, with an optional db. prefix), and (3) that name is one of the
+ * site's real table names (setShapeTables). Anything else is "VERB ?", so no value can become the table unless a table
+ * has that name, and the text printed is the table's own spelling from the list, never the token. A statement that
+ * the two dialects read differently (a backslash before a quote, a -- with no space after it) is "VERB ?" too.
+ * "OTHER" when the verb is not SELECT, INSERT, UPDATE, DELETE or REPLACE (the binary form, an empty string).
  */
 export function sqlShape(sql) {
-	const m = /^\s*(SELECT|INSERT|UPDATE|DELETE|REPLACE)\b[\s\S]*?\b(?:FROM|INTO|UPDATE)?\s*`?([A-Za-z0-9_]+)`?/i.exec(String(sql || ''));
-	if (!m) return 'OTHER';
-	const verb = m[1].toUpperCase();
-	let table = m[2];
-	if (verb === 'SELECT') {
-		const f = /\bFROM\s+`?([A-Za-z0-9_]+)`?/i.exec(String(sql));
-		table = f ? f[1] : '?';
-	} else if (verb === 'INSERT' || verb === 'REPLACE') {
-		const i = /\bINTO\s+`?([A-Za-z0-9_]+)`?/i.exec(String(sql));
-		table = i ? i[1] : table;
-	} else if (verb === 'DELETE') {
-		const f = /\bFROM\s+`?([A-Za-z0-9_]+)`?/i.exec(String(sql));
-		table = f ? f[1] : table;
-	} else if (verb === 'UPDATE') {
-		const u = /^\s*UPDATE\s+`?([A-Za-z0-9_]+)`?/i.exec(String(sql));
-		table = u ? u[1] : table;
+	const text = String(sql || '').slice(0, SHAPE_MAX);
+	const tok = sqlTokens(text);
+	const first = tok[0];
+	if (!first || first.t !== 'w') return 'OTHER';
+	const verb = first.v.toUpperCase();
+	if (!['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'REPLACE'].includes(verb)) return 'OTHER';
+	if (/\\['"]/.test(text) || /--[^\s]/.test(text)) return verb + ' ?';
+	let names = null;
+	try { names = tableProvider(); } catch { names = null; }
+	if (!names || typeof names.get !== 'function') return verb + ' ?';
+	const key = verb === 'UPDATE' ? 'UPDATE' : verb === 'INSERT' || verb === 'REPLACE' ? 'INTO' : 'FROM';
+	let depth = 0;
+	for (let k = 0; k < tok.length; k++) {
+		const t = tok[k];
+		if (t.t === 'p' && t.v === '(') depth++;
+		else if (t.t === 'p' && t.v === ')') depth = Math.max(0, depth - 1);
+		else if (depth === 0 && t.t === 'w' && t.v.toUpperCase() === key) {
+			let n = tok[k + 1];
+			if (n && tok[k + 2] && tok[k + 2].t === 'p' && tok[k + 2].v === '.' && tok[k + 3]) n = tok[k + 3];
+			if (!n || (n.t !== 'w' && n.t !== 'i' && n.t !== 'q')) continue;
+			const real = names.get(String(n.v).toLowerCase());
+			if (real) return verb + ' ' + real;
+		}
 	}
-	return verb + ' ' + table;
+	return verb + ' ?';
 }

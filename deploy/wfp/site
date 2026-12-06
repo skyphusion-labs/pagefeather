@@ -3,6 +3,10 @@
 #   CLOUDFLARE_API_TOKEN=... deploy/wfp/site add <name>
 #   CLOUDFLARE_API_TOKEN=... KIND=a PLACEMENT=<cloud:region> MYSQL_HOST=... MYSQL_DATABASE=... MYSQL_USER=... \
 #     MYSQL_PASSWORD=... [MYSQL_PORT=3306] deploy/wfp/site add <name>     (#1319: approach A, deploy/wfp/kind-a.sh)
+#   CLOUDFLARE_API_TOKEN=... KIND=a ONBOARD_ENV=<deploy/onboard --out file> deploy/wfp/site add <name>
+#     (psi1205, #1745: PLACEMENT is read from the file when unset, and ACCOUNT_ID is derived from the token when it sees one account)
+#     (#1721: ADOPTS the Hyperdrive config deploy/onboard made; no MYSQL_USER or MYSQL_PASSWORD; HYPERDRIVE_ID=<id> instead of the
+#     file works too; HYPERDRIVE_PROVIDER, HYPERDRIVE_SQL_MODE and OBJECT_CACHE_VERSIONS are derived from the provider and recorded)
 #   CLOUDFLARE_API_TOKEN=... deploy/wfp/site remove <name>
 #   CLOUDFLARE_API_TOKEN=... deploy/wfp/site update <name>    (or: update --all)
 #     (DROP_SETTINGS=<names> drops recorded per-site settings on purpose, #558)
@@ -21,6 +25,19 @@
 # workspace gone. Neither reads or writes another site's resources:
 # isolation.sh proves it live with snapshots of the other sites.
 set -euo pipefail
+# psi1205 (#1745): the account is derived when it is not given: the token sees exactly one account (deploy/onboard/derive.mjs).
+# ACCOUNT_ID, or CLOUDFLARE_ACCOUNT_ID (the name onboard uses), wins. More than one account stops here and lists them; none
+# or a failed call falls through to need_account's own message. DERIVE_CF_API is a test seam.
+if [ -z "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then ACCOUNT_ID=$CLOUDFLARE_ACCOUNT_ID; fi
+if [ -z "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  derive_rc=0
+  derived_account=$(node "$(dirname "$0")/../onboard/derive-cli.mjs" account) || derive_rc=$?
+  case "$derive_rc" in
+    0) ACCOUNT_ID=$derived_account; echo "derived: ACCOUNT_ID=$ACCOUNT_ID (the only account this token sees)" ;;
+    2) exit 2 ;;
+  esac
+fi
+export ACCOUNT_ID
 . "$(dirname "$0")/lib.sh"
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
@@ -29,6 +46,8 @@ if [ "$cmd" = list ]; then list_sites; exit 0; fi
 case "$cmd" in add|remove|update|import|restore|schedule) ;; *) echo "usage: site add|remove|update|import|restore|schedule <name> | site update --all | site list" >&2; exit 2 ;; esac
 # #1385: site update needs Python 3.11+ (tomllib in the rollback); refused before anything else.
 if [ "$cmd" = update ]; then python_floor_check || exit 2; fi
+# #1670 M1: BUILD=0 with --all is refused here, before shared init and before the first site.
+if [ "$cmd" = update ]; then build0_all_check "$s" || exit 2; fi
 # #639, #693: OBSERVABILITY=full on a live site (deploy/live-sites/<name>.env or
 # deploy/wfp/live-sites/<name>) is refused before shared init, the build, or any
 # upload. 1 and unset are unchanged. update --all checks each site in update_one.
@@ -47,6 +66,16 @@ has_ws() { list_sites | grep -qx "$1"; }
 # render-conf.sh reads Terraform outputs by this name (site.sh defines the same one).
 # A kind a update uses it for the recorded Hyperdrive id and the object cache id.
 out() { tfr site output -raw "$1"; }
+# psi1205 (pagefeather#1723): the post-install check, deploy/doctor --check (operator x-d1-failures, a guest cache HIT on the
+# second GET, /_ocversions). post_check <origin> <kind a|b-dosql> <token>. The token goes to the check in ONE environment
+# variable of that one process, never an argument. POST_CHECK=0 skips it, says so, and is the only way to.
+post_check() {
+  local woo=""
+  if [ "${POST_CHECK:-1}" = 0 ]; then echo "site ${s:-}: the post-install check is SKIPPED (POST_CHECK=0)"; return 0; fi
+  # No case inside a $( ): bash 3.2 (macOS /bin/bash, this shebang) ends the $( at the ) of the first case pattern.
+  if [ "${WOO_ACTIVE:-}" = 0 ] || [ "${WOO_ACTIVE:-}" = 1 ]; then woo=$WOO_ACTIVE; fi
+  SPIKE_TOKEN=$3 CHECK_KIND=$2 WOO_ACTIVE=$woo OBJECT_CACHE_VERSIONS="${OBJECT_CACHE_VERSIONS:-1}" "$ROOT/deploy/doctor" --check "$1"
+}
 # The operator's PLACEMENT, before a kind a update assigns PLACEMENT for one site (#1502).
 WFP_PLACEMENT_RUN=${PLACEMENT-}
 # The operator's MySQL host and port, before one kind a update assigns them (#1502).
@@ -94,6 +123,7 @@ update_one_inner() {
   local SITE_KIND=b-dosql
   if [ "${REC_KIND:-b-dosql}" = a ]; then
     SITE_KIND=a
+    hd_find "$s" >/dev/null || return 1  # two configs of the site's name: refused before any change
   fi
   local ORIGIN="https://$REC_HOST"
   echo "site $s: hostname $REC_HOST, custom domain $REC_CD (recorded or computed by lib.sh site_vars)"
@@ -122,7 +152,7 @@ update_one_inner() {
   # empty, and empty denies every host, so remember which one this run is first.
   local http_allow_mode=env
   if [ "${HTTP_ALLOW_HOSTS+x}" = x ]; then http_allow_mode=set; else http_allow_mode=unset; fi
-  local -x PHP_INI="${PHP_INI:-}" LAZY_CACHE_MB="${LAZY_CACHE_MB:-}" LAZY_ARENA="${LAZY_ARENA:-}" LAZY_ARENA_MB="${LAZY_ARENA_MB:-}" PHP_RECYCLE="${PHP_RECYCLE:-}" RECYCLE_WASM_MIB="${RECYCLE_WASM_MIB:-}" PHP_MEMORY_REUSE="${PHP_MEMORY_REUSE:-}" BOOT_GATE="${BOOT_GATE:-}" CRON_INTERVAL_MS="${CRON_INTERVAL_MS:-}" TURNSTILE_SITEKEY="${TURNSTILE_SITEKEY:-}" TURNSTILE_WOO="${TURNSTILE_WOO:-}" TURNSTILE_LOGIN="${TURNSTILE_LOGIN:-}" TURNSTILE_COMMENTS="${TURNSTILE_COMMENTS:-}" TURNSTILE_REGISTER="${TURNSTILE_REGISTER:-}" TURNSTILE_WOO_REGISTER="${TURNSTILE_WOO_REGISTER:-}" TURNSTILE_LOSTPASSWORD="${TURNSTILE_LOSTPASSWORD:-}" MAIL_FROM="${MAIL_FROM:-}" MAIL_FROM_NAME="${MAIL_FROM_NAME:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" PHP_LOCATION="${PHP_LOCATION:-}" WP_VECTORIZE_SEARCH="${WP_VECTORIZE_SEARCH:-}" OPCACHE_SPLIT="${OPCACHE_SPLIT:-}" OPCACHE_REMOTE="${OPCACHE_REMOTE:-}" SITE_REMOTE="${SITE_REMOTE:-}" REMOTE_FETCH_CAP="${REMOTE_FETCH_CAP:-}" REMOTE_HOLD_KIB="${REMOTE_HOLD_KIB:-}" SITE_FETCH_CAP="${SITE_FETCH_CAP:-}" SITE_HOLD_KIB="${SITE_HOLD_KIB:-}" SITE_RETRY_MS="${SITE_RETRY_MS:-}" REQUEST_FRAMES="${REQUEST_FRAMES:-}" WOO_EXTRAS="${WOO_EXTRAS:-}" OBJECT_CALL_DEADLINE_S="${OBJECT_CALL_DEADLINE_S:-}" OBJECT_START_BY_S="${OBJECT_START_BY_S:-}" OBJECT_DISCONNECT_SHED="${OBJECT_DISCONNECT_SHED:-}" PDF_INVOICE="${PDF_INVOICE:-}" PAGE_CACHE_TTL="${PAGE_CACHE_TTL:-}" PAGE_CACHE_PRODUCT_TTL="${PAGE_CACHE_PRODUCT_TTL:-}" HTTP_ALLOW_HOSTS="${HTTP_ALLOW_HOSTS:-}" OBSERVABILITY="${OBSERVABILITY:-}" SITE_TITLE="${SITE_TITLE:-}" DB_QUERY_TIMEOUT_MS="${DB_QUERY_TIMEOUT_MS:-}" DEMO_LOCK="${DEMO_LOCK:-}"
+  local -x PHP_INI="${PHP_INI:-}" LAZY_CACHE_MB="${LAZY_CACHE_MB:-}" LAZY_ARENA="${LAZY_ARENA:-}" LAZY_ARENA_MB="${LAZY_ARENA_MB:-}" PHP_RECYCLE="${PHP_RECYCLE:-}" RECYCLE_WASM_MIB="${RECYCLE_WASM_MIB:-}" PHP_MEMORY_REUSE="${PHP_MEMORY_REUSE:-}" BOOT_GATE="${BOOT_GATE:-}" CRON_INTERVAL_MS="${CRON_INTERVAL_MS:-}" TURNSTILE_SITEKEY="${TURNSTILE_SITEKEY:-}" TURNSTILE_WOO="${TURNSTILE_WOO:-}" TURNSTILE_LOGIN="${TURNSTILE_LOGIN:-}" TURNSTILE_COMMENTS="${TURNSTILE_COMMENTS:-}" TURNSTILE_REGISTER="${TURNSTILE_REGISTER:-}" TURNSTILE_WOO_REGISTER="${TURNSTILE_WOO_REGISTER:-}" TURNSTILE_LOSTPASSWORD="${TURNSTILE_LOSTPASSWORD:-}" MAIL_FROM="${MAIL_FROM:-}" MAIL_FROM_NAME="${MAIL_FROM_NAME:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" PHP_LOCATION="${PHP_LOCATION:-}" WP_VECTORIZE_SEARCH="${WP_VECTORIZE_SEARCH:-}" OPCACHE_SPLIT="${OPCACHE_SPLIT:-}" OPCACHE_REMOTE="${OPCACHE_REMOTE:-}" SITE_REMOTE="${SITE_REMOTE:-}" REMOTE_FETCH_CAP="${REMOTE_FETCH_CAP:-}" REMOTE_HOLD_KIB="${REMOTE_HOLD_KIB:-}" SITE_FETCH_CAP="${SITE_FETCH_CAP:-}" SITE_HOLD_KIB="${SITE_HOLD_KIB:-}" SITE_RETRY_MS="${SITE_RETRY_MS:-}" REQUEST_FRAMES="${REQUEST_FRAMES:-}" WOO_EXTRAS="${WOO_EXTRAS:-}" OBJECT_CALL_DEADLINE_S="${OBJECT_CALL_DEADLINE_S:-}" OBJECT_START_BY_S="${OBJECT_START_BY_S:-}" OBJECT_DISCONNECT_SHED="${OBJECT_DISCONNECT_SHED:-}" PDF_INVOICE="${PDF_INVOICE:-}" PAGE_CACHE_TTL="${PAGE_CACHE_TTL:-}" PAGE_CACHE_PRODUCT_TTL="${PAGE_CACHE_PRODUCT_TTL:-}" HTTP_ALLOW_HOSTS="${HTTP_ALLOW_HOSTS:-}" OBSERVABILITY="${OBSERVABILITY:-}" SITE_TITLE="${SITE_TITLE:-}" DB_QUERY_TIMEOUT_MS="${DB_QUERY_TIMEOUT_MS:-}" DEMO_LOCK="${DEMO_LOCK:-}" HYPERDRIVE_SQL_MODE="${HYPERDRIVE_SQL_MODE:-}" OBJECT_CACHE_VERSIONS="${OBJECT_CACHE_VERSIONS:-}" HYPERDRIVE_PROVIDER="${HYPERDRIVE_PROVIDER:-}"
   local SETTINGS_RECORDED=0
   echo "site $s: the recorded settings"
   keep_settings "$bucket" "$WDIR" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
@@ -143,6 +173,12 @@ update_one_inner() {
     local -x MYSQL_HOST="${WFP_MYSQL_HOST_RUN-}" MYSQL_PORT="${WFP_MYSQL_PORT_RUN-}"
     kind_a_placement "$s" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   fi
+  # #1721: the recorded provider settings are input. HYPERDRIVE_PROVIDER (recorded, or this run's) derives the mode and
+  # the versions default for what is still unset; every value passes the one allowlist (provider-caps.mjs). Both
+  # render-conf.sh and the recorder check again at the line that writes the value.
+  # #1794: a record with no provider (or no record) re-derives it from the recorded Hyperdrive config's host.
+  a_provider_recover || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
+  provider_apply "$SITE_KIND" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   # #764: the RECORDED inputs can carry conformance content too: checked again on them, before the snapshot,
   # the build and the upload. #1002: after keep_settings, so the gate reads the settings this upload renders
   # (the recorded Turnstile values merged with this run's), not this run's environment alone.
@@ -162,6 +198,8 @@ update_one_inner() {
   echo "site $s: the live Store API answers $code; this build primes WooCommerce: $woo; content inputs: $(content_inputs_set)"
   update_inputs_check "${rollback:-}" "$code" "$woo" "$(content_inputs_set)" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
   tree_clean_check || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
+  # #1669: BUILD=0 deploys the build staged in $APP/build, as site add does; unset or 1 rebuilds. Refused before any change.
+  if [ "${BUILD-}" = 0 ]; then staged_build_check "$SITE_KIND" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }; fi
   [ "${COUNT_ROWS:-0}" = 1 ] && echo "site $s: rows before: $(row_count "$ORIGIN" "$TOK")"
   # #1502: kind a has no SQLite snapshot. The database is the owner's MySQL.
   if [ "$SITE_KIND" = a ]; then
@@ -193,12 +231,16 @@ update_one_inner() {
     echo "site $s: NO code rollback artifact: $why. If this update fails, the data is restored but the code is not." >&2
     fi
   fi
-  echo "site $s: rebuild from the current tree"
   # Stop on a failed build, before any upload (#464): set -e is off here.
   # #1502: kind a rebuilds approach A (build_a). b-dosql stays on build_dosql.
-  if [ "$SITE_KIND" = a ]; then
+  # #1669: BUILD=0 builds nothing (the staged build was checked above).
+  if [ "${BUILD-}" = 0 ]; then
+    echo "site $s: BUILD=0: the staged build is deployed in place; nothing is rebuilt"
+  elif [ "$SITE_KIND" = a ]; then
+    echo "site $s: rebuild from the current tree"
     build_a || { echo "site $s: the build failed; nothing was uploaded" >&2; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   else
+  echo "site $s: rebuild from the current tree"
   build_dosql || { echo "site $s: the build failed; nothing was uploaded" >&2; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }
   fi
   new=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true)
@@ -257,7 +299,7 @@ update_one_inner() {
   else
     wait_build "$ORIGIN" "$TOK" "$new" || ok=0
   fi
-  [ "$ok" = 1 ] && { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 60 "$ORIGIN/?nocache=$RANDOM")" = 200 ] || { echo "site $s: the site did not answer 200 after the update" >&2; ok=0; }; }
+  [ "$ok" = 1 ] && { [ "$(curl -q -s -o /dev/null -w '%{http_code}' -m 60 "$ORIGIN/?nocache=$RANDOM")" = 200 ] || { echo "site $s: the site did not answer 200 after the update" >&2; ok=0; }; }
   # A test hook (issue #35 slice 5): force the verify to fail, to exercise the
   # rollback path against an otherwise-good new build. Off unless FORCE_FAIL=verify.
   [ "${FORCE_FAIL:-}" = verify ] && { echo "site $s: FORCE_FAIL=verify, forcing a verify failure to exercise the rollback" >&2; ok=0; }
@@ -266,11 +308,17 @@ update_one_inner() {
     [ "${COUNT_ROWS:-0}" = 1 ] && echo "site $s: rows after (updated): $(row_count "$ORIGIN" "$TOK")"
     local rec_rc=0
     echo "site $s: updated $rollback -> $new"
-    record_build_inputs "$bucket" "$new" "$WDIR" || { echo "site $s: UPDATED, but its build inputs were NOT recorded (#379): run the update again with the same inputs" >&2; rec_rc=1; }
+    # #1669: a BUILD=0 update did not make the build, so it records no build inputs for it (as site add does).
+    if [ "${BUILD-}" = 0 ]; then echo "site $s: BUILD=0: no build inputs recorded for a build this run did not make"
+    else record_build_inputs "$bucket" "$new" "$WDIR" || { echo "site $s: UPDATED, but its build inputs were NOT recorded (#379): run the update again with the same inputs" >&2; rec_rc=1; }
+    fi
     record_settings "$bucket" "$WDIR" || { echo "site $s: UPDATED, but its settings were NOT recorded (#558): run the update again with the same settings" >&2; rec_rc=1; }
     # The rollback artifact of the build now live (#466), also when the record failed: the code is
     # live either way. Keeps this one and $rollback.
     write_rollback_artifact "$bucket" "$new" "${rollback:-}"
+    # psi1205 (#1723): the new build is live and recorded; judge it as a visitor and as the operator. A red check does not roll
+    # the code back (the cause is usually a setting, not the code) but the update FAILS, so nothing reads it as done.
+    post_check "$ORIGIN" "$SITE_KIND" "$TOK" || { echo "site $s: UPDATED, but the post-install check FAILED (read it above); the new build stays live. Fix the cause and run: SPIKE_TOKEN=... deploy/doctor --check $ORIGIN" >&2; rec_rc=1; }
     return "$rec_rc"
   fi
   if [ "$SITE_KIND" = a ]; then
@@ -486,10 +534,18 @@ valid_site "$s" || { echo "bad site name '$s': lower case, digits, hyphens; 1 to
 if [ "$cmd" = add ]; then
   # #1319: the kind, and for kind a its inputs and the account's Hyperdrive room, before any step.
   SITE_KIND=$(kind_check) || exit 2; export SITE_KIND
+  ADOPT_HD_ID=""
   if [ "$SITE_KIND" = a ]; then
+    # #1721 (R1): adopt the Hyperdrive config deploy/onboard made (HYPERDRIVE_ID, or ONBOARD_ENV the --out file), which
+    # needs no MYSQL_USER or MYSQL_PASSWORD; else the old MYSQL_* path. Then the provider: its mode and versions default.
+    a_adopt_resolve "$s" || exit 2
     a_inputs_check || exit 2
+    provider_apply a || exit 2
+    # The login goes to Hyperdrive only (hd_create): not into the build, wrangler or Terraform, which inherit this run.
+    SITE_HD_PW=${MYSQL_PASSWORD:-}; unset MYSQL_PASSWORD
     [ -z "${SNAPSHOT_CRON:-}" ] || [ "$SNAPSHOT_CRON" = off ] || { echo "KIND=a has no scheduled snapshot (the data is the owner's MySQL): SNAPSHOT_CRON is refused" >&2; exit 2; }
   fi
+  [ "$SITE_KIND" = a ] || provider_apply b-dosql || exit 2  # HYPERDRIVE_PROVIDER and HYPERDRIVE_SQL_MODE are kind a only
   fp=$(site_footprint "$s")
   if has_ws "$s" || ! footprint_absent "$fp"; then
     echo "site $s already exists, in part or in full; nothing was changed:" >&2
@@ -498,7 +554,8 @@ if [ "$cmd" = add ]; then
     exit 2
   fi
   if [ "$SITE_KIND" = a ]; then
-    hd_limit_check || exit 2
+    hd_find "$s" >/dev/null || exit 2  # a duplicate name (or an unread list) is refused before any step
+    [ -n "$ADOPT_HD_ID" ] || hd_limit_check || exit 2  # an adopted config takes no new one of the account's
     # #1020: approach A's packs and priming by default, as deploy.sh renders variant a (a_remote_pack_defaults).
     a_remote_pack_defaults
     echo "site $s: kind a, remote packs OPCACHE_REMOTE=$OPCACHE_REMOTE SITE_REMOTE=$SITE_REMOTE, placement $PLACEMENT"
@@ -517,26 +574,44 @@ if [ "$cmd" = add ]; then
   if [ "$SITE_KIND" = a ]; then
     # #1319: the site's Hyperdrive config first (the workspace records its id). From here a failure leaves parts:
     # "site remove <name>" takes every one, this config included (it is found by its name).
-    SITE_HD_ID=$(hd_create "$s") || { echo "site $s: nothing else was made" >&2; exit 1; }
+    if [ -n "$ADOPT_HD_ID" ]; then
+      SITE_HD_ID=$ADOPT_HD_ID; hd_readback "$s" "$SITE_HD_ID" adopted || { echo "site $s: nothing was made" >&2; exit 1; }
+    else
+      SITE_HD_ID=$(MYSQL_PASSWORD=$SITE_HD_PW hd_create "$s") || { echo "site $s: nothing else was made" >&2; exit 1; }
+    fi
+    SITE_HD_PW=""
     export SITE_HD_ID
   fi
-  "$WFP/site.sh" up "$s" || { rc=$?; [ "$SITE_KIND" != a ] || echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; exit "$rc"; }
+  "$WFP/site.sh" up "$s" || { rc=$?
+    if [ "$SITE_KIND" = a ] && [ "$rc" = 42 ]; then
+      # #1545: the grants guard refused the MySQL user. Take every part made so far, read each back gone.
+      echo "site $s: removing every part made so far" >&2
+      "$WFP/site" remove "$s" || { echo "site $s: REFUSED, and the remove did not finish: run deploy/wfp/site remove $s" >&2; exit 1; }
+      echo "site add $s: REFUSED (the MySQL user reaches beyond $MYSQL_DATABASE); every part was removed" >&2
+      exit 2
+    fi
+    [ "$SITE_KIND" != a ] || echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; exit "$rc"; }
   fp=$(site_footprint "$s")
   footprint_present "$fp" || { echo "site $s: not every part is there after the add:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
-  # Its scripts bind only its own resources (bindings.py, #35 slice 4).
-  NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "$s"
-  # The rollback artifact of the build this add deployed (#466): the first update can roll back to it.
-  write_rollback_artifact "$(media_bucket "$s")" "$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")"
-  # The settings this add rendered (#558), so the first update keeps them.
+  # #1794: the settings this add rendered are recorded FIRST. Every step below can stop the add under set -e (the bindings
+  # check did, #1787); a site that is up must have its record, or its first update refuses to drop what it derived.
   W=$(mktemp -d); chmod 700 "$W"
   record_settings "$(media_bucket "$s")" "$W" || echo "site $s: ADDED, but its settings were NOT recorded (#558): the first update must pass them" >&2
   rm -rf "$W"
+  # Its scripts bind only its own resources (bindings.py, #35 slice 4).
+  NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "$(bindings_site_arg "$s")"  # #1786: a kind a site by the config this add made or adopted
+  # The rollback artifact of the build this add deployed (#466): the first update can roll back to it.
+  write_rollback_artifact "$(media_bucket "$s")" "$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")"
   # A build made by this run is recorded (#379); with no BUILD=1 the build came from elsewhere.
   if [ "${BUILD:-0}" != 0 ]; then
     W=$(mktemp -d); chmod 700 "$W"
     record_build_inputs "$(media_bucket "$s")" "$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")" "$W" || echo "site $s: ADDED, but its build inputs were NOT recorded (#379): the first update must pass them" >&2
     rm -rf "$W"
   fi
+  # psi1205 (#1723): judge the new site as a visitor and as the operator before calling it done. The site stays (a remove is the
+  # operator's call); the add fails so a script never reads a BYPASS store as installed.
+  tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  post_check "https://$(site_host "$s" "$SUB")" "$SITE_KIND" "$(tfr site output -raw spike_token)" || { echo "site add $s: ADDED, but the post-install check FAILED (read it above). The site is up at https://$(site_host "$s" "$SUB"); fix the cause, then run: SPIKE_TOKEN=... deploy/doctor --check https://$(site_host "$s" "$SUB")" >&2; exit 1; }
   echo "site add $s: done, https://$(site_host "$s" "$SUB")"
 else
   # #1319: every remove checks the kind a parts by name (lib.sh site_footprint), so a config left by a kind a add that
@@ -547,6 +622,7 @@ else
   if has_ws "$s"; then
     tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
     site_vars "$s" "$SUB" "$KV_ID" || exit 1
+    ! site_b_known || export SITE_B_KNOWN=1
     tfr site workspace select default >/dev/null
   fi
   fp=$(site_footprint "$s")

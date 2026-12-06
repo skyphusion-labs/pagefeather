@@ -4,7 +4,7 @@
 // isolate passed its memory limit, and every queued request died (80 exceededMemory, CPU p50 0.22 ms).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPhpLock, PHP_SHED, shedMsFor } from '../php-lock.mjs';
+import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS } from '../php-lock.mjs';
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.
 function fakeClock() {
@@ -446,7 +446,7 @@ test('#1060: without stallMs and staleAction the old takeover still works (the c
 import { readFileSync } from 'node:fs';
 test('#1060 index.js: progress on every bridge message, stallMs on the lock, shed on both request paths, nothing takes over', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-	assert.match(src, /async function handleMessage\(raw\) \{\n\tphpLock\.progress\(\);/);
+	assert.match(src, /async function handleMessage\(raw, epoch = runEpoch\) \{\n\tphpLock\.progress\(\);/);
 	assert.match(src, /createPhpLock\(\{ staleMs: LOCK_STALE_MS, stallMs: LOCK_STALL_MS, staleAction: 'wait',/);
 	assert.equal((src.match(/staleAction: 'shed'/g) || []).length, 2, 'the object run and the Worker run');
 	assert.match(src, /function withPhp\(fn, \{[^}]*staleAction = 'wait' \} = \{\}\)/, 'every other run waits');
@@ -546,4 +546,57 @@ test('#1116 GHOST: a continuation that arrives after its grant was abandoned nev
 	assert.ok(h.events.some((e) => e.event === 'shed' && e.why === 'grant-lost'));
 	assert.equal(h.maxLive, 1);
 	void a;
+});
+
+// bd1201 (#1571): a stuck head is ENDED. The waiter that finds it stuck is shed (503) and onStuck runs once; the lock is freed by
+// forceRelease, so the NEXT request runs; the ended run's own end does not free the queue a second time.
+test('#1571 a stuck head: the shed waiter triggers onStuck; forceRelease frees the lock for the next run; the late end does not double-free', async () => {
+	const h = harness({ staleMs: 5000, stallMs: 2000, staleAction: 'shed' });
+	let resolveHead;
+	const head = h.run(() => new Promise((res) => { resolveHead = res; }), { staleAction: 'shed' });
+	let stuckCalls = 0;
+	const w1 = h.run(h.job(10, 'w1'), { staleAction: 'shed', onStuck: (i) => { stuckCalls++; h.lock.forceRelease({ why: 'test' }); } });
+	await h.c.advance(7000);
+	assert.equal(await w1, PHP_SHED, 'the waiter that found the head stuck is shed');
+	assert.equal(stuckCalls, 1, 'onStuck ran once');
+	assert.ok(h.events.some((e) => e.event === 'stuck-released' && e.why === 'test'), 'logged');
+	const next = h.run(h.job(10, 'next'), { staleAction: 'shed' });
+	await h.c.advance(100);
+	assert.equal(await next, 'next', 'the next request runs: the lock is free');
+	resolveHead('late');
+	await h.c.advance(10);
+	assert.equal(await head, 'late', 'the ended run settles on its own');
+	const after = h.run(h.job(10, 'after'), { staleAction: 'shed' });
+	await h.c.advance(100);
+	assert.equal(await after, 'after', 'and its late end did not wedge or double-free the queue');
+	assert.equal(h.lock.running, 0);
+});
+test('#1571 forceRelease: false with no head; configure changes the bounds; a head that is making progress is not stuck', async () => {
+	const h = harness({ staleMs: 60000, stallMs: 30000, staleAction: 'shed' });
+	assert.equal(h.lock.forceRelease(), false);
+	h.lock.configure({ staleMs: 3000, stallMs: 1000 });
+	h.run(h.stuck(), { staleAction: 'shed' });
+	let stuckCalls = 0;
+	const w = h.run(h.job(1, 'w'), { staleAction: 'shed', onStuck: () => { stuckCalls++; } });
+	for (let i = 0; i < 6; i++) { await h.c.advance(500); h.lock.progress(); }
+	await h.c.advance(100);
+	assert.equal(stuckCalls, 0, 'progress every 500 ms: slow is not stuck');
+	await h.c.advance(5000);
+	assert.equal(await w, PHP_SHED); assert.equal(stuckCalls, 1, 'no progress past the bounds: stuck');
+});
+
+test('#1571 progressWhileInFlight: progress every second while a call is in flight, NOT past the 300 s cap, and stop() ends it', () => {
+	assert.equal(OUTBOUND_PROGRESS_CAP_MS, 300000);
+	let t = 0, ticks = 0, tick = null, cleared = false;
+	const stop = progressWhileInFlight(() => { ticks++; }, { now: () => t, setIv: (fn, ms) => { assert.equal(ms, 1000); tick = fn; return 7; }, clearIv: (id) => { assert.equal(id, 7); cleared = true; } });
+	for (t = 1000; t <= 299000; t += 1000) tick();
+	assert.equal(ticks, 299, 'progress on every tick inside the cap');
+	t = 300000; tick(); t = 450000; tick();
+	assert.equal(ticks, 299, 'a call past 300 s is no longer progress, whatever timeout PHP asked for');
+	stop(); assert.equal(cleared, true);
+});
+test('#1571 index.js: the outbound call keeps the lock alive through the capped helper, for the run that sent it only', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src, /const stopKeep = progressWhileInFlight\(\(\) => \{ if \(epoch === runEpoch\) phpLock\.progress\(\); \}\);/);
+	assert.match(src, /try \{ return JSON\.stringify\(await httpOp\(m\.http\)\); \} finally \{ stopKeep\(\); \}/);
 });

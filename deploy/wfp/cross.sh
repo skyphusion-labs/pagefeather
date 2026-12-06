@@ -66,7 +66,7 @@ deploy_probe() { # deploy_probe <name> <site> <cpuMs> <subRequests>
     --data "$(probe_entry "$script" "$cpu" "$sub")" >/dev/null
   render_dispatcher "$name" "$KV_ID" > "$GEN/wp-$name.toml"
   (cd "$GEN" && "$ROOT/deploy/wr" deploy --config "wp-$name.toml") > "$W/wp-$name.log" 2>&1 || { tail -20 "$W/wp-$name.log"; exit 1; }
-  for _ in $(seq 1 30); do [ "$(curl -s -o /dev/null -w '%{http_code}' "https://$host/_probe/secret")" = 200 ] && break; sleep 5; done
+  for _ in $(seq 1 30); do [ "$(curl -q -s -o /dev/null -w '%{http_code}' "https://$host/_probe/secret")" = 200 ] && break; sleep 5; done
 }
 
 log "deploy the probes cross-a (one) and cross-b (two)"
@@ -78,7 +78,7 @@ EP="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
 log "seed each bucket with a distinct key"
 python3 -I "$WFP/snapshot.py" seed one two >/dev/null
 # A's own and B's own markers (each from its own probe).
-get() { curl -s -m 60 "$1"; }
+get() { curl -q -s -m 60 "$1"; }
 b_do=$(get "$Bu/_probe/do" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("marker",""))')
 b_salt=$(get "$Bu/_probe/secret" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("wp_salt_hash",""))')
 

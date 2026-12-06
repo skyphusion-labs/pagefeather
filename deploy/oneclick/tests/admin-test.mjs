@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { handle } from '../admin.mjs';
 import { reservedRule, JS, sitesScreen } from '../ui.mjs';
+import { WP_SQL_MODE } from '../vendor/provision/provider-caps.mjs';
 import { RESERVED_NAMES } from '../vendor/provision/shared.mjs';
 import { deriveTarget } from '../vendor/provision/server-config.mjs';
 import { buildManifest, sha256Hex } from '../vendor/release/bundle-manifest.mjs';
@@ -27,7 +28,7 @@ const OWNER = 'owner@example.com';
 const DISPATCHER_SRC = await readFile(join(HERE, '..', 'vendor/wfp-dispatcher/worker.js'), 'utf8');
 
 // ---- a small in-memory Cloudflare API -----------------------------------------
-function fakeCloudflare({ foreignScripts = [], hyperdrive = {}, hyperdriveStatus = 0, failDispatchPut = false, failPlace = [] } = {}) {
+function fakeCloudflare({ foreignScripts = [], hyperdrive = {}, hyperdriveStatus = 0, failDispatchPut = false, failPlace = [], kvPage = 0 } = {}) {
   const calls = [];
   const kvNs = new Map();            // title -> id
   const kv = new Map();              // `${id}/${key}` -> string
@@ -65,7 +66,12 @@ function fakeCloudflare({ foreignScripts = [], hyperdrive = {}, hyperdriveStatus
     }
     if ((m = r.match(/^\/storage\/kv\/namespaces\/([^/]+)\/keys$/)) && method === 'GET') {
       const prefix = m[1] + '/' + (u.searchParams.get('prefix') || '');
-      return ok([...kv.keys()].filter((k) => k.startsWith(prefix)).map((k) => ({ name: k.slice(m[1].length + 1) })));
+      const names = [...kv.keys()].filter((k) => k.startsWith(prefix)).map((k) => ({ name: k.slice(m[1].length + 1) }));
+      if (!kvPage) return ok(names);
+      // a paged answer (Cloudflare: 1000 keys by default, then a cursor): kvPage keys a page.
+      const from = Number(u.searchParams.get('cursor') || 0);
+      const next = from + kvPage;
+      return new Response(JSON.stringify({ success: true, errors: [], result: names.slice(from, next), result_info: { count: Math.min(kvPage, names.length - from), cursor: next < names.length ? String(next) : '' } }), { status: 200 });
     }
     if ((m = r.match(/^\/storage\/kv\/namespaces\/([^/]+)$/)) && method === 'DELETE') {
       for (const [t, id] of kvNs) if (id === m[1]) kvNs.delete(t);
@@ -113,7 +119,7 @@ function fakeCloudflare({ foreignScripts = [], hyperdrive = {}, hyperdriveStatus
     call.unknown = true;
     return err(599, 0, `stub has no route ${method} ${r}`);
   }
-  return { fetchImpl, calls, kv, plain, nsScripts, kvNs, buckets };
+  return { fetchImpl, calls, kv, plain, nsScripts, kvNs, buckets, setHyperdrive: (id, c) => { hyperdrive[id] = c; } };
 }
 const SECRET_HD = 'hd-upstream-' + 'Xy7'.repeat(8);
 
@@ -166,7 +172,32 @@ const access = (email = OWNER, aud = 'aud-1') => ({ access: { aud, getIdentity: 
 const get = (path, headers = {}) => new Request(`https://pagefeather.acme.workers.dev${path}`, { headers });
 const post = (path, body, headers = { 'content-type': 'application/json', 'x-pagefeather': '1', origin: 'https://pagefeather.acme.workers.dev' }) =>
   new Request(`https://pagefeather.acme.workers.dev${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
-const call = (req, env, ctx, cf) => handle(req, env, ctx, { fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC });
+// pagefeather#1767: the post-install check reaches the new site through its OWN injected fetch (checkFetchImpl), never the
+// Cloudflare API stub and never the network. Every case here runs against a fake site; scn: good | failures | nohit.
+import { POST_CHECK } from '../sites.mjs';
+POST_CHECK.waitMs = 0; POST_CHECK.settleMs = 0;
+function siteWorld(scn = 'good') {
+  const seen = { tokens: new Set(), urls: [] };
+  const counts = new Map();
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    const h = init.headers || {};
+    seen.urls.push(String(url));
+    const op = h['x-spike-token'] !== undefined;
+    if (op) seen.tokens.add(h['x-spike-token']);
+    if (u.pathname === '/wp-json/wc/store/v1/products') return Response.json([{ id: 1, permalink: `https://${u.host}/product/hat/` }]);
+    if (u.pathname === '/_ocversions') return Response.json({ ok: true, table: true, complete: true });
+    if (op) {
+      const hdr = { 'x-d1-failures': scn === 'failures' ? '1' : '0' };
+      if (scn === 'failures') hdr['x-d1-first-failure'] = "SELECT secret_row_data FROM wp_options WHERE x = 'PRIVATE-SITE-DATA'";
+      return new Response('<html>', { status: 200, headers: hdr });
+    }
+    const n = (counts.get(u.pathname) || 0) + 1; counts.set(u.pathname, n);
+    return new Response('<html>', { status: 200, headers: { 'cf-cache-status': scn !== 'nohit' && n >= 2 ? 'HIT' : 'MISS' } });
+  };
+  return { fetchImpl, seen };
+}
+const call = (req, env, ctx, cf, world = siteWorld()) => handle(req, env, ctx, { fetchImpl: cf.fetchImpl, dispatcherSource: DISPATCHER_SRC, checkFetchImpl: world.fetchImpl });
 
 // ---- fail closed ---------------------------------------------------------------
 await ok('no Access identity: every screen and API is refused, and the account is never touched', async () => {
@@ -453,10 +484,19 @@ await ok('an unexpected error with a secret-looking string never reaches the res
     const { value: res, lines } = await capture(() => handle(req, env, access(), { fetchImpl: leakyFetch, dispatcherSource: DISPATCHER_SRC }));
     const body = await res.text();
     const where = `${req.method} ${new URL(req.url).pathname}`;
+    const viaCf = where !== 'POST /api/bundle';
     assert(!body.includes(SECRET) && !body.includes('upstream said'), `${where}: the error text is in the body`);
     const ref = (body.match(/reference ([0-9a-f]{12})/) || [])[1];
     assert(ref, `${where}: no reference in the body: ${body.slice(0, 200)}`);
-    assert(lines.some((l) => l.includes(ref) && l.includes(SECRET)), `${where}: the log does not carry the reference and the real error`);
+    // Every path logs the reference. A path whose error goes through cfFetch logs only its safe message, never the secret.
+    // The release download (/api/bundle) is not a Cloudflare call, so its real error is still logged.
+    assert(lines.some((l) => l.includes(ref)), `${where}: the log does not carry the reference`);
+    if (viaCf) {
+      assert(!lines.some((l) => l.includes(SECRET)), `${where}: the secret reached the log`);
+      assert(lines.some((l) => l.includes(ref) && l.includes('Cloudflare request failed')), `${where}: the log does not carry the reference and the safe error`);
+    } else {
+      assert(lines.some((l) => l.includes(ref) && l.includes(SECRET)), `${where}: the log does not carry the reference and the real error`);
+    }
   }
 });
 
@@ -494,6 +534,9 @@ const aBundle = () => ({
   'bundles/a/v0.1.0/index-a-lean.js': 'export default { fetch(){} }',
   'bundles/a/v0.1.0/php.wasm': new Uint8Array([0, 97, 115, 109]),
 });
+// psi1205 #1709: a PlanetScale origin: the direct host, which ends in .connect.psdb.cloud.
+const PS_HOST = 'us-east.connect.psdb.cloud';
+const psConfig = (over = {}) => hdConfig({ origin: { scheme: 'mysql', host: PS_HOST, port: 3306, database: 'shop', user: 'u', planted: SECRET_HD }, ...over });
 const connect = (env, cf, body) => call(post('/api/databases', body), env, access(), cf);
 
 await ok('connect a database: refused for a bad ID, an unknown ID, a key that cannot read, a non-MySQL origin, caching on, no provider; nothing is stored', async () => {
@@ -504,7 +547,13 @@ await ok('connect a database: refused for a bad ID, an unknown ID, a key that ca
     [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: hdConfig({ origin: { scheme: 'postgres', host: 'h', database: 'd' } }) }, 0, /postgres, not MySQL/],
     [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: hdConfig({ caching: { disabled: false } }) }, 0, /Caching is on/],
     [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: hdConfig({ caching: undefined }) }, 0, /Caching is on/],
-    [{ hyperdriveId: HD, provider: 'planetscale' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: 'oracle' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: 'constructor' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: '__proto__' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: ['azure'] }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
+    [{ hyperdriveId: HD, provider: 'planetscale' }, { [HD]: hdConfig() }, 0, /does not match the database server name/],
+    [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: psConfig() }, 0, /does not match the database server name/],
+    [{ hyperdriveId: HD, provider: 'mysql' }, { [HD]: psConfig() }, 0, /does not match the database server name/],
   ];
   for (const [body, hyperdrive, hyperdriveStatus, re] of cases) {
     const cf = fakeCloudflare({ hyperdrive, hyperdriveStatus });
@@ -541,6 +590,25 @@ async function connectedEnv(over = {}, { region = 'azure:westus2' } = {}) {
   assert(c.ok, `connect: ${JSON.stringify(c)}`);
   return { cf, env };
 }
+
+await ok('add a Hyperdrive store on a stale KV (a read right after the write answers 404): the entry keeps script AND the placement fields (pagefeather#1782)', async () => {
+  const { cf, env } = await connectedEnv();
+  const written = new Set();
+  const real = cf.fetchImpl;
+  const stale = async (url, init = {}) => {
+    const m = String(url).match(/\/storage\/kv\/namespaces\/[^/]+\/values\/([^?]+)/);
+    const key = m && decodeURIComponent(m[1]);
+    if (m && init.method === 'PUT') written.add(key);
+    if (m && (!init.method || init.method === 'GET') && written.has(key) && !key.startsWith('_db/')) return new Response(JSON.stringify({ success: false, errors: [{ code: 10009, message: 'key not found' }] }), { status: 404 });
+    return real(url, init);
+  };
+  const res = await call(post('/api/sites', { name: 'stalestore', tier: 'a', database: HD }), env, access(), { ...cf, fetchImpl: stale });
+  const r = await res.json();
+  assert(res.status === 200 && r.ok, JSON.stringify(r));
+  const entry = JSON.parse([...cf.kv].find(([k]) => k.endsWith('/wp-stalestore.acme.workers.dev'))[1]);
+  assert(typeof entry.script === 'string' && entry.script === 'site-stalestore', `no script in the entry: ${JSON.stringify(entry)}`);
+  assert(entry.database === HD && entry.tablePrefix === 'wp_stalestore_' && entry.placementRegion === 'azure:westus2', `placement fields: ${JSON.stringify(entry)}`);
+});
 
 await ok('add a Hyperdrive store: approach-A code, the connected Hyperdrive ID, a table prefix from the name, no SQLite class, its own cache, WooCommerce on', async () => {
   const { cf, env } = await connectedEnv();
@@ -800,6 +868,270 @@ await ok('deriveTarget: a workers.dev base gives wp-<name>.<sub>.workers.dev and
   let threw = false;
   try { deriveTarget({ ...env, WFP_BASES: JSON.stringify({ 'workers.dev': { workersDev: true, subdomain: 'a.b' } }) }, { kind: 'wp', name: 'blog', domain: 'workers.dev' }); } catch { threw = true; }
   assert(threw, 'a dotted subdomain was accepted');
+});
+
+// ---- psi1205 #1709: PlanetScale is a provider; the mode is derived on the server ---------------------------
+const siteVars = (cf, script) => {
+  const site = cf.calls.find((c) => c.method === 'PUT' && c.path.endsWith(`/scripts/${script}`));
+  assert(site, `no upload of ${script}`);
+  return Object.fromEntries(site.metadata.bindings.filter((b) => b.type === 'plain_text').map((b) => [b.name, b.text]));
+};
+const psOrigin = (host, database) => ({ scheme: 'mysql', host, port: 3306, database, user: 'u', planted: SECRET_HD });
+// second: a second PlanetScale database (another database name). secondOf: a second Hyperdrive configuration for the
+// SAME database, with the given host spelling (default: the same host).
+async function psEnv({ second = false, secondOf = '', over = {} } = {}) {
+  const hyperdrive = { [HD]: psConfig(), ...(second ? { [HD2]: psConfig({ id: HD2, name: 'shopdb2', origin: psOrigin(PS_HOST, 'shop2') }) } : {}), ...(secondOf ? { [HD2]: psConfig({ id: HD2, name: 'shopdb2', origin: psOrigin(secondOf, 'shop') }) } : {}) };
+  const cf = fakeCloudflare({ hyperdrive, ...over });
+  const env = makeEnv({ BUNDLES: bucket(aBundle()) });
+  for (const id of second || secondOf ? [HD, HD2] : [HD]) {
+    const c = await (await connect(env, cf, { hyperdriveId: id, provider: 'planetscale', region: 'aws:us-east-1' })).json();
+    assert(c.ok && c.database.provider === 'planetscale', `connect: ${JSON.stringify(c)}`);
+  }
+  return { cf, env };
+}
+
+await ok('#1709 a PlanetScale store gets HYPERDRIVE_SQL_MODE from the stored provider and the versions flag OFF; a body that types a mode or a provider changes nothing', async () => {
+  const { cf, env } = await psEnv();
+  const res = await call(post('/api/sites', { name: 'psshop', tier: 'a', database: HD, hyperdriveSqlMode: 'ANSI', provider: 'azure', sqlMode: 'ANSI_QUOTES', HYPERDRIVE_SQL_MODE: 'ANSI' }), env, access(), cf);
+  const r = await res.json();
+  assert(res.status === 200 && r.ok, `${res.status} ${JSON.stringify(r)}`);
+  const vars = siteVars(cf, 'site-psshop');
+  assert(vars.HYPERDRIVE_SQL_MODE === WP_SQL_MODE && WP_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION', `mode ${vars.HYPERDRIVE_SQL_MODE}`);
+  assert(!('OBJECT_CACHE_VERSIONS' in vars), `versions flag present: ${vars.OBJECT_CACHE_VERSIONS}`);
+  assert(JSON.stringify(vars).indexOf('ANSI') === -1, 'a typed mode reached the site');
+});
+
+await ok('#1709 control: an Azure store gets NO sql_mode and the versions flag on; the page has no sql_mode field', async () => {
+  const { cf, env } = await connectedEnv();
+  const res = await call(post('/api/sites', { name: 'azshop', tier: 'a', database: HD }), env, access(), cf);
+  assert(res.status === 200, `${res.status}`);
+  const vars = siteVars(cf, 'site-azshop');
+  assert(!('HYPERDRIVE_SQL_MODE' in vars) && vars.OBJECT_CACHE_VERSIONS === 'on', JSON.stringify(vars));
+  for (const path of ['/add', '/databases']) {
+    const page = await (await call(get(path), env, access(), cf)).text();
+    assert(!/<(input|select|textarea)[^>]*(sql_?mode|HYPERDRIVE_SQL)/i.test(page), `${path} has a sql_mode field`);
+    assert(!/<(input|select|textarea)[^>]*name="(mode|sqlMode)"/i.test(page), `${path} has a mode field`);
+  }
+});
+
+await ok('#1709 a SECOND store on a PlanetScale database is refused, nothing is made; a re-add of the same store, a second PlanetScale database, and a second store on Azure still work', async () => {
+  const { cf, env } = await psEnv({ second: true });
+  const first = await call(post('/api/sites', { name: 'one', tier: 'a', database: HD }), env, access(), cf);
+  assert(first.status === 200, `first ${first.status}`);
+  const before = cf.calls.length;
+  const res = await call(post('/api/sites', { name: 'two', tier: 'a', database: HD }), env, access(), cf);
+  const t = await res.json();
+  assert(res.status === 400 && /already holds a store \(wp-one\.acme\.workers\.dev\)/.test(t.error) && /read each other's tables/.test(t.error), `${res.status} ${t.error}`);
+  const writes = cf.calls.slice(before).filter((c) => c.method !== 'GET' && !(c.method === 'POST' && c.path.endsWith('/storage/kv/namespaces')));
+  assert(!writes.length, `something was made ${JSON.stringify(writes.map((c) => c.method + c.path))}`);
+  const again = await call(post('/api/sites', { name: 'one', tier: 'a', database: HD }), env, access(), cf);
+  assert(again.status === 200 && (await again.json()).existing === true, 're-add of the same store was refused');
+  const other = await call(post('/api/sites', { name: 'two', tier: 'a', database: HD2 }), env, access(), cf);
+  assert(other.status === 200, `second database ${other.status}`);
+  const az = await connectedEnv();
+  assert((await call(post('/api/sites', { name: 'a1', tier: 'a', database: HD }), az.env, access(), az.cf)).status === 200, 'azure a1');
+  assert((await call(post('/api/sites', { name: 'a2', tier: 'a', database: HD }), az.env, access(), az.cf)).status === 200, 'azure shares one database');
+});
+
+await ok('#1709 a stored provider that is not in the fixed set is refused at add (never defaulted), and a stored PlanetScale record whose host is not PlanetScale is refused', async () => {
+  for (const [label, patch, re] of [
+    ['constructor', { provider: 'constructor' }, /Connect this database again/],
+    ['__proto__', { provider: '__proto__' }, /Connect this database again/],
+    ['array', { provider: ['azure'] }, /Connect this database again/],
+    ['missing', { provider: undefined }, /Connect this database again/],
+    ['planetscale on a non-PlanetScale host', { provider: 'planetscale' }, /does not match the database server name/],
+  ]) {
+    const { cf, env } = await connectedEnv();
+    const key = [...cf.kv.keys()].find((k) => k.endsWith(`/_db/${HD}`));
+    cf.kv.set(key, JSON.stringify({ ...JSON.parse(cf.kv.get(key)), ...patch }));
+    const before = cf.calls.length;
+    const res = await call(post('/api/sites', { name: 'bad', tier: 'a', database: HD }), env, access(), cf);
+    const t = await res.json();
+    assert(res.status === 400 && re.test(t.error), `${label}: ${res.status} ${t.error}`);
+    const writes = cf.calls.slice(before).filter((c) => c.method !== 'GET' && !(c.method === 'POST' && c.path.endsWith('/storage/kv/namespaces')));
+    assert(!writes.length, `${label}: something was made`);
+  }
+});
+
+await ok('#1709 the screens: PlanetScale is the recommended, checked provider with the direct host and region; the label is escaped; no password field', async () => {
+  const { cf, env } = await psEnv();
+  const key = [...cf.kv.keys()].find((k) => k.endsWith(`/_db/${HD}`));
+  const rec = JSON.parse(cf.kv.get(key));
+  const page = await (await call(get('/databases'), env, access(), cf)).text();
+  assert(/<input type="radio" name="provider" value="planetscale" checked> PlanetScale \(recommended\)/.test(page), 'PlanetScale is not the checked recommended radio');
+  assert(!/value="azure" checked/.test(page) && !/Azure Database for MySQL \(recommended\)/.test(page), 'Azure is still recommended');
+  for (const s of ['us-east.connect.psdb.cloud', 'aws:us-east-1', 'one database for each store']) assert(page.includes(s), `missing ${s}`);
+  assert(/<td class="hide-sm">PlanetScale<\/td>/.test(page), 'the list does not say PlanetScale');
+  assert(!/type="password"/.test(page), 'a password field');
+  // A hostile stored host and provider are escaped or fall back to a fixed label.
+  cf.kv.set(key, JSON.stringify({ ...rec, host: '<img src=x onerror=alert(1)>', provider: '<b>x</b>' }));
+  const bad = await (await call(get('/databases'), env, access(), cf)).text();
+  assert(!bad.includes('<img src=x') && bad.includes('&lt;img src=x') && !bad.includes('<b>x</b>') && bad.includes('Another MySQL 8'), 'unescaped or unfixed label');
+});
+
+// ---- psi1205 #1709 review: host spelling, the second-store rule by database, paging, esc, key sets -----------
+const noWrites = (cf, before) => cf.calls.slice(before).filter((c) => c.method !== 'GET' && !(c.method === 'POST' && c.path.endsWith('/storage/kv/namespaces')));
+const SPELLINGS = ['US-EAST.CONNECT.PSDB.CLOUD', 'us-east.connect.PSDB.cloud', 'us-east.connect.psdb.cloud.', 'us-east.connect.psdb.cloud ', ' us-east.connect.psdb.cloud'];
+const MALFORMED = ['ｕs-east.connect.psdb.cloud', 'us-east.connect.psdb.cloud..', 'us-east .connect.psdb.cloud', 'us-east.connect.psdb.cloud:3306', 'https://us-east.connect.psdb.cloud', 'us-east.connect.psdb.cloud​', 'us_east.connect.psdb.cloud'];
+
+await ok('#1753 connect: a PlanetScale host in another spelling (capitals, trailing dot, space) is PlanetScale: azure and mysql are refused, planetscale is stored; nothing leaks', async () => {
+  for (const h of SPELLINGS) {
+    for (const provider of ['azure', 'mysql']) {
+      const cf = fakeCloudflare({ hyperdrive: { [HD]: psConfig({ origin: psOrigin(h, 'shop') }) } });
+      const env = makeEnv({ BUNDLES: bucket(aBundle()) });
+      const before = cf.calls.length;
+      const res = await connect(env, cf, { hyperdriveId: HD, provider, region: 'aws:us-east-1' });
+      const t = await res.json();
+      assert(res.status === 400 && /does not match the database server name/.test(t.error), `${JSON.stringify(h)} ${provider}: ${res.status} ${t.error}`);
+      assert(!noWrites(cf, before).length && ![...cf.kv.keys()].some((k) => k.includes('/_db/')), `${JSON.stringify(h)} ${provider}: stored`);
+    }
+    const cf = fakeCloudflare({ hyperdrive: { [HD]: psConfig({ origin: psOrigin(h, 'shop') }) } });
+    const env = makeEnv({ BUNDLES: bucket(aBundle()) });
+    const res = await connect(env, cf, { hyperdriveId: HD, provider: 'planetscale', region: 'aws:us-east-1' });
+    assert(res.status === 200, `${JSON.stringify(h)} planetscale: ${res.status}`);
+  }
+});
+
+await ok('#1753 connect and add: a malformed host is a refusal in plain words (400, no host echoed, nothing stored), for every provider', async () => {
+  for (const h of MALFORMED) {
+    for (const provider of ['planetscale', 'azure', 'mysql']) {
+      const cf = fakeCloudflare({ hyperdrive: { [HD]: psConfig({ origin: psOrigin(h, 'shop') }) } });
+      const env = makeEnv({ BUNDLES: bucket(aBundle()) });
+      const res = await connect(env, cf, { hyperdriveId: HD, provider, region: 'aws:us-east-1' });
+      const raw = await res.text();
+      assert(res.status === 400 && /not in a plain form/.test(raw), `${JSON.stringify(h)} ${provider}: ${res.status} ${raw}`);
+      assert(!raw.includes('psdb') && !raw.includes('us-east') && !/stack|TypeError|Error:/.test(raw), `${JSON.stringify(h)}: host or internals echoed ${raw}`);
+      assert(![...cf.kv.keys()].some((k) => k.includes('/_db/')), `${JSON.stringify(h)} ${provider}: stored`);
+    }
+  }
+  // At add: the record was connected on a plain host, then the configuration changed to a malformed one.
+  const { cf, env } = await psEnv();
+  for (const h of MALFORMED) {
+    const key = [...cf.kv.keys()].find((k) => k.endsWith(`/_db/${HD}`));
+    const rec = JSON.parse(cf.kv.get(key));
+    cf.setHyperdrive(HD, psConfig({ origin: psOrigin(h, 'shop') }));
+    const before = cf.calls.length;
+    const res = await call(post('/api/sites', { name: 'drift', tier: 'a', database: HD }), env, access(), cf);
+    const raw = await res.text();
+    assert(res.status === 400 && /not in a plain form/.test(raw), `${JSON.stringify(h)} at add: ${res.status} ${raw}`);
+    assert(!raw.includes('psdb') && !raw.includes('us-east'), `${JSON.stringify(h)}: host echoed`);
+    assert(!noWrites(cf, before).length, `${JSON.stringify(h)}: something was made`);
+    cf.kv.set(key, JSON.stringify(rec));
+  }
+});
+
+await ok('#1753 add: a stored azure or mysql record whose host is now a PlanetScale spelling is refused at add with zero writes', async () => {
+  for (const h of SPELLINGS) {
+    for (const provider of ['azure', 'mysql']) {
+      const { cf, env } = await connectedEnv();
+      const key = [...cf.kv.keys()].find((k) => k.endsWith(`/_db/${HD}`));
+      cf.kv.set(key, JSON.stringify({ ...JSON.parse(cf.kv.get(key)), provider, host: h }));
+      cf.setHyperdrive(HD, hdConfig({ origin: psOrigin(h, 'wp') }));
+      const before = cf.calls.length;
+      const res = await call(post('/api/sites', { name: 'spell', tier: 'a', database: HD }), env, access(), cf);
+      const t = await res.json();
+      assert(res.status === 400 && /does not match the database server name/.test(t.error), `${JSON.stringify(h)} ${provider}: ${res.status} ${t.error}`);
+      assert(!noWrites(cf, before).length, `${JSON.stringify(h)} ${provider}: something was made`);
+    }
+  }
+});
+
+await ok('#1709 the second-store rule is by database: two Hyperdrive ids on one host and database name are refused (any host spelling); the same host with another database name is allowed', async () => {
+  for (const spelling of [PS_HOST, 'US-EAST.connect.psdb.cloud.']) {
+    const { cf, env } = await psEnv({ secondOf: spelling });
+    const first = await call(post('/api/sites', { name: 'one', tier: 'a', database: HD }), env, access(), cf);
+    assert(first.status === 200, `first ${first.status}`);
+    const before = cf.calls.length;
+    const res = await call(post('/api/sites', { name: 'two', tier: 'a', database: HD2 }), env, access(), cf);
+    const t = await res.json();
+    assert(res.status === 400 && /already holds a store \(wp-one\.acme\.workers\.dev\)/.test(t.error), `${JSON.stringify(spelling)}: ${res.status} ${t.error}`);
+    assert(!noWrites(cf, before).length, 'something was made');
+    assert(!t.error.includes(HD) && !t.error.includes(HD2) && !t.error.includes('shop'), 'ids or database name in the text');
+  }
+  const { cf, env } = await psEnv({ second: true });
+  assert((await call(post('/api/sites', { name: 'one', tier: 'a', database: HD }), env, access(), cf)).status === 200, 'first');
+  assert((await call(post('/api/sites', { name: 'two', tier: 'a', database: HD2 }), env, access(), cf)).status === 200, 'same host, another database name was refused');
+});
+
+await ok('#1709 the second-store rule and the lists read every KV page (a store past the first page is still counted)', async () => {
+  const { cf, env } = await psEnv({ second: true, over: { kvPage: 1 } });
+  assert((await call(post('/api/sites', { name: 'one', tier: 'a', database: HD }), env, access(), cf)).status === 200, 'first');
+  // Many unrelated sites, so the store is past page one.
+  const kvId = [...cf.kv.keys()][0].split('/')[0];
+  for (let i = 0; i < 5; i++) cf.kv.set(`${kvId}/aaa-${i}.example.com`, JSON.stringify({ script: `x${i}` }));
+  const res = await call(post('/api/sites', { name: 'again', tier: 'a', database: HD }), env, access(), cf);
+  const t = await res.json();
+  assert(res.status === 400 && /already holds a store/.test(t.error), `${res.status} ${t.error}`);
+  const page = await (await call(get('/databases'), env, access(), cf)).text();
+  assert(page.includes(HD) && page.includes(HD2), 'a paged database list lost a record');
+});
+
+await ok('#1709 databasesScreen escapes the provider label and the host (a direct call, no fallback in front of it)', async () => {
+  const { databasesScreen } = await import('../ui.mjs');
+  const html = databasesScreen([{ id: HD, name: 'n', host: '<i>h</i>', database: 'd', provider: '<b>x</b>', region: '' }], {});
+  assert(!html.includes('<b>x</b>') && !html.includes('<i>h</i>') && html.includes('&lt;i&gt;h'), 'unescaped');
+  const html2 = databasesScreen([{ id: HD, name: 'n', host: 'h', database: 'd', provider: 'planetscale', region: '' }], {});
+  assert(html2.includes('>PlanetScale<'), 'label missing');
+});
+
+await ok('PROVIDERS and CAPS_PROVIDER name the same providers, and each maps to a provider the caps table knows', async () => {
+  const { PROVIDERS, CAPS_PROVIDER } = await import('../sites.mjs');
+  const { providerCaps } = await import('../vendor/provision/provider-caps.mjs');
+  assert(JSON.stringify(Object.keys(PROVIDERS).sort()) === JSON.stringify(Object.keys(CAPS_PROVIDER).sort()), 'key sets differ');
+  for (const v of Object.values(CAPS_PROVIDER)) assert(providerCaps(v), `${v} not in the caps table`);
+});
+
+// ---- pagefeather#1767: the post-install check on the Add Site result ----------------
+await ok('1767: a store (standard) passes the check: reply has check, the check is WooCommerce-aware, no token in the reply', async () => {
+  const cf = fakeCloudflare(); const w = siteWorld('good');
+  const r = await (await call(post('/api/sites', { name: 'myshop', store: true }), makeEnv(), access(), cf, w)).json();
+  assert(r.ok && r.check && r.check.passed === true, JSON.stringify(r.check));
+  assert(r.check.items.every((i) => Object.keys(i).sort().join() === 'detail,status'), 'item shape');
+  assert(w.seen.urls.every((u) => u.startsWith('https://wp-myshop.acme.workers.dev/')), `urls ${w.seen.urls}`);
+  assert(w.seen.urls.some((u) => u.includes('/shop/')) && w.seen.urls.some((u) => u.includes('/product/hat/')), 'no /shop/ or product request for a store');
+  const tok = [...w.seen.tokens][0];
+  assert(w.seen.tokens.size === 1 && tok.length >= 16 && !JSON.stringify(r).includes(tok), 'token in the reply');
+});
+await ok('1767: a blog is checked without the WooCommerce probes', async () => {
+  const cf = fakeCloudflare(); const w = siteWorld('good');
+  const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, w)).json();
+  assert(r.ok && r.check && r.check.passed === true, JSON.stringify(r.check));
+  assert(!w.seen.urls.some((u) => u.includes('wc/store') || u.includes('/shop/')), 'a blog was probed as a store');
+});
+await ok('1767: a failing world (x-d1-failures 1): FAILED, the site STAYS, no first-failure SQL or token in the reply', async () => {
+  const cf = fakeCloudflare(); const w = siteWorld('failures');
+  const res = await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, w);
+  const r = await res.json(); const text = JSON.stringify(r);
+  assert(res.status === 200 && r.ok === true && r.installed === true, 'the add did not stand');
+  assert(r.check.passed === false && r.check.items.some((i) => i.status === 'FAIL' && /x-d1-failures is 1/.test(i.detail)), JSON.stringify(r.check));
+  assert(!text.includes('PRIVATE-SITE-DATA') && !text.includes('secret_row_data') && !text.includes([...w.seen.tokens][0]), 'withheld text or token leaked');
+  assert([...cf.kv].some(([k]) => k.endsWith('/wp-blog.acme.workers.dev')), 'the site entry was removed');
+  assert(!cf.calls.some((c) => c.method === 'DELETE'), 'a failed check undid something');
+});
+await ok('1767: no cache HIT is FAILED, still 200', async () => {
+  const cf = fakeCloudflare();
+  const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, siteWorld('nohit'))).json();
+  assert(r.ok && r.check.passed === false && r.check.items.some((i) => /not a HIT/.test(i.detail)), JSON.stringify(r.check));
+});
+await ok('1767: a re-add of an existing site is not checked (no token to judge it with)', async () => {
+  const cf = fakeCloudflare(); const env = makeEnv();
+  await call(post('/api/sites', { name: 'blog' }), env, access(), cf);
+  const w = siteWorld('good');
+  const r = await (await call(post('/api/sites', { name: 'blog' }), env, access(), cf, w)).json();
+  assert(r.ok && r.existing === true && !('check' in r) && w.seen.urls.length === 0, JSON.stringify(r));
+});
+await ok('1767: the Hyperdrive store passes the check (approach A: /_ocversions read), and a failing world is FAILED with the store kept', async () => {
+  const { cf, env } = await connectedEnv(); const w = siteWorld('good');
+  const r = await (await call(post('/api/sites', { name: 'big-shop', tier: 'a', database: HD }), env, access(), cf, w)).json();
+  assert(r.ok && r.tier === 'a' && r.check && r.check.passed === true, JSON.stringify(r));
+  assert(w.seen.urls.some((u) => u.endsWith('/_ocversions')), 'no /_ocversions read for approach A');
+  const c2 = await connectedEnv(); const w2 = siteWorld('failures');
+  const r2 = await (await call(post('/api/sites', { name: 'big-shop', tier: 'a', database: HD }), c2.env, access(), c2.cf, w2)).json();
+  assert(r2.ok && r2.check.passed === false && !JSON.stringify(r2).includes([...w2.seen.tokens][0]) && !JSON.stringify(r2).includes('PRIVATE-SITE-DATA'), JSON.stringify(r2.check));
+  assert([...c2.cf.kv].some(([k]) => k.endsWith('/wp-big-shop.acme.workers.dev')), 'the failed-check store was undone');
+});
+await ok('1767: the Add Site screen script shows the check line, FAILED or passed', async () => {
+  assert(JS.includes('s-check') && JS.includes('Site check: FAILED') && JS.includes('Site check: passed'), 'ui text missing');
 });
 
 console.log(`cases_run=${run} failed=${failed}`);

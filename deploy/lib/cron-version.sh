@@ -15,7 +15,7 @@
 cron_version_wake() {
   local url=$1 token=$2 body code
   body=$(mktemp "${TMPDIR:-/tmp}/cron-wake.XXXXXX") || { echo "cron wake: not accepted (no temp file); the readback continues"; return 0; }
-  code=$(curl -s -m 20 -o "$body" -w '%{http_code}' -X POST -K <(printf 'header = "x-spike-token: %s"\nheader = "cache-control: no-cache"\n' "$token") "$url/_cron-wake" 2>/dev/null) || code=000
+  code=$(curl -q -s -m 20 -o "$body" -w '%{http_code}' -X POST -K <(printf 'header = "x-spike-token: %s"\nheader = "cache-control: no-cache"\n' "$token") "$url/_cron-wake" 2>/dev/null) || code=000
   if [ "$code" = 200 ] && python3 -I -c 'import json,sys
 try:
     d = json.load(sys.stdin)
@@ -39,7 +39,7 @@ cron_version_readback() {
   # #1152 proof (cf759hx deploy 2): the build of the code that ANSWERS /_cron-build is not the build that RUNS the legs.
   # ok only when the Worker, the object and the object's last ALARM (its own baked-in BUILD_ID) are one build.
   while :; do
-    body=$(curl -s -m 20 -K <(printf 'header = "x-spike-token: %s"\nheader = "cache-control: no-cache"\n' "$token") "$url/_cron-build" 2>/dev/null)
+    body=$(curl -q -s -m 20 -K <(printf 'header = "x-spike-token: %s"\nheader = "cache-control: no-cache"\n' "$token") "$url/_cron-build" 2>/dev/null)
     read -r worker cron alarm < <(printf '%s' "$body" | python3 -I -c 'import json,sys
 try:
     d = json.load(sys.stdin); print(d.get("worker") or "-", d.get("cron") or "-", d.get("alarm") or "-")

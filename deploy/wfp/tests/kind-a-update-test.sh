@@ -399,7 +399,7 @@ curl_cfg() {
   local text=$1 h
   shift
   h=$(printf '%s\n' "$text" | sed -n 's/^header = "//; s/"$//p')
-  curl -s -H "$h" "$@"
+  curl -q -s -H "$h" "$@"
 }
 start_srv() {
   rm -f "$SRV/port" "$SRV/hits"

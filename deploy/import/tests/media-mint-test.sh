@@ -48,7 +48,7 @@ check "  one mint, for that bucket only, object-read-write" "$(state '[ (m["buck
 check "  Terraform is never applied (no account token)" "$(wc -l < "$T/tf.log" | tr -d ' ')" "0"
 check "  the credential file is removed after the step" "$([ -e "$T/work/r2-temp.cred" ] && echo kept || echo gone)" "gone"
 check "  the step returns 0" "$(grep -c '^rc=0$' "$T/out")" "1"
-curl -s -o /dev/null -X POST "$R2/_refuse_mint"
+curl -q -s -o /dev/null -X POST "$R2/_refuse_mint"
 run
 check "a refused mint: the step stops, nothing is sent" "$(grep -c '^rc=1$' "$T/out"):$(wc -l < "$T/media.log" | tr -d ' '):$(grep -c 'nothing was sent' "$T/out")" "1:0:1"
 echo "$fails failing case(s)"

@@ -267,3 +267,185 @@ test('a stale fetch that rejects after its request ended is not an unhandled rej
 		process.off('unhandledRejection', onUnhandled);
 	}
 });
+
+test('a pack fetch that never settles is cut at the limit: the open rejects naming the pack, nothing stays pending, the next request fetches again (pagefeather#1549)', async () => {
+	const stats = {}; const logs = []; let hang = true; const fetched = [];
+	const r = createRemotePacks({ index, parse, stats, holdBytes: 3000, fetchTimeoutMs: 40, log: (o) => logs.push(o),
+		fetchPack: (name) => { fetched.push(name); return hang ? new Promise(() => {}) : Promise.resolve(bytes[Number(name.slice(3, 4))].slice()); } });
+	const t0 = Date.now();
+	await assert.rejects(open(r, 'f1'), /oc-1\.zip did not finish within 40 ms/);
+	assert.ok(Date.now() - t0 < 2000, 'the request is released, not hung');
+	assert.equal(stats.rfFail, 1);
+	assert.ok(logs.some((l) => l.fail && l.fail.includes('oc-1.zip')), 'the failure is logged and names the pack');
+	r.endRequest();
+	hang = false;
+	await open(r, 'f1');
+	assert.ok(r.data('f1'), 'the next request fetches again and holds the pack');
+	assert.deepEqual(fetched, ['oc-1.zip', 'oc-1.zip']);
+});
+
+test('a fetch timeout of 0 turns the limit off (the old behavior)', async () => {
+	const stats = {};
+	const r = createRemotePacks({ index, parse, stats, holdBytes: 3000, fetchTimeoutMs: 0, fetchPack: async (name) => { await new Promise((x) => setTimeout(x, 60)); return bytes[Number(name.slice(3, 4))].slice(); } });
+	await open(r, 'f0');
+	assert.ok(r.data('f0'));
+});
+
+// #1078: READ-AHEAD. Six packs of 1000 bytes in cold-boot order; file fN lives in pack N.
+const bytes6 = [0, 1, 2, 3, 4, 5].map((n) => new Uint8Array(1000).fill(n + 1));
+const index6 = {
+	id: 't6',
+	packs: bytes6.map((b, n) => ({ name: 'oc-' + n + '.zip', bytes: b.length, sha256: createHash('sha256').update(b).digest('hex') })),
+	files: Object.fromEntries(bytes6.map((_, n) => ['f' + n, [n, 4]])),
+};
+// A fetch that settles only when the test says so, so what is IN FLIGHT at once can be read.
+function gated(extra = {}) {
+	const started = [];
+	const waiting = new Map();
+	const stats = {};
+	const mutate = extra.mutate || {};
+	const r = createRemotePacks({
+		index: index6, stats, cap: extra.cap, holdBytes: 3000, ahead: extra.ahead, budget: extra.budget, limit: extra.limit,
+		parse: (b) => [{ name: 'f' + (b[0] - 1), data: () => b.subarray(0, 4) }],
+		fetchPack: (name) => {
+			started.push(name);
+			const n = Number(name.slice(3, 4));
+			return new Promise((res) => waiting.set(n, () => res(mutate[n] ? mutate[n](bytes6[n].slice()) : bytes6[n].slice())));
+		},
+	});
+	const release = async (n) => { waiting.get(n)(); await new Promise((r2) => setTimeout(r2, 5)); };
+	return { r, started, stats, release };
+}
+
+test('read-ahead: opening a file of pack 0 starts packs 1 and 2 at once, before pack 0 has arrived', async () => {
+	const { r, started, release } = gated({ ahead: 2 });
+	const p = r.open('f0');
+	assert.deepEqual(started, ['oc-0.zip', 'oc-1.zip', 'oc-2.zip'], 'three fetches in flight together');
+	await release(0);
+	await p;
+	assert.ok(r.data('f0'));
+	await release(1);
+	await release(2);
+	assert.ok(r.data('f1') && r.data('f2'), 'the read-ahead packs are held and the pack in use was not evicted');
+	assert.ok(r.data('f0'), 'pack 0 still held: the budget grows by the read-ahead packs');
+	// the files of those packs now open with no new fetch
+	assert.equal(r.open('f1'), null);
+	assert.deepEqual(started.length, 3);
+});
+
+test('read-ahead off (ahead 0, the old behaviour): only the pack asked for is fetched', async () => {
+	const { r, started } = gated({ ahead: 0 });
+	r.open('f0');
+	assert.deepEqual(started, ['oc-0.zip']);
+});
+
+test('read-ahead never runs past the last pack', async () => {
+	const { r, started } = gated({ ahead: 2 });
+	r.open('f5');
+	assert.deepEqual(started, ['oc-5.zip']);
+});
+
+test('read-ahead stays inside the request fetch budget: no fetch, no Capped count, no log, and the open still works', async () => {
+	const budget = createFetchBudget({ soft: 2, hard: 2 });
+	const { r, started, stats, release } = gated({ ahead: 2, budget, limit: 'soft' });
+	const p = r.open('f0');
+	assert.equal(started.length, 1, 'budget 2: the open takes 1, one is left unspent (slack), so no read-ahead');
+	await release(0);
+	await p;
+	assert.equal(stats.rfCapped, 0, 'a read-ahead that cannot be afforded is not started, so it is never a capped fetch');
+});
+
+test('the SHA-256 check holds for a read-ahead pack: one changed byte fails that pack, never holds it, and the open of the pack in use is not harmed', async () => {
+	const bad = (b) => { b[500] ^= 0xff; return b; };
+	const { r, started, stats, release } = gated({ ahead: 2, mutate: { 1: bad } });
+	const p0 = r.open('f0');
+	await release(0);
+	await p0;
+	await release(1); // the changed pack arrives, fetched ONLY by read-ahead
+	await release(2);
+	assert.ok(r.data('f0'), 'the pack in use is held');
+	assert.equal(r.data('f1'), null, 'the changed pack is NOT held: PHP cannot read a byte of it');
+	assert.ok(r.data('f2'), 'the pack after it is held');
+	assert.equal(stats.rfFail, 1, 'the failed read-ahead is counted');
+	// PHP opens a file of pack 1: it is fetched AGAIN (the failed read-ahead did not poison the request) and judged again.
+	const again = r.open('f1');
+	assert.ok(again, 'not served from memory');
+	assert.ok(started.filter((x) => x === 'oc-1.zip').length === 2, 'fetched a second time');
+	const settled = again.then(() => 'held', (e) => String(e.message));
+	await release(1);
+	assert.match(await settled, /SHA-256 mismatch/, 'the open fails with the check, not with a stale mark');
+	assert.equal(r.data('f1'), null);
+});
+
+test('a transient read-ahead failure does not poison the request: the next open fetches the pack again and holds it', async () => {
+	let once = true;
+	const flaky = (b) => { if (once) { once = false; b[10] ^= 1; } return b; };
+	const { r, started, release } = gated({ ahead: 2, mutate: { 1: flaky } });
+	const p0 = r.open('f0');
+	await release(0);
+	await p0;
+	await release(1);
+	await release(2);
+	assert.equal(r.data('f1'), null);
+	const again = r.open('f1');
+	await release(1);
+	await again;
+	assert.ok(r.data('f1'), 'fetched again, checked, held');
+	assert.equal(started.filter((x) => x === 'oc-1.zip').length, 2);
+});
+
+test('an open that joins a read-ahead fetch which then fails fetches the pack itself, once', async () => {
+	let once = true;
+	const flaky = (b) => { if (once) { once = false; b[10] ^= 1; } return b; };
+	const { r, started, release } = gated({ ahead: 2, mutate: { 1: flaky } });
+	const p0 = r.open('f0');
+	await release(0);
+	await p0;
+	const join = r.open('f1'); // pack 1 is in flight, started by the read-ahead
+	await release(1); // it fails the check
+	await new Promise((r2) => setTimeout(r2, 5));
+	assert.equal(started.filter((x) => x === 'oc-1.zip').length, 2, 'the joining open fetched it again');
+	await release(1);
+	await join;
+	assert.ok(r.data('f1'));
+});
+
+test('a read-ahead of an ended request is thrown away and never held in the next one', async () => {
+	const { r, release } = gated({ ahead: 2 });
+	const p = r.open('f0');
+	await release(0);
+	await p;
+	r.endRequest();
+	await release(1);
+	await release(2);
+	assert.equal(r.heldPacks(), 0, 'nothing held across requests');
+});
+
+test('the length check holds for a read-ahead pack: a short pack is never held', async () => {
+	const { r, stats, release } = gated({ ahead: 1, mutate: { 1: (b) => b.slice(0, 500) } });
+	const p0 = r.open('f0');
+	await release(0);
+	await p0;
+	await release(1);
+	assert.equal(r.data('f1'), null, 'a pack of the wrong length is NOT held');
+	assert.equal(stats.rfFail, 1);
+});
+
+// pagefeather#1560: a COLD pack (a lazy file's bodies) has no compile fallback, so a capped fetch is a PHP fatal. It takes the
+// hard cap, not the soft one: a cold boot past the soft cap still serves its cold bodies.
+test('a cold pack past the soft cap is fetched (it takes the hard cap)', async () => {
+	const cb = [0, 1, 2, 3, 4].map((n) => new Uint8Array(1000).fill(n + 1));
+	const cidx = {
+		id: 'c',
+		packs: cb.map((b, n) => ({ name: (n < 2 ? 'oc-' : 'ocold-') + n + '.zip', cold: n >= 2, bytes: b.length, sha256: createHash('sha256').update(b).digest('hex') })),
+		files: { f0: [0, 4], f1: [1, 4], f2: [2, 4], f3: [3, 4], f4: [4, 4] },
+	};
+	const budget = createFetchBudget({ soft: 2, hard: 10 });
+	const stats = {};
+	const r = createRemotePacks({ index: cidx, parse: (b) => [{ name: 'f' + (b[0] - 1), data: () => b.subarray(0, 4) }], stats, budget, limit: 'soft', holdBytes: 100000, fetchPack: async (name) => cb[Number(name.match(/(\d)\.zip$/)[1])].slice() });
+	await open(r, 'f0');
+	await open(r, 'f1'); // the soft cap (2) is spent
+	for (const f of ['f2', 'f3', 'f4']) await open(r, f);
+	assert.ok(r.data('f2') && r.data('f3') && r.data('f4'), 'every cold pack was fetched past the soft cap');
+	assert.equal(stats.rfCapped || 0, 0, 'no Capped count for a cold pack');
+});

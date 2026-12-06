@@ -18,10 +18,10 @@ for arm in off on; do
   if [ "$arm" = on ]; then export DEV_VARS="LAZY_ARENA:on"; else unset DEV_VARS; fi
   ./run.sh _ping > /dev/null
   T=(-H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}")
-  curl "${T[@]}" -sf -m 300 -o /dev/null -X POST -H "x-admin-password: ${ADMIN_PASSWORD:-local-spike-password}" "http://localhost:$PORT/_install"
-  w=$(curl -s -m 120 "http://localhost:$PORT/?inplace=write&nc=$RANDOM")
+  curl -q "${T[@]}" -sf -m 300 -o /dev/null -X POST -H "x-admin-password: ${ADMIN_PASSWORD:-local-spike-password}" "http://localhost:$PORT/_install"
+  w=$(curl -q -s -m 120 "http://localhost:$PORT/?inplace=write&nc=$RANDOM")
   for k in 1 2; do
-    r=$(curl -s -m 120 "http://localhost:$PORT/?inplace=read&nc=$RANDOM")
+    r=$(curl -q -s -m 120 "http://localhost:$PORT/?inplace=read&nc=$RANDOM")
     if [ "$r" = "$want" ]; then echo "PASS arena $arm read $k after the write: the written bytes"; else echo "FAIL arena $arm read $k: '$r' (write said '$w')"; fail=1; fi
   done
   ./run.sh --stop > /dev/null

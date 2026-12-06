@@ -44,6 +44,10 @@ $GLOBALS['skyphusion_mem'] = array(
 	'off'     => array(),
 	'preload' => null,
 	'hooks'   => 'hooks' === strtolower( trim( (string) $_SERVER['HTTP_X_MEM_TRACE'] ) ),
+	// hb1202 (#1591): x-mem-trace: heap also reads the live malloc heap (heap-reading.mjs, over the heapRead bridge message)
+	// at each mark. index.js answers it only for a valid spike token with this value in the header; otherwise {off:true}.
+	'heap'    => 'heap' === strtolower( trim( (string) $_SERVER['HTTP_X_MEM_TRACE'] ) ),
+	'h'       => array(),
 );
 
 function skyphusion_mem_wasm() {
@@ -87,8 +91,18 @@ function skyphusion_mem_woo_files() {
 	return $g;
 }
 
+// The live heap (hb1202, #1591): the Worker's reading of the malloc heap, or null when it is off. Under USE_ZEND_ALLOC=0
+// memory_get_usage() reads 0, so this is the PHP heap's number. inUseB is bytes; the rest are MiB.
+function skyphusion_mem_heap() {
+	$r = json_decode( post_message_to_js( json_encode( array( 'heapRead' => 1 ) ) ), true );
+	return ( is_array( $r ) && ! empty( $r['ok'] ) ) ? $r : null;
+}
+
 function skyphusion_mem_mark( $name, $extra = null ) {
 	$mark = array( $name, memory_get_usage(), memory_get_peak_usage(), skyphusion_mem_wasm(), count( get_included_files() ) );
+	if ( $GLOBALS['skyphusion_mem']['heap'] && ( $h = skyphusion_mem_heap() ) ) {
+		$GLOBALS['skyphusion_mem']['h'][] = array( $name, $h['inUseB'], $h['free'], $h['top'], $h['wasm'] );
+	}
 	if ( $GLOBALS['skyphusion_mem']['hooks'] ) {
 		$mark[] = skyphusion_mem_woo_files();
 		$mark[] = $extra;
@@ -109,6 +123,42 @@ function skyphusion_mem_at( $hook, $first, $last ) {
 }
 
 skyphusion_mem_mark( 'mu' );
+
+// hb1202 (#1603): in heap mode, a mark at the first five calls of each REST and WooCommerce product save hook, so the heap
+// growth of a batch create is named per hook and per product. Hook names only; each callback returns its first argument
+// untouched (a filter and an action both work). Off in every other mode: the default trace is unchanged.
+if ( $GLOBALS['skyphusion_mem']['heap'] ) {
+	$GLOBALS['skyphusion_mem']['n'] = array();
+	foreach ( array(
+		'rest_api_init',
+		'rest_pre_dispatch',
+		'rest_request_before_callbacks',
+		'woocommerce_rest_pre_insert_product_object',
+		'woocommerce_before_product_object_save',
+		'wp_insert_post_data',
+		'wp_insert_post',
+		'woocommerce_new_product',
+		'woocommerce_after_product_object_save',
+		'woocommerce_rest_insert_product_object',
+		'woocommerce_rest_prepare_product_object',
+		'rest_request_after_callbacks',
+		'rest_post_dispatch',
+	) as $skyphusion_mem_hook ) {
+		$GLOBALS['skyphusion_mem']['n'][ $skyphusion_mem_hook ] = 0;
+		add_filter(
+			$skyphusion_mem_hook,
+			function ( $v = null ) use ( $skyphusion_mem_hook ) {
+				$n = ++$GLOBALS['skyphusion_mem']['n'][ $skyphusion_mem_hook ];
+				if ( $n <= 5 ) {
+					skyphusion_mem_mark( 'r:' . $skyphusion_mem_hook . '#' . $n );
+				}
+				return $v;
+			},
+			PHP_INT_MIN,
+			1
+		);
+	}
+}
 
 // ---- hooks mode (#504) ------------------------------------------------------------------------
 // The name of a callback's owner: Class::method or the function name, with the WooCommerce
@@ -394,6 +444,54 @@ register_shutdown_function(
 			$groups[ $g ] = isset( $groups[ $g ] ) ? $groups[ $g ] + 1 : 1;
 		}
 		$alloptions = function_exists( 'wp_load_alloptions' ) ? wp_load_alloptions() : array();
+		// hb1202 (#1591): what this request's data costs on the heap, measured as the growth from a live copy (the copy is
+		// what the original costs). Run after the 'shutdown' mark, so it never enters a mark. The copy is skipped near the line.
+		$heap = null;
+		if ( $t['heap'] && ( $h0 = skyphusion_mem_heap() ) ) {
+			$heap = array( 'end' => $h0, 'copies' => array() );
+			// The SQL driver's AST cache (#1603): hits, misses and how many ASTs it holds. Counts only, never a query.
+			$heap['ast'] = class_exists( 'WP_MySQL_On_SQLite' ) && isset( WP_MySQL_On_SQLite::$ast_cache_hits )
+				? array( (int) WP_MySQL_On_SQLite::$ast_cache_hits, (int) WP_MySQL_On_SQLite::$ast_cache_misses, count( WP_MySQL_On_SQLite::$ast_cache ), (int) WP_MySQL_On_SQLite::$ast_cache_cap )
+				: null;
+			// The same cache by statement verb (select, insert, update, delete, other): counts only, the key's first word.
+			if ( is_array( $heap['ast'] ) ) {
+				$verbs = array();
+				foreach ( array_keys( WP_MySQL_On_SQLite::$ast_cache ) as $k ) {
+					$q = substr( $k, (int) strrpos( $k, "\x1e" ) + 1 );
+					$w = preg_match( '/^[\s(]*(select|insert|update|delete|replace|show|create|alter|drop)\b/i', $q, $mm ) ? strtolower( $mm[1] ) : 'other';
+					$verbs[ $w ] = isset( $verbs[ $w ] ) ? $verbs[ $w ] + 1 : 1;
+				}
+				$heap['ast_verbs'] = $verbs;
+			}
+			$copy = function ( $label, $value ) use ( &$heap ) {
+				$a = skyphusion_mem_heap();
+				if ( ! $a || $a['wasm'] > 100 || $a['inUse'] > 90 ) {
+					$heap['copies'][ $label ] = null; // too near the kill line to allocate a copy: skipped, not guessed
+					return;
+				}
+				$c = unserialize( serialize( $value ), array( 'allowed_classes' => false ) );
+				$b = skyphusion_mem_heap();
+				$heap['copies'][ $label ] = $b ? $b['inUseB'] - $a['inUseB'] : null;
+				unset( $c );
+			};
+			$copy( 'alloptions', $alloptions );
+			if ( isset( $GLOBALS['wp_object_cache'] ) && is_object( $GLOBALS['wp_object_cache'] ) ) {
+				try {
+					$rp = new ReflectionProperty( $GLOBALS['wp_object_cache'], 'cache' );
+					$rp->setAccessible( true );
+					$copy( 'object_cache_l1', $rp->getValue( $GLOBALS['wp_object_cache'] ) );
+				} catch ( \Throwable $e ) {
+					$heap['copies']['object_cache_l1'] = null;
+				}
+			}
+			$ops = function_exists( 'opcache_get_status' ) ? @opcache_get_status( false ) : false;
+			if ( is_array( $ops ) && isset( $ops['memory_usage'], $ops['opcache_statistics'], $ops['interned_strings_usage'] ) ) {
+				$heap['opcache'] = array( $ops['memory_usage']['used_memory'], $ops['memory_usage']['free_memory'], $ops['memory_usage']['wasted_memory'], $ops['opcache_statistics']['num_cached_scripts'] );
+				$heap['interned'] = array( $ops['interned_strings_usage']['buffer_size'], $ops['interned_strings_usage']['used_memory'], $ops['interned_strings_usage']['number_of_strings'] );
+			}
+			$heap['classes'] = count( get_declared_classes() );
+			$heap['functions'] = count( get_defined_functions()['user'] );
+		}
 		$trace = array(
 			'v'          => 1,
 			'off'        => $t['off'],
@@ -408,6 +506,10 @@ register_shutdown_function(
 			// memory manager read it, so getenv reads "0" either way. The heap is 0 when Zend's allocator is off.
 			'zend'       => ( memory_get_usage( true ) > 0 ? '1' : '0' ),
 		);
+		if ( $heap ) {
+			$trace['h']    = $t['h'];
+			$trace['heap'] = $heap;
+		}
 		post_message_to_js( json_encode( array( 'memTrace' => $trace ) ) );
 	}
 );

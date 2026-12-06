@@ -7,21 +7,58 @@ name: opcache-build
 # found out. This runs on the pull request that could break it. No secrets: the build deploys
 # nothing and uses no remote binding (opcache.sh runs wrangler dev --local).
 on:
+  # No `paths` filter at the trigger (#1592): a required check behind a path filter stays pending on a PR that
+  # touches none of the paths, and a workflow with no merge_group trigger never reports on the merge queue ref
+  # (ruleset pagefeather-merge-queue). The path decision is the `changes` job below; the required context is the
+  # `opcache-build` job, which ALWAYS runs and reports.
   pull_request:
-    paths:
-      - 'spikes/b2-wordpress/**'
-      - 'deploy/deploy.sh'
-      - 'deploy/wr'
-      - 'deploy/tools/**'
-      - '.github/workflows/opcache-build.yml'
+  merge_group:
 
 permissions:
   contents: read
 
 jobs:
-  opcache-build:
+  # Decides, cheaply, whether the 45 min build and e2e run. PR: the PR's own files (merge base to head). Merge queue:
+  # base_sha to head_sha, which covers every PR in the group. Plain git, no third-party action.
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Did a path that this build covers change?
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = merge_group ]; then base="$MG_BASE"; head="$MG_HEAD"; else base="$PR_BASE"; head="$PR_HEAD"; fi
+          [ -n "$base" ] && [ -n "$head" ] || { echo "::error::no base/head sha for event $EVENT"; exit 1; }
+          git diff --name-only "$base...$head" > changed.txt
+          echo "event=$EVENT base=$base head=$head files=$(wc -l < changed.txt)"
+          if grep -E '^(spikes/b2-wordpress/|deploy/deploy\.sh$|deploy/wr$|deploy/tools/|\.github/workflows/opcache-build\.yml$)' changed.txt > matched.txt; then
+            echo "matched $(wc -l < matched.txt) file(s); the build and e2e RUN:"; head -20 matched.txt
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skipped: no matching paths"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The heavy job (was `opcache-build`). Skipped, not failed, when no path matched.
+  opcache-build-run:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    # 60: the job ran 44 min 31 s to 44 min 48 s on three heads on 2026-11-30 (runs 46392105111, 46372120946,
+    # 46365285362), and php-source-layers-e2e.sh adds about 30 s, so 45 cancelled the remote-pack steps (run 46393423626).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -106,9 +143,11 @@ jobs:
         # wp_mail_failed with its reason, so WordPress and its mail logs see it; a delivered one stays true.
         # wc-route-defer-e2e.sh (#768): WooCommerce's REST routes deferred, never removed: post-new.php's peak at least
         # 8 MiB lower, the editor preload, /wc/v3, the full index and a wc-admin page identical, deferred 13/13.
+        # php-source-layers-e2e.sh: PHP source is never sent, and the filter and the file system wrap each hold alone;
+        # with neither, the probe must see the source (php-source-guard.mjs).
         working-directory: spikes/b2-wordpress
         run: |
-          for t in tests/recycle-stack-e2e.sh tests/recycle-loop-e2e.sh tests/boot-race-e2e.sh tests/boot-gate-e2e.sh tests/spare-persist-e2e.sh tests/runcron-boot-e2e.sh tests/rest-list-memory-e2e.sh tests/false-404-e2e.sh tests/failed-read-rollback-e2e.sh tests/stranded-frame-e2e.sh tests/a-cron-e2e.sh tests/stale-lock-e2e.sh tests/frame-r2-orphan-e2e.sh tests/email-retry-e2e.sh tests/cron-idle-e2e.sh tests/deploy-flow-e2e.sh tests/wc-route-defer-e2e.sh tests/a-as-drain-e2e.sh tests/mail-truth-e2e.sh; do
+          for t in tests/recycle-stack-e2e.sh tests/php-source-layers-e2e.sh tests/recycle-loop-e2e.sh tests/boot-race-e2e.sh tests/boot-gate-e2e.sh tests/spare-persist-e2e.sh tests/runcron-boot-e2e.sh tests/rest-list-memory-e2e.sh tests/false-404-e2e.sh tests/failed-read-rollback-e2e.sh tests/stranded-frame-e2e.sh tests/a-cron-e2e.sh tests/stale-lock-e2e.sh tests/frame-r2-orphan-e2e.sh tests/email-retry-e2e.sh tests/cron-idle-e2e.sh tests/deploy-flow-e2e.sh tests/wc-route-defer-e2e.sh tests/a-as-drain-e2e.sh tests/mail-truth-e2e.sh tests/write-truth-e2e.sh tests/request-mail-e2e.sh tests/php-lock-release-e2e.sh; do
             if ! "$t"; then echo "::error::$t failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1; fi
           done
           for arm in "" "SELF_OFF=1" "FATAL=1"; do
@@ -167,4 +206,29 @@ jobs:
         run: |
           if ! tests/wc-install-lock-e2e.sh; then
             echo "::error::wc-install-lock-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
+          fi
+
+  # THE REQUIRED CONTEXT: `opcache-build`. It always runs (pull_request and merge_group). Green means: no path
+  # matched (explicit skip line), or the build and every e2e script passed. Red on a failed or cancelled run, and
+  # on a failed path check; a path check that could not run is not a pass.
+  opcache-build:
+    needs: [changes, opcache-build-run]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Gate
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          BUILD: ${{ needs.opcache-build-run.result }}
+        run: |
+          echo "changes=$CHANGES run=$RUN build=$BUILD"
+          [ "$CHANGES" = success ] || { echo "::error::the path check did not succeed ($CHANGES)"; exit 1; }
+          if [ "$RUN" = true ]; then
+            [ "$BUILD" = success ] || { echo "::error::paths matched and the build/e2e result is $BUILD"; exit 1; }
+            echo "opcache-build and the e2e scripts ran and passed"
+          else
+            [ "$BUILD" = skipped ] || { echo "::error::no paths matched but the build result is $BUILD"; exit 1; }
+            echo "skipped: no matching paths"
           fi

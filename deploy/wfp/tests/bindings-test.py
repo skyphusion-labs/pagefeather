@@ -32,6 +32,7 @@ GOOD_DISP = [
     {"type": "dispatch_namespace", "name": "DISPATCHER_OUT", "namespace": "wp-wfp", "outbound": {"worker": {"service": "wp-wfp-outbound"}, "params": [{"name": "SITE"}]}},
 ]
 state = {}
+OWN_HD, ADOPT_HD, OTHER_HD = "a" * 32, "b" * 32, "c" * 32
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -53,6 +54,10 @@ class H(http.server.BaseHTTPRequestHandler):
             code, body = 200, {"success": True, "result": {"resources": {"bindings": state["disp"]}}}
         elif p == "/workers/scripts/wp-one/versions/OLD" and state.get("disp") is not None:
             code, body = 200, {"success": True, "result": {"resources": {"bindings": []}}}
+        elif p.startswith("/hyperdrive/configs"):
+            code, body = 200, {"success": True, "result": [
+                {"id": OWN_HD, "name": "wp-wfp-one"}, {"id": ADOPT_HD, "name": "onboard-pfpsi"}, {"id": OTHER_HD, "name": "wp-wfp-two"}],
+                "result_info": {"total_pages": 1}}
         elif p == "/workers/scripts/wp-one/settings":
             code, body = 200, {"success": True, "result": {"bindings": []}}  # stale on purpose: the reader must never use it
         b = json.dumps(body).encode()
@@ -68,10 +73,10 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 env = dict(os.environ, WFP_API="http://127.0.0.1:%d" % srv.server_port, CLOUDFLARE_API_TOKEN="t", CLOUDFLARE_ACCOUNT_ID="acc", NAMESPACE="wp-wfp", KV_ID="kv1")
 
 
-def run(user, disp):
+def run(user, disp, *args):
     state["user"], state["disp"] = user, disp
-    r = subprocess.run([sys.executable, "-I", PROG, "one"], capture_output=True, text=True, env=env)
-    return r.returncode, r.stdout
+    r = subprocess.run([sys.executable, "-I", PROG, *(args or ("one",))], capture_output=True, text=True, env=env)
+    return r.returncode, r.stdout + r.stderr
 
 
 def mod(lst, i, **kw):
@@ -118,8 +123,34 @@ cases = [
     ("the site's bindings cannot be read", None, GOOD_DISP, 1, "cannot be read"),
     ("the dispatcher's bindings cannot be read", GOOD_USER, None, 1, "cannot be read"),
 ]
-for name, u, d, want_rc, want_text in cases:
-    rc, out = run(u, d)
+def hd(id, name="HYPERDRIVE"):
+    return GOOD_USER + [{"type": "hyperdrive", "name": name, "id": id}]
+
+
+# #1786: the config a site adopted from deploy/onboard is not named wp-wfp-<site>. The id its workspace records (or the
+# adopted id site passes in, "one=<id>") is its one config, by id. Nothing else is, and no name lookup stands in for it.
+H = "one=" + ADOPT_HD
+cases += [
+    ("kind a, no recorded id: the config named wp-wfp-one is allowed", hd(OWN_HD), GOOD_DISP, 0, None, "one"),
+    ("kind a, no recorded id: the adopted (onboard-named) config fails, as before", hd(ADOPT_HD), GOOD_DISP, 1, "not its own wp-wfp-one", "one"),
+    ("#1786 adopted: the recorded id binds as HYPERDRIVE is allowed", hd(ADOPT_HD), GOOD_DISP, 0, None, H),
+    ("#1786 adopted: ANOTHER site's config (wp-wfp-two) fails", hd(OTHER_HD), GOOD_DISP, 1, "not its own recorded config", H),
+    ("#1786 adopted: another site's config fails when it is the recorded one's neighbour (wp-wfp-two, no id)", hd(OTHER_HD), GOOD_DISP, 1, "not its own wp-wfp-one", "one"),
+    ("#1786 adopted: the wp-wfp-one config fails when the record names another (the record decides, by id)", hd(OWN_HD), GOOD_DISP, 1, "not its own recorded config", H),
+    ("#1786 adopted: the recorded id under another binding name fails", hd(ADOPT_HD, "DB"), GOOD_DISP, 1, "as DB", H),
+    ("#1786 adopted: two Hyperdrive bindings fail even when both are the recorded id", hd(ADOPT_HD) + [{"type": "hyperdrive", "name": "HYPERDRIVE", "id": ADOPT_HD}], GOOD_DISP, 1, "not exactly one", H),
+    ("#1786 adopted: the recorded id plus a second (another site's) config fails", hd(ADOPT_HD) + [{"type": "hyperdrive", "name": "HD2", "id": OTHER_HD}], GOOD_DISP, 1, "not exactly one", H),
+    ("#1786 adopted: an id that is not 32 hex is refused before any check", hd(ADOPT_HD), GOOD_DISP, 1, "32 lower-case hex", "one=../../x"),
+    # F1 (ernst): one recorded id for two sites in one run (up.sh) fails both, by name, whatever else they bind.
+    ("#1786 one id for two sites in one run fails both (one=B two=B)", hd(ADOPT_HD), GOOD_DISP, 1, "a config belongs to one site", "one=" + ADOPT_HD, "two=" + ADOPT_HD),
+    ("#1786 two sites with two different ids: no duplicate finding", hd(ADOPT_HD), GOOD_DISP, 1, "site-two: its bindings cannot be read", "one=" + ADOPT_HD, "two=" + OTHER_HD),
+    # F3 (ernst): a trailing newline is not 32 hex (fullmatch, not match with $).
+    ("#1786 an id with a trailing newline is refused before any check", hd(ADOPT_HD), GOOD_DISP, 1, "32 lower-case hex", "one=" + ADOPT_HD + "\n"),
+    ("#1786 adopted: a site with no Hyperdrive binding passes with a recorded id (a kind b site)", GOOD_USER, GOOD_DISP, 0, None, H),
+]
+for case in cases:
+    name, u, d, want_rc, want_text = case[:5]
+    rc, out = run(u, d, *case[5:])
     ok = rc == want_rc and (want_text is None or want_text in out) and "plain-value-not-to-print" not in out
     print(("PASS " if ok else "FAIL ") + name + ("" if ok else " (exit %s; output %s)" % (rc, out[-300:].replace("\n", " "))))
     fails += 0 if ok else 1

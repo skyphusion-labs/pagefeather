@@ -1,31 +1,31 @@
 [
   {
     "method": "GET",
-    "path": "/accounts/account-test/storage/kv/namespaces/kv-sites-test-id/values/ggc.sites.example",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/ggc.sites.example",
     "body": null
   },
   {
     "method": "GET",
-    "path": "/accounts/account-test/workers/dispatch/namespaces/wp-wfp/scripts/site-ggc",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/workers/dispatch/namespaces/wp-wfp/scripts/site-ggc",
     "body": null
   },
   {
     "method": "POST",
-    "path": "/accounts/account-test/r2/buckets",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/r2/buckets",
     "body": {
       "name": "wp-wfp-ggc-media"
     }
   },
   {
     "method": "POST",
-    "path": "/accounts/account-test/storage/kv/namespaces",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces",
     "body": {
       "title": "wp-wfp-ggc-oc"
     }
   },
   {
     "method": "PUT",
-    "path": "/accounts/account-test/workers/dispatch/namespaces/wp-wfp/scripts/site-ggc",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/workers/dispatch/namespaces/wp-wfp/scripts/site-ggc",
     "body": {
       "metadata": {
         "main_module": "index.js",
@@ -34,6 +34,23 @@
           "nodejs_compat",
           "enable_request_signal"
         ],
+        "cache_options": {
+          "enabled": true
+        },
+        "exports": {
+          "default": {
+            "type": "worker",
+            "cache": {
+              "enabled": false
+            }
+          },
+          "Pages": {
+            "type": "worker",
+            "cache": {
+              "enabled": true
+            }
+          }
+        },
         "bindings": [
           {
             "type": "plain_text",
@@ -141,7 +158,7 @@
   },
   {
     "method": "PUT",
-    "path": "/accounts/account-test/storage/kv/namespaces/kv-sites-test-id/values/ggc.sites.example",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/ggc.sites.example",
     "body": {
       "script": "site-ggc",
       "kind": "wp",
@@ -150,7 +167,7 @@
   },
   {
     "method": "POST",
-    "path": "/zones/zone-test-id/dns_records",
+    "path": "/zones/fedcba9876543210fedcba9876543210/dns_records",
     "body": {
       "type": "AAAA",
       "name": "ggc.sites.example",
@@ -165,7 +182,7 @@
   },
   {
     "method": "PUT",
-    "path": "/accounts/account-test/storage/kv/namespaces/kv-sites-test-id/values/ggc.sites.example",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/ggc.sites.example",
     "body": {
       "script": "site-ggc",
       "kind": "wp",

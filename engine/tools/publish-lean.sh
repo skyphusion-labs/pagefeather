@@ -19,10 +19,15 @@ sha() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d' ' -f1; }
 val() { sed -n "s/^$1=//p" "$LOCK"; }
 [ -s "$LOCK" ] || { echo "publish-lean: no lock at $LOCK" >&2; exit 2; }
 TAG=$(val LEAN_TAG); WA=$(val LEAN_WASM_ASSET); JA=$(val LEAN_JS_ASSET); WS=$(val LEAN_WASM_SHA256); JS=$(val LEAN_JS_SHA256)
-for v in TAG WA JA WS JS; do [ -n "${!v}" ] || { echo "publish-lean: $LOCK has no value for $v" >&2; exit 2; }; done
+VARIANT=$(val LEAN_VARIANT); RUN=$(val LEAN_BUILD_RUN)
+for v in TAG WA JA WS JS VARIANT RUN; do [ -n "${!v}" ] || { echo "publish-lean: $LOCK has no value for $v" >&2; exit 2; }; done
 case "$WA$JA$TAG" in *[Pp][Hh][Pp]*) echo "publish-lean: a published name says PHP ($TAG, $WA, $JA); refused (Conrad, 2026-11-14)" >&2; exit 2 ;; esac
 w=$(find "$ART" -path '*8_3_36/php_8_3.wasm' -type f | head -1); j="$ART/php_8_3.js"
 [ -n "$w" ] && [ -s "$w" ] && [ -s "$j" ] || { echo "publish-lean: $ART has no 8_3_36/php_8_3.wasm and php_8_3.js (a pagefeather-engine-s1-lean artifact)" >&2; exit 2; }
+# #1556: the run the artifact came from is the run the lock names (FROM_RUN is set by the workflow). The notices and the
+# release body name this variant and this run, never a fixed string.
+[ -z "${FROM_RUN:-}" ] || [ "$FROM_RUN" = "$RUN" ] || { echo "publish-lean: from_run $FROM_RUN is not the run $RUN the lock names (LEAN_BUILD_RUN); refused" >&2; exit 2; }
+export ENGINE_LOCK="$LOCK"
 gw=$(sha "$w"); gj=$(sha "$j")
 [ "$gw" = "$WS" ] || { echo "publish-lean: the artifact's wasm is $gw, not the pin $WS; refused" >&2; exit 2; }
 [ "$gj" = "$JS" ] || { echo "publish-lean: the artifact's loader is $gj, not the pin $JS; refused" >&2; exit 2; }
@@ -33,18 +38,18 @@ cp "$w" "$OUT/$WA"; cp "$j" "$OUT/$JA"
 "$ROOT/deploy/release/package-notices.sh" "$OUT" "" lean
 for f in NOTICE SOURCE LICENSES.tar.gz; do [ -s "$OUT/$f" ] || { echo "publish-lean: the packager wrote no $f" >&2; exit 2; }; done
 cat > "$OUT/release-body.md" <<BODY
-The pagefeather engine, lean build (s1-lean), the default engine of pagefeather b-dosql sites (#771).
+The pagefeather engine, variant ${VARIANT}, pinned in spikes/b2-wordpress/engine.lock or engine-next.lock (#771, #1556).
 
-This is a WebAssembly build of the pagefeather engine, made by engine/build.sh in this repository at this tag. It includes PHP (see NOTICE). It is the exact build that #724 measured (pagefeather-engine run ${FROM_RUN:-unknown}; build id tag -e${TAG##*-}).
+This is a WebAssembly build of the pagefeather engine, made by engine/build.sh in this repository, variant ${VARIANT}, by the pagefeather-engine workflow run ${RUN}. It includes PHP (see NOTICE). Build id tag -e${TAG##*-}.
 
 | file | sha256 |
 | --- | --- |
 | $WA | $WS |
 | $JA | $JS |
 
-The two files are verified against spikes/b2-wordpress/engine.lock before this release is made; SHA256SUMS lists them. A build fetches them by these hashes and refuses any other bytes (spikes/b2-wordpress/engine.sh).
+The two files are verified against the lock before this release is made; SHA256SUMS lists them. A build fetches them by these hashes and refuses any other bytes (spikes/b2-wordpress/engine.sh).
 
-It ships with its notices (#584): NOTICE, SOURCE (the corresponding source: the build inputs at this tag, and the pinned upstream sources with their URLs) and LICENSES.tar.gz (the licence text of each component), from deploy/release/package-notices.sh.
+It ships with its notices (#584): NOTICE, SOURCE (the corresponding source: the build inputs at this tag, and the pinned upstream sources with their URLs) and LICENSES.tar.gz (the licence text of each component), from deploy/release/package-notices.sh. NOTICE and SOURCE name variant ${VARIANT}.
 
 A prerelease: it is an engine artifact, not a product release.
 BODY

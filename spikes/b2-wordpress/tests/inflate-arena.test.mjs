@@ -111,8 +111,23 @@ test('control: without the eviction, a reused region hands a stale view to a nod
 });
 
 const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-test('index.js: off by default; both inflate sites take the arena; evictLazy empties it; counts reach perf and the ledger', () => {
-	assert.match(src, /function arenaOn\(\) \{ return !!\(ENV && ENV\.LAZY_ARENA === 'on'\); \}/);
+// hb1202 (#1607): the default, EXECUTED. arenaOn is taken from the source and run against each setting of the environment.
+function arenaOnFor(ENV) {
+	const m = src.match(/function arenaOn\(\) \{[^}]*\}/);
+	assert.ok(m, 'arenaOn is in index.js');
+	return new Function('ENV', m[0] + '; return arenaOn();')(ENV);
+}
+test('LAZY_ARENA: unset, empty, on and a bad value are ON; only "off" is off; no ENV object is on too', () => {
+	assert.equal(arenaOnFor({}), true, 'unset');
+	assert.equal(arenaOnFor({ LAZY_ARENA: '' }), true, 'empty');
+	assert.equal(arenaOnFor({ LAZY_ARENA: 'on' }), true, 'on');
+	assert.equal(arenaOnFor({ LAZY_ARENA: 'maybe' }), true, 'a bad value is the default (the deploy render refuses it before it gets here)');
+	assert.equal(arenaOnFor({ LAZY_ARENA: 'off' }), false, 'off');
+	assert.equal(arenaOnFor(undefined), true, 'no ENV');
+});
+
+test('index.js: on by default (hb1202 #1607), LAZY_ARENA=off opts out; both inflate sites take the arena; evictLazy empties it; counts reach perf and the ledger', () => {
+	assert.match(src, /function arenaOn\(\) \{ return !\(ENV && ENV\.LAZY_ARENA === 'off'\); \}/);
 	assert.equal((src.match(/inflateSync\(raw, \{ out: \(out && out\(size\)\) \|\| new Uint8Array\(size\) \}\)/g) || []).length, 2, 'zipEntries.data and lazyEntryData');
 	assert.ok(!/inflateSync\(raw, \{ out: new Uint8Array\(size\) \}\)/.test(src), 'no inflate site left outside the arena path');
 	// #569: a PINNED file (a remote site file) never inflates into the arena; every other one does.

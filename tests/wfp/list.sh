@@ -13,7 +13,7 @@ A=${ACCOUNT_ID:-fabcb25d9c7eb087110ec474a03e50d2}
 PREFIX=${PREFIX:-wp-on-cf-wfp}; NS=${NS:-wp-on-cf-spike}; SITES=${SITES:-wp-dosql}
 B="https://api.cloudflare.com/client/v4/accounts/$A"
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
-get() { curl -sS -o "$W/$1.json" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$2"; }
+get() { curl -q -sS -o "$W/$1.json" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$2"; }
 for x in "ns $B/workers/dispatch/namespaces" "scripts $B/workers/scripts" "apps $B/containers/applications" \
          "d1 $B/d1/database?name=$PREFIX-d1" "r2 $B/r2/buckets?per_page=1000"; do
   set -- $x

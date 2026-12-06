@@ -27,7 +27,7 @@ ACCOUNT_ID=${ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-}}
 
 cf() { # cf <METHOD> <PATH> [curl args...]
   local m=$1 p=$2; shift 2
-  curl -s -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  curl -q -s -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
     -H 'content-type: application/json' -w '\n%{http_code}' "$API$p" "$@"
 }
 cf_ok() { # cf_ok <label> <METHOD> <PATH> [curl args...]

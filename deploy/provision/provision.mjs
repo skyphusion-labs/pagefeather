@@ -154,6 +154,7 @@ async function provisionNamespaceSite(ctx, cfg) {
     migrations: { new_tag: cfg.migrationTag || 'v1', new_sqlite_classes: sqliteClasses },
     placement: cfg.placement || undefined, // #1063: approach A only, next to its database (null: none, on purpose)
     assets,
+    pageCache: true, // #1778: kind wp and a both export Pages
   });
   steps.push({ deployed: script, ns: cfg.namespace, sqliteClasses });
   const entry = {
@@ -162,6 +163,9 @@ async function provisionNamespaceSite(ctx, cfg) {
     script, kind: cfg.kind, outbound: cfg.outbound !== false, ...(cfg.limits || {}),
     // Demo lane (#182 Path B): stamp everything the reaper needs to tear this
     // site down fully (script, bucket, zone) plus the expiry it reaps on.
+    // pagefeather#1782: fields the caller wants in the FIRST write (the store's database and placement), so no
+    // later read-modify-write is needed.
+    ...(cfg.entryFields || {}),
     ...(cfg.demo ? { demo: true, expiresAt: cfg.expiresAt, name: cfg.name, mediaBucket: cfg.buckets.media, saasZoneId: cfg.saasZoneId } : {}),
   };
   // Routing FIRST: write the site-map entry so the dispatcher can route by Host,
@@ -173,6 +177,8 @@ async function provisionNamespaceSite(ctx, cfg) {
   // saasZoneId is set the core places it. Idempotent: an existing record is success.
   if (cfg.saasZoneId) {
     steps.push(await ensureProxiedHostname(ctx, { zoneId: cfg.saasZoneId, hostname: cfg.hostname }));
+    // #1813: the CLI waits here for a public resolver to answer, so its first request is not cached as NXDOMAIN.
+    if (typeof cfg.beforeInstall === 'function') await cfg.beforeInstall();
   }
   // Install (#215): the site serves but lands at /wp-admin/install.php until the
   // WP install runs. Trigger it over HTTP against the site itself (authorized by
@@ -217,9 +223,12 @@ async function provisionNamespaceSite(ctx, cfg) {
   return {
     kind: cfg.kind, name: cfg.name, script, hostname: cfg.hostname, entry: finalEntry, steps,
     installed, alreadyInstalled: Boolean(install && install.already),
-    // The admin password is surfaced ONLY when the install actually ran (so it is
-    // valid); a deferred install returns the url + user and a note.
-    admin: installed ? { url: adminUrl, user: 'admin', password: adminPassword } : { url: adminUrl, user: 'admin' },
+    // The admin password is surfaced ONLY when THIS install set it (#1566): an "already" answer means WordPress was
+    // installed before and this run's password was never set, so showing it would hand over one that does not work.
+    // A deferred install returns the url + user and a note.
+    admin: installed && !(install && install.already)
+      ? { url: adminUrl, user: 'admin', password: adminPassword } : { url: adminUrl, user: 'admin' },
+    ...(installed && install && install.already ? { installNote: 'already installed, password unchanged' } : {}),
     ...(installError ? { installNote: `install deferred (finish via /_install): ${installError}` } : {}),
     ...(ocVersionsNote ? { ocVersionsNote } : {}),
   };
@@ -298,6 +307,7 @@ export async function updateNamespaceSite(ctx, {
     compatibilityDate, compatibilityFlags,
     keepBindings: UPDATE_KEEP_BINDINGS,
     placement: placement || undefined,
+    pageCache: true, // #1778: a re-upload replaces the script, so it must carry the cache config again
   });
   return { script, bindings, secrets, keepBindings: UPDATE_KEEP_BINDINGS };
 }

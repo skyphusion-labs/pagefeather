@@ -7,6 +7,7 @@ import { tokensEqual } from './token-equal.mjs';
 // and index.js sends /_sqlimport there (#551). No client: 404.
 //
 //   GET  /_sqlimport?info=1    {version, flavour, max_allowed_packet, sql_mode, prefix}
+//   GET  /_sqlimport?grants=1  {grants: [lines of SHOW GRANTS FOR CURRENT_USER()], database, version, databases: [SHOW DATABASES]} (#1545, #1710)
 //   GET  /_sqlimport?counts=1  {tables: {name: {rows, min_pk}}} for the site's own tables (#487);
 //                              a count that is not an integer is a 500, not a null
 //   POST /_sqlimport[?replace=1]  JSON lines {"sql": "..."}, in order
@@ -330,6 +331,24 @@ export async function sqlImport(req, env, url, db) {
 			const m = await db.query(env, { mysql: 'SELECT @@SESSION.sql_mode' });
 			const sql_mode = m.ok && m.rows && m.rows.length ? cell(m.rows[0][0]) : null;
 			return json({ version, flavour: /mariadb/i.test(version) ? 'mariadb' : 'mysql', max_allowed_packet: p.bytes, packet_via: p.via, packet_error: p.error, sql_mode, prefix });
+		}
+		// The grant check of `deploy/wfp/site add --kind a` (#1545): the grants of the database user this Worker
+		// connects as, and the database it is on. Read only, no caller input, nothing is logged. The caller refuses
+		// a user whose grants reach past its own database (deploy/wfp/grants_check.py).
+		if (req.method === 'GET' && url.searchParams.get('grants') === '1') {
+			// version and databases (#1710): on Vitess (PlanetScale) SHOW GRANTS describes Vitess's own app user, so
+			// the guard judges SHOW DATABASES there instead.
+			const g = await one(db, env, 'SHOW GRANTS FOR CURRENT_USER()');
+			const d = await one(db, env, 'SELECT DATABASE()');
+			const v = await one(db, env, 'SELECT VERSION()');
+			// SHOW DATABASES can be refused (MariaDB skip-show-database): answer null, which only the Vitess branch reads.
+			let s = { rows: null };
+			try { s = await one(db, env, 'SHOW DATABASES'); } catch { s = { rows: null }; }
+			const grants = (g.rows || []).map((x) => cell(x[0]));
+			const database = d.rows && d.rows[0] ? cell(d.rows[0][0]) : null;
+			const version = v.rows && v.rows[0] ? cell(v.rows[0][0]) : null;
+			const databases = Array.isArray(s.rows) ? s.rows.map((x) => cell(x[0])) : null;
+			return json({ grants, database, version, databases });
 		}
 		if (req.method === 'GET' && url.searchParams.get('counts') === '1') {
 			const tables = {};

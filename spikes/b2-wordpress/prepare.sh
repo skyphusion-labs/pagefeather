@@ -159,8 +159,11 @@ old = """			var stream = SYSCALLS.getStreamFromFD(fd);
 			HEAPU32[pnum >> 2] = num;
 			return 0;"""
 new = """			var stream = SYSCALLS.getStreamFromFD(fd);
-			// Pagefeather (#569): a .php whose pack is not held yet: wait for it, then read.
-			var pfR = Module['pagefeatherRead'] ? Module['pagefeatherRead'](stream, 'read') : null;
+			// Pagefeather (#569): a .php whose pack is not held yet: wait for it, then read. #582 E2: the hook also gets the
+			// position and the length of this read, so a split OPcache file can wait for just the cold range it asks for.
+			var pfN = 0;
+			for (var pfI = 0; pfI < iovcnt; pfI++) pfN += HEAPU32[(iov + pfI * 8 + 4) >> 2];
+			var pfR = Module['pagefeatherRead'] ? Module['pagefeatherRead'](stream, 'read', stream.position, pfN) : null;
 			if (pfR) {
 				return pfR.then(() => {
 					try {

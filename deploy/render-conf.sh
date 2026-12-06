@@ -16,11 +16,12 @@
 # shellcheck source=SCRIPTDIR/pdf-invoice.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pdf-invoice.sh"
 # shellcheck source=SCRIPTDIR/lib/wp-cli-endpoint.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/provider.sh" # #1721: caps_check_mode (fails closed on silence)
 . "$(dirname "${BASH_SOURCE[0]}")/lib/wp-cli-endpoint.sh"
 # a_placement_lines (#1054): the [placement] block of a variant a Worker. PLACEMENT is
 #   host                    host = "<MYSQL_HOST>:<MYSQL_PORT or 3306>": Cloudflare probes the database
 #                           host and runs the Worker next to it (docs: layer 4 host hint, experimental);
-#   <aws|gcp|azure>:<region> region = that cloud region (for example azure:westus2);
+#   <aws|gcp|azure>:<region> region = that cloud region (for example aws:us-east-1);
 #   smart                   mode = "smart" (needs steady traffic from several locations);
 #   unset                   MYSQL=vultr: region = "aws:us-east-2" (deploy/mysql's own box is in ord, Chicago,
 #                           which that region serves). Any other MySQL: REFUSED, naming PLACEMENT.
@@ -123,17 +124,33 @@ render_conf() {
   HTTP_ALLOW=$(node "$APP/http-allow.mjs")
   echo "HTTP_ALLOW_HOSTS = \"$HTTP_ALLOW\""
   # CRON_INTERVAL_MS (issue #185): the DO alarm cadence in ms; tune per deploy. index.js defaults to 60000.
-  [ -z "${CRON_INTERVAL_MS+x}" ] || echo "CRON_INTERVAL_MS = \"$CRON_INTERVAL_MS\""
-  # The Worker writes it into wp-runtime.php as a PHP constant.
-  [ -z "${HYPERDRIVE_SQL_MODE+x}" ] || echo "HYPERDRIVE_SQL_MODE = \"$HYPERDRIVE_SQL_MODE\""
+  # #1526: an empty value (site update's local -x for an unset one) writes nothing, so index.js keeps its default.
+  # #1721: every value read back from the recorded settings is checked HERE, at the line that writes it, on every
+  # variant (a kind a site and a b-dosql site take the same record): an integer from 60000 to 86400000, so no quote,
+  # backslash or newline can reach the config.
+  if [ -n "${CRON_INTERVAL_MS:-}" ]; then
+    if ! [[ "$CRON_INTERVAL_MS" =~ ^[0-9]{5,8}$ ]] || [ "$((10#$CRON_INTERVAL_MS))" -lt 60000 ] || [ "$((10#$CRON_INTERVAL_MS))" -gt 86400000 ]; then
+      echo "CRON_INTERVAL_MS must be an integer from 60000 to 86400000, not $(printf '%.40s' "$CRON_INTERVAL_MS" | tr -c '[:alnum:]' '?')" >&2; return 1
+    fi
+    echo "CRON_INTERVAL_MS = \"$((10#$CRON_INTERVAL_MS))\""
+  fi
+  # The Worker writes it into wp-runtime.php as a PHP constant. #1721: a comma list of mode NAMES from the one
+  # allowlist (provider-caps.mjs), checked at this line; an empty value renders nothing (site update's local -x
+  # turns an unset one into an empty one). A mode that changes how the server reads a string literal
+  # (NO_BACKSLASH_ESCAPES, ANSI_QUOTES, PIPES_AS_CONCAT) is not on it.
+  if [ -n "${HYPERDRIVE_SQL_MODE:-}" ]; then
+    [ "$VARIANT" = a ] || { echo "HYPERDRIVE_SQL_MODE is for variant a only, not $VARIANT" >&2; return 2; }
+    caps_check_mode "$HYPERDRIVE_SQL_MODE" || return 2
+    echo "HYPERDRIVE_SQL_MODE = \"$HYPERDRIVE_SQL_MODE\""
+  fi
   # #666: the measured object cache and lazy nodes, from aVars (the provisioning path's one source).
-  if [ "$VARIANT" = a ]; then SITE_ORIGIN="$SITE_ORIGIN" OBJECT_CACHE_VERSIONS="${OBJECT_CACHE_VERSIONS:-1}" WOO_HPOS_CACHE="${WOO_HPOS_CACHE:-on}" node "$ROOT/deploy/provision/a-vars-toml.mjs" vars || return 1; fi
+  if [ "$VARIANT" = a ]; then SITE_ORIGIN="$SITE_ORIGIN" OBJECT_CACHE_VERSIONS="${OBJECT_CACHE_VERSIONS:-}" HYPERDRIVE_PROVIDER="${HYPERDRIVE_PROVIDER:-}" WOO_HPOS_CACHE="${WOO_HPOS_CACHE:-on}" node "$ROOT/deploy/provision/a-vars-toml.mjs" vars || return 1; fi
   # #394: OPCACHE_REMOTE, SITE_REMOTE, RECYCLE_WASM_MIB (a-settings.sh). Nothing when unset. #646: PHP_OVERFLOW.
   [ "$VARIANT" != a ] || a_vars
   # #598: b-dosql's two pack vars, from the ONE rule deploy/wfp renders them with (the config hash follows the flags).
   if [ "$VARIANT" = b-dosql ]; then opcache_remote_var || return 1; site_remote_var || return 1; fi
   # #1022: the recycle line and memory reuse on the DO tiers (a-settings.sh). Nothing when unset.
-  case "$VARIANT" in b-dosql|b-do) dosql_mem_vars || return 1 ;; esac
+  case "$VARIANT" in b-dosql|b-do) dosql_mem_vars || return 1; lazy_arena_line || return 1 ;; esac # hb1202 #1607: variant a gets it from a-vars-toml.mjs
   [ "$VARIANT" != a ] || a_overflow_vars
   [ "$VARIANT" != a ] || a_cron_vars
   # #1310 route (b), rollins's engine half (#1325): on a namespace script no Cron Trigger fires, so each isolate kicks the cron
@@ -156,7 +173,7 @@ render_conf() {
   # A non-store renders nothing. deploy.sh refuses a bad value before any step; this refuses it again.
   node "$ROOT/deploy/provision/a-vars-toml.mjs" product-ttl || return 1
   # PAGE_CACHE_TTL (#759): b-dosql only (c1 renders its own). deploy.sh checked it before any step. Unset writes nothing.
-  if [ "$VARIANT" = b-dosql ]; then page_cache_ttl_check || return 1; page_cache_ttl_line; fi
+  if [ "$VARIANT" = b-dosql ]; then page_cache_ttl_check || return 1; page_cache_ttl_line || return 1; fi
   # OPCACHE_MC (#610): a b-dosql store renders 64 (the runtime's OPcache size), every other site nothing (48).
   [ "$VARIANT" != b-dosql ] || node "$ROOT/deploy/provision/a-vars-toml.mjs" opcache-mc || return 1
   # AI alt text (spikes/b2-wordpress/php/ai-alt-text.php): off switch, model, input flavor.

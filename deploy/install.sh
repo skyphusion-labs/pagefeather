@@ -47,7 +47,7 @@ install_deployment_note() {
     *) return 0 ;;
   esac
   : > "$work/cf.json"
-  code=$(curl -s --proto "=$proto" --connect-timeout 10 -m 20 -o "$work/cf.json" -w '%{http_code}' \
+  code=$(curl -q -s --proto "=$proto" --connect-timeout 10 -m 20 -o "$work/cf.json" -w '%{http_code}' \
     -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") \
     "$api/accounts/$acct/workers/scripts/$name/deployments") || code=000
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
@@ -88,7 +88,7 @@ install_wordpress() {
     printf '%s\n' "${CLOUDFLARE_API_TOKEN:-}" > "$dir/api-token")
   : > "$dir/note"
   cat > "$dir/note.py" <<'PY'
-import json, re, sys
+import json, os, re, sys
 json_path, name, note_path = sys.argv[1:4]
 uuid_re = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 name_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
@@ -122,7 +122,7 @@ except OSError:
     pass
 PY
   cat > "$dir/check.py" <<'PY'
-import json, re, sys
+import json, os, re, sys
 body_path, status, mode, elapsed, token_path, password_path, note_path, api_token_path = sys.argv[1:9]
 
 def read_secret(path):
@@ -230,6 +230,13 @@ if mode == "report-now":
 parsed = inner_installed(raw)
 if isinstance(parsed, dict) and not retryable(status, parsed):
     out = parsed.get("out") or ""
+    if json.loads(out).get("installed") == "already":
+        # #1566: WordPress was installed before this run; the password this run holds was never set.
+        late = ""
+        if int(os.environ.get("INSTALL_ATTEMPT", "1")) > 1:
+            late = " (an earlier try of this run got no readable answer and may have set it)"
+        sys.stdout.write(redact("already installed, password unchanged%s %s ms\n" % (late, parsed.get("ms"))))
+        sys.exit(0)
     sys.stdout.write(redact("%s %s ms\n" % (out[-80:], parsed.get("ms"))))
     sys.exit(0)
 if retryable(status, parsed):
@@ -249,11 +256,11 @@ PY
     fi
     attempt=$((attempt + 1))
     : > "$dir/body"
-    status=$(curl -s -S --connect-timeout 10 -m "$curl_max" -o "$dir/body" -w '%{http_code}' -X POST \
+    status=$(curl -q -s -S --connect-timeout 10 -m "$curl_max" -o "$dir/body" -w '%{http_code}' -X POST \
       -K <(printf 'header = "x-spike-token: %s"\nheader = "x-admin-password: %s"\n' "$SPIKE_TOKEN" "$ADMIN_PASSWORD") \
       "$url/_install") || status=000
     rc=0
-    python3 -I "$dir/check.py" "$dir/body" "$status" check "$elapsed" "$dir/token" "$dir/password" "$dir/note" "$dir/api-token" || rc=$?
+    INSTALL_ATTEMPT=$attempt python3 -I "$dir/check.py" "$dir/body" "$status" check "$elapsed" "$dir/token" "$dir/password" "$dir/note" "$dir/api-token" || rc=$?
     if [ "$rc" -eq 0 ]; then rm -rf "$dir"; return 0; fi
     if [ "$rc" -eq 11 ]; then
       # JSON that is not installed. One report, with no deployment read: the answer was the new code.
@@ -306,7 +313,7 @@ activate_woocommerce() {
   [ -n "${SPIKE_TOKEN:-}" ] || { echo "activate: SPIKE_TOKEN is empty" >&2; return 1; }
   act_ok=0
   for act_n in $(seq 1 "$act_tries"); do
-    act_out=$(curl -s -m "$curl_max" -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$url/_activate?plugin=woocommerce/woocommerce.php")
+    act_out=$(curl -q -s -m "$curl_max" -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$url/_activate?plugin=woocommerce/woocommerce.php")
     printf '%s\n' "$act_out" >&2
     if grep -q '\\"active\\":true' <<<"$act_out" && grep -q '\\"installed\\":true' <<<"$act_out"; then
       act_ok=1

@@ -39,7 +39,19 @@ notes="$ROOT/engine/notices"
 licdir="$notes/LICENSES"
 wasm=""
 if [ "$engine" = "lean" ]; then
-  notes="$ROOT/engine/notices/lean"
+  # #1556: the variant the notices name is the one in the lock (LEAN_VARIANT), never a fixed string: a lean-lazy build
+  # said "variant s1-lean" in SOURCE, a corresponding-source statement, and that was false for the shipped bytes.
+  lock="${ENGINE_LOCK:-$ROOT/spikes/b2-wordpress/engine.lock}"
+  [ -s "$lock" ] || { echo "package-notices: lean needs $lock" >&2; exit 1; }
+  variant=$(sed -n 's/^LEAN_VARIANT=//p' "$lock")
+  [[ "$variant" =~ ^s1-[a-z0-9-]+$ ]] || { echo "package-notices: $lock has no LEAN_VARIANT (s1-...)" >&2; exit 1; }
+  gen="$(mktemp -d)"; trap 'rm -rf "$gen"' EXIT
+  for f in NOTICE SOURCE; do
+    [ -f "$ROOT/engine/notices/lean/$f" ] || { echo "package-notices: missing engine/notices/lean/$f" >&2; exit 1; }
+    sed -E "s/variant s1-lean([,.:])/variant $variant\\1/g" "$ROOT/engine/notices/lean/$f" > "$gen/$f"
+    grep -F -q "variant $variant" "$gen/$f" || { echo "package-notices: engine/notices/lean/$f names no variant to replace" >&2; exit 1; }
+  done
+  notes="$gen"
   wasm="$REL/${prefix}pagefeather-engine-lean.wasm"
   if [ ! -s "$wasm" ]; then
     echo "package-notices: lean engine requires ${prefix}pagefeather-engine-lean.wasm in the release dir" >&2
@@ -50,12 +62,13 @@ if [ "$engine" = "lean-bundle" ]; then
   lock="${ENGINE_LOCK:-$ROOT/spikes/b2-wordpress/engine.lock}"
   [ -s "$lock" ] || { echo "package-notices: lean-bundle needs $lock" >&2; exit 1; }
   lv() { sed -n "s/^$1=//p" "$lock"; }
-  tag=$(lv LEAN_TAG); lw=$(lv LEAN_WASM_SHA256); lj=$(lv LEAN_JS_SHA256)
+  tag=$(lv LEAN_TAG); lw=$(lv LEAN_WASM_SHA256); lj=$(lv LEAN_JS_SHA256); lvar=$(lv LEAN_VARIANT)
+  [[ "$lvar" =~ ^s1-[a-z0-9-]+$ ]] || { echo "package-notices: $lock has no LEAN_VARIANT (s1-...)" >&2; exit 1; }
   [ -n "$tag" ] && [[ "$lw" =~ ^[0-9a-f]{64}$ ]] && [[ "$lj" =~ ^[0-9a-f]{64}$ ]] || { echo "package-notices: $lock has no LEAN_TAG and two sha256 values" >&2; exit 1; }
   gen="$(mktemp -d)"; trap 'rm -rf "$gen"' EXIT
   for f in NOTICE SOURCE; do
     [ -f "$ROOT/engine/notices/lean-bundle/$f.in" ] || { echo "package-notices: missing engine/notices/lean-bundle/$f.in" >&2; exit 1; }
-    sed -e "s/@LEAN_TAG@/$tag/g" -e "s/@LEAN_WASM_SHA256@/$lw/g" -e "s/@LEAN_JS_SHA256@/$lj/g" "$ROOT/engine/notices/lean-bundle/$f.in" > "$gen/$f"
+    sed -e "s/@LEAN_VARIANT@/$lvar/g" -e "s/@LEAN_TAG@/$tag/g" -e "s/@LEAN_WASM_SHA256@/$lw/g" -e "s/@LEAN_JS_SHA256@/$lj/g" "$ROOT/engine/notices/lean-bundle/$f.in" > "$gen/$f"
     if grep -q '@[A-Z_]*@' "$gen/$f"; then echo "package-notices: engine/notices/lean-bundle/$f.in has a placeholder left" >&2; exit 1; fi
   done
   notes="$gen"

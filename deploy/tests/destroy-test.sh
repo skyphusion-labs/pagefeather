@@ -166,7 +166,7 @@ check "#789 a 503, then 404: retried, never taken as gone, then gone" "$rc:$(gre
 # 11. (#1031) A site with a media bucket: emptied with a temporary R2 credential minted from the deploy
 #     token, never an account token (API Tokens Write). Measured before #1031 on cf759h (2026-11-20):
 #     the Worker was deleted, then the token mint answered 403 9109, and the run stopped half done.
-for k in uploads/a.jpg uploads/b.jpg; do curl -s -o /dev/null -X PUT --data x "$R2/_seed/site-m1-media/$k"; done
+for k in uploads/a.jpg uploads/b.jpg; do curl -q -s -o /dev/null -X PUT --data x "$R2/_seed/site-m1-media/$k"; done
 check "#1031   control: the bucket holds 2 objects before the run" "$(python3 -I -c 'import json, sys, urllib.request; d = json.load(urllib.request.urlopen(sys.argv[1] + "/_state")); print(len([o for o in d["objects"] if o.lstrip("/").startswith("site-m1-media/")]))' "$R2")" "2"
 run site-m1
 check "#1031 media bucket: destroyed" "$rc" "0"
@@ -174,7 +174,7 @@ check "#1031   one temporary credential, for that bucket only" "$(python3 -I -c 
 check "#1031   the bucket is empty" "$(python3 -I -c 'import json, sys, urllib.request; d = json.load(urllib.request.urlopen(sys.argv[1] + "/_state")); print(len([o for o in d["objects"] if o.lstrip("/").startswith("site-m1-media/")]))' "$R2")" "0"
 check "#1031   the Worker deleted, the workspace gone" "$(cat "$T/npx.log"):$(ws site-m1)" "delete --name site-m1 --force:0"
 # 12. (#1031) The deploy token cannot mint the credential: refused BEFORE anything is deleted.
-curl -s -o /dev/null -X POST "$R2/_refuse_mint"
+curl -q -s -o /dev/null -X POST "$R2/_refuse_mint"
 run site-m2
 check "#1031 mint refused: stopped, nothing deleted" "$rc:$(grep -c 'Nothing was deleted' "$T/out"):$(wc -l < "$T/npx.log" | tr -d ' '):$(ws site-m2)" "1:1:0:1"
 

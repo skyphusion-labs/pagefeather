@@ -43,14 +43,14 @@ a2ensite wp-$n >/dev/null 2>&1; done
 systemctl reload apache2; sleep 2
 med(){ python3 -c 'import sys;v=sorted(float(x) for x in sys.stdin.read().split());print("median=%.3fs min=%.3fs n=%d"%(v[len(v)//2],v[0],len(v)))'; }
 echo "== PLAIN WORDPRESS server time (localhost, warm, 15 samples) =="
-for i in $(seq 1 5); do curl -s -o /dev/null http://localhost:8081/; done
-echo -n "  home / : "; for i in $(seq 1 15); do curl -s -o /dev/null -w '%{time_total}\n' http://localhost:8081/; done | med
-echo -n "  post   : "; for i in $(seq 1 15); do curl -s -o /dev/null -w '%{time_total}\n' http://localhost:8081/hello-bench/; done | med
+for i in $(seq 1 5); do curl -q -s -o /dev/null http://localhost:8081/; done
+echo -n "  home / : "; for i in $(seq 1 15); do curl -q -s -o /dev/null -w '%{time_total}\n' http://localhost:8081/; done | med
+echo -n "  post   : "; for i in $(seq 1 15); do curl -q -s -o /dev/null -w '%{time_total}\n' http://localhost:8081/hello-bench/; done | med
 echo "== WOOCOMMERCE via woo.py (localhost:8082, server time) =="
 B=http://localhost:8082 ADMIN_PASSWORD="$APW" python3 /root/woo.py 2>&1 | grep -E '^(PASS|FAIL)|pass,'
 echo "== WOO page server time (warm, 15) =="
-for i in $(seq 1 5); do curl -s -o /dev/null http://localhost:8082/shop/; done
-echo -n "  shop   : "; for i in $(seq 1 15); do curl -s -o /dev/null -w '%{time_total}\n' http://localhost:8082/shop/; done | med
+for i in $(seq 1 5); do curl -q -s -o /dev/null http://localhost:8082/shop/; done
+echo -n "  shop   : "; for i in $(seq 1 15); do curl -q -s -o /dev/null -w '%{time_total}\n' http://localhost:8082/shop/; done | med
 REMOTE
 { echo "LAMP BENCHMARK (lamp-bench vc2-2c-4gb, server-side localhost) $(date -u +%H:%M:%SZ)"; grep -E 'WP:|NOTE:|home /|post|shop|^(PASS|FAIL)|pass,|median' "$LOG"; } > "$RESULT"
 cat "$RESULT"

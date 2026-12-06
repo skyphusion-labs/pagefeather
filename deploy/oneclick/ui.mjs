@@ -4,6 +4,7 @@
 // escaped. The CSS and the one small script are served by this Worker from
 // /admin.css and /admin.js, so the page needs no inline script or style
 // (Content-Security-Policy allows 'self' only). No edge word on any screen.
+import { PROVIDERS } from './sites.mjs';
 import { RESERVED_NAMES, RESERVED_PREFIXES, DEMO_NAME_PREFIX, SITE_NAME_RE } from './vendor/provision/shared.mjs';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -90,7 +91,7 @@ export function addScreen({ subdomain, databases = [] }) {
 </form>
 <div id="creating" class="card" hidden><h2>Creating your site</h2><p>This can take a minute. Please do not leave this page.</p>
 <ul class="steps"><li>Making storage</li><li>Copying WordPress</li><li>Installing WordPress</li><li id="step-woo" hidden>Turning on WooCommerce</li></ul></div>
-<div id="success" class="install" hidden><h1>Success!</h1><p>WordPress has been installed. Thank you, and enjoy!</p>
+<div id="success" class="install" hidden><h1>Success!</h1><p>WordPress has been installed. Thank you, and enjoy!</p><p id="s-check" hidden></p>
 <table class="form-table" role="presentation"><tr><th>Username</th><td id="s-user"></td></tr>
 <tr><th>Password</th><td><code id="s-pass"></code><p class="description"><b>Important:</b> Copy this password now. It is shown only once.</p></td></tr>
 <tr><th>Address</th><td id="s-url"></td></tr></table>
@@ -105,7 +106,7 @@ export function databasesScreen(databases) {
   // #1063: a database with no region gets a notice and the field: its stores keep serving where they run now.
   const regionCell = (d) => d.region ? esc(d.region)
     : `<div class="notice notice-warning inline db-region-notice"><p>Set your database region for faster pages.</p><p><label class="screen-reader-text" for="region-${esc(d.id)}">Database region</label><input id="region-${esc(d.id)}" class="db-region-input" type="text" placeholder="azure:westus2" autocomplete="off" spellcheck="false" maxlength="48"> <button class="button db-region-set" type="button" data-id="${esc(d.id)}">Set region</button></p></div>`;
-  const rows = databases.length ? databases.map((d) => `<tr><td><b>${esc(d.name || d.id)}</b><div class="row-actions"><a href="#" class="db-remove" data-id="${esc(d.id)}">Disconnect</a></div></td><td>${esc(d.host)}${d.database ? ` / ${esc(d.database)}` : ''}</td><td class="hide-sm">${esc(d.provider === 'azure' ? 'Azure Database for MySQL' : 'Another MySQL 8')}</td><td>${regionCell(d)}</td></tr>`).join('')
+  const rows = databases.length ? databases.map((d) => `<tr><td><b>${esc(d.name || d.id)}</b><div class="row-actions"><a href="#" class="db-remove" data-id="${esc(d.id)}">Disconnect</a></div></td><td>${esc(d.host)}${d.database ? ` / ${esc(d.database)}` : ''}</td><td class="hide-sm">${esc(typeof d.provider === 'string' && Object.hasOwn(PROVIDERS, d.provider) ? PROVIDERS[d.provider] : PROVIDERS.mysql)}</td><td>${regionCell(d)}</td></tr>`).join('')
     : '<tr><td colspan="4">No databases yet.</td></tr>';
   return `<h1>Databases</h1>
 <p>A Hyperdrive store keeps its data in your own MySQL database. Connect the database here once. Then choose it when you add a store.</p>
@@ -113,7 +114,7 @@ export function databasesScreen(databases) {
 <table class="list"><thead><tr><th>Name</th><th>Server</th><th class="hide-sm">Where it runs</th><th>Region</th></tr></thead><tbody>${rows}</tbody></table>
 <div class="card"><h2>Connect a database</h2>
 <ol>
-<li>Make a MySQL 8 database. We recommend <b>Azure Database for MySQL</b> (Flexible Server), with <b>a separate database for each store</b> (one server can hold many databases). On Azure, set the server parameter <code>sql_mode</code> to <code>ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION</code>, and keep SSL on.</li>
+<li>Make a MySQL 8 database. We recommend <b>PlanetScale</b>, with <b>one database for each store</b>: stores on one PlanetScale database share one login, so each store needs its own database, and the site manager refuses a second store on the same one. Make it in AWS <code>us-east-1</code> (the region is then <code>aws:us-east-1</code>), and connect through the direct host <code>us-east.connect.psdb.cloud</code>, port 3306. There is no <code>sql_mode</code> to set: the store sets it itself for PlanetScale. Another choice is <b>Azure Database for MySQL</b> (Flexible Server), with a separate database for each store; on Azure, set the server parameter <code>sql_mode</code> to <code>ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION</code>, and keep SSL on.</li>
 <li>In Cloudflare, go to <b>Storage &amp; databases &gt; Hyperdrive</b>. Select <b>Create configuration</b>. Enter the database's server name, port, database name, user and password. Cloudflare keeps the password. This site manager never sees it.</li>
 <li>Turn <b>caching off</b> for the configuration. With caching on, a store can show old prices and stock.</li>
 <li>Copy the configuration's ID. Paste it below.</li>
@@ -121,9 +122,10 @@ export function databasesScreen(databases) {
 <form id="db-connect"><table class="form-table" role="presentation">
 <tr><th><label for="hyperdrive-id">Hyperdrive configuration ID</label></th><td><input id="hyperdrive-id" name="hyperdriveId" type="text" autocomplete="off" spellcheck="false" maxlength="32" required><p class="description">32 letters and numbers. This is not a password.</p></td></tr>
 <tr><th>Where the database runs</th><td><fieldset><legend class="screen-reader-text">Where the database runs</legend>
-<label><input type="radio" name="provider" value="azure" checked> Azure Database for MySQL (recommended)</label><br>
+<label><input type="radio" name="provider" value="planetscale" checked> PlanetScale (recommended)</label><br>
+<label><input type="radio" name="provider" value="azure"> Azure Database for MySQL</label><br>
 <label><input type="radio" name="provider" value="mysql"> Another MySQL 8</label></fieldset></td></tr>
-<tr><th><label for="db-region">Database region</label></th><td><input id="db-region" name="region" type="text" autocomplete="off" spellcheck="false" maxlength="48" placeholder="azure:westus2"><p class="description">The cloud and the region where the database server runs, for example <code>azure:westus2</code> (Azure West US 2) or <code>aws:us-east-1</code>. The store's code then runs next to its database. A new store needs it.</p></td></tr>
+<tr><th><label for="db-region">Database region</label></th><td><input id="db-region" name="region" type="text" autocomplete="off" spellcheck="false" maxlength="48" placeholder="aws:us-east-1"><p class="description">The cloud and the region where the database server runs, for example <code>aws:us-east-1</code> (PlanetScale in AWS US East) or <code>azure:westus2</code> (Azure West US 2). The store's code then runs next to its database. A new store needs it.</p></td></tr>
 </table>
 <p><button id="db-submit" class="button button-primary" type="submit">Connect database</button></p></form></div>`;
 }
@@ -287,6 +289,12 @@ export const JS = `(function () {
         var note = [];
         if (r.note) note.push(r.note);
         if (r.store && r.woo && !r.woo.activated) note.push('WooCommerce did not turn on. Turn it on in Plugins.');
+        if (r.check) {
+          var bad = (r.check.items || []).filter(function (i) { return i.status === 'FAIL'; });
+          var line = document.getElementById('s-check');
+          line.textContent = r.check.passed ? 'Site check: passed.' : 'Site check: FAILED. The site is made and stays. ' + bad.map(function (i) { return i.detail; }).join(' ');
+          line.hidden = false;
+        }
         if (note.length) { var n = document.getElementById('s-note'); n.textContent = note.join(' '); n.hidden = false; }
         document.getElementById('success').hidden = false;
       }, function () {
@@ -309,7 +317,7 @@ export const JS = `(function () {
       var btn = document.getElementById('db-submit'); btn.disabled = true;
       var region = (document.getElementById('db-region') || { value: '' }).value.trim().toLowerCase();
       if (region && !/^(aws|gcp|azure):[a-z0-9-]{2,40}$/.test(region)) { btn.disabled = false; dbFail('The database region must be the cloud and the region, for example azure:westus2.'); return; }
-      post('/api/databases', { hyperdriveId: id, provider: prov ? prov.value : 'azure', region: region }).then(function (r) {
+      post('/api/databases', { hyperdriveId: id, provider: prov ? prov.value : 'planetscale', region: region }).then(function (r) {
         if (r && r.ok) { window.location.reload(); return; }
         btn.disabled = false; dbFail((r && r.error) || 'The database was not connected.');
       }, function () { btn.disabled = false; dbFail('The site manager did not answer.'); });

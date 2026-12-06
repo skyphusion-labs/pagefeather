@@ -9,7 +9,7 @@ const check = (name, got, want) => {
 	console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`);
 };
 const b64 = (t) => ({ $b: Buffer.from(t).toString('base64') });
-function fakeDb({ vitess = false, packet = 16777216, binary = false, garbage = false } = {}) {
+function fakeDb({ vitess = false, packet = 16777216, binary = false, garbage = false, noShowDb = false } = {}) {
 	const ran = [];
 	const tables = ['wp_options', 'wp_posts', 'other_plugin_table'];
 	// Strict like PlanetScale through Hyperdrive: a SET holds only inside a
@@ -31,6 +31,9 @@ function fakeDb({ vitess = false, packet = 16777216, binary = false, garbage = f
 			if (sql === 'SELECT VERSION()') return { ok: true, rows: [[vitess ? '8.0.34-PlanetScale' : '10.11.6-MariaDB-0+deb12u1']] };
 			if (sql === 'SELECT @@max_allowed_packet') return { ok: true, rows: vitess ? [] : [[binary ? b64(String(packet)) : String(packet)]] };
 			if (sql.startsWith('SHOW VARIABLES')) return { ok: true, rows: packet ? [['max_allowed_packet', String(packet)]] : [] };
+			if (sql === 'SHOW GRANTS FOR CURRENT_USER()') return { ok: true, rows: [["GRANT USAGE ON *.* TO `u`@`%`"], ["GRANT ALL PRIVILEGES ON `site`.* TO `u`@`%`"]] };
+			if (sql === 'SELECT DATABASE()') return { ok: true, rows: [['site']] };
+			if (sql === 'SHOW DATABASES') return noShowDb ? { ok: false, error: 'Access denied (skip-show-database)' } : { ok: true, rows: [['information_schema'], ['site']] };
 			if (sql === 'SHOW TABLES') return { ok: true, rows: tables.map((t) => [t]) };
 			// binary: as mysql-bridge.js returns a binary-charset column (MariaDB COUNT(*)).
 			if (sql.startsWith('SELECT COUNT(*)')) return { ok: true, rows: [[garbage ? { other: 1 } : binary ? b64('3') : '3']] };
@@ -59,7 +62,19 @@ check('wrong token: 403', (await call(db, 'GET', '/_sqlimport?info=1', undefined
 check('no SPIKE_TOKEN secret: 403', (await call(db, 'GET', '/_sqlimport?info=1', undefined, 't', {})).status, 403);
 check('no header: 403', (await call(db, 'GET', '/_sqlimport?info=1', undefined, null)).status, 403);
 check('nothing ran for refused requests', db.ran.length, 0);
-let r = await call(db, 'GET', '/_sqlimport?info=1');
+// #1545: the grants read. Same gate, GET only, no caller input; it returns the grant lines and DATABASE().
+check('grants: wrong token 403', (await call(db, 'GET', '/_sqlimport?grants=1', undefined, 'x')).status, 403);
+check('grants: no header 403', (await call(db, 'GET', '/_sqlimport?grants=1', undefined, null)).status, 403);
+check('grants: no db handler 404', (await call(null, 'GET', '/_sqlimport?grants=1')).status, 404);
+db = fakeDb();
+let r = await call(db, 'GET', '/_sqlimport?grants=1');
+check('grants: answers the lines and the database', [r.status, r.o.grants, r.o.database], [200, ['GRANT USAGE ON *.* TO `u`@`%`', 'GRANT ALL PRIVILEGES ON `site`.* TO `u`@`%`'], 'site']);
+check('grants: answers the version and SHOW DATABASES (#1710)', [r.o.version, r.o.databases], ['10.11.6-MariaDB-0+deb12u1', ['information_schema', 'site']]);
+check('grants: it ran only the four reads', db.ran, ['SHOW GRANTS FOR CURRENT_USER()', 'SELECT DATABASE()', 'SELECT VERSION()', 'SHOW DATABASES']);
+{ const r2 = await call(fakeDb({ noShowDb: true }), 'GET', '/_sqlimport?grants=1');
+  check('grants: SHOW DATABASES refused still answers, databases null (#1710)', [r2.status, r2.o.databases, r2.o.database], [200, null, 'site']); }
+db = fakeDb();
+r = await call(db, 'GET', '/_sqlimport?info=1');
 check('info on MariaDB', [r.o.flavour, r.o.max_allowed_packet, r.o.packet_via], ['mariadb', 16777216, 'SELECT @@max_allowed_packet']);
 r = await call(fakeDb({ vitess: true, packet: 67108864 }), 'GET', '/_sqlimport?info=1');
 check('info on PlanetScale: packet from SHOW VARIABLES', [r.o.flavour, r.o.max_allowed_packet, r.o.packet_via], ['mysql', 67108864, 'SHOW VARIABLES']);

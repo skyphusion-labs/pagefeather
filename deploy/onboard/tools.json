@@ -1,0 +1,23 @@
+{
+  "_comment": "The ONE list of local tools and version floors for the MySQL install (#1746). deploy/onboard/preflight.mjs reads it; docs/guide cites it. floor is a minimum version string or null (presence only). floorWhen raises the floor when an env var has a value. scope: install = checked by --check only; onboard = also checked before onboard creates anything. onlyFor limits a tool to one provider. Nothing here installs anything.",
+  "tools": [
+    { "id": "git", "cmd": "git", "args": ["--version"], "floor": null, "scope": "install",
+      "brew": "brew install git", "apt": "sudo apt-get install -y git" },
+    { "id": "node", "cmd": "node", "args": ["--version"], "floor": "22", "scope": "onboard",
+      "brew": "brew install node", "apt": "Node.js 22 or later is not in the Debian/Ubuntu archive: use NodeSource or nvm, see https://nodejs.org/en/download" },
+    { "id": "python3", "cmd": "python3", "args": ["--version"], "floor": "3.11", "scope": "install",
+      "brew": "brew install python@3.12", "apt": "sudo apt-get install -y python3 (Debian 12 and Ubuntu 24.04 ship 3.11 or later; older releases need the deadsnakes PPA or pyenv)" },
+    { "id": "curl", "cmd": "curl", "args": ["--version"], "floor": null, "scope": "install",
+      "brew": "brew install curl", "apt": "sudo apt-get install -y curl" },
+    { "id": "zip", "cmd": "zip", "args": ["-v"], "floor": null, "scope": "install",
+      "brew": "brew install zip", "apt": "sudo apt-get install -y zip" },
+    { "id": "unzip", "cmd": "unzip", "args": ["-v"], "floor": null, "scope": "install",
+      "brew": "brew install unzip", "apt": "sudo apt-get install -y unzip" },
+    { "id": "lsof", "cmd": "lsof", "args": ["-v"], "floor": null, "scope": "install",
+      "brew": "brew install lsof", "apt": "sudo apt-get install -y lsof" },
+    { "id": "terraform", "cmd": "terraform", "args": ["version"], "floor": "1.5", "floorWhen": { "env": "WFP_STATE", "value": "r2", "floor": "1.10" }, "scope": "install",
+      "brew": "brew tap hashicorp/tap && brew install hashicorp/tap/terraform", "apt": "add the HashiCorp apt repository, then sudo apt-get install -y terraform; see https://developer.hashicorp.com/terraform/install" },
+    { "id": "pscale", "cmd": "pscale", "args": ["version"], "floor": null, "scope": "onboard", "onlyFor": "planetscale",
+      "brew": "brew install planetscale/tap/pscale", "apt": "download the .deb from https://github.com/planetscale/cli/releases and run sudo dpkg -i <file>" }
+  ]
+}

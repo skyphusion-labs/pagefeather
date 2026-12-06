@@ -72,8 +72,8 @@ src = zipfile.ZipFile(sys.argv[1])
 out = zipfile.ZipFile('build/opcache.zip', 'w', zipfile.ZIP_DEFLATED)
 kept = excluded = 0
 for info in src.infolist():
-    if info.filename.endswith('/wordpress/wp-content/db.php.bin'):
-        excluded += 1
+    if info.filename.endswith('/wordpress/wp-content/db.php.bin') or info.filename.endswith('/wordpress/wp-content/db.php.bin.hot'):
+        excluded += 1 if info.filename.endswith('.bin') else 0
         continue
     out.writestr(info, src.read(info.filename))
     kept += 1

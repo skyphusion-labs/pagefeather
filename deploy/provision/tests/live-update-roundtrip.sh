@@ -339,7 +339,7 @@ cf_get() {
   local url=$1 mode=$2 out=$3
   local curl_rc py_rc
   set +e
-  curl -sS --proto '=https' --max-time 60 -H @"$AUTH_HDR" -w '\n%{http_code}' "$url" \
+  curl -q -sS --proto '=https' --max-time 60 -H @"$AUTH_HDR" -w '\n%{http_code}' "$url" \
     | python3 -I "$WORK/rt.py" sanitize "$mode" "$out"
   curl_rc=${PIPESTATUS[0]}
   py_rc=${PIPESTATUS[1]}

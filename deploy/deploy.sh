@@ -22,7 +22,10 @@
 # HYPERDRIVE_SQL_MODE (variant a on a strict MySQL such as PlanetScale: the
 # sql_mode each statement carries, e.g.
 # ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; see
-# spikes/b2-wordpress/php/hyperdrive-sql-mode.php. Unset: no change),
+# spikes/b2-wordpress/php/hyperdrive-sql-mode.php. Unset: no change; a comma list of the
+# allowed mode names, deploy/provision/provider-caps.mjs),
+# HYPERDRIVE_PROVIDER (variant a: planetscale, azure, vultr or external; planetscale
+# derives HYPERDRIVE_SQL_MODE and turns OBJECT_CACHE_VERSIONS off, #1721),
 # WOO_EXTRAS=off (every variant's Worker config): the b2 mu-plugin forces
 # WooCommerce order attribution, usage tracking, marketplace suggestions and
 # remote logging off. Unset leaves WooCommerce's defaults. Analytics stays on.
@@ -77,7 +80,7 @@
 # `wrangler deploy --dry-run` and deploys nothing. .github/workflows/deploy-workers.yml runs it for
 # the sites in deploy/live-sites/.
 set -euo pipefail
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P) # physical, as deploy/wfp/lib.sh: a symlinked checkout path is the same tree
 TF="$ROOT/deploy/terraform"
 APP="$ROOT/spikes/b2-wordpress"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"
@@ -110,9 +113,16 @@ if [ "$CODE_ONLY" = 1 ]; then
 elif [ "$DRY_RUN" = 1 ]; then
   echo "DRY_RUN=1 is for CODE_ONLY=1 only" >&2; exit 2
 fi
-if [ -n "${HYPERDRIVE_SQL_MODE+x}" ]; then
-  [ "$VARIANT" = a ] || { echo "HYPERDRIVE_SQL_MODE is for variant a only" >&2; exit 2; }
-  [[ "$HYPERDRIVE_SQL_MODE" =~ ^[A-Za-z_,]*$ ]] || { echo "HYPERDRIVE_SQL_MODE: mode names and commas only" >&2; exit 2; }
+# shellcheck source=SCRIPTDIR/lib/provider.sh
+. "$ROOT/deploy/lib/provider.sh"
+# #1766: variant a with a PlanetScale MYSQL_HOST derives HYPERDRIVE_PROVIDER from the one host table, so the strict-mode
+# sql_mode and OBJECT_CACHE_VERSIONS=0 follow with nothing typed. An explicit provider wins; one that disagrees with the host is refused.
+if [ "$VARIANT" = a ]; then provider_from_host || exit 2; fi
+if [ -n "${HYPERDRIVE_SQL_MODE+x}" ] || [ -n "${HYPERDRIVE_PROVIDER:-}" ]; then
+  [ "$VARIANT" = a ] || { echo "HYPERDRIVE_SQL_MODE and HYPERDRIVE_PROVIDER are for variant a only" >&2; exit 2; }
+  # #1721: one allowlist of sql_mode names and one provider table (deploy/provision/provider-caps.mjs), the same ones
+  # deploy/wfp and aVars read. HYPERDRIVE_PROVIDER=planetscale derives the mode and turns OBJECT_CACHE_VERSIONS off.
+  provider_apply a || exit 2
 fi
 # The #394 admin fixes for variant a, and the engine pair (deploy/a-settings.sh): checked here,
 # before any Terraform, build or deploy step.
@@ -200,6 +210,8 @@ fi
 obs_check "$VARIANT" || exit 2
 # #1054: PLACEMENT (variant a's [placement]): checked after the other checks (each refuses first, as its tests pin) and before any step (render-conf.sh placement_check).
 if [ "$VARIANT" = a ]; then
+  # #1766: a PlanetScale direct host gives PLACEMENT from the region table (an explicit PLACEMENT wins).
+  placement_from_host || exit 2
   # shellcheck source=SCRIPTDIR/render-conf.sh
   ( . "$ROOT/deploy/render-conf.sh"; placement_check ) || exit 2
 elif [ -n "${PLACEMENT:-}" ]; then
@@ -283,13 +295,12 @@ inputs_check "$TF" "$NAME" || exit 2
 # shellcheck source=lib/media-guard.sh
 . "$ROOT/deploy/lib/media-guard.sh"
 media_guard "$TF" "$NAME" "sites/$NAME.tfvars" || exit 2
-# Hyperdrive checks the database when it makes its config, and a new MySQL box
-# needs a few minutes (packages, MariaDB, SSL): retry for up to 10 minutes.
-for try in $(seq 1 20); do
-  tf "$TF" apply -input=false -auto-approve -var-file="sites/$NAME.tfvars" > "$TF/sites/$NAME.apply.log" 2>&1 && break
-  [ "$VARIANT" = a ] && [ "$try" -lt 20 ] || { tail -20 "$TF/sites/$NAME.apply.log"; exit 1; }
-  echo "  database not ready yet (try $try); waiting 30 s"; sleep 30
-done
+# Hyperdrive checks the database when it makes its config, and a new MySQL box needs a few minutes (packages, MariaDB,
+# SSL): retry for up to 10 minutes, and only for that failure. Any other apply error (a name clash, an auth error) stops
+# at once with its message (#1793, deploy/lib/apply-retry.sh).
+# shellcheck source=lib/apply-retry.sh
+. "$ROOT/deploy/lib/apply-retry.sh"
+apply_with_retry "$TF" "sites/$NAME.tfvars" "$TF/sites/$NAME.apply.log" || exit 1
 BUCKET=$(out media_bucket)
 else
   log "code only: no Terraform for $NAME; media bucket ${MEDIA_BUCKET:-none}"
@@ -372,7 +383,7 @@ fi
 # or the workers.dev address, from the account's subdomain. The token goes to
 # curl in a config on a pipe, not in the arguments.
 if [ -z "${SITE_ORIGIN:-}" ]; then
-  SUB=$(curl -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  SUB=$(curl -q -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
     "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
     | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["subdomain"])')
   SITE_ORIGIN="https://$NAME.$SUB.workers.dev"
@@ -470,7 +481,7 @@ W=$(mktemp -d)
 # Database time per statement: D1 or Hyperdrive (/_d1ping), or the object's
 # own SQLite for b-dosql (/_dbping?db=object).
 PING_PATH=$([ "$VARIANT" = b-dosql ] && echo "/_dbping?db=object&n=200&" || echo "/_d1ping?")
-for i in 1 2 3; do curl -s -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL${PING_PATH}nocache=$RANDOM$i"; echo; done > "$W/ping"
+for i in 1 2 3; do curl -q -s -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL${PING_PATH}nocache=$RANDOM$i"; echo; done > "$W/ping"
 # A failing e2e.sh is a result to record, so it must not stop the script (set -e).
 E2E_EXIT=0
 SPIKE_TOKEN=$SPIKE_TOKEN ADMIN_PASSWORD=$ADMIN_PASSWORD ./e2e.sh "$URL" > "$W/e2e" 2>&1 || E2E_EXIT=$?

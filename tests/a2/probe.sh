@@ -60,10 +60,10 @@ hdr() { printf 'header = "x-probe-token: %s"\n' "$TOKEN"; }
 : > "$W/latency"
 if [ "${SESSION_ONLY:-0}" != 1 ]; then
   for _ in $(seq 1 "${RUNS:-3}"); do
-    curl -s -m 120 -K <(hdr) "$URL/latency?n=${N:-50}"; echo
+    curl -q -s -m 120 -K <(hdr) "$URL/latency?n=${N:-50}"; echo
   done > "$W/latency"
 fi
-curl -s -m 300 -K <(hdr) "$URL/session" > "$W/session"
+curl -q -s -m 300 -K <(hdr) "$URL/session" > "$W/session"
 mkdir -p "$H/results"
 RES="$H/results/probe-$(date -u +%Y%m%dT%H%M%SZ).json"
 python3 - "$W" "$RES" "${PLACEMENT_KEY:-region}=${PLACEMENT:-aws:us-east-2}" <<'PY'

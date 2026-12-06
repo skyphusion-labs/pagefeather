@@ -70,24 +70,37 @@ export async function status(q, prefix) {
 	return { ok: true, table, triggers, versions, complete: table && triggers.length === triggerNames(prefix).length };
 }
 
+// Drops only what exists. A backend with no triggers (PlanetScale / Vitess cannot even PARSE DROP TRIGGER,
+// error 1105, even with IF EXISTS) and no table runs nothing at all. A failure to drop a trigger that
+// exists stays a failure (the read-back then still lists it).
 export async function remove(q, prefix) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
 	const errors = [];
-	for (const n of triggerNames(prefix)) { const r = await q(`DROP TRIGGER IF EXISTS ${n}`); if (!r.ok) errors.push(`${n}: ${err(r)}`); }
-	const r = await q(`DROP TABLE IF EXISTS ${versionsTable(prefix)}`);
-	if (!r.ok) errors.push(`${versionsTable(prefix)}: ${err(r)}`);
-	const s = await status(q, prefix);
+	const before = await status(q, prefix);
+	if (!before.ok) return { ok: false, errors: [`read before remove: ${before.error}`], after: before };
+	const expected = new Set(triggerNames(prefix));
+	for (const n of before.triggers) {
+		if (!expected.has(n)) continue;
+		const r = await q(`DROP TRIGGER IF EXISTS ${n}`); if (!r.ok) errors.push(`${n}: ${err(r)}`);
+	}
+	if (before.table) {
+		const r = await q(`DROP TABLE IF EXISTS ${versionsTable(prefix)}`);
+		if (!r.ok) errors.push(`${versionsTable(prefix)}: ${err(r)}`);
+	}
+	const s = before.table || before.triggers.length ? await status(q, prefix) : before;
 	return { ok: errors.length === 0 && s.ok && !s.table && s.triggers.length === 0, errors, after: s };
 }
 
 // Install, all or nothing: the table and its rows, then every trigger. If ANY trigger cannot be
 // made, everything is removed again and the site stays unversioned (versioned: false, reason).
-export async function install(q, prefix) {
+// The rows start at the install time in ms (now), not at 0: a table made new (after a whole-database load) then cannot count
+// through a number the old table held, which a cache entry salted with it would read as current again.
+export async function install(q, prefix, now = Date.now()) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
 	const vt = versionsTable(prefix);
 	const steps = [
 		`CREATE TABLE IF NOT EXISTS ${vt} (grp VARCHAR(32) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB`,
-		`INSERT IGNORE INTO ${vt} (grp, v) VALUES ${GROUPS.map(({ grp }) => `('${grp}', 0)`).join(', ')}`,
+		`INSERT IGNORE INTO ${vt} (grp, v) VALUES ${GROUPS.map(({ grp }) => `('${grp}', ${Math.trunc(now)})`).join(', ')}`,
 	];
 	for (const s of steps) {
 		const r = await q(s);

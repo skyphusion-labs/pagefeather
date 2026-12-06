@@ -50,7 +50,7 @@ engine_resolve() {
     if [ "$f" = php_8_3.wasm ]; then want=$LEAN_WASM_SHA256; asset=$LEAN_WASM_ASSET; else want=$LEAN_JS_SHA256; asset=$LEAN_JS_ASSET; fi
     if [ -s "$cache/$f" ] && [ "$(engine_sha256 "$cache/$f")" = "$want" ]; then continue; fi
     rm -f "$cache/$f" "$cache/$f.part"
-    curl -fsSL --retry 3 --retry-delay 2 -o "$cache/$f.part" "$url/$asset" || { rm -f "$cache/$f.part"; echo "engine.sh: could not fetch $url/$asset (the lean engine, $LEAN_TAG)" >&2; return 2; }
+    curl -q -fsSL --retry 3 --retry-delay 2 -o "$cache/$f.part" "$url/$asset" || { rm -f "$cache/$f.part"; echo "engine.sh: could not fetch $url/$asset (the lean engine, $LEAN_TAG)" >&2; return 2; }
     got=$(engine_sha256 "$cache/$f.part")
     [ "$got" = "$want" ] || { rm -f "$cache/$f.part"; echo "engine.sh: $asset from $url has sha256 $got, not the pin $want; refused" >&2; return 2; }
     mv "$cache/$f.part" "$cache/$f"

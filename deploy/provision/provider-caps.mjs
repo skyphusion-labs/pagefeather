@@ -1,0 +1,116 @@
+// The ONE provider-capabilities table (#1721) and the ONE sql_mode allowlist, for every door that
+// takes a provider or a HYPERDRIVE_SQL_MODE: deploy/onboard, deploy/wfp (site add, site update,
+// render-conf.sh), deploy.sh, aVars, cli.mjs and the provisioning Worker. Pure and dependency-free,
+// so it runs in node, in a Worker and from bash (the CLI below).
+//
+// provider is a FIXED SET, looked up with Map.has/get: a plain object lookup answers for
+// `constructor` and `__proto__`. An unknown provider is refused, never defaulted.
+//
+// HYPERDRIVE_SQL_MODE is a list of mode NAMES, not a character class. `[A-Za-z_,]*` passes
+// NO_BACKSLASH_ESCAPES, ANSI_QUOTES and PIPES_AS_CONCAT, which change how the server reads the
+// site's own string literals (php/hyperdrive-literals.php assumes backslash escapes are on);
+// ANSI is the combination that carries the last two. IGNORE_SPACE and HIGH_NOT_PRECEDENCE change
+// how the engine's own statements parse. None of the five is on the list.
+
+// The sql_mode WordPress needs on a STRICT server that will not keep a session SET: carried per
+// statement by spikes/b2-wordpress/php/hyperdrive-sql-mode.php.
+export const WP_SQL_MODE = 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
+
+export const ALLOWED_SQL_MODES = Object.freeze([
+  'ALLOW_INVALID_DATES',
+  'ERROR_FOR_DIVISION_BY_ZERO',
+  'NO_AUTO_VALUE_ON_ZERO',
+  'NO_DIR_IN_CREATE',
+  'NO_ENGINE_SUBSTITUTION',
+  'NO_UNSIGNED_SUBTRACTION',
+  'NO_ZERO_DATE',
+  'NO_ZERO_IN_DATE',
+  'ONLY_FULL_GROUP_BY',
+  'PAD_CHAR_TO_FULL_LENGTH',
+  'REAL_AS_FLOAT',
+  'STRICT_ALL_TABLES',
+  'STRICT_TRANS_TABLES',
+  'TIME_TRUNCATE_FRACTIONAL',
+  'TRADITIONAL',
+]);
+const ALLOWED = new Set(ALLOWED_SQL_MODES);
+
+// sqlMode: the per-statement mode the provider needs ('' none). triggers: whether the backend can
+// make the options-versions triggers (Vitess cannot, so versions are off: with the flag on, every
+// request reads a table that does not exist and the page cache never stores, ps1204 #1713).
+export const PROVIDER_CAPS = new Map([
+  ['planetscale', Object.freeze({ sqlMode: WP_SQL_MODE, triggers: false })],
+  ['azure', Object.freeze({ sqlMode: '', triggers: true })],
+  ['vultr', Object.freeze({ sqlMode: '', triggers: true })],
+  ['external', Object.freeze({ sqlMode: '', triggers: true })],
+]);
+export const PROVIDER_NAMES = Object.freeze([...PROVIDER_CAPS.keys()]);
+
+// The capabilities of a provider, or null for anything not in the set (a non-string, an array,
+// `constructor`, `__proto__`, a different case).
+export function providerCaps(provider) {
+  return typeof provider === 'string' && PROVIDER_CAPS.has(provider) ? PROVIDER_CAPS.get(provider) : null;
+}
+
+export function providerSqlMode(provider) {
+  const c = providerCaps(provider);
+  return c ? c.sqlMode : '';
+}
+
+// #1722, #1753: a provider read from a Hyperdrive origin host. The host is normalised in ONE place before the match (trim,
+// lower case, strip ONE trailing dot: a DNS name spelled `US-EAST.connect.psdb.cloud.` or with white space around it is the
+// same host), then judged for form (non-empty labels of `[a-z0-9-]` joined by single dots: no `/`, no inner space, no line break, no empty label). The host is only ever matched
+// here, never written back. A non-empty host that fails the form check is REFUSED by resolveProvider (#1753): it is not
+// "not known", because a far resolver may read it as a PlanetScale host (a full-width letter or full stop, a zero-width
+// space). The length rule (255) runs after the trim. An EXACT suffix match with the leading dot follows:
+// `connect.psdb.cloud.example.com`, `evil-psdb.cloud` and `connect.psdb.cloud` itself are not PlanetScale. Returns
+// a provider name or null (null is "a plain host with no known suffix", never a default; also null for a malformed host, which resolveProvider refuses).
+const HOST_SUFFIXES = Object.freeze([['.connect.psdb.cloud', 'planetscale']]);
+export function normalizeHost(host) {
+  if (typeof host !== 'string') return null;
+  let h = host.trim().toLowerCase();
+  if (h.endsWith('.')) h = h.slice(0, -1);
+  return h.length <= 255 && /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(h) ? h : null;
+}
+export function providerFromHost(host) {
+  const h = normalizeHost(host);
+  if (h === null) return null;
+  for (const [suffix, provider] of HOST_SUFFIXES) {
+    if (h.length > suffix.length && h.endsWith(suffix)) return provider;
+  }
+  return null;
+}
+
+// #1722: the provider of a kind a site from what the caller said and what the Hyperdrive origin host shows. Returns a
+// provider name, or undefined when neither knows one. THROWS a plain Error (the caller wraps it for its own door) when
+// the two disagree: a body that says `azure` on a PlanetScale host, or `planetscale` on a host that is not one. The text
+// holds no host and no value, only provider names from the fixed set.
+export function resolveProvider(stated, host) {
+  // #1753: a non-empty host that is not in plain form is refused, not "not known". An empty or non-string host is "not known".
+  if (typeof host === 'string' && host !== '' && normalizeHost(host) === null) throw new Error('the Hyperdrive origin host is not in plain form; refused');
+  const fromHost = providerFromHost(host);
+  if (stated === undefined || stated === null || stated === '') return fromHost === null ? undefined : fromHost;
+  if (!providerCaps(stated)) throw new Error(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
+  if (fromHost !== null && fromHost !== stated) throw new Error(`provider ${stated} disagrees with the provider of the Hyperdrive origin host (${fromHost}); refused`);
+  if (fromHost === null && stated === 'planetscale') throw new Error('provider planetscale disagrees with the Hyperdrive origin host (not a PlanetScale host); refused');
+  return stated;
+}
+
+// true when the value is a comma list of names from ALLOWED_SQL_MODES: no space, no empty item, no
+// repeat, no quote, no newline. The empty string is "no mode" and is true; callers decide whether an
+// empty value is allowed to be written.
+export function sqlModeOk(v) {
+  if (typeof v !== 'string' || v.length > 400) return false;
+  if (v === '') return true;
+  const parts = v.split(',');
+  return new Set(parts).size === parts.length && parts.every((p) => ALLOWED.has(p));
+}
+
+// The refusal text for a bad mode. The value is JSON-quoted and cut, so a newline or a quote in it
+// cannot forge a line in a log.
+export function sqlModeRefusal(v, name = 'HYPERDRIVE_SQL_MODE') {
+  return `${name} must be a comma list of these mode names: ${ALLOWED_SQL_MODES.join(' ')} (got ${JSON.stringify(String(v).slice(0, 80))})`;
+}
+
+// The bash and Python door is provider-caps-cli.mjs, a separate file that always runs: no "am I the main module" test here
+// (that test is false for a path with a space or a symlink, and the callers then read silence as a pass).

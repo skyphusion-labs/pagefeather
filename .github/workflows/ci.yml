@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
             echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
             exit 1
@@ -91,10 +91,13 @@ jobs:
         # rendered lines against remote_assets_check.py; trace-filter.py with the real pack scripts.
         run: |
           bash deploy/tests/a-settings-test.sh
+          bash deploy/tests/derive-doors-test.sh
+          bash deploy/tests/apply-retry-test.sh
           bash deploy/tests/activate-installed-test.sh
           bash deploy/tests/dosql-remote-test.sh
           bash deploy/tests/a-remote-test.sh
           bash deploy/tests/fault-inject-test.sh
+          bash deploy/tests/heap-probe-test.sh
           bash deploy/tests/page-cache-ttl-test.sh
           bash deploy/tests/conformance-test.sh
           bash deploy/tests/conformance-marker-test.sh
@@ -119,6 +122,13 @@ jobs:
         run: |
           bash -n deploy/doctor
           python3 -I deploy/doctor-lib/tests/doctor-test.py
+      - name: deploy/doctor --check fails on failed statements, an uncached storefront and an incomplete versions table (#1723)
+        # A fake curl and a fake python3 on PATH: the token is never an argument, no -L, fail closed. Then a mutation of each guard:
+        # the edit loads, the suite goes red, the original is green again.
+        run: |
+          bash -n deploy/doctor-lib/site-check.sh
+          bash deploy/doctor-lib/tests/site-check-test.sh
+          bash deploy/doctor-lib/tests/site-check-mutations.sh
       - name: Wrangler is pinned and called through deploy/wr
         # deploy/tools holds the exact version; a bare npx call runs whatever is installed or the latest.
         run: bash deploy/tests/wrangler-pin-test.sh
@@ -129,17 +139,24 @@ jobs:
       - name: Deploy scripts keep the spike token and admin password out of curl's command line
         # -K <(printf 'header = ...') instead of -H: the value is not in the process list.
         run: bash deploy/tests/curl-argv-test.sh
+      - name: Deploy and test scripts ignore the caller's curl config (curl -q)
+        # curl reads ~/.curlrc unless -q is its first argument; the scan fails on a call that lacks it.
+        run: bash deploy/tests/curl-q-test.sh
       - name: /_install retries until the site is installed (#811)
         # A stub answers 403, then the install JSON. A stub that never installs fails the step.
         run: bash deploy/tests/install-retry-test.sh
       - name: Dialect tests
         run: php spikes/b2-wordpress/tests/dialect-test.php
+      - name: The browser installer is refused, and the operator's install is not
+        # The real php/wp-config.php on PHP's built-in server. A copy with the gate cut out must RUN the installer.
+        run: php spikes/b2-wordpress/tests/installer-gate-test.php
       - name: Engine tests that ran in no workflow (#1010)
         # Each was checked by a mutation: with its code under test broken, the test exits non-zero.
         run: |
           php spikes/b2-wordpress/tests/comment-rest-headroom-test.php
           php spikes/b2-wordpress/tests/wp-mail-queue-test.php
           node --test spikes/b2-wordpress/tests/slash-path.test.mjs
+          node --test spikes/b2-wordpress/tests/php-source-guard.test.mjs
           node --test spikes/b2-wordpress/tests/purge-after-php.test.mjs
           node --test spikes/b2-wordpress/tests/template-boot.test.mjs
           node --test spikes/b2-wordpress/tests/ocv-missing.test.mjs
@@ -180,6 +197,8 @@ jobs:
         run: php tests/a/literals-test.php
       - name: "A PHP fatal or a 500 wp_die reaches the Worker as one scrubbed line (#1153)"
         run: php spikes/b2-wordpress/tests/php-fatal-line-test.php
+      - name: "A fatal line has stack frames and no argument values (#1636)"
+        run: php spikes/b2-wordpress/tests/php-fatal-args-test.php
       - name: "WordPress URL checks resolve hosts for real, every address public (#1156)"
         run: |
           node --test spikes/b2-wordpress/tests/dns-public.test.mjs
@@ -201,6 +220,7 @@ jobs:
           php spikes/b2-wordpress/tests/product-save-headroom-test.php
           php spikes/b2-wordpress/tests/navigation-rest-headroom-test.php
           php spikes/b2-wordpress/tests/wc-route-defer-scope-test.php
+          php spikes/b2-wordpress/tests/wc-admin-preload-test.php
           node --test spikes/b2-wordpress/tests/object-cache-cap.test.mjs
           bash spikes/b2-wordpress/tests/same-site-test.sh
           bash spikes/b2-wordpress/tests/local-https-test.sh
@@ -238,6 +258,8 @@ jobs:
         run: |
           php spikes/b2-wordpress/tests/object-cache-options-versions-test.php
           node --test spikes/b2-wordpress/tests/cache-versions.test.mjs
+      - name: A missing versions table is not a failed statement, and nothing else is excused (#1720)
+        run: node --test spikes/b2-wordpress/tests/versions-guard.test.mjs
       - name: Approach A object cache source invariants (issue #218)
         # spikes/b2-wordpress/index.js: the approach-A gate, the x-oc-off bracket, and
         # the per-table / per-group instrumentation, as shipped-source invariants.
@@ -250,6 +272,11 @@ jobs:
         # goes to the object, which runs it with that isolate's MySQL client. A fake
         # client only: no Cloudflare account and no live site.
         run: node --test spikes/b2-wordpress/tests/sqlimport-do.test.mjs
+      - name: approach A /_sqlimport runs on a connection of its own, on a real kind a env (issue #1478)
+        # A deployed kind a site has no PHP_IN_DO, so the 409 guard never fires and the worker branch runs. It must
+        # run sqlImport under the PHP lock (withDbRun), or a request reuses another request's socket. Source shape
+        # plus a fake socket with workerd's ownership rule: no Cloudflare account and no live site.
+        run: node --test spikes/b2-wordpress/tests/sqlimport-run-connection.test.mjs
       - name: Import media refusal tests
         # deploy/import/media.sh (issue #124): a refused or failed HEAD is retried, then fails; it never counts as missing.
         run: deploy/import/tests/media-refuse-test.sh
@@ -270,6 +297,13 @@ jobs:
           bash tests/fixtures/tests/theme-unit-test.sh
           # fetch.sh (#457): THEMES, the unpinned-slug refusal, the SHA, link and parent-theme refusals.
           bash tests/plugins/fetch-test.sh
+          # pc1202 harness (#1649): classifier and cause order, the operator token on /_ paths only, masking and the canary scan, the known-bad fixture's gate, and the runner against a fake WordPress.
+          python3 -I tests/plugins/pc_test.py
+          # pc1202 live event reader (fixture replies, no live call) and the early-cut feature executors (canned pages).
+          python3 -I tests/plugins/pc_events_test.py
+          python3 -I tests/plugins/pc_features_test.py
+          # pc1202 S2-ONE: the row of a plugin whose deploy failed and rolled back (cause from the site's own Worker log; fake API, no live call).
+          python3 -I tests/plugins/pc_deploy_row_test.py
       - name: Conformance content and runner, offline (#759)
         # prepare-content.sh against stub git repos, into the real deploy/import/content.sh; runner.py
         # against a stub WordPress: the throwaway marker, the deny list, the #761 Basic stop, the cache
@@ -278,6 +312,10 @@ jobs:
         run: |
           bash tests/conformance/prepare-content-test.sh
           bash tests/conformance/vps-collect-test.sh
+          python3 -I tests/conformance/redact-test.py
+          python3 -I tests/conformance/scan-test.py
+          python3 -I tests/conformance/scan.py control
+          bash tests/conformance/box-job-test.sh
           bash tests/conformance/vps-gb-browsers-test.sh
           python3 -I tests/conformance/runner_test.py
           python3 -I tests/conformance/matrix_test.py
@@ -302,6 +340,8 @@ jobs:
       - name: Admin memory trace is operator-only, and its harness summary (#434)
         run: |
           node --test spikes/b2-wordpress/tests/mem-trace.test.mjs
+          node --test spikes/b2-wordpress/tests/heap-reading.test.mjs
+          node --test spikes/b2-wordpress/tests/heap-gate.test.mjs
           node --test spikes/b2-wordpress/tests/operator-headers.test.mjs
           node --test spikes/b2-wordpress/tests/r2-trace.test.mjs
           node --test spikes/b2-wordpress/tests/upload-scope.test.mjs
@@ -319,7 +359,7 @@ jobs:
                    class-wp-hook.php:b839c0e5672246bca8db1ab781ec8835f7732f253c375a237cbf6ec536e8d12e \
                    class-wp-filter-sentinel.php:68c9c675d3805a343835728d98a0efedf0df9833cb904bebf909c7e0fda5c61c; do
             name="${f%%:*}"; sum="${f##*:}"
-            curl -fsSL -o "$d/$name" "https://raw.githubusercontent.com/WordPress/WordPress/7.1.5/wp-includes/$name"
+            curl -q -fsSL -o "$d/$name" "https://raw.githubusercontent.com/WordPress/WordPress/7.1.5/wp-includes/$name"
             echo "$sum  $d/$name" | sha256sum -c - || { echo "::error::$name sha256 mismatch"; exit 1; }
           done
           php spikes/b2-wordpress/tests/mem-trace-hooks-test.php "$d"
@@ -373,8 +413,10 @@ jobs:
       - name: b-dosql a write lost to an isolate reset never answers success (issue #350)
         # write-loss.mjs: a 500 "may have been saved", no Retry-After, no Set-Cookie, on both reset paths; GET and HEAD keep the #349 retry.
         run: node --test spikes/b2-wordpress/tests/write-loss.test.mjs
+      - name: b-dosql the front keeps the object's write-loss kind, no false memory label (issue #1617)
+        run: node --test spikes/b2-wordpress/tests/loss-kind.test.mjs spikes/b2-wordpress/tests/front-refused.test.mjs
       - name: b-dosql a request with lost writes holds its mail (issue #368)
-        run: node --test spikes/b2-wordpress/tests/request-mail-hold.test.mjs
+        run: node --test spikes/b2-wordpress/tests/request-mail-hold.test.mjs spikes/b2-wordpress/tests/request-mail-fate.test.mjs
       - name: b-dosql bundle file trace, route classes (issue #394 M0)
         run: node --test spikes/b2-wordpress/tests/file-trace.test.mjs
       - name: b-dosql file-trace.sh bounds every request and names a hung URL (issue #1316)
@@ -382,7 +424,12 @@ jobs:
       - name: b-dosql OPcache split into warm and boot (issue #394 L1)
         run: python3 -I spikes/b2-wordpress/tests/opcache-split-test.py
       - name: b-dosql every OPcache file to packs in cold-boot read order, opcache.zip empty, no boot pack (issue #563)
-        run: python3 -I spikes/b2-wordpress/tests/opcache-remote-pack-test.py
+        run: |
+          python3 -I spikes/b2-wordpress/tests/opcache-remote-pack-test.py
+          python3 -I spikes/b2-wordpress/tests/opcache-segments-test.py
+          python3 -I spikes/b2-wordpress/tests/opcache-remote-split-test.py
+      - name: The hot set is profiled on the admin screens and the front, and a page that errors stops the build (issue #582 E3)
+        run: bash spikes/b2-wordpress/tests/profile-pages-test.sh
       - name: b-dosql the site.zip trace report reads hand-computed fetches right (issue #569)
         run: python3 -I spikes/b2-wordpress/tests/site-trace-report-test.py
       - name: b-dosql site.zip to a hot pack and cold-boot-ordered packs, site.zip empty (issue #569)
@@ -413,6 +460,8 @@ jobs:
         run: node --test spikes/b2-wordpress/tests/cron-idle.test.mjs spikes/b2-wordpress/tests/cron-self-tick.test.mjs
       - name: "Approach A upload orphans: a killed upload's files go after 15 minutes, a live attachment stays (#1039)"
         run: node --test spikes/b2-wordpress/tests/upload-intent.test.mjs
+      - name: "The R2 op path refuses a write, copy target, move source and delete under _build/ (#1729)"
+        run: node --test spikes/b2-wordpress/tests/r2-owned-prefix.test.mjs
       - name: b-dosql the scheduled snapshot route (issue #533)
         # db-snapshot.mjs: SNAPSHOT_TOKEN only, gzip into the site's own bucket, read back; held, cut, too big and failed dumps store nothing.
         run: node --test spikes/b2-wordpress/tests/db-snapshot.test.mjs
@@ -678,6 +727,9 @@ jobs:
           deploy/wfp/tests/build-inputs-test.sh
           deploy/wfp/tests/kv-build-test.sh
           deploy/wfp/tests/config-hash-test.sh
+          bash -n deploy/wfp/site
+          deploy/wfp/tests/post-check-test.sh
+          deploy/wfp/tests/post-check-mutations.sh
       - name: deploy/zone owner guard (issue #282)
         # apply.sh and destroy.sh refuse to overwrite a cache phase another root owns.
         run: deploy/zone/tests/owner-guard-test.sh
@@ -705,10 +757,15 @@ jobs:
         # every build is stamped -dirty. terraform providers lock for linux and darwin, amd64 and arm64, must add nothing.
         run: deploy/tests/tf-lock-platforms-test.sh
       - name: deploy/box throwaway box tool (issue #1327)
+        timeout-minutes: 100  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
         # No credential in the user-data (refused, plain or base64; BOX_PUBLIC_KEYS exempts only named identifiers); the
         # one-shot creds pass only on a 404 read-back and FAIL when the object is left in place; no IPv6 address (read back);
         # HOME set for the job; teardown reads back; the SigV4 presigning matches botocore's (#1327, #1405).
         run: python3 -I deploy/box/tests/box-test.py
+      - name: pc1202 s2 box scripts pass shellcheck at warning level, and the old unbound-variable line fails it
+        # tests/plugins/pc1202-s2/*.sh (the box job, the untrusted and prep phases, the laptop prep, the test scripts). s2f-b died on a box with
+        # "s: unbound variable" (SC2318) that no test saw. The control plants that exact line in a copy of the job and demands a failure.
+        run: bash tests/plugins/pc1202-s2/shellcheck-test.sh
       - name: "workflow run: scripts never mask a command's status behind export or local (issue #1398)"
         # export X=$(cmd) takes export's status, so set -e never sees cmd fail (SC2155). The test plants a failing mktemp.
         run: bash tests/ci/workflow-masked-assign-test.sh
@@ -725,6 +782,20 @@ jobs:
       - name: sample-store approach A path keeps the 2609-product pin
         # Offline: pin >= 2000, kind a import uses VARIANT=a, bad pin loads nothing.
         run: tests/fixtures/tests/sample-store-a-path-test.sh
+      - name: sample-store kind a loads through the mysql client (#1478)
+        # Offline: fake mysql on PATH and a stand-in site. No password on any argv, the option file is mode 600 and gone
+        # after the run, /_sqlimport gets only read-only steps and the versions reinstall.
+        run: tests/fixtures/tests/sample-store-mysql-client-test.sh
+      - name: sample-store loader refuses a build not primed with WooCommerce (pagefeather#1824)
+        # Offline: a stand-in site answers /_cron-build and /_build behind the token; the gate runs before the import on every
+        # source; mutations (no source, no gate per branch, a gate that always passes) must turn it red.
+        run: tests/fixtures/tests/sample-store-build-test.sh
+      - name: sample-store loader finds the site from every install path (pagefeather#1772)
+        # Offline: a fake terraform, a fake curl and a stand-in Cloudflare API. deploy.sh workspace, registry entry, the new SPIKE_TOKEN
+        # secret and its read-back; then one mutation per new source that must turn the test red.
+        run: |
+          tests/fixtures/tests/sample-store-sources-test.sh
+          tests/fixtures/tests/sample-store-sources-mutate.sh
       - name: zone cache ruleset tests
         # deploy/zone: the bypass rule is last and keeps every per-user and operator request out of the edge cache.
         run: node --test deploy/zone/tests/cache-ruleset.test.mjs
@@ -788,13 +859,21 @@ jobs:
           node deploy/provision/tests/remove-site-test.mjs
           node deploy/provision/tests/update-site-test.mjs
           node deploy/provision/tests/cli-test.mjs
+          node deploy/provision/tests/cli-add-test.mjs
+          node deploy/provision/tests/cli-packs-test.mjs
+          node deploy/provision/tests/preflight-test.mjs
+          node deploy/provision/tests/preflight-cli-test.mjs
+          node deploy/provision/tests/site-check-test.mjs
+          bash deploy/provision/tests/site-check-mutations.sh
           node deploy/provision/tests/worker-test.mjs
           node deploy/provision/tests/server-config-test.mjs
           node deploy/provision/tests/memory-reuse-provision-test.mjs
           node deploy/provision/tests/page-cache-product-test.mjs
           node deploy/provision/tests/object-time-test.mjs
           node deploy/provision/tests/db-query-timeout-test.mjs
+          node deploy/provision/tests/lazy-arena-test.mjs
           node deploy/provision/tests/a-cache-inputs-test.mjs
+          node deploy/provision/tests/provider-caps-test.mjs
           node deploy/provision/tests/wp-site-config-test.mjs
           node deploy/provision/tests/site-names-test.mjs
           node deploy/provision/tests/wrangler-toml-test.mjs
@@ -811,8 +890,17 @@ jobs:
           deploy/oneclick/tests/dryrun-test.sh
           node deploy/oneclick-live/tests/live-test.mjs
           python3 deploy/wfp/tests/bindings-test.py
+          bash deploy/wfp/tests/bindings-callers-test.sh
           bash deploy/wfp/tests/kind-a-pages-test.sh
           bash deploy/wfp/tests/kind-a-update-test.sh
+          bash deploy/wfp/tests/update-build0-test.sh
+          bash deploy/wfp/tests/hd-duplicate-test.sh
+          bash deploy/wfp/tests/hd-skip-b-test.sh
+          bash deploy/wfp/tests/provider-settings-test.sh
+          bash deploy/wfp/tests/provider-path-test.sh
+          bash deploy/wfp/tests/provider-recover-test.sh
+          python3 -I deploy/wfp/tests/grants-check-test.py
+          bash deploy/wfp/tests/grants-flow-test.sh
           python3 -I deploy/wfp/tests/bindings-render-test.py
           python3 deploy/wfp/tests/cross-test.py
           deploy/wfp/tests/probe-entry-test.sh
@@ -857,6 +945,7 @@ jobs:
         run: |
           node deploy/onboard/tests/hyperdrive-test.mjs
           node deploy/onboard/tests/onboard-test.mjs
+          node deploy/onboard/tests/preflight-test.mjs
       - name: Licence tarballs are read from a local directory, and a missing one names the row (issue #604)
         # engine/tools/licenses-test.py: a fake archive and its pinned sha256, with no network; a
         # missing archive fails and names the row; an HTML 200 is not retried.
@@ -877,6 +966,12 @@ jobs:
           python3 --version
           python3 -I tests/ci/doc_links_test.py
           python3 -I tests/ci/doc_links.py .
+      - name: README conformance table matches docs/results.md (#1541)
+        # tests/ci/readme_conformance.py regenerates the block between the conformance markers
+        # from the results rows; --check fails on a hand edit or a changed row. The test plants both.
+        run: |
+          python3 -I tests/ci/readme_conformance_test.py
+          python3 -I tests/ci/readme_conformance.py --check README.md docs/results.md
       - name: Secret scan
         run: |
           if git grep -nE 'AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|xox[bap]-[A-Za-z0-9-]{10,}'; then echo 'possible secret'; exit 1; fi
@@ -932,12 +1027,16 @@ jobs:
         # Boots the loader the step above built with USE_ZEND_ALLOC 0 and 1; each reader must tell them apart.
         working-directory: spikes/b2-wordpress
         run: node --test tests/allocator-reading.test.mjs
+      - name: The heap instrument reads a known allocation on the real engine (hb1202, #1591)
+        # PHP holds 1, 8, 32 and 64 MiB; the reader must see that much more in use, and the same less when freed.
+        working-directory: spikes/b2-wordpress
+        run: node --test tests/heap-reading-proof.test.mjs tests/heap-trace-output.test.mjs tests/ast-cache-gate.test.mjs
       - name: OPcache files fetched while PHP pauses in open(), fail clean, a streaming held budget, default off (issue #563)
         # The real loader and PHP: a remote OPcache pack is used only when fetched and checked; a 404,
         # a short pack, a SHA-256 mismatch and the fetch cap each give a clean compile from source; a
         # loader copy without the import-pattern edit must NOT use the pack; no hook, no wrapped open().
         working-directory: spikes/b2-wordpress
-        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs
+        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/remote-segments.test.mjs
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.

@@ -29,7 +29,7 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 out() { (cd "$TF" && terraform output -raw "$1"); }
 ACCOUNT_ID=$(out account_id); NS=$(out namespace); PREFIX=$(out prefix)
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
-SUB=$(curl -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+SUB=$(curl -q -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
   "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
   | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["subdomain"])')
 
@@ -115,7 +115,7 @@ hdr() { printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN"; [ "${1:-}" != pw
 log "install"
 sleep 5
 t0=$SECONDS
-curl -s -m 300 -X POST -K <(hdr pw) "$URL/_install" > "$W/install.json" || true
+curl -q -s -m 300 -X POST -K <(hdr pw) "$URL/_install" > "$W/install.json" || true
 INSTALL_S=$((SECONDS - t0))
 python3 -c 'import json, sys
 try:
@@ -125,7 +125,7 @@ except ValueError:
 
 log "measure"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-for i in 1 2 3; do curl -s -K <(hdr) "$URL/_dbping?db=object&n=200&nocache=$RANDOM$i"; echo; done > "$W/ping"
+for i in 1 2 3; do curl -q -s -K <(hdr) "$URL/_dbping?db=object&n=200&nocache=$RANDOM$i"; echo; done > "$W/ping"
 E2E_EXIT=0
 SPIKE_TOKEN=$SPIKE_TOKEN ADMIN_PASSWORD=$ADMIN_PASSWORD "$APP/e2e.sh" "$URL" > "$W/e2e" 2>&1 || E2E_EXIT=$?
 B=$URL ADMIN_PASSWORD=$ADMIN_PASSWORD N=${N:-10} python3 "$ROOT/tests/a/bench.py" > "$W/bench" 2>&1 || true

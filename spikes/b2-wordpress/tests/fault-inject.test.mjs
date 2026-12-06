@@ -77,7 +77,7 @@ test('#766 sql-fail: armed only with the var, the spike token and the header; th
 });
 test('#766 index.js wiring: a request with a reset-class failure drops the object-cache keys it wrote, and its held L2 sets', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-	assert.ok(src.includes('sqlFailAt = sqlFailNeedle(env, spikeOk, req.headers)'), 'armed per object request');
+	assert.ok(src.includes('const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !sqlFailCron) sqlFailAt = needle;'), 'armed per object request');
 	assert.ok(src.includes('sqlFailAt = null; // #766: nor this'), 'never carried to the next request');
 	assert.ok(/if \(sqlFailAt && String\(m\.sql\)\.includes\(sqlFailAt\)\) \{\s*sqlFailAt = null;/.test(src), 'one shot, before the statement runs');
 	assert.ok(src.includes('ocReqBegin(); // #766'), 'each request starts its own record of cache writes');
@@ -98,4 +98,31 @@ test('#809 the undo-failure seam: only with the sql-fail site var, the spike tok
 	assert.equal(undoFailSet(env, false, hh(on)), null, 'no spike token');
 	assert.equal(undoFailSet(env, true, hh({ [FAULT_UNDO_HEADER]: 'on' })), null, 'no x-pf-fault: sql-fail');
 	assert.ok(MEMORY_RESET.test(UNDO_FAIL_MESSAGE), 'it throws the platform reset, as the real ceiling would');
+});
+
+// bd1201: the seams of tests/write-truth-e2e.sh stay behind the same gate as sql-fail (site var, spike token, header).
+import { endFailNow, killNow, sqlFailSticky, KILL_INTERNAL_MESSAGE, SQL_FAIL_STORAGE_MESSAGE, SQL_FAIL_INTERNAL_MESSAGE, SQL_FAIL_REFUSED_MESSAGE, SQL_FAIL_UNKNOWN_MESSAGE } from '../fault-inject.mjs';
+test('bd1201 seams: endFailNow and killNow need the site var, the spike token and x-pf-fault: sql-fail; the kill fires N times per call id', () => {
+	const env = { FAULT_INJECT: 'sql-fail' };
+	const h = (o) => new Headers({ 'x-pf-fault': 'sql-fail', ...o });
+	assert.equal(endFailNow(env, true, h({ 'x-pf-fault-end': 'on' })), true);
+	assert.equal(endFailNow({}, true, h({ 'x-pf-fault-end': 'on' })), false, 'no site var');
+	assert.equal(endFailNow(env, false, h({ 'x-pf-fault-end': 'on' })), false, 'no spike token');
+	assert.equal(endFailNow(env, true, new Headers({ 'x-pf-fault-end': 'on' })), false, 'no x-pf-fault');
+	assert.equal(killNow(env, true, h({ 'x-pf-fault-kill': 'after-handle' }), 'call-1'), SQL_FAIL_MESSAGE);
+	assert.equal(killNow(env, true, h({ 'x-pf-fault-kill': 'after-handle' }), 'call-1'), null, 'the retry keeps its call id and is not killed again');
+	assert.equal(killNow(env, true, h({ 'x-pf-fault-kill': 'after-handle', 'x-pf-fault-kill-count': '2' }), 'call-2'), SQL_FAIL_MESSAGE);
+	assert.equal(killNow(env, true, h({ 'x-pf-fault-kill': 'after-handle', 'x-pf-fault-kill-count': '2' }), 'call-2'), SQL_FAIL_MESSAGE, 'count 2 kills the retry too');
+	assert.equal(killNow(env, true, h({ 'x-pf-fault-kill': 'after-handle', 'x-pf-fault-kill-count': '2' }), 'call-2'), null);
+	assert.equal(killNow(env, true, h({ 'x-pf-fault-kill': 'after-handle-internal' }), 'call-3'), KILL_INTERNAL_MESSAGE);
+	assert.match(KILL_INTERNAL_MESSAGE, /^internal error; reference = [a-z0-9]+$/);
+	assert.equal(killNow(env, false, h({ 'x-pf-fault-kill': 'after-handle' }), 'call-4'), null);
+	assert.equal(sqlFailSticky(new Headers({ 'x-pf-fault-sql-cron': 'on' })), true);
+	assert.equal(sqlFailSticky(new Headers()), false);
+});
+test('bd1201 seams: the failure kinds carry the texts the object must class', () => {
+	const k = (v) => sqlFailMessage(new Headers({ 'x-pf-fault-sql-kind': v }));
+	assert.equal(k('storage'), SQL_FAIL_STORAGE_MESSAGE); assert.match(SQL_FAIL_STORAGE_MESSAGE, /Durable Object storage caused object to be reset/);
+	assert.equal(k('internal'), SQL_FAIL_INTERNAL_MESSAGE); assert.match(SQL_FAIL_INTERNAL_MESSAGE, /^internal error; reference = [a-z0-9]+$/);
+	assert.equal(k('refused'), SQL_FAIL_REFUSED_MESSAGE); assert.equal(k('unknown'), SQL_FAIL_UNKNOWN_MESSAGE);
 });

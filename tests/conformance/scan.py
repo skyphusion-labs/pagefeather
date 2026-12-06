@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""The pre-push and pre-tar scan for conformance outputs (#1630, TM-WC1202 T14). Exit non-zero means DO NOT SHIP.
+
+  scan.py check  [--values-file F] <dir>...         control first, then scan. 0 clean, 1 finding, 3 control failed.
+  scan.py scan   [--values-file F] <dir>...         scan only
+  scan.py control                                            the positive control alone
+  scan.py gather --out F [--need NAME,...] [--env NAME,...] [--env-file F]... [--lines-file F]...   build a values file (mode 600);
+                 a --need variable that is unset or empty is a STOP (exit 2): a run with no creds would ship with the scan "clean"
+
+A finding is one of: a file that is not an allowlisted text file (.log .json .txt); a known secret value in any of
+its encodings (redact.encodings); or a credential shape that redact.py would still change. The report names the file
+and the class, never a value. A scan that found nothing proves nothing until its control has FOUND a planted canary
+of every class in the same run: `check` runs that control first and exits 3 if any canary is missed, or if the clean
+file is flagged. gather masks the values of secret-named keys (PASS, SECRET, TOKEN, KEY, PW) of env files, plus every
+line of a lines file, plus named env vars; a secret-named value shorter than 6 characters stops it (exit 2).
+"""
+import os
+import re
+import secrets
+import shutil
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import redact
+
+SECRET_NAME = re.compile(r"(?i)pass|secret|token|key|pw")
+SKIP_NAME = re.compile(r"(?i)account_id")
+
+
+def scan_file(path, forms, patterns=True):
+    """Returns a sorted list of finding classes for one file ([] = clean)."""
+    out = []
+    if not redact.allowed(path):
+        return ["not-allowlisted"]
+    text = open(path, "rb").read().decode("utf-8", "surrogateescape")
+    if forms and redact.mask_values(text, forms)[1]:
+        out.append("known-value")
+    if patterns and redact.redact_text(text)[1]:
+        out.append("credential-shape")
+    return out
+
+
+def scan_tree(dirs, forms, patterns=True):
+    """{relative path: [classes]} for every file with a finding. A symlink (to a file OR a directory), a FIFO, a socket and a
+    device are findings."""
+    found = {}
+    for d in dirs:
+        for root, ds, ns in os.walk(d):
+            for n in ns + [x for x in ds if os.path.islink(os.path.join(root, x))]:
+                p = os.path.join(root, n)
+                rel = os.path.relpath(p, d)
+                if os.path.islink(p):
+                    found[rel] = ["symlink"]
+                elif not os.path.isfile(p):
+                    found[rel] = ["not-a-regular-file"]
+                else:
+                    c = scan_file(p, forms, patterns)
+                    if c:
+                        found[rel] = c
+    return found
+
+
+def control():
+    """Plant one canary per class in a temp dir; every one must be found, the clean file must not, and enforce+redact
+    must leave a tree the scan calls clean. Returns a list of failures (empty = the control fired correctly)."""
+    fails = []
+    base = tempfile.mkdtemp(prefix="scan-control-")
+    try:
+        v = 'Cn"ry/p+w=%s' % secrets.token_hex(6)
+        vf = os.path.join(base, "vals")
+        open(vf, "w").write(v + "\n")
+        forms = redact.all_forms([v])
+        d = os.path.join(base, "tree")
+        os.mkdir(d)
+        import base64, json, urllib.parse
+        plant = {
+            "value-raw.log": "noise %s noise\n" % v,
+            "value-urlenc.log": "noise %s noise\n" % urllib.parse.quote(v, safe=""),
+            "value-json.json": '{"x": "%s"}\n' % json.dumps(v)[1:-1],
+            "value-b64.txt": "noise %s noise\n" % base64.b64encode(v.encode()).decode(),
+            "value-basic-b64.log": "noise %s noise\n" % base64.b64encode(("admin:" + v).encode()).decode(),
+            "value-basic-b64-user7.log": "noise %s noise\n" % base64.b64encode(("shopmgr:" + v).encode()).decode(),
+            "value-basic-b64-user6.log": "noise %s noise\n" % base64.b64encode(("user12:" + v).encode()).decode(),
+            "shape-config-echo.log": "{ password: 'Zz9PlantedPw1' }\n",  # gitleaks:allow (a planted fake)
+            "shape-query.log": "GET /x?consumer_key=ck_PlantedKey12&consumer_secret=cs_PlantedSec12\n",  # gitleaks:allow (a planted fake)
+            "shape-basic.log": "Authorization: Basic cGxhbnRlZDpjYW5hcnk=\n",
+            "shape-cookie.log": "cookie: wordpress_logged_in_27e2304b6d8f4e1f9d0a1b2c3d4e5f60=admin%7C1%7CPLANT%7Chm\n",
+            "shape-url.log": "https://admin:PlantedPw99@host/x\n",
+        }
+        for n, t in plant.items():
+            open(os.path.join(d, n), "w").write(t)
+        open(os.path.join(d, "rows-canary.jsonl"), "w").write('{"slug": "x", "note": "%s"}\n' % v)   # S2H3: a planted secret in a rows file
+        open(os.path.join(d, "other.jsonl"), "w").write('{"slug": "x"}\n')                         # S2H3: any other .jsonl is not allowlisted
+        open(os.path.join(d, "trace.zip"), "wb").write(b"PK\x03\x04" + b"\0" * 16)
+        open(os.path.join(d, "binary.json"), "wb").write(b"\0\0{}")
+        open(os.path.join(d, "clean.log"), "w").write("GET /wp-json/ 200 in 123 ms; Cookie check passes\n")
+        found = scan_tree([d], forms)
+        for n in list(plant) + ["trace.zip", "binary.json", "rows-canary.jsonl", "other.jsonl"]:
+            if n not in found:
+                fails.append("control: planted %s was NOT found" % n)
+        if "clean.log" in found:
+            fails.append("control: the clean file was flagged")
+        if "known-value" not in found.get("rows-canary.jsonl", []):
+            fails.append("control: the planted secret in a rows file was not found as a known value")
+        if found.get("other.jsonl") != ["not-allowlisted"]:
+            fails.append("control: another .jsonl was not refused as not-allowlisted")
+        # the value layer must find the value canaries with every shape pattern OFF (it is not the patterns doing it)
+        vonly = scan_tree([d], forms, patterns=False)
+        for n in [k for k in plant if k.startswith("value-")]:
+            if "known-value" not in vonly.get(n, []):
+                fails.append("control: the value layer alone missed %s" % n)
+        # the shape layer must find the shape canaries with no values loaded
+        sonly = scan_tree([d], (), patterns=True)
+        for n in [k for k in plant if k.startswith("shape-")]:
+            if "credential-shape" not in sonly.get(n, []):
+                fails.append("control: the shape layer alone missed %s" % n)
+        # enforce + redact, then the scan must be clean and the allowlist must have removed the binaries
+        rc = redact.main(["--values-file", vf, "--enforce", d])
+        if rc != 0:
+            fails.append("control: redact --enforce exited %s" % rc)
+        left = scan_tree([d], forms)
+        if left:
+            fails.append("control: after redact --enforce the scan still finds %s" % sorted(left))
+        if os.path.exists(os.path.join(d, "other.jsonl")):
+            fails.append("control: another .jsonl survived --enforce")
+        if os.path.exists(os.path.join(d, "trace.zip")) or os.path.exists(os.path.join(d, "binary.json")):
+            fails.append("control: a binary file survived --enforce")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    return fails
+
+
+def gather(out, env_names, env_files, lines_files, need=()):
+    vals = []
+    for n in env_names:
+        v = os.environ.get(n, "")
+        if v:
+            vals.append(v)
+    for f in env_files:
+        if not os.path.exists(f):
+            continue
+        for line in open(f, errors="replace").read().splitlines():
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[7:]
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            v = v.strip().strip("'\"")
+            if v and SECRET_NAME.search(k) and not SKIP_NAME.search(k):
+                if len(v) < redact.MIN_VALUE:
+                    print("scan: STOP: a secret-named value (%s) is shorter than %d characters" % (k, redact.MIN_VALUE), file=sys.stderr)
+                    return 2
+                vals.append(v)
+    for f in lines_files:
+        if os.path.exists(f):
+            for line in open(f, errors="replace").read().splitlines():
+                if line:
+                    if len(line) < redact.MIN_VALUE:
+                        print("scan: STOP: a value in %s is shorter than %d characters" % (os.path.basename(f), redact.MIN_VALUE), file=sys.stderr)
+                        return 2
+                    vals.append(line)
+    missing = [n for n in need if not os.environ.get(n)]
+    if missing:
+        print("scan: STOP: the job must hold %s and does not: the scan would run with nothing to find" % ",".join(missing), file=sys.stderr)
+        return 2
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        for v in sorted(set(vals)):
+            fh.write(v + "\n")
+    print("scan: %d value(s) gathered" % len(set(vals)))
+    return 0
+
+
+def main(argv):
+    if not argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cmd, rest = argv[0], argv[1:]
+    opts = {"--values-file": None, "--out": None, "--env": "", "--need": ""}
+    lists = {"--env-file": [], "--lines-file": []}
+    dirs, it = [], iter(rest)
+    for a in it:
+        if a in opts:
+            opts[a] = next(it, None)
+        elif a in lists:
+            lists[a].append(next(it, None))
+        else:
+            dirs.append(a)
+    if cmd == "gather":
+        if not opts["--out"]:
+            return 2
+        return gather(opts["--out"], [x for x in opts["--env"].split(",") if x], lists["--env-file"], lists["--lines-file"], [x for x in opts["--need"].split(",") if x])
+    if cmd not in ("check", "scan", "control"):
+        print("scan: unknown command %s" % cmd, file=sys.stderr)
+        return 2
+    if cmd in ("check", "control"):
+        fails = control()
+        for f in fails:
+            print("scan: " + f, file=sys.stderr)
+        if fails:
+            print("scan: CONTROL FAILED: the scan cannot be trusted; nothing ships", file=sys.stderr)
+            return 3
+        print("scan: control ok (every planted canary class was found, the clean file was not)")
+        if cmd == "control":
+            return 0
+    forms = ()
+    if opts["--values-file"]:
+        try:
+            forms = redact.all_forms(redact.load_values(opts["--values-file"]))
+        except (OSError, ValueError) as e:
+            print("scan: STOP: %s" % e, file=sys.stderr)
+            return 2
+    if not dirs:
+        return 2
+    for d in dirs:
+        if not os.path.isdir(d):
+            print("scan: STOP: not a directory: %s" % d, file=sys.stderr)
+            return 2
+    found = scan_tree(dirs, forms)
+    for rel, cls in sorted(found.items()):
+        print("scan: FINDING %s: %s" % (rel, ",".join(cls)), file=sys.stderr)
+    n = sum(len(fs) for _r, _d, fs in (w for d in dirs for w in os.walk(d)))
+    print("scan: %d file(s) scanned, %d with a finding, %d value form(s) loaded" % (n, len(found), len(forms)))
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

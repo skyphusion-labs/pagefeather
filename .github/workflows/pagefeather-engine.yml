@@ -19,9 +19,17 @@ on:
         type: boolean
         default: false
       from_run:
-        description: "The pagefeather-engine run whose pagefeather-engine-s1-lean artifact to publish (for engine-lean-187d5fa1: 43826507687)"
+        description: "The pagefeather-engine run to publish from; it must be the LEAN_BUILD_RUN of the chosen lock (engine-lean-187d5fa1: 43826507687; engine-lean-43d4cb15: 46326241190)"
         type: string
         default: ""
+      # #1556: which lock the publish job reads. "default" is engine.lock (what builds fetch today); "next" is
+      # engine-next.lock, a pin that is reviewed on main BEFORE it is published, so the default never names an asset that
+      # does not exist. The variant of the artifact, and the run it comes from, are read from that lock, not typed here.
+      lock:
+        description: "Which pin to publish: default (engine.lock) or next (engine-next.lock, #1556)"
+        type: choice
+        options: [default, next]
+        default: default
 
 permissions:
   contents: read
@@ -336,7 +344,7 @@ jobs:
               echo "port $PORT"
             fi
             B=http://localhost:$PORT
-            curl -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
+            curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
             echo "== $arm"
             B=$B ADMIN_PASSWORD=$PW python3 tests/upload-sniff.py "$RUNNER_TEMP/fx" "$RUNNER_TEMP/up-$arm.json"
             ./run.sh --stop > /dev/null 2>&1 || true
@@ -374,7 +382,7 @@ jobs:
           set -euo pipefail
           . engine/UPSTREAM
           url="https://www.php.net/distributions/php-$PHP_VERSION.tar.xz"
-          curl -sfL --retry 2 -o "$RUNNER_TEMP/php.tar.xz" "$url" || { echo "::error::the php-src tarball fetch failed: $url"; exit 1; }
+          curl -q -sfL --retry 2 -o "$RUNNER_TEMP/php.tar.xz" "$url" || { echo "::error::the php-src tarball fetch failed: $url"; exit 1; }
           echo "$PHP_TARBALL_SHA256  $RUNNER_TEMP/php.tar.xz" | sha256sum -c - || { echo "::error::$url is not the pinned tarball"; exit 1; }
           mkdir "$RUNNER_TEMP/src"; tar xf "$RUNNER_TEMP/php.tar.xz" -C "$RUNNER_TEMP/src"
           src="$RUNNER_TEMP/src/php-$PHP_VERSION"; echo "PF_SRC=$src" >> "$GITHUB_ENV"
@@ -473,7 +481,7 @@ jobs:
           . ./port.sh
           server_port || { echo "::error::run.sh did not record a port"; exit 1; }
           ST=(-H "x-spike-token: local-spike-token"); B=http://localhost:$PORT
-          curl -sf "${ST[@]}" -X POST -H "x-admin-password: local-spike-password" "$B/_install" > /dev/null
+          curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: local-spike-password" "$B/_install" > /dev/null
           printf 'B=%s\nSPIKE_TOKEN=local-spike-token\nADMIN_PASSWORD=local-spike-password\n' "$B" > "$RUNNER_TEMP/run.env"
           rc=0; RUN_ENV="$RUNNER_TEMP/run.env" OUT="$RUNNER_TEMP/m2c-smoke" ARMS=body BOOTS=2 WARM=1 tests/m2c/vps-run.sh || rc=$?
           ./run.sh --stop > /dev/null 2>&1 || true
@@ -589,8 +597,8 @@ jobs:
             echo "port $PORT"
           fi
           B=http://localhost:$PORT
-          echo "install: $(curl -s -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install")"
-          echo "activate woocommerce: $(curl -s -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php")"
+          echo "install: $(curl -q -s -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install")"
+          echo "activate woocommerce: $(curl -q -s -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php")"
           B=$B ADMIN_PASSWORD=$PW python3 tests/opcache-stats.py 2 "$RUNNER_TEMP/opcache-stats.jsonl"
           ./run.sh --stop > /dev/null 2>&1 || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -613,20 +621,34 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: The named run, and the tag not taken
+      - name: The lock, the named run, and the tag not taken
+        id: pin
         env:
           GH_TOKEN: ${{ github.token }}
           FROM_RUN: ${{ inputs.from_run }}
+          LOCK_CHOICE: ${{ inputs.lock }}
         run: |
           set -euo pipefail
+          case "$LOCK_CHOICE" in
+            default) lock=spikes/b2-wordpress/engine.lock ;;
+            next) lock=spikes/b2-wordpress/engine-next.lock ;;
+            *) echo "::error::lock must be default or next"; exit 1 ;;
+          esac
+          [ -s "$lock" ] || { echo "::error::$lock does not exist"; exit 1; }
           [[ "$FROM_RUN" =~ ^[0-9]+$ ]] || { echo "::error::from_run must be a run id"; exit 1; }
-          tag=$(sed -n 's/^LEAN_TAG=//p' spikes/b2-wordpress/engine.lock)
-          [ -n "$tag" ] || { echo "::error::engine.lock has no LEAN_TAG"; exit 1; }
+          tag=$(sed -n 's/^LEAN_TAG=//p' "$lock")
+          variant=$(sed -n 's/^LEAN_VARIANT=//p' "$lock")
+          run=$(sed -n 's/^LEAN_BUILD_RUN=//p' "$lock")
+          [ -n "$tag" ] || { echo "::error::$lock has no LEAN_TAG"; exit 1; }
+          [[ "$variant" =~ ^s1-[a-z0-9-]+$ ]] || { echo "::error::$lock has no LEAN_VARIANT"; exit 1; }
+          [ "$run" = "$FROM_RUN" ] || { echo "::error::from_run $FROM_RUN is not the LEAN_BUILD_RUN $run of $lock"; exit 1; }
           if gh release view "$tag" > /dev/null 2>&1; then echo "::error::the release $tag exists already"; exit 1; fi
           echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "ENGINE_LOCK=$GITHUB_WORKSPACE/$lock" >> "$GITHUB_ENV"
+          echo "artifact=pagefeather-engine-$variant" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: pagefeather-engine-s1-lean
+          name: ${{ steps.pin.outputs.artifact }}
           path: ${{ runner.temp }}/art
           run-id: ${{ inputs.from_run }}
           github-token: ${{ github.token }}
@@ -640,7 +662,7 @@ jobs:
         run: |
           set -euo pipefail
           r="$RUNNER_TEMP/rel"
-          gh release create "$TAG" --prerelease --latest=false --target "$GITHUB_SHA" --title "pagefeather engine, lean ($TAG)" \
+          gh release create "$TAG" --prerelease --latest=false --target "$GITHUB_SHA" --title "pagefeather engine, $(sed -n 's/^LEAN_VARIANT=//p' "$ENGINE_LOCK") ($TAG)" \
             --notes-file "$r/release-body.md" \
             "$r/pagefeather-engine-lean.wasm" "$r/pagefeather-engine-lean.js" "$r/SHA256SUMS" "$r/NOTICE" "$r/SOURCE" "$r/LICENSES.tar.gz"
           gh release view "$TAG" --json isPrerelease,assets -q '"prerelease \(.isPrerelease); assets: \([.assets[].name] | join(" "))"'

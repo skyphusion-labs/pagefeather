@@ -1,5 +1,7 @@
 // Spike B2: WordPress in a Worker, database on D1.
 import { sqlImport } from './sql-import.js';
+import { refuseOp, isDeployOwned } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
+import { sqlImportRefusal, serveSqlImport } from './sqlimport-route.mjs';
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from './r2-reserve.mjs';
 import { sender, replyTo, deliverableRecipients, bindingAddress, precheckRecipients } from './mail-from.mjs';
 import { collapsedSlashRedirect } from './slash-path.mjs';
@@ -32,6 +34,7 @@ import { turnstileEnabled, turnstileForms, sanitizeSiteKey, verifyToken, siteHos
 import { analyticsEnabled, recordPageview } from './analytics.mjs';
 import { cfBridgeEnabled, aiEmbedOp, vectorizeOp } from './cf-bridge.mjs';
 import { demoLocked, lockDefines } from './site-lock.mjs';
+import { phpSourcePath, strictIsFile } from './php-source-guard.mjs';
 import { exportRequest } from './mysql-export.mjs';
 import { perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore, serverTimingPhp } from './perf-headers.mjs';
 import * as pageVersions from './page-versions.mjs';
@@ -40,10 +43,12 @@ import { createTrace as createQueryTrace } from './qtrace.mjs';
 import { asyncEmailDefine } from './async-email-wiring.mjs';
 import { hostIsPublic } from './dns-public.mjs';
 import { hposCacheDefine } from './woo-hpos-cache.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, readRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, lossKindOf, frontProbesAnswer, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
+import { createMailGate, failedAnswerCount, holdPending } from './mail-gate.mjs'; // #1633: a request's mail is decided after its last failure point
 import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
+import { createHeapReader, heapMiB } from './heap-reading.mjs'; // hb1202 (#1591): the live malloc heap, operator only
 import { recycleLine, recycleDecision } from './recycle-line.mjs';
 import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from './object-cache-cap.mjs';
 import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: written by prepare.sh
@@ -57,13 +62,14 @@ import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__do
 import { inflateSync } from 'fflate';
 import { createArena } from './inflate-arena.mjs';
 import { headroomStream } from './headroom.mjs';
-import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects } from './fault-inject.mjs';
+import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
+import { createVersionsGuard } from './versions-guard.mjs';
 import { createUndoLog } from './undo-log.mjs';
 import { createRetirer } from './runtime-drop.mjs';
 import { gateSettings, decide, BootRefused, bootRefusedResponse, createGateClock, withBootRefusal } from './boot-gate.mjs'; // #598
 import { reuseOn, createSpare, bootTestDelayMs, bootTestDelayAt, moduleImportsMemory, offerWhenDrained } from './memory-reuse.mjs'; // #598 / #603
-import { createPhpLock, PHP_SHED, shedMsFor } from './php-lock.mjs';
+import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight } from './php-lock.mjs';
 import { withDbRun } from './db-lifecycle.mjs';
 import { isVersionedKey, l1ExpFor } from './oc-l1.mjs';
 import { aPerfLine, r2OpsSnapshot, r2OpsDelta } from './perf-line.mjs';
@@ -106,7 +112,8 @@ import OPCACHE_REMOTE from './build/opcache-remote-index.js';
 // null on a default build. There is NO runtime off switch: the bytes are not in the bundle, so the
 // rollback is a deploy without SITE_REMOTE.
 import SITE_REMOTE from './build/site-remote-index.js';
-import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_HOLD_BYTES, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
+import { createSegFile, splitUnitIni, readAheadDefault, holdDefault, fetchCapDefault } from './remote-segments.mjs';
+import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
 // The build id baked at build time (build.sh writes build/build-id.js), so the
 // object can report which code version it runs (issue #35 slice 5).
 import BUILD_ID from './build/build-id.js';
@@ -119,7 +126,9 @@ const DOCROOT = '/wordpress';
 // php-wasm's defaults keep OPcache on with a file cache in PHP's in-memory
 // filesystem. That saves recompiling about 500 scripts per request (CPU), at
 // the cost of JS memory. Override through PHP_INI.
-const INI_DEFAULTS = {};
+// #1636 (TM-WC1202-T15): a stack trace carries no argument values. The php-fatal event line carries the start of PHP's
+// trace, and a frame's arguments are the one place a request value could ride into the operator's logs.
+const INI_DEFAULTS = { 'zend.exception_ignore_args': 'On' };
 // WebAssembly memory never shrinks. Past the recycle line, boot a fresh runtime for the next request.
 // OPcache shared memory (48 MB since #394) is part of it. Measured 2026-11-04 on Paid:
 // 81 MiB after the first page with OPcache on. The line is recycle-line.mjs's: RECYCLE_WASM_MIB, default
@@ -145,6 +154,20 @@ function dbConnStats() {
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
 // In the Worker it is always null and every statement goes to D1.
 let sqlDb = null;
+// #1619 (ernst RV-1620 r2): a log shape names a table only if it is one of the site's real tables, read once from sqlite_master
+// and cached. A table made later (DDL) shows as "?" until the isolate restarts; a read that fails leaves it unset (no table named).
+let shapeTables = null;
+function shapeTableNames() {
+	if (shapeTables) return shapeTables;
+	if (!sqlDb) return null;
+	try {
+		const m = new Map();
+		for (const r of sqlDb.exec("SELECT name FROM sqlite_master WHERE type = 'table'").raw()) if (typeof r[0] === 'string') m.set(r[0].toLowerCase(), r[0]);
+		if (m.size) shapeTables = m;
+	} catch { /* no names: a shape is VERB ? */ }
+	return shapeTables;
+}
+setShapeTables(shapeTableNames);
 // The object's storage, for transactionSync (real transactions, #60). Set with sqlDb.
 let sqlStorage = null;
 // #730 (#589 B): this object request asked for the post-INSERT fault (fault-inject.mjs: the site var, the spike
@@ -153,6 +176,13 @@ let faultPending = false;
 let faultReq = null; // its x-pf-req, for the log line
 let sqlFailAt = null; // #766: the piece of SQL whose first statement this request fails (fault-inject.mjs sqlFailNeedle)
 let sqlFailMsg = ''; // #766: and the message it throws (sqlFailMessage)
+const WRITE_LOSS_EVENT = 'write-loss'; // the counted event (write-loss.mjs); the newer lines (frame close #1576, cron leg #1581) name it by this constant
+let stallAtMs = 0; // x-pf-fault-stall-ms: the stalled statement resumes on its own after this long (0: only a release resumes it)
+let stallAt = null; // bd1201 (#1571): the armed stall needle (fault-inject.mjs stallNeedle)
+const stallResumes = new Map(); // and the resolvers of the statements that stalled, by needle
+let sqlFailCron = false; // bd1201 (#1581): the armed failure outlives its request, for the next cron leg (fault-inject.mjs sqlFailSticky)
+let endFailOn = false; // bd1201 (#1576): this request's frame close fails (fault-inject.mjs endFailNow)
+let killMsg = null; // bd1201 (#1580): this attempt is killed after PHP answers, before its frame closes, with this platform text (killNow)
 const faultHeld = []; // the memory the kill holds, so nothing can be collected before the platform resets
 
 // Object cache across requests (php/object-cache.php, docs/perf-dosql.md), in
@@ -230,6 +260,8 @@ function ocStore(k, v, exp) {
 	for (const kk of objectCache.keys()) { if (objectCacheBytes <= objectCacheCap) break; objectCacheDrop(kk); }
 	return true;
 }
+// #1720: the versions read's own verdict (versions-guard.mjs): per isolate, a missing table skips the read for a short time.
+const versionsGuard = createVersionsGuard();
 // #734: a missing versions table is logged once per isolate (m: ocv), so deploy/doctor can warn.
 let ocvMissLogged = false;
 async function objectCacheOp(op) {
@@ -432,6 +464,33 @@ let ledgerFailLogged = false;
 // inflated so far in the request and in the isolate, the upper bound on that garbage.
 let ledgerInfl0 = { n: 0, b: 0, r: 0, ae: 0 };
 const heapOf = (p) => p[__private__dont__use].HEAPU8.length; // a runtime's wasm heap bytes (the ledger, the gate)
+// hb1202 (#1591): the heap instrument (heap-reading.mjs). memory_get_usage() reads 0 here, so the live malloc heap is read from
+// the wasm memory. OFF unless heapOk: set per request, only for HEAP_PROBE=on (a throwaway, deploy/heap-probe.sh) AND a valid spike token AND x-mem-trace naming "heap"; a cron leg
+// clears it. Nothing here runs, and the heapRead bridge message answers {off:true}, when it is false.
+const heapReaders = new WeakMap();
+let heapOk = false;
+function heapSnap() {
+	const php = lastBootedPhp;
+	if (!php) return { ok: false, reason: 'no runtime' };
+	try {
+		let rd = heapReaders.get(php);
+		if (!rd) heapReaders.set(php, (rd = createHeapReader()));
+		return heapMiB(rd.read(php[__private__dont__use].HEAPU8));
+	} catch (e) {
+		return { ok: false, reason: String((e && e.message) || e).slice(0, 80) };
+	}
+}
+// hb1202 (#1591): what PHP can say about its own memory owners, for /_heap. Numbers and names of extensions only.
+const HEAP_PHP_PROBE = `<?php
+$o = array('limit' => ini_get('memory_limit'), 'opcache_enable' => ini_get('opcache.enable'), 'opcache_mc_mib' => (int) ini_get('opcache.memory_consumption'), 'interned_buffer_mib' => (int) ini_get('opcache.interned_strings_buffer'));
+if (function_exists('opcache_get_status') && is_array($st = @opcache_get_status(false))) {
+	$m = isset($st['memory_usage']) ? $st['memory_usage'] : array();
+	$i = isset($st['interned_strings_usage']) ? $st['interned_strings_usage'] : array();
+	$o['opcache'] = array('used' => isset($m['used_memory']) ? $m['used_memory'] : null, 'free' => isset($m['free_memory']) ? $m['free_memory'] : null, 'wasted' => isset($m['wasted_memory']) ? $m['wasted_memory'] : null, 'scripts' => isset($st['opcache_statistics']['num_cached_scripts']) ? $st['opcache_statistics']['num_cached_scripts'] : null);
+	$o['interned'] = array('buffer' => isset($i['buffer_size']) ? $i['buffer_size'] : null, 'used' => isset($i['used_memory']) ? $i['used_memory'] : null, 'free' => isset($i['free_memory']) ? $i['free_memory'] : null, 'strings' => isset($i['number_of_strings']) ? $i['number_of_strings'] : null);
+}
+$o['extensions'] = get_loaded_extensions();
+echo json_encode($o);`;
 function ledgerSnapshot(at) {
 	const php = lastBootedPhp;
 	let memfs = null;
@@ -440,7 +499,7 @@ function ledgerSnapshot(at) {
 	} catch (e) {
 		memfs = { error: String((e && e.message) || e).slice(0, 80) };
 	}
-	return { at, iso: ISOLATE_ID, rt: runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(runtimeSerial, !!bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: spare.mib, lastOffer: lastSpareOffer, ...spare.counts }, memfs, inflatedMiB: LEDGER_MIB(inflatedBytes), ocMiB: LEDGER_MIB(objectCacheBytes), sql: sqlMeter.read(), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(inflateArena ? { arena: { mib: LEDGER_MIB(inflateArena.size), arenaEvict: inflateArena.counts.evicts - ledgerInfl0.ae, over: inflateArena.counts.over } } : {}) } };
+	return { at, iso: ISOLATE_ID, rt: runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(runtimeSerial, !!bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: spare.mib, lastOffer: lastSpareOffer, ...spare.counts }, memfs, inflatedMiB: LEDGER_MIB(inflatedBytes), ocMiB: LEDGER_MIB(objectCacheBytes), sql: sqlMeter.read(), ...(heapOk ? { heap: heapSnap() } : {}), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(inflateArena ? { arena: { mib: LEDGER_MIB(inflateArena.size), arenaEvict: inflateArena.counts.evicts - ledgerInfl0.ae, over: inflateArena.counts.over } } : {}) } };
 }
 // #394 /_headroom: the parts of the ledger that show memory arriving during the probe loop.
 function headroomLedger() {
@@ -507,6 +566,21 @@ const LOCK_STALE_MS = 60000;
 const LOCK_STALL_MS = 30000;
 // One line per contended event (php-lock.mjs: queued, granted, shed, stale), with this isolate's id.
 const phpLock = createPhpLock({ staleMs: LOCK_STALE_MS, stallMs: LOCK_STALL_MS, staleAction: 'wait', log: (e) => console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, ...e })) });
+// bd1201 (#1571): the RUN EPOCH. A head that made no progress for LOCK_STALL_MS and is LOCK_STALE_MS old is ENDED (abandonRun): the
+// epoch moves on, every bridge message of the old run is refused (fencedReply), its request answers the write-loss 500 and never
+// closes the NEW run's frame. Without it the lock was freed (or not) while the old run still owned module state (sqlDb, stats,
+// the armed frame) and its late statements landed in the next request.
+let runEpoch = 0;
+class RunEnded extends Error { constructor() { super('this PHP run was ended by the lock after it made no progress (php-lock stuck, #1571)'); this.runEnded = true; } }
+const RUN_ENDED_REPLY = JSON.stringify({ ok: false, error: 'this PHP run was ended by the lock (php-lock stuck, #1571)' });
+// The lock's bounds from the site settings (a deployed site keeps the defaults; the e2e shortens them).
+// PHP_LOCK_STALE_MS and PHP_LOCK_STALL_MS are read from the env on every fetch; they are NOT deploy settings (a site keeps the defaults) and exist so the
+// e2e can shorten the bounds. A deploy that sets them is out of contract.
+function lockBoundsFromEnv(env) {
+	const n = (v) => (/^[0-9]{4,6}$/.test(String(v || '')) ? Number(v) : NaN);
+	const s = n(env && env.PHP_LOCK_STALE_MS), m = n(env && env.PHP_LOCK_STALL_MS);
+	return { staleMs: s >= 1000 && s <= 600000 ? s : NaN, stallMs: m >= 1000 && m <= 600000 ? m : NaN };
+}
 let phpShedRefusedLogged = false;
 // #714: the overflowed requests this Worker isolate holds in flight now (PHP_OVERFLOW_MAX_HELD caps it).
 let ovHeld = 0;
@@ -553,6 +627,35 @@ function callTag(ctx) {
 	const call = (ctx && ctx.callId) || runCallId;
 	return call ? { call } : {};
 }
+// bd1201 (#1571): END the stuck run. Order matters: fence first (its late bridge messages are refused from now on), then undo what
+// it left open (its frame, exactly as a reset's recovery would), drop its runtime, and only then free the lock for the next waiter.
+function runEndedResponse(req, url) {
+	const wl = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), 'internal');
+	console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'internal', phase: 'run-ended', method: req.method, path: url.pathname, failed: 'unknown', answered: wl.status, ...callTag(null) }));
+	return new Response(wl.body, { status: wl.status, headers: wl.headers });
+}
+// #1633 (RV-1642 B1): the mail of a run the lock ENDS is held where it is ended. pendingEmails is the isolate's, and one PHP run holds the
+// lock at a time, so at this point the list is the ended run's own: no cron drain (the alarm, /_runcron) can send it, and the run's late
+// settle (RunEnded in the fetch) must not touch the list, which by then may be the NEXT run's.
+function holdEndedRunMail() {
+	return holdPending({ peek: () => pendingEmails, clear: () => { pendingEmails = []; }, log: (e) => console.log(JSON.stringify(e)) }, 'run-ended', {});
+}
+async function abandonRun(info = {}) {
+	runEpoch++;
+	holdEndedRunMail();
+	let rb = null;
+	try { rb = undoLog && sqlDb ? undoLog.rollbackFrame(sqlDb, sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+	try { if (undoLog) await undoLog.finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
+	// The other rollback sites delete the frame's R2 files too (deleteFrameR2, #1039); the ended run's files go with its rows.
+	try { if (rb && rb.r2 && rb.r2.length) await deleteFrameR2(rb.req, rb.r2); } catch { /* a leftover file is swept by the upload sweep */ }
+	ocReqForget();
+	tickMail = null;
+	cronMoreGate = null;
+	if (bootPromise) runtimeDrops++;
+	dropRuntime();
+	console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'run-ended', epoch: runEpoch, undone: rb ? rb.undone : null, ...info }));
+	phpLock.forceRelease({ epoch: runEpoch });
+}
 function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, staleAction = 'wait' } = {}) {
 	if (held) return fn();
 	return phpLock.run(
@@ -576,6 +679,7 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			signal, // #721: the caller's request.signal (a disconnect sheds a waiter)
 			priority, // #962: a templates list GET runs before other queued boot calls
 			staleAction, // #1060: shed (request paths) or wait (everything else); never take over a live runtime
+			onStuck: abandonRun, // bd1201 (#1571): a stuck head is ended, not only shed around
 			onStale: () => {
 				if (bootPromise) runtimeDrops++;
 				dropRuntime(); // the old runtime's state is unknown; the stale run still counts as running, so it is released when that run ends too
@@ -695,6 +799,13 @@ function zipEntries(zip) {
 				const raw = zip.subarray(start, start + csize);
 				return method === 0 ? raw : inflateSync(raw, { out: (out && out(size)) || new Uint8Array(size) });
 			},
+			// #582 E2: a self-contained copy of the COMPRESSED bytes, which outlives the pack (a pack is dropped at the end of
+			// the request and evicted under the held budget). data() of the copy inflates it as often as it is asked.
+			raw() {
+				const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+				const copy = zip.slice(start, start + csize);
+				return { method, size, data: () => (method === 0 ? copy : inflateSync(copy, { out: new Uint8Array(size) })) };
+			},
 		});
 	}
 	return out;
@@ -712,10 +823,10 @@ function zipEntries(zip) {
 // post-new died 60 of 100 rounds against 82 of 100 at 8, with boot time and inflates per boot unchanged
 // (repeat pair, 2026-11-13/14, #394 issuecomment-6868335297). LAZY_CACHE_MB overrides (#218).
 let LAZY_CACHE_BYTES = 2 * 1024 * 1024;
-// #394 step 2 (LAZY_ARENA=on, off by default): inflate into ONE reused arena per isolate instead of a
+// #394 step 2 (LAZY_ARENA, ON by default since hb1202 #1607; LAZY_ARENA=off opts out): inflate into ONE reused arena per isolate instead of a
 // new buffer per file (inflate-arena.mjs). LAZY_ARENA_MB sizes it (default: LAZY_CACHE_BYTES).
 let inflateArena = null;
-function arenaOn() { return !!(ENV && ENV.LAZY_ARENA === 'on'); }
+function arenaOn() { return !(ENV && ENV.LAZY_ARENA === 'off'); }
 function getArena() {
 	if (!inflateArena) {
 		const mb = Number(ENV && ENV.LAZY_ARENA_MB);
@@ -745,7 +856,21 @@ const remoteOn = () => Boolean(OPCACHE_REMOTE && ENV && ENV.OPCACHE_REMOTE !== '
 // The loader's open() asks this first (prepare.sh, #563). null: open now. A promise: PHP waits for the
 // pack; if it rejects, the open fails with EIO and OPcache compiles the script from source.
 function remoteOpenHook(path) {
-	if (path.length > OPCACHE_DIR.length + 1 && path.startsWith(OPCACHE_DIR + '/')) return remotePacks ? remotePacks.open(path.slice(OPCACHE_DIR.length + 1)) : null;
+	if (path.length > OPCACHE_DIR.length + 1 && path.startsWith(OPCACHE_DIR + '/')) {
+		if (!remotePacks) return null;
+		const rel = path.slice(OPCACHE_DIR.length + 1);
+		const sf = segFiles.get(rel);
+		if (!sf) return remotePacks.open(rel);
+		// #582 E2, a split file: once its head was read and its hot entry is copied out, a later open (a body load) needs
+		// no pack. That is what stops the refetch of the boot pack on every body load.
+		if (sf.ready()) return null;
+		const p = remotePacks.open(rel);
+		if (p === null) {
+			sf.grab();
+			return null;
+		}
+		return p.then(() => sf.grab());
+	}
 	// #569: a site file (site.zip names have no leading slash). The hybrid: only a NON-.php is fetched at
 	// open (a .php at its first read, remoteReadHook). A directory or a file the index does not hold
 	// (one PHP wrote) is no fetch.
@@ -759,10 +884,20 @@ function remoteOpenHook(path) {
 function remoteCounters() {
 	return { rfN: stats.rfN, rfBytes: stats.rfBytes, rfMs: stats.rfMs, rfFail: stats.rfFail, rfCapped: stats.rfCapped, rsN: stats.rsN, rsBytes: stats.rsBytes, rsMs: stats.rsMs, rsFail: stats.rsFail, rsCapped: stats.rsCapped, rsRetry: stats.rsRetry };
 }
-function remoteReadHook(stream, kind) {
+function remoteReadHook(stream, kind, position, length) {
+	const sf = stream && stream.node && stream.node.pfSeg;
+	if (sf) {
+		// #582 E2: a read of a cold range of a split file waits for its cold pack (one fetch, checked like every pack). A
+		// failed or refused fetch rejects, the read fails with EIO, the body load fails and throws, and the next call tries again.
+		if (!sf.needsCold(position, length)) return null;
+		const name = stream.node.pfSegName;
+		const p = remotePacks && remotePacks.openCold(name);
+		return p ? p.then(() => sf.fillCold()) : (sf.fillCold(), null);
+	}
 	return siteHooks ? siteHooks.read(stream, kind) : null;
 }
 async function fetchRemotePack(name) {
+	if (ENV && ENV.REMOTE_TRACE === 'on') console.log(JSON.stringify({ m: 'rfetch', pack: name })); // a measurement: which pack, in what order (names only)
 	const r = await ENV.ASSETS.fetch(new Request('https://assets.local/_pf/' + (OPCACHE_REMOTE || SITE_REMOTE).id + '/' + name));
 	if (!r.ok) throw new Error(name + ' answered ' + r.status);
 	return new Uint8Array(await r.arrayBuffer());
@@ -786,7 +921,29 @@ function remoteSiteFile(FS, path, name, size) {
 		return b;
 	}, { src: 'site', path, pin: siteHooks.pinMode(name) });
 }
+// #582 E2: the split lazy-body files of the runtime booted last, by name (remote-segments.mjs).
+const segFiles = new Map();
+function remoteSegFile(FS, path, name, size, seg) {
+	FS.writeFile(path, new Uint8Array(0));
+	const node = FS.lookupPath(path).node;
+	const sf = createSegFile({ name, size, seg, packs: remotePacks, noteInflated, ErrnoError: FS.ErrnoError });
+	segFiles.set(name, sf);
+	node.pfSeg = sf;
+	node.pfSegName = name;
+	// stat() needs no bytes. A whole-file read of a split file has no honest answer (a cold range may not be here), so
+	// `contents` fails the access with EIO rather than hand out zeros; the engine reads through stream_ops.read.
+	Object.defineProperty(node, 'usedBytes', { configurable: true, get: () => size, set: () => {} });
+	Object.defineProperty(node, 'contents', { configurable: true, get() { throw new FS.ErrnoError(29); }, set() { throw new FS.ErrnoError(13); } });
+	const base = node.stream_ops;
+	node.stream_ops = Object.assign(Object.create(base), {
+		read: (stream, buffer, offset, length, position) => sf.read(buffer, offset, length, position),
+		// A packed .bin is never rewritten in place: a write fails with EACCES and OPcache goes on without the file cache entry.
+		write() { throw new FS.ErrnoError(13); },
+	});
+}
 function remoteFile(FS, path, name, size) {
+	const seg = remotePacks && remotePacks.seg(name);
+	if (seg) return remoteSegFile(FS, path, name, size, seg);
 	FS.writeFile(path, new Uint8Array(0));
 	attachLazyContents(FS.lookupPath(path).node, size, (out) => {
 		const b = remotePacks && remotePacks.data(name, out);
@@ -845,6 +1002,7 @@ function dropBootPack(FS) {
 }
 function evictLazy() {
 	for (const drop of inflated.keys()) drop();
+	for (const sf of segFiles.values()) sf.evict(); // #582 E2: the compressed hot entries stay
 	if (inflateArena) inflateArena.evictAll(); // #394: the arena's entries too; the arena itself stays
 	inflated.clear();
 	inflatedBytes = 0;
@@ -1723,7 +1881,7 @@ function analyticsOp(op) {
 	}
 }
 
-async function handleMessage(raw) {
+async function handleMessage(raw, epoch = runEpoch) {
 	phpLock.progress(); // #1060: the running PHP run is working (slow is not stuck)
 	// #452: a message that is not a JSON object is refused with an error PHP can read, never a throw.
 	// Only its length is logged: the content may be anything PHP sent.
@@ -1733,14 +1891,34 @@ async function handleMessage(raw) {
 		return JSON.stringify({ ok: false, error: parsed.error });
 	}
 	const m = parsed.m;
-	if (m.http) return JSON.stringify(await httpOp(m.http));
-	if (m.txn) return JSON.stringify(sqlDb ? txnOp(sqlDb, sqlStorage, m.txn) : { ok: false, error: 'no database in the object' });
+	if (m.http) {
+		// bd1201 (#1571, ruling on R1584-ERNST finding 3): an outbound call in flight is PROGRESS until its own timeout (httpOp's AbortSignal.timeout),
+		// so a slow call that works (a download, a gateway, a model) is never ended by the lock; the stall clock starts when it settles.
+		// Capped at 300 s (progressWhileInFlight), and only for the run that sent it: an ended run's call still in flight must not keep a NEW head alive.
+		const stopKeep = progressWhileInFlight(() => { if (epoch === runEpoch) phpLock.progress(); });
+		try { return JSON.stringify(await httpOp(m.http)); } finally { stopKeep(); }
+	}
+	if (m.txn) {
+		if (epoch !== runEpoch) return RUN_ENDED_REPLY; // bd1201 (#1571)
+		// bd1201 (#1577): a failed BEGIN, COMMIT or ROLLBACK is a statement failure like any other: counted, classed, answered.
+		// WooCommerce ignores the result of its COMMIT, so nothing else would tell the request. The seam (fault-inject.mjs) is
+		// the needle 'txn:commit' (or begin, rollback): the op fails with the armed message, once, and does not run.
+		let tr;
+		if (sqlFailAt && String(sqlFailAt).startsWith('txn:') && String(m.txn.op).toLowerCase() === String(sqlFailAt).slice(4).toLowerCase()) {
+			sqlFailAt = null;
+			console.log(JSON.stringify({ m: 'fault-inject', at: 'sql-fail', sql: 'txn:' + String(m.txn.op) }));
+			tr = { ok: false, error: sqlFailMsg };
+		} else tr = sqlDb ? txnOp(sqlDb, sqlStorage, m.txn) : { ok: false, error: 'no database in the object' };
+		if (tr && tr.ok === false) noteFailure({ sql: 'transaction ' + String(m.txn.op).slice(0, 20), error: String(tr.error || 'transaction failed'), src: 'storage' });
+		return JSON.stringify(tr);
+	}
 	// #780: the whole database's size for SHOW TABLE STATUS (php/table-status-size.php). A Durable Object's SQLite
 	// reports only that (no dbstat, no PRAGMA page_count). Without the object's database: no size.
 	if (m.dbSize) return JSON.stringify(sqlDb ? { ok: true, bytes: sqlDb.databaseSize } : { ok: false, error: 'no database in the object' });
 	if (m.oc) return JSON.stringify(await objectCacheOp(m.oc));
 	if (m.mailDead) return JSON.stringify(await mailDeadForHealth(ENV)); // #1057: Site Health
 	if (m.probeMem) return JSON.stringify({ wasm: lastBootedPhp ? lastBootedPhp[__private__dont__use].HEAPU8.length : null });
+	if (m.heapRead) return JSON.stringify(heapOk ? heapSnap() : { off: true }); // hb1202 (#1591): the live heap, operator requests only
 	if (m.memTrace) { lastMemTrace = m.memTrace; return '1'; }
 	if (m.r2Trace) { lastR2Trace = m.r2Trace; return '1'; }
 	// #471: the job a cron leg is about to run (sent BEFORE it runs), and PHP's own fatal error. Logged
@@ -1790,11 +1968,14 @@ async function handleMessage(raw) {
 		const t = Date.now();
 		stats.calls++;
 		if (m.mysql !== undefined) countTable(String(m.mysql));
-		const reply = await dbHandler.query(ENV, m);
+		const sql = String(m.mysql !== undefined ? m.mysql : '(binary SQL)');
+		// #1720: the versions read, with no versions table (1146 on that statement only), is not a failed statement.
+		const verdict = await versionsGuard.run(sql, tablePrefix(ENV), () => dbHandler.query(ENV, m));
+		const reply = verdict.reply;
 		stats.ms += Date.now() - t;
 		if (qtrace && m.mysql !== undefined) qtrace.add(String(m.mysql), Date.now() - t, typeof m.c === 'string' ? m.c : undefined);
-		const sql = String(m.mysql !== undefined ? m.mysql : '(binary SQL)');
-		if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
+		if (verdict.noTable) stats.log.push('ocv no versions table (' + (verdict.skipped ? 'read skipped' : 'probe') + '): options stay per request');
+		else if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
 		else {
 			noteFailure({ sql: sql.slice(0, 400), error: reply.error });
 			stats.log.push('ERR ' + sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + String(reply.error).slice(0, 120));
@@ -1807,6 +1988,16 @@ async function handleMessage(raw) {
 		return '{}';
 	}
 	if (sqlDb) {
+		// bd1201 (#1571): the stall seam, and the fence AFTER it: a run ended while this statement waited never executes it.
+		if (stallAt && String(m.sql || '').includes(stallAt)) {
+			const stallAtNeedle = stallAt;
+			const stallForMs = stallAtMs;
+			stallAt = null;
+			console.log(JSON.stringify({ m: 'fault-inject', at: 'stall', sql: String(m.sql).slice(0, 80) }));
+			const needle = stallAtNeedle;
+			await new Promise((res) => { stallResumes.set(needle, res); if (stallForMs > 0) setTimeout(res, stallForMs); });
+		}
+		if (epoch !== runEpoch) { console.log(JSON.stringify({ m: 'php-lock', event: 'late-statement-refused', epoch: runEpoch })); return RUN_ENDED_REPLY; }
 		const reply = sqlStatement(sqlDb, m);
 		const out = JSON.stringify(reply);
 		if (ledgerActive) {
@@ -1963,7 +2154,7 @@ async function boot(origin) {
 		// #563: only on an OPCACHE_REMOTE build. Without it the loader does not wrap open() at all.
 		...(remoteOn() || SITE_REMOTE ? { pagefeatherOpen: remoteOpenHook } : {}),
 		// #569: only on a SITE_REMOTE build. Without it no read path is wrapped at all.
-		...(SITE_REMOTE ? { pagefeatherRead: remoteReadHook } : {}),
+		...(SITE_REMOTE || remoteOn() ? { pagefeatherRead: remoteReadHook } : {}),
 		// #598 / #603: prepare.sh makes the engine import its memory; the loader takes this one when set.
 		...(reuse ? { pagefeatherMemory: reuse } : {}),
 		// #603: the loader installs its reuse guards (the in-flight count, the retired refusals) only for a reuse
@@ -2019,11 +2210,18 @@ async function boot(origin) {
 		'opcache.file_cache_only': '0',
 		// #610: 64 MB for a store (OPCACHE_MC = "64", rendered by the deploy paths), 48 for every other site
 		// (opcache-size.mjs). PHP_INI is spread last, so an explicit opcache.memory_consumption still wins.
-		'opcache.memory_consumption': opcacheMemoryMib(ENV),
+		'opcache.memory_consumption': opcacheMemoryMib(ENV, remoteOn() ? OPCACHE_REMOTE : null),
 		'opcache.interned_strings_buffer': '4',
 		'opcache.max_accelerated_files': '4000',
 	};
-	await setPhpIniEntries(php, { ...INI_DEFAULTS, ...opcacheIni, ...deployIni, ...JSON.parse(ENV.PHP_INI || '{}') });
+	const userIni = JSON.parse(ENV.PHP_INI || '{}');
+	// #582 E2: a pack index with split lazy-body files is built for opcache.pagefeather_lazy_unit=hot (the hot bodies are in the boot
+	// packs and the cold ones in cold packs; the other units read whole tails or one body at a time). The loader sets it itself, BEFORE
+	// the PHP_INI spread, because kind a renders no PHP_INI: an explicit PHP_INI still wins (the ini a deploy asked for is obeyed). Another
+	// unit in PHP_INI on a split build is said loudly (it works, and costs the boot the split saves).
+	const { ini: splitIni, warn: splitWarn } = splitUnitIni(remoteOn() ? OPCACHE_REMOTE : null, userIni);
+	if (splitWarn) console.error(JSON.stringify({ m: 'split-unit', fail: splitWarn }));
+	await setPhpIniEntries(php, { ...INI_DEFAULTS, ...opcacheIni, ...deployIni, ...splitIni, ...userIni });
 	const tWasm = Date.now() - t0;
 	const mem = () => php[__private__dont__use].HEAPU8.length;
 	const memAt = { start: mem() };
@@ -2048,7 +2246,7 @@ async function boot(origin) {
 	}
 	// #569: the request budget, shared by the OPcache and the site packs.
 	const intEnv = (v, lo, hi, dflt) => { const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi ? n : dflt; };
-	const softCap = intEnv(ENV.REMOTE_FETCH_CAP, 0, 1000, REMOTE_FETCH_CAP);
+	const softCap = intEnv(ENV.REMOTE_FETCH_CAP, 0, 1000, fetchCapDefault(OPCACHE_REMOTE, REMOTE_FETCH_CAP));
 	const hardCap = Math.max(softCap, intEnv(ENV.SITE_FETCH_CAP, 0, 1000, SITE_FETCH_CAP));
 	fetchBudget = createFetchBudget({ soft: softCap, hard: hardCap });
 	sitePacks = null;
@@ -2073,7 +2271,7 @@ async function boot(origin) {
 		siteHooks = null;
 		sitePacks = createRemotePacks({
 			index: SITE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, prefix: 'rs', budget: fetchBudget, limit: 'hard',
-			holdBytes: siteHold, retries: 1, retryDelayMs: intEnv(ENV.SITE_RETRY_MS, 0, 5000, 50), log: (o) => console.error(JSON.stringify(o)),
+			holdBytes: siteHold, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), retries: 1, retryDelayMs: intEnv(ENV.SITE_RETRY_MS, 0, 5000, 50), fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), log: (o) => console.error(JSON.stringify(o)),
 		});
 		siteHooks = createSiteHooks(sitePacks);
 		for (const d of SITE_REMOTE.dirs) mkdirp('/' + d);
@@ -2137,9 +2335,10 @@ async function boot(origin) {
 		console.error(JSON.stringify({ m: 'remote', fallback: 'compile', why: 'no ASSETS binding' }));
 	} else if (OPCACHE_REMOTE) {
 		const cap = softCap;
-		const holdBytes = intEnv(ENV.REMOTE_HOLD_KIB, 0, 65536, REMOTE_HOLD_BYTES / 1024) * 1024;
+		const holdBytes = intEnv(ENV.REMOTE_HOLD_KIB, 0, 65536, holdDefault(OPCACHE_REMOTE, REMOTE_HOLD_BYTES) / 1024) * 1024;
 		// #569: the shared budget; OPcache opens stop at the soft cap (a compile), site opens go on.
-		remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, budget: fetchBudget, limit: 'soft', holdBytes, log: (o) => console.error(JSON.stringify(o)) });
+		segFiles.clear(); // #582 E2: this runtime's split files
+		remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, budget: fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
 		let n = 0;
 		for (const [name, [, size]] of Object.entries(OPCACHE_REMOTE.files)) {
 			const full = OPCACHE_DIR + '/' + name;
@@ -2328,8 +2527,13 @@ async function boot(origin) {
 	}
 
 	const tCheck1 = Date.now(); // #1022 E2: after the self-check
-	php.onMessage(handleMessage);
+	const bootEpoch = runEpoch;
+	php.onMessage((raw) => (bootEpoch === runEpoch ? handleMessage(raw, bootEpoch) : RUN_ENDED_REPLY)); // bd1201 (#1571): a run ended by the lock gets only refusals
 
+	// The handler sends any existing file whose spelled path does not end in .php as a static file. A path is a file
+	// for it only under the file's own name, so a spelling the file system forgives never yields PHP source
+	// (php-source-guard.mjs; the second layer behind phpSourcePath in the request path).
+	php.isFile = strictIsFile(php[__private__dont__use].FS, php.isFile.bind(php));
 	const handler = new PHPRequestHandler({
 		php,
 		documentRoot: DOCROOT,
@@ -2482,6 +2686,9 @@ async function r2op(op) {
 
 async function r2opInner(op) {
 	try {
+		// #1729: _build/ is written by the deploy tool only; a write, copy target, move source or delete there is refused.
+		const refused = refuseOp(op);
+		if (refused) return refused;
 		const B = ENV.MEDIA;
 		if (op.op === 'get') {
 			const o = await B.get(op.key, op.length ? { range: { offset: op.offset || 0, length: op.length } } : undefined);
@@ -2584,7 +2791,13 @@ async function r2RecordIfNew(B, key) {
 async function deleteFrameR2(req, keys) {
 	if (!keys || !keys.length) return true;
 	let failed = 0;
+	let skipped = 0;
 	for (const k of keys) {
+		// The list comes from _wp_frame_r2, a table in the SQLite site statements run on: never delete a deploy-owned key.
+		if (isDeployOwned(k)) {
+			skipped++;
+			continue;
+		}
 		try {
 			await releaseReservedKey(k);
 			await ENV.MEDIA.delete(k);
@@ -2592,7 +2805,7 @@ async function deleteFrameR2(req, keys) {
 			failed++;
 		}
 	}
-	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: keys.length - failed, failed }));
+	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: keys.length - failed - skipped, failed, skipped }));
 	if (!failed && undoLog && sqlDb) undoLog.r2Forget(sqlDb, req);
 	return failed === 0;
 }
@@ -3034,11 +3247,25 @@ async function txnRecover(db, storage) {
 		return null;
 	}
 }
+// bd1201 (#1576): the same close, but its failure is RETURNED. The request that answered 2xx cannot keep a frame it failed to
+// close: the next isolate's recover() undoes it. txnEnd (below) stays for the finally and the cron, where nobody answers.
+function txnEndStrict(db, storage) {
+	try {
+		if (endFailOn) throw new Error(END_FAIL_MESSAGE);
+		undo().end(db, storage);
+		return null;
+	} catch (e) {
+		const msg = String((e && e.message) || e).slice(0, 200);
+		console.error(JSON.stringify({ m: 'txn', endFailed: msg }));
+		return msg;
+	}
+}
 // After a PHP run: a PHP transaction still open is rolled back (MySQL on connection close), and a frame is
 // KEPT. A run that saw an isolate reset cannot write any more: the frame stays open in storage, and the
 // next isolate rolls it back (that is the point), so a failure here is logged, never thrown.
 function txnEnd(db, storage) {
 	try {
+		if (endFailOn) throw new Error(END_FAIL_MESSAGE); // bd1201 (#1576): the seam, the frame stays open
 		undo().end(db, storage);
 	} catch (e) {
 		console.error(JSON.stringify({ m: 'txn', endFailed: String((e && e.message) || e).slice(0, 200) }));
@@ -3136,7 +3363,7 @@ function sqlStatement(db, m) {
 	} catch (e) {
 		stats.ms += Date.now() - t;
 		const error = String((e && e.message) || e);
-		noteFailure({ sql: m.sql.slice(0, 400), error });
+		noteFailure({ sql: m.sql.slice(0, 400), error, src: 'storage' }); // bd1201 (#1578): src storage: an unclassed text fails closed
 		stats.log.push('ERR ' + m.sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + error.slice(0, 120));
 		return { ok: false, error };
 	}
@@ -3508,7 +3735,7 @@ export class PhpRuntime extends DurableObject {
 				await this.ctx.storage.put(CRON_RUN_KEY, runStart.rec);
 				if (typeof this.ctx.storage.sync === 'function') await this.ctx.storage.sync();
 				// #394: the ledger at the start of a cron leg, when MEM_LEDGER=on (a cron leg has no operator header).
-				ledgerActive = this.env.MEM_LEDGER === 'on'; ledgerId = null; ledgerFailLogged = false; sqlMeter.reset();
+				heapOk = false; ledgerActive = this.env.MEM_LEDGER === 'on'; ledgerId = null; ledgerFailLogged = false; sqlMeter.reset();
 				ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: inflateArena ? inflateArena.counts.evicts : 0 };
 				if (ledgerActive) ledgerLog('cron-start');
 				const runStorage = this.ctx.storage;
@@ -3539,7 +3766,7 @@ export class PhpRuntime extends DurableObject {
 						if (realTxn && undo().stranded()) {
 							console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
 							cr = { deferred: 'frame-stranded' };
-						} else cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail);
+						} else cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }); // bd1201 (#1581): the leg's frame lives inside runCron's lock
 					} catch (e) {
 						if (!(e && e.bootRefused)) throw e;
 						// #598 part 2: the leg is deferred, not a death: it ran nothing, the run record closes as done
@@ -3548,17 +3775,20 @@ export class PhpRuntime extends DurableObject {
 						console.log(JSON.stringify({ m: 'cron', deferred: 'boot-refused', ...e.bootRefused }));
 						cr = { deferred: 'boot-refused' };
 					}
+					if (cr && cr.ended) cr = { deferred: 'ended' }; // bd1201 (#1571): the lock ended this leg; it touched nothing of the next run, and closes as a deferral
 					if (cr && cr.cleaned) await this.ctx.storage.put(CRON_CLEAN_KEY, Date.now());
 					// Finished (#471): the death count resets. A throw above leaves it unfinished, so it counts. A
 					// deferred leg ran nothing: closed, the deaths kept, the deferral recorded (#705 second review, 7).
 					cronRunSink = null;
 					const runRec = await this.ctx.storage.get(CRON_RUN_KEY);
-					await this.ctx.storage.put(CRON_RUN_KEY, cr && cr.deferred ? cronRunDeferred(runRec, Date.now(), cr.deferred) : cronRunDone(runRec, Date.now()));
+					// bd1201 (#1581): a leg that LOST a write (rolled back above) is left unfinished on purpose: the next leg counts it as a
+					// death, so a leg that fails every time backs off 2, 4, 8 ... minutes (cron-health.mjs) instead of rolling back each tick.
+					if (!(cr && cr.lostWrites > 0)) await this.ctx.storage.put(CRON_RUN_KEY, cr && cr.deferred ? cronRunDeferred(runRec, Date.now(), cr.deferred) : cronRunDone(runRec, Date.now()));
 				} finally {
 					cronRunSink = null;
-					// A cron run that left a transaction open is rolled back, as a request is (MySQL rolls
-					// back on connection close); a throw is re-raised to the outer catch after this.
-					if (realTxn && undo().phpTxnOpen()) txnEnd(sql, this.ctx.storage);
+					// #1589: no frame or PHP-transaction close here any more. A PHP transaction the leg left open is rolled back, and the leg's
+					// frame kept, by cronFrame's txnEnd INSIDE runCron's PHP lock (a close out here could only hit the transaction of a request
+					// that had already queued behind the leg).
 				}
 				// Send what runCron just enqueued (the deferred WC order mails). The request path drains
 				// pendingEmails at the end of a request; the alarm is the ONLY drain when no request
@@ -3678,6 +3908,7 @@ export class PhpRuntime extends DurableObject {
 		objStorage = this.ctx.storage; // #1057: this object's durable mail store (mailStoreFor decides whether it is the one)
 		const env = this.env;
 		ENV = env;
+		{ const b = lockBoundsFromEnv(env); phpLock.configure({ staleMs: b.staleMs, stallMs: b.stallMs }); } // bd1201 (#1571)
 		// #1277 probe (off unless PLACEMENT_PROBE_KEY): an object arm traces where THIS object runs, once, then serves the
 		// request as usual through its own fetch. The answer is never stored.
 		const objProbe = probeArm(raw, env);
@@ -3871,10 +4102,8 @@ export class PhpRuntime extends DurableObject {
 		// updates through this route are unavailable there too. No client (b-dosql,
 		// SQLite in the object): sqlImport answers 404, as before. The token was checked
 		// above; sqlImport checks it again. The prefix rule is unchanged.
-		if (url.pathname === '/_sqlimport' && env.PHP_IN_DO === 'on' && env.DB_IN_DO !== 'on') {
-			return new Response('bulk MySQL import through /_sqlimport is unavailable on this approach A deployment; use a MySQL client connected directly to the provider database. See deploy/import/README.md#approach-a-on-wfp', { status: 409, headers: { 'cache-control': 'no-store' } });
-		}
-		if (url.pathname === '/_sqlimport') return sqlImport(req, env, url, dbHandler);
+		// The token was checked above (spikeOk), so the refusal cannot be probed by a stranger.
+		if (url.pathname === '/_sqlimport') return sqlImportRefusal(env, url, req.method) || sqlImport(req, env, url, dbHandler);
 		// Spike: the URL the object got, and the origin it uses.
 		if (url.pathname === '/_origin') return Response.json({ objectUrl: raw.url, publicOrigin: origin, used: url.href });
 		// The purge state of this object (issue #78): pending, last sent, the last 20 sends, the next alarm.
@@ -3919,6 +4148,7 @@ export class PhpRuntime extends DurableObject {
 		// also its cron driver (a pool object must never run cron), and an object cannot purge the Worker's page
 		// cache anyway (measured locally: "no cache API").
 		const ctx = { inObject: true, overflowed, storage: this.ctx.storage, waitUntil: (p) => this.ctx.waitUntil(p), requestPurge: overflowed ? async () => 'front' : () => this.requestPurge() };
+		ctx.mailGate = createMailGate({ peek: () => pendingEmails, clear: () => { pendingEmails = []; }, send: () => sendPending(env), waitUntil: (p) => this.ctx.waitUntil(p), log: (e) => console.log(JSON.stringify(e)) }); // #1633
 		ctx.callId = callId; // #708 review 2: per request, so overlapping runs (after a stale takeover) keep their own id
 		if (url.pathname === '/_d1ping') return d1ping(req, env, url, ctx);
 		// DB_IN_DO=on: WordPress's database is this object's SQLite (8j).
@@ -4022,10 +4252,15 @@ export class PhpRuntime extends DurableObject {
 			// #730: the post-INSERT fault, a measurement for throwaway sites only (fault-inject.mjs).
 			faultPending = faultArmed(env, spikeOk, req.headers);
 			faultReq = faultPending ? req.headers.get('x-pf-req') : null;
-			sqlFailAt = sqlFailNeedle(env, spikeOk, req.headers); // #766
+			{ const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !sqlFailCron) sqlFailAt = needle; } // #766 (bd1201: an armed cron-seam needle outlives ordinary requests until a statement consumes it)
 			sqlFailMsg = sqlFailMessage(req.headers);
+			{ const sn = stallNeedle(env, spikeOk, req.headers); if (sn !== null) { stallAt = sn; stallAtMs = Math.min(60000, Math.max(0, Number.parseInt(req.headers.get('x-pf-fault-stall-ms') || '0', 10) || 0)); } if (stallReleaseNow(env, spikeOk, req.headers)) { const only = req.headers.get('x-pf-fault-stall-release-needle'); for (const [k, r] of [...stallResumes]) { if (!only || only === k) { stallResumes.delete(k); r(); } } } } // bd1201 (#1571) seam
+			sqlFailCron = sqlFailAt !== null && (sqlFailCron || sqlFailSticky(req.headers));
+			endFailOn = endFailNow(env, spikeOk, req.headers);
+			killMsg = killNow(env, spikeOk, req.headers, req.headers.get('x-pf-req'));
 			// One PHP run at a time (withPhp), so one slot holds this run's answer.
 			turnstileSlot.set(turnstileHeader);
+			const myEpoch = runEpoch; // bd1201 (#1571): the run this request belongs to
 			try {
 				// #809: a stranded frame (its rollback and the recovery above both failed) is still stored open. Nothing
 				// may write under it, so no PHP runs: the answer is the retryable platform failure, until a recovery
@@ -4035,8 +4270,29 @@ export class PhpRuntime extends DurableObject {
 					console.log(JSON.stringify({ '@event': 'frame-stranded-refused', m: 'frame-stranded-refused', method: req.method, path: url.pathname, answered: sf.status }));
 					return new Response(sf.body, { status: sf.status, headers: sf.headers });
 				}
-				const res = await handle(req, env, url, spikeOk, maxBody, ctx);
-				if (realTxn) txnEnd(sql, this.ctx.storage);
+				let res;
+				try {
+					res = await handle(req, env, url, spikeOk, maxBody, ctx);
+				} catch (e) {
+					ctx.mailGate.hold(e && e.runEnded ? 'run-ended' : 'threw', { method: req.method, path: url.pathname }, { owns: myEpoch === runEpoch }); // #1633: an ended run's mail was held in abandonRun
+					if (e && e.runEnded) return runEndedResponse(req, url);
+					throw e;
+				}
+				if (myEpoch !== runEpoch) { ctx.mailGate.hold('run-ended', { method: req.method, path: url.pathname }, { owns: false }); return runEndedResponse(req, url); } // #1633: the list is the new run's now // bd1201 (#1571): ended while it ran; its frame is the lock's to undo, never closed here
+				// bd1201 (#1580): the kill seam. The object dies here, after PHP answered and before the frame closes, once per call id.
+				if (killMsg) { const m = killMsg; killMsg = null; endFailOn = true; throw new Error(m); }
+				if (realTxn) {
+					// bd1201 (#1576): a frame close that fails is a failed request, never PHP's 2xx. The frame stays open in storage and
+					// the next isolate rolls it back, so nothing of this request is kept: "unknown" is the safe claim.
+					const endErr = txnEndStrict(sql, this.ctx.storage);
+					if (endErr) {
+						ctx.mailGate.hold('frame-close', { method: req.method, path: url.pathname }); // #1633: the frame is rolled back next isolate; no mail for a rolled-back change
+						const wl = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), 'internal');
+						console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'internal', phase: 'frame-close', ...(await memIdOf(req, env)), method: req.method, path: url.pathname, failed: 'unknown', error: endErr.slice(0, 120), phpStatus: res.status, answered: wl.status, call: req.headers.get(CALL_HEADER) }));
+						return new Response(wl.body, { status: wl.status, headers: wl.headers });
+					}
+				}
+				ctx.mailGate.release(); // #1633: the request's last failure point has passed; send what handle() deferred
 				try {
 					// inMs: from the start of fetch to the response (object clock). The
 					// Worker's object time minus inbox minus inMs is the wait to send the
@@ -4046,10 +4302,14 @@ export class PhpRuntime extends DurableObject {
 				return res;
 			} finally {
 				turnstileSlot.clear();
+				if (ctx.mailGate.deferred) ctx.mailGate.hold('threw', { method: req.method, path: url.pathname }, { owns: myEpoch === runEpoch }); // #1633: a throw after handle (the kill seam)
 				faultPending = false; // #730: never carried to the next request
-				sqlFailAt = null; // #766: nor this
+				if (!sqlFailCron) sqlFailAt = null; // #766: nor this (bd1201: unless the cron seam keeps it for the next leg)
+				sqlFailCron = sqlFailAt !== null && sqlFailCron; // kept only while armed and unconsumed
 				// A request that threw also ends its transaction (rolled back), and keeps its frame. Idempotent.
-				if (realTxn) txnEnd(sql, this.ctx.storage);
+				if (realTxn && myEpoch === runEpoch) txnEnd(sql, this.ctx.storage); // bd1201 (#1571): never end a NEW run's frame
+				endFailOn = false; // bd1201: after the close above, so a failing close fails here too, as a real one would (#1576, #1580)
+				killMsg = null;
 				phpPending--;
 				// Hold cron off briefly so an externally-armed alarm cannot run runCron in the
 				// /_install -> /_activate gap, where /_activate would reuse the cron runtime (#185).
@@ -4104,12 +4364,42 @@ async function pruneDedupe(storage, now, ttlMs, limit = 128) {
 // runCron(getBooted): getBooted() resolves the runtime INSIDE the PHP lock (#603 B), so no cron boot starts outside
 // it, and a runtime a request released while this leg waited for the lock is never the one it runs on. held (#720):
 // the caller already holds the lock (/_runcron), so runCron's withPhp reuses it instead of waiting for itself.
-async function runCron(getBooted, cleanDue = false, mail = null, { held = false } = {}) {
+// bd1201 (#1581, ernst R1582B finding 1): the cron leg's request frame is armed, judged and CLOSED inside the PHP lock, as one unit with
+// the leg's PHP run. Outside the lock (the alarm's own code) a request queued behind a leg armed its frame before the leg's finally
+// closed whatever was armed, so the request ended with no frame (and a killed GET that wrote was retried onto a kept part).
+async function cronFrame(frame, fn) {
+	if (!frame || !frame.realTxn) return fn();
+	const myEpoch = runEpoch; // bd1201 (#1571, R1584-ERNST finding 4): a leg the lock ENDED touches nothing of the next run
+	const seq0 = failureSeq;
+	undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+	try {
+		let out = await fn();
+		if (myEpoch !== runEpoch) return { ended: true, cleaned: false };
+		// A failure the PLATFORM caused inside the leg (the reset text, a storage reset, an unclassed storage text) rolls the leg back and is
+		// logged as a counted write-loss event. The action stays pending and runs again; the leg counts as a death (back-off).
+		const legLost = platformFailures(stats.failures.filter((f) => f.seq > seq0));
+		if (legLost > 0) {
+			let rb = null;
+			try { rb = undo().rollbackFrame(frame.sql, frame.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+			try { await undo().finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
+			ocReqForget(); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
+			const fr = rb ? undo().status(frame.sql, rb.req) : null;
+			console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
+			out = { ...(out || {}), cleaned: false, lostWrites: legLost, rolledBack: frameProvesRollback(fr) };
+			dropRuntime(); // the runtime saw the failure; the next leg boots a new one
+		}
+		return out;
+	} finally {
+		if (myEpoch === runEpoch) txnEnd(frame.sql, frame.storage); // inside the lock: ends an open PHP transaction and KEEPS the leg's frame (never a NEW run's)
+	}
+}
+async function runCron(getBooted, cleanDue = false, mail = null, { held = false, frame = null } = {}) {
 		// A bounded tick (cron-bound.mjs, #291): our own claim/process loop, not the queue runner,
 		// which grew the runtime past the 128 MiB isolate on a big store even for one action.
 		const { actions, wpEvents } = cronBounds(ENV, { approachA: approachACronEnabled(ENV) });
 		const asBudgetMs = cronAsBudgetMs(ENV);
 		return withPhp(async () => {
+		return cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
 		const { php } = await getBooted();
 		// The tick's mail handoff (#362) is live only for this PHP run.
@@ -4277,6 +4567,7 @@ async function runCron(getBooted, cleanDue = false, mail = null, { held = false 
 		out.legMs = Date.now() - legT0;
 		try { out.wasmMib = Math.round(php[__private__dont__use].HEAPU8.length / 1048576); } catch { /* no heap to read */ }
 		return out;
+		});
 		}, { held });
 	}
 
@@ -4301,7 +4592,12 @@ async function preverifyTurnstile(req, env, url) {
 // #352: ask the object (a NEW isolate after a reset) what became of a request's frame. One subrequest, on
 // the write-loss path only. null when it cannot answer: then the client gets today's message.
 async function frameProbe(env, name, id) {
-	if (env.REQUEST_FRAMES !== 'on' || !id) return null;
+	return (await frameProbeRaw(env, name, id)).frame;
+}
+// bd1201 (#1580): { ok, frame }. ok is true only when the object ANSWERED (frame null then means "no frame row: the request
+// wrote nothing"); a failed probe is ok false, which frameProbe flattens to null as before.
+async function frameProbeRaw(env, name, id) {
+	if (env.REQUEST_FRAMES !== 'on' || !id) return { ok: false, frame: null };
 	try {
 		const stub = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(name), env.PHP_LOCATION ? { locationHint: env.PHP_LOCATION } : undefined);
 		const r = await stub.fetch(new Request('https://php-object/_frame?id=' + encodeURIComponent(id)));
@@ -4310,11 +4606,11 @@ async function frameProbe(env, name, id) {
 		try { j = JSON.parse(text); } catch {}
 		// The raw answer, so a null state is never a blind spot: status, the body keys, the frame or the reason.
 		console.log(JSON.stringify({ m: 'frame-probe-raw', status: r.status, keys: j && typeof j === 'object' ? Object.keys(j) : null, frame: j ? j.frame ?? null : null, reason: j ? j.reason ?? null : null, body: j ? undefined : text.slice(0, 120) }));
-		if (!r.ok) return null;
-		return (j && j.frame) || null;
+		if (!r.ok) return { ok: false, frame: null };
+		return { ok: Boolean(j && typeof j === 'object' && !j.reason), frame: (j && j.frame) || null }; // a reason (no undo log) is no proof
 	} catch (e) {
 		console.log(JSON.stringify({ m: 'frame-probe-raw', error: String((e && e.message) || e).slice(0, 200) }));
-		return null;
+		return { ok: false, frame: null };
 	}
 }
 // target (#296 (3), overflow): { name, hint, overflow: true } sends the request to that pool object
@@ -4388,6 +4684,16 @@ async function toPhpObjectCall(req, env, url, ctx, target, callId) {
 		},
 		req.method,
 		async (e, a) => console.log(JSON.stringify({ m: isObjectCallDeadline(e) ? 'object-deadline-retry' : 'isolate-reset-retry', attempt: a, kind: classifyObjectError(e) || (isObjectCallDeadline(e) ? 'no-answer' : null), path: url.pathname, deadlineMs: e.deadlineMs || null, ...(await memIdOf(req, env)), error: String(e.message).slice(0, 200) })),
+		// bd1201 (#1580): retry only a dead attempt that kept nothing: no frame (it never wrote), or a frame proven rolled back.
+		// A frame the probe cannot read while frames are on is unknown, so it is not retried either.
+		async () => {
+			if (env.REQUEST_FRAMES !== 'on' || !pfReq) return true; // frames off: no proof is possible; today's retry
+			const pr = await frameProbeRaw(env, name, pfReq);
+			const fr = pr.frame;
+			const ok = pr.ok && (fr === null || frameProvesRollback(fr));
+			console.log(JSON.stringify({ m: 'retry-gate', answered: pr.ok, state: fr ? fr.state : null, points: fr ? fr.points : null, retry: ok, path: url.pathname }));
+			return ok;
+		},
 	).catch((e) => {
 		if (req.signal && req.signal.aborted) return { gone: true }; // #721: the caller disconnected (not an object error)
 		throw e;
@@ -4424,7 +4730,7 @@ async function toPhpObjectCall(req, env, url, ctx, target, callId) {
 		// or in a platform internal error (#1004): its earlier writes may be saved (#350; #398 saw
 		// a page create and a delete saved), so no 503 "try again" and never the dispatcher 502
 		// (write-loss.mjs). The frame probe answers rolled back only when it proves rollback.
-		if (objectErrorOutcome(kind, req.method) === 'write-loss') {
+		if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {
 			// #352: "nothing was saved" only when the object PROVES the frame rolled back.
 			const fr = await frameProbe(env, name, pfReq);
 			console.log(JSON.stringify({ m: 'frame-probe', phase: 'request-killed', state: fr ? fr.state : null, points: fr ? fr.points : null }));
@@ -4450,11 +4756,11 @@ async function toPhpObjectCall(req, env, url, ctx, target, callId) {
 	const r = res.r;
 	// #352: the object answered write-loss itself (its storage failed after a reset, PHP ran on): the frame
 	// was left open in storage; ask the new isolate whether it was rolled back.
-	if (pfReq && r.status === 500 && r.headers.get('x-write-loss') && r.headers.get('x-write-loss') !== 'rolled-back') {
+	if (pfReq && frontProbesAnswer(r.status, r.headers)) { // #1631: a refused write or read keeps its own answer
 		const fr = await frameProbe(env, name, pfReq);
 		console.log(JSON.stringify({ m: 'frame-probe', phase: 'object-answered', state: fr ? fr.state : null, points: fr ? fr.points : null }));
 		if (frameProvesRollback(fr)) {
-			const rb = rolledBackResponse(wantsJson(url.pathname, url.search, req.headers.get('accept')), r.headers.get('x-isolate-reset') === 'storage' ? 'storage' : 'memory', fr.undone);
+			const rb = rolledBackResponse(wantsJson(url.pathname, url.search, req.headers.get('accept')), lossKindOf(r.headers), fr.undone); // #1617: carry the object's kind through, never relabel an internal loss as memory
 			rb.headers['x-php-object'] = name;
 			if (pfReq) rb.headers['x-pf-req'] = pfReq;
 			return new Response(rb.body, { status: rb.status, headers: rb.headers });
@@ -4627,7 +4933,10 @@ const site = {
 			if (env.PHP_IN_DO === 'on') {
 				return env.PHP_RUNTIME ? toPhpObject(req, env, url, ctx) : new Response('PHP_IN_DO=on needs the PHP_RUNTIME Durable Object binding', { status: 500 });
 			}
-			return sqlImport(req, env, url, dbHandler);
+			// #1478, #1498 (sqlimport-route.mjs): replace=1 is refused with a 409 (keyed on the HYPERDRIVE binding a real
+			// kind a site has, not on PHP_IN_DO); the import runs under the PHP lock (withPhp's withDbRun), on a
+			// connection of its own that ends with the request.
+			return serveSqlImport(req, env, url, dbHandler, (fn) => withPhp(fn, { tag: 'sqlimport' }), sqlImport);
 		}
 		// The cache versions table and its triggers (#296 (2), cache-versions.mjs): approach A only.
 		// op=status (default), install (all or nothing; versioned false when the provider cannot make
@@ -4640,6 +4949,7 @@ const site = {
 			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
 			const q = (sql) => dbHandler.query(env, { mysql: sql });
 			const out = await withPhp(() => cacheVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
+			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
 			return Response.json(out, { status: out.ok ? 200 : 500 });
 		}
 		// The page version counter and its triggers (#296 step 1, page-versions.mjs): approach A only.
@@ -4900,6 +5210,7 @@ async function handle(req, env, url, spikeOk, maxBody, ctx) {
 	return withBootRefusal(() => handleInner(req, env, url, spikeOk, maxBody, ctx));
 }
 async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
+	const runEpochAtStart = runEpoch; // bd1201 (#1571)
 	probeTrace(req, 'php', { iso: ISOLATE_ID });
 	ocCtx = ctx; // for L2 (KV) object-cache write-through this request (#218)
 	if (ocL2W) ocL2W.beginRequest(); // #500: the per-request PUT cap starts again
@@ -5084,7 +5395,20 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			if (!bootPromise) return Response.json({ booted: false });
 			const { php, bootMs } = await bootPromise;
 			const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
-			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}') });
+			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: remotePacks ? remotePacks.tuning() : null, split: [...segFiles.keys()].length });
+		}
+		if (url.pathname === '/_heap') {
+			// hb1202 (#1591): the heap instrument at rest. The spike token is already checked (every /_ path). ?boot=1 boots a
+			// runtime first, so the reading is of a booted runtime that has served no request. The JS side (heap-reading.mjs, the
+			// memory ledger) and the PHP-visible side (OPcache, extensions). It runs one small PHP request, like /_mem.
+			if (env.HEAP_PROBE !== 'on') return new Response('Not Found', { status: 404 }); // off by default, like /_headroom
+			if (url.searchParams.get('boot') === '1') bootPromise ??= boot(origin);
+			if (!bootPromise) return Response.json({ booted: false });
+			const { php } = await bootPromise;
+			const r = await php.run({ code: HEAP_PHP_PROBE });
+			let phpSide;
+			try { phpSide = JSON.parse(r.text || '{}'); } catch { phpSide = { parse_error: true }; }
+			return Response.json({ iso: ISOLATE_ID, rt: runtimeSerial, served: runtimeServed, heap: heapSnap(), ledger: ledgerSnapshot('heap-route'), php: phpSide });
 		}
 		if (url.pathname === '/_memprobe') {
 			// Decompose the Woo-warmed admin-upload working set (issue #189), so the biggest
@@ -5163,7 +5487,9 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		}
 		try {
 			if (!isolateStart) isolateStart = Date.now(); // #474: the isolate's first request
+			shapeTableNames(); // #1619: read the table names once, before any failure needs them
 			ledgerActive = ledgerOn(env, req.headers.get('x-mem-ledger'), await perfHeadersAllowed(req, env));
+			heapOk = spikeOk && env.HEAP_PROBE === 'on' && /(^|,)\s*heap\s*(,|$)/i.test(req.headers.get('x-mem-trace') || ''); // hb1202 (#1591): the spike token itself, never PERF_HEADERS=on
 			qtrace = (await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN)) && req.headers.get('x-pf-qtrace') === '1' ? createQueryTrace() : null;
 			ledgerId = ledgerActive ? (await memIdOf(req, env)).id || null : null;
 			ledgerFailLogged = false;
@@ -5241,6 +5567,9 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				const tail = out.length > 6000 ? out.slice(-6000) : out;
 				return Response.json({ bootMs, ms: Date.now() - t0, out: tail, errors: String(errors).slice(0, 4000), d1: delta() });
 			}
+			// A path that names a PHP file but does not end in .php (a slash, %2F, a backslash or a NUL after the name) is
+			// refused here: the request handler below would send the file's SOURCE as a static file (php-source-guard.mjs).
+			if (phpSourcePath(url.pathname)) return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } });
 			const headers = {};
 			req.headers.forEach((v, k) => (headers[k] = v));
 			// The operator switches PHP reads (the AST-cache bypass #173, the object cache off, the memory trace and its
@@ -5274,6 +5603,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			uploadRun = dbHandler ? [] : null;
 			lastMemTrace = null;
 			const r = await handler.request({ url: url.pathname + url.search, method: req.method, headers, body });
+			if (runEpochAtStart !== runEpoch) throw new RunEnded(); // bd1201 (#1571): this run was ended by the lock while it waited; nothing below may touch the new run
 			// #716: NOT CPU. Date.now() moves only at I/O on Cloudflare, so this is PHP's wall time at I/O points; a CPU-bound
 			// render reads near 0. Cite the invocation's $workers.cpuTimeMs for CPU (docs/perf-dosql.md, "Citing CPU").
 			const phpOnlyMs = Date.now() - tPhp;
@@ -5317,9 +5647,13 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// sendPending drops them and says so. Decided only AFTER the lost writes are counted (#368,
 			// HOLD): a request with a loss sends no mail, and each held mail is an email-held event.
 			if (pendingEmails.length) {
-				const plan = heldRequestMail(pendingEmails, lost, { method: req.method, path: url.pathname });
+				// #1633: a request that answers a failure from its own statements (a platform failure that is not the memory text, a
+				// refused read or write) holds its mail too; the numeric loss is the only one counted above.
+				const failedAnswer = lost ? 0 : failedAnswerCount(d.failures, { platformFailures, readRefusal, writeRefusal });
+				const plan = heldRequestMail(pendingEmails, lost || failedAnswer, { method: req.method, path: url.pathname, ...(lost ? {} : { why: 'statement-failure' }) });
 				for (const e of plan.events) console.log(JSON.stringify(e));
 				if (plan.events.length) pendingEmails = [];
+				else if (ctx && ctx.mailGate) ctx.mailGate.defer(); // #1633: in an object, sent only after the frame closed (the fetch releases it)
 				else if (ctx && ctx.waitUntil) {
 					const sp = sendPending(env);
 					if (sp) ctx.waitUntil(sp);
@@ -5344,7 +5678,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				const wl = writeLossResponse(lost, json);
 				const answer = rolled || wl;
 				// phpStatus is PHP's status before this replacement. answered is the status returned below (#596).
-				console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', method: req.method, path: url.pathname, failed: lost, rolledBack: !!rolled, ocDropped: ocForgot.n, ocDroppedGroups: ocForgot.groups, phpStatus: r.httpStatusCode, firstSql: sqlShape(d.failures[0].sql), ...(await memIdOf(req, env)), ...callTag(ctx), answered: wl.status }));
+				console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', method: req.method, path: url.pathname, failed: lost, rolledBack: !!rolled, ocDropped: ocForgot.n, ocDroppedGroups: ocForgot.groups, phpStatus: r.httpStatusCode, firstSql: sqlShape(d.failures[0].sql), failedStmts: failedStatements(d.failures), failedTotal: d.failures.length, ...(await memIdOf(req, env)), ...callTag(ctx), answered: wl.status }));
 				dropRuntime(); // the runtime saw the reset; the next request boots a new one
 				if (purgeRetry) purgeRetry(); // #1007: the statements before the reset may be saved, so their pages too
 				return new Response(answer.body, { status: answer.status, headers: answer.headers });
@@ -5407,6 +5741,24 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 					console.log(JSON.stringify({ '@event': 'sql-refused', m: 'sql-refused', refused: refusal, method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, answered: sr.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)) }));
 					return new Response(sr.body, { status: sr.status, headers: sr.headers });
 				}
+				// bd1201 (#1579, the lead's ruling): a deterministically REFUSED WRITE (too big, too many variables, expression depth)
+				// fails the request too, as a refused read does: WordPress callers (update_option) ignore a false, so PHP's 2xx would
+				// follow a write that did not happen. The frame is rolled back first; the answer is the non-retryable 500 naming the
+				// refusal, and says "nothing was changed" only when the rollback is proven (refusedReadResponse's wrote flag).
+				const wrefusal = writeRefusal(d.failures);
+				if (wrefusal) {
+					const f = ocReqForget();
+					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
+					let rb = null;
+					try { rb = undoLog && sqlDb ? undoLog.rollbackFrame(sqlDb, sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+					try { if (undoLog) await undoLog.finishCacheDrops(); } catch (e) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) })); }
+					const fr = rb && undoLog ? undoLog.status(sqlDb, rb.req) : null;
+					const filesGone = rb ? await deleteFrameR2(rb.req, rb.r2) : true;
+					const saved = rb ? !(filesGone && frameProvesRollback(fr)) : wrote;
+					const sr = refusedReadResponse(wrefusal, wantsJson(url.pathname, url.search, req.headers.get('accept')), saved);
+					console.log(JSON.stringify({ '@event': 'sql-refused', m: 'sql-refused', refused: wrefusal, write: true, method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, rolledBack: !!(rb && !saved), answered: sr.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
+					return new Response(sr.body, { status: sr.status, headers: sr.headers });
+				}
 				const f = readFailed(d.failures) ? ocReqForget() : { n: 0 };
 				console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'deterministic', method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, answered: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 			}
@@ -5445,6 +5797,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			out.set('x-d1-calls', String(d.calls));
 			out.set('x-d1-ms', String(d.ms));
 			out.set('x-d1-failures', String(d.failures.length));
+			if (versionsGuard.absent()) out.set('x-oc-versions', 'no-table'); // #1720: the operator still sees it; it is not a failure
 			if (d.failures.length && spikeOk && env.SPIKE_TOKEN) out.set('x-d1-first-failure', (d.failures[0].error + ' | ' + d.failures[0].sql).replace(/[^\x20-\x7e]/g, ' ').slice(0, 600));
 			out.set('x-php-ms', String(Date.now() - t0)); // #716: wall time at I/O points, not CPU (as phpMs)
 			out.set('x-boot', booted ? '1' : '0');
@@ -5572,6 +5925,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// #598: a refused boot ran nothing: not a runtime drop. It is converted once, at handle() (boot() has
 			// already dropped the refused promise).
 			if (e && e.bootRefused) throw e;
+			if (e && e.runEnded) throw e; // bd1201 (#1571): converted once, in the object's fetch
+			if (runEpochAtStart !== runEpoch) throw new RunEnded(); // an ended run's throw of any kind must not roll back or drop the NEW run's frame and runtime
 			// #954: a thrown activate is not a finished request. Roll the plugin hold back before end() keeps the frame.
 			try { if (undoLog && sqlDb) undoLog.rollbackFrame(sqlDb, sqlStorage); } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
 			try { if (undoLog) await undoLog.finishCacheDrops(); } catch (err) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((err && err.message) || err).slice(0, 160) })); }
@@ -5583,6 +5938,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// #569: a SITE_REMOTE boot refusal says why (a fixed code and text; no internal path).
 			if (e && e.siteRemoteRefused) return new Response('site unavailable: ' + e.siteRemoteRefused + '\n', { status: 503, headers: { 'x-site-remote-refused': e.siteRemoteRefused, 'cache-control': 'no-store' } });
 			return new Response('internal error', { status: 500 });
+		} finally {
+			heapOk = false; // hb1202 (#1591): the heap instrument is on for one operator request only
 		}
 	}
 }

@@ -93,6 +93,7 @@ unset PHP_INI PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE MEM_LEDGER
 # #394: the remote packs are the default (lib.sh remote_pack_defaults). This test's fake app tree has no
 # file-trace.sh or pack scripts, so its site runs the opt-out: the config-hash cases do not depend on it.
 export OPCACHE_REMOTE=0
+export POST_CHECK=0  # psi1205 (#1723): this test is about the config hash; the fake site does not answer the post-install check
 # #771: the npm engine keeps this offline (the default, lean, is fetched; tests/engine-resolve-test.sh).
 export PHP_ENGINE=npm
 export WOO_ACTIVE=0 ALLOW_DIRTY=1 NO_SNAPSHOT=1 BUILD_WAIT=4 BUILD_POLL_S=0.2 BUILD_EVICT_AFTER=3
@@ -498,7 +499,7 @@ PY2
 # measurement flags: never recorded, by design (site_settings.py MEASUREMENT): ON only for the run.
 # HTTP_ALLOW_HOSTS is a recorded setting (#564). The record stores presence, so empty stays empty.
 # TMPDIR: curl_cfg writes the mode-600 curl config there (#581). Not a site setting.
-measurement=" APP_PASSWORD_HEADROOM COMMENT_HEADROOM DISPATCH_PERF_LOG EMAIL_FAULT FAULT_INJECT HEADROOM_PROBE MEM_LEDGER NAV_HEADROOM PRODUCT_HEADROOM WFP_PHP_ENV "
+measurement=" APP_PASSWORD_HEADROOM COMMENT_HEADROOM DISPATCH_PERF_LOG EMAIL_FAULT FAULT_INJECT HEADROOM_PROBE HEAP_PROBE MEM_LEDGER NAV_HEADROOM PRODUCT_HEADROOM WFP_PHP_ENV "
 # #628: page_cache_product_var reads the build inputs WOO_ACTIVE, IMPORT_PLUGINS and PLUGINS (woo_active_for_build:
 # a store renders PAGE_CACHE_PRODUCT_TTL 30). They are recorded BUILD INPUTS (_build/inputs.json, #379), restored
 # by use_recorded_inputs before the render, so an update keeps them without SITE_SETTINGS.

@@ -100,7 +100,7 @@ PYSTUB
 ocv_case() { # ocv_case <mode> <port>: runs a_ocv_install; the calls (the readiness probe GET / is not one), rc, output
   local mode=$1 port=$2; : > "$T/ocv-$mode.log"
   python3 -I "$STUB" "$port" "$mode" "$T/ocv-$mode.log" & local p=$!
-  for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
+  for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
   env -i PATH="$PATH" bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install http://127.0.0.1:$port tok" > "$T/ocv-$mode.out" 2>&1; echo $? > "$T/ocv-$mode.rc"
   kill $p 2>/dev/null; wait $p 2>/dev/null
 }
@@ -242,6 +242,21 @@ for v in b-dosql b-do; do
 done
 ok "#1022 render-conf.sh writes dosql_mem_vars for b-dosql and b-do" "$(grep -qE '^ *case "\$VARIANT" in b-dosql\|b-do\) dosql_mem_vars' "$ROOT/deploy/render-conf.sh" && echo 1 || echo 0)"
 ok "#1022 RECORDED_INPUTS carries RECYCLE_WASM_MIB, PHP_MEMORY_REUSE and BOOT_GATE" "$(. "$ROOT/deploy/lib/recorded-inputs.sh"; for v in RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE; do grep -qw "$v" <<<"$RECORDED_INPUTS" || { echo 0; exit; }; done; echo 1)"
+
+# hb1202 #1607: the arena is ON by default; the opt-out is scripted on every deploy.sh path (a, b-dosql, b-do), not c1.
+for v in a b-dosql b-do; do
+	out=$(accept $v LAZY_ARENA=off); rc=$?
+	ok "#1607 $v takes LAZY_ARENA=off (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"
+	out=$(accept $v LAZY_ARENA=maybe); rc=$?
+	ok "#1607 $v refuses LAZY_ARENA=maybe and names it (rc $rc)" "$([ $rc = 2 ] && grep -q 'LAZY_ARENA must be on, off or unset' <<<"$out" && echo 1 || echo 0)"
+done
+out=$(accept c1 LAZY_ARENA=off); rc=$?
+ok "#1607 c1 (no PHP runtime) refuses LAZY_ARENA (rc $rc)" "$([ $rc = 2 ] && grep -q 'LAZY_ARENA is for variant a, b-dosql or b-do only' <<<"$out" && echo 1 || echo 0)"
+ok "#1607 lazy_arena_line renders off, and nothing when unset" "$(env -i PATH="$PATH" ROOT="$ROOT" LAZY_ARENA=off bash -c '. "$ROOT/deploy/lib/lazy-arena.sh"; lazy_arena_line' | grep -qx 'LAZY_ARENA = "off"' && [ -z "$(env -i PATH="$PATH" ROOT="$ROOT" bash -c '. "$ROOT/deploy/lib/lazy-arena.sh"; lazy_arena_line')" ] && echo 1 || echo 0)"
+ok "#1607 render-conf.sh writes lazy_arena_line for b-dosql and b-do" "$(grep -qE 'b-dosql\|b-do\) dosql_mem_vars \|\| return 1; lazy_arena_line' "$ROOT/deploy/render-conf.sh" && echo 1 || echo 0)"
+ok "#1607 variant a: a-vars-toml.mjs vars RENDERS LAZY_ARENA = off when asked, and nothing when unset" "$(SITE_ORIGIN=https://s.example LAZY_ARENA=off node "$ROOT/deploy/provision/a-vars-toml.mjs" vars 2>/dev/null | grep -qx 'LAZY_ARENA = "off"' && ! SITE_ORIGIN=https://s.example node "$ROOT/deploy/provision/a-vars-toml.mjs" vars 2>/dev/null | grep -q LAZY_ARENA && echo 1 || echo 0)"
+ok "#1607 render-conf for b-dosql RENDERS LAZY_ARENA = off (the function the emitter calls)" "$(grep -c 'lazy_arena_line' "$ROOT/deploy/render-conf.sh" | grep -qx 1 && echo 1 || echo 0)"
+ok "#1607 RECORDED_INPUTS carries LAZY_ARENA" "$(. "$ROOT/deploy/lib/recorded-inputs.sh"; grep -qw LAZY_ARENA <<<"$RECORDED_INPUTS" && echo 1 || echo 0)"
 
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]

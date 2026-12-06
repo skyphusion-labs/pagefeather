@@ -17,11 +17,11 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/sql-refused.XXXXXX"); export PERSIST_TO=$STAT
 trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE"; ./build.sh > /dev/null 2>&1' EXIT
 IMPORT_CONTENT="$PWD/tests/fixtures/sql-refused" IMPORT_MU_PLUGINS=pf836-refused-read.php ./build.sh > /dev/null 2>&1 || { echo "sql-refused: build with the fixture failed"; exit 1; }
 DEV_LOCAL=1 ./run.sh _ping > /dev/null || { echo "sql-refused: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-curl -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "sql-refused: /_install failed"; exit 1; }
+curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "sql-refused: /_install failed"; exit 1; }
 fails=0
 probe() { # shape -> "status refused retry-after"
   local h; h=$(mktemp "${TMPDIR:-/tmp}/sql-refused-h.XXXXXX")
-  local code; code=$(curl -s -o /dev/null -D "$h" -w '%{http_code}' "${ST[@]}" -G --data-urlencode "pf836=$1" --data-urlencode "nocache=$RANDOM" "$B/")
+  local code; code=$(curl -q -s -o /dev/null -D "$h" -w '%{http_code}' "${ST[@]}" -G --data-urlencode "pf836=$1" --data-urlencode "nocache=$RANDOM" "$B/")
   local ref; ref=$(awk -F': ' 'tolower($1)=="x-sql-refused"{gsub(/\r/,"",$2);print $2}' "$h")
   local ra; ra=$(awk -F': ' 'tolower($1)=="retry-after"{gsub(/\r/,"",$2);print $2}' "$h")
   rm -f "$h"
@@ -35,7 +35,7 @@ read -r c r a < <(probe missing); echo "sql-refused: missing-table read: status 
 [ "$c" = 200 ] && [ "$r" = - ] || fails=1
 woo() { # shape -> "status refused" and the JSON body in $WOO_BODY
   local h; h=$(mktemp "${TMPDIR:-/tmp}/sql-refused-h.XXXXXX")
-  WOO_BODY=$(curl -s -D "$h" -w '\n%{http_code}' "${ST[@]}" -G --data-urlencode "pf836=$1" --data-urlencode "nocache=$RANDOM" "$B/")
+  WOO_BODY=$(curl -q -s -D "$h" -w '\n%{http_code}' "${ST[@]}" -G --data-urlencode "pf836=$1" --data-urlencode "nocache=$RANDOM" "$B/")
   WOO_CODE=${WOO_BODY##*$'\n'}; WOO_BODY=${WOO_BODY%$'\n'*}
   WOO_REF=$(awk -F': ' 'tolower($1)=="x-sql-refused"{gsub(/\r/,"",$2);print $2}' "$h"); rm -f "$h"
 }

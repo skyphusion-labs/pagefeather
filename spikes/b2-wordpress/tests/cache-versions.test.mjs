@@ -5,14 +5,15 @@ import assert from 'node:assert/strict';
 import { install, status, remove, triggerSql, triggerNames, versionsTable, validPrefix, cell, likeEscape } from '../cache-versions.mjs';
 
 const b64 = (s) => ({ $b: Buffer.from(String(s)).toString('base64') });
-function fakeDb({ refuseTrigger = null, binary = false } = {}) {
+function fakeDb({ refuseTrigger = null, binary = false, vitess = false, failDrop = null } = {}) {
 	const db = { tables: new Set(), rows: new Map(), triggers: new Set(), log: [] };
 	db.q = async (sql) => {
 		db.log.push(sql);
 		let m;
 		if ((m = sql.match(/^CREATE TABLE IF NOT EXISTS (\w+)/))) { db.tables.add(m[1]); return { ok: true, affected: 0 }; }
-		if ((m = sql.match(/^INSERT IGNORE INTO (\w+) \(grp, v\) VALUES (.*)$/))) { for (const g of m[2].matchAll(/\('(\w+)', 0\)/g)) if (!db.rows.has(g[1])) db.rows.set(g[1], 0); return { ok: true }; }
-		if ((m = sql.match(/^DROP TRIGGER IF EXISTS (\w+)$/))) { db.triggers.delete(m[1]); return { ok: true }; }
+		if ((m = sql.match(/^INSERT IGNORE INTO (\w+) \(grp, v\) VALUES (.*)$/))) { for (const g of m[2].matchAll(/\('(\w+)', (\d+)\)/g)) if (!db.rows.has(g[1])) db.rows.set(g[1], Number(g[2])); return { ok: true }; }
+		if (vitess && /^DROP TRIGGER/.test(sql)) return { ok: false, errno: 1105, error: "syntax error at position 13 near 'TRIGGER'" };
+		if ((m = sql.match(/^DROP TRIGGER IF EXISTS (\w+)$/))) { if (failDrop && failDrop(m[1])) return { ok: false, errno: 1217, error: 'cannot drop' }; db.triggers.delete(m[1]); return { ok: true }; }
 		if ((m = sql.match(/^CREATE TRIGGER (\w+) AFTER (INSERT|UPDATE|DELETE) ON (\w+) FOR EACH ROW /))) {
 			if (refuseTrigger && refuseTrigger(m[1])) return { ok: false, errno: 1235, error: 'This version of MySQL does not yet support triggers' };
 			db.triggers.add(m[1]); return { ok: true };
@@ -31,9 +32,19 @@ test('install makes the versions table, its options row and its three triggers',
 	const r = await install(db.q, 'wp_');
 	assert.equal(r.ok, true); assert.equal(r.versioned, true);
 	assert.deepEqual([...db.tables], ['wp_skyph_cache_versions']);
-	assert.deepEqual(Object.fromEntries(db.rows), { options: 0 });
+	assert.equal(db.rows.size, 1); assert.ok(db.rows.get('options') > 1_700_000_000_000, 'a fresh row starts at the install time in ms');
 	assert.deepEqual([...db.triggers].sort(), triggerNames('wp_').sort());
 	assert.equal(r.status.complete, true);
+});
+test('a fresh table starts at the install time, so it cannot count through a number the old table held', async () => {
+	const db = fakeDb();
+	await install(db.q, 'wp_', 1_800_000_000_123);
+	assert.equal(db.rows.get('options'), 1_800_000_000_123);
+	const after = Date.now();
+	const db2 = fakeDb(); await install(db2.q, 'wp_');
+	assert.ok(db2.rows.get('options') >= after - 5000 && db2.rows.get('options') <= Date.now(), 'the default is the clock');
+	// an old table that counted 0..N, then a load removed it: the new start is above any N a site reaches in a year of writes
+	assert.ok(db2.rows.get('options') > 50_000_000);
 });
 test('install twice is idempotent (the rows keep their versions)', async () => {
 	const db = fakeDb();
@@ -56,6 +67,23 @@ test('remove drops every trigger and the table, and reads back clean', async () 
 	const r = await remove(db.q, 'wp_');
 	assert.equal(r.ok, true); assert.equal(r.after.table, false); assert.deepEqual(r.after.triggers, []);
 	assert.equal(db.tables.size + db.triggers.size, 0);
+});
+test('VITESS: remove on an empty site is ok and sends no DROP TRIGGER (1105 on PlanetScale, pagefeather#1788)', async () => {
+	const db = fakeDb({ vitess: true });
+	const r = await remove(db.q, 'wp_');
+	assert.equal(r.ok, true); assert.deepEqual(r.errors, []);
+	assert.equal(db.log.some((x) => /^DROP/.test(x)), false, 'nothing to drop, nothing run');
+});
+test('VITESS: install undo (the backend refuses triggers) leaves the site unversioned, ok, nothing behind', async () => {
+	const db = fakeDb({ vitess: true, refuseTrigger: () => true });
+	const r = await install(db.q, 'wp_');
+	assert.equal(r.ok, true); assert.equal(r.versioned, false); assert.equal(r.removed, true);
+	assert.equal(db.tables.size, 0);
+});
+test('a trigger that EXISTS and cannot be dropped is still a failure', async () => {
+	const dbf = fakeDb({ failDrop: (n) => n === 'wp_skyph_v_options_au' }); await install(dbf.q, 'wp_');
+	const r = await remove(dbf.q, 'wp_');
+	assert.equal(r.ok, false); assert.match(r.errors[0], /wp_skyph_v_options_au: 1217/);
 });
 test('status before install: no table, no triggers, not complete', async () => {
 	const s = await status(fakeDb().q, 'wp_');

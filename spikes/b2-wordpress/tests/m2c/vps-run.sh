@@ -33,14 +33,14 @@ for arm in $ARMS; do
   f="$OUT/$arm.jsonl"; : > "$f"
   for boot in $(seq 1 "$BOOTS"); do
     rm -f "$J"
-    curl -s "${H[@]}" -H 'x-runtime-recycle: force' -c "$J" -b "$J" -o /dev/null -D "$T/r.txt" "$base/wp-login.php"
+    curl -q -s "${H[@]}" -H 'x-runtime-recycle: force' -c "$J" -b "$J" -o /dev/null -D "$T/r.txt" "$base/wp-login.php"
     grep -qi '^x-runtime-recycled:' "$T/r.txt" || { echo "vps-run: $arm boot $boot: the forced recycle was not done (no x-runtime-recycled; is SPIKE_TOKEN right?)"; rc=1; continue; }
-    curl -s -c "$J" -b "$J" -o /dev/null -D "$T/l.txt" --data-urlencode "pwd=$ADMIN_PASSWORD" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$base/wp-login.php"
+    curl -q -s -c "$J" -b "$J" -o /dev/null -D "$T/l.txt" --data-urlencode "pwd=$ADMIN_PASSWORD" -d 'log=admin&wp-submit=Log+In&redirect_to=%2Fwp-admin%2F&testcookie=1' "$base/wp-login.php"
     for i in $(seq 0 "$WARM"); do
-      curl -s "${H[@]}" -o "$T/a.json" "$base/_mem"
+      curl -q -s "${H[@]}" -o "$T/a.json" "$base/_mem"
       # The spike token: x-perf is operator-only (perf-headers.mjs scrubs it without the token or PERF_HEADERS=on).
-      w=$(curl -s "${H[@]}" -c "$J" -b "$J" -o /dev/null -D "$T/h.txt" -w '%{http_code} %{time_total}' "$base/wp-admin/post-new.php")
-      curl -s "${H[@]}" -o "$T/b.json" "$base/_mem"
+      w=$(curl -q -s "${H[@]}" -c "$J" -b "$J" -o /dev/null -D "$T/h.txt" -w '%{http_code} %{time_total}' "$base/wp-admin/post-new.php")
+      curl -q -s "${H[@]}" -o "$T/b.json" "$base/_mem"
       python3 -I - "$arm" "$boot" "$i" "$w" "$T" >> "$f" <<'PY' || { echo "vps-run: $arm boot $boot request $i: no reading (see above)" >&2; rc=1; [ "$i" = 0 ] && break; }
 import json, sys
 arm, boot, i, (code, wall), t = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split(), sys.argv[5]

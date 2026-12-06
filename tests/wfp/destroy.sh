@@ -18,7 +18,7 @@ out() { (cd "$TF" && terraform output -raw "$1"); }
 (cd "$TF" && terraform init -input=false >/dev/null)
 ACCOUNT_ID=$(out account_id); NS=$(out namespace); PREFIX=$(out prefix)
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
-api() { curl -sS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$@"; }
+api() { curl -q -sS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$@"; }
 B="https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID"
 # The b-dosql sites of dosql.sh (SITE names; default wp-dosql).
 SITES=${SITES:-wp-dosql}

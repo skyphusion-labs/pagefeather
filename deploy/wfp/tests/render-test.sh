@@ -217,6 +217,7 @@ for bad in 0 65 100 1.5 -2 abc "2 " 0x2; do ok "LAZY_CACHE_MB=$bad fails the ren
 larena() { "$PY" -c 'import json, sys, tomllib; v = tomllib.loads(sys.stdin.read())["vars"]; print(json.dumps([v.get("LAZY_ARENA"), v.get("LAZY_ARENA_MB")]))'; }
 ok "no LAZY_ARENA vars by default" "$(env -u LAZY_ARENA -u LAZY_ARENA_MB bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | larena | grep -qx '\[null, null\]' && echo 1 || echo 0)"
 ok "LAZY_ARENA=on renders it" "$(LAZY_ARENA=on render_user one https://wp-one.sub.workers.dev | larena | grep -qx '\["on", null\]' && echo 1 || echo 0)"
+ok "LAZY_ARENA=off renders it (hb1202 #1607: the opt-out reaches the Worker)" "$(LAZY_ARENA=off render_user one https://wp-one.sub.workers.dev | larena | grep -qx '\["off", null\]' && echo 1 || echo 0)"
 ok "LAZY_ARENA=on LAZY_ARENA_MB=4 renders both" "$(LAZY_ARENA=on LAZY_ARENA_MB=4 render_user one https://wp-one.sub.workers.dev | larena | grep -qx '\["on", "4"\]' && echo 1 || echo 0)"
 for bad in yes ON 1; do ok "LAZY_ARENA=$bad fails the render" "$(LAZY_ARENA=$bad render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
 for bad in 0 65 1.5 abc; do ok "LAZY_ARENA_MB=$bad fails the render" "$(LAZY_ARENA=on LAZY_ARENA_MB=$bad render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
@@ -225,6 +226,13 @@ headroom() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads
 ok "no HEADROOM_PROBE var by default" "$(env -u HEADROOM_PROBE bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | headroom | grep -qx 'null' && echo 1 || echo 0)"
 ok "HEADROOM_PROBE=on renders it" "$(HEADROOM_PROBE=on render_user one https://wp-one.sub.workers.dev | headroom | grep -qx '"on"' && echo 1 || echo 0)"
 for bad in yes ON 1; do ok "HEADROOM_PROBE=$bad fails the render" "$(HEADROOM_PROBE=$bad render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
+# HEAP_PROBE (hb1202, #1591): the heap instrument. Throwaway only (deploy/heap-probe.sh); never rendered by default.
+heapp() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())["vars"].get("HEAP_PROBE")))'; }
+ok "no HEAP_PROBE var by default" "$(env -u HEAP_PROBE bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | heapp | grep -qx 'null' && echo 1 || echo 0)"
+ok "HEAP_PROBE=on THROWAWAY=1 renders it" "$(HEAP_PROBE=on THROWAWAY=1 render_user one https://wp-one.sub.workers.dev | heapp | grep -qx '"on"' && echo 1 || echo 0)"
+ok "HEAP_PROBE=on without THROWAWAY fails the render" "$(env -u THROWAWAY HEAP_PROBE=on bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "HEAP_PROBE=on on a live site (ggc-test) fails the render" "$(HEAP_PROBE=on THROWAWAY=1 render_user ggc-test https://wp-ggc-test.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"
+for bad in yes ON 1; do ok "HEAP_PROBE=$bad fails the render" "$(HEAP_PROBE=$bad THROWAWAY=1 render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
 # PHP_RECYCLE (#394 E1): only "off", only when asked.
 recyc() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())["vars"].get("PHP_RECYCLE")))'; }
 ok "no PHP_RECYCLE var by default" "$(env -u PHP_RECYCLE bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | recyc | grep -qx 'null' && echo 1 || echo 0)"

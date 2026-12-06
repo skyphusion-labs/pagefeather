@@ -1,6 +1,6 @@
 // Offline test of the CLI arg parsing (#154 stage 2). Pure, no IO.
 import assert from 'node:assert';
-import { parseArgs, genSecret, operatorSiteRefusal } from '../cli.mjs';
+import { parseArgs, genSecret, operatorSiteRefusal, resolveCliProvider, resolveCliKindA } from '../cli.mjs';
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -22,7 +22,7 @@ ok('two genSecret calls differ', genSecret() !== genSecret());
 ok('add --kind a <name> --hyperdrive <id> parses (approach A)', (() => { const a = parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'abc123', '--placement', 'azure:westus2']); return a.kind === 'a' && a.name === 'astore' && a.hyperdrive === 'abc123'; })());
 ok('add --kind a REQUIRES --hyperdrive (the onboarding config id)', throws(() => parseArgs(['add', '--kind', 'a', 'astore'])));
 // #1063: --placement for kind a: required, a region or none.
-ok('#1063 add --kind a REQUIRES --placement', throws(() => parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'abc123'])));
+ok('#1766 add --kind a parses with no --placement (it is derived, or required, once the Hyperdrive host is read)', parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'abc123']).placement === undefined);
 ok('#1063 add --kind a --placement azure:westus2 parses', parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'abc123', '--placement', 'azure:westus2']).placement === 'azure:westus2');
 ok('#1063 add --kind a --placement none parses (none on purpose)', parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'abc123', '--placement', 'none']).placement === 'none');
 ok('#1063 a bad --placement is refused', throws(() => parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'abc123', '--placement', 'westus2'])));
@@ -37,5 +37,73 @@ ok('remove and list with no zone name deploy/wfp/site too', operatorSiteRefusal(
 ok('a SaaS-zone site is the core path (no refusal)', operatorSiteRefusal('add', 'blog', { WFP_SUBDOMAIN: 'sub', WFP_SAAS_ZONE_ID: 'z1' }) === null);
 ok('a custom WP_HOSTNAME with NO SaaS zone is refused too (the core places no route for it)', typeof operatorSiteRefusal('add', 'blog', { WP_HOSTNAME: 'blog.example.com' }) === 'string');
 ok('a custom WP_HOSTNAME WITH a SaaS zone is the core path', operatorSiteRefusal('add', 'blog', { WP_HOSTNAME: 'blog.skyphusionwp.dev', WFP_SAAS_ZONE_ID: 'z1' }) === null);
+// --- #1722: cli add --kind a derives the provider from the Hyperdrive origin host ---
+{
+  const HD = 'd'.repeat(32);
+  const hdFetch = (host) => async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { id: HD, name: 'hd', origin: { scheme: 'mysql', host, database: 'd' }, caching: { disabled: true } } }) });
+  const ctxFor = (host) => ({ acct: 'ACCT', token: 'TOK', fetchImpl: hdFetch(host) });
+  const parsed = (extra = {}) => ({ cmd: 'add', kind: 'a', name: 'psite', hyperdrive: HD, ...extra });
+  const rej = async (f) => { try { await f(); return null; } catch (e) { return e.message; } };
+  const PS = 'aws-us-east-1-1.connect.psdb.cloud';
+  ok('1722: a PlanetScale host gives planetscale with no flag', await resolveCliProvider(ctxFor(PS), parsed(), {}) === 'planetscale');
+  ok('1722: --provider planetscale on a PlanetScale host agrees', await resolveCliProvider(ctxFor(PS), parsed({ provider: 'planetscale' }), {}) === 'planetscale');
+  ok('1722: HYPERDRIVE_PROVIDER planetscale on a PlanetScale host agrees', await resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: 'planetscale' }) === 'planetscale');
+  ok('1722: an unknown host and no flag: no provider (as before)', await resolveCliProvider(ctxFor('db.example.com'), parsed(), {}) === undefined);
+  ok('1722: --provider azure on a non-PlanetScale host is kept', await resolveCliProvider(ctxFor('db.example.com'), parsed({ provider: 'azure' }), {}) === 'azure');
+  const d1 = await rej(() => resolveCliProvider(ctxFor(PS), parsed({ provider: 'azure' }), {}));
+  ok('1722: --provider azure on a PlanetScale host is refused, no host in the text', /disagrees/.test(d1 || '') && !(d1 || '').includes('psdb'));
+  ok('1722: HYPERDRIVE_PROVIDER azure on a PlanetScale host is refused', /disagrees/.test(await rej(() => resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: 'azure' })) || ''));
+  ok('1722: --provider planetscale on a non-PlanetScale host is refused', /disagrees/.test(await rej(() => resolveCliProvider(ctxFor('db.example.com'), parsed({ provider: 'planetscale' }), {})) || ''));
+  for (const h of ['evil-psdb.cloud', 'x.connect.psdb.cloud.example.com', 'connect.psdb.cloud', 'a-connect.psdb.cloud']) {
+    ok(`1722: look-alike host ${JSON.stringify(h)} is not PlanetScale`, await resolveCliProvider(ctxFor(h), parsed(), {}) === undefined);
+  }
+  for (const h of ['x.CONNECT.PSDB.CLOUD', 'A.connect.psdb.cloud', 'x.connect.psdb.cloud.', ' x.connect.psdb.cloud ']) {
+    ok(`1753: host ${JSON.stringify(h)} is PlanetScale`, await resolveCliProvider(ctxFor(h), parsed(), {}) === 'planetscale');
+    ok(`1753: --provider azure on host ${JSON.stringify(h)} is refused`, /disagrees/.test(await rej(() => resolveCliProvider(ctxFor(h), parsed({ provider: 'azure' }), {})) || ''));
+  }
+  for (const h of ['ｕs-east.connect.psdb.cloud', 'us-east。connect。psdb。cloud', 'us-east．connect．psdb．cloud', 'us-east.connect.psdb.cloud​', 'us-east.connect.psdb.cloud..', 'us-east.connect.psdb.cloud. .', 'us-east.connect.psdb.cloud .', 'us-east .connect.psdb.cloud', 'us-east\t.connect.psdb.cloud', 'us-east.connect.psdb.cloud\u0000', 'us-east\u0000.connect.psdb.cloud', 'us-east.connect.psdb.cloud:3306', 'us-east%2Econnect.psdb.cloud', 'us-east.connect.psdb.cloud%20', 'mysql://us-east.connect.psdb.cloud', 'u@us-east.connect.psdb.cloud', '[us-east.connect.psdb.cloud]', 'us-east.connect.psdb.cloud\u0085', 'us_east.connect.psdb.cloud', 'a'.repeat(300) + '.connect.psdb.cloud', '.connect.psdb.cloud', 'us-east..connect.psdb.cloud']) {
+    for (const parsedArg of [parsed(), parsed({ provider: 'azure' }), parsed({ provider: 'planetscale' })]) {
+      const d = await rej(() => resolveCliProvider(ctxFor(h), parsedArg, {}));
+      ok(`1753: malformed host ${JSON.stringify(h.length > 60 ? h.length : h)} is refused, no host in the text`, /not in plain form/.test(d || '') && !(d || '').includes('psdb'));
+    }
+  }
+  for (const p of ['__proto__', 'constructor', 'PlanetScale']) {
+    ok(`1722: HYPERDRIVE_PROVIDER ${p} is refused`, /provider must be one of/.test(await rej(() => resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: p })) || ''));
+    ok(`1722: --provider ${p} is refused at parse`, throws(() => parseArgs(['add', '--kind', 'a', 'x', '--hyperdrive', 'id', '--placement', 'none', '--provider', p])));
+  }
+  ok('1722: a Hyperdrive config that cannot be read stops the add (fail closed)', /BLOCKED|could not read|No Hyperdrive/.test(await rej(() => resolveCliProvider({ acct: 'A', token: 'T', fetchImpl: async () => ({ ok: false, status: 403, text: async () => '{"success":false,"errors":[]}' }) }, parsed(), {})) || ''));
+}
+
+// --- #1766: cli add --kind a derives --placement (and says what it derived) ---
+{
+  const HD = 'd'.repeat(32);
+  const hdFetch = (host) => async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { id: HD, name: 'hd', origin: { scheme: 'mysql', host, database: 'd' }, caching: { disabled: true } } }) });
+  const ctxFor = (host) => ({ acct: 'ACCT', token: 'TOK', fetchImpl: hdFetch(host) });
+  const parsed = (extra = {}) => ({ cmd: 'add', kind: 'a', name: 'psite', hyperdrive: HD, ...extra });
+  const rej = async (f) => { try { await f(); return null; } catch (e) { return e.message; } };
+  const run = async (host, extra, env = {}) => { const logs = []; const r = await resolveCliKindA(ctxFor(host), parsed(extra), env, (m) => logs.push(m)); return { ...r, logs }; };
+  const a = await run('us-east.connect.psdb.cloud');
+  ok('1766: a PlanetScale us-east host gives provider planetscale AND placement aws:us-east-1 with no flag', a.provider === 'planetscale' && a.placement === 'aws:us-east-1');
+  ok('1766: both derived values are printed', a.logs.some((l) => l.includes('provider planetscale')) && a.logs.some((l) => l.includes('--placement aws:us-east-1')));
+  const g = await run('GCP-US-CENTRAL1.connect.psdb.cloud.');
+  ok('1766: the host is normalised before the region lookup (case, trailing dot), and a GCP region maps to gcp:', g.placement === 'gcp:us-central1');
+  const e1 = await run('us-east.connect.psdb.cloud', { placement: 'aws:eu-west-1' });
+  ok('1766: an explicit --placement wins and nothing is derived for it', e1.placement === 'aws:eu-west-1' && !e1.logs.some((l) => l.includes('--placement')));
+  const e2 = await run('us-east.connect.psdb.cloud', { placement: 'none' });
+  ok('1766: --placement none stays none on purpose', e2.placement === 'none');
+  const e3 = await run('us-east.connect.psdb.cloud', { provider: 'planetscale' });
+  ok('1766: an explicit provider is not announced as derived', e3.provider === 'planetscale' && !e3.logs.some((l) => l.includes('provider planetscale')));
+  for (const h of ['db.example.com', 'wpref-mysql.mysql.database.azure.com', 'us-east.connect.psdb.cloud.example.com', 'evil-psdb.cloud', 'connect.psdb.cloud', 'a.b.connect.psdb.cloud']) {
+    const m = await rej(() => run(h, {}));
+    ok(`1766: host ${h} gives no placement: the flag stays required, with today's message`, /add --kind a needs --placement <aws\|gcp\|azure>:<region>/.test(m || '') && /--placement none/.test(m || ''));
+  }
+  for (const h of ['aws.connect.psdb.cloud', 'mars-1.connect.psdb.cloud', 'aws-us-east-1-1.connect.psdb.cloud', 'constructor.connect.psdb.cloud']) {
+    const m = await rej(() => run(h, {}));
+    ok(`1766: PlanetScale host ${h} not in the region table: required, and the reason is given`, /needs --placement/.test(m || '') && /not in the placement table/.test(m || ''));
+  }
+  ok('1766: a provider that disagrees with the host is still refused (before any placement)', /disagrees/.test(await rej(() => run('us-east.connect.psdb.cloud', { provider: 'azure' })) || ''));
+  ok('1766: resolveCliProvider alone never needs a placement (the #1722 callers)', await resolveCliProvider(ctxFor('db.example.com'), parsed(), {}) === undefined);
+}
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

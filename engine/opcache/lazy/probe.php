@@ -294,6 +294,9 @@ case "hot": // stage 5: a and b are hot (profiled), c and d cold
 	$d = $step("c");
 	if ($hot) {
 		pf_chk(($d["hot_loads"] ?? null) === 1 && ($d["body_loads"] ?? null) === 3, "hot: the first call (c, cold) must read the script once and keep a, b and c: " . json_encode($d));
+		// #582 E1: the hot read preads ONLY the span and strings of the bodies it keeps (a, b and the called c), never the cold
+		// d or the rest of the tail. hot_read_bytes counts what was read, body_bytes_loaded what was kept: equal, or the tail was read.
+		pf_chk(($d["hot_read_bytes"] ?? -1) === ($d["body_bytes_loaded"] ?? -2) && ($d["hot_read_bytes"] ?? 0) > 0, "hot: the hot read must read only the bodies it keeps (not the whole tail and strings): " . json_encode($d));
 	}
 	$out[] = array(pf_lb_h_a(1), pf_lb_h_b(23));
 	$d = $step("a and b");
@@ -304,6 +307,7 @@ case "hot": // stage 5: a and b are hot (profiled), c and d cold
 	$d = $step("d");
 	if ($hot) {
 		pf_chk(($d["body_loads"] ?? null) === 1 && ($d["hot_loads"] ?? null) === 0, "hot: d is cold and loads alone, per body: " . json_encode($d));
+		pf_chk(($d["hot_read_bytes"] ?? -1) === 0, "hot: a cold call after the hot read adds no hot read bytes (it loads alone, per body): " . json_encode($d));
 	}
 	break;
 

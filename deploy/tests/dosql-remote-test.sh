@@ -140,5 +140,16 @@ ok "deploy.sh b-dosql runs remote_pack_build after opcache, status checked" \
   "$(awk '/DEV_ENV=.* opcache/ {o=NR} /remote_pack_build "\$WOO_ACTIVE"/ {r=NR; l=$0} END {print (o && r && r > o && l ~ /\|\| exit 1/) ? 1 : 0}' <<<"$bb")"
 ok "deploy.sh b-do/b-dosql does not pipe build.sh (#464: a pipe takes tail's status)" "$(grep -qE '\./build\.sh \|' <<<"$bb" && echo 0 || echo 1)"
 
+echo "4b. #1611: the LAZY_ARENA opt-out reaches the b-dosql and b-do render (render_conf runs, no grep of its text)"
+for v in b-dosql b-do; do
+  render "$T/la-off-$v.toml" "$v" LAZY_ARENA=off; rc=$?
+  ok "$v LAZY_ARENA=off: render_conf ran (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"; [ $rc = 0 ] || cat "$T/la-off-$v.toml.err"
+  ok "  $v vars LAZY_ARENA = off" "$([ "$(sect "$T/la-off-$v.toml" vars.LAZY_ARENA)" = off ] && echo 1 || echo 0)"
+  render "$T/la-on-$v.toml" "$v" LAZY_ARENA=on
+  ok "  $v vars LAZY_ARENA = on when asked" "$([ "$(sect "$T/la-on-$v.toml" vars.LAZY_ARENA)" = on ] && echo 1 || echo 0)"
+  render "$T/la-none-$v.toml" "$v"
+  ok "  $v unset renders no LAZY_ARENA" "$([ "$(sect "$T/la-none-$v.toml" vars.LAZY_ARENA)" = None ] && echo 1 || echo 0)"
+done
+
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]

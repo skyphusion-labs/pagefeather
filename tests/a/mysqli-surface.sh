@@ -16,9 +16,9 @@ cp ../../tests/a/mysqli-surface-route.php build/wordpress/wp-content/mu-plugins/
 cp php/hyperdrive-mysqli.php build/wordpress/wp-content/hyperdrive-mysqli.php
 (cd build && zip -qr -9 site.zip wordpress)
 ("$WR" dev --port "$P" --log-level warn > "$OUT/dev.log" 2>&1 &)
-for i in $(seq 1 90); do curl -s -m 2 -o /dev/null "localhost:$P/_ping" && break; sleep 1; done
-curl -s -o /dev/null -X POST "localhost:$P/_install"
-curl -s -m 120 "localhost:$P/?mysqlisurface=1&nocache=1" > "$OUT/surface.ndjson"
+for i in $(seq 1 90); do curl -q -s -m 2 -o /dev/null "localhost:$P/_ping" && break; sleep 1; done
+curl -q -s -o /dev/null -X POST "localhost:$P/_install"
+curl -q -s -m 120 "localhost:$P/?mysqlisurface=1&nocache=1" > "$OUT/surface.ndjson"
 pkill -u "$(id -un)" -f "wrangler dev --port $P"
 ./build.sh > "$OUT/restore.log" 2>&1 || echo "restore build failed: $OUT/restore.log"
 python3 - "$OUT/surface.ndjson" <<'PY'
