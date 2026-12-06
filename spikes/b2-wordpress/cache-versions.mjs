@@ -70,13 +70,24 @@ export async function status(q, prefix) {
 	return { ok: true, table, triggers, versions, complete: table && triggers.length === triggerNames(prefix).length };
 }
 
+// Drops only what exists. A backend with no triggers (PlanetScale / Vitess cannot even PARSE DROP TRIGGER,
+// error 1105, even with IF EXISTS) and no table runs nothing at all. A failure to drop a trigger that
+// exists stays a failure (the read-back then still lists it).
 export async function remove(q, prefix) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
 	const errors = [];
-	for (const n of triggerNames(prefix)) { const r = await q(`DROP TRIGGER IF EXISTS ${n}`); if (!r.ok) errors.push(`${n}: ${err(r)}`); }
-	const r = await q(`DROP TABLE IF EXISTS ${versionsTable(prefix)}`);
-	if (!r.ok) errors.push(`${versionsTable(prefix)}: ${err(r)}`);
-	const s = await status(q, prefix);
+	const before = await status(q, prefix);
+	if (!before.ok) return { ok: false, errors: [`read before remove: ${before.error}`], after: before };
+	const expected = new Set(triggerNames(prefix));
+	for (const n of before.triggers) {
+		if (!expected.has(n)) continue;
+		const r = await q(`DROP TRIGGER IF EXISTS ${n}`); if (!r.ok) errors.push(`${n}: ${err(r)}`);
+	}
+	if (before.table) {
+		const r = await q(`DROP TABLE IF EXISTS ${versionsTable(prefix)}`);
+		if (!r.ok) errors.push(`${versionsTable(prefix)}: ${err(r)}`);
+	}
+	const s = before.table || before.triggers.length ? await status(q, prefix) : before;
 	return { ok: errors.length === 0 && s.ok && !s.table && s.triggers.length === 0, errors, after: s };
 }
 
