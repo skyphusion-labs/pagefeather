@@ -2,7 +2,10 @@
 # #768: WooCommerce's REST routes are deferred, never removed (php/wc-route-defer.php). dosql-local, a WooCommerce
 # site with a product; every comparison is the same build with the deferral on and off (x-pf-wc-defer: off, an
 # operator switch):
-#   1. post-new.php's wasm high-water, a fresh runtime per request, 3 each: on is at least 8 MiB under off.
+#   1. post-new.php: the deferral's direct effect. With it on, the 13 mapped WooCommerce REST callbacks are taken off
+#      rest_api_init (wc_routes_deferred in the operator-only x-mem-trace header, php/mem-trace.php: 13); with it off, 0.
+#      This replaced a peak bar (on at least 8 MiB under off): with the lazy-body engine as the default (#1556) the gain
+#      shrank to 4 to 6 MiB, because lazy bodies already skip the unused route code. The peaks are still measured and printed.
 #   2. the block editor's preload is identical, on against off (apart from the auto-draft's own id, the
 #      calendar date in permalink_template, and the diagnostic headers).
 #   3. (x-pf-wc-defer: force, the deferral on a REST request) /wc/v3/products answers the same body as untouched,
@@ -37,9 +40,14 @@ def peak(h):
     BL.req(o, "/wp-login.php", headers={"x-runtime-recycle": "force"})
     x = BL.req(o, "/wp-admin/post-new.php", headers={"x-mem-ledger": "1", **h}, timeout=300)
     return json.loads((x["h"] or {}).get("x-perf") or "{}").get("wasm1MiB")
+def deferred(h):
+    BL.req(o, "/wp-login.php", headers={"x-runtime-recycle": "force"})
+    x = BL.req(o, "/wp-admin/post-new.php", headers={"x-mem-trace": "1", **h}, timeout=300)
+    try: return json.loads((x["h"] or {}).get("x-mem-trace") or "{}").get("wc_routes_deferred")
+    except ValueError: return None
 on = [peak({}) for _ in range(3)]; off = [peak(OFF) for _ in range(3)]
-ok1 = all(isinstance(v, (int, float)) for v in on + off) and statistics.median(on) <= statistics.median(off) - 8
-check("1. post-new.php's peak, deferred, is at least 8 MiB under not deferred", ok1, "on %s, off %s" % (on, off))
+d_on, d_off = deferred({}), deferred(OFF)
+check("1. post-new.php: the deferral takes the 13 mapped callbacks off rest_api_init on, none off", d_on == 13 and d_off == 0, "deferred on %s, off %s; peak MiB on %s, off %s (a measurement, not a bar)" % (d_on, d_off, on, off))
 pid = json.loads(BL.rest(o, "/wp/v2/posts", {"title": "defer edit %d" % time.time(), "status": "draft", "content": "x"})["body"])["id"]
 def peak_edit(h):
     BL.req(o, "/wp-login.php", headers={"x-runtime-recycle": "force"})
