@@ -54,11 +54,40 @@ PY
 # in one stream; the first failing statement stops it, and the database may then be partial: the message says so.
 # a_mysql_session probe: a SELECT 1 through the SAME option file, run BEFORE anything is changed, so a TLS, CA or login
 # fault stops the run with nothing touched. a_mysql_session load: the statements.
+# a_sql_mode (#1795): the sql_mode the DDL and the load run under, in A_SQL_MODE ("" = send no SET). It is the mode the site
+# itself runs under: the site's recorded HYPERDRIVE_SQL_MODE if the run has it, else the provider's mode from the ONE provider
+# table (provider-caps.mjs, asked through its node CLI), the provider being HYPERDRIVE_PROVIDER or derived from MYSQL_HOST.
+# No second list lives here. Every value passes the table's allowlist before it can be written into the client input, so
+# nothing but allowed mode names (no quote, no space) reaches the SET line. A refusal returns 1 and says why.
+# Why: the CREATE TABLE statements carry no per-statement mode, and a strict server (PlanetScale: NO_ZERO_DATE) refuses a
+# DEFAULT of 0000-00-00 00:00:00 with ERROR 1067 (pagefeather#1795). The same SET is valid on MySQL 8 and MariaDB.
+a_sql_mode() {
+  local ROOT=${ROOT:-$(cd "$IMP/../.." && pwd)} HYPERDRIVE_PROVIDER=${HYPERDRIVE_PROVIDER:-} m=${HYPERDRIVE_SQL_MODE:-} how
+  A_SQL_MODE=""
+  # shellcheck source=SCRIPTDIR/../lib/provider.sh
+  . "$IMP/../lib/provider.sh"
+  if [ -n "$m" ]; then
+    caps_check_mode "$m" || return 1
+    how="the site's HYPERDRIVE_SQL_MODE"
+  else
+    provider_from_host >/dev/null || return 1
+    if [ -n "$HYPERDRIVE_PROVIDER" ]; then
+      caps_check_provider "$HYPERDRIVE_PROVIDER" || return 1
+      m=$(caps_mode_for "$HYPERDRIVE_PROVIDER") || return 1
+      how="provider $HYPERDRIVE_PROVIDER"
+    else how="no provider known"; fi
+  fi
+  if [ -n "$m" ]; then caps_check_mode "$m" || return 1; echo "a: DDL and load run under sql_mode $m ($how)"
+  else echo "a: no sql_mode set for the DDL ($how: the server's own mode applies)"; fi
+  A_SQL_MODE=$m
+}
+
 a_mysql_session() {
   local mode=$1
   # shellcheck source=SCRIPTDIR/mysql-login.sh
   . "$IMP/mysql-login.sh"
   mysql_login_check || exit 1
+  if [ "$mode" != probe ]; then a_sql_mode || { echo "a: the sql_mode for the DDL was refused. NOTHING was changed" >&2; exit 1; }; fi
   # Run in a subshell so its traps (EXIT, INT, TERM, HUP) are its own: they remove the option directory this step made,
   # also when deploy/import.sh or `site import` is run directly and a signal arrives during the long load. A signal to
   # the process group ends mysql too; the subshell then exits and the EXIT trap runs. When the caller staged the login
@@ -80,28 +109,57 @@ a_mysql_session() {
       [ "$got" = 1 ] || { echo "a: the connection check (SELECT 1) answered [$got], not 1" >&2; exit 1; }
       exit 0
     fi
+    # The client input starts with the site's sql_mode (a_sql_mode; none for a provider with no mode). The mode is allowlisted
+    # (no quote, no space) before it is written here.
+    : > "$d/load.sql"
+    [ -z "$A_SQL_MODE" ] || printf "SET SESSION sql_mode='%s';\n" "$A_SQL_MODE" >> "$d/load.sql"
+    if [ "$mode" = ddl ]; then
+      # The DDL dry run (the preflight /_sqlimport has): each CREATE TABLE runs under a scratch name and is dropped at once, so a
+      # DDL the server refuses stops here, BEFORE the load drops the site's tables. The failing CREATE makes no table.
+      python3 -I -c 'import json, re, sys
+pre = sys.argv[2]
+n = 0
+for l in open(sys.argv[1]):
+    s = json.loads(l)["sql"]
+    m = re.match(r"CREATE TABLE `[^`]+`", s)
+    if not m:
+        continue
+    n += 1
+    t = "`%simpchk_%d`" % (pre, n)
+    sys.stdout.write("DROP TABLE IF EXISTS %s;\nCREATE TABLE %s%s;\nDROP TABLE %s;\n" % (t, t, s[m.end():], t))' "$WORK/mysql.jsonl" "$TO_PREFIX" >> "$d/load.sql" || exit 1
+      echo "a: DDL dry run: $(grep -c '^CREATE TABLE' "$d/load.sql" | tr -d " ") CREATE TABLE statements under scratch names, dropped at once; nothing of the site is touched"
+      mysql --defaults-file="$cnf" --default-character-set=utf8mb4 --binary-mode "$MYSQL_DATABASE" < "$d/load.sql"
+      exit $?
+    fi
     python3 -I -c 'import json, sys
 for l in open(sys.argv[1]):
     s = json.loads(l)["sql"]
-    sys.stdout.write(s + ";\n")' "$WORK/mysql.jsonl" > "$d/load.sql" || exit 1
+    sys.stdout.write(s + ";\n")' "$WORK/mysql.jsonl" >> "$d/load.sql" || exit 1
     echo "a: loading $(wc -l < "$WORK/mysql.jsonl" | tr -d " ") statements with the mysql client (login from the environment, option file removed after)"
     mysql --defaults-file="$cnf" --default-character-set=utf8mb4 --binary-mode "$MYSQL_DATABASE" < "$d/load.sql"
   ) || rc=$?
   if [ "$rc" != 0 ] && [ "$mode" = probe ]; then
     echo "a: the connection check failed (exit $rc): the login, the host, the TLS mode or the CA file is wrong. NOTHING was changed; the site is as it was. Fix the cause and run again" >&2; exit 1
   fi
+  if [ "$rc" != 0 ] && [ "$mode" = ddl ]; then
+    echo "a: the DDL dry run failed (exit $rc): the server refused a CREATE TABLE of the dump. NOTHING was dropped or changed; the site is as it was. Fix the cause and run again" >&2; exit 1
+  fi
   [ "$rc" = 0 ] || { echo "a: the mysql client stopped (exit $rc); the load drops the site's tables first, so the database may now be EMPTY or PARTIAL, and its versions schema was removed. Fix the cause and load again (a load installs the versions schema at its end)" >&2; exit 1; }
 }
 a_load_client() { a_mysql_session load; }
 a_load_probe() { a_mysql_session probe; }
+a_load_ddl() { a_mysql_session ddl; }
 
 a_load() {
 if [ "${A_LOAD_VIA:-}" = mysql ]; then
   # The versions schema goes FIRST (#1659, ernst on #1537): a whole-database load drops <prefix>options and its triggers
   # but not the versions table, which would keep its row with no trigger behind it (the runtime reads only the row). With
   # the table and triggers removed and read back BEFORE the client runs, a stop anywhere after the DROP leaves no row.
-  # The connection is proved FIRST (SELECT 1, same option file): a TLS, CA or login fault then changes nothing.
+  # The connection is proved FIRST (SELECT 1, same option file): a TLS, CA or login fault then changes nothing. Then the DDL dry
+  # run (#1795): every CREATE TABLE under a scratch name, under the site's sql_mode, dropped at once; a DDL the server refuses
+  # stops here, before the versions removal and before the load drops anything.
   a_load_probe
+  a_load_ddl
   python3 "$IMP/sqlimport.py" unversion "$URL"
   a_load_client
 else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
