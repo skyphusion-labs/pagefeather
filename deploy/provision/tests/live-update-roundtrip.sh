@@ -19,7 +19,16 @@
 # command failed. Exit 2 when a check could not be measured and nothing differed.
 # A difference wins over could-not-measure.
 #
-# Durable Object data is could-not-measure. See the data events below.
+# Data survival is measured (#1481): this script generates each site's SPIKE_TOKEN itself (PF_HARNESS_SPIKE_TOKEN, never
+# printed), writes one known row per site after add, and reads it back after update. wp: a one-row table through
+# POST /_dbimport?append=1 into a table pf1481probe, read back from GET /_dbexport. a: a one-row table wp_pf1481_<run id> through
+# POST /_sqlimport, read back from GET /_sqlimport?counts=1 (rows 1 and the same lowest id). The table stays in the
+# owner's database (the import route has no DROP): the operator drops the wp_pf1481_* tables. Could-not-measure is
+# reported only when a read or write could not be done.
+# Two runs need 60 s between them: R2 refuses to re-create a bucket name for 60 s after its delete (409, code 10073),
+# and this script makes the same site names every run. createR2Bucket now says so instead of failing later with 10085.
+# PF_RT_BREAK=data loses both known rows after the update (wp: the row is deleted; a: its table is dropped), so a run
+# must exit 1 at the data check (red-first check of the check).
 # The Analytics Engine dataset is not checked: site remove does not delete it.
 set -euo pipefail
 
@@ -48,6 +57,8 @@ die_cnm() { echo "could-not-measure: $1" >&2; exit 2; }
 on_exit() {
   local rc=$?
   set +e
+  # bash 3.2 (macOS /bin/bash) reports status 0 here after an unbound variable. Only the last lines below set DONE.
+  if [ "${DONE:-0}" != 1 ] && [ "$rc" -eq 0 ]; then echo "the script stopped before its verdict; counting it as a failure" >&2; rc=1; fi
   if [ "$ADDED_WP" = 1 ] && [ "$REMOVED_WP" != 1 ] && [ -n "$WP_NAME" ]; then
     echo "cleanup: site remove --delete-data $WP_NAME" >&2
     WP_HOSTNAME="$WP_HOST" node "$CLI" remove "$WP_NAME" --delete-data || true
@@ -57,6 +68,7 @@ on_exit() {
     WP_HOSTNAME="$A_HOST" node "$CLI" remove "$A_NAME" --delete-data || true
   fi
   [ -n "$AUTH_HDR" ] && rm -f "$AUTH_HDR"
+  [ "${HAVE_LOCK:-0}" = 1 ] && [ -n "${LOCK:-}" ] && rm -rf "${LOCK:?}"
   [ -n "$WORK" ] && rm -rf "$WORK"
   exit "$rc"
 }
@@ -120,6 +132,21 @@ command -v curl >/dev/null 2>&1 || die_cnm "curl is not on PATH"
 # its own default. Update reads the live script.
 unset WFP_COMPAT
 
+# One run at a time per namespace: the site names are fixed by the namespace, so a second run would add, update and
+# delete the first one's sites. mkdir is atomic; a lock whose pid is dead is stale and is taken over.
+LOCK="${TMPDIR:-/tmp}/pf1481-roundtrip-${WFP_NAMESPACE}.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  holder=$(cat "$LOCK/pid" 2>/dev/null || true)
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+    echo "refusing: another run (pid $holder) holds $LOCK; nothing was created" >&2
+    exit 2
+  fi
+  rm -rf "${LOCK:?}"
+  mkdir "$LOCK" 2>/dev/null || die_cnm "could not take the run lock $LOCK"
+fi
+printf '%s\n' "$$" > "$LOCK/pid"
+HAVE_LOCK=1
+
 slug=$(printf '%s' "$WFP_NAMESPACE" | tr -cd 'a-z0-9')
 slug=${slug:0:12}
 [ -n "$slug" ] || die_cnm "WFP_NAMESPACE has no letters or digits for a site name"
@@ -134,6 +161,17 @@ AUTH_HDR="$WORK/auth"
 umask 077
 printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" > "$AUTH_HDR"
 chmod 600 "$AUTH_HDR"
+
+WP_TOK=$(openssl rand -hex 24)
+A_TOK=$(openssl rand -hex 24)
+ROW="pf1481-$(openssl rand -hex 6)"
+A_TABLE="wp_pf1481_${ROW#pf1481-}"   # a table per run: the import route cannot drop one, so a fixed name fails the second run
+for who in wp a; do
+  t=$WP_TOK; [ "$who" = a ] && t=$A_TOK
+  printf 'header = "x-spike-token: %s"\nheader = "user-agent: wp-on-cf-import/1"\n' "$t" > "$WORK/tok-$who.cfg"
+  chmod 600 "$WORK/tok-$who.cfg"
+done
+command -v openssl >/dev/null 2>&1 || die_cnm "openssl is not on PATH"
 
 cat > "$WORK/rt.py" <<'PY'
 import json, sys
@@ -341,8 +379,9 @@ cf_get() {
   set +e
   curl -q -sS --proto '=https' --max-time 60 -H @"$AUTH_HDR" -w '\n%{http_code}' "$url" \
     | python3 -I "$WORK/rt.py" sanitize "$mode" "$out"
-  curl_rc=${PIPESTATUS[0]}
-  py_rc=${PIPESTATUS[1]}
+  local rcs=("${PIPESTATUS[@]}")  # PIPESTATUS is reset by the next command: copy both at once (#1481)
+  curl_rc=${rcs[0]}
+  py_rc=${rcs[1]}
   set -e
   [ "$curl_rc" -eq 0 ] && [ "$py_rc" -eq 0 ]
 }
@@ -415,12 +454,12 @@ event_cnm() {
 }
 
 add_site() {
-  local kind=$1 name=$2 host=$3
-  shift 3
+  local kind=$1 name=$2 host=$3 tok=$4
+  shift 4
   local out rc
   out=$(mktemp "$WORK/add.XXXX")
   set +e
-  WP_HOSTNAME="$host" node "$CLI" add --kind "$kind" "$name" "$@" >"$out" 2>"$WORK/add.err"
+  WP_HOSTNAME="$host" PF_HARNESS_SPIKE_TOKEN="$tok" node "$CLI" add --kind "$kind" "$name" "$@" >"$out" 2>"$WORK/add.err"
   rc=$?
   set -e
   if [ "$rc" -ne 0 ]; then
@@ -478,26 +517,111 @@ read_secrets() {
   cf_get "$(base_script "$script")/secrets" secrets "$dest"
 }
 
-# POST /_dbimport is the documented write into the PhpRuntime Durable Object
-# (docs/approach-b.md, spikes/b2-wordpress/index.js). It needs the x-spike-token
-# header. site add generates SPIKE_TOKEN and does not print it. The secrets API
-# returns names only. This script does not invent another route.
-# Kind a has no Durable Object (deploy/provision/cli.mjs). Its database is MySQL
-# through Hyperdrive. POST /_sqlimport writes that MySQL, not object storage.
-record_data_gap() {
-  python3 -I - "$1" "$2" "$3" <<'PY'
-import json, sys
-site, kind, route = sys.argv[1:]
-why = {
-  "wp": "POST /_dbimport writes the PhpRuntime Durable Object, and it needs the SPIKE_TOKEN secret. site add does not print that secret, and the secrets API returns names only.",
-  "a": "kind a has no Durable Object. PHP runs in the Worker. The database is MySQL through Hyperdrive.",
-}[kind]
-obj = {"site": site, "kind": kind, "result": "could-not-measure", "why": why}
-if route:
-    obj["route"] = route
-print("@event data " + json.dumps(obj, separators=(",", ":")))
-PY
-  CNM=1
+# Known rows (#1481). Every call is judged on its HTTP status and body, never on a missing answer.
+site_curl() { # site_curl <wp|a> <curl args...>: sets BODY and SC_CODE in THIS shell (never call it inside $( ))
+  local who=$1; shift
+  local out a host ip res=()
+  BODY=""; SC_CODE=000
+  # The hostname is new. A local resolver that answered NXDOMAIN for it earlier (an earlier run of this script made and
+  # removed the same name) keeps that answer for up to the zone's negative TTL, so resolve through 1.1.1.1 and pin it.
+  for a in "$@"; do
+    case "$a" in https://*) host=${a#https://}; host=${host%%[/?]*}; break ;; esac
+  done
+  if command -v dig >/dev/null 2>&1 && [ -n "${host:-}" ]; then
+    ip=$(dig +short +time=5 +tries=1 A "$host" @1.1.1.1 | grep -E '^[0-9.]+$' | head -1)
+    [ -n "$ip" ] && res=(--resolve "$host:443:$ip")
+  fi
+  if out=$(curl -q -sS --proto '=https' --max-time 120 ${res[@]+"${res[@]}"} -K "$WORK/tok-$who.cfg" -w '\n%{http_code}' "$@" 2>"$WORK/curl.err"); then
+    SC_CODE=${out##*$'\n'}
+    BODY=${out%$'\n'*}
+    return 0
+  fi
+  return 1
+}
+
+# wait_site <wp|a> <url>: a fresh hostname answers only after its DNS and its site-map entry have propagated
+# (measured 2026-11-28: no DNS answer for the first minute). Up to 300 s; 200 from the token-gated route is "up".
+wait_site() {
+  local who=$1 url=$2 n=0
+  while [ "$n" -lt 60 ]; do
+    site_curl "$who" "$url" >/dev/null || true
+    [ "$SC_CODE" = 200 ] && return 0
+    n=$((n + 1)); sleep 5
+  done
+  echo "$who: the site did not answer 200 at $url within 300 s (last HTTP $SC_CODE)" >&2
+  return 1
+}
+
+data_event() { # data_event <site> <kind> <phase> <ok|result> 
+  python3 -I -c 'import json,sys; print("@event data " + json.dumps({"site":sys.argv[1],"kind":sys.argv[2],"phase":sys.argv[3],"result":sys.argv[4]},separators=(",",":")))' "$1" "$2" "$3" "$4"
+}
+
+write_known_rows() {
+  # wp: the PhpRuntime Durable Object, through the site's own import route.
+  # A core-path site has no WordPress install to rely on, so the row goes into a table of its own (SQLite in the object).
+  printf '%s\n%s\n' '{"sql":"CREATE TABLE IF NOT EXISTS pf1481probe (id INTEGER PRIMARY KEY, v TEXT NOT NULL)"}' "{\"sql\":\"INSERT INTO pf1481probe (id, v) VALUES (1481, '$ROW')\"}" > "$WORK/wp-row.ndjson"
+  site_curl wp -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/wp-row.ndjson" "https://$WP_HOST/_dbimport?append=1" || true
+  if [ "$SC_CODE" = 200 ] && printf '%s' "$BODY" | grep -q '"ok":true'; then data_event "$WP_NAME" wp write written; WP_ROW_OK=1
+  else echo "wp known row not written (HTTP $SC_CODE): ${BODY:0:300}" >&2; data_event "$WP_NAME" wp write could-not-measure; CNM=1; fi
+  # a: a one-row table in the owner's MySQL, through the site's Hyperdrive binding.
+  printf '%s\n%s\n' "{\"sql\":\"CREATE TABLE \`$A_TABLE\` (\`id\` bigint unsigned NOT NULL AUTO_INCREMENT, \`v\` varchar(64) NOT NULL, PRIMARY KEY (\`id\`)) ENGINE=InnoDB\"}" "{\"sql\":\"INSERT INTO \`$A_TABLE\` (\`id\`, \`v\`) VALUES (1481, '$ROW')\"}" > "$WORK/a-row.ndjson"
+  site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-row.ndjson" "https://$A_HOST/_sqlimport" || true
+  if [ "$SC_CODE" = 200 ] && printf '%s' "$BODY" | grep -q '"ok":true'; then data_event "$A_NAME" a write written; A_ROW_OK=1
+  else echo "a known row not written (HTTP $SC_CODE): ${BODY:0:300}" >&2; data_event "$A_NAME" a write could-not-measure; CNM=1; fi
+}
+
+# read_known_rows <phase>: sets WP_SEEN and A_SEEN to yes, no or unknown.
+read_known_rows() {
+  local phase=$1
+  WP_SEEN=unknown; A_SEEN=unknown
+  if [ "${WP_ROW_OK:-0}" = 1 ]; then
+    site_curl wp "https://$WP_HOST/_dbexport" || true
+    if [ "$SC_CODE" = 200 ] && [ -n "$BODY" ]; then
+      if printf '%s' "$BODY" | grep -q -F -- "$ROW"; then WP_SEEN=yes; else WP_SEEN=no; fi
+    fi
+  fi
+  if [ "${A_ROW_OK:-0}" = 1 ]; then
+    site_curl a "https://$A_HOST/_sqlimport?counts=1" || true
+    if [ "$SC_CODE" = 200 ]; then
+      A_SEEN=$(printf '%s' "$BODY" | python3 -I -c 'import json,sys
+try:
+    tables = json.load(sys.stdin)["tables"]
+except Exception:
+    print("unknown"); sys.exit(0)
+# The table list was read. A table that is gone is a row that was lost, not a row that could not be measured.
+t = tables.get(sys.argv[1])
+print("yes" if t and t.get("rows") == 1 and t.get("min_pk") == 1481 else "no")' "$A_TABLE")
+    fi
+  fi
+  data_event "$WP_NAME" wp "$phase" "$WP_SEEN"
+  data_event "$A_NAME" a "$phase" "$A_SEEN"
+}
+
+break_known_rows() { # PF_RT_BREAK=data: the update "lost" the rows; the check must notice
+  printf '%s\n' "{\"sql\":\"DELETE FROM pf1481probe WHERE id = 1481\"}" > "$WORK/wp-del.ndjson"
+  site_curl wp -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/wp-del.ndjson" "https://$WP_HOST/_dbimport?append=1" >/dev/null || true
+  # shellcheck disable=SC2016
+  # The import route allows DROP TABLE IF EXISTS on the site's own tables, not DELETE: the a side loses its row with the table.
+  printf '%s\n' "{\"sql\":\"DROP TABLE IF EXISTS \`$A_TABLE\`\"}" > "$WORK/a-del.ndjson"
+  site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-del.ndjson" "https://$A_HOST/_sqlimport" >/dev/null || true
+}
+
+drop_probe_table() { # the a probe table is the one thing this run leaves in the owner's database
+  printf '%s\n' "{\"sql\":\"DROP TABLE IF EXISTS \`$A_TABLE\`\"}" > "$WORK/a-drop.ndjson"
+  site_curl a -X POST -H 'content-type: application/x-ndjson' --data-binary @"$WORK/a-drop.ndjson" "https://$A_HOST/_sqlimport" || true
+  if [ "$SC_CODE" = 200 ]; then data_event "$A_NAME" a cleanup dropped; else echo "$A_NAME: the probe table $A_TABLE could not be dropped (HTTP $SC_CODE); drop it" >&2; CNM=1; fi
+}
+
+judge_known_rows() {
+  local who seen site
+  for who in wp a; do
+    if [ "$who" = wp ]; then seen=$WP_SEEN; site=$WP_NAME; else seen=$A_SEEN; site=$A_NAME; fi
+    case "$seen" in
+      yes) ;;
+      no) echo "$site: the known row did not survive the update" >&2; DIFF=1 ;;
+      *) CNM=1 ;;
+    esac
+  done
 }
 
 check_pair_after() {
@@ -567,6 +691,12 @@ readback_gone() {
   fi
   local kvurl
   kvurl="$API/accounts/$ACCT/storage/kv/namespaces/$WFP_KV_ID/values/$(python3 -I -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$host")"
+  # KV reads are edge-cached for up to about a minute after a delete (measured 2026-11-28): read again until it is absent.
+  local kvtry=0
+  while [ "$kvtry" -lt 14 ]; do
+    cf_get "$kvurl" kv "$f" && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ok") and d.get("present") is False else 1)' "$f" && break
+    kvtry=$((kvtry + 1)); sleep 5
+  done
   if cf_get "$kvurl" kv "$f"; then
     if python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ok") and d.get("present") is False else 1)' "$f"; then
       event_gone "$site" "registry entry" true
@@ -672,8 +802,8 @@ print(hid)' "$f"
 echo "namespace $WFP_NAMESPACE"
 echo "sites $WP_NAME (wp) and $A_NAME (a, placement $PF_PLACEMENT)"
 
-if add_site wp "$WP_NAME" "$WP_HOST"; then ADDED_WP=1; else DIFF=1; fi
-if add_site a "$A_NAME" "$A_HOST" --hyperdrive "$PF_HYPERDRIVE_ID" --placement "$PF_PLACEMENT"; then ADDED_A=1; else DIFF=1; fi
+if add_site wp "$WP_NAME" "$WP_HOST" "$WP_TOK"; then ADDED_WP=1; else DIFF=1; fi
+if add_site a "$A_NAME" "$A_HOST" "$A_TOK" --hyperdrive "$PF_HYPERDRIVE_ID" --placement "$PF_PLACEMENT"; then ADDED_A=1; else DIFF=1; fi
 
 if [ "$DIFF" -ne 0 ]; then
   echo "add failed; tearing down and stopping" >&2
@@ -682,8 +812,13 @@ if [ "$DIFF" -ne 0 ]; then
   exit 1
 fi
 
-record_data_gap "$WP_NAME" wp "POST /_dbimport"
-record_data_gap "$A_NAME" a ""
+WP_ROW_OK=0; A_ROW_OK=0
+if wait_site wp "https://$WP_HOST/_dbcounts" && wait_site a "https://$A_HOST/_sqlimport?info=1"; then
+  write_known_rows
+else
+  data_event "$WP_NAME" wp write could-not-measure; data_event "$A_NAME" a write could-not-measure; CNM=1
+fi
+read_known_rows before-update
 
 WP_SCRIPT="site-$WP_NAME"
 A_SCRIPT="site-$A_NAME"
@@ -699,6 +834,10 @@ if ! update_site "$A_NAME" "$A_HOST" --placement "$PF_PLACEMENT"; then DIFF=1; f
 check_pair_after "$WP_NAME" "$WP_SCRIPT"
 check_pair_after "$A_NAME" "$A_SCRIPT"
 check_placement "$A_NAME" "$A_SCRIPT"
+[ "${PF_RT_BREAK:-}" = data ] && break_known_rows
+read_known_rows after-update
+judge_known_rows
+drop_probe_table
 
 WP_HID=$(hostname_id_of "$WP_HOST") || WP_HID=cnm
 A_HID=$(hostname_id_of "$A_HOST") || A_HID=cnm
@@ -709,6 +848,7 @@ if remove_site "$A_NAME" "$A_HOST"; then REMOVED_A=1; else DIFF=1; fi
 readback_gone "$WP_NAME" "$WP_NAME" "$WP_HOST" "$WP_SCRIPT" "$WP_HID"
 readback_gone "$A_NAME" "$A_NAME" "$A_HOST" "$A_SCRIPT" "$A_HID"
 
+DONE=1
 if [ "$DIFF" -ne 0 ]; then exit 1; fi
 if [ "$CNM" -ne 0 ]; then exit 2; fi
 exit 0

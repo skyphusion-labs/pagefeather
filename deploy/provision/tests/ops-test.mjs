@@ -363,5 +363,19 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
   ok('#1778 updateNamespaceScript pageCache sends the same cache_options and exports', JSON.stringify(m3.cache_options) === JSON.stringify(WANT.cache_options) && JSON.stringify(m3.exports) === JSON.stringify(WANT.exports));
 }
 
+// 7c. #1481: R2 blocks re-creating a bucket name for 60 s after its delete: HTTP 409, code 10073 (measured 2026-11-28). That is
+// NOT "already exists". It was swallowed as existed, and the script upload then failed with 10085 "bucket not found".
+{
+  const blocked = { status: 409, body: JSON.stringify({ success: false, errors: [{ code: 10073, message: 'Bucket was deleted at T; same-name recreation is blocked until T+60s' }] }) };
+  let threw = null;
+  try { await createR2Bucket(ctxOf(stub([blocked])), 'wp-wfp-late-media'); } catch (e) { threw = e; }
+  ok('#1481 a 409 with code 10073 (recently deleted name) is an error, not "existed"', threw !== null && /10073/.test(threw.message) && /blocked until/.test(threw.message));
+  const exists = { status: 409, body: JSON.stringify({ success: false, errors: [{ code: 10004, message: 'The bucket you tried to create already exists' }] }) };
+  const r = await createR2Bucket(ctxOf(stub([exists])), 'wp-wfp-there-media');
+  ok('#1481 a 409 with code 10004 is still "existed"', r.existed === true && r.created === false);
+  const bare = await createR2Bucket(ctxOf(stub([{ status: 409, body: JSON.stringify({ success: false, errors: [] }) }])), 'wp-wfp-bare-media');
+  ok('#1481 a bare 409 is still "existed" (as before)', bare.existed === true);
+}
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
