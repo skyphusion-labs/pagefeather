@@ -295,13 +295,12 @@ inputs_check "$TF" "$NAME" || exit 2
 # shellcheck source=lib/media-guard.sh
 . "$ROOT/deploy/lib/media-guard.sh"
 media_guard "$TF" "$NAME" "sites/$NAME.tfvars" || exit 2
-# Hyperdrive checks the database when it makes its config, and a new MySQL box
-# needs a few minutes (packages, MariaDB, SSL): retry for up to 10 minutes.
-for try in $(seq 1 20); do
-  tf "$TF" apply -input=false -auto-approve -var-file="sites/$NAME.tfvars" > "$TF/sites/$NAME.apply.log" 2>&1 && break
-  [ "$VARIANT" = a ] && [ "$try" -lt 20 ] || { tail -20 "$TF/sites/$NAME.apply.log"; exit 1; }
-  echo "  database not ready yet (try $try); waiting 30 s"; sleep 30
-done
+# Hyperdrive checks the database when it makes its config, and a new MySQL box needs a few minutes (packages, MariaDB,
+# SSL): retry for up to 10 minutes, and only for that failure. Any other apply error (a name clash, an auth error) stops
+# at once with its message (#1793, deploy/lib/apply-retry.sh).
+# shellcheck source=lib/apply-retry.sh
+. "$ROOT/deploy/lib/apply-retry.sh"
+apply_with_retry "$TF" "sites/$NAME.tfvars" "$TF/sites/$NAME.apply.log" || exit 1
 BUCKET=$(out media_bucket)
 else
   log "code only: no Terraform for $NAME; media bucket ${MEDIA_BUCKET:-none}"
