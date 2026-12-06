@@ -51,6 +51,11 @@ mutate "the Location host is printed raw" 'const host = san(loc).replace(' 'cons
 mutate "cache-control is printed raw" "san(r2.h.get('cache-control') || 'absent')" "(r2.h.get('cache-control') || 'absent')"
 mutate "x-d1-failures is printed raw" 'is [${san(f)}], not a number' 'is [${f}], not a number'
 mutate "the first failure is printed raw" 'const clean = san(first);' 'const clean = first;'
+# pagefeather#1799: the permalink mode picks the shop and product paths; the query form is exactly /?product=<slug>
+mutate "plain mode keeps the hardcoded /shop/" "paths[1] = '/?post_type=product';" "paths[1] = '/shop/';"
+mutate "any query permalink is requested (loose)" 'if (QUERY_PRODUCT_RE.test(h[1])) paths.push(h[1]);' 'if (true) paths.push(h[1]);'
+mutate "a too-long slug is requested" '{0,199}$/;' '{0,1999}$/;'
+mutate "the slug regex admits any character" '[a-z0-9][a-z0-9-]{0,199}$/;' '[^#]*$/;'
 node "$HERE/site-check-test.mjs" "$SRC" > "$T/after" 2>&1 && echo "PASS the original is green after the mutations (restored)" || { echo "FAIL the original is not green after the mutations"; bad=$((bad + 1)); }
 echo "$n mutants, $bad problem(s)"
 exit "$bad"

@@ -16,7 +16,7 @@ const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++;
 const TOK = 'tok1723mjs' + Math.random().toString(36).slice(2);
 const LONG = 'customer-secret-' + 'A'.repeat(200);
 
-function world(scn, perma = '') {
+function world(scn, perma = '', plain = false) {
   const reqs = [];
   const counts = new Map();
   const fetchImpl = async (url, init = {}) => {
@@ -28,6 +28,8 @@ function world(scn, perma = '') {
     if (scn === 'timeout' && op) throw new Error('timeout');
     const n = (counts.get(`${op}:${path}`) || 0) + 1; counts.set(`${op}:${path}`, n);
     const j = (body, status = 200, hdr = {}) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: hdr });
+    // Plain permalinks: /shop/ is a correct 404. Pretty permalinks: the query paths are 404.
+    if (plain ? path === '/shop/' : (path === '/?post_type=product' || path.startsWith('/?product='))) return j('<html>nope', 404);
     if (u.pathname === '/wp-json/wc/store/v1/products') return j([{ id: 7, permalink: perma ? 'https://shop.example' + perma : scn === 'opproduct' ? 'https://shop.example/_install' : 'https://evil.example/product/hoodie/' }]);
     if (u.pathname === '/_ocversions') {
       if (scn === 'notable' || scn === 'notable_hdr') return j({ ok: true, table: false, triggers: [], versions: null, complete: false });
@@ -51,8 +53,8 @@ function world(scn, perma = '') {
   };
   return { reqs, fetchImpl };
 }
-const run = async (scn, { perma, ...extra } = {}) => {
-  const w = world(scn, perma);
+const run = async (scn, { perma, plain, ...extra } = {}) => {
+  const w = world(scn, perma, plain);
   const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl: w.fetchImpl, settleMs: 0, ...extra });
   const text = formatCheck(r);
   return { r, text, w };
@@ -110,6 +112,22 @@ for (const pp of ['/a/../_zq', '/./_zq', '/%2e%2e/_zq', '//_zq', '/%5Fzq', '/a//
 }
 x = await run('opperma', { perma: '/product/a.b_zq/' }); rules('opperma', x);
 ok('product path [/product/a.b_zq/]: a plain path is requested', x.r.ok && x.w.reqs.some((q) => q.op && new URL(q.url).pathname === '/product/a.b_zq/'));
+// pagefeather#1799: the permalink mode picks the shop and product paths (same rules as site-check.sh)
+x = await run('good', { plain: true, perma: '/?product=edge-mug-1794219179' }); rules('plain', x);
+ok('plain mode: ok (a plain store goes green)', x.r.ok);
+ok('plain mode: the operator asked for the archive and the product, never /shop/', x.w.reqs.filter((q) => q.op && q.url.endsWith('/?post_type=product')).length === 1 && x.w.reqs.filter((q) => q.op && q.url.endsWith('/?product=edge-mug-1794219179')).length === 1 && !x.w.reqs.some((q) => q.url.includes('/shop/')));
+ok('plain mode: guest HIT on the second answer for the archive and the product', x.text.includes('guest GET /?post_type=product: second answer cf-cache-status HIT') && x.text.includes('guest GET /?product=edge-mug-1794219179: second answer cf-cache-status HIT'));
+x = await run('good', { perma: '/product/hoodie/' }); rules('pretty', x);
+ok('pretty mode: ok, /shop/ and the product path asked, no query path asked', x.r.ok && x.w.reqs.some((q) => q.op && q.url.endsWith('/shop/')) && x.w.reqs.some((q) => q.op && q.url.endsWith('/product/hoodie/')) && !x.w.reqs.some((q) => q.url.includes('/?post_type') || q.url.includes('/?product')));
+for (const q of ['/?product=x&rest_route=/x', '/?product=../x', '/?product=x/y', '/?product=x%2fy', '/?product=x#z', '/?product=X', '/?product=-x', '/?product=', '/?product=a=b', '/?page_id=1', '/?p=7', '/?product=x&product=y', '/index.php?product=x', '/a/?product=x', '/?post_type=product', '/?product=x\n', '/?product=x\u0001']) {
+  x = await run('good', { plain: true, perma: q }); rules('qloose', x);
+  ok(`query permalink [${JSON.stringify(q)}]: ok, a WARN, nothing but / and the archive was requested`, x.r.ok && x.text.includes('WARN  product page') && x.w.reqs.filter((r) => !r.url.includes('/wp-json/') && !r.url.includes('/_ocversions')).every((r) => ['/', '/?post_type=product'].includes(new URL(r.url).pathname + new URL(r.url).search)));
+}
+const s200 = 'a'.repeat(200);
+x = await run('good', { plain: true, perma: `/?product=${s200}` });
+ok('slug of 200 characters: requested', x.r.ok && x.w.reqs.some((q) => q.op && q.url.endsWith(`/?product=${s200}`)));
+x = await run('good', { plain: true, perma: `/?product=${s200}a` });
+ok('slug of 201 characters: refused, not requested', x.r.ok && !x.w.reqs.some((q) => q.url.includes('/?product=')));
 x = await run('ctl'); rules('ctl', x);
 ok('ctl: red, no control character in the report, the printable part is named', !x.r.ok && !/[^\x20-\x7e\n]/.test(x.text) && x.text.includes('cf-cache-status [BYPASS[1;31m]') && x.text.includes('is [x[31mRED], not a number') && x.text.includes('cache-control [private[2Jx]'));
 x = await run('ctlredirect'); rules('ctlredirect', x);
