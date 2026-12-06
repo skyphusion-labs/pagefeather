@@ -330,7 +330,8 @@ def control_recount(events_fn, plugin, priv, tier, build_id, floor, bound, inter
     and is then equal twice in a row is SETTLED (the window is read again and classified again, the later read wins; a changed count is read again even if it never settles, and M9 then refuses it). A count that never changes is not a
     change: it waits out the bound (s from tm) and the row stays as it was. Returns (row, priv); priv["settled"] is True only for two equal counts after a change
     or an unchanged count to the bound, and priv["alive"] drops to False if the reader stopped seeing the end marker or a read failed at the end.
-    bound 0 (no live reader): one instant recount, as confirm_window does."""
+    bound 0 (no live reader): one instant recount, as confirm_window does.
+    RV11 N9/N21: the one extra count after the bound follows the first with no wait; it runs only after the bound and can settle a count but cannot pass a control by itself."""
     if not priv["alive"] or bound <= 0 or not priv["polled"]:
         return confirm_window(events_fn, plugin, priv, tier, build_id)
     t0, tm, first = priv["t0"], priv["tm"], priv["count"]

@@ -17,7 +17,7 @@ LIB=${LIB:-$WFP/lib.sh}
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+trap 'rm -rf "$T" "$WFP/.b0-site-$$"' EXIT
 
 body=$(awk '/^update_one_inner\(\)/,/^}/' "$SITE")
 sbc=$(awk '/^staged_build_check\(\)/,/^}/' "$LIB")

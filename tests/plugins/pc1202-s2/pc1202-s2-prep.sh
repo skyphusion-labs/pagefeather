@@ -18,8 +18,8 @@ case $PF_SHA in __*|*[!0-9a-f]*) echo "PF_SHA is not a 40-hex commit"; exit 9;; 
 case $FIXTURE_URL in __*|'') echo "FIXTURE_URL not set"; exit 9;; esac
 export DEBIAN_FRONTEND=noninteractive HOME=/root
 apt-get update -q && apt-get install -yq git chrony python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null
-curl -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null
-curl -fsSL -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
+curl -q -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null
+curl -q -fsSL -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
 echo "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  /tmp/tf.zip" | sha256sum -c - || { echo "terraform checksum FAILED"; exit 12; }
 unzip -oq /tmp/tf.zip -d /usr/local/bin terraform
 echo "versions: node $(node --version) npm $(npm --version) $(terraform version | head -1) $(python3 --version) $(php --version | head -1)"
@@ -34,7 +34,7 @@ done
 ( . deploy/wfp/reference.env; export ACCOUNT_ID; . deploy/wfp/lib.sh; cd "$APP"; npm ci --silent; engine_ensure; ./prepare.sh )
 ( cd deploy/wfp && [ ! -f package-lock.json ] || npm ci --silent )
 # The sample store: fetched and pin-checked here (a 1 h url), so phase 3 fetches nothing.
-curl -fsSL -o /root/sample-store.sql.gz "$FIXTURE_URL"
+curl -q -fsSL -o /root/sample-store.sql.gz "$FIXTURE_URL"
 . tests/fixtures/sample-store.env
 echo "$SAMPLE_STORE_SHA256  /root/sample-store.sql.gz" | sha256sum -c - || { echo "CHECK: sample store sha256 is not the pin"; exit 14; }
 chmod 600 /root/sample-store.sql.gz

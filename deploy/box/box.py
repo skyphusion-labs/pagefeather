@@ -76,7 +76,7 @@ def outputs_error(spec, job_text=None):
     not read as some other name). When the job script names out.tgz (the conformance job and the s2 job both ship it), out.tgz must be a REQUIRED output: an optional or absent one would let a box
     that shipped nothing end `done`."""
     for t in spec.split():
-        if not OUT_NAME.fullmatch(t) or ".." in t:
+        if not OUT_NAME.fullmatch(t) or ".." in t or t.rstrip("?") == ".":
             return "BOX_OUTPUTS token %r is not a plain file name ([A-Za-z0-9._-]+, no .., at most one trailing ?): refused, nothing created" % t
     if job_text is not None and "out.tgz" in job_text and "out.tgz" not in split_outputs(spec)[0]:
         return "the job script names out.tgz, so BOX_OUTPUTS must list out.tgz as a REQUIRED output (no trailing ?): refused, nothing created"

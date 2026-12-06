@@ -16,7 +16,8 @@
 # a line that is not KEY=value or a value with a shell character stops the job (exit 19) and names the key, never a value.
 # #1696 M4 (the LIMIT, chosen over a product change): the temporary R2 credentials minted ON this box (tier b: the sample store loader and `site remove`, deploy/wfp/r2_temp.py, read by
 # r2-empty.sh and clear-uploads.sh as R2_CRED_FILE) are in no value class and no mask, because the product code writes them to a file it removes and never hands them to this job.
-# Proven by test, not by mask: deploy/wfp/tests/r2-temp-test.sh (no value is printed, none is in a curl argv) and s2-test.sh (this limit stays stated here and in conditions.txt).
+# Proven by test, not by mask: deploy/wfp/tests/r2-temp-test.sh (the mint prints no value) and tests/fixtures/tests/clear-uploads-test.sh (no credential value in the CURL_LOG or the output of clear-uploads.sh), and s2-test.sh (this limit stays stated here and in conditions.txt).
+# The credential lives up to 6 h (loader) or 1 h (site remove), and a replaced site reuses the bucket name, so a leaked value would reach that bucket until it expires.
 # NOT RUN yet: the first real run is s2. Steps marked CHECK stop the job when the read-back does not hold.
 set -euo pipefail
 export HOME=/root
@@ -80,14 +81,14 @@ creds_keys_ok() {  # creds_keys_ok <file> <tier>: 0, or 1 with the reason on std
   return 0
 }
 # END credskeys
-ckmsg=$(creds_keys_ok "$RT/creds.env" "$TIER") || { log "CHECK: $ckmsg: STOP"; exit 19; }
+ckmsg=$(creds_keys_ok "$RT/creds.env" "$TIER") || { log "CHECK: $ckmsg: STOP"; printf 'STOPPED: %s\n' "$ckmsg" > "$OUT/STOP.txt"; exit 19; }
 set -a; . "$RT/creds.env"; set +a
 addval cf-deploy-token "$CLOUDFLARE_API_TOKEN"; addval cf-log-token "${PC_LOG_TOKEN:-}"; addval admin-password "${PC_ADMIN_PASSWORD_A:-}"
 SITE=$SITE_B; [ "$TIER" != a ] || SITE=$SITE_A
 [ "$TIER" = b ] || [ -n "${PC_ADMIN_PASSWORD_A:-}" ] || { log "creds.env has no PC_ADMIN_PASSWORD_A (the laptop prep makes it)"; exit 16; }
 [ "$TIER" = b ] || [[ ${A_PREP_AT:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { log "creds.env has no A_PREP_AT as a UTC time"; exit 17; }
 A_LOAD_PATH="SQL client load in s1 from the laptop (#1478); laptop prep record ${A_PREP_AT:-}"   # every tier A row states how its store got there
-cfapi() { curl -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"; }
+cfapi() { curl -q -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"; }
 tid=$(cfapi tokens/verify | jq -r .result.id); [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 printf %s "$(cfapi tokens/verify)" | python3 -I "$S/token-expiry.py" --budget 28800 || [ $? != 4 ] || { log "token expires before the run can end"; exit 18; }
 export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY; AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1); addval r2-key "$AWS_SECRET_ACCESS_KEY"
@@ -254,7 +255,7 @@ live_id() {  # the live build id of this tier's site from the tier's ONE route (
   local route=/_build field=build tok id
   [ "$TIER" != a ] || { route=/_cron-build; field=worker; }
   tok=$(tf_out "$SITE" spike_token) || return 1; addval operator-token "$tok"
-  id=$(curl -s -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "https://wp-$SITE.$SUB.workers.dev$route" | python3 -I -c 'import json,sys
+  id=$(curl -q -s -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "https://wp-$SITE.$SUB.workers.dev$route" | python3 -I -c 'import json,sys
 try:
     d = json.load(sys.stdin); v = d.get(sys.argv[1]) if isinstance(d, dict) else None
 except Exception:
@@ -263,7 +264,7 @@ print(v if isinstance(v, str) else "")' "$field") || id=""
   id_form_ok "$id" || return 1
   printf '%s' "$id"
 }
-front_code() { curl -s -o /dev/null -w '%{http_code}' -m 60 "https://wp-$SITE.$SUB.workers.dev/?nocache=$RANDOM"; }
+front_code() { curl -q -s -o /dev/null -w '%{http_code}' -m 60 "https://wp-$SITE.$SUB.workers.dev/?nocache=$RANDOM"; }
 KV_ID=$( . deploy/wfp/lib.sh && tfr shared init -input=false >/dev/null && tfr shared output -raw kv_namespace_id ); [ -n "$KV_ID" ] || { log "KV_ID unreadable"; exit 33; }
 # BEGIN httpallow
 # s2e-b STOP (2026-12-03): a new b-dosql site carries the engine DEFAULT list explicitly, so "absent only" refused it at plugin 1. Lead ruling: on tier b accept absent OR EXACTLY the
@@ -313,10 +314,10 @@ ocv_complete() {  # the object-cache versions table is there, with exactly its 3
 }
 a_pre() {  # a_pre: READ-ONLY on kind a. This box has no database credential and no route to it. Any mismatch returns non-zero BEFORE any plugin row.
   local url="https://wp-$SITE_A.$SUB.workers.dev" tok products st
-  products=$(curl -s -o /dev/null -D - -m 120 "$url/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || products=""
+  products=$(curl -q -s -o /dev/null -D - -m 120 "$url/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || products=""
   [ "$products" = 2609 ] || { log "CHECK: published products on $SITE_A (Store API) are '$products', not 2609: STOP"; return 51; }
   tok=$(tf_out "$SITE_A" spike_token); addval operator-token "$tok"
-  st=$(curl -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") || st='{}'
+  st=$(curl -q -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") || st='{}'
   ocv_complete "$st" || { log "CHECK: the versions table with its 3 triggers is not complete on $SITE_A (the laptop prep installs it; this job never does): STOP"; return 60; }
   echo "sample store: kind a read back here, not imported: 2609 products by the Store API, versions table complete with 3 triggers. Orders 900, the prefix and the identity were read and installed by the laptop prep at ${A_PREP_AT}. Load path: ${A_LOAD_PATH}" >> "$O/conditions.txt"
 }
@@ -358,7 +359,7 @@ install_identity() {  # install_identity <site> <a|b>: the password goes through
   php -r '$p = stream_get_contents(STDIN); echo "\$wp" . password_hash(base64_encode(hash_hmac("sha384", $p, "wp-sha384", true)), PASSWORD_BCRYPT);' < "$d/pw" > "$d/hash" || { log "CHECK: the password hash for $s was not made"; exit 62; }
   local tok; tok=$(tf_out "$s" spike_token); addval operator-token "$tok"; addval admin-password "$(cat "$d/pw")"; local O_="https://wp-$s.$SUB.workers.dev" r
   python3 -I -c 'import json,sys; print(json.dumps({"sql": "UPDATE wp_users SET user_pass = ?, user_activation_key = ? WHERE ID = 1", "params": [open(sys.argv[1]).read(), ""]}))' "$d/hash" > "$d/q.ndjson"
-  r=$(curl -s -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") -H 'content-type: application/x-ndjson' --data-binary "@$d/q.ndjson" "$O_/_dbimport?append=1")
+  r=$(curl -q -s -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") -H 'content-type: application/x-ndjson' --data-binary "@$d/q.ndjson" "$O_/_dbimport?append=1")
   case "$r" in *'"ok":true'*'"statements":1'*) log "identity installed on $s" ;; *) log "CHECK: identity install FAILED on $s"; exit 61 ;; esac
   rm -f "$d/pw" "$d/hash" "$d/q.ndjson" "$d/q.sql"; IDENT_DIR=$d
 }
@@ -434,7 +435,7 @@ STORE_DONE=0; B_ADDED=0; i=0; PRE_ID=""
 # C1 is a READ, not a stop (lead ruling 2026-12-03, after s2e-a left pc1202a on a -c build): the live id of the site before this box's first deploy goes into conditions.txt.
 if [ "$TIER" = a ]; then L0=$(live_id) || L0=unreadable; echo "site $SITE live build id before this box's first deploy: $L0 (read, not a stop)" >> "$O/conditions.txt"
 else echo "site $SITE: added by this box's first bundle (no earlier build)" >> "$O/conditions.txt"; fi
-echo "limit (#1696 M4): the temporary R2 credentials minted on this box (tier b: the sample store loader and site remove) are in no value class and no mask; they are never printed and never in a curl argv (deploy/wfp/tests/r2-temp-test.sh), the file is removed after the step, and each reaches only its own bucket, which this job removes." >> "$O/conditions.txt"
+echo "limit (#1696 M4): the temporary R2 credentials minted on this box (tier b: the sample store loader and site remove) are in no value class and no mask; they are never printed and never in a curl argv or the output (deploy/wfp/tests/r2-temp-test.sh, tests/fixtures/tests/clear-uploads-test.sh), the file is removed after the step, and each reaches only its own bucket (up to 6 h for the loader, 1 h for site remove; a replaced site reuses the bucket name), which this job removes." >> "$O/conditions.txt"
 for slug in $SLUGS; do
   i=$((i + 1)); log "plugin $i of $nsl: $slug"
   verb=update; [ "$TIER" = a ] || [ "$B_ADDED" = 1 ] || verb=add
