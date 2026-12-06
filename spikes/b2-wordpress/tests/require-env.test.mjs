@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,11 +33,26 @@ const DESTROY_NAME = 'LeanMysql.destroy() closes the socket at once, even when a
 const SOURCE_NAME = 'DEFAULT PATH: a_main renders index-a-lean.js unless A_CLIENT=mysql2';
 const KNOWN_NAME = 'the known differences are still different';
 
+// #1556: the default engine (vendor/, prepared from engine.lock) now HAS lazy bodies, so the "missing" case needs an
+// engine without them. That is the upstream npm engine, exactly as npm ships it (the same one upstreamRaw() in
+// engine-contract.mjs names), judged by its own expectation file. It is a real engine, not a stub.
+const B2 = join(ROOT, 'spikes/b2-wordpress');
+const UPSTREAM_DIR = join(B2, 'node_modules/@php-wasm/web-8-3/jspi');
+function upstreamEnv() {
+	const sub = readdirSync(UPSTREAM_DIR).find((d) => /^8_3_\d+$/.test(d));
+	assert.ok(sub, 'the upstream npm engine is not installed (run npm ci in spikes/b2-wordpress)');
+	return {
+		ENGINE_JS: join(UPSTREAM_DIR, 'php_8_3.js'),
+		ENGINE_WASM: join(UPSTREAM_DIR, sub, 'php_8_3.wasm'),
+		ENGINE_EXPECT: join(ROOT, 'engine/expect/upstream-3.1.62.json'),
+	};
+}
+
 function esc(s) {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function run(args, { ci = false, magic } = {}) {
+function run(args, { ci = false, magic, extraEnv } = {}) {
 	const env = { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' };
 	delete env.CI;
 	delete env.MAGIC_FILE;
@@ -45,6 +60,7 @@ function run(args, { ci = false, magic } = {}) {
 	for (const k of Object.keys(env)) if (k.startsWith('NODE_TEST') || k === 'NODE_CHANNEL_FD') delete env[k];
 	if (ci) env.CI = 'true';
 	if (magic) env.MAGIC_FILE = magic;
+	if (extraEnv) Object.assign(env, extraEnv);
 	const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...args], {
 		cwd: ROOT,
 		env,
@@ -129,15 +145,26 @@ test.describe('missing preconditions and present ones (#1241)', { concurrency: 1
 		}
 	});
 
+	test('lazy-body engine present (the default pin): the five tests run and none is skipped, CI unset and CI set', slow, () => {
+		// The pinned default engine carries the lazy-body status key. If a later pin drops it, this goes red here, not as
+		// five silent skips in a run that exits 0.
+		for (const ci of [false, true]) {
+			const r = run([LAZY], { ci });
+			assert.equal(r.status, 0, r.out);
+			assert.doesNotMatch(r.out, new RegExp('# SKIP ' + esc(REASON_LAZY)), r.out);
+			assert.equal((r.out.match(/^ok \d+ - /gm) || []).length, 5, r.out);
+		}
+	});
+
 	test('lazy-body engine missing, CI unset: the five tests skip and the run exits 0', slow, () => {
-		const r = run([LAZY]);
+		const r = run([LAZY], { extraEnv: upstreamEnv() });
 		assert.equal(r.status, 0, r.out);
 		assert.match(r.out, new RegExp('# SKIP ' + esc(REASON_LAZY)));
 		assert.equal((r.out.match(/# SKIP /g) || []).length, 5, r.out);
 	});
 
 	test('lazy-body engine missing, CI set: the tests fail with the same reason', slow, () => {
-		const r = run([LAZY], { ci: true });
+		const r = run([LAZY], { ci: true, extraEnv: upstreamEnv() });
 		assert.notEqual(r.status, 0, r.out);
 		assert.match(r.out, new RegExp(esc(REASON_LAZY)));
 		assert.match(r.out, /not ok /);
