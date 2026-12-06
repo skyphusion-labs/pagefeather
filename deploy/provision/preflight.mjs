@@ -1,0 +1,104 @@
+// Preflight of `cli.mjs add` (pagefeather#1777). Before the first thing is made, work out what the cli can work out
+// and refuse what it cannot, with EVERY problem in one message (a run that stops at the first one costs one round trip
+// per setting). Today's order of failure was: account id, KV id and bundle dir (all before anything was made), then
+// the zone's DNS permission AFTER a bucket and a script were made (#1776). This closes that last gap.
+//
+// What it does, all reads, no write:
+//   1. the Cloudflare account: CLOUDFLARE_ACCOUNT_ID, else the one account the token sees (deriveAccount, as `site add`
+//      does since #1745). More than one account stops and lists them.
+//   2. WFP_KV_ID: the env value, else the KV namespace titled `wp-wfp-sites` (the title deploy/wfp/terraform/shared makes).
+//   3. the dispatch namespace (WFP_NAMESPACE, default wp-wfp) exists: a definite 404 is a refusal.
+//   4. the bundle dir (BDOSQL_BUNDLE_DIR for wp, A_BUNDLE_DIR for a) is a directory holding the main module.
+//   5. the SaaS zone: WFP_SAAS_ZONE_ID is set and the token can READ its DNS records.
+// LIMIT, stated: step 5 proves the token reaches the zone and can read DNS records. Cloudflare has no read-only way to
+// prove DNS WRITE, so a token with DNS Read only passes here and fails at the record write. The token with "Zone, DNS,
+// Edit" on the zone (docs/guide/start-here-mysql.md, step 1) passes both.
+//
+// Nothing here reads or returns a secret. The token goes to cfFetch only; an error is reduced to a code.
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { cfFetch, cfTokenShapeOk, safeErrCode, BAD_TOKEN_SHAPE } from './cf.mjs';
+import { deriveAccount } from '../onboard/derive.mjs';
+
+export const KV_MAP_TITLE = 'wp-wfp-sites';
+const ACCT_RE = /^[0-9a-f]{32}$/;
+const ZONE_RE = /^[0-9a-f]{32}$/;
+
+const why = (r) => (r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`);
+async function call(token, method, path, fetchImpl) {
+  try { return await cfFetch(token, method, path, { fetchImpl }); }
+  catch (e) { return { ok: false, status: 0, errors: [{ code: 0, message: `the request failed (${safeErrCode(e)})` }], result: null, json: null }; }
+}
+
+// The account id alone (all commands need it). Returns { value } or { stop }.
+export async function resolveAccount(env, { fetchImpl } = {}) {
+  if (!env.CLOUDFLARE_API_TOKEN) return { stop: 'set CLOUDFLARE_API_TOKEN' };
+  if (!cfTokenShapeOk(env.CLOUDFLARE_API_TOKEN)) return { stop: BAD_TOKEN_SHAPE };
+  if (env.CLOUDFLARE_ACCOUNT_ID) {
+    return ACCT_RE.test(env.CLOUDFLARE_ACCOUNT_ID) ? { value: env.CLOUDFLARE_ACCOUNT_ID }
+      : { stop: 'CLOUDFLARE_ACCOUNT_ID is not a 32 character account id' };
+  }
+  const d = await deriveAccount({ token: env.CLOUDFLARE_API_TOKEN, fetchImpl });
+  return d.value ? { value: d.value, derived: true } : d;
+}
+
+async function findKvMapId(ctx) {
+  for (let page = 1; page <= 10; page++) {
+    const r = await call(ctx.token, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces?per_page=100&page=${page}`, ctx.fetchImpl);
+    if (!r.ok || !Array.isArray(r.result)) return { stop: `the KV namespaces could not be listed (${why(r)})` };
+    const hit = r.result.find((n) => n && n.title === KV_MAP_TITLE && typeof n.id === 'string');
+    if (hit) return { value: hit.id };
+    if (r.result.length < 100) break;
+  }
+  return { none: true };
+}
+
+// ctx: { acct, token, fetchImpl? }. parsed: the parsed `add`. env: process.env. log: derived values go here (stderr).
+// Returns { env } (a copy with WFP_KV_ID filled in) or throws one Error that lists every problem. Nothing is written.
+export async function preflightAdd(ctx, parsed, env, { log = (m) => console.error(m) } = {}) {
+  const problems = [];
+  const out = { ...env };
+
+  // 2. the site map id
+  if (env.WFP_KV_ID) {
+    if (!ACCT_RE.test(env.WFP_KV_ID)) problems.push('WFP_KV_ID is not a 32 character KV namespace id');
+  } else {
+    const k = await findKvMapId(ctx);
+    if (k.value) { out.WFP_KV_ID = k.value; log(`derived: WFP_KV_ID=${k.value} (the KV namespace titled ${KV_MAP_TITLE})`); }
+    else if (k.stop) problems.push(`WFP_KV_ID is not set and ${k.stop}; set WFP_KV_ID (the ${KV_MAP_TITLE} map id)`);
+    else problems.push(`WFP_KV_ID is not set and this account has no KV namespace titled ${KV_MAP_TITLE}; the shared pieces are not made (deploy/wfp/up.sh) or this is the wrong account. Set WFP_KV_ID to the map id`);
+  }
+
+  // 3. the dispatch namespace
+  const ns = env.WFP_NAMESPACE || 'wp-wfp';
+  const n = await call(ctx.token, 'GET', `/accounts/${ctx.acct}/workers/dispatch/namespaces/${encodeURIComponent(ns)}`, ctx.fetchImpl);
+  if (n.status === 404) problems.push(`the dispatch namespace ${ns} does not exist in this account (WFP_NAMESPACE, default wp-wfp); deploy/wfp/up.sh makes it`);
+  else if (!n.ok) log(`preflight: the dispatch namespace ${ns} could not be checked (${why(n)}); continuing`);
+
+  // 4. the bundle
+  const kindA = parsed.kind === 'a';
+  const dirVar = kindA ? 'A_BUNDLE_DIR' : 'BDOSQL_BUNDLE_DIR';
+  const dir = env[dirVar];
+  const main = kindA ? (env.A_MAIN || 'index-a-lean.js') : (env.WP_MAIN || 'index.js');
+  if (!dir) {
+    problems.push(`${dirVar} is not set: it is the folder of the built ${kindA ? 'approach A' : 'b-dosql'} bundle's modules (docs/guide/onboarding.md, "With a SaaS zone")`);
+  } else {
+    let names = null;
+    try { if ((await stat(dir)).isDirectory()) names = await readdir(dir); } catch { /* names stays null */ }
+    if (!names) problems.push(`${dirVar}=${dir} is not a folder`);
+    else if (!names.includes(main)) problems.push(`${dirVar}=${dir} has no ${main} (the bundle's main module); point it at the bundle's modules folder`);
+  }
+
+  // 5. the zone
+  if (!env.WFP_SAAS_ZONE_ID) problems.push('WFP_SAAS_ZONE_ID is not set (the SaaS zone id)');
+  else if (!ZONE_RE.test(env.WFP_SAAS_ZONE_ID)) problems.push('WFP_SAAS_ZONE_ID is not a 32 character zone id');
+  else {
+    const z = await call(ctx.token, 'GET', `/zones/${env.WFP_SAAS_ZONE_ID}/dns_records?per_page=1`, ctx.fetchImpl);
+    if (!z.ok) problems.push(`the token cannot read the DNS records of zone ${env.WFP_SAAS_ZONE_ID} (${why(z)}). The site's routing record is written there, so the token needs Zone, DNS, Edit on that zone (docs/guide/start-here-mysql.md, step 1)`);
+  }
+
+  if (problems.length) {
+    throw new Error(`site add: preflight failed, nothing was made:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+  }
+  return { env: out };
+}

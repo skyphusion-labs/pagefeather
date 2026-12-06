@@ -39,6 +39,7 @@ We use two names, as on [Start here](start-here.md):
    - Account, **Hyperdrive**, Edit
    - Account, **Hyperdrive PlanetScale Setup** (only for a new PlanetScale database made through Cloudflare, see [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare); Hyperdrive Edit does not cover it)
    - Account, **Account Settings**, Read
+   - Zone, **DNS**, Edit, on your SaaS zone (only if you make sites with a SaaS zone through `deploy/provision/cli.mjs`; see [the onboarding guide](onboarding.md#step-3-add-a-type-a-site))
 
    Select **Continue to summary**, then **Create Token**. Copy the token now. Cloudflare shows it only once.
 6. Copy your **Account ID**. It is on the right side of the **Workers & Pages** page.

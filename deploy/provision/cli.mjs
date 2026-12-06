@@ -30,6 +30,7 @@ import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.
 import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
+import { preflightAdd, resolveAccount } from './preflight.mjs';
 
 // genSecret lives in shared.mjs (the Worker uses it too); re-export so the CLI
 // surface and cli-test are unchanged.
@@ -255,6 +256,13 @@ function bDosqlEnabledIntegrations(env) {
   return enable;
 }
 
+// A malformed JSON setting is refused with a fixed message. JSON.parse quotes the start of its input in its error
+// ("Unexpected token 'S', \"S...\" is not valid JSON"), and WP_BINDINGS can hold a secret_text binding, so that text must
+// never reach the `error:` line of main().
+function parseJsonEnv(name, text) {
+  try { return JSON.parse(text); } catch { throw new Error(`${name} is not valid JSON (the value is not shown)`); }
+}
+
 // #1779: the site host name reaches URLs and, in a hint, a shell line: refuse anything but an FQDN before anything is made.
 function assertSiteHostname(h) {
   if (typeof h !== 'string' || !DOMAIN_RE.test(h)) throw new Error(`the site host name ${JSON.stringify(String(h).slice(0, 80))} (WP_HOSTNAME) is not a valid FQDN. Nothing was made.`);
@@ -290,7 +298,7 @@ async function buildCfg(parsed, env) {
       siteTitle: env.SITE_TITLE || undefined,
       location: env.PHP_LOCATION || 'enam',
       cronIntervalMs: env.CRON_INTERVAL_MS,
-      extra: JSON.parse(env.WP_BINDINGS || '[]'),
+      extra: parseJsonEnv('WP_BINDINGS', env.WP_BINDINGS || '[]'),
       // Zone edge-cache purge-on-publish (#205/#256): the zone the site terminates
       // on and the SHARED platform Zone.Cache Purge token (minted by the lead). Read
       // only by the zone-purge descriptor, which the enable gate turns on only when
@@ -318,7 +326,7 @@ async function buildCfg(parsed, env) {
       resourceBindings: bDosqlBindings(bdosqlOpts),
       // The b-dosql bundle defines the PhpRuntime SQLite DO; declaring it in a
       // migration is mandatory (API 10061 otherwise, #158).
-      sqliteClasses: JSON.parse(env.WP_SQLITE_CLASSES || '["PhpRuntime"]'),
+      sqliteClasses: parseJsonEnv('WP_SQLITE_CLASSES', env.WP_SQLITE_CLASSES || '["PhpRuntime"]'),
       // Optional: the SaaS zone whose */* dispatcher serves the site. When set,
       // the core places the routing record so the site is reachable with no
       // operator step.
@@ -358,7 +366,7 @@ async function buildCfg(parsed, env) {
         provider: parsed.provider || env.HYPERDRIVE_PROVIDER || undefined, // #1721
         mailFrom: env.WP_MAIL_FROM,
         mailFromName: env.WP_MAIL_FROM_NAME,
-        extra: JSON.parse(env.WP_BINDINGS || '[]'),
+        extra: parseJsonEnv('WP_BINDINGS', env.WP_BINDINGS || '[]'),
         ...pageCacheInputs(env),
         ...objectTimeInputs(env),
         ...aCacheInputs(env), // #296: the escape hatch for the two cache defaults
@@ -707,16 +715,23 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
 
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
-  const env = process.env;
-  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_API_TOKEN) throw new Error('set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN');
-  const ctx = { acct: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN };
-  if (parsed.cmd === 'hostname') { await hostnameCommand(ctx, parsed, env); return; }
+  let env = process.env;
   // Before any API call: a reference-deployment site belongs to deploy/wfp/site (#294).
-  const refusal = operatorSiteRefusal(parsed.cmd, parsed.name, env);
-  if (refusal) throw new Error(refusal);
+  if (parsed.cmd !== 'hostname') {
+    const refusal = operatorSiteRefusal(parsed.cmd, parsed.name, env);
+    if (refusal) throw new Error(refusal);
+  }
+  // #1777: the account is CLOUDFLARE_ACCOUNT_ID, else the one account the token sees (as `site add` does, #1745).
+  const acct = await resolveAccount(env);
+  if (acct.stop) throw new Error(acct.stop);
+  if (acct.derived) console.error(`derived: CLOUDFLARE_ACCOUNT_ID=${acct.value} (the only account this token sees)`);
+  const ctx = { acct: acct.value, token: env.CLOUDFLARE_API_TOKEN };
+  if (parsed.cmd === 'hostname') { await hostnameCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'remove') { await removeCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'update') { await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
+  // #1777: every missing setting is found, and every refusal made, before the first thing is created (#1776).
+  env = (await preflightAdd(ctx, parsed, env)).env;
   if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
   const { exitCode } = await addCommand(ctx, parsed, env);
   if (exitCode) process.exitCode = exitCode;
