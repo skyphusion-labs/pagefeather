@@ -20,8 +20,8 @@ cmd=${1:-check}
 # The token goes to curl on stdin (-K -), never on its command line: ps shows every argument (ernst B1). printf is a builtin.
 call() { # call <method> <path-after-bucket> [json body]: prints body, then the HTTP status on the last line
   local m=$1 p=$2 d=${3:-}
-  if [ -n "$d" ]; then printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" | curl -sS --max-time 60 -K - -X "$m" -H 'content-type: application/json' -d "$d" -w '\n%{http_code}' "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$B$p"
-  else printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" | curl -sS --max-time 60 -K - -X "$m" -w '\n%{http_code}' "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$B$p"; fi
+  if [ -n "$d" ]; then printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" | curl -q -sS --max-time 60 -K - -X "$m" -H 'content-type: application/json' -d "$d" -w '\n%{http_code}' "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$B$p"
+  else printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" | curl -q -sS --max-time 60 -K - -X "$m" -w '\n%{http_code}' "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$B$p"; fi
 }
 red=0; cnm=0
 line() { echo "$1"; }
@@ -55,7 +55,7 @@ abort = [x for x in r if x.get("enabled") and x.get("abortMultipartUploadsTransi
 expire = [x for x in r if x.get("enabled") and x.get("deleteObjectsTransition")]
 sys.exit(0 if abort and not expire else 1)'; then judge "lifecycle" ok "multipart abort rule, no expiry of state"; else judge "lifecycle" bad "no multipart abort rule, or a rule that expires state objects"; fi
   else judge "lifecycle" unread "HTTP $code"; fi
-  code=$(curl -s -o /dev/null --max-time 30 -w '%{http_code}' "$S3/$B/") || code=000
+  code=$(curl -q -s -o /dev/null --max-time 30 -w '%{http_code}' "$S3/$B/") || code=000
   case "$code" in 400|401|403) judge "anonymous S3 read" ok "refused (HTTP $code)" ;; 000) judge "anonymous S3 read" unread "no answer" ;; *) judge "anonymous S3 read" bad "HTTP $code without credentials" ;; esac
 }
 harden() {

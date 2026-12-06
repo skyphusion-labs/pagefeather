@@ -37,7 +37,7 @@ PY
 run() { # run <mode> -> exit code of check against the stand-in
   local port=$((20000 + RANDOM % 20000))
   python3 -I "$T/server.py" "$port" "$1" & local pid=$!
-  for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "http://127.0.0.1:$port/x" && break; sleep 0.3; done
+  for _ in 1 2 3 4 5 6 7 8 9 10; do curl -q -s -o /dev/null "http://127.0.0.1:$port/x" && break; sleep 0.3; done
   CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=tok CF_API="http://127.0.0.1:$port" S3_ENDPOINT="http://127.0.0.1:$port/s3" bash "$SB" check > "$T/out.$1" 2>&1
   local rc=$?
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
@@ -57,7 +57,7 @@ run err500; rc=$?; ok "one call that answers 500: exit 2 and that line says UNRE
 {
   port=$((20000 + RANDOM % 20000)); canary="psleak-$RANDOM$RANDOM-canary"
   python3 -I "$T/server.py" "$port" slow & spid=$!
-  for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$port/x" && break; sleep 0.3; done
+  for _ in 1 2 3 4 5 6 7 8 9 10; do curl -q -s -o /dev/null --max-time 1 "http://127.0.0.1:$port/x" && break; sleep 0.3; done
   CLOUDFLARE_ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN="$canary" CF_API="http://127.0.0.1:$port" S3_ENDPOINT="http://127.0.0.1:$port/s3" bash "$SB" check > "$T/out.slow" 2>&1 & cpid=$!
   sleep 1.5; seen=$(ps -axo args | grep -c "[p]sleak-${canary#psleak-}")
   wait "$cpid" 2>/dev/null; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null

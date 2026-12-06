@@ -16,7 +16,7 @@ def die(msg):
 def s3(path, extra=()):
     # Judged on the HTTP status of every call: an AccessDenied, a wrong key or no network is "could not read", never an empty bucket.
     cfg = f'user = "{env["AWS_ACCESS_KEY_ID"]}:{env["AWS_SECRET_ACCESS_KEY"]}"\n'
-    r = subprocess.run(["curl", "-sS", "--max-time", "60", "--proto", "=https", "-w", "\n%{http_code}", "--aws-sigv4", "aws:amz:auto:s3", "-K", "-", *extra, host + path],
+    r = subprocess.run(["curl", "-q", "-sS", "--max-time", "60", "--proto", "=https", "-w", "\n%{http_code}", "--aws-sigv4", "aws:amz:auto:s3", "-K", "-", *extra, host + path],
                        input=cfg, capture_output=True, text=True)
     body, _, code = r.stdout.rpartition("\n")
     if r.returncode != 0 or code != "200":
