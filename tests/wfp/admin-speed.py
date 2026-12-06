@@ -36,8 +36,17 @@ def run(label):
     r = req(o, "/wp-login.php", {"log": os.environ.get("ADMIN_USER", "admin"), "pwd": os.environ["ADMIN_PASSWORD"], "wp-submit": "Log In", "redirect_to": "/wp-admin/", "testcookie": "1"})
     assert r["code"] == 302, "login answered %s" % r["code"]
     for sc in (os.environ.get("SCREENS") or "dashboard,orders,products").split(","):
-        bid = (json.loads(req(o, "/_build")["body"] or b"{}") or {}).get("build")
-        for mode in ("cold", "warm"):
+        # A MySQL tier (approach A, WfP kind a) has no /_build and no /_evict: they fall through to WordPress's 404 page. Then the
+        # build id is recorded as null, and only the warm loads run (there is no runtime of the site's own to evict, so a "cold"
+        # load would be a warm one under another name). The summary then has no cold rows, and x-boot is never sent (#1738).
+        try:
+            bid = (json.loads(req(o, "/_build")["body"] or b"{}") or {}).get("build")
+        except ValueError:
+            bid = None
+        can_evict = req(o, "/_evict", b"", None, "POST")["code"] == 200
+        if not can_evict:
+            print("admin-speed: /_evict does not answer 200 on this site; warm loads only", file=sys.stderr)
+        for mode in (("cold", "warm") if can_evict else ("warm",)):
             for i in range(n):
                 if mode == "cold":
                     req(o, "/_evict", b"", None, "POST")
