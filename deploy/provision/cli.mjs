@@ -19,7 +19,7 @@
 // configured (zone skyphusionwp.dev, fallback.skyphusionwp.dev).
 import { readFile, readdir } from 'node:fs/promises';
 import { openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { provisionSite, removeNamespaceSite, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
@@ -137,7 +137,7 @@ export function parseArgs(argv) {
     if (placement !== undefined && placement !== 'none' && !PLACEMENT_REGION_RE.test(placement)) throw new Error('--placement must be <aws|gcp|azure>:<region> (for example aws:us-east-1) or none');
     if (kind !== 'a' && placement !== undefined) throw new Error('--placement is for --kind a only');
     // #1779: the site token goes to a file the operator names, never to argv or a log.
-    if (tokenFile !== undefined && (!tokenFile || tokenFile.startsWith('--'))) throw new Error('--token-file needs a path (a new file; the site token is written to it, mode 600)');
+    if (tokenFile !== undefined && (!tokenFile || tokenFile.startsWith('-'))) throw new Error('--token-file needs a path that does not start with - (a new file; the site token is written to it, mode 600)');
   }
   if (cmd === 'remove') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('remove needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
@@ -255,6 +255,12 @@ function bDosqlEnabledIntegrations(env) {
   return enable;
 }
 
+// #1779: the site host name reaches URLs and, in a hint, a shell line: refuse anything but an FQDN before anything is made.
+function assertSiteHostname(h) {
+  if (typeof h !== 'string' || !DOMAIN_RE.test(h)) throw new Error(`the site host name ${JSON.stringify(String(h).slice(0, 80))} (WP_HOSTNAME) is not a valid FQDN. Nothing was made.`);
+  return h;
+}
+
 async function buildCfg(parsed, env) {
   // #706: refuse a bad TTL or a bad WOO_ACTIVE before the bundle is read.
   pageCacheProductTtl(pageCacheInputs(env));
@@ -270,7 +276,7 @@ async function buildCfg(parsed, env) {
   const common = { name, namespace, kvId, compatibilityDate, compatibilityFlags: ['nodejs_compat', 'enable_request_signal'] }; // #721
   if (kind === 'wp') {
     const mediaBucket = mediaBucketName(name);
-    const hostname = siteHostname(name, env);
+    const hostname = assertSiteHostname(siteHostname(name, env));
     // The b-dosql integration-descriptor opts (#201 Phase 1): ONE options object
     // feeds the descriptor reducer for bindings, generated secrets and the
     // provision-time resource ops, so an opt-in integration (PDF invoices today;
@@ -332,7 +338,7 @@ async function buildCfg(parsed, env) {
     // Hyperdrive binding. The entry is index-a-lean.js (it imports index.js and
     // sets the lean MySQL client); the bundle is built with ENGINE=a WOO=1.
     const mediaBucket = mediaBucketName(name);
-    const hostname = siteHostname(name, env);
+    const hostname = assertSiteHostname(siteHostname(name, env));
     return {
       ...common, kind: 'a', mainModule: env.A_MAIN || 'index-a-lean.js',
       hostname,
@@ -612,17 +618,21 @@ export function openTokenFile(path) {
 }
 const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
-// The way to finish a failed install by hand: the one HTTP step provisionSite runs (installWordPress in ops.mjs). The cli has no
-// install command of its own. The token is read from its file and the password from the environment, both through curl -K on
-// stdin, so neither is on any argv.
+// The one HTTP step that finishes an install by hand: the step provisionSite runs (installWordPress in ops.mjs); the cli
+// has no install command. The password is read without echo, so it is not in shell history. The token is read from its
+// file and both go out as RAW header lines through `curl -H @-` on stdin: on no argv, and not parsed by curl (a `curl -K`
+// config value would rewrite a quote, a backslash or a tab, and the install would set a different password).
+export function installFinishCommand(hostname, tokenFile) {
+  return `IFS= read -rs ADMIN_PASSWORD ; printf 'x-spike-token: %s\\nx-admin-password: %s\\n' "$(cat ${shq(tokenFile)})" "$ADMIN_PASSWORD" | curl -sS -H @- -X POST ${shq(`https://${hostname}/_install`)}`;
+}
 export function installFinishHint(name, hostname, tokenFile) {
   if (!tokenFile) {
     return `The site token was not saved (no --token-file) and cannot be read back from the Worker, so the install cannot be finished by hand. `
       + `Remove the site and add it again with a token file: site remove ${name} --delete-data, then site add ... --token-file <new file>.`;
   }
   return `Finish it by hand. The cli has no install command; the step is POST https://${hostname}/_install with the headers x-spike-token (the token in ${tokenFile}) and x-admin-password (a password you choose, 12 or more characters). `
-    + `With neither on a command line: ADMIN_PASSWORD='<new password>' ; printf 'header = "x-spike-token: %s"\\nheader = "x-admin-password: %s"\\n' "$(cat ${shq(tokenFile)})" "$ADMIN_PASSWORD" | curl -sS -K - -X POST https://${hostname}/_install . `
-    + `The answer holds installed. Log in at https://${hostname}/wp-admin/ as admin with that password.`;
+    + `Run this, then type the new password (it is not echoed or kept in history): ${installFinishCommand(hostname, tokenFile)} . `
+    + `The answer holds installed. Then log in at https://${hostname}/wp-admin/ as admin with that password.`;
 }
 
 // site add (#1779): build the config, save the token, provision, then say what happened. stdout is JSON, and it carries the
@@ -632,11 +642,12 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   const cfg = await buildCfg(parsed, env);
   const token = cfg.secrets && cfg.secrets.SPIKE_TOKEN;
   // Before anything is made: a token file that cannot be made stops here.
-  if (parsed.tokenFile) {
-    const fd = openTokenFile(parsed.tokenFile);
+  const absTokenFile = parsed.tokenFile ? resolve(parsed.tokenFile) : undefined;
+  if (absTokenFile) {
+    const fd = openTokenFile(absTokenFile);
     try { writeSync(fd, `${token}\n`); } finally { closeSync(fd); }
   }
-  let tokenFile = parsed.tokenFile;
+  let tokenFile = absTokenFile;
   let r;
   try { r = await provisionSite(ctx, { ...cfg, ...provisionOverrides }); }
   catch (e) {
@@ -658,7 +669,15 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     ...(admin.password ? { adminPasswordNote: 'Copy this password now. It is shown only once.' } : {}),
     ...(tokenFile ? { siteTokenFile: tokenFile } : {}),
   };
+  // N7: a public Actions log must not print the password: mask it before the JSON that holds it.
+  if (env.GITHUB_ACTIONS && admin.password) out(`::add-mask::${admin.password}`);
   out(JSON.stringify(summary, null, 2));
+  if (!r.installed && r.existing) {
+    err(`site add ${r.name}: the site ALREADY EXISTS, so nothing was made and no install ran. Its WordPress install did not finish on the earlier run.`);
+    err(`Finish it with the token file you saved on that run (the token cannot be read back from the Worker): ${installFinishCommand(cfg.hostname, '<the earlier token file>')} . `
+      + `If that file is lost, the site cannot be finished by hand; site remove ${r.name} (a dry run) lists what a remove would take.`);
+    return { exitCode: 1, result: r, summary };
+  }
   if (!r.installed) {
     err(`site add ${r.name}: ADDED, but the WordPress install FAILED or did not run (${r.installNote || 'not installed'}). The site is deployed and cannot be logged into yet.`);
     err(installFinishHint(r.name, cfg.hostname, tokenFile));
@@ -678,7 +697,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   err(formatCheck(check));
   if (!check.ok) {
     const how = tokenFile
-      ? `fix the cause, then run: SPIKE_TOKEN="$(cat ${shq(tokenFile)})" deploy/doctor --check https://${cfg.hostname}`
+      ? `fix the cause, then run: SPIKE_TOKEN="$(cat ${shq(tokenFile)})" deploy/doctor --check ${shq(`https://${cfg.hostname}`)}`
       : `the site token was not saved (no --token-file), so the check cannot be rerun by hand; fix the cause, or remove the site and add it again with --token-file <new file>`;
     err(`site add ${r.name}: ADDED, but the post-install check FAILED (read it above). The site stays; ${how}`);
     return { exitCode: 1, result: r, summary, check };

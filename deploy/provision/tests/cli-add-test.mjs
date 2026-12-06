@@ -1,9 +1,10 @@
 // Offline test of `site add` output and the site token file (pagefeather#1779). The REAL provisionSite and installWordPress
 // run against a fake Cloudflare API (fetchImpl); only the network is faked. No live call.
-import { mkdtempSync, writeFileSync, readFileSync, statSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, statSync, existsSync, rmSync, chmodSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addCommand, parseArgs, installFinishHint } from '../cli.mjs';
+import { addCommand, parseArgs, installFinishHint, installFinishCommand } from '../cli.mjs';
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -15,7 +16,7 @@ const { mkdirSync } = await import('node:fs');
 mkdirSync(bundle);
 writeFileSync(join(bundle, 'index-a-lean.js'), 'export default {}');
 
-function fakeApi({ installFails = false } = {}) {
+function fakeApi({ installFails = false, existing = null } = {}) {
   const calls = [];
   const res = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
   const fetchImpl = async (url, init = {}) => {
@@ -25,7 +26,7 @@ function fakeApi({ installFails = false } = {}) {
       return installFails ? res({}, 503) : res({ out: '{"installed":true,"user_id":1}' });
     }
     if (method === 'POST' && /\/storage\/kv\/namespaces$/.test(url)) return res({ success: true, result: { id: 'OCKVID', title: 'oc' } });
-    if (method === 'GET' && /\/storage\/kv\/namespaces\/[^/]+\/values\//.test(url)) return res({ success: false, errors: [{ code: 10009 }] }, 404);
+    if (method === 'GET' && /\/storage\/kv\/namespaces\/[^/]+\/values\//.test(url)) return existing ? res(existing) : res({ success: false, errors: [{ code: 10009 }] }, 404);
     if (method === 'GET' && /\/scripts\/[^/]+$/.test(url)) return res({ success: false, errors: [{ code: 10090 }] }, 404);
     if (method === 'GET' && /\/hyperdrive\/configs\/[^/]+$/.test(url)) return res({ success: true, result: { id: 'HD', caching: { disabled: true } } });
     return res({ success: true, result: {} });
@@ -97,6 +98,59 @@ ok('--token-file is refused on remove (an unknown flag)', await rej(() => parseA
 }
 ok('installFinishHint quotes a path with a space', installFinishHint('x', 'h.example', "/a b/t").includes("'/a b/t'"));
 
+// B1: the hint's command sends the password byte for byte. Run its real text under bash with a stub curl that dumps stdin and args.
+{
+  const bin = join(dir, 'bin'); mkdirSync(bin);
+  writeFileSync(join(bin, 'curl'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$DUMP_ARGS"\ncat > "$DUMP_STDIN"\n');
+  chmodSync(join(bin, 'curl'), 0o755);
+  const tf = join(dir, "tok en's.file"); writeFileSync(tf, 'TOKEN123abc\n');
+  for (const pw of ['plainpassword1234', 'quote"inside12345', 'back\\slash1234567', 'tab\there12345678', "sq'uote$(x)`y`12"]) {
+    const dumpIn = join(dir, 'in.txt'), dumpArgs = join(dir, 'args.txt');
+    const r = spawnSync('bash', ['-c', installFinishCommand('atest.skyphusionwp.dev', tf)], { input: pw + '\n', encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, DUMP_STDIN: dumpIn, DUMP_ARGS: dumpArgs } });
+    const got = readFileSync(dumpIn, 'utf8');
+    const args = readFileSync(dumpArgs, 'utf8');
+    ok(`B1: password ${JSON.stringify(pw)} arrives byte-identical as a raw header line`, r.status === 0 && got === `x-spike-token: TOKEN123abc\nx-admin-password: ${pw}\n`);
+    ok(`B1: neither secret is on curl's argv (${JSON.stringify(pw).slice(0, 12)})`, !args.includes(pw) && !args.includes('TOKEN123abc') && /-H\n@-\n/.test(args) && args.includes('https://atest.skyphusionwp.dev/_install'));
+  }
+}
+// N1: a hostile WP_HOSTNAME is refused before anything is made; the URL is single-quoted in the hint
+{
+  const api = fakeApi();
+  const tf = join(dir, 'host.token');
+  const msg = await rej(() => run(api, tf, { WP_HOSTNAME: 'a.dev/$(touch INJECTED)' }));
+  ok('N1: a WP_HOSTNAME that is not an FQDN is refused, nothing made, no token file', /not a valid FQDN/.test(msg || '') && api.mutating().length === 0 && !existsSync(tf));
+  ok('N1: the hint quotes the URL', installFinishCommand('h.example.dev', '/t').includes("'https://h.example.dev/_install'"));
+}
+// N6: a token file value starting with - is refused
+ok('N6: --token-file -x is refused', await rej(() => parseArgs(['add', '--kind', 'a', 'x', '--hyperdrive', 'h', '--token-file', '-x'])) !== null);
+ok('N6: --token-file - is refused', await rej(() => parseArgs(['add', '--kind', 'a', 'x', '--hyperdrive', 'h', '--token-file', '-'])) !== null);
+// N7: in GitHub Actions the password is masked before the JSON that holds it
+{
+  const outs = [];
+  const api = fakeApi();
+  const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(undefined), env({ GITHUB_ACTIONS: 'true', CI: 'true' }),
+    { out: (x) => outs.push(x), err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+  ok('N7: ::add-mask:: of the password is the first stdout line, before the JSON', outs.length === 2 && outs[0] === `::add-mask::${r.summary.admin.password}` && outs[1].startsWith('{'));
+  const quiet = [];
+  await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: fakeApi().fetchImpl }, parsedFor(undefined), env(), { out: (x) => quiet.push(x), err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+  ok('N7: outside Actions there is no mask line', quiet.length === 1 && quiet[0].startsWith('{'));
+}
+// N3, N4: an existing site that is not installed
+{
+  const entry = { script: 'site-atest', kind: 'a', installed: false, adminUrl: 'https://atest.skyphusionwp.dev/wp-admin/', adminUser: 'admin' };
+  const api = fakeApi({ existing: entry });
+  const tf = join(dir, 'existing.token');
+  const { r, outText, errText } = await run(api, tf);
+  const s = JSON.parse(outText);
+  ok('N4: existing site: the token file made for this run is removed', !existsSync(tf) && s.siteTokenFile === undefined);
+  ok('N3: existing site, not installed: exit 1, says it already exists and nothing was made', r.exitCode === 1 && /ALREADY EXISTS/.test(errText) && /nothing was made/.test(errText));
+  ok('N3: it does not say ADDED, does not steer to --delete-data, names the earlier token file', !/ADDED/.test(errText) && !/--delete-data/.test(errText) && /earlier token file/.test(errText));
+  ok('N3: existing site: no write was made and no password printed', api.mutating().length === 0 && s.admin.password === undefined);
+  const api2 = fakeApi({ existing: { ...entry, installed: true } });
+  const tf2 = join(dir, 'existing2.token');
+  const x = await run(api2, tf2);
+  ok('N4: existing installed site: exit 0, file removed', x.r.exitCode === 0 && !existsSync(tf2));
+}
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
