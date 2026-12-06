@@ -230,6 +230,7 @@ for bad in yes ON 1; do ok "HEADROOM_PROBE=$bad fails the render" "$(HEADROOM_PR
 heapp() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())["vars"].get("HEAP_PROBE")))'; }
 ok "no HEAP_PROBE var by default" "$(env -u HEAP_PROBE bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | heapp | grep -qx 'null' && echo 1 || echo 0)"
 ok "HEAP_PROBE=on THROWAWAY=1 renders it" "$(HEAP_PROBE=on THROWAWAY=1 render_user one https://wp-one.sub.workers.dev | heapp | grep -qx '"on"' && echo 1 || echo 0)"
+ok "HEAP_PROBE=off renders it (on the allow list of the rendered-config lint)" "$(HEAP_PROBE=off render_user one https://wp-one.sub.workers.dev | heapp | grep -qx '"off"' && echo 1 || echo 0)"
 ok "HEAP_PROBE=on without THROWAWAY fails the render" "$(env -u THROWAWAY HEAP_PROBE=on bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" >/dev/null 2>&1 && echo 0 || echo 1)"
 ok "HEAP_PROBE=on on a live site (ggc-test) fails the render" "$(HEAP_PROBE=on THROWAWAY=1 render_user ggc-test https://wp-ggc-test.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"
 for bad in yes ON 1; do ok "HEAP_PROBE=$bad fails the render" "$(HEAP_PROBE=$bad THROWAWAY=1 render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
