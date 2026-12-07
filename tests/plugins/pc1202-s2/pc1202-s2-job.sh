@@ -288,6 +288,27 @@ deploy_failed_ok() {
   return 0
 }
 # END deployfail
+# BEGIN edgeunmeasured
+# deploy_edge_unmeasured_ok <log> (pagefeather#1857): 0 only when `site update` UPLOADED the new build, the new build went live, and the ONLY failed checks are the guest page-cache
+# reads ("second answer is not a HIT") while every operator read passed. This is a HARNESS condition of kind a, not a plugin verdict: OBSERVABILITY=1 (which the log read needs)
+# makes guest pages read no HIT on the BASE build with no plugin active too (measured 2026-12-07 on pc1202a; the defect itself is pagefeather#1859). So the job goes on and
+# records that the edge cache was not measured; the plugin's own row comes from pc_run unchanged. A refused update, a rollback, a failed redaction read-back or ANY other failed
+# check stays 1 (the caller then stops or reads the deploy as failed).
+deploy_edge_unmeasured_ok() {
+  local l=$1 p='^site [A-Za-z0-9_-]+: ' n h
+  grep -Eq "${p}upload build " "$l" || return 1
+  grep -Eq "${p}updated [^ ]+ -> [^ ]+$" "$l" || return 1
+  grep -Eq '^  worker build [^ ]+ live after ' "$l" || return 1
+  n=$(sed -n 's/^site check: FAILED (\([0-9][0-9]*\))$/\1/p' "$l")
+  [ -n "$n" ] && [ "$n" -ge 1 ] || return 1
+  h=$(grep -Ec '^FAIL  guest GET [^ ]*: second answer is not a HIT' "$l") || h=0
+  [ "$h" = "$n" ] || return 1
+  [ "$(grep -c '^FAIL' "$l")" = "$n" ] || return 1
+  grep -Eq '^PASS  operator GET /: ' "$l" || return 1
+  if grep -Eq 'ROLLING BACK|REFUSED|did NOT read back|did not record|did not return to|NOT re-deployed|ROLLBACK LEFT' "$l"; then return 1; fi
+  return 0
+}
+# END edgeunmeasured
 # BEGIN rbread
 # rolled_back_ok <old build id> (B1): after a clean rollback ROOT reads the site back: the live build id is the one that was live before this update and the front
 # page answers 200. Up to 3 reads, RB_SLEEP seconds apart (a rollback may still be settling). live_id and front_code read the live site (below). Returns 0 or 1.
@@ -501,6 +522,10 @@ for slug in $SLUGS; do
   if [ "$verb" = update ]; then PRE_ID=$(live_id) || PRE_ID=""; [ -n "$PRE_ID" ] || { log "CHECK: the live build id of $SITE before the update of $slug is not readable: STOP"; exit 42; }; fi
   since=$(( $(date +%s) * 1000 )); drc=0
   deploy_one "$slug" "$verb" || drc=$?
+  if [ "$drc" != 0 ] && [ "$verb" = update ] && deploy_edge_unmeasured_ok "$O/deploy-$slug.log"; then
+    log "$slug: edge cache not measured: the update went live and the operator reads passed; guest pages read no HIT, which OBSERVABILITY=1 on kind a causes on the base build too (pagefeather#1857)"
+    echo "$slug: edge cache not measured: the update went live and the operator reads passed; guest pages read no HIT, which OBSERVABILITY=1 on kind a causes on the base build too (pagefeather#1857)" >> "$O/conditions.txt"; drc=0
+  fi
   if [ "$drc" != 0 ]; then
     [ "$verb" = update ] || { log "deploy $SITE FAILED on its first add ($slug): STOP"; exit 40; }
     deploy_failed_ok "$O/deploy-$slug.log" || { log "deploy $SITE FAILED ($slug) and its log does not show a clean rollback: STOP"; exit 40; }
