@@ -10,10 +10,17 @@ env:
   # Same pin as spikes/b2-wordpress/build.sh.
   SQLITE_DI_REF: f05c1f9
 jobs:
-  ci:
+  # ci is split into parallel parts (#1844). Each part repeats the setup its steps need (checkout, PHP, Node 22, the checksum-verified
+  # Terraform, the SQLite driver, and npm ci where a step after it may import node_modules); every other step runs in exactly
+  # one part, in its old order. The job `ci` below is the required check and fails unless every part succeeded.
+  ci-doctor:
+    # deploy/doctor --check (#1723), alone: about 10 min.
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
       - run: php -v
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -40,6 +47,147 @@ jobs:
         run: |
           git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
           git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      - name: deploy/doctor --check fails on failed statements, an uncached storefront and an incomplete versions table (#1723)
+        # A fake curl and a fake python3 on PATH: the token is never an argument, no -L, fail closed. Then a mutation of each guard:
+        # the edit loads, the suite goes red, the original is green again.
+        run: |
+          bash -n deploy/doctor-lib/site-check.sh
+          bash deploy/doctor-lib/tests/site-check-test.sh
+          bash deploy/doctor-lib/tests/site-check-mutations.sh
+  ci-plugins:
+    # Gate 2 plugin harness (#426), alone: about 30 min.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
+          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      - name: Gate 2 plugin harness, offline (#426)
+        # tests/plugins/gate2.py against a fake WordPress: the four read-back classes, write-loss, headers-only recording.
+        run: |
+          python3 -I tests/plugins/gate2_test.py
+          # the CMS phase (#422): editor, media, menus, widgets, site editor or customizer, settings, users, comments
+          python3 -I tests/plugins/cms_test.py
+          bash tests/fixtures/tests/theme-unit-test.sh
+          # fetch.sh (#457): THEMES, the unpinned-slug refusal, the SHA, link and parent-theme refusals.
+          bash tests/plugins/fetch-test.sh
+          # pc1202 harness (#1649): classifier and cause order, the operator token on /_ paths only, masking and the canary scan, the known-bad fixture's gate, and the runner against a fake WordPress.
+          python3 -I tests/plugins/pc_test.py
+          # pc1202 live event reader (fixture replies, no live call) and the early-cut feature executors (canned pages).
+          python3 -I tests/plugins/pc_events_test.py
+          python3 -I tests/plugins/pc_features_test.py
+          # pc1202 S2-ONE: the row of a plugin whose deploy failed and rolled back (cause from the site's own Worker log; fake API, no live call).
+          python3 -I tests/plugins/pc_deploy_row_test.py
+  ci-box:
+    # deploy/box throwaway box tool (#1327), alone: about 21 min. The step has its own 100 min timeout.
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
+          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      # The arena test inflates real deflate data with fflate, the Worker's own inflater (#508). The
+      # ci job installs nothing else, so install the Worker's locked dependencies here (no scripts).
+      - name: b-dosql Worker dependencies, as locked (for the arena test)
+        working-directory: spikes/b2-wordpress
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: deploy/box throwaway box tool (issue #1327)
+        timeout-minutes: 100  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
+        # No credential in the user-data (refused, plain or base64; BOX_PUBLIC_KEYS exempts only named identifiers); the
+        # one-shot creds pass only on a 404 read-back and FAIL when the object is left in place; no IPv6 address (read back);
+        # HOME set for the job; teardown reads back; the SigV4 presigning matches botocore's (#1327, #1405).
+        run: python3 -I deploy/box/tests/box-test.py
+  ci-rest-a:
+    # Every step before the box step except the doctor and plugin steps: about 12 min.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
+          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      - name: The ci split gate, every part behind the one ci check (#1844)
+        # tests/ci/ci_split.py: ci.needs is every part, the aggregator is if always() and tests every result, no part
+        # has if or continue-on-error, no other workflow has a job named ci, and the step list is the baseline.
+        # The test plants each defect on a copy and demands a failure.
+        run: python3 -I tests/ci/ci_split_test.py
       - name: PHP syntax
         run: for f in spikes/b2-wordpress/php/*.php spikes/b2-wordpress/tests/*.php deploy/import/*.php; do php -l "$f"; done
       - name: JS syntax
@@ -122,13 +270,6 @@ jobs:
         run: |
           bash -n deploy/doctor
           python3 -I deploy/doctor-lib/tests/doctor-test.py
-      - name: deploy/doctor --check fails on failed statements, an uncached storefront and an incomplete versions table (#1723)
-        # A fake curl and a fake python3 on PATH: the token is never an argument, no -L, fail closed. Then a mutation of each guard:
-        # the edit loads, the suite goes red, the original is green again.
-        run: |
-          bash -n deploy/doctor-lib/site-check.sh
-          bash deploy/doctor-lib/tests/site-check-test.sh
-          bash deploy/doctor-lib/tests/site-check-mutations.sh
       - name: Wrangler is pinned and called through deploy/wr
         # deploy/tools holds the exact version; a bare npx call runs whatever is installed or the latest.
         run: bash deploy/tests/wrangler-pin-test.sh
@@ -288,22 +429,6 @@ jobs:
         # A fake site on localhost replays cached x-boot 1, as the page cache does. The case that
         # reproduces the old probe needs git history and skips in a shallow checkout.
         run: python3 -I tests/wfp/plugin-memory-test.py
-      - name: Gate 2 plugin harness, offline (#426)
-        # tests/plugins/gate2.py against a fake WordPress: the four read-back classes, write-loss, headers-only recording.
-        run: |
-          python3 -I tests/plugins/gate2_test.py
-          # the CMS phase (#422): editor, media, menus, widgets, site editor or customizer, settings, users, comments
-          python3 -I tests/plugins/cms_test.py
-          bash tests/fixtures/tests/theme-unit-test.sh
-          # fetch.sh (#457): THEMES, the unpinned-slug refusal, the SHA, link and parent-theme refusals.
-          bash tests/plugins/fetch-test.sh
-          # pc1202 harness (#1649): classifier and cause order, the operator token on /_ paths only, masking and the canary scan, the known-bad fixture's gate, and the runner against a fake WordPress.
-          python3 -I tests/plugins/pc_test.py
-          # pc1202 live event reader (fixture replies, no live call) and the early-cut feature executors (canned pages).
-          python3 -I tests/plugins/pc_events_test.py
-          python3 -I tests/plugins/pc_features_test.py
-          # pc1202 S2-ONE: the row of a plugin whose deploy failed and rolled back (cause from the site's own Worker log; fake API, no live call).
-          python3 -I tests/plugins/pc_deploy_row_test.py
       - name: Conformance content and runner, offline (#759)
         # prepare-content.sh against stub git repos, into the real deploy/import/content.sh; runner.py
         # against a stub WordPress: the throwaway marker, the deny list, the #761 Basic stop, the cache
@@ -756,12 +881,45 @@ jobs:
         # A lock with one platform's h1 hash is rewritten by terraform init on another platform, so the clone is dirty and
         # every build is stamped -dirty. terraform providers lock for linux and darwin, amd64 and arm64, must add nothing.
         run: deploy/tests/tf-lock-platforms-test.sh
-      - name: deploy/box throwaway box tool (issue #1327)
-        timeout-minutes: 100  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
-        # No credential in the user-data (refused, plain or base64; BOX_PUBLIC_KEYS exempts only named identifiers); the
-        # one-shot creds pass only on a 404 read-back and FAIL when the object is left in place; no IPv6 address (read back);
-        # HOME set for the job; teardown reads back; the SigV4 presigning matches botocore's (#1327, #1405).
-        run: python3 -I deploy/box/tests/box-test.py
+  ci-rest-b:
+    # Every step after the box step, to the Python 3.12 floor: about 12 min. Node 24 and Python 3.12 are switched on inside this part only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
+          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      # The arena test inflates real deflate data with fflate, the Worker's own inflater (#508). The
+      # ci job installs nothing else, so install the Worker's locked dependencies here (no scripts).
+      - name: b-dosql Worker dependencies, as locked (for the arena test)
+        working-directory: spikes/b2-wordpress
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: pc1202 s2 box scripts pass shellcheck at warning level, and the old unbound-variable line fails it
         # tests/plugins/pc1202-s2/*.sh (the box job, the untrusted and prep phases, the laptop prep, the test scripts). s2f-b died on a box with
         # "s: unbound variable" (SC2318) that no test saw. The control plants that exact line in a copy of the job and demands a failure.
@@ -1073,6 +1231,33 @@ jobs:
           python3 -I deploy/wfp/tests/fresh-test.py
           python3 -I deploy/wfp/tests/tempdir-clean-test.py
           deploy/wfp/tests/r2-temp-test.sh
+  ci:
+    # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or
+    # skipped part still runs this job; each result is compared to success by name, so only a part that succeeded is green.
+    # Any change to this job or its `needs` is a security review (ernst, TM-CI1207).
+    needs: [ci-doctor, ci-plugins, ci-box, ci-rest-a, ci-rest-b]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      R_CI_DOCTOR: ${{ needs.ci-doctor.result }}
+      R_CI_PLUGINS: ${{ needs.ci-plugins.result }}
+      R_CI_BOX: ${{ needs.ci-box.result }}
+      R_CI_REST_A: ${{ needs.ci-rest-a.result }}
+      R_CI_REST_B: ${{ needs.ci-rest-b.result }}
+    steps:
+      - name: Every part succeeded
+        run: |
+          set -u
+          bad=0
+          if [ "$R_CI_DOCTOR" != success ]; then echo "::error::ci-doctor result: ${R_CI_DOCTOR}"; bad=1; fi
+          if [ "$R_CI_PLUGINS" != success ]; then echo "::error::ci-plugins result: ${R_CI_PLUGINS}"; bad=1; fi
+          if [ "$R_CI_BOX" != success ]; then echo "::error::ci-box result: ${R_CI_BOX}"; bad=1; fi
+          if [ "$R_CI_REST_A" != success ]; then echo "::error::ci-rest-a result: ${R_CI_REST_A}"; bad=1; fi
+          if [ "$R_CI_REST_B" != success ]; then echo "::error::ci-rest-b result: ${R_CI_REST_B}"; bad=1; fi
+          [ "$bad" = 0 ] || exit 1
+          echo "every part succeeded"
   coverage:
     runs-on: ubuntu-latest
     steps:
