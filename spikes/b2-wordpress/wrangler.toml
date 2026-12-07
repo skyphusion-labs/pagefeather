@@ -119,8 +119,6 @@ rules = [{ type = "Data", globs = ["**/*.zip"], fallthrough = false }]
 [env.paid.vars]
 # PHP's own allocator wastes WebAssembly memory on 2 MB-aligned chunks.
 PHP_ENV = '{"USE_ZEND_ALLOC":"0"}'
-# Checkout Container instance name; change it to start a new instance on the current image.
-CHECKOUT_INSTANCE = "checkout"
 
 [env.paid.assets]
 directory = "build/public"
@@ -151,17 +149,16 @@ bucket_name = "wp-on-d1-paid-media"
 [env.paid.images]
 binding = "IMAGES"
 
-# Checkout Container (issue #20): off. The B+C split is superseded by approach
-# C1 (WooCommerce and SQLite in one Container, docs/approach-c1.md). The class and
-# binding stay (removing a Durable Object class needs a migration); there is no
-# container application, and index.js routes to it only with CHECKOUT_CONTAINER=on.
-[[env.paid.durable_objects.bindings]]
-name = "WOO_CHECKOUT"
-class_name = "WooCheckout"
-
+# The checkout Container class (WooCheckout, issue #20) is deleted (#1812). Migration v1 below created it and
+# stays as written; v2 deletes the class. Nothing else in this env may be named here: a deleted_classes line is
+# permanent (it destroys the class's objects), and tests/ci/do-migrations-test.sh refuses PhpRuntime in one.
 [[env.paid.migrations]]
 tag = "v1"
 new_sqlite_classes = ["WooCheckout"]
+
+[[env.paid.migrations]]
+tag = "v2"
+deleted_classes = ["WooCheckout"]
 
 # ---------------------------------------------------------------------------
 # Approach A: the same Worker on MySQL through Hyperdrive (index-a.js,

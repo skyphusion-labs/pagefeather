@@ -218,7 +218,7 @@ test('#721 audit: a caller gone mid-call gets a quiet 499 that is never stored a
 	assert.equal(post.headers.get('cloudflare-cdn-cache-control'), 'no-store');
 	assert.equal(disconnectAnswer('GET').headers.get('x-write-loss'), 'none');
 });
-test('#721 audit wiring: an unclassified error on a disconnected caller is answered, not thrown; container forwards detach the signal', () => {
+test('#721 audit wiring: an unclassified error on a disconnected caller is answered, not thrown', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 	const fn = src.slice(src.indexOf('async function toPhpObjectCall('), src.indexOf('\n}\n', src.indexOf('async function toPhpObjectCall(')));
 	const catchStart = fn.indexOf('.catch((e) => {');
@@ -227,9 +227,8 @@ test('#721 audit wiring: an unclassified error on a disconnected caller is answe
 	assert.ok(catchStart > 0 && gone > catchStart && rethrow > gone, 'gone checked before plain rethrow');
 	assert.match(fn, /if \(res\.deadline\) \{/);
 	assert.ok(/if \(res\.gone\) \{[^}]*m: 'disconnect'/.test(fn), 'logged as a disconnect, not an exception');
-	// A disconnect must never abort a started write: a checkout in the container must not inherit the caller's signal.
-	assert.ok(/checkoutContainer\(env\)\.fetch\(new Request\(req, \{ signal: null \}\)\)/.test(src), 'the checkout container forward detaches it');
-	assert.ok(/checkoutContainer\(env\)\.fetch\(new Request\(inner, req\)/.test(src) === false && /new Request\(new Request\(inner, req\), \{ signal: null \}\)/.test(src), 'the spike container forward too');
+	// #1812: the checkout Container forwards (and their signal detach) are deleted with the class.
+	assert.ok(!/checkoutContainer|WOO_CHECKOUT|WooCheckout/.test(src), 'no checkout container path remains in index.js');
 });
 
 // #721 escape hatch (the lead's rule: a new default needs one on every path). OBJECT_DISCONNECT_SHED=off: a queued

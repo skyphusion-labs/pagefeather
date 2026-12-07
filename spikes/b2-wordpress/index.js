@@ -89,7 +89,6 @@ import { PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl } from
 import { NO_CACHE_API, purgeWindowMs, onAsk, onDue, onResult } from './purge-state.mjs';
 import { createGatewayPurger, aPurgeRoute, PURGE_OBJECT_NAME } from './a-purge.mjs'; // #837
 import { budgetAcquire, budgetRefused } from './purge-budget-client.mjs';
-import { Container, ContainerProxy, getContainer } from '@cloudflare/containers';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import siteZip from './build/site.zip';
 import { bootPhases } from './boot-phases.mjs';
@@ -1287,7 +1286,7 @@ function mountLazyZip(FS, mountPath, zip) {
 
 // One message from PHP: a D1 statement, an R2 or Images operation, a cache
 // purge, or a failure report. In the Worker it comes through php.onMessage; in
-// the checkout Container, through the outbound handler for worker.internal.
+// the former checkout Container (removed, #1812).
 // Async email (issue #185): PHP's wp_mail hands the message here (the isolate has no
 // mail transport). Record it fast and return so checkout never waits on the send. The
 // send leg (a Queue producer, or ctx.waitUntil to the Email REST API, pending the WfP
@@ -2912,54 +2911,6 @@ async function serveInvoice(req, env, url) {
 	return new Response(req.method === 'HEAD' ? null : o.body, { status: 200, headers: h });
 }
 
-
-// Checkout Container (issue #20). WooCommerce needs 256 MB of PHP memory; an
-// isolate has 128 MB for everything, and checkout passed it on Paid. The store
-// and the cart stay in the Worker. The first item in the cart starts this
-// container, so it is warm by the time the shopper checks out. It sleeps when
-// idle. Its PHP reaches D1, R2 and Images through worker.internal, below.
-export { ContainerProxy };
-export class WooCheckout extends Container {
-	defaultPort = 80;
-	sleepAfter = '5m';
-	enableInternet = false;
-	// The health check. The default ("ping") requested "/", so every check was a
-	// full WordPress page render with D1 calls; the checks filled the PHP workers
-	// and the container never passed its start check (measured 2026-11-04: 524).
-	// /ping is a static file.
-	pingEndpoint = 'localhost/ping';
-	constructor(ctx, env) {
-		super(ctx, env);
-		this.envVars = {
-			WP_SALT: env.WP_SALT || '',
-			R2_UPLOADS: env.MEDIA ? '1' : '',
-			CF_IMAGES: env.MEDIA && env.IMAGES ? '1' : '',
-		};
-	}
-}
-WooCheckout.outboundByHost = {
-	'worker.internal': async (request, env) => {
-		ENV = env;
-		const raw = await request.text();
-		if (env.CONTAINER_TRACE) console.log('c>', raw.slice(0, 140));
-		const reply = await handleMessage(raw);
-		return new Response(reply, { headers: { 'content-type': 'application/json' } });
-	},
-};
-
-const CHECKOUT_ROUTE = /^\/wc\/store(\/v1)?\/checkout\/?$/;
-const ADD_TO_CART_ROUTE = /^\/wc\/store(\/v1)?\/cart\/add-item\/?$/;
-function restRoute(url) {
-	return url.searchParams.get('rest_route') || (url.pathname.startsWith('/wp-json/') ? url.pathname.slice(8) : '');
-}
-function isCheckout(url) {
-	return CHECKOUT_ROUTE.test(restRoute(url)) || /^\/checkout\/?$/.test(url.pathname) || url.searchParams.get('pagename') === 'checkout';
-}
-// The instance name. Change CHECKOUT_INSTANCE to start a new instance on the
-// current image (a running instance keeps its image).
-function checkoutContainer(env) {
-	return getContainer(env.WOO_CHECKOUT, env.CHECKOUT_INSTANCE || 'checkout');
-}
 
 // Spike: time N sequential D1 statements from where this code runs.
 async function d1ping(req, env, url, ctx) {
@@ -4987,30 +4938,6 @@ const site = {
 		}
 		// Spike: time N sequential D1 statements from where this Worker runs.
 		if (url.pathname === '/_d1ping') return d1ping(req, env, url, ctx);
-		// Spike: stop the checkout Container, so the next request starts the current image.
-		if (env.WOO_CHECKOUT && url.pathname === '/_container-stop') {
-			const name = url.searchParams.get('name');
-			await (name ? getContainer(env.WOO_CHECKOUT, name) : checkoutContainer(env)).stop();
-			return new Response('stopped ' + (name || 'current'));
-		}
-		// Spike: reach the checkout Container on any path, e.g. /_container/_diag.php
-		if (env.WOO_CHECKOUT && url.pathname.startsWith('/_container/')) {
-			const inner = new URL(url.pathname.slice('/_container'.length) + url.search, url.origin);
-			const r = await checkoutContainer(env).fetch(new Request(new Request(inner, req), { signal: null })); // #721: detached
-			const out = new Response(r.body, r);
-			out.headers.set('cache-control', 'private, no-store');
-			return out;
-		}
-		if (env.WOO_CHECKOUT && env.CHECKOUT_CONTAINER === 'on' && isCheckout(url)) {
-			// #721: a checkout in the container must never inherit the caller's signal: a disconnect would abort it
-			// mid-write (signal: null detaches it; measured locally on workerd).
-			const r = await checkoutContainer(env).fetch(new Request(req, { signal: null }));
-			const out = new Response(r.body, r);
-			out.headers.set('x-served-by', 'checkout-container');
-			// Checkout is per shopper: never let the edge cache keep it.
-			if (!out.headers.has('cache-control')) out.headers.set('cache-control', 'private, no-store');
-			return out;
-		}
 		// #296 (3): a request that would WAIT here (this isolate busy, the queue at the depth) runs on a pool
 		// object instead, before it has run. Wherever PHP runs in this Worker with the database outside the
 		// object (approach A; also a D1 Worker, which is how it is tested locally), with the binding.
@@ -5788,11 +5715,6 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			const ocTables = diffCounts(stats.dbTables, start.dbTables);
 			const ocGroupStats = diffCounts(stats.ocGroups, start.ocGroups);
 			pageCacheHeaders(req, url, r, out, env, d.failures.length);
-			// A filled cart means a checkout may follow: start the container now.
-			if (env.WOO_CHECKOUT && env.CHECKOUT_CONTAINER === 'on' && r.httpStatusCode === 201 && ADD_TO_CART_ROUTE.test(restRoute(url))) {
-				ctx.waitUntil(checkoutContainer(env).startAndWaitForPorts().catch((e) => console.log('checkout warm-up failed', String(e))));
-				out.set('x-checkout-warmup', '1');
-			}
 			trimStats();
 			const r2now = JSON.stringify(stats.r2);
 			if (r2now !== r2before) out.set('x-r2-ops', Object.entries(stats.r2).map(([k, v]) => `${k}:${v.n - (r2start[k]?.n || 0)}/${v.ms - (r2start[k]?.ms || 0)}ms`).filter((s) => !s.includes(':0/')).join(' '));

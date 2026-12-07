@@ -317,6 +317,13 @@ jobs:
       - name: Every engine test is named in a workflow (#1010)
         # A *-test.php or *.test.mjs under spikes/b2-wordpress/tests/ that no workflow names fails this step.
         run: bash tests/ci/engine-tests-wired-test.sh
+      - name: No Durable Object migration deletes or renames PhpRuntime (#1812)
+        # PhpRuntime is the b-dosql WordPress database. tests/ci/do-migrations.py reads every wrangler toml
+        # of the engine, the deploy/ templates and the renderers; the test plants a bad migration in a copy
+        # of the tree for each destructive key and needs the check red on each.
+        run: |
+          bash tests/ci/do-migrations-test.sh
+          python3 -I tests/ci/do-migrations.py
       - name: A new month upload returns JSON with no chmod warning (issue #594)
         # php/r2-uploads.php: the uploads root is a directory when the bucket is empty,
         # so wp_mkdir_p chmod()s the r2 stream and not a plain path that does not exist.

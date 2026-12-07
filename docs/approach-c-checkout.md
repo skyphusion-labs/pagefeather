@@ -2,6 +2,8 @@
 
 > **Historical / retired (#214).** Not the product. Kept as a record. The current paths are b-dosql (a light storefront) and [approach A](approach-a-overview.md) (the real store path); see the [docs map](README.md).
 
+> **Code deleted (#1812, 2026-12-07).** The `WooCheckout` class, `CHECKOUT_CONTAINER`, `/_container/` and `/_container-stop`, `container/Dockerfile` and the `WOO_CHECKOUT` binding are gone from the engine; a migration (v2, `[env.paid]`) deletes the class. The names below are history.
+
 > **Retired 2026-11-08 (#214).** This container-checkout path was never stable (the container stopped starting after later deploys) and is superseded: b-dosql does WooCommerce checkout directly, no container. Today b-dosql is a light storefront ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A real store uses approach A. A VPS remains an option for a store that outgrows b-dosql. No containers. Kept as a measured record, not a recommendation.
 
 Issue #20. Conrad's design, 2026-11-04. Measured 2026-11-04 on Workers Paid.
