@@ -179,7 +179,9 @@ jobs:
           cp -a build "$RUNNER_TEMP/l1-build"
           python3 -I opcache-split.py build/opcache.zip build/file-trace.json build/build-id.js
           if ! tests/l1-e2e.sh; then
-            echo "::error::l1-e2e.sh (#394 L1, the OPcache split) failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
+            # #1851: a FAIL line with no output behind it proves nothing, so print each case's own logs (e2e.sh and
+            # woo.py) and dev.log; the step after the remote steps uploads them.
+            echo "::error::l1-e2e.sh (#394 L1, the OPcache split) failed; the per-case logs and dev.log follow"; tests/l1-fail-logs.sh; exit 1
           fi
           rm -rf build && mv "$RUNNER_TEMP/l1-build" build
           python3 -I opcache-remote.py build/opcache.zip build/file-trace.json build/build-id.js
@@ -197,6 +199,17 @@ jobs:
             echo "::error::remote-e2e.sh (site) failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
           fi
           echo "remote steps took $(( $(date +%s) - s )) s"
+      - name: The l1-e2e per-case logs, kept when a step fails (issue #1851)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: l1-e2e-logs
+          path: |
+            spikes/b2-wordpress/build/l1-e2e-*.log
+            spikes/b2-wordpress/build/l1-woo-*.log
+            spikes/b2-wordpress/dev.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: A first WooCommerce activation that died mid-install still ends installed (issue #661)
         # The lock a dead first attempt leaves (planted by the test-only fixture tests/fixtures/wc-lock): /_activate
         # must answer active AND installed, and the store must be a real install (version, no lock, the admin's caps,
