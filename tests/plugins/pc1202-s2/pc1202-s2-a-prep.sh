@@ -1,17 +1,21 @@
 #!/bin/bash
-# pc1202 stage s2, KIND A PREP. Runs on the LAPTOP, as strummer, while the lead holds the time-boxed firewall rule open, BEFORE the box is
-# created. It is NEVER run on the box: the box gets no database name, no password and no route to the database (lead ruling, #1649).
+# pc1202 stage s2, KIND A PREP. Runs on the LAPTOP, as strummer, BEFORE the box is created (the database is PlanetScale, reached with a password over TLS: no firewall rule, #1820).
+# It is NEVER run on the box: the box gets no database name, no password and no route to the database (lead ruling, #1649).
 # It does every database step kind a needs, and only those:
 #   1. reads the table prefix and counts the orders (must be 900) with a SQL client, as the site's own database user;
 #   2. reads the published products through the Store API (must be 2609);
-#   3. reads /_ocversions status and, if the table or its 3 triggers are not there, installs them and reads back (kind a has no store
-#      import: /_sqlimport answers 409, #1478, so none is used);
+#   3. reads /_ocversions status. A_OCV=1: if the table or its 3 triggers are not there, installs them and reads back. A_OCV=0 (PlanetScale, no triggers):
+#      the passing state is NO table and NO trigger, checked by name; it never installs (kind a has no store import: /_sqlimport answers 409, #1478, so none is used);
 #   4. makes the harness admin identity with pc_lib.py itself and puts its password hash into user ID 1 (ROW_COUNT must read 1);
 #   5. writes two files OUTSIDE any git work tree, mode 600, never committed:
 #        $A_PREP_OUT         the record: time, orders, products, versions state, build id, prefix (no secret)
 #        $A_PREP_OUT.creds   two lines for the lead to append to the creds.env of the box: PC_ADMIN_PASSWORD_A=... and A_PREP_AT=...
 # Inputs (environment; values are never printed):
-#   A_MYSQL_ENV           a 0600 env file with the four database names for the site's own database user (host, user, password, database)
+#   A_MYSQL_ENV           a 0600 env file with MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE: on PlanetScale a password for the site's OWN database
+#                         (`pscale password create <db> main <name> --role readwriter --ttl 2h`; host us-east.connect.psdb.cloud, not the aws.connect one). A file that
+#                         group or others can read is refused. It never goes in the box creds.env (creds_keys_ok refuses any other key). Delete it, and the
+#                         password, when the prep ends (ernst R10).
+#   A_OCV                 0 or 1: the OBJECT_CACHE_VERSIONS the site records (0 on PlanetScale). No default: a wrong guess would install triggers or skip a check
 #   A_URL                 https://wp-pc1202a.<subdomain>.workers.dev
 #   A_SPIKE_TOKEN_FILE    a 0600 file holding the site's operator token (one line)
 #   A_PREP_OUT            the record path (under ~/scratch, outside any repo)
@@ -22,6 +26,7 @@ log() { echo "$(date -u +%FT%TZ) $*" >&2; }
 # BEGIN aprep
 sqlcnf() {  # the database password goes through a 0600 defaults file in $RT, never argv; the trap removes $RT
   [ -f "$A_MYSQL_ENV" ] || { log "CHECK: no A_MYSQL_ENV file"; return 1; }
+  [ "$(ls -ld "$A_MYSQL_ENV" | cut -c5-10)" = "------" ] || { log "CHECK: A_MYSQL_ENV is readable by group or others (it must be mode 0600)"; return 1; }
   set -a
   # shellcheck source=/dev/null
   . "$A_MYSQL_ENV"
@@ -35,6 +40,9 @@ mq() { mysql --defaults-extra-file="$RT/my.cnf" -N -B -e "$1"; }
 ocv_complete() {  # the object-cache versions table is there, with exactly its 3 triggers, and the site calls it complete
   python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("ok") is True and d.get("table") and len(d.get("triggers") or []) == 3 and d.get("complete") is True else 1)' "$1" 2>/dev/null
 }
+ocv_none() {  # #1820: the passing state of a site that records OBJECT_CACHE_VERSIONS=0: a real answer (ok true) with no table and no trigger. A table or a trigger fails it
+  python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("ok") is True and d.get("table") is False and d.get("triggers") == [] and d.get("complete") is False else 1)' "$1" 2>/dev/null
+}
 tokhdr() { printf 'header = "x-spike-token: %s"\n' "$(head -n 1 "$A_SPIKE_TOKEN_FILE")"; }
 a_reads() {  # prefix, orders, products: a mismatch returns 60, 51 or 51 before anything is written
   PRE_A=$(mq "SELECT SUBSTRING(table_name, 1, CHAR_LENGTH(table_name) - 5) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE '%\\_users'") || PRE_A=""
@@ -44,9 +52,13 @@ a_reads() {  # prefix, orders, products: a mismatch returns 60, 51 or 51 before 
   PRODUCTS=$(curl -q -s -o /dev/null -D - -m 120 "$A_URL/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || PRODUCTS=""
   [ "$PRODUCTS" = "$WANT_PRODUCTS" ] || { log "CHECK: published products (Store API) are '$PRODUCTS', not $WANT_PRODUCTS: STOP"; return 51; }
 }
-a_ocv() {  # the versions table: read, install if it is not complete, read back. Sets OCV to "present" or "installed".
+a_ocv() {  # the versions table: read, install if it is not complete, read back. Sets OCV to "present" or "installed", or "none" when A_OCV=0 and there is no table and no trigger.
   local st; OCV=present
   st=$(curl -q -s -f -m 60 -K <(tokhdr) "$A_URL/_ocversions?op=status") || st='{}'
+  if [ "${A_OCV:-}" = 0 ]; then   # a site with no triggers: nothing to install, and a table or a trigger here is a state nobody expected
+    ocv_none "$st" || { log "CHECK: A_OCV=0 but the versions state is not 'no table, no trigger': STOP"; return 52; }
+    OCV=none; return 0
+  fi
   if ! ocv_complete "$st"; then
     curl -q -s -f -m 120 -X POST -K <(tokhdr) "$A_URL/_ocversions?op=install" > /dev/null || { log "CHECK: the versions table install failed"; return 52; }
     st=$(curl -q -s -f -m 60 -K <(tokhdr) "$A_URL/_ocversions?op=status") || st='{}'
@@ -85,7 +97,8 @@ a_write() {  # the record (no secret) and the two creds lines, both 0600
 a_prep() { a_outside_git "$A_PREP_OUT" && a_outside_git "$A_PREP_OUT.creds" && sqlcnf && a_reads && a_ocv && a_build && a_identity && a_write; }
 # END aprep
 if [ "${A_PREP_SOURCE_ONLY:-0}" != 1 ]; then
-  for v in A_MYSQL_ENV A_URL A_SPIKE_TOKEN_FILE A_PREP_OUT; do [ -n "${!v:-}" ] || { log "CHECK: $v is not set"; exit 2; }; done
+  for v in A_MYSQL_ENV A_URL A_SPIKE_TOKEN_FILE A_PREP_OUT A_OCV; do [ -n "${!v:-}" ] || { log "CHECK: $v is not set"; exit 2; }; done
+  case $A_OCV in 0|1) ;; *) log "CHECK: A_OCV is not 0 or 1"; exit 2;; esac
   [ -f tests/plugins/pc_lib.py ] || { log "CHECK: run this from the root of the integration checkout"; exit 2; }
   RT=$(mktemp -d "${TMPDIR:-/tmp}/a-prep.XXXXXX"); chmod 700 "$RT"; trap 'rm -rf "$RT"' EXIT
   a_prep || { prc=$?; log "kind a prep FAILED (exit $prc): nothing is to be handed to the box"; rm -f "$A_PREP_OUT" "$A_PREP_OUT.creds"; exit "$prc"; }

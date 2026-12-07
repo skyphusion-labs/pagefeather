@@ -569,7 +569,10 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("s2 behaviour test: exists", os.path.isfile(s2b), True)
     # bounded and in its own process group (psa1206, #1807): this call had no limit, and the suite it runs shims tar and unzip and runs 20+
     # mutant copies, so a child that outlives it would hold the pipes and stall the step. A timeout here is a failed check.
-    _rc, _so, _se = run_bounded(["bash", s2b], limit=int(os.environ.get("BOX_S2B_LIMIT_S", "2400")))
+    # The default is 3600 s. Measured in CI: on main aa6beb05 (run 47685065880) the suite took 2100 s (19:23:29 to 19:58:29); with the #1827 mutants it
+    # ran 2345 s and the old 2400 s limit killed it (run 47700412372, printed "got [(1, False)]", no FAIL or STAYED line). Each mutant runs the whole suite
+    # on a copy, so every new mutant adds about 80 s. The step has timeout-minutes 100 and the box-test watchdog is 5400 s, so 3600 s still fits.
+    _rc, _so, _se = run_bounded(["bash", s2b], limit=int(os.environ.get("BOX_S2B_LIMIT_S", "3600")))
     class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
     check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
     if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; print the failing lines (cut to 12000 characters)
