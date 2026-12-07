@@ -3,7 +3,8 @@
 # not one leg per email. ORDERS orders (default 50, each queues WooCommerce's deferred order emails, about 100 due
 # woocommerce_send_queued_transactional_email actions), one Cron Trigger, legs every 10 s (CRON_INTERVAL_MS).
 # Pass: every due email ran within MAX_LEGS legs (default 6), every leg stopped for a stated reason or ran out of work,
-# and no leg reset or died. Red on main: one action a leg (#323's bound) needs about 100 legs.
+# and no leg reset or died. Under EXPECT_STOP=budget MAX_LEGS is not a pass bound (#1836: the leg count is runner speed);
+# it only sizes the poll deadline, and the no-wasted-leg check plus the time bounds carry the proof. Red on main: one action a leg (#323's bound) needs about 100 legs.
 # The guards, each watched firing (a leg must stop with that as_stop, and the burst still drains):
 #   EXPECT_STOP=budget STOP_VARS="CRON_AS_BUDGET_MS:1000" MAX_LEGS=20
 #   EXPECT_STOP=heap STOP_VARS="RECYCLE_WASM_MIB:100" ORDERS=20 MAX_LEGS=10: the stop then comes from the recycle line
@@ -85,9 +86,20 @@ L = legs()
 for i, d in enumerate(L):
     print("  leg %d: as_actions %s (emails %d) stop %s pass %s due_after %s legMs %s wasmMib %s" % (i + 1, d.get("as_actions"), emails(d), d.get("as_stop"), d.get("as_pass"), d.get("as_due"), d.get("legMs"), d.get("wasmMib")))
 ran = sum(emails(d) for d in L)
+want_budget = (os.environ.get("EXPECT_STOP") or "") == "budget"
 eleg = [d for d in L if emails(d)]
 check("the burst queued at least %d due emails (first leg saw %s due)" % (ORDERS, first_due), (first_due or 0) >= ORDERS)
-check("every due email ran (%d) within %d legs (%d legs ran emails)" % (ran, MAX_LEGS, len(eleg)), ran >= ORDERS and len(eleg) <= MAX_LEGS and eleg and not emails(L[-1]))
+# #1836: how many legs a burst needs is runner speed (a leg stops at CRON_AS_BUDGET_MS, so a slower runner fits fewer emails
+# in it: 22 and 25 legs measured on hosted runners against a fixed 20). So under EXPECT_STOP=budget the leg COUNT is not a
+# pass bound. What the arm proves instead is runner-independent: every email ran (the poll deadline, 20 s + 12 s a
+# MAX_LEGS, fails an undrained burst), no email leg wasted itself (the "more than one action, or stopped for a stated
+# reason" check below: a one-action leg that stopped for nothing is #323's one-a-leg shape, and fails on any runner), and
+# the time bounds (DRAIN_WITHIN_S, MAX_GAP_S). Other arms (heap, default) stop on the heap, not on time: the count stays a bound.
+drained = ran >= ORDERS and bool(eleg) and not emails(L[-1])
+if want_budget:
+    check("every due email ran (%d) and the burst drained (%d legs ran emails; the leg count is runner speed under a time budget, #1836, not a bound)" % (ran, len(eleg)), drained)
+else:
+    check("every due email ran (%d) within %d legs (%d legs ran emails)" % (ran, MAX_LEGS, len(eleg)), drained and len(eleg) <= MAX_LEGS)
 check("each email leg ran more than one action, or stopped for a stated reason", all(emails(d) > 1 or d.get("as_stop") in ("budget", "heap") or d is eleg[-1] for d in eleg))
 within = os.environ.get("DRAIN_WITHIN_S") or ""
 if within:
