@@ -8,6 +8,8 @@ This page helps you pick a path. It is for you if you want to run a WordPress si
 
 ## Which path is for you
 
+**Recommended: MySQL on PlanetScale** (WfP kind a, or approach A; [Start here: MySQL](start-here-mysql.md)). The built-in database below is for small or simple sites; its limits and the open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
+
 ### One site (built-in database)
 
 You want one site. It can be a WordPress site, or a light WooCommerce storefront. Deploy with `deploy/deploy.sh` on Workers Paid or on Workers Free. Set `VARIANT=b-dosql`.

@@ -7,6 +7,8 @@ We use two names, as on [Start here](start-here.md):
 - **The built-in database option.** The database lives inside Cloudflare. [Start here](start-here.md) installs it.
 - **The MySQL option.** Your site uses a MySQL database on a server outside Cloudflare. It is for a real WooCommerce store. This page installs it.
 
+**Why PlanetScale.** We recommend it for setup (Cloudflare bills it, and the onboarding step makes it) and for redundancy (a primary and 2 replicas, with automatic failover). It is not a speed claim. Put the database in the same region as the Worker's placement. Details and sources: [limits](limits.md#which-tier-and-the-b-dosql-limits).
+
 **What it costs:** Workers Paid, $5 a month, plus your MySQL server, which you pay to its provider ([the database server](cost.md#the-mysql-option-the-database-server)).
 
 ## 1. How do I install it?
