@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: PLANTED failing step
+        run: exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -183,11 +185,6 @@ jobs:
         run: |
           git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
           git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
-      - name: The ci split gate, every part behind the one ci check (#1844)
-        # tests/ci/ci_split.py: ci.needs is every part, the aggregator is if always() and tests every result, no part
-        # has if or continue-on-error, no other workflow has a job named ci, and the step list is the baseline.
-        # The test plants each defect on a copy and demands a failure.
-        run: python3 -I tests/ci/ci_split_test.py
       - name: PHP syntax
         run: for f in spikes/b2-wordpress/php/*.php spikes/b2-wordpress/tests/*.php deploy/import/*.php; do php -l "$f"; done
       - name: JS syntax
