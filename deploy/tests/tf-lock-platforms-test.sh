@@ -15,7 +15,8 @@ ROOTS="deploy/terraform deploy/mysql deploy/wfp/terraform/shared deploy/wfp/terr
 ROOTS="$ROOTS tests/a/terraform tests/a2/terraform tests/do/terraform tests/fixtures/terraform tests/ssh-source tests/wfp/terraform"
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
-command -v terraform >/dev/null 2>&1 || { echo "SKIP: no terraform on PATH (this is not a pass)"; exit 0; }
+# Under CI (GitHub sets CI=true) a missing terraform is a failure: each ci part installs it, and a SKIP exits 0 (#1844).
+command -v terraform >/dev/null 2>&1 || { [ -z "${CI:-}" ] || { echo "FAIL: no terraform on PATH under CI"; exit 1; }; echo "SKIP: no terraform on PATH (this is not a pass)"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 args=""; for p in $PLATFORMS; do args="$args -platform=$p"; done
 for r in $ROOTS; do

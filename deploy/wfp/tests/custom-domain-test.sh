@@ -89,6 +89,9 @@ if command -v terraform >/dev/null 2>&1; then
 	else
 		ok "terraform validate (site)" 0; sed 's/^/    /' "$T/tf.log"
 	fi
+elif [ -n "${CI:-}" ]; then
+	# Under CI (GitHub sets CI=true) a missing terraform is a failure, not a SKIP: each ci part installs it (#1844).
+	ok "terraform validate (site): terraform is on PATH under CI" 0
 else
 	echo "SKIP terraform validate (no terraform on PATH; run locally)"
 fi

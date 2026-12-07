@@ -35,6 +35,9 @@ if command -v terraform >/dev/null 2>&1; then
   after=$(dirty)
   check "no untracked or modified file in the root after init" "$([ -z "$after" ] && echo 1 || echo 0)"
   [ -z "$after" ] || printf '%s\n' "$after" | sed 's/^/   /'
+elif [ -n "${CI:-}" ]; then
+  # Under CI (GitHub sets CI=true) a missing terraform is a failure, not a SKIP: each ci part installs it (#1844).
+  check "terraform is on PATH under CI" 0
 else
   echo "SKIP terraform init: no terraform on PATH (step 1 still ran)"
 fi
