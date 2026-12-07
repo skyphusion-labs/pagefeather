@@ -103,6 +103,12 @@ The engine code on this path was the same in both suite windows, and they gave 5
 | A smaller boot file set (#1253) | closed: the file set is what WordPress and WooCommerce include; the engine already holds only what PHP opens |
 | OPcache 48 MiB on a store (E6) | queued: the last lever (Conrad, 2026-11-22). Its bars are on #1022 |
 
+**Client told against database read, on v0.2.0 (2026-11-28).** `tests/load/readback_rounds.py` (new): 10 rounds, each with 4 logged-in editors in parallel doing `post-new.php`, a REST draft save and a REST update (12 steps a round). After each round it exports the object's own SQLite (`/_dbexport`) and looks for every marker the client was told about. A step the client was told succeeded and that is absent is a LOST WRITE. Build `6106f93805ae-e187d5fa1-wooprimed`, throwaway b-dosql site with WooCommerce active and the pinned sample store, workers.dev, Paid account.
+- **Lost writes:** 0 in runs 4 to 8 (5 runs, 50 rounds, 600 steps). Run 3 was 0 in 9 rounds (round 10's export failed before the harness retried). Run 2 had one round with 4 `post-new.php` steps that showed no auto-draft row; its export was not kept, so that round is **unresolved, not zero**. Run 1 is void (no check for a cut-off export).
+- **The reset still happens, honestly:** run 6, round 7: 2 saves answered 500 with `x-isolate-reset: memory` and `x-write-loss`. Both are absent from the database (the client was told they failed). Largest `x-wasm-mib` in any run: 110.
+- **Read this as:** a light workload (4 editors, one site, no WooCommerce suite) on a fresh isolate. It does not clear the limit. The wc suite and the 4-editor load in the table above still show the deaths.
+- **`/_dbexport` itself fails under this load:** it answered `{"error":"Network connection lost."}` instead of the end line. Runs 6 to 8: 3 of 36 attempts (8.3%). Runs 4 and 5: 1 each (attempts not counted); run 3: 1. The harness retries; it never counts a cut-off export as a read.
+
 E6 is the last lever on this path. After it, b-dosql keeps WooCommerce for a light storefront, and the work moves to the Hyperdrive tiers.
 
 ### WooCommerce on the built-in database: the measured write-load windows (#1572, #1593, #1632)
