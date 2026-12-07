@@ -345,6 +345,8 @@ lg, rc, R = run_ud(late_ud(job="set -e; : > /root/out/summary.txt\n"))
 check("M6 (late): a job that exits 0 with an EMPTY required output ends FAILED", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
 lg, rc, R = run_ud(late_ud(job="true\n"))
 check("M6 (late): a job that leaves the required output ABSENT ends FAILED", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
+_bl = open(R + "/root/box.log").read() if os.path.exists(R + "/root/box.log") else ""
+check("#1852: the log names the job script's own rc before the missing-output override (rc 0 becomes 1)", "job script rc 0, final rc 1" in _bl, True)
 lg, rc, R = run_ud(late_ud(job="false\n"))
 check("M6 (late): a job that exits 1 ends FAILED", ("PUT FAILED" in lg, "PUT done" in lg), (True, False))
 # R3: out.tgz-style required output plus an OPTIONAL one (name?). A clean job that writes no STOP.txt ends done; one that writes it ships it.
@@ -595,6 +597,7 @@ MUTANTS = (
      '    except ZeroDivisionError:\n        pass\n    if not _skip_delete_for_test:\n        out["delete"] = st.delete(k)\n    out["head_after"] = st.head(k)'),
     ("M-destroy-creds", "destroy does not delete the creds object", "            st.delete(creds_key)", "            pass"),
     ("M-required", "a missing or empty required output is not checked", "[ -s \"/root/out/$f\" ] ||", "true ||"),
+    ("M-jrc", "the job script's own rc is not named in the log (#1852)", 'echo "job script rc $jrc, final rc $rc"', 'echo "job rc $rc"'),
     ("M-optional", "an optional output (name?) is treated as required", 'return [n for n in names if not n.endswith("?")], ', 'return names, '),
     ("M-opt-names", "an optional output gets no PUT url", 'for n in outs + opt_outs]', 'for n in outs]'),
     ("M-opt-fetch", "fetch skips the optional outputs", 'for x in sum(split_outputs(os.environ.get("BOX_OUTPUTS", "")), [])]', 'for x in split_outputs(os.environ.get("BOX_OUTPUTS", ""))[0]]'),
