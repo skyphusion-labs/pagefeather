@@ -672,14 +672,44 @@ zip_check() {
 }
 # END zipcheck
 OLDEOF
-mutant() {  # mutant <name> <script> <old> <new>   (old = "--block:<name>" replaces a whole marked block with <new>, a file)
-  local n=$1 f=$2 o=$3 w=$4 m="$T/m-$1"
+# The mutants run in PARALLEL (#1842): each one is a background worker with its OWN temp dir (a copy of the fixtures made above, then its
+# own mutant copy of the scripts), so no two workers share a path. At most S2_JOBS run at once (default: the CPU count). A worker writes
+# its verdict to a file; mutant_flush prints them in the order the mutants are listed here, so the output is stable, and a worker that
+# died without a verdict is a FAIL. mutant() only queues; nothing else in this file reads a mutant result.
+NJ=${S2_JOBS:-$( (nproc || getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu) 2>/dev/null | head -1)}
+case $NJ in ''|*[!0-9]*|0) NJ=2 ;; esac
+RES="$T/res"; mkdir -p "$RES"; midx=0; mdone=0; mpid=()
+mutant_work() {  # mutant_work <name> <script> <old> <new> <idx>   (old = "--block:<name>" replaces a whole marked block with <new>, a file)
+  local n=$1 f=$2 o=$3 w=$4 id=$5 x kind msg
+  local T2="$T/mw-$id"; mkdir -p "$T2"
+  for x in "$T"/*; do case ${x##*/} in res|mw-*) ;; *) cp -R "$x" "$T2/" ;; esac; done
+  T=$T2   # this worker's own temp dir: the suite below reads $T
+  local m="$T/m-$n"
   rm -rf "$m"; cp -R "$D" "$m"
-  if [ "${o#--block:}" != "$o" ]; then python3 -I "$T/mut.py" --block "$m/$f" "${o#--block:}" "$w" || { bad "mutant $n did not load"; return; }
-  else python3 -I "$T/mut.py" "$m/$f" "$o" "$w" > "$T/mut.out" || { bad "mutant $n: $(cat "$T/mut.out")"; return; }; fi
-  cmp -s "$D/$f" "$m/$f" && { bad "mutant $n: the file did not change"; return; }
-  local res; res=$(suite "$m")
-  if [ -n "$res" ]; then ok "mutant $n goes RED ($(printf '%s\n' "$res" | head -1 | cut -c1-110))"; else bad "mutant $n STAYED GREEN"; fi
+  if [ "${o#--block:}" != "$o" ]; then python3 -I "$T/mut.py" --block "$m/$f" "${o#--block:}" "$w" || { kind=bad; msg="mutant $n did not load"; }
+  else python3 -I "$T/mut.py" "$m/$f" "$o" "$w" > "$T/mut.out" || { kind=bad; msg="mutant $n: $(cat "$T/mut.out")"; }; fi
+  if [ -z "${kind:-}" ] && cmp -s "$D/$f" "$m/$f"; then kind=bad; msg="mutant $n: the file did not change"; fi
+  if [ -z "${kind:-}" ]; then
+    local res; res=$(suite "$m")
+    if [ -n "$res" ]; then kind=ok; msg="mutant $n goes RED ($(printf '%s\n' "$res" | head -1 | cut -c1-110))"; else kind=bad; msg="mutant $n STAYED GREEN"; fi
+  fi
+  printf '%s\n%s\n' "$kind" "$msg" > "$RES/$id.tmp" && mv "$RES/$id.tmp" "$RES/$id"
+  rm -rf "$T2"
+}
+mutant() {  # queue one mutant; at most NJ workers run at once (oldest first, so this works in bash 3.2 too)
+  midx=$((midx + 1))
+  mutant_work "$@" "$midx" > /dev/null 2>&1 &
+  mpid[$midx]=$!
+  if [ $((midx - mdone)) -ge "$NJ" ]; then mdone=$((mdone + 1)); wait "${mpid[$mdone]}" 2> /dev/null; fi
+}
+mutant_flush() {  # wait for every worker, then report each mutant in listed order
+  local i kind msg
+  for i in $(seq 1 "$midx"); do wait "${mpid[$i]}" 2> /dev/null; done
+  for i in $(seq 1 "$midx"); do
+    if [ -s "$RES/$i" ]; then kind=$(sed -n 1p "$RES/$i"); msg=$(sed 1d "$RES/$i"); else kind=bad; msg="mutant #$i produced no verdict (its worker died)"; fi
+    if [ "$kind" = ok ]; then ok "$msg"; else bad "$msg"; fi
+  done
+  echo "  (ran $midx mutants, at most $NJ at a time)"
 }
 J=pc1202-s2-job.sh; U=pc1202-s2-untrusted.sh
 mutant B4-old-pipe-lines   $J --block:tgzcheck "$T/old-tgz.sh"
@@ -858,5 +888,6 @@ mutant CK-not-logged            $J $'# END clocklog\nclocklog\n' $'# END clocklo
 mutant CK-ss-not-logged         $J 'if command -v ss > /dev/null 2>&1; then log "clock: ss -lun:' 'if false; then log "clock: ss -lun:'
 mutant CK-chrony-not-installed  pc1202-s2-prep.sh 'apt-get install -yq git chrony ' 'apt-get install -yq git '
 
+mutant_flush
 echo "$fails failing check(s)"
 exit $((fails > 0))
