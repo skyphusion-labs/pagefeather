@@ -166,6 +166,8 @@ async function provisionNamespaceSite(ctx, cfg) {
     // pagefeather#1782: fields the caller wants in the FIRST write (the store's database and placement), so no
     // later read-modify-write is needed.
     ...(cfg.entryFields || {}),
+    // #1480: record the region an approach A site was placed in, so `site update` can fall back to it.
+    ...(cfg.kind === 'a' && cfg.placement && typeof cfg.placement.region === 'string' ? { placementRegion: cfg.placement.region } : {}),
     ...(cfg.demo ? { demo: true, expiresAt: cfg.expiresAt, name: cfg.name, mediaBucket: cfg.buckets.media, saasZoneId: cfg.saasZoneId } : {}),
   };
   // Routing FIRST: write the site-map entry so the dispatcher can route by Host,

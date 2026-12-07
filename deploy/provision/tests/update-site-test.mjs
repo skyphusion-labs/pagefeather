@@ -61,6 +61,7 @@ function account({ entry = ENTRY, script = true, bindings = LIVE, bindingsStatus
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
       if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => st.entry } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
       if (m === 'DELETE') { st.entry = null; return okJ({}); }
+      if (m === 'PUT') { st.entry = init.body; return okJ({}); }
     }
     if (/\/dispatch\/namespaces\/NS\/scripts\/site-acme\/bindings$/.test(p) && m === 'GET') {
       if (bindingsStatus !== 200) return res(bindingsStatus, { success: false, errors: [{ code: 10000, message: 'stand-in failure' }] });
@@ -408,6 +409,33 @@ async function metaOf(uploaded) {
   catch (e) { good = e; }
   ok('update: --compat-date must be YYYY-MM-DD',
     bad !== null && /YYYY-MM-DD/.test(bad.message) && good && good.compatDate === '2025-11-02' && !(good instanceof Error));
+}
+
+// #1480: update writes back the placement it used, only for kind a, and only when it differs.
+{
+  const dir = compatBundle();
+  const A = account({ entry: { script: 'site-acme', kind: 'a', placementRegion: 'azure:westus2' } });
+  let threw = null;
+  try { await updateCommand(A.ctx, parseArgs(['update', 'acme', '--placement', 'aws:us-east-1']), { ...ENV, A_BUNDLE_DIR: dir }, { out: () => {} }); }
+  catch (e) { threw = e; }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+  const e1 = A.st.entry ? JSON.parse(A.st.entry) : null;
+  ok('#1480 update kind a: the placement used is written back to the entry', threw === null && e1 && e1.placementRegion === 'aws:us-east-1' && e1.script === 'site-acme' && e1.kind === 'a');
+}
+{
+  const dir = compatBundle();
+  const A = account({ entry: { script: 'site-acme', kind: 'a', placementRegion: 'azure:westus2' } });
+  try { await updateCommand(A.ctx, parseArgs(['update', 'acme']), { ...ENV, A_BUNDLE_DIR: dir }, { out: () => {} }); }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+  ok('#1480 update kind a: the fallback region is used and the entry is not rewritten', !A.calls.some((c) => /^PUT .*\/storage\/kv\/namespaces\/MAP\/values\//.test(c)));
+}
+{
+  const dir = compatBundle();
+  const A = account({ entry: { script: 'site-acme', kind: 'a' } });
+  try { await updateCommand(A.ctx, parseArgs(['update', 'acme', '--placement', 'azure:westus2']), { ...ENV, A_BUNDLE_DIR: dir }, { out: () => {} }); }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+  const e2 = A.st.entry ? JSON.parse(A.st.entry) : null;
+  ok('#1480 update kind a: an entry with no recorded region gets one', e2 && e2.placementRegion === 'azure:westus2');
 }
 
 console.log(fails + ' failing');
