@@ -853,7 +853,8 @@ mutant DG-no-other-fail     $J "[ \"\$(grep -c '^FAIL' \"\$l\")\" = \"\$n\" ] ||
 mutant DG-no-operator-pass  $J "grep -Eq '^PASS  operator GET /: ' \"\$l\" || return 1" ':'
 mutant DG-no-rollback-ban   $J "if grep -Eq 'ROLLING BACK|REFUSED|did NOT read back|did not record|did not return to|NOT re-deployed|ROLLBACK LEFT' \"\$l\"; then return 1; fi" ':'
 mutant DG-no-count-read     $J "[ -n \"\$n\" ] && [ \"\$n\" -ge 1 ] || return 1" ':'
-mutant B1-dfo-no-upload       $J 'grep -Eq "${p}upload build " "$l" || return 1' 'true'
+mutant B1-dfo-no-upload       $J 'grep -Eq "${p}upload build " "$l" || return 1
+  grep -Eq "${p}ROLLING BACK' 'grep -Eq "${p}ROLLING BACK'
 mutant B1-dfo-no-rollback     $J 'grep -Eq "${p}ROLLING BACK (the code )?to " "$l" || return 1' 'true'
 mutant B4-dfo-kind-a-only     $J 'ROLLING BACK (the code )?to ' 'ROLLING BACK the code to '
 mutant B1-dfo-no-redeploy     $J 'grep -Eq "${p}re-deployed " "$l" || return 1' 'true'
