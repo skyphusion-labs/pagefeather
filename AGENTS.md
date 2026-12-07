@@ -57,6 +57,12 @@ A fix starts with a red test. Run the test command from that file. See it fail. 
 
 One pull request is for one issue.
 
+Do not rebase or update an approved pull request only to catch up with main. The merge queue tests the merge onto the current main. A rebase or an update discards the approval at head, and that costs a new review and a full CI run. Rebase only for a real conflict, or when a required check never ran on the old head.
+
+A test asserts the direct effect of a switch, not a change in memory. Assert what the switch does, for example a count of what it skips or registers. Print peaks as measurements; do not use them as pass bars. Show a mutant that disables the switch and turns the test red.
+
+At sprint close, every pull request the sprint opened is merged or closed. Name anything left open on the epic, with its owner and the reason.
+
 The pull request flow is in [CONTRIBUTING.md](CONTRIBUTING.md). Read [Changing the base branch](CONTRIBUTING.md#changing-the-base-branch) before you change the base branch of a pull request.
 
 ## Safety
