@@ -508,6 +508,8 @@ async function entryStillThere(ctx, env, { kvId, hostname }) {
 // site remove <name> [--delete-data] [--no-entry] (#782): a SaaS-zone site, through the one removal
 // (provision.mjs removeNamespaceSite) that the demo reaper and the one-click undo also use. A dry run unless
 // --delete-data. After a real removal it reads back the entry and the script, and fails if either is still there.
+// #1484: the exit code of a removal that finished every part but one it could not delete (a Vectorize index; it holds content).
+export const REMOVE_PARTIAL_EXIT = 3;
 export async function removeCommand(ctx, parsed, env, { out = console.log } = {}) {
   if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw new Error('site remove: set WFP_KV_ID and WFP_NAMESPACE');
   const hostname = siteHostname(parsed.name, env);
@@ -529,7 +531,8 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
   }
   const r = await removeNamespaceSite(ctx, { ns, kvId, hostname, name: parsed.name, entry, saasZoneId: env.WFP_SAAS_ZONE_ID, deleteData: parsed.deleteData, withEntry: !!entry || keyMayExist });
   out(`site remove ${parsed.name} (${hostname}):`);
-  for (const x of r.plan) out(`  ${r.dryRun ? 'would delete' : 'deleted or absent'}: ${x.part} (${x.what})`);
+  const notDeleted = new Set((r.leftBehind || []).map((x) => x.part));
+  for (const x of r.plan) out(`  ${r.dryRun ? 'would delete' : (notDeleted.has(x.part) ? 'NOT deleted' : 'deleted or absent')}: ${x.part} (${x.what})`);
   out(`  ${r.dataLoss}`);
   if (r.dryRun) {
     // Stop before the first data-losing step. The dry run deletes nothing (the
@@ -547,6 +550,13 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
   if (await scriptExists(ctx, { name: script, ns })) still.push(`the site code ${script}`);
   if (still.length) throw new Error(`site remove: ${still.join(' and ')} is still present after its delete; rerun site remove ${parsed.name} --delete-data`);
   out('  checked: the registry entry and the site code are gone');
+  if ((r.leftBehind || []).length) {
+    for (const x of r.leftBehind) out(`  LEFT BEHIND: ${x.part} (${x.what}): ${x.why}`);
+    const cmds = r.leftBehind.filter((x) => x.part === 'search index').map((x) => `deploy/wr vectorize delete ${x.what} --force`);
+    const e = new Error(`site remove ${parsed.name}: PARTIAL. Every other part is gone, but ${r.leftBehind.map((x) => `${x.part} ${x.what}`).join(', ')} may still be there (the token cannot tell whether it existed) and would hold the site's content. An operator with Vectorize write scope finishes it with: CLOUDFLARE_ACCOUNT_ID=<id> CLOUDFLARE_API_TOKEN=<token with Vectorize write> ${cmds.join(' && ')}`);
+    e.exitCode = REMOVE_PARTIAL_EXIT;
+    throw e;
+  }
   return { ...r, checked: true };
 }
 
@@ -814,5 +824,5 @@ async function main() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main().catch((e) => { console.error('error:', e.message); process.exit(1); });
+  main().catch((e) => { console.error('error:', e.message); process.exit(e.exitCode || 1); });
 }

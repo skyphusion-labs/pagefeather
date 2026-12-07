@@ -5,6 +5,7 @@
 // Run: node deploy/provision/tests/remove-site-test.mjs
 import { removeNamespaceSite } from '../provision.mjs';
 import { parseArgs, removeCommand } from '../cli.mjs';
+import { spawnSync } from 'node:child_process';
 
 let fails = 0;
 function ok(label, cond) { console.log((cond ? 'PASS ' : 'FAIL ') + label); if (!cond) fails++; }
@@ -128,7 +129,7 @@ ok('cli: remove refuses an unknown flag', throws(() => parseArgs(['remove', 'acm
 // A stateful stand-in: the entry and the script exist until deleted. sticky makes the entry DELETE a no-op.
 // hideGets: the first N GETs of a listed key answer 404 (a fresh key, edge-cached absent). staleGets: after the DELETE, the next N
 // GETs still answer the old value (edge-cached present). The key LIST always tells the truth (#1481).
-function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, body = { script: 'site-acme', kind: 'wp' } } = {}) {
+function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, vectorize = null, body = { script: 'site-acme', kind: 'wp' } } = {}) {
   const st = { entry, script: true, hide: hideGets, stale: 0 }; const calls = [];
   const fetchImpl = async (url, init) => {
     const p = url.split('/client/v4')[1]; const m = init.method; calls.push(`${m} ${p}`);
@@ -143,6 +144,7 @@ function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, body 
       if (m === 'GET') return st.script ? okJ({ script: { id: 'site-acme' } }) : res(404, { success: false, errors: [{ code: 10007, message: 'not found' }] });
       if (m === 'DELETE') { st.script = false; return okJ({}); }
     }
+    if (m === 'DELETE' && /\/vectorize\/v2\/indexes\//.test(p) && vectorize) return res(vectorize.status, { success: false, errors: [{ code: vectorize.code, message: 'stand-in' }] });
     if (m === 'GET' && /\?/.test(p)) return okJ([]);
     if (m === 'GET' && /\/objects/.test(p)) return res(404, { success: false, errors: [] });
     if (m === 'DELETE') return res(404, { success: false, errors: [] });
@@ -222,6 +224,41 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
   const L = live({ hideGets: 400, body }); let threw = null;
   try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 B1 an entry that never shows while the site code is there is refused, naming the custom hostname, nothing deleted', threw !== null && /custom hostname/.test(threw.message) && /Nothing was changed/.test(threw.message) && !L.calls.some((c) => c.startsWith('DELETE')));
+}
+// #1484: the restricted provisioning token has no Vectorize scope (Cloudflare 10000, an authentication error). The removal
+// finishes every other part, then exits with the PARTIAL code (3), names the index and prints the command that finishes it.
+// An index holds site content, so a removal that left it must never read as done.
+{
+  const L = live({ vectorize: { status: 403, code: 10000 } });
+  let threw = null; let r = null; const lines = [];
+  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
+  ok('#1484 a 10000 on the Vectorize delete ends the removal as PARTIAL (exit code 3), not success', threw !== null && threw.exitCode === 3 && r === null);
+  ok('#1484 ... after every other part is gone (code, entry)', L.st.script === false && L.st.entry === false);
+  ok('#1484 ... naming the index and the command that finishes it', threw !== null && /wp-wfp-acme-search/.test(threw.message) && /vectorize delete wp-wfp-acme-search/.test(threw.message) && /PARTIAL/.test(threw.message));
+  ok('#1484 ... and the index is never printed as deleted', !lines.some((x) => /deleted or absent: search index/.test(x)) && lines.some((x) => /NOT deleted: search index \(wp-wfp-acme-search\)/.test(x)));
+  ok('#1484 the steps after Vectorize still ran (the entry key is deleted)', L.calls.some((c) => c.startsWith('DELETE /accounts/ACCT/storage/kv/namespaces/MAP/values/acme')));
+}
+{
+  const L = live({ vectorize: { status: 500, code: 10001 } });
+  let threw = null;
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  ok('#1484 any other Vectorize error still stops the removal as an ordinary failure (exit code 1)', threw !== null && /deleteVectorizeIndex/.test(threw.message) && threw.exitCode !== 3);
+}
+{
+  const L = live();
+  let threw = null; let r = null;
+  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  ok('#1484 a removal with nothing left behind still returns normally', threw === null && r && r.checked === true && (r.leftBehind || []).length === 0);
+}
+// ernst B3: the exit code is a process property. Run the CLI as a process against the stand-in (tests/stub-cf-fetch.mjs) and read $?.
+{
+  const run = (mode) => spawnSync(process.execPath, ['--import', new URL('./stub-cf-fetch.mjs', import.meta.url).pathname, new URL('../cli.mjs', import.meta.url).pathname, 'remove', 'acme', '--delete-data'], {
+    encoding: 'utf8', env: { PATH: process.env.PATH, STUB_VECTORIZE: mode, CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef', CLOUDFLARE_API_TOKEN: 'tok', WFP_KV_ID: '0123456789abcdef0123456789abcdef', WFP_NAMESPACE: 'NS', WFP_SAAS_ZONE_ID: '0123456789abcdef0123456789abcdef', WP_HOSTNAME: 'acme.skyphusionwp.dev', PF_KV_WAIT_MS: '0' },
+  });
+  const a = run('denied'), b = run('ok'), c = run('fail');
+  ok('#1484 B3 the process exits 3 when the Vectorize index is left behind, and says PARTIAL', a.status === 3 && /PARTIAL/.test(a.stderr));
+  ok('#1484 B3 the process exits 0 when every part is deleted', b.status === 0);
+  ok('#1484 B3 the process exits 1 on any other failure', c.status === 1 && !/PARTIAL/.test(c.stderr));
 }
 console.log(fails + ' failing');
 process.exit(fails ? 1 : 0);

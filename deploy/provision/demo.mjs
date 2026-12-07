@@ -54,6 +54,8 @@ export async function teardownDemoSite(ctx, env, hostname, entry) {
   return {
     hostname, script: did('site code and database'), bucket: did('media bucket'), kvNamespace: did('object cache'),
     queues: did('email queues'), dns: did('DNS record'), kv: did('site entry'),
+    // #1484: a part the token could not delete (the search index). The entry is already gone, so the next run cannot retry it.
+    leftBehind: r.leftBehind || [],
   };
 }
 
@@ -64,8 +66,12 @@ export async function reapExpiredDemos(env, now = Date.now()) {
   for (const hostname of hosts) {
     const entry = await readSite(ctx, { kvId: env.WFP_KV_ID, hostname });
     if (!entry || !entry.demo || typeof entry.expiresAt !== 'number' || entry.expiresAt > now) continue;
-    try { reaped.push(await teardownDemoSite(ctx, env, hostname, entry)); }
-    catch (e) { failed.push({ hostname, error: e.message }); }
+    try {
+      const t = await teardownDemoSite(ctx, env, hostname, entry);
+      // A site that left a resource behind is not reaped: it is counted failed (PARTIAL) and names what stays, so it is not silent.
+      if (t.leftBehind.length) failed.push({ hostname, partial: true, error: `PARTIAL: ${t.leftBehind.map((x) => `${x.part} ${x.what} (${x.why})`).join('; ')}` });
+      else reaped.push(t);
+    } catch (e) { failed.push({ hostname, error: e.message }); }
   }
   return { reaped: reaped.length, failed: failed.length, details: { reaped, failed } };
 }
