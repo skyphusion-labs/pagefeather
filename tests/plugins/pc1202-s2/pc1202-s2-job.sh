@@ -27,6 +27,35 @@ APP=$PFD/spikes/b2-wordpress
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; : > "$RT/vals.extra"; chmod 600 "$RT/vals.extra"; : > "$RT/vals.classes"; chmod 600 "$RT/vals.classes"
 exec >> "$RAW" 2>&1
 log() { echo "$(date -u +%FT%TZ) $*"; }
+# BEGIN stoptrap
+# #1852: an exit before the finalize trap, or a set -e death inside finalize, shipped nothing, so the cause was invisible (box.log holds nothing of this job). Only SOURCE TEXT and exit
+# codes leave the box here: BASH_COMMAND is the command as written (a variable is named, never expanded), non-printable characters become ?, and the line is cut to 300 characters.
+# No job-log line is shipped (its tail can carry untrusted tar entry text and values). The ERR trap RECORDS the last failing command to a root-owned file under $RT. Before finalize the
+# EXIT trap writes STOP.txt, only for a non-zero exit with no STOP.txt yet, so a failure that a caller handled (|| list, if) can never put a stray STOP.txt in a good run. Inside finalize
+# (an EXIT trap cannot set a second EXIT trap, so there is none) the ERR trap writes it at once: there a failure that fires ERR is a death.
+set -E
+STOP_PHASE=main; FSTEP=start; ERRREC=$RT/err.last
+stop_write() {  # stop_write <rc> [fallback text]: STOP.txt from the last recorded failure when its rc is this rc, else the fallback; never over an existing STOP.txt
+  local rc=$1 erc eline ecmd note
+  [ ! -e "$OUT/STOP.txt" ] || return 0
+  if IFS=$'\t' read -r erc eline ecmd < "$ERRREC" 2> /dev/null && [ "$erc" = "$rc" ]; then note="rc $rc at line $eline: $ecmd"; else note=${2:-"exit $rc"}; fi
+  note=$(printf %s "$note" | LC_ALL=C tr -c '[:print:]' '?' | cut -c1-300)
+  printf 'STOPPED: %s\n' "$note" > "$OUT/STOP.txt" 2> /dev/null || true
+}
+err_rec() {  # err_rec <rc> <line> <command text>
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" > "$ERRREC" 2> /dev/null || true
+  # inside finalize (itself an EXIT trap) bash leaves BASH_COMMAND and LINENO at the command that started the trap, so the record is dropped and the step label FSTEP (a constant) is named
+  if [ "$STOP_PHASE" = finalize ]; then : > "$ERRREC" 2> /dev/null || true; stop_write "$1" "exit $1 in finalize step ${FSTEP:-start}"; fi
+}
+trap 'err_rec "$?" "$LINENO" "$BASH_COMMAND"' ERR
+stop_on_exit() {
+  local rc=$?
+  trap - EXIT ERR
+  if [ "$rc" != 0 ]; then stop_write "$rc" "exit $rc before finalize"; fi
+  exit "$rc"
+}
+trap stop_on_exit EXIT
+# END stoptrap
 TIER=$(cat /root/tier 2> /dev/null) || TIER=""; case $TIER in a|b) ;; *) echo "no tier (the prep writes /root/tier)"; exit 9;; esac
 # BEGIN ainputs
 # #1820: what the tier a site IS is an input the prep wrote (root-owned, like /root/tier), never a constant in this file: the database region the Worker is placed in
@@ -129,17 +158,18 @@ tf_final() { tf_secrets "$1" || [ "$1" != "$SITE" ]; }   # tf_final <site>: 1 wh
 # ---- finalize: the shape of tests/conformance/box-job.sh (RV-1629 lessons): remove the sites, mask by value, scan with a control, tar, scan the tar, ship the EXTRACTED copy
 finalize() {
   local rc=$? s stop="" vf=$RT/vals.txt x="" n
-  trap - EXIT; log "finalize start (job rc $rc)"
-  for s in $SITE_A $ADDED; do tf_final "$s" || { log "CHECK: the terraform secrets of $s cannot all be read: STOP"; stop="the terraform secrets of $s could not all be read (they would be missing from the mask)"; }; done
-  for s in $ADDED; do ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$s" ) > "$O/remove-$s.log" 2>&1 || { log "SITE $s STILL UP"; stop="site $s still up (remove failed)"; rc=${rc:-21}; [ $rc != 0 ] || rc=21; }; done
-  cp "$RAW" "$O/job.log"
+  trap - EXIT; STOP_PHASE=finalize; log "finalize start (job rc $rc)"   # #1852: from here the ERR trap ships STOP.txt for a set -e death
+  FSTEP=tf_read; for s in $SITE_A $ADDED; do tf_final "$s" || { log "CHECK: the terraform secrets of $s cannot all be read: STOP"; stop="the terraform secrets of $s could not all be read (they would be missing from the mask)"; }; done
+  FSTEP=site_remove; for s in $ADDED; do ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$s" ) > "$O/remove-$s.log" 2>&1 || { log "SITE $s STILL UP"; stop="site $s still up (remove failed)"; rc=${rc:-21}; [ $rc != 0 ] || rc=21; }; done
+  FSTEP=copy_log; cp "$RAW" "$O/job.log"
+  FSTEP=gather
   python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,AWS_SECRET_ACCESS_KEY,PC_LOG_TOKEN,PC_ADMIN_PASSWORD_A --env-file "$RT/creds.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="${stop:-could not gather the secret values}"
-  [ -n "$stop" ] || { python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"; }
-  [ -n "$stop" ] || { python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed"; }
-  [ -n "$stop" ] || { tar -czf "$RT/out.tgz.tmp" -C "$O" . || stop="tar failed"; }
-  if [ -z "$stop" ]; then x=$(mktemp -d "$RT/tarcheck.XXXXXX"); tar -xzf "$RT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 || stop="the scan of the tar contents failed"; fi
-  if [ -n "$stop" ]; then find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$RT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"; printf 'STOPPED: %s\n' "$stop" > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
-  for f in "$x"/*; do [ -f "$f" ] && [ ! -L "$f" ] && mv "$f" "$OUT/"; done; rm -rf "$x"; find "$O" -mindepth 1 -delete
+  FSTEP=redact; [ -n "$stop" ] || { python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"; }
+  FSTEP=scan; [ -n "$stop" ] || { python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed"; }
+  FSTEP=tar; [ -n "$stop" ] || { tar -czf "$RT/out.tgz.tmp" -C "$O" . || stop="tar failed"; }
+  FSTEP=tar_scan; if [ -z "$stop" ]; then x=$(mktemp -d "$RT/tarcheck.XXXXXX"); tar -xzf "$RT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 || stop="the scan of the tar contents failed"; fi
+  FSTEP=stop_write; if [ -n "$stop" ]; then find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$RT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"; printf 'STOPPED: %s\n' "$stop" > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
+  FSTEP=ship; for f in "$x"/*; do [ -f "$f" ] && [ ! -L "$f" ] && mv "$f" "$OUT/"; done; rm -rf "$x"; find "$O" -mindepth 1 -delete
   mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; log "finalize ok"; exit "$rc"
 }
 trap finalize EXIT

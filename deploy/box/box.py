@@ -119,10 +119,10 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         "REQ=( %s )" % req,
         # finish <rc>: ONE exit path. The creds file is removed, every output is shipped, a required output that is absent or empty
         # turns rc into 1 (pc1202 M6), and the terminal marker is written.
-        'finish() { local rc=$1 f; rm -f /root/creds.env /root/creds.env.part /root/get.cfg',
+        'finish() { local rc=$1 jrc=$1 f; rm -f /root/creds.env /root/creds.env.part /root/get.cfg',
         '  for f in /root/out/*; do [ -f "$f" ] && put "$f" "out/$(basename "$f")"; done',
         '  for f in "${REQ[@]}"; do [ -s "/root/out/$f" ] || { echo "required output missing or empty: $f"; rc=1; }; done',
-        '  echo "job rc $rc"; put /root/box.log box.log; [ "$rc" = 0 ] && mark done || mark FAILED; exit "$rc"; }',
+        '  echo "job script rc $jrc, final rc $rc"; put /root/box.log box.log; [ "$rc" = 0 ] && mark done || mark FAILED; exit "$rc"; }',
         # M7 (ernst RV2 M7): after the untrusted phase root closes every way pfjob could run again, then READS BACK that none is left.
         # reap: lock the account, deny cron and at, drop its crontab and at jobs, end its systemd user manager and lingering, REJECT all its
         # traffic, kill every process (real uid and effective uid).
