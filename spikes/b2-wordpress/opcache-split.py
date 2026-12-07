@@ -25,14 +25,18 @@ PREFIX = '/internal/shared/opcache/'
 
 
 def engine_is_lazy():
-    """True when the engine the build runs on carries pf-lazy-bodies.patch: its status key is compiled in only then (the
-    marker tests/lazy-bodies.test.mjs reads). ENGINE_WASM names another engine, as it does for the tests."""
-    wasm = os.environ.get('ENGINE_WASM') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vendor', 'php_8_3.wasm')
+    """True when the engine the Worker bundles carries pf-lazy-bodies.patch: its status key is compiled in only then (the
+    marker tests/lazy-bodies.test.mjs reads). It reads vendor/php_8_3.wasm, the file index.js imports: prepare.sh writes that
+    file from PF_ENGINE_WASM (or the npm engine), so the build-time read and the runtime engine are one file. A file that
+    cannot be read stops the split: guessing "eager" would let index.js drop boot files a lazy engine still needs (#1556),
+    with no signal. PF_SPLIT_ENGINE_WASM names another file, for tests/opcache-split-test.py only."""
+    wasm = os.environ.get('PF_SPLIT_ENGINE_WASM') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vendor', 'php_8_3.wasm')
     try:
         with open(wasm, 'rb') as f:
             return b'pagefeather_lazy_bodies' in f.read()
-    except OSError:
-        return False
+    except OSError as e:
+        sys.exit('opcache-split: cannot read the engine %s (%s): without it the split cannot tell whether the engine loads '
+                 'bodies lazily, and a wrong guess drops boot files it needs. Run prepare.sh first.' % (wasm, e.strerror))
 
 
 def main():
