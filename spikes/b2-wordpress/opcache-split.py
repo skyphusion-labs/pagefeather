@@ -12,7 +12,7 @@ Writes:
   build/opcache.zip                         the WARM files only (still a data module, resident)
   build/public/_pf/<build-id>/boot-<n>.zip  the same BOOT files in chunks under 16 MiB, as static
                                             assets (25 MiB per file limit), fetched at a boot
-  build/opcache-boot-index.js               export default { id, chunks, chunkBytes, files, bytes }
+  build/opcache-boot-index.js               export default { id, chunks, chunkBytes, files, bytes, lazy }
                                             (chunkBytes: each chunk's length, which the loader checks, #801)
 The warm set is every opcache file a NON-boot request read in build/file-trace.json (file-trace.sh on
 the primed build). A file that a real warm request needs and the trace did not see is a miss: OPcache
@@ -22,6 +22,17 @@ import io, json, os, re, sys, zipfile
 
 CHUNK = 16 * 1048576
 PREFIX = '/internal/shared/opcache/'
+
+
+def engine_is_lazy():
+    """True when the engine the build runs on carries pf-lazy-bodies.patch: its status key is compiled in only then (the
+    marker tests/lazy-bodies.test.mjs reads). ENGINE_WASM names another engine, as it does for the tests."""
+    wasm = os.environ.get('ENGINE_WASM') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vendor', 'php_8_3.wasm')
+    try:
+        with open(wasm, 'rb') as f:
+            return b'pagefeather_lazy_bodies' in f.read()
+    except OSError:
+        return False
 
 
 def main():
@@ -91,8 +102,10 @@ def main():
         os.remove(stale)
     # #801: each chunk's length, so the loader can refuse a pack that is not the one written (a truncated or stale
     # asset) instead of reporting 'assets' while OPcache quietly compiles everything from source.
+    # #1556: a lazy-body engine keeps the bodies a script has not run yet in its .bin, and reads them when the script first needs
+    # one, so the boot files must stay for the life of the runtime: index.js dropBootPack leaves them when `lazy` is set.
     idx = {'id': build_id, 'chunks': chunks, 'chunkBytes': [os.path.getsize(os.path.join(out_dir, c)) for c in chunks],
-           'files': len(boot), 'bytes': len(boot_buf.getvalue())}
+           'files': len(boot), 'bytes': len(boot_buf.getvalue()), 'lazy': engine_is_lazy()}
     open(os.path.join(os.path.dirname(zpath), 'opcache-boot-index.js'), 'w').write('export default %s;\n' % json.dumps(idx))
     for c in chunks:
         if os.path.getsize(os.path.join(out_dir, c)) > 25 * 1048576:
