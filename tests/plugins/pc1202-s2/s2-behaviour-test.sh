@@ -449,16 +449,16 @@ run_fin() {  # run_fin <dir> <ok|norav> <job exit code>: the REAL finalize funct
     ( cd "$w" && bash "$w/s.sh" > /dev/null 2>&1 ) || rc=$?
     echo "rc=$rc tgz=$([ -s "$w/out/out.tgz" ] && echo yes || echo no) $(cat "$w/out/STOP.txt" 2> /dev/null || echo none)" )
 }
-run_dgo() {  # run_dgo <dir> <log text>: the REAL degradedcache block on a made deploy log; prints the status
-  ( set -uo pipefail; printf '%s\n' "$2" > "$T/dgo.log"; eval "$(extract "$1/pc1202-s2-job.sh" degradedcache)"; deploy_degraded_ok "$T/dgo.log"; echo $? )
+run_dgo() {  # run_dgo <dir> <log text>: the REAL edgeunmeasured block on a made deploy log; prints the status
+  ( set -uo pipefail; printf '%s\n' "$2" > "$T/dgo.log"; eval "$(extract "$1/pc1202-s2-job.sh" edgeunmeasured)"; deploy_edge_unmeasured_ok "$T/dgo.log"; echo $? )
 }
-suite_dg() {  # pagefeather#1857: the REAL text of the a1t deploy log (2026-12-07); only the guest page-cache reads failing, the build live, is a degraded row
+suite_dg() {  # pagefeather#1857: the REAL text of the a1t deploy log (2026-12-07); only the guest page-cache reads failing, the build live, is an edge-unmeasured condition
   local nl=$'\n' g up="site pc1202a: upload build B (was A); reason: build changed, config changed" live="  worker build B live after 1 s" upd="site pc1202a: updated A -> B"
   local op="PASS  operator GET /: x-d1-failures 0${nl}PASS  operator GET /?post_type=product: x-d1-failures 0" oc="PASS  /_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)"
   local g1="FAIL  guest GET /: second answer is not a HIT (cf-cache-status [MISS], cache-control [no-cache]); the page is not edge-cached. Read x-d1-failures as the operator (check 1) for the cause"
   local g2="FAIL  guest GET /?post_type=product: second answer is not a HIT (cf-cache-status [EXPIRED], cache-control [no-cache]); the page is not edge-cached."
   local base="$up$nl$live$nl$upd" tail3="${nl}site check: FAILED (3)${nl}site pc1202a: UPDATED, but the post-install check FAILED (read it above); the new build stays live."
-  dg() { g=$(run_dgo "$D" "$3"); [ "$g" = "$1" ] || echo "FAIL deploy_degraded_ok: $2: want $1 got $g"; }
+  dg() { g=$(run_dgo "$D" "$3"); [ "$g" = "$1" ] || echo "FAIL deploy_edge_unmeasured_ok: $2: want $1 got $g"; }
   dg 0 "the real a1t shape, 3 guest checks" "$base$nl$op$nl$g1$nl$g2$nl$g1$nl$oc$tail3"
   dg 0 "one guest check, count 1" "$base$nl$op$nl$g1$nl$oc${nl}site check: FAILED (1)"
   dg 1 "a count that is not the number of guest failures" "$base$nl$op$nl$g1$nl$g2$nl$oc${nl}site check: FAILED (3)"
