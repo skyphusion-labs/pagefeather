@@ -95,6 +95,10 @@ Put a deploy script and a test in `tests/<id>/`. Deploy to an account on the pla
 - [Conformance](../conformance.md). How the WordPress and WooCommerce suites are run for that matrix (#759).
 - [Engineering limits](../limits-engineering.md). Limits for an engineer or operator only.
 
+## Runbooks
+
+- [Sample store into a throwaway MySQL](sample-store-into-throwaway-mysql.md). Load the sample store into a fresh MySQL from the laptop when outbound port 3306 is blocked (#1848).
+
 ## History
 
 - [Approach C1](../approach-c1.md). WooCommerce in a Container, with SQLite on disk and Litestream to R2. Retired (#214).
