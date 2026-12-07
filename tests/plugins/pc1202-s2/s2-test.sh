@@ -99,6 +99,7 @@ rules() {  # rules <dir> <label>: prints a line per violated rule
   # #1820: tier a is on PlanetScale. What the site is comes from inputs, so no earlier host's name is in the job or the kind a prep, and the prep has the three input placeholders
   grep -qiE 'azure|wpref' "$d/pc1202-s2-job.sh" "$d/pc1202-s2-a-prep.sh" && echo "kind a: the job or the prep names azure or wpref (the placement and the host come from inputs, #1820)"
   grep -q '^A_PLACEMENT=__A_PLACEMENT__' "$d/pc1202-s2-prep.sh" && grep -q "^A_HOST_LABEL='__A_HOST_LABEL__'" "$d/pc1202-s2-prep.sh" && grep -q '^A_OCV=__A_OCV__' "$d/pc1202-s2-prep.sh" || echo "placeholders: A_PLACEMENT, A_HOST_LABEL and A_OCV"
+  grep -q 'deploy_degraded_ok "\$O/deploy-\$slug.log"; then' "$d/pc1202-s2-job.sh" || echo "job: a failed post-install check of only the guest page-cache reads is not read as a degraded row (pagefeather#1857)"
   grep -q 'export KIND=a PLACEMENT="\$A_PLACEMENT"' "$d/pc1202-s2-job.sh" || echo "kind a: the placement of a site call is not the input A_PLACEMENT"
   grep -q 'build_one "\$TIER" "pc1202\$TIER" "\$slug"' "$u" || echo "untrusted: one bundle per plugin is not built"
   grep -q 'WOO_ACTIVE=1 BUILD=0 ALLOW_PLAIN_BUILD=1' "$d/pc1202-s2-job.sh" || echo "job: no ALLOW_PLAIN_BUILD=1 (the second update of a site is refused without it)"
@@ -224,6 +225,7 @@ plant pc1202-s2-job.sh 's/ --controls pc-known-bad / /' "the harness is not run 
 plant pc1202-s2-job.sh 's/--base-active woocommerce/--base-active none/' "the harness is not run for ONE plugin"
 plant pc1202-s2-job.sh 's|^TIER=$(cat /root/tier|TIER=$(cat /root/tierx|' "the job does not read the root-owned /root/tier"
 plant pc1202-s2-prep.sh 's|printf %s "$TIER" > /root/tier|printf %s "$TIER" > /root/tierx|' "the job does not read the root-owned /root/tier"
+plant pc1202-s2-job.sh 's/deploy_degraded_ok "$O\/deploy-$slug.log"; then/deploy_degraded_ok_x "$O\/deploy-$slug.log"; then/' "a failed post-install check of only the guest page-cache reads is not read as a degraded row"
 plant pc1202-s2-untrusted.sh 's/^BATCH=__BATCH__/BATCH=1-20/' "placeholders: TIER and BATCH"
 plant pc1202-s2-prep.sh 's/^TIER=__TIER__/TIER=a/' "placeholders: TIER and BATCH"
 plant pc1202-s2-untrusted.sh 's/ -le 20 \] || { echo "the batch/ -le 99 ] || { echo "the batch/' "the batch is not bounded to 20"

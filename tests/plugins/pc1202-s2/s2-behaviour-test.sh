@@ -449,6 +449,32 @@ run_fin() {  # run_fin <dir> <ok|norav> <job exit code>: the REAL finalize funct
     ( cd "$w" && bash "$w/s.sh" > /dev/null 2>&1 ) || rc=$?
     echo "rc=$rc tgz=$([ -s "$w/out/out.tgz" ] && echo yes || echo no) $(cat "$w/out/STOP.txt" 2> /dev/null || echo none)" )
 }
+run_dgo() {  # run_dgo <dir> <log text>: the REAL degradedcache block on a made deploy log; prints the status
+  ( set -uo pipefail; printf '%s\n' "$2" > "$T/dgo.log"; eval "$(extract "$1/pc1202-s2-job.sh" degradedcache)"; deploy_degraded_ok "$T/dgo.log"; echo $? )
+}
+suite_dg() {  # pagefeather#1857: the REAL text of the a1t deploy log (2026-12-07); only the guest page-cache reads failing, the build live, is a degraded row
+  local nl=$'\n' g up="site pc1202a: upload build B (was A); reason: build changed, config changed" live="  worker build B live after 1 s" upd="site pc1202a: updated A -> B"
+  local op="PASS  operator GET /: x-d1-failures 0${nl}PASS  operator GET /?post_type=product: x-d1-failures 0" oc="PASS  /_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)"
+  local g1="FAIL  guest GET /: second answer is not a HIT (cf-cache-status [MISS], cache-control [no-cache]); the page is not edge-cached. Read x-d1-failures as the operator (check 1) for the cause"
+  local g2="FAIL  guest GET /?post_type=product: second answer is not a HIT (cf-cache-status [EXPIRED], cache-control [no-cache]); the page is not edge-cached."
+  local base="$up$nl$live$nl$upd" tail3="${nl}site check: FAILED (3)${nl}site pc1202a: UPDATED, but the post-install check FAILED (read it above); the new build stays live."
+  dg() { g=$(run_dgo "$D" "$3"); [ "$g" = "$1" ] || echo "FAIL deploy_degraded_ok: $2: want $1 got $g"; }
+  dg 0 "the real a1t shape, 3 guest checks" "$base$nl$op$nl$g1$nl$g2$nl$g1$nl$oc$tail3"
+  dg 0 "one guest check, count 1" "$base$nl$op$nl$g1$nl$oc${nl}site check: FAILED (1)"
+  dg 1 "a count that is not the number of guest failures" "$base$nl$op$nl$g1$nl$g2$nl$oc${nl}site check: FAILED (3)"
+  dg 1 "an operator read failed too" "$base$nl$op${nl}FAIL  operator GET /?product=x: x-d1-failures 2$nl$g1${nl}site check: FAILED (2)"
+  dg 1 "a /_ocversions failure with the guest ones" "$base$nl$op$nl$g1${nl}FAIL  /_ocversions: table incomplete${nl}site check: FAILED (2)"
+  dg 1 "a count that agrees with the guest failures while another check failed" "$base$nl$op$nl$g1${nl}FAIL  /_ocversions: table incomplete${nl}site check: FAILED (1)"
+  dg 1 "FAILED (0): no failed guest check at all" "$base$nl$op${nl}site check: FAILED (0)"
+  dg 1 "no operator pass line" "$base$nl$g1${nl}site check: FAILED (1)"
+  dg 1 "the check passed" "$base$nl$op${nl}site check: passed"
+  dg 1 "no upload line" "$live$nl$upd$nl$op$nl$g1${nl}site check: FAILED (1)"
+  dg 1 "the build was not shown live" "$up$nl$upd$nl$op$nl$g1${nl}site check: FAILED (1)"
+  dg 1 "no updated line" "$up$nl$live$nl$op$nl$g1${nl}site check: FAILED (1)"
+  dg 1 "a rolled back update" "$base$nl$op$nl$g1${nl}site check: FAILED (1)${nl}site pc1202a: ROLLING BACK the code to A."
+  dg 1 "a refused text with guest failures" "$base$nl$op$nl$g1${nl}site check: FAILED (1)${nl}site pc1202a: the rollback was REFUSED"
+  dg 1 "the redaction read-back failed" "$base$nl$op$nl$g1${nl}site check: FAILED (1)${nl}site pc1202a: UPLOADED, but the query-string redaction did NOT read back"
+}
 suite_st() {  # #1852: an exit before finalize, a set -e death in the main flow and one inside finalize all ship STOP.txt with source text and an exit code; no value, no log line
   local g
   g=$(run_st "$D" 'exit 18');                               [ "$g" = "rc=18 STOPPED: exit 18 before finalize" ] || echo "FAIL stoptrap: an early explicit exit 18: got '$g'"
@@ -679,6 +705,7 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   suite_ck
   suite_ps
   suite_st
+  suite_dg
   suite_clock
 }
 
@@ -818,6 +845,14 @@ mutant B6-id-form-unanchored $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f
 mutant B6-staged-id-unchecked $J 'id_form_ok "$id" || return 72; printf' 'printf'
 mutant B6-read-id-any-tier    $J '$1 == t && $2 == s { print $3 }' '$2 == s { print $3 }'
 mutant B6-read-id-any-slug    $J '$1 == t && $2 == s { print $3 }' '$1 == t { print $3 }'
+mutant DG-no-upload         $J 'grep -Eq "${p}upload build " "$l" || return 1
+  grep -Eq "${p}updated' 'grep -Eq "${p}updated'
+mutant DG-no-live           $J "grep -Eq '^  worker build [^ ]+ live after ' \"\$l\" || return 1" ':'
+mutant DG-no-count-match    $J '[ "$h" = "$n" ] || return 1' ':'
+mutant DG-no-other-fail     $J "[ \"\$(grep -c '^FAIL' \"\$l\")\" = \"\$n\" ] || return 1" ':'
+mutant DG-no-operator-pass  $J "grep -Eq '^PASS  operator GET /: ' \"\$l\" || return 1" ':'
+mutant DG-no-rollback-ban   $J "if grep -Eq 'ROLLING BACK|REFUSED|did NOT read back|did not record|did not return to|NOT re-deployed|ROLLBACK LEFT' \"\$l\"; then return 1; fi" ':'
+mutant DG-no-count-read     $J "[ -n \"\$n\" ] && [ \"\$n\" -ge 1 ] || return 1" ':'
 mutant B1-dfo-no-upload       $J 'grep -Eq "${p}upload build " "$l" || return 1' 'true'
 mutant B1-dfo-no-rollback     $J 'grep -Eq "${p}ROLLING BACK (the code )?to " "$l" || return 1' 'true'
 mutant B4-dfo-kind-a-only     $J 'ROLLING BACK (the code )?to ' 'ROLLING BACK the code to '
