@@ -991,6 +991,13 @@ async function loadBootPacks() {
 }
 function dropBootPack(FS) {
 	if (!bootPackPaths) return;
+	// #1556: under a lazy-body engine a script that booted from these files still holds bodies it has not run, each read
+	// from its .bin on first use, so the files stay for the life of the runtime (the pack bytes stay with them). Dropped,
+	// the next admin request died with "Cannot load the body of ...". The boot pack is still fetched per boot, not bundled.
+	if (OPCACHE_BOOT && OPCACHE_BOOT.lazy) {
+		bootPackPaths = null;
+		return;
+	}
 	for (const p of bootPackPaths) {
 		try {
 			FS.unlink(p);

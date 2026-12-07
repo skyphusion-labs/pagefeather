@@ -31,6 +31,22 @@ run_case() { # run_case <label> <DEV_VARS> <expected l1 log fragment or "none">
   B=http://localhost:$PORT
   curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
   curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null
+  # #1556: a runtime that booted has dropped its boot files (index.js dropBootPack), and a lazy-body engine keeps a body
+  # it has not loaded yet in the .bin it came from. So: recycle, boot a new runtime with a plain request, then log in
+  # and fetch the REST nonce and the admin screen, which need bodies the boot never loaded. This died with "Cannot load
+  # the body of ..." when the boot files were dropped under a lazy-body engine (3 of 4 CI runs: a recycle the store
+  # checkout caused; the same recycle, forced here, reproduces it every time on a store with no traffic yet).
+  local jar="$STATE/jar" nonce_out nonce_code admin_out
+  curl -q -s -o /dev/null "${ST[@]}" -H "x-runtime-recycle: force" "$B/?nocache=fb$RANDOM"
+  curl -q -s -o /dev/null "${ST[@]}" "$B/?nocache=bt$RANDOM"
+  curl -q -s -c "$jar" -b "$jar" -o /dev/null "$B/wp-login.php"
+  curl -q -s -c "$jar" -b "$jar" -o /dev/null -H "Cookie: wordpress_test_cookie=WP%20Cookie%20check" \
+    -d "log=admin&pwd=$PW&wp-submit=Log+In&redirect_to=/wp-admin/&testcookie=1" "$B/wp-login.php"
+  nonce_out=$(curl -q -s -c "$jar" -b "$jar" -w '\n%{http_code}' "$B/wp-admin/admin-ajax.php?action=rest-nonce")
+  nonce_code=${nonce_out##*$'\n'}
+  admin_out=$(curl -q -s -b "$jar" "$B/wp-admin/")
+  ok "$label: the first requests after a boot still load the bodies of the boot files (REST nonce $nonce_code, no 'Cannot load the body')" \
+    "$([ "$nonce_code" = 200 ] && ! grep -q 'Cannot load the body' <<<"$nonce_out$admin_out" && echo 1 || echo 0)"
   ./e2e.sh "$B" > "build/l1-e2e-$label.log" 2>&1; local e2e=$?
   ok "$label: e2e.sh (pages, login, admin, editor, REST write)" "$([ $e2e = 0 ] && echo 1 || echo 0)"
   B=$B ADMIN_PASSWORD=$PW python3 tests/woo.py > "build/l1-woo-$label.log" 2>&1; local woo=$?

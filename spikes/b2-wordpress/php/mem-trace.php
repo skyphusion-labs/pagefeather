@@ -502,6 +502,12 @@ register_shutdown_function(
 			'l10n'       => isset( $GLOBALS['l10n'] ) && is_array( $GLOBALS['l10n'] ) ? count( $GLOBALS['l10n'] ) : 0,
 			'locale'     => function_exists( 'determine_locale' ) ? determine_locale() : null,
 			'preload'    => $t['preload'],
+			// How many WooCommerce block types this request registered (#1556): the direct effect of the #504 switch
+			// (php/woo-blocks-scope.php), which tests/woo-blocks-scope-e2e.sh compares on against off. A count, never a name.
+			// How many WooCommerce REST callbacks the #768 route deferral took off rest_api_init for this request (php/wc-route-defer.php):
+			// the direct effect tests/wc-route-defer-e2e.sh compares on against off. A count, never a name.
+			'wc_routes_deferred' => class_exists( 'Skyphusion_WC_Route_Defer' ) ? count( Skyphusion_WC_Route_Defer::$found ) : null,
+			'wc_blocks'  => class_exists( 'WP_Block_Type_Registry' ) ? count( array_filter( array_keys( WP_Block_Type_Registry::get_instance()->get_all_registered() ), function ( $n ) { return 0 === strpos( $n, 'woocommerce/' ); } ) ) : null,
 			// The allocator from the live heap (#547): php-wasm sets USE_ZEND_ALLOC=0 itself after Zend's
 			// memory manager read it, so getenv reads "0" either way. The heap is 0 when Zend's allocator is off.
 			'zend'       => ( memory_get_usage( true ) > 0 ? '1' : '0' ),

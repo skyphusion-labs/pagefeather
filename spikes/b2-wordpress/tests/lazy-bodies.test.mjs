@@ -83,10 +83,20 @@ async function prime() {
 	// engine whose wasm does not carry the marker must still run, and a non-lazy
 	// engine must fail.
 	if (!lazyMarkerPresent() && !ciIsSet()) { lazyBlocked = true; enforce(false, REASON_LAZY); }
-	const php = await runtime('lazy');
-	const got = await json(php, '<?php ' + PRE + LB + ` foreach (glob($P["dir"] . "/f_*.php") as $f) { if (!opcache_compile_file($f)) { echo json_encode(array("err" => $f)); exit; } }
+	// A wasm without the marker that cannot even prime (an upstream npm engine: no OPcache, so nothing compiles) is a
+	// non-lazy engine: it fails with the REASON_LAZY reason, not with whatever the boot said (#1556).
+	const markerless = !lazyMarkerPresent();
+	let got;
+	try {
+		const php = await runtime('lazy');
+		got = await json(php, '<?php ' + PRE + LB + ` foreach (glob($P["dir"] . "/f_*.php") as $f) { if (!opcache_compile_file($f)) { echo json_encode(array("err" => $f)); exit; } }
 		$o = array(); $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($P["oc"], FilesystemIterator::SKIP_DOTS));
 		foreach ($it as $p) { $o[(string) $p] = base64_encode(file_get_contents((string) $p)); } echo json_encode(array("lb" => lbx(), "bins" => $o));`);
+	} catch (err) {
+		if (!markerless) throw err;
+		lazyBlocked = true;
+		enforce(false, REASON_LAZY);
+	}
 	assert.ok(!got.err, 'prime: could not compile ' + got.err);
 	if (!(got.lb && got.lb.dir_entries > 0)) { lazyBlocked = true; enforce(false, REASON_LAZY); }
 	assert.ok(Object.keys(got.bins).length >= FIXTURES.length - 1, 'prime: only ' + Object.keys(got.bins).length + ' .bin files');
