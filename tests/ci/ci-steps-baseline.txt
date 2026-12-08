@@ -102,6 +102,7 @@ A rejected email is retried with backoff, then dead-lettered; Site Health shows 
 The idle cron gate: no PHP boot when nothing is due, back-off, never past the next event (#390)
 Approach A upload orphans: a killed upload's files go after 15 minutes, a live attachment stays (#1039)
 The R2 op path refuses a write, copy target, move source and delete under _build/ (#1729)
+The R2 op path keeps site PHP out of the _snapshots/ prefix, read and write, in every spelling (#1651)
 b-dosql the scheduled snapshot route (issue #533)
 b-dosql every Pages.purge RPC result is disposed (issue #510)
 load test admin loops and cleanup, against a stub site (issue #394)
