@@ -10,7 +10,7 @@ Cases:
   destroy: deletes the instance, then the firewall, and reads both back gone; a firewall still listed FAILS;
   create: asks for no IPv6 address and reads back v6_main_ip; a box that has one FAILS and is destroyed.
 """
-import base64, faulthandler, http.server, json, os, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+import base64, faulthandler, http.server, json, os, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
 # Whole-run watchdog (psa1206, #1807): if ANY step of this test hangs, dump every thread's stack and exit non-zero, so a hang reads as a red
 # check with a stack in the log, never a stuck CI job. The budget is far above a healthy run (the mutation phase runs about 40 copies).
 faulthandler.dump_traceback_later(int(os.environ.get("BOX_TEST_WATCHDOG_S", "5400")), exit=True)
@@ -768,6 +768,37 @@ _brace = (_brace[:-1] + "}" if _brace.endswith(")") else _brace) + "\n"
 _rc, _saw, _after = remove_env_run(_brace)
 check("creds2 scope: a brace body (the old shape) leaves the token in the shell, so this test can go red", ("tokrm-zq7" in _after, "PLANETSCALE_SERVICE_TOKEN=tokrm-zq7" in _after), (True, True))
 
+# fr1982: finalize must not end early (the findings.txt loop, grep | sort | sed under set -euo pipefail, ended the trap with rc 1 and shipped nothing). The REAL finalize text runs under the job's own shell options with the real scan.py and redact.py.
+def job_finalize(text):
+    i = text.index("finalize() {\n"); j = text.index("\n}\n", i) + 3
+    return text[i:j]
+_fin = job_finalize(_job_text) if "_job_text" in globals() else job_finalize(open(os.path.join(HERE, "..", "jobs", "fr1208-proof", "job.sh")).read())
+def finalize_run(fin_text, steps, token=True):
+    """Runs fin_text as the EXIT trap of a job under set -euo pipefail whose last act is exit 22. steps: {file name: text}. Returns (rc, listing of /root/out, findings.txt from out.tgz or '')."""
+    D = tempfile.mkdtemp(); TEMPS.append(D)
+    for d_ in ("pf/tests", "out", "stage"): os.makedirs(D + "/" + d_)
+    shutil.copytree(os.path.join(HERE, "..", "..", "..", "tests", "conformance"), D + "/pf/tests/conformance", ignore=shutil.ignore_patterns("__pycache__"))
+    open(D + "/creds.env", "w").write(("CLOUDFLARE_API_TOKEN=cfzq7fakevalue-zq7\n" if token else "A=1\n"))  # gitleaks:allow (a planted fake)
+    open(D + "/creds2.env", "w").write("")
+    h = ("set -euo pipefail\nRT=%s; OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; FAILED_STEP=''\n%s: > $RAW; : > $RT/vals.extra\nlog() { echo \"$*\"; }\n%s\ntrap finalize EXIT\n" % (D, ('export CLOUDFLARE_API_TOKEN=cfzq7fakevalue-zq7; ' if token else ''), fin_text))  # gitleaks:allow (a planted fake)
+    for n_, t_ in steps.items(): h += "printf '%%s\\n' %s > $O/%s\n" % (shlex.quote(t_), n_)
+    h += "FAILED_STEP='2 b'; exit 22\n"
+    open(D + "/h.sh", "w").write(h)
+    p = subprocess.run([BASH, D + "/h.sh"], capture_output=True, timeout=120)
+    out_l = sorted(os.listdir(D + "/out")); fnd = ""
+    if "out.tgz" in out_l:
+        import tarfile
+        with tarfile.open(D + "/out/out.tgz") as tf_:
+            for m_ in tf_.getmembers():
+                if m_.name.endswith("findings.txt"): fnd = tf_.extractfile(m_).read().decode("utf-8", "replace")
+    return p.returncode, out_l, fnd
+_steps = {"step-01-a.log": "up.sh: bogustool: command not found", "step-02-b.log": "ok line, nothing missing here"}
+_rc, _ls, _fnd = finalize_run(_fin, _steps)
+check("finalize: after a failing step whose LAST step file has no 'command not found' line, the job rc is 22 and out.tgz is in /root/out", (_rc, "out.tgz" in _ls, "STOP.txt" in _ls), (22, True, True))
+check("finalize: findings.txt names the tool the first step file lacked (positive control for the findings loop)", "needs bogustool" in _fnd, True)
+_rc, _ls, _ = finalize_run(_fin, _steps, token=False)
+check("finalize: a stage that fails (gather has no CLOUDFLARE_API_TOKEN) leaves STOP.txt and no out.tgz in /root/out, rc 22 or more", (_rc >= 22, _ls), (True, ["STOP.txt"]))
+
 # Part 2: release2 and destroy against the fake S3.
 T3 = tempfile.mkdtemp(); TEMPS.append(T3); pf3 = os.path.join(T3, "port")
 fs3 = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), pf3])
@@ -1048,6 +1079,8 @@ MUTANTS = (
     ("C2-late-ud", "build_userdata takes creds2 without late", '    if creds2 and not late:\n        raise ValueError', '    if False:\n        raise ValueError'),
     ("C2-secrets", "BOX_CREDS2_FILE values are not checked", '+ creds_vals + creds2_vals', '+ creds_vals'),
     ("C2-rel-spaced", "release misses a creds2 key written with spaces around =", '(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*=', '(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)='),
+    ("J-fin-bare", "finalize runs under the job's set -e and pipefail again (the bare findings pipeline ends the trap)", "  set +e; set +o pipefail   # finalize must NEVER", "  : # finalize must NEVER"),
+    ("J-fin-mv", "the final mv of out.tgz is unchecked", 'if ! mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; then', 'if false; then'),
     ("J-brace", "the remove token stays exported in the job shell (remove_and_read as a brace body)", _fn, _brace),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):
@@ -1056,6 +1089,7 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     def run_copy(name, edit):
         root = tempfile.mkdtemp(); TEMPS.append(root)
         shutil.copytree(SRC_BOX, root + "/tools/box", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(os.path.join(HERE, "..", "..", "..", "tests", "conformance"), root + "/tests/conformance", ignore=shutil.ignore_patterns("__pycache__"))  # the real finalize test runs scan.py and redact.py
         os.makedirs(root + "/deploy/wfp/tests"); shutil.copy(os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), root + "/deploy/wfp/tests/fake-s3.py")
         bp = root + ("/tools/box/jobs/fr1208-proof/job.sh" if name.startswith("J-") else "/tools/box/box.py"); src = open(bp).read(); loaded = None
         if edit:

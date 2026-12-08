@@ -45,6 +45,7 @@ step() {  # step <name> <command...>: the output goes to its own step file; a no
 finalize() {
   local rc=$? S=$PFD/tests/conformance stop="" vf=$RT/vals.txt x="" f
   trap - EXIT
+  set +e; set +o pipefail   # finalize must NEVER end early (#1982): a grep that finds nothing, in a pipe or alone, is not a failure here. Every stage below is checked by name.
   log "finalize start (job rc $rc)"
   cp "$RT/findings-prep.txt" "$O/findings-prep.txt" 2> /dev/null || true
   cp "$RAW" "$O/job.log"
@@ -63,7 +64,8 @@ finalize() {
   if [ -z "$stop" ]; then x=$(mktemp -d "$RT/tarcheck.XXXXXX"); tar -xzf "$RT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 || stop="the scan of the tar contents failed"; fi
   if [ -n "$stop" ]; then find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$RT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"; printf 'STOPPED: %s\n' "$stop" > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
   for f in "$x"/*; do [ -f "$f" ] && [ ! -L "$f" ] && mv "$f" "$OUT/"; done; rm -rf "$x"; find "$O" -mindepth 1 -delete
-  mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; log "finalize ok"; exit "$rc"
+  if ! mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; then printf 'STOPPED: the final move of out.tgz failed\n' > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
+  log "finalize ok"; exit "$rc"
 }
 trap finalize EXIT
 # ---- the creds: key names first, then the file is sourced
