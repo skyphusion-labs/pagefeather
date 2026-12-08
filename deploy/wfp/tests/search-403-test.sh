@@ -43,7 +43,7 @@ json.dump({"v": 1, "settings": {"WP_VECTORIZE_SEARCH": v}, "secrets": []}, open(
 PY
 export STATE=$T/state.json
 cat > "$STATE" <<'JSON'
-{"sites": {
+{"kv_delete": true, "sites": {
  "s1": {"search_status": 403},
  "s2": {"search_status": 500},
  "s3": {"search_status": 403, "entry_status": 500},
