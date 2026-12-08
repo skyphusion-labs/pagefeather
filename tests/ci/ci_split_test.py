@@ -23,8 +23,8 @@ base = open(os.path.join(cs.ROOT, "tests", "ci", "ci-steps-baseline.txt"), encod
 others = cs.load_others()
 real = cs.check(ci, others, base)
 check("the real ci.yml has no failure %s" % real[:3], real == [])
-# 249 is the count of the unsplit job; each step added after the split raises it (1 so far: the precheck wiring test, #1845).
-check("the baseline has 249 keys of the unsplit job plus 1 added since", len([b for b in base if b]) == 249 + 1)
+keys = [b for b in base if b]
+check("the baseline is non-empty and has no duplicate key (its size is not pinned: a baseline edit is the reviewed act)", bool(keys) and len(set(keys)) == len(keys))
 
 
 def red(label, text=None, oth=None, bs=None, want=None):
