@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A throwaway Vultr box for a heavy job, with a one-shot creds handoff (#1327). Stdlib only.
 
-  box.py create  <run> <job-script> [--creds | --creds-late --untrusted <file> [--prep <file>]]
+  box.py create  <run> <job-script> [--creds | --creds-late --untrusted <file> [--prep <file>] [--creds2]]
                                                 make the firewall (one sentinel rule: no inbound), then the box.
                                                 --creds-late: <untrusted> runs FIRST as a non-root user with no creds; <job-script>
                                                 runs as root only after build-done and the creds (see build_userdata).
@@ -10,19 +10,25 @@
                                                 delete them (always, even on Ctrl-C), read back 404 (a HEAD that still finds
                                                 them FAILS). A --creds-late run is REFUSED unless build-done reads 200 and
                                                 FAILED and done read 404.
-  box.py status  <run>                          the box's markers in R2 (started, build-done, creds-read, done, FAILED)
+  box.py release2 <run> <creds2-file>           (--creds2 runs) the SECOND one-shot release, at the step the job chooses: the delete token for the remove.
+                                                REFUSED, nothing put, unless build-done, creds-read and wants-creds2 read 200 and creds2-read, FAILED and done
+                                                read 404, the instance (ids.json) reads active and running in the Vultr API, and destroy has not run. It puts at
+                                                the creds2 key only, stops waiting the moment FAILED or done appears, deletes in a finally, and passes only on
+                                                creds2-read 200 AND a HEAD 404 after. Run it by hand, once wants-creds2 reads 200 (TM-FR1208-BOX 15).
+  box.py status  <run>                          the box's markers in R2 (started, build-done, creds-read, wants-creds2, creds2-read, done, FAILED)
   box.py fetch   <run> <out-dir>                download the box's outputs
   box.py destroy <run>                          delete the instance, then the firewall; read both back gone; read the creds
-                                                object (delete it if there) and fail unless it reads 404
+                                                objects (creds and creds2; delete any that is there) and fail unless each reads 404;
+                                                writes the `destroyed` flag first, after which release and release2 refuse
 
 The job script runs as root on Ubuntu 24.04 from cloud-init. It writes its outputs to /root/out/ (each file there is PUT
 to R2 at the end) and may read /root/creds.env (present only with --creds, after release). The user-data carries ONLY
 presigned urls: build_userdata refuses it if any creds value, or its base64, is in it (the user-data stays readable from
 the Vultr API and the instance metadata for the box's whole life).
 
-Environment: VULTR_API_KEY; BOX_CREDS_FILE (every value is checked against the user-data) and BOX_PUBLIC_KEYS (names of
+Environment: VULTR_API_KEY; BOX_CREDS_FILE and BOX_CREDS2_FILE (every value is checked against the user-data and the job) and BOX_PUBLIC_KEYS (names of
 its keys that are identifiers, exempt; #1405); BOX_R2_ENDPOINT, BOX_R2_BUCKET, BOX_R2_KEY_ID, BOX_R2_SECRET (an R2 S3 key for the results
-bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
+bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb); BOX_JOB_TIMEOUT_S (--creds2 only: the limit on the whole job, default 10800). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
 """
 import base64, json, os, re, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -30,7 +36,48 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import presign as _presign  # noqa: E402
 
 PREFIX = "box/"  # results and markers live under <bucket>/box/<run>/
-MARKERS = ("started", "build-done", "creds-read", "done", "FAILED")
+MARKERS = ("started", "build-done", "creds-read", "wants-creds2", "creds2-read", "done", "FAILED")
+CREDS2_MARKERS = ("wants-creds2", "creds2-read")  # presigned only for a --creds2 run
+# creds2 (#1972, TM-FR1208-BOX): the names of the keys of a creds2 file are a FIXED list (never a name pattern). The two creds files share no key name.
+CREDS2_KEYS = ("PS_REMOVE_TOKEN_ID", "PS_REMOVE_TOKEN")
+DEFAULT_TUNE = dict(build_timeout_s=7200, creds_polls=240, creds_poll_s=15, job_timeout_s=10800, creds2_polls=240, creds2_poll_s=15)
+MAX_URL_LIFE_S = 12 * 3600  # a creds2 url never lives longer than this (TM 7); create refuses a derived life past it
+
+
+def creds2_life(t):
+    """The life, in seconds, of the creds2 GET url (it is signed at create): the build limit, the creds poll, the limit on the whole job, the creds2 poll and 30 min.
+    Derived, never a constant (TM 7)."""
+    return int(t["build_timeout_s"] + t["creds_polls"] * t["creds_poll_s"] + t["job_timeout_s"] + t["creds2_polls"] * t["creds2_poll_s"] + 1800)
+
+
+def keys_error(text, allowed):
+    """Why a creds file is refused by its key NAMES (the fixed list `allowed`, each once, KEY=value lines), or None. The reason names a LINE number, never a value:
+    a line that is not KEY=value can be a whole bare secret (TM 4, TM 14)."""
+    seen = set()
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)
+        if not m:
+            return "line %d is not KEY=value" % n
+        if m.group(1) not in allowed:
+            return "line %d has a key that is not in the fixed list" % n
+        if m.group(1) in seen:
+            return "line %d repeats a key of the list" % n
+        seen.add(m.group(1))
+    for k in allowed:
+        if k not in seen:
+            return "the key %s of the list is missing" % k
+    return None
+
+
+def holds_keys(text, names):
+    """The number of the first line of `text` whose key is one of `names`, or None (names a line, never a value)."""
+    for n, line in enumerate(text.splitlines(), 1):
+        m = re.match(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=", line.strip())
+        if m and m.group(1) in names:
+            return n
+    return None
 
 
 class SecretInUserData(Exception):
@@ -83,7 +130,7 @@ def outputs_error(spec, job_text=None):
     return None
 
 
-def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False, untrusted=None, prep=None, outputs=(), tune=None):
+def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False, untrusted=None, prep=None, outputs=(), tune=None, creds2=None):
     """The cloud-init script: mark started, (if get) obtain creds.env, run the job, PUT /root/out/*.
     puts: {name: presigned PUT url} (markers and output files); get: the presigned GET for the creds, or None.
     outputs: names the job MUST leave in /root/out/, each non-empty; an absent or empty one marks FAILED (the job's own exit
@@ -100,8 +147,12 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
       6. root: `job_script` (the trusted post-creds job). Files pfjob left (in /home/pfjob) are DATA to it, never code to run
          as root with the creds.
     A build that exits non-zero, or hits the time limit, gets no creds poll at all and the box ends FAILED.
-    The operator runs `release` only after the build-done marker (and `release` refuses before it)."""
-    t = dict(build_timeout_s=7200, creds_polls=240, creds_poll_s=15)
+    The operator runs `release` only after the build-done marker (and `release` refuses before it).
+    creds2 (#1972, TM-FR1208-BOX): {get, puts: {wants-creds2, creds2-read}, deadline: epoch}. The trusted job then runs under a time limit
+    (tune job_timeout_s) and may call /root/need-creds2 ONCE: it checks the deadline, writes wants-creds2, polls the creds2 GET, checks the key names
+    of what arrived (the fixed list CREDS2_KEYS), places /root/creds2.env through a .part file (0600) and writes creds2-read. The three urls live in
+    /root/creds2.d (0700, files 0600, read with curl -K): in no argv and no environment, and `finish` removes the directory and the creds2 files on every exit path."""
+    t = dict(DEFAULT_TUNE)
     t.update(tune or {})
     puts_decl = " ".join("[%s]=%s" % (n, _sh(u)) for n, u in sorted(puts.items()))
     b64 = lambda x: _sh(base64.b64encode(x.encode()).decode())
@@ -119,7 +170,7 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         "REQ=( %s )" % req,
         # finish <rc>: ONE exit path. The creds file is removed, every output is shipped, a required output that is absent or empty
         # turns rc into 1 (pc1202 M6), and the terminal marker is written.
-        'finish() { local rc=$1 jrc=$1 f; rm -f /root/creds.env /root/creds.env.part /root/get.cfg',
+        'finish() { local rc=$1 jrc=$1 f; rm -f /root/creds.env /root/creds.env.part /root/get.cfg /root/creds2.env /root/creds2.env.part; rm -rf /root/creds2.d',
         '  for f in /root/out/*; do [ -f "$f" ] && put "$f" "out/$(basename "$f")"; done',
         '  for f in "${REQ[@]}"; do [ -s "/root/out/$f" ] || { echo "required output missing or empty: $f"; rc=1; }; done',
         '  echo "job script rc $jrc, final rc $rc"; put /root/box.log box.log; [ "$rc" = 0 ] && mark done || mark FAILED; exit "$rc"; }',
@@ -152,6 +203,10 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         ind + 'rm -f /root/get.cfg',
         ind + '[ -s /root/creds.env.part ] && chmod 600 /root/creds.env.part && mv /root/creds.env.part /root/creds.env',
     ]
+    if creds2 and not late:
+        raise ValueError("creds2 needs a late run: the order assumes build-done, creds-read, then the job")
+    if creds2:
+        lines += need_creds2_lines(creds2, t)
     if late:
         if not get or untrusted is None:
             raise ValueError("late needs a creds GET and an untrusted script")
@@ -187,7 +242,7 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
             'if [ "$BRC" = 0 ]; then',
             "  mark build-done",
         ] + poll("  ") + [
-            "  if [ -s /root/creds.env ]; then mark creds-read; bash /root/job.sh; finish $?; else echo 'no creds.env'; finish 1; fi",
+            "  if [ -s /root/creds.env ]; then mark creds-read; %s; finish $?; else echo 'no creds.env'; finish 1; fi" % (("timeout -k 30 %d bash /root/job.sh" % t["job_timeout_s"]) if creds2 else "bash /root/job.sh"),
             "fi",
             "finish 1",
         ]
@@ -211,6 +266,61 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
     return ud
 
 
+def need_creds2_lines(c2, t):
+    """The user-data lines for a creds2 run: the url files (root only) and the /root/need-creds2 script the job calls. No url is in a variable, an argument or the environment:
+    printf is a builtin and curl reads each url from a 0600 config (-K)."""
+    d = "/root/creds2.d"
+    out = ["mkdir -p %s; chmod 700 %s" % (d, d)]
+    for name, url, up in (("get", c2["get"], False), ("want", c2["puts"]["wants-creds2"], True), ("read", c2["puts"]["creds2-read"], True)):
+        out += [": > %s/%s.cfg; chmod 600 %s/%s.cfg" % (d, name, d, name),
+                "printf 'url = \"%%s\"\\n' %s >> %s/%s.cfg" % (_sh(url), d, name)]
+        if up:
+            out.append("printf 'upload-file = \"/root/.m2\"\\n' >> %s/%s.cfg" % (d, name))
+    out.append("echo %d > %s/deadline; chmod 600 %s/deadline" % (int(c2["deadline"]), d, d))
+    out.append("cat > /root/need-creds2 <<'NEEDCREDS2EOF'")
+    out.append(NEED_CREDS2.replace("__KEYS__", " ".join(CREDS2_KEYS)).replace("__POLLS__", str(int(t["creds2_polls"]))).replace("__POLL_S__", str(t["creds2_poll_s"])).rstrip("\n"))
+    out += ["NEEDCREDS2EOF", "chmod 700 /root/need-creds2"]
+    return out
+
+
+NEED_CREDS2 = r'''#!/bin/bash
+# need_creds2 (#1972, TM-FR1208-BOX). Called ONCE by the trusted job, at the step that needs the second creds. It prints fixed words only (box.log ships unscanned).
+D=/root/creds2.d
+fail() { echo "need_creds2: $1"; exit 1; }
+[ -d "$D" ] || fail "no creds2 directory"
+[ ! -e "$D/used" ] || fail "a second call is refused"
+: > "$D/used"
+DL=$(cat "$D/deadline" 2>/dev/null) || DL=0
+[ "$(date +%s)" -lt "$DL" ] || fail "past the deadline of the creds2 url; nothing was asked"
+date -u +%FT%TZ > /root/.m2
+curl -fsS --retry 3 -K "$D/want.cfg" > /dev/null 2>&1 || fail "could not write the wants-creds2 marker"
+rm -f /root/creds2.env.part
+for i in $(seq 1 __POLLS__); do
+  [ "$(date +%s)" -lt "$DL" ] || break
+  curl -fsS -K "$D/get.cfg" -o /root/creds2.env.part 2>/dev/null && [ -s /root/creds2.env.part ] && break
+  rm -f /root/creds2.env.part; sleep __POLL_S__
+done
+[ -s /root/creds2.env.part ] || fail "no creds2 arrived"
+# the key names are a fixed list, read before the file is used: a refusal names a line number, never a value
+n=0; seen=" "
+while IFS= read -r line || [ -n "$line" ]; do
+  n=$((n + 1)); [ -n "$line" ] || continue
+  [[ $line =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || { rm -f /root/creds2.env.part; fail "creds2 line $n is not KEY=value"; }
+  k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+  case " __KEYS__ " in *" $k "*) ;; *) rm -f /root/creds2.env.part; fail "creds2 line $n has a key outside the fixed list";; esac
+  case $seen in *" $k "*) rm -f /root/creds2.env.part; fail "creds2 line $n repeats a key";; esac
+  seen="$seen$k "
+  [[ $v =~ ^[A-Za-z0-9_.:@+/=-]*$ ]] || { rm -f /root/creds2.env.part; fail "creds2 line $n has a value with a character outside A-Za-z0-9_.:@+/=-"; }
+done < /root/creds2.env.part
+for k in __KEYS__; do case $seen in *" $k "*) ;; *) rm -f /root/creds2.env.part; fail "creds2 lacks the key $k";; esac; done
+chmod 600 /root/creds2.env.part && mv /root/creds2.env.part /root/creds2.env || fail "could not place creds2.env"
+date -u +%FT%TZ > /root/.m2
+curl -fsS --retry 3 -K "$D/read.cfg" > /dev/null 2>&1 || { rm -f /root/creds2.env; fail "could not write the creds2-read marker"; }
+rm -f "$D/get.cfg" "$D/want.cfg" "$D/read.cfg"
+echo "need_creds2: ok"
+'''
+
+
 def run_markers(st, key):
     """The markers already in R2 under this run name (HEAD must read 404 for each; anything else counts as present, fail
     closed). A reused name reads the old run's `done` as the new run's (#1668, TM-BL1203 MUST 15)."""
@@ -221,12 +331,17 @@ def _sh(s):
     return "'" + str(s).replace("'", "'\\''") + "'"
 
 
-def release(st, run, creds_bytes, wait_s=3600, poll_s=15, _skip_delete_for_test=False, late=False, creds_name="creds.env"):
+def release(st, run, creds_bytes, wait_s=3600, poll_s=15, _skip_delete_for_test=False, late=False, creds_name="creds.env", state_dir=None):
     """Put the creds at <run>/<creds_name>, wait for <run>/creds-read, then delete the creds and read back 404.
     The creds are deleted whether or not the box read them, and whether or not this function is interrupted (Ctrl-C, a network
     error): the delete is in a finally. ok only when read AND the HEAD after is 404.
     late (B1): a --creds-late run is REFUSED, nothing put, unless build-done reads 200 and FAILED and done read 404. A box
     whose build failed, or has not finished, never gets the creds."""
+    if state_dir and os.path.exists(os.path.join(state_dir, "destroyed")):
+        return {"put": None, "read": False, "refused": "destroy has run for this run (the destroyed flag)", "ok": False}
+    ln = holds_keys(creds_bytes.decode("utf-8", "replace"), CREDS2_KEYS)  # TM 14: the delete token must not go to the box for the whole run
+    if ln:
+        return {"put": None, "read": False, "refused": "the creds file has a creds2 key on line %d: release takes creds1 only" % ln, "ok": False}
     k = "%s/%s" % (run, creds_name)
     if late:
         got = {m: st.head("%s/%s" % (run, m)) for m in ("build-done", "FAILED", "done")}
@@ -239,6 +354,50 @@ def release(st, run, creds_bytes, wait_s=3600, poll_s=15, _skip_delete_for_test=
         while time.time() < end:
             if st.head("%s/creds-read" % run) == 200:
                 out["read"] = True
+                break
+            time.sleep(poll_s)
+    finally:
+        if not _skip_delete_for_test:
+            out["delete"] = st.delete(k)
+        out["head_after"] = st.head(k)
+    out["ok"] = out["read"] and out["head_after"] == 404
+    return out
+
+
+def release2(st, run, creds_bytes, api, instance_id, state_dir, wait_s=3600, poll_s=15, _skip_delete_for_test=False, creds_name="creds2.env"):
+    """The second one-shot release (#1972, TM-FR1208-BOX 10 to 14). Every gate is read BEFORE the put, and any answer but the wanted one refuses, nothing put:
+      build-done 200, creds-read 200, wants-creds2 200, creds2-read 404 (one shot), FAILED 404, done 404; the instance of ids.json present, active and running in the
+      Vultr API (a marker is only a PUT with a url that root on the box held: a copy of the user-data can write it after the box is gone); destroy has not run.
+    The file's key names are the fixed creds2 list (a line number in the reason, never a value). It puts at the creds2 key ONLY. The wait stops at once when FAILED or
+    done appears (the box is over; the token must not sit in R2). The delete is in a finally; ok only when creds2-read read 200 AND the HEAD after is 404."""
+    def refuse(why):
+        return {"put": None, "read": False, "refused": why, "ok": False}
+    if os.path.exists(os.path.join(state_dir, "destroyed")):
+        return refuse("destroy has run for this run (the destroyed flag)")
+    why = keys_error(creds_bytes.decode("utf-8", "replace"), CREDS2_KEYS)
+    if why:
+        return refuse("the creds2 file is refused: " + why)
+    want = {"build-done": 200, "creds-read": 200, "wants-creds2": 200, "creds2-read": 404, "FAILED": 404, "done": 404}
+    got = {m: st.head("%s/%s" % (run, m)) for m in want}
+    if got != want:
+        return refuse("markers read %s, want %s" % (" ".join("%s=%s" % (m, got[m]) for m in want), " ".join("%s=%s" % (m, want[m]) for m in want)))
+    code, inst = api.call("GET", "/instances/" + instance_id)
+    i = inst.get("instance") or {}
+    if code != 200 or i.get("id") != instance_id or i.get("status") != "active" or i.get("power_status") != "running":
+        return refuse("the instance is not present, active and running in the Vultr API (HTTP %s)" % code)
+    k = "%s/%s" % (run, creds_name)
+    out = {"put": None, "read": False}
+    try:
+        out["put"] = st.put(k, creds_bytes)
+        end = time.time() + wait_s
+        while out["put"] in (200, 201, 204) and time.time() < end:
+            if st.head("%s/creds2-read" % run) == 200:
+                out["read"] = True
+                break
+            for m in ("FAILED", "done"):
+                if st.head("%s/%s" % (run, m)) != 404:
+                    out["stopped"] = m
+            if "stopped" in out:
                 break
             time.sleep(poll_s)
     finally:
@@ -302,7 +461,7 @@ def create(api, label, user_data, region, plan, os_id=2284, v6_wait_s=60, v6_pol
     return {"instance": iid, "firewall": fwid, "hourly_usd": p.get("hourly_cost"), "v6_main_ip": v6 or ""}
 
 
-def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None):
+def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None, creds2_key=None):
     """Delete the instance, then the firewall; read both back gone. With st and creds_key it also reads the creds object: if it is
     there it is deleted, and the destroy FAILS unless the object then reads 404 (M3: an interrupted release must not leave it)."""
     out = {"instance_delete": api.call("DELETE", "/instances/" + instance_id)[0] if instance_id else None}
@@ -319,6 +478,12 @@ def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None)
             st.delete(creds_key)
         out["creds_left"] = st.head(creds_key) != 404
         out["ok"] = out["ok"] and not out["creds_left"]
+    if st is not None and creds2_key:  # TM 16: the delete token must not outlive the box in R2 either
+        out["creds2_found"] = st.head(creds2_key) != 404
+        if out["creds2_found"]:
+            st.delete(creds2_key)
+        out["creds2_left"] = st.head(creds2_key) != 404
+        out["ok"] = out["ok"] and not out["creds2_left"]
     return out
 
 
@@ -379,10 +544,21 @@ def main(argv):
         flags = argv[4:]
         def opt(name):
             return open(flags[flags.index(name) + 1]).read() if name in flags else None
-        job = open(argv[3]).read(); late = "--creds-late" in flags; want_creds = "--creds" in flags or late
+        job = open(argv[3]).read(); late = "--creds-late" in flags; want_creds = "--creds" in flags or late; creds2 = "--creds2" in flags
         untrusted, prep = opt("--untrusted"), opt("--prep")
         if late and untrusted is None:
             print("--creds-late needs --untrusted <file>", file=sys.stderr); return 2
+        if creds2 and not late:
+            print("--creds2 needs --creds-late (the second release comes after build-done and creds-read)", file=sys.stderr); return 2
+        tune = {}
+        if creds2 and os.environ.get("BOX_JOB_TIMEOUT_S") is not None:
+            jt = os.environ["BOX_JOB_TIMEOUT_S"]
+            if not jt.isdigit() or int(jt) < 60:
+                print("BOX_JOB_TIMEOUT_S is not a whole number of seconds, 60 or more: refused, nothing created", file=sys.stderr); return 2
+            tune["job_timeout_s"] = int(jt)
+        life = creds2_life(dict(DEFAULT_TUNE, **tune)) if creds2 else 0
+        if creds2 and life > MAX_URL_LIFE_S:
+            print("the creds2 url life is %d s, past the 12 h cap (%d s): lower BOX_JOB_TIMEOUT_S; refused, nothing created" % (life, MAX_URL_LIFE_S), file=sys.stderr); return 2
         exp = 6 * 86400 - 60
         why = outputs_error(os.environ.get("BOX_OUTPUTS", ""), job)
         if why:
@@ -390,11 +566,16 @@ def main(argv):
         outs, opt_outs = split_outputs(os.environ.get("BOX_OUTPUTS", ""))
         if "out.tgz" in opt_outs:
             print("out.tgz is the required output of the conformance job and cannot be optional (out.tgz?): refused, nothing created", file=sys.stderr); return 2
-        names = list(MARKERS) + ["box.log"] + ["out/" + n for n in outs + opt_outs]
+        # the creds2 markers get their own short-lived urls, below
+        names = [m for m in MARKERS if m not in CREDS2_MARKERS] + ["box.log"] + ["out/" + n for n in outs + opt_outs]
         puts = {n: st.presign("PUT", "%s/%s" % (key, n), exp) for n in names}
         # the creds object has a key no other run shares, and its GET url outlives the build limit, the creds poll and a margin, not 6 days
         creds_name = "creds-%s.env" % _secrets.token_hex(8)
         get = st.presign("GET", "%s/%s" % (key, creds_name), 7200 + 3600 + 1800) if want_creds else None
+        c2 = creds2_name = None
+        if creds2:
+            creds2_name = "creds2-%s.env" % _secrets.token_hex(8)  # a key no other run shares; the urls live `life` seconds, not 6 days
+            c2 = dict(get=st.presign("GET", "%s/%s" % (key, creds2_name), life), puts={m: st.presign("PUT", "%s/%s" % (key, m), life) for m in CREDS2_MARKERS}, deadline=int(time.time()) + life - 60)
         creds_vals = []
         if late and not os.environ.get("BOX_CREDS_FILE"):
             print("note: no BOX_CREDS_FILE: the user-data check covers only the R2 secret and the Vultr key, not the creds you will release", file=sys.stderr)
@@ -402,16 +583,31 @@ def main(argv):
             creds_vals, absent = creds_values(os.environ["BOX_CREDS_FILE"], os.environ.get("BOX_PUBLIC_KEYS", ""))
             if absent:
                 print("note: BOX_PUBLIC_KEYS names %s, not in BOX_CREDS_FILE" % " ".join(absent), file=sys.stderr)
-        secrets = [os.environ["BOX_R2_SECRET"], os.environ["VULTR_API_KEY"]] + creds_vals
-        ud = build_userdata(job, puts, get, secrets, late=late, untrusted=untrusted, prep=prep, outputs=outs)
+        creds2_vals = []
+        if creds2 and not os.environ.get("BOX_CREDS2_FILE"):
+            print("note: no BOX_CREDS2_FILE: the user-data check covers only the R2 secret, the Vultr key and creds1, not the creds2 you will release", file=sys.stderr)
+        if os.environ.get("BOX_CREDS2_FILE"):  # fail closed: every value is checked, the file is read here and an unreadable file stops the create
+            creds2_vals, absent2 = creds_values(os.environ["BOX_CREDS2_FILE"], os.environ.get("BOX_PUBLIC_KEYS", ""))
+            if absent2:
+                print("note: BOX_PUBLIC_KEYS names %s, not in BOX_CREDS2_FILE" % " ".join(absent2), file=sys.stderr)
+        secrets = [os.environ["BOX_R2_SECRET"], os.environ["VULTR_API_KEY"]] + creds_vals + creds2_vals
+        ud = build_userdata(job, puts, get, secrets, late=late, untrusted=untrusted, prep=prep, outputs=outs, tune=tune or None, creds2=c2)
         r = create(Vultr(os.environ["VULTR_API_KEY"]), "pfbox-" + run, ud, os.environ.get("BOX_REGION", "lax"), os.environ.get("BOX_PLAN", "vhf-3c-8gb"))
         r.update(late=late, creds_name=creds_name)
+        if creds2:
+            r.update(creds2_name=creds2_name, creds2_wait_s=int(DEFAULT_TUNE["creds2_polls"] * DEFAULT_TUNE["creds2_poll_s"]) + 60, creds2_life_s=life)
         json.dump(r, open(os.path.join(d, "ids.json"), "w"))
         print("created", r, "user-data bytes", len(ud)); return 0
     if cmd == "release":
         ids = _ids(d)
-        r = release(st, key, open(argv[3], "rb").read(), late=bool(ids.get("late")), creds_name=ids["creds_name"])
+        r = release(st, key, open(argv[3], "rb").read(), late=bool(ids.get("late")), creds_name=ids["creds_name"], state_dir=d)
         print("release", {k: v for k, v in r.items()}); return 0 if r["ok"] else 1
+    if cmd == "release2":
+        ids = _ids(d)
+        if not ids.get("creds2_name"):
+            print("run %s was not made with --creds2: nothing to release" % run, file=sys.stderr); return 2
+        r = release2(st, key, open(argv[3], "rb").read(), Vultr(os.environ["VULTR_API_KEY"]), ids["instance"], d, wait_s=ids.get("creds2_wait_s", 3660), creds_name=ids["creds2_name"])
+        print("release2", {k: v for k, v in r.items()}); return 0 if r["ok"] else 1
     if cmd == "status":
         for m in MARKERS: print(m, st.head("%s/%s" % (key, m)) == 200)  # build-done is set only by --creds-late
         return 0
@@ -427,7 +623,9 @@ def main(argv):
         return 0
     if cmd == "destroy":
         ids = _ids(d)
-        r = destroy(Vultr(os.environ["VULTR_API_KEY"]), ids["instance"], ids["firewall"], st=st, creds_key="%s/%s" % (key, ids.get("creds_name", "creds.env")))
+        open(os.path.join(d, "destroyed"), "w").write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")  # first: release and release2 refuse from here on (TM 11)
+        r = destroy(Vultr(os.environ["VULTR_API_KEY"]), ids["instance"], ids["firewall"], st=st, creds_key="%s/%s" % (key, ids.get("creds_name", "creds.env")),
+                    creds2_key=("%s/%s" % (key, ids["creds2_name"])) if ids.get("creds2_name") else None)
         print("destroy", r); return 0 if r["ok"] else 1
     print(__doc__, file=sys.stderr); return 2
 

@@ -265,6 +265,7 @@ case "$url" in
     if [ -n "${AS_PFJOB:-}" ]; then [ "${STUB_META:-closed}" = open ] && exit 0; exit 7; fi
     [ "${STUB_ROOT_META:-up}" = down ] && exit 7; exit 0;;
   *put/*) n="${url##*put/}"; echo "PUT $n" >> "$STUB_LOG"; exit 0;;
+  *get/creds2*) echo "GET creds2 -> $(basename "$outf")" >> "$STUB_LOG"; case "${STUB_CREDS2:-present}" in missing) exit 22;; flaky) n=$(cat "$STUB_R/c2n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$STUB_R/c2n"; [ $n -le 3 ] && exit 22; printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=tokv\\n' > "$outf";; extra) printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=tokv\\nOTHER_KEY=x\\n' > "$outf";; badvalue) printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=$(touch /tmp/pwned)\\n' > "$outf";; badkey) printf 'OTHER_KEY=badvalue-zq7\\n' > "$outf";; *) printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=tokv\\n' > "$outf";; esac; exit 0;;
   *get/creds*) echo "GET creds -> $(basename "$outf")" >> "$STUB_LOG"; [ "${STUB_CREDS:-present}" = missing ] && exit 22; echo "K=v" > "$outf"; exit 0;;
 esac
 exit 22
@@ -326,7 +327,7 @@ JOB_OK = "echo K > /root/job-saw-creds; cat /root/creds.env > /dev/null && echo 
 def late_ud(build="true\n", job=JOB_OK, outputs=("summary.txt",), tune=FAST, secrets=()):
     return box.build_userdata(job.replace("/root", "$STUB_ROOT"), PUTS, GETU, secrets, late=True, untrusted=build, prep="echo prep\n", outputs=outputs, tune=tune)
 def idx(log, pat): return next((i for i, l in enumerate(log) if pat in l), None)
-gets = lambda log: [l for l in log if l.startswith("GET creds")]
+gets = lambda log: [l for l in log if l.startswith("GET creds ->")]
 
 lg, rc, R = run_ud(late_ud())
 check("late happy: ends done", ("PUT done" in lg, "PUT FAILED" in lg, rc), (True, False, 0))
@@ -561,6 +562,49 @@ with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.St
     rc7 = box.main(["box.py", "fetch", "run-opt", MD + "/fetched7"])
 box._env_s3 = _env_s3
 check("N13 fetch: a BOX_OUTPUTS token that is not a plain name is refused (exit 2), nothing fetched", (rc7, fst.keys, os.path.exists(MD + "/fetched7")), (2, [], False))
+# 10d. creds2 through main (#1972, TM-FR1208-BOX items 3, 7, 14, 20): create --creds2 records its own key, derives the url life from the
+# limits (never 6 days), refuses a life past the 12 h cap, needs --creds-late, and checks BOX_CREDS2_FILE values against the user-data and the job.
+def create2(n, extra=(), env=None, job="job.sh"):
+    os.environ.update(BOX_STATE_DIR=MD + "/c2s%d" % n, BOX_OUTPUTS="summary.txt")
+    for _k in ("BOX_JOB_TIMEOUT_S", "BOX_CREDS2_FILE", "BOX_CREDS_FILE", "BOX_PUBLIC_KEYS"): os.environ.pop(_k, None)
+    os.environ.update(env or {})
+    MV.posted = {}
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        try: rc_ = box.main(["box.py", "create", "run-c2-%d" % n, MD + "/" + job] + list(extra))
+        except box.SecretInUserData: rc_ = "secret"
+    return rc_, err.getvalue(), (base64.b64decode(MV.posted.get("user_data", "")).decode() if MV.posted else "")
+import re as _re2
+def url_expiry(ud, needle):
+    m_ = _re2.search(r"https://[^' \"]*%s[^' \"]*" % _re2.escape(needle), ud)
+    return urllib.parse.parse_qs(urllib.parse.urlsplit(m_.group(0)).query).get("X-Amz-Expires", ["?"])[0] if m_ else "no url"
+LATE2 = ["--creds-late", "--untrusted", MD + "/build.sh", "--creds2"]
+rc_, err_, ud_ = create2(1, LATE2)
+ids_ = json.load(open(MD + "/c2s1/ids.json"))
+check("creds2 main: create --creds2 exits 0 and ids.json records its own key and the wait window (TM 14)", (rc_, ids_.get("creds2_name", "").startswith("creds2-"), ids_["creds2_name"] != ids_["creds_name"], ids_.get("creds2_wait_s")), (0, True, True, 240 * 15 + 60))
+check("creds2 main: the user-data holds the creds2 GET and both marker PUT urls", (ids_["creds2_name"] in ud_, "/wants-creds2?" in ud_, "/creds2-read?" in ud_), (True, True, True))
+check("creds2 main: the creds2 GET url life is the DERIVED 27000 s (7200 + 3600 + 10800 + 3600 + 1800), not 6 days (TM 7)", (url_expiry(ud_, ids_["creds2_name"]), box.creds2_life(box.DEFAULT_TUNE)), ("27000", 27000))
+check("creds2 main: the two creds2 marker PUT urls have that life too", (url_expiry(ud_, "/wants-creds2?"), url_expiry(ud_, "/creds2-read?")), ("27000", "27000"))
+check("creds2 main: the job runs under a limit (TM 7)", "timeout -k 30 10800" in ud_, True)
+_dl = _re2.search(r"echo (\d{10}) > /root/creds2\.d/deadline", ud_)
+check("creds2 main: the box gets an absolute deadline epoch: the url life less a minute from now (TM 8)", bool(_dl) and 26900 < int(_dl.group(1)) - time.time() <= 27000 - 60 + 5, True)
+rc_, err_, ud_ = create2(2, ["--creds-late", "--untrusted", MD + "/build.sh", "--creds2"], env={"BOX_JOB_TIMEOUT_S": "3600"})
+check("creds2 main: BOX_JOB_TIMEOUT_S sets the job limit and the url life follows (19800)", (rc_, "timeout -k 30 3600" in ud_, url_expiry(ud_, json.load(open(MD + "/c2s2/ids.json"))["creds2_name"])), (0, True, "19800"))
+rc_, err_, ud_ = create2(3, LATE2, env={"BOX_JOB_TIMEOUT_S": "40000"})
+check("creds2 main: a url life past the 12 h cap is REFUSED (exit 2), nothing created (TM 7)", (rc_, MV.posted, "12" in err_), (2, {}, True))
+rc_, err_, ud_ = create2(4, ["--creds2"])
+check("creds2 main: --creds2 without --creds-late is refused (exit 2), nothing created", (rc_, MV.posted), (2, {}))
+rc_, err_, ud_ = create2(5, LATE2)
+check("creds2 main: with no BOX_CREDS2_FILE it prints the note (TM 20)", "BOX_CREDS2_FILE" in err_, True)
+rc_, err_, ud_ = create2(6, ["--creds-late", "--untrusted", MD + "/build.sh"])
+check("creds2 main: a run without --creds2 has no creds2 key, no creds2 url, no job limit and no need-creds2", (rc_, "creds2_name" in json.load(open(MD + "/c2s6/ids.json")), "need-creds2" in ud_ or "creds2.d/get.cfg" in ud_, "timeout -k 30 10800" in ud_), (0, False, False, False))
+c2f = MD + "/creds2.env"; open(c2f, "w").write("PS_REMOVE_TOKEN_ID=idfixture-zq7\nPS_REMOVE_TOKEN=tokfixture-creds2-zq7\n"); os.chmod(c2f, 0o600)  # gitleaks:allow (a planted fake)
+open(MD + "/job-c2.sh", "w").write("echo tokfixture-creds2-zq7\n")
+rc_, err_, ud_ = create2(7, LATE2, env={"BOX_CREDS2_FILE": c2f}, job="job-c2.sh")
+check("creds2 main: a BOX_CREDS2_FILE value in the job script is REFUSED (SecretInUserData), nothing created (TM issue)", (rc_, MV.posted), ("secret", {}))
+rc_, err_, ud_ = create2(8, LATE2, env={"BOX_CREDS2_FILE": c2f})
+check("creds2 main: with a clean job the same BOX_CREDS2_FILE lets the create through, and no note about it", (rc_, "no BOX_CREDS2_FILE" in err_), (0, False))
+
 os.environ.pop("BOX_OUTPUTS", None)  # the mutant copies inherit this environment: a leftover bad BOX_OUTPUTS made every copy refuse its create (and the control read RED)
 box.run_markers = _real_rm  # N18: put main's function back (the cases above need the stub until here)
 mvs.shutdown(); box.Vultr = _Vultr
@@ -625,6 +669,259 @@ check("s2_reason mutant: the ok-line drop removed goes RED", _guards(_load(('and
 check("s2_reason mutant: stdout listed before stderr goes RED", _guards(_load(('["  stderr: " + l for l in bad(se)] + ["  stdout: " + l for l in bad(so)]', '["  stdout: " + l for l in bad(so)] + ["  stderr: " + l for l in bad(se)]')))[1], False)
 _r = s2_reason("timeout", "", "")
 check("s2_reason: a timeout names itself", "exit status: timeout" in _r, True)
+# 12. creds2 (#1972, TM-FR1208-BOX). Part 1: the user-data on stubs (the need-creds2 step on the box). Part 2: release2 and destroy against the fake S3.
+# Limit, stated (as for the late tests above): stubs prove the shell logic and the ORDER, not cloud-init, R2 or a real curl.
+PUTS2 = dict(PUTS); PUTS2["wants-creds2"] = "http://stub/put/wants-creds2"; PUTS2["creds2-read"] = "http://stub/put/creds2-read"
+GET2U = "http://stub/get/creds2"
+FAST2 = dict(FAST, job_timeout_s=5, creds2_polls=3, creds2_poll_s=0.05)
+def late_ud2(job, tune=FAST2, secrets=(), deadline=None, build="true\n", outputs=("summary.txt",)):
+    c2 = dict(get=GET2U, puts={"wants-creds2": PUTS2["wants-creds2"], "creds2-read": PUTS2["creds2-read"]}, deadline=int(time.time()) + 3600 if deadline is None else deadline)
+    return box.build_userdata(job.replace("/root", "$STUB_ROOT"), PUTS2, GETU, secrets, late=True, untrusted=build, prep="echo prep\n", outputs=outputs, tune=tune, creds2=c2)
+gets2 = lambda log: [l for l in log if l.startswith("GET creds2")]
+N2 = "$STUB_ROOT/need-creds2"
+J2_OK = "echo r1 > /root/out/summary.txt; /root/need-creds2 || exit 7; cp /root/creds2.env /root/saw2; echo ok >> /root/out/summary.txt\n"
+lg, rc, R = run_ud(late_ud2(J2_OK))
+check("creds2 happy: ends done", ("PUT done" in lg, "PUT FAILED" in lg, rc), (True, False, 0))
+check("creds2 happy: the order is build-done, creds-read, wants-creds2, GET creds2, creds2-read, done (TM 3)",
+      [idx(lg, p) for p in ("PUT build-done", "PUT creds-read", "PUT wants-creds2", "GET creds2", "PUT creds2-read", "PUT done")] == sorted(idx(lg, p) or 9999 for p in ("PUT build-done", "PUT creds-read", "PUT wants-creds2", "GET creds2", "PUT creds2-read", "PUT done")), True)
+check("creds2 happy: exactly one creds2 GET, through a part file, and the job read creds2.env", (gets2(lg), os.path.exists(R + "/root/saw2")), (["GET creds2 -> creds2.env.part"], True))  # gitleaks:allow (a planted fake)
+check("creds2 happy: creds2.env, its part file and the url files are gone at the end (TM 17)", [os.path.exists(R + "/root/" + p) for p in ("creds2.env", "creds2.env.part", "creds2.d")], [False, False, False])  # gitleaks:allow (a planted fake)
+check("creds2 happy: the first creds GET is still creds1 only, before build-done is acted on (the creds1 order is unchanged)", gets(lg), ["GET creds -> creds.env.part"])
+# a second call refuses (TM 3)
+# the first call finds no creds2 (the url files stay); a second call, which would succeed, must still be refused
+lg, rc, R = run_ud(late_ud2("echo r1 > /root/out/summary.txt; /root/need-creds2; /root/need-creds2 && echo second-ok > /root/second-ok; true\n"), env={"STUB_CREDS2": "flaky"})
+check("creds2 once: after a call that found nothing, a second need-creds2 call refuses: no second poll, no second marker", (os.path.exists(R + "/root/second-ok"), len(gets2(lg)), lg.count("PUT wants-creds2"), lg.count("PUT creds2-read")), (False, 3, 1, 0))
+lg, rc, R = run_ud(late_ud2("echo r1 > /root/out/summary.txt; /root/need-creds2 || exit 7; /root/need-creds2 && echo second-ok > /root/second-ok; true\n"))
+check("creds2 once: after a good call a second call refuses too, with no second GET and no second marker", (os.path.exists(R + "/root/second-ok"), gets2(lg), lg.count("PUT wants-creds2"), lg.count("PUT creds2-read")), (False, ["GET creds2 -> creds2.env.part"], 1, 1))  # gitleaks:allow (a planted fake)
+# the key names are a fixed list, checked before the file is placed (TM 4)
+lg, rc, R = run_ud(late_ud2(J2_OK), env={"STUB_CREDS2": "badkey"})
+check("creds2 keys: a creds2 file with a key outside the list is refused: no creds2.env, no creds2-read marker, FAILED", (os.path.exists(R + "/root/creds2.env"), "PUT creds2-read" in lg, "PUT FAILED" in lg, "PUT done" in lg), (False, False, True, False))
+check("creds2 keys: the refusal does not echo the file (the log names a line, not a value)", "badvalue-zq7" in (open(R + "/root/box.log").read() if os.path.exists(R + "/root/box.log") else ""), False)
+for mode_, what_ in (("extra", "a creds2 file with the right two keys PLUS one more"), ("badvalue", "a creds2 value with a shell character")):
+    lg, rc, R = run_ud(late_ud2(J2_OK), env={"STUB_CREDS2": mode_})
+    check("creds2 keys: %s is refused: no creds2.env, no creds2-read, FAILED" % what_, (os.path.exists(R + "/root/creds2.env"), "PUT creds2-read" in lg, "PUT FAILED" in lg), (False, False, True))
+lg, rc, R = run_ud(late_ud2(J2_OK), env={"STUB_CREDS2": "missing"})
+check("creds2 never arrives: the job stops, FAILED, no creds2-read marker", (os.path.exists(R + "/root/saw2"), "PUT creds2-read" in lg, "PUT FAILED" in lg), (False, False, True))
+# the job limit (TM 7): a job past its limit ends FAILED with no creds2 poll
+lg, rc, R = run_ud(late_ud2("sleep 30; /root/need-creds2\n", tune=dict(FAST2, job_timeout_s=1)), limit=25)
+check("creds2 job limit: a job past its limit is stopped, FAILED, with no wants-creds2 and no creds2 GET", ("PUT FAILED" in lg, "PUT done" in lg, "PUT wants-creds2" in lg, gets2(lg)), (True, False, False, []))
+# the deadline (TM 8): past it, need-creds2 fails at once, no marker, no poll
+lg, rc, R = run_ud(late_ud2(J2_OK, deadline=int(time.time()) - 10))
+check("creds2 deadline: past the url's deadline need-creds2 fails at once: no wants-creds2, no GET, FAILED", ("PUT wants-creds2" in lg, gets2(lg), "PUT FAILED" in lg, "PUT done" in lg), (False, [], True, False))
+# finish removes every creds2 file on every exit path (TM 17): the job fails AFTER creds2-read
+lg, rc, R = run_ud(late_ud2("/root/need-creds2 || exit 7; cp /root/creds2.env /root/saw2; exit 5\n"))
+check("creds2 finish: a job that fails after creds2-read leaves no creds2.env, part file or url file", (os.path.exists(R + "/root/saw2"), "PUT FAILED" in lg, [os.path.exists(R + "/root/" + p) for p in ("creds2.env", "creds2.env.part", "creds2.d", "creds.env")]), (True, True, [False, False, False, False]))  # gitleaks:allow (a planted fake)
+# no url reaches the job's environment or an argv (TM 3); the url files are 0600
+lg, rc, R = run_ud(late_ud2("env > /root/job.env; echo r > /root/out/summary.txt; /root/need-creds2 || exit 7\n"))
+_env = open(R + "/root/job.env").read() if os.path.exists(R + "/root/job.env") else "no env file"
+check("creds2 urls: no creds2 url in the job's environment", ("stub/get/creds2" in _env, "put/wants-creds2" in _env, "put/creds2-read" in _env, "job.env" in _env or len(_env) > 10), (False, False, False, True))
+check("creds2 urls: no creds2 url in any curl argv, and each goes through curl -K on a 0600 file", (any(u in l for l in lg if l.startswith("ARGV") for u in ("stub/get/creds2", "put/wants-creds2", "put/creds2-read")), lg.count("CFGMODE -rw-------") >= 4), (False, True))
+# the wall sweep still runs with creds2 in the user-data, and no creds2 url or file sits outside /root (TM 6)
+_ud = late_ud2(J2_OK)
+check("creds2 wall: the pfjob sweep and the three wall checks are still in the user-data, before the build", all(p in _ud for p in ("runuser -u pfjob -- grep -rIl X-Amz-Signature", "pfjob reads the user-data", "pfjob reaches the metadata service")) and _ud.index("pfjob can read a copy of a signed url") < _ud.index("runuser -u pfjob -- bash /home/pfjob/build.sh"), True)
+lg, rc, R = run_ud(_ud)
+_out = subprocess.run(["grep", "-rIl", "-e", "stub/get/creds2", "-e", "put/wants-creds2", "-e", "put/creds2-read", R, "--exclude-dir=root", "--exclude=ud.sh"], capture_output=True, text=True).stdout
+check("creds2 wall: no file outside /root holds a creds2 url after a full run", _out.strip(), "")
+lg, rc, R = run_ud(_ud, env={"STUB_SWEEP": "hit"})
+check("creds2 wall: the sweep as pfjob still stops a box that leaks a signed url (FAILED, the build never runs)", ("runuser build" in lg, "PUT FAILED" in lg), (False, True))
+# a creds2 value in the user-data or job is refused (SecretInUserData)
+try:
+    late_ud2("echo tokfixture-creds2-zq7\n", secrets=["tokfixture-creds2-zq7"]); got = "built"
+except box.SecretInUserData: got = "refused"
+check("creds2 secret: a creds2 value in the job script is refused", got, "refused")
+# creds2 requires late
+try:
+    box.build_userdata("true\n", PUTS2, GETU, [], creds2=dict(get=GET2U, puts={}, deadline=1)); got = "built"
+except ValueError: got = "refused"
+check("creds2 late: build_userdata refuses creds2 without a late run (the order assumes build-done)", got, "refused")
+# the keys of a creds file (TM 14), pure functions
+check("keys: creds2_keys_error accepts exactly the creds2 list", box.keys_error("PS_REMOVE_TOKEN_ID=a\nPS_REMOVE_TOKEN=b\n", box.CREDS2_KEYS), None)
+check("keys: a key outside the list is named by LINE number", "line 2" in (box.keys_error("PS_REMOVE_TOKEN_ID=a\nCLOUDFLARE_API_TOKEN=secretvalue-zq7\n", box.CREDS2_KEYS) or ""), True)
+check("keys: the refusal does not hold the value", "secretvalue-zq7" in (box.keys_error("PS_REMOVE_TOKEN_ID=a\nCLOUDFLARE_API_TOKEN=secretvalue-zq7\n", box.CREDS2_KEYS) or ""), False)
+check("keys: a bare line that is not KEY=value is refused without echo", ("bare-secret-zq7" in (box.keys_error("bare-secret-zq7\n", box.CREDS2_KEYS) or ""), box.keys_error("bare-secret-zq7\n", box.CREDS2_KEYS) is None), (False, False))
+check("keys: a missing key and a repeated key are refused", (box.keys_error("PS_REMOVE_TOKEN_ID=a\n", box.CREDS2_KEYS) is None, box.keys_error("PS_REMOVE_TOKEN_ID=a\nPS_REMOVE_TOKEN_ID=a\nPS_REMOVE_TOKEN=b\n", box.CREDS2_KEYS) is None), (False, False))
+
+# Part 2: release2 and destroy against the fake S3.
+T3 = tempfile.mkdtemp(); TEMPS.append(T3); pf3 = os.path.join(T3, "port")
+fs3 = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), pf3])
+try:
+    for _ in range(50):
+        if os.path.exists(pf3) and open(pf3).read().strip(): break
+        time.sleep(0.1)
+    st3 = box.S3("http://127.0.0.1:%s" % open(pf3).read().strip(), "bkt", "kid", "sec")
+    SD = tempfile.mkdtemp(); TEMPS.append(SD)
+    class FakeApi:
+        def __init__(self, status=200, inst=None): self.status, self.inst = status, inst if inst is not None else {"id": "iX", "status": "active", "power_status": "running"}
+        def call(self, method, path): return self.status, ({"instance": self.inst} if self.status == 200 else {})
+    GOOD = {"build-done": 1, "creds-read": 1, "wants-creds2": 1}
+    ALLM = ("build-done", "creds-read", "wants-creds2", "creds2-read", "FAILED", "done")
+    def m2(run, **m):
+        for k in ALLM: st3.delete("%s/%s" % (run, k))
+        for k, v in dict(GOOD, **m).items():
+            if v: st3.put("%s/%s" % (run, k), b"t")
+    C2 = b"PS_REMOVE_TOKEN_ID=idfixture\nPS_REMOVE_TOKEN=tokfixture\n"
+    def rel2(run, data=C2, api=None, **kw):
+        kw.setdefault("wait_s", 0.3); kw.setdefault("poll_s", 0.05); kw.setdefault("creds_name", "creds2-ab.env")  # gitleaks:allow (a planted fake)
+        return box.release2(st3, run, data, api or FakeApi(), "iX", SD, **kw)
+    def box_reads2(run, delay=0.2, then="creds2-read"):
+        def go():
+            time.sleep(delay)
+            import urllib.request
+            urllib.request.urlopen(st3.presign("GET", run + "/creds2-ab.env", 60)).read()
+            urllib.request.urlopen(urllib.request.Request(st3.presign("PUT", run + "/" + then, 60), data=b"t", method="PUT"))
+        threading.Thread(target=go, daemon=True).start()
+    # the gate (TM 10): each of the six reads alone turns release2 away, and NOTHING is put
+    for what, flip in (("build-done absent", {"build-done": 0}), ("creds-read absent (creds1 was never read)", {"creds-read": 0}), ("wants-creds2 absent (the box has not asked)", {"wants-creds2": 0}),
+                       ("creds2-read present (one shot: a second release2)", {"creds2-read": 1}), ("FAILED present", {"FAILED": 1}), ("done present", {"done": 1})):
+        m2("rg", **flip); r = rel2("rg")
+        check("release2 gate: REFUSES with %s, puts nothing" % what, (r["ok"], r["put"], "refused" in r, st3.head("rg/creds2-ab.env")), (False, None, True, 404))
+    # an unreadable marker (the S3 does not answer) is not a 404: fail closed
+    class DownSt(box.S3):
+        def head(self, k): return 0
+    r = box.release2(DownSt(st3.ep, "bkt", "kid", "sec"), "rg", C2, FakeApi(), "iX", SD, wait_s=0.2, poll_s=0.05, creds_name="creds2-ab.env")  # gitleaks:allow (a planted fake)
+    check("release2 gate: a marker that cannot be read (no answer) refuses, puts nothing", (r["ok"], r["put"], st3.head("rg/creds2-ab.env")), (False, None, 404))
+    # the instance is read from the Vultr API (TM 11)
+    for what, api in (("the API does not answer", FakeApi(status=500)), ("the instance is gone (404)", FakeApi(status=404)), ("the instance is stopped", FakeApi(inst={"id": "iX", "status": "active", "power_status": "stopped"})),
+                      ("the instance is pending", FakeApi(inst={"id": "iX", "status": "pending", "power_status": "running"})), ("another id comes back", FakeApi(inst={"id": "other", "status": "active", "power_status": "running"}))):
+        m2("ri"); r = rel2("ri", api=api)
+        check("release2 instance: REFUSES when %s, puts nothing" % what, (r["ok"], r["put"], "refused" in r, st3.head("ri/creds2-ab.env")), (False, None, True, 404))
+    # destroy leaves a flag; release and release2 refuse when it is there (TM 11)
+    open(os.path.join(SD, "destroyed"), "w").write("t")
+    m2("rd"); r = rel2("rd")
+    check("release2 destroyed: refuses when destroy has run (the destroyed flag), puts nothing", (r["ok"], r["put"], "refused" in r, st3.head("rd/creds2-ab.env")), (False, None, True, 404))
+    m2("rd", **{"creds-read": 0}); st3.delete("rd/creds-read")
+    r = box.release(st3, "rd", b"CLOUDFLARE_API_TOKEN=x\n", wait_s=0.2, poll_s=0.05, late=True, state_dir=SD)
+    check("release destroyed: release refuses too when the flag is there", (r["ok"], r["put"], "refused" in r), (False, None, True))
+    os.remove(os.path.join(SD, "destroyed"))
+    # the happy path: the box reads the object, writes creds2-read; the delete and the 404 read-back follow. Only the creds2 key is written (TM 14).
+    m2("rh"); seen = {}
+    def watch():
+        time.sleep(0.1); seen["c2"] = st3.head("rh/creds2-ab.env"); seen["c1"] = st3.head("rh/creds-ab.env"); seen["c1plain"] = st3.head("rh/creds.env")
+    threading.Thread(target=watch, daemon=True).start(); box_reads2("rh")
+    r = rel2("rh", wait_s=5)
+    check("release2: with every gate open it puts, the box reads, and ok comes only with the read AND the 404 after", (r["ok"], r["put"], r["read"], r["head_after"], st3.head("rh/creds2-ab.env")), (True, 200, True, 404, 404))
+    check("release2: it puts at the creds2 key ONLY, never at a creds1 key (TM 14)", (seen.get("c2"), seen.get("c1"), seen.get("c1plain")), (200, 404, 404))
+    # object left in place: fails (the guard can go red)
+    m2("rl"); box_reads2("rl")
+    r = rel2("rl", wait_s=5, _skip_delete_for_test=True)
+    check("release2: the creds2 object LEFT IN PLACE fails the release", (r["ok"], r["head_after"]), (False, 200))
+    st3.delete("rl/creds2-ab.env")
+    # no read marker in time: deleted anyway, reported unread
+    m2("rn"); r = rel2("rn")
+    check("release2: no creds2-read in time: the object is deleted anyway and ok is False", (r["read"], r["head_after"], r["ok"]), (False, 404, False))
+    # the wait loop stops on a terminal marker and deletes at once (TM 12)
+    for term in ("FAILED", "done"):
+        m2("rw"); threading.Thread(target=lambda t=term: (time.sleep(0.25), st3.put("rw/" + t, b"t")), daemon=True).start()
+        _t0 = time.time(); r = rel2("rw", wait_s=20, poll_s=0.05); _dt = time.time() - _t0
+        check("release2 wait: %s written after the put STOPS the wait and deletes the object (not a 20 s wait)" % term, (r["ok"], r["read"], r.get("stopped"), _dt < 8, st3.head("rw/creds2-ab.env")), (False, False, term, True, 404))
+    # Ctrl-C while waiting: the delete is in a finally (TM 13)
+    class Boom2(box.S3):  # Ctrl-C only AFTER the put, while the object is in R2
+        putdone = False
+        def put(self, key, data):
+            r_ = super().put(key, data); self.putdone = True; return r_
+        def head(self, key):
+            if key.endswith("creds2-read") and self.putdone: raise KeyboardInterrupt
+            return super().head(key)
+    b2 = Boom2(st3.ep, "bkt", "kid", "sec"); m2("rb")
+    try:
+        box.release2(b2, "rb", C2, FakeApi(), "iX", SD, wait_s=5, poll_s=0.05, creds_name="creds2-ab.env"); got = "returned"  # gitleaks:allow (a planted fake)
+    except KeyboardInterrupt: got = "interrupted"
+    check("release2: Ctrl-C while waiting is raised AND the creds2 object reads 404 (TM 13)", (got, st3.head("rb/creds2-ab.env")), ("interrupted", 404))
+    # the file's key names (TM 14): release2 takes only the creds2 list; release takes none of it
+    m2("rk"); r = rel2("rk", data=b"PS_REMOVE_TOKEN_ID=a\nCLOUDFLARE_API_TOKEN=secretvalue-zq7\n")
+    check("release2 keys: a file with a key outside the creds2 list is refused, nothing put, no value in the reason", (r["ok"], r["put"], "refused" in r, "secretvalue-zq7" in str(r)), (False, None, True, False))
+    m2("rk"); r = rel2("rk", data=b"PS_REMOVE_TOKEN_ID=a\n")
+    check("release2 keys: a file that lacks a creds2 key is refused too", (r["ok"], r["put"]), (False, None))
+    st3.delete("rk/creds-read"); st3.put("rk/build-done", b"t")
+    r = box.release(st3, "rk", b"CLOUDFLARE_API_TOKEN=x\nPS_REMOVE_TOKEN=secretvalue-zq7\n", wait_s=0.2, poll_s=0.05, late=True, creds_name="creds-ab.env")
+    check("release keys: a creds1 file that holds a creds2 key is refused (the delete token cannot go to the box for the whole run), nothing put", (r["ok"], r["put"], "refused" in r, "secretvalue-zq7" in str(r), st3.head("rk/creds-ab.env")), (False, None, True, False, 404))
+    # destroy reads the creds2 object, deletes it, fails unless 404 (TM 16)
+    st3.put("rx/creds2-zz.env", b"K=v")
+    state3 = {"instances": {"i7": "x"}, "firewalls": {"f7"}}
+    class V3(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def j(self, code, obj):
+            b = json.dumps(obj).encode(); self.send_response(code); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
+        def do_DELETE(self):
+            p = self.path.split("?")[0]
+            if p.startswith("/v2/instances/"): state3["instances"].pop(p.rsplit("/", 1)[1], None)
+            else: state3["firewalls"].discard(p.rsplit("/", 1)[1])
+            self.send_response(204); self.end_headers()
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/v2/instances": self.j(200, {"instances": [{"id": k} for k in state3["instances"]]})
+            elif p == "/v2/firewalls": self.j(200, {"firewall_groups": [{"id": f} for f in state3["firewalls"]]})
+            else: self.j(404, {})
+    s3 = http.server.HTTPServer(("127.0.0.1", 0), V3); threading.Thread(target=s3.serve_forever, daemon=True).start()
+    a3 = box.Vultr("k", base="http://127.0.0.1:%d/v2" % s3.server_port)
+    d = box.destroy(a3, "i7", "f7", settle_s=0, st=st3, creds_key="rx/creds-none.env", creds2_key="rx/creds2-zz.env")
+    check("creds2 destroy: finds the creds2 object, deletes it, reads 404, and is ok (TM 16)", (d["creds2_found"], d["creds2_left"], d["ok"], st3.head("rx/creds2-zz.env")), (True, False, True, 404))
+    class NoDel(box.S3):
+        def delete(self, key): return 204 if key.endswith("creds2-zz.env") else super().delete(key)
+    st3.put("rx/creds2-zz.env", b"K=v"); state3["instances"]["i7"] = "x"; state3["firewalls"].add("f7")
+    d = box.destroy(a3, "i7", "f7", settle_s=0, st=NoDel(st3.ep, "bkt", "kid", "sec"), creds_key="rx/creds-none.env", creds2_key="rx/creds2-zz.env")
+    check("creds2 destroy: a creds2 object that stays FAILS the destroy", (d["creds2_left"], d["ok"]), (True, False))
+    st3.delete("rx/creds2-zz.env")
+    d = box.destroy(a3, "i7", "f7", settle_s=0, st=st3, creds_key="rx/creds-none.env", creds2_key="rx/creds2-zz.env")
+    check("creds2 destroy: no creds2 object: not found and ok", (d["creds2_found"], d["ok"]), (False, True))
+    # main: destroy writes the flag first (even if the delete then fails), release2 and release refuse after it
+    _Vultr2 = box.Vultr; box.Vultr = lambda key: _Vultr2(key, base="http://127.0.0.1:%d/v2" % s3.server_port)
+    _env_s3b = box._env_s3; box._env_s3 = lambda: st3
+    os.environ.update(BOX_R2_ENDPOINT="x", BOX_R2_BUCKET="bkt", BOX_R2_KEY_ID="k", BOX_R2_SECRET="s", VULTR_API_KEY="fixture-vultr-secret", BOX_STATE_DIR=SD + "/mainrun")
+    os.makedirs(SD + "/mainrun", exist_ok=True)
+    json.dump({"instance": "i8", "firewall": "f8", "late": True, "creds_name": "creds-mm.env", "creds2_name": "creds2-mm.env", "creds2_wait_s": 1260}, open(SD + "/mainrun/ids.json", "w"))
+    c2file = SD + "/c2.env"; open(c2file, "wb").write(C2)
+    st3.put("box/mainrun/creds2-mm.env", b"K=v")
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        rcd = box.main(["box.py", "destroy", "mainrun"])
+    check("creds2 main: destroy reads the creds2 object of ids.json, deletes it and reads 404 (TM 16)", (rcd, st3.head("box/mainrun/creds2-mm.env")), (0, 404))
+    check("creds2 main: destroy writes the destroyed flag", os.path.exists(SD + "/mainrun/destroyed"), True)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        rc_r2 = box.main(["box.py", "release2", "mainrun", c2file])
+    check("creds2 main: release2 after destroy refuses (exit 1), nothing put", (rc_r2, st3.head("box/mainrun/creds2-mm.env")), (1, 404))
+    box.Vultr = _Vultr2; box._env_s3 = _env_s3b
+    s3.shutdown()
+finally:
+    fs3.terminate(); fs3.wait()
+
+# 12b. the run-3 job scripts (tools/box/jobs/fr1208-proof): static rules from TM-FR1208-BOX and the lead's rulings, each run against a planted violation that must be caught.
+JD = os.path.join(HERE, "..", "jobs", "fr1208-proof")
+def proof_rules(job, prep, untrusted):
+    """The rule names the three scripts break (an empty list is clean)."""
+    bad = []
+    if not re.search(r"^DELETE_DATABASE=__SITE__$", job, re.M): bad.append("DELETE_DATABASE is not a constant of the job text (TM 5)")
+    if re.search(r"planetscale\.json|_build/", "\n".join(l for l in job.splitlines() if not l.lstrip().startswith("#"))): bad.append("the job reads recorded state on the box (TM 5)")
+    if re.search(r"set -x|set -[a-z]*x", job + prep + untrusted): bad.append("set -x")
+    order = ["onboarding", "stage-b", "up", "stage-a", "site-add", "doctor-1", "wait-180", "doctor-2", "wp-checks", "need-creds2", "site-remove", "second-remove", "down", "readbacks"]
+    pos = [job.find("\nstep %s " % n) for n in order]
+    if -1 in pos or pos != sorted(pos): bad.append("the steps are not all there in the ruled order (second remove BEFORE down.sh, #1939)")
+    if "env BUILD=0 SITES=none ./deploy/wfp/up.sh" not in job or "env BUILD=0 KIND=a WOO_ACTIVE=1 ONBOARD_ENV=onboard.env ./deploy/wfp/site add" not in job: bad.append("up.sh and site add are not run as ruled, with BUILD=0 (TM 1)")
+    if len(re.findall(r'\. "\$RT/creds2\.env"', job)) != 1: bad.append("the creds2 file is sourced outside the one remove subshell (TM 4)")
+    if re.search(r"export PS_REMOVE|PS_REMOVE_TOKEN[^\n]*>>? *\"?\$RT/(vals|creds)\.env", job.replace("export PLANETSCALE_SERVICE_TOKEN_ID=$PS_REMOVE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_REMOVE_TOKEN", "")): bad.append("a creds2 value is exported or written to the job env")
+    if re.search(r"\bdate\b(?! -u)", re.sub(r"#[^\n]*|echo \"[^\"]*\"", "", job)): bad.append("a local-time date call (UTC or epoch seconds only)")
+    if "delete_databases" in job.replace("NO organization delete_databases", ""): bad.append("the job asks for organization delete access")
+    inst = re.findall(r"apt-get install -yq ([^>\n]*)", prep)
+    if inst != ["git curl zip unzip lsof python3 gnupg ", "nodejs ", "terraform "] and [i.strip() for i in inst] != ["git curl zip unzip lsof python3 gnupg", "nodejs", "terraform"]: bad.append("prep installs something the docs do not name")
+    if "git clone" not in untrusted or "build_dosql" not in untrusted or "build_a" not in untrusted: bad.append("untrusted does not clone and build both")
+    if "tfr shared init" not in "\n".join(l for l in prep.splitlines() if not l.lstrip().startswith("#")): bad.append("prep does not fetch the Terraform providers (TM 2)")
+    return bad
+import re
+_job, _prep, _unt = (open(os.path.join(JD, n)).read() for n in ("job.sh", "prep.sh", "untrusted.sh"))
+check("proof scripts: every rule holds for the three scripts", proof_rules(_job, _prep, _unt), [])
+for n in ("job.sh", "prep.sh", "untrusted.sh"):
+    check("proof scripts: %s parses (bash -n)" % n, subprocess.run([BASH, "-n", os.path.join(JD, n)], capture_output=True).returncode, 0)
+for what, args in (("DELETE_DATABASE read from state", (_job.replace("DELETE_DATABASE=__SITE__", "DELETE_DATABASE=$(sed -n 1p _build/planetscale.json)"), _prep, _unt)),
+                   ("down.sh before the second remove", (_job.replace("\nstep second-remove second_remove\n", "\n").replace("\nstep down ./deploy/wfp/down.sh\n", "\nstep down ./deploy/wfp/down.sh\nstep second-remove second_remove\n"), _prep, _unt)),
+                   ("up.sh without BUILD=0", (_job.replace("env BUILD=0 SITES=none", "env SITES=none"), _prep, _unt)),
+                   ("creds2 sourced twice", (_job + '\n. "$RT/creds2.env"\n', _prep, _unt)),
+                   ("a local date call", (_job + "\nT=$(date +%s)\n", _prep, _unt)),
+                   ("set -x", (_job.replace("set -euo pipefail", "set -euxo pipefail", 1), _prep, _unt)),
+                   ("org delete access", (_job + "\n# add-access delete_databases\n", _prep, _unt)),
+                   ("an extra prep install", (_job, _prep.replace("terraform > /dev/null", "terraform jq php-cli > /dev/null"), _unt)),
+                   ("no provider fetch in prep", (_job, _prep.replace("tfr shared init", "true").replace("tfr site init", "true"), _unt)),
+                   ("no clone in untrusted", (_job, _prep, _unt.replace("git clone", "true")))):
+    check("proof scripts: planted violation caught: %s" % what, proof_rules(*args) != [], True)
+
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
@@ -639,8 +936,8 @@ MUTANTS = (
     ("M-root-read", "the /root read check is skipped", "if runuser -u pfjob -- cat /root/job.sh", "if false && runuser -u pfjob -- cat /root/job.sh"),
     ("M-release-gate", "release of a late run is not gated", "    if late:\n        got = ", "    if False:\n        got = "),
     ("M-finally", "release deletes only on a normal return",
-     '    finally:\n        if not _skip_delete_for_test:\n            out["delete"] = st.delete(k)\n        out["head_after"] = st.head(k)',
-     '    except ZeroDivisionError:\n        pass\n    if not _skip_delete_for_test:\n        out["delete"] = st.delete(k)\n    out["head_after"] = st.head(k)'),
+     '    finally:\n        if not _skip_delete_for_test:\n            out["delete"] = st.delete(k)\n        out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\ndef release2(',
+     '    except ZeroDivisionError:\n        pass\n    if not _skip_delete_for_test:\n        out["delete"] = st.delete(k)\n    out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\ndef release2('),
     ("M-destroy-creds", "destroy does not delete the creds object", "            st.delete(creds_key)", "            pass"),
     ("M-required", "a missing or empty required output is not checked", "[ -s \"/root/out/$f\" ] ||", "true ||"),
     ("M-jrc", "the job script's own rc is not named in the log (#1852)", 'echo "job script rc $jrc, final rc $rc"', 'echo "job rc $rc"'),
@@ -671,6 +968,52 @@ MUTANTS = (
     ("M8-ud", "no positive control: root reads the user-data", '"[ -s /var/lib/cloud/instance/user-data.txt ] || {', '"true || {'),
     ("M8-sweep-ctl", "no positive control: the sweep finds a url as root", "[ -s /root/sweep.root ] || {", "true || {"),
     ("M8-sweep", "the pfjob sweep result is not read", '|| [ -s /root/sweep.pf ]; then', "|| false; then"),
+    # creds2 (#1972, TM-FR1208-BOX): one removal per new gate
+    ("C2-g-builddone", "release2 does not read build-done", '{"build-done": 200, "creds-read": 200,', '{"creds-read": 200,'),
+    ("C2-g-credsread", "release2 does not read creds-read", '"creds-read": 200, "wants-creds2": 200', '"wants-creds2": 200'),
+    ("C2-g-wants", "release2 does not read wants-creds2", '"wants-creds2": 200, "creds2-read": 404', '"creds2-read": 404'),
+    ("C2-g-oneshot", "release2 does not read creds2-read first (not one shot)", '"creds2-read": 404, "FAILED": 404', '"FAILED": 404'),
+    ("C2-g-failed", "release2 does not read FAILED", '"FAILED": 404, "done": 404}', '"done": 404}'),
+    ("C2-g-done", "release2 does not read done", ', "done": 404}', '}'),
+    ("C2-instance", "release2 does not read the instance", 'if code != 200 or i.get("id") != instance_id or i.get("status") != "active" or i.get("power_status") != "running":', 'if False:'),
+    ("C2-running", "release2 does not need the instance running", ' or i.get("power_status") != "running"', ''),
+    ("C2-active", "release2 does not need the instance active", ' or i.get("status") != "active"', ''),
+    ("C2-flag2", "release2 ignores the destroyed flag", 'if os.path.exists(os.path.join(state_dir, "destroyed")):\n        return refuse(', 'if False:\n        return refuse('),
+    ("C2-flag1", "release ignores the destroyed flag", 'if state_dir and os.path.exists(os.path.join(state_dir, "destroyed")):', 'if False:'),
+    ("C2-flag-write", "destroy does not write the destroyed flag", 'open(os.path.join(d, "destroyed"), "w").write(', 'str('),
+    ("C2-terminal", "the release2 wait does not stop on FAILED or done", 'if st.head("%s/%s" % (run, m)) != 404:', 'if False:'),
+    ("C2-finally", "release2 deletes only on a normal return",
+     '    finally:\n        if not _skip_delete_for_test:\n            out["delete"] = st.delete(k)\n        out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\nclass Vultr:',
+     '    except ZeroDivisionError:\n        pass\n    if not _skip_delete_for_test:\n        out["delete"] = st.delete(k)\n    out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\nclass Vultr:'),
+    ("C2-ok-read", "release2 passes without the read marker", 'out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\nclass Vultr:', 'out["ok"] = out["head_after"] == 404\n    return out\n\n\nclass Vultr:'),
+    ("C2-key", "release2 puts at the creds1 key", 'st.put(k, creds_bytes)\n        end = time.time() + wait_s\n        while out["put"]', 'st.put("%s/creds.env" % run, creds_bytes)\n        end = time.time() + wait_s\n        while out["put"]'),
+    ("C2-rel-keys", "release takes a file with a creds2 key", 'ln = holds_keys(creds_bytes.decode("utf-8", "replace"), CREDS2_KEYS)', 'ln = None'),
+    ("C2-rel2-keys", "release2 takes a file with any key", 'why = keys_error(creds_bytes.decode("utf-8", "replace"), CREDS2_KEYS)', 'why = None'),
+    ("C2-keys-outside", "keys_error accepts a key outside the list", 'if m.group(1) not in allowed:', 'if False:'),
+    ("C2-keys-missing", "keys_error accepts a missing key", '    for k in allowed:\n        if k not in seen:', '    for k in ():\n        if k not in seen:'),
+    ("C2-destroy-del", "destroy does not delete the creds2 object", '            st.delete(creds2_key)', '            pass'),
+    ("C2-destroy-left", "destroy passes with a creds2 object left", 'out["ok"] = out["ok"] and not out["creds2_left"]', 'pass'),
+    ("C2-destroy-main", "main destroy does not pass the creds2 key", 'creds2_key=("%s/%s" % (key, ids["creds2_name"])) if ids.get("creds2_name") else None)', 'creds2_key=None)'),
+    ("C2-once", "need-creds2 can be called twice", '[ ! -e "$D/used" ] || fail "a second call is refused"\n', ''),
+    ("C2-deadline", "need-creds2 ignores the deadline", '[ "$(date +%s)" -lt "$DL" ] || fail "past the deadline of the creds2 url; nothing was asked"\n', ''),
+    ("C2-names", "need-creds2 does not check key names", 'case " __KEYS__ " in', 'case " $k " in'),
+    ("C2-chars", "need-creds2 does not check value characters", '[[ $v =~ ^[A-Za-z0-9_.:@+/=-]*$ ]] || { rm -f /root/creds2.env.part; fail', 'true || { rm -f /root/creds2.env.part; fail'),
+    ("C2-part", "creds2 written in place", '-K "$D/get.cfg" -o /root/creds2.env.part', '-K "$D/get.cfg" -o /root/creds2.env'),
+    ("C2-want-marker", "need-creds2 writes no wants-creds2", 'curl -fsS --retry 3 -K "$D/want.cfg" > /dev/null 2>&1 || fail', 'true || fail'),
+    ("C2-read-marker", "need-creds2 writes no creds2-read", 'curl -fsS --retry 3 -K "$D/read.cfg" > /dev/null 2>&1 || {', 'true || {'),
+    ("C2-job-limit", "the job has no time limit", '("timeout -k 30 %d bash /root/job.sh" % t["job_timeout_s"]) if creds2 else ', ''),
+    ("C2-finish-file", "finish keeps creds2.env", ' /root/creds2.env /root/creds2.env.part; rm -rf', '; rm -rf'),
+    ("C2-finish-dir", "finish keeps the url files", '; rm -rf /root/creds2.d\',', '\','),
+    ("C2-env", "a creds2 url is exported to the job", 'out = ["mkdir -p %s; chmod 700 %s" % (d, d)]', 'out = ["export C2URL=%s" % _sh(c2["get"]), "mkdir -p %s; chmod 700 %s" % (d, d)]'),
+    ("C2-cfg-mode", "the url files are not 0600", '": > %s/%s.cfg; chmod 600 %s/%s.cfg"', '": > %s/%s.cfg; chmod 644 %s/%s.cfg"'),
+    ("C2-life", "the creds2 GET url lives 6 days", 'creds2_name), life)', 'creds2_name), exp)'),
+    ("C2-life-puts", "the creds2 marker urls live 6 days", '(key, m), life) for m in CREDS2_MARKERS}', '(key, m), exp) for m in CREDS2_MARKERS}'),
+    ("C2-cap", "no 12 h cap", 'if creds2 and life > MAX_URL_LIFE_S:', 'if False:'),
+    ("C2-env-tune", "BOX_JOB_TIMEOUT_S is ignored", 'tune["job_timeout_s"] = int(jt)', 'pass'),
+    ("C2-deadline-val", "the deadline is not set", 'deadline=int(time.time()) + life - 60)', 'deadline=0)'),
+    ("C2-late-main", "create takes --creds2 without --creds-late", '        if creds2 and not late:\n            print(', '        if False:\n            print('),
+    ("C2-late-ud", "build_userdata takes creds2 without late", '    if creds2 and not late:\n        raise ValueError', '    if False:\n        raise ValueError'),
+    ("C2-secrets", "BOX_CREDS2_FILE values are not checked", '+ creds_vals + creds2_vals', '+ creds_vals'),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):
     import concurrent.futures, hashlib
