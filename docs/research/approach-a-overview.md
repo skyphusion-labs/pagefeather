@@ -1,6 +1,6 @@
 # Approach A: the scalable path (WordPress in a Worker, managed MySQL through Hyperdrive)
 
-**Status: current. This is the recommended path when a site needs to scale.** This page is the story. The detail and the raw numbers are in the pages it links to and in [results.md](results.md).
+**Status: current. This is the recommended path when a site needs to scale.** This page is the story. The detail and the raw numbers are in the pages it links to and in [results.md](../results.md).
 
 ## What it is
 
@@ -8,15 +8,15 @@ WordPress runs as PHP compiled to WebAssembly inside a Cloudflare Worker. The da
 
 Why pick it:
 
-- **It scales sideways.** Cloudflare starts more Worker isolates as load rises. In the side-by-side load run, approach A went from 0.32 to 6.70 requests a second (1 to 50 users) while browse time stayed about flat; b-dosql stopped near 1 request a second. See the rows `A vs b-dosql (concurrency)` and `A vs b-dosql (fully loaded, 2608 products)` (both 2026-11-09) in [results.md](results.md).
-- **It runs full WooCommerce.** `tests/woo.py` passes 12 of 12, three runs in a row, including guest checkout. That run stays under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](guide/limits.md#memory-limits-the-three-figures)). See the row `A (12/12, the full stack, #218)` (2026-11-09). The upstream wc suite is a separate result. On `cf759hl` (2026-11-21, [results.md](results.md) row "sb1120, wc") the latest full run is 169 expected, 57 unexpected, 3 skipped. Blocks checkout is slow because of per-order transient deletes (#1218). PR #1219 is open, so that fix is in progress, not fixed. Order emails can be late (#1215, open). The counts and the open items are in [support-matrix.md](support-matrix.md).
+- **It scales sideways.** Cloudflare starts more Worker isolates as load rises. In the side-by-side load run, approach A went from 0.32 to 6.70 requests a second (1 to 50 users) while browse time stayed about flat; b-dosql stopped near 1 request a second. See the rows `A vs b-dosql (concurrency)` and `A vs b-dosql (fully loaded, 2608 products)` (both 2026-11-09) in [results.md](../results.md).
+- **It runs full WooCommerce.** `tests/woo.py` passes 12 of 12, three runs in a row, including guest checkout. That run stays under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)). See the row `A (12/12, the full stack, #218)` (2026-11-09). The upstream wc suite is a separate result. On `cf759hl` (2026-11-21, [results.md](../results.md) row "sb1120, wc") the latest full run is 169 expected, 57 unexpected, 3 skipped. Blocks checkout is slow because of per-order transient deletes (#1218). PR #1219 is open, so that fix is in progress, not fixed. Order emails can be late (#1215, open). The counts and the open items are in [support-matrix.md](../guide/support-matrix.md).
 - **The cost** is a MySQL server that you run, pay for and scale. That is the whole trade against [b-dosql](approach-b.md), which needs no outside server.
 
-Pick b-dosql instead when you want zero outside infrastructure and have low to moderate traffic. See the choice table in [README.md](README.md).
+Pick b-dosql instead when you want zero outside infrastructure and have low to moderate traffic. See the choice table in [README.md](../README.md).
 
 ## What makes it fit under the measured write ceiling
 
-The measured write ceiling is what this stack fits under (117 to 119 MiB of wasm; see [memory limits](guide/limits.md#memory-limits-the-three-figures)). WordPress with WooCommerce needs about 99 MiB of WebAssembly memory. That use is under the ceiling. `x-wasm-mib` does not include the JavaScript heap. Three changes brought the whole isolate under Cloudflare's documented 128 MB per isolate (see [memory limits](guide/limits.md#memory-limits-the-three-figures)).
+The measured write ceiling is what this stack fits under (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)). WordPress with WooCommerce needs about 99 MiB of WebAssembly memory. That use is under the ceiling. `x-wasm-mib` does not include the JavaScript heap. Three changes brought the whole isolate under Cloudflare's documented 128 MB per isolate (see [memory limits](../guide/limits.md#memory-limits-the-three-figures)).
 
 1. A small hand-written MySQL client (`mysql-lean.js`) in place of mysql2. The Worker script went from 2,256,148 to 849,379 bytes.
 2. Lazy MEMFS nodes (`LAZY_NODES=on`): a file node is made on first lookup, not about 6,800 at boot.
@@ -50,7 +50,7 @@ Two rules hold for every provider:
 - Turn the Hyperdrive **query cache off** for WordPress. It holds results for 60 seconds and does not clear them on a write, so it serves stale reads. See [approach-a2.md](approach-a2.md).
 - Put the Worker and Hyperdrive **in the same region as the database**. Distance is paid on every query, and a page runs 76 to 400 queries.
 
-Under heavy concurrent checkout, only approach A on a consistent managed MySQL completes orders at scale. In the 250-concurrent run (buyers all checking out), approach A on Azure finished 261 of 276 attempted checkouts (about 95 percent); b-dosql returned 503 for every request from 50 concurrent up, because the one Durable Object per site serializes writes. See the row `A backends under 250+ concurrent checkout` (2026-11-09) in [results.md](results.md), which also covers PlanetScale and a self-managed VPS under the same load.
+Under heavy concurrent checkout, only approach A on a consistent managed MySQL completes orders at scale. In the 250-concurrent run (buyers all checking out), approach A on Azure finished 261 of 276 attempted checkouts (about 95 percent); b-dosql returned 503 for every request from 50 concurrent up, because the one Durable Object per site serializes writes. See the row `A backends under 250+ concurrent checkout` (2026-11-09) in [results.md](../results.md), which also covers PlanetScale and a self-managed VPS under the same load.
 
 ## The pages behind this story
 
@@ -59,7 +59,7 @@ Under heavy concurrent checkout, only approach A on a consistent managed MySQL c
 | [approach-a.md](approach-a.md) | The first measurements: the Vultr MariaDB box, the Tunnel and public paths, per-query cost, HostlessWP compared, the userland mysqli layer (#29), and binary SQL (#79). |
 | [approach-a2.md](approach-a2.md) | The PlanetScale variant: host choice, strict `sql_mode` through Hyperdrive, the `SET_VAR` fix, and the load matrix. |
 | [approach-a-objectcache.md](approach-a-objectcache.md) | The write-aware object cache that cuts SQL round trips (#218): which cache groups are safe across isolates, and the L2 KV tier. |
-| [results.md](results.md) | Every deploy and test run. The measurements are the product. |
+| [results.md](../results.md) | Every deploy and test run. The measurements are the product. |
 
 ## Limits to know
 

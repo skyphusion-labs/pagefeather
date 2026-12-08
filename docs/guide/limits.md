@@ -280,8 +280,8 @@ Three memory figures appear in these docs. They are not the same limit.
 
 | Figure | What it is |
 |---|---|
-| 128 MB per isolate | Cloudflare's documented limit. The Workers limits page, as read in [evidence](../design-394-bundle-out-of-memory.md), 2026-11-13. That page includes the JavaScript heap. |
-| about 255 MiB | Measured reachable size in an empty isolate (#394, [evidence](../admin-memory-matrix.md), 2026-11-14). |
+| 128 MB per isolate | Cloudflare's documented limit. The Workers limits page, as read in [evidence](../research/design-394-bundle-out-of-memory.md), 2026-11-13. That page includes the JavaScript heap. |
+| about 255 MiB | Measured reachable size in an empty isolate (#394, [evidence](../research/admin-memory-matrix.md), 2026-11-14). |
 | 117 to 119 MiB of wasm | The measured write ceiling (#598). This is the figure that binds a site. |
 
 `x-wasm-mib` is the PHP WebAssembly heap only, so the JavaScript heap is not in that header.
@@ -358,7 +358,7 @@ A WordPress-only site has room for several typical plugins (an estimate). That r
 
 What does not fit:
 
-- All 18 suite plugins at once. Each of the 18 passes on its own. With all 18 active, the login request answered 1102 (the Worker exceeded its resource limits) at 118 MB of WebAssembly memory ([evidence](../approach-a.md)).
+- All 18 suite plugins at once. Each of the 18 passes on its own. With all 18 active, the login request answered 1102 (the Worker exceeded its resource limits) at 118 MB of WebAssembly memory ([evidence](../research/approach-a.md)).
 - Rank Math on a WooCommerce store. Requests reach 119 MiB, and every other request answers 503 (#279). #279 measured that on ggc-test on 2026-11-11, with WooCommerce 11.2.1, Rank Math 1.0.280, skyphusion-ai 0.6.2, mcp-adapter 0.7.1 and twentytwentyfive.
 - A page builder in the editor. Elementor's editor memory is not measured yet (#758). The block editor already reaches this ceiling (#598).
 
@@ -376,4 +376,4 @@ The next media upload, or the cron tick when cron is on, removes a file only whe
 
 ## Engineering and operator-only limits
 
-Limits that only an engineer or an operator meets (the WP-CLI operator route, a test-seam write, and the provisioning options) are on [Engineering and operator-only limits](../limits-engineering.md). Each one keeps its issue number and its figures there.
+Limits that only an engineer or an operator meets (the WP-CLI operator route, a test-seam write, and the provisioning options) are on [Engineering and operator-only limits](../engineering/limits-engineering.md). Each one keeps its issue number and its figures there.

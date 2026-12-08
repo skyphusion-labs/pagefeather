@@ -113,7 +113,7 @@ Updates ("Dashboard > Updates", the WordPress way) need the admin to trust a new
 - `.dev.vars.example` holds `CLOUDFLARE_API_TOKEN=`, so the deploy page asks the user to paste a token ("with Workers:Edit permission");
 - the `deploy` script runs `scripts/deploy-wfp.ts` first, which gets or makes the dispatch namespace through the API, then `wrangler deploy`.
 
-So Cloudflare's own answer to "how does the platform Worker get its token" is also "the user pastes one". We do the same, with a pre-filled link. This entry goes into `docs/prior-art.md` with this design, before we build the same thing (repo rule).
+So Cloudflare's own answer to "how does the platform Worker get its token" is also "the user pastes one". We do the same, with a pre-filled link. This entry goes into `docs/engineering/prior-art.md` with this design, before we build the same thing (repo rule).
 
 ## 2. Part 2: add a site
 
@@ -194,7 +194,7 @@ These break "feels like WordPress". The button does not cause them, and this des
 
 | Option | What the user does | Content (posts, pages, comments, menus, terms) | Media | Users | Settings, widgets | Theme | Plugins | Works today on b-dosql? |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **A. WXR with the WordPress Importer** | Tools > Export on the old site, then Tools > Import > WordPress on the new one | Yes | Yes, fetched from the old site by URL, if it is still up | Authors only (mapped or made; no passwords) | No | No | No | The importer must be in the build (section 2.6, item 1). Media fetch goes out through `wp_remote_*`, which the HTTP bridge sends through `fetch()` (`docs/prior-art.md`). A large file may hit the CPU or request limits. **Unmeasured.** |
+| **A. WXR with the WordPress Importer** | Tools > Export on the old site, then Tools > Import > WordPress on the new one | Yes | Yes, fetched from the old site by URL, if it is still up | Authors only (mapped or made; no passwords) | No | No | No | The importer must be in the build (section 2.6, item 1). Media fetch goes out through `wp_remote_*`, which the HTTP bridge sends through `fetch()` (`docs/engineering/prior-art.md`). A large file may hit the CPU or request limits. **Unmeasured.** |
 | **B. Upload the database and `wp-content`** | Upload a `.sql` dump and a `wp-content` archive on the Import screen of the site manager | Yes | Yes | Yes, with passwords | Yes | Only if it is in the build | Only if in the build | The pipeline exists as a CLI (`deploy/import.sh`, `dump-to-sqlite.php`, `search-replace.py`, `dbmove`). It runs in PHP CLI and Python, not in a Worker. Porting it is real work. |
 | **C. Point at a URL, with a plugin on the old site** | Install a small export plugin on the old site; paste the new site's address and a one-time code | Yes | Yes | Yes | Yes | Same as B | Same as B | Needs a new plugin and a receiver. Prior art: WP Migrate, Migrate Guru class tools. Not built. |
 | **D. A full-site archive** (`.wpress`, Duplicator) | Install the migration plugin on both sides | Yes | Yes | Yes | Yes | The files restore into memory and are lost on restart | Same | All-in-One WP Migration activates on B Paid (`docs/plugins.md`), but a restore writes plugin and theme files that do not persist, and a large archive meets the upload size limit. **Unmeasured**, and likely misleading. |
@@ -202,9 +202,9 @@ These break "feels like WordPress". The button does not cause them, and this des
 What Pagefeather cannot run, whichever way a site comes in (sources in the repo):
 
 - A plugin or theme that is not in the build (`docs/plugins.md`).
-- A plugin set over the 64 MiB Worker size, or over the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](guide/limits.md#memory-limits-the-three-figures)). Elementor does not fit. Rank Math on a store goes over that write ceiling (#293, #279, `docs/guide/limits.md`).
+- A plugin set over the 64 MiB Worker size, or over the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)). Elementor does not fit. Rank Math on a store goes over that write ceiling (#293, #279, `docs/guide/limits.md`).
 - A plugin that writes its own files at run time and expects them to stay (page-cache plugins that write to `wp-content/cache`, file-based logs). Same cause as item 1 of 2.6.
-- `curl_*`, PHP streams over HTTP and raw sockets: the bridge covers `wp_remote_*` only (`docs/prior-art.md`, HostlessWP section).
+- `curl_*`, PHP streams over HTTP and raw sockets: the bridge covers `wp_remote_*` only (`docs/engineering/prior-art.md`, HostlessWP section).
 - A plugin that needs MySQL itself on b-dosql (SQLite): for example one that calls `mysqli_*` on `$wpdb->dbh` (`docs/plugins.md`, the All-in-One WP Migration finding on approach A).
 - PHP extensions that the WebAssembly PHP does not have, ionCube-encoded plugins, and anything that runs a shell command. **Unmeasured** as a list; it follows from PHP running as WebAssembly in a Worker.
 

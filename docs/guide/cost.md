@@ -34,11 +34,11 @@ The per-plan Cloudflare limits that decide the matrix in the root [README](../..
 
 ## The MySQL option: the database server
 
-The MySQL option runs on Workers Paid ($5 a month) and needs a MySQL server. Prefer a managed host. We measured Azure Database for MySQL and PlanetScale for approach A ([evidence](../approach-a-overview.md#choose-a-database-provider); [onboarding](onboarding.md); [full reference](../../deploy/README.md#variant-a-php-in-the-worker-mysql-through-hyperdrive-workers-paid)).
+The MySQL option runs on Workers Paid ($5 a month) and needs a MySQL server. Prefer a managed host. We measured Azure Database for MySQL and PlanetScale for approach A ([evidence](../research/approach-a-overview.md#choose-a-database-provider); [onboarding](onboarding.md); [full reference](../../deploy/README.md#variant-a-php-in-the-worker-mysql-through-hyperdrive-workers-paid)).
 
 | Host | What we measured | Bill |
 | --- | --- | --- |
-| PlanetScale (PS-10, billed through Cloudflare) | Approach A on Vitess MySQL, 2026-11-09 | About $39 a month on the Cloudflare bill ([approach-a2.md](../approach-a2.md)) |
+| PlanetScale (PS-10, billed through Cloudflare) | Approach A on Vitess MySQL, 2026-11-09 | About $39 a month on the Cloudflare bill ([approach-a2.md](../research/approach-a2.md)) |
 | Azure Database for MySQL (Flexible Server, Standard_B1ms) | Approach A, West US 2, 2026-11-08 and 2026-11-09 | A separate Azure bill. Check the Azure price for your region and SKU. |
 
 Do not stand up a VPS only for MySQL. A VPS path exists for tests and for a database you already run. It is not the recommended host for a new site.

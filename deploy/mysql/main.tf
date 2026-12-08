@@ -2,7 +2,7 @@
 # Cloudflare, reached through Hyperdrive. Port 3306 is open to Cloudflare's
 # ranges only, and the database user must use SSL. There is no SSH: the box is
 # rebuilt from this file, not changed by hand. Measured design and its traps:
-# docs/approach-a.md.
+# docs/research/approach-a.md.
 
 resource "random_password" "db" {
   length  = 40

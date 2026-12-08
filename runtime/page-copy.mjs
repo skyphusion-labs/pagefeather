@@ -7,7 +7,7 @@
 // header. So the cache key is the path and the query alone, and a cookie that is not WordPress's (analytics _ga,
 // WooCommerce order attribution sbjs_*) does not split it. Before #63 the default entrypoint was cached with Vary:
 // Cookie, keyed on the whole Cookie header: every visitor with any such cookie was a separate variant (measured on
-// wp-perf-dosql, docs/approach-b.md 8c).
+// wp-perf-dosql, docs/research/approach-b.md 8c).
 import { isOperatorRequest } from './perf-headers.mjs';
 import { probeArm } from './placement-probe.mjs';
 

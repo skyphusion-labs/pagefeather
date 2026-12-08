@@ -1,5 +1,5 @@
 # Variant c1: WordPress and WooCommerce in one Cloudflare Container (Workers
-# Paid only). The code is spikes/c1-woo-container; docs/approach-c1.md explains
+# Paid only). The code is spikes/c1-woo-container; docs/research/approach-c1.md explains
 # it. Wrangler deploys the Worker and the Container. This file makes what
 # Wrangler does not own: the replica bucket and the key that Litestream uses.
 # The media bucket is cloudflare_r2_bucket.media in main.tf (always made for c1).

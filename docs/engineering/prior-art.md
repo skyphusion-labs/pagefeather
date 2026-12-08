@@ -16,13 +16,13 @@ This is the closest project to approach A. Approach B removes the external MySQL
 Read again on 2026-11-05 at commit `739e8e7`. HostlessWP had already solved, and documented, things this repo found on that day:
 
 - **The frozen clock.** A Worker does not advance the clock during CPU work, so `uniqid()` spins. HostlessWP makes the clock strictly monotonic. Our fix in `spikes/b2-wordpress/prepare.sh` is the same idea, found on our own when `wp-admin/plugins.php` hit the CPU limit. HostlessWP was first.
-- **Outbound HTTP.** HostlessWP sends `wp_remote_*`, a userland `curl_*` and `http://` streams through the Worker's `fetch()`, and sockets through `connect()`. Approach B now does the same for `wp_remote_*` (`php/http-bridge.php`, issue #26, approach-b.md 8k). It does not do `curl_*`, streams or sockets.
+- **Outbound HTTP.** HostlessWP sends `wp_remote_*`, a userland `curl_*` and `http://` streams through the Worker's `fetch()`, and sockets through `connect()`. Approach B now does the same for `wp_remote_*` (`php/http-bridge.php`, issue #26, docs/research/approach-b.md 8k). It does not do `curl_*`, streams or sockets.
 - **Workers Free.** HostlessWP runs PHP in a Durable Object on the Free plan (30 s of CPU) and keeps the Worker for the page cache. Approach B and our approach A run PHP in the Worker and stop at Free's CPU limit.
 - **Size.** HostlessWP splits the PHP tree into code bundles and loads files on first read. It deployed 19 plugins (276 MB packaged) as one Worker. Approach B needs groups to stay under 64 MiB.
 
-We measured HostlessWP as it is, with its own CLI: [docs/approach-a.md](approach-a.md).
+We measured HostlessWP as it is, with its own CLI: [docs/research/approach-a.md](../research/approach-a.md).
 
-Approach B now uses HostlessWP's Workers Free design (issue #28, [approach-b.md](approach-b.md) 8i). With `PHP_IN_DO=on`, PHP runs in a `PhpRuntime` Durable Object with a location hint near the database. The Worker answers static files, uploads and the page cache, and forwards the rest to the object. The class name, the `PHP_IN_DO` switch, the location hint and the small pool of objects come from HostlessWP `runtime/src/index.js` (`PhpRuntime`, `render()`) and `lib/cloudflare.mjs` at `739e8e7`, GPL-2.0-or-later. Our object runs approach B's own runtime and D1 bridge, not HostlessWP's engine. Thank you, HostlessWP.
+Approach B now uses HostlessWP's Workers Free design (issue #28, [approach-b.md](../research/approach-b.md) 8i). With `PHP_IN_DO=on`, PHP runs in a `PhpRuntime` Durable Object with a location hint near the database. The Worker answers static files, uploads and the page cache, and forwards the rest to the object. The class name, the `PHP_IN_DO` switch, the location hint and the small pool of objects come from HostlessWP `runtime/src/index.js` (`PhpRuntime`, `render()`) and `lib/cloudflare.mjs` at `739e8e7`, GPL-2.0-or-later. Our object runs approach B's own runtime and D1 bridge, not HostlessWP's engine. Thank you, HostlessWP.
 
 Approach A's userland mysqli (issue #29, `spikes/b2-wordpress/php/hyperdrive-mysqli.php`) follows HostlessWP `runtime/php/hostlesswp-mysqli.php` at `739e8e7`, GPL-2.0-or-later. The design is from it: a `mysqli` and a `mysqli_result` class in PHP for `$wpdb->dbh`, the procedural `mysqli_*` functions as thin wrappers, and every query on the same Worker bridge as `wpdb`. Ours runs on approach A's bridge (`skyphusion_hd_run()`, with the sql_mode handling of a strict server), turns `mysqli_report()` into exceptions as PHP 8.1 does, and leaves out prepared statements. HostlessWP also sends string literals that are not UTF-8 as hex literals; approach A does the same since issue #79 (`php/hyperdrive-literals.php`). Before, it stored such bytes doubled.
 
@@ -83,7 +83,7 @@ Repository: [cloudflare/templates `worker-publisher-template`](https://github.co
 - Its `deploy` script makes the dispatch namespace through the API first (`scripts/deploy-wfp.ts`), then runs `wrangler deploy`.
 - The platform Worker then uploads user Workers into the namespace through the API.
 
-The one-click design for issue #401 ([design-401-one-click.md](design-401-one-click.md)) has the same shape: a button, one pasted token, and the namespace made before the deploy. Thank you, Cloudflare.
+The one-click design for issue #401 ([design-401-one-click.md](../research/design-401-one-click.md)) has the same shape: a button, one pasted token, and the namespace made before the deploy. Thank you, Cloudflare.
 
 ## The WordPress install screen
 
@@ -95,7 +95,7 @@ WordPress's own install screen (`wp-admin/install.php`) asks for the site title,
 
 ## PlanetScale and Hyperdrive
 
-- [Cloudflare and PlanetScale integration](https://developers.cloudflare.com/workers/databases/third-party-integrations/planetscale/): a PlanetScale database made from Cloudflare, reached through Hyperdrive, billed (as announced) through the Cloudflare account. Variant `a2` uses it to make its database ([approach-a2.md](approach-a2.md)). Also [Hyperdrive: PlanetScale](https://developers.cloudflare.com/hyperdrive/planetscale/), the [2025-09 Cloudflare post](https://blog.cloudflare.com/planetscale-postgres-workers), the [2026-04-16 Cloudflare post](https://blog.cloudflare.com/deploy-planetscale-postgres-with-workers) and the [2026-02-19 PlanetScale post](https://planetscale.com/blog/cloudflare-hyperdrive-real-time).
+- [Cloudflare and PlanetScale integration](https://developers.cloudflare.com/workers/databases/third-party-integrations/planetscale/): a PlanetScale database made from Cloudflare, reached through Hyperdrive, billed (as announced) through the Cloudflare account. Variant `a2` uses it to make its database ([approach-a2.md](../research/approach-a2.md)). Also [Hyperdrive: PlanetScale](https://developers.cloudflare.com/hyperdrive/planetscale/), the [2025-09 Cloudflare post](https://blog.cloudflare.com/planetscale-postgres-workers), the [2026-04-16 Cloudflare post](https://blog.cloudflare.com/deploy-planetscale-postgres-with-workers) and the [2026-02-19 PlanetScale post](https://planetscale.com/blog/cloudflare-hyperdrive-real-time).
 
 ## Moving existing sites
 

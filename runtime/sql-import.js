@@ -20,7 +20,7 @@ import { tokensEqual } from './token-equal.mjs';
 // CREATE; COMMIT (COMMIT whenever BEGIN ran). Hyperdrive and Vitess do not keep
 // a SET from one statement to the next outside a transaction, and a SET_VAR
 // hint cannot go on DDL; inside a transaction the SET holds for the DDL
-// (docs/approach-a2.md, probe E2; php/hyperdrive-db.php does the same).
+// (docs/research/approach-a2.md, probe E2; php/hyperdrive-db.php does the same).
 // Without it PlanetScale's strict default mode refused Action Scheduler's
 // DEFAULT '0000-00-00 00:00:00' (errno 1067, wp-a2, 2026-11-06). Four calls,
 // not one round trip: the bridge runs one statement per call.

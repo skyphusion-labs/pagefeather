@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tests/conformance/redact.py (#1291, #1573): URL userinfo, Authorization values and WordPress auth cookies are redacted,
-a clean text is unchanged, and the scanner of docs/conformance.md goes red on a leaked cookie and green on the redacted text."""
+a clean text is unchanged, and the scanner of docs/engineering/conformance.md goes red on a leaked cookie and green on the redacted text."""
 import os, re, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

@@ -18,12 +18,12 @@ variable "variant" {
             Runs on Workers Free: the Worker stays under the 10 ms CPU limit and
             the object has the CPU for PHP.
       a     WordPress in PHP in the Worker, database on MySQL outside Cloudflare
-            through Hyperdrive (docs/approach-a.md). Workers Paid: on Free the
+            through Hyperdrive (docs/research/approach-a.md). Workers Paid: on Free the
             Worker stops at the CPU limit. Give mysql_* (deploy/mysql makes a
             box, or use your own MySQL with SSL).
       c1    WordPress and WooCommerce in one Cloudflare Container, SQLite on the
             container disk, Litestream to an R2 bucket. Workers Paid only
-            (Containers). See c1.tf and docs/approach-c1.md.
+            (Containers). See c1.tf and docs/research/approach-c1.md.
   EOT
   type        = string
   default     = "b-do"

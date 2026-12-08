@@ -1,7 +1,7 @@
 # Onboarding Phase 1: provider choice to a ready Hyperdrive config
 
 Issue #240. For "approach A" (WordPress in a Worker, external managed MySQL
-reached through Hyperdrive; see `docs/approach-a.md` and `docs/approach-a2.md`).
+reached through Hyperdrive; see `docs/research/approach-a.md` and `docs/research/approach-a2.md`).
 
 An end user chooses a database PROVIDER. This step sets up that provider's
 backing where needed, creates a Hyperdrive config (caching disabled) pointing at
@@ -58,7 +58,7 @@ Every run prints, and `--out` stores:
 
 `SQL_MODE`, when set, is what Phase 2 passes as `HYPERDRIVE_SQL_MODE` so each
 statement carries the mode on a strict server that will not keep a session `SET`
-(`docs/approach-a2.md`, result 2). It is empty for Azure and Vultr because those
+(`docs/research/approach-a2.md`, result 2). It is empty for Azure and Vultr because those
 servers are relaxed at the server instead.
 
 Caching is DISABLED on every provider. Hyperdrive's default query cache (60 s,
@@ -146,7 +146,7 @@ admin may on PlanetScale; an admin login can drop the database's tables). It goe
     PS_DIRECT_HOST      default <PS_REGION>.connect.psdb.cloud
 
 The anycast "optimized" host `aws.connect.psdb.cloud` is about 27 ms per query
-slower through Hyperdrive (`docs/approach-a2.md`, result 1); the step REFUSES it. The Worker placement
+slower through Hyperdrive (`docs/research/approach-a2.md`, result 1); the step REFUSES it. The Worker placement
 next to the direct host is derived from the region (`PLACEMENT`, above; `aws:us-east-1` for `us-east`). PlanetScale
 org `conrad-skyphusion`, region slug `us-east`, `PS-10` (measured by the lead, 2026-12-04).
 

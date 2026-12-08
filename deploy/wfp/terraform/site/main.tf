@@ -87,7 +87,7 @@ variable "hyperdrive_id" {
   }
 }
 
-# Per-call limits, applied by the dispatcher (docs/wfp.md item 4: cpuMs is
+# Per-call limits, applied by the dispatcher (docs/research/wfp.md item 4: cpuMs is
 # not exact below about 2 s). 0 leaves a limit unset.
 variable "cpu_ms" {
   type    = number

@@ -1,6 +1,6 @@
 # Approach B: WordPress on D1
 
-> **Status:** the D1 variant on this page is historical (checkout exceeds the memory limit on D1). The current variant is b-dosql (section 8j, [perf-dosql.md](perf-dosql.md)). The scalable path is [approach A](approach-a-overview.md). Docs map: [README.md](README.md).
+> **Status:** the D1 variant on this page is historical (checkout exceeds the memory limit on D1). The current variant is b-dosql (section 8j, [perf-dosql.md](perf-dosql.md)). The scalable path is [approach A](approach-a-overview.md). Docs map: [README.md](../README.md).
 
 WordPress runs as PHP compiled to WebAssembly in a Worker. Its database is D1. There is no MySQL and no server.
 
@@ -33,7 +33,7 @@ So `WebAssembly.Suspending` and `WebAssembly.promising` exist. Not yet checked o
 
 ### 2. The PHP engine fits.
 
-The JSPI `php_8_3.wasm` is 18,065,768 bytes, and 6,975,027 bytes after `gzip -9`. The Worker size limit is 64 MiB on both plans. WordPress plus PHP must fit in the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](guide/limits.md#memory-limits-the-three-figures)). Not yet measured.
+The JSPI `php_8_3.wasm` is 18,065,768 bytes, and 6,975,027 bytes after `gzip -9`. The Worker size limit is 64 MiB on both plans. WordPress plus PHP must fit in the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)). Not yet measured.
 
 ### 3. The driver uses a small part of PDO.
 
@@ -127,7 +127,7 @@ Same build, same code, on an account on Workers Paid, with `cpu_ms = 30000`. Res
 | A search term over about 48 bytes | The count query fails: `LIKE or GLOB pattern too complex`. D1 refuses a LIKE pattern over 50 bytes. | `col LIKE '%term%'` with a long term becomes `instr(lower(col), lower('term')) > 0`. | 0 D1 failures for 200 bytes and 50 emoji. |
 | `GET /wp-content/db.php` | PHP fatal error with file paths, shown to the visitor. Database errors also showed SQL and a backtrace. | A deploy sets `WP_DEBUG` false and `display_errors=0`. | 500 with an empty body. |
 | `system.multicall` on `xmlrpc.php` | 50 password tries in one request, 0.7 s. | `xmlrpc.php` returns 403 unless `XMLRPC=on`. | 403. |
-| Media upload | 201, then the file is served by one isolate only (1 of 5 fetches). | The R2 Uploads mu-plugin stores the media library in R2; the Worker serves `/wp-content/uploads/*` from R2. Design from Human Made's S3 Uploads (`docs/prior-art.md`). | Paid: 5 of 5 fetches 200. Thumbnails made by GD are in R2. Admin multipart upload works. Delete removes every size (404). Free: R2 is not on for the account (code 10042), so not fixed there. |
+| Media upload | 201, then the file is served by one isolate only (1 of 5 fetches). | The R2 Uploads mu-plugin stores the media library in R2; the Worker serves `/wp-content/uploads/*` from R2. Design from Human Made's S3 Uploads (`docs/engineering/prior-art.md`). | Paid: 5 of 5 fetches 200. Thumbnails made by GD are in R2. Admin multipart upload works. Delete removes every size (404). Free: R2 is not on for the account (code 10042), so not fixed there. |
 
 Second break test, on the R2 media library (round 4):
 
@@ -232,7 +232,7 @@ The 2 MB body cap (8b) blocked a normal phone photo (3 to 14 MB). Now a media up
 
 Purge limits: Workers Cache purges always have the Free-tier limits, 5 a minute with bursts of 25, per account. A busy site runs out. So pages use `max-age=120, stale-while-revalidate=600`, purges are best effort (at most one per 15 s per isolate), and uploads are `private, max-age=86400` (browsers cache them, the edge does not, so a deleted upload is gone at once). `tests/break.py` passed 27 of 27 twice in a row after this change.
 
-**Since #699 (2026-11-16):** a refused purge is no longer dropped. The PHP object keeps it pending and retries it after 12 s, 24 s, then every 48 s. It gives up only when no cached copy can still be served: `max-age` plus `stale-while-revalidate`, so 720 s by default. Until then, a purge still stops a stale copy. The account-wide budget for these purges is #699's part b. Approach A had no such object and dropped a refused purge; since #837 it hands its purges to a per-site purge object or retries them itself (`docs/approach-a-purge.md`).
+**Since #699 (2026-11-16):** a refused purge is no longer dropped. The PHP object keeps it pending and retries it after 12 s, 24 s, then every 48 s. It gives up only when no cached copy can still be served: `max-age` plus `stale-while-revalidate`, so 720 s by default. Until then, a purge still stops a stale copy. The account-wide budget for these purges is #699's part b. Approach A had no such object and dropped a refused purge; since #837 it hands its purges to a per-site purge object or retries them itself (`docs/research/approach-a-purge.md`).
 
 ### 8e. CPU: OPcache, and a boot with no copies. Measured 2026-11-04.
 
@@ -313,7 +313,7 @@ The D1 primary is near Chicago. The Paid Worker is pinned to `aws:us-east-2`. A 
 
 ### 8h. Plugins. Measured 2026-11-05.
 
-The 18 most popular plugins, tested one at a time by `tests/plugins/plugins.py`. Method and matrix: [docs/plugins.md](plugins.md). The work found three defects in approach B. All three are fixed.
+The 18 most popular plugins, tested one at a time by `tests/plugins/plugins.py`. Method and matrix: [docs/plugins.md](../plugins.md). The work found three defects in approach B. All three are fixed.
 
 **1. The Worker clock stops while code runs.** `Date.now()` moves only at I/O. PHP's `uniqid()` reads `gettimeofday()` until the microsecond changes, so a second `uniqid()` in one request looped until the CPU limit. wp-admin `plugins.php` and `themes.php` call it for a temporary file name. Contact Form 7 calls it on every request. Before the fix, each of these requests used 32 s of CPU (`exceededCpu`). Locally it took 0.1 s, because the clock moves there. In this build `gettimeofday()` reads `emscripten_date_now()`. `prepare.sh` now patches it so that each read returns at least 1 microsecond more than the last read. After the fix, `plugins.php` took 2.1 s on Paid. Before the fix, the suite passed 3 of 18 on Paid.
 
@@ -329,7 +329,7 @@ Also found:
 
 ### 8i. PHP in a Durable Object (issue #28). Measured locally 2026-11-05. Not deployed.
 
-**Why.** On Workers Free a Worker request stops at about 2 s of CPU (8, 8e). A cold WordPress page needs about 1.2 s and an admin page more, so the plugin suite passed 0 of 18 on Free (8h). A Durable Object request has its own CPU budget. HostlessWP runs PHP in a Durable Object on Free and passed `e2e.sh` 17 of 17 on our Free test account (docs/approach-a.md). This mode uses the same design. Credit: docs/prior-art.md.
+**Why.** On Workers Free a Worker request stops at about 2 s of CPU (8, 8e). A cold WordPress page needs about 1.2 s and an admin page more, so the plugin suite passed 0 of 18 on Free (8h). A Durable Object request has its own CPU budget. HostlessWP runs PHP in a Durable Object on Free and passed `e2e.sh` 17 of 17 on our Free test account (docs/research/approach-a.md). This mode uses the same design. Credit: docs/engineering/prior-art.md.
 
 **Design.** `PHP_IN_DO=on` turns it on. Without the variable, B does not change: the Worker runs PHP as before.
 
@@ -644,7 +644,7 @@ DB insert on a WooCommerce-warmed isolate (about x-wasm-mib 99):
 `{"success":false,"message":"Could not insert attachment into the database."}`, no isolate
 reset, identically for a 400x300 and a 3000x3000 image. At that heap, headroom against the
 measured write ceiling is about 18 to 20 MiB (117 to 119 MiB of wasm; see
-[memory limits](guide/limits.md#memory-limits-the-three-figures)). That write ceiling is
+[memory limits](../guide/limits.md#memory-limits-the-three-figures)). That write ceiling is
 the limit this upload hits. The cost is the WooCommerce
 per-request working set, not the image bytes; pixels never enter PHP (`php/cf-images-editor.php`
 resizes through the Images binding). See `docs/results.md` row 168.
@@ -681,8 +681,8 @@ operation (project goal). Verified locally (`DEV_ENV=dosql-local`), WooCommerce 
 (`MEDIA_TRIM=off`), while the request's PHP time halves (84 ms vs 165 ms on the same warm
 isolate), which shows WooCommerce's per-request init is skipped. `tests/woo.py` stays 12/12
 and `e2e.sh` is unchanged (the trim is inert outside the media write path). Local workerd does
-not enforce Cloudflare's documented 128 MB per isolate (see [memory limits](guide/limits.md#memory-limits-the-three-figures)). It also
-does not enforce the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](guide/limits.md#memory-limits-the-three-figures)). The
+not enforce Cloudflare's documented 128 MB per isolate (see [memory limits](../guide/limits.md#memory-limits-the-three-figures)). It also
+does not enforce the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)). The
 exit-2-to-exit-0 transition of `tests/upload/upload_ceiling.py` is a box measurement.
 
 ### 8n. Turnstile bot challenge on the abused forms (issue #250). Built and box-tested locally; not yet deployed.
@@ -819,7 +819,7 @@ the `TURNSTILE_SECRET` secret is set at deploy time (`wrangler secret put TURNST
 
 ### 9. Memory: what it took to fit under the measured write ceiling
 
-The table is the local work that cut memory so WordPress could fit under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](guide/limits.md#memory-limits-the-three-figures)).
+The table is the local work that cut memory so WordPress could fit under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)).
 
 | Change | Effect, measured locally |
 | --- | --- |

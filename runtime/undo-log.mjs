@@ -1,6 +1,6 @@
 // The undo log of the PHP object's SQLite (#60) and the REQUEST FRAME on it (#352).
 //
-// #60, moved here from index.js unchanged in behavior (docs/approach-b.md 8l): the object's SQLite
+// #60, moved here from index.js unchanged in behavior (docs/research/approach-b.md 8l): the object's SQLite
 // refuses BEGIN and SAVEPOINT, so while a transaction is open, per-table triggers write the inverse
 // SQL of each row change to _wp_undo (SQLite's "Automatic Undo/Redo"), and a ROLLBACK replays it,
 // newest first. _wp_undo_state.active is STORED, so an isolate that died with it set is rolled back

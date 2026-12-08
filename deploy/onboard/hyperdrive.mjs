@@ -5,7 +5,7 @@
 // Every WordPress-on-Hyperdrive config is caching DISABLED. Hyperdrive's default
 // query cache (60 s, "not purged or invalidated when your application writes")
 // serves stale WordPress reads after a write; the a2 measurements deploy with it
-// off (docs/approach-a2.md, deploy/terraform caching = { disabled = true }).
+// off (docs/research/approach-a2.md, deploy/terraform caching = { disabled = true }).
 import { cfFetch, opError } from '../provision/cf.mjs';
 import { WP_SQL_MODE, providerSqlMode } from '../provision/provider-caps.mjs';
 
@@ -13,7 +13,7 @@ import { WP_SQL_MODE, providerSqlMode } from '../provision/provider-caps.mjs';
 // deploy/provision/provider-caps.mjs, so deploy/wfp, deploy.sh, aVars and every other door read the same table.
 // providerSqlMode(provider) is the SQL_MODE half of the Phase 2 contract: PlanetScale (Vitess) is strict and, through
 // Hyperdrive's pooled connections, a `SET SESSION sql_mode` does not hold from one statement to the next
-// (docs/approach-a2.md, result 2), so it needs the mode carried per statement; MariaDB (vultr) and Azure MySQL are
+// (docs/research/approach-a2.md, result 2), so it needs the mode carried per statement; MariaDB (vultr) and Azure MySQL are
 // relaxed at the SERVER and need none.
 export { WP_SQL_MODE, providerSqlMode };
 

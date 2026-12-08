@@ -5,7 +5,7 @@
 Measured 2026-11-05 on Workers Free and Workers Paid. Two implementations, on the same database:
 
 - **Our A**: the approach B Worker with only the database changed. Same PHP build, same OPcache, same page cache, same R2 media. Code: `spikes/b2-wordpress/index-a.js`, `mysql-bridge.js`, `php/hyperdrive-db.php`, `ENGINE=a ./build.sh`, wrangler envs `a-free` and `a-paid`.
-- **HostlessWP** ([hostlesswp/hostlesswp](https://github.com/hostlesswp/hostlesswp) at `739e8e7`), measured as it is: its own CLI made the Worker, the Hyperdrive config and the page cache. See [prior-art.md](prior-art.md).
+- **HostlessWP** ([hostlesswp/hostlesswp](https://github.com/hostlesswp/hostlesswp) at `739e8e7`), measured as it is: its own CLI made the Worker, the Hyperdrive config and the page cache. See [prior-art.md](../engineering/prior-art.md).
 
 Conrad asked for both on 2026-11-05: "spin up a vps on vultr and do the hyperdrive testing" and "test the public sql with ssl path ... i want to give this an honest look".
 
@@ -68,7 +68,7 @@ Our A on Paid runs WooCommerce checkout (393 queries, 8.4 s). Approach B with D1
 
 The one plugin that fails on our A Paid is All-in-One WP Migration: every wp-admin request answers 500 while it is active. The plugin has its own database client and picks it by the `wpdb` class. Approach B's `WP_SQLite_DB` gets a client that goes through `$wpdb`; any other class gets a client that calls `mysqli_real_query()` on `$wpdb->dbh`, on every admin page. In our A, `$wpdb->dbh` is not a mysqli link. HostlessWP ships a userland mysqli for this and passes. Issue #29.
 
-**A userland mysqli (issue #29). Measured locally and on Paid 2026-11-06.** Our php-wasm has no mysqli extension: in a built tree, `extension_loaded('mysqli')` is false, the classes are absent, and the 18 `mysqli_*` functions checked are absent. So `spikes/b2-wordpress/php/hyperdrive-mysqli.php` declares them in PHP, following HostlessWP ([prior-art.md](prior-art.md)):
+**A userland mysqli (issue #29). Measured locally and on Paid 2026-11-06.** Our php-wasm has no mysqli extension: in a built tree, `extension_loaded('mysqli')` is false, the classes are absent, and the 18 `mysqli_*` functions checked are absent. So `spikes/b2-wordpress/php/hyperdrive-mysqli.php` declares them in PHP, following HostlessWP ([prior-art.md](../engineering/prior-art.md)):
 - `mysqli`, `mysqli_result`, `mysqli_sql_exception`, the `MYSQLI_` constants and the procedural `mysqli_*` functions;
 - every query on the same bridge as `wpdb` (`skyphusion_hd_run()`, with the sql_mode handling of a strict server);
 - `db_connect()` gives `$wpdb->dbh` a `mysqli` object and turns reporting off, as `wpdb::db_connect()` does. With reporting on (PHP 8.1's default), a failed query throws `mysqli_sql_exception`.
@@ -85,14 +85,14 @@ The one plugin that fails on our A Paid is All-in-One WP Migration: every wp-adm
 The surface test proves the PHP side only: its bridge is a stub. The MariaDB rows and the `wp-ref-a` row are the real bridge. On Paid only this plugin was re-run; the other 17 of the suite were not re-run on this build. A2 (PlanetScale) uses the same `hyperdrive-db.php`, so it should pass too, but it was not re-run.
 
 **Found on the way: admin pages with WooCommerce recycle the PHP runtime on A (issue #84). Measured locally 2026-11-06. Not measured on Cloudflare.** After a request whose WebAssembly memory passes `RECYCLE_WASM_BYTES` (100 MiB), the Worker drops the PHP runtime, and the next request boots a new one. Priming OPcache with the `wp-ref-a` settings (`a-local` on MariaDB 11.4.13, WooCommerce active, All-in-One WP Migration in the build) passed it 3 times, each at 119 MiB: on `post-new.php`, a REST posts request, and `/wp-admin/`.
-- So on a live A site with WooCommerce active, each such admin page pays a runtime boot on the next request. The 100 MiB threshold is below Cloudflare's documented 128 MB per isolate on purpose (see [memory limits](guide/limits.md#memory-limits-the-three-figures)). It is also below the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](guide/limits.md#memory-limits-the-three-figures)).
+- So on a live A site with WooCommerce active, each such admin page pays a runtime boot on the next request. The 100 MiB threshold is below Cloudflare's documented 128 MB per isolate on purpose (see [memory limits](../guide/limits.md#memory-limits-the-three-figures)). It is also below the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)).
 - The first two requests come from `e2e.sh`, before `plugins.py` activates All-in-One WP Migration. So WooCommerce alone reaches 119 MiB on those pages; the plugin's own share is not isolated.
 - It is the same PHP build locally and on Cloudflare, so the memory is expected to be the same, but it is not measured there.
 - Priming no longer recycles (`PHP_RECYCLE:off` in `opcache.sh`, approach-b.md 8e). Production keeps the recycle: `PHP_RECYCLE` is set nowhere in `deploy/` or `wrangler.toml`.
 
 **Found on the way: binary SQL is stored doubled (issue #79).** SQL that is not valid UTF-8 goes to the Worker as `{mysql_b64}`. `mysql-bridge.js` decodes it as latin1, and mysql2 sends it as utf8mb4. On MariaDB 11.4, `e9 ff 80` was stored as `c3 a9 c3 bf c2 80`. Valid UTF-8 and bytes up to 0x7F are correct. The same result came without the mysqli layer.
 
-**Fixed (issue #79). Measured 2026-11-06.** `php/hyperdrive-literals.php` rewrites each string literal that is not valid UTF-8 as a hex literal (`X'...'`), so the SQL on the bridge is valid UTF-8 and MySQL reads the same bytes. This is HostlessWP's approach ([prior-art.md](prior-art.md)).
+**Fixed (issue #79). Measured 2026-11-06.** `php/hyperdrive-literals.php` rewrites each string literal that is not valid UTF-8 as a hex literal (`X'...'`), so the SQL on the bridge is valid UTF-8 and MySQL reads the same bytes. This is HostlessWP's approach ([prior-art.md](../engineering/prior-art.md)).
 - Literals are read as MySQL reads them without `NO_BACKSLASH_ESCAPES`, which is how `wpdb` escapes: backslash escapes, doubled quotes, and `\%` and `\_` keeping their backslash.
 - Backticked names and comments are copied as they are. A charset introducer gets a space (`_binary X'...'`).
 - SQL with such bytes outside any literal gets an error reply and is not sent.

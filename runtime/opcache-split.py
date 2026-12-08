@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Split the OPcache file cache into a WARM part and a BOOT part (#394 L1, docs/design-394-admin-lever.md).
+"""Split the OPcache file cache into a WARM part and a BOOT part (#394 L1, docs/research/design-394-admin-lever.md).
 
 The whole of build/opcache.zip is a data module today, resident in every isolate for its life (about
 21 MiB deflated, part of the 44 MiB the #411 probes measured). Measured at OPcache 48 (M0 re-trace,

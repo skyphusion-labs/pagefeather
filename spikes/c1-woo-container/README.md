@@ -1,6 +1,6 @@
 # Spike C1: WooCommerce in a Container, SQLite on disk, Litestream to R2
 
-See `docs/approach-c1.md` for the design and the results.
+See `docs/research/approach-c1.md` for the design and the results.
 
 ## Build and deploy (Workers Paid)
 

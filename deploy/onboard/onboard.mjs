@@ -44,12 +44,12 @@ export const CONFIG_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
 // Azure Flexible Server: the sql_mode VALUE the relax sets (drops the strict
 // modes, keeps these two), so WordPress zero-dates and DEFAULT '0000-...' work.
 export const AZURE_SQL_MODE_VALUE = WP_SQL_MODE;
-// The live Azure reference server + config (docs/approach-a.md, approach-a2.md).
+// The live Azure reference server + config (docs/research/approach-a.md, approach-a2.md).
 // The config id is an opaque resource id, not a secret; the password is NOT here.
 export const AZURE_DEFAULT_HOST = 'wpref-mysql.mysql.database.azure.com';
 export const AZURE_LIVE_HYPERDRIVE_ID = '84ab72d4ef5d479a99348b436b44f717';
 // PlanetScale's anycast "optimized" host: ~27 ms slower per query through
-// Hyperdrive (docs/approach-a2.md result 1). The onboarding step refuses it.
+// Hyperdrive (docs/research/approach-a2.md result 1). The onboarding step refuses it.
 export const PS_ANYCAST_HOST = 'aws.connect.psdb.cloud';
 // New sites default to PlanetScale in us-east (AWS us-east-1, ps1204, #1707). The direct
 // host is derived from the region; the Worker is placed next to it with aws:us-east-1.
@@ -158,7 +158,7 @@ async function resolveVultr(io, name) {
   requireEnv(env, ['VULTR_API_KEY', 'MYSQL_ZONE_ID', 'MYSQL_HOST'], 'vultr');
   const region = envOr(env, 'MYSQL_REGION', 'ord');
   // Production default is larger than deploy/mysql's own default: vc2-1c-2gb was
-  // flaky under heavy concurrent load this session (docs/approach-a2.md).
+  // flaky under heavy concurrent load this session (docs/research/approach-a2.md).
   const plan = envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb');
   if (plan.startsWith(VULTR_SMALL_PLAN_PREFIX)) {
     log(`vultr: WARNING plan ${plan} was flaky under concurrent load this session; >= vc2-2c-4gb is recommended for production`);

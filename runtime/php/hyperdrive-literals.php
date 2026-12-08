@@ -8,7 +8,7 @@
  * binary) is rewritten as a hex literal, X'...', which MySQL reads as the same
  * bytes. Before this, such SQL went as {mysql_b64}, the Worker decoded it as
  * latin1 and mysql2 sent it as utf8mb4: every byte above 0x7F was stored as
- * two (measured on MariaDB 11.4, docs/approach-a.md).
+ * two (measured on MariaDB 11.4, docs/research/approach-a.md).
  *
  * Literals are read as MySQL reads them without NO_BACKSLASH_ESCAPES, which
  * is how wpdb escapes: '...' or "...", backslash escapes, a doubled quote.
@@ -17,7 +17,7 @@
  * is not changed. After a charset introducer (_binary'...') a space is put
  * before X'...'.
  *
- * Prior art: HostlessWP hostlesswp_sql_for_bridge() (docs/prior-art.md).
+ * Prior art: HostlessWP hostlesswp_sql_for_bridge() (docs/engineering/prior-art.md).
  */
 
 if ( ! function_exists( 'skyphusion_hd_sql_for_bridge' ) ) {

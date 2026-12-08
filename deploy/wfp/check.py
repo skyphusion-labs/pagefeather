@@ -14,7 +14,7 @@ cache probe stay on workers.dev, which is where they are deployed.
    to "WfP site <name>" through REST (login, nonce), and then each site's
    front page shows its own title and not the other's (two databases)
 3. the stale entry: wp-probe answers 404 with x-wfp-error not-deployed (condition b)
-4. the Workers Cache in a namespace script (docs/wfp.md open (b)): one
+4. the Workers Cache in a namespace script (docs/research/wfp.md open (b)): one
    logged-out b-dosql page read twice, recorded; and (CACHE_PROBE=1) a tiny
    cached Worker in the namespace against the same Worker as a normal Worker
    (the control): two reads with the same "made" were cached. The verdict is

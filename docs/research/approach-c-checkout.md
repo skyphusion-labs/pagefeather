@@ -1,6 +1,6 @@
 # Checkout in a Container (approach B + C)
 
-> **Historical / retired (#214).** Not the product. Kept as a record. The current paths are b-dosql (a light storefront) and [approach A](approach-a-overview.md) (the real store path); see the [docs map](README.md).
+> **Historical / retired (#214).** Not the product. Kept as a record. The current paths are b-dosql (a light storefront) and [approach A](approach-a-overview.md) (the real store path); see the [docs map](../README.md).
 
 > **Code deleted (#1812, 2026-12-07).** The `WooCheckout` class, `CHECKOUT_CONTAINER`, `/_container/` and `/_container-stop`, `container/Dockerfile` and the `WOO_CHECKOUT` binding are gone from the engine; a migration (v2, `[env.paid]`) deletes the class. The names below are history.
 
@@ -10,7 +10,7 @@ Issue #20. Conrad's design, 2026-11-04. Measured 2026-11-04 on Workers Paid.
 
 ## Why
 
-WooCommerce asks for a WordPress memory limit of 256 MB or more ([WooCommerce server recommendations](https://woocommerce.com/document/server-requirements/)). A Worker isolate has 128 MB for everything. On approach B, the store and the cart work, and checkout fails with `exceededMemory` (`docs/approach-b.md` 8f).
+WooCommerce asks for a WordPress memory limit of 256 MB or more ([WooCommerce server recommendations](https://woocommerce.com/document/server-requirements/)). A Worker isolate has 128 MB for everything. On approach B, the store and the cart work, and checkout fails with `exceededMemory` (`docs/research/approach-b.md` 8f).
 
 ## Design
 
@@ -46,7 +46,7 @@ A general cache for all reads was tried and removed: in the container, which run
 
 ## Superseded (2026-11-04)
 
-Approach C1 (`docs/approach-c1.md`) runs all of WooCommerce and its SQLite database in one Container: checkout 1.3 to 1.7 s. The B+C split is turned off: its container application is deleted, and the Worker routes to a container only with `CHECKOUT_CONTAINER=on`. The notes below stay as the record.
+Approach C1 (`docs/research/approach-c1.md`) runs all of WooCommerce and its SQLite database in one Container: checkout 1.3 to 1.7 s. The B+C split is turned off: its container application is deleted, and the Worker routes to a container only with `CHECKOUT_CONTAINER=on`. The notes below stay as the record.
 
 ## State before it was turned off: unstable
 
@@ -67,4 +67,4 @@ Leads to check next: what sends the page requests (WordPress loopback requests f
 
 - Fewer round trips: an object cache that persists across requests (WordPress options, post meta), or D1 read replicas through the Sessions API for reads.
 - Container cold start of 35 to 44 s is longer than a shopper's typing. Measure where it goes (image size, PHP start), and start the container earlier (product page view, or the cart page).
-- Admin in the container too. The dashboard and the editor need more than the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](guide/limits.md#memory-limits-the-three-figures)) with WooCommerce.
+- Admin in the container too. The dashboard and the editor need more than the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)) with WooCommerce.

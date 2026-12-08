@@ -1,4 +1,4 @@
-# The map from an upstream spec file to a row of docs/support-matrix.md (#759), read by matrix.py.
+# The map from an upstream spec file to a row of docs/guide/support-matrix.md (#759), read by matrix.py.
 # One line: <suite> <glob> <section> | <feature>
 #   suite    wp, wc, wc-api or gb (as runner.py names them)
 #   glob     the spec file as the Playwright report names it, the same form as exclude/<suite>.txt;

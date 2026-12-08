@@ -7,9 +7,9 @@
 // started answering is returned as the object sent it.
 //
 // Default 90 s. The longest recorded successful object request is /_install
-// at 56.7 s wall (docs/approach-b.md); Paid install is 32 s (docs/results.md).
+// at 56.7 s wall (docs/research/approach-b.md); Paid install is 32 s (docs/results.md).
 // Admin screens are shorter (post-new page p95 14.24 s,
-// docs/admin-memory-matrix.md). A 45 s queue shed cut checkouts that would
+// docs/research/admin-memory-matrix.md). A 45 s queue shed cut checkouts that would
 // have finished (php-lock.mjs, #296). 90 s sits above those. It cuts the
 // 121.3 s and 155.4 s hangs. The 62.9 s hang is shorter than 90 s: a bound
 // that kills a legitimate long request is worse than that hang.

@@ -2,7 +2,7 @@
 /**
  * Tests of runtime/php/hyperdrive-literals.php (issue #79): SQL for
  * approach A's Worker bridge. Pure PHP: php tests/a/literals-test.php
- * Exits 1 on any failure. The real round trip on MySQL is in docs/approach-a.md.
+ * Exits 1 on any failure. The real round trip on MySQL is in docs/research/approach-a.md.
  */
 require __DIR__ . '/../../runtime/php/hyperdrive-literals.php';
 

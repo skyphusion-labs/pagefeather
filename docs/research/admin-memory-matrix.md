@@ -1,6 +1,6 @@
 # Admin memory matrix: where WordPress admin dies on Cloudflare (2026-11-14)
 
-This page puts every admin-memory measurement of 2026-11-14 in one place, so the next person can reuse it without the chat that made it. Each number names its **method**. The raw data is in [`tests/load/data/admin-matrix-2026-11-14/`](../tests/load/data/admin-matrix-2026-11-14/README.md).
+This page puts every admin-memory measurement of 2026-11-14 in one place, so the next person can reuse it without the chat that made it. Each number names its **method**. The raw data is in [`tests/load/data/admin-matrix-2026-11-14/`](../../tests/load/data/admin-matrix-2026-11-14/README.md).
 
 **Since the D/R round (2026-11-14, the D/R row below), the remote packs are the deploy/wfp default** (the lead's decision): they took the round from 95 to 5 of 210. **Ruling (Conrad, 2026-11-14): admin pages go to the Container.** **HELD (Conrad, 2026-11-15): this decision is on hold until the new engine is fully tested; meanwhile the admin memory work continues on the Durable Object path (#394, #582).** All wp-admin requests run in a Cloudflare Container; visitors and checkout stay on Workers. The rounds below are the evidence behind that ruling and the record of what each Worker-only path costs.
 
@@ -86,7 +86,7 @@ Allocation probes in production, by Rollins, 2026-11-14. Each one holds memory u
 - **Per-request memory on approach A**: the A runtime sends no `x-perf` on these paths. HostlessWP's `wasmMB` is flat and is not a peak.
 - **Concurrency**: every round is one client, requests in sequence.
 - **ServerlessWP** (mitchmac/ServerlessWP) is deliberately not a comparison row, by Conrad's call: its spin-up terms, on platforms like Vercel's hobby tier, which is for non-commercial use, go against what our WooCommerce side is built for. Its code may still be read for research.
-- **Visitor and checkout paths**: out of scope for the admin ruling (see [results.md](results.md) for checkout under load).
+- **Visitor and checkout paths**: out of scope for the admin ruling (see [results.md](../results.md) for checkout under load).
 - **Other notes on the data**: HostlessWP made fresh salts at deploy, so the round logged in anew. `home` and `siteurl` in all three copied databases still name the pf394a host; each runtime sets `WP_HOME` from the request host, so it did not matter at runtime.
 
 ## How to repeat a round

@@ -621,7 +621,7 @@ One module (or one small family of modules) per pull request. The order is chose
 - Moves: New module `sql-bridge.mjs`: `sqlStatement` 3335, `sqlRun` 3372.
 - State passed in: The eleven fault-injection names of S02 (`faultPending`, `faultReq`, `sqlFailAt`, `sqlFailMsg`, `stallAt`, `stallAtMs`, `stallResumes`, `sqlFailCron`, `endFailOn`, `killMsg`, `faultHeld`) become one `fault` holder made in `index.js`; `PhpRuntime.fetch` and `handleMessage` write it. Also passed in: `stats`, `undoLog`, `sqlStorage`, `sqlDb`, `noteFailure`.
 - Existing tests: 3 test files under `runtime/tests` that read `index.js` name something in this area: fault-inject, mem-ledger, undo-log. (A name match, not proof of a dependency.)
-- Risk: Medium. This is the hot path of every statement in a Durable Object site. Check that the extra indirection costs nothing measurable with the same perf run that backs `docs/perf-dosql.md`.
+- Risk: Medium. This is the hot path of every statement in a Durable Object site. Check that the extra indirection costs nothing measurable with the same perf run that backs `docs/research/perf-dosql.md`.
 
 **M13. Undo log glue and transactions.**
 

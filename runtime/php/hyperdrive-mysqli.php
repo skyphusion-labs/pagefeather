@@ -19,7 +19,7 @@
  * Not covered: prepared statements (prepare returns false with an error),
  * multi_query, field types and lengths, async queries.
  *
- * Prior art: HostlessWP's runtime/php/hostlesswp-mysqli.php (docs/prior-art.md).
+ * Prior art: HostlessWP's runtime/php/hostlesswp-mysqli.php (docs/engineering/prior-art.md).
  */
 
 // Everything is declared inside this block, so it is declared at run time and

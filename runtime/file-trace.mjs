@@ -1,4 +1,4 @@
-// Which bundle files a request reads (#394, design docs/design-394-bundle-out-of-memory.md, step M0).
+// Which bundle files a request reads (#394, design docs/research/design-394-bundle-out-of-memory.md, step M0).
 //
 // The site bundle (site.zip, opcache.zip) is held in module memory for the life of the isolate.
 // To fetch only what a request needs, the build must know which files each kind of request reads.

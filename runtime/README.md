@@ -21,7 +21,7 @@ node --test tests/pdf-invoice.test.mjs # PDF invoice op + helpers (#227)
 
 Admin login for the local spike: `admin` / `local-spike-password`. These and the keys in `php/wp-config.php` are for local use only.
 
-A response has `x-d1-calls`, `x-d1-ms`, `x-d1-failures` and `x-php-ms` (on Cloudflare, wall time at I/O points, not CPU: #716, `docs/perf-dosql.md` "Citing CPU") (and the other timing and statistics headers listed in `perf-headers.mjs`) only when the request carries the valid `x-spike-token`, or when the Worker has the var `PERF_HEADERS=on`. `GET /_last` returns the statements of the last request.
+A response has `x-d1-calls`, `x-d1-ms`, `x-d1-failures` and `x-php-ms` (on Cloudflare, wall time at I/O points, not CPU: #716, `docs/research/perf-dosql.md` "Citing CPU") (and the other timing and statistics headers listed in `perf-headers.mjs`) only when the request carries the valid `x-spike-token`, or when the Worker has the var `PERF_HEADERS=on`. `GET /_last` returns the statements of the last request.
 
 ## Deploy
 
@@ -45,7 +45,7 @@ On Workers Paid the install runs in one request (about 32 s). On Workers Free it
 
 `php/r2-uploads.php` is an mu-plugin. It stores uploads in the R2 bucket bound as `MEDIA`, and the Worker serves `/wp-content/uploads/*` from that bucket before PHP runs. URLs do not change.
 
-The design is from Human Made's [S3 Uploads](https://github.com/humanmade/S3-Uploads) (GPL-2.0): a stream wrapper plus the `upload_dir` filter. S3 Uploads uses the AWS SDK over HTTPS. A Worker gives PHP no network, so our `r2://` wrapper sends each operation (get, head, put, delete, list) through `post_message_to_js()` to the Worker, and the Worker calls the R2 binding. See `docs/prior-art.md`.
+The design is from Human Made's [S3 Uploads](https://github.com/humanmade/S3-Uploads) (GPL-2.0): a stream wrapper plus the `upload_dir` filter. S3 Uploads uses the AWS SDK over HTTPS. A Worker gives PHP no network, so our `r2://` wrapper sends each operation (get, head, put, delete, list) through `post_message_to_js()` to the Worker, and the Worker calls the R2 binding. See `docs/engineering/prior-art.md`.
 
 Without the `MEDIA` binding the plugin is off, and uploads stay in one isolate's memory.
 
@@ -63,7 +63,7 @@ Two uploads with the same name on two isolates would overwrite each other. The p
 
 ## Page cache
 
-`[cache] enabled = true` with `exports.Pages.cache` turns on Workers Cache for the `Pages` entrypoint only. The default entrypoint is the gateway (not cached): it sends a page request with no WordPress cookie to `Pages` without its Cookie header, so other cookies do not split the cache key (issue #63). `index.js` marks logged-out public pages cacheable at the edge for `PAGE_CACHE_TTL` seconds (default 120) with `Cache-Tag: wp-pages`; the browser gets `no-cache`. The mu-plugin `php/edge-cache.php` purges the tag when content changes, through `Pages.purge()`. Add `?nocache` to a URL to skip the cache. See `docs/approach-b.md` 8c.
+`[cache] enabled = true` with `exports.Pages.cache` turns on Workers Cache for the `Pages` entrypoint only. The default entrypoint is the gateway (not cached): it sends a page request with no WordPress cookie to `Pages` without its Cookie header, so other cookies do not split the cache key (issue #63). `index.js` marks logged-out public pages cacheable at the edge for `PAGE_CACHE_TTL` seconds (default 120) with `Cache-Tag: wp-pages`; the browser gets `no-cache`. The mu-plugin `php/edge-cache.php` purges the tag when content changes, through `Pages.purge()`. Add `?nocache` to a URL to skip the cache. See `docs/research/approach-b.md` 8c.
 
 **The render stamp, `x-pf-rendered` (#628).** `Pages` adds `x-pf-rendered: <epoch ms>` to every page it renders: the time PHP rendered it. A cached copy keeps the stamp of the run that rendered it. So two reads with the same stamp came from a cache, whatever `cf-cache-status` says. The outer status can hide an inner hit: a top-level `[cache]` with no `exports` blocks caches the gateway too, and its own copy then answers `EXPIRED` while `Pages` is served from cache (measured on pfa-sb1114l, 2026-11-15: 934 gateway runs, 21 `Pages` runs). `tests/load/page_stale.py` uses the stamp as its cache proof.
 
@@ -71,15 +71,15 @@ The header is guest-visible, by choice. It carries a render time only: no reques
 
 ## PHP in a Durable Object (Workers Free)
 
-`PHP_IN_DO=on` runs PHP in the `PhpRuntime` Durable Object (binding `PHP_RUNTIME`), not in the Worker. A Worker request on Free stops at about 2 s of CPU; an object request may use 30 s. The Worker keeps static assets, R2 uploads and the page cache. The design is from HostlessWP. Local check: `DEV_ENV=do-local ./opcache.sh`, then `DEV_ENV=do-local ./run.sh` and `./e2e.sh`. Deploy env: `do-free`. See `docs/approach-b.md` 8i.
+`PHP_IN_DO=on` runs PHP in the `PhpRuntime` Durable Object (binding `PHP_RUNTIME`), not in the Worker. A Worker request on Free stops at about 2 s of CPU; an object request may use 30 s. The Worker keeps static assets, R2 uploads and the page cache. The design is from HostlessWP. Local check: `DEV_ENV=do-local ./opcache.sh`, then `DEV_ENV=do-local ./run.sh` and `./e2e.sh`. Deploy env: `do-free`. See `docs/research/approach-b.md` 8i.
 
 ## The database in the PHP object
 
-With `PHP_IN_DO=on`, `DB_IN_DO=on` makes the object's own SQLite (`ctx.storage.sql`) the WordPress database, in place of D1. No network per query. `/_install` installs into it. `dbmove.py` exports and imports a site (also from D1). Local check: `DEV_ENV=dosql-local ./opcache.sh`, then `DEV_ENV=dosql-local ./run.sh` and `./e2e.sh`. Deploy env: `dosql-free`. See `docs/approach-b.md` 8j.
+With `PHP_IN_DO=on`, `DB_IN_DO=on` makes the object's own SQLite (`ctx.storage.sql`) the WordPress database, in place of D1. No network per query. `/_install` installs into it. `dbmove.py` exports and imports a site (also from D1). Local check: `DEV_ENV=dosql-local ./opcache.sh`, then `DEV_ENV=dosql-local ./run.sh` and `./e2e.sh`. Deploy env: `dosql-free`. See `docs/research/approach-b.md` 8j.
 
 ## WooCommerce
 
-WooCommerce is in the build (`WOO_VERSION` in `build.sh`). `tests/woo.py` runs a store and a guest checkout. Activate it with `POST /_activate?plugin=woocommerce/woocommerce.php` (spike token). For WooCommerce the answer also carries `installed` (#661): true only when the install really completed (the stored `woocommerce_version` equals the code's, no `wc_installing` lock is left, and the administrator holds `edit_products` and `manage_woocommerce`), with the details in `install`. deploy.sh requires `active` AND `installed`. An activation that finds WooCommerce inactive first clears a `wc_installing` lock, which only an earlier attempt that died mid-install can have left; otherwise `WC_Install::install()` would skip the install while WordPress still saved the plugin as active. On Paid, checkout exceeds the isolate memory limit; see `docs/approach-b.md` 8f.
+WooCommerce is in the build (`WOO_VERSION` in `build.sh`). `tests/woo.py` runs a store and a guest checkout. Activate it with `POST /_activate?plugin=woocommerce/woocommerce.php` (spike token). For WooCommerce the answer also carries `installed` (#661): true only when the install really completed (the stored `woocommerce_version` equals the code's, no `wc_installing` lock is left, and the administrator holds `edit_products` and `manage_woocommerce`), with the details in `install`. deploy.sh requires `active` AND `installed`. An activation that finds WooCommerce inactive first clears a `wc_installing` lock, which only an earlier attempt that died mid-install can have left; otherwise `WC_Install::install()` would skip the install while WordPress still saved the plugin as active. On Paid, checkout exceeds the isolate memory limit; see `docs/research/approach-b.md` 8f.
 
 ## How it fits together
 

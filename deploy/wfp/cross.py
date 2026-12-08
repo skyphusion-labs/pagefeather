@@ -85,7 +85,7 @@ def verdict(probe, b, a_bindings):
         out.append({"test": "cpu", "result": "platform", "reason": "A ran %s ms of CPU, far past the limit %s" % (cpu.get("ms"), limit)})
     else:
         reached = cpu.get("ms") if isinstance(cpu, dict) else None
-        out.append({"test": "cpu", "result": "pass", "reason": "A was cut by cpuMs=%s (reached %s ms, error %s); cpuMs is inexact below ~2 s (docs/wfp.md item 4)" % (limit, reached, cpu.get("error") if isinstance(cpu, dict) else cpu)})
+        out.append({"test": "cpu", "result": "pass", "reason": "A was cut by cpuMs=%s (reached %s ms, error %s); cpuMs is inexact below ~2 s (docs/research/wfp.md item 4)" % (limit, reached, cpu.get("error") if isinstance(cpu, dict) else cpu)})
     return out
 
 

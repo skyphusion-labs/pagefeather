@@ -65,7 +65,7 @@ for path in /wp-admin/ /wp-admin/profile.php '/wp-admin/post-new.php?post_type=p
   code=$(bcurl -s -c "$J" -b "$J" -o /dev/null -w '%{http_code}' "$B$path")
   echo "$code $path" >> build/file-trace-admin.log
 done
-# #569 (#394 Gate 2): the GET screens of the 7-screen round (docs/admin-memory-matrix.md,
+# #569 (#394 Gate 2): the GET screens of the 7-screen round (docs/research/admin-memory-matrix.md,
 # admin-round.py), each COLD (a forced recycle drops the runtime, so the next request boots one; #798: /_install no
 # longer drops it) then
 # warm. Post 1 and page 2 are the ones a WordPress install makes. The profile SAVE (a POST with a

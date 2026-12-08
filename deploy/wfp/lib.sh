@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Shared by deploy/wfp/up.sh, down.sh and the tests (issue #35). Sourced, not run.
 #
-# Names (docs/wfp.md and the #35 slice 1 design):
+# Names (docs/research/wfp.md and the #35 slice 1 design):
 #   the dispatch namespace          wp-wfp
 #   the site map (KV)               wp-wfp-sites: hostname -> {"script", "cpuMs", "subRequests", "outbound", "build", "config_hash"}
 #   the outbound Worker             wp-wfp-outbound

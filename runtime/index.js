@@ -149,7 +149,7 @@ export function setDbHandler(h) {
 function dbConnStats() {
 	return dbHandler && typeof dbHandler.connStats === 'function' ? dbHandler.connStats() : null;
 }
-// DB_IN_DO=on (issue #2, docs/approach-b.md 8j): the PHP object's own SQLite
+// DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
 // (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
 // In the Worker it is always null and every statement goes to D1.
 let sqlDb = null;
@@ -184,7 +184,7 @@ let endFailOn = false; // bd1201 (#1576): this request's frame close fails (faul
 let killMsg = null; // bd1201 (#1580): this attempt is killed after PHP answers, before its frame closes, with this platform text (killNow)
 const faultHeld = []; // the memory the kill holds, so nothing can be collected before the platform resets
 
-// Object cache across requests (php/object-cache.php, docs/perf-dosql.md), in
+// Object cache across requests (php/object-cache.php, docs/research/perf-dosql.md), in
 // the PHP object with DB_IN_DO only: one object is the only writer, so
 // WordPress's own deletes keep it exact. Least recently used goes first past
 // OBJECT_CACHE_BYTES (values are base64 strings; their length is counted).
@@ -508,7 +508,7 @@ function headroomLedger() {
 function ledgerLog(at, extra) {
 	console.log(JSON.stringify({ m: 'mem-ledger', ...(ledgerId ? { id: ledgerId } : {}), ...ledgerSnapshot(at), ...(extra || {}) }));
 }
-// Performance instrument (docs/perf-dosql.md), PHP object only. Counts do not
+// Performance instrument (docs/research/perf-dosql.md), PHP object only. Counts do not
 // need the clock: in a Worker or a Durable Object, Date.now() moves only at
 // I/O, so a time measured across synchronous PHP and SQLite work can read 0.
 const ISOLATE_ID = Math.random().toString(36).slice(2, 8);
@@ -1172,7 +1172,7 @@ function lazyFile(FS, path, entry, src) {
 // nothing: the headroom approach A needs for its JS MySQL client. This mounts a
 // directory INDEX onto a MEMFS dir and creates a child node only when the path
 // is first looked up (or the directory is listed), adapted from HostlessWP
-// (runtime/src/lazyfs.js at 739e8e7, GPL-2.0-or-later; docs/prior-art.md).
+// (runtime/src/lazyfs.js at 739e8e7, GPL-2.0-or-later; docs/engineering/prior-art.md).
 // Files inflate and evict through attachLazyContents, exactly as lazyFile.
 function buildZipIndex(zip) {
 	const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
@@ -2393,7 +2393,7 @@ async function boot(origin) {
 	// another isolate Map. OFF by default (OBJECT_CACHE=on turns it on, to measure),
 	// and only an allowlist of cross-isolate-safe groups persists; everything else,
 	// above all the WooCommerce correctness groups, stays per request. See issue #218
-	// and docs/approach-a-objectcache.md.
+	// and docs/research/approach-a-objectcache.md.
 	if (dbHandler && ENV.DB_IN_DO !== 'on' && ENV.OBJECT_CACHE === 'on') {
 		lines.push("define('JS_OBJECT_CACHE', true);");
 		// #491: options never persist on A (php/object-cache-js.php drops them even when named here). #494: terms is out of the default (a stale cross-isolate term).
@@ -4302,7 +4302,7 @@ function phpObjectName(env, url) {
 }
 
 // Seconds a client waits after an overload 503. One object serves about 5
-// uncached pages a second (docs/perf-dosql.md), so a full queue drains in
+// uncached pages a second (docs/research/perf-dosql.md), so a full queue drains in
 // seconds, not minutes.
 const OVERLOAD_RETRY_AFTER_S = '5';
 
@@ -4670,7 +4670,7 @@ async function toPhpObjectCall(req, env, url, ctx, target, callId) {
 		const kind = res.kind;
 		// The object runs one PHP request at a time. Past its queue limit the
 		// runtime refuses with "Durable Object is overloaded" (measured
-		// 2026-11-05: 27 of 400 at 100 clients, docs/perf-dosql.md). Uncaught,
+		// 2026-11-05: 27 of 400 at 100 clients, docs/research/perf-dosql.md). Uncaught,
 		// that was an exception and a bare 503 with no body. Answer it: a 503
 		// the client can act on, never stored by the page cache in front of the
 		// Worker (a cached error would reach readers after the queue drains).
@@ -4735,7 +4735,7 @@ async function toPhpObjectCall(req, env, url, ctx, target, callId) {
 	// Wall time from the Worker to the object and back, PHP time included.
 	const objectMs = Date.now() - t0;
 	out.headers.set('x-object-ms', String(objectMs));
-	// Server-Timing (docs/perf-dosql.md): object = the Worker's own wall time
+	// Server-Timing (docs/research/perf-dosql.md): object = the Worker's own wall time
 	// for the object (its clock moves at this I/O); the rest is from the object.
 	try {
 		const p = JSON.parse(out.headers.get('x-perf') || '{}');
@@ -5539,7 +5539,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			const r = await handler.request({ url: url.pathname + url.search, method: req.method, headers, body });
 			if (runEpochAtStart !== runEpoch) throw new RunEnded(); // bd1201 (#1571): this run was ended by the lock while it waited; nothing below may touch the new run
 			// #716: NOT CPU. Date.now() moves only at I/O on Cloudflare, so this is PHP's wall time at I/O points; a CPU-bound
-			// render reads near 0. Cite the invocation's $workers.cpuTimeMs for CPU (docs/perf-dosql.md, "Citing CPU").
+			// render reads near 0. Cite the invocation's $workers.cpuTimeMs for CPU (docs/research/perf-dosql.md, "Citing CPU").
 			const phpOnlyMs = Date.now() - tPhp;
 			// #1039: PHP answered, any status. This request's files stay; its markers go in waitUntil.
 			// A kill before this line leaves the markers, and the sweep decides.

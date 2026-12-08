@@ -4,7 +4,7 @@
  *
  * The editor preloads three theme routes on every post-new and edit page. Their
  * answers depend on files and settings that change rarely, and they were the
- * larger half of the editor's preload cost (docs/perf-dosql.md, #53):
+ * larger half of the editor's preload cost (docs/research/perf-dosql.md, #53):
  *   GET /wp/v2/global-styles/themes/<stylesheet>             theme origin data
  *   GET /wp/v2/global-styles/themes/<stylesheet>/variations  the theme's style variations
  *   GET /wp/v2/templates/lookup                               a template by slug

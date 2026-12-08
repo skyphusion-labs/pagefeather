@@ -7,7 +7,7 @@ tier: kind=a PF_TIER=Hyperdrive arms=wp wc wc-api (b-dosql: WfP; kind a and appr
   arm wc PF_TIER=Hyperdrive
   arm wc-api PF_TIER=Hyperdrive
 job failures: none
-files changed since v0.3.0 (15a39f0) at this sha: README.md deploy/box/README.md deploy/box/box.py deploy/box/tests/box-test.py docs/conformance.md docs/guide/limits.md docs/results.md tests/conformance/box-job-test.sh tests/conformance/box-job.sh tests/conformance/seed-test.py tests/conformance/seed.py 
+files changed since v0.3.0 (15a39f0) at this sha: README.md deploy/box/README.md deploy/box/box.py deploy/box/tests/box-test.py docs/engineering/conformance.md docs/guide/limits.md docs/results.md tests/conformance/box-job-test.sh tests/conformance/box-job.sh tests/conformance/seed-test.py tests/conformance/seed.py 
 cron_interval_ms: engine default 60000 (index.js at this sha)
 cron_interval_ms site bl1203ka (read back from the deploy record): not set in the record (the engine default applies)
 cron_interval_ms site bl1203kb (read back from the deploy record): not set in the record (the engine default applies)

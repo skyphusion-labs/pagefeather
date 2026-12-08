@@ -1,6 +1,6 @@
 # Approach C1: WooCommerce in a Container, SQLite on local disk, Litestream to R2
 
-> **Historical / retired (#214).** Not the product. Kept as a record. The current paths are b-dosql (a light storefront) and [approach A](approach-a-overview.md) (the real store path); see the [docs map](README.md).
+> **Historical / retired (#214).** Not the product. Kept as a record. The current paths are b-dosql (a light storefront) and [approach A](approach-a-overview.md) (the real store path); see the [docs map](../README.md).
 
 > **Retired 2026-11-08 (#214).** This approach worked (12 of 12 store tests, checkout 1.3 to 1.7 s, 18 of 18 plugins), but b-dosql is now proven for WooCommerce including checkout (live on Paid, `tests/woo.py` green after the #208/#209 reliability fix), so the container store path is no longer the recommended or maintained path. Today b-dosql is a light storefront ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A real store uses approach A. A VPS remains an option for a store that outgrows b-dosql. No containers. This document is kept as a measured record, not a recommendation.
 
@@ -8,8 +8,8 @@ Measured 2026-11-04 on Workers Paid. Code: `spikes/c1-woo-container`. Conrad's d
 
 ## Why
 
-- In a Worker (approach B), WooCommerce checkout goes past the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](guide/limits.md#memory-limits-the-three-figures)). WooCommerce asks for 256 MB ([server recommendations](https://woocommerce.com/document/server-requirements/)).
-- With checkout in a container but the database still on D1 (`docs/approach-c-checkout.md`), every query is a network round trip, about 46 ms. A checkout makes about 390 of them: 42 s.
+- In a Worker (approach B), WooCommerce checkout goes past the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)). WooCommerce asks for 256 MB ([server recommendations](https://woocommerce.com/document/server-requirements/)).
+- With checkout in a container but the database still on D1 (`docs/research/approach-c-checkout.md`), every query is a network round trip, about 46 ms. A checkout makes about 390 of them: 42 s.
 - So the database goes into the container, next to PHP.
 
 ## Design
@@ -162,7 +162,7 @@ Under load the chain stops. With wp-c1's database (63 pending actions at the sta
 
 ## Object cache in APCu (2026-11-05)
 
-Issue #39. `OBJECT_CACHE=apcu` (now the default; `none` turns it off) puts an object cache drop-in in `wp-content`: [l3rady/object-cache-apcu](https://github.com/l3rady/object-cache-apcu) 2.0.1, GPL-2.0-or-later ([prior-art.md](prior-art.md)). APCu 5.1.28 is in the image, 64 MiB. All PHP processes of the server share one APCu: `/_stats.php?what=apcu` from 4 process ids gave the same start time and the same counts.
+Issue #39. `OBJECT_CACHE=apcu` (now the default; `none` turns it off) puts an object cache drop-in in `wp-content`: [l3rady/object-cache-apcu](https://github.com/l3rady/object-cache-apcu) 2.0.1, GPL-2.0-or-later ([prior-art.md](../engineering/prior-art.md)). APCu 5.1.28 is in the image, 64 MiB. All PHP processes of the server share one APCu: `/_stats.php?what=apcu` from 4 process ids gave the same start time and the same counts.
 
 Home went from 62 queries to 1, the shop page from 71 to 1, Store API products from 40 to 0 (`x-d1-calls`, warm cache).
 
@@ -711,7 +711,7 @@ The second cart (another new visitor) took 0.14 to 0.51 s of PHP in every arm.
 - WooCommerce writes log files under `uploads/wc-logs`. With uploads in R2, every log line was an R2 read and write: about 30 calls and about 15 s of each checkout. `WC_LOG_DIR` now points to local disk (also in approach B).
 - With 4 PHP workers at 256 MB each, a `basic` instance (1 GiB) dropped a connection once ("Container suddenly disconnected"). Now 2 workers.
 - PHP's built-in server does not run `index.php` for a directory. `/wp-admin/` went to WordPress and showed the home page. Found 2026-11-05 by the plugin suite; earlier checks passed because they looked only for a 200. `router.php` now runs `<dir>/index.php` and redirects `/wp-admin` to `/wp-admin/`, as Apache and nginx do.
-- The container file system is ephemeral. A plugin installed from wp-admin is lost when the container stops, so plugins go in the image (`build.sh` installs the 18 plugins of the suite, none active). The 18 plugins pass: [docs/plugins.md](plugins.md).
+- The container file system is ephemeral. A plugin installed from wp-admin is lost when the container stops, so plugins go in the image (`build.sh` installs the 18 plugins of the suite, none active). The 18 plugins pass: [docs/plugins.md](../plugins.md).
 - The health check is a static file (`pingEndpoint = "localhost/ping"`): the default requested `/`, a full WordPress render.
 
 ## Cost and limits

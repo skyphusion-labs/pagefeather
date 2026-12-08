@@ -12,7 +12,7 @@ request carries x-perf-id, so a line here can be joined with `wrangler tail`
 (the object logs {"m":"perf","id":...}), which gives CPU time per request.
 
 Per request it keeps the client time, the Worker's wall time for the object
-(x-object-ms), and the object's x-perf and x-perf-queue (docs/perf-dosql.md).
+(x-object-ms), and the object's x-perf and x-perf-queue (docs/research/perf-dosql.md).
 It prints p50 and p95 per page, and for the slowest tenth of each page the
 values that differ from the rest. Exit 0: a failed request is a result.
 """

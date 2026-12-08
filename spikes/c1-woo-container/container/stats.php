@@ -1,6 +1,6 @@
 <?php
 // Spike only: what the container measured, for the concurrency work
-// (docs/approach-c1.md, "Where c1 saturates"). Needs the x-spike-token header.
+// (docs/research/approach-c1.md, "Where c1 saturates"). Needs the x-spike-token header.
 //
 //   ?what=info      instance, PHP, OPcache, SQLite journal mode (JSON)
 //   ?what=req       one line per request (c1-prepend.php): start, wall s, CPU s,

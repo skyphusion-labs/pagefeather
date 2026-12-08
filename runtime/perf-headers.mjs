@@ -77,7 +77,7 @@ export function operatorNoStore(res, req) {
 // Durable Object that clock moves only at I/O (developers.cloudflare.com/workers/reference/security-model). So it is
 // PHP's WALL time at I/O points (R2, subrequests, storage at commit, the KV object cache), never its CPU: a CPU-bound
 // render of seconds reads near 0 (measured on #716). The CPU figure is the invocation's $workers.cpuTimeMs in Workers
-// Logs (docs/perf-dosql.md, "Citing CPU").
+// Logs (docs/research/perf-dosql.md, "Citing CPU").
 export function serverTimingPhp(p) {
 	if (!p || p.phpMs === undefined) return [];
 	return [`php;dur=${p.phpMs};desc="wall at I/O points, not CPU"`, `db;dur=${p.dbMs};desc="${p.dbN} statements"`];

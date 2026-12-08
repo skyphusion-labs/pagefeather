@@ -207,7 +207,7 @@ const store = (env) => getContainer(env.STORE, 'store');
 // object's fetch, so it counts what the container has in hand. Under load the
 // wait was in PHP's accept queue: at 100 shoppers a checkout took 3.1 s in PHP
 // and 26.3 s at the client, with 56 connections queued (p50; measured
-// 2026-11-06, docs/approach-c1.md). Now, when QUEUE_LIMIT requests are in the
+// 2026-11-06, docs/research/approach-c1.md). Now, when QUEUE_LIMIT requests are in the
 // container already, a request that can wait (a page, a cart, an add to cart,
 // the rest of the Store API) gets 503 with Retry-After at once. Checkout, a
 // payment callback (wc-api), admin, login and the operator endpoints are always

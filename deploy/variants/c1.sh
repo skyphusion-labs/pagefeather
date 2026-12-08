@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Variant c1: WordPress and WooCommerce in one Cloudflare Container
-# (spikes/c1-woo-container, docs/approach-c1.md). Workers Paid only.
+# (spikes/c1-woo-container, docs/research/approach-c1.md). Workers Paid only.
 #
 # deploy.sh sources this file after `terraform apply` and calls the steps in
 # order (c1_main does all of them):
@@ -34,7 +34,7 @@
 C1="$ROOT/spikes/c1-woo-container"
 INSTANCE_TYPE=${INSTANCE_TYPE:-standard-1}
 # PHP workers at 256 MB each. basic (1 GiB) dropped a connection with 4
-# (docs/approach-c1.md); standard-1 (4 GiB) and standard-2 (6 GiB) were
+# (docs/research/approach-c1.md); standard-1 (4 GiB) and standard-2 (6 GiB) were
 # measured with 4 and 8.
 case "$INSTANCE_TYPE" in basic) c1_w=2 ;; standard-1|standard) c1_w=4 ;; standard-2) c1_w=8 ;; *) c1_w=2 ;; esac
 PHP_WORKERS=${PHP_WORKERS:-$c1_w}

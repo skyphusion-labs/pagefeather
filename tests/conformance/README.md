@@ -1,6 +1,6 @@
 # Conformance: the upstream browser suites (#759)
 
-These tools run the Playwright suites of WordPress, WooCommerce and Gutenberg against a THROWAWAY site. Then they compare the result with a stock upstream run. The output becomes the rows of `docs/support-matrix.md`. The inventory behind these choices is on #759.
+These tools run the Playwright suites of WordPress, WooCommerce and Gutenberg against a THROWAWAY site. Then they compare the result with a stock upstream run. The output becomes the rows of `docs/guide/support-matrix.md`. The inventory behind these choices is on #759.
 
 **Never point them at a real site.** The suites delete all posts, pages and blocks. The WooCommerce cleanup plugin resets the whole store. The runner refuses a site without the throwaway marker.
 
@@ -49,7 +49,7 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
 | `themes.txt`, `themes-wp.txt`, `plugins.txt` | The wordpress.org themes and plugins for the throwaway, checked by SHA-256 (`tests/plugins/fetch.sh`). They are separate from the product lists. `themes.txt` is the gb pin (Twenty Twenty-One 2.1). A build that names wp, and not gb, uses `themes-wp.txt` (Twenty Twenty-One 2.9, the version wordpress-develop bundles). Prepare each of the two suites on its own. A build that names both wp and gb stops (#1335). |
 | `php/pf-conformance-throwaway.php` | The marker mu-plugin. Its REST route says "throwaway" and names the host. |
 | `exclude/<suite>.txt` | Specs this run skips, each with its reason. See Exclude rows for the line format. |
-| `areas.txt` | The map from each spec file to a row of `docs/support-matrix.md`. The first matching line wins; a spec no line maps is reported as unmapped. |
+| `areas.txt` | The map from each spec file to a row of `docs/guide/support-matrix.md`. The first matching line wins; a spec no line maps is reported as unmapped. |
 | `gaps.py`, `php/pf-conformance-gaps.php` | Our stand-ins for upstream specs that write on the runner's disk. Today: wordpress-develop's `fatal-error-handler` (upstream's own fatal line, on `?pf_conformance=fatal`, only beside the throwaway marker). Writes `results-gaps-<on\|off>.json`; `gaps.py baseline` writes the outcome the upstream spec asserts. |
 | `matrix.py` | `cells`: turns a run's `results.json` files (ours and the stock baseline, per suite) and the route runner's result into matrix cells, each with its citation. `--apply` writes them into the matrix. |
 | `assert-login.mjs` | The WordPress and Gutenberg `globalSetup` step that calls `runner.py check-state`. |
@@ -62,7 +62,7 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
 
 1. **The content.** Prepare each of the two suites on its own. Run `tests/conformance/prepare-content.sh <new dir> wp` for wp. Run it again, into a second directory, with `gb` for gb. wc may share either directory. A build that names both wp and gb stops. Keep the last line each run prints.
 2. **The site.** Build and deploy a throwaway with the lean engine. Put that line in front of the build. Set `TURNSTILE_LOGIN=off`. WooCommerce `auth.setup.ts` posts the login with no token. The login gate fails closed without one. Set `TURNSTILE_LOSTPASSWORD=off`. The suite lost-password posts cannot complete the challenge. Set `TURNSTILE_SITEKEY` to `1x00000000000000000000AA`. Set `TURNSTILE_SECRET` to `1x0000000000000000000000000000000AA`. Those are the always-pass test keys. The checkout gate and the comment gate stay on. The deploy refuses any other pair. A real site key stops classic checkout (#940). Our own test in the matrix covers Turnstile on login.
-   - Set `HTTP_ALLOW_HOSTS=.wordpress.org,.woocommerce.com,.gravatar.com,cldup.com`. Gutenberg's image spec sideloads an image from cldup.com, which the default list refuses (docs/conformance.md).
+   - Set `HTTP_ALLOW_HOSTS=.wordpress.org,.woocommerce.com,.gravatar.com,cldup.com`. Gutenberg's image spec sideloads an image from cldup.com, which the default list refuses (docs/engineering/conformance.md).
    - For the cache-on run, keep the default page cache.
    - For the cache-off run, the site needs `PAGE_CACHE_TTL=0`. Only the c1 variant renders that setting today, and it refuses 0. Rollins is adding it to `deploy/wfp` as a recorded setting. Until then, `prepare --cache off` STOPs on a cached answer, so the pass cannot run mislabelled.
 3. **Install the suite on the VPS:** `vps-run.sh install <suite> <work-dir>`.
@@ -100,7 +100,7 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
        python3 -I tests/conformance/matrix.py cells --tier "Paid DO" --run-tag <tag> --date <YYYY-MM-DD> \
            --build <the site's /_build> --cache on \
            --suite wp=<our-run>/results.json:<base-run>/results.json --suite wc=... --suite gb=... --suite wc-api=... \
-           --routes <routes.json> --apply docs/support-matrix.md --strict
+           --routes <routes.json> --apply docs/guide/support-matrix.md --strict
 
    - Each cell cites the run tag, date, build and cache mode. A cell is `yes` only when a test passed and none failed only here. One that fails only here makes it `limited` (or `no`, if every test that ran did). A result that needs a look stays `not measured`.
    - A cell that already holds measured text (a citation, or a known limit such as #768's memory ceiling) is KEPT. A run never UPGRADES a cell: a passing run is appended after it as `; conformance run: ...`, so it never erases a limit it does not test.
@@ -113,7 +113,7 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
              --suite wp=results-wp-on.json:baseline-wp.json --suite wc=results-wc-on.json:baseline-wc.json \
              --suite gb=results-gb-on.json:baseline-gb.json --suite wc-api=results-wc-api-on.json:baseline-wc-api.json \
              --suite gaps=results-gaps-on.json:baseline-gaps.json \
-             --routes routes-on.json --apply docs/support-matrix.md --strict
+             --routes routes-on.json --apply docs/guide/support-matrix.md --strict
 
    - Arm B's files (`*-on-b.json`, `armb-verdict.json`) do NOT go into the matrix. They are #791's acceptance check against the main arm, not a measurement of a tier.
 

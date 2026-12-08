@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The #394 measurement on a THROWAWAY b-dosql site (design docs/design-394-bundle-out-of-memory.md,
+"""The #394 measurement on a THROWAWAY b-dosql site (design docs/research/design-394-bundle-out-of-memory.md,
 plan A: OPcache 32, 48, 52). Read-only on the front pages; on the admin pages it logs in, opens the
 dashboard (which writes an auto-draft, as WordPress does), saves the admin profile with an unchanged
 marker field, and creates draft pages through REST. Never point it at a live site.

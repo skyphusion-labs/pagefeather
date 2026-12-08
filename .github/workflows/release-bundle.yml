@@ -9,7 +9,7 @@ name: release-bundle
 #   package  (pull_request, contents: read): build and package only. Nothing is uploaded.
 #   publish  (release published, or a manual run for an existing tag; contents: write): build
 #            the tagged commit, upload the assets, then download them again and verify them.
-# The release procedure (VERSION bump PR, tag on its merge commit, publish) is docs/releasing.md.
+# The release procedure (VERSION bump PR, tag on its merge commit, publish) is docs/engineering/releasing.md.
 on:
   pull_request:
     paths:
