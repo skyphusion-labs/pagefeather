@@ -994,6 +994,7 @@ jobs:
           deploy/wfp/tests/recorded-host-test.sh
           deploy/wfp/tests/bundle-size-test.sh
           deploy/wfp/tests/search-index-test.sh
+          deploy/wfp/tests/search-403-test.sh
           deploy/wfp/tests/turnstile-wiring-test.sh
           deploy/wfp/tests/woo-active-test.sh
           runtime/tests/opcache-check-test.sh
