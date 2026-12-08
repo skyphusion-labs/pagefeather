@@ -6,7 +6,14 @@ import http.server, json, os, subprocess, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OBS = os.path.join(HERE, "..", "obs_settings.py")
-state = {"paths": [], "settings": {}, "broken": False, "stale": 0, "old": {}}
+state = {"paths": [], "settings": {}, "broken": False, "stale": 0, "old": {}, "exports": {}, "bodies": {}, "no_exports_read": False, "drop_always": False}
+# #1859: the page cache config every pagefeather user Worker uploads (exports.Pages.cache on, default off).
+PAGES = {"Pages": {"type": "worker", "cache": {"enabled": True}}, "default": {"type": "worker", "cache": {"enabled": False}}}
+import re
+def skey(path):
+    """The script a settings, script, deployments or versions path is about: "<ns>/<name>", "-" for an ordinary Worker."""
+    m = re.match(r"^/workers/dispatch/namespaces/([^/]+)/scripts/([^/]+)", path) or re.match(r"^/workers/scripts/([^/]+)", path)
+    return "%s/%s" % m.groups() if m.lastindex == 2 else "-/%s" % m.group(1)
 
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -14,6 +21,17 @@ class H(http.server.BaseHTTPRequestHandler):
         b = json.dumps(obj).encode(); self.send_response(code); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         state["paths"].append(("GET", self.path))
+        if not self.path.endswith("/settings"):
+            # #1859: where the live exports are read. A namespace script answers them on its script GET; an ordinary
+            # Worker on the version of its latest deployment. no_exports_read: the read fails.
+            if state["no_exports_read"]:
+                return self._send(500, {"success": False, "errors": [{"message": "stand-in: no read"}]})
+            ex = state["exports"].get(skey(self.path), PAGES)
+            if "/dispatch/namespaces/" in self.path:
+                return self._send(200, {"success": True, "result": {"script": {"exports": ex}}})
+            if self.path.endswith("/deployments"):
+                return self._send(200, {"success": True, "result": {"deployments": [{"versions": [{"version_id": "v1", "percentage": 100}]}]}})
+            return self._send(200, {"success": True, "result": {"resources": {"script_runtime": {"exports": ex}}}})
         if state["stale"] > 0 and self.path in state["old"]:
             # #481: a good PATCH that still reads back the old value for a while.
             state["stale"] -= 1
@@ -22,7 +40,12 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_PATCH(self):
         n = int(self.headers.get("content-length", 0)); body = self.rfile.read(n).decode()
         state["paths"].append(("PATCH", self.path))
-        obs = json.loads(body[body.index("{"):body.rindex("}") + 1])["observability"]
+        sent = json.loads(body[body.index("{"):body.rindex("}") + 1])
+        obs = sent["observability"]
+        state["bodies"][skey(self.path)] = sent
+        # #1859, measured 2026-12-08: a settings PATCH makes a new version, and it keeps exports ONLY when the
+        # PATCH sends them. drop_always: the platform drops them even then (the read-back must catch it).
+        state["exports"][skey(self.path)] = None if state["drop_always"] else sent.get("exports")
         if state["broken"]: obs = dict(obs, redact_query_string=False)
         state["old"][self.path] = state["settings"].get(self.path)
         state["settings"][self.path] = obs
@@ -75,6 +98,26 @@ check("  and the script's observability reads back OFF", state["settings"]["/wor
 state["broken"] = False; state["settings"]["/workers/scripts/wp-d/settings"] = dict(on)
 r = run("redact-or-off", "-", "wp-d")
 check("redact-or-off: a good redaction exits 0 and leaves the logs on", r.returncode == 0 and state["settings"]["/workers/scripts/wp-d/settings"].get("enabled") is True)
+# #1859: a settings PATCH drops exports unless it sends them, so every redaction must keep the Pages cache config.
+r = run("redact", "-", "wp-a-lean")
+check("#1859 redact keeps an ordinary Worker's exports (Pages cache on): exit 0", r.returncode == 0)
+check("  its exports read back unchanged after the PATCH", state["exports"].get("-/wp-a-lean") == PAGES)
+check("  the PATCH body carried them", state["bodies"].get("-/wp-a-lean", {}).get("exports") == PAGES)
+r = run("redact", "wp-wfp", "site-x")
+check("#1859 redact keeps a namespace script's exports: exit 0 and read back", r.returncode == 0 and state["exports"].get("wp-wfp/site-x") == PAGES)
+state["settings"]["/workers/scripts/wp-disp/settings"] = dict(on); state["exports"]["-/wp-disp"] = None
+r = run("redact", "-", "wp-disp")
+check("#1859 a script with no exports (a dispatcher): exit 0, and the PATCH sends none", r.returncode == 0 and "exports" not in state["bodies"].get("-/wp-disp", {}))
+state["settings"]["/workers/scripts/wp-h/settings"] = dict(on); state["no_exports_read"] = True; n = len(state["paths"])
+r = run("redact", "-", "wp-h")
+check("#1859 exports cannot be read: redact refuses (exit 1) with no PATCH", r.returncode == 1 and ("PATCH", "/workers/scripts/wp-h/settings") not in state["paths"][n:])
+r = run("redact-or-off", "-", "wp-h")
+check("  redact-or-off then still turns the logs OFF (privacy first)", r.returncode == 1 and state["settings"]["/workers/scripts/wp-h/settings"].get("enabled") is False)
+state["no_exports_read"] = False
+state["settings"]["/workers/scripts/wp-i/settings"] = dict(on); state["drop_always"] = True
+r = run("redact", "-", "wp-i")
+check("#1859 exports that do not read back after the PATCH: redact fails (exit 1)", r.returncode == 1 and "exports did not read back" in r.stderr)
+state["drop_always"] = False
 # The deploy wrapper (#394): the upload, then redact-or-off, in one script under set -e.
 w = open(os.path.join(HERE, "..", "..", "..", "runtime", "deploy-a-lean.sh")).read()
 check("deploy-a-lean.sh runs under set -euo pipefail", "set -euo pipefail" in w)

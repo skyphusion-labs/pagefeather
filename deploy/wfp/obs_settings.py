@@ -57,9 +57,7 @@ def redact(ns, script):
         print("obs settings: %s has no observability on; nothing to redact" % script)
         return 0
     obs = dict(obs, redact_query_string=True)
-    b = "----wfp" + uuid.uuid4().hex
-    body = ("--%s\r\nContent-Disposition: form-data; name=\"settings\"; filename=\"settings.json\"\r\nContent-Type: application/json\r\n\r\n%s\r\n--%s--\r\n" % (b, json.dumps({"observability": obs}), b)).encode()
-    d = call("PATCH", settings_path(ns, script), body, "multipart/form-data; boundary=" + b)
+    d = patch_obs(ns, script, obs)
     if not d.get("success"):
         print("obs settings: the PATCH of %s failed: %s" % (script, d.get("errors")), file=sys.stderr)
         return 1
@@ -91,10 +89,60 @@ def readback_delays():
     return d or [0.0]
 
 
-def patch_obs(ns, script, obs):
+def live_exports(ns, script):
+    """(True, exports) of the script as it serves now, or (False, None) when that cannot be read.
+    exports is the per-entrypoint config ({"Pages": {"type": "worker", "cache": {"enabled": true}}, ...})
+    that the page cache needs (#1778); None when the script has none (a dispatcher). A namespace script
+    answers it on its script GET; an ordinary Worker on the version(s) of its latest deployment."""
+    if ns != "-":
+        d = call("GET", "/workers/dispatch/namespaces/%s/scripts/%s" % (ns, script))
+        if not d.get("success"):
+            return False, None
+        return True, ((d.get("result") or {}).get("script") or {}).get("exports")
+    d = call("GET", "/workers/scripts/%s/deployments" % script)
+    deps = (d.get("result") or {}).get("deployments") if d.get("success") else None
+    vids = [v.get("version_id") for v in ((deps or [{}])[0].get("versions") or []) if v.get("version_id")]
+    if not vids:
+        return False, None
+    seen = []
+    for vid in vids:
+        v = call("GET", "/workers/scripts/%s/versions/%s" % (script, vid))
+        if not v.get("success"):
+            return False, None
+        seen.append((((v.get("result") or {}).get("resources") or {}).get("script_runtime") or {}).get("exports"))
+    if any(x != seen[0] for x in seen):
+        return False, None  # a split deployment whose versions differ: no one value to keep
+    return True, seen[0]
+
+
+def patch_obs(ns, script, obs, keep_required=True):
+    """PATCH the script's observability settings, and keep its exports (#1859).
+    A settings PATCH makes a new version, and that version has NO exports unless the PATCH sends
+    them (measured 2026-12-08 on account 32ce15b8, an ordinary Worker and a namespace script alike):
+    the Pages entrypoint loses its cache config, cache_options still reads enabled, and every guest
+    page answers MISS, then EXPIRED. So this reads the live exports first, sends them back in the
+    same PATCH, and reads them back after. keep_required=False (turning logs OFF when the redaction
+    failed) still PATCHes when the exports cannot be read: unredacted logs are worse than no cache."""
+    ok, exports = live_exports(ns, script)
+    if not ok and keep_required:
+        return {"success": False, "errors": [{"message": "cannot read the live exports of %s, so a settings PATCH would drop its page cache (#1859); nothing was changed" % script}]}
+    settings = {"observability": obs}
+    if exports:
+        settings["exports"] = exports
     b = "----wfp" + uuid.uuid4().hex
-    body = ("--%s\r\nContent-Disposition: form-data; name=\"settings\"; filename=\"settings.json\"\r\nContent-Type: application/json\r\n\r\n%s\r\n--%s--\r\n" % (b, json.dumps({"observability": obs}), b)).encode()
-    return call("PATCH", settings_path(ns, script), body, "multipart/form-data; boundary=" + b)
+    body = ("--%s\r\nContent-Disposition: form-data; name=\"settings\"; filename=\"settings.json\"\r\nContent-Type: application/json\r\n\r\n%s\r\n--%s--\r\n" % (b, json.dumps(settings), b)).encode()
+    d = call("PATCH", settings_path(ns, script), body, "multipart/form-data; boundary=" + b)
+    if not d.get("success"):
+        return d
+    if not ok:
+        print("obs settings: %s: its exports could not be read, so this PATCH may have dropped its page cache config (#1859): deploy again" % script, file=sys.stderr)
+        return d
+    ok2, after = live_exports(ns, script)
+    if not ok2 or after != exports:
+        return {"success": False, "errors": [{"message": "%s: its exports did not read back after the settings PATCH (%r, was %r): the page cache is off (#1859)" % (script, after, exports)}]}
+    if exports:
+        print("obs settings: %s exports kept (page cache config read back, #1859)" % script, file=sys.stderr)
+    return d
 
 
 def redact_or_off(ns, script):
@@ -102,7 +150,7 @@ def redact_or_off(ns, script):
     if redact(ns, script) == 0:
         return 0
     obs = dict(show(ns, script) or {}, enabled=False)
-    d = patch_obs(ns, script, obs)
+    d = patch_obs(ns, script, obs, keep_required=False)
     after = show(ns, script) or {}
     if d.get("success") and after.get("enabled") is False:
         print("obs settings: %s: the redaction did not apply, so its observability is now OFF (read back)" % script, file=sys.stderr)
