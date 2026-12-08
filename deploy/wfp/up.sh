@@ -6,7 +6,7 @@
 #
 #   CLOUDFLARE_API_TOKEN=... ./deploy/wfp/up.sh
 #
-# Options: SITES (default "one two"), BUILD=0 (use the b-dosql build that is
+# Options: SITES (default "one two"; SITES=none makes the shared pieces and no site), BUILD=0 (use the b-dosql build that is
 # there), WFP_STATE=r2 (Terraform state in the R2 state bucket; needs
 # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for it), CHECK=0 (skip check.py),
 # CACHE_PROBE=0 (skip the Workers Cache probe).
@@ -29,6 +29,9 @@ need_account
 need_phase_b || exit 2
 saas_inputs up || exit 2
 SITES=${SITES:-one two}
+# #1934: SITES=none makes the shared pieces and no site (a newcomer who adds a site later with site add). Unset or empty
+# keeps the default.
+[ "$SITES" != none ] || SITES=
 for s in $SITES; do valid_site "$s" || { echo "bad site name: $s" >&2; exit 2; }; done
 # #639, #693: full on a live site is refused before the build and every upload. 1 and unset are unchanged.
 for s in $SITES; do obs_refuse_full "$s" || exit 2; done
@@ -115,9 +118,12 @@ log "bindings: read back from the API"
 # wp-wfp-<site>); a site with none recorded keeps the name rule.
 BARGS=(); while IFS= read -r a; do [ -n "$a" ] && BARGS+=("$a"); done <<< "$(bindings_args $SITES)"  # no process substitution (macOS bash 3.2)
 (cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)
-NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "${BARGS[@]}"
+# #1934: with no site there is nothing to read back (bindings.py needs one site).
+if [ -n "$SITES" ]; then NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "${BARGS[@]}"; else echo "  no site: nothing to read back"; fi
 
-if [ "${CHECK:-1}" = 1 ]; then
+if [ "${CHECK:-1}" = 1 ] && [ -z "$SITES" ]; then
+  echo "check.py: skipped (SITES=none: it checks sites)"
+elif [ "${CHECK:-1}" = 1 ]; then
   log "check.py"
   # The site secrets go to check.py in a file of this run (0600), not in argv.
   for s in $SITES; do
@@ -128,5 +134,5 @@ if [ "${CHECK:-1}" = 1 ]; then
   CACHE_PROBE=${CACHE_PROBE:-1} SUB=$SUB NAMESPACE=$NAMESPACE KV_ID=$KV_ID SITES_FILE="$W/sites.jsonl" WFP_CUSTOM_DOMAIN=${WFP_CUSTOM_DOMAIN:-0} WFP_SUBDOMAIN="$WFP_SUBDOMAIN" python3 -I "$WFP/check.py"
 fi
 echo
-echo "up: $(for s in $SITES; do printf '%s ' "https://$(site_host "$s" "$SUB")"; done)"
+if [ -n "$SITES" ]; then echo "up: $(for s in $SITES; do printf '%s ' "https://$(site_host "$s" "$SUB")"; done)"; else echo "up: shared pieces only (SITES=none); add a site with deploy/wfp/site add"; fi
 saas_summary
