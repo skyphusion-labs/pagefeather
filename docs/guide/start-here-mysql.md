@@ -1,5 +1,11 @@
 # Start here: a WooCommerce store on Cloudflare, with your MySQL database
 
+**What it costs a month.** The figures come from [cost.md](cost.md), read on the dates shown. Prices change. Check them before you rely on them.
+
+- **One site, with `deploy/deploy.sh`** (this page): Workers Paid, $5 (read 2026-11-06), plus your MySQL server. A PlanetScale PS-10 database made through Cloudflare is about $39 on the Cloudflare bill (measured 2026-11-09), so about $44 in all. Another provider bills you itself.
+- **Many sites, on Workers for Platforms** ([onboarding guide](onboarding.md)): the account costs $30 (Workers for Platforms Paid $25 plus Workers Paid $5, read 2026-11-06). Each site also has its own PlanetScale database, about $39 each (measured 2026-11-09). So the total is $30 plus $39 for each site: about $69 with one site, about $108 with two.
+- **A database bills until it is deleted,** also when nobody visits the site. Traffic is extra and metered.
+
 **The short version.** This page puts a real WooCommerce store on your own Cloudflare account. The store keeps its data in a MySQL database that you already have, on any provider. You set up Cloudflare in your browser, check your database, then copy and paste the commands below. There is no one-click installer. **Status: pre-alpha (#1077).** Test with it. Do not run a real shop on it yet.
 
 We use two names, as on [Start here](start-here.md):
@@ -8,8 +14,6 @@ We use two names, as on [Start here](start-here.md):
 - **The MySQL option.** Your site uses a MySQL database on a server outside Cloudflare. It is for a real WooCommerce store. This page installs it.
 
 **Why PlanetScale.** We recommend it for setup (Cloudflare bills it, and the onboarding step makes it) and for redundancy (a primary and 2 replicas, with automatic failover). It is not a speed claim. Put the database in the same region as the Worker's placement. Details and sources: [limits](limits.md#which-tier-and-the-b-dosql-limits).
-
-**What it costs:** Workers Paid, $5 a month, plus your MySQL server, which you pay to its provider ([the database server](cost.md#the-mysql-option-the-database-server)).
 
 ## 1. How do I install it?
 
@@ -41,6 +45,8 @@ We use two names, as on [Start here](start-here.md):
    - Account, **Hyperdrive**, Edit
    - Account, **Hyperdrive PlanetScale Setup** (only for a new PlanetScale database made through Cloudflare, see [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare); Hyperdrive Edit does not cover it)
    - Account, **Account Settings**, Read
+   - Account, **Vectorize**, Read (the `deploy/wfp/site` commands of the [onboarding guide](onboarding.md) read the site's search index, to check what exists. Read cannot make or delete an index.)
+   - Account, **Vectorize**, Edit: only if you turn on search with `WP_VECTORIZE_SEARCH`. Search is off by default. Leave this line out when it is off.
    - Zone, **DNS**, Edit, on your SaaS zone (only if you make sites with a SaaS zone through `deploy/provision/cli.mjs`; see [the onboarding guide](onboarding.md#step-3-add-a-type-a-site))
 
    Select **Continue to summary**, then **Create Token**. Copy the token now. Cloudflare shows it only once.
@@ -124,7 +130,7 @@ The first settings to check are the same as in [Start here](start-here.md#2-how-
 
 ## Remove a site
 
-**This deletes the site, its uploaded files and its secrets, but not your database. It cannot be undone.** It deletes the site's Worker, its bucket of uploaded images and files, Cloudflare's connection to your database, and the site's secrets.
+**This deletes the site, its uploaded files and its secrets, but not your database. It cannot be undone.** This page's path removes with `deploy/destroy.sh`, and `deploy/destroy.sh` never deletes a database, also not one that onboarding made for you with PlanetScale. That database keeps billing (about $39 a month for PS-10) until you delete it. Only `deploy/wfp/site remove`, the command of the [onboarding guide](onboarding.md#get-planetscale-through-cloudflare), deletes a database, and only for a site that `deploy/wfp/site add` made. It does not cover a site made with `deploy/deploy.sh`. For a site from this page, delete the database by hand with `pscale database delete <database> --org <organization>`, then check with `pscale database show <database> --org <organization>`; the last command must answer not found. It deletes the site's Worker, its bucket of uploaded images and files, Cloudflare's connection to your database, and the site's secrets.
 
 From the `pagefeather` folder, with the same two `export` lines from step 4 in place:
 
@@ -140,7 +146,7 @@ It ends with `Deleted workspace "my-store"!`. It also prints a line that starts 
 
 Each line has its measured figure and a link to the evidence.
 
-- **Cost:** $5 a month for Workers Paid, plus whatever your MySQL server costs you ([the database server](cost.md#the-mysql-option-the-database-server)).
+- **Cost:** see the top of this page: $5 a month for Workers Paid, plus whatever your MySQL server costs you ([the database server](cost.md#the-mysql-option-the-database-server)).
 - **Not on Workers Free.** The install stops at Free's 10 ms CPU limit ([plan limits](cost.md#plan-limits)).
 - **Checkout is slow:** the order step took 4.8 to 6.8 s in our tests ([checkout](limits.md#woocommerce-checkout-is-slow-on-the-mysql-option-1218-1210)).
 - **WooCommerce admin and bulk product edits are slow:** a product save takes about 2 to 3 s, and a batch of 5 new products took 6.5 s ([admin](limits.md#woocommerce-admin-screens-and-bulk-product-edits-are-slow-on-the-mysql-option-1078)).
