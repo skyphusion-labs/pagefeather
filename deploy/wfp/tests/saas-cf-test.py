@@ -210,6 +210,5 @@ else:
         src = open(os.path.join(TFSRC, "saas-home.tf")).read()
         ok("the origin waits for the fallback record (depends_on)", "depends_on = [cloudflare_dns_record.saas_fallback]" in src)
 
-shutil.rmtree(T, ignore_errors=True)  # the terraform plugin cache is ~200 MB
 print("all passed" if fails == 0 else "%d FAILED" % fails)
 sys.exit(1 if fails else 0)
