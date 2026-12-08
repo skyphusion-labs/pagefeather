@@ -17,6 +17,8 @@
 #   3. the bucket emptied, then the workspace destroyed (bucket, secrets, entry)
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
+# shellcheck source=r2-name-retry.sh
+. "$WFP/r2-name-retry.sh"
 # shellcheck source=../install.sh
 . "$ROOT/deploy/install.sh"  # install_wordpress: the one install check, shared with deploy.sh (#605, #811)
 need_account
@@ -73,7 +75,8 @@ if [ "$cmd" = up ]; then
   log "site $s: data plane and site map entry (workspace $s)"
   kv_wait_writable "$KV_ID"
   ws
-  tfr site apply -input=false -auto-approve "${VARS[@]}" -var "build=$BUILD_ID" >/dev/null
+  # #1547: an add right after a remove of the same name meets R2's one-minute name block (code 10073): retry on that code only, bounded.
+  apply_r2_name_retry "$W/apply.err" tfr site apply -input=false -auto-approve "${VARS[@]}" -var "build=$BUILD_ID"
 
   log "site $s: user Worker $U in $NAMESPACE"
   CONF="$APP/wrangler.deploy.wfp-$s.toml"

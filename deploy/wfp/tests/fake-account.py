@@ -111,7 +111,22 @@ class H(http.server.BaseHTTPRequestHandler):
             f.write("%s %s\n" % (self.command, self.path))
         self.send(405, {"success": False})
 
-    do_PUT = do_POST = do_DELETE = do_PATCH = write
+    # #1547: a state with "kv_delete": true takes the delete of a site map entry (the one write a test of
+    # "site remove" of a site with no workspace needs); it is logged like any write and answers 200.
+    def do_DELETE(self):
+        s = st()
+        p = urllib.parse.urlsplit(self.path).path
+        if s.get("kv_delete") and p.startswith("/storage/kv/namespaces/kv1/values/"):
+            with open(state_file + ".writes", "a") as f:
+                f.write("%s %s\n" % (self.command, self.path))
+            n = p.rsplit("/", 1)[1].split(".", 1)[0][3:]
+            if n in s["sites"]:
+                s["sites"][n]["entry"] = None
+                json.dump(s, open(state_file, "w"))
+            return self.send(200, {"success": True})
+        return self.write()
+
+    do_PUT = do_POST = do_PATCH = write
 
 
 s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
