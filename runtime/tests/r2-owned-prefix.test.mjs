@@ -75,6 +75,7 @@ function loadInner(calls) {
 		b64encode: () => '',
 		imageJob: async (B, j) => (j.dest && (await B.put(j.dest)), new Uint8Array()),
 		refuseOp: guard.refuseOp,
+		filterListing: guard.filterListing,
 	};
 	const names = Object.keys(ctx);
 	const mk = new Function(...names, body + '\nreturn r2opInner;');

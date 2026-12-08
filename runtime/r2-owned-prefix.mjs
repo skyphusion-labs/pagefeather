@@ -1,9 +1,16 @@
 // Deploy-owned R2 prefixes (#1729). The deploy tool writes the recorded build and settings
 // (_build/settings.json, _build/inputs.json) straight to the bucket, not through the Worker.
 // The R2 op path (r2opInner) takes the key PHP sends, so a write, a copy target, a move source
-// or a delete must not land under such a prefix. Reads stay: this guards mutation only.
+// or a delete must not land under such a prefix. Reads of _build/ stay: that prefix guards mutation only.
+//
+// #1651: _snapshots/ holds the site's own database backups. The Worker writes it with the bucket binding
+// (db-snapshot.mjs takeSnapshot) and the deploy tool reads and restores it over S3 (deploy/wfp/snapshot.py);
+// neither goes through the op path. So site PHP gets neither a read nor a write there: every op kind is
+// refused, and a listing never names a key or a folder under it.
 
-export const DEPLOY_OWNED_PREFIXES = ['_build'];
+export const DEPLOY_OWNED_PREFIXES = ['_build', '_snapshots'];
+// Prefixes site PHP may not read either.
+export const READ_GUARDED_PREFIXES = ['_snapshots'];
 
 // The key as the guard judges it: percent-decoded to a fixed point (bounded), backslashes as
 // slashes, then split on '/', dropping empty and '.' segments and resolving '..'. Case folds
@@ -31,10 +38,18 @@ export function normalizeKey(key) {
 
 // True when the key is, or is under, a deploy-owned prefix, judged as written (R2 keys are literal,
 // so '_build/../x' is an object under _build/) OR as normalized (a spelling that resolves into it).
-export function isDeployOwned(key) {
+function underAny(prefixes, key) {
 	const raw = String(key == null ? '' : key);
 	const n = normalizeKey(raw);
-	return DEPLOY_OWNED_PREFIXES.some((p) => raw === p || raw.startsWith(p + '/') || n === p || n.startsWith(p + '/'));
+	return prefixes.some((p) => raw === p || raw.startsWith(p + '/') || n === p || n.startsWith(p + '/'));
+}
+export function isDeployOwned(key) {
+	return underAny(DEPLOY_OWNED_PREFIXES, key);
+}
+
+// True when site PHP may not read the key (it is, or is under, a read-guarded prefix).
+export function isReadGuarded(key) {
+	return underAny(READ_GUARDED_PREFIXES, key);
 }
 
 // The answer for a refused mutation, or null when the key is free to change.
@@ -61,11 +76,43 @@ export function mutatedKeys(op) {
 	}
 }
 
+// The keys an op would read (a move's source is also in mutatedKeys). A list reads a prefix.
+export function readKeys(op) {
+	switch (op && op.op) {
+		case 'get':
+		case 'head':
+		case 'info':
+			return [op.key];
+		case 'copy':
+			return [op.from];
+		case 'list':
+			return [op.prefix];
+		case 'image':
+			return op.src ? [op.src] : [];
+		case 'images':
+			return (op.jobs || []).filter((j) => j && j.src).map((j) => j.src);
+		default:
+			return [];
+	}
+}
+
 // The first refusal for an op, or null.
 export function refuseOp(op) {
 	for (const k of mutatedKeys(op)) {
 		const r = refuseDeployOwned(k);
 		if (r) return r;
 	}
+	for (const k of readKeys(op)) {
+		if (isReadGuarded(k)) return { ok: false, error: 'r2 key is deploy-owned' };
+	}
 	return null;
+}
+
+// A listing as site PHP may see it: no key and no folder at or under a read-guarded prefix. A prefix that is
+// itself under one is refused by refuseOp; this covers a prefix ABOVE it ('', '_', '_snap'), whose folder
+// listing would otherwise name the folder.
+export function filterListing(out) {
+	const keys = (out.keys || []).filter((k) => !isReadGuarded(k));
+	const prefixes = (out.prefixes || []).filter((k) => !isReadGuarded(k));
+	return { ...out, keys, prefixes };
 }

@@ -1,6 +1,6 @@
 // Spike B2: WordPress in a Worker, database on D1.
 import { sqlImport } from './sql-import.js';
-import { refuseOp, isDeployOwned } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
+import { refuseOp, isDeployOwned, isReadGuarded, filterListing } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
 import { sqlImportRefusal, serveSqlImport } from './sqlimport-route.mjs';
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from './r2-reserve.mjs';
 import { sender, replyTo, deliverableRecipients, bindingAddress, precheckRecipients } from './mail-from.mjs';
@@ -1686,6 +1686,8 @@ async function aiAltOp(op) {
 			input = { image: op.url, task: 'caption', caption_length: captionLength() };
 		} else {
 			if (!op.key || !ENV.MEDIA) return done({ ok: true, degraded: 'no image source' });
+			// #1651: the key comes from PHP; _snapshots/ is the site backups, so it is not read here either.
+			if (isReadGuarded(op.key)) return done({ ok: false, error: 'r2 key is deploy-owned' });
 			const o = await ENV.MEDIA.get(op.key);
 			if (!o) return done({ ok: true, degraded: 'image not found' });
 			const bytes = new Uint8Array(await o.arrayBuffer());
@@ -2693,6 +2695,7 @@ async function r2op(op) {
 async function r2opInner(op) {
 	try {
 		// #1729: _build/ is written by the deploy tool only; a write, copy target, move source or delete there is refused.
+		// #1651: _snapshots/ is the site backups; every op on it, read or write, is refused, and a list never names it.
 		const refused = refuseOp(op);
 		if (refused) return refused;
 		const B = ENV.MEDIA;
@@ -2775,7 +2778,7 @@ async function r2opInner(op) {
 			const out = { ok: true, keys: l.objects.map((o) => o.key), prefixes: l.delimitedPrefixes };
 			// #1424: PHP treats only boolean false as a full page. A missing value marks nobody absent.
 			if (typeof l.truncated === 'boolean') out.truncated = l.truncated;
-			return out;
+			return filterListing(out);
 		}
 		return { ok: false, error: 'unknown r2 op' };
 	} catch (e) {

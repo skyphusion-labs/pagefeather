@@ -598,6 +598,8 @@ jobs:
         run: node --test runtime/tests/upload-intent.test.mjs
       - name: "The R2 op path refuses a write, copy target, move source and delete under _build/ (#1729)"
         run: node --test runtime/tests/r2-owned-prefix.test.mjs
+      - name: "The R2 op path keeps site PHP out of the _snapshots/ prefix, read and write, in every spelling (#1651)"
+        run: node --test runtime/tests/r2-snapshots-prefix.test.mjs
       - name: b-dosql the scheduled snapshot route (issue #533)
         # db-snapshot.mjs: SNAPSHOT_TOKEN only, gzip into the site's own bucket, read back; held, cut, too big and failed dumps store nothing.
         run: node --test runtime/tests/db-snapshot.test.mjs
