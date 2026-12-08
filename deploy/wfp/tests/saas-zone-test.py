@@ -421,6 +421,7 @@ with open(os.path.join(bin2, "terraform"), "w") as f:
 printf '%s\\n' "$*" >> "@CALLS@"
 case "$*" in
   init*) exit 0 ;;
+  "show -json") printf '{"format_version":"1.0","values":{"root_module":{"resources":[{"mode":"managed","address":"cloudflare_workers_kv_namespace.sites","values":{}}]}}}' ;;
   "output -raw kv_namespace_id") printf kv1 ;;
   "output -raw hostname") printf recorded.example.org ;;
   "workspace select"*|"workspace list") exit 0 ;;

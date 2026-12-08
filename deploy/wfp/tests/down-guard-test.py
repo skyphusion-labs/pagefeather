@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""#1908: down.sh must not destroy the SaaS home with no confirmation. Offline: a terraform shim serves CRAFTED state JSON
+(`terraform show -json`), logs every call, and a stub API counts every request. No terraform binary, no account, no secrets.
+
+  python3 -I deploy/wfp/tests/down-guard-test.py
+
+Each refusal row asserts exit 2, every resource that would go named, and that NOTHING ran after the guard: the only
+terraform calls are init and show, and the API saw zero requests (so no site removal, no Worker delete, no destroy).
+Each pass row asserts down.sh got past the guard (it reaches the probe step). The mutants (guard removed; confirm read from
+WFP_SAAS_ZONE_ID; an unreadable state that passes) go red here; see the PR for the run.
+"""
+import http.server
+import json
+import os
+import select
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WFP = os.path.normpath(os.path.join(HERE, ".."))
+BASE_PATH = os.environ.get("PATH", "/usr/bin:/bin")
+Z1 = "0123456789abcdef0123456789abcdef"
+Z2 = "fedcba9876543210fedcba9876543210"
+ACC = "acc1"
+fails = 0
+hits = []
+
+
+def ok(name, cond, detail=""):
+    global fails
+    if cond:
+        print("PASS", name)
+    else:
+        print("FAIL %s%s" % (name, ("  (" + str(detail)[-700:] + ")") if detail else ""))
+        fails += 1
+
+
+class Stub(http.server.BaseHTTPRequestHandler):
+    def _any(self):
+        n = int(self.headers.get("content-length") or 0)
+        if n:
+            self.rfile.read(n)
+        hits.append(self.command + " " + self.path)
+        if self.path.endswith("/workers/subdomain"):
+            code, body = 200, b'{"success":true,"errors":[],"messages":[],"result":{"subdomain":"sub"}}'
+        else:
+            code, body = 404, b'{"success":false,"errors":[],"result":null}'
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _any
+
+    def log_message(self, *a):
+        pass
+
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+API = "http://127.0.0.1:%d" % srv.server_address[1]
+T = tempfile.mkdtemp(prefix="down-guard-test.")
+bindir = os.path.join(T, "bin"); os.makedirs(bindir)
+calls = os.path.join(T, "tf.log")
+statef = os.path.join(T, "state.json")
+with open(os.path.join(bindir, "terraform"), "w") as f:
+    f.write('''#!/bin/sh
+printf '%s\\n' "$*" >> "@CALLS@"
+case "$*" in
+  init*) exit 0 ;;
+  "show -json") if [ -n "$SHOW_FAIL" ]; then echo "Error: state is locked" >&2; exit 1; fi; cat "@STATE@" ;;
+  "output -raw kv_namespace_id") printf kv1 ;;
+  "output -raw hostname") printf recorded.example.org ;;
+  "workspace select"*|"workspace list") exit 0 ;;
+  *) exit 1 ;;
+esac
+'''.replace("@CALLS@", calls).replace("@STATE@", statef))
+os.chmod(os.path.join(bindir, "terraform"), 0o755)
+
+
+def res(addr, zone=None, mode="managed"):
+    v = {"zone_id": zone} if zone else {"account_id": ACC}
+    return {"mode": mode, "address": addr, "values": v}
+
+
+BASE = [res("cloudflare_workers_for_platforms_dispatch_namespace.wfp"), res("cloudflare_workers_kv_namespace.sites")]
+SAAS1 = [res("cloudflare_workers_route.saas_dispatch[0]", Z1), res("cloudflare_dns_record.saas_fallback[0]", Z1),
+         res("cloudflare_ruleset.waf_managed[0]", Z1), res("cloudflare_ruleset.waf_custom[0]", Z1), res("cloudflare_ruleset.waf_ratelimit[0]", Z1)]
+
+
+def state(resources, child=None):
+    rm = {"resources": resources}
+    if child:
+        rm["child_modules"] = [{"address": "module.x", "resources": child}]
+    return json.dumps({"format_version": "1.0", "values": {"root_module": rm}})
+
+
+def run(raw, env=None, sites="one", show_fail=False, kill_on=None, timeout=25):
+    """Run down.sh. Returns (rc, output, terraform calls, API hits). With kill_on it stops the run at that line."""
+    with open(statef, "w") as f:
+        f.write(raw)
+    open(calls, "w").close()
+    del hits[:]
+    e = {"PATH": bindir + ":" + BASE_PATH, "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "WFP_API": API,
+         "WFP_STATE": "local", "CLOUDFLARE_API_TOKEN": "t", "ACCOUNT_ID": ACC, "BUILD": "0", "GONE_WAIT_S": "1", "SITES": sites}
+    if show_fail:
+        e["SHOW_FAIL"] = "1"
+    e.update(env or {})
+    p = subprocess.Popen(["bash", os.path.join(WFP, "down.sh")], env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=WFP)
+    out = ""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        r, _, _ = select.select([p.stdout], [], [], 0.2)
+        if r:
+            line = p.stdout.readline()
+            if not line:
+                break
+            out += line
+            if kill_on and kill_on in line:
+                p.kill()
+                break
+        elif p.poll() is not None:
+            break
+    if p.poll() is None:
+        p.kill()
+    p.wait()
+    return p.returncode, out, [l for l in open(calls).read().splitlines() if l], list(hits)
+
+
+def refused(label, raw, env=None, show_fail=False, names=(), want=None):
+    rc, out, tf, h = run(raw, env, show_fail=show_fail)
+    only_guard = all(c.startswith("init") or c == "show -json" for c in tf)
+    ok("%s: exit 2, nothing ran after the guard (terraform calls %s, API requests %d)" % (label, tf, len(h)),
+       rc == 2 and only_guard and not h and all(n in out for n in names) and (want is None or want in out), (rc, tf, h, out))
+
+
+def passes(label, raw, env=None):
+    rc, out, tf, h = run(raw, env, sites="", kill_on="probe wp-probe")
+    ok(label + ": down.sh gets past the guard to the probe step", "probe wp-probe" in out and "REFUSED" not in out, (rc, out))
+
+
+FIVE = [r["address"] for r in SAAS1]
+print("== #1908 saas_down_guard, on crafted states")
+passes("state of only the namespace and the site map, no confirm", state(BASE))
+passes("an empty state document (nothing in it)", json.dumps({"format_version": "1.0"}))
+refused("SaaS resources, no confirm", state(BASE + SAAS1), names=FIVE, want="WFP_SAAS_DOWN=" + Z1)
+refused("SaaS resources, confirm empty", state(BASE + SAAS1), {"WFP_SAAS_DOWN": ""}, names=FIVE)
+refused("SaaS resources, confirm is another zone's id", state(BASE + SAAS1), {"WFP_SAAS_DOWN": Z2}, names=FIVE)
+refused("SaaS resources, confirm is junk", state(BASE + SAAS1), {"WFP_SAAS_DOWN": "yes"}, names=FIVE)
+refused("SaaS resources, the INPUT WFP_SAAS_ZONE_ID is set but the confirm is not (inputs are not the confirm)", state(BASE + SAAS1),
+        {"WFP_SAAS_ZONE_ID": Z1, "WFP_SAAS_FALLBACK": "f.example.com"}, names=FIVE)
+refused("SaaS resources, WFP_SAAS_ZONE_ID right but WFP_SAAS_DOWN wrong (the confirm is not compared to the input)", state(BASE + SAAS1),
+        {"WFP_SAAS_ZONE_ID": Z1, "WFP_SAAS_DOWN": Z2}, names=FIVE)
+passes("SaaS resources, WFP_SAAS_DOWN is the zone id in the state, no SaaS inputs set", state(BASE + SAAS1), {"WFP_SAAS_DOWN": Z1})
+refused("SaaS resources in a child module, no confirm", state(BASE, child=SAAS1), names=FIVE)
+# the allow list: a type nobody listed (here an Access app, account scoped) still needs the confirm; the confirm is the account id
+ACCESS = [res("cloudflare_zero_trust_access_application.wp_admin[0]"), res("cloudflare_future_thing.x")]
+refused("resources with no zone id (Access app, a type the guard has never heard of), no confirm", state(BASE + ACCESS),
+        names=["cloudflare_zero_trust_access_application.wp_admin[0]", "cloudflare_future_thing.x"], want="WFP_SAAS_DOWN=" + ACC)
+refused("resources with no zone id, a zone id as the confirm", state(BASE + ACCESS), {"WFP_SAAS_DOWN": Z1}, names=["cloudflare_future_thing.x"])
+passes("resources with no zone id, WFP_SAAS_DOWN is the account id", state(BASE + ACCESS), {"WFP_SAAS_DOWN": ACC})
+TWO = SAAS1 + [res("cloudflare_ruleset.other[0]", Z2)]
+refused("two zones in the state, one named", state(BASE + TWO), {"WFP_SAAS_DOWN": Z1}, names=FIVE + ["cloudflare_ruleset.other[0]"], want=Z2)
+passes("two zones in the state, both named", state(BASE + TWO), {"WFP_SAAS_DOWN": Z2 + "," + Z1})
+passes("a data source in the state is not destroyed and needs no confirm", state(BASE + [res("data.cloudflare_zone.z", Z1, mode="data")]))
+print("== unreadable state stops before any site is removed")
+refused("terraform show fails", state(BASE), show_fail=True, want="could not be read")
+refused("terraform show prints garbage", "not json {", want="could not be read")
+refused("terraform show prints nothing", "", want="could not be read")
+refused("terraform show prints JSON that is not a state document", json.dumps({"resources": []}), want="could not be read")
+refused("the unreadable state is refused even with a confirm set", "not json {", {"WFP_SAAS_DOWN": Z1}, want="could not be read")
+# the control: the same harness DOES see a site removal and a destroy attempt when the guard lets the run through
+rc, out, tf, h = run(state(BASE), sites="one", kill_on="site one")
+ok("control: with a passing state and SITES=one the counters DO see work after the guard (terraform %s, API %d)" % (tf, len(h)),
+   len([c for c in tf if not c.startswith("init") and c != "show -json"]) >= 1, (rc, tf, h, out))
+import shutil
+shutil.rmtree(T, ignore_errors=True)
+print("all passed" if fails == 0 else "%d failed" % fails)
+sys.exit(1 if fails else 0)

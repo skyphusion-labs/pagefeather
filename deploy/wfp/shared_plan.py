@@ -6,6 +6,10 @@
       are printed and nothing is applied. Exit 1: the plan could not be read (never a pass). Exit 2 also when the plan
       parses but resource_changes is not a list, or a change has no string address, or its actions are not a non-empty list of
       no-op, create, read, update (an allow list: delete, replace, [], other case, unknown words all refuse, #1911).
+  shared_plan.py down-guard <state.json> <confirm> <account>   the output of `terraform show -json` (no file: the state).
+      Exit 0: the state holds nothing but the dispatch namespace and the site map, or <confirm> (WFP_SAAS_DOWN) names every
+      zone id the other resources sit in (the account id when none holds a zone_id). Exit 2: anything else is in the state and
+      the confirm is missing or wrong; every resource that would go is printed. Exit 1: the state could not be read (#1908).
   shared_plan.py waf-count < outputs.json   the output of `terraform output -json`.
       Prints how many of the three WAF ruleset ids are set (0 to 3).
 """
@@ -14,6 +18,8 @@ import sys
 
 # The only actions up.sh applies on the shared stack (#1911). Anything else, delete and replace included, is refused.
 PLAN_OK = ("no-op", "create", "read", "update")
+# What down.sh may destroy with no confirm: the two resources every deploy owns. Everything else in the state needs it (#1908).
+DOWN_ALLOWED = ("cloudflare_workers_for_platforms_dispatch_namespace.wfp", "cloudflare_workers_kv_namespace.sites")
 WAF_OUTPUTS = ("waf_managed_ruleset_id", "waf_custom_ruleset_id", "waf_ratelimit_ruleset_id")
 
 
@@ -60,6 +66,43 @@ def guard(path):
     return 2
 
 
+def _managed(module, out):
+    """Every managed resource of a `terraform show -json` module tree, as (address, values)."""
+    for r in module.get("resources") or []:
+        if r.get("mode") == "managed":
+            out.append((r["address"], r.get("values") or {}))
+    for m in module.get("child_modules") or []:
+        _managed(m, out)
+    return out
+
+
+def down_guard(path, confirm, account):
+    try:
+        st = json.load(open(path, encoding="utf-8"))
+        if not isinstance(st, dict) or "format_version" not in st:
+            raise ValueError("not a terraform show -json document")
+        res = _managed((st.get("values") or {}).get("root_module") or {}, [])
+        extra = sorted((a, v) for a, v in res if a not in DOWN_ALLOWED)
+        zones = sorted({v["zone_id"] for _, v in extra if isinstance(v.get("zone_id"), str) and v["zone_id"]})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print("the shared state could not be read (%s): nothing was removed" % e, file=sys.stderr)
+        return 1
+    if not extra:
+        return 0
+    want = zones or [account]
+    given = sorted({x.strip() for x in (confirm or "").split(",") if x.strip()})
+    if given and given == want:
+        return 0
+    print("REFUSED: the shared state holds more than the dispatch namespace and the site map, and down.sh would DESTROY all of it. "
+          "Nothing was removed (no site, no Worker). It would remove:", file=sys.stderr)
+    for a, _ in extra:
+        print("  " + a, file=sys.stderr)
+    print("To remove them on purpose, run again with WFP_SAAS_DOWN=%s (%s)." % (",".join(want), "the zone id in the state; one value, comma separated for several zones" if zones else "the account id: no resource holds a zone id"), file=sys.stderr)
+    if confirm:
+        print("WFP_SAAS_DOWN is set but does not equal that value (it is not compared to WFP_SAAS_ZONE_ID).", file=sys.stderr)
+    return 2
+
+
 def waf_count(stream):
     try:
         out = json.load(stream)
@@ -71,6 +114,8 @@ def waf_count(stream):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "guard":
         sys.exit(guard(sys.argv[2]))
+    if len(sys.argv) == 5 and sys.argv[1] == "down-guard":
+        sys.exit(down_guard(sys.argv[2], sys.argv[3], sys.argv[4]))
     if len(sys.argv) == 2 and sys.argv[1] == "waf-count":
         n = waf_count(sys.stdin)
         if n is None:

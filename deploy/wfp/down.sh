@@ -17,6 +17,8 @@ SITES=${SITES-$(list_sites | tr '\n' ' ')}
 echo "sites: ${SITES:-none}"
 for s in $SITES; do valid_site "$s" || { echo "bad site name: $s" >&2; exit 2; }; done
 tfr shared init -input=false >/dev/null
+# #1908: before the first site goes. The state decides, not the inputs; a SaaS home in it needs WFP_SAAS_DOWN=<its zone id>.
+saas_down_guard || exit 2
 KV_ID=$(tfr shared output -raw kv_namespace_id)
 SUB=$(subdomain)
 
