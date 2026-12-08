@@ -520,6 +520,37 @@ import_one() {
   return "$rc"
 }
 
+# #1547: the proof behind a remove of a site with no workspace. Prints owned when the entry parses, has no "kind" field
+# (a core entry has one, and the same site-<name> script), names the script site-<name>, and sits at the computed key.
+nows_entry_owned() { # nows_entry_owned <site> <key>: owned | no
+  local out code
+  out=$(api GET "/storage/kv/namespaces/$KV_ID/values/$2")
+  code=${out##*$'\n'}
+  [ "$code" = 200 ] || { echo no; return 0; }
+  printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
+try: d = json.loads(sys.stdin.read())
+except ValueError: print("no"); sys.exit(0)
+print("owned" if isinstance(d, dict) and "kind" not in d and d.get("script") == sys.argv[1] else "no")' "$(user_script "$1")"
+}
+# nows_remove_gate <site> <by: none|workspace>: 0 to go on with the by-name remove, 2 text and non-zero to refuse.
+nows_remove_gate() {
+  local s=$1 by=$2 us dc key
+  us=$(ns_script_state "$(user_script "$s")"); dc=$(api_code GET "/workers/scripts/$(dispatcher_name "$s")")
+  if [ "$us" != gone ] || [ "$dc" != 404 ]; then
+    echo "site $s: no workspace here, and its user Worker reads $us and its dispatcher HTTP $dc; nothing was changed." >&2
+    echo "  Its state may be kept elsewhere: set WFP_STATE (r2 if the state is in the R2 state bucket) or use the clone that made it." >&2
+    return 2
+  fi
+  [ "$by" = workspace ] || return 0
+  key=$(site_key "$s")
+  if [ "$key" != "$(site_host "$s" "$SUB")" ] || [ "$(nows_entry_owned "$s" "$key")" != owned ]; then
+    echo "site $s: no workspace here, and its site map entry $key is not provably this site's (it must parse, have no kind field, and name the script $(user_script "$s")); nothing was changed." >&2
+    return 2
+  fi
+  echo "site $s: no workspace; the site map entry $key names $(user_script "$s") and is ours: deleting it by name"
+  [ "$(api_code DELETE "/storage/kv/namespaces/$KV_ID/values/$key")" = 200 ] || { echo "site $s: the site map entry delete was refused; nothing else was changed" >&2; return 1; }
+}
+
 if [ "$cmd" = import ]; then import_one "$s"; exit $?; fi
 if [ "$cmd" = restore ]; then restore_one "$s" "${3:-}"; exit $?; fi
 if [ "$cmd" = schedule ]; then schedule_one "$s"; exit $?; fi
@@ -644,6 +675,11 @@ else
       echo "  A core site can also have the KV namespace wp-wfp-$s-oc and the resources of its opt-in integrations (deploy/provision/wp-site-config.mjs)." >&2
       exit 2
     fi
+    # #1547 (TM-FR1208-ERNST 14, 15): no workspace has two causes: a failed add, or the state is kept elsewhere
+    # (WFP_STATE=r2 not set, another clone). The by-name path below runs only when the user Worker reads gone and
+    # the dispatcher reads no (a failed add has neither, a live site has both); then a site map entry is deleted
+    # only with proof it is this site's own.
+    nows_remove_gate "$s" "$by" || exit 2
   fi
   "$WFP/site.sh" down "$s"
   fp=$(site_footprint "$s")
