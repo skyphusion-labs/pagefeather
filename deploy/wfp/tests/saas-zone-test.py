@@ -10,6 +10,8 @@
    B3 the five moved blocks (no create, no delete, five previous_address), with a control that goes red when a
    ruleset's name drifts (a replace); A2 at the Terraform level; B1 shared_apply refuses any delete and applies the plan file,
    with a control that applies when the guard is removed; E2 a destroy plan with both inputs unset validates.
+   3b (#1911) each guard arm through shared_apply on crafted plan JSON, zero applies: replace, unreadable, no resource_changes,
+   resource_changes null, a change that is null; and the replace arm on a REAL drifted plan in section 3.
 4. D1: up.sh, site add, site.sh up and the kind a preflight refuse phase B with no WFP_SUBDOMAIN before any API
    request or Terraform call; a control run shows the same counters see a request and a terraform call.
 5. D4: site.sh down of a phase B site with WFP_SUBDOMAIN unset reaches the recorded hostname.
@@ -316,6 +318,14 @@ else:
         ok("B1: SaaS resources in the state and the input unset: exit 2, zero applies, all five addresses listed", rc == 2 and applies == 0 and len(listed) == 5 and "never deletes" in txt, (rc, applies, txt))
         rc, applies, planfile, txt = shared_apply(d0, {}, guard_removed=True)
         ok("B1 control: with the guard removed the same run APPLIES (so the check above can go red)", rc == 0 and applies == 1, (rc, applies, txt))
+        # #1911 replace arm: a REAL plan of a drifted ruleset name holds actions ["delete","create"]. The guard refuses it
+        # through shared_apply, and the shim sees zero applies. (The B1 row above is a plain delete; this is the replace.)
+        if good2:
+            rc, applies, planfile, txt = shared_apply(dm, tfv)
+            ok("#1911 replace arm: a real plan with a [delete, create] refuses (exit 2), names the ruleset, ZERO applies",
+               rc == 2 and applies == 0 and "waf_custom[0]" in txt and "never deletes" in txt, (rc, applies, txt))
+            rc, applies, planfile, txt = shared_apply(dm, tfv, guard_removed=True)
+            ok("#1911 replace arm control: with the guard removed the same drifted run APPLIES (the zero above can go red)", rc == 0 and applies == 1, (rc, applies, txt))
         rc, applies, planfile, txt = shared_apply(d0, {"TF_VAR_saas_zone_id": REF_SAAS, "TF_VAR_saas_fallback_hostname": REF_FALLBACK})
         ok("B1: the same state with the inputs set applies, once, THE PLAN FILE", rc == 0 and applies == 1 and planfile, (rc, applies, planfile, txt))
         write_state(d0, saas=False, account="acc1")
@@ -323,6 +333,80 @@ else:
         ok("B1: a state with no SaaS resources and no input (a stranger) applies", rc == 0 and applies == 1 and planfile, (rc, applies, txt))
 shutil.rmtree(T, ignore_errors=True)
 T = None
+
+# ---- 3b. #1911: shared_apply and shared_plan.py guard on CRAFTED plan JSON. A shim terraform serves the plan JSON
+# (no terraform binary needed); every call is logged. Each row asserts the exit code AND zero `apply` calls.
+print("== 3b. #1911: guard arms through shared_apply, zero applies")
+T3 = tempfile.mkdtemp(prefix="saas-zone-test3.")
+bin3 = os.path.join(T3, "bin"); os.makedirs(bin3)
+calls3 = os.path.join(T3, "tf-calls.log")
+pj = os.path.join(T3, "plan.json")
+with open(os.path.join(bin3, "terraform"), "w") as f:
+    f.write('''#!/bin/bash
+echo "$1" >> "@CALLS@"
+case "$1" in
+  plan) for a in "$@"; do case "$a" in -out=*) : > "${a#-out=}" ;; esac; done; exit 0 ;;
+  show) cat "@PJ@"; exit 0 ;;
+  apply) exit 0 ;;
+  *) exit 0 ;;
+esac
+'''.replace("@CALLS@", calls3).replace("@PJ@", pj))
+os.chmod(os.path.join(bin3, "terraform"), 0o755)
+SA3 = '. "%s"; tfr() { local r=$1; shift; terraform "$@"; }; shared_apply wp-wfp; echo "rc=$?"'
+
+
+def crafted(raw):
+    """Serve RAW as `terraform show -json` and run shared_apply: (rc, applies, text)."""
+    open(calls3, "w").close()
+    with open(pj, "w") as f:
+        f.write(raw)
+    rc, out, err = bash(SA3 % LIB, {"PATH": bin3 + ":" + BASE_ENV["PATH"]})
+    return int(re.search(r"rc=(\d+)", out).group(1)), open(calls3).read().split().count("apply"), out + err
+
+
+def rc_chg(addr, actions):
+    return {"address": addr, "change": {"actions": actions}}
+
+
+for label, raw, want_rc, want_txt in [
+    ("a plan file that is not JSON (unreadable): exit 1, never a pass", "this is not json {", 1, "could not be read"),
+    ("an empty plan file: exit 1", "", 1, "could not be read"),
+    ("plan JSON without resource_changes: exit 1, never a pass", json.dumps({"format_version": "1.2"}), 1, "could not be read"),
+    ("plan JSON with resource_changes null: exit 2 (explicit refusal)", json.dumps({"resource_changes": None}), 2, "no resource_changes list"),
+    ("plan JSON with resource_changes an object: exit 2", json.dumps({"resource_changes": {}}), 2, "no resource_changes list"),
+    ("a resource change whose change is null: exit 2 naming it", json.dumps({"resource_changes": [rc_chg("a.b", ["no-op"]), {"address": "x.y", "change": None}]}), 2, "x.y"),
+    ("a resource change with no actions list: exit 2", json.dumps({"resource_changes": [{"address": "x.z", "change": {}}]}), 2, "x.z"),
+    ("a resource change that is not an object: exit 2", json.dumps({"resource_changes": ["x"]}), 2, "no readable actions"),
+    ("a plain delete: exit 2 naming it", json.dumps({"resource_changes": [rc_chg("a.keep", ["no-op"]), rc_chg("a.gone", ["delete"])]}), 2, "a.gone"),
+    ("a replace [delete, create]: exit 2 naming it", json.dumps({"resource_changes": [rc_chg("a.repl", ["delete", "create"])]}), 2, "a.repl"),
+    ("a replace [create, delete]: exit 2 naming it", json.dumps({"resource_changes": [rc_chg("a.repl2", ["create", "delete"])]}), 2, "a.repl2"),
+]:
+    rc, applies, txt = crafted(raw)
+    ok("#1911 " + label + ", ZERO applies", rc == want_rc and applies == 0 and want_txt in txt, (rc, applies, txt))
+# Allow list (ernst, review of #1921): only no-op, create, read and update pass. Everything else is exit 2 and named.
+for label, acts in [("an empty actions list", []), ("DELETE in capitals", ["DELETE"]), ("a null action", [None]), ("a nested list [[delete]]", [["delete"]]),
+                    ("an object action", [{"delete": True}]), ("the word destroy", ["destroy"]), ("the word forget", ["forget"]),
+                    ("an unknown word", ["frobnicate"]), ("a string, not a list", "delete"), ("a number action", [1]),
+                    ("an allowed word beside delete", ["update", "delete"]), ("a padded word", [" create"]), ("an allowed word in capitals", ["CREATE"])]:
+    rc, applies, txt = crafted(json.dumps({"resource_changes": [rc_chg("a.ok", ["no-op"]), rc_chg("a.bad", acts)]}))
+    ok("#1911 allow list: %s: exit 2, a.bad named, ZERO applies" % label, rc == 2 and applies == 0 and "a.bad" in txt and "Traceback" not in txt, (rc, applies, txt))
+for label, c in [("a delete with no address", {"change": {"actions": ["delete"]}}), ("a delete with a null address", {"address": None, "change": {"actions": ["delete"]}}),
+                 ("a delete with a number address", {"address": 5, "change": {"actions": ["delete"]}}), ("a delete with a list address", {"address": ["x"], "change": {"actions": ["delete"]}}),
+                 ("a delete with an object address", {"address": {"a": 1}, "change": {"actions": ["delete", "create"]}}), ("a delete with an empty address", {"address": "", "change": {"actions": ["delete"]}}),
+                 ("a harmless change with no address", {"change": {"actions": ["no-op"]}}), ("a harmless change with a number address", {"address": 7, "change": {"actions": ["update"]}})]:
+    rc, applies, txt = crafted(json.dumps({"resource_changes": [rc_chg("a.ok", ["no-op"]), c]}))
+    ok("#1911 address: %s: exit 2 with a message, no traceback, ZERO applies" % label, rc == 2 and applies == 0 and "Traceback" not in txt and "REFUSED" in txt, (rc, applies, txt))
+for label, raw in [
+    ("control: a no-op plan applies once (the zero above can go red)", json.dumps({"resource_changes": [rc_chg("a.b", ["no-op"])]})),
+    ("control: read applies once", json.dumps({"resource_changes": [rc_chg("a.r", ["read"])]})),
+    ("control: create and update only applies once", json.dumps({"resource_changes": [rc_chg("a.c", ["create"]), rc_chg("a.u", ["update"])]})),
+    ("control: an empty resource_changes list applies once", json.dumps({"resource_changes": []})),
+]:
+    rc, applies, txt = crafted(raw)
+    ok("#1911 " + label, rc == 0 and applies == 1, (rc, applies, txt))
+rc = subprocess.run([sys.executable, "-I", os.path.join(WFP, "shared_plan.py"), "guard", os.path.join(T3, "no-such-file.json")], capture_output=True, text=True)
+ok("#1911 guard on a path that does not exist (OSError): exit 1", rc.returncode == 1 and "could not be read" in rc.stderr, (rc.returncode, rc.stderr))
+shutil.rmtree(T3, ignore_errors=True)
 
 # ---- 4. D1, 5. D4 with stand-ins
 print("== 4. D1: refused before any request or terraform call")
