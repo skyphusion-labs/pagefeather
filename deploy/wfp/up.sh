@@ -119,9 +119,12 @@ log "bindings: read back from the API"
 # #1786: a kind a site is audited against the Hyperdrive id its workspace records (an adopted onboard config is not named
 # wp-wfp-<site>); a site with none recorded keeps the name rule.
 BARGS=(); while IFS= read -r a; do [ -n "$a" ] && BARGS+=("$a"); done <<< "$(bindings_args $SITES)"  # no process substitution (macOS bash 3.2)
-(cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)
 # #1934: with no site there is nothing to read back (bindings.py needs one site).
-if [ -n "$SITES" ]; then NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "${BARGS[@]}"; else echo "  no site: nothing to read back"; fi
+if [ -n "$SITES" ]; then
+  # #1959: terraform/site is initialized only by a site deploy, so the select belongs here, never on the SITES=none path
+  (cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)
+  NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "${BARGS[@]}"
+else echo "  no site: nothing to read back"; fi
 
 if [ "${CHECK:-1}" = 1 ] && [ -z "$SITES" ]; then
   echo "check.py: skipped (SITES=none: it checks sites)"

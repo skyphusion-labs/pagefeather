@@ -29,22 +29,32 @@ LIB
 printf 'engine_build_check() { :; }\n' > "$T/app/engine.sh"
 printf '#!/bin/sh\necho "site $*" >> "$(dirname "$0")/calls"\n' > "$T/w/site.sh"
 printf 'import sys\nopen(__import__("os").path.join(__import__("os").path.dirname(__file__), "calls"), "a").write("bindings %%s\\n" %% sys.argv[1:])\n' > "$T/w/bindings.py"
-printf '#!/bin/sh\nexit 0\n' > "$T/bin/terraform"
+# #1959: a stand-in terraform that fails `workspace select` in a directory with no .terraform, as the real one does ("Required plugins are not installed")
+cat > "$T/bin/terraform" <<TF
+#!/bin/sh
+echo "terraform \$*" >> "$T/w/calls"
+if [ "\$1 \$2" = "workspace select" ] && [ ! -d .terraform ]; then echo "Error: Required plugins are not installed (this directory was never initialized)" >&2; exit 1; fi
+exit 0
+TF
 chmod +x "$T/w/site.sh" "$T/bin/terraform" "$T/w/up.sh"
 run() { # run <VAR=value...>: output and calls
   rm -f "$T/w/calls"
+  # terraform/site is initialized only on a clone that made a site before; SITES=none runs on a fresh one (#1959)
+  case " $* " in *" SITES=none "*) rm -rf "$T/w/terraform/site/.terraform" ;; *) mkdir -p "$T/w/terraform/site/.terraform" ;; esac
   OUT=$(env -i PATH="$T/bin:$PATH" HOME="${HOME:-/tmp}" TMPDIR="${TMPDIR:-/tmp}" CLOUDFLARE_API_TOKEN=test BUILD=0 CHECK=0 CACHE_PROBE=0 "$@" bash "$T/w/up.sh" 2>&1); RC=$?
   CALLS=$(cat "$T/w/calls" 2>/dev/null || true)
 }
 run
 ok "default: exit 0 (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 ok "default: site.sh up one, then two" "$([ "$(printf '%s\n' "$CALLS" | grep '^site ')" = "$(printf 'site up one\nsite up two')" ] && echo 1 || echo 0)"
+ok "default: terraform workspace select default still runs with sites (#1959)" "$(printf '%s\n' "$CALLS" | grep -q '^terraform workspace select default$' && echo 1 || echo 0)"
 run SITES=
 ok "SITES empty: the old default, one two" "$([ "$(printf '%s\n' "$CALLS" | grep -c '^site up')" = 2 ] && echo 1 || echo 0)"
 run SITES=none
 ok "SITES=none: exit 0 (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 ok "SITES=none: the shared pieces are made" "$(printf '%s\n' "$CALLS" | grep -q SHARED_APPLY && echo 1 || echo 0)"
 ok "SITES=none: the SaaS zone check still runs, and before the shared pieces are made (#1904)" "$([ "$(printf '%s\n' "$CALLS" | grep -nE '^(ZONE_CHECK|SHARED_APPLY)$' | tr '\n' ' ' | sed 's/[0-9]*://g')" = 'ZONE_CHECK SHARED_APPLY ' ] && echo 1 || echo 0)"
+ok "SITES=none, terraform/site never initialized: no terraform workspace select runs (#1959)" "$(printf '%s\n' "$CALLS" | grep -q 'terraform workspace select' && echo 0 || echo 1)"
 ok "SITES=none: no site.sh call" "$(printf '%s\n' "$CALLS" | grep -q '^site ' && echo 0 || echo 1)"
 ok "SITES=none: bindings.py is not run with no site (it prints usage and exits 1)" "$(printf '%s\n' "$CALLS" | grep -q '^bindings' && echo 0 || echo 1)"
 ok "SITES=none: no site named none" "$(printf '%s\n' "$OUT" | grep -q 'wp-none' && echo 0 || echo 1)"
