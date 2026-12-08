@@ -10,7 +10,7 @@ Cases:
   destroy: deletes the instance, then the firewall, and reads both back gone; a firewall still listed FAILS;
   create: asks for no IPv6 address and reads back v6_main_ip; a box that has one FAILS and is destroyed.
 """
-import base64, faulthandler, http.server, json, os, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+import base64, faulthandler, http.server, json, os, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
 # Whole-run watchdog (psa1206, #1807): if ANY step of this test hangs, dump every thread's stack and exit non-zero, so a hang reads as a red
 # check with a stack in the log, never a stuck CI job. The budget is far above a healthy run (the mutation phase runs about 40 copies).
 faulthandler.dump_traceback_later(int(os.environ.get("BOX_TEST_WATCHDOG_S", "5400")), exit=True)
@@ -26,7 +26,13 @@ def check(name, got, want):
     global fails
     LAST[0], LAST[1] = name, time.time()
     if got == want: print("PASS " + name)
-    else: print("FAIL %s: got [%s], want [%s]" % (name, got, want)); fails += 1
+    else:
+        print("FAIL %s: got [%s], want [%s]" % (name, got, want)); fails += 1
+        if os.environ.get("BOX_NO_MUTANTS"):  # a mutant copy (#1847): RED at the first failing check, the rest of the suite is not run
+            sys.stdout.flush()
+            for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)  # os._exit skips the cleanup at the end of the file
+            if os.getsid(0) == os.getpid(): os.killpg(os.getpid(), signal.SIGKILL)  # run_bounded gave this run its own session: end its stub servers too, or they hold the output pipe until the limit (900 s)
+            os._exit(1)
 
 import presign, box  # noqa: E402
 TEMPS = []  # every temp dir this test makes; none may outlive it (a creds fixture was left in TMPDIR, 2026-11-23)
@@ -560,6 +566,21 @@ box.run_markers = _real_rm  # N18: put main's function back (the cases above nee
 mvs.shutdown(); box.Vultr = _Vultr
 
 # 10b. the s2 job scripts (ernst B2): static rules, each run against a planted violation that must be caught (tests/plugins/pc1202-s2/s2-test.sh).
+def s2_reason(rc, so, se, cap=12000):
+    """Why a s2 suite exited non-zero, for the CI log (#1880, merge_group run 47971692711). The suite prints `ok` lines to stdout and every failing
+    line to STDERR; the old filter took stdout first and cut at 12000 characters, so 106 `ok mutant ... (FAIL ...)` lines (they contain the word FAIL) filled the cap and
+    the real failing line, which sits in stderr, never printed. Now: the exit status, then the lines that name a problem (`ok` lines excluded, stderr first), then the last 40 lines of the
+    stdout and the last 40 of the stderr, so a non-zero exit always says something."""
+    keys = ("FAIL", "STAYED", "NOT LOADED", "failing check", "no verdict", "did not load", "did not change", "syntax error", "unbound variable", "command not found")
+    def bad(text):  # `ok mutant ... (FAIL ...)` lines and the node stack of a mutant that ran a stubbed module are not problems; first line of each kind only once
+        seen, got = set(), []
+        for l in text.splitlines():
+            if any(k in l for k in keys) and not l.lstrip().startswith("ok ") and l[:300] not in seen: seen.add(l[:300]); got.append(l[:300])
+        return got
+    out = ["s2 suite exit status: %s" % rc]
+    out += ["  stderr: " + l for l in bad(se)] + ["  stdout: " + l for l in bad(so)]
+    out += ["  stderr tail: " + l[:300] for l in se.splitlines()[-40:]] + ["  stdout tail: " + l[:300] for l in so.splitlines()[-40:]]
+    return "\n".join(out)[:cap]
 if not os.environ.get("BOX_NO_MUTANTS"):
     s2t = os.path.join(HERE, "..", "..", "..", "tests", "plugins", "pc1202-s2", "s2-test.sh")
     check("s2 job scripts: the static test exists", os.path.isfile(s2t), True)
@@ -573,12 +594,37 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     # mutant copies, so a child that outlives it would hold the pipes and stall the step. A timeout here is a failed check.
     # The default is 3600 s. Measured in CI: on main aa6beb05 (run 47685065880) the suite took 2100 s (19:23:29 to 19:58:29); with the #1827 mutants it
     # ran 2345 s and the old 2400 s limit killed it (run 47700412372, printed "got [(1, False)]", no FAIL or STAYED line). Each mutant runs the whole suite
-    # on a copy, so every new mutant adds about 80 s. The step has timeout-minutes 100 and the box-test watchdog is 5400 s, so 3600 s still fits.
+    # on a copy, so every new mutant added about 80 s; since #1847 each mutant targets the group of checks that covers its guard (s2-behaviour-test.sh, about 300 s for 185 mutants on 6 cores). The step has timeout-minutes 100 and the box-test watchdog is 5400 s, so 3600 s still fits.
     _rc, _so, _se = run_bounded(["bash", s2b], limit=int(os.environ.get("BOX_S2B_LIMIT_S", "3600")))
     class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
     check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
-    if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; print the failing lines (cut to 12000 characters)
-        print("\n".join(l[:300] for l in (pr.stdout + pr.stderr).splitlines() if "FAIL" in l or "STAYED" in l or "NOT LOADED" in l or "failing check" in l)[:12000])
+    if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; s2_reason prints why (#1880)
+        print(s2_reason(_rc, pr.stdout, pr.stderr))
+# 10c. s2_reason (#1880): a non-zero exit of a s2 suite always says why, even when 300 `ok mutant (FAIL ...)` lines come first and the failing line is in stderr.
+_so = "".join("  ok   mutant M%d goes RED (FAIL some check: want 1 got 0)\n" % i for i in range(300))
+_se = "  FAIL the-real-reason: a worker produced no verdict\n"
+_r = s2_reason(1, _so, _se)
+check("s2_reason: the failing line in stderr survives 300 ok lines that contain FAIL", ("the-real-reason" in _r, "exit status: 1" in _r), (True, True))
+check("s2_reason: the old filter (stdout first, cut at 12000) lost it, so the test can go red", "the-real-reason" in "\n".join(l[:300] for l in (_so + _se).splitlines() if "FAIL" in l)[:12000], False)
+_r = s2_reason(1, "  ok   fine\n", "")
+check("s2_reason: an exit 1 with no failing line still prints the status and the tails", ("exit status: 1" in _r, "stdout tail:   ok   fine" in _r), (True, True))
+# #1860: the filter has two guards, each with a mutant that must turn this section red: (a) `ok` lines are dropped from the problem lines, (b) stderr is listed first.
+_src = open(os.path.join(HERE, "box-test.py")).read()
+_h = _src[_src.index("def s2_reason"):_src.index('if not os.environ.get("BOX_NO_MUTANTS"):\n    s2t')]
+def _load(edit=None):
+    t = _h
+    if edit:
+        check("s2_reason mutant: the edit text occurs once (it LOADED)", t.count(edit[0]), 1); t = t.replace(edit[0], edit[1])
+    ns = {"os": os}; exec(t, ns); return ns["s2_reason"]
+_so2 = "".join("  ok   mutant M%d goes RED (FAIL some check: want 1 got 0)\n" % i for i in range(300)) + "".join("  note %d (FAIL carried on stdout)\n" % i for i in range(300))
+def _guards(fn):
+    r = fn(1, _so2, _se, cap=3000)
+    return (not any(l.startswith(("  stdout:   ok", "  stderr:   ok")) for l in r.splitlines()), "the-real-reason" in r)
+check("s2_reason: no `ok` line is a problem line, and the real reason survives a small cap", _guards(s2_reason), (True, True))
+check("s2_reason mutant: the ok-line drop removed goes RED", _guards(_load(('and not l.lstrip().startswith("ok ")', "")))[0], False)
+check("s2_reason mutant: stdout listed before stderr goes RED", _guards(_load(('["  stderr: " + l for l in bad(se)] + ["  stdout: " + l for l in bad(so)]', '["  stdout: " + l for l in bad(so)] + ["  stderr: " + l for l in bad(se)]')))[1], False)
+_r = s2_reason("timeout", "", "")
+check("s2_reason: a timeout names itself", "exit status: timeout" in _r, True)
 # 11. MUTATION: each mutant is one real removal in a COPY of deploy/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
@@ -642,19 +688,20 @@ if not os.environ.get("BOX_NO_MUTANTS"):
             except SyntaxError as e_: return name, "NOT LOADED (the mutant does not compile: %s)" % e_, None
             open(bp, "w").write(new)
             loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], bp == root + "/deploy/box/box.py" and a not in new)
+        _t0 = time.time()
         rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/deploy/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), limit=900)
         if rc_ == "timeout": red, fails_ = True, ["timeout"]
         else: red = rc_ != 0; fails_ = [l for l in out_.splitlines() if l.startswith("FAIL")]
-        return name, ("RED" if red else "GREEN"), (loaded, fails_[:2])
+        return name, ("RED" if red else "GREEN"), (loaded, fails_[:2], int(time.time() - _t0))
     todo = [(n, (a, b)) for n, _d, a, b in MUTANTS if b is not None]
     # M-timeout needs two edits (the wrapper and its argument): done as one edit on the two adjacent lines
     todo = [(n, e) for n, e in todo if n != "M-timeout"] + [("M-timeout", ('"timeout -k 30 %d runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?" % t["build_timeout_s"],', '"runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?",'))]
-    with concurrent.futures.ThreadPoolExecutor(4) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max(4, os.cpu_count() or 4)) as ex:
         ctl = ex.submit(run_copy, "control", None); res = list(ex.map(lambda t: run_copy(*t), todo)); cname, cres, _ = ctl.result()
     check("mutation: the control (an unmutated copy) is GREEN", cres, "GREEN")
     for n, verdict, info in res:
         d_ = next(x for x in MUTANTS if x[0] == n)[1]
-        print("MUTANT %-16s %-52s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN", "" if info is None or info[0] is None else "loaded %s->%s; first red: %s" % (info[0][0], info[0][1], info[1][:1])))
+        print("MUTANT %-16s %-52s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN", "" if info is None or info[0] is None else "loaded %s->%s; first red: %s (%d s)" % (info[0][0], info[0][1], info[1][:1], info[2])))
         check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
 
 for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)

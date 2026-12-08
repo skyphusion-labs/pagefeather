@@ -674,7 +674,7 @@ suite_clock() {  # RULING PC-CLOCK: chronyc tracking at job start; a missing or 
   grep -qx 'clocklog' "$D/pc1202-s2-job.sh" || echo "FAIL PC-CLOCK: the job never calls clocklog at its start"
   grep -q 'apt-get install -yq git chrony ' "$D/pc1202-s2-prep.sh" || echo "FAIL PC-CLOCK: chrony is not in the prep package list"
 }
-suite() {  # suite <dir>: prints a FAIL line per check that does not hold
+suite_base() {  # the tarball, dereference, zip and packs checks (the head of the old suite)
   local D=$1 k got
   for k in "clean 0" "symlink-first 31" "hardlink-first 31" "outside-first 33" "dotdot-first 32"; do set -- $k
     got=$(run_tgz "$D" "$T/tgz/$1.tgz"); [ "$got" = "$2" ] || echo "FAIL tgz $1 (30001 entries): want $2 got $got"; done
@@ -696,17 +696,12 @@ suite() {  # suite <dir>: prints a FAIL line per check that does not hold
   got=$(SHIM_MODE=fail run_zip "$D" "a b");       [ "$got" = 23 ] || echo "FAIL zip: unzip fails: want 23 got $got"
   for k in "good 0" "edge-1mib 0" "big-site 24" "big-opcache 24" "no-site 24" "no-opcache 24" "no-dir 25" "no-oc 25" "no-st 25"; do set -- $k
     got=$(run_packs "$D" "$1"); [ "$got" = "$2" ] || echo "FAIL packs_check $1: want $2 got $got"; done
-  suite_bid
-  suite_a
-  suite_sweep
-  suite_cb
-  suite_vc
-  suite_tf
-  suite_ck
-  suite_ps
-  suite_st
-  suite_dg
-  suite_clock
+}
+suite() {  # suite <dir>: prints a FAIL line per check that does not hold; S2_GROUPS names the groups to run (default: all, in this order)
+  local D=$1 g
+  for g in ${S2_GROUPS:-base bid a sweep cb vc tf ck ps st dg clock}; do
+    if [ "$g" = base ]; then suite_base "$D"; else "suite_$g"; fi
+  done
 }
 
 out=$(suite "$D"); [ -z "$out" ] && ok "every behaviour check holds on the real scripts (the control run is GREEN)" || bad "$out"
@@ -738,6 +733,195 @@ OLDEOF
 NJ=${S2_JOBS:-$( (nproc || getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu) 2>/dev/null | head -1)}
 case $NJ in ''|*[!0-9]*|0) NJ=2 ;; esac
 RES="$T/res"; mkdir -p "$RES"; midx=0; mdone=0; mpid=()
+mutant_groups() {  # mutant_groups <name>: the first group of checks that sees the mutant (measured with S2_CALIB=1 on every mutant and every group, 2026-12-07)
+  case $1 in
+    B4-old-pipe-lines) echo base ;;
+    B4-zip-old-pipe) echo base ;;
+    B4-no-lister-exit) echo base ;;
+    B4-no-verbose-exit) echo base ;;
+    B4-log-no-entry) echo base ;;
+    B4-log-uncapped) echo base ;;
+    B4-log-raw-bytes) echo base ;;
+    B4-log-no-more) echo base ;;
+    D-deref-keeps-link) echo base ;;
+    D-deref-outside-ok) echo base ;;
+    D-deref-nothing) echo base ;;
+    B4-links-ok) echo base ;;
+    B4-dotdot-ok) echo base ;;
+    B4-outside-ok) echo base ;;
+    B4-zip-no-lister-exit) echo base ;;
+    K-stop-names-the-key) echo ck ;;
+    A-products-unchecked) echo a ;;
+    A-ocv-unchecked) echo a ;;
+    A-triggers-any) echo a ;;
+    A-box-installs) echo a ;;
+    A-id-charset) echo a ;;
+    A-id-mode) echo a ;;
+    A-id-login-used) echo a ;;
+    A-rows-untagged) echo a ;;
+    A-rows-empty-ok) echo a ;;
+    P-orders-unchecked) echo a ;;
+    P-products-unchecked) echo a ;;
+    P-prefix-unchecked) echo a ;;
+    P-no-reinstall) echo a ;;
+    L-placement-const) echo ps ;;
+    L-placement-azure) echo ps ;;
+    L-ocv0-needs-table) echo ps ;;
+    L-ocv0-anything) echo ps ;;
+    L-ocv0-table-ok) echo ps ;;
+    L-ocv0-triggers-ok) echo ps ;;
+    L-ocv0-not-ok-true) echo ps ;;
+    L-conditions-host) echo ps ;;
+    F1-subshell-call) echo ps ;;
+    ST-no-err-record) echo st ;;
+    ST-no-early-trap) echo st ;;
+    ST-finalize-no-step) echo st ;;
+    ST-finalize-phase-unset) echo st ;;
+    ST-stop-on-zero) echo st ;;
+    ST-err-always-writes) echo st ;;
+    ST-no-cut) echo st ;;
+    ST-nonprint-ok) echo st ;;
+    L-input-placement) echo ps ;;
+    L-input-label) echo ps ;;
+    L-input-ocv) echo ps ;;
+    L-input-tier-b) echo ps ;;
+    L-prep-ocv0-installs) echo ps ;;
+    L-prep-ocv0-no-check) echo ps ;;
+    L-prep-ocv-none-any) echo ps ;;
+    L-prep-env-mode) echo ps ;;
+    P-no-readback) echo a ;;
+    P-triggers-any) echo a ;;
+    P-password-in-argv) echo a ;;
+    P-cnf-world-readable) echo a ;;
+    P-hash-charset) echo a ;;
+    P-ident-rows) echo a ;;
+    P-git-guard) echo a ;;
+    P-out-mode) echo a ;;
+    P-identity-first) echo a ;;
+    P-B5-build-route) echo a ;;
+    P-B5-build-field) echo a ;;
+    P-B5-as-253de381) echo a ;;
+    P-pw-in-record) echo a ;;
+    B6-id-form-any) echo bid ;;
+    B6-id-form-unanchored) echo bid ;;
+    B6-staged-id-unchecked) echo bid ;;
+    B6-read-id-any-tier) echo bid ;;
+    B6-read-id-any-slug) echo bid ;;
+    DG-no-upload) echo dg ;;
+    DG-no-live) echo dg ;;
+    DG-no-count-match) echo dg ;;
+    DG-no-other-fail) echo dg ;;
+    DG-no-operator-pass) echo dg ;;
+    DG-no-rollback-ban) echo dg ;;
+    DG-no-count-read) echo dg ;;
+    B1-dfo-no-upload) echo bid ;;
+    B1-dfo-no-rollback) echo bid ;;
+    B4-dfo-kind-a-only) echo bid ;;
+    B1-dfo-no-redeploy) echo bid ;;
+    B1-dfo-no-verify-line) echo bid ;;
+    B1-dfo-readback) echo bid ;;
+    B1-dfo-did-not-record) echo bid ;;
+    B1-dfo-did-not-return) echo bid ;;
+    B1-dfo-refused) echo bid ;;
+    B1-dfo-failed) echo bid ;;
+    S1-dfo-not-redeployed) echo bid ;;
+    S1-dfo-rollback-left) echo bid ;;
+    B1-rb-id-unchecked) echo bid ;;
+    B1-rb-front-unchecked) echo bid ;;
+    B1-rb-no-old-id) echo bid ;;
+    B3-stage-tar-unchecked) echo bid ;;
+    B3-stage-chown-unchecked) echo bid ;;
+    B3-stage-rm-unchecked) echo bid ;;
+    S1-ids-repeat-ok) echo bid ;;
+    S2-rows-any) echo bid ;;
+    S2-rows-control-counted) echo bid ;;
+    H-any-list-ok) echo bid ;;
+    H-empty-default-ok) echo bid ;;
+    H-default-typed) echo bid ;;
+    H-default-never) echo bid ;;
+    H-absent-unchecked) echo bid ;;
+    BR-control-dropped) echo sweep ;;
+    BR-array-unchecked) echo sweep ;;
+    BR-spike-once-only) echo sweep ;;
+    BR-read-unchecked) echo sweep ;;
+    HR-secret-reads-absent) echo sweep ;;
+    HR-doubled-ignored) echo sweep ;;
+    HR-always-absent) echo sweep ;;
+    HR-name-typo) echo sweep ;;
+    M-mail-ignored) echo sweep ;;
+    M-mail-name-typo) echo sweep ;;
+    F-no-browser) echo sweep ;;
+    F-no-ai) echo sweep ;;
+    F-no-queue) echo sweep ;;
+    F-no-analytics) echo sweep ;;
+    F-no-vectorize) echo sweep ;;
+    F-control-dropped) echo sweep ;;
+    FA-fetch-unchecked) echo sweep ;;
+    FA-real-log-unchecked) echo sweep ;;
+    CB-local-unbound) echo cb ;;
+    CB-http-unchecked) echo cb ;;
+    CB-mail-unchecked) echo cb ;;
+    CB-forbidden-unchecked) echo cb ;;
+    CB-reply-unchecked) echo cb ;;
+    PB-guard-site-any) echo bid ;;
+    PB-guard-build-any) echo bid ;;
+    S1-cache-shipped) echo bid ;;
+    B6-staged-id-newline-ok) echo bid ;;
+    N-packs-size-unchecked) echo base ;;
+    N-packs-no-oc-check) echo base ;;
+    N-packs-no-st-check) echo base ;;
+    N-packs-ls-ignored) echo base ;;
+    N-packs-opcache-skipped) echo base ;;
+    N-packs-site-skipped) echo base ;;
+    VC-undeclared-accepted) echo vc ;;
+    VC-label-not-written) echo vc ;;
+    VC-maskonly-labelled) echo vc ;;
+    VC-empty-value-written) echo vc ;;
+    VC-class-dropped-b) echo vc ;;
+    VC-class-dropped-a) echo vc ;;
+    VC-class-unknown) echo vc ;;
+    VC-list-empty) echo vc ;;
+    VC-count-of-8) echo vc ;;
+    TF-empty-ok) echo tf ;;
+    TF-failed-ok) echo tf ;;
+    TF-fail-skipped) echo tf ;;
+    TF-first-failure-stops) echo tf ;;
+    TF-rc-lost) echo tf ;;
+    TF-output-dropped) echo tf ;;
+    TF-class-swapped) echo tf ;;
+    TF-final-never-stops) echo tf ;;
+    TF-final-always-stops) echo tf ;;
+    CK-extra-key-ok) echo ck ;;
+    CK-missing-key-ok) echo ck ;;
+    CK-repeat-ok) echo ck ;;
+    CK-malformed-ok) echo ck ;;
+    CK-value-unchecked) echo ck ;;
+    CK-tier-b-gets-a-keys) echo ck ;;
+    CK-tier-a-gets-b-keys) echo ck ;;
+    CK-prints-value) echo ck ;;
+    CK-last-line-dropped) echo ck ;;
+    CK-line-number-gone) echo ck ;;
+    BR-clock-early) echo bid ;;
+    BR-waited-unset) echo bid ;;
+    BK-site-reused) echo bid ;;
+    BK-store-not-reloaded) echo bid ;;
+    BK-added-kept) echo bid ;;
+    BK-gone-unread) echo bid ;;
+    BK-remove-rc-ignored) echo bid ;;
+    BR-no-wait) echo bid ;;
+    BM-second-read) echo bid ;;
+    BM-empty-passes) echo bid ;;
+    BM-fail-passes) echo bid ;;
+    BM-class-swapped) echo bid ;;
+    BM-output-dropped) echo bid ;;
+    BM-early-return) echo bid ;;
+    CK-failing-chronyc-stops) echo clock ;;
+    CK-wrong-subcommand) echo clock ;;
+    CK-not-logged) echo clock ;;
+    CK-ss-not-logged) echo clock ;;
+    CK-chrony-not-installed) echo clock ;;
+  esac
+}
 mutant_work() {  # mutant_work <name> <script> <old> <new> <idx>   (old = "--block:<name>" replaces a whole marked block with <new>, a file)
   local n=$1 f=$2 o=$3 w=$4 id=$5 x kind msg
   local T2="$T/mw-$id"; mkdir -p "$T2"
@@ -749,7 +933,16 @@ mutant_work() {  # mutant_work <name> <script> <old> <new> <idx>   (old = "--blo
   else python3 -I "$T/mut.py" "$m/$f" "$o" "$w" > "$T/mut.out" || { kind=bad; msg="mutant $n: $(cat "$T/mut.out")"; }; fi
   if [ -z "${kind:-}" ] && cmp -s "$D/$f" "$m/$f"; then kind=bad; msg="mutant $n: the file did not change"; fi
   if [ -z "${kind:-}" ]; then
-    local res; res=$(suite "$m")
+    local res g hits="" hint=""
+    if [ -n "${S2_CALIB:-}" ]; then   # calibration: which groups see this mutant (the table in mutant_groups, above, comes from this)
+      for g in base bid a sweep cb vc tf ck ps st dg clock; do [ -z "$(S2_GROUPS=$g suite "$m")" ] || hits="$hits $g"; done
+      printf '%s\n%s\n' ok "CALIB $n:${hits:- NONE}" > "$RES/$id.tmp" && mv "$RES/$id.tmp" "$RES/$id"; rm -rf "$T2"; return
+    fi
+    # Only the group of checks that covers the guard this mutant removes is run (#1847); if that group does not see it (a stale table), the
+    # whole suite runs, so a wrong table costs time and never a false verdict. A mutant that stays green in the whole suite still FAILS.
+    hint=$(mutant_groups "$n"); res=""
+    [ -z "$hint" ] || res=$(S2_GROUPS=$hint suite "$m")
+    [ -n "$res" ] || res=$(suite "$m")
     if [ -n "$res" ]; then kind=ok; msg="mutant $n goes RED ($(printf '%s\n' "$res" | head -1 | cut -c1-110))"; else kind=bad; msg="mutant $n STAYED GREEN"; fi
   fi
   printf '%s\n%s\n' "$kind" "$msg" > "$RES/$id.tmp" && mv "$RES/$id.tmp" "$RES/$id"
