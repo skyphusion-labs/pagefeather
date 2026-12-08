@@ -11,7 +11,7 @@ import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
 import { createConnector, boundedQuery, queryTimeoutMs } from './connector.mjs';
-import { isConnectionFault, retryableRead, tempTableName } from './mysql-fault.mjs';
+import { isConnectionFault, retryableRead, retryVerdict, tempTableName } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
@@ -57,7 +57,10 @@ async function runOnce(env, sql) {
 		return { ok: true, columns: res.columns.map((f) => f.name), rows };
 	} catch (e) {
 		const error = String((e && e.message) || e);
-		return { ok: false, error, errno: e && e.errno, conn: c, timedOut: !!(e && e.timedOut), ms: e && e.ms };
+		// #1810: unsent is true only on proof the query packet never reached writer.write(): no connection was made, or the
+		// client says so (querySent === false). A client that does not report the flag is never taken as proof.
+		const unsent = c === null || (c !== undefined && c.querySent === false);
+		return { ok: false, error, errno: e && e.errno, conn: c, timedOut: !!(e && e.timedOut), ms: e && e.ms, unsent };
 	}
 }
 
@@ -84,7 +87,7 @@ export async function mysqlQuery(env, m) {
 		if (tmp) tempTables.add(tmp);
 		return first;
 	}
-	const { conn, timedOut, ms, ...reply } = first;
+	const { conn, timedOut, ms, unsent, ...reply } = first;
 	// #1359 (a): a query past the bound. Its connection is destroyed and never reused; the statement is never retried (it
 	// could wait the bound again); inside a transaction the run fails, as for a lost connection.
 	if (timedOut) {
@@ -104,14 +107,17 @@ export async function mysqlQuery(env, m) {
 		log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'lost-in-transaction', error: reply.error.slice(0, 120) });
 		return reply;
 	}
-	if (!retryableRead(sql, tempTables)) {
-		log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'not-retried', error: reply.error.slice(0, 120) });
+	// #1810: fail closed. Sent again only when the client proves the packet never reached the writer (any statement), or
+	// the statement is a pure read by the allow lists (mysql-fault.mjs retryVerdict). The reason is logged either way.
+	const verdict = unsent ? { ok: true, reason: 'unsent' } : retryVerdict(sql, tempTables);
+	if (!verdict.ok) {
+		log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'not-retried', reason: verdict.reason, error: reply.error.slice(0, 120) });
 		return reply;
 	}
 	const second = await runOnce(env, sql);
-	const { conn: conn2, ...reply2 } = second;
+	const { conn: conn2, unsent: _unsent2, ...reply2 } = second;
 	if (!reply2.ok && isConnectionFault(reply2.error)) dropDead(conn2);
-	log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'retried', ok: reply2.ok, error: reply.error.slice(0, 120) });
+	log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'retried', reason: verdict.reason, ok: reply2.ok, error: reply.error.slice(0, 120) });
 	return reply2;
 }
 

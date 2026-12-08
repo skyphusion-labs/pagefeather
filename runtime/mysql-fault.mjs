@@ -1,3 +1,5 @@
+import { HINT_SQL_MODES } from './versions-guard.mjs';
+
 // #1178: a CONNECTION fault, as opposed to an error in the statement. The lean client's socket closed mid-packet on a warm
 // isolate (cf759hl), and the request treated 5 failed statements as the statements' own errors.
 export const CONNECTION_FAULT = /socket closed|mid-packet|connection (?:lost|reset|closed|refused)|network connection lost|ECONNRESET|EPIPE|broken pipe|stream (?:was )?(?:closed|cancelled|canceled)|lost earlier in this run/i;
@@ -11,22 +13,186 @@ export function isWriteSql(sql) {
 	return /^\s*\(?\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|TRUNCATE|RENAME|LOCK|UNLOCK|CALL|DO|LOAD|GRANT|REVOKE|SET|START|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(String(sql || ''));
 }
 
-// A read that a new connection answers the same: a plain SELECT, SHOW, DESCRIBE or EXPLAIN with no session state.
-// FOUND_ROWS and LAST_INSERT_ID read the previous statement's connection; GET_LOCK, RELEASE_LOCK, FOR UPDATE,
-// LOCK IN SHARE MODE and INTO change state; a user @variable lives in the session (#1179 review). String literals
-// are blanked first, so an @ inside one (an email address) is not a variable. tempTables: the TEMPORARY tables this
-// run created (a new connection does not have them).
-// #1179 CodeQL: the SQL's identifier tokens, lowercased: backtick-quoted (any characters, `` as one backtick) or bare
-// ([A-Za-z0-9_$]+); string literals are skipped. Names are compared as tokens, never built into a RegExp.
-export function sqlIdentifiers(sql) {
+// #1810: the retry decision FAILS CLOSED. A statement is sent again after a connection fault in exactly two cases:
+//  1. the client PROVES the query packet was never handed to the socket writer (the fault came at connect, before write()),
+//     so the server never saw it and ANY statement is safe to send (mysql-lean.js querySent, read in mysql-lean-bridge.js);
+//  2. the statement is a pure read, decided by ALLOW lists all the way down (retryVerdict below): the first word, every
+//     reserved word, every called function. Nothing is decided by a deny list, by error text, or by a comment strip.
+// A rejected write() is NOT proof the server did not get the packet (the client sets querySent BEFORE it calls write()).
+
+// #1179 CodeQL: the SQL's tokens in source order. kind 'str' is a '...' or "..." literal, 'quoted' a backtick name (any
+// characters, `` as one backtick), 'bare' a [A-Za-z0-9_$]+ word. start and end index into the SQL text. Names are compared as
+// tokens, never built into a RegExp. A backslash escapes ANY next character, a newline too (a literal the scan ends early
+// would hide the code after it).
+const TOKEN_RE = /'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|`((?:[^`]|``)*)`|([A-Za-z0-9_$]+)/g;
+export function sqlTokens(sql) {
 	const out = [];
-	const re = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`((?:[^`]|``)*)`|([A-Za-z0-9_$]+)/g;
+	const s = String(sql || '');
+	const re = new RegExp(TOKEN_RE.source, 'g');
 	let m;
-	while ((m = re.exec(String(sql || '')))) {
-		if (m[1] !== undefined) out.push(m[1].replace(/``/g, '`').toLowerCase());
-		else if (m[2] !== undefined) out.push(m[2].toLowerCase());
+	while ((m = re.exec(s))) {
+		const end = m.index + m[0].length;
+		if (m[1] !== undefined) out.push({ kind: 'quoted', text: m[1].replace(/``/g, '`').toLowerCase(), start: m.index, end });
+		else if (m[2] !== undefined) out.push({ kind: 'bare', text: m[2].toLowerCase(), start: m.index, end });
+		else out.push({ kind: 'str', text: '', start: m.index, end });
 	}
 	return out;
+}
+// The identifier tokens, lowercased (quoted or bare; literals are skipped).
+export function sqlIdentifiers(sql) {
+	return sqlTokens(sql).filter((t) => t.kind !== 'str').map((t) => t.text);
+}
+
+// Every MySQL 8.0 reserved word (the manual's keyword table, entries marked (R), fetched 2026-12-08), plus the MariaDB-only
+// ones. A reserved word in a statement is refused unless CLAUSE_WORDS names it.
+const RESERVED = new Set(`
+	add all alter analyze and as asc asensitive before between bigint binary blob both by call cascade case
+	change char character check collate column condition constraint continue convert create cross cube cume_dist
+	current_date current_role current_time current_timestamp current_user cursor database databases day_hour
+	day_microsecond day_minute day_second dec decimal declare default delayed delete dense_rank desc describe
+	deterministic distinct distinctrow div double drop dual each else elseif empty enclosed escaped except exists
+	exit explain false fetch first_value float float4 float8 for force foreign from fulltext function generated
+	get grant group grouping groups having high_priority hour_microsecond hour_minute hour_second if ignore in
+	index infile inner inout insensitive insert int int1 int2 int3 int4 int8 integer intersect interval into
+	io_after_gtids io_before_gtids is iterate join json_table key keys kill lag last_value lateral lead leading
+	leave left like limit linear lines load localtime localtimestamp lock long longblob longtext loop
+	low_priority master_bind master_ssl_verify_server_cert match maxvalue mediumblob mediumint mediumtext
+	middleint minute_microsecond minute_second mod modifies natural no_write_to_binlog not nth_value ntile null
+	numeric of on optimize optimizer_costs option optionally or order out outer outfile over partition
+	percent_rank precision primary procedure purge range rank read read_write reads real recursive references
+	regexp release rename repeat replace require resignal restrict return returning revoke right rlike row
+	row_number rows schema schemas second_microsecond select sensitive separator set show signal smallint spatial
+	specific sql sql_big_result sql_calc_found_rows sql_small_result sqlexception sqlstate sqlwarning ssl
+	starting stored straight_join system table terminated then tinyblob tinyint tinytext to trailing trigger true
+	undo union unique unlock unsigned update usage use using utc_date utc_time utc_timestamp values varbinary
+	varchar varcharacter varying virtual when where while window with write xor year_month zerofill
+`.split(/\s+/).filter(Boolean));
+
+// The reserved words a pure read may use, taken from the WordPress and WooCommerce query log (tests/fixtures, see
+// runtime/tests/fixtures/retry/README.md). Everything else reserved refuses: INSERT, UPDATE, DELETE, REPLACE, CREATE, DROP, SET,
+// CALL, DO, LOAD, LOCK, FOR, INTO, ANALYZE, WITH (after the first word), TABLE, VALUES, PROCEDURE, OUTFILE, and the rest.
+const CLAUSE_WORDS = new Set(`
+	select from where and or not xor in is null like between join inner left right outer cross natural on using
+	group by order asc desc limit having as distinct union all exists case when then else true false div mod
+	regexp rlike interval binary collate unsigned char character decimal sql_calc_found_rows separator dual
+	current_timestamp current_date current_time utc_timestamp utc_date utc_time
+`.split(/\s+/).filter(Boolean));
+
+// The functions a pure read may call (a name before "(", with or without a space), lowercased. From the same log. SLEEP,
+// BENCHMARK, GET_LOCK, NEXTVAL, LAST_INSERT_ID, FOUND_ROWS, ROW_COUNT, DATABASE, USER and every stored function refuse by
+// not being here: there is no deny list.
+const FUNCTIONS = new Set(`
+	count max min sum avg concat concat_ws coalesce ifnull nullif if lower upper length char_length substring
+	substr trim ltrim rtrim replace left right cast convert now curdate date unix_timestamp from_unixtime
+	date_format date_add date_sub datediff timestampdiff year month day hour floor ceil ceiling round abs
+	group_concat locate instr rand greatest least isnull find_in_set
+`.split(/\s+/).filter(Boolean));
+
+// The SHOW kinds that answer the same on a new connection: schema questions. SHOW WARNINGS, ERRORS, STATUS, VARIABLES,
+// PROCESSLIST, GRANTS and the rest are session or server state and refuse.
+const SHOW_KINDS = new Set(['tables', 'columns', 'fields', 'index', 'indexes', 'keys', 'collation']);
+
+// The one comment a pure read may carry: the optimizer hint php/hyperdrive-sql-mode.php (skyphusion_hd_hint) writes right
+// after the first keyword, in exactly this form: `SELECT /*+ SET_VAR(sql_mode='<MODES>') */ ...`, every mode on the
+// versions-guard allowlist (the copy of the provider list). Anything else in a comment position refuses: a comment is code.
+const HINT_SELECT = /^([ \t\r\n]*(?:SELECT|select)) \/\*\+ SET_VAR\(sql_mode='([A-Z_,]*)'\) \*\//;
+const HINT_MODE_SET = new Set(HINT_SQL_MODES);
+function withoutHint(sql) {
+	const m = HINT_SELECT.exec(sql);
+	if (!m || !m[2] || !m[2].split(',').every((x) => HINT_MODE_SET.has(x))) return sql;
+	return m[1] + sql.slice(m[0].length);
+}
+
+// What the text between the tokens may hold: whitespace, parentheses, the operators and punctuation a plain read uses. A
+// comment start, a semicolon, an @ (user or system variable), a stray quote or backslash, a brace, a non-ASCII byte: refused.
+const PLAIN_PUNCT = /^[ \t\r\n(),.*=<>!+\-/%&|^~]*$/;
+
+const refuse = (reason) => ({ ok: false, reason });
+const ok = { ok: true, reason: 'pure-read' };
+
+// Is the token at i followed by "(" (a call)? Whitespace between is allowed (a stored function may be called with a space).
+function isCall(sql, end) {
+	let j = end;
+	while (j < sql.length && (sql[j] === ' ' || sql[j] === '\t' || sql[j] === '\r' || sql[j] === '\n')) j++;
+	return sql[j] === '(';
+}
+function dotBefore(sql, start) {
+	let j = start - 1;
+	while (j >= 0 && (sql[j] === ' ' || sql[j] === '\t' || sql[j] === '\r' || sql[j] === '\n')) j--;
+	return sql[j] === '.';
+}
+const shortWord = (w) => String(w).slice(0, 32);
+
+// The verdict for a statement: { ok, reason }. ok means a new connection answers it the same and it changes nothing.
+// tempTables: the TEMPORARY tables this run created (a new connection does not have them).
+export function retryVerdict(sql, tempTables = null) {
+	const text = withoutHint(String(sql || ''));
+	const toks = sqlTokens(text);
+	// 1. the text between and around tokens: no comment, no variable, no second statement, no stray quote.
+	let prev = 0;
+	for (const t of toks) {
+		const gap = text.slice(prev, t.start);
+		if (!PLAIN_PUNCT.test(gap)) return refuse(gapReason(gap));
+		if (gap.includes('--') || gap.includes('/*') || gap.includes('*/')) return refuse('comment');
+		prev = t.end;
+	}
+	const tail = text.slice(prev);
+	if (!PLAIN_PUNCT.test(tail)) return refuse(gapReason(tail));
+	if (tail.includes('--') || tail.includes('/*') || tail.includes('*/')) return refuse('comment');
+	const words = toks.filter((t) => t.kind !== 'str');
+	if (!words.length || words[0].kind !== 'bare') return refuse('statement');
+	// the first token follows only whitespace and "(" (a parenthesized SELECT)
+	if (!/^[ \t\r\n(]*$/.test(text.slice(0, toks[0].start))) return refuse('statement');
+	// 2. the first word, and how many head tokens it consumes.
+	const first = words[0].text;
+	let head = 0;
+	if (first === 'select') head = 0;
+	else if (first === 'with') head = 1; // the outer statement is a SELECT: any DML word after it is a reserved word and refuses below
+	else if (first === 'describe' || first === 'desc') head = 1;
+	else if (first === 'explain') {
+		let i = 1;
+		if (words[i] && words[i].kind === 'bare' && words[i].text === 'format') i += 2;
+		if (!words[i] || words[i].kind !== 'bare' || words[i].text !== 'select') return refuse('explain-form'); // EXPLAIN ANALYZE runs the statement
+		head = i;
+	} else if (first === 'show') {
+		let i = 1;
+		if (words[i] && words[i].kind === 'bare' && (words[i].text === 'full' || words[i].text === 'extended')) i++;
+		const k = words[i] && words[i].kind === 'bare' ? words[i].text : '';
+		const k2 = words[i + 1] && words[i + 1].kind === 'bare' ? words[i + 1].text : '';
+		if (SHOW_KINDS.has(k)) head = i + 1;
+		else if ((k === 'table' && k2 === 'status') || (k === 'create' && k2 === 'table')) head = i + 2;
+		else return refuse('show-kind');
+	} else return refuse('statement:' + shortWord(first));
+	if (first !== 'select' && text.slice(0, toks[0].start).includes('(')) return refuse('statement'); // "(" first only for SELECT
+	// 3. every token after the head: a name of a TEMPORARY table of this run, a called function, a reserved word.
+	for (let i = 0; i < words.length; i++) {
+		const t = words[i];
+		if (tempTables && tempTables.size && tempTables.has(t.text)) return refuse('temp-table');
+		if (i < head) continue;
+		const call = isCall(text, t.end);
+		if (t.kind === 'quoted') {
+			if (call) return refuse('quoted-function'); // a backtick name before "(" is a stored function, never a built-in
+			continue;
+		}
+		if (call && dotBefore(text, t.start)) return refuse('qualified-function');
+		if (CLAUSE_WORDS.has(t.text)) continue;
+		if (call) {
+			if (!FUNCTIONS.has(t.text)) return refuse('function:' + shortWord(t.text));
+			continue;
+		}
+		if (RESERVED.has(t.text)) return refuse('keyword:' + shortWord(t.text));
+	}
+	return ok;
+}
+function gapReason(gap) {
+	if (gap.includes('@')) return 'user-variable';
+	if (gap.includes(';')) return 'multi-statement';
+	if (gap.includes('#') || gap.includes('--') || gap.includes('/*')) return 'comment';
+	return 'unexpected-text';
+}
+
+export function retryableRead(sql, tempTables = null) {
+	return retryVerdict(sql, tempTables).ok;
 }
 
 // The table a CREATE TEMPORARY TABLE names, lowercased (backtick-quoted or bare), or null.
@@ -34,13 +200,4 @@ export function tempTableName(sql) {
 	const m = /^\s*CREATE\s+TEMPORARY\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`((?:[^`]|``)+)`|([A-Za-z0-9_$]+))/i.exec(String(sql || ''));
 	if (!m) return null;
 	return (m[1] !== undefined ? m[1].replace(/``/g, '`') : m[2]).toLowerCase();
-}
-
-export function retryableRead(sql, tempTables = null) {
-	const s = String(sql || '');
-	const bare = s.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, "''");
-	if (/(^|[^@\w`$])@[A-Za-z_$][\w$]*/.test(bare)) return false;
-	if (tempTables && tempTables.size && sqlIdentifiers(s).some((id) => tempTables.has(id))) return false;
-	if (!/^\s*\(?\s*(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|WITH)\b/i.test(s)) return false;
-	return !/FOUND_ROWS\s*\(|LAST_INSERT_ID\s*\(|GET_LOCK\s*\(|RELEASE_LOCK\s*\(|IS_FREE_LOCK\s*\(|\bFOR\s+UPDATE\b|\bLOCK\s+IN\s+SHARE\s+MODE\b|\bFOR\s+SHARE\b|\bINTO\b/i.test(s);
 }

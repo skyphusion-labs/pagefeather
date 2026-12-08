@@ -232,7 +232,7 @@ live('#1178 session-state reads are never retried on a new connection (FOUND_ROW
 // User @variables and TEMPORARY tables are excluded from the retry anyway.
 live('#1179 review: the retry sends the byte-identical statement (a per-statement sql_mode hint comes along)', async () => {
 	const st = scripted([[new Error(MID)], [rows]]);
-	const q = "SELECT /*+ SET_VAR(sql_mode = 'NO_ENGINE_SUBSTITUTION') */ ID FROM wp_users";
+	const q = "SELECT /*+ SET_VAR(sql_mode='NO_ENGINE_SUBSTITUTION') */ ID FROM wp_users"; // the form wpdb sends (#1810: the exact hint only)
 	assert.equal((await bridge.mysqlQuery(ENV, { mysql: q })).ok, true);
 	assert.deepEqual(st.queries.map(([, s]) => s), [q, q]);
 	await bridge.mysqlEnd();
@@ -349,4 +349,196 @@ live('#1359 the one-shot query is bounded too', async () => {
 	assert.equal(r.ok, false);
 	assert.equal(r.errno, 2013);
 	assert.ok(Date.now() - t0 < 4000, 'bounded');
+});
+
+// #1810: the retry decision fails CLOSED. Rule 1: any statement is sent again only when the client proves the packet never
+// reached writer.write(). Rule 2: otherwise only a pure read, by allow lists on the first word, every reserved word and every
+// called function. Nothing comes from the error text, and a comment is code.
+import { retryVerdict } from '../mysql-fault.mjs';
+const MODES = 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
+const HINT = `SELECT /*+ SET_VAR(sql_mode='${MODES}') */ `; // as wpdb sends it (php/hyperdrive-sql-mode.php skyphusion_hd_hint)
+const NOT_RETRIED = [
+	// the issue's table (the lead, 2026-12-06)
+	'WITH s AS (SELECT 1 AS n) UPDATE wp_postmeta SET meta_value = meta_value - 1 WHERE meta_id = 7',
+	'WITH old AS (SELECT option_id FROM wp_options) DELETE FROM wp_options WHERE option_id IN (SELECT option_id FROM old)',
+	'SELECT RELEASE_ALL_LOCKS()',
+	'SELECT wp_bump_counter(1)',
+	'SELECT SLEEP(5)',
+	// ernst's rows (TM-WS1208-ERNST)
+	'EXPLAIN ANALYZE DELETE a, b FROM a JOIN b ON a.id = b.id',
+	'SELECT NEXTVAL(s)',
+	'SELECT @@session.sql_mode',
+	'SHOW WARNINGS',
+	'SELECT 1; UPDATE wp_options SET option_value = 1',
+	// the old deny list's rows stay out, now by the allow lists
+	'SELECT FOUND_ROWS()', 'SELECT LAST_INSERT_ID()', "SELECT GET_LOCK('x', 0)", 'SELECT * FROM wp_posts WHERE ID = 1 FOR UPDATE',
+	'SELECT * FROM wp_posts WHERE ID = 1 FOR SHARE', 'SELECT * FROM wp_posts WHERE ID = 1 LOCK IN SHARE MODE', "SELECT 1 INTO OUTFILE '/tmp/x'",
+	'SELECT @pf_x', 'SELECT ID FROM wp_posts WHERE ID > @last', 'SELECT @a := 1',
+	// other statements, other session state, the first word
+	'UPDATE wp_options SET option_value = 1', "INSERT INTO wp_options (option_name) VALUES ('x')", 'DELETE FROM wp_options', 'REPLACE INTO wp_options VALUES (1)',
+	'CALL p()', 'DO SLEEP(1)', 'SET @a = 1', 'TABLE wp_options', 'VALUES ROW(1)', 'HANDLER wp_options OPEN', 'SHOW VARIABLES LIKE \'sql_mode\'', 'SHOW STATUS', 'SHOW PROCESSLIST',
+	'SELECT DATABASE()', 'SELECT USER()', 'SELECT CONNECTION_ID()', 'SELECT ROW_COUNT()', 'SELECT CURRENT_USER', 'SELECT BENCHMARK(1000000, MD5(1))', 'SELECT LOAD_FILE(\'/etc/passwd\')',
+	// a called function: a quoted name, a schema, a space, an upper and lower case, a name that is also a word
+	'SELECT `SLEEP`(5)', 'SELECT `wp_bump_counter` (1)', 'SELECT wp.wp_bump_counter(1)', 'SELECT wp.COUNT(1)', 'SELECT `d`.`count`(1)', 'SELECT sleep (5)', 'SELECT SlEeP(5)',
+	// a comment is code: not stripped, not skipped
+	'SELECT /* x */ 1', 'SELECT 1 /* UPDATE */', 'SELECT 1 -- x', "SELECT 1 -- '\nUPDATE wp_options SET option_value = 1 -- '", 'SELECT 1 # x', 'SELECT /*! SLEEP(5) */ 1',
+	'SELECT /*+ SET_VAR(sql_mode=\'NO_ENGINE_SUBSTITUTION\') */ 1 /* a */', // the hint only right after the first keyword, and nothing else
+	"SELECT /*+ SET_VAR(sql_mode = 'NO_ENGINE_SUBSTITUTION') */ 1", // not wpdb's form
+	"SELECT /*+ SET_VAR(sql_mode='NOT_A_MODE') */ 1", "SELECT /*+ SET_VAR(sql_mode='NO_ENGINE_SUBSTITUTION') SLEEP(5) */ 1",
+	"SELECT /*+ MAX_EXECUTION_TIME(1) SET_VAR(sql_mode='NO_ENGINE_SUBSTITUTION') */ 1", "SELECT /*+ SET_VAR(sql_mode='NO_ENGINE_SUBSTITUTION') */ /*+ x */ 1",
+	'WITH RECURSIVE s AS (SELECT 1) SELECT * FROM s', 'SELECT 1 FROM wp_posts GROUP BY ID WITH ROLLUP',
+	// quoting traps: an escaped quote must not hide the code after it; an unterminated quote refuses
+	"SELECT 'a", 'SELECT "a', 'SELECT `a',
+	'SELECT 1\u00a0FROM wp_posts', 'SELECT 1 \\N',
+];
+const RETRIED = [
+	'SELECT 1', "SELECT ID FROM wp_users WHERE user_login = 'admin'", HINT + "ID FROM wp_users WHERE user_login = 'admin' LIMIT 1",
+	HINT + 'COUNT(*) FROM wp_posts WHERE post_type = \'post\' AND post_status IN (\'publish\',\'draft\')',
+	HINT + "option_value FROM wp_options WHERE option_name = '_transient_x' LIMIT 1",
+	HINT + 'post_id, meta_key, meta_value FROM wp_postmeta WHERE post_id IN (1,2,3) ORDER BY meta_id ASC',
+	HINT + "wp_posts.ID FROM wp_posts WHERE 1=1 AND wp_posts.post_type = 'page' AND ((wp_posts.post_status = 'publish')) ORDER BY wp_posts.post_date DESC LIMIT 0, 10",
+	HINT + "SQL_CALC_FOUND_ROWS wp_posts.ID FROM wp_posts WHERE (post_title LIKE '%a--b%' OR post_content LIKE '%x#y%') LIMIT 0, 10", // -- and # inside a literal
+	HINT + "option_name FROM wp_options WHERE option_name = 'a\\'b' LIMIT 1", // an escaped quote inside a literal
+	"SELECT ID FROM wp_users WHERE user_email = 'a@b.example'", // an @ inside a literal is not a variable
+	HINT + 'MAX(meta_id), MIN(meta_id), SUM(meta_value), DATE_FORMAT(post_date, \'%Y\'), CONCAT(a, b), COALESCE(a, b) FROM wp_postmeta',
+	'SELECT t.id FROM wp_terms AS t INNER JOIN wp_term_taxonomy AS tt ON ( t.term_id = tt.term_id ) WHERE tt.taxonomy IN (\'category\') ORDER BY t.name ASC',
+	'WITH s AS (SELECT 1 AS n) SELECT n FROM s', '(SELECT 1) UNION (SELECT 2)', 'SHOW TABLES LIKE \'wp_options\'', 'SHOW FULL COLUMNS FROM wp_posts', 'SHOW INDEX FROM wp_posts',
+	'SHOW CREATE TABLE wp_posts', 'SHOW TABLE STATUS LIKE \'wp_posts\'', 'SHOW COLLATION', 'DESCRIBE wp_posts', 'DESC wp_posts', 'EXPLAIN SELECT 1', 'EXPLAIN FORMAT=JSON SELECT 1',
+	'select count (*) from wp_posts',
+	"SELECT 'a\\' ; UPDATE wp_options SET option_value = 1 -- '", // ONE literal (the backslash escapes the quote), so a read
+];
+test('#1810 retryVerdict: every statement that writes, changes session state, calls an unlisted function or carries a comment is refused', () => {
+	for (const q of NOT_RETRIED) assert.equal(retryVerdict(q).ok, false, 'must refuse: ' + q);
+});
+test('#1810 retryVerdict: the WordPress and WooCommerce reads wpdb sends, WITH its SET_VAR hint, stay retryable', () => {
+	for (const q of RETRIED) assert.equal(retryVerdict(q).ok, true, 'must retry: ' + q + ' (' + retryVerdict(q).reason + ')');
+});
+test('#1810 retryVerdict: the reason names the rule that refused', () => {
+	const r = (q, t) => retryVerdict(q, t).reason;
+	assert.equal(r('WITH s AS (SELECT 1) UPDATE t SET a = 1'), 'keyword:update');
+	assert.equal(r('SELECT SLEEP(5)'), 'function:sleep');
+	assert.equal(r('SELECT `count`(1)'), 'quoted-function');
+	assert.equal(r('SELECT @@session.sql_mode'), 'user-variable');
+	assert.equal(r('SELECT 1; SELECT 2'), 'multi-statement');
+	assert.equal(r('SELECT /* x */ 1'), 'comment');
+	assert.equal(r('SHOW WARNINGS'), 'show-kind');
+	assert.equal(r('EXPLAIN ANALYZE SELECT 1'), 'explain-form');
+	assert.equal(r('UPDATE t SET a = 1'), 'statement:update');
+	assert.equal(r('SELECT id FROM pf_tmp', new Set(['pf_tmp'])), 'temp-table');
+});
+test('#1810 the allow lists hold no write: no reserved word that changes data, and no function that is not a plain read', () => {
+	const src = readFileSync(new URL('../mysql-fault.mjs', import.meta.url), 'utf8');
+	const list = (name) => new Set(new RegExp('const ' + name + ' = new Set\\(`([^`]*)`', 's').exec(src)[1].split(/\s+/).filter(Boolean));
+	const clause = list('CLAUSE_WORDS');
+	const funcs = list('FUNCTIONS');
+	for (const w of ['insert', 'update', 'delete', 'replace', 'create', 'drop', 'alter', 'truncate', 'set', 'call', 'do', 'load', 'lock', 'unlock', 'for', 'into', 'analyze', 'with', 'table', 'values', 'procedure', 'outfile', 'handler', 'grant', 'revoke', 'kill', 'use', 'force', 'recursive']) assert.equal(clause.has(w), false, w);
+	for (const f of ['sleep', 'benchmark', 'get_lock', 'release_lock', 'release_all_locks', 'is_free_lock', 'nextval', 'lastval', 'setval', 'last_insert_id', 'found_rows', 'row_count', 'database', 'schema', 'user', 'current_user', 'session_user', 'system_user', 'connection_id', 'load_file', 'uuid', 'master_pos_wait', 'sys_exec', 'sys_eval']) assert.equal(funcs.has(f), false, f);
+	assert.ok(clause.size > 20 && funcs.size > 20);
+});
+
+// Rule 1: the client's flag. querySent is false until query() hands the packet to writer.write(), and true BEFORE the call.
+live('#1810 LeanMysql.query sets querySent before it calls writer.write(), so a rejected write() is not proof of an unsent query', async () => {
+	let seen = null;
+	let c;
+	const socket = { writable: { getWriter: () => ({ write: async () => { seen = c.querySent; throw new Error('boom: write failed'); }, releaseLock: () => {} }) }, readable: { getReader: () => ({ read: never, releaseLock: () => {} }) }, close: async () => {} };
+	c = new RealLean(socket);
+	assert.equal(c.querySent, false, 'a new connection has sent nothing');
+	await assert.rejects(c.query('UPDATE t SET a = 1'), /boom/);
+	assert.equal(seen, true, 'true when write() was entered');
+	assert.equal(c.querySent, true, 'a rejected write() still counts as handed over');
+});
+live('#1810 LeanMysql.query resets querySent for each query', async () => {
+	let n = 0;
+	const socket = { writable: { getWriter: () => ({ write: async () => { if (++n === 2) throw new Error('boom'); }, releaseLock: () => {} }) }, readable: { getReader: () => ({ read: async () => ({ value: Uint8Array.from([7, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]), done: false }), releaseLock: () => {} }) }, close: async () => {} };
+	const c = new RealLean(socket);
+	assert.equal((await c.query('UPDATE t SET a = 1')).kind, 'ok');
+	assert.equal(c.querySent, true);
+	await assert.rejects(c.query('UPDATE t SET a = 2'), /boom/);
+	assert.equal(c.querySent, true);
+});
+// Bridge: a connection that proves "unsent" retries ANY statement, once. A connection with the flag true, or with no flag, never does.
+function flagged(sentFlag, answers) {
+	const st = { connects: 0, queries: [] };
+	lean.connect = async () => {
+		const n = st.connects++;
+		const list = answers[n] || answers[answers.length - 1];
+		let i = 0;
+		const conn = { query: async (sql) => { st.queries.push([n, sql]); const a = list[Math.min(i++, list.length - 1)]; if (a instanceof Error) throw a; return a; }, end: async () => {}, destroy: () => {} };
+		if (sentFlag !== undefined) conn.querySent = sentFlag;
+		return conn;
+	};
+	bridge.mysqlReset();
+	return st;
+}
+live('#1810 RULE 1: a fault proved BEFORE the write retries a statement that is not a read, once, and says reason unsent', async () => {
+	const st = flagged(false, [[new Error(MID)], [okw]]);
+	const { r, out } = await captureLog(() => bridge.mysqlQuery(ENV, { mysql: 'UPDATE wp_options SET option_value = 1' }));
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(st.queries.length, 2);
+	const ev = out.filter((o) => o && o['@event'] === 'db-connection-fault');
+	assert.deepEqual(ev.map((o) => [o.action, o.reason]), [['retried', 'unsent']], JSON.stringify(ev));
+	await bridge.mysqlEnd();
+});
+live('#1810 RULE 1: a connect that fails (no connection, no packet) retries a write: the server never saw it', async () => {
+	let calls = 0;
+	const st = { queries: [] };
+	lean.connect = async () => { calls++; if (calls <= 2) throw new Error('Network connection lost.'); return { query: async (sql) => { st.queries.push(sql); return okw; }, end: async () => {}, destroy: () => {} }; };
+	bridge.mysqlReset();
+	const r = await bridge.mysqlQuery(ENV, { mysql: 'UPDATE wp_options SET option_value = 1' });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.deepEqual(st.queries, ['UPDATE wp_options SET option_value = 1'], 'sent once');
+	await bridge.mysqlEnd();
+});
+live('#1810 RULE 1 never reads the error text: the same text with the packet written is not retried (a write)', async () => {
+	for (const flag of [true, undefined]) {
+		const st = flagged(flag, [[new Error(MID)], [okw]]);
+		const { r, out } = await captureLog(() => bridge.mysqlQuery(ENV, { mysql: 'UPDATE wp_options SET option_value = 1' }));
+		assert.equal(r.ok, false, 'flag ' + flag);
+		assert.equal(st.queries.length, 1, 'flag ' + flag + ': sent once');
+		const ev = out.filter((o) => o && o['@event'] === 'db-connection-fault');
+		assert.deepEqual(ev.map((o) => [o.action, o.reason]), [['not-retried', 'statement:update']], JSON.stringify(ev));
+		await bridge.mysqlEnd();
+	}
+});
+live('#1810 RULE 1 with the packet written, a WITH ... UPDATE is sent once and the event says which rule refused', async () => {
+	const st = flagged(true, [[new Error(MID)], [okw]]);
+	const q = 'WITH s AS (SELECT 1 AS n) UPDATE wp_postmeta SET meta_value = meta_value - 1 WHERE meta_id = 7';
+	const { r, out } = await captureLog(() => bridge.mysqlQuery(ENV, { mysql: q }));
+	assert.equal(r.ok, false);
+	assert.equal(st.queries.length, 1);
+	assert.deepEqual(out.filter((o) => o && o['@event'] === 'db-connection-fault').map((o) => [o.action, o.reason]), [['not-retried', 'keyword:update']]);
+	await bridge.mysqlEnd();
+});
+live('#1810 a pure read whose packet was written is still retried (rule 2), reason pure-read, the db-connection-fault event kept', async () => {
+	const st = flagged(true, [[new Error(MID)], [rows]]);
+	const q = HINT + "ID FROM wp_users WHERE user_login = 'admin' LIMIT 1";
+	const { r, out } = await captureLog(() => bridge.mysqlQuery(ENV, { mysql: q }));
+	assert.equal(r.ok, true);
+	assert.deepEqual(st.queries.map(([, s]) => s), [q, q]);
+	assert.deepEqual(out.filter((o) => o && o['@event'] === 'db-connection-fault').map((o) => [o.action, o.reason]), [['retried', 'pure-read']]);
+	await bridge.mysqlEnd();
+});
+live('#1810 inside a transaction nothing retries, even a statement proved unsent', async () => {
+	const st = flagged(false, [[okw, new Error(MID)], [okw]]);
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'START TRANSACTION' })).ok, true);
+	const r = await bridge.mysqlQuery(ENV, { mysql: 'UPDATE wp_options SET option_value = 1' });
+	assert.equal(r.ok, false);
+	assert.equal(st.connects, 1);
+	await bridge.mysqlEnd();
+});
+
+// #1810 retry rate: the WordPress + WooCommerce log (fixtures/retry, README.md says where it comes from), WITH the hint wpdb sends.
+// A fail-closed classifier that refused every hinted SELECT would be green on the matrix above and dead in production.
+import { count, loadLog, hinted } from './fixtures/retry/retry-rate.mjs';
+test('#1810 retry-rate: the hinted WordPress and WooCommerce reads stay retryable; session state and writes do not', async () => {
+	const { retryableRead } = await import('../mysql-fault.mjs');
+	const log = loadLog();
+	const r = count(retryableRead, log);
+	assert.equal(r.total, 75);
+	assert.equal(r.retryable, 59, 'the log held 59 retryable reads at the fix (old classifier: 61, the 2 more were SHOW VARIABLES and @@session.sql_mode)');
+	for (const q of log) {
+		const pure = /^SELECT/i.test(q) && !/\bFOUND_ROWS\(|GET_LOCK|RELEASE_LOCK|LAST_INSERT_ID|FOR UPDATE|@@/i.test(q);
+		assert.equal(retryableRead(hinted(q)), pure || /^SHOW (TABLES|FULL|INDEX|CREATE|TABLE STATUS)/i.test(q), q);
+		if (/^(INSERT|UPDATE|DELETE|START|COMMIT)/i.test(q)) assert.equal(retryableRead(hinted(q)), false, q);
+	}
 });
