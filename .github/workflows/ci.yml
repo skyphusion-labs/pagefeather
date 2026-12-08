@@ -478,6 +478,7 @@ jobs:
           node --test runtime/tests/heap-reading.test.mjs
           node --test runtime/tests/heap-gate.test.mjs
           node --test runtime/tests/operator-headers.test.mjs
+          node --test runtime/tests/token-headers.test.mjs
           node --test runtime/tests/r2-trace.test.mjs
           node --test runtime/tests/upload-scope.test.mjs
           node --test runtime/tests/conformance-reset-gate.test.mjs
