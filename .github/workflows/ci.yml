@@ -1025,6 +1025,7 @@ jobs:
           bash deploy/wfp/tests/obs-full-live-test.sh
           bash deploy/wfp/tests/fault-early-test.sh
           bash deploy/wfp/tests/sites-none-test.sh
+          bash deploy/wfp/tests/kind-a-auto-build-test.sh
           bash deploy/wfp/tests/conformance-early-test.sh
           bash deploy/wfp/tests/conformance-recorded-test.sh
           bash deploy/wfp/tests/obs-wfp-live-test.sh

@@ -21,6 +21,18 @@
 #   - a Cron Trigger on a namespace script never fires, so the render has no [triggers] (render-conf.sh RENDER_WFP)
 #     and the cron object re-arms itself with Durable Object alarms, which do fire there.
 
+# a_build_default (#1931): `KIND=a site add` after up.sh finds a b-dosql build in $APP/build (up.sh makes that one), and
+# a_build_check refuses it. When BUILD is unset or empty and the build is not approach A, build approach A, as BUILD=1
+# does, and say so. An explicit BUILD=0 (use the build that is there) keeps the refusal; BUILD=1 builds anyway; an
+# approach A build already there is used as it is. A kind b-dosql add never calls it. It only sets BUILD: site add runs
+# build_a, the same a_build_check and the build record after it, so nothing here weakens a check.
+a_build_default() {
+  [ "${SITE_KIND:-}" = a ] && [ -z "${BUILD:-}" ] || return 0
+  a_build_check >/dev/null 2>&1 && return 0
+  echo "site: the build in $APP is not an approach A build (up.sh made a b-dosql build); building approach A (BUILD=1)"
+  BUILD=1
+}
+
 # kind_check: KIND is unset, b-dosql or a. Prints the kind.
 kind_check() {
   case "${KIND:-b-dosql}" in

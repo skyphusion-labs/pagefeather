@@ -592,7 +592,10 @@ if [ "$cmd" = add ]; then
     # #1020: approach A's packs and priming by default, as deploy.sh renders variant a (a_remote_pack_defaults).
     a_remote_pack_defaults
     echo "site $s: kind a, remote packs OPCACHE_REMOTE=$OPCACHE_REMOTE SITE_REMOTE=$SITE_REMOTE, placement $PLACEMENT"
-    [ "${BUILD:-0}" = 0 ] || build_a || exit 1
+    a_build_default
+    # build_a leaves a b-dosql build's build/opcache.log in place; it is the marker of a b-dosql build (the b-dosql add check
+    # below, staged_build_check), so an approach A build must not keep it (#1931).
+    [ "${BUILD:-0}" = 0 ] || { build_a && rm -f "$APP/build/opcache.log"; } || exit 1
     a_build_check || exit 2
   else
   # #394: the remote packs by default (0 opts out), before the build and the render read them.
