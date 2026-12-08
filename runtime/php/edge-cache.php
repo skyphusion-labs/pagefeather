@@ -97,6 +97,13 @@ add_action(
 		if ( in_array( $type, array( 'product', 'product_variation' ), true ) && skyphusion_edge_cache_order_request() ) {
 			return;
 		}
+		// A logged-out visitor's page render writes the fallback menu: the first time a block theme renders its
+		// Navigation block, WordPress inserts a wp_navigation post (#1884). That is a lazy default, not an editor's
+		// change, and its purge deleted the page copy the same request had just filled (a new site's / went MISS,
+		// MISS, EXPIRED for a minute). An editor's change to a menu is a logged-in request and still purges.
+		if ( 'wp_navigation' === $type && function_exists( 'is_user_logged_in' ) && ! is_user_logged_in() ) {
+			return;
+		}
 		// Opening the editor (post-new.php) makes an auto-draft, which is on no page:
 		// measured on b (wp-perf-dosql, 2026-11-06), every editor open emptied the
 		// page cache (issue #63). Only auto-draft: a draft may be a post that was
