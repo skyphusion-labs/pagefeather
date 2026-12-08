@@ -586,8 +586,29 @@ async function parseInstallResponse(res) {
   if (inner && (inner.installed === true || inner.installed === 'already')) {
     return { ok: true, result: { installed: true, already: inner.installed === 'already', userId: inner.user_id } };
   }
-  return { ok: false, error: (inner && inner.error) || (body && body.errors) || `HTTP ${res && res.status}` };
+  return { ok: false, error: cleanInstallError((inner && inner.error) || (body && body.errors)) || `HTTP ${res && res.status}` };
 }
+
+// TM-FR1208-ERNST 21: the error a site answers is shown, but capped (200 chars) and without control characters.
+function cleanInstallError(v) {
+  if (v === undefined || v === null || v === '') return '';
+  const t = Array.isArray(v) ? v.map((e) => (e && typeof e === 'object' ? [e.code, e.message] : [e]).filter((x) => x !== undefined && x !== null).join(' ')).join('; ') : String(v);
+  return t.replace(/[\u0000-\u001F\u007F]/g, ' ').slice(0, 200);
+}
+
+// #1815 (TM-FR1208-ERNST 20): the dispatcher's OWN no-site answer: 404, x-wfp-error no-site and its exact body
+// (deploy/wfp/dispatcher/worker.js, fail(404, 'no-site', 'No site at this address.')). Anything else is not it.
+// The body is read from a clone, so the install parse still gets the response.
+export const INSTALL_NO_SITE_WAIT_MS = 90_000; // KV caches a missing key for about 60 s; this is longer than that
+async function isDispatcherNoSite(res) {
+  try {
+    if (!res || res.status !== 404 || !res.headers || typeof res.headers.get !== 'function' || typeof res.clone !== 'function') return false;
+    if (res.headers.get('x-wfp-error') !== 'no-site') return false;
+    return (await res.clone().text()) === 'No site at this address.\n';
+  } catch { return false; }
+}
+// A fixed reason per class, never a header or a body.
+const installReason = (status, noSite) => noSite ? 'the site map entry has not reached this edge yet' : status === 401 || status === 403 ? 'the site refused the token' : status === 404 ? 'not found (not the no-site answer)' : status >= 500 ? 'server error' : status ? 'unexpected answer' : 'no answer';
 
 // One install header. Empty, too long, or a control character is omitted. The
 // worker then uses the site name, or the hostname. Never a product name.
@@ -602,6 +623,7 @@ export async function installWordPress({
   dispatcher, scriptName, hostname, spikeToken, adminPassword,
   title, siteName,
   retries = 6, intervalMs = 2000, fetchImpl = fetch,
+  noSiteWaitMs = INSTALL_NO_SITE_WAIT_MS, log, clock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) },
 }) {
   if (!spikeToken) throw new Error(`installWordPress(${scriptName || hostname}): no SPIKE_TOKEN to authorize the install`);
   if (!adminPassword || adminPassword.length < 12) throw new Error(`installWordPress(${scriptName || hostname}): admin password must be at least 12 chars`);
@@ -616,7 +638,12 @@ export async function installWordPress({
   if (titleHeader) headers['x-site-title'] = titleHeader;
   if (nameHeader) headers['x-site-name'] = nameHeader;
   let last = 'no attempt';
-  for (let i = 0; i < retries; i++) {
+  // The short budget (retries) counts every answer except the dispatcher's no-site 404; that one is waited out for
+  // noSiteWaitMs from its first answer (#1815). 401, 403, another 404 and 5xx never extend the wait.
+  let others = 0, tries = 0, firstNoSite = null;
+  while (true) {
+    tries++;
+    let noSite = false, status = 0;
     try {
       let res;
       if (viaDispatch) {
@@ -625,13 +652,19 @@ export async function installWordPress({
       } else {
         res = await fetchImpl(`https://${hostname}/_install`, { method: 'POST', headers });
       }
+      status = (res && res.status) || 0;
+      noSite = !viaDispatch && await isDispatcherNoSite(res);
       const parsed = await parseInstallResponse(res);
       if (parsed.ok) return { ...parsed.result, via: viaDispatch ? 'dispatch' : 'http' };
       last = parsed.error;
     } catch (e) { last = (e && e.message) || String(e); }
-    if (i < retries - 1) await new Promise((r) => setTimeout(r, intervalMs));
+    if (noSite) { if (firstNoSite === null) firstNoSite = clock.now(); } else others++;
+    const more = noSite ? clock.now() - firstNoSite + intervalMs <= noSiteWaitMs && others < retries : others < retries;
+    if (typeof log === 'function') log(`install: try ${tries}: ${status ? `HTTP ${status}` : 'no answer'}, ${installReason(status, noSite)}${more ? `; trying again in ${Math.round(intervalMs / 1000)}s` : ''}`);
+    if (!more) break;
+    await clock.sleep(intervalMs);
   }
-  throw new Error(`installWordPress(${scriptName || hostname}) failed after ${retries} tries (${viaDispatch ? 'dispatch' : 'http'}): ${last}`);
+  throw new Error(`installWordPress(${scriptName || hostname}) failed after ${tries} tries (${viaDispatch ? 'dispatch' : 'http'}): ${last}`);
 }
 
 // #734: the options versions table for an approach-A site that renders OBJECT_CACHE_VERSIONS=on, which no provision

@@ -270,6 +270,58 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
   ok('installWordPress: dispatch binding routes to site-<name> with x-spike-token (no public HTTP)', rd.installed === true && rd.userId === 9 && rd.via === 'dispatch' && got === 'site-blog');
 }
 
+// pagefeather#1815 (TM-FR1208-ERNST 20, 21): the HTTP install waits at least 90 s ONLY for the dispatcher's own no-site 404 (its exact
+// body and x-wfp-error), because KV caches a miss for about 60 s. 401, 403, another 404 and 5xx keep the short budget. The per-try
+// log line holds the status and a fixed reason, never a header, a body or the token.
+{
+  const NOSITE = () => new Response('No site at this address.\n', { status: 404, headers: { 'x-wfp-error': 'no-site', 'content-type': 'text/plain' } });
+  const GOOD = () => Response.json({ out: '{"installed":true,"user_id":3}' });
+  const mkClock = () => { const c = { t: 1_000_000, slept: [] }; c.now = () => c.t; c.sleep = async (ms) => { c.slept.push(ms); c.t += ms; }; return c; };
+  const args = { hostname: 'x.dev', spikeToken: 'SECRETTOKEN123', adminPassword: 'SECRETPASSWORD123', intervalMs: 2000 };
+  // no-site for 80 s, then the site answers: installed on a first run
+  {
+    const clock = mkClock(); const t0 = clock.t; let n = 0; const logs = [];
+    const r = await installWordPress({ ...args, retries: 6, clock, log: (l) => logs.push(l), fetchImpl: async () => (clock.t - t0 < 80_000 ? (n++, NOSITE()) : GOOD()) });
+    ok('1815: no-site for 80 s, then 200: installed (far more than 6 tries)', r.installed === true && n > 6 && clock.t - t0 >= 80_000);
+    ok('1815: each try logs the status and a fixed reason, nothing else', logs.length === n && logs.every((l) => /HTTP 404/.test(l) && /site map entry has not reached this edge/.test(l)));
+  }
+  // no-site forever: stops at 90 s, not before
+  {
+    const clock = mkClock(); const t0 = clock.t; let threw = null;
+    try { await installWordPress({ ...args, retries: 6, clock, fetchImpl: async () => NOSITE() }); } catch (e) { threw = e; }
+    const el = clock.t - t0;
+    ok('1815: no-site forever: fails after at least 90 s and under 95 s', threw !== null && el >= 90_000 && el < 95_000);
+  }
+  // everything else keeps the short budget (6 tries, 2 s apart)
+  const others = [
+    ['401', () => new Response('Unauthorized SECRETBODY', { status: 401 })],
+    ['403', () => new Response('Forbidden SECRETBODY', { status: 403 })],
+    ['503', () => new Response('SECRETBODY', { status: 503 })],
+    ['404 with another body', () => new Response('SECRETBODY', { status: 404, headers: { 'x-wfp-error': 'no-site' } })],
+    ['404 with no x-wfp-error', () => new Response('No site at this address.\n', { status: 404 })],
+    ['404 with another x-wfp-error', () => new Response('No site at this address.\n', { status: 404, headers: { 'x-wfp-error': 'bad-entry' } })],
+  ];
+  for (const [label, make] of others) {
+    const clock = mkClock(); const t0 = clock.t; let n = 0; const logs = []; let threw = null;
+    try { await installWordPress({ ...args, retries: 6, clock, log: (l) => logs.push(l), fetchImpl: async () => (n++, make()) }); } catch (e) { threw = e; }
+    ok(`1815: ${label}: the short budget (6 tries, under 15 s)`, threw !== null && n === 6 && clock.t - t0 < 15_000);
+    ok(`1815: ${label}: the log has the status and no header, body or token`, logs.length === 6 && !logs.join('\n').match(/SECRETBODY|SECRETTOKEN|SECRETPASSWORD|x-spike-token|x-admin-password/) && /HTTP \d{3}/.test(logs[0]));
+  }
+  // a different answer after no-site ends the extra wait (the short budget counts the other answers)
+  {
+    const clock = mkClock(); let n = 0; let threw = null;
+    try { await installWordPress({ ...args, retries: 3, clock, fetchImpl: async () => (n++ < 10 ? NOSITE() : new Response('x', { status: 503 })) }); } catch (e) { threw = e; }
+    ok('1815: after no-site, a 503 is counted against the short budget', threw !== null && n === 10 + 3);
+  }
+  // finding 21: body.errors is cleaned and capped in the thrown message
+  {
+    const clock = mkClock(); let threw = null;
+    const errs = [{ code: 1, message: 'bad\u0000thing ' + 'x'.repeat(5000) }];
+    try { await installWordPress({ ...args, retries: 1, clock, fetchImpl: async () => Response.json({ errors: errs }) }); } catch (e) { threw = e; }
+    ok('1815 F21: body.errors is capped (under 400 chars) and has no control character', threw !== null && threw.message.length < 400 && !/[\u0000-\u001f]/.test(threw.message));
+  }
+}
+
 // 7d. createKvNamespace (#201 Phase 1): the stable op name the next wave's b-dosql
 // L2 KV descriptor reaches; it is the ensureKVNamespace implementation (one source).
 {

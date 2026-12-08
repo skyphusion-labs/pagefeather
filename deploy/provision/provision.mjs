@@ -202,6 +202,8 @@ async function provisionNamespaceSite(ctx, cfg) {
       hostname: cfg.hostname, spikeToken: cfg.secrets && cfg.secrets.SPIKE_TOKEN,
       adminPassword, fetchImpl: ctx.fetchImpl,
       retries: cfg.installRetries, intervalMs: cfg.installIntervalMs,
+      // #1815: the CLI logs each try and waits out the dispatcher's no-site 404; tests inject a clock.
+      ...(cfg.installLog ? { log: cfg.installLog } : {}), ...(cfg.installNoSiteWaitMs !== undefined ? { noSiteWaitMs: cfg.installNoSiteWaitMs } : {}), ...(cfg.installClock ? { clock: cfg.installClock } : {}),
       siteName: cfg.name, title: cfg.siteTitle,
     });
   } catch (e) { installError = (e && e.message) || String(e); }

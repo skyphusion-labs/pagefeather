@@ -35,10 +35,10 @@ function fakeApi({ installFails = false, existing = null } = {}) {
 }
 const env = (extra = {}) => ({ WFP_KV_ID: 'KV', WFP_NAMESPACE: 'wp-wfp', WFP_SAAS_ZONE_ID: 'ZONE', WP_HOSTNAME: 'atest.skyphusionwp.dev', A_BUNDLE_DIR: bundle, POST_CHECK: '0', ...extra });
 const parsedFor = (tokenFile) => ({ cmd: 'add', kind: 'a', name: 'atest', hyperdrive: 'HD', placement: 'none', tokenFile });
-async function run(api, tokenFile, extraEnv) {
+async function run(api, tokenFile, extraEnv, overrides = {}) {
   const outs = [], errs = [];
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tokenFile), env(extraEnv),
-    { out: (s) => outs.push(s), err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+    { out: (s) => outs.push(s), err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0, ...overrides } });
   return { r, outText: outs.join('\n'), errText: errs.join('\n') };
 }
 const count = (hay, needle) => hay.split(needle).length - 1;
@@ -203,6 +203,20 @@ for (const bad of ['90s', '-1', '1.5', 'abc', '1e3', ' 90']) {
   const api = fakeApi();
   const m = await rej(() => run(api, join(dir, 'w2.token'), { POST_CHECK: '1', POST_CHECK_WAIT_S: '0', WOO_ACTIVE: '0' }));
   ok('POST_CHECK_WAIT_S 0 is accepted (no wait)', m === null || !/POST_CHECK_WAIT_S/.test(m));
+}
+// pagefeather#1815: through the CLI, the first run waits out the dispatcher no-site 404 (fake clock) and installs.
+{
+  const clock = { t: 5_000_000, now: () => clock.t, sleep: async (ms) => { clock.t += ms; } };
+  const t0 = clock.t; let n = 0;
+  const api = fakeApi();
+  const inner = api.fetchImpl;
+  api.fetchImpl = async (url, init = {}) => {
+    if ((init.method || 'GET') === 'POST' && url.endsWith('/_install') && clock.t - t0 < 70_000) { n++; return new Response('No site at this address.\n', { status: 404, headers: { 'x-wfp-error': 'no-site' } }); }
+    return inner(url, init);
+  };
+  const { r, errText } = await run(api, undefined, undefined, { installIntervalMs: 2000, installClock: clock, installRetries: 6 });
+  ok('1815 CLI: no-site for 70 s then 200: the first add installs, exit 0', r.exitCode === 0 && r.summary.installed === true && n > 6);
+  ok('1815 CLI: each try is one stderr line with the status and a fixed reason', (errText.match(/install: try \d+: HTTP 404, the site map entry has not reached this edge yet/g) || []).length === n);
 }
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
