@@ -227,7 +227,7 @@ def pins_agree(root=None):
                 return l.split("=", 1)[1].strip()
         return None
     pv = first(os.path.join(HERE, "pins.env"), "WP_VERSION")
-    bv = first(os.path.join(root, "spikes", "b2-wordpress", "build.sh"), "WP_VERSION")
+    bv = first(os.path.join(root, "runtime", "build.sh"), "WP_VERSION")
     if pv and bv and pv == bv:
         ok("pins.env WP_VERSION %s equals runtime/build.sh WP_VERSION" % pv)
     else:

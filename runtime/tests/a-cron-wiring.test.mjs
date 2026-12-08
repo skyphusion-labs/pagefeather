@@ -16,7 +16,7 @@ import {
 	aCronTriggersToml,
 	aPhpRuntimeBindingsToml,
 	A_CRON_SCHEDULE_DEFAULT,
-} from '../../../deploy/a-cron.mjs';
+} from '../../deploy/a-cron.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexSrc = readFileSync(join(here, '..', 'index.js'), 'utf8');

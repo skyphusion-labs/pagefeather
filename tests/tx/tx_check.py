@@ -24,7 +24,7 @@ Checks (PASS or FAIL; exit 1 on any FAIL):
   ddl           CREATE TABLE inside a transaction commits it first (MySQL)
 """
 import json, os, sys, time, uuid
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "runtime", "tests"))
 import break_lib as L
 
 ECHO = os.environ.get("ECHO", "").rstrip("/")

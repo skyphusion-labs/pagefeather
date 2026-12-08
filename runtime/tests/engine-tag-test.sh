@@ -6,7 +6,7 @@
 # engine.lock, and the engines are small fake files (engine_resolve only reads a given pair).
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-ROOT=$(cd "$HERE/../.." && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails+1)); fi; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/engine-tag-test.XXXXXX")

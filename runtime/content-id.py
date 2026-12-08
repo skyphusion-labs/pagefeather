@@ -41,7 +41,7 @@ def plugins_dir():
     stand-in) has no such neighbour; pass a path that contains "/" for that.
     """
     here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.normpath(os.path.join(here, "..", "..", "tests", "plugins"))
+    return os.path.normpath(os.path.join(here, "..", "tests", "plugins"))
 
 
 def read_pin(key, raw):

@@ -82,7 +82,7 @@ live('mysqlOneShot: a connect that never settles answers ok:false within the con
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 test('DEFAULT PATH: a_main renders index-a-lean.js unless A_CLIENT=mysql2', () => {
-	const root = new URL('../../../', import.meta.url).pathname;
+	const root = new URL('../../', import.meta.url).pathname;
 	const run = (env) => execFileSync('bash', ['-c', '. deploy/a-settings.sh && a_main'], { cwd: root, env: { PATH: process.env.PATH, ...env } }).toString().trim();
 	assert.equal(run({}), 'index-a-lean.js', 'the default');
 	assert.equal(run({ A_CLIENT: 'lean' }), 'index-a-lean.js');

@@ -78,7 +78,8 @@ function cli( $script ) {
 }
 
 $root   = dirname( __DIR__ );
-$spikes = dirname( $root );
+$repo   = dirname( $root );
+$spikes = $repo . "/spikes";
 // Every wp-config.php a build ships. b-dosql, approach A and the Workers for Platforms kinds all take the first one
 // from runtime/build.sh; the container has its own. A new one must be added here, with the gate.
 $configs = array(
@@ -86,7 +87,7 @@ $configs = array(
 	'c1' => array( $spikes . '/c1-woo-container/php/wp-config.php', $spikes . '/c1-woo-container/build.sh' ),
 );
 $found = array();
-$it    = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( dirname( $spikes ), FilesystemIterator::SKIP_DOTS ) );
+$it    = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $repo, FilesystemIterator::SKIP_DOTS ) );
 foreach ( $it as $f ) {
 	$p = $f->getPathname();
 	if ( 'wp-config.php' === $f->getFilename() && false === strpos( $p, '/build/' ) && false === strpos( $p, '/node_modules/' ) && false === strpos( $p, '/.git/' ) && false === strpos( $p, '/.wrangler/' ) ) {

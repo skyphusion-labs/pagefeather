@@ -183,7 +183,7 @@ const REAL_IMPORTS = [
   "import OPCACHE_REMOTE from './build/opcache-remote-index.js';",
   "import SITE_REMOTE from './build/site-remote-index.js';",
 ];
-const indexSrc = await readFile(join(HERE, '..', '..', '..', 'spikes', 'b2-wordpress', 'index.js'), 'utf8');
+const indexSrc = await readFile(join(HERE, '..', '..', '..', 'runtime', 'index.js'), 'utf8');
 if (!REAL_IMPORTS.every((line) => indexSrc.includes(line))) {
   console.log('FAIL runtime/index.js no longer has the pack import shape');
   process.exit(1);

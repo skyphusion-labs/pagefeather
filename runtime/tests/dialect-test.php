@@ -186,7 +186,7 @@ try {
 } catch ( D1_Dialect_Unsupported $e ) {
 	check( 'INET_ATON of a column is refused (the pc-known-bad statement)', $e->getMessage(), 'inet_aton() with a non-constant argument' );
 }
-$fx = file_get_contents( __DIR__ . '/../../../tests/fixtures/pc-known-bad/pc-known-bad/pc-known-bad.php' );
+$fx = file_get_contents( __DIR__ . '/../../tests/fixtures/pc-known-bad/pc-known-bad/pc-known-bad.php' );
 check( 'the fixture file carries the refused statement and not the constant one', array( false !== strpos( $fx, 'SELECT INET_ATON(option_name) FROM {$wpdb->options} LIMIT 1' ), false !== strpos( $fx, "INET_ATON('127.0.0.1')" ) ), array( true, false ) );
 
 echo $fail ? "$fail failed\n" : "all passed\n";

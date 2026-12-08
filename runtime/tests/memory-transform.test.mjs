@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { boot, engineUnderTest, memoryShape, B2 } from './engine-contract.mjs';
-import { untransformMemory } from '../../../engine/tools/wasm-sections.mjs';
+import { untransformMemory } from '../../engine/tools/wasm-sections.mjs';
 
 const PRIV = createRequire(join(B2, 'package.json'))('@php-wasm/universal').__private__dont__use;
 

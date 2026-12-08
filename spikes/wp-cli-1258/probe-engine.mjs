@@ -7,10 +7,10 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boot, engine } from '../b2-wordpress/tests/engine-contract.mjs';
+import { boot, engine } from '../../runtime/tests/engine-contract.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const b2 = join(here, '../b2-wordpress');
+const b2 = join(here, '../../runtime');
 const require = createRequire(join(b2, 'package.json'));
 const { __private__dont__use } = require('@php-wasm/universal');
 const PRIV = __private__dont__use;

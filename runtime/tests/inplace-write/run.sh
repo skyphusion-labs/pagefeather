@@ -7,7 +7,7 @@
 #   runtime/tests/inplace-write/run.sh        (PORT=8853 by default)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-cd "$HERE/../.."
+cd "$HERE/.."
 export PORT=${PORT:-8853} DEV_LOCAL=1 DEV_ENV=dosql-local DEV_WAIT_S=${DEV_WAIT_S:-180}
 WOO=0 IMPORT_CONTENT="$HERE/wp-content" IMPORT_MU_PLUGINS="inplace-probe.php inplace-probe-data" ./build.sh > /dev/null
 want="read $(printf 'B%.0s' $(seq 1 64))"

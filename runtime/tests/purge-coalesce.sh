@@ -7,7 +7,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 9
 # The pinned Wrangler (deploy/wr, #371), never a global one.
-WR=${WR:-$(cd ../.. && pwd)/deploy/wr}
+WR=${WR:-$(cd .. && pwd)/deploy/wr}
 P=${1:-8801}
 OUT=$(mktemp -d)
 [ -z "$(lsof -t -nP -iTCP:$P -sTCP:LISTEN 2>/dev/null)" ] || { echo "port $P is busy: pick another port"; exit 1; }

@@ -6,9 +6,9 @@
 // the cache purge through worker.internal (an outbound handler); it holds no keys
 // for them.
 import { isProductView, gatewayMayWarm, warmStart, warmInfo } from './warm.js';
-import { protectedUploadKey } from '../b2-wordpress/upload-scope.mjs'; // the same rule as b2: one copy
-import { stripOperatorHeaders } from '../b2-wordpress/operator-headers.mjs'; // the same strip as b2: one copy (#1432)
-import { tokensEqual } from '../b2-wordpress/token-equal.mjs'; // the same token compare as b2 (#1431)
+import { protectedUploadKey } from '../../runtime/upload-scope.mjs'; // the same rule as b2: one copy
+import { stripOperatorHeaders } from '../../runtime/operator-headers.mjs'; // the same strip as b2: one copy (#1432)
+import { tokensEqual } from '../../runtime/token-equal.mjs'; // the same token compare as b2 (#1431)
 import { Container, ContainerProxy, getContainer } from '@cloudflare/containers';
 import { WorkerEntrypoint, cache } from 'cloudflare:workers';
 

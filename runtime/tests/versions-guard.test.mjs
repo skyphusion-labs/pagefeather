@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createVersionsGuard, versionsReadSql, isVersionsRead, isNoTable, NO_TABLE_TTL_MS, HINT_SQL_MODES } from '../versions-guard.mjs';
-import { ALLOWED_SQL_MODES, WP_SQL_MODE } from '../../../deploy/provision/provider-caps.mjs';
+import { ALLOWED_SQL_MODES, WP_SQL_MODE } from '../../deploy/provision/provider-caps.mjs';
 
 const P = 'wp_';
 function fakeDb({ tables = ['wp_options'], versionsRows = [['options', '3']], override = null } = {}) {

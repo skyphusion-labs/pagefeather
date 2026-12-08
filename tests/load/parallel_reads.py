@@ -20,7 +20,7 @@ Settings: ROUNDS 10, READERS 12, WRITERS 0, TIMEOUT 120.
 import hashlib, json, os, sys, threading, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "runtime", "tests"))
 for k in ("B", "ADMIN_PASSWORD", "SPIKE_TOKEN", "OUT"):
     if not os.environ.get(k):
         sys.exit("parallel-reads: set %s" % k)

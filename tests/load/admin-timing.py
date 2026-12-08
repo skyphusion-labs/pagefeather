@@ -17,7 +17,7 @@ Exit 1 on a step that answers outside 2xx/3xx. PERF_OPCACHE=1 also asks each ste
 (x-perf-opcache: 1, two extra PHP runs per request; the Worker logs them on its perf line, #1085).
 """
 import json, os, re, statistics, sys, time
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "runtime", "tests"))
 for k in ("B", "ADMIN_PASSWORD", "SPIKE_TOKEN"):
     if not os.environ.get(k):
         sys.exit("admin-timing: set %s" % k)

@@ -14,7 +14,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 CHECK = os.path.join(ROOT, "deploy", "import", "count-check.py")
-DBMOVE = os.path.join(ROOT, "spikes", "b2-wordpress", "dbmove.py")
+DBMOVE = os.path.join(ROOT, "runtime", "dbmove.py")
 W = tempfile.mkdtemp()
 fails = 0
 def ok(label, cond):

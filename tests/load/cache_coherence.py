@@ -17,7 +17,7 @@ answer), then puts the old value back and reads again:
 Prints PASS or FAIL per check. Exits 1 on any FAIL.
 """
 import json, os, sys, urllib.parse, uuid
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "runtime", "tests"))
 import break_lib as L
 
 TOKEN = os.environ.get("SPIKE_TOKEN", "")

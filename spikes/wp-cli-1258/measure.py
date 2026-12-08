@@ -18,7 +18,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
-B2 = os.path.join(ROOT, 'spikes', 'b2-wordpress')
+B2 = os.path.join(ROOT, 'runtime')
 CACHE = os.path.join(HERE, 'cache')
 OUT = os.path.join(HERE, 'out')
 STATE = os.path.join(HERE, 'state')

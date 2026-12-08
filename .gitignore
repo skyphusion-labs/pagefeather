@@ -11,3 +11,9 @@ codeql-build/
 # The onboard contract file (deploy/onboard --out): no secret, but it never belongs in a commit (#1721)
 onboard.env
 *.onboard.env
+
+# The engine moved from spikes/b2-wordpress to runtime/ (#1841 step 3). An old clone keeps its
+# untracked build output, .wrangler state and rendered wrangler.deploy.*.toml at the old path. This line keeps
+# them ignored, so git add -A cannot stage them and build-id.sh does not read the clone as dirty.
+# Remove this line once no clone predates the move.
+/spikes/b2-wordpress/

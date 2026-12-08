@@ -7,7 +7,7 @@ here, at runtime, before the core-only checks. The files stay in the bundle.
 Usage: B=<url> ADMIN_PASSWORD=... python3 tests/a/plugins-off.py [keep-slug ...]
 """
 import json, os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "runtime", "tests"))
 import break_lib as L
 
 keep = set(sys.argv[1:])

@@ -191,7 +191,7 @@ test('index.js wires the route: the refusal in the object, the lock (withPhp) in
 	assert.match(src, /return serveSqlImport\(req, env, url, dbHandler, \(fn\) => withPhp\(fn, \{ tag: 'sqlimport' \}\), sqlImport\);/);
 	assert.match(src, /sqlImportRefusal\(env, url, req\.method\) \|\| sqlImport\(req, env, url, dbHandler\)/);
 	assert.doesNotMatch(src, /return sqlImport\(req, env, url, dbHandler\);/, 'no bare sqlImport call is left');
-	const render = readFileSync(new URL('../../../deploy/render-conf.sh', import.meta.url), 'utf8');
+	const render = readFileSync(new URL('../../deploy/render-conf.sh', import.meta.url), 'utf8');
 	const at = render.indexOf("echo 'PHP_IN_DO = \"on\"'");
 	assert.ok(at > 0 && /VARIANT" = b-do \] \|\| \[ "\$VARIANT" = b-dosql/.test(render.slice(at - 120, at)), 'the renderer writes PHP_IN_DO only for b-do and b-dosql, never for kind a (variant a)');
 });

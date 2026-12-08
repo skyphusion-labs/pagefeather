@@ -42,14 +42,14 @@ rm -rf "$wp/wp-content/themes/twentytwentythree" "$wp/wp-content/themes/twentytw
 [ "${WOO:-1}" = 0 ] || unzip -q "$cache/woocommerce-$WOO_VERSION.zip" -d "$wp/wp-content/plugins"
 # PLUGINS="slug ..." adds plugins from tests/plugins/suite.txt (SUITE=<list> for another list),
 # checked by SHA-256. A slug that is not in the list stops the build (#457).
-[ -z "${PLUGINS:-}" ] || ../../tests/plugins/fetch.sh "$wp/wp-content/plugins" $PLUGINS
+[ -z "${PLUGINS:-}" ] || ../tests/plugins/fetch.sh "$wp/wp-content/plugins" $PLUGINS
 # THEMES="slug ..." adds wordpress.org themes from tests/plugins/themes.txt (THEME_SUITE=<list>),
 # the same way (#457). A child theme needs its parent in THEMES. Activate the theme in wp-admin.
-[ -z "${THEMES:-}" ] || ../../tests/plugins/fetch.sh --themes "$wp/wp-content/themes" $THEMES
+[ -z "${THEMES:-}" ] || ../tests/plugins/fetch.sh --themes "$wp/wp-content/themes" $THEMES
 # IMPORT_CONTENT=<wp-content of an existing site> (deploy/import.sh prints the
 # line): the themes in IMPORT_THEMES and the plugins in IMPORT_PLUGINS come
 # from that site. Rules in deploy/import/content.sh.
-[ -z "${IMPORT_CONTENT:-}" ] || ../../deploy/import/content.sh "$IMPORT_CONTENT" "$wp/wp-content"
+[ -z "${IMPORT_CONTENT:-}" ] || ../deploy/import/content.sh "$IMPORT_CONTENT" "$wp/wp-content"
 mkdir -p "$wp/wp-content/mu-plugins"
 # The mu-plugins every build ships, ONE PER LINE: a PR that adds one adds a line, so two such PRs never conflict
 # on a shared line (the one-line list cost every rebase, 2026-11-21). Order is kept as it was.
@@ -107,11 +107,11 @@ mkdir -p "$wp/wp-content/mu-plugins/r2-uploads"
 cp php/cf-images-editor.php "$wp/wp-content/mu-plugins/r2-uploads/"
 # IMPORT_MU_PLUGINS: the existing site's own mu-plugins, by name, after the
 # build's (so a name the build has is refused, never replaced). content.sh --mu.
-[ -z "${IMPORT_CONTENT:-}" ] || [ -z "${IMPORT_MU_PLUGINS:-}" ] || ../../deploy/import/content.sh --mu "$IMPORT_CONTENT" "$wp/wp-content"
+[ -z "${IMPORT_CONTENT:-}" ] || [ -z "${IMPORT_MU_PLUGINS:-}" ] || ../deploy/import/content.sh --mu "$IMPORT_CONTENT" "$wp/wp-content"
 # #1427: a conformance throwaway's marker can arrive from IMPORT_CONTENT as an
 # older copy. CONFORMANCE=on installs the tree's file over that copy.
-# shellcheck source=../../deploy/conformance.sh
-. ../../deploy/conformance.sh
+# shellcheck source=../deploy/conformance.sh
+. ../deploy/conformance.sh
 conformance_marker_install "$wp/wp-content"
 # Object cache across requests (php/object-cache.php + object-cache-js.php). The
 # drop-in is engine-agnostic: it stays inert unless index.js defines

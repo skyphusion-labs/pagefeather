@@ -19,7 +19,7 @@ Checks (PASS or FAIL each; exit 1 on any FAIL):
 It creates a subscriber (deleted at the end) and a template (deleted).
 """
 import json, os, sys, urllib.parse, uuid
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "runtime", "tests"))
 import break_lib as L
 
 ROUTES = ["/wp/v2/global-styles/themes/twentytwentyfive", "/wp/v2/global-styles/themes/twentytwentyfive/variations", "/wp/v2/templates/lookup?slug=single-post"]

@@ -5,7 +5,7 @@
 # Wired from .github/workflows/ci.yml next to free-port-test.sh.
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-ROOT=$(cd "$HERE/../.." && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/opcache-a-port.XXXXXX")
 HOLD8798=
 HOLDNAMED=

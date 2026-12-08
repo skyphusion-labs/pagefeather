@@ -25,9 +25,12 @@ test('index.js: withPhp logs one php-run line per run, ONLY when the flag is on,
 	assert.ok(w.indexOf('phpRunLine(') > w.indexOf('retirer.runEnd()'), 'logged in the finally, after the run ends');
 });
 test('nothing in deploy/ renders PF_TRACE_PHP_RUNS: it is an operator --var on a throwaway only, so no live site gets it', () => {
-	const { execSync } = require_child();
-	const hits = execSync('git grep -n PF_TRACE_PHP_RUNS -- deploy || true', { cwd: new URL('../../..', import.meta.url).pathname }).toString();
-	assert.equal(hits.trim(), '', 'deploy/ must not render or record it: ' + hits);
+	const { spawnSync } = require_child();
+	// git grep exits 1 for "no match" and 128 outside a repository. Only 0 and 1 are readings; any other status
+	// means the search did not run, and the guard must fail rather than pass on an empty result.
+	const r = spawnSync('git', ['grep', '-n', 'PF_TRACE_PHP_RUNS', '--', 'deploy'], { cwd: new URL('../..', import.meta.url).pathname, encoding: 'utf8' });
+	assert.ok(r.status === 0 || r.status === 1, 'git grep did not run (status ' + r.status + '): ' + r.stderr);
+	assert.equal(r.stdout.trim(), '', 'deploy/ must not render or record it: ' + r.stdout);
 });
 import { createRequire } from 'node:module';
 function require_child() { return createRequire(import.meta.url)('node:child_process'); }

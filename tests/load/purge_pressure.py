@@ -20,7 +20,7 @@ localhost); 3 when it stopped (the login failed, the post could not be made).
 """
 import json, os, random, re, statistics, sys, threading, time, urllib.parse, urllib.request
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "runtime", "tests"))
 import break_lib as L  # noqa: E402
 
 B = L.B.rstrip("/")

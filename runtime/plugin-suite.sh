@@ -11,7 +11,7 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 # The pinned Wrangler (deploy/wr, #371), never a global one.
-WR=${WR:-$(cd ../.. && pwd)/deploy/wr}
+WR=${WR:-$(cd .. && pwd)/deploy/wr}
 : "${CF_TESTING_TOKEN_FILE:?set to a per-run token file (the old default, ~/.cf-testing.token, is dead and deleted; #1518)}"
 : "${WP_ON_D1_PAID_ENV:?set to the paid env file (the old default is deleted; #1518)}"
 : "${WP_ON_D1_SPIKE_ENV:?set to the spike env file (the old default is deleted; #1518)}"
@@ -39,7 +39,7 @@ if [ "${ENGINE:-d1}" = a ]; then
   export WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="mysql://wp:${LOCAL_MYSQL_PASSWORD}@127.0.0.1:3307/wordpress"
   export DEV_ENV=a-local
 fi
-out=../../tests/plugins/results; mkdir -p "$out"
+out=../tests/plugins/results; mkdir -p "$out"
 sel=("$@"); [ ${#sel[@]} -gt 0 ] || sel=($(seq 1 ${#GROUPS_[@]}))
 for g in "${sel[@]}"; do
   P=${GROUPS_[$((g-1))]}
@@ -66,7 +66,7 @@ for g in "${sel[@]}"; do
     fi
     echo "group $g $env: deployed $(grep -E 'Total Upload' <<<"$dep" | head -1)"
     sleep 10
-    (set -a; . "$envf"; set +a; B=$url python3 ../../tests/plugins/plugins.py $P) | python3 -c "
+    (set -a; . "$envf"; set +a; B=$url python3 ../tests/plugins/plugins.py $P) | python3 -c "
 import json,sys
 for l in sys.stdin:
   r=json.loads(l); r['bundle_bytes']=$size; print(json.dumps(r), flush=True)" >> "$out/$PREFIX-$env.jsonl"
