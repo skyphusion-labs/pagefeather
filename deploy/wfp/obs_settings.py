@@ -99,6 +99,10 @@ def redact(ns, script, desired=None):
             print("obs settings: %s: its logs are already ON and unredacted after the upload (#1892): applying now" % script, file=sys.stderr)
         # a traces-only config still needs the master switch on for the one PATCH to turn anything on
         obs = dict(desired, redact_query_string=True, enabled=desired.get("enabled", True))
+        # Measured 2026-12-08 on 32ce15b8: turning the master switch on with only traces named turned the LOGS on too, with
+        # invocation_logs true (URL, client IP). So a config that does not turn logs on says logs OFF, explicitly.
+        if desired.get("enabled") is not True and (desired.get("logs") or {}).get("enabled") is not True:
+            obs["logs"] = dict(desired.get("logs") or {}, enabled=False, invocation_logs=False)
         desired = obs
     elif not obs or not obs.get("enabled"):
         print("obs settings: %s has no observability on; nothing to redact" % script)
@@ -219,11 +223,14 @@ def redact_or_off(ns, script, desired=None):
     redacted and the logs could not be read back off: a person must turn them off."""
     if redact(ns, script, desired) == 0:
         return 0
-    obs = dict(show(ns, script) or {}, enabled=False)
+    live = show(ns, script) or {}
+    # #1892 review 2: an explicit OFF, the master switch AND both sub-switches
+    obs = dict(live, enabled=False, logs=dict(live.get("logs") or {}, enabled=False), traces=dict(live.get("traces") or {}, enabled=False))
     patch_obs(ns, script, obs, keep_required=False)
     # Judge on the read-back alone (#1859 review): the PATCH may land while its exports check fails.
     ok, after = read_obs(ns, script)
-    if ok and isinstance(after, dict) and after.get("enabled") is False:
+    # Measured live: an OFF settings PATCH reads back as NO observability at all (null), which is off too.
+    if ok and (after is None or (isinstance(after, dict) and after.get("enabled") is False and all((after.get(k) or {}).get("enabled") is not True for k in ("logs", "traces")))):
         print("obs settings: %s: the redaction did not apply, so its observability is now OFF (read back)" % script, file=sys.stderr)
         return OFF_READ_BACK
     print("obs settings: %s: the redaction did not apply AND observability could not be turned off: turn it off by hand" % script, file=sys.stderr)
@@ -233,13 +240,30 @@ def redact_or_off(ns, script, desired=None):
 # The wrangler 4.107.0 `deploy` flags (deploy --help) that take a value. Anything not listed here or in BOOL_FLAGS is
 # refused: a flag this cannot place could be changing which config or env wrangler selects (#1892 review).
 VALUE_FLAGS = {"--config": "config", "-c": "config", "--env": "env", "-e": "env", "--name": "name", "--dispatch-namespace": "ns",
-               "--cwd": "cwd", "--env-file": "x", "--profile": "x", "--tag": "x", "--message": "x", "--outdir": "x", "--outfile": "x",
+               "--cwd": "cwd", "--env-file": "envfile", "--profile": "x", "--tag": "x", "--message": "x", "--outdir": "x", "--outfile": "x",
                "--compatibility-date": "x", "--compatibility-flags": "x", "--compatibility-flag": "x", "--assets": "x", "--var": "x",
                "--define": "x", "--alias": "x", "--jsx-factory": "x", "--jsx-fragment": "x", "--tsconfig": "x", "--secrets-file": "x",
                "--triggers": "x", "--schedule": "x", "--schedules": "x", "--routes": "x", "--route": "x", "--domains": "x", "--domain": "x",
                "--metafile": "x", "--old-asset-ttl": "x", "--containers-rollout": "x"}
 BOOL_FLAGS = {"--dry-run", "--no-bundle", "--latest", "--minify", "--upload-source-maps", "--keep-vars", "--strict", "--logpush",
               "--autoconfig", "--no-autoconfig", "--install-skills", "--no-minify", "--no-keep-vars", "--no-strict", "--no-logpush"}
+
+
+def env_file_cloudflare_env(path):
+    """The CLOUDFLARE_ENV a dotenv file sets (the last one), else None. Same line shape as dotenv: KEY=value or KEY: value."""
+    import re
+    got = None
+    with open(path, "r", errors="replace") as f:
+        for line in f:
+            m = re.match(r"^\s*(?:export\s+)?CLOUDFLARE_ENV\s*[=:]\s*(.*)$", line)
+            if m:
+                v = m.group(1).strip()
+                if v[:1] in "\"'" and v[:1] and v.count(v[0]) >= 2:
+                    v = v[1:v.index(v[0], 1)]
+                else:
+                    v = v.split(" #")[0].strip()
+                got = v
+    return got
 
 
 def refuse(why):
@@ -259,9 +283,9 @@ def deploy_plan(argv, cwd="."):
     directories), a wrangler.json/jsonc beside the wrangler.toml (wrangler prefers them), a .wrangler/deploy/config.json
     redirect."""
     import tomllib
-    if "--dry-run" in argv:
-        return None
-    opts, i = {}, 0
+    # #1892 review 2: dry-run (and --help/--version) is decided HERE, on argv WORDS: only the exact word. A value of
+    # another flag (--message "--dry-run"), `--dry-run false` and `--dry-run=false` are refused, never read as a dry run.
+    opts, i, dry, envfiles = {}, 0, False, []
     while i < len(argv):
         a = argv[i]
         k, eq, v = a.partition("=")
@@ -270,10 +294,16 @@ def deploy_plan(argv, cwd="."):
                 val = v
             elif i + 1 < len(argv) and not argv[i + 1].startswith("-"):
                 val = argv[i + 1]; i += 1
-            else:
+            elif k == "--metafile":
                 val = ""
-            if VALUE_FLAGS[k] != "x":
+            else:
+                refuse("the flag %s has no value it can place (the next word is a flag)" % k)
+            if VALUE_FLAGS[k] == "envfile":
+                envfiles.append(val)
+            elif VALUE_FLAGS[k] != "x":
                 opts[VALUE_FLAGS[k]] = val
+        elif a in ("--dry-run", "--help", "-h", "--version", "-v"):
+            dry = True
         elif a in BOOL_FLAGS:
             pass
         elif a.startswith("-"):
@@ -281,11 +311,31 @@ def deploy_plan(argv, cwd="."):
         else:
             refuse("the word %r is a positional script path or a value it cannot place" % a)
         i += 1
+    if dry:
+        return None
     if "cwd" in opts:
         refuse("--cwd changes where wrangler looks")
     ce = os.environ.get("CLOUDFLARE_ENV")
     if ce and opts.get("env") != ce:
         refuse("CLOUDFLARE_ENV=%s selects an env that --env does not name" % ce)
+    # wrangler loads .env, .env.local (and .env.<env>, .env.<env>.local), or exactly the --env-file files, from the
+    # working directory into process.env BEFORE it picks the env (measured in wrangler-dist/cli.js getDefaultEnvFiles):
+    # a CLOUDFLARE_ENV in any of them selects an env this cannot see. Refuse when one names it and --env does not equal it.
+    files = list(envfiles)
+    if not files:
+        files = [".env", ".env.local"]
+        if opts.get("env"):
+            files += [".env.%s" % opts["env"], ".env.%s.local" % opts["env"]]
+    for ef in files:
+        efp = ef if os.path.isabs(ef) else os.path.join(cwd, ef)
+        if not os.path.exists(efp):
+            continue
+        try:
+            named = env_file_cloudflare_env(efp)
+        except OSError:
+            refuse("the env file %s cannot be read" % ef)
+        if named is not None and named != opts.get("env"):
+            refuse("the env file %s sets CLOUDFLARE_ENV=%s, which --env does not name" % (ef, named))
     if opts.get("config"):
         conf = opts["config"]
     else:
@@ -417,8 +467,9 @@ def main(argv):
         return after_deploy(argv[2:])
     if len(argv) >= 3 and argv[1] == "prepare-deploy":
         new, tmp = prepare_deploy(argv[3:], os.getcwd())
+        mode = "DRY" if deploy_plan(argv[3:], os.getcwd()) is None else "REAL"  # decided on argv words, never a substring
         with open(argv[2], "wb") as f:
-            f.write(b"\0".join(w.encode() for w in [tmp or ""] + new) + b"\0")
+            f.write(b"\0".join(w.encode() for w in [mode, tmp or ""] + new) + b"\0")
         return 0
     if len(argv) != 4 or argv[1] not in ("redact", "redact-or-off", "show"):
         sys.exit(__doc__)

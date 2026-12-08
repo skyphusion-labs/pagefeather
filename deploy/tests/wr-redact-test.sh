@@ -30,17 +30,20 @@ a = sys.argv[1:]
 open(os.environ["STUB_LOG"], "a").write(" ".join(a) + "\n")
 if os.environ.get("STUB_FAIL") == "1":
     print("stub: deploy failed", file=sys.stderr); sys.exit(7)
-if not a or a[0] != "deploy" or "--dry-run" in a:
+if not a or a[0] != "deploy" or "--dry-run" in a or "--help" in a:
     sys.exit(0)
 # Independent of obs_settings.py's parser (#1892 review): this resolves the config and env the way wrangler 4.107.0 does:
 # --cwd, the nearest wrangler.json, wrangler.jsonc or wrangler.toml walking UP from there, --env else CLOUDFLARE_ENV.
 o = {}
 i = 1
-vals = {"--config": "config", "-c": "config", "--env": "env", "-e": "env", "--name": "name", "--dispatch-namespace": "ns", "--cwd": "cwd", "--outdir": "x", "--secrets-file": "x"}
+vals = {"--config": "config", "-c": "config", "--env": "env", "-e": "env", "--name": "name", "--dispatch-namespace": "ns", "--cwd": "cwd", "--outdir": "x", "--secrets-file": "x", "--message": "x", "--env-file": "envfile"}
 while i < len(a):
     k, _, v = a[i].partition("=")
-    if k in vals and v: o[vals[k]] = v
-    elif a[i] in vals and i + 1 < len(a): o[vals[a[i]]] = a[i + 1]; i += 1
+    if k in vals and v: key, val = vals[k], v
+    elif a[i] in vals and i + 1 < len(a): key, val = vals[a[i]], a[i + 1]; i += 1
+    else: key = val = None
+    if key == "envfile": o.setdefault("envfiles", []).append(val)
+    elif key: o[key] = val
     i += 1
 start = os.path.abspath(o.get("cwd") or os.getcwd())
 if o.get("config"):
@@ -53,7 +56,15 @@ else:
         if path is None:
             if os.path.dirname(d) == d: sys.exit("stub: no config")
             d = os.path.dirname(d)
-o.setdefault("env", os.environ.get("CLOUDFLARE_ENV") or None)
+# wrangler loads .env, .env.local (and .env.<env>*) or the --env-file files from the cwd BEFORE it picks the env
+files = o.get("envfiles") or [".env", ".env.local"] + ([".env.%s" % o["env"], ".env.%s.local" % o["env"]] if o.get("env") else [])
+fileenv = None
+for f in files:
+    fp = os.path.join(start, f)
+    if os.path.exists(fp):
+        for line in open(fp):
+            if line.startswith("CLOUDFLARE_ENV="): fileenv = line.split("=", 1)[1].strip()
+o.setdefault("env", os.environ.get("CLOUDFLARE_ENV") or fileenv or None)
 raw = open(path, "rb").read()
 cfg = json.loads(raw) if path.endswith(".json") else tomllib.loads(raw.decode())
 name, obs = cfg.get("name", ""), cfg.get("observability")
@@ -215,6 +226,34 @@ ok "  and the honest forms still pass: --config env.toml --env lean (rc $rc), up
 CFENV=lean wr "$T/g" "$C" deploy --config env.toml --env lean; rc=$?
 ok "  CLOUDFLARE_ENV equal to --env passes (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"
 
+echo "6d. dry-run is decided on argv WORDS in prepare-deploy; env files wrangler loads are read before the env is picked (#1892 review 2)"
+refused "--dry-run false (a real deploy, not a dry run)" "$T/g" "$C" deploy --config on.toml --dry-run false
+refused "--dry-run=false" "$T/g" "$C" deploy --config on.toml --dry-run=false
+refused "--message followed by the word --dry-run" "$T/g" "$C" deploy --config on.toml --message --dry-run
+api seeded; wr "$T/g" "$C" deploy --config on.toml --message "ship --dry-run now" --var A:1; rc=$?
+ok "a --message that merely CONTAINS --dry-run is a real deploy: uploaded OFF, redacted, no exposure (rc $rc)" "$([ $rc = 0 ] && [ "$(field "[u['on'] for u in s['uploads']]")" = "[False]" ] && [ "$(obs $P/site-on/settings)" = redacted ] && [ "$(field "s['exposed']")" = "[]" ] && echo 1 || echo 0)"
+api seeded; : > "$T/stub.log"; wr "$T/g" "$C" deploy --config on.toml --dry-run --outdir "$T/dry3"; rc=$?
+ok "the exact word --dry-run is a dry run: passes through as given, no upload, no PATCH (rc $rc)" "$([ $rc = 0 ] && [ "$(field "len(s['uploads'])")" = 0 ] && [ "$(npatch)" = 0 ] && grep -q -- '--dry-run' "$T/stub.log" && echo 1 || echo 0)"
+api seeded; : > "$T/stub.log"; wr "$T/g" "$C" deploy --help; rc=$?
+ok "deploy --help passes through (rc $rc, no upload)" "$([ $rc = 0 ] && grep -q -- '--help' "$T/stub.log" && [ "$(field "len(s['uploads'])")" = 0 ] && echo 1 || echo 0)"
+EF=$C/ef; mkdir -p "$EF"; cp "$C/env.toml" "$EF/env.toml"
+for f in .env .env.local; do
+  printf 'CLOUDFLARE_ENV=lean\n' > "$EF/$f"
+  refused "$f names CLOUDFLARE_ENV=lean and no --env is given" "$T/g" "$EF" deploy --config env.toml
+  rm -f "$EF/$f"
+done
+printf 'export CLOUDFLARE_ENV="lean" # x\n' > "$EF/.env"
+refused "an exported, quoted CLOUDFLARE_ENV in .env with --env plain (they differ)" "$T/g" "$EF" deploy --config env.toml --env plain
+api seeded; wr "$T/g" "$EF" deploy --config env.toml --env lean; rc=$?
+ok "the same .env with --env lean (they agree) passes, uploaded OFF (rc $rc)" "$([ $rc = 0 ] && [ "$(field "[u['on'] for u in s['uploads']]")" = "[False]" ] && echo 1 || echo 0)"
+rm -f "$EF/.env"
+printf 'CLOUDFLARE_ENV=lean\n' > "$EF/custom.env"
+refused "an --env-file names CLOUDFLARE_ENV=lean and no --env is given" "$T/g" "$EF" deploy --config env.toml --env-file custom.env
+printf 'CLOUDFLARE_ENV=lean\n' > "$EF/.env"
+api seeded; wr "$T/g" "$EF" deploy --config env.toml --env plain --env-file nothere.env; rc=$?
+ok "--env-file REPLACES the default files (the stub and wrangler skip .env): a clean list passes (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"
+rm -rf "$EF"
+
 echo "6c. traces are treated like logs: uploaded OFF, turned on in the one PATCH, read back"
 printf 'name = "site-tr"\nmain = "w.js"\n\n[observability.traces]\nenabled = true\n' > "$C/tr.toml"
 api seeded; wr "$T/g" "$C" deploy --config tr.toml; rc=$?
@@ -226,9 +265,9 @@ ok "  (control: main's order uploads the traces on as written and exposes)" "$([
 echo "7. a deploy/wr copied WITHOUT deploy/wfp/obs_settings.py (as a mirror or a test root can be)"
 mkdir -p "$T/bare/deploy/tools/node_modules/.bin"; cp "$ROOT/deploy/wr" "$T/bare/deploy/wr"; cp "$T/g/deploy/tools/node_modules/.bin/wrangler" "$T/bare/deploy/tools/node_modules/.bin/"
 api seeded; wr "$T/bare" "$C" deploy --dry-run --outdir "$T/dry2" --config on.toml; rc=$?
-ok "a --dry-run still passes, with no settings step (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"
+ok "a --dry-run fails too (exit 3): it cannot tell a dry run from a real deploy without the script (rc $rc)" "$([ $rc = 3 ] && grep -q 'cannot tell a dry run' "$T/out" && echo 1 || echo 0)"
 api seeded; : > "$T/stub.log"; wr "$T/bare" "$C" deploy --config on.toml; rc=$?
-ok "a real deploy fails LOUDLY (exit 3) BEFORE the upload, naming the missing re-apply (rc $rc)" "$([ $rc = 3 ] && grep -q 'cannot re-apply' "$T/out" && [ ! -s "$T/stub.log" ] && echo 1 || echo 0)"
+ok "a real deploy fails LOUDLY (exit 3) BEFORE the upload, naming the missing re-apply (rc $rc)" "$([ $rc = 3 ] && grep -q 're-apply the Workers Logs' "$T/out" && [ ! -s "$T/stub.log" ] && echo 1 || echo 0)"
 
 echo "8. the rollback mirror (deploy/wfp/lib.sh rollback_deploy_dir) carries obs_settings.py next to its deploy/wr"
 ok "rollback_deploy_dir copies deploy/wfp/obs_settings.py into the mirror" "$(awk '/^rollback_deploy_dir\(\)/{f=1} f&&/^}/{exit} f' "$ROOT/deploy/wfp/lib.sh" | grep -q 'deploy/wfp/obs_settings.py' && echo 1 || echo 0)"

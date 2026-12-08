@@ -16,21 +16,27 @@ BIN="$TOOLS/node_modules/.bin/wrangler"
 # reads all three back; if they do not read back, the logs go OFF and the deploy fails (obs_settings.py
 # after-deploy, fail closed). No state of the script ever has logs on with the redaction off. This is the
 # one wrangler every path calls, a hand-run one too.
-# A --dry-run uploads nothing, so it needs no change. A copy of this file without wfp/obs_settings.py next to it
-# (a mirror or a test root) cannot do it, so a real deploy through it fails loudly BEFORE the upload.
+# A dry run (the exact word --dry-run, --help, --version) uploads nothing and passes through. A copy of this file
+# without wfp/obs_settings.py next to it (a mirror or a test root) cannot tell the two apart, so any deploy through it
+# fails loudly BEFORE anything runs.
 if [ "${1:-}" = deploy ]; then
-  case " $* " in *" --dry-run "*) exec "$BIN" "$@" ;; esac
   OBS="$(dirname "${BASH_SOURCE[0]}")/wfp/obs_settings.py"
-  [ -f "$OBS" ] || { echo "deploy/wr: $OBS is missing, so this cannot re-apply the Workers Logs query-string redaction (#1410): nothing was uploaded." >&2; exit 3; }
+  [ -f "$OBS" ] || { echo "deploy/wr: $OBS is missing, so this cannot tell a dry run from a real deploy or re-apply the Workers Logs query-string redaction (#1410): nothing was run." >&2; exit 3; }
   DARGS=("${@:2}")
   PF=$(mktemp "${TMPDIR:-/tmp}/wr-prep.XXXXXX")
   TMPC=
   trap 'rm -f "$PF" ${TMPC:+"$TMPC"}' EXIT
+  # Whether this is a dry run is decided there, on argv WORDS (#1892 review 2), never by a substring here.
   python3 -I "$OBS" prepare-deploy "$PF" ${DARGS[@]+"${DARGS[@]}"} || exit $?
-  NEW=(); first=1
+  NEW=(); n=0
   while IFS= read -r -d '' w; do
-    if [ "$first" = 1 ]; then TMPC=$w; first=0; else NEW+=("$w"); fi
+    case $n in 0) MODE=$w ;; 1) TMPC=$w ;; *) NEW+=("$w") ;; esac
+    n=$((n+1))
   done < "$PF"
+  if [ "$MODE" = DRY ]; then
+    rc=0; "$BIN" deploy ${NEW[@]+"${NEW[@]}"} || rc=$?
+    exit "$rc"
+  fi
   rc=0; "$BIN" deploy ${NEW[@]+"${NEW[@]}"} || rc=$?
   [ -z "$TMPC" ] || rm -f "$TMPC"
   [ "$rc" = 0 ] || exit "$rc"

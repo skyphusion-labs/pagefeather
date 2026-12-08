@@ -66,6 +66,8 @@ class H(http.server.BaseHTTPRequestHandler):
         # PATCH sends them. drop_always: the platform drops them even then (the read-back must catch it).
         state["exports"][skey(self.path)] = None if state["drop_always"] else sent.get("exports")
         if state["broken"]: obs = dict(obs, redact_query_string=False)
+        if state.get("off_null") and obs.get("enabled") is False: obs = None  # measured live: an OFF PATCH reads back as no observability
+        if obs is not None and state.get("sticky") and obs.get("enabled") is False: obs = dict(obs, logs={"enabled": True})  # the master switch off, a sub-switch kept on
         if state.get("broken_traces") and obs.get("enabled"): obs = dict(obs, traces={"enabled": False})
         if state.get("broken_logs") and obs.get("enabled"): obs = dict(obs, enabled=False)  # the platform did not turn the logs on
         state["old"][self.path] = state["settings"].get(self.path)
@@ -208,7 +210,7 @@ def prep(*args, creds=True, here=cd, extra=None):
     e = dict(env if creds else {k: v for k, v in env.items() if k != "CLOUDFLARE_API_TOKEN"}, **(extra or {}))
     r = subprocess.run([sys.executable, "-I", OBS, "prepare-deploy", out, *args], env=e, capture_output=True, text=True, cwd=here)
     words = open(out, "rb").read().split(b"\0")[:-1] if r.returncode == 0 else []
-    return r, [w.decode() for w in words]
+    return r, [w.decode() for w in words][1:]  # the first word is the mode (DRY or REAL), see below
 r, w = prep("--config", "on.toml", "--dispatch-namespace", "ns1")
 tmp = w[0] if w else ""
 check("#1892 prepare-deploy of a logs-on config: a temp config next to it, and the argv uses it", r.returncode == 0 and os.path.dirname(tmp) == cd and w[1:] == ["--config", tmp, "--dispatch-namespace", "ns1"])
@@ -245,6 +247,28 @@ for label, args, kw in [
     check("#1892 refused before any upload: %s (exit %d)" % (label, r.returncode), r.returncode != 0 and "nothing was uploaded" in r.stderr and w == [])
 r, w = prep("--config", "env.toml", "--env", "lean", extra={"CLOUDFLARE_ENV": "lean"}); check("#1892 CLOUDFLARE_ENV equal to --env passes", r.returncode == 0 and w[0] != "")
 r, w = prep("--config", "on.toml", "--secrets-file", "s.json", "--var", "A:1", "--containers-rollout", "immediate", "--minify"); check("#1892 known value and boolean flags pass, and their values are not read as positionals", r.returncode == 0 and w[0] != "")
+# #1892 review 2: dry-run is decided on argv words; env files are read before the env is picked.
+for label, args in [("--dry-run false", ("--config", "on.toml", "--dry-run", "false")), ("--dry-run=false", ("--config", "on.toml", "--dry-run=false")),
+                    ("--message followed by the word --dry-run", ("--config", "on.toml", "--message", "--dry-run"))]:
+    r, w = prep(*args); check("#1892 refused before any upload: %s (exit %d)" % (label, r.returncode), r.returncode != 0 and "nothing was uploaded" in r.stderr and w == [])
+r, w = prep("--config", "on.toml", "--message", "ship --dry-run now"); check("#1892 a --message that only CONTAINS --dry-run is a real deploy: prepared", r.returncode == 0 and w[0] != "")
+r, w = prep("--config", "on.toml", "--dry-run"); check("#1892 the exact word --dry-run: passed through, nothing prepared", r.returncode == 0 and w == ["", "--config", "on.toml", "--dry-run"])
+out_mode = lambda: open(os.path.join(cd, "prep.out"), "rb").read().split(b"\0")[0].decode()
+r, w = prep("--config", "on.toml", "--dry-run"); check("#1892 the mode word says DRY for the exact word --dry-run", out_mode() == "DRY")
+r, w = prep("--config", "on.toml", "--message", "x --dry-run y"); check("#1892 and REAL for a value that merely contains it", out_mode() == "REAL")
+r, w = prep("--help"); check("#1892 --help: passed through, nothing prepared", r.returncode == 0 and w == ["", "--help"])
+for fname, body, args, want_refuse in [
+    (".env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
+    (".env.local", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
+    ("custom.env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env-file", "custom.env"), True),
+    (".env", 'export CLOUDFLARE_ENV="lean" # c\n', ("--config", "env.toml", "--env", "plain"), True),
+    (".env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env", "lean"), False),
+    (".env", "OTHER=1\n", ("--config", "env.toml"), False),
+]:
+    ep = conf(fname, body)
+    r, w = prep(*args); os.remove(ep)
+    check("#1892 env file %s %r with %s: %s" % (fname, body.strip(), " ".join(args[2:]) or "no --env", "refused" if want_refuse else "allowed"),
+          (r.returncode != 0 and "nothing was uploaded" in r.stderr and w == []) if want_refuse else r.returncode == 0)
 # traces carry the URL too: a traces-only config is uploaded off and applied in the one PATCH
 conf("tr.toml", 'name = "w1892tr"\nmain = "w.js"\n[observability.traces]\nenabled = true\n')
 r, w = prep("--config", "tr.toml"); j = json.load(open(w[0])) if w and w[0] else {}
@@ -271,10 +295,22 @@ check("#1892 logs that do not read back ON: exit 3 and the logs read back OFF", 
 PT = "/workers/scripts/w1892tr/settings"
 state["settings"].pop(PT, None); state["exports"]["-/w1892tr"] = PAGES
 r = after("--config", "tr.toml")
+check("#1892 a traces-only config sends logs.enabled FALSE and invocation_logs false (live: the master switch alone turned the logs on)", state["bodies"].get("-/w1892tr", {}).get("observability", {}).get("logs") == {"enabled": False, "invocation_logs": False})
 check("#1892 traces: the one PATCH turns them on with the redaction, read back", r.returncode == 0 and state["settings"][PT].get("traces", {}).get("enabled") is True and state["settings"][PT].get("redact_query_string") is True)
 state["settings"].pop(PT, None); state["broken_traces"] = True
 r = after("--config", "tr.toml"); state["broken_traces"] = False
 check("#1892 traces that do not read back on: exit 3 and the logs read back OFF", r.returncode == 3 and state["settings"][PT].get("enabled") is False)
+# #1892 review 2: the off fallback sends an explicit OFF (master, logs AND traces) and the read-back checks the sub-keys.
+state["settings"]["/workers/scripts/wp-offx/settings"] = {"enabled": True, "logs": {"enabled": True}, "traces": {"enabled": True}}; state["broken"] = True
+r = run("redact-or-off", "-", "wp-offx"); state["broken"] = False
+sent = state["bodies"].get("-/wp-offx", {}).get("observability", {})
+check("#1892 the off fallback PATCH sends enabled, logs.enabled and traces.enabled all false", r.returncode == 1 and sent.get("enabled") is False and sent.get("logs", {}).get("enabled") is False and sent.get("traces", {}).get("enabled") is False)
+state["settings"]["/workers/scripts/wp-offy/settings"] = {"enabled": True, "logs": {"enabled": True}}; state["broken"] = True; state["sticky"] = True
+r = run("redact-or-off", "-", "wp-offy"); state["broken"] = False; state["sticky"] = False
+check("#1892 an off whose master reads false but whose logs sub-switch reads true is NOT read back off: exit 2 and the hand line", r.returncode == 2 and "turn it off by hand" in r.stderr)
+state["settings"]["/workers/scripts/wp-offz/settings"] = {"enabled": True, "logs": {"enabled": True}}; state["broken"] = True; state["off_null"] = True
+r = run("redact-or-off", "-", "wp-offz"); state["broken"] = False; state["off_null"] = False
+check("#1892 an OFF that reads back as NO observability (null, as the live API answers) is off: exit 1, not 2", r.returncode == 1 and state["settings"]["/workers/scripts/wp-offz/settings"] is None)
 PO = "/workers/scripts/w1892off/settings"
 state["settings"][PO] = dict(on); k = len(state["paths"])
 r = after("--config", "off.toml")
