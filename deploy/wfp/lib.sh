@@ -1835,7 +1835,7 @@ saas_down_guard() {
   if ! tfr shared show -json > "$d/state.json" 2> "$d/show.log"; then
     cat "$d/show.log" >&2; echo "the shared state could not be read: nothing was removed" >&2; rm -rf "$d"; return 2
   fi
-  python3 -I "$WFP/shared_plan.py" down-guard "$d/state.json" "${WFP_SAAS_DOWN:-}" "${ACCOUNT_ID:-}" || rc=$?
+  python3 -I "$WFP/shared_plan.py" down-guard "$d/state.json" "${WFP_SAAS_DOWN:-}" || rc=$?
   rm -rf "$d"
   [ "$rc" = 0 ] || return 2
 }

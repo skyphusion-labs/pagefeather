@@ -198,6 +198,32 @@ refused("values that is not an object", json.dumps({"format_version": "1.0", "va
 refused("two resources with one address (names only, no traceback)", raw_state(BASE + [res("cloudflare_ruleset.dup[0]", Z1), res("cloudflare_ruleset.dup[0]", Z1)]), names=["cloudflare_ruleset.dup[0]"])
 passes("a null values on an allowed resource", raw_state([{"mode": "managed", "address": "cloudflare_workers_kv_namespace.sites", "values": None}]))
 passes("a data source with no address is skipped like any data source", raw_state(BASE + [{"mode": "data", "address": "data.cloudflare_zone.z"}]))
+print("== the account confirm comes from the STATE; the format and root_module are checked")
+ACCB = "acc-b"
+APP_B = [{"mode": "managed", "address": "cloudflare_zero_trust_access_application.wp_admin[0]", "values": {"account_id": ACCB}}]
+refused("an Access app in account B, ACCOUNT_ID is A, the confirm is A (the input is not the source)", raw_state(BASE + APP_B), {"WFP_SAAS_DOWN": ACC},
+        names=["cloudflare_zero_trust_access_application.wp_admin[0]"], want="WFP_SAAS_DOWN=" + ACCB)
+passes("an Access app in account B, the confirm is B (ACCOUNT_ID is A)", raw_state(BASE + APP_B), {"WFP_SAAS_DOWN": ACCB})
+refused("an extra resource that holds neither a zone id nor an account id: refused even with a confirm of the input account",
+        raw_state(BASE + [{"mode": "managed", "address": "cloudflare_future_thing.y", "values": {}}]), {"WFP_SAAS_DOWN": ACC}, names=["cloudflare_future_thing.y"], want="neither a zone id nor an account id")
+refused("an extra resource with null values: refused, no input fallback",
+        raw_state(BASE + [{"mode": "managed", "address": "cloudflare_future_thing.y", "values": None}]), {"WFP_SAAS_DOWN": ACC}, names=["cloudflare_future_thing.y"])
+refused("an extra resource whose account_id is a number is unreadable", raw_state(BASE + [{"mode": "managed", "address": "a.b", "values": {"account_id": 7}}]), {"WFP_SAAS_DOWN": ACC}, want="could not be read")
+refused("two accounts in the state, one named", raw_state(BASE + APP_B + [res("cloudflare_future_thing.x")]), {"WFP_SAAS_DOWN": ACCB}, want=ACC)
+passes("two accounts in the state, both named", raw_state(BASE + APP_B + [res("cloudflare_future_thing.x")]), {"WFP_SAAS_DOWN": ACC + "," + ACCB})
+for label, doc in [("format_version 2.0 with resources under another key", {"format_version": "2.0", "state": {"resources": [{"address": "x.y"}]}, "values": {"other_root": {"resources": [{"mode": "managed", "address": "cloudflare_ruleset.x[0]", "values": {"zone_id": Z1}}]}}}),
+                   ("format_version 2.0 with a normal body", {"format_version": "2.0", "values": {"root_module": {"resources": BASE + SAAS1}}}),
+                   ("format_version a number", {"format_version": 1.0, "values": {"root_module": {"resources": BASE}}}),
+                   ("format_version null", {"format_version": None}), ("format_version empty", {"format_version": ""}),
+                   ("format_version 10.0 (the prefix is 1. with the dot)", {"format_version": "10.0"}), ("format_version 1 (no dot)", {"format_version": "1"})]:
+    refused("state: " + label, json.dumps(doc), want="could not be read")
+    refused("state: " + label + ", a confirm set", json.dumps(doc), {"WFP_SAAS_DOWN": Z1 + "," + ACC}, want="could not be read")
+for rm in ([], 0, False, "", None, "x", 5):
+    doc = {"format_version": "1.0", "values": {"root_module": rm}}
+    refused("root_module is %r" % (rm,), json.dumps(doc), want="could not be read")
+passes("a missing values key is an empty state (terraform 1.17 prints only format_version)", json.dumps({"format_version": "1.0"}))
+passes("format_version 1.2 and a normal body", json.dumps({"format_version": "1.2", "values": {"root_module": {"resources": BASE}}}))
+passes("values with no root_module key", json.dumps({"format_version": "1.0", "values": {}}))
 # the control: the same harness DOES see a site removal and a destroy attempt when the guard lets the run through
 rc, out, tf, h = run(state(BASE), sites="one", kill_on="site one")
 ok("control: with a passing state and SITES=one the counters DO see work after the guard (terraform %s, API %d)" % (tf, len(h)),
