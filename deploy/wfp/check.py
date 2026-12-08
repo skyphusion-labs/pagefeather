@@ -21,11 +21,12 @@ cache probe stay on workers.dev, which is where they are deployed.
    (the control): two reads with the same "made" were cached. The verdict is
    yes, no, or inconclusive when the control was not cached
 
-Prints one JSON object (no secret in it), writes it to
-deploy/wfp/results/day1-<time>.json, and exits 1 if check 1, 2 or 3 fails.
+Prints one JSON object (no secret in it), writes it to a private temp file (the path is the last
+line; RESULTS_DIR=<dir> keeps it in that directory as day1-<time>.json instead, #1933: a file under
+deploy/wfp/results would leave the clone dirty), and exits 1 if check 1, 2 or 3 fails.
 Check 4 is a measurement, not a pass or fail.
 """
-import http.cookiejar, json, os, random, re, sys, time, urllib.error, urllib.parse, urllib.request
+import http.cookiejar, json, os, random, re, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 ACC, SUB = os.environ.get("CLOUDFLARE_ACCOUNT_ID", ""), os.environ.get("SUB", "")
 TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "")
@@ -224,9 +225,17 @@ def main():
         out["workers_cache_probe"] = {"control": ctl, "namespace": nsr, "verdict": verdict}
 
     out["failed"] = bad
-    os.makedirs(os.path.join(os.path.dirname(os.path.abspath(__file__)), "results"), exist_ok=True)
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "day1-%s.json" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
-    json.dump(out, open(p, "w"), indent=1)
+    # #1933: the record stays OUT of the clone by default. A file under deploy/wfp/results is untracked, and site update
+    # refuses a dirty tree. RESULTS_DIR=<dir> keeps it there as day1-<time>.json (deploy/wfp/results for a research record).
+    rdir = os.environ.get("RESULTS_DIR")
+    if rdir:
+        os.makedirs(rdir, exist_ok=True)
+        p = os.path.join(rdir, "day1-%s.json" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+        json.dump(out, open(p, "w"), indent=1)
+    else:
+        fd, p = tempfile.mkstemp(prefix="pf-wfp-day1-", suffix=".json")  # 0600, a name no one else can predict
+        with os.fdopen(fd, "w") as f:
+            json.dump(out, f, indent=1)
     print(json.dumps(out, indent=1))
     print("results: " + p)
     sys.exit(1 if bad else 0)

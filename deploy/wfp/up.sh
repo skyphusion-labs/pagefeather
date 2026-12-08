@@ -9,7 +9,8 @@
 # Options: SITES (default "one two"; SITES=none makes the shared pieces and no site), BUILD=0 (use the b-dosql build that is
 # there), WFP_STATE=r2 (Terraform state in the R2 state bucket; needs
 # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for it), CHECK=0 (skip check.py),
-# CACHE_PROBE=0 (skip the Workers Cache probe).
+# CACHE_PROBE=0 (skip the Workers Cache probe), RESULTS_DIR=<dir> (check.py keeps its record there; the default is a temp file
+# outside the clone, so up.sh leaves the clone clean, #1933).
 # WFP_SAAS_ZONE_ID and WFP_SAAS_FALLBACK (both, or neither): the SaaS home zone and its fallback hostname. Set, the shared
 # stack also makes the */* route, the fallback record and the three WAF rulesets on that zone. Unset (the default), it
 # makes none of them, and the last line says this deploy installed NO WAF (#1889).
