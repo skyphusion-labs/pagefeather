@@ -15,7 +15,7 @@
 #   each table that the container loaded with the seed, then GET /.
 # Uses: ROOT IMP WORK URL SPIKE_TOKEN NAME tf_ready tfi from import.sh.
 
-C1="$ROOT/spikes/c1-woo-container"
+C1="$ROOT/research/c1-woo-container"
 
 # Terraform: tf_ready and tfi from import.sh (deploy/tf-backend.sh), as deploy.sh keeps the state.
 

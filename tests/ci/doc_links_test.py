@@ -118,10 +118,10 @@ case("a path string to a missing file fails, in a code comment", dict(OK, **{"de
 case("a path string in a Markdown code span is checked", dict(OK, **{"README.md": "Read `docs/gone.md`.\n"}), 1,
      has=["README.md:1: path string names a missing file: docs/gone.md"])
 case("a path string relative to the file's own folder passes",
-     dict(OK, **{"spikes/s/README.md": "See `docs/p.md`.\n", "spikes/s/docs/p.md": "# P\n"}), 0)
+     dict(OK, **{"research/s/README.md": "See `docs/p.md`.\n", "research/s/docs/p.md": "# P\n"}), 0)
 case("a stub counts as an existing file for a path string",
      dict(OK, **{"docs/old.md": STUB, "lib.sh": "# docs/old.md\n"}), 0)
-case("a longer path is not read as a docs/ path string", dict(OK, **{"x.txt": "spikes/s/docs/gone.md and ../docs/gone.md\n"}), 0)
+case("a longer path is not read as a docs/ path string", dict(OK, **{"x.txt": "research/s/docs/gone.md and ../docs/gone.md\n"}), 0)
 case("placeholders are not path strings", dict(OK, **{"x.txt": "docs/<name>.md docs/*.md\n"}), 0)
 case("a binary file is skipped", dict(OK, **{"b.bin": b"\0docs/gone.md"}), 0)
 case("an untracked file is not read", dict(OK, **{"README.md": "[a](docs/a.md)\n"}), 0,

@@ -32,7 +32,7 @@ const SOURCES = [
 	['db-snapshot.mjs', '../db-snapshot.mjs'],
 	['wp-cli-access.mjs', '../wp-cli-access.mjs'],
 	['wp-cli-endpoint.mjs', '../wp-cli-endpoint.mjs'],
-	['worker.js', '../../spikes/c1-woo-container/worker.js'],
+	['worker.js', '../../research/c1-woo-container/worker.js'],
 ];
 
 test('no request token is compared with === or !==', () => {

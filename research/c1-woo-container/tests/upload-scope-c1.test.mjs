@@ -1,4 +1,4 @@
-// node --test spikes/c1-woo-container/tests/upload-scope-c1.test.mjs
+// node --test research/c1-woo-container/tests/upload-scope-c1.test.mjs
 // Variant c1 serves GET /wp-content/uploads/<path> from R2 in its own worker.js (serveUpload), not through b2's.
 // It must refuse the folders a stock web server denies, with the SAME rule as b2: one protectedUploadKey, imported
 // from runtime/upload-scope.mjs, so the two variants cannot drift. worker.js imports cloudflare:workers

@@ -4,7 +4,7 @@
 
 > **Retired 2026-11-08 (#214).** This approach worked (12 of 12 store tests, checkout 1.3 to 1.7 s, 18 of 18 plugins), but b-dosql is now proven for WooCommerce including checkout (live on Paid, `tests/woo.py` green after the #208/#209 reliability fix), so the container store path is no longer the recommended or maintained path. Today b-dosql is a light storefront ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A real store uses approach A. A VPS remains an option for a store that outgrows b-dosql. No containers. This document is kept as a measured record, not a recommendation.
 
-Measured 2026-11-04 on Workers Paid. Code: `spikes/c1-woo-container`. Conrad's direction: WooCommerce entirely in the container, the whole environment on Cloudflare.
+Measured 2026-11-04 on Workers Paid. Code: `research/c1-woo-container`. Conrad's direction: WooCommerce entirely in the container, the whole environment on Cloudflare.
 
 ## Why
 
@@ -263,7 +263,7 @@ Issue #45. `QUEUE_RUNNER=local` (the default; `loopback` keeps the old path).
 
 Before this change no WP-Cron event ran on c1 (`DISABLE_WP_CRON`). Now the other events run too: scheduled posts, WooCommerce session clean-up and scheduled sales.
 
-**Updates.** `php/c1-queue.php` also removes WordPress core's update checks (`wp_version_check`, `wp_update_plugins`, `wp_update_themes`, `wp_maybe_auto_update`). They send the site's versions and plugin list to api.wordpress.org, and an update cannot be installed in place: the code is in the image. Updates arrive with a new image: change the pins in `spikes/c1-woo-container/build.sh` (WordPress, WooCommerce, the SQLite driver, the object cache drop-in) and in `tests/plugins/suite.txt`, then run `deploy/deploy.sh`. So "no update check" does not mean "never updated"; it means you update by rebuilding.
+**Updates.** `php/c1-queue.php` also removes WordPress core's update checks (`wp_version_check`, `wp_update_plugins`, `wp_update_themes`, `wp_maybe_auto_update`). They send the site's versions and plugin list to api.wordpress.org, and an update cannot be installed in place: the code is in the image. Updates arrive with a new image: change the pins in `research/c1-woo-container/build.sh` (WordPress, WooCommerce, the SQLite driver, the object cache drop-in) and in `tests/plugins/suite.txt`, then run `deploy/deploy.sh`. So "no update check" does not mean "never updated"; it means you update by rebuilding.
 
 ### Measured
 
@@ -463,7 +463,7 @@ While it hung, every request waited until the client gave up, held its bounded-q
 
 ### Measured
 
-With the real `Store.prototype.fetch` code and a stub container that never answers (limit 1 s): a hung checkout got 504 after 1.02 s with its slot released; a hung `wp-admin` request was not cut; an answered page passed. The test is `spikes/c1-woo-container/tests/timeout-test.mjs` and runs in CI. It has an outer deadline of 15 s: without the timeout it fails with exit 1 after 15 s, and without the `wp-admin` exemption it fails 2 of 3 checks.
+With the real `Store.prototype.fetch` code and a stub container that never answers (limit 1 s): a hung checkout got 504 after 1.02 s with its slot released; a hung `wp-admin` request was not cut; an answered page passed. The test is `research/c1-woo-container/tests/timeout-test.mjs` and runs in CI. It has an outer deadline of 15 s: without the timeout it fails with exit 1 after 15 s, and without the `wp-admin` exemption it fails 2 of 3 checks.
 
 On wp-c1-perf (swap16, `CONTAINER_TIMEOUT_S=10` for a short test), after `sig=STOPPHP`:
 
@@ -532,7 +532,7 @@ That Cloudflare gives the container a socket as stderr is inferred: it is the on
 
 The first start-line readouts (f15fc47) were wrong: they read `/proc/self/fd/N` inside `$( )` and in a subshell with a redirect, so they saw the capture pipe and `/dev/null` and always said "pipe" and "ok" (the lead saw "fd2 pipe" on a socket). Since f7817ee they read `/proc/$$/fd/N`, this shell's own descriptors. So arm 2 (image from f15fc47) and arm 3 (image from f7817ee) ran different image shas with the same server code; only the print lines differ. For arm 2 only the step lines count, not the fd2 or open lines.
 
-Test: `tests/stderr-socket-test.pl` runs in the image (`docker run --rm -v "$PWD/spikes/c1-woo-container/tests:/t" --entrypoint perl <image> /t/stderr-socket-test.pl`). With stdout and stderr on a socketpair, `c1-serve.sh` must still run after 6 s, answer `/_fpm-ping` and exit 0 on SIGTERM. A copy without the two pipe lines must have exited. The fd probe of `entrypoint.sh` must say socket and FAILED on a known socket, and pipe and ok on a known pipe, and the f15fc47 probe must fail that socket check. The test exits 0 only when all of these hold.
+Test: `tests/stderr-socket-test.pl` runs in the image (`docker run --rm -v "$PWD/research/c1-woo-container/tests:/t" --entrypoint perl <image> /t/stderr-socket-test.pl`). With stdout and stderr on a socketpair, `c1-serve.sh` must still run after 6 s, answer `/_fpm-ping` and exit 0 on SIGTERM. A copy without the two pipe lines must have exited. The fd probe of `entrypoint.sh` must say socket and FAILED on a known socket, and pipe and ok on a known pipe, and the f15fc47 probe must fail that socket check. The test exits 0 only when all of these hold.
 
 **The boot log (2026-11-06).** The second arm 2 deploy did not answer at all: every request, a static file too, waited until the 60 s container timeout. Workers Logs had the Worker's lines and none from the container (observability on, 0 container events), so the container's stdout and stderr cannot be read there. `container/bootlog.sh` writes the start steps, the stderr and stdout lines of PHP-FPM and nginx (relayed by `c1-serve.sh`), and snapshots after 5, 20 and 60 s (processes with state and uid, listening ports, `/ping` and `/_fpm-ping` from inside) to `/tmp/c1-boot.log`, each line with the epoch time. It PUTs the file to the replica bucket as `<REPLICA_PATH>.boot-<start epoch>.log` with the Litestream key: every 10 s for 10 minutes, then every 60 s, and at exit. The object sits beside the replica, not inside its prefix, so Litestream never sees it. The log has no environment dump and no secret.
 
@@ -622,14 +622,14 @@ The container has no mail transport, so before this change every `wp_mail()` ran
 
 With the storefront cache, a shopper can browse cached pages while the container sleeps. Then the first request that needs the container (the cart, add to cart) waits for the cold start: 11 to 22 s, measured as starts after a stop.
 
-**The change** (`spikes/c1-woo-container/warm.js`, off by default):
+**The change** (`research/c1-woo-container/warm.js`, off by default):
 - With `WARM_START=product`, the gateway sees a product view in its cacheable branch, and the page still comes from the edge. It then calls the Store object's `warmStart()` in `ctx.waitUntil`, after the response.
 - The object starts the container through the Container class `start()` (the process, not a WordPress request), only when it does not run. It never goes through `Store.prototype.fetch`, so the bounded queue does not count or shed it.
 - Two rate limits: the object makes no new start within `WARM_GAP_S`, and the gateway isolate asks the object at most once per `WARM_GAP_S`, so a warm site makes no RPC per page view.
 - The container's own idle watchdog (`IDLE_SECONDS`) stops a container that no shopper follows. That is the cost: up to `IDLE_SECONDS` of awake time per warm start.
 - `/_store-info` reports `warm: {mode, starts, skipped_running, skipped_gap, failed, last_ms_ago}`.
 
-**Tested locally:** `spikes/c1-woo-container/tests/warm-test.mjs` (CI) covers the path rule, the two rate limits, the running check, a failed start, and that neither `Store.prototype.fetch` nor `warm.js` warms through `fetch`. A mutation run turned each of 8 guards red.
+**Tested locally:** `research/c1-woo-container/tests/warm-test.mjs` (CI) covers the path rule, the two rate limits, the running check, a failed start, and that neither `Store.prototype.fetch` nor `warm.js` warms through `fetch`. A mutation run turned each of 8 guards red.
 
 **To measure** with `tests/load/warm_start.py` (one arm per deploy; `B=<site> SPIKE_TOKEN=... python3 tests/load/warm_start.py [trials] [think_s]`). **On a fresh c1 site, when Docker is back:** let the container sleep, make one cached product view, then add to cart, with `WARM_START=product` and, as the control, `off`. Read the add-to-cart time, and the awake time from `/_store-info`. Also check whether a cached product view already reaches the container by itself (a Store API or `wc-ajax` request of the theme); then this trigger adds little. What is known (strummer-c1perf, #39, plain HTTP with `load.py` and the probes, which run no JavaScript): an anonymous product page from the edge sets no cookie and sends nothing more by itself. Whether the mini-cart block of twentytwentyfive (or `wc-cart-fragments`, if a theme turns it on) sends a Store API cart request on load is a browser question, not tested. It needs a browser run.
 

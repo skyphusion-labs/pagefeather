@@ -1,4 +1,4 @@
-// node --test spikes/c1-woo-container/tests/operator-headers-c1.test.mjs
+// node --test research/c1-woo-container/tests/operator-headers-c1.test.mjs
 // c1 forwards request headers to its container. b2 strips the operator switches (operator-headers.mjs) unless the
 // spike token is valid; c1 must do the same, with the SAME helper, on every path that reaches the container (#1432).
 // worker.js imports cloudflare:workers, so this reads its source, as the other c1 tests do.

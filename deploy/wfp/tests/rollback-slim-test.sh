@@ -32,7 +32,7 @@ python3 -I -c 'import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2], sym
 WR=$ROOT/deploy/wr
 
 # The app, at the same depth below its root as runtime.
-FA=$T/root/spikes/b2-app; mkdir -p "$FA/build/public/wp-includes" "$FA/build/public/_pf/abc" "$FA/build/wordpress/wp-admin" "$FA/build/cache/src" "$FA/vendor" "$FA/node_modules/fakedep"
+FA=$T/root/apps/b2-app; mkdir -p "$FA/build/public/wp-includes" "$FA/build/public/_pf/abc" "$FA/build/wordpress/wp-admin" "$FA/build/cache/src" "$FA/vendor" "$FA/node_modules/fakedep"
 cat > "$FA/index.js" <<'JS'
 import siteZip from './build/site.zip';
 import opcacheZip from './build/opcache.zip';
@@ -92,7 +92,7 @@ check "  it holds vendor/ and the root sources" "$(printf '%s\n' "$names" | grep
 SAVED=$(mktemp -d "$T/saved.XXXX")
 got=$(save_rollback_tree wp-wfp-s-media ab96cafab127 "$SAVED" 2> "$T/s.log"); check "save_rollback_tree fetches the artifact" "$got:$(grep -c "site's own artifact" "$T/s.log")" "ab96cafab127:1"
 IFS=$'\t' read -r RBROOT RB RBWR <<< "$(rollback_deploy_dir "$SAVED")"
-check "rollback_deploy_dir puts the tree at the app's own path in a mirror, with its own wrangler" "${RB#"$RBROOT"}:${RBWR#"$RBROOT"}" "/spikes/b2-app:/deploy/wr"
+check "rollback_deploy_dir puts the tree at the app's own path in a mirror, with its own wrangler" "${RB#"$RBROOT"}:${RBWR#"$RBROOT"}" "/apps/b2-app:/deploy/wr"
 check "  and the mirror carries obs_settings.py next to its deploy/wr (#1410: deploy/wr re-applies the log redaction)" "$([ -f "$RBROOT/deploy/wfp/obs_settings.py" ] && echo yes || echo no)" "yes"
 check "  node_modules and deploy/tools are real copies, not links" "$([ -d "$RB/node_modules" ] && [ ! -L "$RB/node_modules" ] && [ -d "$RBROOT/deploy/tools/node_modules" ] && [ ! -L "$RBROOT/deploy/tools" ] && echo copies || echo links)" copies
 check "  the mirror is not inside the app's root" "$([[ $RBROOT == "$ROOT"* ]] && echo inside || echo outside)" outside

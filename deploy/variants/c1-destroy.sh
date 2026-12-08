@@ -8,7 +8,7 @@
 #
 # The database replica and the uploads are deleted. Nothing is kept.
 
-C1="$ROOT/spikes/c1-woo-container"
+C1="$ROOT/research/c1-woo-container"
 CONF="$C1/wrangler.deploy.$NAME.toml"
 # Wrangler commands run in deploy/, which has no Wrangler config, so a
 # command can never act on the spike's own wrangler.toml by mistake.

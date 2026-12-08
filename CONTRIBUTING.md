@@ -118,7 +118,7 @@ them as `.mjs`:
 
 ```bash
 cp runtime/index.js /tmp/woc-index.mjs && node --check /tmp/woc-index.mjs
-cp spikes/b1-boot/index.js /tmp/woc-b1.mjs && node --check /tmp/woc-b1.mjs
+cp research/b1-boot/index.js /tmp/woc-b1.mjs && node --check /tmp/woc-b1.mjs
 ```
 
 CI does not deploy, and it does not run `e2e.sh`. If your change affects a

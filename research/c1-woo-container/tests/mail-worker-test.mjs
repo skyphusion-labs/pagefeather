@@ -1,6 +1,6 @@
 // Test of Store.prototype.sendMail in worker.js (issue #104), the real text,
 // against a fake send_email binding (env.EMAIL). Run:
-//   node spikes/c1-woo-container/tests/mail-worker-test.mjs [another worker.js]
+//   node research/c1-woo-container/tests/mail-worker-test.mjs [another worker.js]
 // Exit 0 only when every check passes.
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';

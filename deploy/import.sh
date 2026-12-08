@@ -138,7 +138,7 @@ fi
 # 1. The driver at the ref the build uses, so its _wp_sqlite_* tables match.
 REF=$(sed -n 's/^SQLITE_DI_REF=//p' "$APP/build.sh")
 if [ "$VARIANT" = c1 ]; then
-  C1REF=$(sed -n 's/^SQLITE_DI_REF=//p' "$ROOT/spikes/c1-woo-container/build.sh")
+  C1REF=$(sed -n 's/^SQLITE_DI_REF=//p' "$ROOT/research/c1-woo-container/build.sh")
   [ "$C1REF" = "$REF" ] || { echo "c1 pins SQLITE_DI_REF=$C1REF, b2 pins $REF: the seed must be made with c1's ref" >&2; exit 1; }
 fi
 DRV="$APP/build/cache/sqlite-database-integration"
@@ -233,7 +233,7 @@ media_step() {
 
 # 4. The theme and plugins must be in the build: the import does not add them.
 # This reads the local build (runtime/build, or for c1
-# spikes/c1-woo-container/build), so build what you deployed. With CONTENT (a
+# research/c1-woo-container/build), so build what you deployed. With CONTENT (a
 # wp-content archive), the archive is extracted and the deploy.sh line that
 # builds the theme and plugins in is printed (and kept in WORK/import-line.txt).
 # For c1 the deploy comes after the seed, with that line, so a theme or plugin
@@ -244,7 +244,7 @@ if [ -n "${CONTENT:-}" ]; then
   SRC_CONTENT="$WORK/content/wp-content"
 fi
 BUILD_WC="$APP/build/wordpress/wp-content"
-[ "$VARIANT" != c1 ] || BUILD_WC="$ROOT/spikes/c1-woo-container/build/wordpress/wp-content"
+[ "$VARIANT" != c1 ] || BUILD_WC="$ROOT/research/c1-woo-container/build/wordpress/wp-content"
 VARIANT=$VARIANT python3 - "$WORK/report.json" "$BUILD_WC" "$SRC_CONTENT" "$WORK/import-line.txt" <<'PY'
 import json, os, shlex, sys
 r = json.load(open(sys.argv[1]))["site"]

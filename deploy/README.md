@@ -45,7 +45,7 @@ export ACCOUNT_ID=...             # an account on Workers Paid
 VARIANT=c1 NAME=my-shop ./deploy/deploy.sh
 ```
 
-Containers are on Workers Paid only. On Workers Free the deploy fails. The code is `spikes/c1-woo-container`; [docs/research/approach-c1.md](../docs/research/approach-c1.md) explains it and has the measurements.
+Containers are on Workers Paid only. On Workers Free the deploy fails. The code is `research/c1-woo-container`; [docs/research/approach-c1.md](../docs/research/approach-c1.md) explains it and has the measurements.
 
 | Part | Made by | Where |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ Containers are on Workers Paid only. On Workers Free the deploy fails. The code 
 | R2 bucket `<name>-media` (uploads) | Terraform | `deploy/terraform/main.tf`. Always made for c1. |
 | R2 key for Litestream: object read and write on `<name>-db` only | Terraform (`cloudflare_account_token`) | `deploy/terraform/c1.tf`. The S3 access key id is the token id; the secret is the SHA-256 of the token value. |
 | Secrets (salt, admin password, ops token) | Terraform (`random_password`) | Terraform state. Sent with `wrangler deploy --secrets-file`, in the same version as the code. |
-| Worker, the container application `<name>-store` and its Durable Object | Wrangler | `spikes/c1-woo-container`, config `wrangler.deploy.<name>.toml` (written by `deploy/variants/c1-config.sh`) |
+| Worker, the container application `<name>-store` and its Durable Object | Wrangler | `research/c1-woo-container`, config `wrangler.deploy.<name>.toml` (written by `deploy/variants/c1-config.sh`) |
 | WordPress and WooCommerce install | The first container | `php/install.php`, when the replica bucket is empty |
 
 There is no D1 database for c1. WordPress uses SQLite on the container disk, and Litestream copies every change to `<name>-db` (1 s interval). The container has no key for the media bucket: the Worker serves and writes uploads through its R2 binding.
@@ -61,7 +61,7 @@ There is no D1 database for c1. WordPress uses SQLite on the container disk, and
 What `deploy.sh` does for c1 (`deploy/variants/c1.sh`):
 
 1. Terraform: the buckets, the Litestream key and the secrets.
-2. Build the image tree (`spikes/c1-woo-container/build.sh`).
+2. Build the image tree (`research/c1-woo-container/build.sh`).
 3. Write the Wrangler config from the Terraform outputs. `PUBLIC_HOST` is `<name>.<subdomain>.workers.dev`; the script reads the subdomain from the API before the deploy, because WordPress uses it as its address.
 4. `wrangler deploy --secrets-file ... --containers-rollout immediate`. Wrangler builds the image with Docker, so Docker must run on the machine.
 5. Wait for the container rollout of the deploy to complete (issue #106): the containers API, application `<NAME>-store`, the newest rollout whose `target_version` is the application's `version`, until its `status` is `completed`. The application's version moves only when a rollout completes (issue #126, measured on `wp-c1-w92b`: version 2 for about 6 minutes while "2 -> 3" ran). So when a rollout starts FROM that version (`current_version` is the version, `target_version` above it), the deploy follows the newest such rollout. A `reverted` rollout, a `replaced` one with no rollout from its version for `ROLLOUT_REPLACED_POLLS` reads, or none completed in `ROLLOUT_TIMEOUT`, fails the deploy. The version comes from `GET .../applications/<id>` on each read (the list answer is stale), and a new application at version 1 with no rollout at all counts as placed. If the API cannot be read 3 times in a row, it waits a fixed `ROLLOUT_WAIT` instead and says so. Then stop the container once (`POST /_store-stop`). A container that starts before the rollout ends runs the old image; the next request starts one from the new image. On a new site there is no container yet, and the stop does nothing.

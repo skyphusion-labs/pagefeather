@@ -1,7 +1,7 @@
 #!/bin/bash
 # Test of the warm-up (issue #92): container/warm.php and its nginx server on
 # 127.0.0.1:8081. Runs INSIDE the c1 image, as root, with no Litestream:
-#   docker run --rm -v "$PWD/spikes/c1-woo-container/tests:/t" \
+#   docker run --rm -v "$PWD/research/c1-woo-container/tests:/t" \
 #     --entrypoint bash <image> /t/warm-image-test.sh
 # It installs WordPress and WooCommerce on an empty /data (install.php) and
 # keeps a copy of that database (pristine). Every case starts new servers

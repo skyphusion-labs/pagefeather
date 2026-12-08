@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Gate for SQL transactions through $wpdb (issue #60).
 
-Usage: B=<site> ADMIN_PASSWORD=... [ECHO=<echo base>] python3 tests/tx/tx_check.py
-The site's build must hold tests/tx/test-tx-route.php as an mu-plugin (test-only;
+Usage: B=<site> ADMIN_PASSWORD=... [ECHO=<echo base>] python3 research/tx/tx_check.py
+The site's build must hold research/tx/test-tx-route.php as an mu-plugin (test-only;
 the gate script copies it into the built tree). ECHO (an httpbin-like server,
-tests/http/echo.py locally) is for the fetch case; without it, that case is skipped.
+research/http/echo.py locally) is for the fetch case; without it, that case is skipped.
 
 Checks (PASS or FAIL; exit 1 on any FAIL):
   inside        the transaction sees its own insert

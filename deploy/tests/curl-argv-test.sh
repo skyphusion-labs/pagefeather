@@ -3,7 +3,7 @@
 # (-K <(printf ...)), never as -H on the command line, where every user of the host can read
 # them in the process list while curl runs. This fails on a -H carrying either value in the
 # deploy and test scripts, and proves the -K form delivers the headers without exposing them.
-# This file holds the -H form on purpose (a control), so it is not scanned. spikes/ and runtime/ (the engine, formerly spikes/b2-wordpress) are local wrangler dev against localhost with a published default token and are out of scope.
+# This file holds the -H form on purpose (a control), so it is not scanned. research/ (formerly spikes/) and runtime/ (the engine, formerly spikes/b2-wordpress) are local wrangler dev against localhost with a published default token and are out of scope.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"

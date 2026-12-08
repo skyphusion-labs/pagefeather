@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Gate for outbound HTTP from PHP (php/http-bridge.php, issue #26).
 
-Usage: B=<site> ADMIN_PASSWORD=... ECHO=<echo base> python3 tests/http/http_bridge_check.py
-The site's build must hold tests/http/test-http-route.php as an mu-plugin (a
+Usage: B=<site> ADMIN_PASSWORD=... ECHO=<echo base> python3 research/http/http_bridge_check.py
+The site's build must hold research/http/test-http-route.php as an mu-plugin (a
 test-only route; the gate script copies it into the built tree). ECHO is an
-httpbin-like server: tests/http/echo.py locally (default http://127.0.0.1:8811),
+httpbin-like server: research/http/echo.py locally (default http://127.0.0.1:8811),
 or https://httpbin.org on a deploy. EXTERNAL=1 adds the checks of issue #26
 against the real internet; AKISMET=1 the Akismet one (Akismet must be in the build).
 

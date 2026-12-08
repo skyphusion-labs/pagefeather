@@ -2,7 +2,7 @@
 // Test of php/c1-mail.php (issue #104): the wp_mail() mapping and the loud
 // failure, with the few WordPress functions it uses stubbed and a fake
 // skyphusion_worker_call() that records the payload and returns a set reply.
-// Run: php spikes/c1-woo-container/tests/mail-test.php [another c1-mail.php]
+// Run: php research/c1-woo-container/tests/mail-test.php [another c1-mail.php]
 // Exit 0 only when every check passes.
 // The log path: a temporary file, unless one is given (check 9's child gives
 // one that cannot be written).

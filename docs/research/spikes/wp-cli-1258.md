@@ -8,7 +8,7 @@ Short answer: the real phar entry does not run. `PHP_SAPI` is `wasm`, and WP-CLI
 
 ## What was run
 
-Harness: `spikes/wp-cli-1258/run.sh` (`python3 measure.py`). It does not edit product code. It puts `runner.php` and the phar into the local `build/site.zip` for the run, then restores the zip.
+Harness: `research/wp-cli-1258/run.sh` (`python3 measure.py`). It does not edit product code. It puts `runner.php` and the phar into the local `build/site.zip` for the run, then restores the zip.
 
 Phar:
 
@@ -34,7 +34,7 @@ A request for `/pf-wpcli-1258.php` is a normal PHP file in the document root. `P
 
 ## Engine probe (no site database)
 
-`node spikes/wp-cli-1258/probe-engine.mjs` boots `vendor/php_8_3.wasm` with the same loader the worker uses. There is no WordPress database. Numbers below are from `out/engine.json` after that run.
+`node research/wp-cli-1258/probe-engine.mjs` boots `vendor/php_8_3.wasm` with the same loader the worker uses. There is no WordPress database. Numbers below are from `out/engine.json` after that run.
 
 The wasm exports `wasm_set_sapi_name`, `wasm_add_cli_arg`, `run_cli`, `wasm_sapi_handle_request`, and `php_wasm_init`. `engine/expect/lean.json` says the SAPI name is `wasm`. `prepare.sh` rewrites OPcache's SAPI list entry `frankenphp` to `wasm`, so OPcache runs.
 
