@@ -39,6 +39,12 @@ if [ -z "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
 fi
 export ACCOUNT_ID
 . "$(dirname "$0")/lib.sh"
+# #1749 (TM-FR1208-ERNST 7): the PlanetScale service token leaves the environment at once, so terraform, wrangler, node and
+# python never see it; ps_run (ps-db.sh) puts it into the environment of one pscale call only.
+_PS_SVC_TOKEN=${PLANETSCALE_SERVICE_TOKEN:-}; _PS_SVC_ID=${PLANETSCALE_SERVICE_TOKEN_ID:-}
+unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
+# shellcheck source=ps-db.sh
+. "$WFP/ps-db.sh"
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 cmd=${1:-}; s=${2:-}
@@ -573,6 +579,17 @@ footprint_unreadable_refuse() {
   printf '%s\n' "$u" | sed 's/^/  /' >&2
   return 2
 }
+# #1749: record the PlanetScale organization and database onboard made, in the site's bucket (next to its settings record),
+# when the onboard file named them and the adopted Hyperdrive config really is on that database. Best effort: with no
+# record the remove keeps the database and says so.
+ps_record_put() { # ps_record_put <site>
+  [ -n "${ADOPT_PS_ORG:-}" ] && [ -n "${ADOPT_PS_DB:-}" ] || return 0
+  case "${MYSQL_HOST:-}" in *"$PS_HOST_SUFFIX") ;; *) echo "site $1: the PlanetScale database is not recorded (the config host is not a PlanetScale host); a remove keeps it" >&2; return 0 ;; esac
+  [ "${MYSQL_DATABASE:-}" = "$ADOPT_PS_DB" ] || { echo "site $1: the PlanetScale database is not recorded (the config uses another database than the onboard file names); a remove keeps it" >&2; return 0; }
+  python3 -I "$WFP/ps_record.py" put "$(media_bucket "$1")" "$ADOPT_PS_ORG" "$ADOPT_PS_DB" >/dev/null 2>&1 \
+    && echo "  PlanetScale database $ADOPT_PS_DB (organization $ADOPT_PS_ORG) recorded for a later site remove" \
+    || echo "site $1: the PlanetScale database could not be recorded; a remove keeps it" >&2
+}
 
 if [ "$cmd" = import ]; then import_one "$s"; exit $?; fi
 if [ "$cmd" = restore ]; then restore_one "$s" "${3:-}"; exit $?; fi
@@ -646,11 +663,12 @@ if [ "$cmd" = add ]; then
     if [ "$SITE_KIND" = a ] && [ "$rc" = 42 ]; then
       # #1545: the grants guard refused the MySQL user. Take every part made so far, read each back gone.
       echo "site $s: removing every part made so far" >&2
-      "$WFP/site" remove "$s" || { echo "site $s: REFUSED, and the remove did not finish: run deploy/wfp/site remove $s" >&2; exit 1; }
+      WFP_NO_DB_DELETE=1 "$WFP/site" remove "$s" || { echo "site $s: REFUSED, and the remove did not finish: run deploy/wfp/site remove $s" >&2; exit 1; }
       echo "site add $s: REFUSED (the MySQL user reaches beyond $MYSQL_DATABASE); every part was removed" >&2
       exit 2
     fi
-    [ "$SITE_KIND" != a ] || echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; exit "$rc"; }
+    [ "$SITE_KIND" != a ] || { ps_record_put "$s" || true; echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; }; exit "$rc"; }
+  ps_record_put "$s"
   fp=$(search_downgrade "$s" "$(site_footprint "$s")")
   footprint_present "$fp" || { echo "site $s: not every part is there after the add:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
   # #1794: the settings this add rendered are recorded FIRST. Every step below can stop the add under set -e (the bindings
@@ -711,6 +729,13 @@ else
   # #1785 (TM-FR1208-ERNST 18): site.sh down marks this file when it went on past a search index it could not read.
   SEARCH_UNCHECKED_FILE=$(mktemp); export SEARCH_UNCHECKED_FILE; : > "$SEARCH_UNCHECKED_FILE"
   trap 'rm -f "$SEARCH_UNCHECKED_FILE"' EXIT
+  # #1749: a kind a site's PlanetScale database is dealt with HERE, the remove door, after the user Worker is gone and before the
+  # Hyperdrive config and the workspace (the record) are removed, so a remove that stops asks again on the next run.
+  if has_ws "$s" && [ "${REC_KIND:-}" = a ]; then
+    DOWN_STOP_BEFORE_HD=1 "$WFP/site.sh" down "$s"
+    if [ "${WFP_NO_DB_DELETE:-0}" = 1 ]; then dbmode=keep; else dbmode=delete; fi
+    ps_remove_database "$s" "$dbmode" || { echo "site $s: stopped before the Hyperdrive config and the workspace were removed; run deploy/wfp/site remove $s again" >&2; exit 1; }
+  fi
   "$WFP/site.sh" down "$s"
   fp=$(site_footprint "$s")
   unchecked=0

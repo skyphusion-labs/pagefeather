@@ -5,7 +5,8 @@
     adopt_env.py             no file: the id is HYPERDRIVE_ID in the environment
 
 deploy/onboard writes the file (`--out`): HYPERDRIVE_ID=<32 hex>, SQL_MODE=<names>, PROVIDER=<name>, and for planetscale
-PLACEMENT=<cloud:region> (psi1205, #1745: derived from the PlanetScale region). It holds no
+PLACEMENT=<cloud:region> (psi1205, #1745: derived from the PlanetScale region), and for a database onboard MADE
+(#1749) PS_ORG, PS_DATABASE and MADE_BY=onboard. It holds no
 secret (the database login goes to Hyperdrive inside onboard and is on no disk). Rules, each a refusal (exit 2):
   - the file is a regular file (a symlink is refused), owned by the caller, with no group or other permission bits
     (mode 600 or stricter), and at most 4 KiB;
@@ -26,8 +27,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from site_settings import valid_setting  # noqa: E402
 
-KEYS = ("HYPERDRIVE_ID", "SQL_MODE", "PROVIDER", "PLACEMENT")
+KEYS = ("HYPERDRIVE_ID", "SQL_MODE", "PROVIDER", "PLACEMENT", "PS_ORG", "PS_DATABASE", "MADE_BY")
 ID_RE = re.compile(r"[0-9a-f]{32}")
+PS_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 PLACEMENT_RE = re.compile(r"(?:(?:aws|gcp|azure):[a-z0-9-]{2,40}|host|smart)")
 
 
@@ -93,8 +95,14 @@ def main(argv):
         fail("PROVIDER is not in the fixed set; refused")
     if "PLACEMENT" in rec and not PLACEMENT_RE.fullmatch(rec["PLACEMENT"]):
         fail("PLACEMENT is not <aws|gcp|azure>:<region>, host or smart; refused")
+    # #1749: the PlanetScale record (the organization and database onboard made): all three or none, each checked here.
+    ps = [k for k in ("PS_ORG", "PS_DATABASE", "MADE_BY") if k in rec]
+    if ps and len(ps) != 3:
+        fail("PS_ORG, PS_DATABASE and MADE_BY go together; refused")
+    if ps and (not PS_NAME_RE.fullmatch(rec["PS_ORG"]) or not PS_NAME_RE.fullmatch(rec["PS_DATABASE"]) or rec["MADE_BY"] != "onboard"):
+        fail("PS_ORG and PS_DATABASE must be plain names and MADE_BY must be onboard; refused")
     print("HYPERDRIVE_ID %s" % hid)
-    for k in ("SQL_MODE", "PROVIDER", "PLACEMENT"):
+    for k in ("SQL_MODE", "PROVIDER", "PLACEMENT", "PS_ORG", "PS_DATABASE", "MADE_BY"):
         if k in rec:
             print("%s %s" % (k, rec[k]))
     return 0

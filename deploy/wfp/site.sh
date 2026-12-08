@@ -188,6 +188,11 @@ elif [ "$cmd" = down ]; then
   log "site $s: search index (after the user Worker that binds it)"
   remove_search_index "$s" || exit 1
 
+  # #1749: deploy/wfp/site remove deletes the site's PlanetScale database between this point (the user Worker is gone) and the
+  # Hyperdrive config and workspace below, so it asks for a stop here and runs this down again for the rest. Every other
+  # caller (down.sh, isolation.sh, site add) leaves it unset and reaches no database.
+  [ "${DOWN_STOP_BEFORE_HD:-0}" != 1 ] || { log "site $s: stopped before the Hyperdrive config, as asked; the caller runs the rest"; exit 0; }
+
   # #1319: the Hyperdrive config wp-wfp-<name>, after the user Worker that binds it, on EVERY down: by its name, so a
   # config left by a failed kind a add (no workspace, no recorded kind) goes too, and (#1721) by the id the workspace
   # records, which is the only place an ADOPTED config's id is kept. So it goes BEFORE the workspace: were the delete to

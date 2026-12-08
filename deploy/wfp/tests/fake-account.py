@@ -73,6 +73,16 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == "/hyperdrive/configs":
             r = [{"id": v["hyperdrive"], "name": "wp-wfp-" + n} for n, v in sites.items() if v.get("hyperdrive")]
             return self.send(200, {"success": True, "result": r, "result_info": {"page": 1, "per_page": 100, "count": len(r), "total_count": len(r), "total_pages": 1}})
+        if p.startswith("/hyperdrive/configs/"):
+            # #1749: one config with its origin (no password), from a site's "hyperdrive" id and "hd_origin"; "hd_status" forces an answer.
+            cid = p.rsplit("/", 1)[1]
+            for n, v in sites.items():
+                if v.get("hyperdrive") == cid:
+                    if v.get("hd_status"):
+                        return self.send(v["hd_status"], {"success": False})
+                    return self.send(200, {"success": True, "result": {"id": cid, "name": "wp-wfp-" + n, "caching": {"disabled": True},
+                                                                          "origin": dict({"scheme": "mysql", "port": 3306}, **v.get("hd_origin", {}))}})
+            return self.send(404, {"success": False})
         if p == "/storage/kv/namespaces":
             r = [{"id": v["ockv"], "title": "wp-wfp-%s-oc" % n} for n, v in sites.items() if v.get("ockv")]
             return self.send(200, {"success": True, "result": r})

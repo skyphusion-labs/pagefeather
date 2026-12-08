@@ -260,7 +260,7 @@ await ok('--out writes HYPERDRIVE_ID, SQL_MODE and PROVIDER, mode 600, and no se
   try { io = psIo(f); r = await onboard('planetscale', io); } finally { process.umask(old); }
   const text = await readFile(f, 'utf8'); const st = await stat(f);
   await rm(dir, { recursive: true, force: true });
-  return text === `HYPERDRIVE_ID=${HEXID}\nSQL_MODE=${WP_SQL_MODE}\nPROVIDER=planetscale\nPLACEMENT=aws:us-west-2\n` && (st.mode & 0o777) === 0o600
+  return text === `HYPERDRIVE_ID=${HEXID}\nSQL_MODE=${WP_SQL_MODE}\nPROVIDER=planetscale\nPLACEMENT=aws:us-west-2\nPS_ORG=o\nPS_DATABASE=d\nMADE_BY=onboard\n` && (st.mode & 0o777) === 0o600
     && !text.includes('psSecretPW') && noSecret(io, r, 'psSecretPW');
 });
 await ok('--out refuses an existing file and leaves it as it was (exclusive create)', async () => {
@@ -440,12 +440,19 @@ await ok('--out carries PLACEMENT (derived from the region) next to HYPERDRIVE_I
   const r = await onboard('planetscale', io);
   const text = await readFile(f, 'utf8');
   await rm(dir, { recursive: true, force: true });
-  return text === `HYPERDRIVE_ID=${HEXID}\nSQL_MODE=${WP_SQL_MODE}\nPROVIDER=planetscale\nPLACEMENT=aws:us-east-1\n` && r.placement === 'aws:us-east-1';
+  return text === `HYPERDRIVE_ID=${HEXID}\nSQL_MODE=${WP_SQL_MODE}\nPROVIDER=planetscale\nPLACEMENT=aws:us-east-1\nPS_ORG=solo-org\nPS_DATABASE=my-store\nMADE_BY=onboard\n` && r.placement === 'aws:us-east-1';
 });
 await ok('contractFile: PLACEMENT is checked at the write (a newline or a shell word is refused); absent when none is given', () => {
   const base = { hyperdrive_id: HEXID, sql_mode: WP_SQL_MODE, provider: 'planetscale' };
   return !contractFile(base).includes('PLACEMENT') && contractFile({ ...base, placement: 'gcp:us-central1' }).endsWith('PLACEMENT=gcp:us-central1\n')
     && throws(() => contractFile({ ...base, placement: 'aws:us-east-1\nEVIL=1' })) && throws(() => contractFile({ ...base, placement: '$(id)' })) && throws(() => contractFile({ ...base, placement: '' }));
+});
+await ok('contractFile (#1749): PS_ORG, PS_DATABASE and MADE_BY=onboard ride along for a database onboard made, each checked at the write; absent for any other provider', () => {
+  const base = { hyperdrive_id: HEXID, sql_mode: WP_SQL_MODE, provider: 'planetscale' };
+  return !contractFile(base).includes('MADE_BY') && !contractFile({ ...base, provider: 'azure' }).includes('PS_ORG')
+    && contractFile({ ...base, ps_org: 'my-org', ps_database: 'db_1' }).endsWith('PS_ORG=my-org\nPS_DATABASE=db_1\nMADE_BY=onboard\n')
+    && throws(() => contractFile({ ...base, ps_org: 'o\nEVIL=1', ps_database: 'd' })) && throws(() => contractFile({ ...base, ps_org: 'o', ps_database: '--force' }))
+    && throws(() => contractFile({ ...base, ps_org: 'o' })) && throws(() => contractFile({ ...base, ps_org: '$(id)', ps_database: 'd' }));
 });
 await ok('dry-run planetscale: shows the derived database name and placement, with no request', async () => {
   const io = makeIo({ env: {}, fetchImpl: fakeFetch(cfHandler), run: fakeRun(() => ({ code: 0 })), dryRun: true, name: 'my-store' });

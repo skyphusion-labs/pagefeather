@@ -18,7 +18,7 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
 - `<provider>`: `planetscale`, `azure`, `vultr`, or `external`. A new site uses `planetscale` (ps1204, #1707). `azure` is legacy: only the pc1202 conformance run still uses it, until #1705.
 - `--name`: the Hyperdrive config name (lower case, digits, hyphens, 1 to 40).
   May also be given as `ONBOARD_NAME`.
-- `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...`, `PROVIDER=...` (and, for `planetscale`, `PLACEMENT=...`) to FILE, for Phase 2
+- `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...`, `PROVIDER=...` (and, for `planetscale`, `PLACEMENT=...`, and `PS_ORG=...`, `PS_DATABASE=...` and `MADE_BY=onboard` for the database it made: `site remove` can then offer to delete it, #1749) to FILE, for Phase 2
   (`deploy/wfp/site add`, `ONBOARD_ENV=FILE`) to READ. May also be given as `ONBOARD_OUT`. The file holds
   no secret. It is made with exclusive create (an existing file, a symlink or a path that is not a regular file is
   refused) and mode 600 from the first byte, and each value is checked as it is written. Phase 2 PARSES it
