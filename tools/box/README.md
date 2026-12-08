@@ -17,7 +17,7 @@ export BOX_R2_KEY_ID=...  BOX_R2_SECRET=...      # an R2 S3 key for the results 
 export BOX_OUTPUTS="result.json run.log"          # files the job writes to /root/out/ (each gets a presigned PUT)
 python3 -I tools/box/box.py create  <run> job.sh --creds   # BOX_CREDS_FILE=creds.env also checks its values against the user-data
 python3 -I tools/box/box.py release <run> creds.env        # exit 0 only when the box read them AND the object is 404
-python3 -I tools/box/box.py status  <run>                  # started / creds-read / done / FAILED
+python3 -I tools/box/box.py status  <run>                  # started / build-done / creds-read / wants-creds2 / creds2-read / done / FAILED
 python3 -I tools/box/box.py fetch   <run> <out-dir>
 python3 -I tools/box/box.py destroy <run>                  # exit 0 only when both read back gone
 ```
@@ -48,6 +48,37 @@ python3 -I tools/box/box.py create <run> <post-creds-job.sh> --creds-late --untr
 
 Limits, stated: the wall is iptables owner-match plus file modes, checked from pfjob's side on the box; the tests run the user-data under bash with stubs (curl, runuser, useradd, iptables, pkill, pgrep, timeout), so they prove the shell logic and the order, not cloud-init, a real iptables, the metadata service or R2. The first real run is the proof of the wall. Code that already runs as root before the wall (prep) is trusted by choice.
 
+## `create --creds2`: a second one-shot release, at the step the job chooses (#1972, TM-FR1208-BOX)
+
+A job that must hold a more powerful credential for one late step (the clean-room proof deletes its own database) gets it only when it asks:
+
+```
+python3 -I tools/box/box.py create <run> <job.sh> --creds-late --untrusted <build.sh> --prep <prep.sh> --creds2   # needs --creds-late
+python3 -I tools/box/box.py release  <run> creds.env       # as before, after build-done
+python3 -I tools/box/box.py release2 <run> creds2.env      # by hand, only once `status` shows wants-creds2
+```
+
+- **The job calls `/root/need-creds2` once.** It refuses a second call, and refuses at once past the deadline. It writes `wants-creds2`, polls the creds2 GET (every 15 s, at most 60 min, never past the deadline), checks the key names of what arrived against the FIXED list `PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN` (a refusal names a line number, never a value), places `/root/creds2.env` through a `.part` file (mode 600), and writes `creds2-read`. It prints fixed words only (`box.log` ships unscanned). The creds1 file and the creds2 file share no key name.
+- **No url reaches the job.** The three urls are in `/root/creds2.d` (mode 700, files 600), read with `curl -K`: in no argument and no environment of the job. `finish` removes `creds2.env`, its part file and that directory on every exit path. The pfjob wall is unchanged and still runs before any of this; no creds2 file or url is outside `/root`.
+- **The job runs under a limit** (`timeout -k 30`, default 10800 s, `BOX_JOB_TIMEOUT_S` sets it, only with `--creds2`). A job past it ends FAILED with no creds2 poll.
+- **The url life is derived, never 6 days:** build limit + creds poll + job limit + 30 min (23400 s by default; the creds2 poll runs inside the job, so the job limit covers it). The creds2 GET and its two marker PUT urls get that life; `create` refuses a life past 12 h. The box also gets an absolute deadline (the life less a minute) and stops asking when it is past it.
+- **`release2` refuses, and puts nothing, unless** `build-done`, `creds-read` and `wants-creds2` read 200 and `creds2-read`, `FAILED` and `done` read 404 (so a second `release2` refuses), the instance in `ids.json` is read from the Vultr API as `active` and `running`, `destroy` has not run (`destroy` writes a `destroyed` flag in the state dir first), and the file holds exactly the creds2 keys. It puts at the creds2 key only. While it waits it reads `FAILED` and `done` on every poll and stops and deletes at once when either appears. The delete is in a `finally`. It passes only when `creds2-read` is 200 AND the HEAD after is 404. `release` refuses a file that holds a creds2 key, so the wrong file cannot put the delete token on the box for the whole run.
+- **`destroy`** reads the creds2 object, deletes it if it is there, and fails unless it reads 404. Run it even after a failed `release2`.
+- **`BOX_CREDS2_FILE`**: every value is checked against the user-data and the job (`SecretInUserData`), fail closed, as for `BOX_CREDS_FILE`. With the late release the file does not exist at create; `create` then prints a note, as it does for a missing `BOX_CREDS_FILE`.
+- **The token is the lead's.** The lead makes it on the laptop only when `wants-creds2` reads 200, with `--ttl 3600` or less, with database-level access only (`delete_database`, `read_database`, `read_branch` on the one site database; no organization `delete_databases`), and deletes it after `destroy` with a read-back (`service-token list` does not show the id). Root on the box reads the user-data, so root holds the creds2 urls from boot: the late release cuts the time the token is on the box, not who can get it. The size of the token is the main control.
+- **After a failed run** the terraform state is local to the box and dies with it. The site, its Hyperdrive config and its PlanetScale database may still exist: remove them by name from the laptop (`deploy/wfp/site remove <site>`, with `pscale database delete` and `pscale database show` as in onboarding.md) before the next run.
+- Limits, stated: the stubs prove the order and the shell logic, not cloud-init, R2 or a real curl; the first real run is the proof.
+
+## The run-3 job (`tools/box/jobs/fr1208-proof/`, epic #1914)
+
+`prep.sh` (root, no creds), `untrusted.sh` (pfjob) and `job.sh` (root, creds, then creds2) prove the documented fresh-install path on a clean box. Replace `__PF_SHA__` (a 40-hex commit of main; prep and untrusted) and `__SITE__` (the site and database name; job) with `sed`, read the files back, then `create ... --creds-late --creds2 --prep prep.sh --untrusted untrusted.sh` with `BOX_OUTPUTS="out.tgz STOP.txt?"`.
+
+- **Prep** installs only what `start-here.md` and `onboarding.md` name, as they name them (apt packages, NodeSource Node 22, the HashiCorp apt repository, the pscale `.deb`). Root also makes its own clone at `PF_SHA`, runs `npm ci`, `prepare.sh` and `terraform init`, so the job phase fetches nothing. **Untrusted** makes a fresh `git clone` at `PF_SHA` and builds the b-dosql and the approach A bundle; root checks each tarball as data (regular files only, no absolute path, no `..`, no link), unpacks it into its own clone and deploys with `BUILD=0`. No script of pfjob's tree runs as root.
+- **Job steps, in order; the first failure stops it FAILED, with its exact redacted output in `out.tgz`:** onboarding PlanetScale steps; `SITES=none up.sh`; `KIND=a WOO_ACTIVE=1 ONBOARD_ENV=onboard.env site add`; `deploy/doctor --check` right after the add and after 180 s (epoch seconds, UTC); admin login 302, `/wp-admin/` 200 with Dashboard, `plugins.php` shows WooCommerce active, Store API 200, `/shop/` 200; `need_creds2`; `site remove` confirmed by name (`DELETE_DATABASE` is a constant in the job text), then `pscale database show` must read not found; a second `site remove` on the account with no Hyperdrive config (#1939; it runs BEFORE `down.sh`, because after it the remove stops at "no shared pieces"; exit 0 or 2 only, and no crash text); `down.sh`; list read-backs.
+- **`findings.txt`** lists each prerequisite a step needed that the docs do not name (a `command not found` in a step file) and what prep did differently from the docs line.
+- Creds keys: creds1 `CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID PSCALE_ORG PS_CREATE_TOKEN_ID PS_CREATE_TOKEN` (the onboarding token, `create_databases` only); creds2 `PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN`. The job maps them to the `PLANETSCALE_SERVICE_TOKEN*` names the docs use, the creds2 pair only inside the subshell that runs `site remove`.
+- Limits, stated: the box holds the power to delete its own database from the creds step (the automatic grant of the onboarding token), so the true claim is no access to any other database at any time, not no delete access before the remove step. Terraform providers, npm packages and the engine are fetched in prep, by the pagefeather scripts. Not run yet.
+
 ## Limits
 
 - The creds file is in R2 from `release` until the box reads it. That is up to 1 hour if the box is slow to boot, and the box polls every 15 s for at most 60 min. Run `release` only after `create`.
@@ -56,7 +87,7 @@ Limits, stated: the wall is iptables owner-match plus file modes, checked from p
 
 ## Tests
 
-`python3 -I tools/box/tests/box-test.py` (CI job `ci`) runs with no network. It also runs the mutation phase: 14 one-line removals of the gates above, each in a copy of `tools/box`, each proved loaded (the edit occurred once, compiles, hash changed) and each must turn the suite red; an unmutated copy must stay green. It needs bash 4+ (the user-data uses `declare -A`). It checks that the SigV4 presigning reproduces AWS's published example, and that a secret in the job script (plain or base64) is refused. Against the fake S3 (`deploy/wfp/tests/fake-s3.py`), it checks that the handoff passes only on a 404 read-back and **fails when the object is left in place**. Against a fake Vultr API, it checks that `destroy` fails when a firewall is still listed.
+`python3 -I tools/box/tests/box-test.py` (CI job `ci`) runs with no network. It also runs the mutation phase: one-line removals of the gates above (the creds2 gates included), each in a copy of `tools/box`, each proved loaded (the edit occurred once, compiles, hash changed) and each must turn the suite red; an unmutated copy must stay green. It needs bash 4+ (the user-data uses `declare -A`). It checks that the SigV4 presigning reproduces AWS's published example, and that a secret in the job script (plain or base64) is refused. Against the fake S3 (`deploy/wfp/tests/fake-s3.py`), it checks that the handoff passes only on a 404 read-back and **fails when the object is left in place**. Against a fake Vultr API, it checks that `destroy` fails when a firewall is still listed.
 
 ## The conformance job on three tiers (#1680, TM-BL1203)
 
