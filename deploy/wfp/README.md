@@ -85,7 +85,7 @@ A `b-dosql` site needs no Hyperdrive permission: it has no Hyperdrive config, so
 
 With `WFP_CUSTOM_DOMAIN=1` (phase B, CR gated), the site's Custom Domain also needs, on that zone: Workers Routes Edit and DNS Edit. Not measured.
 
-**For `up.sh` and `down.sh` (the shared pieces, `terraform/shared`)**: the dispatch namespace and the site map namespace (Workers Scripts and Workers KV Storage, above), and nothing on any zone. **Only when you set a SaaS zone** (`WFP_SAAS_ZONE_ID`, below), the token also needs, on that zone: Zone WAF Edit (the managed, custom and rate-limit rulesets, `waf.tf`), Workers Routes Edit and DNS Edit (`saas-home.tf`). The managed ruleset and multi-rule rate limits need a Pro or higher zone plan; on Free they answer 403 (the route is made after the three rulesets, so on a Free zone it does not exist then; the DNS record may). With `access_enabled`, Access: Apps and Policies Edit (`access.tf`). These are named from the Terraform resources and are not measured with a scoped token.
+**For `up.sh` and `down.sh` (the shared pieces, `terraform/shared`)**: the dispatch namespace and the site map namespace (Workers Scripts and Workers KV Storage, above), and nothing on any zone. **Only when you set a SaaS zone** (`WFP_SAAS_ZONE_ID`, below), the token also needs, on that zone: Zone WAF Edit (the managed, custom and rate-limit rulesets, `waf.tf`), Workers Routes Edit and DNS Edit (`saas-home.tf`). `up.sh` reads the zone's plan first and asks only for what that plan allows (the table in "The WAF rules by zone plan", below). The managed ruleset and a second rate-limit rule need a Pro or higher zone; a Free zone answers HTTP 400 (not 403) to them, so the Free tier does not ask for them. With `access_enabled`, Access: Apps and Policies Edit (`access.tf`). These are named from the Terraform resources and are not measured with a scoped token.
 
 ## Limits: what edge security this installs (#1889)
 
@@ -96,21 +96,44 @@ The shared stack makes a zone-level WAF only when you name a SaaS home zone: `WF
 - A site on `workers.dev` (phase A) cannot have a zone WAF: `workers.dev` is not your zone. Nothing here protects a phase A site.
 - Phase B on your own zone (`WFP_ZONE_ID`) gets nothing from these rulesets: they go only on the SaaS zone.
 - Without a SaaS zone: no managed WordPress rules, no `wp-login.php` challenge, no `xmlrpc.php` flood block, and no block of the probe paths (`wp-config.php`, `.env`, `/.git/`, PHP under `/wp-content/uploads/`). The dispatcher has none of these rules itself.
-- With a SaaS zone the rate-limit ruleset holds two rules (the Pro limit), and the rulesets cover only what `waf.tf` lists.
+- With a SaaS zone the rate-limit ruleset holds two rules on Pro and up and ONE on Free (each plan's limit), and the rulesets cover only what `waf.tf` lists. A Free zone has no managed WordPress rules.
 
-**`up.sh` checks the SaaS zone first (#1904).** When `WFP_SAAS_ZONE_ID` is set it reads `GET /zones/<id>` before the build and any write, and stops with exit 2, printing both values, unless the answer is HTTP 200, the zone's account is exactly `ACCOUNT_ID`, and `WFP_SAAS_FALLBACK` ends with `.` plus the zone name (the dot is part of the compare, so `evilzone.example` is not inside `zone.example`, and the zone apex itself is refused). A non-200, a body that cannot be read, or no answer is never a skip. `down.sh` does not run it. The token needs Zone Read on that zone.
+**`up.sh` checks the SaaS zone first (#1904).** When `WFP_SAAS_ZONE_ID` is set it reads `GET /zones/<id>` before the build and any write, and stops with exit 2, printing both values, unless the answer is HTTP 200, the zone's account is exactly `ACCOUNT_ID`, and `WFP_SAAS_FALLBACK` ends with `.` plus the zone name (the dot is part of the compare, so `evilzone.example` is not inside `zone.example`, and the zone apex itself is refused). A non-200, a body that cannot be read, or no answer is never a skip. The same read gives the zone's plan (`result.plan.legacy_id`, #1899): `free` is the Free tier, `pro`, `business` and `enterprise` are the Pro tier, and any other value (`lite` is one, not measured) or none is exit 2 before any write, never a guess and never a silent Pro. `down.sh` does not run it. The token needs Zone Read on that zone.
 
 **`up.sh` never deletes on the shared stack.** It plans to a file, reads the plan as JSON, stops with exit 2 and the list of addresses if any resource change holds a delete (a replace does), and applies that same plan file. So running it on a state that holds the SaaS zone resources without `WFP_SAAS_ZONE_ID` and `WFP_SAAS_FALLBACK` is refused, not applied. `down.sh` runs `terraform destroy` on the whole shared stack, so it asks first (#1908). Before it removes any site it reads the shared STATE (`terraform show -json`), not your inputs. If the state holds anything besides the dispatch namespace and the site map (the SaaS route, record and rulesets, the Access resources, any other type), it prints every resource that would go, removes nothing, and exits 2. To remove them on purpose, run it again with `WFP_SAAS_DOWN=<the zone id in the state>` (several zones: all of them, comma separated; when no resource holds a zone id, the account id the state holds for them; resources that hold neither are refused with no way to confirm, remove them by hand). `WFP_SAAS_ZONE_ID` is not the confirm, and `deploy/wfp/reference.env` never sets it. A state that cannot be read stops it with exit 2 before any removal. There is no prompt, so a script or CI never hangs on one. The destroy and the refresh act on the zone recorded in the state, not on the zone named in this run.
 
-## The WAF rules need a Pro zone
+## The WAF rules by zone plan (#1899)
 
-The WAF rules in `terraform/shared/waf.tf` are written for a Pro zone or higher. `up.sh` applies all of them, and it does not read the zone's plan first. On a Free zone, Cloudflare refuses the managed ruleset and the rate-limit rules (HTTP 403), so the step fails. The rules:
+`up.sh` reads the SaaS zone's plan before it writes anything (`GET /zones/<id>`, `plan.legacy_id`, the same read as the check above) and passes the tier to `terraform/shared` (`saas_zone_plan`, `free` or `pro`). It prints the tier and one line for every rule that tier skips, changes or adds. A Pro zone gets the rules it always had.
 
-- **Managed:** the Cloudflare Managed Ruleset, with its WordPress rules on. Not on a Free zone.
+A Free zone answers HTTP **400**, not 403, to what it is not entitled to. Measured 2026-12-08 on a Free zone, on main `8282944`, the shared apply with all three rulesets:
+
+- the managed ruleset: HTTP 400, `'efb7b8c949ac4650a09736fc376e9aee' is not allowed for id because not entitled to execute this managed ruleset`
+- the rate-limit ruleset with 2 rules: HTTP 400, code 50001, `exceeded the maximum number of rules in the phase http_ratelimit: 2 out of 1`
+
+The custom ruleset (2 rules) and the fallback DNS record were made, and the `*/*` route was not, because it waits for all the rulesets (`depends_on`, #1907). That is why the Free tier does not ask for those two.
+
+| Rule | Free | Pro, Business, Enterprise (tier `pro`) |
+| --- | --- | --- |
+| Managed ruleset (Cloudflare Managed, WordPress rules on) | not made (HTTP 400, not entitled) | made |
+| Custom: block probe paths (`wp-config.php`, `/.env`, `/.git/`, PHP in uploads) | made | made |
+| Custom: challenge `/?author=N` on the root | made | made |
+| Custom: block `/xmlrpc.php` | made (new on Free) | not made |
+| Rate limit: `wp-login.php` | one rule: block over 5 requests per IP in 10 s, for 10 s; GET and POST both count | challenge over 5 POSTs per IP in 60 s |
+| Rate limit: `xmlrpc.php` POST flood | not made (Free allows 1 rate-limit rule) | block over 30 POSTs per IP in 60 s, for 600 s |
+| Rulesets Terraform holds | 2 (custom, rate limit) | 3 |
+
+Why the Free rate limit is what it is. Cloudflare's limits for a Free zone (https://developers.cloudflare.com/waf/rate-limiting-rules/#availability, read 2026-12-08): 1 rule; the expression may use only the path and Verified Bot (not the method); counting by IP; a 10 s period and a 10 s mitigation timeout are the only values; no custom counting expression; Free, Pro and Business cannot set a duration on a challenge. So the Free rule counts every request to `/wp-login.php`, the page load as well as the POST, and it blocks for 10 s instead of challenging. A person who loads the page and posts the form makes 2 requests; a login bot makes many each second. The counter keeps `ip.src` and `cf.colo.id`, as the Pro rule does. The values on a Free zone were not applied live when this was written; the Free-zone proof reads them back.
+
+Why the Free `xmlrpc.php` rule is a block and not a limit. Free has one rate-limit rule and it goes to `wp-login.php`. The engine already answers 403 on `/xmlrpc.php` unless a site sets `XMLRPC=on` (`runtime/index.js`), so the edge block changes nothing for a default site. A tenant that turned `XMLRPC=on` for Jetpack or a mobile app loses it on a Free zone; use a Pro zone for that tenant's traffic.
+
+The rules, on a Pro zone or higher:
+
+- **Managed:** the Cloudflare Managed Ruleset, with its WordPress rules on.
 - **Custom:** a block on paths that hold secrets, and a challenge on `/?author=` user lookups.
-- **Rate limit:** a challenge on more than 5 `POST /wp-login.php` per IP in 60 s, and a block on more than 30 `POST /xmlrpc.php` per IP in 60 s. A Pro zone allows only 2 rate-limit rules. A Free zone allows fewer rules and shorter periods.
+- **Rate limit:** a challenge on more than 5 `POST /wp-login.php` per IP in 60 s, and a block on more than 30 `POST /xmlrpc.php` per IP in 60 s. A Pro zone allows only 2 rate-limit rules.
 
-The Worker route waits for all three rulesets (`depends_on`, #1907). On a Free zone the managed ruleset fails first, so the route is never made: the run fails closed, and no traffic is sent to the dispatcher with no WAF in front of it. Use a Pro zone or higher for the SaaS zone today. Support for Free-zone WAF rules will come later: `up.sh` will read the zone's plan, apply the rules that plan allows, and name the rules it skipped (#1899).
+The Worker route waits for every ruleset the tier makes (`depends_on`, #1907), so a refused ruleset still fails closed: no traffic is sent to the dispatcher with no WAF in front of it. The last line of `up.sh` says how many rulesets Terraform holds (3 of 3 on Pro and up, 2 of 2 on Free).
 
 ## The bucket keys (#273)
 

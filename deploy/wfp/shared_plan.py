@@ -12,8 +12,9 @@
       else is in the state and the confirm is missing or wrong, or the other resources hold neither id; every resource that
       would go is printed. Exit 1: the state could not be read, or format_version is not "1.*" (#1908).
   shared_plan.py zone-check <http code> <zone id> <account id> <fallback hostname> < zone.json   the body of GET /zones/<id>.
-      Exit 0: HTTP 200, success true, the zone id and the account id equal, and the fallback ends with "." + the zone name.
-      Exit 2: anything else, never a skip; both values are printed on a mismatch (#1904).
+      Exit 0: HTTP 200, success true, the zone id and the account id equal, the fallback ends with "." + the zone name, and
+      result.plan.legacy_id is a known plan. Prints the tier on stdout (free; pro for pro, business, enterprise, #1899).
+      Exit 2: anything else, never a skip (an unknown or unreadable plan included); both values are printed on a mismatch (#1904).
   shared_plan.py waf-count < outputs.json   the output of `terraform output -json`.
       Prints how many of the three WAF ruleset ids are set (0 to 3).
 """
@@ -24,6 +25,9 @@ import sys
 PLAN_OK = ("no-op", "create", "read", "update")
 # What down.sh may destroy with no confirm: the two resources every deploy owns. Everything else in the state needs it (#1908).
 DOWN_ALLOWED = ("cloudflare_workers_for_platforms_dispatch_namespace.wfp", "cloudflare_workers_kv_namespace.sites")
+# result.plan.legacy_id of GET /zones/<id> -> the WAF tier (#1899). An allow list: anything else, "lite" (not measured) and
+# the empty string included, is refused, never read as Pro.
+PLAN_TIER = {"free": "free", "pro": "pro", "business": "pro", "enterprise": "pro"}
 WAF_OUTPUTS = ("waf_managed_ruleset_id", "waf_custom_ruleset_id", "waf_ratelimit_ruleset_id")
 
 
@@ -162,7 +166,8 @@ def zone_check(code, zone, account, fallback, stream):
         ok = body["success"] is True
         r = body["result"]
         zid, zname, zacct = r["id"], r["name"], r["account"]["id"]
-        if not all(isinstance(x, str) and x for x in (zid, zname, zacct)):
+        plan = r["plan"]["legacy_id"]
+        if not all(isinstance(x, str) and x for x in (zid, zname, zacct, plan)):
             raise TypeError("a field is not a string")
     except (ValueError, KeyError, TypeError) as e:
         return no("GET /zones/%s answered a body that cannot be read (%s)" % (zone, e))
@@ -174,6 +179,11 @@ def zone_check(code, zone, account, fallback, stream):
         return no("the SaaS zone %s (%s) belongs to account %s, not ACCOUNT_ID %s" % (zone, zname, zacct, account))
     if not (fallback and fallback.endswith("." + zname.lower())):
         return no("WFP_SAAS_FALLBACK %r is not inside the SaaS zone %s: it must end with %r" % (fallback, zname, "." + zname.lower()))
+    tier = PLAN_TIER.get(plan)
+    if tier is None:
+        return no("the SaaS zone %s has plan legacy_id %r, which is not one of %s: the WAF tier cannot be chosen, and nothing is guessed"
+                  % (zone, plan, ", ".join(sorted(PLAN_TIER))))
+    print(tier)
     return 0
 
 

@@ -76,8 +76,8 @@ resource "cloudflare_workers_route" "saas_dispatch" {
   pattern = var.saas_route_pattern
   script  = var.saas_dispatcher
   # The WAF rulesets first (#1907): the route is the last thing made, so a zone that refuses a ruleset (a Free zone answers
-  # 403 on the managed and the rate-limit ones) never gets a route that sends traffic to the dispatcher with no WAF. Fail
-  # closed. All three, every instance (count): a reference to the whole resource waits for [0].
+  # HTTP 400 on the managed and the second rate-limit rule; the Free tier asks for neither, #1899) never gets a route that sends traffic to the dispatcher with no WAF. Fail
+  # closed. Every instance (count; the managed one is Pro and up only): a reference to the whole resource waits for [0].
   depends_on = [
     cloudflare_ruleset.waf_managed,
     cloudflare_ruleset.waf_custom,

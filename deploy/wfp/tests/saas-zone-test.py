@@ -235,6 +235,7 @@ else:
         env_sh = '. "%s"; . "%s"; need_account; saas_inputs up || exit 2; env | grep "^TF_VAR_"' % (REFENV, LIB)
         rc, out, err = bash(env_sh)
         tfv = dict(l.split("=", 1) for l in out.splitlines() if l.startswith("TF_VAR_"))
+        tfv["TF_VAR_saas_zone_plan"] = "pro"  # #1899: up.sh sets it from the zone's plan; the reference state holds all three rulesets
         ok("the reference env gives the three TF_VARs (account, zone, fallback)", rc == 0 and set(tfv) >= {"TF_VAR_account_id", "TF_VAR_saas_zone_id", "TF_VAR_saas_fallback_hostname"}, out + err)
         rc, ch, txt = plan_json(d0, tfv)
         ok("B3: the reference state plans (rc 0)", rc == 0 and ch is not None, txt)
@@ -282,7 +283,7 @@ else:
         ok("A4: a zone with no fallback hostname is refused by Terraform too (precondition)", rc != 0 and "saas_fallback_hostname" in txt, txt)
         rc, ch, txt = tfplan({"TF_VAR_saas_fallback_hostname": "Bad Host"})
         ok("A2: a bad fallback hostname is refused by Terraform", rc != 0 and "saas_fallback_hostname" in txt, txt)
-        rc, ch, txt = tfplan({"TF_VAR_saas_zone_id": Z, "TF_VAR_saas_fallback_hostname": F})
+        rc, ch, txt = tfplan({"TF_VAR_saas_zone_id": Z, "TF_VAR_saas_fallback_hostname": F, "TF_VAR_saas_zone_plan": "pro"})
         adds = sorted(c["address"] for c in (ch or []) if c["change"]["actions"] == ["create"])
         ok("A2: a valid pair on a state without them creates the five at [0]", rc == 0 and adds == sorted(o + "[0]" for o in OLD), adds or txt)
 
@@ -326,7 +327,7 @@ else:
                rc == 2 and applies == 0 and "waf_custom[0]" in txt and "never deletes" in txt, (rc, applies, txt))
             rc, applies, planfile, txt = shared_apply(dm, tfv, guard_removed=True)
             ok("#1911 replace arm control: with the guard removed the same drifted run APPLIES (the zero above can go red)", rc == 0 and applies == 1, (rc, applies, txt))
-        rc, applies, planfile, txt = shared_apply(d0, {"TF_VAR_saas_zone_id": REF_SAAS, "TF_VAR_saas_fallback_hostname": REF_FALLBACK})
+        rc, applies, planfile, txt = shared_apply(d0, {"TF_VAR_saas_zone_id": REF_SAAS, "TF_VAR_saas_fallback_hostname": REF_FALLBACK, "TF_VAR_saas_zone_plan": "pro"})
         ok("B1: the same state with the inputs set applies, once, THE PLAN FILE", rc == 0 and applies == 1 and planfile, (rc, applies, planfile, txt))
         write_state(d0, saas=False, account="acc1")
         rc, applies, planfile, txt = shared_apply(d0, {})

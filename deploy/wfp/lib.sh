@@ -90,13 +90,29 @@ saas_inputs() {
 # to the real API); the default base is the account's /client/v4 with the account path cut off, as a zone is not under it.
 # shared_plan.py zone-check judges the answer: not 200, not parsable, success not true, another account, or a hostname that
 # does not end with "." + the zone name is exit 2 with both values printed. Runs before the build and the first write.
+# #1899: the same read gives the zone's plan (plan.legacy_id). free is free; pro, business and enterprise are pro; any other
+# value, or none, is exit 2 (no guess, no silent Pro). The tier is exported as TF_VAR_saas_zone_plan, which terraform/shared
+# uses to choose the WAF rulesets, and saas_tier_notice says what that tier skips. With no SaaS zone, no tier is exported.
 saas_zone_check() {
+  unset TF_VAR_saas_zone_plan
   [ -n "${TF_VAR_saas_zone_id:-}" ] || return 0
-  local out code body zbase=${WFP_API:-https://api.cloudflare.com/client/v4}
+  local out code body tier zbase=${WFP_API:-https://api.cloudflare.com/client/v4}
   zbase=${zbase%/accounts/"$ACCOUNT_ID"}
   out=$(API=$zbase api GET "/zones/$TF_VAR_saas_zone_id") || { echo "REFUSED: the SaaS zone $TF_VAR_saas_zone_id could not be read (no answer from the API). Nothing was changed." >&2; return 2; }
   code=${out##*$'\n'}; body=${out%$'\n'*}
-  printf '%s' "$body" | python3 -I "$WFP/shared_plan.py" zone-check "$code" "$TF_VAR_saas_zone_id" "$ACCOUNT_ID" "${TF_VAR_saas_fallback_hostname:-}" || return 2
+  tier=$(printf '%s' "$body" | python3 -I "$WFP/shared_plan.py" zone-check "$code" "$TF_VAR_saas_zone_id" "$ACCOUNT_ID" "${TF_VAR_saas_fallback_hostname:-}") || return 2
+  case "$tier" in free|pro) export TF_VAR_saas_zone_plan=$tier ;; *) echo "REFUSED: the SaaS zone check gave no known plan tier ([$tier]). Nothing was changed." >&2; return 2 ;; esac
+  saas_tier_notice "$tier"
+}
+# #1899: what the zone's plan tier installs, and every rule it skips, one line each (up.sh prints this before any write).
+saas_tier_notice() {
+  echo "WAF plan tier: $1 (the WAF rules are chosen by the zone's plan, deploy/wfp/README.md)"
+  if [ "$1" = free ]; then
+    echo "  skipped: managed ruleset (Cloudflare Managed Ruleset, WordPress rules): a Free zone is not entitled to it (HTTP 400)"
+    echo "  skipped: rate limit xmlrpc.php POST flood: a Free zone allows 1 rate-limit rule, used for wp-login.php (a 2nd is HTTP 400, error 50001)"
+    echo "  changed: rate limit wp-login.php: one rule, block over 5 requests per IP in 10s for 10s (Free cannot match on method, so GET counts, and allows no challenge or longer period)"
+    echo "  added: custom rule block_xmlrpc: xmlrpc.php is blocked outright on Free in place of the flood limit"
+  fi
 }
 API=${WFP_API:-https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID}
 
@@ -1860,7 +1876,11 @@ saas_summary() {
     return 0
   fi
   if n=$(tfr shared output -json 2>/dev/null | python3 -I "$WFP/shared_plan.py" waf-count); then
-    echo "WAF: SaaS zone $TF_VAR_saas_zone_id: $n of 3 rulesets (managed, custom, rate limit) held by Terraform (see deploy/wfp/README.md, Limits, for what they do not cover)"
+    if [ "${TF_VAR_saas_zone_plan:-}" = free ]; then
+      echo "WAF: SaaS zone $TF_VAR_saas_zone_id (Free plan): $n of 2 rulesets (custom, rate limit) held by Terraform; no managed ruleset on Free (see deploy/wfp/README.md, Limits, for what they do not cover)"
+    else
+      echo "WAF: SaaS zone $TF_VAR_saas_zone_id: $n of 3 rulesets (managed, custom, rate limit) held by Terraform (see deploy/wfp/README.md, Limits, for what they do not cover)"
+    fi
   else
     echo "WAF: SaaS zone $TF_VAR_saas_zone_id: the rulesets Terraform holds could NOT be read"
   fi
