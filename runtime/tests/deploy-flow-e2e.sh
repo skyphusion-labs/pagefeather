@@ -16,24 +16,32 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/deploy-flow.XXXXXX"); export PERSIST_TO=$STAT
 H=$(mktemp "${TMPDIR:-/tmp}/deploy-flow-h.XXXXXX"); A=$(mktemp "${TMPDIR:-/tmp}/deploy-flow-a.XXXXXX")
 trap './run.sh --stop > /dev/null 2>&1; rm -rf "$STATE" "$H" "$A"' EXIT
 DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off PHP_MEMORY_REUSE:off BOOT_GATE:off" ./run.sh _ping > /dev/null || { echo "deploy-flow: wrangler dev did not start"; tail -20 dev.log; exit 1; }
-# The browser installer is refused on the built site while its database is empty, with no token, in each spelling
-# that reached it before the gate (php/wp-config.php). A step 2 POST with complete fields would have made an admin.
+# The browser installer is refused on the built site while its database is empty, with no token. A step 2 POST with
+# complete fields would have made an admin. The canonical spellings reach the install guard in php/wp-config.php: 403.
 G=0
-for u in '/wp-admin/install.php' '/wp-admin/install.php?step=1' '/wp-admin/%69nstall.php' '/wp-admin/install%2Ephp' '/wp-admin%2Finstall.php' '/wp-admin/install.php/x'; do
+for u in '/wp-admin/install.php' '/wp-admin/install.php?step=1'; do
   c=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
   [ "$c" = 403 ] || { echo "deploy-flow: FAIL: GET $u answered $c on an empty database, not 403"; G=1; }
 done
-# A NUL after the name never reaches PHP, so the gate in wp-config.php does not answer it: the path names a PHP file
-# without ending in .php, and php-source-guard.mjs refuses it first with 404. Exactly 404: neither the installer nor
-# the file's source.
-for u in '/wp-admin/install.php%00'; do
-  c=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 "$B$u")
-  [ "$c" = 404 ] || { echo "deploy-flow: FAIL: GET $u answered $c on an empty database, not 404"; G=1; }
+# #1700: the non-canonical spellings of the installer path (an encoded letter or dot, an encoded slash, a trailing
+# segment, a NUL after the name, a doubled slash) are refused by the path layer in index.js (access-gate.mjs
+# adminPathRefusal) BEFORE the install guard and before PHP, with exactly 400. They used to reach the guard (403) or the
+# source guard (404); both are refusals, and the path layer now answers first. None may ever answer 2xx or show the
+# installer: the body is read as well as the status.
+NC_GET=('/wp-admin/%69nstall.php' '/wp-admin/install%2Ephp' '/wp-admin%2Finstall.php' '/wp-admin/install.php/x' '/wp-admin/install.php%00')
+for u in "${NC_GET[@]}"; do
+  c=$(curl -q -s --path-as-is -o "$A" -w '%{http_code}' --max-time 120 "$B$u")
+  [ "$c" = 400 ] || { echo "deploy-flow: FAIL: GET $u answered $c on an empty database, not 400 (the path layer, #1700)"; G=1; }
+  case "$c" in 2??) echo "deploy-flow: FAIL: GET $u answered $c, a 2xx"; G=1 ;; esac
+  grep -qiE 'WordPress.{0,12}Installation|setup-config|install\.php\?step' "$A" && { echo "deploy-flow: FAIL: GET $u shows the installer"; G=1; }
 done
-for u in '/wp-admin/install.php?step=2' '/wp-admin//install.php?step=2'; do
-  c=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 -X POST --data 'weblog_title=t&user_name=stranger&admin_password=a-long-test-password-1&admin_password2=a-long-test-password-1&admin_email=stranger%40example.com&blog_public=0' "$B$u")
-  [ "$c" = 403 ] || { echo "deploy-flow: FAIL: POST $u answered $c on an empty database, not 403"; G=1; }
-done
+c=$(curl -q -s --path-as-is -o /dev/null -w '%{http_code}' --max-time 120 -X POST --data 'weblog_title=t&user_name=stranger&admin_password=a-long-test-password-1&admin_password2=a-long-test-password-1&admin_email=stranger%40example.com&blog_public=0' "$B/wp-admin/install.php?step=2")
+[ "$c" = 403 ] || { echo "deploy-flow: FAIL: POST /wp-admin/install.php?step=2 answered $c on an empty database, not 403"; G=1; }
+u='/wp-admin//install.php?step=2'
+c=$(curl -q -s --path-as-is -o "$A" -w '%{http_code}' --max-time 120 -X POST --data 'weblog_title=t&user_name=stranger&admin_password=a-long-test-password-1&admin_password2=a-long-test-password-1&admin_email=stranger%40example.com&blog_public=0' "$B$u")
+[ "$c" = 400 ] || { echo "deploy-flow: FAIL: POST $u answered $c on an empty database, not 400 (the path layer, #1700)"; G=1; }
+case "$c" in 2??) echo "deploy-flow: FAIL: POST $u answered $c, a 2xx"; G=1 ;; esac
+grep -qiE 'WordPress.{0,12}Installation|already installed|Success' "$A" && { echo "deploy-flow: FAIL: POST $u shows the installer"; G=1; }
 [ "$G" = 0 ] || exit 1
 # The operator's install, right after those refusals, must be the FIRST install: "already" here means a stranger got in.
 curl -q -sf "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" -o "$A" || { echo "deploy-flow: /_install failed"; exit 1; }
