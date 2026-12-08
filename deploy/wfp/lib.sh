@@ -1953,6 +1953,10 @@ shared_settle_moves() {
     fi
   done
 }
+# #1976 B2: is the Worker wp-dispatch this deployment's? Prints why; 0 ours, 1 another deployment's, 2 cannot be told (never delete).
+shared_dispatcher_owner() { # shared_dispatcher_owner <script> <namespace> <kv id>
+  ACCOUNT_ID=$ACCOUNT_ID python3 -I "$WFP/shared_dispatcher.py" owner "$1" "$2" "$3"
+}
 # The last line of up.sh (C1): what edge security this deploy installed. Read from Terraform's outputs, never assumed.
 saas_summary() {
   local n

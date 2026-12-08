@@ -178,5 +178,55 @@ tf(empty, ["init", "-input=false", "-no-color"])
 rc, out, err = lib("shared_state_addrs", empty)
 ok("control: a state with nothing in it is rc 0 and prints nothing (the instrument can say none)", rc == 0 and out == "", (rc, out, err))
 
+print("== 5. Ernst's mutant gaps: the unreadable branch of state-addrs, and a failed state mv")
+PLANPY = os.path.join(WFP, "shared_plan.py")
+
+
+def addrs(py, text):
+    p = subprocess.run([sys.executable, "-I", py, "state-addrs"], input=text, capture_output=True, text=True)
+    return p.returncode, p.stdout
+
+
+for label, text in [("not JSON", "junk"), ("an object with no format_version", "{}"), ("another format_version", '{"format_version":"2.0"}'),
+                    ("values not an object", '{"format_version":"1.0","values":[]}'), ("root_module not an object", '{"format_version":"1.0","values":{"root_module":[]}}'),
+                    ("a resource that is not an object", '{"format_version":"1.0","values":{"root_module":{"resources":[1]}}}')]:
+    rc, out = addrs(PLANPY, text)
+    ok("state-addrs on %s: exit 1 and no address" % label, rc == 1 and out == "", (rc, out))
+rc, out = addrs(PLANPY, '{"format_version":"1.0"}')
+ok("state-addrs on an empty state: exit 0, nothing printed (control)", rc == 0 and out == "", (rc, out))
+# mutant: the unreadable branch returns 0
+mp = os.path.join(T, "plan-mutant.py")
+src = open(PLANPY).read()
+a = '        print("the shared state could not be read (%s)" % e, file=sys.stderr)\n        return 1\n    for a, m, z, ac in res:'
+assert src.count(a) == 1
+open(mp, "w").write(src.replace(a, a.replace("return 1", "return 0"), 1))
+bad = sum(1 for t in ("junk", "{}", '{"format_version":"2.0"}') if addrs(mp, t)[0] != 1)
+ok("mutant: state-addrs unreadable branch returns 0: RED (%d case(s) differ)" % bad, bad > 0)
+
+# settle: a failed `state mv` is exit 2 (not ignored). tfr is a stub that fails any state mv and answers show -json from the real state.
+d2 = fresh("mvfail")
+tf(d2, ["init", "-input=false", "-no-color"])
+write_old_state(d2)
+MVFAIL = ('. "$0"; tfr() { shift; if [ "$1 $2" = "state mv" ]; then echo mv-failed >&2; return 1; fi; terraform -chdir="$D" "$@"; }; ' + 'eval "$1"')
+
+
+def lib_mvfail(script, dd, libpath=LIB):
+    p = subprocess.run(["bash", "-c", MVFAIL, libpath, script], env=dict(ENV, ACCOUNT_ID=ACC, D=dd), capture_output=True, text=True, timeout=120)
+    return p.returncode, p.stdout, p.stderr
+
+
+rc, out, err = lib_mvfail("shared_settle_moves", d2)
+ok("shared_settle_moves with a state mv that fails: exit 2, not ignored", rc == 2, (rc, out, err))
+ls = open(LIB).read()
+b = 'tfr shared state mv "$a" "$a[0]" >/dev/null || return 2'
+assert ls.count(b) == 1
+mlib = os.path.join(WFP, "lib.mutant-%d.sh" % os.getpid())  # beside lib.sh: it finds its own directory
+open(mlib, "w").write(ls.replace(b, 'tfr shared state mv "$a" "$a[0]" >/dev/null || true', 1))
+try:
+    rc, out, err = lib_mvfail("shared_settle_moves", d2, mlib)
+finally:
+    os.remove(mlib)
+ok("mutant: settle ignores a failed state mv: RED (rc %d, want 2)" % rc, rc != 2, (rc, out, err))
+
 print("all passed" if fails == 0 else "%d failed" % fails)
 sys.exit(1 if fails else 0)

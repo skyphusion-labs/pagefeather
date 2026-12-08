@@ -29,10 +29,11 @@ build_dosql() { :; }; log() { echo "== $*"; }
 tfr() { case "$2" in output) echo kv1 ;; destroy) ev "destroy $*" ;; esac; }
 shared_state_addrs() { [ -z "${FAKE_STATE_FAIL:-}" ] || return 1; printf '%s' "${FAKE_STATE:-}"; }
 shared_settle_moves() { ev "settle"; [ -z "${FAKE_STATE_FAIL:-}" ]; }
+shared_dispatcher_owner() { echo "owner-stub"; case "${FAKE_OWNER:-unread}" in ours) return 0 ;; other) return 1 ;; *) return 2 ;; esac; }
 shared_apply() { shift; if [ $# -gt 0 ]; then ev "apply-stage1 $*"; else ev "apply-full-with-route"; fi; }
 subdomain() { echo sub; }; render_outbound() { :; }; render_shared_dispatcher() { :; }
 wrangler_deploy() { shift 2; ev "deploy $*"; }
-purge_budget_present() { echo yes; }; render_purge_budget() { :; }; api_code() { case "$*" in *"/workers/scripts/wp-dispatch"*) if [ -n "${FAKE_DISP:-}" ]; then echo 200; else echo 404; fi ;; *) echo 200 ;; esac; }; api() { :; }
+purge_budget_present() { echo yes; }; render_purge_budget() { :; }; api_code() { case "$*" in *"/workers/scripts/wp-dispatch"*) if [ -n "${FAKE_DISP_CODE:-}" ]; then echo "$FAKE_DISP_CODE"; elif [ -n "${FAKE_DISP:-}" ]; then echo 200; else echo 404; fi ;; *) echo 200 ;; esac; }; api() { :; }
 render_dispatcher() { :; }; render_cacheprobe() { :; }; bindings_args() { :; }
 site_host() { echo "wp-$1.$2.workers.dev"; }
 gone() { ev "gone $1"; }; ns_gone() { :; }
@@ -105,9 +106,22 @@ check_down_state() { # #1976 B1, N1, N2
   ok "down: the moves are settled BEFORE the first site and before any destroy" "$([ "$(before settle 'site down one')$(before settle 'destroy')" = 11 ] && echo 1 || echo 0)"
   rundown "$1" SITES=one FAKE_STATE_FAIL=1
   ok "down, state unreadable (N1): exit 2 and NOTHING ran (no site, no delete, no destroy), not read as no route (rc $RC)" "$([ "$RC" = 2 ] && [ "$(count 'site down')" = 0 ] && [ "$(count destroy)" = 0 ] && [ "$(count 'wr delete')" = 0 ] && echo 1 || echo 0)"
-  rundown "$1" FAKE_STATE= FAKE_DISP=1
-  ok "down rerun after a partial down (N2: no route in the state, wp-dispatch still deployed, phase A): the Worker is deleted and read back gone" \
+  # N2 and B2: the rerun path deletes wp-dispatch only when it is THIS deployment's
+  rundown "$1" FAKE_STATE= FAKE_DISP=1 FAKE_OWNER=ours
+  ok "down rerun after a partial down, phase A, the Worker is bound to this namespace or site map (N2 a): it is deleted and read back gone" \
      "$([ "$RC" = 0 ] && [ "$(before 'wr delete --name wp-dispatch' 'gone shared dispatcher wp-dispatch')" = 1 ] && [ "$(count 'destroy.*-target')" = 0 ] && echo 1 || echo 0)"
+  rundown "$1" FAKE_STATE=$'cloudflare_dns_record.saas_fallback[0]\n' FAKE_DISP=1 FAKE_OWNER=other
+  ok "down rerun, the state still holds SaaS zone resources: it is this deployment's, deleted and read back gone (no owner read needed)" \
+     "$([ "$(before 'wr delete --name wp-dispatch' 'gone shared dispatcher wp-dispatch')" = 1 ] && echo 1 || echo 0)"
+  rundown "$1" FAKE_STATE= FAKE_DISP=1 FAKE_OWNER=other
+  ok "B2: wp-dispatch is bound to ANOTHER namespace (a live SaaS deployment's): it is LEFT, named, never deleted (rc $RC)" \
+     "$([ "$RC" = 0 ] && [ "$(count 'wr delete --name wp-dispatch')" = 0 ] && printf '%s\n' "$OUT" | grep -q 'KEPT: wp-dispatch is another deployment' && echo 1 || echo 0)"
+  rundown "$1" FAKE_STATE= FAKE_DISP=1 FAKE_OWNER=unread
+  ok "B2: its bindings cannot be read: it is LEFT with a line saying why, never deleted" \
+     "$([ "$(count 'wr delete --name wp-dispatch')" = 0 ] && printf '%s\n' "$OUT" | grep -q 'could not be shown to be this deployment' && echo 1 || echo 0)"
+  rundown "$1" FAKE_STATE= FAKE_DISP_CODE=500 FAKE_OWNER=ours
+  ok "B2: GET answers HTTP 500 (not 200): it is LEFT, never read as a reason to delete" \
+     "$([ "$(count 'wr delete --name wp-dispatch')" = 0 ] && printf '%s\n' "$OUT" | grep -q 'answered HTTP 500' && echo 1 || echo 0)"
 }
 
 mkdir -p "$T/real"; setup "$T/real" "$HERE/../up.sh" "$HERE/../down.sh"
@@ -142,7 +156,7 @@ mutant deployed-twice up 's.replace("[ \"$DISPATCHER_DONE\" != 1 ]", "true", 1)'
 # 4: the stage-1 targets widened: the route is made in stage 1 too (no -target at all)
 mutant stage-1-untargeted up 's.replace(" -target=cloudflare_workers_for_platforms_dispatch_namespace.wfp -target=cloudflare_workers_kv_namespace.sites", "", 1)'
 # 5: down never removes the dispatcher for the SaaS home
-mutant down-keeps-dispatcher down 's.replace("[ \"$SAAS_ROUTE\" = 1 ] || [ \"$DISP_CODE\" != 404 ]; then\n  log \"shared dispatcher", "false; then\n  log \"shared dispatcher", 1)'
+mutant down-keeps-dispatcher down 's.replace("if [ \"$DISP_DELETE\" = 1 ]; then\n  log", "if false; then\n  log", 1)'
 # 6: down skips the route-first destroy: the Worker goes while the route still points at it
 mutant down-route-not-first down 's.replace("-target=cloudflare_workers_route.saas_dispatch", "-target=cloudflare_dns_record.saas_fallback", 1)'
 
@@ -153,6 +167,12 @@ mutant down-no-settle down 's.replace("shared_settle_moves || {", "true || {", 1
 # 9: an unreadable state reads as "no route" (N1)
 mutant down-state-fail-reads-none down 's.replace("STATE_ADDRS=$(shared_state_addrs) || { echo \"the shared state could not be read: nothing was removed\" >&2; exit 2; }", "STATE_ADDRS=$(shared_state_addrs) || STATE_ADDRS=", 1).replace("shared_settle_moves || {", "shared_settle_moves || true || {", 1)'
 # 10: a rerun after a partial down leaves the Worker behind (N2)
-mutant down-rerun-leaves-worker down 's.replace(" || [ \"$DISP_CODE\" != 404 ]; then\n  log", "; then\n  log", 1)'
+mutant down-rerun-leaves-worker down 's.replace("0) DISP_DELETE=1; echo", "0) DISP_DELETE=0; echo", 1)'
+# 11 (B2): a Worker bound to ANOTHER namespace is deleted on the rerun path
+mutant down-deletes-other-deployment down 's.replace("1) echo \"  KEPT: $SHARED_DISPATCHER is another", "1) DISP_DELETE=1; echo \"  KEPT: $SHARED_DISPATCHER is another", 1)'
+# 12 (B2): unreadable bindings read as ours
+mutant down-unreadable-as-ours down 's.replace("*) echo \"  KEPT: $SHARED_DISPATCHER could not", "*) DISP_DELETE=1; echo \"  KEPT: $SHARED_DISPATCHER could not", 1)'
+# 13 (B2): a non-200 answer read as a reason to delete
+mutant down-non-200-deletes down 's.replace("elif [ \"$DISP_CODE\" != 404 ]; then\n    echo", "elif [ \"$DISP_CODE\" != 404 ]; then\n    DISP_DELETE=1; echo", 1)'
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]
