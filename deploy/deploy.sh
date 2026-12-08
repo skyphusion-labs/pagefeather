@@ -101,6 +101,18 @@ MEDIA=${MEDIA:-0}
 AI=${AI:-0}
 export WOO_ACTIVE=${WOO_ACTIVE:-0}
 log() { printf '\n== %s\n' "$*"; }
+PF_DATA_PLANE_MADE=0
+# left_behind <exit code>: on a failed exit after the data plane was made, name what is left and the command that removes it.
+left_behind() {
+  [ "$1" != 0 ] && [ "${PF_DATA_PLANE_MADE:-0}" = 1 ] || return 0
+  {
+    echo
+    echo "deploy stopped (exit $1) AFTER Terraform made the data plane for $NAME ($VARIANT): the Terraform state (workspace $NAME) and what it made are still there:"
+    echo "  the D1 database, the Durable Object or Hyperdrive config for this variant, the media bucket (when MEDIA=1) and the secrets; the Worker too if the upload had begun."
+    echo "  Run the deploy again to carry on, or remove all of it:  CLOUDFLARE_API_TOKEN=... ACCOUNT_ID=$ACCOUNT_ID NAME=$NAME ./deploy/destroy.sh"
+  } >&2
+}
+trap 'left_behind $?' EXIT
 case "$VARIANT" in b-do|b-dosql|a|c1) ;; *) echo "VARIANT must be b-do, b-dosql, a or c1"; exit 2 ;; esac
 CODE_ONLY=${CODE_ONLY:-0}
 DRY_RUN=${DRY_RUN:-0}
@@ -301,6 +313,9 @@ media_guard "$TF" "$NAME" "sites/$NAME.tfvars" || exit 2
 # shellcheck source=lib/apply-retry.sh
 . "$ROOT/deploy/lib/apply-retry.sh"
 apply_with_retry "$TF" "sites/$NAME.tfvars" "$TF/sites/$NAME.apply.log" || exit 1
+# #1883: from here Terraform has made the data plane. A stop after this point (a build or an upload that fails) leaves it
+# behind, so the exit trap says what is left and how to remove it. It is cleared on the success path.
+PF_DATA_PLANE_MADE=1
 BUCKET=$(out media_bucket)
 else
   log "code only: no Terraform for $NAME; media bucket ${MEDIA_BUCKET:-none}"
@@ -368,7 +383,7 @@ else
     LP=$(openssl rand -hex 16); C="deploy-prime-$NAME"
     docker rm -f "$C" >/dev/null 2>&1 || true
     # Remove the container however this script ends (a failed step exits early).
-    trap 'docker rm -f "$C" >/dev/null 2>&1 || true' EXIT
+    trap 'rc=$?; docker rm -f "$C" >/dev/null 2>&1 || true; left_behind $rc' EXIT
     docker run -d --name "$C" -p 127.0.0.1:3399:3306 -e MARIADB_ROOT_PASSWORD="$LP" -e MARIADB_DATABASE=wordpress -e MARIADB_USER=wp -e MARIADB_PASSWORD="$LP" mariadb:11.4 >/dev/null
     for i in $(seq 1 30); do docker exec "$C" mariadb -uwp -p"$LP" -e 'select 1' wordpress >/dev/null 2>&1 && break; sleep 2; done
     WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="mysql://wp:$LP@127.0.0.1:3399/wordpress" DEV_ENV=a-local opcache
