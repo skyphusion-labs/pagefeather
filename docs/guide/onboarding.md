@@ -111,8 +111,10 @@ On Linux, download the `.deb` or `.rpm` from the [PlanetScale CLI releases](http
   ```sh
   pscale org list
   export PSCALE_ORG=...
-  pscale service-token create --name pagefeather --org "$PSCALE_ORG"
+  pscale service-token create --name pagefeather --org "$PSCALE_ORG" --ttl 86400
   ```
+
+  The token expires after that many seconds (86400 is one day). `pscale` 0.360.0 refuses the command without `--ttl` (measured 2026-12-08, #1961).
 
   Copy the token id and the token from the output. Then give the token the one access it needs. Replace the dots with the token id:
 
