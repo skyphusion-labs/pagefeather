@@ -1163,6 +1163,15 @@ await ok('1767: the Hyperdrive store passes the check (approach A: /_ocversions 
   assert([...c2.cf.kv].some(([k]) => k.endsWith('/wp-big-shop.acme.workers.dev')), 'the failed-check store was undone');
 });
 await ok('1767: the Add Site screen script shows the check line, FAILED or passed', async () => {
+  // Run the screen's own expression for each check and read which string each branch shows.
+  const m = /line\.textContent = ([^\n]*);\n/.exec(JS);
+  assert(m, 'the check line expression is not in the script');
+  const show = (check) => new Function('r', 'bad', `return (${m[1]});`)({ check }, []);
+  const passedT = show({ passed: true, items: [] }), ncT = show({ passed: false, notChecked: true, items: [] }), pendT = show({ passed: false, pending: true, items: [] }), failT = show({ passed: false, items: [] });
+  assert(/^Site check: passed\.$/.test(passedT), `passed shows [${passedT}]`);
+  assert(/^Site check: not checked\./.test(ncT) && !/FAILED|not reachable yet|passed/.test(ncT), `notChecked shows [${ncT}]`);
+  assert(/^Site check: not reachable yet\./.test(pendT) && !/FAILED|not checked|passed/.test(pendT), `pending shows [${pendT}]`);
+  assert(/^Site check: FAILED\./.test(failT) && !/not checked|not reachable|passed/.test(failT), `failed shows [${failT}]`);
   assert(JS.includes('s-check') && JS.includes('Site check: FAILED') && JS.includes('Site check: passed'), 'ui text missing');
 });
 

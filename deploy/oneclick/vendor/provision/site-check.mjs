@@ -16,6 +16,8 @@
 // A new site can answer 404 with x-wfp-error: no-site while its site map entry is still reaching the edge (KV reads can lag a
 // write by about 60 s). That one answer, and only that one, is waited on up to noSiteWaitMs; if it is still there when the bound
 // ends, the result is PENDING (ok false, pending true): not a pass, and not a FAIL of the site, "re-run the check" (pagefeather#1784).
+// This stop is opt-in (stopOnSameAccountRefusal), set only by postInstallCheck, the in-Worker callers. The CLI runs from outside, where
+// that body could only be forged, so there it is an ordinary 404: FAILED.
 // A Worker that fetches a workers.dev address in its OWN account gets the platform's 404 with the body "error code: 1042" and no
 // x-wfp-error, for ever (runtime/self-fetch.mjs: a same-zone fetch() without a service binding fails with 1042, also for workers.dev;
 // measured 2026-12-08 09:07Z from a Worker: a live site that was 200 from outside, a hello Worker, both 1042; example.com 200). That
@@ -46,7 +48,7 @@ const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is p
 export async function checkSite({
   origin, token, kind = 'a', woo, versionsOn = true, fetchImpl = fetch,
   timeoutMs = 60000, settleMs = 2000, waitMs = 0, retryMs = 3000, withholdFirstFailure = false,
-  noSiteWaitMs = 0, log = () => {},
+  noSiteWaitMs = 0, stopOnSameAccountRefusal = false, log = () => {},
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
   const results = [];
@@ -56,6 +58,11 @@ export async function checkSite({
   if (origin.startsWith('http://') && !HTTP_OK_RE.test(origin)) throw new Error('checkSite: an http:// origin sends the token in clear text; use https:// (http:// is for localhost and 127.0.0.1 only)');
   if (typeof token !== 'string' || !token || !TOKEN_RE.test(token)) throw new Error('checkSite: no usable operator token (A-Za-z0-9._~+/=-)');
   if (kind !== 'a' && kind !== 'b-dosql') throw new Error('checkSite: kind is a or b-dosql');
+  // A wait that is not a finite number of milliseconds, 0 or more, would make the wait loop below never end (NaN never compares
+  // as past the bound). Refuse it, with no clamp, so a bad setting is seen at once.
+  for (const [n, v] of [['waitMs', waitMs], ['noSiteWaitMs', noSiteWaitMs], ['retryMs', retryMs]]) {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`checkSite: ${n} is a finite number of milliseconds, 0 or more`);
+  }
 
   // One request. Never follows a redirect. A transport failure or a timeout is status 0.
   const get = async (mode, path) => {
@@ -93,7 +100,7 @@ export async function checkSite({
         if (waitedNoSite) add('NOTE', `GET / answered 404 no-site for the first ${Math.round(elapsed / 1000)}s (the site map entry was reaching the edge); it answers 200 now`);
         break;
       }
-      if (isSameAccountRefusal(r)) {
+      if (stopOnSameAccountRefusal && isSameAccountRefusal(r)) {
         add('NOTCHECKED', 'not checked: a Worker cannot reach a same-account workers.dev site (the platform answers 404 "error code: 1042", never a wait); run deploy/doctor --check from outside');
         return { ok: false, notChecked: true, results };
       }
@@ -106,7 +113,7 @@ export async function checkSite({
         break;
       }
       if (ns) waitedNoSite = true;
-      log(`site check: GET / after ${Math.round(elapsed / 1000)}s: HTTP ${r.status || 'no answer'}, x-wfp-error ${san(r.h.get('x-wfp-error') || 'none')}${ns ? ' (site map still propagating)' : ''}; retrying in ${Math.round(retryMs / 1000)}s`);
+      log(`site check: GET / after ${Math.round(elapsed / 1000)}s: HTTP ${r.status || 'no answer'}, x-wfp-error ${san(r.h.get('x-wfp-error') || 'none').slice(0, 40)}${ns ? ' (site map still propagating)' : ''}; retrying in ${Math.round(retryMs / 1000)}s`);
       await sleep(retryMs);
     }
   }
@@ -220,7 +227,7 @@ export async function postInstallCheck({ hostname, token, kind, woo, versionsOn 
   try {
     const r = await checkSite({
       origin: `https://${hostname}`, token, kind: kind === 'a' ? 'a' : 'b-dosql', woo, versionsOn,
-      timeoutMs, waitMs, retryMs, settleMs, noSiteWaitMs, log, withholdFirstFailure: true, ...(fetchImpl ? { fetchImpl } : {}),
+      timeoutMs, waitMs, retryMs, settleMs, noSiteWaitMs, log, stopOnSameAccountRefusal: true, withholdFirstFailure: true, ...(fetchImpl ? { fetchImpl } : {}),
       ...(sleep ? { sleep } : {}),
     });
     return checkReply(r);

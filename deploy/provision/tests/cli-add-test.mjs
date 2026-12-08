@@ -187,12 +187,23 @@ ok('N6: --token-file - is refused', await rej(() => parseArgs(['add', '--kind', 
     const b = await runCheck(siteFetch(10 ** 9), 'nsforever');
     ok('1784 CLI: no-site past the bound: exit 3, NOT REACHABLE YET, never FAILED, the site stays', b.r.exitCode === 3 && b.r.check.pending === true && /site check: NOT REACHABLE YET/.test(b.errText) && !/FAILED/.test(b.errText) && /Exit status 3/.test(b.errText));
     const d = await runCheck(async () => new Response('error code: 1042\n', { status: 404 }), 'ns1042');
-    ok('1784 CLI: the 1042 refusal: exit 4, NOT CHECKED, never FAILED, nothing waited', d.r.exitCode === 4 && d.r.check.notChecked === true && /site check: NOT CHECKED/.test(d.errText) && !/FAILED/.test(d.errText) && /Exit status 4/.test(d.errText));
+    ok('1784 CLI: the 1042 body from the CLI (outside) is an ordinary 404: FAILED, exit 1, never notChecked', d.r.exitCode === 1 && !d.r.check.notChecked && /post-install check FAILED/.test(d.errText) && !/NOT CHECKED/.test(d.errText));
     const c = await runCheck(async () => new Response('x', { status: 500 }), 'ns500');
     ok('1784 CLI: a 500 is FAILED, exit 1, not pending', c.r.exitCode === 1 && !c.r.check.pending && /post-install check FAILED/.test(c.errText));
   } finally { Date.now = realNow; }
 }
 
+// pagefeather#1784: POST_CHECK_WAIT_S is whole seconds; anything else is refused before anything is made.
+for (const bad of ['90s', '-1', '1.5', 'abc', '1e3', ' 90']) {
+  const api = fakeApi();
+  const m = await rej(() => run(api, join(dir, 'w.token'), { POST_CHECK: '1', POST_CHECK_WAIT_S: bad }));
+  ok(`POST_CHECK_WAIT_S [${bad}] is refused with a plain message before anything is made`, m !== null && /POST_CHECK_WAIT_S must be a whole number of seconds/.test(m) && api.mutating().length === 0 && !existsSync(join(dir, 'w.token')));
+}
+{
+  const api = fakeApi();
+  const m = await rej(() => run(api, join(dir, 'w2.token'), { POST_CHECK: '1', POST_CHECK_WAIT_S: '0', WOO_ACTIVE: '0' }));
+  ok('POST_CHECK_WAIT_S 0 is accepted (no wait)', m === null || !/POST_CHECK_WAIT_S/.test(m));
+}
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

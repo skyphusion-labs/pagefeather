@@ -718,6 +718,10 @@ export function installFinishHint(name, hostname, tokenFile) {
 // admin login ONCE (the password only when THIS run set it, #1566). A failed install exits 1 and names the way to finish.
 // The result is returned too, so a test asserts on the value. out/err/provision are injectable.
 export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, checkClock, dnsFetch, dnsOpts = {} } = {}) {
+  // POST_CHECK_WAIT_S is whole seconds (0 or more), checked before anything is made: "90s" would never end the wait (pagefeather#1784).
+  if (env.POST_CHECK_WAIT_S !== undefined && env.POST_CHECK_WAIT_S !== '' && !/^[0-9]{1,5}$/.test(env.POST_CHECK_WAIT_S)) {
+    throw new Error(`POST_CHECK_WAIT_S must be a whole number of seconds (0 to 99999), not "${String(env.POST_CHECK_WAIT_S).slice(0, 20).replace(/[^\x20-\x7e]/g, '')}"; nothing was made`);
+  }
   const cfg = await buildCfg(parsed, env);
   // #1813: before the first request to the new host, wait for a public resolver (DoH) to answer for it, so this machine's
   // resolver does not cache NXDOMAIN. DNS_WAIT_S (default 180) bounds it; 0 skips it. A caller with a fake Cloudflare
@@ -791,11 +795,6 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     ...(checkClock || {}),
   });
   err(formatCheck(check));
-  if (check.notChecked) {
-    // Exit 4: the check could not run (a same-account workers.dev site, seen from a Worker; the CLI normally runs from outside).
-    err(`site add ${r.name}: ADDED, but the post-install check was NOT CHECKED (read it above). Run deploy/doctor --check from outside. Exit status 4.`);
-    return { exitCode: 4, result: r, summary, check };
-  }
   if (check.pending) {
     // Exit 3 (the doctor's "cannot see the site"): the site was not judged, so this is neither a pass (0) nor a FAILED check (1).
     err(`site add ${r.name}: ADDED, but the post-install check could not reach the site yet: its site map entry is still reaching this edge (read it above). The site stays and was not judged. Re-run the check in a minute: ${tokenFile ? `SPIKE_TOKEN="$(cat ${shq(tokenFile)})" deploy/doctor --check ${shq(`https://${cfg.hostname}`)}` : 'the site token was not saved (no --token-file), so the check cannot be rerun by hand'}. Exit status 3.`);

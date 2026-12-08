@@ -195,11 +195,11 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
   // pagefeather#1784: the same-account refusal. A Worker fetching a workers.dev site of its own account gets the platform's 404 with
   // the body "error code: 1042" and no x-wfp-error (measured 2026-12-08 09:07Z). It is never waited on and never judged.
   const REFUSAL = { status: 404, headers: { 'content-type': 'text/plain; charset=UTF-8' }, body: 'error code: 1042' };
-  g = await gatedRun(() => REFUSAL);
+  g = await gatedRun(() => REFUSAL, { stopOnSameAccountRefusal: true });
   ok('1784: the 1042 refusal: NOT CHECKED at once (clock 0, one probe), not ok, not FAILED, not pending', g.r.ok === false && g.r.notChecked === true && !g.r.pending && g.clock === 0 && g.seen.length === 1 && /site check: NOT CHECKED \(a Worker cannot reach a same-account workers.dev site\); run deploy\/doctor --check from outside$/.test(g.text) && !/FAILED/.test(g.text));
   ok('1784: the 1042 refusal: no operator request (the token is never sent), no retry log, no FAIL item', g.seen.every((q) => !q.op) && g.logs.length === 0 && !g.r.results.some((x) => x.level === 'FAIL') && g.r.results.length === 1 && g.r.results[0].level === 'NOTCHECKED' && !g.text.includes(TOK));
   ok('1784: the Worker reply is passed false, notChecked true, one NOTCHECKED item', (() => { const rp = checkReply(g.r); return rp.passed === false && rp.notChecked === true && !('pending' in rp) && rp.items.length === 1 && rp.items[0].status === 'NOTCHECKED'; })());
-  g = await gatedRun(() => REFUSAL, { waitMs: 0, noSiteWaitMs: 0 });
+  g = await gatedRun(() => REFUSAL, { waitMs: 0, noSiteWaitMs: 0, stopOnSameAccountRefusal: true });
   ok('1784: the 1042 refusal with no wait configured: the loop does not run, so it is judged as before (FAILED, never a pass)', g.r.ok === false && !g.r.notChecked);
   for (const [name, gate] of [
     ['a 404 from our code with other text', () => ({ status: 404, body: '<html>Not Found' })],
@@ -208,11 +208,39 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
     ['the 1042 text on a 500', () => ({ status: 500, body: 'error code: 1042' })],
     ['the 1042 text on a 403', () => ({ status: 403, body: 'error code: 1042' })],
   ]) {
-    g = await gatedRun(gate);
+    g = await gatedRun(gate, { stopOnSameAccountRefusal: true });
     ok(`1784: ${name}: FAILED as before, not notChecked, no longer than waitMs`, g.r.ok === false && !g.r.notChecked && !g.r.pending && /site check: FAILED$/.test(g.text) && g.clock <= 30000 + 3000);
   }
+  // NIT: the stop is opt-in. Without the option (the CLI, outside) the same body is an ordinary 404: FAILED after waitMs.
+  g = await gatedRun(() => REFUSAL);
+  ok('1784: the 1042 body WITHOUT the opt-in (the CLI): FAILED, not notChecked, not pending, no longer than waitMs', g.r.ok === false && !g.r.notChecked && !g.r.pending && /site check: FAILED$/.test(g.text) && g.clock <= 30000 + 3000);
+  // NIT: exact matches. The body must EQUAL "error code: 1042" (the trailing newline aside); the header must EQUAL no-site.
+  for (const [name, body] of [['text before it', 'x error code: 1042'], ['text after it', 'error code: 1042 and more'], ['upper case', 'ERROR CODE: 1042'], ['it twice', 'error code: 1042\nerror code: 1042']]) {
+    g = await gatedRun(() => ({ status: 404, body }), { stopOnSameAccountRefusal: true });
+    ok(`1784: a 404 body with ${name} is not the refusal: FAILED, not notChecked`, g.r.ok === false && !g.r.notChecked && /site check: FAILED$/.test(g.text));
+  }
+  g = await gatedRun(() => ({ status: 404, body: '  error code: 1042\n' }), { stopOnSameAccountRefusal: true });
+  ok('1784: the refusal with a trailing newline and spaces still counts', g.r.notChecked === true);
+  for (const v of ['no-site-x', 'NO-SITE', 'x-no-site', 'no-site, moving']) {
+    g = await gatedRun(() => ({ status: 404, headers: { 'x-wfp-error': v } }));
+    ok(`1784: x-wfp-error [${v}] is not no-site: FAILED within waitMs, not pending`, g.r.ok === false && !g.r.pending && /site check: FAILED$/.test(g.text) && g.clock <= 30000 + 3000);
+  }
+  // NIT: the retry log prints a printable, short header value only.
+  g = await gatedRun(() => ({ status: 404, headers: { 'x-wfp-error': 'caf\u00e9-' + 'A'.repeat(300) } }));
+  ok('1784: the retry log shows printable ASCII only and at most 40 characters of the header', g.logs.length > 0 && g.logs.every((l) => !/[^\x20-\x7e]/.test(l) && /x-wfp-error caf-A{36}[;,]/.test(l)));
+  // BLOCKER: a wait that is not a finite number of ms, 0 or more is refused, never looped on (a fake clock; the sleep gives up after 1 h).
+  const refuses = async (extra) => {
+    t = 0;
+    const hourSleep = async (ms) => { t += ms; if (t > 3600000) throw new Error('looped for an hour'); };
+    try { await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl: async () => new Response('x', { status: 404 }), settleMs: 0, sleep: hourSleep, retryMs: 3000, ...extra }); return 'returned'; }
+    catch (e) { return /looped for an hour/.test(e.message) ? 'LOOPED' : /finite number of milliseconds/.test(e.message) ? 'refused' : `other: ${e.message}`; }
+  };
+  for (const [name, extra] of [['waitMs NaN ("90s" * 1000)', { waitMs: Number('90s') * 1000, noSiteWaitMs: 75000 }], ['noSiteWaitMs NaN', { waitMs: 30000, noSiteWaitMs: NaN }], ['waitMs Infinity', { waitMs: Infinity }], ['waitMs negative', { waitMs: -1 }], ['noSiteWaitMs negative', { noSiteWaitMs: -5 }], ['retryMs NaN', { waitMs: 30000, retryMs: NaN }], ['waitMs a string', { waitMs: '30000' }]]) {
+    ok(`1784: ${name}: checkSite refuses (throws), the wait never loops`, (await refuses(extra)) === 'refused');
+  }
+  ok('1784: waitMs 0 and noSiteWaitMs 0 are valid (no wait)', (await refuses({ waitMs: 0, noSiteWaitMs: 0 })) === 'returned');
   // the refusal after a no-site wait stops at once too
-  g = await gatedRun((now) => (now < 9000 ? NOSITE : REFUSAL));
+  g = await gatedRun((now) => (now < 9000 ? NOSITE : REFUSAL), { stopOnSameAccountRefusal: true });
   ok('1784: no-site, then the 1042 refusal: NOT CHECKED at that moment (no more waiting)', g.r.notChecked === true && g.clock <= 9000 + 3000);
   // Anything else is FAILED as before, with no wait beyond waitMs (and none at all when waitMs is 0).
   for (const [name, gate] of [
