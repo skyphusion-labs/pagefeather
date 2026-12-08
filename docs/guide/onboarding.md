@@ -169,7 +169,7 @@ KIND=a ONBOARD_ENV=onboard.env ./deploy/wfp/site add my-store
 
 What this needs, and what it does not:
 
-- **It needs no MySQL user and no MySQL password.** The site door adopts the Hyperdrive configuration that the onboarding step made (#1721). It reads the host, the database and the user back from that configuration, and it records the configuration id. `ONBOARD_ENV` names the file from step 6. The file holds only the configuration id, the SQL mode, the provider and the placement. It holds no secret.
+- **It needs no MySQL user and no MySQL password.** The site door adopts the Hyperdrive configuration that the onboarding step made (#1721). It reads the host, the database and the user back from that configuration, and it records the configuration id. `ONBOARD_ENV` names the file from step 6. The file holds only the configuration id, the SQL mode, the provider and the placement, and, for PlanetScale, three more lines for the database onboarding made: `PS_ORG`, `PS_DATABASE` and `MADE_BY=onboard` (`site remove` uses them, see "Stop it"). It holds no secret.
 - **It records the provider settings.** From the provider (`planetscale`), it derives `HYPERDRIVE_SQL_MODE` and `OBJECT_CACHE_VERSIONS`, and it records both with the site. A plain `site update` keeps them. See "Object cache versions" below.
 - **One configuration belongs to one site.** `site remove` deletes the adopted configuration, and, after you confirm, the database ([Stop it](#get-planetscale-through-cloudflare), below). Do not use the same `onboard.env` for a second site.
 - **Terraform state is local by default.** It stays in your clone. See "State in R2" below if you want it in R2.
@@ -202,8 +202,8 @@ Look for `"cloudflare_billed": true` in the answer. Measured by the lead on 2026
   ```
 
   The last command must answer that the database is not found. If it shows the database, it is still running, and it still costs money.
-- **The login for the delete.** Do not use the token from step 3 (it has no delete access, and it must not get it: see the note in step 3). Log in with `pscale auth login`. Or make a separate service token with `delete_databases` for this one remove, and delete that token after. The remove passes `PLANETSCALE_SERVICE_TOKEN` and `PLANETSCALE_SERVICE_TOKEN_ID` to `pscale` when they are set, so unset both in that shell if you use `pscale auth login`.
-- **Limit.** The delete and its read-back were tested offline with a stand-in `pscale` ([#1930](https://github.com/skyphusion-labs/pagefeather/pull/1930)). As of 2026-12-08 the `pscale` answers it relies on are not measured on a live account.
+- **The login for the delete.** Do not use the token from step 3 (it has no delete access, and it must not get it: see the note in step 3). Log in with `pscale auth login`. Or make a separate service token with `delete_databases` for this one remove, and delete that token after. The measured way is `pscale auth login`. A separate service token must also be able to READ the database, because the remove needs an HTTP 200 read before the delete (else it says "could not check" and keeps the database). Which access gives that read is not measured. The remove passes `PLANETSCALE_SERVICE_TOKEN` and `PLANETSCALE_SERVICE_TOKEN_ID` to `pscale` when they are set, so unset both in that shell if you use `pscale auth login`.
+- **Limit.** The delete and its read-back were tested offline with a stand-in `pscale` ([#1930](https://github.com/skyphusion-labs/pagefeather/pull/1930)). The lead measured the `pscale` answers it relies on, read only, on 2026-12-08 (pscale 0.360.0): a database read answers exit 0 with JSON; a missing database answers exit 2 with the code `not_found` on stdout; the password list is paged. Only the delete itself is not measured yet; the sprint's exit proof measures it.
 
 #### Object cache versions
 
