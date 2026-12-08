@@ -110,7 +110,7 @@ Some popular plugins do a job that Cloudflare or this stack already does. For th
 
 These plugins write their page cache as files under `wp-content`. There is no writable local disk on this stack ([from-lamp.md](guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)). The stack already caches guest pages in two layers:
 
-- **The Worker's own page cache** (Workers Cache in front of the Worker, purged when content changes). On a hit, no PHP runs ([approach-b.md](approach-b.md), section 8c).
+- **The Worker's own page cache** (Workers Cache in front of the Worker, purged when content changes). On a hit, no PHP runs ([approach-b.md](research/approach-b.md), section 8c).
 - **The zone cache** (Cloudflare Cache Rules, `deploy/zone`). It bypasses carts, checkout, logged-in users and the other per-user requests. On a hit, the Worker is not invoked at all ([deploy/zone/README.md](../deploy/zone/README.md)). It needs a real zone: a `*.workers.dev` address has no zone cache.
 
 | Plugin | In the 60? | What Cloudflare or the stack covers | What the plugin still does that Cloudflare does not |
@@ -118,13 +118,13 @@ These plugins write their page cache as files under `wp-content`. There is no wr
 | litespeed-cache | 5 | Its page cache needs a LiteSpeed web server, so it does nothing here. The Worker cache and the zone cache cover it. | Its image and CSS tools, which need the QUIC.cloud service. |
 | wp-super-cache | 34 | Page cache on disk. Covered. | Nothing that matters here. |
 | wp-fastest-cache | 43 | Page cache on disk. Covered. | Minify (see autoptimize). |
-| wp-optimize | 47 | Page cache, and image compression. Image resizing goes to Cloudflare Images ([approach-b.md](approach-b.md), `php/cf-images-editor.php`). | Database cleanup (revisions, transients). |
+| wp-optimize | 47 | Page cache, and image compression. Image resizing goes to Cloudflare Images ([approach-b.md](research/approach-b.md), `php/cf-images-editor.php`). | Database cleanup (revisions, transients). |
 | w3-total-cache | not measured | Page, object and browser cache, and CDN rewrite. Covered by the two cache layers, the stack's object cache drop-in and the edge. | Nothing that matters here. |
 | autoptimize | not measured | Joining CSS and JS files gains less when the edge serves HTTP/2 or HTTP/3. Not measured here. | **Minify. This is not an overlap:** Cloudflare deprecated Auto Minify on 2024-08-05 ([Cloudflare API deprecations](https://developers.cloudflare.com/fundamentals/api/reference/deprecations/#2024-08-05), read 2026-12-05). |
 
 ### Security plugins: covered only with a zone in front
 
-The Cloudflare WAF, rate limiting rules and Access cover most of what these plugins do. All of them need a real zone. A `*.workers.dev` address has no rate limiting rule, so each failed login there costs CPU ([approach-b.md](approach-b.md), the break test, round 3).
+The Cloudflare WAF, rate limiting rules and Access cover most of what these plugins do. All of them need a real zone. A `*.workers.dev` address has no rate limiting rule, so each failed login there costs CPU ([approach-b.md](research/approach-b.md), the break test, round 3).
 
 Who sets these rules up:
 - **The multi-tenant setup (Workers for Platforms):** `deploy/wfp/terraform/shared/waf.tf` holds the Cloudflare Managed Ruleset with its WordPress rules, a challenge on more than 5 `wp-login.php` POSTs per IP in 60 s, and a block on `xmlrpc.php` POST floods. `deploy/wfp/terraform/shared/access.tf` is an optional Access application on `/wp-admin`, off by default. See [framework.md](guide/framework.md#edge-security-zone-level). The managed ruleset and these rate limits need a Pro zone or higher, and a Pro zone allows only 2 rate limiting rules. The rules are written for Pro; support for Free-zone WAF rules will come later (#1899). Whether a given zone has them applied is the operator's step.
@@ -185,7 +185,7 @@ If you are used to installing plugins from wp-admin, this is the biggest change.
 
 ## Matrix
 
-Runs of 2026-11-05. A and HostlessWP on the public MySQL path ([approach-a.md](approach-a.md)); our A plugin rows are from the tunnel path, and Rank Math on A Paid was rerun on the public path after a harness fix.
+Runs of 2026-11-05. A and HostlessWP on the public MySQL path ([approach-a.md](research/approach-a.md)); our A plugin rows are from the tunnel path, and Rank Math on A Paid was rerun on the public path after a harness fix.
 
 | Plugin | A, Free | A, Paid | HostlessWP, Free | HostlessWP, Paid | B, Free | B, Paid | C1, Paid | A2 (PlanetScale), Paid |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -213,12 +213,12 @@ Runs of 2026-11-05. A and HostlessWP on the public MySQL path ([approach-a.md](a
 ## Findings
 
 - **Workers Free.** Every Free failure for approach B and our A is the CPU limit (or a 503 from it). HostlessWP runs PHP in a Durable Object on Free and passes 18 of 18. Issue #28 brings that design to approach B.
-- **The frozen clock.** A Worker does not advance `Date.now()` during CPU work, so `uniqid()` looped to the CPU limit on `plugins.php`, `themes.php` and every request with Contact Form 7 active. Approach B Paid went from 3 to 17 of 18 with the fix ([approach-b.md](approach-b.md) 8h). HostlessWP had the same fix first.
+- **The frozen clock.** A Worker does not advance `Date.now()` during CPU work, so `uniqid()` looped to the CPU limit on `plugins.php`, `themes.php` and every request with Contact Form 7 active. Approach B Paid went from 3 to 17 of 18 with the fix ([approach-b.md](research/approach-b.md) 8h). HostlessWP had the same fix first.
 - **BLOBs over the D1 bridge.** Wordfence stores its settings in a BLOB column, which arrived in PHP as an array: a fatal error on activation. Fixed in approach B (18 of 18 on Paid).
 - **C1.** PHP's built-in server did not run `index.php` for a directory, so `/wp-admin/` showed the home page. Fixed in `router.php` (18 of 18).
 - **Mail.** No target here has a mail transport configured. Contact Form 7 accepts the form and returns `mail_failed`.
 - **All-in-One WP Migration on our A Paid** answers 500 on every admin page: it calls `mysqli_*` on `$wpdb->dbh`, which our A does not provide as a mysqli link. HostlessWP passes because it ships a userland mysqli. Issue #29.
-  Since issue #29, A has a userland mysqli. Measured locally on MariaDB 11.4: the plugin passes; without the layer, dashboard and admin page answer 500. Re-run on Paid (`wp-ref-a`, 2026-11-06): pass. The other plugins were not re-run on that build ([approach-a.md](approach-a.md)).
+  Since issue #29, A has a userland mysqli. Measured locally on MariaDB 11.4: the plugin passes; without the layer, dashboard and admin page answer 500. Re-run on Paid (`wp-ref-a`, 2026-11-06): pass. The other plugins were not re-run on that build ([approach-a.md](research/approach-a.md)).
 - **Harness fixes during the runs** (each found when a result looked wrong, then confirmed): a post is found by the REST API instead of assuming id 1; Rank Math's setup is skipped right after activation, before its admin page is checked; a failed plugin list from a CPU limit is reported as the platform's failure, not the harness's.
 
 ## Gate 2: the harness for the plugins a developer keeps (#422, #426)
