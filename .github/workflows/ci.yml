@@ -301,6 +301,7 @@ jobs:
           php runtime/tests/wp-mail-queue-test.php
           node --test runtime/tests/slash-path.test.mjs
           node --test runtime/tests/php-source-guard.test.mjs
+          node --test runtime/tests/access-gate.test.mjs
           node --test runtime/tests/purge-after-php.test.mjs
           node --test runtime/tests/template-boot.test.mjs
           node --test runtime/tests/ocv-missing.test.mjs
@@ -1018,6 +1019,7 @@ jobs:
           deploy/wfp/tests/gone-wait-test.sh
           deploy/wfp/tests/r2-temp-test.sh
           deploy/wfp/tests/custom-domain-test.sh
+          deploy/wfp/tests/access-gate-wiring-test.sh
           python3 deploy/wfp/tests/check-test.py
           # #1889: no Skyphusion default on the up.sh path (shown red per default), and the SaaS zone gate, the five moved
           # blocks, the no-delete plan guard, the phase B checks, all on a crafted state with the real terraform above.
@@ -1198,6 +1200,7 @@ jobs:
         run: |
           node --test tests/token-headers.test.mjs
           node --test tests/operator-switch-php.test.mjs
+          node --test tests/access-gate-handler.test.mjs
       - name: The pagefeather engine's runtime contract, and each check red on the unpatched upstream engine (issue #582)
         # Boots the prepared engine: loader, extensions, OPcache under SAPI wasm, initial memory, allocator,
         # clock, heap growth, heap views, the open and read hooks, promising exports. Each check must also

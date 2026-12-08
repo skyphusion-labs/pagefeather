@@ -64,7 +64,7 @@ test('index.js strips through the helper, after the copy and before PHP runs, wi
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 	const copy = src.indexOf('req.headers.forEach((v, k) => (headers[k] = v));');
 	const strip = src.indexOf('stripOperatorHeaders(headers, spikeOk);');
-	const run = src.indexOf('await handler.request({ url: url.pathname + url.search');
+	const run = src.indexOf('await handler.request({ url: handoffUrl(');
 	assert.ok(copy > 0 && strip > copy && run > strip);
 	assert.ok(!/if \(!spikeOk\) (\{ )?delete headers\[/.test(src), 'no hand-written strip left');
 });

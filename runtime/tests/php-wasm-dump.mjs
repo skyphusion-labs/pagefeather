@@ -12,6 +12,8 @@ const JSPI = fileURLToPath(new URL('node_modules/@php-wasm/web-8-3/jspi/', ROOT)
 const loader = await import(JSPI + 'php_8_3.js');
 const wasmBinary = readFileSync(JSPI + '8_3_36/php_8_3.wasm');
 export const php = new PHP(await loadPHPRuntime(loader, { wasmBinary }));
+// A second instance, for a test that sends more requests than one instance lives for (access-gate-handler.test.mjs).
+export const bootPhp = async () => new PHP(await loadPHPRuntime(loader, { wasmBinary }));
 php.mkdir('/www');
 php.writeFile('/www/index.php', '<?php echo json_encode(array_filter($_SERVER, fn($k) => strpos($k, "HTTP_") === 0, ARRAY_FILTER_USE_KEY));');
 export const handler = new PHPRequestHandler({ php, documentRoot: '/www', absoluteUrl: 'http://site.test', cookieStore: false });

@@ -12,7 +12,7 @@ test('x-mem-trace and x-mem-off reach PHP only with a valid spike token', () => 
 	const ops = readFileSync(new URL('../operator-headers.mjs', import.meta.url), 'utf8');
 	assert.ok(ops.includes("'x-mem-trace'") && ops.includes("'x-mem-off'"), 'both are operator headers');
 	const del = src.indexOf('stripOperatorHeaders(headers, spikeOk);');
-	const run = src.indexOf('await handler.request({ url: url.pathname + url.search');
+	const run = src.indexOf('await handler.request({ url: handoffUrl(');
 	assert.ok(del > 0 && run > del, 'the headers must be deleted before PHP runs');
 });
 

@@ -35,6 +35,7 @@ import { analyticsEnabled, recordPageview } from './analytics.mjs';
 import { cfBridgeEnabled, aiEmbedOp, vectorizeOp } from './cf-bridge.mjs';
 import { demoLocked, lockDefines } from './site-lock.mjs';
 import { phpSourcePath, strictIsFile } from './php-source-guard.mjs';
+import { adminGate, adminPathRefusal, handoffUrl, xmlrpcOff } from './access-gate.mjs';
 import { exportRequest } from './mysql-export.mjs';
 import { perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore, serverTimingPhp } from './perf-headers.mjs';
 import * as pageVersions from './page-versions.mjs';
@@ -3989,7 +3990,7 @@ export class PhpRuntime extends DurableObject {
 		const origin = raw.headers.get(ORIGIN_HEADER);
 		// Without it, the object does not guess an origin: a wrong one redirects every page.
 		if (!origin) return new Response('missing ' + ORIGIN_HEADER, { status: 500 });
-		const url = new URL(objectUrl.pathname + objectUrl.search, origin);
+		const url = new URL(handoffUrl(origin, objectUrl.pathname, objectUrl.search)); // #1700: set on a URL object, not a relative string parsed again
 		// Only a real request arms/feeds the cron alarm. The deploy-time spike endpoints
 		// (/_install, /_activate) run a long direct php.run that bypasses withPhp; arming the
 		// alarm there let it fire runCron mid-activation and its php.run output replaced the
@@ -4872,7 +4873,7 @@ const site = {
 		// could only miss again; it was removed. The ASSETS binding exists only so the object can
 		// fetch the OPcache boot packs (#394 L1): a WfP site has it only with OPCACHE_SPLIT=1.
 		// XML-RPC lets one request try many passwords (system.multicall). Off unless XMLRPC=on.
-		if (url.pathname === '/xmlrpc.php' && env.XMLRPC !== 'on') return new Response('XML-RPC is off', { status: 403 });
+		if (xmlrpcOff(req.url, env)) return new Response('XML-RPC is off', { status: 403 });
 		const maxBody = env.MEDIA && isMediaUpload(req, url) ? Number(env.MAX_UPLOAD_BYTES || MAX_UPLOAD_BYTES) : Number(env.MAX_BODY_BYTES || MAX_BODY_BYTES);
 		if (Number(req.headers.get('content-length') || 0) > maxBody) return new Response('request body too large', { status: 413 });
 		// WordPress serves no WebSockets. PHP's socket layer opens them to the site
@@ -5081,6 +5082,12 @@ export default {
 		}
 		// #752: the PHP object's start-by tick lands here, FIRST: a cheap 204, before the page cache and any object call.
 		if (url.pathname === TICK_PATH) return tickResponse();
+		// #1700: the admin scripts, in any spelling of the path, and (gate on) only with a valid Access token. Before the page
+		// cache, the object and PHP: access-gate.mjs.
+		// @admin-gate-begin
+		const adminRefused = await adminGate(req, env);
+		if (adminRefused) return adminRefused;
+		// @admin-gate-end
 		kickPurge(ctx); // #837
 		// #912: //checkout-link is the home page. Merge the slash and redirect.
 		// #1005: GET, HEAD and OPTIONS only. A 301 on any other method is followed as GET and the body is lost.
@@ -5509,6 +5516,9 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// A path that names a PHP file but does not end in .php (a slash, %2F, a backslash or a NUL after the name) is
 			// refused here: the request handler below would send the file's SOURCE as a static file (php-source-guard.mjs).
 			if (phpSourcePath(url.pathname)) return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } });
+			// @php-gate-begin
+			{ const adminRefused = adminPathRefusal(req.url); if (adminRefused) return adminRefused; } // #1700: the second layer, at the one call that hands a request to PHP
+			// @php-gate-end
 			const headers = {};
 			req.headers.forEach((v, k) => (headers[k] = v));
 			// The operator switches PHP reads (the AST-cache bypass #173, the object cache off, the memory trace and its
@@ -5542,7 +5552,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// probe or /_install does not leave markers it never clears.
 			uploadRun = dbHandler ? [] : null;
 			lastMemTrace = null;
-			const r = await handler.request({ url: url.pathname + url.search, method: req.method, headers, body });
+			const r = await handler.request({ url: handoffUrl(url.origin, url.pathname, url.search), method: req.method, headers, body });
 			if (runEpochAtStart !== runEpoch) throw new RunEnded(); // bd1201 (#1571): this run was ended by the lock while it waited; nothing below may touch the new run
 			// #716: NOT CPU. Date.now() moves only at I/O on Cloudflare, so this is PHP's wall time at I/O points; a CPU-bound
 			// render reads near 0. Cite the invocation's $workers.cpuTimeMs for CPU (docs/research/perf-dosql.md, "Citing CPU").

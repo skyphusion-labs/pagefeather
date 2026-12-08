@@ -25,6 +25,10 @@ export function accessIssuer(team) {
 	return 'https://' + team + '.cloudflareaccess.com';
 }
 
+// A key id the cached certs do not hold may be a key Access just rotated in: the certs are fetched once more, and at
+// most once a minute per team, so a stream of made-up key ids cannot turn into a stream of fetches (#1700).
+const CERTS_REFETCH_MIN_MS = 60 * 1000;
+
 export function createCertCache() {
 	let slot = null;
 	return {
@@ -32,8 +36,16 @@ export function createCertCache() {
 			if (slot && slot.team === team && slot.exp > now) return slot.keys;
 			return null;
 		},
-		set(team, keys, exp) {
-			slot = { team, keys, exp };
+		set(team, keys, exp, at) {
+			slot = { team, keys, exp, at: at === undefined ? 0 : at };
+		},
+		// a refetch is being tried now, whether or not it answers: the cap counts attempts.
+		attempt(team, now) {
+			if (slot && slot.team === team) slot.at = now;
+		},
+		// true when the cache holds this team's certs fetched at least CERTS_REFETCH_MIN_MS ago.
+		mayRefetch(team, now) {
+			return !!(slot && slot.team === team && now - slot.at >= CERTS_REFETCH_MIN_MS);
 		},
 	};
 }
@@ -92,11 +104,12 @@ function ttlMs(header) {
 	return Math.min(sec * 1000, CERTS_TTL_CAP_MS);
 }
 
-async function loadKeys(team, now, deps) {
+async function loadKeys(team, now, deps, force = false) {
 	if (Array.isArray(deps.keys)) return deps.keys;
 	const cache = deps.cache || certCache;
-	const hit = cache.get(team, now);
+	const hit = force ? null : cache.get(team, now);
 	if (hit) return hit;
+	if (force && typeof cache.attempt === 'function') cache.attempt(team, now);
 	const fetchImpl = deps.fetch || fetch;
 	const res = await fetchImpl(accessCertsUrl(team));
 	if (!res || !res.ok) return null;
@@ -104,7 +117,7 @@ async function loadKeys(team, now, deps) {
 	const keys = body && Array.isArray(body.keys) ? body.keys : null;
 	if (!keys) return null;
 	const header = res.headers && typeof res.headers.get === 'function' ? res.headers.get('cache-control') : '';
-	cache.set(team, keys, now + ttlMs(header));
+	cache.set(team, keys, now + ttlMs(header), now);
 	return keys;
 }
 
@@ -140,7 +153,16 @@ export async function verifyAccessJwt(token, env, deps = {}) {
 		const now = typeof deps.now === 'function' ? deps.now() : Date.now();
 		const keys = await loadKeys(team, now, deps);
 		if (!keys) return null;
-		const jwk = keys.find((k) => k && k.kid === header.kid && k.kty === 'RSA' && k.n && k.e);
+		const pick = (list) => list.find((k) => k && k.kid === header.kid && k.kty === 'RSA' && k.n && k.e);
+		let jwk = pick(keys);
+		if (!jwk && !Array.isArray(deps.keys)) {
+			// #1700: an unknown key id: fetch the certs once more (capped), then refuse.
+			const cache = deps.cache || certCache;
+			if (typeof cache.mayRefetch === 'function' && cache.mayRefetch(team, now)) {
+				const again = await loadKeys(team, now, deps, true);
+				if (again) jwk = pick(again);
+			}
+		}
 		if (!jwk) return null;
 		const key = await crypto.subtle.importKey(
 			'jwk',

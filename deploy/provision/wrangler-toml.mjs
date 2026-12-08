@@ -117,6 +117,7 @@ const ALLOWED_VARS = new Set([
   'REQUEST_FRAMES', 'WOO_EXTRAS', 'DEMO_LOCK', 'FAULT_INJECT', 'EMAIL_FAULT',
   'OBJECT_CALL_DEADLINE_S', 'OBJECT_START_BY_S', 'OBJECT_DISCONNECT_SHED',
   'HEAP_PROBE', 'APP_PASSWORD_HEADROOM', 'PRODUCT_HEADROOM', 'COMMENT_HEADROOM', 'NAV_HEADROOM',
+  'ACCESS_AUD', 'ACCESS_TEAM', // #1700: the Access token check in the Worker (deploy/wfp/lib.sh access_gate_vars)
 ]);
 // A value must open and close on its own line: strings (basic with backslash escapes, literal), arrays and inline tables
 // balanced, no multi-line strings, no comment.
