@@ -2,6 +2,12 @@
 
 **Status: current.** Both pieces have merged: the onboarding step (PR #242) and `site add --kind a` (PR #243). The commands below are the real ones.
 
+**What it costs a month.** The figures come from [cost.md](cost.md), read on the dates shown. Prices change. Check them before you rely on them.
+
+- **One site, with `deploy/deploy.sh`** ([Start here: the MySQL option](start-here-mysql.md)): Workers Paid, $5 (read 2026-11-06), plus your MySQL server. A PlanetScale PS-10 database made through Cloudflare is about $39 on the Cloudflare bill (measured 2026-11-09), so about $44 in all. Another provider bills you itself.
+- **Many sites, on Workers for Platforms** (this page): the account costs $30 (Workers for Platforms Paid $25 plus Workers Paid $5, read 2026-11-06). Each site also has its own PlanetScale database, about $39 each (measured 2026-11-09). So the total is $30 plus $39 for each site: about $69 with one site, about $108 with two.
+- **A database bills until it is deleted,** also when nobody visits the site. Traffic is extra and metered.
+
 This page is for you if you want to run WordPress or WooCommerce sites on your own Cloudflare account, on the path that scales out: the MySQL option ([evidence and design](../research/approach-a-overview.md)). If you would rather have zero outside infrastructure, the b-dosql kind in [framework.md](framework.md) is simpler; it needs no onboarding step.
 
 **Names on this page.** The MySQL option is approach A in the engineering docs (PHP in a Worker, MySQL through Hyperdrive), and a site of that kind is `--kind a`. The built-in database option is `b-dosql`.
@@ -121,7 +127,7 @@ On Linux, download the `.deb` or `.rpm` from the [PlanetScale CLI releases](http
   export PLANETSCALE_SERVICE_TOKEN=...
   ```
 
-  Measured by the lead on 2026-12-05 (#1742, pscale 0.360.0): the organization access `create_databases`, alone, was enough to make a Cloudflare-billed database and an admin password. `pscale org list` works with any service token. `pscale database list` does not, until the token has made a database. To delete a database later with a service token, it also needs `delete_databases`.
+  Measured by the lead on 2026-12-05 (#1742, pscale 0.360.0): the organization access `create_databases`, alone, was enough to make a Cloudflare-billed database and an admin password. `pscale org list` works with any service token. `pscale database list` does not, until the token has made a database. **Do not add `delete_databases` to this token.** An organization access of `delete_databases` on a service token covers EVERY database of the organization, not only the one for this site. This token needs `create_databases` and nothing more. For `site remove` (see "Stop it"), log in with `pscale auth login`, or make a separate token for the remove and delete it after.
 
 Steps 8 and the "Stop it" commands below use `PSCALE_ORG`, your organization name (`pscale org list` shows it). The onboarding step does not need it when you can see only one organization. If you did not set it above, set it now:
 
@@ -149,7 +155,13 @@ node deploy/onboard/onboard.mjs planetscale --name my-store --out onboard.env
 
 Without `PS_REGION`, the database is in `us-east` (AWS us-east-1) and the Worker connects to the direct host `us-east.connect.psdb.cloud`. The step never uses the optimized host `aws.connect.psdb.cloud`. The cluster size is `PS-10` (see "Cost" below).
 
-**7. Add the site.** It needs the shared Workers for Platforms pieces from `up.sh` (once per account, see [operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). It reads the placement from `onboard.env`, and it finds your Cloudflare account id from the token when the token can see only one account (#1745). It prints both. `ACCOUNT_ID` or `PLACEMENT`, set by you, wins.
+**7. Add the site.** It needs the shared Workers for Platforms pieces from `up.sh`, once per account. On an account with no site yet, make only the shared pieces:
+
+```sh
+SITES=none ./deploy/wfp/up.sh
+```
+
+`SITES=none` makes the shared pieces and no site. Without it, `up.sh` makes two test sites named `one` and `two` ([operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). The add below builds approach A itself, so you do not set `BUILD=1`: when the build in place is not an approach A build (`up.sh` leaves a b-dosql build), the add builds approach A and prints one line saying so. An explicit `BUILD=0` still refuses. The add reads the placement from `onboard.env`, and it finds your Cloudflare account id from the token when the token can see only one account (#1745). It prints both. `ACCOUNT_ID` or `PLACEMENT`, set by you, wins.
 
 ```sh
 KIND=a ONBOARD_ENV=onboard.env ./deploy/wfp/site add my-store
@@ -159,7 +171,7 @@ What this needs, and what it does not:
 
 - **It needs no MySQL user and no MySQL password.** The site door adopts the Hyperdrive configuration that the onboarding step made (#1721). It reads the host, the database and the user back from that configuration, and it records the configuration id. `ONBOARD_ENV` names the file from step 6. The file holds only the configuration id, the SQL mode, the provider and the placement. It holds no secret.
 - **It records the provider settings.** From the provider (`planetscale`), it derives `HYPERDRIVE_SQL_MODE` and `OBJECT_CACHE_VERSIONS`, and it records both with the site. A plain `site update` keeps them. See "Object cache versions" below.
-- **One configuration belongs to one site.** `site remove` deletes the adopted configuration. Do not use the same `onboard.env` for a second site.
+- **One configuration belongs to one site.** `site remove` deletes the adopted configuration, and, after you confirm, the database ([Stop it](#get-planetscale-through-cloudflare), below). Do not use the same `onboard.env` for a second site.
 - **Terraform state is local by default.** It stays in your clone. See "State in R2" below if you want it in R2.
 
 **8. Confirm that Cloudflare is the biller.** This reads the database back from PlanetScale. Use the same site name:
@@ -172,17 +184,26 @@ Look for `"cloudflare_billed": true` in the answer. Measured by the lead on 2026
 
 **Where the charge shows on the Cloudflare invoice is not measured.** We did not read a Cloudflare invoice with this charge on it. Do not rely on this page for that line. Check your Cloudflare billing page after the first month.
 
-**Cost.** The database is PS-10. It costs about $39 a month for each database ([cost.md](cost.md)). It runs until you delete it. A site you do not use still costs this.
+**Cost.** The database is PS-10. It costs about $39 a month for each database ([cost.md](cost.md)). It runs until it is deleted: by `site remove` after your confirmation (below), or by you. A site you do not use still costs this.
 
-**Stop it.** Remove the site first, then delete the database and read it back:
+**Stop it.** `site remove` now deletes the PlanetScale database that onboarding made for the site (#1749). It asks you to confirm first, and it reads the database back to show it is gone. Before this change, `site remove` kept the database, and the kept database kept billing.
 
 ```sh
 ./deploy/wfp/site remove my-store
-pscale database delete my-store --org "$PSCALE_ORG" --force
-pscale database show my-store --org "$PSCALE_ORG"
 ```
 
-The last command must answer that the database is not found. If it shows the database, it is still running, and it still costs money.
+- **You confirm by name.** The remove shows the organization and the database, says that the delete cannot be undone, and asks you to type the database name. It reads your answer from the terminal. With no terminal (a script, CI), it deletes only when `DELETE_DATABASE=<the exact database name>` is set, for example `DELETE_DATABASE=my-store`. The value is the name, never `1`. With no terminal and no variable, or a wrong name, it keeps the database.
+- **It reads the result back.** It reads the database with `pscale api` before the delete (HTTP 200) and after it (HTTP 404). Any other answer is "could not check": the remove exits non-zero and prints the billing warning. Run the remove again; it asks again.
+- **A database the tool did not make is kept.** This covers a site with no onboarding record (made before #1749, or added with `HYPERDRIVE_ID`), a database you brought, and a database that another Hyperdrive configuration also uses. The remove prints a warning that the database keeps billing, and the hand command:
+
+  ```sh
+  pscale database delete <database> --org "$PSCALE_ORG"
+  pscale database show <database> --org "$PSCALE_ORG"
+  ```
+
+  The last command must answer that the database is not found. If it shows the database, it is still running, and it still costs money.
+- **The login for the delete.** Do not use the token from step 3 (it has no delete access, and it must not get it: see the note in step 3). Log in with `pscale auth login`. Or make a separate service token with `delete_databases` for this one remove, and delete that token after. The remove passes `PLANETSCALE_SERVICE_TOKEN` and `PLANETSCALE_SERVICE_TOKEN_ID` to `pscale` when they are set, so unset both in that shell if you use `pscale auth login`.
+- **Limit.** The delete and its read-back were tested offline with a stand-in `pscale` ([#1930](https://github.com/skyphusion-labs/pagefeather/pull/1930)). As of 2026-12-08 the `pscale` answers it relies on are not measured on a live account.
 
 #### Object cache versions
 
@@ -227,6 +248,8 @@ There are two commands. Use the one that fits your account.
 KIND=a ONBOARD_ENV=onboard.env ./deploy/wfp/site add myshop
 ```
 
+The add builds approach A itself; you do not set `BUILD=1` (see step 7 in "Get PlanetScale through Cloudflare"). To make only the shared pieces on a new account, run `SITES=none ./deploy/wfp/up.sh`.
+
 **With a SaaS zone: `deploy/provision/cli.mjs`.** A type-a site on a SaaS zone is made by the provisioning core. Without `WFP_SAAS_ZONE_ID` the CLI refuses the site, because nothing would route to it (#294).
 
 The CLI needs these settings. It finds the first two itself (#1777), the rest you set:
@@ -266,9 +289,19 @@ After a site is added:
 
 - The home page answers 200.
 - The install ran: a user exists and the tables are in the database (the check `/_install` reports `installed: true` with `user_id: 1`; on a strict server a bad `sql_mode` shows `user_id: 0`).
-- For a store, turn on WooCommerce in wp-admin, as on any WordPress host, and run a test checkout.
+- For a store, turn on WooCommerce in wp-admin, as on any WordPress host: go to **Plugins**, and select **Activate** under WooCommerce. Then run a test checkout. `WOO_ACTIVE=1` does not do this on `site update`. There it is a build input only (`woo_active_for_build` in `deploy/wfp/lib.sh`), and `site update` refuses a build that would not prime WooCommerce when the live store already answers on the Store API. On `site add`, `WOO_ACTIVE=1` makes the add activate WooCommerce after the install. The add command in step 3 does not set it.
 
 `site add` reports the deployed Worker URL. Check the site by hand: `curl -sI https://<worker>.workers.dev/` for a 200, and open `/_install` to confirm `installed: true` with `user_id: 1`.
+
+**The post-install check, `deploy/doctor --check`.** `site add` runs it at the end with the token it holds. To run it again, you need the site's operator token. It is the Terraform output `spike_token` of the site's workspace, next to `admin_password` ([operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). With `WFP_STATE=r2`, set the three R2 variables first (see "State in R2"). Put the token in the environment of the one command, never in the command line or a URL:
+
+```sh
+export SPIKE_TOKEN=$(cd deploy/wfp/terraform/site && terraform workspace select my-store >/dev/null && terraform output -raw spike_token)
+deploy/doctor --check https://wp-my-store.<your-subdomain>.workers.dev
+unset SPIKE_TOKEN
+```
+
+The token is the operator key of the site. Do not paste it into a chat or a ticket. The check reads the site's own object cache setting from `/_ocversions` (#1840): a PlanetScale site has it off, and a bare run passes. When the site's answer cannot be read (HTTP 403, a timeout, a body that does not parse), the check prints "could not check" and fails; it does not print "passed". `OBJECT_CACHE_VERSIONS=0` or `1` in the environment overrides what the site says. The default kind is `a`; for a b-dosql site, set `CHECK_KIND=b-dosql`.
 
 ## If something goes wrong
 
