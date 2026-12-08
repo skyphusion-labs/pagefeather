@@ -514,6 +514,7 @@ jobs:
           php runtime/tests/edge-cache-why-test.php
           # #704: a checkout asks no purge (an HPOS order id, its notes); real changes still purge
           php runtime/tests/edge-cache-704-test.php
+          php runtime/tests/edge-cache-1884-test.php
           node --test runtime/tests/purge-why.test.mjs
           # #699: a refused purge stays pending with a back-off, and expires only after TTL + stale-while-revalidate.
           node --test runtime/tests/purge-state.test.mjs
