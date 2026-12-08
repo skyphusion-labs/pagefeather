@@ -89,6 +89,28 @@ jobs:
             tail -40 build/opcache.log; echo '--- dev.log'; tail -40 dev.log 2>/dev/null || true
             exit 1
           fi
+      - name: WooCommerce off, the default build, runs the REAL profile pass to the end (pagefeather#1883)
+        # The step above primes with WOO_ACTIVE=1, so nothing here ran the default path (WOO_ACTIVE unset, so 0) on real
+        # WordPress: pagefeather#1564 made every plain build profile, and the profile pass STOPPED on a site with no
+        # product ("no product to open in the editor"). This runs opcache.sh, whose profile pass is the real
+        # profile-pages.sh against WordPress booted by wrangler dev --local, with WOO_ACTIVE=0, and asserts it completes
+        # and says "WooCommerce is not active". build/ is saved first and put back EXACTLY (opcache.sh rewrites
+        # opcache.zip and the index files; the steps after this one want the WooCommerce-primed build).
+        working-directory: runtime
+        run: |
+          set -euo pipefail
+          cp -a build "$RUNNER_TEMP/woo-on-build"
+          s=$(date +%s)
+          if ! DEV_ENV=dosql-local WOO_ACTIVE=0 ./opcache.sh > build/opcache-woo-off.log 2>&1; then
+            echo "::error::opcache.sh with WOO_ACTIVE=0 failed; last lines of build/opcache-woo-off.log and dev.log:"
+            tail -40 build/opcache-woo-off.log; echo '--- dev.log'; tail -40 dev.log 2>/dev/null || true
+            exit 1
+          fi
+          echo "opcache.sh (WOO_ACTIVE=0) took $(( $(date +%s) - s )) s"
+          grep -q 'profile pass: ' build/opcache-woo-off.log || { echo "::error::no profile pass ran with WOO_ACTIVE=0"; tail -20 build/opcache-woo-off.log; exit 1; }
+          grep -q 'WooCommerce is not active' build/profile-pages.out || { echo "::error::profile-pages.sh did not say WooCommerce is not active"; cat build/profile-pages.out; exit 1; }
+          grep 'WooCommerce is not active' build/profile-pages.out; tail -1 build/profile-pages.out
+          rm -rf build && mv "$RUNNER_TEMP/woo-on-build" build
       - name: The request frame off and on, end to end on workerd, with its cost measured (issue #352)
         # On the primed bundled build (before the remote steps, which empty the zips): e2e.sh and woo.py
         # both ways, then 10 saves, 10 post-new GETs and 10 public GETs read for dbMs, rows and frame.
