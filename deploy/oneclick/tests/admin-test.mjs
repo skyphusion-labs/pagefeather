@@ -1133,7 +1133,16 @@ await ok('1784: the manager add: no-site for 45 s then 200 passes; no-site past 
     assert([...cf2.kv].some(([k]) => k.endsWith('/wp-blog.acme.workers.dev')) && !cf2.calls.some((c) => c.method === 'DELETE'), 'the site did not stay');
   } finally { Date.now = realNow; POST_CHECK.waitMs = saved.waitMs; if (saved.sleep) POST_CHECK.sleep = saved.sleep; else delete POST_CHECK.sleep; }
 });
+await ok('1784: the manager add, the 1042 refusal: check.notChecked, no wait, no token sent, the site stays', async () => {
+  const cf = fakeCloudflare(); const seen = { urls: [], tokens: 0 };
+  const w = { fetchImpl: async (url, init = {}) => { seen.urls.push(String(url)); if ((init.headers || {})['x-spike-token'] !== undefined) seen.tokens++; return new Response('error code: 1042\n', { status: 404 }); } };
+  const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, w)).json();
+  assert(r.ok && r.installed === true && r.check.passed === false && r.check.notChecked === true && r.check.items.length === 1 && r.check.items[0].status === 'NOTCHECKED', JSON.stringify(r.check));
+  assert(seen.urls.length === 1 && seen.tokens === 0, 'a second probe or the token went out');
+  assert([...cf.kv].some(([k]) => k.endsWith('/wp-blog.acme.workers.dev')) && !cf.calls.some((c) => c.method === 'DELETE'), 'the site did not stay');
+});
 await ok('1784: the Add Site screen script has its own text for a pending check (not FAILED)', async () => {
+  assert(JS.includes('r.check.notChecked') && JS.includes('Site check: not checked'), 'ui text missing');
   assert(JS.includes('r.check.pending') && JS.includes('Site check: not reachable yet'), 'ui text missing');
 });
 await ok('1767: a re-add of an existing site is not checked (no token to judge it with)', async () => {

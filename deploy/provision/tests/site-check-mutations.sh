@@ -45,6 +45,11 @@ mutate "a still-no-site result is judged as FAILED" "if (ns) {
           add('PENDING'"
 mutate "every failure gets the no-site bound" "(ns ? Math.max(waitMs, noSiteWaitMs) : waitMs)" "Math.max(waitMs, noSiteWaitMs)"
 mutate "the no-site bound is waitMs only" "(ns ? Math.max(waitMs, noSiteWaitMs) : waitMs)" "waitMs"
+mutate "the 1042 refusal is waited on (not stopped)" "if (isSameAccountRefusal(r)) {" "if (false) {"
+mutate "any 404 without x-wfp-error counts as the refusal (the body is not read)" "&& r.text.trim() === 'error code: 1042'" ""
+mutate "a 404 with our x-wfp-error and the 1042 text counts as the refusal" "r.h.get('x-wfp-error') === null && r.text.trim()" "r.text.trim()"
+mutate "any status with the 1042 text counts as the refusal" "const isSameAccountRefusal = (r) => r.status === 404 && " "const isSameAccountRefusal = (r) => "
+mutate "the refusal returns ok true" "return { ok: false, notChecked: true, results };" "return { ok: true, notChecked: true, results };"
 mutate "a guest request carries a cookie" "{ 'user-agent': 'pagefeather-site-check/1' },
       });" "{ 'user-agent': 'pagefeather-site-check/1', cookie: 'a=b' },
       });"

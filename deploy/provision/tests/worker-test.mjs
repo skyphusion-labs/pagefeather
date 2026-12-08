@@ -436,6 +436,12 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
     const nv = await run(makeEnv(), req(aBody), { site: never.site });
     ok('1784: Path A, no-site past the bound: 200, installed, check.passed false, check.pending true, one PENDING item, no FAIL item', nv.res.status === 200 && nv.json.installed === true && nv.json.check.passed === false && nv.json.check.pending === true && nv.json.check.items.every((i) => i.status === 'PENDING') && slept.reduce((a, b) => a + b, 0) >= 75000);
     ok('1784: Path A pending: no operator token reached the site', never.seen.tokens.size === 0);
+    // The same-account refusal (a Worker fetching a workers.dev site of its own account): 404 "error code: 1042", no x-wfp-error.
+    slept.length = 0;
+    const seen1042 = { urls: [], tokens: new Set() };
+    const refuse = { seen: seen1042, site: async (url, init = {}) => { seen1042.urls.push(String(url)); if ((init.headers || {})['x-spike-token'] !== undefined) seen1042.tokens.add(1); return new Response('error code: 1042\n', { status: 404 }); } };
+    const rf = await run(makeEnv(), req(aBody), { site: refuse.site });
+    ok('1784: Path A, the 1042 refusal: 200, installed, check.passed false, check.notChecked true, one NOTCHECKED item, no wait, one request, no token sent', rf.res.status === 200 && rf.json.installed === true && rf.json.check.passed === false && rf.json.check.notChecked === true && rf.json.check.items.length === 1 && rf.json.check.items[0].status === 'NOTCHECKED' && slept.length === 0 && seen1042.urls.length === 1 && seen1042.tokens.size === 0);
   } finally { Date.now = realNow; POST_CHECK.waitMs = saved.waitMs; if (saved.sleep) POST_CHECK.sleep = saved.sleep; else delete POST_CHECK.sleep; }
 }
 

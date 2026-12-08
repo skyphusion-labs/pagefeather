@@ -16,6 +16,11 @@
 // A new site can answer 404 with x-wfp-error: no-site while its site map entry is still reaching the edge (KV reads can lag a
 // write by about 60 s). That one answer, and only that one, is waited on up to noSiteWaitMs; if it is still there when the bound
 // ends, the result is PENDING (ok false, pending true): not a pass, and not a FAIL of the site, "re-run the check" (pagefeather#1784).
+// A Worker that fetches a workers.dev address in its OWN account gets the platform's 404 with the body "error code: 1042" and no
+// x-wfp-error, for ever (runtime/self-fetch.mjs: a same-zone fetch() without a service binding fails with 1042, also for workers.dev;
+// measured 2026-12-08 09:07Z from a Worker: a live site that was 200 from outside, a hello Worker, both 1042; example.com 200). That
+// answer is not propagation, so it is never waited on: the check stops at once, runs no other probe (so the operator token is never
+// sent) and returns NOT CHECKED (ok false, notChecked true): not a pass, not a FAIL of the site, "run deploy/doctor --check from outside".
 // Runs in node and in a Worker (fetch and AbortSignal only). Callers: cli.mjs add, deploy/wfp/site, deploy/doctor, and (through
 // postInstallCheck below) the provisioning Worker Path A and the one-click site manager (pagefeather#1767).
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
@@ -76,6 +81,8 @@ export async function checkSite({
   // answer, as before. A 404 with x-wfp-error no-site (the site map entry has not reached this edge) is the one answer that is
   // waited on longer, up to noSiteWaitMs (pagefeather#1784); nothing else gets more than waitMs.
   const isNoSite = (r) => r.status === 404 && r.h.get('x-wfp-error') === 'no-site';
+  // The signature of the same-account refusal: 404, no x-wfp-error, body exactly "error code: 1042". Keyed on the answer, never on a hostname.
+  const isSameAccountRefusal = (r) => r.status === 404 && r.h.get('x-wfp-error') === null && r.text.trim() === 'error code: 1042';
   if (waitMs > 0 || noSiteWaitMs > 0) {
     const t0 = Date.now();
     let waitedNoSite = false;
@@ -85,6 +92,10 @@ export async function checkSite({
       if (r.status === 200) {
         if (waitedNoSite) add('NOTE', `GET / answered 404 no-site for the first ${Math.round(elapsed / 1000)}s (the site map entry was reaching the edge); it answers 200 now`);
         break;
+      }
+      if (isSameAccountRefusal(r)) {
+        add('NOTCHECKED', 'not checked: a Worker cannot reach a same-account workers.dev site (the platform answers 404 "error code: 1042", never a wait); run deploy/doctor --check from outside');
+        return { ok: false, notChecked: true, results };
       }
       const ns = isNoSite(r);
       if (elapsed >= (ns ? Math.max(waitMs, noSiteWaitMs) : waitMs)) {
@@ -192,7 +203,7 @@ export async function checkSite({
 }
 
 export function formatCheck(r) {
-  return r.results.map((x) => (x.level === 'NOTE' ? `      ${x.text}` : `${x.level.padEnd(4)}  ${x.text}`)).join('\n') + `\nsite check: ${r.ok ? 'passed' : r.pending ? 'NOT REACHABLE YET (site map still propagating); re-run the check' : 'FAILED'}`;
+  return r.results.map((x) => (x.level === 'NOTE' ? `      ${x.text}` : `${x.level.padEnd(4)}  ${x.text}`)).join('\n') + `\nsite check: ${r.ok ? 'passed' : r.pending ? 'NOT REACHABLE YET (site map still propagating); re-run the check' : r.notChecked ? 'NOT CHECKED (a Worker cannot reach a same-account workers.dev site); run deploy/doctor --check from outside' : 'FAILED'}`;
 }
 
 // The reply shape of the two Worker doors (pagefeather#1767): { passed, items: [{ status, detail }] }. status is PASS, WARN, FAIL,
@@ -201,7 +212,7 @@ export function formatCheck(r) {
 // (a token or origin checkSite will not accept) is one FAIL item with checkSite's own fixed text.
 export function checkReply(r) {
   // pending (pagefeather#1784): present and true only for "not reachable yet"; passed is false and the check is NOT a FAIL of the site.
-  return { passed: r.ok === true, ...(r.pending === true ? { pending: true } : {}), items: r.results.map((x) => ({ status: x.level, detail: x.text })) };
+  return { passed: r.ok === true, ...(r.pending === true ? { pending: true } : {}), ...(r.notChecked === true ? { notChecked: true } : {}), items: r.results.map((x) => ({ status: x.level, detail: x.text })) };
 }
 
 // Run the check for a Worker door. hostname is the site's host (no scheme); kind is the provisioning kind (a or wp).

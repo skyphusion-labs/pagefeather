@@ -791,6 +791,11 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     ...(checkClock || {}),
   });
   err(formatCheck(check));
+  if (check.notChecked) {
+    // Exit 4: the check could not run (a same-account workers.dev site, seen from a Worker; the CLI normally runs from outside).
+    err(`site add ${r.name}: ADDED, but the post-install check was NOT CHECKED (read it above). Run deploy/doctor --check from outside. Exit status 4.`);
+    return { exitCode: 4, result: r, summary, check };
+  }
   if (check.pending) {
     // Exit 3 (the doctor's "cannot see the site"): the site was not judged, so this is neither a pass (0) nor a FAILED check (1).
     err(`site add ${r.name}: ADDED, but the post-install check could not reach the site yet: its site map entry is still reaching this edge (read it above). The site stays and was not judged. Re-run the check in a minute: ${tokenFile ? `SPIKE_TOKEN="$(cat ${shq(tokenFile)})" deploy/doctor --check ${shq(`https://${cfg.hostname}`)}` : 'the site token was not saved (no --token-file), so the check cannot be rerun by hand'}. Exit status 3.`);

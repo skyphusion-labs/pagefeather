@@ -167,7 +167,7 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
       const op = Object.keys(init.headers || {}).some((k) => k.toLowerCase() === 'x-spike-token');
       const g = gate(t, op, u.pathname);
       seen.push({ t, op, path: u.pathname, status: g ? g.status : 'good' });
-      if (g) return new Response('No site at this address.', { status: g.status, headers: g.headers || {} });
+      if (g) return new Response(g.body === undefined ? 'No site at this address.' : g.body, { status: g.status, headers: g.headers || {} });
       return good.fetchImpl(url, init);
     };
     const logs = [];
@@ -192,6 +192,28 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
   ok('1784: the Worker reply is passed false, pending true, one PENDING item', reply.passed === false && reply.pending === true && reply.items.length === 1 && reply.items[0].status === 'PENDING');
   ok('1784: a plain pass carries no pending key, a plain failure carries none', !('pending' in checkReply({ ok: true, results: [] })) && !('pending' in checkReply({ ok: false, results: [{ level: 'FAIL', text: 'x' }] })));
 
+  // pagefeather#1784: the same-account refusal. A Worker fetching a workers.dev site of its own account gets the platform's 404 with
+  // the body "error code: 1042" and no x-wfp-error (measured 2026-12-08 09:07Z). It is never waited on and never judged.
+  const REFUSAL = { status: 404, headers: { 'content-type': 'text/plain; charset=UTF-8' }, body: 'error code: 1042' };
+  g = await gatedRun(() => REFUSAL);
+  ok('1784: the 1042 refusal: NOT CHECKED at once (clock 0, one probe), not ok, not FAILED, not pending', g.r.ok === false && g.r.notChecked === true && !g.r.pending && g.clock === 0 && g.seen.length === 1 && /site check: NOT CHECKED \(a Worker cannot reach a same-account workers.dev site\); run deploy\/doctor --check from outside$/.test(g.text) && !/FAILED/.test(g.text));
+  ok('1784: the 1042 refusal: no operator request (the token is never sent), no retry log, no FAIL item', g.seen.every((q) => !q.op) && g.logs.length === 0 && !g.r.results.some((x) => x.level === 'FAIL') && g.r.results.length === 1 && g.r.results[0].level === 'NOTCHECKED' && !g.text.includes(TOK));
+  ok('1784: the Worker reply is passed false, notChecked true, one NOTCHECKED item', (() => { const rp = checkReply(g.r); return rp.passed === false && rp.notChecked === true && !('pending' in rp) && rp.items.length === 1 && rp.items[0].status === 'NOTCHECKED'; })());
+  g = await gatedRun(() => REFUSAL, { waitMs: 0, noSiteWaitMs: 0 });
+  ok('1784: the 1042 refusal with no wait configured: the loop does not run, so it is judged as before (FAILED, never a pass)', g.r.ok === false && !g.r.notChecked);
+  for (const [name, gate] of [
+    ['a 404 from our code with other text', () => ({ status: 404, body: '<html>Not Found' })],
+    ['another platform error code (1043)', () => ({ status: 404, body: 'error code: 1043' })],
+    ['the 1042 text with x-wfp-error (our code)', () => ({ status: 404, headers: { 'x-wfp-error': 'moving' }, body: 'error code: 1042' })],
+    ['the 1042 text on a 500', () => ({ status: 500, body: 'error code: 1042' })],
+    ['the 1042 text on a 403', () => ({ status: 403, body: 'error code: 1042' })],
+  ]) {
+    g = await gatedRun(gate);
+    ok(`1784: ${name}: FAILED as before, not notChecked, no longer than waitMs`, g.r.ok === false && !g.r.notChecked && !g.r.pending && /site check: FAILED$/.test(g.text) && g.clock <= 30000 + 3000);
+  }
+  // the refusal after a no-site wait stops at once too
+  g = await gatedRun((now) => (now < 9000 ? NOSITE : REFUSAL));
+  ok('1784: no-site, then the 1042 refusal: NOT CHECKED at that moment (no more waiting)', g.r.notChecked === true && g.clock <= 9000 + 3000);
   // Anything else is FAILED as before, with no wait beyond waitMs (and none at all when waitMs is 0).
   for (const [name, gate] of [
     ['404 without the header', () => ({ status: 404 })],
