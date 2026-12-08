@@ -26,15 +26,15 @@ ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails
 eq() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
-# custom_host: default subdomain and an override.
-eq "custom_host default subdomain" "$(custom_host blog)" "blog.wfp-test.skyphusion.org"
+# custom_host: no default subdomain (#1889) and an override.
+eq "custom_host has no default subdomain" "$(env -u WFP_SUBDOMAIN bash -c '. "$0"; custom_host blog' "$LIB")" "blog."
 eq "custom_host honours WFP_SUBDOMAIN" "$(WFP_SUBDOMAIN=example.com custom_host blog)" "blog.example.com"
 
 # site_host: phase A keeps the per-site workers.dev dispatcher; phase B is the
 # Custom Domain. The flag is the only difference.
 eq "site_host phase A (flag unset)" "$(site_host blog sub123)" "wp-blog.sub123.workers.dev"
 eq "site_host phase A (flag 0)" "$(WFP_CUSTOM_DOMAIN=0 site_host blog sub123)" "wp-blog.sub123.workers.dev"
-eq "site_host phase B (flag 1)" "$(WFP_CUSTOM_DOMAIN=1 site_host blog sub123)" "blog.wfp-test.skyphusion.org"
+eq "site_host phase B (flag 1)" "$(WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=wfp-test.example.com site_host blog sub123)" "blog.wfp-test.example.com"
 
 # site_wait_cap: phase A is short; a phase B first deploy covers the Advanced
 # Certificate issuance window; SITE_WAIT overrides either (#138 live finding).

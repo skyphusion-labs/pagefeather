@@ -1,35 +1,48 @@
-# deploy/wfp, the SaaS home routing (#157 owed IaC, filed as #248). This is the
-# IaC follow-up #157 owes: the live SaaS home on zone skyphusionwp.dev was
-# HAND-APPLIED (a */* Worker route to the one dispatcher wp-dispatch, plus the
-# Cloudflare for SaaS fallback origin fallback.skyphusionwp.dev), so the home was
-# not reproducible from code. This file codifies exactly those two resources.
+# deploy/wfp, the SaaS home routing (#157 owed IaC, filed as #248). The SaaS home
+# is ONE zone whose */* Worker route sends every tenant site and custom hostname to
+# the one dispatcher wp-dispatch, plus the Cloudflare for SaaS fallback origin (an
+# originless AAAA). This file codifies exactly those two resources.
 #
-# shared/main.tf is namespace-only by design ("Nothing here routes a zone"), so
-# the zone routing lives in its OWN file here, not folded into main.tf.
+# NO DEFAULT NAMES A ZONE (#1889). The five SaaS-zone resources (this route and
+# record, and the three rulesets in waf.tf) exist ONLY when the operator passes
+# saas_zone_id, which lib.sh takes from WFP_SAAS_ZONE_ID, with its fallback
+# hostname (WFP_SAAS_FALLBACK). With neither, the stack makes the dispatch
+# namespace and the site map and nothing on any zone.
 #
-# CR AUTHORITY: #157 is the approved change-request for this routing, so this IS
-# its owed IaC PR; the repo rule "do not route a zone without a CR issue" is
-# satisfied by #157 (tracked and productized under #248).
+# Each resource is count-gated (0 or 1). A state made before the count has them at
+# the plain address; the moved blocks below carry each to [0], so the reference
+# state plans with no create and no delete when its inputs are passed again.
+# DELETING them is the other way round: the input missing on a state that holds
+# them plans a delete. up.sh never applies a plan with a delete (lib.sh
+# shared_apply, #1889 B1).
 #
-# ALREADY LIVE -- IMPORT, DO NOT CREATE. Both resources exist on the live zone
-# (proven end-to-end under #157). A fresh `apply` would try to CREATE a second
-# route and a duplicate record; the correct first step is to IMPORT the live
-# ones so `terraform plan` is clean (no diff). Read the live ids, then:
+# ALREADY LIVE ON THE REFERENCE -- IMPORT, DO NOT CREATE. A fresh `apply` on a zone
+# that already has the route would create a second route and a duplicate record;
+# the correct first step is to IMPORT the live ones so `terraform plan` is clean
+# (no diff). Read the live ids, then (SZ is the zone id, the same value as
+# saas_zone_id):
 #
-#   SZ=a18f75d980042a17bec427edc6b04592   # skyphusionwp.dev (the SaaS home zone)
 #   # route id:   GET /zones/$SZ/workers/routes            (the entry whose pattern is var.saas_route_pattern)
-#   # record id:  GET /zones/$SZ/dns_records?type=AAAA&name=fallback.skyphusionwp.dev
-#   terraform import cloudflare_workers_route.saas_dispatch "$SZ/<route_id>"
-#   terraform import cloudflare_dns_record.saas_fallback   "$SZ/<record_id>"
+#   # record id:  GET /zones/$SZ/dns_records?type=AAAA&name=<the fallback hostname>
+#   terraform import 'cloudflare_workers_route.saas_dispatch[0]' "$SZ/<route_id>"
+#   terraform import 'cloudflare_dns_record.saas_fallback[0]'    "$SZ/<record_id>"
 #
 # After import, `terraform plan` must show NO changes. If it shows a diff, the
 # default below does not match the live value (most likely saas_route_pattern);
 # reconcile the variable to the live read, never apply over it.
-
 variable "saas_zone_id" {
   type        = string
-  default     = "a18f75d980042a17bec427edc6b04592" # skyphusionwp.dev, the SaaS home (zone id, not a secret)
-  description = "The Cloudflare for SaaS home zone whose */* dispatcher serves every tenant and custom hostname."
+  default     = ""
+  description = "The Cloudflare for SaaS home zone (32 lower-case hex) whose */* dispatcher serves every tenant and custom hostname. Empty means no SaaS zone: the route, the fallback record and the three WAF rulesets are not made. Anything else that is not 32 lower-case hex is refused."
+  validation {
+    condition     = can(regex("^([0-9a-f]{32})?$", var.saas_zone_id))
+    error_message = "saas_zone_id: empty (no SaaS zone) or exactly 32 lower-case hex characters. Set WFP_SAAS_ZONE_ID (deploy/wfp/lib.sh saas_inputs)."
+  }
+}
+
+locals {
+  # The ONE gate of the five SaaS-zone resources. A match, not a not-null test: an empty or blank string is OFF.
+  saas_on = can(regex("^[0-9a-f]{32}$", var.saas_zone_id))
 }
 
 variable "saas_dispatcher" {
@@ -46,17 +59,33 @@ variable "saas_route_pattern" {
 
 variable "saas_fallback_hostname" {
   type        = string
-  default     = "fallback.skyphusionwp.dev"
-  description = "The Cloudflare for SaaS fallback origin. A custom hostname CNAMEs here; this originless AAAA keeps the name proxied so the fallback resolves inside Cloudflare and never leaves the edge."
+  default     = ""
+  description = "The Cloudflare for SaaS fallback origin, a lower-case DNS name inside the SaaS zone. A custom hostname CNAMEs here; this originless AAAA keeps the name proxied so the fallback resolves inside Cloudflare and never leaves the edge. Required with saas_zone_id, and refused without it (lib.sh saas_inputs)."
+  validation {
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)?$", var.saas_fallback_hostname))
+    error_message = "saas_fallback_hostname: empty or a lower-case DNS name (no scheme, no slash, no leading or trailing dot). Set WFP_SAAS_FALLBACK."
+  }
 }
 
 # The */* Worker route on the SaaS home zone to the one dispatcher. The
 # dispatcher (wp-dispatch) routes by the request's own Host through the site map,
 # so a single route serves every tenant site AND every attached custom hostname.
 resource "cloudflare_workers_route" "saas_dispatch" {
+  count   = local.saas_on ? 1 : 0
   zone_id = var.saas_zone_id
   pattern = var.saas_route_pattern
   script  = var.saas_dispatcher
+  lifecycle {
+    precondition {
+      condition     = var.saas_fallback_hostname != ""
+      error_message = "saas_zone_id is set but saas_fallback_hostname is not: a SaaS zone needs its fallback hostname (WFP_SAAS_FALLBACK)."
+    }
+  }
+}
+
+moved {
+  from = cloudflare_workers_route.saas_dispatch
+  to   = cloudflare_workers_route.saas_dispatch[0]
 }
 
 # The Cloudflare for SaaS fallback origin. A tenant's custom hostname is CNAMEd
@@ -65,6 +94,7 @@ resource "cloudflare_workers_route" "saas_dispatch" {
 # fallback so the hostname terminates at the edge and the */* route above runs.
 # ttl = 1 because a proxied record is always auto-TTL.
 resource "cloudflare_dns_record" "saas_fallback" {
+  count   = local.saas_on ? 1 : 0
   zone_id = var.saas_zone_id
   name    = var.saas_fallback_hostname
   type    = "AAAA"
@@ -73,5 +103,10 @@ resource "cloudflare_dns_record" "saas_fallback" {
   ttl     = 1
 }
 
-output "saas_route_pattern" { value = cloudflare_workers_route.saas_dispatch.pattern }
-output "saas_fallback_hostname" { value = cloudflare_dns_record.saas_fallback.name }
+moved {
+  from = cloudflare_dns_record.saas_fallback
+  to   = cloudflare_dns_record.saas_fallback[0]
+}
+
+output "saas_route_pattern" { value = try(cloudflare_workers_route.saas_dispatch[0].pattern, "") }
+output "saas_fallback_hostname" { value = try(cloudflare_dns_record.saas_fallback[0].name, "") }

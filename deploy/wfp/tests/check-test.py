@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, "..", "check.py")
 
 
-def load(phase_b, subdomain="wfp-test.skyphusion.org", sub="sub123"):
+def load(phase_b, subdomain="wfp-test.example.com", sub="sub123"):
     os.environ["CLOUDFLARE_ACCOUNT_ID"] = "acc"
     os.environ["CLOUDFLARE_API_TOKEN"] = "tok"
     os.environ["SUB"] = sub
@@ -38,7 +38,7 @@ a = load(False)
 eq("origin phase A is workers.dev", a.origin("blog"), "https://wp-blog.sub123.workers.dev")
 eq("site_wait_cap phase A", a.site_wait_cap(), 300)
 b = load(True)
-eq("origin phase B is the Custom Domain", b.origin("blog"), "https://blog.wfp-test.skyphusion.org")
+eq("origin phase B is the Custom Domain", b.origin("blog"), "https://blog.wfp-test.example.com")
 eq("site_wait_cap phase B first deploy", b.site_wait_cap(), 1800)
 os.environ["SITE_WAIT"] = "42"
 eq("site_wait_cap SITE_WAIT overrides", b.site_wait_cap(), 42)
@@ -54,7 +54,7 @@ def transient(url, *a, **k):
     return 200, {}, "<title>ok</title>"
 b2.req = transient
 os.environ["SITE_WAIT"] = "30"; os.environ["SITE_WAIT_STEP"] = "0"
-st, _, _ = b2.front_get("https://blog.wfp-test.skyphusion.org")
+st, _, _ = b2.front_get("https://blog.wfp-test.example.com")
 eq("front_get phase B waits out propagation then 200", st, 200)
 eq("front_get phase B actually retried", calls["n"] >= 3, True)
 
@@ -78,10 +78,43 @@ def persist(url, *a, **k):
     return 404, {"x-wfp-error": "no-site"}, "x"
 b3.req = persist
 os.environ["SITE_WAIT"] = "0"; os.environ["SITE_WAIT_STEP"] = "0"
-st, _, _ = b3.front_get("https://blog.wfp-test.skyphusion.org")
+st, _, _ = b3.front_get("https://blog.wfp-test.example.com")
 eq("front_get phase B gives up after the cap", st, 404)
 for k in ("SITE_WAIT", "SITE_WAIT_STEP"):
     os.environ.pop(k, None)
+
+
+# #1889 D3: no default subdomain. check.py sends each site's admin password and spike token to https://<site>.<WFP_SUBDOMAIN>,
+# so phase B with an empty or invalid value exits 2 BEFORE the first request; phase A needs none.
+import io, tempfile
+sf = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+sf.write('{"site": "blog", "admin_password": "p", "spike_token": "t"}\n'); sf.close()
+os.environ["SITES_FILE"] = sf.name; os.environ["NAMESPACE"] = "wp-wfp"; os.environ["KV_ID"] = "kv1"
+import urllib.request
+net = {"n": 0}
+def count(*a, **k):
+    net["n"] += 1
+    raise AssertionError("a request was made")
+urllib.request.OpenerDirector.open = count
+urllib.request.urlopen = count
+for label, val in [("empty", ""), ("a scheme", "https://sites.example.com"), ("a slash", "sites.example.com/x"), ("a trailing dot", "sites.example.com."), ("a space", "sites example.com"), ("upper case", "Sites.Example.com")]:
+    m = load(True, subdomain=val)
+    err = io.StringIO(); old = sys.stderr; sys.stderr = err
+    try:
+        m.main(); code = None
+    except SystemExit as e:
+        code = e.code
+    except AssertionError:
+        code = "request"
+    finally:
+        sys.stderr = old
+    eq("D3 phase B with WFP_SUBDOMAIN %s: exit 2, no request" % label, (code, net["n"], "WFP_SUBDOMAIN" in err.getvalue()), (2, 0, True))
+os.environ.pop("WFP_SUBDOMAIN", None)
+spec = importlib.util.spec_from_file_location("wfpcheck_unset", CHECK); mu = importlib.util.module_from_spec(spec)
+os.environ["WFP_CUSTOM_DOMAIN"] = "1"; spec.loader.exec_module(mu)
+eq("D3 with WFP_SUBDOMAIN not in the environment at all, the value is empty (no skyphusion default)", mu.WFP_SUBDOMAIN, "")
+eq("D3 phase A needs no subdomain", load(False, subdomain="").subdomain_error(), None)
+os.unlink(sf.name)
 
 print("all passed" if not fails else "%d failed" % fails)
 sys.exit(1 if fails else 0)

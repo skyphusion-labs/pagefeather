@@ -1012,6 +1012,10 @@ jobs:
           deploy/wfp/tests/r2-temp-test.sh
           deploy/wfp/tests/custom-domain-test.sh
           python3 deploy/wfp/tests/check-test.py
+          # #1889: no Skyphusion default on the up.sh path (shown red per default), and the SaaS zone gate, the five moved
+          # blocks, the no-delete plan guard, the phase B checks, all on a crafted state with the real terraform above.
+          python3 -I deploy/wfp/tests/no-skyphusion-defaults-test.py
+          python3 -I deploy/wfp/tests/saas-zone-test.py
           python3 -I deploy/wfp/tests/obs-settings-test.py
           python3 -I deploy/wfp/tests/obs-record-test.py
           bash deploy/wfp/tests/unknown-setting-test.sh

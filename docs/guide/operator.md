@@ -111,21 +111,28 @@ Analytics Engine keeps data for 90 days. The free allowance is 10 million writes
 
 ## Custom hostnames
 
-The addresses above are on `workers.dev`, which needs no domain. To give the sites custom hostnames (`<site>.<your-zone>`) instead, run the deployment in phase B: set `WFP_CUSTOM_DOMAIN=1` and `WFP_SUBDOMAIN` to a zone you have routed on this account, before `up.sh`.
+The addresses above are on `workers.dev`, which needs no domain. To give the sites custom hostnames (`<site>.<your-zone>`) instead, run the deployment in phase B: set `WFP_CUSTOM_DOMAIN=1`, `WFP_SUBDOMAIN` (a lower-case DNS name inside a zone you have routed on this account) and `WFP_ZONE_ID` (that zone's id, 32 lower-case hex), before `up.sh`. Neither has a default: `up.sh` and `site add` stop with exit 2, before any write, and name the one that is missing or wrong.
 
 ```sh
 export WFP_CUSTOM_DOMAIN=1
 export WFP_SUBDOMAIN=sites.your-domain.com
+export WFP_ZONE_ID=...   # the id of your-domain.com
 SITES="shop blog" ./deploy/wfp/up.sh
 ```
 
 Every site then gets `<name>.sites.your-domain.com`, routed by one shared dispatcher, each with its own certificate (the first deploy waits while Cloudflare issues it). Phase B is proven end to end (issue #138, closed).
 
-To add another custom-hostname site to a phase B deployment later, carry the same two variables on `site add`:
+To add another custom-hostname site to a phase B deployment later, carry the same variables on `site add`:
 
 ```sh
-WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.your-domain.com ./deploy/wfp/site add news
+WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.your-domain.com WFP_ZONE_ID=... ./deploy/wfp/site add news
 ```
+
+## Limits: what edge security `up.sh` installs
+
+With no SaaS zone set, `up.sh` installs no WAF and no rate-limit rule, and its last line says so: `WAF: no SaaS zone set: this deploy installed NO WAF or rate-limit rules`. Not covered then: the managed WordPress rules, the `wp-login.php` challenge, the `xmlrpc.php` flood block, and the block of the probe paths (`wp-config.php`, `.env`, `/.git/`, PHP under `/wp-content/uploads/`). A site on `workers.dev` cannot have a zone WAF, because `workers.dev` is not your zone. Phase B on your own zone gets none of it either.
+
+To get the three rulesets, name a SaaS home zone, both values or neither: `WFP_SAAS_ZONE_ID` (its id) and `WFP_SAAS_FALLBACK` (a lower-case hostname inside it). The zone needs a Pro or higher plan, must serve nothing else (a `*/*` route sends every hostname on it to the dispatcher), and the token then also needs Zone WAF Edit, Workers Routes Edit and DNS Edit on it. Details, and what `down.sh` removes: [deploy/wfp/README.md](../../deploy/wfp/README.md#limits-what-edge-security-this-installs-1889).
 
 ## Known limit: one phase for the whole deployment
 

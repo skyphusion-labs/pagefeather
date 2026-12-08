@@ -513,7 +513,7 @@ buildinputs=" WOO_ACTIVE IMPORT_PLUGINS PLUGINS "
 # PURGE_BUDGET_BIND (#699): the per-run purge-budget decision. purge_budget_decide sets it in this shell
 # without export, and the thin render_user passes it to the Node child on the spawn line so the child
 # matches this shell. A run decision, never a recorded site setting.
-notset=" SITE_KIND HEADROOM_GATES API APP CLOUDFLARE_API_TOKEN NAMESPACE SEARCH_EMBED_PRESET SHARED_DISPATCHER WFP WFP_CUSTOM_DOMAIN WFP_SUBDOMAIN TMPDIR THROWAWAY GONE_LAST GONE_WAITED ROOT PURGE_BUDGET_BIND$measurement$buildinputs"
+notset=" SITE_KIND HEADROOM_GATES API APP CLOUDFLARE_API_TOKEN NAMESPACE SEARCH_EMBED_PRESET SHARED_DISPATCHER WFP WFP_CUSTOM_DOMAIN WFP_SUBDOMAIN WFP_ZONE_ID TMPDIR THROWAWAY GONE_LAST GONE_WAITED ROOT PURGE_BUDGET_BIND$measurement$buildinputs"
 settings=" $(bash -c '. "'"$LIB"'"; echo $SITE_SETTINGS') "
 miss=""; for n in $derived; do case "$settings$notset" in *" $n "*) ;; *) miss="$miss $n" ;; esac; done
 ok "#558 every env name render_user reads is a recorded setting or named with a reason (missing:${miss:- none})" "$([ -z "$miss" ] && [ -n "$derived" ] && printf '%s\n' $derived | grep -qx HEADROOM_PROBE && echo 1 || echo 0)"

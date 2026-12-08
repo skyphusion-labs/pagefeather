@@ -44,6 +44,47 @@ need_account() {
   export TF_VAR_account_id=$ACCOUNT_ID
   if [ -n "${WFP_ZONE_ID:-}" ]; then export TF_VAR_zone_id=$WFP_ZONE_ID; fi
 }
+# #1889: NO default on this path names a zone, an account or a subdomain. The checks below stop with a message and
+# return 2 (the caller does `|| exit 2`) before any write, API call or Terraform call.
+# dns_name_ok <name>: a lower-case DNS name of two or more labels: no scheme, slash, space, or leading or trailing dot.
+dns_name_ok() {
+  local re='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'
+  [ "${#1}" -le 253 ] && [[ "$1" =~ $re ]]
+}
+# Phase B (WFP_CUSTOM_DOMAIN=1) needs its subdomain and its zone, valid, before the first write (D1, D2). Up and add run
+# it; down never does (a site's recorded hostname and zone win on a remove, D4).
+need_phase_b() {
+  [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] || return 0
+  [ -n "${WFP_SUBDOMAIN:-}" ] || { echo "WFP_CUSTOM_DOMAIN=1 needs WFP_SUBDOMAIN, the DNS name sites get a hostname under (for example sites.example.com); it has no default. Nothing was changed." >&2; return 2; }
+  dns_name_ok "$WFP_SUBDOMAIN" || { echo "WFP_SUBDOMAIN is not a lower-case DNS name (no scheme, slash, space, or leading or trailing dot): [$WFP_SUBDOMAIN]. Nothing was changed." >&2; return 2; }
+  [ -n "${WFP_ZONE_ID:-}" ] || { echo "WFP_CUSTOM_DOMAIN=1 needs WFP_ZONE_ID, the id of the zone that holds WFP_SUBDOMAIN; it has no default. Nothing was changed." >&2; return 2; }
+  [[ "$WFP_ZONE_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "WFP_ZONE_ID is not a zone id (32 lower-case hex characters): [$WFP_ZONE_ID]. Nothing was changed." >&2; return 2; }
+}
+# The SaaS zone (the route, the fallback record and the three WAF rulesets of terraform/shared) is OFF unless the operator
+# names it: WFP_SAAS_ZONE_ID and WFP_SAAS_FALLBACK (the names deploy/provision/cli.mjs uses). Unset, empty and blank all
+# mean off; anything else must be 32 lower-case hex / a lower-case DNS name, or it returns 2 (A2). The two go together on
+# up (A4). The TF_VARs are exported only when set, and a TF_VAR the caller made is dropped first, so this is the one door.
+# saas_inputs <up|down>: down checks the format only (a destroy needs neither value, E2).
+saas_inputs() {
+  local mode=${1:-up} z f
+  unset TF_VAR_saas_zone_id TF_VAR_saas_fallback_hostname
+  z=${WFP_SAAS_ZONE_ID:-}; f=${WFP_SAAS_FALLBACK:-}
+  [[ "$z" =~ ^[[:space:]]*$ ]] && z=""
+  [[ "$f" =~ ^[[:space:]]*$ ]] && f=""
+  if [ -n "$z" ]; then
+    [[ "$z" =~ ^[0-9a-f]{32}$ ]] || { echo "WFP_SAAS_ZONE_ID is not a zone id (32 lower-case hex characters): [$z]. Unset it for no SaaS zone. Nothing was changed." >&2; return 2; }
+  fi
+  if [ -n "$f" ]; then
+    dns_name_ok "$f" || { echo "WFP_SAAS_FALLBACK is not a lower-case DNS name: [$f]. Unset it for no SaaS zone. Nothing was changed." >&2; return 2; }
+  fi
+  if [ "$mode" = up ]; then
+    [ -z "$z" ] || [ -n "$f" ] || { echo "WFP_SAAS_ZONE_ID is set but WFP_SAAS_FALLBACK is not: a SaaS zone needs its fallback hostname (a name inside the zone); it has no default. Nothing was changed." >&2; return 2; }
+    [ -z "$f" ] || [ -n "$z" ] || { echo "WFP_SAAS_FALLBACK is set but WFP_SAAS_ZONE_ID is not: the fallback hostname belongs to a SaaS zone, which needs its id; it has no default. Nothing was changed." >&2; return 2; }
+  fi
+  if [ -n "$z" ]; then export TF_VAR_saas_zone_id=$z; fi
+  if [ -n "$f" ]; then export TF_VAR_saas_fallback_hostname=$f; fi
+  return 0
+}
 API=${WFP_API:-https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID}
 
 # A site name: lower case, digits and hyphens, 1 to 30 characters, no hyphen at
@@ -78,11 +119,11 @@ SEARCH_EMBED_PRESET="@cf/baai/bge-large-en-v1.5"
 search_on() { [ -n "${WP_VECTORIZE_SEARCH:-}" ] && [ "${WP_VECTORIZE_SEARCH}" != off ]; }
 
 # Phase B (#138, CR gated): the one shared dispatcher, and a site's hostname
-# when it has a Custom Domain. WFP_SUBDOMAIN is the test subdomain CR #138
+# when it has a Custom Domain. WFP_SUBDOMAIN is the subdomain CR #138
 # routes; WFP_CUSTOM_DOMAIN=1 selects phase B. The default is phase A
 # (workers.dev), so these change nothing until the flag is set.
 SHARED_DISPATCHER=${SHARED_DISPATCHER:-wp-dispatch}
-WFP_SUBDOMAIN=${WFP_SUBDOMAIN:-wfp-test.skyphusion.org}
+WFP_SUBDOMAIN=${WFP_SUBDOMAIN:-} # no default (#1889): need_phase_b requires it for WFP_CUSTOM_DOMAIN=1
 custom_host() { echo "$1.$WFP_SUBDOMAIN"; }
 
 # A site's routed hostname and its site map key, decided in ONE place so the
@@ -1726,6 +1767,39 @@ terraform {
 HCL
   fi
   (cd "$WFP/terraform/$r" && terraform "$@")
+}
+# The shared stack apply (#1889 B1): up.sh NEVER deletes on it. Plan to a file, read the plan as JSON, refuse (return 2)
+# when any resource change holds a delete (a replace holds one), and apply THAT plan file. The usual way in: the SaaS
+# inputs missing on a state that holds the route, the record and the WAF rulesets, which would remove them.
+# shared_apply <namespace>; the caller ran tfr shared init. Terraform's own error is printed when it fails (C2).
+shared_apply() {
+  local d rc=0
+  d=$(mktemp -d "${TMPDIR:-/tmp}/wfp-shared.XXXXXX") || return 1
+  if ! tfr shared plan -input=false -no-color -out="$d/plan" -var "namespace=$1" > "$d/plan.log" 2>&1; then
+    cat "$d/plan.log" >&2; rm -rf "$d"; return 1
+  fi
+  if ! tfr shared show -json "$d/plan" > "$d/plan.json" 2> "$d/show.log"; then
+    cat "$d/show.log" >&2; rm -rf "$d"; return 1
+  fi
+  python3 -I "$WFP/shared_plan.py" guard "$d/plan.json" || rc=$?
+  if [ "$rc" != 0 ]; then rm -rf "$d"; return "$rc"; fi
+  if ! tfr shared apply -input=false -no-color "$d/plan" > "$d/apply.log" 2>&1; then
+    cat "$d/apply.log" >&2; rm -rf "$d"; return 1
+  fi
+  rm -rf "$d"
+}
+# The last line of up.sh (C1): what edge security this deploy installed. Read from Terraform's outputs, never assumed.
+saas_summary() {
+  local n
+  if [ -z "${TF_VAR_saas_zone_id:-}" ]; then
+    echo "WAF: no SaaS zone set: this deploy installed NO WAF or rate-limit rules (set WFP_SAAS_ZONE_ID and WFP_SAAS_FALLBACK; see deploy/wfp/README.md, Limits)"
+    return 0
+  fi
+  if n=$(tfr shared output -json 2>/dev/null | python3 -I "$WFP/shared_plan.py" waf-count); then
+    echo "WAF: SaaS zone $TF_VAR_saas_zone_id: $n of 3 rulesets (managed, custom, rate limit) held by Terraform (see deploy/wfp/README.md, Limits, for what they do not cover)"
+  else
+    echo "WAF: SaaS zone $TF_VAR_saas_zone_id: the rulesets Terraform holds could NOT be read"
+  fi
 }
 log() { printf '\n== %s\n' "$*"; }
 

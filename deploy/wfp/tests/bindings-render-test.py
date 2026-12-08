@@ -195,7 +195,7 @@ try:
     cron, unk_c = to_api(cron_conf, secret_names("dispatcher_secrets_json"))
     check("the cron-only copy (phase B) has no binding key this test does not know", not unk_c, unk_c)
     check("the cron-only copy binds the same as the phase A copy", sorted(json.dumps(x, sort_keys=True) for x in cron) == sorted(json.dumps(x, sort_keys=True) for x in disp), "they differ")
-    rc, out = audit(to_api(tomllib.loads(lib('render_user %s https://%s.wfp-test.skyphusion.org' % (SITE, SITE))), secret_names("site_secrets_json"))[0], cron)
+    rc, out = audit(to_api(tomllib.loads(lib('render_user %s https://%s.wfp-test.example.com' % (SITE, SITE))), secret_names("site_secrets_json"))[0], cron)
     check("a phase B site (Custom Domain origin) with its cron-only copy passes the audit", rc == 0, out[-300:])
     check("the cron-only copy renders workers_dev = false", cron_conf.get("workers_dev") is False and cron_conf.get("preview_urls") is False, cron_conf.get("workers_dev"))
     # Controls: the same real render with ONE foreign binding planted still fails.

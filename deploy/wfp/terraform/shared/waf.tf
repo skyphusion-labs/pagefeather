@@ -1,6 +1,6 @@
-# deploy/wfp, the SaaS home edge security (#245). The WFP SaaS home zone
-# skyphusionwp.dev terminates EVERY tenant site and every attached custom
-# hostname: a single */* Worker route sends all of it to the one dispatcher
+# deploy/wfp, the SaaS home edge security (#245). The WFP SaaS home zone (the
+# one saas_zone_id names; see saas-home.tf) terminates EVERY tenant site and
+# every attached custom hostname: a single */* Worker route sends all of it to the one dispatcher
 # wp-dispatch (see saas-home.tf), which routes by request Host through the site
 # map. So a WAF rule on THIS zone is a rule on EVERY tenant at once.
 #
@@ -21,27 +21,34 @@
 #     block editor (Gutenberg) and REST clients keep working.
 #   - /wp-cron.php: never matched.
 #   - WooCommerce checkout, /wc-api/* and REST webhooks: never matched.
-#   - the dispatcher's own */* route and fallback.skyphusionwp.dev: never matched;
+#   - the dispatcher's own */* route and the fallback origin: never matched;
 #     no rule here keys on the dispatcher or the fallback origin.
 #
-# NOT YET LIVE -- CREATE (contrast saas-home.tf, which imports already-live
-# resources). The zone has no edge-security layer today (#245), so these three
-# phase rulesets are net-new. BUT a zone has at most ONE entry-point ruleset per
+# ONLY WHEN A SAAS ZONE IS SET (#1889). All three rulesets are count-gated on
+# local.saas_on (saas-home.tf): with no saas_zone_id this deploy installs NO WAF
+# and NO rate-limit rule, and up.sh says so on its last line. The moved blocks
+# carry a state made before the count to [0].
+#
+# CREATE (contrast saas-home.tf, which imports already-live resources) on a zone
+# with no edge-security layer, where these three phase rulesets are net-new. BUT a zone has at most ONE entry-point ruleset per
 # phase. If one already exists for a phase (an empty container counts), a fresh
 # `terraform apply` returns 409 "ruleset already exists"; import it first, then
 # apply. Read the live ids, then:
 #
-#   SZ=a18f75d980042a17bec427edc6b04592   # skyphusionwp.dev (the SaaS home zone)
+#   SZ=<the SaaS zone id>
 #   # list phase entrypoints:  GET /zones/$SZ/rulesets   (match kind=zone + the phase)
-#   terraform import cloudflare_ruleset.waf_managed   "zones/$SZ/<ruleset_id>"
-#   terraform import cloudflare_ruleset.waf_custom    "zones/$SZ/<ruleset_id>"
-#   terraform import cloudflare_ruleset.waf_ratelimit "zones/$SZ/<ruleset_id>"
+#   terraform import 'cloudflare_ruleset.waf_managed[0]'   "zones/$SZ/<ruleset_id>"
+#   terraform import 'cloudflare_ruleset.waf_custom[0]'    "zones/$SZ/<ruleset_id>"
+#   terraform import 'cloudflare_ruleset.waf_ratelimit[0]' "zones/$SZ/<ruleset_id>"
+#
+# NEVER import a ruleset that holds YOUR rules: the apply would replace them with
+# the rules below.
 #
 # On a clean create (no pre-existing phase ruleset), `terraform plan` shows
 # exactly three resources to add and nothing else.
 #
 # PLAN REQUIREMENT / COST (#245): the Cloudflare Managed Ruleset and multi-rule
-# rate limiting need a PAID zone plan (Pro or above). skyphusionwp.dev must be on
+# rate limiting need a PAID zone plan (Pro or above). The SaaS zone must be on
 # Pro+ for an apply to succeed; on Free these resources return 403. Rate limiting
 # is metered per rule evaluation (line item named in the #245 cost note).
 
@@ -55,6 +62,7 @@ variable "cf_managed_ruleset_id" {
 # managed rules (tag `wordpress`) explicitly enabled. Attack-signature based, so
 # it does not match legitimate wp-admin / REST / checkout traffic.
 resource "cloudflare_ruleset" "waf_managed" {
+  count   = local.saas_on ? 1 : 0
   zone_id = var.saas_zone_id
   name    = "WFP SaaS home managed WAF"
   kind    = "zone"
@@ -93,6 +101,7 @@ resource "cloudflare_ruleset" "waf_managed" {
 # PHASE 2 of 3 (custom). Author enumeration and probe-path mitigation. Both rules
 # target paths no legitimate visitor, admin, REST client, or checkout requests.
 resource "cloudflare_ruleset" "waf_custom" {
+  count   = local.saas_on ? 1 : 0
   zone_id = var.saas_zone_id
   name    = "WFP SaaS home custom WAF"
   kind    = "zone"
@@ -139,6 +148,7 @@ resource "cloudflare_ruleset" "waf_custom" {
 # public IP being the known trade-off. A Business zone could restore the lower
 # challenge tier for both paths (4 rules); on Pro these two are the priority.
 resource "cloudflare_ruleset" "waf_ratelimit" {
+  count   = local.saas_on ? 1 : 0
   zone_id = var.saas_zone_id
   name    = "WFP SaaS home rate limits"
   kind    = "zone"
@@ -174,6 +184,21 @@ resource "cloudflare_ruleset" "waf_ratelimit" {
   ]
 }
 
-output "waf_managed_ruleset_id" { value = cloudflare_ruleset.waf_managed.id }
-output "waf_custom_ruleset_id" { value = cloudflare_ruleset.waf_custom.id }
-output "waf_ratelimit_ruleset_id" { value = cloudflare_ruleset.waf_ratelimit.id }
+moved {
+  from = cloudflare_ruleset.waf_managed
+  to   = cloudflare_ruleset.waf_managed[0]
+}
+
+moved {
+  from = cloudflare_ruleset.waf_custom
+  to   = cloudflare_ruleset.waf_custom[0]
+}
+
+moved {
+  from = cloudflare_ruleset.waf_ratelimit
+  to   = cloudflare_ruleset.waf_ratelimit[0]
+}
+
+output "waf_managed_ruleset_id" { value = try(cloudflare_ruleset.waf_managed[0].id, "") }
+output "waf_custom_ruleset_id" { value = try(cloudflare_ruleset.waf_custom[0].id, "") }
+output "waf_ratelimit_ruleset_id" { value = try(cloudflare_ruleset.waf_ratelimit[0].id, "") }

@@ -14,7 +14,7 @@ New to this? The day-one walkthrough for an operator is [docs/guide/operator.md]
 | Data | its Durable Object and SQLite (made with the script); the media bucket `wp-wfp-<name>-media` | the site map, KV `wp-wfp-sites` |
 | Secrets | `WP_SALT`, `SPIKE_TOKEN` (script secrets), `ADMIN_PASSWORD` (Terraform output) | the operator's API token |
 | Limits | `cpuMs` and `subRequests` in its site map entry | |
-| Address | `https://wp-<name>.<subdomain>.workers.dev` (phase A), or `https://<name>.wfp-test.skyphusion.org` (phase B) | the dispatch namespace `wp-wfp` |
+| Address | `https://wp-<name>.<subdomain>.workers.dev` (phase A), or `https://<name>.<WFP_SUBDOMAIN>` (phase B) | the dispatch namespace `wp-wfp` |
 
 Every dispatcher copy is the same script and the same config, and only the name differs (`tests/render-test.sh`; `check.py` compares the deployed script hashes). A copy maps the request's own hostname through the site map:
 
@@ -26,7 +26,10 @@ Every dispatcher copy is the same script and the same config, and only the name 
 ```sh
 export CLOUDFLARE_API_TOKEN=...   # the deploy token: see "The deploy token" below. No API Tokens permission (#273)
 export ACCOUNT_ID=...             # your Cloudflare account id. No default: every tool stops with exit 2 without it
-# The Skyphusion reference deploy sets ACCOUNT_ID (and WFP_ZONE_ID, WFP_SUBDOMAIN) with:  . deploy/wfp/reference.env
+# Optional, both or neither: a SaaS home zone you own (see "Limits: what edge security this installs" below).
+# export WFP_SAAS_ZONE_ID=...  WFP_SAAS_FALLBACK=fallback.your-zone.example
+# The Skyphusion reference deploy sets its own ACCOUNT_ID, WFP_ZONE_ID, WFP_SUBDOMAIN, WFP_SAAS_ZONE_ID and WFP_SAAS_FALLBACK with:  . deploy/wfp/reference.env
+# Nothing else in deploy/wfp names a Skyphusion account, zone or subdomain, and no value above has a default (#1889).
 ./deploy/wfp/up.sh                # SITES="one two" by default
 ./deploy/wfp/down.sh              # removes all of it; every step is checked against the API
 ```
@@ -82,7 +85,20 @@ A `b-dosql` site needs no Hyperdrive permission: it has no Hyperdrive config, so
 
 With `WFP_CUSTOM_DOMAIN=1` (phase B, CR gated), the site's Custom Domain also needs, on that zone: Workers Routes Edit and DNS Edit. Not measured.
 
-**For `up.sh` and `down.sh` (the shared pieces, `terraform/shared`)**, in addition to the dispatch namespace and the site map namespace (Workers Scripts and Workers KV Storage, above), on the SaaS zone (`saas_zone_id`): Zone WAF Edit (the managed, custom and rate-limit rulesets, `waf.tf`), Workers Routes Edit and DNS Edit (`saas-home.tf`); with `access_enabled`, Access: Apps and Policies Edit (`access.tf`). These are named from the Terraform resources and are not measured with a scoped token.
+**For `up.sh` and `down.sh` (the shared pieces, `terraform/shared`)**: the dispatch namespace and the site map namespace (Workers Scripts and Workers KV Storage, above), and nothing on any zone. **Only when you set a SaaS zone** (`WFP_SAAS_ZONE_ID`, below), the token also needs, on that zone: Zone WAF Edit (the managed, custom and rate-limit rulesets, `waf.tf`), Workers Routes Edit and DNS Edit (`saas-home.tf`). The managed ruleset and multi-rule rate limits need a Pro or higher zone plan; on Free they answer 403 after the route and the record exist. With `access_enabled`, Access: Apps and Policies Edit (`access.tf`). These are named from the Terraform resources and are not measured with a scoped token.
+
+## Limits: what edge security this installs (#1889)
+
+The shared stack makes a zone-level WAF only when you name a SaaS home zone: `WFP_SAAS_ZONE_ID` (32 lower-case hex) and `WFP_SAAS_FALLBACK` (a lower-case DNS name inside that zone), both or neither. Set, it makes the `*/*` route to `wp-dispatch`, the fallback AAAA record, and three rulesets (managed, custom, rate limit) on that zone, and it takes the zone for nothing else: use a zone that serves no other site, because the route sends every hostname on it to the dispatcher, and never import a ruleset that holds your own rules, because the apply would replace them. Unset, empty and blank all mean off, and `up.sh` ends with `WAF: no SaaS zone set: this deploy installed NO WAF or rate-limit rules`. Set, its last line says how many of the 3 rulesets Terraform holds. A value that is not 32 lower-case hex, a zone without its fallback hostname, or a fallback hostname without its zone is exit 2 before any write.
+
+**What this does not cover, whatever you set:**
+
+- A site on `workers.dev` (phase A) cannot have a zone WAF: `workers.dev` is not your zone. Nothing here protects a phase A site.
+- Phase B on your own zone (`WFP_ZONE_ID`) gets nothing from these rulesets: they go only on the SaaS zone.
+- Without a SaaS zone: no managed WordPress rules, no `wp-login.php` challenge, no `xmlrpc.php` flood block, and no block of the probe paths (`wp-config.php`, `.env`, `/.git/`, PHP under `/wp-content/uploads/`). The dispatcher has none of these rules itself.
+- With a SaaS zone the rate-limit ruleset holds two rules (the Pro limit), and the rulesets cover only what `waf.tf` lists.
+
+**`up.sh` never deletes on the shared stack.** It plans to a file, reads the plan as JSON, stops with exit 2 and the list of addresses if any resource change holds a delete (a replace does), and applies that same plan file. So running it on a state that holds the SaaS zone resources without `WFP_SAAS_ZONE_ID` and `WFP_SAAS_FALLBACK` is refused, not applied. `down.sh` runs `terraform destroy` on the whole shared stack: it removes whatever the state holds, the SaaS route, record and rulesets included, whatever the inputs are (#1908). The destroy and the refresh act on the zone recorded in the state, not on the zone named in this run.
 
 ## The bucket keys (#273)
 
@@ -384,16 +400,16 @@ The freshness check of these snapshots: see "The freshness check of the schedule
 
 ## Phase B: a custom domain per site (#138)
 
-Phase A gives each site its own origin by deploying the one dispatcher script once per site as `wp-<name>` on `workers.dev`. Phase B instead deploys the dispatcher once as `wp-dispatch` and gives each site a Workers Custom Domain `<name>.wfp-test.skyphusion.org`. The dispatcher code does not change: it already routes by the request's own hostname through the site map, so the site map key becomes the custom hostname.
+Phase A gives each site its own origin by deploying the one dispatcher script once per site as `wp-<name>` on `workers.dev`. Phase B instead deploys the dispatcher once as `wp-dispatch` and gives each site a Workers Custom Domain `<name>.<WFP_SUBDOMAIN>`. The dispatcher code does not change: it already routes by the request's own hostname through the site map, so the site map key becomes the custom hostname.
 
-It is off by default. `WFP_CUSTOM_DOMAIN=1` selects it; without the flag, `workers.dev` stays the only live target. `WFP_SUBDOMAIN` sets the test subdomain (default `wfp-test.skyphusion.org`), and `WFP_ZONE_ID` names the zone that holds it. There is no zone default: a Custom Domain with no zone fails at plan. The Skyphusion reference deploy sources `deploy/wfp/reference.env`, which sets `ACCOUNT_ID`, `WFP_ZONE_ID` and `WFP_SUBDOMAIN`; a self-hosted deploy sets its own.
+It is off by default. `WFP_CUSTOM_DOMAIN=1` selects it; without the flag, `workers.dev` stays the only live target. `WFP_SUBDOMAIN` is the DNS name the sites go under (a lower-case name such as `sites.example.com`, no scheme, slash or space), and `WFP_ZONE_ID` is the id of the zone that holds it (32 lower-case hex). Neither has a default. `up.sh`, `site add` and `site.sh up` check both before the build and before any write, and stop with exit 2 naming the missing or bad one (#1889); `site remove` and `down.sh` do not need them, because a site's recorded hostname and zone win. `check.py` has no default either, and in phase B it refuses an empty or invalid `WFP_SUBDOMAIN` before its first request, because it sends each site's admin password and spike token to `https://<site>.<WFP_SUBDOMAIN>`. The Skyphusion reference deploy sources `deploy/wfp/reference.env`; a self-hosted deploy sets its own.
 
 - `up.sh` deploys `wp-dispatch` once, before any site, because a Custom Domain attaches to a service that must already exist.
 - A new Custom Domain has no certificate until Cloudflare's Advanced Certificate pack is active, which can exceed 15 min, so the first phase B deploy waits longer: `site_wait_cap` is 1800 s in phase B (300 s in phase A), and `SITE_WAIT` overrides it. If the first deploy still times out while the certificate issues, re-run `up.sh` once it is active: the data plane persists and the install completes on the re-run.
 - `site add` (through `site.sh up`) attaches the Custom Domain with Terraform (`cloudflare_workers_custom_domain`, in `terraform/site`), which creates the DNS record and the certificate. `var.hostname` is both this domain and the site map key, so the routed hostname and the key cannot drift.
 - `site remove` detaches the Custom Domain before it deletes the map entry (the CR #138 remove order), then removes the rest.
 
-**The live attach routes a zone, so it is governed by CR #138** (the CR #113 pattern: a zone-record snapshot before the first attach, one exact hostname per site, the reversal compared against the snapshot, never a wildcard). The attach is run by the lead as the CR #138 apply step, serialized against the other live work on `skyphusion.org`. This directory ships the code and the offline tests; nothing here routes a zone, and the matrix does not claim custom domains as measured until phase B is proven live.
+**The live attach routes a zone, so it is governed by CR #138** (the CR #113 pattern: a zone-record snapshot before the first attach, one exact hostname per site, the reversal compared against the snapshot, never a wildcard). The attach is run by the lead as the CR #138 apply step, serialized against the other live work on the zone. This directory ships the code and the offline tests; nothing here routes a zone, and the matrix does not claim custom domains as measured until phase B is proven live.
 ## Bundle size gate
 
 The Worker size limit is 64 MiB uncompressed. Nearly all of a b-dosql upload is four files: `build/site.zip`, `build/opcache.zip` and the PHP wasm with its loader. `lib.sh bundle_size_check` stops above `BUNDLE_MAX_MIB` (default 62 MiB) and names each file's size. `build_dosql` runs it after the OPcache build, and `site.sh up` and `site update` run it right before the upload, so an upload never starts without headroom. A missing file is an error. Measured sizes for a heavy store are in `docs/guide/limits.md`. Test: `tests/bundle-size-test.sh`.
@@ -485,4 +501,6 @@ deploy/wfp/tests/r2-temp-test.sh            # the temporary R2 credential: the m
 deploy/wfp/tests/custom-domain-test.sh      # phase B (#138): custom_host, site_host, the shared dispatcher, the Terraform wiring
 deploy/wfp/tests/snapshot-wiring-test.sh    # the scheduled snapshot (#533): the site dispatcher render, both scripts' secrets, the deploy paths
 deploy/wfp/tests/phase-b-cron-test.sh       # the phase B cron-only copy (#533): no route, no workers.dev, read back; add, remove and schedule wiring
+python3 -I deploy/wfp/tests/no-skyphusion-defaults-test.py   # #1889: no Skyphusion zone, account or subdomain on the up.sh path; red for each default put back
+python3 -I deploy/wfp/tests/saas-zone-test.py   # #1889: the SaaS zone gate, five moved blocks, the no-delete plan guard, phase B checks (needs terraform; the provider downloads)
 ```
