@@ -17,6 +17,14 @@
 # creates ZERO Access resources and changes nothing. A site opts in by setting
 # access_enabled = true plus tenant_hostname plus an identity source.
 #
+# THE WORKER CHECKS TOO (#1700). Access matches the path as spelled and covers one hostname. So with access_enabled
+# the site's user Worker also verifies the Access token itself (runtime/access-gate.mjs) before it runs any wp-admin or
+# wp-login.php script, and refuses any spelling of those paths but the canonical one. The Worker needs the application's
+# audience and the team name: outputs wp_admin_access_app_aud and wp_admin_access_team, which deploy/wfp/site.sh passes
+# to the user Worker as the plain vars ACCESS_AUD and ACCESS_TEAM only when access_enabled, and only to the site served
+# at tenant_hostname. The Worker leaves open exactly the paths admin_bypass_paths leaves open (the default pair is
+# mirrored in runtime/access-gate.mjs; a test fails if they differ).
+#
 # ----------------------------------------------------------------------------
 # WHY THE EXCEPTIONS ARE THE WHOLE RISK, AND HOW THIS FILE HANDLES THEM
 # ----------------------------------------------------------------------------
@@ -79,6 +87,12 @@ variable "tenant_hostname" {
   description = "The tenant custom hostname whose /wp-admin is gated, e.g. shop.example.com. Access is account-scoped and matches on this hostname plus path. Required when access_enabled is true."
 }
 
+variable "access_team" {
+  type        = string
+  default     = ""
+  description = "The Cloudflare Access team name (the label of <team>.cloudflareaccess.com). Required when access_enabled is true: with the audience of the admin application it is passed to the site's user Worker, which verifies the Access token before it runs any wp-admin or wp-login.php script (#1700). One lower-case label."
+}
+
 variable "operator_emails" {
   type        = list(string)
   default     = []
@@ -101,6 +115,13 @@ variable "admin_bypass_paths" {
   type        = list(string)
   default     = ["wp-admin/admin-ajax.php", "wp-admin/admin-post.php"]
   description = "Paths UNDER the gated /wp-admin prefix that must stay open to unauthenticated front-end traffic. Each gets a more-specific Access application with a Bypass policy, which takes precedence over the protect app. These are the load-bearing exemptions; paths NOT under /wp-admin (REST, cron, Woo webhooks) need no entry here because the gate never covers them."
+
+  validation {
+    # The Worker verifies the Access token on every wp-admin path except these two (runtime/access-gate.mjs, #1700),
+    # so a path opened here and not there would be refused by the Worker. Add a path in both places, or not at all.
+    condition     = alltrue([for p in var.admin_bypass_paths : contains(["wp-admin/admin-ajax.php", "wp-admin/admin-post.php"], p)])
+    error_message = "admin_bypass_paths may hold only wp-admin/admin-ajax.php and wp-admin/admin-post.php: the Worker (runtime/access-gate.mjs) leaves open exactly those two (#1700)."
+  }
 }
 
 locals {
@@ -124,6 +145,13 @@ resource "cloudflare_zero_trust_access_policy" "operator_allow" {
   session_duration = var.session_duration
 
   lifecycle {
+    precondition {
+      # The Worker verifies the Access token against the team's certs (#1700). Without the team name it cannot,
+      # and a gate that is on but not configured whole refuses every admin request.
+      condition     = can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.access_team))
+      error_message = "Set access_team to the Cloudflare Access team name (one lower-case label, the part before .cloudflareaccess.com): the Worker verifies the Access token with it (#1700)."
+    }
+
     precondition {
       # An allow policy with no include rule admits nobody and locks the operator
       # out of their own admin. Fail the plan instead of shipping that.
@@ -197,7 +225,17 @@ output "wp_admin_access_app_id" {
 
 output "wp_admin_access_app_aud" {
   value       = var.access_enabled ? cloudflare_zero_trust_access_application.wp_admin[0].aud : null
-  description = "Audience (AUD) tag of the protect application, for JWT verification at the origin if ever needed."
+  description = "Audience (AUD) tag of the protect application. deploy/wfp/site.sh passes it to the site's user Worker as ACCESS_AUD, only when access_enabled (#1700)."
+}
+
+output "wp_admin_access_team" {
+  value       = var.access_enabled ? var.access_team : null
+  description = "The Access team name. deploy/wfp/site.sh passes it to the site's user Worker as ACCESS_TEAM, only when access_enabled (#1700)."
+}
+
+output "wp_admin_access_hostname" {
+  value       = var.access_enabled ? var.tenant_hostname : null
+  description = "The hostname the Access application covers. Only the site served at this hostname gets ACCESS_AUD and ACCESS_TEAM (#1700): the application covers no other hostname."
 }
 
 output "wp_admin_bypass_app_ids" {

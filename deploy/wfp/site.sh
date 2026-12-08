@@ -81,6 +81,7 @@ if [ "$cmd" = up ]; then
   log "site $s: user Worker $U in $NAMESPACE"
   CONF="$APP/wrangler.deploy.wfp-$s.toml"
   purge_budget_decide "site $s" # #699 part B
+  access_gate_env "$HOST" || exit 2 # #1700: ACCESS_AUD and ACCESS_TEAM, only with access_enabled and only for the covered hostname
   render_user "$s" "$ORIGIN" > "$CONF"
   tfr site output -json | site_secrets_json "$W/secrets.json"
   # WP_VECTORIZE_SEARCH (#330): the binding needs its index to exist at deploy.

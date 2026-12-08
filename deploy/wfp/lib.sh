@@ -719,6 +719,8 @@ render_user_parts() {
   [ -z "$page_cache_product" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$page_cache_product
   local page_cache_ttl; page_cache_ttl=$(page_cache_ttl_var) || return 1
   [ -z "$page_cache_ttl" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$page_cache_ttl
+  local access_vars; access_vars=$(access_gate_vars) || return 1 # #1700: nothing when ACCESS_AUD and ACCESS_TEAM are unset
+  [ -z "$access_vars" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$access_vars
   local opcache_mc; opcache_mc=$(opcache_mc_var) || return 1
   [ -z "$opcache_mc" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$opcache_mc
   local cron_interval; cron_interval=$(cron_interval_var) || return 1
@@ -779,6 +781,45 @@ render_user_parts() {
   python3 -c 'import json,os
 keys=("site","origin","namespace","compat","script","media","php_env","mail_binding","mail_vars","http_allow","ts_vars","split_assets","purge_suffix","obs","search","browser","php_location")
 print(json.dumps({k: os.environ.get("RU_"+k.upper(), "") for k in keys}))'
+}
+
+# #1700: the Worker verifies the Cloudflare Access token before any wp-admin or wp-login.php script. It needs the
+# audience of the admin Access application and the team name, as the plain vars ACCESS_AUD and ACCESS_TEAM (the
+# renderers write them when set, deploy/lib/wp-cli-endpoint.sh). They come from terraform/shared (access.tf) ONLY when
+# access_enabled is true, and only for the site served at the hostname the application covers: Access covers one
+# hostname, and a Worker told to check a token its other sites never get would lock their admin. Neither set, nothing
+# is checked. A value the operator already exports wins. Exits 2 on a malformed value.
+#   access_gate_env <hostname>
+access_gate_env() {
+  local host=$1 j aud team ahost
+  [ -z "${ACCESS_AUD:-}" ] && [ -z "${ACCESS_TEAM:-}" ] || return 0
+  j=$(tfr shared output -json 2>/dev/null) || j='{}'
+  read -r aud team ahost < <(printf '%s' "$j" | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    d = {}
+def v(k):
+    x = d.get(k) if isinstance(d, dict) else None
+    x = x.get("value") if isinstance(x, dict) else None
+    return x if isinstance(x, str) and x and " " not in x else "-"
+print(v("wp_admin_access_app_aud"), v("wp_admin_access_team"), v("wp_admin_access_hostname"))')
+  [ "$aud" != - ] || return 0 # access_enabled is false (or the state has no such output): nothing to pass
+  [ "$ahost" = "$host" ] || { log "site: the Access application covers $ahost, not $host: no Access token check for this site" >&2; return 0; }
+  [[ "$aud" =~ ^[A-Za-z0-9]{16,128}$ ]] || { echo "access_gate_env: the Access application's audience is malformed (#1700)" >&2; return 2; }
+  [[ "$team" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || { echo "access_gate_env: access_team is missing or malformed (#1700)" >&2; return 2; }
+  export ACCESS_AUD=$aud ACCESS_TEAM=$team
+}
+
+# The [vars] lines of the gate (#1700): ACCESS_AUD and ACCESS_TEAM, as given. Unset prints nothing, so a site without the
+# gate renders byte for byte as before. A value of the wrong shape is refused, never written. Both or neither: a Worker told
+# half of it would refuse every admin request.
+access_gate_vars() {
+  [ -n "${ACCESS_AUD:-}" ] || [ -n "${ACCESS_TEAM:-}" ] || return 0
+  [[ "${ACCESS_AUD:-}" =~ ^[A-Za-z0-9]{16,128}$ ]] || { echo "ACCESS_AUD must be the Access application's AUD tag, and set together with ACCESS_TEAM (#1700)" >&2; return 2; }
+  [[ "${ACCESS_TEAM:-}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || { echo "ACCESS_TEAM must be one lower-case label, the team name, and set together with ACCESS_AUD (#1700)" >&2; return 2; }
+  printf 'ACCESS_AUD = "%s"\nACCESS_TEAM = "%s"\n' "$ACCESS_AUD" "$ACCESS_TEAM"
 }
 
 render_user() { # render_user <site> <origin>

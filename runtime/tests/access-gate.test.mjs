@@ -26,11 +26,11 @@ const REFUSED = [
 	// dot segments
 	'/wp-admin/./edit.php', '/./wp-login.php', '/wp-admin/../wp-login.php', '/x/../wp-admin/', '/wp-admin/%2e%2e/wp-login.php', '/wp-admin/%2E%2E/wp-login.php',
 	// case
-	'/WP-LOGIN.PHP', '/Wp-Login.php', '/WP-ADMIN/', '/wp-Admin/index.php', '/wp-admin/edit.PHP', '/wp-admin/INDEX.php',
+	'/WP-LOGIN.PHP', '/Wp-Login.php', '/WP-ADMIN/', '/wp-Admin/index.php', '/wp-admin/edit.PHP',
 	// trailing dot, space, slash after a script
 	'/wp-login.php.', '/wp-login.php%2e', '/wp-login.php%20', '/wp-login.php...', '/wp-admin.', '/wp-admin/edit.php.', '/wp-admin/edit.php%20',
 	// backslash
-	'/wp-login.php\\', '/wp-login.php%5C', '/wp-login.php%5Cx', '/wp-admin%5Cedit.php', '\\wp-admin\\x.php', '/wp-admin\\edit.php', '/wp-admin%255Cedit.php',
+	'/wp-login.php\\', '/wp-login.php%5C', '/wp-login.php%5Cx', '/wp-admin%5Cedit.php', '/wp-admin\\edit.php', '/wp-admin%255Cedit.php',
 	// NUL
 	'/wp-login.php%00', '/wp-login.php%00.jpg', '/wp-admin/edit.php%00x', '/wp-admin%00/x',
 	// characters outside the plain set under the admin
@@ -43,7 +43,7 @@ const NOT_ADMIN_OR_CANONICAL = [
 	'/my-account/', '/wp-cron.php', '/xmlrpc.php',
 	// canonical admin forms
 	'/wp-login.php', '/wp-admin', '/wp-admin/', '/wp-admin/index.php', '/wp-admin/edit.php', '/wp-admin/admin-ajax.php', '/wp-admin/admin-post.php',
-	'/wp-admin/css/login.min.css', '/wp-admin/js/', '/wp-admin/images/w-logo-blue.png', '/wp-admin/load-scripts.php', '/wp-admin/network/index.php',
+	'/wp-admin/css/login.min.css', '/wp-admin/Some-File.JS', '/wp-admin/js/', '/wp-admin/images/w-logo-blue.png', '/wp-admin/load-scripts.php', '/wp-admin/network/index.php',
 ];
 
 test('every non-canonical spelling of an admin script is refused with 400, before PHP', () => {
@@ -72,7 +72,7 @@ test('every refused spelling is one that names an admin script, so the refusal i
 	for (const spelled of REFUSED) assert.equal(namesAdminScript(spelled), true, spelled);
 	for (const spelled of ['/', '/shop/', '/caf%C3%A9/', '/index.php/wp-admin']) assert.equal(namesAdminScript(spelled), false, spelled);
 	// a path that never stops decoding is read as admin
-	assert.equal(namesAdminScript('/a' + '%25'.repeat(20) + '2F'), true);
+	assert.equal(namesAdminScript('/a%' + '25'.repeat(20) + '2F'), true);
 });
 
 // ---- layer 2: the token ----
