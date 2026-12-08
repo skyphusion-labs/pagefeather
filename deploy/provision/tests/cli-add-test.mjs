@@ -219,7 +219,8 @@ for (const bad of ['90s', '-1', '1.5', 'abc', '1e3', ' 90']) {
   ok('1815 CLI: each try is one stderr line with the status and a fixed reason', (errText.match(/install: try \d+: HTTP 404, the site map entry has not reached this edge yet/g) || []).length === n);
 }
 // pagefeather#1776: a stateful fake (the KV map, the namespace scripts, the DNS record), so a retry reads what the first run wrote.
-function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale = false } = {}) {
+function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale = false, kvPutFailsFrom = 0 } = {}) {
+  let kvPuts = 0;
   const calls = [];
   const kv = new Map(Object.entries(seed));
   const scripts = new Set(seedScripts);
@@ -237,7 +238,7 @@ function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale
     if (method === 'POST' && /\/storage\/kv\/namespaces$/.test(url)) return res({ success: true, result: { id: 'OCKVID', title: 'oc' } });
     if ((m = url.match(/\/storage\/kv\/namespaces\/[^/]+\/values\/([^/?]+)$/))) {
       const key = decodeURIComponent(m[1]);
-      if (method === 'PUT') { kv.set(key, init.body); return res({ success: true, result: {} }); }
+      if (method === 'PUT') { kvPuts++; if (kvPutFailsFrom && kvPuts >= kvPutFailsFrom) return res({ success: false, errors: [{ code: 10000, message: 'stand-in' }] }, 500); kv.set(key, init.body); return res({ success: true, result: {} }); }
       if (method === 'DELETE') { kv.delete(key); return res({ success: true, result: {} }); }
       if (method === 'GET') return kv.has(key) && !kvStale ? { ok: true, status: 200, json: async () => JSON.parse(kv.get(key)), text: async () => kv.get(key) } : res({ success: false, errors: [{ code: 10009 }] }, 404);
     }
@@ -268,14 +269,11 @@ async function runWith(api, tf, over = {}) {
   ok('1776 run 1: the hostname step fails, the add throws', /ensureProxiedHostname/.test(e1 || ''));
   ok('1776 run 1: the script was uploaded and the entry is KEPT with the mark (run id and start time)', api.scripts.has('site-atest') && entry1 && entry1.script === "site-atest" && entry1.provisioning && typeof entry1.provisioning.runId === 'string' && entry1.provisioning.runId.length >= 8 && Number.isFinite(Date.parse(entry1.provisioning.startedAt)));
   ok('1776 run 1: the entry is never deleted on failure', !api.calls.some((c) => c.method === 'DELETE' && /\/values\//.test(c.url)));
-  // Run 2, at once: the first run may still be running, so a young mark is a refusal (a stated age), nothing is overwritten.
-  const before = api.puts(/\/scripts\/site-atest$/).length;
-  const tf2 = join(dir, 'hm2.token');
-  const e2 = await rej(() => runWith(api, tf2));
-  ok('1776 young mark: refused, names the age and the takeover time, no second upload', /half-made|not finished/.test(e2 || '') && /minute/.test(e2 || '') && api.puts(/\/scripts\/site-atest$/).length === before);
-  // Run 3: past the age (the cfg override stands for the clock): the retry uploads, places the record and installs.
+  ok('1776 run 1: the failed run rewrote its OWN mark with failedAt (same run id)', entry1.provisioning.failedAt && Number.isFinite(Date.parse(entry1.provisioning.failedAt)));
+  // Run 2, AT ONCE, no clock advance: the mark says run 1 ended, so the retry finishes the site.
+  // The retry uploads, places the record and installs.
   const tf3 = join(dir, 'hm3.token');
-  const { r, outText, errText } = await runWith(api, tf3, { halfMadeTakeoverMs: 0 });
+  const { r, outText, errText } = await runWith(api, tf3);
   const s = JSON.parse(outText);
   const up = api.puts(/\/scripts\/site-atest$/);
   const meta = JSON.parse(await up[up.length - 1].body.get('metadata').text());
@@ -291,6 +289,24 @@ async function runWith(api, tf, over = {}) {
   const n = api.mutating().length;
   const four = await runWith(api, tf4);
   ok('1776 complete site: returned as existing, said plainly, nothing written, token file removed, no password', four.r.exitCode === 0 && api.mutating().length === n && /returned the EXISTING, complete site/.test(four.errText) && !existsSync(tf4) && JSON.parse(four.outText).admin.password === undefined);
+}
+{
+  // A mark WITHOUT failedAt (a run still going, or killed hard) keeps the age: refused when young, names the wait and the command.
+  const api = statefulApi({ dnsFailsOnce: false, seed: { [HOSTKEY]: markedEntry({}, new Date().toISOString()) }, seedScripts: ['site-atest'] });
+  const m = await rej(() => runWith(api, undefined));
+  ok('1776 young mark with no failedAt: refused, names the minutes to wait and the command to run again, nothing written', /minute/.test(m || '') && /run the same add command again/.test(m || '') && api.mutating().length === 0);
+  // The failed-run rewrite is best effort: when it fails the plain mark stays and an immediate retry is refused.
+  const api2 = statefulApi({ kvPutFailsFrom: 2 });
+  const e = await rej(() => runWith(api2, undefined));
+  const kept = JSON.parse(api2.kv.get(HOSTKEY));
+  ok('1776 the failedAt rewrite fails: the add still throws the hostname error, the plain mark stays', /ensureProxiedHostname/.test(e || '') && kept.provisioning && kept.provisioning.failedAt === undefined);
+  const n = api2.mutating().length;
+  const again = await rej(() => runWith(api2, undefined));
+  ok('1776 ... and an immediate retry is refused (the 10 min age applies)', /minute/.test(again || '') && api2.mutating().length === n);
+  // failedAt still needs the proof: another script is refused at once.
+  const api3 = statefulApi({ dnsFailsOnce: false, seed: { [HOSTKEY]: markedEntry({ script: 'site-other', provisioning: { runId: 'x', startedAt: new Date().toISOString(), failedAt: new Date().toISOString() } }) }, seedScripts: ['site-atest'] });
+  const m3 = await rej(() => runWith(api3, undefined));
+  ok('1776 failedAt on another script: refused, nothing written', m3 !== null && api3.mutating().length === 0);
 }
 {
   // An old mark (an hour) takes over with no override.

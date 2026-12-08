@@ -91,10 +91,12 @@ function halfMadeProof(found, cfg, script, takeoverMs, now) {
   if (found.script !== script || found.kind !== cfg.kind) {
     throw new Error(`provisionNamespaceSite: the half-made entry for ${cfg.hostname} names script ${found.script} and kind ${found.kind}, not ${script} and ${cfg.kind}; refusing to overwrite it. Nothing was changed.`);
   }
+  // A mark with failedAt: the run that wrote it caught its own failure and ended, so a retry may take over at once.
+  const failed = typeof m.failedAt === 'string' && Number.isFinite(Date.parse(m.failedAt));
   const ageMs = now - started;
-  if (ageMs < takeoverMs) {
+  if (!failed && ageMs < takeoverMs) {
     const waitMin = Math.ceil((takeoverMs - ageMs) / 60000);
-    throw new Error(`provisionNamespaceSite: ${cfg.hostname} is half-made: an add of it began at ${m.startedAt} (run ${m.runId}) and did not finish. It may still be running. A new add takes it over only when that run is ${Math.round(takeoverMs / 60000)} minutes old; try again in about ${waitMin} minute${waitMin === 1 ? '' : 's'}. Nothing was changed.`);
+    throw new Error(`provisionNamespaceSite: ${cfg.hostname} is half-made: an add of it began at ${m.startedAt} (run ${m.runId}) and did not finish. It may still be running. A new add takes it over only when that run is ${Math.round(takeoverMs / 60000)} minutes old; wait about ${waitMin} minute${waitMin === 1 ? '' : 's'}, then run the same add command again. Nothing was changed.`);
   }
   return { runId: m.runId, startedAt: m.startedAt };
 }
@@ -207,13 +209,19 @@ async function provisionNamespaceSite(ctx, cfg) {
   // the demo reaper reads this entry to find the script and the bucket (#1776, TM-FR1208-ERNST 12).
   const marked = { ...entry, provisioning: { runId: globalThis.crypto.randomUUID(), startedAt: new Date().toISOString() } };
   await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: marked });
+  // A failure after this write: say so in the mark (same run id, best effort) so a retry need not wait the age (#1776).
+  const markFailed = async () => {
+    try { await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: { ...entry, provisioning: { ...marked.provisioning, failedAt: new Date().toISOString() } } }); } catch { /* the plain mark stays */ }
+  };
   // A namespace site is reached through the SaaS zone's */* dispatcher (wp-dispatch).
   // For the hostname to enter the zone it needs a proxied originless record; when
   // saasZoneId is set the core places it. Idempotent: an existing record is success.
   if (cfg.saasZoneId) {
-    steps.push(await ensureProxiedHostname(ctx, { zoneId: cfg.saasZoneId, hostname: cfg.hostname }));
-    // #1813: the CLI waits here for a public resolver to answer, so its first request is not cached as NXDOMAIN.
-    if (typeof cfg.beforeInstall === 'function') await cfg.beforeInstall();
+    try {
+      steps.push(await ensureProxiedHostname(ctx, { zoneId: cfg.saasZoneId, hostname: cfg.hostname }));
+      // #1813: the CLI waits here for a public resolver to answer, so its first request is not cached as NXDOMAIN.
+      if (typeof cfg.beforeInstall === 'function') await cfg.beforeInstall();
+    } catch (e) { await markFailed(); throw e; }
   }
   // Install (#215): the site serves but lands at /wp-admin/install.php until the
   // WP install runs. Trigger it over HTTP against the site itself (authorized by
@@ -256,7 +264,7 @@ async function provisionNamespaceSite(ctx, cfg) {
   // Record install state + the admin URL/user (NEVER the password) so a re-provision
   // returns the site without re-installing.
   const finalEntry = { ...entry, installed, adminUrl, adminUser: 'admin' };
-  await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: finalEntry });
+  try { await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: finalEntry }); } catch (e) { await markFailed(); throw e; }
   return {
     kind: cfg.kind, name: cfg.name, script, hostname: cfg.hostname, entry: finalEntry, steps,
     installed, alreadyInstalled: Boolean(install && install.already),
