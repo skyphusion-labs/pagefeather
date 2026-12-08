@@ -15,9 +15,9 @@ add_action(
 		if ( ! isset( $_GET['pf805_users'] ) ) {
 			return;
 		}
-		$token = getenv( 'SPIKE_TOKEN' ) ?: ( defined( 'SPIKE_TOKEN' ) ? SPIKE_TOKEN : '' );
-		$given = isset( $_SERVER['HTTP_X_SPIKE_TOKEN'] ) ? (string) $_SERVER['HTTP_X_SPIKE_TOKEN'] : '';
-		if ( '' === $given || ( '' !== $token && ! hash_equals( $token, $given ) ) ) {
+		// #1650: the Worker no longer passes the token to PHP; it sets this header only when it verified the token, and removes
+		// any client-sent copy first (token-headers.mjs).
+		if ( ! isset( $_SERVER['HTTP_X_PF_OPERATOR_VERIFIED'] ) || '1' !== $_SERVER['HTTP_X_PF_OPERATOR_VERIFIED'] ) {
 			return;
 		}
 		global $wpdb;

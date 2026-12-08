@@ -237,6 +237,7 @@ uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=
 PHP heap views past the 128 MiB ArrayBuffer limit (issue #518)
 A missing engine precondition skips outside CI and fails in CI (issue #1241)
 engine-contract.mjs removes its engine582 temp dir on exit (issue #612)
+The operator and token headers never reach PHP, in any spelling, under real php-wasm (issue #1650)
 The pagefeather engine's runtime contract, and each check red on the unpatched upstream engine (issue #582)
 The memory transform with no reuse, a pre-transform build fails safe, the ledger counts memories once (issue #598)
 A recycled runtime hands its memory to the next boot; the boot gate is bounded and never waits (issue #603)

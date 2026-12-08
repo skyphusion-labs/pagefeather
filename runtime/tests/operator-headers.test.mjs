@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { stripOperatorHeaders, OPERATOR_PHP_HEADERS } from '../operator-headers.mjs';
+import { phpHeaderKey } from '../php-header-key.mjs';
 
-const phpKey = (name) => 'HTTP_' + name.toUpperCase().replace(/-/g, '_');
+const phpKey = phpHeaderKey;
 // As index.js builds it: a plain object from a real Headers, so names arrive as Headers gives them.
 const asPhpGets = (pairs) => { const h = {}; new Headers(pairs).forEach((v, k) => (h[k] = v)); return h; };
 
@@ -19,6 +20,20 @@ test('every operator header is removed without a token, under every spelling PHP
 			const left = Object.keys(h).filter((k) => phpKey(k) === phpKey(name));
 			assert.deepEqual(left, [], name + ' spelled ' + sp + ' still reaches PHP as ' + phpKey(name));
 			assert.equal(h.accept, 'text/html', 'other headers stay');
+		}
+	}
+});
+// Every character outside A-Z0-9 in a header name becomes '_' in PHP's key, so any header-name punctuation is a spelling.
+const SEPARATORS = ['-', '_', '.', '~', '!', '#', '$', '%', '&', "'", '*', '+', '^', '`', '|'];
+test('every operator header is removed under every separator character, uniform or mixed', () => {
+	for (const name of OPERATOR_PHP_HEADERS) {
+		const parts = name.split('-');
+		for (const sep of SEPARATORS) {
+			const mixed = parts.map((p, i) => (i ? SEPARATORS[(SEPARATORS.indexOf(sep) + i) % SEPARATORS.length] : '') + p).join('');
+			for (const sp of [parts.join(sep), mixed]) {
+				const h = stripOperatorHeaders({ [sp]: '1', keep: 'y' }, false);
+				assert.deepEqual(Object.keys(h), ['keep'], name + ' spelled ' + JSON.stringify(sp) + ' still reaches PHP');
+			}
 		}
 	}
 });

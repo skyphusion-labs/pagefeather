@@ -75,6 +75,7 @@ import { isVersionedKey, l1ExpFor } from './oc-l1.mjs';
 import { aPerfLine, r2OpsSnapshot, r2OpsDelta } from './perf-line.mjs';
 import { serveUpload } from './upload-scope.mjs';
 import { stripOperatorHeaders } from './operator-headers.mjs';
+import { sealTokenHeaders } from './token-headers.mjs';
 import { tokensEqual } from './token-equal.mjs';
 import { templateQueuePriority, templateLookupYield, templateLookupForwardYield } from './template-boot.mjs';
 import * as cacheVersions from './cache-versions.mjs';
@@ -5513,6 +5514,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// switches #434, the WooCommerce deferral A/B #768, the throwaway's global-styles reset #1401) reach PHP only
 			// with a valid spike token (operator-headers.mjs).
 			stripOperatorHeaders(headers, spikeOk);
+			sealTokenHeaders(headers, spikeOk); // #1650: the token headers never reach PHP; a Worker-set marker says the token was valid (token-headers.mjs)
 			let body;
 			if (env.MEDIA && isMediaUpload(req, url) && Number(req.headers.get('content-length') || 0) > STAGE_MIN_BYTES) {
 				const staged = await stageUpload(req, env);
