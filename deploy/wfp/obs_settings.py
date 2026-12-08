@@ -22,6 +22,7 @@ then reads it back. The token comes from CLOUDFLARE_API_TOKEN in the environment
 import json
 import os
 import sys
+import http.client
 import time
 import urllib.error
 import urllib.request
@@ -35,9 +36,14 @@ def call(method, path, body=None, ctype=None):
     if ctype:
         req.add_header("Content-Type", ctype)
     try:
-        return json.load(urllib.request.urlopen(req, timeout=60))
+        d = json.load(urllib.request.urlopen(req, timeout=60))
     except urllib.error.HTTPError as e:
         return {"success": False, "status": e.code, "errors": [{"message": e.read()[:200].decode("utf-8", "replace")}]}
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+        # #1859 review: a dropped connection, a timeout or a body that is not JSON is a failed call, never a
+        # traceback: a traceback skipped the logs-off fallback and left the logs on and unredacted.
+        return {"success": False, "status": None, "errors": [{"message": ("%s: %s" % (type(e).__name__, e))[:200]}]}
+    return d if isinstance(d, dict) else {"success": False, "status": None, "errors": [{"message": "the answer is not a JSON object"}]}
 
 
 def settings_path(ns, script):
@@ -46,13 +52,26 @@ def settings_path(ns, script):
     return "/workers/dispatch/namespaces/%s/scripts/%s/settings" % (ns, script)
 
 
-def show(ns, script):
+def read_obs(ns, script):
+    """(True, the observability settings or None) when the settings read; (False, None) when they did not.
+    #1859 review: an unreadable settings GET (a 500, a 429, a dropped connection) is NOT "logs are off"."""
     d = call("GET", settings_path(ns, script))
-    return (d.get("result") or {}).get("observability") if d.get("success") else None
+    r = d.get("result") if d.get("success") else None
+    if not isinstance(r, dict):
+        return False, None
+    obs = r.get("observability")
+    return (True, obs) if obs is None or isinstance(obs, dict) else (False, None)
+
+
+def show(ns, script):
+    return read_obs(ns, script)[1]
 
 
 def redact(ns, script):
-    obs = show(ns, script)
+    ok, obs = read_obs(ns, script)
+    if not ok:
+        print("obs settings: %s: its settings could not be read, so it is not known whether its logs are on: not redacted" % script, file=sys.stderr)
+        return 1
     if not obs or not obs.get("enabled"):
         print("obs settings: %s has no observability on; nothing to redact" % script)
         return 0
@@ -94,11 +113,17 @@ def live_exports(ns, script):
     exports is the per-entrypoint config ({"Pages": {"type": "worker", "cache": {"enabled": true}}, ...})
     that the page cache needs (#1778); None when the script has none (a dispatcher). A namespace script
     answers it on its script GET; an ordinary Worker on the version(s) of its latest deployment."""
+    def shaped(holder):
+        # #1859 review: a wrong or changed answer shape is unreadable, not "no exports".
+        if not isinstance(holder, dict):
+            return False, None
+        ex = holder.get("exports")
+        return (True, ex or None) if ex is None or isinstance(ex, dict) else (False, None)
     if ns != "-":
         d = call("GET", "/workers/dispatch/namespaces/%s/scripts/%s" % (ns, script))
-        if not d.get("success"):
+        if not d.get("success") or not isinstance(d.get("result"), dict):
             return False, None
-        return True, ((d.get("result") or {}).get("script") or {}).get("exports")
+        return shaped(d["result"].get("script"))
     d = call("GET", "/workers/scripts/%s/deployments" % script)
     deps = (d.get("result") or {}).get("deployments") if d.get("success") else None
     vids = [v.get("version_id") for v in ((deps or [{}])[0].get("versions") or []) if v.get("version_id")]
@@ -107,9 +132,13 @@ def live_exports(ns, script):
     seen = []
     for vid in vids:
         v = call("GET", "/workers/scripts/%s/versions/%s" % (script, vid))
-        if not v.get("success"):
+        res = v.get("result") if v.get("success") else None
+        if not isinstance(res, dict) or not isinstance(res.get("resources"), dict):
             return False, None
-        seen.append((((v.get("result") or {}).get("resources") or {}).get("script_runtime") or {}).get("exports"))
+        ok, ex = shaped(res["resources"].get("script_runtime"))
+        if not ok:
+            return False, None
+        seen.append(ex)
     if any(x != seen[0] for x in seen):
         return False, None  # a split deployment whose versions differ: no one value to keep
     return True, seen[0]
@@ -138,25 +167,32 @@ def patch_obs(ns, script, obs, keep_required=True):
         print("obs settings: %s: its exports could not be read, so this PATCH may have dropped its page cache config (#1859): deploy again" % script, file=sys.stderr)
         return d
     ok2, after = live_exports(ns, script)
-    if not ok2 or after != exports:
+    if not ok2 or (after or None) != (exports or None):
         return {"success": False, "errors": [{"message": "%s: its exports did not read back after the settings PATCH (%r, was %r): the page cache is off (#1859)" % (script, after, exports)}]}
     if exports:
         print("obs settings: %s exports kept (page cache config read back, #1859)" % script, file=sys.stderr)
     return d
 
 
+OFF_READ_BACK = 1  # redact-or-off: the redaction failed and the logs read back OFF
+NOT_OFF = 2  # redact-or-off: the redaction failed AND the logs could not be read back off (#1859 review)
+
+
 def redact_or_off(ns, script):
-    """Redact, or else turn the logs off (#394): a failed redaction never leaves query strings logged."""
+    """Redact, or else turn the logs off (#394): a failed redaction never leaves query strings logged.
+    0 redacted (or no logs on); 1 (OFF_READ_BACK) not redacted, logs read back OFF; 2 (NOT_OFF) not
+    redacted and the logs could not be read back off: a person must turn them off."""
     if redact(ns, script) == 0:
         return 0
     obs = dict(show(ns, script) or {}, enabled=False)
-    d = patch_obs(ns, script, obs, keep_required=False)
-    after = show(ns, script) or {}
-    if d.get("success") and after.get("enabled") is False:
+    patch_obs(ns, script, obs, keep_required=False)
+    # Judge on the read-back alone (#1859 review): the PATCH may land while its exports check fails.
+    ok, after = read_obs(ns, script)
+    if ok and isinstance(after, dict) and after.get("enabled") is False:
         print("obs settings: %s: the redaction did not apply, so its observability is now OFF (read back)" % script, file=sys.stderr)
-    else:
-        print("obs settings: %s: the redaction did not apply AND observability could not be turned off: turn it off by hand" % script, file=sys.stderr)
-    return 1
+        return OFF_READ_BACK
+    print("obs settings: %s: the redaction did not apply AND observability could not be turned off: turn it off by hand" % script, file=sys.stderr)
+    return NOT_OFF
 
 
 def deploy_target(argv, cwd="."):
@@ -215,9 +251,13 @@ def after_deploy(argv):
     if not os.environ.get("CLOUDFLARE_API_TOKEN") or not (os.environ.get("ACCOUNT_ID") or os.environ.get("CLOUDFLARE_ACCOUNT_ID") or os.environ.get("WFP_API")):
         print("deploy/wr: %s is DEPLOYED with Workers Logs on, and a deploy resets their query-string redaction to false (#1410). This cannot re-apply it without CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID: set them and run obs_settings.py redact-or-off %s %s NOW" % (script, ns, script), file=sys.stderr)
         return 3
-    if redact_or_off(ns, script) == 0:
+    rc = redact_or_off(ns, script)
+    if rc == 0:
         return 0
-    print("deploy/wr: %s is DEPLOYED, but its query-string redaction did not read back, so its logs are OFF (obs_settings.py redact-or-off, #1410). Deploy again to retry." % script, file=sys.stderr)
+    if rc == OFF_READ_BACK:
+        print("deploy/wr: %s is DEPLOYED, but its query-string redaction did not read back, so its logs are OFF (obs_settings.py redact-or-off, #1410). Deploy again to retry." % script, file=sys.stderr)
+    else:
+        print("deploy/wr: %s is DEPLOYED with its query-string redaction NOT applied, and its logs could NOT be turned off: turn its Workers Logs off by hand NOW (obs_settings.py redact-or-off, #1410)" % script, file=sys.stderr)
     return 3
 
 

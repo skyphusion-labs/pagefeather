@@ -6,7 +6,22 @@ import http.server, json, os, subprocess, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OBS = os.path.join(HERE, "..", "obs_settings.py")
-state = {"paths": [], "settings": {}, "broken": False, "stale": 0, "old": {}, "exports": {}, "bodies": {}, "no_exports_read": False, "drop_always": False}
+state = {"paths": [], "settings": {}, "broken": False, "stale": 0, "old": {}, "exports": {}, "bodies": {}, "no_exports_read": False, "drop_always": False,
+         "n": 0, "fail": None}
+# #1859 review: fail one call, or every call from one on. fail = (index, "500" | "close", persist).
+def failing(h):
+    f = state["fail"]
+    if not f:
+        return False
+    i, mode, persist = f
+    n = state["n"]; state["n"] += 1
+    if n < i or (n > i and not persist):
+        return False
+    if mode == "close":
+        h.close_connection = True  # no answer at all: the client sees the connection drop
+    else:
+        h._send(500, {"success": False, "errors": [{"message": "stand-in 500"}]})
+    return True
 # #1859: the page cache config every pagefeather user Worker uploads (exports.Pages.cache on, default off).
 PAGES = {"Pages": {"type": "worker", "cache": {"enabled": True}}, "default": {"type": "worker", "cache": {"enabled": False}}}
 import re
@@ -20,6 +35,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def _send(self, code, obj):
         b = json.dumps(obj).encode(); self.send_response(code); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
+        if failing(self): return
         state["paths"].append(("GET", self.path))
         if not self.path.endswith("/settings"):
             # #1859: where the live exports are read. A namespace script answers them on its script GET; an ordinary
@@ -39,6 +55,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self._send(200, {"success": True, "result": {"observability": state["settings"].get(self.path)}})
     def do_PATCH(self):
         n = int(self.headers.get("content-length", 0)); body = self.rfile.read(n).decode()
+        if failing(self): return
         state["paths"].append(("PATCH", self.path))
         sent = json.loads(body[body.index("{"):body.rindex("}") + 1])
         obs = sent["observability"]
@@ -85,7 +102,7 @@ r = run("redact-or-off", "-", "wp-f")
 check("redact-or-off: false once, then true: exit 0 and the logs stay on", r.returncode == 0 and state["settings"]["/workers/scripts/wp-f/settings"].get("enabled") is True)
 state["settings"]["/workers/scripts/wp-g/settings"] = dict(on); state["stale"] = 99
 r = run("redact-or-off", "-", "wp-g")
-check("redact-or-off: false on every read-back still fails closed (exit 1)", r.returncode == 1 and "after 4 read-backs" in r.stderr)
+check("redact-or-off: false on every read-back still fails closed: exit 2 (the off cannot read back either) and the hand line", r.returncode == 2 and "after 4 read-backs" in r.stderr and "turn it off by hand" in r.stderr)
 state["stale"] = 0
 state["broken"] = False
 r = run("redact", "-", "wp-off")
@@ -118,6 +135,37 @@ state["settings"]["/workers/scripts/wp-i/settings"] = dict(on); state["drop_alwa
 r = run("redact", "-", "wp-i")
 check("#1859 exports that do not read back after the PATCH: redact fails (exit 1)", r.returncode == 1 and "exports did not read back" in r.stderr)
 state["drop_always"] = False
+# #1859 review: every failure path ends redacted (rc 0), or with the logs read back OFF (rc 1), or loud (rc 2 and the
+# "turn it off by hand" line). Never rc 0 with logs on and no redaction, never a traceback. Each call of a
+# redact-or-off (settings GET, exports GET, PATCH, exports GET, settings GET, then the fallback's calls) fails in
+# turn: once (a transient fault) and from then on (an outage), as an HTTP 500 and as a dropped connection.
+for persist in (False, True):
+    for mode in ("500", "close"):
+        for i in range(9):
+            name = "fx-%s-%s-%d" % (mode, "p" if persist else "t", i)
+            sp = "/workers/dispatch/namespaces/wp-wfp/scripts/%s/settings" % name
+            state["settings"][sp] = dict(on); state["n"] = 0; state["fail"] = (i, mode, persist)
+            r = run("redact-or-off", "wp-wfp", name)
+            state["fail"] = None
+            fin = state["settings"].get(sp) or {}
+            redacted = fin.get("enabled") is True and fin.get("redact_query_string") is True
+            off = fin.get("enabled") is False
+            good = "Traceback" not in r.stderr and (
+                (r.returncode == 0 and redacted) or (r.returncode == 1 and off) or (r.returncode == 2 and "turn it off by hand" in r.stderr))
+            check("#1859 fault at call %d (%s, %s): rc %d, final %s" % (i, mode, "outage" if persist else "once", r.returncode,
+                  "redacted" if redacted else "OFF" if off else "ON UNREDACTED"), good and not (r.returncode == 0 and not redacted))
+# A settings GET that fails (500) is not "logs are off": redact exits 1, no PATCH.
+state["settings"]["/workers/scripts/wp-j/settings"] = dict(on); state["n"] = 0; state["fail"] = (0, "500", True); k = len(state["paths"])
+r = run("redact", "-", "wp-j"); state["fail"] = None
+check("#1859 an unreadable settings GET: redact exits 1 and does not say nothing to redact", r.returncode == 1 and "nothing to redact" not in r.stdout and ("PATCH", "/workers/scripts/wp-j/settings") not in state["paths"][k:])
+# NIT: exports {} sent as none and read back as null is not a mismatch.
+state["settings"]["/workers/scripts/wp-k/settings"] = dict(on); state["exports"]["-/wp-k"] = {}
+r = run("redact", "-", "wp-k")
+check("#1859 exports {} vs null after the PATCH: not a mismatch, exit 0", r.returncode == 0)
+# NIT: a wrong answer shape is unreadable, not "no exports": no redaction PATCH.
+state["settings"]["/workers/scripts/wp-l/settings"] = dict(on); state["exports"]["-/wp-l"] = "not-a-dict"; k = len(state["paths"])
+r = run("redact", "-", "wp-l")
+check("#1859 exports of the wrong shape: redact refuses (exit 1), no PATCH", r.returncode == 1 and ("PATCH", "/workers/scripts/wp-l/settings") not in state["paths"][k:])
 # The deploy wrapper (#394): the upload, then redact-or-off, in one script under set -e.
 w = open(os.path.join(HERE, "..", "..", "..", "runtime", "deploy-a-lean.sh")).read()
 check("deploy-a-lean.sh runs under set -euo pipefail", "set -euo pipefail" in w)
