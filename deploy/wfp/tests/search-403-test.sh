@@ -18,7 +18,7 @@ SITE=$W/site
 cat > "$W/site.sh" <<'SH'
 #!/bin/bash
 echo "$*" >> "$STUB_LOG"
-[ -z "${STUB_UNCHECKED:-}" ] || echo unchecked > "${SEARCH_UNCHECKED_FILE:-/dev/null}"
+[ -z "${STUB_UNCHECKED:-}" ] || echo off > "${SEARCH_UNCHECKED_FILE:-/dev/null}"
 python3 -I - "$STATE" "$2" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1])); n = sys.argv[2]
@@ -119,8 +119,10 @@ p = os.environ["STATE"]; s = json.load(open(p))
 s["sites"]["u1"] = {"search_status": 403}; s["sites"]["u2"] = {"search_status": 500}
 json.dump(s, open(p, "w"))
 PY
-unit "remove_search_index 403, recorded OFF: goes on, marker" off - u1 0 "was NOT checked" yes
-unit "remove_search_index 403, nothing recorded, search off now: goes on, marker" none - u1 0 "was NOT checked" yes
+unit "remove_search_index 403, recorded OFF: goes on, marker" off - u1 0 "the recorded settings show search off" yes
+unit "remove_search_index 403, nothing recorded, search off now: goes on, marker, and does not claim a record" none - u1 0 "no settings are recorded, so search is treated as off" yes
+out=$(REC=none SEARCH_UNCHECKED_FILE=$T/m2 bash -c ". '$W/lib.sh'; remove_search_index u1" 2>&1)
+if printf '%s' "$out" | grep -q "recorded settings show"; then echo "FAIL no-record case still says the recorded settings show search off"; fails=$((fails + 1)); else echo "PASS no-record case does not say the recorded settings show search off"; fi
 unit "remove_search_index 403, recorded ON: LEFT BEHIND, exit 1" on - u1 1 "LEFT BEHIND" no
 unit "remove_search_index 403, record unreadable: stops" unreadable - u1 1 "LEFT BEHIND" no
 unit "remove_search_index 403, nothing recorded, search ON now: stops" none 1 u1 1 "LEFT BEHIND" no

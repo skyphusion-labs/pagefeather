@@ -949,8 +949,9 @@ remove_search_index() { # remove_search_index <site>
     "unknown 403")
       rec=$(search_recorded "$1")
       if [ "$rec" = off ] || { [ "$rec" = none ] && ! search_on; }; then
-        echo "  search index $n: could not check search: HTTP 403 (the token has no Vectorize Read); search is off by the recorded settings, so the remove goes on and the search index was NOT checked" >&2
-        echo unchecked > "${SEARCH_UNCHECKED_FILE:-/dev/null}"
+        if [ "$rec" = off ]; then why="the recorded settings show search off"; else why="no settings are recorded, so search is treated as off"; fi
+        echo "  search index $n: could not check search: HTTP 403 (the token has no Vectorize Read); $why, so the remove goes on and the search index was NOT checked" >&2
+        echo "$rec" > "${SEARCH_UNCHECKED_FILE:-/dev/null}"
         return 0
       fi
       echo "LEFT BEHIND: search index $n: $st, so it could not be checked (the token has no Vectorize Read) and search was not recorded as off (recorded: $rec). Delete it with a token that has Vectorize Edit, then run site remove again." >&2

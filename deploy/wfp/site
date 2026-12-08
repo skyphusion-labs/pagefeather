@@ -717,7 +717,8 @@ else
   footprint_absent "$fp" || { echo "site $s: not every part is gone after the remove:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
   has_ws "$s" && { echo "site $s: its workspace is still there" >&2; exit 1; }
   if [ "$unchecked" = 1 ]; then
-    echo "site remove $s: done, every part that could be read is gone; the search index was NOT checked (could not check search: HTTP 403, the token has no Vectorize Read; search was off by the recorded settings)"
+    if [ "$(cat "$SEARCH_UNCHECKED_FILE")" = off ]; then basis="the recorded settings show search off"; else basis="no settings are recorded; search is treated as off"; fi
+    echo "site remove $s: done, every part that could be read is gone; the search index was NOT checked (could not check search: HTTP 403, the token has no Vectorize Read; $basis)"
   else
     echo "site remove $s: done, every part is gone"
   fi
