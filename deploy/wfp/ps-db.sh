@@ -18,9 +18,8 @@
 # takes it out of the environment at its first line) and goes only into the environment of one pscale call (ps_run).
 # pscale output is never printed whole: only fixed words and exit codes.
 #
-# ps_api reads the HTTP status of `pscale api <path>` from its exit status and message (200: exit 0 and a JSON object;
-# 404: a failure that says 404 or not found; anything else: 000). That contract is NOT measured live yet (no live call
-# in sprint fr1208 PR time): the one function to adjust is ps_api.
+# The `pscale api` contract below was measured on pscale 0.360.0 (2026-12-08, read only): see ps_api. The delete itself
+# (`pscale database delete <db> --org <org> --force`) is not measured; the exit proof of sprint fr1208 measures it.
 
 PS_HOST_SUFFIX=.connect.psdb.cloud
 ps_name_ok() { [[ "${1:-}" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]]; }
@@ -34,6 +33,8 @@ ps_run() {
   )
 }
 # ps_api <path>: sets PS_CODE (200, 404 or 000) and PS_BODY (never printed). No command substitution: the globals must survive.
+# Measured (pscale 0.360.0, 2026-12-08, lead login): an existing database is exit 0 and a JSON object; a missing one is exit 2,
+# stderr "Error: HTTP 404 Not Found", stdout {"code":"not_found",...}. 404 needs exit 2 AND one of those two; any other failure is 000.
 ps_api() {
   local out rc=0
   PS_BODY=""; PS_CODE=000
@@ -41,9 +42,32 @@ ps_api() {
   if [ "$rc" = 0 ] && printf '%s' "$out" | python3 -I -c 'import json, sys
 try: d = json.load(sys.stdin)
 except ValueError: sys.exit(1)
-sys.exit(0 if isinstance(d, (dict, list)) else 1)'; then PS_BODY=$out; PS_CODE=200; return 0; fi
-  if [ "$rc" != 0 ] && printf '%s' "$out" | grep -qiE '404|not[ _]found'; then PS_CODE=404; fi
+sys.exit(0 if isinstance(d, dict) else 1)'; then PS_BODY=$out; PS_CODE=200; return 0; fi
+  if [ "$rc" = 2 ] && printf '%s' "$out" | grep -qE '"code" *: *"not_found"|Error: HTTP 404 Not Found'; then PS_CODE=404; fi
   return 0
+}
+# ps_login_listed <org> <db> <user>: 0 when the user is a LIVE password of the database (deleted_at null, not expired), 1 when it
+# is not, 2 when the list cannot be read. The list is paged (total_pages); every page is read. Items hold plain_text: they are
+# parsed, never printed, and PS_BODY is cleared.
+ps_login_listed() {
+  local org=$1 db=$2 user=$3 page=1 pages=1 r
+  while [ "$page" -le "$pages" ] && [ "$page" -le 50 ]; do
+    ps_api "organizations/$org/databases/$db/branches/main/passwords?page=$page"
+    [ "$PS_CODE" = 200 ] || { PS_BODY=""; return 2; }
+    r=$(printf '%s' "$PS_BODY" | python3 -I -c 'import json, sys
+d = json.load(sys.stdin); rows = d.get("data")
+if not isinstance(rows, list): sys.exit(1)
+tp = d.get("total_pages")
+tp = tp if isinstance(tp, int) and not isinstance(tp, bool) and tp >= 1 else 1
+hit = any(isinstance(x, dict) and x.get("username") == sys.argv[1] and x.get("deleted_at") is None and x.get("expired") is not True for x in rows)
+print("pages", tp, "hit" if hit else "miss")' "$user") || { PS_BODY=""; return 2; }
+    PS_BODY=""
+    pages=$(printf '%s' "$r" | awk '{print $2}')
+    case "$r" in *" hit") return 0 ;; esac
+    page=$((page + 1))
+  done
+  [ "$pages" -le 50 ] || return 2
+  return 1
 }
 ps_billing_warning() { # ps_billing_warning <site> <database> <org or ->
   local org=${3:-}; [ -n "$org" ] && [ "$org" != - ] || org="<your organization>"
@@ -131,15 +155,12 @@ print(d["org"], d["database"], d.get("made_by") if isinstance(d.get("made_by"), 
   # 3. the positive control, and the config's login in that database's password list of the recorded organization.
   ps_api "organizations/$org/databases/$db"; code=$PS_CODE
   [ "$code" = 200 ] || { echo "site $s: could not check the PlanetScale database before the delete (HTTP $code, no positive control); nothing was deleted, stopping" >&2; ps_billing_warning "$s" "$db" "$org"; return 1; }
-  ps_api "organizations/$org/databases/$db/branches/main/passwords"; code=$PS_CODE
-  [ "$code" = 200 ] || { echo "site $s: could not read the password list of $db (HTTP $code); nothing was deleted, stopping" >&2; ps_billing_warning "$s" "$db" "$org"; return 1; }
-  if ! printf '%s' "$PS_BODY" | python3 -I -c 'import json, sys
-d = json.load(sys.stdin)
-rows = d.get("data") if isinstance(d, dict) else d
-sys.exit(0 if isinstance(rows, list) and sys.argv[1] in [r.get("username") for r in rows if isinstance(r, dict)] else 1)' "$user"; then
-    echo "site $s: the Hyperdrive config login is not in the password list of $db in $org; the database is kept" >&2
-    ps_billing_warning "$s" "$db" "$org"; return 0
-  fi
+  rc=0; ps_login_listed "$org" "$db" "$user" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) echo "site $s: the Hyperdrive config login is not a live password of $db in $org; the database is kept" >&2; ps_billing_warning "$s" "$db" "$org"; return 0 ;;
+    *) echo "site $s: could not read the password list of $db; nothing was deleted, stopping" >&2; ps_billing_warning "$s" "$db" "$org"; return 1 ;;
+  esac
   # 4. confirm by name, then delete.
   echo "site $s: the PlanetScale database $db (organization $org) was made by deploy/onboard for this site and nothing else uses it"
   ps_confirm "$org" "$db" || { ps_billing_warning "$s" "$db" "$org"; return 0; }

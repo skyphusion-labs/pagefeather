@@ -2,8 +2,7 @@
 # #1749: `deploy/wfp/site remove` and the PlanetScale database onboard made (deploy/wfp/ps-db.sh).
 # Offline: fake-account.py, a stand-in terraform, a fake pscale on PATH, and a COPY of the deploy tree with stand-ins for
 # site.sh (records its calls and clears the site on the full run) and ps_record.py (the record). The real deploy/wfp/site
-# and ps-db.sh run. The pscale answers (exit status and words of `pscale api`) are the assumption in ps-db.sh ps_api: a
-# live run must measure them.
+# and ps-db.sh run. The fake pscale follows the contract measured on pscale 0.360.0 (see ps-db.sh ps_api).
 #   psa  record, config on the database, login in the password list, DELETE_DATABASE=name: deleted, read back 404
 #   psb  no record: kept, billing warning and the hand command, the remove goes on
 #   psc  another Hyperdrive config uses the same host and database: REFUSED, kept
@@ -79,15 +78,28 @@ echo "$* | tok=${PLANETSCALE_SERVICE_TOKEN:+SET}" >> "$P/calls.log"
 case "$1" in
   api)
     path=$2
-    if [[ "$path" =~ ^organizations/([a-z0-9_-]+)/databases/([a-z0-9_-]+)/branches/main/passwords$ ]]; then
-      k="${BASH_REMATCH[1]}__${BASH_REMATCH[2]}"
-      [ -e "$P/db/$k" ] || { echo "Error: 404 not found" >&2; exit 1; }
-      printf '{"data":['; first=1; while read -r u; do [ -n "$u" ] || continue; [ $first = 1 ] || printf ','; first=0; printf '{"username":"%s"}' "$u"; done < "$P/users/$k"; printf ']}\n'; exit 0
+    # measured contract (pscale 0.360.0): exists = exit 0 + JSON object; missing = exit 2, stderr "Error: HTTP 404 Not Found",
+    # stdout {"code":"not_found","message":"Not Found"}; the password list is paged and each item carries plain_text.
+    missing() { if [ -n "${PS_API_ODD:-}" ]; then echo "404 not found (odd)" >&2; exit 1; fi; echo '{"code":"not_found","message":"Not Found"}'; echo "Error: HTTP 404 Not Found" >&2; exit 2; }
+    if [[ "$path" =~ ^organizations/([a-z0-9_-]+)/databases/([a-z0-9_-]+)/branches/main/passwords(\?page=([0-9]+))?$ ]]; then
+      k="${BASH_REMATCH[1]}__${BASH_REMATCH[2]}"; pg=${BASH_REMATCH[4]:-1}; per=${PS_PW_PER_PAGE:-100}
+      [ -e "$P/db/$k" ] || missing
+      n=$(grep -c . "$P/users/$k"); tp=$(( (n + per - 1) / per )); [ "$tp" -ge 1 ] || tp=1
+      printf '{"current_page":%s,"total_pages":%s,"total_count":%s,"data":[' "$pg" "$tp" "$n"
+      i=0; first=1
+      while read -r u flag; do
+        [ -n "$u" ] || continue; i=$((i + 1))
+        [ "$i" -gt $(( (pg - 1) * per )) ] && [ "$i" -le $(( pg * per )) ] || continue
+        [ $first = 1 ] || printf ','; first=0
+        del=null; exp=false; [ "$flag" = deleted ] && del='"2026-01-01T00:00:00Z"'; [ "$flag" = expired ] && exp=true
+        printf '{"username":"%s","name":"hd","role":"admin","deleted_at":%s,"expired":%s,"plain_text":"SECRETPLAIN"}' "$u" "$del" "$exp"
+      done < "$P/users/$k"
+      printf ']}\n'; exit 0
     fi
     if [[ "$path" =~ ^organizations/([a-z0-9_-]+)/databases/([a-z0-9_-]+)$ ]]; then
       k="${BASH_REMATCH[1]}__${BASH_REMATCH[2]}"
-      [ -e "$P/db/$k" ] && { printf '{"name":"%s"}\n' "${BASH_REMATCH[2]}"; exit 0; }
-      echo "Error: 404 not found" >&2; exit 1
+      [ -e "$P/db/$k" ] && { printf '{"name":"%s","cloudflare_billed":true}\n' "${BASH_REMATCH[2]}"; exit 0; }
+      missing
     fi
     echo "unexpected api path" >&2; exit 2 ;;
   database)
@@ -120,7 +132,7 @@ json.dump(s, open(st, "w"))
 PY
 }
 addrec() { printf '{"v":1,"org":"%s","database":"%s","made_by":"%s"%s}\n' "$2" "$3" "${4:-onboard}" "${5:-}" > "$T/rec/$1.json"; }
-adddb() { touch "$T/psd/db/$1__$2"; printf '%s\n' "${@:3}" > "$T/psd/users/$1__$2"; }
+adddb() { touch "$T/psd/db/$1__$2"; printf '%s\n' "${@:3}" > "$T/psd/users/$1__$2"; }  # args after the db: "user" or "user deleted|expired"
 
 python3 -I "$HERE/fake-account.py" "$T/port" "$STATE" & pid=$!
 trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -rf "$T"' EXIT
@@ -184,7 +196,18 @@ runcase "psg the database reads 404 before the delete: could not check, exit 1, 
 check "  the full down did NOT run (a rerun asks again)" "$(grep -c '^down psg stop=0' "$STUB_LOG")" 0
 # psh: login not in the list
 addsite psh 11 "$HD" dbh u1; addrec psh org1 dbh; adddb org1 dbh other
-runcase "psh the config login is not in the password list: kept" psh 0 no "login is not in the password list" "" DELETE_DATABASE=dbh
+runcase "psh the config login is not in the password list: kept" psh 0 no "not a live password of" "" DELETE_DATABASE=dbh
+# psh2: the login is on page 2 of a paged list: found, deleted
+addsite psh2 21 "$HD" dbh2 u1; addrec psh2 org1 dbh2; adddb org1 dbh2 other1 other2 u1
+runcase "psh2 the login is on page 3 of the paged list: found, deleted" psh2 0 yes "is gone" "SECRETPLAIN" DELETE_DATABASE=dbh2 PS_PW_PER_PAGE=1
+# psh3, psh4: a deleted or expired password does not count
+addsite psh3 22 "$HD" dbh3 u1; addrec psh3 org1 dbh3; adddb org1 dbh3 "u1 deleted"
+runcase "psh3 the login password is deleted: kept" psh3 0 no "not a live password of" "SECRETPLAIN" DELETE_DATABASE=dbh3
+addsite psh4 23 "$HD" dbh4 u1; addrec psh4 org1 dbh4; adddb org1 dbh4 "u1 expired"
+runcase "psh4 the login password is expired: kept" psh4 0 no "not a live password of" "SECRETPLAIN" DELETE_DATABASE=dbh4
+# psg2: a failure that only looks like a 404 (exit 1) is not a 404: could not check, no delete
+addsite psg2 24 "$HD" dbg2 u1; addrec psg2 org1 dbg2
+runcase "psg2 pscale fails with exit 1 and 404 words: not read as 404, could not check" psg2 1 no "could not check the PlanetScale database before the delete (HTTP 000" "" DELETE_DATABASE=dbg2 PS_API_ODD=1
 # psi: the exit 42 path
 addsite psi 12 "$HD" dbi u1; addrec psi org1 dbi; adddb org1 dbi u1
 runcase "psi WFP_NO_DB_DELETE=1 (the add refused the user): never deletes" psi 0 no "no database is deleted on this path" "" WFP_NO_DB_DELETE=1 DELETE_DATABASE=dbi
