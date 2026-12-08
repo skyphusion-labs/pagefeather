@@ -67,10 +67,29 @@ def guard(path):
 
 
 def _managed(module, out):
-    """Every managed resource of a `terraform show -json` module tree, as (address, values)."""
+    """Every resource of a `terraform show -json` module tree that is NOT a data source, as (address, mode, values).
+    A data source is the one thing skipped (it is never destroyed); a resource with any other mode, or none, is counted. A
+    shape that is not what terraform writes raises ValueError, so the state reads as unreadable, never as clean."""
+    if not isinstance(module, dict):
+        raise ValueError("a module is not an object")
+    for key in ("resources", "child_modules"):
+        if module.get(key) is not None and not isinstance(module[key], list):
+            raise ValueError("%s is not a list" % key)
     for r in module.get("resources") or []:
-        if r.get("mode") == "managed":
-            out.append((r["address"], r.get("values") or {}))
+        if not isinstance(r, dict):
+            raise ValueError("a resource is not an object")
+        if r.get("mode") == "data":
+            continue
+        addr = r.get("address")
+        if not isinstance(addr, str) or not addr:
+            raise ValueError("a resource has no readable address")
+        v = r.get("values")
+        if v is not None and not isinstance(v, dict):
+            raise ValueError("%s has values that are not an object" % addr)
+        z = (v or {}).get("zone_id")
+        if z is not None and not (isinstance(z, str) and z):
+            raise ValueError("%s has a zone_id that is not a string" % addr)
+        out.append((addr, r.get("mode"), z))
     for m in module.get("child_modules") or []:
         _managed(m, out)
     return out
@@ -81,10 +100,14 @@ def down_guard(path, confirm, account):
         st = json.load(open(path, encoding="utf-8"))
         if not isinstance(st, dict) or "format_version" not in st:
             raise ValueError("not a terraform show -json document")
-        res = _managed((st.get("values") or {}).get("root_module") or {}, [])
-        extra = sorted((a, v) for a, v in res if a not in DOWN_ALLOWED)
-        zones = sorted({v["zone_id"] for _, v in extra if isinstance(v.get("zone_id"), str) and v["zone_id"]})
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        vals = st.get("values")
+        if vals is not None and not isinstance(vals, dict):
+            raise ValueError("values is not an object")
+        res = _managed((vals or {}).get("root_module") or {}, [])
+        # An allow list: only a managed resource at one of the two known addresses goes with no confirm.
+        extra = sorted((a for a, m, z in res if not (m == "managed" and a in DOWN_ALLOWED)))
+        zones = sorted({z for a, m, z in res if z and not (m == "managed" and a in DOWN_ALLOWED)})
+    except (OSError, ValueError) as e:
         print("the shared state could not be read (%s): nothing was removed" % e, file=sys.stderr)
         return 1
     if not extra:
@@ -95,7 +118,7 @@ def down_guard(path, confirm, account):
         return 0
     print("REFUSED: the shared state holds more than the dispatch namespace and the site map, and down.sh would DESTROY all of it. "
           "Nothing was removed (no site, no Worker). It would remove:", file=sys.stderr)
-    for a, _ in extra:
+    for a in extra:
         print("  " + a, file=sys.stderr)
     print("To remove them on purpose, run again with WFP_SAAS_DOWN=%s (%s)." % (",".join(want), "the zone id in the state; one value, comma separated for several zones" if zones else "the account id: no resource holds a zone id"), file=sys.stderr)
     if confirm:

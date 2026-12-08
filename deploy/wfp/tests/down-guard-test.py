@@ -134,12 +134,12 @@ def refused(label, raw, env=None, show_fail=False, names=(), want=None):
     rc, out, tf, h = run(raw, env, show_fail=show_fail)
     only_guard = all(c.startswith("init") or c == "show -json" for c in tf)
     ok("%s: exit 2, nothing ran after the guard (terraform calls %s, API requests %d)" % (label, tf, len(h)),
-       rc == 2 and only_guard and not h and all(n in out for n in names) and (want is None or want in out), (rc, tf, h, out))
+       rc == 2 and only_guard and not h and all(n in out for n in names) and (want is None or want in out) and "Traceback" not in out, (rc, tf, h, out))
 
 
 def passes(label, raw, env=None):
     rc, out, tf, h = run(raw, env, sites="", kill_on="probe wp-probe")
-    ok(label + ": down.sh gets past the guard to the probe step", "probe wp-probe" in out and "REFUSED" not in out, (rc, out))
+    ok(label + ": down.sh gets past the guard to the probe step", "probe wp-probe" in out and "REFUSED" not in out and "Traceback" not in out, (rc, out))
 
 
 FIVE = [r["address"] for r in SAAS1]
@@ -172,6 +172,32 @@ refused("terraform show prints garbage", "not json {", want="could not be read")
 refused("terraform show prints nothing", "", want="could not be read")
 refused("terraform show prints JSON that is not a state document", json.dumps({"resources": []}), want="could not be read")
 refused("the unreadable state is refused even with a confirm set", "not json {", {"WFP_SAAS_DOWN": Z1}, want="could not be read")
+print("== an allow list, not a deny match; a malformed state is a message, never a traceback")
+def raw_state(resources):
+    return json.dumps({"format_version": "1.0", "values": {"root_module": {"resources": resources}}})
+# a resource whose mode is not the word "managed" is NOT skipped: only a data source (never destroyed) is
+refused("a resource with no mode field", raw_state([{"address": "cloudflare_ruleset.waf[0]", "values": {"zone_id": Z1}}]), names=["cloudflare_ruleset.waf[0]"])
+refused("a resource with the mode MANAGED in capitals", raw_state([{"mode": "MANAGED", "address": "cloudflare_ruleset.waf[0]", "values": {"zone_id": Z1}}]), names=["cloudflare_ruleset.waf[0]"])
+refused("a resource with a mode terraform may add later", raw_state([{"mode": "ephemeral", "address": "cloudflare_ruleset.waf[0]", "values": {"zone_id": Z1}}]), names=["cloudflare_ruleset.waf[0]"])
+refused("a resource whose mode is null", raw_state([{"mode": None, "address": "cloudflare_ruleset.waf[0]", "values": {"zone_id": Z1}}]), names=["cloudflare_ruleset.waf[0]"])
+refused("the allowed address under a mode that is not managed (only a data source is skipped)",
+        raw_state([{"mode": None, "address": "cloudflare_workers_kv_namespace.sites", "values": {}}]), names=["cloudflare_workers_kv_namespace.sites"])
+for label, bad in [("no address", {"mode": "managed", "values": {"zone_id": Z1}}), ("a null address", {"mode": "managed", "address": None, "values": {}}),
+                   ("a number address", {"mode": "managed", "address": 5, "values": {}}), ("a list address", {"mode": "managed", "address": ["a"], "values": {}}),
+                   ("an empty address", {"mode": "managed", "address": "", "values": {}}), ("a resource that is not an object", "cloudflare_ruleset.x"),
+                   ("a zone_id that is a number", {"mode": "managed", "address": "a.b", "values": {"zone_id": 5}}),
+                   ("a zone_id that is a list", {"mode": "managed", "address": "a.b", "values": {"zone_id": [Z1]}}),
+                   ("a zone_id that is empty", {"mode": "managed", "address": "a.b", "values": {"zone_id": ""}}),
+                   ("values that is a list", {"mode": "managed", "address": "a.b", "values": [Z1]}),
+                   ("values that is a string", {"mode": "managed", "address": "a.b", "values": Z1})]:
+    refused("state with " + label, raw_state(BASE + [bad]), want="could not be read")
+    refused("state with " + label + ", a confirm set", raw_state(BASE + [bad]), {"WFP_SAAS_DOWN": Z1 + "," + ACC}, want="could not be read")
+refused("resources that is not a list", json.dumps({"format_version": "1.0", "values": {"root_module": {"resources": {"a": 1}}}}), want="could not be read")
+refused("child_modules that is not a list", json.dumps({"format_version": "1.0", "values": {"root_module": {"child_modules": "x"}}}), want="could not be read")
+refused("values that is not an object", json.dumps({"format_version": "1.0", "values": [1]}), want="could not be read")
+refused("two resources with one address (names only, no traceback)", raw_state(BASE + [res("cloudflare_ruleset.dup[0]", Z1), res("cloudflare_ruleset.dup[0]", Z1)]), names=["cloudflare_ruleset.dup[0]"])
+passes("a null values on an allowed resource", raw_state([{"mode": "managed", "address": "cloudflare_workers_kv_namespace.sites", "values": None}]))
+passes("a data source with no address is skipped like any data source", raw_state(BASE + [{"mode": "data", "address": "data.cloudflare_zone.z"}]))
 # the control: the same harness DOES see a site removal and a destroy attempt when the guard lets the run through
 rc, out, tf, h = run(state(BASE), sites="one", kill_on="site one")
 ok("control: with a passing state and SITES=one the counters DO see work after the guard (terraform %s, API %d)" % (tf, len(h)),
