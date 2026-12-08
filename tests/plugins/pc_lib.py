@@ -234,8 +234,9 @@ ROW_COLUMNS = ("slug", "version", "group", "tier", "build_id", "date", "verdict"
 # RULING BRICK and RULING NOT-OFF (#1649): a plugin that read breaks and could not be shown as off is DATA. Its row, and ONLY its row, carries `deactivate` "fail"
 # alone (the site still answered: after ok) or with `site_left_broken` true (the site was shown broken with it on: after fail); only with the verdict breaks.
 BRICK_COLUMNS = ("deactivate", "site_left_broken")
-# bin/build-id.sh: <12 hex sha>, then -dirty, -a, -wpcli, -wooprimed, -e<8 hex>, -c<8 hex> in that order (any subset).
-BUILD_ID_RE = re.compile(r"[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?")
+# runtime/build-id.sh: <12 hex sha>, then -dirty, -a, -e<8 hex>, -hot, -wpcli, -c<8 hex>, -wooprimed in that order (any subset; -hot since #1556).
+# -hot is exactly the form runtime/build-id.sh:36 emits (pagefeather#1877); the shell twin is id_form_ok in pc1202-s2-job.sh.
+BUILD_ID_RE = re.compile(r"[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-hot)?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?")
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+_-]{0,31}")
 DATE_RE = re.compile(r"20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])")
