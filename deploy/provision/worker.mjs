@@ -36,8 +36,11 @@ const PATH_B_ENV = ['CF_ACCOUNT_ID', 'WP_PROVISION_TOKEN', 'WFP_KV_ID', 'WFP_BAS
 const json = (obj, status) => Response.json(obj, { status });
 
 // The post-install check's timing (pagefeather#1767). A test seam only: nothing a request carries reaches it. About 10 subrequests,
-// up to 10 more while a new hostname starts to answer (waitMs / retryMs).
-export const POST_CHECK = { timeoutMs: 15000, waitMs: 30000, retryMs: 3000, settleMs: 2000 };
+// up to 10 more while a new hostname starts to answer (waitMs / retryMs). noSiteWaitMs (pagefeather#1784): a 404 no-site (the site map
+// entry has not reached the edge; KV can lag a write by about 60 s) is waited on up to 75 s (60 s plus margin), about 25 more
+// subrequests at 3 s; the request has no wall-clock cap while the caller waits (CPU time is what the plan limits), and the paid plan's
+// subrequest limit is 10,000 (docs/guide/cost.md). Past it the reply says "not reachable yet" (check.pending), never FAILED.
+export const POST_CHECK = { timeoutMs: 15000, waitMs: 30000, retryMs: 3000, settleMs: 2000, noSiteWaitMs: 75000 };
 
 export default {
   async fetch(request, env) {

@@ -414,6 +414,35 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   const ex = siteWorld('good');
   const e = await run(makeEnv(), req(aBody), { site: ex.site, existing: { kind: 'a', script: 'site-chk', installed: true } });
   ok('1767: an existing site is replayed with no check and no request to the site', e.res.status === 200 && e.json.existing === true && !('check' in e.json) && ex.seen.urls.length === 0);
+
+  // pagefeather#1784: the site map entry has not reached the edge (404 x-wfp-error no-site). A fake clock; sleep and Date.now move it.
+  const realNow = Date.now;
+  let clock = realNow();
+  const slept = [];
+  const saved = { waitMs: POST_CHECK.waitMs, sleep: POST_CHECK.sleep };
+  const noSiteFor = (ms) => {
+    const t0 = clock;
+    const w = siteWorld('good');
+    return { seen: w.seen, site: async (url, init) => (clock - t0 < ms ? new Response('No site at this address.', { status: 404, headers: { 'x-wfp-error': 'no-site' } }) : w.site(url, init)) };
+  };
+  Date.now = () => clock;
+  POST_CHECK.waitMs = 30000; POST_CHECK.sleep = async (ms) => { slept.push(ms); clock += ms; };
+  try {
+    const slow = noSiteFor(45000);
+    const sl = await run(makeEnv(), req(aBody), { site: slow.site });
+    ok('1784: Path A, no-site for 45 s then 200: the add is 200 and check.passed true (it waited)', sl.res.status === 200 && sl.json.check.passed === true && !sl.json.check.pending && slept.length >= 15);
+    slept.length = 0;
+    const never = noSiteFor(10 ** 9);
+    const nv = await run(makeEnv(), req(aBody), { site: never.site });
+    ok('1784: Path A, no-site past the bound: 200, installed, check.passed false, check.pending true, one PENDING item, no FAIL item', nv.res.status === 200 && nv.json.installed === true && nv.json.check.passed === false && nv.json.check.pending === true && nv.json.check.items.every((i) => i.status === 'PENDING') && slept.reduce((a, b) => a + b, 0) >= 75000);
+    ok('1784: Path A pending: no operator token reached the site', never.seen.tokens.size === 0);
+    // The same-account refusal (a Worker fetching a workers.dev site of its own account): 404 "error code: 1042", no x-wfp-error.
+    slept.length = 0;
+    const seen1042 = { urls: [], tokens: new Set() };
+    const refuse = { seen: seen1042, site: async (url, init = {}) => { seen1042.urls.push(String(url)); if ((init.headers || {})['x-spike-token'] !== undefined) seen1042.tokens.add(1); return new Response('error code: 1042\n', { status: 404 }); } };
+    const rf = await run(makeEnv(), req(aBody), { site: refuse.site });
+    ok('1784: Path A, the 1042 refusal: 200, installed, check.passed false, check.notChecked true, one NOTCHECKED item, no wait, one request, no token sent', rf.res.status === 200 && rf.json.installed === true && rf.json.check.passed === false && rf.json.check.notChecked === true && rf.json.check.items.length === 1 && rf.json.check.items[0].status === 'NOTCHECKED' && slept.length === 0 && seen1042.urls.length === 1 && seen1042.tokens.size === 0);
+  } finally { Date.now = realNow; POST_CHECK.waitMs = saved.waitMs; if (saved.sleep) POST_CHECK.sleep = saved.sleep; else delete POST_CHECK.sleep; }
 }
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

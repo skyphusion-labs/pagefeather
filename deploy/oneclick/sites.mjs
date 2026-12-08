@@ -18,7 +18,8 @@ export const NAMESPACE_DEFAULT = 'pagefeather';
 export const WOO_PLUGIN = 'woocommerce/woocommerce.php';
 
 // The post-install check's timing (pagefeather#1767). A test seam only: nothing a request carries reaches it.
-export const POST_CHECK = { timeoutMs: 15000, waitMs: 30000, retryMs: 3000, settleMs: 2000 };
+// noSiteWaitMs (pagefeather#1784): see deploy/provision/worker.mjs; a 404 no-site is waited on up to 75 s, then check.pending.
+export const POST_CHECK = { timeoutMs: 15000, waitMs: 30000, retryMs: 3000, settleMs: 2000, noSiteWaitMs: 75000 };
 
 const frontDoorName = (name) => `wp-${name}`;
 

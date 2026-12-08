@@ -37,6 +37,27 @@ mutate "table true, complete false passes" "else if (d.table) fail('/_ocversions
 mutate "no table passes without the fail-safe header" "else fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete" "else add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete"
 mutate "the first failure is not cut" 'clean.slice(0, 120)' 'clean'
 mutate "the first failure is printed under CI" 'if (withholdFirstFailure)' 'if (false)'
+mutate "any 404 counts as no-site (the header is not read)" "r.status === 404 && r.h.get('x-wfp-error') === 'no-site'" "r.status === 404"
+mutate "any status counts as no-site" "r.status === 404 && r.h.get('x-wfp-error') === 'no-site'" "r.h.get('x-wfp-error') === 'no-site'"
+mutate "a still-no-site result passes" "return { ok: false, pending: true, results };" "return { ok: true, pending: true, results };"
+mutate "a still-no-site result is judged as FAILED" "if (ns) {
+          add('PENDING'" "if (false) {
+          add('PENDING'"
+mutate "every failure gets the no-site bound" "(ns ? Math.max(waitMs, noSiteWaitMs) : waitMs)" "Math.max(waitMs, noSiteWaitMs)"
+mutate "the no-site bound is waitMs only" "(ns ? Math.max(waitMs, noSiteWaitMs) : waitMs)" "waitMs"
+mutate "the 1042 refusal is waited on (not stopped)" "if (stopOnSameAccountRefusal && isSameAccountRefusal(r)) {" "if (false) {"
+mutate "any 404 without x-wfp-error counts as the refusal (the body is not read)" "&& r.text.trim() === 'error code: 1042'" ""
+mutate "a 404 with our x-wfp-error and the 1042 text counts as the refusal" "r.h.get('x-wfp-error') === null && r.text.trim()" "r.text.trim()"
+mutate "any status with the 1042 text counts as the refusal" "const isSameAccountRefusal = (r) => r.status === 404 && " "const isSameAccountRefusal = (r) => "
+mutate "the refusal returns ok true" "return { ok: false, notChecked: true, results };" "return { ok: true, notChecked: true, results };"
+mutate "the 1042 stop is on without the opt-in" "if (stopOnSameAccountRefusal && isSameAccountRefusal(r)) {" "if (isSameAccountRefusal(r)) {"
+mutate "the 1042 body is matched by includes, not equals" "r.text.trim() === 'error code: 1042'" "r.text.includes('error code: 1042')"
+mutate "no-site is matched by includes, not equals" "r.h.get('x-wfp-error') === 'no-site'" "(r.h.get('x-wfp-error') || '').includes('no-site')"
+mutate "the retry log prints the header raw" "san(r.h.get('x-wfp-error') || 'none').slice(0, 40)" "(r.h.get('x-wfp-error') || 'none').slice(0, 40)"
+mutate "the retry log header is not cut" "san(r.h.get('x-wfp-error') || 'none').slice(0, 40)" "san(r.h.get('x-wfp-error') || 'none')"
+mutate "a NaN wait is accepted (the loop never ends)" "if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw" "if (typeof v !== 'number' || v < 0) throw"
+mutate "a thrown check is a pass" "return { passed: false, items: [{ status: 'FAIL'" "return { passed: true, items: [{ status: 'FAIL'"
+mutate "a negative wait is accepted" "|| !Number.isFinite(v) || v < 0) throw" "|| !Number.isFinite(v)) throw"
 mutate "a guest request carries a cookie" "{ 'user-agent': 'pagefeather-site-check/1' },
       });" "{ 'user-agent': 'pagefeather-site-check/1', cookie: 'a=b' },
       });"

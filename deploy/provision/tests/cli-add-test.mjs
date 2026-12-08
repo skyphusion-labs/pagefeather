@@ -158,6 +158,52 @@ ok('N6: --token-file - is refused', await rej(() => parseArgs(['add', '--kind', 
   const msg = await rej(() => run(api, undefined, { WP_BINDINGS: '[{"type":"secret_text","name":"X","text":SECRETTEXT123}]' }));
   ok('WP_BINDINGS that is not JSON: refused, the value is not in the message, nothing made', /WP_BINDINGS is not valid JSON/.test(msg || '') && !/SECRETTEXT123|secret_text/.test(msg || '') && api.mutating().length === 0);
 }
+// pagefeather#1784: the post-install check waits on a 404 no-site; past the bound the exit status is 3 (not 0, not 1).
+{
+  const realNow = Date.now; let clock = realNow(); const slept = []; const logged = [];
+  const sleep = async (ms) => { slept.push(ms); clock += ms; };
+  const siteFetch = (ms) => {
+    const t0 = clock;
+    return async (url, init = {}) => {
+      if (clock - t0 < ms) return new Response('No site at this address.', { status: 404, headers: { 'x-wfp-error': 'no-site' } });
+      const u = new URL(url); const op = (init.headers || {})['x-spike-token'] !== undefined;
+      if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
+      if (u.pathname === '/_ocversions') return Response.json({ ok: true, table: true, complete: true });
+      if (op) return new Response('<html>', { status: 200, headers: { 'x-d1-failures': '0' } });
+      return new Response('<html>', { status: 200, headers: { 'cf-cache-status': 'HIT' } });
+    };
+  };
+  Date.now = () => clock;
+  const runCheck = async (checkFetch, tag) => {
+    const outs = [], errs = [];
+    const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: fakeApi().fetchImpl }, parsedFor(join(dir, `${tag}.token`)), env({ POST_CHECK: '1', WOO_ACTIVE: '0' }),
+      { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0 }, checkFetch, checkClock: { sleep, retryMs: 3000 } });
+    return { r, errText: errs.join('\n') };
+  };
+  try {
+    const a = await runCheck(siteFetch(45000), 'ns45');
+    ok('1784 CLI: no-site for 45 s then 200: exit 0, the check passed, each retry logged to stderr', a.r.exitCode === 0 && a.r.check.ok === true && /site check: GET \/ after \d+s: HTTP 404, x-wfp-error no-site/.test(a.errText) && slept.length >= 15);
+    slept.length = 0;
+    const b = await runCheck(siteFetch(10 ** 9), 'nsforever');
+    ok('1784 CLI: no-site past the bound: exit 3, NOT REACHABLE YET, never FAILED, the site stays', b.r.exitCode === 3 && b.r.check.pending === true && /site check: NOT REACHABLE YET/.test(b.errText) && !/FAILED/.test(b.errText) && /Exit status 3/.test(b.errText));
+    const d = await runCheck(async () => new Response('error code: 1042\n', { status: 404 }), 'ns1042');
+    ok('1784 CLI: the 1042 body from the CLI (outside) is an ordinary 404: FAILED, exit 1, never notChecked', d.r.exitCode === 1 && !d.r.check.notChecked && /post-install check FAILED/.test(d.errText) && !/NOT CHECKED/.test(d.errText));
+    const c = await runCheck(async () => new Response('x', { status: 500 }), 'ns500');
+    ok('1784 CLI: a 500 is FAILED, exit 1, not pending', c.r.exitCode === 1 && !c.r.check.pending && /post-install check FAILED/.test(c.errText));
+  } finally { Date.now = realNow; }
+}
+
+// pagefeather#1784: POST_CHECK_WAIT_S is whole seconds; anything else is refused before anything is made.
+for (const bad of ['90s', '-1', '1.5', 'abc', '1e3', ' 90']) {
+  const api = fakeApi();
+  const m = await rej(() => run(api, join(dir, 'w.token'), { POST_CHECK: '1', POST_CHECK_WAIT_S: bad }));
+  ok(`POST_CHECK_WAIT_S [${bad}] is refused with a plain message before anything is made`, m !== null && /POST_CHECK_WAIT_S must be a whole number of seconds/.test(m) && api.mutating().length === 0 && !existsSync(join(dir, 'w.token')));
+}
+{
+  const api = fakeApi();
+  const m = await rej(() => run(api, join(dir, 'w2.token'), { POST_CHECK: '1', POST_CHECK_WAIT_S: '0', WOO_ACTIVE: '0' }));
+  ok('POST_CHECK_WAIT_S 0 is accepted (no wait)', m === null || !/POST_CHECK_WAIT_S/.test(m));
+}
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

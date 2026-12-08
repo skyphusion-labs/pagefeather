@@ -1113,6 +1113,38 @@ await ok('1767: no cache HIT is FAILED, still 200', async () => {
   const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, siteWorld('nohit'))).json();
   assert(r.ok && r.check.passed === false && r.check.items.some((i) => /not a HIT/.test(i.detail)), JSON.stringify(r.check));
 });
+await ok('1784: the manager add: no-site for 45 s then 200 passes; no-site past the bound is check.pending, never FAILED; the site stays', async () => {
+  const realNow = Date.now; let clock = realNow(); const slept = [];
+  const saved = { waitMs: POST_CHECK.waitMs, sleep: POST_CHECK.sleep };
+  const mk = (ms) => {
+    const t0 = clock; const w = siteWorld('good');
+    return { seen: w.seen, fetchImpl: async (url, init) => (clock - t0 < ms ? new Response('No site at this address.', { status: 404, headers: { 'x-wfp-error': 'no-site' } }) : w.fetchImpl(url, init)) };
+  };
+  Date.now = () => clock; POST_CHECK.waitMs = 30000; POST_CHECK.sleep = async (ms) => { slept.push(ms); clock += ms; };
+  try {
+    const cf = fakeCloudflare();
+    const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, mk(45000))).json();
+    assert(r.ok && r.check.passed === true && !r.check.pending && slept.length >= 15, JSON.stringify(r.check));
+    slept.length = 0;
+    const cf2 = fakeCloudflare(); const w2 = mk(10 ** 9);
+    const r2 = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf2, w2)).json();
+    assert(r2.ok && r2.installed === true && r2.check.passed === false && r2.check.pending === true && r2.check.items.every((i) => i.status === 'PENDING'), JSON.stringify(r2.check));
+    assert(slept.reduce((a, b) => a + b, 0) >= 75000 && w2.seen.tokens.size === 0, 'bound or token');
+    assert([...cf2.kv].some(([k]) => k.endsWith('/wp-blog.acme.workers.dev')) && !cf2.calls.some((c) => c.method === 'DELETE'), 'the site did not stay');
+  } finally { Date.now = realNow; POST_CHECK.waitMs = saved.waitMs; if (saved.sleep) POST_CHECK.sleep = saved.sleep; else delete POST_CHECK.sleep; }
+});
+await ok('1784: the manager add, the 1042 refusal: check.notChecked, no wait, no token sent, the site stays', async () => {
+  const cf = fakeCloudflare(); const seen = { urls: [], tokens: 0 };
+  const w = { fetchImpl: async (url, init = {}) => { seen.urls.push(String(url)); if ((init.headers || {})['x-spike-token'] !== undefined) seen.tokens++; return new Response('error code: 1042\n', { status: 404 }); } };
+  const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, w)).json();
+  assert(r.ok && r.installed === true && r.check.passed === false && r.check.notChecked === true && r.check.items.length === 1 && r.check.items[0].status === 'NOTCHECKED', JSON.stringify(r.check));
+  assert(seen.urls.length === 1 && seen.tokens === 0, 'a second probe or the token went out');
+  assert([...cf.kv].some(([k]) => k.endsWith('/wp-blog.acme.workers.dev')) && !cf.calls.some((c) => c.method === 'DELETE'), 'the site did not stay');
+});
+await ok('1784: the Add Site screen script has its own text for a pending check (not FAILED)', async () => {
+  assert(JS.includes('r.check.notChecked') && JS.includes('Site check: not checked'), 'ui text missing');
+  assert(JS.includes('r.check.pending') && JS.includes('Site check: not reachable yet'), 'ui text missing');
+});
 await ok('1767: a re-add of an existing site is not checked (no token to judge it with)', async () => {
   const cf = fakeCloudflare(); const env = makeEnv();
   await call(post('/api/sites', { name: 'blog' }), env, access(), cf);
@@ -1131,6 +1163,15 @@ await ok('1767: the Hyperdrive store passes the check (approach A: /_ocversions 
   assert([...c2.cf.kv].some(([k]) => k.endsWith('/wp-big-shop.acme.workers.dev')), 'the failed-check store was undone');
 });
 await ok('1767: the Add Site screen script shows the check line, FAILED or passed', async () => {
+  // Run the screen's own expression for each check and read which string each branch shows.
+  const m = /line\.textContent = ([^\n]*);\n/.exec(JS);
+  assert(m, 'the check line expression is not in the script');
+  const show = (check) => new Function('r', 'bad', `return (${m[1]});`)({ check }, []);
+  const passedT = show({ passed: true, items: [] }), ncT = show({ passed: false, notChecked: true, items: [] }), pendT = show({ passed: false, pending: true, items: [] }), failT = show({ passed: false, items: [] });
+  assert(/^Site check: passed\.$/.test(passedT), `passed shows [${passedT}]`);
+  assert(/^Site check: not checked\./.test(ncT) && !/FAILED|not reachable yet|passed/.test(ncT), `notChecked shows [${ncT}]`);
+  assert(/^Site check: not reachable yet\./.test(pendT) && !/FAILED|not checked|passed/.test(pendT), `pending shows [${pendT}]`);
+  assert(/^Site check: FAILED\./.test(failT) && !/not checked|not reachable|passed/.test(failT), `failed shows [${failT}]`);
   assert(JS.includes('s-check') && JS.includes('Site check: FAILED') && JS.includes('Site check: passed'), 'ui text missing');
 });
 
