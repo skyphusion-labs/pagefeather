@@ -125,8 +125,14 @@ def live_exports(ns, script):
             return False, None
         return shaped(d["result"].get("script"))
     d = call("GET", "/workers/scripts/%s/deployments" % script)
-    deps = (d.get("result") or {}).get("deployments") if d.get("success") else None
-    vids = [v.get("version_id") for v in ((deps or [{}])[0].get("versions") or []) if v.get("version_id")]
+    # #1859 review: every level is type-checked; a wrong type is unreadable, never a crash.
+    r = d.get("result") if d.get("success") else None
+    deps = r.get("deployments") if isinstance(r, dict) else None
+    first = deps[0] if isinstance(deps, list) and deps else None
+    versions = first.get("versions") if isinstance(first, dict) else None
+    if not isinstance(versions, list) or not all(isinstance(v, dict) for v in versions):
+        return False, None
+    vids = [v.get("version_id") for v in versions if isinstance(v.get("version_id"), str) and v.get("version_id")]
     if not vids:
         return False, None
     seen = []
@@ -261,13 +267,25 @@ def after_deploy(argv):
     return 3
 
 
-if __name__ == "__main__":
-    if len(sys.argv) >= 2 and sys.argv[1] == "after-deploy":
-        sys.exit(after_deploy(sys.argv[2:]))
-    if len(sys.argv) != 4 or sys.argv[1] not in ("redact", "redact-or-off", "show"):
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "after-deploy":
+        return after_deploy(argv[2:])
+    if len(argv) != 4 or argv[1] not in ("redact", "redact-or-off", "show"):
         sys.exit(__doc__)
-    if sys.argv[1] == "show":
-        print(json.dumps(show(sys.argv[2], sys.argv[3]))); sys.exit(0)
-    if sys.argv[1] == "redact-or-off":
-        sys.exit(redact_or_off(sys.argv[2], sys.argv[3]))
-    sys.exit(redact(sys.argv[2], sys.argv[3]))
+    if argv[1] == "show":
+        print(json.dumps(show(argv[2], argv[3]))); return 0
+    if argv[1] == "redact-or-off":
+        return redact_or_off(argv[2], argv[3])
+    return redact(argv[2], argv[3])
+
+
+if __name__ == "__main__":
+    try:
+        rc = main(sys.argv)
+    except Exception as e:  # SystemExit is not an Exception: a deliberate exit keeps its code
+        # #1859 review: an unexpected crash exited 1, and 1 means "logs read back OFF". A crash proves nothing about
+        # the logs, so it exits 2 (NOT_OFF) with the by-hand line, never 1.
+        script = sys.argv[3] if len(sys.argv) >= 4 else "the script"
+        print("obs settings: crashed (%s: %s); %s may have Workers Logs on with its query strings NOT redacted: turn it off by hand" % (type(e).__name__, str(e)[:200], script), file=sys.stderr)
+        rc = NOT_OFF
+    sys.exit(rc)

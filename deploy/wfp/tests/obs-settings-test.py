@@ -45,6 +45,8 @@ class H(http.server.BaseHTTPRequestHandler):
             ex = state["exports"].get(skey(self.path), PAGES)
             if "/dispatch/namespaces/" in self.path:
                 return self._send(200, {"success": True, "result": {"script": {"exports": ex}}})
+            if self.path.endswith("/deployments") and state.get("deploys_body") is not None:
+                return self._send(200, state["deploys_body"])
             if self.path.endswith("/deployments"):
                 return self._send(200, {"success": True, "result": {"deployments": [{"versions": [{"version_id": "v1", "percentage": 100}]}]}})
             return self._send(200, {"success": True, "result": {"resources": {"script_runtime": {"exports": ex}}}})
@@ -166,6 +168,26 @@ check("#1859 exports {} vs null after the PATCH: not a mismatch, exit 0", r.retu
 state["settings"]["/workers/scripts/wp-l/settings"] = dict(on); state["exports"]["-/wp-l"] = "not-a-dict"; k = len(state["paths"])
 r = run("redact", "-", "wp-l")
 check("#1859 exports of the wrong shape: redact refuses (exit 1), no PATCH", r.returncode == 1 and ("PATCH", "/workers/scripts/wp-l/settings") not in state["paths"][k:])
+# #1859 review: a 200 success whose result or deployments have the wrong type (an ordinary Worker) is unreadable,
+# never a crash that exits 1 ("logs read back OFF") while the logs are on: rc 2 with the hand line, or logs OFF read back.
+WRONG = [{"success": True, "result": "x"}, {"success": True, "result": {"deployments": "x"}}, {"success": True, "result": {"deployments": ["x"]}},
+         {"success": True, "result": {"deployments": [{"versions": "x"}]}}, {"success": True, "result": {"deployments": [{"versions": ["x"]}]}},
+         {"success": True, "result": ["x"]}]
+for j, body in enumerate(WRONG):
+    name = "wp-wt%d" % j; sp = "/workers/scripts/%s/settings" % name
+    state["settings"][sp] = dict(on); state["deploys_body"] = body
+    r = run("redact-or-off", "-", name)
+    state["deploys_body"] = None
+    fin = state["settings"].get(sp) or {}
+    check("#1859 wrong-typed deployments answer %d: rc %d, final %s, traceback %s (want logs OFF read back at rc 1, or rc 2 with the hand line)" % (
+          j, r.returncode, "OFF" if fin.get("enabled") is False else "ON", "Traceback" in r.stderr),
+          "Traceback" not in r.stderr and ((r.returncode == 1 and fin.get("enabled") is False) or (r.returncode == 2 and "turn it off by hand" in r.stderr)))
+# #1859 review: an unexpected crash (here a real one: no CLOUDFLARE_API_TOKEN, a KeyError before any call) exits 2
+# with the hand line, never 1 ("logs read back OFF") and never a traceback.
+state["settings"]["/workers/scripts/wp-crash/settings"] = dict(on)
+r = subprocess.run([sys.executable, "-I", OBS, "redact-or-off", "-", "wp-crash"], env={k: v for k, v in env.items() if k != "CLOUDFLARE_API_TOKEN"}, capture_output=True, text=True)
+check("#1859 a crash: rc %d, traceback %s (want rc 2, the hand line, no traceback)" % (r.returncode, "Traceback" in r.stderr),
+      r.returncode == 2 and "turn it off by hand" in r.stderr and "Traceback" not in r.stderr)
 # The deploy wrapper (#394): the upload, then redact-or-off, in one script under set -e.
 w = open(os.path.join(HERE, "..", "..", "..", "runtime", "deploy-a-lean.sh")).read()
 check("deploy-a-lean.sh runs under set -euo pipefail", "set -euo pipefail" in w)
