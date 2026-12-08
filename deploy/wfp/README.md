@@ -85,7 +85,7 @@ A `b-dosql` site needs no Hyperdrive permission: it has no Hyperdrive config, so
 
 With `WFP_CUSTOM_DOMAIN=1` (phase B, CR gated), the site's Custom Domain also needs, on that zone: Workers Routes Edit and DNS Edit. Not measured.
 
-**For `up.sh` and `down.sh` (the shared pieces, `terraform/shared`)**: the dispatch namespace and the site map namespace (Workers Scripts and Workers KV Storage, above), and nothing on any zone. **Only when you set a SaaS zone** (`WFP_SAAS_ZONE_ID`, below), the token also needs, on that zone: Zone WAF Edit (the managed, custom and rate-limit rulesets, `waf.tf`), Workers Routes Edit and DNS Edit (`saas-home.tf`). The managed ruleset and multi-rule rate limits need a Pro or higher zone plan; on Free they answer 403 after the route and the record exist. With `access_enabled`, Access: Apps and Policies Edit (`access.tf`). These are named from the Terraform resources and are not measured with a scoped token.
+**For `up.sh` and `down.sh` (the shared pieces, `terraform/shared`)**: the dispatch namespace and the site map namespace (Workers Scripts and Workers KV Storage, above), and nothing on any zone. **Only when you set a SaaS zone** (`WFP_SAAS_ZONE_ID`, below), the token also needs, on that zone: Zone WAF Edit (the managed, custom and rate-limit rulesets, `waf.tf`), Workers Routes Edit and DNS Edit (`saas-home.tf`). The managed ruleset and multi-rule rate limits need a Pro or higher zone plan; on Free they answer 403 (the route is made after the three rulesets, so on a Free zone it does not exist then; the DNS record may). With `access_enabled`, Access: Apps and Policies Edit (`access.tf`). These are named from the Terraform resources and are not measured with a scoped token.
 
 ## Limits: what edge security this installs (#1889)
 
@@ -108,7 +108,7 @@ The WAF rules in `terraform/shared/waf.tf` are written for a Pro zone or higher.
 - **Custom:** a block on paths that hold secrets, and a challenge on `/?author=` user lookups.
 - **Rate limit:** a challenge on more than 5 `POST /wp-login.php` per IP in 60 s, and a block on more than 30 `POST /xmlrpc.php` per IP in 60 s. A Pro zone allows only 2 rate-limit rules. A Free zone allows fewer rules and shorter periods.
 
-Use a Pro zone or higher for the SaaS zone today. Support for Free-zone WAF rules will come later: `up.sh` will read the zone's plan, apply the rules that plan allows, and name the rules it skipped (#1899).
+The Worker route waits for all three rulesets (`depends_on`, #1907). On a Free zone the managed ruleset fails first, so the route is never made: the run fails closed, and no traffic is sent to the dispatcher with no WAF in front of it. Use a Pro zone or higher for the SaaS zone today. Support for Free-zone WAF rules will come later: `up.sh` will read the zone's plan, apply the rules that plan allows, and name the rules it skipped (#1899).
 
 ## The bucket keys (#273)
 
