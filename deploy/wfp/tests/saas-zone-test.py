@@ -383,8 +383,22 @@ for label, raw, want_rc, want_txt in [
 ]:
     rc, applies, txt = crafted(raw)
     ok("#1911 " + label + ", ZERO applies", rc == want_rc and applies == 0 and want_txt in txt, (rc, applies, txt))
+# Allow list (ernst, review of #1921): only no-op, create, read and update pass. Everything else is exit 2 and named.
+for label, acts in [("an empty actions list", []), ("DELETE in capitals", ["DELETE"]), ("a null action", [None]), ("a nested list [[delete]]", [["delete"]]),
+                    ("an object action", [{"delete": True}]), ("the word destroy", ["destroy"]), ("the word forget", ["forget"]),
+                    ("an unknown word", ["frobnicate"]), ("a string, not a list", "delete"), ("a number action", [1]),
+                    ("an allowed word beside delete", ["update", "delete"]), ("a padded word", [" create"]), ("an allowed word in capitals", ["CREATE"])]:
+    rc, applies, txt = crafted(json.dumps({"resource_changes": [rc_chg("a.ok", ["no-op"]), rc_chg("a.bad", acts)]}))
+    ok("#1911 allow list: %s: exit 2, a.bad named, ZERO applies" % label, rc == 2 and applies == 0 and "a.bad" in txt and "Traceback" not in txt, (rc, applies, txt))
+for label, c in [("a delete with no address", {"change": {"actions": ["delete"]}}), ("a delete with a null address", {"address": None, "change": {"actions": ["delete"]}}),
+                 ("a delete with a number address", {"address": 5, "change": {"actions": ["delete"]}}), ("a delete with a list address", {"address": ["x"], "change": {"actions": ["delete"]}}),
+                 ("a delete with an object address", {"address": {"a": 1}, "change": {"actions": ["delete", "create"]}}), ("a delete with an empty address", {"address": "", "change": {"actions": ["delete"]}}),
+                 ("a harmless change with no address", {"change": {"actions": ["no-op"]}}), ("a harmless change with a number address", {"address": 7, "change": {"actions": ["update"]}})]:
+    rc, applies, txt = crafted(json.dumps({"resource_changes": [rc_chg("a.ok", ["no-op"]), c]}))
+    ok("#1911 address: %s: exit 2 with a message, no traceback, ZERO applies" % label, rc == 2 and applies == 0 and "Traceback" not in txt and "REFUSED" in txt, (rc, applies, txt))
 for label, raw in [
     ("control: a no-op plan applies once (the zero above can go red)", json.dumps({"resource_changes": [rc_chg("a.b", ["no-op"])]})),
+    ("control: read applies once", json.dumps({"resource_changes": [rc_chg("a.r", ["read"])]})),
     ("control: create and update only applies once", json.dumps({"resource_changes": [rc_chg("a.c", ["create"]), rc_chg("a.u", ["update"])]})),
     ("control: an empty resource_changes list applies once", json.dumps({"resource_changes": []})),
 ]:
