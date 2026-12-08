@@ -263,9 +263,9 @@ suite_bid() {  # B6: the staged build id form, and which tier gets which id (the
   got=$(run_bid "$D" 'staged_id nope' b);  [ "$got" = "72 " ] || echo "FAIL staged_id of a slug with no bundle: want 72, got '$got'"
   suite_s2e
   got=$(run_tarx "$D"); [ "$got" = "build/ build/build-id.js build/public/ build/public/a.js " ] || echo "FAIL tarball: build/cache must stay out and the rest in: got '$got'"
-  for id in 0123456789ab 0123456789ab-dirty 0123456789ab-a 0123456789ab-a-e0123abcd-wpcli-c01234567-wooprimed; do
+  for id in 0123456789ab 0123456789ab-dirty 0123456789ab-a 0123456789ab-a-e0123abcd-wpcli-c01234567-wooprimed 17d18ae34fd5-a-e43d4cb15-hot-c543fd985-wooprimed; do
     got=$(BID_A=$id run_bid "$D" 'staged_id p1' a); [ "$got" = "0 $id" ] || echo "FAIL staged_id: the good id $id was refused ('$got')"; done
-  for id in "" pc1202a.example.org ../x 0123456789a 0123456789abc 0123456789AB ABCDEF012345 0123456789ab-a-extra 0123456789ab-e0123456 0123456789ab/x; do
+  for id in "" pc1202a.example.org ../x 0123456789a 0123456789abc 0123456789AB ABCDEF012345 0123456789ab-a-extra 0123456789ab-e0123456 0123456789ab-hot-e0123abcd 0123456789ab-hotx 0123456789ab/x; do
     got=$(BID_A=$id run_bid "$D" 'staged_id p1' a); case "$got" in "72 ") ;; *) echo "FAIL staged_id: the bad id '$id' gave '$got', want 72 and no output";; esac
     got=$(BID_B=$id run_bid "$D" 'staged_id p1' b); case "$got" in "72 ") ;; *) echo "FAIL staged_id b: the bad id '$id' gave '$got', want 72";; esac
   done
@@ -1033,8 +1033,9 @@ mutant P-B5-build-field     $P 'get("worker")' 'get("build")'
 mutant P-B5-as-253de381     $P '"$A_URL/_cron-build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("worker")' '"$A_URL/_build" | python3 -I -c '"'"'import json,re,sys; b=str(json.load(sys.stdin).get("build")'
 mutant P-pw-in-record       $P '"$OCV" "$BUILD" "$PRE_A" "$A_PREP_OUT"' '"$OCV" "$PW" "$PRE_A" "$A_PREP_OUT"'
 
-mutant B6-id-form-any       $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='.*'"
-mutant B6-id-form-unanchored $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='[0-9a-f]{12}'"
+mutant B6-id-form-no-hot  $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-hot)?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'"
+mutant B6-id-form-any       $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-hot)?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='.*'"
+mutant B6-id-form-unanchored $J "local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-hot)?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?\$'" "local re='[0-9a-f]{12}'"
 mutant B6-staged-id-unchecked $J 'id_form_ok "$id" || return 72; printf' 'printf'
 mutant B6-read-id-any-tier    $J '$1 == t && $2 == s { print $3 }' '$2 == s { print $3 }'
 mutant B6-read-id-any-slug    $J '$1 == t && $2 == s { print $3 }' '$1 == t { print $3 }'

@@ -218,7 +218,8 @@ read_id() { awk -v t="$TIER" -v s="$1" '$1 == t && $2 == s { print $3 }' "$HOMEJ
 # BEGIN buildid
 # A build id has the form of pc_lib.BUILD_ID_RE. The staged id is checked against it before it goes to terraform, to an R2 key (the rollback
 # artifact) or to the harness (RV4-PACKS NIT). staged_id <slug>: the recorded id of that bundle (this box's tier), or return 72 when it is empty or malformed.
-id_form_ok() { local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?$'; [[ $1 =~ $re ]]; }
+# `-hot` is exactly what runtime/build-id.sh:36 appends (id="$id-hot", after -e<8 hex>, before -wpcli; #1556), nothing wider (pagefeather#1877).
+id_form_ok() { local re='^[0-9a-f]{12}(-dirty)?(-a)?(-e[0-9a-f]{8})?(-hot)?(-wpcli)?(-c[0-9a-f]{8})?(-wooprimed)?$'; [[ $1 =~ $re ]]; }
 staged_id() { local id; id=$(read_id "$1"); id_form_ok "$id" || return 72; printf '%s' "$id"; }
 # END buildid
 # BEGIN stage

@@ -186,8 +186,10 @@ try:
                     ("deactivate alone and a degraded verdict", {**brk1, "verdict": "degraded"}), ("deactivate alone and a works verdict", {**brk1, "verdict": "works", "cause": None}),
                     ("deactivate alone and ok", {**brk1, "deactivate": "ok"})):
         raises("validate_row refuses a not-off row with " + nm, lambda bad=bad: P.validate_row(bad, pins), ValueError)
-    for good in (BID, BID + "-dirty", BID + "-a-e0123abcd-wpcli-c89abcdef-wooprimed"):
+    for good in (BID, BID + "-dirty", BID + "-a-e0123abcd-wpcli-c89abcdef-wooprimed", "17d18ae34fd5-a-e43d4cb15-hot-c543fd985-wooprimed"):
         check("build id accepted: " + good, bool(P.BUILD_ID_RE.fullmatch(good)), True)
+    for bad in (BID + "-hot-e0123abcd", BID + "-a-e0123abcd-hotx", BID + "-a-e0123abcd-hot-hot", BID + "-a-e0123abcd-HOT", BID + "-a-e0123abcd-hot-"):
+        check("build id refused: " + bad, bool(P.BUILD_ID_RE.fullmatch(bad)), False)
     nr = P.make_row(pl, "a", BID, "2026-12-02", OKS, [ev("boot")], reader_alive=False)
     check("a window with a dead reader is `not classified`, never works", (nr["verdict"], nr["cause"]), ("not classified", "not classified"))
     nr = P.make_row(pl, "a", BID, "2026-12-02", {**OKS, "front": "fail"}, [], reader_alive=False)
