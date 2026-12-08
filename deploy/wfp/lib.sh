@@ -791,10 +791,13 @@ print(json.dumps({k: os.environ.get("RU_"+k.upper(), "") for k in keys}))'
 # is checked. A value the operator already exports wins. Exits 2 on a malformed value.
 #   access_gate_env <hostname>
 access_gate_env() {
-  local host=$1 j aud team ahost
+  local host=$1 j aud team ahost vals
+  # update --all runs every site in this one shell: what an earlier site was given is dropped first, so only the
+  # covered site renders the vars. Values the operator exported are never ours to drop.
+  if [ -n "${ACCESS_GATE_DERIVED:-}" ]; then unset ACCESS_AUD ACCESS_TEAM ACCESS_GATE_DERIVED; fi
   [ -z "${ACCESS_AUD:-}" ] && [ -z "${ACCESS_TEAM:-}" ] || return 0
   j=$(tfr shared output -json 2>/dev/null) || j='{}'
-  read -r aud team ahost < <(printf '%s' "$j" | python3 -I -c '
+  vals=$(printf '%s' "$j" | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -804,12 +807,15 @@ def v(k):
     x = d.get(k) if isinstance(d, dict) else None
     x = x.get("value") if isinstance(x, dict) else None
     return x if isinstance(x, str) and x and " " not in x else "-"
-print(v("wp_admin_access_app_aud"), v("wp_admin_access_team"), v("wp_admin_access_hostname"))')
+print(v("wp_admin_access_app_aud"), v("wp_admin_access_team"), v("wp_admin_access_hostname"))') || vals='- - -'
+  set -- $vals
+  aud=${1:--} team=${2:--} ahost=${3:--}
   [ "$aud" != - ] || return 0 # access_enabled is false (or the state has no such output): nothing to pass
   [ "$ahost" = "$host" ] || { log "site: the Access application covers $ahost, not $host: no Access token check for this site" >&2; return 0; }
   [[ "$aud" =~ ^[A-Za-z0-9]{16,128}$ ]] || { echo "access_gate_env: the Access application's audience is malformed (#1700)" >&2; return 2; }
   [[ "$team" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || { echo "access_gate_env: access_team is missing or malformed (#1700)" >&2; return 2; }
   export ACCESS_AUD=$aud ACCESS_TEAM=$team
+  ACCESS_GATE_DERIVED=1
 }
 
 # The [vars] lines of the gate (#1700): ACCESS_AUD and ACCESS_TEAM, as given. Unset prints nothing, so a site without the

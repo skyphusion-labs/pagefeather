@@ -1198,6 +1198,7 @@ jobs:
         run: |
           node --test tests/token-headers.test.mjs
           node --test tests/operator-switch-php.test.mjs
+          node --test tests/access-gate-handler.test.mjs
       - name: The pagefeather engine's runtime contract, and each check red on the unpatched upstream engine (issue #582)
         # Boots the prepared engine: loader, extensions, OPcache under SAPI wasm, initial memory, allocator,
         # clock, heap growth, heap views, the open and read hooks, promising exports. Each check must also

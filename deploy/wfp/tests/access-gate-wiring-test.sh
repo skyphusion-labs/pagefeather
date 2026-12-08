@@ -43,6 +43,18 @@ ok "only ACCESS_AUD: the render is refused" "$(env -u ACCESS_TEAM ACCESS_AUD=$AU
 ok "a quote in ACCESS_TEAM (TOML injection) is refused" "$(ACCESS_AUD=$AUD ACCESS_TEAM='a"b' render_user one $R >/dev/null 2>&1 && echo 0 || echo 1)"
 ok "a short ACCESS_AUD is refused" "$(ACCESS_AUD=short ACCESS_TEAM=myteam render_user one $R >/dev/null 2>&1 && echo 0 || echo 1)"
 
+# update --all runs every site in one shell (update_all): three sites (none, covered, none), only the covered one renders the vars.
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+: > "$T/seen"
+tfr() { printf '%s' "$OUT_ON"; }
+upd() { # the part of update_one_inner that matters here: access_gate_env for the site's host, then the render
+  access_gate_env "$1.example.com" 2>/dev/null || return 1
+  printf '%s %s\n' "$1" "$(render_user "$1" "https://$1.example.com" | grep -cE '^ACCESS_(AUD|TEAM) = ')" >> "$T/seen"
+}
+unset ACCESS_AUD ACCESS_TEAM ACCESS_GATE_DERIVED
+update_all upd alpha shop gamma >/dev/null
+ok "update --all, three sites (none, covered, none): only the covered one renders the two vars (got: $(tr '\n' ',' < "$T/seen"))" "$([ "$(tr '\n' ',' < "$T/seen")" = 'alpha 0,shop 2,gamma 0,' ] && echo 1 || echo 0)"
+
 # Both render paths call it before render_user.
 ok "site.sh up calls access_gate_env before render_user" "$(awk '/access_gate_env "\$HOST"/{a=NR} /render_user "\$s" "\$ORIGIN"/{r=NR} END{exit !(a && r && a < r)}' "$HERE/../site.sh" && echo 1 || echo 0)"
 ok "site update calls access_gate_env before render_user" "$(awk '/access_gate_env "/{a=NR} /render_user "\$s" "\$ORIGIN"/{r=NR} END{exit !(a && r && a < r)}' "$HERE/../site" && echo 1 || echo 0)"

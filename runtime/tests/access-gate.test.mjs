@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ADMIN_BYPASS_PATHS, adminGate, adminGateOn, adminPathRefusal, isCanonicalAdminPath, namesAdminScript } from '../access-gate.mjs';
+import { ADMIN_BYPASS_PATHS, adminGate, adminGateOn, adminPathRefusal, handlerReads, handoffUrl, isCanonicalAdminPath, namesAdminScript, xmlrpcOff } from '../access-gate.mjs';
 import { createCertCache } from '../wp-cli-access.mjs';
+import { REFUSED, NOT_ADMIN_OR_CANONICAL } from './access-gate-paths.mjs';
 
 const HOST = 'https://shop.example.com';
 const AUD = 'a'.repeat(32);
@@ -13,38 +14,6 @@ const TEAM = 'testteam';
 const NOW = Date.parse('2026-12-08T16:00:00Z');
 
 // ---- layer 1: the path ----
-
-const REFUSED = [
-	// PATH_INFO
-	'/wp-login.php/x', '/wp-login.php/', '/wp-login.php%2Fx', '/wp-login.php%2fx', '/wp-admin/edit.php/', '/wp-admin/edit.php/x', '/wp-admin/admin-ajax.php/x',
-	// percent-encoding of the name, a slash, a dot
-	'/wp%2Dlogin.php', '/wp-login%2Ephp', '/%77p-login.php', '/wp-%61dmin/', '/wp-admin%2F', '/wp-admin%2fedit.php', '/wp-admin/%2e/edit.php', '/wp-admin%2e', '/wp-admin%2e%2e/wp-login.php',
-	// double and deeper encoding
-	'/wp-admin%252Fedit.php', '/wp-login.php%252Fx', '/wp-%2561dmin/', '/wp-%252561dmin/', '/wp-admin%' + '25'.repeat(8) + '2Fx.php',
-	// double slashes
-	'//wp-login.php', '/wp-admin//edit.php', '//wp-admin/', '/wp-admin/css//x.css',
-	// dot segments
-	'/wp-admin/./edit.php', '/./wp-login.php', '/wp-admin/../wp-login.php', '/x/../wp-admin/', '/wp-admin/%2e%2e/wp-login.php', '/wp-admin/%2E%2E/wp-login.php',
-	// case
-	'/WP-LOGIN.PHP', '/Wp-Login.php', '/WP-ADMIN/', '/wp-Admin/index.php', '/wp-admin/edit.PHP',
-	// trailing dot, space, slash after a script
-	'/wp-login.php.', '/wp-login.php%2e', '/wp-login.php%20', '/wp-login.php...', '/wp-admin.', '/wp-admin/edit.php.', '/wp-admin/edit.php%20',
-	// backslash
-	'/wp-login.php\\', '/wp-login.php%5C', '/wp-login.php%5Cx', '/wp-admin%5Cedit.php', '/wp-admin\\edit.php', '/wp-admin%255Cedit.php',
-	// NUL
-	'/wp-login.php%00', '/wp-login.php%00.jpg', '/wp-admin/edit.php%00x', '/wp-admin%00/x',
-	// characters outside the plain set under the admin
-	'/wp-admin/ed%69t.php', '/wp-admin/a b.php', '/wp-admin/a;b.php', '/wp-admin/.hidden',
-];
-
-const NOT_ADMIN_OR_CANONICAL = [
-	'/', '/index.php', '/shop/', '/wp-json/wp/v2/posts', '/index.php/2026/12/hello/', '/index.php/wp-admin', '/shop/wp-admin-guide/', '/blog/wp-login.php-review/',
-	'/wp-login-help/', '/wp-admins/', '/caf%C3%A9/', '/sale-50%25-off/', '/wp-content/uploads/2026/12/photo.jpg', '/wp-includes/js/jquery/jquery.min.js',
-	'/my-account/', '/wp-cron.php', '/xmlrpc.php',
-	// canonical admin forms
-	'/wp-login.php', '/wp-admin', '/wp-admin/', '/wp-admin/index.php', '/wp-admin/edit.php', '/wp-admin/admin-ajax.php', '/wp-admin/admin-post.php',
-	'/wp-admin/css/login.min.css', '/wp-admin/Some-File.JS', '/wp-admin/js/', '/wp-admin/images/w-logo-blue.png', '/wp-admin/load-scripts.php', '/wp-admin/network/index.php',
-];
 
 test('every non-canonical spelling of an admin script is refused with 400, before PHP', () => {
 	for (const spelled of REFUSED) {
@@ -230,20 +199,175 @@ test('the open paths and the gated paths are the ones access.tf declares', () =>
 	for (const dest of ['/wp-admin"', '/wp-admin/*"', '/wp-login.php"']) assert.ok(tf.includes('${var.tenant_hostname}' + dest), 'destination ' + dest);
 });
 
+// ---- path forms the handler reads differently, with the gate on ----
+
+// A Request normalises its URL (an encoded dot segment is resolved before the Worker sees it), so a row is judged on what
+// the Worker is handed: refused, or already the canonical form (or no admin script at all).
+const seen = (spelled) => new URL(new Request(HOST + spelled).url).pathname;
+const reachesAsCanonical = (spelled) => isCanonicalAdminPath(seen(spelled)) || !namesAdminScript(seen(spelled));
+
+test('with the gate on, every refused spelling is 400 before any token is looked at, with a token or without', async () => {
+	const jwt = await sign(K.privateKey, claims());
+	let refused = 0;
+	for (const spelled of REFUSED) {
+		for (const j of [undefined, jwt]) {
+			const r = await adminGate(req(spelled, { jwt: j }), ENV, deps({ fetch: async () => { throw new Error('no certs fetch for a refused path'); } }));
+			if (r) { assert.equal(r.status === 400 || r.status === 403, true, spelled); if (j) assert.equal(r.status, 400, spelled); refused++; }
+			else assert.equal(reachesAsCanonical(spelled), true, 'reached PHP in a non-canonical form: ' + spelled);
+		}
+	}
+	assert.ok(refused > REFUSED.length, 'most rows are refused as the Worker sees them');
+	// the rows of the handler read, by name: each is 400 as the Worker sees it
+	for (const spelled of ['//x/wp-login.php', '//x/wp-admin/options.php', '/%5Cx/wp-login.php', '/%5C%5Cx/wp-admin/options.php', '/%5C/x/wp-login.php']) {
+		assert.equal((await adminGate(req(spelled, { jwt }), ENV, deps())).status, 400, spelled);
+		assert.equal((await adminGate(req(spelled), ENV, deps())).status, 400, spelled);
+	}
+});
+
+test('a path the gate reads as admin is gated by the same reading the handler uses: the handler-read forms are in the decision', () => {
+	for (const spelled of ['//x/wp-login.php', '/%5Cx/wp-login.php', '/%5C%5Cx/wp-admin/options.php', '/%5C/x/wp-login.php']) {
+		const reads = handlerReads(spelled);
+		assert.ok(reads.some((r) => r === '/wp-login.php' || r === '/wp-admin/options.php'), spelled + ' reads as ' + JSON.stringify(reads));
+		assert.equal(namesAdminScript(spelled), true, spelled);
+	}
+	assert.deepEqual(handlerReads('/x/y.php').every((r) => r === '/x/y.php'), true);
+});
+
+test('the hand-off URL is absolute and keeps the path as the gate saw it', () => {
+	for (const p of ['/', '/wp-login.php', '//x/wp-login.php', '//x/index.php', '/%5Cx/wp-login.php', '/a/b%2Fc', '/wp-admin/']) {
+		const u = new URL(handoffUrl('https://shop.example.com', p, '?a=1&b=%2F'));
+		assert.equal(u.pathname, p, p);
+		assert.equal(u.search, '?a=1&b=%2F');
+		assert.equal(u.origin, 'https://shop.example.com');
+	}
+	assert.equal(new URL(handoffUrl('https://shop.example.com', '/p', '')).search, '');
+	// the control: the relative string index.js used to hand over is read as a host and a path
+	assert.equal(handlerReads('//x/wp-login.php' + '?a=1')[0], '/wp-login.php');
+	assert.equal(handlerReads(handoffUrl('https://shop.example.com', '//x/wp-login.php', '?a=1'))[0], '//x/wp-login.php');
+});
+
+test('the handler read is pinned: moving @php-wasm/universal means re-reading its URL logic against handlerReads', () => {
+	const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
+	assert.equal(lock.packages['node_modules/@php-wasm/universal'].version, '3.1.62');
+	assert.equal(lock.packages['node_modules/@php-wasm/util'].version, '3.1.62');
+});
+
+// ---- XML-RPC off reads the path the same way ----
+
+test('XML-RPC off refuses every spelling the handler reads as xmlrpc.php; on, none; other paths never', () => {
+	const rows = ['/xmlrpc.php', '/xmlrpc.php/', '/xmlrpc.php/x', '/XMLRPC.PHP', '/Xmlrpc.php', '/xmlrpc.php.', '/xmlrpc.php%20', '/xmlrpc.php%00', '/xmlrpc%2Ephp', '/%78mlrpc.php', '/xmlrpc.php%2Fx', '/xmlrpc.php%252Fx',
+		'//x/xmlrpc.php', '/%5Cx/xmlrpc.php', '/%5C%5Cx/xmlrpc.php', '/%5C/x/xmlrpc.php', '/./xmlrpc.php', '//xmlrpc.php', '/a/../xmlrpc.php', '/xmlrpc.php\\x', '/%2F%2Fx/xmlrpc.php'];
+	for (const spelled of rows) {
+		assert.equal(xmlrpcOff(HOST + spelled, {}), true, 'reached: ' + spelled);
+		assert.equal(xmlrpcOff(HOST + spelled, { XMLRPC: 'off' }), true, spelled);
+		assert.equal(xmlrpcOff(HOST + spelled, { XMLRPC: 'on' }), false, 'on: ' + spelled);
+	}
+	for (const spelled of ['/', '/xmlrpc-docs/', '/index.php', '/shop/xmlrpc.php-notes/', '/wp-json/wp/v2/posts', '/wp-login.php']) assert.equal(xmlrpcOff(HOST + spelled, {}), false, spelled);
+});
+
+// ---- the unknown key id refetches once, capped ----
+
+test('an unknown kid refetches the certs once, at most once a minute, then refuses', async () => {
+	const K2 = await makeKey('kid-2');
+	let now = NOW;
+	let rotated = false;
+	let fetches = 0;
+	const d = {
+		fetch: async () => {
+			fetches++;
+			return { ok: true, json: async () => ({ keys: rotated ? [K.pub, K2.pub] : [K.pub] }), headers: new Headers({ 'cache-control': 'max-age=3600' }) };
+		},
+		cache: createCertCache(),
+		now: () => now,
+	};
+	const tok = async (key, kid) => sign(key.privateKey, claims({ exp: Math.floor(NOW / 1000) + 3600 }), { alg: 'RS256', kid, typ: 'JWT' });
+	const ask = async (jwt) => adminGate(req('/wp-admin/index.php', { jwt }), ENV, d);
+	assert.equal(await ask(await tok(K, 'kid-1')), null);
+	assert.equal(fetches, 1);
+	rotated = true;
+	now = NOW + 30 * 1000;
+	assert.equal((await ask(await tok(K2, 'kid-2'))).status, 403, 'inside the cap: no refetch, refused');
+	assert.equal(fetches, 1);
+	now = NOW + 61 * 1000;
+	assert.equal(await ask(await tok(K2, 'kid-2')), null, 'after the cap: one refetch finds the new key');
+	assert.equal(fetches, 2);
+	now = NOW + 62 * 1000;
+	for (let i = 0; i < 5; i++) assert.equal((await ask(await tok(K, 'kid-' + (10 + i)))).status, 403);
+	assert.equal(fetches, 2, 'made-up key ids do not make fetches inside the cap');
+	now = NOW + 130 * 1000;
+	assert.equal((await ask(await tok(K, 'kid-99'))).status, 403, 'a kid the refetch does not hold is refused');
+	assert.equal(fetches, 3);
+	// the certs fetch fails on the refetch: refused, no throw
+	d.fetch = async () => { fetches++; throw new Error('network'); };
+	now = NOW + 300 * 1000;
+	assert.equal((await ask(await tok(K, 'kid-98'))).status, 403);
+});
+
+// ---- the bypass is the exact path ----
+
+test('only the two exact paths are open: a path that merely starts like one is gated', async () => {
+	for (const path of ['/wp-admin/admin-x.php', '/wp-admin/admin-ajax.php.bak', '/wp-admin/admin-post.phpx', '/wp-admin/admin-ajax.phpx', '/wp-admin/admin.php', '/wp-admin/admin-ajax']) {
+		const r = await adminGate(req(path), ENV, deps());
+		assert.equal(r && r.status, 403, path);
+	}
+});
+
+// ---- index.js: the lines that refuse, run as written ----
+// The gate and the PHP choke point live in index.js, which a test cannot import (it needs the engine and the Workers
+// runtime). The statements between the markers are taken from the file as it is and run here, so a refusal that stops
+// returning is seen: the request would reach PHP.
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+function between(begin, end) {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const a = src.indexOf(begin);
+	const b = src.indexOf(end);
+	assert.ok(a > 0 && b > a, 'markers ' + begin);
+	assert.equal(src.split(begin).length, 2, 'one ' + begin);
+	return src.slice(a + begin.length, b);
+}
+
+test('the gateway statements of index.js: a refused request is answered 400 or 403 and never reaches PHP', async () => {
+	const prelude = new AsyncFunction('req', 'env', 'adminGate', between('// @admin-gate-begin', '// @admin-gate-end') + "\nreturn 'PHP';");
+	const gate = (r, e) => adminGate(r, e, deps());
+	const jwt = await sign(K.privateKey, claims());
+	for (const [path, init, want] of [['/wp-admin/index.php', {}, 403], ['/wp-login.php', {}, 403], ['/wp-admin/admin-x.php', {}, 403], ['//x/wp-login.php', {}, 400], ['/%5Cx/wp-login.php', { jwt }, 400], ['/wp-login.php/x', { jwt }, 400]]) {
+		const r = await prelude(req(path, init), ENV, gate);
+		assert.ok(r && typeof r === 'object', 'reached PHP: ' + path);
+		assert.equal(r.status, want, path);
+	}
+	for (const [path, init] of [['/wp-admin/index.php', { jwt }], ['/wp-admin/admin-ajax.php', {}], ['/shop/', {}], ['/wp-login.php', { jwt }]]) assert.equal(await prelude(req(path, init), ENV, gate), 'PHP', path);
+});
+
+test('the PHP choke point statements of index.js: a non-canonical admin path is answered 400 and never reaches PHP', async () => {
+	const block = new AsyncFunction('req', 'adminPathRefusal', between('// @php-gate-begin', '// @php-gate-end') + "\nreturn 'PHP';");
+	for (const spelled of REFUSED) {
+		const r = await block(req(spelled), adminPathRefusal);
+		if (r === 'PHP') assert.equal(reachesAsCanonical(spelled), true, 'reached PHP in a non-canonical form: ' + spelled);
+		else assert.equal(r.status, 400, spelled);
+	}
+	for (const spelled of ['//x/wp-login.php', '/%5Cx/wp-login.php', '/wp-login.php/x', '/WP-ADMIN/']) assert.equal((await block(req(spelled), adminPathRefusal)).status, 400, spelled);
+	for (const spelled of NOT_ADMIN_OR_CANONICAL) assert.equal(await block(req(spelled), adminPathRefusal), 'PHP', spelled);
+});
+
 // ---- the order in index.js ----
 
-test('index.js runs the gate first in the gateway, and the path layer before the one call that hands a request to PHP', () => {
+test('index.js runs the gate first in the gateway, hands PHP an absolute URL, and reads xmlrpc.php the same way', () => {
 	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-	assert.match(src, /import \{ adminGate, adminPathRefusal \} from '\.\/access-gate\.mjs';/);
+	assert.match(src, /import \{ adminGate, adminPathRefusal, handoffUrl, xmlrpcOff \} from '\.\/access-gate\.mjs';/);
 	const gate = src.indexOf('const adminRefused = await adminGate(req, env);');
 	assert.ok(gate > 0);
 	for (const later of ['kickPurge(ctx); // #837', 'collapsedSlashRedirect(req.url, req.method)', 'if (pageCacheRoute(req, url, env)) {', 'const r = await site.fetch(req, env, ctx);']) {
-		const at = src.indexOf(later, gate);
-		assert.ok(at > gate, 'the gate is before: ' + later);
+		assert.ok(src.indexOf(later, gate) > gate, 'the gate is before: ' + later);
 	}
 	assert.equal(src.split('await adminGate(').length, 2, 'one gateway call');
 	const guard = src.indexOf('adminPathRefusal(req.url)');
 	const calls = [...src.matchAll(/handler\.request\(/g)].map((m) => m.index);
 	assert.equal(calls.length, 1);
 	assert.ok(guard > 0 && guard < calls[0] && calls[0] - guard < 3000, 'the path layer is before the PHP call');
+	assert.ok(src.includes("handler.request({ url: handoffUrl(url.origin, url.pathname, url.search), method"), 'PHP gets an absolute URL');
+	assert.ok(src.includes('new URL(handoffUrl(origin, objectUrl.pathname, objectUrl.search))'), 'the object builds its URL on a URL object');
+	assert.equal(/new URL\([^)]*pathname \+ [^)]*search/.test(src), false, 'no relative string is parsed again');
+	assert.ok(src.includes('if (xmlrpcOff(req.url, env)) return new Response'), 'xmlrpc.php off is read like the admin paths');
+	assert.equal(src.includes("url.pathname === '/xmlrpc.php'"), false);
 });

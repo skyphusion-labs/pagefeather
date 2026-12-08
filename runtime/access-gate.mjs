@@ -45,18 +45,74 @@ function segmentsOf(decoded) {
 	return parts;
 }
 
-// true when any decoding of the path would run wp-login.php or a file under wp-admin/ (a PATH_INFO tail or a
-// trailing slash included). A path that never stops decoding is read as admin: it is refused, not guessed.
-export function namesAdminScript(path) {
+// What the request handler (@php-wasm/universal, pinned in runtime/package-lock.json; a test fails when the pin moves)
+// reads from a request URL string, step for step: it parses the string (a relative one against a made-up host, so a
+// leading "//" or "/\\" makes the first segment a host and drops it), decodes the path, joins and normalises it, parses
+// THAT again (the same host rule), and decodes once more for the file system. Every form it passes through is
+// returned, so a path is judged by every script it can end up running.
+function joinPathsLike(p) {
+	// @php-wasm/util joinPaths('', p): collapse empty segments, resolve dot segments, keep a trailing slash.
+	const joined = ['', p].join('/');
+	const parts = joined.split('/').filter((t) => !!t);
+	let up = 0;
+	for (let i = parts.length - 1; i >= 0; i--) {
+		if (parts[i] === '.') parts.splice(i, 1);
+		else if (parts[i] === '..') { parts.splice(i, 1); up++; }
+		else if (up) { parts.splice(i, 1); up--; }
+	}
+	let out = '/' + parts.join('/').replace(/\/$/, '');
+	if (joined.endsWith('/') && !out.endsWith('/')) out += '/';
+	return out;
+}
+
+export function handlerReads(str) {
+	const out = [];
+	let n;
+	try {
+		const s = String(str).split('#')[0];
+		let absolute = true;
+		try { new URL(s); } catch { absolute = false; }
+		n = new URL(s, absolute ? undefined : 'http://example.com');
+	} catch {
+		return out;
+	}
+	out.push(n.pathname);
+	let r;
+	try { r = decodeURIComponent(n.pathname); } catch { return out; }
+	out.push(r);
+	let t;
+	try { t = new URL(joinPathsLike(r), n.toString()); } catch { return out; }
+	out.push(t.pathname);
+	try { out.push(decodeURIComponent(t.pathname)); } catch { /* the handler throws here: nothing runs */ }
+	return out;
+}
+
+const isAdminName = (s) => s === 'wp-login.php' || s === 'wp-admin';
+const isXmlrpcName = (s) => s === 'xmlrpc.php';
+
+// true when any decoding of the path would run a script the predicate names as the first segment: a PATH_INFO tail
+// or a trailing slash included. A path read as a network path in any decoding ("//x/..." or a backslash-led first
+// segment, whose first segment the handler drops as a host) names it when ANY later segment does. A path that never
+// stops decoding is read as naming it: refused, not guessed.
+function namesScript(path, isName) {
 	let raw = String(path);
 	for (let i = 0; i <= MAX_DECODES; i++) {
-		const [first] = segmentsOf(raw);
-		if (first === 'wp-login.php' || first === 'wp-admin') return true;
+		const segs = segmentsOf(raw);
+		if (isName(segs[0])) return true;
+		if (/^[\\/]{2}/.test(raw) && segs.some(isName)) return true;
 		const next = decodeOnce(raw);
 		if (next === raw) return false;
 		raw = next;
 	}
 	return true;
+}
+
+function namesScriptAny(path, isName) {
+	return namesScript(path, isName) || handlerReads(path).some((r) => namesScript(r, isName));
+}
+
+export function namesAdminScript(path) {
+	return namesScriptAny(path, isAdminName);
 }
 
 const SEGMENT = /^[A-Za-z0-9_~-](?:[A-Za-z0-9._~-]*[A-Za-z0-9_~-])?$/;
@@ -105,6 +161,23 @@ export function adminPathRefusal(reqUrl) {
 		if (namesAdminScript(p) && !isCanonicalAdminPath(p)) return refuse(400, 'Bad Request');
 	}
 	return null;
+}
+
+// XML-RPC off (XMLRPC unset or not "on"): the same reading of the path, so a spelling the handler reads as xmlrpc.php
+// is refused as the plain one is.
+export function xmlrpcOff(reqUrl, env) {
+	if (env && env.XMLRPC === 'on') return false;
+	const paths = pathsOf(reqUrl);
+	return paths !== null && paths.some((p) => namesScriptAny(p, isXmlrpcName));
+}
+
+// The URL handed to the request handler and to the object: absolute, built by setting the path on a URL object, never
+// a relative string that gets parsed again. "//x/wp-login.php" as a relative string is read as a host and a path.
+export function handoffUrl(origin, pathname, search) {
+	const u = new URL(origin);
+	u.pathname = pathname;
+	u.search = search || '';
+	return u.href;
 }
 
 export function adminGateOn(env) {
