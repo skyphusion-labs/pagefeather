@@ -542,3 +542,29 @@ test('#1810 retry-rate: the hinted WordPress and WooCommerce reads stay retryabl
 		if (/^(INSERT|UPDATE|DELETE|START|COMMIT)/i.test(q)) assert.equal(retryableRead(hinted(q)), false, q);
 	}
 });
+
+// #1810 review (ernst): tighter classification.
+test('#1810 review: the first TOKEN must be the first word; a literal or anything else before SELECT refuses', () => {
+	for (const q of ["'x' SELECT 1", '"x" SELECT 1', '`x` SELECT 1', '1 SELECT 1', ", SELECT 1", "'x' (SELECT 1)"]) assert.equal(retryVerdict(q).ok, false, q);
+});
+test('#1810 review: a string token before "(" is never a function name; a double-quoted name counts for the temp-table check', () => {
+	for (const q of ['SELECT "sleep"(1)', 'SELECT "sleep" (1)', "SELECT 'a'(1)", "SELECT 'a' (1)", "SELECT 'a' \n (1)"]) assert.equal(retryVerdict(q).ok, false, q);
+	assert.equal(retryVerdict('SELECT "sleep"(1)').reason, 'string-call');
+	const t = new Set(['pf_tmp']);
+	assert.equal(retryVerdict('SELECT id FROM "pf_tmp"', t).ok, false, 'under ANSI_QUOTES a "name" is a table');
+	assert.equal(retryVerdict('SELECT id FROM "PF_TMP"', t).ok, false);
+	assert.equal(retryVerdict("SELECT id FROM wp_x WHERE a = 'pf_tmp'", t).ok, true, 'a single-quoted literal is only a value');
+	assert.equal(retryVerdict("SELECT id FROM wp_x WHERE a = 'pf_tmp'").ok, true);
+});
+test('#1810 review: dialect sequence and lookahead words refuse (MariaDB NEXT VALUE FOR, Oracle-style s.nextval)', () => {
+	for (const q of ['SELECT NEXT VALUE FROM user_seq', 'SELECT s.nextval', 'SELECT s.NEXTVAL FROM dual', 'SELECT lastval', 'SELECT PREVIOUS VALUE FOR s', 'SELECT s.currval', 'SELECT setval FROM t']) assert.equal(retryVerdict(q).ok, false, q);
+	assert.equal(retryVerdict('SELECT s.nextval').reason, 'keyword:nextval');
+	assert.equal(retryVerdict('SELECT `next` FROM t').ok, true, 'a backtick name is an identifier');
+});
+test('#1810 review: the reserved word list is pinned (a dropped word goes red)', async () => {
+	const { RESERVED_WORDS, DIALECT_WORDS } = await import('../mysql-fault.mjs');
+	assert.equal(RESERVED_WORDS.size, 264, 'MySQL 8.0 manual: 262 reserved words, plus current_role and returning (MariaDB)');
+	for (const w of ['accessible', 'select', 'update', 'delete', 'insert', 'replace', 'for', 'into', 'analyze', 'with', 'lock', 'table', 'values', 'procedure', 'outfile', 'current_role', 'returning', 'zerofill', 'window', 'recursive']) assert.ok(RESERVED_WORDS.has(w), w);
+	for (const w of ['next', 'nextval', 'lastval', 'previous']) assert.ok(DIALECT_WORDS.has(w), w);
+	assert.equal(retryVerdict('SELECT 1 FROM wp_x WHERE a = ACCESSIBLE').ok, false);
+});

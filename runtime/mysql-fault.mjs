@@ -13,7 +13,10 @@ export function isWriteSql(sql) {
 	return /^\s*\(?\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|TRUNCATE|RENAME|LOCK|UNLOCK|CALL|DO|LOAD|GRANT|REVOKE|SET|START|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(String(sql || ''));
 }
 
-// #1810: the retry decision FAILS CLOSED. A statement is sent again after a connection fault in exactly two cases:
+// #1810: the retry decision FAILS CLOSED. LIMITS, stated: the classifier reads the statement TEXT only. It cannot see what a name
+// is on the server (a view, a table whose rows are session-scoped); a statement is judged by its words. Rule 1's live arm today is
+// "no connection was made" (c === null in mysql-lean-bridge.js): once query() is entered, querySent is already true, so the
+// querySent === false arm is not reachable now and stays as the guard for a future client that can fault before write(). A statement is sent again after a connection fault in exactly two cases:
 //  1. the client PROVES the query packet was never handed to the socket writer (the fault came at connect, before write()),
 //     so the server never saw it and ANY statement is safe to send (mysql-lean.js querySent, read in mysql-lean-bridge.js);
 //  2. the statement is a pure read, decided by ALLOW lists all the way down (retryVerdict below): the first word, every
@@ -24,6 +27,9 @@ export function isWriteSql(sql) {
 // characters, `` as one backtick), 'bare' a [A-Za-z0-9_$]+ word. start and end index into the SQL text. Names are compared as
 // tokens, never built into a RegExp. A backslash escapes ANY next character, a newline too (a literal the scan ends early
 // would hide the code after it).
+// The tokenizer ASSUMES backslash escapes in literals (the server default; the WordPress sql_mode list never sets
+// NO_BACKSLASH_ESCAPES). Under NO_BACKSLASH_ESCAPES a literal ends early in the server's view and the scan reads on: a stray
+// quote then refuses ('unexpected-text'), so the text after it is never trusted.
 const TOKEN_RE = /'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|`((?:[^`]|``)*)`|([A-Za-z0-9_$]+)/g;
 export function sqlTokens(sql) {
 	const out = [];
@@ -34,7 +40,7 @@ export function sqlTokens(sql) {
 		const end = m.index + m[0].length;
 		if (m[1] !== undefined) out.push({ kind: 'quoted', text: m[1].replace(/``/g, '`').toLowerCase(), start: m.index, end });
 		else if (m[2] !== undefined) out.push({ kind: 'bare', text: m[2].toLowerCase(), start: m.index, end });
-		else out.push({ kind: 'str', text: '', start: m.index, end });
+		else out.push({ kind: 'str', text: '', raw: m[0], start: m.index, end });
 	}
 	return out;
 }
@@ -45,7 +51,8 @@ export function sqlIdentifiers(sql) {
 
 // Every MySQL 8.0 reserved word (the manual's keyword table, entries marked (R), fetched 2026-12-08), plus the MariaDB-only
 // ones. A reserved word in a statement is refused unless CLAUSE_WORDS names it.
-const RESERVED = new Set(`
+export const RESERVED_WORDS = new Set(`
+	accessible
 	add all alter analyze and as asc asensitive before between bigint binary blob both by call cascade case
 	change char character check collate column condition constraint continue convert create cross cube cume_dist
 	current_date current_role current_time current_timestamp current_user cursor database databases day_hour
@@ -67,6 +74,11 @@ const RESERVED = new Set(`
 	undo union unique unlock unsigned update usage use using utc_date utc_time utc_timestamp values varbinary
 	varchar varcharacter varying virtual when where while window with write xor year_month zerofill
 `.split(/\s+/).filter(Boolean));
+
+// Words that are not reserved in MySQL but name a sequence or a lookahead on a server we may deploy on (MariaDB NEXT VALUE FOR,
+// PREVIOUS VALUE FOR, NEXTVAL(), LASTVAL(); Oracle-style s.nextval needs no parenthesis). A statement holding one as a bare
+// word is refused: a read that advances a sequence is not a pure read. A backtick name is an identifier and passes.
+export const DIALECT_WORDS = new Set(['next', 'nextval', 'lastval', 'previous', 'currval', 'setval']);
 
 // The reserved words a pure read may use, taken from the WordPress and WooCommerce query log (tests/fixtures, see
 // runtime/tests/fixtures/retry/README.md). Everything else reserved refuses: INSERT, UPDATE, DELETE, REPLACE, CREATE, DROP, SET,
@@ -140,9 +152,17 @@ export function retryVerdict(sql, tempTables = null) {
 	if (!PLAIN_PUNCT.test(tail)) return refuse(gapReason(tail));
 	if (tail.includes('--') || tail.includes('/*') || tail.includes('*/')) return refuse('comment');
 	const words = toks.filter((t) => t.kind !== 'str');
-	if (!words.length || words[0].kind !== 'bare') return refuse('statement');
+	// the first TOKEN (not the first word) decides: a literal or a quoted name before SELECT refuses
+	if (!toks.length || toks[0].kind !== 'bare') return refuse('statement');
 	// the first token follows only whitespace and "(" (a parenthesized SELECT)
 	if (!/^[ \t\r\n(]*$/.test(text.slice(0, toks[0].start))) return refuse('statement');
+	// A literal before "(" is never a function name, and under ANSI_QUOTES a "double-quoted" token is a NAME, so it counts for
+	// the temporary-table check. A single-quoted literal is only a value.
+	for (const t of toks) {
+		if (t.kind !== 'str') continue;
+		if (isCall(text, t.end)) return refuse('string-call');
+		if (t.raw[0] === '"' && tempTables && tempTables.size && tempTables.has(t.raw.slice(1, -1).replace(/""/g, '"').toLowerCase())) return refuse('temp-table');
+	}
 	// 2. the first word, and how many head tokens it consumes.
 	const first = words[0].text;
 	let head = 0;
@@ -175,12 +195,13 @@ export function retryVerdict(sql, tempTables = null) {
 			continue;
 		}
 		if (call && dotBefore(text, t.start)) return refuse('qualified-function');
+		if (DIALECT_WORDS.has(t.text)) return refuse('keyword:' + shortWord(t.text));
 		if (CLAUSE_WORDS.has(t.text)) continue;
 		if (call) {
 			if (!FUNCTIONS.has(t.text)) return refuse('function:' + shortWord(t.text));
 			continue;
 		}
-		if (RESERVED.has(t.text)) return refuse('keyword:' + shortWord(t.text));
+		if (RESERVED_WORDS.has(t.text)) return refuse('keyword:' + shortWord(t.text));
 	}
 	return ok;
 }

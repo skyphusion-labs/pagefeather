@@ -14,3 +14,5 @@ again after a connection fault with the packet already written (rule 2 only):
 
 Replace the hand-built file with a real capture (a `general_log` of a sample-store run) when one exists; the count in the test
 (`retry-rate.test` in mysql-lean-bridge.test.mjs) then needs the new number.
+
+Limit: the log is hand-built, not a capture; the follow-up that replaces it with a real capture is pagefeather#1927.
