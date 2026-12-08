@@ -478,7 +478,6 @@ jobs:
           node --test runtime/tests/heap-reading.test.mjs
           node --test runtime/tests/heap-gate.test.mjs
           node --test runtime/tests/operator-headers.test.mjs
-          node --test runtime/tests/token-headers.test.mjs
           node --test runtime/tests/r2-trace.test.mjs
           node --test runtime/tests/upload-scope.test.mjs
           node --test runtime/tests/conformance-reset-gate.test.mjs
@@ -648,7 +647,10 @@ jobs:
         working-directory: runtime
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: b-dosql the reused inflate arena keeps every file's bytes (issue #394 step 2)
-        run: node --test runtime/tests/inflate-arena.test.mjs
+        run: |
+          node --test runtime/tests/inflate-arena.test.mjs
+          node --test runtime/tests/token-headers.test.mjs
+          node --test runtime/tests/operator-switch-php.test.mjs
       - name: b-dosql a PHP write to a lazy bundle file survives the evict, real MEMFS code (issue #530)
         run: node --test runtime/tests/lazy-write.test.mjs
       - name: a boot request's perf line splits its boot wait into phases, bootPh (issue #1022)

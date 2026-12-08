@@ -4,12 +4,11 @@
 // active plugin reads $_SERVER. So this runs at the LAST step before handler.request, and removes them always, also
 // when the token is valid. A PHP-side test fixture that needs "the Worker verified the operator" reads MARKER instead.
 //
-// A header is compared by the key PHP maps it to (php-wasm: 'HTTP_' + upper-cased name, '-' to '_'), not by spelling:
-// "x_spike_token" and "X-Spike-Token" are the same $_SERVER entry.
+// A header is compared by the key PHP derives from it (php-header-key.mjs), not by its spelling.
+import { phpHeaderKey as phpKey } from './php-header-key.mjs';
 export const TOKEN_HEADERS = ['x-spike-token', 'x-admin-password', 'x-snapshot-token'];
 // Set by the Worker only, only when spikeOk. Always removed from client input first, so a client cannot send it.
 export const MARKER = 'x-pf-operator-verified';
-const phpKey = (name) => 'HTTP_' + String(name).toUpperCase().replace(/-/g, '_');
 const STRIP_KEYS = new Set([...TOKEN_HEADERS, MARKER].map(phpKey));
 // headers: the plain object index.js passes to PHP. Mutated and returned.
 export function sealTokenHeaders(headers, spikeOk) {
