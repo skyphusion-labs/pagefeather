@@ -1,7 +1,7 @@
 # deploy/wfp, the SaaS home routing (#157 owed IaC, filed as #248). The SaaS home
 # is ONE zone whose */* Worker route sends every tenant site and custom hostname to
 # the one dispatcher wp-dispatch, plus the Cloudflare for SaaS fallback origin (an
-# originless AAAA). This file codifies exactly those two resources.
+# originless AAAA), and the zone fallback origin setting (#1975). This file codifies those three resources.
 #
 # NO DEFAULT NAMES A ZONE (#1889). The five SaaS-zone resources (this route and
 # record, and the three rulesets in waf.tf) exist ONLY when the operator passes
@@ -118,3 +118,15 @@ moved {
 
 output "saas_route_pattern" { value = try(cloudflare_workers_route.saas_dispatch[0].pattern, "") }
 output "saas_fallback_hostname" { value = try(cloudflare_dns_record.saas_fallback[0].name, "") }
+output "saas_fallback_origin" { value = try(cloudflare_custom_hostname_fallback_origin.saas[0].origin, "") }
+
+# The zone's Cloudflare for SaaS fallback origin (#1975): where a custom hostname goes when no other origin is set. The record
+# above only makes the name resolve; without this setting a custom hostname has nowhere to go. It points at the same name and
+# waits for the record, because the API refuses an origin that does not resolve in the zone. Count-gated like the rest; down.sh's
+# destroy removes it, and the down guard lists it (it holds the zone id) like every other zone resource.
+resource "cloudflare_custom_hostname_fallback_origin" "saas" {
+  count      = local.saas_on ? 1 : 0
+  zone_id    = var.saas_zone_id
+  origin     = var.saas_fallback_hostname
+  depends_on = [cloudflare_dns_record.saas_fallback]
+}

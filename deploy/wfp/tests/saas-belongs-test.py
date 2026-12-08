@@ -49,6 +49,14 @@ class Stub(http.server.BaseHTTPRequestHandler):
         if n:
             self.rfile.read(n)
         reqs.append(self.command + " " + self.path)
+        if "/custom_hostnames" in self.path:
+            b = json.dumps({"success": True, "errors": [], "messages": [], "result": [], "result_info": {"count": 0, "page": 1, "per_page": 1, "total_count": 0, "total_pages": 0}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return
         b = answer["body"]
         self.send_response(answer["code"])
         self.send_header("content-type", "application/json")
@@ -102,7 +110,7 @@ print("== #1904 saas_zone_check")
 rc, out, rq, tf = run(200, zone_body())
 # up.sh's next gate (a build check, no terraform shim call before it) stops the run offline; what matters is that the zone
 # check asked once and said nothing.
-ok("match: the zone is the account's and the fallback is inside it: the check asks once and passes (requests %s)" % rq, rq == ["GET /zones/" + Z] and "REFUSED" not in out and "SaaS zone" not in out, (rc, rq, tf, out))
+ok("match: the zone is the account's and the fallback is inside it: the zone check and the SaaS read (#1975) ask once each and pass (requests %s)" % rq, rq == ["GET /zones/" + Z, "GET /zones/" + Z + "/custom_hostnames?per_page=1"] and "REFUSED" not in out and "SaaS zone" not in out, (rc, rq, tf, out))
 rc, out, rq, tf = run(200, zone_body(), saas=False)
 ok("no SaaS zone set: no zone request at all and no refusal", rq == [] and "REFUSED" not in out, (rc, rq, tf, out))
 refused("account mismatch", 200, zone_body(account="other-account"), show=("other-account", ACC))

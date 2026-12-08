@@ -88,7 +88,8 @@ def res(addr, zone=None, mode="managed"):
 
 BASE = [res("cloudflare_workers_for_platforms_dispatch_namespace.wfp"), res("cloudflare_workers_kv_namespace.sites")]
 SAAS1 = [res("cloudflare_workers_route.saas_dispatch[0]", Z1), res("cloudflare_dns_record.saas_fallback[0]", Z1),
-         res("cloudflare_ruleset.waf_managed[0]", Z1), res("cloudflare_ruleset.waf_custom[0]", Z1), res("cloudflare_ruleset.waf_ratelimit[0]", Z1)]
+         res("cloudflare_ruleset.waf_managed[0]", Z1), res("cloudflare_ruleset.waf_custom[0]", Z1), res("cloudflare_ruleset.waf_ratelimit[0]", Z1),
+         res("cloudflare_custom_hostname_fallback_origin.saas[0]", Z1)] # #1975: the zone fallback origin is listed and confirmed like the rest
 
 
 def state(resources, child=None):

@@ -1031,6 +1031,8 @@ jobs:
           python3 -I deploy/wfp/tests/saas-belongs-test.py
           # #1899: the WAF is chosen by the zone plan (free, pro, business, enterprise, unknown refused), shown red per mutant.
           python3 -I deploy/wfp/tests/waf-by-plan-test.py
+          # #1975: Cloudflare for SaaS must be on (the custom_hostnames read), and the zone fallback origin is planned.
+          python3 -I deploy/wfp/tests/saas-cf-test.py
           python3 -I deploy/wfp/tests/obs-settings-test.py
           python3 -I deploy/wfp/tests/obs-record-test.py
           bash deploy/wfp/tests/unknown-setting-test.sh

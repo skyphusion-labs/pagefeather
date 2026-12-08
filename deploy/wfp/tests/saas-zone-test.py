@@ -241,11 +241,13 @@ else:
         ok("B3: the reference state plans (rc 0)", rc == 0 and ch is not None, txt)
         if ch is not None:
             acts = {c["address"]: c["change"]["actions"] for c in ch}
-            bad = {a: x for a, x in acts.items() if "create" in x or "delete" in x}
-            ok("B3: no create and no delete anywhere in the reference plan", not bad, bad)
+            # #1975: the one create is the zone fallback origin, new in this stack and absent from an older state
+            FO = "cloudflare_custom_hostname_fallback_origin.saas[0]"
+            bad = {a: x for a, x in acts.items() if ("create" in x and a != FO) or "delete" in x}
+            ok("B3: no create (but the new fallback origin, #1975) and no delete anywhere in the reference plan", not bad and acts.get(FO) == ["create"], (bad, acts.get(FO)))
             prev = sorted((c["previous_address"], c["address"]) for c in ch if c.get("previous_address"))
             ok("B3: exactly five previous_address, each moved to [0]", prev == sorted((o, o + "[0]") for o in OLD), prev)
-            ok("B3: the five are the ones the state holds (the plan sees all seven resources)", len(acts) == 7, sorted(acts))
+            ok("B3: the five are the ones the state holds (the plan sees all seven, and the new origin)", len(acts) == 8, sorted(acts))
 
         # B3 control: the instrument CAN see a create and a delete. A live ruleset whose name drifts from the state is
         # replaced (delete, create), and the same check reads it. (Removing a moved block is NOT red: Terraform
@@ -261,7 +263,7 @@ else:
         good2, log2 = tf_init(dm)
         write_state(dm, REF_SAAS, REF_FALLBACK, True, REF_ACCOUNT)
         rc, ch2, txt = plan_json(dm, tfv) if good2 else (1, None, log2)
-        bad2 = sorted(c["address"] + str(c["change"]["actions"]) for c in (ch2 or []) if "create" in c["change"]["actions"] or "delete" in c["change"]["actions"])
+        bad2 = sorted(c["address"] + str(c["change"]["actions"]) for c in (ch2 or []) if ("create" in c["change"]["actions"] and c["address"] != FO) or "delete" in c["change"]["actions"])
         ok("B3 control: a drifted ruleset name makes the same check see a delete and a create", len(bad2) == 1 and "waf_custom[0]" in bad2[0], bad2 or txt)
 
         # A2 at the Terraform level: the 32-hex gate and the validations (lib.sh keeps blank out before it gets here).
@@ -285,7 +287,7 @@ else:
         ok("A2: a bad fallback hostname is refused by Terraform", rc != 0 and "saas_fallback_hostname" in txt, txt)
         rc, ch, txt = tfplan({"TF_VAR_saas_zone_id": Z, "TF_VAR_saas_fallback_hostname": F, "TF_VAR_saas_zone_plan": "pro"})
         adds = sorted(c["address"] for c in (ch or []) if c["change"]["actions"] == ["create"])
-        ok("A2: a valid pair on a state without them creates the five at [0]", rc == 0 and adds == sorted(o + "[0]" for o in OLD), adds or txt)
+        ok("A2: a valid pair on a state without them creates the five at [0], and the zone fallback origin (#1975)", rc == 0 and adds == sorted([o + "[0]" for o in OLD] + ["cloudflare_custom_hostname_fallback_origin.saas[0]"]), adds or txt)
 
         # E2: a destroy of a stack with no SaaS resources validates with both inputs unset.
         rc, ch, txt = plan_json(d0, base, ["-destroy"])
