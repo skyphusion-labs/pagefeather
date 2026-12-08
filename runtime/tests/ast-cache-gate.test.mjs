@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/ast-cache-gate.test.mjs (hb1202, #1603).
+// node --test runtime/tests/ast-cache-gate.test.mjs (hb1202, #1603).
 // The AST cache of the SQL driver (php/patch-ast-cache.py) holds no ASTs on the admin and REST paths, and keeps them on the
 // storefront and the Store API. The guard method is taken from the patch text and run on the real engine, one runtime per
 // case (WP_ADMIN is a constant), against the request URIs that matter. Needs npm ci and ./prepare.sh, as heap-reading-proof does.

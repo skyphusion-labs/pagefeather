@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/r2-owned-prefix.test.mjs (#1729).
+// node --test runtime/tests/r2-owned-prefix.test.mjs (#1729).
 // The deploy tool owns _build/ (settings.json, inputs.json). The Worker R2 op path refuses every
 // mutation under it. The second half runs the REAL r2opInner source from index.js against a fake bucket.
 import { test } from 'node:test';

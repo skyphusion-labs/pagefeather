@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/opcache-compiled.test.mjs (#1253)
+// node --test runtime/tests/opcache-compiled.test.mjs (#1253)
 // opCompiled on the approach A perf line: the scripts a request COMPILED from source. An OPcache miss is not a
 // compile (the file cache, from the packs, satisfies most); only a compile WRITES a .bin into the file cache. So:
 // new plain files under the file-cache directory (a script the packs lack), plus rewrites of packed .bin nodes (the

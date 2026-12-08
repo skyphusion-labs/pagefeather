@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""python3 -I spikes/b2-wordpress/tests/opcache-remote-pack-test.py  (#563, OPCACHE_REMOTE)
+"""python3 -I runtime/tests/opcache-remote-pack-test.py  (#563, OPCACHE_REMOTE)
 opcache-remote.py on a synthetic build: EVERY opcache.zip file goes to packs under _pf/<build-id>/,
 in the order a cold boot reads them (the boot requests' first-read order, then later requests,
 then the rest by path), opcache.zip is left empty, no boot pack exists, and the index gives each

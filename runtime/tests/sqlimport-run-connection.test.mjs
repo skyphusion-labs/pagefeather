@@ -1,7 +1,7 @@
 // /_sqlimport on a REAL kind a site (#1478, #1498). Behavioural: the route (sqlimport-route.mjs) is driven with the
 // real sql-import.js, the real withDbRun (db-lifecycle.mjs), a lock like withPhp, and a fake socket that follows
 // workerd's rule (a socket belongs to the I/O context that opened it).
-//   node --test spikes/b2-wordpress/tests/sqlimport-run-connection.test.mjs
+//   node --test runtime/tests/sqlimport-run-connection.test.mjs
 // Measured on a deployed kind a WfP site (strummer, 2026-11-28): bindings HYPERDRIVE and PHP_RUNTIME, NO PHP_IN_DO and
 // NO DB_IN_DO. So the env below is that one, and the #1498 guard keyed on PHP_IN_DO could never fire on it.
 import { test } from 'node:test';

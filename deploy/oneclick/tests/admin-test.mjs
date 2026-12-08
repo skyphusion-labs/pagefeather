@@ -628,7 +628,7 @@ await ok('add a Hyperdrive store: approach-A code, the connected Hyperdrive ID, 
   // The code lock (#461): on for every site by default; the render carries NO
   // CODE_LOCK, and the runtime's own rule gives this env the full lock defines.
   assert(!site.metadata.bindings.some((b) => b.name === 'CODE_LOCK'), 'the a-store render carries CODE_LOCK');
-  const { lockDefines } = await import(join(ROOT, 'spikes/b2-wordpress/site-lock.mjs'));
+  const { lockDefines } = await import(join(ROOT, 'runtime/site-lock.mjs'));
   const defs = lockDefines(vars);
   for (const d of ["define('DISALLOW_FILE_MODS', true);", "define('DISALLOW_FILE_EDIT', true);", "define('SKYPHUSION_CODE_LOCK', true);"]) assert(defs.includes(d), `the a-store env does not lock: ${JSON.stringify(defs)}`);
   assert(!(site.metadata.migrations && site.metadata.migrations.new_sqlite_classes || []).length, 'a SQLite class was declared');

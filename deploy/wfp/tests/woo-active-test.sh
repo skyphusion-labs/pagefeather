@@ -22,10 +22,10 @@ check "a bad WOO_ACTIVE is refused" "$(w WOO_ACTIVE=yes)" "rc2 "
 # The wiring: build_dosql passes the derived value; opcache.sh primes from a fresh state, refuses
 # a WOO_ACTIVE=1 run whose Store API did not answer, and runs the floor before it keeps the dump.
 check "build_dosql passes WOO_ACTIVE to opcache.sh" "$(grep -c 'WOO_ACTIVE=\$woo DEV_ENV=dosql-local ./opcache.sh' "$ROOT/deploy/wfp/lib.sh")" 1
-check "run.sh passes PERSIST_TO to wrangler dev" "$(grep -c -- '--persist-to "\$PERSIST_TO"' "$ROOT/spikes/b2-wordpress/run.sh")" 1
-check "opcache.sh primes from a fresh mktemp state" "$(grep -c '^export PERSIST_TO=\$STATE' "$ROOT/spikes/b2-wordpress/opcache.sh")" 1
-check "opcache.sh fails a WOO_ACTIVE=1 run with no Store API" "$(grep -c 'WOO_ACTIVE=1 but the WooCommerce Store API did not answer' "$ROOT/spikes/b2-wordpress/opcache.sh")" 1
-check "opcache.sh runs the floor before it keeps the dump" "$(grep -B1 '^mv build/opcache.zip.new build/opcache.zip' "$ROOT/spikes/b2-wordpress/opcache.sh" | grep -c 'opcache-check.py')" 1
+check "run.sh passes PERSIST_TO to wrangler dev" "$(grep -c -- '--persist-to "\$PERSIST_TO"' "$ROOT/runtime/run.sh")" 1
+check "opcache.sh primes from a fresh mktemp state" "$(grep -c '^export PERSIST_TO=\$STATE' "$ROOT/runtime/opcache.sh")" 1
+check "opcache.sh fails a WOO_ACTIVE=1 run with no Store API" "$(grep -c 'WOO_ACTIVE=1 but the WooCommerce Store API did not answer' "$ROOT/runtime/opcache.sh")" 1
+check "opcache.sh runs the floor before it keeps the dump" "$(grep -B1 '^mv build/opcache.zip.new build/opcache.zip' "$ROOT/runtime/opcache.sh" | grep -c 'opcache-check.py')" 1
 # build_dosql stops when opcache.sh fails, also where set -e is off ("site update --all" calls the
 # updater inside an if). A fake app: the build and the size check pass, only opcache.sh fails.
 FA=$(mktemp -d); trap 'rm -rf "$FA"' EXIT

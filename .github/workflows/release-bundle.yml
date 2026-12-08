@@ -17,8 +17,8 @@ on:
       - 'VERSION'
       - '.github/workflows/release-bundle.yml'
       # The approach-A bundle's own build steps (#431): a change to either must build the bundle again.
-      - 'spikes/b2-wordpress/opcache-a.sh'
-      - 'spikes/b2-wordpress/build-id.sh'
+      - 'runtime/opcache-a.sh'
+      - 'runtime/build-id.sh'
   release:
     types: [published]
   workflow_dispatch:

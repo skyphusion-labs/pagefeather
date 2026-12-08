@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/recycle-line.test.mjs (#598). The runtime recycle decision, out of
+// node --test runtime/tests/recycle-line.test.mjs (#598). The runtime recycle decision, out of
 // index.js into recycle-line.mjs so it can be tested. Today a runtime whose WebAssembly memory passed 100
 // MiB is dropped after its request. On pf582t (the lean engine, #582) editor pages end at 109 to 114 MiB:
 // over that line, but under the point where Workers replaces the isolate, so the dropped memory stayed in

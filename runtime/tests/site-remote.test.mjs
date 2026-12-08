@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/site-remote.test.mjs (#569, #394 Gate 2, the HYBRID). Needs npm
+// node --test runtime/tests/site-remote.test.mjs (#569, #394 Gate 2, the HYBRID). Needs npm
 // ci and ./prepare.sh (vendor/php_8_3.js with PY5 and PY6), on a Node with JSPI (CI: Node 24).
 //
 // The real loader, PHP, attachLazyContents (cut from index.js) and remote-packs.mjs createSiteHooks.

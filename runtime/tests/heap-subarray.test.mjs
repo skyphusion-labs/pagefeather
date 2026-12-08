@@ -1,5 +1,5 @@
-// node --test spikes/b2-wordpress/tests/heap-subarray.test.mjs (issue #518). Needs npm ci and
-// ./prepare.sh in spikes/b2-wordpress (vendor/php_8_3.js, vendor/php_8_3.wasm).
+// node --test runtime/tests/heap-subarray.test.mjs (issue #518). Needs npm ci and
+// ./prepare.sh in runtime (vendor/php_8_3.js, vendor/php_8_3.wasm).
 //
 // In production workerd an ArrayBuffer is at most 128 MiB (2^27 bytes, measured 2026-11-14 on a
 // workers.dev probe), and %TypedArray%.prototype.subarray refuses a begin offset above it with

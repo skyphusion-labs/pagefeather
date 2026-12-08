@@ -1,7 +1,7 @@
 // #837: approach A's gateway purge (a-purge.mjs). A purge the account rate limit refuses (code 1134) must never be lost:
 // it is kept and retried, repeated whole-tag asks coalesce into one send, and a guest copy is never served past a write
 // for longer than the stated limit (purgeWindowMs: PAGE_CACHE_TTL + stale-while-revalidate, 720 s by default).
-// Run: node --test spikes/b2-wordpress/tests/a-purge.test.mjs
+// Run: node --test runtime/tests/a-purge.test.mjs
 //
 // A virtual clock and a model of the account purge bucket (5 a minute, a bucket of 25, code 1134 when empty; #699).
 // The gateway purger is the shipped code. The cron object below is a MODEL of index.js PhpRuntime.requestPurge and its

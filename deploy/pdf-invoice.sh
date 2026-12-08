@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# PDF_INVOICE (#765): PDF order invoices (spikes/b2-wordpress/php/pdf-invoice.php, #227) on deploy/deploy.sh, as on
+# PDF_INVOICE (#765): PDF order invoices (runtime/php/pdf-invoice.php, #227) on deploy/deploy.sh, as on
 # one-click (the pdf-invoices descriptor) and deploy/wfp (lib.sh render_user). "on" binds Browser Rendering
 # (BROWSER) and gives the site its own download-signing secret INVOICE_TOKEN, from the Terraform workspace: without
 # it the PDF is stored but no link is made (index.js). b-dosql only: index.js pdfInvoiceEnabled() needs the PHP and

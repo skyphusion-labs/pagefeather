@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/cron-self-tick.test.mjs (#1310, route (b); design: #1310 issuecomment-7080378918).
+// node --test runtime/tests/cron-self-tick.test.mjs (#1310, route (b); design: #1310 issuecomment-7080378918).
 // Under Workers for Platforms a Cron Trigger never fires (strummer, #1310: scheduled() never ran in 7 min), while a
 // Durable Object alarm does. The approach A cron object already runs its legs on its own alarm; the tick only gave the
 // FIRST arm and pulled a backed-off idle alarm in when work appeared. CRON_SELF_TICK=on (rendered by deploy/wfp for a

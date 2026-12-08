@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""python3 -I spikes/b2-wordpress/tests/site-remote-pack-test.py  (#569, SITE_REMOTE)
+"""python3 -I runtime/tests/site-remote-pack-test.py  (#569, SITE_REMOTE)
 site-remote.py on a synthetic build: the HOT set (files read by at least half of the warm requests)
 goes to one site-hot.zip; every other site.zip file goes to st-<n>.zip packs in cold-boot read
 order; site.zip is left empty; the index keeps every directory (empty ones too) and the length

@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/phpwasm-exports.test.mjs (#569). A read inside a wasm export
+// node --test runtime/tests/phpwasm-exports.test.mjs (#569). A read inside a wasm export
 // that is NOT in the loader's exportPattern cannot suspend: Gate 0b measured a named SuspendError
 // ("trying to suspend without WebAssembly.promising"). php-wasm's JS calls exports with ccall. Today
 // those are 3 promising ones and 12 setters that touch no file. A php-wasm bump that calls any OTHER

@@ -5,7 +5,7 @@
 #      is GONE (404), with no attachment (red before #1039: the file stayed, 200).
 #   2. The next upload of the same name gets that name, not name-1 (red before: pf1039-1.png).
 #   3. A plain upload keeps its file (nothing is deleted for a request that finished).
-#   tests/frame-r2-orphan-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh; CI: opcache-build.yml's e2e loop)
+#   tests/frame-r2-orphan-e2e.sh   (in runtime, after prepare.sh and build.sh; CI: opcache-build.yml's e2e loop)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export PORT=${PORT:-8792} DEV_ENV=${DEV_ENV:-dosql-local}

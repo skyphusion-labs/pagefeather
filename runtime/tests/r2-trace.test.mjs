@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/r2-trace.test.mjs
+// node --test runtime/tests/r2-trace.test.mjs
 // #1424 step 1: the per-call R2 bridge trace is operator-only end to end. index.js cannot be imported under node
 // (it loads php-wasm), so these read its source, as mem-trace.test.mjs does. The PHP half is r2-trace-test.php.
 import assert from 'node:assert/strict';

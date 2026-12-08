@@ -1,7 +1,7 @@
 #!/bin/bash
 # #724 review, finding 1: the spare PERSISTS until a boot takes it. #598 measured no GC within 660 s, so a spare dropped
 # "to GC" after a quiet gap stays resident, and the next boot grows a second memory beside it: the #598 death.
-#   tests/spare-persist-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/spare-persist-e2e.sh   (in runtime, after prepare.sh and build.sh)
 # dosql-local, reuse and the gate on: a forced recycle leaves a spare; after 35 s of quiet (past the old 30 s TTL)
 # the next request must reuse it: one live memory, and memReuse.taken grew.
 set -u

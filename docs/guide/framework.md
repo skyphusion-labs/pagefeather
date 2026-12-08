@@ -72,7 +72,7 @@ flowchart TD
 - A Cloudflare account on the **Workers for Platforms Paid** plan, and your **account id**.
 - An **API token** with edit on: Workers KV, Workers for Platforms, R2, and DNS for the one SaaS zone. A provisioning Worker uses one token with only these scopes. It holds no token-minting scope and no Containers scope (see `deploy/provision/HARDENING.md`).
 - **Node and Wrangler** (4.107.0 or later), and this repository.
-- One built-once artifact (the provisioning core never builds when you make a site): the **b-dosql worker bundle**, built with `deploy/wfp` / `spikes/b2-wordpress`. You build it once; every site uses it.
+- One built-once artifact (the provisioning core never builds when you make a site): the **b-dosql worker bundle**, built with `deploy/wfp` / `runtime`. You build it once; every site uses it.
 - The shared pieces once (the dispatch namespace, the KV site map, the outbound Worker): `deploy/wfp/up.sh` makes them. Note the KV site map id; the core reads and writes it.
 
 Nothing is configured in the dashboard; everything below is a command or an API call.

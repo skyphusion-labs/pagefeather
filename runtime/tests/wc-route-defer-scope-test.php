@@ -2,7 +2,7 @@
 /**
  * admin-ajax defers WooCommerce routes. REST does not (#963, #768).
  *
- * Run: php spikes/b2-wordpress/tests/wc-route-defer-scope-test.php
+ * Run: php runtime/tests/wc-route-defer-scope-test.php
  */
 
 $fails = 0;

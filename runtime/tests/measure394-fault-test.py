@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """#730 (#589 B): measure394's side of the fault injector, and the title read-back it needs. Offline, with
 measure394.req replaced by a fake that records every request.
-  python3 -I spikes/b2-wordpress/tests/measure394-fault-test.py
+  python3 -I runtime/tests/measure394-fault-test.py
 - FAULT_EVERY=k sends x-pf-fault: after-insert on every k-th REST create (rounds 0, k, 2k ...) and marks each
   row injected true or false; it is refused without SPIKE_TOKEN.
 - A create read back by title (a 5xx has no id) searches the exact quoted title, 3 rows a page with

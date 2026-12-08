@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/dns-public.test.mjs (#1156)
+// node --test runtime/tests/dns-public.test.mjs (#1156)
 // Inside the engine gethostbyname() returns emscripten's SYNTHETIC addresses (cldup.com 172.29.1.0, wordpress.org
 // 172.29.2.0: measured locally), which are in 172.16.0.0/12, so wp_http_validate_url refused every external host. The
 // Worker now resolves a name for real (DNS over HTTPS) and a host counts as external only when EVERY address is public,

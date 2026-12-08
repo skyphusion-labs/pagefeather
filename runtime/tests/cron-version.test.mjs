@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/cron-version.test.mjs (#1152)
+// node --test runtime/tests/cron-version.test.mjs (#1152)
 // After a deploy, approach A's cron Durable Object kept running the PREVIOUS version for minutes (strummer, cf759hx:
 // all 10 legs on 7e8f8f38 while the site ran 48a7fdd0 at 100%), so a merged cron fix (#1146) did not run. The Workers
 // Cron Trigger tick runs in the site Worker, on the new version: it now sends its BUILD_ID. The cron object records a

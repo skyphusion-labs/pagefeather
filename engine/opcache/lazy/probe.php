@@ -2,7 +2,7 @@
 // #582 S4 M2b: the lazy-body contract suite. One case per request; the caller sets $pf_lb_case and $pf_lb_mode
 // (or passes them as argv[1] and argv[2]): mode "lazy" (bodies load at first call), "eager" (the same engine with
 // opcache.pagefeather_lazy_load=0) or "compiled" (OPcache off). The runner (run-native.sh, or the wasm runner
-// spikes/b2-wordpress/tests/lazy-bodies.test.mjs) checks that "out" is the same in all three modes; the checks
+// runtime/tests/lazy-bodies.test.mjs) checks that "out" is the same in all three modes; the checks
 // that only a lazy engine can pass are asserted HERE, in lazy mode, and listed in "fail".
 // Prints one JSON line: {"case", "mode", "out", "fail": [messages], "lb": counter deltas}.
 $pf_case = $pf_lb_case ?? ($argv[1] ?? "");

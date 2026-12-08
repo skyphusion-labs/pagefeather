@@ -11,7 +11,7 @@ trap 'rm -rf "$T"' EXIT
 # shellcheck source=SCRIPTDIR/lib.sh
 . "$ROOT/deploy/tests/lib.sh"
 FENCE="$T/fence"; fence_dir "$FENCE"
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
 render() { # render <variant> [VAR=value ...]: the [vars] REQUEST_FRAMES line of deploy.sh's config, or "none"
   local v=$1; shift

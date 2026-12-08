@@ -1,6 +1,6 @@
 #!/bin/bash
 # Item 1 of issue #35, the real build: the b-dosql WordPress (PHP and its
-# SQLite in one Durable Object, spikes/b2-wordpress) as a user Worker in the
+# SQLite in one Durable Object, runtime) as a user Worker in the
 # dispatch namespace, served through a site dispatcher, then measured.
 #
 #   CLOUDFLARE_API_TOKEN=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... ./tests/wfp/dosql.sh
@@ -17,7 +17,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 H="$ROOT/tests/wfp"
 TF="$H/terraform"
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 SITE=${SITE:-wp-dosql}
 [[ "$SITE" =~ ^[a-z0-9-]{1,40}$ ]] || { echo "bad SITE" >&2; exit 2; }

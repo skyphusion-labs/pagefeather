@@ -3,21 +3,21 @@
 The pagefeather engine (issue #582): our own WebAssembly build of PHP 8.3. The product name is
 "pagefeather engine", never a name with "PHP" in it (PHP License clause 4, Conrad's ruling of
 2026-11-14); its notices say that it includes PHP. Today the Worker runs WordPress
-Playground's prebuilt `@php-wasm/web-8-3` 3.1.62, patched by `spikes/b2-wordpress/prepare.sh`.
+Playground's prebuilt `@php-wasm/web-8-3` 3.1.62, patched by `runtime/prepare.sh`.
 This directory will hold the build of our own engine. The design is in issue #582.
 
 - `expect/`: what an engine must be: the PHP version, the SAPI name, the exact list of loaded
   extensions and the initial memory in pages. `upstream-3.1.62.json` describes today's engine.
-- The contract checks are `spikes/b2-wordpress/tests/engine-contract.mjs`. The test
+- The contract checks are `runtime/tests/engine-contract.mjs`. The test
   `engine-contract.test.mjs` runs each check on the engine under test (they must pass). It also runs
   each check on the npm 3.1.62 artifact as shipped, or on a targeted mutation (each must fail).
 
 Run it on another build:
 
     ENGINE_JS=<loader.js> ENGINE_WASM=<php.wasm> ENGINE_EXPECT=<expect.json> \
-      node --test spikes/b2-wordpress/tests/engine-contract.test.mjs
+      node --test runtime/tests/engine-contract.test.mjs
 
-It needs `npm ci` and `./prepare.sh` in `spikes/b2-wordpress`, and Node 24 or later (JSPI).
+It needs `npm ci` and `./prepare.sh` in `runtime`, and Node 24 or later (JSPI).
 
 ## Fibers (#624)
 
@@ -121,7 +121,7 @@ OPcache's shared memory until a function is first called. It is built in slices 
   (`ACCEL_LOG_ERROR` calls `zend_bailout`): it is logged as a warning and counted, and the script is stored
   unsplit. `opcache_get_status()["pagefeather_lazy_bodies"]` (also `/_mem`'s `ini.lb`) holds `split_scripts`,
   `body_bytes`, `mismatch`, `overlap` and `noregion`. `noregion` counts a body block reached with no body region; that block is left unsplit, with a warning and never a bailout. Only the startup entropy check logs an error, which stops the runtime loudly before any request.
-- `spikes/b2-wordpress/tests/lazy-bodies-e2e.sh` is the gate on that. It runs e2e.sh from an empty OPcache at
+- `runtime/tests/lazy-bodies-e2e.sh` is the gate on that. It runs e2e.sh from an empty OPcache at
   the default 48 MB, where part of WordPress and WooCommerce takes the fallback, and requires
   `split_scripts > 0`, `mismatch == 0` and `noregion == 0`. Its red control is lean-trim, which has no counters.
 - Only scripts persisted into shared memory are split. So `opcache.sh` takes `PRIME_OPCACHE_MB`, the shared
@@ -187,7 +187,7 @@ OPcache's shared memory until a function is first called. It is built in slices 
 - **Tests:** `opcache/lazy/` holds the fixtures and `probe.php` (tests 1 to 11 and 13 of the design).
   `opcache/lazy/run-native.sh` runs it on a native php-cli built with the patch, lazy, eager and compiled.
   `opcache/lazy/mutations.py` breaks each mechanism and requires its case to go red. The
-  `lazy-native` job runs both. `spikes/b2-wordpress/tests/lazy-bodies.test.mjs` runs the same probe on the
+  `lazy-native` job runs both. `runtime/tests/lazy-bodies.test.mjs` runs the same probe on the
   wasm engine, plus the read-hook delay (12), a remote read that fails once (14) and observers on
   lean-stats-lazy (16). `LB_PRIMED=1 tests/lazy-bodies-e2e.sh` runs e2e.sh and woo.py from a primed zip and
   requires `body_fail == 0`. It also prints the M2c reading for the first `post-new.php` after a boot.

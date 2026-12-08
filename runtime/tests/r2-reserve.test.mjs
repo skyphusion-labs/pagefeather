@@ -2,7 +2,7 @@
 // index.js cannot be imported (cloudflare:workers, the wasm build), so the
 // delete and move branches are checked as shipped source. The reserve and
 // release functions run here against a SQL driver.
-//   node --test spikes/b2-wordpress/tests/r2-reserve.test.mjs
+//   node --test runtime/tests/r2-reserve.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/cron-as-budget.test.mjs (#1120)
+// node --test runtime/tests/cron-as-budget.test.mjs (#1120)
 // Approach A's cron ran ONE Action Scheduler action per leg (#323's b-dosql bound), at one leg a minute, so arm 3's
 // order burst left 1,897 due order emails, about 31 h to drain. A leg on A now runs due actions until a time budget
 // (CRON_AS_BUDGET_MS, default 20 s) or the PHP heap nears the engine's recycle line, up to CRON_AS_ACTIONS (A default

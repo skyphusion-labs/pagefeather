@@ -273,7 +273,7 @@ async function runDemoMany(env, n) {
 }
 
 // A demo site is built locked: no send_email binding without a fixed destination,
-// and the DEMO_LOCK runtime var (spikes/b2-wordpress/site-lock.mjs). A site that is
+// and the DEMO_LOCK runtime var (runtime/site-lock.mjs). A site that is
 // not a demo is the control: it keeps its EMAIL binding and has no lock var.
 {
   const { buildServerCfg } = await import('../server-config.mjs');

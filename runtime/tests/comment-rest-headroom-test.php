@@ -6,7 +6,7 @@
  * The mu-plugin does not unload WooCommerce.
  * A review route under /wc does not match.
  *
- * Run: php spikes/b2-wordpress/tests/comment-rest-headroom-test.php
+ * Run: php runtime/tests/comment-rest-headroom-test.php
  */
 
 $fails = 0;

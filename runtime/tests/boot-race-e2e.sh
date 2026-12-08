@@ -2,7 +2,7 @@
 # #603 (B): a drop that lands in the MIDDLE of a boot (AT=instantiate: after the boot took the spare, the #724 review's
 # finding 4) (the boot awaits before it instantiates) must not leave two
 # runtimes: the boot that a drop superseded instantiates nothing and hands off to the current boot.
-#   tests/boot-race-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/boot-race-e2e.sh   (in runtime, after prepare.sh and build.sh)
 # dosql-local, reuse and the gate on, the seam BOOT_TEST_DELAY_MS=1500 (a boot waits 1.5 s after its own turn). A
 # forced recycle leaves no runtime; request A then boots (slowly); 0.4 s later request B drops the runtime outside
 # the PHP lock (x-pf-test-drop: 1, the seam) and waits for the lock. Both must answer 200, and afterwards the

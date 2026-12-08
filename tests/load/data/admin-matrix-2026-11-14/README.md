@@ -25,7 +25,7 @@ Each GraphQL file is the full API answer, with the query (`_query`, the account 
   - `run`, `file` (the window: `*-plus0`, `*-plus20`, `*-plus60`), `t_utc`, `round`, `screen`, `method`, `status` (`SKIP-no-form` is a profile save not sent, because its form GET died);
   - `ms`, `x_isolate_retry`, `x_write_loss`, `x_isolate_reset`, `wasm1_mib` (`x-perf`, b-dosql only), `saved_and_read_back` (profile save: 1 if the marker read back);
   - `hwp_*` (from `x-hostlesswp`: `cold`, `phpMs`, `queries`, `dbMs`, `wasmMB`, `served`, `fetches`), and `err_len` (the body length of a 5xx).
-  - the two `b-dosql-566*` CSVs add two last columns: `x_runtime_recycled` (`memory` when this request left the wasm heap over the recycle line, so its runtime was dropped after it; `spikes/b2-wordpress/index.js`) and `boot` (1 when the request booted PHP). The older CSVs end at `err_len`.
+  - the two `b-dosql-566*` CSVs add two last columns: `x_runtime_recycled` (`memory` when this request left the wasm heap over the recycle line, so its runtime was dropped after it; `runtime/index.js`) and `boot` (1 when the request booted PHP). The older CSVs end at `err_len`.
 - `b-dosql-arena-ab-pf394a.csv`:
   - `arm`, `arena`, `t_utc`, `phase`, `label` (`post-new`, `rest-page`, `login`), `method`, `status`, `ms`, `boot`;
   - `x_isolate_reset`, `x_write_loss`, `wasm0_mib`, `wasm1_mib`, `inflates`, `reinflates`, `rest_readback_state` (`found` or `absent`), `rest_readback_ms`.

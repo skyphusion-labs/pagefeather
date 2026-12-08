@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/db-lifecycle.test.mjs (#1087)
+// node --test runtime/tests/db-lifecycle.test.mjs (#1087)
 // cf759hx (approach A, A_CRON=1): the cron object's alarm legs held about 59 s each, stalled after an order, then every
 // leg threw 16x "Cannot perform I/O on behalf of a different Durable Object ... (I/O type: Writable)". The MySQL
 // connection (mysql-bridge.js) is ONE module-level socket per isolate. The Worker fetch path reset it at fetch start

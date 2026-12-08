@@ -5,7 +5,7 @@
 #   2. IDLE: a 60 s window with nothing due logs `skipped: idle` and NO cron pass (`"done":1`), and the interval grows;
 #   3. a post scheduled 75 s ahead (a request: it pulls the backed-off alarm in) is future, then publishes within 40 s of its time.
 # Red with CRON_IDLE_GATE=off (IDLE_GATE_OFF=1 runs that arm): every tick in step 2 runs a pass.
-#   tests/cron-idle-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/cron-idle-e2e.sh   (in runtime, after prepare.sh and build.sh)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export PORT=${PORT:-8791} DEV_ENV=${DEV_ENV:-dosql-local}

@@ -2,7 +2,7 @@
 // Behavioural: calls the real sqlImportRefusal on the real kind a env (HYPERDRIVE, no PHP_IN_DO), the legacy env
 // (PHP_IN_DO=on), and an object env. Replaces a grep of the old literal guard line in index.js.
 import assert from 'node:assert/strict';
-import { sqlImportRefusal } from '../../../spikes/b2-wordpress/sqlimport-route.mjs';
+import { sqlImportRefusal } from '../../../runtime/sqlimport-route.mjs';
 
 const u = (q) => new URL('https://site.example/_sqlimport' + q);
 const kindA = { HYPERDRIVE: {} };

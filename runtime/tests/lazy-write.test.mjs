@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/lazy-write.test.mjs (#530)
+// node --test runtime/tests/lazy-write.test.mjs (#530)
 // A PHP write to a lazily inflated bundle file must survive the next evict. The test runs the REAL
 // code, not a copy: attachLazyContents is cut out of index.js, and MEMFS.write, msync,
 // expandFileStorage and resizeFileStorage are cut out of the pinned @php-wasm loader (php_8_3.js),

@@ -14,7 +14,7 @@
  * - an insert with no auto-increment id (OK packet 0): LAST_INSERT_ID() goes to the database (MySQL keeps the previous value);
  * - control: on main's drop-in the same reads come back 0 (the test can see the defect).
  */
-$DROPIN = $argv[1] ?? __DIR__ . '/../../spikes/b2-wordpress/php/hyperdrive-db.php';
+$DROPIN = $argv[1] ?? __DIR__ . '/../../runtime/php/hyperdrive-db.php';
 $fails  = 0;
 $runs   = 0;
 function check( $name, $got, $want ) {

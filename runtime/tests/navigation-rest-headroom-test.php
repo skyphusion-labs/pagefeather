@@ -7,7 +7,7 @@
  * The mu-plugin does not unload WooCommerce.
  * A GET list does not match. A comment route does not match.
  *
- * Run: php spikes/b2-wordpress/tests/navigation-rest-headroom-test.php
+ * Run: php runtime/tests/navigation-rest-headroom-test.php
  */
 
 $fails = 0;

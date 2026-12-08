@@ -3,7 +3,7 @@
 only with the spike token) when D1_FIRST_FAILURE=1, so a woo.py or break.py run names the statement
 behind an x-d1-failures count (#638: lean showed fail 1 on every woo.py step and nothing named it).
 Off by default: the header carries SQL text, which can hold row data. Against a stand-in server.
-Run: python3 -I spikes/b2-wordpress/tests/break-lib-first-failure-test.py"""
+Run: python3 -I runtime/tests/break-lib-first-failure-test.py"""
 import http.server, importlib, os, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))

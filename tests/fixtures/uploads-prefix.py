@@ -4,7 +4,7 @@
 A deploy/wfp site's media bucket is wp-wfp-<site>-media (deploy/wfp/lib.sh
 media_bucket); a deploy.sh site's is <site>-media (CLEAR_BUCKET_NAMING=deploy, set by
 load-sample-store.sh for SITE_SOURCE=deploy only). The Worker serves /wp-content/uploads/<path> from the key
-uploads/<path> (spikes/b2-wordpress/index.js serveUpload, php/r2-uploads.php).
+uploads/<path> (runtime/index.js serveUpload, php/r2-uploads.php).
 That prefix, in that bucket, is the only set of keys a clear may remove.
 
   uploads-prefix.py check <site> <bucket> <prefix>

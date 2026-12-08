@@ -1,5 +1,5 @@
-// node --test spikes/b2-wordpress/tests/opcache-remote.test.mjs (#563, #394 Gate 1). Needs npm ci and
-// ./prepare.sh in spikes/b2-wordpress (vendor/php_8_3.js, vendor/php_8_3.wasm), and a Node whose V8 has
+// node --test runtime/tests/opcache-remote.test.mjs (#563, #394 Gate 1). Needs npm ci and
+// ./prepare.sh in runtime (vendor/php_8_3.js, vendor/php_8_3.wasm), and a Node whose V8 has
 // JSPI (WebAssembly.Suspending): CI runs it on Node 24, as the other loader tests.
 //
 // The real loader and the real PHP. An OPcache file cache is made by one runtime from a script that

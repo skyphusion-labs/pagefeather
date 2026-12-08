@@ -12,7 +12,7 @@ CF=CFcanaryTOKEN_aaaa1111bbbb; BR=BRcanaryTOKEN_cccc2222dddd; SEED=SEEDcanaryPW_
 APW=ADMINpwCANARY_k3Jv9QxLm2; SPK=SPIKEtokCANARY_p8Rz4TnWq7; SNP=SNAPtokCANARY_h5Yb1VcXd6; INV=INVtokCANARY_m2Wg7LsKa9; SLT=SALTCANARY_u4Ne8DfPr3
 
 mkroot() {  # mkroot <dir> <conformance dir>
-  local r=$1; mkdir -p "$r/pf/tests/fixtures" "$r/pf/deploy/wfp" "$r/pf/spikes/b2-wordpress" "$r/seed-wc-x" "$r/out" "$r/stage" "$r/tfvals"
+  local r=$1; mkdir -p "$r/pf/tests/fixtures" "$r/pf/deploy/wfp" "$r/pf/runtime" "$r/seed-wc-x" "$r/out" "$r/stage" "$r/tfvals"
   ln -s "$2" "$r/pf/tests/conformance"
   printf 'CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=acct0123456789\nBROWSER_RUN_TOKEN=%s\n' "$CF" "$BR" > "$r/creds.env"
   printf 'export WP_USERNAME=admin\nexport WP_PASSWORD=%s\n' "$SEED" > "$r/seed-wc-x/creds.env"
@@ -46,7 +46,7 @@ echo "  ok   published products (Store API x-wp-total): 2609"; echo "  ok   orde
 echo "sample store: loaded into $1, every check passed"
 EOT
   chmod +x "$r/pf/tests/fixtures/load-sample-store.sh"
-  printf '%s\n' 'const x = Number((this.env && this.env.CRON_INTERVAL_MS) || 60000);' 'const y = Number(env.CRON_INTERVAL_MS || 60000);' > "$r/pf/spikes/b2-wordpress/index.js"
+  printf '%s\n' 'const x = Number((this.env && this.env.CRON_INTERVAL_MS) || 60000);' 'const y = Number(env.CRON_INTERVAL_MS || 60000);' > "$r/pf/runtime/index.js"
   printf %s "$APW" > "$r/tfvals/admin_password"; printf %s "$SPK" > "$r/tfvals/spike_token"; printf %s "$SNP" > "$r/tfvals/snapshot_token"
   printf %s "$INV" > "$r/tfvals/invoice_token"; printf %s "$SLT" > "$r/tfvals/wp_salt"; printf %s bkt-canary > "$r/tfvals/media_bucket"
   # the job body: a site was added, then the job logged every secret (every encoding), then failed before any arm (no runarm, no preseed)

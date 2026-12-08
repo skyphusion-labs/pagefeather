@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/runtime-guards.test.mjs (issue #452)
+// node --test runtime/tests/runtime-guards.test.mjs (issue #452)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { refuseSocketsDecorator, parseMessage } from '../runtime-guards.mjs';

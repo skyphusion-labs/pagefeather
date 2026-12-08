@@ -23,7 +23,7 @@ set -euo pipefail
 export HOME=/root
 RT=/root; OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; HOMEJ=/home/pfjob/work
 SS=/root/sample-store.sql.gz           # RT, not ROOT: deploy/wfp/lib.sh reassigns ROOT (#1656); lib.sh is sourced only in subshells here
-APP=$PFD/spikes/b2-wordpress
+APP=$PFD/runtime
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; : > "$RT/vals.extra"; chmod 600 "$RT/vals.extra"; : > "$RT/vals.classes"; chmod 600 "$RT/vals.classes"
 exec >> "$RAW" 2>&1
 log() { echo "$(date -u +%FT%TZ) $*"; }
@@ -341,7 +341,7 @@ front_code() { curl -q -s -o /dev/null -w '%{http_code}' -m 60 "https://wp-$SITE
 KV_ID=$( . deploy/wfp/lib.sh && tfr shared init -input=false >/dev/null && tfr shared output -raw kv_namespace_id ); [ -n "$KV_ID" ] || { log "KV_ID unreadable"; exit 33; }
 # BEGIN httpallow
 # s2e-b STOP (2026-12-03): a new b-dosql site carries the engine DEFAULT list explicitly, so "absent only" refused it at plugin 1. Lead ruling: on tier b accept absent OR EXACTLY the
-# default list, read from the deploy code (spikes/b2-wordpress/http-allow.mjs, DEFAULT_HTTP_ALLOW_HOSTS, line 12 at 9c7259be) of root's own clone, never typed here. s2e-a STOP: kind a writes the default explicitly too (measured 2026-12-03), so the rule holds on BOTH tiers.
+# default list, read from the deploy code (runtime/http-allow.mjs, DEFAULT_HTTP_ALLOW_HOSTS, line 12 at 9c7259be) of root's own clone, never typed here. s2e-a STOP: kind a writes the default explicitly too (measured 2026-12-03), so the rule holds on BOTH tiers.
 default_http_allow() { env -u HTTP_ALLOW_HOSTS node "$APP/http-allow.mjs"; }   # the helper's own CLI, called as deploy/wfp/lib.sh:650 calls it: unset in the environment gives the default
 http_allow_ok() {  # http_allow_ok <value read from the site> <default list>: 0 when absent, or exactly the default; the default must be non-empty
   [ "$1" = "absent (engine default)" ] && return 0

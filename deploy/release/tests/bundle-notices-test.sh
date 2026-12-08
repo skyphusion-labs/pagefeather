@@ -10,13 +10,13 @@ fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails+1)); fi; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/bundle-notices-test.XXXXXX"); trap 'rm -rf "$T"' EXIT
 mk() { printf "// test\nexport const PHP_ENGINE = '%s';\nexport const ENGINE_RECYCLE_MIB = 140;\n" "$1" > "$T/engine.mjs"; }
-lv() { sed -n "s/^$1=//p" "$ROOT/spikes/b2-wordpress/engine.lock"; }
+lv() { sed -n "s/^$1=//p" "$ROOT/runtime/engine.lock"; }
 echo "1. a lean-default bundle"
 mk lean; s=$("$SET" "$T/engine.mjs"); ok "lean: the lean-bundle set" "$([ "$s" = lean-bundle ] && echo 1 || echo 0)"
 mkdir -p "$T/rel"; "$PKG" "$T/rel" "" "$s" > /dev/null 2>&1; rc=$?
 ok "  the packager writes NOTICE, SOURCE and LICENSES.tar.gz" "$([ $rc = 0 ] && [ -s "$T/rel/NOTICE" ] && [ -s "$T/rel/SOURCE" ] && [ -s "$T/rel/LICENSES.tar.gz" ] && echo 1 || echo 0)"
 ok "  SOURCE names the engine prerelease and both pinned hashes (engine.lock)" "$(grep -q "$(lv LEAN_TAG)" "$T/rel/SOURCE" && grep -q "$(lv LEAN_WASM_SHA256)" "$T/rel/SOURCE" && grep -q "$(lv LEAN_JS_SHA256)" "$T/rel/SOURCE" && echo 1 || echo 0)"
-ok "  SOURCE names prepare.sh and its transform (the bundled wasm is transformed)" "$(grep -q 'spikes/b2-wordpress/prepare.sh' "$T/rel/SOURCE" && grep -q 'memory-import transform' "$T/rel/SOURCE" && echo 1 || echo 0)"
+ok "  SOURCE names prepare.sh and its transform (the bundled wasm is transformed)" "$(grep -q 'runtime/prepare.sh' "$T/rel/SOURCE" && grep -q 'memory-import transform' "$T/rel/SOURCE" && echo 1 || echo 0)"
 ok "  NOTICE is the lean one, naming the prerelease, and still says it includes PHP" "$(grep -q "$(lv LEAN_TAG)" "$T/rel/NOTICE" && grep -q 'This product includes PHP software' "$T/rel/NOTICE" && echo 1 || echo 0)"
 ok "  no placeholder is left" "$(grep -q '@[A-Z_]*@' "$T/rel/NOTICE" "$T/rel/SOURCE" && echo 0 || echo 1)"
 ok "  it is not the Playground set (which names the npm wasm as shipped)" "$(grep -q 'produced from that pinned binary' "$T/rel/SOURCE" && echo 0 || echo 1)"
@@ -34,7 +34,7 @@ echo "4. approach A defaults to the pinned lean engine (#1027)"
 # lean engine as b-dosql. PHP_ENGINE=npm still resolves npm and does not fetch. Curl is a stub that records
 # the URL and fails, so this never fetches and never deploys. build-bundle.sh's APP is a stand-in whose
 # prepare.sh only resolves the real engine.sh and exits, so opcache-a.sh never runs and no dev server starts.
-lock="$ROOT/spikes/b2-wordpress/engine.lock"
+lock="$ROOT/runtime/engine.lock"
 lean_base=$(sed -n 's/^LEAN_BASE_URL=//p' "$lock")
 lean_wasm=$(sed -n 's/^LEAN_WASM_ASSET=//p' "$lock")
 lean_tag=$(sed -n 's/^LEAN_TAG=//p' "$lock")
@@ -53,7 +53,7 @@ chmod +x "$fence"/*
 cat > "$T/app/prepare.sh" <<EOF
 #!/bin/bash
 set -euo pipefail
-. "$ROOT/spikes/b2-wordpress/engine.sh"
+. "$ROOT/runtime/engine.sh"
 engine_resolve || exit 2
 echo "RESOLVED PHP_ENGINE_RESOLVED=\${PHP_ENGINE_RESOLVED} recycle=\$(engine_recycle_mib)"
 exit 2

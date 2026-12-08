@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/placement-probe.test.mjs (#1277)
+// node --test runtime/tests/placement-probe.test.mjs (#1277)
 // The option-1 probe: does a page-cache MISS render handed from Pages (a named entrypoint, which Smart Placement
 // does not place) to the gateway's fetch handler through ctx.exports.default.fetch run at the placed colo?
 // Rule set before the data: #1277 issuecomment-7064641735. Off unless PLACEMENT_PROBE_KEY (16+ characters) is set;

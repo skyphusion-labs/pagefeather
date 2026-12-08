@@ -9,7 +9,7 @@
 #   4. send 4, to an address outside MAIL_ALLOWED_TO, is refused by the pre-check: false, not allowed, not retried;
 #   5. on the REQUEST path, wp_mail to an example.com recipient returns false inside the request (#1135 (a)).
 # Red before #1135: send 1 returned true and nothing fired (the refusal never reached WordPress).
-#   tests/mail-truth-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh; saves and restores build/)
+#   tests/mail-truth-e2e.sh   (in runtime, after prepare.sh and build.sh; saves and restores build/)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export PORT=${PORT:-8791} DEV_ENV=${DEV_ENV:-dosql-local}

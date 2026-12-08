@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/engine-expect-default.test.mjs (#771). The engine contract's default
+// node --test runtime/tests/engine-expect-default.test.mjs (#771). The engine contract's default
 // expectation follows the engine prepare.sh vendored (vendor/engine.mjs). Does not boot an engine.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/object-cache-transients-test.php   (#1199)
+// php runtime/tests/object-cache-transients-test.php   (#1199)
 //
 // joan, #1199: a transient set in one request was gone on the next (a permalink save, its 302, then the GET found no
 // settings_errors transient: 3 of 3 by hand). With our drop-in loaded, wp_using_ext_object_cache() is true, so core's

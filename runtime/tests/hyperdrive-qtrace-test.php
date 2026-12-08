@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/hyperdrive-qtrace-test.php [path/to/hyperdrive-qtrace.php]   (#296 step 3)
+// php runtime/tests/hyperdrive-qtrace-test.php [path/to/hyperdrive-qtrace.php]   (#296 step 3)
 //
 // The query trace's PHP half: a query carries its caller ("<area>:<file>::<function>") ONLY while the trace is on
 // for this request. On means the request has x-pf-qtrace: 1 AND the Worker says so (it checks the spike token);

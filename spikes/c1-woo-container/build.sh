@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 WP_VERSION=7.1.5
-WP_SHA1=d7d004a092a4e8f2b28dc8f4089a11fea9a38807   # as spikes/b2-wordpress/build.sh
+WP_SHA1=d7d004a092a4e8f2b28dc8f4089a11fea9a38807   # as runtime/build.sh
 SQLITE_DI_REF=f05c1f9
 WOO_VERSION=11.2.1
 WOO_SHA256=5317434cb381b5fdc7c1dd6ee258324f08c390976aaf8d1199f2a0e9a3ab8586

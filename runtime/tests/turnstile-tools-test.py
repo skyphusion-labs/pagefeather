@@ -15,7 +15,7 @@ login() replaced, so a login failure cannot hide the checkout line. Unset is
 the other half: the stub then accepts login and checkout only when those
 fields are absent, and woo.py runs with its real login().
 
-  python3 -I spikes/b2-wordpress/tests/turnstile-tools-test.py
+  python3 -I runtime/tests/turnstile-tools-test.py
 """
 import contextlib, http.server, importlib, io, json, os, runpy, sys, threading, time, urllib.parse, urllib.request
 

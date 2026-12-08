@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/perf-line.test.mjs (#1078)
+// node --test runtime/tests/perf-line.test.mjs (#1078)
 // Approach A (PHP in the Worker, Hyperdrive) logged no per-request timing: the m: perf line was built only inside
 // the object (ctx.inObject), so a tail could not time a real suite request on A. aPerfLine is the same line for A:
 // wall, boot, PHP time, the query count and their total round trip (on A every MySQL query is one bridge call), the

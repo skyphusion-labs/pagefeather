@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/woo-edge-email-due-test.php (#1215)
+// php runtime/tests/woo-edge-email-due-test.php (#1215)
 // #969's trigger: a request that queues a WooCommerce email tells the Worker (emailDue), which wakes the cron alarm.
 // It listened on action_scheduler_stored_action_instance, which Action Scheduler applies when it LOADS an action from
 // the store (ActionScheduler_ActionFactory::get_stored_action, from DBStore::fetch_action), never when it stores one.

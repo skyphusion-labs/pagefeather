@@ -2,7 +2,7 @@
 # db_query_timeout_check (#1364, #1359): DB_QUERY_TIMEOUT_MS is digits only, from 1 to
 # 600000 (10 minutes). Unset or empty renders nothing, so the engine keeps 30 s.
 # A bad value returns 2 and names the setting. The same bounds as queryTimeoutMs in
-# spikes/b2-wordpress/connector.mjs, but a bad value stops the deploy instead of
+# runtime/connector.mjs, but a bad value stops the deploy instead of
 # falling back. One rule for deploy.sh (a-settings.sh), render-conf.sh and
 # deploy/wfp kind a (a_inputs_check).
 db_query_timeout_check() {

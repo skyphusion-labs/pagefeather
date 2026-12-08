@@ -5,7 +5,7 @@
  * A suite-hot post.php or admin-ajax.php write resets the isolate.
  * The mu-plugin does not unload WooCommerce. REST product routes do not match.
  *
- * Run: php spikes/b2-wordpress/tests/product-save-headroom-test.php
+ * Run: php runtime/tests/product-save-headroom-test.php
  */
 
 $fails = 0;

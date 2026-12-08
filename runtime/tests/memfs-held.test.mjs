@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/memfs-held.test.mjs (#1022)
+// node --test runtime/tests/memfs-held.test.mjs (#1022)
 // fsKiB on the perf line: the bytes the runtime's MEMFS file nodes hold on the JS side, outside the wasm heap.
 // The isolate budget (about 255 MiB, #394 floor probes) is shared by the wasm heap and every ArrayBuffer, and
 // a death at wasm 102 left about 100 MiB unexplained (#1022). This counts one measured part of it.

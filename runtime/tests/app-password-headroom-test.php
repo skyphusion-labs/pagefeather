@@ -6,7 +6,7 @@
  * application-password write then resets the isolate. This route does not need
  * WooCommerce. The mu-plugin drops that one plugin and frees allocator caches.
  *
- * Run: php spikes/b2-wordpress/tests/app-password-headroom-test.php
+ * Run: php runtime/tests/app-password-headroom-test.php
  */
 
 $fails = 0;

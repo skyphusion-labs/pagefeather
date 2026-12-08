@@ -9,7 +9,7 @@
 #      where it is ended (one email-held, why run-ended) and /_runcron sends 0. Then run B calls wp_mail and stalls at its own next
 #      write; A is released late (its tail refused). B's mail must still be sent exactly once (the late settle of A did not clear it).
 # Red before #1633: case 2 SENT the mail (one email-sent, no email-held) on a request the client was told had failed.
-#   tests/request-mail-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/request-mail-e2e.sh   (in runtime, after prepare.sh and build.sh)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export PORT=${PORT:-8792} DEV_ENV=${DEV_ENV:-dosql-local}

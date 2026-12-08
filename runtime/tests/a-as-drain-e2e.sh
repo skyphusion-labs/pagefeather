@@ -24,7 +24,7 @@
 #   wrangler dev restarts on the same state with the cron object on. Since #1215 each order's email wakes the cron
 #   object at once, so with it on during the burst the emails drained as they were queued and no backlog formed; this
 #   test measures how legs drain a backlog, so it builds one first.
-#   tests/a-as-drain-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/a-as-drain-e2e.sh   (in runtime, after prepare.sh and build.sh)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export PORT=${PORT:-8799} DEV_ENV=a-shape-local  # not 8798: opcache-a.sh holds that one

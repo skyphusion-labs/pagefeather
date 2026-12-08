@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/cron-wake.test.mjs (#1360)
+// node --test runtime/tests/cron-wake.test.mjs (#1360)
 // After a deploy, an idle approach A cron object can sit on an alarm the old build parked up to IDLE_MAX_MS
 // (5 min) ahead, so the first tick on the new build waits that long (#1354, measured on cf759hw). The operator
 // route /_cron-wake pulls that alarm in to now through pullIn. It does not run a cron leg. The object's own

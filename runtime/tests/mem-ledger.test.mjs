@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/mem-ledger.test.mjs (#394, the isolate memory ledger)
+// node --test runtime/tests/mem-ledger.test.mjs (#394, the isolate memory ledger)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

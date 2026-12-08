@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/probe-trace.test.mjs (#1328, the lead's ruling)
+// node --test runtime/tests/probe-trace.test.mjs (#1328, the lead's ruling)
 // Two reads of the same leaked cookie GET disagreed (#1328): each rested on timing alone, because nothing links the events
 // of one request (every Observability row has its own traceId, and a request answered without PHP logs no m: line). A
 // client sends x-pf-probe: <id>; the Worker logs m: probe-trace with that id at each entrypoint it reaches: the gateway's

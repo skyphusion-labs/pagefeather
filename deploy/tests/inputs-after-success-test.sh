@@ -98,7 +98,7 @@ chmod +x "$T/app/prepare.sh" "$T/app/build.sh"
 # cd "$APP" in deploy.sh lands in the stub tree. Every other cd is unchanged.
 cat > "$T/bash-env.sh" <<EOF
 cd() {
-  if [ "\${1:-}" = "$ROOT/spikes/b2-wordpress" ]; then
+  if [ "\${1:-}" = "$ROOT/runtime" ]; then
     builtin cd "$T/app"
   else
     builtin cd "\$@"

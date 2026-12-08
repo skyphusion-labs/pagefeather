@@ -75,7 +75,7 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   and throw when the list is refused, so the entry stays for the next run.
   A demo site is built locked: it has no `send_email` binding and carries
   `DEMO_LOCK=on`, so it sends no mail and WordPress cannot install, update or edit
-  plugin or theme code (`spikes/b2-wordpress/site-lock.mjs`).
+  plugin or theme code (`runtime/site-lock.mjs`).
 - `tests/`: offline, stub `fetchImpl` (or the global fetch + stub bindings for the
   Worker). Ops, orchestration, CLI parsing, custom hostnames, the hardened Worker
   entry, the two config drift guards (`wp-site-config-test`, `a-site-config-test`),

@@ -19,7 +19,7 @@
  *      key, before PHP runs unless x-spike-token matches the site's SPIKE_TOKEN secret. PHP never sees the token; it
  *      sees the header only when the Worker has checked it.
  *   3. THE USER: a logged-in user who can edit theme options.
- * Tested in tests/conformance/throwaway-php-test.sh (and the Worker's strip in spikes/b2-wordpress/tests).
+ * Tested in tests/conformance/throwaway-php-test.sh (and the Worker's strip in runtime/tests).
  */
 function pf_conformance_reset_allowed() {
 	return isset( $_SERVER['HTTP_X_PF_CONFORMANCE_RESET'] ) && '1' === $_SERVER['HTTP_X_PF_CONFORMANCE_RESET']

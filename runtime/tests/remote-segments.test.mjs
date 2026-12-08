@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/remote-segments.test.mjs   (#582 E2)
+// node --test runtime/tests/remote-segments.test.mjs   (#582 E2)
 // A split lazy-body .bin served from head, hot and cold ranges, through the real createRemotePacks (the length and
 // SHA-256 check of every pack, the held budget, the fetch cap), with synthetic packs. The cases that matter:
 //  - joined, the ranges are the file; a read of a cold range with no cold pack fails with EIO, never zeros;

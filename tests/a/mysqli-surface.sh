@@ -5,7 +5,7 @@
 # The route and hyperdrive-mysqli.php go into the built tree only; the plain
 # build is restored at the end.
 set -u
-cd "$(dirname "$0")/../../spikes/b2-wordpress" || exit 9
+cd "$(dirname "$0")/../../runtime" || exit 9
 # The pinned Wrangler (deploy/wr, #371), never a global one.
 WR=${WR:-$(cd ../.. && pwd)/deploy/wr}
 P=${1:-8801}

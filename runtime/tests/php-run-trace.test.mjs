@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/php-run-trace.test.mjs (#1277, the lead's ruling for the main measurement)
+// node --test runtime/tests/php-run-trace.test.mjs (#1277, the lead's ruling for the main measurement)
 // The main measurement asks whether a tagged guest waits behind a gateway isolate that is running PHP. php-lock's
 // "released" line logs only contended or long runs, so the PHP intervals it gives are incomplete, and a guest stuck behind an
 // unlogged run would count against the result. With PF_TRACE_PHP_RUNS=1 (a throwaway only), every PHP run logs one

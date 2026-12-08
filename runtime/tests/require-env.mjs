@@ -3,7 +3,7 @@
 // same reason, so a workflow that drops the flag cannot go green. Present: run.
 
 export const REASON_GC = 'needs node --expose-gc';
-export const REASON_LEAN = 'needs the lean loader (node --import ./spikes/b2-wordpress/tests/fixtures/lean/register.mjs)';
+export const REASON_LEAN = 'needs the lean loader (node --import ./runtime/tests/fixtures/lean/register.mjs)';
 export const REASON_LAZY = 'needs a lazy-body engine';
 export const REASON_MAGIC = 'needs MAGIC_FILE';
 

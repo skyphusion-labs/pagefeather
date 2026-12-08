@@ -6,7 +6,7 @@ object before each measured request (so the runtime is fresh) and, for the batch
       [TURNSTILE_TEST_TOKEN=XXXX.DUMMY.TOKEN.XXXX] [STATES=boot-rest,boot,dashboard,batch5] [NPRODS=5] [EVICT_WAIT=0] [PRE_GET=<path>] [NO_TRACE=1] python3 tests/wfp/heap-owners.py run <label> [N] > <label>.jsonl
     python3 tests/wfp/heap-owners.py table <label>.jsonl
 
-The instrument is spikes/b2-wordpress/heap-reading.mjs (read the proof first: tests/heap-reading-proof.test.mjs). Per state it
+The instrument is runtime/heap-reading.mjs (read the proof first: tests/heap-reading-proof.test.mjs). Per state it
 sends N times: /_evict, the measured request with x-mem-trace: heap (the operator-only trace gains the live heap at each mark and
 at the end, and the cost of a live copy of the autoloaded options and the in-process object cache), then /_heap (the heap at rest
 after the request, the memory ledger, OPcache and the extensions). Every row carries the build id read from /_build just before
@@ -15,7 +15,7 @@ States: boot-rest (a booted runtime, no request: /_heap?boot=1), boot (the first
 dashboard (the WooCommerce home dashboard on a fresh runtime, then again on the same runtime; the store must have the onboarding skipped, or the page answers a 302 to the setup wizard), batch5 (a 5 product
 wc/v3/products/batch on a fresh runtime, then again on the same runtime)."""
 import json, os, re, statistics, sys, time
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../spikes/b2-wordpress/tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../runtime/tests"))
 
 MIB = 1048576
 

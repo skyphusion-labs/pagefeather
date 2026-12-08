@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/heap-gate.test.mjs (hb1202, #1591). The heap instrument is operator only and OFF by
+// node --test runtime/tests/heap-gate.test.mjs (hb1202, #1591). The heap instrument is operator only and OFF by
 // default. index.js cannot be imported under node (it loads php-wasm), so these read its source, as mem-trace.test.mjs does.
 import assert from 'node:assert/strict';
 import test from 'node:test';

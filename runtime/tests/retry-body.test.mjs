@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/retry-body.test.mjs (#1352)
+// node --test runtime/tests/retry-body.test.mjs (#1352)
 // fetchWithMemoryRetry sends a GET, HEAD or OPTIONS once more after a memory reset.
 // toPhpObjectCall builds the forwarded request on each attempt. A body can be read
 // once, so the retry must carry the same bytes as the first attempt.

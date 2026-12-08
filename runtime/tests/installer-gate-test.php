@@ -7,7 +7,7 @@
  * second tree whose wp-config.php has the gate cut out (the mutant): there the installer must RUN, or this test
  * could not see a missing gate.
  *
- * Run: php spikes/b2-wordpress/tests/installer-gate-test.php
+ * Run: php runtime/tests/installer-gate-test.php
  */
 
 $fails = 0;
@@ -80,7 +80,7 @@ function cli( $script ) {
 $root   = dirname( __DIR__ );
 $spikes = dirname( $root );
 // Every wp-config.php a build ships. b-dosql, approach A and the Workers for Platforms kinds all take the first one
-// from spikes/b2-wordpress/build.sh; the container has its own. A new one must be added here, with the gate.
+// from runtime/build.sh; the container has its own. A new one must be added here, with the gate.
 $configs = array(
 	'b2' => array( $root . '/php/wp-config.php', $root . '/build.sh' ),
 	'c1' => array( $spikes . '/c1-woo-container/php/wp-config.php', $spikes . '/c1-woo-container/build.sh' ),

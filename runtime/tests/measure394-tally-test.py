@@ -3,7 +3,7 @@
 state (#352 /_frame). The #589 defect is "5xx and found": the write committed, the client was told it
 failed. "2xx and absent" is a silent loss and must stay 0. A failed read (read-failed) is never counted
 as found or absent (#519). Offline: no network.
-  python3 -I spikes/b2-wordpress/tests/measure394-tally-test.py"""
+  python3 -I runtime/tests/measure394-tally-test.py"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.argv = [sys.argv[0], 'tallytest']

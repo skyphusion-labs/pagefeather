@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/oc-l1.test.mjs (#1078)
+// node --test runtime/tests/oc-l1.test.mjs (#1078)
 // The isolate L1 life of a VERSIONED object-cache key. On approach A, options persist across requests under their exact
 // version (#296 (2)): the drop-in's key carries the version as salt, and any options write renames every options key.
 // So a versioned key cannot go stale, and its L1 entry needs no time bound: memory (the L1 cap) evicts it. Any other key

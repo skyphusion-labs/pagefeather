@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""python3 -I spikes/b2-wordpress/tests/opcache-remote-split-test.py   (#582 E2)
+"""python3 -I runtime/tests/opcache-remote-split-test.py   (#582 E2)
 opcache-remote.py with lazy-body files: the head and the hot bodies of a script go in the BOOT pack, its cold bodies in a
 COLD pack that comes after every boot pack; the index gives the ranges; joining the pieces by those ranges gives the file
 back, byte for byte; a file the plan cannot read stays whole; REMOTE_SPLIT=off keeps every file whole."""

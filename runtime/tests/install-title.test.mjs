@@ -1,6 +1,6 @@
 // #1098: a new install takes the site title from SITE_TITLE, else the site name, else the hostname.
 // An installed site is not touched: blogname stays whatever the owner set in WordPress.
-//   node --test spikes/b2-wordpress/tests/install-title.test.mjs
+//   node --test runtime/tests/install-title.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

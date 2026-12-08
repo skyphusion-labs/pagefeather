@@ -6,7 +6,7 @@
  * argument, and sends it through the real php/php-fatal-line.php.
  *   Arm 1, the engine's setting: the line has frames and not the marker.
  *   Arm 2, the setting off: the line HAS the marker. That proves the fault fires, so arm 1 is a real check.
- * Run: php spikes/b2-wordpress/tests/php-fatal-args-test.php
+ * Run: php runtime/tests/php-fatal-args-test.php
  */
 $fail = 0;
 function ok( $name, $cond ) {

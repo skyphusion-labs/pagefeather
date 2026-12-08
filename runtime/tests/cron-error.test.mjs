@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/cron-error.test.mjs (#348)
+// node --test runtime/tests/cron-error.test.mjs (#348)
 // A cron tick that dies with PHP exit 255 logs the fatal message and file:line.
 // index.js cannot be imported under node (it loads php-wasm). The decision is
 // cron-error.mjs; the catch in index.js is read from the source.

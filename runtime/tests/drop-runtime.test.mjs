@@ -1,4 +1,4 @@
-// node --expose-gc --test spikes/b2-wordpress/tests/drop-runtime.test.mjs (#566)
+// node --expose-gc --test runtime/tests/drop-runtime.test.mjs (#566)
 // A dropped PHP runtime must be RELEASED, never mid-use, and the release must not depend on a promise
 // continuation. #568 chained the release on the PHP queue and registered it nowhere: on pf394a the ledger
 // then still read wasmMiB 86.7 (lastBootedPhp set) after /_evict, so releaseRuntime never ran. workerd

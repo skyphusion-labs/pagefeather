@@ -1,6 +1,6 @@
 #!/bin/bash
 # #766: a SQL statement that fails at the memory ceiling must not make LATER requests answer 404 for a product that
-# exists. tests/false-404-e2e.sh (in spikes/b2-wordpress, after prepare.sh and build.sh).
+# exists. tests/false-404-e2e.sh (in runtime, after prepare.sh and build.sh).
 # dosql-local, PHP_RECYCLE off, FAULT_INJECT=sql-fail (the #766 seam, fault-inject.mjs: a request's first statement
 # containing x-pf-fault-sql throws the platform's reset message; the isolate goes on, as measured in #724):
 #   1. WooCommerce, one published product; a guest asks for it: 200.

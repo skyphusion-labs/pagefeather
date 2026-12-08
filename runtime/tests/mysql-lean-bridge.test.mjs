@@ -1,4 +1,4 @@
-// node --import ./spikes/b2-wordpress/tests/fixtures/lean/register.mjs --test spikes/b2-wordpress/tests/mysql-lean-bridge.test.mjs
+// node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
 // #1101: approach A deploys the LEAN client by default (deploy/a-settings.sh a_main: index-a-lean.js, mysql-lean-bridge.js).
 // #1102 fixed mysql-bridge.js (mysql2, only with A_CLIENT=mysql2), so the default path kept both defects:
 //   - mysqlEnd awaited LeanMysql.end() unbounded, and end() awaits a COM_QUIT write and socket.close(), which never settle on

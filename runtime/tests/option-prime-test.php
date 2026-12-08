@@ -5,7 +5,7 @@
  * The plugin keeps the site's learned list of those names in one autoloaded option (it arrives with alloptions) and,
  * early in every request, primes them with wp_prime_option_caches (ONE IN query on a cold isolate, none on a warm one).
  * It learns a name from core's own single-row miss query, and writes the list only when it grows.
- * Run: php spikes/b2-wordpress/tests/option-prime-test.php
+ * Run: php runtime/tests/option-prime-test.php
  */
 $GLOBALS['opts'] = array(); $GLOBALS['filters'] = array(); $GLOBALS['actions'] = array(); $GLOBALS['primed'] = array(); $GLOBALS['updates'] = 0;
 function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['opts'] ) ? $GLOBALS['opts'][ $k ] : $d; }

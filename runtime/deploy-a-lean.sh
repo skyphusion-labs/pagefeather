@@ -1,6 +1,6 @@
 #!/bin/bash
 # Deploy approach A's wp-a-lean and redact its log query strings in ONE step (#394).
-#   spikes/b2-wordpress/deploy-a-lean.sh [extra wrangler deploy args, e.g. --var LAZY_CACHE_MB:2]
+#   runtime/deploy-a-lean.sh [extra wrangler deploy args, e.g. --var LAZY_CACHE_MB:2]
 # env.a-paid-lean turns Workers Logs on, and wrangler has no key for the query-string redaction,
 # so it is set through the script-settings API right after the upload and read back. If it does not
 # read back, the script's observability is turned OFF (fail closed) and this exits 1. The gap

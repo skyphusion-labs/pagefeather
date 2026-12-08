@@ -37,7 +37,7 @@ mkdir -p "$GEN"
 remote_pack_defaults
 [ "${BUILD:-1}" = 0 ] || build_dosql
 # #827: with BUILD=0 the build came from elsewhere; it must be for the engine vendor/ holds now.
-# shellcheck source=../../spikes/b2-wordpress/engine.sh
+# shellcheck source=../../runtime/engine.sh
 ( . "$APP/engine.sh" && engine_build_check "$APP" ) || exit 2
 
 log "shared: namespace $NAMESPACE and the site map"

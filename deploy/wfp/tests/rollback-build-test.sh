@@ -263,7 +263,7 @@ printf '[vars]\nOPCACHE_REMOTE = "1"\nSITE_REMOTE = "1"\nHTTP_ALLOW_HOSTS = "a.e
 printf '{"v": 1, "settings": {}, "secrets": []}' > "$T/rc.json"
 ( export OPCACHE_REMOTE=1 SITE_REMOTE=1 HTTP_ALLOW_HOSTS=a.example,cldup.com; python3 -I "$WFP/site_settings.py" rollback-conf "$T/rc.toml" "$T/rc.json" "$T/rc.out" ) 2> "$T/rc.err"
 check "#1385 rollback-conf: the remote packs are kept (they follow the build)" "$(grep -cE '^(OPCACHE_REMOTE|SITE_REMOTE) = "1"$' "$T/rc.out")" 2
-check "  HTTP_ALLOW_HOSTS with no record goes back to the default list" "$(grep -c "^HTTP_ALLOW_HOSTS = \"$(sed -n "s/^export const DEFAULT_HTTP_ALLOW_HOSTS = '\(.*\)';/\1/p" "$WFP/../../spikes/b2-wordpress/http-allow.mjs")\"$" "$T/rc.out")" 1
+check "  HTTP_ALLOW_HOSTS with no record goes back to the default list" "$(grep -c "^HTTP_ALLOW_HOSTS = \"$(sed -n "s/^export const DEFAULT_HTTP_ALLOW_HOSTS = '\(.*\)';/\1/p" "$WFP/../../runtime/http-allow.mjs")\"$" "$T/rc.out")" 1
 printf '{"v": 1, "settings": {"HTTP_ALLOW_HOSTS": {"set": true, "value": "b.example"}}, "secrets": []}' > "$T/rc.json"
 ( export HTTP_ALLOW_HOSTS=a.example,cldup.com; python3 -I "$WFP/site_settings.py" rollback-conf "$T/rc.toml" "$T/rc.json" "$T/rc.out" ) 2> "$T/rc.err"
 check "  HTTP_ALLOW_HOSTS goes back to the recorded list" "$(grep -c '^HTTP_ALLOW_HOSTS = "b.example"$' "$T/rc.out")" 1

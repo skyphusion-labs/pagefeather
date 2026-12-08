@@ -4,7 +4,7 @@
 // config has OPCACHE_REMOTE=on, SITE_REMOTE=on and run_worker_first ["/_pf/*"],
 // and the packs are uploaded as that Worker's assets. Approach A is the primed
 // index (OPCACHE_A's trace). The fixture Worker uses the real pack imports from
-// spikes/b2-wordpress/index.js. A bundle that carries the pack index refuses
+// runtime/index.js. A bundle that carries the pack index refuses
 // OPCACHE_REMOTE=0 and SITE_REMOTE=0: those knobs are the build's, and a
 // site-add that turned them off would answer 503 (empty zips, no ASSETS).
 // A release with no pack index (a bundle built opted out, or any older release)
@@ -185,7 +185,7 @@ const REAL_IMPORTS = [
 ];
 const indexSrc = await readFile(join(HERE, '..', '..', '..', 'spikes', 'b2-wordpress', 'index.js'), 'utf8');
 if (!REAL_IMPORTS.every((line) => indexSrc.includes(line))) {
-  console.log('FAIL spikes/b2-wordpress/index.js no longer has the pack import shape');
+  console.log('FAIL runtime/index.js no longer has the pack import shape');
   process.exit(1);
 }
 const realMain = REAL_IMPORTS.join('\n') + '\nexport default { fetch() {} }\n';

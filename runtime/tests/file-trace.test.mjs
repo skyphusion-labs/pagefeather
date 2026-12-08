@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/file-trace.test.mjs (#394 M0)
+// node --test runtime/tests/file-trace.test.mjs (#394 M0)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { routeClass, createTrace } from '../file-trace.mjs';

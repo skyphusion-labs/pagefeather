@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/frame-probe.test.mjs (#352). The lead's ruling (iii): never claim
+// node --test runtime/tests/frame-probe.test.mjs (#352). The lead's ruling (iii): never claim
 // "nothing saved" without the /_frame probe's proof. Only a frame that is rolled-back with NO commit point
 // proves it; anything else (unknown, still open, kept, rolled back after a commit point) keeps today's
 // "some changes may have been saved" answer.

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # PAGE_CACHE_TTL (#759 pass 2, the lead's ruling): seconds a guest page stays fresh at the edge page cache
-# (spikes/b2-wordpress/index.js pageCacheRoute and pageCacheHeaders; 0 turns the edge page cache OFF, unset is 120).
+# (runtime/index.js pageCacheRoute and pageCacheHeaders; 0 turns the edge page cache OFF, unset is 120).
 # Before this only deploy/variants/c1-config.sh rendered it (and refused 0), so on b-dosql a run's PAGE_CACHE_TTL=0
 # deployed with the cache ON and said nothing. One rule for both b-dosql emitters: deploy/deploy.sh (check before any
 # step, render-conf.sh the line) and deploy/wfp (render_user; a recorded setting). Rendered only when set: an integer

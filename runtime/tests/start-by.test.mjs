@@ -201,7 +201,7 @@ test('#721 wiring: the object hands its request.signal to the lock, refuses a re
 	assert.ok(/why: gone \? 'disconnect' : 'start-by'/.test(obj), 'and says why');
 	const root = new URL('../../../', import.meta.url);
 	// #328 PR 2: b-dosql flags come from wranglerToml; lib.sh is a thin call into it.
-	const files = ['spikes/b2-wordpress/wrangler.toml', 'deploy/render-conf.sh', 'deploy/provision/wrangler-toml.mjs', 'deploy/provision/server-config.mjs', 'deploy/provision/cli.mjs', 'deploy/release/build-bundle.sh'];
+	const files = ['runtime/wrangler.toml', 'deploy/render-conf.sh', 'deploy/provision/wrangler-toml.mjs', 'deploy/provision/server-config.mjs', 'deploy/provision/cli.mjs', 'deploy/release/build-bundle.sh'];
 	for (const f of files) {
 		const t = readFileSync(new URL(f, root), 'utf8');
 		assert.ok(/["']nodejs_compat["'], ?["']enable_request_signal["']/.test(t), f + ' sets enable_request_signal');

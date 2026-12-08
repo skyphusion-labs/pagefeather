@@ -1,5 +1,5 @@
 // Approach A Workers Cron render helpers (#855). Offline-tested; deploy/a-settings.sh mirrors
-// these lines when A_CRON=1. The runtime half is spikes/b2-wordpress/a-cron.mjs.
+// these lines when A_CRON=1. The runtime half is runtime/a-cron.mjs.
 
 /** Default Cloudflare Cron expression when A_CRON_CRON is unset (one minute). */
 export const A_CRON_SCHEDULE_DEFAULT = '* * * * *';

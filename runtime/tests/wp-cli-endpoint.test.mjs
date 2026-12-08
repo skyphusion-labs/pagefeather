@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/wp-cli-endpoint.test.mjs (#1258 step 3)
+// node --test runtime/tests/wp-cli-endpoint.test.mjs (#1258 step 3)
 // The operator route. Off unless WP_CLI_ENDPOINT=on. Both checks, then the allowlist.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

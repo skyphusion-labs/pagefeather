@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/email-send-timing.test.mjs (#1135)
+// node --test runtime/tests/email-send-timing.test.mjs (#1135)
 // The lead's condition for a synchronous request-path send: measure the send time live first (a send inside wp_mail is
 // held PHP lock on approach A; stop if the p95 is above about 1 s). Every env.EMAIL.send is timed: email-sent carries
 // ms, and a refused send's email-send-failed line carries it too (sendTimed attaches it to the rejection).

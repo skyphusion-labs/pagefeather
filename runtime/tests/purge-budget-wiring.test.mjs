@@ -1,7 +1,7 @@
 // #699 part B: the PHP object's alarm asks the account purge budget BEFORE it purges, and a "not now" keeps the purge
 // pending: no state is stored, no purge is sent, the alarm moves to the budget's time. The object itself cannot run in
 // node, so this reads index.js (as rpc-dispose.test.mjs does). The client's rules are purge-budget-client.test.mjs.
-// Run: node --test spikes/b2-wordpress/tests/purge-budget-wiring.test.mjs
+// Run: node --test runtime/tests/purge-budget-wiring.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

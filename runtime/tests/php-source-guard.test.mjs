@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/php-source-guard.test.mjs
+// node --test runtime/tests/php-source-guard.test.mjs
 // A path that names a PHP file without ending in ".php" is refused before the PHP request handler, which would
 // send the file's source. The spellings are the ones measured serving wp-runtime.php on local wrangler dev.
 import { test } from 'node:test';

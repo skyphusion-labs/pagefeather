@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/remote-packs.test.mjs (#563). The held-pack budget of
+// node --test runtime/tests/remote-packs.test.mjs (#563). The held-pack budget of
 // remote-packs.mjs with synthetic packs: a cold boot STREAMS through the packs (at most the budget
 // held, least recently used out first, the pack being opened always kept), an evicted pack is
 // fetched again when one of its files is opened again, nothing is held across requests, and the

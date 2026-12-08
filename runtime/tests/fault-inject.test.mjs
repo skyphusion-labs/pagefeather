@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/fault-inject.test.mjs (#730, #589 B): the operator-only post-INSERT
+// node --test runtime/tests/fault-inject.test.mjs (#730, #589 B): the operator-only post-INSERT
 // fault injector. Armed only by the site var AND the spike token AND the request header; it fires after the
 // request's INSERT into wp_posts that changed a row; the kill is a memory exhaustion (the platform's own reset
 // path), and an isolate still alive after the cap is reported, never silent. Plus the index.js wiring.

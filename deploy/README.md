@@ -32,7 +32,7 @@ Every variant passed `e2e.sh` 17 of 17 after a fresh install. `c1`: first start 
 | D1 database (WordPress tables) | Terraform | `deploy/terraform/main.tf`. Primary in region `LOCATION`. |
 | Secrets (salt, spike token, admin password) | Terraform (`random_password`) | Terraform state. Sent with `wrangler deploy --secrets-file`, in the same version as the code. |
 | R2 bucket for the media library (`MEDIA=1`) | Terraform | `deploy/terraform/main.tf` |
-| Worker and the PHP Durable Object | Wrangler | `spikes/b2-wordpress`, config `wrangler.deploy.<name>.toml` (written by `deploy.sh`) |
+| Worker and the PHP Durable Object | Wrangler | `runtime`, config `wrangler.deploy.<name>.toml` (written by `deploy.sh`) |
 | WordPress install | `deploy.sh` (`/_install`) | Runs inside the PHP object |
 
 The Worker serves static files and the page cache. Every request that needs PHP goes to one Durable Object, which runs WordPress in PHP (WebAssembly) and talks to D1. This runs on Workers Free: the Worker uses 1 to 4 ms of CPU per request (the Free limit is 10 ms), and the object has the CPU for PHP. Measured on 2026-11-05 on a Free account; see [docs/approach-b.md](../docs/approach-b.md) section 8i.
@@ -171,7 +171,7 @@ NAME=my-shop ./deploy/destroy.sh
 
 ## Variant `b-dosql`: the database in the PHP object
 
-The same Worker and PHP object as `b-do`, with `DB_IN_DO=on`: each statement runs on the object's own SQLite storage (`ctx.storage.sql`), so a query is not a network call. There is no D1. One object holds the site: one writer, data in the object, point-in-time recovery for 30 days ([Durable Objects](https://developers.cloudflare.com/durable-objects/)). Move a site in or out with `spikes/b2-wordpress/dbmove.py` (`/_dbexport`, `/_dbimport`). Details: [docs/approach-b.md](../docs/approach-b.md) section 8j.
+The same Worker and PHP object as `b-do`, with `DB_IN_DO=on`: each statement runs on the object's own SQLite storage (`ctx.storage.sql`), so a query is not a network call. There is no D1. One object holds the site: one writer, data in the object, point-in-time recovery for 30 days ([Durable Objects](https://developers.cloudflare.com/durable-objects/)). Move a site in or out with `runtime/dbmove.py` (`/_dbexport`, `/_dbimport`). Details: [docs/approach-b.md](../docs/approach-b.md) section 8j.
 
 To import an existing WordPress site from a mysqldump, use `deploy/import.sh`: see [deploy/import/README.md](import/README.md).
 
@@ -214,7 +214,7 @@ The admin memory fixes built on the b-dosql path, for approach A (b-dosql has th
 
 | setting | what it does | needs |
 |---|---|---|
-| `OPCACHE_A=1` | primes OPcache on the D1 build, as `spikes/b2-wordpress/opcache-a.sh` does (#218): no Docker, no local MySQL. An empty cache fails the deploy. Unset keeps the Docker MariaDB path, and without Docker that path ships no primed OPcache | |
+| `OPCACHE_A=1` | primes OPcache on the D1 build, as `runtime/opcache-a.sh` does (#218): no Docker, no local MySQL. An empty cache fails the deploy. Unset keeps the Docker MariaDB path, and without Docker that path ships no primed OPcache | |
 | `OPCACHE_REMOTE=1` | every OPcache file leaves the bundle, as packs under `/_pf/` (#563). The config gets `run_worker_first = ["/_pf/*"]` | `OPCACHE_A=1` (it records the file trace, cut to A's zips by `trace-filter.py`) |
 | `SITE_REMOTE=1` | `site.zip` leaves the bundle too (#569) | `OPCACHE_REMOTE=1` |
 | `RECYCLE_WASM_MIB` | the runtime recycle line, 64 to 240 MiB (#602). Unset is the engine's own default: 140 on the lean engine, 100 on npm (#771). Variants `a`, `b-dosql` and `b-do` (#1022) | |
@@ -358,7 +358,7 @@ cd deploy/terraform && terraform workspace select my-site && terraform output -r
 | Measure | How |
 | --- | --- |
 | D1 per statement, from where PHP runs | `/_d1ping`: 20 reads, three times |
-| Pages and admin work end to end | `spikes/b2-wordpress/e2e.sh` (17 requests: pages, login, editor, a REST write) |
+| Pages and admin work end to end | `runtime/e2e.sh` (17 requests: pages, login, editor, a REST write) |
 | Uncached page times | `tests/a/bench.py`: home, a post, search, dashboard, editor, posts list; 10 fresh renders each; median, queries and database time per page |
 
 ## Onboarding Phase 1: provider choice to a Hyperdrive config

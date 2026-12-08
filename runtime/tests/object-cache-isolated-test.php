@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/object-cache-isolated-test.php
+// php runtime/tests/object-cache-isolated-test.php
 //
 // The approach-A object cache (issue #218). On A there are many Worker isolates,
 // each with its own Map, all writing the shared MySQL, so a write in one isolate

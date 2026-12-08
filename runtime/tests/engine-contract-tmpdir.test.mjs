@@ -1,8 +1,8 @@
-// node --test spikes/b2-wordpress/tests/engine-contract-tmpdir.test.mjs (#612).
+// node --test runtime/tests/engine-contract-tmpdir.test.mjs (#612).
 // Importing engine-contract.mjs makes one engine582-* directory for loader copies.
 // The process must remove it on exit, including a failing run, and the name must
 // carry the seat (PAGEFEATHER_SEAT) or the pid so a leftover can be attributed.
-// Needs npm ci in spikes/b2-wordpress (the module loads @php-wasm/universal). It does
+// Needs npm ci in runtime (the module loads @php-wasm/universal). It does
 // not boot the engine, so it does not need ./prepare.sh.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

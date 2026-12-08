@@ -1,6 +1,6 @@
 // #1375: POST /_admin-password sets a user's password on an installed site.
 // The password is a header. It is never a URL, a log line, or the answer.
-//   node --test spikes/b2-wordpress/tests/admin-password.test.mjs
+//   node --test runtime/tests/admin-password.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

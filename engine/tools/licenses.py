@@ -8,7 +8,7 @@
 #   licenses.py --check-archives <dir>
 # Fails when a traced link input matches no row of engine/licenses.tsv, or a licence text does not
 # have its pinned sha256. --all writes every row (a release has no wasm-ld trace).
-# --engine playground (the default) is the npm Playground binary after spikes/b2-wordpress/prepare.sh.
+# --engine playground (the default) is the npm Playground binary after runtime/prepare.sh.
 # --engine lean is the custom build, variant s1-lean, published as pagefeather-engine-lean.wasm.
 # --notices-only (with --all) writes NOTICE and SOURCE from the rows and does not fetch.
 # --measure prints each text's sha256 instead of checking it.
@@ -400,7 +400,7 @@ pinned in engine/UPSTREAM. Its source is the upstream pipeline listed below.
 wasm sha256 %s, loader sha256 %s.
 
 The shipped php_8_3.wasm and php_8_3.js are produced from that pinned binary
-by spikes/b2-wordpress/prepare.sh (GPL) in this repository at the release tag.
+by runtime/prepare.sh (GPL) in this repository at the release tag.
 That script is part of the corresponding source. It applies the memory-import transform (the wasm memory section becomes an imported env.memory) and the loader patch.
 
 The sha256 of the shipped php_8_3.wasm is the line in this release's SHA256SUMS whose file name ends in php_8_3.wasm.

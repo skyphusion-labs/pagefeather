@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/inflate-arena.test.mjs (#394 step 2, LAZY_ARENA)
+// node --test runtime/tests/inflate-arena.test.mjs (#394 step 2, LAZY_ARENA)
 // The arena with real deflated data and a lazy getter shaped as index.js attachLazyContents: every
 // read's bytes must equal the file's (sha256), across ring reuse, eviction, re-inflate and two
 // interleaved requests. A mutation that skips the eviction turns it red.

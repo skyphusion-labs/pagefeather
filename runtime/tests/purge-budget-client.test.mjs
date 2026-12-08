@@ -1,7 +1,7 @@
 // #699 part B: a site's side of the account purge budget (purge-budget-client.mjs). The site asks pf-purge-budget for
 // a token before it purges. FAIL-OPEN (the lead's ruling): with no binding, or a budget that throws, hangs or answers
 // nonsense, the site purges as part A does. It never blocks a purge forever.
-// Run: node --test spikes/b2-wordpress/tests/purge-budget-client.test.mjs
+// Run: node --test runtime/tests/purge-budget-client.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUDGET_TIMEOUT_MS, MAX_WAIT_MS, budgetAcquire, budgetRefused } from '../purge-budget-client.mjs';

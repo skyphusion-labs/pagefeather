@@ -217,7 +217,7 @@ jobs:
         with:
           node-version: '24'
       - name: The contract suite on each lean arm, then the GD FreeType smoke
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           npm ci --silent --no-audit --no-fund
@@ -240,7 +240,7 @@ jobs:
         run: |
           if command -v wrangler; then echo "::error::a global wrangler is on the runner PATH; this job could not see a bare call"; exit 1; fi
       - name: e2e.sh and woo.py on the lean engine (opcache.sh, b-dosql, WooCommerce primed)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           npm ci --silent --no-audit --no-fund
@@ -263,7 +263,7 @@ jobs:
       - name: accepted.txt matches the WordPress tree (and its red control)
         # check-accepted.py re-reads wp_get_mime_types(), get_allowed_mime_types() and the Font Library's
         # types from the tree build.sh downloaded; a copy of accepted.txt with one extension dropped must fail.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           python3 -I ../../engine/fileinfo/check-accepted.py build/wordpress ../../engine/fileinfo/accepted.txt
@@ -273,7 +273,7 @@ jobs:
           [ "$rc" = 1 ] || { echo "::error::check-accepted.py did not fail on a copy missing webp (rc=$rc)"; exit 1; }
           echo "red control: check-accepted.py fails on a copy missing webp, as it must"
       - name: frames-e2e.sh on the lean engine (e2e.sh and woo.py both ways)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           if ! tests/frames-e2e.sh; then
             echo "::error::frames-e2e.sh failed on the lean engine; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
@@ -296,7 +296,7 @@ jobs:
         with:
           node-version: '24'
       - name: The contract suite and the sniff test on lean-trim
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           npm ci --silent --no-audit --no-fund
@@ -306,7 +306,7 @@ jobs:
           ENGINE_EXPECT=../../engine/expect/lean.json node --test tests/engine-contract.test.mjs
           node --test tests/fileinfo-sniff.test.mjs
       - name: The sniff test's red control (a database with no rejection signatures must fail it)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           ../../engine/fileinfo/compile-mgc.sh "$RUNNER_TEMP/mgc"
@@ -319,7 +319,7 @@ jobs:
         with:
           node-version: '22'
       - name: WordPress's upload decision per fixture, three engines (full database, trimmed, none)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           npm ci --silent --no-audit --no-fund
@@ -350,7 +350,7 @@ jobs:
             ./run.sh --stop > /dev/null 2>&1 || true
           done
       - name: The trimmed database decides every upload as the full one does (and the red control)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           python3 tests/upload-sniff-compare.py "$RUNNER_TEMP/fx/manifest.json" "$RUNNER_TEMP/up-lean.json" "$RUNNER_TEMP/up-lean-trim.json"
@@ -359,7 +359,7 @@ jobs:
           [ "$rc" != 0 ] || { echo "::error::the compare PASSED on an engine without fileinfo: it cannot see a missed disguise"; exit 1; }
           echo "red control: the compare fails without fileinfo (rc=$rc), as it must"
       - name: e2e.sh and woo.py on lean-trim (frames-e2e.sh, both ways)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/e/pagefeather-engine-s1-lean-trim"
@@ -419,7 +419,7 @@ jobs:
         with:
           node-version: '24'
       - name: The red control (lean-trim, eager) and the layout gate (lean-lazy), on primed OPcache
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           npm ci --silent --no-audit --no-fund
@@ -442,7 +442,7 @@ jobs:
           # M2b stage 3: under 1% of the body bytes may sit in files that load whole for a tail crossing (it was 84%)
           python3 -I ../../engine/tools/bin-split.py "$RUNNER_TEMP/opcache-lean-lazy.zip" --max-whole-share 0.01 | tee "$RUNNER_TEMP/bin-split.json"
       - name: The contract suite and frames-e2e.sh on lean-lazy (it must behave as lean-trim)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/e/pagefeather-engine-s1-lean-lazy"
@@ -451,7 +451,7 @@ jobs:
           node --test tests/lazy-bodies.test.mjs
           if ! tests/frames-e2e.sh; then echo "::error::frames-e2e.sh failed on lean-lazy"; tail -40 dev.log 2>/dev/null || true; exit 1; fi
       - name: The primed gate (e2e.sh and woo.py from the lean-lazy zip, body_fail 0), its red control, and the M2c reading
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           # build/ still holds the lean-lazy build and the zip opcache.sh primed at 128 MiB (no build.sh since).
@@ -470,7 +470,7 @@ jobs:
           ./run.sh --stop > /dev/null 2>&1 || true
           LB_PRIMED=1 LB_UNIT=hot tests/lazy-bodies-e2e.sh "$RUNNER_TEMP/gate-primed-hot.json"
       - name: vps-run.sh, the M2c live runner, against wrangler dev (a smoke test of the script, not a measurement)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           STATE=$(mktemp -d); export PERSIST_TO=$STATE
@@ -489,7 +489,7 @@ jobs:
           n=$(wc -l < "$RUNNER_TEMP/m2c-smoke/body.jsonl"); [ "$n" = 4 ] || { echo "::error::vps-run.sh wrote $n readings, want 4 (2 boots x 2 requests)"; exit 1; }
           python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); f=s["body"]["first"]; print(json.dumps(f)); assert f["statuses"] == [200], f; assert f["distinct_runtimes"] == 2, "2 boots must run on 2 runtimes"; assert f["wasm1MiB_max"] > 0, "no wasm reading from x-perf"' "$RUNNER_TEMP/m2c-smoke/summary.json"
       - name: Test 16 on lean-stats-lazy (observers see each call once and count the real body)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/e/pagefeather-engine-s1-lean-stats-lazy"
@@ -497,7 +497,7 @@ jobs:
           node --test tests/lazy-bodies.test.mjs 2>&1 | tee "$RUNNER_TEMP/stats-lazy.txt"
           if grep -q 'not a stats build' "$RUNNER_TEMP/stats-lazy.txt"; then echo "::error::test 16 skipped on lean-stats-lazy"; exit 1; fi
       - name: Test 16's red control on lean-stats-lazy-mutant (the observer keys bodies by the opcodes pointer)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -uo pipefail
           d="$RUNNER_TEMP/e/pagefeather-engine-s1-lean-stats-lazy-mutant"
@@ -509,7 +509,7 @@ jobs:
           grep -q 'counted other bodies' "$RUNNER_TEMP/stats-mutant.txt" || { echo "::error::test 16 failed on the mutant for another reason, not the body count"; exit 1; }
           echo "red control: test 16 fails on the mutant observer (rc=$rc) with its body-count assertion, as it must"
       - name: The body-region gate (e2e from an empty OPcache at 48 MB; mismatch 0) and its red control
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           # red control: lean-trim has no pagefeather_lazy_bodies counters, so the gate must fail on it
@@ -528,7 +528,7 @@ jobs:
           LB_MC=128 tests/lazy-bodies-e2e.sh "$RUNNER_TEMP/gate-128.json"
       - name: Keep the logs of a failure (opcache-e2e.log, opcache.log, dev.log), so a red explains itself
         if: failure()
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           mkdir -p "$RUNNER_TEMP/fail-logs"
           for f in build/opcache-e2e.log build/opcache.log build/lazy-bodies-e2e.log dev.log; do
@@ -574,7 +574,7 @@ jobs:
         with:
           node-version: '22'
       - name: Prime OPcache with the stats engine, then read the counts after each editor screen
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           npm ci --silent --no-audit --no-fund
@@ -610,7 +610,7 @@ jobs:
 
   publish:
     # #771: the lean engine prerelease, from the named run's s1-lean artifact. engine/tools/publish-lean.sh refuses
-    # unless both files are exactly the pins in spikes/b2-wordpress/engine.lock, renames them (no published name says
+    # unless both files are exactly the pins in runtime/engine.lock, renames them (no published name says
     # PHP), writes SHA256SUMS and the notices from #742's packager (NOTICE, SOURCE, LICENSES.tar.gz). Then the
     # prerelease is created at this commit, never Latest, and refused if the tag already exists. Main only.
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
@@ -630,8 +630,8 @@ jobs:
         run: |
           set -euo pipefail
           case "$LOCK_CHOICE" in
-            default) lock=spikes/b2-wordpress/engine.lock ;;
-            next) lock=spikes/b2-wordpress/engine-next.lock ;;
+            default) lock=runtime/engine.lock ;;
+            next) lock=runtime/engine-next.lock ;;
             *) echo "::error::lock must be default or next"; exit 1 ;;
           esac
           [ -s "$lock" ] || { echo "::error::$lock does not exist"; exit 1; }

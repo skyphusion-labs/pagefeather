@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/http-safe-url-test.php (issue #430)
+// php runtime/tests/http-safe-url-test.php (issue #430)
 // skyphusion_http_validate_url(): core's wp_http_validate_url() checks without DNS. Public names
 // pass (the wp-admin plugin download), and what core refuses, or what cannot be checked without
 // DNS, is refused. Minimal WordPress stubs; the real file is loaded.

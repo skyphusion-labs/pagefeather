@@ -86,7 +86,7 @@ SRC="$T/src/wp-content"
 mkdir -p "$SRC/themes/tt5" "$SRC/plugins/shop" "$SRC/plugins/sqlite-database-integration" "$SRC/mu-plugins" "$SRC/plugins/extra"
 echo theme > "$SRC/themes/tt5/style.css"; echo shop > "$SRC/plugins/shop/shop.php"; echo mu > "$SRC/mu-plugins/store-cart.php"; echo extra > "$SRC/plugins/extra/x.php"
 # A stand-in APP with the real content-id.py and a built wp-content (the build copies the subset).
-APP="$T/app"; mkdir -p "$APP/build/wordpress/wp-content"; cp "$HERE/../../../spikes/b2-wordpress/content-id.py" "$APP/"
+APP="$T/app"; mkdir -p "$APP/build/wordpress/wp-content"; cp "$HERE/../../../runtime/content-id.py" "$APP/"
 cp -R "$SRC/themes" "$SRC/plugins" "$SRC/mu-plugins" "$APP/build/wordpress/wp-content/"
 IN=(IMPORT_CONTENT="$SRC" IMPORT_THEMES=tt5 IMPORT_PLUGINS="shop sqlite-database-integration" IMPORT_MU_PLUGINS=store-cart.php WOO_ACTIVE=1)
 

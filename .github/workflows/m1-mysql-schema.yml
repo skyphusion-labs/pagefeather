@@ -1,6 +1,6 @@
 name: m1-mysql-schema
 # #479 M1 (dialect fidelity): the reference schema. A MySQL 8.0 service container gets the SAME
-# WordPress and WooCommerce as the b-dosql build (the pins in spikes/b2-wordpress/build.sh), a
+# WordPress and WooCommerce as the b-dosql build (the pins in runtime/build.sh), a
 # normal install and WooCommerce activation, then SHOW CREATE TABLE for every table goes up as an
 # artifact. Local work compares it with what the SQLite driver reports for a real b-dosql store.
 # Draft-PR only (pull_request on this file): nothing here runs on main or touches any account.
@@ -33,7 +33,7 @@ jobs:
       - name: WordPress and WooCommerce at the build pins, checksum-verified
         run: |
           set -euo pipefail
-          b=spikes/b2-wordpress/build.sh
+          b=runtime/build.sh
           WP_VERSION=$(sed -n 's/^WP_VERSION=//p' "$b")
           WOO_VERSION=$(sed -n 's/^WOO_VERSION=//p' "$b")
           WOO_SHA256=$(sed -n 's/^WOO_SHA256=//p' "$b")

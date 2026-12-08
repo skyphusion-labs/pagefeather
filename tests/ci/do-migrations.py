@@ -20,7 +20,7 @@ import sys
 import tomllib
 
 PROTECTED = "PhpRuntime"
-ENGINE = "spikes/b2-wordpress"
+ENGINE = "runtime"
 RENDERERS = [
     "deploy/render-conf.sh",
     "deploy/a-settings.sh",

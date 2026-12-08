@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/undo-log.test.mjs (#352, #577, and #60's first CI coverage).
+// node --test runtime/tests/undo-log.test.mjs (#352, #577, and #60's first CI coverage).
 // undo-log.mjs on node:sqlite through an adapter shaped like the Durable Object's ctx.storage.sql
 // (exec(sql, ...params) -> a cursor with raw(), one(), toArray(), columnNames, rowsWritten) and
 // ctx.storage.transactionSync. A "new isolate" is a NEW createUndoLog on the SAME database: what the

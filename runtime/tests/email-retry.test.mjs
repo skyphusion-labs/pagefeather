@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/email-retry.test.mjs (#1057, the lead's ruling). A rejected wp_mail send was
+// node --test runtime/tests/email-retry.test.mjs (#1057, the lead's ruling). A rejected wp_mail send was
 // logged and dropped. Now: it goes into the durable store (the PHP object's storage) with an attempt count and a
 // next-try time, backoff 1, 5, 30 minutes then hourly, capped, then dead-lettered (kept, an email-dead event, counted
 // for Site Health). The alarm drain respects next-try, and a message is never sent twice.

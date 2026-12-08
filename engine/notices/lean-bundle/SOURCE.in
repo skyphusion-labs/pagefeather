@@ -15,7 +15,7 @@ wasm sha256 4a35d44ed3decb9b9db529c6802a7c4e16bf921c469cc7613478a645b5e68da8, lo
 The engine files of @LEAN_TAG@ are pagefeather-engine-lean.wasm (sha256 @LEAN_WASM_SHA256@)
 and pagefeather-engine-lean.js (sha256 @LEAN_JS_SHA256@), the output of engine/build.sh.
 The shipped php_8_3.wasm and php_8_3.js of this bundle are produced from those two files
-by spikes/b2-wordpress/prepare.sh (GPL) in this repository at this release's tag.
+by runtime/prepare.sh (GPL) in this repository at this release's tag.
 That script is part of the corresponding source. It applies the memory-import transform (the wasm memory section becomes an imported env.memory) and the loader patch.
 The sha256 of the shipped php_8_3.wasm is the line in this release's SHA256SUMS whose file name ends in php_8_3.wasm.
 

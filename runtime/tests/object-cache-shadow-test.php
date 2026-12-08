@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/object-cache-shadow-test.php   (#1210 lever 2)
+// php runtime/tests/object-cache-shadow-test.php   (#1210 lever 2)
 // WooCommerce's order-item data store drops an item's meta cache on EVERY item save (clear_cache(),
 // abstract-wc-order-item-type-data-store.php:222), changed or not, so core reloads the item's meta from the database
 // again. A local guest order: 25 loads for 9 writes, the last 16 with no write between; live (cf759hl) 44 loads, 605 ms.

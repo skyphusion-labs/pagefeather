@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/cron-backlog.test.mjs (#1120, the short next alarm)
+// node --test runtime/tests/cron-backlog.test.mjs (#1120, the short next alarm)
 // #1126 lets a leg on approach A run due actions to a time budget and a heap stop. A leg that stopped with work still due
 // then waited the full CRON_INTERVAL_MS (60 s) for the next one. On A's cron object, a leg that stopped for budget or heap,
 // or ran out of its pass with other work due (any leg that ran actions), with as_due above 0, now arms the next alarm CRON_BACKLOG_GAP_MS later (default 5 s), and that

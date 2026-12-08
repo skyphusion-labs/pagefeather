@@ -12,17 +12,17 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const GC_FILES = [
-	'spikes/b2-wordpress/tests/mem-ledger-identity.test.mjs',
-	'spikes/b2-wordpress/tests/drop-runtime.test.mjs',
-	'spikes/b2-wordpress/tests/boot-gate.test.mjs',
+	'runtime/tests/mem-ledger-identity.test.mjs',
+	'runtime/tests/drop-runtime.test.mjs',
+	'runtime/tests/boot-gate.test.mjs',
 ];
-const LEAN = 'spikes/b2-wordpress/tests/mysql-lean-bridge.test.mjs';
-const LAZY = 'spikes/b2-wordpress/tests/lazy-bodies.test.mjs';
-const SNIFF = 'spikes/b2-wordpress/tests/fileinfo-sniff.test.mjs';
-const LOADER = './spikes/b2-wordpress/tests/fixtures/lean/register.mjs';
+const LEAN = 'runtime/tests/mysql-lean-bridge.test.mjs';
+const LAZY = 'runtime/tests/lazy-bodies.test.mjs';
+const SNIFF = 'runtime/tests/fileinfo-sniff.test.mjs';
+const LOADER = './runtime/tests/fixtures/lean/register.mjs';
 
 const REASON_GC = 'needs node --expose-gc';
-const REASON_LEAN = 'needs the lean loader (node --import ./spikes/b2-wordpress/tests/fixtures/lean/register.mjs)';
+const REASON_LEAN = 'needs the lean loader (node --import ./runtime/tests/fixtures/lean/register.mjs)';
 const REASON_LAZY = 'needs a lazy-body engine';
 const REASON_MAGIC = 'needs MAGIC_FILE';
 
@@ -36,11 +36,11 @@ const KNOWN_NAME = 'the known differences are still different';
 // #1556: the default engine (vendor/, prepared from engine.lock) now HAS lazy bodies, so the "missing" case needs an
 // engine without them. That is the upstream npm engine, exactly as npm ships it (the same one upstreamRaw() in
 // engine-contract.mjs names), judged by its own expectation file. It is a real engine, not a stub.
-const B2 = join(ROOT, 'spikes/b2-wordpress');
+const B2 = join(ROOT, 'runtime');
 const UPSTREAM_DIR = join(B2, 'node_modules/@php-wasm/web-8-3/jspi');
 function upstreamEnv() {
 	const sub = readdirSync(UPSTREAM_DIR).find((d) => /^8_3_\d+$/.test(d));
-	assert.ok(sub, 'the upstream npm engine is not installed (run npm ci in spikes/b2-wordpress)');
+	assert.ok(sub, 'the upstream npm engine is not installed (run npm ci in runtime)');
 	return {
 		ENGINE_JS: join(UPSTREAM_DIR, 'php_8_3.js'),
 		ENGINE_WASM: join(UPSTREAM_DIR, sub, 'php_8_3.wasm'),

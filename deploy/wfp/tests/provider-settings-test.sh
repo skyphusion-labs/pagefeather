@@ -75,7 +75,7 @@ envrun HYPERDRIVE_SQL_MODE=NO_BACKSLASH_ESCAPES python3 -I "$SS" env-json > /dev
 ok "env-json never writes a run's bad mode into the record (exit $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
 
 echo "4. the render: a value is checked at the line that writes it (kind a and b-dosql take the same record)"
-APP="$ROOT/spikes/b2-wordpress"; COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
+APP="$ROOT/runtime"; COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
 render() { # render <out> <variant> [VAR=value ...]
   local dst=$1 variant=$2; shift 2
   # shellcheck disable=SC2016

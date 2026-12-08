@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/heap-reading.test.mjs (hb1202, #1591, the heap instrument).
+// node --test runtime/tests/heap-reading.test.mjs (hb1202, #1591, the heap instrument).
 // Needs nothing: a dlmalloc-shaped memory built here, and the refusals. The proof on the real engine is
 // heap-reading-proof.test.mjs (it needs the engine prepare.sh builds).
 import { test } from 'node:test';

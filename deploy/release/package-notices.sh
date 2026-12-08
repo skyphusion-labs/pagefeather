@@ -5,7 +5,7 @@
 #
 # engine is playground (default), lean, or lean-bundle (#771: a product bundle built on the lean engine; NOTICE and
 # SOURCE are filled from engine/notices/lean-bundle/*.in with the prerelease tag and the two sha256 values in
-# spikes/b2-wordpress/engine.lock, and name prepare.sh's transform; the bundle's own SHA256SUMS hashes its wasm).
+# runtime/engine.lock, and name prepare.sh's transform; the bundle's own SHA256SUMS hashes its wasm).
 # prefix is empty for the b-dosql bundle and "a." for the approach-A bundle.
 # Both product bundles default to the pinned lean engine (#771, #1027), so
 # build-bundle.sh passes lean-bundle. PHP_ENGINE=npm passes playground, which is
@@ -41,7 +41,7 @@ wasm=""
 if [ "$engine" = "lean" ]; then
   # #1556: the variant the notices name is the one in the lock (LEAN_VARIANT), never a fixed string: a lean-lazy build
   # said "variant s1-lean" in SOURCE, a corresponding-source statement, and that was false for the shipped bytes.
-  lock="${ENGINE_LOCK:-$ROOT/spikes/b2-wordpress/engine.lock}"
+  lock="${ENGINE_LOCK:-$ROOT/runtime/engine.lock}"
   [ -s "$lock" ] || { echo "package-notices: lean needs $lock" >&2; exit 1; }
   variant=$(sed -n 's/^LEAN_VARIANT=//p' "$lock")
   [[ "$variant" =~ ^s1-[a-z0-9-]+$ ]] || { echo "package-notices: $lock has no LEAN_VARIANT (s1-...)" >&2; exit 1; }
@@ -59,7 +59,7 @@ if [ "$engine" = "lean" ]; then
   fi
 fi
 if [ "$engine" = "lean-bundle" ]; then
-  lock="${ENGINE_LOCK:-$ROOT/spikes/b2-wordpress/engine.lock}"
+  lock="${ENGINE_LOCK:-$ROOT/runtime/engine.lock}"
   [ -s "$lock" ] || { echo "package-notices: lean-bundle needs $lock" >&2; exit 1; }
   lv() { sed -n "s/^$1=//p" "$lock"; }
   tag=$(lv LEAN_TAG); lw=$(lv LEAN_WASM_SHA256); lj=$(lv LEAN_JS_SHA256); lvar=$(lv LEAN_VARIANT)

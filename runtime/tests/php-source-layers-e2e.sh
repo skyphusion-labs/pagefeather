@@ -9,7 +9,7 @@
 #   arm filter-only   the wrap removed:   no spelling may answer 200
 #   arm both          the file as shipped: no spelling may answer 200, and the site still answers its pages
 # It edits index.js in place for an arm and puts the shipped file back on exit, whatever happens.
-#   tests/php-source-layers-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/php-source-layers-e2e.sh   (in runtime, after prepare.sh and build.sh)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export DEV_ENV=${DEV_ENV:-dosql-local}

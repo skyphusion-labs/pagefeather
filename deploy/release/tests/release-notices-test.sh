@@ -120,11 +120,11 @@ if [ -f "$T/release/SOURCE" ]; then
   #     bundle directory must pass. A flipped sentence is the failing control.
   #     A sums line whose hash is the pin passes only a SOURCE that says equals.
   srcf="$T/release/SOURCE"
-  check "SOURCE names spikes/b2-wordpress/prepare.sh" "$(grep -F 'spikes/b2-wordpress/prepare.sh' "$srcf" >/dev/null && echo yes || echo no)" yes
+  check "SOURCE names runtime/prepare.sh" "$(grep -F 'runtime/prepare.sh' "$srcf" >/dev/null && echo yes || echo no)" yes
   check "SOURCE names the memory-import transform" "$(grep -F 'memory-import transform' "$srcf" >/dev/null && echo yes || echo no)" yes
   check "SOURCE names the loader patch" "$(grep -F 'loader patch' "$srcf" >/dev/null && echo yes || echo no)" yes
   check "SOURCE names prepare.sh as part of the corresponding source" "$(grep -F 'That script is part of the corresponding source.' "$srcf" >/dev/null && echo yes || echo no)" yes
-  check "SOURCE says prepare.sh is GPL in this repository at the release tag" "$(grep -F 'spikes/b2-wordpress/prepare.sh (GPL) in this repository at the release tag.' "$srcf" >/dev/null && echo yes || echo no)" yes
+  check "SOURCE says prepare.sh is GPL in this repository at the release tag" "$(grep -F 'runtime/prepare.sh (GPL) in this repository at the release tag.' "$srcf" >/dev/null && echo yes || echo no)" yes
   check "SOURCE points at SHA256SUMS for the shipped php_8_3.wasm" "$(grep -F 'The sha256 of the shipped php_8_3.wasm is the line in this release'"'"'s SHA256SUMS whose file name ends in php_8_3.wasm.' "$srcf" >/dev/null && echo yes || echo no)" yes
   printf 'not-the-pinned-playground-binary\n' > "$T/release/notpin-php_8_3.wasm"
   pyrel=$(python3 -I - "$srcf" "$T/release/notpin-php_8_3.wasm" "$T/release/SHA256SUMS" "$SHIPPED_WASM_SHA256" "$SHIPPED_JS_SHA256" <<'PY'

@@ -6,7 +6,7 @@
 #   2. within 100 s (backoff 1 min, alarm every 10 s) the alarm retries it: an email-retry sent line, attempt 2;
 #   3. it is sent ONCE: exactly one email-sent, and no further retry in the next 75 s.
 # Red before #1057: the rejected send is dropped, and no retry ever comes.
-#   tests/email-retry-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/email-retry-e2e.sh   (in runtime, after prepare.sh and build.sh)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export PORT=${PORT:-8789} DEV_ENV=${DEV_ENV:-dosql-local}

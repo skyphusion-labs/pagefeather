@@ -573,7 +573,7 @@ export async function deleteProxiedHostname(ctx, { zoneId, hostname }) {
 // the propagation window.
 //
 // AUTH: the site's /_install handler checks the `x-spike-token` header against its
-// SPIKE_TOKEN secret (spikes/b2-wordpress/index.js), so that is the header sent
+// SPIKE_TOKEN secret (runtime/index.js), so that is the header sent
 // (NOT an Authorization: Bearer, which the handler does not read). The admin
 // password (>= 12 chars) seeds the 'admin' user. Idempotent server-side
 // (is_blog_installed() -> {installed:'already'}). Response envelope { out, ms }

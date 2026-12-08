@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/token-equal.test.mjs (#1431)
+// node --test runtime/tests/token-equal.test.mjs (#1431)
 // A plain === of the spike token can return at the first different byte. tokensEqual hashes both
 // sides and compares the digests, so a wrong guess of any length is refused the same way.
 import assert from 'node:assert/strict';

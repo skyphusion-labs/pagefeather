@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/rpc-dispose.test.mjs (#510)
+// node --test runtime/tests/rpc-dispose.test.mjs (#510)
 // Every Pages.purge RPC result is disposed once its fields are read. disposeRpc() is taken from the
 // shipped source and run as is (index.js cannot be imported under node: it loads php-wasm).
 import { test } from 'node:test';

@@ -1,6 +1,6 @@
 <?php
 /**
- * TEST ONLY (issue #29): the surface of spikes/b2-wordpress/php/hyperdrive-mysqli.php
+ * TEST ONLY (issue #29): the surface of runtime/php/hyperdrive-mysqli.php
  * in our php-wasm, which has no mysqli extension. Never shipped: tests/a/mysqli-surface.sh
  * copies it and hyperdrive-mysqli.php into a built tree.
  *

@@ -247,7 +247,7 @@ Deactivating WooCommerce in wp-admin, on a `b-dosql` isolate that WooCommerce al
 The guest page cache stores a page under its path and query string. It does not store a page for a request that has a
 WordPress cookie (a logged-in user, a cart, a comment author), an `Authorization` header (Basic auth, application
 passwords), or a path in the no-cache list (`/wp-admin`, `/wp-login.php`, `/wp-json`, `/cart`, `/checkout`,
-`/my-account` and the others in `PAGE_CACHE_NO_PATH` in `spikes/b2-wordpress/index.js`).
+`/my-account` and the others in `PAGE_CACHE_NO_PATH` in `runtime/index.js`).
 
 For every other guest GET, the cache follows the response's own headers:
 

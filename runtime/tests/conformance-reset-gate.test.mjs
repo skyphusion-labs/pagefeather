@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/conformance-reset-gate.test.mjs (#1401)
+// node --test runtime/tests/conformance-reset-gate.test.mjs (#1401)
 // The throwaway marker's global-styles reset (tests/conformance/php/pf-conformance-throwaway.php) deletes posts, so
 // it needs the throwaway AND the spike token. The token half lives here: x-pf-conformance-reset reaches PHP only when
 // x-spike-token matched SPIKE_TOKEN. index.js cannot be imported under node (php-wasm), so this reads its source.

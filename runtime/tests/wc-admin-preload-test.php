@@ -8,7 +8,7 @@
  *   4. The answers go to wp-api-fetch as one inline script, after it, once.
  *   5. A path that throws is skipped, the rest still go; nothing preloaded adds no script.
  *   6. The filter can change the list.
- * Run: php spikes/b2-wordpress/tests/wc-admin-preload-test.php
+ * Run: php runtime/tests/wc-admin-preload-test.php
  */
 $GLOBALS['actions'] = array();
 $GLOBALS['cap']     = true;

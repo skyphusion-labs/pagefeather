@@ -11,7 +11,7 @@
 # pinned wrangler has no key for the redaction, so obs_redact sets redact_query_string through the
 # script-settings API right after the upload and reads it back. If it does not read back, the logs
 # are turned OFF and the deploy fails (deploy/wfp/obs_settings.py redact-or-off: fail closed, as
-# spikes/b2-wordpress/deploy-a-lean.sh does). For 1 AND full: both log the URL.
+# runtime/deploy-a-lean.sh does). For 1 AND full: both log the URL.
 # Test: deploy/tests/observability-test.sh.
 
 # obs_check <variant>: exit status 2 and the reason on stderr when the setting is wrong.

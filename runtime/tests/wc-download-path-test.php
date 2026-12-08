@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/wc-download-path-test.php
+// php runtime/tests/wc-download-path-test.php
 // WooCommerce's force-download handler (WC_Download_Handler::download_file_force) resolves a downloadable file's URL
 // with parse_file_path, then opens what it got. On this engine the uploads basedir is r2://uploads (php/r2-uploads.php),
 // so parse_file_path turns https://<site>/wp-content/uploads/woocommerce_uploads/<f> into r2://uploads/woocommerce_uploads/<f>,

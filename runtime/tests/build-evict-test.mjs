@@ -1,7 +1,7 @@
 // Test of the /_build and /_evict operator endpoints (issue #35 slice 5) in
-// spikes/b2-wordpress/index.js, as source invariants (index.js cannot be
+// runtime/index.js, as source invariants (index.js cannot be
 // imported without a build; a full run is the measure-first live step):
-//   node spikes/b2-wordpress/tests/build-evict-test.mjs [index.js]
+//   node runtime/tests/build-evict-test.mjs [index.js]
 // - both endpoints exist and are /_-prefixed;
 // - each is handled AFTER a spike-token gate ("startsWith('/_') && !spikeOk ...
 //   403"), so an unauthenticated /_* is refused;

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Make and read the dump files of spikes/b2-wordpress/dbmove.py.
+"""Make and read the dump files of runtime/dbmove.py.
 
   dbmove-file.py from-sqlite <in.sqlite> <out.jsonl>   SQLite file to a dump
   dbmove-file.py counts <dump.jsonl>                     rows of each table
 
-The format is the format of dumpTo in spikes/b2-wordpress/index.js: one JSON
+The format is the format of dumpTo in runtime/index.js: one JSON
 object on each line. First {"sql": "CREATE TABLE ..."} for each table, then
 {"sql": "INSERT ...", "params": [...]} for each row, then the indexes,
 triggers and views, then {"end": true, "rows": <total>}. A blob is
