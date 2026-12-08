@@ -566,6 +566,21 @@ box.run_markers = _real_rm  # N18: put main's function back (the cases above nee
 mvs.shutdown(); box.Vultr = _Vultr
 
 # 10b. the s2 job scripts (ernst B2): static rules, each run against a planted violation that must be caught (tests/plugins/pc1202-s2/s2-test.sh).
+def s2_reason(rc, so, se, cap=12000):
+    """Why a s2 suite exited non-zero, for the CI log (#1880, merge_group run 47971692711). The suite prints `ok` lines to stdout and every failing
+    line to STDERR; the old filter took stdout first and cut at 12000 characters, so 106 `ok mutant ... (FAIL ...)` lines (they contain the word FAIL) filled the cap and
+    the real failing line, which sits in stderr, never printed. Now: the exit status, then the lines that name a problem (`ok` lines excluded, stderr first), then the last 40 lines of the
+    stdout and the last 40 of the stderr, so a non-zero exit always says something."""
+    keys = ("FAIL", "STAYED", "NOT LOADED", "failing check", "no verdict", "did not load", "did not change", "syntax error", "unbound variable", "command not found")
+    def bad(text):  # `ok mutant ... (FAIL ...)` lines and the node stack of a mutant that ran a stubbed module are not problems; first line of each kind only once
+        seen, got = set(), []
+        for l in text.splitlines():
+            if any(k in l for k in keys) and not l.lstrip().startswith("ok ") and l[:300] not in seen: seen.add(l[:300]); got.append(l[:300])
+        return got
+    out = ["s2 suite exit status: %s" % rc]
+    out += ["  stderr: " + l for l in bad(se)] + ["  stdout: " + l for l in bad(so)]
+    out += ["  stderr tail: " + l[:300] for l in se.splitlines()[-40:]] + ["  stdout tail: " + l[:300] for l in so.splitlines()[-40:]]
+    return "\n".join(out)[:cap]
 if not os.environ.get("BOX_NO_MUTANTS"):
     s2t = os.path.join(HERE, "..", "..", "..", "tests", "plugins", "pc1202-s2", "s2-test.sh")
     check("s2 job scripts: the static test exists", os.path.isfile(s2t), True)
@@ -583,8 +598,18 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     _rc, _so, _se = run_bounded(["bash", s2b], limit=int(os.environ.get("BOX_S2B_LIMIT_S", "3600")))
     class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
     check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
-    if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; print the failing lines (cut to 12000 characters)
-        print("\n".join(l[:300] for l in (pr.stdout + pr.stderr).splitlines() if "FAIL" in l or "STAYED" in l or "NOT LOADED" in l or "failing check" in l)[:12000])
+    if pr.returncode != 0 or "0 failing check(s)" not in pr.stdout:  # pc1202s2c: CI showed only the summary; s2_reason prints why (#1880)
+        print(s2_reason(_rc, pr.stdout, pr.stderr))
+# 10c. s2_reason (#1880): a non-zero exit of a s2 suite always says why, even when 300 `ok mutant (FAIL ...)` lines come first and the failing line is in stderr.
+_so = "".join("  ok   mutant M%d goes RED (FAIL some check: want 1 got 0)\n" % i for i in range(300))
+_se = "  FAIL the-real-reason: a worker produced no verdict\n"
+_r = s2_reason(1, _so, _se)
+check("s2_reason: the failing line in stderr survives 300 ok lines that contain FAIL", ("the-real-reason" in _r, "exit status: 1" in _r), (True, True))
+check("s2_reason: the old filter (stdout first, cut at 12000) lost it, so the test can go red", "the-real-reason" in "\n".join(l[:300] for l in (_so + _se).splitlines() if "FAIL" in l)[:12000], False)
+_r = s2_reason(1, "  ok   fine\n", "")
+check("s2_reason: an exit 1 with no failing line still prints the status and the tails", ("exit status: 1" in _r, "stdout tail:   ok   fine" in _r), (True, True))
+_r = s2_reason("timeout", "", "")
+check("s2_reason: a timeout names itself", "exit status: timeout" in _r, True)
 # 11. MUTATION: each mutant is one real removal in a COPY of deploy/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
