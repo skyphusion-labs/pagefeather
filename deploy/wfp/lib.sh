@@ -101,8 +101,19 @@ saas_zone_check() {
   out=$(API=$zbase api GET "/zones/$TF_VAR_saas_zone_id") || { echo "REFUSED: the SaaS zone $TF_VAR_saas_zone_id could not be read (no answer from the API). Nothing was changed." >&2; return 2; }
   code=${out##*$'\n'}; body=${out%$'\n'*}
   tier=$(printf '%s' "$body" | python3 -I "$WFP/shared_plan.py" zone-check "$code" "$TF_VAR_saas_zone_id" "$ACCOUNT_ID" "${TF_VAR_saas_fallback_hostname:-}") || return 2
-  case "$tier" in free|pro) export TF_VAR_saas_zone_plan=$tier ;; *) echo "REFUSED: the SaaS zone check gave no known plan tier ([$tier]). Nothing was changed." >&2; return 2 ;; esac
+  case "$tier" in free|pro) ;; *) echo "REFUSED: the SaaS zone check gave no known plan tier ([$tier]). Nothing was changed." >&2; return 2 ;; esac
+  saas_cf_check "$zbase" || return 2 # #1975: before the tier is exported, so a refusal leaves no TF_VAR_saas_zone_plan
+  export TF_VAR_saas_zone_plan=$tier
   saas_tier_notice "$tier"
+}
+# #1975: Cloudflare for SaaS must be on for the zone, or the */* Worker route is refused (HTTP 400, code 100327) after the first
+# writes. The read is GET /zones/<id>/custom_hostnames?per_page=1 (SSL and Certificates Read); shared_plan.py saas-check judges it.
+# FROM DOCS, LIVE CHECK PENDING. Any answer that is not the documented success shape is exit 2, nothing changed.
+saas_cf_check() {
+  local out code body
+  out=$(API=$1 api GET "/zones/$TF_VAR_saas_zone_id/custom_hostnames?per_page=1") || { echo "REFUSED: Cloudflare for SaaS on the SaaS zone $TF_VAR_saas_zone_id could not be confirmed (no answer from the API). Nothing was changed." >&2; return 2; }
+  code=${out##*$'\n'}; body=${out%$'\n'*}
+  printf '%s' "$body" | python3 -I "$WFP/shared_plan.py" saas-check "$code" "$TF_VAR_saas_zone_id"
 }
 # #1899: what the zone's plan tier installs, and every rule it skips, one line each (up.sh prints this before any write).
 saas_tier_notice() {

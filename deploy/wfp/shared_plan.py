@@ -15,10 +15,16 @@
       Exit 0: HTTP 200, success true, the zone id and the account id equal, the fallback ends with "." + the zone name, and
       result.plan.legacy_id is a known plan. Prints the tier on stdout (free; pro for pro, business, enterprise, #1899).
       Exit 2: anything else, never a skip (an unknown or unreadable plan included); both values are printed on a mismatch (#1904).
+  shared_plan.py saas-check <http code> <zone id> < custom_hostnames.json   the body of GET /zones/<id>/custom_hostnames?per_page=1 (#1975).
+      FROM DOCS, LIVE CHECK PENDING. Exit 0 only for the documented success shape: HTTP 200, success true, result a list, result_info an
+      object (Cloudflare for SaaS is on). Exit 2 with a message for the rest: an auth refusal (HTTP 401 or 403, or error code 10000) names
+      the missing permission SSL and Certificates Read and is NOT read as off; a 4xx whose error text names Cloudflare for SaaS or custom
+      hostnames reads as off; anything else is unexpected and refused as unconfirmed. Never an assumed on.
   shared_plan.py waf-count < outputs.json   the output of `terraform output -json`.
       Prints how many of the three WAF ruleset ids are set (0 to 3).
 """
 import json
+import re
 import sys
 
 # The only actions up.sh applies on the shared stack (#1911). Anything else, delete and replace included, is refused.
@@ -202,6 +208,44 @@ def zone_check(code, zone, account, fallback, stream):
     return 0
 
 
+SAAS_URL = "https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/enable/"
+SAAS_PLANS = "https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/plans/"
+
+
+def saas_check(code, zone, stream):
+    """Cloudflare for SaaS is on for the zone (#1975). FROM DOCS, LIVE CHECK PENDING: the API reference for custom hostnames
+    (List, GET /zones/{zone_id}/custom_hostnames, needs SSL and Certificates Read or Write) documents the 200 shape and only a
+    generic 4XX (success false, result null, errors non-empty); it does not document the answer of a zone with SaaS off. So only the
+    documented 200 shape is on, and every other answer is a refusal. fallback_origin is not used: on a zone with SaaS on and no
+    origin set yet it also errors, so it cannot tell on from off."""
+    def no(msg):
+        print("REFUSED: %s. Nothing was changed." % msg, file=sys.stderr)
+        return 2
+    try:
+        body = json.load(stream)
+        if not isinstance(body, dict):
+            raise TypeError("not an object")
+    except (ValueError, TypeError):
+        body = None
+    errs = body.get("errors") if isinstance(body, dict) else None
+    errs = [e for e in errs if isinstance(e, dict)] if isinstance(errs, list) else []
+    codes = [e.get("code") for e in errs]
+    text = " ".join(str(e.get("message", "")) for e in errs)
+    if code in ("401", "403") or 10000 in codes:
+        return no("the token cannot read the custom hostnames of the SaaS zone %s (HTTP %s%s): it needs the permission SSL and Certificates "
+                  "Read (or Write) on that zone, so whether Cloudflare for SaaS is on could not be confirmed" % (zone, code or "none", ", code 10000" if 10000 in codes else ""))
+    if code == "200" and isinstance(body, dict) and body.get("success") is True and isinstance(body.get("result"), list) \
+            and isinstance(body.get("result_info"), dict):
+        return 0
+    if code.startswith("4") and isinstance(body, dict) and body.get("success") is False and re.search(r"cloudflare for saas|custom hostname", text, re.I):
+        return no("Cloudflare for SaaS is not enabled on the SaaS zone %s (HTTP %s: %s). It is a setting of the zone, and every `*/*` "
+                  "Worker route needs it (HTTP 400, code 100327 without it). Enable it in the dashboard: Custom Hostnames, Enable (non-Enterprise "
+                  "zones enter payment details; 100 custom hostnames are included on Free, $0.10 each after: %s). Steps: %s"
+                  % (zone, code, _short(text), SAAS_PLANS, SAAS_URL))
+    return no("GET /zones/%s/custom_hostnames answered HTTP %s with a body that is not the documented success shape (%s): whether Cloudflare for "
+              "SaaS is on could not be confirmed. If it is off, enable it in the dashboard (Custom Hostnames, Enable; %s)" % (zone, code or "none", _short(text or body), SAAS_URL))
+
+
 def waf_count(stream):
     try:
         out = json.load(stream)
@@ -217,6 +261,8 @@ if __name__ == "__main__":
         sys.exit(down_guard(sys.argv[2], sys.argv[3]))
     if len(sys.argv) == 6 and sys.argv[1] == "zone-check":
         sys.exit(zone_check(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.stdin))
+    if len(sys.argv) == 4 and sys.argv[1] == "saas-check":
+        sys.exit(saas_check(sys.argv[2], sys.argv[3], sys.stdin))
     if len(sys.argv) == 2 and sys.argv[1] == "waf-count":
         n = waf_count(sys.stdin)
         if n is None:

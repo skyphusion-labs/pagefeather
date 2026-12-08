@@ -16,6 +16,7 @@ terraform on a clean state with no refresh. No account, no secrets.
 Mutants (see the PR): Free applies the managed ruleset; Free keeps both rate-limit rules; Free drops the xmlrpc block; an unknown plan read as pro.
 Under CI a missing terraform is a failure; locally section 3 is a loud SKIP.
 """
+import atexit
 import http.server
 import json
 import os
@@ -97,6 +98,14 @@ class Stub(http.server.BaseHTTPRequestHandler):
         if n:
             self.rfile.read(n)
         reqs.append(self.command + " " + self.path)
+        if "/custom_hostnames" in self.path:
+            b = json.dumps({"success": True, "errors": [], "messages": [], "result": [], "result_info": {"count": 0, "page": 1, "per_page": 1, "total_count": 0, "total_pages": 0}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return
         b = answer["body"]
         self.send_response(answer["code"])
         self.send_header("content-type", "application/json")
@@ -113,6 +122,7 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 API = "http://127.0.0.1:%d" % srv.server_address[1]
 T = tempfile.mkdtemp(prefix="waf-by-plan-test.")
+atexit.register(shutil.rmtree, T, True)  # the terraform plugin cache is ~200 MB: removed on every exit, a Python error included (#1977 B1)
 PROBE = '. "$0"; saas_zone_check; rc=$?; echo "rc=$rc plan=${TF_VAR_saas_zone_plan-UNSET}"'
 
 
@@ -128,7 +138,7 @@ def probe(plan, preset=None):
 
 SKIPS = ["skipped: managed ruleset", "skipped: rate limit xmlrpc.php", "changed: rate limit wp-login.php", "added: custom rule block_xmlrpc"]
 out, rq = probe(legacy("free"))
-ok("free: rc 0, TF_VAR_saas_zone_plan=free, one zone GET", "rc=0 plan=free" in out and rq == ["GET /zones/" + Z], (out, rq))
+ok("free: rc 0, TF_VAR_saas_zone_plan=free, one zone GET", "rc=0 plan=free" in out and rq == ["GET /zones/" + Z, "GET /zones/" + Z + "/custom_hostnames?per_page=1"], (out, rq))
 ok("free: the notice says the tier and names every skipped or changed rule, one line each", "WAF plan tier: free" in out and all(x in out for x in SKIPS) and out.count("  skipped:") == 2, out)
 for lid in ("pro", "business", "enterprise"):
     out, rq = probe(legacy(lid))
@@ -171,8 +181,8 @@ for label, plan in [("lite", legacy("lite")), ("no plan", MISSING)]:
        rc == 2 and rq == ["GET /zones/" + Z] and tf == [] and "REFUSED" in out and "Nothing was changed" in out, (rc, rq, tf, out))
 rc, out, rq, tf = run_up(legacy("free"))
 # the next gate (the engine build check, BUILD=0 offline) stops the run, as in saas-belongs-test.py: the notice is printed before it
-ok("up.sh on a Free zone prints the tier and the skipped rules, one zone GET, and is not refused on the plan (control for the two refusals above)",
-   rq == ["GET /zones/" + Z] and "WAF plan tier: free" in out and out.count("  skipped:") == 2 and "plan legacy_id" not in out, (rc, rq, tf, out))
+ok("up.sh on a Free zone prints the tier and the skipped rules, the zone GET and the SaaS read, and is not refused on the plan (control for the two refusals above)",
+   rq == ["GET /zones/" + Z, "GET /zones/" + Z + "/custom_hostnames?per_page=1"] and "WAF plan tier: free" in out and out.count("  skipped:") == 2 and "plan legacy_id" not in out, (rc, rq, tf, out))
 
 # ---- 3. real terraform
 print("== 3. terraform plans by tier")
