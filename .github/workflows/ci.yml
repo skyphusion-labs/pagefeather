@@ -1022,6 +1022,7 @@ jobs:
           python3 -I deploy/wfp/tests/no-skyphusion-defaults-test.py
           python3 -I deploy/wfp/tests/saas-zone-test.py
           python3 -I deploy/wfp/tests/saas-order-test.py
+          python3 -I deploy/wfp/tests/shared-apply-arms-test.py
           python3 -I deploy/wfp/tests/obs-settings-test.py
           python3 -I deploy/wfp/tests/obs-record-test.py
           bash deploy/wfp/tests/unknown-setting-test.sh
