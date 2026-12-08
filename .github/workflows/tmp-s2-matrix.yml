@@ -1,0 +1,32 @@
+name: tmp-s2-matrix
+# THROWAWAY (pagefeather#1880 investigation): never merged. 8 copies of the s2 behaviour suite on ubuntu-latest.
+on:
+  pull_request:
+    paths: [".github/workflows/tmp-s2-matrix.yml"]
+permissions:
+  contents: read
+jobs:
+  s2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+      - name: s2 behaviour test, same call as box-test (own session, stdout and stderr apart)
+        run: |
+          nproc
+          python3 -I - <<'PY'
+          import os, subprocess, sys
+          p = subprocess.run(["bash", "tests/plugins/pc1202-s2/s2-behaviour-test.sh"], capture_output=True, text=True, start_new_session=True)
+          so, se = p.stdout, p.stderr
+          print("exit", p.returncode, "ok lines", sum(1 for l in so.splitlines() if l.lstrip().startswith("ok ")), "failing-check line", "0 failing check(s)" in so)
+          src = open("deploy/box/tests/box-test.py").read()
+          i = src.index("def s2_reason"); j = src.index('if not os.environ.get("BOX_NO_MUTANTS"):\n    s2t')
+          ns = {"os": os}; exec(src[i:j], ns)
+          if p.returncode != 0 or "0 failing check(s)" not in so:
+              print(ns["s2_reason"](p.returncode, so, se, cap=60000))
+              sys.exit(1)
+          PY
