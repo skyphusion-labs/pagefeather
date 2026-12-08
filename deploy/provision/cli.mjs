@@ -24,7 +24,7 @@ import { provisionSite, removeNamespaceSite, updateNamespaceSite } from './provi
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
-import { updateSite, readSite } from './registry.mjs';
+import { updateSite, readSite, listSites } from './registry.mjs';
 import { sqlModeOk, sqlModeRefusal, providerCaps, resolveProvider, PROVIDER_NAMES } from './provider-caps.mjs';
 import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.mjs';
 import { placementFromHost } from '../onboard/derive.mjs';
@@ -496,13 +496,25 @@ export async function hostnameCommand(ctx, parsed, env, { out = console.log, err
 // presence nor absence. Existence is judged from the strongly consistent script API instead, and the entry is
 // read again, bounded, before the removal is called failed. PF_KV_WAIT_MS is the pause between tries (default 5000).
 const kvPause = (env) => new Promise((r) => setTimeout(r, Number(env.PF_KV_WAIT_MS === undefined ? 5000 : env.PF_KV_WAIT_MS)));
-// Still there after the delete? Read until it reads absent, at most 18 times (about 90 s).
-async function entryStillThere(ctx, env, { kvId, hostname }) {
+// Still there after the delete? (#1806, TM-FR1208-ERNST 22.) Absence is judged from TWO reads that must agree in the same
+// round: the value GET (answers 404) AND the key list (does not name the key). The site code is judged by the script API
+// (a 404, or the 200 with script: null that a deleted name answers, is absent). A read that fails is "unknown", never gone.
+// Read at most 18 rounds (about 90 s). Returns what is not yet gone, [] when everything reads gone.
+async function stillThere(ctx, env, { kvId, hostname, script, ns }) {
+  let left = [];
   for (let i = 0; i < 18; i++) {
-    if (!await readSite(ctx, { kvId, hostname })) return false;
+    left = [];
+    try {
+      const value = await readSite(ctx, { kvId, hostname });
+      const listed = (await listSites(ctx, { kvId, prefix: hostname })).includes(hostname);
+      if (value || listed) left.push('the registry entry is still present');
+    } catch { left.push('the registry entry could not be read'); }
+    try { if (await scriptExists(ctx, { name: script, ns })) left.push(`the site code ${script} is still present`); }
+    catch { left.push(`the site code ${script} could not be read`); }
+    if (!left.length) return left;
     await kvPause(env);
   }
-  return true;
+  return left;
 }
 
 // site remove <name> [--delete-data] [--no-entry] (#782): a SaaS-zone site, through the one removal
@@ -545,10 +557,9 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
     throw new Error(`site remove: stopped before deleting data. Kept: ${what}. Nothing was deleted. Rerun with --delete-data to remove the site and its data.`);
   }
   const script = (entry && typeof entry.script === 'string') ? entry.script : `site-${parsed.name}`;
-  const still = [];
-  if (await entryStillThere(ctx, env, { kvId, hostname })) still.push('the registry entry');
-  if (await scriptExists(ctx, { name: script, ns })) still.push(`the site code ${script}`);
-  if (still.length) throw new Error(`site remove: ${still.join(' and ')} is still present after its delete; rerun site remove ${parsed.name} --delete-data`);
+  const still = await stillThere(ctx, env, { kvId, hostname, script, ns });
+  // Every delete was sent. A rerun of --delete-data is not the way on: if the name was added again meanwhile, it deletes the new site.
+  if (still.length) throw new Error(`site remove ${parsed.name}: not yet gone, read again. After about 90 s: ${still.join('; ')}. Every delete was sent; Cloudflare KV can take a minute or more to show it. Read the key and the script list again in a minute; do not rerun --delete-data.`);
   out('  checked: the registry entry and the site code are gone');
   if ((r.leftBehind || []).length) {
     for (const x of r.leftBehind) out(`  LEFT BEHIND: ${x.part} (${x.what}): ${x.why}`);
