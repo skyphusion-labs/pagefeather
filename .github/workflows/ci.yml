@@ -192,10 +192,9 @@ jobs:
         run: for f in spikes/b2-wordpress/php/*.php spikes/b2-wordpress/tests/*.php deploy/import/*.php; do php -l "$f"; done
       - name: JS syntax
         # The Workers are ES modules but package.json says commonjs, so check them as .mjs.
-        run: |
-          for f in spikes/b1-boot/index.js spikes/b2-wordpress/index.js spikes/b2-wordpress/sql-import.js spikes/c1-woo-container/worker.js spikes/c1-woo-container/warm.js; do cp "$f" "$RUNNER_TEMP/check.mjs" && node --check "$RUNNER_TEMP/check.mjs"; done
+        run: bash tests/ci/js-syntax.sh
       - name: Shell syntax
-        run: for f in $(git ls-files '*.sh'); do bash -n "$f"; done
+        run: bash tests/ci/shell-syntax.sh
       - name: No process substitution in the macOS-run scripts (macOS /bin/bash 3.2 leaks one fd each)
         run: |
           set -u
@@ -1114,7 +1113,7 @@ jobs:
         # text file that holds an em dash and pass on a binary file with those bytes.
         run: |
           tests/ci/no-em-en-dash-test.sh
-          if git grep -nIP '\x{2014}|\x{2013}' -- . ':!**/package-lock.json'; then echo 'em or en dash found'; exit 1; fi
+          tests/ci/no-em-en-dash.sh
       - name: Docs links resolve (#1305, #1377)
         # tests/ci/doc_links.py: a relative Markdown link to a missing file, a stub ("This page
         # moved to") with no link to a file that exists, a docs/<name>.md path string that
@@ -1131,8 +1130,13 @@ jobs:
           python3 -I tests/ci/readme_conformance_test.py
           python3 -I tests/ci/readme_conformance.py --check README.md docs/results.md
       - name: Secret scan
+        run: bash tests/ci/secret-scan.sh
+      - name: deploy/tests/precheck.sh lists only checks that are ci steps (#1845)
+        # precheck.sh is the one local command that runs main's fast checks before a push. Each check it lists names a ci step
+        # and a script that step runs. The test plants a renamed step and a dropped script and demands a failure.
         run: |
-          if git grep -nE 'AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|xox[bap]-[A-Za-z0-9-]{10,}'; then echo 'possible secret'; exit 1; fi
+          python3 -I tests/ci/precheck_wired_test.py
+          python3 -I tests/ci/precheck_wired.py
       # Node 24 runs the JSPI loader (Node 22 cannot). The Python floor at the
       # end of this job does not use Node.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
