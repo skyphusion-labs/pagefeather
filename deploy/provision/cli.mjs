@@ -737,6 +737,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
       else { dnsTimedOut = true; err(`dns: ${cfg.hostname} did not resolve on a public resolver within ${dnsWaitS}s. The install is tried anyway.`); }
     };
   }
+  cfg.installLog = err; // #1815: one line per install try (status and a fixed reason only)
   const token = cfg.secrets && cfg.secrets.SPIKE_TOKEN;
   // Before anything is made: a token file that cannot be made stops here.
   const absTokenFile = parsed.tokenFile ? resolve(parsed.tokenFile) : undefined;
