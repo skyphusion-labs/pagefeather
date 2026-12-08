@@ -68,7 +68,14 @@ mutate "a timeout passes" '"$ORIGIN$2") || code=000
   else' '"$ORIGIN$2") || code=200
   else'
 mutate "a guest request carries the token" 'code=$(curl -q -s -m "$T"' 'code=$(printf '"'"'header = "x-spike-token: %s"\n'"'"' "$TOK" | curl -q -s -K - -m "$T"'
-mutate "any second guest answer passes (no HIT needed)" 'HIT) pass "guest GET' '*) pass "guest GET'
+mutate "any second guest answer passes (no HIT needed)" 'HIT|UPDATING|STALE|REVALIDATED)' '*)'
+mutate "UPDATING is not a pass" 'HIT|UPDATING|STALE|REVALIDATED)' 'HIT|STALE|REVALIDATED)'
+mutate "a MISS is not read again" 'MISS|EXPIRED) ;; *) break ;; esac' '*) break ;; esac'
+mutate "EXPIRED is not read again" 'MISS|EXPIRED) ;; *) break ;; esac' 'MISS) ;; *) break ;; esac'
+mutate "BYPASS is read again" 'MISS|EXPIRED) ;; *) break ;; esac' 'BYPASS|MISS|EXPIRED) ;; *) break ;; esac'
+mutate "the re-read has no cap" '[ "$waited" -lt "$HIT_WAIT" ] || break' 'true'
+mutate "a wait of 0 still waits" '[ "$waited" -lt "$HIT_WAIT" ] || break' '[ "$waited" -le "$HIT_WAIT" ] || break'
+mutate "a step of 0 is accepted" '""|*[!0-9]*|0|0[0-9]*) echo "check: SITE_CHECK_HIT_STEP_S' '""|*[!0-9]*) echo "check: SITE_CHECK_HIT_STEP_S'
 mutate "table true, complete false passes" 'TF?) fail' 'TF?) warn'
 mutate "no table passes without the fail-safe header" 'else fail "/_ocversions: $vsrc and the table is incomplete (table false)' 'else warn "/_ocversions: $vsrc and the table is incomplete (table false)'
 # pagefeather#1840: no default; the site's own setting; an unreadable setting is "could not check", never a pass

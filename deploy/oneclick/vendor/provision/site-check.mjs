@@ -5,7 +5,7 @@
 //      the permalink mode the Store API shows (pagefeather#1799), the same rule as site-check.sh: path form (pretty) is /shop/ and the
 //      product path; query form (plain) is /?post_type=product and /?product=<slug>. The only query form requested is exactly
 //      /?product=<slug>, slug a-z0-9- (200 characters at most); any other query is a WARN and is never requested.
-//   2. guest GET of each, twice: the second must answer cf-cache-status HIT.
+//   2. guest GET of each, twice: the second must answer cf-cache-status HIT (UPDATING, STALE, REVALIDATED also pass). A MISS or EXPIRED is read again until HIT or hitWaitMs (30 s; 0 = no wait), pagefeather#1960.
 //   3. approach A: /_ocversions. OBJECT_CACHE_VERSIONS on and the table not complete is red. No table, with the Worker
 //      answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN. Table true with a missing trigger is red always.
 // The token lives in memory and goes only in the x-spike-token header of an operator request. It is never in the result,
@@ -47,7 +47,7 @@ const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is p
 
 export async function checkSite({
   origin, token, kind = 'a', woo, versionsOn = true, fetchImpl = fetch,
-  timeoutMs = 60000, settleMs = 2000, waitMs = 0, retryMs = 3000, withholdFirstFailure = false,
+  timeoutMs = 60000, settleMs = 2000, hitWaitMs = 30000, hitStepMs = 3000, waitMs = 0, retryMs = 3000, withholdFirstFailure = false,
   noSiteWaitMs = 0, stopOnSameAccountRefusal = false, log = () => {},
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
@@ -60,9 +60,11 @@ export async function checkSite({
   if (kind !== 'a' && kind !== 'b-dosql') throw new Error('checkSite: kind is a or b-dosql');
   // A wait that is not a finite number of milliseconds, 0 or more, would make the wait loop below never end (NaN never compares
   // as past the bound). Refuse it, with no clamp, so a bad setting is seen at once.
-  for (const [n, v] of [['waitMs', waitMs], ['noSiteWaitMs', noSiteWaitMs], ['retryMs', retryMs]]) {
+  for (const [n, v] of [['waitMs', waitMs], ['noSiteWaitMs', noSiteWaitMs], ['retryMs', retryMs], ['hitWaitMs', hitWaitMs]]) {
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`checkSite: ${n} is a finite number of milliseconds, 0 or more`);
   }
+  // hitStepMs is the pause between re-reads of a guest page: 1 or more, or the re-read loop would never advance.
+  if (typeof hitStepMs !== 'number' || !Number.isFinite(hitStepMs) || hitStepMs < 1) throw new Error('checkSite: hitStepMs is a finite number of milliseconds, 1 or more');
 
   // One request. Never follows a redirect. A transport failure or a timeout is status 0.
   const get = async (mode, path) => {
@@ -184,10 +186,25 @@ export async function checkSite({
     const r1 = await get('guest', p);
     if (r1.status !== 200) { notOk(`guest GET ${p} (first)`, r1); continue; }
     if (settleMs > 0) await sleep(settleMs);
-    const r2 = await get('guest', p);
+    let r2 = await get('guest', p);
     if (r2.status !== 200) { notOk(`guest GET ${p} (second)`, r2); continue; }
+    // pagefeather#1960: a MISS or EXPIRED second answer is read again until HIT or the cap (hitWaitMs; 0 turns it off), then the
+    // last answer is judged. BYPASS, DYNAMIC, an absent header or a non-200 fail at once, with no wait.
+    let waitedMs = 0;
+    let bad = false;
+    for (;;) {
+      const s2 = (r2.h.get('cf-cache-status') || '').toUpperCase();
+      if ((s2 !== 'MISS' && s2 !== 'EXPIRED') || waitedMs >= hitWaitMs) break;
+      const step = Math.min(hitStepMs, hitWaitMs - waitedMs);
+      await sleep(step); waitedMs += step;
+      r2 = await get('guest', p);
+      if (r2.status !== 200) { notOk(`guest GET ${p} (second, read again after ${Math.round(waitedMs / 1000)} s)`, r2); bad = true; break; }
+    }
+    if (bad) continue;
     const st = r2.h.get('cf-cache-status');
-    if (st && st.toUpperCase() === 'HIT') add('PASS', `guest GET ${p}: second answer cf-cache-status HIT`);
+    const up = (st || '').toUpperCase();
+    // HIT, UPDATING, STALE and REVALIDATED are served from the edge cache (a page past its TTL answers UPDATING while it renews).
+    if (up === 'HIT' || up === 'UPDATING' || up === 'STALE' || up === 'REVALIDATED') add('PASS', `guest GET ${p}: second answer cf-cache-status ${up}${up === 'HIT' ? '' : ' (served from the edge cache)'}${waitedMs ? ` after ${Math.round(waitedMs / 1000)} s` : ''}`);
     else fail(`guest GET ${p}: second answer is not a HIT (cf-cache-status [${san(st || 'absent')}], cache-control [${san(r2.h.get('cache-control') || 'absent')}]); the page is not edge-cached. Read x-d1-failures as the operator for the cause`);
   }
 
@@ -223,11 +240,11 @@ export function checkReply(r) {
 }
 
 // Run the check for a Worker door. hostname is the site's host (no scheme); kind is the provisioning kind (a or wp).
-export async function postInstallCheck({ hostname, token, kind, woo, versionsOn = true, fetchImpl, timeoutMs = 15000, waitMs = 30000, retryMs = 3000, settleMs = 2000, noSiteWaitMs = 75000, log = (m) => console.log(m), sleep }) {
+export async function postInstallCheck({ hostname, token, kind, woo, versionsOn = true, fetchImpl, timeoutMs = 15000, waitMs = 30000, retryMs = 3000, settleMs = 2000, hitWaitMs = 30000, hitStepMs = 3000, noSiteWaitMs = 75000, log = (m) => console.log(m), sleep }) {
   try {
     const r = await checkSite({
       origin: `https://${hostname}`, token, kind: kind === 'a' ? 'a' : 'b-dosql', woo, versionsOn,
-      timeoutMs, waitMs, retryMs, settleMs, noSiteWaitMs, log, stopOnSameAccountRefusal: true, withholdFirstFailure: true, ...(fetchImpl ? { fetchImpl } : {}),
+      timeoutMs, waitMs, retryMs, settleMs, hitWaitMs, hitStepMs, noSiteWaitMs, log, stopOnSameAccountRefusal: true, withholdFirstFailure: true, ...(fetchImpl ? { fetchImpl } : {}),
       ...(sleep ? { sleep } : {}),
     });
     return checkReply(r);

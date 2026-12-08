@@ -48,7 +48,10 @@ function world(scn, perma = '', plain = false) {
       if (scn === 'notable_hdr') hdr['x-oc-versions'] = 'no-table';
       return j('<html>', 200, hdr);
     }
-    const st = scn === 'ctl' ? 'BYPASS\u001b[1;31m' : scn === 'bypass2' ? 'BYPASS' : n >= 2 ? 'HIT' : 'MISS';
+    // pagefeather#1960 worlds: the answer by read number n of one guest path (the first read is n 1).
+    const st = scn === 'ctl' ? 'BYPASS\u001b[1;31m' : scn === 'bypass2' ? 'BYPASS' : scn === 'dynamic' ? 'DYNAMIC'
+      : scn === 'miss3' ? (n >= 3 ? 'HIT' : 'MISS') : scn === 'expired3' ? (n >= 3 ? 'HIT' : 'expired') : scn === 'missforever' ? 'MISS'
+      : scn === 'missupd' ? (n >= 3 ? 'UPDATING' : 'MISS') : /^(UPDATING|STALE|REVALIDATED)$/i.test(scn) ? scn : n >= 2 ? 'HIT' : 'MISS';
     return j('<html>', 200, { 'cf-cache-status': st, 'cache-control': scn === 'ctl' ? 'private\u001b[2Jx' : 'private, no-store' });
   };
   return { reqs, fetchImpl };
@@ -84,6 +87,33 @@ ok('failures2 under CI: withheld, no SQL in the report', x.text.includes('withhe
 
 x = await run('bypass2'); rules('bypass2', x);
 ok('bypass2: red, names the status', !x.r.ok && x.text.includes('cf-cache-status [BYPASS]'));
+
+// pagefeather#1960: MISS or EXPIRED on the second read is read again until HIT or the cap; UPDATING, STALE, REVALIDATED pass at once.
+const slept = [];
+const hit = { sleep: async (ms) => { if (slept.push(ms) > 200) throw new Error("the re-read loop never ended"); }, hitWaitMs: 30000, hitStepMs: 3000 };
+const rootReads = (w) => w.reqs.filter((q) => !q.op && q.url === 'https://shop.example/').length;
+slept.length = 0; x = await run('miss3', hit); rules('miss3', x);
+ok('hitwait MISS, MISS, HIT: ok, three reads of /, the PASS says how long', x.r.ok === true && rootReads(x.w) === 3 && x.text.includes('guest GET /: second answer cf-cache-status HIT after 3 s') && slept.length === 3);
+x = await run('expired3', hit);
+ok('hitwait EXPIRED (any case) then HIT: ok', x.r.ok === true);
+slept.length = 0; x = await run('missforever', { ...hit, hitWaitMs: 9000 }); rules('missforever', x);
+ok('hitwait MISS through the cap: red with the old text, five reads of /', !x.r.ok && x.text.includes('second answer is not a HIT (cf-cache-status [MISS]') && rootReads(x.w) === 5);
+slept.length = 0; x = await run('bypass2', hit);
+ok('hitwait BYPASS: red at once, two reads of /, no wait', !x.r.ok && rootReads(x.w) === 2 && slept.length === 0);
+slept.length = 0; x = await run('dynamic', hit);
+ok('hitwait DYNAMIC: red at once, two reads of /, no wait', !x.r.ok && rootReads(x.w) === 2 && slept.length === 0);
+slept.length = 0; x = await run('missforever', { ...hit, hitWaitMs: 0 });
+ok('hitwait 0: the old one-read behaviour, red, two reads of /, no wait', !x.r.ok && rootReads(x.w) === 2 && slept.length === 0);
+for (const st of ['UPDATING', 'STALE', 'REVALIDATED', 'updating']) {
+  slept.length = 0; x = await run(st, hit);
+  ok(`${st} on the second answer: ok, two reads of /, no wait, the PASS names the status`, x.r.ok === true && rootReads(x.w) === 2 && slept.length === 0 && x.text.includes(`cf-cache-status ${st.toUpperCase()} (served from the edge cache)`));
+}
+slept.length = 0; x = await run('missupd', hit);
+ok('hitwait MISS then UPDATING: ok, three reads, the PASS names UPDATING and the wait', x.r.ok === true && rootReads(x.w) === 3 && x.text.includes('cf-cache-status UPDATING (served from the edge cache) after 3 s'));
+for (const [name, extra] of [['hitWaitMs NaN', { hitWaitMs: NaN }], ['hitWaitMs negative', { hitWaitMs: -1 }], ['hitStepMs 0', { hitStepMs: 0 }], ['hitStepMs NaN', { hitStepMs: NaN }]]) {
+  let m = 'returned'; try { await run('good', extra); } catch (e) { m = /finite number of milliseconds/.test(e.message) ? 'refused' : e.message; }
+  ok(`hitwait ${name}: checkSite refuses (throws), the re-read loop never runs`, m === 'refused');
+}
 
 x = await run('notable'); rules('notable', x);
 ok('notable: red (versions on, no table, no fail-safe header)', !x.r.ok);

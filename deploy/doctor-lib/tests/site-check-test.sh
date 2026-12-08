@@ -83,7 +83,7 @@ x-oc-versions: no-table" ;;
         ctlredirect) [ "$path" = / ] && { code=301; hdrs="location: https://oth${ESC}[2Jer.example/shop"; } ;;
       esac
     else
-      st=MISS; [ "$n" -ge 2 ] && st=HIT
+      st=${FAKE_PRE:-MISS}; [ "$n" -ge "${FAKE_HIT_AT:-2}" ] && st=${FAKE_POST:-HIT}
       [ "$FAKE_SCN" = bypass2 ] && st=BYPASS
       [ "$FAKE_SCN" = ctl ] && st="BYPASS$ESC[1;31m"
       hdrs="cf-cache-status: $st
@@ -109,7 +109,14 @@ printf '%s\n' "$*" >> "$FAKE_DIR/python.args"
 env >> "$FAKE_DIR/python.env"
 exec "$REAL_PY" "$@"
 FAKE
-chmod 755 "$T/bin/curl" "$T/bin/python3"
+cat > "$T/bin/sleep" << 'FAKE'
+#!/bin/bash
+# fake sleep: logs the call, waits no time (a wait costs no real seconds here)
+printf '%s\n' "$*" >> "${FAKE_DIR:-/dev/null}/sleep.log"
+# a re-read loop with no end (a mutant with no cap) must die, not hang the run: stop the check after 100 waits
+[ "$(wc -l < "${FAKE_DIR:-/dev/null}/sleep.log")" -le 100 ] || kill "$PPID"
+FAKE
+chmod 755 "$T/bin/curl" "$T/bin/python3" "$T/bin/sleep"
 
 TOK="tok1723test${RANDOM}${RANDOM}"
 # run <scenario> [env assignments...]: stdout+stderr in $T/out, exit code in $rc, logs fresh.
@@ -145,6 +152,34 @@ check "good: exit 0" "$rc" 0
 check "good: names a pass" "$(has x 'site check: passed' "$T/out.good")" yes
 check "good: the product page came from the Store API, as a path on the named origin" "$(has x 'guest GET /product/hoodie/: second answer cf-cache-status HIT' "$T/out.good")" yes
 check "good: a guest page was fetched twice (first, then the second)" "$(grep -c '^guest /shop/$' "$T/fake.good/curl.reqs")" 2
+
+# pagefeather#1960: a MISS or EXPIRED second answer is re-read until HIT or the cap (SITE_CHECK_HIT_WAIT_S, step SITE_CHECK_HIT_STEP_S).
+# UPDATING, STALE and REVALIDATED are served from the edge cache: a pass, no re-read (PAGE_CACHE_TTL 120 s, the measured cause).
+reads() { grep -c '^guest /$' "$T/fake.$1/curl.reqs"; }
+W30="SITE_CHECK_HIT_WAIT_S=30 SITE_CHECK_HIT_STEP_S=3"
+run good FAKE_HIT_AT=3 $W30; rules good
+check "hitwait MISS, MISS, HIT: exit 0, three guest reads of /, the PASS says how long" "$rc/$(reads good)/$(has x 'guest GET /: second answer cf-cache-status HIT after 3 s' "$T/out.good")" "0/3/yes"
+run good FAKE_PRE=expired FAKE_HIT_AT=3 $W30
+check "hitwait EXPIRED (lower case), then HIT: exit 0" "$rc" 0
+run good FAKE_HIT_AT=999 SITE_CHECK_HIT_WAIT_S=9 SITE_CHECK_HIT_STEP_S=3; rules good
+check "hitwait MISS through the cap: red with the old text, 5 reads of /" "$rc/$(has x 'second answer is not a HIT (cf-cache-status [MISS]' "$T/out.good")/$(reads good)" "1/yes/5"
+run bypass2 $W30; rules bypass2
+check "hitwait BYPASS: red at once, exactly two reads of /, no wait" "$rc/$(reads bypass2)/$(cat "$T/fake.bypass2/sleep.log" 2>/dev/null | wc -l | tr -d ' ')" "1/2/0"
+run good FAKE_PRE=DYNAMIC FAKE_POST=DYNAMIC $W30
+check "hitwait DYNAMIC: red at once, two reads of /" "$rc/$(reads good)" "1/2"
+run good FAKE_PRE=- FAKE_POST=- $W30
+check "hitwait a status the check does not know: red at once, two reads of /" "$rc/$(reads good)" "1/2"
+run good FAKE_HIT_AT=3 SITE_CHECK_HIT_WAIT_S=0
+check "hitwait 0: the old one-read behaviour, red on the MISS, two reads of /" "$rc/$(reads good)" "1/2"
+for st in UPDATING STALE REVALIDATED updating; do
+  run good FAKE_PRE=$st FAKE_HIT_AT=999 $W30
+  check "$st on the second answer: exit 0, two reads of /, the PASS names the status" "$rc/$(reads good)/$(has x "second answer cf-cache-status $(printf %s $st | tr a-z A-Z) (served from the edge cache)" "$T/out.good")" "0/2/yes"
+done
+run good FAKE_PRE=MISS FAKE_HIT_AT=3 FAKE_POST=UPDATING $W30
+check "hitwait MISS, then UPDATING: exit 0, three reads, the PASS names UPDATING and the wait" "$rc/$(reads good)/$(has x 'cf-cache-status UPDATING (served from the edge cache) after 3 s' "$T/out.good")" "0/3/yes"
+for bad in SITE_CHECK_HIT_WAIT_S=x SITE_CHECK_HIT_WAIT_S=-1 SITE_CHECK_HIT_STEP_S=0 SITE_CHECK_HIT_STEP_S=a; do
+  run good "$bad"; check "[$bad] is refused (exit 2)" "$rc" 2
+done
 
 run failures2; rules failures2
 check "failures2: red" "$rc" 1

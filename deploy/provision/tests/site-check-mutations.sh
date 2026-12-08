@@ -32,7 +32,14 @@ mutate "a guest request carries the token" "headers: mode === 'op' ? {" "headers
 mutate "failures other than 0 pass" "if (f !== '0') {" "if (f === 'never') {"
 mutate "a missing x-d1-failures header passes" "const f = r.h.get('x-d1-failures');" "const f = r.h.get('x-d1-failures') ?? '0';"
 mutate "a non-200 operator answer passes" 'if (r.status !== 200) { notOk(`operator GET ${p}`, r); continue; }' 'if (false) { notOk(`operator GET ${p}`, r); continue; }'
-mutate "any second guest answer passes" "if (st && st.toUpperCase() === 'HIT')" 'if (true)'
+mutate "any second guest answer passes" "if (up === 'HIT' || up === 'UPDATING'" "if (true || up === 'UPDATING'"
+mutate "UPDATING is not a pass" "|| up === 'UPDATING' ||" "|| up === 'NEVER' ||"
+mutate "a MISS is not read again" "(s2 !== 'MISS' && s2 !== 'EXPIRED')" "(true)"
+mutate "BYPASS is read again" "(s2 !== 'MISS' && s2 !== 'EXPIRED')" "(s2 === 'HIT')"
+mutate "the re-read has no cap" "|| waitedMs >= hitWaitMs) break;" "|| false) break;"
+mutate "EXPIRED is not read again" "&& s2 !== 'EXPIRED')" ")"
+mutate "a wait of 0 still waits" "waitedMs >= hitWaitMs) break;" "waitedMs > hitWaitMs) break;"
+mutate "a step of 0 is accepted" "|| hitStepMs < 1) throw" "|| hitStepMs < 0) throw"
 mutate "table true, complete false passes" "else if (d.table) fail('/_ocversions: table true" "else if (d.table) add('WARN', '/_ocversions: table true"
 mutate "no table passes without the fail-safe header" "else fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete" "else add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete"
 mutate "the first failure is not cut" 'clean.slice(0, 120)' 'clean'
