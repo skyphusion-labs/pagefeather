@@ -176,6 +176,17 @@ KIND=a PLACEMENT=aws:us-east-1 MYSQL_HOST=us-east.connect.psdb.cloud MYSQL_DATAB
 
 `down.sh` removes every site that `site list` shows. It removes the purge budget only when nothing still binds it (below).
 
+#### `site remove` and the PlanetScale database (#1749)
+
+`site remove` of a kind a site can DELETE the PlanetScale database that `deploy/onboard` made for it. A database that is kept keeps billing, so the remove says so and prints the exact `pscale database delete <database> --org <org>` command. The rules, each one a refusal to delete:
+
+- The site must have a record, written at `site add` from the `onboard --out` file (`PS_ORG`, `PS_DATABASE`, `MADE_BY=onboard`) into its bucket (`_build/planetscale.json`). A site with no record (made before this change, or on a database you brought with `HYPERDRIVE_ID`) never has its database deleted.
+- The live Hyperdrive config is read BEFORE it is deleted: a MySQL config on a host ending `.connect.psdb.cloud`, on the recorded database, whose login is in that database's password list in the recorded organization. No other Hyperdrive config of the account may use the same host and database (one database can serve several sites). A config or list that cannot be read stops the remove, before anything else is removed; a rerun asks again.
+- You confirm by name: type the database name on the terminal (read from `/dev/tty`, never from stdin), or set `DELETE_DATABASE=<the exact database name>`. With no terminal and no variable, or a wrong name, the database is kept.
+- The delete runs only in `site remove`, after the user Worker is gone and before the Hyperdrive config and the workspace. `site.sh down`, `down.sh`, `isolation.sh` and the refused-add clean up (exit 42) never delete a database.
+- Read-back: `pscale api organizations/<org>/databases/<database>` must answer 200 before the delete and 404 after. Anything else is "could not check": non-zero exit and the billing warning.
+- `PLANETSCALE_SERVICE_TOKEN` and `PLANETSCALE_SERVICE_TOKEN_ID` are taken out of the environment at the start of `site` and reach only the `pscale` calls. A service token with `delete_databases` covers every database of the organization: use `pscale auth login`, or a separate token for the remove.
+
 ### The account's purge budget: pf-purge-budget (#699)
 
 Workers Cache purges have Free limits per ACCOUNT: 5 a minute and a bucket of 25. Past that, Cloudflare refuses a purge (code 1134). Every site on the account shares that one bucket, across every namespace and every `deploy.sh` site. A Worker can purge only its own cache, so purges cannot be merged. They can only be scheduled.

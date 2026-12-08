@@ -227,7 +227,7 @@ hd_delete() {
 # password). The config must be MySQL with query caching off. Without either input: nothing, the old MYSQL_* path.
 a_adopt_resolve() {
   local lines k v out code parsed f_mode="" f_prov="" f_place="" have_mode=0 have_prov=0 cname="" owner trc
-  ADOPT_HD_ID=""
+  ADOPT_HD_ID=""; ADOPT_PS_ORG=""; ADOPT_PS_DB=""
   [ -n "${ONBOARD_ENV:-}" ] || [ -n "${HYPERDRIVE_ID:-}" ] || return 0
   # The login is not needed and not wanted in any child (every call below, the build, wrangler, Terraform): it goes
   # out of this run first, before the first request.
@@ -239,6 +239,8 @@ a_adopt_resolve() {
       SQL_MODE) f_mode=$v; have_mode=1 ;;
       PROVIDER) f_prov=$v; have_prov=1 ;;
       PLACEMENT) f_place=$v ;;
+      PS_ORG) ADOPT_PS_ORG=$v ;;      # #1749: the database onboard made (adopt_env.py: all three or none)
+      PS_DATABASE) ADOPT_PS_DB=$v ;;
     esac
   done <<< "$lines"
   [[ "$ADOPT_HD_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "adopt: no valid HYPERDRIVE_ID" >&2; ADOPT_HD_ID=""; return 2; }

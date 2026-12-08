@@ -217,7 +217,7 @@ async function resolvePlanetscale(io) {
     throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
   }
   const origin = buildOrigin({ host, database: db, user, password, port: 3306 });
-  return { origin, host, database: db, user, note: `PlanetScale Vitess (${clusterSize}, ${region}), CF-billed; direct host. HYPERDRIVE_SQL_MODE required (Vitess strict). Vitess schema-propagation lag: install/activate may need a re-run.` };
+  return { origin, host, database: db, user, org, note: `PlanetScale Vitess (${clusterSize}, ${region}), CF-billed; direct host. HYPERDRIVE_SQL_MODE required (Vitess strict). Vitess schema-propagation lag: install/activate may need a re-run.` };
 }
 
 const RESOLVERS = { azure: resolveAzure, external: resolveExternal, planetscale: resolvePlanetscale };
@@ -325,10 +325,10 @@ export async function onboard(provider, io) {
   }
 
   const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : RESOLVERS[provider];
-  const { origin, host, database, user, note } = await resolver(io);
+  const { origin, host, database, user, note, org } = await resolver(io);
   const cfg = await createHyperdriveConfig(ctx, { name, origin });
   io.log(`hyperdrive: created config ${cfg.id} (caching disabled) for ${provider}`);
-  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), host, database, user, note, reused: false });
+  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), host, database, user, note, reused: false });
 }
 
 // Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE, PROVIDER, and PLACEMENT for planetscale) for Phase 2 (deploy/wfp
@@ -346,6 +346,7 @@ export async function outPathFree(out) {
   try { pst = await stat(dirname(out)); } catch { /* reported below */ }
   if (!pst || !pst.isDirectory()) throw new Error(`refusing to write ${out}: its directory does not exist; nothing was made`);
 }
+const PS_ID_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 export function contractFile(result) {
   const id = String(result.hyperdrive_id), mode = String(result.sql_mode), provider = String(result.provider);
   if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('refusing to write the contract file: HYPERDRIVE_ID is not a 32-hex id');
@@ -357,7 +358,14 @@ export function contractFile(result) {
     if (!PLACEMENT_RE.test(String(result.placement))) throw new Error('refusing to write the contract file: PLACEMENT is not host, smart, or <aws|gcp|azure>:<region>');
     placement = `PLACEMENT=${result.placement}\n`;
   }
-  return `HYPERDRIVE_ID=${id}\nSQL_MODE=${mode}\nPROVIDER=${provider}\n${placement}`;
+  // #1749: the PlanetScale organization and database this tool MADE, so a later `site remove` can offer to delete that
+  // database (and only that one): the record is a claim the remove proves again before any delete.
+  let made = '';
+  if (result.ps_org !== undefined || result.ps_database !== undefined) {
+    if (typeof result.ps_org !== 'string' || typeof result.ps_database !== 'string' || !PS_ID_RE.test(result.ps_org) || !PS_ID_RE.test(result.ps_database)) throw new Error('refusing to write the contract file: PS_ORG or PS_DATABASE is not a plain name');
+    made = `PS_ORG=${result.ps_org}\nPS_DATABASE=${result.ps_database}\nMADE_BY=onboard\n`;
+  }
+  return `HYPERDRIVE_ID=${id}\nSQL_MODE=${mode}\nPROVIDER=${provider}\n${placement}${made}`;
 }
 async function finish(io, result) {
   if (io.out) {
@@ -366,7 +374,7 @@ async function finish(io, result) {
     try { fh = await open(io.out, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, 0o600); }
     catch (e) { throw new Error(`refusing to write ${io.out}: it must not exist yet (${e.code || 'error'}); remove it or pick another path`); }
     try { await fh.chmod(0o600); await fh.writeFile(body); } finally { await fh.close(); }
-    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE, PROVIDER${result.placement !== undefined ? ', PLACEMENT' : ''}; no secret; delete it after site add)`);
+    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE, PROVIDER${result.placement !== undefined ? ', PLACEMENT' : ''}${result.ps_org !== undefined ? ', PS_ORG, PS_DATABASE, MADE_BY' : ''}; no secret; delete it after site add)`);
   }
   return result;
 }
