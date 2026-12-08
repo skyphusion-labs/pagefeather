@@ -65,7 +65,7 @@ test('index.js: one call, after the copy and the operator strip, before the only
 	const copy = src.indexOf('req.headers.forEach((v, k) => (headers[k] = v));');
 	const op = src.indexOf('stripOperatorHeaders(headers, spikeOk);');
 	const seal = src.indexOf('sealTokenHeaders(headers, spikeOk);');
-	const run = src.indexOf('await handler.request({ url: url.pathname + url.search');
+	const run = src.indexOf('await handler.request({ url: handoffUrl(');
 	assert.ok(copy > 0 && op > copy && seal > op && run > seal, 'order');
 	assert.equal(src.split('sealTokenHeaders(').length - 1, 1, 'one call');
 	assert.ok(src.includes("import { sealTokenHeaders } from './token-headers.mjs';"));

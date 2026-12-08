@@ -170,7 +170,7 @@ test('the mapper source does not log, and boot installs it once before the reque
 	const made = src.indexOf('const php = new PHP(id);');
 	const installed = src.indexOf('installPhpBasicAuth(php);');
 	const handlerAt = src.indexOf('const handler = new PHPRequestHandler({');
-	const requestAt = src.indexOf('await handler.request({ url: url.pathname + url.search');
+	const requestAt = src.indexOf('await handler.request({ url: handoffUrl(');
 	assert.ok(made > 0, 'runtime construction');
 	assert.ok(installed > made, 'install after the runtime exists');
 	assert.ok(handlerAt > installed, 'install before the request handler');

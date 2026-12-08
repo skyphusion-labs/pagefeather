@@ -16,7 +16,7 @@ test('x-pf-conformance-reset is removed before PHP runs unless the spike token i
 	assert.deepEqual(stripOperatorHeaders({ 'x-pf-conformance-reset': '1' }, true), { 'x-pf-conformance-reset': '1' }, 'kept with the token');
 	const strip = src.indexOf('stripOperatorHeaders(headers, spikeOk);');
 	const build = src.indexOf('req.headers.forEach((v, k) => (headers[k] = v));');
-	const run = src.indexOf('await handler.request({ url: url.pathname + url.search');
+	const run = src.indexOf('await handler.request({ url: handoffUrl(');
 	assert.ok(build > 0 && strip > build && run > strip, 'after the headers are copied, before PHP runs');
 	assert.equal((src.match(/await handler\.request\(/g) || []).length, 1, 'one way into PHP, so no path skips the strip');
 });
