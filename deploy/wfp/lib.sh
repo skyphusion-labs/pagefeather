@@ -918,12 +918,45 @@ ensure_search_index() { # ensure_search_index <site>
   [ "$st" = present ] || { echo "search index $n: not readable after the create ($st)" >&2; return 1; }
   echo "  search index $n made ($SEARCH_EMBED_PRESET)"
 }
+# What the site's RECORDED settings say about search (#1785): on, off, none (no record) or unreadable.
+search_recorded() { # search_recorded <site>
+  local f rc=0 b; f=$(mktemp) || { echo unreadable; return 0; }
+  b=$(media_bucket "$1")
+  python3 -I "$WFP/site_settings.py" get "$b" "$f" >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    3) echo none ;;
+    0) python3 -I -c 'import json, sys
+try: v = json.load(open(sys.argv[1]))["settings"].get("WP_VECTORIZE_SEARCH", "")
+except (ValueError, KeyError, AttributeError, OSError): print("unreadable"); sys.exit(0)
+if isinstance(v, dict): v = v.get("value", "") if v.get("set") is True else ""
+print("on" if isinstance(v, str) and v not in ("", "off") else "off")' "$f" ;;
+    *) echo unreadable ;;
+  esac
+  rm -f "$f"
+}
 # Remove the site's search index when it has one, whatever WP_VECTORIZE_SEARCH says now (a site
 # added with it on and removed with it off must not leave its index). Then it must read 404.
+# #1785: a token with no Vectorize Read answers the read with HTTP 403. That ONE answer goes on, and only when the
+# recorded settings show search off (or none is recorded and search is off now): the index is then NOT checked, which
+# is said, and SEARCH_UNCHECKED_FILE (when set) is marked so the caller never prints "every part is gone". When search
+# was on, it stops with LEFT BEHIND. Every other answer stops as before.
 remove_search_index() { # remove_search_index <site>
-  local n st; n=$(search_index "$1")
+  local n st rec; n=$(search_index "$1")
   st=$(search_index_state "$1")
-  case "$st" in gone) echo "  search index $n: none"; return 0 ;; present) ;; *) echo "search index $n: $st; stopping" >&2; return 1 ;; esac
+  case "$st" in
+    gone) echo "  search index $n: none"; return 0 ;;
+    present) ;;
+    "unknown 403")
+      rec=$(search_recorded "$1")
+      if [ "$rec" = off ] || { [ "$rec" = none ] && ! search_on; }; then
+        echo "  search index $n: could not check search: HTTP 403 (the token has no Vectorize Read); search is off by the recorded settings, so the remove goes on and the search index was NOT checked" >&2
+        echo unchecked > "${SEARCH_UNCHECKED_FILE:-/dev/null}"
+        return 0
+      fi
+      echo "LEFT BEHIND: search index $n: $st, so it could not be checked (the token has no Vectorize Read) and search was not recorded as off (recorded: $rec). Delete it with a token that has Vectorize Edit, then run site remove again." >&2
+      return 1 ;;
+    *) echo "search index $n: $st; stopping" >&2; return 1 ;;
+  esac
   api DELETE "/vectorize/v2/indexes/$n" > /dev/null || true
   st=$(search_index_state "$1")
   case "$st" in gone) echo "  search index $n is gone (404, or 410 vectorize.index.deleted)" ;; *) echo "  search index $n is NOT gone ($st): stopping" >&2; return 1 ;; esac
@@ -1572,18 +1605,20 @@ site_footprint() { # site_footprint <name>
     # cron-only copy wp-<site> (#533) carries its scheduled snapshot.
     if api GET "/workers/domains" | grep -q "\"$(site_key "$s")\""; then echo "domain yes"; else echo "domain no"; fi
     c=$(api_code GET "/workers/scripts/$(dispatcher_name "$s")")
-    case "$c" in 200) echo "cron yes" ;; 404) echo "cron no" ;; *) echo "cron unknown" ;; esac
+    case "$c" in 200) echo "cron yes" ;; 404) echo "cron no" ;; *) echo "cron unknown $c" ;; esac
   else
     c=$(api_code GET "/workers/scripts/$(dispatcher_name "$s")")
-    case "$c" in 200) echo "dispatcher yes" ;; 404) echo "dispatcher no" ;; *) echo "dispatcher unknown" ;; esac
+    case "$c" in 200) echo "dispatcher yes" ;; 404) echo "dispatcher no" ;; *) echo "dispatcher unknown $c" ;; esac
   fi
   echo "script $(ns_script_state "$(user_script "$s")")"
   c=$(api_code GET "/storage/kv/namespaces/$KV_ID/values/$(site_key "$s")")
-  case "$c" in 200) echo "entry yes" ;; 404) echo "entry no" ;; *) echo "entry unknown" ;; esac
+  case "$c" in 200) echo "entry yes" ;; 404) echo "entry no" ;; *) echo "entry unknown $c" ;; esac
   c=$(api_code GET "/r2/buckets/$(media_bucket "$s")")
-  case "$c" in 200) echo "bucket yes" ;; 404) echo "bucket no" ;; *) echo "bucket unknown" ;; esac
+  case "$c" in 200) echo "bucket yes" ;; 404) echo "bucket no" ;; *) echo "bucket unknown $c" ;; esac
   # The search index (#330): a part when WP_VECTORIZE_SEARCH is on, or whenever one exists.
-  case "$(search_index_state "$s")" in present) echo "search yes" ;; gone) ! search_on || echo "search no" ;; *) echo "search unknown" ;; esac
+  # #1785: an unreadable index carries its HTTP code ("search unknown 403"), as every unreadable part does.
+  c=$(search_index_state "$s")
+  case "$c" in present) echo "search yes" ;; gone) ! search_on || echo "search no" ;; *) echo "search unknown ${c#unknown }" ;; esac
   # #1319: kind a's Hyperdrive config and object cache namespace, by name: for a kind a add (SITE_KIND), a recorded
   # kind a site (site_vars, REC_KIND), and EVERY remove (FOOTPRINT_KIND_A=1, set by site remove): a kind a add that
   # failed before its workspace leaves a config holding one of the account's 25, and a remove must find it whatever

@@ -550,6 +550,29 @@ nows_remove_gate() {
   echo "site $s: no workspace; the site map entry $key names $(user_script "$s") and is ours: deleting it by name"
   [ "$(api_code DELETE "/storage/kv/namespaces/$KV_ID/values/$key")" = 200 ] || { echo "site $s: the site map entry delete was refused; nothing else was changed" >&2; return 1; }
 }
+# #1785 (TM-FR1208-ERNST 17): the one part that may go unchecked is the search index, with search off, on HTTP 403 only
+# (the start-here token has no Vectorize Read). search_downgrade <site> <footprint>: prints the footprint without that
+# line and says so on stderr. Every other unreadable part and every other code stays in the footprint.
+search_downgrade() {
+  if ! search_on && printf '%s\n' "$2" | grep -qx 'search unknown 403'; then
+    echo "site $1: could not check search: HTTP 403 (the token has no Vectorize Read); search is off, so this goes on" >&2
+    printf '%s\n' "$2" | grep -vx 'search unknown 403' || true
+  else
+    printf '%s\n' "$2"
+  fi
+}
+# unknown_parts <footprint>: one "could not check <part>: HTTP <code>" line for every part that read unknown.
+unknown_parts() {
+  printf '%s\n' "$1" | sed -n -e 's/^\([a-z]*\) unknown \([0-9][0-9]*\)$/could not check \1: HTTP \2/p' -e 's/^\([a-z]*\) unknown$/could not check \1: no readable answer/p'
+}
+# footprint_unreadable_refuse <site> <footprint>: when any part could not be read, say so (not "already exists") and exit 2.
+footprint_unreadable_refuse() {
+  local u; u=$(unknown_parts "$2")
+  [ -z "$u" ] && return 0
+  echo "site $1: not every part could be read, so nothing was changed:" >&2
+  printf '%s\n' "$u" | sed 's/^/  /' >&2
+  return 2
+}
 
 if [ "$cmd" = import ]; then import_one "$s"; exit $?; fi
 if [ "$cmd" = restore ]; then restore_one "$s" "${3:-}"; exit $?; fi
@@ -579,7 +602,8 @@ if [ "$cmd" = add ]; then
     [ -z "${SNAPSHOT_CRON:-}" ] || [ "$SNAPSHOT_CRON" = off ] || { echo "KIND=a has no scheduled snapshot (the data is the owner's MySQL): SNAPSHOT_CRON is refused" >&2; exit 2; }
   fi
   [ "$SITE_KIND" = a ] || provider_apply b-dosql || exit 2  # HYPERDRIVE_PROVIDER and HYPERDRIVE_SQL_MODE are kind a only
-  fp=$(site_footprint "$s")
+  fp=$(search_downgrade "$s" "$(site_footprint "$s")")
+  footprint_unreadable_refuse "$s" "$fp" || exit 2
   if has_ws "$s" || ! footprint_absent "$fp"; then
     echo "site $s already exists, in part or in full; nothing was changed:" >&2
     has_ws "$s" && echo "  workspace $s" >&2
@@ -624,7 +648,7 @@ if [ "$cmd" = add ]; then
       exit 2
     fi
     [ "$SITE_KIND" != a ] || echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; exit "$rc"; }
-  fp=$(site_footprint "$s")
+  fp=$(search_downgrade "$s" "$(site_footprint "$s")")
   footprint_present "$fp" || { echo "site $s: not every part is there after the add:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
   # #1794: the settings this add rendered are recorded FIRST. Every step below can stop the add under set -e (the bindings
   # check did, #1787); a site that is up must have its record, or its first update refuses to drop what it derived.
@@ -658,7 +682,7 @@ else
     ! site_b_known || export SITE_B_KNOWN=1
     tfr site workspace select default >/dev/null
   fi
-  fp=$(site_footprint "$s")
+  fp=$(search_downgrade "$s" "$(site_footprint "$s")")
   if ! has_ws "$s" && footprint_absent "$fp"; then
     echo "no site $s: nothing to remove" >&2
     exit 2
@@ -681,9 +705,20 @@ else
     # only with proof it is this site's own.
     nows_remove_gate "$s" "$by" || exit 2
   fi
+  # #1785 (TM-FR1208-ERNST 18): site.sh down marks this file when it went on past a search index it could not read.
+  SEARCH_UNCHECKED_FILE=$(mktemp); export SEARCH_UNCHECKED_FILE; : > "$SEARCH_UNCHECKED_FILE"
+  trap 'rm -f "$SEARCH_UNCHECKED_FILE"' EXIT
   "$WFP/site.sh" down "$s"
   fp=$(site_footprint "$s")
+  unchecked=0
+  if [ -s "$SEARCH_UNCHECKED_FILE" ] && printf '%s\n' "$fp" | grep -qx 'search unknown 403'; then
+    unchecked=1; fp=$(printf '%s\n' "$fp" | grep -vx 'search unknown 403' || true)
+  fi
   footprint_absent "$fp" || { echo "site $s: not every part is gone after the remove:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
   has_ws "$s" && { echo "site $s: its workspace is still there" >&2; exit 1; }
-  echo "site remove $s: done, every part is gone"
+  if [ "$unchecked" = 1 ]; then
+    echo "site remove $s: done, every part that could be read is gone; the search index was NOT checked (could not check search: HTTP 403, the token has no Vectorize Read; search was off by the recorded settings)"
+  else
+    echo "site remove $s: done, every part is gone"
+  fi
 fi

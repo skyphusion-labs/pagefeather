@@ -78,10 +78,14 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, {"success": True, "result": r})
         if p.startswith("/storage/kv/namespaces/kv1/values/"):
             n = p.rsplit("/", 1)[1].split(".", 1)[0][3:]
+            if sites.get(n, {}).get("entry_status"):
+                return self.send(sites[n]["entry_status"], {"success": False})  # #1785: an unreadable part
             e = sites.get(n, {}).get("entry")
             return self.send(200, e, "text/plain") if e is not None else self.send(404, {"success": False})
         if p.startswith("/vectorize/v2/indexes/"):
             n = p.rsplit("/", 1)[1][7:-7]
+            if sites.get(n, {}).get("search_status"):
+                return self.send(sites[n]["search_status"], {"success": False, "errors": [{"code": 10000}]})  # #1785
             return self.send(200 if sites.get(n, {}).get("search") else 404, {"success": True})
         if p.startswith("/r2/buckets/"):
             n = p.rsplit("/", 1)[1][7:-6]
