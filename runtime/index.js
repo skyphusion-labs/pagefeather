@@ -1,6 +1,6 @@
 // Spike B2: WordPress in a Worker, database on D1.
 import { sqlImport } from './sql-import.js';
-import { refuseOp, isDeployOwned, filterListing } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
+import { refuseOp, isDeployOwned, isReadGuarded, filterListing } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
 import { sqlImportRefusal, serveSqlImport } from './sqlimport-route.mjs';
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from './r2-reserve.mjs';
 import { sender, replyTo, deliverableRecipients, bindingAddress, precheckRecipients } from './mail-from.mjs';
@@ -1686,6 +1686,8 @@ async function aiAltOp(op) {
 			input = { image: op.url, task: 'caption', caption_length: captionLength() };
 		} else {
 			if (!op.key || !ENV.MEDIA) return done({ ok: true, degraded: 'no image source' });
+			// #1651: the key comes from PHP; _snapshots/ is the site backups, so it is not read here either.
+			if (isReadGuarded(op.key)) return done({ ok: false, error: 'r2 key is deploy-owned' });
 			const o = await ENV.MEDIA.get(op.key);
 			if (!o) return done({ ok: true, degraded: 'image not found' });
 			const bytes = new Uint8Array(await o.arrayBuffer());

@@ -168,3 +168,37 @@ test('the Worker snapshot writer and the op path are separate: the op path sourc
 	assert.doesNotMatch(body, /takeSnapshot|SNAPSHOT_PREFIX|dbimport/);
 	assert.match(readFileSync(new URL('../db-snapshot.mjs', import.meta.url), 'utf8'), /await media\.put\(key, bytes/);
 });
+
+// aiAltOp reads an image from R2 by a key PHP sends, outside r2opInner.
+function loadAiAlt(calls) {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const a = src.indexOf('async function aiAltOp(op) {');
+	const b = src.indexOf('\n}\n', a);
+	assert.ok(a > 0 && b > a, 'aiAltOp found in index.js');
+	const ctx = {
+		stats: {},
+		ENV: {
+			AI: { run: async () => ({ description: 'a red barn' }) },
+			MEDIA: { get: async (k) => (calls.push(['get', k]), { arrayBuffer: async () => new ArrayBuffer(4), httpMetadata: {} }) },
+		},
+		AI_ALT_DEFAULT_MODEL: 'm',
+		captionLength: () => 'medium',
+		b64encode: () => '',
+		isReadGuarded: guard.isReadGuarded,
+	};
+	const names = Object.keys(ctx);
+	return new Function(...names, src.slice(a, b + 2) + '\nreturn aiAltOp;')(...names.map((n) => ctx[n]));
+}
+
+test('aiAltOp refuses a _snapshots/ key in every spelling and reads nothing, and still reads a normal key', async () => {
+	for (const k of SPELLINGS) {
+		const calls = [];
+		const r = await loadAiAlt(calls)({ key: k });
+		assert.equal(r.ok, false, k);
+		assert.match(r.error, /deploy-owned/, k);
+		assert.deepEqual(calls, [], k);
+	}
+	const calls = [];
+	await loadAiAlt(calls)({ key: 'uploads/2026/12/a.jpg' });
+	assert.deepEqual(calls, [['get', 'uploads/2026/12/a.jpg']]);
+});
