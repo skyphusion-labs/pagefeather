@@ -219,7 +219,7 @@ for (const bad of ['90s', '-1', '1.5', 'abc', '1e3', ' 90']) {
   ok('1815 CLI: each try is one stderr line with the status and a fixed reason', (errText.match(/install: try \d+: HTTP 404, the site map entry has not reached this edge yet/g) || []).length === n);
 }
 // pagefeather#1776: a stateful fake (the KV map, the namespace scripts, the DNS record), so a retry reads what the first run wrote.
-function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale = false, kvPutFailsFrom = 0 } = {}) {
+function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale = false, kvPutFailsFrom = 0, onDnsFail = null } = {}) {
   let kvPuts = 0;
   const calls = [];
   const kv = new Map(Object.entries(seed));
@@ -232,7 +232,7 @@ function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale
     let m;
     if (method === 'POST' && url.endsWith('/_install')) return res({ out: '{"installed":true,"user_id":1}' });
     if (method === 'POST' && /\/dns_records$/.test(url)) {
-      if (dnsFails > 0) { dnsFails--; return res({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }, 403); }
+      if (dnsFails > 0) { dnsFails--; if (onDnsFail) onDnsFail(kv); return res({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }, 403); }
       dnsPlaced++; return res({ success: true, result: {} });
     }
     if (method === 'POST' && /\/storage\/kv\/namespaces$/.test(url)) return res({ success: true, result: { id: 'OCKVID', title: 'oc' } });
@@ -303,6 +303,11 @@ async function runWith(api, tf, over = {}) {
   const n = api2.mutating().length;
   const again = await rej(() => runWith(api2, undefined));
   ok('1776 ... and an immediate retry is refused (the 10 min age applies)', /minute/.test(again || '') && api2.mutating().length === n);
+  // ernst: markFailed writes only when the entry it re-reads still carries THIS run's runId. Another run took over in between: no write.
+  const api4 = statefulApi({ onDnsFail: (kv) => { const e = JSON.parse(kv.get(HOSTKEY)); e.provisioning = { runId: 'takeover-run', startedAt: new Date().toISOString() }; kv.set(HOSTKEY, JSON.stringify(e)); } });
+  const e4 = await rej(() => runWith(api4, undefined));
+  const after4 = JSON.parse(api4.kv.get(HOSTKEY));
+  ok('1776 another run took the mark over before the rewrite: this run leaves it alone (no failedAt, no write)', /ensureProxiedHostname/.test(e4 || '') && after4.provisioning.runId === 'takeover-run' && after4.provisioning.failedAt === undefined && api4.puts(/\/values\/atest/).length === 1);
   // failedAt still needs the proof: another script is refused at once.
   const api3 = statefulApi({ dnsFailsOnce: false, seed: { [HOSTKEY]: markedEntry({ script: 'site-other', provisioning: { runId: 'x', startedAt: new Date().toISOString(), failedAt: new Date().toISOString() } }) }, seedScripts: ['site-atest'] });
   const m3 = await rej(() => runWith(api3, undefined));

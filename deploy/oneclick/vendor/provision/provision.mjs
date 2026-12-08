@@ -211,7 +211,12 @@ async function provisionNamespaceSite(ctx, cfg) {
   await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: marked });
   // A failure after this write: say so in the mark (same run id, best effort) so a retry need not wait the age (#1776).
   const markFailed = async () => {
-    try { await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: { ...entry, provisioning: { ...marked.provisioning, failedAt: new Date().toISOString() } } }); } catch { /* the plain mark stays */ }
+    try {
+      // Re-read just before the write: only an entry that still carries THIS run's runId is rewritten; if another run took over, leave it.
+      const cur = await readSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname });
+      if (!cur || !cur.provisioning || cur.provisioning.runId !== marked.provisioning.runId) return;
+      await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: { ...cur, provisioning: { ...cur.provisioning, failedAt: new Date().toISOString() } } });
+    } catch { /* the plain mark stays */ }
   };
   // A namespace site is reached through the SaaS zone's */* dispatcher (wp-dispatch).
   // For the hostname to enter the zone it needs a proxied originless record; when
