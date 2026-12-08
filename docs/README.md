@@ -36,4 +36,4 @@ Short pointers:
 - [prior-art.md](engineering/prior-art.md). Credit for the projects this work builds on.
 - [limits-engineering.md](engineering/limits-engineering.md). Limits for an engineer or operator only.
 
-The code sits next to the tool: `deploy/provision`, `deploy/onboard`, `deploy/wfp`, `deploy/zone`, and `spikes/` ([spikes/README.md](../spikes/README.md)).
+The code sits next to the tool: `deploy/provision`, `deploy/onboard`, `deploy/wfp`, `deploy/zone`, and `research/` ([research/README.md](../research/README.md)).
