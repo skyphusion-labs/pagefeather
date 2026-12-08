@@ -194,3 +194,39 @@ print(d["org"], d["database"], d.get("made_by") if isinstance(d.get("made_by"), 
   python3 -I "$WFP/ps_record.py" mark-deleted "$b" >/dev/null 2>&1 || echo "  (the record could not be marked deleted; a rerun will say could not check)" >&2
   return 0
 }
+# ps_nows_warning <site>: a remove of a site with NO workspace (a failed first add). It NEVER deletes (no workspace, no proof).
+# It says, from what can be read, whether a PlanetScale database made by onboarding may exist and bill, and the hand command:
+# the site bucket's record (_build/planetscale.json) when the bucket is still readable, else the onboard file ONBOARD_ENV names
+# when its Hyperdrive config is on a *.connect.psdb.cloud host. With neither, a plain sentence and the list command.
+ps_nows_warning() {
+  local s=$1 rf rc=0 org="" db="" info lines k v hid="" host="" cdb=""
+  rf=$(mktemp) || return 0
+  python3 -I "$WFP/ps_record.py" get "$(media_bucket "$s")" "$rf" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" = 0 ]; then
+    info=$(python3 -I -c 'import json, re, sys
+try: d = json.load(open(sys.argv[1]))
+except (ValueError, OSError): sys.exit(1)
+n = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+if isinstance(d.get("org"), str) and isinstance(d.get("database"), str) and n.fullmatch(d["org"]) and n.fullmatch(d["database"]): print(d["org"], d["database"])' "$rf" 2>/dev/null) || info=""
+    [ -z "$info" ] || read -r org db <<< "$info"
+  fi
+  rm -f "$rf"
+  if [ -z "$db" ] && [ -n "${ONBOARD_ENV:-}" ]; then
+    lines=$(python3 -I "$WFP/adopt_env.py" "$ONBOARD_ENV" 2>/dev/null) || lines=""
+    while read -r k v; do
+      case "$k" in HYPERDRIVE_ID) hid=$v ;; PS_ORG) org=$v ;; PS_DATABASE) cdb=$v ;; esac
+    done <<< "$lines"
+    if [ -n "$hid" ] && [ -n "$org" ] && [ -n "$cdb" ] && info=$(ps_cfg_read "$hid" 2>/dev/null) && [ -n "$info" ]; then
+      host=$(printf '%s' "$info" | awk '{print $1}')
+      case "$host" in *"$PS_HOST_SUFFIX") db=$cdb ;; esac
+    fi
+    [ -n "$db" ] || org=""
+  fi
+  if [ -n "$db" ] && ps_name_ok "$org" && ps_name_ok "$db"; then
+    echo "site $s: no workspace, so no PlanetScale database is deleted here (nothing can be proven without one)." >&2
+    ps_billing_warning "$s" "$db" "$org"
+  else
+    echo "site $s: no workspace here, and no onboarding record could be read: a PlanetScale database made by onboarding for this name may still exist and bill. List yours with: pscale database list --org <your organization>" >&2
+  fi
+  return 0
+}

@@ -704,6 +704,8 @@ else
     tfr site workspace select default >/dev/null
   fi
   fp=$(search_downgrade "$s" "$(site_footprint "$s")")
+  # #1749: no workspace (a failed first add): never a delete, but say whether a PlanetScale database may still bill.
+  has_ws "$s" || ps_nows_warning "$s"
   if ! has_ws "$s" && footprint_absent "$fp"; then
     echo "no site $s: nothing to remove" >&2
     exit 2

@@ -230,6 +230,20 @@ addsite psq 29 "$HD" dbq u1; addrec psq org1 dbq; adddb org1 dbq u1
 rm -f "$T/node.log"
 out=$(env -u ACCOUNT_ID PATH="$T/nodebin:$PATH" DELETE_DATABASE=dbq "$SITE" remove psq </dev/null 2>&1); rc=$?
 check "psq the account-derivation node call ran and saw no PlanetScale service token" "$(cat "$T/node.log" 2>/dev/null | tr '\n' ' ')" "node tokenenv=0 "
+# no workspace (a failed first add): never deletes, but warns when a PlanetScale database may exist
+addsite nwcfg 40 "$HD" dbnw4 u1   # a Hyperdrive config the onboard file below names
+python3 - <<'PY2'
+import json, os
+p = os.environ["STATE"]; s = json.load(open(p))
+s["sites"]["nw1"] = {"bucket": []}; s["sites"]["nw2"] = {"bucket": []}
+json.dump(s, open(p, "w"))
+PY2
+addrec nw1 org1 dbnw1; addrec nw3 org1 dbnw3
+printf 'HYPERDRIVE_ID=%s\nPS_ORG=org1\nPS_DATABASE=dbnw4\nMADE_BY=onboard\n' "$(mkhd 40)" > "$T/nw4.env"; chmod 600 "$T/nw4.env"
+runcase "nw1 no workspace, a record in the bucket: warning and the hand command, nothing deleted" nw1 0 no "pscale database delete dbnw1 --org org1" "" DELETE_DATABASE=dbnw1
+runcase "nw2 no workspace, no record: the plain sentence and the list command" nw2 0 no "may still exist and bill.*pscale database list" "pscale database delete"
+runcase "nw3 no workspace, no part at all, a record: exit 2 'no site', and the warning with the command" nw3 2 no "pscale database delete dbnw3 --org org1" ""
+runcase "nw4 no workspace, no part, ONBOARD_ENV names a psdb config: the warning with the command" nw4 2 no "pscale database delete dbnw4 --org org1" "" ONBOARD_ENV="$T/nw4.env"
 # psi: the exit 42 path
 addsite psi 12 "$HD" dbi u1; addrec psi org1 dbi; adddb org1 dbi u1
 runcase "psi WFP_NO_DB_DELETE=1 (the add refused the user): never deletes" psi 0 no "no database is deleted on this path" "" WFP_NO_DB_DELETE=1 DELETE_DATABASE=dbi
