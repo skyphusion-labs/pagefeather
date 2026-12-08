@@ -1,7 +1,7 @@
 <?php
 // edge-cache.php marks a WooCommerce product, shop or product-category page with x-pf-page: product
 // (C2 of #628). The Worker reads the mark for PAGE_CACHE_PRODUCT_TTL and removes it. This checks the
-// decision, with WordPress and WooCommerce stubbed. Run: php spikes/b2-wordpress/tests/edge-cache-product-test.php
+// decision, with WordPress and WooCommerce stubbed. Run: php runtime/tests/edge-cache-product-test.php
 $GLOBALS['actions'] = array();
 function add_action( $hook, $fn, $prio = 10 ) { $GLOBALS['actions'][ $hook ][] = $fn; }
 function post_message_to_js( $m ) { return ''; }

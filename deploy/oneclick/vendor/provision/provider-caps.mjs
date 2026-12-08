@@ -13,7 +13,7 @@
 // how the engine's own statements parse. None of the five is on the list.
 
 // The sql_mode WordPress needs on a STRICT server that will not keep a session SET: carried per
-// statement by spikes/b2-wordpress/php/hyperdrive-sql-mode.php.
+// statement by runtime/php/hyperdrive-sql-mode.php.
 export const WP_SQL_MODE = 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 
 export const ALLOWED_SQL_MODES = Object.freeze([

@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/lazy-cache-default.test.mjs (#394)
+// node --test runtime/tests/lazy-cache-default.test.mjs (#394)
 // The lazy inflate cache defaults to 2 MiB: at 8 MiB it was full at every failing post-new INSERT, and
 // at 2 MiB post-new died 60 of 100 rounds against 82 of 100, at no measured boot cost (#394).
 import { test } from 'node:test';

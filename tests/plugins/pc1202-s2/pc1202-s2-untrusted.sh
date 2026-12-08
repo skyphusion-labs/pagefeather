@@ -3,7 +3,7 @@
 # metadata service, and no read of /root or the user-data (box.py checks all three from pfjob's side before this starts).
 # Native code runs here: curl, unzip of the plugin zips, the build, the opcache prime. When this phase ends, root kills every
 # process of pfjob, writes the build-done marker, and only then do the creds arrive. What this phase hands over is DATA:
-#   /home/pfjob/work/build-b.tgz   spikes/b2-wordpress/build of the b-dosql bundle (plugins, fixture, primed opcache)
+#   /home/pfjob/work/build-b.tgz   runtime/build of the b-dosql bundle (plugins, fixture, primed opcache)
 #   /home/pfjob/work/build-a.tgz   the same for kind a
 #   /home/pfjob/work/build-ids.txt "<tier> <build id>"
 # Phase 3 (root, with the creds) never runs anything from this tree: it checks the tarballs, extracts them into ITS OWN clone, and

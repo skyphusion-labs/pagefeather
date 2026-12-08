@@ -9,7 +9,7 @@
  *   2. Every other admin screen keeps upstream's answer: post-new, post.php, the site editor, widgets, the dashboard.
  *   3. It never turns upstream's "no" into "yes".
  *   4. AJAX and REST are left to upstream's own rules; so is the front end.
- * Run: php spikes/b2-wordpress/tests/woo-blocks-scope-test.php
+ * Run: php runtime/tests/woo-blocks-scope-test.php
  */
 $GLOBALS['filters'] = array();
 $GLOBALS['admin']   = true;

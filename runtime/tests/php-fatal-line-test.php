@@ -3,7 +3,7 @@
  * #1153: php/php-fatal-line.php. WordPress answered 500 on themes.php (cf759hw, ray a5d966de78399318) with no engine
  * line, so the cause could not be read. A PHP fatal (or a 500 wp_die) now reaches the Worker as one line: the type, the
  * message (addresses and URLs scrubbed, 300 chars), the file below /wordpress, the line, and the request path (no query).
- * Run: php spikes/b2-wordpress/tests/php-fatal-line-test.php
+ * Run: php runtime/tests/php-fatal-line-test.php
  */
 
 // #1220: the real handler calls header( 'HTTP/1.1 500 ...', true, 500 ) and then die().

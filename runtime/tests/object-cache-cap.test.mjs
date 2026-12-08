@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/object-cache-cap.test.mjs (#963)
+// node --test runtime/tests/object-cache-cap.test.mjs (#963)
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';

@@ -1,6 +1,6 @@
 #!/bin/bash
 # #598: the prepare.sh wasm transform (memory section -> env.memory import, OPcache SAPI list) is idempotent.
-#   tests/prepare-idempotent-test.sh   (in spikes/b2-wordpress, after npm ci)
+#   tests/prepare-idempotent-test.sh   (in runtime, after npm ci)
 # 1. prepare.sh twice gives the same vendor/ bytes.
 # 2. An already-transformed wasm, fed back in (PF_ENGINE_WASM), passes through byte-identical.
 # 3. The red: a wasm with NO memory section that does not import env.memory as the transform makes it is refused.

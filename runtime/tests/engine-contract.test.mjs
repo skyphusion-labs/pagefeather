@@ -1,5 +1,5 @@
-// node --test spikes/b2-wordpress/tests/engine-contract.test.mjs (#582). Needs npm ci and ./prepare.sh
-// in spikes/b2-wordpress, and a node with JSPI (24 or later). The engine under test is vendor/ by
+// node --test runtime/tests/engine-contract.test.mjs (#582). Needs npm ci and ./prepare.sh
+// in runtime, and a node with JSPI (24 or later). The engine under test is vendor/ by
 // default; ENGINE_JS, ENGINE_WASM and ENGINE_EXPECT point it at another build (our own, from S1 on).
 //
 // Part 1: every contract check passes on the engine under test.

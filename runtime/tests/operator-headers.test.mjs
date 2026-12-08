@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/operator-headers.test.mjs
+// node --test runtime/tests/operator-headers.test.mjs
 // PHP sees a request header as $_SERVER['HTTP_' + name.toUpperCase().replace(/-/g, '_')] (php-wasm's prepare
 // $_SERVER, @php-wasm/universal). So "x-oc-off", "x_oc_off" and "X_Oc-Off" all reach PHP as HTTP_X_OC_OFF. An operator
 // switch must be removed, without a spike token, under EVERY spelling that maps to its PHP key.

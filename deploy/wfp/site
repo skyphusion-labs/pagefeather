@@ -569,7 +569,7 @@ if [ "$cmd" = add ]; then
   [ -f "$APP/build/opcache.log" ] || { echo "b-dosql is not built (run up.sh, or BUILD=1)" >&2; exit 2; }
   fi
   # #827: without BUILD=1 the build came from elsewhere; it must be for the engine vendor/ holds now.
-  # shellcheck source=../../spikes/b2-wordpress/engine.sh
+  # shellcheck source=../../runtime/engine.sh
   ( . "$APP/engine.sh" && engine_build_check "$APP" ) || exit 2
   if [ "$SITE_KIND" = a ]; then
     # #1319: the site's Hyperdrive config first (the workspace records its id). From here a failure leaves parts:

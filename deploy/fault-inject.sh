@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# FAULT_INJECT (#730, #589 B): the operator-only post-INSERT fault injector (spikes/b2-wordpress/fault-inject.mjs).
+# FAULT_INJECT (#730, #589 B): the operator-only post-INSERT fault injector (runtime/fault-inject.mjs).
 # A MEASUREMENT that kills the PHP object's isolate on purpose, so it is for THROWAWAY sites only. ONE rule for
 # both emitters: deploy/deploy.sh (fault_check before any step, render-conf.sh fault_line) and deploy/wfp/lib.sh
 # (render_user, fault_inject_var). Allowed only when ALL hold:

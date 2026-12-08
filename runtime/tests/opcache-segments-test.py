@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""python3 -I spikes/b2-wordpress/tests/opcache-segments-test.py   (#582 E2)
+"""python3 -I runtime/tests/opcache-segments-test.py   (#582 E2)
 The byte ranges of a lazy-body .bin, from synthetic files in the engine's wasm32 layout (88-byte header, the body
 directory at the end of the head, the tail of spans, the string section, the body-string section)."""
 import os, struct, sys, zlib

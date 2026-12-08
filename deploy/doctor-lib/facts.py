@@ -35,7 +35,7 @@ DATASET = "cloudflare-workers"
 OUTCOMES = ("ok", "exceededMemory", "exceededCpu", "exception", "canceled")
 # $workers.executionModel values (measured 2026-11-15) and the name doctor uses for each.
 MODELS = {"stateless": "worker", "durableObject": "durable_object"}
-# Our structured console lines (spikes/b2-wordpress/index.js), by their field "m". Each one maps to the
+# Our structured console lines (runtime/index.js), by their field "m". Each one maps to the
 # response header a site owner sees. One place, so the code is the record.
 SIGNALS = (
     # (m value, field to split by or None, the header it matches, what the line means)

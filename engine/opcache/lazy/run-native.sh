@@ -7,7 +7,7 @@
 # engine, opcache.pagefeather_lazy_load=0) and compiled (OPcache off). A case passes when "out" is the same in all
 # four and neither lazy run lists a failed check. tcbad must stop with the trait-collision fatal in every mode.
 # Prints "@event lazy-case {json}" per case; exit 1 on any failure. The wasm engine runs the same probe through
-# spikes/b2-wordpress/tests/lazy-bodies.test.mjs.
+# runtime/tests/lazy-bodies.test.mjs.
 set -u
 php=${1:?php-cli}; so=${2:?opcache.so}
 here=$(cd "$(dirname "$0")" && pwd)

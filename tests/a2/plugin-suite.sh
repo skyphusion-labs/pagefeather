@@ -1,6 +1,6 @@
 #!/bin/bash
 # The plugin suite on wp-a2 (issue #50): the same 7 groups as
-# spikes/b2-wordpress/plugin-suite.sh (read from that file), because the 18
+# runtime/plugin-suite.sh (read from that file), because the 18
 # plugins and WooCommerce do not fit in one Worker (64 MiB). For each group:
 # deploy wp-a2 with deploy/deploy.sh and WOO=0 PLUGINS="<group>", then
 # tests/plugins/plugins.py for the group's plugins. A refused deploy is a
@@ -22,12 +22,12 @@ OUT="$ROOT/tests/plugins/results/a2-paid.jsonl"
 mkdir -p "$(dirname "$OUT")"
 # The groups, from the one list in plugin-suite.sh. No mapfile: macOS /bin/bash is 3.2.
 GROUPS_=()
-while IFS= read -r line; do GROUPS_+=("$line"); done < <(sed -n '/^GROUPS_=(/,/^)/p' "$ROOT/spikes/b2-wordpress/plugin-suite.sh" | grep -E '^[[:space:]]+"' | sed -E 's/^[[:space:]]+"(.*)"[[:space:]]*$/\1/')
+while IFS= read -r line; do GROUPS_+=("$line"); done < <(sed -n '/^GROUPS_=(/,/^)/p' "$ROOT/runtime/plugin-suite.sh" | grep -E '^[[:space:]]+"' | sed -E 's/^[[:space:]]+"(.*)"[[:space:]]*$/\1/')
 [ "${#GROUPS_[@]}" -eq 7 ] || { echo "expected 7 groups in plugin-suite.sh, got ${#GROUPS_[@]}" >&2; exit 1; }
 sel=("$@")
 if [ ${#sel[@]} -eq 0 ]; then for i in $(seq 1 ${#GROUPS_[@]}); do sel+=("$i"); done; fi
 # The full deploy log of each group is kept here (build/ is gitignored).
-LOGS="$ROOT/spikes/b2-wordpress/build/plugin-suite-a2"
+LOGS="$ROOT/runtime/build/plugin-suite-a2"
 mkdir -p "$LOGS"
 for g in "${sel[@]}"; do
   P=${GROUPS_[$((g-1))]}

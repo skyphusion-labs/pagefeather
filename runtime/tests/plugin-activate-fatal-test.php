@@ -2,7 +2,7 @@
 /**
  * #998: a REST plugin activate that fatals returns the fatal JSON, not an empty 500.
  * No fixture shim: stock core 7.1.4 does not define WP_Theme_JSON_Resolver_Gutenberg, so neither do we.
- * Run: php spikes/b2-wordpress/tests/plugin-activate-fatal-test.php
+ * Run: php runtime/tests/plugin-activate-fatal-test.php
  */
 $fails = 0;
 function ok( $label, $cond ) {

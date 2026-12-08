@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The notice set a product bundle ships (#771), from the engine its build vendored (spikes/b2-wordpress/vendor/engine.mjs,
+# The notice set a product bundle ships (#771), from the engine its build vendored (runtime/vendor/engine.mjs,
 # written by prepare.sh): npm -> playground (package-notices.sh's default), lean -> lean-bundle. A custom engine (other
 # PF_ENGINE_JS/WASM files) has no published notices and is refused, as is a tree with no engine.mjs: a release ships
 # only a published, pinned engine.

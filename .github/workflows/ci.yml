@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 env:
-  # Same pin as spikes/b2-wordpress/build.sh.
+  # Same pin as runtime/build.sh.
   SQLITE_DI_REF: f05c1f9
 jobs:
   # ci is split into parallel parts (#1844). Each part repeats the setup its steps need (checkout, PHP, Node 22, the checksum-verified
@@ -45,8 +45,8 @@ jobs:
           terraform version
       - name: Fetch the SQLite driver
         run: |
-          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
-          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
       - name: deploy/doctor --check fails on failed statements, an uncached storefront and an incomplete versions table (#1723)
         # A fake curl and a fake python3 on PATH: the token is never an argument, no -L, fail closed. Then a mutation of each guard:
         # the edit loads, the suite goes red, the original is green again.
@@ -86,8 +86,8 @@ jobs:
           terraform version
       - name: Fetch the SQLite driver
         run: |
-          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
-          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
       - name: Gate 2 plugin harness, offline (#426)
         # tests/plugins/gate2.py against a fake WordPress: the four read-back classes, write-loss, headers-only recording.
         run: |
@@ -136,12 +136,12 @@ jobs:
           terraform version
       - name: Fetch the SQLite driver
         run: |
-          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
-          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
       # The arena test inflates real deflate data with fflate, the Worker's own inflater (#508). The
       # ci job installs nothing else, so install the Worker's locked dependencies here (no scripts).
       - name: b-dosql Worker dependencies, as locked (for the arena test)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: deploy/box throwaway box tool (issue #1327)
         timeout-minutes: 100  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
@@ -181,19 +181,19 @@ jobs:
           terraform version
       - name: Fetch the SQLite driver
         run: |
-          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
-          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
       - name: The ci split gate, every part behind the one ci check (#1844)
         # tests/ci/ci_split.py: ci.needs is every part, the aggregator is if always() and tests every result, no part
         # has if or continue-on-error, no other workflow has a job named ci, and the step list is the baseline.
         # The test plants each defect on a copy and demands a failure.
         run: python3 -I tests/ci/ci_split_test.py
       - name: PHP syntax
-        run: for f in spikes/b2-wordpress/php/*.php spikes/b2-wordpress/tests/*.php deploy/import/*.php; do php -l "$f"; done
+        run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l "$f"; done
       - name: JS syntax
         # The Workers are ES modules but package.json says commonjs, so check them as .mjs.
         run: |
-          for f in spikes/b1-boot/index.js spikes/b2-wordpress/index.js spikes/b2-wordpress/sql-import.js spikes/c1-woo-container/worker.js spikes/c1-woo-container/warm.js; do cp "$f" "$RUNNER_TEMP/check.mjs" && node --check "$RUNNER_TEMP/check.mjs"; done
+          for f in spikes/b1-boot/index.js runtime/index.js runtime/sql-import.js spikes/c1-woo-container/worker.js spikes/c1-woo-container/warm.js; do cp "$f" "$RUNNER_TEMP/check.mjs" && node --check "$RUNNER_TEMP/check.mjs"; done
       - name: Shell syntax
         run: for f in $(git ls-files '*.sh'); do bash -n "$f"; done
       - name: No process substitution in the macOS-run scripts (macOS /bin/bash 3.2 leaks one fd each)
@@ -204,7 +204,7 @@ jobs:
           # #578's asset loop hit the limit and the local build died with SIGTRAP. #580 refused
           # only the redirect form. #581 refuses every one outside a comment. CI's bash 5 does
           # not leak, so this guard is what catches it. The test also runs the guard on a fixture.
-          hits=$(grep -nE '<\(' spikes/b2-wordpress/*.sh deploy/wfp/*.sh deploy/wfp/site | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+          hits=$(grep -nE '<\(' runtime/*.sh deploy/wfp/*.sh deploy/wfp/site | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
           if [ -n "$hits" ]; then echo "process substitution found:"; echo "$hits"; exit 1; fi
           echo "no process substitution in the macOS-run scripts"
           tests/ci/no-process-sub-test.sh
@@ -262,7 +262,7 @@ jobs:
           bash deploy/tests/db-query-timeout-test.sh
           bash deploy/tests/custom-domain-test.sh
           bash deploy/tests/cron-version-readback-test.sh
-          bash spikes/b2-wordpress/tests/trace-filter-test.sh
+          bash runtime/tests/trace-filter-test.sh
       - name: doctor reads Workers Logs and never reports zero rows or console-only logs as healthy (#652)
         # deploy/doctor against a fake telemetry API that fails any call it does not expect: no rows, a
         # wrong name, console lines only, outcome rows, server-side percentiles, a busy window in a few
@@ -287,124 +287,124 @@ jobs:
         # A stub answers 403, then the install JSON. A stub that never installs fails the step.
         run: bash deploy/tests/install-retry-test.sh
       - name: Dialect tests
-        run: php spikes/b2-wordpress/tests/dialect-test.php
+        run: php runtime/tests/dialect-test.php
       - name: The browser installer is refused, and the operator's install is not
         # The real php/wp-config.php on PHP's built-in server. A copy with the gate cut out must RUN the installer.
-        run: php spikes/b2-wordpress/tests/installer-gate-test.php
+        run: php runtime/tests/installer-gate-test.php
       - name: Engine tests that ran in no workflow (#1010)
         # Each was checked by a mutation: with its code under test broken, the test exits non-zero.
         run: |
-          php spikes/b2-wordpress/tests/comment-rest-headroom-test.php
-          php spikes/b2-wordpress/tests/wp-mail-queue-test.php
-          node --test spikes/b2-wordpress/tests/slash-path.test.mjs
-          node --test spikes/b2-wordpress/tests/php-source-guard.test.mjs
-          node --test spikes/b2-wordpress/tests/purge-after-php.test.mjs
-          node --test spikes/b2-wordpress/tests/template-boot.test.mjs
-          node --test spikes/b2-wordpress/tests/ocv-missing.test.mjs
-          node --test spikes/b2-wordpress/tests/remote-perf-boot.test.mjs
+          php runtime/tests/comment-rest-headroom-test.php
+          php runtime/tests/wp-mail-queue-test.php
+          node --test runtime/tests/slash-path.test.mjs
+          node --test runtime/tests/php-source-guard.test.mjs
+          node --test runtime/tests/purge-after-php.test.mjs
+          node --test runtime/tests/template-boot.test.mjs
+          node --test runtime/tests/ocv-missing.test.mjs
+          node --test runtime/tests/remote-perf-boot.test.mjs
       - name: WP-CLI allowlist under the code lock (issue #1258)
         # wp-cli-allow.mjs decides. WP-CLI does not read DISALLOW_FILE_MODS.
         # user list and user get refuse user_pass and user_activation_key.
-        run: node --test spikes/b2-wordpress/tests/wp-cli-allow.test.mjs
+        run: node --test runtime/tests/wp-cli-allow.test.mjs
       - name: WP-CLI operator endpoint (issue #1258)
         # Off unless WP_CLI_ENDPOINT=on. Access JWT plus the spike token. 404 on a miss.
         run: |
-          node --test spikes/b2-wordpress/tests/wp-cli-endpoint.test.mjs
+          node --test runtime/tests/wp-cli-endpoint.test.mjs
           bash deploy/tests/wp-cli-endpoint-test.sh
-          bash spikes/b2-wordpress/tests/wp-cli-bundle-test.sh
+          bash runtime/tests/wp-cli-bundle-test.sh
       - name: Every engine test is named in a workflow (#1010)
-        # A *-test.php or *.test.mjs under spikes/b2-wordpress/tests/ that no workflow names fails this step.
+        # A *-test.php or *.test.mjs under runtime/tests/ that no workflow names fails this step.
         run: bash tests/ci/engine-tests-wired-test.sh
       - name: A new month upload returns JSON with no chmod warning (issue #594)
         # php/r2-uploads.php: the uploads root is a directory when the bucket is empty,
         # so wp_mkdir_p chmod()s the r2 stream and not a plain path that does not exist.
-        run: php spikes/b2-wordpress/tests/upload-month-json-test.php
+        run: php runtime/tests/upload-month-json-test.php
       - name: R2 bridge per-call trace is operator-only and keeps no file names (#1424)
-        run: php spikes/b2-wordpress/tests/r2-trace-test.php
+        run: php runtime/tests/r2-trace-test.php
       - name: R2 stat cache keeps a real head and a short list (#1424)
         # php/r2-uploads.php: a cached absent value does not skip the fallback head or mode x.
         # A list marks a missing name absent only when truncated is boolean false.
         # The prefix buffer and the stat map clear at request end.
-        run: php spikes/b2-wordpress/tests/r2-stat-cache-test.php
+        run: php runtime/tests/r2-stat-cache-test.php
       - name: "A downloadable product file stored in R2 opens through WooCommerce's force download"
-        run: php spikes/b2-wordpress/tests/wc-download-path-test.php
+        run: php runtime/tests/wc-download-path-test.php
       - name: A deleted upload frees its reserved file name (#946)
         # The reserve row outlives the file. The next upload then gets a -1 suffix.
         # Delete and move release the row. The options fallback does too.
         run: |
-          node --test spikes/b2-wordpress/tests/r2-reserve.test.mjs
-          php spikes/b2-wordpress/tests/r2-reserve-release-test.php
+          node --test runtime/tests/r2-reserve.test.mjs
+          php runtime/tests/r2-reserve-release-test.php
       - name: Approach A literal tests (issue #79)
         run: php tests/a/literals-test.php
       - name: "A PHP fatal or a 500 wp_die reaches the Worker as one scrubbed line (#1153)"
-        run: php spikes/b2-wordpress/tests/php-fatal-line-test.php
+        run: php runtime/tests/php-fatal-line-test.php
       - name: "A fatal line has stack frames and no argument values (#1636)"
-        run: php spikes/b2-wordpress/tests/php-fatal-args-test.php
+        run: php runtime/tests/php-fatal-args-test.php
       - name: "WordPress URL checks resolve hosts for real, every address public (#1156)"
         run: |
-          node --test spikes/b2-wordpress/tests/dns-public.test.mjs
-          php spikes/b2-wordpress/tests/http-external-dns-test.php
+          node --test runtime/tests/dns-public.test.mjs
+          php runtime/tests/http-external-dns-test.php
       - name: "Approach A: a cold isolate primes the learned not-autoloaded options in one query (#1090)"
-        run: php spikes/b2-wordpress/tests/option-prime-test.php
+        run: php runtime/tests/option-prime-test.php
       - name: The query trace, operator only and measure only (#296 step 3)
         run: |
-          php spikes/b2-wordpress/tests/hyperdrive-qtrace-test.php
-          node --test spikes/b2-wordpress/tests/qtrace.test.mjs
+          php runtime/tests/hyperdrive-qtrace-test.php
+          node --test runtime/tests/qtrace.test.mjs
       - name: WooCommerce HPOS Data Caching for approach A, default off (#697)
         run: |
-          node --test spikes/b2-wordpress/tests/woo-hpos-cache.test.mjs
-          php spikes/b2-wordpress/tests/woo-hpos-cache-test.php
-          php spikes/b2-wordpress/tests/woo-cart-page-test.php
-          php spikes/b2-wordpress/tests/permalinks-test.php
-          php spikes/b2-wordpress/tests/woo-blocks-scope-test.php
-          php spikes/b2-wordpress/tests/app-password-headroom-test.php
-          php spikes/b2-wordpress/tests/product-save-headroom-test.php
-          php spikes/b2-wordpress/tests/navigation-rest-headroom-test.php
-          php spikes/b2-wordpress/tests/wc-route-defer-scope-test.php
-          php spikes/b2-wordpress/tests/wc-admin-preload-test.php
-          node --test spikes/b2-wordpress/tests/object-cache-cap.test.mjs
-          bash spikes/b2-wordpress/tests/same-site-test.sh
-          bash spikes/b2-wordpress/tests/local-https-test.sh
-          php spikes/b2-wordpress/tests/table-status-size-test.php
-          php spikes/b2-wordpress/tests/plain-404-test.php
-          php spikes/b2-wordpress/tests/plugin-activate-fatal-test.php
+          node --test runtime/tests/woo-hpos-cache.test.mjs
+          php runtime/tests/woo-hpos-cache-test.php
+          php runtime/tests/woo-cart-page-test.php
+          php runtime/tests/permalinks-test.php
+          php runtime/tests/woo-blocks-scope-test.php
+          php runtime/tests/app-password-headroom-test.php
+          php runtime/tests/product-save-headroom-test.php
+          php runtime/tests/navigation-rest-headroom-test.php
+          php runtime/tests/wc-route-defer-scope-test.php
+          php runtime/tests/wc-admin-preload-test.php
+          node --test runtime/tests/object-cache-cap.test.mjs
+          bash runtime/tests/same-site-test.sh
+          bash runtime/tests/local-https-test.sh
+          php runtime/tests/table-status-size-test.php
+          php runtime/tests/plain-404-test.php
+          php runtime/tests/plugin-activate-fatal-test.php
       - name: Code assets use a one year browser cache (#605)
         # Workers static assets default to max-age=0. The block editor then revalidates each script.
-        run: bash spikes/b2-wordpress/tests/asset-headers-test.sh
+        run: bash runtime/tests/asset-headers-test.sh
       - name: Approach A object cache isolated mode (issue #218)
-        # spikes/b2-wordpress/php/object-cache-js.php: the allowlist + TTL + force-off
+        # runtime/php/object-cache-js.php: the allowlist + TTL + force-off
         # posture, with a stubbed bridge (no DB). WooCommerce groups never persist.
-        run: php spikes/b2-wordpress/tests/object-cache-isolated-test.php
+        run: php runtime/tests/object-cache-isolated-test.php
       - name: approach A keeps FOUND_ROWS and LAST_INSERT_ID on one pooled connection (issue #498)
         run: php tests/a/found-rows-test.php
       - name: Page cache versions, exact invalidation on approach A (#296)
-        run: node --test spikes/b2-wordpress/tests/page-versions.test.mjs
+        run: node --test runtime/tests/page-versions.test.mjs
       - name: A page-cache purge that fails after PHP answers is retried, never swallowed (#1007, #935)
-        run: node --test spikes/b2-wordpress/tests/purge-after-php.test.mjs
+        run: node --test runtime/tests/purge-after-php.test.mjs
       - name: approach A object-cache KV writes are coalesced and 429s counted (issue #500)
         # #711: oc-l2-writer.test.mjs also asserts `last` stays within 1024 entries and 2 MiB.
-        run: node --test spikes/b2-wordpress/tests/oc-l2-writer.test.mjs
+        run: node --test runtime/tests/oc-l2-writer.test.mjs
       - name: b-dosql the request frame answers "nothing saved" only on the /_frame proof (issue #352)
-        run: node --test spikes/b2-wordpress/tests/frame-probe.test.mjs
+        run: node --test runtime/tests/frame-probe.test.mjs
       - name: /_install keeps its runtime, sets site timezone, and titles the site (#756, #759, #1098)
-        run: node --test spikes/b2-wordpress/tests/install-keeps-runtime.test.mjs spikes/b2-wordpress/tests/install-timezone.test.mjs spikes/b2-wordpress/tests/install-title.test.mjs
+        run: node --test runtime/tests/install-keeps-runtime.test.mjs runtime/tests/install-timezone.test.mjs runtime/tests/install-title.test.mjs
       - name: POST /_admin-password sets a user's password on an installed site (#1375)
         # Spike token gate, then WordPress wp_set_password. The password is a header, never a log line.
-        run: node --test spikes/b2-wordpress/tests/admin-password.test.mjs
+        run: node --test runtime/tests/admin-password.test.mjs
       - name: b-dosql approach-A options never persist across isolates (issue #491)
-        run: php spikes/b2-wordpress/tests/object-cache-491-test.php
+        run: php runtime/tests/object-cache-491-test.php
       - name: "Transients are durable with the object cache on: a transient set in one runtime is read in a fresh one (#1199)"
-        run: php spikes/b2-wordpress/tests/object-cache-transients-test.php
+        run: php runtime/tests/object-cache-transients-test.php
       - name: approach A options persist across isolates under an exact version, never stale (#296)
         run: |
-          php spikes/b2-wordpress/tests/object-cache-options-versions-test.php
-          node --test spikes/b2-wordpress/tests/cache-versions.test.mjs
+          php runtime/tests/object-cache-options-versions-test.php
+          node --test runtime/tests/cache-versions.test.mjs
       - name: A missing versions table is not a failed statement, and nothing else is excused (#1720)
-        run: node --test spikes/b2-wordpress/tests/versions-guard.test.mjs
+        run: node --test runtime/tests/versions-guard.test.mjs
       - name: Approach A object cache source invariants (issue #218)
-        # spikes/b2-wordpress/index.js: the approach-A gate, the x-oc-off bracket, and
+        # runtime/index.js: the approach-A gate, the x-oc-off bracket, and
         # the per-table / per-group instrumentation, as shipped-source invariants.
-        run: node spikes/b2-wordpress/tests/oc-isolated-test.mjs
+        run: node runtime/tests/oc-isolated-test.mjs
       - name: Import tests
         # deploy/import (issue #31): dump to SQLite, prefix, site address, dbmove dump. Offline.
         run: deploy/import/tests/run.sh
@@ -412,12 +412,12 @@ jobs:
         # The front Worker used to pass a null db, so the route answered 404. It now
         # goes to the object, which runs it with that isolate's MySQL client. A fake
         # client only: no Cloudflare account and no live site.
-        run: node --test spikes/b2-wordpress/tests/sqlimport-do.test.mjs
+        run: node --test runtime/tests/sqlimport-do.test.mjs
       - name: approach A /_sqlimport runs on a connection of its own, on a real kind a env (issue #1478)
         # A deployed kind a site has no PHP_IN_DO, so the 409 guard never fires and the worker branch runs. It must
         # run sqlImport under the PHP lock (withDbRun), or a request reuses another request's socket. Source shape
         # plus a fake socket with workerd's ownership rule: no Cloudflare account and no live site.
-        run: node --test spikes/b2-wordpress/tests/sqlimport-run-connection.test.mjs
+        run: node --test runtime/tests/sqlimport-run-connection.test.mjs
       - name: Import media refusal tests
         # deploy/import/media.sh (issue #124): a refused or failed HEAD is retried, then fails; it never counts as missing.
         run: deploy/import/tests/media-refuse-test.sh
@@ -459,21 +459,21 @@ jobs:
       - name: conformance on Cloudflare Browser Run, the CDP preload against a stub (#759)
         run: node --test tests/conformance/browser-run.test.mjs
       - name: b-dosql mail From address
-        run: node --test spikes/b2-wordpress/tests/mail-from.test.mjs
+        run: node --test runtime/tests/mail-from.test.mjs
       - name: b-dosql demo site lock
-        run: node --test spikes/b2-wordpress/tests/site-lock.test.mjs
+        run: node --test runtime/tests/site-lock.test.mjs
       - name: Admin memory trace is operator-only, and its harness summary (#434)
         run: |
-          node --test spikes/b2-wordpress/tests/mem-trace.test.mjs
-          node --test spikes/b2-wordpress/tests/heap-reading.test.mjs
-          node --test spikes/b2-wordpress/tests/heap-gate.test.mjs
-          node --test spikes/b2-wordpress/tests/operator-headers.test.mjs
-          node --test spikes/b2-wordpress/tests/r2-trace.test.mjs
-          node --test spikes/b2-wordpress/tests/upload-scope.test.mjs
-          node --test spikes/b2-wordpress/tests/conformance-reset-gate.test.mjs
+          node --test runtime/tests/mem-trace.test.mjs
+          node --test runtime/tests/heap-reading.test.mjs
+          node --test runtime/tests/heap-gate.test.mjs
+          node --test runtime/tests/operator-headers.test.mjs
+          node --test runtime/tests/r2-trace.test.mjs
+          node --test runtime/tests/upload-scope.test.mjs
+          node --test runtime/tests/conformance-reset-gate.test.mjs
           python3 -I tests/wfp/admin-mem-test.py
       - name: Memory trace hooks mode against WordPress's own hook code (#504)
-        # The three wp-includes files of the pinned WordPress (spikes/b2-wordpress/build.sh
+        # The three wp-includes files of the pinned WordPress (runtime/build.sh
         # WP_VERSION=7.1.5; the three files are unchanged from 7.1.4), each checked against its sha256 (equal to the copies in the
         # sha1-verified release zip) before the test reads them.
         run: |
@@ -487,33 +487,33 @@ jobs:
             curl -q -fsSL -o "$d/$name" "https://raw.githubusercontent.com/WordPress/WordPress/7.1.5/wp-includes/$name"
             echo "$sum  $d/$name" | sha256sum -c - || { echo "::error::$name sha256 mismatch"; exit 1; }
           done
-          php spikes/b2-wordpress/tests/mem-trace-hooks-test.php "$d"
+          php runtime/tests/mem-trace-hooks-test.php "$d"
       - name: b-dosql rows-only export for a store move, against a real SQLite (#479)
-        run: node --test spikes/b2-wordpress/tests/mysql-export.test.mjs
+        run: node --test runtime/tests/mysql-export.test.mjs
       - name: b-dosql performance headers need the spike token
-        run: node --test spikes/b2-wordpress/tests/perf-headers.test.mjs
+        run: node --test runtime/tests/perf-headers.test.mjs
       - name: spike and snapshot tokens compare in constant time (#1431)
-        run: node --test spikes/b2-wordpress/tests/token-equal.test.mjs
+        run: node --test runtime/tests/token-equal.test.mjs
       - name: b-dosql the Pages entrypoint stamps its render time, so a cached copy can be told from a fresh one (#628)
-        run: node --test spikes/b2-wordpress/tests/page-stamp.test.mjs
+        run: node --test runtime/tests/page-stamp.test.mjs
       - name: b-dosql a shorter edge TTL for product pages, off by default, and the mark never leaves (#628 C2)
         run: |
-          node --test spikes/b2-wordpress/tests/page-cache-ttl.test.mjs
-          php spikes/b2-wordpress/tests/edge-cache-product-test.php
+          node --test runtime/tests/page-cache-ttl.test.mjs
+          php runtime/tests/edge-cache-product-test.php
           # #704: edge-cache.php names why it asks a purge, and the Worker logs it as m: purge-why
-          php spikes/b2-wordpress/tests/edge-cache-why-test.php
+          php runtime/tests/edge-cache-why-test.php
           # #704: a checkout asks no purge (an HPOS order id, its notes); real changes still purge
-          php spikes/b2-wordpress/tests/edge-cache-704-test.php
-          node --test spikes/b2-wordpress/tests/purge-why.test.mjs
+          php runtime/tests/edge-cache-704-test.php
+          node --test runtime/tests/purge-why.test.mjs
           # #699: a refused purge stays pending with a back-off, and expires only after TTL + stale-while-revalidate.
-          node --test spikes/b2-wordpress/tests/purge-state.test.mjs
+          node --test runtime/tests/purge-state.test.mjs
           # #837: approach A's gateway purge: a 1134 refusal is kept and retried (the site cron object, or this isolate).
-          node --test spikes/b2-wordpress/tests/a-purge.test.mjs
+          node --test runtime/tests/a-purge.test.mjs
           # #699 part B: the account purge budget. Its rules, the site's fail-open client, the alarm's shape, the deploy
           # side (presence, the binding, who still binds it), and the load-test driver against a stub.
           node --test deploy/purge-budget/tests/budget-state.test.mjs
-          node --test spikes/b2-wordpress/tests/purge-budget-client.test.mjs
-          node --test spikes/b2-wordpress/tests/purge-budget-wiring.test.mjs
+          node --test runtime/tests/purge-budget-client.test.mjs
+          node --test runtime/tests/purge-budget-wiring.test.mjs
           bash deploy/purge-budget/tests/budget-sh-test.sh
           python3 -I deploy/purge-budget/tests/binders-test.py
           python3 -I tests/load/purge-pressure-test.py
@@ -521,77 +521,77 @@ jobs:
       - name: b-dosql a memory reset is not an overload (issue #335)
         # object-error.mjs: an isolate memory reset answers x-isolate-reset, never x-overloaded.
         run: |
-          node --test spikes/b2-wordpress/tests/object-error.test.mjs
-          node --test spikes/b2-wordpress/tests/opcache-size.test.mjs
+          node --test runtime/tests/object-error.test.mjs
+          node --test runtime/tests/opcache-size.test.mjs
       - name: a memory-reset retry re-sends the request body (issue #1352)
         # retry-body.mjs: new Request(req) disturbs the body, so the second attempt
         # threw before fetch. The bytes are read once and sent on every attempt.
-        run: node --test spikes/b2-wordpress/tests/retry-body.test.mjs
+        run: node --test runtime/tests/retry-body.test.mjs
       - name: a doubled slash redirects only GET, HEAD and OPTIONS (issue #1005)
         # A 301 on POST //wp-json/wc/v3/orders is followed as GET, so the body is lost.
-        run: node --test spikes/b2-wordpress/tests/slash-path.test.mjs
+        run: node --test runtime/tests/slash-path.test.mjs
       - name: b-dosql a PHP object that does not start answering fails fast (issue #605)
         # object-deadline.mjs: abort a stub.fetch that has not started answering within
         # OBJECT_CALL_DEADLINE_S and answer 503 x-object-deadline, or write-loss when the
         # method may have written. Install, import, sqlimport and cron are not cut.
-        run: node --test spikes/b2-wordpress/tests/object-deadline.test.mjs
+        run: node --test runtime/tests/object-deadline.test.mjs
       - name: b-dosql a write lost to an isolate reset never answers success (issue #350)
         # write-loss.mjs: a 500 "may have been saved", no Retry-After, no Set-Cookie, on both reset paths; GET and HEAD keep the #349 retry.
-        run: node --test spikes/b2-wordpress/tests/write-loss.test.mjs
+        run: node --test runtime/tests/write-loss.test.mjs
       - name: b-dosql the front keeps the object's write-loss kind, no false memory label (issue #1617)
-        run: node --test spikes/b2-wordpress/tests/loss-kind.test.mjs spikes/b2-wordpress/tests/front-refused.test.mjs
+        run: node --test runtime/tests/loss-kind.test.mjs runtime/tests/front-refused.test.mjs
       - name: b-dosql a request with lost writes holds its mail (issue #368)
-        run: node --test spikes/b2-wordpress/tests/request-mail-hold.test.mjs spikes/b2-wordpress/tests/request-mail-fate.test.mjs
+        run: node --test runtime/tests/request-mail-hold.test.mjs runtime/tests/request-mail-fate.test.mjs
       - name: b-dosql bundle file trace, route classes (issue #394 M0)
-        run: node --test spikes/b2-wordpress/tests/file-trace.test.mjs
+        run: node --test runtime/tests/file-trace.test.mjs
       - name: b-dosql file-trace.sh bounds every request and names a hung URL (issue #1316)
-        run: bash spikes/b2-wordpress/tests/file-trace-bound-test.sh
+        run: bash runtime/tests/file-trace-bound-test.sh
       - name: b-dosql OPcache split into warm and boot (issue #394 L1)
-        run: python3 -I spikes/b2-wordpress/tests/opcache-split-test.py
+        run: python3 -I runtime/tests/opcache-split-test.py
       - name: b-dosql every OPcache file to packs in cold-boot read order, opcache.zip empty, no boot pack (issue #563)
         run: |
-          python3 -I spikes/b2-wordpress/tests/opcache-remote-pack-test.py
-          python3 -I spikes/b2-wordpress/tests/opcache-segments-test.py
-          python3 -I spikes/b2-wordpress/tests/opcache-remote-split-test.py
+          python3 -I runtime/tests/opcache-remote-pack-test.py
+          python3 -I runtime/tests/opcache-segments-test.py
+          python3 -I runtime/tests/opcache-remote-split-test.py
       - name: The hot set is profiled on the admin screens and the front, and a page that errors stops the build (issue #582 E3)
-        run: bash spikes/b2-wordpress/tests/profile-pages-test.sh
+        run: bash runtime/tests/profile-pages-test.sh
       - name: b-dosql the site.zip trace report reads hand-computed fetches right (issue #569)
-        run: python3 -I spikes/b2-wordpress/tests/site-trace-report-test.py
+        run: python3 -I runtime/tests/site-trace-report-test.py
       - name: b-dosql site.zip to a hot pack and cold-boot-ordered packs, site.zip empty (issue #569)
-        run: python3 -I spikes/b2-wordpress/tests/site-remote-pack-test.py
+        run: python3 -I runtime/tests/site-remote-pack-test.py
       - name: measure394 read-back states, a failed read is never an absent row (issue #519)
-        run: python3 -I spikes/b2-wordpress/tests/measure394-state-test.py
+        run: python3 -I runtime/tests/measure394-state-test.py
       - name: break_lib records the first failed SQL statement when asked (#638)
-        run: python3 -I spikes/b2-wordpress/tests/break-lib-first-failure-test.py
+        run: python3 -I runtime/tests/break-lib-first-failure-test.py
       - name: login and Store API checkout send the Turnstile test token when set (#718)
-        run: python3 -I spikes/b2-wordpress/tests/turnstile-tools-test.py
+        run: python3 -I runtime/tests/turnstile-tools-test.py
       - name: measure394 tallies each REST write by answer, read-back and frame state (#589)
-        run: python3 -I spikes/b2-wordpress/tests/measure394-tally-test.py
+        run: python3 -I runtime/tests/measure394-tally-test.py
       - name: measure394 REST create body, opt-in content for the post-write window (#589)
-        run: python3 -I spikes/b2-wordpress/tests/measure394-body-test.py
+        run: python3 -I runtime/tests/measure394-body-test.py
       - name: measure394 FAULT_EVERY and the paged title read-back (#730, #589 B)
-        run: python3 -I spikes/b2-wordpress/tests/measure394-fault-test.py
+        run: python3 -I runtime/tests/measure394-fault-test.py
       - name: b-dosql runtime guards, raw sockets and PHP messages (issue #452)
-        run: node --test spikes/b2-wordpress/tests/runtime-guards.test.mjs
+        run: node --test runtime/tests/runtime-guards.test.mjs
       - name: b-dosql a recycled PHP runtime is released (issue #394)
-        run: node --test spikes/b2-wordpress/tests/release-runtime.test.mjs
+        run: node --test runtime/tests/release-runtime.test.mjs
       - name: b-dosql the recycle line, RECYCLE_WASM_MIB, and the ledger's current runtime (issue #598)
-        run: node --test spikes/b2-wordpress/tests/recycle-line.test.mjs
+        run: node --test runtime/tests/recycle-line.test.mjs
       - name: "A rejected email is retried with backoff, then dead-lettered; Site Health shows the dead (#1057)"
         run: |
-          node --test spikes/b2-wordpress/tests/email-retry.test.mjs
-          php spikes/b2-wordpress/tests/mail-retry-health-test.php
+          node --test runtime/tests/email-retry.test.mjs
+          php runtime/tests/mail-retry-health-test.php
       - name: "The idle cron gate: no PHP boot when nothing is due, back-off, never past the next event (#390)"
-        run: node --test spikes/b2-wordpress/tests/cron-idle.test.mjs spikes/b2-wordpress/tests/cron-self-tick.test.mjs
+        run: node --test runtime/tests/cron-idle.test.mjs runtime/tests/cron-self-tick.test.mjs
       - name: "Approach A upload orphans: a killed upload's files go after 15 minutes, a live attachment stays (#1039)"
-        run: node --test spikes/b2-wordpress/tests/upload-intent.test.mjs
+        run: node --test runtime/tests/upload-intent.test.mjs
       - name: "The R2 op path refuses a write, copy target, move source and delete under _build/ (#1729)"
-        run: node --test spikes/b2-wordpress/tests/r2-owned-prefix.test.mjs
+        run: node --test runtime/tests/r2-owned-prefix.test.mjs
       - name: b-dosql the scheduled snapshot route (issue #533)
         # db-snapshot.mjs: SNAPSHOT_TOKEN only, gzip into the site's own bucket, read back; held, cut, too big and failed dumps store nothing.
-        run: node --test spikes/b2-wordpress/tests/db-snapshot.test.mjs
+        run: node --test runtime/tests/db-snapshot.test.mjs
       - name: b-dosql every Pages.purge RPC result is disposed (issue #510)
-        run: node --test spikes/b2-wordpress/tests/rpc-dispose.test.mjs
+        run: node --test runtime/tests/rpc-dispose.test.mjs
       - name: load test admin loops and cleanup, against a stub site (issue #394)
         run: python3 tests/load/admin-stub-test.py
       - name: load test splits the cache mix by page class, home, shop and product (#628 C2)
@@ -629,209 +629,209 @@ jobs:
           python3 -I tests/load/reuse-score-bars-test.py
           python3 -I tests/load/hang-read-test.py
       - name: b-dosql the isolate memory ledger (issue #394)
-        run: node --test spikes/b2-wordpress/tests/mem-ledger.test.mjs
+        run: node --test runtime/tests/mem-ledger.test.mjs
       # The arena test inflates real deflate data with fflate, the Worker's own inflater (#508). The
       # ci job installs nothing else, so install the Worker's locked dependencies here (no scripts).
       - name: b-dosql Worker dependencies, as locked (for the arena test)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: b-dosql the reused inflate arena keeps every file's bytes (issue #394 step 2)
-        run: node --test spikes/b2-wordpress/tests/inflate-arena.test.mjs
+        run: node --test runtime/tests/inflate-arena.test.mjs
       - name: b-dosql a PHP write to a lazy bundle file survives the evict, real MEMFS code (issue #530)
-        run: node --test spikes/b2-wordpress/tests/lazy-write.test.mjs
+        run: node --test runtime/tests/lazy-write.test.mjs
       - name: a boot request's perf line splits its boot wait into phases, bootPh (issue #1022)
-        run: node --test spikes/b2-wordpress/tests/boot-phases.test.mjs
+        run: node --test runtime/tests/boot-phases.test.mjs
       - name: b-dosql the perf line's fsKiB counts MEMFS bytes and never inflates a lazy file (issue #1022)
-        run: node --test spikes/b2-wordpress/tests/memfs-held.test.mjs
+        run: node --test runtime/tests/memfs-held.test.mjs
       - name: the placement probe is off by default, key-gated, and never stored (issue #1277)
-        run: node --test spikes/b2-wordpress/tests/placement-probe.test.mjs
+        run: node --test runtime/tests/placement-probe.test.mjs
       - name: approach A boots count the scripts compiled from source, opCompiled (issue #1253)
-        run: node --test spikes/b2-wordpress/tests/opcache-compiled.test.mjs
+        run: node --test runtime/tests/opcache-compiled.test.mjs
       - name: b-dosql the headroom probe streams its reach, off by default (issue #394)
-        run: node --test spikes/b2-wordpress/tests/headroom.test.mjs
+        run: node --test runtime/tests/headroom.test.mjs
       - name: b-dosql a dropped runtime is released once nothing uses it (issue #566)
-        run: node --expose-gc --test spikes/b2-wordpress/tests/drop-runtime.test.mjs
+        run: node --expose-gc --test runtime/tests/drop-runtime.test.mjs
       - name: WordPress uses the selected Hyperdrive origin schema (#1501)
         run: bash tests/a/db-name-test.sh
       - name: Approach A's MySQL connection lives exactly one PHP run, never shared across contexts (#1087)
-        run: node --test spikes/b2-wordpress/tests/db-lifecycle.test.mjs
+        run: node --test runtime/tests/db-lifecycle.test.mjs
       - name: A transient Hyperdrive connect failure is retried once, never cached for the run (#1101)
-        run: node --test spikes/b2-wordpress/tests/connector.test.mjs
+        run: node --test runtime/tests/connector.test.mjs
       - name: Approach A error answers and their log lines carry the call id, x-pf-call (#1101)
-        run: node --test spikes/b2-wordpress/tests/call-id-a.test.mjs
+        run: node --test runtime/tests/call-id-a.test.mjs
       - name: "Approach A's default lean bridge: connect retried once, connect and end bounded, a dead socket destroyed (#1101)"
-        run: node --import ./spikes/b2-wordpress/tests/fixtures/lean/register.mjs --test spikes/b2-wordpress/tests/mysql-lean-bridge.test.mjs
+        run: node --import ./runtime/tests/fixtures/lean/register.mjs --test runtime/tests/mysql-lean-bridge.test.mjs
       - name: The PHP lock never boots a second runtime beside a live one, and sheds past its bound (#296)
-        run: node --test spikes/b2-wordpress/tests/php-lock.test.mjs
+        run: node --test runtime/tests/php-lock.test.mjs
       - name: A versioned object cache key stays in the isolate L1 until memory evicts it (#1078)
-        run: node --test spikes/b2-wordpress/tests/oc-l1.test.mjs
+        run: node --test runtime/tests/oc-l1.test.mjs
       - name: 'Approach A logs the per-request perf line: timing split, queries, OPcache, packs, HTTP, KV L2 (#1078)'
-        run: node --test spikes/b2-wordpress/tests/perf-line.test.mjs
+        run: node --test runtime/tests/perf-line.test.mjs
       - name: A manual /_runcron takes the PHP lock once (#720)
-        run: node --test spikes/b2-wordpress/tests/runcron-lock.test.mjs
+        run: node --test runtime/tests/runcron-lock.test.mjs
       - name: A queued request never runs after its caller gave up; the start-by and the call id (#708)
-        run: node --test spikes/b2-wordpress/tests/start-by.test.mjs
+        run: node --test runtime/tests/start-by.test.mjs
       - name: A queued PHP request overflows to a pool object before it runs, and runs once (#296)
-        run: node --test spikes/b2-wordpress/tests/overflow.test.mjs
+        run: node --test runtime/tests/overflow.test.mjs
       - name: The build's mu-plugin list is one file per line (MU_PLUGINS), so plugin PRs never conflict on it
-        run: node --test spikes/b2-wordpress/tests/build-mu-list.test.mjs
+        run: node --test runtime/tests/build-mu-list.test.mjs
       - name: On a cron-off approach A build the cron object's alarm deletes itself, and nothing arms it (#1186)
-        run: node --test spikes/b2-wordpress/tests/a-cron-off.test.mjs
+        run: node --test runtime/tests/a-cron-off.test.mjs
       - name: A request to the site own URL runs on a pool object, or is refused with one self-fetch line (#1157, #1226)
-        run: node --test spikes/b2-wordpress/tests/self-fetch.test.mjs
+        run: node --test runtime/tests/self-fetch.test.mjs
       - name: x-pf-probe links one request's events at the gateway, Pages and PHP (issue #1328)
         # probe-trace.mjs: one m: probe-trace line per entrypoint for a valid id; no line and one header read on normal traffic.
-        run: node --test spikes/b2-wordpress/tests/probe-trace.test.mjs
+        run: node --test runtime/tests/probe-trace.test.mjs
       - name: "With PF_TRACE_PHP_RUNS=1 only, one m: php-run line per PHP run; nothing in deploy renders it (issue #1277)"
         # php-run-trace.mjs and index.js withPhp: the main measurement's PHP intervals. Unset: no line.
-        run: node --test spikes/b2-wordpress/tests/php-run-trace.test.mjs
+        run: node --test runtime/tests/php-run-trace.test.mjs
       - name: A busy answer for a request that misses a stored page copy is a 429, never the stale copy (issue #1328)
         # page-copy.mjs: the cache conditions in one place (shape, route, store side); busyAnswerFor at the gateway.
-        run: node --test spikes/b2-wordpress/tests/page-copy.test.mjs
+        run: node --test runtime/tests/page-copy.test.mjs
       - name: a REST GET's JSON body reaches PHP, as on stock (issue #1344)
         # request-body.mjs phpRequestBody and index.js handle(): a GET with a body sends it, an empty GET sends none,
         # HEAD never does, every other method is unchanged.
-        run: node --test spikes/b2-wordpress/tests/request-body.test.mjs
+        run: node --test runtime/tests/request-body.test.mjs
       - name: An idle approach A cron alarm stays backed off; the Cron Trigger tick pulls it in only when work is due (#1164)
-        run: node --test spikes/b2-wordpress/tests/idle-tick.test.mjs
+        run: node --test runtime/tests/idle-tick.test.mjs
       - name: Approach A Workers Cron scaffold (#855)
-        run: node --test spikes/b2-wordpress/tests/a-cron-wiring.test.mjs
+        run: node --test runtime/tests/a-cron-wiring.test.mjs
       - name: b-dosql the lazy inflate cache defaults to 2 MiB (issue #394)
-        run: node --test spikes/b2-wordpress/tests/lazy-cache-default.test.mjs
+        run: node --test runtime/tests/lazy-cache-default.test.mjs
       - name: b-dosql x-perf isoAgeS is the isolate age (issue #474)
-        run: node --test spikes/b2-wordpress/tests/iso-age.test.mjs
+        run: node --test runtime/tests/iso-age.test.mjs
       - name: b-dosql outbound host allowlist
-        run: node --test spikes/b2-wordpress/tests/http-allow.test.mjs
+        run: node --test runtime/tests/http-allow.test.mjs
       - name: a non-blocking request is fire-and-forget, as in core (issue #1215)
         # http-nonblocking.mjs and index.js httpOp: blocking false is answered at once and runs in
         # waitUntil under its own cap, never the caller's 0.01 s timeout (Action Scheduler's async runner).
-        run: node --test spikes/b2-wordpress/tests/http-nonblocking.test.mjs
+        run: node --test runtime/tests/http-nonblocking.test.mjs
       - name: the PHP bridge sends blocking and returns core's non-blocking response (issue #1215)
-        run: php spikes/b2-wordpress/tests/http-bridge-nonblocking-test.php
+        run: php runtime/tests/http-bridge-nonblocking-test.php
       - name: url-details for the site's own URL is answered in-process on a self refusal (issue #1157, option d)
         # url-details-self.php and http-bridge.php: a url-details GET the Worker refused as a self-fetch gets a <head>
         # built from WordPress's own data; every other self-fetch, a POST, another host and a draft stay refused.
-        run: php spikes/b2-wordpress/tests/url-details-self-test.php
+        run: php runtime/tests/url-details-self-test.php
       - name: b-dosql Basic auth sets PHP_AUTH_USER and PHP_AUTH_PW (issue #761)
         # php-auth.mjs: Authorization Basic becomes the two $_SERVER entries Apache
         # sets. A Bearer header, bad base64, or no colon sets nothing. No log line
         # carries the header or the decoded values.
-        run: node --test spikes/b2-wordpress/tests/php-auth.test.mjs
+        run: node --test runtime/tests/php-auth.test.mjs
       - name: PHP_SELF is SCRIPT_NAME . PATH_INFO, so an unknown path answers 404 (issue #1195)
         # php-self.mjs: php-wasm set PHP_SELF to the requested path on its internal redirect to
         # /index.php, and core's parse_request then read an unknown path as the home page (a soft 404).
         # The test drives the real PHPRequestHandler over a fake runtime.
-        run: node --test spikes/b2-wordpress/tests/php-self.test.mjs
+        run: node --test runtime/tests/php-self.test.mjs
       - name: email-queue unit tests
-        run: node --test spikes/b2-wordpress/tests/email-queue.test.mjs
+        run: node --test runtime/tests/email-queue.test.mjs
       - name: async email wiring (#856)
-        run: node --test spikes/b2-wordpress/tests/async-email-wiring.test.mjs
+        run: node --test runtime/tests/async-email-wiring.test.mjs
       - name: promise-bound unit tests
-        run: node --test spikes/b2-wordpress/tests/promise-bound.test.mjs
+        run: node --test runtime/tests/promise-bound.test.mjs
       - name: zone cache purge helpers (issue #205)
-        run: node --test spikes/b2-wordpress/tests/purge-zone.test.mjs
+        run: node --test runtime/tests/purge-zone.test.mjs
       - name: zone cache purge mu-plugin (issue #205)
-        run: php spikes/b2-wordpress/tests/zone-cache-purge-test.php
+        run: php runtime/tests/zone-cache-purge-test.php
       - name: pdf invoice helpers (issue #227)
-        run: node --test spikes/b2-wordpress/tests/pdf-invoice.test.mjs
+        run: node --test runtime/tests/pdf-invoice.test.mjs
       - name: pdf invoice mu-plugin (issue #227)
-        run: php spikes/b2-wordpress/tests/pdf-invoice-test.php
+        run: php runtime/tests/pdf-invoice-test.php
       - name: turnstile helpers (issue #250)
-        run: node --test spikes/b2-wordpress/tests/turnstile.test.mjs
+        run: node --test runtime/tests/turnstile.test.mjs
       - name: turnstile forms mu-plugin (issue #250)
-        run: php spikes/b2-wordpress/tests/turnstile-forms-test.php
+        run: php runtime/tests/turnstile-forms-test.php
       - name: turnstile submit hold survives a texturized block template and holds until the token (#1032)
-        run: node --test spikes/b2-wordpress/tests/turnstile-hold.test.mjs
+        run: node --test runtime/tests/turnstile-hold.test.mjs
       - name: b-dosql safe outbound URLs without DNS (issue #430)
-        run: php spikes/b2-wordpress/tests/http-safe-url-test.php
+        run: php runtime/tests/http-safe-url-test.php
       - name: order-item meta is not reloaded after WooCommerce drops its cache with no write since (issue #1210)
         # object-cache-js.php: a shadow served on a miss, cleared by ANY non-read statement naming
         # woocommerce_order_itemmeta (any prefix, multi-table, unparseable), request-local only.
-        run: php spikes/b2-wordpress/tests/object-cache-shadow-test.php
+        run: php runtime/tests/object-cache-shadow-test.php
       - name: a queued WooCommerce email is marked at enqueue, so the Worker wakes the cron (issue #1215)
-        run: php spikes/b2-wordpress/tests/woo-edge-email-due-test.php
+        run: php runtime/tests/woo-edge-email-due-test.php
       - name: the email-due wake reaches the object that owns the cron (issue #1215)
-        run: node --test spikes/b2-wordpress/tests/email-due-route.test.mjs
+        run: node --test runtime/tests/email-due-route.test.mjs
       - name: turnstile block checkout script (issue #308)
         # A classic browser script, not a module: syntax, then the stubbed store and widget.
         run: |
-          node --check spikes/b2-wordpress/php/turnstile-block-checkout.js
-          node --test spikes/b2-wordpress/tests/turnstile-block-checkout.test.mjs
+          node --check runtime/php/turnstile-block-checkout.js
+          node --test runtime/tests/turnstile-block-checkout.test.mjs
       - name: turnstile classic checkout script (issue #400)
         # A classic browser script, not a module: syntax, then the stubbed page, jQuery and widget.
         run: |
-          node --check spikes/b2-wordpress/php/turnstile-classic-checkout.js
-          node --test spikes/b2-wordpress/tests/turnstile-classic-checkout.test.mjs
+          node --check runtime/php/turnstile-classic-checkout.js
+          node --test runtime/tests/turnstile-classic-checkout.test.mjs
       - name: pageview analytics helpers (issue #201)
-        run: node --test spikes/b2-wordpress/tests/analytics.test.mjs
+        run: node --test runtime/tests/analytics.test.mjs
       - name: cf bridge ops (issue #330)
-        # spikes/b2-wordpress/cf-bridge.mjs: aiEmbed and vectorize on env.AI and
+        # runtime/cf-bridge.mjs: aiEmbed and vectorize on env.AI and
         # env.SEARCH_INDEX. No index create, list or delete. topK and the batch
         # sizes are named constants.
-        run: node --test spikes/b2-wordpress/tests/cf-bridge.test.mjs
+        run: node --test runtime/tests/cf-bridge.test.mjs
       - name: b-dosql a stale alarm is re-armed (issue #291)
-        run: node --test spikes/b2-wordpress/tests/alarm-arm.test.mjs
+        run: node --test runtime/tests/alarm-arm.test.mjs
       - name: b-dosql import holds the cron off
         # import-hold.mjs: no cron run between two /_dbimport parts (fdprobe1112a, 2026-11-12).
-        run: node --test spikes/b2-wordpress/tests/import-hold.test.mjs
+        run: node --test runtime/tests/import-hold.test.mjs
       - name: b-dosql the store-move cron hold (#479)
-        run: node --test spikes/b2-wordpress/tests/move-hold.test.mjs
+        run: node --test runtime/tests/move-hold.test.mjs
       - name: b-dosql /_activate reports a plugin that ends the request (issue #289)
         # activate-report.test.mjs runs the real activation script with the php CLI against stubs.
-        run: node --test spikes/b2-wordpress/tests/activate-report.test.mjs
+        run: node --test runtime/tests/activate-report.test.mjs
       - name: b-dosql the cron tick never runs the Action Scheduler queue runner (issue #335)
         # cron-run-queue.test.mjs runs the real runCron script with the php CLI against stubs.
-        run: node --test spikes/b2-wordpress/tests/cron-run-queue.test.mjs
+        run: node --test runtime/tests/cron-run-queue.test.mjs
       - name: b-dosql Action Scheduler runs only in the alarm, never from a page (issue #358)
         # as-alarm-only.test.mjs runs the real mu-plugin with the php CLI against a hook stub.
-        run: node --test spikes/b2-wordpress/tests/as-alarm-only.test.mjs
+        run: node --test runtime/tests/as-alarm-only.test.mjs
       - name: b-dosql the cron tick claims a new order email before the backlog (issue #357)
         # cron-email-first.test.mjs runs the real runCron script with the php CLI against a stub store with the claim rules.
-        run: node --test spikes/b2-wordpress/tests/cron-email-first.test.mjs
+        run: node --test runtime/tests/cron-email-first.test.mjs
       - name: b-dosql a cron tick hands each email off from inside the op (issue #362)
         # email-handoff.test.mjs: a reset at every statement of a model tick (soft and hard) loses no
         # completed order email and sends none twice; it also runs the real wp-mail-queue.php and the
         # real runCron WP-Cron leg with the php CLI against stubs.
-        run: node --test spikes/b2-wordpress/tests/email-handoff.test.mjs
+        run: node --test runtime/tests/email-handoff.test.mjs
       - name: b-dosql bounded cron tick
         # cron-bound.mjs: the cron runs its own claim loop, bounded, and the cleaner cannot starve (#291).
-        run: node --test spikes/b2-wordpress/tests/cron-bound.test.mjs
+        run: node --test runtime/tests/cron-bound.test.mjs
       - name: "Approach A cron: a cron object on another build than the tick's resets itself at a leg start, at most once per 10 min (#1152)"
-        run: node --test spikes/b2-wordpress/tests/cron-version.test.mjs
+        run: node --test runtime/tests/cron-version.test.mjs
       - name: "Approach A cron: a deploy wake pulls the cron alarm in to now and does not run a leg (#1360)"
-        run: node --test spikes/b2-wordpress/tests/cron-wake.test.mjs
+        run: node --test runtime/tests/cron-wake.test.mjs
       - name: "Every email send is timed: email-sent and email-send-failed carry ms (#1135)"
-        run: node --test spikes/b2-wordpress/tests/email-send-timing.test.mjs
+        run: node --test runtime/tests/email-send-timing.test.mjs
       - name: "Approach A cron: a leg runs due actions to a time budget and a heap stop, not one a leg (#1120)"
-        run: node --test spikes/b2-wordpress/tests/cron-as-budget.test.mjs
+        run: node --test runtime/tests/cron-as-budget.test.mjs
       - name: "Approach A cron: a leg that made progress with work still due brings the next one in 5 s, not 60 (#1120)"
-        run: node --test spikes/b2-wordpress/tests/cron-backlog.test.mjs
+        run: node --test runtime/tests/cron-backlog.test.mjs
       - name: b-dosql a purge alarm runs the cron leg only when due (issue #470)
-        run: node --test spikes/b2-wordpress/tests/cron-leg-due.test.mjs
+        run: node --test runtime/tests/cron-leg-due.test.mjs
       - name: b-dosql a cron leg that keeps dying backs off and says why (issue #471)
-        run: node --test spikes/b2-wordpress/tests/cron-health.test.mjs
+        run: node --test runtime/tests/cron-health.test.mjs
       - name: b-dosql a cron exit 255 logs the PHP fatal, not the error page (issue #348)
         # cron-error.mjs: stderr (or the error page text) yields errMsg, errFile and errLine.
         # stderrHead is the first 2 KiB, with no cookie, token, email or query string.
-        run: node --test spikes/b2-wordpress/tests/cron-error.test.mjs
+        run: node --test runtime/tests/cron-error.test.mjs
       - name: b-dosql build id carries the content inputs (issue #285)
-        run: python3 -I spikes/b2-wordpress/tests/content-id-test.py
+        run: python3 -I runtime/tests/content-id-test.py
       - name: b-dosql content id hashes pin file bytes, not the SUITE path (issue #1427)
-        run: python3 -I spikes/b2-wordpress/tests/content-id-pins-test.py
+        run: python3 -I runtime/tests/content-id-pins-test.py
       - name: b-dosql build id says whether the OPcache is primed (issue #377)
-        run: spikes/b2-wordpress/tests/build-id-test.sh
+        run: runtime/tests/build-id-test.sh
       - name: "the PHP engine resolver: lean by default, by hash; npm and explicit files (#771)"
-        run: bash spikes/b2-wordpress/tests/engine-resolve-test.sh
+        run: bash runtime/tests/engine-resolve-test.sh
       - name: engine tag (#827)
-        run: bash spikes/b2-wordpress/tests/engine-tag-test.sh
+        run: bash runtime/tests/engine-tag-test.sh
 
       - name: "WooCommerce route deferral: its map is of the pinned WooCommerce (#768)"
-        run: bash spikes/b2-wordpress/tests/wc-route-defer-test.sh
+        run: bash runtime/tests/wc-route-defer-test.sh
       - name: "WooCommerce route deferral: a non-wc REST path defers (#987)"
-        run: php spikes/b2-wordpress/tests/wc-route-defer-rest-test.php
+        run: php runtime/tests/wc-route-defer-rest-test.php
       - name: b-dosql operator endpoints (issue #35)
-        # /_build and /_evict are gated and never cached (spikes/b2-wordpress).
-        run: node spikes/b2-wordpress/tests/build-evict-test.mjs
+        # /_build and /_evict are gated and never cached (runtime).
+        run: node runtime/tests/build-evict-test.mjs
       - name: WfP slice 5 update tests (issue #35)
         # snapshot/restore, the build activation wait, and the all-sites ordering.
         run: |
@@ -913,12 +913,12 @@ jobs:
           terraform version
       - name: Fetch the SQLite driver
         run: |
-          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
-          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
       # The arena test inflates real deflate data with fflate, the Worker's own inflater (#508). The
       # ci job installs nothing else, so install the Worker's locked dependencies here (no scripts).
       - name: b-dosql Worker dependencies, as locked (for the arena test)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: pc1202 s2 box scripts pass shellcheck at warning level, and the old unbound-variable line fails it
         # tests/plugins/pc1202-s2/*.sh (the box job, the untrusted and prep phases, the laptop prep, the test scripts). s2f-b died on a box with
@@ -983,17 +983,17 @@ jobs:
           deploy/wfp/tests/search-index-test.sh
           deploy/wfp/tests/turnstile-wiring-test.sh
           deploy/wfp/tests/woo-active-test.sh
-          spikes/b2-wordpress/tests/opcache-check-test.sh
-          spikes/b2-wordpress/tests/opcache-shm-test.sh
-          spikes/b2-wordpress/tests/local-creds-test.sh
-          spikes/b2-wordpress/tests/inspector-port-test.sh
-          spikes/b2-wordpress/tests/free-port-test.sh
-          spikes/b2-wordpress/tests/opcache-a-port-test.sh
-          spikes/b2-wordpress/tests/stop-tree-test.sh
-          spikes/b2-wordpress/tests/opcache-activate-test.sh
-          spikes/b2-wordpress/tests/opcache-server-alive-test.sh
-          spikes/b2-wordpress/tests/prune-php-tree-test.sh
-          spikes/b2-wordpress/tests/block-css-keep-test.sh
+          runtime/tests/opcache-check-test.sh
+          runtime/tests/opcache-shm-test.sh
+          runtime/tests/local-creds-test.sh
+          runtime/tests/inspector-port-test.sh
+          runtime/tests/free-port-test.sh
+          runtime/tests/opcache-a-port-test.sh
+          runtime/tests/stop-tree-test.sh
+          runtime/tests/opcache-activate-test.sh
+          runtime/tests/opcache-server-alive-test.sh
+          runtime/tests/prune-php-tree-test.sh
+          runtime/tests/block-css-keep-test.sh
           deploy/wfp/tests/snapshot-test.sh
           deploy/wfp/tests/site-cmd-test.sh
           deploy/wfp/tests/down-key-test.sh
@@ -1141,7 +1141,7 @@ jobs:
       - name: PHP heap views past the 128 MiB ArrayBuffer limit (issue #518)
         # prepare.sh builds the loader with the heap subarray patch; the test boots it with an
         # injected limit, and a copy without the patch must fail as production did.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           npm ci --silent --no-audit --no-fund
           ./prepare.sh
@@ -1150,11 +1150,11 @@ jobs:
         # The six suites that need --expose-gc, the lean loader, a lazy-body engine, or
         # MAGIC_FILE. This step runs them both ways. prepare.sh above vendors the pinned
         # lean engine: full fileinfo database, no lazy bodies.
-        run: node --test spikes/b2-wordpress/tests/require-env.test.mjs
+        run: node --test runtime/tests/require-env.test.mjs
       - name: engine-contract.mjs removes its engine582 temp dir on exit (issue #612)
         # Imports the real module. Reuses the npm ci in the step above (@php-wasm/universal).
         # Does not boot the engine, so it does not need prepare.sh.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           node --test tests/engine-contract-tmpdir.test.mjs
           node --test tests/engine-expect-default.test.mjs
@@ -1162,14 +1162,14 @@ jobs:
         # Boots the prepared engine: loader, extensions, OPcache under SAPI wasm, initial memory, allocator,
         # clock, heap growth, heap views, the open and read hooks, promising exports. Each check must also
         # fail on the npm 3.1.62 artifact as shipped (or on a targeted mutation), so none can pass vacuously.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --test tests/engine-contract.test.mjs
       - name: The memory transform with no reuse, a pre-transform build fails safe, the ledger counts memories once (issue #598)
         # memory-transform: each boot of the transformed engine gets a new memory of the module limits, and the same
         # engine built BEFORE the transform still runs under this loader, on its own memory.
         # mem-ledger-identity: one memory under two runtimes is one live memory, collected once. prepare-idempotent:
         # the transform run twice gives the same bytes, a transformed wasm passes through, a memoryless one is refused.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           node --test tests/memory-transform.test.mjs
           node --expose-gc --test tests/mem-ledger-identity.test.mjs
@@ -1179,42 +1179,42 @@ jobs:
         # drains before its memory is handed on, the spare persists (no TTL), the real release sequence, the module
         # imports check. boot-gate: the arithmetic, the bound, one conversion point. cron-deferred: a refused cron boot
         # is a deferral, resolved inside the PHP lock.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --expose-gc --test tests/memory-reuse.test.mjs tests/boot-gate.test.mjs tests/cron-deferred.test.mjs tests/reuse-flag-off.test.mjs
       - name: The allocator reading of /_memprobe and the memory trace (issue #547)
         # Boots the loader the step above built with USE_ZEND_ALLOC 0 and 1; each reader must tell them apart.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --test tests/allocator-reading.test.mjs
       - name: The heap instrument reads a known allocation on the real engine (hb1202, #1591)
         # PHP holds 1, 8, 32 and 64 MiB; the reader must see that much more in use, and the same less when freed.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --test tests/heap-reading-proof.test.mjs tests/heap-trace-output.test.mjs tests/ast-cache-gate.test.mjs
       - name: OPcache files fetched while PHP pauses in open(), fail clean, a streaming held budget, default off (issue #563)
         # The real loader and PHP: a remote OPcache pack is used only when fetched and checked; a 404,
         # a short pack, a SHA-256 mismatch and the fetch cap each give a clean compile from source; a
         # loader copy without the import-pattern edit must NOT use the pack; no hook, no wrapped open().
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/remote-segments.test.mjs
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --test tests/site-remote.test.mjs
       - name: php-wasm calls no export that cannot suspend; our code reads no site .php directly (issue #569)
         # A read inside an export outside exportPattern throws SuspendError (Gate 0b); a failed .php read
         # gives @file_get_contents "", so our PHP and JS must never read a site .php themselves.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --test tests/phpwasm-exports.test.mjs tests/our-file-reads.test.mjs
       - name: The undo log and the request frame on node:sqlite, #60's first CI coverage (issue #352)
         # A new isolate is a new createUndoLog on the same database: lazy open, rollback by recovery, PHP
         # savepoints, commit points, the miss guard, deferred L2 work, row-id reuse, and frames off = #60.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --test tests/undo-log.test.mjs
       - name: The post-INSERT fault injector, armed, fired and wired (#730, #589 B)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --test tests/fault-inject.test.mjs
       - name: /_activate names the database failures of its own run (#744)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: node --test tests/activate-report.test.mjs
       # Python floor for deploy/wfp temp tests (#644). Was 3.9 via pinned
       # deadsnakes .debs on ubuntu-latest (26.04); Launchpad 503s failed the
@@ -1274,7 +1274,7 @@ jobs:
           php -m | grep -i pcov
       - name: Fetch the SQLite driver
         run: |
-          git clone -q https://github.com/WordPress/sqlite-database-integration spikes/b2-wordpress/build/cache/sqlite-database-integration
-          git -C spikes/b2-wordpress/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
       - name: Dialect coverage
-        run: php -d pcov.enabled=1 spikes/b2-wordpress/tests/coverage.php 0
+        run: php -d pcov.enabled=1 runtime/tests/coverage.php 0

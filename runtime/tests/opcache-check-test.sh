@@ -1,6 +1,6 @@
 #!/bin/bash
 # Test of opcache-check.py, the floor of a shipped OPcache dump (#313). Synthetic zips; no build.
-#   spikes/b2-wordpress/tests/opcache-check-test.sh
+#   runtime/tests/opcache-check-test.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); CHK="$HERE/../opcache-check.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

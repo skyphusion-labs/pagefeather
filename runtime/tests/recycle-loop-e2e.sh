@@ -2,7 +2,7 @@
 # #603 (A): with memory reuse a runtime inherits the retired runtime's memory, at its old size (wasm memory never
 # shrinks). A recycle line read from the memory's size would then recycle the new runtime on its first request,
 # and the next, forever: a cold boot per request. The recycle must follow what THIS runtime grew.
-#   tests/recycle-loop-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/recycle-loop-e2e.sh   (in runtime, after prepare.sh and build.sh)
 # dosql-local, PHP_MEMORY_REUSE and BOOT_GATE on, the recycle ON with RECYCLE_WASM_MIB=64 (an admin screen ends
 # above it). A forced recycle of post-new.php hands its memory (above 64) to the next boot; then three admin
 # requests on that runtime must each answer 200 with NO recycle, on the same runtime serial (x-perf rt).

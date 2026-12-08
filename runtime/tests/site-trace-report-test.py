@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""python3 -I spikes/b2-wordpress/tests/site-trace-report-test.py  (#569)
+"""python3 -I runtime/tests/site-trace-report-test.py  (#569)
 site-trace-report.py on a synthetic build whose answers are known by hand: the hot set, the
 once-per-runtime hot fetch, the LRU refetch under a small budget, and the OPcache columns from a
 real-shaped remote index. The instrument must be able to report a wrong-looking number."""

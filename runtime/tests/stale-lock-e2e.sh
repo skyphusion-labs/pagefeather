@@ -7,7 +7,7 @@
 #      PHP_LOCK_STALE_MS 6000 and PHP_LOCK_STALL_MS 3000, so the call outlives BOTH (the old rule would have ended it at 6 s);
 #   2. B, C and D queue behind A. An outbound call in flight is progress until its own timeout, so none of them is shed as stuck and none ends A;
 #   3. A answers 200 with its call's answer; B, C and D answer 200 after it; no `stuck` line, no `run-ended`, and NO new runtime boots.
-#   tests/stale-lock-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh; saves and restores build/)
+#   tests/stale-lock-e2e.sh   (in runtime, after prepare.sh and build.sh; saves and restores build/)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export PORT=${PORT:-8787} DEV_ENV=${DEV_ENV:-dosql-local}

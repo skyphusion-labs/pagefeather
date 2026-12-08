@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/activate-report.test.mjs (#744): /_activate names the database failures of its
+// node --test runtime/tests/activate-report.test.mjs (#744): /_activate names the database failures of its
 // own run. Before, it returned the first 2,000 characters of PHP's error output, which cut WordPress's database error
 // mid-query: WooCommerce's cart-page probe failed ("LIKE or GLOB pattern too complex") and the answer showed only the
 // query head (and db_error was null, because a later statement succeeded). Every failed statement already passes

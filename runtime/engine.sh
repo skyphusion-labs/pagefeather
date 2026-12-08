@@ -10,7 +10,7 @@
 #                                         PF_ENGINE_CACHE (default ~/.cache/pagefeather-engine), by hash. A file
 #                                         whose sha256 is not the pin is refused and removed, never used.
 # PF_ENGINE_BASE_URL overrides engine.lock's LEAN_BASE_URL (tests; a mirror). The pin itself cannot be overridden.
-# Test: spikes/b2-wordpress/tests/engine-resolve-test.sh.
+# Test: runtime/tests/engine-resolve-test.sh.
 
 engine_sha256() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d' ' -f1; }
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # #855: on approach A's shape (PHP in the Worker, the database outside the object), WP-Cron runs.
-# tests/a-cron-e2e.sh (in spikes/b2-wordpress, after prepare.sh and build.sh). Local, DEV_ENV=a-shape-local (D1 as the
+# tests/a-cron-e2e.sh (in runtime, after prepare.sh and build.sh). Local, DEV_ENV=a-shape-local (D1 as the
 # outside database, as #646's overflow is tested locally), --test-scheduled.
 #   1. A post scheduled 65 s ahead (REST, status future; WordPress publishes one due under 60 s ahead at once).
 #   2. The CONTROL: 90 s with NO trigger (past its due time), the post must still be future. Nothing else runs cron on this shape

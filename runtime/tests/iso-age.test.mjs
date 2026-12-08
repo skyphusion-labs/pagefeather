@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/iso-age.test.mjs (#474)
+// node --test runtime/tests/iso-age.test.mjs (#474)
 // x-perf isoAgeS must be the isolate's age, not epoch seconds: Date.now() reads 0 at module scope in
 // Workers, so isolateStart is set on the first request, never at module scope.
 import { test } from 'node:test';

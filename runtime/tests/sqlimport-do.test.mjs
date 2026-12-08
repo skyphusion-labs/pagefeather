@@ -4,7 +4,7 @@
 // index.js. sql-import.js is ESM that this package marks commonjs, so the
 // import runs from a .mjs copy, against a fake MySQL client: no Cloudflare
 // account and no live site.
-//   node --test spikes/b2-wordpress/tests/sqlimport-do.test.mjs
+//   node --test runtime/tests/sqlimport-do.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, copyFileSync, rmSync } from 'node:fs';

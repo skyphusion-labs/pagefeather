@@ -4,7 +4,7 @@
 # the test mu-plugin in wp-content/ here (inplace-probe.php; never in a real build), starts
 # dosql-local on a fresh state, installs, writes with r+ at the same length, reads twice, and stops.
 # Arena off, then LAZY_ARENA=on. Exit 0 only when every read after the write is the written bytes.
-#   spikes/b2-wordpress/tests/inplace-write/run.sh        (PORT=8853 by default)
+#   runtime/tests/inplace-write/run.sh        (PORT=8853 by default)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE/../.."

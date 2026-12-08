@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/mem-trace-hooks-test.php <wp-includes dir>   (#504)
+// php runtime/tests/mem-trace-hooks-test.php <wp-includes dir>   (#504)
 //
 // The x-mem-trace: hooks mode of php/mem-trace.php, run against WordPress's OWN hook code
 // (wp-includes/plugin.php and class-wp-hook.php of the pinned WordPress), not a stub: the priority

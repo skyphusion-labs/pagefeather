@@ -1,7 +1,7 @@
 #!/bin/bash
 # wait_site must not treat a Cloudflare edge 403 or 401 as the site (#783).
 #   deploy/wfp/tests/wait-site-edge-test.sh [another lib.sh]
-# The site's spike gate (spikes/b2-wordpress/index.js) answers an untokened /_*
+# The site's spike gate (runtime/index.js) answers an untokened /_*
 # with status 403 and the body forbidden. An edge body "error code: <n>" is not
 # that answer: wait_site keeps waiting to SITE_WAIT, then fails and names the code.
 # A FAKE clock, as in wait-site-test.sh: each wait_sleep moves SITE_WAIT_STEP (1 s)

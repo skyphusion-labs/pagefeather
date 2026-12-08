@@ -1,4 +1,4 @@
-// node spikes/b2-wordpress/tests/oc-isolated-test.mjs [index.js]
+// node runtime/tests/oc-isolated-test.mjs [index.js]
 //
 // Source invariants for the approach-A object-cache port and its instrumentation
 // (issue #218). index.js cannot be imported without a build, so this checks the

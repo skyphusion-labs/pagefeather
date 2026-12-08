@@ -4,7 +4,7 @@
 // page of the site. Each distinct reason in a request goes to the Worker as {cache: purge, why: ...},
 // which logs it as m: purge-why. The reason is a hook and a NAME only (an option name, a post type, a
 // taxonomy, a comment type, a stock status), never a value. A transient or a lock still asks nothing.
-// Run: php spikes/b2-wordpress/tests/edge-cache-why-test.php
+// Run: php runtime/tests/edge-cache-why-test.php
 $GLOBALS['actions'] = array();
 $GLOBALS['sent'] = array();
 $GLOBALS['filter'] = '';

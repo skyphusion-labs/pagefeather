@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/woo-hpos-cache-test.php [path/to/woo-hpos-cache.php]   (#697)
+// php runtime/tests/woo-hpos-cache-test.php [path/to/woo-hpos-cache.php]   (#697)
 //
 // The must-use plugin: with SKYPHUSION_WOO_HPOS_CACHE = 'on', the HPOS Data Caching option reads "yes" through a
 // pre_option filter (nothing is written), late enough that another pre_option callback cannot put "no" back. Without

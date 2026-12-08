@@ -4,7 +4,7 @@
 #   prepare-content.sh <out-dir> <suite> [suite ...]     suites: wp wc gb
 #
 # It writes <out-dir>/wp-content (with the throwaway marker mu-plugin) and <out-dir>/PINS, then prints ONE line on stdout: the
-# variables for spikes/b2-wordpress/build.sh (IMPORT_CONTENT and the rest). Never for a real
+# variables for runtime/build.sh (IMPORT_CONTENT and the rest). Never for a real
 # site: the WooCommerce cleanup plugin deletes the whole store, and both upstream suites delete
 # all posts.
 #

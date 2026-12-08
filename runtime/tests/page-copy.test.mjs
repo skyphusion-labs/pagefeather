@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/page-copy.test.mjs (#1328)
+// node --test runtime/tests/page-copy.test.mjs (#1328)
 // The leak (#1328 issuecomment-7087244560, forced on cf759hl 3 of 3): when the gateway answers a busy 503 to a request
 // for a URL that has a stored guest copy, but the request did NOT go to the cached Pages entrypoint (a WP cookie), the
 // edge serves the stored guest copy STALE in its place. A 429 reaches the client as is. So a busy answer for such a

@@ -1,5 +1,5 @@
 {
- "engine": "upstream @php-wasm/web-8-3 3.1.62 jspi, patched by spikes/b2-wordpress/prepare.sh",
+ "engine": "upstream @php-wasm/web-8-3 3.1.62 jspi, patched by runtime/prepare.sh",
  "php": "8.3.36",
  "sapi": "wasm",
  "initialPages": 384,

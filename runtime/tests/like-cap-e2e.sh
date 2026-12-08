@@ -3,7 +3,7 @@
 # too complex"). A LIKE over the cap that is not '%literal%' failed, and WordPress answered an EMPTY result: a plausible
 # wrong answer. The plugin-shaped case: get_users() with a 56-character search and NO '*' builds an exact
 # `user_login LIKE 'login'`, and the user who exists came back found 0. d1-dialect rewrites it since #805.
-#   tests/like-cap-e2e.sh   (in spikes/b2-wordpress, after prepare.sh; it runs build.sh itself, twice)
+#   tests/like-cap-e2e.sh   (in runtime, after prepare.sh; it runs build.sh itself, twice)
 # It builds WITH the test fixture tests/fixtures/like-cap/mu-plugins/pf805-get-users.php (a mu-plugin that runs
 # get_users() for a spike-token request), installs, and asks for the 56-character login three ways: exact (no '*'),
 # prefix ('login*') and both sides ('*login*'). Each must find the user, with no database error. On exit it builds

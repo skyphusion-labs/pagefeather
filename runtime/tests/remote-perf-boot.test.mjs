@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/remote-perf-boot.test.mjs (#569). On pf570m (#570
+// node --test runtime/tests/remote-perf-boot.test.mjs (#569). On pf570m (#570
 // issuecomment-6880689593) x-perf read rsN 13 against rsPacks 14 on a booting request. The start
 // snapshot of the counters was taken AFTER boot(), so the fetches the boot itself made (the site
 // self-check reads its hot pack) fell outside the rsN delta, while rsPacks (per request) counted them.

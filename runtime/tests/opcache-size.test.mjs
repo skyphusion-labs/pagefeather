@@ -1,7 +1,7 @@
 // #610: the OPcache shared memory of a runtime (opcache-size.mjs). The lead's ruling after the measurement on #610:
 // a STORE (the build primes WooCommerce) gets 64 MB, every other site keeps 48, and an explicit PHP_INI still wins.
 // The deploy paths render OPCACHE_MC = "64" for a store; the runtime takes exactly "64", and anything else is 48.
-//   node --test spikes/b2-wordpress/tests/opcache-size.test.mjs
+//   node --test runtime/tests/opcache-size.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

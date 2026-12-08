@@ -354,7 +354,7 @@ def woo_checkout(o):
     order = {"billing_address": addr, "shipping_address": addr, "payment_method": "cod"}
     if os.environ.get("TURNSTILE_TEST_TOKEN"):
         # The block checkout's Turnstile token rides in the Store API extension data
-        # (spikes/b2-wordpress/php/turnstile-forms.php, SKYPHUSION_TURNSTILE_BLOCK_NS).
+        # (runtime/php/turnstile-forms.php, SKYPHUSION_TURNSTILE_BLOCK_NS).
         order["extensions"] = {"skyphusion-turnstile": {"token": os.environ["TURNSTILE_TEST_TOKEN"]}}
     co = L.req(anon, "/?rest_route=/wc/store/v1/checkout", json.dumps(order).encode(), h, "POST")
     oid = (jbody(co) or {}).get("order_id")

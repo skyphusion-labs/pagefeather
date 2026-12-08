@@ -4,7 +4,7 @@
 # it did not make. BUILD unset or 1 still rebuilds and records.
 # Offline. The test runs the REAL update_one_inner text of deploy/wfp/site (extracted by awk) with every helper
 # stubbed (each call is logged), and the REAL staged_build_check and
-# a_build_check of lib.sh over a made $APP with the real spikes/b2-wordpress/engine.sh. build_a and build_dosql
+# a_build_check of lib.sh over a made $APP with the real runtime/engine.sh. build_a and build_dosql
 # only record their call. The deploy (wrangler) is a stub that records its call. Nothing is uploaded.
 #   update-build0-test.sh            run the cases, then the mutants (each must go RED)
 #   SITE=<file> LIB=<file> update-build0-test.sh --cases    cases only, on another site and lib.sh text
@@ -63,7 +63,7 @@ printf '%s\n' "$abc" "$sbc" "$body"
 mk_app() {
   local d=$1 kind=$2 v=$3
   mkdir -p "$d/build" "$d/vendor"
-  cp "$ROOT/spikes/b2-wordpress/engine.sh" "$d/engine.sh"
+  cp "$ROOT/runtime/engine.sh" "$d/engine.sh"
   echo "export const ENGINE_TAG = 'e0000000a';" > "$d/vendor/engine.mjs"
   printf 'e0000000a\n' > "$d/build/engine-tag"
   case "$kind" in a) echo 'export default "pf-a-staged1";' > "$d/build/build-id.js" ;; *) echo 'export default "pf-b-staged1";' > "$d/build/build-id.js"; : > "$d/build/opcache.log" ;; esac

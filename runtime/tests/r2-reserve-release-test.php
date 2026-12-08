@@ -3,7 +3,7 @@
  * Issue #946. The C1 fallback stores a reserved name in wp_options.
  * Deleting the file must delete that row, so the next upload keeps the name.
  * The worker reserve op answers failure here, which is the fallback path.
- * Run: php spikes/b2-wordpress/tests/r2-reserve-release-test.php
+ * Run: php runtime/tests/r2-reserve-release-test.php
  */
 
 $fail = 0;

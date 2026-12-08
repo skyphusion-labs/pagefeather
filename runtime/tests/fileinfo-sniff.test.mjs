@@ -1,5 +1,5 @@
-// node --test spikes/b2-wordpress/tests/fileinfo-sniff.test.mjs (#582 S2b). Needs npm ci and ./prepare.sh
-// in spikes/b2-wordpress, python3, and a node with JSPI (24 or later).
+// node --test runtime/tests/fileinfo-sniff.test.mjs (#582 S2b). Needs npm ci and ./prepare.sh
+// in runtime, python3, and a node with JSPI (24 or later).
 //
 // The trimmed fileinfo database (engine/fileinfo) must sniff every fixture of engine/fileinfo/fixtures.py
 // exactly as the FULL database does. The oracle is the npm @php-wasm/web-8-3 3.1.62 engine: libmagic 5.43

@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/our-file-reads.test.mjs (#569). With SITE_REMOTE a .php is
+// node --test runtime/tests/our-file-reads.test.mjs (#569). With SITE_REMOTE a .php is
 // fetched at its first READ, and a failed read gives PHP "" from @file_get_contents, not false (Gate
 // 0b). WordPress core copes (its include fails loudly). OUR code must never read a site .php directly and
 // take "" for an empty file. Today it does not: every direct file read in our PHP and in index.js is

@@ -7,7 +7,7 @@
  *   php dump-to-sqlite.php <driver-dir> <dump.sql> <out.sqlite> [dbname]
  *
  * <driver-dir> is a checkout of WordPress/sqlite-database-integration at the
- * ref the build uses (SQLITE_DI_REF in spikes/b2-wordpress/build.sh). The
+ * ref the build uses (SQLITE_DI_REF in runtime/build.sh). The
  * driver writes its own _wp_sqlite_* tables, which the runtime reads, so the
  * ref must match. dbname is DB_NAME of the runtime (default "wordpress").
  *

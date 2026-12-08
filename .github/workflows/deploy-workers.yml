@@ -78,7 +78,7 @@ jobs:
               bash deploy/wfp/tests/render-test.sh ;;
             zarapo | woocap)
               bash deploy/tests/wrangler-pin-test.sh
-              node --test spikes/b2-wordpress/tests/mail-from.test.mjs ;;
+              node --test runtime/tests/mail-from.test.mjs ;;
             *) echo "::error::unknown worker $WORKER"; exit 1 ;;
           esac
 

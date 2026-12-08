@@ -1,6 +1,6 @@
 #!/bin/bash
 # #598 reproducer on local workerd: after a runtime recycle, the next boot must not run beside the retired runtime.
-#   tests/recycle-stack-e2e.sh                     (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/recycle-stack-e2e.sh                     (in runtime, after prepare.sh and build.sh)
 #   REUSE=off GATE=off tests/recycle-stack-e2e.sh  the red: today's stacking (memLive 2), exit 1
 # dosql-local (PHP in the object, as on a site), PHP_RECYCLE off, PHP_MEMORY_REUSE=${REUSE:-on}, BOOT_GATE=${GATE:-on}.
 # An admin screen is recycled on purpose (x-runtime-recycle: force, spike-gated) and the very next admin request

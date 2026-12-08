@@ -37,7 +37,7 @@ TREES = ("plugins", "themes", "mu-plugins")
 def plugins_dir():
     """tests/plugins, where fetch.sh reads a pin name that has no slash.
 
-    This file lives at spikes/b2-wordpress/content-id.py. A copy of it (a test
+    This file lives at runtime/content-id.py. A copy of it (a test
     stand-in) has no such neighbour; pass a path that contains "/" for that.
     """
     here = os.path.dirname(os.path.abspath(__file__))

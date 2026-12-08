@@ -3,7 +3,7 @@
  * #913: php/wp-mail-queue.php runs the wp_mail filter before the handoff.
  * WP Mail Logging 1.17 records the message on that filter. A pre_wp_mail
  * answer is returned and is not handed off.
- * Run: php spikes/b2-wordpress/tests/wp-mail-queue-test.php
+ * Run: php runtime/tests/wp-mail-queue-test.php
  */
 $GLOBALS['filters'] = array();
 $GLOBALS['handoff'] = array();

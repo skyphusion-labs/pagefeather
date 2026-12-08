@@ -7,7 +7,7 @@
 # could ship uninstalled.
 #
 # install_wordpress <url>
-# POST <url>/_install until the body is the envelope from spikes/b2-wordpress/index.js:
+# POST <url>/_install until the body is the envelope from runtime/index.js:
 # JSON whose "out" is JSON with installed true or installed "already".
 # Retry while the answer is 403, 5xx, no answer, or not JSON, for INSTALL_WAIT_S seconds
 # (default 120, at most 600). INSTALL_INTERVAL_S (default 5, at most 60) is the pause.

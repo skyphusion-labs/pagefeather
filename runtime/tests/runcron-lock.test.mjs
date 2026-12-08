@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/runcron-lock.test.mjs (#720)
+// node --test runtime/tests/runcron-lock.test.mjs (#720)
 // /_runcron used to run inside the request withPhp, and runCron took withPhp again.
 // php-lock.mjs is not reentrant, so the inner wait lasted the full stale time and onStale
 // dropped the runtime. index.js cannot be imported under node (it imports the wasm engine),

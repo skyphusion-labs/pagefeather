@@ -319,7 +319,7 @@ try:
     check("  exactly one $wpdb call (and one property, the table name)", (php.count("$wpdb->get_var("), php.count("$wpdb->")), (1, 2))
     check("EXPECTED.json fatal_line is the line of the missing-function call in the file",
           [i for i, l in enumerate(php.splitlines(), 1) if l.strip().startswith("pc_known_bad_this_function")], [EXP["fatal_line"]])
-    nobuild = subprocess.run(["grep", "-rIl", "pc-known-bad", "spikes/b2-wordpress/build.sh", "spikes/b2-wordpress/php", "deploy"], cwd=ROOT, capture_output=True, text=True)
+    nobuild = subprocess.run(["grep", "-rIl", "pc-known-bad", "runtime/build.sh", "runtime/php", "deploy"], cwd=ROOT, capture_output=True, text=True)
     check("no default build path or deploy script names the fixture", nobuild.stdout.strip(), "")
     sh = os.path.join(HERE, "pc-fixture.sh")
     froot = os.path.join(T, "froot")
@@ -1329,7 +1329,7 @@ if not os.environ.get("PC_NO_MUTANTS"):
         root = tempfile.mkdtemp(prefix="pcmut-")
         try:
             shutil.copytree(os.path.join(ROOT, "tests"), root + "/tests", ignore=shutil.ignore_patterns("__pycache__", "results"))
-            for rel in ("spikes/b2-wordpress/build.sh", "spikes/b2-wordpress/php", "deploy/doctor-lib"):  # doctor-lib: pc_events imports facts from it (when the tree has pc_events)
+            for rel in ("runtime/build.sh", "runtime/php", "deploy/doctor-lib"):  # doctor-lib: pc_events imports facts from it (when the tree has pc_events)
                 src_ = os.path.join(ROOT, rel)
                 if os.path.exists(src_):
                     os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)

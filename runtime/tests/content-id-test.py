@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""spikes/b2-wordpress/content-id.py (issue #285): a content-only change gives a new build id."""
+"""runtime/content-id.py (issue #285): a content-only change gives a new build id."""
 import importlib.util
 import os
 import sys

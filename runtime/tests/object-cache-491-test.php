@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/object-cache-491-test.php   (#491)
+// php runtime/tests/object-cache-491-test.php   (#491)
 //
 // Two isolates, one shared cross-request store that LAGS (as the in-isolate Map of another isolate
 // and the eventually consistent KV both can): isolate X writes a new alloptions; the shared store

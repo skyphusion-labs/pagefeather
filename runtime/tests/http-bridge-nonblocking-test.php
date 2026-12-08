@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/http-bridge-nonblocking-test.php (#1215)
+// php runtime/tests/http-bridge-nonblocking-test.php (#1215)
 // A non-blocking wp_remote_*() (blocking => false) is fire-and-forget in core: WP_Http::request() sends it and returns
 // an empty response at once, and the far end runs to completion. Action Scheduler's async queue runner is one (a
 // loopback POST to admin-ajax.php, timeout 0.01); it is how a due action, such as a deferred order email, runs within

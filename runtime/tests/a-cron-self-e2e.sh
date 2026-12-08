@@ -1,7 +1,7 @@
 #!/bin/bash
 # #1310, route (b): on approach A's shape with CRON_SELF_TICK=on, WP-Cron runs with NO Cron Trigger at all, as under
 # Workers for Platforms (a namespace user Worker's scheduled() never runs; a Durable Object alarm does).
-# tests/a-cron-self-e2e.sh (in spikes/b2-wordpress, after prepare.sh and build.sh). Local, DEV_ENV=a-shape-local,
+# tests/a-cron-self-e2e.sh (in runtime, after prepare.sh and build.sh). Local, DEV_ENV=a-shape-local,
 # WITHOUT --test-scheduled, and nothing calls /__scheduled.
 #   1. A post scheduled 65 s ahead (REST, status future).
 #   2. With no trigger, the post must be publish within the bound: the Worker's first request kicked the cron object

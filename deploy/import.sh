@@ -53,7 +53,7 @@
 # uploads; the script says that the images are missing).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 IMP="$ROOT/deploy/import"
 VARIANT=${VARIANT:-b-dosql}
 if [ -n "${SQLITE:-}" ]; then
@@ -232,7 +232,7 @@ media_step() {
 }
 
 # 4. The theme and plugins must be in the build: the import does not add them.
-# This reads the local build (spikes/b2-wordpress/build, or for c1
+# This reads the local build (runtime/build, or for c1
 # spikes/c1-woo-container/build), so build what you deployed. With CONTENT (a
 # wp-content archive), the archive is extracted and the deploy.sh line that
 # builds the theme and plugins in is printed (and kept in WORK/import-line.txt).

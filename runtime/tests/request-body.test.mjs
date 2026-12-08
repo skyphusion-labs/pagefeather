@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/request-body.test.mjs (#1344)
+// node --test runtime/tests/request-body.test.mjs (#1344)
 // Stock WordPress reads a REST GET's JSON body: WP_REST_Request's JSON params come first in its parameter order, for any
 // method. The gb navigation spec "single Navigation Menu" lists menus with GET /wp/v2/navigation and a JSON body
 // {"status":["publish","draft"]}. On approach A the engine passed NO body to PHP for every GET (index.js handle():

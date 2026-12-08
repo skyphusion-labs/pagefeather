@@ -93,7 +93,7 @@ rm -f "$T/api/dnsrec" "$T/api/dnscode"
 # The token never reaches argv: custom-domain.sh sends it through curl -K (a config on a file descriptor).
 ok "the token is passed with curl -K, never on the command line" "$(grep -c 'curl ' "$ROOT/deploy/lib/custom-domain.sh" | xargs -I{} sh -c '[ {} -ge 1 ]' && ! grep -nE 'curl [^|]*-H "Authorization' "$ROOT/deploy/lib/custom-domain.sh" && echo 1 || echo 0)"
 # The render: the route only with CUSTOM_DOMAIN.
-render() { (cd "$ROOT/spikes/b2-wordpress" && env -i PATH="$PATH" NAME=t1 VARIANT=b-dosql LOCATION=enam SITE_ORIGIN=https://t1.example.workers.dev APP="$ROOT/spikes/b2-wordpress" COMPAT=2026-01-01 BUCKET=b AI=0 MEDIA=0 "$@" bash -c '. "'"$ROOT"'/deploy/render-conf.sh" 2>/dev/null; render_conf' 2>/dev/null); }
+render() { (cd "$ROOT/runtime" && env -i PATH="$PATH" NAME=t1 VARIANT=b-dosql LOCATION=enam SITE_ORIGIN=https://t1.example.workers.dev APP="$ROOT/runtime" COMPAT=2026-01-01 BUCKET=b AI=0 MEDIA=0 "$@" bash -c '. "'"$ROOT"'/deploy/render-conf.sh" 2>/dev/null; render_conf' 2>/dev/null); }
 off=$(render | grep -c '^routes = '); on=$(render CUSTOM_DOMAIN=gate-test.pagefeather.dev | grep -x 'routes = \[{ pattern = "gate-test.pagefeather.dev", custom_domain = true }\]' | wc -l | tr -d ' ')
 ok "render: no route without CUSTOM_DOMAIN ($off), the custom_domain route with it ($on)" "$([ "$off" = 0 ] && [ "$on" = 1 ] && echo 1 || echo 0)"
 # The detach (destroy.sh): one domain on the service is deleted and read back as gone.

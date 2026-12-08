@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/url-details-self-test.php (#1157, option (d), Conrad's choice 2026-11-22)
+// php runtime/tests/url-details-self-test.php (#1157, option (d), Conrad's choice 2026-11-22)
 // The block editor's url-details route (WP_REST_URL_Details_Controller) fetches a URL with wp_safe_remote_get() and
 // reads its <head>. For the site's OWN URL that fetch cannot leave a Worker (a same-zone fetch() fails, error 1042), and
 // with no pool and no cached copy index.js refuses it, so url-details answers 404 no_response. The gb navigation specs

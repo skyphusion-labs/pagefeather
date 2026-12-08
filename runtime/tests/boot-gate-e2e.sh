@@ -1,7 +1,7 @@
 #!/bin/bash
 # #705 review, finding 3: a refused boot on an OPERATOR route (/_peak) answers the known 503, and the next request
 # does not await the same rejected boot again.
-#   tests/boot-gate-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/boot-gate-e2e.sh   (in runtime, after prepare.sh and build.sh)
 # dosql-local, PHP_RECYCLE off, PHP_MEMORY_REUSE off, BOOT_GATE on: /_install boots; a forced recycle of a page
 # leaves its memory retired and alive (no reuse), so the next boot must be refused. /_peak is that next boot.
 # #705 second review, finding 1: the refusals never last: with BOOT_GATE_MAX_REFUSE_S=3, a boot after the bound goes

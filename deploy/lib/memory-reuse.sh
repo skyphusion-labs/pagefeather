@@ -6,7 +6,7 @@
 # holds two. BOOT_GATE=on: a boot beside retired memory that would pass the budget answers a known 503, for a
 # bounded time. Each is on or unset (unset: off, today's path). The gate is only valid WITH reuse: alone it refuses
 # every reboot until the bound, after every recycle. So the valid sets are: neither, PHP_MEMORY_REUSE alone, or both.
-# BOOT_TEST_DELAY_MS is a local test seam (spikes/b2-wordpress/tests/boot-race-e2e.sh) and never reaches a site.
+# BOOT_TEST_DELAY_MS is a local test seam (runtime/tests/boot-race-e2e.sh) and never reaches a site.
 
 # memory_reuse_check: status 1 and the reason on stderr when the set is not valid.
 memory_reuse_check() {

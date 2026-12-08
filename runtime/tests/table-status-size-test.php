@@ -5,7 +5,7 @@
  * and /wp-site-health/v1/directory-sizes answers 500. A Durable Object's SQLite gives only the whole database's
  * size (sql.databaseSize; no dbstat, no PRAGMA page_count), so the total goes on the FIRST row's Data_length and
  * every other size stays 0 (per-table sizes are not available, documented).
- * Run: php spikes/b2-wordpress/tests/table-status-size-test.php
+ * Run: php runtime/tests/table-status-size-test.php
  */
 require __DIR__ . '/../php/table-status-size.php';
 $fails = 0;

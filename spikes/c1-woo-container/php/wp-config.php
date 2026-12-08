@@ -10,7 +10,7 @@
 // install.php at the site root, run by the entrypoint. Neither runs that script. Before this, a new site with an empty database served the installer to anyone, and
 // the first visitor could make the admin account. The check reads the script PHP runs, not the URL: many spellings
 // of the URL reach the same file (an encoded letter, a path after the name, a backslash), and all of them load this
-// file first, through wp-load.php. The same gate as spikes/b2-wordpress/php/wp-config.php; spikes/b2-wordpress/tests/installer-gate-test.php tests both.
+// file first, through wp-load.php. The same gate as runtime/php/wp-config.php; runtime/tests/installer-gate-test.php tests both.
 $pf_entry_scripts = array( (string) ( get_included_files()[0] ?? '' ), (string) ( $_SERVER['SCRIPT_FILENAME'] ?? '' ) );
 foreach ( $pf_entry_scripts as $pf_entry ) {
 	$pf_entry = str_replace( '\\', '/', $pf_entry );

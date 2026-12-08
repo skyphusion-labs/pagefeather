@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/php-auth.test.mjs (#761)
+// node --test runtime/tests/php-auth.test.mjs (#761)
 // Authorization: Basic becomes PHP_AUTH_USER and PHP_AUTH_PW, as Apache with
 // mod_php does. A Bearer header, bad base64, a value with no colon, or bytes
 // that are not UTF-8 sets nothing and does not throw. Non-ASCII credentials

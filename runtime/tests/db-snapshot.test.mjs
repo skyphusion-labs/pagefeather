@@ -1,5 +1,5 @@
 // db-snapshot.mjs (#533): the scheduled snapshot into the site's own bucket.
-//   node --test spikes/b2-wordpress/tests/db-snapshot.test.mjs
+//   node --test runtime/tests/db-snapshot.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';

@@ -33,7 +33,7 @@ def red(label, text=None, oth=None, bs=None, want=None):
 
 
 # a part's step dropped: the first test step of ci-rest-a
-red("a step dropped from a part", ci.replace("      - name: PHP syntax\n        run: for f in spikes/b2-wordpress/php/*.php spikes/b2-wordpress/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="a step is in no part")
+red("a step dropped from a part", ci.replace("      - name: PHP syntax\n        run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="a step is in no part")
 # a part dropped from needs
 m = re.search(r"    needs: \[([^\]]*)\]", ci)
 parts = [p.strip() for p in m.group(1).split(",")]

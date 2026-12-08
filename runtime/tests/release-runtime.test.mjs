@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/release-runtime.test.mjs (#394 (b))
+// node --test runtime/tests/release-runtime.test.mjs (#394 (b))
 // index.js cannot be imported under node (it loads php-wasm), so this reads its source, as
 // site-lock.test.mjs does: a recycled runtime must be RELEASED (lastBootedPhp cleared, exit() called),
 // and only after the response for its last request is built.

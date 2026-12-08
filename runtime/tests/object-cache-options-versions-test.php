@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/object-cache-options-versions-test.php   (#296 (2), options half)
+// php runtime/tests/object-cache-options-versions-test.php   (#296 (2), options half)
 //
 // `options` back in approach A's cross-isolate cache, EXACT: with JS_OBJECT_CACHE_VERSIONED naming
 // options, the group persists under its version from <prefix>skyph_cache_versions (read ONCE per

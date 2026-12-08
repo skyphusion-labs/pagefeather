@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Client of /_sqlimport (variant a; spikes/b2-wordpress/sql-import.js), issue #31.
+"""Client of /_sqlimport (variant a; runtime/sql-import.js), issue #31.
 
   sqlimport.py info   <base-url>                 server version, flavour, max_allowed_packet
   sqlimport.py counts <base-url>                 rows and lowest auto_increment id per table of the site's prefix (#487)

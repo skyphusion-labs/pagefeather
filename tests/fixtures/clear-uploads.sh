@@ -6,7 +6,7 @@
 #
 # The bucket must be that site's own media bucket, wp-wfp-<site>-media
 # (deploy/wfp/lib.sh media_bucket). The prefix must be uploads/, the key prefix
-# the Worker serves (spikes/b2-wordpress/index.js serveUpload). An empty prefix,
+# the Worker serves (runtime/index.js serveUpload). An empty prefix,
 # a root prefix, and another site's prefix are refused before any request.
 #
 # The run lists every object under that prefix, prints the count, deletes each

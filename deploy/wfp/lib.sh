@@ -31,7 +31,7 @@ ROOT=$(cd "$WFP/../.." && pwd -P)
 # The pinned Wrangler. A test points WR at a stub.
 WR=${WR:-$ROOT/deploy/wr}
 # A test sets APP to a stand-in tree. A deploy leaves it unset.
-APP=${APP:-$ROOT/spikes/b2-wordpress}
+APP=${APP:-$ROOT/runtime}
 GEN="$WFP/gen"
 NAMESPACE=${NAMESPACE:-wp-wfp}
 # The account has NO default: a deploy that forgot it would otherwise send its
@@ -397,20 +397,20 @@ lazy_arena_var() {
   echo "LAZY_ARENA_MB = \"$((10#$v))\""
 }
 # HEADROOM_PROBE (#394): "on" enables the spike-gated GET /_headroom, which allocates in the PHP object's
-# isolate until it dies (spikes/b2-wordpress/headroom.mjs). A measurement for THROWAWAY sites only: it ends
+# isolate until it dies (runtime/headroom.mjs). A measurement for THROWAWAY sites only: it ends
 # the isolate. Off or unset: /_headroom answers 404. Read from the run's environment only.
 # FAULT_INJECT (#730, #589 B): the operator-only post-INSERT fault injector. ONE rule with deploy/deploy.sh:
 # deploy/fault-inject.sh (after-insert or sql-fail only, b-dosql, THROWAWAY=1, never a live site by either marker). A
 # measurement flag (site_settings.py MEASUREMENT): never recorded, so the next update without it turns it off.
 # fault_inject_var <site>: the [vars] line, nothing when unset; exit 2 with the reason when refused.
-# engine_ensure (#771): resolve the PHP engine once, on first need (spikes/b2-wordpress/engine.sh), and export it, so
+# engine_ensure (#771): resolve the PHP engine once, on first need (runtime/engine.sh), and export it, so
 # the #642 engine check, the build (prepare.sh in build_dosql's subshell) and the recorded inputs all see the same
 # pair. A resolution in a subshell is done again in the parent: the same answer, from the cache. Refusals before the
 # first need never fetch. The default is the pinned lean engine; PHP_ENGINE=npm or PF_ENGINE_JS/WASM choose another.
 engine_ensure() {
   [ -z "${PHP_ENGINE_RESOLVED:-}" ] || return 0
-  # shellcheck source=../../spikes/b2-wordpress/engine.sh
-  . "$WFP/../../spikes/b2-wordpress/engine.sh"
+  # shellcheck source=../../runtime/engine.sh
+  . "$WFP/../../runtime/engine.sh"
   engine_resolve || return 2
   echo "  PHP engine for this run: $PHP_ENGINE_RESOLVED${PF_ENGINE_WASM:+ ($PF_ENGINE_WASM)}" >&2
 }
@@ -521,7 +521,7 @@ page_cache_ttl_var() {
   page_cache_ttl_check || return 1
   page_cache_ttl_line
 }
-# OPCACHE_MC (#610, spikes/b2-wordpress/opcache-size.mjs): a STORE renders "64", the runtime's OPcache shared memory;
+# OPCACHE_MC (#610, runtime/opcache-size.mjs): a STORE renders "64", the runtime's OPcache shared memory;
 # every other site renders nothing and keeps 48. The store rule is woo_active_for_build, as page_cache_product_var. Not a
 # recorded setting: it follows the build. An explicit PHP_INI opcache.memory_consumption still wins in the runtime.
 opcache_mc_var() {
@@ -1079,10 +1079,10 @@ record_build_inputs() {
   python3 -I "$WFP/build_inputs.py" put "$b" "$w/record.json" || return 1
   echo "  build inputs recorded in $b/_build/inputs.json (content ${cid:-none}, tree ${key:-none})"
 }
-# Build b-dosql (spikes/b2-wordpress), as deploy/deploy.sh does: PHP
+# Build b-dosql (runtime), as deploy/deploy.sh does: PHP
 # WebAssembly, WordPress, the precompiled OPcache (local wrangler dev).
 build_dosql() {
-  log "build b-dosql (spikes/b2-wordpress)"
+  log "build b-dosql (runtime)"
   local woo; woo=$(woo_active_for_build) || return 2
   echo "OPcache priming: WOO_ACTIVE=$woo (explicit, or woocommerce in IMPORT_PLUGINS/PLUGINS)"
   ( cd "$APP"
@@ -1122,7 +1122,7 @@ build_dosql() {
 # then ENGINE=a), then the packs. The defaults are deploy.sh's (a_remote_pack_defaults: the packs on, primed). Only the
 # primed path: the Docker path (OPCACHE_A=0) is deploy.sh's. A subshell, so a-settings.sh defines nothing here.
 build_a() {
-  log "build approach A (spikes/b2-wordpress, ENGINE=a, primed)"
+  log "build approach A (runtime, ENGINE=a, primed)"
   a_remote_pack_defaults
   [ "${OPCACHE_A:-0}" = 1 ] || { echo "KIND=a builds primed only (OPCACHE_A=1, the default); OPCACHE_A=0 is deploy.sh's Docker path" >&2; return 2; }
   ( . "$WFP/../a-settings.sh" && a_settings_check a ) || return 2
@@ -1213,7 +1213,7 @@ save_rollback_tree() {
   echo "$live"
 }
 # rollback_deploy_dir <saved dir>: build a mirror of the repo layout in a new private temp dir and
-# move the saved rollback tree into it at the app's own path (<mirror>/spikes/b2-wordpress), with a
+# move the saved rollback tree into it at the app's own path (<mirror>/runtime), with a
 # copy of $APP/node_modules and, when WR is this repo's deploy/wr, a copy of deploy/wr and
 # deploy/tools (#507). Prints "<mirror>TAB<app dir>TAB<wrangler>"; the caller removes <mirror>.
 # Why: wrangler bundles with module paths relative to the directory it runs in (deploy/tools and
@@ -1409,7 +1409,7 @@ dispatcher_script_present() {
 # one second later the dispatcher answered "not deployed" (x-wfp-error
 # not-deployed: the entry was read, but the namespace did not have the new
 # script yet). The probe is GET /_dbping with no spike token. The site's spike
-# gate (spikes/b2-wordpress/index.js, the Worker and the object) answers an
+# gate (runtime/index.js, the Worker and the object) answers an
 # untokened /_* with status 403 and the body "forbidden", and nothing else:
 #   return new Response('forbidden', { status: 403 })
 # A 401 is accepted only when the body is those same bytes (#783). Cloudflare's
@@ -1431,7 +1431,7 @@ site_wait_cap() { echo "${SITE_WAIT:-$([ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] && echo
 # move a case across a bound. The defaults are the real ones: $SECONDS and sleep.
 wait_now() { echo "$SECONDS"; }
 wait_sleep() { sleep "$1"; }
-# The bytes of the site's spike gate. spikes/b2-wordpress/index.js, both copies:
+# The bytes of the site's spike gate. runtime/index.js, both copies:
 #   if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });
 site_gate_body() { printf '%s' 'forbidden'; }
 # Print the integer when the whole body is "error code: <n>" (a Cloudflare edge

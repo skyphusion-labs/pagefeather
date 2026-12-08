@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""python3 -I spikes/b2-wordpress/tests/opcache-split-test.py  (#394 L1)
+"""python3 -I runtime/tests/opcache-split-test.py  (#394 L1)
 opcache-split.py on a synthetic build: the warm files stay in opcache.zip, every other file goes to
 the boot pack (module and asset chunk), nothing is lost or doubled, and a trace too thin to trust,
 a trace from another build, or an unsafe build id is refused."""

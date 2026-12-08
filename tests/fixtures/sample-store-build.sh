@@ -1,6 +1,6 @@
 #!/bin/bash
 # Sourced by load-sample-store.sh: the build gate (#1824). The sample store is a WooCommerce store, so the site must
-# run a build whose OPcache is primed with WooCommerce: its build id ends in -wooprimed (spikes/b2-wordpress/build-id.sh,
+# run a build whose OPcache is primed with WooCommerce: its build id ends in -wooprimed (runtime/build-id.sh,
 # WOO_ACTIVE=1 at build time). On a build without it, every request compiles WooCommerce from source (about 1,050
 # scripts, OPcache full) and the platform gives the next request a new isolate, so nearly every page boots a new PHP
 # runtime. Measured on #1824 (throwaway pf1824, kind a, main e1595009, admin-speed N=36): boots per 36 went from 10, 5

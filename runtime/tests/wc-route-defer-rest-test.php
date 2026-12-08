@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/wc-route-defer-rest-test.php (issue #987)
+// php runtime/tests/wc-route-defer-rest-test.php (issue #987)
 // A REST path defers WooCommerce routes, except the index (#987, #994).
 // /wc and /jetpack defer too. on_demand registers only the namespace the call needs.
 // The plugin deactivate PUT is the path that lost one statement on the hot runtime.

@@ -3,7 +3,7 @@
 # dropped runtime's WebAssembly memory stays resident until V8 collects it, so a drop followed by a boot runs two
 # memories in one isolate. /_install and /_activate used to drop at their START (the #185 fresh boot) and /_activate at
 # its END too ("a fresh runtime loads the plugin cleanly"): 3 live memories after the deploy flow (#798).
-#   tests/deploy-flow-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/deploy-flow-e2e.sh   (in runtime, after prepare.sh and build.sh)
 # dosql-local, PHP_RECYCLE off, PHP_MEMORY_REUSE off, BOOT_GATE off: /_install, a page, /_runcron, /_activate
 # (WooCommerce), a page. It must hold: ONE live memory after the flow, NO boot after the first page's runtime, and
 # /_activate after /_runcron answers its OWN result (active true; install may be nested, #661), never the cron's output (#185's symptom).

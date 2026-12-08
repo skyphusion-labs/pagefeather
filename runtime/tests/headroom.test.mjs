@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/headroom.test.mjs (#394, /_headroom)
+// node --test runtime/tests/headroom.test.mjs (#394, /_headroom)
 // The headroom probe: after a real request, the SAME isolate allocates 1 MiB ArrayBuffers, each filled
 // and HELD, and streams the running count until a step throws or the isolate dies. Measured on throwaway
 // Workers first (#394 floor rounds 1 to 6: A2 reached 255). Here it runs inside the PHP object, so

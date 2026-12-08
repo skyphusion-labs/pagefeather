@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/oc-l2-writer.test.mjs (#500)
+// node --test runtime/tests/oc-l2-writer.test.mjs (#500)
 // The object-cache L2 KV writer against a stand-in KV that answers 429 past 1 write per second per
 // key, as KV does. A fake clock; sleep() advances it.
 import { test } from 'node:test';

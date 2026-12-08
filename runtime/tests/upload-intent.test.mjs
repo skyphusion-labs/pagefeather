@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/upload-intent.test.mjs (#1039, approach A).
+// node --test runtime/tests/upload-intent.test.mjs (#1039, approach A).
 // The lead's ruling (2026-11-22): a marker before each new key, cleared when PHP answers any status,
 // and a bounded sweep (attached / not attached / sub-size / fresh / SELECT error / 200 per run).
 // An overwrite makes no marker. A failed marker write does not fail the put.

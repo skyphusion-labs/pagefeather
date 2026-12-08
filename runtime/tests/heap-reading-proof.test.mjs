@@ -1,5 +1,5 @@
-// node --test spikes/b2-wordpress/tests/heap-reading-proof.test.mjs (hb1202, #1591, the heap instrument).
-// THE PROOF: it boots the real engine the loader step built (needs npm ci and ./prepare.sh in spikes/b2-wordpress,
+// node --test runtime/tests/heap-reading-proof.test.mjs (hb1202, #1591, the heap instrument).
+// THE PROOF: it boots the real engine the loader step built (needs npm ci and ./prepare.sh in runtime,
 // vendor/php_8_3.*), has PHP allocate a KNOWN size, reads the heap through the bridge while that allocation is held,
 // and checks the in-use bytes moved by that size and fell back when it was freed. memory_get_usage reads 0 here, so
 // the allocation size, not PHP's own counter, is the reference.

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# LAZY_ARENA (hb1202 #1607): the inflate arena is ON by default in the Worker (spikes/b2-wordpress/index.js, arenaOn).
+# LAZY_ARENA (hb1202 #1607): the inflate arena is ON by default in the Worker (runtime/index.js, arenaOn).
 # The only scripted setting is the opt-out, so every deploy path can turn it off: deploy/wfp (lib.sh lazy_arena_var),
 # deploy/provision (wp-site-config.mjs lazyArenaInputs, variant a) and deploy.sh (this file, b-dosql and b-do; variant a
 # through a-vars-toml.mjs). "on" or "off"; unset or empty renders nothing (the default, on). Sourced, not run.

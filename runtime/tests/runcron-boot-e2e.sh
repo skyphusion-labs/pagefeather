@@ -2,7 +2,7 @@
 # #724 review, finding 2: /_runcron boots NO second runtime. It runs inside the request's own PHP lock; runCron resolves
 # its runtime under that same lock ({ held: true }, #723), so it reuses the current runtime and never waits out the
 # stale time (60 s) to drop it and boot another.
-#   tests/runcron-boot-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/runcron-boot-e2e.sh   (in runtime, after prepare.sh and build.sh)
 # dosql-local, reuse and the gate on: a page makes a runtime current; /_runcron must answer within 30 s, and the ledger
 # after it must show the same boot count and one live memory.
 set -u

@@ -80,7 +80,7 @@ ok "an unreadable answer is a WARNING (could not read), rc 0" "$(grep -q 'WARNIN
 lib="$ROOT/deploy/lib/cron-version.sh"
 # shellcheck disable=SC2016  # the literal default line of the lib, not an expansion
 ok "#1152 the default wait is 600 s (10 min), above the 5 min idle cap" "$(grep -qF 'wait=${CRON_VERSION_WAIT_S:-600}' "$lib" && echo 1 || echo 0)"
-idle=$(grep -oE 'IDLE_MAX_MS = [0-9]+ \* 60 \* 1000' "$ROOT/spikes/b2-wordpress/cron-idle.mjs" | grep -oE '= [0-9]+' | tr -dc 0-9)
+idle=$(grep -oE 'IDLE_MAX_MS = [0-9]+ \* 60 \* 1000' "$ROOT/runtime/cron-idle.mjs" | grep -oE '= [0-9]+' | tr -dc 0-9)
 dflt=$(grep -oE 'wait=\$\{CRON_VERSION_WAIT_S:-[0-9]+\}' "$lib" | grep -oE '[0-9]+' | tail -1)
 ok "#1152 the default wait (${dflt:-?} s) is at least 2x IDLE_MAX_MS (cron-idle.mjs: ${idle:-?} min)" "$([ -n "$idle" ] && [ -n "$dflt" ] && [ "$dflt" -ge $((idle * 60 * 2)) ] && echo 1 || echo 0)"
 printf '%s\n' '{"worker":"new","cron":"old","alarm":"old"}' '{"worker":"new","cron":"new","alarm":"new"}' > "$T/answers"; run 3

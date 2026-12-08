@@ -3,7 +3,7 @@
 # opcache.sh's setup on an EMPTY OPcache: install, activate WooCommerce, e2e.sh, then
 # read opcache_get_status() through /_mem and count file-cache .bin files from /_opcache-dump.
 # Fallbacks = dump .bin files minus num_cached_scripts (the issue's 765 of 2,076 at 48).
-# Usage (in spikes/b2-wordpress, after prepare.sh and build.sh):
+# Usage (in runtime, after prepare.sh and build.sh):
 #   tests/opcache-shm.sh <memory_consumption_mib> <out.json>
 # Does not change the runtime default (48 in index.js). PHP_RECYCLE is off so one
 # runtime holds the whole e2e, as opcache.sh primes.

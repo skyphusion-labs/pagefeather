@@ -9,7 +9,7 @@
 # (SC2034: the variables a subshell sets are read by the function text eval'd from the script under test; SC1007: `VAR= cmd` sets an EMPTY value on purpose, as a case)
 set -u
 D=${1:-$(cd "$(dirname "$0")" && pwd)}
-SPK=$(cd "$(dirname "$0")/../../../spikes/b2-wordpress" && pwd)   # the real http-allow.mjs, also for the mutant copies
+SPK=$(cd "$(dirname "$0")/../../../runtime" && pwd)   # the real http-allow.mjs, also for the mutant copies
 fails=0
 ok() { echo "  ok   $1"; }
 bad() { echo "  FAIL $1" >&2; fails=$((fails + 1)); }
@@ -351,7 +351,7 @@ suite_s2e() {  # ernst RV7-ONE: B1 to B4, S1, S2 and the ALLOW_PLAIN_BUILD guard
   dfo 1 "ROLLBACK LEFT, with verify" "$up$nl$vf$nl$rba$nl$rd${nl}site s: ROLLBACK LEFT key k"
   # s2e-b STOP: HTTP_ALLOW_HOSTS, absent or (tier b) exactly the default read from the deploy code
   local hd; hd=$(grep -o "DEFAULT_HTTP_ALLOW_HOSTS = '[^']*'" "$SPK/http-allow.mjs" | sed "s/.*= '//; s/'$//")
-  [ -n "$hd" ] || echo "FAIL http-allow: the default list could not be read from spikes/b2-wordpress/http-allow.mjs"
+  [ -n "$hd" ] || echo "FAIL http-allow: the default list could not be read from runtime/http-allow.mjs"
   g=$(run_hosts "$D" b "absent (engine default)"); [ "$g" = 0 ] || echo "FAIL http_allow_ok: tier b absent: want 0 got $g"
   g=$(run_hosts "$D" a "absent (engine default)"); [ "$g" = 0 ] || echo "FAIL http_allow_ok: tier a absent: want 0 got $g"
   g=$(run_hosts "$D" b "$hd");                     [ "$g" = 0 ] || echo "FAIL http_allow_ok: tier b with exactly the default list (the s2e-b case): want 0 got $g"

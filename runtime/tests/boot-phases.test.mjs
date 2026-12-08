@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/boot-phases.test.mjs (#1022 E2)
+// node --test runtime/tests/boot-phases.test.mjs (#1022 E2)
 // The perf line of a boot request splits bootWaitMs into phases, so the about 1.1 s more per reboot under
 // PHP_MEMORY_REUSE (#1022 issuecomment-7069498841) can be attributed: wait (the pending offer and an instantiating
 // boot), prep (the spare's take, its zero-fill, and the gate), wasm (instantiation), site and files (the mounts),

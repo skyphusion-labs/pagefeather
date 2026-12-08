@@ -1,7 +1,7 @@
 // #699: the site's purge rules (purge-state.mjs), with no Cloudflare. A refused purge (Free limits: 5 a minute per
 // account, code 1134) must stay pending and be retried with a back-off, never dropped, until no cached copy it
 // targets can still be served: PAGE_CACHE_TTL + stale-while-revalidate (720 s by default). Then it expires, counted.
-// Run: node --test spikes/b2-wordpress/tests/purge-state.test.mjs
+// Run: node --test runtime/tests/purge-state.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PURGE_GAP_MS, RETRY_MS, NO_CACHE_API, purgeWindowMs, onAsk, onDue, onResult } from '../purge-state.mjs';

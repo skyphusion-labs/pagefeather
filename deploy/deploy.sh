@@ -22,7 +22,7 @@
 # HYPERDRIVE_SQL_MODE (variant a on a strict MySQL such as PlanetScale: the
 # sql_mode each statement carries, e.g.
 # ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; see
-# spikes/b2-wordpress/php/hyperdrive-sql-mode.php. Unset: no change; a comma list of the
+# runtime/php/hyperdrive-sql-mode.php. Unset: no change; a comma list of the
 # allowed mode names, deploy/provision/provider-caps.mjs),
 # HYPERDRIVE_PROVIDER (variant a: planetscale, azure, vultr or external; planetscale
 # derives HYPERDRIVE_SQL_MODE and turns OBJECT_CACHE_VERSIONS off, #1721),
@@ -57,7 +57,7 @@
 # SITE_REMOTE=1 move the bundle's zips to packs under /_pf/ (#563, #569; on variant a they need OPCACHE_A=1). All three
 # are ON by default on variant a (#1020) and both packs on b-dosql (#598); 0 opts out (deploy/lib/remote-packs.sh). RECYCLE_WASM_MIB sets the
 # runtime recycle line (#602; the engine's own default when unset: 140 lean, 100 npm, #771). Every variant: the PHP
-# engine is the pinned LEAN engine by default (#771, spikes/b2-wordpress/engine.lock, fetched by hash);
+# engine is the pinned LEAN engine by default (#771, runtime/engine.lock, fetched by hash);
 # PHP_ENGINE=npm builds the @php-wasm/web-8-3 package engine; PF_ENGINE_JS and PF_ENGINE_WASM build with other
 # engine files (both or neither).
 # OBSERVABILITY (variants b-do, b-dosql and a; deploy/observability.sh): Workers Logs, off unless set.
@@ -82,7 +82,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) # physical, as deploy/wfp/lib.sh: a symlinked checkout path is the same tree
 TF="$ROOT/deploy/terraform"
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 # #1262: CUSTOM_DOMAIN (opt-in) is checked here, before any step: a hostname in a zone on this account, never
@@ -144,7 +144,7 @@ case "${REQUEST_FRAMES:-}" in
 esac
 if [ -n "${REQUEST_FRAMES:-}" ] && [ "${VARIANT:-}" != b-dosql ]; then echo "REQUEST_FRAMES is for variant b-dosql (the object-SQLite undo log), not ${VARIANT:-unset}" >&2; exit 2; fi
 # MAIL_ALLOWED_TO (#1056): the send_email destination allowlist; a bad list, or one with no sender, is refused
-# before any step (spikes/b2-wordpress/mail-from.mjs). c1 checks its own (variants/c1-config.sh).
+# before any step (runtime/mail-from.mjs). c1 checks its own (variants/c1-config.sh).
 if [ -n "${MAIL_ALLOWED_TO:-}" ] && [ "$VARIANT" != c1 ]; then
   SITE_ORIGIN="${SITE_ORIGIN:-}" MAIL_FROM="${MAIL_FROM:-}" MAIL_ALLOWED_TO="$MAIL_ALLOWED_TO" node "$APP/mail-from.mjs" --binding > /dev/null || exit 2
 fi
@@ -217,13 +217,13 @@ if [ "$VARIANT" = a ]; then
 elif [ -n "${PLACEMENT:-}" ]; then
   echo "PLACEMENT is for variant a only" >&2; exit 2
 fi
-# #771: the PHP engine, resolved ONCE here and exported (spikes/b2-wordpress/engine.sh): prepare.sh, build.sh and
+# #771: the PHP engine, resolved ONCE here and exported (runtime/engine.sh): prepare.sh, build.sh and
 # everything after see the same pair. The default is the pinned lean engine for every variant, including a
 # (#1027 lifted the #788 hold that forced npm here). PHP_ENGINE=npm, or PF_ENGINE_JS and
 # PF_ENGINE_WASM, choose another. After every other check (each refuses first, as
 # its tests pin), and before any Terraform, build or deploy step: a fetch that fails leaves nothing half-applied.
-# shellcheck source=../spikes/b2-wordpress/engine.sh
-. "$ROOT/spikes/b2-wordpress/engine.sh"
+# shellcheck source=../runtime/engine.sh
+. "$ROOT/runtime/engine.sh"
 engine_resolve || exit 2
 
 # Terraform state: local by default; DEPLOY_STATE=r2 writes a backend override

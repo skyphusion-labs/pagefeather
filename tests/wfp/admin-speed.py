@@ -11,7 +11,7 @@ document, so it is a lower bound on a browser's load, not a browser measurement.
 "warm" loads follow each other on whatever runtime the site has (a load that met a boot says so: x-boot 1). The summary gives p50 and p95
 with boots included and excluded, and the boot count. The build id (/_build) is read before every screen and recorded on every row."""
 import json, os, re, statistics, sys, time
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../spikes/b2-wordpress/tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../runtime/tests"))
 
 PATHS = {"dashboard": "/wp-admin/admin.php?page=wc-admin", "orders": "/wp-admin/admin.php?page=wc-orders", "products": "/wp-admin/edit.php?post_type=product"}
 

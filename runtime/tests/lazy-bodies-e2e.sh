@@ -3,7 +3,7 @@
 # during the requests, as opcache.sh primes), at the default memory_consumption 48, where WordPress and
 # WooCommerce overflow shared memory and part of the scripts take the file-cache fallback: install, activate
 # WooCommerce, run e2e.sh, then read opcache_get_status()'s pagefeather_lazy_bodies through /_mem.
-# Gate: e2e.sh passes, split_scripts > 0, mismatch == 0 and noregion == 0. Usage (in spikes/b2-wordpress, after
+# Gate: e2e.sh passes, split_scripts > 0, mismatch == 0 and noregion == 0. Usage (in runtime, after
 # prepare.sh and build.sh): tests/lazy-bodies-e2e.sh <out.json>. Exit 1 on any failure, with the reason.
 # LB_MC=<MiB> runs it at another memory_consumption: at the priming size (128) nothing falls back, and the
 # line "split <n> of <cached> cached scripts" is the reading of how many scripts a primed zip holds split.

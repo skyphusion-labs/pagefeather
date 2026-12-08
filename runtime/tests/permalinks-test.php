@@ -14,7 +14,7 @@
  *   2. parse_request (priority 5, before core's rest_api_loaded at 10): under plain, /wp-json and /wp-json/<x>
  *      set rest_route the way stock's ^wp-json/(.*)? rule does, under a subdirectory home too; a pretty
  *      structure, a rest_route already set, and a path that only starts with "wp-json" are left alone.
- * Run: php spikes/b2-wordpress/tests/permalinks-test.php
+ * Run: php runtime/tests/permalinks-test.php
  */
 $GLOBALS['opt']     = array( 'permalink_structure' => '' );
 $GLOBALS['actions'] = array();

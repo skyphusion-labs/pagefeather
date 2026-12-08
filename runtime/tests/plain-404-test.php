@@ -1,7 +1,7 @@
 <?php
 /**
  * #772: php/plain-404.php's rule, skyphusion_plain_404_path(), and its hook (WordPress stubbed).
- * Run: php spikes/b2-wordpress/tests/plain-404-test.php
+ * Run: php runtime/tests/plain-404-test.php
  */
 $GLOBALS['actions'] = array(); $GLOBALS['filters'] = array();
 function add_action( $h, $cb, $p = 10 ) { $GLOBALS['actions'][ $h ] = array( $cb, $p ); }

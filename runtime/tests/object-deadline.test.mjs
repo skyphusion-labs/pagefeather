@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/object-deadline.test.mjs (#605)
+// node --test runtime/tests/object-deadline.test.mjs (#605)
 // The front Worker must not wait out a PHP object that never starts answering.
 // A fake PHP_RUNTIME stub that hangs is aborted at T and answered 503
 // x-object-deadline. A stub that answers inside T is unchanged. An exempt

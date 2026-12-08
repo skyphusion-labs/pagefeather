@@ -59,7 +59,7 @@ a_remote_pack_defaults() {
   export OPCACHE_REMOTE SITE_REMOTE
   if [ -n "${OPCACHE_A:-}" ]; then export OPCACHE_A; fi
 }
-# The pack scripts themselves, from the app directory (spikes/b2-wordpress), after the trace exists.
+# The pack scripts themselves, from the app directory (runtime), after the trace exists.
 # b-dosql's trace is file-trace.sh (remote_pack_build). Approach A's trace is opcache-a.sh with TRACE=1.
 # Nothing runs with both flags off. Each step's status is checked; no pipe.
 remote_pack_scripts() {
@@ -74,7 +74,7 @@ remote_pack_scripts() {
   return 0
 }
 # remote_pack_build <woo active 0|1>: the pack step of a primed b-dosql build, run from the app directory
-# (spikes/b2-wordpress) right after opcache.sh. #394 L1 (OPCACHE_SPLIT=1, deploy/wfp only): trace which OPcache files
+# (runtime) right after opcache.sh. #394 L1 (OPCACHE_SPLIT=1, deploy/wfp only): trace which OPcache files
 # a WARM request reads, then keep only those as the module. #563 (OPCACHE_REMOTE=1): the same trace, then EVERY
 # OPcache file to packs in cold-boot read order. #569 (SITE_REMOTE=1): after opcache-remote.py (it clears _pf/<id>/;
 # site-remote.py adds st-*.zip and site-hot.zip). Each step's status is checked; no pipe. Nothing runs with both off.

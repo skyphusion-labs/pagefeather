@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/cron-idle.test.mjs (#390, corrected 2026-11-20). An idle site's 60 s alarm
+// node --test runtime/tests/cron-idle.test.mjs (#390, corrected 2026-11-20). An idle site's 60 s alarm
 // cold-booted PHP on about 9 of 12 ticks (about 1.9 s CPU each) to find nothing due. The idle gate decides from the
 // site's own state, BEFORE any PHP boot: WP-Cron's next event (the cron option), and Action Scheduler's next pending
 // action. Nothing due: no boot, and the alarm backs off (2x per idle tick, at most 5 min, never past the next due).

@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/wp-cli-allow.test.mjs (#1258 step 2)
+// node --test runtime/tests/wp-cli-allow.test.mjs (#1258 step 2)
 // The allowlist is the code lock. WP-CLI does not read DISALLOW_FILE_MODS.
 import assert from 'node:assert/strict';
 import test from 'node:test';

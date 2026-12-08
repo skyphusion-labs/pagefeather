@@ -313,7 +313,7 @@ wex() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.
 ok "no WOO_EXTRAS var by default" "$(env -u WOO_EXTRAS bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | wex | grep -qx 'null' && echo 1 || echo 0)"
 ok "WOO_EXTRAS=off renders it" "$(WOO_EXTRAS=off render_user one https://wp-one.sub.workers.dev | wex | grep -qx '"off"' && echo 1 || echo 0)"
 for bad in on yes 0 1 NO; do ok "WOO_EXTRAS=$bad fails the render" "$(WOO_EXTRAS=$bad render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
-B2=$(cd "$HERE/../../../spikes/b2-wordpress" && pwd)
+B2=$(cd "$HERE/../../../runtime" && pwd)
 ok "woo-extras.php forces the four pinned options off and does not filter analytics" "$(
   f=$B2/php/woo-extras.php
   [ -f "$f" ] \

@@ -3,7 +3,7 @@
 counted as an absent row (op48arena counted 3 client exceptions and a 520 as 4 lost writes), and a
 read without title.raw (context=view) must never be counted as absent either (the after-run search
 that could not see any title). Offline: no network.
-  python3 -I spikes/b2-wordpress/tests/measure394-state-test.py"""
+  python3 -I runtime/tests/measure394-state-test.py"""
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.argv = [sys.argv[0], 'statetest']

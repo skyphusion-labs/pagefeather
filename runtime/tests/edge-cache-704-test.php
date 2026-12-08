@@ -7,7 +7,7 @@
 // in the object cache and fires do_action('clean_post_cache', $id, $post), when get_post_type($id) is false.
 // Measured on pf704 (2026-11-16): 119 of each, from load.py's CLEANUP deleting the 119 orders it made.
 // The tests use core's REAL call shapes: clean_post_cache is ($id, $post); a deleted row reads no type by id.
-// Run: php spikes/b2-wordpress/tests/edge-cache-704-test.php
+// Run: php runtime/tests/edge-cache-704-test.php
 $GLOBALS['actions'] = array();
 $GLOBALS['sent'] = array();
 $GLOBALS['filter'] = '';

@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/upload-scope.test.mjs
+// node --test runtime/tests/upload-scope.test.mjs
 // GET /wp-content/uploads/<path> is served from R2 by serveUpload with no PHP and no login check. A stock install's web
 // server refuses the upload folders WooCommerce writes "deny from all" into; this engine must refuse them too, to a
 // guest and to anyone else, without reading R2.

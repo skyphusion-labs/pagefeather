@@ -4,7 +4,7 @@
  * host resolves to a private-looking address. Inside the engine every name resolves to emscripten's synthetic
  * 172.29.x.x, so the plugin asks the Worker to resolve it for real (dnsPublic) and answers its verdict. A real private
  * address, or a literal IP, keeps core's answer.
- * Run: php spikes/b2-wordpress/tests/http-external-dns-test.php
+ * Run: php runtime/tests/http-external-dns-test.php
  */
 $GLOBALS['filters'] = array(); $GLOBALS['asked'] = array(); $GLOBALS['verdict'] = '1'; $GLOBALS['resolve'] = array();
 function add_filter( $h, $cb, $p = 10, $n = 1 ) { $GLOBALS['filters'][ $h ] = $cb; return true; }

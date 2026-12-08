@@ -1,7 +1,7 @@
 <?php
 /**
  * #1057: Site Health shows the dead-lettered emails (php/mail-retry-health.php).
- * Run: php spikes/b2-wordpress/tests/mail-retry-health-test.php
+ * Run: php runtime/tests/mail-retry-health-test.php
  */
 $fails = 0;
 function ok( $label, $cond ) {

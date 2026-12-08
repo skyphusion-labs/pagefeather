@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/connector.test.mjs (#1101)
+// node --test runtime/tests/connector.test.mjs (#1101)
 // cf759hx (approach A, Hyperdrive, checkout load arm 1): one add-to-cart answered the named retryable 503 after a Hyperdrive
 // "Network connect..." failure, with x-sql-failure 17. mysql-bridge.js cached the connect promise and never cleared it on a
 // REJECTION, so one transient connect failure failed every later statement of the run (17 of 17), though none had run.

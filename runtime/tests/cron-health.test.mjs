@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/cron-health.test.mjs (#471)
+// node --test runtime/tests/cron-health.test.mjs (#471)
 // A cron leg that keeps dying backs off, and says which job it was running and PHP's own error.
 // The decisions are cron-health.mjs; the wiring in index.js is read from the source (index.js
 // loads php-wasm and cannot be imported under node).

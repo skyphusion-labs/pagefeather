@@ -12,7 +12,7 @@
 #   - a symbolic link in an unzipped tree (zip follows links; content.sh refuses them too);
 #   - a child theme whose parent (Template: in style.css) is neither fetched in this run nor
 #     already in the themes directory.
-# FETCH_CACHE=<dir> moves the zip cache (tests); default spikes/b2-wordpress/build/cache.
+# FETCH_CACHE=<dir> moves the zip cache (tests); default runtime/build/cache.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kind=plugin
@@ -21,7 +21,7 @@ dest=${1:?usage: fetch.sh [--themes] <dir> [slug ...]}; shift
 if [ "$kind" = theme ]; then list=${THEME_SUITE:-themes.txt}; else list=${SUITE:-suite.txt}; fi
 case $list in */*) ;; *) list=$here/$list ;; esac
 [ -f "$list" ] || { echo "fetch: no list $list" >&2; exit 2; }
-cache=${FETCH_CACHE:-$here/../../spikes/b2-wordpress/build/cache}/${kind}s
+cache=${FETCH_CACHE:-$here/../../runtime/build/cache}/${kind}s
 mkdir -p "$cache" "$dest"
 want=" $* "
 found=" "

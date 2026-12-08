@@ -7,7 +7,7 @@
 # cache/, logs). The artifact goes through the real lib.sh write_rollback_artifact,
 # save_rollback_tree and rollback_deploy_dir and the real rollback_artifact.py, against a stand-in
 # S3 (fake-s3.py). The app sits in a root with copies of deploy/wr and deploy/tools, as
-# spikes/b2-wordpress sits in the repo, so the original deploy and the rollback both run as they
+# runtime sits in the repo, so the original deploy and the rollback both run as they
 # do for a real site. No account.
 #   deploy/wfp/tests/rollback-slim-test.sh
 # What is compared: every file wrangler writes to --outdir (the bundle and its modules) except
@@ -31,7 +31,7 @@ ROOT=$T/root; mkdir -p "$ROOT/deploy/wfp"; cp -p "$REPO/deploy/wr" "$ROOT/deploy
 python3 -I -c 'import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True)' "$REPO/deploy/tools" "$ROOT/deploy/tools"
 WR=$ROOT/deploy/wr
 
-# The app, at the same depth below its root as spikes/b2-wordpress.
+# The app, at the same depth below its root as runtime.
 FA=$T/root/spikes/b2-app; mkdir -p "$FA/build/public/wp-includes" "$FA/build/public/_pf/abc" "$FA/build/wordpress/wp-admin" "$FA/build/cache/src" "$FA/vendor" "$FA/node_modules/fakedep"
 cat > "$FA/index.js" <<'JS'
 import siteZip from './build/site.zip';
@@ -151,9 +151,9 @@ python3 -I "$WFP/rollback_artifact.py" pack "$FA" ab96cafab127 "$T/b.tgz" > /dev
 echo 'export default 1;' > "$FA/build/opcache-boot-index.js"; echo 'export const lazy = () => import("./build/late.js");' > "$FA/late.mjs"; echo 'export default 2;' > "$FA/build/late.js"
 python3 -I "$WFP/rollback_artifact.py" pack "$FA" ab96cafab127 "$T/c.tgz" > /dev/null
 check "pack takes a file a dynamic import() names" "$(python3 -I -c 'import sys, tarfile; print(int("build/late.js" in tarfile.open(sys.argv[1]).getnames()))' "$T/c.tgz")" 1
-# The real sources: the scan finds every ./build/ import of spikes/b2-wordpress.
-want=$(cd "$REPO/spikes/b2-wordpress" && grep -hoE "['\"]\./build/[^'\"]+['\"]" ./*.js ./*.mjs | tr -d "'\"" | sed 's|^\./build/||' | sort -u | tr '\n' ' ')
-got=$(python3 -I -c 'import os, sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import rollback_artifact as r; a = sys.argv[2]; print(" ".join(r.build_imports(a, sorted(n for n in os.listdir(a) if r.TOP_RE.match(n)))) + " ")' "$WFP" "$REPO/spikes/b2-wordpress")
+# The real sources: the scan finds every ./build/ import of runtime.
+want=$(cd "$REPO/runtime" && grep -hoE "['\"]\./build/[^'\"]+['\"]" ./*.js ./*.mjs | tr -d "'\"" | sed 's|^\./build/||' | sort -u | tr '\n' ' ')
+got=$(python3 -I -c 'import os, sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import rollback_artifact as r; a = sys.argv[2]; print(" ".join(r.build_imports(a, sorted(n for n in os.listdir(a) if r.TOP_RE.match(n)))) + " ")' "$WFP" "$REPO/runtime")
 check "the scan finds every ./build/ import of the real b-dosql sources ($want)" "$got" "$want"
 echo "$fails failing check(s)"
 [ "$fails" = 0 ]

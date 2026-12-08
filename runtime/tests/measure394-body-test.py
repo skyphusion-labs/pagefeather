@@ -4,7 +4,7 @@ body exactly (a title and status draft), so earlier runs stay comparable. REST_C
 of paragraph blocks: WordPress renders that content for the create's answer AFTER the insert, which widens the
 window in which an object reset kills a create that already wrote (the population #589's rolled-back share
 needs). Offline: no network.
-  python3 -I spikes/b2-wordpress/tests/measure394-body-test.py"""
+  python3 -I runtime/tests/measure394-body-test.py"""
 import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.argv = [sys.argv[0], 'bodytest']

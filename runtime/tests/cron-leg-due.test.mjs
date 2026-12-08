@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/cron-leg-due.test.mjs (#470)
+// node --test runtime/tests/cron-leg-due.test.mjs (#470)
 // A purge alarm (every PURGE_GAP_MS, 15 s, under admin writes) must not boot WordPress for the cron
 // leg when the last cron leg started less than CRON_INTERVAL_MS ago. The decision is cron-bound.mjs
 // cronLegDue; its wiring in index.js is read from the source (index.js loads php-wasm).

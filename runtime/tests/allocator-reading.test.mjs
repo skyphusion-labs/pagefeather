@@ -1,5 +1,5 @@
-// node --test spikes/b2-wordpress/tests/allocator-reading.test.mjs (issue #547). Needs npm ci and
-// ./prepare.sh in spikes/b2-wordpress (vendor/php_8_3.js, vendor/php_8_3.wasm).
+// node --test runtime/tests/allocator-reading.test.mjs (issue #547). Needs npm ci and
+// ./prepare.sh in runtime (vendor/php_8_3.js, vendor/php_8_3.wasm).
 //
 // /_memprobe (index.js) and the memory trace (php/mem-trace.php, #434) say which allocator PHP
 // runs. getenv('USE_ZEND_ALLOC') cannot say it: php-wasm sets USE_ZEND_ALLOC=0 itself after Zend's

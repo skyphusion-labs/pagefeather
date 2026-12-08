@@ -2,7 +2,7 @@
 # #1258: wp-cli.phar is in the site bundle only when WP_CLI_ENDPOINT=on.
 # With the endpoint unset, the zip's file list and content hash match a tree
 # the phar step never touched. No network. No Cloudflare.
-#   spikes/b2-wordpress/tests/wp-cli-bundle-test.sh
+#   runtime/tests/wp-cli-bundle-test.sh
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 fails=0

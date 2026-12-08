@@ -1,6 +1,6 @@
 #!/bin/bash
 # #661: a WooCommerce activation whose first attempt died mid-install must still end INSTALLED.
-# tests/wc-install-lock-e2e.sh (in spikes/b2-wordpress, after prepare.sh; it runs build.sh itself, twice).
+# tests/wc-install-lock-e2e.sh (in runtime, after prepare.sh; it runs build.sh itself, twice).
 # On a deployed store, the first /_activate on a cold isolate can die of the memory reset (#198) after
 # WC_Install::install() took its wc_installing lock. The lock stays (its release is a finally that a dead run never
 # reaches), so deploy.sh's retry found it, install() returned WITHOUT installing, and WordPress still saved the plugin

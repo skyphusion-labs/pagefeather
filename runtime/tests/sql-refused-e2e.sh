@@ -1,7 +1,7 @@
 #!/bin/bash
 # #836 (the lead's ruling, option 2): a deterministic refusal on a READ answers a non-retryable 500 that names it
 # (x-sql-refused), never WordPress's plausible empty 200. A read MySQL would also fail (no such table) keeps wpdb's path.
-#   tests/sql-refused-e2e.sh   (in spikes/b2-wordpress, after prepare.sh; it runs build.sh itself, twice)
+#   tests/sql-refused-e2e.sh   (in runtime, after prepare.sh; it runs build.sh itself, twice)
 # It builds WITH the fixture tests/fixtures/sql-refused/mu-plugins/pf836-refused-read.php, installs, and asks for three
 # reads: refused (a long LIKE with a '%' inside: 500, x-sql-refused like-pattern, no Retry-After), short (the same
 # shape under the cap: 200) and missing (no such table: 200 with WordPress's own error). Then WooCommerce through

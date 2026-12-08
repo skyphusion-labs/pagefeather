@@ -1,4 +1,4 @@
-# Map of spikes/b2-wordpress/index.js
+# Map of runtime/index.js
 
 This page is a map. It changes no code. It is step 1 of the plan in [#1320](https://github.com/skyphusion-labs/pagefeather/issues/1320): a map first, then one area per pull request, moves never mixed with behaviour changes, and module state passed in explicitly.
 
@@ -7,7 +7,7 @@ Written 2026-12-06. Every line number, count and name below was measured at main
 ## Counts
 
 ```
-cd spikes/b2-wordpress
+cd runtime
 wc -lc index.js                                          # 5945 lines, 383222 bytes
 grep -c '^import ' index.js                              # 104 import statements
 grep -c '^export\|^async function\|^function' index.js   # 169 (the figure in #1320)
@@ -18,8 +18,8 @@ grep -cE '^(let|var) ' index.js                          # 81
 grep -c '^const ' index.js                               # 75
 grep -cE '^(export )?class ' index.js                    # 4 (RunEnded, WooCheckout, PhpRuntime, Pages)
 cd ../..
-grep -rlE 'readFileSync\([^)]*index\.js' spikes/b2-wordpress/tests tests | wc -l                              # 111
-grep -rlE "from ['\"]\.\./index\.js['\"]|import\(['\"]\.\./index\.js" spikes/b2-wordpress/tests tests | wc -l  # 0
+grep -rlE 'readFileSync\([^)]*index\.js' runtime/tests tests | wc -l                              # 111
+grep -rlE "from ['\"]\.\./index\.js['\"]|import\(['\"]\.\./index\.js" runtime/tests tests | wc -l  # 0
 ```
 
 How the numbers fit: 105 + 58 + 1 = 164 function declarations. The 169 in #1320 is 163 plain functions plus 6 lines that start with `export` (one function, three classes, `export { ContainerProxy }`, `export default`). The 81 `let` and 75 `const` lines hold 156 top-level variables (one per line). Three of the `const` lines are arrow functions: `heapOf` (466), `tracing` (841), `remoteOn` (855). The parser (see Method) also counts 360 imported names; two of them are never used: `emailBackoffDelay` (line 8) and `bootRefusedResponse` (line 70). Each appears once in the file, in its import.
@@ -35,7 +35,7 @@ These facts come from the measurements below. They set the rules for every move.
 5. **Nine functions hold 2,735 lines, 46 percent of the file:** `handleInner` 5212-5945 (734), `boot` 2086-2562 (477), `PhpRuntime.fetch` 3907-4333 (427), `site.serve` 4836-5081 (246), `PhpRuntime.alarmRun` 3672-3870 (199), `runCron` 4396-4572 (177), `handleMessage` 1884-2059 (176), `toPhpObjectCall` 4625-4795 (171), `attachLazyContents` 1026-1153 (128). The areas around them must move first. These nine are split in place last.
 6. **`index.js` must keep its exports.** `wrangler.toml` names `PhpRuntime` and `WooCheckout` as Durable Object classes (`class_name`) and `Pages` as a cached export. Its `main` is `index.js`, `index-a.js` or `index-a-lean.js`. `index-a.js` imports `setDbHandler` and re-exports `Pages` from `./index.js`; `index-a-lean.js` re-exports `Pages` and `PhpRuntime`. `ContainerProxy` is exported at line 2914 for the containers library. The classes, the default export and `setDbHandler` stay exported from `index.js`; their bodies can shrink.
 7. **Work at module load.** Line 170 calls `setShapeTables(shapeTableNames)`. Lines 2933-2941 set `WooCheckout.outboundByHost`. These factories run at load: `createVersionsGuard` (264), `newStats` (341), `createRetirer` (385), `createSpare` (387), `moduleImportsMemory` (390), `createLedger` (453), `createSqlMeter` (454), `createTrace` (840), `createPhpLock` (568), `createGateClock` (2068), `new TurnstileSlot` (1824), and `Math.random` for `ISOLATE_ID` (515). Keep each of them in `index.js`, so the order does not change.
-8. **A new test file must be named in a workflow.** The step "Every engine test is named in a workflow (#1010)" (`tests/ci/engine-tests-wired-test.sh`) fails on a `*.test.mjs` under `spikes/b2-wordpress/tests/` that no workflow names. Add each new test to `ci.yml` in the same PR.
+8. **A new test file must be named in a workflow.** The step "Every engine test is named in a workflow (#1010)" (`tests/ci/engine-tests-wired-test.sh`) fails on a `*.test.mjs` under `runtime/tests/` that no workflow names. Add each new test to `ci.yml` in the same PR.
 
 ## Method
 
@@ -543,119 +543,119 @@ One module (or one small family of modules) per pull request. The order is chose
 
 - Moves: New modules: `bridge-codec.mjs` (`b64encode` 2868, `b64decode` 2874, `sqlParams` 3320, `sqlRow` 3323, `quoteId` 3410); `media-sniff.mjs` (`isMediaUpload` 698, `sniff` 706); `alt-text.mjs` (`cleanAlt` 1640); `zip-index.mjs` (`zipEntries` 773, `buildZipIndex` 1171, `lazyEntryData` 1200, `lazyEntrySize` 1209); `stats-shape.mjs` (`newStats` 750, `diffCounts` 234, `dbTableOf` 232, `readFailed` 206); `wp-env.mjs` (`tablePrefix` 142, `lockBoundsFromEnv` 579); `rpc-dispose.mjs` (`disposeRpc` 2610). That is 19 functions.
 - State passed in: None. Each takes values in and returns values out. `sqlRow` edits the row it is given; keep that. `newStats` keeps its exact keys, because many functions read them. The `stats` instance (line 341) stays in `index.js`.
-- Existing tests: 11 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: db-lifecycle, inflate-arena, oc-isolated, opcache-remote, overflow, r2-owned-prefix, r2-reserve, rpc-dispose, runcron-lock, versions-guard, write-loss. (A name match, not proof of a dependency.)
+- Existing tests: 11 test files under `runtime/tests` that read `index.js` name something in this area: db-lifecycle, inflate-arena, oc-isolated, opcache-remote, overflow, r2-owned-prefix, r2-reserve, rpc-dispose, runcron-lock, versions-guard, write-loss. (A name match, not proof of a dependency.)
 - Risk: Low. `rpc-dispose.test.mjs` today cuts `disposeRpc` out of the source text of `index.js` and runs it. After the move it can import the module, which is a stronger test.
 
 **M2. Page cache headers.**
 
 - Moves: New module `page-cache-headers.mjs`: `pageCacheHeaders` (2640-2670). One caller, `handleInner`.
 - State passed in: None. It takes `(req, url, r, out, env, failed)` and edits the `out` Headers. Its imports are already small modules (`page-copy.mjs`, `page-cache-ttl.mjs`).
-- Existing tests: 3 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: page-cache-ttl, page-copy, write-loss. (A name match, not proof of a dependency.)
+- Existing tests: 3 test files under `runtime/tests` that read `index.js` name something in this area: page-cache-ttl, page-copy, write-loss. (A name match, not proof of a dependency.)
 - Risk: Low. The helpers it calls have their own unit tests. Add a test that feeds it a cacheable and a not-cacheable answer.
 
 **M3. Cloudflare service ops.**
 
 - Moves: New module `cf-ops.mjs`: `aiAltOp` 1656, `captionLength` 1634, `purgeZoneOp` 1707, `browserRenderOp` 1754, `turnstileOp` 1825, `analyticsOp` 1863, `imageJob` 2567, and the constant `AI_ALT_DEFAULT_MODEL` 1633. Needs M1 (`b64encode`).
 - State passed in: `env` replaces the `ENV` read (a parameter). The `stats` object is passed in, because these functions add to its counters. `turnstileSlot` (1824) is made in `index.js` and passed in, because `PhpRuntime.fetch` also changes it.
-- Existing tests: 2 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: r2-owned-prefix, turnstile. (A name match, not proof of a dependency.)
+- Existing tests: 2 test files under `runtime/tests` that read `index.js` name something in this area: r2-owned-prefix, turnstile. (A name match, not proof of a dependency.)
 - Risk: Low to medium. A Worker binding cannot run under node. After the move, run each op once on a throwaway site (alt text, zone purge, PDF invoice, Turnstile verify, analytics, image job). `tests/conformance/browser-run.test.mjs` names `index.js` as well.
 
 **M4. Dump and import (site move).**
 
 - Moves: New module `dump-import.mjs`: `dumpSource` 3413, `dumpTo` 3432, `importInto` 3472, `sqlChanges` 3314, and the constants `DUMP_PAGE` 3409 and `USER_OBJECTS` 3471.
 - State passed in: `dumpSource` reads `sqlDb`: pass the db handle as an argument. `importInto` and `sqlChanges` already take their handles as arguments.
-- Existing tests: 2 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: import-hold, r2-reserve. (A name match, not proof of a dependency.)
+- Existing tests: 2 test files under `runtime/tests` that read `index.js` name something in this area: import-hold, r2-reserve. (A name match, not proof of a dependency.)
 - Risk: Low to medium. This is the path a site takes in and out of a Durable Object. After the move, run a dump and import round trip on a throwaway site.
 
 **M5. OPcache statistics.**
 
 - Moves: New module `opcache-stats.mjs`: `opcacheMark` 3496, `opcacheStats` 3508.
 - State passed in: Pass the `php` runtime and the `stats` object.
-- Existing tests: No test under `spikes/b2-wordpress/tests` that reads `index.js` names anything in this area.
+- Existing tests: No test under `runtime/tests` that reads `index.js` names anything in this area.
 - Risk: Low. No existing test names them, so add a unit test with a fake `php` object.
 
 **M6. Lazy files (first half of the zip area).**
 
 - Moves: New module `lazy-files.mjs`: `arenaOn` 829, `getArena` 830, `evictLazy` 1003, `noteInflated` 1010, `attachLazyContents` 1026, `lazyFile` 1155, `lazyOpsFor` 1214, `makeLazyDir` 1270, `mountLazyZip` 1276.
 - State passed in: One `createLazyFiles({ getEnv, stats, fileTrace })` object, made once in `index.js` at load. It holds `LAZY_CACHE_BYTES`, `inflateArena`, `inflated`, `inflatedBytes`, `lazyOpsCache`, `isLazyOps`, `lazyStats` and `tracing`. Three readers outside the area need an accessor: `ledgerSnapshot` (reads `inflatedBytes`, `inflateArena`), `PhpRuntime.alarmRun` and `handleInner` (read `inflateArena`). `boot` writes `LAZY_CACHE_BYTES` (2243-2246). `evictLazy` also walks `segFiles`, which belongs to M7: pass it in.
-- Existing tests: 9 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: inflate-arena, lazy-cache-default, lazy-write, mem-ledger, memfs-held, opcache-compiled, remote-e2e, remote-segments, site-remote. (A name match, not proof of a dependency.)
+- Existing tests: 9 test files under `runtime/tests` that read `index.js` name something in this area: inflate-arena, lazy-cache-default, lazy-write, mem-ledger, memfs-held, opcache-compiled, remote-e2e, remote-segments, site-remote. (A name match, not proof of a dependency.)
 - Risk: High for a leaf area. The runtime runs near the 128 MiB cap, and a closure can keep a buffer alive. Take the memory ledger reading before and after on the same build, and compare. Do not change the eviction order.
 
 **M7. Boot files and remote packs (second half of the zip area).**
 
 - Moves: New module `boot-files.mjs`: `remoteOn` 855, `remoteOpenHook` 858, `remoteCounters` 884, `remoteReadHook` 887, `fetchRemotePack` 899, `siteRefusal` 911, `remoteSiteFile` 916, `remoteSegFile` 926, `remoteFile` 944, `loadBootPacks` 956, `dropBootPack` 992. Needs M6.
 - State passed in: One `bootFiles` state object made in `index.js`: `remotePacks`, `sitePacks`, `siteHooks`, `fetchBudget`, `siteState`, `remoteState`, `segFiles`, `l1State`, `bootPackPaths`. `boot` assigns them. `handleInner` reads seven of them for the perf line, and `runCron` reads three (`remotePacks`, `sitePacks`, `fetchBudget`).
-- Existing tests: 4 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: boot-phases, opcache-shm, opcache-size, remote-perf-boot. (A name match, not proof of a dependency.)
+- Existing tests: 4 test files under `runtime/tests` that read `index.js` name something in this area: boot-phases, opcache-shm, opcache-size, remote-perf-boot. (A name match, not proof of a dependency.)
 - Risk: Medium to high. It changes the object `boot` writes. The `x-perf` fields (`remote`, `siteRemote`, `l1`) are the visible proof; compare them before and after.
 
 **M8. Email.**
 
 - Moves: New module `email-ops.mjs`: the 20 functions of S12 (`emailOp` 1293 to `consumeEmailQueue` 1605; they include `domainOfAddress` 1515).
 - State passed in: One `mail` state object made in `index.js`: `pending` (today `pendingEmails`, a `let` that four functions in four areas rebind), `tickMail`, `objStorage`, `inCronLeg`. `ENV` is rebound inside `consumeEmailQueue` (line 1606): the `queue` handler in the default export must set the capture before it calls the moved function. `cronRunSink` (1325) is only read by `handleMessage`; leave it where it is.
-- Existing tests: 8 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: cron-idle, email-due-route, email-handoff, email-send-timing, mail-from, request-mail-fate, request-mail-hold, site-lock. (A name match, not proof of a dependency.)
+- Existing tests: 8 test files under `runtime/tests` that read `index.js` name something in this area: cron-idle, email-due-route, email-handoff, email-send-timing, mail-from, request-mail-fate, request-mail-hold, site-lock. (A name match, not proof of a dependency.)
 - Risk: Medium to high. Mail has a loss history: the code cites #1057 (the durable retry store) and #1633 (mail is decided after the last failure point of a request). Keep the order of work at the request end. After the move, run a send, a retry and a queue consume on a throwaway site.
 
 **M9. Object cache.**
 
 - Moves: New module `object-cache-op.mjs`: `objectCacheOp` 267, `objectCacheClear` 196, `objectCacheDrop` 222, `ocReqBegin` 207, `ocReqForget` 208, `ocGroupOf` 230, `ocCount` 231, `countTable` 233, `ocL2Writer` 247, `ocL2On` 251, `ocTtlMs` 252, `ocKvKey` 253, `ocStore` 254.
 - State passed in: One `createObjectCache({ getEnv, stats, isolateId, getUndoLog })` made once at load: `objectCache` (the Map), `objectCacheBytes`, `objectCacheCap`, `ocReq`, `ocL2W`, `ocvMissLogged`, `versionsGuard`. `ocCtx` is set by `handleInner` per request and read by the self-fetch and HTTP code (M11): give it a setter on the factory. Outside readers: `dropOptionsGroup` (S23), `ledgerSnapshot`, `handleInner`.
-- Existing tests: 14 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: drop-runtime, fault-inject, http-nonblocking, install-keeps-runtime, object-cache-cap, oc-isolated, oc-l1, oc-l2-writer, ocv-missing, perf-line, r2-owned-prefix, self-fetch, undo-log, versions-guard. (A name match, not proof of a dependency.)
+- Existing tests: 14 test files under `runtime/tests` that read `index.js` name something in this area: drop-runtime, fault-inject, http-nonblocking, install-keeps-runtime, object-cache-cap, oc-isolated, oc-l1, oc-l2-writer, ocv-missing, perf-line, r2-owned-prefix, self-fetch, undo-log, versions-guard. (A name match, not proof of a dependency.)
 - Risk: Medium. The Map must stay one per isolate. Do not create the factory per request.
 
 **M10. R2 bridge, upload staging, upload intent.**
 
 - Moves: New module `r2-ops.mjs`: `r2op` 2674, `r2opInner` 2687, `r2RecordIfNew` 2781, `deleteFrameR2` 2791, `uploadIntentMark` 2815, `uploadSweepThrottled` 2825, `runMediaSweep` 2844, `releaseReservedKey` 2859, `stageFile` 721, `stageUpload` 730, and the size constants 692-696.
 - State passed in: A `r2State` object: `reserveTableReady`, `uploadRun`, `uploadSweepAt`. Read-only inputs: `undoLog`, `sqlDb`, `runCallId`, `dbHandler`, `env`, `stats`. `deleteFrameR2` is also called from `abandonRun` (S08) and `undo` (S23): pass it as a dependency, so no module imports another by accident.
-- Existing tests: 5 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: cron-wake, r2-owned-prefix, r2-reserve, upload-intent, write-loss. (A name match, not proof of a dependency.)
+- Existing tests: 5 test files under `runtime/tests` that read `index.js` name something in this area: cron-wake, r2-owned-prefix, r2-reserve, upload-intent, write-loss. (A name match, not proof of a dependency.)
 - Risk: Medium. Check the rolled-back-request cleanup (`deleteFrameR2`) with a forced failure on a throwaway site.
 
 **M11. Outbound HTTP bridge and self-fetch.**
 
 - Moves: New module `http-bridge.mjs`: `httpOp` 3098, `httpOpRun` 3109, `httpRefusal` 3067, `httpHop` 3075, `httpFirstHopRefusal` 3083, `isSelfHost` 2999, `selfFetchFromCache` 3008, `selfFetchCacheOrRefuse` 3036, `selfFetchOnPool` 3042, constant `HTTP_MAX_BYTES` 2998.
 - State passed in: Inputs: `env`, `ocCtx`, `runCallId`, `bootOrigin`, `isolateId`, `dbHandler`, `undoLog`, `sqlDb`, `stats`. One counter is shared and written: `ovHeld` (declared at 586, written by `selfFetchOnPool` and `site.serve`). Make it a holder object. Calls back into `versionedPagesRequest` (S31), `toPhpObject` (S26) and `schedulePurge` (S18): pass them in.
-- Existing tests: 4 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: http-nonblocking, overflow, php-lock, self-fetch. (A name match, not proof of a dependency.)
+- Existing tests: 4 test files under `runtime/tests` that read `index.js` name something in this area: http-nonblocking, overflow, php-lock, self-fetch. (A name match, not proof of a dependency.)
 - Risk: Medium to high. Self-fetch holds a lock and counts held requests. Keep the accounting exact.
 
 **M12. SQL bridge and fault state.**
 
 - Moves: New module `sql-bridge.mjs`: `sqlStatement` 3335, `sqlRun` 3372.
 - State passed in: The eleven fault-injection names of S02 (`faultPending`, `faultReq`, `sqlFailAt`, `sqlFailMsg`, `stallAt`, `stallAtMs`, `stallResumes`, `sqlFailCron`, `endFailOn`, `killMsg`, `faultHeld`) become one `fault` holder made in `index.js`; `PhpRuntime.fetch` and `handleMessage` write it. Also passed in: `stats`, `undoLog`, `sqlStorage`, `sqlDb`, `noteFailure`.
-- Existing tests: 3 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: fault-inject, mem-ledger, undo-log. (A name match, not proof of a dependency.)
+- Existing tests: 3 test files under `runtime/tests` that read `index.js` name something in this area: fault-inject, mem-ledger, undo-log. (A name match, not proof of a dependency.)
 - Risk: Medium. This is the hot path of every statement in a Durable Object site. Check that the extra indirection costs nothing measurable with the same perf run that backs `docs/perf-dosql.md`.
 
 **M13. Undo log glue and transactions.**
 
 - Moves: New module `txn-ops.mjs`: `undo` 3229, `txnOp` 3235, `txnRecover` 3238, `txnEndStrict` 3252, `txnEnd` 3266, `dropOptionsGroup` 3210, `dbping` 3278. Needs M9 and M10 (they call `ocGroupOf`, `objectCacheDrop`, `ocL2On`, `ocL2Writer`, `deleteFrameR2`).
 - State passed in: A `txn` holder: `undoLog` (rebound inside `undo`), `undoFailOn`. Read: `endFailOn`, `objectCache`, `stats`, `env`.
-- Existing tests: 7 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: fault-inject, frame-probe, oc-l2-writer, r2-owned-prefix, request-mail-fate, undo-log, write-loss. (A name match, not proof of a dependency.)
+- Existing tests: 7 test files under `runtime/tests` that read `index.js` name something in this area: fault-inject, frame-probe, oc-l2-writer, r2-owned-prefix, request-mail-fate, undo-log, write-loss. (A name match, not proof of a dependency.)
 - Risk: Medium to high. This is the rollback path (write-loss class). The design and tests are in `undo-log.mjs` and `undo-log.test.mjs`; this PR moves only the glue.
 
 **M14. Instrumentation (ledger, heap, traces).**
 
 - Moves: New module `instrument.mjs`: `memIdOf` 447, `heapSnap` 472, `ledgerSnapshot` 494, `headroomLedger` 505, `ledgerLog` 509, `heapOf` 466.
 - State passed in: An `instrument` holder for the per-request state: `lastMemTrace`, `lastR2Trace`, `ledgerActive`, `ledgerId`, `ledgerInfl0`, `ledgerFailLogged`, `heapOk`, `qtrace`, `cronMoreGate`; `ledger`, `sqlMeter` and `heapReaders` are made once. `ledgerSnapshot` reads ten names from other areas (`lastBootedPhp`, `ISOLATE_ID`, `runtimeSerial`, `bootPromise`, `spare`, `lastSpareOffer`, `inflatedBytes`, `objectCacheBytes`, `stats`, `inflateArena`): pass one `sources()` function that returns them. Do this after M6, M9 and M16.
-- Existing tests: 17 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: break_lib, call-id-a, cron-as-budget, drop-runtime, headroom, heap-gate, inflate-arena, mem-ledger, mem-trace, object-deadline, operator-headers, overflow, qtrace, r2-trace, remote-e2e, upload-intent, write-loss. (A name match, not proof of a dependency.)
+- Existing tests: 17 test files under `runtime/tests` that read `index.js` name something in this area: break_lib, call-id-a, cron-as-budget, drop-runtime, headroom, heap-gate, inflate-arena, mem-ledger, mem-trace, object-deadline, operator-headers, overflow, qtrace, r2-trace, remote-e2e, upload-intent, write-loss. (A name match, not proof of a dependency.)
 - Risk: Medium. Operator-only output, but `handleInner`, `handleMessage` and `alarmRun` all write this state.
 
 **M15. PHP lock glue and the run fence.**
 
 - Moves: New module `php-run.mjs`: `withPhp` 659, `abandonRun` 643, `withRunCall` 616, `callTag` 626, `runEndedResponse` 632, `holdEndedRunMail` 640, `phpShedMs` 588, `phpShedResponse` 597, class `RunEnded` 574.
 - State passed in: A `run` holder: `runEpoch`, `runCallId`, `runLockWaitMs`, `ovHeld`, `phpShedRefusedLogged`; `phpLock` stays a factory object. `abandonRun` and `withPhp` touch state of other areas: `pendingEmails` and `tickMail` (M8), `cronMoreGate` (M14), `undoLog` (M13), `sqlDb`, `sqlStorage`, `bootPromise`, `runtimeDrops`, `retirer`. Do this after M8 to M14 so each of those is already a passed-in holder.
-- Existing tests: 21 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: alarm-arm, call-id-a, cron-deferred, db-lifecycle, drop-runtime, email-handoff, headroom, mysql-export, overflow, perf-line, php-lock, php-run-trace, release-runtime, request-mail-fate, runcron-lock, self-fetch, sqlimport-run-connection, start-by, template-boot, upload-intent, write-loss. (A name match, not proof of a dependency.)
+- Existing tests: 21 test files under `runtime/tests` that read `index.js` name something in this area: alarm-arm, call-id-a, cron-deferred, db-lifecycle, drop-runtime, email-handoff, headroom, mysql-export, overflow, perf-line, php-lock, php-run-trace, release-runtime, request-mail-fate, runcron-lock, self-fetch, sqlimport-run-connection, start-by, template-boot, upload-intent, write-loss. (A name match, not proof of a dependency.)
 - Risk: High. This is the run fence (#1571) that ends a stuck run. Test it with a forced stuck run on a throwaway site, and watch the guard fail first.
 
 **M16. Runtime lifecycle.**
 
 - Moves: New module `runtime-life.mjs`: `releaseRuntime` 353, `dropRuntime` 407, `dropRuntimeIdle` 418, `reuseActive` 392, `runtimeLive` 344, `bootGate` 2069, `handOff` 2081, `runSiteWpCli` 426, `siteOrigin` 543.
 - State passed in: A `life` holder: `bootPromise`, `lastBootedPhp`, `bootGen`, `lastSpareOffer`, `reuseMismatchLogged`, `gateDecisions`, `instantiating`, `bootOrigin`, `runtimeSerial`, `runtimeDrops`, `runtimeServed`, `runtimeBootAt`, `runtimeBootBytes`. The factory objects `retirer`, `spare`, `gateClock`, `memOf`, `droppedAtSerial` are passed in.
-- Existing tests: 22 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: a-purge, admin-password, boot-gate, boot-phases, build-evict, cron-deferred, cron-version, db-lifecycle, drop-runtime, email-handoff, heap-gate, install-keeps-runtime, mem-ledger, memory-reuse, overflow, php-run-trace, purge-after-php, release-runtime, remote-perf-boot, reuse-flag-off, runcron-lock, wp-cli-endpoint. (A name match, not proof of a dependency.)
+- Existing tests: 22 test files under `runtime/tests` that read `index.js` name something in this area: a-purge, admin-password, boot-gate, boot-phases, build-evict, cron-deferred, cron-version, db-lifecycle, drop-runtime, email-handoff, heap-gate, install-keeps-runtime, mem-ledger, memory-reuse, overflow, php-run-trace, purge-after-php, release-runtime, remote-perf-boot, reuse-flag-off, runcron-lock, wp-cli-endpoint. (A name match, not proof of a dependency.)
 - Risk: High. Memory release order (#566, #598, #705) is the point of this code. Prove it with the memory-reuse and boot-gate tests, then a live memory ledger reading.
 
 **M17. wp-runtime.php defines (cut out of boot).**
 
 - Moves: New module `wp-runtime-defines.mjs`: lines 2354-2510 of `boot` (the salts and 38 `define(` calls). Written as one async function `buildRuntimeDefines({ env, origin, hasDbHandler })` that returns the text of `wp-runtime.php`.
 - State passed in: Reads only `ENV`, the `origin` and whether `dbHandler` is set. It uses `crypto.subtle` for the salts. It calls imported predicates (`cfBridgeEnabled`, `cachePurgeEnabled`, `pdfInvoiceEnabled`, `turnstileEnabled`, `analyticsEnabled`, `lockDefines`, `asyncEmailDefine`, `hposCacheDefine`).
-- Existing tests: 5 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: oc-isolated, opcache-shm, php-source-guard, php-source-layers-e2e. (A name match, not proof of a dependency.)
+- Existing tests: 5 test files under `runtime/tests` that read `index.js` name something in this area: oc-isolated, opcache-shm, php-source-guard, php-source-layers-e2e. (A name match, not proof of a dependency.)
 - Risk: Low to medium. It is the purest part of `boot`. Prove the move: run the old block and the new function on one matrix of env values and compare the text byte for byte. The tests that name `wp-runtime.php` are in the Existing tests line above.
 
 **M18. boot, what is left.**
@@ -669,28 +669,28 @@ One module (or one small family of modules) per pull request. The order is chose
 
 - Moves: New module `cron-run.mjs`: `cronFrame` 4370, `runCron` 4396, `pruneDedupe` 4352. Then the bodies of `PhpRuntime.alarmRun` (3672-3870) and `PhpRuntime.cronIdle` (3874-3905) as functions in the same module.
 - State passed in: `tickMail` and `cronMoreGate` (M8, M14 holders), `remotePacks`, `sitePacks`, `fetchBudget` (M7), `runEpoch`, `failureSeq`, `stats`, `ENV`. The class keeps its method names and calls the functions.
-- Existing tests: 18 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: a-purge, alarm-arm, cron-bound, cron-cold, cron-deferred, cron-email-first, cron-health, cron-idle, cron-leg-due, cron-run-queue, cron-wake, db-lifecycle, email-handoff, idle-tick, import-hold, move-hold, runcron-lock, write-loss. (A name match, not proof of a dependency.)
+- Existing tests: 18 test files under `runtime/tests` that read `index.js` name something in this area: a-purge, alarm-arm, cron-bound, cron-cold, cron-deferred, cron-email-first, cron-health, cron-idle, cron-leg-due, cron-run-queue, cron-wake, db-lifecycle, email-handoff, idle-tick, import-hold, move-hold, runcron-lock, write-loss. (A name match, not proof of a dependency.)
 - Risk: High. Many cron tests exist (see Existing tests above), and the alarm re-arm logic has a long incident history.
 
 **M20. Front Worker routing.**
 
 - Moves: New module `front-worker.mjs`: `phpObjectName` 4339, `preverifyTurnstile` 4577, `frameProbe` 4594, `frameProbeRaw` 4599, `toPhpObject` 4620, `toPhpObjectCall` 4625, `versionedPagesRequest` 5195, the `site` object (4827-5082), `serveInvoice` 2885, `d1ping` 2958, `d1pingRun` 2962, `checkoutContainer` 2953, `restRoute` 2945, `isCheckout` 2948. The `Pages` class and the default export stay in `index.js`.
 - State passed in: `ENV` is rebound in `site.serve` (line 4837): return the env or pass a setter. `ovHeld` (M15 holder), `dbHandler`, `versionsGuard`, `ISOLATE_ID` are passed in.
-- Existing tests: 18 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: cron-bound, cron-deferred, email-handoff, install-keeps-runtime, install-timezone, install-title, object-deadline, object-error, overflow, placement-probe, retry-body, runcron-lock, self-fetch, sqlimport-do, start-by, template-boot, turnstile, write-loss. (A name match, not proof of a dependency.)
+- Existing tests: 18 test files under `runtime/tests` that read `index.js` name something in this area: cron-bound, cron-deferred, email-handoff, install-keeps-runtime, install-timezone, install-title, object-deadline, object-error, overflow, placement-probe, retry-body, runcron-lock, self-fetch, sqlimport-do, start-by, template-boot, turnstile, write-loss. (A name match, not proof of a dependency.)
 - Risk: Medium. It is routing, but it is 246 lines of ordered checks (`site.serve`). Keep the order of the checks exactly.
 
 **M21. PhpRuntime shell.**
 
 - Moves: The class stays in `index.js` (the exported name is bound by `wrangler.toml`, and `index-a.js` and `index-a-lean.js` import from `index.js`). Its methods shrink to calls. `fetch` (3907-4333, 427 lines) is split into named steps first, in place.
 - State passed in: The instance fields `this.mailNext` and `this.tickAt` stay on the instance. The module state it writes (`sqlDb`, `sqlStorage`, `phpPending`, `lastOrigin`, `lastSpikeEndAt`, `undoFailOn`, the fault names and others) is by then in holders.
-- Existing tests: 11 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: a-cron-off, a-cron-wiring, a-purge, cron-leg-due, cron-version, frame-probe, overflow, placement-probe, purge-after-php, sqlimport-do, undo-log. (A name match, not proof of a dependency.)
+- Existing tests: 11 test files under `runtime/tests` that read `index.js` name something in this area: a-cron-off, a-cron-wiring, a-purge, cron-leg-due, cron-version, frame-probe, overflow, placement-probe, purge-after-php, sqlimport-do, undo-log. (A name match, not proof of a dependency.)
 - Risk: High. It is a Durable Object class: a rename or a move of the class itself would need a migration. Do not move the class.
 
 **M22. handleInner.**
 
 - Moves: Split `handleInner` (5212-5945, 734 lines) in place into named steps, then move the steps. Last, because it touches the state of every other area.
 - State passed in: By then all of its inputs are holders.
-- Existing tests: 3 test files under `spikes/b2-wordpress/tests` that read `index.js` name something in this area: admin-password, boot-gate, probe-trace. (A name match, not proof of a dependency.)
+- Existing tests: 3 test files under `runtime/tests` that read `index.js` name something in this area: admin-password, boot-gate, probe-trace. (A name match, not proof of a dependency.)
 - Risk: High. It is 12 percent of the file by itself.
 
 
@@ -704,7 +704,7 @@ What I could not classify, did not measure, or may have wrong. Nothing here is a
 4. **State inside factory objects is not tracked.** These hold their own state: `phpLock`, `retirer`, `spare`, `ledger`, `sqlMeter`, `versionsGuard`, `gateClock`, `fileTrace`, `heapReaders`, `turnstileSlot`, and the `undoLog` object made inside `undo`. Calls on them count as reads.
 5. **Instance state is separate.** `PhpRuntime` keeps `this.mailNext` and `this.tickAt` on the instance. They are not module state and are not in the state list.
 6. **Purity comes from the function's own body.** Calls into imported helper modules were not audited. `Response`, `Request`, `Headers`, `URL`, `TextEncoder`, `TextDecoder` and `Promise` were allowed. `console`, `Date`, `Math.random`, `crypto`, `fetch` and `setTimeout` were not. A function whose only impurity is a log line (tier E has two) could move earlier if the logger is passed in.
-7. **Test coverage is a name match.** The "Existing tests" lines list test files under `spikes/b2-wordpress/tests` that name `index.js`, read files, and contain a name from the area. A name in a test is not proof that the test depends on it. The `tests/` and `deploy/` folders also name `index.js` in 111 files (`grep -rl 'index\.js' tests deploy | wc -l`; a different count from the 111 text readers); I did not scan those for function names. Python, shell and PHP tests that open `index.js` are in the scan.
+7. **Test coverage is a name match.** The "Existing tests" lines list test files under `runtime/tests` that name `index.js`, read files, and contain a name from the area. A name in a test is not proof that the test depends on it. The `tests/` and `deploy/` folders also name `index.js` in 111 files (`grep -rl 'index\.js' tests deploy | wc -l`; a different count from the 111 text readers); I did not scan those for function names. Python, shell and PHP tests that open `index.js` are in the scan.
 8. **Section titles and some boundaries are my choice.** The line ranges are exact. The comment at lines 1281-1292 describes the bridge in general but sits above `emailOp`; I kept it in S12 as the file has it.
 9. **The checkout Container path: not classified.** `WooCheckout` (2915-2932), `checkoutContainer` (2953-2955), `isCheckout` (2948-2950) and their uses at 4983-5000 and 5784-5786 are live code, and `wrangler.toml` still binds `WOO_CHECKOUT`. The [engineering README](README.md) lists the container checkout as retired (#214). Whether any live site sets `CHECKOUT_CONTAINER=on` was not measured. If none does, this may be a delete and not a move. That decision is not mine.
 10. **Spike endpoints: not classified.** `d1ping`, `d1pingRun` and `dbping` are marked "Spike" in their comments. I did not check whether a test or a live check still calls them.
@@ -714,7 +714,7 @@ What I could not classify, did not measure, or may have wrong. Nothing here is a
 
 The grep commands in [Counts](#counts) reproduce every count that grep can give. The per-function numbers need a parser. Any ES module parser works. The steps, in order:
 
-1. Parse `spikes/b2-wordpress/index.js` as a module.
+1. Parse `runtime/index.js` as a module.
 2. List the top-level statements. Name each function, class, and variable declarator, with its first and last line.
 3. For each one, walk its body. Track the names declared inside it (parameters, `var`, `let`, `const`, function and class names, catch variables) and skip a reference that one of them hides. Count each remaining reference to a top-level name as a read, a write or a mutation in place, as defined in Method.
 4. Invert the result to get, for each top-level name, the list of readers and writers.

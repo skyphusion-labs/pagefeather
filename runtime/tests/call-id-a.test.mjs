@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/call-id-a.test.mjs (#1101 item 3)
+// node --test runtime/tests/call-id-a.test.mjs (#1101 item 3)
 // On approach A, none of the 5xx answers in strummer's checkout load arm carried x-pf-call, and their log lines carried no
 // call id: PHP runs in the Worker, so the b-dosql forward that makes and passes a call id (#708) never happens. An error
 // answer must carry the id that Workers Logs can be searched by. A's local run now has one (the overflow id when the

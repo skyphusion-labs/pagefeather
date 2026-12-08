@@ -1,6 +1,6 @@
 #!/bin/bash
 # #728: a REST list over large posts must not load more post content than the object can hold.
-#   tests/rest-list-memory-e2e.sh   (in spikes/b2-wordpress, after prepare.sh and build.sh)
+#   tests/rest-list-memory-e2e.sh   (in runtime, after prepare.sh and build.sh)
 # dosql-local, PHP_RECYCLE off. Seeds 120 draft pages of 512 KiB (measure394.py rest, REST_CONTENT_KIB=512) and three
 # small pages, then, each request on a FRESH runtime (a forced recycle before it) with the ledger on:
 #   1. _fields=id,title per_page=100 (the #728 request): 200, all 100 ids, and a wasm high-water no more than 20 MiB

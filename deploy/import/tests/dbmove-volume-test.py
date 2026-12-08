@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks of the volume-robustness fixes in spikes/b2-wordpress/dbmove.py
+"""Offline checks of the volume-robustness fixes in runtime/dbmove.py
 (issue: import at volume). No network.
 
   python3 deploy/import/tests/dbmove-volume-test.py

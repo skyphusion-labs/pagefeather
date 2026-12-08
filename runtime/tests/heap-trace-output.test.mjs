@@ -1,4 +1,4 @@
-// node --test spikes/b2-wordpress/tests/heap-trace-output.test.mjs (hb1202, #1591, TM-HB1202 finding 13).
+// node --test runtime/tests/heap-trace-output.test.mjs (hb1202, #1591, TM-HB1202 finding 13).
 // Runs php/mem-trace.php on the real engine (needs npm ci and ./prepare.sh, as heap-reading-proof.test.mjs does), with canaries
 // planted where a leak would come from: an autoloaded option value, an object cache value, a constant (the salts), the spike
 // token and another request header. The heap output is numbers and code names only: no canary may appear in anything the

@@ -2,12 +2,12 @@
 # Offline tests of deploy/import (issue #31). No Worker, no network.
 #   deploy/import/tests/run.sh
 # Needs php (pdo_sqlite), python3, sqlite3, and the SQLite driver checkout at
-# SQLITE_DI_REF in spikes/b2-wordpress/build/cache/sqlite-database-integration
+# SQLITE_DI_REF in runtime/build/cache/sqlite-database-integration
 # (as in CI).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 IMP=$(cd "$HERE/.." && pwd)
-DRV=$(cd "$IMP/../.." && pwd)/spikes/b2-wordpress/build/cache/sqlite-database-integration
+DRV=$(cd "$IMP/../.." && pwd)/runtime/build/cache/sqlite-database-integration
 [ -f "$DRV/packages/mysql-on-sqlite/src/load.php" ] || { echo "no driver at $DRV" >&2; exit 2; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/wp-import-test.XXXXXX")
 S3PID=""
@@ -158,8 +158,8 @@ check "media: second run sends nothing" "$(tail -1 "$T/media2.out")" "media: 0 s
 check "media: stored key, size and type" "$(python3 -c 'import json,sys; print(sorted((o["key"],o["size"],o["type"]) for o in map(json.loads, open(sys.argv[1]))))' "$T/s3.log")" "[('uploads/2026/01/a b.jpg', 6, 'image/jpeg'), ('uploads/2026/01/doc.pdf', 6, 'application/pdf')]"
 
 # 9. Variant a: mysql-prepare.py (the statements /_sqlimport runs).
-cp "$IMP/../../spikes/b2-wordpress/sql-import.js" "$T/sql-import.mjs"
-cp "$IMP/../../spikes/b2-wordpress/token-equal.mjs" "$T/token-equal.mjs"
+cp "$IMP/../../runtime/sql-import.js" "$T/sql-import.mjs"
+cp "$IMP/../../runtime/token-equal.mjs" "$T/token-equal.mjs"
 python3 "$IMP/mysql-prepare.py" "$HERE/fixture.sql" "$T/my.jsonl" --prefix wpx_ --to-prefix wp_ --flavour mysql --max-statement 1048576 --old https://old.example.com --new https://wp.acct.workers.dev > "$T/my.json"
 j() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); [v := v[k] for k in sys.argv[2:]]; print(json.dumps(v, sort_keys=True))' "$T/my.json" "$@"; }
 check "mysql: rows per table" "$(j rows)" '{"wp_blobs": 4, "wp_options": 12, "wp_posts": 4, "wp_usermeta": 5}'

@@ -1,5 +1,5 @@
 <?php
-// php spikes/b2-wordpress/tests/woo-cart-page-test.php [path/to/woo-cart-page.php]   (#744)
+// php runtime/tests/woo-cart-page-test.php [path/to/woo-cart-page.php]   (#744)
 //
 // WooCommerce's wc_create_page probes for an existing cart page with post_content LIKE '%<the whole cart page>%'
 // (about 5 KB), which SQLite refuses ("LIKE or GLOB pattern too complex"), so the probe finds nothing and WooCommerce

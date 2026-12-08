@@ -2,7 +2,7 @@
 # object_time_vars: the [vars] lines of the two PHP-object time bounds (#703, #708), on stdout, or the reason
 # on stderr and return 1. One rule for every emitter: deploy/render-conf.sh (deploy.sh) and deploy/wfp/lib.sh
 # (render_user) both call it, so the escape hatch OBJECT_START_BY_S=off has an IaC path and is recorded
-# (deploy/wfp/site_settings.py SETTINGS). Unset writes no line: the code default (spikes/b2-wordpress
+# (deploy/wfp/site_settings.py SETTINGS). Unset writes no line: the code default (runtime
 # object-deadline.mjs, start-by.mjs).
 #   OBJECT_CALL_DEADLINE_S  off, or seconds from 1 to 600 (a decimal is allowed)
 #   OBJECT_START_BY_S       off, or seconds from 1 to 600 (a decimal is allowed)

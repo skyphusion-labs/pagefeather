@@ -280,7 +280,7 @@ def rendered_vars(conf_text):
 
 
 def default_http_allow_hosts():
-    """The default allow list, from the one place that defines it (spikes/b2-wordpress/http-allow.mjs)."""
+    """The default allow list, from the one place that defines it (runtime/http-allow.mjs)."""
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "spikes", "b2-wordpress", "http-allow.mjs")
     m = re.search(r"DEFAULT_HTTP_ALLOW_HOSTS = '([^']*)'", open(src).read())
     return m.group(1) if m else None

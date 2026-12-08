@@ -1,5 +1,5 @@
 #!/bin/bash
-# bash spikes/b2-wordpress/tests/profile-pages-test.sh   (#582 E3)
+# bash runtime/tests/profile-pages-test.sh   (#582 E3)
 # profile-pages.sh against a stub server: it walks the admin screens and the front twice, opens the product editor of the
 # product the REST list names, and STOPS (exit 1, naming the page) when a page answers 5xx, so a hot set is never profiled on
 # an error page. Also: opcache.sh runs it in the profile pass only.
