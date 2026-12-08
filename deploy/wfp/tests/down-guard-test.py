@@ -75,6 +75,7 @@ case "$*" in
   "output -raw kv_namespace_id") printf kv1 ;;
   "output -raw hostname") printf recorded.example.org ;;
   "workspace select"*|"workspace list") exit 0 ;;
+  destroy*) exit 0 ;; # #1976: down.sh destroys the SaaS route first when the state holds it
   *) exit 1 ;;
 esac
 '''.replace("@CALLS@", calls).replace("@STATE@", statef))

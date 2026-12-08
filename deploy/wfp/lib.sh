@@ -1895,13 +1895,15 @@ HCL
 # when any resource change holds a delete (a replace holds one), and apply THAT plan file. The usual way in: the SaaS
 # inputs missing on a state that holds the route, the record and the WAF rulesets, which would remove them.
 # shared_apply <namespace>; the caller ran tfr shared init. Terraform's own error is printed when it fails (C2).
+# #1976: shared_apply <namespace> [extra plan args]. The extra args are the stage-1 -target pair (the namespace and the site map),
+# so the guard and the apply see only what the targeted plan holds; the full call passes none.
 shared_apply() {
-  local d rc=0
+  local d rc=0 ns=$1; shift
   d=$(mktemp -d "${TMPDIR:-/tmp}/wfp-shared.XXXXXX") || return 1
   # #1899: the tier up.sh read is passed as -var, the last word: a terraform.tfvars or TF_CLI_ARGS_plan cannot override it.
   local tierv=()
   [ -z "${TF_VAR_saas_zone_plan:-}" ] || tierv=(-var "saas_zone_plan=$TF_VAR_saas_zone_plan")
-  if ! tfr shared plan -input=false -no-color -out="$d/plan" -var "namespace=$1" ${tierv[@]+"${tierv[@]}"} > "$d/plan.log" 2>&1; then
+  if ! tfr shared plan -input=false -no-color -out="$d/plan" -var "namespace=$ns" ${tierv[@]+"${tierv[@]}"} "$@" > "$d/plan.log" 2>&1; then
     cat "$d/plan.log" >&2; rm -rf "$d"; return 1
   fi
   if ! tfr shared show -json "$d/plan" > "$d/plan.json" 2> "$d/show.log"; then
@@ -1928,6 +1930,32 @@ saas_down_guard() {
   python3 -I "$WFP/shared_plan.py" down-guard "$d/state.json" "${WFP_SAAS_DOWN:-}" || rc=$?
   rm -rf "$d"
   [ "$rc" = 0 ] || return 2
+}
+# #1976: the managed resource addresses of the shared state, one a line. Returns 1 (and prints why) when the state cannot be read:
+# never "none", so an unreadable state can not read as "no SaaS route". A state with nothing in it prints nothing and returns 0.
+shared_state_addrs() {
+  local out
+  out=$(tfr shared show -json 2>/dev/null) || { echo "the shared state could not be read (terraform show -json failed)" >&2; return 1; }
+  printf '%s' "$out" | python3 -I "$WFP/shared_plan.py" state-addrs
+}
+# #1976: a state made before #1889 holds the five SaaS resources at un-indexed addresses (route, record, three rulesets), and the
+# moved blocks carry them to [0] on the next untargeted plan. A -target call on such a state fails ("Moved resource instances excluded
+# by targeting"). So down.sh settles the moves first with `terraform state mv`, the very move the moved blocks make: it changes the
+# state's addresses only, no API call and no infrastructure. Returns 2 when the state cannot be read.
+SAAS_OLD_ADDRS="cloudflare_workers_route.saas_dispatch cloudflare_dns_record.saas_fallback cloudflare_ruleset.waf_managed cloudflare_ruleset.waf_custom cloudflare_ruleset.waf_ratelimit"
+shared_settle_moves() {
+  local addrs a
+  addrs=$(shared_state_addrs) || return 2
+  for a in $SAAS_OLD_ADDRS; do
+    if printf '%s\n' "$addrs" | grep -qx "$a"; then
+      echo "  state: moving $a to $a[0] (made before #1889; the moved block does the same on the next apply)"
+      tfr shared state mv "$a" "$a[0]" >/dev/null || return 2
+    fi
+  done
+}
+# #1976 B2: is the Worker wp-dispatch this deployment's? Prints why; 0 ours, 1 another deployment's, 2 cannot be told (never delete).
+shared_dispatcher_owner() { # shared_dispatcher_owner <script> <namespace> <kv id>
+  ACCOUNT_ID=$ACCOUNT_ID python3 -I "$WFP/shared_dispatcher.py" owner "$1" "$2" "$3"
 }
 # The last line of up.sh (C1): what edge security this deploy installed. Read from Terraform's outputs, never assumed.
 saas_summary() {

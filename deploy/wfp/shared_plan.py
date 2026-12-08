@@ -20,6 +20,8 @@
       object (Cloudflare for SaaS is on). Exit 2 with a message for the rest: an auth refusal (HTTP 401 or 403, or error code 10000) names
       the missing permission SSL and Certificates Read and is NOT read as off; a 4xx whose error text names Cloudflare for SaaS or custom
       hostnames reads as off; anything else is unexpected and refused as unconfirmed. Never an assumed on.
+  shared_plan.py state-addrs < state.json   the output of `terraform show -json` (the state). Prints every managed resource address, one a
+      line (data sources skipped), through the same reader as down-guard. Exit 1 when the state cannot be read (never an empty list, #1976).
   shared_plan.py waf-count < outputs.json   the output of `terraform output -json`.
       Prints how many of the three WAF ruleset ids are set (0 to 3).
 """
@@ -246,6 +248,30 @@ def saas_check(code, zone, stream):
               "SaaS is on could not be confirmed. If it is off, enable it in the dashboard (Custom Hostnames, Enable; %s)" % (zone, code or "none", _short(text or body), SAAS_URL))
 
 
+def state_addrs(stream):
+    """Every managed resource address of a `terraform show -json` state, one a line. Exit 1 on anything unreadable, so a caller never
+    reads "could not read" as "holds nothing" (#1976 N1)."""
+    try:
+        st = json.load(stream)
+        fv = st.get("format_version") if isinstance(st, dict) else None
+        if not (isinstance(fv, str) and fv.startswith("1.")):
+            raise ValueError("not a terraform show -json document of format 1.x")
+        vals = st.get("values")
+        if vals is not None and not isinstance(vals, dict):
+            raise ValueError("values is not an object")
+        root = vals.get("root_module", {}) if vals is not None else {}
+        if not isinstance(root, dict):
+            raise ValueError("root_module is not an object")
+        res = _managed(root, [])
+    except (ValueError, AttributeError) as e:
+        print("the shared state could not be read (%s)" % e, file=sys.stderr)
+        return 1
+    for a, m, z, ac in res:
+        if m == "managed":
+            print(a)
+    return 0
+
+
 def waf_count(stream):
     try:
         out = json.load(stream)
@@ -263,6 +289,8 @@ if __name__ == "__main__":
         sys.exit(zone_check(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.stdin))
     if len(sys.argv) == 4 and sys.argv[1] == "saas-check":
         sys.exit(saas_check(sys.argv[2], sys.argv[3], sys.stdin))
+    if len(sys.argv) == 2 and sys.argv[1] == "state-addrs":
+        sys.exit(state_addrs(sys.stdin))
     if len(sys.argv) == 2 and sys.argv[1] == "waf-count":
         n = waf_count(sys.stdin)
         if n is None:

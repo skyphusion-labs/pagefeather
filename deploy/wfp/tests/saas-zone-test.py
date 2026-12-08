@@ -142,6 +142,8 @@ class Stub(http.server.BaseHTTPRequestHandler):
         Stub.log.append(self.command + " " + self.path)
         if self.path.endswith("/workers/subdomain"):
             code, body = 200, {"success": True, "errors": [], "messages": [], "result": {"subdomain": "sub"}}
+        elif self.path.endswith("/workers/scripts/wp-dispatch"):  # #1976: down.sh reads the dispatcher; absent is 404
+            code, body = 404, {"success": False, "errors": [{"code": 10007, "message": "not found"}], "messages": [], "result": None}
         else:
             code, body = 405, {"success": False, "errors": [{"code": 10405, "message": "stub"}], "messages": [], "result": None}
         b = json.dumps(body).encode()

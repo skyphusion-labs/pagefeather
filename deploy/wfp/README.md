@@ -36,8 +36,8 @@ export ACCOUNT_ID=...             # your Cloudflare account id. No default: ever
 
 `up.sh` (day one; afterwards `site add` and `site remove` change one site at a time):
 1. builds `b-dosql` once (`runtime`);
-2. applies `terraform/shared` (the namespace and the site map);
-3. deploys the outbound Worker;
+2. applies `terraform/shared` (the namespace and the site map). **With a SaaS zone set (phase A too, #1976) this is in stages, because Cloudflare refuses a `*/*` route to a Worker that does not exist (HTTP 400, code 10019) and the dispatcher `wp-dispatch` needs the site map id and the outbound Worker:** stage 1 applies only the namespace and the site map (a `-target` pair, read by the same no-delete guard); then the outbound Worker and `wp-dispatch` are deployed, once (phase B does not deploy it again); then the full apply makes the fallback record, the rulesets and last the route (#1907). Stage 1 is skipped when the state already holds the namespace and the site map (a rerun, or a state made before #1889 whose five SaaS resources sit at un-indexed addresses: a `-target` call fails on those, and the full apply records the moves); a state that cannot be read stops `up.sh` with exit 2 before any write. With no SaaS zone it is one apply and the order below is unchanged;
+3. deploys the outbound Worker (before the dispatcher, whose config binds it, when a SaaS zone is set);
 4. deploys the account's purge budget `pf-purge-budget` when it is absent (see below);
 5. runs `site.sh up <name>` for each site;
 6. makes the stale-entry probe `wp-probe`;
@@ -204,7 +204,7 @@ KIND=a PLACEMENT=aws:us-east-1 MYSQL_HOST=us-east.connect.psdb.cloud MYSQL_DATAB
 - **deploy/wfp never makes, changes or drops the database.** That is the owner's, as in one-click (#1049).
 - **Limits and cost:** 25 Hyperdrive configs per Workers Paid account ([Plan limits](../../docs/guide/cost.md#plan-limits)); Workers for Platforms $25 a month plus the $5 Workers Paid plan it needs; then the owner's MySQL.
 
-`down.sh` removes every site that `site list` shows. It removes the purge budget only when nothing still binds it (below).
+`down.sh` removes every site that `site list` shows. When the shared state holds the SaaS route it removes that route first (a targeted destroy), then deletes `wp-dispatch` and reads it back gone (API 404), then the rest; the Worker is never deleted while the route still points at it. Before the first site goes, `down.sh` settles a pre-#1889 state with `terraform state mv` of the five un-indexed SaaS addresses to `[0]` (the move the moved blocks make; no API call), and a state it cannot read stops it with exit 2, nothing removed. On a rerun after a partial down (no route in the state, the Worker still deployed) it deletes `wp-dispatch` only when it is this deployment's: the state still holds SaaS zone resources, or the Worker's active bindings name this namespace or this site map (the name is one per account, so another deployment's live dispatcher is left, named). A non-200 answer or unreadable bindings also leave it, with the reason printed; what it deletes it reads back gone. It removes the purge budget only when nothing still binds it (below).
 
 #### `site remove` and the PlanetScale database (#1749)
 

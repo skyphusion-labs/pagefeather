@@ -114,6 +114,15 @@ def main():
         res = {r["address"]: r for r in conf["root_module"]["resources"]}
         ok("the rulesets are count-gated and the route is too (depends_on is the whole resource, every instance)",
            all(res[a].get("count_expression") for a in RULESETS | {ROUTE}), {a: res[a].get("count_expression") for a in RULESETS | {ROUTE}})
+    # #1976: up.sh's stage 1 plans with these two -target args (lib.sh shared_apply). On a fresh state the plan holds the namespace and
+    # the site map and NOTHING else: no route, no ruleset, no record, so no route exists before wp-dispatch is deployed.
+    d1 = copy("stage1")
+    ci = subprocess.run([tf, "init", "-input=false", "-no-color"], cwd=d1, env=env, capture_output=True, text=True)
+    pl = subprocess.run([tf, "plan", "-input=false", "-no-color", "-out=p.tfplan", "-target=cloudflare_workers_for_platforms_dispatch_namespace.wfp",
+                         "-target=cloudflare_workers_kv_namespace.sites", "-var", "namespace=wp-wfp"], cwd=d1, env=env, capture_output=True, text=True)
+    sh = subprocess.run([tf, "show", "-json", "p.tfplan"], cwd=d1, env=env, capture_output=True, text=True)
+    got = sorted((c["address"], c["change"]["actions"][0]) for c in json.loads(sh.stdout).get("resource_changes", [])) if sh.returncode == 0 else [ci.stdout + ci.stderr + pl.stdout + pl.stderr]
+    ok("stage 1 (#1976): the targeted plan creates only the namespace and the site map, never the route", got == [("cloudflare_workers_for_platforms_dispatch_namespace.wfp", "create"), ("cloudflare_workers_kv_namespace.sites", "create")], got)
     for r in sorted(RULESETS):
         name = r.split(".")[1]
         c, txt = configuration(tf, copy("mut-" + name, lambda s, r=r: s.replace("    %s,\n" % r, "", 1)), env)

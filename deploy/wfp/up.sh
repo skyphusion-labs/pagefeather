@@ -52,16 +52,46 @@ remote_pack_defaults
 # shellcheck source=../../runtime/engine.sh
 ( . "$APP/engine.sh" && engine_build_check "$APP" ) || exit 2
 
-log "shared: namespace $NAMESPACE and the site map"
+deploy_outbound() {
+  log "outbound Worker wp-wfp-outbound"
+  render_outbound > "$GEN/outbound.toml"
+  wrangler_deploy "$GEN" "$W/outbound.log" --config outbound.toml || { tail -20 "$W/outbound.log"; exit 1; }
+}
+deploy_shared_dispatcher() { # needs KV_ID and the outbound Worker (its config binds both; a missing service target fails the deploy)
+  log "shared dispatcher $SHARED_DISPATCHER"
+  render_shared_dispatcher "$KV_ID" > "$GEN/$SHARED_DISPATCHER.toml"
+  wrangler_deploy "$GEN" "$W/dispatch.log" --config "$SHARED_DISPATCHER.toml" || { tail -20 "$W/dispatch.log"; exit 1; }
+}
 tfr shared init -input=false >/dev/null
+DISPATCHER_DONE=0
+OUTBOUND_DONE=0
+# #1976: the SaaS `*/*` route points at the dispatcher, and Cloudflare refuses a route to a Worker that does not exist (HTTP 400, code
+# 10019). The dispatcher's config needs the site map id, which the shared apply makes, and the outbound Worker its binding names. So
+# with a SaaS zone set (phase A too) the shared apply is in TWO stages: (1) only the namespace and the site map, (2) the outbound Worker
+# and the dispatcher, (3) the full apply, which makes the fallback record, the rulesets and last the route (#1907). Both applies go
+# through shared_apply, so the no-delete guard reads each plan. No SaaS zone: one apply, as before.
+if [ -n "${TF_VAR_saas_zone_id:-}" ]; then
+  # Stage 1 is skipped when the state already holds the namespace and the site map (a rerun, or a state made before #1889 that holds the
+  # five SaaS resources at un-indexed addresses): a -target call on that state fails ("Moved resource instances excluded by targeting"),
+  # and the full apply below records the moves. A state that cannot be read stops the run here, before any write.
+  STATE_ADDRS=$(shared_state_addrs) || { echo "REFUSED: the shared state could not be read, so a SaaS run cannot tell a fresh state from a pre-#1889 one. Nothing was changed." >&2; exit 2; }
+  if printf '%s\n' "$STATE_ADDRS" | grep -qx 'cloudflare_workers_for_platforms_dispatch_namespace.wfp' && printf '%s\n' "$STATE_ADDRS" | grep -qx 'cloudflare_workers_kv_namespace.sites'; then
+    log "shared, stage 1 skipped: the namespace and the site map are already in the state (the full apply below records any moves)"
+  else
+    log "shared, stage 1: namespace $NAMESPACE and the site map only (the dispatcher needs the site map id before the route)"
+    shared_apply "$NAMESPACE" -target=cloudflare_workers_for_platforms_dispatch_namespace.wfp -target=cloudflare_workers_kv_namespace.sites || exit $?
+  fi
+  KV_ID=$(tfr shared output -raw kv_namespace_id)
+  deploy_outbound; OUTBOUND_DONE=1
+  deploy_shared_dispatcher; DISPATCHER_DONE=1
+fi
+log "shared: namespace $NAMESPACE and the site map${TF_VAR_saas_zone_id:+, then the SaaS zone resources (the route last)}"
 # #1889 B1: plan to a file, refuse any delete (exit 2), apply that file.
 shared_apply "$NAMESPACE" || exit $?
 KV_ID=$(tfr shared output -raw kv_namespace_id)
 SUB=$(subdomain)
 
-log "outbound Worker wp-wfp-outbound"
-render_outbound > "$GEN/outbound.toml"
-wrangler_deploy "$GEN" "$W/outbound.log" --config outbound.toml || { tail -20 "$W/outbound.log"; exit 1; }
+[ "$OUTBOUND_DONE" = 1 ] || deploy_outbound
 
 # #699 part B: ONE purge budget per account, shared by every namespace and every deploy.sh site. Created when absent;
 # a present one is left as it is (its state is the account's). Unreadable: not deployed, and the sites keep part A's
@@ -82,10 +112,9 @@ esac
 # exist at attach time). Phase A deploys a per-site dispatcher in site.sh
 # instead, so this is skipped. Nothing here routes a zone; the Custom Domains
 # are the CR #138 live-apply step.
-if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ]; then
-  log "shared dispatcher $SHARED_DISPATCHER (phase B)"
-  render_shared_dispatcher "$KV_ID" > "$GEN/$SHARED_DISPATCHER.toml"
-  wrangler_deploy "$GEN" "$W/dispatch.log" --config "$SHARED_DISPATCHER.toml" || { tail -20 "$W/dispatch.log"; exit 1; }
+# #1976: with a SaaS zone it was already deployed before the route, and is not deployed twice.
+if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] && [ "$DISPATCHER_DONE" != 1 ]; then
+  deploy_shared_dispatcher
 fi
 
 for s in $SITES; do "$WFP/site.sh" up "$s"; done

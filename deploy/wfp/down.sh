@@ -19,6 +19,10 @@ for s in $SITES; do valid_site "$s" || { echo "bad site name: $s" >&2; exit 2; }
 tfr shared init -input=false >/dev/null
 # #1908: before the first site goes. The state decides, not the inputs; a SaaS home in it needs WFP_SAAS_DOWN=<its zone id>.
 saas_down_guard || exit 2
+# #1976: settle a pre-#1889 state's un-indexed SaaS addresses (a -target destroy fails on them), then read the state's addresses. An
+# unreadable state stops here, before any site is removed, and is never read as "no SaaS route".
+shared_settle_moves || { echo "the shared state could not be settled or read: nothing was removed" >&2; exit 2; }
+STATE_ADDRS=$(shared_state_addrs) || { echo "the shared state could not be read: nothing was removed" >&2; exit 2; }
 KV_ID=$(tfr shared output -raw kv_namespace_id)
 SUB=$(subdomain)
 
@@ -28,8 +32,40 @@ for s in $SITES; do "$WFP/site.sh" down "$s"; done
 # down, because each site.sh down has detached its Custom Domain first (the CR
 # #138 remove order: the hostname before the entry, and the dispatcher last).
 # Phase A never deploys it, so this runs only with the flag.
-if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ]; then
-  log "shared dispatcher $SHARED_DISPATCHER (phase B)"
+# #1976: the dispatcher is also deployed for the SaaS home (the route needs it before it is made, in phase A too), so it goes when
+# the state holds that route. The route goes FIRST (a targeted destroy of that one resource), then the Worker, then the rest of the
+# stack: Cloudflare refuses a route to a missing Worker, and the dispatcher binds the site map and the namespace.
+SAAS_ROUTE=0
+if printf '%s\n' "$STATE_ADDRS" | grep -qx 'cloudflare_workers_route.saas_dispatch\[0\]'; then SAAS_ROUTE=1; fi
+# A rerun after a partial down (the route gone from the state, the Worker delete failed) finds no route and still has the Worker. But
+# the name wp-dispatch is one per account: another deployment's live dispatcher has it too. So on that path the Worker goes only when it
+# is THIS deployment's: the state still holds SaaS zone resources, or its bindings name this namespace or this site map (read, like the
+# purge budget's binders). Not ours, an answer that is not 200, or bindings that cannot be read: it is left, and the line says why.
+DISP_DELETE=0
+if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] || [ "$SAAS_ROUTE" = 1 ]; then DISP_DELETE=1; fi
+DISP_CODE=$(api_code GET "/workers/scripts/$SHARED_DISPATCHER")
+if [ "$SAAS_ROUTE" = 1 ]; then
+  log "SaaS home: the */* route first, then the dispatcher"
+  tfr shared destroy -input=false -auto-approve -var "namespace=$NAMESPACE" -target=cloudflare_workers_route.saas_dispatch >/dev/null
+fi
+if [ "$DISP_DELETE" = 0 ]; then
+  if [ "$DISP_CODE" = 200 ]; then
+    if printf '%s\n' "$STATE_ADDRS" | grep -Eq '^cloudflare_(dns_record\.saas_fallback|ruleset\.waf_|custom_hostname_fallback_origin\.saas)'; then
+      DISP_DELETE=1; echo "  $SHARED_DISPATCHER: the state still holds SaaS zone resources, so it is this deployment's"
+    else
+      set +e; WHY=$(shared_dispatcher_owner "$SHARED_DISPATCHER" "$NAMESPACE" "$KV_ID"); ORC=$?; set -e
+      case "$ORC" in
+        0) DISP_DELETE=1; echo "  $SHARED_DISPATCHER: $WHY" ;;
+        1) echo "  KEPT: $SHARED_DISPATCHER is another deployment's, so it is not removed: $WHY" ;;
+        *) echo "  KEPT: $SHARED_DISPATCHER could not be shown to be this deployment's, so it is not removed: $WHY" >&2 ;;
+      esac
+    fi
+  elif [ "$DISP_CODE" != 404 ]; then
+    echo "  KEPT: GET $SHARED_DISPATCHER answered HTTP $DISP_CODE, which is not read as a reason to delete it" >&2
+  fi
+fi
+if [ "$DISP_DELETE" = 1 ]; then
+  log "shared dispatcher $SHARED_DISPATCHER"
   (cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name "$SHARED_DISPATCHER" --force) > /dev/null 2>&1 || true
   gone "shared dispatcher $SHARED_DISPATCHER" "/workers/scripts/$SHARED_DISPATCHER"
 fi
