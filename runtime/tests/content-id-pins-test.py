@@ -16,7 +16,7 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
 fails = 0
-repo = Path(__file__).resolve().parents[3]
+repo = Path(__file__).resolve().parents[2]
 plugins = repo / "tests" / "plugins"
 
 

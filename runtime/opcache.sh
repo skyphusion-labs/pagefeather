@@ -107,7 +107,7 @@ fi
 # Plugins from the suite in this build (PLUGINS, see build.sh): activate and
 # exercise each one so its scripts compile too.
 if [ -n "${PLUGINS:-}" ]; then
-  B=http://localhost:${P} ADMIN_PASSWORD=local-spike-password python3 ../../tests/plugins/plugins.py $PLUGINS > build/opcache-plugins.jsonl || { echo "plugins.py failed; no OPcache files saved"; exit 1; }
+  B=http://localhost:${P} ADMIN_PASSWORD=local-spike-password python3 ../tests/plugins/plugins.py $PLUGINS > build/opcache-plugins.jsonl || { echo "plugins.py failed; no OPcache files saved"; exit 1; }
 fi
 # #582 E3: in the profile pass the hot set is profiled on more than e2e.sh and woo.py: the admin screens of a store and the
 # front, cold-boot pages included (profile-pages.sh). Its own step here, so the hot set rebuilds the same way every time.

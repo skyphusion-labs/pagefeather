@@ -34,7 +34,7 @@ cd "$(dirname "$0")" || exit 1
 # The pinned Wrangler (deploy/wr, #371). A bare `wrangler` ran whatever was installed globally: on
 # the laptop a Homebrew copy, on a GitHub runner nothing at all, so wrangler dev never started and
 # this script waited out its whole bound (deploy-workers runs 43311450307, 43311776702).
-WR=${WR:-$(cd ../.. && pwd)/deploy/wr}
+WR=${WR:-$(cd .. && pwd)/deploy/wr}
 # How long to wait for the first answer. A cold runner downloads the pinned Wrangler and starts
 # workerd with the PHP wasm, so the wait is longer than a warm laptop needs; it ends at the answer.
 DEV_WAIT_S=${DEV_WAIT_S:-180}

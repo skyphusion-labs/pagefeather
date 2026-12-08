@@ -19,7 +19,7 @@ PORT=${PORT:-8814}
 CFG="http://localhost:$PORT"
 OTHER="http://127.0.0.1:$PORT"
 # The pinned Wrangler (deploy/wr, #371), never a global one.
-WR=${WR:-$(cd "$(dirname "$0")/../../.." && pwd)/deploy/wr}
+WR=${WR:-$(cd "$(dirname "$0")/../.." && pwd)/deploy/wr}
 S=$(mktemp -d); trap 'pkill -f "wrangler dev --port $PORT" 2>/dev/null; rm -rf "$S"' EXIT
 pkill -f "wrangler dev --port $PORT" 2>/dev/null
 # An empty array under set -u: "${VARS[@]+...}" below, for macOS /bin/bash 3.2.

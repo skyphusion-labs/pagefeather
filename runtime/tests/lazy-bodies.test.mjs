@@ -17,7 +17,7 @@ import { REASON_LAZY, ciIsSet, enforce } from './require-env.mjs';
 
 const require = createRequire(join(B2, 'package.json'));
 const { setPhpIniEntries } = require('@php-wasm/universal');
-const LZ = join(B2, '../../engine/opcache/lazy');
+const LZ = join(B2, '../engine/opcache/lazy');
 const DIR = '/tmp/pf582lb', OC = '/tmp/pf582oc';
 const FIXTURES = readdirSync(LZ).filter((f) => f.endsWith('.php'));
 const CASES = ['plain', 'methods', 'refl', 'copy', 'fail', 'never', 'missing', 'ic', 'xref'];

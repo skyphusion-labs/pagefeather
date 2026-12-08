@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const GC_FILES = [
 	'runtime/tests/mem-ledger-identity.test.mjs',
 	'runtime/tests/drop-runtime.test.mjs',

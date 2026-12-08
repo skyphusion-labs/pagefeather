@@ -14,7 +14,7 @@ import threading
 import unittest
 
 here = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_file_location("dbmove", os.path.join(here, "..", "..", "..", "spikes", "b2-wordpress", "dbmove.py"))
+spec = importlib.util.spec_from_file_location("dbmove", os.path.join(here, "..", "..", "..", "runtime", "dbmove.py"))
 dbmove = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dbmove)
 seen = []

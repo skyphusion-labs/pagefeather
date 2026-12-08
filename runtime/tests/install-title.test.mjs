@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const root = join(here, '..', '..', '..');
+const root = join(here, '..', '..');
 const indexSrc = readFileSync(join(here, '..', 'index.js'), 'utf8');
 const install = indexSrc.slice(indexSrc.indexOf('const INSTALL = `'), indexSrc.indexOf('const site = {'));
 const installHandler = indexSrc.slice(indexSrc.indexOf("if (url.pathname === '/_install') {"), indexSrc.indexOf('return Response.json({ bootMs', indexSrc.indexOf("if (url.pathname === '/_install') {")));

@@ -69,8 +69,8 @@ async function jrun(php, code) {
 }
 
 // The wasm's sections are read by the ONE parser (engine/tools/wasm-sections.mjs, #603).
-export { memoryShape, linkShape } from '../../../engine/tools/wasm-sections.mjs';
-import { memoryShape, linkShape } from '../../../engine/tools/wasm-sections.mjs';
+export { memoryShape, linkShape } from '../../engine/tools/wasm-sections.mjs';
+import { memoryShape, linkShape } from '../../engine/tools/wasm-sections.mjs';
 // The initial memory (pages) of the wasm, defined or imported.
 export function initialPages(bytes) {
 	const m = memoryShape(bytes);
@@ -443,7 +443,7 @@ export function defaultExpect(vendorEngineMjs = join(B2, 'vendor/engine.mjs')) {
 	let src = '';
 	try { src = readFileSync(vendorEngineMjs, 'utf8'); } catch { /* no marker */ }
 	const m = src.match(/export const PHP_ENGINE = '([a-z]+)';/);
-	return m && m[1] === 'lean' ? join(B2, '../../engine/expect/lean.json') : join(B2, '../../engine/expect/upstream-3.1.62.json');
+	return m && m[1] === 'lean' ? join(B2, '../engine/expect/lean.json') : join(B2, '../engine/expect/upstream-3.1.62.json');
 }
 export function engineUnderTest() {
 	const expectPath = process.env.ENGINE_EXPECT || defaultExpect();

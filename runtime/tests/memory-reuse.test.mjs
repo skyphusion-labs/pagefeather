@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { reuseOn, createSpare, moduleImportsMemory, bootTestDelayMs, drainAndRetire } from '../memory-reuse.mjs';
 import { boot, engineUnderTest, upstreamRaw, memoryShape } from './engine-contract.mjs';
-import { untransformMemory } from '../../../engine/tools/wasm-sections.mjs';
+import { untransformMemory } from '../../engine/tools/wasm-sections.mjs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { B2 } from './engine-contract.mjs';

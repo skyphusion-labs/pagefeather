@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { B2, boot, engineUnderTest, upstreamRaw } from './engine-contract.mjs';
 import { REASON_MAGIC, applyGate } from './require-env.mjs';
 
-const ENG = join(B2, '../../engine/fileinfo');
+const ENG = join(B2, '../engine/fileinfo');
 const fx = mkdtempSync(join(tmpdir(), 'fileinfo582-'));
 execFileSync('python3', ['-I', join(ENG, 'fixtures.py'), fx]);
 const man = JSON.parse(readFileSync(join(fx, 'manifest.json'), 'utf8')).filter((m) => m.class !== 'refused');

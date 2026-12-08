@@ -10,5 +10,5 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
-../../deploy/wr deploy --env a-paid-lean "$@"
-python3 -I ../../deploy/wfp/obs_settings.py redact-or-off - wp-a-lean
+../deploy/wr deploy --env a-paid-lean "$@"
+python3 -I ../deploy/wfp/obs_settings.py redact-or-off - wp-a-lean

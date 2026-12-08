@@ -7,7 +7,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { stripOperatorHeaders, OPERATOR_PHP_HEADERS } from '../operator-headers.mjs';
 const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-const marker = readFileSync(new URL('../../../tests/conformance/php/pf-conformance-throwaway.php', import.meta.url), 'utf8');
+const marker = readFileSync(new URL('../../tests/conformance/php/pf-conformance-throwaway.php', import.meta.url), 'utf8');
 
 test('x-pf-conformance-reset is removed before PHP runs unless the spike token is valid, under every spelling', () => {
 	assert.ok(OPERATOR_PHP_HEADERS.has('x-pf-conformance-reset'), 'it is an operator header');

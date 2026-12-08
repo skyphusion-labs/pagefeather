@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 const src = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
 
 test('c1 imports the one shared rule from b2 (no second copy to drift)', () => {
-	assert.match(src, /import \{ protectedUploadKey \} from '\.\.\/b2-wordpress\/upload-scope\.mjs';/);
+	assert.match(src, /import \{ protectedUploadKey \} from '\.\.\/\.\.\/runtime\/upload-scope\.mjs';/);
 	assert.ok(!/function protectedUploadKey\(/.test(src), 'no local copy of the rule');
 });
 test('c1 serveUpload refuses a protected key with 403 BEFORE it reads R2', () => {

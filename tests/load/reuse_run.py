@@ -31,7 +31,7 @@ Settings (environment): EDITORS 4, WINDOW_REQS 70, WINDOWS 0,20,60, GUEST_RPS 1,
 import json, os, random, re, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "runtime", "tests"))
 for k in ("B", "ADMIN_PASSWORD", "SPIKE_TOKEN", "ARM", "OUT"):
     if not os.environ.get(k):
         sys.exit("reuse-run: set %s" % k)

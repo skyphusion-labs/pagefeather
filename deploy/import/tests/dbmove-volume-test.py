@@ -16,7 +16,7 @@ Exit 0 only when all pass.
 import importlib.util, json, os, sys, tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-DBMOVE = os.path.join(ROOT, "spikes", "b2-wordpress", "dbmove.py")
+DBMOVE = os.path.join(ROOT, "runtime", "dbmove.py")
 spec = importlib.util.spec_from_file_location("dbmove", DBMOVE)
 dbmove = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dbmove)

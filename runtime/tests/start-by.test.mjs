@@ -199,7 +199,7 @@ test('#721 wiring: the object hands its request.signal to the lock, refuses a re
 	const refuse = obj.indexOf('if (plan.refuseNow || gone) {');
 	assert.ok(/const gone = !!\(callerSignal && callerSignal\.aborted\);/.test(obj) && refuse > 0 && refuse < obj.indexOf('if (armsCron) {'), 'a request already gone is refused in the one arrival refusal, before the origin write');
 	assert.ok(/why: gone \? 'disconnect' : 'start-by'/.test(obj), 'and says why');
-	const root = new URL('../../../', import.meta.url);
+	const root = new URL('../../', import.meta.url);
 	// #328 PR 2: b-dosql flags come from wranglerToml; lib.sh is a thin call into it.
 	const files = ['runtime/wrangler.toml', 'deploy/render-conf.sh', 'deploy/provision/wrangler-toml.mjs', 'deploy/provision/server-config.mjs', 'deploy/provision/cli.mjs', 'deploy/release/build-bundle.sh'];
 	for (const f of files) {
