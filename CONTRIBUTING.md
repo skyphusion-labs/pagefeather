@@ -16,6 +16,10 @@ license as the project. You also affirm that the contribution is your own work,
 or work you have the right to license this way. Please do not paste code or text you
 do not have the rights to.
 
+## Where files go
+
+The repository layout is in [AGENTS.md](AGENTS.md#repository-layout). In short: the engine is `runtime/`, operator commands are in `deploy/`, maintainer tooling is in `tools/`, research is in `research/`, and docs are in `docs/guide/` (operators), `docs/engineering/` (contributors) and `docs/research/` (dated research).
+
 ## Sign your work
 
 We use the [Developer Certificate of Origin](https://developercertificate.org/)

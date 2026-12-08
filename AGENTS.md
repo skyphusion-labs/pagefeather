@@ -15,6 +15,26 @@ Pagefeather is a framework for WordPress and WooCommerce on Cloudflare. There ar
 
 WooCommerce on b-dosql is a light storefront. A real store uses approach A ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
 
+## Repository layout
+
+Put a file where its kind goes. The inventory and the rulings behind this layout are in [docs/engineering/layout.md](docs/engineering/layout.md) ([#1841](https://github.com/skyphusion-labs/pagefeather/issues/1841)).
+
+| Path | What goes there |
+| --- | --- |
+| [runtime/](runtime/) | The production engine for every tier (approach A, WfP kind a, b-dosql): the Worker, its PHP glue, its build and its tests. |
+| [engine/](engine/) | The build of the pagefeather engine (#582): `engine/build.sh`, its patches, and the contract an engine must meet (`expect/`). The default engine that `runtime/engine.lock` pins is built from here. |
+| [deploy/](deploy/) | Everything an operator runs to deploy or run a site: `deploy.sh`, `deploy/wfp`, `deploy/provision`, `deploy/onboard`, `deploy/import`, `deploy/terraform`, and the scripts these call. `deploy/results` holds deploy output. `deploy/tools` is the pinned Wrangler for `deploy/wr`. |
+| [tools/](tools/) | Maintainer tooling that is not on a deploy path: `tools/box` (a throwaway box for a heavy job) and `tools/bench`. |
+| [tests/](tests/) | Tests and measurement harnesses that CI or a results row runs. |
+| [research/](research/) | Research prototypes and research harnesses. Not the product. `spikes/` is now `research/`. `research/c1-woo-container` is retired (#214), but `VARIANT=c1` still deploys it. |
+| [docs/guide/](docs/guide/) | Pages for a person who runs a site. |
+| [docs/engineering/](docs/engineering/) | Pages for a person who works on this repository. |
+| [docs/research/](docs/research/) | Design notes and research write-ups. They are dated records; do not rewrite their findings. |
+| [docs/results.md](docs/results.md), `docs/results-raw/` | Measured results. See "What measured means" below. |
+| [site/](site/) | Assets of the marketing site, and a pointer to its own repository. |
+
+A new file that is not on a deploy path does not go in `deploy/`. A new experiment goes in `research/`, with a README that says what question it answers. Do not name `spikes/` in new text.
+
 ## Order of work
 
 Work in this order. Fix errors first. Then make deployment easier. Then work on performance.
@@ -75,9 +95,9 @@ Do not put a secret in a tracked file. Do not put a secret in a log. Do not put 
 
 No funnel and no upsell. The reader's own Cloudflare account runs everything.
 
-## Spike config
+## Engine config
 
-The spike config is [runtime/wrangler.toml](runtime/wrangler.toml).
+The engine config is [runtime/wrangler.toml](runtime/wrangler.toml).
 
 `env.free` is the Workers Free deploy. The worker name is `wp-on-d1-spike`. The D1 database name is `wp-on-d1-spike`. The file records this env as Workers Free (measured 2026-11-03).
 
