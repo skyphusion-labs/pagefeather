@@ -182,6 +182,6 @@ mutant down-unreadable-as-ours down 's.replace("*) echo \"  KEPT: $SHARED_DISPAT
 # 13 (B2): a non-200 answer read as a reason to delete
 mutant down-non-200-deletes down 's.replace("elif [ \"$DISP_CODE\" != 404 ]; then\n    echo", "elif [ \"$DISP_CODE\" != 404 ]; then\n    DISP_DELETE=1; echo", 1)'
 # 14 (#1983 B1): down does not compare NAMESPACE with the state's namespace before the first removal
-mutant down-no-namespace-check down 's.replace("shared_namespace_check || exit 2 # #1983 B1: before any removal\n", "", 1)'
+mutant down-no-namespace-check down 's.replace("shared_namespace_check || exit 2\n", "", 1)'
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]
