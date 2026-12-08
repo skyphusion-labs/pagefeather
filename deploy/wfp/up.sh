@@ -10,6 +10,10 @@
 # there), WFP_STATE=r2 (Terraform state in the R2 state bucket; needs
 # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for it), CHECK=0 (skip check.py),
 # CACHE_PROBE=0 (skip the Workers Cache probe).
+# WFP_SAAS_ZONE_ID and WFP_SAAS_FALLBACK (both, or neither): the SaaS home zone and its fallback hostname. Set, the shared
+# stack also makes the */* route, the fallback record and the three WAF rulesets on that zone. Unset (the default), it
+# makes none of them, and the last line says this deploy installed NO WAF (#1889).
+# WFP_CUSTOM_DOMAIN=1 (phase B) needs WFP_SUBDOMAIN and WFP_ZONE_ID. None of these has a default.
 # The token needs Workers Scripts, Workers KV, Workers for Platforms and R2
 # edit. No API Tokens permission: the bucket keys are temporary R2 credentials (#273).
 #
@@ -21,6 +25,9 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
+# #1889: every value this run needs and has no default for is checked before the build and the first write.
+need_phase_b || exit 2
+saas_inputs up || exit 2
 SITES=${SITES:-one two}
 for s in $SITES; do valid_site "$s" || { echo "bad site name: $s" >&2; exit 2; }; done
 # #639, #693: full on a live site is refused before the build and every upload. 1 and unset are unchanged.
@@ -42,7 +49,8 @@ remote_pack_defaults
 
 log "shared: namespace $NAMESPACE and the site map"
 tfr shared init -input=false >/dev/null
-tfr shared apply -input=false -auto-approve -var "namespace=$NAMESPACE" >/dev/null
+# #1889 B1: plan to a file, refuse any delete (exit 2), apply that file.
+shared_apply "$NAMESPACE" || exit $?
 KV_ID=$(tfr shared output -raw kv_namespace_id)
 SUB=$(subdomain)
 
@@ -121,3 +129,4 @@ if [ "${CHECK:-1}" = 1 ]; then
 fi
 echo
 echo "up: $(for s in $SITES; do printf '%s ' "https://$(site_host "$s" "$SUB")"; done)"
+saas_summary

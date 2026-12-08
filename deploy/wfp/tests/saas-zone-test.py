@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""#1889: no skyphusion default on the up.sh path. Offline, no account, no secrets.
+
+  python3 -I deploy/wfp/tests/saas-zone-test.py
+
+1. saas_inputs (A2, A4): unset, empty and blank are OFF; 31 hex, upper case, a bad hostname, and a zone without its
+   hostname (or the reverse) are exit 2 naming the value, on up. On down only the format is checked (E2).
+2. need_phase_b (D1, D2): WFP_CUSTOM_DOMAIN=1 needs a valid WFP_SUBDOMAIN and WFP_ZONE_ID.
+3. Real terraform on a crafted state (needs terraform; under CI a missing terraform is a FAILURE, locally a loud SKIP):
+   B3 the five moved blocks (no create, no delete, five previous_address), with a control that goes red when a
+   ruleset's name drifts (a replace); A2 at the Terraform level; B1 shared_apply refuses any delete and applies the plan file,
+   with a control that applies when the guard is removed; E2 a destroy plan with both inputs unset validates.
+4. D1: up.sh, site add, site.sh up and the kind a preflight refuse phase B with no WFP_SUBDOMAIN before any API
+   request or Terraform call; a control run shows the same counters see a request and a terraform call.
+5. D4: site.sh down of a phase B site with WFP_SUBDOMAIN unset reaches the recorded hostname.
+6. B2: reference.env puts its SaaS values in a CHILD process.
+"""
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WFP = os.path.normpath(os.path.join(HERE, ".."))
+LIB = os.path.join(WFP, "lib.sh")
+TFSRC = os.path.join(WFP, "terraform", "shared")
+REFENV = os.path.join(WFP, "reference.env")
+IN_CI = bool(os.environ.get("CI"))
+BASE_ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
+
+fails = 0
+
+
+def ok(name, cond, detail=""):
+    global fails
+    if cond:
+        print("PASS", name)
+    else:
+        print("FAIL %s%s" % (name, ("  (" + str(detail)[-600:] + ")") if detail else ""))
+        fails += 1
+
+
+def bash(script, env=None, args=(), timeout=120):
+    e = dict(BASE_ENV)
+    e.update(env or {})
+    p = subprocess.run(["bash", "-c", script] + list(args), env=e, capture_output=True, text=True, timeout=timeout)
+    return p.returncode, p.stdout, p.stderr
+
+
+Z = "0123456789abcdef0123456789abcdef"
+F = "fallback.zone.example"
+
+# ---- 1. saas_inputs
+PROBE = '. "$0"; saas_inputs %s; rc=$?; echo "rc=$rc z=${TF_VAR_saas_zone_id-UNSET} f=${TF_VAR_saas_fallback_hostname-UNSET}"'
+
+
+def inputs(mode, env):
+    rc, out, err = bash(PROBE % mode, env, [LIB])
+    m = re.search(r"rc=(\d+) z=(\S*) f=(\S*)", out)
+    return (int(m.group(1)), m.group(2), m.group(3), err) if m else (None, None, None, out + err)
+
+
+print("== 1. saas_inputs")
+for label, env, want in [
+    ("both unset is off", {}, (0, "UNSET", "UNSET", "")),
+    ("both empty is off", {"WFP_SAAS_ZONE_ID": "", "WFP_SAAS_FALLBACK": ""}, (0, "UNSET", "UNSET", "")),
+    ("both blank is off (A2)", {"WFP_SAAS_ZONE_ID": " ", "WFP_SAAS_FALLBACK": "  "}, (0, "UNSET", "UNSET", "")),
+    ("a valid pair is exported", {"WFP_SAAS_ZONE_ID": Z, "WFP_SAAS_FALLBACK": F}, (0, Z, F, "")),
+    ("a TF_VAR the caller made is dropped when no WFP_ name is set", {"TF_VAR_saas_zone_id": Z, "TF_VAR_saas_fallback_hostname": F}, (0, "UNSET", "UNSET", "")),
+    ("zone without fallback is exit 2 naming the fallback (A4)", {"WFP_SAAS_ZONE_ID": Z}, (2, "UNSET", "UNSET", "WFP_SAAS_FALLBACK")),
+    ("zone with a blank fallback is exit 2 naming the fallback (A4)", {"WFP_SAAS_ZONE_ID": Z, "WFP_SAAS_FALLBACK": " "}, (2, "UNSET", "UNSET", "WFP_SAAS_FALLBACK")),
+    ("fallback without zone is exit 2 naming the zone (A4)", {"WFP_SAAS_FALLBACK": F}, (2, "UNSET", "UNSET", "WFP_SAAS_ZONE_ID")),
+    ("31 hex is exit 2 (A2)", {"WFP_SAAS_ZONE_ID": Z[:31], "WFP_SAAS_FALLBACK": F}, (2, "UNSET", "UNSET", "WFP_SAAS_ZONE_ID is not a zone id")),
+    ("33 hex is exit 2", {"WFP_SAAS_ZONE_ID": Z + "a", "WFP_SAAS_FALLBACK": F}, (2, "UNSET", "UNSET", "WFP_SAAS_ZONE_ID is not a zone id")),
+    ("upper case hex is exit 2 (A2)", {"WFP_SAAS_ZONE_ID": Z.upper(), "WFP_SAAS_FALLBACK": F}, (2, "UNSET", "UNSET", "WFP_SAAS_ZONE_ID is not a zone id")),
+    ("a padded zone is exit 2", {"WFP_SAAS_ZONE_ID": " " + Z, "WFP_SAAS_FALLBACK": F}, (2, "UNSET", "UNSET", "WFP_SAAS_ZONE_ID is not a zone id")),
+    ("a fallback with a scheme is exit 2", {"WFP_SAAS_ZONE_ID": Z, "WFP_SAAS_FALLBACK": "https://" + F}, (2, "UNSET", "UNSET", "WFP_SAAS_FALLBACK is not")),
+    ("a fallback with a trailing dot is exit 2", {"WFP_SAAS_ZONE_ID": Z, "WFP_SAAS_FALLBACK": F + "."}, (2, "UNSET", "UNSET", "WFP_SAAS_FALLBACK is not")),
+    ("an upper case fallback is exit 2", {"WFP_SAAS_ZONE_ID": Z, "WFP_SAAS_FALLBACK": F.upper()}, (2, "UNSET", "UNSET", "WFP_SAAS_FALLBACK is not")),
+]:
+    got = inputs("up", env)
+    ok("up: " + label, got[:3] == want[:3] and want[3] in got[3], got)
+for label, env, want in [
+    ("down: both unset passes (E2)", {}, (0, "UNSET", "UNSET", "")),
+    ("down: a zone alone passes (a destroy needs no fallback)", {"WFP_SAAS_ZONE_ID": Z}, (0, Z, "UNSET", "")),
+    ("down: a bad zone is still exit 2", {"WFP_SAAS_ZONE_ID": Z[:31]}, (2, "UNSET", "UNSET", "WFP_SAAS_ZONE_ID is not a zone id")),
+]:
+    got = inputs("down", env)
+    ok(label, got[:3] == want[:3] and want[3] in got[3], got)
+
+# ---- 2. need_phase_b
+print("== 2. need_phase_b")
+NP = '. "$0"; need_phase_b; echo "rc=$?"'
+for label, env, want_rc, want_txt in [
+    ("flag unset: nothing needed", {}, 0, ""),
+    ("flag 0: nothing needed", {"WFP_CUSTOM_DOMAIN": "0"}, 0, ""),
+    ("flag 1, no subdomain: exit 2 naming WFP_SUBDOMAIN (D1)", {"WFP_CUSTOM_DOMAIN": "1", "WFP_ZONE_ID": Z}, 2, "needs WFP_SUBDOMAIN"),
+    ("flag 1, blank subdomain: exit 2", {"WFP_CUSTOM_DOMAIN": "1", "WFP_ZONE_ID": Z, "WFP_SUBDOMAIN": " "}, 2, "WFP_SUBDOMAIN is not"),
+    ("flag 1, no zone: exit 2 naming WFP_ZONE_ID (D1)", {"WFP_CUSTOM_DOMAIN": "1", "WFP_SUBDOMAIN": "sites.example.com"}, 2, "needs WFP_ZONE_ID"),
+    ("flag 1, a bad zone: exit 2", {"WFP_CUSTOM_DOMAIN": "1", "WFP_SUBDOMAIN": "sites.example.com", "WFP_ZONE_ID": Z[:31]}, 2, "WFP_ZONE_ID is not a zone id"),
+    ("flag 1, a valid pair passes", {"WFP_CUSTOM_DOMAIN": "1", "WFP_SUBDOMAIN": "sites.example.com", "WFP_ZONE_ID": Z}, 0, ""),
+] + [
+    ("flag 1, subdomain [%s]: exit 2 (D2)" % bad, {"WFP_CUSTOM_DOMAIN": "1", "WFP_ZONE_ID": Z, "WFP_SUBDOMAIN": bad}, 2, "WFP_SUBDOMAIN is not")
+    for bad in ("https://sites.example.com", "sites.example.com/x", "sites.example.com.", ".sites.example.com", "sites example.com", "Sites.Example.com", "localhost", "-a.example.com", "a..example.com")
+]:
+    rc, out, err = bash(NP, env, [LIB])
+    ok(label, "rc=%d" % want_rc in out and want_txt in err, out + err)
+
+# ---- 6. B2 reference.env, in a CHILD process
+print("== 6. reference.env (B2)")
+rc, out, err = bash('. "$0"; bash -c \'printf "%s|%s|%s|%s|%s" "$ACCOUNT_ID" "$WFP_ZONE_ID" "$WFP_SUBDOMAIN" "$WFP_SAAS_ZONE_ID" "$WFP_SAAS_FALLBACK"\'', {}, [REFENV])
+parts = out.split("|")
+ok("reference.env: all five values reach a child process", rc == 0 and len(parts) == 5 and all(parts), out + err)
+REF_ACCOUNT, REF_ZONE, REF_SUB, REF_SAAS, REF_FALLBACK = parts if len(parts) == 5 else ("",) * 5
+ok("reference.env: the SaaS pair passes saas_inputs up in the child", bash('. "$0"; . "%s"; saas_inputs up && bash -c \'printf "%%s %%s" "$TF_VAR_saas_zone_id" "$TF_VAR_saas_fallback_hostname"\'' % LIB, {}, [REFENV])[1] == REF_SAAS + " " + REF_FALLBACK)
+rc, out, err = bash('. "$0"; . "%s"; need_phase_b; echo rc=$?' % LIB, {"WFP_CUSTOM_DOMAIN": "1"}, [REFENV])
+ok("reference.env: phase B passes need_phase_b", "rc=0" in out, out + err)
+
+# ---- 3. real terraform on a crafted state
+print("== 3. terraform on a crafted state")
+TF = shutil.which("terraform")
+T = tempfile.mkdtemp(prefix="saas-zone-test.")
+
+
+class Stub(http.server.BaseHTTPRequestHandler):
+    """Every request. The provider's ruleset dry run PUTs here (CLOUDFLARE_BASE_URL); a 405 is a warning, not a plan error."""
+    log = []
+    mode = "api"
+
+    def _any(self):
+        n = int(self.headers.get("content-length") or 0)
+        if n:
+            self.rfile.read(n)
+        Stub.log.append(self.command + " " + self.path)
+        if self.path.endswith("/workers/subdomain"):
+            code, body = 200, {"success": True, "errors": [], "messages": [], "result": {"subdomain": "sub"}}
+        else:
+            code, body = 405, {"success": False, "errors": [{"code": 10405, "message": "stub"}], "messages": [], "result": None}
+        b = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    do_GET = do_PUT = do_POST = do_DELETE = do_PATCH = _any
+
+    def log_message(self, *a):
+        pass
+
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+BASE = "http://127.0.0.1:%d" % srv.server_address[1]
+TFENV = {"CLOUDFLARE_API_TOKEN": "0" * 40, "CLOUDFLARE_BASE_URL": BASE + "/client/v4", "TF_IN_AUTOMATION": "1",
+         "TF_PLUGIN_CACHE_DIR": os.path.join(T, "plugcache"), "TF_CLI_ARGS_init": "-backend=false"}
+os.makedirs(TFENV["TF_PLUGIN_CACHE_DIR"], exist_ok=True)
+
+
+def tf_dir(name, mutate=None):
+    d = os.path.join(T, name)
+    shutil.copytree(TFSRC, d, ignore=shutil.ignore_patterns(".terraform", "*.tfstate*", "backend_override.tf", ".terraform.lock.hcl"))
+    if mutate:
+        mutate(d)
+    return d
+
+
+def tf_init(d):
+    p = subprocess.run([TF, "init", "-input=false", "-no-color"], cwd=d, env=dict(BASE_ENV, **TFENV), capture_output=True, text=True)
+    return p.returncode == 0, p.stdout + p.stderr
+
+
+SCHEMA = {}
+
+
+def write_state(d, zone=None, fallback=None, saas=True, account="acc1"):
+    """A state like the reference's: the namespace and the site map, and (saas) the five SaaS resources at the
+    UN-INDEXED addresses a state made before the count holds. Every schema attribute is present (null unless set)."""
+    if not SCHEMA:
+        p = subprocess.run([TF, "providers", "schema", "-json"], cwd=d, env=dict(BASE_ENV, **TFENV), capture_output=True, text=True)
+        SCHEMA.update(json.loads(p.stdout)["provider_schemas"]["registry.terraform.io/cloudflare/cloudflare"]["resource_schemas"])
+
+    def res(t, n, attrs):
+        a = {k: None for k in SCHEMA[t]["block"]["attributes"]}
+        a.update(attrs)
+        return {"mode": "managed", "type": t, "name": n, "provider": 'provider["registry.terraform.io/cloudflare/cloudflare"]',
+                "instances": [{"schema_version": SCHEMA[t]["version"], "attributes": a, "sensitive_attributes": []}]}
+    rs = [res("cloudflare_workers_for_platforms_dispatch_namespace", "wfp", {"id": "wp-wfp", "account_id": account, "name": "wp-wfp", "namespace_name": "wp-wfp"}),
+          res("cloudflare_workers_kv_namespace", "sites", {"id": "kv-fake-1", "account_id": account, "title": "wp-wfp-sites"})]
+    if saas:
+        rs += [res("cloudflare_workers_route", "saas_dispatch", {"id": "route-fake", "zone_id": zone, "pattern": "*/*", "script": "wp-dispatch"}),
+               res("cloudflare_dns_record", "saas_fallback", {"id": "rec-fake", "zone_id": zone, "name": fallback, "type": "AAAA", "content": "100::", "proxied": True, "ttl": 1}),
+               res("cloudflare_ruleset", "waf_managed", {"id": "rs-m-fake", "zone_id": zone, "name": "WFP SaaS home managed WAF", "kind": "zone", "phase": "http_request_firewall_managed"}),
+               res("cloudflare_ruleset", "waf_custom", {"id": "rs-c-fake", "zone_id": zone, "name": "WFP SaaS home custom WAF", "kind": "zone", "phase": "http_request_firewall_custom"}),
+               res("cloudflare_ruleset", "waf_ratelimit", {"id": "rs-l-fake", "zone_id": zone, "name": "WFP SaaS home rate limits", "kind": "zone", "phase": "http_ratelimit"})]
+    st = {"version": 4, "terraform_version": "1.17.1", "serial": 1, "lineage": "00000000-0000-0000-0000-000000001889", "outputs": {}, "resources": rs}
+    with open(os.path.join(d, "terraform.tfstate"), "w") as f:
+        json.dump(st, f)
+
+
+def plan_json(d, env, extra=()):
+    """plan -refresh=false to a file, then show -json: (rc, [resource_changes], text)."""
+    e = dict(BASE_ENV, **TFENV)
+    e.update(env)
+    p = subprocess.run([TF, "plan", "-refresh=false", "-input=false", "-no-color", "-out=p.tfplan"] + list(extra), cwd=d, env=e, capture_output=True, text=True)
+    if p.returncode != 0:
+        return p.returncode, None, p.stdout + p.stderr
+    s = subprocess.run([TF, "show", "-json", "p.tfplan"], cwd=d, env=e, capture_output=True, text=True)
+    return 0, json.loads(s.stdout)["resource_changes"], p.stdout
+
+
+OLD = ["cloudflare_workers_route.saas_dispatch", "cloudflare_dns_record.saas_fallback", "cloudflare_ruleset.waf_managed",
+       "cloudflare_ruleset.waf_custom", "cloudflare_ruleset.waf_ratelimit"]
+
+if TF is None and not IN_CI:
+    print("SKIP section 3 LOUDLY: terraform is not on PATH (CI installs it and treats a missing one as a failure); run it locally before a push")
+elif TF is None:
+    ok("terraform is on PATH under CI (section 3 needs it)", False)
+else:
+    d0 = tf_dir("main")
+    good, log = tf_init(d0)
+    ok("terraform init of the shared root (the provider downloads here; CI must reach it)", good, log)
+    if good:
+        write_state(d0, REF_SAAS, REF_FALLBACK, True, REF_ACCOUNT)
+        # B3: the reference state (zone and hostname of reference.env, taken through the real saas_inputs) plans with
+        # no create and no delete and five previous_address.
+        env_sh = '. "%s"; . "%s"; need_account; saas_inputs up || exit 2; env | grep "^TF_VAR_"' % (REFENV, LIB)
+        rc, out, err = bash(env_sh)
+        tfv = dict(l.split("=", 1) for l in out.splitlines() if l.startswith("TF_VAR_"))
+        ok("the reference env gives the three TF_VARs (account, zone, fallback)", rc == 0 and set(tfv) >= {"TF_VAR_account_id", "TF_VAR_saas_zone_id", "TF_VAR_saas_fallback_hostname"}, out + err)
+        rc, ch, txt = plan_json(d0, tfv)
+        ok("B3: the reference state plans (rc 0)", rc == 0 and ch is not None, txt)
+        if ch is not None:
+            acts = {c["address"]: c["change"]["actions"] for c in ch}
+            bad = {a: x for a, x in acts.items() if "create" in x or "delete" in x}
+            ok("B3: no create and no delete anywhere in the reference plan", not bad, bad)
+            prev = sorted((c["previous_address"], c["address"]) for c in ch if c.get("previous_address"))
+            ok("B3: exactly five previous_address, each moved to [0]", prev == sorted((o, o + "[0]") for o in OLD), prev)
+            ok("B3: the five are the ones the state holds (the plan sees all seven resources)", len(acts) == 7, sorted(acts))
+
+        # B3 control: the instrument CAN see a create and a delete. A live ruleset whose name drifts from the state is
+        # replaced (delete, create), and the same check reads it. (Removing a moved block is NOT red: Terraform
+        # implies the move from a plain address to [0] when count is added, and still reports previous_address;
+        # the explicit blocks state the contract and survive a change in that behaviour.)
+        def rename_custom(d):
+            p = os.path.join(d, "waf.tf")
+            s = open(p).read()
+            s2 = s.replace('name    = "WFP SaaS home custom WAF"', 'name    = "WFP SaaS home custom WAF drifted"')
+            assert s2 != s
+            open(p, "w").write(s2)
+        dm = tf_dir("drift", rename_custom)
+        good2, log2 = tf_init(dm)
+        write_state(dm, REF_SAAS, REF_FALLBACK, True, REF_ACCOUNT)
+        rc, ch2, txt = plan_json(dm, tfv) if good2 else (1, None, log2)
+        bad2 = sorted(c["address"] + str(c["change"]["actions"]) for c in (ch2 or []) if "create" in c["change"]["actions"] or "delete" in c["change"]["actions"])
+        ok("B3 control: a drifted ruleset name makes the same check see a delete and a create", len(bad2) == 1 and "waf_custom[0]" in bad2[0], bad2 or txt)
+
+        # A2 at the Terraform level: the 32-hex gate and the validations (lib.sh keeps blank out before it gets here).
+        write_state(d0, saas=False, account="acc1")
+        base = {"TF_VAR_account_id": "acc1"}
+
+        def tfplan(extra):
+            e = dict(base); e.update(extra)
+            return plan_json(d0, e)
+        rc, ch, txt = tfplan({})
+        names = sorted(c["address"] for c in ch) if ch is not None else []
+        ok("A2: no input: the plan holds no SaaS-zone resource and no change", rc == 0 and not [n for n in names if "saas" in n or "waf" in n] and all(c["change"]["actions"] == ["no-op"] for c in ch), txt)
+        rc, ch, txt = tfplan({"TF_VAR_saas_zone_id": ""})
+        ok("A2: an empty zone is OFF at the Terraform level", rc == 0 and ch is not None and not [c for c in ch if "saas" in c["address"] or "waf" in c["address"]], txt)
+        for bad in (" ", Z[:31], Z.upper(), Z + "0"):
+            rc, ch, txt = tfplan({"TF_VAR_saas_zone_id": bad, "TF_VAR_saas_fallback_hostname": F})
+            ok("A2: Terraform itself refuses a zone of [%s]" % bad, rc != 0 and "saas_zone_id" in txt, txt)
+        rc, ch, txt = tfplan({"TF_VAR_saas_zone_id": Z})
+        ok("A4: a zone with no fallback hostname is refused by Terraform too (precondition)", rc != 0 and "saas_fallback_hostname" in txt, txt)
+        rc, ch, txt = tfplan({"TF_VAR_saas_fallback_hostname": "Bad Host"})
+        ok("A2: a bad fallback hostname is refused by Terraform", rc != 0 and "saas_fallback_hostname" in txt, txt)
+        rc, ch, txt = tfplan({"TF_VAR_saas_zone_id": Z, "TF_VAR_saas_fallback_hostname": F})
+        adds = sorted(c["address"] for c in (ch or []) if c["change"]["actions"] == ["create"])
+        ok("A2: a valid pair on a state without them creates the five at [0]", rc == 0 and adds == sorted(o + "[0]" for o in OLD), adds or txt)
+
+        # E2: a destroy of a stack with no SaaS resources validates with both inputs unset.
+        rc, ch, txt = plan_json(d0, base, ["-destroy"])
+        ok("E2: terraform plan -destroy with both inputs unset validates on a state with no SaaS resources", rc == 0 and ch is not None and all(c["change"]["actions"] == ["delete"] for c in ch) and len(ch) == 2, txt)
+
+        # B1: shared_apply (lib.sh) with a terraform shim that logs each subcommand and never applies for real.
+        bin_dir = os.path.join(T, "bin"); os.makedirs(bin_dir, exist_ok=True)
+        calls = os.path.join(T, "tf-calls.log")
+        with open(os.path.join(bin_dir, "terraform"), "w") as f:
+            f.write('#!/bin/bash\necho "$1" >> "%s"\ncase "$1" in\n  apply) if [ -s "${@: -1}" ]; then echo "apply-plan-file-exists" >> "%s"; fi; exit 0 ;;\n  plan) shift; exec "%s" plan -refresh=false "$@" ;;\n  *) exec "%s" "$@" ;;\nesac\n' % (calls, calls, TF, TF))
+        os.chmod(os.path.join(bin_dir, "terraform"), 0o755)
+        # a python3 shim for the MUTATION only: it turns shared_plan.py guard into a pass (the guard removed).
+        mut_dir = os.path.join(T, "mut"); os.makedirs(mut_dir, exist_ok=True)
+        real_py = shutil.which("python3")
+        with open(os.path.join(mut_dir, "python3"), "w") as f:
+            f.write('#!/bin/bash\ncase "$*" in *shared_plan.py\\ guard*) exit 0 ;; esac\nexec "%s" "$@"\n' % real_py)
+        os.chmod(os.path.join(mut_dir, "python3"), 0o755)
+        SA = '. "%s"; tfr() { local r=$1; shift; (cd "%s" && terraform "$@"); }; shared_apply wp-wfp; echo "rc=$?"'
+
+        def shared_apply(d, env, guard_removed=False):
+            open(calls, "w").close()
+            e = {"PATH": bin_dir + ":" + (mut_dir + ":" if guard_removed else "") + BASE_ENV["PATH"], "TF_VAR_account_id": "acc1"}
+            e.update(TFENV); e.update(env)
+            rc, out, err = bash(SA % (LIB, d), e)
+            c = open(calls).read().split()
+            return int(re.search(r"rc=(\d+)", out).group(1)), c.count("apply"), "apply-plan-file-exists" in c, out + err
+
+        write_state(d0, REF_SAAS, REF_FALLBACK, True, "acc1")
+        rc, applies, planfile, txt = shared_apply(d0, {})
+        listed = [a for a in OLD if a + "[0]" in txt]
+        ok("B1: SaaS resources in the state and the input unset: exit 2, zero applies, all five addresses listed", rc == 2 and applies == 0 and len(listed) == 5 and "never deletes" in txt, (rc, applies, txt))
+        rc, applies, planfile, txt = shared_apply(d0, {}, guard_removed=True)
+        ok("B1 control: with the guard removed the same run APPLIES (so the check above can go red)", rc == 0 and applies == 1, (rc, applies, txt))
+        rc, applies, planfile, txt = shared_apply(d0, {"TF_VAR_saas_zone_id": REF_SAAS, "TF_VAR_saas_fallback_hostname": REF_FALLBACK})
+        ok("B1: the same state with the inputs set applies, once, THE PLAN FILE", rc == 0 and applies == 1 and planfile, (rc, applies, planfile, txt))
+        write_state(d0, saas=False, account="acc1")
+        rc, applies, planfile, txt = shared_apply(d0, {})
+        ok("B1: a state with no SaaS resources and no input (a stranger) applies", rc == 0 and applies == 1 and planfile, (rc, applies, txt))
+shutil.rmtree(T, ignore_errors=True)
+T = None
+
+# ---- 4. D1, 5. D4 with stand-ins
+print("== 4. D1: refused before any request or terraform call")
+srv2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+threading.Thread(target=srv2.serve_forever, daemon=True).start()
+API = "http://127.0.0.1:%d" % srv2.server_address[1]
+T2 = tempfile.mkdtemp(prefix="saas-zone-test2.")
+bin2 = os.path.join(T2, "bin"); os.makedirs(bin2)
+calls2 = os.path.join(T2, "tf.log")
+with open(os.path.join(bin2, "terraform"), "w") as f:
+    f.write('''#!/bin/sh
+printf '%s\\n' "$*" >> "@CALLS@"
+case "$*" in
+  init*) exit 0 ;;
+  "output -raw kv_namespace_id") printf kv1 ;;
+  "output -raw hostname") printf recorded.example.org ;;
+  "workspace select"*|"workspace list") exit 0 ;;
+  "state list") printf 'cloudflare_workers_custom_domain.site[0]\\n' ;;
+  "state show -no-color cloudflare_workers_custom_domain.site[0]") printf '    zone_id = "@Z@"\\n' ;;
+  *) exit 1 ;;
+esac
+'''.replace("@CALLS@", calls2).replace("@Z@", Z))
+os.chmod(os.path.join(bin2, "terraform"), 0o755)
+CMDS = {
+    "up.sh": ["bash", os.path.join(WFP, "up.sh")],
+    "site add": ["bash", os.path.join(WFP, "site"), "add", "one"],
+    "site.sh up": ["bash", os.path.join(WFP, "site.sh"), "up", "one"],
+}
+
+
+def run_cmd(cmd, env, kill_on=None, timeout=25):
+    open(calls2, "w").close()
+    del Stub.log[:]
+    e = {"PATH": bin2 + ":" + BASE_ENV["PATH"], "HOME": BASE_ENV["HOME"], "TMPDIR": BASE_ENV["TMPDIR"], "WFP_API": API, "WFP_STATE": "local",
+         "CLOUDFLARE_API_TOKEN": "t", "ACCOUNT_ID": "acc1", "BUILD": "0", "GONE_WAIT_S": "1"}
+    e.update(env)
+    p = subprocess.Popen(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=WFP)
+    out = ""
+    t0 = time.time()
+    import select
+    while time.time() - t0 < timeout:
+        r, _, _ = select.select([p.stdout], [], [], 0.2)
+        if r:
+            line = p.stdout.readline()
+            if not line:
+                break
+            out += line
+            if kill_on and kill_on in out:
+                break
+        elif p.poll() is not None:
+            out += p.stdout.read()
+            break
+    if p.poll() is None:
+        p.kill()
+    p.wait()
+    return p.returncode, out, len(Stub.log), len(open(calls2).read().split("\n")) - 1
+
+
+B = {"WFP_CUSTOM_DOMAIN": "1"}
+for name, cmd in CMDS.items():
+    for label, extra, want in [("no WFP_SUBDOMAIN", {"WFP_ZONE_ID": Z}, "needs WFP_SUBDOMAIN"), ("no WFP_ZONE_ID", {"WFP_SUBDOMAIN": "sites.example.com"}, "needs WFP_ZONE_ID"),
+                               ("a bad WFP_SUBDOMAIN", {"WFP_SUBDOMAIN": "https://x.example.com", "WFP_ZONE_ID": Z}, "WFP_SUBDOMAIN is not")]:
+        env = dict(B); env.update(extra)
+        rc, out, reqs, tfc = run_cmd(cmd, env)
+        ok("D1 %s with %s: exit 2, naming it, API requests %d, terraform calls %d" % (name, label, reqs, tfc), rc == 2 and want in out and reqs == 0 and tfc == 0, out)
+# the control: the same counters DO see a terraform call when the values are valid (site add reaches shared init)
+rc, out, reqs, tfc = run_cmd(CMDS["site add"], dict(B, WFP_SUBDOMAIN="sites.example.com", WFP_ZONE_ID=Z))
+ok("D1 control: with valid values site add passes the check and the counter sees a terraform call (%d)" % tfc, "needs WFP_SUB" not in out and tfc >= 1, out)
+# the kind a preflight
+KA = '. "$0"; ADOPT_HD_ID=%s MYSQL_HOST=h.example MYSQL_DATABASE=shop MYSQL_USER=u PLACEMENT=aws:us-east-1 ALLOW_KIND_A_CUSTOM_DOMAIN=1 WFP_CUSTOM_DOMAIN=1 %s a_inputs_check; echo "rc=$?"'
+rc, out, err = bash(KA % ("0" * 32, "WFP_ZONE_ID=" + Z), {"ACCOUNT_ID": "acc1"}, [LIB])
+ok("D1 kind a preflight (kind-a.sh a_inputs_check), phase B with no WFP_SUBDOMAIN: exit 2 naming it", "rc=2" in out and "needs WFP_SUBDOMAIN" in err, out + err)
+rc, out, err = bash(KA % ("0" * 32, "WFP_ZONE_ID=" + Z + " WFP_SUBDOMAIN=sites.example.com"), {"ACCOUNT_ID": "acc1"}, [LIB])
+ok("D1 kind a preflight control: with both values the preflight passes", "rc=0" in out, out + err)
+# up.sh also checks the SaaS pair before any request or terraform call (A4)
+rc, out, reqs, tfc = run_cmd(CMDS["up.sh"], {"WFP_SAAS_ZONE_ID": Z})
+ok("A4 up.sh with a zone and no fallback: exit 2 naming WFP_SAAS_FALLBACK, API requests %d, terraform calls %d" % (reqs, tfc), rc == 2 and "WFP_SAAS_FALLBACK" in out and reqs == 0 and tfc == 0, out)
+rc, out, reqs, tfc = run_cmd(CMDS["up.sh"], {"WFP_SAAS_ZONE_ID": Z[:31], "WFP_SAAS_FALLBACK": F})
+ok("A2 up.sh with a 31 hex zone: exit 2 naming WFP_SAAS_ZONE_ID, API requests %d, terraform calls %d" % (reqs, tfc), rc == 2 and "WFP_SAAS_ZONE_ID is not" in out and reqs == 0 and tfc == 0, out)
+rc, out, reqs, tfc = run_cmd(CMDS["up.sh"], {"ACCOUNT_ID": ""})
+ok("up.sh with no ACCOUNT_ID: exit 2 naming it", rc == 2 and "ACCOUNT_ID" in out and reqs == 0 and tfc == 0, out)
+
+print("== 5. D4 and E2: a teardown needs neither value")
+rc, out, reqs, tfc = run_cmd(["bash", os.path.join(WFP, "site.sh"), "down", "one"], {"WFP_CUSTOM_DOMAIN": "1"}, kill_on="detach the Custom Domain")
+ok("D4 site.sh down, phase B, WFP_SUBDOMAIN and WFP_ZONE_ID unset: it is not refused and reaches the RECORDED hostname", "needs WFP_SUB" not in out and "detach the Custom Domain recorded.example.org first" in out, out)
+rc, out, reqs, tfc = run_cmd(["bash", os.path.join(WFP, "down.sh")], {"SITES": ""}, kill_on="probe wp-probe")
+ok("E2 down.sh with both SaaS inputs unset passes validation and reaches the shared stack", "WFP_SAAS" not in out and "sites: none" in out and "probe wp-probe" in out, out)
+rc, out, reqs, tfc = run_cmd(["bash", os.path.join(WFP, "down.sh")], {"SITES": "", "WFP_SAAS_ZONE_ID": Z}, kill_on="probe wp-probe")
+ok("E2 down.sh with a zone and no fallback passes validation (a destroy needs only the state; the pair rule is up's, A4)", "WFP_SAAS_FALLBACK" not in out and "probe wp-probe" in out, out)
+rc, out, reqs, tfc = run_cmd(["bash", os.path.join(WFP, "down.sh")], {"SITES": "", "WFP_SAAS_ZONE_ID": Z[:31]})
+ok("E2 control: down.sh with a malformed zone is still exit 2 before any terraform call", rc == 2 and "WFP_SAAS_ZONE_ID is not" in out and tfc == 0, out)
+shutil.rmtree(T2, ignore_errors=True)
+
+print("all passed" if fails == 0 else "%d failed" % fails)
+sys.exit(1 if fails else 0)

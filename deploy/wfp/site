@@ -44,6 +44,8 @@ need_account
 cmd=${1:-}; s=${2:-}
 if [ "$cmd" = list ]; then list_sites; exit 0; fi
 case "$cmd" in add|remove|update|import|restore|schedule) ;; *) echo "usage: site add|remove|update|import|restore|schedule <name> | site update --all | site list" >&2; exit 2 ;; esac
+# #1889 D1: an add reaches site.sh up; phase B needs its subdomain and zone before shared init, the build or any write.
+if [ "$cmd" = add ]; then need_phase_b || exit 2; fi
 # #1385: site update needs Python 3.11+ (tomllib in the rollback); refused before anything else.
 if [ "$cmd" = update ]; then python_floor_check || exit 2; fi
 # #1670 M1: BUILD=0 with --all is refused here, before shared init and before the first site.

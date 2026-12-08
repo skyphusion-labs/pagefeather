@@ -10,6 +10,9 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
+# #1889 E2: the SaaS inputs are checked for format only; a destroy needs neither. Phase B is not checked: each site's
+# recorded hostname and zone win on a remove (site.sh down).
+saas_inputs down || exit 2
 SITES=${SITES-$(list_sites | tr '\n' ' ')}
 echo "sites: ${SITES:-none}"
 for s in $SITES; do valid_site "$s" || { echo "bad site name: $s" >&2; exit 2; }; done

@@ -20,7 +20,7 @@ variable "name" {
 }
 
 # The hostname the site answers on and the site map key. Phase A:
-# wp-<name>.<subdomain>.workers.dev. Phase B (#138): <name>.wfp-test.skyphusion.org,
+# wp-<name>.<subdomain>.workers.dev. Phase B (#138): <name>.<WFP_SUBDOMAIN>,
 # the same value the Custom Domain below carries, so the key and the routed
 # hostname can never drift. site.sh / site compute it (lib.sh site_host).
 variable "hostname" { type = string }

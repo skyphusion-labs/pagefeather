@@ -11,6 +11,7 @@ LIB=${1:-$HERE/../lib.sh}
 WFPD=$(cd "$HERE/.." && pwd)
 # shellcheck disable=SC1090
 . "$LIB"
+WFP_SUBDOMAIN=wfp-test.example.com # no default (#1889): the phase B host below is built from it
 PY=""
 for p in "${PY_TOML:-}" python3 python3.14 python3.13 python3.12 python3.11; do
 	[ -n "$p" ] && command -v "$p" >/dev/null 2>&1 && "$p" -c 'import tomllib' 2>/dev/null && { PY=$p; break; }
@@ -58,11 +59,11 @@ setc /workers/scripts/wp-one/subdomain '{"success":false}' 404
 ok "cron_copy_check: a subdomain setting it cannot read is refused" "$(cron_copy_check wp-one >/dev/null 2>&1 && echo 0 || echo 1)"
 
 # 3. The phase B footprint has the cron-only copy as a part.
-setc /workers/domains '{"success":true,"result":[{"hostname":"one.wfp-test.skyphusion.org","service":"wp-dispatch"}]}'
+setc /workers/domains '{"success":true,"result":[{"hostname":"one.wfp-test.example.com","service":"wp-dispatch"}]}'
 setc /workers/scripts/wp-one '{"success":true}'
 ns_script_state() { echo present; }; search_index_state() { echo gone; }
 KV_ID=kv1 SUB=sub
-setc /storage/kv/namespaces/kv1/values/one.wfp-test.skyphusion.org '{}'
+setc /storage/kv/namespaces/kv1/values/one.wfp-test.example.com '{}'
 setc /r2/buckets/wp-wfp-one-media '{}'
 fp=$(WFP_CUSTOM_DOMAIN=1 site_footprint one)
 ok "phase B footprint names the cron-only copy (cron yes) beside the domain" "$(printf '%s\n' "$fp" | grep -qx 'cron yes' && printf '%s\n' "$fp" | grep -qx 'domain yes' && echo 1 || echo 0)"

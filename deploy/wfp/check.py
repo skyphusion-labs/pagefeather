@@ -4,7 +4,7 @@
 Environment: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, SUB (the account's
 workers.dev subdomain), NAMESPACE, KV_ID, SITES_FILE (one JSON line per site:
 site, admin_password, spike_token; a file of the run, 0600). Phase B (#138):
-WFP_CUSTOM_DOMAIN=1 and WFP_SUBDOMAIN (default wfp-test.skyphusion.org) make a
+WFP_CUSTOM_DOMAIN=1 and WFP_SUBDOMAIN (no default, #1889) make a
 site's own URL its Custom Domain instead of workers.dev; the probe and the
 cache probe stay on workers.dev, which is where they are deployed.
 
@@ -31,7 +31,10 @@ TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "")
 # Phase B (#138): a site's own URL is its Custom Domain; the probe and the
 # cache probe (checks 3 and 4b) stay on workers.dev regardless.
 PHASE_B = os.environ.get("WFP_CUSTOM_DOMAIN", "0") == "1"
-WFP_SUBDOMAIN = os.environ.get("WFP_SUBDOMAIN", "wfp-test.skyphusion.org")
+# No default (#1889): check.py logs in with each site's admin password and sends its spike token to https://<site>.<this>,
+# so a default would send a stranger's secrets to a host of ours. Phase B refuses an empty or invalid value in main().
+WFP_SUBDOMAIN = os.environ.get("WFP_SUBDOMAIN", "")
+SUBDOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
 UA = "wp-on-cf-wfp-check"
 
 
@@ -100,7 +103,22 @@ def title(body):
     return m.group(1) if m else None
 
 
+def subdomain_error():
+    """Phase B only (#1889 D3): why WFP_SUBDOMAIN cannot be used, or None. No request is made before this is None."""
+    if not PHASE_B:
+        return None
+    if not WFP_SUBDOMAIN:
+        return "WFP_CUSTOM_DOMAIN=1 needs WFP_SUBDOMAIN (no default): the site passwords and the spike token go to https://<site>.<WFP_SUBDOMAIN>"
+    if len(WFP_SUBDOMAIN) > 253 or not SUBDOMAIN_RE.match(WFP_SUBDOMAIN):
+        return "WFP_SUBDOMAIN is not a lower-case DNS name (no scheme, slash, space, or leading or trailing dot): %r" % WFP_SUBDOMAIN
+    return None
+
+
 def main():
+    err = subdomain_error()
+    if err:
+        print("check.py: " + err + ". No request was made.", file=sys.stderr)
+        sys.exit(2)
     sites = [json.loads(l) for l in open(os.environ["SITES_FILE"]) if l.strip()]
     out = {"utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "namespace": os.environ["NAMESPACE"], "sites": [s["site"] for s in sites]}
     bad = []

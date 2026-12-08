@@ -22,6 +22,8 @@ set -euo pipefail
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 cmd=${1:-}; s=${2:-}
+# #1889 D1: phase B needs its subdomain and zone before any write. Only up: a down uses the hostname and zone the workspace recorded (D4).
+if [ "$cmd" = up ]; then need_phase_b || exit 2; fi
 valid_site "$s" || { echo "usage: site.sh up|down <name> (lower case, digits, hyphens; 1 to 30; not probe, not auto)" >&2; exit 2; }
 # #639, #693: full on a live site is refused before Terraform, the API, or the user Worker upload.
 if [ "$cmd" = up ]; then obs_refuse_full "$s" || exit 2; dispatch_perf_log_var "$s" > /dev/null || exit 2; fi

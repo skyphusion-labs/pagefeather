@@ -88,7 +88,7 @@ variable "operator_emails" {
 variable "operator_email_domain" {
   type        = string
   default     = ""
-  description = "Optional operator email-domain allowlist (e.g. skyphusion.org). Admits any identity whose verified email is at this domain. Set this and/or operator_emails; at least one is required when access_enabled is true (enforced by a precondition below)."
+  description = "Optional operator email-domain allowlist (e.g. example.org). Admits any identity whose verified email is at this domain. Set this and/or operator_emails; at least one is required when access_enabled is true (enforced by a precondition below)."
 }
 
 variable "session_duration" {
