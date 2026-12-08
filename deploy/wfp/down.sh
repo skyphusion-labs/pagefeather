@@ -28,8 +28,18 @@ for s in $SITES; do "$WFP/site.sh" down "$s"; done
 # down, because each site.sh down has detached its Custom Domain first (the CR
 # #138 remove order: the hostname before the entry, and the dispatcher last).
 # Phase A never deploys it, so this runs only with the flag.
-if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ]; then
-  log "shared dispatcher $SHARED_DISPATCHER (phase B)"
+# #1976: the dispatcher is also deployed for the SaaS home (the route needs it before it is made, in phase A too), so it goes when
+# the state holds that route. The route goes FIRST (a targeted destroy of that one resource), then the Worker, then the rest of the
+# stack: Cloudflare refuses a route to a missing Worker, and the dispatcher binds the site map and the namespace.
+SAAS_ROUTE=0
+STATE_LIST=$(tfr shared state list 2>/dev/null || true) # not a pipe into grep -q: pipefail would read its early exit as failure
+case "$STATE_LIST" in *cloudflare_workers_route.saas_dispatch*) SAAS_ROUTE=1 ;; esac
+if [ "$SAAS_ROUTE" = 1 ]; then
+  log "SaaS home: the */* route first, then the dispatcher"
+  tfr shared destroy -input=false -auto-approve -var "namespace=$NAMESPACE" -target=cloudflare_workers_route.saas_dispatch >/dev/null
+fi
+if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] || [ "$SAAS_ROUTE" = 1 ]; then
+  log "shared dispatcher $SHARED_DISPATCHER"
   (cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name "$SHARED_DISPATCHER" --force) > /dev/null 2>&1 || true
   gone "shared dispatcher $SHARED_DISPATCHER" "/workers/scripts/$SHARED_DISPATCHER"
 fi

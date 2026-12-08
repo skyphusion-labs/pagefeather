@@ -1895,13 +1895,15 @@ HCL
 # when any resource change holds a delete (a replace holds one), and apply THAT plan file. The usual way in: the SaaS
 # inputs missing on a state that holds the route, the record and the WAF rulesets, which would remove them.
 # shared_apply <namespace>; the caller ran tfr shared init. Terraform's own error is printed when it fails (C2).
+# #1976: shared_apply <namespace> [extra plan args]. The extra args are the stage-1 -target pair (the namespace and the site map),
+# so the guard and the apply see only what the targeted plan holds; the full call passes none.
 shared_apply() {
-  local d rc=0
+  local d rc=0 ns=$1; shift
   d=$(mktemp -d "${TMPDIR:-/tmp}/wfp-shared.XXXXXX") || return 1
   # #1899: the tier up.sh read is passed as -var, the last word: a terraform.tfvars or TF_CLI_ARGS_plan cannot override it.
   local tierv=()
   [ -z "${TF_VAR_saas_zone_plan:-}" ] || tierv=(-var "saas_zone_plan=$TF_VAR_saas_zone_plan")
-  if ! tfr shared plan -input=false -no-color -out="$d/plan" -var "namespace=$1" ${tierv[@]+"${tierv[@]}"} > "$d/plan.log" 2>&1; then
+  if ! tfr shared plan -input=false -no-color -out="$d/plan" -var "namespace=$ns" ${tierv[@]+"${tierv[@]}"} "$@" > "$d/plan.log" 2>&1; then
     cat "$d/plan.log" >&2; rm -rf "$d"; return 1
   fi
   if ! tfr shared show -json "$d/plan" > "$d/plan.json" 2> "$d/show.log"; then
