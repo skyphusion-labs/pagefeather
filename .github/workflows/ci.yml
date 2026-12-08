@@ -647,10 +647,7 @@ jobs:
         working-directory: runtime
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: b-dosql the reused inflate arena keeps every file's bytes (issue #394 step 2)
-        run: |
-          node --test runtime/tests/inflate-arena.test.mjs
-          node --test runtime/tests/token-headers.test.mjs
-          node --test runtime/tests/operator-switch-php.test.mjs
+        run: node --test runtime/tests/inflate-arena.test.mjs
       - name: b-dosql a PHP write to a lazy bundle file survives the evict, real MEMFS code (issue #530)
         run: node --test runtime/tests/lazy-write.test.mjs
       - name: a boot request's perf line splits its boot wait into phases, bootPh (issue #1022)
@@ -1181,6 +1178,12 @@ jobs:
         run: |
           node --test tests/engine-contract-tmpdir.test.mjs
           node --test tests/engine-expect-default.test.mjs
+      - name: The operator and token headers never reach PHP, in any spelling, under real php-wasm (issue #1650)
+        # Boots the pinned php-wasm JSPI loader, so it needs Node 24 (set above). Reuses the npm ci above.
+        working-directory: runtime
+        run: |
+          node --test tests/token-headers.test.mjs
+          node --test tests/operator-switch-php.test.mjs
       - name: The pagefeather engine's runtime contract, and each check red on the unpatched upstream engine (issue #582)
         # Boots the prepared engine: loader, extensions, OPcache under SAPI wasm, initial memory, allocator,
         # clock, heap growth, heap views, the open and read hooks, promising exports. Each check must also
