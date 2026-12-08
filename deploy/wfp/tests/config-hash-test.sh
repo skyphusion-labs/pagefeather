@@ -513,10 +513,15 @@ buildinputs=" WOO_ACTIVE IMPORT_PLUGINS PLUGINS "
 # PURGE_BUDGET_BIND (#699): the per-run purge-budget decision. purge_budget_decide sets it in this shell
 # without export, and the thin render_user passes it to the Node child on the spawn line so the child
 # matches this shell. A run decision, never a recorded site setting.
-notset=" SITE_KIND HEADROOM_GATES API APP CLOUDFLARE_API_TOKEN NAMESPACE SEARCH_EMBED_PRESET SHARED_DISPATCHER WFP WFP_CUSTOM_DOMAIN WFP_SUBDOMAIN WFP_ZONE_ID TMPDIR THROWAWAY GONE_LAST GONE_WAITED ROOT PURGE_BUDGET_BIND$measurement$buildinputs"
+# ACCESS_AUD, ACCESS_TEAM (#1700): derived per site by lib.sh access_gate_env from the shared Terraform outputs, set only
+# on the Access-covered site. Not operator settings: recording them would carry a stale gate into a later update.
+accessderived=" ACCESS_AUD ACCESS_TEAM "
+notset=" SITE_KIND HEADROOM_GATES API APP CLOUDFLARE_API_TOKEN NAMESPACE SEARCH_EMBED_PRESET SHARED_DISPATCHER WFP WFP_CUSTOM_DOMAIN WFP_SUBDOMAIN WFP_ZONE_ID TMPDIR THROWAWAY GONE_LAST GONE_WAITED ROOT PURGE_BUDGET_BIND$measurement$buildinputs$accessderived"
 settings=" $(bash -c '. "'"$LIB"'"; echo $SITE_SETTINGS') "
 miss=""; for n in $derived; do case "$settings$notset" in *" $n "*) ;; *) miss="$miss $n" ;; esac; done
 ok "#558 every env name render_user reads is a recorded setting or named with a reason (missing:${miss:- none})" "$([ -z "$miss" ] && [ -n "$derived" ] && printf '%s\n' $derived | grep -qx HEADROOM_PROBE && echo 1 || echo 0)"
+inacc=1; case "$settings" in *" ACCESS_AUD "*|*" ACCESS_TEAM "*) inacc=0 ;; esac
+ok "#1700 ACCESS_AUD and ACCESS_TEAM are not recorded settings (derived per site)" "$inacc"
 pym=" $(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import site_settings; print(" ".join(sorted(site_settings.MEASUREMENT)))' "$(dirname "$LIB")") "
 inset=0; for m in $measurement; do case "$settings" in *" $m "*) inset=1 ;; esac; done
 ok "#558 the measurement flags named here are site_settings.py MEASUREMENT, and none is a recorded setting" "$([ "$pym" = "$measurement" ] && [ "$inset" = 0 ] && echo 1 || echo 0)"
