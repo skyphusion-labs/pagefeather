@@ -136,7 +136,7 @@ WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.your-domain.com WFP_ZONE_ID=... ./deploy
 
 With no SaaS zone set, `up.sh` installs no WAF and no rate-limit rule, and its last line says so: `WAF: no SaaS zone set: this deploy installed NO WAF or rate-limit rules`. Not covered then: the managed WordPress rules, the `wp-login.php` challenge, the `xmlrpc.php` flood block, and the block of the probe paths (`wp-config.php`, `.env`, `/.git/`, PHP under `/wp-content/uploads/`). A site on `workers.dev` cannot have a zone WAF, because `workers.dev` is not your zone. Phase B on your own zone gets none of it either.
 
-To get the three rulesets, name a SaaS home zone, both values or neither: `WFP_SAAS_ZONE_ID` (its id) and `WFP_SAAS_FALLBACK` (a lower-case hostname inside it). The zone needs a Pro or higher plan, must serve nothing else (a `*/*` route sends every hostname on it to the dispatcher), and the token then also needs Zone WAF Edit, Workers Routes Edit and DNS Edit on it. Details, and what `down.sh` removes: [deploy/wfp/README.md](../../deploy/wfp/README.md#limits-what-edge-security-this-installs-1889).
+To get the three rulesets, name a SaaS home zone, both values or neither: `WFP_SAAS_ZONE_ID` (its id) and `WFP_SAAS_FALLBACK` (a lower-case hostname inside it). The zone needs a Pro or higher plan, must serve nothing else (a `*/*` route sends every hostname on it to the dispatcher), and the token then also needs Zone WAF Edit, Workers Routes Edit and DNS Edit on it. `down.sh` removes the SaaS route, record and rulesets too, but only when you confirm: it reads the state, and if the state holds them it refuses (exit 2, every resource listed, no site removed) until you set `WFP_SAAS_DOWN=<the SaaS zone id>`. Details: [deploy/wfp/README.md](../../deploy/wfp/README.md#limits-what-edge-security-this-installs-1889).
 
 ## Known limit: one phase for the whole deployment
 
@@ -149,6 +149,8 @@ Your sites stay up until you remove them. To take the whole deployment down:
 ```sh
 ./deploy/wfp/down.sh             # removes every site and the shared pieces, checking each is gone
 ```
+
+If the shared state holds a SaaS home (the route, record and WAF rulesets), `down.sh` lists them and exits 2 before it removes anything. To remove them too, run it again with `WFP_SAAS_DOWN=<the SaaS zone id>`.
 
 ## If a command stops
 

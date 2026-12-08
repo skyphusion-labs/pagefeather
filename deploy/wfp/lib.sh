@@ -1824,6 +1824,21 @@ shared_apply() {
   fi
   rm -rf "$d"
 }
+# The first step of down.sh (#1908): down.sh destroys the WHOLE shared state, so it reads the state (terraform show -json), not
+# the inputs, and lets it go only when the state holds the dispatch namespace and the site map, or WFP_SAAS_DOWN names the zone
+# id(s) the other resources sit in (shared_plan.py down-guard). Otherwise it prints every resource that would go and returns 2.
+# An unreadable state returns 2 too. Nothing is removed before this returns 0. No prompt: a script and CI cannot answer one.
+# saas_down_guard; the caller ran tfr shared init.
+saas_down_guard() {
+  local d rc=0
+  d=$(mktemp -d "${TMPDIR:-/tmp}/wfp-down.XXXXXX") || return 2
+  if ! tfr shared show -json > "$d/state.json" 2> "$d/show.log"; then
+    cat "$d/show.log" >&2; echo "the shared state could not be read: nothing was removed" >&2; rm -rf "$d"; return 2
+  fi
+  python3 -I "$WFP/shared_plan.py" down-guard "$d/state.json" "${WFP_SAAS_DOWN:-}" || rc=$?
+  rm -rf "$d"
+  [ "$rc" = 0 ] || return 2
+}
 # The last line of up.sh (C1): what edge security this deploy installed. Read from Terraform's outputs, never assumed.
 saas_summary() {
   local n
