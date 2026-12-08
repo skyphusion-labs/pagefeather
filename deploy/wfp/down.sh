@@ -46,7 +46,7 @@ if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] || [ "$SAAS_ROUTE" = 1 ]; then DISP_DELETE=
 DISP_CODE=$(api_code GET "/workers/scripts/$SHARED_DISPATCHER")
 if [ "$SAAS_ROUTE" = 1 ]; then
   log "SaaS home: the */* route first, then the dispatcher"
-  tfr shared destroy -input=false -auto-approve -var "namespace=$NAMESPACE" -target=cloudflare_workers_route.saas_dispatch >/dev/null
+  shared_destroy -target=cloudflare_workers_route.saas_dispatch || exit 1
 fi
 if [ "$DISP_DELETE" = 0 ]; then
   if [ "$DISP_CODE" = 200 ]; then
@@ -91,7 +91,7 @@ log "outbound Worker wp-wfp-outbound"
 gone "outbound Worker" "/workers/scripts/wp-wfp-outbound"
 
 log "shared: the site map and namespace $NAMESPACE"
-tfr shared destroy -input=false -auto-approve -var "namespace=$NAMESPACE" >/dev/null
+shared_destroy || exit 1
 gone "namespace $NAMESPACE" "/workers/dispatch/namespaces/$NAMESPACE"
 gone "site map $KV_ID" "/storage/kv/namespaces/$KV_ID"
 # #699 part B: the account's purge budget goes only when NOTHING binds it: no site in any namespace, no deploy.sh site.

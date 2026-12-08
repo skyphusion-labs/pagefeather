@@ -30,6 +30,7 @@ tfr() { case "$2" in output) echo kv1 ;; destroy) ev "destroy $*" ;; esac; }
 shared_state_addrs() { [ -z "${FAKE_STATE_FAIL:-}" ] || return 1; printf '%s' "${FAKE_STATE:-}"; }
 shared_settle_moves() { ev "settle"; [ -z "${FAKE_STATE_FAIL:-}" ]; }
 shared_dispatcher_owner() { echo "owner-stub"; case "${FAKE_OWNER:-unread}" in ours) return 0 ;; other) return 1 ;; *) return 2 ;; esac; }
+shared_destroy() { ev "destroy -var namespace=$NAMESPACE${*:+ $*}"; } # #1983: the real one (bounded retry of code 1039) is tested in down-saas-teardown-test.py
 shared_apply() { shift; if [ $# -gt 0 ]; then ev "apply-stage1 $*"; else ev "apply-full-with-route"; fi; }
 subdomain() { echo sub; }; render_outbound() { :; }; render_shared_dispatcher() { :; }
 wrangler_deploy() { shift 2; ev "deploy $*"; }
