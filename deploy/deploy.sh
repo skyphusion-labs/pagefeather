@@ -314,7 +314,7 @@ media_guard "$TF" "$NAME" "sites/$NAME.tfvars" || exit 2
 . "$ROOT/deploy/lib/apply-retry.sh"
 apply_with_retry "$TF" "sites/$NAME.tfvars" "$TF/sites/$NAME.apply.log" || exit 1
 # #1883: from here Terraform has made the data plane. A stop after this point (a build or an upload that fails) leaves it
-# behind, so the exit trap says what is left and how to remove it. It is cleared on the success path.
+# behind, so the exit trap says what is left and how to remove it. A successful run exits 0, and the trap says nothing then.
 PF_DATA_PLANE_MADE=1
 BUCKET=$(out media_bucket)
 else

@@ -26,6 +26,7 @@ class H(http.server.BaseHTTPRequestHandler):
         open(os.environ["SEEN"], "a").write(p + "\n")
         if "action=rest-nonce" in p: return self._send(200, b"nonce123")
         if "rest_route=/wc" in p and WOO == "off": return self._send(404, b'{"code":"rest_no_route"}')
+        if "rest_route=/wc/v3/products" in p and WOO in ("401", "500"): return self._send(int(WOO), b'{"code":"x"}')
         if "rest_route=/wc/v3/products" in p: return self._send(200, b'[]' if WOO == "noproduct" else b'[{"id":42}]')
         if BAD and BAD in p: return self._send(500, b"boom")
         if "post.php?post=42" in p: return self._send(200, b'<script>var heartbeatSettings = {"nonce":"abc123"};</script><input type="hidden" id="samplepermalinknonce" name="samplepermalinknonce" value="def456" /><script>{"load_variations_nonce":"789abc"}</script>')
@@ -73,5 +74,10 @@ ok "WOO_ACTIVE=1, WooCommerce answers, no product and none can be made: STOP (no
 port=$((20000 + RANDOM % 20000))
 run "" noproduct ""; rc=$?
 ok "WooCommerce active on the site, no product, none can be made: STOP, whatever WOO_ACTIVE says" $([ "$rc" = 1 ] && grep -q 'STOP: no product to open' "$work/out" && echo 1 || echo 0)
+for c in 401 500; do
+  port=$((20000 + RANDOM % 20000))
+  run "" $c ""; rc=$?
+  ok "the product route answers $c: STOP naming the code, not a silent WooCommerce-off" $([ "$rc" = 1 ] && grep -q "STOP: the WooCommerce product route answered $c" "$work/out" && ! grep -q 'shop' "$work/seen" && echo 1 || echo 0)
+done
 ok "opcache.sh runs profile-pages.sh only in the profile pass" $(grep -B1 -A2 'profile-pages.sh "\$P"' opcache.sh | grep -q 'PF_PROFILE_PASS' && echo 1 || echo 0)
 exit $fail

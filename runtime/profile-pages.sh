@@ -35,7 +35,13 @@ get() { # path -> http code
 # WOO_ACTIVE unset) the product editor, the shop, the cart and the checkout do not exist, so they are skipped (pagefeather#1883).
 WOO=0
 code=$(bcurl -s -b "$J" -H "X-WP-Nonce: $NONCE" -o "$J.products" -w '%{http_code}' "$B/?rest_route=/wc/v3/products&per_page=1&_fields=id")
-case "$code" in 2*) WOO=1 ;; esac
+# Only 2xx (on) and a 404 that says rest_no_route (off) are answers. Anything else (a 401 or 403 from a failed login, a 5xx)
+# is not "WooCommerce is off": it would silently drop the shop pages, so it stops the build.
+case "$code" in
+  2*) WOO=1 ;;
+  404) grep -q rest_no_route "$J.products" || { echo "profile-pages: STOP: the WooCommerce product route answered 404 without rest_no_route: not a site with WooCommerce off" >&2; exit 1; } ;;
+  *) echo "profile-pages: STOP: the WooCommerce product route answered $code: WooCommerce is neither on (2xx) nor off (404 rest_no_route); a failed login or a server error?" >&2; exit 1 ;;
+esac
 if [ "${WOO_ACTIVE:-0}" = 1 ] && [ "$WOO" = 0 ]; then
   echo "profile-pages: STOP: WOO_ACTIVE=1 but the WooCommerce product route answered $code (WooCommerce is not active?)" >&2; exit 1
 fi
