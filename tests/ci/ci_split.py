@@ -14,6 +14,12 @@ This checks the file the way no single job can check itself:
      the steps keep the baseline order. The key of a step is its name; an unnamed step is its uses
      (plus node-version or python-version) or its first run line.
   6. `|| true` appears once in ci.yml, as in the baseline.
+  7. The aggregator is one step; each part has an env var from `needs.<part>.result` and a line that
+     compares that var to `success` and sets `bad=1`; no step of the aggregator or a part has `if:` or
+     `continue-on-error`; a part has no `permissions` or `concurrency`; every part opens with the setup
+     steps; the workflow has no path filter and no `concurrency`; every job line parses (a trailing
+     comment on a job id is fine; anything else that hides a job is a failure).
+  8. The `coverage` checkout has `persist-credentials: false`.
 
   python3 -I tests/ci/ci_split.py              check the repo (exit 1 on a failure)
   python3 -I tests/ci/ci_split.py --list FILE JOB...   print the step keys of those jobs, in order
@@ -26,6 +32,14 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXEMPT = ("ci", "coverage")
 # The one step this change adds: it runs this check, so it is in a part but not in the baseline.
+# Every part opens with these steps, in this order (checkout, PHP, Node 22, the checksum-verified Terraform).
+SETUP = (
+    "uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+    "run: php -v",
+    "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=22]",
+    "Install Terraform 1.17.1 (checksum-verified)",
+)
+STEP_KEY = re.compile(r"^( {6}- | {8})(if|continue-on-error):", re.M)
 EXTRA = ("The ci split gate, every part behind the one ci check (#1844)",)
 
 
@@ -37,8 +51,13 @@ def unquote(v):
 
 
 def parse(text):
-    """{job id: {"fields": {name: value}, "steps": [key, ...], "lines": [...]}} in file order."""
+    return parse_full(text)[0]
+
+
+def parse_full(text):
+    """({job id: {"fields": {name: value}, "steps": [key, ...], "lines": [...]}} in file order, [job lines that did not parse])."""
     jobs = {}
+    bad = []
     in_jobs = False
     job = None
     field = None
@@ -52,9 +71,11 @@ def parse(text):
         if line and not line.startswith(" ") and not line.startswith("#"):
             in_jobs = False
             continue
-        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        m = re.match(r"^  ([\"']?)([A-Za-z0-9_-]+)\1:\s*(#.*)?$", line)
+        if not m and re.match(r"^  [^\s#]", line):
+            bad.append(line)
         if m:
-            job = jobs.setdefault(m.group(1), {"fields": {}, "steps": [], "lines": [], "needs": []})
+            job = jobs.setdefault(m.group(2), {"fields": {}, "steps": [], "lines": [], "needs": []})
             field = None
             step = None
             continue
@@ -99,7 +120,7 @@ def parse(text):
                 step["key"] += " [%s=%s]" % (m.group(1), unquote(m.group(2)))
     for j in jobs.values():
         j["steps"] = [s["key"] for s in j["steps"]]
-    return jobs
+    return jobs, bad
 
 
 def step_keys(text, names):
@@ -124,7 +145,14 @@ def other_job_names(text):
 def check(ci_text, others, baseline):
     """others: {file name: text} of the other workflow files. Returns a list of failures."""
     errs = []
-    jobs = parse(ci_text)
+    jobs, bad_lines = parse_full(ci_text)
+    for b in bad_lines:
+        errs.append("a job line does not parse as `  <id>:` and can hide a job: %r; write each job id alone on its line" % b)
+    head = ci_text.split("\njobs:", 1)[0]
+    if re.search(r"^\s+(paths|paths-ignore):", head, re.M):
+        errs.append("ci.yml has a path filter on a trigger: a skipped workflow leaves the required check missing; remove it")
+    if re.search(r"^concurrency:", head, re.M):
+        errs.append("ci.yml has a workflow-level concurrency: it can cancel the required check; remove it")
     if "ci" not in jobs:
         return ["no job with id ci"]
     agg = jobs["ci"]
@@ -146,14 +174,23 @@ def check(ci_text, others, baseline):
     body = "\n".join(agg["lines"])
     if "checkout" in body:
         errs.append("aggregator checks out the repo")
+    if len(agg["steps"]) != 1:
+        errs.append("the aggregator has %d steps, not 1; keep one step that compares every part result" % len(agg["steps"]))
+    if STEP_KEY.search(body):
+        errs.append("an aggregator step has `if:` or `continue-on-error:`; a step that can skip or fail open makes ci green; remove it")
     for p in parts:
-        if "needs.%s.result" % p not in body:
-            errs.append("aggregator never reads needs.%s.result" % p)
-    if "success" not in body:
-        errs.append("aggregator never compares a result to success")
+        mv = re.search(r"^      (\w+): \$\{\{ needs\.%s\.result \}\}\s*$" % re.escape(p), body, re.M)
+        if not mv:
+            errs.append("aggregator never reads needs.%s.result in an env var; add `      R_X: ${{ needs.%s.result }}`" % (p, p))
+            continue
+        cmp_re = r'^\s+if \[ "\$%s" != success \]; then [^\n]*bad=1; fi\s*$' % re.escape(mv.group(1))
+        if not re.search(cmp_re, body, re.M):
+            errs.append("aggregator does not compare $%s (needs.%s.result) to success and set bad=1; add the line back" % (mv.group(1), p))
+    if not re.search(r'^\s+\[ "\$bad" = 0 \] \|\| exit 1\s*$', body, re.M):
+        errs.append("aggregator never exits 1 when bad is set; add `[ \"$bad\" = 0 ] || exit 1` back")
     for p in parts:
         pf = jobs[p]["fields"]
-        for bad in ("if", "strategy", "continue-on-error", "needs"):
+        for bad in ("if", "strategy", "continue-on-error", "needs", "permissions", "concurrency"):
             if bad in pf:
                 errs.append("part %s has `%s:`" % (p, bad))
         if "timeout-minutes" not in pf:
@@ -162,8 +199,15 @@ def check(ci_text, others, baseline):
             errs.append("part %s has a name that can read as ci: %r" % (p, pf["name"]))
         if re.search(r"^\s+continue-on-error:", "\n".join(jobs[p]["lines"]), re.M):
             errs.append("part %s has a continue-on-error step" % p)
+        if STEP_KEY.search("\n".join(jobs[p]["lines"])):
+            errs.append("part %s has a step with `if:` or `continue-on-error:`; a skipped step is an unrun check; remove it" % p)
+        if tuple(jobs[p]["steps"][:len(SETUP)]) != SETUP:
+            errs.append("part %s does not open with the setup steps (checkout, php -v, Node 22, Terraform); restore them" % p)
         if "persist-credentials: false" not in "\n".join(jobs[p]["lines"]):
             errs.append("part %s checks out with persist credentials" % p)
+    cov = "\n".join(jobs["coverage"]["lines"]) if "coverage" in jobs else ""
+    if "persist-credentials: false" not in cov:
+        errs.append("the coverage job checks out with persist credentials; add `with: persist-credentials: false`")
     for fname, text in sorted(others.items()):
         for n in other_job_names(text):
             if n in EXEMPT:
@@ -188,9 +232,9 @@ def check(ci_text, others, baseline):
     if not set(EXTRA) <= union:
         errs.append("the gate step that runs this check is in no part")
     for k in sorted(set(base) - union):
-        errs.append("a step is in no part: %r" % k)
+        errs.append("a step is in no part: %r; if it was removed or renamed on purpose, change its line in tests/ci/ci-steps-baseline.txt in the same PR (the baseline edit is the reviewed act), else restore it in one part" % k)
     for k in sorted(union - set(base) - set(EXTRA)):
-        errs.append("a step is not in the baseline: %r" % k)
+        errs.append("a step is not in the baseline: %r; add it to tests/ci/ci-steps-baseline.txt in the same PR, and put the step in exactly one part" % k)
     return errs
 
 

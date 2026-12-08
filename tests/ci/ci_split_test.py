@@ -23,8 +23,8 @@ base = open(os.path.join(cs.ROOT, "tests", "ci", "ci-steps-baseline.txt"), encod
 others = cs.load_others()
 real = cs.check(ci, others, base)
 check("the real ci.yml has no failure %s" % real[:3], real == [])
-# 249 is the count of the unsplit job; each step added after the split raises it (1 so far: the precheck wiring test, #1845).
-check("the baseline has 249 keys of the unsplit job plus 1 added since", len([b for b in base if b]) == 249 + 1)
+keys = [b for b in base if b]
+check("the baseline is non-empty and has no duplicate key (its size is not pinned: a baseline edit is the reviewed act)", bool(keys) and len(set(keys)) == len(keys))
 
 
 def red(label, text=None, oth=None, bs=None, want=None):
@@ -57,5 +57,25 @@ red("a second workflow with a job ci", None, dict(others, **{"x.yml": "name: x\n
 red("a second workflow whose job is named coverage", None, dict(others, **{"x.yml": "name: x\njobs:\n  a:\n    name: coverage\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"}), want="defines a job named coverage")
 red("a step out of the baseline order", None, None, bs=base[:10] + [base[11], base[10]] + base[12:], want="out of the baseline order")
 red("a baseline key no part runs", None, None, bs=base + ["a step that no part runs"], want="a step is in no part")
+# ernst's planted defects (#1874)
+agg_cmp = re.search(r'          if \[ "\$R_CI_BOX" != success \][^\n]*\n', ci).group(0)
+red("the aggregator compare for one part deleted", ci.replace(agg_cmp, "", 1), want="does not compare $R_CI_BOX")
+red("the aggregator exit line deleted", ci.replace('          [ "$bad" = 0 ] || exit 1\n', "", 1), want="never exits 1")
+red("the aggregator reads a part only in a comment", ci.replace("      R_CI_BOX: ${{ needs.ci-box.result }}\n", "      # ${{ needs.ci-box.result }}\n", 1), want="never reads needs.ci-box.result")
+red("a step-level if on a part step", ci.replace("      - name: PHP syntax\n", "      - name: PHP syntax\n        if: false\n", 1), want="`if:` or `continue-on-error:`")
+red("a step-level if on the aggregator step", ci.replace("      - name: Every part succeeded\n", "      - name: Every part succeeded\n        if: false\n", 1), want="an aggregator step has")
+red("continue-on-error on the aggregator step", ci.replace("      - name: Every part succeeded\n", "      - name: Every part succeeded\n        continue-on-error: true\n", 1), want="an aggregator step has")
+red("a second aggregator step", ci.replace('          echo "every part succeeded"\n', '          echo "every part succeeded"\n      - run: echo extra\n', 1), want="steps, not 1")
+red("a job id with a trailing comment outside needs", ci.replace("  coverage:\n", "  ci-extra: # not in needs\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - run: true\n  coverage:\n", 1), want="ci.needs")
+red("a job in flow style that hides its body", ci.replace("  coverage:\n", "  ci-flow: {runs-on: ubuntu-latest}\n  coverage:\n", 1), want="does not parse")
+red("a part with permissions", ci.replace("  %s:\n" % parts[1], "  %s:\n    permissions: write-all\n" % parts[1], 1), want="has `permissions:`")
+red("a part with concurrency", ci.replace("  %s:\n" % parts[1], "  %s:\n    concurrency: {group: x, cancel-in-progress: true}\n" % parts[1], 1), want="has `concurrency:`")
+red("a path filter on a trigger", ci.replace("  pull_request:\n", "  pull_request:\n    paths: ['docs/**']\n", 1), want="path filter")
+red("a workflow-level concurrency", ci.replace("permissions:\n  contents: read\n", "concurrency:\n  group: x\n  cancel-in-progress: true\npermissions:\n  contents: read\n", 1), want="workflow-level concurrency")
+red("a part without its setup step", ci.replace("      - run: php -v\n", "", 1), want="setup steps")
+red("the coverage checkout persists credentials", ci.replace("      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: Install pcov", "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - name: Install pcov", 1), want="coverage job checks out")
+# the failure text says the fix
+red("a step added to a part says where the baseline is", ci.replace("      - name: PHP syntax\n", "      - name: PHP syntax\n        run: true\n      - name: A new step\n", 1), want="add it to tests/ci/ci-steps-baseline.txt in the same PR")
+red("a step dropped says the baseline edit is the reviewed act", ci.replace("      - name: PHP syntax\n        run: for f in spikes/b2-wordpress/php/*.php spikes/b2-wordpress/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="the baseline edit is the reviewed act")
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

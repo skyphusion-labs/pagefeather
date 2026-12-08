@@ -13,6 +13,9 @@ jobs:
   # ci is split into parallel parts (#1844). Each part repeats the setup its steps need (checkout, PHP, Node 22, the checksum-verified
   # Terraform, the SQLite driver, and npm ci where a step after it may import node_modules); every other step runs in exactly
   # one part, in its old order. The job `ci` below is the required check and fails unless every part succeeded.
+  # A NEW STEP goes in exactly one part, after that part's setup steps, and its key (its name) goes in tests/ci/ci-steps-baseline.txt
+  # in the SAME PR. Removing or renaming a step means editing its baseline line in that PR too: the baseline edit is the reviewed act.
+  # tests/ci/ci_split.py fails with the line to change. Do not edit the job `ci`, its `needs`, or add `if:` to a step.
   ci-doctor:
     # deploy/doctor --check (#1723), alone: about 10 min.
     runs-on: ubuntu-latest
@@ -1266,6 +1269,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Install pcov
         run: |
           # ubuntu-latest moved to 26.04, which has no php8.3-pcov. Install pcov for the
