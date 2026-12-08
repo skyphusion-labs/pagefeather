@@ -21,6 +21,7 @@ tfr shared init -input=false >/dev/null
 saas_down_guard || exit 2
 # #1976: settle a pre-#1889 state's un-indexed SaaS addresses (a -target destroy fails on them), then read the state's addresses. An
 # unreadable state stops here, before any site is removed, and is never read as "no SaaS route".
+shared_namespace_check || exit 2 # #1983 B1: before any removal
 shared_settle_moves || { echo "the shared state could not be settled or read: nothing was removed" >&2; exit 2; }
 STATE_ADDRS=$(shared_state_addrs) || { echo "the shared state could not be read: nothing was removed" >&2; exit 2; }
 KV_ID=$(tfr shared output -raw kv_namespace_id)

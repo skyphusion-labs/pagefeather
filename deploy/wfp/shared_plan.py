@@ -22,6 +22,8 @@
       hostnames reads as off; anything else is unexpected and refused as unconfirmed. Never an assumed on.
   shared_plan.py state-addrs < state.json   the output of `terraform show -json` (the state). Prints every managed resource address, one a
       line (data sources skipped), through the same reader as down-guard. Exit 1 when the state cannot be read (never an empty list, #1976).
+  shared_plan.py state-ns-names < state.json   the output of `terraform show -json` (the state). Prints the recorded `name` of every dispatch
+      namespace resource, one a line (none when the state holds none). Exit 1 when the state cannot be read or a namespace has no name (#1983 B1).
   shared_plan.py waf-count < outputs.json   the output of `terraform output -json`.
       Prints how many of the three WAF ruleset ids are set (0 to 3).
 """
@@ -272,6 +274,45 @@ def state_addrs(stream):
     return 0
 
 
+NS_TYPE = "cloudflare_workers_for_platforms_dispatch_namespace"
+
+
+def state_ns_names(stream):
+    """The recorded name of every dispatch namespace in a `terraform show -json` state, one a line. Exit 1 on anything unreadable, and on a
+    namespace whose name is not a non-empty string: never "no namespace" (#1983 B1)."""
+    names = []
+
+    def walk(module):
+        if not isinstance(module, dict):
+            raise ValueError("a module is not an object")
+        for r in module.get("resources") or []:
+            if not isinstance(r, dict):
+                raise ValueError("a resource is not an object")
+            if r.get("mode") == "managed" and r.get("type") == NS_TYPE:
+                v = r.get("values")
+                n = v.get("name") if isinstance(v, dict) else None
+                if not (isinstance(n, str) and n):
+                    raise ValueError("a dispatch namespace has no recorded name")
+                names.append(n)
+        for m in module.get("child_modules") or []:
+            walk(m)
+    try:
+        st = json.load(stream)
+        fv = st.get("format_version") if isinstance(st, dict) else None
+        if not (isinstance(fv, str) and fv.startswith("1.")):
+            raise ValueError("not a terraform show -json document of format 1.x")
+        vals = st.get("values")
+        if vals is not None and not isinstance(vals, dict):
+            raise ValueError("values is not an object")
+        walk(vals.get("root_module", {}) if vals is not None else {})
+    except (ValueError, AttributeError, TypeError) as e:
+        print("the shared state could not be read (%s)" % e, file=sys.stderr)
+        return 1
+    for n in names:
+        print(n)
+    return 0
+
+
 def waf_count(stream):
     try:
         out = json.load(stream)
@@ -291,6 +332,8 @@ if __name__ == "__main__":
         sys.exit(saas_check(sys.argv[2], sys.argv[3], sys.stdin))
     if len(sys.argv) == 2 and sys.argv[1] == "state-addrs":
         sys.exit(state_addrs(sys.stdin))
+    if len(sys.argv) == 2 and sys.argv[1] == "state-ns-names":
+        sys.exit(state_ns_names(sys.stdin))
     if len(sys.argv) == 2 and sys.argv[1] == "waf-count":
         n = waf_count(sys.stdin)
         if n is None:
