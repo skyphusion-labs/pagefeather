@@ -40,7 +40,7 @@ def ok(name, cond, detail=""):
 
 
 def zone_body(account=ACC, name=ZNAME, zid=Z, success=True):
-    return json.dumps({"success": success, "errors": [], "messages": [], "result": {"id": zid, "name": name, "account": {"id": account, "name": "x"}}}).encode()
+    return json.dumps({"success": success, "errors": [], "messages": [], "result": {"id": zid, "name": name, "account": {"id": account, "name": "x"}, "plan": {"legacy_id": "free"}}}).encode()
 
 
 class Stub(http.server.BaseHTTPRequestHandler):
