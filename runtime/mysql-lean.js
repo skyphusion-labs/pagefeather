@@ -114,6 +114,10 @@ export class LeanMysql {
 		this.reader = socket.readable.getReader();
 		this.inbuf = new Uint8Array(0);
 		this.closed = false;
+		// #1810: has the CURRENT query's packet been handed to writer.write()? false until the call is made; set to true BEFORE
+		// the call, so a write() that rejects still counts as handed over (the server may have got the bytes). The bridge reads
+		// it after a connection fault: false proves the server never saw the query.
+		this.querySent = false;
 	}
 
 	static async connect({ host, user, password, database, port }) {
@@ -148,14 +152,16 @@ export class LeanMysql {
 		}
 	}
 
-	async writePacket(seq, payload) {
+	async writePacket(seq, payload, beforeWrite) {
 		const header = new Uint8Array(4);
 		const len = payload.length;
 		header[0] = len & 0xff;
 		header[1] = (len >> 8) & 0xff;
 		header[2] = (len >> 16) & 0xff;
 		header[3] = seq & 0xff;
-		await this.writer.write(concat([header, payload]));
+		const packet = concat([header, payload]);
+		if (beforeWrite) beforeWrite();
+		await this.writer.write(packet);
 	}
 
 	async handshake(user, password, database) {
@@ -283,7 +289,8 @@ export class LeanMysql {
 	// Throws a MySQL error (with .errno) on an ERR packet.
 	async query(sql) {
 		// COM_QUERY = 0x03. Each command resets the sequence to 0.
-		await this.writePacket(0, concat([new Uint8Array([0x03]), te.encode(sql)]));
+		this.querySent = false;
+		await this.writePacket(0, concat([new Uint8Array([0x03]), te.encode(sql)]), () => { this.querySent = true; });
 		const first = (await this.readPacket()).payload;
 		const tag = first[0];
 		if (tag === 0xff) throw mysqlErr(first);
