@@ -26,17 +26,19 @@ need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }; list_sites() { :; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
 build_dosql() { :; }; log() { echo "== $*"; }
-tfr() { case "$2" in output) echo kv1 ;; state) printf '%s' "${FAKE_STATE:-}" ;; destroy) ev "destroy $*" ;; esac; }
+tfr() { case "$2" in output) echo kv1 ;; destroy) ev "destroy $*" ;; esac; }
+shared_state_addrs() { [ -z "${FAKE_STATE_FAIL:-}" ] || return 1; printf '%s' "${FAKE_STATE:-}"; }
+shared_settle_moves() { ev "settle"; [ -z "${FAKE_STATE_FAIL:-}" ]; }
 shared_apply() { shift; if [ $# -gt 0 ]; then ev "apply-stage1 $*"; else ev "apply-full-with-route"; fi; }
 subdomain() { echo sub; }; render_outbound() { :; }; render_shared_dispatcher() { :; }
 wrangler_deploy() { shift 2; ev "deploy $*"; }
-purge_budget_present() { echo yes; }; render_purge_budget() { :; }; api_code() { echo 200; }; api() { :; }
+purge_budget_present() { echo yes; }; render_purge_budget() { :; }; api_code() { case "$*" in *"/workers/scripts/wp-dispatch"*) if [ -n "${FAKE_DISP:-}" ]; then echo 200; else echo 404; fi ;; *) echo 200 ;; esac; }; api() { :; }
 render_dispatcher() { :; }; render_cacheprobe() { :; }; bindings_args() { :; }
 site_host() { echo "wp-$1.$2.workers.dev"; }
 gone() { ev "gone $1"; }; ns_gone() { :; }
 LIB
   printf 'engine_build_check() { :; }\n' > "$w/app/engine.sh"
-  printf '#!/bin/sh\n:\n' > "$w/site.sh"
+  printf '#!/bin/sh\necho "site $*" >> "%s/events"\n' "$w" > "$w/site.sh"
   printf '#!/bin/sh\necho "wr $*" >> "%s/events"\n' "$w" > "$w/root/deploy/wr"
   chmod +x "$w/site.sh" "$w/root/deploy/wr" "$w/up.sh" "$w/down.sh"
 }
@@ -49,7 +51,7 @@ runup() { # runup <dir> <VAR=value...>: EVENTS, RC
 rundown() {
   local w=$1; shift
   rm -f "$w/events"
-  OUT=$(env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="${TMPDIR:-/tmp}" CLOUDFLARE_API_TOKEN=test SITES= "$@" bash "$w/down.sh" 2>&1); RC=$?
+  OUT=$(env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="${TMPDIR:-/tmp}" CLOUDFLARE_API_TOKEN=test SITES="${SITES-}" "$@" bash "$w/down.sh" 2>&1); RC=$?
   EVENTS=$(cat "$w/events" 2>/dev/null || true)
 }
 line() { printf '%s\n' "$EVENTS" | grep -n -m1 -- "$1" | cut -d: -f1; } # first line number of an event, empty when absent
@@ -89,9 +91,28 @@ check_down() {
   ok "down with no SaaS route in the state and phase A: the dispatcher is not touched" "$([ "$(count wp-dispatch)" = 0 ] && [ "$(count 'target=')" = 0 ] && echo 1 || echo 0)"
 }
 
+NSKV=$'cloudflare_workers_for_platforms_dispatch_namespace.wfp\ncloudflare_workers_kv_namespace.sites\n'
+check_up_oldstate() { # #1976 B1: the namespace and the site map are already in the state (a rerun, or a pre-#1889 state): no -target stage
+  runup "$1" TF_VAR_saas_zone_id=0123456789abcdef0123456789abcdef FAKE_STATE="$NSKV"
+  ok "state holds the namespace and the site map: exit 0, NO stage 1 (a -target call fails on a pre-#1889 state) (rc $RC)" "$([ "$RC" = 0 ] && [ "$(count apply-stage1)" = 0 ] && echo 1 || echo 0)"
+  ok "state already holds them: the outbound Worker, wp-dispatch (once) and then the full apply, in that order" \
+     "$([ "$(before 'deploy --config outbound.toml' 'deploy --config wp-dispatch.toml')$(before 'deploy --config wp-dispatch.toml' apply-full-with-route)" = 11 ] && [ "$(count 'deploy --config wp-dispatch.toml')" = 1 ] && echo 1 || echo 0)"
+  runup "$1" TF_VAR_saas_zone_id=0123456789abcdef0123456789abcdef FAKE_STATE_FAIL=1
+  ok "an unreadable state: up exits 2 before any write (no apply, no deploy)" "$([ "$RC" = 2 ] && [ -z "$EVENTS" ] && echo 1 || echo 0)"
+}
+check_down_state() { # #1976 B1, N1, N2
+  rundown "$1" SITES=one FAKE_STATE=$'cloudflare_workers_route.saas_dispatch[0]\n'
+  ok "down: the moves are settled BEFORE the first site and before any destroy" "$([ "$(before settle 'site down one')$(before settle 'destroy')" = 11 ] && echo 1 || echo 0)"
+  rundown "$1" SITES=one FAKE_STATE_FAIL=1
+  ok "down, state unreadable (N1): exit 2 and NOTHING ran (no site, no delete, no destroy), not read as no route (rc $RC)" "$([ "$RC" = 2 ] && [ "$(count 'site down')" = 0 ] && [ "$(count destroy)" = 0 ] && [ "$(count 'wr delete')" = 0 ] && echo 1 || echo 0)"
+  rundown "$1" FAKE_STATE= FAKE_DISP=1
+  ok "down rerun after a partial down (N2: no route in the state, wp-dispatch still deployed, phase A): the Worker is deleted and read back gone" \
+     "$([ "$RC" = 0 ] && [ "$(before 'wr delete --name wp-dispatch' 'gone shared dispatcher wp-dispatch')" = 1 ] && [ "$(count 'destroy.*-target')" = 0 ] && echo 1 || echo 0)"
+}
+
 mkdir -p "$T/real"; setup "$T/real" "$HERE/../up.sh" "$HERE/../down.sh"
 echo "== the real up.sh and down.sh"
-check_up_saas "$T/real"; check_up_saas_b "$T/real"; check_up_plain "$T/real"; check_down "$T/real"
+check_up_saas "$T/real"; check_up_saas_b "$T/real"; check_up_plain "$T/real"; check_down "$T/real"; check_up_oldstate "$T/real"; check_down_state "$T/real"
 
 # ---- mutants: each edits a COPY and must make at least one of the same checks fail
 mutant() { # mutant <name> <file up|down> <python edit expression on s>
@@ -107,7 +128,7 @@ PY
   [ -f "$w/src.sh" ] || { echo "  FAIL mutant $name did not build"; fails=$((fails + 1)); return; }
   if [ "$which" = up ]; then setup "$w" "$w/src.sh" "$HERE/../down.sh"; else setup "$w" "$HERE/../up.sh" "$w/src.sh"; fi
   local f0=$fails
-  { check_up_saas "$w"; check_up_saas_b "$w"; check_up_plain "$w"; check_down "$w"; } > "$w/out.txt"
+  { check_up_saas "$w"; check_up_saas_b "$w"; check_up_plain "$w"; check_down "$w"; check_up_oldstate "$w"; check_down_state "$w"; } > "$w/out.txt"
   local nf=$((fails - f0)); fails=$f0 # the mutant's own failures are the EXPECTED result, not this test's
   if [ "$nf" -gt 0 ]; then echo "  ok   mutant $name: RED ($nf check(s) failed)"; else echo "  FAIL mutant $name: stayed GREEN"; fails=$((fails + 1)); fi
 }
@@ -121,9 +142,17 @@ mutant deployed-twice up 's.replace("[ \"$DISPATCHER_DONE\" != 1 ]", "true", 1)'
 # 4: the stage-1 targets widened: the route is made in stage 1 too (no -target at all)
 mutant stage-1-untargeted up 's.replace(" -target=cloudflare_workers_for_platforms_dispatch_namespace.wfp -target=cloudflare_workers_kv_namespace.sites", "", 1)'
 # 5: down never removes the dispatcher for the SaaS home
-mutant down-keeps-dispatcher down 's.replace("[ \"$SAAS_ROUTE\" = 1 ]; then\n  log \"shared dispatcher", "false; then\n  log \"shared dispatcher", 1)'
+mutant down-keeps-dispatcher down 's.replace("[ \"$SAAS_ROUTE\" = 1 ] || [ \"$DISP_CODE\" != 404 ]; then\n  log \"shared dispatcher", "false; then\n  log \"shared dispatcher", 1)'
 # 6: down skips the route-first destroy: the Worker goes while the route still points at it
 mutant down-route-not-first down 's.replace("-target=cloudflare_workers_route.saas_dispatch", "-target=cloudflare_dns_record.saas_fallback", 1)'
 
+# 7: stage 1 always runs (the d8e3fbfd behavior: it fails on a pre-#1889 state)
+mutant stage-1-always up 's.replace("kv_namespace.sites\x27; then", "kv_namespace.nope\x27; then", 1)'
+# 8: down does not settle the moves first
+mutant down-no-settle down 's.replace("shared_settle_moves || {", "true || {", 1)'
+# 9: an unreadable state reads as "no route" (N1)
+mutant down-state-fail-reads-none down 's.replace("STATE_ADDRS=$(shared_state_addrs) || { echo \"the shared state could not be read: nothing was removed\" >&2; exit 2; }", "STATE_ADDRS=$(shared_state_addrs) || STATE_ADDRS=", 1).replace("shared_settle_moves || {", "shared_settle_moves || true || {", 1)'
+# 10: a rerun after a partial down leaves the Worker behind (N2)
+mutant down-rerun-leaves-worker down 's.replace(" || [ \"$DISP_CODE\" != 404 ]; then\n  log", "; then\n  log", 1)'
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]

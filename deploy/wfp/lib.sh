@@ -1931,6 +1931,28 @@ saas_down_guard() {
   rm -rf "$d"
   [ "$rc" = 0 ] || return 2
 }
+# #1976: the managed resource addresses of the shared state, one a line. Returns 1 (and prints why) when the state cannot be read:
+# never "none", so an unreadable state can not read as "no SaaS route". A state with nothing in it prints nothing and returns 0.
+shared_state_addrs() {
+  local out
+  out=$(tfr shared show -json 2>/dev/null) || { echo "the shared state could not be read (terraform show -json failed)" >&2; return 1; }
+  printf '%s' "$out" | python3 -I "$WFP/shared_plan.py" state-addrs
+}
+# #1976: a state made before #1889 holds the five SaaS resources at un-indexed addresses (route, record, three rulesets), and the
+# moved blocks carry them to [0] on the next untargeted plan. A -target call on such a state fails ("Moved resource instances excluded
+# by targeting"). So down.sh settles the moves first with `terraform state mv`, the very move the moved blocks make: it changes the
+# state's addresses only, no API call and no infrastructure. Returns 2 when the state cannot be read.
+SAAS_OLD_ADDRS="cloudflare_workers_route.saas_dispatch cloudflare_dns_record.saas_fallback cloudflare_ruleset.waf_managed cloudflare_ruleset.waf_custom cloudflare_ruleset.waf_ratelimit"
+shared_settle_moves() {
+  local addrs a
+  addrs=$(shared_state_addrs) || return 2
+  for a in $SAAS_OLD_ADDRS; do
+    if printf '%s\n' "$addrs" | grep -qx "$a"; then
+      echo "  state: moving $a to $a[0] (made before #1889; the moved block does the same on the next apply)"
+      tfr shared state mv "$a" "$a[0]" >/dev/null || return 2
+    fi
+  done
+}
 # The last line of up.sh (C1): what edge security this deploy installed. Read from Terraform's outputs, never assumed.
 saas_summary() {
   local n

@@ -71,8 +71,16 @@ OUTBOUND_DONE=0
 # and the dispatcher, (3) the full apply, which makes the fallback record, the rulesets and last the route (#1907). Both applies go
 # through shared_apply, so the no-delete guard reads each plan. No SaaS zone: one apply, as before.
 if [ -n "${TF_VAR_saas_zone_id:-}" ]; then
-  log "shared, stage 1: namespace $NAMESPACE and the site map only (the dispatcher needs the site map id before the route)"
-  shared_apply "$NAMESPACE" -target=cloudflare_workers_for_platforms_dispatch_namespace.wfp -target=cloudflare_workers_kv_namespace.sites || exit $?
+  # Stage 1 is skipped when the state already holds the namespace and the site map (a rerun, or a state made before #1889 that holds the
+  # five SaaS resources at un-indexed addresses): a -target call on that state fails ("Moved resource instances excluded by targeting"),
+  # and the full apply below records the moves. A state that cannot be read stops the run here, before any write.
+  STATE_ADDRS=$(shared_state_addrs) || { echo "REFUSED: the shared state could not be read, so a SaaS run cannot tell a fresh state from a pre-#1889 one. Nothing was changed." >&2; exit 2; }
+  if printf '%s\n' "$STATE_ADDRS" | grep -qx 'cloudflare_workers_for_platforms_dispatch_namespace.wfp' && printf '%s\n' "$STATE_ADDRS" | grep -qx 'cloudflare_workers_kv_namespace.sites'; then
+    log "shared, stage 1 skipped: the namespace and the site map are already in the state (the full apply below records any moves)"
+  else
+    log "shared, stage 1: namespace $NAMESPACE and the site map only (the dispatcher needs the site map id before the route)"
+    shared_apply "$NAMESPACE" -target=cloudflare_workers_for_platforms_dispatch_namespace.wfp -target=cloudflare_workers_kv_namespace.sites || exit $?
+  fi
   KV_ID=$(tfr shared output -raw kv_namespace_id)
   deploy_outbound; OUTBOUND_DONE=1
   deploy_shared_dispatcher; DISPATCHER_DONE=1

@@ -1042,6 +1042,8 @@ jobs:
           bash deploy/wfp/tests/sites-none-test.sh
           # #1976: wp-dispatch is deployed before the SaaS route (once), down removes the route, then the Worker; six mutants red.
           bash deploy/wfp/tests/saas-dispatcher-order-test.sh
+          # #1976 (Ernst B1, N1): a pre-#1889 state (un-indexed SaaS addresses) with real terraform: stage 1 skipped, moves settled before down.
+          python3 -I deploy/wfp/tests/saas-oldstate-test.py
           bash deploy/wfp/tests/kind-a-auto-build-test.sh
           bash deploy/wfp/tests/conformance-early-test.sh
           bash deploy/wfp/tests/conformance-recorded-test.sh
