@@ -17,3 +17,6 @@ onboard.env
 # them ignored, so git add -A cannot stage them and build-id.sh does not read the clone as dirty.
 # Remove this line once no clone predates the move.
 /spikes/b2-wordpress/
+
+# deploy/wr's logs-off copy of a config for one upload (#1892); removed after it, ignored if a kill leaves it
+.wr-obs-off-*.json

@@ -7,17 +7,23 @@
                                                    script's observability OFF and read that back
                                                    (fail closed: never leave unredacted logs on)
     obs_settings.py show <namespace> <script>      print the script's observability settings
+    obs_settings.py prepare-deploy <outfile> <wrangler deploy argv...>
+                                                   deploy/wr runs this BEFORE the upload (#1892): when the
+                                                   config turns logs on, it writes a logs-OFF copy of the
+                                                   config next to it and the argv that uploads that copy
     obs_settings.py after-deploy <wrangler deploy argv...>
                                                    deploy/wr runs this after every successful
-                                                   `wrangler deploy` (#1410): when the deployed config
-                                                   turns logs on, redact-or-off for that script
+                                                   `wrangler deploy` (#1410): when the config turns logs on,
+                                                   ONE settings PATCH sets logs on, redact_query_string and
+                                                   the exports together, read back, else logs OFF (#1892);
+                                                   it also reads the LIVE settings after a logs-off upload
 A namespace of "-" means an ordinary Worker, not a dispatch-namespace script (approach A's
 wp-a-lean, deployed with `wrangler deploy --env a-paid-lean`, #394).
 
 OBSERVABILITY=1 (deploy/wfp/lib.sh) logs events only, but every event still carries the request's
 URL, and a store's query strings hold order keys and logins. The pinned wrangler (4.107) has no
-config key for it, so `site update` sets it through the script-settings API right after the upload,
-then reads it back. The token comes from CLOUDFLARE_API_TOKEN in the environment, never argv.
+config key for it, so the deploy uploads the config with the logs OFF (an upload with logs on resets the
+redaction, measured 2026-12-08), then sets logs and redaction in one script-settings PATCH and reads them back. The token comes from CLOUDFLARE_API_TOKEN in the environment, never argv.
 """
 import json
 import os
@@ -67,15 +73,42 @@ def show(ns, script):
     return read_obs(ns, script)[1]
 
 
-def redact(ns, script):
+def landed(after, desired):
+    """#1892: the read-back of an apply (desired is the config's observability): the logs are on, and the
+    logs table says what the config said. With no desired (a plain redact) only the redaction is judged."""
+    if desired is None:
+        return True
+    if after.get("enabled") is not True:
+        return False
+    for key in ("logs", "traces"):
+        dl = desired.get(key)
+        if isinstance(dl, dict) and "enabled" in dl and (after.get(key) or {}).get("enabled") is not dl["enabled"]:
+            return False
+    return True
+
+
+def redact(ns, script, desired=None):
+    """Redact the live logs (desired None), or APPLY desired (the config's observability, #1892): ONE PATCH
+    that sets the logs on, redact_query_string and the kept exports together, read back."""
     ok, obs = read_obs(ns, script)
     if not ok:
         print("obs settings: %s: its settings could not be read, so it is not known whether its logs are on: not redacted" % script, file=sys.stderr)
         return 1
-    if not obs or not obs.get("enabled"):
+    if desired is not None:
+        if obs and obs.get("enabled") and obs.get("redact_query_string") is not True:
+            print("obs settings: %s: its logs are already ON and unredacted after the upload (#1892): applying now" % script, file=sys.stderr)
+        # a traces-only config still needs the master switch on for the one PATCH to turn anything on
+        obs = dict(desired, redact_query_string=True, enabled=desired.get("enabled", True))
+        # Measured 2026-12-08 on 32ce15b8: turning the master switch on with only traces named turned the LOGS on too, with
+        # invocation_logs true (URL, client IP). So a config that does not turn logs on says logs OFF, explicitly.
+        if desired.get("enabled") is not True and (desired.get("logs") or {}).get("enabled") is not True:
+            obs["logs"] = dict(desired.get("logs") or {}, enabled=False, invocation_logs=False)
+        desired = obs
+    elif not obs or not obs.get("enabled"):
         print("obs settings: %s has no observability on; nothing to redact" % script)
         return 0
-    obs = dict(obs, redact_query_string=True)
+    else:
+        obs = dict(obs, redact_query_string=True)
     d = patch_obs(ns, script, obs)
     if not d.get("success"):
         print("obs settings: the PATCH of %s failed: %s" % (script, d.get("errors")), file=sys.stderr)
@@ -90,7 +123,7 @@ def redact(ns, script):
         after = show(ns, script) or {}
         got = after.get("redact_query_string")
         print("obs settings: %s read-back %d/%d: redact_query_string=%r" % (script, n, len(delays), got), file=sys.stderr)
-        if got is True:
+        if got is True and landed(after, desired):
             print("obs settings: %s query strings redacted in its logs (read back)" % script)
             return 0
     print("obs settings: %s reads back redact_query_string=%r after %d read-backs" % (script, got, len(delays)), file=sys.stderr)
@@ -184,52 +217,131 @@ OFF_READ_BACK = 1  # redact-or-off: the redaction failed and the logs read back 
 NOT_OFF = 2  # redact-or-off: the redaction failed AND the logs could not be read back off (#1859 review)
 
 
-def redact_or_off(ns, script):
+def redact_or_off(ns, script, desired=None):
     """Redact, or else turn the logs off (#394): a failed redaction never leaves query strings logged.
     0 redacted (or no logs on); 1 (OFF_READ_BACK) not redacted, logs read back OFF; 2 (NOT_OFF) not
     redacted and the logs could not be read back off: a person must turn them off."""
-    if redact(ns, script) == 0:
+    if redact(ns, script, desired) == 0:
         return 0
-    obs = dict(show(ns, script) or {}, enabled=False)
+    live = show(ns, script) or {}
+    # #1892 review 2: an explicit OFF, the master switch AND both sub-switches
+    obs = dict(live, enabled=False, logs=dict(live.get("logs") or {}, enabled=False), traces=dict(live.get("traces") or {}, enabled=False))
     patch_obs(ns, script, obs, keep_required=False)
     # Judge on the read-back alone (#1859 review): the PATCH may land while its exports check fails.
     ok, after = read_obs(ns, script)
-    if ok and isinstance(after, dict) and after.get("enabled") is False:
+    # Measured live: an OFF settings PATCH reads back as NO observability at all (null), which is off too.
+    if ok and (after is None or (isinstance(after, dict) and after.get("enabled") is False and all((after.get(k) or {}).get("enabled") is not True for k in ("logs", "traces")))):
         print("obs settings: %s: the redaction did not apply, so its observability is now OFF (read back)" % script, file=sys.stderr)
         return OFF_READ_BACK
     print("obs settings: %s: the redaction did not apply AND observability could not be turned off: turn it off by hand" % script, file=sys.stderr)
     return NOT_OFF
 
 
-def deploy_target(argv, cwd="."):
-    """From a `wrangler deploy` argv (the words after "deploy"): (namespace, script, logs_on), or None for a
-    --dry-run. The config is --config/-c, or wrangler.toml in the working directory; --env picks its
+# The wrangler 4.107.0 `deploy` flags (deploy --help) that take a value. Anything not listed here or in BOOL_FLAGS is
+# refused: a flag this cannot place could be changing which config or env wrangler selects (#1892 review).
+VALUE_FLAGS = {"--config": "config", "-c": "config", "--env": "env", "-e": "env", "--name": "name", "--dispatch-namespace": "ns",
+               "--cwd": "cwd", "--env-file": "envfile", "--profile": "x", "--tag": "x", "--message": "x", "--outdir": "x", "--outfile": "x",
+               "--compatibility-date": "x", "--compatibility-flags": "x", "--compatibility-flag": "x", "--assets": "x", "--var": "x",
+               "--define": "x", "--alias": "x", "--jsx-factory": "x", "--jsx-fragment": "x", "--tsconfig": "x", "--secrets-file": "x",
+               "--triggers": "x", "--schedule": "x", "--schedules": "x", "--routes": "x", "--route": "x", "--domains": "x", "--domain": "x",
+               "--metafile": "x", "--old-asset-ttl": "x", "--containers-rollout": "x"}
+BOOL_FLAGS = {"--dry-run", "--no-bundle", "--latest", "--minify", "--upload-source-maps", "--keep-vars", "--strict", "--logpush",
+              "--autoconfig", "--no-autoconfig", "--install-skills", "--no-minify", "--no-keep-vars", "--no-strict", "--no-logpush"}
+
+
+def refuse(why):
+    raise SystemExit("deploy/wr: %s, so this cannot prove which config and env wrangler will upload: nothing was uploaded (#1892). Pass --config <file>.toml (and --env <name>) and run from the config's directory." % why)
+
+
+def deploy_plan(argv, cwd="."):
+    """From a `wrangler deploy` argv (the words after "deploy"): a dict (ns, script, on, obs, path, cfg, env), or
+    None for a --dry-run. The config is --config/-c, or wrangler.toml in the working directory; --env picks its
     [env.<name>] table (its name, else "<name>-<env>"; its observability, else the top level, which
-    wrangler inherits); --name and --dispatch-namespace override. Logs are on when [observability]
-    enabled = true, or [observability.logs] enabled = true. TOML only: a JSON config is refused, since
-    this cannot tell if it turns the logs on."""
+    wrangler inherits); --name and --dispatch-namespace override. Logs (or traces) are on when [observability]
+    enabled = true, or [observability.logs] / [observability.traces] enabled = true. TOML only: a JSON config is refused, since
+    this cannot tell if it turns the logs on. obs is the selected observability table as the TOML has it.
+    FAIL CLOSED (#1892 review): every invocation whose config or env selection this cannot prove is REFUSED
+    (SystemExit, before any upload): --cwd, a positional script path, a flag it does not know, CLOUDFLARE_ENV
+    that --env does not match, no --config with no wrangler.toml beside (wrangler would search the parent
+    directories), a wrangler.json/jsonc beside the wrangler.toml (wrangler prefers them), a .wrangler/deploy/config.json
+    redirect."""
     import tomllib
-    opts, i = {}, 0
-    keys = {"--config": "config", "-c": "config", "--env": "env", "-e": "env", "--name": "name", "--dispatch-namespace": "ns"}
+    # #1892 review 2: dry-run (and --help) is decided HERE, on argv WORDS: only the exact word. --version and -v are NOT
+    # dry: the pinned wrangler 4.107.0 still tries a real upload with them, so they are refused as unknown flags.
+    # A value of A value of
+    # another flag (--message "--dry-run"), `--dry-run false` and `--dry-run=false` are refused, never read as a dry run.
+    opts, i, dry, envfiles = {}, 0, False, []
     while i < len(argv):
         a = argv[i]
-        if a == "--dry-run":
-            return None
-        k, _, v = a.partition("=")
-        if k in keys and v:
-            opts[keys[k]] = v
-        elif a in keys and i + 1 < len(argv):
-            opts[keys[a]] = argv[i + 1]; i += 1
+        k, eq, v = a.partition("=")
+        if a.startswith("-") and k in VALUE_FLAGS:
+            if eq:
+                val = v
+            elif i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                val = argv[i + 1]; i += 1
+            elif k == "--metafile":
+                val = ""
+            else:
+                refuse("the flag %s has no value it can place (the next word is a flag)" % k)
+            if VALUE_FLAGS[k] == "envfile":
+                envfiles.append(val)
+            elif VALUE_FLAGS[k] != "x":
+                opts[VALUE_FLAGS[k]] = val
+        elif a in ("--dry-run", "--help", "-h"):
+            dry = True
+        elif a in BOOL_FLAGS:
+            pass
+        elif a.startswith("-"):
+            refuse("the flag %s is not one it knows" % a)
+        else:
+            refuse("the word %r is a positional script path or a value it cannot place" % a)
         i += 1
-    conf = opts.get("config") or "wrangler.toml"
-    path = conf if os.path.isabs(conf) else os.path.join(cwd, conf)
-    if not os.path.exists(path):
-        if opts.get("config"):
-            raise SystemExit("deploy/wr: the config %s does not exist after a successful deploy" % conf)
+    if dry:
+        return None
+    if "cwd" in opts:
+        refuse("--cwd changes where wrangler looks")
+    ce = os.environ.get("CLOUDFLARE_ENV")
+    if ce and opts.get("env") != ce:
+        refuse("CLOUDFLARE_ENV=%s selects an env that --env does not name" % ce)
+    # wrangler loads .env, .env.local (and .env.<env>, .env.<env>.local), or exactly the --env-file files, from the
+    # working directory into process.env BEFORE it picks the env (wrangler-dist cli.js getDefaultEnvFiles), and --env,
+    # when given, wins over CLOUDFLARE_ENV (cli.js: "via the --env/-e CLI argument", else the variable). Dotenv parsing
+    # has quirks a reader here cannot match (a BOM, U+2028 before the name), so these files are NOT parsed: with no
+    # --env, refuse when the raw bytes CLOUDFLARE_ENV appear anywhere in any file wrangler would load (#1892 review 3).
+    if not opts.get("env"):
+        files = list(envfiles)
+        if not files:
+            files = [".env", ".env.local"]
+        for ef in files:
+            efp = ef if os.path.isabs(ef) else os.path.join(cwd, ef)
+            if not os.path.exists(efp):
+                continue
+            try:
+                with open(efp, "rb") as f:
+                    raw = f.read()
+            except OSError:
+                refuse("the env file %s cannot be read" % ef)
+            if b"CLOUDFLARE_ENV" in raw:
+                refuse("the env file %s mentions CLOUDFLARE_ENV and no --env is given" % ef)
+    if opts.get("config"):
+        conf = opts["config"]
+    else:
+        conf = "wrangler.toml"
         for alt in ("wrangler.json", "wrangler.jsonc"):
             if os.path.exists(os.path.join(cwd, alt)):
-                raise SystemExit("deploy/wr: %s is not TOML, so this cannot tell whether it turns Workers Logs on; use a .toml config (#1410)" % alt)
-        return (opts.get("ns", "-"), opts.get("name", ""), False)
+                refuse("%s sits beside the working directory and wrangler prefers it to wrangler.toml" % alt)
+        if not os.path.exists(os.path.join(cwd, conf)):
+            refuse("there is no wrangler.toml in the working directory and no --config")
+        d = os.path.abspath(cwd)
+        while True:
+            if os.path.exists(os.path.join(d, ".wrangler", "deploy", "config.json")):
+                refuse("a .wrangler/deploy/config.json redirect exists at %s" % d)
+            if os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+    path = conf if os.path.isabs(conf) else os.path.join(cwd, conf)
+    if not os.path.exists(path):
+        raise SystemExit("deploy/wr: the config %s does not exist" % conf)
     if not path.endswith(".toml"):
         raise SystemExit("deploy/wr: %s is not TOML, so this cannot tell whether it turns Workers Logs on; use a .toml config (#1410)" % conf)
     with open(path, "rb") as f:
@@ -240,28 +352,98 @@ def deploy_target(argv, cwd="."):
         name = e.get("name") or "%s-%s" % (name, opts["env"])
         obs = e.get("observability", obs)
     obs = obs or {}
-    on = obs.get("enabled") is True or (obs.get("logs") or {}).get("enabled") is True
-    return (opts.get("ns", "-"), opts.get("name") or name, on)
+    on = obs.get("enabled") is True or (obs.get("logs") or {}).get("enabled") is True or (obs.get("traces") or {}).get("enabled") is True
+    return {"ns": opts.get("ns", "-"), "script": opts.get("name") or name, "on": on, "obs": obs, "path": path, "cfg": cfg, "env": opts.get("env")}
+
+
+def deploy_target(argv, cwd="."):
+    """(namespace, script, logs_on) of a `wrangler deploy` argv, or None for a --dry-run (deploy_plan)."""
+    p = deploy_plan(argv, cwd)
+    return None if p is None else (p["ns"], p["script"], p["on"])
+
+
+def have_creds():
+    return bool(os.environ.get("CLOUDFLARE_API_TOKEN") and (os.environ.get("ACCOUNT_ID") or os.environ.get("CLOUDFLARE_ACCOUNT_ID") or os.environ.get("WFP_API")))
+
+
+def logs_off_config(cfg):
+    """The same config with Workers Logs OFF at the top level and in every [env.*] table that sets its own
+    observability (the others inherit the top level). #1892: this is what is UPLOADED; the logs go on in one
+    settings PATCH after it, together with the redaction."""
+    out = json.loads(json.dumps(cfg, default=str))
+    out["observability"] = {"enabled": False}
+    for e in (out.get("env") or {}).values():
+        if isinstance(e, dict) and "observability" in e:
+            e["observability"] = {"enabled": False}
+    return out
+
+
+def prepare_deploy(argv, cwd="."):
+    """(new argv, temp config path or None). #1892: a deploy whose config turns Workers Logs on uploads a
+    logs-OFF copy of that config (a JSON file next to it, so every relative path still resolves), and
+    after_deploy then turns the logs on with the redaction in ONE PATCH. Uploading with logs on left the new
+    version serving with logs on and query strings unredacted until the PATCH (measured 2026-12-08 on
+    32ce15b8: every upload with logs on resets redact_query_string to false, and the pinned wrangler has no
+    key for it). Needs the API credentials up front: without them the logs could never be turned on."""
+    p = deploy_plan(argv, cwd)
+    if p is None or not p["on"] or p["path"] is None:
+        return list(argv), None
+    if not p["script"]:
+        raise SystemExit("deploy/wr: the config turns Workers Logs on but names no script, so this cannot re-apply the query-string redaction after the upload: nothing was uploaded")
+    if not have_creds():
+        raise SystemExit("deploy/wr: %s turns Workers Logs on, and this cannot re-apply their query-string redaction (#1410) without CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID: nothing was uploaded; set them and deploy again" % p["script"])
+    tmp = os.path.join(os.path.dirname(os.path.abspath(p["path"])), ".wr-obs-off-%d.json" % os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(logs_off_config(p["cfg"]), f)
+    out, i, swapped = [], 0, False
+    while i < len(argv):
+        a = argv[i]
+        k, eq, v = a.partition("=")
+        if a in ("--config", "-c") and i + 1 < len(argv):
+            out += [a, tmp]; i += 2; swapped = True; continue
+        if k in ("--config", "-c") and eq:
+            out.append("%s=%s" % (k, tmp)); swapped = True
+        else:
+            out.append(a)
+        i += 1
+    if not swapped:
+        out += ["--config", tmp]
+    return out, tmp
 
 
 def after_deploy(argv):
-    t = deploy_target(argv, os.getcwd())
-    if t is None:
+    p = deploy_plan(argv, os.getcwd())
+    if p is None:
         return 0
-    ns, script, on = t
-    if not on:
-        return 0
+    ns, script, on = p["ns"], p["script"], p["on"]
     if not script:
-        print("deploy/wr: the deployed config turns Workers Logs on but names no script, so it cannot re-apply the query-string redaction: run obs_settings.py redact-or-off by hand NOW", file=sys.stderr)
-        return 3
-    if not os.environ.get("CLOUDFLARE_API_TOKEN") or not (os.environ.get("ACCOUNT_ID") or os.environ.get("CLOUDFLARE_ACCOUNT_ID") or os.environ.get("WFP_API")):
-        print("deploy/wr: %s is DEPLOYED with Workers Logs on, and a deploy resets their query-string redaction to false (#1410). This cannot re-apply it without CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID: set them and run obs_settings.py redact-or-off %s %s NOW" % (script, ns, script), file=sys.stderr)
-        return 3
-    rc = redact_or_off(ns, script)
+        if on:
+            print("deploy/wr: the deployed config turns Workers Logs on but names no script, so it cannot turn them on with the query-string redaction: run obs_settings.py by hand", file=sys.stderr)
+            return 3
+        return 0
+    if not have_creds():
+        if on:
+            print("deploy/wr: %s is DEPLOYED with Workers Logs OFF: turning them on needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to set the query-string redaction in the same step (#1892). Set them and deploy again." % script, file=sys.stderr)
+            return 3
+        return 0
+    if not on:
+        # #1892: read the LIVE settings after every upload, not the TOML. A logs-off upload leaves the logs off
+        # (measured: an upload with no observability block, or enabled = false, reads back no observability), so
+        # logs found ON and unredacted here were not turned on by this deploy: redact them, or turn them off.
+        ok, live = read_obs(ns, script)
+        if ok and isinstance(live, dict) and live.get("enabled") and live.get("redact_query_string") is not True:
+            print("deploy/wr: %s serves with Workers Logs ON and the query string NOT redacted after a deploy that turns them off: fixing it now" % script, file=sys.stderr)
+            rc = redact_or_off(ns, script)
+            return 0 if rc == 0 else 3
+        if not ok:
+            print("deploy/wr: %s: its Workers Logs settings could not be read after the deploy (#1892); not proven off" % script, file=sys.stderr)
+        return 0
+    rc = redact_or_off(ns, script, dict(p["obs"]))
     if rc == 0:
         return 0
     if rc == OFF_READ_BACK:
-        print("deploy/wr: %s is DEPLOYED, but its query-string redaction did not read back, so its logs are OFF (obs_settings.py redact-or-off, #1410). Deploy again to retry." % script, file=sys.stderr)
+        print("deploy/wr: %s is DEPLOYED, but its logs, query-string redaction and exports did not all read back, so its logs are OFF (obs_settings.py redact-or-off, #1410, #1892). Deploy again to retry." % script, file=sys.stderr)
     else:
         print("deploy/wr: %s is DEPLOYED with its query-string redaction NOT applied, and its logs could NOT be turned off: turn its Workers Logs off by hand NOW (obs_settings.py redact-or-off, #1410)" % script, file=sys.stderr)
     return 3
@@ -270,6 +452,12 @@ def after_deploy(argv):
 def main(argv):
     if len(argv) >= 2 and argv[1] == "after-deploy":
         return after_deploy(argv[2:])
+    if len(argv) >= 3 and argv[1] == "prepare-deploy":
+        new, tmp = prepare_deploy(argv[3:], os.getcwd())
+        mode = "DRY" if deploy_plan(argv[3:], os.getcwd()) is None else "REAL"  # decided on argv words, never a substring
+        with open(argv[2], "wb") as f:
+            f.write(b"\0".join(w.encode() for w in [mode, tmp or ""] + new) + b"\0")
+        return 0
     if len(argv) != 4 or argv[1] not in ("redact", "redact-or-off", "show"):
         sys.exit(__doc__)
     if argv[1] == "show":
