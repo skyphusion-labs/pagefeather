@@ -25,10 +25,10 @@ Every claim carries a label: **measured** (we deployed it and ran a test in `tes
 | **A2** (A on PlanetScale) | not tried | **measured: yes.** WooCommerce 12 of 12; about 16 ms a query; one Cloudflare bill. Set `HYPERDRIVE_SQL_MODE` and turn the Hyperdrive query cache off. | [approach-a2.md](../approach-a2.md) |
 | **B** (D1 or Durable Object) | **measured: yes on b-dosql** (PHP in a Durable Object): the installer, the pages, the login, the dashboard and the editor, on both engines ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)). The D1 variant, with PHP in the Worker, is only partial (its CPU limit). | **measured: yes.** Every page renders, the installer runs, 18 of 18 plugins. Media library on R2 works (turn R2 on in the dashboard first). | [approach-b.md](../approach-b.md) |
 | **B with WooCommerce** | **a light storefront only.** Shop, cart and checkout work on b-dosql ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)); editing the store does not fit Free's memory limit, so use Workers Paid. | **measured: yes, a light storefront only.** b-dosql (SQLite in a Durable Object) runs WooCommerce including checkout under the 128 MiB cap. Under load the isolate can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A real store uses approach A. Prefer b-dosql over plain D1, whose checkout exceeds the memory limit. | [results.md](../results.md) |
-| **C1** (Container, SQLite, Litestream to R2) | **no** (Containers are Paid only) | **retired (#214).** It worked (12 of 12 store tests, 18 of 18 plugins), but b-dosql replaced the container store path, including the earlier in-container checkout (B+C), [approach-c-checkout.md](../approach-c-checkout.md). | [approach-c1.md](../approach-c1.md) |
+| **C1** (Container, SQLite, Litestream to R2) | **no** (Containers are Paid only) | **retired (#214); the checkout Container code is deleted (#1812).** It worked (12 of 12 store tests, 18 of 18 plugins), but b-dosql replaced the container store path, including the earlier in-container checkout (B+C), [approach-c-checkout.md](../approach-c-checkout.md). | [approach-c1.md](../approach-c1.md) |
 | **C / D** | **no** / **docs** | **docs** | Containers are Paid-only with ephemeral disk; D needs one of A, B or C behind it. |
 
-**Which to choose for a store:** **b-dosql** for a light storefront with no outside database ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). **Approach A** (external MySQL) for a real store with concurrent traffic. The container store path is retired (#214).
+**Which to choose for a store:** **b-dosql** for a light storefront with no outside database ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). **Approach A** (external MySQL) for a real store with concurrent traffic. The container store path is retired (#214) and its checkout code is deleted (#1812).
 
 ## Conformance status (sprint sb1120, #759)
 
@@ -103,4 +103,4 @@ Put a deploy script and a test in `tests/<id>/`. Deploy to an account on the pla
 ## History
 
 - [Approach C1](../approach-c1.md). WooCommerce in a Container, with SQLite on disk and Litestream to R2. Retired (#214).
-- [Checkout in a Container](../approach-c-checkout.md). Checkout in a Container. Retired (#214).
+- [Checkout in a Container](../approach-c-checkout.md). Checkout in a Container. Retired (#214); the `WooCheckout` class and its routes are deleted (#1812).
