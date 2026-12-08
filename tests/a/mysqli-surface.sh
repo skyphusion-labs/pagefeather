@@ -7,12 +7,12 @@
 set -u
 cd "$(dirname "$0")/../../runtime" || exit 9
 # The pinned Wrangler (deploy/wr, #371), never a global one.
-WR=${WR:-$(cd ../.. && pwd)/deploy/wr}
+WR=${WR:-$(cd .. && pwd)/deploy/wr}
 P=${1:-8801}
 OUT=$(mktemp -d)
 pkill -u "$(id -un)" -f "wrangler dev --port $P"; sleep 1
 WOO=0 ./build.sh > "$OUT/build.log" 2>&1 || { echo "build failed: $OUT/build.log"; exit 1; }
-cp ../../tests/a/mysqli-surface-route.php build/wordpress/wp-content/mu-plugins/zz-mysqli-surface.php
+cp ../tests/a/mysqli-surface-route.php build/wordpress/wp-content/mu-plugins/zz-mysqli-surface.php
 cp php/hyperdrive-mysqli.php build/wordpress/wp-content/hyperdrive-mysqli.php
 (cd build && zip -qr -9 site.zip wordpress)
 ("$WR" dev --port "$P" --log-level warn > "$OUT/dev.log" 2>&1 &)

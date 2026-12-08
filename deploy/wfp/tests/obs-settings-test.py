@@ -78,7 +78,7 @@ check("redact-or-off: a good redaction exits 0 and leaves the logs on", r.return
 # The deploy wrapper (#394): the upload, then redact-or-off, in one script under set -e.
 w = open(os.path.join(HERE, "..", "..", "..", "runtime", "deploy-a-lean.sh")).read()
 check("deploy-a-lean.sh runs under set -euo pipefail", "set -euo pipefail" in w)
-i_dep = w.find('../../deploy/wr deploy --env a-paid-lean "$@"'); i_red = w.find("obs_settings.py redact-or-off - wp-a-lean")
+i_dep = w.find('../deploy/wr deploy --env a-paid-lean "$@"'); i_red = w.find("obs_settings.py redact-or-off - wp-a-lean")
 check("  it deploys, then redact-or-off (in that order)", 0 <= i_dep < i_red)
 print("%d failing check(s)" % fails)
 sys.exit(1 if fails else 0)
