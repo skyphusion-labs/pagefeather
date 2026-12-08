@@ -80,9 +80,10 @@ def landed(after, desired):
         return True
     if after.get("enabled") is not True:
         return False
-    dl = desired.get("logs")
-    if isinstance(dl, dict) and "enabled" in dl:
-        return (after.get("logs") or {}).get("enabled") is dl["enabled"]
+    for key in ("logs", "traces"):
+        dl = desired.get(key)
+        if isinstance(dl, dict) and "enabled" in dl and (after.get(key) or {}).get("enabled") is not dl["enabled"]:
+            return False
     return True
 
 
@@ -96,7 +97,9 @@ def redact(ns, script, desired=None):
     if desired is not None:
         if obs and obs.get("enabled") and obs.get("redact_query_string") is not True:
             print("obs settings: %s: its logs are already ON and unredacted after the upload (#1892): applying now" % script, file=sys.stderr)
-        obs = dict(desired, redact_query_string=True)
+        # a traces-only config still needs the master switch on for the one PATCH to turn anything on
+        obs = dict(desired, redact_query_string=True, enabled=desired.get("enabled", True))
+        desired = obs
     elif not obs or not obs.get("enabled"):
         print("obs settings: %s has no observability on; nothing to redact" % script)
         return 0
@@ -227,36 +230,81 @@ def redact_or_off(ns, script, desired=None):
     return NOT_OFF
 
 
+# The wrangler 4.107.0 `deploy` flags (deploy --help) that take a value. Anything not listed here or in BOOL_FLAGS is
+# refused: a flag this cannot place could be changing which config or env wrangler selects (#1892 review).
+VALUE_FLAGS = {"--config": "config", "-c": "config", "--env": "env", "-e": "env", "--name": "name", "--dispatch-namespace": "ns",
+               "--cwd": "cwd", "--env-file": "x", "--profile": "x", "--tag": "x", "--message": "x", "--outdir": "x", "--outfile": "x",
+               "--compatibility-date": "x", "--compatibility-flags": "x", "--compatibility-flag": "x", "--assets": "x", "--var": "x",
+               "--define": "x", "--alias": "x", "--jsx-factory": "x", "--jsx-fragment": "x", "--tsconfig": "x", "--secrets-file": "x",
+               "--triggers": "x", "--schedule": "x", "--schedules": "x", "--routes": "x", "--route": "x", "--domains": "x", "--domain": "x",
+               "--metafile": "x", "--old-asset-ttl": "x", "--containers-rollout": "x"}
+BOOL_FLAGS = {"--dry-run", "--no-bundle", "--latest", "--minify", "--upload-source-maps", "--keep-vars", "--strict", "--logpush",
+              "--autoconfig", "--no-autoconfig", "--install-skills", "--no-minify", "--no-keep-vars", "--no-strict", "--no-logpush"}
+
+
+def refuse(why):
+    raise SystemExit("deploy/wr: %s, so this cannot prove which config and env wrangler will upload: nothing was uploaded (#1892). Pass --config <file>.toml (and --env <name>) and run from the config's directory." % why)
+
+
 def deploy_plan(argv, cwd="."):
     """From a `wrangler deploy` argv (the words after "deploy"): a dict (ns, script, on, obs, path, cfg, env), or
     None for a --dry-run. The config is --config/-c, or wrangler.toml in the working directory; --env picks its
     [env.<name>] table (its name, else "<name>-<env>"; its observability, else the top level, which
-    wrangler inherits); --name and --dispatch-namespace override. Logs are on when [observability]
-    enabled = true, or [observability.logs] enabled = true. TOML only: a JSON config is refused, since
-    this cannot tell if it turns the logs on. obs is the selected observability table as the TOML has it."""
+    wrangler inherits); --name and --dispatch-namespace override. Logs (or traces) are on when [observability]
+    enabled = true, or [observability.logs] / [observability.traces] enabled = true. TOML only: a JSON config is refused, since
+    this cannot tell if it turns the logs on. obs is the selected observability table as the TOML has it.
+    FAIL CLOSED (#1892 review): every invocation whose config or env selection this cannot prove is REFUSED
+    (SystemExit, before any upload): --cwd, a positional script path, a flag it does not know, CLOUDFLARE_ENV
+    that --env does not match, no --config with no wrangler.toml beside (wrangler would search the parent
+    directories), a wrangler.json/jsonc beside the wrangler.toml (wrangler prefers them), a .wrangler/deploy/config.json
+    redirect."""
     import tomllib
+    if "--dry-run" in argv:
+        return None
     opts, i = {}, 0
-    keys = {"--config": "config", "-c": "config", "--env": "env", "-e": "env", "--name": "name", "--dispatch-namespace": "ns"}
     while i < len(argv):
         a = argv[i]
-        if a == "--dry-run":
-            return None
-        k, _, v = a.partition("=")
-        if k in keys and v:
-            opts[keys[k]] = v
-        elif a in keys and i + 1 < len(argv):
-            opts[keys[a]] = argv[i + 1]; i += 1
+        k, eq, v = a.partition("=")
+        if a.startswith("-") and k in VALUE_FLAGS:
+            if eq:
+                val = v
+            elif i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                val = argv[i + 1]; i += 1
+            else:
+                val = ""
+            if VALUE_FLAGS[k] != "x":
+                opts[VALUE_FLAGS[k]] = val
+        elif a in BOOL_FLAGS:
+            pass
+        elif a.startswith("-"):
+            refuse("the flag %s is not one it knows" % a)
+        else:
+            refuse("the word %r is a positional script path or a value it cannot place" % a)
         i += 1
-    conf = opts.get("config") or "wrangler.toml"
-    path = conf if os.path.isabs(conf) else os.path.join(cwd, conf)
-    none = {"ns": opts.get("ns", "-"), "script": opts.get("name", ""), "on": False, "obs": {}, "path": None, "cfg": None, "env": opts.get("env")}
-    if not os.path.exists(path):
-        if opts.get("config"):
-            raise SystemExit("deploy/wr: the config %s does not exist" % conf)
+    if "cwd" in opts:
+        refuse("--cwd changes where wrangler looks")
+    ce = os.environ.get("CLOUDFLARE_ENV")
+    if ce and opts.get("env") != ce:
+        refuse("CLOUDFLARE_ENV=%s selects an env that --env does not name" % ce)
+    if opts.get("config"):
+        conf = opts["config"]
+    else:
+        conf = "wrangler.toml"
         for alt in ("wrangler.json", "wrangler.jsonc"):
             if os.path.exists(os.path.join(cwd, alt)):
-                raise SystemExit("deploy/wr: %s is not TOML, so this cannot tell whether it turns Workers Logs on; use a .toml config (#1410)" % alt)
-        return none
+                refuse("%s sits beside the working directory and wrangler prefers it to wrangler.toml" % alt)
+        if not os.path.exists(os.path.join(cwd, conf)):
+            refuse("there is no wrangler.toml in the working directory and no --config")
+        d = os.path.abspath(cwd)
+        while True:
+            if os.path.exists(os.path.join(d, ".wrangler", "deploy", "config.json")):
+                refuse("a .wrangler/deploy/config.json redirect exists at %s" % d)
+            if os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+    path = conf if os.path.isabs(conf) else os.path.join(cwd, conf)
+    if not os.path.exists(path):
+        raise SystemExit("deploy/wr: the config %s does not exist" % conf)
     if not path.endswith(".toml"):
         raise SystemExit("deploy/wr: %s is not TOML, so this cannot tell whether it turns Workers Logs on; use a .toml config (#1410)" % conf)
     with open(path, "rb") as f:
@@ -267,7 +315,7 @@ def deploy_plan(argv, cwd="."):
         name = e.get("name") or "%s-%s" % (name, opts["env"])
         obs = e.get("observability", obs)
     obs = obs or {}
-    on = obs.get("enabled") is True or (obs.get("logs") or {}).get("enabled") is True
+    on = obs.get("enabled") is True or (obs.get("logs") or {}).get("enabled") is True or (obs.get("traces") or {}).get("enabled") is True
     return {"ns": opts.get("ns", "-"), "script": opts.get("name") or name, "on": on, "obs": obs, "path": path, "cfg": cfg, "env": opts.get("env")}
 
 

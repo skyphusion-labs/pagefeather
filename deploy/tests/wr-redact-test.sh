@@ -32,15 +32,28 @@ if os.environ.get("STUB_FAIL") == "1":
     print("stub: deploy failed", file=sys.stderr); sys.exit(7)
 if not a or a[0] != "deploy" or "--dry-run" in a:
     sys.exit(0)
+# Independent of obs_settings.py's parser (#1892 review): this resolves the config and env the way wrangler 4.107.0 does:
+# --cwd, the nearest wrangler.json, wrangler.jsonc or wrangler.toml walking UP from there, --env else CLOUDFLARE_ENV.
 o = {}
 i = 1
-keys = {"--config": "config", "-c": "config", "--env": "env", "-e": "env", "--name": "name", "--dispatch-namespace": "ns"}
+vals = {"--config": "config", "-c": "config", "--env": "env", "-e": "env", "--name": "name", "--dispatch-namespace": "ns", "--cwd": "cwd", "--outdir": "x", "--secrets-file": "x"}
 while i < len(a):
     k, _, v = a[i].partition("=")
-    if k in keys and v: o[keys[k]] = v
-    elif a[i] in keys and i + 1 < len(a): o[keys[a[i]]] = a[i + 1]; i += 1
+    if k in vals and v: o[vals[k]] = v
+    elif a[i] in vals and i + 1 < len(a): o[vals[a[i]]] = a[i + 1]; i += 1
     i += 1
-path = o.get("config") or "wrangler.toml"
+start = os.path.abspath(o.get("cwd") or os.getcwd())
+if o.get("config"):
+    path = o["config"] if os.path.isabs(o["config"]) else os.path.join(start, o["config"])
+else:
+    path = None; d = start
+    while path is None:
+        for f in ("wrangler.json", "wrangler.jsonc", "wrangler.toml"):
+            if os.path.exists(os.path.join(d, f)): path = os.path.join(d, f); break
+        if path is None:
+            if os.path.dirname(d) == d: sys.exit("stub: no config")
+            d = os.path.dirname(d)
+o.setdefault("env", os.environ.get("CLOUDFLARE_ENV") or None)
 raw = open(path, "rb").read()
 cfg = json.loads(raw) if path.endswith(".json") else tomllib.loads(raw.decode())
 name, obs = cfg.get("name", ""), cfg.get("observability")
@@ -48,7 +61,7 @@ if o.get("env"):
     e = (cfg.get("env") or {}).get(o["env"]) or {}
     name = e.get("name") or "%s-%s" % (name, o["env"]); obs = e.get("observability", obs)
 obs = obs or {}
-on = obs.get("enabled") is True or (obs.get("logs") or {}).get("enabled") is True
+on = obs.get("enabled") is True or (obs.get("logs") or {}).get("enabled") is True or (obs.get("traces") or {}).get("enabled") is True
 ns = o.get("ns", "-"); name = o.get("name") or name
 sp = "/workers/scripts/%s/settings" % name if ns == "-" else "/workers/dispatch/namespaces/%s/scripts/%s/settings" % (ns, name)
 body = json.dumps({"path": sp, "on": on, "obs": obs, "config": os.path.abspath(path), "main": cfg.get("main")}).encode()
@@ -80,7 +93,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path == "/_upload":
             state["uploads"].append(body)
             if body["on"]:
-                state["paths"][body["path"]] = {"enabled": True, "head_sampling_rate": 1, "redact_query_string": False, "logs": dict(body["obs"].get("logs") or {}, enabled=True)}
+                state["paths"][body["path"]] = {"enabled": True, "head_sampling_rate": 1, "redact_query_string": False, "logs": dict(body["obs"].get("logs") or {}, enabled=True), "traces": body["obs"].get("traces") or {}}
             elif mode == "leaky":
                 # a platform whose logs-off upload still leaves the logs on, unredacted: the hook must read the LIVE state
                 state["paths"][body["path"]] = {"enabled": True, "head_sampling_rate": 1, "redact_query_string": False}
@@ -116,7 +129,7 @@ field() { st | python3 -I -c 'import json,sys; s=json.load(sys.stdin); print(eva
 obs() { field "(lambda o: 'off' if not o or not o.get('enabled') else ('redacted' if o.get('redact_query_string') is True else 'UNREDACTED'))(s['paths'].get('$1'))"; }
 npatch() { field "len(s['patched'])"; }
 # wr <tree> <dir> <args...>: run that tree's deploy/wr from <dir>, offline env
-wr() { local t=$1 d=$2; shift 2; (cd "$d" && env -i PATH="$PATH" HOME="$T" STUB_LOG="$T/stub.log" STUB_FAIL="${STUB_FAIL:-0}" WFP_API="http://127.0.0.1:$PORTN" CLOUDFLARE_API_TOKEN="${TOK-test}" CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef OBS_READBACK_DELAYS=0 "$t/deploy/wr" "$@") > "$T/out" 2>&1; }
+wr() { local t=$1 d=$2; shift 2; (cd "$d" && env -i PATH="$PATH" HOME="$T" STUB_LOG="$T/stub.log" STUB_FAIL="${STUB_FAIL:-0}" ${CFENV:+CLOUDFLARE_ENV=$CFENV} WFP_API="http://127.0.0.1:$PORTN" CLOUDFLARE_API_TOKEN="${TOK-test}" CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef OBS_READBACK_DELAYS=0 "$t/deploy/wr" "$@") > "$T/out" 2>&1; }
 
 C="$T/conf"; mkdir -p "$C"
 printf 'name = "site-on"\nmain = "w.js"\n\n[observability]\nenabled = true\nhead_sampling_rate = 1\n[observability.logs]\nenabled = true\ninvocation_logs = false\n' > "$C/on.toml"
@@ -179,6 +192,36 @@ ok "logs on and no CLOUDFLARE_API_TOKEN: fails loudly BEFORE the upload (rc $rc,
 echo "6. the LIVE settings are read after every upload, not the TOML"
 api leaky; wr "$T/g" "$C" deploy --config off.toml; rc=$?
 ok "a logs-off deploy whose upload left the logs ON and unredacted: redacted at once, exit 0 (rc $rc)" "$([ $rc = 0 ] && [ "$(obs $P/site-off/settings)" = redacted ] && grep -q 'NOT redacted' "$T/out" && echo 1 || echo 0)"
+
+echo "6b. every invocation whose config or env selection cannot be proven is REFUSED before any upload (#1892 review)"
+# The stub resolves the config the way wrangler does, so each of these would have uploaded a logs-on config as written.
+mkdir -p "$C/sub" "$C/jd"
+cp "$C/off.toml" "$C/jd/wrangler.toml"; printf '{"name":"site-json","main":"w.js","observability":{"enabled":true}}' > "$C/jd/wrangler.json"
+refused() { # refused <label> <tree> <dir> <args...>: rc != 0, nothing uploaded, nothing exposed
+  local label=$1 t=$2 d=$3; shift 3
+  api seeded; : > "$T/stub.log"; wr "$t" "$d" "$@"; local rc=$?
+  ok "$label: refused (rc $rc), nothing uploaded" "$([ $rc != 0 ] && [ ! -s "$T/stub.log" ] && [ "$(field "len(s['uploads'])")" = 0 ] && echo 1 || echo 0)"
+}
+CFENV=lean refused "CLOUDFLARE_ENV=lean with no --env (env.toml: only [env.lean] has logs on)" "$T/g" "$C" deploy --config env.toml
+CFENV=plain refused "CLOUDFLARE_ENV=plain with --env lean (they disagree)" "$T/g" "$C" deploy --config env.toml --env lean
+refused "a config in a PARENT directory (cwd has none, no --config)" "$T/g" "$C/sub" deploy
+refused "a positional script path" "$T/g" "$C" deploy --config off.toml ./w.js
+refused "--cwd" "$T/g" /tmp deploy --cwd "$C"
+refused "a wrangler.json beside a wrangler.toml (wrangler takes the json)" "$T/g" "$C/jd" deploy
+refused "an unknown flag" "$T/g" "$C" deploy --config on.toml --some-new-flag
+refused "a JSON config named by --config" "$T/g" "$C/jd" deploy --config wrangler.json
+api seeded; wr "$T/g" "$C" deploy --config env.toml --env lean; rc=$?
+ok "  and the honest forms still pass: --config env.toml --env lean (rc $rc), uploaded off, redacted" "$([ $rc = 0 ] && [ "$(obs $P/wp-lean/settings)" = redacted ] && [ "$(field "s['exposed']")" = "[]" ] && echo 1 || echo 0)"
+CFENV=lean wr "$T/g" "$C" deploy --config env.toml --env lean; rc=$?
+ok "  CLOUDFLARE_ENV equal to --env passes (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"
+
+echo "6c. traces are treated like logs: uploaded OFF, turned on in the one PATCH, read back"
+printf 'name = "site-tr"\nmain = "w.js"\n\n[observability.traces]\nenabled = true\n' > "$C/tr.toml"
+api seeded; wr "$T/g" "$C" deploy --config tr.toml; rc=$?
+ok "a traces-only config: passes (rc $rc), uploaded with everything off, no exposure" "$([ $rc = 0 ] && [ "$(field "[u['on'] for u in s['uploads']]")" = "[False]" ] && [ "$(field "s['exposed']")" = "[]" ] && echo 1 || echo 0)"
+ok "  one PATCH, redacted, traces on read back" "$([ "$(npatch)" = 1 ] && [ "$(obs $P/site-tr/settings)" = redacted ] && [ "$(field "s['paths']['$P/site-tr/settings']['traces']['enabled']")" = True ] && echo 1 || echo 0)"
+api seeded; wr "$T/o" "$C" deploy --config tr.toml
+ok "  (control: main's order uploads the traces on as written and exposes)" "$([ "$(field "len(s['exposed'])")" -ge 1 ] && echo 1 || echo 0)"
 
 echo "7. a deploy/wr copied WITHOUT deploy/wfp/obs_settings.py (as a mirror or a test root can be)"
 mkdir -p "$T/bare/deploy/tools/node_modules/.bin"; cp "$ROOT/deploy/wr" "$T/bare/deploy/wr"; cp "$T/g/deploy/tools/node_modules/.bin/wrangler" "$T/bare/deploy/tools/node_modules/.bin/"
