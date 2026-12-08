@@ -1113,6 +1113,29 @@ await ok('1767: no cache HIT is FAILED, still 200', async () => {
   const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, siteWorld('nohit'))).json();
   assert(r.ok && r.check.passed === false && r.check.items.some((i) => /not a HIT/.test(i.detail)), JSON.stringify(r.check));
 });
+await ok('1784: the manager add: no-site for 45 s then 200 passes; no-site past the bound is check.pending, never FAILED; the site stays', async () => {
+  const realNow = Date.now; let clock = realNow(); const slept = [];
+  const saved = { waitMs: POST_CHECK.waitMs, sleep: POST_CHECK.sleep };
+  const mk = (ms) => {
+    const t0 = clock; const w = siteWorld('good');
+    return { seen: w.seen, fetchImpl: async (url, init) => (clock - t0 < ms ? new Response('No site at this address.', { status: 404, headers: { 'x-wfp-error': 'no-site' } }) : w.fetchImpl(url, init)) };
+  };
+  Date.now = () => clock; POST_CHECK.waitMs = 30000; POST_CHECK.sleep = async (ms) => { slept.push(ms); clock += ms; };
+  try {
+    const cf = fakeCloudflare();
+    const r = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf, mk(45000))).json();
+    assert(r.ok && r.check.passed === true && !r.check.pending && slept.length >= 15, JSON.stringify(r.check));
+    slept.length = 0;
+    const cf2 = fakeCloudflare(); const w2 = mk(10 ** 9);
+    const r2 = await (await call(post('/api/sites', { name: 'blog' }), makeEnv(), access(), cf2, w2)).json();
+    assert(r2.ok && r2.installed === true && r2.check.passed === false && r2.check.pending === true && r2.check.items.every((i) => i.status === 'PENDING'), JSON.stringify(r2.check));
+    assert(slept.reduce((a, b) => a + b, 0) >= 75000 && w2.seen.tokens.size === 0, 'bound or token');
+    assert([...cf2.kv].some(([k]) => k.endsWith('/wp-blog.acme.workers.dev')) && !cf2.calls.some((c) => c.method === 'DELETE'), 'the site did not stay');
+  } finally { Date.now = realNow; POST_CHECK.waitMs = saved.waitMs; if (saved.sleep) POST_CHECK.sleep = saved.sleep; else delete POST_CHECK.sleep; }
+});
+await ok('1784: the Add Site screen script has its own text for a pending check (not FAILED)', async () => {
+  assert(JS.includes('r.check.pending') && JS.includes('Site check: not reachable yet'), 'ui text missing');
+});
 await ok('1767: a re-add of an existing site is not checked (no token to judge it with)', async () => {
   const cf = fakeCloudflare(); const env = makeEnv();
   await call(post('/api/sites', { name: 'blog' }), env, access(), cf);

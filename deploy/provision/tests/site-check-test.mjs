@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const modPath = process.argv[2] ? resolve(process.argv[2]) : resolve(here, '../site-check.mjs');
-const { checkSite, formatCheck } = await import(pathToFileURL(modPath).href);
+const { checkSite, formatCheck, checkReply, postInstallCheck } = await import(pathToFileURL(modPath).href);
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -146,6 +146,81 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
   let r = null;
   try { r = await checkSite({ origin: o, token: TOK, kind: 'b-dosql', woo: false, settleMs: 0, fetchImpl: async () => new Response('<html>', { status: 200, headers: { 'x-d1-failures': '0', 'cf-cache-status': 'HIT' } }) }); } catch { /* r stays null */ }
   ok(`the loopback origin [${o}] is accepted`, r !== null && r.ok === true);
+}
+
+// ---- pagefeather#1784: a 404 x-wfp-error no-site is waited on (bounded), then it is "not reachable yet", never FAILED ----
+// A fake clock: sleep() advances it and Date.now() reads it, so 45 s costs no real time. The stub answers every request 404 with
+// the answer the gate function returns for the clock, and a good site once the gate says so.
+{
+  const realNow = Date.now;
+  let t = 0;
+  Date.now = () => t;
+  const sleep = async (ms) => { t += ms; };
+  const waitCfg = { waitMs: 30000, retryMs: 3000, noSiteWaitMs: 75000, sleep };
+  // gate(t, op, path) -> null (serve the good world) or { status, headers }
+  const gatedRun = async (gate, extra = {}) => {
+    t = 0;
+    const good = world('good');
+    const seen = [];
+    const fetchImpl = async (url, init) => {
+      const u = new URL(url);
+      const op = Object.keys(init.headers || {}).some((k) => k.toLowerCase() === 'x-spike-token');
+      const g = gate(t, op, u.pathname);
+      seen.push({ t, op, path: u.pathname, status: g ? g.status : 'good' });
+      if (g) return new Response('No site at this address.', { status: g.status, headers: g.headers || {} });
+      return good.fetchImpl(url, init);
+    };
+    const logs = [];
+    const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl, settleMs: 0, log: (m) => logs.push(m), ...waitCfg, ...extra });
+    return { r, text: formatCheck(r), logs, seen, clock: t };
+  };
+  const NOSITE = { status: 404, headers: { 'x-wfp-error': 'no-site' } };
+
+  let g = await gatedRun((now) => (now < 45000 ? NOSITE : null));
+  ok('1784: no-site for 45 s then 200: the check PASSES', g.r.ok === true && !g.r.pending && g.text.endsWith('site check: passed'));
+  ok('1784: it waited the 45 s on the fake clock (not more)', g.clock >= 45000 && g.clock < 45000 + 3000 + 2000);
+  ok('1784: every retry is logged with elapsed time, status and reason', g.logs.length === 15 && g.logs.every((l) => /after \d+s: HTTP 404, x-wfp-error no-site/.test(l)) && /after 0s/.test(g.logs[0]) && /after 42s/.test(g.logs[14]));
+  ok('1784: the result says the site map was waited on (a NOTE), the check is otherwise whole', g.r.results.some((x) => x.level === 'NOTE' && /no-site for the first 45s/.test(x.text)) && g.r.results.some((x) => x.level === 'PASS'));
+  ok('1784: nothing with the operator token went out while the site was no-site', g.seen.filter((q) => q.t < 45000).every((q) => !q.op));
+
+  g = await gatedRun(() => NOSITE);
+  ok('1784: still no-site past the bound: pending, NOT ok and NOT a FAIL of the site', g.r.ok === false && g.r.pending === true && !g.r.results.some((x) => x.level === 'FAIL') && g.r.results.some((x) => x.level === 'PENDING'));
+  ok('1784: the last line says NOT REACHABLE YET and re-run, never FAILED', /site check: NOT REACHABLE YET \(site map still propagating\); re-run the check$/.test(g.text) && !/FAILED/.test(g.text));
+  ok('1784: the bound is 75 s (the bound, plus at most one retry)', g.clock >= 75000 && g.clock <= 75000 + 3000);
+  ok('1784: no operator request was made and the token is not in the report', g.seen.every((q) => !q.op) && !g.text.includes(TOK));
+  const reply = checkReply(g.r);
+  ok('1784: the Worker reply is passed false, pending true, one PENDING item', reply.passed === false && reply.pending === true && reply.items.length === 1 && reply.items[0].status === 'PENDING');
+  ok('1784: a plain pass carries no pending key, a plain failure carries none', !('pending' in checkReply({ ok: true, results: [] })) && !('pending' in checkReply({ ok: false, results: [{ level: 'FAIL', text: 'x' }] })));
+
+  // Anything else is FAILED as before, with no wait beyond waitMs (and none at all when waitMs is 0).
+  for (const [name, gate] of [
+    ['404 without the header', () => ({ status: 404 })],
+    ['404 with another x-wfp-error', () => ({ status: 404, headers: { 'x-wfp-error': 'moving' } })],
+    ['500', () => ({ status: 500 })],
+    ['403 with no-site', () => ({ status: 403, headers: { 'x-wfp-error': 'no-site' } })],
+  ]) {
+    g = await gatedRun(gate);
+    ok(`1784: ${name}: FAILED, not pending, and no longer than waitMs (30 s), not the 75 s`, g.r.ok === false && !g.r.pending && /site check: FAILED$/.test(g.text) && g.clock <= 30000 + 3000);
+    g = await gatedRun(gate, { waitMs: 0 });
+    ok(`1784: ${name}, waitMs 0: fails at once (clock 0, one probe)`, g.r.ok === false && !g.r.pending && g.clock === 0);
+  }
+  // no-site that turns into another failure is bounded by waitMs from the start, not by the no-site bound.
+  g = await gatedRun((now) => (now < 9000 ? NOSITE : { status: 500 }));
+  ok('1784: no-site then a 500: FAILED at waitMs (30 s), not pending, not 75 s', g.r.ok === false && !g.r.pending && g.clock <= 30000 + 3000);
+  // A header check failure after the site answers is FAILED at once.
+  const w = world('failures2'); t = 0;
+  const f = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl: w.fetchImpl, settleMs: 0, log: () => {}, ...waitCfg });
+  ok('1784: a header check failure (x-d1-failures 2) is FAILED, not pending, no wait', f.ok === false && !f.pending && t === 0 && f.results.some((x) => x.level === 'FAIL' && /x-d1-failures is 2/.test(x.text)));
+  // The Worker door helper takes the same bound.
+  t = 0;
+  const logs = [];
+  // The door's own default sleep is a timer: a timer that costs no real time and moves the fake clock.
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms) => { t += ms; return realTimeout(fn, 0); };
+  const pr = await postInstallCheck({ hostname: 'shop.example', token: TOK, kind: 'a', woo: false, fetchImpl: async () => new Response('x', { status: 404, headers: { 'x-wfp-error': 'no-site' } }), settleMs: 0, log: (m) => logs.push(m) });
+  globalThis.setTimeout = realTimeout;
+  ok('1784: postInstallCheck defaults to a 75 s no-site bound and answers pending', pr.passed === false && pr.pending === true && t >= 75000 && t <= 78000 && logs.length > 20);
+  Date.now = realNow;
 }
 
 console.log(`${pass} passed, ${fail} failed`);

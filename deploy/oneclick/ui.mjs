@@ -292,7 +292,7 @@ export const JS = `(function () {
         if (r.check) {
           var bad = (r.check.items || []).filter(function (i) { return i.status === 'FAIL'; });
           var line = document.getElementById('s-check');
-          line.textContent = r.check.passed ? 'Site check: passed.' : 'Site check: FAILED. The site is made and stays. ' + bad.map(function (i) { return i.detail; }).join(' ');
+          line.textContent = r.check.passed ? 'Site check: passed.' : r.check.pending ? 'Site check: not reachable yet. The new site is still reaching Cloudflare edge, so it was not judged. The site is made and stays. Open it again in a minute.' : 'Site check: FAILED. The site is made and stays. ' + bad.map(function (i) { return i.detail; }).join(' ');
           line.hidden = false;
         }
         if (note.length) { var n = document.getElementById('s-note'); n.textContent = note.join(' '); n.hidden = false; }

@@ -717,7 +717,7 @@ export function installFinishHint(name, hostname, tokenFile) {
 // site add (#1779): build the config, save the token, provision, then say what happened. stdout is JSON, and it carries the
 // admin login ONCE (the password only when THIS run set it, #1566). A failed install exits 1 and names the way to finish.
 // The result is returned too, so a test asserts on the value. out/err/provision are injectable.
-export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, dnsFetch, dnsOpts = {} } = {}) {
+export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, checkClock, dnsFetch, dnsOpts = {} } = {}) {
   const cfg = await buildCfg(parsed, env);
   // #1813: before the first request to the new host, wait for a public resolver (DoH) to answer for it, so this machine's
   // resolver does not cache NXDOMAIN. DNS_WAIT_S (default 180) bounds it; 0 skips it. A caller with a fake Cloudflare
@@ -786,9 +786,16 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     origin: `https://${cfg.hostname}`, token, kind: 'a',
     woo: env.WOO_ACTIVE === '1' ? true : env.WOO_ACTIVE === '0' ? false : undefined,
     versionsOn: versionsFlagOn(cfg.resourceBindings), waitMs: Number(env.POST_CHECK_WAIT_S || 90) * 1000, withholdFirstFailure: ci,
+    noSiteWaitMs: 75000, log: err, // pagefeather#1784: a 404 no-site is waited on at least 75 s (the larger of this and waitMs)
     ...(checkFetch ? { fetchImpl: checkFetch, settleMs: 0, retryMs: 0 } : {}),
+    ...(checkClock || {}),
   });
   err(formatCheck(check));
+  if (check.pending) {
+    // Exit 3 (the doctor's "cannot see the site"): the site was not judged, so this is neither a pass (0) nor a FAILED check (1).
+    err(`site add ${r.name}: ADDED, but the post-install check could not reach the site yet: its site map entry is still reaching this edge (read it above). The site stays and was not judged. Re-run the check in a minute: ${tokenFile ? `SPIKE_TOKEN="$(cat ${shq(tokenFile)})" deploy/doctor --check ${shq(`https://${cfg.hostname}`)}` : 'the site token was not saved (no --token-file), so the check cannot be rerun by hand'}. Exit status 3.`);
+    return { exitCode: 3, result: r, summary, check };
+  }
   if (!check.ok) {
     const how = tokenFile
       ? `fix the cause, then run: SPIKE_TOKEN="$(cat ${shq(tokenFile)})" deploy/doctor --check ${shq(`https://${cfg.hostname}`)}`

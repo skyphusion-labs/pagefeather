@@ -13,6 +13,9 @@
 // the Location host. The origin is the caller's, never one read from a reply (the product page is only a PATH).
 // x-d1-first-failure holds SQL text, which can hold site data: it is cut to the error number and 120 characters, and it is
 // left out when withholdFirstFailure is true (CI). It never goes into docs/results.md.
+// A new site can answer 404 with x-wfp-error: no-site while its site map entry is still reaching the edge (KV reads can lag a
+// write by about 60 s). That one answer, and only that one, is waited on up to noSiteWaitMs; if it is still there when the bound
+// ends, the result is PENDING (ok false, pending true): not a pass, and not a FAIL of the site, "re-run the check" (pagefeather#1784).
 // Runs in node and in a Worker (fetch and AbortSignal only). Callers: cli.mjs add, deploy/wfp/site, deploy/doctor, and (through
 // postInstallCheck below) the provisioning Worker Path A and the one-click site manager (pagefeather#1767).
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
@@ -38,6 +41,7 @@ const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is p
 export async function checkSite({
   origin, token, kind = 'a', woo, versionsOn = true, fetchImpl = fetch,
   timeoutMs = 60000, settleMs = 2000, waitMs = 0, retryMs = 3000, withholdFirstFailure = false,
+  noSiteWaitMs = 0, log = () => {},
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
   const results = [];
@@ -68,12 +72,30 @@ export async function checkSite({
     else fail(`${label}: HTTP ${r.status}, not 200`);
   };
 
-  // A new site's hostname can need a moment: wait for / to answer 200 before judging anything.
-  if (waitMs > 0) {
-    const until = Date.now() + waitMs;
+  // A new site's hostname can need a moment: wait for / to answer 200 before judging anything. waitMs bounds the wait for any
+  // answer, as before. A 404 with x-wfp-error no-site (the site map entry has not reached this edge) is the one answer that is
+  // waited on longer, up to noSiteWaitMs (pagefeather#1784); nothing else gets more than waitMs.
+  const isNoSite = (r) => r.status === 404 && r.h.get('x-wfp-error') === 'no-site';
+  if (waitMs > 0 || noSiteWaitMs > 0) {
+    const t0 = Date.now();
+    let waitedNoSite = false;
     for (;;) {
       const r = await get('guest', '/');
-      if (r.status === 200 || Date.now() >= until) break;
+      const elapsed = Date.now() - t0;
+      if (r.status === 200) {
+        if (waitedNoSite) add('NOTE', `GET / answered 404 no-site for the first ${Math.round(elapsed / 1000)}s (the site map entry was reaching the edge); it answers 200 now`);
+        break;
+      }
+      const ns = isNoSite(r);
+      if (elapsed >= (ns ? Math.max(waitMs, noSiteWaitMs) : waitMs)) {
+        if (ns) {
+          add('PENDING', `GET / still answers 404 x-wfp-error no-site after ${Math.round(elapsed / 1000)}s: the site map entry has not reached this edge yet (KV reads can lag a write by about 60 s). The site was not judged. Re-run the check in a minute`);
+          return { ok: false, pending: true, results };
+        }
+        break;
+      }
+      if (ns) waitedNoSite = true;
+      log(`site check: GET / after ${Math.round(elapsed / 1000)}s: HTTP ${r.status || 'no answer'}, x-wfp-error ${san(r.h.get('x-wfp-error') || 'none')}${ns ? ' (site map still propagating)' : ''}; retrying in ${Math.round(retryMs / 1000)}s`);
       await sleep(retryMs);
     }
   }
@@ -170,7 +192,7 @@ export async function checkSite({
 }
 
 export function formatCheck(r) {
-  return r.results.map((x) => (x.level === 'NOTE' ? `      ${x.text}` : `${x.level.padEnd(4)}  ${x.text}`)).join('\n') + `\nsite check: ${r.ok ? 'passed' : 'FAILED'}`;
+  return r.results.map((x) => (x.level === 'NOTE' ? `      ${x.text}` : `${x.level.padEnd(4)}  ${x.text}`)).join('\n') + `\nsite check: ${r.ok ? 'passed' : r.pending ? 'NOT REACHABLE YET (site map still propagating); re-run the check' : 'FAILED'}`;
 }
 
 // The reply shape of the two Worker doors (pagefeather#1767): { passed, items: [{ status, detail }] }. status is PASS, WARN, FAIL,
@@ -178,15 +200,17 @@ export function formatCheck(r) {
 // checkSite already prints (the first-failure SQL is withheld). It never throws and a red check undoes nothing: a refusal to run
 // (a token or origin checkSite will not accept) is one FAIL item with checkSite's own fixed text.
 export function checkReply(r) {
-  return { passed: r.ok === true, items: r.results.map((x) => ({ status: x.level, detail: x.text })) };
+  // pending (pagefeather#1784): present and true only for "not reachable yet"; passed is false and the check is NOT a FAIL of the site.
+  return { passed: r.ok === true, ...(r.pending === true ? { pending: true } : {}), items: r.results.map((x) => ({ status: x.level, detail: x.text })) };
 }
 
 // Run the check for a Worker door. hostname is the site's host (no scheme); kind is the provisioning kind (a or wp).
-export async function postInstallCheck({ hostname, token, kind, woo, versionsOn = true, fetchImpl, timeoutMs = 15000, waitMs = 30000, retryMs = 3000, settleMs = 2000 }) {
+export async function postInstallCheck({ hostname, token, kind, woo, versionsOn = true, fetchImpl, timeoutMs = 15000, waitMs = 30000, retryMs = 3000, settleMs = 2000, noSiteWaitMs = 75000, log = (m) => console.log(m), sleep }) {
   try {
     const r = await checkSite({
       origin: `https://${hostname}`, token, kind: kind === 'a' ? 'a' : 'b-dosql', woo, versionsOn,
-      timeoutMs, waitMs, retryMs, settleMs, withholdFirstFailure: true, ...(fetchImpl ? { fetchImpl } : {}),
+      timeoutMs, waitMs, retryMs, settleMs, noSiteWaitMs, log, withholdFirstFailure: true, ...(fetchImpl ? { fetchImpl } : {}),
+      ...(sleep ? { sleep } : {}),
     });
     return checkReply(r);
   } catch (e) {
