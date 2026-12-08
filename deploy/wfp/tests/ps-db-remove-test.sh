@@ -81,8 +81,12 @@ case "$1" in
     # measured contract (pscale 0.360.0): exists = exit 0 + JSON object; missing = exit 2, stderr "Error: HTTP 404 Not Found",
     # stdout {"code":"not_found","message":"Not Found"}; the password list is paged and each item carries plain_text.
     missing() { if [ -n "${PS_API_ODD:-}" ]; then echo "404 not found (odd)" >&2; exit 1; fi; if [ -n "${PS_API_STDERR_ONLY:-}" ]; then echo "Error: HTTP 404 Not Found" >&2; exit 2; fi; echo '{"code":"not_found","message":"Not Found"}'; echo "Error: HTTP 404 Not Found" >&2; exit 2; }
-    if [[ "$path" =~ ^organizations/([a-z0-9_-]+)/databases/([a-z0-9_-]+)/branches/main/passwords(\?page=([0-9]+))?$ ]]; then
-      k="${BASH_REMATCH[1]}__${BASH_REMATCH[2]}"; pg=${BASH_REMATCH[4]:-1}; per=${PS_PW_PER_PAGE:-100}
+    # #1964 (measured 2026-12-08 on a live database): a query string IN the path is not a query to pscale api; it answers
+    # {"status":404,"error":"Not Found"}, exit 2. Paging is the -Q page=<n> flag (absent: page 1).
+    case "$path" in *'?'*) echo '{"status":404,"error":"Not Found"}'; echo "Error: HTTP 404 Not Found" >&2; exit 2 ;; esac
+    pg=1; if [ "${3:-}" = -Q ]; then [[ "${4:-}" =~ ^page=([0-9]+)$ ]] || { echo "unexpected query: ${4:-}" >&2; exit 2; }; pg=${BASH_REMATCH[1]}; elif [ -n "${3:-}" ]; then echo "unexpected api args: $*" >&2; exit 2; fi
+    if [[ "$path" =~ ^organizations/([a-z0-9_-]+)/databases/([a-z0-9_-]+)/branches/main/passwords$ ]]; then
+      k="${BASH_REMATCH[1]}__${BASH_REMATCH[2]}"; per=${PS_PW_PER_PAGE:-100}
       [ -e "$P/db/$k" ] || missing
       n=$(grep -c . "$P/users/$k"); tp=$(( (n + per - 1) / per )); [ "$tp" -ge 1 ] || tp=1
       printf '{"current_page":%s,"total_pages":%s,"total_count":%s,"data":[' "$pg" "$tp" "$n"

@@ -32,13 +32,14 @@ ps_run() {
     exec pscale "$@"
   )
 }
-# ps_api <path>: sets PS_CODE (200, 404 or 000) and PS_BODY (never printed). No command substitution: the globals must survive.
+# ps_api <path> [-Q key=value]: sets PS_CODE (200, 404 or 000) and PS_BODY (never printed). No command substitution: the globals
+# must survive. A query goes in -Q, never in the path: pscale api answers a "?" in the path with {"status":404,...}, exit 2 (#1964).
 # Measured (pscale 0.360.0, 2026-12-08, lead login): an existing database is exit 0 and a JSON object; a missing one is exit 2,
 # stderr "Error: HTTP 404 Not Found", stdout {"code":"not_found",...}. 404 needs exit 2 AND the stdout code not_found (stderr is not read); any other failure is 000.
 ps_api() {
   local out rc=0
   PS_BODY=""; PS_CODE=000
-  out=$(ps_run api "$1" 2>/dev/null) || rc=$?
+  out=$(ps_run api "$@" 2>/dev/null) || rc=$?
   case "$rc" in
     0) printf '%s' "$out" | python3 -I -c 'import json, sys
 try: d = json.load(sys.stdin)
@@ -57,7 +58,7 @@ sys.exit(0 if isinstance(d, dict) and d.get("code") == "not_found" else 1)' && P
 ps_login_listed() {
   local org=$1 db=$2 user=$3 page=1 pages=1 r
   while [ "$page" -le "$pages" ] && [ "$page" -le 50 ]; do
-    ps_api "organizations/$org/databases/$db/branches/main/passwords?page=$page"
+    ps_api "organizations/$org/databases/$db/branches/main/passwords" -Q "page=$page"
     [ "$PS_CODE" = 200 ] || { PS_BODY=""; return 2; }
     r=$(printf '%s' "$PS_BODY" | python3 -I -c 'import json, sys
 d = json.load(sys.stdin); rows = d.get("data")
