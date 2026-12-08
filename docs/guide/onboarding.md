@@ -202,7 +202,26 @@ Look for `"cloudflare_billed": true` in the answer. Measured by the lead on 2026
   ```
 
   The last command must answer that the database is not found. If it shows the database, it is still running, and it still costs money.
-- **The login for the delete.** Do not use the token from step 3 (it has no delete access, and it must not get it: see the note in step 3). Log in with `pscale auth login`. Or make a separate service token with `delete_databases` for this one remove, and delete that token after. The measured way is `pscale auth login`. A separate service token must also be able to READ the database, because the remove needs an HTTP 200 read before the delete (else it says "could not check" and keeps the database). Which access gives that read is not measured. The remove passes `PLANETSCALE_SERVICE_TOKEN` and `PLANETSCALE_SERVICE_TOKEN_ID` to `pscale` when they are set, so unset both in that shell if you use `pscale auth login`.
+- **The login for the delete.** Do not use the token from step 3 (it has no delete access, and it must not get it: see the note in step 3). Log in with `pscale auth login`. Or make a separate service token for this one remove, and delete that token after. The remove passes `PLANETSCALE_SERVICE_TOKEN` and `PLANETSCALE_SERVICE_TOKEN_ID` to `pscale` when they are set, so unset both in that shell if you use `pscale auth login`.
+
+  The separate token needs three accesses, because the remove must read the database (HTTP 200) and list its branch passwords before it deletes it. Measured on 2026-12-08 with pscale 0.360.0: with `delete_databases` alone the read answers HTTP 404 and the remove stops with "could not check", and nothing is deleted. Adding `read_database` for the one database makes the read answer 200. With `delete_databases` and `read_database` the remove then stops with "could not read the password list", and nothing is deleted. Adding `read_branch` for the one database makes the list answer. Use `--ttl` short; replace the dots with your values:
+
+  ```sh
+  pscale service-token create --name pagefeather-remove --org "$PSCALE_ORG" --ttl 3600
+  export REMOVE_TOKEN_ID=...
+  pscale service-token add-access "$REMOVE_TOKEN_ID" delete_databases --org "$PSCALE_ORG"
+  pscale service-token add-access "$REMOVE_TOKEN_ID" read_database read_branch --database <the site database> --org "$PSCALE_ORG"
+  ```
+
+  Set `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` to this token, run the remove, then delete the token:
+
+  ```sh
+  pscale service-token delete "$REMOVE_TOKEN_ID" --org "$PSCALE_ORG"
+  ```
+
+  A token that cannot read the database also gets HTTP 404 for a database that is live, so a "not found" from that token proves nothing. Check that the database is gone only with a token that could read it before the delete.
+
+  A remove that stopped can be run again. It re-confirms the dispatcher, the user Worker and the search index that are already gone, and goes on. On the delete of the already missing dispatcher, wrangler prints a block that asks you to open an issue, and then the remove says "is gone (API 404)". The block is noise, not a failure (measured 2026-12-08, #1963).
 - **Limit.** The delete and its read-back were tested offline with a stand-in `pscale` ([#1930](https://github.com/skyphusion-labs/pagefeather/pull/1930)). The lead measured the `pscale` answers it relies on, read only, on 2026-12-08 (pscale 0.360.0): a database read answers exit 0 with JSON; a missing database answers exit 2 with the code `not_found` on stdout; the password list is paged. Only the delete itself is not measured yet; the sprint's exit proof measures it.
 
 #### Object cache versions
