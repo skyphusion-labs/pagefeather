@@ -11,7 +11,7 @@ variable "free_admin_token" {
 }
 
 variable "region" {
-  description = "Vultr region. Chicago: approach B's D1 primary measured near Chicago (docs/approach-b.md 8g)."
+  description = "Vultr region. Chicago: approach B's D1 primary measured near Chicago (docs/research/approach-b.md 8g)."
   type        = string
   default     = "ord"
 }

@@ -46,7 +46,7 @@ The matrix is only useful if a reader can trust each cell. These rules keep it t
 * Documentation, or a third-party claim, is not a measurement.
 * A failed deploy is a result. Record it. Do not delete a cell because it
   failed.
-* Credit prior art in `docs/prior-art.md` before you build the same thing.
+* Credit prior art in `docs/engineering/prior-art.md` before you build the same thing.
 * Every plan limit you write down names its Cloudflare documentation page and
   the date you read it.
 * Deploys from this repository go to a `workers.dev` address. Do not route a
@@ -82,9 +82,9 @@ for them. When you write one:
 
 ### Texts that stay terse on purpose
 
-Runbooks and operator docs (for example `docs/guide/operator.md` and `docs/releasing.md`), design notes
+Runbooks and operator docs (for example `docs/guide/operator.md` and `docs/engineering/releasing.md`), design notes
 (`docs/design-*`, `docs/approach-*`), the measurement record (`docs/results.md`,
-`docs/admin-memory-matrix.md` and the like), and issues and pull requests between maintainers stay
+`docs/research/admin-memory-matrix.md` and the like), and issues and pull requests between maintainers stay
 short and direct. Their readers already have the context and need the facts fast, often while
 something is broken. There, lead with the answer and use short imperative sentences.
 

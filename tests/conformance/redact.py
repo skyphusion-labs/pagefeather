@@ -21,7 +21,7 @@ A pattern is never the gate (TM-WC1202 T14). Two more layers, both opt-in so the
                     directory, because redact cannot scan it. Prints the count by extension, never a value.
 Usage: redact.py [--values-file F] [--enforce] <file or directory>...  Directories are walked.
 Without --enforce a binary file (a NUL in its first 8 KiB, or a zip/png/webm/jpeg/gz) is left untouched: a trace.zip cannot be
-redacted without rewriting it, so traces stay on the laptop (docs/conformance.md). Prints one summary line.
+redacted without rewriting it, so traces stay on the laptop (docs/engineering/conformance.md). Prints one summary line.
 Exit 0, or 2 when a path is missing or a value file is unreadable (a collect step must STOP).
 """
 import base64

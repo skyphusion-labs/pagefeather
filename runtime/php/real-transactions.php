@@ -6,7 +6,7 @@
  * BEGIN and SAVEPOINT (only ctx.storage.transaction() and transactionSync()),
  * and a storage transaction held open across awaits neither captures
  * statements made from outside its callback nor survives an outbound fetch()
- * (measured 2026-11-06, docs/approach-b.md 8l). So php/d1-pdo.php answered
+ * (measured 2026-11-06, docs/research/approach-b.md 8l). So php/d1-pdo.php answered
  * BEGIN and COMMIT in PHP, and ROLLBACK undid nothing.
  *
  * This mu-plugin makes a transaction that PHP starts through $wpdb real, with

@@ -29,7 +29,7 @@ row() {
   printf "%-30s %s calls=%-4s d1ms=%-5s phpms=%-5s fail=%-2s %ss\n" "$1" "$code" "$(val x-d1-calls)" "$(val x-d1-ms)" "$(val x-php-ms)" "$(val x-d1-failures)" "$(cat "$T/t" 2>/dev/null)"; : > "$T/t"
   case "$code" in 2*|3*) ;; *) bad=1 ;; esac
   # A redirect must stay on this site. (PHP in a Durable Object once redirected
-  # every logged-out page to http://<host>:443/, docs/approach-b.md 8i.)
+  # every logged-out page to http://<host>:443/, docs/research/approach-b.md 8i.)
   case "$code" in 3*) loc=$(val location); same_site_location "$B" "$loc" || { echo "   redirect to another origin: $loc"; bad=1; } ;; esac
   f=$(val x-d1-failures); [ -z "$f" ] || [ "$f" = "0" ] || { bad=1; curl -q -s "${ST[@]}" "$B/_last" | python3 -c "
 import json,sys
@@ -78,7 +78,7 @@ for s in sorted(set(html.unescape(m) for m in found)):
 get 'GET /' /
 [ "$(head -1 "$H" | cut -d' ' -f2)" = 200 ] || { echo "   GET / must answer 200"; bad=1; }
 # WordPress links its pages from WP_HOME. A runtime booted with another origin
-# links there (docs/approach-b.md 8i).
+# links there (docs/research/approach-b.md 8i).
 grep -q "$B/" "$T/body" || { echo "   GET / does not link to $B"; bad=1; }
 # #578: core prints the emoji loader inline from wp-includes/js (file_get_contents). Empty if
 # PHP's files do not hold it.

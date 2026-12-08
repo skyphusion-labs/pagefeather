@@ -222,5 +222,5 @@ if __name__ == '__main__':
     reads, notes = plugin_css_reads()
     for n in notes:
         print('block-css-keep: note: ' + n + ' reads or probes a file the prune removes, by a path the build cannot '
-              'resolve; if PHP needs that file it is missing from the PHP tree (#1208, #1221, docs/support-matrix.md)', file=sys.stderr)
+              'resolve; if PHP needs that file it is missing from the PHP tree (#1208, #1221, docs/guide/support-matrix.md)', file=sys.stderr)
     print('\n'.join(sorted(set(keep_paths()) | set(reads))))

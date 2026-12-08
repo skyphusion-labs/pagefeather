@@ -7,7 +7,7 @@
  * A WooCommerce admin page ends near x-wasm-mib 104. The next write then has
  * little free heap. WooCommerce registers hundreds of REST routes on every
  * request. That step is about 10 MiB, and the plugin itself is about 37 MiB
- * (docs/support-matrix.md, #768). Measured on cf759a at build 83056b7
+ * (docs/guide/support-matrix.md, #768). Measured on cf759a at build 83056b7
  * (2026-11-19): POST /wp/v2/users/1/application-passwords answered 500 with
  * x-isolate-reset: memory and x-write-loss: 1. The profile page had just
  * ended at x-wasm-mib 104. The Revoke button never appeared.

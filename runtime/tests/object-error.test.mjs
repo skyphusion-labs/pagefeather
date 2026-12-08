@@ -1,6 +1,6 @@
 // Tests of object-error.mjs (issue #335): an isolate memory reset is not a full queue.
 // The messages are the platform's own, from Workers Logs on fdprobe1112g (2026-11-12) and
-// docs/perf-dosql.md (2026-11-05).
+// docs/research/perf-dosql.md (2026-11-05).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

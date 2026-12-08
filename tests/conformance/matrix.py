@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""The conformance run's results into the cells of docs/support-matrix.md (#759).
+"""The conformance run's results into the cells of docs/guide/support-matrix.md (#759).
 
     matrix.py cells --tier "Paid DO" --run-tag <tag> --date YYYY-MM-DD --build <build id> --cache on|off \\
         --suite <suite>=<ours results.json>:<baseline results.json> [--suite ...] [--routes <routes.json>] \\
-        [--areas areas.txt] [--json <report.json>] [--apply docs/support-matrix.md] [--strict]
+        [--areas areas.txt] [--json <report.json>] [--apply docs/guide/support-matrix.md] [--strict]
 
 The inputs are the files runner.py summarize wrote (one per run) and the route runner's result. The
 verdict of each test is runner.py's own compare_rows, never a second one. areas.txt maps each spec
 file to a matrix row. The run's identity (tier, tag, date, build, cache) comes in as arguments: this
 never reads a run's env file, which holds the passwords, and it refuses a path to one.
 
-A cell, per the matrix's own rules (docs/support-matrix.md, "How to read a cell"):
+A cell, per the matrix's own rules (docs/guide/support-matrix.md, "How to read a cell"):
   yes            every test that ran passed here, or failed on stock too; at least one passed. Never
                  without the citation (the run tag, date, build and cache).
   limited        some tests fail here and pass on stock (verdict OURS), counted.

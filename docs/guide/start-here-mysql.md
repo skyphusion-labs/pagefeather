@@ -18,7 +18,7 @@ We use two names, as on [Start here](start-here.md):
 - A Cloudflare account on the **Workers Paid** plan ($5 a month).
 - A computer with macOS or Linux. On Windows, use WSL and follow the Linux steps.
 - A **MySQL server** (MySQL 8 or MariaDB; the default for a new site is PlanetScale, see the [onboarding guide](onboarding.md#planetscale-for-a-new-site)). Check each line before you start:
-  - [ ] It has a **host name**, such as `db.example.com`, not only an IP address. By IP address, every query was about 6 times slower ([evidence](../approach-a.md)).
+  - [ ] It has a **host name**, such as `db.example.com`, not only an IP address. By IP address, every query was about 6 times slower ([evidence](../research/approach-a.md)).
   - [ ] It accepts **SSL** connections.
   - [ ] Port **3306** is open to [Cloudflare's IP ranges](https://www.cloudflare.com/ips/).
   - [ ] You have an **empty database** for this site, and a **user and a password** with all rights on that database, so the install can make its tables.
@@ -26,7 +26,7 @@ We use two names, as on [Start here](start-here.md):
 
   To test the connection from your computer, first install a MySQL client (on Ubuntu: `sudo apt-get install -y mysql-client`; on macOS: `brew install mysql-client`, then follow brew's note to add it to your PATH). Then run `mysql --ssl-mode=REQUIRED -h <host> -u <user> -p <database>` and type the password. If it does not connect, your server may also need to allow your computer's IP address for this test. Cloudflare's IP ranges alone are enough for the site.
 
-  No server yet? Choose a managed provider in the [onboarding guide](onboarding.md). Use PlanetScale for a new site; with no PlanetScale account yet, start at [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare). Azure is legacy. Both are measured for approach A ([evidence](../approach-a-overview.md#choose-a-database-provider)).
+  No server yet? Choose a managed provider in the [onboarding guide](onboarding.md). Use PlanetScale for a new site; with no PlanetScale account yet, start at [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare). Azure is legacy. Both are measured for approach A ([evidence](../research/approach-a-overview.md#choose-a-database-provider)).
 
 ### Step 1: set up Cloudflare (in your browser)
 

@@ -181,6 +181,6 @@ This CLI path is built and unit-tested, and measured on a live throwaway 2026-11
 
 ## Where the detail is
 
-- The design and the measured results: issue #35 and `docs/wfp.md`.
+- The design and the measured results: issue #35 and `docs/research/wfp.md`.
 - The per-site and shared resources, and the day-one internals: `deploy/wfp/README.md`.
 - The cost line: the top-level `README.md`.

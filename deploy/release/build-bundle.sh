@@ -42,7 +42,7 @@ REL="$ROOT/deploy/release"
 version=$(tr -d '[:space:]' < "$ROOT/VERSION")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "build-bundle: VERSION is not x.y.z: '$version'" >&2; exit 2; }
 if [ -n "${VERSION_TAG:-}" ] && [ "$VERSION_TAG" != "v$version" ]; then
-  echo "build-bundle: the tag $VERSION_TAG does not match VERSION ($version); a release PR bumps VERSION first (docs/releasing.md)" >&2
+  echo "build-bundle: the tag $VERSION_TAG does not match VERSION ($version); a release PR bumps VERSION first (docs/engineering/releasing.md)" >&2
   exit 2
 fi
 engine=${BUNDLE_ENGINE:-dosql}

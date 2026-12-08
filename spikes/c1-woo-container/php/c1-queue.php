@@ -7,7 +7,7 @@
  * an async loopback: the site sent a POST to its own admin-ajax.php through the
  * Worker, and that request ran one batch, then sleep( 5 ), then sent the next
  * one. Under load the chain stopped after 1 to 10 requests and the queue grew
- * (docs/approach-c1.md). With QUEUE_RUNNER=local, container/entrypoint.sh
+ * (docs/research/approach-c1.md). With QUEUE_RUNNER=local, container/entrypoint.sh
  * requests http://127.0.0.1/wp-cron.php every CRON_SECONDS instead. That runs
  * the due WP-Cron events in PHP's own server, so the object cache (APCu) stays
  * coherent, and Action Scheduler's 'action_scheduler_run_queue' event processes
@@ -17,7 +17,7 @@
  * Why 5 s: PHP's built-in server serves the connections one process has
  * accepted one at a time. A shopper whose connection lands on the process that
  * runs a 15 to 30 s cron request waited that long while other processes were
- * idle (measured 2026-11-06, docs/approach-c1.md, "Who passes the limit"). A
+ * idle (measured 2026-11-06, docs/research/approach-c1.md, "Who passes the limit"). A
  * short run bounds that wait; CRON_SECONDS (10) keeps the queue's share of time
  * about what it was (5 s of every 15 s, against 30 s of every 90 s).
  *

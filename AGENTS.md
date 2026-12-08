@@ -19,7 +19,7 @@ WooCommerce on b-dosql is a light storefront. A real store uses approach A ([#10
 
 Work in this order. Fix errors first. Then make deployment easier. Then work on performance.
 
-Conformance comes before performance. The upstream WordPress, WooCommerce, and Gutenberg test suites decide what "works" means. The run rules are in [docs/conformance.md](docs/conformance.md).
+Conformance comes before performance. The upstream WordPress, WooCommerce, and Gutenberg test suites decide what "works" means. The run rules are in [docs/engineering/conformance.md](docs/engineering/conformance.md).
 
 ## Product truth
 
@@ -45,7 +45,7 @@ Friendly never means selling. Say a limit in plain words. Do not turn a limit in
 
 Write Simplified Technical English. Use short sentences. Do not use an em dash (U+2014) or an en dash (U+2013). Use a comma, a semicolon, parentheses, or two hyphens (`--`).
 
-Do not name another project in the docs. Do not compare this project with another project in the docs. Credit prior art in [docs/prior-art.md](docs/prior-art.md).
+Do not name another project in the docs. Do not compare this project with another project in the docs. Credit prior art in [docs/engineering/prior-art.md](docs/engineering/prior-art.md).
 
 ## How to work
 
@@ -71,7 +71,7 @@ The pull request flow is in [CONTRIBUTING.md](CONTRIBUTING.md). Read [Changing t
 
 A test deploy goes to a `workers.dev` address only. Routing a zone needs a CR issue (a change request).
 
-Do not put a secret in a tracked file. Do not put a secret in a log. Do not put a secret in a test trace. Do not put a secret in an issue. [docs/conformance.md](docs/conformance.md) says how a conformance run treats credentials and traces.
+Do not put a secret in a tracked file. Do not put a secret in a log. Do not put a secret in a test trace. Do not put a secret in an issue. [docs/engineering/conformance.md](docs/engineering/conformance.md) says how a conformance run treats credentials and traces.
 
 No funnel and no upsell. The reader's own Cloudflare account runs everything.
 

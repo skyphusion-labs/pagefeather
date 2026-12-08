@@ -1,6 +1,6 @@
 # Admin-memory matrix raw data (2026-11-14)
 
-The data behind [docs/admin-memory-matrix.md](../../../../docs/admin-memory-matrix.md). It holds names, numbers and statuses only: no credential, no cookie, no nonce, no site host, no IP address and no row data of any store.
+The data behind [docs/research/admin-memory-matrix.md](../../../../docs/research/admin-memory-matrix.md). It holds names, numbers and statuses only: no credential, no cookie, no nonce, no site host, no IP address and no row data of any store.
 
 | file | what | made by |
 |---|---|---|

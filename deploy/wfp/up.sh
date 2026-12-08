@@ -95,7 +95,7 @@ c=$(api_code PUT "/storage/kv/namespaces/$KV_ID/values/$PROBE_HOST" -H 'content-
 render_dispatcher probe "$KV_ID" > "$GEN/wp-probe.toml"
 wrangler_deploy "$GEN" "$W/probe.log" --config wp-probe.toml || { tail -20 "$W/probe.log"; exit 1; }
 
-# The Workers Cache probe (docs/wfp.md open (b)): the same tiny cached Worker in
+# The Workers Cache probe (docs/research/wfp.md open (b)): the same tiny cached Worker in
 # the namespace (behind wp-cacheprobe) and as a normal Worker (the control).
 if [ "${CACHE_PROBE:-1}" = 1 ]; then
   log "cache probe: site-cacheprobe in $NAMESPACE, behind wp-cacheprobe; control wp-cacheprobe-direct"

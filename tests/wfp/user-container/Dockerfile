@@ -1,4 +1,4 @@
-# The container test image for docs/wfp.md item 2: a web server on a KNOWN
+# The container test image for docs/research/wfp.md item 2: a web server on a KNOWN
 # port (8080), so a failure cannot be the port. busybox httpd answers one file.
 # Build and push it to the account registry (needs Docker):
 #   deploy/wr containers build -p -t wfp-spike-box:1 tests/wfp/user-container

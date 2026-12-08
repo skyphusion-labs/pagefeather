@@ -1,6 +1,6 @@
 # M0: which bundle files a request reads (pagefeather#394)
 
-Step M0 of `docs/design-394-bundle-out-of-memory.md` (design PR #403). Measured 2026-11-13 by
+Step M0 of `docs/research/design-394-bundle-out-of-memory.md` (design PR #403). Measured 2026-11-13 by
 rollins (seat rollins-sb1114b), LOCAL only: `wrangler dev --local` (Wrangler 4.107.0),
 `DEV_ENV=dosql-local`, WooCommerce active, main `66b849c` plus this branch. The store is the
 priming store (`e2e.sh` and `tests/woo.py` data), NOT the 2,609-product sample store, so absolute

@@ -141,7 +141,7 @@ measures that.
 stays pinned at about 165 MiB (the lead, 2026-11-14), and that leak would swamp this A/B.
 
 - **Expected gain:** all of `opcache.zip` leaves the module, about 21 MiB deflated on a store build
-  (docs/design-394-bundle-out-of-memory.md 1.2), against today's live shape. ggc, ggc-test and
+  (docs/research/design-394-bundle-out-of-memory.md 1.2), against today's live shape. ggc, ggc-test and
   pf394a are unsplit (the lead's read of their bindings, 2026-11-14). The isolate charge is not the
   byte count: the #394 floor probes charged 32 MiB for 40.3 MiB of zips. Measure it.
 
@@ -149,7 +149,7 @@ stays pinned at about 165 MiB (the lead, 2026-11-14), and that leak would swamp 
    (a) plain main and (b) main plus `OPCACHE_REMOTE=1`. Both have `HEADROOM_PROBE=on`.
 2. **Headroom:** `/_headroom` (#559) after the same real request on each, 3x alternating.
 3. **The 7-screen round** (`tests/load/data/admin-matrix-2026-11-14/tools/admin-round.py`) at +0,
-   +20 and +60 min, as in docs/admin-memory-matrix.md, on each site. Read:
+   +20 and +60 min, as in docs/research/admin-memory-matrix.md, on each site. Read:
    - memory deaths and DO storage resets (GraphQL and Workers Logs);
    - `x-isolate-retry`;
    - `rfN`, `rfFail`, `rfCapped` and `rfHeldKiB` per request;

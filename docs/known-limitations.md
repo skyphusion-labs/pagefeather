@@ -48,7 +48,7 @@ The current text is [Permalinks: a structure saved with /index.php stays until y
 
 ## WP-CLI operator route (#1258)
 
-The current text is [WP-CLI operator route (#1258)](limits-engineering.md#wp-cli-operator-route-1258).
+The current text is [WP-CLI operator route (#1258)](engineering/limits-engineering.md#wp-cli-operator-route-1258).
 
 ## b-dosql
 
@@ -56,7 +56,7 @@ The current text is [b-dosql](guide/limits.md#the-built-in-database-option).
 
 ### Cold-start write can return 1101 under a test seam (#213)
 
-The current text is [Cold-start write can return 1101 under a test seam (#213)](limits-engineering.md#cold-start-write-can-return-1101-under-a-test-seam-213).
+The current text is [Cold-start write can return 1101 under a test seam (#213)](engineering/limits-engineering.md#cold-start-write-can-return-1101-under-a-test-seam-213).
 
 ### Deactivating WooCommerce can return 500 on a warm isolate (#219)
 
@@ -72,23 +72,23 @@ The current text is [A page that depends on a request header must say so](guide/
 
 ## Provisioning
 
-The current text is [Provisioning](limits-engineering.md#provisioning).
+The current text is [Provisioning](engineering/limits-engineering.md#provisioning).
 
 ### Durable email through Queues is not yet a default
 
-The current text is [Durable email through Queues is not yet a default](limits-engineering.md#durable-email-through-queues-is-not-yet-a-default).
+The current text is [Durable email through Queues is not yet a default](engineering/limits-engineering.md#durable-email-through-queues-is-not-yet-a-default).
 
 ### Vectorize semantic search: the plugin side is closed upstream, not measured here
 
-The current text is [Vectorize semantic search: the plugin side is closed upstream, not measured here](limits-engineering.md#vectorize-semantic-search-the-plugin-side-is-closed-upstream-not-measured-here).
+The current text is [Vectorize semantic search: the plugin side is closed upstream, not measured here](engineering/limits-engineering.md#vectorize-semantic-search-the-plugin-side-is-closed-upstream-not-measured-here).
 
 ### Per-tenant limits and outbound metering are a future direction (#247)
 
-The current text is [Per-tenant limits and outbound metering are a future direction (#247)](limits-engineering.md#per-tenant-limits-and-outbound-metering-are-a-future-direction-247).
+The current text is [Per-tenant limits and outbound metering are a future direction (#247)](engineering/limits-engineering.md#per-tenant-limits-and-outbound-metering-are-a-future-direction-247).
 
 ### The per-site Terraform pins the zone to skyphusion.org (#157)
 
-The current text is [The per-site Terraform pins the zone to skyphusion.org (#157)](limits-engineering.md#the-per-site-terraform-pins-the-zone-to-skyphusionorg-157).
+The current text is [The per-site Terraform pins the zone to skyphusion.org (#157)](engineering/limits-engineering.md#the-per-site-terraform-pins-the-zone-to-skyphusionorg-157).
 
 ## Memory limits: the three figures
 

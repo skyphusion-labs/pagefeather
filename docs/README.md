@@ -23,7 +23,7 @@ Friendly never means selling. Each capability states its limit next to it. Measu
 - [guide/framework.md](guide/framework.md). The multi-tenant framework overview.
 - [guide/cost.md](guide/cost.md). Plan limits, and the monthly cost.
 - [guide/limits.md](guide/limits.md). What does not work yet.
-- [support-matrix.md](support-matrix.md). Each WordPress and WooCommerce feature, per tier and per deploy path.
+- [support-matrix.md](guide/support-matrix.md). Each WordPress and WooCommerce feature, per tier and per deploy path.
 
 ## Engineering path
 
@@ -32,8 +32,8 @@ The [engineering landing](engineering/README.md) indexes research, measurements,
 Short pointers:
 
 - [results.md](results.md). Every deploy and test that backs a measured cell.
-- [conformance.md](conformance.md). How the WordPress and WooCommerce suites are run.
-- [prior-art.md](prior-art.md). Credit for the projects this work builds on.
-- [limits-engineering.md](limits-engineering.md). Limits for an engineer or operator only.
+- [conformance.md](engineering/conformance.md). How the WordPress and WooCommerce suites are run.
+- [prior-art.md](engineering/prior-art.md). Credit for the projects this work builds on.
+- [limits-engineering.md](engineering/limits-engineering.md). Limits for an engineer or operator only.
 
 The code sits next to the tool: `deploy/provision`, `deploy/onboard`, `deploy/wfp`, `deploy/zone`, and `spikes/` ([spikes/README.md](../spikes/README.md)).

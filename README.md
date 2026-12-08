@@ -48,7 +48,7 @@ The test classes, every failing test and the per-tier notes are on the [limits](
 
 ## What to expect
 
-- **Fast public pages.** Pages for logged-out visitors come from Cloudflare's cache and often never run PHP ([evidence](docs/load-152.md)).
+- **Fast public pages.** Pages for logged-out visitors come from Cloudflare's cache and often never run PHP ([evidence](docs/research/load-152.md)).
 - **Slower admin and checkout.** wp-admin, cart, checkout and logged-in pages run PHP every time. The first request after a quiet spell can take 3 to 9 seconds more ([#1169](https://github.com/skyphusion-labs/pagefeather/issues/1169)).
 - **Plugins go in when you deploy**, not from wp-admin, and memory limits how many fit ([plugins and themes](docs/guide/plugins-and-themes.md), [how many fit](docs/guide/limits.md#how-many-plugins-fit)).
 

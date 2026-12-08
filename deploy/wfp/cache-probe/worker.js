@@ -1,4 +1,4 @@
-// The Workers Cache probe of deploy/wfp (issue #35, docs/wfp.md open (b)).
+// The Workers Cache probe of deploy/wfp (issue #35, docs/research/wfp.md open (b)).
 // One script, deployed twice by up.sh with CACHE_PROBE=1: as site-cacheprobe
 // in the namespace (behind the dispatcher copy wp-cacheprobe), and as the
 // normal Worker wp-cacheprobe-direct (the control: the Workers Cache is known

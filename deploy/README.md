@@ -35,7 +35,7 @@ Every variant passed `e2e.sh` 17 of 17 after a fresh install. `c1`: first start 
 | Worker and the PHP Durable Object | Wrangler | `runtime`, config `wrangler.deploy.<name>.toml` (written by `deploy.sh`) |
 | WordPress install | `deploy.sh` (`/_install`) | Runs inside the PHP object |
 
-The Worker serves static files and the page cache. Every request that needs PHP goes to one Durable Object, which runs WordPress in PHP (WebAssembly) and talks to D1. This runs on Workers Free: the Worker uses 1 to 4 ms of CPU per request (the Free limit is 10 ms), and the object has the CPU for PHP. Measured on 2026-11-05 on a Free account; see [docs/approach-b.md](../docs/approach-b.md) section 8i.
+The Worker serves static files and the page cache. Every request that needs PHP goes to one Durable Object, which runs WordPress in PHP (WebAssembly) and talks to D1. This runs on Workers Free: the Worker uses 1 to 4 ms of CPU per request (the Free limit is 10 ms), and the object has the CPU for PHP. Measured on 2026-11-05 on a Free account; see [docs/research/approach-b.md](../docs/research/approach-b.md) section 8i.
 
 ## Variant `c1`: WordPress and WooCommerce in a Container (Workers Paid only)
 
@@ -45,7 +45,7 @@ export ACCOUNT_ID=...             # an account on Workers Paid
 VARIANT=c1 NAME=my-shop ./deploy/deploy.sh
 ```
 
-Containers are on Workers Paid only. On Workers Free the deploy fails. The code is `spikes/c1-woo-container`; [docs/approach-c1.md](../docs/approach-c1.md) explains it and has the measurements.
+Containers are on Workers Paid only. On Workers Free the deploy fails. The code is `spikes/c1-woo-container`; [docs/research/approach-c1.md](../docs/research/approach-c1.md) explains it and has the measurements.
 
 | Part | Made by | Where |
 | --- | --- | --- |
@@ -74,22 +74,22 @@ The query count per page comes from the mu-plugin `php/query-count.php`: it send
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `INSTANCE_TYPE` | `standard-1` | Container instance type. c1 is CPU bound: about 3 requests per second on `standard-1` (1/2 vCPU, 4 GiB), about 6 on `standard-2` (1 vCPU, 6 GiB), measured with APCu (docs/approach-c1.md). |
+| `INSTANCE_TYPE` | `standard-1` | Container instance type. c1 is CPU bound: about 3 requests per second on `standard-1` (1/2 vCPU, 4 GiB), about 6 on `standard-2` (1 vCPU, 6 GiB), measured with APCu (docs/research/approach-c1.md). |
 | `PHP_WORKERS` | 2 on `basic`, 4 on `standard-1`, 8 on `standard-2` | PHP-FPM children (issue #99; PHP built-in server processes before), 256 MB each. `basic` (1 GiB) dropped a connection with 4. |
 | `IDLE_SECONDS` | `900` | The container stops itself after this many seconds with no request (see below). |
-| `OBJECT_CACHE` | `apcu` | `apcu`: the APCu object cache drop-in (about 20 % less CPU per page, docs/approach-c1.md). `none`: no object cache. |
+| `OBJECT_CACHE` | `apcu` | `apcu`: the APCu object cache drop-in (about 20 % less CPU per page, docs/research/approach-c1.md). `none`: no object cache. |
 | `REPLICA_PATH` | `store` | Path of the Litestream replica in the replica bucket. Another path restores and writes another database; `store` stays as it was. |
 | `QUEUE_RUNNER` | `local` | `local`: WP-Cron and Action Scheduler run from inside the container every `CRON_SECONDS` (10), and the Action Scheduler async loopback is off (issue #45). `loopback`: the loopback, as before. |
 | `AS_TIME_LIMIT` | `5` | Seconds one queue run may take (Action Scheduler's default is 30). A long run holds one PHP server process, and a shopper whose connection lands there waits for it. |
-| `PAGE_CACHE_TTL` | `120` | Seconds a storefront page stays fresh at the edge (visitors with no cart, session or login; docs/approach-c1.md, Storefront edge cache). A change purges it sooner. |
+| `PAGE_CACHE_TTL` | `120` | Seconds a storefront page stays fresh at the edge (visitors with no cart, session or login; docs/research/approach-c1.md, Storefront edge cache). A change purges it sooner. |
 | `PAGE_CACHE_SWR` | `600` | Seconds after that during which the edge serves the old copy while it renders a new one |
-| `QUEUE_LIMIT` | `16` | Requests the container may have in hand before a page, cart or add to cart gets 503 with Retry-After (0 = no limit). Checkout, payment callbacks and admin are always let in (docs/approach-c1.md, Bounded queue). |
+| `QUEUE_LIMIT` | `16` | Requests the container may have in hand before a page, cart or add to cart gets 503 with Retry-After (0 = no limit). Checkout, payment callbacks and admin are always let in (docs/research/approach-c1.md, Bounded queue). |
 | `RETRY_AFTER` | `5` | The Retry-After seconds of that 503 |
 | `FLOW_LIMIT` | 2 x `QUEUE_LIMIT` | The higher cap for a shopper already in a cart flow (a Cart-Token or a WooCommerce session); never below `QUEUE_LIMIT` |
 | `CONTAINER_TIMEOUT_S` | `60` | Seconds a shopper request (pages, cart, checkout, payment callbacks) or an operator request (`/_*`) waits for the container to answer before a 504 and its queue slot back (0 = no limit, issue #93). |
 | `CONTAINER_EXEMPT_TIMEOUT_S` | `900` | The same for wp-admin, wp-login.php, logged-in users and REST with an Authorization header, which can be long (an import, an export). Never unbounded by default: unbounded requests to a dead container pinned the Store object to an old deploy (issue #105). 0 = no limit. |
-| `WARM_START` | `off` | `product`: a product view (`/product/`, `/shop`, a product category or tag) starts the sleeping container in the background, so the first cart after a sleep is warm. At most once per `WARM_GAP_S` (`60`). `WARM_PATHS` (a regular expression) replaces the product paths. Cost: a container that would have slept stays awake up to `IDLE_SECONDS`. Issue #73: the first add to cart after a sleep, median 10.0 s with `off` and 5.1 s with `product` (3 trials each, docs/approach-c1.md). |
-| `WARM_WP` | `on` | After every container start, one request from inside the container (`container/warm.php`, through nginx on `127.0.0.1:8081` only) boots WordPress and WooCommerce in PHP-FPM and compiles the Store API files, so the first shopper request finds OPcache and APCu warm. It writes nothing and sends no cookie. Issue #92: in the clean warm-start trial the first PHP request took 5.04 s and the next 0.26 s (docs/approach-c1.md). The boot log shows `warm: start` and `warm: done {...}`. |
+| `WARM_START` | `off` | `product`: a product view (`/product/`, `/shop`, a product category or tag) starts the sleeping container in the background, so the first cart after a sleep is warm. At most once per `WARM_GAP_S` (`60`). `WARM_PATHS` (a regular expression) replaces the product paths. Cost: a container that would have slept stays awake up to `IDLE_SECONDS`. Issue #73: the first add to cart after a sleep, median 10.0 s with `off` and 5.1 s with `product` (3 trials each, docs/research/approach-c1.md). |
+| `WARM_WP` | `on` | After every container start, one request from inside the container (`container/warm.php`, through nginx on `127.0.0.1:8081` only) boots WordPress and WooCommerce in PHP-FPM and compiles the Store API files, so the first shopper request finds OPcache and APCu warm. It writes nothing and sends no cookie. Issue #92: in the clean warm-start trial the first PHP request took 5.04 s and the next 0.26 s (docs/research/approach-c1.md). The boot log shows `warm: start` and `warm: done {...}`. |
 | `CHECK_WAIT` | `600` | Seconds to wait after the deploy until the Store object is from this deploy (c1_check) |
 | `PUBLIC_HOST` | `<name>.<subdomain>.workers.dev` | The address WordPress uses |
 | `ROLLOUT_TIMEOUT` | `600` | Seconds to wait for the container rollout to complete |
@@ -111,7 +111,7 @@ Every failure names the answers that the `GET /` probes got (for example `probes
 
 The container disk is lost when the container stops. The next request starts a new container, which restores the database from `<name>-db` (`litestream restore`), then serves.
 
-The `sleepAfter` of the Container class did not stop the container (measured 2026-11-04, docs/approach-c1.md). So the container stops itself: every request except `/ping` and `/_boot.txt` marks the time, and a loop in `container/entrypoint.sh` checks once a minute. After `IDLE_SECONDS` with no request it sends SIGTERM to Litestream, which finishes its sync, and the container exits. Platform health checks hit `/ping`, so they do not keep it awake.
+The `sleepAfter` of the Container class did not stop the container (measured 2026-11-04, docs/research/approach-c1.md). So the container stops itself: every request except `/ping` and `/_boot.txt` marks the time, and a loop in `container/entrypoint.sh` checks once a minute. After `IDLE_SECONDS` with no request it sends SIGTERM to Litestream, which finishes its sync, and the container exits. Platform health checks hit `/ping`, so they do not keep it awake.
 
 ### What c1 costs
 
@@ -171,7 +171,7 @@ NAME=my-shop ./deploy/destroy.sh
 
 ## Variant `b-dosql`: the database in the PHP object
 
-The same Worker and PHP object as `b-do`, with `DB_IN_DO=on`: each statement runs on the object's own SQLite storage (`ctx.storage.sql`), so a query is not a network call. There is no D1. One object holds the site: one writer, data in the object, point-in-time recovery for 30 days ([Durable Objects](https://developers.cloudflare.com/durable-objects/)). Move a site in or out with `runtime/dbmove.py` (`/_dbexport`, `/_dbimport`). Details: [docs/approach-b.md](../docs/approach-b.md) section 8j.
+The same Worker and PHP object as `b-do`, with `DB_IN_DO=on`: each statement runs on the object's own SQLite storage (`ctx.storage.sql`), so a query is not a network call. There is no D1. One object holds the site: one writer, data in the object, point-in-time recovery for 30 days ([Durable Objects](https://developers.cloudflare.com/durable-objects/)). Move a site in or out with `runtime/dbmove.py` (`/_dbexport`, `/_dbimport`). Details: [docs/research/approach-b.md](../docs/research/approach-b.md) section 8j.
 
 To import an existing WordPress site from a mysqldump, use `deploy/import.sh`: see [deploy/import/README.md](import/README.md).
 
@@ -185,7 +185,7 @@ On Workers Free the object's SQLite has daily limits: 5 million rows read and 10
 VARIANT=a MYSQL=vultr VULTR_API_KEY=... MYSQL_ZONE_ID=<zone> MYSQL_HOST=mysql-mysite.example.com NAME=my-site ./deploy/deploy.sh
 ```
 
-`MYSQL=vultr` makes the database box with `deploy/mysql` (MariaDB with SSL; port 3306 open to Cloudflare's IPv4 ranges only; no SSH; $10 a month). `MYSQL=external` uses your own server: `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE`. A public server must have SSL. For a server behind a Cloudflare Tunnel and Access (CR #141, `tests/ssh-source`), set `MYSQL_ACCESS_CLIENT_ID` and `MYSQL_ACCESS_CLIENT_SECRET` instead: Hyperdrive reaches it with the service token, the box opens no inbound port, and no SSL is needed. Give Hyperdrive the host **name**: by IP address it measured about 44 ms per query, by name about 7 ms ([docs/approach-a.md](../docs/approach-a.md)). On Workers Free this variant stops at the CPU limit.
+`MYSQL=vultr` makes the database box with `deploy/mysql` (MariaDB with SSL; port 3306 open to Cloudflare's IPv4 ranges only; no SSH; $10 a month). `MYSQL=external` uses your own server: `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE`. A public server must have SSL. For a server behind a Cloudflare Tunnel and Access (CR #141, `tests/ssh-source`), set `MYSQL_ACCESS_CLIENT_ID` and `MYSQL_ACCESS_CLIENT_SECRET` instead: Hyperdrive reaches it with the service token, the box opens no inbound port, and no SSL is needed. Give Hyperdrive the host **name**: by IP address it measured about 44 ms per query, by name about 7 ms ([docs/research/approach-a.md](../docs/research/approach-a.md)). On Workers Free this variant stops at the CPU limit.
 
 After the upload, `deploy.sh` calls `/_cron-wake` once (spike token) to pull the cron object's alarm in to now (or, on a fresh site with no alarm yet, to arm one at now, #1381), then reads `/_cron-build` for up to 10 minutes and warns if that alarm has not run the new build (#1354, #1152); a failed wake does not fail the deploy (#1360).
 
@@ -203,7 +203,7 @@ A plain `VARIANT=a` deploy is the approach-A site that every #296 run measured. 
 | setting | what it does | needs |
 |---|---|---|
 | `A_CLIENT` | `lean` (default) deploys `index-a-lean.js`, the hand-rolled MySQL client (#218). `mysql2` deploys `index-a.js`, which deploy.sh deployed before #666 | |
-| `PHP_OVERFLOW` | **off by default** since #1277 (Conrad's ruling, 2026-11-21; it was on, #1119). `1` opts in: a queued PHP request moves to a Durable Object pool instead of waiting behind a long run in its isolate (#646, `docs/approach-a-overflow.md`; about 38 USD per million moved requests). **Why off:** a Durable Object runs where it was first made and its location hint (`wnam`) is a region, so the pool's objects sit far from the database. Measured on cf759hl (#1277): about 3x the cost per query (SJC 2.9x, a fresh `wnam` object in Denver 3.7x), 79% of moved requests paid a cold boot, and a moved request cost about 3.1 s against about 1.1 s waiting in place: a net loss of about 2 s at the median, break-even only at the p95 wait. **Opt in** only where the pool's objects are measured near the database, or where long lock waits are the problem and a pool cost is acceptable. Renders `PHP_OVERFLOW`, `PHP_OVERFLOW_POOL`, the `PHP_RUNTIME` binding and its migration (the cron driver binds `PHP_RUNTIME` itself when the pool is off). `always` is a measurement arm (#714). **An existing site:** a recorded `PHP_OVERFLOW=1` is kept (a redeploy without it is refused as a difference); a site whose record has no `PHP_OVERFLOW` ran the pool by the old default, and a redeploy now turns it off and says so (keep it with `PHP_OVERFLOW=1 REPLACE_INPUTS=1`) | |
+| `PHP_OVERFLOW` | **off by default** since #1277 (Conrad's ruling, 2026-11-21; it was on, #1119). `1` opts in: a queued PHP request moves to a Durable Object pool instead of waiting behind a long run in its isolate (#646, `docs/research/approach-a-overflow.md`; about 38 USD per million moved requests). **Why off:** a Durable Object runs where it was first made and its location hint (`wnam`) is a region, so the pool's objects sit far from the database. Measured on cf759hl (#1277): about 3x the cost per query (SJC 2.9x, a fresh `wnam` object in Denver 3.7x), 79% of moved requests paid a cold boot, and a moved request cost about 3.1 s against about 1.1 s waiting in place: a net loss of about 2 s at the median, break-even only at the p95 wait. **Opt in** only where the pool's objects are measured near the database, or where long lock waits are the problem and a pool cost is acceptable. Renders `PHP_OVERFLOW`, `PHP_OVERFLOW_POOL`, the `PHP_RUNTIME` binding and its migration (the cron driver binds `PHP_RUNTIME` itself when the pool is off). `always` is a measurement arm (#714). **An existing site:** a recorded `PHP_OVERFLOW=1` is kept (a redeploy without it is refused as a difference); a site whose record has no `PHP_OVERFLOW` ran the pool by the old default, and a redeploy now turns it off and says so (keep it with `PHP_OVERFLOW=1 REPLACE_INPUTS=1`) | |
 | `PHP_OVERFLOW_POOL` | the pool size, 1 to 128 (deploy.sh refuses more, #714). Unset is 32, the measured default (#646) | overflow on (not `PHP_OVERFLOW=0`) |
 | `WOO_HPOS_CACHE` | **on by default** (#296 step 3: with `OBJECT_CACHE_VERSIONS`, checkout went from 334 to 258 queries per order, and completion at 250 shoppers rose in 3 of 3 pairs). WooCommerce's HPOS Data Caching (#697; `hpos_datastore_caching`, off by default in WooCommerce 11.2.1): the must-use plugin answers its option "yes". On approach A the cache lives for one request only (group `orders_data`, which the object cache does not persist there). `off` leaves WooCommerce's own setting | |
 | `OBJECT_CACHE_VERSIONS` | **1 by default** (#296 step 3). Options in the cross-isolate cache under an exact version (#668, #686). `0` turns it off. Exact only when Hyperdrive does not cache queries (#650): deploy.sh's Terraform and `deploy/onboard` make the config with caching disabled. The one-click path takes its config from `deploy/onboard`; it refuses a config that caches (#650, fail closed) before it makes anything. Both caches have the same off switch there: `OBJECT_CACHE_VERSIONS=0` and `WOO_HPOS_CACHE=off` (`aCacheInputs`, `deploy/provision`) | |

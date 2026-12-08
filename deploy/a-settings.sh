@@ -28,7 +28,7 @@
 #                     wp-a-lean measured, #218) or mysql2 (index-a.js, what deploy.sh deployed before #666).
 #   PHP_OVERFLOW      0 (the DEFAULT since #1277: Conrad, 2026-11-21; it was 1, #1119) or 1 (the opt-in): a queued
 #                     PHP request moves to a Durable Object pool instead of waiting behind a long run in its isolate
-#                     (#646, docs/approach-a-overflow.md); renders the PhpRuntime binding and its migration. Off
+#                     (#646, docs/research/approach-a-overflow.md); renders the PhpRuntime binding and its migration. Off
 #                     because the pool's objects run far from the database (#1277: about 3x per query, a net loss of
 #                     about 2 s per moved request at the median). Unset or empty is 0. The DO tiers are unchanged.
 #                     always (#714, a MEASUREMENT arm): EVERY eligible request moves, so a Worker isolate never

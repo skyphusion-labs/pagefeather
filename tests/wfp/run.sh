@@ -171,7 +171,7 @@ print(m[0] if len(m) == 1 and m[0] else "")' "$PREFIX-cdirect-box")
   python3 -c 'import json, sys; print(json.dumps({"deploy": "container-image", "exit": 0 if sys.argv[1] else 1, "s": 0, "image": sys.argv[1], "tail": []}))' "$IMG" >> "$W/deploys.jsonl"
   echo "container image: ${IMG:-NOT FOUND}"
   # 3. tenant-c in the namespace. Wrangler cannot make the container
-  #    application of a namespace script (code 10007, docs/wfp.md item 2):
+  #    application of a namespace script (code 10007, docs/research/wfp.md item 2):
   #    upload without it, then make it through the API with the same image.
   deploy ns-tenant-c --config user-container.toml --dispatch-namespace "$NS" --containers-rollout none --var "BOX_PORT:$BOX_PORT"
   if [ -n "$IMG" ]; then

@@ -10,7 +10,7 @@ SQLITE_DI_REF=f05c1f9
 WOO_VERSION=11.2.1
 WOO_SHA256=5317434cb381b5fdc7c1dd6ee258324f08c390976aaf8d1199f2a0e9a3ab8586
 # APCu object cache drop-in by Scott Cariss (GPL-2.0-or-later), release 2.0.1
-# (docs/prior-art.md).
+# (docs/engineering/prior-art.md).
 OC_REF=f611f5bff7c02c3808320250631591012df3912a
 OC_SHA256=afa6d39aa2e664706136825f574c68ba267c1f96581b433255739aeaff319c01
 cache=../../runtime/build/cache   # shared download cache with spike B2

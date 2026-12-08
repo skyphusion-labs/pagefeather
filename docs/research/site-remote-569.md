@@ -2,12 +2,12 @@
 
 Status: built behind a flag, **default ON for every deploy/wfp site since #394's D/R round** (written
 2026-11-15 by rollins, seat rollins-sb1114g; supersedes the "default OFF" of 2026-11-14). `SITE_REMOTE`
-follows `OPCACHE_REMOTE` when it is unset; `SITE_REMOTE=0` opts out (`docs/opcache-remote-563.md`,
+follows `OPCACHE_REMOTE` when it is unset; `SITE_REMOTE=0` opts out (`docs/research/opcache-remote-563.md`,
 "Default ON"). First written 2026-11-14 by rollins (seat rollins-sb1114d).
 - Design: #394 [issuecomment-6879005325](https://github.com/skyphusion-labs/pagefeather/issues/394#issuecomment-6879005325),
   approved with one retry added.
 - Measured before the build: [issuecomment-6879197224](https://github.com/skyphusion-labs/pagefeather/issues/394#issuecomment-6879197224).
-- It builds on `docs/opcache-remote-563.md`: the same `prepare.sh` PY5 hook, `remote-packs.mjs`,
+- It builds on `docs/research/opcache-remote-563.md`: the same `prepare.sh` PY5 hook, `remote-packs.mjs`,
   SHA-256 per pack, and `x-perf` counters.
 
 ## What it does

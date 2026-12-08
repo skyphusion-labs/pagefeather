@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read one c1 load job (one "arm") the way docs/approach-c1.md does (#99).
+"""Read one c1 load job (one "arm") the way docs/research/approach-c1.md does (#99).
 
 Usage: python3 tests/load/c1_arm.py <dir> [--seed-complete N] [--seed-pending N]
 

@@ -98,7 +98,7 @@ detail is in `deploy/wfp/README.md` and the [evidence](../plugins.md).
 
 The code ships with the build. By default (#595), most of the plugin, theme and OPcache files sit
 next to the site Worker as remote packs, fetched as PHP needs them, instead of inside the Worker
-bundle ([evidence](../site-remote-569.md)). You do not need to do anything for this.
+bundle ([evidence](../research/site-remote-569.md)). You do not need to do anything for this.
 
 ## WooCommerce, and the one real limit
 
@@ -139,7 +139,7 @@ store.
 Where it stands, plainly:
 
 - In our 7-screen admin round on that store, the remote packs (now the default, #595) took the
-  lost requests from 95 of 210 to 5 of 210 ([evidence](../admin-memory-matrix.md), the
+  lost requests from 95 of 210 to 5 of 210 ([evidence](../research/admin-memory-matrix.md), the
   D/R row, 2026-11-14). Every save that answered 302 read back on both arms.
 - Five lost of 210 is still not zero, and the editor screens are where it happens.
 - Whether wp-admin runs on Workers or in a Cloudflare Container is still an open question. It is

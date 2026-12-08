@@ -1,7 +1,7 @@
 // What a failed call to the PHP Durable Object was (issue #335).
 //
 // stub.fetch() throws when the object cannot answer. Two kinds come back with e.overloaded set:
-//   - "Durable Object is overloaded": the object's queue is full (docs/perf-dosql.md). The site
+//   - "Durable Object is overloaded": the object's queue is full (docs/research/perf-dosql.md). The site
 //     is busy, and a retry after a few seconds is right.
 //   - "Durable Object's isolate exceeded its memory limit and was reset.": the isolate ran out of
 //     its 128 MiB and the platform reset it, with every request in it. Not a queue.

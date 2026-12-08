@@ -5,7 +5,7 @@ The one-click admin (#401) needs the WordPress bundles in its own R2 bucket. It 
 - **the b-dosql bundle** (a site on the Durable Object path, `wp`): `manifest.json`, `SHA256SUMS` and the rest, unprefixed;
 - **the approach-A bundle** (a Hyperdrive store, `a`, #431): the same set, every asset name prefixed `a.`.
 
-The release procedure is [docs/releasing.md](../../docs/releasing.md).
+The release procedure is [docs/engineering/releasing.md](../../docs/engineering/releasing.md).
 
 ## Files
 

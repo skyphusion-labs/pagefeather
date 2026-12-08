@@ -1,7 +1,7 @@
 <?php
 /**
  * Object cache drop-in (wp-content/object-cache.php) for approach B with the
- * database in the PHP object (DB_IN_DO, docs/perf-dosql.md).
+ * database in the PHP object (DB_IN_DO, docs/research/perf-dosql.md).
  *
  * A PHP request keeps nothing, so WordPress redoes the same work on every
  * request: options, posts, terms, and the theme.json data of a block theme.

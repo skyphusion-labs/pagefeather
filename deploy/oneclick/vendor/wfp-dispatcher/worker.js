@@ -5,7 +5,7 @@
 //
 // A site map entry: {"script": "site-<name>", "cpuMs": n, "subRequests": n, "outbound": true}
 //   script       the user Worker in the dispatch namespace
-//   cpuMs        optional per-call CPU limit (not exact below about 2 s, docs/wfp.md item 4)
+//   cpuMs        optional per-call CPU limit (not exact below about 2 s, docs/research/wfp.md item 4)
 //   subRequests  optional per-call subrequest limit (exact)
 //   outbound     false to skip the outbound Worker (default: through it)
 //   moving       {"until": <ms epoch>}: a store move is copying the site (#479). Every request but

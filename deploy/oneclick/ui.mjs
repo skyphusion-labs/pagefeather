@@ -1,5 +1,5 @@
 // The site manager's screens (#414), in the wp-admin look of
-// docs/design-401/admin-mockup.html. Plain HTML from code (not static assets:
+// docs/research/design-401/admin-mockup.html. Plain HTML from code (not static assets:
 // ctx.access is not passed to a Worker with static assets). Every dynamic value is
 // escaped. The CSS and the one small script are served by this Worker from
 // /admin.css and /admin.js, so the page needs no inline script or style

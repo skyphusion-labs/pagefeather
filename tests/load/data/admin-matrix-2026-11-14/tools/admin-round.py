@@ -1,4 +1,4 @@
-"""The admin 7-screen round (#479, #504; docs/admin-memory-matrix.md). With ALL_ON=1 every round is the plain round; otherwise SWITCH=<x-mem-off value> runs on odd rounds: does switching WooCommerce off (x-mem-off: woo) lower admin deaths?
+"""The admin 7-screen round (#479, #504; docs/research/admin-memory-matrix.md). With ALL_ON=1 every round is the plain round; otherwise SWITCH=<x-mem-off value> runs on odd rounds: does switching WooCommerce off (x-mem-off: woo) lower admin deaths?
 Per round, ONE arm for all four screens: odd rounds woo off, even rounds woo on (the control).
 Every request carries x-mem-trace (both arms, so the trace cost is equal), x-mem-ledger: 1 and a
 unique x-perf-id. Screens: dashboard GET; post-new (post); post-new (page); profile save (GET the

@@ -427,7 +427,7 @@ export const B_DOSQL_DESCRIPTORS = [
   // never surface in another tenant's search, and the per-account Vectorize index
   // count is the scale ceiling to watch (one index per opted-in site;
   // shared-index-with-namespace is the migration path if that ceiling binds, see
-  // docs/vectorize-search.md).
+  // docs/guide/vectorize-search.md).
   //
   // SHARED AI BINDING: ai-alt-text above also emits the account {type:'ai',
   // name:'AI'} binding. assembleBDosql dedups the assembled set by (type,name) in

@@ -8,7 +8,7 @@
  * makes it with fetch(), and returns the answer in the array core returns.
  * The design is WordPress Playground's (it routes WordPress HTTP through the
  * host's fetch); HostlessWP does the same in a Worker (runtime/src/http.js).
- * See docs/prior-art.md.
+ * See docs/engineering/prior-art.md.
  *
  * Kept as core does it (WP_Http::request):
  * - The same checks before sending: reject_unsafe_urls (wp_http_validate_url),

@@ -2,7 +2,7 @@
 
 A reference deployment for one operator with a couple of sites on their own Workers for Platforms account (issue #35). Each site is a `b-dosql` WordPress (PHP and its SQLite database in one Durable Object) as a user Worker in a dispatch namespace. Every resource comes from this directory. Terraform makes the data plane. The Workers are uploaded from the Wrangler configs that `lib.sh` `render_user` builds. For b-dosql, that call is thin: `deploy/provision/wrangler-toml.mjs` emits the TOML (#328 PR 2).
 
-The design is on issue #35 (the slice 1 comment): one origin per site, never a path prefix. The capability findings are in `docs/wfp.md`.
+The design is on issue #35 (the slice 1 comment): one origin per site, never a path prefix. The capability findings are in `docs/research/wfp.md`.
 
 New to this? The day-one walkthrough for an operator is [docs/guide/operator.md](../../docs/guide/operator.md).
 
@@ -280,7 +280,7 @@ The command uploads for any of these reasons, and it prints the reason:
 
 When the build id and the config hash are the same, and `FORCE_UPLOAD` is not `1`, the command prints `nothing to do` and it does not upload.
 
-A change only to the rendered config uploads on its own. Do not pass `FORCE_UPLOAD=1` for that change. This includes `PHP_INI`, `PHP_RECYCLE`, `HEADROOM_PROBE`, `OPCACHE_SPLIT`, `OPCACHE_REMOTE` (#563, never with `OPCACHE_SPLIT=1`; see `docs/opcache-remote-563.md`), `SITE_REMOTE` (#569, needs `OPCACHE_REMOTE=1`; see `docs/site-remote-569.md`; both ON by default since #394, `0` opts out, see "The remote packs" below), `REQUEST_FRAMES` (#352, on or off; see `docs/request-frames-352.md`), `TURNSTILE_*`, `OBSERVABILITY` and the mail variables. These values are still read from the environment of the run only. They are not recorded build inputs. An update that does not pass one of them renders the site without it, so the hash changes and the update uploads. Pass the value on every update of that site.
+A change only to the rendered config uploads on its own. Do not pass `FORCE_UPLOAD=1` for that change. This includes `PHP_INI`, `PHP_RECYCLE`, `HEADROOM_PROBE`, `OPCACHE_SPLIT`, `OPCACHE_REMOTE` (#563, never with `OPCACHE_SPLIT=1`; see `docs/research/opcache-remote-563.md`), `SITE_REMOTE` (#569, needs `OPCACHE_REMOTE=1`; see `docs/research/site-remote-569.md`; both ON by default since #394, `0` opts out, see "The remote packs" below), `REQUEST_FRAMES` (#352, on or off; see `docs/research/request-frames-352.md`), `TURNSTILE_*`, `OBSERVABILITY` and the mail variables. These values are still read from the environment of the run only. They are not recorded build inputs. An update that does not pass one of them renders the site without it, so the hash changes and the update uploads. Pass the value on every update of that site.
 
 A change to a secret value, with the same key names, does not change the hash, so it does not upload. A new secret key does. To push a rotated secret value, run the update with `FORCE_UPLOAD=1`. `site.sh up` records the hash after it uploads the user Worker, so a site added after this change has a hash. Test: `tests/config-hash-test.sh`.
 
@@ -306,7 +306,7 @@ The per-site settings are read from the run's environment only: `PHP_INI`, `LAZY
 
 ### The remote packs are the default (#394)
 
-Every `site add`, `site update` and `up.sh` builds and renders with `OPCACHE_REMOTE=1` and `SITE_REMOTE=1` unless the run (or the site's record, #558) says otherwise: the compiled PHP and the site's files are static-asset packs that PHP fetches when it first opens them, not modules held in the isolate (`docs/opcache-remote-563.md`, `docs/site-remote-569.md`). On the pf394a store this took the 7-screen admin round from 95 to 5 failed requests of 210 ([#394 issuecomment-6886246890](https://github.com/skyphusion-labs/pagefeather/issues/394#issuecomment-6886246890)).
+Every `site add`, `site update` and `up.sh` builds and renders with `OPCACHE_REMOTE=1` and `SITE_REMOTE=1` unless the run (or the site's record, #558) says otherwise: the compiled PHP and the site's files are static-asset packs that PHP fetches when it first opens them, not modules held in the isolate (`docs/research/opcache-remote-563.md`, `docs/research/site-remote-569.md`). On the pf394a store this took the 7-screen admin round from 95 to 5 failed requests of 210 ([#394 issuecomment-6886246890](https://github.com/skyphusion-labs/pagefeather/issues/394#issuecomment-6886246890)).
 - **The defaults** (`lib.sh` `remote_pack_defaults`): an unset or empty `OPCACHE_REMOTE` is 1, except with `OPCACHE_SPLIT=1` (no remote then); an unset or empty `SITE_REMOTE` follows `OPCACHE_REMOTE`. The update applies them after the recorded settings and before the build, so the build and the config agree (`remote_assets_check` refuses a disagreement).
 - **An existing site** switches at its next `site update` (the update always rebuilds).
 - **Opt out:** `OPCACHE_REMOTE=0` (both off) or `SITE_REMOTE=0` (only `site.zip` back in the bundle) on the add or update. The `0` is recorded and kept. The live-bindings check takes this run's `0` as the opt-out, not a drop. `DROP_SETTINGS` does not opt out: a dropped setting is empty, and empty is the default.
@@ -441,7 +441,7 @@ A kind a site binds exactly one Hyperdrive config, named `HYPERDRIVE`, matched b
 - **R2:** A's `MEDIA` list has only A's keys; a `fetch()` to B's bucket returns no bytes.
 - **Durable Object:** A's object is its own, not B's.
 - **Secrets:** A's `WP_SALT` is its own, not B's; A sees no foreign secret name.
-- **Limits:** `subRequests` was exact where measured, without an outbound Worker (not measured with one); `cpuMs` is enforced, inexact below about 2 s (`docs/wfp.md` item 4).
+- **Limits:** `subRequests` was exact where measured, without an outbound Worker (not measured with one); `cpuMs` is enforced, inexact below about 2 s (`docs/research/wfp.md` item 4).
 
 `CROSS_OUTBOUND=0` runs the probes with the outbound flag off (default on). A PASS is a public result. A result where A reaches B against the docs, or any platform isolation gap, goes to the lead only, is written to no artifact, and stops that line (`cross.py` marks it `platform`; `cross.sh` exits 3). A reach through a binding we gave A by mistake is our defect, fixed in the open. The binding readback (above) proves the static half: A's bindings name only A's resources. The method is on issue #35.
 

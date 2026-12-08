@@ -15,7 +15,7 @@ A `wp` site is WordPress with PHP and its SQLite database inside one Durable Obj
 - a content site (a blog or a brochure site); or
 - a light WooCommerce storefront. Shop, cart, and checkout work on b-dosql. This is measured on Workers Paid: an order places under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)), and `tests/woo.py` is green (see the README matrix and `docs/results.md`). Under load the isolate can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A real store uses approach `a`.
 
-There is no container store. The older "c1" store path (WordPress in a Cloudflare Container) was retired in #214, because b-dosql now does checkout directly. Its notes stay as a record in [../approach-c1.md](../approach-c1.md). The CLI and the provisioning Worker refuse `kind: shop`.
+There is no container store. The older "c1" store path (WordPress in a Cloudflare Container) was retired in #214, because b-dosql now does checkout directly. Its notes stay as a record in [../approach-c1.md](../research/approach-c1.md). The CLI and the provisioning Worker refuse `kind: shop`.
 
 **The limit to know:** a b-dosql site is one Durable Object. It has one writer and one region. The limit that binds the site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). A blog or a light storefront fits under that write ceiling. For a real store with concurrent traffic, use approach `a` ([onboarding.md](onboarding.md); [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A site that outgrows b-dosql can also go to a VPS (the normal LAMP stack). See [from-lamp.md](from-lamp.md) and [limits.md](limits.md).
 
@@ -30,10 +30,10 @@ Provisioning is a table of descriptors (`B_DOSQL_DESCRIPTORS` in `deploy/provisi
 | Images offload (Cloudflare Images) and R2 media | On |
 | Email Sending (`EMAIL` binding) | On |
 | PDF invoices (Browser Rendering) | Opt-in |
-| Durable email through Queues ([../async-email-durable-retry.md](../async-email-durable-retry.md)) | Opt-in |
+| Durable email through Queues ([../async-email-durable-retry.md](../research/async-email-durable-retry.md)) | Opt-in |
 | AI alt-text (Workers AI) | Opt-in |
 | Pageview analytics (Analytics Engine) | Opt-in |
-| Semantic search (Vectorize, [../vectorize-search.md](../vectorize-search.md)) | Opt-in |
+| Semantic search (Vectorize, [../vectorize-search.md](vectorize-search.md)) | Opt-in |
 | Zone cache purge on publish | Opt-in |
 
 Opt-in items are metered or need a lead-supplied token or a post-deploy step, so no site gets them unless the operator asks.
@@ -179,8 +179,8 @@ The operator path is one command per side: `site hostname add <name> --domain <d
 
 ## Honest limits
 
-- A site is ONE Durable Object: one writer, one region. The limit that binds the site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). Throughput is about 1 divided by the CPU time of one request (about 4 public pages a second at 230 ms; see `docs/perf-dosql.md`). A real store with sustained concurrent load uses approach A or a VPS ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
-- There is no container store. The c1 path was retired (#214); see [../approach-c1.md](../approach-c1.md) for the record. A site that outgrows b-dosql uses approach A or a VPS, not a container.
+- A site is ONE Durable Object: one writer, one region. The limit that binds the site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). Throughput is about 1 divided by the CPU time of one request (about 4 public pages a second at 230 ms; see `docs/research/perf-dosql.md`). A real store with sustained concurrent load uses approach A or a VPS ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
+- There is no container store. The c1 path was retired (#214); see [../approach-c1.md](../research/approach-c1.md) for the record. A site that outgrows b-dosql uses approach A or a VPS, not a container.
 - Open items are listed in [limits.md](limits.md).
 - Custom hostnames bill per hostname beyond the Cloudflare for SaaS free allowance.
 - A single deployment picks one routing phase for its b-dosql sites (`workers.dev` or custom hostnames); see `docs/guide/operator.md`, "one phase for the whole deployment".
@@ -198,5 +198,5 @@ The operator path is one command per side: `site hostname add <name> --domain <d
 - `deploy/provision/README.md`: the provisioning core (ops, orchestration, CLI, Worker, the custom-hostname op).
 - [byo-domain.md](byo-domain.md): the self-service delegated BYO-domain flow (the records a customer adds, how to check state).
 - `deploy/wfp/README.md`: the Workers for Platforms reference deployment.
-- `docs/approach-c1.md`: the retired c1 container store (kept as a record).
+- `docs/research/approach-c1.md`: the retired c1 container store (kept as a record).
 - Issues #35 (the reference deployment), #154 and #182 (the Worker-provisionable core and its hardening), #152 (load).

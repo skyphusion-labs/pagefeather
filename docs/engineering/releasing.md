@@ -46,4 +46,4 @@ The custom engine (variant s1-lean) is a separate prerelease. Its assets are `pa
 
 ## The bundle
 
-See [deploy/release/README.md](../deploy/release/README.md) for what is in the bundle and how to check it.
+See [deploy/release/README.md](../../deploy/release/README.md) for what is in the bundle and how to check it.

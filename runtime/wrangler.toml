@@ -364,7 +364,7 @@ tag = "v1"
 new_sqlite_classes = ["PhpRuntime"]
 
 # ---------------------------------------------------------------------------
-# PHP in a Durable Object (issue #28, docs/approach-b.md 8i). The design is
+# PHP in a Durable Object (issue #28, docs/research/approach-b.md 8i). The design is
 # from HostlessWP. PHP_IN_DO=on: the Worker serves static assets, R2 uploads
 # and the page cache, and sends every request that needs PHP to the PhpRuntime
 # object. A Worker request on Free stops at about 2 s of CPU; an object request
@@ -404,7 +404,7 @@ new_sqlite_classes = ["PhpRuntime"]
 # Workers Free deploy, on workers.dev. Replace database_id with the id from
 # `wrangler d1 create wp-do-free`. Secrets: WP_SALT, SPIKE_TOKEN (--env do-free).
 # Free has only SQLite-backed Durable Objects (new_sqlite_classes), 100,000
-# object requests and 13,000 GB-s a day (docs/approach-b.md 8i).
+# object requests and 13,000 GB-s a day (docs/research/approach-b.md 8i).
 [env.do-free]
 send_email = [{ name = "EMAIL" }]
 name = "wp-do-free"
@@ -477,7 +477,7 @@ new_sqlite_classes = ["PhpRuntime"]
 
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
-# The database inside the PHP object (issue #2, docs/approach-b.md 8j).
+# The database inside the PHP object (issue #2, docs/research/approach-b.md 8j).
 # DB_IN_DO=on (only with PHP_IN_DO=on): WordPress's database is the PhpRuntime
 # object's own SQLite (ctx.storage.sql), not D1. No network per query. One
 # object holds the site, so PHP_DO_POOL does not apply.

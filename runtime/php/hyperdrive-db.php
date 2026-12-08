@@ -8,7 +8,7 @@
  * is WordPress's own MySQL; nothing is translated (approach B translates to
  * SQLite for D1). Values come back as strings, as mysqli returns them.
  *
- * Prior art: HostlessWP replaces wpdb the same way (docs/prior-art.md).
+ * Prior art: HostlessWP replaces wpdb the same way (docs/engineering/prior-art.md).
  *
  * A strict server (PlanetScale): with HYPERDRIVE_SQL_MODE set, every statement
  * carries WordPress's relaxed sql_mode itself (hyperdrive-sql-mode.php), because

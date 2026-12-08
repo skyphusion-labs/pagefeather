@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Does a persistent object cache show changes on the next page? (docs/perf-dosql.md)
+"""Does a persistent object cache show changes on the next page? (docs/research/perf-dosql.md)
 
 Usage: B=<site url> ADMIN_PASSWORD=... [SPIKE_TOKEN=...] [ACTIVATE=1] python3 tests/load/cache_coherence.py
 

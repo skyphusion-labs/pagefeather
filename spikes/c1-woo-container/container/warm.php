@@ -4,7 +4,7 @@
 // (nginx.conf): the Worker reaches port 80 only, so no request from outside
 // can run this file.
 //
-// Measured 2026-11-06 (docs/approach-c1.md, "Where the warm 5 s goes"): with
+// Measured 2026-11-06 (docs/research/approach-c1.md, "Where the warm 5 s goes"): with
 // the container ready in time, the first PHP request after a start took 5.04 s
 // wall, 2.18 s CPU, and the next 0.26 s, 0.20 s. OPcache and APCu are shared
 // memory of the PHP-FPM master, so one FPM request warms them for every child.
