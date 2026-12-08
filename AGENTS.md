@@ -22,7 +22,7 @@ Put a file where its kind goes. The inventory and the rulings behind this layout
 | Path | What goes there |
 | --- | --- |
 | [runtime/](runtime/) | The production engine for every tier (approach A, WfP kind a, b-dosql): the Worker, its PHP glue, its build and its tests. |
-| [engine/](engine/) | The pagefeather engine: our WebAssembly build of PHP. |
+| [engine/](engine/) | The build of the pagefeather engine (#582): `engine/build.sh`, its patches, and the contract an engine must meet (`expect/`). The default engine that `runtime/engine.lock` pins is built from here. |
 | [deploy/](deploy/) | Everything an operator runs to deploy or run a site: `deploy.sh`, `deploy/wfp`, `deploy/provision`, `deploy/onboard`, `deploy/import`, `deploy/terraform`, and the scripts these call. `deploy/results` holds deploy output. `deploy/tools` is the pinned Wrangler for `deploy/wr`. |
 | [tools/](tools/) | Maintainer tooling that is not on a deploy path: `tools/box` (a throwaway box for a heavy job) and `tools/bench`. |
 | [tests/](tests/) | Tests and measurement harnesses that CI or a results row runs. |
