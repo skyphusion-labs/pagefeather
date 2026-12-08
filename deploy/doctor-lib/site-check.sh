@@ -8,7 +8,7 @@
 #      The shop and product paths follow the permalink mode the Store API shows (pagefeather#1799): path form
 #      (pretty permalinks) is /shop/ and the product path; query form (plain permalinks, /?product=<slug>) is
 #      /?post_type=product and /?product=<slug>. The only query form requested is exactly /?product=<slug>, slug a-z0-9-.
-#   2. guest GET of each, twice: the second must answer cf-cache-status HIT.
+#   2. guest GET of each, twice: the second must answer cf-cache-status HIT (UPDATING, STALE, REVALIDATED also pass: served from the edge cache). A MISS or EXPIRED is read again until HIT or SITE_CHECK_HIT_WAIT_S (30 s; 0 = no wait), pagefeather#1960.
 #   3. kind a: /_ocversions. The flag is the caller's OBJECT_CACHE_VERSIONS (0 or 1) when set; when unset it is the site's own
 #      setting, objectCacheVersions in the /_ocversions answer (pagefeather#1840). There is no default in either direction: a
 #      setting that cannot be read (non-200, a timeout, a body that does not parse, no or a bad objectCacheVersions) is red,
@@ -57,6 +57,12 @@ case "$KIND" in a|b-dosql) ;; *) echo "check: CHECK_KIND is a or b-dosql" >&2; e
 case "${WOO_ACTIVE:-}" in ""|0|1) ;; *) echo "check: WOO_ACTIVE is 0 or 1" >&2; exit 2 ;; esac
 T=${SITE_CHECK_TIMEOUT_S:-60}
 SETTLE=${SITE_CHECK_SETTLE_S:-2}
+# A guest page that answers MISS or EXPIRED on the second read is read again until HIT or this cap (pagefeather#1960): the edge
+# cache fill can land a few seconds after the first read. 0 turns the wait off. Whole seconds; the step is 1 or more.
+HIT_WAIT=${SITE_CHECK_HIT_WAIT_S:-30}
+HIT_STEP=${SITE_CHECK_HIT_STEP_S:-3}
+case "$HIT_WAIT" in ""|*[!0-9]*) echo "check: SITE_CHECK_HIT_WAIT_S is a whole number of seconds, 0 or more" >&2; exit 2 ;; esac
+case "$HIT_STEP" in ""|*[!0-9]*|0|0[0-9]*) echo "check: SITE_CHECK_HIT_STEP_S is a whole number of seconds, 1 or more" >&2; exit 2 ;; esac
 UA=pagefeather-site-check/1
 W=$(mktemp -d "${TMPDIR:-/tmp}/pf-sitecheck.XXXXXX") || exit 2
 chmod 700 "$W"
@@ -123,18 +129,30 @@ op_check() { # path
   pass "operator GET $1: x-d1-failures 0"
   if nv=$(hdr x-oc-versions); then [ "$nv" = no-table ] && NO_TABLE=1; fi
 }
-# 2. guest, twice
+# 2. guest, twice. MISS or EXPIRED on the second read: read again until HIT or the cap (HIT_WAIT), then judge the last answer.
+# HIT, UPDATING, STALE and REVALIDATED are served from the edge cache (a page past its TTL answers UPDATING while it renews): a pass.
+# BYPASS, DYNAMIC, an absent header or a non-200 fail at once, with no wait.
 guest_check() { # path
-  local code st cc
+  local code st cc up waited=0 step
   code=$(fetch guest "$1")
   if [ "$code" != 200 ]; then why_not_200 "guest GET $1 (first)" "$code"; return; fi
   [ "$SETTLE" = 0 ] || sleep "$SETTLE"
   code=$(fetch guest "$1")
   if [ "$code" != 200 ]; then why_not_200 "guest GET $1 (second)" "$code"; return; fi
-  st=$(hdr cf-cache-status) || st=""
+  while :; do
+    st=$(hdr cf-cache-status) || st=""
+    up=$(printf '%s' "$st" | tr a-z A-Z)
+    case "$up" in MISS|EXPIRED) ;; *) break ;; esac
+    [ "$waited" -lt "$HIT_WAIT" ] || break
+    step=$HIT_STEP; [ $((HIT_WAIT - waited)) -ge "$step" ] || step=$((HIT_WAIT - waited))
+    sleep "$step"; waited=$((waited + step))
+    code=$(fetch guest "$1")
+    if [ "$code" != 200 ]; then why_not_200 "guest GET $1 (second, read again after ${waited} s)" "$code"; return; fi
+  done
   cc=$(hdr cache-control) || cc=""
-  case "$(printf '%s' "$st" | tr a-z A-Z)" in
-    HIT) pass "guest GET $1: second answer cf-cache-status HIT" ;;
+  case "$up" in
+    HIT|UPDATING|STALE|REVALIDATED)
+      pass "guest GET $1: second answer cf-cache-status $up$([ "$up" = HIT ] || echo ' (served from the edge cache)')$([ "$waited" = 0 ] || echo " after $waited s")" ;;
     *) fail "guest GET $1: second answer is not a HIT (cf-cache-status [$(san "${st:-absent}")], cache-control [$(san "${cc:-absent}")]); the page is not edge-cached. Read x-d1-failures as the operator (check 1) for the cause" ;;
   esac
 }
