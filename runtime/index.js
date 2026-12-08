@@ -4912,7 +4912,8 @@ const site = {
 			const q = (sql) => dbHandler.query(env, { mysql: sql });
 			const out = await withPhp(() => cacheVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
 			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
-			return Response.json(out, { status: out.ok ? 200 : 500 });
+			// #1840: the site's own flag, so deploy/doctor --check judges a no-table answer against the site, not a default.
+			return Response.json({ ...out, objectCacheVersions: env.OBJECT_CACHE_VERSIONS === 'on' ? 'on' : 'off' }, { status: out.ok ? 200 : 500 });
 		}
 		// The page version counter and its triggers (#296 step 1, page-versions.mjs): approach A only.
 		// op=status (default), install (all or nothing; versioned false when the provider cannot make

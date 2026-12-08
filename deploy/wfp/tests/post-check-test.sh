@@ -60,7 +60,7 @@ for b in $BASHES; do
   check "$L: the token is not in the output" "$(grep -cF -- "$TOK" "$T/out")" 0
   check "$L: CHECK_KIND is the kind passed" "$(line CHECK_KIND=b-dosql)" 1
   check "$L: WOO_ACTIVE unset gives an empty WOO_ACTIVE" "$(line WOO_ACTIVE=)" 1
-  check "$L: OBJECT_CACHE_VERSIONS defaults to 1" "$(line OBJECT_CACHE_VERSIONS=1)" 1
+  check "$L: OBJECT_CACHE_VERSIONS unset reaches the check as empty, never as 1 (#1840: the doctor then reads the site's own setting)" "$(line OBJECT_CACHE_VERSIONS=)/$(line OBJECT_CACHE_VERSIONS=1)" "1/0"
   run "$b" WOO_ACTIVE=1; check "$L: WOO_ACTIVE=1 reaches the check as 1" "$rc/$(line WOO_ACTIVE=1)" "0/1"
   run "$b" WOO_ACTIVE=0; check "$L: WOO_ACTIVE=0 reaches the check as 0" "$rc/$(line WOO_ACTIVE=0)" "0/1"
   run "$b" WOO_ACTIVE=junk; check "$L: WOO_ACTIVE=junk reaches the check as empty" "$rc/$(line WOO_ACTIVE=)/$(line WOO_ACTIVE=junk)" "0/1/0"
