@@ -29,6 +29,7 @@ need_account
 # #1889: every value this run needs and has no default for is checked before the build and the first write.
 need_phase_b || exit 2
 saas_inputs up || exit 2
+saas_zone_check || exit 2 # #1904: the zone is this account's and holds the fallback hostname
 SITES=${SITES:-one two}
 # #1934: SITES=none makes the shared pieces and no site (a newcomer who adds a site later with site add). Unset or empty
 # keeps the default.
