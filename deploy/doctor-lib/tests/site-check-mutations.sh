@@ -13,12 +13,18 @@ base() { /bin/bash "$HERE/site-check-test.sh" "$SRC" > "$T/base.$1" 2>&1; }
 base before; rc=$?
 if [ "$rc" != 0 ]; then echo "FAIL the original is not green before the mutations"; tail -5 "$T/base.before"; exit 1; fi
 echo "PASS the original is green before the mutations"
-n=0
-mutate() { # <name> <old> <new> [<old2> <new2> ...]: python3 replaces exactly one occurrence of each old text
-  n=$((n + 1))
-  local f=$T/m$n.sh name=$1
-  shift
-  python3 -I - "$SRC" "$f" "$@" << 'PY' || { echo "FAIL $name: the mutation did not apply (the text to break is not in site-check.sh once)"; bad=$((bad + 1)); return; }
+# The mutants run in PARALLEL (#1847): each is a background worker with its OWN copy, at most NJ at once (the CPU count). A mutant run
+# stops at its first failing case (SITE_CHECK_FAILFAST), so a mutant costs the time to the first case that sees it, not the whole
+# suite. A worker writes its verdict to a file; the verdicts print in the listed order; a worker that died without a verdict is a FAIL;
+# a mutant that stays GREEN still fails the run. The control runs (before, after) are the whole suite.
+NJ=$( (nproc || getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu) 2> /dev/null | head -1)
+case $NJ in ''|*[!0-9]*|0) NJ=2 ;; esac
+RES=$T/res; mkdir -p "$RES"; n=0; mdone=0; mpid=()
+mutate_work() { # <idx> <name> <old> <new> [<old2> <new2> ...]: python3 replaces exactly one occurrence of each old text
+  local n=$1 name=$2 kind msg
+  local f=$T/m$n.sh
+  shift 2
+  python3 -I - "$SRC" "$f" "$@" << 'PY' || { kind=bad; msg="FAIL $name: the mutation did not apply (the text to break is not in site-check.sh once)"; }
 import sys
 src, dst = sys.argv[1:3]
 rest = sys.argv[3:]
@@ -29,9 +35,27 @@ for old, new in zip(rest[0::2], rest[1::2]):
     s = s.replace(old, new)
 open(dst, "w").write(s)
 PY
-  if cmp -s "$SRC" "$f"; then echo "FAIL $name: the copy equals the original (the edit did not load)"; bad=$((bad + 1)); return; fi
-  /bin/bash "$HERE/site-check-test.sh" "$f" > "$T/out.$n" 2>&1
-  if [ $? != 0 ]; then echo "PASS $name: red ($(grep -c '^FAIL' "$T/out.$n") case(s))"; else echo "FAIL $name: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
+  if [ -z "${kind:-}" ] && cmp -s "$SRC" "$f"; then kind=bad; msg="FAIL $name: the copy equals the original (the edit did not load)"; fi
+  if [ -z "${kind:-}" ]; then
+    SITE_CHECK_FAILFAST=1 /bin/bash "$HERE/site-check-test.sh" "$f" > "$T/out.$n" 2>&1
+    if [ $? != 0 ]; then kind=ok; msg="PASS $name: red (first failing case: $(grep -m1 '^FAIL' "$T/out.$n" | cut -c1-100))"; else kind=bad; msg="FAIL $name: the suite stayed GREEN on the mutant"; fi
+  fi
+  printf '%s\n%s\n' "$kind" "$msg" > "$RES/$n.tmp" && mv "$RES/$n.tmp" "$RES/$n"
+}
+mutate() { # queue one mutant; at most NJ workers run at once (oldest first, so this works in bash 3.2 too)
+  n=$((n + 1))
+  mutate_work "$n" "$@" > /dev/null 2>&1 &
+  mpid[$n]=$!
+  if [ $((n - mdone)) -ge "$NJ" ]; then mdone=$((mdone + 1)); wait "${mpid[$mdone]}" 2> /dev/null; fi
+}
+mutate_flush() {
+  local i kind msg
+  for i in $(seq 1 "$n"); do wait "${mpid[$i]}" 2> /dev/null; done
+  for i in $(seq 1 "$n"); do
+    if [ -s "$RES/$i" ]; then kind=$(sed -n 1p "$RES/$i"); msg=$(sed 1d "$RES/$i"); else kind=bad; msg="FAIL mutant #$i produced no verdict (its worker died)"; fi
+    echo "$msg"
+    [ "$kind" = ok ] || bad=$((bad + 1))
+  done
 }
 # The -H flag is assembled here so this file does not hold the literal that deploy/tests/curl-argv-test.sh scans for.
 DASH=-
@@ -85,6 +109,7 @@ mutate "any query permalink is requested (both slug layers loose)" 're.fullmatch
 # The shell slug check and the python3 slug check are two layers of one rule: removing ONE leaves the suite green by design,
 # so the mutants break both layers together.
 mutate "a too-long slug is requested (python3 and shell length)" '{0,199}' '{0,1999}' '[ "${#slug}" -le 200 ] || qbad=1' ':'
+mutate_flush
 base after; rc=$?
 if [ "$rc" != 0 ]; then echo "FAIL the original is not green after the mutations (restore)"; bad=$((bad + 1)); else echo "PASS the original is green after the mutations (restored)"; fi
 echo "$n mutants, $bad problem(s)"

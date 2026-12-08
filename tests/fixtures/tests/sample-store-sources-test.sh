@@ -16,7 +16,7 @@ SRC=${SAMPLE_STORE_SOURCE_SH:-$FX/sample-store-source.sh}
 LOADER=$FX/load-sample-store.sh
 echo "source under test: $SRC"
 fails=0
-check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
+check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); [ -z "${SAMPLE_STORE_FAILFAST:-}" ] || exit 1; fi; }  # SAMPLE_STORE_FAILFAST: a mutant run (#1847) is red at its first failing check (its waits on a red path are 20 s each)
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/sample-store-sources.XXXXXX")
 S=$T/state; mkdir -p "$T/bin" "$S"

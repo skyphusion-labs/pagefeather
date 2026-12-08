@@ -20,7 +20,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/site-check-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 REAL_PY=$(command -v python3)
 fails=0
-check() { if [ "$2" = "$3" ]; then printf '%s\n' "PASS $1"; else printf '%s\n' "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
+check() { if [ "$2" = "$3" ]; then printf '%s\n' "PASS $1"; else printf '%s\n' "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); [ -z "${SITE_CHECK_FAILFAST:-}" ] || exit 1; fi; } # SITE_CHECK_FAILFAST: a mutant run (#1847) is red at its first failing case
 has() { grep -qF -- "$2" "$3" && echo yes || echo no; } # has <label> <fixed text> <file>
 
 mkdir -p "$T/bin"

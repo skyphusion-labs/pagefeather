@@ -21,6 +21,11 @@ def check(name, got, want):
     else:
         print("  FAIL %s: got %r, want %r" % (name, got, want))
         fails += 1
+        if os.environ.get("PC_NO_MUTANTS"):  # a mutant copy (#1847): its verdict is RED at the first failing check, so the rest of the suite (its live scenarios wait in real seconds) is not run
+            sys.stdout.flush()
+            if globals().get("T"):
+                shutil.rmtree(globals()["T"], ignore_errors=True)  # os._exit skips the cleanup at the end of the file
+            os._exit(1)
 
 
 def raises(name, fn, exc=Exception):
@@ -1352,7 +1357,7 @@ if not os.environ.get("PC_NO_MUTANTS"):
             return name, "RED" if red else "GREEN", info + ("; first red: %s" % first[0][:110] if first else "")
         finally:
             shutil.rmtree(root, ignore_errors=True)
-    with concurrent.futures.ThreadPoolExecutor(4) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max(4, os.cpu_count() or 4)) as ex:  # a mutant copy mostly waits, so the CPU count is a floor of 4
         ctl = ex.submit(run_copy, "control", None)
         res = list(ex.map(lambda m: run_copy(m[0], m[2:]), MUTANTS))
         cres = ctl.result()

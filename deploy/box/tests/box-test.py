@@ -10,7 +10,7 @@ Cases:
   destroy: deletes the instance, then the firewall, and reads both back gone; a firewall still listed FAILS;
   create: asks for no IPv6 address and reads back v6_main_ip; a box that has one FAILS and is destroyed.
 """
-import base64, faulthandler, http.server, json, os, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+import base64, faulthandler, http.server, json, os, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
 # Whole-run watchdog (psa1206, #1807): if ANY step of this test hangs, dump every thread's stack and exit non-zero, so a hang reads as a red
 # check with a stack in the log, never a stuck CI job. The budget is far above a healthy run (the mutation phase runs about 40 copies).
 faulthandler.dump_traceback_later(int(os.environ.get("BOX_TEST_WATCHDOG_S", "5400")), exit=True)
@@ -26,7 +26,13 @@ def check(name, got, want):
     global fails
     LAST[0], LAST[1] = name, time.time()
     if got == want: print("PASS " + name)
-    else: print("FAIL %s: got [%s], want [%s]" % (name, got, want)); fails += 1
+    else:
+        print("FAIL %s: got [%s], want [%s]" % (name, got, want)); fails += 1
+        if os.environ.get("BOX_NO_MUTANTS"):  # a mutant copy (#1847): RED at the first failing check, the rest of the suite is not run
+            sys.stdout.flush()
+            for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)  # os._exit skips the cleanup at the end of the file
+            if os.getsid(0) == os.getpid(): os.killpg(os.getpid(), signal.SIGKILL)  # run_bounded gave this run its own session: end its stub servers too, or they hold the output pipe until the limit (900 s)
+            os._exit(1)
 
 import presign, box  # noqa: E402
 TEMPS = []  # every temp dir this test makes; none may outlive it (a creds fixture was left in TMPDIR, 2026-11-23)
@@ -573,7 +579,7 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     # mutant copies, so a child that outlives it would hold the pipes and stall the step. A timeout here is a failed check.
     # The default is 3600 s. Measured in CI: on main aa6beb05 (run 47685065880) the suite took 2100 s (19:23:29 to 19:58:29); with the #1827 mutants it
     # ran 2345 s and the old 2400 s limit killed it (run 47700412372, printed "got [(1, False)]", no FAIL or STAYED line). Each mutant runs the whole suite
-    # on a copy, so every new mutant adds about 80 s. The step has timeout-minutes 100 and the box-test watchdog is 5400 s, so 3600 s still fits.
+    # on a copy, so every new mutant added about 80 s; since #1847 each mutant targets the group of checks that covers its guard (s2-behaviour-test.sh, about 300 s for 185 mutants on 6 cores). The step has timeout-minutes 100 and the box-test watchdog is 5400 s, so 3600 s still fits.
     _rc, _so, _se = run_bounded(["bash", s2b], limit=int(os.environ.get("BOX_S2B_LIMIT_S", "3600")))
     class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
     check("s2 behaviour test: every check passes and every mutant of the job scripts goes RED", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
@@ -642,19 +648,20 @@ if not os.environ.get("BOX_NO_MUTANTS"):
             except SyntaxError as e_: return name, "NOT LOADED (the mutant does not compile: %s)" % e_, None
             open(bp, "w").write(new)
             loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], bp == root + "/deploy/box/box.py" and a not in new)
+        _t0 = time.time()
         rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/deploy/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), limit=900)
         if rc_ == "timeout": red, fails_ = True, ["timeout"]
         else: red = rc_ != 0; fails_ = [l for l in out_.splitlines() if l.startswith("FAIL")]
-        return name, ("RED" if red else "GREEN"), (loaded, fails_[:2])
+        return name, ("RED" if red else "GREEN"), (loaded, fails_[:2], int(time.time() - _t0))
     todo = [(n, (a, b)) for n, _d, a, b in MUTANTS if b is not None]
     # M-timeout needs two edits (the wrapper and its argument): done as one edit on the two adjacent lines
     todo = [(n, e) for n, e in todo if n != "M-timeout"] + [("M-timeout", ('"timeout -k 30 %d runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?" % t["build_timeout_s"],', '"runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?",'))]
-    with concurrent.futures.ThreadPoolExecutor(4) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max(4, os.cpu_count() or 4)) as ex:
         ctl = ex.submit(run_copy, "control", None); res = list(ex.map(lambda t: run_copy(*t), todo)); cname, cres, _ = ctl.result()
     check("mutation: the control (an unmutated copy) is GREEN", cres, "GREEN")
     for n, verdict, info in res:
         d_ = next(x for x in MUTANTS if x[0] == n)[1]
-        print("MUTANT %-16s %-52s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN", "" if info is None or info[0] is None else "loaded %s->%s; first red: %s" % (info[0][0], info[0][1], info[1][:1])))
+        print("MUTANT %-16s %-52s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN", "" if info is None or info[0] is None else "loaded %s->%s; first red: %s (%d s)" % (info[0][0], info[0][1], info[1][:1], info[2])))
         check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
 
 for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)
