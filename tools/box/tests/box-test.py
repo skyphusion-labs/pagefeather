@@ -583,13 +583,13 @@ rc_, err_, ud_ = create2(1, LATE2)
 ids_ = json.load(open(MD + "/c2s1/ids.json"))
 check("creds2 main: create --creds2 exits 0 and ids.json records its own key and the wait window (TM 14)", (rc_, ids_.get("creds2_name", "").startswith("creds2-"), ids_["creds2_name"] != ids_["creds_name"], ids_.get("creds2_wait_s")), (0, True, True, 240 * 15 + 60))
 check("creds2 main: the user-data holds the creds2 GET and both marker PUT urls", (ids_["creds2_name"] in ud_, "/wants-creds2?" in ud_, "/creds2-read?" in ud_), (True, True, True))
-check("creds2 main: the creds2 GET url life is the DERIVED 27000 s (7200 + 3600 + 10800 + 3600 + 1800), not 6 days (TM 7)", (url_expiry(ud_, ids_["creds2_name"]), box.creds2_life(box.DEFAULT_TUNE)), ("27000", 27000))
-check("creds2 main: the two creds2 marker PUT urls have that life too", (url_expiry(ud_, "/wants-creds2?"), url_expiry(ud_, "/creds2-read?")), ("27000", "27000"))
+check("creds2 main: the creds2 GET url life is the DERIVED 23400 s (7200 + 3600 + 10800 + 1800: the job limit covers the creds2 wait), not 6 days (TM 7)", (url_expiry(ud_, ids_["creds2_name"]), box.creds2_life(box.DEFAULT_TUNE)), ("23400", 23400))
+check("creds2 main: the two creds2 marker PUT urls have that life too", (url_expiry(ud_, "/wants-creds2?"), url_expiry(ud_, "/creds2-read?")), ("23400", "23400"))
 check("creds2 main: the job runs under a limit (TM 7)", "timeout -k 30 10800" in ud_, True)
 _dl = _re2.search(r"echo (\d{10}) > /root/creds2\.d/deadline", ud_)
-check("creds2 main: the box gets an absolute deadline epoch: the url life less a minute from now (TM 8)", bool(_dl) and 26900 < int(_dl.group(1)) - time.time() <= 27000 - 60 + 5, True)
+check("creds2 main: the box gets an absolute deadline epoch: the url life less a minute from now (TM 8)", bool(_dl) and 23300 < int(_dl.group(1)) - time.time() <= 23400 - 60 + 5, True)
 rc_, err_, ud_ = create2(2, ["--creds-late", "--untrusted", MD + "/build.sh", "--creds2"], env={"BOX_JOB_TIMEOUT_S": "3600"})
-check("creds2 main: BOX_JOB_TIMEOUT_S sets the job limit and the url life follows (19800)", (rc_, "timeout -k 30 3600" in ud_, url_expiry(ud_, json.load(open(MD + "/c2s2/ids.json"))["creds2_name"])), (0, True, "19800"))
+check("creds2 main: BOX_JOB_TIMEOUT_S sets the job limit and the url life follows (16200)", (rc_, "timeout -k 30 3600" in ud_, url_expiry(ud_, json.load(open(MD + "/c2s2/ids.json"))["creds2_name"])), (0, True, "16200"))
 rc_, err_, ud_ = create2(3, LATE2, env={"BOX_JOB_TIMEOUT_S": "40000"})
 check("creds2 main: a url life past the 12 h cap is REFUSED (exit 2), nothing created (TM 7)", (rc_, MV.posted, "12" in err_), (2, {}, True))
 rc_, err_, ud_ = create2(4, ["--creds2"])
@@ -741,6 +741,33 @@ check("keys: the refusal does not hold the value", "secretvalue-zq7" in (box.key
 check("keys: a bare line that is not KEY=value is refused without echo", ("bare-secret-zq7" in (box.keys_error("bare-secret-zq7\n", box.CREDS2_KEYS) or ""), box.keys_error("bare-secret-zq7\n", box.CREDS2_KEYS) is None), (False, False))
 check("keys: a missing key and a repeated key are refused", (box.keys_error("PS_REMOVE_TOKEN_ID=a\n", box.CREDS2_KEYS) is None, box.keys_error("PS_REMOVE_TOKEN_ID=a\nPS_REMOVE_TOKEN_ID=a\nPS_REMOVE_TOKEN=b\n", box.CREDS2_KEYS) is None), (False, False))
 
+# review fix: `release` must catch a creds2 key written with spaces around = (ernst follow-up), through the pure function and through release()
+check("keys: holds_keys finds a creds2 key with spaces around =, and with export", (box.holds_keys("A=1\nPS_REMOVE_TOKEN = x\n", box.CREDS2_KEYS), box.holds_keys("export PS_REMOVE_TOKEN_ID  =x\n", box.CREDS2_KEYS), box.holds_keys("PS_REMOVE_TOKENX=1\nOK = 1\n", box.CREDS2_KEYS)), (2, 1, None))
+# review fix (ernst TM 4, BLOCKER): the remove token lives only INSIDE remove_and_read. The function is run from job.sh's own text under bash with stub site and pscale.
+def job_fn(text):
+    i = text.index("remove_and_read() ")
+    j = min(k for k in (text.find("\n}\n", i), text.find("\n)\n", i)) if k != -1) + 3
+    return text[i:j]
+def remove_env_run(fn_text):
+    """Run the function text in a bash with creds1 exported, a creds2 file and stub site and pscale. Returns (rc, what the stub site saw, the shell's env after)."""
+    D = tempfile.mkdtemp(); TEMPS.append(D); os.makedirs(D + "/deploy/wfp"); os.makedirs(D + "/bin")
+    open(D + "/creds2.env", "w").write("PS_REMOVE_TOKEN_ID=idrm-zq7\nPS_REMOVE_TOKEN=tokrm-zq7\n")  # gitleaks:allow (a planted fake)
+    for n_, body in (("deploy/wfp/site", 'echo "SAW $PLANETSCALE_SERVICE_TOKEN $DELETE_DATABASE" >> %s/saw.txt' % D), ("bin/pscale", 'echo not_found; exit 2')):
+        open(D + "/" + n_, "w").write("#!/bin/bash\n" + body + "\n"); os.chmod(D + "/" + n_, 0o755)
+    open(D + "/h.sh", "w").write("set -euo pipefail\ncd %s; PATH=%s/bin:$PATH; RT=%s; SITE=s1; PSCALE_ORG=o1; DELETE_DATABASE=s1\nexport PLANETSCALE_SERVICE_TOKEN_ID=idcr-zq7 PLANETSCALE_SERVICE_TOKEN=tokcr-zq7\n%s\nrc=0; remove_and_read > out.txt 2>&1 || rc=$?\necho \"rc $rc\" > rc.txt\nenv > after.env\n" % (D, D, D, fn_text))  # gitleaks:allow (planted fakes)
+    subprocess.run([BASH, D + "/h.sh"], capture_output=True, timeout=60)
+    rd = lambda n_: open(D + "/" + n_).read() if os.path.exists(D + "/" + n_) else ""
+    return rd("rc.txt").strip(), rd("saw.txt"), rd("after.env")
+_fn = job_fn(_job_text) if "_job_text" in globals() else job_fn(open(os.path.join(HERE, "..", "jobs", "fr1208-proof", "job.sh")).read())
+_rc, _saw, _after = remove_env_run(_fn)
+check("creds2 scope: the remove runs with the remove token (positive control: the stub site saw it) and the database constant", (_rc, _saw.strip()), ("rc 0", "SAW tokrm-zq7 s1"))
+check("creds2 scope: after the remove the shell's environment holds NO remove token and NO creds2 name (TM 4)", ("tokrm-zq7" in _after, "idrm-zq7" in _after, "PS_REMOVE_TOKEN" in _after), (False, False, False))
+check("creds2 scope: the create token is still the shell's own after the remove (the subshell did not rewrite it)", ("PLANETSCALE_SERVICE_TOKEN=tokcr-zq7" in _after), True)
+_brace = _fn.replace("remove_and_read() (", "remove_and_read() {", 1).rstrip()
+_brace = (_brace[:-1] + "}" if _brace.endswith(")") else _brace) + "\n"
+_rc, _saw, _after = remove_env_run(_brace)
+check("creds2 scope: a brace body (the old shape) leaves the token in the shell, so this test can go red", ("tokrm-zq7" in _after, "PLANETSCALE_SERVICE_TOKEN=tokrm-zq7" in _after), (True, True))
+
 # Part 2: release2 and destroy against the fake S3.
 T3 = tempfile.mkdtemp(); TEMPS.append(T3); pf3 = os.path.join(T3, "port")
 fs3 = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), pf3])
@@ -835,6 +862,8 @@ try:
     st3.delete("rk/creds-read"); st3.put("rk/build-done", b"t")
     r = box.release(st3, "rk", b"CLOUDFLARE_API_TOKEN=x\nPS_REMOVE_TOKEN=secretvalue-zq7\n", wait_s=0.2, poll_s=0.05, late=True, creds_name="creds-ab.env")
     check("release keys: a creds1 file that holds a creds2 key is refused (the delete token cannot go to the box for the whole run), nothing put", (r["ok"], r["put"], "refused" in r, "secretvalue-zq7" in str(r), st3.head("rk/creds-ab.env")), (False, None, True, False, 404))
+    r = box.release(st3, "rk", b"CLOUDFLARE_API_TOKEN=x\nPS_REMOVE_TOKEN = secretvalue-zq7\n", wait_s=0.2, poll_s=0.05, late=True, creds_name="creds-ab.env")
+    check("release keys: a creds2 key written with spaces around = is refused too, nothing put, no value in the reason (ernst follow-up)", (r["ok"], r["put"], "refused" in r, "secretvalue-zq7" in str(r), st3.head("rk/creds-ab.env")), (False, None, True, False, 404))
     # destroy reads the creds2 object, deletes it, fails unless 404 (TM 16)
     st3.put("rx/creds2-zz.env", b"K=v")
     state3 = {"instances": {"i7": "x"}, "firewalls": {"f7"}}
@@ -896,12 +925,14 @@ def proof_rules(job, prep, untrusted):
     pos = [job.find("\nstep %s " % n) for n in order]
     if -1 in pos or pos != sorted(pos): bad.append("the steps are not all there in the ruled order (second remove BEFORE down.sh, #1939)")
     if "env BUILD=0 SITES=none ./deploy/wfp/up.sh" not in job or "env BUILD=0 KIND=a WOO_ACTIVE=1 ONBOARD_ENV=onboard.env ./deploy/wfp/site add" not in job: bad.append("up.sh and site add are not run as ruled, with BUILD=0 (TM 1)")
+    if "\nremove_and_read() (" not in job: bad.append("remove_and_read is not a subshell body: the remove token would stay in the job shell (TM 4)")
     if len(re.findall(r'\. "\$RT/creds2\.env"', job)) != 1: bad.append("the creds2 file is sourced outside the one remove subshell (TM 4)")
     if re.search(r"export PS_REMOVE|PS_REMOVE_TOKEN[^\n]*>>? *\"?\$RT/(vals|creds)\.env", job.replace("export PLANETSCALE_SERVICE_TOKEN_ID=$PS_REMOVE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_REMOVE_TOKEN", "")): bad.append("a creds2 value is exported or written to the job env")
     if re.search(r"\bdate\b(?! -u)", re.sub(r"#[^\n]*|echo \"[^\"]*\"", "", job)): bad.append("a local-time date call (UTC or epoch seconds only)")
     if "delete_databases" in job.replace("NO organization delete_databases", ""): bad.append("the job asks for organization delete access")
     inst = re.findall(r"apt-get install -yq ([^>\n]*)", prep)
     if inst != ["git curl zip unzip lsof python3 gnupg ", "nodejs ", "terraform "] and [i.strip() for i in inst] != ["git curl zip unzip lsof python3 gnupg", "nodejs", "terraform"]: bad.append("prep installs something the docs do not name")
+    if re.search(r"(?:^|[;&|(`]|\bdo\b|\bthen\b)\s*curl (?!-q )", "\n".join(l for l in (job + "\n" + prep + "\n" + untrusted).splitlines() if not l.lstrip().startswith("#")), re.M): bad.append("a curl without -q first (deploy/tests/curl-q-test.sh)")
     if "git clone" not in untrusted or "build_dosql" not in untrusted or "build_a" not in untrusted: bad.append("untrusted does not clone and build both")
     if "tfr shared init" not in "\n".join(l for l in prep.splitlines() if not l.lstrip().startswith("#")): bad.append("prep does not fetch the Terraform providers (TM 2)")
     return bad
@@ -913,6 +944,8 @@ for n in ("job.sh", "prep.sh", "untrusted.sh"):
 for what, args in (("DELETE_DATABASE read from state", (_job.replace("DELETE_DATABASE=__SITE__", "DELETE_DATABASE=$(sed -n 1p _build/planetscale.json)"), _prep, _unt)),
                    ("down.sh before the second remove", (_job.replace("\nstep second-remove second_remove\n", "\n").replace("\nstep down ./deploy/wfp/down.sh\n", "\nstep down ./deploy/wfp/down.sh\nstep second-remove second_remove\n"), _prep, _unt)),
                    ("up.sh without BUILD=0", (_job.replace("env BUILD=0 SITES=none", "env SITES=none"), _prep, _unt)),
+                   ("remove_and_read as a brace body", (_job.replace("\nremove_and_read() (", "\nremove_and_read() {"), _prep, _unt)),
+                   ("a bare curl in prep", (_job, _prep.replace("curl -q -fsSL", "curl -fsSL", 1), _unt)),
                    ("creds2 sourced twice", (_job + '\n. "$RT/creds2.env"\n', _prep, _unt)),
                    ("a local date call", (_job + "\nT=$(date +%s)\n", _prep, _unt)),
                    ("set -x", (_job.replace("set -euo pipefail", "set -euxo pipefail", 1), _prep, _unt)),
@@ -1014,6 +1047,8 @@ MUTANTS = (
     ("C2-late-main", "create takes --creds2 without --creds-late", '        if creds2 and not late:\n            print(', '        if False:\n            print('),
     ("C2-late-ud", "build_userdata takes creds2 without late", '    if creds2 and not late:\n        raise ValueError', '    if False:\n        raise ValueError'),
     ("C2-secrets", "BOX_CREDS2_FILE values are not checked", '+ creds_vals + creds2_vals', '+ creds_vals'),
+    ("C2-rel-spaced", "release misses a creds2 key written with spaces around =", '(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*=', '(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)='),
+    ("J-brace", "the remove token stays exported in the job shell (remove_and_read as a brace body)", _fn, _brace),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):
     import concurrent.futures, hashlib
@@ -1022,15 +1057,18 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         root = tempfile.mkdtemp(); TEMPS.append(root)
         shutil.copytree(SRC_BOX, root + "/tools/box", ignore=shutil.ignore_patterns("__pycache__"))
         os.makedirs(root + "/deploy/wfp/tests"); shutil.copy(os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), root + "/deploy/wfp/tests/fake-s3.py")
-        bp = root + "/tools/box/box.py"; src = open(bp).read(); loaded = None
+        bp = root + ("/tools/box/jobs/fr1208-proof/job.sh" if name.startswith("J-") else "/tools/box/box.py"); src = open(bp).read(); loaded = None
         if edit:
             a, b = edit
             if src.count(a) != 1: return name, "NOT LOADED (edit text occurs %d times)" % src.count(a), None
             new = src.replace(a, b)
-            try: compile(new, bp, "exec")
-            except SyntaxError as e_: return name, "NOT LOADED (the mutant does not compile: %s)" % e_, None
+            if bp.endswith(".sh"):
+                if subprocess.run([BASH, "-n", "-c", new]).returncode != 0: return name, "NOT LOADED (the mutant does not parse)", None
+            else:
+                try: compile(new, bp, "exec")
+                except SyntaxError as e_: return name, "NOT LOADED (the mutant does not compile: %s)" % e_, None
             open(bp, "w").write(new)
-            loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], bp == root + "/tools/box/box.py" and a not in new)
+            loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], a not in new)
         _t0 = time.time()
         rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/tools/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), limit=900)
         if rc_ == "timeout": red, fails_ = True, ["timeout"]

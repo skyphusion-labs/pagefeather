@@ -178,17 +178,17 @@ need_creds2() { /root/need-creds2; }
 step need-creds2 need_creds2
 ckmsg=$(creds_keys_ok "$RT/creds2.env" "PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN") || { log "CHECK: $ckmsg: STOP"; exit 19; }
 addval "$(sed -n 's/^PS_REMOVE_TOKEN=//p' "$RT/creds2.env")"; addval "$(sed -n 's/^PS_REMOVE_TOKEN_ID=//p' "$RT/creds2.env")"
-remove_and_read() {  # the creds2 token lives in THIS subshell only. DELETE_DATABASE is the constant above.
+remove_and_read() (  # the body is a SUBSHELL ( ), so the creds2 token and its PLANETSCALE_ names die with it: no later step, down.sh or finalize holds them (TM 4). DELETE_DATABASE is the constant above.
   set -a; . "$RT/creds2.env"; set +a
   export PLANETSCALE_SERVICE_TOKEN_ID=$PS_REMOVE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_REMOVE_TOKEN
   unset PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN
-  DELETE_DATABASE=$DELETE_DATABASE ./deploy/wfp/site remove "$SITE" || return 1
-  local rc=0 out
+  DELETE_DATABASE=$DELETE_DATABASE ./deploy/wfp/site remove "$SITE" || exit 1
+  rc=0
   out=$(pscale database show "$SITE" --org "$PSCALE_ORG" 2>&1) || rc=$?
   echo "pscale database show: exit $rc"; echo "$out"
-  [ "$rc" != 0 ] || { echo "CHECK: pscale database show still shows the database"; return 1; }
-  grep -qiE 'not.?found' <<< "$out" || { echo "CHECK: pscale database show failed, but not with not found"; return 1; }
-}
+  [ "$rc" != 0 ] || { echo "CHECK: pscale database show still shows the database"; exit 1; }
+  grep -qiE 'not.?found' <<< "$out" || { echo "CHECK: pscale database show failed, but not with not found"; exit 1; }
+)
 step site-remove remove_and_read
 rm -f "$RT/creds2.env"
 second_remove() {  # #1939: no Hyperdrive config is left, the namespace still is. A clean refusal or no-op; never a crash on the empty list.

@@ -45,9 +45,10 @@ MAX_URL_LIFE_S = 12 * 3600  # a creds2 url never lives longer than this (TM 7); 
 
 
 def creds2_life(t):
-    """The life, in seconds, of the creds2 GET url (it is signed at create): the build limit, the creds poll, the limit on the whole job, the creds2 poll and 30 min.
+    """The life, in seconds, of the creds2 GET url (it is signed at create): the build limit, the creds poll, the limit on the whole job and 30 min.
+    The creds2 poll is inside the job (need-creds2 runs in it), so the job limit already covers it: no term of its own (ernst, review of #1974).
     Derived, never a constant (TM 7)."""
-    return int(t["build_timeout_s"] + t["creds_polls"] * t["creds_poll_s"] + t["job_timeout_s"] + t["creds2_polls"] * t["creds2_poll_s"] + 1800)
+    return int(t["build_timeout_s"] + t["creds_polls"] * t["creds_poll_s"] + t["job_timeout_s"] + 1800)
 
 
 def keys_error(text, allowed):
@@ -74,7 +75,7 @@ def keys_error(text, allowed):
 def holds_keys(text, names):
     """The number of the first line of `text` whose key is one of `names`, or None (names a line, never a value)."""
     for n, line in enumerate(text.splitlines(), 1):
-        m = re.match(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=", line.strip())
+        m = re.match(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=", line.strip())
         if m and m.group(1) in names:
             return n
     return None

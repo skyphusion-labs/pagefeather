@@ -23,13 +23,13 @@ echo "FINDING docs name the pscale releases page and a dpkg -i, but no file name
 # start-here.md, Ubuntu or Debian
 apt-get update -q
 apt-get install -yq git curl zip unzip lsof python3 gnupg > /dev/null
-curl -fsSL https://deb.nodesource.com/setup_22.x | bash - > /dev/null
+curl -q -fsSL https://deb.nodesource.com/setup_22.x | bash - > /dev/null
 apt-get install -yq nodejs > /dev/null
-curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --dearmor -o /usr/share/keyrings/hashicorp.gpg
+curl -q -fsSL https://apt.releases.hashicorp.com/gpg | gpg --dearmor -o /usr/share/keyrings/hashicorp.gpg
 echo "deb [signed-by=/usr/share/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | tee /etc/apt/sources.list.d/hashicorp.list > /dev/null
 apt-get update -q && apt-get install -yq terraform > /dev/null
 # onboarding.md, Linux
-curl -fsSL -o /root/pscale.deb "https://github.com/planetscale/cli/releases/download/v${PSCALE_VERSION}/pscale_${PSCALE_VERSION}_linux_amd64.deb"
+curl -q -fsSL -o /root/pscale.deb "https://github.com/planetscale/cli/releases/download/v${PSCALE_VERSION}/pscale_${PSCALE_VERSION}_linux_amd64.deb"
 dpkg -i /root/pscale.deb > /dev/null
 {
   echo "versions (the prerequisites the docs name):"
