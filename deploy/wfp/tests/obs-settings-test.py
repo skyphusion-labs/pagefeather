@@ -256,12 +256,17 @@ r, w = prep("--config", "on.toml", "--dry-run"); check("#1892 the exact word --d
 out_mode = lambda: open(os.path.join(cd, "prep.out"), "rb").read().split(b"\0")[0].decode()
 r, w = prep("--config", "on.toml", "--dry-run"); check("#1892 the mode word says DRY for the exact word --dry-run", out_mode() == "DRY")
 r, w = prep("--config", "on.toml", "--message", "x --dry-run y"); check("#1892 and REAL for a value that merely contains it", out_mode() == "REAL")
+for flag in ("--version", "-v"):
+    r, w = prep("--config", "env.toml", "--env", "lean", flag)
+    check("#1892 %s is NOT a dry run: refused before any upload" % flag, r.returncode != 0 and "nothing was uploaded" in r.stderr and w == [])
 r, w = prep("--help"); check("#1892 --help: passed through, nothing prepared", r.returncode == 0 and w == ["", "--help"])
 for fname, body, args, want_refuse in [
     (".env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
     (".env.local", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
     ("custom.env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env-file", "custom.env"), True),
-    (".env", 'export CLOUDFLARE_ENV="lean" # c\n', ("--config", "env.toml", "--env", "plain"), True),
+    (".env", 'export CLOUDFLARE_ENV="lean" # c\n', ("--config", "env.toml", "--env", "plain"), False),
+    (".env", "\ufeffCLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
+    (".env", "A=1\u2028CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
     (".env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env", "lean"), False),
     (".env", "OTHER=1\n", ("--config", "env.toml"), False),
 ]:

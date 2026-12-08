@@ -25,12 +25,12 @@ tree() {
 #!/usr/bin/env python3
 # Stub wrangler: log argv; a real deploy applies the UPLOADED config (the --config file, JSON or TOML) to the stand-in
 # the way the real upload does: logs on in it = logs on with the redaction false; logs off = no observability.
-import json, os, sys, tomllib, urllib.request
+import json, os, re, sys, tomllib, urllib.request
 a = sys.argv[1:]
 open(os.environ["STUB_LOG"], "a").write(" ".join(a) + "\n")
 if os.environ.get("STUB_FAIL") == "1":
     print("stub: deploy failed", file=sys.stderr); sys.exit(7)
-if not a or a[0] != "deploy" or "--dry-run" in a or "--help" in a:
+if not a or a[0] != "deploy" or "--dry-run" in a or "--help" in a:  # --version and -v are a REAL upload in 4.107.0
     sys.exit(0)
 # Independent of obs_settings.py's parser (#1892 review): this resolves the config and env the way wrangler 4.107.0 does:
 # --cwd, the nearest wrangler.json, wrangler.jsonc or wrangler.toml walking UP from there, --env else CLOUDFLARE_ENV.
@@ -63,7 +63,8 @@ for f in files:
     fp = os.path.join(start, f)
     if os.path.exists(fp):
         for line in open(fp):
-            if line.startswith("CLOUDFLARE_ENV="): fileenv = line.split("=", 1)[1].strip()
+            m = re.search(r"CLOUDFLARE_ENV=(\S+)", line)  # loose on purpose: a BOM or U+2028 before the name still counts
+            if m: fileenv = m.group(1).strip("\"'")
 o.setdefault("env", os.environ.get("CLOUDFLARE_ENV") or fileenv or None)
 raw = open(path, "rb").read()
 cfg = json.loads(raw) if path.endswith(".json") else tomllib.loads(raw.decode())
@@ -234,6 +235,8 @@ api seeded; wr "$T/g" "$C" deploy --config on.toml --message "ship --dry-run now
 ok "a --message that merely CONTAINS --dry-run is a real deploy: uploaded OFF, redacted, no exposure (rc $rc)" "$([ $rc = 0 ] && [ "$(field "[u['on'] for u in s['uploads']]")" = "[False]" ] && [ "$(obs $P/site-on/settings)" = redacted ] && [ "$(field "s['exposed']")" = "[]" ] && echo 1 || echo 0)"
 api seeded; : > "$T/stub.log"; wr "$T/g" "$C" deploy --config on.toml --dry-run --outdir "$T/dry3"; rc=$?
 ok "the exact word --dry-run is a dry run: passes through as given, no upload, no PATCH (rc $rc)" "$([ $rc = 0 ] && [ "$(field "len(s['uploads'])")" = 0 ] && [ "$(npatch)" = 0 ] && grep -q -- '--dry-run' "$T/stub.log" && echo 1 || echo 0)"
+refused "--version (wrangler 4.107.0 still uploads with it)" "$T/g" "$C" deploy --config env.toml --env lean --version
+refused "-v (the same)" "$T/g" "$C" deploy --config env.toml --env lean -v
 api seeded; : > "$T/stub.log"; wr "$T/g" "$C" deploy --help; rc=$?
 ok "deploy --help passes through (rc $rc, no upload)" "$([ $rc = 0 ] && grep -q -- '--help' "$T/stub.log" && [ "$(field "len(s['uploads'])")" = 0 ] && echo 1 || echo 0)"
 EF=$C/ef; mkdir -p "$EF"; cp "$C/env.toml" "$EF/env.toml"
@@ -243,7 +246,13 @@ for f in .env .env.local; do
   rm -f "$EF/$f"
 done
 printf 'export CLOUDFLARE_ENV="lean" # x\n' > "$EF/.env"
-refused "an exported, quoted CLOUDFLARE_ENV in .env with --env plain (they differ)" "$T/g" "$EF" deploy --config env.toml --env plain
+printf '\xef\xbb\xbfCLOUDFLARE_ENV=lean\n' > "$EF/.env"
+refused "a .env with a UTF-8 BOM before CLOUDFLARE_ENV=lean (the stub, like wrangler, still picks lean)" "$T/g" "$EF" deploy --config env.toml
+printf 'A=1\xe2\x80\xa8CLOUDFLARE_ENV=lean\n' > "$EF/.env"
+refused "a .env with U+2028 before the name" "$T/g" "$EF" deploy --config env.toml
+printf 'export CLOUDFLARE_ENV="lean" # x\n' > "$EF/.env"
+api seeded; wr "$T/g" "$EF" deploy --config env.toml --env plain; rc=$?
+ok "an explicit --env wins over a CLOUDFLARE_ENV in .env (wrangler: --env first), so --env plain passes (rc $rc)" "$([ $rc = 0 ] && echo 1 || echo 0)"
 api seeded; wr "$T/g" "$EF" deploy --config env.toml --env lean; rc=$?
 ok "the same .env with --env lean (they agree) passes, uploaded OFF (rc $rc)" "$([ $rc = 0 ] && [ "$(field "[u['on'] for u in s['uploads']]")" = "[False]" ] && echo 1 || echo 0)"
 rm -f "$EF/.env"

@@ -249,23 +249,6 @@ BOOL_FLAGS = {"--dry-run", "--no-bundle", "--latest", "--minify", "--upload-sour
               "--autoconfig", "--no-autoconfig", "--install-skills", "--no-minify", "--no-keep-vars", "--no-strict", "--no-logpush"}
 
 
-def env_file_cloudflare_env(path):
-    """The CLOUDFLARE_ENV a dotenv file sets (the last one), else None. Same line shape as dotenv: KEY=value or KEY: value."""
-    import re
-    got = None
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            m = re.match(r"^\s*(?:export\s+)?CLOUDFLARE_ENV\s*[=:]\s*(.*)$", line)
-            if m:
-                v = m.group(1).strip()
-                if v[:1] in "\"'" and v[:1] and v.count(v[0]) >= 2:
-                    v = v[1:v.index(v[0], 1)]
-                else:
-                    v = v.split(" #")[0].strip()
-                got = v
-    return got
-
-
 def refuse(why):
     raise SystemExit("deploy/wr: %s, so this cannot prove which config and env wrangler will upload: nothing was uploaded (#1892). Pass --config <file>.toml (and --env <name>) and run from the config's directory." % why)
 
@@ -283,7 +266,9 @@ def deploy_plan(argv, cwd="."):
     directories), a wrangler.json/jsonc beside the wrangler.toml (wrangler prefers them), a .wrangler/deploy/config.json
     redirect."""
     import tomllib
-    # #1892 review 2: dry-run (and --help/--version) is decided HERE, on argv WORDS: only the exact word. A value of
+    # #1892 review 2: dry-run (and --help) is decided HERE, on argv WORDS: only the exact word. --version and -v are NOT
+    # dry: the pinned wrangler 4.107.0 still tries a real upload with them, so they are refused as unknown flags.
+    # A value of A value of
     # another flag (--message "--dry-run"), `--dry-run false` and `--dry-run=false` are refused, never read as a dry run.
     opts, i, dry, envfiles = {}, 0, False, []
     while i < len(argv):
@@ -302,7 +287,7 @@ def deploy_plan(argv, cwd="."):
                 envfiles.append(val)
             elif VALUE_FLAGS[k] != "x":
                 opts[VALUE_FLAGS[k]] = val
-        elif a in ("--dry-run", "--help", "-h", "--version", "-v"):
+        elif a in ("--dry-run", "--help", "-h"):
             dry = True
         elif a in BOOL_FLAGS:
             pass
@@ -319,23 +304,25 @@ def deploy_plan(argv, cwd="."):
     if ce and opts.get("env") != ce:
         refuse("CLOUDFLARE_ENV=%s selects an env that --env does not name" % ce)
     # wrangler loads .env, .env.local (and .env.<env>, .env.<env>.local), or exactly the --env-file files, from the
-    # working directory into process.env BEFORE it picks the env (measured in wrangler-dist/cli.js getDefaultEnvFiles):
-    # a CLOUDFLARE_ENV in any of them selects an env this cannot see. Refuse when one names it and --env does not equal it.
-    files = list(envfiles)
-    if not files:
-        files = [".env", ".env.local"]
-        if opts.get("env"):
-            files += [".env.%s" % opts["env"], ".env.%s.local" % opts["env"]]
-    for ef in files:
-        efp = ef if os.path.isabs(ef) else os.path.join(cwd, ef)
-        if not os.path.exists(efp):
-            continue
-        try:
-            named = env_file_cloudflare_env(efp)
-        except OSError:
-            refuse("the env file %s cannot be read" % ef)
-        if named is not None and named != opts.get("env"):
-            refuse("the env file %s sets CLOUDFLARE_ENV=%s, which --env does not name" % (ef, named))
+    # working directory into process.env BEFORE it picks the env (wrangler-dist cli.js getDefaultEnvFiles), and --env,
+    # when given, wins over CLOUDFLARE_ENV (cli.js: "via the --env/-e CLI argument", else the variable). Dotenv parsing
+    # has quirks a reader here cannot match (a BOM, U+2028 before the name), so these files are NOT parsed: with no
+    # --env, refuse when the raw bytes CLOUDFLARE_ENV appear anywhere in any file wrangler would load (#1892 review 3).
+    if not opts.get("env"):
+        files = list(envfiles)
+        if not files:
+            files = [".env", ".env.local"]
+        for ef in files:
+            efp = ef if os.path.isabs(ef) else os.path.join(cwd, ef)
+            if not os.path.exists(efp):
+                continue
+            try:
+                with open(efp, "rb") as f:
+                    raw = f.read()
+            except OSError:
+                refuse("the env file %s cannot be read" % ef)
+            if b"CLOUDFLARE_ENV" in raw:
+                refuse("the env file %s mentions CLOUDFLARE_ENV and no --env is given" % ef)
     if opts.get("config"):
         conf = opts["config"]
     else:
