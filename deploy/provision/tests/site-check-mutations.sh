@@ -56,6 +56,7 @@ mutate "no-site is matched by includes, not equals" "r.h.get('x-wfp-error') === 
 mutate "the retry log prints the header raw" "san(r.h.get('x-wfp-error') || 'none').slice(0, 40)" "(r.h.get('x-wfp-error') || 'none').slice(0, 40)"
 mutate "the retry log header is not cut" "san(r.h.get('x-wfp-error') || 'none').slice(0, 40)" "san(r.h.get('x-wfp-error') || 'none')"
 mutate "a NaN wait is accepted (the loop never ends)" "if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw" "if (typeof v !== 'number' || v < 0) throw"
+mutate "a thrown check is a pass" "return { passed: false, items: [{ status: 'FAIL'" "return { passed: true, items: [{ status: 'FAIL'"
 mutate "a negative wait is accepted" "|| !Number.isFinite(v) || v < 0) throw" "|| !Number.isFinite(v)) throw"
 mutate "a guest request carries a cookie" "{ 'user-agent': 'pagefeather-site-check/1' },
       });" "{ 'user-agent': 'pagefeather-site-check/1', cookie: 'a=b' },

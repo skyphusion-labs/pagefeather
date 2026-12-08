@@ -231,12 +231,19 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
   // BLOCKER: a wait that is not a finite number of ms, 0 or more is refused, never looped on (a fake clock; the sleep gives up after 1 h).
   const refuses = async (extra) => {
     t = 0;
-    const hourSleep = async (ms) => { t += ms; if (t > 3600000) throw new Error('looped for an hour'); };
+    // Count calls, not fake time: a NaN retryMs makes the fake time NaN, which no time bound can catch.
+    let sleeps = 0;
+    const hourSleep = async (ms) => { t += ms; if (++sleeps > 1000) throw new Error('looped for an hour'); };
     try { await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl: async () => new Response('x', { status: 404 }), settleMs: 0, sleep: hourSleep, retryMs: 3000, ...extra }); return 'returned'; }
     catch (e) { return /looped for an hour/.test(e.message) ? 'LOOPED' : /finite number of milliseconds/.test(e.message) ? 'refused' : `other: ${e.message}`; }
   };
   for (const [name, extra] of [['waitMs NaN ("90s" * 1000)', { waitMs: Number('90s') * 1000, noSiteWaitMs: 75000 }], ['noSiteWaitMs NaN', { waitMs: 30000, noSiteWaitMs: NaN }], ['waitMs Infinity', { waitMs: Infinity }], ['waitMs negative', { waitMs: -1 }], ['noSiteWaitMs negative', { noSiteWaitMs: -5 }], ['retryMs NaN', { waitMs: 30000, retryMs: NaN }], ['waitMs a string', { waitMs: '30000' }]]) {
     ok(`1784: ${name}: checkSite refuses (throws), the wait never loops`, (await refuses(extra)) === 'refused');
+  }
+  // A thrown check is never a pass: postInstallCheck turns the refusal into one FAIL item and passed false.
+  for (const [name, extra] of [['waitMs NaN', { waitMs: NaN }], ['noSiteWaitMs negative', { noSiteWaitMs: -1 }]]) {
+    const pr2 = await postInstallCheck({ hostname: 'shop.example', token: TOK, kind: 'a', woo: false, fetchImpl: async () => new Response('x', { status: 200 }), settleMs: 0, log: () => {}, ...extra });
+    ok(`1784: postInstallCheck with ${name}: passed false, exactly one FAIL item that names the refusal, no pending or notChecked`, pr2.passed === false && pr2.items.length === 1 && pr2.items[0].status === 'FAIL' && /the check did not run: checkSite: .* is a finite number of milliseconds/.test(pr2.items[0].detail) && !('pending' in pr2) && !('notChecked' in pr2));
   }
   ok('1784: waitMs 0 and noSiteWaitMs 0 are valid (no wait)', (await refuses({ waitMs: 0, noSiteWaitMs: 0 })) === 'returned');
   // the refusal after a no-site wait stops at once too
