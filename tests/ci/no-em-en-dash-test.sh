@@ -1,14 +1,14 @@
 #!/bin/bash
 # The "No em or en dashes" step must FAIL on a text file that holds a real em dash
 # (U+2014) and PASS on a binary file that holds the same byte sequence.
-# This runs the git grep line from that step, so today's command (no -I) is red
+# This runs the git grep line of tests/ci/no-em-en-dash.sh, the script that step calls, so today's command (no -I) is red
 # on the binary case and the command with -I is green (#593).
 #   tests/ci/no-em-en-dash-test.sh
 # Needs bash, git, python3. Exits 0 only when both cases hold.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-WF="$ROOT/.github/workflows/ci.yml"
+WF="$ROOT/tests/ci/no-em-en-dash.sh"
 fails=0
 work=$(mktemp -d "${TMPDIR:-/tmp}/no-em-en-dash.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -26,7 +26,7 @@ if [ -n "$lines" ]; then
   n=$(printf '%s\n' "$lines" | wc -l | tr -d ' ')
 fi
 if [ "$n" != 1 ]; then
-  say "FAIL expected one dash-gate git grep line in ci.yml, found $n"
+  say "FAIL expected one dash-gate git grep line in tests/ci/no-em-en-dash.sh, found $n"
   exit 1
 fi
 

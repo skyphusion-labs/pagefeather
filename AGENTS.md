@@ -53,6 +53,8 @@ The pull request gate is [.github/workflows/ci.yml](.github/workflows/ci.yml); b
 
 Always run the two quick checks, the "PHP syntax" and "Shell syntax" steps in that file.
 
+Run `deploy/tests/precheck.sh` before every push. It is one command, about a minute, with no network and no credentials, and it runs main's fast repo-wide checks (the curl `-q` and argv tests, the dash check, the secret scan, shell and JS syntax, doc links, README conformance, the wrangler render tests, the ci split gate) by calling the same scripts the `ci` steps call. It exits non-zero and names each check that failed. A test (`tests/ci/precheck_wired.py`) keeps its list a subset of the `ci` steps.
+
 A fix starts with a red test. Run the test command from that file. See it fail. Then fix the engine or the install. Run the same command and see it pass.
 
 One pull request is for one issue.
