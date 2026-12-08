@@ -1840,7 +1840,10 @@ HCL
 shared_apply() {
   local d rc=0
   d=$(mktemp -d "${TMPDIR:-/tmp}/wfp-shared.XXXXXX") || return 1
-  if ! tfr shared plan -input=false -no-color -out="$d/plan" -var "namespace=$1" > "$d/plan.log" 2>&1; then
+  # #1899: the tier up.sh read is passed as -var, the last word: a terraform.tfvars or TF_CLI_ARGS_plan cannot override it.
+  local tierv=()
+  [ -z "${TF_VAR_saas_zone_plan:-}" ] || tierv=(-var "saas_zone_plan=$TF_VAR_saas_zone_plan")
+  if ! tfr shared plan -input=false -no-color -out="$d/plan" -var "namespace=$1" ${tierv[@]+"${tierv[@]}"} > "$d/plan.log" 2>&1; then
     cat "$d/plan.log" >&2; rm -rf "$d"; return 1
   fi
   if ! tfr shared show -json "$d/plan" > "$d/plan.json" 2> "$d/show.log"; then

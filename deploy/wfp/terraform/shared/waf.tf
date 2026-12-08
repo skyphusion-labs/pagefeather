@@ -249,7 +249,16 @@ resource "cloudflare_ruleset" "waf_ratelimit" {
   kind    = "zone"
   phase   = "http_ratelimit"
 
-  rules = local.waf_ratelimit_rules[var.saas_zone_plan]
+  lifecycle {
+    precondition {
+      condition     = !local.saas_on || contains(["free", "pro"], var.saas_zone_plan)
+      error_message = "A SaaS zone needs saas_zone_plan free or pro (up.sh reads it from the zone's plan, #1899); empty or unknown is refused, never a guess."
+    }
+  }
+
+  # lookup, not an index: a teardown (down.sh) refreshes the plan with the zone set and NO plan, and an index there is a hard
+  # error (#1970 B1). The precondition above keeps an empty or unknown plan on a SaaS zone refused for a normal plan and apply.
+  rules = lookup(local.waf_ratelimit_rules, var.saas_zone_plan, [])
 }
 
 moved {

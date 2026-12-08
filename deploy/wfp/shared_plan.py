@@ -64,13 +64,28 @@ def guard(path):
         elif not (isinstance(addr, str) and addr):
             bad.append("%s  [actions %s]" % (name, _short(acts)))
     if not bad:
+        # Free to Pro: the custom ruleset loses block_xmlrpc and the rate limit gets the xmlrpc flood limit (#1899). Say so.
+        def _refs(v):
+            rs = v.get("rules") if isinstance(v, dict) else None
+            return [r.get("ref") for r in rs if isinstance(r, dict)] if isinstance(rs, list) else []
+        for c in changes:
+            ch = c.get("change") if isinstance(c, dict) else None
+            if isinstance(ch, dict) and str(c.get("address", "")).endswith("waf_custom[0]") and ch.get("actions") == ["update"] \
+                    and "block_xmlrpc" in _refs(ch.get("before")) and "block_xmlrpc" not in _refs(ch.get("after")):
+                print("WAF: this zone moves from the Free tier to the Pro tier: the custom block_xmlrpc rule is replaced by the xmlrpc flood limit, and the managed ruleset is added.")
         return 0
     print("REFUSED: the shared stack plan holds a change that is not a plain create, update, read or no-op (a delete or a replace "
           "among them), and up.sh never deletes there. Nothing was applied:", file=sys.stderr)
     for b in sorted(bad):
         print("  " + b, file=sys.stderr)
-    print("Usual cause: the SaaS zone inputs are missing on a state that holds the zone resources. Set WFP_SAAS_ZONE_ID and "
-          "WFP_SAAS_FALLBACK (the reference deploy: . deploy/wfp/reference.env), or remove them on purpose by hand.", file=sys.stderr)
+    if all("waf_managed" in b for b in bad):
+        # #1899: a Pro zone's state holds the managed ruleset, and the zone is now read as Free (a downgrade): the Free tier does not make it.
+        print("Cause: the zone's plan tier went DOWN (it reads Free now), so the managed ruleset the Pro tier made would be deleted. "
+              "Nothing was applied. Either put the zone back on Pro, or remove the managed ruleset on purpose and run again "
+              "(deploy/wfp/README.md, 'Moving a zone from Pro to Free').", file=sys.stderr)
+    else:
+        print("Usual cause: the SaaS zone inputs are missing on a state that holds the zone resources. Set WFP_SAAS_ZONE_ID and "
+              "WFP_SAAS_FALLBACK (the reference deploy: . deploy/wfp/reference.env), or remove them on purpose by hand.", file=sys.stderr)
     return 2
 
 

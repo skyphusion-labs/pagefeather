@@ -10,7 +10,9 @@ terraform on a clean state with no refresh. No account, no secrets.
    notice names every skipped rule, the Pro notice names none. up.sh with an unknown plan is exit 2, one GET, zero terraform calls.
 3. Real terraform: Free plans NO managed ruleset, one rate-limit rule (block, 10 s, 10 s, path only) and a custom ruleset
    with the xmlrpc block; Pro, Business and Enterprise (tier pro) plan today's three rulesets with today's rules; an empty or unknown
-   plan on a SaaS zone does not plan; no SaaS zone plans no WAF resource whatever the plan; a destroy plan with the zone and no plan validates.
+   plan on a SaaS zone does not plan; no SaaS zone plans no WAF resource whatever the plan; the Free rule counts by ip.src and cf.colo.id;
+   B1 (#1970) a destroy WITH refresh (the call down.sh makes), zone set and no plan, on a state of seven resources, plans 7 to destroy.
+4. shared_plan.py guard: a Pro to Free change names the downgrade as the cause; Free to Pro prints the xmlrpc line. 5. shared_apply passes -var.
 Mutants (see the PR): Free applies the managed ruleset; Free keeps both rate-limit rules; Free drops the xmlrpc block; an unknown plan read as pro.
 Under CI a missing terraform is a failure; locally section 3 is a loud SKIP.
 """
@@ -240,8 +242,99 @@ else:
             ok("%s on a SaaS zone does not plan (nothing is guessed)" % label, rc != 0 and ch is None, (rc, txt))
         rc, ch, txt = plan(d, dict(zone, TF_VAR_saas_zone_plan="free", TF_VAR_saas_zone_id=""))
         ok("no SaaS zone: no WAF, route or record resource whatever the plan says", rc == 0 and ch is not None and not [a for a in ch if "waf" in a or "saas" in a], (rc, txt))
-        rc, ch, txt = plan(d, dict(zone), ["-destroy"])
-        ok("a destroy plan with the zone set and NO plan variable validates (down.sh sets none)", rc == 0 and ch is not None, txt)
+        # N4 (#1970): the Free rule counts per client AND colo; dropping ip.src would count per colo for everyone
+        rc, ch, txt = plan(d, dict(zone, TF_VAR_saas_zone_plan="free"))
+        ok("free: the rate-limit rule counts by ip.src AND cf.colo.id (a per-colo counter would block every client)",
+           rc == 0 and ch is not None and ch[R]["after"]["rules"][0]["ratelimit"]["characteristics"] == ["ip.src", "cf.colo.id"], txt)
+
+        # B1 (#1970): down.sh runs terraform destroy, which REFRESHES (no -refresh=false), with the zone set and no plan. A state that
+        # holds the seven resources, a stub that answers every read with 200.
+        def schema_state(dd, plan_zone=Z):
+            sc = json.loads(tf_run(dd, ["providers", "schema", "-json"]).stdout)["provider_schemas"]["registry.terraform.io/cloudflare/cloudflare"]["resource_schemas"]
+
+            def res(t, n, attrs, idx=True):
+                a = {k: None for k in sc[t]["block"]["attributes"]}
+                a.update(attrs)
+                inst = {"schema_version": sc[t]["version"], "attributes": a, "sensitive_attributes": []}
+                if idx:
+                    inst["index_key"] = 0
+                return {"mode": "managed", "type": t, "name": n, "provider": 'provider["registry.terraform.io/cloudflare/cloudflare"]', "instances": [inst]}
+            rs = [res("cloudflare_workers_for_platforms_dispatch_namespace", "wfp", {"id": "wp-wfp", "account_id": ACC, "name": "wp-wfp", "namespace_name": "wp-wfp"}, False),
+                  res("cloudflare_workers_kv_namespace", "sites", {"id": "kv1", "account_id": ACC, "title": "wp-wfp-sites"}, False),
+                  res("cloudflare_workers_route", "saas_dispatch", {"id": "r1", "zone_id": plan_zone, "pattern": "*/*", "script": "wp-dispatch"}),
+                  res("cloudflare_dns_record", "saas_fallback", {"id": "rec1", "zone_id": plan_zone, "name": FB, "type": "AAAA", "content": "100::", "proxied": True, "ttl": 1}),
+                  res("cloudflare_ruleset", "waf_managed", {"id": "m1", "zone_id": plan_zone, "name": "WFP SaaS home managed WAF", "kind": "zone", "phase": "http_request_firewall_managed"}),
+                  res("cloudflare_ruleset", "waf_custom", {"id": "c1", "zone_id": plan_zone, "name": "WFP SaaS home custom WAF", "kind": "zone", "phase": "http_request_firewall_custom"}),
+                  res("cloudflare_ruleset", "waf_ratelimit", {"id": "l1", "zone_id": plan_zone, "name": "WFP SaaS home rate limits", "kind": "zone", "phase": "http_ratelimit"})]
+            with open(os.path.join(dd, "terraform.tfstate"), "w") as f:
+                json.dump({"version": 4, "terraform_version": "1.17.1", "serial": 1, "lineage": "00000000-0000-0000-0000-000000001970", "outputs": {}, "resources": rs}, f)
+        dd = os.path.join(T, "shared-destroy")
+        shutil.copytree(d, dd, ignore=shutil.ignore_patterns("*.tfstate*", "p.tfplan"))
+        schema_state(dd)
+        answer["code"], answer["body"] = 200, json.dumps({"success": True, "errors": [], "messages": [], "result": {}}).encode()
+        del reqs[:]
+        base = ["plan", "-destroy", "-input=false", "-no-color", "-var", "namespace=wp-wfp"]
+        pc = tf_run(dd, base, dict(zone, TF_VAR_saas_zone_plan="pro"))
+        reads = sorted(set(r for r in reqs if r.startswith("GET ")))
+        ok("B1 control: destroy WITH refresh, plan pro: rc 0, 7 to destroy, and the refresh read the 5 zone and account resources (the stub is asked)",
+           pc.returncode == 0 and "7 to destroy" in pc.stdout and len(reads) >= 5, (pc.returncode, pc.stdout[-300:], pc.stderr[-300:], reads))
+        pn = tf_run(dd, base, dict(zone))
+        ok("B1: destroy WITH refresh, the zone set and NO plan variable (the call down.sh makes): rc 0, 7 to destroy, no Invalid index",
+           pn.returncode == 0 and "7 to destroy" in pn.stdout and "Invalid index" not in pn.stdout + pn.stderr, (pn.returncode, pn.stdout[-300:], pn.stderr[-400:]))
+
+# ---- 4. the guard names the cause of a delete, and says so on Free to Pro (N2, #1970)
+print("== 4. shared_plan.py guard: downgrade and upgrade")
+
+
+def guard_run(changes):
+    gp = os.path.join(T, "plan.json")
+    with open(gp, "w") as f:
+        json.dump({"resource_changes": changes}, f)
+    p = subprocess.run([sys.executable, "-I", PLANPY, "guard", gp], capture_output=True, text=True)
+    return p.returncode, p.stdout, p.stderr
+
+
+def chg(addr, actions, before=None, after=None):
+    return {"address": addr, "change": {"actions": actions, "before": before, "after": after}}
+
+
+def rules(*refs_):
+    return {"rules": [{"ref": r} for r in refs_]}
+
+
+rc, out, err = guard_run([chg("cloudflare_ruleset.waf_managed[0]", ["delete"]), chg("cloudflare_ruleset.waf_custom[0]", ["update"])])
+ok("Pro state read as Free (only the managed ruleset would go): exit 2 naming the real cause, the tier went down, and the README section",
+   rc == 2 and "went DOWN" in err and "waf_managed[0]" in err and "Moving a zone from Pro to Free" in err and "inputs are missing" not in err, (rc, err))
+rc, out, err = guard_run([chg("cloudflare_ruleset.waf_managed[0]", ["delete"]), chg("cloudflare_workers_route.saas_dispatch[0]", ["delete"])])
+ok("the managed ruleset AND the route would go (the SaaS inputs are missing): the old cause is named, not a downgrade", rc == 2 and "inputs are missing" in err and "went DOWN" not in err, (rc, err))
+rc, out, err = guard_run([chg("cloudflare_ruleset.waf_managed[0]", ["create"]),
+                          chg("cloudflare_ruleset.waf_custom[0]", ["update"], rules("block_wp_probe_paths", "challenge_author_enumeration", "block_xmlrpc"), rules("block_wp_probe_paths", "challenge_author_enumeration"))])
+ok("Free state read as Pro: the guard passes (exit 0) and prints that block_xmlrpc is replaced by the flood limit", rc == 0 and "block_xmlrpc rule is replaced by the xmlrpc flood limit" in out, (rc, out, err))
+rc, out, err = guard_run([chg("cloudflare_ruleset.waf_managed[0]", ["create"]), chg("cloudflare_ruleset.waf_custom[0]", ["create"])])
+ok("a fresh Pro install: exit 0 and NO Free-to-Pro line", rc == 0 and out == "", (rc, out, err))
+
+# ---- 5. shared_apply passes the tier as -var (N1, #1970)
+print("== 5. shared_apply passes the tier as -var")
+tlog = os.path.join(T, "tf-args.log")
+shim = os.path.join(T, "shim")
+os.makedirs(shim)
+with open(os.path.join(shim, "terraform"), "w") as f:
+    f.write('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "@L@"\ncase "$1" in plan) for a in "$@"; do case "$a" in -out=*) : > "${a#-out=}" ;; esac; done ;; show) echo \'{"resource_changes":[]}\' ;; esac\nexit 0\n'.replace("@L@", tlog))
+os.chmod(os.path.join(shim, "terraform"), 0o755)
+
+
+def apply_args(env):
+    open(tlog, "w").close()
+    e = dict(BASE_ENV, PATH=shim + ":" + BASE_PATH, ACCOUNT_ID=ACC)
+    e.update(env)
+    p = subprocess.run(["bash", "-c", '. "$0"; tfr() { local r=$1; shift; terraform "$@"; }; shared_apply wp-wfp; echo rc=$?', LIB], env=e, capture_output=True, text=True)
+    return p.stdout + p.stderr, [l for l in open(tlog).read().splitlines() if l.startswith("plan")]
+
+
+out, pl = apply_args({"TF_VAR_saas_zone_plan": "free"})
+ok("TF_VAR_saas_zone_plan=free: the plan call carries -var saas_zone_plan=free (a tfvars file or TF_CLI_ARGS_plan cannot beat it)", "rc=0" in out and len(pl) == 1 and "-var saas_zone_plan=free" in pl[0], (out, pl))
+out, pl = apply_args({})
+ok("no tier set (no SaaS zone): no saas_zone_plan -var at all", "rc=0" in out and len(pl) == 1 and "saas_zone_plan" not in pl[0], (out, pl))
 
 srv.shutdown()
 shutil.rmtree(T, ignore_errors=True)
