@@ -526,12 +526,12 @@ Measured, locally:
 - with the refusal: the request fails in about 0.3 s, and the site answers right after;
 - with the refusal mutated off (built tree only): the request hung for its whole 10 s timeout.
 
-**Gate.** `tests/http/http_bridge_check.py`, with the test-only route `tests/http/test-http-route.php` copied into the built tree (it is never shipped).
+**Gate.** `research/http/http_bridge_check.py`, with the test-only route `research/http/test-http-route.php` copied into the built tree (it is never shipped).
 
 | Where | Echo | Result |
 | --- | --- | --- |
-| local, `dosql-local` (PHP in the object) | `tests/http/echo.py` | 16 of 16, plus `e2e.sh` 17 of 17 |
-| local, default env (PHP in the Worker) | `tests/http/echo.py` | 16 of 16, plus `e2e.sh` 17 of 17 |
+| local, `dosql-local` (PHP in the object) | `research/http/echo.py` | 16 of 16, plus `e2e.sh` 17 of 17 |
+| local, default env (PHP in the Worker) | `research/http/echo.py` | 16 of 16, plus `e2e.sh` 17 of 17 |
 | `wp-perf-dosql` on Cloudflare, a test build with the route and Akismet | `https://httpbin.org` | 17 of 17 |
 
 The checks are:
@@ -596,7 +596,7 @@ Values are tail CPU in ms, p50 / p95 (joined n). On is inside the off range on b
 - **Off switch.** `REAL_TRANSACTIONS=off` restores the behaviour before: `ROLLBACK` undoes nothing.
 - **Dumps.** The undo log (`_wp_undo`, `_wp_undo_state` and the `_wp_undo_*` triggers) is not data, so `dumpTo()` leaves it out of a `dbmove.py` dump. The target makes its own on the first `BEGIN`. An import with `--replace` drops it with the other tables.
 
-**Gate.** `tests/tx/tx_check.py`, with the test-only route `tests/tx/test-tx-route.php` copied into the built tree (it is never shipped). 11 checks:
+**Gate.** `research/tx/tx_check.py`, with the test-only route `research/tx/test-tx-route.php` copied into the built tree (it is never shipped). 11 checks:
 - the transaction sees its own insert; rollback; commit;
 - a PHP fatal error with the transaction open (the row is gone);
 - a savepoint (only the part after it is undone);

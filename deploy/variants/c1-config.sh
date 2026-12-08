@@ -1,6 +1,6 @@
 #!/bin/bash
-# Print the Wrangler config for a c1 site (spikes/c1-woo-container) to stdout.
-# deploy/variants/c1.sh writes it to spikes/c1-woo-container/wrangler.deploy.<name>.toml.
+# Print the Wrangler config for a c1 site (research/c1-woo-container) to stdout.
+# deploy/variants/c1.sh writes it to research/c1-woo-container/wrangler.deploy.<name>.toml.
 # All input comes from the environment; the values come from the Terraform outputs.
 #
 #   NAME           site name (the Worker; the container application is <NAME>-store)
@@ -50,7 +50,7 @@
 #                  from the replica bucket, which must have this SHA-256
 #   WARM_START     off (default) or product: start the container on a product
 #                  view, so the first cart after a sleep is warm (issue #73,
-#                  spikes/c1-woo-container/warm.js)
+#                  research/c1-woo-container/warm.js)
 #   WARM_GAP_S     no new warm start within this many seconds (default 60)
 #   WARM_PATHS     optional: a regular expression for product-view paths
 #   WARM_WP        on (default) or off: after a container start, one request

@@ -1,6 +1,6 @@
 <?php
 /**
- * TEST ONLY, never shipped: tests/http/http_bridge_check.py copies this into
+ * TEST ONLY, never shipped: research/http/http_bridge_check.py copies this into
  * the built tree's mu-plugins for a test run. An administrator-only REST route
  * that makes one wp_remote_request() and returns what WordPress got.
  */

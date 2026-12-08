@@ -72,7 +72,7 @@ A mu-plugin always runs, so the import copies none unless you name it. The build
 IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... IMPORT_MU_PLUGINS="shop-cart.php shop-cart.js" VARIANT=b-dosql MEDIA=1 NAME=my-site ./deploy/deploy.sh
 ```
 
-`runtime/build.sh` and `spikes/c1-woo-container/build.sh` copy them with `content.sh --mu` AFTER the build's own mu-plugins. A name the build already has (for example `edge-cache.php` or `r2-uploads.php`) is refused, so a site's mu-plugin never replaces one of the framework's. The same rules as for plugins apply: a name with `/` or `..`, a missing name and a symbolic link are refused. A mu-plugin written for the old host (for example one that reads a file only that host had) still needs reading before you name it.
+`runtime/build.sh` and `research/c1-woo-container/build.sh` copy them with `content.sh --mu` AFTER the build's own mu-plugins. A name the build already has (for example `edge-cache.php` or `r2-uploads.php`) is refused, so a site's mu-plugin never replaces one of the framework's. The same rules as for plugins apply: a name with `/` or `..`, a missing name and a symbolic link are refused. A mu-plugin written for the old host (for example one that reads a file only that host had) still needs reading before you name it.
 
 Tests: `tests/run.sh` section 6b. A mutation with the name check off lets a site's `edge-cache.php` replace the framework's, and the test turns red.
 
@@ -136,14 +136,14 @@ Variant `a` (MySQL) builds its statements from the dump, not from the SQLite cop
 `c1` keeps its database in SQLite on the container disk, and Litestream replicates it to R2 at `REPLICA_PATH` (default `store`) in the replica bucket. The import does not change that replica. It runs in two phases:
 
 1. **Seed.** `VARIANT=c1 URL=... NAME=my-store DUMP=site.sql ./deploy/import.sh`, with `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`. The script makes the database as for `b-dosql` (steps 1 to 3), with no WAL beside it. It puts the file at `<new path>.seed.sqlite` in the replica bucket, with the site's Litestream key (object read and write on the replica bucket only; `deploy/terraform/c1.tf`). The new path is `import-<time>`. Then it prints two lines: the `deploy.sh` line and the check line.
-2. **Deploy** with `REPLICA_PATH=<new path> SEED_SHA256=<sha>`, and with your other `c1` options the same as before. The next container finds no replica at the new path, so it loads the seed (`spikes/c1-woo-container/container/seed.sh`). Then Litestream replicates it, and every later start restores it.
+2. **Deploy** with `REPLICA_PATH=<new path> SEED_SHA256=<sha>`, and with your other `c1` options the same as before. The next container finds no replica at the new path, so it loads the seed (`research/c1-woo-container/container/seed.sh`). Then Litestream replicates it, and every later start restores it.
 3. **Check.** `VARIANT=c1 VERIFY=1 WORK=<the same WORK> ... ./deploy/import.sh` reads `/_stats.php?what=seed`: the SHA-256 and the rows of each table that the container loaded before PHP ran. It compares them with the seed, then gets `/`.
 
 The container stops (it does not start) if the seed download or its SHA-256 check fails, so it never installs an empty site over an import. To go back, deploy with the old `REPLICA_PATH`: its replica is unchanged.
 
 **With `CONTENT`** (a `wp-content` archive):
 - The seed phase also puts the uploads into the site's media bucket (`media.sh`, the same key that `b-dosql` uses). The c1 Worker serves `/wp-content/uploads/<path>` from the key `uploads/<path>` too.
-- The printed `deploy.sh` line starts with `IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=...`. `spikes/c1-woo-container/build.sh` copies them in with `content.sh`, under the same rules as for `b-dosql`.
+- The printed `deploy.sh` line starts with `IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=...`. `research/c1-woo-container/build.sh` copies them in with `content.sh`, under the same rules as for `b-dosql`.
 - The deploy comes after the seed, so the build check accepts a theme or plugin that is in the c1 build or in the archive. Without the archive, a plugin that only the site had stops the seed phase with `NOT IN THE BUILD`.
 - Run a dry run first (`DRY_RUN=1`, with `NAME`, `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID` set) to see the line.
 
@@ -271,11 +271,11 @@ A deployed `workers.dev` site has security checks at the edge that `wrangler dev
 
 Slice 2, 2026-11-06, same local Worker: `build.sh` with `IMPORT_CONTENT` from the `wp-content` of WordPress 7.1.4 (a macOS `tar` archive: 504 `._` entries skipped) built Akismet and `hello.php` into `site.zip` and `public/`. `import.sh` with `CONTENT` and `SKIP_MEDIA=1` imported the a2 dump as before (every table matched, `GET /` 200). The R2 upload (`media.sh` with the Terraform key) needs a deployed site with `MEDIA=1`: not run yet.
 
-`c1`, 2026-11-06, local (no Docker on this computer, so no container): `tests/run.sh` runs `seed.sh` against the stand-in. It checks a good seed, a wrong SHA-256, a missing object, a restored database (it wins), and no `SEED_SHA256`. Then the `c1` build's own WordPress tree (`spikes/c1-woo-container/build.sh`, WooCommerce in it) ran under `php -S` with `router.php` on the a2 seed (made by `import.sh` steps 1 to 3). `/`, `/?p=1`, `wp-login.php` and the shop page were HTTP 200, with no PHP errors. The real container, Litestream and the deploy are not run yet.
+`c1`, 2026-11-06, local (no Docker on this computer, so no container): `tests/run.sh` runs `seed.sh` against the stand-in. It checks a good seed, a wrong SHA-256, a missing object, a restored database (it wins), and no `SEED_SHA256`. Then the `c1` build's own WordPress tree (`research/c1-woo-container/build.sh`, WooCommerce in it) ran under `php -S` with `router.php` on the a2 seed (made by `import.sh` steps 1 to 3). `/`, `/?p=1`, `wp-login.php` and the shop page were HTTP 200, with no PHP errors. The real container, Litestream and the deploy are not run yet.
 
 Variant `a`, 2026-11-06, local (no MySQL on this computer): `mysql-prepare.py` on the a2 dump, for MySQL and for MariaDB, made 228 statements with 8583 rows. The address changed in 26 values, as `search-replace.py` does on SQLite. `checkStatement` of the endpoint allowed all 228. Eight `CREATE TABLE` statements of Wordfence were refused before the hex `DEFAULT` rewrite. The import into MySQL is not run yet.
 
-`c1` with `CONTENT`, 2026-11-06, local: a dump whose only active plugin is `my-shop` (in no build) and an archive with `wp-content/plugins/my-shop`. With `CONTENT`, the seed dry run passed and printed `IMPORT_PLUGINS=my-shop`. Without it (the red control), it stopped: `NOT IN THE BUILD: plugin my-shop/my-shop.php`, exit 1. `spikes/c1-woo-container/build.sh` with `IMPORT_CONTENT` and `IMPORT_PLUGINS=my-shop` put `my-shop` in the tree; the default build did not have it. A mutation that removed the build-or-archive rule made the run with `CONTENT` stop.
+`c1` with `CONTENT`, 2026-11-06, local: a dump whose only active plugin is `my-shop` (in no build) and an archive with `wp-content/plugins/my-shop`. With `CONTENT`, the seed dry run passed and printed `IMPORT_PLUGINS=my-shop`. Without it (the red control), it stopped: `NOT IN THE BUILD: plugin my-shop/my-shop.php`, exit 1. `research/c1-woo-container/build.sh` with `IMPORT_CONTENT` and `IMPORT_PLUGINS=my-shop` put `my-shop` in the tree; the default build did not have it. A mutation that removed the build-or-archive rule made the run with `CONTENT` stop.
 
 **Deployed, 2026-11-06** (`docs/results.md`): `wp-import-c1`, a fresh c1 site, from `e7241ff`, run by the lead. The source was the a2 dump with `my-shop` active, plus an archive with `my-shop` and one upload.
 

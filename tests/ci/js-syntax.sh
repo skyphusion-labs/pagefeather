@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.." || exit 1
 work=$(mktemp -d "${TMPDIR:-/tmp}/js-syntax.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT
 bad=0
-for f in spikes/b1-boot/index.js runtime/index.js runtime/sql-import.js spikes/c1-woo-container/worker.js spikes/c1-woo-container/warm.js; do
+for f in research/b1-boot/index.js runtime/index.js runtime/sql-import.js research/c1-woo-container/worker.js research/c1-woo-container/warm.js; do
   cp "$f" "$work/check.mjs" && node --check "$work/check.mjs" || { echo "node --check failed: $f"; bad=1; }
 done
 exit "$bad"

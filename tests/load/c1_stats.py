@@ -5,7 +5,7 @@ Usage: B=<site url> SPIKE_TOKEN=... python3 tests/load/c1_stats.py [since] [unti
        python3 tests/load/c1_stats.py --files <req.log> <samples.log> [since] [until]
 
 since and until are Unix times (default: everything). The container writes the
-logs (spikes/c1-woo-container/container/c1-prepend.php and entrypoint.sh) and
+logs (research/c1-woo-container/container/c1-prepend.php and entrypoint.sh) and
 /_stats.php returns them. Read them after the run: during a run the stats
 request waits behind the load in the same PHP workers. The container loses the
 logs when it stops (IDLE_SECONDS after the last request).

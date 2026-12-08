@@ -282,9 +282,9 @@ set -e
 check "import.sh SSH=: dump and archive read, dry run reached" "$code:$(grep -c '^ssh: dump\|^ssh: wp-content archive\|^prefix wpx_\|^DRY_RUN' "$T/ssh-import.out")" "0:4"
 chmod -R u+w "$R/wp" "$R/home"
 
-# 8. c1: the container's seed step (spikes/c1-woo-container/container/seed.sh)
+# 8. c1: the container's seed step (research/c1-woo-container/container/seed.sh)
 # against the same stand-in. PUT a seed, then load it as entrypoint.sh does.
-C1C=$(cd "$IMP/../../spikes/c1-woo-container/container" && pwd)
+C1C=$(cd "$IMP/../../research/c1-woo-container/container" && pwd)
 mkdir -p "$T/bin" "$T/run"
 command -v sha256sum >/dev/null || { printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$T/bin/sha256sum"; chmod +x "$T/bin/sha256sum"; }
 seed_run() { # data-dir sha [replica-path] -> exit code; output in $T/seed.out

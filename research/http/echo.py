@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""A small echo server for tests/http/http_bridge_check.py (httpbin-like).
+"""A small echo server for research/http/http_bridge_check.py (httpbin-like).
 
-Usage: python3 tests/http/echo.py [port]   (default 8811, on 127.0.0.1)
+Usage: python3 research/http/echo.py [port]   (default 8811, on 127.0.0.1)
   /anything[...]      200, JSON: method, path, args, headers, data, form, json
   /status/<n>         that status, empty body
   /redirect/<n>       302 to /redirect/<n-1>; /redirect/0 is /anything

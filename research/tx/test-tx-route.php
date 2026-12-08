@@ -1,6 +1,6 @@
 <?php
 /**
- * TEST ONLY, never shipped: tests/tx/tx_check.py copies this into the built
+ * TEST ONLY, never shipped: research/tx/tx_check.py copies this into the built
  * tree's mu-plugins for a test run. Administrator-only REST routes that run
  * transactions through $wpdb, as plugins do (issue #60).
  *

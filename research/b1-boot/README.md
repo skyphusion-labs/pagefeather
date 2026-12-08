@@ -1,3 +1,5 @@
+> Research, not product. This is a prototype that answered one question (can PHP in WebAssembly boot in a Worker and reach D1). It is kept for the record. The product runtime is `runtime/`.
+
 # Spike B1: PHP and D1 in a Worker
 
 Proves two things in local workerd: PHP 8.3 in WebAssembly boots, and PHP can query D1 through JSPI.

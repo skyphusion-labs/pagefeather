@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 # Test of c1-serve.sh when stdout and stderr are a socket (issue #99). Runs
 # inside the c1 image, as root:
-#   docker run --rm -v "$PWD/spikes/c1-woo-container/tests:/t" \
+#   docker run --rm -v "$PWD/research/c1-woo-container/tests:/t" \
 #     --entrypoint perl <image> /t/stderr-socket-test.pl
 # php-fpm (error_log = /proc/self/fd/2) and nginx (error_log /dev/stderr) open
 # their log path, and on Linux that open fails (ENXIO) when stderr is a socket:

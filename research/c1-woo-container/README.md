@@ -1,3 +1,5 @@
+> **Research, not product, and retired (#214).** The c1 container store is retired: b-dosql is the store path. **`VARIANT=c1` still deploys this directory**: `deploy/deploy.sh` with `VARIANT=c1` runs `deploy/variants/c1.sh`, which builds and deploys from here, so do not delete or rename it without changing those scripts. Retiring the deploy path and the live container apps is a separate decision.
+
 # Spike C1: WooCommerce in a Container, SQLite on disk, Litestream to R2
 
 See `docs/research/approach-c1.md` for the design and the results.
@@ -16,7 +18,7 @@ wrangler secret put LITESTREAM_ACCESS_KEY_ID # an R2 API token scoped to wp-woo-
 wrangler secret put LITESTREAM_SECRET_ACCESS_KEY  # SHA-256 of the token value
 ```
 
-Set `PUBLIC_HOST` and `R2_ENDPOINT` in `wrangler.toml`. The first request starts the container; with no replica it installs WordPress and WooCommerce (about a minute). Test with `B=https://<worker> ADMIN_PASSWORD=... python3 ../b2-wordpress/tests/woo.py`.
+Set `PUBLIC_HOST` and `R2_ENDPOINT` in `wrangler.toml`. The first request starts the container; with no replica it installs WordPress and WooCommerce (about a minute). Test with `B=https://<worker> ADMIN_PASSWORD=... python3 ../../runtime/tests/woo.py`.
 
 ## Files
 

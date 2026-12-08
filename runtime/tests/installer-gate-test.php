@@ -79,12 +79,12 @@ function cli( $script ) {
 
 $root   = dirname( __DIR__ );
 $repo   = dirname( $root );
-$spikes = $repo . "/spikes";
+$research = $repo . "/research";
 // Every wp-config.php a build ships. b-dosql, approach A and the Workers for Platforms kinds all take the first one
 // from runtime/build.sh; the container has its own. A new one must be added here, with the gate.
 $configs = array(
 	'b2' => array( $root . '/php/wp-config.php', $root . '/build.sh' ),
-	'c1' => array( $spikes . '/c1-woo-container/php/wp-config.php', $spikes . '/c1-woo-container/build.sh' ),
+	'c1' => array( $research . '/c1-woo-container/php/wp-config.php', $research . '/c1-woo-container/build.sh' ),
 );
 $found = array();
 $it    = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $repo, FilesystemIterator::SKIP_DOTS ) );
@@ -163,7 +163,7 @@ foreach ( $configs as $which => $pair ) {
 
 $idx = file_get_contents( $root . '/index.js' );
 ok( 'index.js: /_install still runs wp_install() from its own code, not the browser installer', false !== strpos( $idx, "require '/wordpress/wp-load.php';\nrequire_once ABSPATH . 'wp-admin/includes/upgrade.php';\nif ( is_blog_installed() )" ) && false === strpos( $idx, "wp-admin/install.php'" ) );
-$c1 = file_get_contents( $spikes . '/c1-woo-container/php/install.php' );
+$c1 = file_get_contents( $research . '/c1-woo-container/php/install.php' );
 ok( 'c1: the container installer calls wp_install() itself and does not load the browser installer', false !== strpos( $c1, 'wp_install(' ) && false === strpos( $c1, 'wp-admin/install.php' ) );
 
 echo $fails ? "FAILED: $fails\n" : "all passed\n";

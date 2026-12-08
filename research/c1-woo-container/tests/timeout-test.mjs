@@ -1,4 +1,4 @@
-// Tests of the container fetch timeout (issue #93). Run: node spikes/c1-woo-container/tests/timeout-test.mjs
+// Tests of the container fetch timeout (issue #93). Run: node research/c1-woo-container/tests/timeout-test.mjs
 // It runs the real Store.prototype.fetch text from worker.js against a stub container that never answers.
 // An optional first argument names another worker.js (to test a mutant).
 // An outer deadline makes a missing timeout FAIL with exit 1; it does not hang.

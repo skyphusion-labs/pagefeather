@@ -1,4 +1,4 @@
-// Tests of warm.js (issue #73). Run: node spikes/c1-woo-container/tests/warm-test.mjs
+// Tests of warm.js (issue #73). Run: node research/c1-woo-container/tests/warm-test.mjs
 // The package is commonjs, so warm.js is copied to a temporary .mjs first.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

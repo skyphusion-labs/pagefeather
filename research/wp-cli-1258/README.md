@@ -1,3 +1,5 @@
+> Research, not product. This is a local measurement harness for issue #1258. It does not deploy and is not part of the product runtime (`runtime/`).
+
 # WP-CLI local spike (issue 1258)
 
 This harness checks whether the real `wp-cli.phar` runs in the pagefeather PHP runtime on a local site. It does not deploy. It does not call Cloudflare. It does not change a product code path.

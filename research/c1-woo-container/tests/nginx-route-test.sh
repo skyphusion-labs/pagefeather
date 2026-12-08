@@ -2,7 +2,7 @@
 # Routing test of container/nginx.conf (issue #99). Runs inside the c1 image,
 # as root, with no database (WordPress then answers an error page, which is
 # enough: the x-c1-pid header proves that PHP-FPM ran the request).
-#   docker run --rm -v "$PWD/spikes/c1-woo-container/tests:/t" \
+#   docker run --rm -v "$PWD/research/c1-woo-container/tests:/t" \
 #     --entrypoint bash <image> /t/nginx-route-test.sh
 # Two arms on the same image:
 #   shipped: /etc/nginx/nginx.conf. Every case must pass, and no answer may
