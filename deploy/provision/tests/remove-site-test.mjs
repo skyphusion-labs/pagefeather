@@ -129,18 +129,20 @@ ok('cli: remove refuses an unknown flag', throws(() => parseArgs(['remove', 'acm
 // A stateful stand-in: the entry and the script exist until deleted. sticky makes the entry DELETE a no-op.
 // hideGets: the first N GETs of a listed key answer 404 (a fresh key, edge-cached absent). staleGets: after the DELETE, the next N
 // GETs still answer the old value (edge-cached present). The key LIST always tells the truth (#1481).
-function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, vectorize = null, body = { script: 'site-acme', kind: 'wp' } } = {}) {
-  const st = { entry, script: true, hide: hideGets, stale: 0 }; const calls = [];
+function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, listStale = 0, readFails = false, scriptGhost = false, scriptStays = false, vectorize = null, body = { script: 'site-acme', kind: 'wp' } } = {}) {
+  const st = { entry, script: true, hide: hideGets, stale: 0, listStale, deleted: false }; const calls = [];
   const fetchImpl = async (url, init) => {
     const p = url.split('/client/v4')[1]; const m = init.method; calls.push(`${m} ${p}`);
-    if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
+    if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) { if (readFails && st.deleted) return res(500, { success: false, errors: [{ code: 10000, message: 'stand-in' }] }); if (st.deleted && st.listStale > 0) { st.listStale--; return okJ([{ name: 'acme.skyphusionwp.dev' }]); } return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []); }
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
       if (m === 'GET' && st.entry && st.hide > 0) { st.hide--; return res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] }); }
       if (m === 'GET' && !st.entry && st.stale > 0) { st.stale--; return { ok: true, status: 200, text: async () => JSON.stringify(body) }; }
       if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => JSON.stringify(body) } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
-      if (m === 'DELETE') { if (!sticky) { st.entry = false; st.stale = staleGets; } return okJ({}); }
+      if (m === 'DELETE') { if (!sticky) { st.entry = false; st.stale = staleGets; } st.deleted = true; return okJ({}); }
     }
     if (/\/dispatch\/namespaces\/NS\/scripts\/site-acme$/.test(p)) {
+      if (m === 'GET' && !st.script && scriptGhost) return okJ({ script: null });
+      if (m === 'GET' && scriptStays) return okJ({ script: { id: 'site-acme' } });
       if (m === 'GET') return st.script ? okJ({ script: { id: 'site-acme' } }) : res(404, { success: false, errors: [{ code: 10007, message: 'not found' }] });
       if (m === 'DELETE') { st.script = false; return okJ({}); }
     }
@@ -224,6 +226,35 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
   const L = live({ hideGets: 400, body }); let threw = null;
   try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 B1 an entry that never shows while the site code is there is refused, naming the custom hostname, nothing deleted', threw !== null && /custom hostname/.test(threw.message) && /Nothing was changed/.test(threw.message) && !L.calls.some((c) => c.startsWith('DELETE')));
+}
+// pagefeather#1806 (TM-FR1208-ERNST 22): the read-back judges absence from TWO reads (the value GET and the key list), never says
+// "checked: gone" on a timeout or an unreadable read, and never steers to a second --delete-data (a re-added name would be deleted).
+{
+  const L = live({ listStale: 400 }); let threw = null; const lines = [];
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
+  ok('#1806 the value GET reads absent but the key list still names it: not gone (two reads must agree)', threw !== null && /not yet gone, read again/.test(threw.message));
+  ok('#1806 ... no "checked" line is printed', !lines.some((x) => /checked:/.test(x)));
+}
+{
+  const L = live({ staleGets: 400 }); let threw = null; const lines = [];
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
+  ok('#1806 after the bound: "not yet gone, read again", exit non-zero', threw !== null && /not yet gone, read again/.test(threw.message) && threw.exitCode !== 3);
+  ok('#1806 ... never steers to a rerun of --delete-data, and never prints "checked"', !/rerun site remove/.test(threw.message) && !lines.some((x) => /checked:/.test(x)) && /do not rerun --delete-data/.test(threw.message));
+}
+{
+  const L = live({ readFails: true }); let threw = null; const lines = [];
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
+  ok('#1806 a read-back that cannot read (500) is not "gone": not yet gone, no "checked"', threw !== null && /not yet gone, read again/.test(threw.message) && !lines.some((x) => /checked:/.test(x)));
+}
+{
+  const L = live({ scriptGhost: true }); let threw = null; let r = null;
+  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  ok('#1806 the script: null ghost (HTTP 200 for a deleted script) counts as gone', threw === null && r && r.checked === true);
+}
+{
+  const L = live({ scriptStays: true }); let threw = null;
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  ok('#1806 a script that is still listed after the bound is "not yet gone", naming the site code', threw !== null && /not yet gone, read again/.test(threw.message) && /site code site-acme/.test(threw.message));
 }
 // #1484: the restricted provisioning token has no Vectorize scope (Cloudflare 10000, an authentication error). The removal
 // finishes every other part, then exits with the PARTIAL code (3), names the index and prints the command that finishes it.
