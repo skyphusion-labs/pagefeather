@@ -35,6 +35,7 @@ import { analyticsEnabled, recordPageview } from './analytics.mjs';
 import { cfBridgeEnabled, aiEmbedOp, vectorizeOp } from './cf-bridge.mjs';
 import { demoLocked, lockDefines } from './site-lock.mjs';
 import { phpSourcePath, strictIsFile } from './php-source-guard.mjs';
+import { adminGate, adminPathRefusal } from './access-gate.mjs';
 import { exportRequest } from './mysql-export.mjs';
 import { perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore, serverTimingPhp } from './perf-headers.mjs';
 import * as pageVersions from './page-versions.mjs';
@@ -5081,6 +5082,10 @@ export default {
 		}
 		// #752: the PHP object's start-by tick lands here, FIRST: a cheap 204, before the page cache and any object call.
 		if (url.pathname === TICK_PATH) return tickResponse();
+		// #1700: the admin scripts, in any spelling of the path, and (gate on) only with a valid Access token. Before the page
+		// cache, the object and PHP: access-gate.mjs.
+		const adminRefused = await adminGate(req, env);
+		if (adminRefused) return adminRefused;
 		kickPurge(ctx); // #837
 		// #912: //checkout-link is the home page. Merge the slash and redirect.
 		// #1005: GET, HEAD and OPTIONS only. A 301 on any other method is followed as GET and the body is lost.
@@ -5509,6 +5514,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// A path that names a PHP file but does not end in .php (a slash, %2F, a backslash or a NUL after the name) is
 			// refused here: the request handler below would send the file's SOURCE as a static file (php-source-guard.mjs).
 			if (phpSourcePath(url.pathname)) return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } });
+			{ const adminRefused = adminPathRefusal(req.url); if (adminRefused) return adminRefused; } // #1700: the second layer, at the one call that hands a request to PHP
 			const headers = {};
 			req.headers.forEach((v, k) => (headers[k] = v));
 			// The operator switches PHP reads (the AST-cache bypass #173, the object cache off, the memory trace and its
