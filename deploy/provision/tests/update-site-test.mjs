@@ -58,6 +58,8 @@ function account({ entry = ENTRY, script = true, bindings = LIVE, bindingsStatus
     const p = url.split('/client/v4')[1];
     const m = init.method;
     calls.push(`${m} ${p}`);
+    // The key list, as the real API answers it (#1806: the remove read-back judges absence from the value GET and this list).
+    if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
       if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => st.entry } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
       if (m === 'DELETE') { st.entry = null; return okJ({}); }
