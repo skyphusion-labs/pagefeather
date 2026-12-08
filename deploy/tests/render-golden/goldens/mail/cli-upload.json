@@ -152,7 +152,11 @@
     "body": {
       "script": "site-letters",
       "kind": "wp",
-      "outbound": true
+      "outbound": true,
+      "provisioning": {
+        "runId": "<run-id>",
+        "startedAt": "<started-at>"
+      }
     }
   },
   {

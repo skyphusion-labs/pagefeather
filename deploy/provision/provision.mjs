@@ -65,12 +65,40 @@ function secretBindings(secrets = {}) {
 
 // Idempotency (#182): a hostname already in the registry is returned as-is, with
 // no second create and no overwrite. A registry read that returns an entry with
-// a `script` field is a real, previously-provisioned site; anything else (null,
+// a `script` field and NO mark is a real, previously-provisioned site; anything else (null,
 // or a bare API envelope with no script) means "not provisioned", so we build.
+//
+// pagefeather#1776: the half-made mark. The site map entry is written before the hostname and the install, so a run
+// that fails after it leaves an entry. The first write carries `provisioning: { runId, startedAt }`; the last write
+// (the finished entry) drops it. An entry with NO mark is COMPLETE: every live site has none, and `installed: false`
+// is not a mark (a complete site can be not installed). A marked entry is half-made.
+export const HALF_MADE_TAKEOVER_MS = 10 * 60 * 1000; // a second add may take a marked entry over only after this age
+export const isHalfMade = (entry) => Boolean(entry && typeof entry === 'object' && entry.provisioning !== undefined);
 async function existingSite(ctx, { kvId, hostname }) {
   if (!kvId || !hostname) return null;
   const entry = await readSite(ctx, { kvId, hostname });
   return entry && typeof entry.script === 'string' ? entry : null;
+}
+// The proof a retry needs before it may overwrite a marked entry (#1776, TM-FR1208-ERNST 10, 11): the entry was READ
+// (not a stale absent), has a well-formed mark, names script site-<name>, and has the same kind. A mark younger than
+// the takeover age is another run that may still be going: refuse, never upload two sets of secrets over each other.
+function halfMadeProof(found, cfg, script, takeoverMs, now) {
+  const m = found.provisioning;
+  const started = m && typeof m === 'object' && typeof m.startedAt === 'string' ? Date.parse(m.startedAt) : NaN;
+  if (!m || typeof m !== 'object' || typeof m.runId !== 'string' || !Number.isFinite(started)) {
+    throw new Error(`provisionNamespaceSite: the site map entry for ${cfg.hostname} has an unreadable half-made mark; refusing to overwrite it. Nothing was changed.`);
+  }
+  if (found.script !== script || found.kind !== cfg.kind) {
+    throw new Error(`provisionNamespaceSite: the half-made entry for ${cfg.hostname} names script ${found.script} and kind ${found.kind}, not ${script} and ${cfg.kind}; refusing to overwrite it. Nothing was changed.`);
+  }
+  // A mark with failedAt: the run that wrote it caught its own failure and ended, so a retry may take over at once.
+  const failed = typeof m.failedAt === 'string' && Number.isFinite(Date.parse(m.failedAt));
+  const ageMs = now - started;
+  if (!failed && ageMs < takeoverMs) {
+    const waitMin = Math.ceil((takeoverMs - ageMs) / 60000);
+    throw new Error(`provisionNamespaceSite: ${cfg.hostname} is half-made: an add of it began at ${m.startedAt} (run ${m.runId}) and did not finish. It may still be running. A new add takes it over only when that run is ${Math.round(takeoverMs / 60000)} minutes old; wait about ${waitMin} minute${waitMin === 1 ? '' : 's'}, then run the same add command again. Nothing was changed.`);
+  }
+  return { runId: m.runId, startedAt: m.startedAt };
 }
 
 async function provisionNamespaceSite(ctx, cfg) {
@@ -84,7 +112,10 @@ async function provisionNamespaceSite(ctx, cfg) {
   const steps = [];
   const script = `site-${cfg.name}`;
   const found = await existingSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname });
-  if (found) {
+  let takenOver = null;
+  if (found && isHalfMade(found)) {
+    takenOver = halfMadeProof(found, cfg, script, cfg.halfMadeTakeoverMs ?? HALF_MADE_TAKEOVER_MS, Date.now());
+  } else if (found) {
     const admin = found.adminUrl ? { url: found.adminUrl, user: found.adminUser || 'admin' } : undefined;
     return { kind: found.kind || cfg.kind, name: cfg.name, script: found.script, hostname: cfg.hostname, entry: found, existing: true, installed: !!found.installed, admin, steps };
   }
@@ -100,7 +131,8 @@ async function provisionNamespaceSite(ctx, cfg) {
   // Anti-clobber (#182, grok residual 2): the hostname is not ours (idempotency
   // returned above if it were), so a script already named site-<name> in the
   // namespace is a foreign or orphaned site. Refuse rather than overwrite it.
-  if (await scriptExists(ctx, { name: script, ns: cfg.namespace })) {
+  // A verified half-made entry of this site is the proof that the script is ours (#1776): the check is skipped only then.
+  if (!takenOver && await scriptExists(ctx, { name: script, ns: cfg.namespace })) {
     throw new Error(`provisionNamespaceSite: a namespace script named ${script} already exists and is not registered for ${cfg.hostname}; refusing to clobber it`);
   }
   steps.push(await createR2Bucket(ctx, cfg.buckets.media));
@@ -173,14 +205,28 @@ async function provisionNamespaceSite(ctx, cfg) {
   // Routing FIRST: write the site-map entry so the dispatcher can route by Host,
   // including to the /_install request below. (installed is folded in after the
   // install so a re-provision can tell a ready site from a bare one.)
-  await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry });
+  // The first write carries the half-made mark; the write after the install drops it. It is never deleted on a failure:
+  // the demo reaper reads this entry to find the script and the bucket (#1776, TM-FR1208-ERNST 12).
+  const marked = { ...entry, provisioning: { runId: globalThis.crypto.randomUUID(), startedAt: new Date().toISOString() } };
+  await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: marked });
+  // A failure after this write: say so in the mark (same run id, best effort) so a retry need not wait the age (#1776).
+  const markFailed = async () => {
+    try {
+      // Re-read just before the write: only an entry that still carries THIS run's runId is rewritten; if another run took over, leave it.
+      const cur = await readSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname });
+      if (!cur || !cur.provisioning || cur.provisioning.runId !== marked.provisioning.runId) return;
+      await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: { ...cur, provisioning: { ...cur.provisioning, failedAt: new Date().toISOString() } } });
+    } catch { /* the plain mark stays */ }
+  };
   // A namespace site is reached through the SaaS zone's */* dispatcher (wp-dispatch).
   // For the hostname to enter the zone it needs a proxied originless record; when
   // saasZoneId is set the core places it. Idempotent: an existing record is success.
   if (cfg.saasZoneId) {
-    steps.push(await ensureProxiedHostname(ctx, { zoneId: cfg.saasZoneId, hostname: cfg.hostname }));
-    // #1813: the CLI waits here for a public resolver to answer, so its first request is not cached as NXDOMAIN.
-    if (typeof cfg.beforeInstall === 'function') await cfg.beforeInstall();
+    try {
+      steps.push(await ensureProxiedHostname(ctx, { zoneId: cfg.saasZoneId, hostname: cfg.hostname }));
+      // #1813: the CLI waits here for a public resolver to answer, so its first request is not cached as NXDOMAIN.
+      if (typeof cfg.beforeInstall === 'function') await cfg.beforeInstall();
+    } catch (e) { await markFailed(); throw e; }
   }
   // Install (#215): the site serves but lands at /wp-admin/install.php until the
   // WP install runs. Trigger it over HTTP against the site itself (authorized by
@@ -223,7 +269,7 @@ async function provisionNamespaceSite(ctx, cfg) {
   // Record install state + the admin URL/user (NEVER the password) so a re-provision
   // returns the site without re-installing.
   const finalEntry = { ...entry, installed, adminUrl, adminUser: 'admin' };
-  await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: finalEntry });
+  try { await upsertSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname, entry: finalEntry }); } catch (e) { await markFailed(); throw e; }
   return {
     kind: cfg.kind, name: cfg.name, script, hostname: cfg.hostname, entry: finalEntry, steps,
     installed, alreadyInstalled: Boolean(install && install.already),

@@ -232,6 +232,14 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   ok('idempotent: only the read happened, no create/deploy/overwrite', mutating.length === 0);
 }
 
+// pagefeather#1776: a MARKED entry is half-made, not an existing site: the worker hands it to the core, which refuses a young mark.
+{
+  const r = await run(makeEnv(), req({ kind: 'wp', name: 'blog', domain: 'skyphusionwp.dev' }),
+    { existing: { script: 'site-blog', kind: 'wp', outbound: true, provisioning: { runId: 'r1', startedAt: new Date().toISOString() } } });
+  ok('1776: a marked (half-made) entry is NOT returned as an existing site', r.json.existing !== true && r.res.status >= 400 && /half-made/.test(r.json.error || ''));
+  ok('1776: a young mark: nothing was written', r.calls.filter((c) => c.method !== 'GET').length === 0);
+}
+
 // --- Path A kind a (CLI parity; #431 Worker slice) ---
 {
   const free = await run(makeEnv(), req({ kind: 'a', name: 'mystore', domain: 'skyphusionwp.dev', plan: 'free', database: HD_OK, placement: 'azure:westus2' }));

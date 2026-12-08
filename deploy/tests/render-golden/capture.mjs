@@ -25,7 +25,16 @@ async function bodyOf(body) {
     return { metadata: meta, modules };
   }
   if (typeof body === 'string') {
-    try { return JSON.parse(body); } catch { return body; }
+    let v; try { v = JSON.parse(body); } catch { return body; }
+    // The half-made mark of a site map entry (#1776) holds a random run id and a clock time: a golden holds the shape, not the values.
+    if (v && typeof v === 'object' && v.provisioning && typeof v.provisioning === 'object') {
+      const m = { ...v.provisioning };
+      if ('runId' in m) m.runId = '<run-id>';
+      if ('startedAt' in m) m.startedAt = '<started-at>';
+      if ('failedAt' in m) m.failedAt = '<failed-at>';
+      v = { ...v, provisioning: m };
+    }
+    return v;
   }
   return String(body);
 }

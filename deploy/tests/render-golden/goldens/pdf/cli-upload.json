@@ -161,7 +161,11 @@
     "body": {
       "script": "site-pdf",
       "kind": "wp",
-      "outbound": true
+      "outbound": true,
+      "provisioning": {
+        "runId": "<run-id>",
+        "startedAt": "<started-at>"
+      }
     }
   },
   {
