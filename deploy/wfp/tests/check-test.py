@@ -84,6 +84,59 @@ for k in ("SITE_WAIT", "SITE_WAIT_STEP"):
     os.environ.pop(k, None)
 
 
+# #1932: check 3 (the stale-entry probe) waits out propagation. On a fresh account the probe answered 404 with NO
+# x-wfp-error for a short while, and a single read failed up.sh. probe_get reads again until the answer is the expected
+# one (404 not-deployed) or the cap (PROBE_WAIT, default 90 s) ends; then the last answer is judged as it is.
+def probe_load():
+    for k in ("PROBE_WAIT", "PROBE_WAIT_STEP"):
+        os.environ.pop(k, None)
+    return load(False)
+p1 = probe_load()
+eq("probe wait cap defaults to 90 s", p1.probe_wait_cap(), 90)
+pc = {"n": 0}
+def fresh_account(url, *a, **k):  # no header twice, a 0 once, then the real answer
+    pc["n"] += 1
+    if pc["n"] == 1:
+        return 0, {}, "tls"
+    if pc["n"] < 4:
+        return 404, {}, "not found"
+    return 404, {"x-wfp-error": "not-deployed"}, "not deployed"
+p1.req = fresh_account
+os.environ["PROBE_WAIT"] = "30"; os.environ["PROBE_WAIT_STEP"] = "0"
+st, h, _ = p1.probe_get("https://wp-probe.sub123.workers.dev/")
+eq("probe_get waits out a 404 with no x-wfp-error and a status 0, then reads 404 not-deployed", (st, h.get("x-wfp-error"), pc["n"]), (404, "not-deployed", 4))
+p2 = probe_load(); c2 = {"n": 0}
+def good(url, *a, **k):
+    c2["n"] += 1
+    return 404, {"x-wfp-error": "not-deployed"}, "x"
+p2.req = good
+st, h, _ = p2.probe_get("https://wp-probe.sub123.workers.dev/")
+eq("probe_get does not retry the expected answer (1 read)", c2["n"], 1)
+# A wrong answer that is not a propagation answer is a real failure: returned at once, no waiting.
+for label, ans in [("200", (200, {}, "ok")), ("404 with another x-wfp-error", (404, {"x-wfp-error": "no-site"}, "x")), ("403", (403, {}, "x"))]:
+    p3 = probe_load(); c3 = {"n": 0}
+    def wrong(url, _a=ans, _c=c3, *a, **k):
+        _c["n"] += 1
+        return _a
+    p3.req = wrong
+    os.environ["PROBE_WAIT"] = "30"; os.environ["PROBE_WAIT_STEP"] = "0"
+    st, h, _ = p3.probe_get("https://wp-probe.sub123.workers.dev/")
+    eq("probe_get returns a %s at once (a real wrong answer is not waited on)" % label, (st, c3["n"]), (ans[0], 1))
+# A propagation answer that never clears is judged after the cap, not forever.
+p4 = probe_load(); c4 = {"n": 0}
+def never(url, *a, **k):
+    c4["n"] += 1
+    return 404, {}, "x"
+p4.req = never
+os.environ["PROBE_WAIT"] = "0"; os.environ["PROBE_WAIT_STEP"] = "0"
+st, h, _ = p4.probe_get("https://wp-probe.sub123.workers.dev/")
+eq("probe_get gives up after the cap and returns the last answer", (st, h.get("x-wfp-error")), (404, None))
+# main() uses it: check 3 reads through probe_get (the one read of the old code is gone).
+src = open(CHECK).read()
+eq("check 3 in main() reads through probe_get", "probe_get(" in src.split("# 3. The stale entry")[1].split("# 4.")[0], True)
+for k in ("PROBE_WAIT", "PROBE_WAIT_STEP"):
+    os.environ.pop(k, None)
+
 # #1889 D3: no default subdomain. check.py sends each site's admin password and spike token to https://<site>.<WFP_SUBDOMAIN>,
 # so phase B with an empty or invalid value exits 2 BEFORE the first request; phase A needs none.
 import io, tempfile

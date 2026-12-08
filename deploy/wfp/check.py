@@ -13,7 +13,8 @@ cache probe stay on workers.dev, which is where they are deployed.
 2. own content: each site answers 200 from its user Worker; its title is set
    to "WfP site <name>" through REST (login, nonce), and then each site's
    front page shows its own title and not the other's (two databases)
-3. the stale entry: wp-probe answers 404 with x-wfp-error not-deployed (condition b)
+3. the stale entry: wp-probe answers 404 with x-wfp-error not-deployed (condition b); waits up to PROBE_WAIT
+   (90 s) for a fresh account's propagation (404 with no x-wfp-error, or no TLS yet), then judges (#1932)
 4. the Workers Cache in a namespace script (docs/research/wfp.md open (b)): one
    logged-out b-dosql page read twice, recorded; and (CACHE_PROBE=1) a tiny
    cached Worker in the namespace against the same Worker as a normal Worker
@@ -98,6 +99,26 @@ def front_get(o):
         time.sleep(int(os.environ.get("SITE_WAIT_STEP", "10")))
 
 
+def probe_wait_cap():
+    # #1932: seconds check 3 waits for the stale-entry probe to answer as expected (PROBE_WAIT overrides, tests).
+    v = os.environ.get("PROBE_WAIT")
+    return int(v) if v else 90
+
+
+def probe_get(url):
+    """Check 3's read of the stale-entry probe (#1932). A fresh account answers 404 with NO x-wfp-error (or no TLS yet,
+    status 0) for a short while after the probe deploys; one read failed up.sh on the first run. Read again until the
+    answer is the expected 404 not-deployed, or the cap ends, and return the last answer for the caller to judge. Any
+    other answer (another status, or a 404 that names another x-wfp-error) is a real wrong answer: returned at once."""
+    t0 = time.time()
+    while True:
+        st, h, b = req(url)
+        propagating = st == 0 or (st == 404 and not h.get("x-wfp-error"))
+        if not propagating or time.time() - t0 >= probe_wait_cap():
+            return st, h, b
+        time.sleep(int(os.environ.get("PROBE_WAIT_STEP", "5")))
+
+
 def title(body):
     m = re.search(r"<title>([^<]*)</title>", body)
     return m.group(1) if m else None
@@ -165,7 +186,7 @@ def main():
             bad.append("2 site %s: front %s, title %r" % (s["site"], st, t))
 
     # 3. The stale entry (always on workers.dev).
-    st, h, b = req("https://wp-probe.%s.workers.dev/" % SUB)
+    st, h, b = probe_get("https://wp-probe.%s.workers.dev/" % SUB)
     out["probe"] = {"status": st, "x_wfp_error": h.get("x-wfp-error")}
     if st != 404 or h.get("x-wfp-error") != "not-deployed":
         bad.append("3 the probe answered %s %s, not 404 not-deployed" % (st, h.get("x-wfp-error")))
