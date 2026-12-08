@@ -11,6 +11,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/profile-pages-test.XXXXXX"); trap 'kill $srv 2
 cat > "$work/stub.py" <<'PY'
 import http.server, os, sys
 BAD = os.environ.get("BAD", "")
+WOO = os.environ.get("WOO", "on")  # on: a product exists; off: no WooCommerce (404 no route); noproduct: active, empty list
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _send(self, code, body=b"ok"):
@@ -24,15 +25,17 @@ class H(http.server.BaseHTTPRequestHandler):
         p = self.path
         open(os.environ["SEEN"], "a").write(p + "\n")
         if "action=rest-nonce" in p: return self._send(200, b"nonce123")
-        if "rest_route=/wc/v3/products" in p: return self._send(200, b'[{"id":42}]')
+        if "rest_route=/wc" in p and WOO == "off": return self._send(404, b'{"code":"rest_no_route"}')
+        if "rest_route=/wc/v3/products" in p and WOO in ("401", "500"): return self._send(int(WOO), b'{"code":"x"}')
+        if "rest_route=/wc/v3/products" in p: return self._send(200, b'[]' if WOO == "noproduct" else b'[{"id":42}]')
         if BAD and BAD in p: return self._send(500, b"boom")
         if "post.php?post=42" in p: return self._send(200, b'<script>var heartbeatSettings = {"nonce":"abc123"};</script><input type="hidden" id="samplepermalinknonce" name="samplepermalinknonce" value="def456" /><script>{"load_variations_nonce":"789abc"}</script>')
         self._send(200)
 srv = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H); srv.serve_forever()
 PY
-run() { # BAD -> exit code ; output in $work/out
-  : > "$work/seen"; BAD="$1" SEEN="$work/seen" python3 "$work/stub.py" "$port" & srv=$!; sleep 0.6
-  PROFILE_PAGES_LOG="$work/log" ./profile-pages.sh "$port" > "$work/out" 2>&1; rc=$?
+run() { # BAD [WOO mode] [WOO_ACTIVE] -> exit code ; output in $work/out
+  : > "$work/seen"; BAD="$1" WOO="${2:-on}" SEEN="$work/seen" python3 "$work/stub.py" "$port" & srv=$!; sleep 0.6
+  WOO_ACTIVE="${3:-}" PROFILE_PAGES_LOG="$work/log" ./profile-pages.sh "$port" > "$work/out" 2>&1; rc=$?
   kill $srv 2>/dev/null; wait $srv 2>/dev/null; return $rc
 }
 port=$((20000 + RANDOM % 20000))
@@ -53,5 +56,28 @@ port=$((20000 + RANDOM % 20000))
 run "post.php?post=42"; rc=$?
 ok "a page that answers 500 stops the build (exit 1)" $([ "$rc" = 1 ] && echo 1 || echo 0)
 ok "and the STOP line names the page" $(grep -q 'STOP: /wp-admin/post.php?post=42&action=edit answered 500' "$work/out" && echo 1 || echo 0)
+# pagefeather#1883: WooCommerce off is the default build. It profiles the pages that exist and does not STOP.
+port=$((20000 + RANDOM % 20000))
+run "" off 0; rc=$?
+ok "WooCommerce off (WOO_ACTIVE=0): exit 0, not a STOP" $([ "$rc" = 0 ] && ! grep -q STOP "$work/out" && echo 1 || echo 0)
+ok "WooCommerce off: no product editor, product list, shop or product REST route is requested" $(! grep -q 'post_type=product\|/shop/\|rest_route=/wc/v3/products/\|post=42' "$work/seen" && echo 1 || echo 0)
+ok "WooCommerce off: the rest is still profiled (dashboard, post list, editor of a post, profile, a post, the REST routes, heartbeat)" $(grep -q '^/wp-admin/edit.php$' "$work/seen" && grep -q 'post.php?post=1&action=edit' "$work/seen" && grep -q '^/wp-admin/profile.php$' "$work/seen" && grep -q 'rest_route=/wp/v2/users/me' "$work/seen" && grep -q 'action=heartbeat' "$work/seen" && echo 1 || echo 0)
+port=$((20000 + RANDOM % 20000))
+run "" off ""; rc=$?
+ok "WooCommerce off with WOO_ACTIVE unset (the default deploy): exit 0" $([ "$rc" = 0 ] && echo 1 || echo 0)
+port=$((20000 + RANDOM % 20000))
+run "" off 1; rc=$?
+ok "WOO_ACTIVE=1 but the product route is not there: STOP (a real setup failure)" $([ "$rc" = 1 ] && grep -q 'STOP: WOO_ACTIVE=1' "$work/out" && echo 1 || echo 0)
+port=$((20000 + RANDOM % 20000))
+run "" noproduct 1; rc=$?
+ok "WOO_ACTIVE=1, WooCommerce answers, no product and none can be made: STOP (no product to open)" $([ "$rc" = 1 ] && grep -q 'STOP: no product to open' "$work/out" && echo 1 || echo 0)
+port=$((20000 + RANDOM % 20000))
+run "" noproduct ""; rc=$?
+ok "WooCommerce active on the site, no product, none can be made: STOP, whatever WOO_ACTIVE says" $([ "$rc" = 1 ] && grep -q 'STOP: no product to open' "$work/out" && echo 1 || echo 0)
+for c in 401 500; do
+  port=$((20000 + RANDOM % 20000))
+  run "" $c ""; rc=$?
+  ok "the product route answers $c: STOP naming the code, not a silent WooCommerce-off" $([ "$rc" = 1 ] && grep -q "STOP: the WooCommerce product route answered $c" "$work/out" && ! grep -q 'shop' "$work/seen" && echo 1 || echo 0)
+done
 ok "opcache.sh runs profile-pages.sh only in the profile pass" $(grep -B1 -A2 'profile-pages.sh "\$P"' opcache.sh | grep -q 'PF_PROFILE_PASS' && echo 1 || echo 0)
 exit $fail
