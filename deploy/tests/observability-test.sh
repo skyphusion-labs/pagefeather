@@ -59,6 +59,8 @@ class H(http.server.BaseHTTPRequestHandler):
         b = json.dumps(obj).encode(); self.send_response(200); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         if self.path == "/_state": return self._send(state)
+        # #1859: obs_settings.py reads the live exports (script GET, deployments, version) around a PATCH; none here.
+        if not self.path.endswith("/settings"): return self._send({"success": True, "result": {"script": {"exports": None}, "deployments": [{"versions": [{"version_id": "v1"}]}], "resources": {"script_runtime": {"exports": None}}}})
         self._send({"success": True, "result": {"observability": state["obs"]}})
     def do_PATCH(self):
         b = self.rfile.read(int(self.headers.get("content-length", 0))).decode()

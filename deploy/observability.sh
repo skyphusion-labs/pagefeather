@@ -49,7 +49,14 @@ obs_wants_redact() { [ "${OBSERVABILITY:-}" = 1 ] || [ "${OBSERVABILITY:-}" = fu
 # environment (obs_settings.py reads them; the token never goes in argv).
 obs_redact() {
   obs_wants_redact || return 0
-  python3 -I "$ROOT/deploy/wfp/obs_settings.py" redact-or-off - "$1" && return 0
-  echo "$1 is DEPLOYED, but the query-string redaction did not read back, so its logs are OFF (obs_settings.py redact-or-off). Deploy again to retry." >&2
+  local rc=0
+  python3 -I "$ROOT/deploy/wfp/obs_settings.py" redact-or-off - "$1" || rc=$?
+  [ "$rc" != 0 ] || return 0
+  # #1859 review: rc 1 is logs read back OFF; anything else (2, or a crash) is NOT known to be off.
+  if [ "$rc" = 1 ]; then
+    echo "$1 is DEPLOYED, but the query-string redaction did not read back, so its logs are OFF (obs_settings.py redact-or-off). Deploy again to retry." >&2
+  else
+    echo "$1 is DEPLOYED with the query-string redaction NOT applied, and its logs could NOT be turned off (obs_settings.py redact-or-off exit $rc): turn its Workers Logs off by hand NOW." >&2
+  fi
   return 1
 }

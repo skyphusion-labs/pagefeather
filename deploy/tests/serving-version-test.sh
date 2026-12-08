@@ -173,6 +173,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 {"id": "dep-old", "created_on": "2026-11-16T20:00:00Z", "source": "wrangler",
                  "strategy": "percentage", "versions": [{"percentage": 100, "version_id": v_old}]},
             ]}})
+        if "/versions/" in path:
+            # #1859: obs_settings.py reads the serving version's exports around its PATCH; this script has none.
+            return self._send(200, {"success": True, "result": {"resources": {"script_runtime": {}}}})
         return self._send(200, {"success": True, "result": {"observability": obs}})
     def do_PATCH(self):
         path = self.path.split("?")[0]
