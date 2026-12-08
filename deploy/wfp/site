@@ -29,19 +29,7 @@ set -euo pipefail
 # python never see it; ps_run (ps-db.sh) puts it into the environment of one pscale call only.
 _PS_SVC_TOKEN=${PLANETSCALE_SERVICE_TOKEN:-}; _PS_SVC_ID=${PLANETSCALE_SERVICE_TOKEN_ID:-}
 unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
-# psi1205 (#1745): the account is derived when it is not given: the token sees exactly one account (deploy/onboard/derive.mjs).
-# ACCOUNT_ID, or CLOUDFLARE_ACCOUNT_ID (the name onboard uses), wins. More than one account stops here and lists them; none
-# or a failed call falls through to need_account's own message. DERIVE_CF_API is a test seam.
-if [ -z "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then ACCOUNT_ID=$CLOUDFLARE_ACCOUNT_ID; fi
-if [ -z "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
-  derive_rc=0
-  derived_account=$(node "$(dirname "$0")/../onboard/derive-cli.mjs" account) || derive_rc=$?
-  case "$derive_rc" in
-    0) ACCOUNT_ID=$derived_account; echo "derived: ACCOUNT_ID=$ACCOUNT_ID (the only account this token sees)" ;;
-    2) exit 2 ;;
-  esac
-fi
-export ACCOUNT_ID
+# #1987: the account (ACCOUNT_ID, CLOUDFLARE_ACCOUNT_ID, or the token's only account) is resolved by need_account in lib.sh, with the PS token out of the derivation child's environment.
 . "$(dirname "$0")/lib.sh"
 # shellcheck source=ps-db.sh
 . "$WFP/ps-db.sh"
