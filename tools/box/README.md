@@ -1,4 +1,4 @@
-# deploy/box: a throwaway Vultr box for a heavy job (#1327)
+# tools/box: a throwaway Vultr box for a heavy job (#1327)
 
 The standing rule (2026-11-22): heavy jobs run on throwaway Vultr boxes, not on the laptop. A heavy job is a `BUILD=1` deploy, a bundle build, a release build, or a heavy suite run. `box.py` makes the box, hands it its creds once, collects its outputs and destroys it. It uses only the Python standard library.
 
@@ -15,11 +15,11 @@ The standing rule (2026-11-22): heavy jobs run on throwaway Vultr boxes, not on 
 export VULTR_API_KEY=...  BOX_R2_ENDPOINT=https://<account>.r2.cloudflarestorage.com  BOX_R2_BUCKET=<bucket>
 export BOX_R2_KEY_ID=...  BOX_R2_SECRET=...      # an R2 S3 key for the results bucket, kept on the laptop
 export BOX_OUTPUTS="result.json run.log"          # files the job writes to /root/out/ (each gets a presigned PUT)
-python3 -I deploy/box/box.py create  <run> job.sh --creds   # BOX_CREDS_FILE=creds.env also checks its values against the user-data
-python3 -I deploy/box/box.py release <run> creds.env        # exit 0 only when the box read them AND the object is 404
-python3 -I deploy/box/box.py status  <run>                  # started / creds-read / done / FAILED
-python3 -I deploy/box/box.py fetch   <run> <out-dir>
-python3 -I deploy/box/box.py destroy <run>                  # exit 0 only when both read back gone
+python3 -I tools/box/box.py create  <run> job.sh --creds   # BOX_CREDS_FILE=creds.env also checks its values against the user-data
+python3 -I tools/box/box.py release <run> creds.env        # exit 0 only when the box read them AND the object is 404
+python3 -I tools/box/box.py status  <run>                  # started / creds-read / done / FAILED
+python3 -I tools/box/box.py fetch   <run> <out-dir>
+python3 -I tools/box/box.py destroy <run>                  # exit 0 only when both read back gone
 ```
 
 - `<run>` is letters, digits and dashes. The box is labelled `pfbox-<run>`. Its ids go to `$BOX_STATE_DIR` (default `~/scratch/box/<run>`, mode 700).
@@ -32,7 +32,7 @@ python3 -I deploy/box/box.py destroy <run>                  # exit 0 only when b
 With `--creds`, the creds are on the box before the job starts. A job that fetches and builds third-party code (plugin zips) must not have them. `--creds-late` splits the job in three and puts the creds between the second and the third:
 
 ```
-python3 -I deploy/box/box.py create <run> <post-creds-job.sh> --creds-late --untrusted <build.sh> [--prep <prep.sh>]
+python3 -I tools/box/box.py create <run> <post-creds-job.sh> --creds-late --untrusted <build.sh> [--prep <prep.sh>]
 ```
 
 1. **Wall.** Root makes the user `pfjob`, closes `/root` and `/var/lib/cloud` to others, REJECTS pfjob's traffic to the metadata address, names pfjob in `/etc/cron.deny` and `/etc/at.deny`, makes a POSITIVE control first (root reaches the metadata address, reads a non-empty user-data and `/root/job.sh`, and a `grep -rIl X-Amz-Signature` sweep finds the signed urls as root; a wall check that passes only because the read failed proves nothing), then checks all three and the same sweep from pfjob's side (curl to the metadata address, read of the user-data, read of `/root`). A check that fails ends the box FAILED before any third-party code runs.
@@ -56,7 +56,7 @@ Limits, stated: the wall is iptables owner-match plus file modes, checked from p
 
 ## Tests
 
-`python3 -I deploy/box/tests/box-test.py` (CI job `ci`) runs with no network. It also runs the mutation phase: 14 one-line removals of the gates above, each in a copy of `deploy/box`, each proved loaded (the edit occurred once, compiles, hash changed) and each must turn the suite red; an unmutated copy must stay green. It needs bash 4+ (the user-data uses `declare -A`). It checks that the SigV4 presigning reproduces AWS's published example, and that a secret in the job script (plain or base64) is refused. Against the fake S3 (`deploy/wfp/tests/fake-s3.py`), it checks that the handoff passes only on a 404 read-back and **fails when the object is left in place**. Against a fake Vultr API, it checks that `destroy` fails when a firewall is still listed.
+`python3 -I tools/box/tests/box-test.py` (CI job `ci`) runs with no network. It also runs the mutation phase: 14 one-line removals of the gates above, each in a copy of `tools/box`, each proved loaded (the edit occurred once, compiles, hash changed) and each must turn the suite red; an unmutated copy must stay green. It needs bash 4+ (the user-data uses `declare -A`). It checks that the SigV4 presigning reproduces AWS's published example, and that a secret in the job script (plain or base64) is refused. Against the fake S3 (`deploy/wfp/tests/fake-s3.py`), it checks that the handoff passes only on a 404 read-back and **fails when the object is left in place**. Against a fake Vultr API, it checks that `destroy` fails when a firewall is still listed.
 
 ## The conformance job on three tiers (#1680, TM-BL1203)
 

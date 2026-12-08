@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests of deploy/box (#1327): the throwaway Vultr box for heavy jobs, its one-shot creds handoff and its teardown.
+"""Tests of tools/box (#1327): the throwaway Vultr box for heavy jobs, its one-shot creds handoff and its teardown.
 No Vultr, no Cloudflare: a fake S3 (deploy/wfp/tests/fake-s3.py) and a fake Vultr API in this file.
-  python3 -I deploy/box/tests/box-test.py
+  python3 -I tools/box/tests/box-test.py
 Cases:
   presign: SigV4 query presigning reproduces botocore's signatures (virtual-host and path style, fixed key and time);
   userdata: a creds value, or its base64, in the user-data is REFUSED; the creds reach the box only by the presigned GET;
@@ -65,7 +65,7 @@ for label, script in (("the plain value", "echo fixture-alpha-zq7\n"),
 
 # 3. handoff against the fake S3.
 T = tempfile.mkdtemp(); TEMPS.append(T); pf = os.path.join(T, "port")
-fs = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "..", "..", "wfp", "tests", "fake-s3.py"), pf])
+fs = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), pf])
 try:
     for _ in range(50):
         if os.path.exists(pf) and open(pf).read().strip(): break
@@ -420,7 +420,7 @@ check("M8: control: with every positive true and every negative true the run rea
 
 # 9. release gate (B1), release interrupted (M3), destroy and the creds object (M3).
 T2 = tempfile.mkdtemp(); TEMPS.append(T2); pf2 = os.path.join(T2, "port")
-fs2 = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "..", "..", "wfp", "tests", "fake-s3.py"), pf2])
+fs2 = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), pf2])
 try:
     for _ in range(50):
         if os.path.exists(pf2) and open(pf2).read().strip(): break
@@ -625,7 +625,7 @@ check("s2_reason mutant: the ok-line drop removed goes RED", _guards(_load(('and
 check("s2_reason mutant: stdout listed before stderr goes RED", _guards(_load(('["  stderr: " + l for l in bad(se)] + ["  stdout: " + l for l in bad(so)]', '["  stdout: " + l for l in bad(so)] + ["  stderr: " + l for l in bad(se)]')))[1], False)
 _r = s2_reason("timeout", "", "")
 check("s2_reason: a timeout names itself", "exit status: timeout" in _r, True)
-# 11. MUTATION: each mutant is one real removal in a COPY of deploy/box. Each is proved LOADED (the edit text occurred once, the file hash
+# 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
 MUTANTS = (
@@ -677,9 +677,9 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     SRC_BOX = os.path.join(HERE, "..")
     def run_copy(name, edit):
         root = tempfile.mkdtemp(); TEMPS.append(root)
-        shutil.copytree(SRC_BOX, root + "/deploy/box", ignore=shutil.ignore_patterns("__pycache__"))
-        os.makedirs(root + "/deploy/wfp/tests"); shutil.copy(os.path.join(HERE, "..", "..", "wfp", "tests", "fake-s3.py"), root + "/deploy/wfp/tests/fake-s3.py")
-        bp = root + "/deploy/box/box.py"; src = open(bp).read(); loaded = None
+        shutil.copytree(SRC_BOX, root + "/tools/box", ignore=shutil.ignore_patterns("__pycache__"))
+        os.makedirs(root + "/deploy/wfp/tests"); shutil.copy(os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), root + "/deploy/wfp/tests/fake-s3.py")
+        bp = root + "/tools/box/box.py"; src = open(bp).read(); loaded = None
         if edit:
             a, b = edit
             if src.count(a) != 1: return name, "NOT LOADED (edit text occurs %d times)" % src.count(a), None
@@ -687,9 +687,9 @@ if not os.environ.get("BOX_NO_MUTANTS"):
             try: compile(new, bp, "exec")
             except SyntaxError as e_: return name, "NOT LOADED (the mutant does not compile: %s)" % e_, None
             open(bp, "w").write(new)
-            loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], bp == root + "/deploy/box/box.py" and a not in new)
+            loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], bp == root + "/tools/box/box.py" and a not in new)
         _t0 = time.time()
-        rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/deploy/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), limit=900)
+        rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/tools/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), limit=900)
         if rc_ == "timeout": red, fails_ = True, ["timeout"]
         else: red = rc_ != 0; fails_ = [l for l in out_.splitlines() if l.startswith("FAIL")]
         return name, ("RED" if red else "GREEN"), (loaded, fails_[:2], int(time.time() - _t0))

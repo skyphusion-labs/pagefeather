@@ -21,7 +21,7 @@ check "control: -H x-spike-token with a variable is found" "$(scan "$T/a.sh" | w
 check "control: -H x-admin-password with a variable is found" "$(scan "$T/b.sh" | wc -l | tr -d ' ')" "1"
 check "control: the -K form is not flagged" "$(scan "$T/c.sh" | wc -l | tr -d ' ')" "0"
 
-FILES=(); while IFS= read -r f; do FILES+=("$f"); done < <(git ls-files 'deploy/*.sh' 'deploy/**/*.sh' 'tests/*.sh' 'tests/**/*.sh' | grep -v '^deploy/tests/curl-argv-test\.sh$' | sort -u)
+FILES=(); while IFS= read -r f; do FILES+=("$f"); done < <(git ls-files 'deploy/*.sh' 'deploy/**/*.sh' 'tools/*.sh' 'tools/**/*.sh' 'tests/*.sh' 'tests/**/*.sh' | grep -v '^deploy/tests/curl-argv-test\.sh$' | sort -u)
 check "the scan read a real population of scripts" "$([ "${#FILES[@]}" -gt 15 ] && echo yes || echo no)" "yes"
 check "no -H carries the spike token or admin password in a deploy or test script" "$(scan "${FILES[@]}" | wc -l | tr -d ' ')" "0"
 scan "${FILES[@]}" | sed 's/^/        /'

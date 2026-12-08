@@ -108,7 +108,7 @@ jobs:
           # pc1202 S2-ONE: the row of a plugin whose deploy failed and rolled back (cause from the site's own Worker log; fake API, no live call).
           python3 -I tests/plugins/pc_deploy_row_test.py
   ci-box:
-    # deploy/box throwaway box tool (#1327), alone: about 21 min. The step has its own 100 min timeout.
+    # tools/box throwaway box tool (#1327), alone: about 21 min. The step has its own 100 min timeout.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -146,12 +146,12 @@ jobs:
       - name: b-dosql Worker dependencies, as locked (for the arena test)
         working-directory: runtime
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: deploy/box throwaway box tool (issue #1327)
+      - name: tools/box throwaway box tool (issue #1327)
         timeout-minutes: 100  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
         # No credential in the user-data (refused, plain or base64; BOX_PUBLIC_KEYS exempts only named identifiers); the
         # one-shot creds pass only on a 404 read-back and FAIL when the object is left in place; no IPv6 address (read back);
         # HOME set for the job; teardown reads back; the SigV4 presigning matches botocore's (#1327, #1405).
-        run: python3 -I deploy/box/tests/box-test.py
+        run: python3 -I tools/box/tests/box-test.py
   ci-rest-a:
     # Every step before the box step except the doctor and plugin steps: about 12 min.
     runs-on: ubuntu-latest
