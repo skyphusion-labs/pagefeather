@@ -35,6 +35,7 @@ function decodeOnce(s) {
 // a NUL ends the name, a backslash is a separator, empty and dot segments go, trailing dots and spaces go.
 // Lower case, so a case variant reads as the script it imitates.
 function segmentsOf(decoded) {
+	decoded = decoded.replace(/[\t\n\r]/g, ''); // the URL parser removes exactly these three, in the handler's second parse
 	const nul = decoded.indexOf('\0');
 	const parts = [];
 	for (const seg of (nul < 0 ? decoded : decoded.slice(0, nul)).replace(/\\/g, '/').split('/')) {
@@ -67,6 +68,7 @@ function joinPathsLike(p) {
 
 export function handlerReads(str) {
 	const out = [];
+	out.complete = false; // true only when every step of the handler's reading was made; a reading that stops short is not "names nothing"
 	let n;
 	try {
 		const s = String(str).split('#')[0];
@@ -83,8 +85,22 @@ export function handlerReads(str) {
 	let t;
 	try { t = new URL(joinPathsLike(r), n.toString()); } catch { return out; }
 	out.push(t.pathname);
-	try { out.push(decodeURIComponent(t.pathname)); } catch { /* the handler throws here: nothing runs */ }
+	try { out.push(decodeURIComponent(t.pathname)); } catch { return out; }
+	out.complete = true;
 	return out;
+}
+
+// Every reading of a path string: the string as a relative URL (a request line), and the exact absolute string index.js hands
+// the handler (handoffUrl): a leading "//" is a host to the first and a path to the second, and each parse treats a tab, LF
+// or CR in it differently. complete is false when either reading stops short.
+const READ_ORIGIN = 'https://shop.example.com';
+export function allReads(path) {
+	const reads = handlerReads(path);
+	let other;
+	try { other = handlerReads(handoffUrl(READ_ORIGIN, String(path), '')); } catch { other = Object.assign([], { complete: false }); }
+	const all = [...reads, ...other];
+	all.complete = reads.complete && other.complete;
+	return all;
 }
 
 const isAdminName = (s) => s === 'wp-login.php' || s === 'wp-admin';
@@ -108,7 +124,9 @@ function namesScript(path, isName) {
 }
 
 function namesScriptAny(path, isName) {
-	return namesScript(path, isName) || handlerReads(path).some((r) => namesScript(r, isName));
+	if (namesScript(path, isName)) return true;
+	const reads = allReads(path);
+	return !reads.complete || reads.some((r) => namesScript(r, isName)); // a reading that stops short is refused, never read as naming nothing
 }
 
 export function namesAdminScript(path) {
@@ -152,12 +170,26 @@ function refuse(status, text) {
 	return new Response(text, { status, headers: { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' } });
 }
 
+// A tab, LF or CR in any decoding of a path. The URL parser the handler runs removes exactly these three, so a name can be
+// spelled around them; no WordPress path holds one.
+function holdsLineChar(path) {
+	let raw = String(path);
+	for (let i = 0; i <= MAX_DECODES; i++) {
+		if (/[\t\n\r]/.test(raw)) return true;
+		const next = decodeOnce(raw);
+		if (next === raw) return false;
+		raw = next;
+	}
+	return true;
+}
+
 // Layer 1 alone (the PHP choke point calls this too): a Response when the path names an admin script in any
 // spelling but the canonical one, else null.
 export function adminPathRefusal(reqUrl) {
 	const paths = pathsOf(reqUrl);
 	if (paths === null) return null; // not a URL: the platform never hands one over
 	for (const p of paths) {
+		if (holdsLineChar(p)) return refuse(400, 'Bad Request'); // every path, admin or not
 		if (namesAdminScript(p) && !isCanonicalAdminPath(p)) return refuse(400, 'Bad Request');
 	}
 	return null;

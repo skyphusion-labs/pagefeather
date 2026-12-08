@@ -4,9 +4,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ADMIN_BYPASS_PATHS, adminGate, adminGateOn, adminPathRefusal, handlerReads, handoffUrl, isCanonicalAdminPath, namesAdminScript, xmlrpcOff } from '../access-gate.mjs';
+import { ADMIN_BYPASS_PATHS, adminGate, allReads, adminGateOn, adminPathRefusal, handlerReads, handoffUrl, isCanonicalAdminPath, namesAdminScript, xmlrpcOff } from '../access-gate.mjs';
 import { createCertCache } from '../wp-cli-access.mjs';
-import { REFUSED, NOT_ADMIN_OR_CANONICAL } from './access-gate-paths.mjs';
+import { REFUSED, NOT_ADMIN_OR_CANONICAL, UNREADABLE, LINE_CHARS } from './access-gate-paths.mjs';
 
 const HOST = 'https://shop.example.com';
 const AUD = 'a'.repeat(32);
@@ -263,6 +263,38 @@ test('XML-RPC off refuses every spelling the handler reads as xmlrpc.php; on, no
 		assert.equal(xmlrpcOff(HOST + spelled, { XMLRPC: 'on' }), false, 'on: ' + spelled);
 	}
 	for (const spelled of ['/', '/xmlrpc-docs/', '/index.php', '/shop/xmlrpc.php-notes/', '/wp-json/wp/v2/posts', '/wp-login.php']) assert.equal(xmlrpcOff(HOST + spelled, {}), false, spelled);
+});
+
+// ---- a reading that stops short, and a tab, LF or CR ----
+
+test('a path the handler cannot be read through to the end is refused 400, never read as naming nothing', async () => {
+	for (const spelled of UNREADABLE) {
+		assert.equal(handlerReads(spelled).complete, false, spelled);
+		assert.equal(adminPathRefusal(HOST + spelled).status, 400, spelled);
+		assert.equal((await adminGate(req(spelled), {}, deps())).status, 400, spelled + ' (gate off)');
+		assert.equal(xmlrpcOff(HOST + spelled, {}), true, spelled + ' (xmlrpc off reads it the same way)');
+	}
+	for (const spelled of NOT_ADMIN_OR_CANONICAL) assert.equal(handlerReads(spelled).complete, true, spelled);
+});
+
+test('a tab, LF or CR in any decoding of any path is refused 400, admin or not, gate on or off', async () => {
+	for (const spelled of LINE_CHARS) {
+		assert.equal(adminPathRefusal(HOST + spelled).status, 400, spelled);
+		assert.equal((await adminGate(req(spelled), {}, deps())).status, 400, spelled);
+		assert.equal((await adminGate(req(spelled), ENV, deps())).status, 400, spelled);
+	}
+	assert.equal(adminPathRefusal(HOST + '/shop/?x=%09'), null, 'the query string is not part of the decision');
+});
+
+test('the gate reads the exact absolute string the hand-off builds, as well as the relative one', () => {
+	// the relative reading stops short on a leading // with a tab in the host; the absolute one reads the admin name
+	assert.equal(handlerReads('//%09wp-login.php').complete, false);
+	const abs = handlerReads(handoffUrl('https://shop.example.com', '//%09wp-login.php', ''));
+	assert.equal(abs.complete, true);
+	assert.equal(abs.at(-1), '/wp-login.php');
+	assert.equal(namesAdminScript('//%09wp-login.php'), true);
+	assert.ok(allReads('//%09wp-login.php').includes('/wp-login.php'), 'the absolute reading is among the readings the gate judges');
+	assert.equal(allReads('//%09wp-login.php').complete, false, 'and the relative one stopping short is kept too');
 });
 
 // ---- the unknown key id refetches once, capped ----
