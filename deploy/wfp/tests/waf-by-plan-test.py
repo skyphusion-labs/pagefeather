@@ -16,6 +16,7 @@ terraform on a clean state with no refresh. No account, no secrets.
 Mutants (see the PR): Free applies the managed ruleset; Free keeps both rate-limit rules; Free drops the xmlrpc block; an unknown plan read as pro.
 Under CI a missing terraform is a failure; locally section 3 is a loud SKIP.
 """
+import atexit
 import http.server
 import json
 import os
@@ -121,6 +122,7 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 API = "http://127.0.0.1:%d" % srv.server_address[1]
 T = tempfile.mkdtemp(prefix="waf-by-plan-test.")
+atexit.register(shutil.rmtree, T, True)  # the terraform plugin cache is ~200 MB: removed on every exit, a Python error included (#1977 B1)
 PROBE = '. "$0"; saas_zone_check; rc=$?; echo "rc=$rc plan=${TF_VAR_saas_zone_plan-UNSET}"'
 
 

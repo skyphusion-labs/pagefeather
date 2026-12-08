@@ -13,9 +13,10 @@ The read is GET /zones/<id>/custom_hostnames?per_page=1. FROM DOCS, LIVE CHECK P
    other request, ZERO terraform calls, "Nothing was changed".
 3. Real terraform: a SaaS zone plans cloudflare_custom_hostname_fallback_origin.saas[0] (origin = the fallback, Free and Pro); no
    SaaS zone plans none; the origin waits for the fallback record.
-Mutants (see the PR): the check removed from saas_zone_check; "off" read as on; an auth refusal read as on; the origin resource removed.
+Mutants (see the PR): a bare 403 no longer read as auth; the check removed from saas_zone_check; "off" read as on; an auth refusal read as on; the origin resource removed.
 Under CI a missing terraform is a failure; locally section 3 is a loud SKIP.
 """
+import atexit
 import http.server
 import json
 import os
@@ -75,7 +76,7 @@ rc, out, err = sc(400, OFF)
 ok("SaaS off (a 4xx naming Cloudflare for SaaS; FROM DOCS, LIVE CHECK PENDING): exit 2, names the setting, the dashboard path, cost and both links",
    rc == 2 and all(x in err for x in ("Cloudflare for SaaS is not enabled", "Custom Hostnames, Enable", "payment details", "100 custom hostnames", "$0.10",
                                       "cloudflare-for-saas/plans/", "cloudflare-for-saas/start/enable/", "Nothing was changed")) and out == "", (rc, err))
-for label, code, body in [("HTTP 403", 403, AUTH), ("HTTP 401", 401, b"{}"), ("HTTP 200 carrying code 10000", 200, AUTH), ("HTTP 400 code 10000", 400, AUTH)]:
+for label, code, body in [("HTTP 403", 403, AUTH), ("HTTP 401", 401, b"{}"), ("a bare HTTP 403, no code 10000 (N2)", 403, b"{}"), ("HTTP 403 with an unrelated error code", 403, j({"success": False, "errors": [{"code": 9109, "message": "Forbidden"}]})), ("HTTP 200 carrying code 10000", 200, AUTH), ("HTTP 400 code 10000", 400, AUTH)]:
     rc, out, err = sc(code, body)
     ok("auth refused (%s): exit 2 naming SSL and Certificates Read, NOT read as off" % label,
        rc == 2 and "SSL and Certificates Read" in err and "not enabled" not in err and out == "", (rc, err))
@@ -113,6 +114,7 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 API = "http://127.0.0.1:%d" % srv.server_address[1]
 T = tempfile.mkdtemp(prefix="saas-cf-test.")
+atexit.register(shutil.rmtree, T, True)  # the terraform plugin cache is ~200 MB: removed on every exit, a Python error included (#1977 B1)
 bindir = os.path.join(T, "bin")
 os.makedirs(bindir)
 calls = os.path.join(T, "tf.log")
@@ -160,6 +162,8 @@ for label, ch, want in [("SaaS off", (400, OFF), "Custom Hostnames, Enable"), ("
        rc == 2 and rq == ["GET /zones/" + Z, CH] and tf == [] and "Nothing was changed" in out and want in out and "Traceback" not in out, (rc, rq, tf, out))
 rc, out, rq, tf = run_up((403, AUTH))
 ok("auth refused is not worded as off", "not enabled" not in out, out)
+rc, out, rq, tf = run_up((403, b"{}"))
+ok("a bare 403 (no code): up.sh exit 2 naming SSL and Certificates Read, ZERO terraform calls (N2)", rc == 2 and "SSL and Certificates Read" in out and tf == [] and rq == ["GET /zones/" + Z, CH], (rc, rq, tf, out))
 
 # ---- 3. real terraform
 print("== 3. terraform plans the zone fallback origin")
