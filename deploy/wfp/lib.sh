@@ -2001,9 +2001,9 @@ shared_destroy() {
   lg=$(mktemp "${TMPDIR:-/tmp}/wfp-destroy.XXXXXX") || return 1
   while :; do
     n=$((n + 1)); rc=0
-    tfr shared destroy -input=false -auto-approve -var "namespace=$NAMESPACE" "$@" > "$lg" 2>&1 || rc=$?
+    tfr shared destroy -input=false -no-color -auto-approve -var "namespace=$NAMESPACE" "$@" > "$lg" 2>&1 || rc=$?
     if [ "$rc" = 0 ]; then rm -f "$lg"; return 0; fi
-    if grep -Eqi '1039.*fallback origin' "$lg"; then
+    if python3 -I "$WFP/shared_plan.py" fallback-1039 < "$lg"; then
       # the bound is checked BEFORE sleeping and calling again, so the run overruns it by at most one terraform destroy
       if [ $((SECONDS - t0 + poll)) -gt "$cap" ]; then
         cat "$lg" >&2; rm -f "$lg"
