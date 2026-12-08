@@ -34,16 +34,21 @@ ps_run() {
 }
 # ps_api <path>: sets PS_CODE (200, 404 or 000) and PS_BODY (never printed). No command substitution: the globals must survive.
 # Measured (pscale 0.360.0, 2026-12-08, lead login): an existing database is exit 0 and a JSON object; a missing one is exit 2,
-# stderr "Error: HTTP 404 Not Found", stdout {"code":"not_found",...}. 404 needs exit 2 AND one of those two; any other failure is 000.
+# stderr "Error: HTTP 404 Not Found", stdout {"code":"not_found",...}. 404 needs exit 2 AND the stdout code not_found (stderr is not read); any other failure is 000.
 ps_api() {
   local out rc=0
   PS_BODY=""; PS_CODE=000
-  out=$(ps_run api "$1" 2>&1) || rc=$?
-  if [ "$rc" = 0 ] && printf '%s' "$out" | python3 -I -c 'import json, sys
+  out=$(ps_run api "$1" 2>/dev/null) || rc=$?
+  case "$rc" in
+    0) printf '%s' "$out" | python3 -I -c 'import json, sys
 try: d = json.load(sys.stdin)
 except ValueError: sys.exit(1)
-sys.exit(0 if isinstance(d, dict) else 1)'; then PS_BODY=$out; PS_CODE=200; return 0; fi
-  if [ "$rc" = 2 ] && printf '%s' "$out" | grep -qE '"code" *: *"not_found"|Error: HTTP 404 Not Found'; then PS_CODE=404; fi
+sys.exit(0 if isinstance(d, dict) else 1)' && { PS_BODY=$out; PS_CODE=200; } ;;
+    2) printf '%s' "$out" | python3 -I -c 'import json, sys
+try: d = json.load(sys.stdin)
+except ValueError: sys.exit(1)
+sys.exit(0 if isinstance(d, dict) and d.get("code") == "not_found" else 1)' && PS_CODE=404 ;;
+  esac
   return 0
 }
 # ps_login_listed <org> <db> <user>: 0 when the user is a LIVE password of the database (deleted_at null, not expired), 1 when it
@@ -118,9 +123,17 @@ ps_remove_database() {
     0) ;;
     3)
       rm -f "$rf"
-      db=""; if info=$(ps_cfg_read "${REC_HD_ID:-}" 2>/dev/null) && [ -n "$info" ]; then db=$(printf '%s' "$info" | awk '{print $2}'); ps_name_ok "$db" || db=""; fi
+      db=""; host=""
+      if info=$(ps_cfg_read "${REC_HD_ID:-}" 2>/dev/null) && [ -n "$info" ]; then
+        host=$(printf '%s' "$info" | awk '{print $1}'); db=$(printf '%s' "$info" | awk '{print $2}'); ps_name_ok "$db" || db=""
+      fi
       echo "site $s: no PlanetScale record (the site was made before #1749, or on a database you brought)" >&2
-      ps_billing_warning "$s" "$db" -; return 0 ;;
+      case "$host" in
+        *"$PS_HOST_SUFFIX") [ -n "$db" ] && ps_billing_warning "$s" "$db" - || echo "site $s: its PlanetScale database was NOT deleted and keeps billing until you delete it (pscale database delete <database> --org <your organization>)" >&2 ;;
+        "") echo "site $s: its Hyperdrive config could not be read, so nothing is known about its database; it was NOT deleted. If it is on PlanetScale it keeps billing until you delete it." >&2 ;;
+        *) echo "site $s: its database is not on PlanetScale (host not *$PS_HOST_SUFFIX); nothing was deleted, and nothing here bills on PlanetScale." >&2 ;;
+      esac
+      return 0 ;;
     *) rm -f "$rf"; echo "site $s: the PlanetScale record cannot be read; stopping before anything else is removed" >&2; return 1 ;;
   esac
   info=$(python3 -I -c 'import json, re, sys
@@ -147,7 +160,8 @@ print(d["org"], d["database"], d.get("made_by") if isinstance(d.get("made_by"), 
     [ -n "$id" ] && [ "$id" != "$REC_HD_ID" ] || continue
     other=$(ps_cfg_read "$id") || { echo "site $s: Hyperdrive config $id cannot be read, so shared use of the database cannot be ruled out; stopping" >&2; return 1; }
     read -r h2 d2 u2 <<< "$other"
-    if [ "${h2:-}" = "$host" ] && [ "${d2:-}" = "$db" ]; then
+    # the same database answers on aws.connect.psdb.cloud and on every regional host: any psdb host with this database name counts
+    if [ "${d2:-}" = "$db" ] && case "${h2:-}" in *"$PS_HOST_SUFFIX") true ;; *) false ;; esac; then
       echo "site $s: REFUSED, the database $db is also used by Hyperdrive config $id; it is kept" >&2
       ps_billing_warning "$s" "$db" "$org"; return 0
     fi

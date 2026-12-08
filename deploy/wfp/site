@@ -25,6 +25,10 @@
 # workspace gone. Neither reads or writes another site's resources:
 # isolation.sh proves it live with snapshots of the other sites.
 set -euo pipefail
+# #1749 (TM-FR1208-ERNST 7): the PlanetScale service token leaves the environment at once, before the first child (the account derivation runs node), so terraform, wrangler, node and
+# python never see it; ps_run (ps-db.sh) puts it into the environment of one pscale call only.
+_PS_SVC_TOKEN=${PLANETSCALE_SERVICE_TOKEN:-}; _PS_SVC_ID=${PLANETSCALE_SERVICE_TOKEN_ID:-}
+unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
 # psi1205 (#1745): the account is derived when it is not given: the token sees exactly one account (deploy/onboard/derive.mjs).
 # ACCOUNT_ID, or CLOUDFLARE_ACCOUNT_ID (the name onboard uses), wins. More than one account stops here and lists them; none
 # or a failed call falls through to need_account's own message. DERIVE_CF_API is a test seam.
@@ -39,10 +43,6 @@ if [ -z "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
 fi
 export ACCOUNT_ID
 . "$(dirname "$0")/lib.sh"
-# #1749 (TM-FR1208-ERNST 7): the PlanetScale service token leaves the environment at once, so terraform, wrangler, node and
-# python never see it; ps_run (ps-db.sh) puts it into the environment of one pscale call only.
-_PS_SVC_TOKEN=${PLANETSCALE_SERVICE_TOKEN:-}; _PS_SVC_ID=${PLANETSCALE_SERVICE_TOKEN_ID:-}
-unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
 # shellcheck source=ps-db.sh
 . "$WFP/ps-db.sh"
 need_account

@@ -80,7 +80,7 @@ case "$1" in
     path=$2
     # measured contract (pscale 0.360.0): exists = exit 0 + JSON object; missing = exit 2, stderr "Error: HTTP 404 Not Found",
     # stdout {"code":"not_found","message":"Not Found"}; the password list is paged and each item carries plain_text.
-    missing() { if [ -n "${PS_API_ODD:-}" ]; then echo "404 not found (odd)" >&2; exit 1; fi; echo '{"code":"not_found","message":"Not Found"}'; echo "Error: HTTP 404 Not Found" >&2; exit 2; }
+    missing() { if [ -n "${PS_API_ODD:-}" ]; then echo "404 not found (odd)" >&2; exit 1; fi; if [ -n "${PS_API_STDERR_ONLY:-}" ]; then echo "Error: HTTP 404 Not Found" >&2; exit 2; fi; echo '{"code":"not_found","message":"Not Found"}'; echo "Error: HTTP 404 Not Found" >&2; exit 2; }
     if [[ "$path" =~ ^organizations/([a-z0-9_-]+)/databases/([a-z0-9_-]+)/branches/main/passwords(\?page=([0-9]+))?$ ]]; then
       k="${BASH_REMATCH[1]}__${BASH_REMATCH[2]}"; pg=${BASH_REMATCH[4]:-1}; per=${PS_PW_PER_PAGE:-100}
       [ -e "$P/db/$k" ] || missing
@@ -142,6 +142,7 @@ export GONE_WAIT_S=1 GONE_POLL_S=1 PS_GONE_TRIES=2 PS_GONE_POLL_S=1
 export PLANETSCALE_SERVICE_TOKEN=svc-token-value PLANETSCALE_SERVICE_TOKEN_ID=svc-id
 unset CLOUDFLARE_ACCOUNT_ID WFP_STATE DELETE_DATABASE WFP_NO_DB_DELETE WFP_CONFIRM_TTY
 fails=0
+check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
 # runcase <label> <site> <want rc> <deleted yes|no> <must match> <must NOT match> <env assignments...>
 runcase() {
   local label=$1 s=$2 wantrc=$3 wantdel=$4 yes=$5 no=$6 rc out del full; shift 6
@@ -160,7 +161,6 @@ GOOD='{"x":1}'
 # psa: the happy path, and the order and the token
 addsite psa 1 "$HD" dba u1; addrec psa org1 dba; adddb org1 dba u1 u2
 runcase "psa deleted by DELETE_DATABASE=name" psa 0 yes "is gone (read back HTTP 404 after HTTP 200 before)" "" DELETE_DATABASE=dba
-check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
 check "  the delete call is exactly: database delete --org org1 --force -- dba" "$(cat "$T/psd/delete.log")" "DELETE org1 dba"
 check "  order: down (stop before the Hyperdrive config), then the delete, then the full down" "$(grep -c '^down psa stop=1' "$STUB_LOG")$(grep -c '^down psa stop=0' "$STUB_LOG")" "11"
 check "  the service token reached pscale" "$(grep -c 'tok=SET' "$T/psd/calls.log")" "$(wc -l < "$T/psd/calls.log" | tr -d ' ')"
@@ -208,6 +208,28 @@ runcase "psh4 the login password is expired: kept" psh4 0 no "not a live passwor
 # psg2: a failure that only looks like a 404 (exit 1) is not a 404: could not check, no delete
 addsite psg2 24 "$HD" dbg2 u1; addrec psg2 org1 dbg2
 runcase "psg2 pscale fails with exit 1 and 404 words: not read as 404, could not check" psg2 1 no "could not check the PlanetScale database before the delete (HTTP 000" "" DELETE_DATABASE=dbg2 PS_API_ODD=1
+# psc2: the same database answers on another psdb host (aws.connect.psdb.cloud): still shared, REFUSED
+addsite psc2 25 "$HD" dbc2 u1; addrec psc2 org1 dbc2; adddb org1 dbc2 u1
+addsite psc2x 26 "aws.connect.psdb.cloud" dbc2 u9
+runcase "psc2 a second config on aws.connect.psdb.cloud with the same database: REFUSED, kept" psc2 0 no "is also used by Hyperdrive config" "" DELETE_DATABASE=dbc2
+# psg3: a 404 read only from stderr (stdout has no not_found code) is not a 404
+addsite psg3 27 "$HD" dbg3 u1; addrec psg3 org1 dbg3
+runcase "psg3 exit 2 with the 404 words on stderr only: not read as 404, could not check" psg3 1 no "(HTTP 000" "" DELETE_DATABASE=dbg3 PS_API_STDERR_ONLY=1
+# pso: no record and a Hyperdrive host that is not PlanetScale: no pscale delete command
+addsite pso 28 "db.example.com" dbo u1
+runcase "pso no record, config host not PlanetScale: the warning prints no pscale delete command" pso 0 no "not on PlanetScale" "pscale database delete" DELETE_DATABASE=dbo
+# psq: the node call of site (account derivation) never sees the service token
+mkdir -p "$T/nodebin"
+cat > "$T/nodebin/node" <<'SH'
+#!/bin/sh
+echo "node tokenenv=$(env | grep -c '^PLANETSCALE_SERVICE_TOKEN')" >> "$T/node.log"
+echo test-account
+SH
+chmod +x "$T/nodebin/node"
+addsite psq 29 "$HD" dbq u1; addrec psq org1 dbq; adddb org1 dbq u1
+rm -f "$T/node.log"
+out=$(env -u ACCOUNT_ID PATH="$T/nodebin:$PATH" DELETE_DATABASE=dbq "$SITE" remove psq </dev/null 2>&1); rc=$?
+check "psq the account-derivation node call ran and saw no PlanetScale service token" "$(cat "$T/node.log" 2>/dev/null | tr '\n' ' ')" "node tokenenv=0 "
 # psi: the exit 42 path
 addsite psi 12 "$HD" dbi u1; addrec psi org1 dbi; adddb org1 dbi u1
 runcase "psi WFP_NO_DB_DELETE=1 (the add refused the user): never deletes" psi 0 no "no database is deleted on this path" "" WFP_NO_DB_DELETE=1 DELETE_DATABASE=dbi
