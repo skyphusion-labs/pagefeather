@@ -608,6 +608,21 @@ check("s2_reason: the failing line in stderr survives 300 ok lines that contain 
 check("s2_reason: the old filter (stdout first, cut at 12000) lost it, so the test can go red", "the-real-reason" in "\n".join(l[:300] for l in (_so + _se).splitlines() if "FAIL" in l)[:12000], False)
 _r = s2_reason(1, "  ok   fine\n", "")
 check("s2_reason: an exit 1 with no failing line still prints the status and the tails", ("exit status: 1" in _r, "stdout tail:   ok   fine" in _r), (True, True))
+# #1860: the filter has two guards, each with a mutant that must turn this section red: (a) `ok` lines are dropped from the problem lines, (b) stderr is listed first.
+_src = open(os.path.join(HERE, "box-test.py")).read()
+_h = _src[_src.index("def s2_reason"):_src.index('if not os.environ.get("BOX_NO_MUTANTS"):\n    s2t')]
+def _load(edit=None):
+    t = _h
+    if edit:
+        check("s2_reason mutant: the edit text occurs once (it LOADED)", t.count(edit[0]), 1); t = t.replace(edit[0], edit[1])
+    ns = {"os": os}; exec(t, ns); return ns["s2_reason"]
+_so2 = "".join("  ok   mutant M%d goes RED (FAIL some check: want 1 got 0)\n" % i for i in range(300)) + "".join("  note %d (FAIL carried on stdout)\n" % i for i in range(300))
+def _guards(fn):
+    r = fn(1, _so2, _se, cap=3000)
+    return (not any(l.startswith(("  stdout:   ok", "  stderr:   ok")) for l in r.splitlines()), "the-real-reason" in r)
+check("s2_reason: no `ok` line is a problem line, and the real reason survives a small cap", _guards(s2_reason), (True, True))
+check("s2_reason mutant: the ok-line drop removed goes RED", _guards(_load(('and not l.lstrip().startswith("ok ")', "")))[0], False)
+check("s2_reason mutant: stdout listed before stderr goes RED", _guards(_load(('["  stderr: " + l for l in bad(se)] + ["  stdout: " + l for l in bad(so)]', '["  stdout: " + l for l in bad(so)] + ["  stderr: " + l for l in bad(se)]')))[1], False)
 _r = s2_reason("timeout", "", "")
 check("s2_reason: a timeout names itself", "exit status: timeout" in _r, True)
 # 11. MUTATION: each mutant is one real removal in a COPY of deploy/box. Each is proved LOADED (the edit text occurred once, the file hash
