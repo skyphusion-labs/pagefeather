@@ -60,8 +60,11 @@ case "$path" in
     [ -n "${FAKE_PERMA:-}" ] && body='[{"id":7,"permalink":"https://shop.example'"$FAKE_PERMA"'"}]' ;;
   /_ocversions)
     case "$FAKE_SCN" in
-      notable|notable_hdr) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false}' ;;
-      tableincomplete) body='{"ok":true,"table":true,"triggers":["a"],"versions":{"posts":1},"complete":false}' ;;
+      notable|notable_hdr) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false,"objectCacheVersions":"on"}' ;;
+      notable_off) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false,"objectCacheVersions":"off"}' ;;
+      notable_unk) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false}' ;;
+      notable_badflag) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false,"objectCacheVersions":"maybe"}' ;;
+      tableincomplete) body='{"ok":true,"table":true,"triggers":["a"],"versions":{"posts":1},"complete":false,"objectCacheVersions":"on"}' ;;
       badjson) body='<html>not json' ;;
       *) body='{"ok":true,"table":true,"triggers":["a","b","c"],"versions":{"posts":1},"complete":true}' ;;
     esac ;;
@@ -90,6 +93,7 @@ cache-control: private, no-store"
 esac
 [ -n "$hf" ] && printf 'HTTP/2 %s\r\n%s\r\n\r\n' "$code" "$(printf '%s' "$hdrs" | sed 's/$/\r/')" > "$hf"
 [ -n "$of" ] && printf '%s' "$body" > "$of"
+[ "$FAKE_SCN" = ocv403 ] && [ "$path" = /_ocversions ] && code=403
 # Plain permalinks (FAKE_PLAIN=1): /shop/ is a correct 404, the archive and the product answer. Pretty permalinks: the query paths are 404.
 if [ -n "${FAKE_PLAIN:-}" ]; then [ "$path" = /shop/ ] && code=404; else
   case "$path" in "/?post_type=product"|"/?product="*) code=404 ;; esac
@@ -172,6 +176,24 @@ check "notable with OBJECT_CACHE_VERSIONS=0: not red" "$rc" 0
 run notable_hdr; rules notable_hdr
 check "notable_hdr: exit 0 (the fail-safe)" "$rc" 0
 check "notable_hdr: a WARN says options stay per request" "$(has x 'WARN  /_ocversions' "$T/out.notable_hdr")" yes
+
+# pagefeather#1840: with OBJECT_CACHE_VERSIONS unset the doctor reads the site's own setting (objectCacheVersions in the
+# /_ocversions answer) and has no default. An operator value still wins. A setting it cannot read is "could not check", never a pass.
+run notable_off; rules notable_off
+check "notable_off: the site says versions off, OBJECT_CACHE_VERSIONS unset: passed (PlanetScale site)" "$rc/$(has x 'site check: passed' "$T/out.notable_off")/$(has x 'the site has OBJECT_CACHE_VERSIONS off' "$T/out.notable_off")" 0/yes/yes
+run notable_off OBJECT_CACHE_VERSIONS=1; rules notable_off
+check "notable_off with OBJECT_CACHE_VERSIONS=1: the operator value wins, red" "$rc" 1
+run notable; rules notable
+check "notable (site says on), unset: red and names the site's setting" "$rc/$(has x 'the site has OBJECT_CACHE_VERSIONS on' "$T/out.notable")" 1/yes
+run notable_unk; rules notable_unk
+check "notable_unk (no setting in the answer), unset: red, could not check, never passed" "$rc/$(has x 'could not check' "$T/out.notable_unk")/$(has x 'site check: passed' "$T/out.notable_unk")" 1/yes/no
+run notable_badflag; rules notable_badflag
+check "notable_badflag (a value that is neither on nor off), unset: red, could not check" "$rc/$(has x 'could not check' "$T/out.notable_badflag")/$(has x 'site check: passed' "$T/out.notable_badflag")" 1/yes/no
+run notable_unk OBJECT_CACHE_VERSIONS=0; rules notable_unk
+check "notable_unk with OBJECT_CACHE_VERSIONS=0: the operator value wins, passed" "$rc" 0
+run ocv403; rules ocv403
+check "ocv403 (the setting cannot be read), unset: red, could not check, never passed" "$rc/$(has x 'could not check' "$T/out.ocv403")/$(has x 'site check: passed' "$T/out.ocv403")" 1/yes/no
+run badjson; check "badjson: says could not check" "$(has x 'could not check' "$T/out.badjson")" yes
 
 run tableincomplete; rules tableincomplete
 check "tableincomplete: red" "$rc" 1

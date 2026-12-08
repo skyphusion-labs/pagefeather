@@ -9,7 +9,10 @@
 #      (pretty permalinks) is /shop/ and the product path; query form (plain permalinks, /?product=<slug>) is
 #      /?post_type=product and /?product=<slug>. The only query form requested is exactly /?product=<slug>, slug a-z0-9-.
 #   2. guest GET of each, twice: the second must answer cf-cache-status HIT.
-#   3. kind a: /_ocversions. OBJECT_CACHE_VERSIONS on (the default on kind a) and the table not complete is red.
+#   3. kind a: /_ocversions. The flag is the caller's OBJECT_CACHE_VERSIONS (0 or 1) when set; when unset it is the site's own
+#      setting, objectCacheVersions in the /_ocversions answer (pagefeather#1840). There is no default in either direction: a
+#      setting that cannot be read (non-200, a timeout, a body that does not parse, no or a bad objectCacheVersions) is red,
+#      "could not check", never a pass. Flag on and the table not complete is red.
 #      table false, with the Worker answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN.
 #      table true with a missing trigger is red always.
 # Hardening: every curl call starts with -q, so the caller's curl config (~/.curlrc, CURL_HOME) cannot add -L, -v or anything else.
@@ -48,7 +51,8 @@ case "$TOK" in
   *[!A-Za-z0-9._~+/=-]*) echo "check: SPIKE_TOKEN holds a character outside A-Za-z0-9._~+/=- ; refused (it goes into a curl config)" >&2; exit 2 ;;
 esac
 KIND=${CHECK_KIND:-a}
-VERS=${OBJECT_CACHE_VERSIONS:-1}
+VERS=${OBJECT_CACHE_VERSIONS:-}
+case "$VERS" in ""|0|1) ;; *) echo "check: OBJECT_CACHE_VERSIONS is 0 or 1 (or unset: the check reads the site's own setting)" >&2; exit 2 ;; esac
 case "$KIND" in a|b-dosql) ;; *) echo "check: CHECK_KIND is a or b-dosql" >&2; exit 2 ;; esac
 case "${WOO_ACTIVE:-}" in ""|0|1) ;; *) echo "check: WOO_ACTIVE is 0 or 1" >&2; exit 2 ;; esac
 T=${SITE_CHECK_TIMEOUT_S:-60}
@@ -210,7 +214,7 @@ for p in $paths; do guest_check "$p"; done
 # 3. kind a: the options versions table
 if [ "$KIND" = a ]; then
   code=$(fetch op "/_ocversions")
-  if [ "$code" != 200 ]; then why_not_200 "operator GET /_ocversions" "$code"
+  if [ "$code" != 200 ]; then why_not_200 "could not check the versions table: operator GET /_ocversions" "$code"
   else
     st=$(python3 -I -c 'import json, sys
 try:
@@ -218,15 +222,24 @@ try:
     assert d.get("ok") is True and isinstance(d.get("table"), bool) and isinstance(d.get("complete"), bool)
 except Exception:
     raise SystemExit(3)
-print(("T" if d["table"] else "F") + ("T" if d["complete"] else "F"))' < "$W/b") || st=bad
+f = d.get("objectCacheVersions")
+print(("T" if d["table"] else "F") + ("T" if d["complete"] else "F") + ("o" if f == "on" else "f" if f == "off" else "u"))' < "$W/b") || st=bad
     case "$st" in
-      TT) pass "/_ocversions: the versions table and its triggers are complete" ;;
-      bad) fail "/_ocversions: the answer did not parse as {ok:true, table, complete} (fail closed)" ;;
-      TF) fail "/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options" ;;
-      *) # no table
-         if [ "$VERS" = 0 ]; then pass "/_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)"
-         elif [ "$NO_TABLE" = 1 ]; then warn "/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe). Set OBJECT_CACHE_VERSIONS=0 to say so"
-         else fail "/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached. Set OBJECT_CACHE_VERSIONS=0 or install the table (POST /_ocversions?op=install)"
+      TT?) pass "/_ocversions: the versions table and its triggers are complete" ;;
+      bad) fail "could not check the versions table: /_ocversions answer did not parse as {ok:true, table, complete} (fail closed)" ;;
+      TF?) fail "/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options" ;;
+      *) # no table: is the flag on? The caller's value wins; else the site's own setting (the third character); no default.
+         v=$VERS; vsrc="OBJECT_CACHE_VERSIONS=$VERS (the caller's value)"
+         if [ -z "$v" ]; then
+           case "$st" in
+             ??o) v=1; vsrc="the site has OBJECT_CACHE_VERSIONS on" ;;
+             ??f) v=0; vsrc="the site has OBJECT_CACHE_VERSIONS off" ;;
+           esac
+         fi
+         if [ -z "$v" ]; then fail "could not check the versions table: /_ocversions has no table, and the answer does not say whether the site has OBJECT_CACHE_VERSIONS on or off (no objectCacheVersions of on or off); set OBJECT_CACHE_VERSIONS=0 or 1 to say which"
+         elif [ "$v" = 0 ]; then pass "/_ocversions: no versions table, $vsrc (options stay per request)"
+         elif [ "$NO_TABLE" = 1 ]; then warn "/_ocversions: $vsrc and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe). Set OBJECT_CACHE_VERSIONS=0 to say so"
+         else fail "/_ocversions: $vsrc and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached. Set OBJECT_CACHE_VERSIONS=0 or install the table (POST /_ocversions?op=install)"
          fi ;;
     esac
   fi
