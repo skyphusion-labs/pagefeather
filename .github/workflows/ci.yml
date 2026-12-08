@@ -1069,6 +1069,7 @@ jobs:
           bash deploy/wfp/tests/update-build0-test.sh
           bash deploy/wfp/tests/hd-duplicate-test.sh
           bash deploy/wfp/tests/hd-skip-b-test.sh
+          bash deploy/wfp/tests/hd-empty-list-test.sh
           bash deploy/wfp/tests/provider-settings-test.sh
           bash deploy/wfp/tests/provider-path-test.sh
           bash deploy/wfp/tests/provider-recover-test.sh

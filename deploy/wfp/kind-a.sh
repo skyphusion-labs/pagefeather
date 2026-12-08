@@ -47,9 +47,11 @@ hd_configs() {
     # "C <id> <name>" per config, then "P <total pages>". Anything else is an unread page.
     body=$(printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
 d = json.load(sys.stdin); r = d.get("result"); t = (d.get("result_info") or {}).get("total_pages", 1)
+# #1939: an account with no configs answers total_pages 0 (measured live 2026-12-08); that is taken ONLY on page 1 with an empty result.
+if t == 0 and sys.argv[1] == "1" and r == [] and not isinstance(t, bool): t = 1
 if d.get("success") is not True or not isinstance(r, list) or not isinstance(t, int) or not 1 <= t <= 100: sys.exit(1)
 for c in r: print("C", c.get("id", ""), c.get("name", ""))
-print("P", t)') || { echo "the Hyperdrive config list cannot be read (page $page)" >&2; return 1; }
+print("P", t)' "$page") || { echo "the Hyperdrive config list cannot be read (page $page)" >&2; return 1; }
     printf '%s\n' "$body" | sed -n 's/^C //p'
     pages=$(printf '%s\n' "$body" | sed -n 's/^P //p')
     page=$((page + 1))
