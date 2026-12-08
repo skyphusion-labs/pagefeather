@@ -42,7 +42,7 @@ Opt-in items are metered or need a lead-supplied token or a post-deploy step, so
 
 These protect the SaaS home zone, so one rule covers every tenant. All of it is code, and it is proven live on a tenant.
 
-- **WAF** (`deploy/wfp/terraform/shared/waf.tf`): the Cloudflare managed ruleset with the WordPress rules, and rate limits on `wp-login` and `xmlrpc`. A rate-limit rule must count by `cf.colo.id` as well as the client address. A Pro zone allows only 2 rate-limit rules. The rules never match wp-admin pages, the REST API, checkout or wp-cron.
+- **WAF** (`deploy/wfp/terraform/shared/waf.tf`): the Cloudflare managed ruleset with the WordPress rules, and rate limits on `wp-login` and `xmlrpc`. A rate-limit rule must count by `cf.colo.id` as well as the client address. The rules are written for a Pro zone or higher, and `up.sh` does not read the zone's plan first, so on a Free zone the WAF step fails. Support for Free-zone WAF rules will come later (#1899). A Pro zone allows only 2 rate-limit rules. The rules never match wp-admin pages, the REST API, checkout or wp-cron.
 - **Zone edge cache with purge on publish** (`deploy/zone/`): Cache Rules that bypass what WooCommerce must not cache. The last matching rule wins, so the order of the rules matters. See `deploy/zone/README.md`.
 - **Access on `/wp-admin`** (`deploy/wfp/terraform/shared/access.tf`): an optional Cloudflare Access application that gates the admin by identity. Off unless a site opts in.
 

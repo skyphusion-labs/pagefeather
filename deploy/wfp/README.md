@@ -84,6 +84,16 @@ With `WFP_CUSTOM_DOMAIN=1` (phase B, CR gated), the site's Custom Domain also ne
 
 **For `up.sh` and `down.sh` (the shared pieces, `terraform/shared`)**, in addition to the dispatch namespace and the site map namespace (Workers Scripts and Workers KV Storage, above), on the SaaS zone (`saas_zone_id`): Zone WAF Edit (the managed, custom and rate-limit rulesets, `waf.tf`), Workers Routes Edit and DNS Edit (`saas-home.tf`); with `access_enabled`, Access: Apps and Policies Edit (`access.tf`). These are named from the Terraform resources and are not measured with a scoped token.
 
+## The WAF rules need a Pro zone
+
+The WAF rules in `terraform/shared/waf.tf` are written for a Pro zone or higher. `up.sh` applies all of them, and it does not read the zone's plan first. On a Free zone, Cloudflare refuses the managed ruleset and the rate-limit rules (HTTP 403), so the step fails. The rules:
+
+- **Managed:** the Cloudflare Managed Ruleset, with its WordPress rules on. Not on a Free zone.
+- **Custom:** a block on paths that hold secrets, and a challenge on `/?author=` user lookups.
+- **Rate limit:** a challenge on more than 5 `POST /wp-login.php` per IP in 60 s, and a block on more than 30 `POST /xmlrpc.php` per IP in 60 s. A Pro zone allows only 2 rate-limit rules. A Free zone allows fewer rules and shorter periods.
+
+Use a Pro zone or higher for the SaaS zone today. Support for Free-zone WAF rules will come later: `up.sh` will read the zone's plan, apply the rules that plan allows, and name the rules it skipped (#1899).
+
 ## The bucket keys (#273)
 
 Two steps need a key that reaches only one site's media bucket: `site down` and `site remove` empty the bucket before it is deleted, and `site import` with `CONTENT` puts the uploads in it. They use an R2 **temporary credential**, minted from the deploy token itself by `deploy/wfp/r2_temp.py` (`POST /accounts/{id}/r2/temp-access-credentials`, permission `object-read-write`). The R2 docs say such a credential "is bound to exactly one bucket" and "cannot exceed the permissions of its parent token".
