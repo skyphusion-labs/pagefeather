@@ -66,6 +66,7 @@ class H(http.server.BaseHTTPRequestHandler):
         # PATCH sends them. drop_always: the platform drops them even then (the read-back must catch it).
         state["exports"][skey(self.path)] = None if state["drop_always"] else sent.get("exports")
         if state["broken"]: obs = dict(obs, redact_query_string=False)
+        if state.get("broken_logs") and obs.get("enabled"): obs = dict(obs, enabled=False)  # the platform did not turn the logs on
         state["old"][self.path] = state["settings"].get(self.path)
         state["settings"][self.path] = obs
         self._send(200, {"success": True, "result": {}})
@@ -188,6 +189,69 @@ state["settings"]["/workers/scripts/wp-crash/settings"] = dict(on)
 r = subprocess.run([sys.executable, "-I", OBS, "redact-or-off", "-", "wp-crash"], env={k: v for k, v in env.items() if k != "CLOUDFLARE_API_TOKEN"}, capture_output=True, text=True)
 check("#1859 a crash: rc %d, traceback %s (want rc 2, the hand line, no traceback)" % (r.returncode, "Traceback" in r.stderr),
       r.returncode == 2 and "turn it off by hand" in r.stderr and "Traceback" not in r.stderr)
+# #1892: the window between the upload and the redaction. A deploy of a logs-on config UPLOADS a logs-off copy
+# (prepare-deploy), then after-deploy turns the logs on, the redaction and the exports in ONE PATCH, read back.
+import tempfile
+cd = tempfile.mkdtemp(prefix="obs-1892-")
+def conf(name, text):
+    p = os.path.join(cd, name)
+    with open(p, "w") as f: f.write(text)
+    return p
+ON_T = 'name = "w1892"\nmain = "w.js"\n\n[observability]\nenabled = true\nhead_sampling_rate = 1\n[observability.logs]\nenabled = true\ninvocation_logs = false\n'
+conf("on.toml", ON_T)
+conf("env.toml", 'name = "base"\nmain = "w.js"\n[observability]\nenabled = true\n[env.lean]\nname = "wp-lean"\n[env.lean.observability]\nenabled = true\n[env.plain]\n[env.plain.observability]\nenabled = false\n')
+conf("off.toml", 'name = "w1892off"\nmain = "w.js"\n\n[observability]\nenabled = false\n')
+def prep(*args, creds=True, here=cd):
+    out = os.path.join(cd, "prep.out")
+    e = env if creds else {k: v for k, v in env.items() if k != "CLOUDFLARE_API_TOKEN"}
+    r = subprocess.run([sys.executable, "-I", OBS, "prepare-deploy", out, *args], env=e, capture_output=True, text=True, cwd=here)
+    words = open(out, "rb").read().split(b"\0")[:-1] if r.returncode == 0 else []
+    return r, [w.decode() for w in words]
+r, w = prep("--config", "on.toml", "--dispatch-namespace", "ns1")
+tmp = w[0] if w else ""
+check("#1892 prepare-deploy of a logs-on config: a temp config next to it, and the argv uses it", r.returncode == 0 and os.path.dirname(tmp) == cd and w[1:] == ["--config", tmp, "--dispatch-namespace", "ns1"])
+j = json.load(open(tmp)) if tmp else {}
+check("  the uploaded copy has the logs OFF and keeps the rest (name, main)", j.get("observability") == {"enabled": False} and j.get("name") == "w1892" and j.get("main") == "w.js")
+check("  and no logs-on key survives anywhere in it", '"enabled": true' not in open(tmp).read() if tmp else False)
+check("  the temp config is private (mode 600)", (os.stat(tmp).st_mode & 0o777) == 0o600 if tmp else False)
+r, w = prep("--config=on.toml"); check("#1892 --config=X form is swapped", r.returncode == 0 and w[1:] == ["--config=%s" % w[0]])
+r, w = prep("-c", "on.toml"); check("#1892 -c X form is swapped", r.returncode == 0 and w[1:] == ["-c", w[0]])
+r, w = prep("--env", "lean", "--config", "env.toml"); j = json.load(open(w[0])) if w else {}
+check("#1892 an --env deploy: the top level AND the env's own observability are OFF", j.get("observability") == {"enabled": False} and j["env"]["lean"]["observability"] == {"enabled": False} and j["env"]["lean"]["name"] == "wp-lean")
+r, w = prep("--env", "plain", "--config", "env.toml"); check("#1892 an env whose own block is off: nothing is prepared", r.returncode == 0 and w[0] == "")
+r, w = prep("--config", "off.toml"); check("#1892 a logs-off config is uploaded as it is", r.returncode == 0 and w == ["", "--config", "off.toml"])
+r, w = prep("--dry-run", "--config", "on.toml"); check("#1892 --dry-run is passed through", r.returncode == 0 and w == ["", "--dry-run", "--config", "on.toml"])
+r, w = prep("--config", "on.toml", creds=False)
+check("#1892 logs on and no credentials: refused BEFORE any upload (exit != 0, says nothing was uploaded)", r.returncode != 0 and "nothing was uploaded" in r.stderr)
+shutil_conf = conf("wrangler.toml", ON_T)
+r, w = prep(); check("#1892 no --config: the wrangler.toml in the working directory is swapped in by --config", r.returncode == 0 and w[1:] == ["--config", w[0]])
+os.remove(shutil_conf)
+
+def after(*args):
+    return subprocess.run([sys.executable, "-I", OBS, "after-deploy", *args], env=env, capture_output=True, text=True, cwd=cd)
+P = "/workers/scripts/w1892/settings"
+state["settings"].pop(P, None); state["exports"]["-/w1892"] = PAGES; k = len(state["paths"])
+r = after("--config", "on.toml")
+sent = state["bodies"].get("-/w1892", {}).get("observability", {})
+check("#1892 after-deploy from the logs-OFF state: exit 0", r.returncode == 0)
+check("  ONE PATCH carries logs on, logs.enabled, redaction and the exports", [p for p in state["paths"][k:] if p[0] == "PATCH"] == [("PATCH", P)] and sent.get("enabled") is True and sent.get("redact_query_string") is True and sent.get("logs", {}).get("enabled") is True and state["bodies"]["-/w1892"].get("exports") == PAGES)
+check("  and it reads back logs on, redacted", state["settings"][P].get("enabled") is True and state["settings"][P].get("redact_query_string") is True)
+state["settings"].pop(P, None); state["broken"] = True
+r = after("--config", "on.toml"); state["broken"] = False
+check("#1892 a redaction that does not read back: exit 3 and the logs read back OFF", r.returncode == 3 and state["settings"][P].get("enabled") is False)
+state["settings"].pop(P, None); state["drop_always"] = True
+r = after("--config", "on.toml"); state["drop_always"] = False
+check("#1892 exports that do not read back: exit 3 and the logs read back OFF", r.returncode == 3 and state["settings"][P].get("enabled") is False)
+state["settings"].pop(P, None); state["broken_logs"] = True
+r = after("--config", "on.toml"); state["broken_logs"] = False
+check("#1892 logs that do not read back ON: exit 3 and the logs read back OFF", r.returncode == 3 and state["settings"][P].get("enabled") is False)
+PO = "/workers/scripts/w1892off/settings"
+state["settings"][PO] = dict(on); k = len(state["paths"])
+r = after("--config", "off.toml")
+check("#1892 a logs-off deploy that left logs ON and unredacted (the LIVE read, not the TOML): redacted, exit 0", r.returncode == 0 and state["settings"][PO].get("redact_query_string") is True and "NOT redacted" in r.stderr)
+state["settings"][PO] = None; k = len(state["paths"])
+r = after("--config", "off.toml")
+check("#1892 a logs-off deploy that left them off: exit 0, no PATCH", r.returncode == 0 and not [p for p in state["paths"][k:] if p[0] == "PATCH"])
 # The deploy wrapper (#394): the upload, then redact-or-off, in one script under set -e.
 w = open(os.path.join(HERE, "..", "..", "..", "runtime", "deploy-a-lean.sh")).read()
 check("deploy-a-lean.sh runs under set -euo pipefail", "set -euo pipefail" in w)

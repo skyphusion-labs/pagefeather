@@ -8,8 +8,9 @@
 #   full    the invocation logs too (each request's outcome, URL, client IP, user agent). Throwaway only:
 #           it needs THROWAWAY=1, and is refused for a site in deploy/live-sites/ even then.
 # Every event carries the request URL, and a store's query strings hold order keys and logins. The
-# pinned wrangler has no key for the redaction, so obs_redact sets redact_query_string through the
-# script-settings API right after the upload and reads it back. If it does not read back, the logs
+# pinned wrangler has no key for the redaction, and every upload with logs on resets it (#1892), so deploy/wr
+# uploads the config with the logs OFF and turns logs and redaction on in ONE settings PATCH, read back; obs_redact
+# is the backstop that sets redact_query_string again through the script-settings API and reads it back. If it does not read back, the logs
 # are turned OFF and the deploy fails (deploy/wfp/obs_settings.py redact-or-off: fail closed, as
 # runtime/deploy-a-lean.sh does). For 1 AND full: both log the URL.
 # Test: deploy/tests/observability-test.sh.

@@ -8,20 +8,33 @@ set -euo pipefail
 TOOLS=$(cd "$(dirname "${BASH_SOURCE[0]}")/tools" && pwd)
 BIN="$TOOLS/node_modules/.bin/wrangler"
 [ -x "$BIN" ] || (cd "$TOOLS" && npm ci --silent >&2)
-# #1410: a deploy of a config with Workers Logs on resets their query-string redaction to false (the
-# pinned wrangler has no config key for it), and a store's query strings hold order keys and logins.
-# So after every successful deploy, re-apply it and read it back, or turn the logs off and fail
-# loudly (obs_settings.py after-deploy). This is the one wrangler every path calls, a hand-run one too.
-# A --dry-run uploads nothing, so it needs no re-apply. A copy of this file without wfp/obs_settings.py next to it
-# (a mirror or a test root) cannot re-apply, so a real deploy through it fails loudly rather than passing.
+# #1410, #1892: every upload of a config with Workers Logs on resets their query-string redaction to false
+# (the pinned wrangler has no config key for it), and a store's query strings hold order keys and logins.
+# Uploading with the logs on therefore leaves the new version serving with them on and unredacted until
+# the next settings call. So a deploy of a logs-on config UPLOADS a logs-OFF copy of it (obs_settings.py
+# prepare-deploy), and then ONE settings PATCH sets the logs on, the redaction and the exports together and
+# reads all three back; if they do not read back, the logs go OFF and the deploy fails (obs_settings.py
+# after-deploy, fail closed). No state of the script ever has logs on with the redaction off. This is the
+# one wrangler every path calls, a hand-run one too.
+# A --dry-run uploads nothing, so it needs no change. A copy of this file without wfp/obs_settings.py next to it
+# (a mirror or a test root) cannot do it, so a real deploy through it fails loudly BEFORE the upload.
 if [ "${1:-}" = deploy ]; then
-  rc=0; "$BIN" "$@" || rc=$?
-  [ "$rc" = 0 ] || exit "$rc"
-  shift
-  case " $* " in *" --dry-run "*) exit 0 ;; esac
+  case " $* " in *" --dry-run "*) exec "$BIN" "$@" ;; esac
   OBS="$(dirname "${BASH_SOURCE[0]}")/wfp/obs_settings.py"
-  [ -f "$OBS" ] || { echo "deploy/wr: the deploy ran, but $OBS is missing, so this cannot re-apply the Workers Logs query-string redaction (#1410). If the config turns logs on, run obs_settings.py redact-or-off for the script NOW." >&2; exit 3; }
-  python3 -I "$OBS" after-deploy "$@"
+  [ -f "$OBS" ] || { echo "deploy/wr: $OBS is missing, so this cannot re-apply the Workers Logs query-string redaction (#1410): nothing was uploaded." >&2; exit 3; }
+  DARGS=("${@:2}")
+  PF=$(mktemp "${TMPDIR:-/tmp}/wr-prep.XXXXXX")
+  TMPC=
+  trap 'rm -f "$PF" ${TMPC:+"$TMPC"}' EXIT
+  python3 -I "$OBS" prepare-deploy "$PF" ${DARGS[@]+"${DARGS[@]}"} || exit $?
+  NEW=(); first=1
+  while IFS= read -r -d '' w; do
+    if [ "$first" = 1 ]; then TMPC=$w; first=0; else NEW+=("$w"); fi
+  done < "$PF"
+  rc=0; "$BIN" deploy ${NEW[@]+"${NEW[@]}"} || rc=$?
+  [ -z "$TMPC" ] || rm -f "$TMPC"
+  [ "$rc" = 0 ] || exit "$rc"
+  python3 -I "$OBS" after-deploy ${DARGS[@]+"${DARGS[@]}"}
   exit $?
 fi
 exec "$BIN" "$@"
