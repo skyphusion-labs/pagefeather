@@ -1498,7 +1498,11 @@ ns_script_state() { # ns_script_state <script>
   local t; t=$(mktemp -d)
   api GET "/workers/dispatch/namespaces/$NAMESPACE/scripts?per_page=1000" > "$t/list"
   api GET "/workers/dispatch/namespaces/$NAMESPACE/scripts/$1" > "$t/one"
-  python3 - "$1" "$t/list" "$t/one" <<'PY'
+  # #1983: when the list cannot be read, ask whether the NAMESPACE is there. A namespace that reads 404 is gone, and so are its scripts:
+  # a rerun after a partial shared destroy must not stop at "unknown" on a script of a namespace that no longer exists.
+  api GET "/workers/dispatch/namespaces/$NAMESPACE" > "$t/ns"
+  local res
+  res=$(python3 - "$1" "$t/list" "$t/one" "$t/ns" <<'PY'
 import json, sys
 name = sys.argv[1]
 def read(p):
@@ -1508,9 +1512,10 @@ def read(p):
         return code, json.loads(body)
     except ValueError:
         return code, None
-lc, l = read(sys.argv[2]); oc, o = read(sys.argv[3])
+lc, l = read(sys.argv[2]); oc, o = read(sys.argv[3]); nc, n = read(sys.argv[4])
 if lc != "200" or not isinstance(l, dict) or not isinstance(l.get("result"), list):
-    print("unknown"); sys.exit()
+    # the list is unreadable: only a namespace that reads 404 turns that into "gone" (never a 200, a 5xx or a body that cannot be read)
+    print("gone-ns" if nc == "404" else "unknown"); sys.exit()
 def ids(x):
     return {x.get("id"), (x.get("script") or {}).get("id")} if isinstance(x, dict) else set()
 in_list = any(name in ids(x) for x in l["result"])
@@ -1527,7 +1532,18 @@ elif one in ("absent", "ghost"):
 else:
     print("unknown")
 PY
+)
   rm -rf "$t"
+  # #1983 B1: a namespace that reads 404 is "gone" only when this deployment's namespace is the one that was destroyed: the state no longer
+  # holds a namespace, or every one it holds is named $NAMESPACE. NAMESPACE is an input (default wp-wfp); a wrong one reads 404 too while the
+  # script sits in the real namespace, and that must still stop. A state that cannot be read is unknown.
+  if [ "$res" = gone-ns ]; then
+    local names n ok=1
+    names=$(shared_state_ns_names) || ok=0
+    for n in $names; do [ "$n" = "$NAMESPACE" ] || ok=0; done
+    if [ "$ok" = 1 ]; then res=gone; else res=unknown; fi
+  fi
+  echo "$res"
 }
 # A NEW KV namespace can refuse writes for a while: on 2026-11-06 the entry
 # PUT right after the shared apply answered 404 10013 "namespace not found",
@@ -1956,6 +1972,50 @@ shared_settle_moves() {
 # #1976 B2: is the Worker wp-dispatch this deployment's? Prints why; 0 ours, 1 another deployment's, 2 cannot be told (never delete).
 shared_dispatcher_owner() { # shared_dispatcher_owner <script> <namespace> <kv id>
   ACCOUNT_ID=$ACCOUNT_ID python3 -I "$WFP/shared_dispatcher.py" owner "$1" "$2" "$3"
+}
+# #1983 B1: the recorded names of the dispatch namespaces in the shared state, one a line; returns 1 when the state cannot be read.
+shared_state_ns_names() {
+  local out
+  out=$(tfr shared show -json 2>/dev/null) || { echo "the shared state could not be read (terraform show -json failed)" >&2; return 1; }
+  printf '%s' "$out" | python3 -I "$WFP/shared_plan.py" state-ns-names
+}
+# #1983 B1: down.sh's first check, before any removal: the state's recorded namespace must be $NAMESPACE (an input, default wp-wfp). Returns 2
+# (nothing removed) when the state holds a namespace with another name, or cannot be read.
+shared_namespace_check() {
+  local names n
+  names=$(shared_state_ns_names) || return 2
+  for n in $names; do
+    [ "$n" = "$NAMESPACE" ] || { echo "REFUSED: the shared state holds the dispatch namespace [$n], but NAMESPACE is [$NAMESPACE]. Set NAMESPACE=$n (or run against the right state). Nothing was removed." >&2; return 2; }
+  done
+}
+# #1983: terraform destroy of the shared stack, with a bounded retry of ONE known eventual-consistency refusal. Cloudflare refuses to delete
+# the fallback DNS record for a while after the zone's fallback origin is destroyed (HTTP 400, code 1039, "configured as a fallback
+# origin"); it clears on its own (measured live 2026-12-08: the origin read 404 a minute later). Terraform is idempotent, so the
+# destroy is run again, only on that refusal, every SHARED_DESTROY_POLL_S (10) up to SHARED_DESTROY_WAIT_S (180, 1 to 600) seconds. Any
+# other failure stops at once, and a refusal that outlasts the bound stops the run with the terraform output: it is never a silent success.
+# shared_destroy [extra terraform destroy args]
+shared_destroy() {
+  local cap=${SHARED_DESTROY_WAIT_S:-180} poll=${SHARED_DESTROY_POLL_S:-10} t0=$SECONDS lg rc n=0
+  [[ "$cap" =~ ^[0-9]+$ ]] && [ "$cap" -ge 1 ] && [ "$cap" -le 600 ] || { echo "SHARED_DESTROY_WAIT_S must be 1 to 600 seconds, not $cap" >&2; return 2; }
+  [[ "$poll" =~ ^[1-9][0-9]*$ ]] || { echo "SHARED_DESTROY_POLL_S must be a whole number of seconds, 1 or more, not $poll" >&2; return 2; }
+  lg=$(mktemp "${TMPDIR:-/tmp}/wfp-destroy.XXXXXX") || return 1
+  while :; do
+    n=$((n + 1)); rc=0
+    tfr shared destroy -input=false -no-color -auto-approve -var "namespace=$NAMESPACE" "$@" > "$lg" 2>&1 || rc=$?
+    if [ "$rc" = 0 ]; then rm -f "$lg"; return 0; fi
+    if python3 -I "$WFP/shared_plan.py" fallback-1039 < "$lg"; then
+      # the bound is checked BEFORE sleeping and calling again, so the run overruns it by at most one terraform destroy
+      if [ $((SECONDS - t0 + poll)) -gt "$cap" ]; then
+        cat "$lg" >&2; rm -f "$lg"
+        echo "REFUSED: the destroy was still refused with code 1039 (the record is a fallback origin) after $((SECONDS - t0)) s and $n tries: not a success. Run down.sh again later." >&2
+        return 1
+      fi
+      echo "  destroy refused with code 1039 (the record is still a fallback origin, a delay on Cloudflare's side): try $n, waiting ${poll} s (bound ${cap} s)" >&2
+      sleep "$poll"
+      continue
+    fi
+    cat "$lg" >&2; rm -f "$lg"; return "$rc"
+  done
 }
 # The last line of up.sh (C1): what edge security this deploy installed. Read from Terraform's outputs, never assumed.
 saas_summary() {

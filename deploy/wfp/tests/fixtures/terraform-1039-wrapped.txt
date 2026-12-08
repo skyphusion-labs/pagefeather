@@ -1,0 +1,12 @@
+== shared: the site map and namespace wp-wfp
+[31m╷[0m[0m
+[31m│[0m [0m[1m[31mError: [0m[0m[1mfailed to make http request[0m
+[31m│[0m [0m
+[31m│[0m [0m[0mDELETE
+[31m│[0m [0m"https://api.cloudflare.com/client/v4/zones/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/dns_records/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":
+[31m│[0m [0m400 Bad Request
+[31m│[0m [0m{"result":null,"success":false,"errors":[{"code":1039,"message":"Deletion
+[31m│[0m [0mof this record is not allowed. This has been configured as a fallback
+[31m│[0m [0morigin server for SSL for SaaS. For more information, see
+[31m│[0m [0m\u003chttps://developers.cloudflare.com/api/operations/custom-hostname-fallback-origin-for-a-zone-update-fallback-origin-for-custom-hostnames\u003e."}],"messages":[]}
+[31m╵[0m[0m

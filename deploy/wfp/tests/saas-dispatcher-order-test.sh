@@ -30,6 +30,8 @@ tfr() { case "$2" in output) echo kv1 ;; destroy) ev "destroy $*" ;; esac; }
 shared_state_addrs() { [ -z "${FAKE_STATE_FAIL:-}" ] || return 1; printf '%s' "${FAKE_STATE:-}"; }
 shared_settle_moves() { ev "settle"; [ -z "${FAKE_STATE_FAIL:-}" ]; }
 shared_dispatcher_owner() { echo "owner-stub"; case "${FAKE_OWNER:-unread}" in ours) return 0 ;; other) return 1 ;; *) return 2 ;; esac; }
+shared_destroy() { ev "destroy -var namespace=$NAMESPACE${*:+ $*}"; } # #1983: the real one (bounded retry of code 1039) is tested in down-saas-teardown-test.py
+shared_namespace_check() { ev "nscheck"; [ -z "${FAKE_NS_MISMATCH:-}" ]; } # #1983 B1: the real one is tested in down-saas-teardown-test.py
 shared_apply() { shift; if [ $# -gt 0 ]; then ev "apply-stage1 $*"; else ev "apply-full-with-route"; fi; }
 subdomain() { echo sub; }; render_outbound() { :; }; render_shared_dispatcher() { :; }
 wrangler_deploy() { shift 2; ev "deploy $*"; }
@@ -104,6 +106,11 @@ check_up_oldstate() { # #1976 B1: the namespace and the site map are already in 
 check_down_state() { # #1976 B1, N1, N2
   rundown "$1" SITES=one FAKE_STATE=$'cloudflare_workers_route.saas_dispatch[0]\n'
   ok "down: the moves are settled BEFORE the first site and before any destroy" "$([ "$(before settle 'site down one')$(before settle 'destroy')" = 11 ] && echo 1 || echo 0)"
+  rundown "$1" SITES=one FAKE_STATE=$'cloudflare_workers_route.saas_dispatch[0]\n'
+  ok "down: the namespace check (#1983 B1) runs BEFORE the moves are settled and before the first site" "$([ "$(before nscheck settle)$(before nscheck 'site down one')" = 11 ] && echo 1 || echo 0)"
+  rundown "$1" SITES=one FAKE_NS_MISMATCH=1 FAKE_STATE=$'cloudflare_workers_route.saas_dispatch[0]\n'
+  ok "down with NAMESPACE not the state's namespace (B1): exit 2 and NOTHING ran (no settle, no site, no delete, no destroy) (rc $RC)" \
+     "$([ "$RC" = 2 ] && [ "$(count settle)" = 0 ] && [ "$(count 'site down')" = 0 ] && [ "$(count 'wr delete')" = 0 ] && [ "$(count destroy)" = 0 ] && echo 1 || echo 0)"
   rundown "$1" SITES=one FAKE_STATE_FAIL=1
   ok "down, state unreadable (N1): exit 2 and NOTHING ran (no site, no delete, no destroy), not read as no route (rc $RC)" "$([ "$RC" = 2 ] && [ "$(count 'site down')" = 0 ] && [ "$(count destroy)" = 0 ] && [ "$(count 'wr delete')" = 0 ] && echo 1 || echo 0)"
   # N2 and B2: the rerun path deletes wp-dispatch only when it is THIS deployment's
@@ -174,5 +181,7 @@ mutant down-deletes-other-deployment down 's.replace("1) echo \"  KEPT: $SHARED_
 mutant down-unreadable-as-ours down 's.replace("*) echo \"  KEPT: $SHARED_DISPATCHER could not", "*) DISP_DELETE=1; echo \"  KEPT: $SHARED_DISPATCHER could not", 1)'
 # 13 (B2): a non-200 answer read as a reason to delete
 mutant down-non-200-deletes down 's.replace("elif [ \"$DISP_CODE\" != 404 ]; then\n    echo", "elif [ \"$DISP_CODE\" != 404 ]; then\n    DISP_DELETE=1; echo", 1)'
+# 14 (#1983 B1): down does not compare NAMESPACE with the state's namespace before the first removal
+mutant down-no-namespace-check down 's.replace("shared_namespace_check || exit 2\n", "", 1)'
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]
