@@ -23,7 +23,7 @@ Settings: ROUNDS 10, EDITORS 4, TIMEOUT 120.
 import json, os, re, sys, tempfile, threading, time, urllib.parse, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "runtime", "tests"))
 for k in ("B", "ADMIN_PASSWORD", "SPIKE_TOKEN", "OUT"):
     if not os.environ.get(k):
         sys.exit("readback-rounds: set %s" % k)

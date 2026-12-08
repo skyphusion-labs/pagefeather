@@ -43,7 +43,7 @@ jobs:
           [ -n "$base" ] && [ -n "$head" ] || { echo "::error::no base/head sha for event $EVENT"; exit 1; }
           git diff --name-only "$base...$head" > changed.txt
           echo "event=$EVENT base=$base head=$head files=$(wc -l < changed.txt)"
-          if grep -E '^(spikes/b2-wordpress/|deploy/deploy\.sh$|deploy/wr$|deploy/tools/|\.github/workflows/opcache-build\.yml$)' changed.txt > matched.txt; then
+          if grep -E '^(runtime/|deploy/deploy\.sh$|deploy/wr$|deploy/tools/|\.github/workflows/opcache-build\.yml$)' changed.txt > matched.txt; then
             echo "matched $(wc -l < matched.txt) file(s); the build and e2e RUN:"; head -20 matched.txt
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
@@ -69,7 +69,7 @@ jobs:
           if command -v wrangler; then echo "::error::a global wrangler is on the runner PATH; this job could not see a bare call"; exit 1; fi
           echo "no global wrangler: ok"
       - name: Build (b-dosql, WooCommerce primed)
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           npm ci --silent
@@ -92,7 +92,7 @@ jobs:
       - name: The request frame off and on, end to end on workerd, with its cost measured (issue #352)
         # On the primed bundled build (before the remote steps, which empty the zips): e2e.sh and woo.py
         # both ways, then 10 saves, 10 post-new GETs and 10 public GETs read for dbMs, rows and frame.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           if ! tests/frames-e2e.sh; then
             echo "::error::frames-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
@@ -102,7 +102,7 @@ jobs:
         # WooCommerce block types with the switch on than off (#1556: this replaced a 4 MiB peak bar, which the
         # lazy-body engine took to 0 to 2 MiB); their HTML is identical once the per-load values are blanked; the editors
         # peak the same on and off. The peak is still printed.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           if ! tests/woo-blocks-scope-e2e.sh; then
             echo "::error::woo-blocks-scope-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
@@ -147,7 +147,7 @@ jobs:
         # 8 MiB lower, the editor preload, /wc/v3, the full index and a wc-admin page identical, deferred 13/13.
         # php-source-layers-e2e.sh: PHP source is never sent, and the filter and the file system wrap each hold alone;
         # with neither, the probe must see the source (php-source-guard.mjs).
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           for t in tests/recycle-stack-e2e.sh tests/php-source-layers-e2e.sh tests/recycle-loop-e2e.sh tests/boot-race-e2e.sh tests/boot-gate-e2e.sh tests/spare-persist-e2e.sh tests/runcron-boot-e2e.sh tests/rest-list-memory-e2e.sh tests/false-404-e2e.sh tests/failed-read-rollback-e2e.sh tests/stranded-frame-e2e.sh tests/a-cron-e2e.sh tests/stale-lock-e2e.sh tests/frame-r2-orphan-e2e.sh tests/email-retry-e2e.sh tests/cron-idle-e2e.sh tests/deploy-flow-e2e.sh tests/wc-route-defer-e2e.sh tests/a-as-drain-e2e.sh tests/mail-truth-e2e.sh tests/write-truth-e2e.sh tests/request-mail-e2e.sh tests/php-lock-release-e2e.sh; do
             if ! "$t"; then echo "::error::$t failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1; fi
@@ -167,7 +167,7 @@ jobs:
       - name: ALL OPcache files as remote packs, end to end on workerd (issue #563, OPCACHE_REMOTE, no split; and #801, the #394 L1 split)
         # On the primed build above: the trace, opcache-remote.py, then tests/remote-e2e.sh runs the
         # pages, the admin and the store three ways (remote packs, cap 0, off). Each must work.
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           set -euo pipefail
           s=$(date +%s)
@@ -207,9 +207,9 @@ jobs:
         with:
           name: l1-e2e-logs
           path: |
-            spikes/b2-wordpress/build/l1-e2e-*.log
-            spikes/b2-wordpress/build/l1-woo-*.log
-            spikes/b2-wordpress/dev.log
+            runtime/build/l1-e2e-*.log
+            runtime/build/l1-woo-*.log
+            runtime/dev.log
           if-no-files-found: ignore
           retention-days: 7
       - name: A first WooCommerce activation that died mid-install still ends installed (issue #661)
@@ -217,7 +217,7 @@ jobs:
         # must answer active AND installed, and the store must be a real install (version, no lock, the admin's caps,
         # the customer role) with a guest page failing no statement. It builds with the fixture and rebuilds without
         # it on exit, so it runs LAST (the remote steps above emptied the zips anyway).
-        working-directory: spikes/b2-wordpress
+        working-directory: runtime
         run: |
           if ! tests/wc-install-lock-e2e.sh; then
             echo "::error::wc-install-lock-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1

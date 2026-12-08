@@ -72,7 +72,7 @@ A mu-plugin always runs, so the import copies none unless you name it. The build
 IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... IMPORT_MU_PLUGINS="shop-cart.php shop-cart.js" VARIANT=b-dosql MEDIA=1 NAME=my-site ./deploy/deploy.sh
 ```
 
-`spikes/b2-wordpress/build.sh` and `spikes/c1-woo-container/build.sh` copy them with `content.sh --mu` AFTER the build's own mu-plugins. A name the build already has (for example `edge-cache.php` or `r2-uploads.php`) is refused, so a site's mu-plugin never replaces one of the framework's. The same rules as for plugins apply: a name with `/` or `..`, a missing name and a symbolic link are refused. A mu-plugin written for the old host (for example one that reads a file only that host had) still needs reading before you name it.
+`runtime/build.sh` and `spikes/c1-woo-container/build.sh` copy them with `content.sh --mu` AFTER the build's own mu-plugins. A name the build already has (for example `edge-cache.php` or `r2-uploads.php`) is refused, so a site's mu-plugin never replaces one of the framework's. The same rules as for plugins apply: a name with `/` or `..`, a missing name and a symbolic link are refused. A mu-plugin written for the old host (for example one that reads a file only that host had) still needs reading before you name it.
 
 Tests: `tests/run.sh` section 6b. A mutation with the name check off lets a site's `edge-cache.php` replace the framework's, and the test turns red.
 
@@ -111,12 +111,12 @@ Six mutations each turn a test red: a temp file on the server, the password in t
 
 | Step | Tool | What it does |
 | --- | --- | --- |
-| 1 | `import.sh` | Gets the SQLite driver at `SQLITE_DI_REF` of `spikes/b2-wordpress/build.sh`. The driver writes its own `_wp_sqlite_*` tables, and the runtime reads them, so the version must be the same. |
+| 1 | `import.sh` | Gets the SQLite driver at `SQLITE_DI_REF` of `runtime/build.sh`. The driver writes its own `_wp_sqlite_*` tables, and the runtime reads them, so the version must be the same. |
 | 2 | `dump-to-sqlite.php` | Runs the dump through the driver into a new SQLite file. Changes the table prefix to `wp_`. Prints the rows of each table, the site address, the theme and the active plugins. |
 | 3 | `search-replace.py` | Changes the site address to the new origin. Safe for PHP serialized data. |
 | 3b | `cancel-emails.py` | Marks the source site's pending order emails canceled (issue #364). See "Pending order emails". Variant `a` does it in `mysql-prepare.py --emails`. |
 | 4 | `untar.py`, `import.sh` | With `CONTENT`: extracts the archive safely and prints the `deploy.sh` line for the theme and plugins. Then stops if the theme or an active plugin is not in the local build. |
-| 5 | `dbmove-file.py`, `spikes/b2-wordpress/dbmove.py` | Writes the SQLite file as a `dbmove` dump and imports it into the PHP object. |
+| 5 | `dbmove-file.py`, `runtime/dbmove.py` | Writes the SQLite file as a `dbmove` dump and imports it into the PHP object. |
 | 6 | `dbmove.py export`, `dbmove-file.py counts` | Exports the database again and compares the rows of each table. |
 | 6b | `media.sh` | With `CONTENT`: puts `wp-content/uploads` into the media bucket (see "Uploads"). |
 | 7 | `import.sh` | Gets the home page without the page cache. It must be HTTP 200. |
@@ -168,7 +168,7 @@ A_LOAD_VIA=mysql ... deploy/import.sh     # or tests/fixtures/load-sample-store.
 pscale password delete <db> main --name <name> --force
 ```
 
-The provider must allow the client's source IP. If the client stops part way, the site's tables are already dropped: the database is empty or partial, and the script says so. An append load (no `replace`, no DROP in the body) still runs through `/_sqlimport`, on a connection of its own for each request (`spikes/b2-wordpress/sqlimport-route.mjs`). It cannot drop a table, but a part that fails still leaves the rows that earlier parts inserted; it was proven 12 of 12 on a throwaway site, which does not show that the intermittent failure is gone. `/_sqlimport` does not reinstall the versions table itself (it refuses the DROP-bearing dumps that remove it, and an append load adds tables, never drops them); the client step above does.
+The provider must allow the client's source IP. If the client stops part way, the site's tables are already dropped: the database is empty or partial, and the script says so. An append load (no `replace`, no DROP in the body) still runs through `/_sqlimport`, on a connection of its own for each request (`runtime/sqlimport-route.mjs`). It cannot drop a table, but a part that fails still leaves the rows that earlier parts inserted; it was proven 12 of 12 on a throwaway site, which does not show that the intermittent failure is gone. `/_sqlimport` does not reinstall the versions table itself (it refuses the DROP-bearing dumps that remove it, and an append load adds tables, never drops them); the client step above does.
 
 1. Steps 1 and 2 as for `b-dosql` (the dump in SQLite gives the prefix and the site facts).
 2. `GET /_sqlimport?info=1`: the server version (MariaDB or MySQL) and its `max_allowed_packet`. The value comes from the server (`SELECT @@max_allowed_packet`, then `SHOW VARIABLES`, because through Vitess a system variable SELECT can return no row). With no value, the import stops: it never guesses a size.
@@ -185,7 +185,7 @@ The provider must allow the client's source IP. If the client stops part way, th
 
 **DDL mode.** A `CREATE TABLE` runs as `BEGIN`, `SET SESSION sql_mode='NO_AUTO_VALUE_ON_ZERO'`, the `CREATE`, then `COMMIT` (whenever `BEGIN` ran). A `SET_VAR` hint cannot go on DDL. Through Hyperdrive and Vitess, a `SET` holds for the next statement only inside a transaction (`docs/approach-a2.md`, probe E2; `php/hyperdrive-db.php` does the same). The first deployed round trip into `wp-a2` (2026-11-06, from `ed0dcc8`) had no DDL mode. It stopped at `CREATE TABLE wp_actionscheduler_actions`: `Invalid default value for 'scheduled_date_gmt'` (errno 1067), PlanetScale's strict mode against `DEFAULT '0000-00-00 00:00:00'`. That happened after `replace=1`, so `wp-a2` was left empty. That is why the preflight exists. `id-zero.sh` did not show it, because its table has no date column. MariaDB's default mode may accept zero dates, and then MariaDB hides this defect. `info=1` now reports the server's `sql_mode` (null through Vitess), so a run shows which mode the server has.
 
-**`/_sqlimport`** (`spikes/b2-wordpress/sql-import.js`):
+**`/_sqlimport`** (`runtime/sql-import.js`):
 - It serves variant `a` only, `a2` included; every other variant gets 404. It needs the `SPIKE_TOKEN` secret and its header; with no secret it refuses, unlike other spike endpoints.
 - Before it runs any statement of a request, it checks all of them. It allows only `DROP TABLE IF EXISTS`, `CREATE TABLE` (column list and table options) and `INSERT ... VALUES` with literals, on a table named `wp_*`. Refused: `GRANT`, `SET` (`SET GLOBAL` included), `LOAD DATA`, `SELECT`, `INTO OUTFILE`, a function in `VALUES` (for example `LOAD_FILE`), `DATA DIRECTORY`, a comment, a second statement. Tests: `tests/sqlimport-check.mjs` and `tests/sqlimport-endpoint.mjs` (both in `run.sh`).
 
@@ -215,7 +215,7 @@ So the hint keeps id 0 on both servers, and without it both renumber.
 
 ## Theme and plugins (build input)
 
-`spikes/b2-wordpress/build.sh` copies them when `IMPORT_CONTENT` is set (`deploy/import/content.sh`):
+`runtime/build.sh` copies them when `IMPORT_CONTENT` is set (`deploy/import/content.sh`):
 
 - `IMPORT_THEMES`: theme directories (the active theme and its parent). `IMPORT_PLUGINS`: plugin directories or one-file plugins (the part before the first `/` of each entry in `active_plugins`).
 - A theme or plugin of the same name in the build is replaced, so the site runs its own version, which matches its database. The exception is `sqlite-database-integration`: the runtime needs the build's pinned copy.

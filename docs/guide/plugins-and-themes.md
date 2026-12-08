@@ -150,7 +150,7 @@ REPLACE_INPUTS=1: the recorded inputs are replaced:
 
 - **In wp-admin:** **Plugins** lists the plugin. **Appearance > Themes** lists the theme.
 - **From your terminal:** each deploy prints one `fetch:` line for each plugin and theme it puts in, for example `fetch: plugin classic-editor 1.7.0 (136 KiB)`.
-- **The build id** is in `spikes/b2-wordpress/build/build-id.js` after a deploy (`cat spikes/b2-wordpress/build/build-id.js`). When the build has plugins or themes, the id ends in `-c` and 8 letters and digits, and that part changes when the set changes. In our test the id ended in `-c882e96a7` after the first add, `-c3fc5dce6` after Hello Dolly was added, and had no `-c` part after everything was removed.
+- **The build id** is in `runtime/build/build-id.js` after a deploy (`cat runtime/build/build-id.js`). When the build has plugins or themes, the id ends in `-c` and 8 letters and digits, and that part changes when the set changes. In our test the id ended in `-c882e96a7` after the first add, `-c3fc5dce6` after Hello Dolly was added, and had no `-c` part after everything was removed.
 - **After a remove:** the plugin is not in the Plugins list, and the theme is not in Themes.
 
 ## 6. Limits

@@ -13,8 +13,8 @@ It reads every file git tracks under the root, and it fails (exit 1) on any of t
    "This page moved to [" (the shape in #1305). It must hold at least one relative link, and
    rule 1 checks that each one exists.
 3. A repo path string docs/<name>.md, in ANY tracked text file (code comments included), that
-   exists neither from the repo root nor from the file's own folder (spikes/b2-wordpress/README.md
-   names spikes/b2-wordpress/docs/pdf-invoice.md that way). A stub counts as existing, because it
+   exists neither from the repo root nor from the file's own folder (runtime/README.md
+   names runtime/docs/pdf-invoice.md that way). A stub counts as existing, because it
    is a file. tests/ci/doc_links_test.py is not read: its path strings are planted fixtures.
 
 4. A #fragment that names no anchor in its target (#1377). This covers a relative link to a tracked

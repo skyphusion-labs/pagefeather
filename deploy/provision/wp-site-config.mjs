@@ -59,7 +59,7 @@ export function pageCacheProductTtl(opts = {}) {
   if (n < 5 || n > 600) throw new Error(`PAGE_CACHE_PRODUCT_TTL must be an integer from 5 to 600, not ${s}`);
   return String(n);
 }
-// OPCACHE_MC (#610): a STORE renders "64" (the runtime's OPcache shared memory, spikes/b2-wordpress/opcache-size.mjs);
+// OPCACHE_MC (#610): a STORE renders "64" (the runtime's OPcache shared memory, runtime/opcache-size.mjs);
 // every other site renders nothing and keeps 48. The same store rule as PAGE_CACHE_PRODUCT_TTL (wooActiveValue). Measured on
 // #610: the sample store's peak heap 113 to 110 MiB and its file-cache fallbacks 810 to 196 at 64; plain WordPress would
 // pay +14 MiB of peak at 64 for nothing. b-dosql only (approach A's PHP runs in the Worker; not measured).
@@ -242,7 +242,7 @@ function bDosqlRuntimeVars({ siteOrigin, location = 'enam', cronIntervalMs, mail
     if (mailFromName) vars.MAIL_FROM_NAME = mailFromName;
   }
   // A public demo site (opts.demo) runs locked: no mail, and no plugin or theme
-  // installs or edits (spikes/b2-wordpress/site-lock.mjs). Unset on every other site.
+  // installs or edits (runtime/site-lock.mjs). Unset on every other site.
   if (demo === true) vars.DEMO_LOCK = 'on';
   // A one-click site (opts.codeLock, #406) locks plugin and theme code but keeps
   // mail. A demo site already locks code through DEMO_LOCK, so it stays byte-identical.

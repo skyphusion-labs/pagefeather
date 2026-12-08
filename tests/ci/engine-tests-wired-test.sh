@@ -8,7 +8,7 @@
 # and the count of tests it checked (the denominator), and exits 1 on any unwired one or on zero tests.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-TD=${1:-$ROOT/spikes/b2-wordpress/tests}
+TD=${1:-$ROOT/runtime/tests}
 WD=${2:-$ROOT/.github/workflows}
 n=0 bad=0
 for f in "$TD"/*-test.php "$TD"/*.test.mjs; do

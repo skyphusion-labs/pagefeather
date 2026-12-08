@@ -28,7 +28,7 @@ REFUSE_NAME=pf-refusal-test
 # refuse <expected text> <VAR=value...>: deploy.sh exits 2 with that text, before any step.
 # env -i and a fake token, behind the fence. Needs FENCE (a fence_dir) and ROOT; counts into fails.
 # PHP_ENGINE=npm (REFUSE_PHP_ENGINE overrides it): these runs test other refusals offline; the default engine is
-# fetched (#771, spikes/b2-wordpress/tests/engine-resolve-test.sh).
+# fetched (#771, runtime/tests/engine-resolve-test.sh).
 refuse() {
   local want=$1; shift
   local out rc

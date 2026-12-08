@@ -5,7 +5,7 @@ The licence texts, NOTICE and SOURCE of the pagefeather engine (#584).
 an engine.
 
 `NOTICE` and `SOURCE` here describe the npm Playground engine (the binary
-pinned in `engine/UPSTREAM`, then `spikes/b2-wordpress/prepare.sh`).
+pinned in `engine/UPSTREAM`, then `runtime/prepare.sh`).
 `package-notices.sh` with no engine argument copies these files. A product
 release (`vX.Y.Z`, the b-dosql bundle and the approach-A bundle) ships the
 pinned lean engine by default (#771, #1027) and uses `engine/notices/lean-bundle/`

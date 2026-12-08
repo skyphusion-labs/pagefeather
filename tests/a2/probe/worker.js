@@ -1,6 +1,6 @@
 // Probe for issue #50: WordPress on PlanetScale (Vitess MySQL) through
 // Hyperdrive. Two questions, answered in JSON, with the same driver settings
-// as spikes/b2-wordpress/mysql-bridge.js (mysql2, one connection per request).
+// as runtime/mysql-bridge.js (mysql2, one connection per request).
 //
 //   GET /latency?n=20   per-statement time through each Hyperdrive binding
 //                       (HD_GLOBAL: aws.connect.psdb.cloud, HD_DIRECT:

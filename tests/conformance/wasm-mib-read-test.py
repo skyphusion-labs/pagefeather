@@ -158,7 +158,7 @@ def run_upload(wasm, token):
 
 
 def break_ns():
-    path = os.path.join(ROOT, "spikes", "b2-wordpress", "tests", "break.py")
+    path = os.path.join(ROOT, "runtime", "tests", "break.py")
     src = open(path).read().split("\nresults = []", 1)[0]
     ns = {"__name__": "break_helpers"}
     exec(compile(src, path, "exec"), ns)

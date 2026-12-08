@@ -35,7 +35,7 @@ if [ -z "$pat" ] || [ -z "$cfilter" ]; then
 fi
 
 case "$guard" in
-  *'spikes/b2-wordpress/*.sh'*'deploy/wfp/*.sh'*'deploy/wfp/site'*) cov=yes ;;
+  *'runtime/*.sh'*'deploy/wfp/*.sh'*'deploy/wfp/site'*) cov=yes ;;
   *) cov=no ;;
 esac
 check "the guard covers the operator scripts" "$cov" "yes"
@@ -43,8 +43,8 @@ check "the guard covers the operator scripts" "$cov" "yes"
 # A tree the guard's globs match. deploy/wfp/site is a file, as in this repo.
 tree() {
   d=$1
-  mkdir -p "$d/spikes/b2-wordpress" "$d/deploy/wfp"
-  printf '%s\n' '#!/bin/bash' 'echo ok' > "$d/spikes/b2-wordpress/ok.sh"
+  mkdir -p "$d/runtime" "$d/deploy/wfp"
+  printf '%s\n' '#!/bin/bash' 'echo ok' > "$d/runtime/ok.sh"
   printf '%s\n' '#!/bin/bash' 'echo ok' > "$d/deploy/wfp/site"
 }
 
@@ -53,7 +53,7 @@ run_guard() {
   d=$1
   (
     cd "$d" || exit 99
-    hits=$(grep -nE "$pat" spikes/b2-wordpress/*.sh deploy/wfp/*.sh deploy/wfp/site | grep -vE "$cfilter" || true)
+    hits=$(grep -nE "$pat" runtime/*.sh deploy/wfp/*.sh deploy/wfp/site | grep -vE "$cfilter" || true)
     if [ -n "$hits" ]; then
       printf '%s\n' "$hits"
       exit 1
@@ -84,7 +84,7 @@ check "guard names the redirect line" "$(printf '%s\n' "$red_out" | grep -c 'RED
 com="$work/com"
 tree "$com"
 printf '%s\n' '#!/bin/bash' '    # comment only <(echo COMMENTONLY)' > "$com/deploy/wfp/note.sh"
-printf '%s\n' '#!/bin/bash' '    # Command substitution, not `read < <(...)`: kept' > "$com/spikes/b2-wordpress/e2e.sh"
+printf '%s\n' '#!/bin/bash' '    # Command substitution, not `read < <(...)`: kept' > "$com/runtime/e2e.sh"
 com_out=$(run_guard "$com")
 com_rc=$?
 check "guard allows a process substitution in a comment" "$com_rc" "0"

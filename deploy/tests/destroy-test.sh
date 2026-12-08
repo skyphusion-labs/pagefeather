@@ -13,7 +13,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/destroy-test.XXXXXX")
 APIPID=""
 R2PID=""
 trap '[ -z "$APIPID" ] || kill "$APIPID" 2>/dev/null; [ -z "$R2PID" ] || kill "$R2PID" 2>/dev/null; rm -rf "${T:?}"' EXIT
-mkdir -p "$T/deploy/terraform/.terraform" "$T/deploy/mysql/.terraform" "$T/spikes/b2-wordpress" "$T/bin"
+mkdir -p "$T/deploy/terraform/.terraform" "$T/deploy/mysql/.terraform" "$T/runtime" "$T/bin"
 cp "${1:-$SRC/destroy.sh}" "$T/deploy/destroy.sh"; chmod +x "$T/deploy/destroy.sh"; cp "$SRC/tf-backend.sh" "$T/deploy/"
 # #1031: the media bucket is emptied with a temporary R2 credential (the deploy/wfp minter).
 mkdir -p "$T/deploy/wfp" && cp "$SRC/wfp/r2_temp.py" "$T/deploy/wfp/"

@@ -34,7 +34,7 @@ def red(label, text=None, oth=None, bs=None, want=None):
 
 
 # a part's step dropped: the first test step of ci-rest-a
-red("a step dropped from a part", ci.replace("      - name: PHP syntax\n        run: for f in spikes/b2-wordpress/php/*.php spikes/b2-wordpress/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="a step is in no part")
+red("a step dropped from a part", ci.replace("      - name: PHP syntax\n        run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="a step is in no part")
 # a part dropped from needs
 m = re.search(r"    needs: \[([^\]]*)\]", ci)
 parts = [p.strip() for p in m.group(1).split(",")]
@@ -76,6 +76,6 @@ red("a part without its setup step", ci.replace("      - run: php -v\n", "", 1),
 red("the coverage checkout persists credentials", ci.replace("      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: Install pcov", "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - name: Install pcov", 1), want="coverage job checks out")
 # the failure text says the fix
 red("a step added to a part says where the baseline is", ci.replace("      - name: PHP syntax\n", "      - name: PHP syntax\n        run: true\n      - name: A new step\n", 1), want="add it to tests/ci/ci-steps-baseline.txt in the same PR")
-red("a step dropped says the baseline edit is the reviewed act", ci.replace("      - name: PHP syntax\n        run: for f in spikes/b2-wordpress/php/*.php spikes/b2-wordpress/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="the baseline edit is the reviewed act")
+red("a step dropped says the baseline edit is the reviewed act", ci.replace("      - name: PHP syntax\n        run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="the baseline edit is the reviewed act")
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

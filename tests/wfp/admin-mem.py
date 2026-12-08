@@ -7,14 +7,14 @@ every request (so each request boots a fresh runtime) and, for the install page,
     python3 tests/wfp/admin-mem.py summary <label>.jsonl ...
 
 For each page and each switch (none, then one component off at a time; x-mem-off, see
-spikes/b2-wordpress/php/mem-trace.php) it sends N requests. Each request carries x-mem-trace, so
+runtime/php/mem-trace.php) it sends N requests. Each request carries x-mem-trace, so
 the site returns the operator-only x-mem-trace header: checkpoints along the boot with the live
 WASM heap (and Zend's numbers under USE_ZEND_ALLOC=1), the included files by component, the
 alloptions size and the locale. One JSON line per request: headers and that trace only, never a
 body or a cookie. The memory of record is the WASM heap: x-wasm-mib (the end of the request) and
 the trace's checkpoints. A component's cost is the page's heap with it ON minus with it OFF."""
 import json, os, re, statistics, sys, time
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../spikes/b2-wordpress/tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../runtime/tests"))
 
 PAGES = [
     ("dashboard", "GET", "/wp-admin/", ["woo", "wcadmin", "wcfeatures", "updates", "dashboard", "notices", "l10n"]),

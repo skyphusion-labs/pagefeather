@@ -11,7 +11,7 @@ fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails+1)); fi; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/page-cache-product.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
 # shellcheck source=SCRIPTDIR/lib.sh
 . "$ROOT/deploy/tests/lib.sh"

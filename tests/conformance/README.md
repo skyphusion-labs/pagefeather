@@ -31,7 +31,7 @@ The seed dismisses the "Welcome to the editor" guide through REST (`persisted_pr
 
 ## The pins (`pins.env`)
 
-Each suite is pinned to the versions our sites run (`spikes/b2-wordpress/build.sh`), by full commit sha:
+Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full commit sha:
 
 | suite | upstream | pin |
 |---|---|---|

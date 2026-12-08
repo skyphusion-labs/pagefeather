@@ -227,11 +227,11 @@ def pins_agree(root=None):
                 return l.split("=", 1)[1].strip()
         return None
     pv = first(os.path.join(HERE, "pins.env"), "WP_VERSION")
-    bv = first(os.path.join(root, "spikes", "b2-wordpress", "build.sh"), "WP_VERSION")
+    bv = first(os.path.join(root, "runtime", "build.sh"), "WP_VERSION")
     if pv and bv and pv == bv:
-        ok("pins.env WP_VERSION %s equals spikes/b2-wordpress/build.sh WP_VERSION" % pv)
+        ok("pins.env WP_VERSION %s equals runtime/build.sh WP_VERSION" % pv)
     else:
-        bad("pins.env WP_VERSION %r and spikes/b2-wordpress/build.sh WP_VERSION %r disagree (#1201)" % (pv, bv))
+        bad("pins.env WP_VERSION %r and runtime/build.sh WP_VERSION %r disagree (#1201)" % (pv, bv))
     vps = open(os.path.join(HERE, "vps-run.sh"), encoding="utf8").read()
     hard = re.findall(r"WordPress/WordPress#[0-9][^ \"]*", vps)
     ok("vps-run.sh takes the stock core from pins.env WP_VERSION") if not hard and "WordPress/WordPress#$WP_VERSION" in vps else bad("vps-run.sh hardcodes a core version: %s" % hard)

@@ -1,4 +1,4 @@
-// sqlImport() of spikes/b2-wordpress/sql-import.js against a fake database
+// sqlImport() of runtime/sql-import.js against a fake database
 // (issue #31). It tests the endpoint's rules, not MySQL.
 //   node sqlimport-endpoint.mjs <.mjs copy of sql-import.js>
 const { sqlImport } = await import(process.argv[2]);

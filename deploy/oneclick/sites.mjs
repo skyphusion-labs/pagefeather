@@ -301,7 +301,7 @@ export async function activateWoo(ctx, { script, spikeToken }) {
       method: 'POST', headers: { 'x-spike-token': spikeToken },
     }));
     // /_activate answers { out: <PHP output> }, and the PHP output ends with
-    // json_encode(['active' => is_plugin_active(...), ..., 'installed' => ...]) (spikes/b2-wordpress/index.js).
+    // json_encode(['active' => is_plugin_active(...), ..., 'installed' => ...]) (runtime/index.js).
     // #661: active alone is not enough, the same rule deploy.sh follows. An earlier attempt that died mid-install
     // leaves WooCommerce's install lock; the next activation then skips the install while WordPress still saves the
     // plugin as active (no version, no roles, every REST write 403). installed is true only for a real install.

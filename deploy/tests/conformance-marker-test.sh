@@ -51,10 +51,10 @@ if awk '
   /content\.sh --mu / { mu = NR }
   /^[[:space:]]*conformance_marker_install[[:space:]]/ { inst = NR }
   END { exit !(mu && inst && inst > mu) }
-' "$ROOT/spikes/b2-wordpress/build.sh"; then
+' "$ROOT/runtime/build.sh"; then
   order=1
 fi
-ok "spikes/b2-wordpress/build.sh calls conformance_marker_install after content.sh --mu" "$order"
+ok "runtime/build.sh calls conformance_marker_install after content.sh --mu" "$order"
 
 echo "$fails failing"
 exit $((fails > 0))

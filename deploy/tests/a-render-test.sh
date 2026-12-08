@@ -19,7 +19,7 @@ benchflags() { sed 's/^- compatibility_flags = \["nodejs_compat", "enable_reques
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails+1)); fi; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/a-render-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
 
 # render <out.toml> [VAR=value ...]: deploy.sh's variant-a config for site pfa-render, in a clean environment.

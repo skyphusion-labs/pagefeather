@@ -3,7 +3,7 @@
 #
 #   engine/tools/publish-lean.sh <artifact dir> <out dir>
 #
-# Reads the pin from spikes/b2-wordpress/engine.lock (ENGINE_LOCK overrides it, for tests). Refuses (exit 2) unless
+# Reads the pin from runtime/engine.lock (ENGINE_LOCK overrides it, for tests). Refuses (exit 2) unless
 # the artifact's 8_3_36/php_8_3.wasm and php_8_3.js are exactly the pinned sha256 values. Then writes into <out dir>:
 # the two files under their published names (LEAN_WASM_ASSET, LEAN_JS_ASSET; no published name says PHP), SHA256SUMS
 # of the two, the notices from #742's packager (deploy/release/package-notices.sh <out> "" lean: NOTICE, SOURCE,
@@ -14,7 +14,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 ART=${1:?usage: publish-lean.sh <artifact dir> <out dir>}
 OUT=${2:?usage: publish-lean.sh <artifact dir> <out dir>}
-LOCK=${ENGINE_LOCK:-$ROOT/spikes/b2-wordpress/engine.lock}
+LOCK=${ENGINE_LOCK:-$ROOT/runtime/engine.lock}
 sha() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d' ' -f1; }
 val() { sed -n "s/^$1=//p" "$LOCK"; }
 [ -s "$LOCK" ] || { echo "publish-lean: no lock at $LOCK" >&2; exit 2; }
@@ -38,7 +38,7 @@ cp "$w" "$OUT/$WA"; cp "$j" "$OUT/$JA"
 "$ROOT/deploy/release/package-notices.sh" "$OUT" "" lean
 for f in NOTICE SOURCE LICENSES.tar.gz; do [ -s "$OUT/$f" ] || { echo "publish-lean: the packager wrote no $f" >&2; exit 2; }; done
 cat > "$OUT/release-body.md" <<BODY
-The pagefeather engine, variant ${VARIANT}, pinned in spikes/b2-wordpress/engine.lock or engine-next.lock (#771, #1556).
+The pagefeather engine, variant ${VARIANT}, pinned in runtime/engine.lock or engine-next.lock (#771, #1556).
 
 This is a WebAssembly build of the pagefeather engine, made by engine/build.sh in this repository, variant ${VARIANT}, by the pagefeather-engine workflow run ${RUN}. It includes PHP (see NOTICE). Build id tag -e${TAG##*-}.
 
@@ -47,7 +47,7 @@ This is a WebAssembly build of the pagefeather engine, made by engine/build.sh i
 | $WA | $WS |
 | $JA | $JS |
 
-The two files are verified against the lock before this release is made; SHA256SUMS lists them. A build fetches them by these hashes and refuses any other bytes (spikes/b2-wordpress/engine.sh).
+The two files are verified against the lock before this release is made; SHA256SUMS lists them. A build fetches them by these hashes and refuses any other bytes (runtime/engine.sh).
 
 It ships with its notices (#584): NOTICE, SOURCE (the corresponding source: the build inputs at this tag, and the pinned upstream sources with their URLs) and LICENSES.tar.gz (the licence text of each component), from deploy/release/package-notices.sh. NOTICE and SOURCE name variant ${VARIANT}.
 

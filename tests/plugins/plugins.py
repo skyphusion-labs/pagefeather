@@ -9,7 +9,7 @@ Usage: B=<site url> ADMIN_PASSWORD=... plugins.py [slug ...]   (no slug: all)
 Prints one JSON line per plugin. Exit 0 always: a failed check is a result.
 """
 import json, os, re, sys, time, uuid
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../spikes/b2-wordpress/tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../runtime/tests"))
 import break_lib as L
 
 HERE = os.path.dirname(__file__)

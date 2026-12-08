@@ -1,6 +1,6 @@
 # Approach A test origin (issue #1, CR #27): MariaDB on a Vultr box, reached by
 # Hyperdrive through a Cloudflare Tunnel with an Access service token. Used by
-# our approach A Worker (spikes/b2-wordpress, env a-free and a-paid) and by
+# our approach A Worker (runtime, env a-free and a-paid) and by
 # HostlessWP measured as-is (tests/a/hostlesswp.md). Destroy it when the A
 # numbers are in docs/results.md: `terraform destroy` (see README.md).
 

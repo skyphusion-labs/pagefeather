@@ -41,7 +41,7 @@ check_tree() { # check_tree <label> <root as given, not resolved>
   o=$(pa HYPERDRIVE_PROVIDER=__proto__); ok "provider_apply refuses __proto__ ($o)" "$(printf '%s' "$o" | grep -q '^rc=2' && echo 1 || echo 0)"
   o=$(pa HYPERDRIVE_SQL_MODE=NO_BACKSLASH_ESCAPES); ok "provider_apply refuses a bad mode ($o)" "$(printf '%s' "$o" | grep -q '^rc=2' && echo 1 || echo 0)"
   # the render door: render_conf, kind a
-  local APP="$R/spikes/b2-wordpress" COMPAT
+  local APP="$R/runtime" COMPAT
   COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
   rend() { env -i PATH="$PATH" HOME="$T" ROOT="$R" APP="$APP" COMPAT="$COMPAT" NAME=pfa-render VARIANT=a LOCATION=wnam \
       SITE_ORIGIN=https://pfa-render.example.workers.dev BUCKET=MEDIA_BUCKET AI=0 PLACEMENT=aws:us-east-1 THROWAWAY=1 "$@" bash -c '

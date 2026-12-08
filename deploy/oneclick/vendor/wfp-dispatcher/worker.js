@@ -32,7 +32,7 @@
 // POST /_dbsnapshot to that user Worker through the plain namespace binding (not the outbound
 // Worker: this is not the site's own egress), with the site's SNAPSHOT_TOKEN secret, and waits up
 // to SNAPSHOT_TIMEOUT_MS (default 60000). The site dumps its database into its OWN bucket
-// (spikes/b2-wordpress/db-snapshot.mjs); nothing of the site's data passes through here. Every run
+// (runtime/db-snapshot.mjs); nothing of the site's data passes through here. Every run
 // logs one line "@event snapshot {json}"; a run that did not store throws, so the cron run is a
 // failure in Cron Events. The freshness check (#533) reads the bucket, not this log.
 const SNAPSHOT_PATH = '/_dbsnapshot';

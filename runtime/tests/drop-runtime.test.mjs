@@ -1,0 +1,104 @@
+// node --expose-gc --test runtime/tests/drop-runtime.test.mjs (#566)
+// A dropped PHP runtime must be RELEASED, never mid-use, and the release must not depend on a promise
+// continuation. #568 chained the release on the PHP queue and registered it nowhere: on pf394a the ledger
+// then still read wasmMiB 86.7 (lastBootedPhp set) after /_evict, so releaseRuntime never ran. workerd
+// drops the continuations of a finished or aborted request, and Node runs every continuation, so the
+// old test passed. These checks assert each release SYNCHRONOUSLY (no await between the call and the
+// assertion): a release that waits for a later turn reads as a FAIL.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRetirer } from '../runtime-drop.mjs';
+import { applyGate, needGc } from './require-env.mjs';
+
+const fakePhp = (name) => ({ name });
+
+test('idle: retire() releases at once, in the same call (no continuation)', () => {
+	const released = [];
+	const r = createRetirer((p) => released.push(p.name));
+	r.retire(fakePhp('a'));
+	assert.deepEqual(released, ['a'], 'released synchronously');
+	assert.equal(r.pending, 0);
+});
+
+test('during a run: not released mid-use; released synchronously when the run ends', () => {
+	const released = [];
+	const r = createRetirer((p) => released.push(p.name));
+	r.runStart();
+	r.retire(fakePhp('b'));
+	assert.deepEqual(released, [], 'a run executes: the runtime may be in use');
+	r.runEnd();
+	assert.deepEqual(released, ['b'], 'released inside runEnd(), with no later turn');
+});
+
+test('a stale lock (two runs at once): released only when the LAST run ends', () => {
+	const released = [];
+	const r = createRetirer((p) => released.push(p.name));
+	r.runStart(); r.runStart();
+	r.retire(fakePhp('c'));
+	r.runEnd();
+	assert.deepEqual(released, [], 'one run still executes');
+	r.runEnd();
+	assert.deepEqual(released, ['c']);
+});
+
+test('retire(php, true) only queues (a caller may still await that boot); the next run end releases it', () => {
+	const released = [];
+	const r = createRetirer((p) => released.push(p.name));
+	r.retire(fakePhp('orphan'), true);
+	assert.deepEqual(released, [], 'not released on the spot, even when idle');
+	r.runStart(); r.runEnd();
+	assert.deepEqual(released, ['orphan']);
+});
+
+test('null is ignored, a throwing release never escapes, and each runtime is released once', () => {
+	let n = 0;
+	const r = createRetirer(() => { n++; throw new Error('exit threw'); });
+	r.retire(null);
+	const p = fakePhp('d');
+	r.runStart(); r.retire(p); r.retire(p); r.runEnd();
+	assert.equal(n, 1);
+	assert.equal(r.pending, 0);
+});
+
+test('after the release, the retirer keeps no reference: the runtime is collected', async (t) => {
+	if (applyGate(t, needGc())) return;
+	const r = createRetirer(() => {});
+	let ref;
+	(() => {
+		const php = fakePhp('e');
+		php.heap = new ArrayBuffer(8 * 1048576); // stands in for the WebAssembly.Memory
+		ref = new WeakRef(php);
+		r.runStart(); r.retire(php); r.runEnd();
+	})();
+	// deref() keeps its target alive for the rest of the job: collect across ticks, read once.
+	for (let i = 0; i < 5; i++) { await new Promise((ok) => setTimeout(ok, 10)); globalThis.gc(); }
+	await new Promise((ok) => setTimeout(ok, 10));
+	assert.equal(ref.deref(), undefined, 'collected');
+});
+
+const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const code = src.split('\n').filter((l) => !/^\s*\/\//.test(l)).map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+test('index.js: every drop retires synchronously, and every PHP run reaps in its own finally', () => {
+	assert.equal([...code.matchAll(/bootPromise = null/g)].length, 1, 'exactly one, inside dropRuntime');
+	const drop = code.slice(code.indexOf('function dropRuntime() {'), code.indexOf('\n}\n', code.indexOf('function dropRuntime() {')));
+	assert.ok(drop.length > 0, 'dropRuntime() takes no argument');
+	assert.match(drop, /retirer\.retire\(held\)/);
+	assert.doesNotMatch(drop, /\bawait\b|\.then\(|waitUntil|\bPromise\./, 'no continuation in the drop');
+	// #1087: the run is withDbRun(dbHandler, fn) (approach A's MySQL connection lives the run); the bracket is unchanged.
+	assert.match(code, /retirer\.runStart\(\);\n\t+try \{\n\t+return await (?:fn\(\)|withDbRun\(dbHandler, fn\));[^\n]*\n\t+\} finally \{\n\t+retirer\.runEnd\(\);/, 'withPhp brackets every run');
+	// A boot that finished after a drop: with reuse off it is queued, never released on the spot (a caller may still use
+	// it). With reuse on (#724 review, finding 4) its callers are handed the current runtime instead, so nothing runs
+	// on it, and it is released at once (its memory comes back as the offer).
+	const late = code.slice(code.indexOf('if (gen !== bootGen) {', code.indexOf('async function boot(origin) {')), code.indexOf('return { php, handler,'));
+	assert.match(late, /if \(reuseActive\(\)\) \{[\s\S]*?retirer\.retire\(php, true\);\n\t+retirer\.releaseNow\(php\);\n\t+return handOff\(origin\);\n\t+\}\n(\t+\/\/[^\n]*\n)*\t+retirer\.retire\(php, true\);\n\t\}/, 'a boot that finished after a drop is queued (reuse off), or released and handed off (reuse on)');
+	assert.ok(!/dropAndRelease/.test(code), 'the continuation-based release is gone');
+	const ev = code.indexOf("if (url.pathname === '/_evict') {");
+	assert.ok(code.indexOf('dropRuntime();', ev) < code.indexOf("this.ctx.abort('evict", ev), '/_evict drops (and so releases, when idle) before it schedules the abort');
+	assert.match(code, /const forceRecycle = spikeOk && req\.headers\.get\('x-runtime-recycle'\) === 'force';/, 'the forced recycle is spike-gated');
+	// #598: the decision is recycle-line.mjs's (tests/recycle-line.test.mjs); it still takes crashed, the forced
+	// recycle and PHP_RECYCLE, and the line is RECYCLE_WASM_MIB's.
+	assert.match(code, /const recycleWhy = recycleDecision\(\{ crashed, forced: forceRecycle, wasmBytes, ocBytes: objectCacheBytes, lineBytes: line\.bytes, bootBytes: reuseActive\(\) \? runtimeBootBytes : 0, recycleOff: env\.PHP_RECYCLE === 'off' \}\);/);
+	assert.match(code, /const line = recycleLine\(env, ENGINE_RECYCLE_MIB\);/); // #771: the engine's own default line
+	assert.match(code, /if \(recycleWhy\) \{/);
+});

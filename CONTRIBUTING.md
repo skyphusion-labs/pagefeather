@@ -107,9 +107,9 @@ CI on a pull request runs the checks below. If you run them before you open the 
 request, you find a problem sooner than CI does.
 
 ```bash
-php -l spikes/b2-wordpress/php/*.php
-php -l spikes/b2-wordpress/tests/*.php
-php spikes/b2-wordpress/tests/dialect-test.php
+php -l runtime/php/*.php
+php -l runtime/tests/*.php
+php runtime/tests/dialect-test.php
 for f in $(git ls-files '*.sh'); do bash -n "$f"; done
 ```
 
@@ -117,7 +117,7 @@ The Worker files are ES modules, and `package.json` says `commonjs`, so check
 them as `.mjs`:
 
 ```bash
-cp spikes/b2-wordpress/index.js /tmp/woc-index.mjs && node --check /tmp/woc-index.mjs
+cp runtime/index.js /tmp/woc-index.mjs && node --check /tmp/woc-index.mjs
 cp spikes/b1-boot/index.js /tmp/woc-b1.mjs && node --check /tmp/woc-b1.mjs
 ```
 

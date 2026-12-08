@@ -18,7 +18,7 @@ const throws = (fn) => { try { fn(); return false; } catch { return true; } };
 // The authoritative approach-A env: the [env.a-paid-lean] block of the spike
 // wrangler, sliced to the next env table.
 const here = dirname(fileURLToPath(import.meta.url));
-const toml = readFileSync(join(here, '../../../spikes/b2-wordpress/wrangler.toml'), 'utf8');
+const toml = readFileSync(join(here, '../../../runtime/wrangler.toml'), 'utf8');
 const start = toml.indexOf('[env.a-paid-lean]');
 const end = toml.indexOf('[env.a-paid-do-lean]');
 const aLean = start >= 0 && end > start ? toml.slice(start, end) : '';

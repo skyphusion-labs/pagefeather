@@ -1,6 +1,6 @@
 // GD must not claim FreeType the lean libgd was built without (#590).
 //   node engine/tools/gd-freetype-smoke.mjs <php_8_3.js> <php_8_3.wasm>
-// Run from spikes/b2-wordpress after prepare.sh, on the lean engine (GD kept).
+// Run from runtime after prepare.sh, on the lean engine (GD kept).
 // Node 24 or later (JSPI). The pure check is gdFreetypeReportFails; the CLI boots PHP.
 import { pathToFileURL } from 'node:url';
 
@@ -49,7 +49,7 @@ async function main() {
 		console.error('usage: node engine/tools/gd-freetype-smoke.mjs <php_8_3.js> <php_8_3.wasm>');
 		process.exit(2);
 	}
-	const { boot, engine } = await import('../../spikes/b2-wordpress/tests/engine-contract.mjs');
+	const { boot, engine } = await import('../../runtime/tests/engine-contract.mjs');
 	const e = engine('gd-freetype-smoke', js, wasm, {});
 	const { php } = await boot(e);
 	const text = (await php.run({ code: GD_FREETYPE_PHP })).text;

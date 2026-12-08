@@ -24,7 +24,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # The pinned Wrangler. A test points WR at a stub.
 WR=${WR:-$ROOT/deploy/wr}
 TF="$ROOT/deploy/terraform"
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 # shellcheck source=SCRIPTDIR/tf-backend.sh

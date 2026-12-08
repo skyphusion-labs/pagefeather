@@ -17,7 +17,7 @@ It prints p50 and p95 per page, and for the slowest tenth of each page the
 values that differ from the rest. Exit 0: a failed request is a result.
 """
 import concurrent.futures as cf, json, os, statistics, sys, time, uuid
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "runtime", "tests"))
 import break_lib as L
 
 N = int(os.environ.get("N", "30"))

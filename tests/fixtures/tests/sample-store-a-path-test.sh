@@ -26,7 +26,7 @@ check "loader closing line admits when login was skipped" "$(grep -c 'every chec
 check "site import sets VARIANT=a for kind a" "$(awk '/^import_one\(\)/,/^}/' "$SITE" | grep -c 'IMP_VARIANT=a')" 1
 check "site import refuses SQLITE on kind a" "$(awk '/^import_one\(\)/,/^}/' "$SITE" | grep -c 'not SQLITE')" 1
 check "kind_a_refuse no longer claims import is refused" "$(grep -c 'site import is allowed for kind a' "$ROOT/deploy/wfp/kind-a.sh")" 1
-check "sql-import allows the admin password UPDATE" "$(grep -c 'Sample-store admin password only' "$ROOT/spikes/b2-wordpress/sql-import.js")" 1
+check "sql-import allows the admin password UPDATE" "$(grep -c 'Sample-store admin password only' "$ROOT/runtime/sql-import.js")" 1
 check "site update local -x keeps DEMO_LOCK" "$(sed -n '/^  local -x PHP_INI=/p' "$SITE" | grep -c 'DEMO_LOCK=')" 1
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/sample-store-a-path.XXXXXX")

@@ -11,7 +11,7 @@
 # Needs Docker. Uses PORT (default 8811, not 8797/8798) and the container
 # a2-opcache-diag (removed at the end). Output: build/opcache-diag/.
 set -uo pipefail
-cd "$(dirname "$0")/../../spikes/b2-wordpress" || exit 1
+cd "$(dirname "$0")/../../runtime" || exit 1
 export PLUGINS=${1:-}
 export WOO=${WOO:-0}
 export PORT=${PORT:-8811}

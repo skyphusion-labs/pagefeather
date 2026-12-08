@@ -1,6 +1,6 @@
 <?php
 /**
- * Tests for spikes/b2-wordpress/php/hyperdrive-sql-mode.php and the routing in
+ * Tests for runtime/php/hyperdrive-sql-mode.php and the routing in
  * hyperdrive-db.php (issue #50). No database: a fake Worker call records what
  * the drop-in sends.
  *
@@ -70,7 +70,7 @@ function skyphusion_worker_call( $json ) {
 	}
 	return json_encode( array( 'ok' => true, 'affected' => 1, 'insert_id' => 7 ) );
 }
-require __DIR__ . '/../../spikes/b2-wordpress/php/hyperdrive-db.php';
+require __DIR__ . '/../../runtime/php/hyperdrive-db.php';
 function sent( $sql ) {
 	global $wpdb, $SENT;
 	$SENT = array();

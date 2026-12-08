@@ -76,7 +76,7 @@ refuse "WP_CLI_DEV_KEYS_B64 is a local engine check only" WP_CLI_DEV_KEYS_B64=ab
 refuse "WP_CLI_WALL_MS is a local engine check only" WP_CLI_WALL_MS=200
 refuse "WP_CLI_SLOW_MS is a local engine check only" WP_CLI_SLOW_MS=3000
 
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
 T=$(mktemp -d "${TMPDIR:-/tmp}/wp-cli-1258-render.XXXXXX")
 render_conf_try() {
@@ -120,7 +120,7 @@ render_conf_try SPIKE_TOKEN=not-the-local-token; rc=$?
 ok "render-conf.sh with a real token renders and does not write DEV_LOCAL (rc $rc)" "$([ $rc = 0 ] && ! grep -q 'DEV_LOCAL' "$T/render.toml" && ! grep -q 'local-spike-token' "$T/render.toml" && ! grep -q 'WP_CLI_DEV_KEYS_B64\|WP_CLI_WALL_MS\|WP_CLI_SLOW_MS' "$T/render.toml" && echo 1 || echo 0)"
 render_user_try SPIKE_TOKEN=not-the-local-token; rc=$?
 ok "deploy/wfp with a real token renders and does not write DEV_LOCAL (rc $rc)" "$([ $rc = 0 ] && ! grep -q 'DEV_LOCAL' "$T/user.toml" && ! grep -q 'local-spike-token' "$T/user.toml" && ! grep -q 'WP_CLI_DEV_KEYS_B64\|WP_CLI_WALL_MS\|WP_CLI_SLOW_MS' "$T/user.toml" && echo 1 || echo 0)"
-ok "run.sh is the only writer of the DEV_LOCAL worker var" "$(grep -q -- '--var "DEV_LOCAL:1"' "$ROOT/spikes/b2-wordpress/run.sh" && ! grep -q 'DEV_LOCAL =' "$ROOT/deploy/render-conf.sh" "$ROOT/deploy/wfp/lib.sh" "$ROOT/deploy/deploy.sh" && echo 1 || echo 0)"
+ok "run.sh is the only writer of the DEV_LOCAL worker var" "$(grep -q -- '--var "DEV_LOCAL:1"' "$ROOT/runtime/run.sh" && ! grep -q 'DEV_LOCAL =' "$ROOT/deploy/render-conf.sh" "$ROOT/deploy/wfp/lib.sh" "$ROOT/deploy/deploy.sh" && echo 1 || echo 0)"
 
 rm -rf "$FENCE" "$T"
 rm -f /tmp/wp-cli-1258.out /tmp/wp-cli-1258.err

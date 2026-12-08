@@ -1,5 +1,5 @@
 // A measurement flag never reaches a real site (#394): HEADROOM_PROBE turns on GET /_headroom, which ENDS
-// the PHP object's isolate by design (spikes/b2-wordpress/headroom.mjs). It is a measurement-build flag,
+// the PHP object's isolate by design (runtime/headroom.mjs). It is a measurement-build flag,
 // set only on a throwaway through deploy/wfp's environment, never by the reference provisioning path
 // (deploy/provision) or the one-click path (deploy/oneclick, its vendored copy). This reads what both
 // generators produce for b-dosql and approach A, and fails if either sets it.

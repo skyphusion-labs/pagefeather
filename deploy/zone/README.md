@@ -282,7 +282,7 @@ measured there.
 
 `edge_ttl` defaults to 3600, so without a purge a published change is stale at
 the edge for up to one hour (or longer when `EDGE_TTL` is higher). The
-purge-on-publish path (proven, in `spikes/b2-wordpress/`)
+purge-on-publish path (proven, in `runtime/`)
 closes that:
 
 - `php/zone-cache-purge.php` (a gated mu-plugin) hooks `transition_post_status`

@@ -9,7 +9,7 @@ N runs, plus queries and database ms per request where the target reports them
 Usage: B=<url> ADMIN_PASSWORD=... N=10 python3 tests/a/bench.py
 """
 import json, os, statistics, sys, urllib.parse, uuid
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "runtime", "tests"))
 import break_lib as L
 
 N = int(os.environ.get("N", "10"))

@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 WP_VERSION=7.1.5
-WP_SHA1=d7d004a092a4e8f2b28dc8f4089a11fea9a38807   # as spikes/b2-wordpress/build.sh
+WP_SHA1=d7d004a092a4e8f2b28dc8f4089a11fea9a38807   # as runtime/build.sh
 SQLITE_DI_REF=f05c1f9
 WOO_VERSION=11.2.1
 WOO_SHA256=5317434cb381b5fdc7c1dd6ee258324f08c390976aaf8d1199f2a0e9a3ab8586
@@ -13,7 +13,7 @@ WOO_SHA256=5317434cb381b5fdc7c1dd6ee258324f08c390976aaf8d1199f2a0e9a3ab8586
 # (docs/prior-art.md).
 OC_REF=f611f5bff7c02c3808320250631591012df3912a
 OC_SHA256=afa6d39aa2e664706136825f574c68ba267c1f96581b433255739aeaff319c01
-cache=../b2-wordpress/build/cache   # shared download cache with spike B2
+cache=../../runtime/build/cache   # shared download cache with spike B2
 mkdir -p "$cache"
 [ -f "$cache/wordpress-$WP_VERSION.zip" ] || curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip" -o "$cache/wordpress-$WP_VERSION.zip"
 [ -f "$cache/wordpress-$WP_VERSION.zip.sha1" ] || curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" -o "$cache/wordpress-$WP_VERSION.zip.sha1"
@@ -43,8 +43,8 @@ unzip -q "$cache/woocommerce-$WOO_VERSION.zip" -d "$wp/wp-content/plugins"
 [ -z "${IMPORT_CONTENT:-}" ] || ../../deploy/import/content.sh "$IMPORT_CONTENT" "$wp/wp-content"
 mkdir -p "$wp/wp-content/mu-plugins/r2-uploads"
 cp php/00-worker-call.php php/query-count.php php/c1-queue.php php/c1-purge-log.php php/c1-mail.php "$wp/wp-content/mu-plugins/"
-cp ../b2-wordpress/php/r2-uploads.php ../b2-wordpress/php/edge-cache.php ../b2-wordpress/php/woo-edge.php "$wp/wp-content/mu-plugins/"
-cp ../b2-wordpress/php/cf-images-editor.php "$wp/wp-content/mu-plugins/r2-uploads/"
+cp ../../runtime/php/r2-uploads.php ../../runtime/php/edge-cache.php ../../runtime/php/woo-edge.php "$wp/wp-content/mu-plugins/"
+cp ../../runtime/php/cf-images-editor.php "$wp/wp-content/mu-plugins/r2-uploads/"
 # IMPORT_MU_PLUGINS: the existing site's own mu-plugins, after the build's (content.sh --mu).
 [ -z "${IMPORT_CONTENT:-}" ] || [ -z "${IMPORT_MU_PLUGINS:-}" ] || ../../deploy/import/content.sh --mu "$IMPORT_CONTENT" "$wp/wp-content"
 cp php/wp-config.php "$wp/"

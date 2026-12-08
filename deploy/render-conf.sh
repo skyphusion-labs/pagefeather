@@ -95,7 +95,7 @@ render_conf() {
   # and its zone (deploy/lib/custom-domain.sh) before any step. Unset: no route, workers.dev only, as before.
   [ -z "${CUSTOM_DOMAIN:-}" ] || echo "routes = [{ pattern = \"$CUSTOM_DOMAIN\", custom_domain = true }]"
   # From address: MAIL_FROM, else wordpress@<site host> when that host can send
-  # (spikes/b2-wordpress/mail-from.mjs). A workers.dev host sends nothing.
+  # (runtime/mail-from.mjs). A workers.dev host sends nothing.
   # #1056: MAIL_ALLOWED_TO, the destination allowlist (allowed_destination_addresses), as c1 has.
   SITE_ORIGIN="$SITE_ORIGIN" MAIL_FROM="${MAIL_FROM:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" node "$APP/mail-from.mjs" --binding
   echo '[assets]'; echo 'directory = "build/public"'; echo 'binding = "ASSETS"'; echo 'not_found_handling = "none"'
@@ -176,7 +176,7 @@ render_conf() {
   if [ "$VARIANT" = b-dosql ]; then page_cache_ttl_check || return 1; page_cache_ttl_line || return 1; fi
   # OPCACHE_MC (#610): a b-dosql store renders 64 (the runtime's OPcache size), every other site nothing (48).
   [ "$VARIANT" != b-dosql ] || node "$ROOT/deploy/provision/a-vars-toml.mjs" opcache-mc || return 1
-  # AI alt text (spikes/b2-wordpress/php/ai-alt-text.php): off switch, model, input flavor.
+  # AI alt text (runtime/php/ai-alt-text.php): off switch, model, input flavor.
   [ -z "${AI_ALT+x}" ] || echo "AI_ALT = \"$AI_ALT\""
   [ -z "${AI_ALT_MODEL+x}" ] || echo "AI_ALT_MODEL = \"$AI_ALT_MODEL\""
   [ -z "${AI_ALT_INPUT+x}" ] || echo "AI_ALT_INPUT = \"$AI_ALT_INPUT\""

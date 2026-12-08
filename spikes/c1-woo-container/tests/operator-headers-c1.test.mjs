@@ -10,7 +10,7 @@ const at = src.indexOf('export default {');
 const fetchFn = src.slice(at);
 
 test('c1 imports the one shared helper from b2 (no second copy)', () => {
-	assert.match(src, /import \{ stripOperatorHeaders \} from '\.\.\/b2-wordpress\/operator-headers\.mjs';/);
+	assert.match(src, /import \{ stripOperatorHeaders \} from '\.\.\/\.\.\/runtime\/operator-headers\.mjs';/);
 	assert.ok(!/function stripOperatorHeaders\(/.test(src), 'no local copy');
 });
 test('the strip runs on the request before any path reaches the container, only without a valid token', () => {

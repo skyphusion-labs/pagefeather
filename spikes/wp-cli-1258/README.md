@@ -12,7 +12,7 @@ From this directory:
 ./run.sh
 ```
 
-When `spikes/b2-wordpress/node_modules`, `vendor/php_8_3.wasm`, or `build/site.zip` is missing, the script runs `npm ci`, `./prepare.sh`, and `./build.sh` there.
+When `runtime/node_modules`, `vendor/php_8_3.wasm`, or `build/site.zip` is missing, the script runs `npm ci`, `./prepare.sh`, and `./build.sh` there.
 
 The script downloads `wp-cli.phar` from `https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar` and checks it against `wp-cli.phar.sha512` from the same directory. The files stay in `cache/`. That directory is gitignored.
 
@@ -37,6 +37,6 @@ Two entries are measured. `mode=phar` includes `wp-cli.phar` (the real entry). `
 
 Results go to `out/results.json` and `out/engine.json`.
 
-Needs Node 24 or later, python3, and curl. The dev server is `spikes/b2-wordpress/run.sh`, which uses the pinned Wrangler at `deploy/wr`. The first run needs the network for npm, the engine pin, WordPress, WooCommerce, and the WP-CLI build.
+Needs Node 24 or later, python3, and curl. The dev server is `runtime/run.sh`, which uses the pinned Wrangler at `deploy/wr`. The first run needs the network for npm, the engine pin, WordPress, WooCommerce, and the WP-CLI build.
 
 OPcache starts empty (`build/opcache.zip` from `build.sh`). The first PHP request compiles scripts. `./opcache.sh` is not part of this harness.

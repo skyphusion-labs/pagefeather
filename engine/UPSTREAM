@@ -19,7 +19,7 @@ PHP_REF_COMMIT=5ba6ad519229ac09fc4fc74155c76bdca69ae0de
 PHP_TARBALL_SHA256=dd54693aa334c5c4d72e9aee96b082c2473750a18a6c1d105789c93a3b1692fd
 # Emscripten: base-image/Dockerfile installs 4.0.19 with emsdk from its HEAD. S1 keeps that unchanged.
 EMSDK_VERSION=4.0.19
-# What we ship today (spikes/b2-wordpress/node_modules/@php-wasm/web-8-3/jspi), the S1 byte target.
+# What we ship today (runtime/node_modules/@php-wasm/web-8-3/jspi), the S1 byte target.
 SHIPPED_WASM_SHA256=4a35d44ed3decb9b9db529c6802a7c4e16bf921c469cc7613478a645b5e68da8
 SHIPPED_JS_SHA256=aecfbb4aa0303bad244952e0ec850e8ee9429e235a21636ab6ccd708a67befb6
 # The two build-host facts the shipped binary embeds (measured 2026-11-14 with strings on the shipped

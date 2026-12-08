@@ -13,7 +13,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/page-cache-ttl-test.XXXXXX"); trap 'rm -rf "$T"' 
 # shellcheck source=SCRIPTDIR/lib.sh
 . "$ROOT/deploy/tests/lib.sh"
 FENCE="$T/fence"; fence_dir "$FENCE"
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
 rc_() { local v=$1; shift
   # shellcheck disable=SC2016

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# HEAP_PROBE (hb1202, #1591, TM-HB1202 finding 13): the operator-only heap instrument (spikes/b2-wordpress/heap-reading.mjs,
+# HEAP_PROBE (hb1202, #1591, TM-HB1202 finding 13): the operator-only heap instrument (runtime/heap-reading.mjs,
 # the /_heap route, the heapRead bridge message). It reads the wasm heap: numbers and code names only, never values. Even
 # so it is a MEASUREMENT for THROWAWAY sites: it walks the heap on request and adds CPU. Off unless HEAP_PROBE=on; the
 # Worker then ALSO needs a valid spike token on the request. Same rule as deploy/fault-inject.sh. Allowed only when ALL hold:

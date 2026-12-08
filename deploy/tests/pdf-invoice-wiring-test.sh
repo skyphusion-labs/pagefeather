@@ -43,7 +43,7 @@ PY
 )"
 
 echo "2. deploy/deploy.sh"
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
 rc_() { # rc_ <out.toml> [VAR=value ...]: deploy.sh's b-dosql config, in a clean environment
   local dst=$1; shift

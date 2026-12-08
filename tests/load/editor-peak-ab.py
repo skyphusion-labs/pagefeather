@@ -12,7 +12,7 @@ spike-gated). Also reads, from the editor's preloaded answers, that the deferral
 arm did not defer. Needs the spike token: it never runs on a visitor's terms.
 """
 import json, os, statistics, sys, time
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "spikes", "b2-wordpress", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "runtime", "tests"))
 for k in ("B", "ADMIN_PASSWORD", "SPIKE_TOKEN"):
     if not os.environ.get(k):
         sys.exit("editor-peak-ab: set %s" % k)

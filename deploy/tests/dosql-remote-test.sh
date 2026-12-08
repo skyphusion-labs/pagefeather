@@ -19,7 +19,7 @@ trap 'rm -rf "$T"' EXIT
 . "$ROOT/deploy/tests/lib.sh"   # refuse, behind the fence
 FENCE="$T/fence"; fence_dir "$FENCE"
 D="$ROOT/deploy/deploy.sh"; S="$ROOT/deploy/a-settings.sh"; L="$ROOT/deploy/lib/remote-packs.sh"
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 line() { grep -nE "$2" "$1" | head -1 | cut -d: -f1; }   # line <file> <ERE>: the first matching line number, or empty
 
 echo "1. the settings"

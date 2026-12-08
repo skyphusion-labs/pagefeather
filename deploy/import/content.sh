@@ -1,6 +1,6 @@
 #!/bin/bash
 # Copy the theme and plugins of an existing site into the build (issue #31).
-# spikes/b2-wordpress/build.sh calls this when IMPORT_CONTENT is set.
+# runtime/build.sh calls this when IMPORT_CONTENT is set.
 #
 #   IMPORT_THEMES="child parent" IMPORT_PLUGINS="woocommerce hello.php" \
 #     content.sh <source wp-content> <build wp-content>

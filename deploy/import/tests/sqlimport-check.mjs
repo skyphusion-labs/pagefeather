@@ -1,4 +1,4 @@
-// Tests of checkStatement() in spikes/b2-wordpress/sql-import.js (issue #31).
+// Tests of checkStatement() in runtime/sql-import.js (issue #31).
 //   node sqlimport-check.mjs <path to a .mjs copy of sql-import.js>
 // Prints "ok" or "FAIL" per case; exit 1 on any FAIL.
 const { checkStatement } = await import(process.argv[2]);

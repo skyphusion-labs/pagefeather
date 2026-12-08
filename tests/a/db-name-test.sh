@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-cp "$root/spikes/b2-wordpress/php/wp-config.php" "$dir/"
+cp "$root/runtime/php/wp-config.php" "$dir/"
 cat > "$dir/wp-settings.php" <<'PHP'
 <?php
 echo DB_NAME;

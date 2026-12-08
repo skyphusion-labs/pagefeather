@@ -474,7 +474,7 @@ c1_measure() {
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   res="$ROOT/deploy/results/$NAME-$stamp.json"
   w=$(mktemp -d)
-  SPIKE_TOKEN=$SPIKE_TOKEN ADMIN_PASSWORD=$ADMIN_PASSWORD "$ROOT/spikes/b2-wordpress/e2e.sh" "$URL" > "$w/e2e" 2>&1 || e2e_exit=$?
+  SPIKE_TOKEN=$SPIKE_TOKEN ADMIN_PASSWORD=$ADMIN_PASSWORD "$ROOT/runtime/e2e.sh" "$URL" > "$w/e2e" 2>&1 || e2e_exit=$?
   B=$URL ADMIN_PASSWORD=$ADMIN_PASSWORD N=${N:-10} python3 "$ROOT/tests/a/bench.py" > "$w/bench" 2>&1 || true
   boot0=$(curl -q -s -m 30 "$URL/_boot.txt" || true)
   curl -q -s -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN") "$URL/_store-stop" > /dev/null || true

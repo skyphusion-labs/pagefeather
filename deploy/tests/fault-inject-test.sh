@@ -30,7 +30,7 @@ ok "  and it renders FAULT_INJECT = \"sql-fail\"" "$([ "$(line FAULT_INJECT=sql-
 chk b-dosql pf9x FAULT_INJECT=sql-fail; ok "sql-fail without THROWAWAY: refused (rc 2)" "$([ $? = 2 ] && grep -q 'FAULT_INJECT needs THROWAWAY=1' "$T/chk.err" && echo 1 || echo 0)"
 chk b-dosql zarapo FAULT_INJECT=sql-fail THROWAWAY=1; ok "sql-fail on a live site: refused even with THROWAWAY=1" "$([ $? = 2 ] && grep -q 'zarapo is a live site' "$T/chk.err" && echo 1 || echo 0)"
 for bad in on 1 yes after_insert sql_fail ''x; do chk b-dosql pf9x FAULT_INJECT=$bad THROWAWAY=1; ok "FAULT_INJECT=$bad: refused" "$([ $? = 2 ] && grep -q 'FAULT_INJECT must be after-insert, sql-fail, email or unset' "$T/chk.err" && echo 1 || echo 0)"; done
-# #1062 (strummer on cf759hx): the email rejection seam (EMAIL_FAULT=reject-N, spikes/b2-wordpress/fault-inject.mjs) had no
+# #1062 (strummer on cf759hx): the email rejection seam (EMAIL_FAULT=reject-N, runtime/fault-inject.mjs) had no
 # deploy path on approach A. FAULT_INJECT=email arms it: it kills no isolate (N sends reject), so it is allowed on b-dosql
 # AND a, the two tiers with this mail path, under the same THROWAWAY=1 and live-site rule. It needs EMAIL_FAULT=reject-N.
 o=$(line FAULT_INJECT=email EMAIL_FAULT=reject-1 THROWAWAY=1)

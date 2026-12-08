@@ -77,7 +77,7 @@ No funnel and no upsell. The reader's own Cloudflare account runs everything.
 
 ## Spike config
 
-The spike config is [spikes/b2-wordpress/wrangler.toml](spikes/b2-wordpress/wrangler.toml).
+The spike config is [runtime/wrangler.toml](runtime/wrangler.toml).
 
 `env.free` is the Workers Free deploy. The worker name is `wp-on-d1-spike`. The D1 database name is `wp-on-d1-spike`. The file records this env as Workers Free (measured 2026-11-03).
 

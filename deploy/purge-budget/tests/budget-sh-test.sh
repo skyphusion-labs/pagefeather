@@ -68,7 +68,7 @@ ok "bound: exactly the four lines" "$([ "$(b PURGE_BUDGET_BIND=1 -- purge_budget
 ok "bound: the suffix is the same lines after a newline" "$([ "$(b PURGE_BUDGET_BIND=1 -- 'printf x; purge_budget_toml_suffix')" = "x"$'\n'"$want" ] && echo 1 || echo 0)"
 
 echo "4. deploy.sh (render_conf, b-dosql)"
-APP="$ROOT/spikes/b2-wordpress"
+APP="$ROOT/runtime"
 COMPAT=$(sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.toml" | head -1)
 rc_() {
   # shellcheck disable=SC2016

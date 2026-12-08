@@ -240,7 +240,7 @@ register_site_values() {  # register_site_values <site>: prints a line for final
   done
   echo "site $s: $got sensitive output(s) registered for masking; none read for:${miss:- (none missing)}"
 }
-cron_default() { grep -aoE 'CRON_INTERVAL_MS\)? \|\| [0-9]+' "$PFD/spikes/b2-wordpress/index.js" 2>/dev/null | head -1 | grep -o '[0-9]*$' || true; }
+cron_default() { grep -aoE 'CRON_INTERVAL_MS\)? \|\| [0-9]+' "$PFD/runtime/index.js" 2>/dev/null | head -1 | grep -o '[0-9]*$' || true; }
 cron_readback() {  # cron_readback <site>: the value the deploy recorded for the site, read from its media bucket
   local s=$1 b j v; j=$ROOT/settings-$s.json
   [ "$SITE_KIND" != approach-a ] || { echo "not read back here (approach A: deploy.sh reads it; there is no deploy/wfp record)"; return 0; }
@@ -278,7 +278,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
       echo "seed $(basename "$f2"): $(grep -aoE 'login_attempts[=\": ]*[0-9]+' "$f2" | tr '\n' ' ' | grep . || echo 'no login_attempts in this log')"
     done
     for ev in write-loss php-fatal frame-stranded frame-rollback-failed frame-recover memory-reset x-write-loss x-platform-error; do
-      echo "event-name '$ev' occurs $(git -C "$PFD" grep -c -e "$ev" -- spikes/b2-wordpress 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}') time(s) in spikes/b2-wordpress at this sha (0 = renamed or gone)"
+      echo "event-name '$ev' occurs $(git -C "$PFD" grep -c -e "$ev" -- runtime 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}') time(s) in runtime at this sha (0 = renamed or gone)"
     done
     echo "log query: not run on the box; the row's query must state its cap (2,000 events per slice) and the window of each arm from job.log"
   } > "$f"
@@ -437,7 +437,7 @@ addsite() {  # addsite <site> <suite>
   # site, 1 when that remove did not finish, 42 only inside site.sh; the exit code is not the test) and the site comes down NOW
   if [ $rc != 0 ] && [ "$SITE_KIND" != b-dosql ]; then : > "$ROOT/tier.stop"; failed_site_remove "$s"; fi
   grep -a "build id\|build-id\|^build" $O/add-$s.log | tail -3
-  log "local build id: $(cat "$PFD/spikes/b2-wordpress/build/build-id.js" 2>/dev/null | tr -d '\n' | cut -c1-160)"
+  log "local build id: $(cat "$PFD/runtime/build/build-id.js" 2>/dev/null | tr -d '\n' | cut -c1-160)"
   return $rc
 }
 runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]

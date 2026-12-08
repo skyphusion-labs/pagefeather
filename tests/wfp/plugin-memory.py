@@ -59,7 +59,7 @@ def opener(jar=None):
 
 
 def bust(path):
-    # nocache is in PAGE_CACHE_NO_PARAM (spikes/b2-wordpress/index.js): the page cache skips it.
+    # nocache is in PAGE_CACHE_NO_PARAM (runtime/index.js): the page cache skips it.
     return path + ("&" if "?" in path else "?") + "nocache=%d" % time.time_ns()
 
 
