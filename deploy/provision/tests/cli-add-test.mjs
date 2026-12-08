@@ -218,6 +218,102 @@ for (const bad of ['90s', '-1', '1.5', 'abc', '1e3', ' 90']) {
   ok('1815 CLI: no-site for 70 s then 200: the first add installs, exit 0', r.exitCode === 0 && r.summary.installed === true && n > 6);
   ok('1815 CLI: each try is one stderr line with the status and a fixed reason', (errText.match(/install: try \d+: HTTP 404, the site map entry has not reached this edge yet/g) || []).length === n);
 }
+// pagefeather#1776: a stateful fake (the KV map, the namespace scripts, the DNS record), so a retry reads what the first run wrote.
+function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale = false } = {}) {
+  const calls = [];
+  const kv = new Map(Object.entries(seed));
+  const scripts = new Set(seedScripts);
+  let dnsFails = dnsFailsOnce ? 1 : 0, dnsPlaced = 0;
+  const res = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    calls.push({ url, method, body: init.body });
+    let m;
+    if (method === 'POST' && url.endsWith('/_install')) return res({ out: '{"installed":true,"user_id":1}' });
+    if (method === 'POST' && /\/dns_records$/.test(url)) {
+      if (dnsFails > 0) { dnsFails--; return res({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }, 403); }
+      dnsPlaced++; return res({ success: true, result: {} });
+    }
+    if (method === 'POST' && /\/storage\/kv\/namespaces$/.test(url)) return res({ success: true, result: { id: 'OCKVID', title: 'oc' } });
+    if ((m = url.match(/\/storage\/kv\/namespaces\/[^/]+\/values\/([^/?]+)$/))) {
+      const key = decodeURIComponent(m[1]);
+      if (method === 'PUT') { kv.set(key, init.body); return res({ success: true, result: {} }); }
+      if (method === 'DELETE') { kv.delete(key); return res({ success: true, result: {} }); }
+      if (method === 'GET') return kv.has(key) && !kvStale ? { ok: true, status: 200, json: async () => JSON.parse(kv.get(key)), text: async () => kv.get(key) } : res({ success: false, errors: [{ code: 10009 }] }, 404);
+    }
+    if ((m = url.match(/\/scripts\/([^/]+)$/))) {
+      if (method === 'PUT') { scripts.add(m[1]); return res({ success: true, result: {} }); }
+      if (method === 'GET') return scripts.has(m[1]) ? res({ success: true, result: { script: { id: m[1] } } }) : res({ success: false, errors: [{ code: 10090 }] }, 404);
+    }
+    if (method === 'GET' && /\/hyperdrive\/configs\/[^/]+$/.test(url)) return res({ success: true, result: { id: 'HD', caching: { disabled: true } } });
+    return res({ success: true, result: {} });
+  };
+  return { fetchImpl, calls, kv, scripts, dnsPlaced: () => dnsPlaced, mutating: () => calls.filter((c) => c.method !== 'GET'),
+    puts: (re) => calls.filter((c) => c.method === 'PUT' && re.test(c.url)) };
+}
+const HOSTKEY = 'atest.skyphusionwp.dev';
+const markedEntry = (extra = {}, startedAt = new Date(Date.now() - 3600e3).toISOString()) => JSON.stringify({ script: 'site-atest', kind: 'a', outbound: true, provisioning: { runId: 'oldrun', startedAt }, ...extra });
+async function runWith(api, tf, over = {}) {
+  const outs = [], errs = [];
+  const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env(),
+    { out: (s) => outs.push(s), err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0, ...over } });
+  return { r, outText: outs.join('\n'), errText: errs.join('\n') };
+}
+{
+  // Run 1: the hostname step fails once, after the script upload and the site map write.
+  const api = statefulApi();
+  const tf1 = join(dir, 'hm1.token');
+  const e1 = await rej(() => runWith(api, tf1));
+  const entry1 = JSON.parse(api.kv.get(HOSTKEY) || 'null');
+  ok('1776 run 1: the hostname step fails, the add throws', /ensureProxiedHostname/.test(e1 || ''));
+  ok('1776 run 1: the script was uploaded and the entry is KEPT with the mark (run id and start time)', api.scripts.has('site-atest') && entry1 && entry1.script === "site-atest" && entry1.provisioning && typeof entry1.provisioning.runId === 'string' && entry1.provisioning.runId.length >= 8 && Number.isFinite(Date.parse(entry1.provisioning.startedAt)));
+  ok('1776 run 1: the entry is never deleted on failure', !api.calls.some((c) => c.method === 'DELETE' && /\/values\//.test(c.url)));
+  // Run 2, at once: the first run may still be running, so a young mark is a refusal (a stated age), nothing is overwritten.
+  const before = api.puts(/\/scripts\/site-atest$/).length;
+  const tf2 = join(dir, 'hm2.token');
+  const e2 = await rej(() => runWith(api, tf2));
+  ok('1776 young mark: refused, names the age and the takeover time, no second upload', /half-made|not finished/.test(e2 || '') && /minute/.test(e2 || '') && api.puts(/\/scripts\/site-atest$/).length === before);
+  // Run 3: past the age (the cfg override stands for the clock): the retry uploads, places the record and installs.
+  const tf3 = join(dir, 'hm3.token');
+  const { r, outText, errText } = await runWith(api, tf3, { halfMadeTakeoverMs: 0 });
+  const s = JSON.parse(outText);
+  const up = api.puts(/\/scripts\/site-atest$/);
+  const meta = JSON.parse(await up[up.length - 1].body.get('metadata').text());
+  const deployed = meta.bindings.find((b) => b.type === 'secret_text' && b.name === 'SPIKE_TOKEN').text;
+  const entry3 = JSON.parse(api.kv.get(HOSTKEY));
+  ok('1776 retry: uploads again, places the DNS record, installs, exit 0', r.exitCode === 0 && up.length === 2 && api.dnsPlaced() === 1 && s.installed === true);
+  ok('1776 retry: the final entry has NO mark and is installed', entry3.provisioning === undefined && entry3.installed === true && entry3.script === 'site-atest');
+  ok('1776 retry: the token file holds the token that is deployed, and was not removed', existsSync(tf3) && readFileSync(tf3, 'utf8').trim() === deployed && s.siteTokenFile === tf3);
+  ok('1776 retry: the password is printed once (this run set it)', typeof s.admin.password === 'string' && count(outText + errText, s.admin.password) === 1);
+  ok('1776 retry: not reported as an existing site', !/already exists/i.test(errText));
+  // Run 4: now the site is complete: an existing site is returned, said plainly, nothing written.
+  const tf4 = join(dir, 'hm4.token');
+  const n = api.mutating().length;
+  const four = await runWith(api, tf4);
+  ok('1776 complete site: returned as existing, said plainly, nothing written, token file removed, no password', four.r.exitCode === 0 && api.mutating().length === n && /returned the EXISTING, complete site/.test(four.errText) && !existsSync(tf4) && JSON.parse(four.outText).admin.password === undefined);
+}
+{
+  // An old mark (an hour) takes over with no override.
+  const api = statefulApi({ dnsFailsOnce: false, seed: { [HOSTKEY]: markedEntry() }, seedScripts: ['site-atest'] });
+  const { r } = await runWith(api, undefined);
+  ok('1776 old mark (1 h) with a script present: takes over by default, no refusal to clobber', r.exitCode === 0 && api.puts(/\/scripts\/site-atest$/).length === 1);
+}
+{
+  // The proof is strict: script and kind must match, else a refusal and nothing is written.
+  for (const [label, extra] of [['another script', { script: 'site-other' }], ['another kind', { kind: 'wp' }]]) {
+    const api = statefulApi({ dnsFailsOnce: false, seed: { [HOSTKEY]: markedEntry(extra) }, seedScripts: ['site-atest'] });
+    const msg = await rej(() => runWith(api, undefined, { halfMadeTakeoverMs: 0 }));
+    ok(`1776 mark with ${label}: refused, nothing written`, msg !== null && api.mutating().length === 0);
+  }
+  // Stale-absent read of a live site: the entry reads absent while the script exists: stays a refusal.
+  const api2 = statefulApi({ dnsFailsOnce: false, seed: { [HOSTKEY]: markedEntry() }, seedScripts: ['site-atest'], kvStale: true });
+  const m2 = await rej(() => runWith(api2, undefined, { halfMadeTakeoverMs: 0 }));
+  ok('1776 entry reads absent while the script exists: refusal to clobber, nothing written', /refusing to clobber/.test(m2 || '') && api2.mutating().length === 0);
+  // An entry with no mark is complete, installed false or not.
+  const api3 = statefulApi({ dnsFailsOnce: false, seed: { [HOSTKEY]: JSON.stringify({ script: 'site-atest', kind: 'a', installed: false }) }, seedScripts: ['site-atest'] });
+  const x = await runWith(api3, undefined);
+  ok('1776 an entry with no mark is complete: returned as existing, nothing written', api3.mutating().length === 0 && /EXISTING|ALREADY EXISTS/.test(x.errText));
+}
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

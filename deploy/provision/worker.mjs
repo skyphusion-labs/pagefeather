@@ -80,7 +80,7 @@ async function handleOperator(request, env) {
     const ctx = { acct: env.CF_ACCOUNT_ID, token: selectToken(env, req.kind), dispatcher: env.DISPATCHER };
     const target = deriveTarget(env, req);
     const existing = await readSite(ctx, { kvId: target.kvId, hostname: target.hostname });
-    if (existing && typeof existing.script === 'string') {
+    if (existing && typeof existing.script === 'string' && existing.provisioning === undefined) { // a marked entry is half-made (#1776): the core decides
       const admin = existing.adminUrl ? { url: existing.adminUrl, user: existing.adminUser || 'admin' } : undefined;
       return json({ ok: true, provisioned: existing.kind, name: req.name, script: existing.script, hostname: target.hostname, existing: true, installed: !!existing.installed, admin }, 200);
     }

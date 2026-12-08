@@ -769,10 +769,12 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     err(`site add ${parsed.name}: the site already exists, so nothing was made and the token in ${tokenFile} was removed (it was never deployed).`);
     tokenFile = undefined;
   }
+  if (r.existing) err(`site add ${parsed.name}: this run returned the EXISTING, complete site ${cfg.hostname} (script ${r.script}). It made, changed and installed nothing.`);
   const admin = r.admin ? { ...r.admin } : { url: `https://${cfg.hostname}/wp-admin/`, user: 'admin' };
   const summary = {
     provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname,
     installed: Boolean(r.installed),
+    ...(r.existing ? { existing: true } : {}),
     ...(r.installNote ? { installNote: r.installNote } : {}),
     admin,
     ...(admin.password ? { adminPasswordNote: 'Copy this password now. It is shown only once.' } : {}),
