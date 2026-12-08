@@ -41,3 +41,4 @@ c=$(python3 -I content-id.py "${1:?usage: build-id.sh <wp-content dir>}" build/p
 [ -z "$c" ] || id="$id-$c"
 [ "${WOO_ACTIVE:-0}" != 1 ] || id="$id-wooprimed"
 echo "$id"
+# probe (ly1207): one-line change under runtime/ to read the path gates; never merged
