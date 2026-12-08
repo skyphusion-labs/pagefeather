@@ -85,6 +85,19 @@ saas_inputs() {
   if [ -n "$f" ]; then export TF_VAR_saas_fallback_hostname=$f; fi
   return 0
 }
+# #1904: the SaaS zone must be this account's, and the fallback hostname must sit inside it. Only when a SaaS zone is set (up
+# only, after saas_inputs up). GET /zones/<id> through api(); WFP_API is honoured (a test points it at a stub, so no token goes
+# to the real API); the default base is the account's /client/v4 with the account path cut off, as a zone is not under it.
+# shared_plan.py zone-check judges the answer: not 200, not parsable, success not true, another account, or a hostname that
+# does not end with "." + the zone name is exit 2 with both values printed. Runs before the build and the first write.
+saas_zone_check() {
+  [ -n "${TF_VAR_saas_zone_id:-}" ] || return 0
+  local out code body zbase=${WFP_API:-https://api.cloudflare.com/client/v4}
+  zbase=${zbase%/accounts/"$ACCOUNT_ID"}
+  out=$(API=$zbase api GET "/zones/$TF_VAR_saas_zone_id") || { echo "REFUSED: the SaaS zone $TF_VAR_saas_zone_id could not be read (no answer from the API). Nothing was changed." >&2; return 2; }
+  code=${out##*$'\n'}; body=${out%$'\n'*}
+  printf '%s' "$body" | python3 -I "$WFP/shared_plan.py" zone-check "$code" "$TF_VAR_saas_zone_id" "$ACCOUNT_ID" "${TF_VAR_saas_fallback_hostname:-}" || return 2
+}
 API=${WFP_API:-https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID}
 
 # A site name: lower case, digits and hyphens, 1 to 30 characters, no hyphen at

@@ -19,6 +19,7 @@ need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
 build_dosql() { :; }; log() { echo "== $*"; }; tfr() { case "$2" in output) echo kv1 ;; esac; }
+saas_zone_check() { echo "ZONE_CHECK" >> "$WFP/calls"; } # #1904: the real one is tested in saas-belongs-test.py
 shared_apply() { echo "SHARED_APPLY" >> "$WFP/calls"; }
 subdomain() { echo sub; }; render_outbound() { :; }; wrangler_deploy() { :; }
 purge_budget_present() { echo yes; }; render_purge_budget() { :; }; api_code() { echo 200; }
@@ -43,6 +44,7 @@ ok "SITES empty: the old default, one two" "$([ "$(printf '%s\n' "$CALLS" | grep
 run SITES=none
 ok "SITES=none: exit 0 (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 ok "SITES=none: the shared pieces are made" "$(printf '%s\n' "$CALLS" | grep -q SHARED_APPLY && echo 1 || echo 0)"
+ok "SITES=none: the SaaS zone check still runs, and before the shared pieces are made (#1904)" "$([ "$(printf '%s\n' "$CALLS" | grep -nE '^(ZONE_CHECK|SHARED_APPLY)$' | tr '\n' ' ' | sed 's/[0-9]*://g')" = 'ZONE_CHECK SHARED_APPLY ' ] && echo 1 || echo 0)"
 ok "SITES=none: no site.sh call" "$(printf '%s\n' "$CALLS" | grep -q '^site ' && echo 0 || echo 1)"
 ok "SITES=none: bindings.py is not run with no site (it prints usage and exits 1)" "$(printf '%s\n' "$CALLS" | grep -q '^bindings' && echo 0 || echo 1)"
 ok "SITES=none: no site named none" "$(printf '%s\n' "$OUT" | grep -q 'wp-none' && echo 0 || echo 1)"
