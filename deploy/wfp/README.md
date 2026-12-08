@@ -41,7 +41,7 @@ export ACCOUNT_ID=...             # your Cloudflare account id. No default: ever
 4. deploys the account's purge budget `pf-purge-budget` when it is absent (see below);
 5. runs `site.sh up <name>` for each site;
 6. makes the stale-entry probe `wp-probe`;
-7. runs `check.py`, which writes `results/day1-<time>.json`.
+7. runs `check.py`, which prints its record and writes it to a private temp file outside the clone (the last line names it), so a plain `up.sh` leaves the clone clean (#1933). To keep the record as `day1-<time>.json` in a directory, set `RESULTS_DIR=<dir>` (for a research record, `deploy/wfp/results`).
 
 `site.sh up <name>` keeps the order that the site map's caching needs (KV can take 60 s or more, and it caches "absent"):
 1. the site's Terraform workspace (its bucket, its secrets, its map entry);

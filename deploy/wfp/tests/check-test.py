@@ -137,6 +137,57 @@ eq("check 3 in main() reads through probe_get", "probe_get(" in src.split("# 3. 
 for k in ("PROBE_WAIT", "PROBE_WAIT_STEP"):
     os.environ.pop(k, None)
 
+# #1933: a plain up.sh leaves the clone clean. check.py used to write results/day1-<time>.json INSIDE the clone (untracked), and
+# site update then refused the dirty tree. By default the record goes to a private temp file (mkstemp, 0600); RESULTS_DIR=<dir>
+# keeps it in that directory (an operator who wants a research record in deploy/wfp/results asks for it). main() runs here
+# against a stub req and a check that fails: the record is written either way. The committed day1 files are not touched.
+import subprocess, tempfile as _tf
+REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+RES = os.path.join(REPO, "deploy", "wfp", "results")
+def run_main(extra_env):
+    sfile = _tf.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+    sfile.write('{"site": "blog", "admin_password": "p", "spike_token": "t"}\n'); sfile.close()
+    os.environ.update({"SITES_FILE": sfile.name, "NAMESPACE": "wp-wfp", "KV_ID": "kv1", "CACHE_PROBE": "0"})
+    for k in ("RESULTS_DIR",):
+        os.environ.pop(k, None)
+    os.environ.update(extra_env)
+    m = load(False)
+    m.req = lambda url, *a, **k: (200, {}, "{}")
+    old_sleep = m.time.sleep; m.time.sleep = lambda s: None
+    buf = io.StringIO(); old = sys.stdout; sys.stdout = buf
+    try:
+        m.main(); code = 0
+    except SystemExit as e:
+        code = e.code
+    finally:
+        sys.stdout = old; m.time.sleep = old_sleep
+    os.unlink(sfile.name)
+    line = [l for l in buf.getvalue().splitlines() if l.startswith("results: ")]
+    return code, (line[0][len("results: "):] if line else None)
+def porcelain():
+    r = subprocess.run(["git", "-C", REPO, "status", "--porcelain", "--", "deploy/wfp/results"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+import io
+before = porcelain()
+code, path = run_main({})
+eq("#1933 default: main ran and wrote a record (exit 1 from the stub's failed checks)", (code, bool(path)), (1, True))
+eq("#1933 default: the record is outside the clone", bool(path) and not os.path.abspath(path).startswith(REPO + os.sep), True)
+eq("#1933 default: the record exists and holds the JSON", bool(path) and os.path.isfile(path) and '"namespace"' in open(path).read(), True)
+eq("#1933 default: git status --porcelain of deploy/wfp/results is as before (clean, nothing untracked)", porcelain(), before)
+eq("#1933 default: the temp record is private (mode 0600)", bool(path) and os.path.isfile(path) and (os.stat(path).st_mode & 0o777) == 0o600, True)
+if path and os.path.isfile(path) and not os.path.abspath(path).startswith(REPO + os.sep):
+    os.unlink(path)
+elif path and os.path.isfile(path):
+    os.unlink(path)  # red phase only: the record the old code wrote into the clone
+rd = _tf.mkdtemp(prefix="check-test-results-")
+code, path = run_main({"RESULTS_DIR": rd})
+eq("#1933 RESULTS_DIR keeps the record in that directory as day1-<time>.json", bool(path) and os.path.dirname(os.path.abspath(path)) == os.path.abspath(rd) and os.path.basename(path).startswith("day1-") and path.endswith(".json"), True)
+for f in os.listdir(rd):
+    os.unlink(os.path.join(rd, f))
+os.rmdir(rd)
+for k in ("SITES_FILE", "NAMESPACE", "KV_ID", "CACHE_PROBE", "RESULTS_DIR"):
+    os.environ.pop(k, None)
+
 # #1889 D3: no default subdomain. check.py sends each site's admin password and spike token to https://<site>.<WFP_SUBDOMAIN>,
 # so phase B with an empty or invalid value exits 2 BEFORE the first request; phase A needs none.
 import io, tempfile
