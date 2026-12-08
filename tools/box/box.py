@@ -108,7 +108,7 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
     req = " ".join(_sh(o) for o in outputs)
     lines = [
         "#!/bin/bash",
-        "# deploy/box user-data (#1327): presigned urls only, no credential.",
+        "# tools/box user-data (#1327): presigned urls only, no credential.",
         "exec > /root/box.log 2>&1",
         "# cloud-init runs user-data with no HOME; a set -u job that reads it would stop (#1405).",
         "export HOME=/root",

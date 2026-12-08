@@ -1,5 +1,5 @@
 #!/bin/bash
-# psa1206 load job (#1706 approach A, #1819 WfP kind a), run on a deploy/box throwaway (no --creds).
+# psa1206 load job (#1706 approach A, #1819 WfP kind a), run on a tools/box throwaway (no --creds).
 # Template: make-job.sh replaces @@B_A@@ and @@B_K@@ with the two site urls (the only per-run values).
 # R1 (TM-PSA1206): this job holds two public urls and a pinned public sha. No admin password, operator
 # token, Cloudflare/PlanetScale/Vultr/R2 key or database name ever reaches the box. load.py runs with

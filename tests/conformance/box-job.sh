@@ -152,7 +152,7 @@ grants_guard() {  # grants_guard <origin> <token> <database>: the grants guard (
 }
 state_code() {  # state_code <site>: the HTTP status of a presigned HEAD of the site Terraform state object in the R2 state bucket (MUST 13); 000 = could not ask
   local u
-  u=$(PFD="$PFD" SB="$STATE_BUCKET_NAME" python3 -I -c 'import os, sys; sys.path.insert(0, os.environ["PFD"] + "/deploy/box"); import presign; n = sys.argv[1]; print(presign.presign("HEAD", "https://%s.r2.cloudflarestorage.com" % os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["SB"], "env:/%s/deploy/%s/terraform.tfstate" % (n, n), os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"], 300))' "$1") || { echo 000; return 0; }
+  u=$(PFD="$PFD" SB="$STATE_BUCKET_NAME" python3 -I -c 'import os, sys; sys.path.insert(0, os.environ["PFD"] + "/tools/box"); import presign; n = sys.argv[1]; print(presign.presign("HEAD", "https://%s.r2.cloudflarestorage.com" % os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["SB"], "env:/%s/deploy/%s/terraform.tfstate" % (n, n), os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"], 300))' "$1") || { echo 000; return 0; }
   curl -q -s -o /dev/null -I -m 60 -w '%{http_code}' -K <(printf 'url = "%s"\n' "$u") || echo 000
 }
 state_gone() {  # state_gone <site>: 0 only when the state object reads 404; any other answer is NOT shown gone (MUST 13)
@@ -400,7 +400,7 @@ log "workers subdomain read: ${SUB:+SET}"
 # the sample store fixture: a presigned GET made on the box from the derived R2 key
 python3 -I - <<'PY' || { log "fixture presign FAILED"; exit 15; }
 import os, sys
-sys.path.insert(0, "/root/pf/deploy/box")
+sys.path.insert(0, "/root/pf/tools/box")
 import presign
 env = open("/root/pf/tests/fixtures/sample-store.env").read()
 key = [l.split("=",1)[1].strip() for l in env.splitlines() if l.startswith("SAMPLE_STORE_KEY=")][0]

@@ -5,7 +5,7 @@
 # nothing: node, terraform (sha256 pinned), and a root-owned clone of pagefeather at PF_SHA with its npm packages and engine.
 # Phase 2 (untrusted, user pfjob) builds the bundles from its OWN clone; only its build/ output crosses over, as data (phase 3 checks it).
 # Operator step before create: replace the two placeholders below (sed), then read the file back. Nothing here is a secret:
-#   __PF_SHA__       the 40-hex integration commit (main plus #1652, #1653, #1655, the plugin list), tests/ and deploy/box only
+#   __PF_SHA__       the 40-hex integration commit (main plus #1652, #1653, #1655, the plugin list), tests/ and tools/box only
 #   __FIXTURE_URL__  a presigned GET (1 h) for the sample-store object in wp-test-fixtures, made on the laptop with a read-only token
 # NOT RUN yet: the first real run is s2. Everything marked CHECK below is a read-back that stops the box when it does not hold.
 set -euo pipefail

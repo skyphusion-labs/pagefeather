@@ -61,7 +61,7 @@ while IFS= read -r f; do
     *.*) ;;
     *) [[ $(head -n 1 "$f" 2>/dev/null) =~ ^#!.*(sh|bash) ]] && FILES+=("$f") ;;
   esac
-done < <(git ls-files 'deploy' 'tests' 'runtime' 'spikes' '.github/workflows' | sort -u)
+done < <(git ls-files 'deploy' 'tools' 'tests' 'runtime' 'spikes' '.github/workflows' | sort -u)
 check "the scan read a real population of files" "$([ "${#FILES[@]}" -gt 100 ] && echo yes || echo no)" "yes"
 echo "        scanned ${#FILES[@]} files, $(printf "%s\n" "${FILES[@]}" | grep -c "^runtime/" || true) of them under runtime/"
 check "the scan reads the engine directory (runtime/), so a stale directory list cannot shrink it" "$([ "$(printf "%s\n" "${FILES[@]}" | grep -c "^runtime/" || true)" -gt 0 ] && echo yes || echo no)" "yes"

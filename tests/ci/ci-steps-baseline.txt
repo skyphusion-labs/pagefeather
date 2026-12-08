@@ -205,7 +205,7 @@ c1 deploy check tests
 c1 rollout wait tests
 c1 boot log watch tests
 deploy Terraform locks hold every platform's hashes (issue #1382)
-deploy/box throwaway box tool (issue #1327)
+tools/box throwaway box tool (issue #1327)
 pc1202 s2 box scripts pass shellcheck at warning level, and the old unbound-variable line fails it
 workflow run: scripts never mask a command's status behind export or local (issue #1398)
 fixtures terraform root leaves the clone clean

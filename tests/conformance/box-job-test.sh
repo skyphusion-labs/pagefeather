@@ -510,8 +510,8 @@ ok "MUTANT the positive control removed: a blind state probe passes (the test ca
 echo "-- MUST 3, 13: removal names one exact site; approach A state is read back gone (HEAD 404 only)"
 rmrun() {  # rmrun <script> <dir> <kind> <site> [state code]: the real site_remove, state_gone and state_code; prints the rc; the calls land in <dir>/calls
   local sc=$1 AR=$2 kind=$3 site=$4 stc=${5:-404}
-  mkdir -p "$AR/pf/deploy/wfp"; printf 'ACCOUNT_ID=acct0123456789\nexport ACCOUNT_ID\n' > "$AR/pf/deploy/wfp/reference.env"; : > "$AR/calls"; rm -f "$AR/curl.cfg"
-  [ -e "$AR/pf/deploy/box" ] || ln -s "$here/../../deploy/box" "$AR/pf/deploy/box"
+  mkdir -p "$AR/pf/deploy/wfp" "$AR/pf/tools"; printf 'ACCOUNT_ID=acct0123456789\nexport ACCOUNT_ID\n' > "$AR/pf/deploy/wfp/reference.env"; : > "$AR/calls"; rm -f "$AR/curl.cfg"
+  [ -e "$AR/pf/tools/box" ] || ln -s "$here/../../tools/box" "$AR/pf/tools/box"
   ( ROOT=$AR; export AR; PFD=$AR/pf; SITE_KIND=$kind; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=acct0123456789; AWS_ACCESS_KEY_ID=kidFIXTURE0123; AWS_SECRET_ACCESS_KEY=secFIXTURE0123456789abcdef; STATE_CODE=$stc  # gitleaks:allow (a planted fake)
     export CLOUDFLARE_ACCOUNT_ID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
     for f in site_remove state_code state_gone; do eval "$(fn "$sc" $f)"; done
@@ -540,7 +540,7 @@ ok "MUTANT any answer but 000 counts as gone: a state that is still there (200) 
 echo "-- MUST 13, 14 in finalize: approach A sites are removed by destroy.sh, the state read back, resources shipped"
 mkaa() {  # mkaa <root>: the approach A stand-ins (terraform, tf-backend, destroy.sh, curl) on top of mkroot
   local r=$1
-  mkdir -p "$r/pf/deploy/terraform" "$r/bin"; ln -s "$here/../../deploy/box" "$r/pf/deploy/box"
+  mkdir -p "$r/pf/deploy/terraform" "$r/pf/tools" "$r/bin"; ln -s "$here/../../tools/box" "$r/pf/tools/box"
   printf 'site_state() { return 0; }\n' > "$r/pf/deploy/tf-backend.sh"
   printf '#!/bin/bash\nn=${!#}\nif [ "$1" = output ]; then [ -f "$BOX_ROOT/tfvals/$n" ] && cat "$BOX_ROOT/tfvals/$n" || exit 1; fi\nexit 0\n' > "$r/bin/terraform"
   printf '#!/bin/bash\necho "NAME=$NAME STATE=$DEPLOY_STATE BUCKET=$STATE_BUCKET" >> "$BOX_ROOT/destroy.called"\nrm -f "$BOX_ROOT"/tfvals/*\nexit "$(cat "$BOX_ROOT/destroy.rc" 2>/dev/null || echo 0)"\n' > "$r/pf/deploy/destroy.sh"
@@ -825,7 +825,7 @@ mutate "$here/box-job.sh" "$T/m/prl2.sh" '  if [ "$n" != "$want" ]; then
 R=$T/m-prl-n; prl "$R" "$T/m/prl2.sh" '{"ok":true,"user":"admin"}' 2600
 ok "MUTANT the product count is not compared: 2600 passes (the test can go red)" "$([ "$(cat "$R/prc")" = 0 ] && echo 0 || echo 1)"
 
-echo "-- MUST 15 (run names) and the lead items: see deploy/box/tests/box-test.py (run name) and the PR body (MUST 2, 4, 5, 8, 9, 14 table, 13 laptop side)"
+echo "-- MUST 15 (run names) and the lead items: see tools/box/tests/box-test.py (run name) and the PR body (MUST 2, 4, 5, 8, 9, 14 table, 13 laptop side)"
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"
