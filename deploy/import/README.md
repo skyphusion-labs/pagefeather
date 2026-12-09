@@ -4,6 +4,8 @@
 
 This version supports the variants `b-dosql` (the database is the SQLite of the PHP Durable Object), `c1` (the database, uploads, theme and plugins; see "Variant c1") and `a`, with `a2` (the database, uploads, theme and plugins; see "Variant a and a2"). The design for the other variants is in [issue #31](https://github.com/skyphusion-labs/pagefeather/issues/31). Prior art: [docs/engineering/prior-art.md](../../docs/engineering/prior-art.md), "Moving existing sites".
 
+The live proof that import works on every path is the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run yet.
+
 ## Use
 
 1. On the source server, make a dump with `--hex-blob`:
@@ -20,7 +22,7 @@ This version supports the variants `b-dosql` (the database is the SQLite of the 
    tar czf wp-content.tar.gz -C /path/to/wordpress wp-content
    ```
 
-2. Run a dry run. It reads the dump and the archive, and prints the `deploy.sh` line that builds the site's theme and active plugins in:
+2. Run a dry run. It reads the dump and the archive, and prints the `deploy.sh` line that builds the site's theme and active plugins in. On variant `a` the dry run also reads the live site (`/_sqlimport?info=1`, `deploy/import.sh` `a_prepare`, before the dry-run stop), so it needs a deployed site at `URL`; the line is printed before that read:
 
    ```sh
    URL=https://my-site.acct.workers.dev DUMP=site.sql CONTENT=wp-content.tar.gz SPIKE_TOKEN=x DRY_RUN=1 ./deploy/import.sh
@@ -78,7 +80,7 @@ Tests: `tests/run.sh` section 6b. A mutation with the name check off lets a site
 
 ## Into a Workers for Platforms site
 
-For a site of `deploy/wfp`, use `deploy/wfp/site import <name>` (see `deploy/wfp/README.md`, "Importing an existing site"). It reads the site's origin, `SPIKE_TOKEN` and media bucket from that site's workspace. It makes a key for the bucket and deletes it, and passes the bucket and key to `import.sh` as `MEDIA_BUCKET`, `R2_ENDPOINT`, `R2_KEY_ID` and `R2_SECRET`. With those four set, `import.sh` reads no Terraform state for the uploads.
+For a site of `deploy/wfp`, use `deploy/wfp/site import <name>` (see `deploy/wfp/README.md`, "Importing an existing site"). It reads the site's origin, `SPIKE_TOKEN` and media bucket from that site's workspace. It mints a temporary R2 credential for the bucket (`deploy/wfp/r2_temp.py`) and passes the bucket and the credential file to `import.sh` as `MEDIA_BUCKET`, `R2_ENDPOINT`, `R2_CRED_FILE` and `R2_CRED_REFRESH` (`deploy/wfp/site`, `import_one`). It deletes the file after the step. The credential cannot be revoked alone; it expires after `R2_TEMP_TTL` (21600 s). `import.sh` also accepts `R2_KEY_ID` and `R2_SECRET` in place of the file, but nothing in this repository sets them. With `MEDIA_BUCKET` set, `import.sh` reads no Terraform state for the uploads.
 
 ## Read the source over SSH
 
