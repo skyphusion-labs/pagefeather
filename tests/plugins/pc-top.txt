@@ -37,7 +37,7 @@ contact-form-7 6.2.6 888061ac9498860ea6576ef1f82548e2ecbf55bb8dfaa0631f16149605d
 classic-editor 1.7.0 7cc7799b0b7d820fbb7528dbff8027c736e52513992416cb37279f44d3d9dd77 8000000 top | open Settings > Writing, set classic as the editor, open a post in the classic editor and save
 litespeed-cache 7.9.4 cc3aff716a9843356de06b34aeacbdcee97947217c4eed6cd2d8eb20171fe0a5 7000000 top | open the dashboard and run Purge All; no CDN or QUIC.cloud account
 google-site-kit 1.193.0 575f6985d71d0bf30df54a14e95a001b5f79f24c35c965cd99de86141bc47988 5000000 top | needs an account (Google sign-in), not run; check only that the setup screen loads
-akismet 5.7.2 e76d9ad61b95fb36c99b580e23c23e16a2cf9fd8483baa16d756d47f1994126d 5000000 top | needs an account (API key), not run; check only that the key screen loads
+akismet 5.7.2 a098f4edb7fd303f45fd52a4e21c3065eb2ceba76c75481fa6396b89be48b613 5000000 top | needs an account (API key), not run; check only that the key screen loads
 wpforms-lite 2.0.5.2 48bc21d8bd0c95627eaf82cb973e4410b2ab6420ccbdd509ab6b7c30e6139f2e 5000000 top | build a one-field form in the builder, save, embed it in a page, view it on the front
 wordfence 9.2.0 cd4ee9cbac33c9cacb341003fb06c92514ec47b341d954ecaea764218eb39a1a 5000000 top | open the dashboard and start a scan (no licence key); read that it starts
 all-in-one-wp-migration 7.114 15f8375f82fc7c1082d36d581d133224b9f32ba880f3b888ca15a1af73a65394 5000000 top | open Export and build an export to file; read that the archive step completes
