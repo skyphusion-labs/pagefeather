@@ -85,6 +85,7 @@ function cfApi() {
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || 'GET';
     calls.push({ url, method, body: init.body });
+    if (method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return res({ success: true, result: { name: 'skyphusionwp.dev' } });
     if (method === 'POST' && url.endsWith('/_install')) return res({ out: '{"installed":true,"user_id":1}' });
     if (method === 'POST' && /\/storage\/kv\/namespaces$/.test(url)) return res({ success: true, result: { id: 'OCKVID', title: 'oc' } });
     if (method === 'GET' && /\/storage\/kv\/namespaces\/[^/]+\/values\//.test(url)) return res({ success: false, errors: [{ code: 10009 }] }, 404);
@@ -368,6 +369,7 @@ for (const [label, to] of [
     const fetchImpl = async (url, init) => {
       const p = url.split('/client/v4')[1]; const m = init.method;
       calls.push(`${m} ${p}`);
+      if (m === 'GET' && /\/zones\/[^/?]+$/.test(p)) return okJ({ name: 'skyphusionwp.dev' });
       if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p) && m === 'GET') return { ok: true, status: 200, text: async () => JSON.stringify({ script: 'site-acme', kind }) };
       if (/scripts\/site-acme\/bindings$/.test(p)) return okJ(LIVE);
       if (/scripts\/site-acme$/.test(p) && m === 'GET') return okJ({ script: { id: 'site-acme', compatibility_date: '2026-07-01', compatibility_flags: ['nodejs_compat'] } });
@@ -382,10 +384,10 @@ for (const [label, to] of [
   const bad = Buffer.from(files.get('a.index-a-lean.js')); bad[3] ^= 1;
   const WP = account('wp'); const wwp = makeWorld(files); const fwp = fakeFetch(files);
   const wmsg = await rej(() => updateCommand(WP.ctx, parseArgs(['update', 'acme']), { ...ENV, ...wwp.env }, { out: () => {}, err: () => {}, bundleOpts: { fetchImpl: fwp.impl, root: wwp.root, pinPath: wwp.pinPath } }));
-  ok('update kind wp with no BDOSQL_BUNDLE_DIR: refused naming it, NOTHING fetched, only the registry read made', wmsg !== null && /BDOSQL_BUNDLE_DIR is not set/.test(wmsg) && fwp.calls.length === 0 && WP.calls.length === 1);
+  ok('update kind wp with no BDOSQL_BUNDLE_DIR: refused naming it, NOTHING fetched, only the registry read made', wmsg !== null && /BDOSQL_BUNDLE_DIR is not set/.test(wmsg) && fwp.calls.length === 0 && WP.calls.length === 2 && WP.calls.every((c) => c.startsWith('GET ')));
   const A = account(); const w = makeWorld(files);
   const msg = await rej(() => updateCommand(A.ctx, args, { ...ENV, ...w.env }, { out: () => {}, err: () => {}, bundleOpts: { fetchImpl: fakeFetch(files, { serve: { 'a.index-a-lean.js': bad } }).impl, root: w.root, pinPath: w.pinPath } }));
-  ok('update kind a: a flipped byte is refused with NO write (the one call is the registry read that tells the kind)', msg !== null && /does not match its checksum/.test(msg) && A.calls.length === 1 && A.calls[0].startsWith('GET '));
+  ok('update kind a: a flipped byte is refused with NO write (only the zone-name read and the registry read that tells the kind)', msg !== null && /does not match its checksum/.test(msg) && A.calls.length === 2 && A.calls.every((c) => c.startsWith('GET ')));
   const B = account(); const w2 = makeWorld(files);
   const placeholder = await rej(() => updateCommand(B.ctx, args, { ...ENV, ...w2.env }, { out: () => {}, err: () => {}, bundleOpts: { fetchImpl: fakeFetch(files).impl, root: w2.root, pinPath: join(w2.dir, 'nope.json') } }));
   ok('update kind a: no pin is refused with no write', placeholder !== null && B.calls.every((c) => c.startsWith('GET ')));

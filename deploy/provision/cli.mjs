@@ -778,13 +778,13 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   if (env.POST_CHECK_WAIT_S !== undefined && env.POST_CHECK_WAIT_S !== '' && !/^[0-9]{1,5}$/.test(env.POST_CHECK_WAIT_S)) {
     throw new Error(`POST_CHECK_WAIT_S must be a whole number of seconds (0 to 99999), not "${String(env.POST_CHECK_WAIT_S).slice(0, 20).replace(/[^\x20-\x7e]/g, '')}"; nothing was made`);
   }
-  env = await withBoundHost(ctx, parsed.name, env, err); // #1781: inside the SaaS zone, or nothing is made and no site is called
   // pagefeather#2004: kind a with no A_BUNDLE_DIR runs the release bundle for this package version, fetched and verified against
   // the pin BEFORE the first Cloudflare call (main() does it earlier still, ahead of the account lookup and the preflight).
   if (parsed.kind === 'a') {
     if (env.A_BUNDLE_DIR) err(LOCAL_BUNDLE_NOTICE);
     else if (!fetched) fetched = await fetchReleaseBundle({ env, log: err, ...bundleOpts });
   }
+  env = await withBoundHost(ctx, parsed.name, env, err); // #1781: inside the SaaS zone, or nothing is made and no site is called
   const cfg = await buildCfg(parsed, env, parsed.kind === 'a' && !env.A_BUNDLE_DIR ? fetched : undefined);
   // #1813: before the first request to the new host, wait for a public resolver (DoH) to answer for it, so this machine's
   // resolver does not cache NXDOMAIN. DNS_WAIT_S (default 180) bounds it; 0 skips it. A caller with a fake Cloudflare

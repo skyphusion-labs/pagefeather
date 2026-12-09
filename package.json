@@ -26,6 +26,8 @@
     "deploy/onboard/onboard.mjs",
     "deploy/onboard/preflight.mjs",
     "deploy/onboard/tools.json",
+    "deploy/provision/bundle-fetch.mjs",
+    "deploy/provision/bundle-pin.json",
     "deploy/provision/cf.mjs",
     "deploy/provision/cli.mjs",
     "deploy/provision/dns-wait.mjs",
@@ -43,6 +45,7 @@
     "deploy/provision/server-config.mjs",
     "deploy/provision/shared.mjs",
     "deploy/provision/site-check.mjs",
-    "deploy/provision/wp-site-config.mjs"
+    "deploy/provision/wp-site-config.mjs",
+    "deploy/release/bundle-manifest.mjs"
   ]
 }
