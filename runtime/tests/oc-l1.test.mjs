@@ -33,7 +33,7 @@ test('CROSS-ISOLATE: a long-lived v7 value is never served once the version is v
 });
 test('index.js: a set and an L2 hit store a versioned key with no time bound; others keep their TTL', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ isVersionedKey, l1ExpFor \} from '\.\/oc-l1\.mjs';/);
-	assert.match(src, /ocStore\(k, kv, l1ExpFor\(k, now, ocTtlMs\(\)\)\)/);
-	assert.match(src, /ocStore\(op\.k, op\.v, isVersionedKey\(op\.k\) \? 0 : op\.ttl > 0 \? now \+ op\.ttl \* 1000 : 0\)/);
+	assert.match(src, /import \{ isVersionedKey, l1ExpFor \} from '\.\.\/oc-l1\.mjs';/);
+	assert.match(src, /ocStore\(k, kv, l1ExpFor\(k, now, ocTtlMs\(getEnv\(\)\)\), oc\)/);
+	assert.match(src, /ocStore\(op\.k, op\.v, isVersionedKey\(op\.k\) \? 0 : op\.ttl > 0 \? now \+ op\.ttl \* 1000 : 0, oc\)/);
 });

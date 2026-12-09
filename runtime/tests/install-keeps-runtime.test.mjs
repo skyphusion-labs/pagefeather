@@ -17,7 +17,7 @@ test('#756 /_install runs INSTALL and does not drop its runtime afterwards', () 
 });
 
 test('#756 /_install still clears the object cache (the database changed outside WordPress)', () => {
-	assert.match(block, /objectCacheClear\(\);/);
+	assert.match(block, /objectCacheClear\(oc\);/);
 });
 
 // #756 review (the spec's fail branch): an install runtime ABOVE the recycle line. /_install answers before the

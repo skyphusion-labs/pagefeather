@@ -80,8 +80,8 @@ test('#766 index.js wiring: a request with a reset-class failure drops the objec
 	assert.ok(src.includes('const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !sqlFailCron) sqlFailAt = needle;'), 'armed per object request');
 	assert.ok(src.includes('sqlFailAt = null; // #766: nor this'), 'never carried to the next request');
 	assert.ok(/if \(sqlFailAt && String\(m\.sql\)\.includes\(sqlFailAt\)\) \{\s*sqlFailAt = null;/.test(src), 'one shot, before the statement runs');
-	assert.ok(src.includes('ocReqBegin(); // #766'), 'each request starts its own record of cache writes');
-	assert.ok(src.includes('const ocForgot = ocReqForget();'), 'the write-loss answer forgets them');
+	assert.ok(src.includes('ocReqBegin(oc); // #766'), 'each request starts its own record of cache writes');
+	assert.ok(src.includes('const ocForgot = ocReqForget(oc, () => ENV);'), 'the write-loss answer forgets them');
 	assert.ok(src.includes('if (req0 && req0.poisoned) return;'), 'a held L2 set of a poisoned request never runs');
 });
 

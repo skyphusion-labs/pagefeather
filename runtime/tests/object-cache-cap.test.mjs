@@ -24,10 +24,10 @@ test('any other op keeps the current cap', () => {
 
 test('index.js applies the cap and restores 8 MiB at the next request', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap \} from '\.\/object-cache-cap\.mjs'/);
-	assert.match(src, /let objectCacheCap = OBJECT_CACHE_BYTES/);
-	assert.match(src, /objectCacheCap = nextObjectCacheCap\(op, objectCacheCap\)/);
-	assert.match(src, /if \(objectCacheBytes <= objectCacheCap\) break/);
-	assert.match(src, /function ocReqBegin\(\) \{ ocReq = \{ writes: new Set\(\), poisoned: false \}; objectCacheCap = OBJECT_CACHE_BYTES; \}/);
-	assert.match(src, /n > objectCacheCap \/ 4/);
+	assert.match(src, /import \{ OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap \} from '\.\.\/object-cache-cap\.mjs'/);
+	assert.match(src, /objectCacheCap: OBJECT_CACHE_BYTES/);
+	assert.match(src, /oc\.objectCacheCap = nextObjectCacheCap\(op, oc\.objectCacheCap\)/);
+	assert.match(src, /if \(oc\.objectCacheBytes <= oc\.objectCacheCap\) break/);
+	assert.match(src, /function ocReqBegin\(oc\) \{ oc\.ocReq = \{ writes: new Set\(\), poisoned: false \}; oc\.objectCacheCap = OBJECT_CACHE_BYTES; \}/);
+	assert.match(src, /n > oc\.objectCacheCap \/ 4/);
 });

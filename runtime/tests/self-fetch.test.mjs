@@ -32,7 +32,7 @@ test('#1157 the pool is available on the same condition as the overflow dispatch
 });
 test('#1157 index.js: every bridge hop asks selfFetchRoute, sends pool hops through toPhpObject, and logs self-fetch', () => {
 	const src = engineSrc();
-	assert.match(src, /const self = selfFetchRoute\(\{ sameHost: isSelfHost\(url\), inObject: Boolean\(ocCtx && ocCtx\.inObject\), overflowed: Boolean\(ocCtx && ocCtx\.overflowed\), poolAvailable: selfFetchPoolAvailable\(ENV, ovs\), capped: overHeld\(ovs, ovHeld\)(, cacheAvailable: Boolean\(ocCtx && !ocCtx\.inObject && ocCtx\.exports && ocCtx\.exports\.Pages\))? \}\);/); // #1157 after #1298: cacheAvailable is the one input added, last
+	assert.match(src, /const self = selfFetchRoute\(\{ sameHost: isSelfHost\(url\), inObject: Boolean\(oc\.ocCtx && oc\.ocCtx\.inObject\), overflowed: Boolean\(oc\.ocCtx && oc\.ocCtx\.overflowed\), poolAvailable: selfFetchPoolAvailable\(ENV, ovs\), capped: overHeld\(ovs, ovHeld\)(, cacheAvailable: Boolean\(oc\.ocCtx && !oc\.ocCtx\.inObject && oc\.ocCtx\.exports && oc\.ocCtx\.exports\.Pages\))? \}\);/); // #1157 after #1298: cacheAvailable is the one input added, last
 	assert.match(src, /res = self\.route === 'pool' \? \(await selfFetchFromCache\(url, method, headers, signal\)\) \|\| \(await selfFetchOnPool\(url, method, headers, body, signal\)\) : (self\.route === 'cache' \? await selfFetchCacheOrRefuse\(url, method, headers, signal, self\.missWhy\) : )?await fetch\(url, \{ method, headers, body, redirect: 'manual', signal \}\);/); // #1170 lever: the cache first; #1157 after #1298: the cache route between
 	assert.match(src, /toPhpObject\(new Request\(url, \{ method, headers, body, signal, redirect: 'manual' \}\), ENV, url, null, \{ name: SELF_FETCH_OBJECT, hint: ovs\.hint, overflow: true, callId \}\)/);
 	assert.match(src, /m: 'self-fetch'/);
@@ -158,7 +158,7 @@ test('#1157 the guards come first: in an object, or on a pool request, the cache
 });
 test('#1157 index.js: the hop passes cacheAvailable from the Pages export, and a cache-route miss logs the refusal and throws it', () => {
 	const src = engineSrc();
-	assert.match(src, /selfFetchRoute\(\{ sameHost: isSelfHost\(url\),[^}]*cacheAvailable: Boolean\(ocCtx && !ocCtx\.inObject && ocCtx\.exports && ocCtx\.exports\.Pages\)/);
+	assert.match(src, /selfFetchRoute\(\{ sameHost: isSelfHost\(url\),[^}]*cacheAvailable: Boolean\(oc\.ocCtx && !oc\.ocCtx\.inObject && oc\.ocCtx\.exports && oc\.ocCtx\.exports\.Pages\)/);
 	assert.match(src, /: self\.route === 'cache' \? await selfFetchCacheOrRefuse\(url, method, headers, signal, self\.missWhy\) :/);
 	const f = src.slice(src.indexOf('async function selfFetchCacheOrRefuse('), src.indexOf('async function selfFetchOnPool('));
 	assert.ok(f.length > 0, 'the helper exists, beside selfFetchFromCache');
@@ -213,8 +213,8 @@ test('#1326 httpHop carries the cache route missWhy, so a miss is refused WITH i
 	const fn = src.slice(start, src.indexOf('\n}\n', start) + 2);
 	assert.ok(start > 0 && fn.length > 0, 'httpHop exists');
 	const ocCtx = { inObject: false, overflowed: false, exports: { Pages: {} } };
-	const httpHop = new Function('selfFetchRoute', 'selfFetchPoolAvailable', 'isSelfHost', 'ocCtx', 'ENV', 'overHeld', 'ovHeld', 'httpRefusal',
-		fn + '\nreturn httpHop;')(m.selfFetchRoute, m.selfFetchPoolAvailable, () => true, ocCtx, {}, () => false, 0, () => null);
+	const httpHop = new Function('selfFetchRoute', 'selfFetchPoolAvailable', 'isSelfHost', 'oc', 'ENV', 'overHeld', 'ovHeld', 'httpRefusal',
+		fn + '\nreturn httpHop;')(m.selfFetchRoute, m.selfFetchPoolAvailable, () => true, { ocCtx }, {}, () => false, 0, () => null);
 	const hop = httpHop(new URL('https://shop.example/a-page'), { on: false });
 	assert.equal(hop.route, 'cache', 'no pool, the Pages export: the cache route');
 	assert.equal(hop.missWhy, m.SELF_REFUSAL_NO_POOL, 'the miss keeps its reason');

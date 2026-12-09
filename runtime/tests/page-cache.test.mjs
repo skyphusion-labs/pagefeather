@@ -160,7 +160,7 @@ test('index.js: every call of the moved functions passes ENV and the purge objec
 	const calls = (name) => [...src.matchAll(new RegExp('(?<!function )\\b' + name + '\\(([^;\\n]*)', 'g'))].map((m) => m[1]);
 	const sp = calls('schedulePurge');
 	assert.equal(sp.length, 3, 'three schedulePurge calls: ' + JSON.stringify(sp));
-	for (const a of sp) assert.match(a, /^(ocCtx|ctx), ENV, purge\)/, 'schedulePurge(' + a);
+	for (const a of sp) assert.match(a, /^(oc\.ocCtx|ctx), ENV, purge\)/, 'schedulePurge(' + a);
 	assert.deepEqual(calls('kickPurge').map((a) => a.replace(/\).*$/, '')), ['ctx, ENV, purge']);
 	assert.equal(calls('versionedPagesRequest').filter((a) => !/^req, h, (ENV|env), dbHandler\)/.test(a)).length, 0);
 	// handleMessage sets the flag; handleInner clears it once per request, after the body-size refusal and before PHP runs.
