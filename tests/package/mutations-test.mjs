@@ -72,6 +72,8 @@ mutant('the site block loses A_MAIN', 'shell-test.mjs', [['deploy/provision/effe
 
 mutant('the token shape check goes back to the polynomial regex trim', 'shell-test.mjs', [['deploy/provision/cf.mjs', 'const isEdgeWs =', 'const trimOld = (t) => t.replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, \'\');\nconst isEdgeWs ='], ['deploy/provision/cf.mjs', '/^[\\x21-\\x7e]+$/.test(trimEdgeWs(t))', '/^[\\x21-\\x7e]+$/.test(trimOld(t))']]);
 
+mutant('a failed name read fails the command', 'shell-test.mjs', [['deploy/provision/effective.mjs', '  } catch { return null; }', '  } catch (e) { throw e; }']]);
+
 // TM-NP1209-23: planetscale and external only
 mutant('onboard accepts azure and vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['planetscale', 'external'];", "['planetscale', 'external', 'azure', 'vultr'];"]]);
 

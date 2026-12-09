@@ -222,6 +222,20 @@ const go = async (argv, env = {}, subcommands) => {
   ok('a decodable password is scrubbed in both forms', !e2.err.includes('pADummy1') && !e2.err.includes('p%41Dummy1'), e2.err);
 }
 
+// A name read that fails (403 for a token without Account Settings Read, a thrown fetch) never fails the command
+{
+  const eff = await imp('deploy/provision/effective.mjs');
+  const ctx = { acct: 'a'.repeat(32), token: 'cf' + 'T'.repeat(38) };
+  const env = { WFP_SAAS_ZONE_ID: 'b'.repeat(32), WFP_NAMESPACE: 'ns' };
+  const f403 = async () => new Response(JSON.stringify({ success: false, errors: [{ code: 9109, message: 'no' }] }), { status: 403 });
+  const fThrow = async () => { throw new Error('network down'); };
+  for (const [label, fetchImpl] of [['a 403', f403], ['a thrown fetch', fThrow]]) {
+    let lines = null, threw = null;
+    try { lines = await eff.printEffective(ctx, { cmd: 'remove', name: 'x' }, env, { err: () => {}, fetchImpl, hostname: 'x.example.com' }); } catch (e) { threw = e; }
+    ok(`the account and zone name reads failing with ${label} do not fail the command; the block says "name not read"`, !threw && lines && lines.filter((l) => /name not read/.test(l)).length === 2, String(threw || (lines || []).join('\n')));
+  }
+}
+
 // S4: the effective block names what moves a write
 {
   const eff = await imp('deploy/provision/effective.mjs');

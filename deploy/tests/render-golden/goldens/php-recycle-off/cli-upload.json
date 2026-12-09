@@ -1,6 +1,11 @@
 [
   {
     "method": "GET",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    "body": null
+  },
+  {
+    "method": "GET",
     "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/norecycle.example.com",
     "body": null
   },
