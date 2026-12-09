@@ -86,7 +86,10 @@ jobs:
   publish:
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Worst case, #2044: ~8.5 min of builds, ~7 min of pauses (205 files x 2s plus the uploads), the full backoff of 6 passes
+    # (60+120+240+480+960 s = 31 min), the re-uploads and lists in each pass, then download, verify and attest: about 60 min.
+    # 100 keeps the 6 passes and leaves a margin.
+    timeout-minutes: 100
     permissions:
       contents: write
       # Attest a.SHA256SUMS (id-token, attestations) and start npm-publish.yml on the tag (actions); this job only (#2006).
@@ -126,14 +129,16 @@ jobs:
         run: node deploy/release/tests/bundle-manifest-test.mjs
       - name: Release notices, SOURCE and NOTICE (#584)
         run: bash deploy/release/tests/release-notices-test.sh
+      - name: Upload script tests (#2044)
+        run: bash deploy/release/tests/upload-assets-test.sh
       - name: Build and package
         run: VERSION_TAG="$TAG" deploy/release/build-bundle.sh "$RUNNER_TEMP/bundle"
       - name: Build and package the approach-A bundle (#431)
         run: VERSION_TAG="$TAG" BUNDLE_ENGINE=a deploy/release/build-bundle.sh "$RUNNER_TEMP/bundle-a"
-      - name: Upload the assets (both bundles, one upload)
+      - name: Upload the assets (both bundles, one file at a time, paced; #2044)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP"/bundle/release/* "$RUNNER_TEMP"/bundle-a/release/*
+        run: bash deploy/release/upload-assets.sh "$TAG" "$RUNNER_TEMP"/bundle/release/* "$RUNNER_TEMP"/bundle-a/release/*
       - name: Download them again and verify what was published
         env:
           GH_TOKEN: ${{ github.token }}

@@ -20,6 +20,8 @@ on:
       - '.github/workflows/release-bundle.yml'
       - 'deploy/release/npm-*.sh'
       - 'deploy/release/tests/npm-*'
+      - 'deploy/release/upload-assets.sh'
+      - 'deploy/release/tests/upload-assets-test.sh'
       - 'package.json'
       - 'VERSION'
       - 'bin/**'
@@ -68,6 +70,7 @@ jobs:
           set -euo pipefail
           bash deploy/release/tests/npm-pin-test.sh
           bash deploy/release/tests/npm-publish-workflow-test.sh
+          bash deploy/release/tests/upload-assets-test.sh
       - name: Pin with a made-up digest (never attested, never published)
         run: |
           set -euo pipefail
