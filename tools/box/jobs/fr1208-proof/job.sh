@@ -55,7 +55,7 @@ finalize() {
   # #2034: the memwatch record (root) and the build's dev.log copy (pfjob's, DATA: regular files only, capped), then memory and dmesg at the end
   # pfjob's side is ONE fixed name, read only when no part of its path is a link (pfjob_file), and staged under its own name, so it can neither point root
   # at another file nor replace a memwatch file (ernst, #2035 F1)
-  mkdir -p "$O/diag"; for f in /root/diag/*; do [ -f "$f" ] && [ ! -L "$f" ] && tail -c 2000000 "$f" > "$O/diag/$(basename "$f")"; done
+  mkdir -p "$O/diag"; for f in "$RT"/diag/*; do [ -f "$f" ] && [ ! -L "$f" ] && tail -c 2000000 "$f" > "$O/diag/$(basename "$f")"; done
   pfjob_file "$HOMEJ/diag/dev-a.log" && tail -c 2000000 "$HOMEJ/diag/dev-a.log" > "$O/diag/pfjob-dev-a.log"
   { free -m; dmesg 2> /dev/null | tail -n 60; } > "$O/diag/end.txt" 2>&1
   {  # findings.txt: what the docs did not name (TM: each missing prerequisite is a finding). Fixed words and tool names only.
