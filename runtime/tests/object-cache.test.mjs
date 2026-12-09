@@ -185,5 +185,5 @@ test('every ocCtx line in index.js reads or writes the one oc object; none is a 
 	assert.equal((src.match(/^const oc = \{/gm) || []).length, 1, 'one state object');
 	assert.ok(/inObject: Boolean\(oc\.ocCtx && oc\.ocCtx\.inObject\), overflowed: Boolean\(oc\.ocCtx && oc\.ocCtx\.overflowed\)/.test(src), 'httpHop reads inObject and overflowed from it');
 	assert.ok(/if \(oc\.ocCtx && oc\.ocCtx\.inObject\) return httpOpRun\(\{ \.\.\.op, blocking: true \}\);/.test(src), 'httpOp: in an object a request is awaited');
-	assert.ok(/schedulePurge\(oc\.ocCtx\)/.test(src));
+	assert.ok(/schedulePurge\(oc\.ocCtx, ENV, purge\)/.test(src));
 });
