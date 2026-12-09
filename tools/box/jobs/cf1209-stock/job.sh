@@ -1,8 +1,8 @@
 #!/bin/bash
 # cf1209 (epic #2068): the STOCK conformance arms on one throwaway box, the way the #1558 stock rows were run.
 # Stock wp-env in Docker (no Pagefeather), the suites at the pins in tests/conformance/pins.env, `vps-run.sh install` then
-# `vps-run.sh baseline` for wp, wc and wc-api in that order, 1 worker, the suite's own local headless Chromium, no PF_TIER
-# (the #1558 stock rows ran with none: tier n/a), the exclude lists in tests/conformance/exclude/ unchanged.
+# `vps-run.sh baseline` for wp, wc and wc-api in that order, 1 worker, the suite's own local headless Chromium, PF_TIER only on wc-api (Hyperdrive, as #1558 ran it)
+# (the #1558 stock logs show no --tier for wp and wc, --tier Hyperdrive for wc-api), the exclude lists in tests/conformance/exclude/ unchanged.
 #
 # NO CREDENTIALS. This job reads no creds file and calls no API. Create the box WITHOUT --creds. The box only calls out
 # (apt, NodeSource, Docker Hub, GitHub, npm, the Playwright CDN) and PUTs out.tgz to the presigned url box.py gave it.
@@ -64,9 +64,10 @@ conditions() {
     echo "recorded $(utc)"
     echo "pagefeather_sha_requested=$PF_SHA head=$("${PFRUN[@]}" git -C "$PFD" rev-parse HEAD 2>/dev/null || echo unreadable)"
     echo "job_script_sha256=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)"
-    echo "method: stock wp-env in Docker, no Pagefeather; vps-run.sh install then baseline; PF_TIER unset; PF_BROWSER unset (the suite's own local Chromium); workers 1 (the wrapper config)"
+    echo "method: stock wp-env in Docker, no Pagefeather; vps-run.sh install then baseline; PF_TIER unset for wp and wc, Hyperdrive for wc-api (the #1558 stock logs); PF_BROWSER unset (the suite's own local Chromium); workers 1 (the wrapper config)"
     [ ! -f "$C/pins.env" ] || grep -E '^(WP_VERSION|WP_DEVELOP_SHA|WC_SHA|GB_SHA)=' "$C/pins.env"
     echo "box: $(uname -sr) cpus $(nproc 2>/dev/null || echo unknown); $(free -m 2>/dev/null | awk '/^Mem:/ {print $2 " MB memory"}')"
+    echo "user: $(id pf 2>&1); PHP_FPM_UID/GID given to the wp arm: $(id -u pf 2>&1)/$(id -g pf 2>&1)"
     echo "docker: $(docker --version 2>&1 | head -1); $(docker compose version 2>&1 | head -1)"
     echo "php: $(php --version 2>&1 | head -1); node now: $(node --version 2>&1 | head -1); pnpm: $(pnpm --version 2>&1 | head -1)"
     echo "job failures: $( [ -s "$FAILS" ] && tr '\n' ';' < "$FAILS" || echo none)"
@@ -174,7 +175,9 @@ ensure_node() {
 
 # run_arm <suite> <install limit s> <baseline limit s>
 run_arm() {
-  local suite=$1 ilim=$2 rlim=$3 co repo sha major work run rx want
+  local suite=$1 ilim=$2 rlim=$3 co repo sha major work run rx want f0 dpid i
+  local -a armenv=()
+  f0=$(wc -l < "$FAILS")
   want=$(expected_total "$suite")
   case $suite in
     wp) co=wp; repo=$WP_DEVELOP_REPO; sha=$WP_DEVELOP_SHA ;;
@@ -197,9 +200,18 @@ run_arm() {
     else : > "$RT/install-failed-$co"; jobfail "arm $suite: install failed (see install-$co.log)"; return 1; fi
   fi
   [ -e "$RT/installed-$co" ] || { jobfail "arm $suite: its checkout has no good install"; return 1; }
-  # PF_TIER and the Pagefeather switches are cleared: the stock arm is the same on every tier
-  step "arm-$suite" "$rlim" "${PFRUN[@]}" env -u PF_TIER -u PF_SPECS -u PF_BROWSER -u PF_WORKERS bash "$C/vps-run.sh" baseline "$suite" "$work" "$run"
+  # PF_TIER and the Pagefeather switches are cleared, then set per arm as the #1558 stock arms ran (their run logs show runner.py config
+  # with no --tier for wp and wc, and --tier Hyperdrive for wc-api): without the tier the wc-api arm runs 244 tests, with it 214.
+  [ "$suite" != wc-api ] || armenv+=(PF_TIER=Hyperdrive)
+  # wordpress-develop's docker-compose.yml runs the php and cli containers as ${PHP_FPM_UID-1000}:${PHP_FPM_GID-1000}: they must be pf's ids
+  # or the cli cannot write the pf-owned tree (wp-config.php).
+  [ "$suite" != wp ] || armenv+=("PHP_FPM_UID=$(id -u pf)" "PHP_FPM_GID=$(id -g pf)")
+  # Container logs are kept while the arm runs (vps-run.sh stops and removes the containers on exit); dropped again when the arm was clean.
+  ( while :; do for i in $(docker ps -a --format '{{.Names}}' 2> /dev/null); do docker logs --tail 300 "$i" > "$O/docker-$suite-$i.log" 2>&1; done; sleep 10; done ) &
+  dpid=$!
+  step "arm-$suite" "$rlim" "${PFRUN[@]}" env -u PF_TIER -u PF_SPECS -u PF_BROWSER -u PF_WORKERS ${armenv[@]+"${armenv[@]}"} bash "$C/vps-run.sh" baseline "$suite" "$work" "$run"
   rx=$?
+  kill "$dpid" 2> /dev/null; wait "$dpid" 2> /dev/null
   mv "$O/arm-$suite.log" "$O/run-$suite.log"
   # Playwright exits 1 when tests fail (a result). Any other status (a STOP 2 or 3, the limit 124, a kill) is a failed run.
   [ "$rx" = 0 ] || [ "$rx" = 1 ] || jobfail "arm $suite: baseline exit $rx"
@@ -209,6 +221,7 @@ run_arm() {
   python3 -I "$C/runner.py" summarize --report "$run/report.json" --out "$O/results-$suite.json" > "$O/summarize-$suite.log" 2>&1 \
     || jobfail "arm $suite: summarize failed (see summarize-$suite.log)"
   total_ok "$suite" "$O/report-$suite.json" || jobfail "arm $suite: test total $(report_total "$O/report-$suite.json") is not the expected $want: not measured"
+  [ "$(wc -l < "$FAILS")" != "$f0" ] || rm -f "$O"/docker-"$suite"-*.log
   log "arm $suite end: $(report_total "$O/report-$suite.json") tests"
 }
 

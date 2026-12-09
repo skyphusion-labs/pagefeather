@@ -40,9 +40,10 @@ if BASH is None: print("FAIL a bash 4+ is available"); sys.exit(1)
 STUBS = {
     "apt-get": 'echo "apt-get $*" >> "$STUB_LOG"; exit 0',
     "systemctl": 'echo "systemctl $*" >> "$STUB_LOG"; exit 0',
-    "docker": 'case "$1" in info) exit 0;; --version) echo "Docker version 27.0.0, build stub";; compose) echo "Docker Compose version v2.0.0";; esac; exit 0',
+    "docker": 'case "$1" in info) exit 0;; ps) echo "wp-x-mysql-1"; echo "wp-x-cli-1";; logs) echo "log of $4";; --version) echo "Docker version 27.0.0, build stub";; compose) echo "Docker Compose version v2.0.0";; esac; exit 0',
     "runuser": 'echo "runuser $*" >> "$STUB_LOG"; shift 3; RUN_AS=pf exec "$@"',
-    "useradd": 'echo "useradd $*" >> "$STUB_LOG"', "usermod": 'echo "usermod $*" >> "$STUB_LOG"', "chown": 'exit 0', "id": 'exit 1',
+    "useradd": 'echo "useradd $*" >> "$STUB_LOG"; : > "$BOX_ROOT/.pf-made"', "usermod": 'echo "usermod $*" >> "$STUB_LOG"', "chown": 'exit 0',
+    "id": '[ -e "$BOX_ROOT/.pf-made" ] || exit 1; case "$1" in -u) echo 1234;; -g) echo 1235;; *) echo "uid=1234(pf) gid=1235(pf) groups=1235(pf),998(docker)";; esac',
     "node": 'echo "v$(cat "$BOX_ROOT/node-major").0.0"',
     "npm": 'echo 10.0.0', "pnpm": 'echo 9.0.0', "corepack": 'exit 0', "composer": 'exit 0', "php": 'echo "PHP 8.3.0 (stub)"',
     "free": 'echo "              total"; echo "Mem:          16000        1        2"', "nproc": 'echo 8',
@@ -69,7 +70,7 @@ esac''',
 FAKE_VPS = r'''#!/bin/bash
 act=$1 suite=$2 work=$3 run=${4:-}
 k=${suite//-/_}; k=${k^^}
-echo "vps-run $act $suite RUN_AS=[${RUN_AS-root}] HOME=[$HOME] PF_TIER=[${PF_TIER-unset}] PF_BROWSER=[${PF_BROWSER-unset}] PF_SPECS=[${PF_SPECS-unset}] node=$(node --version)" >> "$STUB_LOG"
+echo "vps-run $act $suite FPM=[${PHP_FPM_UID-unset}/${PHP_FPM_GID-unset}] RUN_AS=[${RUN_AS-root}] HOME=[$HOME] PF_TIER=[${PF_TIER-unset}] PF_BROWSER=[${PF_BROWSER-unset}] PF_SPECS=[${PF_SPECS-unset}] node=$(node --version)" >> "$STUB_LOG"
 case $act in
   install)
     eval "f=\${FAKE_INSTALL_FAIL_$k:-}"; [ -z "$f" ] || { echo "install failed"; exit 3; }
@@ -77,7 +78,7 @@ case $act in
     printf '#!/bin/bash\necho "Chromium 150.0.0.0 stub"\n' > "$HOME/.cache/ms-playwright/chromium-1/chrome-linux/chrome"; chmod +x "$HOME/.cache/ms-playwright/chromium-1/chrome-linux/chrome"
     echo "installed $suite" ;;
   baseline)
-    mkdir -p "$run"
+    mkdir -p "$run"; [ -z "${FAKE_WAIT:-}" ] || sleep 1
     case $suite in wp) e=22 ;; wc) e=224 ;; wc-api) e=211 ;; esac
     u=0; [ "$suite" = wc ] && u=5; [ "$suite" = wc-api ] && u=3
     eval "t=\${FAKE_TOTAL_$k:-}"; [ -z "$t" ] || { e=$t; u=0; }
@@ -144,7 +145,7 @@ def suite(text, label):
     global fails
     before = fails
     # 1. happy path: failing tests are a RESULT (wc has 5, wc-api 3), exit 0
-    rc, root, calls, p = run_job(text)
+    rc, root, calls, p = run_job(text, env={"FAKE_WAIT": "1"})   # the arms wait 1 s, so the container-log collector has run (and must be cleaned up)
     check(label + "happy path: exit 0 (failing tests are a result)", rc, 0)
     check(label + "happy path: out.tgz is shipped, STOP.txt is not", (os.path.exists(os.path.join(root, "out", "out.tgz")), os.path.exists(os.path.join(root, "out", "STOP.txt"))), (True, False))
     x = tgz(root)
@@ -170,7 +171,11 @@ def suite(text, label):
     check(label + "times.txt: arms in order wp, wc, wc-api, one install each for wp and wc", order, ["install-wp", "arm-wp", "install-wc", "arm-wc", "arm-wc-api"])
     check(label + "times.txt: every arm has a start and an end UTC", all(re.search(r"start \d{4}-\d\d-\d\dT[\d:]+Z end \d{4}-\d\d-\d\dT[\d:]+Z rc \d", l) for l in tm.splitlines() if l.startswith("arm-")), True)
     check(label + "the summarize ran: wc has 229 rows", len(json.loads(rd(x, "results-wc.json"))), 229)
-    check(label + "PF_TIER, PF_BROWSER and PF_SPECS are unset for every baseline call (the box env had PF_TIER=WfP)", [l for l in calls.splitlines() if l.startswith("vps-run baseline") and "PF_TIER=[unset] PF_BROWSER=[unset] PF_SPECS=[unset]" not in l], [])
+    bl = {l.split()[2]: l for l in calls.splitlines() if l.startswith("vps-run baseline")}
+    check(label + "PF_TIER per arm as #1558 ran it: unset for wp and wc, Hyperdrive for wc-api (the box env had PF_TIER=WfP); PF_BROWSER and PF_SPECS unset", ("PF_TIER=[unset]" in bl["wp"], "PF_TIER=[unset]" in bl["wc"], "PF_TIER=[Hyperdrive]" in bl["wc-api"], all("PF_BROWSER=[unset] PF_SPECS=[unset]" in v for v in bl.values())), (True, True, True, True))
+    check(label + "the wp arm gets PHP_FPM_UID/GID of pf (1234/1235); the other arms do not", ("FPM=[1234/1235]" in bl["wp"], "FPM=[unset/unset]" in bl["wc"], "FPM=[unset/unset]" in bl["wc-api"]), (True, True, True))
+    check(label + "conditions record id pf", "uid=1234(pf)" in cond, True)
+    check(label + "a clean run keeps no docker logs", [n for n in names if n.startswith(("docker-wp-", "docker-wc-"))], [])
     check(label + "the vps-run calls, in order (wc-api has no second install)", [" ".join(l.split()[1:3]) for l in calls.splitlines() if l.startswith("vps-run")], ["install wp", "baseline wp", "install wc", "baseline wc", "baseline wc-api"])
     check(label + "node per suite: wp under 20, wc and wc-api under 24", [l.split()[-1] for l in calls.splitlines() if l.startswith("vps-run")], ["node=v20.0.0", "node=v20.0.0", "node=v24.0.0", "node=v24.0.0", "node=v24.0.0"])
     check(label + "every timeout has a positive limit, and each vps-run call runs under one", sum(1 for l in calls.splitlines() if re.match(r"timeout [1-9]\d* .*vps-run\.sh", l)), 5)
@@ -189,6 +194,7 @@ def suite(text, label):
     rc, root, calls, p = run_job(text, env={"FAKE_RC_WC": "3"})
     check(label + "a baseline that exits 3 (a STOP) fails the job: exit 22", rc, 22)
     x = tgz(root)
+    check(label + "a failed wp arm keeps the mysql and cli container logs", (lambda r: sorted(n for n in os.listdir(tgz(r)) if n.startswith("docker-wp-")))(run_job(text, env={"FAKE_RC_WP": "3", "FAKE_WAIT": "1"})[1]), ["docker-wp-wp-x-cli-1.log", "docker-wp-wp-x-mysql-1.log"])
     check(label + "...and the other arms still ship", x is not None and "report-wp.json" in os.listdir(x) and "report-wc-api.json" in os.listdir(x), True)
     check(label + "...and conditions says why", "baseline exit 3" in ((rd(x, "conditions.txt") or "") if x else ""), True)
     rc, root, calls, p = run_job(text, env={"FAKE_TOTAL_WP": "21"})
@@ -223,6 +229,9 @@ MUTANTS = (
     ("M-redact", "the redact step", 'python3 -I "$C/redact.py" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"', 'true'),
     ("M-scan", "the pre-ship scan with its control (with redact removed too, the planted value must ship and be seen)", 'python3 -I "$C/scan.py" check "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (the control or a finding)"', 'true'),
     ("M-user", "the suites run as root (no runuser)", 'PFRUN=(runuser -u pf -- env', 'PFRUN=(env'),
+    ("M-tierapi", "wc-api gets PF_TIER=Hyperdrive", 'armenv+=(PF_TIER=Hyperdrive)', 'true'),
+    ("M-fpm", "the wp arm gets pf's uid and gid", 'armenv+=("PHP_FPM_UID=$(id -u pf)" "PHP_FPM_GID=$(id -g pf)")', 'true'),
+    ("M-dlogs", "the container logs are kept on a failed arm", 'rm -f "$O"/docker-"$suite"-*.log', 'true'),
     ("M-head", "the HEAD equals the pin check", '[ "$("${PFRUN[@]}" git -C "$PFD" rev-parse HEAD 2> /dev/null)" = "$PF_SHA" ]', 'true'),
 )
 if MUT:
