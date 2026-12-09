@@ -55,7 +55,12 @@ export async function assetContentHash(bytes, name) {
 // The token shape, checked BEFORE any request: printable ASCII with no space, after the edge white space that
 // fetch trims. A line feed, carriage return or NUL inside the value makes fetch throw an error that QUOTES the
 // whole Authorization value, so the value must never reach fetch. Used by cfFetch and by the onboard preflight.
-export const cfTokenShapeOk = (t) => typeof t === 'string' && /^[\x21-\x7e]+$/.test(t.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''));
+// The trim is an index scan over the same four characters (space, tab, CR, LF), so the accepted set is the one the regex trim had.
+// (String.prototype.trim would also strip form feed, NBSP and other Unicode space, and accept a token it refused before.) A
+// regex alternation of two `[ws]+` anchors is polynomial on a long run of tabs (CodeQL js/polynomial-redos); this is linear.
+const isEdgeWs = (c) => c === ' ' || c === '\t' || c === '\r' || c === '\n';
+const trimEdgeWs = (t) => { let a = 0, b = t.length; while (a < b && isEdgeWs(t[a])) a++; while (b > a && isEdgeWs(t[b - 1])) b--; return t.slice(a, b); };
+export const cfTokenShapeOk = (t) => typeof t === 'string' && /^[\x21-\x7e]+$/.test(trimEdgeWs(t));
 export const BAD_TOKEN_SHAPE = 'the Cloudflare API token is malformed (it must be printable ASCII, with no space or line break inside); check the value and set it again';
 
 // A short, safe label for an error: a system code (ECONNRESET), else the HTTP status, else a fixed word. It never

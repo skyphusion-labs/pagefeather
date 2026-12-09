@@ -3,6 +3,7 @@ import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { imp, pkgRoot, snapshot, harness } from './lib.mjs';
 
 const { ok, done } = harness();
@@ -193,7 +194,7 @@ const go = async (argv, env = {}, subcommands) => {
   const inputs = [...new Set([...[...found].filter((n) => CREDENTIAL_NAME_RE.test(n)), ...SECRET_ENV_NAMES])].sort();
   ok('the credential inputs the code reads were found (the grep can say yes)', ['CLOUDFLARE_API_TOKEN', 'MYSQL_PASSWORD', 'VULTR_API_KEY', 'PLANETSCALE_SERVICE_TOKEN'].every((n) => inputs.includes(n)) && inputs.length >= 10, inputs.join(' '));
   ok('some of them are credential-shaped names that are not in the fixed list (the class does work)', inputs.some((n) => !SECRET_ENV_NAMES.includes(n)), inputs.join(' '));
-  const rnd = () => 'Rv' + Array.from({ length: 20 }, () => 'abcdef0123456789'[Math.floor(Math.random() * 16)]).join('');
+  const rnd = () => 'Rv' + randomBytes(10).toString('hex');
   const env = {}; for (const n of inputs) env[n] = rnd();
   const pw = rnd(); env.DATABASE_URL = `mysql://app:${pw}@db.example.com:3306/wp`; env.STORE_DSN = `postgres://u:${pw}x@h/db`;
   const secrets = [...Object.values(env), pw, pw + 'x'];
@@ -230,7 +231,7 @@ const go = async (argv, env = {}, subcommands) => {
   const realFetch = globalThis.fetch, realErr = console.error;
   globalThis.fetch = async (u) => { log.push(`fetch ${u}`); throw new Error('stop'); };
   console.error = (...a) => log.push(`err ${a.join(' ')}`);
-  const SECRETV = 'dbpw-' + Math.random().toString(16).slice(2, 18).padEnd(16, 'a'); // a random dummy, built at run time
+  const SECRETV = 'dbpw-' + randomBytes(8).toString('hex'); // a random dummy, built at run time
   try {
     await onb.main(['external', '--name', 'shop-db'], { CLOUDFLARE_API_TOKEN: 'cf' + 'T'.repeat(38), CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), MYSQL_HOST: 'db.example.com', MYSQL_USER: 'app', MYSQL_DATABASE: 'wp', MYSQL_PASSWORD: SECRETV, PS_DIRECT_HOST: 'x.example', PS_CLUSTER_SIZE: 'PS-10' });
   } catch { /* the stub stops it */ } finally { globalThis.fetch = realFetch; console.error = realErr; }
@@ -246,6 +247,17 @@ const go = async (argv, env = {}, subcommands) => {
   ok('on Node 20 the bin exits 1 with a plain message and runs nothing', old.status === 1 && /needs Node 22 or later; this is Node 20\.18\.0/.test(old.stderr) && old.stdout === '', `${old.status} ${old.stderr}`);
   const cur = spawnSync(process.execPath, [join(pkgRoot, 'bin', 'pagefeather.mjs'), '--version'], { encoding: 'utf8' });
   ok('on this Node the same bin runs (the control)', cur.status === 0 && /^\d+\.\d+\.\d+/.test(cur.stdout));
+}
+
+// CodeQL js/polynomial-redos: the token shape check is linear, and accepts what it accepted before
+{
+  const { cfTokenShapeOk } = await imp('deploy/provision/cf.mjs');
+  const t0 = Date.now();
+  const heavy = [cfTokenShapeOk('a' + '\t'.repeat(50000) + 'b'), cfTokenShapeOk('\t'.repeat(50000)), cfTokenShapeOk('x' + ' '.repeat(50000) + '\n' + 'y'), cfTokenShapeOk('\t'.repeat(50000) + 'tok' + '\t'.repeat(50000))];
+  const ms = Date.now() - t0;
+  ok('a run of tabs, in four shapes, is judged fast (linear)', ms < 300, `${ms} ms`);
+  ok('the long-tab inputs are judged right: tabs inside or alone are false, edge tabs around a token are true', heavy.join() === 'false,false,false,true', heavy.join());
+  ok('the accepted set is unchanged: edge space, tab, CR, LF trimmed; inner space, form feed, NBSP, empty refused', cfTokenShapeOk(' tok\r\n') && cfTokenShapeOk('\ttok') && !cfTokenShapeOk('a b') && !cfTokenShapeOk('\ftok') && !cfTokenShapeOk('\u00a0tok') && !cfTokenShapeOk('') && !cfTokenShapeOk(' \t ') && !cfTokenShapeOk('to\nk') && !cfTokenShapeOk(null));
 }
 
 done();

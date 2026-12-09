@@ -70,6 +70,8 @@ mutant('the Node 22 check is removed from the bin', 'shell-test.mjs', [['bin/pag
 mutant('the onboard block loses PS_DIRECT_HOST', 'shell-test.mjs', [['deploy/onboard/onboard.mjs', "'PS_DIRECT_HOST', ", '']]);
 mutant('the site block loses A_MAIN', 'shell-test.mjs', [['deploy/provision/effective.mjs', "'A_MAIN', ", '']]);
 
+mutant('the token shape check goes back to the polynomial regex trim', 'shell-test.mjs', [['deploy/provision/cf.mjs', 'const isEdgeWs =', 'const trimOld = (t) => t.replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, \'\');\nconst isEdgeWs ='], ['deploy/provision/cf.mjs', '/^[\\x21-\\x7e]+$/.test(trimEdgeWs(t))', '/^[\\x21-\\x7e]+$/.test(trimOld(t))']]);
+
 // TM-NP1209-23: planetscale and external only
 mutant('onboard accepts azure and vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['planetscale', 'external'];", "['planetscale', 'external', 'azure', 'vultr'];"]]);
 
