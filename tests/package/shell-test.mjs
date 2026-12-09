@@ -141,7 +141,7 @@ const go = async (argv, env = {}, subcommands) => {
       const iFirst = log.findIndex((l) => l.startsWith('fetch ') && !/\/(accounts|zones)\/[a-f0-9]{32}$/.test(l) && (argv[0] !== 'add' || !l.startsWith('fetch GET')));
       const label = `site ${argv[0]}${argv[0] === 'hostname' ? ' add' : ''}`;
       ok(`${label}: the effective settings are printed, before any request but the two name reads`, iBlock >= 0 && (iFirst === -1 || iFirst > iBlock), text);
-      ok(`${label}: the block has account, zone, hostname, namespace and the site map id`, text.includes(`${ACCT} (Acme Account)`) && text.includes(`${ZONE} (acme-saas.example)`) && text.includes('wp-blog.acme.workers.dev') && text.includes('ns-prod') && text.includes(hex('c')), text);
+      ok(`${label}: the block has account, zone, hostname, namespace and the site map id`, text.includes(`${ACCT} (Acme Account)`) && text.includes(`${ZONE} (acme-saas.example)`) && text.includes('blog.acme-saas.example') && text.includes('ns-prod') && text.includes(hex('c')), text);
       ok(`${label}: it names the overrides that are set and never their values`, /overrides set \(names only\):.*A_BUNDLE_DIR/.test(text) && /overrides set.*PF_HARNESS_SPIKE_TOKEN/.test(text) && /overrides set.*WP_TABLE_PREFIX/.test(text) && !text.includes(SECRET) && !text.includes('/somewhere') && !text.includes('wpx_'), text);
     }
     // `hostname status` and `list` write nothing: no block

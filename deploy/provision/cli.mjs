@@ -881,11 +881,13 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   if (acct.stop) throw new Error(acct.stop);
   if (acct.derived) console.error(`derived: CLOUDFLARE_ACCOUNT_ID=${acct.value} (the only account this token sees)`);
   const ctx = { acct: acct.value, token: env.CLOUDFLARE_API_TOKEN };
-  // TM-NP1209-24: where this will write, before the first write. `add` prints after its preflight (the site map id is found there).
-  const effective = (e) => printEffective(ctx, parsed, e, { hostname: parsed.name && (e.WP_HOSTNAME || e.WFP_SUBDOMAIN) ? siteHostname(parsed.name, e) : null });
-  if (parsed.cmd === 'hostname') { if (parsed.sub === 'add') await effective(env); await hostnameCommand(ctx, parsed, env); return; }
-  if (parsed.cmd === 'remove') { await effective(env); await removeCommand(ctx, parsed, env); return; }
-  if (parsed.cmd === 'update') { await effective(env); await updateCommand(ctx, parsed, env); return; }
+  // TM-NP1209-24: where this will write, before the first write. The site host name is bound first (#1781: read from the SaaS zone,
+  // a reads-only step), so the block shows the real hostname; each command binds again (the bound name is kept, no second log line).
+  // `add` prints after its preflight, which binds the host and finds the site map id.
+  const effective = (e) => printEffective(ctx, parsed, e, { hostname: parsed.name && e.WP_HOSTNAME ? siteHostname(parsed.name, e) : null });
+  if (parsed.cmd === 'hostname') { if (parsed.sub === 'add') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); } await hostnameCommand(ctx, parsed, env); return; }
+  if (parsed.cmd === 'remove') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await removeCommand(ctx, parsed, env); return; }
+  if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
   // #1777: every missing setting is found, and every refusal made, before the first thing is created (#1776).
   env = (await preflightAdd(ctx, parsed, env)).env;
