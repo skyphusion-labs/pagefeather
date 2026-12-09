@@ -98,6 +98,8 @@ Put a deploy script and a test in `tests/<id>/`. Deploy to an account on the pla
 
 ## Runbooks
 
+- [Release the npm package](../runbooks/npm-release.md). The operator's step list for one release: the release PR, the signed tag, the bundle and publish workflows, the trusted publisher, the read-back, the merge queue, and what to do when a step fails (#2007).
+- [The npx exit proof](../runbooks/npx-exit-proof.md). The clean-room proof that a published version installs on a fresh Vultr box: the run order, the ledger, the scoped tokens, the pass bar, the read-back to baseline, and a run record (#2007).
 - [Sample store into a throwaway MySQL](sample-store-into-throwaway-mysql.md). Load the sample store into a fresh MySQL from the laptop when outbound port 3306 is blocked (#1848).
 
 ## History

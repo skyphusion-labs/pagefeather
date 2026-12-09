@@ -30,6 +30,8 @@ You want more than one site on one account. Deploy with `deploy/wfp`, on Workers
 
 Manual: [Operator guide](operator.md). Framework detail (SaaS zone and the provisioning Worker): [framework](framework.md).
 
+No clone? On a SaaS zone, the npm package `pagefeather` makes approach A sites with `npx`: [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone), and its [limits](limits.md#the-npm-package-npx-pagefeather).
+
 ### Provisioning Worker (HTTP)
 
 A Worker can mint sites over HTTP (`deploy/provision/worker.mjs`). This is not the Start here path. The poke invite uses the CLI paths above.

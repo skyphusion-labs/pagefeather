@@ -83,6 +83,8 @@ python3 -I tools/box/box.py release2 <run> creds2.env      # by hand, only once 
 
 This job proves one claim: the PUBLISHED package `pagefeather@0.4.1` (npm, SLSA provenance) installs a WordPress site on a fresh stock Ubuntu LTS box that has NO clone of the repository. Every product step is `npx --yes pagefeather@0.4.1 <subcommand>`. The files are `prep.sh` (root, no creds), `untrusted.sh` (pfjob, no creds) and `job.sh` (root, creds, then creds2). They follow the run-3 job above: the same finalize shape, `findings.txt`, `STOP.txt?` and `out.tgz`.
 
+The operator's runbook for this job is [docs/runbooks/npx-exit-proof.md](../../docs/runbooks/npx-exit-proof.md): the run order, the ledger, the tokens, the pass bar, the shared-account rules, the read-back to baseline and the run record. The release that makes the version under test is [docs/runbooks/npm-release.md](../../docs/runbooks/npm-release.md).
+
 **Before create.** Replace two placeholders in `job.sh` with `sed`, then read the file back:
 
 ```

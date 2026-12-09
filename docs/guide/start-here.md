@@ -59,6 +59,8 @@ sudo apt-get update && sudo apt-get install -y terraform
 
 ### Step 3: get the code
 
+This page makes one site from a clone. To make sites on a SaaS zone with no clone, use the npm package instead: [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone). It makes approach A sites only, so it is not the built-in database path on this page.
+
 ```sh
 git clone https://github.com/skyphusion-labs/pagefeather.git
 cd pagefeather

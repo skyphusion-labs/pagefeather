@@ -19,7 +19,7 @@ Friendly never means selling. Each capability states its limit next to it. Measu
 - [guide/plugins-and-themes.md](guide/plugins-and-themes.md). How to add, update, and remove plugins and themes.
 - [guide/operator.md](guide/operator.md). Day one on Workers for Platforms: scripts, updates, and teardown.
 - [guide/byo-domain.md](guide/byo-domain.md). A customer's own domain.
-- [guide/onboarding.md](guide/onboarding.md). Approach A notes, from a MySQL choice to a site.
+- [guide/onboarding.md](guide/onboarding.md). Approach A notes, from a MySQL choice to a site. It also has the npm path, with no clone ([the npm package](guide/onboarding.md#the-npm-package-no-clone)).
 - [guide/framework.md](guide/framework.md). The multi-tenant framework overview.
 - [guide/cost.md](guide/cost.md). Plan limits, and the monthly cost.
 - [guide/limits.md](guide/limits.md). What does not work yet.
@@ -35,5 +35,7 @@ Short pointers:
 - [conformance.md](engineering/conformance.md). How the WordPress and WooCommerce suites are run.
 - [prior-art.md](engineering/prior-art.md). Credit for the projects this work builds on.
 - [limits-engineering.md](engineering/limits-engineering.md). Limits for an engineer or operator only.
+
+Runbooks for a maintainer: [release the npm package](runbooks/npm-release.md) and [the npx exit proof](runbooks/npx-exit-proof.md).
 
 The code sits next to the tool: `deploy/provision`, `deploy/onboard`, `deploy/wfp`, `deploy/zone`, and `research/` ([research/README.md](../research/README.md)).

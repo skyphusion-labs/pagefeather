@@ -196,6 +196,8 @@ The order is: the site code, then the Hyperdrive config, then the database. Each
 
 If the removal stops part way (an error from Cloudflare, or a read-back that is not yet gone), the command still names the Hyperdrive config and the database with their hand commands and exits 3; a removal that throws before the data step deletes neither. With no token, no organization, or no confirmation, the database is **kept**, not skipped without a word: the command deletes the Hyperdrive config, prints `LEFT BEHIND: PlanetScale database <name>` with the hand command (`pscale database delete <name> --org <org>`), says the database keeps billing, and exits 3 (PARTIAL). A config that is not on PlanetScale is kept and named. `--keep-database` removes the site and leaves the Hyperdrive config and the database alone (the way out of a refusal). The PlanetScale delete call is unit-tested against a stand-in API and is not measured on a live account; the reads use the contract the repo path measured (pscale 0.360.0, 2026-12-08).
 
+The same commands run with no clone as `npx pagefeather@<version> site ...`, from version 0.4.2 with the data delete above. See [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone) and its [limits](limits.md#the-npm-package-npx-pagefeather).
+
 This CLI path is built and unit-tested, and measured on a live throwaway 2026-11-24 (results.md row "#782 update round-trip"). The reference path's update, with its snapshot and its rollback, stays `deploy/wfp/site update`.
 
 ## Where the detail is
