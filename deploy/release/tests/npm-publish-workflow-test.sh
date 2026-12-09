@@ -60,7 +60,7 @@ has "$(cat "$pc")" 'cmp - deploy/provision/bundle-pin.json'; ok "npm-pack-check 
 ! has "$(cat "$pc")" '\|\| true'; ok "npm-pack-check has no || true" $?
 [ "$(body "$rb" | grep -c 'actions: write')" = 1 ] && has "$rpub" '^      actions: write$'; ok "actions: write is in the release-bundle publish job only, once" $?
 ! has "$(job "$rb" package)" 'write'; ok "the release-bundle pull request job holds no write permission" $?
-a=$(grep -n 'attest-build-provenance' "$rb" | head -1 | cut -d: -f1); u=$(grep -n 'gh release upload' "$rb" | head -1 | cut -d: -f1); d=$(grep -n 'gh workflow run npm-publish' "$rb" | head -1 | cut -d: -f1)
+a=$(grep -n 'attest-build-provenance' "$rb" | head -1 | cut -d: -f1); u=$(grep -n 'bash deploy/release/upload-assets.sh ' "$rb" | head -1 | cut -d: -f1); d=$(grep -n 'gh workflow run npm-publish' "$rb" | head -1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$u" ] && [ -n "$d" ] && [ "$u" -lt "$a" ] && [ "$a" -lt "$d" ]; ok "order in release-bundle: upload, attest, dispatch" $?
 
 # ---- mutations: only at the top level

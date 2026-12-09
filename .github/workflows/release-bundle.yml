@@ -126,14 +126,16 @@ jobs:
         run: node deploy/release/tests/bundle-manifest-test.mjs
       - name: Release notices, SOURCE and NOTICE (#584)
         run: bash deploy/release/tests/release-notices-test.sh
+      - name: Upload script tests (#2044)
+        run: bash deploy/release/tests/upload-assets-test.sh
       - name: Build and package
         run: VERSION_TAG="$TAG" deploy/release/build-bundle.sh "$RUNNER_TEMP/bundle"
       - name: Build and package the approach-A bundle (#431)
         run: VERSION_TAG="$TAG" BUNDLE_ENGINE=a deploy/release/build-bundle.sh "$RUNNER_TEMP/bundle-a"
-      - name: Upload the assets (both bundles, one upload)
+      - name: Upload the assets (both bundles, one file at a time, paced; #2044)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP"/bundle/release/* "$RUNNER_TEMP"/bundle-a/release/*
+        run: bash deploy/release/upload-assets.sh "$TAG" "$RUNNER_TEMP"/bundle/release/* "$RUNNER_TEMP"/bundle-a/release/*
       - name: Download them again and verify what was published
         env:
           GH_TOKEN: ${{ github.token }}
