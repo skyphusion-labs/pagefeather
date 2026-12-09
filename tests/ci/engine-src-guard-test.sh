@@ -35,6 +35,15 @@ check "RED: shell grep of \$ROOT/runtime/index.js" "$(printf 'grep -c x "$ROOT/r
 check "RED: PHP file_get_contents of index.js" "$(printf "<?php\n\$idx = file_get_contents( \$root . '/index.js' );\n" | run runtime/tests/a-test.php)" "1 yes"
 check "RED: python open of runtime/index.js" "$(printf 'src = open("runtime/index.js").read()\n' | run tests/a_test.py)" "1 yes"
 check "RED: a path list that names ../index.js" "$(printf "const SOURCES = [['index.js', '../index.js']];\n" | run runtime/tests/a.test.mjs)" "1 yes"
+# #2032: an index.js that is not the engine passes; each way to name the real engine still fails.
+check "a temp-dir index.js write in a runtime test is green" "$(printf "const w = mkdtempSync(join(tmpdir(), 'x-'));\nwriteFileSync(join(w, 'index.js'), 'export default {};');\n" | run runtime/tests/a.test.mjs)" "0 no"
+check "a bundle fixture's index.js in a deploy test is green" "$(printf 'open(os.path.join(d, "index.js"), "w").write("x")\ncat > "$FA/index.js" <<X\n' | run deploy/wfp/tests/a-test.py)" "0 no"
+check "a node_modules package index.js is green" "$(printf "const u = readFileSync(new URL('../node_modules/@php-wasm/universal/index.js', import.meta.url), 'utf8');\n" | run runtime/tests/a.test.mjs)" "0 no"
+check "RED: node URL('index.js', ROOT) in a runtime test" "$(printf "const src = readFileSync(new URL('index.js', ROOT), 'utf8');\n" | run runtime/tests/a.test.mjs)" "1 yes"
+check "RED: node join(B2, 'index.js') in a runtime test" "$(printf "const s = readFileSync(join(B2, 'index.js'), 'utf8');\n" | run runtime/tests/a.test.mjs)" "1 yes"
+check "RED: shell grep of \$HERE/index.js in a runtime test" "$(printf 'grep -q x "$HERE/index.js"\n' | run runtime/tests/a-test.sh)" "1 yes"
+check "RED: PHP dirname(__DIR__) . '/index.js'" "$(printf "<?php\n\$js = file_get_contents( dirname( __DIR__ ) . '/index.js' );\n" | run runtime/tests/a-test.php)" "1 yes"
+check "RED: join(here, '..', 'index.js') segments" "$(printf "const s = readFileSync(join(here, '..', 'index.js'), 'utf8');\n" | run runtime/tests/a.test.mjs)" "1 yes"
 check "an empty tree is red (it measured nothing)" "$(d=$(mktemp -d "$W/e.XXXXXX"); mkdir -p "$d/runtime/tests" "$d/tests" "$d/deploy"; bash "$G" "$d" >/dev/null 2>&1; echo $?)" 1
 echo "$fails failing case(s)"
 exit $((fails > 0))
