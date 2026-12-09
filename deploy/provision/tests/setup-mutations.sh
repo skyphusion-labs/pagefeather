@@ -69,7 +69,9 @@ mutate "the zone is not read again before the route" "      await recheckInUse(c
 mutate "a complete deployment with sites is judged in use" "if (!allOurs && p.zoneInUse.length)" "if (p.zoneInUse.length)"
 mutate "teardown deletes an unbound namespace" "nsOk = p.ns.state === 'ours' && !!nsb;" "nsOk = p.ns.state === 'ours';"
 mutate "teardown deletes an unbound map" "if (sites && sites.namespace_id === kvId) kvOk = true;" "kvOk = true;"
-mutate "the map read back is one page" "const back = await listKv(ctx); // every page, not the first" "const back = await call(ctx, 'GET', \`/accounts/\${ctx.acct}/storage/kv/namespaces?per_page=100\`); // one page"
+mutate "the map read back is one page" "        const back = await listKv(ctx);
+        return back.ok" "        const back = await call(ctx, 'GET', \`/accounts/\${ctx.acct}/storage/kv/namespaces?per_page=100\`);
+        return back.ok"
 mutate "a user rule left in a marked ruleset is not said" "out(\`left: \${spec.phase} still holds" "void (\`left: \${spec.phase} still holds"
 mutate "an untaggable Worker is not named" "delete \${name} by hand" "delete it"
 mutate "challenge_author_enumeration has action log" "ref: 'challenge_author_enumeration', action: 'managed_challenge'," "ref: 'challenge_author_enumeration', action: 'log',"
@@ -89,7 +91,7 @@ mutate "setup resumes a dispatcher bound to another map" "if (!sites || sites.na
 mutate "workers.dev is not read back" "if (!back.result || back.result.enabled !== false || back.result.previews_enabled !== false) throw" "if (false) throw"
 mutate "workers.dev is left on" "{ enabled: false, previews_enabled: false });" "{ enabled: true, previews_enabled: true });"
 mutate "the 1039 retry has no bound" "if (!refused1039 || i >= 5) throw" "if (!refused1039) throw"
-mutate "a delete is not read back" "if (!isGone(r)) throw" "if (false) throw"
+mutate "a delete is not read back" "isGone(await call(ctx, method, path))))) throw" "true))) throw"
 mutate "the outbound Worker is deleted first" "    if (has('route')) {" "    if (has('outbound')) { await rm('deleteWorker', OUTBOUND, \`/accounts/\${ctx.acct}/workers/scripts/\${OUTBOUND}\`); }
     if (has('route')) {"
 mutate "the xmlrpc rule has another expression" "expression: 'http.request.uri.path eq \"/xmlrpc.php\"'," "expression: 'http.request.uri.path eq \"/xmlrpc2.php\"',"
@@ -102,6 +104,19 @@ mutate "a ruleset is absent when its confirming read fails" "return isAbsent(ent
 mutate "teardown deletes the outbound anchor with a namespace left behind" "if (p.outbound.state === 'ours' && !leftBehind) steps.push(" "if (p.outbound.state === 'ours') steps.push("
 mutate "teardown prints done with a namespace left behind" "if (leftBehind) { out('teardown is NOT complete:" "if (false) { out('teardown is NOT complete:"
 mutate "an incomplete teardown exits 0" "The namespace or site map is still there.'); return EXIT_INCOMPLETE; }" "The namespace or site map is still there.'); return 0; }"
-mutate "the ruleset container delete is not read back" "        await gone(ctx, \`the \${spec.phase} ruleset\`, 'GET'" "        void (ctx, \`the \${spec.phase} ruleset\`, 'GET'"
+mutate "the ruleset container delete is not read back" "        await gone(ctx, sleep, \`the \${spec.phase} ruleset\`, 'GET'" "        void (ctx, sleep, \`the \${spec.phase} ruleset\`, 'GET'"
+# pagefeather#2065: the bounded read-back poll and the empty marked container.
+mutate "gone(): a single read, no retry" "if (!(await settle(sleep, async () => isGone(await call(ctx, method, path))))) throw" "if (!(await isGone(await call(ctx, method, path)))) throw"
+mutate "the floor-rules read-back: a single read, no retry" "const rulesSettled = await settle(sleep, async () => {" "const rulesSettled = await (async (_s, c) => c())(sleep, async () => {"
+mutate "the site map read-back: a single read, no retry" "const kvSettled = await settle(sleep, async () => {" "const kvSettled = await (async (_s, c) => c())(sleep, async () => {"
+mutate "settle() never retries" "if (waited >= READBACK_BOUND_MS) return false;" "return false;"
+mutate "settle() waits ten times the bound" "if (waited >= READBACK_BOUND_MS) return false;" "if (waited >= 10 * READBACK_BOUND_MS) return false;"
+mutate "settle() pauses do not grow" "Math.min(1000 * 2 ** Math.min(i, 3), 8000)" "1000"
+mutate "an empty marked container that the list hides is not taken" "if (!listed && entryRes.ok && isMarked(entryRes.result) &&" "if (false && !listed && entryRes.ok && isMarked(entryRes.result) &&"
+mutate "an empty ruleset with no rules field is not read as empty" "rs.rules === undefined || rs.rules === null ? [] :" "rs.rules === undefined || rs.rules === null ? null :"
+mutate "an unmarked ruleset is planned for deletion" "if (p[k].marked) steps.push([k," "if (true) steps.push([k,"
+mutate "a foreign rule is deleted" "if (!OUR_REFS.has(rule.ref)) continue;" ""
+mutate "a container holding a rule is deleted" "if (left.length === 0) { // our empty container" "if (true) { // our empty container"
+mutate "the setup mark is not required" "typeof rs.description === 'string' && rs.description.startsWith(MARK_TEXT)" "true"
 echo "$n mutants, $bad survived"
 [ "$bad" = 0 ]

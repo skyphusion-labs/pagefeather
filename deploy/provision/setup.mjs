@@ -209,16 +209,24 @@ function rulesComplete(spec, rules) {
 }
 const isDone = (st) => st.state === 'ours' && st.complete === true;
 
+// The rules of a ruleset read: an empty ruleset may come back with no `rules` field (read as none), a non-list is not the shape (null).
+const rulesOf = (rs) => (!rs || typeof rs !== 'object' ? null : rs.rules === undefined || rs.rules === null ? [] : Array.isArray(rs.rules) ? rs.rules : null);
+const isMarked = (rs) => !!rs && typeof rs.description === 'string' && rs.description.startsWith(MARK_TEXT);
 function rulesetState(listRes, entryRes, spec) {
   const listed = Array.isArray(listRes.result) && listRes.result.some((x) => x && x.phase === spec.phase && x.kind === 'zone');
+  // #2065: setup's own EMPTY container (marked, no rules) is ours to remove even when the list does not show it: it holds nothing of anyone's.
+  if (!listed && entryRes.ok && isMarked(entryRes.result) && rulesOf(entryRes.result) && rulesOf(entryRes.result).length === 0) {
+    return { ...state('ours', undefined, { ...entryRes.result, rules: [] }), marked: true, complete: false };
+  }
   if (!listed) {
     if (entryRes.ok) return state('foreign', `the zone ruleset list does not hold the ${spec.phase} ruleset but its entrypoint read answered: the two reads disagree, so it is not treated as absent`);
     return isAbsent(entryRes, ABSENT.ruleset) ? state('absent') : state('foreign', `the ${spec.phase} ruleset is not in the zone ruleset list but its entrypoint read did not confirm it is absent (${why(entryRes)})`);
   }
   if (!entryRes.ok) return state('foreign', `the ${spec.phase} ruleset exists and could not be read (${why(entryRes)})`);
-  const rs = entryRes.result;
-  if (!rs || typeof rs !== 'object' || !Array.isArray(rs.rules)) return state('foreign', `the ${spec.phase} ruleset is not the documented shape`);
-  const marked = typeof rs.description === 'string' && rs.description.startsWith(MARK_TEXT);
+  const got = rulesOf(entryRes.result);
+  if (!got) return state('foreign', `the ${spec.phase} ruleset is not the documented shape`);
+  const rs = { ...entryRes.result, rules: got };
+  const marked = isMarked(rs);
   if (marked && rs.rules.every((x) => x && OUR_REFS.has(x.ref))) return { ...state('ours', undefined, rs), marked, complete: rulesComplete(spec, rs.rules) };
   if (!marked && rs.rules.length === 0) return { ...state('empty', undefined, rs), marked };
   return { ...state('foreign', `the ${spec.phase} ruleset already holds ${rs.rules.length} rule(s) that setup did not make (never overwritten)`, rs), marked };
@@ -486,9 +494,22 @@ async function noSites(ctx, nsPresent, kvId) {
   if (found.length) refuse(`the namespace or the site map still lists ${found.length} site entr${found.length === 1 ? 'y' : 'ies'}: ${list(found)}. Remove every site first (deleting the namespace deletes its scripts and their databases). The script list and the site map must both be empty.`);
 }
 
-async function gone(ctx, what, method, path, isGone) {
-  const r = await call(ctx, method, path);
-  if (!isGone(r)) throw new Error(`teardown: ${what} was deleted but does not read back gone`);
+// pagefeather#2065: Cloudflare's lists are eventually consistent for seconds, so a read right after an accepted DELETE can still show
+// the piece. A read-back is polled, bounded (about 60 s of pauses: 1, 2, 4, then 8 s each), through io.sleep so tests stay fast. Past the
+// bound the error is the same one a single read gave.
+export const READBACK_BOUND_MS = 60_000;
+async function settle(sleep, check) {
+  let waited = 0;
+  for (let i = 0; ; i++) {
+    if (await check()) return true;
+    if (waited >= READBACK_BOUND_MS) return false;
+    const pause = Math.min(1000 * 2 ** Math.min(i, 3), 8000);
+    await sleep(pause);
+    waited += pause;
+  }
+}
+async function gone(ctx, sleep, what, method, path, isGone) {
+  if (!(await settle(sleep, async () => isGone(await call(ctx, method, path))))) throw new Error(`teardown: ${what} was deleted but does not read back gone`);
 }
 
 export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
@@ -546,7 +567,7 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
   try {
     if (has('route')) {
       await rm('deleteRoute', ROUTE_PATTERN, `/zones/${z}/workers/routes/${p.route.data.id}`);
-      await gone(ctx, 'the route', 'GET', `/zones/${z}/workers/routes`, (r) => r.ok && Array.isArray(r.result) && !r.result.some((x) => x.pattern === ROUTE_PATTERN && x.script === DISPATCHER));
+      await gone(ctx, sleep, 'the route', 'GET', `/zones/${z}/workers/routes`, (r) => r.ok && Array.isArray(r.result) && !r.result.some((x) => x.pattern === ROUTE_PATTERN && x.script === DISPATCHER));
     }
     if (has('fo')) {
       for (let i = 1; ; i++) {
@@ -556,11 +577,11 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
         if (!refused1039 || i >= 5) throw opError('deleteFallbackOrigin', fallback, r);
         await sleep(2000 * i);
       }
-      await gone(ctx, 'the fallback origin', 'GET', `/zones/${z}/custom_hostnames/fallback_origin`, (r) => isAbsent(r, ABSENT.fo) || (r.ok && (!r.result || !r.result.origin)));
+      await gone(ctx, sleep, 'the fallback origin', 'GET', `/zones/${z}/custom_hostnames/fallback_origin`, (r) => isAbsent(r, ABSENT.fo) || (r.ok && (!r.result || !r.result.origin)));
     }
     if (has('record')) {
       await rm('deleteRecord', fallback, `/zones/${z}/dns_records/${p.record.data.id}`);
-      await gone(ctx, 'the fallback record', 'GET', `/zones/${z}/dns_records?name=${encodeURIComponent(fallback)}&per_page=100`, (r) => r.ok && Array.isArray(r.result) && r.result.length === 0);
+      await gone(ctx, sleep, 'the fallback record', 'GET', `/zones/${z}/dns_records?name=${encodeURIComponent(fallback)}&per_page=100`, (r) => r.ok && Array.isArray(r.result) && r.result.length === 0);
     }
     for (const [k, spec] of [['rate', FLOOR_RULESETS[1]], ['custom', FLOOR_RULESETS[0]]]) {
       if (!has(k)) continue;
@@ -569,13 +590,19 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
         if (!OUR_REFS.has(rule.ref)) continue;
         await rm('deleteRule', rule.ref, `/zones/${z}/rulesets/${rs.id}/rules/${rule.id}`);
       }
-      const after = await call(ctx, 'GET', `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`);
+      // #2065: the rules are read back with the same bounded poll as every other piece; absent, or no rule of ours, is settled.
+      let after = null, left = null;
+      const rulesSettled = await settle(sleep, async () => {
+        after = await call(ctx, 'GET', `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`);
+        if (isAbsent(after, ABSENT.ruleset)) return true;
+        left = after.ok ? rulesOf(after.result) : null;
+        return Boolean(left) && !left.some((x) => OUR_REFS.has(x.ref));
+      });
+      if (!rulesSettled) throw new Error(`teardown: the ${spec.phase} rules were deleted but do not read back gone`);
       if (isAbsent(after, ABSENT.ruleset)) continue;
-      const left = after.ok && after.result && Array.isArray(after.result.rules) ? after.result.rules : null;
-      if (!left || left.some((x) => OUR_REFS.has(x.ref))) throw new Error(`teardown: the ${spec.phase} rules were deleted but do not read back gone`);
       if (left.length === 0) { // our empty container, marked by its description: remove it
         await rm('deleteRuleset', spec.phase, `/zones/${z}/rulesets/${rs.id}`);
-        await gone(ctx, `the ${spec.phase} ruleset`, 'GET', `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`, (r) => isAbsent(r, ABSENT.ruleset));
+        await gone(ctx, sleep, `the ${spec.phase} ruleset`, 'GET', `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`, (r) => isAbsent(r, ABSENT.ruleset));
       } else {
         out(`left: ${spec.phase} still holds ${left.length} rule(s) of yours, so it keeps the setup mark in its description. Setup will refuse this zone until you clear that description or delete the ruleset by hand.`);
       }
@@ -584,23 +611,26 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
     const scriptGone = (name) => (r) => r.ok && Array.isArray(r.result) && !r.result.some((s) => s && s.id === name);
     if (has('dispatcher')) {
       await rm('deleteWorker', DISPATCHER, `${a}/workers/scripts/${DISPATCHER}`);
-      await gone(ctx, DISPATCHER, 'GET', `${a}/workers/scripts`, scriptGone(DISPATCHER));
+      await gone(ctx, sleep, DISPATCHER, 'GET', `${a}/workers/scripts`, scriptGone(DISPATCHER));
     }
     if (has('kv')) {
       await noSites(ctx, nsOk, kvId); // read again right before the delete
       await rm('deleteKV', KV_TITLE, `${a}/storage/kv/namespaces/${kvId}`);
-      const back = await listKv(ctx); // every page, not the first
-      if (!(back.ok && Array.isArray(back.result) && !back.result.some((n) => n.id === kvId))) throw new Error('teardown: the site map was deleted but does not read back gone');
+      const kvSettled = await settle(sleep, async () => { // every page, not the first (#2065: and polled, like every read-back)
+        const back = await listKv(ctx);
+        return back.ok && Array.isArray(back.result) && !back.result.some((n) => n.id === kvId);
+      });
+      if (!kvSettled) throw new Error('teardown: the site map was deleted but does not read back gone');
     }
     if (has('ns')) {
       await noSites(ctx, true, null);
       await rm('deleteNamespace', NAMESPACE, `${a}/workers/dispatch/namespaces/${NAMESPACE}`);
       // A gone namespace means gone scripts (#1983): the namespace read is the check.
-      await gone(ctx, `the namespace ${NAMESPACE}`, 'GET', `${a}/workers/dispatch/namespaces/${NAMESPACE}`, (r) => isAbsent(r, ABSENT.ns));
+      await gone(ctx, sleep, `the namespace ${NAMESPACE}`, 'GET', `${a}/workers/dispatch/namespaces/${NAMESPACE}`, (r) => isAbsent(r, ABSENT.ns));
     }
     if (has('outbound')) {
       await rm('deleteWorker', OUTBOUND, `${a}/workers/scripts/${OUTBOUND}`);
-      await gone(ctx, OUTBOUND, 'GET', `${a}/workers/scripts`, scriptGone(OUTBOUND));
+      await gone(ctx, sleep, OUTBOUND, 'GET', `${a}/workers/scripts`, scriptGone(OUTBOUND));
     }
   } catch (e) {
     e.message = `${e.message}; teardown stopped part way. Run it again: it works on a partial set`;

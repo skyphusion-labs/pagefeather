@@ -433,5 +433,75 @@ const routeAfter = (st, ph) => lastIdx(st.writes, `PUT /zones/${ZONE}/rulesets/p
   let threw = null; try { await run(mod, rs, [...TEARDOWN, '--yes']); } catch (e) { threw = e; }
   ok('a ruleset container delete that does not read back gone is an error', !!threw && /ruleset was deleted but does not read back gone/.test(threw.message), threw && threw.message);
 }
+// ---- pagefeather#2065: read-backs are polled (bounded, growing pause, through io.sleep), not read once ----
+// lag(): after the DELETE that matches `del`, the next `n` GETs of the path `read(deleteUrl)` answer what that path held BEFORE the delete.
+function lag(st, { del, read, n }) {
+  const f = st.fetchImpl; let stale = null, left = 0, target = null;
+  st.fetchImpl = async (u, i) => {
+    const full = String(u).split('/client/v4')[1]; const m = i.method || 'GET';
+    if (m === 'DELETE' && del.test(full)) {
+      target = read(full);
+      const pre = await f(`https://x/client/v4${target}`, { method: 'GET' }); stale = { ok: pre.ok, status: pre.status, txt: await pre.text() };
+      const r = await f(u, i); left = n; return r;
+    }
+    if (m === 'GET' && stale && left > 0 && full.split('?')[0] === target) { left--; return { ok: stale.ok, status: stale.status, text: async () => stale.txt }; }
+    return f(u, i);
+  };
+}
+const sleeper = () => { const ms = []; return { ms, sleep: async (x) => { ms.push(x); }, total: () => ms.reduce((a, b) => a + b, 0) }; };
+const phaseOfRule = (st) => (u) => { const id = u.match(/\/rulesets\/(\w+)\/rules\//)[1]; const ph = Object.keys(st.rulesets).find((k) => st.rulesets[k].id === id); return `/zones/${ZONE}/rulesets/phases/${ph}/entrypoint`; };
+const LAGS = [
+  ['the fallback origin', (st) => ({ del: /custom_hostnames\/fallback_origin$/, read: (u) => u }), /the fallback origin was deleted but does not read back gone/],
+  ['the http_ratelimit rules', (st) => ({ del: new RegExp(`/rulesets/${st.rulesets.http_ratelimit.id}/rules/`), read: phaseOfRule(st) }), /the http_ratelimit rules were deleted but do not read back gone/],
+  ['the custom rules', (st) => ({ del: new RegExp(`/rulesets/${st.rulesets.http_request_firewall_custom.id}/rules/`), read: phaseOfRule(st) }), /the http_request_firewall_custom rules were deleted but do not read back gone/],
+  ['the site map (KV)', (st) => ({ del: /\/storage\/kv\/namespaces\/\w+$/, read: () => `/accounts/${ACCT}/storage/kv/namespaces` }), /the site map was deleted but does not read back gone/],
+  ['the fallback record', (st) => ({ del: /\/dns_records\/\w+$/, read: () => `/zones/${ZONE}/dns_records` }), /the fallback record was deleted but does not read back gone/],
+];
+for (const [what, mk, re] of LAGS) {
+  const st = await done(); lag(st, { ...mk(st), n: 4 }); const sl = sleeper();
+  const r = await run(mod, st, [...TEARDOWN, '--yes'], env(), { sleep: sl.sleep });
+  ok(`lag: ${what} reads present 4 times, then gone: teardown finishes in one run`, r.code === 0 && /teardown done/.test(r.out) && sl.ms.length >= 4, r.err + r.out);
+  ok(`lag: ${what}: the pauses grow and each is at most 8 s`, sl.ms[1] > sl.ms[0] && sl.ms.every((x) => x <= 8000), JSON.stringify(sl.ms));
+  const st2 = await done(); lag(st2, { ...mk(st2), n: 1000 }); const s2 = sleeper();
+  let threw = null; try { await run(mod, st2, [...TEARDOWN, '--yes'], env(), { sleep: s2.sleep }); } catch (e) { threw = e; }
+  ok(`lag: ${what} still present past the bound: the same error as before`, !!threw && re.test(threw.message), threw && threw.message);
+  ok(`lag: ${what}: the bound is about 60 s of pauses`, s2.total() >= 60000 && s2.total() <= 70000, s2.total());
+}
+
+// ---- pagefeather#2065: setup's EMPTY marked container is removed by teardown, read back gone, in the one run ----
+const emptyBoth = (st) => { for (const k of Object.keys(st.rulesets)) st.rulesets[k].rules = []; };
+for (const [label, knobs] of [['rules listed as []', {}], ['the rules field omitted when empty', { omitEmptyRules: true }], ['the empty container missing from the zone list', { omitEmptyRules: true, hideEmptyFromList: true }]]) {
+  const st = await done(); emptyBoth(st); Object.assign(st, knobs); const sl = sleeper();
+  const r = await run(mod, st, [...TEARDOWN, '--yes'], env(), { sleep: sl.sleep });
+  ok(`container: a partial state (${label}) ends "teardown done" with both containers deleted`, r.code === 0 && /teardown done/.test(r.out) && Object.keys(st.rulesets).length === 0, r.err + r.out);
+  ok(`container: (${label}) the delete is of the ruleset by id`, st.writes.filter((w) => /^DELETE \/zones\/[^/]+\/rulesets\/rs\w+$/.test(w)).length === 2, st.writes.join(' | '));
+}
+{
+  const st = await done(); emptyBoth(st); for (const k of Object.keys(st.rulesets)) st.rulesets[k].description = 'somebody else made this';
+  const r = await run(mod, st, [...TEARDOWN, '--yes']);
+  ok('container: an empty container with NO setup mark is kept', Object.keys(st.rulesets).length === 2 && !st.writes.some((w) => /\/rulesets\/rs/.test(w)), r.err + r.out);
+}
+{
+  const st = await done(); emptyBoth(st); st.hideEmptyFromList = true; for (const k of Object.keys(st.rulesets)) st.rulesets[k].description = 'somebody else made this';
+  const r = await run(mod, st, [...TEARDOWN, '--yes']);
+  ok('container: an unmarked empty container that the list does not show is kept', Object.keys(st.rulesets).length === 2 && !st.writes.some((w) => /\/rulesets\/rs/.test(w)), r.err + r.out);
+}
+{
+  const st = await done(); emptyBoth(st); const foreign = { id: 'f'.repeat(32), ref: 'someone-elses-rule', action: 'block', expression: 'false', enabled: true };
+  st.rulesets.http_ratelimit.rules = [foreign];
+  const r = await run(mod, st, [...TEARDOWN, '--yes']);
+  ok('container: a container holding a foreign rule is kept, with its rule', Object.keys(st.rulesets).includes('http_ratelimit') && st.rulesets.http_ratelimit.rules.length === 1 && !st.writes.some((w) => w.includes(`/rulesets/${st.rulesets.http_ratelimit.id}`)), r.err + r.out);
+}
+{
+  const st = await done(); emptyBoth(st); st.hideEmptyFromList = true; st.rulesets.http_ratelimit.rules = [{ id: 'f'.repeat(32), ref: 'someone-elses-rule', action: 'block', expression: 'false', enabled: true }];
+  const r = await run(mod, st, [...TEARDOWN, '--yes']);
+  ok('container: a marked container with a foreign rule, even with the list hiding it, is not deleted', st.rulesets.http_ratelimit && st.rulesets.http_ratelimit.rules.length === 1, r.err + r.out);
+}
+{
+  const st = await done(); emptyBoth(st); lag(st, { del: /\/rulesets\/rs\w+$/, read: () => `/zones/${ZONE}/rulesets/phases/http_ratelimit/entrypoint`, n: 3 }); const sl = sleeper();
+  const r = await run(mod, st, [...TEARDOWN, '--yes'], env(), { sleep: sl.sleep });
+  ok('container: its delete is read back gone with the bounded poll', r.code === 0 && /teardown done/.test(r.out) && sl.ms.length >= 3, r.err + r.out);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);
