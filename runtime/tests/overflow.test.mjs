@@ -138,7 +138,7 @@ test('an overflowed request never arms the object alarm: neither the cron rearm 
 	assert.match(src, /const armsCron = !url\.pathname\.startsWith\('\/_'\) && !overflowed( && !aCronObjectOff\(env\))?;/, 'the cron rearm is skipped'); // #1186: and on a cron-off A build
 	assert.match(src, /if \(armsCron\) \{\n\t+lastOrigin = origin;/, 'and only armsCron arms it');
 	assert.match(src, /requestPurge: overflowed \? async \(\) => 'front' : \(\) => this\.requestPurge\(\)/, 'the purge goes back to the front, not to an object alarm');
-	assert.match(src, /if \(r\.headers\.get\('x-cache-purge'\) === 'front'\) schedulePurge\(ctx\);/, 'and the front Worker purges its own page cache');
+	assert.match(src, /if \(r\.headers\.get\('x-cache-purge'\) === 'front'\) schedulePurge\(ctx, ENV, purge\);/, 'and the front Worker purges its own page cache');
 	assert.match(src, /fwd\.headers\.delete\(OVERFLOW_HEADER\);\n\t+if \(target && target\.overflow\) fwd\.headers\.set\(OVERFLOW_HEADER, '1'\);/, 'a client copy of the mark is always dropped');
 });
 

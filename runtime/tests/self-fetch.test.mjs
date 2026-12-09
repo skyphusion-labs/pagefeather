@@ -103,7 +103,7 @@ test('#1170 lever index.js: Pages answers a cache-only request before site.fetch
 	const f = src.slice(src.indexOf('async function selfFetchFromCache('), src.indexOf('async function selfFetchOnPool('));
 	assert.match(f, /if \(!pageCacheRoute\(req, url, ENV\)\) return null;/, 'the gateway rule decides eligibility');
 	assert.match(f, /h\.set\(SELF_CACHE_ONLY_HEADER, '1'\);/);
-	assert.match(f, /pageVersions\.pageVersionsOn\(ENV, dbHandler\) \? await versionedPagesRequest\(req, h, ENV\)/, 'the same versioned cache key as the gateway');
+	assert.match(f, /pageVersions\.pageVersionsOn\(ENV, dbHandler\) \? await versionedPagesRequest\(req, h, ENV, dbHandler\)/, 'the same versioned cache key as the gateway');
 	assert.match(f, /outcome: 'cache-hit'/);
 });
 
