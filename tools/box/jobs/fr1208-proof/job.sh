@@ -143,6 +143,7 @@ step doctor-2 doctor
 cat > "$RT/wpcheck.py" <<'PY'
 import http.cookiejar, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 o = os.environ["ORIGIN"]; pw = os.environ.pop("WPPW")
+UA = "pf-fr1208-proof/1"   # ONE User-Agent on EVERY request: Cloudflare answers Python-urllib with 403 error 1010 (#2023)
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k): return None
 jar = http.cookiejar.CookieJar()
@@ -150,7 +151,7 @@ plain = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 nored = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), NoRedirect)
 def get(op, url):
     try:
-        with op.open(urllib.request.Request(url, headers={"User-Agent": "pf-fr1208-proof/1"}), timeout=120) as r: return r.status, r.read().decode("utf-8", "replace")
+        with op.open(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=120) as r: return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e: return e.code, e.read().decode("utf-8", "replace")
 bad = 0
 def want(name, ok, detail):
@@ -159,7 +160,7 @@ def want(name, ok, detail):
 get(plain, o + "/wp-login.php")
 form = urllib.parse.urlencode({"log": "admin", "pwd": pw, "testcookie": "1", "wp-submit": "Log In", "redirect_to": o + "/wp-admin/"}).encode()
 try:
-    with nored.open(urllib.request.Request(o + "/wp-login.php", data=form, headers={"content-type": "application/x-www-form-urlencoded"}), timeout=120) as r: st = r.status
+    with nored.open(urllib.request.Request(o + "/wp-login.php", data=form, headers={"User-Agent": UA, "content-type": "application/x-www-form-urlencoded"}), timeout=120) as r: st = r.status
 except urllib.error.HTTPError as e: st = e.code
 want("admin login answers 302", st == 302, "(HTTP %s)" % st)
 st, b = get(plain, o + "/wp-admin/")
