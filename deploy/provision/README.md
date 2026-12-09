@@ -31,6 +31,7 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
 - `cf.mjs`: the Cloudflare API layer. `cfFetch` (one call, injectable `fetchImpl`
   for tests), `sha256Hex` (used only by the dormant c1 token op), the R2
   permission-group ids and the bucket resource format.
+- `setup.mjs`: `setup` and `teardown`, the SaaS-zone shared pieces through the API (#2005; see below).
 - `ops.mjs`: the idempotent ops. Used by provisioning: `createR2Bucket`,
   `ensureKVNamespace` (idempotent by title), `freshKVNamespace` (the per-site OC_KV
   namespace on a fresh provision: a namespace already under the site's title is
@@ -169,6 +170,81 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
 - **delegated**: the CUSTOMER holds the domain; the op touches none of their DNS and RETURNS the exact records for them to add (the CNAME target + the DCV name/value), then polls to active. With `dcvDelegation`, it also emits the one-time `_acme-challenge` delegation CNAME so certificate RENEWALS auto-validate without the customer re-doing DNS each cycle.
 
 **Anti-hostage, and it is the selling point, not a caveat:** in delegated mode the customer keeps their domain and registrar, CNAMEs to us, and can repoint away at any time; we never hold their domain. The test asserts delegated mode writes nothing to the customer's DNS. The registry records per site: `domainOwner` (agency or customer), `customHostname`, `customHostnameId`, `customHostnameState` (via `updateSite`).
+
+## Shared pieces: setup and teardown (#2005)
+
+`setup.mjs` makes the shared pieces of a SaaS zone through the Cloudflare API, in node, with no clone, Terraform, Python or
+Wrangler. `main(argv, env)` takes `setup` or `teardown`; the `pagefeather` bin (#2003) dispatches to it.
+
+```
+WFP_SAAS_ZONE_ID=<zone id> WFP_SAAS_FALLBACK=<fallback.zone.name> CLOUDFLARE_API_TOKEN=<setup token> \
+  pagefeather setup --zone-name <zone.name>
+pagefeather teardown --zone-name <zone.name>          # a dry run: it prints the plan and changes nothing
+pagefeather teardown --zone-name <zone.name> --yes    # deletes
+```
+
+Read the token from a mode 600 file or `read -rs`; never type it on the command line. `--zone-name` is required and must equal
+the name that `WFP_SAAS_ZONE_ID` resolves to (an id alone is not accepted). Exit codes: 0 done (or a dry run), 2 refused, 3 `teardown --yes` finished what it may but left the namespace or site map behind (not complete), 1 failed. Every line the bin prints, a refusal included, goes through the secret scrub.
+
+**What setup makes, in this order** (the names are those of `deploy/wfp/terraform/shared` and the dispatcher template):
+
+1. the Worker `wp-wfp-outbound` (`deploy/wfp/outbound/worker.js`);
+2. the dispatch namespace `wp-wfp`;
+3. the KV site map `wp-wfp-sites`;
+4. the Worker `wp-dispatch` (`deploy/wfp/dispatcher/worker.js`), with the bindings of its template and the flag `enable_request_signal`;
+5. the floor WAF, two rulesets: custom (`block_wp_probe_paths`, `challenge_author_enumeration`, `block_xmlrpc`) and rate limit
+   (`block_wp_login_burst`): the Free table of `waf.tf`, on every plan;
+6. the proxied AAAA `100::` fallback record, then the zone fallback origin;
+7. the `*/*` route to `wp-dispatch`, LAST. A ruleset that is refused stops the run before the route.
+
+The two Workers get no workers.dev address and no preview URL (set off and read back).
+
+**Before any write** it reads everything and refuses (exit 2, nothing written) when:
+
+- Cloudflare for SaaS is off for the zone, or this cannot be confirmed;
+- the zone is not in the resolved account, or `--zone-name` is not its name, or the fallback is not inside it;
+- the zone is IN USE: any Worker route, any proxied DNS record or any custom hostname. The `*/*` route sends every proxied host
+  of the zone to the dispatcher, so use a zone made for this. No flag accepts an existing route or record;
+- ANY piece already exists without the setup mark: it never adopts or overwrites (never a PUT over a ruleset that holds rules);
+- any read fails or is not the documented shape (never read as "none");
+- the token lacks a permission the reads need: ALL gaps are listed in one message.
+
+**The mark.** Setup tags the two Workers (`pagefeather-setup`), puts the same words in the fallback record's comment and begins the
+description of each ruleset with them. A ruleset counts as done only when its rules equal the floor table (expression, action, enabled, rate limit); otherwise setup makes it again (it never holds a rule of yours). Every run reads `/subdomain` of each marked Worker and turns workers.dev and previews off when either is on. A Worker or ruleset is "absent" only when the account Worker list or the zone ruleset list does not hold it, and a 404 counts only on the code that piece answers; any other 404 is a refusal. Right before the route, the routes, proxied records and custom hostnames are read again. A run that stops part way leaves marked pieces: run `setup` again and it continues over
+them, or run `teardown`, which works on a partial set.
+
+**Teardown** is a dry run unless `--yes`. It refuses (exit 2) while the namespace script list OR the site map lists any site (both
+reads must be empty, and each is read again just before its delete), and it refuses a piece without the mark, naming it. It deletes
+by exact name or id, in reverse order (route, fallback origin, record, rules one by one by `ref`, `wp-dispatch`, site map,
+namespace, `wp-wfp-outbound`), and reads each back gone (the map read covers every page). A site map is deleted only by the id the dispatcher's own binding names.
+A rule of yours in a ruleset setup made stays; that ruleset keeps the setup mark in its description, so setup refuses the zone and teardown names it until you clear the description or delete the ruleset by hand.
+
+**Not in Terraform state. Never mix this with `deploy/wfp/up.sh` on one account.** Setup refuses a deployment that up.sh made (its
+pieces have no mark) and teardown will not delete it. The other way is not guarded: up.sh may adopt or fight pieces made here.
+
+**The token** (setup and teardown only; make it, use it, delete it; give it an end date). Zone permissions on "Specific zone: the
+SaaS zone", account permissions on the one account:
+
+| Scope | Permission |
+| --- | --- |
+| Zone | Zone Read |
+| Zone | Workers Routes Edit |
+| Zone | DNS Edit |
+| Zone | Zone WAF Edit |
+| Zone | SSL and Certificates Edit |
+| Account | Workers Scripts Edit |
+| Account | Workers KV Storage Edit |
+
+A read cannot prove a write permission, so a token that passes the reads can still fail at a write. A site token (`site add`) needs
+no WAF and no route permission.
+
+**Limits.** The namespace and the site map cannot carry a mark. Teardown deletes them only when a marked `wp-dispatch` binds them (and both are empty); with only a marked `wp-wfp-outbound` it leaves them, keeps the outbound Worker as the anchor that finds them again, says "NOT complete" and prints no done line (run setup again to finish, then teardown). Every list setup reads must answer a list, and a Worker or ruleset is "absent" only when the list omits it AND the confirming read is the 404 of that piece. A Worker that was uploaded but could not be marked is refused by setup and teardown both: setup names it, and you delete it by hand. A finished deployment that has sites in the zone is reported as "already complete"; the zone-in-use refusal applies to a setup that is not complete. A failed ruleset whose rules read back unequal is never counted as done, so a changed expression makes every rerun PUT again. The WAF is the floor only: no Cloudflare Managed Ruleset and no xmlrpc flood limit on Pro and up (`up.sh` installs
+them). `block_xmlrpc` turns off a site that set `XMLRPC=on`. Rate limits count per IP and per colo. The outbound Worker passes every
+request on (no allowlist), as on `up.sh`. The Worker tags, the per-Worker subdomain and the fallback origin endpoints are written
+from the Cloudflare docs; the live proof is the sprint's exit run.
+
+Tests: `node deploy/provision/tests/setup-test.mjs` (a fake Cloudflare API: order, every refusal, teardown refusals, a dry run
+with no write) and `bash deploy/provision/tests/setup-mutations.sh` (each guard broken in a copy; the suite must go red).
 
 ## Not built here
 

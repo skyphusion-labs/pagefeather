@@ -1,0 +1,107 @@
+#!/bin/bash
+# Mutation run of deploy/provision/setup.mjs (pagefeather#2005): each refusal and each ordering guard is broken in a COPY, the
+# copy is proved to differ from the original (the edit LOADED, and the text to break occurs exactly once), and setup-test.mjs run
+# against it must go RED (non-zero). The original is run before and must be green. Exit 0 only when every mutant is killed.
+#   bash deploy/provision/tests/setup-mutations.sh
+# The copies sit next to setup.mjs (its imports and its ../wfp sources resolve from there) and are removed on exit.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+PROV=$(cd "$HERE/.." && pwd)
+SRC=$PROV/setup.mjs
+T=$(mktemp -d "${TMPDIR:-/tmp}/setup-mut.XXXXXX")
+trap 'rm -rf "$T"; rm -f "$PROV"/.setup-mut-*.mjs' EXIT
+bad=0; n=0
+node "$HERE/setup-test.mjs" "$SRC" > "$T/before" 2>&1 || { echo "FAIL the original is not green before the mutations"; tail -3 "$T/before"; exit 1; }
+echo "PASS the original is green before the mutations ($(grep -c '^PASS' "$T/before") checks)"
+mutate() { # <name> <old> <new>
+  n=$((n + 1))
+  local f=$PROV/.setup-mut-$n.mjs
+  python3 -I - "$SRC" "$f" "$2" "$3" << 'PY' || { echo "FAIL $1: the mutation did not apply (the text to break is not in setup.mjs exactly once)"; bad=$((bad + 1)); return; }
+import sys
+src, dst, old, new = sys.argv[1:5]
+s = open(src).read()
+if s.count(old) != 1:
+    raise SystemExit(1)
+open(dst, "w").write(s.replace(old, new))
+PY
+  if cmp -s "$SRC" "$f"; then echo "FAIL $1: the copy equals the original"; bad=$((bad + 1)); return; fi
+  node "$HERE/setup-test.mjs" "$f" > "$T/out.$n" 2>&1
+  local rc=$?
+  if [ $rc != 0 ]; then echo "PASS $1: red (exit $rc, $(grep -c '^FAIL' "$T/out.$n") failing check(s))"; else echo "FAIL $1: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
+}
+mutate "the route is made before the WAF" "    if (todo.includes('custom')) {" "    if (todo.includes('route')) { await must(ctx, 'createRoute', ROUTE_PATTERN, 'POST', \`/zones/\${z}/workers/routes\`, { pattern: ROUTE_PATTERN, script: DISPATCHER }); }
+    if (todo.includes('custom')) {"
+mutate "the zone name is not compared" "if (res.name !== zoneName) refuse(" "if (false) refuse("
+mutate "the zone's account is not compared" "if (res.account.id !== acct) refuse(" "if (false) refuse("
+mutate "the fallback may be outside the zone" "if (!fallback.endsWith(" "if (false && !fallback.endsWith("
+mutate "Cloudflare for SaaS off is not refused" "if (!ok) refuse(\`Cloudflare for SaaS" "if (false) refuse(\`Cloudflare for SaaS"
+mutate "a zone with a Worker route is accepted" "if (others.length) used.push(" "if (false) used.push("
+mutate "a zone with a proxied record is accepted" "if (prox.length) used.push(" "if (false) used.push("
+mutate "a zone with a custom hostname is accepted" "const ch = reads.ch.result;" "const ch = []; reads.ch.json = null;"
+mutate "an existing namespace or map is adopted" "(resumed ? state('ours') : state('foreign'" "(true ? state('ours') : state('foreign'"
+mutate "an unmarked Worker is adopted" "return tagsRes.result.includes(TAG) ? state('ours') :" "return true ? state('ours') :"
+mutate "an entrypoint with rules is overwritten" "if (!marked && rs.rules.length === 0) return" "if (!marked) return"
+mutate "a marked ruleset with a user rule is overwritten" "if (marked && rs.rules.every((x) => x && OUR_REFS.has(x.ref)))" "if (marked)"
+mutate "an unmarked fallback record is adopted" "typeof m.comment === 'string' && m.comment.startsWith(MARK_TEXT)" "true"
+mutate "a record that is not AAAA 100:: is deleted" "m.content === '100::' && " ""
+mutate "an existing fallback origin is adopted" "p.fo = fo.result.origin === fallback && p.record.state === 'ours' ?" "p.fo = true ?"
+mutate "a route made by another tool is adopted" "if (mine.length === 1 && p.dispatcher.state === 'ours') p.route" "if (mine.length === 1) p.route"
+mutate "the route match ignores the script" "const mine = routes.filter((x) => x.pattern === ROUTE_PATTERN && x.script === DISPATCHER);" "const mine = routes.filter((x) => x.pattern === ROUTE_PATTERN);"
+mutate "the route match ignores the pattern" "const mine = routes.filter((x) => x.pattern === ROUTE_PATTERN && x.script === DISPATCHER);" "const mine = routes.filter((x) => x.script === DISPATCHER);"
+mutate "a failed read is not a refusal" "if (s.soft || (s.absent && isAbsent(r, s.absent))) return;" "if (true) return;"
+mutate "any 404 is read as absent (no code check)" "r.json.errors.some((e) => codes.includes(e.code));" "r.json.errors.length > 0;"
+mutate "a bare 404 is read as absent" "const isAbsent = (r, codes) => r.status === 404 && " "const isAbsent = (r, codes) => r.status === 404 || "
+mutate "a Worker exists when its tags read is ok (not the list)" "const listed = Array.isArray(listRes.result) && listRes.result.some((s) => s && s.id === name);" "const listed = tagsRes.ok;"
+mutate "a ruleset the list omits is absent (the reads may disagree)" "if (entryRes.ok) return state('foreign', \`the zone ruleset list does not hold" "if (false) return state('foreign', \`the zone ruleset list does not hold"
+mutate "a Worker the list omits is absent (the reads may disagree)" "if (tagsRes.ok) return state('foreign', \`\${name} is not in the account Worker list" "if (false) return state('foreign', \`\${name} is not in the account Worker list"
+mutate "a marked custom ruleset is done without comparing its rules" "if (!isDone(p.custom)) todo.push('custom');" "if (p.custom.state !== 'ours') todo.push('custom');"
+mutate "a marked rate ruleset is done without comparing its rules" "if (!isDone(p.rate)) todo.push('rate');" "if (p.rate.state !== 'ours') todo.push('rate');"
+mutate "the rule compare ignores the action" "got.action !== want.action || " ""
+mutate "the rule compare ignores the expression" "got.expression !== want.expression || " ""
+mutate "the rule compare ignores enabled" "|| (got.enabled !== false) !== want.enabled) return false;" ") return false;"
+mutate "the rule compare ignores the rate limit" "if (want.ratelimit) return" "if (false) return"
+mutate "a duplicated floor rule counts as done" "spec.rules.every((w) => rules.filter((x) => x && x.ref === w.ref).length === 1 && " "spec.rules.every((w) => "
+mutate "the ruleset read back compares nothing" "if (!rulesComplete(spec, (back.result && back.result.rules) || [])) throw" "if (false) throw"
+mutate "a marked Worker is not read for workers.dev on a resume" "if (p[k].state === 'ours' && await ensureOff(ctx, name))" "if (false && await ensureOff(ctx, name))"
+mutate "ensureOff trusts the tag, not the read" "if (r.result && r.result.enabled === false && r.result.previews_enabled === false) return false;" "return false;"
+mutate "ensureOff ignores previews" "r.result.enabled === false && r.result.previews_enabled === false) return false;" "r.result.enabled === false) return false;"
+mutate "the zone is not read again before the route" "      await recheckInUse(ctx, z, fallback, zoneName);" ""
+mutate "a complete deployment with sites is judged in use" "if (!allOurs && p.zoneInUse.length)" "if (p.zoneInUse.length)"
+mutate "teardown deletes an unbound namespace" "nsOk = p.ns.state === 'ours' && !!nsb;" "nsOk = p.ns.state === 'ours';"
+mutate "teardown deletes an unbound map" "if (sites && sites.namespace_id === kvId) kvOk = true;" "kvOk = true;"
+mutate "the map read back is one page" "const back = await listKv(ctx); // every page, not the first" "const back = await call(ctx, 'GET', \`/accounts/\${ctx.acct}/storage/kv/namespaces?per_page=100\`); // one page"
+mutate "a user rule left in a marked ruleset is not said" "out(\`left: \${spec.phase} still holds" "void (\`left: \${spec.phase} still holds"
+mutate "an untaggable Worker is not named" "delete \${name} by hand" "delete it"
+mutate "challenge_author_enumeration has action log" "ref: 'challenge_author_enumeration', action: 'managed_challenge'," "ref: 'challenge_author_enumeration', action: 'log',"
+mutate "block_xmlrpc is switched off" "ref: 'block_xmlrpc', action: 'block', enabled: true," "ref: 'block_xmlrpc', action: 'block', enabled: false,"
+mutate "an empty unmarked entrypoint is refused" "if (!marked && rs.rules.length === 0) return { ...state('empty', undefined, rs), marked };" "if (!marked && rs.rules.length === 0) return { ...state('foreign', 'empty entrypoint refused', rs), marked };"
+
+mutate "the preflight lists only the first gap" "gaps.set(s.perm, [...(gaps.get(s.perm) || []), s.what]); return;" "if (gaps.size) return; gaps.set(s.perm, [...(gaps.get(s.perm) || []), s.what]); return;"
+mutate "teardown acts without --yes" "if (!yes) { out('Nothing was changed. Run again with --yes" "if (false) { out('Nothing was changed. Run again with --yes"
+mutate "the script list is not judged" "found.push(...r.result.map((s) => \`script" "found.push(...[].map((s) => \`script"
+mutate "the site map key list is not judged" "found.push(...r.result.map((k) => \`site" "found.push(...[].map((k) => \`site"
+mutate "a failed script-list read passes" "if (!r.ok || !Array.isArray(r.result)) refuse(\`the script list" "if (false) refuse(\`the script list"
+mutate "a failed key-list read passes" "if (!r.ok || !Array.isArray(r.result)) refuse(\`the site map key list" "if (false) refuse(\`the site map key list"
+mutate "the sites are not read again before the deletes" "await noSites(ctx, nsOk, kvId); // read again right before the delete" ""
+mutate "a user rule is deleted with ours" "if (!OUR_REFS.has(rule.ref)) continue;" "if (false) continue;"
+mutate "a ruleset that holds a user rule is deleted whole" "if (left.length === 0) {" "if (true) {"
+mutate "setup resumes a dispatcher bound to another map" "if (!sites || sites.namespace_id !== p.kv.id) p.dispatcher =" "if (false) p.dispatcher ="
+mutate "workers.dev is not read back" "if (!back.result || back.result.enabled !== false || back.result.previews_enabled !== false) throw" "if (false) throw"
+mutate "workers.dev is left on" "{ enabled: false, previews_enabled: false });" "{ enabled: true, previews_enabled: true });"
+mutate "the 1039 retry has no bound" "if (!refused1039 || i >= 5) throw" "if (!refused1039) throw"
+mutate "a delete is not read back" "if (!isGone(r)) throw" "if (false) throw"
+mutate "the outbound Worker is deleted first" "    if (has('route')) {" "    if (has('outbound')) { await rm('deleteWorker', OUTBOUND, \`/accounts/\${ctx.acct}/workers/scripts/\${OUTBOUND}\`); }
+    if (has('route')) {"
+mutate "the xmlrpc rule has another expression" "expression: 'http.request.uri.path eq \"/xmlrpc.php\"'," "expression: 'http.request.uri.path eq \"/xmlrpc2.php\"',"
+mutate "the rate limit period is 60" "period: 10, requests_per_period: 5" "period: 60, requests_per_period: 5"
+mutate "the dispatcher flag is dropped" "export const DISPATCHER_FLAGS = ['enable_request_signal'];" "export const DISPATCHER_FLAGS = [];"
+mutate "the ruleset carries no mark" "const rulesetDescription = (s) => \`\${MARK_TEXT}: floor WAF, \${s.phase}\`;" "const rulesetDescription = (s) => \`floor WAF, \${s.phase}\`;"
+mutate "a list that is not an array is used" "if (s.list && !Array.isArray(r.result)) bad.push(" "if (false) bad.push("
+mutate "a Worker is absent when its confirming read fails" "return isAbsent(tagsRes, ABSENT.worker) ? state('absent') :" "return true ? state('absent') :"
+mutate "a ruleset is absent when its confirming read fails" "return isAbsent(entryRes, ABSENT.ruleset) ? state('absent') :" "return true ? state('absent') :"
+mutate "teardown deletes the outbound anchor with a namespace left behind" "if (p.outbound.state === 'ours' && !leftBehind) steps.push(" "if (p.outbound.state === 'ours') steps.push("
+mutate "teardown prints done with a namespace left behind" "if (leftBehind) { out('teardown is NOT complete:" "if (false) { out('teardown is NOT complete:"
+mutate "an incomplete teardown exits 0" "The namespace or site map is still there.'); return EXIT_INCOMPLETE; }" "The namespace or site map is still there.'); return 0; }"
+mutate "the ruleset container delete is not read back" "        await gone(ctx, \`the \${spec.phase} ruleset\`, 'GET'" "        void (ctx, \`the \${spec.phase} ruleset\`, 'GET'"
+echo "$n mutants, $bad survived"
+[ "$bad" = 0 ]

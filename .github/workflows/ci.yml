@@ -1122,6 +1122,8 @@ jobs:
           node deploy/provision/tests/demo-test.mjs
           node deploy/provision/tests/custom-hostname-test.mjs
           node deploy/provision/tests/hostname-cli-test.mjs
+          node deploy/provision/tests/setup-test.mjs
+          bash deploy/provision/tests/setup-mutations.sh
           node deploy/oneclick/tests/admin-test.mjs
           node deploy/oneclick/tests/packs-test.mjs
           node deploy/oneclick/tests/button-test.mjs

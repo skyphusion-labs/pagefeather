@@ -11,7 +11,7 @@
 //     Terraform in deploy/mysql, which the package does not ship.
 // To add a subcommand (setup, teardown: pagefeather#2005), add ONE line to SUBCOMMANDS.
 import { readFileSync } from 'node:fs';
-import { scrubError, secretValues } from '../deploy/provision/scrub.mjs';
+import { scrubError, scrubText, secretValues } from '../deploy/provision/scrub.mjs';
 
 const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.';
 
@@ -44,8 +44,16 @@ export const SUBCOMMANDS = {
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
     },
   },
-  // setup: { about: '...', usage: ..., run: ... },     (pagefeather#2005)
-  // teardown: { about: '...', usage: ..., run: ... },  (pagefeather#2005)
+  setup: {
+    about: 'make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)',
+    usage: async () => (await import('../deploy/provision/setup.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/provision/setup.mjs')).main(['setup', ...argv], env, io), // 0 done, 2 refused
+  },
+  teardown: {
+    about: 'remove what setup made (a dry run unless --yes)',
+    usage: async () => (await import('../deploy/provision/setup.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/provision/setup.mjs')).main(['teardown', ...argv], env, io), // 0 done or dry run, 2 refused, 3 not complete
+  },
 };
 
 export const version = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -84,7 +92,8 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (!sub) throw new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`);
     if (rest[0] === '--help' || rest[0] === '-h') { out(await sub.usage()); return 0; }
     // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
-    const code = await sub.run(rest, env);
+    // Every line a subcommand prints goes through the same scrub as the catch below, not only a thrown error (ernst #2020).
+    const code = await sub.run(rest, env, { out: (m) => out(scrubText(m, env)), err: (m) => err(scrubText(m, env)) });
     return exitCodeOf(code);
   } catch (e) {
     err(`error: ${scrubError(e, env)}`);
