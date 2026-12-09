@@ -23,8 +23,8 @@ test('index.js: the alarm records a deferred leg as deferred (no cronRunDone, no
 });
 
 test('index.js: runCron resolves its runtime INSIDE the PHP lock (#603 B): no cron boot outside it', () => {
-	const rc = src.slice(src.indexOf('async function runCron('), src.indexOf('async function toPhpObject('));
-	const w = rc.indexOf('return withPhp(async () => {');
+	const rc = src.slice(src.indexOf('async function runCron('), src.indexOf('}, { held });', src.indexOf('async function runCron(')) + '}, { held });'.length);
+	const w = rc.indexOf('return x.withPhp(async () => {');
 	assert.ok(w >= 0);
 	assert.ok(rc.indexOf('const { php } = await getBooted();') > w, 'the cron runtime is resolved outside the lock');
 	assert.ok(!/await \(bootPromise \?\?= boot\(cronOrigin\)\)/.test(src), 'the alarm still boots outside the lock');

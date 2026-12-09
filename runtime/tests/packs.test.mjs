@@ -254,7 +254,8 @@ test('index.js: every call into the packs passes the state it needs', () => {
 	assert.equal(count(/\bremoteSiteFile\(FS, full, name, size, packs, lfs, stats\);/g), 1);
 	assert.equal(count(/\bremoteFile\(FS, full, name, size, packs, lfs, stats\);/g), 1);
 	assert.equal(count(/\bawait loadBootPacks\(ENV, OPCACHE_BOOT, packs\)/g), 1);
-	assert.equal(count(/\bdropBootPack\(php\[__private__dont__use\]\.FS, packs, OPCACHE_BOOT\);/g), 2, 'handleInner and runCron');
+	assert.equal(count(/\bdropBootPack\(php\[__private__dont__use\]\.FS, packs, OPCACHE_BOOT\);/g), 1, 'handleInner; runCron is in cron.mjs');
+	assert.equal(count(/\bdropBootPack\(php\[x\.PRIVATE\]\.FS, x\.packs, x\.OPCACHE_BOOT\);/g), 1, 'runCron, with the state from cronCtx');
 	assert.equal(count(/\bdropBootPack\(php\[__private__dont__use\]\.FS\)/g), 0);
 	assert.equal(count(/pagefeatherOpen: \(path\) => remoteOpenHook\(path, packs, OPCACHE_DIR\)/g), 1);
 	assert.equal(count(/pagefeatherRead: \(stream, kind, position, length\) => remoteReadHook\(stream, kind, position, length, packs\)/g), 1);

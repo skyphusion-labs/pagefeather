@@ -44,7 +44,7 @@ test('#1120 cronMore: the first action always runs; later ones stop at the budge
 test('#1120 the PHP loop asks cronMore before each further action, and the leg reports why it stopped', () => {
 	assert.match(src, /if \( \$as_n > 0 \) \{ \$as_more = function_exists\( 'post_message_to_js' \) \? post_message_to_js\( json_encode\( array\( 'cronMore' => \$as_n \) \) \) : 'stop'; if \( '1' !== \$as_more \) \{ \$as_stop = \$as_more; break; \} \}/);
 	assert.match(src, /'as_stop' => \$as_stop/);
-	assert.match(src, /if \(m\.cronMore !== undefined\) \{ const why = cronMoreGate \? cronMoreGate\(\) : 'stop'; return why \|\| '1'; \}/);
-	assert.match(src, /const \{ actions, wpEvents \} = cronBounds\(ENV, \{ approachA: approachACronEnabled\(ENV\) \}\);/);
+	assert.match(src, /if \(m\.cronMore !== undefined\) \{ const why = cron\.cronMoreGate \? cron\.cronMoreGate\(\) : 'stop'; return why \|\| '1'; \}/);
+	assert.match(src, /const \{ actions, wpEvents \} = cronBounds\(x\.getEnv\(\), \{ approachA: approachACronEnabled\(x\.getEnv\(\)\) \}\);/);
 	assert.match(src, /as_stop: cr\.as_stop/);
 });

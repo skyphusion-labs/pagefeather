@@ -22,7 +22,7 @@ const open = src.indexOf('php.run({ code: `', h) + 'php.run({ code: `'.length;
 const close = src.indexOf('` });', open);
 const tpl = src.slice(open, close);
 // Evaluate the JS template literal as index.js does (its ${actions}, ${wpEvents}, ${cleanDue}).
-const render = (actions, wpEvents) => new Function('actions', 'wpEvents', 'cleanDue', 'return `' + tpl + '`;')(actions, wpEvents, false);
+const render = (actions, wpEvents) => new Function('actions', 'wpEvents', 'cleanDue', 'x', 'return `' + tpl + '`;')(actions, wpEvents, false, { getEnv: () => ({}) });
 
 const FIX_REMOVE = "remove_all_actions( 'action_scheduler_run_queue' );";
 const FIX_SKIP = "if ( 'action_scheduler_run_queue' === $hook ) { $skipped[ $hook ] = 1; continue; }";

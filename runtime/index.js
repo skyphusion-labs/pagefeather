@@ -23,7 +23,7 @@ import { startByMs, objectShedPlan, startByResponse, startByExempt, tagCallId, r
 import { IMPORT_HOLD_KEY, IMPORT_HOLD_MS, cronHeld } from './import-hold.mjs';
 import { MOVE_HOLD_KEY, moveHoldRequest } from './move-hold.mjs';
 import { SNAPSHOT_PATH, snapshotGate, gateResponse, takeSnapshot } from './db-snapshot.mjs';
-import { cronBounds, cronCleanDue, cronLegDue, cronAsBudgetMs, cronMore, cronBacklogNext, cronBacklogDue, cronBacklogGapMs, backlogStreak } from './cron-bound.mjs';
+import { cronCleanDue, cronLegDue, cronBacklogNext, cronBacklogDue, cronBacklogGapMs, backlogStreak } from './cron-bound.mjs';
 import { CRON_RUN_KEY, cronBackoff, cronRunStart, cronRunDone, cronRunDeferred, cronMarkOf, cronFatalOf } from './cron-health.mjs';
 import { emailDueRoute, EMAIL_DUE_PATH, EMAIL_DUE_HEADER, aCronObjectOff, approachACronEnabled, approachACronScheduled, cronSelfTickOn, CRON_TICK_PATH, CRON_TICK_HEADER, CRON_OBJECT_NAME, CRON_BUILD_HEADER, CRON_BUILD_PATH, cronVersionAbort, cronBuildState, CRON_WAKE_PATH, CRON_WAKE_HEADER, cronWakeRoute, cronObjectWake } from './a-cron.mjs';
 import { isMediaUploadRequest, sweepUploadOrphans, markNewKey, clearMarkers } from './upload-intent.mjs';
@@ -49,10 +49,10 @@ import { createMailGate, failedAnswerCount, holdPending } from './mail-gate.mjs'
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
 import { createHeapReader, heapMiB } from './heap-reading.mjs'; // hb1202 (#1591): the live malloc heap, operator only
 import { recycleLine, recycleDecision } from './recycle-line.mjs';
+import { createCronState, runCron, pruneDedupe, CRON_SKIP_KEY, CRON_CLEAN_KEY, CRON_LAST_KEY, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY, CRON_BACKLOG_KEY, CRON_BACKLOG_STREAK_KEY } from './index/cron.mjs';
 import { OBJECT_CACHE_BYTES, objectCacheClear, ocReqBegin, ocReqForget, objectCacheDrop, ocL2Writer, ocL2On, objectCacheOp } from './index/object-cache.mjs';
 import { createDbState, createFaultState, dbConnStats, shapeTableNames, countTable, d1ping, undoFor, txnOp, txnRecover, txnEndStrict, txnEnd, dbping, sqlStatement, dumpTo, importInto } from './index/db-bridge.mjs'; // #1999: the database bridge
 import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: written by prepare.sh
-import { DEDUPE_PREFIX } from './email-handoff.mjs';
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, SEND_TIMEOUT_MS, emailOp, tickMailFor, sendPending, mailRetryDrain, mailDeadForHealth, mailDeadCount, mailRetryStore, emailDueToCron, consumeEmailQueue } from './index/email.mjs';
 import { DEAD_PREFIX, RETRY_PREFIX } from './email-retry.mjs';
 import { routeClass } from './file-trace.mjs';
@@ -273,8 +273,6 @@ async function memIdOf(req, env) {
 const ledger = createLedger();
 const sqlMeter = createSqlMeter();
 let ledgerActive = false;
-// #1120: the running cron leg's gate (cronMore with its clock, budget and heap), or null outside a leg.
-let cronMoreGate = null;
 // #296 step 3: the query trace of THIS request (qtrace.mjs), or null. Spike token AND x-pf-qtrace: 1 only.
 let qtrace = null;
 let ledgerId = null;
@@ -453,7 +451,7 @@ async function abandonRun(info = {}) {
 	try { if (rb && rb.r2 && rb.r2.length) await deleteFrameR2(rb.req, rb.r2); } catch { /* a leftover file is swept by the upload sweep */ }
 	ocReqForget(oc, () => ENV);
 	mailState.tickMail = null;
-	cronMoreGate = null;
+	cron.cronMoreGate = null;
 	if (bootPromise) runtimeDrops++;
 	dropRuntime();
 	console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'run-ended', epoch: runEpoch, undone: rb ? rb.undone : null, ...info }));
@@ -562,6 +560,15 @@ function trimStats() {
 
 const lfs = createLfs(() => ENV); // #2012: the lazy file system state of index/lazy-fs.mjs, passed in
 const packs = createPacks(); // #2012: the remote and site packs state of index/packs.mjs, passed in
+// The cron state and the context the cron leg runs with (#1997): index/cron.mjs reads these. cron.cronMoreGate was the module let cronMoreGate.
+// Accessors are read live where the old code read the binding; setTickMail writes mailState.tickMail (the email state, #1996).
+const cron = createCronState();
+const cronCtx = {
+	cron, oc, fault, stats, lfs, packs, WRITE_LOSS_EVENT, ENGINE_RECYCLE_MIB, OPCACHE_BOOT, PRIVATE: __private__dont__use,
+	getEnv: () => ENV, runEpoch: () => runEpoch, failureSeq: () => failureSeq,
+	withPhp: (fn, o) => withPhp(fn, o), dropRuntime: () => dropRuntime(), undo: (env) => undo(env),
+	setTickMail: (m) => { mailState.tickMail = m; },
+};
 const remoteOn = () => Boolean(OPCACHE_REMOTE && ENV && ENV.OPCACHE_REMOTE !== 'off');
 
 // Caption an uploaded image for alt text (php/ai-alt-text.php). PHP sends the
@@ -878,7 +885,7 @@ async function handleMessage(raw, epoch = runEpoch) {
 	// leaves its marks in Workers Logs. Names and numbers only; mem-trace.php runs only for an
 	// operator request.
 	// #1120: the cron leg asks before each further Action Scheduler action: '1' runs it, 'budget' or 'heap' stops the leg.
-	if (m.cronMore !== undefined) { const why = cronMoreGate ? cronMoreGate() : 'stop'; return why || '1'; }
+	if (m.cronMore !== undefined) { const why = cron.cronMoreGate ? cron.cronMoreGate() : 'stop'; return why || '1'; }
 	// #1153: a PHP fatal or a 500 wp_die (php/php-fatal-line.php: the message is scrubbed there, the path has no query).
 	if (m.phpFatal) { const f = m.phpFatal || {}; const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : typeof v === 'number' ? v : null); console.log(JSON.stringify({ '@event': 'php-fatal', m: 'php-fatal', iso: ISOLATE_ID, ...(runCallId ? { call: runCallId } : {}), type: str(f.type, 10), msg: str(f.msg, 300), file: str(f.file, 160), line: Number(f.line) || 0, method: str(f.method, 10), path: str(f.path, 160), ...(f.status ? { status: Number(f.status) || null } : {}) })); return '1'; }
 	// #1156: a host WordPress's URL check must resolve for real (the engine's DNS is synthetic): '1' when every address is public.
@@ -1538,18 +1545,6 @@ const PURGE_STATE_KEY = 'skyphusion-purge';
 // #837: set on approach A's purge object (requestPurge with purgeOnly): its alarm only sends purges.
 const PURGE_ONLY_KEY = 'skyphusion-purge-only';
 const ORIGIN_KEY = 'skyphusion-origin';
-const CRON_SKIP_KEY = 'cron-skip';
-const CRON_CLEAN_KEY = 'cron-cleaned-at';
-// The start of the last cron leg (#470, cron-bound.mjs cronLegDue).
-const CRON_LAST_KEY = 'cron-last-start';
-// #1152: a tick's build that differs from this object's (stored by the tick), and when this object last reset onto it.
-const CRON_VERSION_PENDING_KEY = 'cron-version-pending';
-const CRON_VERSION_ABORT_KEY = 'cron-version-abort';
-const CRON_ALARM_BUILD_KEY = 'cron-alarm-build'; // #1152: the build this object's last alarm ran on (its own BUILD_ID)
-// #1120: the end of a leg that made progress with Action Scheduler work still due (cron-bound.mjs cronBacklogNext); the next leg is due by it.
-const CRON_BACKLOG_KEY = 'cron-backlog';
-// #1120 review: { n, due }, the soon legs in a row without progress against as_due (cron-bound.mjs backlogStreak).
-const CRON_BACKLOG_STREAK_KEY = 'cron-backlog-streak';
 
 // One R2 operation for the R2 Uploads mu-plugin (php/r2-uploads.php).
 // Bodies cross the PHP to JS bridge as base64.
@@ -2282,7 +2277,7 @@ export class PhpRuntime extends DurableObject {
 						if (realTxn && undo().stranded()) {
 							console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
 							cr = { deferred: 'frame-stranded' };
-						} else cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }); // bd1201 (#1581): the leg's frame lives inside runCron's lock
+						} else cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx); // bd1201 (#1581): the leg's frame lives inside runCron's lock
 					} catch (e) {
 						if (!(e && e.bootRefused)) throw e;
 						// #598 part 2: the leg is deferred, not a death: it ran nothing, the run record closes as done
@@ -2863,229 +2858,6 @@ function phpObjectName(env, url) {
 // uncached pages a second (docs/research/perf-dosql.md), so a full queue drains in
 // seconds, not minutes.
 const OVERLOAD_RETRY_AFTER_S = '5';
-
-// Delete expired #370 dedupe markers, at most limit per call. Errors are logged, never thrown.
-async function pruneDedupe(storage, now, ttlMs, limit = 128) {
-	try {
-		const old = [];
-		for (const [k, t] of await storage.list({ prefix: DEDUPE_PREFIX, limit })) if (!(Number(t) > now - ttlMs)) old.push(k);
-		if (old.length) await storage.delete(old);
-		return old.length;
-	} catch (e) {
-		console.log(JSON.stringify({ m: 'email-dedupe', prune: 'failed', error: String((e && e.message) || e).slice(0, 120) }));
-		return 0;
-	}
-}
-
-// runCron(getBooted): getBooted() resolves the runtime INSIDE the PHP lock (#603 B), so no cron boot starts outside
-// it, and a runtime a request released while this leg waited for the lock is never the one it runs on. held (#720):
-// the caller already holds the lock (/_runcron), so runCron's withPhp reuses it instead of waiting for itself.
-// bd1201 (#1581, ernst R1582B finding 1): the cron leg's request frame is armed, judged and CLOSED inside the PHP lock, as one unit with
-// the leg's PHP run. Outside the lock (the alarm's own code) a request queued behind a leg armed its frame before the leg's finally
-// closed whatever was armed, so the request ended with no frame (and a killed GET that wrote was retried onto a kept part).
-async function cronFrame(frame, fn) {
-	if (!frame || !frame.realTxn) return fn();
-	const myEpoch = runEpoch; // bd1201 (#1571, R1584-ERNST finding 4): a leg the lock ENDED touches nothing of the next run
-	const seq0 = failureSeq;
-	undo(frame.env).arm(frame.sql, 'cron-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
-	try {
-		let out = await fn();
-		if (myEpoch !== runEpoch) return { ended: true, cleaned: false };
-		// A failure the PLATFORM caused inside the leg (the reset text, a storage reset, an unclassed storage text) rolls the leg back and is
-		// logged as a counted write-loss event. The action stays pending and runs again; the leg counts as a death (back-off).
-		const legLost = platformFailures(stats.failures.filter((f) => f.seq > seq0));
-		if (legLost > 0) {
-			let rb = null;
-			try { rb = undo().rollbackFrame(frame.sql, frame.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
-			try { await undo().finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
-			ocReqForget(oc, () => ENV); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
-			const fr = rb ? undo().status(frame.sql, rb.req) : null;
-			console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
-			out = { ...(out || {}), cleaned: false, lostWrites: legLost, rolledBack: frameProvesRollback(fr) };
-			dropRuntime(); // the runtime saw the failure; the next leg boots a new one
-		}
-		return out;
-	} finally {
-		if (myEpoch === runEpoch) txnEnd(frame.sql, frame.storage, undo, fault); // inside the lock: ends an open PHP transaction and KEEPS the leg's frame (never a NEW run's)
-	}
-}
-async function runCron(getBooted, cleanDue = false, mail = null, { held = false, frame = null } = {}) {
-		// A bounded tick (cron-bound.mjs, #291): our own claim/process loop, not the queue runner,
-		// which grew the runtime past the 128 MiB isolate on a big store even for one action.
-		const { actions, wpEvents } = cronBounds(ENV, { approachA: approachACronEnabled(ENV) });
-		const asBudgetMs = cronAsBudgetMs(ENV);
-		return withPhp(async () => {
-		return cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
-		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
-		const { php } = await getBooted();
-		// The tick's mail handoff (#362) is live only for this PHP run.
-		mailState.tickMail = mail;
-		let asN = 0;
-		const lineMib = recycleLine(ENV, ENGINE_RECYCLE_MIB).mib;
-		const heapNow = () => { try { return php[__private__dont__use].HEAPU8.length / 1048576; } catch { return undefined; } };
-		const startHeapMib = heapNow(); // #1120: the stop fires only on growth in THIS leg (the heap is a high-water mark)
-		cronMoreGate = () => cronMore({ n: ++asN, startedAt: legT0, now: Date.now(), budgetMs: asBudgetMs, heapMib: heapNow(), startHeapMib, lineMib });
-		let r;
-		try {
-		r = await php.run({ code: `<?php
-			// #471: PHP's own fatal error, sent from a shutdown function (it runs after a fatal), and a
-			// mark BEFORE each job, so a leg that dies says which job it was running.
-			register_shutdown_function( function () {
-				$e = error_get_last();
-				if ( $e && in_array( $e['type'], array( E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR ), true ) && function_exists( 'post_message_to_js' ) ) {
-					post_message_to_js( json_encode( array( 'cronFatal' => array( 'type' => (int) $e['type'], 'msg' => substr( (string) $e['message'], 0, 300 ), 'file' => substr( (string) $e['file'], 0, 160 ), 'line' => (int) $e['line'] ) ) ) );
-				}
-			} );
-			$skyphusion_cron_mark = function ( $k, $hook, $id = 0 ) {
-				if ( function_exists( 'post_message_to_js' ) ) { post_message_to_js( json_encode( array( 'cronMark' => array( 'k' => $k, 'hook' => substr( (string) $hook, 0, 120 ), 'id' => (int) $id ) ) ) ); }
-			};
-			require '/wordpress/wp-load.php';
-			$ran = array(); $released = 0; $as_n = 0; $as_hooks = array(); $as_dates = array(); $cleaned = 0; $as_stop = null;
-			if ( class_exists( 'ActionScheduler' ) || function_exists( 'as_next_scheduled_action' ) ) {
-				// Stale-claim recovery (the DO memory-recycle class). This alarm is the only Action
-				// Scheduler runner and runs serialized (withPhp + the phpPending gate), so any claim on
-				// a PENDING action at the start of a run is an orphan: the run that staked it recycled
-				// mid-batch (the 128 MB isolate recycle) after claiming a batch and running only part,
-				// leaving the rest claimed-but-unrun so no later claim re-picks them (a lost order
-				// email on a quiet store). A never-started pending action is safe to unclaim (attempts
-				// 0, it never ran, no duplicate send); native reset only recovers after a 300s timeout.
-				global $wpdb;
-				$as_t = $wpdb->prefix . 'actionscheduler_actions';
-				$as_c = $wpdb->prefix . 'actionscheduler_claims';
-				$released = (int) $wpdb->query( "UPDATE {$as_t} SET claim_id = 0 WHERE claim_id != 0 AND status = 'pending'" );
-				$wpdb->query( "DELETE FROM {$as_c} WHERE claim_id NOT IN ( SELECT DISTINCT claim_id FROM {$as_t} WHERE claim_id != 0 )" );
-				$as_store = ActionScheduler::store(); $as_runner = ActionScheduler::runner();
-				// Pass 1 (#357): the woocommerce-emails group (WooCommerce's deferred order emails), NEWEST
-				// first. The claim is oldest first by scheduled date, and a store's backlog (2609 attribute
-				// lookups and 900 old emails on the sample store) put a new order email about 3492 actions
-				// back, about 85 h at the measured 41 actions an hour (fdprobe1112j, 2026-11-12). Newest first
-				// so an imported store's old emails cannot block a new one either. The order filter is for
-				// this one claim only. stake_claim throws when the group does not exist yet (no email ever
-				// queued): that is an empty pass 1.
-				$as_pass = 'emails'; $claim = null;
-				$as_ids = array();
-				$as_newest = function ( $order_by ) { return 'ORDER BY priority ASC, scheduled_date_gmt DESC, action_id DESC'; };
-				add_filter( 'action_scheduler_claim_actions_order_by', $as_newest, 10, 1 );
-				try { $claim = $as_store->stake_claim( ${actions}, null, array(), 'woocommerce-emails' ); } catch ( Throwable $as_e ) { $claim = null; }
-				remove_filter( 'action_scheduler_claim_actions_order_by', $as_newest, 10 );
-				// stake_claim STORES the group it was given (ActionScheduler_DBStore::claim_actions,
-				// set_claim_filter) and a later claim with no group reuses it: pass 2 then claimed only
-				// emails, so a tick with no email due ran nothing (fdprobe1112j, 19:43:57Z, 2613 due).
-				if ( method_exists( $as_store, 'set_claim_filter' ) ) { $as_store->set_claim_filter( 'group', '' ); }
-				// #969: on cf759a (measured 2026-11-19) stake_claim of woocommerce-emails took nothing
-				// while 59 due email actions sat pending, and the tick drained older lookups instead.
-				// A direct read is the same rows the list table shows. It runs those before pass 2.
-				if ( $claim && count( $claim->get_actions() ) ) {
-					$as_ids = $claim->get_actions();
-					// #1143: the claim TOOK the newest emails (the order_by above), but Action Scheduler hands the claimed
-					// ids back oldest first (find_actions_by_claim_id), and a leg stops at its time budget (#1126). So a
-					// leg ran the oldest of the newest batch and walked backwards through a backlog, never reaching a new
-					// customer's email (strummer, cf759hx: 75 min). Run them newest first: one query, ids only.
-					if ( count( $as_ids ) > 1 ) {
-						$as_in     = implode( ',', array_map( 'intval', $as_ids ) );
-						$as_sorted = array_values( array_filter( array_map( 'intval', (array) $wpdb->get_col( "SELECT action_id FROM {$as_t} WHERE action_id IN ({$as_in}) ORDER BY scheduled_date_gmt DESC, action_id DESC" ) ) ) );
-						if ( count( $as_sorted ) === count( $as_ids ) ) { $as_ids = $as_sorted; }
-					}
-					// #1143 review: newest first alone is LIFO, so under a steady arrival the oldest due email could wait
-					// forever. It gets the second slot of every leg (it is not in the claim, which holds the newest), so a
-					// leg that runs two actions moves both ends of the queue. It is CLAIMED first, into this leg's claim, by
-					// one atomic UPDATE (claim_id = 0): the alarm is the only regular runner (DISABLE_WP_CRON in
-					// php/wp-config.php; php/action-scheduler-alarm-only.php turns off the async request runner and
-					// action_scheduler_run_queue in every build; pool objects never run cron), but an operator's /_runcron
-					// (spike token) runs this same leg in another isolate. A row another runner holds is skipped.
-					$as_g_old  = ( isset( $wpdb->actionscheduler_groups ) && $wpdb->actionscheduler_groups ) ? $wpdb->actionscheduler_groups : $wpdb->prefix . 'actionscheduler_groups';
-					$as_oldest = array_values( array_filter( array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare( "SELECT a.action_id FROM {$as_t} a INNER JOIN {$as_g_old} g ON a.group_id = g.group_id WHERE g.slug = %s AND a.status = %s AND a.claim_id = 0 AND a.scheduled_date_gmt <= %s ORDER BY a.scheduled_date_gmt ASC, a.action_id ASC LIMIT 1", 'woocommerce-emails', 'pending', gmdate( 'Y-m-d H:i:s' ) ) ) ) ) );
-					$as_cid = method_exists( $claim, 'get_id' ) ? (int) $claim->get_id() : 0;
-					if ( $as_oldest && $as_cid > 0 && ! in_array( $as_oldest[0], $as_ids, true )
-						&& 1 === (int) $wpdb->query( $wpdb->prepare( "UPDATE {$as_t} SET claim_id = %d WHERE action_id = %d AND claim_id = 0 AND status = %s", $as_cid, $as_oldest[0], 'pending' ) ) ) {
-						array_splice( $as_ids, 1, 0, array( $as_oldest[0] ) );
-					}
-				} else {
-					if ( $claim ) { $as_store->release_claim( $claim ); $claim = null; }
-					$as_g = ( isset( $wpdb->actionscheduler_groups ) && $wpdb->actionscheduler_groups ) ? $wpdb->actionscheduler_groups : $wpdb->prefix . 'actionscheduler_groups';
-					$as_sql = $wpdb->prepare( "SELECT a.action_id FROM {$as_t} a INNER JOIN {$as_g} g ON a.group_id = g.group_id WHERE g.slug = %s AND a.status = %s AND a.scheduled_date_gmt <= %s ORDER BY a.scheduled_date_gmt DESC, a.action_id DESC LIMIT %d", 'woocommerce-emails', 'pending', gmdate( 'Y-m-d H:i:s' ), (int) ${actions} );
-					$as_direct = array_values( array_filter( array_map( 'intval', (array) $wpdb->get_col( $as_sql ) ) ) );
-					if ( count( $as_direct ) ) { $as_ids = $as_direct; $as_pass = 'emails-direct'; }
-				}
-				// Pass 2, only when no due email was found: everything else, oldest first, as before.
-				if ( ! count( $as_ids ) ) {
-					$as_pass = 'all';
-					$claim = $as_store->stake_claim( ${actions} );
-					$as_ids = $claim->get_actions();
-				}
-				foreach ( $as_ids as $as_id ) {
-					// #1120: before each further action, the Worker says whether the leg's time budget and heap allow it.
-					if ( $as_n > 0 ) { $as_more = function_exists( 'post_message_to_js' ) ? post_message_to_js( json_encode( array( 'cronMore' => $as_n ) ) ) : 'stop'; if ( '1' !== $as_more ) { $as_stop = $as_more; break; } }
-					$as_a = $as_store->fetch_action( $as_id ); $as_h = $as_a ? $as_a->get_hook() : '?';
-					$as_hooks[ $as_h ] = ( isset( $as_hooks[ $as_h ] ) ? $as_hooks[ $as_h ] : 0 ) + 1;
-					// The claimed action's scheduled date (#357), so a tick shows WHICH email it sent: a new one or the backlog.
-					$as_sd = ( $as_a && method_exists( $as_a, 'get_schedule' ) && $as_a->get_schedule() && method_exists( $as_a->get_schedule(), 'get_date' ) ) ? $as_a->get_schedule()->get_date() : null; $as_dates[] = $as_sd ? $as_sd->format( 'Y-m-d H:i:s' ) : '?';
-					$skyphusion_cron_mark( 'as', $as_h, $as_id );
-					$as_runner->process_action( $as_id, 'Skyphusion DO alarm' ); $as_n++;
-					// Drop what the action loaded (orders, meta) from the in-request cache, as the queue
-					// runner did per batch: without it memory grows with every action (#291).
-					if ( function_exists( 'wp_cache_flush_runtime' ) ) { wp_cache_flush_runtime(); }
-				}
-				if ( $claim ) { $as_store->release_claim( $claim ); }
-				// The cleaner (timeouts, failures) on a tick with nothing to do, and at least every
-				// CRON_CLEAN_MS on a busy store (cronCleanDue), so a long backlog cannot starve it.
-				$cleaned = 0;
-				if ( 0 === $as_n || ${cleanDue ? 1 : 0} ) { $as_cleaner = new ActionScheduler_QueueCleaner( $as_store ); $as_cleaner->reset_timeouts(); $as_cleaner->mark_failures(); $cleaned = 1; }
-				$ran[] = 'action_scheduler';
-			}
-			// The WP-Cron leg never runs Action Scheduler's queue runner (#335). Action Scheduler
-			// schedules action_scheduler_run_queue every minute, so it was nearly always the earliest
-			// due event and took the tick's one WP-Cron slot. Its runner is the unbounded one #323
-			// replaced: on the sample store it grew the heap from 99.4 to 119.3 MiB and reset the
-			// isolate in 19 of 19 ticks (fdprobe1112g, 2026-11-12). The bounded loop above is the
-			// only Action Scheduler runner. So the hook is removed (as /_activate does, #289), and a
-			// due run_queue event is skipped when the slot is picked, so the slot goes to the next
-			// due event: with the hook removed alone, run_queue still took the slot in 21 of 21 ticks
-			// and no other WP-Cron event ran. It is not unscheduled: Action Scheduler would only
-			// schedule it again at init.
-			remove_all_actions( 'action_scheduler_run_queue' );
-			${typeof ENV !== 'undefined' && ENV && ENV.CRON_TEST_FATAL === '1' ? "$skyphusion_cron_mark( 'wp', 'skyphusion_test_fatal' ); skyphusion_undefined_function_471();" : '// CRON_TEST_FATAL (#471): a local test seam, off'}
-			$events = 0; $wp_hooks = array(); $skipped = array(); $crons = function_exists( '_get_cron_array' ) ? _get_cron_array() : array();
-			// The due WP-Cron hooks other than run_queue, before the leg runs: a tick that runs none
-			// while this is not empty would be starving them (#335).
-			$wp_due = array(); if ( is_array( $crons ) ) { foreach ( $crons as $dts => $dhooks ) { if ( $dts > time() ) break; foreach ( (array) $dhooks as $dh => $devs ) { if ( 'action_scheduler_run_queue' !== $dh ) { $wp_due[ $dh ] = 1; } } } }
-			if ( ${wpEvents} > 0 && is_array( $crons ) ) { $now = time(); foreach ( $crons as $ts => $hooks ) { if ( $ts > $now ) break;
-				foreach ( (array) $hooks as $hook => $evs ) { if ( 'action_scheduler_run_queue' === $hook ) { $skipped[ $hook ] = 1; continue; } foreach ( (array) $evs as $ev ) { $wp_hooks[] = $hook;
-					// Whether this event's unschedule (and reschedule) was SAVED (#362): a mail the event sends
-					// is then its only send, so the Worker hands it off even after a reset (wp_cron 1); when it
-					// was not saved the event runs again and the Worker holds the mail (wp_cron -1).
-					$wp_ok = true;
-					if ( ! empty( $ev['schedule'] ) ) { $wp_r = wp_reschedule_event( $ts, $ev['schedule'], $hook, $ev['args'], isset($ev['interval']) ? $ev['interval'] : 0 ); if ( false === $wp_r || ( function_exists( 'is_wp_error' ) && is_wp_error( $wp_r ) ) ) { $wp_ok = false; } }
-					$wp_r = wp_unschedule_event( $ts, $hook, $ev['args'] ); if ( false === $wp_r || ( function_exists( 'is_wp_error' ) && is_wp_error( $wp_r ) ) ) { $wp_ok = false; }
-					$GLOBALS['skyphusion_mail_wp_cron'] = $wp_ok ? 1 : -1;
-					$skyphusion_cron_mark( 'wp', $hook );
-					do_action_ref_array( $hook, $ev['args'] ); $GLOBALS['skyphusion_mail_wp_cron'] = 0; if ( function_exists( 'wp_cache_flush_runtime' ) ) { wp_cache_flush_runtime(); } if ( ++$events >= ${wpEvents} ) { break 3; }
-				} } } }
-			$as_list = array(); foreach ( $as_hooks as $k => $v ) { $as_list[] = $k . ':' . $v; }
-			// The backlog after this tick (#335): what the bounded loop has left to drain.
-			$as_pending = null; $as_due = null;
-			if ( isset( $as_t ) ) {
-				$as_pending = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$as_t} WHERE status = 'pending'" );
-				$as_due = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$as_t} WHERE status = 'pending' AND scheduled_date_gmt <= '" . gmdate( 'Y-m-d H:i:s' ) . "'" );
-			}
-			echo json_encode( array( 'ran' => $ran, 'wp_cron_events' => $events, 'wp_cron_hooks' => implode( ',', $wp_hooks ), 'wp_cron_skipped' => implode( ',', array_keys( $skipped ) ), 'wp_cron_due' => implode( ',', array_keys( $wp_due ) ), 'released' => $released, 'as_actions' => $as_n, 'as_stop' => $as_stop, 'as_pass' => isset( $as_pass ) ? $as_pass : null, 'as_dates' => implode( ',', $as_dates ), 'as_hooks' => implode( ',', $as_list ), 'as_pending' => $as_pending, 'as_due' => $as_due, 'cleaned' => $cleaned ) );` });
-		} finally {
-			mailState.tickMail = null;
-			cronMoreGate = null;
-			evictLazy(lfs, packs);
-			if (packs.remotePacks) packs.remotePacks.endRequest(); // #563: held packs live for one request
-			if (packs.sitePacks) packs.sitePacks.endRequest(); // #569: the site packs too (not the hot pack)
-			if (packs.fetchBudget) packs.fetchBudget.reset(); // #569: the request's subrequest budget
-			dropBootPack(php[__private__dont__use].FS, packs, OPCACHE_BOOT); // #394 L1: a cron run that booted drops the boot files too
-		}
-		let out = {};
-		try { out = JSON.parse(String(r.text).slice(String(r.text).lastIndexOf('{'))); } catch (e) { out = { parse: String(r.text).slice(-200) }; }
-		out.legMs = Date.now() - legT0;
-		try { out.wasmMib = Math.round(php[__private__dont__use].HEAPU8.length / 1048576); } catch { /* no heap to read */ }
-		return out;
-		});
-		}, { held });
-	}
 
 // The front Worker verifies a gated POST before it reaches the object (#351, turnstile.mjs). It
 // returns the header value for the object, or null when the request is not a gated form or carries
@@ -3736,7 +3508,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// runCron without it, so that leg always takes the lock. #603 (B): the runtime is resolved in
 			// runCron, under that lock.
 			const mail = tickMailFor(env, dbState.sqlStorage, () => resetFailTotal, stats, mailState);
-			const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true });
+			const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);
 			// Drain + SEND here too (a manual run), awaiting delivery so the response reports actual
 			// sends, not enqueues (#185). The alarm uses waitUntil; a manual trigger awaits the signal.
 			const drained = mailState.pendingEmails.length;
