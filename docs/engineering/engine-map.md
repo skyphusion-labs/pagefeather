@@ -4,12 +4,12 @@ This page is a map. It changes no code. It is step 1 of the plan in #1320 (track
 
 **Measured at main `3b8d3b4a`.** Every line number, count and name below was measured there with the commands in [Reproduce](#reproduce). A line number is exact at that sha only; `index.js` is the hottest file in the repo, so re-measure before a move PR.
 
-**It supersedes [index-js-map.md](index-js-map.md)** (measured 2026-12-06 at `df2e6586`, 5,945 lines, before #1812, #1841 and #1902). That page has the full import list and a longer method note. This page adds what the move PRs need: the state each function takes as a parameter, the order forced by calls between areas, the tests each move hits (file:line), and the security surface. The older page still describes `spikes/b2-wordpress` paths and the deleted `WooCheckout` class. Delete it once this page is merged (decision for the lead; this PR does not touch it).
+**It supersedes the 2026-12-06 map** (`index-js-map.md`, deleted in this PR; measured 2026-12-06 at `df2e6586`, 5,945 lines, before #1812, #1841 and #1902). That page has the full import list and a longer method note. This page adds what the move PRs need: the state each function takes as a parameter, the order forced by calls between areas, the tests each move hits (file:line), and the security surface. The older page described `spikes/b2-wordpress` paths and the deleted `WooCheckout` class. Its links now point here.
 
 ## Result in short
 
 - `runtime/index.js` is **5890 lines**. It holds 164 top-level function, class and export lines by the #1320 count, 154 top-level variable lines (81 `let` or `var`, 73 `const`), and one large object (`site`).
-- **The order in #2001 does not work as listed.** `runCron` calls into four other areas (db, boot, object cache, lazy file system and packs), so cron moves last, not third. Order that works: pure, email, page cache, object cache, lazy file system and packs, database bridge, boot, cron. See [Order](#order-of-the-moves).
+- **The order in #2001 does not work as listed.** `runCron` calls into four other areas (db, boot, object cache, lazy file system and packs), so cron moves last, not third. Order that works: pure, email, page cache, object cache, lazy file system and packs, database bridge, cron. Boot (and its `rt` rename prep, #2013) is deferred to a later sprint and stays in `index.js`; cron takes the boot names it calls as injected callbacks. See [Order](#order-of-the-moves).
 - **Two extra areas are worth doing in this sprint:** object cache and the lazy file system with remote packs. They are self-contained and shrink `boot`. Three more (R2 and uploads, outbound HTTP, Cloudflare service ops) are clean areas too, but all three touch gates; recommend a later sprint.
 - **First move PR (#1995) is 24 functions, one class and one constant** with no module state and no I/O. See [Pure functions](#pure-functions-the-first-move-pr). Two more pure functions wait for their area because they sit on a security surface.
 - **Awkward state:** `boot` rebinds 16 `let` bindings. `PhpRuntime.fetch` and `handleInner` rebind 18 each. Those three stay or get a state object first. See [Awkward state](#awkward-state).
@@ -24,18 +24,19 @@ This page is a map. It changes no code. It is step 1 of the plan in #1320 (track
 | 1 | Pure helpers | `runtime/index/pure.mjs` | 233 | 25 | #1995 | no (two held back) |
 | 2 | Email | `runtime/index/email.mjs` | 330 | 19 | #1996 | no (note) |
 | 3 | Page cache | `runtime/index/page-cache.mjs` | 80 | 5 | #1998 | yes |
-| 4 | Object cache (extra) | `runtime/index/object-cache.mjs` | 145 | 10 | file one | no |
-| 5 | Lazy file system (extra) | `runtime/index/lazy-fs.mjs` | 253 | 9 | file one (same PR as packs) | no |
-| 5 | Remote packs (extra) | `runtime/index/packs.mjs` | 156 | 9 | file one (same PR as lazy fs) | no |
+| 4 | Object cache (extra) | `runtime/index/object-cache.mjs` | 145 | 10 | #2011 | no |
+| 5 | Lazy file system (extra) | `runtime/index/lazy-fs.mjs` | 253 | 9 | #2012 (same PR as packs) | no |
+| 5 | Remote packs (extra) | `runtime/index/packs.mjs` | 156 | 9 | #2012 (same PR as lazy fs) | no |
 | 6 | Database bridge | `runtime/index/db-bridge.mjs` | 313 | 18 | #1999 | yes |
-| 7 | Boot and runtime life | `runtime/index/boot.mjs, runtime/index/runtime-life.mjs` | 614 | 9 | #2000 | yes |
-| 8 | Cron | `runtime/index/cron.mjs` | 236 | 3 | #1997 | no (note) |
+| later | Boot prep: the `rt` rename (no move) | `runtime/index.js` only | n/a | n/a | #2013 | no |
+| later | Boot and runtime life | `runtime/index/boot.mjs, runtime/index/runtime-life.mjs` | 614 | 9 | #2000 | yes |
+| 7 | Cron | `runtime/index/cron.mjs` | 236 | 3 | #1997 | no (note) |
 | later | R2, uploads, invoices (extra) | `runtime/index/r2-ops.mjs` | 289 | 13 | file later | yes |
 | later | Outbound HTTP (extra) | `runtime/index/http-op.mjs` | 222 | 9 | file later | yes |
 | later | Cloudflare service ops (extra) | `runtime/index/bridge-ops.mjs` | 267 | 7 | file later | yes |
 | stays | Everything else | `runtime/index.js` | 2598 | 26 | n/a | n/a |
 
-"file one" means no issue exists yet; the lead files it if the area is added. Notes: the cron count is 3 functions plus 8 key constants (`CRON_*_KEY`) and the `cronMoreGate` binding. The pure count is 24 functions and the class `RunEnded`. Email: the move does not change the recipient checks (`precheckRecipients`, `demoLocked`), but they are abuse controls, so name them in the PR body. Cron: `runCron` has a test hook (`CRON_TEST_FATAL`, line 4494) that injects PHP; keep it byte for byte.
+Issues #2011, #2012 and #2013 were filed by the lead on epic #2001. "file later" means the area waits for a later sprint and has no issue yet. Notes: the cron count is 3 functions plus 8 key constants (`CRON_*_KEY`) and the `cronMoreGate` binding. The pure count is 24 functions and the class `RunEnded`. Email: the move does not change the recipient checks (`precheckRecipients`, `demoLocked`), but they are abuse controls, so name them in the PR body. Cron: `runCron` has a test hook (`CRON_TEST_FATAL`, line 4494) that injects PHP; keep it byte for byte.
 
 ## What every move PR must respect
 
@@ -104,7 +105,7 @@ Two pairs are circular, and the plan breaks each:
 - **Database bridge and object cache** (`objectCacheOp` reads `undoLog`; `undo` calls `objectCacheDrop`). The object cache takes `undoLog` as a parameter (R1). The bridge imports the object cache. No import cycle. Move the object cache first.
 - **Database bridge and R2** (`txnRecover` calls `deleteFrameR2`). If R2 stays in `index.js`, `txnRecover` takes `deleteFrameR2` as a callback parameter.
 
-Recommended order: **1 pure (#1995), 2 email (#1996), 3 page cache (#1998), 4 object cache, 5 lazy file system and packs, 6 database bridge (#1999), 7 boot (#2000), 8 cron (#1997).** That is 8 move PRs after #1994 (two more than the epic lists; the epic checkpoint is at 12 PRs, this is 10 with the map and the helper). A later sprint takes R2, HTTP and the Cloudflare service ops.
+Recommended order: **1 pure (#1995), 2 email (#1996), 3 page cache (#1998), 4 object cache (#2011), 5 lazy file system and packs (#2012), 6 database bridge (#1999), 7 cron (#1997, last of this sprint).** Boot (#2000) and its rename-only prep PR #2013 (creates `rt`) are deferred to a later sprint; boot stays in `index.js` this sprint. Because boot stays, cron takes `dropRuntime` and the other boot names it calls as injected callbacks (see the cron section). That is 7 move PRs this sprint after #1994 (one more than the epic lists; the epic checkpoint is at 12 PRs). A later sprint takes R2, HTTP and the Cloudflare service ops.
 
 The calls above only cover `name(` and bare names. A function passed by name as a value is counted if the name appears in the body; one case is `createRetirer(releaseRuntime)` (line 386), a load-time link from `retirer` to the runtime-life code.
 
@@ -550,7 +551,7 @@ Target `runtime/index/cron.mjs`. The cron leg (`runCron`, 177 lines with an embe
 
 **State:** `cron` (`cronMoreGate`) and `mail` (`tickMail`), both R4. `runCron` also reads `ENV`, `remotePacks`, `sitePacks`, `fetchBudget` at its end (R1 each, once), and `cronFrame` reads `runEpoch` and `failureSeq` twice, across an `await` (R2: accessors).
 
-**Dependencies to pass in or import:** `withPhp`, `undo`, `txnEnd`, `dropRuntime`, `ocReqForget`, `dropBootPack`, `evictLazy`. If cron moves last, all are imported from their modules; each takes its own state object, so `runCron` receives `env, stats, mail, cron, rt, db, oc, packs, lfs, run` or one record of them.
+**Dependencies to pass in or import:** `withPhp`, `undo`, `txnEnd`, `dropRuntime`, `ocReqForget`, `dropBootPack`, `evictLazy`. Boot stays in `index.js` this sprint, so `dropRuntime` (and any other boot name `runCron` calls) is passed in as a callback parameter. `undo`, `txnEnd`, `ocReqForget`, `dropBootPack` and `evictLazy` are imported from their new modules (db bridge, object cache, packs, lazy fs); each takes its own state object. `withPhp` also stays and is injected.
 
 **`runCron` is 177 lines, of which 142 (4377-4518) are an embedded PHP template.** Three tests render that template by cutting it out of the source (cron-email-first, cron-run-queue, email-handoff; kind D). Do not touch the text.
 
