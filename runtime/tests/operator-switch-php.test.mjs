@@ -1,6 +1,7 @@
 // node --test runtime/tests/operator-switch-php.test.mjs (#1650 hardening; needs `npm ci` in runtime/)
 // An operator switch sent WITHOUT the spike token changes nothing in PHP, in every spelling of its name, read from real
 // php-wasm. And the render that can become a stored guest copy runs through the same strip, so a switch cannot shape it.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -57,7 +58,7 @@ test('a guest GET that can become a stored copy still has every operator switch 
 	}
 });
 test('index.js: every render reaches PHP only through handleInner, after the strip', () => {
-	const src = readFileSync(new URL('index.js', ROOT), 'utf8');
+	const src = engineSrc();
 	const start = src.indexOf('async function handleInner(');
 	const end = src.indexOf('\n}\n', start);
 	const body = src.slice(start, end);

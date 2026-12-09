@@ -1,11 +1,11 @@
 // node --test runtime/tests/lazy-cache-default.test.mjs (#394)
 // The lazy inflate cache defaults to 2 MiB: at 8 MiB it was full at every failing post-new INSERT, and
 // at 2 MiB post-new died 60 of 100 rounds against 82 of 100, at no measured boot cost (#394).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('LAZY_CACHE_BYTES defaults to 2 MiB', () => {
 	assert.match(src, /^let LAZY_CACHE_BYTES = 2 \* 1024 \* 1024;$/m);

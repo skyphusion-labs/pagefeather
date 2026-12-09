@@ -6,6 +6,7 @@
 // its FIRST READ (OPcache opens sources it never reads: 37,721 of 37,721 opened-not-read files were
 // .php); every other site file at its OPEN (a failure stays a clean false). The evictor drops every
 // other copy after each inflate and the held budget keeps one pack, so only the pin keeps bytes.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -33,7 +34,7 @@ writeFileSync(join(dir, 'noread.mjs'), loaderSrc.split(PY6_PAT).join('false').re
 const wasm = new WebAssembly.Module(readFileSync(join(B2, 'vendor/php_8_3.wasm')));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
-const indexSrc = readFileSync(join(B2, 'index.js'), 'utf8');
+const indexSrc = engineSrc();
 function cut(src, header) {
 	const i = src.indexOf(header);
 	assert.ok(i >= 0, 'not found: ' + header);

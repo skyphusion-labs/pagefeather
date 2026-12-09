@@ -1,9 +1,9 @@
 // Tests of object-error.mjs (issue #335): an isolate memory reset is not a full queue.
 // The messages are the platform's own, from Workers Logs on fdprobe1112g (2026-11-12) and
 // docs/research/perf-dosql.md (2026-11-05).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { classifyObjectError, objectErrorHeaders, shouldRetryObjectError, shouldRetryObjectDeadline, isObjectCallDeadlineError, fetchWithMemoryRetry } from '../object-error.mjs';
 
 const reset = Object.assign(new Error("Durable Object's isolate exceeded its memory limit and was reset."), { overloaded: true });
@@ -38,7 +38,7 @@ test('the headers name the kind: x-isolate-reset for memory, x-overloaded for a 
 });
 
 test('index.js answers through fetchWithMemoryRetry, and never tags a memory reset x-overloaded', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	// #398: the write-loss decision is objectErrorOutcome (it holds #350's mayHaveWritten), and isResetKind names the log line.
 	assert.match(src, /import \{ classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetKind, objectErrorOutcome \} from '\.\/object-error\.mjs';/);
 	const i = src.indexOf('async function toPhpObjectCall(') /* #708: the body behind the toPhpObject wrapper */;
@@ -246,7 +246,7 @@ test('an unknown error is still thrown, for every method (the #398 fix classifie
 });
 
 test('index.js toPhpObject: the storage kind reaches the log line and the write-loss answer', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const i = src.indexOf('async function toPhpObjectCall(') /* #708: the body behind the toPhpObject wrapper */;
 	const body = src.slice(i, src.indexOf('\n}\n', i));
 	assert.match(body, /const reset = isResetKind\(kind\);/);
@@ -292,7 +292,7 @@ test('#1004: internal on a method that may have written is write-loss; GET, HEAD
 	assert.equal(objectErrorOutcome('overloaded', 'POST'), '503', 'a full queue still never ran the request');
 	assert.equal(objectErrorOutcome('memory', 'GET'), '503', 'a safe method after a reset stays the 503');
 	// The write-loss answer is the existing path: probe, then rolled back only on proof.
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const branch = src.indexOf("if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {");
 	const h503 = src.indexOf('const headers = objectErrorHeaders(kind, name, OVERLOAD_RETRY_AFTER_S);', branch);
 	const block = src.slice(branch, h503);

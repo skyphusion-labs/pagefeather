@@ -6,12 +6,12 @@
 // index.js is used, not a copy), never materialises a lazy directory child (it reads node.contents, not
 // lookup), counts each ArrayBuffer once (a stored file is a view of the bundle zip; arena entries share
 // the arena), and leaves out the bundle's own buffers (a fixed cost, measured once in #394).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { memfsHeld, fsSampleWhy, FS_SAMPLE_EVERY } from '../memfs-held.mjs';
 
-const indexSrc = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const indexSrc = engineSrc();
 function cut(src, header, from = 0) {
 	const i = src.indexOf(header, from);
 	assert.ok(i >= 0, 'not found: ' + header);

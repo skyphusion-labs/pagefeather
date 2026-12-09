@@ -1,6 +1,7 @@
 // #1098: a new install takes the site title from SITE_TITLE, else the site name, else the hostname.
 // An installed site is not touched: blogname stays whatever the owner set in WordPress.
 //   node --test runtime/tests/install-title.test.mjs
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -10,7 +11,7 @@ import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
-const indexSrc = readFileSync(join(here, '..', 'index.js'), 'utf8');
+const indexSrc = engineSrc();
 const install = indexSrc.slice(indexSrc.indexOf('const INSTALL = `'), indexSrc.indexOf('const site = {'));
 const installHandler = indexSrc.slice(indexSrc.indexOf("if (url.pathname === '/_install') {"), indexSrc.indexOf('return Response.json({ bootMs', indexSrc.indexOf("if (url.pathname === '/_install') {")));
 

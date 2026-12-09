@@ -6,6 +6,7 @@
 // memory manager has read it, so getenv reads "0" with either setting (measured: the wasm holds the
 // string "USE_ZEND_ALLOC=0"). The live heap can: memory_get_usage(true) is 0 when Zend's allocator
 // is off. This test takes each file's expression and runs it in the real loader, booted both ways.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -19,7 +20,7 @@ const require = createRequire(join(B2, 'package.json'));
 globalThis.require ??= require; // the loader takes the node path in node and calls require
 const { loadPHPRuntime, PHP } = require('@php-wasm/universal');
 
-const index = readFileSync(join(B2, 'index.js'), 'utf8');
+const index = engineSrc();
 const trace = readFileSync(join(B2, 'php/mem-trace.php'), 'utf8');
 // The PHP expression after the key, up to the comma or the closing parenthesis of the array.
 function expr(src, key) {

@@ -1,11 +1,11 @@
 // #724 review, finding 3: with PHP_MEMORY_REUSE and BOOT_GATE off, index.js does what main does, except the changes the
 // PR lists as unflagged on purpose. node --test tests/reuse-flag-off.test.mjs
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { recycleDecision } from '../recycle-line.mjs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const fn = (name) => { const a = src.indexOf(name); return a < 0 ? '' : src.slice(a, src.indexOf('\n}\n', a)); };
 
 test('a drop at the start of a request releases at once ONLY with reuse on (flag off: queued, as main)', () => {

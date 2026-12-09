@@ -5,9 +5,9 @@
 // keeps the short OBJECT_CACHE_TTL. Measured on cf759hl (#1078, the KV L2 off): run 6 (no versioned L1) made list posts
 // 133 queries and trash post 118; run 5 (with it) made 74 and 73, because a request more than 10 s after the last one
 // re-read every options key from MySQL.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { isVersionedKey, l1ExpFor } from '../oc-l1.mjs';
 
 const SHORT = 10_000;
@@ -32,7 +32,7 @@ test('CROSS-ISOLATE: a long-lived v7 value is never served once the version is v
 	assert.equal(l1.get(vkey(8, 'alloptions')), undefined);
 });
 test('index.js: a set and an L2 hit store a versioned key with no time bound; others keep their TTL', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ isVersionedKey, l1ExpFor \} from '\.\/oc-l1\.mjs';/);
 	assert.match(src, /ocStore\(k, kv, l1ExpFor\(k, now, ocTtlMs\(\)\)\)/);
 	assert.match(src, /ocStore\(op\.k, op\.v, isVersionedKey\(op\.k\) \? 0 : op\.ttl > 0 \? now \+ op\.ttl \* 1000 : 0\)/);

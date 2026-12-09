@@ -4,9 +4,9 @@
 // Workers first (#394 floor rounds 1 to 6: A2 reached 255). Here it runs inside the PHP object, so
 // 255 minus the reach minus the live wasm heap is what the runtime holds outside the wasm heap.
 // Off by default (HEADROOM_PROBE=on), and spike-gated like every /_ path.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { headroomStream } from '../headroom.mjs';
 
 async function readAll(res) {
@@ -42,7 +42,7 @@ test('max is clamped to 1..4096', async () => {
 	assert.match(text, /^x\nmib 1\ndone 1 held 1\n$/);
 });
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('index.js: /_headroom is off by default, sits after the spike check and before the PHP lock, and logs the ledger first', () => {
 	const at = src.indexOf("if (url.pathname === '/_headroom')");
 	assert.ok(at > 0, 'the route exists');

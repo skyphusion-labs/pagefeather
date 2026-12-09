@@ -3,11 +3,11 @@
 // order burst left 1,897 due order emails, about 31 h to drain. A leg on A now runs due actions until a time budget
 // (CRON_AS_BUDGET_MS, default 20 s) or the PHP heap nears the engine's recycle line, up to CRON_AS_ACTIONS (A default
 // 50). b-dosql keeps 1 (#323 measured isolate resets at 4 a tick there). PHP asks the Worker before each further action.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { cronBounds, cronAsBudgetMs, cronMore, heapStopMib, DEFAULT_ACTIONS, DEFAULT_ACTIONS_A, AS_BUDGET_MS, AS_HEAP_STOP_MIB } from '../cron-bound.mjs';
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('#1120 the A cron leg may run many actions; b-dosql keeps one (#323)', () => {
 	assert.equal(DEFAULT_ACTIONS, 1);

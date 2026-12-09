@@ -3,9 +3,9 @@
 // runner). #969's fast path is php/woo-edge.php's emailDue, which pulls the cron alarm 1.5 s out. But it armed only
 // where the request had ctx.storage: on approach A an order runs in the Worker (no storage) or on an overflow pool
 // object, and the cron is the A_CRON object, so the wake was dropped and the email waited for the minute tick.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { emailDueRoute, EMAIL_DUE_PATH, EMAIL_DUE_HEADER } from '../a-cron.mjs';
 
 const A = { A_CRON: 'on', PHP_RUNTIME: {} };
@@ -32,7 +32,7 @@ test('#1215 no cron object binding: nothing to send to', () => {
 	assert.equal(emailDueRoute({ storage: null, overflowed: false, env: null }), 'none');
 });
 test('#1215 index.js: the arm site routes; the cron object path is gated and does #969; the Worker 404s it', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.equal(EMAIL_DUE_PATH, '/_email-due');
 	assert.equal(EMAIL_DUE_HEADER, 'x-pf-email-due');
 	assert.match(src, /const route = emailDueRoute\(\{ storage: ctx && ctx\.storage, overflowed: Boolean\(ctx && ctx\.overflowed\), env: ENV \}\);/);

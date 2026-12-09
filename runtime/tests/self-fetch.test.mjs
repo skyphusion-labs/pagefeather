@@ -1,6 +1,6 @@
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { selfFetchRoute, selfFetchPoolAvailable, SELF_REFUSAL_GUARD, SELF_REFUSAL_OBJECT, SELF_REFUSAL_NO_POOL, SELF_REFUSAL_CAPPED } from '../self-fetch.mjs';
 
 // #1157: url-details for the site's own URL answered 404 no_response on cf759hw, where stock passes.
@@ -31,7 +31,7 @@ test('#1157 the pool is available on the same condition as the overflow dispatch
 	assert.equal(selfFetchPoolAvailable({ ...env, DB_IN_DO: 'on' }, { on: true }), false);
 });
 test('#1157 index.js: every bridge hop asks selfFetchRoute, sends pool hops through toPhpObject, and logs self-fetch', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const self = selfFetchRoute\(\{ sameHost: isSelfHost\(url\), inObject: Boolean\(ocCtx && ocCtx\.inObject\), overflowed: Boolean\(ocCtx && ocCtx\.overflowed\), poolAvailable: selfFetchPoolAvailable\(ENV, ovs\), capped: overHeld\(ovs, ovHeld\)(, cacheAvailable: Boolean\(ocCtx && !ocCtx\.inObject && ocCtx\.exports && ocCtx\.exports\.Pages\))? \}\);/); // #1157 after #1298: cacheAvailable is the one input added, last
 	assert.match(src, /res = self\.route === 'pool' \? \(await selfFetchFromCache\(url, method, headers, signal\)\) \|\| \(await selfFetchOnPool\(url, method, headers, body, signal\)\) : (self\.route === 'cache' \? await selfFetchCacheOrRefuse\(url, method, headers, signal, self\.missWhy\) : )?await fetch\(url, \{ method, headers, body, redirect: 'manual', signal \}\);/); // #1170 lever: the cache first; #1157 after #1298: the cache route between
 	assert.match(src, /toPhpObject\(new Request\(url, \{ method, headers, body, signal, redirect: 'manual' \}\), ENV, url, null, \{ name: SELF_FETCH_OBJECT, hint: ovs\.hint, overflow: true, callId \}\)/);
@@ -47,7 +47,7 @@ test('#1157 same-isolate guard: an object finds an in-flight hop of its own isol
 	assert.equal(selfFetchSameIsolate(true, null), false);
 	selfFetchCalls.delete('c1');
 	assert.equal(selfFetchSameIsolate(true, 'c1'), false);
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /if \(selfFetchSameIsolate\(overflowed, raw\.headers\.get\(CALL_HEADER\)\)\) \{\n\t+return new Response\(null, \{ status: 503, headers: \{ \[SELF_SAME_ISOLATE_HEADER\]: '1'/);
 	assert.match(src, /selfFetchCalls\.add\(callId\);/);
 	assert.match(src, /\} finally \{\n\t\tselfFetchCalls\.delete\(callId\);/);
@@ -71,7 +71,7 @@ test('#1170 every self-fetch outcome is named for its log line', async () => {
 	assert.equal(selfFetchOutcome({ status: 503, aborted: false, error: null, sameIsolate: true }), 'same-isolate');
 });
 test('#1170 index.js: the self-fetch line is logged on EVERY path (before any throw), with the outcome', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const f = src.slice(src.indexOf('async function selfFetchOnPool('), src.indexOf('function httpRefusal(url)'));
 	const log = f.indexOf("m: 'self-fetch'");
 	assert.ok(log > 0, 'logged');
@@ -93,7 +93,7 @@ test('#1170 lever: the cache-only miss answer is fast, never stored, and marked'
 	assert.match(r.headers.get('cache-control') || '', /no-store/);
 });
 test('#1170 lever index.js: Pages answers a cache-only request before site.fetch; the gateway strips a client copy; the hop tries the cache first', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	// The whole Pages class (#1328 added a first line; a fixed 800-char window cut site.fetch off and read the order as -1).
 	const pages = src.slice(src.indexOf('export class Pages extends WorkerEntrypoint {'), src.indexOf('export default {'));
 	const only = pages.indexOf('if (req.headers.get(SELF_CACHE_ONLY_HEADER) === \'1\') return selfCacheMissResponse();');
@@ -112,7 +112,7 @@ test('#1170 lever index.js: Pages answers a cache-only request before site.fetch
 // refusal exit (guard, object, no pool, held cap) logs exactly one line, with the reason, and with
 // no body and no query string.
 test('#1226 index.js: every hop-check refusal for the site own host logs one self-fetch line', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const hopStart = src.indexOf('const self = selfFetchRoute({ sameHost: isSelfHost(url)');
 	const hopEnd = src.indexOf("res = self.route === 'pool'", hopStart);
 	assert.ok(hopStart > 0 && hopEnd > hopStart, 'the hop check');
@@ -157,7 +157,7 @@ test('#1157 the guards come first: in an object, or on a pool request, the cache
 	assert.equal(selfFetchRoute({ ...base, sameHost: false, cacheAvailable: true }).route, 'out');
 });
 test('#1157 index.js: the hop passes cacheAvailable from the Pages export, and a cache-route miss logs the refusal and throws it', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /selfFetchRoute\(\{ sameHost: isSelfHost\(url\),[^}]*cacheAvailable: Boolean\(ocCtx && !ocCtx\.inObject && ocCtx\.exports && ocCtx\.exports\.Pages\)/);
 	assert.match(src, /: self\.route === 'cache' \? await selfFetchCacheOrRefuse\(url, method, headers, signal, self\.missWhy\) :/);
 	const f = src.slice(src.indexOf('async function selfFetchCacheOrRefuse('), src.indexOf('async function selfFetchOnPool('));
@@ -173,7 +173,7 @@ test('#1157 index.js: the hop passes cacheAvailable from the Pages export, and a
 // so a hop could not be tied to the request that asked. The self-fetch lines carry parent since #1170 and #1226; the
 // bridge's own http line did not. Every http line now names the request it ran for.
 test('#1157 index.js: the http bridge line names its parent request (parent: runCallId)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const lines = src.split('\n').filter((l) => /console\.log\(JSON\.stringify\(\{ m: 'http',/.test(l));
 	assert.ok(lines.length >= 1, 'the http line exists');
 	for (const l of lines) assert.match(l, /parent: runCallId/, l.trim().slice(0, 120));
@@ -193,7 +193,7 @@ test('#1157 (d) httpErrorReply marks every self refusal, and only those', async 
 	}
 });
 test('#1157 (d) index.js: the hop-check exit and the catch both build the reply with httpErrorReply', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const hopStart = src.indexOf('const self = selfFetchRoute({ sameHost: isSelfHost(url)');
 	const hopEnd = src.indexOf("res = self.route === 'pool'", hopStart);
 	const hop = src.slice(hopStart, hopEnd);
@@ -208,7 +208,7 @@ test('#1157 (d) index.js: the hop-check exit and the catch both build the reply 
 // the REAL httpHop source on stubs (the pins above match text, and one passed while the value was undefined).
 test('#1326 httpHop carries the cache route missWhy, so a miss is refused WITH its reason and marked self', async () => {
 	const m = await import('../self-fetch.mjs');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const start = src.indexOf('function httpHop(url, ovs) {');
 	const fn = src.slice(start, src.indexOf('\n}\n', start) + 2);
 	assert.ok(start > 0 && fn.length > 0, 'httpHop exists');

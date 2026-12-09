@@ -215,8 +215,9 @@ ok "the headers still go through curl -K and a process substitution" \
 # #855: PhpRuntime /_cron-tick adds one more plain 403 (not spike; no build id).
 # #1057: PhpRuntime /_mail-retry (internal, the approach A Worker hands over a rejected send) adds one more (not spike; no build id).
 # #1215: PhpRuntime /_email-due (internal, an approach A request hands the email-due wake to the cron object) adds one more (not spike; no build id).
+sh "$ROOT/runtime/tests/engine-src.sh" > "$T/engine.js"
 ok "a refused spike stays the plain 403, with no build id" \
-  "$(grep -c "return new Response('forbidden', { status: 403 });" "$ROOT/runtime/index.js") $(grep -c 'spikeForbidden' "$ROOT/runtime/index.js" || true) $(grep -c 'x-worker-version' "$ROOT/runtime/index.js" || true)" "5 0 0"
+  "$(grep -c "return new Response('forbidden', { status: 403 });" "$T/engine.js") $(grep -c 'spikeForbidden' "$T/engine.js" || true) $(grep -c 'x-worker-version' "$T/engine.js" || true)" "5 0 0"
 ok "install.sh does not read x-worker-version" "$(grep -c 'x-worker-version' "$ROOT/deploy/install.sh" || true)" "0"
 
 # #605: deploy/wfp's site add installs through the SAME helper (one check, no drift): its own one-read check took a

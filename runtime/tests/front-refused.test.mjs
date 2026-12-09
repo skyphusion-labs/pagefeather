@@ -1,9 +1,9 @@
 // #1631 (RV-1622 N1): the front rollback branch caught a 500 with x-write-loss none or unknown that carried x-sql-refused (a refused
 // write, #1579, or read, #836) and rewrote it as "Nothing was saved. You can try again", dropping x-sql-refused. The object has
 // proved the refusal, and the same request will be refused again: the answer must pass through unchanged.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { refusedReadResponse, writeLossResponse, rolledBackResponse, frontProbesAnswer } from '../write-loss.mjs';
 
 const H = (o) => new Headers(o);
@@ -39,6 +39,6 @@ test('#1631 a write-loss answer the object left open is still probed (the #352 p
 	assert.equal(frontProbesAnswer(500, H({})), false);
 });
 test('#1631 index.js gates the front probe with frontProbesAnswer', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /if \(pfReq && frontProbesAnswer\(r\.status, r\.headers\)\) \{/);
 });

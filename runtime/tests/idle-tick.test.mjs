@@ -1,6 +1,6 @@
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { tickAlarmPlan } from '../alarm-arm.mjs';
 
 // #1164 lever: on approach A every Cron Trigger tick pulled an idle-backed-off (#390) alarm back to one interval, so an
@@ -28,7 +28,7 @@ test('#1164 an unreadable due state pulls (the safe side: a missed email costs m
 	assert.deepEqual(tickAlarmPlan({ alarmAt: now + 240_000, now, intervalMs: iv, idleStreak: 2, due: null }), { action: 'pull' });
 });
 test('#1164 index.js: the tick plans with the due state, and reads it only for an idle-backed-off far alarm', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const plan = tickAlarmPlan\(\{ alarmAt: tickAlarm, now: tickNow, intervalMs: tickIv, idleStreak, due \}\);/);
 	assert.match(src, /const due = idleStreak > 0 && tickAlarm !== null && tickAlarm !== undefined && Number\(tickAlarm\) > tickNow \+ tickIv \? await this\.cronIdle\(tickNow\)\.catch\(\(\) => null\) : null;/);
 	assert.doesNotMatch(src, /const pulled = await pullIn\(this\.ctx\.storage, Date\.now\(\), Number\(env\.CRON_INTERVAL_MS \|\| 60000\), 'a-cron-tick'\);/, 'the unconditional pull is gone');

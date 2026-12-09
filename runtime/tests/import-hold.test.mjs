@@ -1,7 +1,7 @@
 // import-hold.mjs: a database import holds the cron off (2026-11-12, fdprobe1112a).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { cronHeld, IMPORT_HOLD_KEY, IMPORT_HOLD_MS } from '../import-hold.mjs';
 
 const now = Date.parse('2026-11-12T03:55:52Z');
@@ -15,7 +15,7 @@ test('THE FDPROBE1112A CASE: a part landed 27 s ago, so the cron is held', () =>
 test('the hold ends by itself after the last part', () => {
 	assert.equal(cronHeld(now - 1, now), false);
 });
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('/_dbimport stores the hold BEFORE it imports', () => {
 	const h = src.indexOf("url.pathname === '/_dbimport'");
 	assert.ok(h >= 0);

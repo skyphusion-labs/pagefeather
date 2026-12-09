@@ -3,6 +3,7 @@
 // index.js builds the turnstile op and the config gate from. verifyToken is tested
 // with an injected fetch stub, so no network is touched; the box test exercises it
 // against the real siteverify endpoint with the documented test keys.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -30,7 +31,6 @@ import {
 	TurnstileSlot,
 	retryAfterFor,
 } from '../turnstile.mjs';
-import { readFileSync } from 'node:fs';
 
 // The documented Cloudflare test keys (box test).
 const PASS_SITEKEY = '1x00000000000000000000AA';
@@ -491,7 +491,7 @@ test('registration and lost password default on and each switch turns only itsel
 });
 
 test('index.js defines the account-form switches and the front route reads the POST', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /define\('SKYPHUSION_TURNSTILE_REGISTER', \$\{tsForms\.register \? 'true' : 'false'\}\)/);
 	assert.match(src, /define\('SKYPHUSION_TURNSTILE_WOO_REGISTER', \$\{tsForms\.wooRegister \? 'true' : 'false'\}\)/);
 	assert.match(src, /define\('SKYPHUSION_TURNSTILE_LOSTPASSWORD', \$\{tsForms\.lostpassword \? 'true' : 'false'\}\)/);
@@ -509,7 +509,7 @@ test('Retry-After only for a Store API outage answered 503', () => {
 });
 
 test('index.js: the object never verifies, and the front Worker sets the answer before the object', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const op = src.slice(src.indexOf('async function turnstileOp('), src.indexOf('// Record one anonymized pageview'));
 	const objectBranch = op.slice(op.indexOf("if (ENV.PHP_IN_DO === 'on') {"), op.indexOf('} else {'));
 	assert.match(objectBranch, /res = turnstileSlot\.take\(op && op\.token\);/);

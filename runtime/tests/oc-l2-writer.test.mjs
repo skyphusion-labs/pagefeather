@@ -1,9 +1,9 @@
 // node --test runtime/tests/oc-l2-writer.test.mjs (#500)
 // The object-cache L2 KV writer against a stand-in KV that answers 429 past 1 write per second per
 // key, as KV does. A fake clock; sleep() advances it.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createL2Writer } from '../oc-l2-writer.mjs';
 
 function rig(opts = {}) {
@@ -116,7 +116,7 @@ test('a 429 is counted, not thrown (no unhandled rejection)', async () => {
 	assert.equal(w.counts.failed, 0);
 });
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('index.js: every KV put and delete goes through the writer; reads are noted; the cap resets per request', () => {
 	assert.ok(!/ENV\.OC_KV\.put\(ocKvKey/.test(src), 'no direct KV put is left in objectCacheOp');
 	assert.ok(!/waitUntil\(ENV\.OC_KV\.delete\(/.test(src), 'no direct KV delete is left');

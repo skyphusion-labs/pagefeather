@@ -3,12 +3,13 @@
 // delete and move branches are checked as shipped source. The reserve and
 // release functions run here against a SQL driver.
 //   node --test runtime/tests/r2-reserve.test.mjs
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT, RESERVE_DELETE } from '../r2-reserve.mjs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const KEY = 'uploads/2026/11/image-01.jpg';
 const OTHER = 'uploads/2026/11/image-02.png';
 

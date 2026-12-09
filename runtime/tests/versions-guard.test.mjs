@@ -1,5 +1,6 @@
 // versions-guard.mjs (#1720): a missing versions table is not a failed statement, and nothing else is excused.
 // A fake MySQL stands in for q(): it keeps a set of tables and answers 1146 for a table it does not have.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -151,7 +152,7 @@ test('helpers: isVersionsRead is an exact match; isNoTable is errno 1146 on a fa
 });
 
 test('index.js wiring: the statement path counts a failure only when the guard says so, and install resets it', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ createVersionsGuard \} from '\.\/versions-guard\.mjs'/);
 	assert.match(src, /const verdict = await versionsGuard\.run\(sql, tablePrefix\(ENV\), \(\) => dbHandler\.query\(ENV, m\)\)/);
 	assert.match(src, /if \(verdict\.noTable\) stats\.log\.push\([^\n]*\n\t\telse if \(reply\.ok\) stats\.log\.push\([^\n]*\n\t\telse \{\n\t\t\tnoteFailure\(\{ sql: sql\.slice\(0, 400\), error: reply\.error \}\);/);

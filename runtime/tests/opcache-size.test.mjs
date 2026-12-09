@@ -2,9 +2,9 @@
 // a STORE (the build primes WooCommerce) gets 64 MB, every other site keeps 48, and an explicit PHP_INI still wins.
 // The deploy paths render OPCACHE_MC = "64" for a store; the runtime takes exactly "64", and anything else is 48.
 //   node --test runtime/tests/opcache-size.test.mjs
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { opcacheMemoryMib, isSplitStoreIndex } from '../opcache-size.mjs';
 
 test('a store (OPCACHE_MC = "64") gets 64', () => assert.equal(opcacheMemoryMib({ OPCACHE_MC: '64' }), '64'));
@@ -14,7 +14,7 @@ test('any other value: 48, never an unmeasured size', () => {
 });
 test('no env: 48', () => assert.equal(opcacheMemoryMib(undefined), '48'));
 test('index.js uses it for opcache.memory_consumption, and PHP_INI is spread after it (an explicit setting wins)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /'opcache\.memory_consumption': opcacheMemoryMib\(ENV, remoteOn\(\) \? OPCACHE_REMOTE : null\)/);
 	// the ini entries are spread in this order; PHP_INI (userIni) is LAST, so an explicit setting wins over the size, the deploy ini and
 	// the loader's split unit (#582 E2: splitIni sits before userIni)

@@ -1,11 +1,11 @@
 // #756: /_install keeps the runtime it ran on, so the first page reuses it. Dropping it made the first page
 // boot a second runtime beside the dropped one's uncollected WebAssembly memory, and the isolate died of
 // exceededMemory (6 of 6 install-then-page deploys, wl-754b2 and wl-714probe).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const h = src.indexOf("if (url.pathname === '/_install') {");
 const end = src.indexOf('return Response.json({ bootMs', h);
 const block = src.slice(h, end);

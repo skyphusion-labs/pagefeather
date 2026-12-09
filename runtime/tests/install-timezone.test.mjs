@@ -1,9 +1,9 @@
 // #759: /_install sets timezone_string at wp_install time (product default, not conformance seed).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const install = src.slice(src.indexOf('const INSTALL = `'), src.indexOf('const site = {'));
 
 test('#759 INSTALL sets timezone_string after wp_install', () => {

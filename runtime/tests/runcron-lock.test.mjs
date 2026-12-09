@@ -4,12 +4,13 @@
 // dropped the runtime. index.js cannot be imported under node (it imports the wasm engine),
 // so this reads the call shape from source and replays it on the real lock with a fake clock.
 // The overlap replay is the same idea: a module flag is shared by every caller, an explicit { held } is not.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createPhpLock } from '../php-lock.mjs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const lockSrc = readFileSync(new URL('../php-lock.mjs', import.meta.url), 'utf8');
 
 // A fake clock: timers run in time order when advanced, with the microtasks between them drained.

@@ -5,10 +5,10 @@
 // request fell through from overflow, else a new one): the PHP lock tags its lines with it, tagCallId sets x-pf-call on the
 // answer (every error answer is no-store, so it is tagged), and the error and req lines carry it. PHP runs are serialized
 // per isolate, so the run's id is a module variable for the run's length (never a property on the native ctx).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('#1101 A: the local run has a call id (the overflow one when it fell through), on the lock tag and on the answer', () => {
 	assert.match(src, /const callId = ovCall \|\| crypto\.randomUUID\(\); \/\/ #1101/);

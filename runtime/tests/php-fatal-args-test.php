@@ -31,8 +31,9 @@ function wp_parse_url( $u, $c = -1 ) {
 $_SERVER['REQUEST_URI']    = '/wp-json/wc/v3/products';
 $_SERVER['REQUEST_METHOD'] = 'POST';
 require __DIR__ . '/../php/php-fatal-line.php';
+require_once __DIR__ . '/engine-src.php';
 
-$src = file_get_contents( __DIR__ . '/../index.js' );
+$src = engine_src( dirname( __DIR__ ) );
 ok( 'index.js sets zend.exception_ignore_args in INI_DEFAULTS', 1 === preg_match( "/const INI_DEFAULTS = \{[^}]*'zend\.exception_ignore_args': '(\w+)'/", $src, $mm ) );
 $engine = isset( $mm[1] ) ? $mm[1] : '';
 ok( 'and it is On', 'On' === $engine );
