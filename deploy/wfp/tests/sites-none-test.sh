@@ -14,7 +14,7 @@ mkdir -p "$T/w/gen" "$T/w/terraform/site" "$T/bin" "$T/app"
 cp "$UPSH" "$T/w/up.sh"
 cat > "$T/w/lib.sh" <<'LIB'
 WFP=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-ROOT=$WFP; APP=$WFP/../app; GEN=$WFP/gen; NAMESPACE=wp-test; PURGE_BUDGET_SCRIPT=pf-purge-budget
+ROOT=$WFP; APP=$WFP/../app; GEN=$WFP/gen; NAMESPACE=wp-test; OUTBOUND=wp-wfp-outbound; PURGE_BUDGET_SCRIPT=pf-purge-budget
 need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary() { :; }
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }

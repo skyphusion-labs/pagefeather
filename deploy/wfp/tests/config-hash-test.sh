@@ -516,7 +516,9 @@ buildinputs=" WOO_ACTIVE IMPORT_PLUGINS PLUGINS "
 # ACCESS_AUD, ACCESS_TEAM (#1700): derived per site by lib.sh access_gate_env from the shared Terraform outputs, set only
 # on the Access-covered site. Not operator settings: recording them would carry a stale gate into a later update.
 accessderived=" ACCESS_AUD ACCESS_TEAM "
-notset=" SITE_KIND HEADROOM_GATES API APP CLOUDFLARE_API_TOKEN NAMESPACE SEARCH_EMBED_PRESET SHARED_DISPATCHER WFP WFP_CUSTOM_DOMAIN WFP_SUBDOMAIN WFP_ZONE_ID TMPDIR THROWAWAY GONE_LAST GONE_WAITED ROOT PURGE_BUDGET_BIND$measurement$buildinputs$accessderived"
+# OUTBOUND (cf1209, pagefeather#2069): lib.sh's name of the outbound Worker (WFP_OUTBOUND, default wp-wfp-outbound). The thin render_user passes it to the Node child so the dispatcher
+# config names the right service. A deploy name like NAMESPACE, never a recorded site setting.
+notset=" SITE_KIND HEADROOM_GATES API APP CLOUDFLARE_API_TOKEN NAMESPACE OUTBOUND SEARCH_EMBED_PRESET SHARED_DISPATCHER WFP WFP_CUSTOM_DOMAIN WFP_SUBDOMAIN WFP_ZONE_ID TMPDIR THROWAWAY GONE_LAST GONE_WAITED ROOT PURGE_BUDGET_BIND$measurement$buildinputs$accessderived"
 settings=" $(bash -c '. "'"$LIB"'"; echo $SITE_SETTINGS') "
 miss=""; for n in $derived; do case "$settings$notset" in *" $n "*) ;; *) miss="$miss $n" ;; esac; done
 ok "#558 every env name render_user reads is a recorded setting or named with a reason (missing:${miss:- none})" "$([ -z "$miss" ] && [ -n "$derived" ] && printf '%s\n' $derived | grep -qx HEADROOM_PROBE && echo 1 || echo 0)"
