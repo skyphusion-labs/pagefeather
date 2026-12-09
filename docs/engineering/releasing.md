@@ -12,7 +12,7 @@ A release is a version of this repository, `vX.Y.Z`. The version is in the file 
 
 ## Cut a release
 
-1. Open a pull request that changes `VERSION` to the new version, for example `0.1.0`. Before 1.0, a change that adds something is a MINOR bump; a fix is a PATCH bump.
+1. Open a pull request that changes `VERSION` to the new version, for example `0.1.0`. Before 1.0, a change that adds something is a MINOR bump; a fix is a PATCH bump. The same pull request changes `version` in `package.json` to the same value; `tests/package/pack-files-test.mjs` fails when the two differ (pagefeather#2003).
 2. When it is merged, tag the merge commit:
 
    ```sh

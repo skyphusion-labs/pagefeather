@@ -1,0 +1,73 @@
+// Every security check of the package shell is shown to fail (pagefeather#2003). For each check: a copy of the package, one
+// edit that removes or breaks the check, and the test that guards it must turn RED (a FAIL line, exit 1). Each edit is asserted
+// to have matched (so the mutation really loaded), and an unmutated copy of each test run must be GREEN (the instrument can
+// say both). The real tree is never edited.
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, copyFileSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { copyPackage, repoRoot, harness } from './lib.mjs';
+
+const { ok, done } = harness();
+const T = (f) => join(repoRoot, 'tests', 'package', f);
+const testRun = (file, copy) => spawnSync(process.execPath, [T(file)], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
+
+// edits: [[file, from, to]]. extra(copy): optional planted files.
+function mutant(label, file, edits, extra) {
+  const copy = mkdtempSync(join(tmpdir(), 'pf-mut-'));
+  try {
+    copyPackage(repoRoot, copy);
+    for (const [f, from, to] of edits) {
+      const p = join(copy, f); const s = readFileSync(p, 'utf8');
+      if (!s.includes(from)) { ok(`${label}: the edit matched (the mutation loaded)`, false, `${f} has no ${JSON.stringify(from)}`); return; }
+      writeFileSync(p, s.replace(from, to));
+    }
+    if (extra) extra(copy);
+    const r = testRun(file, copy);
+    ok(`${label}: ${file} goes RED`, r.status !== 0 && /^FAIL /m.test(r.stdout), `status ${r.status}; ${(r.stdout + r.stderr).slice(-300)}`);
+  } finally { rmSync(copy, { recursive: true, force: true }); }
+}
+const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel)), { recursive: true }); if (from) copyFileSync(join(repoRoot, from), join(copy, rel)); else writeFileSync(join(copy, rel), 'PLANTED=1\n'); };
+const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
+
+// Controls: the unmutated copy is green for each test.
+for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs']) {
+  const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
+  try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
+  finally { rmSync(copy, { recursive: true, force: true }); }
+}
+
+// TM-NP1209-8: the exact list
+mutant('an injected .env', 'pack-files-test.mjs', [addFile('.env')], plant('.env'));
+mutant('an injected deploy/provision/wrangler.toml (the reference account ids)', 'pack-files-test.mjs', [addFile('deploy/provision/wrangler.toml')], plant('deploy/provision/wrangler.toml', 'deploy/provision/wrangler.toml'));
+mutant('an injected deploy/provision/wrangler.demo.toml', 'pack-files-test.mjs', [addFile('deploy/provision/wrangler.demo.toml')], plant('deploy/provision/wrangler.demo.toml', 'deploy/provision/wrangler.demo.toml'));
+mutant('an injected tests/ file', 'pack-files-test.mjs', [addFile('tests/x-test.mjs')], plant('tests/x-test.mjs'));
+mutant('an injected harmless-named file (not on the golden list)', 'pack-files-test.mjs', [addFile('deploy/provision/extra.mjs')], plant('deploy/provision/extra.mjs'));
+mutant('a folder entry in files (ships what is under it)', 'pack-files-test.mjs', [['package.json', '    "bin/pagefeather.mjs",', '    "bin/pagefeather.mjs",\n    "deploy/onboard",']]);
+mutant('a file dropped from files', 'pack-files-test.mjs', [['package.json', '    "deploy/provision/scrub.mjs",\n', '']]);
+mutant('a postinstall script', 'pack-files-test.mjs', [['package.json', '  "type": "module",', '  "type": "module",\n  "scripts": { "postinstall": "node x.mjs" },']]);
+mutant('a dependency', 'pack-files-test.mjs', [['package.json', '  "type": "module",', '  "type": "module",\n  "dependencies": { "left-pad": "1.3.0" },']]);
+mutant('a version that differs from VERSION', 'pack-files-test.mjs', [['package.json', /"version": "([^"]+)"/.exec(readFileSync(join(repoRoot, 'package.json'), 'utf8'))[0], '"version": "9.9.9"']]);
+
+// TM-NP1209-17: the one catch with the scrub; no secret on argv
+mutant('the bin catch no longer scrubs', 'shell-test.mjs', [['bin/shell.mjs', 'err(`error: ${scrubError(e, env)}`)', 'err(`error: ${e && e.message}`)']]);
+mutant('the secret-on-argv guard is off', 'shell-test.mjs', [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
+mutant('cli.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/provision/cli.mjs', "scrubError(e, process.env)", 'e.message']]);
+mutant('onboard.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/onboard/onboard.mjs', 'export const describeError = scrubError;', 'export const describeError = (e) => String((e && e.message) || e);']]);
+mutant('the scrub forgets the PlanetScale token id', 'shell-test.mjs', [['deploy/provision/scrub.mjs', "'PLANETSCALE_SERVICE_TOKEN_ID',", '']]);
+
+// TM-NP1209-23: planetscale and external only
+mutant('onboard accepts azure and vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['planetscale', 'external'];", "['planetscale', 'external', 'azure', 'vultr'];"]]);
+
+// TM-NP1209-24: the effective settings before the first write
+mutant('site remove prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "{ await effective(env); await removeCommand", '{ await removeCommand']]);
+mutant('site update prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "{ await effective(env); await updateCommand", '{ await updateCommand']]);
+mutant('site hostname add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "if (parsed.sub === 'add') await effective(env);", '']]);
+mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "  await effective(env);\n  if (parsed.kind", '  if (parsed.kind']]);
+mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', "  await effective(env);\n  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  const { exitCode } = await addCommand(ctx, parsed, env);", "  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  const { exitCode } = await addCommand(ctx, parsed, env);\n  await effective(env);"]]);
+mutant('the block prints an override VALUE', 'shell-test.mjs', [['deploy/provision/effective.mjs', "overridesSet(env).join(' ')", "overridesSet(env).map((k) => `${k}=${env[k]}`).join(' ')"]]);
+
+// #1733 T2: the main guard
+mutant('the old main guard (url equals file://argv1)', 'main-guard-test.mjs', [['deploy/provision/is-main.mjs', 'return realpathSync(argv1) === realpathSync(fileURLToPath(metaUrl));', 'return metaUrl === `file://${argv1}`;']]);
+
+done();

@@ -1297,6 +1297,24 @@ jobs:
       - name: /_activate names the database failures of its own run (#744)
         working-directory: runtime
         run: node --test tests/activate-report.test.mjs
+      # pagefeather#2003 (np1209): the npm package shell. A root package.json with an exact `files` list; tests/package/golden-files.txt is
+      # the list `npm pack` must match. Each security check has a mutation that turns its test red (tests/package/mutations-test.mjs).
+      - name: pagefeather npm package, exact file list, bin, main guard, each check shown red (pagefeather#2003)
+        run: |
+          set -euo pipefail
+          node tests/package/pack-files-test.mjs
+          node tests/package/shell-test.mjs
+          node tests/package/main-guard-test.mjs
+          node tests/package/mutations-test.mjs
+      # secret-scan.sh is a git grep over tracked files and cannot see the tarball. This unpacks `npm pack` output and scans the files in it.
+      - name: pagefeather npm package, tarball secret scan, with its negative control (pagefeather#2003)
+        run: |
+          set -euo pipefail
+          bash tests/ci/tarball-scan.sh
+          bash tests/ci/tarball-scan-test.sh
+      # From an empty folder outside the repository, with an empty npm cache: the tarball, as a stranger gets it.
+      - name: pagefeather npm package, npx from an empty folder outside the repository (pagefeather#2003)
+        run: bash tests/ci/npx-smoke.sh
       # Python floor for deploy/wfp temp tests (#644). Was 3.9 via pinned
       # deadsnakes .debs on ubuntu-latest (26.04); Launchpad 503s failed the
       # whole ci job (2026-11-17). The operator Mac is on Homebrew 3.12+ now.
