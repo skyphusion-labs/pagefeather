@@ -412,8 +412,8 @@ Also remove the source files you made: `site.sql`, `wp-content.tar.gz`, `<passwo
 
 Found when this runbook was written (main `0a46c7e2`):
 
-- `deploy/import/README.md:81` says `site import` "makes a key for the bucket and deletes it". `deploy/wfp/README.md:264` says a temporary R2 credential. The code mints a temporary credential that cannot be revoked and expires (`deploy/wfp/site:472-478`). The header of `deploy/import.sh:44-46`, and `deploy/wfp/README.md:268`, name `R2_KEY_ID` and `R2_SECRET` as the caller-key inputs. `site import` does not set them; it passes `R2_CRED_FILE` (`deploy/wfp/site:508`). The `R2_KEY_ID` and `R2_SECRET` branch of `media_step` (`deploy/import.sh:201-203`) is still in the code, and no caller in this repo reaches it.
-- `deploy/import/README.md:7` (the "Use" step 2) says a dry run only reads the dump and the archive. On variant `a`, the dry run also needs a live site (`deploy/import.sh:289-292`).
+- the import README said `site import` "makes a key for the bucket and deletes it" (fixed in this PR). `deploy/wfp/README.md:264` says a temporary R2 credential. The code mints a temporary credential that cannot be revoked and expires (`deploy/wfp/site:472-478`). The header of `deploy/import.sh:44-46`, and `deploy/wfp/README.md:268`, name `R2_KEY_ID` and `R2_SECRET` as the caller-key inputs. `site import` does not set them; it passes `R2_CRED_FILE` (`deploy/wfp/site:508`). The `R2_KEY_ID` and `R2_SECRET` branch of `media_step` (`deploy/import.sh:201-203`) is still in the code, and no caller in this repo reaches it.
+- The import README (Use, step 2) said a dry run only reads the dump and the archive (fixed in this PR). On variant `a`, the dry run also needs a live site (`deploy/import.sh:289-292`).
 
 ## Results
 
