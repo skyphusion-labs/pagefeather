@@ -22,6 +22,9 @@ import sys
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+
 # The invocations are filtered by the object's NAMESPACE id, not scriptName: a kind a site's rows carry scriptName
 # "__unknown__" (alarm and http alike; live, 2026-11-22, pfcw1), so a scriptName filter found none of them.
 GQL_INV = """query($a: String!, $s: Time!, $e: Time!, $n: String!) { viewer { accounts(filter: {accountTag: $a}) {
@@ -111,15 +114,21 @@ def event(name, obj):
     sys.stdout.flush()
 
 
-def http_json(url, headers=None, data=None, timeout=60):
+def http_json(url, headers=None, data=None, timeout=60, cf=False, idempotent=False):
+    """cf=True: a Cloudflare API call, retried by cf_retry (#2078). Else a call to the site, sent once."""
     req = urllib.request.Request(url, data=data, headers={**UA, **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    if cf:
+        r = cf_retry.urlopen(req, timeout=timeout, idempotent=idempotent)
+    else:
+        r = urllib.request.urlopen(req, timeout=timeout)
+    with r:
         return json.load(r)
 
 
 def gql(q, variables, tok):
     d = http_json("https://api.cloudflare.com/client/v4/graphql", {"Authorization": "Bearer " + tok, "Content-Type": "application/json"},
-                  json.dumps({"query": q, "variables": variables}).encode())
+                  json.dumps({"query": q, "variables": variables}).encode(),
+                  cf=True, idempotent=True)  # idempotent: a read-only GraphQL query, the same answer on every try
     if d.get("errors"):
         raise RuntimeError(json.dumps(d["errors"])[:400])
     rows = []
@@ -158,7 +167,7 @@ def main(argv):
     inv = cpu = None
     try:
         nsl = http_json("https://api.cloudflare.com/client/v4/accounts/%s/workers/durable_objects/namespaces?per_page=1000" % acct,
-                        {"Authorization": "Bearer " + tok}).get("result")
+                        {"Authorization": "Bearer " + tok}, cf=True).get("result")
         v["n"] = do_namespace_id(nsl, script)
         if not v["n"]:
             raise RuntimeError("no PhpRuntime Durable Object namespace for %s among %d listed" % (script, len(nsl or [])))
@@ -188,7 +197,7 @@ def main(argv):
     if kv and host:
         try:
             entry = http_json("https://api.cloudflare.com/client/v4/accounts/%s/storage/kv/namespaces/%s/values/%s" % (acct, kv, host),
-                              {"Authorization": "Bearer " + tok})
+                              {"Authorization": "Bearer " + tok}, cf=True)
             limit = entry.get("cpuMs")
             event("map", {"hostname": host, "cpuMs": limit, "subRequests": entry.get("subRequests"), "script": entry.get("script")})
         except Exception as e:  # noqa: BLE001

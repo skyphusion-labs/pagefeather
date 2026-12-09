@@ -19,6 +19,11 @@ deploy/wfp/lib.sh | "$1/_evict" | the site's /_evict, not the Cloudflare API
 # ---- end shell files.
 
 # ---- Python files (seat rollins-rt1209).
+deploy/doctor-lib/facts.py | _OPEN = urllib.request.build_opener(_NoRedirect) | builds the no-redirect opener only; Api._req sends every call through cf_retry.urlopen(opener=_OPEN.open)
+deploy/wfp/alarm-record.py | r = urllib.request.urlopen(req, timeout=timeout) | the else branch of http_json (cf=False): a GET of the site's /_purgestate, not the Cloudflare API; every API call passes cf=True
+deploy/wfp/check.py | o = urllib.request.build_opener(*hs) | builds the opener for the site calls and the API call; the API call (cf=True) goes through cf_retry.urlopen(opener=o.open), the rest are site URLs
+deploy/wfp/snapshot.py | r = urllib.request.urlopen(req, timeout=60) | the else branch of http() (cf=False): the site's /_dbexport, /_dbcounts, /_dbimport and home page, not the Cloudflare API; api() and the token verify pass cf=True
+deploy/wfp/snapshot.py | curl --aws-sigv4 with the key in a config | a docstring about the R2 S3 call (s3()), not the Cloudflare API
 
 # ---- end Python files.
 

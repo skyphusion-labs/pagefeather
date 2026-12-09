@@ -41,6 +41,9 @@ types only, never a value) and exits 1 on any violation.
 """
 import datetime, json, os, re, sys, urllib.error, urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+
 ENV = os.environ
 PURGE_BUDGET_SCRIPT = "pf-purge-budget"  # #699 part B: deploy/purge-budget, one per account
 USER_OK = {"hyperdrive", "r2_bucket", "durable_object_namespace", "images", "assets", "send_email", "plain_text", "secret_text", "browser", "ai", "kv_namespace", "queue", "analytics_engine", "vectorize"}
@@ -52,7 +55,7 @@ def api(path):
     base = ENV.get("WFP_API") or "https://api.cloudflare.com/client/v4/accounts/" + ENV["CLOUDFLARE_ACCOUNT_ID"]
     req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + ENV["CLOUDFLARE_API_TOKEN"], "User-Agent": "wp-on-cf-wfp-bindings"})
     try:
-        r = urllib.request.urlopen(req, timeout=60)
+        r = cf_retry.urlopen(req, timeout=60)
         return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, None

@@ -33,14 +33,21 @@ documents), so a snapshot makes no key and changes nothing.
 import calendar, gzip, hashlib, json, os, random, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+
 ENV = os.environ
 UA = "wp-on-cf-wfp-snapshot"
 
 
-def http(url, method="GET", data=None, headers=None):
+def http(url, method="GET", data=None, headers=None, cf=False):
+    """cf=True: a Cloudflare API call, retried by cf_retry (#2078). Else a call to the site, sent once."""
     req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": UA, **(headers or {})})
     try:
-        r = urllib.request.urlopen(req, timeout=60)
+        if cf:
+            r = cf_retry.urlopen(req, timeout=60)
+        else:
+            r = urllib.request.urlopen(req, timeout=60)
         return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -50,7 +57,7 @@ def http(url, method="GET", data=None, headers=None):
 
 def api(path):
     base = ENV.get("WFP_API") or "https://api.cloudflare.com/client/v4/accounts/" + ENV["CLOUDFLARE_ACCOUNT_ID"]
-    return http(base + path, headers={"Authorization": "Bearer " + ENV["CLOUDFLARE_API_TOKEN"]})
+    return http(base + path, headers={"Authorization": "Bearer " + ENV["CLOUDFLARE_API_TOKEN"]}, cf=True)
 
 
 def api_json(path):
@@ -71,7 +78,7 @@ def s3_creds():
         # An account-owned token verifies on the account path, a user token on /user.
         st, d = api_json("/tokens/verify")
         if st != 200 or not (d or {}).get("result", {}).get("id"):
-            st2, b = http("https://api.cloudflare.com/client/v4/user/tokens/verify", headers={"Authorization": "Bearer " + ENV["CLOUDFLARE_API_TOKEN"]})
+            st2, b = http("https://api.cloudflare.com/client/v4/user/tokens/verify", headers={"Authorization": "Bearer " + ENV["CLOUDFLARE_API_TOKEN"]}, cf=True)
             try:
                 d = json.loads(b) if st2 == 200 else None
             except ValueError:
