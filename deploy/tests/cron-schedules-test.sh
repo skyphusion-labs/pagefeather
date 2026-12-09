@@ -8,7 +8,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 T=$(mktemp -d); trap 'kill "$SP" 2>/dev/null; rm -rf "$T"' EXIT
 fails=0; ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
 cat > "$T/stub.py" <<'PY'
-import http.server, json, sys
+import http.server, json, os, sys
 mode = lambda: open(sys.argv[2]).read().strip()
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -19,11 +19,14 @@ class H(http.server.BaseHTTPRequestHandler):
         sch = [] if m == "empty" else [{"cron": "* * * * *", "created_on": "2026-11-21T03:24:50Z"}]
         b = json.dumps({"success": True, "result": {"schedules": sch}}).encode()
         self.send_response(200); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)  # port 0: the kernel picks a free port (#2025)
+open(sys.argv[1] + ".tmp", "w").write(str(srv.server_address[1])); os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+srv.serve_forever()
 PY
-PORT=$((20000 + RANDOM % 20000)); echo empty > "$T/mode"
-python3 -I "$T/stub.py" "$PORT" "$T/mode" & SP=$!
-for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
+echo empty > "$T/mode"
+python3 -I "$T/stub.py" "$T/port" "$T/mode" & SP=$!
+for _ in $(seq 1 100); do [ -s "$T/port" ] && break; sleep 0.1; done  # the stub writes the port it bound (#2025)
+PORT=$(cat "$T/port" 2>/dev/null); [ -n "$PORT" ] || { echo "FAIL the stub did not report a port"; exit 2; }
 export CF_API_BASE="http://127.0.0.1:$PORT" CLOUDFLARE_API_TOKEN=test-token CLOUDFLARE_ACCOUNT_ID=acct
 run() { cron_schedules_readback site "$1" > "$T/out" 2>&1; echo $?; }
 echo empty > "$T/mode"; ok "cron off, schedules empty: ok (rc 0)" "$([ "$(run off)" = 0 ] && grep -q "no Cron Trigger" "$T/out" && echo 1 || echo 0)"
