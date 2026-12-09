@@ -368,6 +368,15 @@ async function runWith(api, tf, over = {}) {
     ok(`1802 ${label}: the message does not say the file was removed`, !/was removed/.test(late.errText));
   }
 }
+// an override passed with the provision cannot replace the upload-start signal (the flag is set after the spread)
+{
+  const tf3 = join(dir, 'override.token');
+  const api = fakeApi(); const inner = api.fetchImpl;
+  api.fetchImpl = async (url, init = {}) => ((init.method || 'GET') === 'PUT' && /\/scripts\/site-atest$/.test(url) ? { ok: false, status: 500, json: async () => ({ success: false, errors: [{ code: 1 }] }), text: async () => '{"success":false,"errors":[{"code":1}]}' } : inner(url, init));
+  let m = null;
+  try { await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf3), env(), { out: () => {}, err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0, onUploadStart: () => {} } }); } catch (e) { m = e; }
+  ok('1802 an override of onUploadStart does not hide the upload start: the file is kept', m !== null && existsSync(tf3));
+}
 // pagefeather#1802 item 4: the already-exists hint says the placeholder is to be replaced, not run.
 {
   const entry = { script: 'site-atest', kind: 'a', installed: false, adminUrl: 'https://atest.skyphusionwp.dev/wp-admin/', adminUser: 'admin' };

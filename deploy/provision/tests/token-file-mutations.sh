@@ -30,6 +30,7 @@ PY
 }
 mutate "the upload start is never signalled (the file would be removed after an upload)" provision.mjs "if (typeof cfg.onUploadStart === 'function') cfg.onUploadStart();" ""
 mutate "the file is removed whenever the provision threw" cli.mjs "if (tokenFile && !uploadStarted) {" "if (tokenFile) {"
+mutate "the callback is set before the overrides spread" cli.mjs "{ ...cfg, ...provisionOverrides, onUploadStart: () => { uploadStarted = true; } }" "{ onUploadStart: () => { uploadStarted = true; }, ...cfg, ...provisionOverrides }"
 mutate "the file is never removed" cli.mjs "if (tokenFile && !uploadStarted) {" "if (false) {"
 mutate "the kept file is not named" cli.mjs "so the site may exist with the token in \${tokenFile}. KEEP that file." "so the site may exist. KEEP that file."
 mutate "the already-exists hint runs the placeholder" cli.mjs "The command below is a template: replace <the earlier token file> with the path of that file before you run it; do not run it as printed: " ""

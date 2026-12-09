@@ -792,8 +792,8 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   // out, not "when the provision threw": an upload can succeed at Cloudflare while its answer is lost, and then this file is the only
   // copy of a live site's token.
   let uploadStarted = false;
-  cfg.onUploadStart = () => { uploadStarted = true; };
-  try { r = await provisionSite(ctx, { ...cfg, ...provisionOverrides }); }
+  // After the provisionOverrides spread, so an override cannot replace the callback and leave the flag unset.
+  try { r = await provisionSite(ctx, { ...cfg, ...provisionOverrides, onUploadStart: () => { uploadStarted = true; } }); }
   catch (e) {
     if (tokenFile && !uploadStarted) {
       try { unlinkSync(tokenFile); } catch { /* already gone */ }
