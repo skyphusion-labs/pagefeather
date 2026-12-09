@@ -305,11 +305,12 @@ So memory, not the code, decides whether a store this heavy runs on b-dosql. Wit
 
 ## The top 60 plugins (sprint pc1202)
 
-Sprint pc1202 measured the 60 most popular plugins, one at a time: 40 works, 12 limited, 8 not yet. The full table, the cut rule and the plugins that Cloudflare makes unneeded are in [plugins.md](../plugins.md#the-top-60-plugins-sprint-pc1202-2026-12-05). Source: #1649, comment PC-FINAL-CUT.
+Sprint pc1202 measured the 60 most popular plugins, one at a time: 35 works, 17 limited, 8 not yet. The full table, the cut rule and the plugins that Cloudflare makes unneeded are in [plugins.md](../plugins.md#the-top-60-plugins-sprint-pc1202-2026-12-05). Source: #1649, comment PC-FINAL-CUT.
 
 What that table does not tell you:
-- **Plugins 21 to 60 ran on the built-in database only.** MySQL for them moves to PlanetScale (#1726).
-- **Features are not measured for plugins 21 to 60.** A row says the plugin activates, runs and deactivates without breaking the site, not that its features work.
+- **Tier a (MySQL) for plugins 21 to 60 is measured on PlanetScale only.** Plugins 1 to 20 also have a legacy Azure MySQL verdict.
+- **Edge caching is not measured on tier a.** Whether a plugin breaks the edge cache was not measured there (#1857).
+- **Features are mostly not measured.** A row says the plugin activates, runs and deactivates without breaking the site, not that its features work.
 - **One run per plugin per tier,** with no repeat, and **one plugin at a time** (see [How many plugins fit](#how-many-plugins-fit)).
 - **Not yet (a break on at least one tier):** elementor, wordpress-seo, wordfence, jetpack, all-in-one-seo-pack, complianz-gdpr, duplicator, google-listings-and-ads. Tracked in #1714, #1715, #1719 and #1790.
 

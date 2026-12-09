@@ -1,0 +1,61 @@
+n	slug	version	verdict	cause	feature	deactivate	site_left_broken	run	build_id	date
+1	elementor	4.4.2	works		not-run			a1h6	95c7d08e83a4-a-e43d4cb15-hot-cbad2334c-wooprimed	2026-12-08
+2	wordpress-seo	29.0	degraded	ours-other	not-run			a1h6	95c7d08e83a4-a-e43d4cb15-hot-c69bad6ee-wooprimed	2026-12-08
+3	contact-form-7	6.2.6	degraded	not classified	fail			a1h6	95c7d08e83a4-a-e43d4cb15-hot-c8f6c9a7c-wooprimed	2026-12-08
+4	classic-editor	1.7.0	works		ok			a1h6	95c7d08e83a4-a-e43d4cb15-hot-cb4328508-wooprimed	2026-12-08
+5	litespeed-cache	7.9.4	degraded	ours-other	fail			a1h6	95c7d08e83a4-a-e43d4cb15-hot-c6cbd8e65-wooprimed	2026-12-08
+6	google-site-kit	1.193.0	works		not-run			a1h6	95c7d08e83a4-a-e43d4cb15-hot-cdcaad9b4-wooprimed	2026-12-08
+7	akismet	5.7.2	works		not-run			r7	95c7d08e83a4-dirty-a-e43d4cb15-hot-ccb135481-wooprimed	2026-12-09
+8	wpforms-lite	2.0.5.2	works		not-run			a1h5	95c7d08e83a4-a-e43d4cb15-hot-cbb5d11b8-wooprimed	2026-12-08
+9	wordfence	9.2.0	breaks	outbound	not-run			a1h5	95c7d08e83a4-a-e43d4cb15-hot-c36131317-wooprimed	2026-12-08
+10	all-in-one-wp-migration	7.114	works		not-run			a1h5	95c7d08e83a4-a-e43d4cb15-hot-c192c4a37-wooprimed	2026-12-08
+11	wp-mail-smtp	4.10.5	degraded	ours-other	not-run			a1h5	95c7d08e83a4-a-e43d4cb15-hot-c4b5573a7-wooprimed	2026-12-08
+12	seo-by-rank-math	1.0.283	degraded	ours-other	not-run			a1h5	95c7d08e83a4-a-e43d4cb15-hot-ca01c3366-wooprimed	2026-12-08
+13	updraftplus	1.26.16	works		not-run			a1h5	95c7d08e83a4-a-e43d4cb15-hot-c49b450db-wooprimed	2026-12-08
+14	duplicate-post	4.7	degraded	not classified	fail			a1h5	95c7d08e83a4-a-e43d4cb15-hot-c41ca8844-wooprimed	2026-12-08
+15	duplicate-page	4.5.9	works		ok			r15	95c7d08e83a4-a-e43d4cb15-hot-c5c678ad4-wooprimed	2026-12-09
+16	jetpack	16.4	works		not-run			a1h7	95c7d08e83a4-a-e43d4cb15-hot-cd7c45b25-wooprimed	2026-12-08
+17	really-simple-ssl	9.8.5	degraded	loopback	ok			a1h7	95c7d08e83a4-a-e43d4cb15-hot-cfeb857a6-wooprimed	2026-12-08
+18	insert-headers-and-footers	2.4.2	works		not-run			a1h7	95c7d08e83a4-a-e43d4cb15-hot-c479c3225-wooprimed	2026-12-08
+19	redirection	5.10.1	degraded	ours-other	fail			a1h7	95c7d08e83a4-a-e43d4cb15-hot-ccb9cceba-wooprimed	2026-12-08
+20	all-in-one-seo-pack	5.0.6.1	degraded	ours-other	not-run			a1h7	95c7d08e83a4-a-e43d4cb15-hot-c08d05e7f-wooprimed	2026-12-08
+21	wordpress-importer	0.9.7	works		not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-cb07daa8b-wooprimed	2026-12-08
+22	google-analytics-for-wordpress	11.3.0	degraded	ours-other	not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-cecc462d6-wooprimed	2026-12-08
+23	classic-widgets	0.3	works		not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-cc46529f0-wooprimed	2026-12-08
+24	wps-hide-login	1.9.20	works		not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-c250b901d-wooprimed	2026-12-08
+25	header-footer-elementor	2.9.8	works		not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-c538cc479-wooprimed	2026-12-08
+26	advanced-custom-fields	6.8.12	works		not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-c4be59892-wooprimed	2026-12-08
+27	code-snippets	4.1.1	degraded	ours-other	not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-c1f32949c-wooprimed	2026-12-08
+28	tinymce-advanced	5.10.1	works		not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-c8a38f3f1-wooprimed	2026-12-08
+29	essential-addons-for-elementor-lite	6.8.11	works		not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-c714a515c-wooprimed	2026-12-08
+30	elementskit-lite	4.3.0	works		not-run			a1h8	95c7d08e83a4-a-e43d4cb15-hot-c9be26edb-wooprimed	2026-12-08
+31	limit-login-attempts-reloaded	3.4.11	degraded	loopback	not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-c88c4d23a-wooprimed	2026-12-08
+32	astra-sites	4.7.13	works		not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-c210d56ca-wooprimed	2026-12-08
+33	mailchimp-for-wp	4.15.0	works		not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-c5c40ee89-wooprimed	2026-12-08
+34	wp-super-cache	3.1.5	degraded	loopback	not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-c792ae748-wooprimed	2026-12-08
+35	loco-translate	2.8.10	works		not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-c799fbd22-wooprimed	2026-12-08
+36	disable-comments	2.9.2	works		not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-c6d008edf-wooprimed	2026-12-08
+37	complianz-gdpr	7.5.9	degraded	ours-other	not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-c08672cf8-wooprimed	2026-12-08
+38	cookie-law-info	3.5.10	degraded	ours-other	not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-c817dabf9-wooprimed	2026-12-08
+39	better-search-replace	1.4.11	works		not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-c64c852dc-wooprimed	2026-12-08
+40	duplicator	5.2.0	breaks	ours-other	not-run			a1h9	95c7d08e83a4-a-e43d4cb15-hot-ce9fcb605-wooprimed	2026-12-08
+41	loginizer	2.1.4	works		not-run			j41	95c7d08e83a4-a-e43d4cb15-hot-ca0b973e3-wooprimed	2026-12-09
+42	wp-file-manager	8.0.7	degraded	ours-other	not-run			r42	95c7d08e83a4-a-e43d4cb15-hot-c554c7310-wooprimed	2026-12-09
+43	wp-fastest-cache	1.5.5	works		not-run			j43	95c7d08e83a4-a-e43d4cb15-hot-c7d9a7d94-wooprimed	2026-12-09
+44	svg-support	2.6.4	works		not-run			j43	95c7d08e83a4-a-e43d4cb15-hot-c98a5c698-wooprimed	2026-12-09
+45	custom-post-type-ui	1.19.3	works		not-run			j43	95c7d08e83a4-a-e43d4cb15-hot-c2290ed49-wooprimed	2026-12-09
+46	safe-svg	2.5.2	works		not-run			j43	95c7d08e83a4-a-e43d4cb15-hot-cd6a4113b-wooprimed	2026-12-09
+47	wp-optimize	4.7.1	degraded	loopback	not-run			j43	95c7d08e83a4-a-e43d4cb15-hot-c9b6298a8-wooprimed	2026-12-09
+48	optinmonster	2.18.0	works		not-run			j43	95c7d08e83a4-a-e43d4cb15-hot-c4847c766-wooprimed	2026-12-09
+49	all-in-one-wp-security-and-firewall	5.5.1	degraded	outbound	not-run			j43	95c7d08e83a4-a-e43d4cb15-hot-c4d2e0c8c-wooprimed	2026-12-09
+50	worker	4.9.39	works		not-run			j43	95c7d08e83a4-a-e43d4cb15-hot-c6b256613-wooprimed	2026-12-09
+51	google-listings-and-ads	3.11.0	breaks	ours-other	not-run	fail	True	j51	95c7d08e83a4-a-e43d4cb15-hot-c619bed98-wooprimed	2026-12-09
+52	woocommerce-payments	11.3.0	works		not-run			r52	95c7d08e83a4-a-e43d4cb15-hot-ce0978589-wooprimed	2026-12-09
+53	woocommerce-paypal-payments	4.2.2	works		not-run			j54	95c7d08e83a4-a-e43d4cb15-hot-cb0491cdd-wooprimed	2026-12-09
+54	woocommerce-gateway-stripe	11.2.0	works		not-run			j54	95c7d08e83a4-a-e43d4cb15-hot-c5a7a2583-wooprimed	2026-12-09
+55	woocommerce-services	3.7.7	works		not-run			j54	95c7d08e83a4-a-e43d4cb15-hot-cd3a912e0-wooprimed	2026-12-09
+56	woo-checkout-field-editor-pro	2.2.1	works		not-run			j54	95c7d08e83a4-a-e43d4cb15-hot-caedb3506-wooprimed	2026-12-09
+57	facebook-for-woocommerce	3.7.9	works		not-run			j54	95c7d08e83a4-a-e43d4cb15-hot-cf8dea422-wooprimed	2026-12-09
+58	yith-woocommerce-wishlist	4.21.1	degraded	ours-other	not-run			j54	95c7d08e83a4-a-e43d4cb15-hot-c774bda23-wooprimed	2026-12-09
+59	woocommerce-pdf-invoices-packing-slips	6.0.1	works		not-run			j54	95c7d08e83a4-a-e43d4cb15-hot-c2b27f79c-wooprimed	2026-12-09
+60	woo-variation-swatches	2.6.2	works		not-run			j54	95c7d08e83a4-a-e43d4cb15-hot-cbdb6ee94-wooprimed	2026-12-09
