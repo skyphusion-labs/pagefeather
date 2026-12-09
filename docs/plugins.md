@@ -14,8 +14,9 @@ Sprint pc1202 measured the 60 most popular plugins on wordpress.org, one at a ti
 - **works:** works on every tier that was measured.
 - **limited:** degraded on at least one tier, and breaks on none.
 - **not yet:** breaks on at least one tier.
+- **The legacy Azure column is not counted.** The retired host does not demote a plugin. The cut reads tier a (PlanetScale) and tier b.
 
-**Tally** (the rule above, over every column that has a verdict): 35 works, 17 limited, 8 not yet. Plugins 1 to 20: 7 works, 8 limited, 5 not yet (no change from the Azure run). Plugins 21 to 60: 28 works, 9 limited, 3 not yet. Before the PlanetScale column the tally was 40 works, 12 limited, 8 not yet; five plugins moved from works to limited because tier a now shows a degraded verdict for them: google-analytics-for-wordpress (22), code-snippets (27), cookie-law-info (38), wp-file-manager (42) and yith-woocommerce-wishlist (58). No plugin moved the other way, and no plugin moved to not yet.
+**Tally** (the rule above, over tier a (PlanetScale) and tier b): 36 works, 17 limited, 7 not yet. Plugins 1 to 20: 8 works, 8 limited, 4 not yet. Plugins 21 to 60: 28 works, 9 limited, 3 not yet. Before the PlanetScale column the tally was 40 works, 12 limited, 8 not yet. Five plugins moved from works to limited because tier a now shows a degraded verdict for them: google-analytics-for-wordpress (22), code-snippets (27), cookie-law-info (38), wp-file-manager (42) and yith-woocommerce-wishlist (58). One plugin moved from not yet to works: jetpack (16), which broke on the legacy Azure host (php-fatal) and works on PlanetScale and tier b.
 
 ### What this table does not tell you
 
@@ -46,7 +47,7 @@ The Cloudflare column says why a site may not need the plugin. It never changes 
 | 13 | updraftplus | works | works | works | **works** | |
 | 14 | duplicate-post | degraded, not classified (feature fail) | degraded, not classified (feature fail) | degraded, not classified (feature fail) | limited | |
 | 15 | duplicate-page | works | works (note b) | works | **works** | |
-| 16 | jetpack | breaks, ours-other (php-fatal) | works | works | **not yet** | partial |
+| 16 | jetpack | breaks, ours-other (php-fatal) | works | works | **works** | partial |
 | 17 | really-simple-ssl | degraded, loopback | degraded, loopback | degraded, loopback | limited | TLS at the edge |
 | 18 | insert-headers-and-footers | works | works | works | **works** | |
 | 19 | redirection | degraded, ours-other (feature fail) | degraded, ours-other (statement-failure; feature fail) | degraded, sql (feature fail) | limited | partial |
