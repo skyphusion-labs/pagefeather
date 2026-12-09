@@ -1,0 +1,11 @@
+{
+  "name": "pagefeather-undef-check",
+  "private": true,
+  "description": "CI only: the undefined-name check over runtime/index.js and runtime/index/*.mjs (#1995). Not shipped.",
+  "type": "module",
+  "dependencies": {
+    "acorn": "8.19.0",
+    "eslint-scope": "9.1.2",
+    "globals": "17.15.0"
+  }
+}

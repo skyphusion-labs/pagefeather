@@ -191,7 +191,7 @@ function lockShape(code) {
 	const forwardsHeld = runCron.indexOf('return withPhp(async () => {') >= 0 && /\},\s*\{\s*held\s*\}\s*\);/.test(runCron);
 	const alwaysLocks = runCron.includes('return withPhp(async () => {') && !runCron.includes('held:') && !forwardsHeld;
 
-	const withPhpFn = code.slice(code.indexOf('function withPhp('), code.indexOf('function isMediaUpload('));
+	const withPhpFn = code.slice(code.indexOf('function withPhp('), code.indexOf('// The type of a file from its first bytes'));
 	const heldReturn = /held = false[\s\S]{0,500}?if \(held\) return fn\(\);/.test(withPhpFn);
 
 	const fetchBody = code.slice(code.indexOf('\tasync fetch(raw) {'), code.indexOf('function phpObjectName('));

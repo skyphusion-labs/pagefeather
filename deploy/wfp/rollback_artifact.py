@@ -15,6 +15,7 @@ _build/inputs.json (#379):
         build/public/          the static assets (with the _pf/ OPcache boot packs, #394)
         vendor/                the PHP wasm and its loader
         *.js *.mjs package.json package-lock.json   the Worker sources at the app root
+        index/*.mjs            the engine's modules, which index.js imports (#1995)
 
 Only what the deploy uploads (#507): the bundle is index.js and what it imports, plus the assets
 directory. The rest of build/ (the unpacked WordPress tree, build/cache, the logs) never reaches
@@ -54,6 +55,9 @@ DIRS = ("build", "vendor")
 # A static import or a dynamic import() of ./build/<path> in a root source.
 BUILD_IMPORT_RE = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"]\./build/([^'"]+)['"]""")
 TOP_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*\.(?:js|mjs)|package\.json|package-lock\.json)$")
+# runtime/index/*.mjs: the modules index.js imports (#1995). One level, .mjs only.
+MODULE_DIR = "index"
+MODULE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.mjs$")
 
 
 def id_ok(bid):
@@ -153,7 +157,12 @@ def pack(app, bid, outp):
         t.add(os.path.join(app, "vendor"), arcname="vendor")
         for n in tops:
             t.add(os.path.join(app, n), arcname=n)
-    return len(tops), want
+        mods = sorted(n for n in os.listdir(os.path.join(app, MODULE_DIR)) if MODULE_RE.match(n) and os.path.isfile(os.path.join(app, MODULE_DIR, n))) if os.path.isdir(os.path.join(app, MODULE_DIR)) else []
+        if mods:
+            t.add(os.path.join(app, MODULE_DIR), arcname=MODULE_DIR, recursive=False)
+        for n in mods:
+            t.add(os.path.join(app, MODULE_DIR, n), arcname=MODULE_DIR + "/" + n)
+    return len(tops) + len(mods), want
 
 
 def member_ok(m):
@@ -167,7 +176,11 @@ def member_ok(m):
         return None
     if len(parts) == 1 and m.isfile() and TOP_RE.match(n):
         return None
-    return "%s is not under build/, vendor/ or a Worker source at the root" % n
+    if n == MODULE_DIR and m.isdir():
+        return None
+    if len(parts) == 2 and parts[0] == MODULE_DIR and m.isfile() and MODULE_RE.match(parts[1]):
+        return None
+    return "%s is not under build/, vendor/, a Worker source at the root or index/*.mjs" % n
 
 
 def safe_extract(tgz, outdir):
