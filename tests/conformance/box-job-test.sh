@@ -516,7 +516,7 @@ rmrun() {  # rmrun <script> <dir> <kind> <site> [state code]: the real site_remo
   [ -e "$AR/pf/tools/box" ] || ln -s "$here/../../tools/box" "$AR/pf/tools/box"
   ( ROOT=$AR; export AR; PFD=$AR/pf; SITE_KIND=$kind; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; AWS_ACCESS_KEY_ID=kidFIXTURE0123; AWS_SECRET_ACCESS_KEY=secFIXTURE0123456789abcdef; STATE_CODE=$stc  # gitleaks:allow (a planted fake)
     export CLOUDFLARE_ACCOUNT_ID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
-    PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; for f in stack_env site_remove state_code state_gone; do eval "$(fn "$sc" $f)"; done
+    PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"; for f in acct_check stack_env site_remove state_code state_gone; do eval "$(fn "$sc" $f)"; done
     tmo() { shift; echo "$*" >> "$AR/calls"; }
     curl() { local a; while [ $# -gt 0 ]; do [ "$1" = -K ] && cat "$2" > "$AR/curl.cfg"; shift; done; printf %s "$STATE_CODE"; }
     site_remove "$site"; echo $? ) 2>/dev/null | tail -1
@@ -839,21 +839,55 @@ R=$T/a-free; mkroot "$R" "$here"; setacct "$R" b7fc7545aaaaaaaaaaaaaaaaaaaaaaaa;
 ok "positive control: the free test account (b7fc7545) passes the preflight and reaches apt-get" "$(wentOn "$R")"
 R=$T/a-paid; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh"
 ok "positive control: the paid test account (32ce15b8) passes the preflight and reaches apt-get" "$(wentOn "$R")"
-mutate "$here/box-job.sh" "$T/m/a1.sh" '[ "$acct" != "$PROD_ACCOUNT" ] ||' 'true ||'
+mutate "$here/box-job.sh" "$T/m/a1.sh" '[ "$a" != "$PROD_ACCOUNT" ] ||' 'true ||'
 mutate "$T/m/a1.sh" "$T/m/a1w.sh" 'TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"' 'TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545 fabcb25d"'
 R=$T/m-a-prod; mkroot "$R" "$here"; setacct "$R" $PRODACCT; prerun "$R" "$T/m/a1w.sh"
 ok "MUTANT the production check removed (the allowlist widened to the production prefix, so only this layer stands): the production account gets through" "$(wentOn "$R")"
 mutate "$here/box-job.sh" "$T/m/a2.sh" '[ -n "$ok" ] ||' 'true ||'
 R=$T/m-a-other; mkroot "$R" "$here"; setacct "$R" 0123456789abcdef0123456789abcdef; prerun "$R" "$T/m/a2.sh"
 ok "MUTANT the test-account allowlist removed: an unlisted account gets through" "$(wentOn "$R")"
-mutate "$here/box-job.sh" "$T/m/a3.sh" '[[ $acct =~ ^[0-9a-f]{32}$ ]] ||' 'true ||'
+mutate "$here/box-job.sh" "$T/m/a3.sh" '[[ $a =~ ^[0-9a-f]{32}$ ]] ||' 'true ||'
 R=$T/m-a-fmt; mkroot "$R" "$here"; setacct "$R" 32ce15b8; prerun "$R" "$T/m/a3.sh"
 ok "MUTANT the account format check removed (the allowlist prefix still matches): the short id gets through" "$(wentOn "$R")"
 R=$T/a-fmt; mkroot "$R" "$here"; setacct "$R" 32ce15b8; prerun "$R" "$here/box-job.sh"
 ok "a short account id (32ce15b8, a prefix only) is refused as not an account id" "$(refused "$R" && grep -q 'not an account id' "$R/out/STOP.txt" && echo 0 || echo 1)"
 ok "no job file other than a comment names deploy/wfp/reference.env (the job never sources the production reference)" "$(! grep -v '^[[:space:]]*#' "$here/box-job.sh" | sed 's/#.*//' | grep -q 'reference\.env' && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/a4.sh" 'stack_env || { log "stack_env refused"; exit 23; }' '. deploy/wfp/reference.env'
+mutate "$here/box-job.sh" "$T/m/a4.sh" 'stack_env || { log "stack_env refused the account: no API call was made"; exit 23; }' '. deploy/wfp/reference.env'
 ok "MUTANT the job sources reference.env again: the no-reference assertion goes red" "$(! grep -v '^[[:space:]]*#' "$T/m/a4.sh" | sed 's/#.*//' | grep -q 'reference\.env' && echo 1 || echo 0)"
+
+echo "-- RV-2072 B1: ONE account, proven before any API call (a doubled key, one check for the preflight and stack_env, the order)"
+dblacct() { printf '%s\n' "$2" >> "$1/creds.env"; }   # dblacct <root> <line>: a second line in creds.env
+for c in "CLOUDFLARE_ACCOUNT_ID=$PRODACCT" "CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef" "export CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef" "CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788" "CLOUDFLARE_API_TOKEN=tok2zz9"; do
+  R=$T/dbl-${c//[^A-Za-z0-9]/_}; mkroot "$R" "$here"; dblacct "$R" "$c"; prerun "$R" "$here/box-job.sh"
+  ok "a doubled creds.env key ($(printf %s "$c" | cut -c1-30)...) is refused: exit 19, no apt-get or curl call, the key NAME in STOP.txt, no id" "$(refused "$R" && grep -q 'appears more than once' "$R/out/STOP.txt" && ! grep -q "${c#*=}" "$R/out/STOP.txt" && echo 0 || echo 1)"
+done
+mutate "$here/box-job.sh" "$T/m/d1.sh" 'case " $seen " in *" $k "*) echo "creds.env key $k appears' 'case " $seen " in *" NOPE_x "*) echo "creds.env key $k appears'
+for c in "CLOUDFLARE_ACCOUNT_ID=$PRODACCT" "CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788"; do
+  R=$T/m-dbl-${c##*=}; mkroot "$R" "$here"; dblacct "$R" "$c"; prerun "$R" "$T/m/d1.sh"
+  ok "MUTANT the doubled-key check removed: the doubled account (${c##*=}) is no longer refused by the preflight (the test can go red)" "$(wentOn "$R")"
+done
+denv() {  # denv <script> <root>: the REAL cred, load_creds, acct_check and stack_env on this creds.env (the last line wins in the environment); prints rc|ACCOUNT_ID
+  ( ROOT=$2; unset CLOUDFLARE_ACCOUNT_ID ACCOUNT_ID; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; TEST_ACCOUNT_PREFIXES=${DENV_TAP:-"32ce15b8 b7fc7545"}
+    NAMESPACE=cf1209-wfp; SITEMAP_TITLE=cf1209-wfp-sites; OUTBOUND_NAME=cf1209-wfp-outbound; STATE_BUCKET_NAME=cf1209-tfstate
+    eval "$(fn "$1" cred)"; eval "$(fn "$1" load_creds)"; eval "$(fn "$1" acct_check)"; eval "$(fn "$1" stack_env)"
+    load_creds >/dev/null 2>&1; stack_env >/dev/null 2>&1; rc=$?; printf '%s|%s' "$rc" "${ACCOUNT_ID:-}" ) 2>/dev/null
+}
+R=$T/de-ok; mkroot "$R" "$here"
+ok "control: one test account line: stack_env rc 0 and exports that account" "$([ "$(denv "$here/box-job.sh" "$R")" = "0|32ce15b8c0ffee001122334455667788" ] && echo 0 || echo 1)"
+R=$T/de-prod; mkroot "$R" "$here"; dblacct "$R" "CLOUDFLARE_ACCOUNT_ID=$PRODACCT"
+ok "test-then-production: after load_creds the LAST line is in the environment and stack_env refuses it (rc 64), no id exported" "$([ "$(denv "$here/box-job.sh" "$R")" = "64|" ] && echo 0 || echo 1)"
+R=$T/de-unl; mkroot "$R" "$here"; dblacct "$R" "export CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef"
+ok "test-then-unlisted (export form): stack_env refuses it (rc 64), no id exported" "$([ "$(denv "$here/box-job.sh" "$R")" = "64|" ] && echo 0 || echo 1)"
+ok "MUTANT the allowlist removed from the shared check: stack_env lets the unlisted account through (rc 0, id exported)" "$([ "$(denv "$T/m/a2.sh" "$R" | cut -d'|' -f1)" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/de3.sh" 'm=$(acct_check "$a") || { echo "stack_env: $m"; return 64; }' ':'
+ok "MUTANT stack_env does not call the shared check: test-then-unlisted gets through (rc 0)" "$([ "$(denv "$T/m/de3.sh" "$R" | cut -d'|' -f1)" = 0 ] && echo 0 || echo 1)"
+ok "the preflight and stack_env call the SAME function (acct_check), once each" "$([ "$(grep -c 'acct_check "' "$here/box-job.sh")" = 2 ] && echo 0 || echo 1)"
+acct_order() { awk '/^load_creds$/{a=NR} /^stack_env \|\| /{b=NR} /ver=\$\(cfapi tokens\/verify\)/{c=NR} /^printf %s "\$BROWSER_RUN_TOKEN"/{e=NR} END{exit !(a&&b&&c&&e&&a<b&&b<e&&e<c)}' "$1"; }
+ok "stack_env runs right after load_creds, BEFORE the token file and cfapi tokens/verify (line order)" "$(acct_order "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/o1.sh" 'stack_env || { log "stack_env refused the account: no API call was made"; exit 23; }   # RV-2072 B1: the account is proven BEFORE any token, verify or API call' ':'
+mutate "$T/m/o1.sh" "$T/m/o2.sh" 'ver=$(cfapi tokens/verify) || ver=""' 'ver=$(cfapi tokens/verify) || ver=""
+stack_env || { log "stack_env refused"; exit 23; }'
+ok "MUTANT stack_env moved back after tokens/verify: the order assertion goes red" "$(acct_order "$T/m/o2.sh" && echo 1 || echo 0)"
 
 echo "-- the stack names (namespace, site map title, outbound Worker, state bucket) are the run's own, never production's"
 for v in NAMESPACE=wp-wfp SITEMAP_TITLE=wp-wfp-sites OUTBOUND_NAME=wp-wfp-outbound NAMESPACE=wp-dispatch STATE_BUCKET_NAME=wp-on-cf-tfstate NAMESPACE= OUTBOUND_NAME= SITEMAP_TITLE=; do
@@ -926,9 +960,9 @@ echo "-- stack_env and the site map guard (read before any site is added; the pr
 sgrun() {  # sgrun <root> <script> <kv id or ->: the real stack_env + sitemap_guard; the stub lib.sh answers tfr shared output from <root>/tfvals/kv_namespace_id
   local r=$1 sc=$2 kv=$3
   mkroot "$r" "$here"; [ "$kv" = - ] || printf %s "$kv" > "$r/tfvals/kv_namespace_id"
-  { for f in cred stack_env sitemap_guard; do fn "$sc" $f; done; } > "$r/sg.src"
+  { for f in cred acct_check stack_env sitemap_guard; do fn "$sc" $f; done; } > "$r/sg.src"
   cat > "$r/body.sh" <<'EOT'
-ROOT=$BOX_ROOT; PFD=$BOX_ROOT/pf; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; NAMESPACE=cf1209-wfp; STACK_SITEMAP=""
+ROOT=$BOX_ROOT; PFD=$BOX_ROOT/pf; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"; PROD_SITEMAP_PREFIX=6b50a17e; NAMESPACE=cf1209-wfp; STACK_SITEMAP=""
 export WFP_ZONE_ID=zzz WFP_SAAS_ZONE_ID=yyy WFP_CUSTOM_DOMAIN=1
 log() { echo "$*" >> "$BOX_ROOT/sg.log"; }
 . "$BOX_ROOT/sg.src"
@@ -958,7 +992,7 @@ ok "MUTANT the guard call removed: the order assertion goes red" "$(sg_order "$T
 senv() {  # senv <script> <root>: stack_env in a subshell with a stale production environment; prints rc|ACCOUNT_ID|WFP_ZONE_ID|WFP_SAAS_ZONE_ID|WFP_CUSTOM_DOMAIN|WFP_STATE|names
   ( ROOT=$2; CLOUDFLARE_ACCOUNT_ID=$3; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; NAMESPACE=cf1209-wfp; SITEMAP_TITLE=cf1209-wfp-sites; OUTBOUND_NAME=cf1209-wfp-outbound; STATE_BUCKET_NAME=cf1209-tfstate
     export WFP_ZONE_ID=zzz WFP_SAAS_ZONE_ID=yyy WFP_CUSTOM_DOMAIN=1 ACCOUNT_ID=$PRODACCT
-    eval "$(fn "$1" cred)"; eval "$(fn "$1" stack_env)"; stack_env >/dev/null; rc=$?
+    TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"; eval "$(fn "$1" cred)"; eval "$(fn "$1" acct_check)"; eval "$(fn "$1" stack_env)"; stack_env >/dev/null; rc=$?
     printf '%s|%s|%s|%s|%s|%s|%s' "$rc" "${ACCOUNT_ID:-}" "${WFP_ZONE_ID:-}" "${WFP_SAAS_ZONE_ID:-}" "${WFP_CUSTOM_DOMAIN:-}" "${WFP_STATE:-}" "${NAMESPACE:-} ${WFP_OUTBOUND:-} ${WFP_SITEMAP_TITLE:-} ${WFP_STATE_BUCKET:-}" ) 2>/dev/null
 }
 R=$T/se; mkroot "$R" "$here"
@@ -966,8 +1000,8 @@ ok "stack_env: the test account replaces a stale production ACCOUNT_ID, the zone
 ok "stack_env: the production account is refused (rc 64), so a remove can never run there either" "$([ "$(senv "$here/box-job.sh" "$R" $PRODACCT | cut -d'|' -f1)" = 64 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/se1.sh" '  unset WFP_ZONE_ID WFP_SUBDOMAIN WFP_SAAS_ZONE_ID WFP_SAAS_FALLBACK WFP_CUSTOM_DOMAIN' '  :'
 ok "MUTANT the zone variables are not unset: a stale WFP_ZONE_ID survives into deploy/wfp" "$([ "$(senv "$T/m/se1.sh" "$R" 32ce15b8c0ffee001122334455667788 | cut -d'|' -f3)" = zzz ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/se2.sh" '[ "$a" != "$PROD_ACCOUNT" ] ||' 'true ||'
-ok "MUTANT stack_env accepts the production account: rc 0" "$([ "$(senv "$T/m/se2.sh" "$R" $PRODACCT | cut -d'|' -f1)" = 0 ] && echo 0 || echo 1)"
+mutate "$T/m/a1w.sh" "$T/m/se2.sh" 'm=$(acct_check "$a") || { echo "stack_env: $m"; return 64; }' ':'
+ok "MUTANT stack_env no longer calls the account check: the production account gets rc 0" "$([ "$(senv "$T/m/se2.sh" "$R" $PRODACCT | cut -d'|' -f1)" = 0 ] && echo 0 || echo 1)"
 
 echo "-- kind a loads the sample store itself through the mysql client (#1478); the password reaches that subshell only"
 lsrun() {  # lsrun <root> <script> <kind>: the real load_sample with the loader stubbed; the stub lib.sh resets ROOT as the real one does
@@ -978,9 +1012,9 @@ lsrun() {  # lsrun <root> <script> <kind>: the real load_sample with the loader 
 echo "pw=${MYSQL_PASSWORD:+SET} db=${MYSQL_DATABASE:-} provider=${HYPERDRIVE_PROVIDER:-} host=${MYSQL_HOST:-} site=$1" > "$BOX_ROOT/loader.env"
 EOT
   chmod +x "$r/pf/tests/fixtures/load-sample-store.sh"
-  { for f in cred mysql_pw mysql_env stack_env log jobfail load_sample; do fn "$sc" $f; done; } > "$r/ls.src"
+  { for f in cred mysql_pw mysql_env acct_check stack_env log jobfail load_sample; do fn "$sc" $f; done; } > "$r/ls.src"
   cat > "$r/body.sh" <<'EOT'
-ROOT=$BOX_ROOT; PFD=$BOX_ROOT/pf; O=$BOX_ROOT/stage; SITE_KIND=$KIND; SAMPLE_STATUS=""; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788
+ROOT=$BOX_ROOT; PFD=$BOX_ROOT/pf; O=$BOX_ROOT/stage; SITE_KIND=$KIND; SAMPLE_STATUS=""; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788
 . "$BOX_ROOT/ls.src"
 log() { :; }
 load_sample bl1203a; echo $? > "$BOX_ROOT/lrc"; echo "$SAMPLE_STATUS" > "$BOX_ROOT/lstatus"; env | cut -d= -f1 | grep -c '^MYSQL_PASSWORD' > "$BOX_ROOT/jobpw"

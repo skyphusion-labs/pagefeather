@@ -1928,8 +1928,10 @@ subdomain() {
 # wfp-ref/<root>.tfstate; a site workspace adds its own prefix), as deploy/ does.
 tfr() {
   local r=$1; shift
-  if [ "${WFP_STATE:-local}" = r2 ] && [ ! -f "$WFP/terraform/$r/backend_override.tf" ]; then
-    cat > "$WFP/terraform/$r/backend_override.tf" <<HCL
+  if [ "${WFP_STATE:-local}" = r2 ]; then
+    # cf1209 N1: the file is (re)written whenever it is not the one THIS run's bucket and account name. A stale file from an earlier run on the same clone
+    # (another bucket or account) is replaced, never honoured; terraform init then refuses a changed backend instead of reading the other stack's state.
+    local want; want=$(cat <<HCL
 terraform {
   backend "s3" {
     bucket                      = "$STATE_BUCKET_WFP"
@@ -1946,6 +1948,8 @@ terraform {
   }
 }
 HCL
+)
+    [ "$(cat "$WFP/terraform/$r/backend_override.tf" 2>/dev/null)" = "$want" ] || printf '%s\n' "$want" > "$WFP/terraform/$r/backend_override.tf"
   fi
   (cd "$WFP/terraform/$r" && terraform "$@")
 }

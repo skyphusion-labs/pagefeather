@@ -88,10 +88,16 @@ regcount() { sort -u "$ROOT/reg.$1" 2>/dev/null | grep -c . || true; }   # disti
 # RV-1629c start: a stale stage or out from an earlier run on this root is emptied before anything is written (a value the new run does not know would ship)
 start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/arm-tier.txt" "$ROOT/resources.txt" "$ROOT/tier.stop"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; }
 
+acct_check() {  # acct_check <id>: the ONE account check (RV-2072 B1), used by the preflight on the creds.env value AND by stack_env on the value it exports. Prints the refusal, never more than 8 characters of the id
+  local a=$1 n ok=""
+  [[ $a =~ ^[0-9a-f]{32}$ ]] || { echo "CLOUDFLARE_ACCOUNT_ID is missing or not an account id (32 lower-case hex characters)"; return 1; }
+  [ "$a" != "$PROD_ACCOUNT" ] || { echo "CLOUDFLARE_ACCOUNT_ID is the PRODUCTION account (fabcb25d...): the job runs on a test account only: refused"; return 1; }
+  for n in $TEST_ACCOUNT_PREFIXES; do case $a in "$n"*) ok=1;; esac; done
+  [ -n "$ok" ] || { echo "CLOUDFLARE_ACCOUNT_ID (${a:0:8}...) is not a listed test account ($TEST_ACCOUNT_PREFIXES): refused"; return 1; }
+}
 stack_env() {  # the WfP stack of THIS job, from creds.env and the job inputs; NEVER deploy/wfp/reference.env (the production account). Run in every subshell that calls deploy/wfp
   local a=${CLOUDFLARE_ACCOUNT_ID:-$(cred CLOUDFLARE_ACCOUNT_ID)}
-  [[ $a =~ ^[0-9a-f]{32}$ ]] || { echo "stack_env: CLOUDFLARE_ACCOUNT_ID is not an account id: refused"; return 64; }
-  [ "$a" != "$PROD_ACCOUNT" ] || { echo "stack_env: the production account: refused"; return 64; }
+  local m; m=$(acct_check "$a") || { echo "stack_env: $m"; return 64; }   # the value that is EXPORTED is the value that is checked
   ACCOUNT_ID=$a; CLOUDFLARE_ACCOUNT_ID=$a; WFP_STATE=r2
   export ACCOUNT_ID CLOUDFLARE_ACCOUNT_ID WFP_STATE
   unset WFP_ZONE_ID WFP_SUBDOMAIN WFP_SAAS_ZONE_ID WFP_SAAS_FALLBACK WFP_CUSTOM_DOMAIN   # no SaaS zone, no custom domain: phase A, workers.dev
@@ -219,13 +225,15 @@ failed_site_remove() {  # failed_site_remove <site>: a MySQL site whose add fail
   else log "site $s: the remove after the failed add did NOT finish; finalize tries again"; fi
 }
 creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY NAME on the allowlist of the tier; any other key refuses the job. Prints names only, never a value
-  local f=$ROOT/creds.env ln=0 line k bad=0
+  local f=$ROOT/creds.env ln=0 line k bad=0 seen=""
   [ -s "$f" ] || { echo "creds.env is missing or empty"; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     ln=$((ln + 1)); case $line in ""|"#"*) continue;; esac
     case $line in *=*) ;; *) echo "creds.env line $ln is not KEY=value: refused"; bad=1; continue;; esac
     k=${line#export }; k=${k%%=*}
     [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]{0,59}$ ]] || { echo "creds.env line $ln has a key that is not a plain name: refused"; bad=1; continue; }
+    case " $seen " in *" $k "*) echo "creds.env key $k appears more than once: refused (the preflight reads the first line, the job the last)"; bad=1; continue;; esac   # RV-2072 B1
+    seen="$seen $k"
     case $k in
       CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|BROWSER_RUN_TOKEN) ;;
       MYSQL_HOST|MYSQL_PORT|PLACEMENT|HYPERDRIVE_SQL_MODE|MYSQL_DATABASE_WP|MYSQL_DATABASE_WC|MYSQL_DATABASE_WCAPI|MYSQL_USER_WP|MYSQL_USER_WC|MYSQL_USER_WCAPI|MYSQL_PASSWORD_WP|MYSQL_PASSWORD_WC|MYSQL_PASSWORD_WCAPI)
@@ -236,16 +244,13 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
   [ "$bad" = 0 ]
 }
 tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs BEFORE any API call (MUST 1, 3). Reads names and the creds file; never prints a password
-  local bad=0 s t a d u p seen="" acct ok n
+  local bad=0 s t a d u p seen="" acct n
   [[ $SITE_TAG =~ $TAG_RE ]] || { echo "SITE_TAG must be 2 letters, 4 digits and an optional letter (for example cf1209): refused"; return 1; }
   [ "$SITE_TAG" != "$FORBID_TAG" ] || { echo "SITE_TAG is $FORBID_TAG: refused"; return 1; }
   [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a or approach-a, not $SITE_KIND"; bad=1; }
   creds_keys_check || bad=1
   acct=$(cred CLOUDFLARE_ACCOUNT_ID)   # pagefeather#2069: test accounts only, and never the production one
-  [[ $acct =~ ^[0-9a-f]{32}$ ]] || { echo "CLOUDFLARE_ACCOUNT_ID is missing or not an account id (32 lower-case hex characters)"; bad=1; }
-  [ "$acct" != "$PROD_ACCOUNT" ] || { echo "CLOUDFLARE_ACCOUNT_ID is the PRODUCTION account (fabcb25d...): the job runs on a test account only: refused"; bad=1; }
-  ok=""; for n in $TEST_ACCOUNT_PREFIXES; do case $acct in "$n"*) ok=1;; esac; done
-  [ -n "$ok" ] || { echo "CLOUDFLARE_ACCOUNT_ID (${acct:0:8}...) is not a listed test account ($TEST_ACCOUNT_PREFIXES): refused"; bad=1; }
+  acct_check "$acct" || bad=1
   if [ "$SITE_KIND" != approach-a ]; then   # the WfP tiers read a stack that is named by the run, never by a default
     for n in "NAMESPACE:$NAMESPACE" "SITEMAP_TITLE:$SITEMAP_TITLE" "OUTBOUND_NAME:$OUTBOUND_NAME"; do
       [ -n "${n#*:}" ] || { echo "${n%%:*} is not set: the test-account stack names its own namespace, site map and outbound Worker (for example cf1209-wfp, cf1209-wfp-sites, cf1209-wfp-outbound)"; bad=1; continue; }
@@ -441,6 +446,7 @@ git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD" && cd "$P
 log "pagefeather HEAD $(git rev-parse HEAD)"
 [ -f "$S/scan.py" ] && [ -f "$S/redact.py" ] && [ -f "$S/token-expiry.py" ] || { log "PF_SHA has no scan.py/redact.py/token-expiry.py: refusing to run a job whose outputs cannot be redacted"; exit 17; }
 load_creds
+stack_env || { log "stack_env refused the account: no API call was made"; exit 23; }   # RV-2072 B1: the account is proven BEFORE any token, verify or API call
 printf %s "$BROWSER_RUN_TOKEN" > "$ROOT/br.token"; chmod 600 "$ROOT/br.token"
 export PF_BROWSER=browser-run PF_BROWSER_RUN_ACCOUNT=$CLOUDFLARE_ACCOUNT_ID PF_BROWSER_RUN_TOKEN_FILE=$ROOT/br.token PF_WORKERS=1
 # the token goes to curl by a config file read from a pipe, never in argv (RV-1629 N1)
@@ -454,7 +460,6 @@ printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
 [ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }
 AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1)
 export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY
-stack_env || { log "stack_env refused"; exit 23; }
 if [ "$SITE_KIND" != approach-a ]; then sitemap_guard || exit 23; fi   # BEFORE the first site is added: the production site map is refused by id
 TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x00000000000000000000AA TURNSTILE_SECRET=1x0000000000000000000000000000000AA HTTP_ALLOW_HOSTS=.wordpress.org,.woocommerce.com,.gravatar.com,cldup.com"
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain)

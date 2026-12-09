@@ -29,15 +29,34 @@ ok "default: no TF_VAR_sitemap_title (the Terraform default wp-wfp-sites stands)
 ok "WFP_SITEMAP_TITLE=cf1209-wfp-sites becomes TF_VAR_sitemap_title" "$([ "$(tv ACCOUNT_ID=a WFP_SITEMAP_TITLE=cf1209-wfp-sites)" = cf1209-wfp-sites ] && echo 1 || echo 0)"
 ok "a stale TF_VAR_sitemap_title in the caller's environment is dropped when WFP_SITEMAP_TITLE is unset" "$([ "$(tv ACCOUNT_ID=a TF_VAR_sitemap_title=stale)" = unset ] && echo 1 || echo 0)"
 ok "terraform/shared has the variable with the production title as its default" "$(grep -q 'variable "sitemap_title"' "$HERE/../terraform/shared/main.tf" && grep -q 'default     = "wp-wfp-sites"' "$HERE/../terraform/shared/main.tf" && grep -q 'title      = var.sitemap_title' "$HERE/../terraform/shared/main.tf" && echo 1 || echo 0)"
-bk() {  # bk <env...>: the bucket tfr writes into backend_override.tf (terraform is a stub that does nothing)
-  local w; w=$(mktemp -d); mkdir -p "$w/bin"; printf '#!/bin/bash\nexit 0\n' > "$w/bin/terraform"; chmod +x "$w/bin/terraform"
-  rm -f "$HERE/../terraform/shared/backend_override.tf"
-  env -i PATH="$w/bin:$PATH" HOME="$HOME" "$@" WFP_STATE=r2 bash -c '. "$1/../lib.sh" || exit 2; tfr shared init' _ "$HERE" >/dev/null 2>&1
-  sed -n 's/^ *bucket *= *"\(.*\)"$/\1/p' "$HERE/../terraform/shared/backend_override.tf" 2>/dev/null
-  rm -f "$HERE/../terraform/shared/backend_override.tf"; rm -rf "$w"
+bk() {  # bk <env...>: the bucket tfr writes into backend_override.tf (terraform is a stub that does nothing); runs on a COPY, never the real tree (RV-2072 N2)
+  local w c; w=$(mktemp -d); c=$w/wfp; mkdir -p "$w/bin"; cp -R "$HERE/.." "$c" 2>/dev/null; rm -f "$c/terraform/shared/backend_override.tf"
+  printf '#!/bin/bash\nexit 0\n' > "$w/bin/terraform"; chmod +x "$w/bin/terraform"
+  env -i PATH="$w/bin:$PATH" HOME="$HOME" "$@" WFP_STATE=r2 bash -c '. "$1/lib.sh" || exit 2; tfr shared init' _ "$c" >/dev/null 2>&1
+  sed -n 's/^ *bucket *= *"\(.*\)"$/\1/p' "$c/terraform/shared/backend_override.tf" 2>/dev/null
+  rm -rf "$w"
+}
+stale() {  # stale <lib dir>: tfr twice on one clone, the default stack first, then the cf1209 stack; prints the bucket and the account left in the file
+  local w c; w=$(mktemp -d); c=$w/wfp; mkdir -p "$w/bin"; cp -R "$1" "$c" 2>/dev/null; rm -f "$c/terraform/shared/backend_override.tf"
+  printf '#!/bin/bash\nexit 0\n' > "$w/bin/terraform"; chmod +x "$w/bin/terraform"
+  env -i PATH="$w/bin:$PATH" HOME="$HOME" ACCOUNT_ID=aaaa WFP_STATE=r2 bash -c '. "$1/lib.sh" || exit 2; tfr shared init' _ "$c" >/dev/null 2>&1
+  env -i PATH="$w/bin:$PATH" HOME="$HOME" ACCOUNT_ID=bbbb WFP_STATE_BUCKET=cf1209-tfstate WFP_STATE=r2 bash -c '. "$1/lib.sh" || exit 2; tfr shared init' _ "$c" >/dev/null 2>&1
+  sed -n 's/^ *bucket *= *"\(.*\)"$/\1/p; s|^.*s3 = "https://\([a-z]*\)\..*$|\1|p' "$c/terraform/shared/backend_override.tf" 2>/dev/null | tr '\n' ' '
+  rm -rf "$w"
 }
 ok "default: the state bucket is wp-on-cf-tfstate" "$([ "$(bk ACCOUNT_ID=a)" = wp-on-cf-tfstate ] && echo 1 || echo 0)"
 ok "WFP_STATE_BUCKET=cf1209-tfstate is the state bucket" "$([ "$(bk ACCOUNT_ID=a WFP_STATE_BUCKET=cf1209-tfstate)" = cf1209-tfstate ] && echo 1 || echo 0)"
+ok "a stale backend_override.tf (default stack, account aaaa) is replaced by the cf1209 stack: bucket cf1209-tfstate, account bbbb (cf1209 N1)" "$([ "$(stale "$HERE/..")" = "cf1209-tfstate bbbb " ] && echo 1 || echo 0)"
+mb=$(mktemp -d); cp -R "$HERE/.." "$mb/wfp" 2>/dev/null
+python3 -I - "$mb/wfp/lib.sh" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+old = '[ "$(cat "$WFP/terraform/$r/backend_override.tf" 2>/dev/null)" = "$want" ] ||'
+assert s.count(old) == 1
+open(sys.argv[1], "w").write(s.replace(old, '[ -f "$WFP/terraform/$r/backend_override.tf" ] ||'))
+PY
+ok "MUTANT the stale file is kept again (written only when absent): the old bucket stays, so the test above can go red" "$([ "$(stale "$mb/wfp")" = "wp-on-cf-tfstate aaaa " ] && echo 1 || echo 0)"
+rm -rf "$mb"
 for v in WFP_OUTBOUND 'WFP_SITEMAP_TITLE' WFP_STATE_BUCKET; do
   for bad in 'UPPER' 'a b' 'x' '-lead' 'trail-' 'a/b' 'q";x'; do
     env -i PATH="$PATH" HOME="$HOME" ACCOUNT_ID=a "$v=$bad" bash -c '. "$1/../lib.sh"' _ "$HERE" >/dev/null 2>&1; rc=$?
