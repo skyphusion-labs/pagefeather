@@ -66,7 +66,12 @@ const go = async (argv, env = {}, subcommands) => {
   const ret = (v) => ({ about: 'x', usage: async () => '', run: async () => v });
   const rc = { two: ret(2), zero: ret(0), none: ret(undefined), junk: ret('2') };
   ok('a subcommand main that returns 2 gives exit code 2', (await go(['two'], {}, rc)).code === 2);
-  ok('a main that returns 0, nothing or a non-number gives exit code 0', (await go(['zero'], {}, rc)).code === 0 && (await go(['none'], {}, rc)).code === 0 && (await go(['junk'], {}, rc)).code === 0);
+  ok('a main that returns 0 or nothing gives exit code 0', (await go(['zero'], {}, rc)).code === 0 && (await go(['none'], {}, rc)).code === 0);
+  for (const [label, v, want] of [['a string', '2', 1], ['-1', -1, 1], ['256 (not a modulo of 256)', 256, 1], ['null', null, 1], ['1.5', 1.5, 1], ['255', 255, 255], ['2', 2, 2]]) {
+    ok(`a main that returns ${label} gives exit code ${want}`, (await go(['v'], {}, { v: ret(v) })).code === want);
+  }
+  const thrown = (c) => ({ about: 'x', usage: async () => '', run: async () => { const e = new Error('x'); e.exitCode = c; throw e; } });
+  ok('a thrown exitCode of 256, 0 or a string is exit code 1; 3 is 3', (await go(['t'], {}, { t: thrown(256) })).code === 1 && (await go(['t'], {}, { t: thrown(0) })).code === 1 && (await go(['t'], {}, { t: thrown('2') })).code === 1 && (await go(['t'], {}, { t: thrown(3) })).code === 3);
   const ex = await go(['third'], env0, subs);
   ok('an error exitCode is the bin exit code', ex.code === 3 && /error: plain/.test(ex.err));
   // The real cli.mjs path: an unknown flag that is the token text is echoed by parseArgs; the scrub removes it.
@@ -147,6 +152,88 @@ const go = async (argv, env = {}, subcommands) => {
     console.error = realErr;
     ok('site hostname status (a read) prints no effective block', !log.some((l) => /effective settings/.test(l)), log.join('\n'));
   } finally { globalThis.fetch = realFetch; console.error = realErr; rmSync(bundle, { recursive: true, force: true }); }
+}
+
+// M1: the secrets of the external, azure and vultr providers are scrubbed, and one per name
+{
+  for (const name of ['MYSQL_PASSWORD', 'MYSQL_ACCESS_CLIENT_SECRET', 'AZ_MYSQL_PASSWORD', 'VULTR_API_KEY']) {
+    const v = `pw-${name.length}-Zq8!x/Vt`;
+    const boom = { x: { about: 'x', usage: async () => '', run: async () => { throw new Error(`Cloudflare said: origin password ${v} rejected`); } } };
+    const r = await go(['x'], { [name]: v }, boom);
+    ok(`${name} is scrubbed out of an error`, !r.err.includes(v) && /\[hidden\]/.test(r.err), r.err);
+    const a = await go(['site', 'add', v], { [name]: v });
+    ok(`${name} equal to an argument is refused, and the argument is never echoed`, a.code === 1 && !a.err.includes(v) && /secret value is on the command line/.test(a.err), a.err);
+  }
+}
+
+// M2: PlanetScale token shapes, with the token NOT in the environment; the guard runs before any echo of argv
+{
+  const tk = ['pscale_tkn_' + 'AbC9'.repeat(8), 'pscale_pw_' + 'xY7_'.repeat(8)];
+  for (const t of tk) {
+    const tag = t.slice(0, 10);
+    for (const [label, argv] of [['--flag=value', ['onboard', 'planetscale', `--service-token=${t}`]], ['a bare positional', ['onboard', 'planetscale', '--name', t]], ['an unknown first word', [t]], ['a first word with a flag', [t, '--help']]]) {
+      const r = await go(argv, {});
+      ok(`${tag}... as ${label}: refused, and the token is in no output`, r.code === 1 && !r.err.includes(t) && !r.out.includes(t) && /secret value is on the command line/.test(r.err), `${r.code} ${r.err}`);
+    }
+  }
+  const cf = 'cfut_' + 'k'.repeat(30);
+  const r = await go([cf], {});
+  ok('a key shaped unknown first word is in no output (the guard is before the unknown-command text)', r.code === 1 && !r.err.includes(cf.slice(0, 20)) && !/unknown command/.test(r.err), r.err);
+}
+
+// The class: every credential input the shipped code reads, planted with a random value, is absent from every output
+{
+  const { CREDENTIAL_NAME_RE, SECRET_ENV_NAMES } = await imp('deploy/provision/scrub.mjs');
+  const files = readFileSync(join(pkgRoot, 'package.json'), 'utf8') && JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')).files.filter((f) => f.endsWith('.mjs'));
+  const found = new Set();
+  for (const f of files) {
+    const src = readFileSync(join(pkgRoot, f), 'utf8');
+    for (const re of [/\benv\.([A-Z][A-Z0-9_]*)/g, /\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g, /['"]([A-Z][A-Z0-9]*_[A-Z0-9_]+)['"]/g]) for (const m of src.matchAll(re)) found.add(m[1]);
+  }
+  const inputs = [...new Set([...[...found].filter((n) => CREDENTIAL_NAME_RE.test(n)), ...SECRET_ENV_NAMES])].sort();
+  ok('the credential inputs the code reads were found (the grep can say yes)', ['CLOUDFLARE_API_TOKEN', 'MYSQL_PASSWORD', 'VULTR_API_KEY', 'PLANETSCALE_SERVICE_TOKEN'].every((n) => inputs.includes(n)) && inputs.length >= 10, inputs.join(' '));
+  ok('some of them are credential-shaped names that are not in the fixed list (the class does work)', inputs.some((n) => !SECRET_ENV_NAMES.includes(n)), inputs.join(' '));
+  const rnd = () => 'Rv' + Array.from({ length: 20 }, () => 'abcdef0123456789'[Math.floor(Math.random() * 16)]).join('');
+  const env = {}; for (const n of inputs) env[n] = rnd();
+  const pw = rnd(); env.DATABASE_URL = `mysql://app:${pw}@db.example.com:3306/wp`; env.STORE_DSN = `postgres://u:${pw}x@h/db`;
+  const secrets = [...Object.values(env), pw, pw + 'x'];
+  const boom = { x: { about: 'x', usage: async () => '', run: async () => { throw new Error(`forced error echoing ${Object.entries(env).map(([k, v]) => `${k}=${v}`).join(' ; ')}`); } } };
+  const r = await go(['x'], env, boom);
+  const leaked = secrets.filter((v) => r.err.includes(v) || r.out.includes(v));
+  ok(`a random value planted in each of ${inputs.length} credential inputs and 2 URLs with a password is absent from stdout and stderr after a forced error`, r.code === 1 && leaked.length === 0 && /\[hidden\]/.test(r.err), `LEAKED: ${leaked.join(' ')}`);
+  const spy = { x: { about: 'x', usage: async () => '', run: async () => { throw new Error('ran'); } } };
+  const bad = [];
+  for (const [k, v] of Object.entries(env)) { const a = await go(['x', `--opt=${v}`], env, spy); if (!(a.code === 1 && /secret value/.test(a.err) && !a.err.includes(v))) bad.push(k); }
+  ok('each of them on the command line is refused and never echoed', bad.length === 0, bad.join(' '));
+  const urlArg = await go(['x', `--db=${pw}`], env, spy);
+  ok('the password inside a URL with userinfo, on the command line, is refused', urlArg.code === 1 && /secret value/.test(urlArg.err));
+}
+
+// S4: the effective block names what moves a write
+{
+  const eff = await imp('deploy/provision/effective.mjs');
+  ok('the site block names A_MAIN, A_PACKS_DIR, WP_MAIN, DISPATCHER, PLUGINS, IMPORT_PLUGINS', ['A_MAIN', 'A_PACKS_DIR', 'WP_MAIN', 'DISPATCHER', 'PLUGINS', 'IMPORT_PLUGINS'].every((n) => eff.OVERRIDE_NAMES.includes(n)));
+  const onb = await imp('deploy/onboard/onboard.mjs');
+  const log = [];
+  const realFetch = globalThis.fetch, realErr = console.error;
+  globalThis.fetch = async (u) => { log.push(`fetch ${u}`); throw new Error('stop'); };
+  console.error = (...a) => log.push(`err ${a.join(' ')}`);
+  const SECRETV = 'dbpw-' + Math.random().toString(16).slice(2, 18).padEnd(16, 'a'); // a random dummy, built at run time
+  try {
+    await onb.main(['external', '--name', 'shop-db'], { CLOUDFLARE_API_TOKEN: 'cf' + 'T'.repeat(38), CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), MYSQL_HOST: 'db.example.com', MYSQL_USER: 'app', MYSQL_DATABASE: 'wp', MYSQL_PASSWORD: SECRETV, PS_DIRECT_HOST: 'x.example', PS_CLUSTER_SIZE: 'PS-10' });
+  } catch { /* the stub stops it */ } finally { globalThis.fetch = realFetch; console.error = realErr; }
+  const text = log.join('\n');
+  const iB = log.findIndex((l) => /effective settings for onboard external/.test(l)); const iF = log.findIndex((l) => l.startsWith('fetch '));
+  ok('onboard external prints its block before any request, with the target host', iB >= 0 && (iF === -1 || iB < iF) && /target:\s+db\.example\.com/.test(text), text);
+  ok('the onboard block names MYSQL_PASSWORD, MYSQL_USER, PS_DIRECT_HOST, PS_CLUSTER_SIZE and prints no secret value', ['MYSQL_PASSWORD', 'MYSQL_USER', 'PS_DIRECT_HOST', 'PS_CLUSTER_SIZE'].every((n) => text.includes(n)) && !text.includes(SECRETV), text);
+}
+
+// The Node version check is first, in the bin
+{
+  const old = spawnSync(process.execPath, ['--import', "data:text/javascript,Object.defineProperty(process.versions,'node',{value:'20.18.0'})", join(pkgRoot, 'bin', 'pagefeather.mjs'), '--version'], { encoding: 'utf8' });
+  ok('on Node 20 the bin exits 1 with a plain message and runs nothing', old.status === 1 && /needs Node 22 or later; this is Node 20\.18\.0/.test(old.stderr) && old.stdout === '', `${old.status} ${old.stderr}`);
+  const cur = spawnSync(process.execPath, [join(pkgRoot, 'bin', 'pagefeather.mjs'), '--version'], { encoding: 'utf8' });
+  ok('on this Node the same bin runs (the control)', cur.status === 0 && /^\d+\.\d+\.\d+/.test(cur.stdout));
 }
 
 done();

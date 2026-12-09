@@ -37,7 +37,8 @@ import { preflight, formatReport } from './preflight.mjs';
 import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE } from './derive.mjs';
 
 // Variables that move an onboard write target or a credential (names only are printed).
-const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME', 'ONBOARD_OUT', 'PS_DB_NAME', 'PSCALE_ORG', 'PS_REGION', 'PLACEMENT', 'HYPERDRIVE_ID', 'HYPERDRIVE_SQL_MODE', 'PLANETSCALE_SERVICE_TOKEN', 'PLANETSCALE_SERVICE_TOKEN_ID'];
+const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME', 'ONBOARD_OUT', 'PS_DB_NAME', 'PSCALE_ORG', 'PS_REGION', 'PLACEMENT', 'HYPERDRIVE_ID', 'HYPERDRIVE_SQL_MODE', 'PLANETSCALE_SERVICE_TOKEN', 'PLANETSCALE_SERVICE_TOKEN_ID',
+  'PS_DIRECT_HOST', 'PS_CLUSTER_SIZE', 'PS_PASSWORD_NAME', 'MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_ACCESS_CLIENT_ID', 'MYSQL_ACCESS_CLIENT_SECRET', 'MYSQL_PLAN', 'MYSQL_REGION', 'MYSQL_ZONE_ID'];
 
 export const PROVIDERS = ['azure', 'planetscale', 'vultr', 'external'];
 
@@ -318,6 +319,7 @@ export async function onboard(provider, io) {
   io.log(`effective settings for onboard ${provider}, before the first write:`);
   io.log(`  account:  ${io.acct}`);
   io.log(`  config:   ${io.name || '(not set)'}${io.out ? `; contract file ${io.out}` : ''}`);
+  if (provider === 'external') io.log(`  target:   ${io.env.MYSQL_HOST || '(MYSQL_HOST not set)'} (a host, not a secret)`);
   io.log(`  overrides set (names only): ${overridesSet(io.env, ONBOARD_OVERRIDES).join(' ') || '(none)'}`);
   // The output file is checked BEFORE the first provider step: an existing file stops the run here, not after the
   // database, the admin login and the Hyperdrive config are made (their ids would be in the log only). The exclusive

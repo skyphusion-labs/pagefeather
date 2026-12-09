@@ -30,5 +30,24 @@ rm "$work/a/package/planted.txt"
 echo "AKIA$(printf 'Z%.0s' $(seq 1 16))" > "$work/a/package/planted.txt"
 tar -czf "$work/planted.tgz" -C "$work/a" package
 bash tests/ci/tarball-scan.sh "$work/planted.tgz" > /dev/null 2>&1; expect "a key planted inside a repacked tarball fails the scan" 1 $?
+
+rm -f "$work/a/package/planted.txt"
+# S1: a file with a NUL byte is still read (grep -a). The mutant script, with the old -I, must MISS it (so the control can fail).
+printf 'x\0%s\n' "gh""p_$(printf 'n%.0s' $(seq 1 36))" > "$work/a/package/planted.bin"
+bash tests/ci/tarball-scan.sh --dir "$work/a" > /dev/null 2>&1; expect "a key in a file that holds a NUL byte fails the scan" 1 $?
+mut=tests/ci/.tarball-scan-mutant.sh
+trap 'rm -rf "$work" "$mut"' EXIT
+sed 's/grep -rnaE -e/grep -rInE -e/' tests/ci/tarball-scan.sh > "$mut"
+if cmp -s "$mut" tests/ci/tarball-scan.sh; then echo "FAIL the mutant did not load"; fail=1; fi
+bash "$mut" --dir "$work/a" > /dev/null 2>&1; expect "MUTANT (grep -I back): the NUL byte file is missed, exit 0" 0 $?
+rm -f "$mut" "$work/a/package/planted.bin"
+# S2: PlanetScale shapes, an upper-case id, an id with dashes.
+for shape in "pscale_tkn_$(printf 'q%.0s' $(seq 1 24))" "pscale_pw_$(printf 'q%.0s' $(seq 1 24))"; do
+  echo "$shape" > "$work/a/package/planted.txt"
+  bash tests/ci/tarball-scan.sh --dir "$work/a" > /dev/null 2>&1; expect "a ${shape%%_*}_${shape#*_} shape fails the scan" 1 $?
+done
+echo "$(echo "$id" | tr 'a-f' 'A-F')" > "$work/a/package/planted.txt"
+bash tests/ci/tarball-scan.sh --dir "$work/a" > /dev/null 2>&1; expect "a reference id in upper case fails the scan" 1 $?
+rm -f "$work/a/package/planted.txt"
 bash tests/ci/tarball-scan.sh "$work/does-not-exist.tgz" > /dev/null 2>&1; expect "a missing tarball is exit 2, never a pass" 2 $?
 exit "$fail"

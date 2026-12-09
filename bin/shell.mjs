@@ -11,10 +11,16 @@
 //     Terraform in deploy/mysql, which the package does not ship.
 // To add a subcommand (setup, teardown: pagefeather#2005), add ONE line to SUBCOMMANDS.
 import { readFileSync } from 'node:fs';
-import { scrubError, SECRET_ENV_NAMES } from '../deploy/provision/scrub.mjs';
+import { scrubError, secretValues } from '../deploy/provision/scrub.mjs';
+
+const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.';
+
+// A subcommand main's return, or a thrown exitCode, as a process exit code: 0 or nothing is 0, an integer 1 to 255 is itself,
+// anything else (negative, 256 or more, a string, null) is 1. Never 0 by accident, never a modulo of 256.
+export const exitCodeOf = (v) => ((v === undefined || v === 0) ? 0 : (Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1));
 
 export const ONBOARD_PROVIDERS = ['planetscale', 'external'];
-const KEY_SHAPE = /AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|xox[bap]-[A-Za-z0-9-]{10,}/;
+const KEY_SHAPE = /AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|xox[bap]-[A-Za-z0-9-]{10,}|pscale_(tkn|pw)_[A-Za-z0-9_.-]{20,}/;
 
 const ONBOARD_USAGE = `usage: pagefeather onboard <${ONBOARD_PROVIDERS.join('|')}> --name <config-name> [--out FILE] [--dry-run | --check]\n`
   + 'The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.\n'
@@ -62,25 +68,26 @@ export function helpText(subcommands = SUBCOMMANDS) {
 
 // A value on the command line that is a secret, by shape or by equality with one in the environment. The text never echoes it.
 export function secretOnArgv(argv, env) {
-  const known = SECRET_ENV_NAMES.map((k) => env[k]).filter((v) => typeof v === 'string' && v.trim().length >= 8).map((v) => v.trim());
+  const known = secretValues(env, { minLen: 8, classMinLen: 8 });
   return argv.some((a) => KEY_SHAPE.test(a) || known.some((v) => a.includes(v)));
 }
 
 // Returns the exit code. out and err are the two streams (injected for tests).
 export async function run(argv, env = process.env, { out = (m) => console.log(m), err = (m) => console.error(m), subcommands = SUBCOMMANDS } = {}) {
   try {
+    // The guard runs FIRST: before the version, the help, the unknown-command text or any echo of an argument.
+    if (secretOnArgv(argv, env)) throw new Error(SECRET_ARGV_MSG);
     const [cmd, ...rest] = argv;
     if (cmd === '--version' || cmd === '-v') { out(version()); return 0; }
     if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return cmd ? 0 : 1; }
     const sub = subcommands[cmd];
     if (!sub) throw new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`);
-    if (secretOnArgv(argv, env)) throw new Error('a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.');
     if (rest[0] === '--help' || rest[0] === '-h') { out(await sub.usage()); return 0; }
     // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
     const code = await sub.run(rest, env);
-    return Number.isInteger(code) && code > 0 ? code : 0;
+    return exitCodeOf(code);
   } catch (e) {
     err(`error: ${scrubError(e, env)}`);
-    return (e && Number.isInteger(e.exitCode) && e.exitCode > 0) ? e.exitCode : 1;
+    return exitCodeOf(e && e.exitCode) || 1;
   }
 }

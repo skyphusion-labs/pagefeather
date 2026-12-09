@@ -7,6 +7,8 @@
 #
 #   tests/ci/tarball-scan.sh [<package>.tgz]   scan that tarball; with none, `npm pack` makes one first
 #   tests/ci/tarball-scan.sh --dir <folder>    scan an unpacked folder (used by tarball-scan-test.sh)
+# Limits: a shape scan cannot see an encoded or compressed value (base64, a .gz or .zip member), a key split by string
+# concatenation, or a token with no known prefix. Files are read as bytes (grep -a), so a NUL byte hides nothing.
 # Exit 0 clean, 1 a hit, 2 the scan could not run (an unread pattern or id list is a failure, never a pass).
 set -u
 cd "$(dirname "$0")/../.." || exit 2
@@ -21,9 +23,9 @@ scan_dir() {
   local d=$1 hit=0 n
   n=$(find "$d" -type f | wc -l | tr -d ' ')
   if [ "$n" -eq 0 ]; then echo "tarball-scan: $d holds no file"; return 2; fi
-  if grep -rInE -e "$pattern" "$d"; then echo "tarball-scan: possible secret in the package"; hit=1; fi
+  if grep -rnaE -e "$pattern" "$d"; then echo "tarball-scan: possible secret in the package"; hit=1; fi
   while IFS= read -r id; do
-    if grep -rIl -F -e "$id" "$d"; then echo "tarball-scan: a reference topology id is in the package"; hit=1; fi
+    if grep -rlai -F -e "$id" "$d"; then echo "tarball-scan: a reference topology id is in the package"; hit=1; fi
   done <<< "$ids"
   echo "tarball-scan: scanned $n file(s), $(echo "$ids" | wc -l | tr -d ' ') reference id(s), hit=$hit"
   return $hit

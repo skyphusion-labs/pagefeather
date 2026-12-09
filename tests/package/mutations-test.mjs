@@ -54,9 +54,20 @@ mutant('the bin catch no longer scrubs', 'shell-test.mjs', [['bin/shell.mjs', 'e
 mutant('the secret-on-argv guard is off', 'shell-test.mjs', [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
 mutant('cli.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/provision/cli.mjs', "scrubError(e, process.env)", 'e.message']]);
 mutant('onboard.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/onboard/onboard.mjs', 'export const describeError = scrubError;', 'export const describeError = (e) => String((e && e.message) || e);']]);
-mutant('the scrub forgets the PlanetScale token id', 'shell-test.mjs', [['deploy/provision/scrub.mjs', "'PLANETSCALE_SERVICE_TOKEN_ID',", '']]);
+mutant('the scrub forgets the PlanetScale token id (and the pattern is off)', 'shell-test.mjs', [['deploy/provision/scrub.mjs', "'PLANETSCALE_SERVICE_TOKEN_ID',", ''], ['deploy/provision/scrub.mjs', 'export const CREDENTIAL_NAME_RE = /(TOKEN|PASSWORD|SECRET|_KEY|_PAT|CREDENTIAL)(_|$)/i;', 'export const CREDENTIAL_NAME_RE = /(?!)/;']]);
 
-mutant('the bin drops a numeric return of a subcommand main', 'shell-test.mjs', [['bin/shell.mjs', 'return Number.isInteger(code) && code > 0 ? code : 0;', 'return 0;']]);
+mutant('the bin drops a numeric return of a subcommand main', 'shell-test.mjs', [['bin/shell.mjs', 'return exitCodeOf(code);', 'return 0;']]);
+
+// The class scrub: a credential-shaped NAME, not only the fixed list
+mutant('the name pattern is dropped, the list kept', 'shell-test.mjs', [['deploy/provision/scrub.mjs', 'export const CREDENTIAL_NAME_RE = /(TOKEN|PASSWORD|SECRET|_KEY|_PAT|CREDENTIAL)(_|$)/i;', 'export const CREDENTIAL_NAME_RE = /(?!)/;']]);
+mutant('MYSQL_PASSWORD is dropped from the list (and the pattern is off)', 'shell-test.mjs', [['deploy/provision/scrub.mjs', 'export const CREDENTIAL_NAME_RE = /(TOKEN|PASSWORD|SECRET|_KEY|_PAT|CREDENTIAL)(_|$)/i;', 'export const CREDENTIAL_NAME_RE = /(?!)/;'], ['deploy/provision/scrub.mjs', "'MYSQL_PASSWORD', ", '']]);
+mutant('the password inside a URL with userinfo is not scrubbed', 'shell-test.mjs', [['deploy/provision/scrub.mjs', 'add(decodeURIComponent(m[2]), classMinLen); add(m[2], classMinLen);', '']]);
+mutant('the pscale token shape is dropped from the argv guard', 'shell-test.mjs', [['bin/shell.mjs', '|pscale_(tkn|pw)_[A-Za-z0-9_.-]{20,}/;', '/;']]);
+mutant('the argv guard runs after the unknown-command text', 'shell-test.mjs', [['bin/shell.mjs', '    if (secretOnArgv(argv, env)) throw new Error(SECRET_ARGV_MSG);\n', ''], ['bin/shell.mjs', '    if (!sub) throw new Error(', '    if (!sub && !secretOnArgv(argv, env)) throw new Error(']]);
+mutant('exit codes outside 1 to 255 become 0 again', 'shell-test.mjs', [['bin/shell.mjs', 'Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1', 'Number.isInteger(v) && v > 0 ? v : 0']]);
+mutant('the Node 22 check is removed from the bin', 'shell-test.mjs', [['bin/pagefeather.mjs', 'if (!(major >= 22)) {', 'if (false) {']]);
+mutant('the onboard block loses PS_DIRECT_HOST', 'shell-test.mjs', [['deploy/onboard/onboard.mjs', "'PS_DIRECT_HOST', ", '']]);
+mutant('the site block loses A_MAIN', 'shell-test.mjs', [['deploy/provision/effective.mjs', "'A_MAIN', ", '']]);
 
 // TM-NP1209-23: planetscale and external only
 mutant('onboard accepts azure and vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['planetscale', 'external'];", "['planetscale', 'external', 'azure', 'vultr'];"]]);
