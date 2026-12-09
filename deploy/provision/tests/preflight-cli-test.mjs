@@ -30,7 +30,8 @@ function run(extraEnv) {
 }
 {
   const r = run({});
-  ok('no bundle dir: exit 1, names A_BUNDLE_DIR, nothing written', r.code === 1 && /A_BUNDLE_DIR is not set/.test(r.err) && r.writes.length === 0);
+  // pagefeather#2004: a clone has a placeholder pin, so the fetch is refused BEFORE the account lookup: no Cloudflare call at all.
+  ok('no bundle dir: exit 1, names A_BUNDLE_DIR, no pinned bundle, and NO Cloudflare call', r.code === 1 && /no pinned release bundle/.test(r.err) && /Set A_BUNDLE_DIR/.test(r.err) && r.calls.length === 0);
 }
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
