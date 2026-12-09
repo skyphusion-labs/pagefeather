@@ -79,6 +79,78 @@ python3 -I tools/box/box.py release2 <run> creds2.env      # by hand, only once 
 - Creds keys: creds1 `CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID PSCALE_ORG PS_CREATE_TOKEN_ID PS_CREATE_TOKEN` (the onboarding token, `create_databases` only); creds2 `PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN`. The job maps them to the `PLANETSCALE_SERVICE_TOKEN*` names the docs use, the creds2 pair only inside the subshell that runs `site remove`.
 - Limits, stated: the box holds the power to delete its own database from the creds step (the automatic grant of the onboarding token), so the true claim is no access to any other database at any time, not no delete access before the remove step. Terraform providers, npm packages and the engine are fetched in prep, by the pagefeather scripts. Not run yet.
 
+## The np1209 npx job (`tools/box/jobs/np1209-npx/`, epic #2002, #2051)
+
+This job proves one claim: the PUBLISHED package `pagefeather@0.4.1` (npm, SLSA provenance) installs a WordPress site on a fresh stock Ubuntu LTS box that has NO clone of the repository. Every product step is `npx --yes pagefeather@0.4.1 <subcommand>`. The files are `prep.sh` (root, no creds), `untrusted.sh` (pfjob, no creds) and `job.sh` (root, creds, then creds2). They follow the run-3 job above: the same finalize shape, `findings.txt`, `STOP.txt?` and `out.tgz`.
+
+**Before create.** Replace two placeholders in `job.sh` with `sed`, then read the file back:
+
+```
+sed -i 's/__SITE__/np1209x/; s/__ZONE__/<the SaaS zone name>/' tools/box/jobs/np1209-npx/job.sh   # GNU sed; on macOS: sed -i '' ...
+grep -nE '^(SITE|ZONE)=' tools/box/jobs/np1209-npx/job.sh
+```
+
+- `__SITE__` is the site AND database name. It must start with `np1209` (the job refuses anything else, exit 9, before any call). The fixed name is `np1209x`: another sprint (psa1206) has live resources on the same Cloudflare account.
+- `__ZONE__` is the SaaS zone NAME (a lower-case DNS name). The job reads the zone by `WFP_SAAS_ZONE_ID` and refuses a name that does not match. The zone must be one made for this: no Worker route, no proxied DNS record, no custom hostname, Cloudflare for SaaS on.
+
+**Run.**
+
+```
+export BOX_OUTPUTS="out.tgz STOP.txt?" BOX_PUBLIC_KEYS="CLOUDFLARE_ACCOUNT_ID WFP_SAAS_ZONE_ID PSCALE_ORG" BOX_CREDS_FILE=<creds1 file>
+python3 -I tools/box/box.py create np1209x-run1 tools/box/jobs/np1209-npx/job.sh --creds-late --creds2 --prep tools/box/jobs/np1209-npx/prep.sh --untrusted tools/box/jobs/np1209-npx/untrusted.sh
+python3 -I tools/box/box.py release np1209x-run1 <creds1 file>     # after build-done
+python3 -I tools/box/box.py release2 np1209x-run1 <creds2 file>    # only when `status` shows wants-creds2
+python3 -I tools/box/box.py fetch np1209x-run1 <out dir>; python3 -I tools/box/box.py destroy np1209x-run1
+```
+
+`<creds1 file>` keys: `CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID WFP_SAAS_ZONE_ID PSCALE_ORG PS_CREATE_TOKEN_ID PS_CREATE_TOKEN`. The creds2 file keys are `PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN` (box.py fixes them).
+
+**Steps, in order; the first failure stops the job FAILED:**
+
+1. `prep.sh` installs ONLY Node 22 (NodeSource, as `start-here.md` names it) and the pscale `.deb` (v0.360.0, the sha256 is a constant of the file). No git, no terraform, no npm packages, no clone. A tool a step later finds missing is a finding in `findings.txt`, never a silent prep add.
+2. `untrusted.sh` (as pfjob, no creds): in an empty folder, `npx --yes pagefeather@0.4.1 --version` and `--help`. Any version but `0.4.1` is refused.
+3. `job.sh`: a NEW EMPTY folder (`/root/np1209-work`), asserted empty, with no checkout (no `.git`, no `deploy/provision/cli.mjs` outside the npx cache) under `/root /home/pfjob /opt /srv /tmp`. Then `resolve`: `npm view` must give version `0.4.1` and the pinned `dist.integrity`, and `npx --version` must print `0.4.1`. This runs BEFORE the creds are sourced, so npm and npx run with no credential in their environment.
+4. The ACCOUNT PRE-CHECK (reads only, with the run token). A WfP namespace already in the account, a fallback origin already set on the zone, or a `100::` DNS record already on the zone means the shared pieces are not ours (another sprint's). The job then STOPS with exit 19 and `STOP.txt`, and runs NO setup and NO `teardown --yes`. A read that fails is a STOP too: absence is not proven. Counts only are written.
+5. `pscale version`, `pscale org list`; `onboard planetscale --name np1209x --out onboard.env` (a Cloudflare-billed database; the file is checked as mode 600, and names this database and organization); the database is read back with `cloudflare_billed` true.
+6. `setup --zone-name <zone>` (exit 0; `WFP_SAAS_FALLBACK=fallback.<zone>` is set by the job); `site add np1209x --kind a --hyperdrive <id>` (exit 0, so its post-install check is green; the admin password goes to a root-only file, never to a step log).
+7. HTTP checks on `https://np1209x.<zone>/` with one User-Agent: home 200, `wp-login.php` 200, admin login 302, `/wp-admin/` 200 with Dashboard. The epoch seconds (UTC) of the add and of the checks go to `epochs.txt`.
+8. `/root/need-creds2` (the remove token arrives); `site remove np1209x --delete-data`; then the Hyperdrive config is deleted by id and must read 404; then, in a SUBSHELL that alone holds the remove token, the database is read, `pscale database delete np1209x --force` runs (the name is the constant `SITE`, checked against `onboard.env`), and `pscale database show` must read exit 2 with "does not exist" or "not found".
+9. `teardown --zone-name <zone> --yes`: exit 0 and the line `teardown done: every piece was deleted and read back gone.` Exit 3 is a FAIL.
+10. List read-backs with the run token: WfP namespaces, KV namespaces, Workers scripts, Hyperdrive configs, zone routes, `100::` DNS records, custom hostnames, R2 buckets; none of the run's names (or the shared pieces) may be left.
+
+**Findings the job records on purpose (`findings.txt`).** No package command deletes the PlanetScale database or the Hyperdrive config that `onboard` made (`site remove` leaves both: `deploy/provision/provision.mjs:301-336` has no such step), so the job deletes them itself. `setup` and `teardown` need `WFP_SAAS_FALLBACK` in the environment (`deploy/provision/setup.mjs:86,309-311`, `--zone-name` alone is not enough). `site remove` needs `WFP_KV_ID` and `WFP_NAMESPACE` (`deploy/provision/cli.mjs:557`) while `site add` derives them (`preflight.mjs:106-112`); the job reads the KV id from the `setup done. WFP_KV_ID=` line.
+
+**Redaction.** There is no clone on the box, so the run-3 `scan.py` and `redact.py` are not there. `job.sh` carries its own small `redact.py` (a heredoc): it masks every secret value (plain, URL-quoted, base64) in every staged file, scans with a planted-value control first, tars, extracts the tar and scans it again. A scan that cannot find its planted value ends the job with exit 20 and ships only `STOP.txt`.
+
+### Cloudflare API token permissions for this run (the lead mints it; derived from the code, not guessed)
+
+One token, scoped: each ACCOUNT permission to the one account, each ZONE permission to the one SaaS zone. Short expiry; delete it after `destroy`, with a read-back.
+
+| Permission group | What calls it (file:line, at the head this job was written on) |
+| --- | --- |
+| Account: Workers Scripts Edit | dispatch namespace create, read and delete, the Worker list, script upload and delete, tags and `/subdomain`, active version bindings: `deploy/provision/setup.mjs:155-159,323-345,429-430,477,586-603`; the site Worker in the namespace: `deploy/provision/ops.mjs:79-90,210,505-511`; the setup permission names it: `setup.mjs:141-143` |
+| Account: Workers KV Storage Edit | the site map namespace: `setup.mjs:129,434,482,591`; the site registry entry and the per-site object cache namespace: `deploy/provision/registry.mjs:13-44`, `ops.mjs:708-748` |
+| Account: Workers R2 Storage Edit | the media bucket create, drain and delete: `ops.mjs:13,514-531`; the read-back lists buckets |
+| Account: Hyperdrive Edit | create, read, list and delete the config: `deploy/onboard/hyperdrive.mjs:54,62,68,75`; read by `site add`: `deploy/provision/server-config.mjs:424`, `hyperdrive-gate.mjs:24` |
+| Account: Hyperdrive PlanetScale Setup | `createDatabaseSignature`: `deploy/onboard/onboard.mjs` (`resolvePlanetscale`) and `deploy/onboard/preflight.mjs:137`; Hyperdrive Edit does not cover it (`docs/guide/onboarding.md`, line 84) |
+| Account: Queues Edit | `site remove` lists and deletes the site's two email queues, and a failure there stops the remove: `ops.mjs:779-793`, `provision.mjs:313-314` |
+| Account: Vectorize Edit | `site remove` deletes the search index. Without this permission the step answers 10000 and the remove ends PARTIAL with exit 3 (`provision.mjs:317,327-330`, `cli.mjs:598-602`), which the job counts as a FAIL |
+| Zone: Zone Read | the zone read (id, name, account): `preflight.mjs:92`, `setup.mjs:146` |
+| Zone: DNS Edit | the site's routing record and the fallback record, list and delete: `ops.mjs:395-401,554-565`, `setup.mjs:150-151,446-447,562-563`, `preflight.mjs:143` |
+| Zone: Workers Routes Edit | the `*/*` route: `setup.mjs:149,459-460,548-549` |
+| Zone: SSL and Certificates Edit | Cloudflare for SaaS: the custom hostname list and the zone fallback origin: `setup.mjs:147-148,452-453,553-559` |
+| Zone: Zone WAF Edit | the two floor rulesets: `setup.mjs:152-154,367,570-578` |
+
+`GET /accounts/{id}/tokens/verify` needs no permission (`deploy/onboard/preflight.mjs:125`). The job's read-backs use only list endpoints of the groups above. The package does not call the Cloudflare account-token endpoints for a kind a site (`mintScopedR2Token`, `ops.mjs:31`, is not on the add path).
+
+**PlanetScale (the lead mints both on the laptop).**
+
+- creds1, `PS_CREATE_TOKEN_ID` and `PS_CREATE_TOKEN`: the organization access `create_databases` ONLY (`onboard.mjs` `resolvePlanetscale` runs `pscale database create --cloudflare-billing` and `pscale password create`; measured enough, `docs/guide/onboarding.md`, step 3). `pscale org list` works with any service token. Never `delete_databases`.
+- creds2, `PS_REMOVE_TOKEN_ID` and `PS_REMOVE_TOKEN`: DATABASE-LEVEL access on the one database `np1209x`: `read_database`, `read_branch` and `delete_database`. No organization `delete_databases` (it covers every database of the organization). Make it only when `status` shows `wants-creds2`, with `--ttl 3600` or less, and delete it after `destroy` with a read-back.
+- Limit, stated: `delete_database` as the database-level access name, and `pscale database delete --force` with that access, are written from the run-3 notes and `docs/guide/onboarding.md`; the delete itself is the thing this run measures.
+
+**Tests.** `tools/box/tests/np1209-test.py` (run by `box-test.py`, so by CI) runs the REAL `job.sh`, `prep.sh` and `untrusted.sh` text under bash on stub `npx`, `npm`, `pscale` and `curl`, with `/root` mapped to a temp dir and a local HTTP server for the site checks. It checks the step order, the pinned spec on every npx line, the empty folder and the no-checkout rule, the version and integrity pins, a failing step (exit 22, the later steps do not run, the results still ship), teardown exit 3 as a FAIL, the pre-check (each of the three signs, and an unreadable list) with no setup and no teardown, the `np1209` prefix, the creds key allowlist, the redaction (no planted secret in the shipped files), and that the remove token reaches only the delete subshell. A mutation phase (`MUT` in the file) breaks one guard per copy of `job.sh`; each must turn the suite red. Limit, stated: the stubs prove the shell logic and the order, not npm, npx, the Cloudflare API, PlanetScale or cloud-init. Not run yet.
+
 ## Limits
 
 - The creds file is in R2 from `release` until the box reads it. That is up to 1 hour if the box is slow to boot, and the box polls every 15 s for at most 60 min. Run `release` only after `create`.
