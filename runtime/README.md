@@ -63,7 +63,7 @@ Two uploads with the same name on two isolates would overwrite each other. The p
 
 ## Page cache
 
-`[cache] enabled = true` with `exports.Pages.cache` turns on Workers Cache for the `Pages` entrypoint only. The default entrypoint is the gateway (not cached): it sends a page request with no WordPress cookie to `Pages` without its Cookie header, so other cookies do not split the cache key (issue #63). `index.js` marks logged-out public pages cacheable at the edge for `PAGE_CACHE_TTL` seconds (default 120) with `Cache-Tag: wp-pages`; the browser gets `no-cache`. The mu-plugin `php/edge-cache.php` purges the tag when content changes, through `Pages.purge()`. Add `?nocache` to a URL to skip the cache. See `docs/research/approach-b.md` 8c.
+`[cache] enabled = true` with `exports.Pages.cache` turns on Workers Cache for the `Pages` entrypoint only. The default entrypoint is the gateway (not cached): it sends a page request with no WordPress cookie to `Pages` without its Cookie header, so other cookies do not split the cache key (issue #63). The engine (`index/page-cache.mjs`) marks logged-out public pages cacheable at the edge for `PAGE_CACHE_TTL` seconds (default 120) with `Cache-Tag: wp-pages`; the browser gets `no-cache`. The mu-plugin `php/edge-cache.php` purges the tag when content changes, through `Pages.purge()`. Add `?nocache` to a URL to skip the cache. See `docs/research/approach-b.md` 8c.
 
 **The render stamp, `x-pf-rendered` (#628).** `Pages` adds `x-pf-rendered: <epoch ms>` to every page it renders: the time PHP rendered it. A cached copy keeps the stamp of the run that rendered it. So two reads with the same stamp came from a cache, whatever `cf-cache-status` says. The outer status can hide an inner hit: a top-level `[cache]` with no `exports` blocks caches the gateway too, and its own copy then answers `EXPIRED` while `Pages` is served from cache (measured on pfa-sb1114l, 2026-11-15: 934 gateway runs, 21 `Pages` runs). `tests/load/page_stale.py` uses the stamp as its cache proof.
 
@@ -85,12 +85,30 @@ WooCommerce is in the build (`WOO_VERSION` in `build.sh`). `tests/woo.py` runs a
 
 | File | Job |
 | --- | --- |
-| `index.js` | Boots PHP, unzips WordPress into PHP's memory, runs D1 statements for PHP, routes requests. |
+| `index.js` | The engine entry (wrangler `main`). Boots PHP, routes requests, runs PHP's D1 statements, and holds the `PhpRuntime` and `Pages` classes, the exports and the module state. Each area below gets its state from `index.js` as a parameter. |
+| `index/*.mjs` | The engine areas, moved out of `index.js` (#1320). See the next table. |
 | `php/d1-pdo.php` | `D1_PDO`: the PDO the SQLite driver uses. Sends each statement to D1. |
 | `php/db.php` | `wp-content/db.php`: loads the SQLite driver and gives it `D1_PDO`. |
 | `php/wp-config.php` | Local config. |
 | `opcache.sh` | Boots the Worker locally with an empty OPcache, runs `e2e.sh`, saves the compiled files to `build/opcache.zip`. Run before a deploy. |
 | `build.sh` | Downloads pinned WordPress and `sqlite-database-integration`, assembles the tree, patches the plugin installer to use the D1 connection. |
+
+### The engine areas (`index/`)
+
+`index.js` creates each state object once and passes it to the area that uses it. An area module keeps no hidden state of its own. The map of the split, with the functions and the state each one takes, is `docs/engineering/engine-map.md`.
+
+| File | Job |
+| --- | --- |
+| `index/pure.mjs` | Helpers with no state: zip index and entry reads, base64, SQL parameter and row helpers, and small parsers. |
+| `index/email.mjs` | Outbound mail: the `EMAIL` send, the retry store, the mail queue and the mail tick. State: `mailState`. |
+| `index/page-cache.mjs` | Page cache headers, versioned page requests and the purge schedule. State: `purge`. |
+| `index/object-cache.mjs` | The WordPress object cache for PHP, in the isolate, with an optional KV tier (`OC_KV`). State: `oc`. |
+| `index/lazy-fs.mjs` | Unzips WordPress files into PHP's memory when PHP first reads them. State: `lfs`. |
+| `index/packs.mjs` | The boot pack, the remote OPcache packs and the site packs, fetched on demand under a per-request budget. State: `packs`. |
+| `index/db-bridge.mjs` | Runs PHP's SQL on the object's SQLite, the undo log of real transactions, the dump and import of a site, and the fault seams. State: `dbState`, `fault`. |
+| `index/cron.mjs` | The WordPress cron leg. State: `cron`. Boot, the PHP lock and the alarms stay in `index.js` and come in as callbacks. |
+
+A test that reads the engine source reads `index.js` and every `index/*.mjs` together, through `tests/engine-src.mjs` (or `.sh`, `.php`). Do not read `index.js` alone: CI (`tests/ci/engine-src-guard.sh`) fails a test that does.
 
 ## What D1 does differently, and what D1_PDO does about it
 
