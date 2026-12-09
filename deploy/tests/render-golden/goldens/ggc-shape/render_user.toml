@@ -4,7 +4,7 @@ main = "index.js"
 compatibility_date = "2026-07-01"
 compatibility_flags = ["nodejs_compat", "enable_request_signal"]
 rules = [{ type = "Data", globs = ["**/*.zip"], fallthrough = false }]
-send_email = [{ name = "EMAIL", allowed_sender_addresses = ["wordpress@ggc.sh"] }]
+send_email = [{ name = "EMAIL" }]
 [assets]
 directory = "build/public"
 [cache]
@@ -19,9 +19,9 @@ type = "worker"
 enabled = true
 [vars]
 PHP_ENV = '{"USE_ZEND_ALLOC":"0"}'
-SITE_ORIGIN = "https://ggc.sh"
+SITE_ORIGIN = "https://ggc.example.com"
 SITE_NAME = "ggc"
-MAIL_FROM = "wordpress@ggc.sh"
+
 HTTP_ALLOW_HOSTS = ".wordpress.org,.woocommerce.com,.gravatar.com"
 REQUEST_FRAMES = "on"
 DEMO_LOCK = "on"
