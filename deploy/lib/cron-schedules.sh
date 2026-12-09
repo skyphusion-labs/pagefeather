@@ -9,11 +9,14 @@
 # descriptor, never argv. CF_API_BASE (tests only) points it at a stub. Return 0 when it matches, 1 (with ERROR) otherwise,
 # including when the schedules cannot be read: never a silent ok.
 # Test: deploy/tests/cron-schedules-test.sh.
+# #2078: the read goes through cf_curl (bounded retry). Sourced once; a test that redefines cf_retry_sleep keeps it.
+# shellcheck source=cf-api.sh
+declare -F cf_curl >/dev/null || . "$(dirname "${BASH_SOURCE[0]}")/cf-api.sh"
 cron_schedules_readback() {
   local script=$1 want=$2 sched=${3:-* * * * *} base=${CF_API_BASE:-https://api.cloudflare.com/client/v4}
   local acct=${CLOUDFLARE_ACCOUNT_ID:-${ACCOUNT_ID:-}} body got
   [ -n "$acct" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo "ERROR (#1186): cron schedules readback needs CLOUDFLARE_API_TOKEN and the account id" >&2; return 1; }
-  body=$(curl -q -s -m 30 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$base/accounts/$acct/workers/scripts/$script/schedules" 2>/dev/null)
+  body=$(cf_curl -s -m 30 "$base/accounts/$acct/workers/scripts/$script/schedules" 2>/dev/null)
   got=$(printf '%s' "$body" | python3 -I -c 'import json,sys
 try:
     d = json.load(sys.stdin)

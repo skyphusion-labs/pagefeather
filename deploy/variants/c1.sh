@@ -31,6 +31,12 @@
 # START_TIMEOUT (default 900 s), BOOT_LOG_WAIT, STALL_S, BENCH, N; mail: MAIL_FROM, MAIL_FROM_NAME,
 # MAIL_ALLOWED_TO, MAIL_CHECK (deploy/README.md, Mail for c1).
 
+# #2078: every Cloudflare API call of this file goes through cf_curl (shell) or cf_retry.urlopen (the mail check's Python),
+# the bounded retry rule of deploy/lib. Sourced once; a test that redefines cf_retry_sleep keeps its version.
+C1_LIB=$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)
+# shellcheck source=../lib/cf-api.sh
+declare -F cf_curl >/dev/null || . "$C1_LIB/cf-api.sh"
+
 C1="$ROOT/research/c1-woo-container"
 INSTANCE_TYPE=${INSTANCE_TYPE:-standard-1}
 # PHP workers at 256 MB each. basic (1 GiB) dropped a connection with 4
@@ -66,15 +72,17 @@ c1_mail_check() {
     echo "mail: MAIL_CHECK=0: the sending domain of $MAIL_FROM is NOT checked" >&2
     return 0
   fi
-  C1_CF_API=${C1_CF_API:-https://api.cloudflare.com/client/v4} python3 - "$MAIL_FROM" <<'PY'
+  C1_CF_API=${C1_CF_API:-https://api.cloudflare.com/client/v4} CF_RETRY_LIB=$C1_LIB python3 - "$MAIL_FROM" <<'PY'
 import json, os, sys, urllib.request, urllib.parse
+sys.path.insert(0, os.environ["CF_RETRY_LIB"])
+import cf_retry
 addr = sys.argv[1]
 domain = addr.split("@", 1)[1].lower()
 api, token, acct = os.environ["C1_CF_API"], os.environ.get("CLOUDFLARE_API_TOKEN", ""), os.environ.get("ACCOUNT_ID", "")
 def get(path):
     req = urllib.request.Request(api + path, headers={"Authorization": "Bearer " + token})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with cf_retry.urlopen(req, timeout=30) as r:
             return r.status, json.load(r)
     except urllib.error.HTTPError as e:
         return e.code, {}
@@ -120,8 +128,8 @@ c1_config() {
   # URL), so it must be known before the deploy: ask the API for the account's
   # workers.dev subdomain.
   if [ -z "${PUBLIC_HOST:-}" ]; then
-    # The token goes to curl in a config on a pipe, not in the arguments (ps).
-    sub=$(curl -q -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
+    # cf_curl puts the token in a mode-600 config, not in the arguments (ps).
+    sub=$(cf_curl -sf "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
       | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["subdomain"])')
     PUBLIC_HOST="$NAME.$sub.workers.dev"
   fi
@@ -185,7 +193,7 @@ c1_up() {
 c1_rollout_state() {
   local api=$1 t code_a code_g code_r id
   t=$(mktemp -d)
-  code_a=$(curl -q -s -m 30 -o "$t/apps" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$api/applications?name=$NAME-store" || true)
+  code_a=$(cf_curl -s -m 30 -o "$t/apps" -w '%{http_code}' "$api/applications?name=$NAME-store" || true)
   id=$(python3 -c '
 import json, sys
 try:
@@ -201,8 +209,8 @@ print(apps[0].get("id", "") if len(apps) == 1 else "")' "$t/apps" "$NAME-store" 
   # version, and the health, come from the single GET.
   code_g=000; code_r=000
   if [ "$code_a" = 200 ] && [ -n "$id" ]; then
-    code_g=$(curl -q -s -m 30 -o "$t/app" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$api/applications/$id" || true)
-    code_r=$(curl -q -s -m 30 -o "$t/rollouts" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$api/applications/$id/rollouts?limit=10" || true)
+    code_g=$(cf_curl -s -m 30 -o "$t/app" -w '%{http_code}' "$api/applications/$id" || true)
+    code_r=$(cf_curl -s -m 30 -o "$t/rollouts" -w '%{http_code}' "$api/applications/$id/rollouts?limit=10" || true)
   fi
   python3 -c '
 import json, sys

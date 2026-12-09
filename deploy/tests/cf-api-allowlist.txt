@@ -15,6 +15,34 @@ deploy/wfp/lib.sh | "$1/_build" | the site's /_build, not the Cloudflare API
 deploy/wfp/lib.sh | "$1/_evict" | the site's /_evict, not the Cloudflare API
 
 # ---- shell files (seat strummer-rt1209): site calls and printed hints, each with its reason.
+deploy/deploy.sh | "$URL${PING_PATH}nocache=$RANDOM$i" | the site's ping path with the spike token, not the Cloudflare API
+deploy/import.sh | -o /dev/null -w '%{http_code}' "$URL/?nocache=import$RANDOM" | a GET of the imported site's home page, not the Cloudflare API
+deploy/import.sh | -o "$WORK/home.html" -w '%{http_code}' "$URL/?nocache=import$RANDOM" | a GET of the imported site's home page, not the Cloudflare API
+deploy/install.sh | "$dir/body" -w '%{http_code}' -X POST | the site's POST /_install with the spike token, not the Cloudflare API
+deploy/install.sh | "$url/_activate?plugin=woocommerce/woocommerce.php" | the site's POST /_activate with the spike token, not the Cloudflare API
+deploy/import/c1.sh | s3() { curl -q -sS | an R2 S3 call signed with the site's Litestream key (--aws-sigv4), not the Cloudflare API
+deploy/import/c1.sh | "$URL/_stats.php?what=seed" | the container's /_stats.php with the spike token, not the Cloudflare API
+deploy/product-site/redirect-com.sh | echo "  curl -sI https://pagefeather.com/ | a printed hint for the operator, not a call
+deploy/product-site/redirect-com.sh | echo "  curl -sI https://www.pagefeather.com/about/ | a printed hint for the operator, not a call
+deploy/variants/c1.sh | "$URL/?nocache=$RANDOM$RANDOM" | a GET of the site's home page, not the Cloudflare API
+deploy/variants/c1.sh | scode=$(curl -q -s -m 60 -o "$sb" | the site's POST /_store-stop with the spike token, not the Cloudflare API
+deploy/variants/c1.sh | "$URL$1" | python3 -c | a GET of a site path with the spike token, not the Cloudflare API
+deploy/variants/c1.sh | -m 15 -w '%{http_code}' "$URL/_boot.txt" | a GET of the site's /_boot.txt, not the Cloudflare API
+deploy/variants/c1.sh | "$URL/_fpm-ping" | a GET of the site's /_fpm-ping, not the Cloudflare API
+deploy/variants/c1.sh | grep -q '"still_running":true' | the site's POST /_store-stop with the spike token, not the Cloudflare API
+deploy/variants/c1.sh | boot0=$(curl -q -s -m 30 "$URL/_boot.txt" | a GET of the site's /_boot.txt, not the Cloudflare API
+deploy/variants/c1.sh | > /dev/null || true | the site's POST /_store-stop with the spike token, not the Cloudflare API
+deploy/variants/c1.sh | b=$(curl -q -s -m 120 "$URL/_boot.txt" | a GET of the site's /_boot.txt, not the Cloudflare API
+deploy/wfp/cross.sh | "https://$host/_probe/secret" | a GET of the probe site, not the Cloudflare API
+deploy/wfp/cross.sh | get() { curl -q -s -m 60 "$1"; } | a GET of a site URL, not the Cloudflare API
+deploy/wfp/measure-activation.sh | "$ORIGIN/_build" | the site's /_build with the spike token, not the Cloudflare API
+deploy/wfp/measure-activation.sh | "$ORIGIN/_evict" | the site's /_evict with the spike token, not the Cloudflare API
+deploy/wfp/site | "$ORIGIN/?nocache=$RANDOM" | a GET of the site's home page, not the Cloudflare API
+deploy/wfp/state-bucket.sh | "$S3/$B/" | the ANONYMOUS read of the bucket's S3 endpoint; it must be refused, and no Cloudflare API token is sent
+deploy/zone/apply.sh | echo "  curl -sI https://$HOSTNAME/ | a printed hint for the operator, not a call
+deploy/zone/apply.sh | echo "  curl -sL https://$HOSTNAME/ | a printed hint for the operator, not a call
+deploy/zone/apply.sh | echo "  curl -sI https://<tenant-host>/ | a printed hint for the operator, not a call
+deploy/zone/apply.sh | echo "  curl -sL https://<tenant-host>/ | a printed hint for the operator, not a call
 
 # ---- end shell files.
 

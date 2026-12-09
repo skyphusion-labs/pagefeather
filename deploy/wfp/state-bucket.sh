@@ -17,11 +17,14 @@ API=${CF_API:-https://api.cloudflare.com/client/v4}
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 S3=${S3_ENDPOINT:-https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com}
 cmd=${1:-check}
-# The token goes to curl on stdin (-K -), never on its command line: ps shows every argument (ernst B1). printf is a builtin.
+# The call goes through cf_curl (#2078): the token in a mode-600 -K config, never on the command line (ernst B1), and the
+# bounded retry rule. Every method here is GET, PUT or DELETE, so each is retried by the rule (none is a POST or PATCH).
+# shellcheck source=../lib/cf-api.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/cf-api.sh"
 call() { # call <method> <path-after-bucket> [json body]: prints body, then the HTTP status on the last line
   local m=$1 p=$2 d=${3:-}
-  if [ -n "$d" ]; then printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" | curl -q -sS --max-time 60 -K - -X "$m" -H 'content-type: application/json' -d "$d" -w '\n%{http_code}' "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$B$p"
-  else printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" | curl -q -sS --max-time 60 -K - -X "$m" -w '\n%{http_code}' "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$B$p"; fi
+  if [ -n "$d" ]; then cf_curl -sS --max-time 60 -X "$m" -H 'content-type: application/json' -d "$d" -w '\n%{http_code}' "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$B$p"
+  else cf_curl -sS --max-time 60 -X "$m" -w '\n%{http_code}' "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$B$p"; fi
 }
 red=0; cnm=0
 line() { echo "$1"; }

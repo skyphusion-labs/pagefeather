@@ -20,6 +20,11 @@
 # reach curl through -K and a process substitution, as before, never as -H on the command line.
 # Returns 0 when installed, 1 when not.
 
+# #2078: the deployment read goes through cf_curl (the bounded retry rule). The calls to the SITE below stay raw curl.
+# Sourced once; a test that redefines cf_retry_sleep keeps its version.
+# shellcheck source=lib/cf-api.sh
+declare -F cf_curl >/dev/null || . "$(dirname "${BASH_SOURCE[0]}")/lib/cf-api.sh"
+
 # The latest deployment that is serving traffic. The API lists that deployment first
 # (List Worker Deployments, read 2026-11-16). Writes $1/note, or leaves it empty.
 # Names and ids only. A miss prints a status code and no body.
@@ -47,8 +52,7 @@ install_deployment_note() {
     *) return 0 ;;
   esac
   : > "$work/cf.json"
-  code=$(curl -q -s --proto "=$proto" --connect-timeout 10 -m 20 -o "$work/cf.json" -w '%{http_code}' \
-    -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") \
+  code=$(CF_CURL_TOKEN=$token cf_curl -s --proto "=$proto" --connect-timeout 10 -m 20 -o "$work/cf.json" -w '%{http_code}' \
     "$api/accounts/$acct/workers/scripts/$name/deployments") || code=000
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   if [ "$code" != 200 ]; then

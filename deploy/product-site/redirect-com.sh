@@ -20,9 +20,12 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ZONE_NAME=${ZONE_NAME:-pagefeather.com}
 WWW_NAME="www.${ZONE_NAME}"
 
+# The call goes through cf_curl (#2078): the token in a mode-600 -K config, never in argv, and the bounded retry rule.
+# shellcheck source=../lib/cf-api.sh
+. "$SCRIPT_DIR/../lib/cf-api.sh"
 cf() {
   local m=$1 p=$2; shift 2
-  curl -q -s -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  cf_curl -s -m 60 -X "$m" \
     -H 'content-type: application/json' -w '\n%{http_code}' "$API$p" "$@"
 }
 cf_ok() {

@@ -153,6 +153,7 @@ hd_limit_check() {
   fi
   echo "  Hyperdrive configs: $n of $HYPERDRIVE_CONFIG_LIMIT used; this site takes one"
 }
+# #2078: the POST is NOT marked --cf-idempotent: a retry after a lost success would make a second config (or answer a name clash), so a 5xx stays the caller's failure.
 # hd_create <site>: make the site's config, query caching off, then read it back. Prints the id.
 # The body (with the password) goes to curl on stdin; the token in its mode-600 config. Neither is in argv.
 hd_create() {

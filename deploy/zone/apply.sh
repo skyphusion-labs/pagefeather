@@ -58,14 +58,17 @@ if ! [[ "$EDGE_TTL" =~ ^[1-9][0-9]*$ ]] || [ "$EDGE_TTL" -gt 31536000 ]; then
 fi
 
 # One Cloudflare API call. Prints the body, then a final line with the HTTP code.
-# The token goes to curl in a -K config on a pipe, never in argv.
-cf() { # cf <METHOD> <PATH> [curl args...]
+# The call goes through cf_curl (#2078): the token in a mode-600 -K config, never in argv, and the bounded retry rule.
+# shellcheck source=../lib/cf-api.sh
+. "$SCRIPT_DIR/../lib/cf-api.sh"
+cf() { # cf [--cf-idempotent] <METHOD> <PATH> [curl args...]
+  local idem=""; if [ "${1:-}" = --cf-idempotent ]; then idem=$1; shift; fi
   local m=$1 p=$2; shift 2
-  curl -q -s -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  cf_curl $idem -s -m 60 -X "$m" \
     -H 'content-type: application/json' -w '\n%{http_code}' "$API$p" "$@"
 }
 # Run cf, split the trailing code, fail on a non-2xx with the body shown.
-cf_ok() { # cf_ok <label> <METHOD> <PATH> [curl args...]
+cf_ok() { # cf_ok <label> [--cf-idempotent] <METHOD> <PATH> [curl args...]
   local label=$1; shift
   local out code body
   out=$(cf "$@") || { echo "  $label: curl failed" >&2; exit 1; }
@@ -144,7 +147,7 @@ echo "  ok (2 rules: cache anon HTML edge_ttl=$EDGE_TTL browser_ttl=0; then bypa
 # account-level Web Analytics site_info row; delete that in the dashboard or API
 # if one still exists for the zone.
 echo "== Web Analytics (RUM): off"
-cf_ok "rum off" PATCH "/zones/$ZONE_ID/settings/rum" --data '{"value":"off"}' >/dev/null
+cf_ok "rum off" --cf-idempotent PATCH "/zones/$ZONE_ID/settings/rum" --data '{"value":"off"}' >/dev/null
 echo "  ok (zone setting rum=off)"
 
 echo

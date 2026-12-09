@@ -9,12 +9,15 @@
 #
 # Needs CLOUDFLARE_API_TOKEN and ACCOUNT_ID (or CLOUDFLARE_ACCOUNT_ID). PURGE_BUDGET_API overrides the API base (tests).
 PURGE_BUDGET_SCRIPT=pf-purge-budget
+# #2078: the presence read goes through cf_curl (bounded retry). Sourced once; a test that redefines cf_retry_sleep keeps it.
+# shellcheck source=../lib/cf-api.sh
+declare -F cf_curl >/dev/null || . "$(dirname "${BASH_SOURCE[0]}")/../lib/cf-api.sh"
 
 # purge_budget_present: prints yes, no or unknown. The token goes to curl only through -K.
 purge_budget_present() {
   local acct=${ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-}} base=${PURGE_BUDGET_API:-https://api.cloudflare.com/client/v4} code
   if [ -z "$acct" ] || [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then echo unknown; return 0; fi
-  code=$(curl -q -s -o /dev/null -m 30 -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  code=$(cf_curl -s -o /dev/null -m 30 -w '%{http_code}' \
     "$base/accounts/$acct/workers/scripts/$PURGE_BUDGET_SCRIPT/settings") || code=000
   case "$code" in 200) echo yes ;; 404) echo no ;; *) echo unknown ;; esac
 }

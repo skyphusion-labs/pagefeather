@@ -1034,6 +1034,7 @@ ensure_search_index() { # ensure_search_index <site>
   local n c st; n=$(search_index "$1")
   st=$(search_index_state "$1")
   case "$st" in present) echo "  search index $n exists"; return 0 ;; gone) ;; *) echo "search index $n: $st; stopping" >&2; return 1 ;; esac
+  # #2078: not marked --cf-idempotent: a retry after a lost success answers "exists" (4xx), which this create does not accept.
   c=$(api_code POST "/vectorize/v2/indexes" -H 'content-type: application/json' --data "{\"name\":\"$n\",\"config\":{\"preset\":\"$SEARCH_EMBED_PRESET\"}}")
   case "$c" in 200|201) ;; *) echo "search index $n: create answered $c; stopping" >&2; return 1 ;; esac
   st=$(search_index_state "$1")
