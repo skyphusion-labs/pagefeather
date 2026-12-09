@@ -200,7 +200,8 @@ remove_and_read() (  # the body is a SUBSHELL ( ), so the creds2 token and its P
   out=$(pscale database show "$SITE" --org "$PSCALE_ORG" 2>&1) || rc=$?
   echo "pscale database show: exit $rc"; echo "$out"
   [ "$rc" != 0 ] || { echo "CHECK: pscale database show still shows the database"; exit 1; }
-  grep -qiE 'not.?found' <<< "$out" || { echo "CHECK: pscale database show failed, but not with not found"; exit 1; }
+  # pscale 0.360.0 says "database <name> does not exist in organization <org>" with exit 2 (measured run 3 attempt 5); older text said not found
+  [ "$rc" = 2 ] && grep -qiE 'not.?found|does not exist' <<< "$out" || { echo "CHECK: pscale database show failed, but not as gone (exit 2 with not found or does not exist)"; exit 1; }
 )
 step site-remove remove_and_read
 rm -f "$RT/creds2.env"
