@@ -51,7 +51,7 @@ echo "limit: the packages, the engine and the Terraform providers are installed 
 # memwatch (#2034): attempt 4 lost the dev server in the approach A file trace with no evidence of why. This ROOT watcher (started here, before any
 # untrusted code) samples memory every 5 s for the whole box life: MemAvailable, the peak RSS (VmHWM) per process name, and any OOM-killer line in dmesg.
 # It writes to the box.log stdout it inherits (shared offset, so its lines interleave safely), so the evidence ships even when the build fails and
-# out.tgz is never made; job.sh copies /root/diag into out.tgz. Numbers and process names only: box.log ships unscanned.
+# out.tgz is never made; job.sh copies /root/diag into out.tgz. Numbers, process names, and the kernel OOM lines (pid, uid, cgroup, sizes) only: box.log ships unscanned.
 mkdir -p /root/diag
 cat > /root/memwatch.sh <<'MW'
 #!/bin/bash
