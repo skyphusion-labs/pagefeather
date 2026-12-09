@@ -33,5 +33,5 @@ All three pass the same cases, [deploy/lib/cf-retry-vectors.json](../../deploy/l
 - A call can take up to 14 s more before it fails (three waits). Four 429 answers can add up to 180 s.
 - A POST or a PATCH that is not marked idempotent is not retried on a 5xx or a timeout. The PR for #2078 lists each one and why.
 - Calls made through Wrangler are outside this rule. Wrangler retries on its own, and `wrangler_deploy` retries 3 times.
-- The audit checks `deploy/` only. Calls with the token in `tests/`, `tools/box/` and `runtime/` are not checked. The follow-up is named on the epic (#2080).
-- Inside a Worker (the one-click site manager), the Node helper uses the same 4 tries and has no environment to lower them. The follow-up is named on the epic (#2080).
+- The audit checks `deploy/` only. Calls with the token in `tests/`, `tools/box/` and `runtime/` are not checked. The follow-up is #2082.
+- Inside a Worker (the one-click site manager), the Node helper uses the same 4 tries and has no environment to lower them. The follow-up is #2082.
