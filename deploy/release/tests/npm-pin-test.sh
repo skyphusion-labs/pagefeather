@@ -39,6 +39,12 @@ run() { bash "$pin" --dir "$work/assets" --tag "$TAG" --out "$work/pin.json" "$@
 fresh; run --attest "$REPO" "$SHA"; expect "a good attested set pins" 0 $?
 want=$(h "$work/assets/a.SHA256SUMS")
 grep -q "\"sha256\": \"$want\"" "$work/pin.json" && grep -q "\"tag\": \"$TAG\"" "$work/pin.json"; expect "the pin holds the tag and the sha256 of a.SHA256SUMS" 0 $?
+# The pin this script writes is the pin deploy/provision/bundle-fetch.mjs (#2018) reads: the real loadPin accepts it for this version,
+# refuses it for another, and refuses the placeholder that is in the repository.
+loadpin() { node --input-type=module -e 'const { loadPin } = await import(process.argv[1]); try { const p = await loadPin(process.argv[2], process.argv[3]); console.log(JSON.stringify(p)); } catch (e) { console.log("REFUSED " + e.message); process.exit(3); }' "$PWD/deploy/provision/bundle-fetch.mjs" "$1" "$2"; }
+loadpin "$work/pin.json" "${TAG#v}" | grep -q "\"tag\":\"$TAG\",\"sha256\":\"$want\""; expect "bundle-fetch loadPin accepts the written pin for its version" 0 $?
+loadpin "$work/pin.json" "9.9.8" > "$work/lp" 2>&1; expect "bundle-fetch loadPin refuses the written pin for another version" 3 $?
+loadpin deploy/provision/bundle-pin.json "${TAG#v}" > "$work/lp" 2>&1; expect "bundle-fetch loadPin refuses the placeholder pin of the repository" 3 $?
 grep -q -- "--deny-self-hosted-runners" "$STUB_LOG"; expect "the verify denies self-hosted runners" 0 $?
 grep -q -- "--signer-workflow $STUB_ATT_WF" "$STUB_LOG" && grep -q -- "--source-ref refs/tags/$TAG" "$STUB_LOG" && grep -q -- "--source-digest $SHA" "$STUB_LOG"; expect "the verify names the signer workflow, the tag ref and the tag commit" 0 $?
 
