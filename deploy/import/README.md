@@ -4,6 +4,8 @@
 
 This version supports the variants `b-dosql` (the database is the SQLite of the PHP Durable Object), `c1` (the database, uploads, theme and plugins; see "Variant c1") and `a`, with `a2` (the database, uploads, theme and plugins; see "Variant a and a2"). The design for the other variants is in [issue #31](https://github.com/skyphusion-labs/pagefeather/issues/31). Prior art: [docs/engineering/prior-art.md](../../docs/engineering/prior-art.md), "Moving existing sites".
 
+The live proof that import works on every path is the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run yet.
+
 ## Use
 
 1. On the source server, make a dump with `--hex-blob`:

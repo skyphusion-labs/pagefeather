@@ -109,6 +109,8 @@ The shared stack makes a zone-level WAF only when you name a SaaS home zone: `WF
 
 `up.sh` reads the SaaS zone's plan before it writes anything (`GET /zones/<id>`, `plan.legacy_id`, the same read as the check above) and passes the tier to `terraform/shared` (`saas_zone_plan`, `free` or `pro`). It prints the tier and one line for every rule that tier skips, changes or adds. A Pro zone gets the rules it always had.
 
+The live proof of these rules on a Pro zone, and of the moves between plans, is the runbook [docs/runbooks/wfp-pro-waf-proof.md](../../docs/runbooks/wfp-pro-waf-proof.md). It has not been run yet.
+
 A Free zone answers HTTP **400**, not 403, to what it is not entitled to. Measured 2026-12-08 on a Free zone, on main `8282944`, the shared apply with all three rulesets:
 
 - the managed ruleset: HTTP 400, `'efb7b8c949ac4650a09736fc376e9aee' is not allowed for id because not entitled to execute this managed ruleset`
@@ -264,6 +266,8 @@ DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>         
 `site import` runs `deploy/import.sh` against one site that `site add` made. **It replaces the site's whole database.** Everything the import needs comes from the site's own workspace: its origin (`site_host`), its `SPIKE_TOKEN` and its media bucket. Nothing is read from `deploy/terraform`. With `CONTENT`, the uploads go into `wp-wfp-<name>-media` with a temporary R2 credential that can read and write objects in that bucket only (see "The bucket keys" below). `DRY_RUN=1` and `SKIP_MEDIA=1` make no credential.
 
 The theme and the active plugins must be in the build (the import checks the local `runtime/build`), so build with the `IMPORT_*` line the import prints before `site add`, or `site update` afterwards. The import's rules, refusals and steps are in [`deploy/import/README.md`](../import/README.md).
+
+The live proof of this path is in the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run yet.
 
 Tests (offline): `site-cmd-test.sh` refuses `site import` with no source, for a site that does not exist and for a bad name, with no write to the account. `tf-test.sh` checks the key's graph. The caller-key path of `import.sh` (MEDIA_BUCKET, R2_ENDPOINT, R2_KEY_ID and R2_SECRET) has no offline test; it runs end to end only against a live site.
 
