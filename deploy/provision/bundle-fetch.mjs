@@ -18,7 +18,7 @@
 // No environment variable changes the pin, the tag or the repository URL.
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { readFile, open, mkdir, lstat, rename, rm, unlink } from 'node:fs/promises';
+import { readFile, open, mkdir, lstat, stat, rename, rm, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +28,8 @@ import { assertPackIndex, assertPackPath } from './remote-packs.mjs';
 
 export const RELEASE_BASE = 'https://github.com/skyphusion-labs/pagefeather/releases/download/';
 export const LIMITS = Object.freeze({
-  metaBytes: 1048576,          // a.SHA256SUMS, a.manifest.json, a.remote-packs-index.json: 1 MiB each
+  metaBytes: 1048576,          // a.SHA256SUMS and a.manifest.json: 1 MiB each
+  indexBytes: 8 * 1048576,     // a.remote-packs-index.json (the v0.3.0 one is 1068109 bytes, over 1 MiB)
   fileBytes: 64 * 1048576,     // one module or pack (the largest module of v0.3.0 is 13 MB)
   totalBytes: 160 * 1048576,   // the whole run
   fileMs: 120000,              // one download, headers to last byte
@@ -145,6 +146,12 @@ async function openCache(env, tag) {
   const x = env.XDG_CACHE_HOME;
   const base = x && isAbsolute(x) ? x : join(homedir(), '.cache');
   await mkdir(base, { recursive: true });
+  // The base itself may be a link (dotfile setups), so it is read through; but it must be ours and closed to others, or a
+  // stranger could swap the pagefeather folder under it.
+  const bst = await stat(base);
+  if (!bst.isDirectory()) throw refuse(`${base} is not a folder`);
+  if (uid !== undefined && bst.uid !== uid) throw refuse(`the cache base ${base} is not owned by this user`);
+  if (process.platform !== 'win32' && (bst.mode & 0o022)) throw refuse(`the cache base ${base} is writable by group or other (mode ${(bst.mode & 0o777).toString(8)}); chmod go-w it or set XDG_CACHE_HOME`);
   const parent = join(base, 'pagefeather'), dir = join(parent, tag);
   for (const p of [parent, dir]) {
     try { await mkdir(p, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') throw refuse(`the cache folder ${p} could not be made (${e.code || e.message})`); }
@@ -244,7 +251,7 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
     }
     let indexBuf = null;
     if (sums.has(INDEX)) {
-      indexBuf = await take(INDEX, limits.metaBytes, line(INDEX));
+      indexBuf = await take(INDEX, limits.indexBytes, line(INDEX));
       let index;
       try { index = JSON.parse(indexBuf.toString('utf8')); } catch { throw refuse('a.remote-packs-index.json is not JSON'); }
       assertPackIndex(index);

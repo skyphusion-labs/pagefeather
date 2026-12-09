@@ -628,6 +628,9 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   }
   // pagefeather#2004: a kind a site with no A_BUNDLE_DIR updates from the verified release bundle. The kind is known only from the
   // registry entry just read, so this is the earliest point if main() did not fetch it first; it is before every write.
+  if (kind === 'wp' && !env.BDOSQL_BUNDLE_DIR) {
+    throw new Error('site update: BDOSQL_BUNDLE_DIR is not set (the folder of the built b-dosql bundle; only approach A sites are fetched). Nothing was uploaded.');
+  }
   if (kind === 'a') {
     if (env.A_BUNDLE_DIR) err(LOCAL_BUNDLE_NOTICE);
     else if (!fetched) fetched = await fetchReleaseBundle({ env, log: err, ...bundleOpts });

@@ -20,7 +20,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'bundle-fetch-test-'));
 let seq = 0;
 
 // ---- a fake release: the a.* assets of one build, as build-bundle.sh names them ----
-async function makeRelease({ js = 'export default { fetch() { return new Response("a"); } }\n', extraSums = [], sumsText } = {}) {
+async function makeRelease({ pad = 0, js = 'export default { fetch() { return new Response("a"); } }\n', extraSums = [], sumsText } = {}) {
   const modules = [
     { name: 'index-a-lean.js', bytes: Buffer.from(js) },
     { name: 'c0ffee-php_8_3.wasm', bytes: Buffer.alloc(3000, 7) },
@@ -32,7 +32,7 @@ async function makeRelease({ js = 'export default { fetch() { return new Respons
     { asset: 'oc-1.zip', path: '/_pf/BID/oc-1.zip', size: oc.length, sha256: sha(oc), hash: await assetContentHash(oc, 'oc-1.zip'), kind: 'opcache', bytes: oc },
     { asset: 'st-1.zip', path: '/_pf/BID/st-1.zip', size: st.length, sha256: sha(st), hash: await assetContentHash(st, 'st-1.zip'), kind: 'site', bytes: st },
   ];
-  const index = Buffer.from(JSON.stringify({ schema: 1, buildId: 'BID', opcache: { id: 'BID' }, site: { id: 'BID' }, files: pf.map(({ bytes, ...f }) => f) }) + '\n');
+  const index = Buffer.from(JSON.stringify({ schema: 1, buildId: 'BID', opcache: { id: 'BID' }, site: { id: 'BID' }, files: pf.map(({ bytes, ...f }) => f), ...(pad ? { pad: 'x'.repeat(pad) } : {}) }) + '\n');
   const manifest = await buildManifest(modules, { version: '9.9.9', gitSha: 'g', buildId: 'BID', wrangler: '4', wordpress: '7', woocommerce: '11', compatibilityDate: '2026-07-01', mainModule: 'index-a-lean.js' });
   manifest.assetsIndexSha256 = sha(index);
   const files = new Map();
@@ -288,6 +288,35 @@ for (const [label, to] of [
   ok('a cache entry that is a symbolic link is refused (O_NOFOLLOW)', /could not be opened \(a symbolic link\)/.test((await rej(() => run(w3, f3))) || ''));
 }
 
+// ===== 9b. the cache BASE: owned by this user, closed to others (N1) =====
+{
+  const files = await makeRelease();
+  const w = makeWorld(files), f = fakeFetch(files);
+  chmodSync(w.xdg, 0o777);
+  const msg = await rej(() => run(w, f));
+  ok('cache base writable by others: refused, nothing requested, no folder made', msg !== null && /cache base .* writable by group or other/.test(msg) && f.calls.length === 0 && !existsSync(join(w.xdg, 'pagefeather')));
+  const f2 = fakeFetch(files);
+  const w2 = makeWorld(files);
+  const msg2 = await rej(() => run(w2, f2, { env: { XDG_CACHE_HOME: '/usr' } }));
+  ok('cache base owned by someone else: refused, nothing requested', msg2 !== null && /cache base \/usr is not owned by this user/.test(msg2) && f2.calls.length === 0);
+}
+
+// ===== 10b. an index over 1 MiB (the real v0.3.0 one is 1068109 bytes) (F1) =====
+{
+  const files = await makeRelease({ pad: 1200000 });
+  ok('the fixture index is over 1 MiB', files.get('a.remote-packs-index.json').length > 1048576);
+  const w = makeWorld(files), f = fakeFetch(files);
+  const got = await rej(() => run(w, f));
+  ok('an index over 1 MiB is fetched and verified (its own 8 MiB cap)', got === null);
+  const big = await makeRelease({ pad: 9 * 1048576 });
+  const m = await rej(() => run(makeWorld(big), fakeFetch(big)));
+  ok('an index over 8 MiB is refused', m !== null && /larger than the 8388608 bytes allowed/.test(m));
+  const sumsBig = await makeRelease();
+  const w3 = makeWorld(sumsBig);
+  const sm = await rej(() => run(w3, fakeFetch(sumsBig, { serve: { 'a.SHA256SUMS': Buffer.alloc(1048577, 97) } })));
+  ok('the sums file keeps its 1 MiB cap', sm !== null && /a\.SHA256SUMS: larger than the 1048576 bytes allowed/.test(sm));
+}
+
 // ===== 10. timeout and total cap =====
 {
   const files = await makeRelease();
@@ -334,12 +363,12 @@ for (const [label, to] of [
     { type: 'secret_text', name: 'WP_SALT' },
   ];
   const okJ = (result) => ({ ok: true, status: 200, text: async () => JSON.stringify({ success: true, result }) });
-  const account = () => {
+  const account = (kind = 'a') => {
     const calls = []; let body = null;
     const fetchImpl = async (url, init) => {
       const p = url.split('/client/v4')[1]; const m = init.method;
       calls.push(`${m} ${p}`);
-      if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p) && m === 'GET') return { ok: true, status: 200, text: async () => JSON.stringify({ script: 'site-acme', kind: 'a' }) };
+      if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p) && m === 'GET') return { ok: true, status: 200, text: async () => JSON.stringify({ script: 'site-acme', kind }) };
       if (/scripts\/site-acme\/bindings$/.test(p)) return okJ(LIVE);
       if (/scripts\/site-acme$/.test(p) && m === 'GET') return okJ({ script: { id: 'site-acme', compatibility_date: '2026-07-01', compatibility_flags: ['nodejs_compat'] } });
       if (/scripts\/site-acme$/.test(p) && m === 'PUT') { body = init.body; return okJ({ id: 'site-acme' }); }
@@ -351,6 +380,9 @@ for (const [label, to] of [
   const args = parseArgs(['update', 'acme', '--placement', 'azure:westus2']);
   const files = await makeRelease();
   const bad = Buffer.from(files.get('a.index-a-lean.js')); bad[3] ^= 1;
+  const WP = account('wp'); const wwp = makeWorld(files); const fwp = fakeFetch(files);
+  const wmsg = await rej(() => updateCommand(WP.ctx, parseArgs(['update', 'acme']), { ...ENV, ...wwp.env }, { out: () => {}, err: () => {}, bundleOpts: { fetchImpl: fwp.impl, root: wwp.root, pinPath: wwp.pinPath } }));
+  ok('update kind wp with no BDOSQL_BUNDLE_DIR: refused naming it, NOTHING fetched, only the registry read made', wmsg !== null && /BDOSQL_BUNDLE_DIR is not set/.test(wmsg) && fwp.calls.length === 0 && WP.calls.length === 1);
   const A = account(); const w = makeWorld(files);
   const msg = await rej(() => updateCommand(A.ctx, args, { ...ENV, ...w.env }, { out: () => {}, err: () => {}, bundleOpts: { fetchImpl: fakeFetch(files, { serve: { 'a.index-a-lean.js': bad } }).impl, root: w.root, pinPath: w.pinPath } }));
   ok('update kind a: a flipped byte is refused with NO write (the one call is the registry read that tells the kind)', msg !== null && /does not match its checksum/.test(msg) && A.calls.length === 1 && A.calls[0].startsWith('GET '));
