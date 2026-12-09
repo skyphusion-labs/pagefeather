@@ -85,7 +85,7 @@ WooCommerce is in the build (`WOO_VERSION` in `build.sh`). `tests/woo.py` runs a
 
 | File | Job |
 | --- | --- |
-| `index.js` | The engine entry (wrangler `main`). Boots PHP, routes requests, and holds the `PhpRuntime` and `Pages` classes, the exports and the module state. Each area below gets its state from `index.js` as a parameter. |
+| `index.js` | The engine entry (wrangler `main`). Boots PHP, routes requests, runs PHP's D1 statements, and holds the `PhpRuntime` and `Pages` classes, the exports and the module state. Each area below gets its state from `index.js` as a parameter. |
 | `index/*.mjs` | The engine areas, moved out of `index.js` (#1320). See the next table. |
 | `php/d1-pdo.php` | `D1_PDO`: the PDO the SQLite driver uses. Sends each statement to D1. |
 | `php/db.php` | `wp-content/db.php`: loads the SQLite driver and gives it `D1_PDO`. |
@@ -105,7 +105,7 @@ WooCommerce is in the build (`WOO_VERSION` in `build.sh`). `tests/woo.py` runs a
 | `index/object-cache.mjs` | The WordPress object cache for PHP, in the isolate, with an optional KV tier (`OC_KV`). State: `oc`. |
 | `index/lazy-fs.mjs` | Unzips WordPress files into PHP's memory when PHP first reads them. State: `lfs`. |
 | `index/packs.mjs` | The boot pack, the remote OPcache packs and the site packs, fetched on demand under a per-request budget. State: `packs`. |
-| `index/db-bridge.mjs` | Runs PHP's SQL on D1 or the object's SQLite, the undo log, dump and import. State: `dbState`, `fault`. |
+| `index/db-bridge.mjs` | Runs PHP's SQL on the object's SQLite, the undo log of real transactions, the dump and import of a site, and the fault seams. State: `dbState`, `fault`. |
 | `index/cron.mjs` | The WordPress cron leg. State: `cron`. Boot, the PHP lock and the alarms stay in `index.js` and come in as callbacks. |
 
 A test that reads the engine source reads `index.js` and every `index/*.mjs` together, through `tests/engine-src.mjs` (or `.sh`, `.php`). Do not read `index.js` alone: CI (`tests/ci/engine-src-guard.sh`) fails a test that does.
