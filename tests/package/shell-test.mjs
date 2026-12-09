@@ -209,6 +209,18 @@ const go = async (argv, env = {}, subcommands) => {
   ok('the password inside a URL with userinfo, on the command line, is refused', urlArg.code === 1 && /secret value/.test(urlArg.err));
 }
 
+// N1: a bad percent escape in a URL value must not crash the bin; the raw and the decoded forms are scrubbed
+{
+  const badEnv = { DATABASE_URL: 'mysql://u:p%zzDummy1@h/db' };
+  const v = await go(['--version'], badEnv).catch((x) => ({ code: -1, out: '', err: String(x) }));
+  ok('a DATABASE_URL with a bad percent escape does not break --version', v.code === 0 && /^\d+\.\d+\.\d+/.test(v.out), `${v.code} ${v.err}`);
+  const boom = { x: { about: 'x', usage: async () => '', run: async () => { throw new Error('origin said p%zzDummy1 and also pDummy1'); } } };
+  const e = await go(['x'], { DATABASE_URL: 'mysql://u:p%zzDummy1@h/db' }, boom).catch((x) => ({ code: -1, err: String(x) }));
+  ok('the raw form of the undecodable password is scrubbed', e.code === 1 && !e.err.includes('p%zzDummy1'), e.err);
+  const e2 = await go(['x'], { DATABASE_URL: 'mysql://u:p%41Dummy1@h/db' }, { x: { about: 'x', usage: async () => '', run: async () => { throw new Error('saw pADummy1 and p%41Dummy1'); } } }).catch((x) => ({ code: -1, err: String(x) }));
+  ok('a decodable password is scrubbed in both forms', !e2.err.includes('pADummy1') && !e2.err.includes('p%41Dummy1'), e2.err);
+}
+
 // S4: the effective block names what moves a write
 {
   const eff = await imp('deploy/provision/effective.mjs');

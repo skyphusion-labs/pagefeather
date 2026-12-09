@@ -24,7 +24,7 @@ export function secretValues(env = {}, { minLen = 3, classMinLen = 6 } = {}) {
     if (typeof v !== 'string' || !v) continue;
     if (SECRET_ENV_NAMES.includes(k)) add(v, minLen);
     else if (CREDENTIAL_NAME_RE.test(k)) add(v, classMinLen);
-    else if (URL_NAME_RE.test(k)) { const m = USERINFO_RE.exec(v); if (m) { add(v, classMinLen); add(decodeURIComponent(m[2]), classMinLen); add(m[2], classMinLen); } }
+    else if (URL_NAME_RE.test(k)) { const m = USERINFO_RE.exec(v); if (m) { add(v, classMinLen); add(m[2], classMinLen); try { add(decodeURIComponent(m[2]), classMinLen); } catch { /* a bad percent escape: the raw form is already added */ } } }
   }
   return out;
 }
