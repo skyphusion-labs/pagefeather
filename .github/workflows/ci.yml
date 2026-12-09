@@ -289,6 +289,17 @@ jobs:
       - name: /_install retries until the site is installed (#811)
         # A stub answers 403, then the install JSON. A stub that never installs fails the step.
         run: bash deploy/tests/install-retry-test.sh
+      - name: Cloudflare API calls go through one retrying helper (#2078)
+        # The shared cases (deploy/lib/cf-retry-vectors.json) against the shell, Python and Node helpers; 18 mutants
+        # (never retries, retries a 4xx or a POST 500, ignores Retry-After, misses 10002, prints the raw URL), each
+        # red; the audit fails on a raw call in a deploy file that talks to the API, outside the helpers and the allowlist.
+        run: |
+          python3 -I deploy/tests/cf-retry-shell-test.py
+          python3 -I deploy/tests/cf-retry-py-test.py
+          node deploy/provision/tests/cf-retry-test.mjs
+          bash deploy/tests/cf-retry-mutations.sh
+          python3 -I deploy/tests/cf-api-audit.py --self-test
+          python3 -I deploy/tests/cf-api-audit.py
       - name: Dialect tests
         run: php runtime/tests/dialect-test.php
       - name: The browser installer is refused, and the operator's install is not

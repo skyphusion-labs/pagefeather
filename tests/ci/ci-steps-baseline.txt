@@ -22,6 +22,7 @@ deploy/wr re-applies the Workers Logs redaction after a deploy of a logs-on conf
 Deploy scripts keep the spike token and admin password out of curl's command line
 Deploy and test scripts ignore the caller's curl config (curl -q)
 /_install retries until the site is installed (#811)
+Cloudflare API calls go through one retrying helper (#2078)
 Dialect tests
 The browser installer is refused, and the operator's install is not
 Engine tests that ran in no workflow (#1010)

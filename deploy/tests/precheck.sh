@@ -62,6 +62,8 @@ check "README conformance table matches docs/results.md (#1541)" python3 -I test
 check "README conformance table matches docs/results.md (#1541)" python3 -I tests/ci/readme_conformance.py --check README.md docs/results.md
 check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/ci_split_test.py
 check "deploy/tests/precheck.sh lists only checks that are ci steps (#1845)" python3 -I tests/ci/precheck_wired.py
+check "Cloudflare API calls go through one retrying helper (#2078)" python3 -I deploy/tests/cf-api-audit.py --self-test
+check "Cloudflare API calls go through one retrying helper (#2078)" python3 -I deploy/tests/cf-api-audit.py
 check "WfP reference tests" node deploy/provision/tests/wrangler-toml-test.mjs
 check "WfP reference tests" python3 -I deploy/wfp/tests/bindings-render-test.py
 check "Approach A admin fixes behind settings, the measured site's render (#666), and the D1 trace cut to A's zips (#394)" bash deploy/tests/a-render-test.sh
