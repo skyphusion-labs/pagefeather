@@ -10,6 +10,9 @@ name: release-bundle
 #   publish  (release published, or a manual run for an existing tag; contents: write): build
 #            the tagged commit, upload the assets, then download them again and verify them.
 # The release procedure (VERSION bump PR, tag on its merge commit, publish) is docs/engineering/releasing.md.
+# After the upload and its verify, the publish job attests a.SHA256SUMS (the npm package's trust anchor, #2006) and starts
+# npm-publish.yml ON THE TAG REF. That workflow verifies this attestation before it pins the digest, so a release asset swapped
+# after this job built it is never pinned.
 on:
   pull_request:
     paths:
@@ -86,6 +89,10 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+      # Attest a.SHA256SUMS (id-token, attestations) and start npm-publish.yml on the tag (actions); this job only (#2006).
+      id-token: write
+      attestations: write
+      actions: write
     env:
       TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
     steps:
@@ -107,6 +114,11 @@ jobs:
           n=$(gh release view "$TAG" --json assets -q '.assets | length')
           # Assets are never replaced: an admin may already pin these hashes, and a rebuild is not byte-identical.
           [ "$n" = 0 ] || { echo "::error::release $TAG already has $n assets; refusing to replace them"; exit 1; }
+          # When the tag carries npm-publish.yml, this run must be ON the tag ref: the attestation below records the ref, and
+          # npm-publish.yml accepts only refs/tags/<tag>. Refuse before the upload, because assets are never replaced.
+          if git cat-file -e "$TAG:.github/workflows/npm-publish.yml" 2>/dev/null && [ "$GITHUB_REF" != "refs/tags/$TAG" ]; then
+            echo "::error::run this workflow on the tag ref (gh workflow run release-bundle.yml --ref $TAG -f tag=$TAG); this run is on $GITHUB_REF"; exit 1
+          fi
       - name: Manifest tests
         run: node deploy/release/tests/bundle-manifest-test.mjs
       - name: Release notices, SOURCE and NOTICE (#584)
@@ -138,3 +150,20 @@ jobs:
             [ -f "$d/$f" ] || { echo "::error::published release is missing $f (#584)"; exit 1; }
           done
           echo "published and verified: $TAG (b-dosql and approach-A)"
+      - name: Attest a.SHA256SUMS (the npm package pins its digest, #2006)
+        # Subject: the file just downloaded and verified above, not a rebuilt copy.
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/published/a.SHA256SUMS
+          create-storage-record: false
+      - name: Start npm-publish.yml on the tag ref (no workflow_run, no input)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A tag that predates the package has no such workflow: nothing to publish, said out loud.
+          if ! git cat-file -e "$TAG:.github/workflows/npm-publish.yml" 2>/dev/null; then
+            echo "::notice::$TAG has no .github/workflows/npm-publish.yml; no npm publish for this tag"; exit 0
+          fi
+          gh workflow run npm-publish.yml --ref "$TAG"
+          echo "started npm-publish.yml on refs/tags/$TAG"
