@@ -313,7 +313,7 @@ The D1 primary is near Chicago. The Paid Worker is pinned to `aws:us-east-2`. A 
 
 ### 8h. Plugins. Measured 2026-11-05.
 
-The 18 most popular plugins, tested one at a time by `tests/plugins/plugins.py`. Method and matrix: [docs/plugins.md](../plugins.md). The work found three defects in approach B. All three are fixed.
+The 18 most popular plugins, tested one at a time by `tests/plugins/plugins.py`. Method and matrix: [docs/engineering/plugins.md](../engineering/plugins.md). The work found three defects in approach B. All three are fixed.
 
 **1. The Worker clock stops while code runs.** `Date.now()` moves only at I/O. PHP's `uniqid()` reads `gettimeofday()` until the microsecond changes, so a second `uniqid()` in one request looped until the CPU limit. wp-admin `plugins.php` and `themes.php` call it for a temporary file name. Contact Form 7 calls it on every request. Before the fix, each of these requests used 32 s of CPU (`exceededCpu`). Locally it took 0.1 s, because the clock moves there. In this build `gettimeofday()` reads `emscripten_date_now()`. `prepare.sh` now patches it so that each read returns at least 1 microsecond more than the last read. After the fix, `plugins.php` took 2.1 s on Paid. Before the fix, the suite passed 3 of 18 on Paid.
 

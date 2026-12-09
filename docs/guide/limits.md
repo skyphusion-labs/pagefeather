@@ -305,7 +305,7 @@ So memory, not the code, decides whether a store this heavy runs on b-dosql. Wit
 
 ## The top 60 plugins (sprint pc1202)
 
-Sprint pc1202 measured the 60 most popular plugins, one at a time: 36 works, 17 limited, 7 not yet. The full table, the cut rule and the plugins that Cloudflare makes unneeded are in [plugins.md](../plugins.md#the-top-60-plugins-sprint-pc1202-2026-12-05). Source: #1649, comment PC-FINAL-CUT.
+Sprint pc1202 measured the 60 most popular plugins, one at a time: 36 works, 17 limited, 7 not yet. The full table, the cut rule and the plugins that Cloudflare makes unneeded are in [plugins.md](../engineering/plugins.md#the-top-60-plugins-sprint-pc1202-2026-12-05). Source: #1649, comment PC-FINAL-CUT.
 
 What that table does not tell you:
 - **Tier a (MySQL) for plugins 21 to 60 is measured on PlanetScale only.** Plugins 1 to 20 also have a legacy Azure MySQL verdict, which the cut does not count.
@@ -316,7 +316,7 @@ What that table does not tell you:
 
 **Mail plugins: SMTP is not supported.** PHP has no socket on this stack, so a plugin's SMTP mailer (port 587 or 465) cannot connect. Choose the plugin's API mailer (SendGrid, Mailgun, Postmark, Brevo, Amazon SES and others), which sends over HTTP. This is Conrad's ruling of 2026-12-05 (#1754). API mailers are not measured yet (#1754).
 
-**Page cache plugins cannot write their cache.** There is no writable disk, and the Worker cache plus the zone cache already cover guest pages. See [Cloudflare does this](../plugins.md#cloudflare-does-this).
+**Page cache plugins cannot write their cache.** There is no writable disk, and the Worker cache plus the zone cache already cover guest pages. See [Cloudflare does this](../engineering/plugins.md#cloudflare-does-this).
 
 **Security plugins overlap the WAF and rate limiting only with a zone in front.** A `*.workers.dev` address has no rate limiting rule.
 

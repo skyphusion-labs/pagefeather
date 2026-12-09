@@ -67,7 +67,7 @@ Put a deploy script and a test in `tests/<id>/`. Deploy to an account on the pla
 - [Admin memory matrix](../research/admin-memory-matrix.md). Where WordPress admin runs out of memory. Measured 2026-11-14.
 - [Object cache](../research/approach-a-objectcache.md). A write-aware object cache for approach A, including the L2 KV tier.
 - [PHP overflow](../research/approach-a-overflow.md). The PHP overflow pool for approach A. It is off by default on `deploy/deploy.sh` since #1277.
-- [Plugin suite](../plugins.md). A standard set of plugins, run against each setup.
+- [Plugin suite](plugins.md). A standard set of plugins, run against each setup.
 - [OPcache shared memory](../research/opcache-shm-610.md). OPcache shared memory against the file-cache fallback (#610).
 - [OPcache remote packs](../research/opcache-remote-563.md). OPcache files served as remote packs, and the pause in open() (#563).
 - [Site remote packs](../research/site-remote-569.md). site.zip served as remote packs, and the pause in open() (#569).

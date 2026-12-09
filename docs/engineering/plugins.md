@@ -26,7 +26,7 @@ Sprint pc1202 measured the 60 most popular plugins on wordpress.org, one at a ti
 - **One run per plugin per tier.** There is no repeat measurement.
 - **"not classified"** means a feature step failed and no event names the cause. We do not guess one.
 - **A site that was replaced** (marked "site replaced" or "site bricked") shows that the test harness recovers. It does not show that the plugin is safe.
-- **One plugin at a time.** A set of plugins active together can run out of memory where each one alone does not. See [How many plugins fit](guide/limits.md#how-many-plugins-fit).
+- **One plugin at a time.** A set of plugins active together can run out of memory where each one alone does not. See [How many plugins fit](../guide/limits.md#how-many-plugins-fit).
 
 The Cloudflare column says why a site may not need the plugin. It never changes the measured verdict. See [Cloudflare does this](#cloudflare-does-this) below.
 
@@ -105,7 +105,7 @@ The Azure column (legacy) is shown for history and is not counted in the cut.
 **Words in the verdicts:**
 - **ours-other:** the failure is in our stack, in a class that has no name of its own yet. The tier a statement-failures are #1715.
 - **sql:** a SQL statement the built-in database did not accept. The tier b activation and deactivate failures of wordpress-seo and all-in-one-seo-pack are the #1714 class.
-- **loopback:** the plugin calls the site's own URL. See [Requests to the site's own URL](guide/limits.md#requests-to-the-sites-own-url-1157).
+- **loopback:** the plugin calls the site's own URL. See [Requests to the site's own URL](../guide/limits.md#requests-to-the-sites-own-url-1157).
 - **memory:** the request ran out of memory.
 - **outbound:** an outbound request from PHP failed.
 
@@ -113,7 +113,7 @@ The Azure column (legacy) is shown for history and is not counted in the cut.
 
 ## Tier a on PlanetScale (sprint psa1206)
 
-Source: [docs/results-raw/psa1206-pc/README.md](results-raw/psa1206-pc/README.md), which holds the method, the conditions, every run and every stop. Epic #1741, issue #1726.
+Source: [docs/results-raw/psa1206-pc/README.md](../results-raw/psa1206-pc/README.md), which holds the method, the conditions, every run and every stop. Epic #1741, issue #1726.
 
 - **What ran.** All 60 plugins, one at a time, on one throwaway kind a site (`pc1202a`) on a PlanetScale database (us-east, PS-10, no object cache versions table), built from `95c7d08e` and measured on Vultr boxes (`vhf-3c-8gb`, region `ewr`).
 - **Plugins 7, 15, 42 and 52** carry a note above.
@@ -127,26 +127,26 @@ Some popular plugins do a job that Cloudflare or this stack already does. For th
 
 ### Page cache and optimization plugins: not needed, and they cannot work as designed
 
-These plugins write their page cache as files under `wp-content`. There is no writable local disk on this stack ([from-lamp.md](guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)). The stack already caches guest pages in two layers:
+These plugins write their page cache as files under `wp-content`. There is no writable local disk on this stack ([from-lamp.md](../guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)). The stack already caches guest pages in two layers:
 
-- **The Worker's own page cache** (Workers Cache in front of the Worker, purged when content changes). On a hit, no PHP runs ([approach-b.md](research/approach-b.md), section 8c).
-- **The zone cache** (Cloudflare Cache Rules, `deploy/zone`). It bypasses carts, checkout, logged-in users and the other per-user requests. On a hit, the Worker is not invoked at all ([deploy/zone/README.md](../deploy/zone/README.md)). It needs a real zone: a `*.workers.dev` address has no zone cache.
+- **The Worker's own page cache** (Workers Cache in front of the Worker, purged when content changes). On a hit, no PHP runs ([approach-b.md](../research/approach-b.md), section 8c).
+- **The zone cache** (Cloudflare Cache Rules, `deploy/zone`). It bypasses carts, checkout, logged-in users and the other per-user requests. On a hit, the Worker is not invoked at all ([deploy/zone/README.md](../../deploy/zone/README.md)). It needs a real zone: a `*.workers.dev` address has no zone cache.
 
 | Plugin | In the 60? | What Cloudflare or the stack covers | What the plugin still does that Cloudflare does not |
 | --- | --- | --- | --- |
 | litespeed-cache | 5 | Its page cache needs a LiteSpeed web server, so it does nothing here. The Worker cache and the zone cache cover it. | Its image and CSS tools, which need the QUIC.cloud service. |
 | wp-super-cache | 34 | Page cache on disk. Covered. | Nothing that matters here. |
 | wp-fastest-cache | 43 | Page cache on disk. Covered. | Minify (see autoptimize). |
-| wp-optimize | 47 | Page cache, and image compression. Image resizing goes to Cloudflare Images ([approach-b.md](research/approach-b.md), `php/cf-images-editor.php`). | Database cleanup (revisions, transients). |
+| wp-optimize | 47 | Page cache, and image compression. Image resizing goes to Cloudflare Images ([approach-b.md](../research/approach-b.md), `php/cf-images-editor.php`). | Database cleanup (revisions, transients). |
 | w3-total-cache | not measured | Page, object and browser cache, and CDN rewrite. Covered by the two cache layers, the stack's object cache drop-in and the edge. | Nothing that matters here. |
 | autoptimize | not measured | Joining CSS and JS files gains less when the edge serves HTTP/2 or HTTP/3. Not measured here. | **Minify. This is not an overlap:** Cloudflare deprecated Auto Minify on 2024-08-05 ([Cloudflare API deprecations](https://developers.cloudflare.com/fundamentals/api/reference/deprecations/#2024-08-05), read 2026-12-05). |
 
 ### Security plugins: covered only with a zone in front
 
-The Cloudflare WAF, rate limiting rules and Access cover most of what these plugins do. All of them need a real zone. A `*.workers.dev` address has no rate limiting rule, so each failed login there costs CPU ([approach-b.md](research/approach-b.md), the break test, round 3).
+The Cloudflare WAF, rate limiting rules and Access cover most of what these plugins do. All of them need a real zone. A `*.workers.dev` address has no rate limiting rule, so each failed login there costs CPU ([approach-b.md](../research/approach-b.md), the break test, round 3).
 
 Who sets these rules up:
-- **The multi-tenant setup (Workers for Platforms):** `deploy/wfp/terraform/shared/waf.tf` holds the Cloudflare Managed Ruleset with its WordPress rules, a challenge on more than 5 `wp-login.php` POSTs per IP in 60 s, and a block on `xmlrpc.php` POST floods. `deploy/wfp/terraform/shared/access.tf` is an optional Access application on `/wp-admin`, off by default. See [framework.md](guide/framework.md#edge-security-zone-level). The managed ruleset and both of these rate limits need a Pro zone or higher, and a Pro zone allows only 2 rate limiting rules. On a Free zone `up.sh` makes no managed ruleset, one rate limit on `wp-login.php` and a block on `xmlrpc.php` instead (#1899). Whether a given zone has them applied is the operator's step.
+- **The multi-tenant setup (Workers for Platforms):** `deploy/wfp/terraform/shared/waf.tf` holds the Cloudflare Managed Ruleset with its WordPress rules, a challenge on more than 5 `wp-login.php` POSTs per IP in 60 s, and a block on `xmlrpc.php` POST floods. `deploy/wfp/terraform/shared/access.tf` is an optional Access application on `/wp-admin`, off by default. See [framework.md](../guide/framework.md#edge-security-zone-level). The managed ruleset and both of these rate limits need a Pro zone or higher, and a Pro zone allows only 2 rate limiting rules. On a Free zone `up.sh` makes no managed ruleset, one rate limit on `wp-login.php` and a block on `xmlrpc.php` instead (#1899). Whether a given zone has them applied is the operator's step.
 - **A dedicated zone (one site on its own domain):** `deploy/zone` sets the cache rules only. It sets no WAF, rate limiting or Access rule. The operator sets those on the zone.
 
 | Plugin | In the 60? | What Cloudflare covers (with a zone) | What the plugin still does that Cloudflare does not |
@@ -156,7 +156,7 @@ Who sets these rules up:
 | limit-login-attempts-reloaded | 31 | Rate limiting on `/wp-login.php`. | Lockout per user name. |
 | loginizer | 41 | Rate limiting on `/wp-login.php`. | Lockout per user name, 2FA (paid version). |
 | wps-hide-login | 24 | Partial. Access, or a WAF rule on `/wp-login.php`, protects the login better than a hidden address. | Nothing that matters when Access is on. |
-| really-simple-ssl | 17 | Cloudflare issues and renews the certificate ([byo-domain.md](guide/byo-domain.md)). The HTTP to HTTPS redirect is a zone setting ([Always Use HTTPS](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/)) that the operator sets; no pagefeather IaC sets it. | Security headers. A Cloudflare [Response Header Transform Rule](https://developers.cloudflare.com/rules/transform/response-header-modification/) also does this. |
+| really-simple-ssl | 17 | Cloudflare issues and renews the certificate ([byo-domain.md](../guide/byo-domain.md)). The HTTP to HTTPS redirect is a zone setting ([Always Use HTTPS](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/)) that the operator sets; no pagefeather IaC sets it. | Security headers. A Cloudflare [Response Header Transform Rule](https://developers.cloudflare.com/rules/transform/response-header-modification/) also does this. |
 
 ### Partial overlap
 
@@ -170,7 +170,7 @@ Who sets these rules up:
 
 Ruling (Conrad, 2026-12-05, #1754): **API mailers only. SMTP is not supported.**
 
-By default, `wp_mail()` goes through the Worker to Cloudflare Email Service ([from-lamp.md](guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)). A mail plugin such as wp-mail-smtp replaces that transport, so a site can send through its own provider.
+By default, `wp_mail()` goes through the Worker to Cloudflare Email Service ([from-lamp.md](../guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)). A mail plugin such as wp-mail-smtp replaces that transport, so a site can send through its own provider.
 
 - **SMTP does not work.** SMTP (port 587 or 465) needs a TCP socket from PHP. PHP has no socket on this stack: outbound HTTP from PHP goes through the Worker's `fetch()`. We do not build a socket bridge for it. This is a stated limit of the stack.
 - **API mailers are the supported path.** In a mail plugin, choose the provider's API option (for example SendGrid, Mailgun, Postmark, Brevo or Amazon SES), not "Other SMTP". An API mailer sends over HTTP through `wp_remote_*`.
@@ -186,7 +186,7 @@ The sections below are the first suite run of 2026-11-05 and the Gate 2 harness.
 
 ## The suite
 
-The 20 most popular plugins on wordpress.org (`browse=popular`, read 2026-11-05), without WooCommerce (it has its own test, `tests/woo.py`) and Hostinger (a host's own plugin): 18 plugins. Versions and SHA-256 of each zip are pinned in [tests/plugins/suite.txt](../tests/plugins/suite.txt).
+The 20 most popular plugins on wordpress.org (`browse=popular`, read 2026-11-05), without WooCommerce (it has its own test, `tests/woo.py`) and Hostinger (a host's own plugin): 18 plugins. Versions and SHA-256 of each zip are pinned in [tests/plugins/suite.txt](../../tests/plugins/suite.txt).
 
 ## Method
 
@@ -204,7 +204,7 @@ If you are used to installing plugins from wp-admin, this is the biggest change.
 
 ## Matrix
 
-Runs of 2026-11-05. A and HostlessWP on the public MySQL path ([approach-a.md](research/approach-a.md)); our A plugin rows are from the tunnel path, and Rank Math on A Paid was rerun on the public path after a harness fix.
+Runs of 2026-11-05. A and HostlessWP on the public MySQL path ([approach-a.md](../research/approach-a.md)); our A plugin rows are from the tunnel path, and Rank Math on A Paid was rerun on the public path after a harness fix.
 
 | Plugin | A, Free | A, Paid | HostlessWP, Free | HostlessWP, Paid | B, Free | B, Paid | C1, Paid | A2 (PlanetScale), Paid |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -232,12 +232,12 @@ Runs of 2026-11-05. A and HostlessWP on the public MySQL path ([approach-a.md](r
 ## Findings
 
 - **Workers Free.** Every Free failure for approach B and our A is the CPU limit (or a 503 from it). HostlessWP runs PHP in a Durable Object on Free and passes 18 of 18. Issue #28 brings that design to approach B.
-- **The frozen clock.** A Worker does not advance `Date.now()` during CPU work, so `uniqid()` looped to the CPU limit on `plugins.php`, `themes.php` and every request with Contact Form 7 active. Approach B Paid went from 3 to 17 of 18 with the fix ([approach-b.md](research/approach-b.md) 8h). HostlessWP had the same fix first.
+- **The frozen clock.** A Worker does not advance `Date.now()` during CPU work, so `uniqid()` looped to the CPU limit on `plugins.php`, `themes.php` and every request with Contact Form 7 active. Approach B Paid went from 3 to 17 of 18 with the fix ([approach-b.md](../research/approach-b.md) 8h). HostlessWP had the same fix first.
 - **BLOBs over the D1 bridge.** Wordfence stores its settings in a BLOB column, which arrived in PHP as an array: a fatal error on activation. Fixed in approach B (18 of 18 on Paid).
 - **C1.** PHP's built-in server did not run `index.php` for a directory, so `/wp-admin/` showed the home page. Fixed in `router.php` (18 of 18).
 - **Mail.** No target here has a mail transport configured. Contact Form 7 accepts the form and returns `mail_failed`.
 - **All-in-One WP Migration on our A Paid** answers 500 on every admin page: it calls `mysqli_*` on `$wpdb->dbh`, which our A does not provide as a mysqli link. HostlessWP passes because it ships a userland mysqli. Issue #29.
-  Since issue #29, A has a userland mysqli. Measured locally on MariaDB 11.4: the plugin passes; without the layer, dashboard and admin page answer 500. Re-run on Paid (`wp-ref-a`, 2026-11-06): pass. The other plugins were not re-run on that build ([approach-a.md](research/approach-a.md)).
+  Since issue #29, A has a userland mysqli. Measured locally on MariaDB 11.4: the plugin passes; without the layer, dashboard and admin page answer 500. Re-run on Paid (`wp-ref-a`, 2026-11-06): pass. The other plugins were not re-run on that build ([approach-a.md](../research/approach-a.md)).
 - **Harness fixes during the runs** (each found when a result looked wrong, then confirmed): a post is found by the REST API instead of assuming id 1; Rank Math's setup is skipped right after activation, before its admin page is checked; a failed plugin list from a CPU limit is reported as the platform's failure, not the harness's.
 
 ## Gate 2: the harness for the plugins a developer keeps (#422, #426)

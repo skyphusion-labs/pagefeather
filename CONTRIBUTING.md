@@ -67,7 +67,7 @@ The repository has two kinds of text, and each has its own voice.
 
 These are the pages a WordPress developer or an agency meets first: `README.md`,
 `CONTRIBUTING.md`, `docs/README.md`, `docs/guide/onboarding.md`, `docs/guide/from-lamp.md`,
-`docs/guide/limits.md`, `docs/plugins.md`, and any issue or pull request template under
+`docs/guide/limits.md`, `docs/engineering/plugins.md`, and any issue or pull request template under
 `.github/`. Many readers arrive with no context and decide from these pages whether the project is
 for them. When you write one:
 

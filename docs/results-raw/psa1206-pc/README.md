@@ -1,6 +1,6 @@
 # Tier a (PlanetScale) rows of the 60 pc-top plugins, sprint psa1206 (#1726)
 
-These are the redacted rows behind the "Tier a (PlanetScale)" column of the table in [docs/plugins.md](../../plugins.md#the-top-60-plugins-sprint-pc1202-2026-12-05). Epic #1741. Measured 2026-12-08 and 2026-12-09.
+These are the redacted rows behind the "Tier a (PlanetScale)" column of the table in [docs/engineering/plugins.md](../../engineering/plugins.md#the-top-60-plugins-sprint-pc1202-2026-12-05). Epic #1741. Measured 2026-12-08 and 2026-12-09.
 
 - `verdicts.tsv`: one line per plugin, the 60 rows of the column, with the run that produced it.
 - `runs/rows-<run>.jsonl`: the rows of one box, as the job shipped them: the plugin rows and one `pc-known-bad` control row per plugin.

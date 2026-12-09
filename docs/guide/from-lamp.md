@@ -94,7 +94,7 @@ deactivating a plugin, and switching themes, still work in wp-admin.
 Why this is good for you as well as a limit: nobody can install or edit PHP code on a live site,
 not an attacker with a stolen admin password and not a well-meaning client. What runs is exactly
 what you built and reviewed, and an update is a rebuild you can test first and roll back. The
-detail is in `deploy/wfp/README.md` and the [evidence](../plugins.md).
+detail is in `deploy/wfp/README.md` and the [evidence](../engineering/plugins.md).
 
 The code ships with the build. By default (#595), most of the plugin, theme and OPcache files sit
 next to the site Worker as remote packs, fetched as PHP needs them, instead of inside the Worker
@@ -205,6 +205,6 @@ A LAMP box gives WordPress a filesystem, a MySQL socket, a mail transport, image
 | Installing or editing plugins and themes from wp-admin | plugins and themes are pinned by content hash in the build and shipped as an artifact; the site is code-locked | expects to install, update or edit itself from the dashboard on a live site |
 | Real SQL transactions | restored by a drop-in whose embedded SQLite API does not expose them natively | (this one works; it is listed so you know it had to be restored) |
 
-None of these is a dead end: each is handled. The point is that the handling is explicit, so a plugin that assumes a traditional host instead of using the WordPress APIs is the thing to test before you rely on it. `docs/plugins.md` is how a standard plugin set is checked against each setup.
+None of these is a dead end: each is handled. The point is that the handling is explicit, so a plugin that assumes a traditional host instead of using the WordPress APIs is the thing to test before you rely on it. `docs/engineering/plugins.md` is how a standard plugin set is checked against each setup.
 
 Every number here is measured; the sources are in the framework quickstart's architecture section (`docs/guide/framework.md`), `docs/results.md` and the pages linked above. When you are ready, the quickstart has the commands and the prerequisites. Questions, and reports of a plugin that breaks, are welcome as issues.
