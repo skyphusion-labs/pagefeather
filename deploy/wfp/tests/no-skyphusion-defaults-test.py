@@ -93,7 +93,7 @@ MUT = [
     ("the old saas_fallback_hostname default", "deploy/wfp/terraform/shared/saas-home.tf", "default     = \"\"\n  description = \"The Cloudflare for SaaS fallback origin", "default     = \"fallback.skyphusionwp.dev\"\n  description = \"The Cloudflare for SaaS fallback origin", "skyphusionwp.dev"),
     ("the old lib.sh WFP_SUBDOMAIN default", "deploy/wfp/lib.sh", "WFP_SUBDOMAIN=${WFP_SUBDOMAIN:-}", "WFP_SUBDOMAIN=${WFP_SUBDOMAIN:-wfp-test.skyphusion.org}", "skyphusion.org"),
     ("the old check.py WFP_SUBDOMAIN default", "deploy/wfp/check.py", 'os.environ.get("WFP_SUBDOMAIN", "")', 'os.environ.get("WFP_SUBDOMAIN", "wfp-test.skyphusion.org")', "skyphusion.org"),
-    ("the reference account id as a need_account fallback", "deploy/wfp/lib.sh", "ACCOUNT_ID=${ACCOUNT_ID:-}", "ACCOUNT_ID=${ACCOUNT_ID:-fabcb25d9c7eb087110ec474a03e50d2}", "the reference account id"),
+    ("the reference account id as a need_account fallback", "deploy/wfp/lib.sh", "ACCOUNT_ID=${ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-}}", "ACCOUNT_ID=${ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-fabcb25d9c7eb087110ec474a03e50d2}}", "the reference account id"),
     ("the phase B test zone id as a WFP_ZONE_ID fallback", "deploy/wfp/lib.sh", 'if [ -n "${WFP_ZONE_ID:-}" ]; then export TF_VAR_zone_id=$WFP_ZONE_ID; fi', 'export TF_VAR_zone_id=${WFP_ZONE_ID:-3b58b52bd324332fb56b3ab685588c76}', "the phase B test zone id"),
 ]
 tmp = tempfile.mkdtemp(prefix="no-skyphusion-defaults.")

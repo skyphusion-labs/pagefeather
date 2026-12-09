@@ -37,9 +37,32 @@ NAMESPACE=${NAMESPACE:-wp-wfp}
 # The account has NO default: a deploy that forgot it would otherwise send its
 # API calls and its Terraform plan to someone else's account id. Each entry point
 # calls need_account. The reference deploy sources deploy/wfp/reference.env.
-ACCOUNT_ID=${ACCOUNT_ID:-}
-export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
+# #1987: ONE place resolves it, for up.sh, down.sh, site and every other caller. ACCOUNT_ID and CLOUDFLARE_ACCOUNT_ID (the name the docs
+# and onboard use) BOTH set and DIFFERENT is a STOP (exit 2, both ids printed): a stale ACCOUNT_ID in a shell is how a teardown hits the
+# wrong account. Equal, or one set: that one. Neither: the token's only account (deploy/onboard/derive-cli.mjs, #1745: more than one stops
+# and lists them, exit 2; none or a failed call falls through to the guard below). A caller's CLOUDFLARE_ACCOUNT_ID is never blanked.
+# The conflict is read from the CALLER's two values, once, before the merge below (a second source of lib.sh sees merged values).
+# DERIVE_CF_API is a test seam. The derivation child runs with the PlanetScale service token OUT of its environment (#1749).
+if [ -z "${_ACCT_CONFLICT+x}" ]; then
+  _ACCT_CONFLICT=""
+  if [ -n "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$ACCOUNT_ID" != "$CLOUDFLARE_ACCOUNT_ID" ]; then
+    _ACCT_CONFLICT="ACCOUNT_ID ($ACCOUNT_ID) and CLOUDFLARE_ACCOUNT_ID ($CLOUDFLARE_ACCOUNT_ID) are both set and differ: unset the stale one, and nothing was changed"
+  fi
+fi
+ACCOUNT_ID=${ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-}}
+if [ -n "$ACCOUNT_ID" ]; then export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID; fi
 need_account() {
+  [ -z "$_ACCT_CONFLICT" ] || { echo "$_ACCT_CONFLICT" >&2; exit 2; }
+  if [ -z "$ACCOUNT_ID" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+    local derive_rc=0 derived_account
+    derived_account=$(env -u PLANETSCALE_SERVICE_TOKEN -u PLANETSCALE_SERVICE_TOKEN_ID node "$WFP/../onboard/derive-cli.mjs" account) || derive_rc=$?
+    case "$derive_rc" in
+      0) ACCOUNT_ID=$derived_account; export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
+         [ -n "${WFP_API:-}" ] || API=https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID   # API was built at source time, before this
+         echo "derived: ACCOUNT_ID=$ACCOUNT_ID (the only account this token sees)" ;;
+      2) exit 2 ;;
+    esac
+  fi
   [ -n "$ACCOUNT_ID" ] || { echo "set ACCOUNT_ID to the Cloudflare account id to deploy into (the reference deploy sources deploy/wfp/reference.env)" >&2; exit 2; }
   export TF_VAR_account_id=$ACCOUNT_ID
   if [ -n "${WFP_ZONE_ID:-}" ]; then export TF_VAR_zone_id=$WFP_ZONE_ID; fi

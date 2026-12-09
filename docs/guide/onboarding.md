@@ -163,7 +163,7 @@ Without `PS_REGION`, the database is in `us-east` (AWS us-east-1) and the Worker
 SITES=none ./deploy/wfp/up.sh
 ```
 
-`SITES=none` makes the shared pieces and no site. Without it, `up.sh` makes two test sites named `one` and `two` ([operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). The add below builds approach A itself, so you do not set `BUILD=1`: when the build in place is not an approach A build (`up.sh` leaves a b-dosql build), the add builds approach A and prints one line saying so. An explicit `BUILD=0` still refuses. The add reads the placement from `onboard.env`, and it finds your Cloudflare account id from the token when the token can see only one account (#1745). It prints both. `ACCOUNT_ID` or `PLACEMENT`, set by you, wins.
+`SITES=none` makes the shared pieces and no site. Without it, `up.sh` makes two test sites named `one` and `two` ([operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). The add below builds approach A itself, so you do not set `BUILD=1`: when the build in place is not an approach A build (`up.sh` leaves a b-dosql build), the add builds approach A and prints one line saying so. An explicit `BUILD=0` still refuses. `up.sh`, `down.sh` and the add all find your Cloudflare account id the same way: the `CLOUDFLARE_ACCOUNT_ID` from step 2 (or `ACCOUNT_ID`; if both are set and differ, they stop and print both), then the token when it can see only one account (#1745, #1987); more than one stops and lists them. The add reads the placement from `onboard.env`. It prints both. `PLACEMENT`, set by you, wins.
 
 ```sh
 KIND=a ONBOARD_ENV=onboard.env ./deploy/wfp/site add my-store
