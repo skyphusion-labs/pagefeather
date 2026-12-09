@@ -1,7 +1,7 @@
 [
   {
     "method": "GET",
-    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/ggc.example.com",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/www.ggc.sh",
     "body": null
   },
   {
@@ -60,7 +60,7 @@
           {
             "type": "plain_text",
             "name": "SITE_ORIGIN",
-            "text": "https://ggc.example.com"
+            "text": "https://www.ggc.sh"
           },
           {
             "type": "plain_text",
@@ -148,7 +148,7 @@
   },
   {
     "method": "PUT",
-    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/ggc.example.com",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/www.ggc.sh",
     "body": {
       "script": "site-ggc",
       "kind": "wp",
@@ -164,25 +164,25 @@
     "path": "/zones/fedcba9876543210fedcba9876543210/dns_records",
     "body": {
       "type": "AAAA",
-      "name": "ggc.example.com",
+      "name": "www.ggc.sh",
       "content": "100::",
       "proxied": true
     }
   },
   {
     "method": "POST",
-    "path": "https://ggc.example.com/_install",
+    "path": "https://www.ggc.sh/_install",
     "body": null
   },
   {
     "method": "PUT",
-    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/ggc.example.com",
+    "path": "/accounts/a1b2c3d4e5f60718293a4b5c6d7e8f90/storage/kv/namespaces/0123456789abcdef0123456789abcdef/values/www.ggc.sh",
     "body": {
       "script": "site-ggc",
       "kind": "wp",
       "outbound": true,
       "installed": true,
-      "adminUrl": "https://ggc.example.com/wp-admin/",
+      "adminUrl": "https://www.ggc.sh/wp-admin/",
       "adminUser": "admin"
     }
   }

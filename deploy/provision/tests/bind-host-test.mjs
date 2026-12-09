@@ -47,6 +47,7 @@ function api({ entries = {}, zoneName = ZNAME, scripts = ['site-alpha', 'site-be
     if (method === 'GET' && /\/storage\/kv\/namespaces\/[^/]+\/keys/.test(p)) return okJ(Object.keys(entries).map((name) => ({ name })));
     const sc = p.match(/\/dispatch\/namespaces\/[^/]+\/scripts\/([^/?]+)$/);
     if (sc && method === 'GET') return scripts.includes(sc[1]) ? okJ({ script: { id: sc[1] } }) : res(404, { success: false, errors: [{ code: 10007 }] });
+    if (method === 'POST' && /^\/zones\/[^/]+\/custom_hostnames$/.test(p)) return okJ({ id: 'CHID', status: 'pending', ssl: { status: 'pending_validation', validation_records: [] }, ownership_verification: { type: 'txt', name: '_cf-ownership.x', value: 'OWN' } });
     if (method === 'POST' && /\/storage\/kv\/namespaces$/.test(p)) return okJ({ id: 'OCKV', title: 'oc' });
     if (method === 'GET' && /\/workers\/dispatch\/namespaces\/[^/?]+$/.test(p)) return okJ({});
     if (method === 'GET' && /\/dns_records\?/.test(p)) return okJ(dns);
@@ -207,6 +208,21 @@ for (const sub of ['add', 'status']) {
   const a = api({ entries: { 'beta.skyphusionwp.dev': BETA } });
   const msg = await rej(() => cli.hostnameCommand(a.ctx, hnParsed('add'), ENV({ WP_HOSTNAME: 'gone.skyphusionwp.dev' }), quiet));
   ok('hostname add: an absent entry is refused, zero writes', msg !== null && a.writes().length === 0);
+}
+
+// ---- 5b. the zone apex is not a site host; an apex CUSTOMER domain is attached with hostname add and is not zone-checked
+{
+  const a = api();
+  const r = await pre.bindSaasHost(a.ctx, 'alpha', ENV({ WP_HOSTNAME: ZNAME }));
+  ok('bind: WP_HOSTNAME equal to the zone apex is refused', /not inside the SaaS zone/.test(r.stop || ''));
+  ok('bind: the refusal says the site host is <name>.<zone> and names hostname add --domain for an apex customer domain',
+    /site host must be alpha\.skyphusionwp\.dev/.test(r.stop || '') && /site hostname add alpha --domain/.test(r.stop || '') && /apex/.test(r.stop || ''));
+}
+{
+  const a = api({ entries: { 'alpha.skyphusionwp.dev': { script: 'site-alpha', kind: 'wp' } } });
+  const r = await cli.hostnameCommand(a.ctx, { cmd: 'hostname', sub: 'add', name: 'alpha', domain: 'ggc.sh', mode: 'delegated' }, ENV({ WP_HOSTNAME: 'alpha.skyphusionwp.dev' }), quiet);
+  ok('hostname add --domain ggc.sh (an apex customer domain) passes the zone binding and reaches the custom-hostname create',
+    r.domain === 'ggc.sh' && a.calls.some((c) => c.method === 'POST' && /\/zones\/[^/]+\/custom_hostnames$/.test(c.url)));
 }
 
 // ---- 6. update: a host outside the zone makes no write

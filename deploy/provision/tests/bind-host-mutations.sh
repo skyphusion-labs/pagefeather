@@ -52,5 +52,8 @@ mutate "install follows redirects" ops.mjs "{ method: 'POST', headers, redirect:
 mutate "cache versions follow redirects" ops.mjs "{ method, headers, redirect: 'manual' }" "{ method, headers }"
 mutate "install treats a 3xx as a try that can pass" ops.mjs "if (status >= 300 && status < 400) throw new Error(\`HTTP" "if (false) throw new Error(\`HTTP"
 mutate "cache versions treat a 3xx like any other" ops.mjs "if (res.status >= 300 && res.status < 400) throw new Error(\`/_ocversions" "if (false) throw new Error(\`/_ocversions"
+mutate "the apex refusal no longer says how to attach an apex customer domain" preflight.mjs "attach it with: site hostname add" "attach it with: site host add"
+mutate "an apex customer domain is checked against the SaaS zone" cli.mjs "const fallbackHostname = env.WFP_SAAS_FALLBACK;" "const fallbackHostname = env.WFP_SAAS_FALLBACK; if (!parsed.domain.endsWith('.skyphusionwp.dev')) throw new Error('domain not in the zone');"
+mutate "the zone apex is accepted as a site host" preflight.mjs "return h.endsWith(\`.\${z}\`);" "return h.endsWith(\`.\${z}\`) || h === z;"
 echo "$n mutants, $bad not killed"
 [ "$bad" = 0 ]

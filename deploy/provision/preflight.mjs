@@ -79,7 +79,7 @@ export async function bindSaasHost(ctx, name, env) {
   const derived = !env.WP_HOSTNAME;
   const host = derived ? `${name}.${z.name}` : env.WP_HOSTNAME;
   if (typeof host !== 'string' || !DOMAIN_RE.test(host)) return { stop: `the site host name ${JSON.stringify(String(host).slice(0, 80))} (WP_HOSTNAME) is not a valid FQDN (no slash, hash, leading or trailing dot)` };
-  if (!hostInZone(host, z.name)) return { stop: `the site host name ${JSON.stringify(String(host).slice(0, 80))} (WP_HOSTNAME) is not inside the SaaS zone ${z.name}. It must end with .${z.name}. Unset WP_HOSTNAME to use ${name}.${z.name}` };
+  if (!hostInZone(host, z.name)) return { stop: `the site host name ${JSON.stringify(String(host).slice(0, 80))} (WP_HOSTNAME) is not inside the SaaS zone ${z.name}. The site host must be ${name}.${z.name} (a name under .${z.name}). A customer's own domain, an apex domain included, is not the site host: attach it with: site hostname add ${name} --domain <the customer domain>. Unset WP_HOSTNAME to use ${name}.${z.name}` };
   return { host, derived, zoneName: z.name };
 }
 
