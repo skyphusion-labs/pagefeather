@@ -16,7 +16,11 @@ import { END_FAIL_MESSAGE, UNDO_FAIL_MESSAGE } from '../fault-inject.mjs';
 
 function fakeSql() {
 	const d = new DatabaseSync(':memory:');
-	const exec = (sql, ...params) => {
+	// The Durable Object's sql.exec takes an ArrayBuffer for a blob, and sqlParams makes one. Node 22's node:sqlite refuses an
+	// ArrayBuffer parameter (it wants a typed array), so the fake hands it a Uint8Array view of the same bytes.
+	const bindable = (v) => (v instanceof ArrayBuffer ? new Uint8Array(v) : v);
+	const exec = (sql, ...rawParams) => {
+		const params = rawParams.map(bindable);
 		const st = d.prepare(sql);
 		const cols = st.columns().map((c) => c.name);
 		let rows = [];
