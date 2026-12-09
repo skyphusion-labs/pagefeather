@@ -61,7 +61,7 @@ test('index.js: every locked PHP run goes through withDbRun; no reset outside th
 	assert.match(src, /import \{ withDbRun \} from '\.\/db-lifecycle\.mjs';/);
 	assert.match(src, /retirer\.runStart\(\);\n\t\t\ttry \{\n\t\t\t\treturn await withDbRun\(dbHandler, fn\);/);
 	assert.equal((src.match(/dbHandler\.reset\(\)/g) || []).length, 0, 'the reset lives in withDbRun only');
-	assert.match(src, /return dbHandler \? withPhp\(\(\) => d1pingRun\(req, env, url, ctx\)\) : d1pingRun\(req, env, url, ctx\);/);
+	assert.match(src, /return dbHandler \? withPhp\(\(\) => d1pingRun\(req, env, url, ctx, dbHandler\)\) : d1pingRun\(req, env, url, ctx, dbHandler\);/);
 	assert.match(src, /const out = await withPhp\(\(\) => cacheVersions\[op\]\(q, tablePrefix\(env\)\)\);/);
 	assert.match(src, /const out = await withPhp\(\(\) => pageVersions\[op\]\(q, tablePrefix\(env\)\)\);/);
 });

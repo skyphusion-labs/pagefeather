@@ -29,8 +29,8 @@ ok('#491: the default allowlist excludes options (a stale alloptions across isol
 ok('x-oc-off is stripped without a spike token', src.includes('stripOperatorHeaders(headers, spikeOk);') && readFileSync(new URL('../operator-headers.mjs', import.meta.url), 'utf8').includes("'x-oc-off'"));
 
 // Instrumentation: per-table DB counts, per-group cache stats, the x-oc-stats header.
-ok('per-table DB counting on the approach-A path', src.includes('if (m.mysql !== undefined) countTable(String(m.mysql));'));
-ok('countTable + dbTableOf exist', src.includes('function countTable(sql)') && src.includes('function dbTableOf(sql)'));
+ok('per-table DB counting on the approach-A path', src.includes('if (m.mysql !== undefined) countTable(String(m.mysql), stats);'));
+ok('countTable + dbTableOf exist', src.includes('function countTable(sql, stats)') && src.includes('function dbTableOf(sql)'));
 ok('per-group object-cache counting exists', src.includes('function ocCount(k, field, stats)') && src.includes('ocCount(k, "hit", stats)') && src.includes('ocCount(k, "miss", stats)'));
 ok('diffCounts survives nested requests via a start snapshot', src.includes('function diffCounts(now, was)') && src.includes('dbTables: { ...stats.dbTables }'));
 ok('the x-oc-stats header is emitted', src.includes("out.set('x-oc-stats'") && src.includes('tables: ocTables') && src.includes('groups: ocGroupStats'));

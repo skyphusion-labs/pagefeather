@@ -104,7 +104,7 @@ test('#1169 aPerfLine carries dbConnN and dbConnMs, and index.js passes the per-
 	assert.deepEqual([l.dbConnN, l.dbConnMs], [1, 412]);
 	assert.equal(aPerfLine({ path: '/', status: 200 }).dbConnN, undefined, 'absent stays absent (the D1 tiers)');
 	const src = engineSrc();
-	assert.match(src, /const conn0 = dbConnStats\(\);/);
+	assert.match(src, /const conn0 = dbConnStats\(dbHandler\);/);
 	assert.match(src, /dbConnN: conn1 \? conn1\.n - conn0\.n : undefined, dbConnMs: conn1 \? conn1\.ms - conn0\.ms : undefined/);
 });
 // #1402: the R2 and Images bridge ops are per request, as a delta against the request's start.

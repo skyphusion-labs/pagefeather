@@ -1071,7 +1071,7 @@ test('#938 an inserted active_plugins row does not survive write-loss', () => {
 
 test('#938 index.js passes statement params so a plugin status write can be held', () => {
 	const src = engineSrc();
-	assert.match(src, /undoLog\.statement\(db, sqlStorage, m\.sql, run, params\)/);
+	assert.match(src, /dbState\.undoLog\.statement\(db, dbState\.sqlStorage, m\.sql, run, params\)/);
 });
 
 test('#954 a commit point must not publish an options-cache set taken during a plugin hold', async () => {

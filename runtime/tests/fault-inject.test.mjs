@@ -44,15 +44,15 @@ test('the kill allocates and touches memory and holds it; alive after the cap is
 test('index.js wiring: armed per object request, fired after the statement, one shot, logged', () => {
 	const src = engineSrc();
 	assert.match(src, /import \{[^}]*faultArmed[^}]*\} from '\.\/fault-inject\.mjs'/);
-	assert.match(src, /faultPending = faultArmed\(env, spikeOk, req\.headers\)/, 'armed in the object fetch, from the spike check');
+	assert.match(src, /fault\.faultPending = faultArmed\(env, spikeOk, req\.headers\)/, 'armed in the object fetch, from the spike check');
 	const sqlStmt = src.slice(src.indexOf('function sqlStatement('), src.indexOf('function sqlRun('));
 	const iStmt = sqlStmt.indexOf('undoLog.statement(');
 	const iFire = sqlStmt.indexOf('isFaultTarget(m.sql, reply)');
 	assert.ok(iStmt > 0 && iFire > iStmt, 'the check runs after the statement (and its frame open) returned');
-	assert.match(sqlStmt, /faultPending = false;/, 'one shot');
+	assert.match(sqlStmt, /fault\.faultPending = false;/, 'one shot');
 	assert.match(sqlStmt, /m: 'fault-inject'/, 'logged before the kill');
 	assert.match(sqlStmt, /m: 'fault-not-killed'/, 'an isolate that survived is logged');
-	assert.match(src, /faultPending = false;\s*\/\/ #730: never carried to the next request/, 'cleared after the request');
+	assert.match(src, /fault\.faultPending = false;\s*\/\/ #730: never carried to the next request/, 'cleared after the request');
 });
 
 test('#766 sql-fail: armed only with the var, the spike token and the header; the needle is 3 to 120 characters', () => {
@@ -77,9 +77,9 @@ test('#766 sql-fail: armed only with the var, the spike token and the header; th
 });
 test('#766 index.js wiring: a request with a reset-class failure drops the object-cache keys it wrote, and its held L2 sets', () => {
 	const src = engineSrc();
-	assert.ok(src.includes('const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !sqlFailCron) sqlFailAt = needle;'), 'armed per object request');
-	assert.ok(src.includes('sqlFailAt = null; // #766: nor this'), 'never carried to the next request');
-	assert.ok(/if \(sqlFailAt && String\(m\.sql\)\.includes\(sqlFailAt\)\) \{\s*sqlFailAt = null;/.test(src), 'one shot, before the statement runs');
+	assert.ok(src.includes('const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !fault.sqlFailCron) fault.sqlFailAt = needle;'), 'armed per object request');
+	assert.ok(src.includes('fault.sqlFailAt = null; // #766: nor this'), 'never carried to the next request');
+	assert.ok(/if \(fault\.sqlFailAt && String\(m\.sql\)\.includes\(fault\.sqlFailAt\)\) \{\s*fault\.sqlFailAt = null;/.test(src), 'one shot, before the statement runs');
 	assert.ok(src.includes('ocReqBegin(oc); // #766'), 'each request starts its own record of cache writes');
 	assert.ok(src.includes('const ocForgot = ocReqForget(oc, () => ENV);'), 'the write-loss answer forgets them');
 	assert.ok(src.includes('if (req0 && req0.poisoned) return;'), 'a held L2 set of a poisoned request never runs');

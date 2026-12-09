@@ -329,7 +329,7 @@ test('#795 index.js: a PLATFORM failure is answered as a failure (after the rese
 	assert.ok(lost > 0 && any > lost && copy > any, 'after the reset branch, before PHP headers are copied');
 	const blk = src.slice(any, copy);
 	assert.ok(!/SETUP_PATHS/.test(src), 'no path exclusion: the class decides');
-	assert.match(blk, /if \(platform\) \{[\s\S]*readFailed\(d\.failures\)\) \{\s*try \{ rb = undoLog && sqlDb \? undoLog\.rollbackFrame/, 'a platform failure with a failed read rolls the frame back');
+	assert.match(blk, /if \(platform\) \{[\s\S]*readFailed\(d\.failures\)\) \{\s*try \{ rb = dbState\.undoLog && dbState\.sqlDb \? dbState\.undoLog\.rollbackFrame/, 'a platform failure with a failed read rolls the frame back');
 	assert.match(blk, /const filesGone = rb \? await deleteFrameR2\(rb\.req, rb\.r2\) : true;[\s\S]*const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote\) \|\| writeOutcomeUnknown\(d\.failures\);/, '"nothing saved" only on the proof AND with its files gone (#1039), or when nothing was written');
 	assert.match(blk, /class: 'deterministic'/, 'a deterministic failure is logged and falls through to PHP own answer');
 	assert.match(src, /pageCacheHeaders\(req, url, r, out, env, d\.failures\.length\);/, 'and is still never edge-cached (#766)');
@@ -337,7 +337,7 @@ test('#795 index.js: a PLATFORM failure is answered as a failure (after the rese
 
 test('#809 index.js: a stranded frame answers the retryable 503 before PHP runs, and the cron leg is deferred', () => {
 	const src = engineSrc();
-	const rec = src.indexOf("if (realTxn) await txnRecover(sql, this.ctx.storage);\n\t\t\t// #352: arm the request frame");
+	const rec = src.indexOf("if (realTxn) await txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);\n\t\t\t// #352: arm the request frame");
 	const gate = src.indexOf('if (realTxn && undo(env).stranded()) {');
 	const php = src.indexOf('res = await handle(req, env, url, spikeOk, maxBody, ctx);');
 	assert.ok(rec > 0 && gate > rec && php > gate, 'the fetch path: recover, then the gate, then PHP');
@@ -345,7 +345,7 @@ test('#809 index.js: a stranded frame answers the retryable 503 before PHP runs,
 	const cgate = src.indexOf('if (realTxn && undo().stranded()) {');
 	const cron = src.indexOf('cr = await runCron(', cgate);
 	assert.ok(cgate > 0 && cron > cgate && src.slice(cgate, cron).includes("cr = { deferred: 'frame-stranded' };"), 'the alarm: the cron leg deferred, not run');
-	assert.ok(src.lastIndexOf('txnRecover(sql, this.ctx.storage);', cgate) > src.lastIndexOf('async alarmRun', cgate), 'the alarm recovers first');
+	assert.ok(src.lastIndexOf('txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);', cgate) > src.lastIndexOf('async alarmRun', cgate), 'the alarm recovers first');
 });
 
 test('#809 the stranded refusal is a PLATFORM failure, not the reset: #795 answers it retryable, never write-loss', async () => {
@@ -574,7 +574,7 @@ test('#1619 sqlShape is bounded: a huge statement costs no scan beyond 400 chara
 
 test('#1619 index.js registers the table-name provider and reads it once before any failure needs it', () => {
 	const src = engineSrc();
-	assert.match(src, /setShapeTables\(shapeTableNames\);/);
+	assert.match(src, /setShapeTables\(\(\) => shapeTableNames\(dbState\)\);/);
 	assert.match(src, /FROM sqlite_master WHERE type = 'table'/);
-	assert.ok(src.indexOf('shapeTableNames(); // #1619') > src.indexOf('isolateStart = Date.now(); // #474'), 'warmed at the start of a request');
+	assert.ok(src.indexOf('shapeTableNames(dbState); // #1619') > src.indexOf('isolateStart = Date.now(); // #474'), 'warmed at the start of a request');
 });

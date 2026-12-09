@@ -86,8 +86,7 @@ function loadInner(calls, listing) {
 	};
 	const ctx = {
 		ENV: { MEDIA: bucket, IMAGES: { info: async (b) => (calls.push(['info']), { format: 'png', width: 1, height: 1, fileSize: 1 }) } },
-		undoLog: null,
-		sqlDb: null,
+		dbState: { undoLog: null, sqlDb: null },
 		uploadIntentMark: async () => {},
 		r2RecordIfNew: async () => {},
 		releaseReservedKey: async () => {},

@@ -1,0 +1,358 @@
+// node --test runtime/tests/db-bridge.test.mjs (#1999, step of #1320).
+// runtime/index/db-bridge.mjs on node:sqlite through an adapter shaped like the Durable Object's ctx.storage.sql
+// (exec(sql, ...params) -> a cursor with raw(), toArray(), columnNames, rowsRead, rowsWritten), and a fake undo log.
+// The moved functions take their state as parameters (dbState, fault, stats, callbacks), so each test builds
+// its own state and reads it back; nothing reaches index.js. The call sites in index.js are pinned by the
+// count tests at the bottom (the undef check cannot see a dropped argument).
+import { engineSrc } from './engine-src.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import {
+	createDbState, createFaultState, dbConnStats, shapeTableNames, countTable, d1ping, undoFor, txnOp, txnRecover,
+	txnEndStrict, txnEnd, sqlStatement, sqlRun, dumpTo, importInto, dbping,
+} from '../index/db-bridge.mjs';
+import { END_FAIL_MESSAGE, UNDO_FAIL_MESSAGE } from '../fault-inject.mjs';
+
+function fakeSql() {
+	const d = new DatabaseSync(':memory:');
+	// The Durable Object's sql.exec takes an ArrayBuffer for a blob, and sqlParams makes one. Node 22's node:sqlite refuses an
+	// ArrayBuffer parameter (it wants a typed array), so the fake hands it a Uint8Array view of the same bytes.
+	const bindable = (v) => (v instanceof ArrayBuffer ? new Uint8Array(v) : v);
+	const exec = (sql, ...rawParams) => {
+		const params = rawParams.map(bindable);
+		const st = d.prepare(sql);
+		const cols = st.columns().map((c) => c.name);
+		let rows = [];
+		let changes = 0;
+		if (cols.length) { st.setReturnArrays(true); rows = st.all(...params); } else changes = st.run(...params).changes;
+		return { columnNames: cols, rowsRead: rows.length, rowsWritten: changes, raw: () => rows[Symbol.iterator](), toArray: () => rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]]))), one: () => Object.fromEntries(cols.map((c, i) => [c, rows[0][i]])) };
+	};
+	const storage = { transactionSync(fn) { d.exec('SAVEPOINT ts'); try { const r = fn(); d.exec('RELEASE ts'); return r; } catch (e) { d.exec('ROLLBACK TO ts'); d.exec('RELEASE ts'); throw e; } } };
+	const db = { exec, databaseSize: 4096, storage };
+	return { db, storage, raw: d };
+}
+const newStats = () => ({ calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} });
+
+test('createDbState and createFaultState: the fields are the old module lets, with the old defaults', () => {
+	assert.deepEqual(createDbState(), { sqlDb: null, shapeTables: null, sqlStorage: null, undoLog: null, undoFailOn: false });
+	const f = createFaultState();
+	assert.deepEqual(Object.keys(f).sort(), ['endFailOn', 'faultHeld', 'faultPending', 'faultReq', 'killMsg', 'sqlFailAt', 'sqlFailCron', 'sqlFailMsg', 'stallAt', 'stallAtMs', 'stallResumes']);
+	assert.equal(f.faultPending, false); assert.equal(f.faultReq, null); assert.equal(f.sqlFailAt, null); assert.equal(f.sqlFailMsg, '');
+	assert.equal(f.stallAtMs, 0); assert.equal(f.stallAt, null); assert.equal(f.sqlFailCron, false); assert.equal(f.endFailOn, false); assert.equal(f.killMsg, null);
+	assert.ok(f.stallResumes instanceof Map); assert.deepEqual(f.faultHeld, []);
+	assert.notEqual(createFaultState().faultHeld, f.faultHeld, 'each state has its own array and map');
+	assert.notEqual(createFaultState().stallResumes, f.stallResumes);
+});
+
+test('sqlStatement: a SELECT, an INSERT with params and a blob round trip, stats counted', () => {
+	const { db } = fakeSql();
+	const dbState = createDbState(); const fault = createFaultState(); const stats = newStats();
+	const fails = [];
+	const run = (m) => sqlStatement(db, m, dbState, fault, stats, (f) => fails.push(f));
+	assert.equal(run({ sql: 'CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b BLOB)' }).ok, true);
+	const ins = run({ sql: 'INSERT INTO t (a, b) VALUES (?, ?)', params: ['x', { $b: Buffer.from([1, 2, 3]).toString('base64') }] });
+	assert.deepEqual([ins.ok, ins.changes, ins.last_row_id], [true, 1, 1]);
+	const sel = run({ sql: 'SELECT a, b FROM t' });
+	assert.equal(sel.ok, true); assert.equal(sel.blob, true); assert.deepEqual(sel.columns, ['a', 'b']);
+	assert.equal(sel.rows[0][0], 'x'); assert.deepEqual(sel.rows[0][1], { $b: 'AQID' });
+	assert.equal(stats.calls, 3); assert.equal(stats.log.length, 3); assert.ok(stats.log.every((l) => l.startsWith('ok  ')));
+	assert.deepEqual(fails, []);
+});
+
+test('sqlStatement: a failing statement is noted, logged and answered { ok: false, error }, never thrown', () => {
+	const { db } = fakeSql();
+	const dbState = createDbState(); const fault = createFaultState(); const stats = newStats();
+	const fails = [];
+	const r = sqlStatement(db, { sql: 'SELECT * FROM missing_table' }, dbState, fault, stats, (f) => fails.push(f));
+	assert.equal(r.ok, false); assert.match(r.error, /missing_table/);
+	assert.equal(fails.length, 1); assert.equal(fails[0].src, 'storage'); assert.equal(fails[0].sql, 'SELECT * FROM missing_table'); assert.equal(fails[0].error, r.error);
+	assert.ok(stats.log[0].startsWith('ERR SELECT * FROM missing_table => '));
+});
+
+test('sqlStatement: the sql-fail seam reads fault live, fires once, before the statement runs', () => {
+	const { db } = fakeSql();
+	const dbState = createDbState(); const fault = createFaultState(); const stats = newStats();
+	const fails = [];
+	const run = (sql) => sqlStatement(db, { sql }, dbState, fault, stats, (f) => fails.push(f));
+	run('CREATE TABLE seam (a)');
+	assert.equal(run('INSERT INTO seam VALUES (1)').ok, true, 'unarmed: runs');
+	fault.sqlFailAt = 'INSERT INTO seam'; fault.sqlFailMsg = 'injected: reset';
+	const hit = run('INSERT INTO seam VALUES (2)');
+	assert.deepEqual([hit.ok, hit.error], [false, 'injected: reset']);
+	assert.equal(fault.sqlFailAt, null, 'one shot: cleared on the shared object');
+	assert.equal(run('INSERT INTO seam VALUES (3)').ok, true, 'the next statement runs');
+	assert.equal(db.exec('SELECT count(*) FROM seam').raw().next().value[0], 2, 'the failed statement never reached storage');
+	assert.equal(fails.length, 1); assert.equal(fails[0].error, 'injected: reset');
+	// a needle that does not match leaves the arm in place
+	fault.sqlFailAt = 'never-appears-in-sql';
+	run('INSERT INTO seam VALUES (4)');
+	assert.equal(fault.sqlFailAt, 'never-appears-in-sql');
+});
+
+test('sqlStatement: faultPending stays armed on a statement that is not the target (live read of the field)', () => {
+	const { db } = fakeSql();
+	const dbState = createDbState(); const fault = createFaultState(); const stats = newStats();
+	sqlStatement(db, { sql: 'CREATE TABLE f (a)' }, dbState, fault, stats, () => {});
+	fault.faultPending = true; fault.faultReq = 'r1';
+	sqlStatement(db, { sql: 'INSERT INTO f VALUES (1)' }, dbState, fault, stats, () => {});
+	assert.equal(fault.faultPending, true, 'only the INSERT into wp_posts fires it');
+});
+
+test('sqlStatement: the after-insert seam fires on the INSERT into wp_posts, once, reading fault live (faultHeld, faultReq)', () => {
+	const { db } = fakeSql();
+	const dbState = createDbState(); const fault = createFaultState(); const stats = newStats();
+	sqlStatement(db, { sql: 'CREATE TABLE wp_posts (id INTEGER PRIMARY KEY, t TEXT)' }, dbState, fault, stats, () => {});
+	// exhaustMemory pushes each 4 MiB chunk into faultHeld; a held that refuses every push ends it after 65 tries, so the test does not take 4 GiB.
+	let pushes = 0;
+	fault.faultHeld = { push() { pushes++; throw new RangeError('test: refuse'); } };
+	fault.faultPending = true; fault.faultReq = 'req-77';
+	const logs = []; const log = console.log; console.log = (l) => logs.push(l);
+	try { assert.equal(sqlStatement(db, { sql: "INSERT INTO wp_posts (t) VALUES ('a')" }, dbState, fault, stats, () => {}).ok, true); } finally { console.log = log; }
+	assert.equal(fault.faultPending, false, 'one shot, on the shared object');
+	assert.ok(pushes > 0, 'the held array of the fault object is the one used');
+	assert.ok(logs.some((l) => l.includes('"at":"after-insert"') && l.includes('req-77')));
+	assert.ok(logs.some((l) => l.includes('fault-not-killed')));
+});
+
+test('sqlStatement and sqlRun: dbState.undoLog is read live, at each statement, with dbState.sqlStorage', () => {
+	const { db } = fakeSql();
+	const dbState = createDbState(); const fault = createFaultState(); const stats = newStats();
+	const seen = [];
+	const run = (sql) => sqlStatement(db, { sql }, dbState, fault, stats, () => {});
+	run('CREATE TABLE u (a)');
+	dbState.sqlStorage = { tag: 'storage-1' };
+	dbState.undoLog = {
+		statement(d, storage, sql, runFn, params) { seen.push(['statement', storage.tag, sql, params.length]); return runFn(); },
+		afterStatement(d, sql, rows) { seen.push(['after', sql, rows]); },
+	};
+	assert.equal(run('INSERT INTO u VALUES (1)').ok, true);
+	assert.deepEqual(seen, [['statement', 'storage-1', 'INSERT INTO u VALUES (1)', 0], ['after', 'INSERT INTO u VALUES (1)', 1]]);
+	dbState.sqlStorage = { tag: 'storage-2' };
+	run('SELECT a FROM u');
+	assert.equal(seen[2][1], 'storage-2', 'the storage is read at the statement, not copied at the first one');
+	assert.deepEqual(seen[3], ['after', 'SELECT a FROM u', 0], 'a read goes through afterStatement too');
+	dbState.undoLog = null;
+	seen.length = 0;
+	assert.equal(run('INSERT INTO u VALUES (2)').ok, true);
+	assert.deepEqual(seen, [], 'an undo log set back to null is not called');
+	assert.equal(sqlRun(db, { sql: 'SELECT 1' }, [], dbState, stats).reply.ok, true);
+});
+
+test('txnOp, txnRecover, txnEndStrict, txnEnd: they call the undo accessor they are given', async () => {
+	const calls = [];
+	const u = { txnOp: (...a) => (calls.push(['txnOp', a.length]), { ok: true }), recover: () => ({ req: 'r9', r2: ['k1', 'k2'] }), finishCacheDrops: async () => calls.push(['finish']), end: () => calls.push(['end']) };
+	const undo = () => u;
+	assert.deepEqual(txnOp('db', 'st', { op: 'begin' }, undo), { ok: true });
+	const deleted = [];
+	const r = await txnRecover('db', 'st', undo, async (req, keys) => { deleted.push([req, keys]); return true; });
+	assert.deepEqual(r, { req: 'r9', r2: ['k1', 'k2'] });
+	assert.deepEqual(deleted, [['r9', ['k1', 'k2']]], 'the frame files go through the callback (#1039)');
+	const fault = createFaultState();
+	assert.equal(txnEndStrict('db', 'st', undo, fault), null);
+	txnEnd('db', 'st', undo, fault);
+	assert.equal(calls.filter((c) => c[0] === 'end').length, 2);
+});
+
+test('txnRecover: a failing recovery is logged and answers null; no files deleted without a request frame', async () => {
+	const boom = { recover: () => { throw new Error('recover blew'); }, finishCacheDrops: async () => {} };
+	const err = console.error; const lines = [];
+	console.error = (s) => lines.push(s);
+	try {
+		assert.equal(await txnRecover('db', 'st', () => boom, async () => assert.fail('no delete')), null);
+	} finally { console.error = err; }
+	assert.match(lines[0], /recoverFailed.*recover blew/);
+	const none = { recover: () => ({ req: 'r', r2: [] }), finishCacheDrops: async () => {} };
+	assert.deepEqual(await txnRecover('db', 'st', () => none, async () => assert.fail('no delete')), { req: 'r', r2: [] });
+});
+
+test('txnEndStrict and txnEnd: fault.endFailOn is read live, at the close; strict returns the text, plain logs it', () => {
+	const ends = [];
+	const undo = () => ({ end: () => ends.push('end') });
+	const fault = createFaultState();
+	assert.equal(txnEndStrict('db', 'st', undo, fault), null);
+	fault.endFailOn = true;
+	const err = console.error; const lines = [];
+	console.error = (s) => lines.push(s);
+	try {
+		assert.equal(txnEndStrict('db', 'st', undo, fault), END_FAIL_MESSAGE, 'strict: returned, the frame stays open');
+		assert.equal(txnEnd('db', 'st', undo, fault), undefined, 'plain: logged, never thrown');
+	} finally { console.error = err; }
+	assert.equal(ends.length, 1, 'neither close ran while the seam was on');
+	assert.equal(lines.length, 2); assert.match(lines[1], /endFailed/);
+	fault.endFailOn = false;
+	txnEnd('db', 'st', undo, fault);
+	assert.equal(ends.length, 2, 'and runs again when the seam is cleared');
+});
+
+test('undoFor: makes the log once, keeps it in dbState.undoLog, hands the same one back', () => {
+	const dbState = createDbState(); const stats = { txnOps: 0, undoRows: 0 };
+	let envReads = 0;
+	const getEnv = () => (envReads++, { REQUEST_FRAMES: 'on' });
+	const u = undoFor(dbState, stats, {}, getEnv, { REQUEST_FRAMES: 'off' });
+	assert.equal(dbState.undoLog, u); assert.equal(typeof u.arm, 'function');
+	assert.equal(undoFor(dbState, stats, {}, getEnv, undefined), u, 'the second call does not make another');
+	const preset = { preset: true };
+	dbState.undoLog = preset;
+	assert.equal(undoFor(dbState, stats, {}, getEnv), preset, 'a log already in dbState (the object-cache accessor sees the same one) is kept');
+});
+
+test('undoFor: frames is asked at each arm from getEnv or the env of the call; undoFailOn is read live at a rollback', () => {
+	const { db, storage } = fakeSql();
+	db.exec('CREATE TABLE t (v TEXT)');
+	const stats = { txnOps: 0, undoRows: 0 };
+	const frameOpenAfterWrite = (dbState, getEnv, env) => {
+		const u = undoFor(dbState, stats, {}, getEnv, env);
+		u.recover(db, storage);
+		u.arm(db, 'r-' + Math.random());
+		u.statement(db, storage, "INSERT INTO t VALUES ('x')", () => ({ reply: { ok: true, changes: 1 }, rowsWritten: 1 }), []);
+		const open = u.frameOpen();
+		u.end(db, storage);
+		return open;
+	};
+	assert.equal(frameOpenAfterWrite(createDbState(), () => ({ REQUEST_FRAMES: 'on' })), true, 'from getEnv (the default env)');
+	assert.equal(frameOpenAfterWrite(createDbState(), () => ({ REQUEST_FRAMES: 'off' })), false);
+	assert.equal(frameOpenAfterWrite(createDbState(), () => ({ REQUEST_FRAMES: 'off' }), { REQUEST_FRAMES: 'on' }), true, 'the env of the call wins');
+	assert.equal(frameOpenAfterWrite(createDbState(), () => null), false, 'no env at all: no frame');
+	const dbState = createDbState();
+	const u = undoFor(dbState, stats, {}, () => ({ REQUEST_FRAMES: 'on' }));
+	u.recover(db, storage); u.arm(db, 'r-fault');
+	u.statement(db, storage, "INSERT INTO t VALUES ('y')", () => ({ reply: { ok: true, changes: 1 }, rowsWritten: 1 }), []);
+	dbState.undoFailOn = true;
+	assert.throws(() => u.rollbackFrame(db, storage), new RegExp(UNDO_FAIL_MESSAGE.slice(0, 20).replace(/[^\w ]/g, '.')), 'the seam, read live from dbState');
+	dbState.undoFailOn = false;
+	assert.doesNotThrow(() => u.rollbackFrame(db, storage));
+});
+
+test('undoFor: the env is read live at each arm: a log made while getEnv answered nothing opens frames once it answers (the (env || getEnv()) fallback)', () => {
+	const { db, storage } = fakeSql();
+	db.exec('CREATE TABLE t (v TEXT)');
+	let current = null;
+	const dbState = createDbState();
+	const u = undoFor(dbState, { txnOps: 0, undoRows: 0 }, {}, () => current);
+	u.recover(db, storage);
+	const write = (req) => {
+		u.arm(db, req);
+		u.statement(db, storage, "INSERT INTO t VALUES ('x')", () => ({ reply: { ok: true, changes: 1 }, rowsWritten: 1 }), []);
+		const open = u.frameOpen();
+		u.end(db, storage);
+		return open;
+	};
+	assert.equal(write('r-none'), false, 'no env yet: no frame');
+	current = { REQUEST_FRAMES: 'on' };
+	assert.equal(write('r-on'), true, 'getEnv now answers: the same log opens a frame');
+});
+
+test('shapeTableNames: nothing without a database, the table names once, then the cached map', () => {
+	const dbState = createDbState();
+	assert.equal(shapeTableNames(dbState), null);
+	const { db } = fakeSql();
+	dbState.sqlDb = db;
+	assert.equal(shapeTableNames(dbState), null, 'an empty database names no table, and stays unset');
+	assert.equal(dbState.shapeTables, null);
+	db.exec('CREATE TABLE Wp_Posts (a)');
+	const m = shapeTableNames(dbState);
+	assert.equal(m.get('wp_posts'), 'Wp_Posts'); assert.equal(dbState.shapeTables, m);
+	db.exec('CREATE TABLE later (a)');
+	assert.equal(shapeTableNames(dbState), m, 'cached: a table made later shows at the next isolate');
+	assert.equal(m.has('later'), false);
+});
+
+test('countTable counts by the table its SQL names, into the stats it is given', () => {
+	const stats = newStats();
+	countTable('SELECT * FROM wp_posts WHERE id = 1', stats);
+	countTable('SELECT * FROM wp_posts', stats);
+	assert.equal(Object.values(stats.dbTables).reduce((a, b) => a + b, 0), 2);
+});
+
+test('dbConnStats reads the handler it is given; d1ping routes through withPhp only with a handler', async () => {
+	assert.equal(dbConnStats(null), null);
+	assert.equal(dbConnStats({}), null);
+	assert.deepEqual(dbConnStats({ connStats: () => ({ n: 2, ms: 5 }) }), { n: 2, ms: 5 });
+	const url = new URL('https://x.test/_d1ping?n=1');
+	const queries = [];
+	const handler = { query: async (env, m) => (queries.push(m.mysql), { ok: true }) };
+	let wrapped = 0;
+	const withPhp = (fn) => (wrapped++, fn());
+	const res = await d1ping({ cf: { colo: 'EWR' } }, {}, url, {}, handler, withPhp);
+	assert.equal(wrapped, 1); assert.equal(queries.length, 1); assert.equal((await res.json()).colo, 'EWR');
+	const d1 = { prepare: () => ({ bind: () => ({ first: async () => 1 }) }) };
+	const res2 = await d1ping({ cf: {} }, { DB: d1 }, url, {}, null, withPhp);
+	assert.equal(wrapped, 1, 'no handler: not under withPhp'); assert.equal(res2.status, 200);
+});
+
+test('dumpTo then importInto round trip over an in-memory fake; replace and append refusals', async () => {
+	const src = fakeSql();
+	src.db.exec('CREATE TABLE a (id INTEGER PRIMARY KEY, name TEXT, bin BLOB)');
+	src.db.exec("INSERT INTO a (name, bin) VALUES ('one', x'0102'), ('two', NULL)");
+	src.db.exec('CREATE INDEX a_name ON a (name)');
+	src.db.exec('CREATE TABLE _wp_undo_x (k)');
+	const dbState = createDbState(); dbState.sqlDb = src.db;
+	const chunks = [];
+	const writer = { write: (b) => (chunks.push(Buffer.from(b).toString()), Promise.resolve()), close: () => Promise.resolve() };
+	await dumpTo(writer, {}, 'object', dbState);
+	const text = chunks.join('');
+	const lines = text.trim().split('\n').map((l) => JSON.parse(l));
+	assert.deepEqual(lines[lines.length - 1], { end: true, rows: 2 });
+	assert.ok(!text.includes('_wp_undo'), 'the undo log tables are not data');
+	const dst = fakeSql();
+	assert.deepEqual(importInto(dst.db, dst.storage, text, false, false).end, { end: true, rows: 2 });
+	assert.deepEqual([...dst.db.exec('SELECT name FROM a ORDER BY id').raw()], [['one'], ['two']]);
+	assert.throws(() => importInto(dst.db, dst.storage, text, false, false), /exist; import with replace=1/);
+	assert.equal(importInto(dst.db, dst.storage, text, true, false).statements, lines.length - 1);
+	assert.throws(() => importInto(dst.db, dst.storage, text, true, true), /replace=1 and append=1 together/);
+	assert.equal(importInto(dst.db, dst.storage, JSON.stringify({ sql: 'INSERT INTO a (name) VALUES (?)', params: ['three'] }), false, true).statements, 1);
+	assert.throws(() => importInto(dst.db, dst.storage, '{"error":"x"}', false, true), /the dump has an error line: x/);
+});
+
+test('dumpTo with no database in dbState answers an error line and closes (the live read of dbState.sqlDb)', async () => {
+	const chunks = []; let closed = 0;
+	const writer = { write: (b) => (chunks.push(Buffer.from(b).toString()), Promise.resolve()), close: () => (closed++, Promise.resolve()) };
+	await dumpTo(writer, {}, 'object', createDbState());
+	assert.match(chunks.join(''), /"error"/); assert.equal(closed, 1);
+	const chunks2 = [];
+	const w2 = { write: (b) => (chunks2.push(Buffer.from(b).toString()), Promise.resolve()), close: () => Promise.resolve() };
+	await dumpTo(w2, {}, 'd1', createDbState());
+	assert.match(chunks2.join(''), /no DB binding/);
+});
+
+test('dbping refuses the object probe without a database', async () => {
+	const r = await dbping({}, new URL('https://x.test/_dbping?db=object'), null);
+	assert.equal(r.status, 409);
+});
+
+// ---- the call sites in index.js, pinned with counts (a dropped argument is not an undefined name) ----
+const src = engineSrc();
+const count = (re) => (src.match(re) || []).length;
+test('#1999 index.js call sites pass the state and callbacks the moved functions now take', () => {
+	assert.equal(count(/(?<!function )\btxnRecover\(/g), 4, 'the constructor, the fetch recovery, the alarm, the /_frame route');
+	assert.equal(count(/await txnRecover\([^()]*, undo, deleteFrameR2\)/g), 4);
+	assert.equal(count(/\btxnEndStrict\(sql, this\.ctx\.storage, undo, fault\)/g), 1);
+	assert.equal(count(/(?<!function )\btxnEnd\([^()]*, undo, fault\)/g), 2);
+	assert.equal(count(/txnOp\(dbState\.sqlDb, dbState\.sqlStorage, m\.txn, undo\)/g), 1);
+	assert.equal(count(/sqlStatement\(dbState\.sqlDb, m, dbState, fault, stats, noteFailure\)/g), 1);
+	assert.equal(count(/(?<!function )d1ping\(req, env, url, ctx, dbHandler, withPhp\)/g), 2, 'both routes');
+	assert.equal(count(/(?<!function )dbConnStats\(dbHandler\)/g), 2);
+	assert.equal(count(/(?<!function )shapeTableNames\(dbState\)/g), 2, 'the provider and the warm read');
+	assert.equal(count(/countTable\(String\(m\.mysql\), stats\)/g), 1);
+	assert.equal(count(/(?<!function )dumpTo\([^()]*(?:\([^()]*\))?[^()]*, dbState\)/g), 2, 'the snapshot and the /_dump route');
+	assert.equal(count(/\(\) => dbState\.undoLog,/g), 1, 'object-cache reads the undo log through an accessor, live');
+	assert.ok(src.includes('return undoFor(dbState, stats, oc, () => ENV, env);'), 'undo() keeps its env = ENV default');
+	assert.ok(src.includes('function undo(env = ENV) {'));
+	assert.equal(count(/^const dbState = createDbState\(\); \/\/ /gm), 1, 'created bare: no seam on at start');
+	assert.equal(count(/\n\t+fault\.endFailOn = false; \/\/ bd1201: after the close above/g), 1, 'the post-run clear of endFailOn');
+	assert.ok(/fault\.endFailOn = false;[^\n]*\n\t+fault\.killMsg = null;\n/.test(src), 'and of killMsg, right after it, in the finally');
+	assert.equal(count(/if \(uf !== null\) \{ dbState\.undoFailOn = uf;/g), 1, 'the undoFailOn arm writes dbState.undoFailOn');
+	assert.equal(count(/^const fault = createFaultState\(\); \/\/ /gm), 1, 'created bare: nothing armed at start');
+});
+test('#1999 no bare old state name is left in the engine: every read and write is dbState.x or fault.x', () => {
+	const code = src.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
+	for (const n of ['faultPending', 'faultReq', 'sqlFailAt', 'sqlFailMsg', 'stallAt', 'stallAtMs', 'stallResumes', 'sqlFailCron', 'endFailOn', 'killMsg', 'faultHeld']) {
+		const bare = (code.match(new RegExp('(?<![\\w$.])' + n + '\\b(?!:)', 'g')) || []).length;
+		assert.equal(bare, 0, 'a bare ' + n + ' is left');
+	}
+	for (const n of ['sqlDb', 'sqlStorage', 'undoLog', 'undoFailOn']) {
+		const bare = (code.match(new RegExp('(?<![\\w$.])' + n + '\\b(?!:)', 'g')) || []).length;
+		assert.equal(bare, 0, 'a bare ' + n + ' is left');
+	}
+});
