@@ -1,9 +1,9 @@
 // node --test runtime/tests/php-source-guard.test.mjs
 // A path that names a PHP file without ending in ".php" is refused before the PHP request handler, which would
 // send the file's source. The spellings are the ones measured serving wp-runtime.php on local wrangler dev.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { phpSourcePath, strictIsFile } from '../php-source-guard.mjs';
 
 const pathnameOf = (spelled) => new URL('https://site.example' + spelled).pathname; // as the Worker reads it
@@ -66,7 +66,7 @@ test('a path that never stops decoding is refused', () => {
 });
 
 test('index.js refuses such a path before the one call that hands a request to PHP', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ phpSourcePath, strictIsFile \} from '\.\/php-source-guard\.mjs';/);
 	const guard = src.indexOf("if (phpSourcePath(url.pathname)) return new Response('Not Found', { status: 404");
 	const calls = [...src.matchAll(/handler\.request\(/g)].map((m) => m.index);
@@ -114,7 +114,7 @@ test('strictIsFile: a lookup that throws is not a file', () => {
 });
 
 test('index.js puts strictIsFile on the runtime before the handler is made', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const wrap = src.indexOf('php.isFile = strictIsFile(php[__private__dont__use].FS, php.isFile.bind(php));');
 	const made = [...src.matchAll(/new PHPRequestHandler\(/g)].map((m) => m.index);
 	assert.equal(made.length, 1, 'one handler is made; a second one needs its own wrap');

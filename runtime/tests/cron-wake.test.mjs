@@ -3,6 +3,7 @@
 // (5 min) ahead, so the first tick on the new build waits that long (#1354, measured on cf759hw). The operator
 // route /_cron-wake pulls that alarm in to now through pullIn. It does not run a cron leg. The object's own
 // alarm runs the tick. No spike token gets the existing 403. A_CRON off answers and changes nothing.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -147,7 +148,7 @@ test('#1360 #1381 the wake function arms or pulls the alarm; it does not run a c
 });
 
 test('#1360 the gateway route is after the spike gate, cron off does not fetch, and neither side runs a leg', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });");
 	const route = src.indexOf('if (url.pathname === CRON_WAKE_PATH)');
 	assert.ok(gate > 0 && route > gate, 'public /_cron-wake is after the gateway spike gate (no token: 403)');

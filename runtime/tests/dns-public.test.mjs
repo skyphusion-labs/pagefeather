@@ -3,6 +3,7 @@
 // 172.29.2.0: measured locally), which are in 172.16.0.0/12, so wp_http_validate_url refused every external host. The
 // Worker now resolves a name for real (DNS over HTTPS) and a host counts as external only when EVERY address is public,
 // by stock WordPress's ranges plus loopback, link-local and the IPv6 private ranges.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isPublicAddress, hostIsPublic, isSyntheticAddress, DOH_URL, DOH_TIMEOUT_MS } from '../dns-public.mjs';
@@ -44,8 +45,7 @@ test('#1156 hostIsPublic caches by host for the record TTL (at most 300 s), so a
 	assert.ok(calls > first, 'past the 120 s TTL: looked up again');
 });
 test('#1156 index.js answers the dnsPublic bridge op with hostIsPublic', async () => {
-	const { readFileSync } = await import('node:fs');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ hostIsPublic \} from '\.\/dns-public\.mjs';/);
 	assert.match(src, /if \(m\.dnsPublic\) return \(await hostIsPublic\(m\.dnsPublic && m\.dnsPublic\.host\)\) \? '1' : '0';/);
 });

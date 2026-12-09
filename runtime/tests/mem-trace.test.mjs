@@ -1,3 +1,4 @@
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -5,7 +6,7 @@ import { PERF_HEADERS, scrubPerfHeaders } from '../perf-headers.mjs';
 
 // index.js cannot be imported under node (it loads php-wasm), so these read its source, as
 // site-lock.test.mjs does. The memory trace (#434) is operator-only end to end.
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const php = readFileSync(new URL('../php/mem-trace.php', import.meta.url), 'utf8');
 
 test('x-mem-trace and x-mem-off reach PHP only with a valid spike token', () => {

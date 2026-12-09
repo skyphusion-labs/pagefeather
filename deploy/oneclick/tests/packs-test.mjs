@@ -11,6 +11,7 @@
 // is unchanged, knobs included.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { engineSrc } from '../../../runtime/tests/engine-src.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addSite, connectDatabase, POST_CHECK } from '../sites.mjs';
@@ -183,7 +184,7 @@ const REAL_IMPORTS = [
   "import OPCACHE_REMOTE from './build/opcache-remote-index.js';",
   "import SITE_REMOTE from './build/site-remote-index.js';",
 ];
-const indexSrc = await readFile(join(HERE, '..', '..', '..', 'runtime', 'index.js'), 'utf8');
+const indexSrc = engineSrc();
 if (!REAL_IMPORTS.every((line) => indexSrc.includes(line))) {
   console.log('FAIL runtime/index.js no longer has the pack import shape');
   process.exit(1);

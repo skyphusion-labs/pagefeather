@@ -2,10 +2,10 @@
 // The lead's condition for a synchronous request-path send: measure the send time live first (a send inside wp_mail is
 // held PHP lock on approach A; stop if the p95 is above about 1 s). Every env.EMAIL.send is timed: email-sent carries
 // ms, and a refused send's email-send-failed line carries it too (sendTimed attaches it to the rejection).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('#1135 each send is timed: email-sent carries ms', () => {
 	assert.match(src, /function sendTimed\(p\) \{/);

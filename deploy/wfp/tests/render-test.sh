@@ -314,6 +314,7 @@ ok "no WOO_EXTRAS var by default" "$(env -u WOO_EXTRAS bash -c ". '$LIB'; render
 ok "WOO_EXTRAS=off renders it" "$(WOO_EXTRAS=off render_user one https://wp-one.sub.workers.dev | wex | grep -qx '"off"' && echo 1 || echo 0)"
 for bad in on yes 0 1 NO; do ok "WOO_EXTRAS=$bad fails the render" "$(WOO_EXTRAS=$bad render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
 B2=$(cd "$HERE/../../../runtime" && pwd)
+ENGF="$T/engine.js"; sh "$B2/tests/engine-src.sh" > "$ENGF"
 ok "woo-extras.php forces the four pinned options off and does not filter analytics" "$(
   f=$B2/php/woo-extras.php
   [ -f "$f" ] \
@@ -327,7 +328,7 @@ ok "woo-extras.php forces the four pinned options off and does not filter analyt
     && ! grep -q 'pre_option_woocommerce_analytics_enabled' "$f" \
     && echo 1 || echo 0
 )"
-ok "index.js defines SKYPHUSION_WOO_EXTRAS only for WOO_EXTRAS off" "$(grep -q "ENV.WOO_EXTRAS === 'off'" "$B2/index.js" && grep -q "define('SKYPHUSION_WOO_EXTRAS', 'off')" "$B2/index.js" && echo 1 || echo 0)"
+ok "index.js defines SKYPHUSION_WOO_EXTRAS only for WOO_EXTRAS off" "$(grep -q "ENV.WOO_EXTRAS === 'off'" "$ENGF" && grep -q "define('SKYPHUSION_WOO_EXTRAS', 'off')" "$ENGF" && echo 1 || echo 0)"
 ok "build.sh copies woo-extras.php into mu-plugins" "$(grep -q 'php/woo-extras.php' "$B2/build.sh" && echo 1 || echo 0)"
 # #715 review2 2: the start-by and the object-call deadline are recorded settings, so the escape hatch
 # (OBJECT_START_BY_S=off) has an IaC path. Unset renders no var (the code default); off or 1..600 renders it.

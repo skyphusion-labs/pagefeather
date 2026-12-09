@@ -3,6 +3,7 @@
 // handler only with enable_request_signal, and Cloudflare does not say a Durable Object sees its caller's stub.fetch
 // abort). So the Worker stamps a start-by on each forwarded request, and the object sheds (never runs) a request not
 // granted by then: the lock's pre-run shed is provably "not run". #703's deadline then bounds only started runs.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -55,7 +56,7 @@ test('the header names', () => {
 	assert.equal(CALL_HEADER, 'x-pf-call');
 });
 test('index.js wires it on both sides (index.js imports the wasm engine, so it cannot load here)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	// review 8: the Worker strips client copies of both headers on EVERY path, first thing in serve(), so neither the
 	// object path nor the Worker's own PHP (WordPress would see HTTP_X_PF_*) ever gets a client's value.
 	const serve = src.slice(src.indexOf('	async serve(req, env, ctx) {'), src.indexOf("if (url.pathname === '/_ping')"));
@@ -115,7 +116,7 @@ test('review2 10: one shed answer for both sheds: never stored, overloaded, Retr
 	for (const h of ['x-overloaded', 'retry-after', 'cloudflare-cdn-cache-control', 'x-php-lock']) assert.equal(sb.headers.get(h), r.headers.get(h), h);
 });
 test('review2 wiring: one arrival refusal and no write before the run; the shed says why; the call id on overflow-local; the deadline line names its answer', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const obj = src.slice(src.indexOf('	async fetch(raw) {'), src.indexOf('function phpObjectName('));
 	// review2 5 and 9: exactly one refusal, and the origin write and the cron rearm happen INSIDE the run (a shed never writes).
 	assert.equal(obj.split('startByResponse()').length - 1, 2, 'one arrival refusal, one lock-shed answer');
@@ -154,7 +155,7 @@ test('review2 4: a request granted on a stale clock reads it again after a tick,
 	assert.equal(r.late, true);
 });
 test('review2 4 wiring: the object rechecks before the writes and before PHP, only when it queued behind another run', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const obj = src.slice(src.indexOf('	async fetch(raw) {'), src.indexOf('function phpObjectName('));
 	const run = obj.indexOf('const objectRun = await withPhp(');
 	// review3 5: the lock runs the recheck at its grant (php-lock.mjs recheck), through its own tagged logger.
@@ -185,14 +186,14 @@ test('review3 7 and 8: one start-by parser (objectShedPlan returns it), no dead 
 	assert.equal(objectShedPlan('5000', 1000, 0).startBy, 5000);
 	assert.equal(objectShedPlan('5000', 6000, 0).startBy, 5000);
 	for (const bad of [null, '', 'x', '-1', '0']) assert.equal(objectShedPlan(bad, 1000, 0).startBy, 0, String(bad));
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.ok(!/Number\(startByHeader\)/.test(src), 'index.js parses no start-by of its own');
 	assert.ok(!/PHP_SHED_RETRY_AFTER_S/.test(src), 'the dead constant is gone');
 	assert.ok(!/event: 'overflow-local'[^\n]*callId \?/.test(src), 'overflow-local: the id is always set there');
 });
 
 test('#721 wiring: the object hands its request.signal to the lock, refuses a request already gone, and every site Worker emitter sets the flag', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const obj = src.slice(src.indexOf('	async fetch(raw) {'), src.indexOf('function phpObjectName('));
 	assert.ok(/signal: callerSignal,/.test(obj), 'the object passes its caller signal (disconnectSignal) to withPhp');
 	assert.ok(/function withPhp\(fn, \{[^}]*signal = null[^}]*\} = \{\}\)/.test(src) && /\t\t\tsignal,[^\n]*\n/.test(src), 'withPhp forwards it to the lock');
@@ -219,7 +220,7 @@ test('#721 audit: a caller gone mid-call gets a quiet 499 that is never stored a
 	assert.equal(disconnectAnswer('GET').headers.get('x-write-loss'), 'none');
 });
 test('#721 audit wiring: an unclassified error on a disconnected caller is answered, not thrown', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const fn = src.slice(src.indexOf('async function toPhpObjectCall('), src.indexOf('\n}\n', src.indexOf('async function toPhpObjectCall(')));
 	const catchStart = fn.indexOf('.catch((e) => {');
 	const gone = fn.indexOf('if (req.signal && req.signal.aborted) return { gone: true };');
@@ -245,7 +246,7 @@ test('OBJECT_DISCONNECT_SHED: on by default; off hands the lock no signal, so a 
 	assert.equal(await lock.run(async () => 'ran', { signal: disconnectSignal({}, ac.signal) }), PHP_SHED, 'on: it sheds');
 });
 test('OBJECT_DISCONNECT_SHED wiring: the object takes both the lock signal and the arrival check from disconnectSignal', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const obj = src.slice(src.indexOf('	async fetch(raw) {'), src.indexOf('function phpObjectName('));
 	assert.ok(/const callerSignal = disconnectSignal\(env, raw\.signal\);/.test(obj), 'one decision');
 	assert.ok(/const gone = !!\(callerSignal && callerSignal\.aborted\);/.test(obj), 'the arrival check follows it');
@@ -295,7 +296,7 @@ test('#752 recheckStartBy: a failed tick SHEDS (why tick-failed); a caller gone 
 	assert.equal(r.late, true); assert.equal(r.why, 'start-by');
 });
 test('#752 wiring: the front Worker answers /_tick FIRST; the object ticks against its own origin and passes its caller signal', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const entry = src.slice(src.lastIndexOf('export default {'));
 	const tick = entry.indexOf('if (url.pathname === TICK_PATH) return tickResponse();');
 	assert.ok(tick > 0 && tick < entry.indexOf('pageCacheRoute('), 'before the page cache, before any object call');

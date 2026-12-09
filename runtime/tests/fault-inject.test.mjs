@@ -2,9 +2,9 @@
 // fault injector. Armed only by the site var AND the spike token AND the request header; it fires after the
 // request's INSERT into wp_posts that changed a row; the kill is a memory exhaustion (the platform's own reset
 // path), and an isolate still alive after the cap is reported, never silent. Plus the index.js wiring.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { faultArmed, isFaultTarget, exhaustMemory, FAULT_HEADER, FAULT_AFTER_INSERT, sqlFailNeedle, FAULT_SQL_FAIL, FAULT_SQL_HEADER, SQL_FAIL_MESSAGE, sqlFailMessage, FAULT_SQL_KIND_HEADER, SQL_FAIL_BUSY_MESSAGE, SQL_FAIL_OTHER_MESSAGE, undoFailSet, FAULT_UNDO_HEADER, UNDO_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { MEMORY_RESET } from '../object-error.mjs';
 
@@ -42,7 +42,7 @@ test('the kill allocates and touches memory and holds it; alive after the cap is
 	assert.ok(new Uint8Array(held[0])[0] === 1, 'each chunk is touched (filled), so it is committed');
 });
 test('index.js wiring: armed per object request, fired after the statement, one shot, logged', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{[^}]*faultArmed[^}]*\} from '\.\/fault-inject\.mjs'/);
 	assert.match(src, /faultPending = faultArmed\(env, spikeOk, req\.headers\)/, 'armed in the object fetch, from the spike check');
 	const sqlStmt = src.slice(src.indexOf('function sqlStatement('), src.indexOf('function sqlRun('));
@@ -76,7 +76,7 @@ test('#766 sql-fail: armed only with the var, the spike token and the header; th
 	assert.ok(!MEMORY_RESET.test(SQL_FAIL_BUSY_MESSAGE) && /SQLITE_BUSY/.test(SQL_FAIL_BUSY_MESSAGE));
 });
 test('#766 index.js wiring: a request with a reset-class failure drops the object-cache keys it wrote, and its held L2 sets', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.ok(src.includes('const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !sqlFailCron) sqlFailAt = needle;'), 'armed per object request');
 	assert.ok(src.includes('sqlFailAt = null; // #766: nor this'), 'never carried to the next request');
 	assert.ok(/if \(sqlFailAt && String\(m\.sql\)\.includes\(sqlFailAt\)\) \{\s*sqlFailAt = null;/.test(src), 'one shot, before the statement runs');

@@ -1,9 +1,9 @@
 // node --test runtime/tests/r2-owned-prefix.test.mjs (#1729).
 // The deploy tool owns _build/ (settings.json, inputs.json). The Worker R2 op path refuses every
 // mutation under it. The second half runs the REAL r2opInner source from index.js against a fake bucket.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { normalizeKey, isDeployOwned, mutatedKeys, refuseOp } from '../r2-owned-prefix.mjs';
 import * as guard from '../r2-owned-prefix.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -52,7 +52,7 @@ test('mutatedKeys: reads change nothing, a move changes both ends', () => {
 
 // The real r2opInner, cut out of index.js, with its collaborators faked.
 function loadInner(calls) {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('async function r2opInner(op) {');
 	const b = src.indexOf('\n}\n', a);
 	assert.ok(a > 0 && b > a, 'r2opInner found in index.js');
@@ -139,7 +139,7 @@ function frameDb() {
 	return { exec, raw: d };
 }
 function loadDeleteFrame(deleted, undoLog, sqlDb) {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('async function deleteFrameR2(req, keys) {');
 	const b = src.indexOf('\n}\n', a);
 	assert.ok(a > 0 && b > a, 'deleteFrameR2 found in index.js');

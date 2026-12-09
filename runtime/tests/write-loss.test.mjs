@@ -1,4 +1,5 @@
 // write-loss.mjs (#350): a request whose writes failed in an isolate memory reset never answers success.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -29,7 +30,7 @@ test('the replacement: 500, no Retry-After, no Set-Cookie, never cached, says ch
 	assert.equal(r.body, WRITE_LOSS_BODY);
 });
 test('index.js: the guard returns the replacement BEFORE PHP headers are copied and before PHP answer is built', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const guard = src.indexOf('const lost = resetFailures(d.failures);');
 	const replace = src.indexOf('const wl = writeLossResponse(lost', guard);
 	const copy = src.indexOf('for (const [k, v] of Object.entries(r.headers))', guard - 2000);
@@ -79,7 +80,7 @@ test('mayHaveWritten: every method but GET and HEAD; those keep the #349 retry',
 	assert.equal(shouldRetryObjectError('memory', 'POST', 0), false);
 });
 test('index.js toPhpObject: a writing method killed by a reset gets the 500 before the 503 is built', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const branch = src.indexOf("if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {");
 	const wl = src.indexOf("writeLossResponse('unknown'", branch);
 	const h503 = src.indexOf('const headers = objectErrorHeaders(kind, name, OVERLOAD_RETRY_AFTER_S);', branch);
@@ -104,19 +105,19 @@ test('sqlShape keeps the verb and the table only', () => {
 	assert.ok(!sqlShape("INSERT INTO t VALUES ('buyer@example.com')").includes('@'));
 });
 test('index.js: the write-loss event logs sqlShape, never the statement text', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.ok(src.includes('firstSql: sqlShape(d.failures[0].sql)'));
 	assert.ok(!src.includes("firstSql: String(d.failures[0].sql || '').slice(0, 80)"));
 });
 test('index.js: the dead-letter event logs a recipient count, never an address', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const at = src.indexOf("m: 'email-dead-letter'");
 	assert.ok(at > 0);
 	const line = src.slice(src.lastIndexOf('\n', at), src.indexOf('\n', at));
 	assert.ok(line.includes('recipients:') && !/\bto: Array\.isArray\(to\)/.test(line), line);
 });
 test('index.js: no log line carries a URL query string (order keys and logins live there)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const logs = src.split('\n').filter((l) => /console\.(log|error|warn)\(/.test(l));
 	assert.ok(logs.length > 20, 'the scan read the log lines');
 	assert.deepEqual(logs.filter((l) => /url\.search|url\.href|req\.url/.test(l)), []);
@@ -164,7 +165,7 @@ test('#1004: internal write-loss carries x-platform-error and no x-isolate-reset
 	assert.ok(!Object.hasOwn(rolledBackResponse(false, 'storage', 0).headers, 'x-platform-error'));
 });
 
-const indexSrc = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const indexSrc = engineSrc();
 const memAt = indexSrc.indexOf('async function memIdOf(req, env) {');
 const memBody = indexSrc.slice(memAt, indexSrc.indexOf('\n}', memAt) + 2);
 const memRe = indexSrc.split('\n').find((l) => l.includes('const MEM_ID_RE = ')).match(/const MEM_ID_RE = (\/.*\/);/);
@@ -321,7 +322,7 @@ test('#795 the failure class: platform failures (retryable) against deterministi
 });
 
 test('#795 index.js: a PLATFORM failure is answered as a failure (after the reset branch); a deterministic one goes back to WordPress', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const lost = src.indexOf('const lost = resetFailures(d.failures);');
 	const any = src.indexOf('const platform = platformFailures(d.failures) > 0;');
 	const copy = src.indexOf('for (const [k, v] of Object.entries(r.headers))', lost);
@@ -335,7 +336,7 @@ test('#795 index.js: a PLATFORM failure is answered as a failure (after the rese
 });
 
 test('#809 index.js: a stranded frame answers the retryable 503 before PHP runs, and the cron leg is deferred', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const rec = src.indexOf("if (realTxn) await txnRecover(sql, this.ctx.storage);\n\t\t\t// #352: arm the request frame");
 	const gate = src.indexOf('if (realTxn && undo(env).stranded()) {');
 	const php = src.indexOf('res = await handle(req, env, url, spikeOk, maxBody, ctx);');
@@ -398,7 +399,7 @@ test('#836 refusedReadResponse: a non-retryable 500 naming the refusal; never ca
 });
 
 test('#836 index.js: a deterministic READ refusal answers refusedReadResponse with a structured event; other deterministic errors keep PHP answer', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const any = src.indexOf('const platform = platformFailures(d.failures) > 0;');
 	const copy = src.indexOf('for (const [k, v] of Object.entries(r.headers))', any);
 	const blk = src.slice(any, copy);
@@ -409,7 +410,7 @@ test('#836 index.js: a deterministic READ refusal answers refusedReadResponse wi
 });
 
 test('#1039 index.js: the write-loss answer says "rolled back" only when the frame proof holds AND its files were deleted', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const filesGone = rb \? await deleteFrameR2\(rb\.req, rb\.r2\) : true;\s*const rolled = filesGone && frameProvesRollback\(fr\) \? rolledBackResponse\(/);
 	assert.match(src, /if \(r && r\.r2 && r\.r2\.length\) await deleteFrameR2\(r\.req, r\.r2\);/, 'the next isolate recovery deletes the dead request files too');
 	assert.match(src, /await r2RecordIfNew\(B, op\.key\);\s*await B\.put\(op\.key/, 'a created key is recorded BEFORE its put');
@@ -440,7 +441,7 @@ test('#1178 PLATFORM_FAILURE knows the lean bridge connection faults', async () 
 	assert.equal(writeOutcomeUnknown([{ sql: "INSERT INTO t VALUES (1)", error: "Duplicate entry '1'" }]), false, 'a refused write was not applied');
 });
 test('#1178 index.js: a platform failure counts a connection-fault write as maybe saved (500, check before retry)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const saved = \(rb \? !\(filesGone && frameProvesRollback\(fr\)\) : wrote\) \|\| writeOutcomeUnknown\(d\.failures\);/);
 });
 
@@ -499,7 +500,7 @@ test('#1619 failedStatements: capped at 8, tolerant of empty input', () => {
 	assert.deepEqual(failedStatements([null]), [{ s: 'OTHER', c: 'other' }]);
 });
 test('#1619: the numeric write-loss event in index.js carries failedStmts and failedTotal', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /'@event': 'write-loss'[^\n]*failedStmts: failedStatements\(d\.failures\), failedTotal: d\.failures\.length/);
 });
 
@@ -572,7 +573,7 @@ test('#1619 sqlShape is bounded: a huge statement costs no scan beyond 400 chara
 });
 
 test('#1619 index.js registers the table-name provider and reads it once before any failure needs it', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /setShapeTables\(shapeTableNames\);/);
 	assert.match(src, /FROM sqlite_master WHERE type = 'table'/);
 	assert.ok(src.indexOf('shapeTableNames(); // #1619') > src.indexOf('isolateStart = Date.now(); // #474'), 'warmed at the start of a request');

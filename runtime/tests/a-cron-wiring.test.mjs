@@ -1,6 +1,6 @@
 // #855: approach A Workers Cron scaffold (offline). Live acceptance is issue #855 bullets 1 to 4.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -19,7 +19,7 @@ import {
 } from '../../deploy/a-cron.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const indexSrc = readFileSync(join(here, '..', 'index.js'), 'utf8');
+const indexSrc = engineSrc();
 
 test('approachACronEnabled is off unless A_CRON=on and not PHP_IN_DO', () => {
 	assert.equal(approachACronEnabled({}), false);

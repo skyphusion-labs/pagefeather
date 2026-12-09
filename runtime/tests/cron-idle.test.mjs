@@ -2,9 +2,9 @@
 // cold-booted PHP on about 9 of 12 ticks (about 1.9 s CPU each) to find nothing due. The idle gate decides from the
 // site's own state, BEFORE any PHP boot: WP-Cron's next event (the cron option), and Action Scheduler's next pending
 // action. Nothing due: no boot, and the alarm backs off (2x per idle tick, at most 5 min, never past the next due).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { phpUnserialize, wpCronState, idleDecision, IDLE_MAX_MS, AS_RUNNER_HOOK, parseGmt } from '../cron-idle.mjs';
 
 const ser = (o) => {
@@ -72,7 +72,7 @@ test('the idle back-off doubles per idle tick, caps at 5 minutes, and never pass
 });
 
 test('index.js: the gate runs before any PHP boot, a request pulls a backed-off alarm back in, CRON_IDLE_GATE=off is the opt-out', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const run = src.slice(src.indexOf('async alarmRun() {'), src.indexOf('if (cronGo) {'));
 	assert.match(run, /const idle = legDue && !emailRush && this\.env\.CRON_IDLE_GATE !== 'off' \? await this\.cronIdle\(/, 'decided before cronGo');
 	assert.match(run, /m: 'cron', skipped: 'idle'/);
@@ -118,7 +118,7 @@ test('#1059 review: no alarm at all (deleted meanwhile) is armed at the back-off
 	assert.equal(t.cur, 1000 + 60000);
 });
 test('#1059 review: index.js extends only its own tick, from alarm() to the idle path', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /this\.tickAt = await armBeforeRun\(this\.ctx\.storage/);
 	assert.match(src, /await extendIfOurs\(this\.ctx\.storage, this\.tickAt, idle\.alarmAt, Date\.now\(\), 'idle'\)/);
 	assert.ok(!/await setAlarmRecorded\(this\.ctx\.storage, idle\.alarmAt/.test(src), 'no unconditional set');
@@ -140,7 +140,7 @@ test('#1059: the back-off never passes the next mail retry, and a retry already 
 	assert.equal(late.alarmAt, now + 5 * 60_000, 'a retry past the back-off does not shorten it');
 });
 test('#1059 index.js: the alarm keeps the drain next retry and the gate passes it to idleDecision', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /this\.mailNext = drained && drained !== TIMED_OUT \? drained\.next : null;/);
 	// #1310 loosened the end anchor only: the call also passes selfTick after mailNext (cron-self-tick.test.mjs pins it).
 	assert.match(src, /idleDecision\(\{ now, intervalMs: Number\(env\.CRON_INTERVAL_MS \|\| 60000\), streak: Number\(st\.n\) \|\| 0, emailRush: false, wp, as, mailNext: this\.mailNext(, | \}\))/);
@@ -166,7 +166,7 @@ test('#1059 pullIn records who pulled (by), default request-pull', async () => {
 // #1164 lever: the tick still pulls a backed-off alarm in after its watchdog re-arm, but only when tickAlarmPlan says so
 // (work due, an alarm the idle gate did not set, or an unreadable due state); tests/idle-tick.test.mjs pins the plan.
 test('#1059 index.js: the approach A cron tick pulls a backed-off alarm in, after its watchdog re-arm, when the plan says pull', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const w = src.indexOf('const watch = await snapshotRearm(this.ctx.storage, Date.now(), Number(env.CRON_INTERVAL_MS || 60000));');
 	const plan = src.indexOf('const plan = tickAlarmPlan(', w);
 	const pull = src.indexOf("if (plan.action === 'pull') pulled = await pullIn(this.ctx.storage, tickNow, tickIv, 'a-cron-tick');", plan);

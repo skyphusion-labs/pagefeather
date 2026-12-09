@@ -4,12 +4,13 @@
 // expandFileStorage and resizeFileStorage are cut out of the pinned @php-wasm loader (php_8_3.js),
 // then run together. Before the fix, an in-place write (inside usedBytes, no truncate, no growth)
 // was lost when drop() ran; that is also measured live on local workerd (PR body).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createArena } from '../inflate-arena.mjs';
 
-const indexSrc = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const indexSrc = engineSrc();
 // The same file prepare.sh builds vendor/php_8_3.js from (its exports map hides the subpath).
 const loaderSrc = readFileSync(new URL('../node_modules/@php-wasm/web-8-3/jspi/php_8_3.js', import.meta.url), 'utf8');
 

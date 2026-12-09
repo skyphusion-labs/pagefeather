@@ -16,6 +16,7 @@
 // - The fix: the op hands the mail off before PHP goes on, and holds only a mail whose work will
 //   run again. At every reset position, in both modes: no mail is sent twice, and no action ends
 //   complete without its mail.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -232,7 +233,7 @@ test('createTickMail counts and logs each decision; a handoff that throws is rep
 });
 
 // The glue in index.js: the op goes to the tick's handoff, and only for runCron's own PHP run.
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const fnBody = (name) => {
 	const a = src.indexOf('function ' + name + '(');
 	assert.ok(a >= 0, name + ' is in index.js');
@@ -442,7 +443,7 @@ test('#1088 B: a plain numeric handoff result (the old shape) still counts as be
 	assert.equal(tm.counts.sendFailed, 0);
 });
 test('#1088 B index.js: each failed recipient is logged with its reason (scrubbed) and domain; the tick handoff passes sendFailed', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /'@event': 'email-send-failed', m: 'email-send-failed', reason: scrub\(f\.error\), domain: domainOfAddress\(f\.to\),(?: ms: f\.ms,)? retry: permanentRefusal\(f\.code \? \{ code: f\.code, message: f\.error \} : f\.error\) \? 'dead' : 'queued'/);
 	assert.match(src, /const sp = sendListOutcome\(env, \[email\]\);/);
 	assert.match(src, /return \{ sent: o\.sent, sendFailed: o\.failed[,}]/);
@@ -461,7 +462,7 @@ test('#1135 a refused send: the reply to PHP says refused, of how many, and why;
 });
 test('#1135 the tick handoff passes the outcome on: index.js tickMailFor returns of and reason, and sendListOutcome scrubs the reason', async () => {
 	const { readFileSync } = await import('node:fs');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /return \{ sent: o\.sent, sendFailed: o\.failed, of: o\.sent \+ o\.failed, reason: o\.reason, retry: o\.retry \};/);
 	assert.match(src, /return \{ sent: rs\.length - failures\.length, failed: failures\.length, reason: failures\.length \? scrub\(failures\[0\]\.error\) : null, retry: failures\.length \? retry : undefined \};/);
 });
@@ -482,7 +483,7 @@ test('#1135 the tick op: a binding refusal says retry true; the counters for the
 });
 test('#1135 index.js: emailOp pre-checks the recipients before the tick op or the request queue, one path for both classes', async () => {
 	const { readFileSync } = await import('node:fs');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const at = src.indexOf('function emailOp(email) {');
 	const body = src.slice(at, src.indexOf('\n}\n', at));
 	assert.match(body, /const pc = precheckRecipients\(ENV, email && email\.to\);/);

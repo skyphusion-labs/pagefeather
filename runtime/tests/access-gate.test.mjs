@@ -1,6 +1,7 @@
 // node --test runtime/tests/access-gate.test.mjs (#1700)
 // Layer 1: a path that would run an admin script is canonical or refused. Layer 2: with the gate on, an admin
 // script needs a valid Access token. With the gate off, no token is read.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -351,7 +352,7 @@ test('only the two exact paths are open: a path that merely starts like one is g
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 function between(begin, end) {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf(begin);
 	const b = src.indexOf(end);
 	assert.ok(a > 0 && b > a, 'markers ' + begin);
@@ -385,7 +386,7 @@ test('the PHP choke point statements of index.js: a non-canonical admin path is 
 // ---- the order in index.js ----
 
 test('index.js runs the gate first in the gateway, hands PHP an absolute URL, and reads xmlrpc.php the same way', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ adminGate, adminPathRefusal, handoffUrl, xmlrpcOff \} from '\.\/access-gate\.mjs';/);
 	const gate = src.indexOf('const adminRefused = await adminGate(req, env);');
 	assert.ok(gate > 0);

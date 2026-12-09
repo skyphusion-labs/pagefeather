@@ -1,9 +1,9 @@
 // #1215: a non-blocking wp_remote_*() is fire-and-forget, as in core. The bridge answers PHP at once and runs the
 // request in the request's waitUntil, under its own cap, never the caller's timeout (Action Scheduler sends 0.01 s; the
 // far end must run to completion, as it does on stock).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { httpBlocking, httpTimeoutMs, NONBLOCKING_CAP_MS } from '../http-nonblocking.mjs';
 
 test('#1215 blocking is the default; only blocking false is non-blocking', () => {
@@ -23,7 +23,7 @@ test('#1215 the timeout: a blocking request keeps its own (1 s floor, 5 s defaul
 });
 
 test('#1215 index.js: a non-blocking op is checked, then queued in waitUntil, and PHP gets queued at once', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ httpBlocking, httpTimeoutMs \} from '\.\/http-nonblocking\.mjs';/);
 	const at = src.indexOf('async function httpOp(op) {');
 	assert.ok(at > 0);

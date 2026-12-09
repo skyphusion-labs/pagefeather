@@ -1,7 +1,7 @@
 // node --test runtime/tests/wp-cli-endpoint.test.mjs (#1258 step 3)
 // The operator route. Off unless WP_CLI_ENDPOINT=on. Both checks, then the allowlist.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { decideWpCli } from '../wp-cli-allow.mjs';
 import { createCertCache, timingSafeEqualString } from '../wp-cli-access.mjs';
@@ -77,7 +77,7 @@ test('the route flag is on only for the exact value', () => {
 });
 
 test('index.js does not load WP-CLI code unless the flag is on, and /_pf/ stays a 404', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.equal(src.includes("from './wp-cli-endpoint.mjs'"), false);
 	assert.equal(src.includes("from './wp-cli-allow.mjs'"), false);
 	assert.equal(src.includes("from './wp-cli-run.mjs'"), false);

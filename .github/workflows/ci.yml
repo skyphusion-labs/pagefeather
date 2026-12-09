@@ -319,6 +319,15 @@ jobs:
       - name: Every engine test is named in a workflow (#1010)
         # A *-test.php or *.test.mjs under runtime/tests/ that no workflow names fails this step.
         run: bash tests/ci/engine-tests-wired-test.sh
+      - name: Engine tests read the engine source through one helper (#1994)
+        # The engine is split into runtime/index/*.mjs (sp1209, #1320). engineSrc() (engine-src.mjs, with engine-src.sh and
+        # engine-src.php) returns runtime/index.js and then each module in sorted order. The guard fails on a test that reads
+        # index.js directly; its test shows the guard red on a direct read in each language. The helper's own test checks the
+        # three forms agree and that no folder gives index.js byte for byte.
+        run: |
+          bash tests/ci/engine-src-guard-test.sh
+          bash tests/ci/engine-src-guard.sh
+          node --test runtime/tests/engine-src.test.mjs
       - name: No Durable Object migration deletes or renames PhpRuntime (#1812)
         # PhpRuntime is the b-dosql WordPress database. tests/ci/do-migrations.py reads every wrangler toml
         # of the engine, the deploy/ templates and the renderers; the test plants a bad migration in a copy

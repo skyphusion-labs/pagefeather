@@ -1,6 +1,6 @@
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { exportPage, exportStats, exportTables, exportRequest, EXPORT_MAX_LIMIT } from '../mysql-export.mjs';
 
@@ -90,7 +90,7 @@ test('refusals: an unknown or internal table, and a bad after or limit, are a 40
 });
 
 test('index.js serves /_mysqlexport only in the object, behind the spike-token gate, from raw SQL', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.ok(src.includes("import { exportRequest } from './mysql-export.mjs';"));
 	const at = src.indexOf("if (url.pathname === '/_mysqlexport' && req.method === 'GET') {");
 	assert.ok(at > 0, 'the route exists');

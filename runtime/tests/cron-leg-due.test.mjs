@@ -2,9 +2,9 @@
 // A purge alarm (every PURGE_GAP_MS, 15 s, under admin writes) must not boot WordPress for the cron
 // leg when the last cron leg started less than CRON_INTERVAL_MS ago. The decision is cron-bound.mjs
 // cronLegDue; its wiring in index.js is read from the source (index.js loads php-wasm).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { cronLegDue, CRON_SLACK_MS } from '../cron-bound.mjs';
 
 const MIN = 60000;
@@ -30,7 +30,7 @@ test('cronLegDue: the regular tick is not missed by clock jitter (slack), nor st
 	assert.equal(cronLegDue(now - 31000, now, 30000), true, 'a site with CRON_INTERVAL_MS 30000');
 });
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('index.js: the cron leg is gated on cronLegDue, and its start is stored before the run', () => {
 	const run = src.indexOf('async alarmRun() {');

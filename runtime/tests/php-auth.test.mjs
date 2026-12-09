@@ -3,6 +3,7 @@
 // mod_php does. A Bearer header, bad base64, a value with no colon, or bytes
 // that are not UTF-8 sets nothing and does not throw. Non-ASCII credentials
 // stay the client's UTF-8 bytes. The header and the decoded values are never logged.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -166,7 +167,7 @@ test('no log line contains the credentials', () => {
 test('the mapper source does not log, and boot installs it once before the request handler', () => {
 	const mapper = readFileSync(new URL('../php-auth.mjs', import.meta.url), 'utf8');
 	assert.equal(/console\s*\./.test(mapper), false, 'php-auth.mjs logs');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const made = src.indexOf('const php = new PHP(id);');
 	const installed = src.indexOf('installPhpBasicAuth(php);');
 	const handlerAt = src.indexOf('const handler = new PHPRequestHandler({');

@@ -4,9 +4,9 @@
 // boot), prep (the spare's take, its zero-fill, and the gate), wasm (instantiation), site and files (the mounts),
 // init (the rest of boot()), and total. A reading only: Date.now() moves only at I/O on Workers, so each phase is
 // the wall time between I/O points, not CPU (a synchronous step's cost lands in the next phase that ends at I/O).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { bootPhases } from '../boot-phases.mjs';
 
 test('#1022 bootPhases: the phases from the boot marks, and they sum to the total', () => {
@@ -44,7 +44,7 @@ test('#1022 bootPhases: marks without the init split still give the phases, with
 	assert.equal('initSplit' in q, false, 'a partial set of init marks gives no split, never a made-up one');
 });
 test('#1022 index.js: boot() takes the marks and returns them; the perf line carries bootPh on a boot only', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const at = src.indexOf('async function boot(origin) {');
 	const boot = src.slice(at, src.indexOf('\n}\n', at) + 2); // the whole of boot(), to its closing brace
 	assert.match(boot, /const tB0 = Date\.now\(\);/);

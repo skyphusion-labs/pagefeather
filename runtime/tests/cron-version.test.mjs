@@ -6,11 +6,11 @@
 // in flight) it resets itself (ctx.abort), so the next event starts on the new code. The lead's guards: never mid-leg;
 // at most one abort per 10 minutes (a gradual or split deployment sends ticks from both versions: no flapping); a
 // cron-version-abort line with both ids.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { cronTickRequest, cronVersionAbort, CRON_BUILD_HEADER, VERSION_ABORT_GAP_MS } from '../a-cron.mjs';
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('#1152 the tick carries the Worker build', () => {
 	const PhpRuntime = { idFromName: (n) => n, get: () => ({}) };
@@ -76,7 +76,7 @@ test('#1152 cronBuildState: ok only when the worker, the object and its last ala
 	assert.equal(cronBuildState({ worker: 'new', cron: null, alarm: null }), 'unknown');
 });
 test('#1152 index.js: the alarm records its OWN BUILD_ID first, /_build reports it, /_cron-build uses cronBuildState', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	// #1186: a cron-off approach A object returns first (no leg runs there, so no build to record); otherwise the build is
 	// the alarm's first write.
 	assert.match(src, /\tasync alarm\(\) \{\n(\t\t\/\/[^\n]*\n)*\t\tif \(aCronObjectOff\(this\.env\)\) \{\n(\t\t\t[^\n]*\n)+\t\t\}\n\t\t\/\/ #1152[^\n]*\n(\t\t\/\/[^\n]*\n)*\t\tawait this\.ctx\.storage\.put\(CRON_ALARM_BUILD_KEY, \{ build: BUILD_ID, at: Date\.now\(\) \}\);/);

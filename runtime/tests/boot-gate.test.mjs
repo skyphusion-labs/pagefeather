@@ -1,5 +1,6 @@
 // #598 part 2: the boot gate (boot-gate.mjs). node --expose-gc --test tests/boot-gate.test.mjs (after npm ci and
 // ./prepare.sh: the last test boots the real vendor engine).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GATE_DEFAULTS, gateSettings, expectedMiB, decide, BootRefused, bootRefusedResponse, createGateClock, withBootRefusal } from '../boot-gate.mjs';
@@ -103,8 +104,7 @@ test('withBootRefusal: a refused boot on any route is the known 503; anything el
 });
 
 test('index.js: ONE conversion of a refused boot, at handle() itself, for the object and the Worker (variant a)', async () => {
-	const { readFileSync } = await import('node:fs');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /async function handle\(req, env, url, spikeOk, maxBody, ctx\) \{\n\treturn withBootRefusal\(\(\) => handleInner\(req, env, url, spikeOk, maxBody, ctx\)\);\n\}/);
 	assert.equal([...src.matchAll(/withBootRefusal\(/g)].length, 1, 'more than one conversion point');
 	assert.equal([...src.matchAll(/(?<!function )handle\(req, env, url, spikeOk, maxBody, ctx\)/g)].length, 2, 'the object and the Worker call handle()');

@@ -5,9 +5,9 @@
 // drops the continuations of a finished or aborted request, and Node runs every continuation, so the
 // old test passed. These checks assert each release SYNCHRONOUSLY (no await between the call and the
 // assertion): a release that waits for a later turn reads as a FAIL.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRetirer } from '../runtime-drop.mjs';
 import { applyGate, needGc } from './require-env.mjs';
 
@@ -77,7 +77,7 @@ test('after the release, the retirer keeps no reference: the runtime is collecte
 	assert.equal(ref.deref(), undefined, 'collected');
 });
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const code = src.split('\n').filter((l) => !/^\s*\/\//.test(l)).map((l) => l.replace(/\/\/.*$/, '')).join('\n');
 test('index.js: every drop retires synchronously, and every PHP run reaps in its own finally', () => {
 	assert.equal([...code.matchAll(/bootPromise = null/g)].length, 1, 'exactly one, inside dropRuntime');

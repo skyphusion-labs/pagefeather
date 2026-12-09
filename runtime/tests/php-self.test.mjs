@@ -2,9 +2,9 @@
 // SCRIPT_NAME . PATH_INFO (/index.php). php-wasm's request handler gives the requested path when its
 // file-not-found action redirects internally to /index.php. Core's WP::parse_request then reads an unmatched path as
 // "a request for ourself", clears the 404 and runs the home query: /cart/x/y/z answered 301 then the home page with 200.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { PHPRequestHandler } from '@php-wasm/universal';
 import { installPhpSelf } from '../php-self.mjs';
 
@@ -75,7 +75,7 @@ test('#1195 installPhpSelf leaves other $_SERVER entries and a request without $
 });
 
 test('#1195 index.js installs it on the one runtime, before the request handler', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.equal(src.split('installPhpSelf(php);').length - 1, 1, 'one install');
 	assert.ok(src.indexOf('installPhpSelf(php);') < src.indexOf('const handler = new PHPRequestHandler({'), 'before the handler');
 	assert.match(src, /import \{ installPhpSelf \} from '\.\/php-self\.mjs';/);

@@ -3,9 +3,9 @@
 // writes and answered the #353 500, so a mail could confirm a change that was not saved, and a client
 // retry sent a second one. Now the request counts first; with a loss every collected mail is held,
 // and each held mail is one structured `email-held` event, so a hold is never silent.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { heldRequestMail } from '../write-loss.mjs';
 
 const mails = [{ to: ['a@example.com'], subject: 'Password Reset Request', as_action: 0 }, { to: ['b@example.com'], subject: 'Welcome to the store, a very long subject line that goes on and on and on past eighty chars' }];
@@ -38,7 +38,7 @@ test('a held event carries no recipient address (Workers Logs is not a mail log)
 });
 
 // The wiring in index.js: the drain decides AFTER the request counted its lost writes.
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('index.js: the request counts its lost writes before it hands any mail to sendPending', () => {
 	const lostAt = src.indexOf('const lost = resetFailures(d.failures);');
 	const planAt = src.indexOf('heldRequestMail(pendingEmails, lost || failedAnswer,');

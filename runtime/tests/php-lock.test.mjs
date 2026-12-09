@@ -2,6 +2,7 @@
 // The defect it fixes (#296 step 0, 2026-11-15, checkout ladder): under concurrency requests queue in
 // one isolate; at 60 s of WAITING the old rule booted a second PHP runtime beside the live one, the
 // isolate passed its memory limit, and every queued request died (80 exceededMemory, CPU p50 0.22 ms).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS } from '../php-lock.mjs';
@@ -443,9 +444,8 @@ test('#1060: without stallMs and staleAction the old takeover still works (the c
 	assert.equal(h.stales, 1);
 });
 
-import { readFileSync } from 'node:fs';
 test('#1060 index.js: progress on every bridge message, stallMs on the lock, shed on both request paths, nothing takes over', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /async function handleMessage\(raw, epoch = runEpoch\) \{\n\tphpLock\.progress\(\);/);
 	assert.match(src, /createPhpLock\(\{ staleMs: LOCK_STALE_MS, stallMs: LOCK_STALL_MS, staleAction: 'wait',/);
 	assert.equal((src.match(/staleAction: 'shed'/g) || []).length, 2, 'the object run and the Worker run');
@@ -596,7 +596,7 @@ test('#1571 progressWhileInFlight: progress every second while a call is in flig
 	stop(); assert.equal(cleared, true);
 });
 test('#1571 index.js: the outbound call keeps the lock alive through the capped helper, for the run that sent it only', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const stopKeep = progressWhileInFlight\(\(\) => \{ if \(epoch === runEpoch\) phpLock\.progress\(\); \}\);/);
 	assert.match(src, /try \{ return JSON\.stringify\(await httpOp\(m\.http\)\); \} finally \{ stopKeep\(\); \}/);
 });

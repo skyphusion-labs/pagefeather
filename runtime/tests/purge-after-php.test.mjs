@@ -1,8 +1,8 @@
 // #1007 (and #935/#944): the page-cache purge after PHP has answered. The answer is always returned; a purge
 // that throws is logged and asked once more off the response path, never swallowed.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { askPurgeAfterAnswer } from '../purge-after-php.mjs';
 
 const memoryMsg = 'Durable Object exceeded its memory limit and was reset.';
@@ -71,7 +71,7 @@ test('a retry that throws again is logged, never thrown', async () => {
 });
 
 test('index.js wiring: the module is used, and every return after a failed ask calls the retry', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /await askPurgeAfterAnswer\(ctx, url\.pathname\)/);
 	assert.doesNotMatch(src, /out\.set\('x-cache-purge', await ctx\.requestPurge\(\)\)/, 'no second, swallowing path');
 	const ask = src.indexOf('await askPurgeAfterAnswer(ctx, url.pathname)');

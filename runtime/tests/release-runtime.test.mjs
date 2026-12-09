@@ -2,11 +2,11 @@
 // index.js cannot be imported under node (it loads php-wasm), so this reads its source, as
 // site-lock.test.mjs does: a recycled runtime must be RELEASED (lastBootedPhp cleared, exit() called),
 // and only after the response for its last request is built.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('releaseRuntime clears lastBootedPhp and exits the runtime, never throwing', () => {
 	const start = src.indexOf('function releaseRuntime(php) {');

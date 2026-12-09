@@ -1,7 +1,7 @@
 // move-hold.mjs (#479): the move freeze's cron half.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { moveHoldAsk, moveHoldRequest, MOVE_HOLD_KEY, MOVE_HOLD_MAX_MS } from '../move-hold.mjs';
 import { cronHeld } from '../import-hold.mjs';
 
@@ -40,7 +40,7 @@ test('refusals change nothing: too short, too long, not a number, another method
 	assert.deepEqual(moveHoldAsk('POST', u(`?ms=${MOVE_HOLD_MAX_MS}`), now), { until: now + MOVE_HOLD_MAX_MS }, 'the 2 h maximum is allowed');
 });
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('index.js: /_hold sits behind the spike-token gate in the object, and the alarm checks the hold before the cron', () => {
 	const route = src.indexOf("if (url.pathname === '/_hold') return moveHoldRequest(this.ctx.storage, req.method, url);");
 	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });", route);

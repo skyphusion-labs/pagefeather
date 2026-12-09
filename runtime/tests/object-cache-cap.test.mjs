@@ -1,7 +1,7 @@
 // node --test runtime/tests/object-cache-cap.test.mjs (#963)
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { OBJECT_CACHE_MAX_BYTES, PRODUCT_ADMIN_OC_BYTES, nextObjectCacheCap } from '../object-cache-cap.mjs';
 
 test('the product admin cap is 1 MiB and the ceiling stays 8 MiB', () => {
@@ -23,7 +23,7 @@ test('any other op keeps the current cap', () => {
 });
 
 test('index.js applies the cap and restores 8 MiB at the next request', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap \} from '\.\/object-cache-cap\.mjs'/);
 	assert.match(src, /let objectCacheCap = OBJECT_CACHE_BYTES/);
 	assert.match(src, /objectCacheCap = nextObjectCacheCap\(op, objectCacheCap\)/);

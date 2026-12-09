@@ -4,9 +4,9 @@
 // and the topK and batch bounds. index.js cannot be imported under node (it
 // loads php-wasm), so the wiring is checked as source, the same way the other
 // op tests do.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import {
 	AI_EMBED_MODEL,
 	AI_EMBED_BATCH_MAX,
@@ -272,7 +272,7 @@ test('SKYPHUSION_AI_CF_BRIDGE is on only when both AI and SEARCH_INDEX are bound
 });
 
 test('index.js serves the two arms and boot writes the constant through the gate', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.ok(src.includes("import { cfBridgeEnabled, aiEmbedOp, vectorizeOp } from './cf-bridge.mjs';"));
 	assert.ok(src.includes('if (m.aiEmbed) return JSON.stringify(await aiEmbedOp(ENV && ENV.AI, m.aiEmbed));'));
 	assert.ok(src.includes('if (m.vectorize) return JSON.stringify(await vectorizeOp(ENV && ENV.SEARCH_INDEX, m.vectorize));'));

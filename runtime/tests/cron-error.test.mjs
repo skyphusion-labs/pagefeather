@@ -2,9 +2,9 @@
 // A cron tick that dies with PHP exit 255 logs the fatal message and file:line.
 // index.js cannot be imported under node (it loads php-wasm). The decision is
 // cron-error.mjs; the catch in index.js is read from the source.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { cronFailureLine } from '../cron-error.mjs';
 
 const COOKIE = 'sekretcookievalue';
@@ -109,7 +109,7 @@ test('a script block whose end tag has a space is stripped, so its text is never
 });
 
 test('index.js: the cron catch logs errMsg, errFile, errLine and stderrHead from cronFailureLine', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ cronFailureLine \} from '\.\/cron-error\.mjs'/);
 	const i = src.indexOf("console.log(JSON.stringify({ m: 'cron', error:");
 	assert.ok(i >= 0, 'the cron error log line');

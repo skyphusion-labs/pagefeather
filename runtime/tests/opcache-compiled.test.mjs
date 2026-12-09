@@ -4,9 +4,9 @@
 // new plain files under the file-cache directory (a script the packs lack), plus rewrites of packed .bin nodes (the
 // lazy write path, tag opcache: a packed script recompiled). Counted on boot requests (#1169 issuecomment-7065037907),
 // and when an operator sends x-perf-opcache: 1.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { plainFileCount } from '../opcache-compiled.mjs';
 import { aPerfLine } from '../perf-line.mjs';
 
@@ -28,7 +28,7 @@ test('#1253 aPerfLine carries opCompiled when given, and omits it otherwise', ()
 	assert.equal('opCompiled' in aPerfLine({ path: '/' }), false);
 });
 test('#1253 index.js: counters on a boot (or the operator header); a packed .bin rewrite counts; the delta reaches the line', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const wantOpcache = booted \|\| \(spikeOk && req\.headers\.get\('x-perf-opcache'\) === '1'\);/);
 	const own = src.slice(src.indexOf('function attachLazyContents(node, size, dataFn, tag) {'));
 	assert.match(own.slice(0, own.indexOf('\n}\n')), /if \(tag && tag\.src === 'opcache'\) stats\.opRewrites\+\+;/);

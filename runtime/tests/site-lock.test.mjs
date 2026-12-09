@@ -1,3 +1,4 @@
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -52,7 +53,7 @@ test('the default is locked: only CODE_LOCK=off renders no lock defines (#458)',
 // index.js cannot be imported under node (it loads php-wasm), so these read its
 // source: sendEmail must return before it touches the binding when the demo lock is
 // on, and the wp-config builder must add the lock defines.
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('index.js sendEmail returns nothing when the demo lock is on, before any send', () => {
 	const start = src.indexOf('function sendEmail(env, email) {');

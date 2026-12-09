@@ -2,11 +2,12 @@
 // The throwaway marker's global-styles reset (tests/conformance/php/pf-conformance-throwaway.php) deletes posts, so
 // it needs the throwaway AND the spike token. The token half lives here: x-pf-conformance-reset reaches PHP only when
 // x-spike-token matched SPIKE_TOKEN. index.js cannot be imported under node (php-wasm), so this reads its source.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { stripOperatorHeaders, OPERATOR_PHP_HEADERS } from '../operator-headers.mjs';
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const marker = readFileSync(new URL('../../tests/conformance/php/pf-conformance-throwaway.php', import.meta.url), 'utf8');
 
 test('x-pf-conformance-reset is removed before PHP runs unless the spike token is valid, under every spelling', () => {
@@ -28,6 +29,6 @@ test('every spikeOk handed to handle() is the token compare', () => {
 test('the PHP route needs the header AND the capability, and only the marker registers it', () => {
 	assert.match(marker, /'HTTP_X_PF_CONFORMANCE_RESET'\] \) && '1' === \$_SERVER\['HTTP_X_PF_CONFORMANCE_RESET'\]\s*&& current_user_can\( 'edit_theme_options' \)/);
 	assert.match(marker, /'permission_callback' => 'pf_conformance_reset_allowed'/);
-	const engine = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const engine = engineSrc();
 	assert.ok(!engine.includes('reset-global-styles'), 'the engine does not register or call it');
 });

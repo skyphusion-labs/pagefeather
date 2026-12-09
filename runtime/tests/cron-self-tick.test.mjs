@@ -4,9 +4,9 @@
 // FIRST arm and pulled a backed-off idle alarm in when work appeared. CRON_SELF_TICK=on (rendered by deploy/wfp for a
 // kind a site) replaces both: each Worker isolate sends one tick on its first request, and the idle back-off is
 // capped at one interval. A deploy.sh site does not set it and behaves exactly as before (#1166).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { cronSelfTickOn } from '../a-cron.mjs';
 import { idleDecision, IDLE_MAX_MS } from '../cron-idle.mjs';
 
@@ -42,7 +42,7 @@ test('selfTick changes nothing else: due work, unknown state and an email rush a
 	assert.deepEqual(idleDecision({ ...sooner, selfTick: true }), idleDecision(sooner), 'a due event sooner than the cap: the same floor of one interval');
 });
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('index.js: the idle gate passes selfTick from cronSelfTickOn (the input of the cap, not only the cap)', () => {
 	assert.match(src, /idleDecision\(\{[^}]*selfTick: cronSelfTickOn\(env\)/);

@@ -3,6 +3,7 @@
 // planted where a leak would come from: an autoloaded option value, an object cache value, a constant (the salts), the spike
 // token and another request header. The heap output is numbers and code names only: no canary may appear in anything the
 // mu-plugin sends to the Worker, and without x-mem-trace: heap it never asks the Worker for the heap.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -102,7 +103,7 @@ async function runProbe(code) {
 	return { out: r.text, errors: r.errors };
 }
 function probeSource() {
-	const src = readFileSync(join(B2, 'index.js'), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('const HEAP_PHP_PROBE = `') + 'const HEAP_PHP_PROBE = `'.length, b = src.indexOf('`;', a);
 	return new Function('return `' + src.slice(a, b) + '`')();
 }
@@ -175,7 +176,7 @@ test('control: a callback that puts json_encode of the hook argument in the mark
 });
 
 test('the PHP probe of /_heap names no value source', () => {
-	const src = readFileSync(join(B2, 'index.js'), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('const HEAP_PHP_PROBE = `'), b = src.indexOf('`;', a);
 	const probe = src.slice(a, b);
 	assert.ok(probe.length > 200);

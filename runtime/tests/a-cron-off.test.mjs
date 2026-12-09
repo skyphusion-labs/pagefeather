@@ -1,6 +1,6 @@
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { aCronObjectOff } from '../a-cron.mjs';
 
 // #1186 (strummer, cf759hx): with the Cron Trigger cleared (A_CRON=0), the cron object's OWN alarm chain survived. It
@@ -17,7 +17,7 @@ test('#1186 aCronObjectOff: an approach A object on a cron-off build', () => {
 	assert.equal(aCronObjectOff(null), false, 'no env: never delete');
 });
 test('#1186 index.js: the alarm checks FIRST, deletes itself and returns, logging cron-off once; requests never arm it', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('\tasync alarm() {');
 	const body = src.slice(a, a + 2000);
 	const off = body.indexOf('if (aCronObjectOff(this.env)) {');
@@ -31,7 +31,7 @@ test('#1186 index.js: the alarm checks FIRST, deletes itself and returns, loggin
 // overflowed pool request included, against "an overflowed request never arms the cron alarm" (#296 (3)). On a
 // cron-off build that alarm would run until it fired; with the cron on, a pool object could run cron legs.
 test('#1186 the email-due wake never arms from an overflowed request or on a cron-off approach A build', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	// #1215: the guard is emailDueRoute (a-cron.mjs, tests/email-due-route.test.mjs): an overflowed request is never 'local', and a cron-off build is 'none'.
 	assert.match(src, /const route = emailDueRoute\(\{ storage: ctx && ctx\.storage, overflowed: Boolean\(ctx && ctx\.overflowed\), env: ENV \}\);/);
 });
@@ -39,7 +39,7 @@ test('#1186 the email-due wake never arms from an overflowed request or on a cro
 // came with #1157's self-fetch work), so the pool half of the guard was always true. Pin both ends: the object puts the
 // overflow mark on the ctx it hands to handle(), and the guard reads that field.
 test('#1186 the object ctx carries overflowed, so the email-due guard can see a pool request', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const ctx = \{ inObject: true, overflowed, storage: this\.ctx\.storage,/);
 	// #1215: the guard is emailDueRoute (a-cron.mjs, tests/email-due-route.test.mjs): an overflowed request is never 'local', and a cron-off build is 'none'.
 	assert.match(src, /const route = emailDueRoute\(\{ storage: ctx && ctx\.storage, overflowed: Boolean\(ctx && ctx\.overflowed\), env: ENV \}\);/);

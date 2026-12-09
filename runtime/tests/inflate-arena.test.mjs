@@ -2,10 +2,10 @@
 // The arena with real deflated data and a lazy getter shaped as index.js attachLazyContents: every
 // read's bytes must equal the file's (sha256), across ring reuse, eviction, re-inflate and two
 // interleaved requests. A mutation that skips the eviction turns it red.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createArena } from '../inflate-arena.mjs';
 
@@ -110,7 +110,7 @@ test('control: without the eviction, a reused region hands a stale view to a nod
 	assert.ok(bad > 0, `with no eviction some reads return another file's bytes (bad ${bad})`);
 });
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 // hb1202 (#1607): the default, EXECUTED. arenaOn is taken from the source and run against each setting of the environment.
 function arenaOnFor(ENV) {
 	const m = src.match(/function arenaOn\(\) \{[^}]*\}/);

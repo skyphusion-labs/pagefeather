@@ -6,9 +6,9 @@
 // leg, another context, had opened; and a fetch-start reset (outside the PHP lock) could null a running run's socket.
 // The fix: a connection lives exactly one PHP run. withDbRun resets it after the lock is taken and ends it (awaited)
 // before the lock is released; PHP runs are serialized per isolate, so no two contexts ever share a socket.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { withDbRun } from '../db-lifecycle.mjs';
 
 // A fake mysql-bridge with workerd's rule: a socket belongs to the I/O context that opened it.
@@ -57,7 +57,7 @@ test('withDbRun: no database handler (b-dosql) runs fn unchanged', async () => {
 	assert.equal(await withDbRun(null, async () => 7), 7);
 });
 test('index.js: every locked PHP run goes through withDbRun; no reset outside the lock; the operator DB endpoints run under the lock', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ withDbRun \} from '\.\/db-lifecycle\.mjs';/);
 	assert.match(src, /retirer\.runStart\(\);\n\t\t\ttry \{\n\t\t\t\treturn await withDbRun\(dbHandler, fn\);/);
 	assert.equal((src.match(/dbHandler\.reset\(\)/g) || []).length, 0, 'the reset lives in withDbRun only');

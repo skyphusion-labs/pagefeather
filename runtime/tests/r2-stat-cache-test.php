@@ -6,10 +6,12 @@
 // The map and the prefix buffer die at request end.
 // Same in-memory R2 as upload-month-json-test.php. This file does not boot WordPress.
 
+require_once __DIR__ . '/engine-src.php';
+
 $case = getenv( 'PF_CASE' );
 if ( false === $case || '' === $case ) {
 	$fail = 0;
-	$js   = file_get_contents( dirname( __DIR__ ) . '/index.js' );
+	$js   = engine_src( dirname( __DIR__ ) );
 	$at   = strpos( $js, "if (op.op === 'list')" );
 	$slice = ( false === $at ) ? '' : substr( $js, $at, 700 );
 	$passes = str_contains( $slice, 'typeof l.truncated' ) && str_contains( $slice, 'out.truncated = l.truncated' );

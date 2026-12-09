@@ -3,6 +3,7 @@
 // 0b). WordPress core copes (its include fails loudly). OUR code must never read a site .php directly and
 // take "" for an empty file. Today it does not: every direct file read in our PHP and in index.js is
 // listed here with why it is safe. A NEW one goes red until it is reviewed and listed.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -39,7 +40,7 @@ test('every direct file read in our mu-plugins is reviewed and listed (none read
 });
 
 test('index.js reads files from JS only under the OPcache dir (a JS read of a remote file throws, never returns "")', () => {
-	const src = readFileSync(new URL('index.js', B2), 'utf8');
+	const src = engineSrc();
 	const calls = [...src.matchAll(/(readFileAs(?:Text|Buffer)|FS\.readFile)\(([^)]*)\)/g)].map((m) => m[0]);
 	assert.deepEqual(calls, ['readFileAsBuffer(p)'], 'one JS read: the OPcache dump, of OPCACHE_DIR paths');
 	assert.match(src, /p\.startsWith\(OPCACHE_DIR|OPCACHE_DIR \+ '\/'/);

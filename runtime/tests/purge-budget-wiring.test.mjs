@@ -2,11 +2,11 @@
 // pending: no state is stored, no purge is sent, the alarm moves to the budget's time. The object itself cannot run in
 // node, so this reads index.js (as rpc-dispose.test.mjs does). The client's rules are purge-budget-client.test.mjs.
 // Run: node --test runtime/tests/purge-budget-wiring.test.mjs
+import { engineSrc } from './engine-src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const start = src.indexOf('const due = onDue(');
 const end = src.indexOf('// Keep the cron cadence unless the purge logic set a sooner retry alarm.', start);
 const body = src.slice(start, end);

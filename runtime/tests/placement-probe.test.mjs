@@ -3,6 +3,7 @@
 // does not place) to the gateway's fetch handler through ctx.exports.default.fetch run at the placed colo?
 // Rule set before the data: #1277 issuecomment-7064641735. Off unless PLACEMENT_PROBE_KEY (16+ characters) is set;
 // a request without the right key behaves exactly as today.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -41,7 +42,7 @@ test('#1277 renderRequest: the same URL and headers, the arm set to render', () 
 	assert.equal(probeArm(r, { PLACEMENT_PROBE_KEY: KEY }), 'render');
 });
 test('#1277 index.js wires it: gateway renders direct/render arms before the page cache; Pages runs pages/loop', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const gw = src.slice(src.indexOf('export default {'));
 	assert.ok(gw.indexOf('probeArm(req, env)') > 0 && gw.indexOf('probeArm(req, env)') < gw.indexOf('if (pageCacheRoute(req, url, env)) {'), 'the gateway checks the probe before the page cache');
 	const route = readFileSync(new URL('../page-copy.mjs', import.meta.url), 'utf8').replace(/^[\s\S]*?export function pageCacheRoute\(/, 'function pageCacheRoute(').replace(/export function storeRequestSide[\s\S]*$/, '');
@@ -71,7 +72,7 @@ test('#1277 probeObjectName: a probe-only name, never a pool name, sanitised', (
 	assert.doesNotMatch(probeObjectName({ PLACEMENT_PROBE_OBJECT: 'ovf-0' }), /^ovf-/);
 });
 test('#1277 index.js wires the object arms: forwarded with the pool hint before the overflow decision; the object traces once', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const route = readFileSync(new URL('../page-copy.mjs', import.meta.url), 'utf8').replace(/^[\s\S]*?export function pageCacheRoute\(/, 'function pageCacheRoute(').replace(/export function storeRequestSide[\s\S]*$/, '');
 	assert.match(route, /!\['direct', 'render', 'object', 'object-new'\]\.includes\(probeArm\(req, env\)\)/, 'object arms never go to the page cache');
 	const ovAt = src.indexOf('const ovs = overflowSettings(env);');

@@ -3,9 +3,9 @@
 // Set, a product, shop or product-category page (marked by edge-cache.php with x-pf-page: product)
 // gets max-age=<it> AND stale-while-revalidate=<it>: cut to match, or the first visitor after a
 // quiet spell could still get a copy 600 s old. The mark never leaves the Worker.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl } from '../page-cache-ttl.mjs';
 import { storeRequestSide } from '../page-copy.mjs';
 
@@ -43,7 +43,7 @@ test('flag on: the short TTL never makes a product page LONGER lived than the si
 });
 
 test('index.js uses it in pageCacheHeaders, and always removes the mark from the answer', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl \} from '\.\/page-cache-ttl\.mjs';/);
 	const fn = src.slice(src.indexOf('function pageCacheHeaders('), src.indexOf('\n}\n', src.indexOf('function pageCacheHeaders(')));
 	assert.match(fn, /edgeCacheControl\(ttl, productTtl\(env\), isProductPage\(r\.headers\)\)/);
@@ -54,7 +54,7 @@ test('index.js uses it in pageCacheHeaders, and always removes the mark from the
 });
 
 test('#766: an answer made while any SQL statement failed is never stored at the edge (pageCacheHeaders, run)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const start = src.indexOf('function pageCacheHeaders(');
 	const fn = src.slice(start, src.indexOf('\n}\n', start) + 2);
 	// #1328: the request conditions live in page-copy.mjs; the real storeRequestSide is passed in.
@@ -73,7 +73,7 @@ test('#766: an answer made while any SQL statement failed is never stored at the
 });
 
 test('#759: a WordPress no-cache private answer gets no-store on the browser header', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const start = src.indexOf('function pageCacheHeaders(');
 	const fn = src.slice(start, src.indexOf('\n}\n', start) + 2);
 	// #1328: the request conditions live in page-copy.mjs; the real storeRequestSide is passed in.
