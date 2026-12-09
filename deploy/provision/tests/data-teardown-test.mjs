@@ -43,8 +43,10 @@ function world(o = {}) {
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
       const key = decodeURIComponent(p.split('/values/')[1]);
       if (m === 'GET') return st.entries[key] ? { ok: true, status: 200, text: async () => JSON.stringify(st.entries[key]) } : notFound();
-      if (m === 'DELETE') { delete st.entries[key]; return okJ({}); }
+      if (m === 'DELETE') { if (!o.kvStale) delete st.entries[key]; return okJ({}); }
     }
+    if (m === 'GET' && /\/dispatch\/namespaces\/NS\/scripts\?/.test(p)) return o.scriptListFails ? res(500, { success: false, errors: [] }) : okJ(Object.keys(st.scripts).map((id) => ({ id })));
+    if (o.r2Fails && /\/r2\/buckets\//.test(p)) return m === 'GET' ? okJ({ objects: [] }) : res(500, { success: false, errors: [{ code: 1, message: 'stand-in r2' }] });
     let mm = /\/dispatch\/namespaces\/NS\/scripts\/([^/]+)\/bindings$/.exec(p);
     if (mm && m === 'GET') { if (o.bindingsFail && mm[1] === 'site-acme') return res(500, { success: false, errors: [] }); return st.scripts[mm[1]] ? okJ(st.scripts[mm[1]]) : notFound(); }
     mm = /\/dispatch\/namespaces\/NS\/scripts\/([^/]+)$/.exec(p);
@@ -66,14 +68,16 @@ function world(o = {}) {
   const psFetch = async (url, init) => {
     const p = url.replace('https://api.planetscale.com/v1/', ''); const m = init.method;
     ps.push({ m, p, auth: init.headers && init.headers.authorization, redirect: init.redirect });
+    if (ps.length > 500) throw new Error('runaway: more than 500 PlanetScale calls');
     if (o.psThrowsOnDelete && m === 'DELETE') throw new Error(`socket hang up, authorization ${TOKEN_ID}:${TOKEN}`);
     if (m === 'GET' && /^organizations\/[^/]+\/databases\/acme$/.test(p)) {
       if (o.readDenied) return res(404, { code: 'not_found' });
-      if (o.vanishAfterPlan && ps.filter((x) => x.m === 'GET' && x.p.endsWith('databases/acme')).length > 1) return res(404, { code: 'not_found' });
-      if (st.dbs.acme) return res(200, { name: 'acme', cloudflare_billed: true });
+      const nth = ps.filter((x) => x.m === 'GET' && x.p.endsWith('databases/acme')).length;
+      if (o.vanishAfterPlan && nth > 1) return res(404, { code: 'not_found' });
+      if (st.dbs.acme) return res(200, { name: 'acme', cloudflare_billed: true, ...(o.noDbId ? {} : { id: o.idChangesAfterPlan && nth > 1 ? 'dbid-2' : 'dbid-1' }) });
       return res(404, { code: 'not_found' });
     }
-    if (m === 'GET' && /\/branches\/main\/passwords/.test(p)) return o.pwListFails ? res(500, {}) : res(200, { data: st.pws, total_pages: 1 });
+    if (m === 'GET' && /\/branches\/main\/passwords/.test(p)) { const n = ps.filter((x) => x.m === 'GET' && /passwords/.test(x.p)).length; return o.pwListFails ? res(500, {}) : res(200, { data: o.pwsGoneAfterPlan && n > 1 ? [] : st.pws, total_pages: 1 }); }
     if (m === 'DELETE' && /^organizations\/[^/]+\/databases\/acme$/.test(p)) { if (o.psDeleteFails) return res(500, {}); if (!o.dbLingers) delete st.dbs.acme; return res(204, null); }
     return res(404, { code: 'not_found' });
   };
@@ -154,7 +158,14 @@ await refused('another config, listed without its origin, is read and uses the d
 await refused('the Hyperdrive list cannot be read', { hdListFails: true });
 await refused('the Hyperdrive list has more pages', { listPages: 2 });
 await refused('another site binds the same Hyperdrive config', { otherScripts: { 'site-other': [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }] }, otherEntries: { 'other.skyphusionwp.dev': { script: 'site-other', kind: 'a' } } }, ENV(), /also bound by site-other/);
-await refused('the site map cannot be listed', { mapListFails: true });
+await refused('a half-made site code with NO map entry binds the same config (the script list is the source)', { otherScripts: { 'site-halfmade': [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }] } }, ENV(), /also bound by site-halfmade/);
+const twin = (database, user, host = 'us-east.connect.psdb.cloud') => ({ [HD2]: cfgOf(HD2, { name: 'twin', origin: { scheme: 'mysql', host, database, user } }) });
+await refused('another config on acme@replica', { otherConfigs: twin('acme@replica', 'u2') }, ENV(), /also used by the Hyperdrive config b+/);
+await refused('another config on acme@primary', { otherConfigs: twin('acme@primary', 'u2') }, ENV(), /also used by the Hyperdrive config b+/);
+await refused('another config on ACME (case)', { otherConfigs: twin('ACME', 'u2') }, ENV(), /also used by the Hyperdrive config b+/);
+await refused('another config whose login is a password of this database (any database field, any host)', { pws: [pwOf(), pwOf({ name: 'reader', username: 'readeruser' })], otherConfigs: twin('unrelated', 'ReaderUser', 'db.example.com') }, ENV(), /login that is a password of the database acme/);
+await refused('the PlanetScale token is malformed (a line break inside)', {}, ENV({ PLANETSCALE_SERVICE_TOKEN: 'abc\ndef' }), /PLANETSCALE_SERVICE_TOKEN is malformed/);
+await refused('the namespace scripts cannot be listed', { scriptListFails: true });
 await refused('the config login is not a password of the database', { pws: [pwOf({ username: 'someone' })] }, ENV(), /not a live password named "hyperdrive"/);
 await refused('the password has another name (not the onboard mark)', { pws: [pwOf({ name: 'my-own-login' })] }, ENV(), /not a live password named "hyperdrive"/);
 await refused('the password is deleted', { pws: [pwOf({ deleted_at: '2026-12-01T00:00:00Z' })] }, ENV(), /not a live password/);
@@ -229,6 +240,66 @@ ok('5 parseArgs: --keep-database parses on remove only', cli.parseArgs(['remove'
 {
   const w = world(); w.st.scripts = {}; const x = await run(w, [...DEL, '--no-entry'], ENV());
   ok('6 no site code: no Hyperdrive or PlanetScale delete, and it says so', !w.calls.some((c) => c.startsWith('DELETE') && /hyperdrive/.test(c)) && !w.ps.some((c) => c.m === 'DELETE') && /no site code site-acme is there/.test(x.text));
+}
+
+
+// ---- 7. the report of what is left, on EVERY path (ernst MUST 1, 2) ----
+const hand = (x) => /KEPT and KEEPS BILLING/.test(x.text) && /pscale database delete acme --org/.test(x.text);
+{
+  const env = ENV(); delete env.PLANETSCALE_SERVICE_TOKEN;
+  const w = world({ kvStale: true }); const x = await run(w, DEL, env);
+  ok('7 KV still shows the entry + no token: the kept database, the billing words, the hand command, exit 3', x.threw && x.threw.exitCode === 3 && /not yet gone/.test(x.threw.message) && hand(x) && /KEEPS BILLING/.test(x.threw.message));
+}
+{
+  const w = world({ kvStale: true, psDeleteFails: true }); const x = await run(w, DEL, ENV());
+  ok('7 KV still shows the entry + a PlanetScale DELETE that answers 500: reported, exit 3', x.threw && x.threw.exitCode === 3 && /not yet gone/.test(x.threw.message) && /answered HTTP 500/.test(x.text) && hand(x));
+}
+{
+  const w = world({ r2Fails: true }); const x = await run(w, DEL, ENV());
+  ok('7 the site removal throws part way: the config id and the database are named with their commands, exit 3', x.threw && x.threw.exitCode === 3 && /deleteR2Bucket/.test(x.threw.message) && x.text.includes(`deploy/wr hyperdrive delete ${HD}`) && /pscale database delete acme --org myorg/.test(x.text) && /KEEPS BILLING/.test(x.threw.message));
+  ok('7 ... and on that path neither the config nor the database is deleted', !!w.st.configs[HD] && !!w.st.dbs.acme && !w.ps.some((c) => c.m === 'DELETE'));
+}
+{
+  const w = world({ r2Fails: true, bindings: [{ type: 'r2_bucket', name: 'MEDIA' }] }); const x = await run(w, DEL, ENV());
+  ok('7 a removal that throws with nothing to name (b-dosql) is the plain error: no exit 3, no ALSO', x.threw && x.threw.exitCode !== 3 && !/ALSO/.test(x.threw.message) && /deleteR2Bucket/.test(x.threw.message));
+}
+
+// ---- 8. the database that is deleted is the one that was proven (ernst MUST 4) ----
+{
+  const w = world({ idChangesAfterPlan: true }); const x = await run(w, DEL, ENV());
+  ok('8 the database id changed after the proof: no DELETE, kept, exit 3', x.threw && x.threw.exitCode === 3 && /not the database that was proven/.test(x.text) && !w.ps.some((c) => c.m === 'DELETE'));
+}
+{
+  const w = world({ pwsGoneAfterPlan: true }); const x = await run(w, DEL, ENV());
+  ok('8 the hyperdrive login is gone from the password list just before the delete: no DELETE, kept, exit 3', x.threw && x.threw.exitCode === 3 && /no longer a live password/.test(x.text) && !w.ps.some((c) => c.m === 'DELETE'));
+}
+{
+  const w = world({ noDbId: true }); const x = await run(w, DEL, ENV());
+  ok('8 a database read with no id is kept, never deleted', x.threw && x.threw.exitCode === 3 && /no database id/.test(x.text) && !w.ps.some((c) => c.m === 'DELETE'));
+}
+
+// ---- 9. the nits ----
+{
+  const w = world({ dbLingers: true }); const x = await run(w, DEL, ENV({ PS_GONE_TRIES: 'abc' }));
+  const reads = w.ps.filter((c) => c.m === 'GET' && c.p.endsWith('databases/acme')).length;
+  ok('9 a PS_GONE_TRIES that is not a number falls back to the default and ends (bounded polls)', x.threw && reads <= 20 && w.ps.some((c) => c.m === 'DELETE'));
+  ok('9 an accepted delete that is not read back says SENT, not "KEPT and KEEPS BILLING"', /delete was SENT/.test(x.text) && !/KEPT and KEEPS BILLING/.test(x.text) && /may still bill/.test(x.threw.message));
+  const w2 = world({ dbLingers: true }); await run(w2, DEL, ENV({ PS_GONE_TRIES: '2' }));
+  ok('9 PS_GONE_TRIES=2 is honoured', w2.ps.filter((c) => c.m === 'GET' && c.p.endsWith('databases/acme')).length === 1 + 1 + 2);
+}
+{
+  const w = world(); w.st.configs = {}; const x = await run(w, DEL, ENV());
+  ok('9 a Hyperdrive config that is already gone: the database of unknown state is reported, exit 3', x.threw && x.threw.exitCode === 3 && /UNKNOWN/.test(x.text) && /pscale database delete acme --org myorg/.test(x.text) && !w.ps.some((c) => c.m === 'DELETE'));
+}
+{
+  const w = world({ cfg: { origin: { scheme: 'mysql', host: 'x'.repeat(200) + '.example.com', database: 'acme', user: 'u' } } }); const x = await run(w, DEL, ENV());
+  ok('9 a long host in a note is quoted and cut', x.threw === null && !x.text.includes('x'.repeat(100)) && /host "x+/.test(x.text));
+}
+{
+  const said = []; await dt.confirmByName({}, 'myorg', 'acme', { ttyPath: '/nonexistent/tty', say: (m) => said.push(m) });
+  const d = mkdtempSync(join(tmpdir(), 'dt-tty-')); writeFileSync(join(d, 'no'), 'x\n');
+  await dt.confirmByName({}, 'myorg', 'acme', { ttyPath: join(d, 'no'), say: (m) => said.push(m) }); rmSync(d, { recursive: true, force: true });
+  ok('9 the prompt says the site itself is still removed', said.some((m) => /site itself is still removed/.test(m)));
 }
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

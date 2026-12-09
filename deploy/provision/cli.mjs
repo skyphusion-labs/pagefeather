@@ -33,7 +33,7 @@ import { checkSite, formatCheck } from './site-check.mjs';
 import { preflightAdd, resolveAccount, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
 import { loadLocalPacks } from './local-packs.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
-import { planDataTeardown, executeDataTeardown } from './data-teardown.mjs';
+import { planDataTeardown, executeDataTeardown, plannedLeft, leftLines, leftWords } from './data-teardown.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { waitForDns, DNS_FLUSH_HINT } from './dns-wait.mjs';
 import { printEffective } from './effective.mjs';
@@ -581,9 +581,20 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
   // of the whole remove (a refusal changes nothing), and deleted after the site code is gone. --keep-database leaves both alone.
   let dataPlan = null;
   if (parsed.deleteData && !parsed.keepDatabase) {
-    dataPlan = await planDataTeardown(ctx, env, { ns, kvId, hostname, name: parsed.name, confirm, psFetch });
+    dataPlan = await planDataTeardown(ctx, env, { ns, name: parsed.name, confirm, psFetch });
   }
-  const r = await removeNamespaceSite(ctx, { ns, kvId, hostname, name: parsed.name, entry, saasZoneId: env.WFP_SAAS_ZONE_ID, deleteData: parsed.deleteData, withEntry: !!entry || keyMayExist });
+  // A PARTIAL exit for what the data teardown left: names it, never silent about billing, exit 3.
+  const dataPartial = (head, items) => { const e = new Error(`${head} ${leftWords(items)}. Finish it by hand (the commands are printed above).`); e.exitCode = REMOVE_PARTIAL_EXIT; return e; };
+  let r;
+  try {
+    r = await removeNamespaceSite(ctx, { ns, kvId, hostname, name: parsed.name, entry, saasZoneId: env.WFP_SAAS_ZONE_ID, deleteData: parsed.deleteData, withEntry: !!entry || keyMayExist });
+  } catch (e) {
+    // The site code may be gone by now, and it was the only link to the config id. The plan in hand has both: name them (nothing of them is deleted on this path).
+    const items = plannedLeft(dataPlan, 'the site removal stopped part way');
+    if (!items.length) throw e;
+    for (const l of leftLines(items)) out(l);
+    throw dataPartial(`${(e && e.message) || e} ALSO:`, items);
+  }
   out(`site remove ${parsed.name} (${hostname}):`);
   const notDeleted = new Set((r.leftBehind || []).map((x) => x.part));
   for (const x of r.plan) out(`  ${r.dryRun ? 'would delete' : (notDeleted.has(x.part) ? 'NOT deleted' : 'deleted or absent')}: ${x.part} (${x.what})`);
@@ -605,21 +616,23 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
     for (const n of dataPlan.notes) out(`  kept: ${n}`);
     const t = await executeDataTeardown(ctx, env, dataPlan, { ns, name: parsed.name, psFetch, sleep });
     for (const d of t.done) out(`  deleted: ${d}`);
-    dataLeft = t.leftBehind;
+    dataLeft = [...dataPlan.preLeft, ...t.leftBehind];
+    for (const l of leftLines(dataLeft)) out(l); // before any read-back that can throw: what is left is said first
   } else if (parsed.deleteData) {
     out('  kept by --keep-database: the Hyperdrive config and the PlanetScale database that onboarding made (if any). Delete them by hand; the database keeps billing until you do.');
   }
   const script = `site-${parsed.name}`;
-  const still = await stillThere(ctx, env, { kvId, hostname, script, ns });
+  const still = await stillThere(ctx, env, { kvId, hostname, script, ns }); // it reports a failed read as 'could not be read', it does not throw
   // Every delete was sent. A rerun of --delete-data is not the way on: if the name was added again meanwhile, it deletes the new site.
-  if (still.length) throw new Error(`site remove ${parsed.name}: not yet gone, read again. After about 90 s: ${still.join('; ')}. Every delete was sent; Cloudflare KV can take a minute or more to show it. Read the key and the script list again in a minute; do not rerun --delete-data.`);
+  if (still.length) {
+    const m = `site remove ${parsed.name}: not yet gone, read again. After about 90 s: ${still.join('; ')}. Every delete was sent; Cloudflare KV can take a minute or more to show it. Read the key and the script list again in a minute; do not rerun --delete-data.`;
+    if (dataLeft.length) throw dataPartial(`${m} ALSO:`, dataLeft);
+    throw new Error(m);
+  }
   out('  checked: the registry entry and the site code are gone');
   if (dataLeft.length) {
-    for (const x of dataLeft) out(`  LEFT BEHIND: ${x.part} (${x.what}): ${x.why}. By hand: ${x.command}`);
     for (const x of r.leftBehind || []) out(`  LEFT BEHIND: ${x.part} (${x.what}): ${x.why}`);
-    const e = new Error(`site remove ${parsed.name}: PARTIAL. The site is gone, but ${dataLeft.map((x) => `${x.part} ${x.what}`).join(', ')} ${dataLeft.length > 1 ? 'were' : 'was'} not deleted and read back gone${dataLeft.some((x) => x.part === 'PlanetScale database') ? '; a PlanetScale database KEEPS BILLING until it is deleted' : ''}. Finish it by hand (the commands are printed above).`);
-    e.exitCode = REMOVE_PARTIAL_EXIT;
-    throw e;
+    throw dataPartial(`site remove ${parsed.name}: PARTIAL. The site is gone, but`, dataLeft);
   }
   if ((r.leftBehind || []).length) {
     for (const x of r.leftBehind) out(`  LEFT BEHIND: ${x.part} (${x.what}): ${x.why}`);
