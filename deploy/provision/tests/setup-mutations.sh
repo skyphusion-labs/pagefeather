@@ -86,7 +86,7 @@ mutate "a failed script-list read passes" "if (!r.ok || !Array.isArray(r.result)
 mutate "a failed key-list read passes" "if (!r.ok || !Array.isArray(r.result)) refuse(\`the site map key list" "if (false) refuse(\`the site map key list"
 mutate "the sites are not read again before the deletes" "await noSites(ctx, nsOk, kvId); // read again right before the delete" ""
 mutate "a user rule is deleted with ours" "if (!OUR_REFS.has(rule.ref)) continue;" "if (false) continue;"
-mutate "a ruleset that holds a user rule is deleted whole" "if (left.length === 0) {" "if (true) {"
+mutate "a ruleset that holds a user rule is deleted whole" "if (left.length === 0 && same) {" "if (true) {"
 mutate "setup resumes a dispatcher bound to another map" "if (!sites || sites.namespace_id !== p.kv.id) p.dispatcher =" "if (false) p.dispatcher ="
 mutate "workers.dev is not read back" "if (!back.result || back.result.enabled !== false || back.result.previews_enabled !== false) throw" "if (false) throw"
 mutate "workers.dev is left on" "{ enabled: false, previews_enabled: false });" "{ enabled: true, previews_enabled: true });"
@@ -116,7 +116,7 @@ mutate "an empty marked container that the list hides is not taken" "if (!listed
 mutate "an empty ruleset with no rules field is not read as empty" "rs.rules === undefined || rs.rules === null ? [] :" "rs.rules === undefined || rs.rules === null ? null :"
 mutate "an unmarked ruleset is planned for deletion" "if (p[k].marked) steps.push([k," "if (true) steps.push([k,"
 mutate "a foreign rule is deleted" "if (!OUR_REFS.has(rule.ref)) continue;" ""
-mutate "a container holding a rule is deleted" "if (left.length === 0) { // our empty container" "if (true) { // our empty container"
+mutate "a container holding a rule is deleted" "if (left.length === 0 && same) { // our empty container" "if (true) { // our empty container"
 mutate "the setup mark is not required" "typeof rs.description === 'string' && rs.description.startsWith(MARK_TEXT)" "true"
 # pagefeather#2066: the read-back budget.
 mutate "the default budget is 60 s again" "export const READBACK_DEFAULT_S = 180;" "export const READBACK_DEFAULT_S = 60;"
@@ -130,5 +130,11 @@ mutate "the override does not reach gone()" "async function gone(ctx, sleep, bou
   if (!(await settle(sleep, async () => isGone(await call(ctx, method, path)), bound))) throw" "async function gone(ctx, sleep, bound, what, method, path, isGone) {
   if (!(await settle(sleep, async () => isGone(await call(ctx, method, path))))) throw"
 mutate "the usage text drops the budget" "teardown env: PF_TEARDOWN_READBACK_S" "teardown env: PF_TEARDOWN_X"
+# pagefeather#2066 review: the container is deleted only when it is still the planned, marked, empty ruleset.
+mutate "the container is deleted without the same-ruleset check" "if (left.length === 0 && same) {" "if (left.length === 0) {"
+mutate "the container id is not compared" "after.result.id === rs.id && isMarked(after.result)" "isMarked(after.result)"
+mutate "the container mark is not re-checked" "after.result.id === rs.id && isMarked(after.result)" "after.result.id === rs.id"
+mutate "a replaced container gets the old wording" "} else if (!same) {" "} else if (false) {"
+mutate "a null rule entry throws" "!left.some((x) => x && OUR_REFS.has(x.ref))" "!left.some((x) => OUR_REFS.has(x.ref))"
 echo "$n mutants, $bad survived"
 [ "$bad" = 0 ]

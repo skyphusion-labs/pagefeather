@@ -532,5 +532,36 @@ for (const bad of ['9', '901', '0', '-30', '60.5', '1e2', 'abc', '', ' 60', '+60
   ok('budget: the readme states them too', /PF_TEARDOWN_READBACK_S/.test(read('../README.md')) && /180/.test(read('../README.md')) && /~80 s/.test(read('../README.md')));
 }
 
+// ---- pagefeather#2066 review: the container is deleted only when the last read is still the planned, marked, empty ruleset ----
+// changeAfterRules(): once the rule deletes of http_ratelimit have run, `fn(st)` changes the container, as another job would.
+function changeAfterRules(st, fn) {
+  const f = st.fetchImpl; const id = st.rulesets.http_ratelimit.id; let n = st.rulesets.http_ratelimit.rules.length, fired = false;
+  st.fetchImpl = async (u, i) => {
+    const r = await f(u, i);
+    if ((i.method || 'GET') === 'DELETE' && String(u).includes(`/rulesets/${id}/rules/`) && --n === 0 && !fired) { fired = true; fn(st); }
+    return r;
+  };
+}
+{
+  const st = await done(); changeAfterRules(st, (s2) => { s2.rulesets.http_ratelimit.description = 'claimed by the owner'; });
+  const r = await run(mod, st, [...TEARDOWN, '--yes']);
+  ok('review 1: the setup mark cleared after the plan: the container is NOT deleted', !!st.rulesets.http_ratelimit && !st.writes.some((w) => w.endsWith(`/rulesets/${st.rulesets.http_ratelimit.id}`)) && /no longer the ruleset setup planned/.test(r.out), r.err + r.out);
+}
+{
+  const st = await done(); changeAfterRules(st, (s2) => { s2.rulesets.http_ratelimit.id = 'e'.repeat(32); });
+  const r = await run(mod, st, [...TEARDOWN, '--yes']);
+  ok('review 1: the container replaced by another id after the plan: NOT deleted', !!st.rulesets.http_ratelimit && !st.writes.some((w) => w.endsWith(`/rulesets/${'e'.repeat(32)}`)) && /no longer the ruleset setup planned/.test(r.out), r.err + r.out);
+}
+{
+  const st = await done(); changeAfterRules(st, (s2) => { Object.assign(s2.rulesets.http_ratelimit, { id: 'e'.repeat(32), description: 'someone else', rules: [{ id: 'f'.repeat(32), ref: 'theirs', action: 'block', expression: 'false', enabled: true }] }); });
+  const r = await run(mod, st, [...TEARDOWN, '--yes']);
+  ok('review 2: a replaced container is named as changed, never "of yours" or "keeps the setup mark"', /left: http_ratelimit is no longer the ruleset setup planned/.test(r.out) && !/rule\(s\) of yours/.test(r.out.split('\n').filter((l) => /http_ratelimit/.test(l)).join('\n')) && !/keeps the setup mark/.test(r.out.split('\n').filter((l) => /http_ratelimit/.test(l)).join('\n')) && st.rulesets.http_ratelimit.rules.length === 1, r.err + r.out);
+}
+{
+  const st = await done(); changeAfterRules(st, (s2) => { s2.rulesets.http_ratelimit.rules = [null]; });
+  let r, threw = null; try { r = await run(mod, st, [...TEARDOWN, '--yes']); } catch (e) { threw = e; }
+  ok('review 3: a null rule entry does not throw; it is foreign and the container is kept', threw === null && !!st.rulesets.http_ratelimit && st.rulesets.http_ratelimit.rules.length === 1, threw ? threw.message : r.err + r.out);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);

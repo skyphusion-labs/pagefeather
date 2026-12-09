@@ -613,13 +613,17 @@ export async function teardown({ ctx, z, zoneName, fallback, yes, readbackMs }, 
         after = await call(ctx, 'GET', `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`);
         if (isAbsent(after, ABSENT.ruleset)) return true;
         left = after.ok ? rulesOf(after.result) : null;
-        return Boolean(left) && !left.some((x) => OUR_REFS.has(x.ref));
+        return Boolean(left) && !left.some((x) => x && OUR_REFS.has(x.ref)); // a null entry is not ours: it counts as a foreign rule
       }, bound);
       if (!rulesSettled) throw new Error(`teardown: the ${spec.phase} rules were deleted but do not read back gone`);
       if (isAbsent(after, ABSENT.ruleset)) continue;
-      if (left.length === 0) { // our empty container, marked by its description: remove it
+      // The container is deleted only when the LAST read still shows the ruleset the plan took: the same id, still carrying the setup mark.
+      const same = !!after.result && after.result.id === rs.id && isMarked(after.result);
+      if (left.length === 0 && same) { // our empty container, marked by its description: remove it
         await rm('deleteRuleset', spec.phase, `/zones/${z}/rulesets/${rs.id}`);
         await gone(ctx, sleep, bound, `the ${spec.phase} ruleset`, 'GET', `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`, (r) => isAbsent(r, ABSENT.ruleset));
+      } else if (!same) {
+        out(`left: ${spec.phase} is no longer the ruleset setup planned to remove (its id or its setup mark changed since the plan), so it was not deleted${left.length ? ` and its ${left.length} rule(s) were not touched` : ''}.`);
       } else {
         out(`left: ${spec.phase} still holds ${left.length} rule(s) of yours, so it keeps the setup mark in its description. Setup will refuse this zone until you clear that description or delete the ruleset by hand.`);
       }
