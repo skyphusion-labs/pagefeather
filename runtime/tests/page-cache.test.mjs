@@ -166,5 +166,5 @@ test('index.js: every call of the moved functions passes ENV and the purge objec
 	// handleMessage sets the flag; handleInner clears it once per request, after the body-size refusal and before PHP runs.
 	assert.equal(src.split('purge.purgeRequested = true;').length - 1, 1);
 	assert.equal(src.split('purge.purgeRequested = false;').length - 1, 1);
-	assert.match(src, /status: 413 \}\);\n\t+purge\.purgeRequested = false;\n\t+pendingEmails = \[\];/, 'the reset is in the per-request setup');
+	assert.match(src, /status: 413 \}\);\n\t+purge\.purgeRequested = false;\n\t+mailState\.pendingEmails = \[\];\n\t+mailState\.emailDueRequest = false;/, 'the reset is in the per-request setup');
 });
