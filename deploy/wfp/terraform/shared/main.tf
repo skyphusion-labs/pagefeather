@@ -20,9 +20,15 @@ resource "cloudflare_workers_for_platforms_dispatch_namespace" "wfp" {
 
 # The site map: hostname -> script, limits, outbound, the build id, and an
 # optional config_hash (#421). Each site's own workspace (../site) writes its entry.
+variable "sitemap_title" {
+  type        = string
+  default     = "wp-wfp-sites"
+  description = "The site map KV title. A run on an account that holds another stack names its own (deploy/wfp/lib.sh WFP_SITEMAP_TITLE)."
+}
+
 resource "cloudflare_workers_kv_namespace" "sites" {
   account_id = var.account_id
-  title      = "wp-wfp-sites"
+  title      = var.sitemap_title
 }
 
 output "account_id" { value = var.account_id }

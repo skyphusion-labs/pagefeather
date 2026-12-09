@@ -666,7 +666,7 @@ if [ "$cmd" = add ]; then
   record_settings "$(media_bucket "$s")" "$W" || echo "site $s: ADDED, but its settings were NOT recorded (#558): the first update must pass them" >&2
   rm -rf "$W"
   # Its scripts bind only its own resources (bindings.py, #35 slice 4).
-  NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "$(bindings_site_arg "$s")"  # #1786: a kind a site by the config this add made or adopted
+  NAMESPACE=$NAMESPACE OUTBOUND=$OUTBOUND KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "$(bindings_site_arg "$s")"  # #1786: a kind a site by the config this add made or adopted
   # The rollback artifact of the build this add deployed (#466): the first update can roll back to it.
   write_rollback_artifact "$(media_bucket "$s")" "$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js")"
   # A build made by this run is recorded (#379); with no BUILD=1 the build came from elsewhere.

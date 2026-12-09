@@ -20,7 +20,7 @@ setup() { # setup <dir> <up.sh> <down.sh>
   cp "$2" "$w/up.sh"; cp "$3" "$w/down.sh"
   cat > "$w/lib.sh" <<'LIB'
 WFP=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-ROOT=$WFP/root; APP=$WFP/app; GEN=$WFP/gen; NAMESPACE=wp-test; PURGE_BUDGET_SCRIPT=pf-purge-budget; SHARED_DISPATCHER=wp-dispatch
+ROOT=$WFP/root; APP=$WFP/app; GEN=$WFP/gen; NAMESPACE=wp-test; OUTBOUND=wp-wfp-outbound; PURGE_BUDGET_SCRIPT=pf-purge-budget; SHARED_DISPATCHER=wp-dispatch
 ev() { echo "$*" >> "$WFP/events"; }
 need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary() { :; }; saas_zone_check() { :; }; saas_down_guard() { :; }
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }; list_sites() { :; }

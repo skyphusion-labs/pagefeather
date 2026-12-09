@@ -60,7 +60,7 @@ async function refused(label, st, argv, re, e = env()) {
     JSON.stringify(d.meta.bindings.filter((b) => b.type === 'dispatch_namespace')) === JSON.stringify([
       { type: 'dispatch_namespace', name: 'DISPATCHER', namespace: 'wp-wfp' },
       { type: 'dispatch_namespace', name: 'DISPATCHER_OUT', namespace: 'wp-wfp', outbound: { worker: { service: 'wp-wfp-outbound' }, params: [{ name: 'SITE' }] } }]));
-  ok('the template has the same three bindings', /binding = "SITES"/.test(tpl) && /binding = "DISPATCHER"/.test(tpl) && /binding = "DISPATCHER_OUT"/.test(tpl) && /service = "wp-wfp-outbound", parameters = \["SITE"\]/.test(tpl));
+  ok('the template has the same three bindings', /binding = "SITES"/.test(tpl) && /binding = "DISPATCHER"/.test(tpl) && /binding = "DISPATCHER_OUT"/.test(tpl) && /service = "@OUTBOUND@", parameters = \["SITE"\]/.test(tpl));
   ok('the compatibility date is the runtime date lib.sh reads', d.meta.compatibility_date === /compatibility_date = "(.*?)"/.exec(read('../../../runtime/wrangler.toml'))[1]);
   ok('both Workers carry the setup mark', d.tags.includes('pagefeather-setup') && o.tags.includes('pagefeather-setup'));
   ok('no workers.dev address and no preview URL on either Worker (read back)', d.sub.enabled === false && d.sub.previews_enabled === false && o.sub.enabled === false && o.sub.previews_enabled === false, JSON.stringify([d.sub, o.sub]));

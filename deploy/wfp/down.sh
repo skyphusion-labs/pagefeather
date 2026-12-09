@@ -88,9 +88,9 @@ ns_gone site-cacheprobe site-cacheprobe
 api DELETE "/storage/kv/namespaces/$KV_ID/values/wp-cacheprobe.$SUB.workers.dev" > /dev/null || true
 gone "cache probe entry" "/storage/kv/namespaces/$KV_ID/values/wp-cacheprobe.$SUB.workers.dev"
 
-log "outbound Worker wp-wfp-outbound"
-(cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name wp-wfp-outbound --force) > /dev/null 2>&1 || true
-gone "outbound Worker" "/workers/scripts/wp-wfp-outbound"
+log "outbound Worker $OUTBOUND"
+(cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name "$OUTBOUND" --force) > /dev/null 2>&1 || true
+gone "outbound Worker" "/workers/scripts/$OUTBOUND"
 
 log "shared: the site map and namespace $NAMESPACE"
 shared_destroy || exit 1

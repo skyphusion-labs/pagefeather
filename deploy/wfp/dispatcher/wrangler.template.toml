@@ -22,4 +22,4 @@ namespace = "@NAMESPACE@"
 [[dispatch_namespaces]]
 binding = "DISPATCHER_OUT"
 namespace = "@NAMESPACE@"
-outbound = { service = "wp-wfp-outbound", parameters = ["SITE"] }
+outbound = { service = "@OUTBOUND@", parameters = ["SITE"] }

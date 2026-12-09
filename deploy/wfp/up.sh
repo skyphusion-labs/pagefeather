@@ -53,7 +53,7 @@ remote_pack_defaults
 ( . "$APP/engine.sh" && engine_build_check "$APP" ) || exit 2
 
 deploy_outbound() {
-  log "outbound Worker wp-wfp-outbound"
+  log "outbound Worker $OUTBOUND"
   render_outbound > "$GEN/outbound.toml"
   wrangler_deploy "$GEN" "$W/outbound.log" --config outbound.toml || { tail -20 "$W/outbound.log"; exit 1; }
 }
@@ -152,7 +152,7 @@ BARGS=(); while IFS= read -r a; do [ -n "$a" ] && BARGS+=("$a"); done <<< "$(bin
 if [ -n "$SITES" ]; then
   # #1959: terraform/site is initialized only by a site deploy, so the select belongs here, never on the SITES=none path
   (cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)
-  NAMESPACE=$NAMESPACE KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "${BARGS[@]}"
+  NAMESPACE=$NAMESPACE OUTBOUND=$OUTBOUND KV_ID=$KV_ID python3 -I "$WFP/bindings.py" "${BARGS[@]}"
 else echo "  no site: nothing to read back"; fi
 
 if [ "${CHECK:-1}" = 1 ] && [ -z "$SITES" ]; then
