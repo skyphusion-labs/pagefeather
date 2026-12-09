@@ -177,11 +177,23 @@ The commands above are `deploy/wfp/site`. They manage a site that has a Terrafor
 node deploy/provision/cli.mjs update blog
 node deploy/provision/cli.mjs remove blog                 # deletes nothing; exits non-zero
 node deploy/provision/cli.mjs remove blog --delete-data   # removes the site, including its database and media
+node deploy/provision/cli.mjs remove blog --delete-data --keep-database   # the same, but leaves the Hyperdrive config and the PlanetScale database
 ```
 
 `update` re-uploads the user Worker from the bundle directory you set (`BDOSQL_BUNDLE_DIR`, or `A_BUNDLE_DIR` for approach A). It keeps the bindings that are live now, and it keeps the secret names. It does not send the secret values again. It does not send a migrations block, so the database inside the Durable Object stays. It refuses when that Worker is not in the namespace. It does not snapshot the database, and it does not roll back a bad upload. An approach A site also needs `--placement <aws|gcp|azure>:<region>`, so the upload does not leave the Worker unplaced. `--placement none` is refused. The compatibility date and the compatibility flags come from the live script (its script details), not from the bundle on disk. `--compat-date <YYYY-MM-DD>` and `--compat-flags <a,b>` change them on purpose, and the command prints the old and new values.
 
 `remove` without `--delete-data` deletes nothing. It prints the parts, names the data it kept (the site code, which holds the database, and the media bucket), and exits non-zero. With `--delete-data` it removes the custom hostname, the DNS record, the user Worker (and the database in it), the cache namespace, the email queues, the search index, the media bucket, and the site-map entry last. The Analytics Engine dataset has no delete, so it stays. A name that is not in the site map is refused before any delete.
+
+For a kind a site that onboarding made, `--delete-data` also deletes the site's Hyperdrive config and its PlanetScale database (#2053). The command proves they are this site's before it deletes anything (the whole remove is refused, and nothing is deleted, when it cannot):
+
+- The site code has exactly one Hyperdrive binding.
+- The config is named exactly like the site, and it is MySQL on a `*.connect.psdb.cloud` host with the database named exactly like the site.
+- No other Hyperdrive config uses that database, and no other site of the site map binds the config.
+- The config's login is a live password of the database named `hyperdrive` (the name onboarding gives it; `PS_PASSWORD_NAME` if you set another when you onboarded).
+
+The order is: the site code, then the Hyperdrive config, then the database. Each is read back (HTTP 404) before the command says it is gone. You confirm the database by name: set `DELETE_DATABASE=<the exact database name>`, or type the name on the terminal. The command reaches PlanetScale with `PLANETSCALE_SERVICE_TOKEN_ID`, `PLANETSCALE_SERVICE_TOKEN` and `PSCALE_ORG`. Use a token for this one remove, with database-level access on the one database: `read_database`, `read_branch` and `delete_database`. An organization access of `delete_databases` also works, but it covers every database of the organization, so do not give it. The database-level `delete_database` is not measured on a live account (see [Stop it](onboarding.md#get-planetscale-through-cloudflare) for what was measured). Do not use the token you made the database with: it has no delete access, and it must not get it.
+
+With no token, no organization, or no confirmation, the database is **kept**, not skipped without a word: the command deletes the Hyperdrive config, prints `LEFT BEHIND: PlanetScale database <name>` with the hand command (`pscale database delete <name> --org <org>`), says the database keeps billing, and exits 3 (PARTIAL). A config that is not on PlanetScale is kept and named. `--keep-database` removes the site and leaves the Hyperdrive config and the database alone (the way out of a refusal). The PlanetScale delete call is unit-tested against a stand-in API and is not measured on a live account; the reads use the contract the repo path measured (pscale 0.360.0, 2026-12-08).
 
 This CLI path is built and unit-tested, and measured on a live throwaway 2026-11-24 (results.md row "#782 update round-trip"). The reference path's update, with its snapshot and its rollback, stays `deploy/wfp/site update`.
 

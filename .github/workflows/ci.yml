@@ -1101,6 +1101,9 @@ jobs:
           node deploy/provision/tests/vendor-sync-test.mjs
           node deploy/provision/tests/provision-test.mjs
           node deploy/provision/tests/remove-site-test.mjs
+          # pagefeather#2053: site remove --delete-data deletes the site's Hyperdrive config and PlanetScale database after proving them its own; 32 mutants, each red.
+          node deploy/provision/tests/data-teardown-test.mjs
+          bash deploy/provision/tests/data-teardown-mutations.sh
           # pagefeather#1781: the site name is bound to its registry entry and to the SaaS zone; 15 mutants, each red.
           node deploy/provision/tests/bind-host-test.mjs
           bash deploy/provision/tests/bind-host-mutations.sh
