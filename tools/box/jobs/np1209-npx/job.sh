@@ -14,9 +14,9 @@
 #   01 resolve (the package version and integrity, BEFORE the creds are sourced)   [pre-check of the account: STOP exit 19, no setup, no teardown]
 #   02 pscale version and org list            03 onboard planetscale
 #   04 setup --zone-name                      05 site add --kind a            06 wp-checks (HTTP)
-#   07 need-creds2                            08 site remove --delete-data    09 hyperdrive-delete (no package command does it: a finding)
-#   10 ps-delete (subshell, the remove token), then pscale database show must read not found
-#   11 teardown --zone-name --yes (exit 0 and the done line; exit 3 is a FAIL)    12 readbacks
+#   07 site remove --delete-data              08 hyperdrive-delete (no package command does it: a finding; GET first, the name must be the site name)
+#   09 need-creds2 (only now, just before the database delete)    10 ps-delete (subshell, the remove token), then pscale database show must read not found
+#   11 ps-gone (the create token reads the database again)    12 teardown --zone-name --yes (exit 0 and the done line; exit 3 is a FAIL)    13 readbacks
 # Outputs (BOX_OUTPUTS="out.tgz STOP.txt?"): /root/out stays EMPTY until finalize ships the scanned copy. Terraform is NOT used, so no state: a failed run leaves its pieces for
 # the laptop to remove by name (tools/box/README.md, "The np1209 npx job").
 # NOT RUN yet: the first real run is the proof.
@@ -147,7 +147,17 @@ no_checkout() {
 step no-checkout no_checkout
 # ---- 01 the package, BEFORE the creds are sourced: npm and npx run without a credential in their environment
 resolve() {
-  local v i
+  local v i e g lk n=0
+  # what npx RUNS must be what the registry answer below describes: no npx cache, node_modules, package.json, .npmrc, global install, npm config variable or registry override may exist first
+  for e in "$HOME/.npm/_npx" "$HOME/node_modules" "$HOME/package.json" "$HOME/.npmrc"; do
+    [ ! -e "$e" ] || { echo "CHECK: $e exists before the first npx run: the pin would not describe what runs"; return 1; }
+  done
+  g=$(env | grep -iE '^npm_config_' | cut -d= -f1 || true)
+  [ -z "$g" ] || { echo "CHECK: an npm config variable is set: $g"; return 1; }
+  g=$(npm config get registry) || return 1
+  [ "$g" = https://registry.npmjs.org/ ] || { echo "CHECK: the npm registry is not https://registry.npmjs.org/"; return 1; }
+  g=$(npm ls -g --depth=0 --parseable 2>&1 || true)
+  case $g in *pagefeather*) echo "CHECK: a global install of pagefeather exists"; return 1;; esac
   cd "$WORK" || return 1
   v=$(npm view "$SPEC" version) || return 1
   i=$(npm view "$SPEC" dist.integrity) || return 1
@@ -158,14 +168,19 @@ resolve() {
   v=$(npx --yes "$SPEC" --version) || return 1
   echo "npx $SPEC --version: $v"
   [ "$v" = "$PKG_VERSION" ] || { echo "CHECK: the package prints version $v, not $PKG_VERSION"; return 1; }
+  for lk in "$HOME"/.npm/_npx/*/node_modules/.package-lock.json; do   # what the install put on disk, read back: exactly the pinned package, with the pinned integrity
+    [ -f "$lk" ] || continue
+    n=$((n + 1))
+    python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])).get("packages") or {}; ok = set(p) == {"node_modules/pagefeather"} and p["node_modules/pagefeather"].get("integrity") == sys.argv[2]; print("hidden lockfile: packages", sorted(p), "integrity matches the pin:", ok); sys.exit(0 if ok else 1)' "$lk" "$EXPECT_INTEGRITY" || { echo "CHECK: the npx install is not exactly the pinned package"; return 1; }
+  done
+  [ "$n" = 1 ] || { echo "CHECK: expected one npx hidden lockfile, found $n"; return 1; }
   for i in "$HOME"/.npm/_npx/*/node_modules/pagefeather/package.json; do [ -f "$i" ] && echo "npx cache package.json: $i version $(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$i")"; done
   [ -z "$(ls -A "$WORK")" ] || { echo "CHECK: npx wrote into the work folder"; return 1; }
 }
 step resolve resolve
 set -a; . "$RT/creds.env"; set +a
 addval "$CLOUDFLARE_API_TOKEN"; addval "$PS_CREATE_TOKEN"; addval "$PS_CREATE_TOKEN_ID"
-export PLANETSCALE_SERVICE_TOKEN_ID=$PS_CREATE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_CREATE_TOKEN
-unset PS_CREATE_TOKEN_ID PS_CREATE_TOKEN
+export -n PS_CREATE_TOKEN_ID PS_CREATE_TOKEN   # shell variables only: no child holds the create token. The functions that need it (pscale_ok, onboard, ps_gone, readbacks) export the pair for themselves.
 export CLOUDFLARE_ACCOUNT_ID WFP_SAAS_ZONE_ID PSCALE_ORG
 export WFP_SAAS_FALLBACK=$FALLBACK
 cfget() {  # cfget <path> <outfile>: prints the HTTP code; the body is in <outfile>. The token goes to curl on a config line, never argv.
@@ -177,7 +192,7 @@ cfdel() { curl -q -sS -o "$2" -w '%{http_code}' -X DELETE -K <(printf 'header = 
 # (absence is not proven). Counts only in the record.
 precheck() {
   local code n=0 bad=0 zn
-  code=$(cfget "zones/$WFP_SAAS_ZONE_ID" "$RT/pre-zone.json") || { echo "the zone could not be read (curl failed)"; return 1; }
+  code=$(cfget "zones/$WFP_SAAS_ZONE_ID" "$RT/pre-zone.json") || { echo "the zone could not be read (the request failed)"; return 1; }
   zn=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["result"]["name"] if d.get("success") else "")' "$RT/pre-zone.json" 2> /dev/null) || zn=""
   if [ "$code" != 200 ] || [ "$zn" != "$ZONE" ]; then echo "STOP: the zone read answered HTTP $code and its name is not the constant ZONE"; bad=1; fi
   code=$(cfget "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/dispatch/namespaces" "$RT/pre-ns.json") || code=0
@@ -212,9 +227,15 @@ if [ "$pre_rc" != 0 ]; then
 fi
 log "precheck ok"
 # ---- 02, 03 pscale and the onboarding
-pscale_ok() { pscale version || return 1; pscale org list || return 1; }
+pscale_ok() {
+  local PLANETSCALE_SERVICE_TOKEN_ID=$PS_CREATE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_CREATE_TOKEN
+  export PLANETSCALE_SERVICE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN
+  pscale version || return 1; pscale org list || return 1
+}
 step pscale pscale_ok
 onboard() {
+  local PLANETSCALE_SERVICE_TOKEN_ID=$PS_CREATE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_CREATE_TOKEN
+  export PLANETSCALE_SERVICE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN
   cd "$WORK" || return 1
   npx --yes "$SPEC" onboard planetscale --name "$SITE" --out "$WORK/onboard.env" || return 1
   python3 -I -c 'import os,sys; sys.exit(0 if (os.stat(sys.argv[1]).st_mode & 0o777) == 0o600 else 1)' "$WORK/onboard.env" || { echo "CHECK: onboard.env is not mode 600"; return 1; }
@@ -287,16 +308,18 @@ PY
 wpcheck() { ORIGIN=$ORIGIN WPPW=$ADMINPW python3 -I "$RT/wpcheck.py"; }
 step wp-checks wpcheck
 echo "wp-checks finished at epoch $(epoch) (UTC)" >> "$O/epochs.txt"
-# ---- the remove: the second creds arrive only here
-need_creds2() { /root/need-creds2; }
-step need-creds2 need_creds2
-ckmsg=$(creds_keys_ok "$RT/creds2.env" "PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN") || { log "CHECK: $ckmsg: STOP"; exit 21; }
-addval "$(sed -n 's/^PS_REMOVE_TOKEN=//p' "$RT/creds2.env")"; addval "$(sed -n 's/^PS_REMOVE_TOKEN_ID=//p' "$RT/creds2.env")"
+# ---- the remove (no remove token exists on the box yet)
 site_remove() { cd "$WORK" || return 1; env WFP_KV_ID="$KVID" WFP_NAMESPACE=wp-wfp npx --yes "$SPEC" site remove "$SITE" --delete-data; }
 step site-remove site_remove
 # no package command deletes the Hyperdrive config or the database (a finding): the config by id with the run token, read back absent; the database below, with the remove token only
 hyperdrive_delete() {
-  local c
+  local c n
+  # the id came from a file: before the DELETE, read the config and refuse unless its name is the site name (the account holds other sprints' configs and this token can delete them all)
+  c=$(cfget "accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID" "$RT/hd-pre.json") || return 1
+  echo "GET hyperdrive config $HID before the delete: HTTP $c"
+  [ "$c" = 200 ] || return 1
+  n=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d.get("result"); print(r.get("name", "") if d.get("success") and isinstance(r, dict) else "")' "$RT/hd-pre.json") || return 1
+  [ "$n" = "$SITE" ] || { echo "CHECK: the Hyperdrive config $HID is not named $SITE: nothing is deleted"; return 1; }
   c=$(cfdel "accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID" "$RT/hd-del.json") || return 1
   echo "DELETE hyperdrive config $HID: HTTP $c"
   [ "$c" = 200 ] || return 1
@@ -305,6 +328,11 @@ hyperdrive_delete() {
   [ "$c" = 404 ] || return 1
 }
 step hyperdrive-delete hyperdrive_delete
+# ---- the second creds arrive only now: after the package's last call and just before the database delete, so no package process ever runs while the remove token is on disk
+need_creds2() { /root/need-creds2; }
+step need-creds2 need_creds2
+ckmsg=$(creds_keys_ok "$RT/creds2.env" "PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN") || { log "CHECK: $ckmsg: STOP"; exit 21; }
+addval "$(sed -n 's/^PS_REMOVE_TOKEN=//p' "$RT/creds2.env")"; addval "$(sed -n 's/^PS_REMOVE_TOKEN_ID=//p' "$RT/creds2.env")"
 ps_delete() (  # the body is a SUBSHELL ( ), so the remove token and its PLANETSCALE_ names die with it: no later step or finalize holds them. DELETE_DATABASE is the constant SITE.
   set -a; . "$RT/creds2.env"; set +a
   export PLANETSCALE_SERVICE_TOKEN_ID=$PS_REMOVE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_REMOVE_TOKEN
@@ -322,6 +350,15 @@ ps_delete() (  # the body is a SUBSHELL ( ), so the remove token and its PLANETS
 )
 step ps-delete ps_delete
 rm -f "$RT/creds2.env"
+# the remove token cannot tell "gone" from "no access" once its database is deleted: the create token read the database in step onboard, so it reads it again
+ps_gone() {
+  local rc=0 out PLANETSCALE_SERVICE_TOKEN_ID=$PS_CREATE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_CREATE_TOKEN
+  export PLANETSCALE_SERVICE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN
+  out=$(pscale api "organizations/$PSCALE_ORG/databases/$SITE" 2>&1) || rc=$?
+  echo "pscale api read of the database with the create token: exit $rc"; echo "$out"
+  [ "$rc" != 0 ] && grep -qiE 'not.?found|does not exist|404' <<< "$out" || { echo "CHECK: the create token still reads the database, or the read failed for another reason"; return 1; }
+}
+step ps-gone ps_gone
 # ---- teardown: exit 0 and the done line. Exit 3 ("NOT complete") is a FAIL here.
 teardown_zone() {
   local rc=0
@@ -334,7 +371,8 @@ teardown_zone() {
 step teardown teardown_zone
 # ---- list read-backs with the run token: none of the run's names (or the shared pieces) are left
 readbacks() {
-  local c names left=0
+  local c names left=0 PLANETSCALE_SERVICE_TOKEN_ID=$PS_CREATE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_CREATE_TOKEN
+  export PLANETSCALE_SERVICE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN
   c=$(cfget "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/dispatch/namespaces" "$RT/rb-ns.json") || return 1; echo "WfP namespaces: HTTP $c: $(python3 -I -c 'import json,sys; print([n.get("namespace_name") for n in json.load(open(sys.argv[1])).get("result") or []])' "$RT/rb-ns.json")"
   [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if (json.load(open(sys.argv[1])).get("result") or []) else 0)' "$RT/rb-ns.json" || { echo "CHECK: a WfP namespace is left"; left=1; }
   c=$(cfget "accounts/$CLOUDFLARE_ACCOUNT_ID/storage/kv/namespaces?per_page=100" "$RT/rb-kv.json") || return 1; echo "KV namespaces: HTTP $c: $(python3 -I -c 'import json,sys; print([n.get("title") for n in json.load(open(sys.argv[1])).get("result") or []])' "$RT/rb-kv.json")"
