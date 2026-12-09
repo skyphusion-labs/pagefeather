@@ -8,19 +8,21 @@ Sprint pc1202 measured the 60 most popular plugins on wordpress.org, one at a ti
 
 **The tiers:**
 - **Tier b** is the built-in database (`b-dosql`: PHP and SQLite in the site's Durable Object). All 60 plugins ran on it.
-- **Tier a** is MySQL through Hyperdrive. Only plugins 1 to 20 ran on it, on the legacy Azure MySQL host. Tier a for plugins 21 to 60 moves to PlanetScale (#1726).
+- **Tier a** is MySQL through Hyperdrive. It has two columns. **Azure MySQL, legacy:** plugins 1 to 20 only, on the Azure host that is being retired; the column is kept as the record. **PlanetScale:** all 60 plugins, measured in sprint psa1206 (epic #1741, issue #1726) on the host that new sites use. How that column was measured, and what it does not tell you, is in [Tier a on PlanetScale](#tier-a-on-planetscale-sprint-psa1206).
 
 **The cut rule:**
 - **works:** works on every tier that was measured.
 - **limited:** degraded on at least one tier, and breaks on none.
 - **not yet:** breaks on at least one tier.
+- **The legacy Azure column is not counted.** The retired host does not demote a plugin. The cut reads tier a (PlanetScale) and tier b.
 
-**Tally:** 40 works (7 of them on both tiers), 12 limited, 8 not yet. Plugins 1 to 20: 7 works, 8 limited, 5 not yet. Plugins 21 to 60: 33 works, 4 limited, 3 not yet.
+**Tally** (the rule above, over tier a (PlanetScale) and tier b): 36 works, 17 limited, 7 not yet. Plugins 1 to 20: 8 works, 8 limited, 4 not yet. Plugins 21 to 60: 28 works, 9 limited, 3 not yet. Before the PlanetScale column the tally was 40 works, 12 limited, 8 not yet. Five plugins moved from works to limited because tier a now shows a degraded verdict for them: google-analytics-for-wordpress (22), code-snippets (27), cookie-law-info (38), wp-file-manager (42) and yith-woocommerce-wishlist (58). One plugin moved from not yet to works: jetpack (16), which broke on the legacy Azure host (php-fatal) and works on PlanetScale and tier b.
 
 ### What this table does not tell you
 
-- **Plugins 21 to 60 are tier b only.** "works" for them means works on the built-in database. MySQL is not measured for them yet (#1726).
-- **Features are not measured for plugins 21 to 60.** Their rows say that the plugin activates, runs and deactivates without breaking the site. They do not say that its features work.
+- **Plugins 21 to 60 have no Azure verdict.** Their tier a verdict is the PlanetScale one only.
+- **Features are mostly not measured.** A "works" row says that the plugin activates, runs and deactivates without breaking the site. It does not say that its features work. On tier a (PlanetScale) a feature step ran for 7 plugins: 3 passed (classic-editor, duplicate-page, really-simple-ssl) and 4 failed (contact-form-7, litespeed-cache, duplicate-post, redirection). For the other 53 it did not run.
+- **The tier a (PlanetScale) column did not measure whether a plugin breaks edge caching.** The harness reads guest pages through Workers Observability, which on kind a stops guest pages from being served from the edge cache, on the base build too (#1857, #1859). The job logs "edge cache not measured" and goes on. This is a condition of the harness, not a verdict on any plugin: no row is marked degraded for it.
 - **One run per plugin per tier.** There is no repeat measurement.
 - **"not classified"** means a feature step failed and no event names the cause. We do not guess one.
 - **A site that was replaced** (marked "site replaced" or "site bricked") shows that the test harness recovers. It does not show that the plugin is safe.
@@ -28,68 +30,77 @@ Sprint pc1202 measured the 60 most popular plugins on wordpress.org, one at a ti
 
 The Cloudflare column says why a site may not need the plugin. It never changes the measured verdict. See [Cloudflare does this](#cloudflare-does-this) below.
 
-| # | Plugin | Tier a (MySQL) | Tier b (built-in database) | Cut | Cloudflare or stack overlap |
-| --- | --- | --- | --- | --- | --- |
-| 1 | elementor | breaks, ours-other (php-fatal) | breaks, ours-other, site bricked and replaced | **not yet** | |
-| 2 | wordpress-seo | degraded, ours-other (statement-failure) | breaks, sql, deactivate fail (#1714) | **not yet** | |
-| 3 | contact-form-7 | degraded, not classified (feature fail) | degraded, not classified (feature fail) | limited | |
-| 4 | classic-editor | works | works | **works** | |
-| 5 | litespeed-cache | degraded, ours-other | degraded, not classified (feature fail) | limited | page cache |
-| 6 | google-site-kit | works | works | **works** | |
-| 7 | akismet | works | works | **works** | |
-| 8 | wpforms-lite | works | degraded, memory | limited | |
-| 9 | wordfence | breaks, outbound | breaks, memory | **not yet** | WAF and rate limiting (needs a zone) |
-| 10 | all-in-one-wp-migration | works | works | **works** | |
-| 11 | wp-mail-smtp | degraded, ours-other | works | limited | none: see [Mail plugins](#mail-plugins-api-mailers-only) |
-| 12 | seo-by-rank-math | degraded, ours-other | works | limited | |
-| 13 | updraftplus | works | works | **works** | |
-| 14 | duplicate-post | degraded, not classified (feature fail) | degraded, not classified (feature fail) | limited | |
-| 15 | duplicate-page | works | works | **works** | |
-| 16 | jetpack | breaks, ours-other (php-fatal) | works | **not yet** | partial |
-| 17 | really-simple-ssl | degraded, loopback | degraded, loopback | limited | TLS at the edge |
-| 18 | insert-headers-and-footers | works | works | **works** | |
-| 19 | redirection | degraded, ours-other (feature fail) | degraded, sql (feature fail) | limited | partial |
-| 20 | all-in-one-seo-pack | degraded, ours-other | breaks, sql, deactivate fail, site replaced | **not yet** | |
-| 21 | wordpress-importer | not measured | works | **works** | |
-| 22 | google-analytics-for-wordpress | not measured | works | **works** | |
-| 23 | classic-widgets | not measured | works | **works** | |
-| 24 | wps-hide-login | not measured | works | **works** | partial: Access or a WAF rule on wp-login |
-| 25 | header-footer-elementor | not measured | works | **works** | |
-| 26 | advanced-custom-fields | not measured | works | **works** | |
-| 27 | code-snippets | not measured | works | **works** | |
-| 28 | tinymce-advanced | not measured | works | **works** | |
-| 29 | essential-addons-for-elementor-lite | not measured | works | **works** | |
-| 30 | elementskit-lite | not measured | works | **works** | |
-| 31 | limit-login-attempts-reloaded | not measured | degraded, loopback | limited | rate limiting (needs a zone) |
-| 32 | astra-sites | not measured | works | **works** | |
-| 33 | mailchimp-for-wp | not measured | works | **works** | |
-| 34 | wp-super-cache | not measured | degraded, loopback | limited | page cache |
-| 35 | loco-translate | not measured | works | **works** | |
-| 36 | disable-comments | not measured | works | **works** | |
-| 37 | complianz-gdpr | not measured | breaks, sql (activate fail; deactivate fail, site replaced) | **not yet** | |
-| 38 | cookie-law-info | not measured | works | **works** | |
-| 39 | better-search-replace | not measured | works | **works** | |
-| 40 | duplicator | not measured | breaks, ours-other | **not yet** | |
-| 41 | loginizer | not measured | works | **works** | rate limiting (needs a zone) |
-| 42 | wp-file-manager | not measured | works | **works** | none: no writable disk, so file editing cannot work (not measured) |
-| 43 | wp-fastest-cache | not measured | works | **works** | page cache |
-| 44 | svg-support | not measured | works | **works** | |
-| 45 | custom-post-type-ui | not measured | works | **works** | |
-| 46 | safe-svg | not measured | works | **works** | |
-| 47 | wp-optimize | not measured | degraded, loopback | limited | page cache and image compression |
-| 48 | optinmonster | not measured | works | **works** | |
-| 49 | all-in-one-wp-security-and-firewall | not measured | degraded, sql | limited | WAF and rate limiting (needs a zone) |
-| 50 | worker | not measured | works | **works** | |
-| 51 | google-listings-and-ads | not measured | breaks, ours-other (site bricked, replaced) | **not yet** | |
-| 52 | woocommerce-payments | not measured | works | **works** | |
-| 53 | woocommerce-paypal-payments | not measured | works | **works** | |
-| 54 | woocommerce-gateway-stripe | not measured | works | **works** | |
-| 55 | woocommerce-services | not measured | works | **works** | |
-| 56 | woo-checkout-field-editor-pro | not measured | works | **works** | |
-| 57 | facebook-for-woocommerce | not measured | works | **works** | |
-| 58 | yith-woocommerce-wishlist | not measured | works | **works** | |
-| 59 | woocommerce-pdf-invoices-packing-slips | not measured | works | **works** | |
-| 60 | woo-variation-swatches | not measured | works | **works** | |
+The Azure column (legacy) is shown for history and is not counted in the cut.
+
+| # | Plugin | Tier a (Azure MySQL, legacy) | Tier a (PlanetScale) | Tier b (built-in database) | Cut | Cloudflare or stack overlap |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | elementor | breaks, ours-other (php-fatal) | works | breaks, ours-other, site bricked and replaced | **not yet** | |
+| 2 | wordpress-seo | degraded, ours-other (statement-failure) | degraded, ours-other (statement-failure) | breaks, sql, deactivate fail (#1714) | **not yet** | |
+| 3 | contact-form-7 | degraded, not classified (feature fail) | degraded, not classified (feature fail) | degraded, not classified (feature fail) | limited | |
+| 4 | classic-editor | works | works | works | **works** | |
+| 5 | litespeed-cache | degraded, ours-other | degraded, ours-other (statement-failure; feature fail) | degraded, not classified (feature fail) | limited | page cache |
+| 6 | google-site-kit | works | works | works | **works** | |
+| 7 | akismet | works | works (note a) | works | **works** | |
+| 8 | wpforms-lite | works | works | degraded, memory | limited | |
+| 9 | wordfence | breaks, outbound | breaks, outbound | breaks, memory | **not yet** | WAF and rate limiting (needs a zone) |
+| 10 | all-in-one-wp-migration | works | works | works | **works** | |
+| 11 | wp-mail-smtp | degraded, ours-other | degraded, ours-other (statement-failure) | works | limited | none: see [Mail plugins](#mail-plugins-api-mailers-only) |
+| 12 | seo-by-rank-math | degraded, ours-other | degraded, ours-other (statement-failure) | works | limited | |
+| 13 | updraftplus | works | works | works | **works** | |
+| 14 | duplicate-post | degraded, not classified (feature fail) | degraded, not classified (feature fail) | degraded, not classified (feature fail) | limited | |
+| 15 | duplicate-page | works | works (note b) | works | **works** | |
+| 16 | jetpack | breaks, ours-other (php-fatal) | works | works | **works** | partial |
+| 17 | really-simple-ssl | degraded, loopback | degraded, loopback | degraded, loopback | limited | TLS at the edge |
+| 18 | insert-headers-and-footers | works | works | works | **works** | |
+| 19 | redirection | degraded, ours-other (feature fail) | degraded, ours-other (statement-failure; feature fail) | degraded, sql (feature fail) | limited | partial |
+| 20 | all-in-one-seo-pack | degraded, ours-other | degraded, ours-other (statement-failure) | breaks, sql, deactivate fail, site replaced | **not yet** | |
+| 21 | wordpress-importer | not measured | works | works | **works** | |
+| 22 | google-analytics-for-wordpress | not measured | degraded, ours-other (statement-failure) | works | limited | |
+| 23 | classic-widgets | not measured | works | works | **works** | |
+| 24 | wps-hide-login | not measured | works | works | **works** | partial: Access or a WAF rule on wp-login |
+| 25 | header-footer-elementor | not measured | works | works | **works** | |
+| 26 | advanced-custom-fields | not measured | works | works | **works** | |
+| 27 | code-snippets | not measured | degraded, ours-other (statement-failure) | works | limited | |
+| 28 | tinymce-advanced | not measured | works | works | **works** | |
+| 29 | essential-addons-for-elementor-lite | not measured | works | works | **works** | |
+| 30 | elementskit-lite | not measured | works | works | **works** | |
+| 31 | limit-login-attempts-reloaded | not measured | degraded, loopback | degraded, loopback | limited | rate limiting (needs a zone) |
+| 32 | astra-sites | not measured | works | works | **works** | |
+| 33 | mailchimp-for-wp | not measured | works | works | **works** | |
+| 34 | wp-super-cache | not measured | degraded, loopback | degraded, loopback | limited | page cache |
+| 35 | loco-translate | not measured | works | works | **works** | |
+| 36 | disable-comments | not measured | works | works | **works** | |
+| 37 | complianz-gdpr | not measured | degraded, ours-other (statement-failure) | breaks, sql (activate fail; deactivate fail, site replaced) | **not yet** | |
+| 38 | cookie-law-info | not measured | degraded, ours-other (statement-failure) | works | limited | |
+| 39 | better-search-replace | not measured | works | works | **works** | |
+| 40 | duplicator | not measured | breaks, ours-other (php-fatal) | breaks, ours-other | **not yet** | |
+| 41 | loginizer | not measured | works | works | **works** | rate limiting (needs a zone) |
+| 42 | wp-file-manager | not measured | degraded, ours-other (statement-failure) (note b) | works | limited | none: no writable disk, so file editing cannot work (not measured) |
+| 43 | wp-fastest-cache | not measured | works | works | **works** | page cache |
+| 44 | svg-support | not measured | works | works | **works** | |
+| 45 | custom-post-type-ui | not measured | works | works | **works** | |
+| 46 | safe-svg | not measured | works | works | **works** | |
+| 47 | wp-optimize | not measured | degraded, loopback | degraded, loopback | limited | page cache and image compression |
+| 48 | optinmonster | not measured | works | works | **works** | |
+| 49 | all-in-one-wp-security-and-firewall | not measured | degraded, outbound | degraded, sql | limited | WAF and rate limiting (needs a zone) |
+| 50 | worker | not measured | works | works | **works** | |
+| 51 | google-listings-and-ads | not measured | breaks, ours-other (php-fatal; statement-failure; deactivate fail; site bricked, base restored) (note c) | breaks, ours-other (site bricked, replaced) | **not yet** | |
+| 52 | woocommerce-payments | not measured | works (note d) | works | **works** | |
+| 53 | woocommerce-paypal-payments | not measured | works | works | **works** | |
+| 54 | woocommerce-gateway-stripe | not measured | works | works | **works** | |
+| 55 | woocommerce-services | not measured | works | works | **works** | |
+| 56 | woo-checkout-field-editor-pro | not measured | works | works | **works** | |
+| 57 | facebook-for-woocommerce | not measured | works | works | **works** | |
+| 58 | yith-woocommerce-wishlist | not measured | degraded, ours-other (statement-failure) | works | limited | |
+| 59 | woocommerce-pdf-invoices-packing-slips | not measured | works | works | **works** | |
+| 60 | woo-variation-swatches | not measured | works | works | **works** | |
+
+**Notes on the tier a (PlanetScale) column:**
+- **(note a) 7 akismet** was measured at 5.7.2. The zip was re-published upstream after the pin, and the plugin was re-pinned on 2026-12-09 (#2046). Only the readme "Tested up to" line and the zip timestamps differ. The old zip came from the Wayback Machine and was compared in memory, not extracted.
+- **(note b) 15 duplicate-page 4.5.9 and 42 wp-file-manager 8.0.7** were measured at the original pin. The versioned zip URL is 404, so the zip was served from the unversioned zip (the fallback in `tests/plugins/fetch.sh`), with the same sha.
+- **(note c) 51 google-listings-and-ads** bricked the site (exit 4: the plugin left the site broken, and its row is kept). The store was then checked (Store API reads 2609 products) and the base build was restored before the next run.
+- **(note d) 52 woocommerce-payments** ran twice. The first run (j53) timed out after 180 s on `post-new.php` in the build's file trace, before any plugin step. It passed on the retry (r52), so the first run was a harness timeout. The row is the retry.
+- The controls (`pc-known-bad`, a plugin that must break) read "breaks" in all 60 runs, as the harness requires.
 
 **Words in the verdicts:**
 - **ours-other:** the failure is in our stack, in a class that has no name of its own yet. The tier a statement-failures are #1715.
@@ -98,7 +109,15 @@ The Cloudflare column says why a site may not need the plugin. It never changes 
 - **memory:** the request ran out of memory.
 - **outbound:** an outbound request from PHP failed.
 
-**Open issues for the breaks:** #1714 (wordpress-seo, all-in-one-seo-pack on tier b), #1715 (tier a statement-failures and fatals), #1719 (wordfence and wpforms-lite memory on tier b), #1790 (complianz-gdpr, duplicator and google-listings-and-ads on tier b).
+**Open issues for the breaks:** (the tier a PlanetScale breaks, wordfence, duplicator and google-listings-and-ads, have no issue of their own yet) #1714 (wordpress-seo, all-in-one-seo-pack on tier b), #1715 (tier a statement-failures and fatals), #1719 (wordfence and wpforms-lite memory on tier b), #1790 (complianz-gdpr, duplicator and google-listings-and-ads on tier b).
+
+## Tier a on PlanetScale (sprint psa1206)
+
+Source: [docs/results-raw/psa1206-pc/README.md](results-raw/psa1206-pc/README.md), which holds the method, the conditions, every run and every stop. Epic #1741, issue #1726.
+
+- **What ran.** All 60 plugins, one at a time, on one throwaway kind a site (`pc1202a`) on a PlanetScale database (us-east, PS-10, no object cache versions table), built from `95c7d08e` and measured on Vultr boxes (`vhf-3c-8gb`, region `ewr`).
+- **Plugins 7, 15, 42 and 52** carry a note above.
+- **Limits.** One run per plugin. Edge caching is not measured on this column (see above). Features ran for 7 plugins only.
 
 ## Cloudflare does this
 
