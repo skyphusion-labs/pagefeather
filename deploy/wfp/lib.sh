@@ -34,6 +34,18 @@ WR=${WR:-$ROOT/deploy/wr}
 APP=${APP:-$ROOT/runtime}
 GEN="$WFP/gen"
 NAMESPACE=${NAMESPACE:-wp-wfp}
+# cf1209 (pagefeather#2069): a run on an account that holds ANOTHER stack (a test account next to the production names) names its own
+# pieces. Each has the production name as its default, so nothing changes unless the run sets it:
+#   WFP_OUTBOUND       the outbound Worker (default wp-wfp-outbound)
+#   WFP_SITEMAP_TITLE  the site map KV title (default wp-wfp-sites; terraform/shared reads TF_VAR_sitemap_title)
+#   WFP_STATE_BUCKET   the R2 state bucket of WFP_STATE=r2 (default wp-on-cf-tfstate)
+# A value that is not a lower-case name of 3 to 52 characters (a-z, 0-9, hyphen) stops the caller before any write (exit 2).
+for _n in WFP_OUTBOUND WFP_SITEMAP_TITLE WFP_STATE_BUCKET; do
+  if [ -n "${!_n:-}" ] && ! [[ "${!_n}" =~ ^[a-z0-9][a-z0-9-]{1,50}[a-z0-9]$ ]]; then echo "$_n is not a lower-case name of 3 to 52 characters (a-z, 0-9, hyphen): [${!_n}]. Nothing was changed." >&2; exit 2; fi
+done
+OUTBOUND=${WFP_OUTBOUND:-wp-wfp-outbound}
+STATE_BUCKET_WFP=${WFP_STATE_BUCKET:-wp-on-cf-tfstate}
+if [ -n "${WFP_SITEMAP_TITLE:-}" ]; then export TF_VAR_sitemap_title=$WFP_SITEMAP_TITLE; else unset TF_VAR_sitemap_title; fi
 # The account has NO default: a deploy that forgot it would otherwise send its
 # API calls and its Terraform plan to someone else's account id. Each entry point
 # calls need_account. The reference deploy sources deploy/wfp/reference.env.
@@ -199,7 +211,7 @@ site_host() { # site_host <site> <workers.dev subdomain>
 # The shared dispatcher config (phase B): the same ONE template as phase A,
 # rendered with the fixed name wp-dispatch (it routes by request hostname, so
 # nothing per-site). render_shared_dispatcher <kv namespace id>.
-render_shared_dispatcher() { sed -e "s/@SITE@/dispatch/g" -e "s/@NAMESPACE@/$NAMESPACE/g" -e "s/@KV_ID@/$1/g" -e "s/@COMPAT@/$(compat_date)/g" "$WFP/dispatcher/wrangler.template.toml"; }
+render_shared_dispatcher() { sed -e "s/@SITE@/dispatch/g" -e "s/@NAMESPACE@/$NAMESPACE/g" -e "s/@OUTBOUND@/$OUTBOUND/g" -e "s/@KV_ID@/$1/g" -e "s/@COMPAT@/$(compat_date)/g" "$WFP/dispatcher/wrangler.template.toml"; }
 
 # The "build" field of a site's map entry (issue #35 slice 5): the rollback
 # target for "site update". Uses kv_build.py, not an inline literal in a pipe.
@@ -264,7 +276,7 @@ compat_date() { sed -n 's/^compatibility_date = "\(.*\)"/\1/p' "$APP/wrangler.to
 # The dispatcher config for one site, from the ONE template: only @SITE@
 # differs between sites (the test in tests/render-test.sh checks it).
 render_dispatcher() { # render_dispatcher <site> <kv namespace id>
-  sed -e "s/@SITE@/$1/g" -e "s/@NAMESPACE@/$NAMESPACE/g" -e "s/@KV_ID@/$2/g" -e "s/@COMPAT@/$(compat_date)/g" "$WFP/dispatcher/wrangler.template.toml"
+  sed -e "s/@SITE@/$1/g" -e "s/@NAMESPACE@/$NAMESPACE/g" -e "s/@OUTBOUND@/$OUTBOUND/g" -e "s/@KV_ID@/$2/g" -e "s/@COMPAT@/$(compat_date)/g" "$WFP/dispatcher/wrangler.template.toml"
 }
 # The scheduled snapshot (#533, design A', phase A). A SITE's dispatcher copy is the one template
 # (render_dispatcher) plus a [vars] block naming its one user Worker and a daily cron; its
@@ -398,7 +410,7 @@ wrangler_deploy() { # wrangler_deploy <dir> <logfile> <wrangler deploy args...>
   return "$rc"
 }
 render_outbound() {
-  sed -e "s/@COMPAT@/$(compat_date)/g" "$WFP/outbound/wrangler.template.toml"
+  sed -e "s/@OUTBOUND@/$OUTBOUND/g" -e "s/@COMPAT@/$(compat_date)/g" "$WFP/outbound/wrangler.template.toml"
 }
 
 # pf-purge-budget (#699 part B), ONE per account: up.sh deploys it when absent, down.sh removes it only when nothing
@@ -1920,7 +1932,7 @@ tfr() {
     cat > "$WFP/terraform/$r/backend_override.tf" <<HCL
 terraform {
   backend "s3" {
-    bucket                      = "wp-on-cf-tfstate"
+    bucket                      = "$STATE_BUCKET_WFP"
     key                         = "wfp-ref/$r.tfstate"
     region                      = "auto"
     endpoints                   = { s3 = "https://$ACCOUNT_ID.r2.cloudflarestorage.com" }

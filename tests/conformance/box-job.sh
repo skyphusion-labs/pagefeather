@@ -26,34 +26,51 @@
 # TIERS (#1680, TM-BL1203, BL1203-RULINGS D1). Set at the top of the job script text (never a secret):
 #   SITE_KIND=b-dosql (default; WfP, PF_TIER=WfP) | a (WfP kind a, MySQL through Hyperdrive, PF_TIER=Hyperdrive)
 #            | approach-a (deploy/deploy.sh VARIANT=a, a standalone Worker, PF_TIER=Hyperdrive; BL1681-ANSWER)
-#   ARMS="wp wc wc-api" (default): the arms to run. Both MySQL tiers refuse wp unless WP_STORE=preloaded: approach-a has no loader
-#   (tests/fixtures/load-sample-store.sh reads the deploy/wfp site workspace) and on kind a the loader's /_sqlimport fails at v0.3.0 (#1478).
-# The MySQL tiers need these creds.env keys (the LEAD makes every database and user on the laptop; the admin login never
-# leaves it, and the box has NO firewall rule). Per arm tag T in WP, WC, WCAPI: MYSQL_DATABASE_T and MYSQL_USER_T (both must be
-# pfa_bl1203<x>), MYSQL_PASSWORD_T; and MYSQL_HOST, PLACEMENT (e.g. azure:westus2), optional MYSQL_PORT. Every site name must
-# carry bl1203; none may carry pc1202. A password is read by mysql_pw into ONE deploy subshell, never the job env (MUST 7).
-#   WP_STORE=preloaded (a and approach-a; refused on b-dosql): the lead loaded the sample store into the wp database on the laptop
-#   BEFORE the box; the wp arm runs on it with no loader, and conditions.txt says "store preloaded by the lead". After the add, the job
+#   ARMS="wp wc wc-api" (default): the arms to run. approach-a refuses wp unless WP_STORE=preloaded (no loader is wired for it here);
+#   kind a loads the sample store itself through the mysql client (#1478 is fixed), unless WP_STORE=preloaded.
+# The MySQL tiers need these creds.env keys (the LEAD makes every PlanetScale database and login before the box; the admin login never
+# leaves the laptop). Per arm tag T in WP, WC, WCAPI: MYSQL_DATABASE_T (must be <SITE_TAG><x>), MYSQL_USER_T (the generated PlanetScale
+# login) and MYSQL_PASSWORD_T; and MYSQL_HOST (<region>.connect.psdb.cloud), PLACEMENT (e.g. aws:us-east-1), optional MYSQL_PORT. Every site
+# name must carry SITE_TAG; none may carry pc1202. A password is read by mysql_pw into ONE deploy subshell, never the job env (MUST 7).
+#   WP_STORE=preloaded (a and approach-a; refused on b-dosql): the lead loaded the sample store into the wp database BEFORE the box;
+#   the wp arm runs on it with no loader, and conditions.txt says "store preloaded by the lead". After the add, the job
 #   sets the site's own admin password through /_admin-password (the install read "already", so the dump's password is still there)
 #   and reads the Store API product count back (SAMPLE_STORE_PRODUCTS); a failure of either is a job failure and the arm does not run.
-#   Unset (the default) keeps the wp arm refused on both MySQL tiers.
+#   Unset (the default) refuses the wp arm on approach-a and loads the store on kind a.
 # The creds.env KEY NAMES are an allowlist per tier (the preflight refuses any other key, RV-1685 m5): b-dosql has only
 # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and BROWSER_RUN_TOKEN; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
 # A refused preflight ships its reason in /root/out/STOP.txt (names only, no value) and exits 19, with no clone and no API call.
 # A MySQL site whose add failed or was refused stops the tier and is removed AT ONCE, not at finalize (RV-1685 m1, m4).
-# Exit codes added: 19 the tier preflight refused (before any API call), 22 a step failed or an arm has no report or no
+# Exit codes added: 19 the tier preflight refused (before any API call), 23 the stack guard refused (before any site is added), 22 a step failed or an arm has no report or no
 # expected total (the box then marks FAILED; whatever was measured still ships, redacted).
 # Finalize removes Cloudflare parts only (sites, Hyperdrive configs, KV, state). It never drops a database or user.
+# TEST ACCOUNT ONLY (cf1209, pagefeather#2069). The job never reads deploy/wfp/reference.env (that file is the PRODUCTION account
+# and its stack). The account is CLOUDFLARE_ACCOUNT_ID in creds.env: it must be a listed test account (TEST_ACCOUNT_PREFIXES) and
+# never the production one (PROD_ACCOUNT); both are refused in the preflight, before any API call (exit 19). The WfP tiers (b-dosql, a)
+# take the stack from job inputs, set at the top of the job script text: NAMESPACE (no default; wp-wfp is refused) and the names below
+# (SITEMAP_TITLE, OUTBOUND_NAME, STATE_BUCKET_NAME, each with its production name refused; deploy/wfp reads them as WFP_SITEMAP_TITLE, WFP_OUTBOUND, WFP_STATE_BUCKET). Before any site is added the job reads
+# the id of the site map the stack resolves to (terraform shared output) and refuses the production site map by id (PROD_SITEMAP_PREFIX),
+# exit 23. No SaaS zone is used: WFP_ZONE_ID, WFP_SUBDOMAIN, WFP_SAAS_* and WFP_CUSTOM_DOMAIN are unset (phase A, workers.dev).
+# SITE_TAG (default bl1203; ^[a-z]{2}[0-9]{4}[a-z]?$, never pc1202) is the sprint tag: every site name and every MySQL database name carries it.
+# MYSQL tiers (PlanetScale, one database per site, made by the lead before the box): MYSQL_HOST is a <region>.connect.psdb.cloud host,
+# MYSQL_DATABASE_T is <SITE_TAG><x>, MYSQL_USER_T is the PlanetScale generated login, HYPERDRIVE_PROVIDER=planetscale is set by the job.
+# Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_WP login needs DDL rights (a PlanetScale
+# admin role password, short lived). WP_STORE=preloaded still skips the loader on kind a; approach-a has no loader here and needs it.
 set -u
 export HOME=/root
 ROOT=${BOX_ROOT:-/root}; OUT=${BOX_OUT:-$ROOT/out}; RAW=$ROOT/job.raw; PFD=$ROOT/pf; C=tests/conformance; S=$PFD/$C
 O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); finalize moves files to $OUT only after the scans pass
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"
 exec >> "$RAW" 2>&1
-SITE_WP=${SITE_WP:-hb1202c}; SITE_WC=${SITE_WC:-hb1202d}; SITE_WCAPI=${SITE_WCAPI:-hb1202e}
+SITE_TAG=${SITE_TAG:-bl1203}; NAMESPACE=${NAMESPACE:-}
+SITEMAP_TITLE=${SITEMAP_TITLE:-}; OUTBOUND_NAME=${OUTBOUND_NAME:-}   # the stack names on the test account; none has a default that is production's
+SITE_WP=${SITE_WP:-${SITE_TAG}a}; SITE_WC=${SITE_WC:-${SITE_TAG}b}; SITE_WCAPI=${SITE_WCAPI:-${SITE_TAG}c}
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
-DB_PREFIX=pfa_bl1203; SITE_TAG=bl1203; FORBID_TAG=pc1202; STATE_BUCKET_NAME=wp-on-cf-tfstate   # TM-BL1203 MUST 3: bl1203 names only, never pc1202
-DB_RE="^${DB_PREFIX}[a-z0-9_]{1,40}\$"; SITE_RE='^[a-z0-9]{3,24}$'
+FORBID_TAG=pc1202; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
+TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
+PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
+PROD_NAMES="wp-wfp wp-wfp-sites wp-wfp-outbound wp-dispatch"; PROD_STATE_BUCKET=wp-on-cf-tfstate   # the production stack; np1209 deletes these by name on the paid test account too
+DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='^([a-z0-9-]+\.)+connect\.psdb\.cloud$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
 case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lists read (BL1681-ANSWER); SITE_SENSITIVE: the sensitive terraform outputs finalize must read (F7)
   b-dosql)    PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
   a)          PF_TIER_VAL=Hyperdrive; SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
@@ -61,6 +78,7 @@ case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lis
   *)          PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt"; TIER_BAD=1 ;;
 esac
 NSENS=$(set -- $SITE_SENSITIVE; echo $#)
+STACK_SITEMAP=""
 export SITE_KIND STATE_BUCKET_NAME
 SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
 log() { echo "$(date -u +%FT%TZ) $*"; }
@@ -70,6 +88,26 @@ regcount() { sort -u "$ROOT/reg.$1" 2>/dev/null | grep -c . || true; }   # disti
 # RV-1629c start: a stale stage or out from an earlier run on this root is emptied before anything is written (a value the new run does not know would ship)
 start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/arm-tier.txt" "$ROOT/resources.txt" "$ROOT/tier.stop"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; }
 
+stack_env() {  # the WfP stack of THIS job, from creds.env and the job inputs; NEVER deploy/wfp/reference.env (the production account). Run in every subshell that calls deploy/wfp
+  local a=${CLOUDFLARE_ACCOUNT_ID:-$(cred CLOUDFLARE_ACCOUNT_ID)}
+  [[ $a =~ ^[0-9a-f]{32}$ ]] || { echo "stack_env: CLOUDFLARE_ACCOUNT_ID is not an account id: refused"; return 64; }
+  [ "$a" != "$PROD_ACCOUNT" ] || { echo "stack_env: the production account: refused"; return 64; }
+  ACCOUNT_ID=$a; CLOUDFLARE_ACCOUNT_ID=$a; WFP_STATE=r2
+  export ACCOUNT_ID CLOUDFLARE_ACCOUNT_ID WFP_STATE
+  unset WFP_ZONE_ID WFP_SUBDOMAIN WFP_SAAS_ZONE_ID WFP_SAAS_FALLBACK WFP_CUSTOM_DOMAIN   # no SaaS zone, no custom domain: phase A, workers.dev
+  if [ -n "${NAMESPACE:-}" ]; then export NAMESPACE; fi
+  if [ -n "${OUTBOUND_NAME:-}" ]; then WFP_OUTBOUND=$OUTBOUND_NAME; export WFP_OUTBOUND; fi
+  if [ -n "${SITEMAP_TITLE:-}" ]; then WFP_SITEMAP_TITLE=$SITEMAP_TITLE; export WFP_SITEMAP_TITLE; fi
+  if [ -n "${STATE_BUCKET_NAME:-}" ]; then WFP_STATE_BUCKET=$STATE_BUCKET_NAME; export WFP_STATE_BUCKET; fi
+  return 0
+}
+sitemap_guard() {  # reads (a read, not a write) the id of the site map the stack resolves to and refuses the production one BY ID, not by name; 0 only when an id was read and it is not production's
+  local id
+  id=$( ( stack_env && cd "$PFD" && . deploy/wfp/lib.sh && tfr shared init -input=false >/dev/null && tfr shared output -raw kv_namespace_id ) 2>/dev/null ) || id=""
+  [[ $id =~ ^[0-9a-f]{32}$ ]] || { log "stack guard: the site map id of the stack could not be read (no shared pieces on this account, or the state is unreadable): REFUSED"; return 1; }
+  case $id in "$PROD_SITEMAP_PREFIX"*) log "stack guard: the site map of this stack is the PRODUCTION one (id ${id:0:8}...): REFUSED"; return 1;; esac
+  STACK_SITEMAP=$id; log "stack guard: site map id ${id:0:8}... is not the production one"
+}
 tmo() { timeout "$@"; }   # one place for the time limits; the box is Ubuntu (coreutils timeout)
 tf_out() {  # tf_out <site> <output>: approach A keeps its state in deploy/terraform (deploy.sh), the other tiers in deploy/wfp/terraform/site
   if [ "${SITE_KIND:-b-dosql}" = approach-a ]; then
@@ -92,8 +130,10 @@ mysql_env() {  # mysql_env <tag>: exports the site's MySQL settings, the passwor
   MYSQL_HOST=$(cred MYSQL_HOST); MYSQL_DATABASE=$(cred "MYSQL_DATABASE_$1"); MYSQL_USER=$(cred "MYSQL_USER_$1"); MYSQL_PASSWORD=$(mysql_pw "$1"); PLACEMENT=$(cred PLACEMENT)
   export MYSQL_HOST MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD PLACEMENT
   p=$(cred MYSQL_PORT); [ -z "$p" ] || export MYSQL_PORT=$p
-  # Azure MySQL 8 is strict and rejects WordPress zero dates: the documented value (results.md #218, #1500). creds.env may override it.
-  p=$(cred HYPERDRIVE_SQL_MODE); export HYPERDRIVE_SQL_MODE=${p:-ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION}
+  # PlanetScale is the only MySQL host the preflight accepts: the provider is named (deploy/lib/provider.sh then derives the sql_mode and turns the
+  # object-cache versions off, #1766). kind a site add does not derive it from the host, so the job sets it. creds.env may still name a sql_mode.
+  export HYPERDRIVE_PROVIDER=planetscale
+  p=$(cred HYPERDRIVE_SQL_MODE); [ -z "$p" ] || export HYPERDRIVE_SQL_MODE=$p
 }
 arm_tags() { local a; for a in $ARMS; do case $a in wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; esac; done; }
 mysql_need_tags() { [ "$SITE_KIND" = b-dosql ] || arm_tags; }
@@ -120,7 +160,7 @@ resources_add() {  # resources_add <site> <tag>: names only, written BEFORE the 
       a) echo "hyperdrive-config wp-wfp-$s"; echo "kv-namespace wp-wfp-$s-oc" ;;
       approach-a) echo "worker $s"; echo "hyperdrive-config $s"; echo "kv-namespace $s-oc"; echo "r2-bucket $s-media"; echo "terraform-state env:/$s/deploy/$s/terraform.tfstate in $STATE_BUCKET_NAME" ;;
     esac
-    [ -z "$t" ] || [ "$SITE_KIND" = b-dosql ] || echo "mysql-database $(cred "MYSQL_DATABASE_$t") user $(cred "MYSQL_USER_$t") (made and dropped by the lead on the laptop, never by this job)"
+    [ -z "$t" ] || [ "$SITE_KIND" = b-dosql ] || echo "mysql-database $(cred "MYSQL_DATABASE_$t") user $(cred "MYSQL_USER_$t") (a PlanetScale database made and dropped by the lead, never by this job)"
   } >> "$ROOT/resources.txt"
 }
 deploy_site() {  # deploy_site <site> <tag>: the add itself, run INSIDE addsite's subshell; the MySQL password is exported in a nested subshell for this one command (MUST 7)
@@ -165,9 +205,9 @@ site_remove() {  # site_remove <site>: ONE exact site name, no glob and no prefi
   case $s in ""|*[!a-z0-9]*) echo "site_remove: refusing a name that is not a plain site name: [$s]"; return 64 ;; esac
   case $SITE_KIND in
     approach-a)
-      ( cd "$PFD" && . deploy/wfp/reference.env && export NAME=$s DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$ACCOUNT_ID.r2.cloudflarestorage.com" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/destroy.sh ) || return $?
+      ( stack_env && cd "$PFD" && export NAME=$s DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$ACCOUNT_ID.r2.cloudflarestorage.com" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/destroy.sh ) || return $?
       state_gone "$s" ;;
-    *) ( cd "$PFD" && . deploy/wfp/reference.env && export WFP_STATE=r2 && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
+    *) ( stack_env && cd "$PFD" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
   esac
 }
 failed_site_remove() {  # failed_site_remove <site>: a MySQL site whose add failed or was refused is taken down NOW, not at finalize (RV-1685 m4); the tier is already stopped
@@ -196,9 +236,25 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
   [ "$bad" = 0 ]
 }
 tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs BEFORE any API call (MUST 1, 3). Reads names and the creds file; never prints a password
-  local bad=0 s t a d u p seen=""
+  local bad=0 s t a d u p seen="" acct ok n
+  [[ $SITE_TAG =~ $TAG_RE ]] || { echo "SITE_TAG must be 2 letters, 4 digits and an optional letter (for example cf1209): refused"; return 1; }
+  [ "$SITE_TAG" != "$FORBID_TAG" ] || { echo "SITE_TAG is $FORBID_TAG: refused"; return 1; }
   [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a or approach-a, not $SITE_KIND"; bad=1; }
   creds_keys_check || bad=1
+  acct=$(cred CLOUDFLARE_ACCOUNT_ID)   # pagefeather#2069: test accounts only, and never the production one
+  [[ $acct =~ ^[0-9a-f]{32}$ ]] || { echo "CLOUDFLARE_ACCOUNT_ID is missing or not an account id (32 lower-case hex characters)"; bad=1; }
+  [ "$acct" != "$PROD_ACCOUNT" ] || { echo "CLOUDFLARE_ACCOUNT_ID is the PRODUCTION account (fabcb25d...): the job runs on a test account only: refused"; bad=1; }
+  ok=""; for n in $TEST_ACCOUNT_PREFIXES; do case $acct in "$n"*) ok=1;; esac; done
+  [ -n "$ok" ] || { echo "CLOUDFLARE_ACCOUNT_ID (${acct:0:8}...) is not a listed test account ($TEST_ACCOUNT_PREFIXES): refused"; bad=1; }
+  if [ "$SITE_KIND" != approach-a ]; then   # the WfP tiers read a stack that is named by the run, never by a default
+    for n in "NAMESPACE:$NAMESPACE" "SITEMAP_TITLE:$SITEMAP_TITLE" "OUTBOUND_NAME:$OUTBOUND_NAME"; do
+      [ -n "${n#*:}" ] || { echo "${n%%:*} is not set: the test-account stack names its own namespace, site map and outbound Worker (for example cf1209-wfp, cf1209-wfp-sites, cf1209-wfp-outbound)"; bad=1; continue; }
+      [[ ${n#*:} =~ $STACK_RE ]] || { echo "${n%%:*} is not a lower-case name of 3 to 40 characters (a-z, 0-9, hyphen): refused"; bad=1; }
+      case " $PROD_NAMES wp-probe wp-cacheprobe " in *" ${n#*:} "*) echo "${n%%:*} is $(printf %s "${n#*:}"): a name of the production stack, refused"; bad=1;; esac
+    done
+  fi
+  [ "$STATE_BUCKET_NAME" != "$PROD_STATE_BUCKET" ] || { echo "STATE_BUCKET_NAME is the production state bucket $PROD_STATE_BUCKET: refused (name the test stack's own, for example cf1209-tfstate)"; bad=1; }
+  [[ $STATE_BUCKET_NAME =~ $STACK_RE ]] || { echo "STATE_BUCKET_NAME is not a lower-case name of 3 to 40 characters: refused"; bad=1; }
   case $WP_STORE in ""|preloaded) ;; *) echo "WP_STORE must be unset or preloaded, not $WP_STORE"; bad=1;; esac
   [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: b-dosql loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
@@ -206,17 +262,19 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do
     case $s in *"$FORBID_TAG"*) echo "site name $s contains $FORBID_TAG: refused"; bad=1;; esac
     [[ $s =~ $SITE_RE ]] || { echo "site name must be 3 to 24 characters of a-z and 0-9: $s"; bad=1; }
+    case $s in *"$SITE_TAG"*) ;; *) echo "site name $s does not carry $SITE_TAG: refused"; bad=1;; esac
   done
   { [ "$SITE_WP" != "$SITE_WC" ] && [ "$SITE_WP" != "$SITE_WCAPI" ] && [ "$SITE_WC" != "$SITE_WCAPI" ]; } || { echo "the three site names must differ"; bad=1; }
   if [ "$SITE_KIND" != b-dosql ]; then
-    if [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "tier $SITE_KIND has no working sample-store loader at v0.3.0 (approach-a: none, load-sample-store.sh reads the deploy/wfp site workspace; a: /_sqlimport fails, #1478): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
-    for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do case $s in *"$SITE_TAG"*) ;; *) echo "site name $s does not carry $SITE_TAG: refused on a MySQL tier"; bad=1;; esac; done
-    d=$(cred MYSQL_HOST); [[ $d =~ ^[A-Za-z0-9.-]{1,253}$ ]] || { echo "MYSQL_HOST is missing or not a host name"; bad=1; }
-    [ -n "$(cred PLACEMENT)" ] || { echo "PLACEMENT (the database region, for example azure:westus2) is missing"; bad=1; }
+    # kind a loads the store itself (the mysql client, #1478 is fixed); approach-a has no loader wired here, so its wp arm needs the lead's preload
+    if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "tier approach-a has no sample-store loader in this job (the loader reads a deploy/wfp site workspace): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
+    d=$(cred MYSQL_HOST); [[ $d =~ $HOST_RE ]] || { echo "MYSQL_HOST is missing or not a PlanetScale direct host (<region>.connect.psdb.cloud): refused"; bad=1; }
+    [ -n "$(cred PLACEMENT)" ] || { echo "PLACEMENT (the database region, for example aws:us-east-1) is missing"; bad=1; }
     for t in $(arm_tags); do
       d=$(cred "MYSQL_DATABASE_$t"); u=$(cred "MYSQL_USER_$t")
-      [[ $d =~ $DB_RE ]] || { echo "MYSQL_DATABASE_$t [$d] is not $DB_PREFIX<x> of a-z, 0-9, _: refused"; bad=1; }
-      [[ $u =~ $DB_RE ]] || { echo "MYSQL_USER_$t is not $DB_PREFIX<x> of a-z, 0-9, _: refused (the admin login never rides to a box; its value is not printed)"; bad=1; }
+      [[ $d =~ $DB_RE ]] || { echo "MYSQL_DATABASE_$t [$d] is not $SITE_TAG<x> of a-z, 0-9, _: refused"; bad=1; }
+      [[ $u =~ $USER_RE ]] || { echo "MYSQL_USER_$t is not a PlanetScale login name (8 to 64 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; }
+      [ "$u" != "$d" ] || { echo "MYSQL_USER_$t is the database name: refused (the admin login never rides to a box; its value is not printed)"; bad=1; }
       case "$d $u" in *"$FORBID_TAG"*) echo "a MySQL name for $t contains $FORBID_TAG: refused"; bad=1;; esac
       case " $seen " in *" $d "*|*" $u "*) echo "a MySQL database or user name is used twice ($t)"; bad=1;; esac; seen="$seen $d $u"
       p=$(mysql_pw "$t"); [ "${#p}" -ge 12 ] || { echo "MYSQL_PASSWORD_$t is missing or shorter than 12"; bad=1; }; p=""
@@ -245,7 +303,7 @@ cron_readback() {  # cron_readback <site>: the value the deploy recorded for the
   local s=$1 b j v; j=$ROOT/settings-$s.json
   [ "$SITE_KIND" != approach-a ] || { echo "not read back here (approach A: deploy.sh reads it; there is no deploy/wfp record)"; return 0; }
   b=$(tf_out "$s" media_bucket 2>/dev/null) && [ -n "$b" ] || { echo "unreadable (no media bucket name from terraform)"; return 0; }
-  ( cd "$PFD" && . deploy/wfp/reference.env && export WFP_STATE=r2 && tmo 60 python3 -I deploy/wfp/site_settings.py get "$b" "$j" ) >/dev/null 2>&1 || { echo "unreadable (no settings record in the bucket)"; return 0; }
+  ( stack_env && cd "$PFD" && tmo 60 python3 -I deploy/wfp/site_settings.py get "$b" "$j" ) >/dev/null 2>&1 || { echo "unreadable (no settings record in the bucket)"; return 0; }
   v=$(jq -r '.settings.CRON_INTERVAL_MS // empty' "$j" 2>/dev/null); rm -f "$j"
   echo "${v:-not set in the record (the engine default applies)}"
 }
@@ -258,6 +316,8 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "job_script_sha256=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)"
     echo "sites: wp=$SITE_WP wc=$SITE_WC wc-api=$SITE_WCAPI; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
     echo "tier: kind=$SITE_KIND PF_TIER=$PF_TIER_VAL arms=$ARMS (b-dosql: WfP; kind a and approach A: Hyperdrive, BL1681-ANSWER)"
+    echo "stack: account $(cred CLOUDFLARE_ACCOUNT_ID | cut -c1-8)... (a test account; the production account is refused) tag=$SITE_TAG namespace=${NAMESPACE:-none} outbound=${OUTBOUND_NAME:-none} sitemap_title=${SITEMAP_TITLE:-none} site_map_id=${STACK_SITEMAP:+${STACK_SITEMAP:0:8}...} state_bucket=$STATE_BUCKET_NAME"
+    [ "$SITE_KIND" = b-dosql ] || echo "database: PlanetScale, one database per site (made by the lead); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
     [ ! -s "$ROOT/arm-tier.txt" ] || sed 's/^/  /' "$ROOT/arm-tier.txt"
     echo "job failures: $( [ -s "$ROOT/jobfail.txt" ] && tr '\n' ';' < "$ROOT/jobfail.txt" || echo none)"
     echo "files changed since v0.3.0 (15a39f0) at this sha: $(git -C "$PFD" diff --name-only 15a39f0 HEAD 2>/dev/null | tr '\n' ' ' | grep . || echo 'none, or the diff could not be read')"
@@ -347,10 +407,11 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   # The path is captured HERE, before deploy/wfp/lib.sh is sourced: lib.sh sets its own ROOT (the repo root), and a
   # $ROOT written after the source pointed at a file that is not there, so the load never ran on the fixture.
   local sample=$ROOT/sample-store.sql.gz
-  ( cd "$PFD" && . deploy/wfp/lib.sh && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
+  # kind a (#1478): the loader reads the login from the environment (the password stays in this one subshell, MUST 7); mysql_env runs BEFORE lib.sh, which resets ROOT
+  ( if [ "$SITE_KIND" = a ]; then mysql_env WP; fi; stack_env && cd "$PFD" && . deploy/wfp/lib.sh && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
   local rc=$?
   log "sample_store_c_exit:$rc"
-  if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1 (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
+  if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1$([ "$SITE_KIND" = a ] && echo ' by the job through the mysql client, kind a, #1478') (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
   return $rc
 }
 trap finalize EXIT
@@ -370,7 +431,7 @@ tier_preflight > "$ROOT/preflight.out" 2>&1 || {
   printf 'STOPPED: the tier preflight refused the run (exit 19, no API call was made): %s\n' "$why" > "$OUT/STOP.txt"; exit 19; }
 log "tier $SITE_KIND, PF_TIER=$PF_TIER_VAL, arms: $ARMS"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q && apt-get install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql >/dev/null || { log "apt FAILED"; exit 10; }
+apt-get update -q && apt-get install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null || { log "apt FAILED"; exit 10; }
 curl -q -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null || { log "node FAILED"; exit 11; }
 curl -q -fsSL -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
 echo "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  /tmp/tf.zip" | sha256sum -c - || { log "terraform checksum FAILED"; exit 12; }
@@ -393,7 +454,8 @@ printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
 [ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }
 AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1)
 export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY
-. deploy/wfp/reference.env; export ACCOUNT_ID WFP_STATE=r2
+stack_env || { log "stack_env refused"; exit 23; }
+if [ "$SITE_KIND" != approach-a ]; then sitemap_guard || exit 23; fi   # BEFORE the first site is added: the production site map is refused by id
 TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x00000000000000000000AA TURNSTILE_SECRET=1x0000000000000000000000000000000AA HTTP_ALLOW_HOSTS=.wordpress.org,.woocommerce.com,.gravatar.com,cldup.com"
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain)
 log "workers subdomain read: ${SUB:+SET}"

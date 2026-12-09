@@ -11,7 +11,7 @@
 #   state-bucket.sh harden   idempotent: turns the r2.dev address off, removes a CORS rule, sets the lifecycle rule. Then check.
 # Needs CLOUDFLARE_API_TOKEN (check: R2 read; harden: R2 write) and CLOUDFLARE_ACCOUNT_ID. CF_API overrides the API base (tests).
 set -uo pipefail
-B=${STATE_BUCKET:-wp-on-cf-tfstate}
+B=${STATE_BUCKET:-${WFP_STATE_BUCKET:-wp-on-cf-tfstate}}
 API=${CF_API:-https://api.cloudflare.com/client/v4}
 : "${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID}"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"

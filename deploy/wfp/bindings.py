@@ -183,7 +183,7 @@ def check_dispatcher(s, bs):
             out = (b.get("outbound") or {}).get("worker") or {}
             if b.get("namespace") != ENV["NAMESPACE"]:
                 bad.append("wp-%s binds the dispatch namespace %s" % (s, b.get("namespace")))
-            elif b.get("outbound") and out.get("service") != "wp-wfp-outbound":
+            elif b.get("outbound") and out.get("service") != ENV.get("OUTBOUND", "wp-wfp-outbound"):
                 bad.append("wp-%s sends its outbound to %s" % (s, out.get("service")))
         # #533: the scheduled snapshot of THIS site, and nothing wider.
         elif t == "plain_text" and n == "SNAPSHOT_SCRIPT":
