@@ -220,9 +220,10 @@ for (const sub of ['add', 'status']) {
 }
 {
   const a = api({ entries: { 'alpha.skyphusionwp.dev': { script: 'site-alpha', kind: 'wp' } } });
-  const r = await cli.hostnameCommand(a.ctx, { cmd: 'hostname', sub: 'add', name: 'alpha', domain: 'ggc.sh', mode: 'delegated' }, ENV({ WP_HOSTNAME: 'alpha.skyphusionwp.dev' }), quiet);
+  let r = null, threw = null;
+  try { r = await cli.hostnameCommand(a.ctx, { cmd: 'hostname', sub: 'add', name: 'alpha', domain: 'ggc.sh', mode: 'delegated' }, ENV({ WP_HOSTNAME: 'alpha.skyphusionwp.dev' }), quiet); } catch (e) { threw = e; }
   ok('hostname add --domain ggc.sh (an apex customer domain) passes the zone binding and reaches the custom-hostname create',
-    r.domain === 'ggc.sh' && a.calls.some((c) => c.method === 'POST' && /\/zones\/[^/]+\/custom_hostnames$/.test(c.url)));
+    threw === null && r && r.domain === 'ggc.sh' && a.calls.some((c) => c.method === 'POST' && /\/zones\/[^/]+\/custom_hostnames$/.test(c.url)));
 }
 
 // ---- 6. update: a host outside the zone makes no write

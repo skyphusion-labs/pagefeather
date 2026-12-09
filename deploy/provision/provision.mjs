@@ -175,6 +175,9 @@ async function provisionNamespaceSite(ctx, cfg) {
       ns: cfg.namespace, name: script, files: cfg.assets.files, runWorkerFirst: cfg.assets.runWorkerFirst,
     });
   }
+  // pagefeather#1802: tell the caller the script upload is STARTED, before the first byte goes out. An upload can succeed at
+  // Cloudflare while its answer is lost, so a caller keeps the site token from this point on, whatever the call throws.
+  if (typeof cfg.onUploadStart === 'function') cfg.onUploadStart();
   await deployNamespaceScript(ctx, {
     ns: cfg.namespace,
     name: script,
