@@ -30,6 +30,8 @@ Sprint pc1202 measured the 60 most popular plugins on wordpress.org, one at a ti
 
 The Cloudflare column says why a site may not need the plugin. It never changes the measured verdict. See [Cloudflare does this](#cloudflare-does-this) below.
 
+The Azure column (legacy) is shown for history and is not counted in the cut.
+
 | # | Plugin | Tier a (Azure MySQL, legacy) | Tier a (PlanetScale) | Tier b (built-in database) | Cut | Cloudflare or stack overlap |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | elementor | breaks, ours-other (php-fatal) | works | breaks, ours-other, site bricked and replaced | **not yet** | |
