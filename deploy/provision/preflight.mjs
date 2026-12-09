@@ -10,7 +10,8 @@
 //   3. the dispatch namespace (WFP_NAMESPACE, default wp-wfp) exists: a definite 404 is a refusal.
 //   4. the bundle dir (BDOSQL_BUNDLE_DIR for wp, A_BUNDLE_DIR for a) is a directory holding the main module. For a, the
 //      remote packs next to it (A_PACKS_DIR, default <A_BUNDLE_DIR>/../release) are whole, or the bundle has none (#1813).
-//   5. the SaaS zone: WFP_SAAS_ZONE_ID is set and the token can READ its DNS records.
+//   5. the SaaS zone: WFP_SAAS_ZONE_ID is set and the token can READ its DNS records; the site host name is inside the zone
+//      (WP_HOSTNAME must end with the zone name; unset derives <name>.<zone name>, #1781).
 // LIMIT, stated: step 5 proves the token reaches the zone and can read DNS records. Cloudflare has no read-only way to
 // prove DNS WRITE, so a token with DNS Read only passes here and fails at the record write. The token with "Zone, DNS,
 // Edit" on the zone (docs/guide/start-here-mysql.md, step 1) passes both.
@@ -21,7 +22,10 @@ import { join } from 'node:path';
 import { cfFetch, cfTokenShapeOk, safeErrCode, BAD_TOKEN_SHAPE } from './cf.mjs';
 import { deriveAccount } from '../onboard/derive.mjs';
 import { packProblems } from './local-packs.mjs';
+import { SITE_NAME_RE } from './shared.mjs';
 
+// A host name is an FQDN: labels of letters, digits and hyphens, a letter-only TLD, no trailing dot (also used by cli.mjs).
+export const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
 export const KV_MAP_TITLE = 'wp-wfp-sites';
 const ACCT_RE = /^[0-9a-f]{32}$/;
 const ZONE_RE = /^[0-9a-f]{32}$/;
@@ -42,6 +46,41 @@ export async function resolveAccount(env, { fetchImpl } = {}) {
   }
   const d = await deriveAccount({ token: env.CLOUDFLARE_API_TOKEN, fetchImpl });
   return d.value ? { value: d.value, derived: true } : d;
+}
+
+// The site hostname on the SaaS path must be inside the SaaS zone (the hostname must be inside the SaaS zone;
+// pagefeather#1781). A host outside the zone sends the site token and the admin password to a host that is not ours.
+// zoneName is the name the Cloudflare API gives the zone. Pure, so it is unit-tested without IO.
+export function hostInZone(host, zoneName) {
+  if (typeof host !== 'string' || typeof zoneName !== 'string' || !host || !zoneName) return false;
+  const h = host.toLowerCase(), z = zoneName.toLowerCase();
+  return h.endsWith(`.${z}`); // the apex has no leading dot, so it is not a site host
+}
+
+// Reads the zone's name (a read, no write). Returns { name } or { stop }.
+async function zoneNameOf(ctx, zoneId) {
+  const z = await call(ctx.token, 'GET', `/zones/${encodeURIComponent(zoneId)}`, ctx.fetchImpl);
+  const name = z.ok && z.result && typeof z.result === 'object' ? z.result.name : undefined;
+  if (typeof name !== 'string' || !name) return { stop: `the name of zone ${zoneId} could not be read (${why(z)}), so the site host name cannot be checked against it` };
+  return { name };
+}
+
+// The ONE place the SaaS-path site host name is decided, before any write or any request to a site (add, remove, update,
+// hostname add|status). WP_HOSTNAME must end with `.` plus the zone name; an unset WP_HOSTNAME derives <name>.<zone name>
+// and prints it. There is no workers.dev default here. Returns { host, derived, zoneName } or { stop }.
+export async function bindSaasHost(ctx, name, env) {
+  const zoneId = env.WFP_SAAS_ZONE_ID;
+  if (!zoneId || !/^[A-Za-z0-9_-]{1,64}$/.test(zoneId)) return { stop: 'WFP_SAAS_ZONE_ID is not a zone id' };
+  if (typeof name !== 'string' || !SITE_NAME_RE.test(name)) return { stop: 'the site name is not valid (lower case, digits, hyphens)' };
+  const z = await zoneNameOf(ctx, zoneId);
+  if (z.stop) return z;
+  // The zone's name and the host are each a plain FQDN before the suffix test: no slash, hash, leading dot or trailing dot can ride in.
+  if (!DOMAIN_RE.test(z.name)) return { stop: `the name of zone ${zoneId} is not a plain host name, so the site host name cannot be checked against it` };
+  const derived = !env.WP_HOSTNAME;
+  const host = derived ? `${name}.${z.name}` : env.WP_HOSTNAME;
+  if (typeof host !== 'string' || !DOMAIN_RE.test(host)) return { stop: `the site host name ${JSON.stringify(String(host).slice(0, 80))} (WP_HOSTNAME) is not a valid FQDN (no slash, hash, leading or trailing dot)` };
+  if (!hostInZone(host, z.name)) return { stop: `the site host name ${JSON.stringify(String(host).slice(0, 80))} (WP_HOSTNAME) is not inside the SaaS zone ${z.name}. The site host must be ${name}.${z.name} (a name under .${z.name}). A customer's own domain, an apex domain included, is not the site host: attach it with: site hostname add ${name} --domain <the customer domain>. Unset WP_HOSTNAME to use ${name}.${z.name}` };
+  return { host, derived, zoneName: z.name };
 }
 
 async function findKvMapId(ctx) {
@@ -100,6 +139,10 @@ export async function preflightAdd(ctx, parsed, env, { log = (m) => console.erro
   else {
     const z = await call(ctx.token, 'GET', `/zones/${env.WFP_SAAS_ZONE_ID}/dns_records?per_page=1`, ctx.fetchImpl);
     if (!z.ok) problems.push(`the token cannot read the DNS records of zone ${env.WFP_SAAS_ZONE_ID} (${why(z)}). The site's routing record is written there, so the token needs Zone, DNS, Edit on that zone (docs/guide/start-here-mysql.md, step 1)`);
+    // pagefeather#1781: the site host name is inside this zone, or nothing is made. An unset WP_HOSTNAME derives <name>.<zone name>.
+    const b = await bindSaasHost(ctx, parsed.name, env);
+    if (b.stop) problems.push(b.stop);
+    else { out.WP_HOSTNAME = b.host; if (b.derived) log(`derived: WP_HOSTNAME=${b.host} (<name>.<the SaaS zone name>)`); }
   }
 
   if (problems.length) {

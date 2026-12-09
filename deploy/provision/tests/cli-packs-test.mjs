@@ -46,6 +46,7 @@ function fakeApi() {
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || 'GET';
     calls.push({ url, method, body: init.body });
+    if (method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return res({ success: true, result: { name: 'skyphusionwp.dev' } });
     if (method === 'POST' && url.endsWith('/_install')) return res({ out: '{"installed":true,"user_id":1}' });
     if (method === 'POST' && /\/storage\/kv\/namespaces$/.test(url)) return res({ success: true, result: { id: 'OCKVID', title: 'oc' } });
     if (method === 'GET' && /\/storage\/kv\/namespaces\/[^/]+\/values\//.test(url)) return res({ success: false, errors: [{ code: 10009 }] }, 404);
@@ -107,6 +108,7 @@ async function refused(label, mutate, re) {
   ok(`${label}: the preflight reports it, nothing made`, pf !== null && /preflight failed, nothing was made/.test(pf) && re.test(pf));
 }
 const preflightFetch = async (url) => {
+  if (/\/zones\/[^/?]+$/.test(String(url))) return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { name: 'skyphusionwp.dev' } }) };
   const body = /namespaces\?/.test(url) || /dns_records/.test(url) ? { success: true, result: [] } : { success: true, result: {} };
   return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
 };

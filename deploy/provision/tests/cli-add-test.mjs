@@ -22,6 +22,7 @@ function fakeApi({ installFails = false, existing = null } = {}) {
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || 'GET';
     calls.push({ url, method, body: init.body });
+    if (method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return res({ success: true, result: { name: 'skyphusionwp.dev' } });
     if (method === 'POST' && url.endsWith('/_install')) {
       return installFails ? res({}, 503) : res({ out: '{"installed":true,"user_id":1}' });
     }
@@ -229,6 +230,7 @@ function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || 'GET';
     calls.push({ url, method, body: init.body });
+    if (method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return res({ success: true, result: { name: 'skyphusionwp.dev' } });
     let m;
     if (method === 'POST' && url.endsWith('/_install')) return res({ out: '{"installed":true,"user_id":1}' });
     if (method === 'POST' && /\/dns_records$/.test(url)) {

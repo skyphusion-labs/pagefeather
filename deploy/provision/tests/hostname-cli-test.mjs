@@ -24,6 +24,7 @@ function makeStub({ activeOnCall = 1, seed } = {}) {
   let getN = 0;
   const fetchImpl = async (url, init) => {
     calls.push({ url, method: init.method, body: init.body });
+    if (init.method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return resp('{"success":true,"result":{"name":"skyphusionwp.dev"}}');
     const kvMatch = url.match(/\/storage\/kv\/namespaces\/[^/]+\/values\/(.+)$/);
     if (kvMatch) {
       const key = decodeURIComponent(kvMatch[1]);
@@ -68,7 +69,7 @@ ok('stateOf maps active -> active, else pending', stateOf({ active: true }) === 
 
 // ---- delegated add: nothing on the customer DNS, records returned, registry merged
 {
-  const s = makeStub({ seed: { key: 'wp-blog.sub.workers.dev', value: { script: 'site-blog', kind: 'wp' } } });
+  const s = makeStub({ seed: { key: 'blog.skyphusionwp.dev', value: { script: 'site-blog', kind: 'wp' } } });
   const out = sink(), err = sink();
   const parsed = parseHostnameArgs(['add', 'blog', '--domain', 'shop.customer.com', '--mode', 'delegated']);
   const r = await hostnameCommand(ctxOf(s), parsed, ENV, { out, err });
@@ -76,25 +77,25 @@ ok('stateOf maps active -> active, else pending', stateOf({ active: true }) === 
   ok('delegated: domainOwner is customer', r.domainOwner === 'customer');
   ok('delegated: records returned include the CNAME to the SaaS fallback', r.records.some((x) => x.kind === 'cname' && x.name === 'shop.customer.com' && x.value === 'fallback.skyphusionwp.dev'));
   ok('delegated: customHostnameId + pending state', r.customHostnameId === 'CHID' && r.customHostnameState === 'pending');
-  const entry = JSON.parse(s.kv.get('wp-blog.sub.workers.dev'));
+  const entry = JSON.parse(s.kv.get('blog.skyphusionwp.dev'));
   ok('delegated: registry MERGED (keeps script+kind, adds owner+host+state)', entry.script === 'site-blog' && entry.kind === 'wp' && entry.domainOwner === 'customer' && entry.customHostname === 'shop.customer.com' && entry.customHostnameState === 'pending');
   ok('delegated: stdout is the structured JSON, stderr prints the records for the customer', out.lines.join('').includes('"customHostnameId": "CHID"') && err.lines.join('\n').includes('anti-hostage'));
 }
 
 // ---- managed add: records placed on the zone we control, owner agency --------
 {
-  const s = makeStub({ seed: { key: 'wp-shop.sub.workers.dev', value: { script: 'site-shop', kind: 'wp' } } });
+  const s = makeStub({ seed: { key: 'shop.skyphusionwp.dev', value: { script: 'site-shop', kind: 'wp' } } });
   const parsed = parseHostnameArgs(['add', 'shop', '--domain', 'shop.agency.net', '--mode', 'managed', '--cust-zone', CUST]);
   const r = await hostnameCommand(ctxOf(s), parsed, ENV, { out: sink(), err: sink() });
   ok('managed: records placed via the API on the customer zone', custWrites(s.calls).length === r.records.length && r.records.length >= 2);
   ok('managed: domainOwner is agency', r.domainOwner === 'agency');
-  const entry = JSON.parse(s.kv.get('wp-shop.sub.workers.dev'));
+  const entry = JSON.parse(s.kv.get('shop.skyphusionwp.dev'));
   ok('managed: registry records the agency-owned custom hostname', entry.domainOwner === 'agency' && entry.customHostname === 'shop.agency.net');
 }
 
 // ---- dcv-delegation: the one-time _acme-challenge renewal CNAME, still no DNS
 {
-  const s = makeStub({ seed: { key: 'wp-blog.sub.workers.dev', value: { script: 'site-blog' } } });
+  const s = makeStub({ seed: { key: 'blog.skyphusionwp.dev', value: { script: 'site-blog' } } });
   const parsed = parseHostnameArgs(['add', 'blog', '--domain', 'shop.customer.com', '--mode', 'delegated', '--dcv-delegation']);
   const r = await hostnameCommand(ctxOf(s), parsed, ENV, { out: sink(), err: sink() });
   const del = r.records.find((x) => x.name === '_acme-challenge.shop.customer.com');
@@ -105,11 +106,11 @@ ok('stateOf maps active -> active, else pending', stateOf({ active: true }) === 
 
 // ---- status: polls the live state, persists active onto the entry -----------
 {
-  const s = makeStub({ activeOnCall: 1, seed: { key: 'wp-blog.sub.workers.dev', value: { script: 'site-blog', domainOwner: 'customer', customHostname: 'shop.customer.com', customHostnameId: 'CHID', customHostnameState: 'pending' } } });
+  const s = makeStub({ activeOnCall: 1, seed: { key: 'blog.skyphusionwp.dev', value: { script: 'site-blog', domainOwner: 'customer', customHostname: 'shop.customer.com', customHostnameId: 'CHID', customHostnameState: 'pending' } } });
   const parsed = parseHostnameArgs(['status', 'blog']);
   const r = await hostnameCommand(ctxOf(s), parsed, ENV, { out: sink(), err: sink() });
   ok('status: reports active when the live hostname + ssl are active', r.active === true && r.customHostnameState === 'active');
-  const entry = JSON.parse(s.kv.get('wp-blog.sub.workers.dev'));
+  const entry = JSON.parse(s.kv.get('blog.skyphusionwp.dev'));
   ok('status: persists the new state back to the registry', entry.customHostnameState === 'active');
 }
 

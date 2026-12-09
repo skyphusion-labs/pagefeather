@@ -546,12 +546,17 @@ export async function deleteVectorizeIndex(ctx, name) {
   throw opError('deleteVectorizeIndex', name, r);
 }
 
+// TM-NP1209-22: delete only the record `ensureProxiedHostname` makes: type AAAA, this exact name, content 100::, proxied.
+// A record of the same name with other content (or not proxied) is someone else's and stays; it is never listed for deletion.
+const isOurRoutingRecord = (rec, hostname) => Boolean(rec) && typeof rec.id === 'string' && rec.id !== ''
+  && rec.type === 'AAAA' && typeof rec.name === 'string' && rec.name.toLowerCase() === String(hostname).toLowerCase()
+  && rec.content === '100::' && rec.proxied === true;
 export async function deleteProxiedHostname(ctx, { zoneId, hostname }) {
   const list = await cfFetch(ctx.token, 'GET',
-    `/zones/${zoneId}/dns_records?type=AAAA&name=${encodeURIComponent(hostname)}`, { fetchImpl: ctx.fetchImpl });
+    `/zones/${zoneId}/dns_records?type=AAAA&name=${encodeURIComponent(hostname)}&content=${encodeURIComponent('100::')}`, { fetchImpl: ctx.fetchImpl });
   if (list.status === 404) return { deleted: hostname, count: 0 };
   if (!list.ok) throw opError('deleteProxiedHostname list', hostname, list);
-  const recs = list.result || [];
+  const recs = (Array.isArray(list.result) ? list.result : []).filter((rec) => isOurRoutingRecord(rec, hostname));
   for (const rec of recs) {
     const d = await cfFetch(ctx.token, 'DELETE', `/zones/${zoneId}/dns_records/${rec.id}`, { fetchImpl: ctx.fetchImpl });
     if (!d.ok && d.status !== 404) throw opError('deleteProxiedHostname', hostname, d);
@@ -650,9 +655,10 @@ export async function installWordPress({
         // The dispatch binding routes to site-<name> directly (no DNS/KV race).
         res = await dispatcher.get(scriptName).fetch(new Request('https://internal/_install', { method: 'POST', headers }));
       } else {
-        res = await fetchImpl(`https://${hostname}/_install`, { method: 'POST', headers });
+        res = await fetchImpl(`https://${hostname}/_install`, { method: 'POST', headers, redirect: 'manual' }); // the token and password go here: never follow
       }
       status = (res && res.status) || 0;
+      if (status >= 300 && status < 400) throw new Error(`HTTP ${status}, a redirect; it is never followed (the request carries the site token and the admin password)`);
       noSite = !viaDispatch && await isDispatcherNoSite(res);
       const parsed = await parseInstallResponse(res);
       if (parsed.ok) return { ...parsed.result, via: viaDispatch ? 'dispatch' : 'http' };
@@ -678,7 +684,8 @@ export async function ensureCacheVersions({ dispatcher, scriptName, hostname, sp
   const call = async (method, op) => {
     const res = viaDispatch
       ? await dispatcher.get(scriptName).fetch(new Request(`https://internal/_ocversions?op=${op}`, { method, headers }))
-      : await fetchImpl(`https://${hostname}/_ocversions?op=${op}`, { method, headers });
+      : await fetchImpl(`https://${hostname}/_ocversions?op=${op}`, { method, headers, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}, a redirect; it is never followed`);
     if (!res.ok) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}`);
     return res.json();
   };

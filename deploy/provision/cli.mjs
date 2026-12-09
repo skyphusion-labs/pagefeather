@@ -30,7 +30,7 @@ import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.
 import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
-import { preflightAdd, resolveAccount } from './preflight.mjs';
+import { preflightAdd, resolveAccount, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
 import { loadLocalPacks } from './local-packs.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { waitForDns, DNS_FLUSH_HINT } from './dns-wait.mjs';
@@ -43,7 +43,7 @@ export { genSecret };
 // leading or trailing hyphen), at least two labels, a letter-only TLD. It reaches
 // the Cloudflare for SaaS create body and the DNS record names, so validate it
 // before any API call (fail early on a typo, keep junk out of the request).
-export const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
+export { DOMAIN_RE };
 
 // A compatibility date is the YYYY-MM-DD the Workers runtime stores. A rolled
 // date such as 2025-02-31 matches the shape and is still refused.
@@ -77,7 +77,18 @@ function compatLine(label, oldValue, newValue, changed) {
 // cannot drift on what a site is keyed by. WP_HOSTNAME overrides (the SaaS home
 // sets it to <name>.skyphusionwp.dev); the default is the workers.dev vanity.
 export function siteHostname(name, env) {
+  // #1781: with a SaaS zone there is no workers.dev default; a caller reaches here after bindSaasHost has set WP_HOSTNAME.
+  if (!env.WP_HOSTNAME && env.WFP_SAAS_ZONE_ID) throw new Error('the site host name is not set and was not derived from the SaaS zone name. Nothing was made.');
   return env.WP_HOSTNAME || `wp-${name}.${env.WFP_SUBDOMAIN}.workers.dev`;
+}
+
+// #1781: on the SaaS path the site host name is read from the zone before any write: WP_HOSTNAME must end with the zone name,
+// and an unset one derives <name>.<zone name> (printed on stderr). Returns env with WP_HOSTNAME set. One call per command.
+export async function withBoundHost(ctx, name, env, log = (m) => console.error(m)) {
+  const b = await bindSaasHost(ctx, name, env);
+  if (b.stop) throw new Error(`${b.stop}. Nothing was changed.`);
+  if (b.derived) log(`derived: WP_HOSTNAME=${b.host} (<name>.<the SaaS zone name>)`);
+  return { ...env, WP_HOSTNAME: b.host };
 }
 
 // One operator surface (#294, the lead's ruling): a site with no SaaS zone (the reference
@@ -445,7 +456,13 @@ export async function hostnameCommand(ctx, parsed, env, { out = console.log, err
   const saasZoneId = env.WFP_SAAS_ZONE_ID;
   if (!kvId) throw new Error('set WFP_KV_ID (the wp-wfp-sites map id)');
   if (!saasZoneId) throw new Error('set WFP_SAAS_ZONE_ID (the SaaS home zone, e.g. skyphusionwp.dev)');
+  env = await withBoundHost(ctx, parsed.name, env, err);
   const siteKey = siteHostname(parsed.name, env);
+  // #1781: the entry at siteKey must be THIS site's (script exactly site-<name>) before any write, add or status.
+  const own = await readSite(ctx, { kvId, hostname: siteKey });
+  if (!own || own.script !== `site-${parsed.name}`) {
+    throw new Error(`site hostname ${parsed.sub}: the registry entry ${siteKey} ${own ? `has script ${JSON.stringify(own.script)}, not site-${parsed.name}` : 'is absent'}. It is not this site's entry. Nothing was changed.`);
+  }
 
   if (parsed.sub === 'add') {
     const fallbackHostname = env.WFP_SAAS_FALLBACK;
@@ -473,8 +490,8 @@ export async function hostnameCommand(ctx, parsed, env, { out = console.log, err
   }
 
   // status: read the recorded entry, poll the live state, persist and print.
-  const cur = await readSite(ctx, { kvId, hostname: siteKey });
-  if (!cur || !cur.customHostnameId) {
+  const cur = own;
+  if (!cur.customHostnameId) {
     throw new Error(`no custom hostname recorded for site ${parsed.name} (${siteKey}); run: site hostname add ${parsed.name} --domain <d> --mode delegated|managed`);
   }
   const status = await getCustomHostnameStatus(ctx, { saasZoneId, id: cur.customHostnameId });
@@ -489,6 +506,14 @@ export async function hostnameCommand(ctx, parsed, env, { out = console.log, err
   };
   out(JSON.stringify(result, null, 2));
   return result;
+}
+
+// #1781 (the #1775 rule): an entry is acted on only when its script is exactly site-<name>. A stale WP_HOSTNAME that points at
+// another site's entry stops here, before the first delete. A null entry is fine (--no-entry and a half-made site).
+function assertEntryIsSite(verb, entry, name, hostname) {
+  if (entry && entry.script !== `site-${name}`) {
+    throw new Error(`site ${verb}: the registry entry ${hostname} has script ${JSON.stringify(entry.script)}, not site-${name}. It is another site's entry (is WP_HOSTNAME left from another site?). Nothing was changed.`);
+  }
 }
 
 // #1481: Cloudflare KV is eventually consistent (docs: "Cloudflare KV how it works": changes can take 60 seconds or more
@@ -524,9 +549,11 @@ async function stillThere(ctx, env, { kvId, hostname, script, ns }) {
 export const REMOVE_PARTIAL_EXIT = 3;
 export async function removeCommand(ctx, parsed, env, { out = console.log } = {}) {
   if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw new Error('site remove: set WFP_KV_ID and WFP_NAMESPACE');
+  env = await withBoundHost(ctx, parsed.name, env, (m) => console.error(m)); // #1781, also for --no-entry
   const hostname = siteHostname(parsed.name, env);
   const kvId = env.WFP_KV_ID, ns = env.WFP_NAMESPACE;
   let entry = await readSite(ctx, { kvId, hostname });
+  assertEntryIsSite('remove', entry, parsed.name, hostname);
   // A fresh entry can read absent for a minute (KV caches a missing key). The site code in the namespace is the
   // strongly consistent witness that the site is there: with it, remove by derived names and delete the key anyway
   // (a delete of a key that is not there is a success).
@@ -537,6 +564,7 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
       // the entry to show (bounded, same pause as the read-back) and use it. If it never shows, refuse and change nothing:
       // never remove the site and report it checked while a custom hostname may stay live (ernst B1).
       for (let i = 0; i < 18 && !entry; i++) { await kvPause(env); entry = await readSite(ctx, { kvId, hostname }); }
+      if (entry) assertEntryIsSite('remove', entry, parsed.name, hostname);
       if (!entry) throw new Error(`site remove: the site code site-${parsed.name} is there but its registry entry ${hostname} still reads absent after about 90 s (KV lag). The entry names the custom hostname and the media bucket, so they cannot be found without it. Nothing was changed. Retry later; or, only if the site never had a custom hostname or a non-default media bucket, rerun with --delete-data --no-entry.`);
     }
     else throw new Error(`site remove: ${hostname} has no registry entry and no site code. For a half-made site, rerun with --delete-data --no-entry to remove its parts by their derived names. Nothing was changed.`);
@@ -556,7 +584,7 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
     const what = kept.map((x) => `${x.part} (${x.what})`).join('; ');
     throw new Error(`site remove: stopped before deleting data. Kept: ${what}. Nothing was deleted. Rerun with --delete-data to remove the site and its data.`);
   }
-  const script = (entry && typeof entry.script === 'string') ? entry.script : `site-${parsed.name}`;
+  const script = `site-${parsed.name}`;
   const still = await stillThere(ctx, env, { kvId, hostname, script, ns });
   // Every delete was sent. A rerun of --delete-data is not the way on: if the name was added again meanwhile, it deletes the new site.
   if (still.length) throw new Error(`site remove ${parsed.name}: not yet gone, read again. After about 90 s: ${still.join('; ')}. Every delete was sent; Cloudflare KV can take a minute or more to show it. Read the key and the script list again in a minute; do not rerun --delete-data.`);
@@ -581,6 +609,7 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
 // the bundle directory. --compat-date and --compat-flags change them on purpose.
 export async function updateCommand(ctx, parsed, env, { out = console.log } = {}) {
   if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw new Error('site update: set WFP_KV_ID and WFP_NAMESPACE');
+  env = await withBoundHost(ctx, parsed.name, env, (m) => console.error(m)); // #1781
   const hostname = siteHostname(parsed.name, env);
   const kvId = env.WFP_KV_ID, ns = env.WFP_NAMESPACE;
   const entry = await readSite(ctx, { kvId, hostname });
@@ -733,6 +762,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   if (env.POST_CHECK_WAIT_S !== undefined && env.POST_CHECK_WAIT_S !== '' && !/^[0-9]{1,5}$/.test(env.POST_CHECK_WAIT_S)) {
     throw new Error(`POST_CHECK_WAIT_S must be a whole number of seconds (0 to 99999), not "${String(env.POST_CHECK_WAIT_S).slice(0, 20).replace(/[^\x20-\x7e]/g, '')}"; nothing was made`);
   }
+  env = await withBoundHost(ctx, parsed.name, env, err); // #1781: inside the SaaS zone, or nothing is made and no site is called
   const cfg = await buildCfg(parsed, env);
   // #1813: before the first request to the new host, wait for a public resolver (DoH) to answer for it, so this machine's
   // resolver does not cache NXDOMAIN. DNS_WAIT_S (default 180) bounds it; 0 skips it. A caller with a fake Cloudflare

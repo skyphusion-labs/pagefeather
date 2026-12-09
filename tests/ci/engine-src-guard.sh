@@ -19,7 +19,8 @@ cd "$ROOT" || exit 2
 allowed() {
   case $1 in
     # a fixture bundle's own index.js, in a temp dir
-    deploy/provision/tests/update-site-test.mjs | deploy/release/tests/bundle-manifest-test.mjs) return 0 ;;
+    deploy/provision/tests/update-site-test.mjs | deploy/provision/tests/bind-host-test.mjs) return 0 ;;
+    deploy/release/tests/bundle-manifest-test.mjs) return 0 ;;
     deploy/wfp/tests/rollback-artifact-test.py | deploy/wfp/tests/rollback-slim-test.sh) return 0 ;;
     # reads node_modules/@php-wasm/universal/index.js and a fake playwright-core, not the engine
     runtime/tests/phpwasm-exports.test.mjs | tests/conformance/browser-run.test.mjs) return 0 ;;
