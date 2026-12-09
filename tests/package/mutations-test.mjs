@@ -74,6 +74,8 @@ mutant('the token shape check goes back to the polynomial regex trim', 'shell-te
 
 mutant('a failed name read fails the command', 'shell-test.mjs', [['deploy/provision/effective.mjs', '  } catch { return null; }', '  } catch (e) { throw e; }']]);
 
+mutant('the account name read is fatal in main (printEffective throws when it is not read)', 'shell-test.mjs', [['deploy/provision/effective.mjs', "  const zoneId = env.WFP_SAAS_ZONE_ID || '';", "  if (ctx.acct && !acctName) throw new Error('account name not read');\n  const zoneId = env.WFP_SAAS_ZONE_ID || '';"]]);
+
 // TM-NP1209-23: planetscale and external only
 mutant('onboard accepts azure and vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['planetscale', 'external'];", "['planetscale', 'external', 'azure', 'vultr'];"]]);
 

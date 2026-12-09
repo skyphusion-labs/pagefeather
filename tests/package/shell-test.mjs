@@ -236,6 +236,84 @@ const go = async (argv, env = {}, subcommands) => {
   }
 }
 
+// Command level (the real entry, cli.mjs main): a failing account name read changes nothing the command does
+{
+  const ACCT = 'a'.repeat(32);
+  const resp = (status, body) => new Response(JSON.stringify(body), { status });
+  const okJ = (result) => resp(200, { success: true, result });
+  const ENTRY = { script: 'site-acme', kind: 'wp', customHostnameId: 'CH1' };
+  const LIVE = [
+    { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'wp-wfp-acme-media' },
+    { type: 'durable_object_namespace', name: 'PHP_RUNTIME', class_name: 'PhpRuntime' },
+    { type: 'plain_text', name: 'SITE_ORIGIN', text: 'https://acme.skyphusionwp.dev' },
+    { type: 'secret_text', name: 'SPIKE_TOKEN' },
+  ];
+  // A stand-in account: the happy path for every other call; acctMode sets what GET /accounts/<id> answers.
+  const standIn = (acctMode) => {
+    const st = { entry: JSON.stringify(ENTRY), script: true }; const calls = []; let scriptGets = 0;
+    const fn = async (url, init = {}) => {
+      const p = String(url).split('/client/v4')[1]; const m = init.method || 'GET';
+      calls.push(`${m} ${p}`);
+      if (m === 'GET' && p === `/accounts/${ACCT}`) {
+        if (acctMode === 'throw') throw new Error('network down');
+        if (acctMode === '403') return resp(403, { success: false, errors: [{ code: 9109, message: 'Account Settings Read is missing' }] });
+        return okJ({ name: 'Acme Account' });
+      }
+      if (m === 'GET' && /\/zones\/[^/?]+$/.test(p)) return okJ({ name: 'skyphusionwp.dev' });
+      if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
+      if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
+        if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => st.entry } : resp(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
+        if (m === 'DELETE') { st.entry = null; return okJ({}); }
+        if (m === 'PUT') { st.entry = init.body; return okJ({}); }
+      }
+      if (/\/dispatch\/namespaces\/NS\/scripts\/site-acme\/bindings$/.test(p) && m === 'GET') return okJ(LIVE);
+      if (/\/dispatch\/namespaces\/NS\/scripts\/site-acme$/.test(p)) {
+        if (m === 'GET') { if (!st.script) return resp(404, { success: false, errors: [{ code: 10007, message: 'not found' }] }); scriptGets++; return okJ({ script: { id: 'site-acme', compatibility_date: '2024-03-01', compatibility_flags: [] } }); }
+        if (m === 'PUT') return okJ({ id: 'site-acme' });
+        if (m === 'DELETE') { st.script = false; return okJ({}); }
+      }
+      if (m === 'POST' && /\/zones\/ZONE\/custom_hostnames$/.test(p)) return okJ({ id: 'CHID', status: 'pending', ssl: { status: 'pending_validation', validation_records: [{ txt_name: '_acme._cf.host', txt_value: 'DCVVAL' }] }, ownership_verification: { type: 'txt', name: '_cf-ownership.host', value: 'OWNVAL' } });
+      if (m === 'GET' && /\/custom_hostnames\/CHID/.test(p)) return okJ({ id: 'CHID', status: 'active', ssl: { status: 'active' } });
+      if (m === 'GET' && /\/dns_records\?/.test(p)) return okJ([{ id: 'DNS1', type: 'AAAA', name: 'acme.skyphusionwp.dev', content: '100::', proxied: true }]);
+      if (m === 'GET' && /\/storage\/kv\/namespaces\?/.test(p)) return okJ([{ id: 'OC1', title: 'wp-wfp-acme-oc' }]);
+      if (m === 'GET' && /\/queues\?/.test(p)) return okJ([{ queue_id: 'Q1', queue_name: 'wp-wfp-acme-email' }]);
+      if (m === 'GET' && /\/r2\/buckets\/[^/]+\/objects/.test(p)) return okJ({ objects: [] });
+      return okJ({});
+    };
+    return { fn, calls };
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'pf-cmd-bundle-'));
+  writeFileSync(join(dir, 'index.js'), 'export default { fetch() { return new Response("new"); } }\n');
+  const env = { CLOUDFLARE_API_TOKEN: 'cf' + 'T'.repeat(38), CLOUDFLARE_ACCOUNT_ID: ACCT, WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', WP_HOSTNAME: 'acme.skyphusionwp.dev', WFP_COMPAT: '2026-07-01', PF_KV_WAIT_MS: '0', WFP_SAAS_FALLBACK: 'fallback.skyphusionwp.dev', BDOSQL_BUNDLE_DIR: dir };
+  const run = async (argv, acctMode) => {
+    const S = standIn(acctMode); const log = [];
+    const realFetch = globalThis.fetch, realLog = console.log, realErr = console.error;
+    globalThis.fetch = S.fn; console.log = () => {}; console.error = (...a) => log.push(a.join(' '));
+    process.exitCode = undefined;
+    let outcome = 'ok';
+    try { await cli.main(argv, env); } catch (e) { outcome = `threw: ${e.message}`; } finally { globalThis.fetch = realFetch; console.log = realLog; console.error = realErr; }
+    const code = process.exitCode ?? 0; process.exitCode = undefined;
+    return { outcome, code, writes: S.calls.filter((c) => !c.startsWith('GET')).join('\n'), text: log.join('\n') };
+  };
+  const cases = [
+    ['site remove (dry run)', ['remove', 'acme'], (w, o) => o.startsWith('threw: site remove: stopped before deleting data') && w === ''],
+    ['site remove --delete-data', ['remove', 'acme', '--delete-data'], (w, o) => /DELETE .*scripts\/site-acme/.test(w) && o === 'ok'],
+    ['site update', ['update', 'acme'], (w, o) => /PUT .*scripts\/site-acme/.test(w) && o === 'ok'],
+    ['site hostname add --domain', ['hostname', 'add', 'acme', '--domain', 'shop.customer.com', '--mode', 'delegated'], (w, o) => /POST .*custom_hostnames/.test(w) && o === 'ok'],
+  ];
+  try {
+    for (const [label, argv, reachedEnd] of cases) {
+      const base = await run(argv, '200');
+      ok(`${label}: with the account name read answering 200 it reaches its normal end (the control), and the block names the account`, reachedEnd(base.writes, base.outcome) && /\(Acme Account\)/.test(base.text), `${base.outcome}\n${base.writes}\n${base.text}`);
+      for (const mode of ['403', 'throw']) {
+        const r = await run(argv, mode);
+        ok(`${label}: with the account name read ${mode === '403' ? 'a 403 (code 9109)' : 'throwing'} it ends the same way: same outcome, exit code and writes`, r.outcome === base.outcome && r.code === base.code && r.writes === base.writes, `${r.outcome} vs ${base.outcome}; ${r.code} vs ${base.code}\n${r.writes}\n---\n${base.writes}`);
+        ok(`${label}: with the account name read ${mode === '403' ? 'a 403' : 'throwing'} the block prints "name not read"`, /account:.*\(name not read\)/.test(r.text) && !/Acme Account/.test(r.text), r.text);
+      }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 // S4: the effective block names what moves a write
 {
   const eff = await imp('deploy/provision/effective.mjs');
