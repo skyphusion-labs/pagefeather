@@ -118,7 +118,7 @@ test('#1633 the success path: after the frame closed the deferred mail is releas
 const src = engineSrc();
 test('#1633 index.js: handle defers in an object and holds the answered-failure classes', () => {
 	assert.match(src, /const failedAnswer = lost \? 0 : failedAnswerCount\(d\.failures, \{ platformFailures, readRefusal, writeRefusal \}\);/);
-	assert.match(src, /heldRequestMail\(pendingEmails, lost \|\| failedAnswer,/);
+	assert.match(src, /heldRequestMail\(mailState\.pendingEmails, lost \|\| failedAnswer,/);
 	assert.match(src, /else if \(ctx && ctx\.mailGate\) ctx\.mailGate\.defer\(\);/);
 });
 test('#1633 index.js: the object fetch creates a gate, holds on every failure return and releases after the frame close', () => {
@@ -164,7 +164,7 @@ test('#1633 B1: an ended run\'s mail is held in abandonRun, so a cron drain cann
 	const at = src.indexOf('async function abandonRun(');
 	const body = src.slice(at, src.indexOf('phpLock.forceRelease({ epoch: runEpoch });', at));
 	assert.match(body, /runEpoch\+\+;\n\tholdEndedRunMail\(\);/, 'held right after the epoch moves, before any await');
-	assert.match(src, /holdPending\(\{ peek: \(\) => pendingEmails, clear: \(\) => \{ pendingEmails = \[\]; \}/);
+	assert.match(src, /holdPending\(\{ peek: \(\) => mailState\.pendingEmails, clear: \(\) => \{ mailState\.pendingEmails = \[\]; \}/);
 });
 test('#1633 B1: the late paths do not own the list when the epoch moved', () => {
 	assert.match(src, /ctx\.mailGate\.hold\(e && e\.runEnded \? 'run-ended' : 'threw', \{ method: req\.method, path: url\.pathname \}, \{ owns: myEpoch === runEpoch \}\)/);

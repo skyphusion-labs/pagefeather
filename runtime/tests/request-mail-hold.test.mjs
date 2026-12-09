@@ -41,11 +41,11 @@ test('a held event carries no recipient address (Workers Logs is not a mail log)
 const src = engineSrc();
 test('index.js: the request counts its lost writes before it hands any mail to sendPending', () => {
 	const lostAt = src.indexOf('const lost = resetFailures(d.failures);');
-	const planAt = src.indexOf('heldRequestMail(pendingEmails, lost || failedAnswer,');
+	const planAt = src.indexOf('heldRequestMail(mailState.pendingEmails, lost || failedAnswer,');
 	assert.ok(lostAt > 0, 'the lost-write count is in index.js');
 	assert.ok(planAt > lostAt, 'the mail decision comes after the count');
 	const between = src.slice(lostAt - 1200, lostAt);
-	assert.ok(!between.includes('const sp = sendPending(env);'), 'no send before the count');
+	assert.ok(!between.includes('const sp = sendPending(env, stats, mailState);'), 'no send before the count');
 });
 test('index.js: each held request mail is logged', () => {
 	assert.ok(src.includes('for (const e of plan.events) console.log(JSON.stringify(e));'));
