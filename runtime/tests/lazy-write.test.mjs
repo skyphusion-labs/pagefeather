@@ -43,9 +43,9 @@ const MEMFS = new Function('HEAP8', `const MEMFS = {
 function load(arena) {
 	const stats = { reinflates: 0, inflates: 0, inflateBytes: 0, lazyWrites: 0 };
 	const drops = [];
-	const attach = new Function('stats', 'tracing', 'fileTrace', 'arenaOn', 'getArena', 'noteInflated',
-		cut(indexSrc, 'function attachLazyContents(node, size, dataFn, tag) {') + '\nreturn attachLazyContents;')(
-		stats, () => false, null, () => !!arena, () => arena, (drop) => drops.push(drop));
+	const attach = new Function('stats', 'lfs', 'tracing', 'arenaOn', 'getArena', 'noteInflated',
+		cut(indexSrc, 'function attachLazyContents(node, size, dataFn, tag, lfs, stats) {') + '\nreturn (node, size, dataFn, tag) => attachLazyContents(node, size, dataFn, tag, lfs, stats);')(
+		stats, { fileTrace: null, env: () => undefined }, () => false, () => !!arena, () => arena, (drop) => drops.push(drop));
 	return { stats, drops, attach };
 }
 const A = new TextEncoder().encode('A'.repeat(64));

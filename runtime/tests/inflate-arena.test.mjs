@@ -113,9 +113,9 @@ test('control: without the eviction, a reused region hands a stale view to a nod
 const src = engineSrc();
 // hb1202 (#1607): the default, EXECUTED. arenaOn is taken from the source and run against each setting of the environment.
 function arenaOnFor(ENV) {
-	const m = src.match(/function arenaOn\(\) \{[^}]*\}/);
+	const m = src.match(/function arenaOn\(ENV\) \{[^}]*\}/);
 	assert.ok(m, 'arenaOn is in index.js');
-	return new Function('ENV', m[0] + '; return arenaOn();')(ENV);
+	return new Function('ENV', m[0] + '; return arenaOn(ENV);')(ENV);
 }
 test('LAZY_ARENA: unset, empty, on and a bad value are ON; only "off" is off; no ENV object is on too', () => {
 	assert.equal(arenaOnFor({}), true, 'unset');
@@ -127,12 +127,12 @@ test('LAZY_ARENA: unset, empty, on and a bad value are ON; only "off" is off; no
 });
 
 test('index.js: on by default (hb1202 #1607), LAZY_ARENA=off opts out; both inflate sites take the arena; evictLazy empties it; counts reach perf and the ledger', () => {
-	assert.match(src, /function arenaOn\(\) \{ return !\(ENV && ENV\.LAZY_ARENA === 'off'\); \}/);
+	assert.match(src, /function arenaOn\(ENV\) \{ return !\(ENV && ENV\.LAZY_ARENA === 'off'\); \}/);
 	assert.equal((src.match(/inflateSync\(raw, \{ out: \(out && out\(size\)\) \|\| new Uint8Array\(size\) \}\)/g) || []).length, 2, 'zipEntries.data and lazyEntryData');
 	assert.ok(!/inflateSync\(raw, \{ out: new Uint8Array\(size\) \}\)/.test(src), 'no inflate site left outside the arena path');
 	// #569: a PINNED file (a remote site file) never inflates into the arena; every other one does.
-	assert.match(src, /const out = arenaOn\(\) && !pin \? \(n\) => \{ const v = getArena\(\)\.alloc\(n, drop\); inArena = !!v; return v; \} : null;/);
-	assert.match(src, /if \(inflateArena\) inflateArena\.evictAll\(\);/);
+	assert.match(src, /const out = arenaOn\(lfs\.env\(\)\) && !pin \? \(n\) => \{ const v = getArena\(lfs\.env\(\), lfs\)\.alloc\(n, drop\); inArena = !!v; return v; \} : null;/);
+	assert.match(src, /if \(lfs\.inflateArena\) lfs\.inflateArena\.evictAll\(\);/);
 	assert.match(src, /reinflates: stats\.reinflates - start\.reinflates/);
-	assert.match(src, /arenaEvict: inflateArena\.counts\.evicts - ledgerInfl0\.ae/);
+	assert.match(src, /arenaEvict: lfs\.inflateArena\.counts\.evicts - ledgerInfl0\.ae/);
 });

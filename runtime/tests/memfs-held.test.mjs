@@ -24,9 +24,9 @@ function cut(src, header, from = 0) {
 }
 function loadAttach() {
 	const stats = { reinflates: 0, inflates: 0, inflateBytes: 0, lazyWrites: 0 };
-	const attach = new Function('stats', 'tracing', 'fileTrace', 'arenaOn', 'getArena', 'noteInflated',
-		cut(indexSrc, 'function attachLazyContents(node, size, dataFn, tag) {') + '\nreturn attachLazyContents;')(
-		stats, () => false, null, () => false, () => null, (drop, n) => { stats.inflates++; stats.inflateBytes += n; });
+	const attach = new Function('stats', 'lfs', 'tracing', 'arenaOn', 'getArena', 'noteInflated',
+		cut(indexSrc, 'function attachLazyContents(node, size, dataFn, tag, lfs, stats) {') + '\nreturn (node, size, dataFn, tag) => attachLazyContents(node, size, dataFn, tag, lfs, stats);')(
+		stats, { fileTrace: null, env: () => undefined }, () => false, () => false, () => null, (drop, n) => { stats.inflates++; stats.inflateBytes += n; });
 	return { stats, attach };
 }
 const DIR = 0o040755, FILE = 0o100644, LINK = 0o120777;
@@ -101,7 +101,7 @@ test('#1022 the sample rule: boot, every 20th, at or above the line; nothing bet
 	assert.equal(fsSampleWhy({ boot: false, served: 5, wasmBytes: 139 * MiB }), null);
 });
 test('#1022 index.js wires it: lazy nodes expose pfHeld, and the perf line carries fsKiB from memfsHeld', () => {
-	assert.match(cut(indexSrc, 'function attachLazyContents(node, size, dataFn, tag) {'), /pfHeld/);
+	assert.match(cut(indexSrc, 'function attachLazyContents(node, size, dataFn, tag, lfs, stats) {'), /pfHeld/);
 	assert.match(indexSrc, /fsKiB: Math\.round\(fsHeld\.bytes \/ 1024\)/);
 	assert.match(indexSrc, /memfsHeld\(FS\.root, BUNDLE_BUFFERS\)/);
 	assert.match(indexSrc, /fsWhy = fsSampleWhy\(\{ boot: booted, served: runtimeServed, wasmBytes, lineBytes: line\.bytes \}\)/);

@@ -51,14 +51,14 @@ function attacher(arena, { noPin = false } = {}) {
 	const stats = { reinflates: 0, inflates: 0, inflateBytes: 0, lazyWrites: 0 };
 	let noted = [];
 	const noteInflated = (drop) => { for (const d of noted) if (d !== drop) d(); noted = [drop]; };
-	let src = cut(indexSrc, 'function attachLazyContents(node, size, dataFn, tag) {');
+	let src = cut(indexSrc, 'function attachLazyContents(node, size, dataFn, tag, lfs, stats) {');
 	if (noPin) {
 		assert.ok(src.includes('pins++;'), 'the pin count is in attachLazyContents');
 		src = src.split('pins++;').join('');
 	}
-	return new Function('stats', 'tracing', 'fileTrace', 'arenaOn', 'getArena', 'noteInflated',
-		src + '\nreturn attachLazyContents;')(
-		stats, () => false, null, () => !!arena, () => arena, noteInflated);
+	return new Function('stats', 'lfs', 'tracing', 'arenaOn', 'getArena', 'noteInflated',
+		src + '\nreturn (node, size, dataFn, tag) => attachLazyContents(node, size, dataFn, tag, lfs, stats);')(
+		stats, { fileTrace: null, env: () => undefined }, () => false, () => !!arena, () => arena, noteInflated);
 }
 
 const enc = (s) => new TextEncoder().encode(s);

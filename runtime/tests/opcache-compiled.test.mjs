@@ -30,7 +30,7 @@ test('#1253 aPerfLine carries opCompiled when given, and omits it otherwise', ()
 test('#1253 index.js: counters on a boot (or the operator header); a packed .bin rewrite counts; the delta reaches the line', () => {
 	const src = engineSrc();
 	assert.match(src, /const wantOpcache = booted \|\| \(spikeOk && req\.headers\.get\('x-perf-opcache'\) === '1'\);/);
-	const own = src.slice(src.indexOf('function attachLazyContents(node, size, dataFn, tag) {'));
+	const own = src.slice(src.indexOf('function attachLazyContents(node, size, dataFn, tag, lfs, stats) {'));
 	assert.match(own.slice(0, own.indexOf('\n}\n')), /if \(tag && tag\.src === 'opcache'\) stats\.opRewrites\+\+;/);
 	assert.match(src, /opCompiled: op0\.plain === null \|\| op1\.plain === null \? undefined : op1\.plain - op0\.plain \+ \(op1\.rewrites - op0\.rewrites\)/);
 });

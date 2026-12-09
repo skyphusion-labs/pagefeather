@@ -51,9 +51,9 @@ test('#1022 index.js: boot() takes the marks and returns them; the perf line car
 	assert.match(boot, /const tWaitDone = Date\.now\(\);/);
 	assert.match(boot, /marks: \{ b0: tB0, waitDone: tWaitDone, t0, wasm: tWasm, site: tSite, files: tFiles, end: Date\.now\(\), reused: !!reuse[,} ]/); // the init split's marks follow (E2 follow-up)
 	assert.match(src, /\.\.\.\(booted && bootMs \? \{ bootPh: bootPhases\(bootMs\.marks\) \} : \{\}\)/);
-	assert.match(boot, /const rc0 = remoteCounters\(\);/, 'the pack counters at the boot start');
+	assert.match(boot, /const rc0 = remoteCounters\(stats\);/, 'the pack counters at the boot start');
 	assert.match(boot, /const tSalted = Date\.now\(\);/);
 	assert.match(boot, /const tCheck0 = Date\.now\(\);/);
 	assert.match(boot, /const tCheck1 = Date\.now\(\);/);
-	assert.match(boot, /salted: tSalted, check0: tCheck0, check1: tCheck1, rc0, rc1: remoteCounters\(\)/);
+	assert.match(boot, /salted: tSalted, check0: tCheck0, check1: tCheck1, rc0, rc1: remoteCounters\(stats\)/);
 });
