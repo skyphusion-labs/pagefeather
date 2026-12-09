@@ -1,12 +1,12 @@
 #!/bin/bash
 # np1209 npx job, PHASE 2 of 3: UNTRUSTED. Runs as user pfjob (NOT root) under the box's build limit, with no creds on the box, no route to the
 # metadata service, and no read of /root or the user-data (box.py checks that from pfjob's side before this starts).
-# It proves the PUBLISHED package runs with no credential and no clone: in an EMPTY folder, `npx --yes pagefeather@0.4.1 --help` and `--version`.
+# It proves the PUBLISHED package runs with no credential and no clone: in an EMPTY folder, `npx --yes pagefeather@0.4.2 --help` and `--version`.
 # What this phase hands over is DATA in /home/pfjob/work (the two outputs and a record). Root reads them as data; it executes nothing of pfjob's.
 # The version is a constant of this text: any other version string, from the command or from the package, ends the phase with a non-zero exit.
 # NOT RUN yet: the first real run is the proof.
 set -euo pipefail
-PKG_VERSION=0.4.1
+PKG_VERSION=0.4.2
 SPEC=pagefeather@$PKG_VERSION
 W=$HOME/work; E=$HOME/empty
 mkdir -p "$W" "$E"
