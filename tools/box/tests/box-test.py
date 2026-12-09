@@ -964,6 +964,15 @@ def proof_rules(job, prep, untrusted):
     inst = re.findall(r"apt-get install -yq ([^>\n]*)", prep)
     if inst != ["git curl zip unzip lsof python3 gnupg ", "nodejs ", "terraform "] and [i.strip() for i in inst] != ["git curl zip unzip lsof python3 gnupg", "nodejs", "terraform"]: bad.append("prep installs something the docs do not name")
     if re.search(r"(?:^|[;&|(`]|\bdo\b|\bthen\b)\s*curl (?!-q )", "\n".join(l for l in (job + "\n" + prep + "\n" + untrusted).splitlines() if not l.lstrip().startswith("#")), re.M): bad.append("a curl without -q first (deploy/tests/curl-q-test.sh)")
+    wp = job[job.find("<<'PY'"):job.find("\nPY\n", job.find("<<'PY'"))] if "<<'PY'" in job else ""
+    n_req = 0
+    for m_ in re.finditer(r"urllib\.request\.Request\(", wp):
+        i_, depth = m_.end(), 1
+        while i_ < len(wp) and depth: depth += {"(": 1, ")": -1}.get(wp[i_], 0); i_ += 1
+        n_req += 1
+        if '"User-Agent": UA' not in wp[m_.start():i_]: bad.append("a urllib Request in wpcheck.py has no User-Agent (Cloudflare answers 403 error 1010 to Python's default)")
+    if n_req < 2 or not re.search(r'^UA = "pf-fr1208-proof/1"(?:\s+#.*)?$', wp, re.M): bad.append("wpcheck.py has no single UA constant or fewer than two requests")
+    if re.search(r"\.open\((?!urllib\.request\.Request\()|urlopen\(", wp): bad.append("wpcheck.py opens a url without a Request that carries the User-Agent")
     if "git clone" not in untrusted or "build_dosql" not in untrusted or "build_a" not in untrusted: bad.append("untrusted does not clone and build both")
     if "tfr shared init" not in "\n".join(l for l in prep.splitlines() if not l.lstrip().startswith("#")): bad.append("prep does not fetch the Terraform providers (TM 2)")
     return bad
@@ -983,6 +992,9 @@ for what, args in (("DELETE_DATABASE read from state", (_job.replace("DELETE_DAT
                    ("org delete access", (_job + "\n# add-access delete_databases\n", _prep, _unt)),
                    ("an extra prep install", (_job, _prep.replace("terraform > /dev/null", "terraform jq php-cli > /dev/null"), _unt)),
                    ("no provider fetch in prep", (_job, _prep.replace("tfr shared init", "true").replace("tfr site init", "true"), _unt)),
+                   ("the POST without a User-Agent", (_job.replace('headers={"User-Agent": UA, "content-type"', 'headers={"content-type"'), _prep, _unt)),
+                   ("a GET without a User-Agent", (_job.replace('headers={"User-Agent": UA}', 'headers={}'), _prep, _unt)),
+                   ("a bare urlopen", (_job.replace("op.open(urllib.request.Request(url,", "urllib.request.urlopen(urllib.request.Request(url,"), _prep, _unt)),
                    ("no clone in untrusted", (_job, _prep, _unt.replace("git clone", "true")))):
     check("proof scripts: planted violation caught: %s" % what, proof_rules(*args) != [], True)
 
@@ -1081,6 +1093,8 @@ MUTANTS = (
     ("C2-rel-spaced", "release misses a creds2 key written with spaces around =", '(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*=', '(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)='),
     ("J-fin-bare", "finalize runs under the job's set -e and pipefail again (the bare findings pipeline ends the trap)", "  set +e; set +o pipefail   # finalize must NEVER", "  : # finalize must NEVER"),
     ("J-fin-mv", "the final mv of out.tgz is unchecked", 'if ! mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; then', 'if false; then'),
+    ("J-ua-post", "the wpcheck login POST goes out without a User-Agent (Python's default: Cloudflare 1010)", 'headers={"User-Agent": UA, "content-type"', 'headers={"content-type"'),
+    ("J-ua-get", "the wpcheck GET goes out without a User-Agent", 'headers={"User-Agent": UA}', 'headers={}'),
     ("J-brace", "the remove token stays exported in the job shell (remove_and_read as a brace body)", _fn, _brace),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):
