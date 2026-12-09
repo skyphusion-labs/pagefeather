@@ -20,6 +20,9 @@
 # Test hooks: BOX_ROOT (default /root), BOX_PFHOME (default /home/pf), BOX_SUDOERS. tools/box/tests/cf1209-test.py runs this file on stubs.
 set -uo pipefail
 PF_SHA=__PF_SHA__
+# The arms to run, in the fixed order wp, wc, wc-api. Edit this default with sed before create (box.py passes no environment): ARMS="wp" runs the wp arm only.
+ARMS=${ARMS-wp wc wc-api}
+NODE_MAJOR=24
 RT=${BOX_ROOT:-/root}
 export HOME=$RT DEBIAN_FRONTEND=noninteractive
 # The suites run as the unprivileged user pf (home /home/pf, as in the #1558 stock runs: /home/pf/pf, /home/pf/work, /home/pf/run), in the
@@ -73,6 +76,7 @@ conditions() {
     echo "job failures: $( [ -s "$FAILS" ] && tr '\n' ';' < "$FAILS" || echo none)"
     for a in wp wc wc-api; do
       rep=$O/report-$a.json
+      case " $ARMS " in *" $a "*) ;; *) echo "arm $a: not run (not in ARMS=$ARMS)"; continue ;; esac
       echo "arm $a: node $(cat "$RT/node-$a.txt" 2>/dev/null || echo not-run)"
       grep -E "^(install-$([ "$a" = wp ] && echo wp || echo wc)|arm-$a) " "$O/times.txt" 2>/dev/null | sed 's/^/  /'
       if [ -s "$rep" ]; then
@@ -124,7 +128,10 @@ if ! [[ $PF_SHA =~ ^[0-9a-f]{40}$ ]]; then
   printf 'STOPPED: PF_SHA is not 40 lower-case hex (replace __PF_SHA__ with sed). Nothing was installed.\n' > "$OUT/STOP.txt"
   exit 9
 fi
-log "job start, pagefeather $PF_SHA"
+for a in $ARMS; do case $a in wp | wc | wc-api) ;; *) log "ARMS may name wp, wc and wc-api, not $a: refused, nothing was installed"; trap - EXIT
+  printf 'STOPPED: ARMS may name wp, wc and wc-api only. Nothing was installed.\n' > "$OUT/STOP.txt"; exit 9 ;; esac; done
+[ -n "${ARMS// /}" ] || { log "ARMS is empty: refused"; trap - EXIT; printf 'STOPPED: ARMS is empty. Nothing was installed.\n' > "$OUT/STOP.txt"; exit 9; }
+log "job start, pagefeather $PF_SHA, arms: $ARMS"
 
 # ---- toolchain. Docker (wp-env), git, python3, jq, perl (vps-run.sh redacts Authorization with perl), php-cli and composer (the wc
 # postinstall runs composer install), and the php extensions composer needs. Node comes per suite below.
@@ -186,9 +193,12 @@ run_arm() {
   esac
   work=$PFH/work-$co; run=$PFH/run-$suite
   log "arm $suite start"
-  major=$(nvmrc_major "$repo" "$sha") || { jobfail "arm $suite: the .nvmrc of the pin could not be read"; return 1; }
-  ensure_node "$major" || { jobfail "arm $suite: node $major could not be installed"; return 1; }
-  echo "$(node --version) (.nvmrc major $major)" > "$RT/node-$suite.txt"
+  # Node 24 for EVERY arm, as tests/conformance/box-job.sh does (it ran the wp suite in #1682). The wp pin's .nvmrc says 20, but its Playwright
+  # config is ESM (`import path from 'node:path'`) and fails under Node 20.20.2 ("Cannot use import statement outside a module", run3).
+  # The .nvmrc major is recorded, not used.
+  major=$(nvmrc_major "$repo" "$sha" 2> /dev/null) || major=unreadable
+  ensure_node "$NODE_MAJOR" || { jobfail "arm $suite: node $NODE_MAJOR could not be installed"; return 1; }
+  echo "$(node --version) (installed major $NODE_MAJOR; the .nvmrc of the pin says $major)" > "$RT/node-$suite.txt"
   if [ "$co" = wc ]; then   # corepack: Node 25 and later do not bundle it (#1287)
     command -v corepack > /dev/null 2>&1 || step corepack 300 npm install -g corepack || { jobfail "arm $suite: corepack is missing and did not install"; return 1; }
     # shellcheck disable=SC2016
@@ -227,9 +237,10 @@ run_arm() {
 
 # Limits (seconds): the install of a suite, then its baseline run. The #1558 test phases took 51 s (wp), 810 s (wc), 47 s (wc-api);
 # the builds and installs dominate. The limits are generous bounds, not estimates.
-run_arm wp 5400 5400
-run_arm wc 7200 10800
-run_arm wc-api 7200 5400
+want_arm() { case " $ARMS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+! want_arm wp || run_arm wp 5400 5400
+! want_arm wc || run_arm wc 7200 10800
+! want_arm wc-api || run_arm wc-api 7200 5400
 
 if [ -s "$FAILS" ]; then log "job FAILED: $(tr '\n' ';' < "$FAILS")"; exit 22; fi
 log "job end: three arms, no failed step"

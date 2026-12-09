@@ -165,7 +165,7 @@ def suite(text, label):
     check(label + "exclude-and-pins.txt hashes are the real ones", all(l.split()[0] == subprocess.run(["shasum", "-a", "256", os.path.join(CONF, l.split()[-1].replace("pf/tests/conformance/", ""))], capture_output=True, text=True).stdout.split()[0] for l in sums.splitlines()), True)
     check(label + "conditions: Chromium version per arm", cond.count("Chromium 150.0.0.0 stub") >= 3, True)
     check(label + "conditions: totals MATCH for all three arms", cond.count("MATCH") - cond.count("MISMATCH") * 2, 3)
-    check(label + "conditions: playwright version, docker version, node per arm", ("playwright 1.2.3" in cond, "Docker version 27.0.0" in cond, "arm wp: node v20" in cond, "arm wc: node v24" in cond, "arm wc-api: node v24" in cond), (True,) * 5)
+    check(label + "conditions: playwright version, docker version, node per arm", ("playwright 1.2.3" in cond, "Docker version 27.0.0" in cond, "arm wp: node v24" in cond and "the .nvmrc of the pin says 20" in cond, "arm wc: node v24" in cond, "arm wc-api: node v24" in cond), (True,) * 5)
     tm = rd(x, "times.txt") or ""
     order = [l.split()[0] for l in tm.splitlines() if l.startswith(("arm-", "install-"))]
     check(label + "times.txt: arms in order wp, wc, wc-api, one install each for wp and wc", order, ["install-wp", "arm-wp", "install-wc", "arm-wc", "arm-wc-api"])
@@ -177,7 +177,7 @@ def suite(text, label):
     check(label + "conditions record id pf", "uid=1234(pf)" in cond, True)
     check(label + "a clean run keeps no docker logs", [n for n in names if n.startswith(("docker-wp-", "docker-wc-"))], [])
     check(label + "the vps-run calls, in order (wc-api has no second install)", [" ".join(l.split()[1:3]) for l in calls.splitlines() if l.startswith("vps-run")], ["install wp", "baseline wp", "install wc", "baseline wc", "baseline wc-api"])
-    check(label + "node per suite: wp under 20, wc and wc-api under 24", [l.split()[-1] for l in calls.splitlines() if l.startswith("vps-run")], ["node=v20.0.0", "node=v20.0.0", "node=v24.0.0", "node=v24.0.0", "node=v24.0.0"])
+    check(label + "Node 24 for every arm (box-job.sh does the same; wp's .nvmrc says 20 and its ESM Playwright config fails there), installed once", ([l.split()[-1] for l in calls.splitlines() if l.startswith("vps-run")], [l for l in calls.splitlines() if l.startswith("nodesource")]), (["node=v24.0.0"] * 5, ["nodesource-24"]))
     check(label + "every timeout has a positive limit, and each vps-run call runs under one", sum(1 for l in calls.splitlines() if re.match(r"timeout [1-9]\d* .*vps-run\.sh", l)), 5)
     check(label + "the suites run as pf: clone, install and baseline all go through runuser, with pf's HOME", [l.split()[1:3] for l in calls.splitlines() if l.startswith("vps-run") and ("RUN_AS=[pf] HOME=[%s]" % p.pfhome) not in l], [])
     check(label + "the user pf is made and put in the docker group; sudoers is NOPASSWD", (sum(1 for l in calls.splitlines() if l.startswith("useradd") and " pf" in l), "usermod -aG docker pf" in calls, open(p.sudoers).read().strip() if os.path.exists(p.sudoers) else None), (1, True, "pf ALL=(ALL) NOPASSWD:ALL"))
@@ -186,6 +186,15 @@ def suite(text, label):
     check(label + "git clone and checkout run under runuser", sum(1 for l in calls.splitlines() if l.startswith("runuser -u pf -- env") and (" git clone" in l or " checkout " in l)), 2)
     check(label + "docker is installed and started before the clone", calls.index("docker.io") < calls.index("systemctl enable --now docker") < calls.index("git clone"), True)
     check(label + "no credential is read: no creds file, no API", ("creds" in calls, "api.cloudflare" in calls), (False, False))
+    # ARMS: a subset runs only those arms; a bad or empty list is refused (exit 9) before the first apt call
+    rc, root, calls, p = run_job(text, env={"ARMS": "wp"})
+    x = tgz(root)
+    check(label + "ARMS=wp: exit 0, only the wp arm runs, the others are reported not run", (rc, [" ".join(l.split()[1:3]) for l in calls.splitlines() if l.startswith("vps-run")], "arm wc: not run" in (rd(x, "conditions.txt") or "") if x else None), (0, ["install wp", "baseline wp"], True))
+    rc, root, calls, p = run_job(text, env={"ARMS": "wc-api"})
+    check(label + "ARMS=wc-api: its own install of the shared wc checkout, then its baseline", (rc, [" ".join(l.split()[1:3]) for l in calls.splitlines() if l.startswith("vps-run")]), (0, ["install wc-api", "baseline wc-api"]))
+    for bad in ("wp bogus", "", "gb"):
+        rc, root, calls, p = run_job(text, env={"ARMS": bad})
+        check(label + "ARMS %r is refused: exit 9, no apt" % bad, (rc, "apt-get" in calls), (9, False))
     # 2. a bad pin ends the job before the first apt call
     for bad in ("__PF_SHA__", GOOD.upper(), GOOD[:39], GOOD + "0", "main"):
         rc, root, calls, p = run_job(text, sha=bad)
@@ -217,7 +226,7 @@ check("job.sh has no --creds, creds file, token or API use", [w for w in ("creds
 check("the placeholder line is present exactly once", text.count("\nPF_SHA=__PF_SHA__\n"), 1)
 code = re.sub(r"(?m)^\s*#.*$", "", text)
 check("every step call names a positive limit (a number, or a variable the arm table sets)", [m for m in re.findall(r"\bstep (\"?[\w$-]+\"?) (\S+)", code) if m[0] not in ("without", "$name") and not re.fullmatch(r"[1-9][0-9]*|\"\$(ilim|rlim)\"", m[1])], [])
-check("every run_arm call gives two positive limits", re.findall(r"(?m)^run_arm (\S+) (\S+) (\S+)$", code), [("wp", "5400", "5400"), ("wc", "7200", "10800"), ("wc-api", "7200", "5400")])
+check("every run_arm call gives two positive limits", re.findall(r"(?m)\|\| run_arm (\S+) (\S+) (\S+)$", code), [("wp", "5400", "5400"), ("wc", "7200", "10800"), ("wc-api", "7200", "5400")])
 suite(text, "")
 
 MUT = os.environ.get("BOX_NO_MUTANTS") is None
@@ -232,6 +241,9 @@ MUTANTS = (
     ("M-tierapi", "wc-api gets PF_TIER=Hyperdrive", 'armenv+=(PF_TIER=Hyperdrive)', 'true'),
     ("M-fpm", "the wp arm gets pf's uid and gid", 'armenv+=("PHP_FPM_UID=$(id -u pf)" "PHP_FPM_GID=$(id -g pf)")', 'true'),
     ("M-dlogs", "the container logs are kept on a failed arm", 'rm -f "$O"/docker-"$suite"-*.log', 'true'),
+    ("M-node", "Node 24 for every arm", 'NODE_MAJOR=24', 'NODE_MAJOR=20'),
+    ("M-arms", "ARMS selects the wc arm", '! want_arm wc || run_arm wc 7200 10800', 'run_arm wc 7200 10800'),
+    ("M-armsval", "ARMS names are checked", 'case $a in wp | wc | wc-api) ;;', 'case $a in *) ;;'),
     ("M-head", "the HEAD equals the pin check", '[ "$("${PFRUN[@]}" git -C "$PFD" rev-parse HEAD 2> /dev/null)" = "$PF_SHA" ]', 'true'),
 )
 if MUT:
