@@ -21,6 +21,9 @@ We use two names, as on [Start here](start-here.md):
 
 - A Cloudflare account on the **Workers Paid** plan ($5 a month).
 - A computer with macOS or Linux. On Windows, use WSL and follow the Linux steps.
+- At least **2 CPUs and 2 GB of memory, with swap**. The site build runs a local copy of the site, and two of its processes use about 1 GB each at the same time. We measured this on fresh Ubuntu 24.04 machines ([#2034](https://github.com/skyphusion-labs/pagefeather/issues/2034)):
+  - 1 CPU, 2 GB: 2 of 6 builds failed (the local server stopped, or a request got no answer in 180 seconds).
+  - 2 CPUs, 2 GB: the build passed, with 168 MB of memory left at the lowest point. That machine had 6 GB of swap. Without swap, use 4 GB of memory. We did not test 4 GB.
 - A **MySQL server** (MySQL 8 or MariaDB; the default for a new site is PlanetScale, see the [onboarding guide](onboarding.md#planetscale-for-a-new-site)). Check each line before you start:
   - [ ] It has a **host name**, such as `db.example.com`, not only an IP address. By IP address, every query was about 6 times slower ([evidence](../research/approach-a.md)).
   - [ ] It accepts **SSL** connections.
