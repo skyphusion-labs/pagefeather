@@ -114,8 +114,11 @@ async function must(ctx, op, subject, method, path, body) {
   if (!r.ok) throw opError(op, subject, r);
   return r;
 }
-// A structured Cloudflare "not found". A 404 with no JSON error list is a wrong path or a proxy, never "absent".
-const isAbsent = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.length > 0;
+// Absence is judged per piece, on the code that piece answers (ernst #2020 MUST 3). A 404 with any other code, or none, is a wrong
+// path or a proxy and is never "absent" (never 7000 or 7003). FROM DOCS / #1983, LIVE CHECK PENDING: an unknown code is a refusal.
+// A Worker is judged by the account script list instead (a positive read), the rulesets by the zone ruleset list.
+const ABSENT = { ns: [100119], ruleset: [10003], fo: [1551] };
+const isAbsent = (r, codes) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => codes.includes(e.code));
 const authGap = (r) => r.status === 401 || r.status === 403 || (r.errors || []).some((e) => e.code === 10000 || e.code === 9109);
 
 async function listKv(ctx) {
@@ -140,16 +143,18 @@ function specs(ctx, z, fallback) {
     { key: 'zone', perm: ZR, what: 'the zone', path: `/zones/${z}` },
     { key: 'acct', perm: null, what: 'the account', path: a, soft: true }, // its name only; not needed
     { key: 'ch', perm: SSL, what: 'the custom hostnames (Cloudflare for SaaS)', path: `/zones/${z}/custom_hostnames?per_page=1`, soft: true },
-    { key: 'fo', perm: SSL, what: 'the zone fallback origin', path: `/zones/${z}/custom_hostnames/fallback_origin`, allow404: true },
+    { key: 'fo', perm: SSL, what: 'the zone fallback origin', path: `/zones/${z}/custom_hostnames/fallback_origin`, absent: ABSENT.fo },
     { key: 'routes', perm: RT, what: 'the Worker routes', path: `/zones/${z}/workers/routes` },
     { key: 'dnsProxied', perm: DNS, what: 'the proxied DNS records', path: `/zones/${z}/dns_records?proxied=true&per_page=100` },
     { key: 'dnsName', perm: DNS, what: 'the fallback DNS name', path: `/zones/${z}/dns_records?name=${encodeURIComponent(fallback)}&per_page=100` },
-    { key: 'rsCustom', perm: WAF, what: `the ${PHASE_CUSTOM} ruleset`, path: `/zones/${z}/rulesets/phases/${PHASE_CUSTOM}/entrypoint`, allow404: true },
-    { key: 'rsRate', perm: WAF, what: `the ${PHASE_RATE} ruleset`, path: `/zones/${z}/rulesets/phases/${PHASE_RATE}/entrypoint`, allow404: true },
-    { key: 'ns', perm: WS, what: `the dispatch namespace ${NAMESPACE}`, path: `${a}/workers/dispatch/namespaces/${NAMESPACE}`, allow404: true },
+    { key: 'rsList', perm: WAF, what: 'the zone rulesets', path: `/zones/${z}/rulesets` },
+    { key: 'rsCustom', perm: WAF, what: `the ${PHASE_CUSTOM} ruleset`, path: `/zones/${z}/rulesets/phases/${PHASE_CUSTOM}/entrypoint`, soft: true }, // judged only when the list holds it
+    { key: 'rsRate', perm: WAF, what: `the ${PHASE_RATE} ruleset`, path: `/zones/${z}/rulesets/phases/${PHASE_RATE}/entrypoint`, soft: true },
+    { key: 'ns', perm: WS, what: `the dispatch namespace ${NAMESPACE}`, path: `${a}/workers/dispatch/namespaces/${NAMESPACE}`, absent: ABSENT.ns },
     { key: 'kv', perm: KVP, what: 'the KV namespaces', run: () => listKv(ctx) },
-    { key: 'outbound', perm: WS, what: `the Worker ${OUTBOUND}`, path: `${a}/workers/scripts/${OUTBOUND}/tags`, allow404: true },
-    { key: 'dispatcher', perm: WS, what: `the Worker ${DISPATCHER}`, path: `${a}/workers/scripts/${DISPATCHER}/tags`, allow404: true },
+    { key: 'scripts', perm: WS, what: 'the account Worker list', path: `${a}/workers/scripts` },
+    { key: 'outbound', perm: WS, what: `the tags of ${OUTBOUND}`, path: `${a}/workers/scripts/${OUTBOUND}/tags`, soft: true }, // the mark only; existence is the list
+    { key: 'dispatcher', perm: WS, what: `the tags of ${DISPATCHER}`, path: `${a}/workers/scripts/${DISPATCHER}/tags`, soft: true },
   ];
 }
 
@@ -161,7 +166,7 @@ async function gather(ctx, z, fallback) {
     const r = res[i]; reads[s.key] = r;
     if (r.ok) return;
     if (authGap(r) && s.perm) { gaps.set(s.perm, [...(gaps.get(s.perm) || []), s.what]); return; }
-    if (s.soft || (s.allow404 && isAbsent(r))) return;
+    if (s.soft || (s.absent && isAbsent(r, s.absent))) return;
     bad.push(`${s.what} could not be read (${why(r)})`);
   });
   if (gaps.size || bad.length) {
@@ -179,27 +184,62 @@ async function gather(ctx, z, fallback) {
 
 const state = (s, note, data) => ({ state: s, note, ...(data ? { data } : {}) });
 
-function workerState(r, name) {
-  if (!r.ok) return state('absent');
-  if (!Array.isArray(r.result)) return state('foreign', `${name} exists and its tags could not be read`);
-  return r.result.includes(TAG) ? state('ours') : state('foreign', `${name} exists and has no setup mark (made by Terraform, by hand or by another tool)`);
+// Existence from the account Worker list (positive); the tags read judges the mark only.
+function workerState(listRes, tagsRes, name) {
+  const listed = Array.isArray(listRes.result) && listRes.result.some((s) => s && s.id === name);
+  if (!listed) return tagsRes.ok ? state('foreign', `${name} is not in the account Worker list but its tags read answered: the two reads disagree, so it is not treated as absent`) : state('absent');
+  if (!tagsRes.ok || !Array.isArray(tagsRes.result)) return state('foreign', `${name} exists and its tags could not be read`);
+  return tagsRes.result.includes(TAG) ? state('ours') : state('foreign', `${name} exists and has no setup mark (made by Terraform, by hand or by another tool)`);
 }
 
-function rulesetState(r, name, spec) {
-  if (!r.ok) return state('absent');
-  const rs = r.result;
+// A floor rule is "done" only when the rule read equals the table on every field that matters.
+function ruleEq(want, got) {
+  if (!got || got.action !== want.action || got.expression !== want.expression || (got.enabled !== false) !== want.enabled) return false;
+  if (want.ratelimit) return !!got.ratelimit && Object.entries(want.ratelimit).every(([k, v]) => JSON.stringify(got.ratelimit[k]) === JSON.stringify(v));
+  return true;
+}
+function rulesComplete(spec, rules) {
+  return spec.rules.every((w) => rules.filter((x) => x && x.ref === w.ref).length === 1 && ruleEq(w, rules.find((x) => x.ref === w.ref)));
+}
+const isDone = (st) => st.state === 'ours' && st.complete === true;
+
+function rulesetState(listRes, entryRes, spec) {
+  const listed = Array.isArray(listRes.result) && listRes.result.some((x) => x && x.phase === spec.phase && x.kind === 'zone');
+  if (!listed) return entryRes.ok ? state('foreign', `the zone ruleset list does not hold the ${spec.phase} ruleset but its entrypoint read answered: the two reads disagree, so it is not treated as absent`) : state('absent');
+  if (!entryRes.ok) return state('foreign', `the ${spec.phase} ruleset exists and could not be read (${why(entryRes)})`);
+  const rs = entryRes.result;
   if (!rs || typeof rs !== 'object' || !Array.isArray(rs.rules)) return state('foreign', `the ${spec.phase} ruleset is not the documented shape`);
   const marked = typeof rs.description === 'string' && rs.description.startsWith(MARK_TEXT);
-  if (marked && rs.rules.every((x) => x && OUR_REFS.has(x.ref))) return { ...state('ours', undefined, rs), marked };
+  if (marked && rs.rules.every((x) => x && OUR_REFS.has(x.ref))) return { ...state('ours', undefined, rs), marked, complete: rulesComplete(spec, rs.rules) };
   if (!marked && rs.rules.length === 0) return { ...state('empty', undefined, rs), marked };
   return { ...state('foreign', `the ${spec.phase} ruleset already holds ${rs.rules.length} rule(s) that setup did not make (never overwritten)`, rs), marked };
+}
+
+// What makes the zone "in use" (TM-NP1209-11). Used in phase 1 and again right before the route.
+function inUse(reads, fallback) {
+  const used = [];
+  if (!Array.isArray(reads.routes.result)) used.push('the Worker routes could not be read as a list');
+  else {
+    const others = reads.routes.result.filter((x) => !(x.pattern === ROUTE_PATTERN && x.script === DISPATCHER));
+    if (others.length) used.push(`${others.length} Worker route(s): ${list(others.map((x) => `${x.pattern} -> ${x.script || '(none)'}`))}`);
+  }
+  if (!Array.isArray(reads.dnsProxied.result)) used.push('the proxied DNS records could not be read as a list');
+  else {
+    const prox = reads.dnsProxied.result.filter((x) => x.proxied === true && !(x.type === 'AAAA' && x.name === fallback && typeof x.comment === 'string' && x.comment.startsWith(MARK_TEXT)));
+    if (prox.length) used.push(`${prox.length} proxied DNS record(s): ${list(prox.map((x) => `${x.type} ${x.name}`))}`);
+  }
+  const ch = reads.ch.result;
+  if (!reads.ch.ok) used.push(`the custom hostnames could not be read (${why(reads.ch)})`);
+  else if (Array.isArray(ch) && ch.length) used.push(`custom hostname(s): ${list(ch.map((x) => x.hostname))}`);
+  else if (reads.ch.json && reads.ch.json.result_info && Number(reads.ch.json.result_info.total_count) > 0) used.push(`${reads.ch.json.result_info.total_count} custom hostname(s)`);
+  return used;
 }
 
 // Judge every piece. mode 'setup' also applies the zone-in-use rule (TM-NP1209-11).
 function classify(reads, { mode, fallback }) {
   const p = {};
-  p.outbound = workerState(reads.outbound, OUTBOUND);
-  p.dispatcher = workerState(reads.dispatcher, DISPATCHER);
+  p.outbound = workerState(reads.scripts, reads.outbound, OUTBOUND);
+  p.dispatcher = workerState(reads.scripts, reads.dispatcher, DISPATCHER);
   const resumed = p.outbound.state === 'ours' || p.dispatcher.state === 'ours'; // setup started here: the anchor
   const needAnchor = (what, present) => (present ? (resumed ? state('ours') : state('foreign', `${what} exists and no marked setup Worker shows that setup made it`)) : state('absent'));
   p.ns = needAnchor(`the dispatch namespace ${NAMESPACE}`, reads.ns.ok);
@@ -220,8 +260,8 @@ function classify(reads, { mode, fallback }) {
   if (!fo.ok) p.fo = state('absent');
   else if (!fo.result || !fo.result.origin) p.fo = state('absent');
   else p.fo = fo.result.origin === fallback && p.record.state === 'ours' ? state('ours') : state('foreign', `the zone fallback origin is already ${fo.result.origin}`);
-  p.custom = rulesetState(reads.rsCustom, 'custom', FLOOR_RULESETS[0]);
-  p.rate = rulesetState(reads.rsRate, 'rate', FLOOR_RULESETS[1]);
+  p.custom = rulesetState(reads.rsList, reads.rsCustom, FLOOR_RULESETS[0]);
+  p.rate = rulesetState(reads.rsList, reads.rsRate, FLOOR_RULESETS[1]);
   // the route
   const routes = Array.isArray(reads.routes.result) ? reads.routes.result : null;
   if (!routes) p.route = state('foreign', 'the Worker routes could not be read as a list');
@@ -233,17 +273,7 @@ function classify(reads, { mode, fallback }) {
     else p.route = state('absent');
     p.otherRoutes = others;
   }
-  if (mode === 'setup') {
-    const used = [];
-    if (p.otherRoutes && p.otherRoutes.length) used.push(`${p.otherRoutes.length} Worker route(s): ${list(p.otherRoutes.map((x) => `${x.pattern} -> ${x.script || '(none)'}`))}`);
-    const prox = (Array.isArray(reads.dnsProxied.result) ? reads.dnsProxied.result : []).filter((x) => x.proxied === true && !(p.record.state === 'ours' && p.record.data && x.id === p.record.data.id));
-    if (!Array.isArray(reads.dnsProxied.result)) used.push('the proxied DNS records could not be read as a list');
-    if (prox.length) used.push(`${prox.length} proxied DNS record(s): ${list(prox.map((x) => `${x.type} ${x.name}`))}`);
-    const ch = reads.ch.result;
-    if (Array.isArray(ch) && ch.length) used.push(`custom hostname(s): ${list(ch.map((x) => x.hostname))}`);
-    else if (reads.ch.json && reads.ch.json.result_info && Number(reads.ch.json.result_info.total_count) > 0) used.push(`${reads.ch.json.result_info.total_count} custom hostname(s)`);
-    p.zoneInUse = used;
-  }
+  if (mode === 'setup') p.zoneInUse = inUse(reads, fallback);
   p.resumed = resumed;
   return p;
 }
@@ -279,6 +309,21 @@ async function inputs(argv, env, io) {
 
 async function readSource(rel) { return readFile(fileURLToPath(new URL(rel, import.meta.url)), 'utf8'); }
 
+// The workers.dev and preview URLs of a Worker: off, read back (TM-NP1209-14).
+async function forceOff(ctx, name) {
+  const sub = `/accounts/${ctx.acct}/workers/scripts/${name}/subdomain`;
+  await must(ctx, 'workersDevOff', name, 'POST', sub, { enabled: false, previews_enabled: false });
+  const back = await must(ctx, 'workersDevOff readback', name, 'GET', sub);
+  if (!back.result || back.result.enabled !== false || back.result.previews_enabled !== false) throw new Error(`workersDevOff(${name}): workers.dev or preview URLs did not read back off`);
+}
+// A marked Worker on every run (a resume included): read it, and turn it off when either is on (ernst #2020 MUST 2).
+async function ensureOff(ctx, name) {
+  const r = await must(ctx, 'workersDevRead', name, 'GET', `/accounts/${ctx.acct}/workers/scripts/${name}/subdomain`);
+  if (r.result && r.result.enabled === false && r.result.previews_enabled === false) return false;
+  await forceOff(ctx, name);
+  return true;
+}
+
 async function uploadWorker(ctx, { name, source, bindings, flags }) {
   const metadata = { main_module: 'worker.js', compatibility_date: COMPAT, compatibility_flags: flags, bindings, tags: [TAG] };
   const form = new FormData();
@@ -287,17 +332,18 @@ async function uploadWorker(ctx, { name, source, bindings, flags }) {
   await must(ctx, 'uploadWorker', name, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${name}`, form);
   // The mark must read back; if the upload metadata did not keep it, set it, then read again.
   const tagsPath = `/accounts/${ctx.acct}/workers/scripts/${name}/tags`;
-  let t = await call(ctx, 'GET', tagsPath);
-  if (!(t.ok && Array.isArray(t.result) && t.result.includes(TAG))) {
-    await must(ctx, 'tagWorker', name, 'PUT', tagsPath, [TAG]);
-    t = await must(ctx, 'tagWorker readback', name, 'GET', tagsPath);
-    if (!(Array.isArray(t.result) && t.result.includes(TAG))) throw new Error(`tagWorker(${name}): the mark did not read back`);
+  try {
+    let t = await call(ctx, 'GET', tagsPath);
+    if (!(t.ok && Array.isArray(t.result) && t.result.includes(TAG))) {
+      await must(ctx, 'tagWorker', name, 'PUT', tagsPath, [TAG]);
+      t = await must(ctx, 'tagWorker readback', name, 'GET', tagsPath);
+      if (!(Array.isArray(t.result) && t.result.includes(TAG))) throw new Error(`tagWorker(${name}): the mark did not read back`);
+    }
+  } catch (e) {
+    e.message = `${e.message}; the Worker ${name} is uploaded WITHOUT the setup mark, so setup and teardown both refuse it: delete ${name} by hand, then run setup again`;
+    throw e;
   }
-  // TM-NP1209-14: no workers.dev address and no preview URL (a second public door that skips the zone WAF).
-  const sub = `/accounts/${ctx.acct}/workers/scripts/${name}/subdomain`;
-  await must(ctx, 'workersDevOff', name, 'POST', sub, { enabled: false, previews_enabled: false });
-  const back = await must(ctx, 'workersDevOff readback', name, 'GET', sub);
-  if (!back.result || back.result.enabled !== false || back.result.previews_enabled !== false) throw new Error(`workersDevOff(${name}): workers.dev or preview URLs did not read back off`);
+  await forceOff(ctx, name);
 }
 
 function dispatcherBindings(kvId) {
@@ -312,8 +358,18 @@ async function putRuleset(ctx, z, spec) {
   const path = `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`;
   await must(ctx, 'putRuleset', spec.phase, 'PUT', path, { name: spec.name, description: rulesetDescription(spec), rules: spec.rules });
   const back = await must(ctx, 'putRuleset readback', spec.phase, 'GET', path);
-  const refs = ((back.result && back.result.rules) || []).map((x) => x.ref);
-  if (!spec.rules.every((x) => refs.includes(x.ref))) throw new Error(`putRuleset(${spec.phase}): the rules did not read back`);
+  if (!rulesComplete(spec, (back.result && back.result.rules) || [])) throw new Error(`putRuleset(${spec.phase}): the rules did not read back equal to the floor table`);
+}
+
+// Read the routes, proxied records and custom hostnames again right before the route (ernst #2020 item 5).
+async function recheckInUse(ctx, z, fallback, zoneName) {
+  const [routes, dnsProxied, ch] = await Promise.all([
+    call(ctx, 'GET', `/zones/${z}/workers/routes`),
+    call(ctx, 'GET', `/zones/${z}/dns_records?proxied=true&per_page=100`),
+    call(ctx, 'GET', `/zones/${z}/custom_hostnames?per_page=1`),
+  ]);
+  const used = inUse({ routes, dnsProxied, ch }, fallback);
+  if (used.length) throw new Refusal(`the zone ${zoneName} came into use while setup ran, so the route is NOT made: ${used.join('; ')}`);
 }
 
 export async function setup({ ctx, z, zoneName, fallback }, io) {
@@ -328,9 +384,11 @@ export async function setup({ ctx, z, zoneName, fallback }, io) {
     const sites = Array.isArray(b) ? b.find((x) => x.type === 'kv_namespace' && x.name === 'SITES') : null;
     if (!sites || sites.namespace_id !== p.kv.id) p.dispatcher = state('foreign', `${DISPATCHER} is marked but its SITES binding does not name the site map ${p.kv.id}`);
   }
+  const allOurs = ['outbound', 'dispatcher', 'ns', 'kv', 'record', 'fo', 'route'].every((k) => p[k].state === 'ours') && isDone(p.custom) && isDone(p.rate);
   const problems = [];
   for (const v of Object.values(p)) if (v && v.state === 'foreign') problems.push(v.note);
-  if (p.zoneInUse.length) problems.push(`the zone ${zoneName} is in use, and the ${ROUTE_PATTERN} route would send every proxied host on it to the dispatcher (a 404 for any host it does not know): ${p.zoneInUse.join('; ')}. Use a zone made for this.`);
+  // A finished deployment with sites is in use by design: that is "already complete", not a refusal (ernst #2020 item 7).
+  if (!allOurs && p.zoneInUse.length) problems.push(`the zone ${zoneName} is in use, and the ${ROUTE_PATTERN} route would send every proxied host on it to the dispatcher (a 404 for any host it does not know): ${p.zoneInUse.join('; ')}. Use a zone made for this.`);
   if (problems.length) refuse(`${problems.map((x) => `- ${x}`).join('\n')}\nSetup never adopts or overwrites a piece it did not mark. Run teardown to remove what setup itself made.`);
 
   out(`account ${ctx.acct} (${zc.accountName}), zone ${zoneName} (${z}), fallback ${fallback}`);
@@ -339,11 +397,18 @@ export async function setup({ ctx, z, zoneName, fallback }, io) {
   if (p.ns.state !== 'ours') todo.push('namespace');
   if (p.kv.state !== 'ours') todo.push('kv');
   if (p.dispatcher.state !== 'ours') todo.push('dispatcher');
-  if (p.custom.state !== 'ours') todo.push('custom');
-  if (p.rate.state !== 'ours') todo.push('rate');
+  if (!isDone(p.custom)) todo.push('custom'); // a marked ruleset counts only when its rules equal the floor table (ernst #2020 MUST 1)
+  if (!isDone(p.rate)) todo.push('rate');
   if (p.record.state !== 'ours') todo.push('record');
   if (p.fo.state !== 'ours') todo.push('fo');
   if (p.route.state !== 'ours') todo.push('route');
+  const PARTIAL = 'setup stopped part way. Run setup again to continue over the pieces it made, or run teardown to remove them';
+  try {
+    // Every marked Worker, on every run: workers.dev and preview URLs off (ernst #2020 MUST 2).
+    for (const [name, k] of [[OUTBOUND, 'outbound'], [DISPATCHER, 'dispatcher']]) {
+      if (p[k].state === 'ours' && await ensureOff(ctx, name)) out(`${name}: workers.dev or preview URLs were on; turned off and read back`);
+    }
+  } catch (e) { e.message = `${e.message}; ${PARTIAL}`; throw e; }
   if (!todo.length) { out('setup is already complete: every piece exists and carries the setup mark. Nothing was written.'); return 0; }
   if (p.resumed) out(`resuming: continuing over the marked pieces; still to make: ${todo.join(', ')}`);
 
@@ -380,13 +445,14 @@ export async function setup({ ctx, z, zoneName, fallback }, io) {
       if (!b.result || b.result.origin !== fallback) throw new Error('setFallbackOrigin: the origin did not read back');
     }
     if (todo.includes('route')) {
+      await recheckInUse(ctx, z, fallback, zoneName);
       out(`route ${ROUTE_PATTERN} -> ${DISPATCHER} (last)`);
       await must(ctx, 'createRoute', ROUTE_PATTERN, 'POST', `/zones/${z}/workers/routes`, { pattern: ROUTE_PATTERN, script: DISPATCHER });
       const b = await must(ctx, 'createRoute readback', ROUTE_PATTERN, 'GET', `/zones/${z}/workers/routes`);
       if (!(Array.isArray(b.result) && b.result.some((x) => x.pattern === ROUTE_PATTERN && x.script === DISPATCHER))) throw new Error('createRoute: the route did not read back');
     }
   } catch (e) {
-    e.message = `${e.message}; setup stopped part way. Run setup again to continue over the pieces it made, or run teardown to remove them`;
+    e.message = `${e.message}; ${PARTIAL}`;
     throw e;
   }
   out(`setup done. WFP_KV_ID=${kvId}`);
@@ -396,9 +462,9 @@ export async function setup({ ctx, z, zoneName, fallback }, io) {
 
 // ---------------------------------------------------------------- teardown
 
-async function noSites(ctx, p, kvId) {
+async function noSites(ctx, nsPresent, kvId) {
   const found = [];
-  if (p.ns.state !== 'absent') {
+  if (nsPresent) {
     const r = await call(ctx, 'GET', `/accounts/${ctx.acct}/workers/dispatch/namespaces/${NAMESPACE}/scripts`);
     if (!r.ok || !Array.isArray(r.result)) refuse(`the script list of the dispatch namespace ${NAMESPACE} could not be read (${why(r)}); a failed read is a refusal`);
     found.push(...r.result.map((s) => `script ${s.id || s.script_name || s.name || '(unnamed)'}`));
@@ -423,15 +489,25 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
   const p = classify(reads, { mode: 'teardown', fallback });
   const problems = [];
   for (const k of ['outbound', 'dispatcher', 'ns', 'kv', 'record', 'fo', 'route']) if (p[k].state === 'foreign') problems.push(p[k].note);
-  // dispatcher marked: its binding must name the map we would delete
-  let kvId = p.kv.id;
-  if (p.dispatcher.state === 'ours' && p.kv.state !== 'absent') {
+  // The namespace and the site map carry no mark of their own. They are deleted only when a MARKED wp-dispatch binds them
+  // (ernst #2020 item 4); without one they are left alone and named.
+  const kvId = p.kv.id;
+  let nsOk = false; let kvOk = false;
+  if (p.dispatcher.state === 'ours') {
     const b = await activeVersionBindings(ctx, DISPATCHER, 'teardown').catch(() => null);
-    const sites = Array.isArray(b) ? b.find((x) => x.type === 'kv_namespace' && x.name === 'SITES') : null;
-    if (!sites || sites.namespace_id !== kvId) problems.push(`${DISPATCHER} is marked but its SITES binding does not name the site map ${kvId}; the site map is not deleted by id guess`);
+    if (!Array.isArray(b)) problems.push(`${DISPATCHER} is marked but its bindings could not be read`);
+    else {
+      const sites = b.find((x) => x.type === 'kv_namespace' && x.name === 'SITES');
+      const nsb = b.find((x) => x.type === 'dispatch_namespace' && x.name === 'DISPATCHER' && x.namespace === NAMESPACE);
+      if (p.kv.state === 'ours') {
+        if (sites && sites.namespace_id === kvId) kvOk = true;
+        else problems.push(`${DISPATCHER} is marked but its SITES binding does not name the site map ${kvId}; the site map is not deleted by guess`);
+      }
+      nsOk = p.ns.state === 'ours' && !!nsb;
+    }
   }
   if (problems.length) refuse(`${problems.map((x) => `- ${x}`).join('\n')}\nTeardown deletes only pieces that carry the setup mark, by exact name or id.`);
-  await noSites(ctx, p, p.kv.state === 'absent' ? null : kvId);
+  await noSites(ctx, nsOk, kvOk ? kvId : null);
 
   const steps = [];
   if (p.route.state === 'ours') steps.push(['route', `route ${ROUTE_PATTERN} -> ${DISPATCHER} on zone ${zoneName}`]);
@@ -441,17 +517,19 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
     if (p[k].marked) steps.push([k, `${spec.phase} rules ${spec.rules.map((x) => x.ref).join(', ')}`]);
   }
   if (p.dispatcher.state === 'ours') steps.push(['dispatcher', `Worker ${DISPATCHER}`]);
-  if (p.kv.state === 'ours') steps.push(['kv', `KV namespace ${KV_TITLE} (${kvId})`]);
-  if (p.ns.state === 'ours') steps.push(['ns', `dispatch namespace ${NAMESPACE}`]);
+  if (kvOk) steps.push(['kv', `KV namespace ${KV_TITLE} (${kvId})`]);
+  if (nsOk) steps.push(['ns', `dispatch namespace ${NAMESPACE}`]);
   if (p.outbound.state === 'ours') steps.push(['outbound', `Worker ${OUTBOUND}`]);
   out(`account ${ctx.acct} (${zc.accountName}), zone ${zoneName} (${z})`);
   for (const [k, spec] of [['custom', FLOOR_RULESETS[0]], ['rate', FLOOR_RULESETS[1]]]) if (p[k].state === 'foreign' && !p[k].marked) out(`left alone: ${spec.phase} holds rules that are not setup's (no setup mark)`);
+  if (p.kv.state === 'ours' && !kvOk) out(`left alone: KV namespace ${KV_TITLE}: no marked ${DISPATCHER} names it. If it is empty, run setup again to finish and then teardown, or delete it by hand.`);
+  if (p.ns.state === 'ours' && !nsOk) out(`left alone: dispatch namespace ${NAMESPACE}: no marked ${DISPATCHER} binds it. If it is empty, run setup again to finish and then teardown, or delete it by hand.`);
   if (!steps.length) { out('nothing carrying the setup mark was found: nothing to tear down.'); return 0; }
   out(yes ? 'teardown will delete, in this order:' : 'DRY RUN. teardown would delete, in this order:');
   for (const [, t] of steps) out(`  - ${t}`);
   if (!yes) { out('Nothing was changed. Run again with --yes to delete these.'); return 0; }
 
-  const rm = async (op, subject, path) => { const r = await call(ctx, 'DELETE', path); if (!r.ok && !isAbsent(r)) throw opError(op, subject, r); return r; };
+  const rm = async (op, subject, path) => { const r = await call(ctx, 'DELETE', path); if (!r.ok && r.status !== 404) throw opError(op, subject, r); return r; }; // the read back judges
   const has = (k) => steps.some((s) => s[0] === k);
   try {
     if (has('route')) {
@@ -461,12 +539,12 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
     if (has('fo')) {
       for (let i = 1; ; i++) {
         const r = await call(ctx, 'DELETE', `/zones/${z}/custom_hostnames/fallback_origin`);
-        if (r.ok || isAbsent(r)) break;
+        if (r.ok || isAbsent(r, ABSENT.fo)) break;
         const refused1039 = (r.errors || []).some((e) => e.code === 1039);
         if (!refused1039 || i >= 5) throw opError('deleteFallbackOrigin', fallback, r);
         await sleep(2000 * i);
       }
-      await gone(ctx, 'the fallback origin', 'GET', `/zones/${z}/custom_hostnames/fallback_origin`, (r) => isAbsent(r) || (r.ok && (!r.result || !r.result.origin)));
+      await gone(ctx, 'the fallback origin', 'GET', `/zones/${z}/custom_hostnames/fallback_origin`, (r) => isAbsent(r, ABSENT.fo) || (r.ok && (!r.result || !r.result.origin)));
     }
     if (has('record')) {
       await rm('deleteRecord', fallback, `/zones/${z}/dns_records/${p.record.data.id}`);
@@ -479,34 +557,37 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
         if (!OUR_REFS.has(rule.ref)) continue;
         await rm('deleteRule', rule.ref, `/zones/${z}/rulesets/${rs.id}/rules/${rule.id}`);
       }
-      const path = `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`;
-      const after = await call(ctx, 'GET', path);
+      const after = await call(ctx, 'GET', `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`);
+      if (isAbsent(after, ABSENT.ruleset)) continue;
       const left = after.ok && after.result && Array.isArray(after.result.rules) ? after.result.rules : null;
-      if (isAbsent(after)) continue;
       if (!left || left.some((x) => OUR_REFS.has(x.ref))) throw new Error(`teardown: the ${spec.phase} rules were deleted but do not read back gone`);
       if (left.length === 0) { // our empty container, marked by its description: remove it
         await rm('deleteRuleset', spec.phase, `/zones/${z}/rulesets/${rs.id}`);
+      } else {
+        out(`left: ${spec.phase} still holds ${left.length} rule(s) of yours, so it keeps the setup mark in its description. Setup will refuse this zone until you clear that description or delete the ruleset by hand.`);
       }
     }
     const a = `/accounts/${ctx.acct}`;
+    const scriptGone = (name) => (r) => r.ok && Array.isArray(r.result) && !r.result.some((s) => s && s.id === name);
     if (has('dispatcher')) {
       await rm('deleteWorker', DISPATCHER, `${a}/workers/scripts/${DISPATCHER}`);
-      await gone(ctx, DISPATCHER, 'GET', `${a}/workers/scripts/${DISPATCHER}/tags`, isAbsent);
+      await gone(ctx, DISPATCHER, 'GET', `${a}/workers/scripts`, scriptGone(DISPATCHER));
     }
     if (has('kv')) {
-      await noSites(ctx, p, kvId); // read again right before the delete
+      await noSites(ctx, nsOk, kvId); // read again right before the delete
       await rm('deleteKV', KV_TITLE, `${a}/storage/kv/namespaces/${kvId}`);
-      await gone(ctx, 'the site map', 'GET', `${a}/storage/kv/namespaces?per_page=100`, (r) => r.ok && Array.isArray(r.result) && !r.result.some((n) => n.id === kvId));
+      const back = await listKv(ctx); // every page, not the first
+      if (!(back.ok && Array.isArray(back.result) && !back.result.some((n) => n.id === kvId))) throw new Error('teardown: the site map was deleted but does not read back gone');
     }
     if (has('ns')) {
-      await noSites(ctx, p, null);
+      await noSites(ctx, true, null);
       await rm('deleteNamespace', NAMESPACE, `${a}/workers/dispatch/namespaces/${NAMESPACE}`);
       // A gone namespace means gone scripts (#1983): the namespace read is the check.
-      await gone(ctx, `the namespace ${NAMESPACE}`, 'GET', `${a}/workers/dispatch/namespaces/${NAMESPACE}`, isAbsent);
+      await gone(ctx, `the namespace ${NAMESPACE}`, 'GET', `${a}/workers/dispatch/namespaces/${NAMESPACE}`, (r) => isAbsent(r, ABSENT.ns));
     }
     if (has('outbound')) {
       await rm('deleteWorker', OUTBOUND, `${a}/workers/scripts/${OUTBOUND}`);
-      await gone(ctx, OUTBOUND, 'GET', `${a}/workers/scripts/${OUTBOUND}/tags`, isAbsent);
+      await gone(ctx, OUTBOUND, 'GET', `${a}/workers/scripts`, scriptGone(OUTBOUND));
     }
   } catch (e) {
     e.message = `${e.message}; teardown stopped part way. Run it again: it works on a partial set`;

@@ -210,14 +210,14 @@ The two Workers get no workers.dev address and no preview URL (set off and read 
 - the token lacks a permission the reads need: ALL gaps are listed in one message.
 
 **The mark.** Setup tags the two Workers (`pagefeather-setup`), puts the same words in the fallback record's comment and begins the
-description of each ruleset with them. A run that stops part way leaves marked pieces: run `setup` again and it continues over
+description of each ruleset with them. A ruleset counts as done only when its rules equal the floor table (expression, action, enabled, rate limit); otherwise setup makes it again (it never holds a rule of yours). Every run reads `/subdomain` of each marked Worker and turns workers.dev and previews off when either is on. A Worker or ruleset is "absent" only when the account Worker list or the zone ruleset list does not hold it, and a 404 counts only on the code that piece answers; any other 404 is a refusal. Right before the route, the routes, proxied records and custom hostnames are read again. A run that stops part way leaves marked pieces: run `setup` again and it continues over
 them, or run `teardown`, which works on a partial set.
 
 **Teardown** is a dry run unless `--yes`. It refuses (exit 2) while the namespace script list OR the site map lists any site (both
 reads must be empty, and each is read again just before its delete), and it refuses a piece without the mark, naming it. It deletes
 by exact name or id, in reverse order (route, fallback origin, record, rules one by one by `ref`, `wp-dispatch`, site map,
-namespace, `wp-wfp-outbound`), and reads each back gone. A site map is deleted only by the id the dispatcher's own binding names.
-A rule of yours in a ruleset setup made stays.
+namespace, `wp-wfp-outbound`), and reads each back gone (the map read covers every page). A site map is deleted only by the id the dispatcher's own binding names.
+A rule of yours in a ruleset setup made stays; that ruleset keeps the setup mark in its description, so setup refuses the zone and teardown names it until you clear the description or delete the ruleset by hand.
 
 **Not in Terraform state. Never mix this with `deploy/wfp/up.sh` on one account.** Setup refuses a deployment that up.sh made (its
 pieces have no mark) and teardown will not delete it. The other way is not guarded: up.sh may adopt or fight pieces made here.
@@ -238,7 +238,7 @@ SaaS zone", account permissions on the one account:
 A read cannot prove a write permission, so a token that passes the reads can still fail at a write. A site token (`site add`) needs
 no WAF and no route permission.
 
-**Limits.** The WAF is the floor only: no Cloudflare Managed Ruleset and no xmlrpc flood limit on Pro and up (`up.sh` installs
+**Limits.** The namespace and the site map cannot carry a mark. Teardown deletes them only when a marked `wp-dispatch` binds them (and both are empty); with only a marked `wp-wfp-outbound` it leaves them and says so. A Worker that was uploaded but could not be marked is refused by setup and teardown both: setup names it, and you delete it by hand. A finished deployment that has sites in the zone is reported as "already complete"; the zone-in-use refusal applies to a setup that is not complete. A failed ruleset whose rules read back unequal is never counted as done, so a changed expression makes every rerun PUT again. The WAF is the floor only: no Cloudflare Managed Ruleset and no xmlrpc flood limit on Pro and up (`up.sh` installs
 them). `block_xmlrpc` turns off a site that set `XMLRPC=on`. Rate limits count per IP and per colo. The outbound Worker passes every
 request on (no allowlist), as on `up.sh`. The Worker tags, the per-Worker subdomain and the fallback origin endpoints are written
 from the Cloudflare docs; the live proof is the sprint's exit run.

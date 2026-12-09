@@ -10,7 +10,7 @@ export const TOKEN = 'a-fake-test-token';
 
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });
 const okJ = (result, extra = {}) => res(200, { success: true, errors: [], messages: [], result, ...extra });
-const nf = (code = 10007, message = 'not found') => res(404, { success: false, errors: [{ code, message }], result: null });
+const nf = (code = 7003, message = 'not found') => res(404, { success: false, errors: [{ code, message }], result: null });
 
 export function makeAccount(init = {}) {
   const st = {
@@ -66,13 +66,14 @@ export function makeAccount(init = {}) {
       if (method === 'POST') { const r = { id: id('d'), ...JSON.parse(init2.body) }; st.dns.push(r); return okJ(r); }
     }
     if ((m = path.match(/^\/zones\/[^/]+\/dns_records\/(\w+)$/)) && method === 'DELETE') { st.dns = st.dns.filter((r) => r.id !== m[1]); return okJ({ id: m[1] }); }
+    if (path === `/zones/${ZONE}/rulesets` && method === 'GET') return okJ(Object.entries(st.rulesets).map(([ph, r]) => ({ id: r.id, phase: ph, kind: 'zone', name: r.name })));
     if ((m = path.match(/^\/zones\/[^/]+\/rulesets\/phases\/(\w+)\/entrypoint$/))) {
       const ph = m[1];
       if (method === 'GET') return st.rulesets[ph] ? okJ(st.rulesets[ph]) : nf(10003, 'no ruleset');
       if (method === 'PUT') {
         const b = JSON.parse(init2.body);
         if (st.rulesets[ph] && st.rulesets[ph].rules.length && !st.rulesets[ph].marked && st.putOverRulesRefused) return res(409, { success: false, errors: [{ code: 1, message: 'conflict' }] });
-        st.rulesets[ph] = { id: `rs${ph}`.padEnd(32, '0').slice(0, 32), name: b.name, description: b.description, phase: ph, kind: 'zone', rules: b.rules.map((r) => ({ id: id('u'), ...r })) };
+        st.rulesets[ph] = { id: `rs${ph}`.padEnd(32, '0').slice(0, 32), name: b.name, description: b.description, phase: ph, kind: 'zone', rules: st.putDropsRules ? [] : b.rules.map((r) => ({ id: id('u'), ...r })) };
         return okJ(st.rulesets[ph]);
       }
     }
@@ -94,12 +95,13 @@ export function makeAccount(init = {}) {
     if (path === `/accounts/${ACCT}/workers/dispatch/namespaces/wp-wfp/scripts` && method === 'GET') return st.ns ? okJ(st.nsScripts.map((s) => ({ id: s }))) : nf(100119, 'namespace not found');
     // KV
     if (path === `/accounts/${ACCT}/storage/kv/namespaces`) {
-      if (method === 'GET') return okJ(st.kv.map(({ id: i, title }) => ({ id: i, title })));
+      if (method === 'GET') { const per = Number(q.get('per_page') || 20); const pg = Number(q.get('page') || 1); return okJ(st.kv.slice((pg - 1) * per, pg * per).map(({ id: i, title }) => ({ id: i, title }))); }
       if (method === 'POST') { const k = { id: id('e'), title: JSON.parse(init2.body).title }; st.kv.push(k); st.kvKeys[k.id] = []; return okJ(k); }
     }
     if ((m = path.match(/^\/accounts\/[^/]+\/storage\/kv\/namespaces\/(\w+)\/keys$/)) && method === 'GET') return st.kvKeys[m[1]] ? okJ(st.kvKeys[m[1]].map((name) => ({ name }))) : nf();
     if ((m = path.match(/^\/accounts\/[^/]+\/storage\/kv\/namespaces\/(\w+)$/)) && method === 'DELETE') { st.kv = st.kv.filter((k) => k.id !== m[1]); return okJ({}); }
     // Workers
+    if (path === `/accounts/${ACCT}/workers/scripts` && method === 'GET') return okJ(Object.keys(st.scripts).map((id2) => ({ id: id2 })));
     if ((m = path.match(/^\/accounts\/[^/]+\/workers\/scripts\/([\w-]+)$/))) {
       const n = m[1];
       if (method === 'PUT') {

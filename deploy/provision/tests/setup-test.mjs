@@ -69,11 +69,11 @@ async function refused(label, st, argv, re, e = env()) {
   ok('the zone fallback origin is the fallback hostname', st.fo === FALLBACK);
   // WAF: the Free table of waf.tf
   const waf = read('../../wfp/terraform/shared/waf.tf');
-  const tfRules = [...waf.matchAll(/ref\s+= "(\w+)"[\s\S]*?expression\s+= "((?:[^"\\]|\\.)*)"/g)].map((m) => [m[1], m[2].replace(/\\"/g, '"')]);
+  const tfRules = [...waf.matchAll(/ref\s+= "(\w+)"\s+action\s+= "(\w+)"\s+enabled\s+= (\w+)[\s\S]*?expression\s+= "((?:[^"\\]|\\.)*)"/g)].map((m) => [m[1], m[4].replace(/\\"/g, '"'), m[2], m[3] === 'true']);
   const want = ['block_wp_probe_paths', 'challenge_author_enumeration', 'block_xmlrpc', 'block_wp_login_burst'];
   const got = [...st.rulesets.http_request_firewall_custom.rules, ...st.rulesets.http_ratelimit.rules];
   ok('the four floor rules are made', JSON.stringify(got.map((x) => x.ref)) === JSON.stringify(want), JSON.stringify(got.map((x) => x.ref)));
-  ok('each floor rule has the expression waf.tf has', want.every((ref) => { const t = tfRules.find((x) => x[0] === ref); const g = got.find((x) => x.ref === ref); return t && g && t[1] === g.expression; }));
+  ok('each floor rule has the expression waf.tf has', want.every((ref) => { const t = tfRules.find((x) => x[0] === ref); const g = got.find((x) => x.ref === ref); return t && g && t[1] === g.expression && t[2] === g.action && t[3] === g.enabled; }));
   const rl = st.rulesets.http_ratelimit.rules[0];
   ok('the rate limit is 5 per 10s, blocked 10s, per ip and colo', rl.ratelimit.period === 10 && rl.ratelimit.mitigation_timeout === 10 && rl.ratelimit.requests_per_period === 5 && JSON.stringify(rl.ratelimit.characteristics) === '["ip.src","cf.colo.id"]');
   ok('both rulesets carry the setup mark in the description', Object.values(st.rulesets).every((x) => /^pagefeather-setup/.test(x.description)));
@@ -110,9 +110,17 @@ async function refused(label, st, argv, re, e = env()) {
   const shaped = makeAccount(); const f = shaped.fetchImpl;
   shaped.fetchImpl = async (u, i) => (String(u).includes('/workers/routes') && (i.method || 'GET') === 'GET' ? { ok: true, status: 200, text: async () => JSON.stringify({ success: true, errors: [], result: 'none' }) } : f(u, i));
   await refused('a route list that is not a list', shaped, SETUP, /could not be read as a list/);
-  const unstructured = makeAccount(); const f2 = unstructured.fetchImpl;
+  const unstructured = makeAccount({ scripts: { 'wp-wfp-outbound': { tags: [], meta: {}, sub: {} } } }); const f2 = unstructured.fetchImpl;
   unstructured.fetchImpl = async (u, i) => (String(u).includes('/tags') ? { ok: false, status: 404, text: async () => '<html>Not Found</html>' } : f2(u, i));
-  await refused('a bare 404 with no Cloudflare error body is not "absent"', unstructured, SETUP, /could not be read/);
+  await refused('an existing Worker whose tags read is a bare 404 is refused, not overwritten', unstructured, SETUP, /exists and its tags could not be read/);
+  // MUST 3: a 404 with codes that are not the piece's own (7003, 7000) never reads as absent, and existence comes from the Worker list
+  const wrong = makeAccount({ scripts: { 'wp-wfp-outbound': { tags: [], meta: {}, sub: {}, source: 'USER' } } }); const f3 = wrong.fetchImpl;
+  wrong.fetchImpl = async (u, i) => (String(u).includes('/tags') ? { ok: false, status: 404, text: async () => JSON.stringify({ success: false, errors: [{ code: 7003, message: 'no route' }, { code: 7000, message: 'no route' }] }) } : f3(u, i));
+  await refused('a Worker that the list holds, whose tags path answers 404 with 7003 and 7000, is refused (never overwritten)', wrong, SETUP, /exists and its tags could not be read/);
+  ok('that Worker keeps the user source', wrong.scripts['wp-wfp-outbound'].source === 'USER');
+  const wrongNs = makeAccount(); const f4 = wrongNs.fetchImpl;
+  wrongNs.fetchImpl = async (u, i) => (String(u).endsWith('/dispatch/namespaces/wp-wfp') && (i.method || 'GET') === 'GET' ? { ok: false, status: 404, text: async () => JSON.stringify({ success: false, errors: [{ code: 7003, message: 'no route' }] }) } : f4(u, i));
+  await refused('a namespace read that answers 404 with 7003 is not "no namespace"', wrongNs, SETUP, /dispatch namespace wp-wfp could not be read/);
   await refused('a zone id that is not 32 hex', makeAccount(), SETUP, /WFP_SAAS_ZONE_ID/, env({ WFP_SAAS_ZONE_ID: 'nope' }));
   await refused('a token that sees two accounts and no account named', makeAccount({ accounts: [{ id: ACCT, name: 'a' }, { id: 'c'.repeat(32), name: 'c' }] }), SETUP, /2 accounts/, env({ CLOUDFLARE_ACCOUNT_ID: '' }));
   await refused('an unknown flag', makeAccount(), [...SETUP, '--accept-routes'], /not understood/);
@@ -260,7 +268,7 @@ async function refused(label, st, argv, re, e = env()) {
   try { await run(mod, st, SETUP); } catch { /* expected */ }
   st.fail = [];
   const r = await run(mod, st, [...TEARDOWN, '--yes']);
-  ok('teardown works on a partial set', r.code === 0 && !st.scripts['wp-wfp-outbound'] && st.ns === null, r.err + r.out);
+  ok('teardown works on a partial set: the marked Worker goes, the unbound namespace is left and named', r.code === 0 && !st.scripts['wp-wfp-outbound'] && st.ns !== null && /left alone: dispatch namespace/.test(r.out), r.err + r.out);
 }
 {
   const st = await done(); st.foDelete1039 = 2; let sleeps = 0;
@@ -285,5 +293,112 @@ async function refused(label, st, argv, re, e = env()) {
   ok('every request goes to api.cloudflare.com/client/v4', urls.length > 20 && urls.every((u) => u.startsWith('https://api.cloudflare.com/client/v4/')));
 }
 void ZONE_NAME;
+
+// ---- 7. ernst #2020 review fixes
+const setupWithoutRoute = async () => { const st = await done(); st.routes = []; return st; };
+const routeAfter = (st, ph) => lastIdx(st.writes, `PUT /zones/${ZONE}/rulesets/phases/${ph}`) < lastIdx(st.writes, `POST /zones/${ZONE}/workers/routes`);
+{
+  // MUST 1: a marked ruleset counts as done only when its rules equal the floor table
+  const a = await setupWithoutRoute(); a.rulesets.http_ratelimit.rules = []; // what a stopped teardown leaves
+  const r = await run(mod, a, SETUP);
+  ok('a marked ruleset with ZERO rules is made again', r.code === 0 && a.rulesets.http_ratelimit.rules.length === 1, r.err);
+  ok('the rules exist BEFORE the route is made', a.routes.length === 1 && routeAfter(a, 'http_ratelimit'));
+  const b = await done(); b.rulesets.http_request_firewall_custom.rules = [];
+  const rb = await run(mod, b, SETUP);
+  ok('a complete setup whose custom rules were removed is not "already complete"', rb.code === 0 && b.rulesets.http_request_firewall_custom.rules.length === 3 && !/already complete/.test(rb.out), rb.out);
+  const c = await done(); c.rulesets.http_request_firewall_custom.rules.find((x) => x.ref === 'block_xmlrpc').enabled = false;
+  await run(mod, c, SETUP);
+  ok('a floor rule switched off is made again', c.rulesets.http_request_firewall_custom.rules.find((x) => x.ref === 'block_xmlrpc').enabled === true);
+  const d = await done(); d.rulesets.http_request_firewall_custom.rules.find((x) => x.ref === 'challenge_author_enumeration').action = 'log';
+  await run(mod, d, SETUP);
+  ok('a floor rule with another action is made again', d.rulesets.http_request_firewall_custom.rules.find((x) => x.ref === 'challenge_author_enumeration').action === 'managed_challenge');
+  const e1 = await done(); e1.rulesets.http_request_firewall_custom.rules.find((x) => x.ref === 'block_wp_probe_paths').expression = 'true';
+  await run(mod, e1, SETUP);
+  ok('a floor rule with another expression is made again', e1.rulesets.http_request_firewall_custom.rules.find((x) => x.ref === 'block_wp_probe_paths').expression !== 'true');
+  const f = await done(); f.rulesets.http_ratelimit.rules[0].ratelimit.period = 600;
+  await run(mod, f, SETUP);
+  ok('a rate limit with another period is made again', f.rulesets.http_ratelimit.rules[0].ratelimit.period === 10);
+  const g = await done(); g.rulesets.http_ratelimit.rules.push({ id: 'dup', ...g.rulesets.http_ratelimit.rules[0] });
+  await run(mod, g, SETUP);
+  ok('a duplicated floor rule is made right again', g.rulesets.http_ratelimit.rules.length === 1);
+  // item 9: an EMPTY unmarked entrypoint gets the floor rules
+  const h = makeAccount({ rulesets: { http_request_firewall_custom: { id: 'e1', description: '', rules: [] } } });
+  const rh = await run(mod, h, SETUP);
+  ok('an empty unmarked entrypoint is filled with the floor rules (never refused)', rh.code === 0 && h.rulesets.http_request_firewall_custom.rules.length === 3 && /^pagefeather-setup/.test(h.rulesets.http_request_firewall_custom.description), rh.err);
+}
+{
+  // MUST 2: a marked Worker is read on every run and turned off when on
+  const st = makeAccount({ fail: [`POST /accounts/${ACCT}/workers/scripts/wp-wfp-outbound/subdomain`], failOnce: true });
+  let threw = null; try { await run(mod, st, SETUP); } catch (e) { threw = e; }
+  ok('a subdomain POST that fails stops the first run', !!threw);
+  const r = await run(mod, st, SETUP);
+  ok('the rerun turns workers.dev and previews off on the marked Worker', r.code === 0 && st.scripts['wp-wfp-outbound'].sub.enabled === false && st.scripts['wp-wfp-outbound'].sub.previews_enabled === false, r.err + JSON.stringify(st.scripts['wp-wfp-outbound'].sub));
+  const c = await done(); c.scripts['wp-dispatch'].sub = { enabled: true, previews_enabled: false }; const w = c.writes.length;
+  const rc = await run(mod, c, SETUP);
+  ok('a COMPLETE setup with workers.dev on is turned off (one write)', rc.code === 0 && c.scripts['wp-dispatch'].sub.enabled === false && c.writes.length === w + 1, rc.err + (c.writes.length - w));
+  const q = await done(); const w2 = q.writes.length; await run(mod, q, SETUP);
+  ok('a complete setup with both off writes nothing', q.writes.length === w2);
+}
+{
+  // item 5: the zone is read again right before the route
+  const st = makeAccount(); const f = st.fetchImpl;
+  st.fetchImpl = async (u, i) => { const r = await f(u, i); if (i.method === 'PUT' && String(u).endsWith('/custom_hostnames/fallback_origin')) st.routes.push({ id: 'late', pattern: 'www.saas.example/*', script: 'site' }); return r; };
+  const r = await run(mod, st, SETUP);
+  ok('a route that appears while setup runs stops it before the route is made', r.code === 2 && /came into use/.test(r.err) && !st.writes.some((c) => c.startsWith(`POST /zones/${ZONE}/workers/routes`)), r.err);
+}
+{
+  // item 6: the "map is gone" read covers every page
+  const st = makeAccount({ kv: Array.from({ length: 120 }, (_, k) => ({ id: String(k).padStart(32, '9'), title: 'other-' + k })) });
+  await done(st);
+  const f = st.fetchImpl;
+  st.fetchImpl = async (u, i) => (i.method === 'DELETE' && /\/storage\/kv\/namespaces\/[0-9a-f]{32}$/.test(String(u)) ? { ok: true, status: 200, text: async () => JSON.stringify({ success: true, errors: [], result: {} }) } : f(u, i));
+  let threw = null; try { await run(mod, st, [...TEARDOWN, '--yes']); } catch (e) { threw = e; }
+  ok('a site map that is still on page 2 does not read back gone', !!threw && /site map was deleted but does not read back gone/.test(threw.message), threw && threw.message);
+}
+{
+  // item 7: a finished deployment that has sites is "already complete", not "in use"
+  const st = await done();
+  st.dns.push({ id: 'site1', type: 'AAAA', name: 'acme.saas.example', content: '100::', proxied: true });
+  st.hostnames.push({ id: 'h', hostname: 'shop.example.org' });
+  const r = await run(mod, st, SETUP);
+  ok('a complete deployment with a site: "already complete", exit 0', r.code === 0 && /already complete/.test(r.out), r.err + r.out);
+}
+{
+  // item 4: the namespace and the map are deleted only when a marked wp-dispatch names them
+  const st = makeAccount({ ns: { namespace_name: 'wp-wfp' }, kv: [{ id: 'e'.repeat(32), title: 'wp-wfp-sites' }], kvKeys: { ['e'.repeat(32)]: [] }, scripts: { 'wp-wfp-outbound': { tags: ['pagefeather-setup'], meta: {}, sub: {} } } });
+  const r = await run(mod, st, [...TEARDOWN, '--yes']);
+  ok('with only a marked outbound Worker, an empty namespace and map are NOT deleted', r.code === 0 && st.ns !== null && st.kv.length === 1 && !st.scripts['wp-wfp-outbound'], r.err + r.out);
+  ok('and they are named as left alone', /left alone: KV namespace wp-wfp-sites/.test(r.out) && /left alone: dispatch namespace wp-wfp/.test(r.out));
+}
+{
+  // item 8: a user rule in a marked ruleset: say so
+  const st = await done(); st.rulesets.http_ratelimit.rules.push({ id: 'ur', ref: 'user_rule', action: 'block', expression: 'true' });
+  const r = await run(mod, st, [...TEARDOWN, '--yes']);
+  ok('a ruleset that keeps a rule of the user is named, with what to do', r.code === 0 && /http_ratelimit still holds 1 rule\(s\) of yours/.test(r.out), r.out);
+}
+{
+  // item 10: a Worker uploaded but not markable is named
+  const st = makeAccount({ dropUploadTags: true, fail: [`PUT /accounts/${ACCT}/workers/scripts/wp-wfp-outbound/tags`] });
+  let threw = null; try { await run(mod, st, SETUP); } catch (e) { threw = e; }
+  ok('a Worker that could not be marked is named, with "delete it by hand"', !!threw && /delete wp-wfp-outbound by hand/.test(threw.message), threw && threw.message);
+}
+{
+  // the reads must agree: a Worker or a ruleset that one read shows and the list does not is never "absent"
+  const st = makeAccount({ scripts: { 'wp-wfp-outbound': { tags: [], meta: {}, sub: {}, source: 'USER' } } }); const f = st.fetchImpl;
+  st.fetchImpl = async (u, i) => (String(u).endsWith('/workers/scripts') ? { ok: true, status: 200, text: async () => JSON.stringify({ success: true, errors: [], result: [] }) } : f(u, i));
+  await refused('a Worker that the list omits but the tags read shows is refused', st, SETUP, /the two reads disagree/);
+  const st2 = makeAccount({ rulesets: { http_ratelimit: { id: 'rs2', description: '', rules: [{ id: 'x', ref: 'user_rule', action: 'block', expression: 'true' }] } } }); const f2 = st2.fetchImpl;
+  st2.fetchImpl = async (u, i) => (String(u).endsWith(`/zones/${ZONE}/rulesets`) ? { ok: true, status: 200, text: async () => JSON.stringify({ success: true, errors: [], result: [] }) } : f2(u, i));
+  await refused('a ruleset that the list omits but its entrypoint read shows is refused (never PUT over)', st2, SETUP, /the two reads disagree/);
+  const st3 = makeAccount({ putDropsRules: true });
+  let threw = null; try { await run(mod, st3, SETUP); } catch (e) { threw = e; }
+  ok('a ruleset PUT whose rules do not read back equal fails the run, before the route', !!threw && /did not read back equal/.test(threw.message) && st3.routes.length === 0, threw && threw.message);
+  const st4 = await done(); st4.scripts['wp-wfp-outbound'].sub = { enabled: false, previews_enabled: true };
+  await run(mod, st4, SETUP);
+  ok('preview URLs on (workers.dev off) on a marked Worker are turned off too', st4.scripts['wp-wfp-outbound'].sub.previews_enabled === false);
+  const st5 = await done(); st5.scripts['wp-dispatch'].bindingsOverride = [{ type: 'kv_namespace', name: 'SITES', namespace_id: st5.kv[0].id }];
+  const r5 = await run(mod, st5, [...TEARDOWN, '--yes']);
+  ok('a marked dispatcher that does not bind the namespace: the namespace is left alone, the map goes', r5.code === 0 && st5.ns !== null && st5.kv.length === 0 && /left alone: dispatch namespace/.test(r5.out), r5.err + r5.out);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);
