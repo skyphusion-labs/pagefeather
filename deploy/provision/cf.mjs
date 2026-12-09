@@ -105,7 +105,7 @@ export function cfApiPath(url) {
 // Worker has no process.env, and an opts value wins).
 const envNum = (name, scale) => {
   const v = typeof process !== 'undefined' && process.env ? process.env[name] : undefined;
-  return v !== undefined && /^[0-9]+$/.test(v) ? Number(v) * scale : undefined;
+  return v !== undefined && /^[0-9]{1,6}$/.test(v) ? Number(v) * scale : undefined;
 };
 const NULL_BODY = new Set([101, 204, 205, 304]);
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -118,7 +118,7 @@ export async function cfRetryFetch(url, init = {}, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
   const sleep = opts.sleep || defaultSleep;
   const log = opts.log || defaultLog;
-  const tries = opts.tries ?? envNum('CF_RETRY_TRIES', 1) ?? CF_RETRY.tries;
+  const tries = Math.min(Math.max(opts.tries ?? envNum('CF_RETRY_TRIES', 1) ?? CF_RETRY.tries, 1), 10);
   const baseMs = opts.baseMs ?? envNum('CF_RETRY_BASE_S', 1000) ?? CF_RETRY.baseMs;
   const afterMaxMs = opts.afterMaxMs ?? envNum('CF_RETRY_AFTER_MAX_S', 1000) ?? CF_RETRY.afterMaxMs;
   const method = String(init.method || 'GET').toUpperCase();

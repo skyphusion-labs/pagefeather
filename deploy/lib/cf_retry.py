@@ -33,11 +33,13 @@ _CODE_10002 = re.compile(rb'"code"\s*:\s*10002(?![0-9])')
 _ACCT = re.compile(r"/accounts/[^/]+")
 
 
-def _env_int(name, default):
-    try:
-        return int(os.environ.get(name, ""))
-    except ValueError:
+def _env_int(name, default, cap=None):
+    """Digits only, else the default; tries are capped (ernst rt1209 #4)."""
+    v = os.environ.get(name, "")
+    if not re.fullmatch(r"[0-9]{1,6}", v):
         return default
+    n = int(v)
+    return min(max(n, 1), cap) if cap else n
 
 
 def api_path(url):
@@ -92,7 +94,9 @@ def error_kind(e):
         e = e.reason
     if isinstance(e, (socket.timeout, TimeoutError)):
         return "timeout"
-    if isinstance(e, (ConnectionRefusedError, socket.gaierror, ssl.SSLError)):
+    # Only a refused connection, a name that did not resolve or a certificate that did not verify is "never sent".
+    # Any other TLS error can come while the answer is read, after Cloudflare acted (ernst rt1209 #5): a drop.
+    if isinstance(e, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError)):
         return "connect"
     if isinstance(e, (ConnectionError, http.client.HTTPException, OSError)):
         return "drop"
@@ -104,10 +108,13 @@ def urlopen(req, data=None, timeout=60, *, idempotent=False, opener=None, sleep=
         req = urllib.request.Request(req, data=data)
     elif data is not None:
         req.data = data
+    # A file or an iterator body is used up by the first try (ernst rt1209 #6): read it into bytes once.
+    if req.data is not None and not isinstance(req.data, (bytes, bytearray, memoryview, str)):
+        req.data = req.data.read() if hasattr(req.data, "read") else b"".join(bytes(c) for c in req.data)
     opener = opener or urllib.request.urlopen
     sleep = sleep or time.sleep
     log = log or (lambda m: print(m, file=sys.stderr, flush=True))
-    tries = _env_int("CF_RETRY_TRIES", TRIES)
+    tries = _env_int("CF_RETRY_TRIES", TRIES, cap=10)
     base = _env_int("CF_RETRY_BASE_S", BASE_S)
     ramax = _env_int("CF_RETRY_AFTER_MAX_S", RETRY_AFTER_MAX_S)
     method = req.get_method().upper()
@@ -160,7 +167,7 @@ def urlopen(req, data=None, timeout=60, *, idempotent=False, opener=None, sleep=
         wait = base * (1 << (t - 1))
         if status == 429 and headers is not None:
             ra = (headers.get("Retry-After") or "").strip()
-            if ra.isdigit():
+            if re.fullmatch(r"[0-9]{1,9}", ra):
                 wait = min(int(ra), ramax)
         log("cf api: %s %s answered %s on try %d of %d; retrying in %d s" % (method, path, why, t, tries, wait))
         sleep(wait)
