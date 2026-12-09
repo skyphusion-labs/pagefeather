@@ -10,7 +10,7 @@ Every claim about Cloudflare names the page and the date it was read. Each page 
 
 - The button can make the admin and its storage: one Worker, an R2 bucket, KV, a Durable Object. It cannot buy Workers for Platforms, cannot make an API token, and cannot turn on Zero Trust (the home of Access). Each of those is one guided step, in section 1.3.
 - The admin cannot get its API token without a paste. Cloudflare's own Workers for Platforms starter does the same: it asks for the token on the deploy page. We use a pre-filled token link, so the user clicks a link, clicks **Create Token**, and pastes the value once.
-- The biggest gap is not the button. **A plugin or theme installed from wp-admin does not persist on a Pagefeather site today** (`docs/plugins.md`, "Plugins must be in the build"). A WordPress developer will notice that in the first hour. Section 2.6 states it and parks the fix.
+- The biggest gap is not the button. **A plugin or theme installed from wp-admin does not persist on a Pagefeather site today** (`docs/engineering/plugins.md`, "Plugins must be in the build"). A WordPress developer will notice that in the first hour. Section 2.6 states it and parks the fix.
 - First cut for import: the standard WordPress importer (Tools > Import > WordPress, a WXR file), run inside the new site's own wp-admin. It is ordinary WordPress, and it brings content and media. It does not bring plugins, the theme, settings or passwords.
 
 ## 1. Part 1: set up once per account
@@ -186,7 +186,7 @@ The Success screen has one button, **Log In**, to `https://wp-<name>.<you>.worke
 
 These break "feels like WordPress". The button does not cause them, and this design does not fix them, but the lead should rule on each before a WordPress developer tries the path.
 
-1. **Plugins and themes do not persist when installed from wp-admin.** `docs/plugins.md`: "a plugin installed from wp-admin does not persist" (the file system is in memory; plugins must be in the build). Today a demo site hides this with `DISALLOW_FILE_MODS` (`spikes/b2-wordpress/site-lock.mjs`). The size and memory sides are in #293. For the first cut, I recommend the same lock on every one-click site, so **Plugins > Add New** is not offered rather than offered and then lost, plus a WordPress-style notice that names the plugins the site has. That is honest, but it is not "plugins as usual". A real fix (plugins kept in R2 and loaded per runtime, lever B of #293) is its own issue.
+1. **Plugins and themes do not persist when installed from wp-admin.** `docs/engineering/plugins.md`: "a plugin installed from wp-admin does not persist" (the file system is in memory; plugins must be in the build). Today a demo site hides this with `DISALLOW_FILE_MODS` (`spikes/b2-wordpress/site-lock.mjs`). The size and memory sides are in #293. For the first cut, I recommend the same lock on every one-click site, so **Plugins > Add New** is not offered rather than offered and then lost, plus a WordPress-style notice that names the plugins the site has. That is honest, but it is not "plugins as usual". A real fix (plugins kept in R2 and loaded per runtime, lever B of #293) is its own issue.
 2. **Email** (1.3 F).
 3. **Cold starts** (#394): a quiet site can take about 3.5 s for a page. A developer who clicks around a fresh site sees it.
 
@@ -197,15 +197,15 @@ These break "feels like WordPress". The button does not cause them, and this des
 | **A. WXR with the WordPress Importer** | Tools > Export on the old site, then Tools > Import > WordPress on the new one | Yes | Yes, fetched from the old site by URL, if it is still up | Authors only (mapped or made; no passwords) | No | No | No | The importer must be in the build (section 2.6, item 1). Media fetch goes out through `wp_remote_*`, which the HTTP bridge sends through `fetch()` (`docs/engineering/prior-art.md`). A large file may hit the CPU or request limits. **Unmeasured.** |
 | **B. Upload the database and `wp-content`** | Upload a `.sql` dump and a `wp-content` archive on the Import screen of the site manager | Yes | Yes | Yes, with passwords | Yes | Only if it is in the build | Only if in the build | The pipeline exists as a CLI (`deploy/import.sh`, `dump-to-sqlite.php`, `search-replace.py`, `dbmove`). It runs in PHP CLI and Python, not in a Worker. Porting it is real work. |
 | **C. Point at a URL, with a plugin on the old site** | Install a small export plugin on the old site; paste the new site's address and a one-time code | Yes | Yes | Yes | Yes | Same as B | Same as B | Needs a new plugin and a receiver. Prior art: WP Migrate, Migrate Guru class tools. Not built. |
-| **D. A full-site archive** (`.wpress`, Duplicator) | Install the migration plugin on both sides | Yes | Yes | Yes | Yes | The files restore into memory and are lost on restart | Same | All-in-One WP Migration activates on B Paid (`docs/plugins.md`), but a restore writes plugin and theme files that do not persist, and a large archive meets the upload size limit. **Unmeasured**, and likely misleading. |
+| **D. A full-site archive** (`.wpress`, Duplicator) | Install the migration plugin on both sides | Yes | Yes | Yes | Yes | The files restore into memory and are lost on restart | Same | All-in-One WP Migration activates on B Paid (`docs/engineering/plugins.md`), but a restore writes plugin and theme files that do not persist, and a large archive meets the upload size limit. **Unmeasured**, and likely misleading. |
 
 What Pagefeather cannot run, whichever way a site comes in (sources in the repo):
 
-- A plugin or theme that is not in the build (`docs/plugins.md`).
+- A plugin or theme that is not in the build (`docs/engineering/plugins.md`).
 - A plugin set over the 64 MiB Worker size, or over the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](../guide/limits.md#memory-limits-the-three-figures)). Elementor does not fit. Rank Math on a store goes over that write ceiling (#293, #279, `docs/guide/limits.md`).
 - A plugin that writes its own files at run time and expects them to stay (page-cache plugins that write to `wp-content/cache`, file-based logs). Same cause as item 1 of 2.6.
 - `curl_*`, PHP streams over HTTP and raw sockets: the bridge covers `wp_remote_*` only (`docs/engineering/prior-art.md`, HostlessWP section).
-- A plugin that needs MySQL itself on b-dosql (SQLite): for example one that calls `mysqli_*` on `$wpdb->dbh` (`docs/plugins.md`, the All-in-One WP Migration finding on approach A).
+- A plugin that needs MySQL itself on b-dosql (SQLite): for example one that calls `mysqli_*` on `$wpdb->dbh` (`docs/engineering/plugins.md`, the All-in-One WP Migration finding on approach A).
 - PHP extensions that the WebAssembly PHP does not have, ionCube-encoded plugins, and anything that runs a shell command. **Unmeasured** as a list; it follows from PHP running as WebAssembly in a Worker.
 
 **Recommendation for the first cut: option A.** It is ordinary WordPress (the user uses the WordPress importer inside their new wp-admin, the way they already move content), it needs no new server code beyond putting the importer in the build, and it keeps the site manager simple. Its gaps (theme, plugins, settings, passwords) are the same gaps that 2.6 item 1 already causes, so option B or C is worth building only after plugins persist.
