@@ -66,8 +66,7 @@ function loadInner(calls) {
 	const body = src.slice(a, b + 2);
 	const ctx = {
 		ENV: { MEDIA: bucket },
-		undoLog: null,
-		sqlDb: null,
+		dbState: { undoLog: null, sqlDb: null },
 		uploadIntentMark: async () => {},
 		r2RecordIfNew: async () => {},
 		releaseReservedKey: async () => {},
@@ -143,7 +142,7 @@ function loadDeleteFrame(deleted, undoLog, sqlDb) {
 	const a = src.indexOf('async function deleteFrameR2(req, keys) {');
 	const b = src.indexOf('\n}\n', a);
 	assert.ok(a > 0 && b > a, 'deleteFrameR2 found in index.js');
-	const ctx = { ENV: { MEDIA: { delete: async (k) => deleted.push(k) } }, releaseReservedKey: async () => {}, undoLog, sqlDb, isDeployOwned: guard.isDeployOwned };
+	const ctx = { ENV: { MEDIA: { delete: async (k) => deleted.push(k) } }, releaseReservedKey: async () => {}, dbState: { undoLog, sqlDb }, isDeployOwned: guard.isDeployOwned };
 	const names = Object.keys(ctx);
 	return new Function(...names, src.slice(a, b + 2) + '\nreturn deleteFrameR2;')(...names.map((n) => ctx[n]));
 }

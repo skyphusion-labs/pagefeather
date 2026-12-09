@@ -1,0 +1,350 @@
+// The database bridge of the engine (#1999, step of #1320; map: docs/engineering/engine-map.md, "Database bridge").
+// MOVED from runtime/index.js, bodies unchanged except where module state became a parameter:
+//   dbState  the state object, created once in index.js: { sqlDb, shapeTables, sqlStorage, undoLog, undoFailOn }. The old module lets are
+//            its fields, read and written as dbState.field at the point of use (sqlDb and sqlStorage are rebound per PHP run).
+//   fault    the fault-injection state, created once in index.js: the eleven seams armed in PhpRuntime.fetch (which stays) and read here.
+//            Every read is fault.field, live, at the point the old code read the let; never a copy taken before an await.
+//   dbHandler  a VALUE, named as the old binding: index.js keeps `let dbHandler` (only setDbHandler rebinds it, once, at import; sqlImport,
+//            pageVersions and the page cache read it there). d1ping, d1pingRun and dbConnStats read it as a parameter.
+//   getEnv   an accessor, () => ENV in index.js: ENV is rebound per request, so a read after an await goes through it (rule R2).
+//   undo     a function parameter of txnOp, txnRecover, txnEndStrict and txnEnd: index.js's own undo(env = ENV), which calls undoFor here.
+//   deleteFrameR2, withPhp, noteFailure   callbacks: they stay in index.js (R2 and run control are later steps).
+//   stats    the isolate counters object (mutated, never rebound).
+import { createUndoLog } from '../undo-log.mjs';
+import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
+import { objectCacheDrop, ocL2Writer, ocL2On } from './object-cache.mjs';
+import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
+
+// DB_IN_DO=on (issue #2, docs/research/approach-b.md 8j): the PHP object's own SQLite
+// (ctx.storage.sql). The object sets it for each PHP run, under the PHP lock.
+// In the Worker it is always null and every statement goes to D1.
+// #1619 (ernst RV-1620 r2): a log shape names a table only if it is one of the site's real tables, read once from sqlite_master
+// and cached. A table made later (DDL) shows as "?" until the isolate restarts; a read that fails leaves it unset (no table named).
+// The object's storage, for transactionSync (real transactions, #60). Set with sqlDb.
+// Real SQL transactions for PHP with the database in the object (#60) and the REQUEST FRAME on the
+// same undo log (#352, REQUEST_FRAMES=on): undo-log.mjs, where the design and the tests live
+// (tests/undo-log.test.mjs). One instance per isolate: recover() runs once, in the PhpRuntime
+// constructor, before anything reads the database.
+// #1999: the state of the object's database, made once by index.js and passed in as `dbState`.
+export function createDbState() {
+	return {
+		sqlDb: null,
+		shapeTables: null,
+		sqlStorage: null,
+		undoLog: null,
+		undoFailOn: false, // #809's seam (fault-inject.mjs undoFailSet): throwaway and local sites only
+	};
+}
+// #730 (#589 B): this object request asked for the post-INSERT fault (fault-inject.mjs: the site var, the spike
+// token and x-pf-fault, all three). One shot: sqlStatement clears it when it fires; the run clears it at the end.
+// #1999: the fault-injection state, made once by index.js and passed in as `fault`. Armed in PhpRuntime.fetch, read by sqlStatement and the txn closes.
+export function createFaultState() {
+	return {
+		faultPending: false,
+		faultReq: null, // its x-pf-req, for the log line
+		sqlFailAt: null, // #766: the piece of SQL whose first statement this request fails (fault-inject.mjs sqlFailNeedle)
+		sqlFailMsg: '', // #766: and the message it throws (sqlFailMessage)
+		stallAtMs: 0, // x-pf-fault-stall-ms: the stalled statement resumes on its own after this long (0: only a release resumes it)
+		stallAt: null, // bd1201 (#1571): the armed stall needle (fault-inject.mjs stallNeedle)
+		stallResumes: new Map(), // and the resolvers of the statements that stalled, by needle
+		sqlFailCron: false, // bd1201 (#1581): the armed failure outlives its request, for the next cron leg (fault-inject.mjs sqlFailSticky)
+		endFailOn: false, // bd1201 (#1576): this request's frame close fails (fault-inject.mjs endFailNow)
+		killMsg: null, // bd1201 (#1580): this attempt is killed after PHP answers, before its frame closes, with this platform text (killNow)
+		faultHeld: [], // the memory the kill holds, so nothing can be collected before the platform resets
+	};
+}
+// #1169: the lean bridge's connect counts ({ n, ms }), or null on a bridge without them.
+export function dbConnStats(dbHandler) {
+	return dbHandler && typeof dbHandler.connStats === 'function' ? dbHandler.connStats() : null;
+}
+export function shapeTableNames(dbState) {
+	if (dbState.shapeTables) return dbState.shapeTables;
+	if (!dbState.sqlDb) return null;
+	try {
+		const m = new Map();
+		for (const r of dbState.sqlDb.exec("SELECT name FROM sqlite_master WHERE type = 'table'").raw()) if (typeof r[0] === 'string') m.set(r[0].toLowerCase(), r[0]);
+		if (m.size) dbState.shapeTables = m;
+	} catch { /* no names: a shape is VERB ? */ }
+	return dbState.shapeTables;
+}
+export function countTable(sql, stats) { const t = dbTableOf(sql); stats.dbTables[t] = (stats.dbTables[t] || 0) + 1; }
+// Spike: time N sequential D1 statements from where this code runs.
+export async function d1ping(req, env, url, ctx, dbHandler, withPhp) {
+	// #1087: on approach A the reads run under the PHP lock, on a connection of their own (withPhp's withDbRun).
+	return dbHandler ? withPhp(() => d1pingRun(req, env, url, ctx, dbHandler)) : d1pingRun(req, env, url, ctx, dbHandler);
+}
+export async function d1pingRun(req, env, url, ctx, dbHandler) {
+	const n = Math.min(50, Number(url.searchParams.get('n') || 20));
+	const ms = [];
+	// Approach A: the same 20 reads through Hyperdrive (the first one opens the connection).
+	let connectMs = null;
+	for (let i = 0; i < n; i++) {
+		const t = Date.now();
+		if (dbHandler) {
+			const r = await dbHandler.query(env, { mysql: "SELECT option_value FROM wp_options WHERE option_name = 'siteurl'" });
+			if (!r.ok) return Response.json({ error: r.error }, { status: 500 });
+		} else await env.DB.prepare('SELECT option_value FROM wp_options WHERE option_name = ?').bind('siteurl').first();
+		if (i === 0 && dbHandler) connectMs = Date.now() - t;
+		else ms.push(Date.now() - t);
+	}
+	const n2 = ms.length;
+	ms.sort((a, b) => a - b);
+	return Response.json({ n: n2, first: connectMs, min: ms[0], median: ms[n2 >> 1], max: ms[n2 - 1], colo: req.cf && req.cf.colo });
+}
+export async function dropOptionsGroup(getEnv, oc) {
+	// #954: the options group holds alloptions, which carries active_plugins. Drop the Map now.
+	// Drop L2 too, so a new isolate does not read a list a commit point already published.
+	for (const k of [...oc.objectCache.keys()]) if (ocGroupOf(k) === 'options') objectCacheDrop(k, oc);
+	if (!ocL2On(getEnv())) return;
+	const prefix = 'oc:' + encodeURIComponent('options\u0000');
+	let cursor;
+	try {
+		do {
+			const page = await getEnv().OC_KV.list({ prefix, cursor });
+			for (const k of page.keys || []) {
+				try { await ocL2Writer(oc, getEnv).del(k.name); } catch { /* the next restore lists again */ }
+			}
+			cursor = page.list_complete ? undefined : page.cursor;
+		} while (cursor);
+	} catch (e) {
+		console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((e && e.message) || e).slice(0, 160) }));
+	}
+}
+export function undoFor(dbState, stats, oc, getEnv, env = getEnv()) {
+	// frames is asked at each arm, from the env of the call or ENV: the first undo() of a deployed object is
+	// the constructor's recovery, before any fetch has set ENV (pf352f, 2026-11-14: no frame ever armed).
+	if (!dbState.undoLog) dbState.undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || getEnv()) && (env || getEnv()).REQUEST_FRAMES === 'on'), undoFault: () => (dbState.undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup(getEnv, oc) });
+	return dbState.undoLog;
+}
+export function txnOp(db, storage, op, undo) {
+	return undo().txnOp(db, storage, op);
+}
+export async function txnRecover(db, storage, undo, deleteFrameR2) {
+	try {
+		const r = undo().recover(db, storage);
+		await undo().finishCacheDrops();
+		if (r && r.r2 && r.r2.length) await deleteFrameR2(r.req, r.r2); // #1039: the dead request's files go with its rows
+		return r;
+	} catch (e) {
+		try { await undo().finishCacheDrops(); } catch { /* the row is already back; a cache miss reads it */ }
+		console.error(JSON.stringify({ m: 'txn', recoverFailed: String((e && e.message) || e).slice(0, 200) }));
+		return null;
+	}
+}
+// bd1201 (#1576): the same close, but its failure is RETURNED. The request that answered 2xx cannot keep a frame it failed to
+// close: the next isolate's recover() undoes it. txnEnd (below) stays for the finally and the cron, where nobody answers.
+export function txnEndStrict(db, storage, undo, fault) {
+	try {
+		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE);
+		undo().end(db, storage);
+		return null;
+	} catch (e) {
+		const msg = String((e && e.message) || e).slice(0, 200);
+		console.error(JSON.stringify({ m: 'txn', endFailed: msg }));
+		return msg;
+	}
+}
+// After a PHP run: a PHP transaction still open is rolled back (MySQL on connection close), and a frame is
+// KEPT. A run that saw an isolate reset cannot write any more: the frame stays open in storage, and the
+// next isolate rolls it back (that is the point), so a failure here is logged, never thrown.
+export function txnEnd(db, storage, undo, fault) {
+	try {
+		if (fault.endFailOn) throw new Error(END_FAIL_MESSAGE); // bd1201 (#1576): the seam, the frame stays open
+		undo().end(db, storage);
+	} catch (e) {
+		console.error(JSON.stringify({ m: 'txn', endFailed: String((e && e.message) || e).slice(0, 200) }));
+	}
+}
+// Spike: time N statements on the object's SQLite (db=object) or on D1 (db=d1),
+// from inside the object. A Worker's clock does not move during CPU work, so on
+// Cloudflare the object numbers may read 0: read CPU time in wrangler tail.
+export async function dbping(env, url, sql) {
+	const db = url.searchParams.get('db') || (sql ? 'object' : 'd1');
+	const n = Math.min(5000, Number(url.searchParams.get('n') || 20));
+	const q = "SELECT option_value FROM wp_options WHERE option_name = 'siteurl'";
+	const t0 = Date.now();
+	if (db === 'object') {
+		if (!sql) return new Response('DB_IN_DO is off', { status: 409 });
+		for (let i = 0; i < n; i++) sql.exec(q).toArray();
+	} else {
+		if (!env.DB) return new Response('no DB binding', { status: 409 });
+		for (let i = 0; i < n; i++) await env.DB.prepare(q).first();
+	}
+	const ms = Date.now() - t0;
+	return Response.json({ db, n, totalMs: ms, perStatementMs: ms / n, databaseBytes: sql ? sql.databaseSize : null });
+}
+// PHP in a Durable Object (issue #28). The design is from HostlessWP
+// (github.com/hostlesswp/hostlesswp, GPL-2.0-or-later, runtime/src/index.js,
+// PhpRuntime and render()). On Workers Free a Worker request stops at about 2 s
+// of CPU, less than a cold WordPress start. A Durable Object request may use
+// 30 s. With PHP_IN_DO=on the Worker keeps static assets, R2 uploads and the
+// page cache, and sends every request that needs PHP to this object. The object
+// runs the same code as the Worker (handle, withPhp, handleMessage), with its
+// own bindings (DB, MEDIA, IMAGES) from the same wrangler env.
+// One statement on the object's SQLite, in the reply form of the D1 path
+// (handleMessage). exec() is synchronous and returns a cursor. Differences from
+// D1 handled here:
+// - changes and last_row_id: D1 returns them in meta. Here they come from
+//   changes() and last_insert_rowid(), read in the same synchronous turn.
+//   total_changes() before and after tells if this statement changed rows, so
+//   a statement that changes nothing reports 0, as D1 does.
+// - A BLOB comes back as an ArrayBuffer; it goes to PHP as {"$b": base64}, and
+//   {"$b"} parameters are bound as bytes, as on the D1 path.
+// - Booleans are bound as 1 and 0.
+// BEGIN, COMMIT and SAVEPOINT never reach here: d1-pdo.php answers them in PHP,
+// as for D1 (sql.exec() refuses them).
+export function sqlStatement(db, m, dbState, fault, stats, noteFailure) {
+	const t = Date.now();
+	stats.calls++;
+	try {
+		// #766: the injected statement failure (a measurement; fault-inject.mjs). It throws before the statement runs,
+		// so nothing of it reaches the storage, and the catch below records it as the platform's reset would be.
+		if (fault.sqlFailAt && String(m.sql).includes(fault.sqlFailAt)) {
+			fault.sqlFailAt = null;
+			console.log(JSON.stringify({ m: 'fault-inject', at: 'sql-fail', sql: String(m.sql).slice(0, 160) }));
+			throw new Error(fault.sqlFailMsg);
+		}
+		const params = sqlParams(m.params);
+		// #352: the statement runs through the undo log. The request frame opens with the first statement that
+		// changes a row, in one storage transaction with it; a statement that changes nothing takes the open
+		// back (a DDL is a commit point). The bound params go too, so a plugin status write can be held (#938).
+		const run = () => sqlRun(db, m, params, dbState, stats);
+		const { reply } = dbState.undoLog ? dbState.undoLog.statement(db, dbState.sqlStorage, m.sql, run, params) : run();
+		// #730: the statement, and the frame's opening transaction with it, has returned. The request's INSERT into
+		// wp_posts is the point to kill, so every injected kill is post-write. The kill is a memory reset by the platform.
+		if (fault.faultPending && isFaultTarget(m.sql, reply)) {
+			fault.faultPending = false;
+			console.log(JSON.stringify({ m: 'fault-inject', at: 'after-insert', req: fault.faultReq }));
+			const r = exhaustMemory({ held: fault.faultHeld });
+			console.log(JSON.stringify({ m: 'fault-not-killed', ...r }));
+		}
+		stats.ms += Date.now() - t;
+		stats.log.push('ok  ' + m.sql.slice(0, 160).replace(/\s+/g, ' '));
+		return reply;
+	} catch (e) {
+		stats.ms += Date.now() - t;
+		const error = String((e && e.message) || e);
+		noteFailure({ sql: m.sql.slice(0, 400), error, src: 'storage' }); // bd1201 (#1578): src storage: an unclassed text fails closed
+		stats.log.push('ERR ' + m.sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + error.slice(0, 120));
+		return { ok: false, error };
+	}
+}
+// One statement and its reply; rowsWritten is what the storage counted, for the undo log's no-op check.
+export function sqlRun(db, m, params, dbState, stats) {
+	const returnsRows = /^\s*(SELECT|PRAGMA|WITH|VALUES|EXPLAIN)\b/i.test(m.sql) || /\bRETURNING\b/i.test(m.sql);
+	let reply;
+	let rowsWritten = 0;
+	if (returnsRows) {
+		const cur = db.exec(m.sql, ...params);
+		const rows = [...cur.raw()];
+		// Billed units (Durable Objects pricing): rows read and written.
+		stats.rowsRead += cur.rowsRead;
+		stats.rowsWritten += cur.rowsWritten;
+		rowsWritten = cur.rowsWritten;
+		if (dbState.undoLog) dbState.undoLog.afterStatement(db, m.sql, cur.rowsWritten);
+		let blob = false;
+		for (const row of rows) blob = sqlRow(row) || blob;
+		reply = { ok: true, columns: cur.columnNames || [], rows, changes: 0, last_row_id: 0, blob };
+	} else {
+		let changes = 0;
+		changes = sqlChanges(db, () => {
+			const cur = db.exec(m.sql, ...params);
+			cur.toArray();
+			stats.rowsRead += cur.rowsRead;
+			stats.rowsWritten += cur.rowsWritten;
+			rowsWritten = cur.rowsWritten;
+			if (dbState.undoLog) dbState.undoLog.afterStatement(db, m.sql, cur.rowsWritten);
+		});
+		const insert = changes > 0 && /^\s*(INSERT|REPLACE)\b/i.test(m.sql);
+		reply = { ok: true, columns: [], rows: [], changes, last_row_id: insert ? db.exec('SELECT last_insert_rowid()').raw().next().value[0] : 0 };
+	}
+	return { reply, rowsWritten };
+}
+// Move a site in or out (DB_IN_DO). The dump is JSON lines: {"sql"} for each
+// table, then {"sql","params"} for each row, then {"sql"} for each index,
+// trigger and view, then {"end":true,"rows":N}. A dump without the end line is
+// incomplete. Tables of SQLite and of Cloudflare (sqlite_*, _cf_*) are left out.
+// Source: the object's SQLite, or ?from=d1 for the DB binding (moving a B site
+// from D1). It runs under the PHP lock, so no PHP request writes meanwhile.
+const DUMP_PAGE = 500;
+export function dumpSource(env, from, dbState) {
+	if (from === 'd1') {
+		if (!env.DB) throw new Error('no DB binding');
+		return async (sql, params = []) => {
+			const [columns, ...rows] = await env.DB.prepare(sql).bind(...params).raw({ columnNames: true });
+			for (const row of rows)
+				for (let i = 0; i < row.length; i++) {
+					const v = row[i];
+					if (v !== null && typeof v === 'object') row[i] = v instanceof ArrayBuffer ? v : ArrayBuffer.isView(v) ? v : Uint8Array.from(v).buffer;
+				}
+			return { columns: columns || [], rows };
+		};
+	}
+	return async (sql, params = []) => {
+		const cur = dbState.sqlDb.exec(sql, ...params);
+		const rows = [...cur.raw()];
+		return { columns: cur.columnNames, rows };
+	};
+}
+export async function dumpTo(writer, env, from, dbState) {
+	const enc = new TextEncoder();
+	const line = (o) => writer.write(enc.encode(JSON.stringify(o) + '\n'));
+	try {
+		const q = dumpSource(env, from, dbState);
+		// The undo log of real transactions (_wp_undo*: its tables and triggers) is not data:
+		// the target makes its own on the first BEGIN (8l), so it is not in the dump.
+		const master = await q("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_undo%' ESCAPE '\\' AND sql IS NOT NULL ORDER BY rowid");
+		const tables = master.rows.filter((r) => r[0] === 'table');
+		for (const [, , sql] of tables) await line({ sql });
+		let total = 0;
+		for (const [, name] of tables) {
+			for (let off = 0; ; off += DUMP_PAGE) {
+				const page = await q(`SELECT * FROM ${quoteId(name)} LIMIT ? OFFSET ?`, [DUMP_PAGE, off]);
+				const insert = `INSERT INTO ${quoteId(name)} (${page.columns.map(quoteId).join(', ')}) VALUES (${page.columns.map(() => '?').join(', ')})`;
+				for (const row of page.rows) {
+					sqlRow(row);
+					await line({ sql: insert, params: row });
+				}
+				total += page.rows.length;
+				if (page.rows.length < DUMP_PAGE) break;
+			}
+		}
+		for (const [, , sql] of master.rows.filter((r) => r[0] !== 'table')) await line({ sql });
+		await line({ end: true, rows: total });
+	} catch (e) {
+		await line({ error: String((e && e.message) || e) }).catch(() => {});
+	}
+	await writer.close().catch(() => {});
+}
+// Import a dump, or part of one, into the object's SQLite: all lines of one
+// request in one transaction. A failing line rolls the request back.
+// The object must hold no tables, unless replace is set: then every table,
+// index, trigger and view (not sqlite_* or _cf_*) is dropped first, in the same
+// transaction. Any PHP request to an empty object makes the SQLite driver
+// create its own _wp_sqlite_* tables, so "empty" rarely stays true.
+// append is for the second and later parts of one dump (dbmove.py): the tables
+// of the first part exist, so the check and the drop are skipped. replace and
+// append together are refused.
+const USER_OBJECTS = "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND sql IS NOT NULL";
+export function importInto(db, storage, text, replace, append) {
+	if (replace && append) throw new Error('replace=1 and append=1 together: replace is for the first part, append for the others');
+	let n = 0;
+	let end = null;
+	storage.transactionSync(() => {
+		const existing = append ? [] : [...db.exec(USER_OBJECTS).raw()];
+		if (existing.length && !replace) throw new Error(existing.length + ' tables or indexes exist; import with replace=1 to drop them first');
+		if (replace) for (const [type, name] of existing) if (type === 'table' || type === 'view') db.exec(`DROP ${type.toUpperCase()} IF EXISTS ${quoteId(name)}`);
+		for (const raw of text.split('\n')) {
+			if (!raw.trim()) continue;
+			const o = JSON.parse(raw);
+			if (o.error) throw new Error('the dump has an error line: ' + o.error);
+			if (o.end) {
+				end = o;
+				continue;
+			}
+			db.exec(o.sql, ...sqlParams(o.params)).toArray();
+			n++;
+		}
+	});
+	return { ok: true, statements: n, end };
+}

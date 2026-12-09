@@ -152,10 +152,10 @@ test('the worker frees the name before it deletes the object, on delete and on m
 	const moveGone = copy.indexOf('await B.delete(op.from)');
 	assert.ok(moveRel >= 0 && moveGone > moveRel, 'a move does not free the old name before it removes the old object');
 	const fn = between('async function releaseReservedKey', 'function b64encode');
-	assert.match(fn, /releaseReservedName\(sqlDb, key\)/);
+	assert.match(fn, /releaseReservedName\(dbState\.sqlDb, key\)/);
 	assert.match(fn, /releaseReservedD1\(ENV\.DB, key\)/);
-	const reserve = between("if (op.op === 'reserve' && sqlDb)", "if (op.op === 'reserve')");
-	assert.match(reserve, /tryReserveName\(sqlDb/);
+	const reserve = between("if (op.op === 'reserve' && dbState.sqlDb)", "if (op.op === 'reserve')");
+	assert.match(reserve, /tryReserveName\(dbState\.sqlDb/);
 	const php = readFileSync(new URL('../php/r2-uploads.php', import.meta.url), 'utf8');
 	const hook = php.match(/add_filter\(\s*'wp_unique_filename',[\s\S]*?(\d+),\s*3\s*\);/);
 	assert.equal(hook && hook[1], '100', 'the reserve filter must run after the WordPress 7.1 sub-size filter');

@@ -396,7 +396,7 @@ test('index.js: the tick handoff dedupes on the object storage, the alarm and /_
 	assert.ok(tm.includes('seen: st ? async (key) => (await st.get(key)) !== undefined : null'));
 	assert.ok(tm.includes('mark: st ? (key) => st.put(key, Date.now()) : null'));
 	assert.ok(src.includes('mail = tickMailFor(this.env, this.ctx.storage, () => resetFailTotal, stats, mailState);'));
-	assert.ok(src.includes('const mail = tickMailFor(env, sqlStorage, () => resetFailTotal, stats, mailState);'));
+	assert.ok(src.includes('const mail = tickMailFor(env, dbState.sqlStorage, () => resetFailTotal, stats, mailState);'));
 	assert.ok(src.includes('await pruneDedupe(this.ctx.storage, Date.now(), Number(this.env.DEDUPE_TTL_MS || 14 * 86400000));'));
 });
 test('pruneDedupe (the real function from index.js): deletes expired markers only, at most 128, and never throws', async () => {

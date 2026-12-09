@@ -358,6 +358,10 @@ jobs:
         run: |
           npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/object-cache.test.mjs
+      - name: The database bridge of the engine, run as code on an in-memory fake (#1999)
+        # db-bridge.mjs is imported under node: sqlStatement, sqlRun, the txn closes, dumpTo and importInto run on node:sqlite behind
+        # the Durable Object's sql shape, with a fake undo log, a fault object and a stats object. The test also pins the index.js call sites by count.
+        run: node --test runtime/tests/db-bridge.test.mjs
       - name: No Durable Object migration deletes or renames PhpRuntime (#1812)
         # PhpRuntime is the b-dosql WordPress database. tests/ci/do-migrations.py reads every wrangler toml
         # of the engine, the deploy/ templates and the renderers; the test plants a bad migration in a copy
