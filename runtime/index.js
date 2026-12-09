@@ -46,11 +46,10 @@ import { hposCacheDefine } from './woo-hpos-cache.mjs';
 import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, lossKindOf, frontProbesAnswer, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
 import { createMailGate, failedAnswerCount, holdPending } from './mail-gate.mjs'; // #1633: a request's mail is decided after its last failure point
-import { createL2Writer } from './oc-l2-writer.mjs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
 import { createHeapReader, heapMiB } from './heap-reading.mjs'; // hb1202 (#1591): the live malloc heap, operator only
 import { recycleLine, recycleDecision } from './recycle-line.mjs';
-import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from './object-cache-cap.mjs';
+import { OBJECT_CACHE_BYTES, objectCacheClear, ocReqBegin, ocReqForget, objectCacheDrop, ocL2Writer, ocL2On, objectCacheOp } from './index/object-cache.mjs';
 import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: written by prepare.sh
 import { DEDUPE_PREFIX } from './email-handoff.mjs';
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, SEND_TIMEOUT_MS, emailOp, tickMailFor, sendPending, mailRetryDrain, mailDeadForHealth, mailDeadCount, mailRetryStore, emailDueToCron, consumeEmailQueue } from './index/email.mjs';
@@ -73,7 +72,6 @@ import { gateSettings, decide, BootRefused, bootRefusedResponse, createGateClock
 import { reuseOn, createSpare, bootTestDelayMs, bootTestDelayAt, moduleImportsMemory, offerWhenDrained } from './memory-reuse.mjs'; // #598 / #603
 import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight } from './php-lock.mjs';
 import { withDbRun } from './db-lifecycle.mjs';
-import { isVersionedKey, l1ExpFor } from './oc-l1.mjs';
 import { aPerfLine, r2OpsSnapshot, r2OpsDelta } from './perf-line.mjs';
 import { serveUpload } from './upload-scope.mjs';
 import { stripOperatorHeaders } from './operator-headers.mjs';
@@ -181,150 +179,18 @@ let endFailOn = false; // bd1201 (#1576): this request's frame close fails (faul
 let killMsg = null; // bd1201 (#1580): this attempt is killed after PHP answers, before its frame closes, with this platform text (killNow)
 const faultHeld = []; // the memory the kill holds, so nothing can be collected before the platform resets
 
-// Object cache across requests (php/object-cache.php, docs/research/perf-dosql.md), in
-// the PHP object with DB_IN_DO only: one object is the only writer, so
-// WordPress's own deletes keep it exact. Least recently used goes first past
-// OBJECT_CACHE_BYTES (values are base64 strings; their length is counted).
-const OBJECT_CACHE_BYTES = OBJECT_CACHE_MAX_BYTES;
-const objectCache = new Map(); // key -> { v, exp, n }
-let objectCacheBytes = 0;
-let objectCacheCap = OBJECT_CACHE_BYTES; // #963: a product admin request may lower this for one request
-function objectCacheClear() {
-	objectCache.clear();
-	objectCacheBytes = 0;
-}
-// #766: the object-cache keys this request wrote (set or del), so a request that met a reset-class SQL failure can
-// take them back. Such a request saw failed statements as empty results (a product query that found nothing), and the
-// cache would otherwise hand that to every later request: a 404 for a product that exists. poisoned also stops the
-// request's L2 sets that the undo log still holds (#352 defer), which run after the response.
-let ocReq = null;
-function ocReqBegin() { ocReq = { writes: new Set(), poisoned: false }; objectCacheCap = OBJECT_CACHE_BYTES; }
-function ocReqForget() {
-	const r = ocReq;
-	if (!r) return { n: 0, groups: {} };
-	r.poisoned = true;
-	const l2 = ocL2On();
-	const groups = {};
-	for (const k of r.writes) {
-		objectCacheDrop(k);
-		const g = ocGroupOf(k).slice(-40);
-		groups[g] = (groups[g] || 0) + 1;
-		if (l2 && ocCtx) { try { ocCtx.waitUntil(ocL2Writer().del(ocKvKey(k))); } catch {} }
-	}
-	return { n: r.writes.size, groups };
-}
-function objectCacheDrop(k) {
-	const e = objectCache.get(k);
-	if (!e) return false;
-	objectCache.delete(k);
-	objectCacheBytes -= e.n;
-	return true;
-}
-function ocCount(k, field) { const g = ocGroupOf(k) + "." + field; stats.ocGroups[g] = (stats.ocGroups[g] || 0) + 1; }
+// The object-cache state (#2011): the bindings the object cache (runtime/index/object-cache.mjs) reads and writes, as one object
+// passed in. Were seven module lets and consts in this file; the fields keep their meaning:
+//   objectCache, objectCacheBytes, objectCacheCap   the L1 Map, its byte count and its cap (#963: a product admin request may lower it)
+//   ocReq     the object-cache keys this request wrote, so a request with a reset-class SQL failure can take them back (#766)
+//   ocCtx     the current request ctx: L2 write-through via waitUntil, and the self-fetch recursion guard (inObject, overflowed)
+//   ocL2W     the one KV writer per isolate (#500), made on first use
+//   ocvMissLogged   a missing versions table is logged once per isolate (#734)
+const oc = { objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: OBJECT_CACHE_BYTES, ocReq: null, ocCtx: null, ocL2W: null, ocvMissLogged: false };
 function countTable(sql) { const t = dbTableOf(sql); stats.dbTables[t] = (stats.dbTables[t] || 0) + 1; }
 
-// L2 (KV) object cache (#218), BEHIND the in-isolate Map: a cold isolate reads a
-// shared KV store instead of MySQL. Only groups PHP already persists reach here (the
-// OBJECT_CACHE_GROUPS allowlist and salted groups; the Woo correctness groups never
-// send a bridge op), so L2 inherits that safety by construction. Off unless the OC_KV
-// binding is present and OBJECT_CACHE_L2=on, so b-dosql and D1 are untouched. Staleness
-// is bounded: a del writes through to KV, and an allowlisted group already tolerates the
-// bounded-TTL class of staleness; KV's min 60 s expiry is the cross-isolate bound.
-let ocCtx = null; // the current request ctx, for L2 write-through via waitUntil
-// #500: one KV writer per isolate: skip an unchanged PUT, at most one PUT per key per second (the
-// latest value), a cap per request, and 429s counted (oc-l2-writer.mjs). Made on first use.
-let ocL2W = null;
-function ocL2Writer() {
-	if (!ocL2W) ocL2W = createL2Writer({ put: (k, v, ttl) => ENV.OC_KV.put(k, v, { expirationTtl: ttl }), del: (k) => ENV.OC_KV.delete(k) });
-	return ocL2W;
-}
-function ocL2On() { return !!(ENV && ENV.OBJECT_CACHE_L2 === 'on' && ENV.OC_KV); }
-function ocTtlMs() { const t = Math.max(0, Math.min(3600, parseInt(ENV && ENV.OBJECT_CACHE_TTL, 10) || 10)); return t * 1000; }
-function ocStore(k, v, exp) {
-	const n = k.length + v.length;
-	if (n > objectCacheCap / 4) return false;
-	objectCacheDrop(k);
-	objectCache.set(k, { v, exp, n });
-	objectCacheBytes += n;
-	for (const kk of objectCache.keys()) { if (objectCacheBytes <= objectCacheCap) break; objectCacheDrop(kk); }
-	return true;
-}
 // #1720: the versions read's own verdict (versions-guard.mjs): per isolate, a missing table skips the read for a short time.
 const versionsGuard = createVersionsGuard();
-// #734: a missing versions table is logged once per isolate (m: ocv), so deploy/doctor can warn.
-let ocvMissLogged = false;
-async function objectCacheOp(op) {
-	stats.ocCalls++;
-	if (op.op === 'vmiss') {
-		if (!ocvMissLogged) {
-			ocvMissLogged = true;
-			console.log(JSON.stringify({ m: 'ocv', table: 'missing', iso: ISOLATE_ID }));
-		}
-		return {};
-	}
-	const now = Date.now();
-	const l2 = ocL2On();
-	if (op.op === 'get') {
-		const out = [];
-		for (const k of op.k) {
-			ocCount(k, "get");
-			const e = objectCache.get(k);
-			if (e && !(e.exp && e.exp <= now)) {
-				objectCache.delete(k); objectCache.set(k, e); // most recently used goes last
-				stats.ocHits++; ocCount(k, "hit"); out.push(e.v); continue;
-			}
-			if (e) objectCacheDrop(k); // expired
-			ocCount(k, "miss");
-			if (l2) {
-				let kv = null;
-				const tl2 = Date.now();
-				try { kv = await ENV.OC_KV.get(ocKvKey(k)); } catch { kv = null; }
-				stats.l2N++;
-				stats.l2Ms += Date.now() - tl2;
-				if (kv != null) {
-					ocStore(k, kv, l1ExpFor(k, now, ocTtlMs())); // warm in this isolate; a versioned key has no time bound (#1078)
-					ocL2Writer().noteRead(ocKvKey(k), kv); // #500: a set of the same value needs no PUT
-					stats.ocHits++; stats.l2Hits++; ocCount(k, "l2hit"); out.push(kv); continue;
-				}
-				ocCount(k, "l2miss");
-			}
-			out.push(null);
-		}
-		return { v: out };
-	}
-	if (op.op === 'set') {
-		ocCount(op.k, "set");
-		if (undoLog) undoLog.touch(op.k);
-		const req0 = ocReq; // #766
-		if (req0) req0.writes.add(op.k);
-		const n = op.k.length + op.v.length;
-		if (n > objectCacheCap / 4) return { ok: false };
-		ocStore(op.k, op.v, isVersionedKey(op.k) ? 0 : op.ttl > 0 ? now + op.ttl * 1000 : 0); // #1078: a versioned key cannot go stale
-		if (l2 && ocCtx) { const ttl = Math.max(60, op.ttl > 0 ? op.ttl : 60); const k2 = ocKvKey(op.k), v2 = op.v, c2 = ocCtx; const doSet = () => { if (req0 && req0.poisoned) return; try { const w = ocL2Writer().set(k2, v2, ttl); if (w) c2.waitUntil(w); } catch {} }; const holdOptions = !!(undoLog && undoLog.pluginStatusHeld() && ocGroupOf(op.k) === 'options'); if (!(undoLog && undoLog.defer(doSet, holdOptions))) doSet(); } // #352: held until the frame is kept; #954: an options set during a plugin hold waits for the request end
-		return { ok: true };
-	}
-	if (op.op === 'del') {
-		if (undoLog) for (const k of op.k) undoLog.touch(k);
-		if (ocReq) for (const k of op.k) ocReq.writes.add(k); // #766
-		let n = 0;
-		for (const k of op.k) { ocCount(k, "del"); if (objectCacheDrop(k)) n++; if (l2 && ocCtx) { try { ocCtx.waitUntil(ocL2Writer().del(ocKvKey(k))); } catch {} } }
-		return { n };
-	}
-	if (op.op === 'cap') {
-		objectCacheCap = nextObjectCacheCap(op, objectCacheCap);
-		for (const kk of objectCache.keys()) { if (objectCacheBytes <= objectCacheCap) break; objectCacheDrop(kk); }
-		return { ok: true, n: objectCacheCap };
-	}
-	if (op.op === 'flush') {
-		objectCacheClear();
-		return { ok: true };
-	}
-	if (op.op === 'flush_group') {
-		for (const k of [...objectCache.keys()]) if (k.startsWith(op.g)) objectCacheDrop(k);
-		return { ok: true };
-	}
-	return { ok: false };
-}
 // Counters only grow. A request reports the difference, so a nested request
 // (WordPress calling its own URL) cannot reset an outer one.
 const stats = newStats();
@@ -488,7 +354,7 @@ function ledgerSnapshot(at) {
 	} catch (e) {
 		memfs = { error: String((e && e.message) || e).slice(0, 80) };
 	}
-	return { at, iso: ISOLATE_ID, rt: runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(runtimeSerial, !!bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: spare.mib, lastOffer: lastSpareOffer, ...spare.counts }, memfs, inflatedMiB: LEDGER_MIB(lfs.inflatedBytes), ocMiB: LEDGER_MIB(objectCacheBytes), sql: sqlMeter.read(), ...(heapOk ? { heap: heapSnap() } : {}), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(lfs.inflateArena ? { arena: { mib: LEDGER_MIB(lfs.inflateArena.size), arenaEvict: lfs.inflateArena.counts.evicts - ledgerInfl0.ae, over: lfs.inflateArena.counts.over } } : {}) } };
+	return { at, iso: ISOLATE_ID, rt: runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(runtimeSerial, !!bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: spare.mib, lastOffer: lastSpareOffer, ...spare.counts }, memfs, inflatedMiB: LEDGER_MIB(lfs.inflatedBytes), ocMiB: LEDGER_MIB(oc.objectCacheBytes), sql: sqlMeter.read(), ...(heapOk ? { heap: heapSnap() } : {}), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(lfs.inflateArena ? { arena: { mib: LEDGER_MIB(lfs.inflateArena.size), arenaEvict: lfs.inflateArena.counts.evicts - ledgerInfl0.ae, over: lfs.inflateArena.counts.over } } : {}) } };
 }
 // #394 /_headroom: the parts of the ledger that show memory arriving during the probe loop.
 function headroomLedger() {
@@ -620,7 +486,7 @@ async function abandonRun(info = {}) {
 	try { if (undoLog) await undoLog.finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
 	// The other rollback sites delete the frame's R2 files too (deleteFrameR2, #1039); the ended run's files go with its rows.
 	try { if (rb && rb.r2 && rb.r2.length) await deleteFrameR2(rb.req, rb.r2); } catch { /* a leftover file is swept by the upload sweep */ }
-	ocReqForget();
+	ocReqForget(oc, () => ENV);
 	mailState.tickMail = null;
 	cronMoreGate = null;
 	if (bootPromise) runtimeDrops++;
@@ -1023,7 +889,7 @@ async function handleMessage(raw, epoch = runEpoch) {
 	// #780: the whole database's size for SHOW TABLE STATUS (php/table-status-size.php). A Durable Object's SQLite
 	// reports only that (no dbstat, no PRAGMA page_count). Without the object's database: no size.
 	if (m.dbSize) return JSON.stringify(sqlDb ? { ok: true, bytes: sqlDb.databaseSize } : { ok: false, error: 'no database in the object' });
-	if (m.oc) return JSON.stringify(await objectCacheOp(m.oc));
+	if (m.oc) return JSON.stringify(await objectCacheOp(m.oc, () => ENV, oc, stats, () => undoLog, ISOLATE_ID));
 	if (m.mailDead) return JSON.stringify(await mailDeadForHealth(ENV, mailState)); // #1057: Site Health
 	if (m.probeMem) return JSON.stringify({ wasm: lastBootedPhp ? lastBootedPhp[__private__dont__use].HEAPU8.length : null });
 	if (m.heapRead) return JSON.stringify(heapOk ? heapSnap() : { off: true }); // hb1202 (#1591): the live heap, operator requests only
@@ -1997,7 +1863,7 @@ function isSelfHost(url) {
 // #1170 lever: a guest self-GET from the front page cache (the gateway's own rule and cache key). A hit is answered here;
 // a miss (Pages answers the cache-only marker before any PHP) or anything not cacheable returns null: ovf-self runs it.
 async function selfFetchFromCache(url, method, headers, signal) {
-	if (!ocCtx || !ocCtx.exports || !ocCtx.exports.Pages) return null;
+	if (!oc.ocCtx || !oc.ocCtx.exports || !oc.ocCtx.exports.Pages) return null;
 	const req = new Request(url, { method, headers, signal, redirect: 'manual' });
 	if (!pageCacheRoute(req, url, ENV)) return null;
 	const h = new Headers(req.headers);
@@ -2009,7 +1875,7 @@ async function selfFetchFromCache(url, method, headers, signal) {
 	try {
 		const pages = pageVersions.pageVersionsOn(ENV, dbHandler) ? await versionedPagesRequest(req, h, ENV, dbHandler) : new Request(req, { headers: h });
 		if (!pages) return null;
-		r = await ocCtx.exports.Pages.fetch(pages);
+		r = await oc.ocCtx.exports.Pages.fetch(pages);
 	} catch (e) {
 		console.log(JSON.stringify({ m: 'self-fetch', iso: ISOLATE_ID, method, path: url.pathname, outcome: 'cache-error', ms: Date.now() - t0, parent: runCallId, error: String((e && e.message) || e).slice(0, 160) }));
 		return null;
@@ -2052,7 +1918,7 @@ async function selfFetchOnPool(url, method, headers, body, signal) {
 	if (outcome === 'timeout') throw signal.reason || err || new Error('timeout');
 	if (err) throw err;
 	if (sameIsolate) throw new Error(SELF_REFUSAL_SAME_ISOLATE);
-	if (r.headers.get('x-cache-purge') === 'front' && ocCtx) schedulePurge(ocCtx, ENV, purge);
+	if (r.headers.get('x-cache-purge') === 'front' && oc.ocCtx) schedulePurge(oc.ocCtx, ENV, purge);
 	return r;
 }
 function httpRefusal(url) {
@@ -2064,7 +1930,7 @@ function httpRefusal(url) {
 // #1157: one hop's route ('pool', 'out' or 'refuse', selfFetchRoute's) and its refusal, or why null to send it: the
 // site's own host runs on a pool object or is refused. #1226 logs only a 'refuse' route as a refused self-fetch.
 function httpHop(url, ovs) {
-	const self = selfFetchRoute({ sameHost: isSelfHost(url), inObject: Boolean(ocCtx && ocCtx.inObject), overflowed: Boolean(ocCtx && ocCtx.overflowed), poolAvailable: selfFetchPoolAvailable(ENV, ovs), capped: overHeld(ovs, ovHeld), cacheAvailable: Boolean(ocCtx && !ocCtx.inObject && ocCtx.exports && ocCtx.exports.Pages) });
+	const self = selfFetchRoute({ sameHost: isSelfHost(url), inObject: Boolean(oc.ocCtx && oc.ocCtx.inObject), overflowed: Boolean(oc.ocCtx && oc.ocCtx.overflowed), poolAvailable: selfFetchPoolAvailable(ENV, ovs), capped: overHeld(ovs, ovHeld), cacheAvailable: Boolean(oc.ocCtx && !oc.ocCtx.inObject && oc.ocCtx.exports && oc.ocCtx.exports.Pages) });
 	const why = self.route === 'refuse' ? self.why : self.route === 'out' ? httpRefusal(url) : (url.protocol === 'http:' || url.protocol === 'https:' ? null : 'only http and https');
 	// #1326 live round 1: missWhy must travel with the route. Without it a cache-route miss threw new Error(undefined),
 	// logged a refused line with no why, and the reply ("Error") was never marked self, so (d) never ran.
@@ -2088,11 +1954,11 @@ function httpFirstHopRefusal(op) {
 // non-blocking response. The lead's ruling on #1225: option 1.
 async function httpOp(op) {
 	if (!httpBlocking(op)) {
-		if (ocCtx && ocCtx.inObject) return httpOpRun({ ...op, blocking: true });
+		if (oc.ocCtx && oc.ocCtx.inObject) return httpOpRun({ ...op, blocking: true });
 		const why = httpFirstHopRefusal(op);
 		if (why) return { error: why };
 		const run = httpOpRun({ ...op, discard: true }).catch(() => {});
-		if (ocCtx && typeof ocCtx.waitUntil === 'function') ocCtx.waitUntil(run);
+		if (oc.ocCtx && typeof oc.ocCtx.waitUntil === 'function') oc.ocCtx.waitUntil(run);
 		return { queued: true };
 	}
 	return httpOpRun(op);
@@ -2201,15 +2067,15 @@ let undoFailOn = false; // #809's seam (fault-inject.mjs undoFailSet): throwaway
 async function dropOptionsGroup() {
 	// #954: the options group holds alloptions, which carries active_plugins. Drop the Map now.
 	// Drop L2 too, so a new isolate does not read a list a commit point already published.
-	for (const k of [...objectCache.keys()]) if (ocGroupOf(k) === 'options') objectCacheDrop(k);
-	if (!ocL2On()) return;
+	for (const k of [...oc.objectCache.keys()]) if (ocGroupOf(k) === 'options') objectCacheDrop(k, oc);
+	if (!ocL2On(ENV)) return;
 	const prefix = 'oc:' + encodeURIComponent('options\u0000');
 	let cursor;
 	try {
 		do {
 			const page = await ENV.OC_KV.list({ prefix, cursor });
 			for (const k of page.keys || []) {
-				try { await ocL2Writer().del(k.name); } catch { /* the next restore lists again */ }
+				try { await ocL2Writer(oc, () => ENV).del(k.name); } catch { /* the next restore lists again */ }
 			}
 			cursor = page.list_complete ? undefined : page.cursor;
 		} while (cursor);
@@ -2220,7 +2086,7 @@ async function dropOptionsGroup() {
 function undo(env = ENV) {
 	// frames is asked at each arm, from the env of the call or ENV: the first undo() of a deployed object is
 	// the constructor's recovery, before any fetch has set ENV (pf352f, 2026-11-14: no frame ever armed).
-	if (!undoLog) undoLog = createUndoLog({ stats, objectCacheDrop, log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || ENV) && (env || ENV).REQUEST_FRAMES === 'on'), undoFault: () => (undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup() });
+	if (!undoLog) undoLog = createUndoLog({ stats, objectCacheDrop: (k) => objectCacheDrop(k, oc), log: (o) => console.log(JSON.stringify(o)), frames: () => !!((env || ENV) && (env || ENV).REQUEST_FRAMES === 'on'), undoFault: () => (undoFailOn ? UNDO_FAIL_MESSAGE : null), dropOptionsCache: () => dropOptionsGroup() });
 	return undoLog;
 }
 function txnOp(db, storage, op) {
@@ -3153,7 +3019,7 @@ export class PhpRuntime extends DurableObject {
 			await this.ctx.storage.put(IMPORT_HOLD_KEY, Date.now() + IMPORT_HOLD_MS);
 			const text = await req.text();
 			return withPhp(async () => {
-				objectCacheClear(); // the database changes outside WordPress's cache
+				objectCacheClear(oc); // the database changes outside WordPress's cache
 				try {
 					const done = importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1');
 					// The pages in the page cache show the old database: the object purges them (issue #78).
@@ -3349,7 +3215,7 @@ async function cronFrame(frame, fn) {
 			let rb = null;
 			try { rb = undo().rollbackFrame(frame.sql, frame.storage); } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 			try { await undo().finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
-			ocReqForget(); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
+			ocReqForget(oc, () => ENV); // #766: what the leg cached after its failed statements is not kept (the unscheduled cron event would read as gone)
 			const fr = rb ? undo().status(frame.sql, rb.req) : null;
 			console.log(JSON.stringify({ '@event': WRITE_LOSS_EVENT, m: WRITE_LOSS_EVENT, kind: 'cron', failed: legLost, rolledBack: frameProvesRollback(fr), undone: rb ? rb.undone : null, path: '(cron leg)' }));
 			out = { ...(out || {}), cleaned: false, lostWrites: legLost, rolledBack: frameProvesRollback(fr) };
@@ -4145,8 +4011,8 @@ async function handle(req, env, url, spikeOk, maxBody, ctx) {
 async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 	const runEpochAtStart = runEpoch; // bd1201 (#1571)
 	probeTrace(req, 'php', { iso: ISOLATE_ID });
-	ocCtx = ctx; // for L2 (KV) object-cache write-through this request (#218)
-	if (ocL2W) ocL2W.beginRequest(); // #500: the per-request PUT cap starts again
+	oc.ocCtx = ctx; // for L2 (KV) object-cache write-through this request (#218)
+	if (oc.ocL2W) oc.ocL2W.beginRequest(); // #500: the per-request PUT cap starts again
 	{
 		// A runtime serves only the origin it booted with (8i). The first request
 		// after /_install used to boot the runtime for every later one, and that
@@ -4414,7 +4280,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			return Response.json({
 				wasmMemoryBytes: php[__private__dont__use].HEAPU8.length,
 				recycleThresholdBytes: recycleLine(env, ENGINE_RECYCLE_MIB).bytes,
-				objectCache: { entries: objectCache.size, bytes: objectCacheBytes, capBytes: OBJECT_CACHE_BYTES },
+				objectCache: { entries: oc.objectCache.size, bytes: oc.objectCacheBytes, capBytes: OBJECT_CACHE_BYTES },
 				php: phpSide,
 			});
 		}
@@ -4439,7 +4305,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			const { php, handler, bootMs } = await bootPromise;
 			const bootWaitMs = Date.now() - tBoot;
 			const wasm0 = php[__private__dont__use].HEAPU8.length;
-			ocReqBegin(); // #766
+			ocReqBegin(oc); // #766
 			// #1039: at the start of a media upload, sweep stale markers (once per 10 minutes per site) so a dead
 			// upload's name is free before this upload picks one. Marking itself is armed later, around handler.request.
 			// Null here so a request that died before its clear cannot collect this request's keys.
@@ -4496,7 +4362,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				// runtime ran the previous php.run's code) was
 				// internal/eval.php in OPcache, fixed by its blacklist (#294). A runtime over the recycle line
 				// is still recycled by the next request's run, as any other one is.
-				objectCacheClear(); // the database changed outside WordPress's cache
+				objectCacheClear(oc); // the database changed outside WordPress's cache
 				const tail = out.length > 6000 ? out.slice(-6000) : out;
 				return Response.json({ bootMs, ms: Date.now() - t0, out: tail, errors: String(errors).slice(0, 4000), d1: delta() });
 			}
@@ -4598,7 +4464,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			}
 			if (lost) {
 				if (ledgerActive) ledgerLog('write-loss', { lost });
-				const ocForgot = ocReqForget(); // #766: what this request cached after its failed statements is not kept
+				const ocForgot = ocReqForget(oc, () => ENV); // #766: what this request cached after its failed statements is not kept
 				// #794: and what it WROTE is not kept either. A value it derived from a failed read (an add_option of a
 				// default over a real value whose read failed) would outlive every cache and deploy. The storage failure
 				// is the platform's, so the frame is rolled back now, as the next isolate's recover() would (undo-log.mjs).
@@ -4652,7 +4518,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				const shapes = [...new Set(d.failures.map((x) => sqlShape(x.sql)))].slice(0, 8);
 				const errShape = String(d.failures[0].error || '').replace(/'[^']*'|"[^"]*"|[0-9]+/g, '?').slice(0, 100);
 				if (platform) {
-					const f = ocReqForget();
+					const f = ocReqForget(oc, () => ENV);
 					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
 					let rb = null;
 					if (readFailed(d.failures)) {
@@ -4672,7 +4538,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				// (MySQL raises them too) keep wpdb's path below.
 				const refusal = readRefusal(d.failures);
 				if (refusal) {
-					const f = ocReqForget();
+					const f = ocReqForget(oc, () => ENV);
 					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
 					const sr = refusedReadResponse(refusal, wantsJson(url.pathname, url.search, req.headers.get('accept')), wrote);
 					console.log(JSON.stringify({ '@event': 'sql-refused', m: 'sql-refused', refused: refusal, method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, answered: sr.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)) }));
@@ -4684,7 +4550,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				// refusal, and says "nothing was changed" only when the rollback is proven (refusedReadResponse's wrote flag).
 				const wrefusal = writeRefusal(d.failures);
 				if (wrefusal) {
-					const f = ocReqForget();
+					const f = ocReqForget(oc, () => ENV);
 					const wrote = d.log.some((l) => /^ok\s+\(?\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(l));
 					let rb = null;
 					try { rb = undoLog && sqlDb ? undoLog.rollbackFrame(sqlDb, sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
@@ -4696,7 +4562,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 					console.log(JSON.stringify({ '@event': 'sql-refused', m: 'sql-refused', refused: wrefusal, write: true, method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, wrote, rolledBack: !!(rb && !saved), answered: sr.status, phpStatus: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 					return new Response(sr.body, { status: sr.status, headers: sr.headers });
 				}
-				const f = readFailed(d.failures) ? ocReqForget() : { n: 0 };
+				const f = readFailed(d.failures) ? ocReqForget(oc, () => ENV) : { n: 0 };
 				console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'deterministic', method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, answered: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 			}
 			if (purgeReset) {
@@ -4725,7 +4591,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				out.set('x-db', 'object-sqlite');
 				out.set('x-db-rows', `read=${stats.rowsRead - start.rowsRead} written=${stats.rowsWritten - start.rowsWritten}`);
 			}
-			if (Object.keys(ocTables).length || Object.keys(ocGroupStats).length) out.set('x-oc-stats', JSON.stringify({ dbN: d.calls, dbMs: d.ms, tables: ocTables, groups: ocGroupStats, ocKeys: objectCache.size, ocKiB: Math.round(objectCacheBytes / 1024), ...(ocL2W ? { l2w: { ...ocL2W.counts } } : {}) })); // l2w: this isolate's KV write outcomes so far (#500)
+			if (Object.keys(ocTables).length || Object.keys(ocGroupStats).length) out.set('x-oc-stats', JSON.stringify({ dbN: d.calls, dbMs: d.ms, tables: ocTables, groups: ocGroupStats, ocKeys: oc.objectCache.size, ocKiB: Math.round(oc.objectCacheBytes / 1024), ...(oc.ocL2W ? { l2w: { ...oc.ocL2W.counts } } : {}) })); // l2w: this isolate's KV write outcomes so far (#500)
 			out.set('x-d1-calls', String(d.calls));
 			out.set('x-d1-ms', String(d.ms));
 			out.set('x-d1-failures', String(d.failures.length));
@@ -4767,7 +4633,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				recycleRefusedLogged = true;
 				console.log(JSON.stringify({ m: 'recycle-line-refused', refused: line.refused }));
 			}
-			const recycleWhy = recycleDecision({ crashed, forced: forceRecycle, wasmBytes, ocBytes: objectCacheBytes, lineBytes: line.bytes, bootBytes: reuseActive() ? runtimeBootBytes : 0, recycleOff: env.PHP_RECYCLE === 'off' });
+			const recycleWhy = recycleDecision({ crashed, forced: forceRecycle, wasmBytes, ocBytes: oc.objectCacheBytes, lineBytes: line.bytes, bootBytes: reuseActive() ? runtimeBootBytes : 0, recycleOff: env.PHP_RECYCLE === 'off' });
 			if (recycleWhy) {
 				runtimeDrops++;
 				dropRuntime(); // #566: queued (this run is executing); released when the run ends, after the response below is built
@@ -4834,8 +4700,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 					undoRows: stats.undoRows - start.undoRows,
 					ocCalls: stats.ocCalls - start.ocCalls,
 					ocHits: stats.ocHits - start.ocHits,
-					ocKeys: objectCache.size,
-					ocKiB: Math.round(objectCacheBytes / 1024),
+					ocKeys: oc.objectCache.size,
+					ocKiB: Math.round(oc.objectCacheBytes / 1024),
 					dbTables: ocTables,
 					ocGroups: ocGroupStats,
 					...(op0 && op1 ? { opHits: op1.hits - op0.hits - 1, opMisses: op1.misses - op0.misses, opCached: op1.cached, opFull: op1.full } : {}),

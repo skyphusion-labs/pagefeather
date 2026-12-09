@@ -33,7 +33,7 @@ test('#1215 index.js: a non-blocking op is checked, then queued in waitUntil, an
 	assert.match(body, /ocCtx\.waitUntil\(/, 'the request runs on after PHP has its answer');
 	assert.match(body, /return \{ queued: true \};/);
 	// #1225 (the lead's ruling, option 1): queued ONLY outside an object; in one it is awaited as a blocking request.
-	assert.match(body, /if \(ocCtx && ocCtx\.inObject\) return httpOpRun\(\{ \.\.\.op, blocking: true \}\);/);
+	assert.match(body, /if \(oc\.ocCtx && oc\.ocCtx\.inObject\) return httpOpRun\(\{ \.\.\.op, blocking: true \}\);/);
 	assert.ok(body.indexOf('ocCtx.inObject') < body.indexOf('ocCtx.waitUntil('), 'the object check comes before any queueing');
 	assert.match(body, /httpOpRun\(\{ \.\.\.op, discard: true \}\)/, 'a queued request holds no body');
 	assert.match(src, /if \(op\.discard\) continue;/);

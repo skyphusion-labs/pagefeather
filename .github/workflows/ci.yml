@@ -351,6 +351,13 @@ jobs:
         run: |
           npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
           node --test runtime/tests/email-area.test.mjs
+      - name: The object cache of the engine, run as code, and the ocCtx lines that stay in index.js (#2011)
+        # object-cache.mjs is imported under node and each export is called with a fake oc state, env (KV) and undo log.
+        # The test also pins httpHop's read of oc.ocCtx, the self-fetch recursion guard. It imports pure.mjs (fflate), so the
+        # Worker's locked dependencies are installed first (no scripts).
+        run: |
+          npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
+          node --test runtime/tests/object-cache.test.mjs
       - name: No Durable Object migration deletes or renames PhpRuntime (#1812)
         # PhpRuntime is the b-dosql WordPress database. tests/ci/do-migrations.py reads every wrangler toml
         # of the engine, the deploy/ templates and the renderers; the test plants a bad migration in a copy
