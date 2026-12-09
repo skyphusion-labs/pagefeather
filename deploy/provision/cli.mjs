@@ -32,6 +32,7 @@ import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { preflightAdd, resolveAccount, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
 import { loadLocalPacks } from './local-packs.mjs';
+import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { waitForDns, DNS_FLUSH_HINT } from './dns-wait.mjs';
 import { printEffective } from './effective.mjs';
@@ -302,7 +303,9 @@ export function spikeTokenFor(env, warn = (m) => console.error(m)) {
   return t;
 }
 
-async function buildCfg(parsed, env) {
+// fetched: the verified release bundle (bundle-fetch.mjs) when A_BUNDLE_DIR is unset, else undefined. Its modules and packs are
+// the buffers that were hashed, so nothing is read from a folder after the check (TM-NP1209-2).
+async function buildCfg(parsed, env, fetched) {
   // #706: refuse a bad TTL or a bad WOO_ACTIVE before the bundle is read.
   pageCacheProductTtl(pageCacheInputs(env));
   objectTimeInputs(env); // #715 review3 6: refused here too, before the bundle is read
@@ -381,9 +384,9 @@ async function buildCfg(parsed, env) {
     const mediaBucket = mediaBucketName(name);
     const hostname = assertSiteHostname(siteHostname(name, env));
     const cfgA = {
-      ...common, kind: 'a', mainModule: env.A_MAIN || 'index-a-lean.js',
+      ...common, kind: 'a', mainModule: fetched ? fetched.mainModule : (env.A_MAIN || 'index-a-lean.js'),
       hostname,
-      modules: await loadModules(env.A_BUNDLE_DIR),
+      modules: fetched ? fetched.modules : await loadModules(env.A_BUNDLE_DIR),
       // The FULL approach-A binding + var set from the ONE shared source, so the
       // CLI and any Worker caller cannot drift. The Hyperdrive config id is the
       // one piece that comes from onboarding (--hyperdrive); the OC_KV namespace
@@ -423,7 +426,7 @@ async function buildCfg(parsed, env) {
     // so a re-add does not hash them. A bundle with no index gets no assets, as before.
     // `this`, not cfgA: addCommand hands provisionSite a COPY of the cfg ({...cfg, ...overrides}), and the packs must land on that.
     cfgA.attachRemotePacks = async function attachRemotePacks() {
-      const got = remotePackConfig(env, await loadLocalPacks(env));
+      const got = remotePackConfig(env, fetched ? fetched.packs : await loadLocalPacks(env));
       if (got.assets) this.assets = got.assets;
       this.resourceBindings = applyRemotePackBindings(this.resourceBindings, got);
     };
@@ -610,7 +613,7 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
 // compatibility_date and compatibility_flags come from the live script details
 // (namespaceScriptCompat). They are not taken from WFP_COMPAT or from a file in
 // the bundle directory. --compat-date and --compat-flags change them on purpose.
-export async function updateCommand(ctx, parsed, env, { out = console.log } = {}) {
+export async function updateCommand(ctx, parsed, env, { out = console.log, err = console.error, fetched, bundleOpts = {} } = {}) {
   if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw new Error('site update: set WFP_KV_ID and WFP_NAMESPACE');
   env = await withBoundHost(ctx, parsed.name, env, (m) => console.error(m)); // #1781
   const hostname = siteHostname(parsed.name, env);
@@ -622,6 +625,15 @@ export async function updateCommand(ctx, parsed, env, { out = console.log } = {}
   const kind = entry.kind;
   if (kind !== 'wp' && kind !== 'a') {
     throw new Error(`site update: ${hostname} is kind ${JSON.stringify(kind)}, not wp or a. Nothing was uploaded.`);
+  }
+  // pagefeather#2004: a kind a site with no A_BUNDLE_DIR updates from the verified release bundle. The kind is known only from the
+  // registry entry just read, so this is the earliest point if main() did not fetch it first; it is before every write.
+  if (kind === 'wp' && !env.BDOSQL_BUNDLE_DIR) {
+    throw new Error('site update: BDOSQL_BUNDLE_DIR is not set (the folder of the built b-dosql bundle; only approach A sites are fetched). Nothing was uploaded.');
+  }
+  if (kind === 'a') {
+    if (env.A_BUNDLE_DIR) err(LOCAL_BUNDLE_NOTICE);
+    else if (!fetched) fetched = await fetchReleaseBundle({ env, log: err, ...bundleOpts });
   }
   const script = `site-${parsed.name}`;
   if (entry.script !== script) {
@@ -674,9 +686,10 @@ export async function updateCommand(ctx, parsed, env, { out = console.log } = {}
   }
   const compatibilityDate = parsed.compatDate !== undefined ? parsed.compatDate : liveDate;
   const compatibilityFlags = parsed.compatFlags !== undefined ? parsed.compatFlags : liveFlags.slice();
+  const useFetched = kind === 'a' && !env.A_BUNDLE_DIR && fetched;
   const dir = kind === 'wp' ? env.BDOSQL_BUNDLE_DIR : env.A_BUNDLE_DIR;
-  const mainModule = kind === 'wp' ? (env.WP_MAIN || 'index.js') : (env.A_MAIN || 'index-a-lean.js');
-  const modules = await loadModules(dir);
+  const mainModule = useFetched ? fetched.mainModule : kind === 'wp' ? (env.WP_MAIN || 'index.js') : (env.A_MAIN || 'index-a-lean.js');
+  const modules = useFetched ? fetched.modules : await loadModules(dir);
   const r = await updateNamespaceSite(ctx, {
     ns, name: parsed.name, mainModule, modules,
     compatibilityDate, compatibilityFlags,
@@ -760,13 +773,19 @@ export function installFinishHint(name, hostname, tokenFile) {
 // site add (#1779): build the config, save the token, provision, then say what happened. stdout is JSON, and it carries the
 // admin login ONCE (the password only when THIS run set it, #1566). A failed install exits 1 and names the way to finish.
 // The result is returned too, so a test asserts on the value. out/err/provision are injectable.
-export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, checkClock, dnsFetch, dnsOpts = {} } = {}) {
+export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, checkClock, dnsFetch, dnsOpts = {}, fetched, bundleOpts = {} } = {}) {
   // POST_CHECK_WAIT_S is whole seconds (0 or more), checked before anything is made: "90s" would never end the wait (pagefeather#1784).
   if (env.POST_CHECK_WAIT_S !== undefined && env.POST_CHECK_WAIT_S !== '' && !/^[0-9]{1,5}$/.test(env.POST_CHECK_WAIT_S)) {
     throw new Error(`POST_CHECK_WAIT_S must be a whole number of seconds (0 to 99999), not "${String(env.POST_CHECK_WAIT_S).slice(0, 20).replace(/[^\x20-\x7e]/g, '')}"; nothing was made`);
   }
+  // pagefeather#2004: kind a with no A_BUNDLE_DIR runs the release bundle for this package version, fetched and verified against
+  // the pin BEFORE the first Cloudflare call (main() does it earlier still, ahead of the account lookup and the preflight).
+  if (parsed.kind === 'a') {
+    if (env.A_BUNDLE_DIR) err(LOCAL_BUNDLE_NOTICE);
+    else if (!fetched) fetched = await fetchReleaseBundle({ env, log: err, ...bundleOpts });
+  }
   env = await withBoundHost(ctx, parsed.name, env, err); // #1781: inside the SaaS zone, or nothing is made and no site is called
-  const cfg = await buildCfg(parsed, env);
+  const cfg = await buildCfg(parsed, env, parsed.kind === 'a' && !env.A_BUNDLE_DIR ? fetched : undefined);
   // #1813: before the first request to the new host, wait for a public resolver (DoH) to answer for it, so this machine's
   // resolver does not cache NXDOMAIN. DNS_WAIT_S (default 180) bounds it; 0 skips it. A caller with a fake Cloudflare
   // fetch (ctx.fetchImpl, a test) gets no real DoH call unless it passes dnsFetch.
@@ -871,6 +890,13 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
 export async function main(argv = process.argv.slice(2), processEnv = process.env) {
   const parsed = parseArgs(argv);
   let env = processEnv;
+  // pagefeather#2004: the release bundle is fetched and verified against the pin before ANY Cloudflare call (the account
+  // lookup is one). add --kind a does it whenever A_BUNDLE_DIR is unset. update does not know the kind until it reads the
+  // registry (one read), so it fetches in updateCommand, after that read and before every write.
+  let fetched;
+  if (parsed.cmd === 'add' && parsed.kind === 'a' && !env.A_BUNDLE_DIR) {
+    fetched = await fetchReleaseBundle({ env });
+  }
   // Before any API call: a reference-deployment site belongs to deploy/wfp/site (#294).
   if (parsed.cmd !== 'hostname') {
     const refusal = operatorSiteRefusal(parsed.cmd, parsed.name, env);
@@ -890,10 +916,10 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
   // #1777: every missing setting is found, and every refusal made, before the first thing is created (#1776).
-  env = (await preflightAdd(ctx, parsed, env)).env;
+  env = (await preflightAdd(ctx, parsed, env, { bundle: fetched })).env;
   await effective(env);
   if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
-  const { exitCode } = await addCommand(ctx, parsed, env);
+  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });
   if (exitCode) process.exitCode = exitCode;
 }
 

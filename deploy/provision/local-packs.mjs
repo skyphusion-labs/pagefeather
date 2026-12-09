@@ -29,15 +29,22 @@ async function readIfFile(p) {
 export async function loadLocalPacks(env) {
   const dir = packsDirFor(env);
   if (!dir) return null;
+  return packsFromReader((name) => readIfFile(join(dir, name)), dir);
+}
+
+// The same checks over a reader: read(name) returns the bytes of one asset (`a.<name>` or the bare name) or null. The disk
+// loader above reads a folder; the release fetch (bundle-fetch.mjs) hands it the buffers it already verified, so the bytes
+// that were checked are the bytes that go to the site and the folder is never read a second time (TM-NP1209-2).
+export async function packsFromReader(read, dir) {
   let prefix = null, indexBytes = null;
   for (const p of PREFIXES) {
-    indexBytes = await readIfFile(join(dir, p + INDEX));
+    indexBytes = await read(p + INDEX);
     if (indexBytes) { prefix = p; break; }
   }
   // The manifest pins the index when the build wrote packs (assetsIndexSha256); a pin with no index is a broken release.
   let pin = null;
   for (const p of PREFIXES) {
-    const m = await readIfFile(join(dir, p + 'manifest.json'));
+    const m = await read(p + 'manifest.json');
     if (!m) continue;
     let manifest;
     try { manifest = JSON.parse(m.toString('utf8')); } catch { throw new Error(`${p}manifest.json is not JSON`); }
@@ -65,7 +72,7 @@ export async function loadLocalPacks(env) {
     if (typeof f.asset !== 'string' || !ASSET_RE.test(f.asset) || !f.path.endsWith(`/${f.asset}`)) {
       throw new Error(`${INDEX} has a bad asset name for ${f.path}`);
     }
-    const got = await readIfFile(join(dir, prefix + f.asset));
+    const got = await read(prefix + f.asset);
     if (!got) throw new Error(`missing pack ${f.path} (${prefix}${f.asset} in ${dir})`);
     const bytes = new Uint8Array(got);
     await assertPackBytes(f, bytes);

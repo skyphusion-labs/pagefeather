@@ -96,7 +96,8 @@ async function findKvMapId(ctx) {
 
 // ctx: { acct, token, fetchImpl? }. parsed: the parsed `add`. env: process.env. log: derived values go here (stderr).
 // Returns { env } (a copy with WFP_KV_ID filled in) or throws one Error that lists every problem. Nothing is written.
-export async function preflightAdd(ctx, parsed, env, { log = (m) => console.error(m) } = {}) {
+// bundle: the verified release bundle of bundle-fetch.mjs (pagefeather#2004) when A_BUNDLE_DIR is unset; step 4 is then already done.
+export async function preflightAdd(ctx, parsed, env, { log = (m) => console.error(m), bundle } = {}) {
   const problems = [];
   const out = { ...env };
 
@@ -121,7 +122,9 @@ export async function preflightAdd(ctx, parsed, env, { log = (m) => console.erro
   const dirVar = kindA ? 'A_BUNDLE_DIR' : 'BDOSQL_BUNDLE_DIR';
   const dir = env[dirVar];
   const main = kindA ? (env.A_MAIN || 'index-a-lean.js') : (env.WP_MAIN || 'index.js');
-  if (!dir) {
+  if (kindA && !dir && bundle) {
+    // fetched and verified before any call: the modules, the main module and the packs are in memory
+  } else if (!dir) {
     problems.push(`${dirVar} is not set: it is the folder of the built ${kindA ? 'approach A' : 'b-dosql'} bundle's modules (docs/guide/onboarding.md, "With a SaaS zone")`);
   } else {
     let names = null;
