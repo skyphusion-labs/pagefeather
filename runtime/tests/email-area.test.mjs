@@ -6,6 +6,7 @@
 // case is pinned as it behaves today: it is NOT checked in the module and it does NOT send.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { engineSrc } from './engine-src.mjs';
 import * as email from '../index/email.mjs';
 import { emailOp, tickMailFor, sendEmail, sendTimed, sendPending, sendList, sendListOutcome, enqueueEmails, deliverQueuedEmail, deadLetterEmail, consumeEmailQueue, mailStoreFor, mailRetryPut, mailRetryDrain, mailRetryStore, mailRetryArm, mailDeadForHealth, mailDeadCount, emailDueToCron, MAIL_RETRY_PATH, MAIL_RETRY_HEADER, SEND_TIMEOUT_MS } from '../index/email.mjs';
 
@@ -213,4 +214,22 @@ test('deliverQueuedEmail and deadLetterEmail are callable on their own', async (
 	assert.equal(stats.emailDead, 1);
 	await quiet(() => deliverQueuedEmail({ attempts: 1, body: msg(), ack: () => { acks++; }, retry: () => {} }, siteEnv(), stats));
 	assert.equal(acks, 2);
+});
+
+// Ernst's review of #1996: the two gates on the retry route stay in index.js and compare against the constants email.mjs
+// exports. A move that dropped either line would leave the route open, and no unit test reaches them (index.js cannot be
+// imported), so they are pinned as source. Each was checked by a mutant: with the line removed, its test is red.
+test('the gateway answers 404 for MAIL_RETRY_PATH (internal only), from the constant email.mjs exports', () => {
+	const src = engineSrc();
+	assert.equal((src.match(/if \(url\.pathname === MAIL_RETRY_PATH\) return new Response\('Not Found', \{ status: 404 \}\);/g) || []).length, 1);
+	assert.match(src, /import \{[^}]*\bMAIL_RETRY_PATH\b[^}]*\} from '\.\/index\/email\.mjs';/);
+});
+test('the object route refuses a request without the retry header, or with approach A off, before it reads or stores', () => {
+	const src = engineSrc();
+	const gate = "if (raw.headers.get(MAIL_RETRY_HEADER) !== '1' || !approachACronEnabled(env)) return new Response('forbidden', { status: 403 });";
+	assert.equal(src.split(gate).length - 1, 1);
+	const at = src.indexOf("if (objectUrl.pathname === MAIL_RETRY_PATH) {");
+	assert.ok(at > 0);
+	assert.ok(src.indexOf(gate, at) > at && src.indexOf(gate, at) < src.indexOf('mailDeadCount(this.ctx.storage)', at), 'the header check is the first thing in the route');
+	assert.match(src, /import \{[^}]*\bMAIL_RETRY_HEADER\b[^}]*\} from '\.\/index\/email\.mjs';/);
 });
