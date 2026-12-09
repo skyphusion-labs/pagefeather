@@ -2,31 +2,34 @@
 # np1209 npx job (epic #2002, #2051), PHASE 3 of 3: the TRUSTED JOB. Root, WITH the creds1 file, started by the box only after the untrusted phase exited 0,
 # every pfjob process is dead (read back), build-done is marked and /root/creds.env arrived. The box runs it under a time limit (box.py job_timeout_s).
 # The second creds (the remove token) come only when this job calls /root/need-creds2.
-# THE CLAIM: the PUBLISHED npm package pagefeather@0.4.1 installs a WordPress site on a stock Ubuntu LTS box with NO clone of the repository.
-# So every product step below is `npx --yes pagefeather@0.4.1 <subcommand>`, run in a NEW EMPTY folder; the job asserts the folder is empty and that no checkout exists.
+# THE CLAIM: the PUBLISHED npm package pagefeather@0.4.2 installs a WordPress site on a stock Ubuntu LTS box with NO clone of the repository.
+# So every product step below is `npx --yes pagefeather@0.4.2 <subcommand>`, run in a NEW EMPTY folder; the job asserts the folder is empty and that no checkout exists.
 # Operator step before create: replace __SITE__ (it must start with np1209; the lead's fixed name is np1209x) and __ZONE__ (the SaaS zone NAME, lower-case DNS name)
 # with sed, then read the file back. Both are constants of this text: nothing on the box (no state file, no env) decides which site or zone is removed.
 # creds.env keys (a fixed list, checked before the file is read): CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID WFP_SAAS_ZONE_ID PSCALE_ORG PS_CREATE_TOKEN_ID PS_CREATE_TOKEN
 #   (the onboarding service token, create_databases only; the job maps it to PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN as onboarding.md names them).
-# creds2.env keys (box.py CREDS2_KEYS): PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN: a DATABASE-LEVEL token only (read_database, read_branch, delete_database on the one site database;
-#   NO organization delete_databases). It is read only into the subshell that deletes the database.
+# creds2.env keys (box.py CREDS2_KEYS): PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN: a DATABASE-LEVEL token only (see the README for the access list and its limit).
+#   It goes ONLY to the one `npx ... site remove np1209x --delete-data` process (as PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN, with PSCALE_ORG and
+#   DELETE_DATABASE=<the SITE constant>); creds2.env is removed the moment that process ends. On 0.4.2 the PRODUCT deletes the Hyperdrive config and the PlanetScale
+#   database (#2054); NO job-side delete stands in for it, and the job only ASSERTS that both are gone.
 # Steps, in order; the first failing one stops the job FAILED and its exact (redacted) output is in the results:
 #   01 resolve (the package version and integrity, BEFORE the creds are sourced)   [pre-check of the account: STOP exit 19, no setup, no teardown]
 #   02 pscale version and org list            03 onboard planetscale
 #   04 setup --zone-name                      05 site add --kind a            06 wp-checks (HTTP)
-#   07 site remove --delete-data              08 hyperdrive-delete (no package command does it: a finding; GET first, the name must be the site name)
-#   09 need-creds2 (only now, just before the database delete)    10 ps-delete (subshell, the remove token), then pscale database show must read not found
-#   11 ps-gone (the create token reads the database again)    12 teardown --zone-name --yes (exit 0 and the done line; exit 3 is a FAIL)    13 readbacks
+#   07 pre-remove (onboard.env names this database)    08 need-creds2 (only now)    09 site remove --delete-data (exit 0; exit 3 is a FAIL)
+#   10 remove-said (the output says the Hyperdrive config and the database were deleted)    11 hyperdrive-gone (GET only: 404)    12 ps-gone (the create token reads the database: not found)
+#   13 teardown --zone-name --yes (ONE run: exit 0 and the done line; exit 3 is a FAIL)    14 readbacks (the zone rulesets list must be empty)
 # Outputs (BOX_OUTPUTS="out.tgz STOP.txt?"): /root/out stays EMPTY until finalize ships the scanned copy. Terraform is NOT used, so no state: a failed run leaves its pieces for
 # the laptop to remove by name (tools/box/README.md, "The np1209 npx job").
 # NOT RUN yet: the first real run is the proof.
 set -euo pipefail
 export HOME=/root
-PKG_VERSION=0.4.1
+PKG_VERSION=0.4.2
 SPEC=pagefeather@$PKG_VERSION
-EXPECT_INTEGRITY=sha512-gS2/6MF3utvCJkwaADZB4c/qCP+iRSAkqCO0PX4Ipm7HNMz0e/GSYu+4y88j9P0gj0C+KolNzwhORBnoFTG13w==   # npm view pagefeather@0.4.1 dist.integrity, read 2026-12-09
+EXPECT_INTEGRITY=sha512-e2wVq+jYQ9RYTpYBG39GlDfzEAXnZEsbuWnYV8b+rv8GZT9go70g7OjVQuu8iHutYH96p10xcOWsVUPbfvCP7A==   # npm view pagefeather@0.4.2 dist.integrity, read 2026-12-09
 SITE=__SITE__
 ZONE=__ZONE__
+[[ $EXPECT_INTEGRITY =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "EXPECT_INTEGRITY is not a filled sha512 integrity (replace the placeholder with npm view pagefeather@0.4.2 dist.integrity)"; exit 9; }
 [[ $SITE =~ ^np1209[a-z0-9-]{0,22}$ ]] || { echo "SITE is not a np1209 site name (the operator replaces __SITE__; it must start with np1209)"; exit 9; }
 [[ $ZONE =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] || { echo "ZONE is not a lower-case DNS name (the operator replaces __ZONE__)"; exit 9; }
 RT=/root; OUT=$RT/out; O=$RT/stage; RAW=$RT/job.raw; HOMEJ=/home/pfjob/work
@@ -95,7 +98,8 @@ finalize() {
     echo "# a missing tool shows as '<tool>: command not found' in a step file; this file lists each, with the step"
     for f in "$O"/step-*.log; do [ -f "$f" ] || continue; grep -ohE '[A-Za-z0-9._+-]+: command not found' "$f" | sort -u | sed "s|^|FINDING step $(basename "$f" .log): needs |"; done
     cat "$RT/findings-prep.txt" 2> /dev/null | grep '^FINDING\|^limit' || true
-    echo "FINDING no package command deletes the PlanetScale database or the Hyperdrive config that onboard made: site remove leaves both, so this job deleted them with the Cloudflare API and pscale (steps hyperdrive-delete and ps-delete)"
+    echo "FIXED in 0.4.2: site remove --delete-data deletes the Hyperdrive config and the PlanetScale database (#2054; 0.4.1 left both, and the 0.4.1 job deleted them itself); this job deletes nothing and asserts both are gone"
+    echo "FIXED in 0.4.2: teardown --yes finishes in ONE run (#2066: it polls each read-back and removes setup's empty marked ruleset); this job runs it once"
     echo "FINDING setup and teardown need WFP_SAAS_FALLBACK (a name inside the zone) in the environment: --zone-name alone is not enough; this job set fallback.<zone>"
     echo "FINDING site remove needs WFP_KV_ID and WFP_NAMESPACE in the environment (site add derives them); this job read the KV id from the setup output"
     echo "# the job's own steps use python3 -I, curl, sed, grep, awk, tar, date and sleep (ship with Ubuntu); node, npm and pscale come from prep"
@@ -186,7 +190,6 @@ export WFP_SAAS_FALLBACK=$FALLBACK
 cfget() {  # cfget <path> <outfile>: prints the HTTP code; the body is in <outfile>. The token goes to curl on a config line, never argv.
   curl -q -sS -o "$2" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/$1"
 }
-cfdel() { curl -q -sS -o "$2" -w '%{http_code}' -X DELETE -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/$1"; }
 # ---- the PRE-CHECK of the account (lead addendum, sprint psa1206 shares this account). The shared pieces must be OURS or absent: a WfP namespace already present, a fallback
 # origin already set, or a 100:: DNS record already on the zone means they are not ours. Then STOP, exit 19: no setup and no teardown --yes is ever run. A read that fails is a STOP too
 # (absence is not proven). Counts only in the record.
@@ -217,6 +220,11 @@ else: print("unreadable")' "$RT/pre-fo.json" "$code" 2> /dev/null) || n=unreadab
   if [ "$code" != 200 ] || [ "$n" -lt 0 ]; then echo "STOP: the 100:: DNS records could not be read (HTTP $code)"; bad=1
   elif [ "$n" -gt 0 ]; then echo "STOP: $n DNS record(s) with content 100:: are already on the zone: the shared pieces are not ours"; bad=1
   else echo "ok: no 100:: DNS record on the zone"; fi
+  code=$(cfget "zones/$WFP_SAAS_ZONE_ID/rulesets" "$RT/pre-rs.json") || code=0
+  n=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d.get("result"); print(len(r) if d.get("success") and isinstance(r,list) else -1)' "$RT/pre-rs.json" 2> /dev/null) || n=-1
+  if [ "$code" != 200 ] || [ "$n" -lt 0 ]; then echo "STOP: the zone rulesets could not be read (HTTP $code)"; bad=1
+  elif [ "$n" -gt 0 ]; then echo "STOP: $n ruleset(s) are already on the zone: the shared pieces are not ours (and the final empty-list check would not mean anything)"; bad=1
+  else echo "ok: no ruleset on the zone"; fi
   return "$bad"
 }
 pre_rc=0; precheck > "$O/precheck.log" 2>&1 || pre_rc=$?
@@ -308,49 +316,40 @@ PY
 wpcheck() { ORIGIN=$ORIGIN WPPW=$ADMINPW python3 -I "$RT/wpcheck.py"; }
 step wp-checks wpcheck
 echo "wp-checks finished at epoch $(epoch) (UTC)" >> "$O/epochs.txt"
-# ---- the remove (no remove token exists on the box yet)
-site_remove() { cd "$WORK" || return 1; env WFP_KV_ID="$KVID" WFP_NAMESPACE=wp-wfp npx --yes "$SPEC" site remove "$SITE" --delete-data; }
-step site-remove site_remove
-# no package command deletes the Hyperdrive config or the database (a finding): the config by id with the run token, read back absent; the database below, with the remove token only
-hyperdrive_delete() {
-  local c n
-  # the id came from a file: before the DELETE, read the config and refuse unless its name is the site name (the account holds other sprints' configs and this token can delete them all)
-  c=$(cfget "accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID" "$RT/hd-pre.json") || return 1
-  echo "GET hyperdrive config $HID before the delete: HTTP $c"
-  [ "$c" = 200 ] || return 1
-  n=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d.get("result"); print(r.get("name", "") if d.get("success") and isinstance(r, dict) else "")' "$RT/hd-pre.json") || return 1
-  [ "$n" = "$SITE" ] || { echo "CHECK: the Hyperdrive config $HID is not named $SITE: nothing is deleted"; return 1; }
-  c=$(cfdel "accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID" "$RT/hd-del.json") || return 1
-  echo "DELETE hyperdrive config $HID: HTTP $c"
-  [ "$c" = 200 ] || return 1
-  c=$(cfget "accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID" "$RT/hd-get.json") || return 1
-  echo "GET hyperdrive config after the delete: HTTP $c"
-  [ "$c" = 404 ] || return 1
+# ---- the remove. On 0.4.2 the PRODUCT's own `site remove --delete-data` deletes the site, its Hyperdrive config and its PlanetScale database (#2054, deploy/provision/data-teardown.mjs);
+# NO job-side delete stands in for it. The job asserts the result: the remove output, a Hyperdrive GET (404) and a PlanetScale read (not found).
+pre_remove() {  # before the remove token arrives: the database named in onboard.env is this site's database
+  grep -q "^PS_DATABASE=$SITE\$" "$WORK/onboard.env" || { echo "CHECK: onboard.env does not name the database $SITE"; return 1; }
 }
-step hyperdrive-delete hyperdrive_delete
-# ---- the second creds arrive only now: after the package's last call and just before the database delete, so no package process ever runs while the remove token is on disk
+step pre-remove pre_remove
+# the second creds arrive only now, right before the remove
 need_creds2() { /root/need-creds2; }
 step need-creds2 need_creds2
 ckmsg=$(creds_keys_ok "$RT/creds2.env" "PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN") || { log "CHECK: $ckmsg: STOP"; exit 21; }
 addval "$(sed -n 's/^PS_REMOVE_TOKEN=//p' "$RT/creds2.env")"; addval "$(sed -n 's/^PS_REMOVE_TOKEN_ID=//p' "$RT/creds2.env")"
-ps_delete() (  # the body is a SUBSHELL ( ), so the remove token and its PLANETSCALE_ names die with it: no later step or finalize holds them. DELETE_DATABASE is the constant SITE.
-  set -a; . "$RT/creds2.env"; set +a
-  export PLANETSCALE_SERVICE_TOKEN_ID=$PS_REMOVE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_REMOVE_TOKEN
-  unset PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN
-  DELETE_DATABASE=$SITE
-  grep -q "^PS_DATABASE=$DELETE_DATABASE\$" "$WORK/onboard.env" || { echo "CHECK: onboard.env does not name the database $DELETE_DATABASE"; exit 1; }
-  pscale api "organizations/$PSCALE_ORG/databases/$DELETE_DATABASE" > /dev/null || { echo "CHECK: the database cannot be read before the delete"; exit 1; }
-  pscale database delete "$DELETE_DATABASE" --org "$PSCALE_ORG" --force || exit 1
+site_remove() (  # a SUBSHELL: the remove token is in the environment of the one remove process below and nowhere else; creds2.env is removed the moment it ends. DELETE_DATABASE is the constant SITE.
+  cd "$WORK" || exit 1
+  . "$RT/creds2.env"
   rc=0
-  out=$(pscale database show "$DELETE_DATABASE" --org "$PSCALE_ORG" 2>&1) || rc=$?
-  echo "pscale database show: exit $rc"; echo "$out"
-  [ "$rc" != 0 ] || { echo "CHECK: pscale database show still shows the database"; exit 1; }
-  # pscale 0.360.0 says "database <name> does not exist in organization <org>" with exit 2 (measured fr1208 run 3); older text said not found
-  [ "$rc" = 2 ] && grep -qiE 'not.?found|does not exist' <<< "$out" || { echo "CHECK: pscale database show failed, but not as gone (exit 2 with not found or does not exist)"; exit 1; }
+  env WFP_KV_ID="$KVID" WFP_NAMESPACE=wp-wfp PLANETSCALE_SERVICE_TOKEN_ID="$PS_REMOVE_TOKEN_ID" PLANETSCALE_SERVICE_TOKEN="$PS_REMOVE_TOKEN" DELETE_DATABASE="$SITE" npx --yes "$SPEC" site remove "$SITE" --delete-data || rc=$?
+  rm -f "$RT/creds2.env"
+  exit "$rc"
 )
-step ps-delete ps_delete
-rm -f "$RT/creds2.env"
-# the remove token cannot tell "gone" from "no access" once its database is deleted: the create token read the database in step onboard, so it reads it again
+step site-remove site_remove   # exit 0 only: exit 3 (KEPT, PARTIAL) is a FAIL
+RMLOG=$(stepfile site-remove)
+remove_said() {
+  grep -qF "  deleted: Hyperdrive config $HID is gone (read back HTTP 404)" "$RMLOG" || { echo "CHECK: the remove output does not say the Hyperdrive config was deleted"; return 1; }
+  grep -qF "  deleted: PlanetScale database $SITE (organization $PSCALE_ORG) is gone (read back HTTP 404" "$RMLOG" || { echo "CHECK: the remove output does not say the PlanetScale database was deleted"; return 1; }
+  ! grep -q 'LEFT BEHIND' "$RMLOG" || { echo "CHECK: the remove output names a part it left behind"; return 1; }
+}
+step remove-said remove_said
+hd_gone() {  # GET only: the job deletes nothing
+  local c
+  c=$(cfget "accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID" "$RT/hd-get.json") || return 1
+  echo "GET hyperdrive config $HID after the remove: HTTP $c"
+  [ "$c" = 404 ] || return 1
+}
+step hyperdrive-gone hd_gone
 ps_gone() {
   local rc=0 out PLANETSCALE_SERVICE_TOKEN_ID=$PS_CREATE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_CREATE_TOKEN
   export PLANETSCALE_SERVICE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN
@@ -383,6 +382,8 @@ readbacks() {
   [ "$c" = 200 ] && ! grep -qE "\"$HID\"|\"$SITE\"|\"wp-wfp-$SITE\"" "$RT/rb-hd.json" || { echo "CHECK: a Hyperdrive config of the run is left"; left=1; }
   c=$(cfget "zones/$WFP_SAAS_ZONE_ID/workers/routes" "$RT/rb-rt.json") || return 1; echo "zone routes: HTTP $c: $(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("result") or []))' "$RT/rb-rt.json") route(s)"
   [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if (json.load(open(sys.argv[1])).get("result") or []) else 0)' "$RT/rb-rt.json" || { echo "CHECK: a zone route is left"; left=1; }
+  c=$(cfget "zones/$WFP_SAAS_ZONE_ID/rulesets" "$RT/rb-rs.json") || return 1; echo "zone rulesets: HTTP $c: $(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("result") or []))' "$RT/rb-rs.json") ruleset(s)"
+  [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if (json.load(open(sys.argv[1])).get("result") or []) else 0)' "$RT/rb-rs.json" || { echo "CHECK: a zone ruleset is left (a setup container)"; left=1; }
   c=$(cfget "zones/$WFP_SAAS_ZONE_ID/dns_records?content=100%3A%3A&per_page=100" "$RT/rb-dns.json") || return 1; echo "DNS records 100:: : HTTP $c: $(python3 -I -c 'import json,sys; print(len([x for x in json.load(open(sys.argv[1])).get("result") or [] if x.get("content")=="100::"]))' "$RT/rb-dns.json") record(s)"
   [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if [x for x in json.load(open(sys.argv[1])).get("result") or [] if x.get("content")=="100::"] else 0)' "$RT/rb-dns.json" || { echo "CHECK: a 100:: DNS record is left"; left=1; }
   c=$(cfget "zones/$WFP_SAAS_ZONE_ID/custom_hostnames?per_page=50" "$RT/rb-ch.json") || return 1; echo "custom hostnames: HTTP $c: $(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("result") or []))' "$RT/rb-ch.json") hostname(s)"
