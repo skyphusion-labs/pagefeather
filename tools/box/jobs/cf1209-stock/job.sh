@@ -17,12 +17,16 @@
 # Exit codes: 9 bad PF_SHA; 10 apt; 11 Docker; 12 clone or sha; 13 node; 22 a step failed, an arm has no report or a wrong total
 # (the box marks FAILED; whatever was measured still ships, redacted); 20 and up from finalize (nothing shipped).
 # A failing TEST is a result, not a failure: Playwright exit 1 is accepted when the report has the expected total.
-# Test hooks: BOX_ROOT (default /root). tools/box/tests/cf1209-test.py runs this file on stubs.
+# Test hooks: BOX_ROOT (default /root), BOX_PFHOME (default /home/pf), BOX_SUDOERS. tools/box/tests/cf1209-test.py runs this file on stubs.
 set -uo pipefail
 PF_SHA=__PF_SHA__
 RT=${BOX_ROOT:-/root}
 export HOME=$RT DEBIAN_FRONTEND=noninteractive
-OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; C=$PFD/tests/conformance; FAILS=$RT/jobfail.txt
+# The suites run as the unprivileged user pf (home /home/pf, as in the #1558 stock runs: /home/pf/pf, /home/pf/work, /home/pf/run), in the
+# docker group. As root, wp-cli refuses ("YIKES! ... running this as root") and wordpress-develop's env:install cannot make wp-config.php.
+PFH=${BOX_PFHOME:-/home/pf}; SUDOERS=${BOX_SUDOERS:-/etc/sudoers.d/90-pf}
+PFRUN=(runuser -u pf -- env HOME="$PFH" USER=pf LOGNAME=pf PATH="$PFH/bin:$PATH")   # prefix for every command that runs as pf
+OUT=$RT/out; O=$RT/stage; PFD=$PFH/pf; RAW=$RT/job.raw; C=$PFD/tests/conformance; FAILS=$RT/jobfail.txt
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; : > "$FAILS"
 exec >> "$RAW" 2>&1
 utc() { date -u +%FT%TZ; }
@@ -50,15 +54,15 @@ chromium_versions() {
   local b found=0
   while IFS= read -r b; do
     found=1; echo "$b: $(timeout 30 "$b" --version 2>&1 | head -1)"
-  done < <(find "$HOME/.cache/ms-playwright" -type f \( -name chrome -o -name headless_shell \) 2>/dev/null | sort)
-  [ "$found" = 1 ] || echo "no Chromium binary found under $HOME/.cache/ms-playwright (could not measure)"
+  done < <(find "$PFH/.cache/ms-playwright" -type f \( -name chrome -o -name headless_shell \) 2>/dev/null | sort)
+  [ "$found" = 1 ] || echo "no Chromium binary found under $PFH/.cache/ms-playwright (could not measure)"
 }
 
 conditions() {
   local f=$O/conditions.txt a rep
   {
     echo "recorded $(utc)"
-    echo "pagefeather_sha_requested=$PF_SHA head=$(git -C "$PFD" rev-parse HEAD 2>/dev/null || echo unreadable)"
+    echo "pagefeather_sha_requested=$PF_SHA head=$("${PFRUN[@]}" git -C "$PFD" rev-parse HEAD 2>/dev/null || echo unreadable)"
     echo "job_script_sha256=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)"
     echo "method: stock wp-env in Docker, no Pagefeather; vps-run.sh install then baseline; PF_TIER unset; PF_BROWSER unset (the suite's own local Chromium); workers 1 (the wrapper config)"
     [ ! -f "$C/pins.env" ] || grep -E '^(WP_VERSION|WP_DEVELOP_SHA|WC_SHA|GB_SHA)=' "$C/pins.env"
@@ -76,9 +80,9 @@ conditions() {
       else echo "  no report (the arm did not run to a report)"; fi
       [ ! -f "$O/chromium-$a.txt" ] || sed 's/^/  chromium: /' "$O/chromium-$a.txt"
     done
-    ( cd "$RT" && sha256sum pf/tests/conformance/exclude/*.txt pf/tests/conformance/pins.env 2>&1 | sed 's/^/exclude-and-pins: /' )
+    ( cd "$PFH" && sha256sum pf/tests/conformance/exclude/*.txt pf/tests/conformance/pins.env 2>&1 | sed 's/^/exclude-and-pins: /' )
   } > "$f"
-  ( cd "$RT" && sha256sum pf/tests/conformance/exclude/*.txt pf/tests/conformance/pins.env > "$O/exclude-and-pins.txt" 2>/dev/null )
+  ( cd "$PFH" && sha256sum pf/tests/conformance/exclude/*.txt pf/tests/conformance/pins.env > "$O/exclude-and-pins.txt" 2>/dev/null )
 }
 
 # ---- finalize: redact, scan with a positive control, tar, scan the tar, ship ONLY out.tgz (or STOP.txt)
@@ -131,16 +135,24 @@ if ! step docker-start 300 bash -c 'systemctl enable --now docker && for i in $(
   || ! step docker-compose 60 docker compose version; then
   jobfail "docker did not start, or has no compose v2 (wp-env needs it)"; exit 11
 fi
-if ! step clone 900 git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD" \
-  || ! step checkout 120 git -C "$PFD" checkout -q "$PF_SHA"; then
+# The user pf: home, docker group, passwordless sudo (Playwright install --with-deps runs apt through sudo; the box is throwaway and holds no
+# credential). Its own bin comes first on PATH with a corepack shim: `corepack enable` writes links next to node (/usr/bin, root's), so the
+# shim sends it to /home/pf/bin instead.
+if ! step user 120 bash -c 'id pf > /dev/null 2>&1 || useradd -m -d "$1" -s /bin/bash pf
+  usermod -aG docker pf && mkdir -p "$1/bin" && chown pf:pf "$1" "$1/bin" \
+  && printf "pf ALL=(ALL) NOPASSWD:ALL\n" > "$2" && chmod 440 "$2"' user "$PFH" "$SUDOERS"; then
+  jobfail "the user pf could not be made"; exit 12
+fi
+if ! step clone 900 "${PFRUN[@]}" git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD" \
+  || ! step checkout 120 "${PFRUN[@]}" git -C "$PFD" checkout -q "$PF_SHA"; then
   jobfail "clone or checkout of $PF_SHA failed"; exit 12
 fi
-[ "$(git -C "$PFD" rev-parse HEAD 2> /dev/null)" = "$PF_SHA" ] || { jobfail "HEAD is not $PF_SHA after checkout"; exit 12; }
+[ "$("${PFRUN[@]}" git -C "$PFD" rev-parse HEAD 2> /dev/null)" = "$PF_SHA" ] || { jobfail "HEAD is not $PF_SHA after checkout"; exit 12; }
 [ -f "$C/vps-run.sh" ] && [ -f "$C/runner.py" ] && [ -f "$C/redact.py" ] && [ -f "$C/scan.py" ] && [ -f "$C/pins.env" ] \
   || { jobfail "PF_SHA lacks vps-run.sh, runner.py, redact.py, scan.py or pins.env: refused"; exit 12; }
 # shellcheck disable=SC1091
 . "$C/pins.env"
-log "pagefeather HEAD $(git -C "$PFD" rev-parse HEAD); suites: wp $WP_DEVELOP_SHA, wc $WC_SHA"
+log "pagefeather HEAD $("${PFRUN[@]}" git -C "$PFD" rev-parse HEAD); suites: wp $WP_DEVELOP_SHA, wc $WC_SHA"
 
 # nvmrc_major <repo url> <sha>: the Node major the suite names at its pin (raw file at that sha, never a branch)
 nvmrc_major() {
@@ -169,21 +181,24 @@ run_arm() {
     wc | wc-api) co="wc"; repo=$WC_REPO; sha=$WC_SHA ;;
     *) jobfail "unknown suite $suite"; return 1 ;;
   esac
-  work=$RT/work-$co; run=$RT/run-$suite
+  work=$PFH/work-$co; run=$PFH/run-$suite
   log "arm $suite start"
   major=$(nvmrc_major "$repo" "$sha") || { jobfail "arm $suite: the .nvmrc of the pin could not be read"; return 1; }
   ensure_node "$major" || { jobfail "arm $suite: node $major could not be installed"; return 1; }
   echo "$(node --version) (.nvmrc major $major)" > "$RT/node-$suite.txt"
   if [ "$co" = wc ]; then   # corepack: Node 25 and later do not bundle it (#1287)
     command -v corepack > /dev/null 2>&1 || step corepack 300 npm install -g corepack || { jobfail "arm $suite: corepack is missing and did not install"; return 1; }
+    # shellcheck disable=SC2016
+    printf '#!/bin/bash\nif [ "${1:-}" = enable ]; then shift; exec %s enable --install-directory %s "$@"; fi\nexec %s "$@"\n' "$(command -v corepack)" "$PFH/bin" "$(command -v corepack)" > "$PFH/bin/corepack"
+    chmod 755 "$PFH/bin/corepack"; chown pf:pf "$PFH/bin/corepack"
   fi
   if [ ! -e "$RT/installed-$co" ] && [ ! -e "$RT/install-failed-$co" ]; then   # wc and wc-api share one checkout and one install; a failed one is not retried
-    if step "install-$co" "$ilim" bash "$C/vps-run.sh" install "$suite" "$work"; then : > "$RT/installed-$co"
+    if step "install-$co" "$ilim" "${PFRUN[@]}" bash "$C/vps-run.sh" install "$suite" "$work"; then : > "$RT/installed-$co"
     else : > "$RT/install-failed-$co"; jobfail "arm $suite: install failed (see install-$co.log)"; return 1; fi
   fi
   [ -e "$RT/installed-$co" ] || { jobfail "arm $suite: its checkout has no good install"; return 1; }
   # PF_TIER and the Pagefeather switches are cleared: the stock arm is the same on every tier
-  step "arm-$suite" "$rlim" env -u PF_TIER -u PF_SPECS -u PF_BROWSER -u PF_WORKERS bash "$C/vps-run.sh" baseline "$suite" "$work" "$run"
+  step "arm-$suite" "$rlim" "${PFRUN[@]}" env -u PF_TIER -u PF_SPECS -u PF_BROWSER -u PF_WORKERS bash "$C/vps-run.sh" baseline "$suite" "$work" "$run"
   rx=$?
   mv "$O/arm-$suite.log" "$O/run-$suite.log"
   # Playwright exits 1 when tests fail (a result). Any other status (a STOP 2 or 3, the limit 124, a kill) is a failed run.

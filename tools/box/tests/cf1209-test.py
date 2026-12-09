@@ -41,6 +41,8 @@ STUBS = {
     "apt-get": 'echo "apt-get $*" >> "$STUB_LOG"; exit 0',
     "systemctl": 'echo "systemctl $*" >> "$STUB_LOG"; exit 0',
     "docker": 'case "$1" in info) exit 0;; --version) echo "Docker version 27.0.0, build stub";; compose) echo "Docker Compose version v2.0.0";; esac; exit 0',
+    "runuser": 'echo "runuser $*" >> "$STUB_LOG"; shift 3; RUN_AS=pf exec "$@"',
+    "useradd": 'echo "useradd $*" >> "$STUB_LOG"', "usermod": 'echo "usermod $*" >> "$STUB_LOG"', "chown": 'exit 0', "id": 'exit 1',
     "node": 'echo "v$(cat "$BOX_ROOT/node-major").0.0"',
     "npm": 'echo 10.0.0', "pnpm": 'echo 9.0.0', "corepack": 'exit 0', "composer": 'exit 0', "php": 'echo "PHP 8.3.0 (stub)"',
     "free": 'echo "              total"; echo "Mem:          16000        1        2"', "nproc": 'echo 8',
@@ -67,7 +69,7 @@ esac''',
 FAKE_VPS = r'''#!/bin/bash
 act=$1 suite=$2 work=$3 run=${4:-}
 k=${suite//-/_}; k=${k^^}
-echo "vps-run $act $suite PF_TIER=[${PF_TIER-unset}] PF_BROWSER=[${PF_BROWSER-unset}] PF_SPECS=[${PF_SPECS-unset}] node=$(node --version)" >> "$STUB_LOG"
+echo "vps-run $act $suite RUN_AS=[${RUN_AS-root}] HOME=[$HOME] PF_TIER=[${PF_TIER-unset}] PF_BROWSER=[${PF_BROWSER-unset}] PF_SPECS=[${PF_SPECS-unset}] node=$(node --version)" >> "$STUB_LOG"
 case $act in
   install)
     eval "f=\${FAKE_INSTALL_FAIL_$k:-}"; [ -z "$f" ] || { echo "install failed"; exit 3; }
@@ -116,10 +118,11 @@ def run_job(text, sha=GOOD, env=None, scan_ok=True):
     bindir, root, repo = build(tmp, scan_ok)
     job = os.path.join(tmp, "job.sh")
     open(job, "w").write(text.replace("\nPF_SHA=__PF_SHA__\n", "\nPF_SHA=" + sha + "\n", 1))
-    e = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"], BOX_ROOT=root, STUB_LOG=os.path.join(tmp, "calls.log"), FAKE_REPO=repo, PF_TIER="WfP", PF_BROWSER="browser-run")
+    e = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"], BOX_ROOT=root, STUB_LOG=os.path.join(tmp, "calls.log"), FAKE_REPO=repo, BOX_PFHOME=os.path.join(tmp, "pfhome"), BOX_SUDOERS=os.path.join(tmp, "sudoers-pf"), PF_TIER="WfP", PF_BROWSER="browser-run")
     e.update(env or {})
     p = subprocess.run([BASH, job], env=e, capture_output=True, text=True, timeout=600)
     calls = open(os.path.join(tmp, "calls.log")).read() if os.path.exists(os.path.join(tmp, "calls.log")) else ""
+    p.pfhome, p.sudoers = e["BOX_PFHOME"], e["BOX_SUDOERS"]
     return p.returncode, root, calls, p
 
 
@@ -171,6 +174,11 @@ def suite(text, label):
     check(label + "the vps-run calls, in order (wc-api has no second install)", [" ".join(l.split()[1:3]) for l in calls.splitlines() if l.startswith("vps-run")], ["install wp", "baseline wp", "install wc", "baseline wc", "baseline wc-api"])
     check(label + "node per suite: wp under 20, wc and wc-api under 24", [l.split()[-1] for l in calls.splitlines() if l.startswith("vps-run")], ["node=v20.0.0", "node=v20.0.0", "node=v24.0.0", "node=v24.0.0", "node=v24.0.0"])
     check(label + "every timeout has a positive limit, and each vps-run call runs under one", sum(1 for l in calls.splitlines() if re.match(r"timeout [1-9]\d* .*vps-run\.sh", l)), 5)
+    check(label + "the suites run as pf: clone, install and baseline all go through runuser, with pf's HOME", [l.split()[1:3] for l in calls.splitlines() if l.startswith("vps-run") and ("RUN_AS=[pf] HOME=[%s]" % p.pfhome) not in l], [])
+    check(label + "the user pf is made and put in the docker group; sudoers is NOPASSWD", (sum(1 for l in calls.splitlines() if l.startswith("useradd") and " pf" in l), "usermod -aG docker pf" in calls, open(p.sudoers).read().strip() if os.path.exists(p.sudoers) else None), (1, True, "pf ALL=(ALL) NOPASSWD:ALL"))
+    shim = rd(os.path.join(p.pfhome, "bin"), "corepack") or ""
+    check(label + "the corepack shim sends enable to pf's bin", ("--install-directory %s/bin" % p.pfhome) in shim, True)
+    check(label + "git clone and checkout run under runuser", sum(1 for l in calls.splitlines() if l.startswith("runuser -u pf -- env") and (" git clone" in l or " checkout " in l)), 2)
     check(label + "docker is installed and started before the clone", calls.index("docker.io") < calls.index("systemctl enable --now docker") < calls.index("git clone"), True)
     check(label + "no credential is read: no creds file, no API", ("creds" in calls, "api.cloudflare" in calls), (False, False))
     # 2. a bad pin ends the job before the first apt call
@@ -214,7 +222,8 @@ MUTANTS = (
     ("M-tier", "PF_TIER is cleared", 'env -u PF_TIER -u PF_SPECS', 'env -u PF_SPECS'),
     ("M-redact", "the redact step", 'python3 -I "$C/redact.py" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"', 'true'),
     ("M-scan", "the pre-ship scan with its control (with redact removed too, the planted value must ship and be seen)", 'python3 -I "$C/scan.py" check "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (the control or a finding)"', 'true'),
-    ("M-head", "the HEAD equals the pin check", '[ "$(git -C "$PFD" rev-parse HEAD 2> /dev/null)" = "$PF_SHA" ]', 'true'),
+    ("M-user", "the suites run as root (no runuser)", 'PFRUN=(runuser -u pf -- env', 'PFRUN=(env'),
+    ("M-head", "the HEAD equals the pin check", '[ "$("${PFRUN[@]}" git -C "$PFD" rev-parse HEAD 2> /dev/null)" = "$PF_SHA" ]', 'true'),
 )
 if MUT:
     print("--- mutation phase: each edit must turn the suite red")
