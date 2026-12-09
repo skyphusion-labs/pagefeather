@@ -28,6 +28,9 @@ Check 4 is a measurement, not a pass or fail.
 """
 import http.cookiejar, json, os, random, re, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+
 ACC, SUB = os.environ.get("CLOUDFLARE_ACCOUNT_ID", ""), os.environ.get("SUB", "")
 TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "")
 # Phase B (#138): a site's own URL is its Custom Domain; the probe and the
@@ -45,14 +48,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def req(url, method="GET", data=None, headers=None, jar=None, redirect=False):
+def req(url, method="GET", data=None, headers=None, jar=None, redirect=False, cf=False):
+    """cf=True: a Cloudflare API call, retried by cf_retry (#2078). Else a call to a site, sent once."""
     h = {"User-Agent": UA, **(headers or {})}
     hs = [urllib.request.HTTPCookieProcessor(jar)] if jar is not None else []
     if not redirect:
         hs.append(NoRedirect)
     o = urllib.request.build_opener(*hs)
     try:
-        r = o.open(urllib.request.Request(url, data=data, headers=h, method=method), timeout=120)
+        rq = urllib.request.Request(url, data=data, headers=h, method=method)
+        r = cf_retry.urlopen(rq, timeout=120, opener=o.open) if cf else o.open(rq, timeout=120)
         return r.status, r.headers, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, e.headers, e.read().decode("utf-8", "replace")
@@ -63,7 +68,7 @@ def req(url, method="GET", data=None, headers=None, jar=None, redirect=False):
 
 
 def api(path):
-    st, h, b = req("https://api.cloudflare.com/client/v4/accounts/%s%s" % (ACC, path), headers={"Authorization": "Bearer " + TOKEN})
+    st, h, b = req("https://api.cloudflare.com/client/v4/accounts/%s%s" % (ACC, path), headers={"Authorization": "Bearer " + TOKEN}, cf=True)
     return st, json.loads(b) if b.startswith("{") else {}
 
 

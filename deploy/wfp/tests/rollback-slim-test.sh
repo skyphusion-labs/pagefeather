@@ -28,6 +28,7 @@ ACCOUNT_ID=test
 # shellcheck disable=SC1091
 . "$HERE/../lib.sh"
 ROOT=$T/root; mkdir -p "$ROOT/deploy/wfp"; cp -p "$REPO/deploy/wr" "$ROOT/deploy/wr"; cp -p "$REPO/deploy/wfp/obs_settings.py" "$ROOT/deploy/wfp/"
+mkdir -p "$ROOT/deploy/lib"; cp -p "$REPO/deploy/lib/cf_retry.py" "$ROOT/deploy/lib/"
 python3 -I -c 'import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True)' "$REPO/deploy/tools" "$ROOT/deploy/tools"
 WR=$ROOT/deploy/wr
 
@@ -94,6 +95,8 @@ got=$(save_rollback_tree wp-wfp-s-media ab96cafab127 "$SAVED" 2> "$T/s.log"); ch
 IFS=$'\t' read -r RBROOT RB RBWR <<< "$(rollback_deploy_dir "$SAVED")"
 check "rollback_deploy_dir puts the tree at the app's own path in a mirror, with its own wrangler" "${RB#"$RBROOT"}:${RBWR#"$RBROOT"}" "/apps/b2-app:/deploy/wr"
 check "  and the mirror carries obs_settings.py next to its deploy/wr (#1410: deploy/wr re-applies the log redaction)" "$([ -f "$RBROOT/deploy/wfp/obs_settings.py" ] && echo yes || echo no)" "yes"
+check "  and deploy/lib/cf_retry.py, so the mirror's obs_settings.py can import it (#2078)" "$([ -f "$RBROOT/deploy/lib/cf_retry.py" ] && echo yes || echo no)" "yes"
+check "  and the mirror's obs_settings.py runs from there (imports cf_retry; show with no token fails on the env, not the import)" "$(CLOUDFLARE_API_TOKEN=x python3 -I "$RBROOT/deploy/wfp/obs_settings.py" 2>&1 | grep -c ModuleNotFoundError)" "0"
 check "  node_modules and deploy/tools are real copies, not links" "$([ -d "$RB/node_modules" ] && [ ! -L "$RB/node_modules" ] && [ -d "$RBROOT/deploy/tools/node_modules" ] && [ ! -L "$RBROOT/deploy/tools" ] && echo copies || echo links)" copies
 check "  the mirror is not inside the app's root" "$([[ $RBROOT == "$ROOT"* ]] && echo inside || echo outside)" outside
 cp "$FA/wrangler.deploy.slim-test.toml" "$RB/wrangler.rollback.toml"

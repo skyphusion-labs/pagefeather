@@ -40,37 +40,68 @@ cf_curl() {
   if [ "${1:-}" = --cf-idempotent ]; then idem=1; shift; fi
   (
     set +e
+    umask 077
     w=$(mktemp -d "${TMPDIR:-/tmp}/pf-cfapi.XXXXXX") || exit 1
     # The path is written into the trap text now; the subshell's EXIT removes the token file, the body and the stdin copy.
     trap "rm -rf $(printf '%q' "$w")" EXIT
     chmod 700 "$w" || exit 1
+    # The knobs are digits only, else the default (ernst rt1209 #4: a non-number looped for ever, and bash arithmetic
+    # runs a $( ) inside a variable). Tries are capped at 10.
     tries=${CF_RETRY_TRIES:-4}; base=${CF_RETRY_BASE_S:-2}; ramax=${CF_RETRY_AFTER_MAX_S:-60}
-    out=""; method=""; url=""; data=""; head=0; args=()
+    case "$tries" in ''|*[!0-9]*) tries=4 ;; esac
+    case "$base" in ''|*[!0-9]*) base=2 ;; esac
+    case "$ramax" in ''|*[!0-9]*) ramax=60 ;; esac
+    tries=$((10#$tries)); base=$((10#$base)); ramax=$((10#$ramax))
+    [ "$tries" -ge 1 ] || tries=1; [ "$tries" -le 10 ] || tries=10
+    refuse() { echo "cf_curl: refused: $1 (deploy/lib/cf-api.sh, #2078)" >&2; exit 2; }
+    out=""; method=""; url=""; data=""; head=0; stdin=0; args=()
     while [ $# -gt 0 ]; do
       a=$1; shift
+      # Fail closed on a form the parser cannot read (ernst rt1209 #1, #2): a clustered or attached short option that
+      # carries the method, a body, the output or a config, e.g. -sX POST, -XPOST, -d@-, -sfo.
       case "$a" in
+        --*) ;;
+        -?) ;;
+        -*[XdTFoKDHu]*) refuse "the clustered or attached option $a; give -X, -d, -T, -F, -o, -K, -D, -H and -u on their own" ;;
+      esac
+      case "$a" in
+        -K|--config|-D|--dump-header|-u|--user|--oauth2-bearer) refuse "$a: cf_curl sends the token itself and reads the headers itself" ;;
+        -H|--header)
+          case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+            authorization:*) refuse "an Authorization header: cf_curl adds it, from a file, never on argv" ;;
+          esac
+          args+=("$a" "${1:-}"); shift; continue ;;
         -o|--output) out=${1:-}; shift; continue ;;
         -X|--request) method=${1:-}; args+=("$a" "${1:-}"); shift; continue ;;
         -I|--head) head=1 ;;
         -T|--upload-file)
           v=${1:-}; shift; data=PUT
-          if [ "$v" = - ]; then cat > "$w/stdin"; v=$w/stdin; fi
+          case "$v" in -|/dev/stdin|/dev/fd/*) [ "$stdin" = 0 ] || refuse "a second body on stdin"; stdin=1; cat > "$w/stdin"; v=$w/stdin ;; esac
           args+=("$a" "$v"); continue ;;
-        -d|--data|--data-binary|--data-raw|--data-ascii|--data-urlencode|-F|--form|--json)
+        -d|--data|--data-binary|--data-raw|--data-ascii|--data-urlencode|-F|--form|--form-string|--json)
           v=${1:-}; shift; [ -n "$data" ] || data=POST
-          if [ "$v" = @- ]; then cat > "$w/stdin"; v=@$w/stdin; fi
+          case "$v" in
+            @-) [ "$stdin" = 0 ] || refuse "a second body on stdin"; stdin=1; cat > "$w/stdin"; v=@$w/stdin ;;
+            *@-*|*@/dev/stdin*|*@/dev/fd/*|*'<-'*|*'</dev/stdin'*) refuse "a body read from stdin in a form cf_curl does not buffer ($a); use -d @- or --data-binary @-" ;;
+          esac
           args+=("$a" "$v"); continue ;;
         http://*|https://*) [ -n "$url" ] || url=$a ;;
       esac
       args+=("$a")
     done
+    # The token goes only to the Cloudflare API (ernst rt1209 #3): a site call routed onto cf_curl by mistake would send
+    # it to a tenant site. A loopback host is allowed for the test stand-ins.
+    host=${url#*://}; host=${host%%/*}; host=${host%%\?*}; host=${host##*@}
+    case "$host" in
+      api.cloudflare.com|api.cloudflare.com:443|127.0.0.1|127.0.0.1:*|localhost|localhost:*|'[::1]'|'[::1]:'*) ;;
+      *) refuse "the host ${host:-(none)} is not api.cloudflare.com; cf_curl sends the account token, so it calls only the Cloudflare API" ;;
+    esac
     if [ -z "$method" ]; then
       if [ -n "$data" ]; then method=$data; elif [ "$head" = 1 ]; then method=HEAD; else method=GET; fi
     fi
     method=$(printf '%s' "$method" | tr '[:lower:]' '[:upper:]')
     case "$method" in GET|HEAD|PUT|DELETE|OPTIONS) idem=1 ;; esac
     path=$(cf_api_path "$url")
-    umask 077
     printf 'header = "Authorization: Bearer %s"\n' "${CF_CURL_TOKEN:-${CLOUDFLARE_API_TOKEN:-}}" > "$w/cfg" || exit 1
     try=1
     while :; do
@@ -85,9 +116,9 @@ cf_curl() {
       [ -n "$code" ] || code=000
       why=""; any=0
       case "$rc" in
-        6|7|35) why="no connection (curl exit $rc)"; any=1 ;;
-        28) why="a timeout (curl exit 28)" ;;
-        16|18|52|55|56|92) why="a dropped connection (curl exit $rc)" ;;
+        6|7|35) why="no connection (exit $rc from the transfer)"; any=1 ;;
+        28) why="a timeout (exit 28 from the transfer)" ;;
+        16|18|52|55|56|92) why="a dropped connection (exit $rc from the transfer)" ;;
       esac
       if [ -z "$why" ]; then
         if [ "$code" = 429 ]; then

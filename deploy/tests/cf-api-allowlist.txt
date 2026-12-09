@@ -1,18 +1,19 @@
 # Allowed raw HTTP calls in deploy files that talk to the Cloudflare API (#2078, deploy/tests/cf-api-audit.py).
-# <file> | <text on the line> | <reason>. An entry must still match a line.
+# <file> | <text on the line> | <count of lines> | <reason>. An entry must match exactly its count of lines.
 
 # The helpers themselves.
-deploy/lib/cf-api.sh | curl -q -K "$w/cfg" -D "$w/h" | the helper: cf_curl's own curl
-deploy/provision/cf.mjs | res = await fetchImpl(url, init); | the helper: cfRetryFetch's own fetch
+deploy/lib/cf-api.sh | curl -q -K "$w/cfg" -D "$w/h" | 2 | the helper: cf_curl's own curl
+deploy/lib/cf-api.sh | authorization:*) refuse | 1 | the helper refusing a caller Authorization header, not a call
+deploy/provision/cf.mjs | res = await fetchImpl(url, init); | 1 | the helper: cfRetryFetch's own fetch
 
 # deploy/wfp/lib.sh: calls to the site, not to the Cloudflare API.
-deploy/wfp/lib.sh | curl -q -K "$cfg" "$@" | curl_cfg itself: a curl -K wrapper for site calls with a secret header (spike token); Cloudflare API calls use api() and cf_curl
-deploy/wfp/lib.sh | curl_cfg "$text" -s -m 120 "$1/_dbexport" | the site's /_dbexport (row_count), not the Cloudflare API
-deploy/wfp/lib.sh | store_api_code() { curl -q -s -o /dev/null | the site's Store API probe, not the Cloudflare API
-deploy/wfp/lib.sh | "$1/_dbping?nocache= | wait_site's probe of the site, not the Cloudflare API
-deploy/wfp/lib.sh | body=$(curl -q -s -m 60 -w '\n%{http_code}' "$1" | a GET of a site URL, not the Cloudflare API
-deploy/wfp/lib.sh | "$1/_build" | the site's /_build, not the Cloudflare API
-deploy/wfp/lib.sh | "$1/_evict" | the site's /_evict, not the Cloudflare API
+deploy/wfp/lib.sh | curl -q -K "$cfg" "$@" | 1 | curl_cfg itself: a curl -K wrapper for site calls with a secret header (spike token); Cloudflare API calls use api() and cf_curl
+deploy/wfp/lib.sh | curl_cfg "$text" -s -m 120 "$1/_dbexport" | 1 | the site's /_dbexport (row_count), not the Cloudflare API
+deploy/wfp/lib.sh | store_api_code() { curl -q -s -o /dev/null | 1 | the site's Store API probe, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_dbping?nocache= | 1 | wait_site's probe of the site, not the Cloudflare API
+deploy/wfp/lib.sh | body=$(curl -q -s -m 60 -w '\n%{http_code}' "$1" | 1 | a GET of a site URL, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_build" | 1 | the site's /_build, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_evict" | 1 | the site's /_evict, not the Cloudflare API
 
 # ---- shell files (seat strummer-rt1209): site calls and printed hints, each with its reason.
 deploy/deploy.sh | "$URL${PING_PATH}nocache=$RANDOM$i" | the site's ping path with the spike token, not the Cloudflare API
@@ -47,6 +48,13 @@ deploy/zone/apply.sh | echo "  curl -sL https://<tenant-host>/ | a printed hint 
 # ---- end shell files.
 
 # ---- Python files (seat rollins-rt1209).
+deploy/doctor-lib/facts.py | _OPEN = urllib.request.build_opener(_NoRedirect) | 1 | builds the no-redirect opener only; Api._req sends every call through cf_retry.urlopen(opener=_OPEN.open)
+deploy/wfp/alarm-record.py | r = urllib.request.urlopen(req, timeout=timeout) | 1 | the else branch of http_json (cf=False): a GET of the site's /_purgestate, not the Cloudflare API; every API call passes cf=True
+deploy/wfp/check.py | o = urllib.request.build_opener(*hs) | 1 | builds the opener for the site calls and the API call; the API call (cf=True) goes through cf_retry.urlopen(opener=o.open), the rest are site URLs
+deploy/wfp/snapshot.py | r = urllib.request.urlopen(req, timeout=60) | 1 | the else branch of http() (cf=False): the site's /_dbexport, /_dbcounts, /_dbimport and home page, not the Cloudflare API; api() and the token verify pass cf=True
+deploy/wfp/snapshot.py | curl --aws-sigv4 with the key in a config | 1 | a docstring about the R2 S3 call (s3()), not the Cloudflare API
+deploy/wfp/snapshot.py | args = ["curl", "-s", "-m", "300", "-K", "-", "--aws-sigv4" | 1 | s3(): the R2 S3 endpoint (<acct>.r2.cloudflarestorage.com) with SigV4 keys, not the Cloudflare API; its keys go on stdin (-K -)
+deploy/wfp/snapshot.py | subprocess.run(["curl", "-s", "-m", "60", "-K", "-", "--aws-sigv4" | 1 | s3 HEAD: the R2 S3 endpoint with SigV4 keys, not the Cloudflare API
 
 # ---- end Python files.
 

@@ -72,7 +72,7 @@ def check(name, got, want):
         print("FAIL %s: got %r, want %r" % (name, got, want))
 
 
-def run(answers, method, idem, extra="", stdin=""):
+def run(answers, method, idem, extra="", stdin="", url=None, env_extra=None, raw=None):
     d = tempfile.mkdtemp(prefix="cfretry.")
     os.makedirs(os.path.join(d, "bin"))
     p = os.path.join(d, "bin", "curl")
@@ -80,11 +80,15 @@ def run(answers, method, idem, extra="", stdin=""):
     os.chmod(p, 0o755)
     json.dump(answers, open(os.path.join(d, "answers.json"), "w"))
     flag = "--cf-idempotent " if idem else ""
+    call = raw or ('%s-s -m 5 -X %s %s -w "\\n%%{http_code}" "%s"' % (flag, method, extra, url or URL))
     script = ('set -euo pipefail; . "$1"; cf_retry_sleep() { echo "$1" >> "$CF_FAKE_DIR/sleeps"; }; '
-              'rc=0; cf_curl %s-s -m 5 -X %s %s -w "\\n%%{http_code}" "%s" > "$CF_FAKE_DIR/stdout" || rc=$?; echo "$rc" > "$CF_FAKE_DIR/rc"'
-              % (flag, method, extra, URL))
-    env = dict(os.environ, PATH=os.path.join(d, "bin") + ":" + os.environ["PATH"], CF_FAKE_DIR=d, CLOUDFLARE_API_TOKEN=TOKEN, TMPDIR=d)
-    pr = subprocess.run([os.environ.get("CF_TEST_BASH", "bash"), "-c", script, "x", HELPER], env=env, input=stdin, capture_output=True, text=True)
+              'rc=0; cf_curl %s > "$CF_FAKE_DIR/stdout" || rc=$?; echo "$rc" > "$CF_FAKE_DIR/rc"' % call)
+    env = dict(os.environ, PATH=os.path.join(d, "bin") + ":" + os.environ["PATH"], CF_FAKE_DIR=d, CLOUDFLARE_API_TOKEN=TOKEN, TMPDIR=d, **(env_extra or {}))
+    try:
+        pr = subprocess.run([os.environ.get("CF_TEST_BASH", "bash"), "-c", script, "x", HELPER], env=env, input=stdin, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        pr = subprocess.CompletedProcess([], 124, "", "TIMEOUT: cf_curl did not return in 30 s")
+        open(os.path.join(d, "rc"), "w").write("timeout\n")
     rd = lambda f: open(os.path.join(d, f)).read() if os.path.exists(os.path.join(d, f)) else ""
     calls = [json.loads(x) for x in rd("calls").splitlines()]
     sleeps = [int(x) for x in rd("sleeps").split()]
@@ -124,6 +128,34 @@ pr, calls, sleeps, out, rc, left = run([{"status": 502, "body": "bad"}, {"status
 check("-o: the caller's file holds the last body", open(d + "/got").read(), "good")
 pr, calls, sleeps, out, rc, left = run([{"status": 403, "body": "{}"}], "GET", False, "-f")
 check("-f: a 403 exits 22, one try", (rc, len(calls)), ("22", 1))
+
+# Fail closed (ernst rt1209 #1-#3): a form the parser cannot read, a second stdin body, another host, a caller's
+# Authorization header or -K: exit 2, nothing sent, the reason on stderr.
+U = URL
+for label, raw in [
+    ("clustered -sX POST", '-sX POST "%s"' % U),
+    ("attached -XPOST", '-s -XPOST "%s"' % U),
+    ("attached -d@-", '-s -X PUT -d@- "%s"' % U),
+    ("-F file=@-", "-s -X POST -F 'file=@-' \"%s\"" % U),
+    ("--data-binary @/dev/stdin", '-s -X PUT --data-binary @/dev/stdin "%s"' % U),
+    ("two bodies on stdin", '-s -X PUT -d @- --data-binary @- "%s"' % U),
+    ("a tenant site host", '-s "https://site-one.example.workers.dev/_dbping"'),
+    ("an Authorization header", "-s -H 'Authorization: Bearer x' \"%s\"" % U),
+    ("a caller -K", '-s -K /dev/null "%s"' % U),
+]:
+    pr, calls, sleeps, out, rc, left = run([{"status": 200, "body": "{}"}], "GET", False, raw=raw, stdin="b")
+    check("refused, %s: exit 2 and nothing sent" % label, (rc, len(calls)), ("2", 0))
+    check("refused, %s: says so" % label, "cf_curl: refused:" in pr.stderr, True)
+# The knobs are digits only (ernst rt1209 #4): a word falls back to 4 tries; a $( ) in a knob never runs.
+pr, calls, sleeps, out, rc, left = run([{"status": 503, "body": ""}], "GET", False, env_extra={"CF_RETRY_TRIES": "abc"})
+check("CF_RETRY_TRIES=abc: the default 4 tries", len(calls), 4)
+d0 = tempfile.mkdtemp(prefix="cfretry.")
+pr, calls, sleeps, out, rc, left = run([{"status": 503, "body": ""}], "GET", False,
+                                       env_extra={"CF_RETRY_BASE_S": "x[$(touch %s/pwned)]" % d0, "CF_RETRY_AFTER_MAX_S": "a[$(touch %s/pwned)]" % d0})
+check("a $( ) in CF_RETRY_BASE_S never runs", os.path.exists(d0 + "/pwned"), False)
+check("a bad CF_RETRY_BASE_S falls back to 2 s", sleeps, [2, 4, 8])
+pr, calls, sleeps, out, rc, left = run([{"status": 503, "body": ""}], "GET", False, env_extra={"CF_RETRY_TRIES": "99"})
+check("CF_RETRY_TRIES is capped at 10", len(calls), 10)
 
 print("cf-api.sh: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)
