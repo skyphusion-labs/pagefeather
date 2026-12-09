@@ -41,6 +41,9 @@ step() {  # step <name> <command...>: the output goes to its own step file; a no
   if [ "$rc" != 0 ]; then FAILED_STEP="$STEPN $name"; log "STEP $STEPN $name FAILED (rc $rc)"; exit 22; fi
   log "step $STEPN $name ok"
 }
+# pfjob_file <path>: 0 only when <path> is a regular file and no part of it is a link (readlink -f gives back the literal path). pfjob owns
+# /home/pfjob/work and could make it, or a directory in it, a link to /root, /proc or /var/lib/cloud; it is dead and locked before root reads (reap), so this holds.
+pfjob_file() { [ -f "$1" ] && [ "$(readlink -f -- "$1")" = "$1" ]; }
 # ---- finalize: the shape of tests/conformance/box-job.sh and the pc1202 s2 job: mask by value, scan with a control, tar, scan the tar, ship the EXTRACTED copy
 finalize() {
   local rc=$? S=$PFD/tests/conformance stop="" vf=$RT/vals.txt x="" f
@@ -49,6 +52,12 @@ finalize() {
   log "finalize start (job rc $rc)"
   cp "$RT/findings-prep.txt" "$O/findings-prep.txt" 2> /dev/null || true
   cp "$RAW" "$O/job.log"
+  # #2034: the memwatch record (root) and the build's dev.log copy (pfjob's, DATA: regular files only, capped), then memory and dmesg at the end
+  # pfjob's side is ONE fixed name, read only when no part of its path is a link (pfjob_file), and staged under its own name, so it can neither point root
+  # at another file nor replace a memwatch file (ernst, #2035 F1)
+  mkdir -p "$O/diag"; for f in "$RT"/diag/*; do [ -f "$f" ] && [ ! -L "$f" ] && tail -c 2000000 "$f" > "$O/diag/$(basename "$f")"; done
+  pfjob_file "$HOMEJ/diag/dev-a.log" && tail -c 2000000 "$HOMEJ/diag/dev-a.log" > "$O/diag/pfjob-dev-a.log"
+  { free -m; dmesg 2> /dev/null | tail -n 60; } > "$O/diag/end.txt" 2>&1
   {  # findings.txt: what the docs did not name (TM: each missing prerequisite is a finding). Fixed words and tool names only.
     echo "# findings: prerequisites the run needed that docs/guide/start-here-mysql.md and onboarding.md do not name"
     echo "# a missing tool shows as '<tool>: command not found' in a step file; this file lists each, with the step"
@@ -103,6 +112,7 @@ tgz_check() {  # tgz_check <tgz> <workdir>: prints the refusal and returns non-z
 stage_build() {  # stage_build <b|a>
   local w; w=$(mktemp -d "$RT/tgzchk.XXXXXX")
   [ -s "$HOMEJ/build-$1.tgz" ] || { echo "CHECK: no build-$1.tgz"; return 30; }
+  pfjob_file "$HOMEJ/build-$1.tgz" && pfjob_file "$HOMEJ/build-ids.txt" || { echo "CHECK: build-$1.tgz or build-ids.txt is reached through a link: refused"; return 30; }
   cp "$HOMEJ/build-$1.tgz" "$RT/build-$1.tgz"   # root's own copy is what is checked and extracted (pfjob is dead and locked by now)
   tgz_check "$RT/build-$1.tgz" "$w" || return $?
   rm -rf "$w" "$APP/build"
@@ -190,7 +200,8 @@ remove_and_read() (  # the body is a SUBSHELL ( ), so the creds2 token and its P
   out=$(pscale database show "$SITE" --org "$PSCALE_ORG" 2>&1) || rc=$?
   echo "pscale database show: exit $rc"; echo "$out"
   [ "$rc" != 0 ] || { echo "CHECK: pscale database show still shows the database"; exit 1; }
-  grep -qiE 'not.?found' <<< "$out" || { echo "CHECK: pscale database show failed, but not with not found"; exit 1; }
+  # pscale 0.360.0 says "database <name> does not exist in organization <org>" with exit 2 (measured run 3 attempt 5); older text said not found
+  [ "$rc" = 2 ] && grep -qiE 'not.?found|does not exist' <<< "$out" || { echo "CHECK: pscale database show failed, but not as gone (exit 2 with not found or does not exist)"; exit 1; }
 )
 step site-remove remove_and_read
 rm -f "$RT/creds2.env"

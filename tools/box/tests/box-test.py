@@ -772,15 +772,27 @@ check("creds2 scope: a brace body (the old shape) leaves the token in the shell,
 def job_finalize(text):
     i = text.index("finalize() {\n"); j = text.index("\n}\n", i) + 3
     return text[i:j]
-_fin = job_finalize(_job_text) if "_job_text" in globals() else job_finalize(open(os.path.join(HERE, "..", "jobs", "fr1208-proof", "job.sh")).read())
-def finalize_run(fin_text, steps, token=True):
-    """Runs fin_text as the EXIT trap of a job under set -euo pipefail whose last act is exit 22. steps: {file name: text}. Returns (rc, listing of /root/out, findings.txt from out.tgz or '')."""
-    D = tempfile.mkdtemp(); TEMPS.append(D)
-    for d_ in ("pf/tests", "out", "stage"): os.makedirs(D + "/" + d_)
+_fin_job = _job_text if "_job_text" in globals() else open(os.path.join(HERE, "..", "jobs", "fr1208-proof", "job.sh")).read()
+_fin = job_finalize(_fin_job)
+# #2034/#2035: finalize reads pfjob's work dir through pfjob_file, so the harness carries the REAL helper line and a HOMEJ of its own
+_pfjob_file = next(l_ for l_ in _fin_job.splitlines() if l_.startswith("pfjob_file() {"))
+def finalize_run(fin_text, steps, token=True, diag=None, members=None):
+    """Runs fin_text as the EXIT trap of a job under set -euo pipefail whose last act is exit 22. steps: {file name: text}. diag: None, "plain" (a root
+    diag file and a pfjob dev-a.log) or "linked" (pfjob's diag is a link to a directory root must not read). members: a list the out.tgz member names go into.
+    Returns (rc, listing of /root/out, findings.txt from out.tgz or '')."""
+    D = os.path.realpath(tempfile.mkdtemp()); TEMPS.append(D)   # realpath: macOS /var is a link, and pfjob_file refuses any link on the path
+    for d_ in ("pf/tests", "out", "stage", "pfjob"): os.makedirs(D + "/" + d_)
+    if diag:
+        os.makedirs(D + "/diag"); open(D + "/diag/mem.log", "w").write("00:00:01 avail 900\n")
+        if diag == "plain":
+            os.makedirs(D + "/pfjob/diag"); open(D + "/pfjob/diag/dev-a.log", "w").write("dev line\n")
+        else:
+            os.makedirs(D + "/elsewhere"); open(D + "/elsewhere/dev-a.log", "w").write("not pfjob's to give\n"); open(D + "/elsewhere/mem.log", "w").write("forged\n")
+            os.symlink(D + "/elsewhere", D + "/pfjob/diag")
     shutil.copytree(os.path.join(HERE, "..", "..", "..", "tests", "conformance"), D + "/pf/tests/conformance", ignore=shutil.ignore_patterns("__pycache__"))
     open(D + "/creds.env", "w").write(("CLOUDFLARE_API_TOKEN=cfzq7fakevalue-zq7\n" if token else "A=1\n"))  # gitleaks:allow (a planted fake)
     open(D + "/creds2.env", "w").write("")
-    h = ("set -euo pipefail\nRT=%s; OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; FAILED_STEP=''\n%s: > $RAW; : > $RT/vals.extra\nlog() { echo \"$*\"; }\n%s\ntrap finalize EXIT\n" % (D, ('export CLOUDFLARE_API_TOKEN=cfzq7fakevalue-zq7; ' if token else ''), fin_text))  # gitleaks:allow (a planted fake)
+    h = ("set -euo pipefail\nRT=%s; OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; HOMEJ=$RT/pfjob; FAILED_STEP=''\n%s: > $RAW; : > $RT/vals.extra\nlog() { echo \"$*\"; }\n%s\n%s\ntrap finalize EXIT\n" % (D, ('export CLOUDFLARE_API_TOKEN=cfzq7fakevalue-zq7; ' if token else ''), _pfjob_file, fin_text))  # gitleaks:allow (a planted fake)
     for n_, t_ in steps.items(): h += "printf '%%s\\n' %s > $O/%s\n" % (shlex.quote(t_), n_)
     h += "FAILED_STEP='2 b'; exit 22\n"
     open(D + "/h.sh", "w").write(h)
@@ -791,6 +803,7 @@ def finalize_run(fin_text, steps, token=True):
         with tarfile.open(D + "/out/out.tgz") as tf_:
             for m_ in tf_.getmembers():
                 if m_.name.endswith("findings.txt"): fnd = tf_.extractfile(m_).read().decode("utf-8", "replace")
+                if members is not None and m_.isfile(): members.append((m_.name.lstrip("./"), tf_.extractfile(m_).read().decode("utf-8", "replace")))
     return p.returncode, out_l, fnd
 _steps = {"step-01-a.log": "up.sh: bogustool: command not found", "step-02-b.log": "ok line, nothing missing here"}
 _rc, _ls, _fnd = finalize_run(_fin, _steps)
@@ -798,6 +811,11 @@ check("finalize: after a failing step whose LAST step file has no 'command not f
 check("finalize: findings.txt names the tool the first step file lacked (positive control for the findings loop)", "needs bogustool" in _fnd, True)
 _rc, _ls, _ = finalize_run(_fin, _steps, token=False)
 check("finalize: a stage that fails (gather has no CLOUDFLARE_API_TOKEN) leaves STOP.txt and no out.tgz in /root/out, rc 22 or more", (_rc >= 22, _ls), (True, ["STOP.txt"]))
+# #2034/#2035 F1: root's memwatch record and pfjob's ONE fixed file ship in diag/; a pfjob diag that is a link ships neither its files nor a forged memwatch record
+_m = []; _rc, _ls, _ = finalize_run(_fin, _steps, diag="plain", members=_m); _md = dict(_m)
+check("finalize diag: the root memwatch record and pfjob's dev-a.log (as pfjob-dev-a.log) ship in out.tgz, rc 22", (_rc, "out.tgz" in _ls, _md.get("diag/mem.log"), _md.get("diag/pfjob-dev-a.log"), "diag/end.txt" in _md), (22, True, "00:00:01 avail 900\n", "dev line\n", True))
+_m = []; _rc, _ls, _ = finalize_run(_fin, _steps, diag="linked", members=_m); _md = dict(_m)
+check("finalize diag: a pfjob diag that is a LINK is not read, and root's memwatch record is not replaced (F1)", (_rc, "out.tgz" in _ls, "diag/pfjob-dev-a.log" in _md, _md.get("diag/mem.log"), [n_ for n_, v_ in _m if "not pfjob" in v_ or "forged" in v_]), (22, True, False, "00:00:01 avail 900\n", []))
 
 # Part 2: release2 and destroy against the fake S3.
 T3 = tempfile.mkdtemp(); TEMPS.append(T3); pf3 = os.path.join(T3, "port")
@@ -1091,6 +1109,7 @@ MUTANTS = (
     ("C2-late-ud", "build_userdata takes creds2 without late", '    if creds2 and not late:\n        raise ValueError', '    if False:\n        raise ValueError'),
     ("C2-secrets", "BOX_CREDS2_FILE values are not checked", '+ creds_vals + creds2_vals', '+ creds_vals'),
     ("C2-rel-spaced", "release misses a creds2 key written with spaces around =", '(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*=', '(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)='),
+    ("J-pfjob-link", "root reads a pfjob file through a linked directory (#2035 F1)", 'pfjob_file() { [ -f "$1" ] && [ "$(readlink -f -- "$1")" = "$1" ]; }', 'pfjob_file() { [ -f "$1" ]; }'),
     ("J-fin-bare", "finalize runs under the job's set -e and pipefail again (the bare findings pipeline ends the trap)", "  set +e; set +o pipefail   # finalize must NEVER", "  : # finalize must NEVER"),
     ("J-fin-mv", "the final mv of out.tgz is unchecked", 'if ! mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; then', 'if false; then'),
     ("J-ua-post", "the wpcheck login POST goes out without a User-Agent (Python's default: Cloudflare 1010)", 'headers={"User-Agent": UA, "content-type"', 'headers={"content-type"'),
