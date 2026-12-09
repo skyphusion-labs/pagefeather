@@ -43,6 +43,9 @@ try:
         open(os.path.join(d, "vendor", "php_8_3.js"), "w").write("// loader " + marker)
         open(os.path.join(d, "index.js"), "w").write("// " + marker)
         open(os.path.join(d, "turnstile.mjs"), "w").write("// t")
+        os.makedirs(os.path.join(d, "index"))
+        open(os.path.join(d, "index", "pure.mjs"), "w").write("// module " + marker)
+        open(os.path.join(d, "index", "notes.txt"), "w").write("not packed")
         open(os.path.join(d, "package.json"), "w").write("{}")
         open(os.path.join(d, "README.md"), "w").write("not packed")
         os.makedirs(os.path.join(d, "node_modules", "x"))
@@ -63,6 +66,7 @@ try:
     names = tarfile.open(tgz).getnames()
     check("  it holds build/, vendor/ and the root sources", all(n in names for n in ("build/build-id.js", "build/site.zip", "build/public/x.css", "vendor/php_8_3.js", "index.js", "turnstile.mjs", "package.json")))
     check("  and not README.md or node_modules", "README.md" not in names and not any(n.startswith("node_modules") for n in names))
+    check("  index/*.mjs is packed, a non-.mjs file there is not (#1995)", "index/pure.mjs" in names and "index/notes.txt" not in names)
     check("  and not build/wordpress, build/cache or a build log (#507)", not any(n.startswith(("build/wordpress", "build/cache", "build/opcache.log")) for n in names))
     r = run("pack", a1, "aaaaaaaaaaaa", os.path.join(T, "x.tar.gz"))
     check("pack refuses an id that build/ does not hold", r.returncode != 0 and "build/ holds bbbbbbbbbbbb-wooprimed" in r.stderr)
@@ -79,6 +83,7 @@ try:
     out = tempfile.mkdtemp(dir=T)
     r = run("get", B, "bbbbbbbbbbbb-wooprimed", out)
     check("get: exit 0", r.returncode == 0)
+    check("  index/pure.mjs comes back (#1995)", open(os.path.join(out, "index", "pure.mjs")).read() == "// module B live")
     check("  the tree is the live build's own code", open(os.path.join(out, "index.js")).read().startswith("// B live") and open(os.path.join(out, "vendor", "php_8_3.js")).read() == "// loader B live")
     r = run("get", B, "dddddddddddd", tempfile.mkdtemp(dir=T))
     check("get: no artifact: exit 3", r.returncode == 3)
@@ -109,7 +114,7 @@ try:
         urllib.request.urlopen(urllib.request.Request(EP + "/%s/_build/artifact/ffffffffffff.tar.gz" % B, data=b.getvalue(), method="PUT"))
         o = tempfile.mkdtemp(dir=T)
         return run("get", B, "ffffffffffff", o), o
-    for name, kind, label in (("vendor/l", "link", "a symbolic link"), ("../escape.js", "file", "a path with .."), ("/abs.js", "file", "an absolute path"), ("node_modules/x.js", "file", "a name outside build/, vendor/, root sources"), ("build/../../x", "file", "build/ then ..")):
+    for name, kind, label in (("vendor/l", "link", "a symbolic link"), ("index/x.sh", "file", "a non-.mjs file in index/"), ("index/sub/y.mjs", "file", "a nested file in index/"), ("../escape.js", "file", "a path with .."), ("/abs.js", "file", "an absolute path"), ("node_modules/x.js", "file", "a name outside build/, vendor/, root sources"), ("build/../../x", "file", "build/ then ..")):
         r, o = bad(name, kind)
         check("get refuses %s" % label, r.returncode == 1 and "refused" in r.stderr and not os.path.exists(os.path.join(o, "build")))
     check("  nothing escaped the out dir", not os.path.exists(os.path.join(T, "escape.js")))

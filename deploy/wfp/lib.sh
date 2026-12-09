@@ -1394,6 +1394,13 @@ save_rollback_tree() {
   for f in "$APP"/*.js "$APP"/*.mjs "$APP/package.json" "$APP/package-lock.json"; do
     [ -f "$f" ] && { cp -p "$f" "$dest/" || { echo "the copy of $f failed"; return 1; }; }
   done
+  # #1995: the engine's modules (index.js imports ./index/*.mjs).
+  if [ -d "$APP/index" ]; then
+    mkdir -p "$dest/index" || { echo "the copy of index/ failed"; return 1; }
+    for f in "$APP"/index/*.mjs; do
+      [ -f "$f" ] && { cp -p "$f" "$dest/index/" || { echo "the copy of $f failed"; return 1; }; }
+    done
+  fi
   echo "  the rollback code is build/ (this clone built the live build last) with this tree's vendor/ and sources" >&2
   echo "$live"
 }

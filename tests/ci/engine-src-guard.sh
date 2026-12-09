@@ -25,6 +25,8 @@ allowed() {
     runtime/tests/phpwasm-exports.test.mjs | tests/conformance/browser-run.test.mjs) return 0 ;;
     # a live run: it edits the engine file itself (wrangler dev), it does not scan text. A move needs its own change.
     runtime/tests/php-source-layers-e2e.sh) return 0 ;;
+    # the undefined-name check parses index.js and each index/*.mjs on their own (#1995); it does not assert on text
+    tests/ci/undef/undef-check.mjs) return 0 ;;
     # a box tool reading the deployed tree's CRON_INTERVAL_MS default; not a test (box-job-test.sh feeds it a fixture)
     tests/conformance/box-job.sh) return 0 ;;
   esac

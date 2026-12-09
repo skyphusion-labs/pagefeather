@@ -20,7 +20,7 @@ import { classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetK
 import { readRetryBody, attemptRequest } from './retry-body.mjs';
 import { askPurgeAfterAnswer } from './purge-after-php.mjs';
 import { callPhpObject, isObjectCallDeadline, objectCallDeadlineMs, objectCallExempt } from './object-deadline.mjs';
-import { startByMs, objectShedPlan, startByResponse, shedAnswer, startByExempt, tagCallId, recheckStartBy, disconnectAnswer, disconnectSignal, tickFetch, tickResponse, TICK_PATH, START_BY_HEADER, CALL_HEADER } from './start-by.mjs';
+import { startByMs, objectShedPlan, startByResponse, startByExempt, tagCallId, recheckStartBy, disconnectAnswer, disconnectSignal, tickFetch, tickResponse, TICK_PATH, START_BY_HEADER, CALL_HEADER } from './start-by.mjs';
 import { IMPORT_HOLD_KEY, IMPORT_HOLD_MS, cronHeld } from './import-hold.mjs';
 import { MOVE_HOLD_KEY, moveHoldRequest } from './move-hold.mjs';
 import { SNAPSHOT_PATH, snapshotGate, gateResponse, takeSnapshot } from './db-snapshot.mjs';
@@ -60,7 +60,7 @@ import { refuseSocketsDecorator, parseMessage } from './runtime-guards.mjs';
 import wasmModule from './vendor/php_8_3.wasm';
 import * as loader from './vendor/php_8_3.js';
 import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__dont__use } from '@php-wasm/universal';
-import { inflateSync } from 'fflate';
+import { tablePrefix, readFailed, ocGroupOf, dbTableOf, diffCounts, ocKvKey, RunEnded, RUN_ENDED_REPLY, lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, buildZipIndex, lazyEntryData, lazyEntrySize, domainOfAddress, cleanAlt, disposeRpc, b64encode, b64decode, sqlChanges, sqlParams, sqlRow, quoteId } from './index/pure.mjs'; // #1995: the pure helpers
 import { createArena } from './inflate-arena.mjs';
 import { headroomStream } from './headroom.mjs';
 import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
@@ -139,11 +139,6 @@ let ENV;
 // Approach A (index-a.js) registers a MySQL handler here. B leaves it null and
 // every database message goes to D1.
 let dbHandler = null;
-// The WordPress table prefix of this site (php/wp-config.php reads WP_TABLE_PREFIX from PHP_ENV).
-function tablePrefix(env) {
-	try { const p = JSON.parse((env && env.PHP_ENV) || '{}').WP_TABLE_PREFIX; if (typeof p === 'string' && p) return p; } catch {}
-	return 'wp_';
-}
 export function setDbHandler(h) {
 	dbHandler = h;
 }
@@ -203,8 +198,6 @@ function objectCacheClear() {
 // cache would otherwise hand that to every later request: a 404 for a product that exists. poisoned also stops the
 // request's L2 sets that the undo log still holds (#352 defer), which run after the response.
 let ocReq = null;
-// #766: a failed READ statement (SELECT, WITH): PHP saw an empty result, whatever the error's class.
-function readFailed(failures) { return (failures || []).some((f) => f && /^\s*(SELECT|WITH)\b/i.test(String(f.sql || ''))); }
 function ocReqBegin() { ocReq = { writes: new Set(), poisoned: false }; objectCacheCap = OBJECT_CACHE_BYTES; }
 function ocReqForget() {
 	const r = ocReq;
@@ -227,12 +220,8 @@ function objectCacheDrop(k) {
 	objectCacheBytes -= e.n;
 	return true;
 }
-const OC_SEP = String.fromCharCode(0); // the NUL that object-cache-js.php puts after the group in a pkey
-function ocGroupOf(k) { const i = k.indexOf(OC_SEP); return i < 0 ? k : k.slice(0, i); }
 function ocCount(k, field) { const g = ocGroupOf(k) + "." + field; stats.ocGroups[g] = (stats.ocGroups[g] || 0) + 1; }
-function dbTableOf(sql) { const m = /\b(?:FROM|INTO|UPDATE|JOIN)\s+`?([A-Za-z0-9_]+)`?/i.exec(sql); if (m) return m[1].toLowerCase(); const w = /^\s*([A-Za-z]+)/.exec(sql); return w ? w[1].toLowerCase() : "?"; }
 function countTable(sql) { const t = dbTableOf(sql); stats.dbTables[t] = (stats.dbTables[t] || 0) + 1; }
-function diffCounts(now, was) { const o = {}; for (const k in now) { const dv = now[k] - (was[k] || 0); if (dv) o[k] = dv; } return o; }
 
 // L2 (KV) object cache (#218), BEHIND the in-isolate Map: a cold isolate reads a
 // shared KV store instead of MySQL. Only groups PHP already persists reach here (the
@@ -251,7 +240,6 @@ function ocL2Writer() {
 }
 function ocL2On() { return !!(ENV && ENV.OBJECT_CACHE_L2 === 'on' && ENV.OC_KV); }
 function ocTtlMs() { const t = Math.max(0, Math.min(3600, parseInt(ENV && ENV.OBJECT_CACHE_TTL, 10) || 10)); return t * 1000; }
-function ocKvKey(k) { return 'oc:' + encodeURIComponent(k); } // NUL-safe KV key from the pkey
 function ocStore(k, v, exp) {
 	const n = k.length + v.length;
 	if (n > objectCacheCap / 4) return false;
@@ -572,16 +560,6 @@ const phpLock = createPhpLock({ staleMs: LOCK_STALE_MS, stallMs: LOCK_STALL_MS, 
 // closes the NEW run's frame. Without it the lock was freed (or not) while the old run still owned module state (sqlDb, stats,
 // the armed frame) and its late statements landed in the next request.
 let runEpoch = 0;
-class RunEnded extends Error { constructor() { super('this PHP run was ended by the lock after it made no progress (php-lock stuck, #1571)'); this.runEnded = true; } }
-const RUN_ENDED_REPLY = JSON.stringify({ ok: false, error: 'this PHP run was ended by the lock (php-lock stuck, #1571)' });
-// The lock's bounds from the site settings (a deployed site keeps the defaults; the e2e shortens them).
-// PHP_LOCK_STALE_MS and PHP_LOCK_STALL_MS are read from the env on every fetch; they are NOT deploy settings (a site keeps the defaults) and exist so the
-// e2e can shorten the bounds. A deploy that sets them is out of contract.
-function lockBoundsFromEnv(env) {
-	const n = (v) => (/^[0-9]{4,6}$/.test(String(v || '')) ? Number(v) : NaN);
-	const s = n(env && env.PHP_LOCK_STALE_MS), m = n(env && env.PHP_LOCK_STALL_MS);
-	return { staleMs: s >= 1000 && s <= 600000 ? s : NaN, stallMs: m >= 1000 && m <= 600000 ? m : NaN };
-}
 let phpShedRefusedLogged = false;
 // #714: the overflowed requests this Worker isolate holds in flight now (PHP_OVERFLOW_MAX_HELD caps it).
 let ovHeld = 0;
@@ -593,10 +571,6 @@ function phpShedMs(env, inObject) {
 		console.log(JSON.stringify({ m: 'php-lock-setting', refused: b.refused }));
 	}
 	return b.ms;
-}
-// A request shed by the PHP lock: nothing ran, so the client may simply try again. Never stored by a cache.
-function phpShedResponse() {
-	return shedAnswer('The site is busy. Please try again in a few seconds.\n'); // #715 review2 10: one builder
 }
 // The cron alarm holds off this long after a deploy-time spike op finishes (#185).
 const SPIKE_CRON_GRACE_MS = 2000;
@@ -696,13 +670,6 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const STAGE_MIN_BYTES = 1024 * 1024;
 
-function isMediaUpload(req, url) {
-	if (req.method !== 'POST') return false;
-	if (url.pathname === '/wp-admin/async-upload.php' || url.pathname === '/wp-admin/media-new.php') return true;
-	const route = url.searchParams.get('rest_route') || (url.pathname.startsWith('/wp-json/') ? url.pathname.slice(8) : '');
-	return /^\/wp\/v2\/media\/?$/.test(route);
-}
-
 // The type of a file from its first bytes, and whether it looks like markup or code.
 function sniff(b) {
 	const at = (o, str) => [...str].every((c, i) => b[o + i] === c.charCodeAt(0));
@@ -748,10 +715,6 @@ async function stageUpload(req, env) {
 	return { body: marker, contentType: ct };
 }
 
-function newStats() {
-	return { calls: 0, ms: 0, failures: [], log: [], r2: {}, rowsRead: 0, rowsWritten: 0, inflates: 0, inflateBytes: 0, reinflates: 0, lazyWrites: 0, opRewrites: 0, rfN: 0, rfBytes: 0, rfMs: 0, rfFail: 0, rfCapped: 0, rfRetry: 0, rsN: 0, rsBytes: 0, rsMs: 0, rsFail: 0, rsCapped: 0, rsRetry: 0, dbTables: {}, ocGroups: {}, ocCalls: 0, ocHits: 0, l2N: 0, l2Ms: 0, l2Hits: 0, httpCalls: 0, httpMs: 0, txnOps: 0, undoRows: 0 };
-}
-
 // Every statement failure goes through here. resetFailTotal counts the isolate memory resets among
 // them and only grows, so a cron tick can read how many writes it has lost so far (#362) even when
 // trimStats cuts the list.
@@ -767,49 +730,6 @@ function noteFailure(f) {
 function trimStats() {
 	if (stats.log.length > 2000) stats.log.splice(0, stats.log.length - 1000);
 	if (stats.failures.length > 500) stats.failures.splice(0, stats.failures.length - 250);
-}
-
-// Entries of a zip, from its central directory. data() returns the file
-// bytes: a view for a stored entry, an inflated copy for a deflated one.
-function zipEntries(zip) {
-	const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
-	let eocd = zip.length - 22;
-	while (eocd >= 0 && dv.getUint32(eocd, true) !== 0x06054b50) eocd--;
-	if (eocd < 0) return [];
-	const total = dv.getUint16(eocd + 10, true);
-	let p = dv.getUint32(eocd + 16, true);
-	const dec = new TextDecoder();
-	const out = [];
-	for (let n = 0; n < total; n++) {
-		if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('bad zip central directory');
-		const method = dv.getUint16(p + 10, true);
-		const csize = dv.getUint32(p + 20, true);
-		const size = dv.getUint32(p + 24, true);
-		const nlen = dv.getUint16(p + 28, true);
-		const xlen = dv.getUint16(p + 30, true);
-		const clen = dv.getUint16(p + 32, true);
-		const local = dv.getUint32(p + 42, true);
-		const name = dec.decode(zip.subarray(p + 46, p + 46 + nlen));
-		p += 46 + nlen + xlen + clen;
-		out.push({
-			name,
-			method,
-			size,
-			data(out) {
-				const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
-				const raw = zip.subarray(start, start + csize);
-				return method === 0 ? raw : inflateSync(raw, { out: (out && out(size)) || new Uint8Array(size) });
-			},
-			// #582 E2: a self-contained copy of the COMPRESSED bytes, which outlives the pack (a pack is dropped at the end of
-			// the request and evicted under the held budget). data() of the copy inflates it as often as it is asked.
-			raw() {
-				const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
-				const copy = zip.slice(start, start + csize);
-				return { method, size, data: () => (method === 0 ? copy : inflateSync(copy, { out: new Uint8Array(size) })) };
-			},
-		});
-	}
-	return out;
 }
 
 // A MEMFS file whose contents are made on first read. Its size is known at
@@ -907,13 +827,6 @@ async function fetchRemotePack(name) {
 // the held pack. A read with the pack not held fails with EIO (the open fetches it first).
 // #569: a remote SITE file. The same, but PINNED while open (attachLazyContents tag.pin): no evict
 // drops an open file's bytes, so after a successful open() every read succeeds.
-// #569: a SITE_REMOTE boot that refuses (no ASSETS binding, OPcache off, the self-check failed). The
-// request handler answers it with a 503 that NAMES the reason (x-site-remote-refused), never a bare 500.
-function siteRefusal(code, message) {
-	const e = new Error('site refused (' + code + '): ' + message);
-	e.siteRemoteRefused = code;
-	return e;
-}
 function remoteSiteFile(FS, path, name, size) {
 	FS.writeFile(path, new Uint8Array(0));
 	attachLazyContents(FS.lookupPath(path).node, size, (out) => {
@@ -1165,58 +1078,6 @@ function lazyFile(FS, path, entry, src) {
 	attachLazyContents(FS.lookupPath(path).node, entry.size, (out) => entry.data(out), src ? { src, path } : null);
 }
 
-// Lazy MEMFS NODE creation (issue #218, LAZY_NODES=on). Eager node creation
-// (lazyFile per entry) makes a MEMFS node for every file in the tree at boot.
-// Node contents are already lazy, but each NODE object costs about 1 KiB of the
-// V8 JS heap, which x-wasm-mib (the PHP WASM heap only) does not measure yet
-// counts against the 128 MiB isolate cap. A request touches about a quarter of
-// the ~6800 files, so the other ~5000 nodes are ~5 MiB of V8 heap spent for
-// nothing: the headroom approach A needs for its JS MySQL client. This mounts a
-// directory INDEX onto a MEMFS dir and creates a child node only when the path
-// is first looked up (or the directory is listed), adapted from HostlessWP
-// (runtime/src/lazyfs.js at 739e8e7, GPL-2.0-or-later; docs/engineering/prior-art.md).
-// Files inflate and evict through attachLazyContents, exactly as lazyFile.
-function buildZipIndex(zip) {
-	const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
-	let eocd = zip.length - 22;
-	while (eocd >= 0 && dv.getUint32(eocd, true) !== 0x06054b50) eocd--;
-	if (eocd < 0) throw new Error('lazy: zip end-of-central-directory not found');
-	const total = dv.getUint16(eocd + 10, true);
-	const dec = new TextDecoder();
-	const root = { files: new Map(), dirs: new Map() };
-	let p = dv.getUint32(eocd + 16, true);
-	for (let n = 0; n < total; n++) {
-		if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('lazy: bad central directory entry');
-		const nlen = dv.getUint16(p + 28, true);
-		const xlen = dv.getUint16(p + 30, true);
-		const clen = dv.getUint16(p + 32, true);
-		const segs = dec.decode(zip.subarray(p + 46, p + 46 + nlen)).split('/');
-		const file = segs.pop();
-		let idx = root;
-		for (const s of segs) {
-			if (!s) continue;
-			let sub = idx.dirs.get(s);
-			if (!sub) idx.dirs.set(s, (sub = { files: new Map(), dirs: new Map() }));
-			idx = sub;
-		}
-		if (file) idx.files.set(file, p); // just the central-directory offset: a number, not a node
-		p += 46 + nlen + xlen + clen;
-	}
-	return { root, zip, dv };
-}
-// The file bytes for one central-directory offset, inflated on demand (same as zipEntries.data()).
-function lazyEntryData(zip, dv, p, out) {
-	const method = dv.getUint16(p + 10, true);
-	const csize = dv.getUint32(p + 20, true);
-	const size = dv.getUint32(p + 24, true);
-	const local = dv.getUint32(p + 42, true);
-	const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
-	const raw = zip.subarray(start, start + csize);
-	return method === 0 ? raw : inflateSync(raw, { out: (out && out(size)) || new Uint8Array(size) });
-}
-function lazyEntrySize(dv, p) {
-	return dv.getUint32(p + 24, true);
-}
 const lazyOpsCache = new WeakMap();
 const isLazyOps = new WeakSet();
 function lazyOpsFor(base, FS, store) {
@@ -1519,12 +1380,6 @@ function sendPending(env) {
 	return sendList(env, toSend);
 }
 
-// The domain of a recipient address, for a log line (never the whole address: #1062's privacy rule).
-function domainOfAddress(to) {
-	const s = String(to || '');
-	const at = s.lastIndexOf('@');
-	return at > 0 ? s.slice(at + 1).replace(/[>\s].*$/, '').toLowerCase().slice(0, 100) : null;
-}
 // Send a list of wp_mail messages: to the durable queue when it is on (#190), else straight
 // through the send_email binding. Returns a promise of { sent, failed }, or null for an empty list.
 function sendListOutcome(env, toSend) {
@@ -1641,25 +1496,6 @@ async function consumeEmailQueue(batch, env) {
 const AI_ALT_DEFAULT_MODEL = '@cf/llava-hf/llava-1.5-7b-hf';
 function captionLength() {
 	return ENV.AI_ALT_LENGTH === 'normal' || ENV.AI_ALT_LENGTH === 'long' ? ENV.AI_ALT_LENGTH : 'short';
-}
-// Tidy a model caption into alt text: one line, no wrapping quotes, no boilerplate
-// opener ("This image shows ...", "A photo of ..."), capped at a sane length on a
-// word boundary. WordPress sanitizes it again before it is stored.
-function cleanAlt(text, cap) {
-	let s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
-	s = s.replace(/^["'“”]+|["'“”]+$/g, '').trim();
-	s = s.replace(/^(the|this|an?)\s+(image|picture|photo|photograph)\s+(of|showing|shows|depicting|depicts|is of|is|featuring|features|containing|contains|portraying|portrays)\s+/i, '');
-	s = s.replace(/^(image|picture|photo|photograph)\s+of\s+/i, '');
-	s = s.replace(/^in\s+(this|the)\s+(image|picture|photo|photograph)\s*,?\s+/i, '');
-	if (!s) return s;
-	s = s.charAt(0).toUpperCase() + s.slice(1);
-	if (s.length > cap) {
-		s = s.slice(0, cap);
-		const sp = s.lastIndexOf(' ');
-		if (sp > cap * 0.6) s = s.slice(0, sp);
-		s = s.replace(/[\s,;:.\-]+$/, '');
-	}
-	return s;
 }
 async function aiAltOp(op) {
 	const t0 = Date.now();
@@ -2613,17 +2449,6 @@ const CRON_ALARM_BUILD_KEY = 'cron-alarm-build'; // #1152: the build this object
 const CRON_BACKLOG_KEY = 'cron-backlog';
 // #1120 review: { n, due }, the soon legs in a row without progress against as_due (cron-bound.mjs backlogStreak).
 const CRON_BACKLOG_STREAK_KEY = 'cron-backlog-streak';
-// #510: dispose a JS RPC result once its fields are read. An RPC result can carry a disposer (and,
-// over Cap'n Web, every object result does); left to the garbage collector it logs "An RPC result
-// was not disposed properly" (wp-a-lean: 4 and 8 warns in the two load windows, 2026-11-14).
-// A plain object with no disposer is left as it is. Never throws.
-function disposeRpc(r) {
-	try {
-		if (r && typeof r[Symbol.dispose] === 'function') r[Symbol.dispose]();
-	} catch {
-		// a failed dispose never fails the purge
-	}
-}
 // #837: approach A's purge (a-purge.mjs). With the site cron object (A_CRON=on), each ask goes to its requestPurge(),
 // which coalesces, keeps a refused purge pending and retries it (#699). Without one, this isolate retries in waitUntil
 // and its next request sends a purge still pending. A refused purge (1134) is never dropped before purgeWindowMs.
@@ -2874,19 +2699,6 @@ async function releaseReservedKey(key) {
 		return;
 	}
 	if (ENV && ENV.DB) await releaseReservedD1(ENV.DB, key);
-}
-
-function b64encode(bytes) {
-	let s = '';
-	for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-	return btoa(s);
-}
-
-function b64decode(str) {
-	const s = atob(str);
-	const out = new Uint8Array(s.length);
-	for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-	return out;
 }
 
 // GET/HEAD /skyphusion-invoice?k=&e=&s= : a signed, expiring link to an order's invoice
@@ -3274,27 +3086,6 @@ async function dbping(env, url, sql) {
 // - Booleans are bound as 1 and 0.
 // BEGIN, COMMIT and SAVEPOINT never reach here: d1-pdo.php answers them in PHP,
 // as for D1 (sql.exec() refuses them).
-function sqlChanges(db, run) {
-	const before = db.exec('SELECT total_changes()').raw().next().value[0];
-	run();
-	const after = db.exec('SELECT total_changes()').raw().next().value[0];
-	return after === before ? 0 : db.exec('SELECT changes()').raw().next().value[0];
-}
-function sqlParams(params) {
-	return (params || []).map((v) => (v && typeof v === 'object' && typeof v.$b === 'string' ? b64decode(v.$b).buffer : typeof v === 'boolean' ? (v ? 1 : 0) : v));
-}
-function sqlRow(row) {
-	let blob = false;
-	for (let i = 0; i < row.length; i++) {
-		const v = row[i];
-		if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) {
-			const bytes = v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-			row[i] = { $b: b64encode(bytes) };
-			blob = true;
-		}
-	}
-	return blob;
-}
 function sqlStatement(db, m) {
 	const t = Date.now();
 	stats.calls++;
@@ -3370,9 +3161,6 @@ function sqlRun(db, m, params) {
 // Source: the object's SQLite, or ?from=d1 for the DB binding (moving a B site
 // from D1). It runs under the PHP lock, so no PHP request writes meanwhile.
 const DUMP_PAGE = 500;
-function quoteId(name) {
-	return '"' + String(name).replace(/"/g, '""') + '"';
-}
 function dumpSource(env, from) {
 	if (from === 'd1') {
 		if (!env.DB) throw new Error('no DB binding');
