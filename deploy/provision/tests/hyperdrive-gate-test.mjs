@@ -3,6 +3,7 @@
 // caching: up to max_age, blind to writes) would serve an old version and so old options and transients.
 // Read at provision time from the Cloudflare API, fail closed. No network: every fetch is a fake, and the fake
 // FAILS on any call it does not expect (this suite's fence: a case past its refusal cannot reach a real API).
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { versionsGate, cachingDisabled, versionsFlagOn } from '../hyperdrive-gate.mjs';
 import { provisionSite } from '../provision.mjs';
 import { aBindings, aVars, mediaBucketName } from '../wp-site-config.mjs';

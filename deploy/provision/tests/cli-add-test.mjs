@@ -1,5 +1,6 @@
 // Offline test of `site add` output and the site token file (pagefeather#1779). The REAL provisionSite and installWordPress
 // run against a fake Cloudflare API (fetchImpl); only the network is faked. No live call.
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { mkdtempSync, writeFileSync, readFileSync, statSync, existsSync, rmSync, chmodSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';

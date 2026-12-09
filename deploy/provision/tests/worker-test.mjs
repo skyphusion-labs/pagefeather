@@ -5,6 +5,7 @@
 // 401; an injected modules/namespace/kvId/saasZoneId/secrets is IGNORED; a bad
 // name or unknown domain is a 400; idempotency returns the existing site; and wp
 // vs shop build the correct SERVER-side cfg (never the caller's).
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import worker, { POST_CHECK } from '../worker.mjs';
 POST_CHECK.waitMs = 0; POST_CHECK.settleMs = 0; // pagefeather#1767: no real waiting in a test
 

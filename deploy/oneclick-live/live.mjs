@@ -12,6 +12,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { cfRetryFetch } from '../provision/cf.mjs'; // #2078: the retry rule
 
 const API = 'https://api.cloudflare.com/client/v4';
 
@@ -28,10 +29,11 @@ export function client({ token, account, fetchImpl = fetch }) {
   if (!token) throw new Error('CF_TOKEN is not set');
   if (!/^[0-9a-f]{32}$/.test(account || '')) throw new Error('CLOUDFLARE_ACCOUNT_ID is not a 32-hex account id');
   const call = async (method, path, body) => {
-    const res = await fetchImpl(`${API}/accounts/${account}${path}`, {
+    // The three POSTs (dispatch namespace, R2 bucket, Access application) are not marked idempotent: a repeat after a created-but-lost answer would read as a failure or a second application.
+    const res = await cfRetryFetch(`${API}/accounts/${account}${path}`, {
       method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-    });
+    }, { fetchImpl });
     let json = null;
     try { json = await res.json(); } catch { json = null; }
     return { status: res.status, ok: res.ok && !(json && json.success === false), json, result: json && json.result };

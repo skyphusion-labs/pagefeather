@@ -1,5 +1,6 @@
 // Tests for the live deploy steps (#419). Offline: a stub Cloudflare API.
 //   node deploy/oneclick-live/tests/live-test.mjs
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

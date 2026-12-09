@@ -134,7 +134,7 @@ async function checkCloudflare({ acct, token, fetchImpl }, { withSignature = tru
   }
   if (!withSignature) return out;
   try {
-    const r = await cfFetch(token, 'POST', `/accounts/${acct}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature`, { fetchImpl });
+    const r = await cfFetch(token, 'POST', `/accounts/${acct}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature`, { fetchImpl, idempotent: true }); // #2078: marked, it signs a payload and creates nothing
     if (r.ok && r.result && r.result.signature) out.push(item('cf-signature', 'pass', 'createDatabaseSignature: answered (it signs a payload for a later create and creates nothing: measured live, pagefeather#1742 comment 7442019038)'));
     else {
       const detail = r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`;

@@ -3,6 +3,7 @@
 // and its resources, the registry entry LAST so a retry finds what is left; a dry run unless deleteData, and it
 // says that deleting the script deletes the site's database.
 // Run: node deploy/provision/tests/remove-site-test.mjs
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { removeNamespaceSite } from '../provision.mjs';
 import { parseArgs, removeCommand } from '../cli.mjs';
 import { spawnSync } from 'node:child_process';
