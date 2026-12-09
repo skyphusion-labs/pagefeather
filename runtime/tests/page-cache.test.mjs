@@ -2,6 +2,7 @@
 // runtime/index/page-cache.mjs holds the edge-cache header decision, the gateway purge scheduling and the versioned
 // pages request, moved out of index.js. State comes in as parameters: the purge object, ENV, the db handler.
 import test from 'node:test';
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import * as mod from '../index/page-cache.mjs';
 import { purgeCtx, schedulePurge, kickPurge, pageCacheHeaders, versionedPagesRequest } from '../index/page-cache.mjs';
@@ -144,4 +145,26 @@ test('versionedPagesRequest: the version is set on the URL; a failed read is nul
 		const empty = { oneShot: async () => ({ ok: true, rows: [] }) };
 		assert.equal(await versionedPagesRequest(get('https://shop.example/'), h, {}, empty), null);
 	} finally { console.log = log; }
+});
+
+test('pageCacheHeaders: each of no-cache, no-store and private alone keeps the page out of the edge cache', () => {
+	for (const cc of ['no-cache', 'no-store', 'private']) {
+		const out = run(get('https://shop.example/'), { httpStatusCode: 200, headers: { 'cache-control': cc } });
+		assert.equal(out.get('cloudflare-cdn-cache-control'), 'no-store', cc + ' alone');
+	}
+	assert.match(run(get('https://shop.example/'), { httpStatusCode: 200, headers: { 'cache-control': 'public, max-age=60' } }).get('cloudflare-cdn-cache-control'), /^max-age=120/, 'control: a public answer is stored');
+});
+
+test('index.js: every call of the moved functions passes ENV and the purge object, and the per-request reset stays', () => {
+	const src = engineSrc();
+	const calls = (name) => [...src.matchAll(new RegExp('(?<!function )\\b' + name + '\\(([^;\\n]*)', 'g'))].map((m) => m[1]);
+	const sp = calls('schedulePurge');
+	assert.equal(sp.length, 3, 'three schedulePurge calls: ' + JSON.stringify(sp));
+	for (const a of sp) assert.match(a, /^(ocCtx|ctx), ENV, purge\)/, 'schedulePurge(' + a);
+	assert.deepEqual(calls('kickPurge').map((a) => a.replace(/\).*$/, '')), ['ctx, ENV, purge']);
+	assert.equal(calls('versionedPagesRequest').filter((a) => !/^req, h, (ENV|env), dbHandler\)/.test(a)).length, 0);
+	// handleMessage sets the flag; handleInner clears it once per request, after the body-size refusal and before PHP runs.
+	assert.equal(src.split('purge.purgeRequested = true;').length - 1, 1);
+	assert.equal(src.split('purge.purgeRequested = false;').length - 1, 1);
+	assert.match(src, /status: 413 \}\);\n\t+purge\.purgeRequested = false;\n\t+pendingEmails = \[\];/, 'the reset is in the per-request setup');
 });
