@@ -44,7 +44,7 @@ test('flag on: the short TTL never makes a product page LONGER lived than the si
 
 test('index.js uses it in pageCacheHeaders, and always removes the mark from the answer', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl \} from '\.\/page-cache-ttl\.mjs';/);
+	assert.match(src, /import \{ PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl \} from '\.\.\/page-cache-ttl\.mjs';/);
 	const fn = src.slice(src.indexOf('function pageCacheHeaders('), src.indexOf('\n}\n', src.indexOf('function pageCacheHeaders(')));
 	assert.match(fn, /edgeCacheControl\(ttl, productTtl\(env\), isProductPage\(r\.headers\)\)/);
 	assert.ok(!/stale-while-revalidate=600/.test(fn), 'the old literal rule is gone from pageCacheHeaders');

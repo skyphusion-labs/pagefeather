@@ -340,6 +340,7 @@ jobs:
           node --test runtime/tests/pure.test.mjs
           node --test runtime/tests/lazy-fs.test.mjs
           node --test runtime/tests/packs.test.mjs
+          node --test runtime/tests/page-cache.test.mjs
           npm ci --prefix tests/ci/undef --ignore-scripts --no-audit --no-fund
           node tests/ci/undef/undef-check-test.mjs
           node tests/ci/undef/undef-check.mjs

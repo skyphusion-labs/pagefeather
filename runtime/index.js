@@ -85,12 +85,11 @@ import { overflowSettings, shouldOverflow, createPicker, overflowName, objectBus
 import { selfFetchRoute, selfFetchPoolAvailable, selfFetchCalls, selfFetchSameIsolate, selfFetchOutcome, SELF_FETCH_OBJECT, SELF_SAME_ISOLATE_HEADER, SELF_REFUSAL_SAME_ISOLATE, SELF_CACHE_ONLY_HEADER, SELF_CACHE_MISS_HEADER, selfCacheMissResponse, httpErrorReply } from './self-fetch.mjs';
 import { probeTrace } from './probe-trace.mjs';
 import { phpRunTraceOn, phpRunLine } from './php-run-trace.mjs';
-import { pageCacheRoute, storeRequestSide, busyAnswerFor } from './page-copy.mjs';
+import { pageCacheRoute, busyAnswerFor } from './page-copy.mjs';
 import { phpRequestBody } from './request-body.mjs';
 import { stampRendered } from './page-stamp.mjs';
-import { PRODUCT_PAGE_HEADER, productTtl, isProductPage, edgeCacheControl } from './page-cache-ttl.mjs';
 import { NO_CACHE_API, purgeWindowMs, onAsk, onDue, onResult } from './purge-state.mjs';
-import { createGatewayPurger, aPurgeRoute, PURGE_OBJECT_NAME } from './a-purge.mjs'; // #837
+import { schedulePurge, kickPurge, pageCacheHeaders, versionedPagesRequest } from './index/page-cache.mjs'; // #1998
 import { budgetAcquire, budgetRefused } from './purge-budget-client.mjs';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import siteZip from './build/site.zip';
@@ -1068,7 +1067,7 @@ async function handleMessage(raw, epoch = runEpoch) {
 	if (m.purgeZone) return JSON.stringify(await purgeZoneOp(m.purgeZone));
 	if (m.browserRender) return JSON.stringify(await browserRenderOp(m.browserRender));
 	if (m.cache === 'purge') {
-		purgeRequested = true;
+		purge.purgeRequested = true;
 		// #704: why edge-cache.php asked (a hook and a name only), once per distinct reason in a request.
 		if (m.why) console.log(JSON.stringify({ m: 'purge-why', why: String(m.why).slice(0, 120) }));
 		return '{}';
@@ -1687,7 +1686,7 @@ async function imageJob(B, job) {
 	return bytes;
 }
 // Set by the Edge Cache mu-plugin when content changes. Read after the request.
-let purgeRequested = false;
+const purge = { purgeRequested: false, gatewayPurger: null }; // #1998: the purge state of index/page-cache.mjs, passed in
 // The mail state (#1996): the bindings the email area (runtime/index/email.mjs) reads and writes, as one object passed in. Were six
 // module lets in this file; the fields keep their meaning:
 //   tickMail         the mail side of the cron tick that is running PHP now, or null. Set and cleared by runCron inside its
@@ -1720,60 +1719,6 @@ const CRON_ALARM_BUILD_KEY = 'cron-alarm-build'; // #1152: the build this object
 const CRON_BACKLOG_KEY = 'cron-backlog';
 // #1120 review: { n, due }, the soon legs in a row without progress against as_due (cron-bound.mjs backlogStreak).
 const CRON_BACKLOG_STREAK_KEY = 'cron-backlog-streak';
-// #837: approach A's purge (a-purge.mjs). With the site cron object (A_CRON=on), each ask goes to its requestPurge(),
-// which coalesces, keeps a refused purge pending and retries it (#699). Without one, this isolate retries in waitUntil
-// and its next request sends a purge still pending. A refused purge (1134) is never dropped before purgeWindowMs.
-let gatewayPurger = null;
-function purgeCtx(ctx) {
-	const env = ENV || {};
-	return {
-		waitUntil: (p) => ctx.waitUntil(p),
-		purge: () => ctx.exports.Pages.purge(['wp-pages']),
-		handOff: aPurgeRoute(env) === 'object' ? () => env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(PURGE_OBJECT_NAME)).requestPurge({ purgeOnly: true }) : undefined,
-	};
-}
-function schedulePurge(ctx) {
-	if (!gatewayPurger) gatewayPurger = createGatewayPurger({ env: ENV, dispose: disposeRpc });
-	gatewayPurger.ask(purgeCtx(ctx));
-}
-// The isolate's next request sends a local purge a refusal left pending (a no-op otherwise).
-function kickPurge(ctx) {
-	if (gatewayPurger && ctx && ctx.exports && gatewayPurger.state().pending) gatewayPurger.kick(purgeCtx(ctx));
-}
-
-// Page cache (Workers Cache, issue #63): the request conditions (what can be stored, what goes to the cached Pages
-// entrypoint, the store decision's request side) live in page-copy.mjs, the one copy of them (#1328).
-function pageCacheHeaders(req, url, r, out, env, failed = 0) {
-	const ttl = Number(env.PAGE_CACHE_TTL || 120);
-	const wpCc = String([].concat(r.headers['cache-control'] || []).join(','));
-	const cacheable =
-		storeRequestSide(req, url, env) && // page-copy.mjs: a GET or HEAD, the cache on, no excluded path or param, no WP cookie or authorization
-		failed === 0 && // #766: an answer made while a statement failed (a read that came back empty) is never stored
-		[200, 301, 404].includes(r.httpStatusCode) &&
-		!r.headers['set-cookie'] &&
-		!/no-cache|no-store|private/i.test(wpCc);
-	// #628 C2: edge-cache.php marks product, shop and category pages for the Worker only. The mark
-	// never leaves, cached or not (page-cache-ttl.mjs).
-	out.delete(PRODUCT_PAGE_HEADER);
-	if (cacheable) {
-		// The edge keeps it (cloudflare-cdn-cache-control, consumed by Cloudflare and
-		// not sent on). The browser must ask again (no-cache): there is no Vary: Cookie
-		// now, so a browser that kept the page would show the logged-out copy after a login.
-		// PAGE_CACHE_PRODUCT_TTL (#628 C2, off by default) gives product pages a shorter TTL.
-		out.set('cloudflare-cdn-cache-control', edgeCacheControl(ttl, productTtl(env), isProductPage(r.headers)));
-		out.set('cache-control', 'no-cache');
-		out.set('cache-tag', 'wp-pages');
-	} else {
-		// Not stored at the edge, also when WordPress sent its own no-cache (which the
-		// cache would store as stale).
-		out.set('cloudflare-cdn-cache-control', 'no-store');
-		// #759: WordPress sends no-cache, private on logged-in and 404 pages. The browser
-		// must not keep them without no-store (wordpress-develop cache-control-headers-directives).
-		const cc = String(out.get('cache-control') || wpCc || '');
-		if (!cc) out.set('cache-control', 'private, no-store');
-		else if (!/no-store/i.test(cc)) out.set('cache-control', cc + ', no-store');
-	}
-}
 
 // One R2 operation for the R2 Uploads mu-plugin (php/r2-uploads.php).
 // Bodies cross the PHP to JS bridge as base64.
@@ -2062,7 +2007,7 @@ async function selfFetchFromCache(url, method, headers, signal) {
 	const t0 = Date.now();
 	let r = null;
 	try {
-		const pages = pageVersions.pageVersionsOn(ENV, dbHandler) ? await versionedPagesRequest(req, h, ENV) : new Request(req, { headers: h });
+		const pages = pageVersions.pageVersionsOn(ENV, dbHandler) ? await versionedPagesRequest(req, h, ENV, dbHandler) : new Request(req, { headers: h });
 		if (!pages) return null;
 		r = await ocCtx.exports.Pages.fetch(pages);
 	} catch (e) {
@@ -2107,7 +2052,7 @@ async function selfFetchOnPool(url, method, headers, body, signal) {
 	if (outcome === 'timeout') throw signal.reason || err || new Error('timeout');
 	if (err) throw err;
 	if (sameIsolate) throw new Error(SELF_REFUSAL_SAME_ISOLATE);
-	if (r.headers.get('x-cache-purge') === 'front' && ocCtx) schedulePurge(ocCtx);
+	if (r.headers.get('x-cache-purge') === 'front' && ocCtx) schedulePurge(ocCtx, ENV, purge);
 	return r;
 }
 function httpRefusal(url) {
@@ -4051,7 +3996,7 @@ const site = {
 				}
 				r.headers.set('x-php-overflow', overflowName(i));
 				// The object handed a content change's purge back (x-cache-purge: front): this Worker owns the page cache.
-				if (r.headers.get('x-cache-purge') === 'front') schedulePurge(ctx);
+				if (r.headers.get('x-cache-purge') === 'front') schedulePurge(ctx, ENV, purge);
 				return r;
 			}
 			} finally {
@@ -4147,7 +4092,7 @@ export default {
 		const adminRefused = await adminGate(req, env);
 		if (adminRefused) return adminRefused;
 		// @admin-gate-end
-		kickPurge(ctx); // #837
+		kickPurge(ctx, ENV, purge); // #837
 		// #912: //checkout-link is the home page. Merge the slash and redirect.
 		// #1005: GET, HEAD and OPTIONS only. A 301 on any other method is followed as GET and the body is lost.
 		const merged = collapsedSlashRedirect(req.url, req.method);
@@ -4164,7 +4109,7 @@ export default {
 			h.delete(SELF_CACHE_ONLY_HEADER); // #1170: only the engine's own self-hop sends it
 			// #296 step 1: with PAGE_CACHE_VERSIONS=on the version is SET on the URL (the cache key); a
 			// failed read gives null, and the request is served below, uncached.
-			const pages = pageVersions.pageVersionsOn(env, dbHandler) ? await versionedPagesRequest(req, h, env) : new Request(req, { headers: h });
+			const pages = pageVersions.pageVersionsOn(env, dbHandler) ? await versionedPagesRequest(req, h, env, dbHandler) : new Request(req, { headers: h });
 			if (pages) return ctx.exports.Pages.fetch(pages);
 			pcvMissed = true;
 		}
@@ -4191,24 +4136,6 @@ export default {
 		return approachACronScheduled(event, env, ctx, siteOrigin, BUILD_ID);
 	},
 };
-
-// #296 step 1 (PAGE_CACHE_VERSIONS=on): read the page version on the gateway's OWN connection, then
-// send the request to Pages with the version SET on its URL, which is the cache key. A write bumps
-// the version in the same statement (page-versions.mjs triggers), so the next request of any
-// isolate asks for a new key. A failed or slow read returns null: the gateway serves the request
-// uncached, never from an old key. One log line per read (m: pcv), so a run can measure its cost.
-const PCV_TIMEOUT_MS = 3000;
-async function versionedPagesRequest(req, h, env) {
-	const t0 = Date.now();
-	const read = await Promise.race([
-		pageVersions.readPageVersion((sql) => dbHandler.oneShot(env, sql), tablePrefix(env)).catch((e) => ({ ok: false, error: String(e) })),
-		new Promise((res) => setTimeout(() => res({ ok: false, error: 'timeout' }), PCV_TIMEOUT_MS)),
-	]);
-	const ms = Date.now() - t0;
-	console.log(JSON.stringify(read.ok ? { m: 'pcv', ok: true, ms, v: read.v } : { m: 'pcv', ok: false, ms, error: String(read.error).slice(0, 200) }));
-	if (!read.ok) return null;
-	return new Request(pageVersions.versionedUrl(req.url, read.v), new Request(req, { headers: h }));
-}
 
 // #598 / #603: the ONE conversion of a refused boot into the known 503, for every route and both callers (the object
 // and the Worker, variant a). A cron leg converts its own into a deferral (alarmRun).
@@ -4596,7 +4523,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				body = await phpRequestBody(req); // #1344: a GET's JSON body reaches PHP, as on stock (request-body.mjs)
 			}
 			if (body && body.length > maxBody) return new Response('request body too large', { status: 413 });
-			purgeRequested = false;
+			purge.purgeRequested = false;
 			mailState.pendingEmails = [];
 			mailState.emailDueRequest = false;
 			const r2before = JSON.stringify(stats.r2);
@@ -4629,7 +4556,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			const op1 = wantOpcache ? opcacheMark(await opcacheStats(php), php) : null;
 			// Approach A: close this request's MySQL connection after the response.
 			if (dbHandler) (ctx ? ctx.waitUntil(dbHandler.end()) : dbHandler.end());
-			if (ctx && ctx.exports && purgeRequested) schedulePurge(ctx);
+			if (ctx && ctx.exports && purge.purgeRequested) schedulePurge(ctx, ENV, purge);
 			const out = new Headers();
 			// In the PHP object, the object itself coalesces the purges of the whole site (issue #78).
 			// x-cache-purge (scheduled or coalesced) is for tests.
@@ -4641,7 +4568,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// called below once the runtime is dropped (a reset) or once the answer is built (any other failure).
 			let purgeReset = null;
 			let purgeRetry = null;
-			if (ctx && ctx.requestPurge && purgeRequested) {
+			if (ctx && ctx.requestPurge && purge.purgeRequested) {
 				const pa = await askPurgeAfterAnswer(ctx, url.pathname);
 				if (pa.header != null) out.set('x-cache-purge', pa.header);
 				purgeReset = pa.resetKind;
