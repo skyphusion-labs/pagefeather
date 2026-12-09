@@ -116,9 +116,9 @@ cf_curl() {
       [ -n "$code" ] || code=000
       why=""; any=0
       case "$rc" in
-        6|7|35) why="no connection (curl exit $rc)"; any=1 ;;
-        28) why="a timeout (curl exit 28)" ;;
-        16|18|52|55|56|92) why="a dropped connection (curl exit $rc)" ;;
+        6|7|35) why="no connection (exit $rc from the transfer)"; any=1 ;;
+        28) why="a timeout (exit 28 from the transfer)" ;;
+        16|18|52|55|56|92) why="a dropped connection (exit $rc from the transfer)" ;;
       esac
       if [ -z "$why" ]; then
         if [ "$code" = 429 ]; then
