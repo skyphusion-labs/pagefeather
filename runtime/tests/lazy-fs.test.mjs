@@ -317,7 +317,8 @@ test('index.js: every call into the lazy file system passes the state it needs',
 	const src = engineSrc();
 	const count = (re) => (src.match(re) || []).length;
 	assert.equal(count(/^const lfs = createLfs\(\(\) => ENV\);/gm), 1, 'one state, made once, with the live ENV as its accessor');
-	assert.equal(count(/\bevictLazy\(lfs, packs\);/g), 2, 'handleInner and runCron');
+	assert.equal(count(/\bevictLazy\(lfs, packs\);/g), 1, 'handleInner; runCron is in cron.mjs');
+	assert.equal(count(/\bevictLazy\(x\.lfs, x\.packs\);/g), 1, 'runCron, with the state from cronCtx');
 	assert.equal(count(/\bevictLazy\(\)(?! drops)/g), 0, 'no call without the state (a comment names it)');
 	assert.equal(count(/\btracing\(ENV\)/g), 3, 'the trace route, the begin and the end of a request');
 	assert.equal(count(/\btracing\(\)/g), 0);

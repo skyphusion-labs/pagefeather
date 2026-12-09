@@ -328,7 +328,7 @@ test('#1999 index.js call sites pass the state and callbacks the moved functions
 	assert.equal(count(/(?<!function )\btxnRecover\(/g), 4, 'the constructor, the fetch recovery, the alarm, the /_frame route');
 	assert.equal(count(/await txnRecover\([^()]*, undo, deleteFrameR2\)/g), 4);
 	assert.equal(count(/\btxnEndStrict\(sql, this\.ctx\.storage, undo, fault\)/g), 1);
-	assert.equal(count(/(?<!function )\btxnEnd\([^()]*, undo, fault\)/g), 2);
+	assert.equal(count(/(?<!function )\btxnEnd\([^()]*, undo, fault\)/g), 1);
 	assert.equal(count(/txnOp\(dbState\.sqlDb, dbState\.sqlStorage, m\.txn, undo\)/g), 1);
 	assert.equal(count(/sqlStatement\(dbState\.sqlDb, m, dbState, fault, stats, noteFailure\)/g), 1);
 	assert.equal(count(/(?<!function )d1ping\(req, env, url, ctx, dbHandler, withPhp\)/g), 2, 'both routes');

@@ -1,0 +1,158 @@
+// The cron leg, run as code (#1997, #1320). runtime/index.js cannot be imported under node (it loads php-wasm); the code now lives in
+// runtime/index/cron.mjs, which node can import. This calls every export with a fake context (the x that index.js builds as cronCtx)
+// and a fake php, and pins the CRON_TEST_FATAL hook (ernst's note): the old `typeof ENV !== 'undefined'` guard read the hook as OFF when
+// the name was out of scope, silently. In the module the hook reads x.getEnv(); these tests go red if it turns off, or if it cannot read.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { engineSrc } from './engine-src.mjs';
+import { createLfs } from '../index/lazy-fs.mjs';
+import { createPacks } from '../index/packs.mjs';
+import { createCronState, runCron, cronFrame, pruneDedupe, CRON_SKIP_KEY, CRON_CLEAN_KEY, CRON_LAST_KEY, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY, CRON_BACKLOG_KEY, CRON_BACKLOG_STREAK_KEY } from '../index/cron.mjs';
+
+const quiet = async (fn) => { const l = console.log, e = console.error; const lines = []; console.log = console.error = (...a) => lines.push(a.join(' ')); try { return [await fn(), lines]; } finally { console.log = l; console.error = e; } };
+const PRIVATE = 'priv';
+function fakePhp(captured, text = '{"ran":[]}') {
+	return { [PRIVATE]: { HEAPU8: { length: 100 * 1048576 }, FS: { unlink: (p) => { captured.unlinked = p; } } }, run: async ({ code }) => { captured.code = code; captured.during(); return { text }; } };
+}
+function ctx(over = {}) {
+	const calls = [];
+	const lfs = createLfs(() => ({})), packs = createPacks();
+	lfs.inflated.set(() => calls.push('evictLazy'), 10); lfs.inflatedBytes = 10;
+	packs.remotePacks = { endRequest: () => calls.push('remote') }; packs.sitePacks = { endRequest: () => calls.push('site') }; packs.fetchBudget = { reset: () => calls.push('budget') };
+	packs.bootPackPaths = ['/boot/a.php'];
+	const state = { env: { CRON_TEST_FATAL: undefined }, epoch: 0, seq: 0, tickMail: 'unset' };
+	const x = {
+		cron: createCronState(), oc: { objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: 1, ocReq: null, ocCtx: null, ocL2W: null, ocvMissLogged: false },
+		fault: { endFailOn: false }, stats: { failures: [] }, lfs, packs, OPCACHE_BOOT: null, WRITE_LOSS_EVENT: 'write-loss', ENGINE_RECYCLE_MIB: 100, PRIVATE,
+		getEnv: () => state.env, runEpoch: () => state.epoch, failureSeq: () => state.seq,
+		withPhp: async (fn, o) => { calls.push(['withPhp', o]); return fn(); }, dropRuntime: () => calls.push('dropRuntime'),
+		undo: () => ({ arm: (sql, id) => calls.push(['arm', sql, /^cron-\d+-[a-z0-9]+$/.test(id)]), end: () => calls.push('end'), rollbackFrame: () => ({ undone: 1, req: 'r' }), status: () => ({ state: 'rolled-back', points: 0 }), finishCacheDrops: async () => {} }),
+		setTickMail: (m) => { state.tickMail = m; calls.push(['tickMail', m === null ? 'null' : 'set']); },
+		...over,
+	};
+	return { x, calls, state };
+}
+
+test('the eight keys keep their names, and the state starts with no gate', () => {
+	assert.deepEqual([CRON_SKIP_KEY, CRON_CLEAN_KEY, CRON_LAST_KEY, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY, CRON_BACKLOG_KEY, CRON_BACKLOG_STREAK_KEY],
+		['cron-skip', 'cron-cleaned-at', 'cron-last-start', 'cron-version-pending', 'cron-version-abort', 'cron-alarm-build', 'cron-backlog', 'cron-backlog-streak']);
+	assert.deepEqual(createCronState(), { cronMoreGate: null });
+});
+
+test('pruneDedupe: deletes only the expired markers, at most limit; an error is logged and answers 0', async () => {
+	const now = 1000000, ttl = 1000; let deleted = null, opts = null;
+	const storage = { list: async (o) => { opts = o; return new Map([['dd:a', now - 5000], ['dd:b', now - 10], ['dd:c', 'junk']]); }, delete: async (k) => { deleted = k; } };
+	assert.equal(await pruneDedupe(storage, now, ttl, 7), 2);
+	assert.deepEqual(deleted, ['dd:a', 'dd:c']);
+	assert.equal(opts.limit, 7);
+	const [n, lines] = await quiet(() => pruneDedupe({ list: async () => { throw new Error('boom'); }, delete: async () => {} }, now, ttl));
+	assert.equal(n, 0);
+	assert.ok(lines[0].includes('"prune":"failed"') && lines[0].includes('boom'));
+});
+
+test('cronFrame: no frame, or no real txn, just runs fn', async () => {
+	const { x, calls } = ctx();
+	assert.equal(await cronFrame(null, async () => 'a', x), 'a');
+	assert.equal(await cronFrame({ realTxn: false }, async () => 'b', x), 'b');
+	assert.deepEqual(calls, []);
+});
+
+test('cronFrame: arms, runs, ends the frame in finally; a lock epoch that moved touches nothing of the next run', async () => {
+	const { x, calls, state } = ctx();
+	const frame = { realTxn: true, env: {}, sql: 'SQL', storage: 'ST' };
+	assert.deepEqual(await cronFrame(frame, async () => ({ ok: 1 }), x), { ok: 1 });
+	assert.deepEqual(calls.map((c) => (Array.isArray(c) ? c[0] : c)), ['arm', 'end']);
+	assert.equal(calls[0][2], true, 'armed with a cron-<ms>-<rand> id');
+	calls.length = 0;
+	const out = await cronFrame(frame, async () => { state.epoch++; return { ok: 1 }; }, x);
+	assert.deepEqual(out, { ended: true, cleaned: false });
+	assert.ok(!calls.includes('end'), 'the next run frame is not ended');
+});
+
+test('cronFrame: a platform failure inside the leg rolls it back, drops the runtime and says so; the epoch accessor is read live', async () => {
+	const { x, calls, state } = ctx();
+	const frame = { realTxn: true, env: {}, sql: 'SQL', storage: 'ST' };
+	const [out, lines] = await quiet(() => cronFrame(frame, async () => { state.seq = 5; x.stats.failures.push({ seq: 5, error: 'ECONNRESET', src: 'mysql' }); return { cleaned: true }; }, x));
+	assert.equal(out.cleaned, false);
+	assert.equal(out.lostWrites, 1);
+	assert.equal(out.rolledBack, true);
+	assert.ok(calls.includes('dropRuntime'));
+	assert.ok(lines.some((l) => l.includes('"@event":"write-loss"') && l.includes('"kind":"cron"')));
+	// a failure from BEFORE the leg (seq <= seq0) is not the leg's
+	x.stats.failures = [{ seq: 5, error: 'ECONNRESET', src: 'mysql' }]; state.seq = 5; calls.length = 0;
+	const out2 = await cronFrame(frame, async () => ({ cleaned: true }), x);
+	assert.equal(out2.cleaned, true);
+	assert.ok(!calls.includes('dropRuntime'));
+});
+
+async function leg(over = {}, envOver = {}, phpText) {
+	const { x, calls, state } = ctx(over);
+	Object.assign(state.env, envOver);
+	const cap = { during: () => { cap.tick = state.tickMail; cap.gate = x.cron.cronMoreGate; } };
+	const php = fakePhp(cap, phpText);
+	const out = await runCron(async () => ({ php }), false, { mail: true }, { held: true }, x);
+	return { out, calls, cap, x, state };
+}
+
+test('runCron: the tick mail and the gate are live only during the PHP run, and everything is released after', async () => {
+	const { out, calls, cap, x } = await leg();
+	assert.deepEqual(cap.tick, { mail: true });
+	assert.equal(typeof cap.gate, 'function');
+	assert.equal(cap.gate(), null, 'the first call is n=1 inside budget');
+	assert.equal(x.cron.cronMoreGate, null);
+	const names = calls.map((c) => (Array.isArray(c) ? c.join(':') : c));
+	for (const n of ['tickMail:null', 'evictLazy', 'remote', 'site', 'budget']) assert.ok(names.includes(n), n);
+	assert.equal(cap.unlinked, '/boot/a.php', 'the boot pack files are dropped');
+	assert.equal(x.packs.bootPackPaths, null);
+	assert.equal(x.lfs.inflatedBytes, 0, 'the lazy copies are evicted');
+	assert.deepEqual(calls[0], ['withPhp', { held: true }], 'the lock is taken by x.withPhp with held forwarded');
+	assert.equal(out.wasmMib, 100);
+	assert.equal(typeof out.legMs, 'number');
+	assert.deepEqual(out.ran, []);
+});
+
+test('runCron: a PHP run that throws still clears the tick mail and the gate', async () => {
+	const { x, calls, state } = ctx();
+	const php = { [PRIVATE]: { HEAPU8: { length: 1048576 }, FS: { unlink: () => {} } }, run: async () => { throw new Error('php died'); } };
+	await assert.rejects(() => runCron(async () => ({ php }), false, { m: 1 }, {}, x), /php died/);
+	assert.equal(state.tickMail, null);
+	assert.equal(x.cron.cronMoreGate, null);
+	assert.ok(calls.includes('evictLazy'));
+});
+
+test('runCron: an unparseable PHP answer is reported, not thrown', async () => {
+	const { out } = await leg({}, {}, 'not json at all');
+	assert.ok(typeof out.parse === 'string');
+});
+
+test('CRON_TEST_FATAL (ernst): ON in the env renders the fatal into the PHP; OFF or unset renders the comment; read live per leg', async () => {
+	const on = await leg({}, { CRON_TEST_FATAL: '1' });
+	assert.ok(on.cap.code.includes("$skyphusion_cron_mark( 'wp', 'skyphusion_test_fatal' ); skyphusion_undefined_function_471();"), 'the hook is ON');
+	const off = await leg();
+	assert.ok(!off.cap.code.includes('skyphusion_undefined_function_471();'));
+	assert.ok(off.cap.code.includes('// CRON_TEST_FATAL (#471): a local test seam, off'));
+	const no1 = await leg({}, { CRON_TEST_FATAL: '0' });
+	assert.ok(!no1.cap.code.includes('skyphusion_undefined_function_471();'));
+	// live: the same x, the env swapped between two legs
+	const { x, state } = ctx(); const caps = [];
+	for (const v of ['1', undefined]) { state.env = { CRON_TEST_FATAL: v }; const cap = { during: () => {} }; await runCron(async () => ({ php: fakePhp(cap) }), false, null, {}, x); caps.push(cap.code.includes('skyphusion_undefined_function_471();')); }
+	assert.deepEqual(caps, [true, false]);
+});
+
+test('CRON_TEST_FATAL: a context with no getEnv throws, it never reads as silently off', async () => {
+	const { x } = ctx({ getEnv: undefined });
+	await assert.rejects(() => runCron(async () => ({ php: fakePhp({ during: () => {} }) }), false, null, {}, x), TypeError);
+});
+
+test('index.js: the call sites pass cronCtx, the gate is cron.cronMoreGate, no bare cronMoreGate or tickMail binding is left', () => {
+	const src = engineSrc();
+	assert.equal((src.match(/^const cron = createCronState\(\);/gm) || []).length, 1);
+	assert.ok(src.includes('cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);'), 'the alarm leg');
+	assert.ok(src.includes('false, mail, { held: true }, cronCtx);'), '/_runcron');
+	assert.ok(src.includes("const why = cron.cronMoreGate ? cron.cronMoreGate() : 'stop'"), 'the PHP cronMore op reads the one gate');
+	assert.ok(/getEnv: \(\) => ENV,/.test(src), 'the env accessor reads the live ENV');
+	assert.ok(/setTickMail: \(m\) => \{ mailState\.tickMail = m; \}/.test(src), 'the tick mail is the email state field');
+	assert.ok(/cron, oc, fault, stats, lfs, packs,/.test(src), 'lfs and packs are the state objects of the earlier moves');
+	const code = src.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n').replace(/cron\.cronMoreGate/g, '').replace('({ cronMoreGate: null })', '');
+	assert.ok(!/(?<![\w$.])cronMoreGate(?![\w$])/.test(code.replace(/\/\/.*$/gm, '')), 'no bare cronMoreGate');
+});

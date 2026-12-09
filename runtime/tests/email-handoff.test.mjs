@@ -247,14 +247,14 @@ test('index.js: in a tick the email op hands off before it would collect; a requ
 	assert.ok(src.includes('if (m.email) return JSON.stringify(await emailOp(m.email, ENV, mailState, stats));'), 'PHP waits for the handoff');
 });
 test('index.js: runCron sets the tick mail inside its withPhp turn and always clears it; the alarm and /_runcron pass one', () => {
-	const rc = src.slice(src.indexOf('async function runCron('), src.indexOf('async function toPhpObject('));
-	const w = rc.indexOf('return withPhp(async () => {');
+	const rc = src.slice(src.indexOf('async function runCron('), src.indexOf('}, { held });', src.indexOf('async function runCron(')) + '}, { held });'.length);
+	const w = rc.indexOf('return x.withPhp(async () => {');
 	assert.ok(w >= 0);
-	assert.ok(rc.indexOf('mailState.tickMail = mail;') > w);
-	assert.ok(/\} finally \{\s*mailState\.tickMail = null;/.test(rc));
+	assert.ok(rc.indexOf('x.setTickMail(mail);') > w);
+	assert.ok(/\} finally \{\s*x\.setTickMail\(null\);/.test(rc));
 	// #603 (B): both pass a function, so the runtime is resolved inside runCron's PHP lock; #720: /_runcron holds it
-	assert.ok(src.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } });'), 'the alarm');
-	assert.ok(src.includes('const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true });'), '/_runcron');
+	assert.ok(src.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);'), 'the alarm');
+	assert.ok(src.includes('const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);'), '/_runcron');
 	assert.ok(src.includes('resetFailTotal += resetFailures([f]);'));
 	assert.equal((src.match(/stats\.failures\.push\(/g) || []).length, 1, 'every failure is counted through noteFailure');
 });
@@ -300,7 +300,7 @@ test('wp-mail-queue.php tags a mail with the running action, and with the WP-Cro
 const rcAt = src.indexOf('async function runCron(');
 const tplOpen = src.indexOf('php.run({ code: `', rcAt) + 'php.run({ code: `'.length;
 const tpl = src.slice(tplOpen, src.indexOf('` });', tplOpen));
-const renderCron = () => new Function('actions', 'wpEvents', 'cleanDue', 'return `' + tpl + '`;')(1, 1, false);
+const renderCron = () => new Function('actions', 'wpEvents', 'cleanDue', 'x', 'return `' + tpl + '`;')(1, 1, false, { getEnv: () => ({}) });
 const CRON_STUBS = `<?php
 $GLOBALS['seen'] = array(); $GLOBALS['mailq_hooks'] = array();
 function add_action( $h, $f ) { $GLOBALS['mailq_hooks'][ $h ][] = $f; }

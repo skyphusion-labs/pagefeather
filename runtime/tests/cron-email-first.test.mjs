@@ -22,7 +22,7 @@ assert.ok(h >= 0, 'runCron is in index.js');
 const open = src.indexOf('php.run({ code: `', h) + 'php.run({ code: `'.length;
 const close = src.indexOf('` });', open);
 const tpl = src.slice(open, close);
-const render = (actions) => new Function('actions', 'wpEvents', 'cleanDue', 'return `' + tpl + '`;')(actions, 0, false);
+const render = (actions) => new Function('actions', 'wpEvents', 'cleanDue', 'x', 'return `' + tpl + '`;')(actions, 0, false, { getEnv: () => ({}) });
 
 // The email pass, from its first statement to the end of the pass 2 block.
 const PASS_START = "$as_pass = 'emails'; $claim = null;";

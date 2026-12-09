@@ -90,15 +90,15 @@ function letsGatingHeld(code) {
 // (#603: runCron takes a function that resolves the runtime inside its lock; the call shapes below follow it.)
 function holdMode(code) {
 	if (letsGatingHeld(code).length > 0 || code.includes('let runcronHoldsLock')) return 'module';
-	const explicit = code.includes('const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true });');
+	const explicit = code.includes('const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);');
 	const runCronFn = code.indexOf('async function runCron(');
-	const runCronEnd = code.indexOf('async function preverifyTurnstile(', runCronFn);
+	const runCronEnd = code.indexOf('}, { held });', runCronFn) + '}, { held });'.length;
 	const runCron = runCronFn >= 0 && runCronEnd > runCronFn ? code.slice(runCronFn, runCronEnd) : '';
 	const forwards = /\},\s*\{\s*held\s*\}\s*\);/.test(runCron);
 	const alarmStart = code.indexOf('async alarmRun()');
 	const alarmEnd = code.indexOf('\tasync fetch(raw) {', alarmStart);
 	const alarm = alarmStart >= 0 && alarmEnd > alarmStart ? code.slice(alarmStart, alarmEnd) : '';
-	const alarmPlain = alarm.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } });') && !alarm.includes('{ held');
+	const alarmPlain = alarm.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);') && !alarm.includes('{ held');
 	if (explicit && forwards && alarmPlain) return 'explicit';
 	return 'unknown';
 }
@@ -182,14 +182,14 @@ function lockShape(code) {
 	const clearAt = block.indexOf('runcronHoldsLock = false');
 	const bracketed = setAt >= 0 && callAt > setAt && clearAt > callAt && block.includes('finally');
 	const oneTrue = code.split('runcronHoldsLock = true').length - 1 === 1;
-	const explicitCall = block.includes('const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true });');
+	const explicitCall = block.includes('const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);');
 
 	const runCronFn = code.indexOf('async function runCron(');
-	const runCronEnd = code.indexOf('async function preverifyTurnstile(', runCronFn);
+	const runCronEnd = code.indexOf('}, { held });', runCronFn) + '}, { held });'.length;
 	const runCron = code.slice(runCronFn, runCronEnd);
-	const passesHeld = runCron.indexOf('return withPhp(async () => {') >= 0 && runCron.includes('}, { held: runcronHoldsLock });');
-	const forwardsHeld = runCron.indexOf('return withPhp(async () => {') >= 0 && /\},\s*\{\s*held\s*\}\s*\);/.test(runCron);
-	const alwaysLocks = runCron.includes('return withPhp(async () => {') && !runCron.includes('held:') && !forwardsHeld;
+	const passesHeld = runCron.indexOf('return x.withPhp(async () => {') >= 0 && runCron.includes('}, { held: runcronHoldsLock });');
+	const forwardsHeld = runCron.indexOf('return x.withPhp(async () => {') >= 0 && /\},\s*\{\s*held\s*\}\s*\);/.test(runCron);
+	const alwaysLocks = runCron.includes('return x.withPhp(async () => {') && !runCron.includes('held:') && !forwardsHeld;
 
 	const withPhpFn = code.slice(code.indexOf('function withPhp('), code.indexOf('// The type of a file from its first bytes'));
 	const heldReturn = /held = false[\s\S]{0,500}?if \(held\) return fn\(\);/.test(withPhpFn);
@@ -201,7 +201,7 @@ function lockShape(code) {
 
 	const alarmStart = code.indexOf('async alarmRun()');
 	const alarm = code.slice(alarmStart, code.indexOf('\tasync fetch(raw) {', alarmStart));
-	const alarmUntouched = alarm.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } });')
+	const alarmUntouched = alarm.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);')
 		&& !alarm.includes('runcronHoldsLock')
 		&& !alarm.includes('{ held')
 		&& !alarm.includes('withPhp(');
