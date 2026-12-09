@@ -1084,6 +1084,8 @@ jobs:
           node deploy/provision/tests/update-site-test.mjs
           node deploy/provision/tests/cli-test.mjs
           node deploy/provision/tests/cli-add-test.mjs
+          # pagefeather#1802: the token file after a failed provision, the post-check output, the hint; 8 mutants, each red.
+          bash deploy/provision/tests/token-file-mutations.sh
           node deploy/provision/tests/cli-packs-test.mjs
           node deploy/provision/tests/preflight-test.mjs
           node deploy/provision/tests/preflight-cli-test.mjs

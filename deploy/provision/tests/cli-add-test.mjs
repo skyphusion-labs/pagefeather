@@ -3,8 +3,11 @@
 import { mkdtempSync, writeFileSync, readFileSync, statSync, existsSync, rmSync, chmodSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { addCommand, parseArgs, installFinishHint, installFinishCommand } from '../cli.mjs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+// PF_SRC=<dir holding provision/ and onboard/> runs this suite against a copy (token-file-mutations.sh breaks one check in it).
+const SRC = process.env.PF_SRC || join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const { addCommand, parseArgs, installFinishHint, installFinishCommand } = await import(pathToFileURL(join(SRC, 'provision', 'cli.mjs')).href);
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -336,6 +339,59 @@ async function runWith(api, tf, over = {}) {
   const api3 = statefulApi({ dnsFailsOnce: false, seed: { [HOSTKEY]: JSON.stringify({ script: 'site-atest', kind: 'a', installed: false }) }, seedScripts: ['site-atest'] });
   const x = await runWith(api3, undefined);
   ok('1776 an entry with no mark is complete: returned as existing, nothing written', api3.mutating().length === 0 && /EXISTING|ALREADY EXISTS/.test(x.errText));
+}
+// pagefeather#1802 item 1: the token file is removed only when the script upload was never STARTED (TM-NP1209-19).
+{
+  const failing = (api, pred, how) => { const inner = api.fetchImpl; api.fetchImpl = async (url, init = {}) => (pred(url, init.method || 'GET') ? how() : inner(url, init)); return api; };
+  const runCap = async (api, tf) => {
+    const outs = [], errs = [];
+    let msg = null;
+    try { await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env(), { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0 } }); }
+    catch (e) { msg = e.message; }
+    return { msg, errText: errs.join('\n') };
+  };
+  const is500 = () => res500();
+  const res500 = () => ({ ok: false, status: 500, json: async () => ({ success: false, errors: [{ code: 1, message: 'stand-in' }] }), text: async () => JSON.stringify({ success: false, errors: [{ code: 1, message: 'stand-in' }] }) });
+  // before the upload: the bucket create fails. The file is removed, the name is free, and a rerun with the same path works.
+  const tf = join(dir, 'early.token');
+  const early = await runCap(failing(fakeApi(), (u, m) => m === 'POST' && /\/r2\/buckets$/.test(u), is500), tf);
+  ok('1802 before the upload: the provision fails', early.msg !== null);
+  ok('1802 before the upload: the token file is removed and the message says so', !existsSync(tf) && /before any Worker upload was started/.test(early.errText) && /was removed/.test(early.errText));
+  const again = await runCap(fakeApi(), tf);
+  ok('1802 before the upload: a rerun with the same --token-file path works (no EEXIST)', again.msg === null && existsSync(tf));
+  // after the upload started: the PUT answers 500, and the PUT's answer is lost (a thrown network error). Both keep the file and name it.
+  for (const [label, how] of [['the upload answers 500', is500], ['the upload answer is lost', () => { throw new Error('network lost'); }]]) {
+    const tf2 = join(dir, `late-${label.replace(/ /g, '-')}.token`);
+    const late = await runCap(failing(fakeApi(), (u, m) => m === 'PUT' && /\/scripts\/site-atest$/.test(u), how), tf2);
+    ok(`1802 ${label}: the provision fails`, late.msg !== null);
+    ok(`1802 ${label}: the token file is KEPT, mode 600, and the message names it`, existsSync(tf2) && (statSync(tf2).mode & 0o777) === 0o600 && late.errText.includes(tf2) && /KEEP/.test(late.errText));
+    ok(`1802 ${label}: the message does not say the file was removed`, !/was removed/.test(late.errText));
+  }
+}
+// pagefeather#1802 item 4: the already-exists hint says the placeholder is to be replaced, not run.
+{
+  const entry = { script: 'site-atest', kind: 'a', installed: false, adminUrl: 'https://atest.skyphusionwp.dev/wp-admin/', adminUser: 'admin' };
+  const { errText } = await run(fakeApi({ existing: entry }), join(dir, 'hint.token'));
+  ok('1802 hint: it says to replace <the earlier token file> and not to run the command as printed', /replace <the earlier token file> with the path of that file/.test(errText) && /do not run it as printed/.test(errText));
+}
+// pagefeather#1802 item 2 (TM-NP1209-19): the post-install check ON and failing. The token is in no output and no check URL, the
+// password appears once, the exit code is 1. This is the one test of the path that holds both secrets and prints real output.
+{
+  const api = fakeApi();
+  const tf = join(dir, 'postcheck.token');
+  const seen = [];
+  const checkFetch = async (url, init = {}) => { seen.push({ url, headers: init.headers || {} }); return new Response('boom', { status: 500 }); };
+  const outs = [], errs = [];
+  const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env({ POST_CHECK: undefined, POST_CHECK_WAIT_S: '0', WOO_ACTIVE: '0' }),
+    { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0 }, checkFetch, checkClock: { sleep: async () => {}, retryMs: 0 } });
+  const outText = outs.join('\n'), errText = errs.join('\n'), all = `${outText}\n${errText}`;
+  const token = readFileSync(tf, 'utf8').trim();
+  const pw = JSON.parse(outText).admin.password;
+  ok('1802 check on and failing: the check ran, and it ran with the token (the instrument can see it)', seen.length > 0 && seen.some((c) => c.headers['x-spike-token'] === token));
+  ok('1802 check on and failing: exit code 1 and the output says the check FAILED', r.exitCode === 1 && /post-install check FAILED/.test(errText));
+  ok('1802 check on and failing: the token is in no output and in no check URL or request URL', !all.includes(token) && !seen.some((c) => c.url.includes(token)) && !api.calls.some((c) => c.url.includes(token)));
+  ok('1802 check on and failing: the password appears exactly once in all output', typeof pw === 'string' && pw.length >= 12 && count(all, pw) === 1);
+  ok('1802 check on and failing: the hint reads the token from its file', /SPIKE_TOKEN="\$\(cat '/.test(errText) && errText.includes(tf));
 }
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);

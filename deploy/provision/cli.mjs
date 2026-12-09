@@ -788,9 +788,19 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   }
   let tokenFile = absTokenFile;
   let r;
+  // pagefeather#1802: the file is removed only when the script upload was never STARTED. The flag is set just before the upload goes
+  // out, not "when the provision threw": an upload can succeed at Cloudflare while its answer is lost, and then this file is the only
+  // copy of a live site's token.
+  let uploadStarted = false;
+  cfg.onUploadStart = () => { uploadStarted = true; };
   try { r = await provisionSite(ctx, { ...cfg, ...provisionOverrides }); }
   catch (e) {
-    if (tokenFile) err(`site add ${parsed.name}: the provision stopped part way. The site token is in ${tokenFile} (keep it if a Worker was uploaded).`);
+    if (tokenFile && !uploadStarted) {
+      try { unlinkSync(tokenFile); } catch { /* already gone */ }
+      err(`site add ${parsed.name}: the provision stopped before any Worker upload was started, so the token in ${tokenFile} was never deployed. The file was removed; run the same command again.`);
+    } else if (tokenFile) {
+      err(`site add ${parsed.name}: the provision stopped after the Worker upload was started, so the site may exist with the token in ${tokenFile}. KEEP that file. Do not delete it.`);
+    }
     throw e;
   }
   if (r.existing && tokenFile) {
@@ -815,7 +825,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   out(JSON.stringify(summary, null, 2));
   if (!r.installed && r.existing) {
     err(`site add ${r.name}: the site ALREADY EXISTS, so nothing was made and no install ran. Its WordPress install did not finish on the earlier run.`);
-    err(`Finish it with the token file you saved on that run (the token cannot be read back from the Worker): ${installFinishCommand(cfg.hostname, '<the earlier token file>')} . `
+    err(`Finish it with the token file you saved on that run (the token cannot be read back from the Worker). The command below is a template: replace <the earlier token file> with the path of that file before you run it; do not run it as printed: ${installFinishCommand(cfg.hostname, '<the earlier token file>')} . `
       + `If that file is lost, the site cannot be finished by hand; site remove ${r.name} (a dry run) lists what a remove would take.`);
     return { exitCode: 1, result: r, summary };
   }

@@ -162,6 +162,12 @@ One window is 16 batch product creates on one throwaway site. Run #1572. Build i
 - **What this does not show:** the wc suite's load on an isolate near the memory line. The one 503 that earlier tails traced to its error was `Network connection lost.` (the platform dropping the object's storage link; a read, so nothing was lost). The same error cut `/_dbexport` off in 3 of 36 attempts in the #1022 readback runs. The limit is that a read can answer 503 when the platform drops the object; it is honest and retryable.
 
 
+## `site add` prints the admin password once, on stdout (#1802)
+
+`deploy/provision/cli.mjs add` prints the new site's admin password once, inside the JSON on stdout. Under GitHub Actions the CLI first prints a `::add-mask::` line for it, so that log hides it. The line is on stdout, so a step that parses all of stdout as JSON sees two lines. We did not move the line to stderr: no GitHub documentation page we know of says the runner reads workflow commands from stderr, so we cannot say the mask would still work there. Any other CI system, a `script` session or a terminal log keeps the password as printed.
+
+Do not run `site add` where stdout is kept. If it was kept, change the admin password after the first login. A later `--password-file` option (a new file, mode 600, the password left out of the JSON) would remove both problems; it is not built.
+
 ## Requests to the site's own URL (#1157)
 
 A Worker cannot fetch its own site. Cloudflare refuses a same-zone `fetch()` without a service binding (error 1042, `workers.dev` included). The PHP runtime that asks is also busy with the request that asks. So a `wp_remote_get()` of the site's own URL (a "self-fetch") is answered in one of these ways, in this order:
