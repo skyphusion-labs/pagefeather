@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 const src = engineSrc();
 
 test('#1135 each send is timed: email-sent carries ms', () => {
-	assert.match(src, /function sendTimed\(p\) \{/);
+	assert.match(src, /function sendTimed\(p, stats\) \{/);
 	assert.match(src, /console\.log\(JSON\.stringify\(\{ m: 'email-sent', n: stats\.emailSent, ms: Date\.now\(\) - t0 \}\)\)/);
 	assert.match(src, /return deliverable\.map\(\(to\) => Object\.assign\(sendTimed\(/, 'every recipient send goes through it');
 });

@@ -244,14 +244,14 @@ test('index.js: in a tick the email op hands off before it would collect; a requ
 	// #1135: the recipients are pre-checked first; then a tick hands off (tickMail.op) before a request would collect.
 	assert.ok(op.indexOf('tickMail.op(toSend)') >= 0);
 	assert.ok(op.indexOf('tickMail.op(toSend)') < op.indexOf('pendingEmails.push(toSend)'));
-	assert.ok(src.includes('if (m.email) return JSON.stringify(await emailOp(m.email));'), 'PHP waits for the handoff');
+	assert.ok(src.includes('if (m.email) return JSON.stringify(await emailOp(m.email, ENV, mailState, stats));'), 'PHP waits for the handoff');
 });
 test('index.js: runCron sets the tick mail inside its withPhp turn and always clears it; the alarm and /_runcron pass one', () => {
 	const rc = src.slice(src.indexOf('async function runCron('), src.indexOf('async function toPhpObject('));
 	const w = rc.indexOf('return withPhp(async () => {');
 	assert.ok(w >= 0);
-	assert.ok(rc.indexOf('tickMail = mail;') > w);
-	assert.ok(/\} finally \{\s*tickMail = null;/.test(rc));
+	assert.ok(rc.indexOf('mailState.tickMail = mail;') > w);
+	assert.ok(/\} finally \{\s*mailState\.tickMail = null;/.test(rc));
 	// #603 (B): both pass a function, so the runtime is resolved inside runCron's PHP lock; #720: /_runcron holds it
 	assert.ok(src.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } });'), 'the alarm');
 	assert.ok(src.includes('const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true });'), '/_runcron');
@@ -395,8 +395,8 @@ test('index.js: the tick handoff dedupes on the object storage, the alarm and /_
 	const tm = fnBody('tickMailFor');
 	assert.ok(tm.includes('seen: st ? async (key) => (await st.get(key)) !== undefined : null'));
 	assert.ok(tm.includes('mark: st ? (key) => st.put(key, Date.now()) : null'));
-	assert.ok(src.includes('mail = tickMailFor(this.env, this.ctx.storage);'));
-	assert.ok(src.includes('const mail = tickMailFor(env, sqlStorage);'));
+	assert.ok(src.includes('mail = tickMailFor(this.env, this.ctx.storage, () => resetFailTotal, stats, mailState);'));
+	assert.ok(src.includes('const mail = tickMailFor(env, sqlStorage, () => resetFailTotal, stats, mailState);'));
 	assert.ok(src.includes('await pruneDedupe(this.ctx.storage, Date.now(), Number(this.env.DEDUPE_TTL_MS || 14 * 86400000));'));
 });
 test('pruneDedupe (the real function from index.js): deletes expired markers only, at most 128, and never throws', async () => {
@@ -445,7 +445,7 @@ test('#1088 B: a plain numeric handoff result (the old shape) still counts as be
 test('#1088 B index.js: each failed recipient is logged with its reason (scrubbed) and domain; the tick handoff passes sendFailed', () => {
 	const src = engineSrc();
 	assert.match(src, /'@event': 'email-send-failed', m: 'email-send-failed', reason: scrub\(f\.error\), domain: domainOfAddress\(f\.to\),(?: ms: f\.ms,)? retry: permanentRefusal\(f\.code \? \{ code: f\.code, message: f\.error \} : f\.error\) \? 'dead' : 'queued'/);
-	assert.match(src, /const sp = sendListOutcome\(env, \[email\]\);/);
+	assert.match(src, /const sp = sendListOutcome\(env, \[email\], stats, mail\);/);
 	assert.match(src, /return \{ sent: o\.sent, sendFailed: o\.failed[,}]/);
 });
 
@@ -484,11 +484,11 @@ test('#1135 the tick op: a binding refusal says retry true; the counters for the
 test('#1135 index.js: emailOp pre-checks the recipients before the tick op or the request queue, one path for both classes', async () => {
 	const { readFileSync } = await import('node:fs');
 	const src = engineSrc();
-	const at = src.indexOf('function emailOp(email) {');
+	const at = src.indexOf('function emailOp(email, env, mail, stats) {');
 	const body = src.slice(at, src.indexOf('\n}\n', at));
-	assert.match(body, /const pc = precheckRecipients\(ENV, email && email\.to\);/);
+	assert.match(body, /const pc = precheckRecipients\(env, email && email\.to\);/);
 	assert.ok(body.indexOf('precheckRecipients') < body.indexOf('tickMail.op') && body.indexOf('precheckRecipients') < body.indexOf('pendingEmails.push'), 'before both');
 	assert.match(body, /if \(!pc\.send\.length\) return \{ ok: true, queued: false, \.\.\.refusal \};/, 'nothing left to send: nothing queued');
-	assert.match(body, /tickMail\.counts\.droppedUndeliverable \+= nUndeliverable; tickMail\.counts\.refusedAllowlist \+= nNotAllowed;/);
+	assert.match(body, /mail\.tickMail\.counts\.droppedUndeliverable \+= nUndeliverable; mail\.tickMail\.counts\.refusedAllowlist \+= nNotAllowed;/);
 	assert.doesNotMatch(src, /const dropped = toSend\.reduce/, 'the after-the-handoff count (#1142 draft) is gone: one path');
 });

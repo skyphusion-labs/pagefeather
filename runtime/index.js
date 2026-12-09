@@ -3,9 +3,8 @@ import { sqlImport } from './sql-import.js';
 import { refuseOp, isDeployOwned, isReadGuarded, filterListing } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
 import { sqlImportRefusal, serveSqlImport } from './sqlimport-route.mjs';
 import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from './r2-reserve.mjs';
-import { sender, replyTo, deliverableRecipients, bindingAddress, precheckRecipients } from './mail-from.mjs';
 import { collapsedSlashRedirect } from './slash-path.mjs';
-import { emailQueueEnabled, emailBackoffDelay, chunkBatch, isDeadLetterQueue, handleQueuedEmail } from './email-queue.mjs';
+import { emailBackoffDelay } from './email-queue.mjs';
 import { boundedWait, TIMED_OUT } from './promise-bound.mjs';
 import { httpHostAllowed, resolveHttpAllowHosts } from './http-allow.mjs';
 import { installPhpBasicAuth } from './php-auth.mjs';
@@ -33,7 +32,7 @@ import { pdfInvoiceEnabled, renderOpPlan, invoiceKey, bytesToHex, signDownload, 
 import { turnstileEnabled, turnstileForms, sanitizeSiteKey, verifyToken, siteHost, TURNSTILE_ACTION, setResultHeader, takeResultHeader, turnstileRoute, readRouteFields, readGatedToken, encodeResult, TurnstileSlot, turnstileTimeoutMs, retryAfterFor } from './turnstile.mjs';
 import { analyticsEnabled, recordPageview } from './analytics.mjs';
 import { cfBridgeEnabled, aiEmbedOp, vectorizeOp } from './cf-bridge.mjs';
-import { demoLocked, lockDefines } from './site-lock.mjs';
+import { lockDefines } from './site-lock.mjs';
 import { phpSourcePath, strictIsFile } from './php-source-guard.mjs';
 import { adminGate, adminPathRefusal, handoffUrl, xmlrpcOff } from './access-gate.mjs';
 import { exportRequest } from './mysql-export.mjs';
@@ -53,17 +52,18 @@ import { createHeapReader, heapMiB } from './heap-reading.mjs'; // hb1202 (#1591
 import { recycleLine, recycleDecision } from './recycle-line.mjs';
 import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from './object-cache-cap.mjs';
 import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: written by prepare.sh
-import { createTickMail, DEDUPE_PREFIX } from './email-handoff.mjs';
-import { drainRetries, DEAD_PREFIX, RETRY_PREFIX, scrub, permanentRefusal, splitFailures, storeFirstFailures } from './email-retry.mjs';
+import { DEDUPE_PREFIX } from './email-handoff.mjs';
+import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, SEND_TIMEOUT_MS, emailOp, tickMailFor, sendPending, mailRetryDrain, mailDeadForHealth, mailDeadCount, mailRetryStore, emailDueToCron, consumeEmailQueue } from './index/email.mjs';
+import { DEAD_PREFIX, RETRY_PREFIX } from './email-retry.mjs';
 import { routeClass, createTrace } from './file-trace.mjs';
 import { refuseSocketsDecorator, parseMessage } from './runtime-guards.mjs';
 import wasmModule from './vendor/php_8_3.wasm';
 import * as loader from './vendor/php_8_3.js';
 import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__dont__use } from '@php-wasm/universal';
-import { tablePrefix, readFailed, ocGroupOf, dbTableOf, diffCounts, ocKvKey, RunEnded, RUN_ENDED_REPLY, lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, buildZipIndex, lazyEntryData, lazyEntrySize, domainOfAddress, cleanAlt, disposeRpc, b64encode, b64decode, sqlChanges, sqlParams, sqlRow, quoteId } from './index/pure.mjs'; // #1995: the pure helpers
+import { tablePrefix, readFailed, ocGroupOf, dbTableOf, diffCounts, ocKvKey, RunEnded, RUN_ENDED_REPLY, lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, buildZipIndex, lazyEntryData, lazyEntrySize, cleanAlt, disposeRpc, b64encode, b64decode, sqlChanges, sqlParams, sqlRow, quoteId } from './index/pure.mjs'; // #1995: the pure helpers
 import { createArena } from './inflate-arena.mjs';
 import { headroomStream } from './headroom.mjs';
-import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, emailFaultRejects, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
+import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
 import { createVersionsGuard } from './versions-guard.mjs';
 import { createUndoLog } from './undo-log.mjs';
@@ -574,9 +574,6 @@ function phpShedMs(env, inObject) {
 }
 // The cron alarm holds off this long after a deploy-time spike op finishes (#185).
 const SPIKE_CRON_GRACE_MS = 2000;
-// The alarm waits at most this long for the deferred-email sends, so a stuck or throttled
-// env.EMAIL.send cannot hold the alarm until the DO wall-clock kills it (#194).
-const SEND_TIMEOUT_MS = 5000;
 // withPhp(fn, { shedMs, held }): fn's result, or PHP_SHED when the wait passed shedMs (0: never; only the
 // two request paths pass one). Cron, snapshots, dumps and imports always wait their turn.
 // #720: held reuses the lock the caller already holds. A second phpLock.run waits out staleMs, then
@@ -613,7 +610,7 @@ function runEndedResponse(req, url) {
 // lock at a time, so at this point the list is the ended run's own: no cron drain (the alarm, /_runcron) can send it, and the run's late
 // settle (RunEnded in the fetch) must not touch the list, which by then may be the NEXT run's.
 function holdEndedRunMail() {
-	return holdPending({ peek: () => pendingEmails, clear: () => { pendingEmails = []; }, log: (e) => console.log(JSON.stringify(e)) }, 'run-ended', {});
+	return holdPending({ peek: () => mailState.pendingEmails, clear: () => { mailState.pendingEmails = []; }, log: (e) => console.log(JSON.stringify(e)) }, 'run-ended', {});
 }
 async function abandonRun(info = {}) {
 	runEpoch++;
@@ -624,7 +621,7 @@ async function abandonRun(info = {}) {
 	// The other rollback sites delete the frame's R2 files too (deleteFrameR2, #1039); the ended run's files go with its rows.
 	try { if (rb && rb.r2 && rb.r2.length) await deleteFrameR2(rb.req, rb.r2); } catch { /* a leftover file is swept by the upload sweep */ }
 	ocReqForget();
-	tickMail = null;
+	mailState.tickMail = null;
 	cronMoreGate = null;
 	if (bootPromise) runtimeDrops++;
 	dropRuntime();
@@ -1147,333 +1144,6 @@ function mountLazyZip(FS, mountPath, zip) {
 	makeLazyDir(FS, FS.lookupPath(mountPath).node, store.root, store);
 }
 
-// One message from PHP: a D1 statement, an R2 or Images operation, a cache
-// purge, or a failure report. In the Worker it comes through php.onMessage; in
-// the former checkout Container (removed, #1812).
-// Async email (issue #185): PHP's wp_mail hands the message here (the isolate has no
-// mail transport). Record it fast and return so checkout never waits on the send. The
-// send leg (a Queue producer, or ctx.waitUntil to the Email REST API, pending the WfP
-// queue-binding decision and a verified sender domain) lands next; a consumer then
-// delivers via Cloudflare Email Service.
-//
-// In a cron tick (tickMail set, #362, email-handoff.mjs) the op hands the message to the durable path
-// and waits for that before PHP goes on, so an isolate reset later in the tick cannot lose it. A
-// request still collects the messages and sends them after the response.
-function emailOp(email) {
-	stats.email = (stats.email || 0) + 1;
-	// #1135 (the lead's ruling (a)), #198 folded in: the recipients the platform can never deliver to are refused here, in
-	// 0 ms, before anything is queued, so #368's HOLD still decides the rest at the request end. Never sent, never retried.
-	const pc = precheckRecipients(ENV, email && email.to);
-	const total = pc.send.length + pc.refused.length;
-	let refusal = null;
-	if (pc.refused.length) {
-		const nUndeliverable = pc.refused.filter((x) => x.why === 'undeliverable').length;
-		const nNotAllowed = pc.refused.length - nUndeliverable;
-		stats.emailRefused = (stats.emailRefused || 0) + pc.refused.length;
-		if (tickMail) { tickMail.counts.droppedUndeliverable += nUndeliverable; tickMail.counts.refusedAllowlist += nNotAllowed; }
-		console.log(JSON.stringify({ '@event': 'email-refused', m: 'email-refused', at: 'precheck', undeliverable: nUndeliverable, notAllowed: nNotAllowed, of: total }));
-		refusal = { refused: pc.refused.length, of: total, reason: pc.reason, retry: false };
-	}
-	if (!pc.send.length) return { ok: true, queued: false, ...refusal };
-	const toSend = refusal ? { ...email, to: pc.send } : email;
-	if (tickMail) {
-		return Promise.resolve(tickMail.op(toSend)).then((r) => {
-			if (!refusal || !r || r.ok === false) return r;
-			const rr = Number(r.refused) || 0;
-			return { ...r, refused: rr + refusal.refused, of: total, reason: r.reason || refusal.reason, retry: Boolean(r.retry) };
-		});
-	}
-	pendingEmails.push(toSend);
-	return { ok: true, queued: true, ...refusal };
-}
-
-// The mail side of the cron tick that is running PHP now, or null. Set and cleared by runCron
-// inside its withPhp turn, so only that tick's PHP sees it.
-let tickMail = null;
-// The running cron leg's record writer (#471, cron-health.mjs), set by the alarm around runCron.
-let cronRunSink = null;
-
-// A tick's handoff: one message to the durable path (sendList), bounded like the alarm drain.
-// Resolves to 'bounded' when the send was still in flight at SEND_TIMEOUT_MS. storage is the PHP
-// object's durable storage: the dedupe markers of #370 live there (key -> the time it was sent).
-// No storage, no dedupe (a mail is never held for want of it).
-function tickMailFor(env, storage) {
-	const base = resetFailTotal;
-	const st = storage && typeof storage.get === 'function' ? storage : null;
-	return createTickMail({
-		seen: st ? async (key) => (await st.get(key)) !== undefined : null,
-		mark: st ? (key) => st.put(key, Date.now()) : null,
-		handoff: async (email) => {
-			// #1088 B: the outcome, so a send that failed into the retry store is counted (sendFailed), not just handed off.
-			const sp = sendListOutcome(env, [email]);
-			if (!sp) return 0;
-			const r = await boundedWait(sp, SEND_TIMEOUT_MS);
-			if (r === TIMED_OUT) return 'bounded';
-			const o = r;
-			return { sent: o.sent, sendFailed: o.failed, of: o.sent + o.failed, reason: o.reason, retry: o.retry }; // #1135, #1138: the reason and whether a retry was queued
-		},
-		lostWrites: () => resetFailTotal - base,
-		log: (o) => console.log(JSON.stringify(o)),
-	});
-}
-
-// Send a wp_mail message through the send_email binding (issue #185). Transactional
-// mail. The From address is this site's MAIL_FROM, or wordpress@<its host> when
-// that host can send (mail-from.mjs). It is not a shared WooCommerce address.
-// A From the message asked for, when it is a different real address, becomes
-// the Reply-To. Returns [] when the site has no sender or no binding.
-function sendEmail(env, email) {
-	// A demo site sends no mail (site-lock.mjs).
-	if (demoLocked(env)) return [];
-	const from = sender(env);
-	if (!from || !env || !env.EMAIL) return [];
-	const { deliverable, dropped } = deliverableRecipients(email.to);
-	if (dropped) {
-		stats.emailDropped = (stats.emailDropped || 0) + dropped;
-		console.log('email send: ' + dropped + ' undeliverable recipient(s) dropped');
-	}
-	if (!deliverable.length) return [];
-	const body = String(email.message || '');
-	const looksHtml = /<[a-z!\/]/i.test(body) || /text\/html/i.test(String(email.headers || ''));
-	const esc = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-	const html = looksHtml ? body : '<pre>' + esc(body) + '</pre>';
-	const text = looksHtml ? body.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : body;
-	const subject = String(email.subject || '(no subject)');
-	const msg = { to: null, from: bindingAddress(from), subject, html, text }; // #1096: the shape the binding accepts
-	const rt = replyTo(from.email, email.headers);
-	if (rt) msg.replyTo = bindingAddress(rt); // #1096
-	// Each promise carries its recipient (#1057): a rejected one is retried for that recipient only.
-	return deliverable.map((to) => Object.assign(sendTimed(() => (emailFaultRejects(env) ? Promise.reject(new Error('EMAIL_FAULT: injected rejection (#1057, a measurement)')) : env.EMAIL.send({ ...msg, to }))), { to }));
-}
-// #1135: every env.EMAIL.send is timed (the lead's condition for a synchronous request-path send: its live p95). A
-// success logs email-sent with ms; a refusal carries pfSendMs on the rejection, which email-send-failed logs.
-function sendTimed(p) {
-	const t0 = Date.now();
-	let pr;
-	try { pr = Promise.resolve(p()); } catch (e) { pr = Promise.reject(e); }
-	return pr.then(
-		(r) => ((stats.emailSent = (stats.emailSent || 0) + 1), console.log(JSON.stringify({ m: 'email-sent', n: stats.emailSent, ms: Date.now() - t0 })), r),
-		(e) => {
-			if (e && typeof e === 'object') e.pfSendMs = Date.now() - t0;
-			throw e;
-		},
-	);
-}
-
-// #1057 (email-retry.mjs, the lead's ruling): the durable store for rejected sends. The PHP object whose alarm drains it:
-// the site object (PHP in a Durable Object: b-dosql, b-do), or approach A's "cron" object during its own leg. Set by
-// the object's fetch and alarm. Anywhere else (the approach A Worker, an overflow pool object) a failure is handed to
-// the cron object (MAIL_RETRY_PATH), whose alarm drains it; with no cron object it is logged as before (unavailable).
-let objStorage = null;
-let inCronLeg = false;
-const MAIL_RETRY_PATH = '/_mail-retry';
-const MAIL_RETRY_HEADER = 'x-pf-mail-retry';
-function mailStoreFor(env) {
-	if (!objStorage) return null;
-	if (env && env.PHP_IN_DO === 'on') return objStorage;
-	return inCronLeg ? objStorage : null;
-}
-async function mailRetryArm(storage, next) {
-	if (next === null || next === undefined) return;
-	const now = Date.now();
-	const at = Math.max(Number(next), now + 1000);
-	const cur = await storage.getAlarm();
-	if (cur === null || cur === undefined || Number(cur) > at) await setAlarmRecorded(storage, at, now, 'email-retry');
-}
-async function mailRetryStore(storage, records) {
-	let next = null;
-	for (const [k, rec] of records) {
-		const had = await storage.get(k);
-		if (had) continue; // already queued (one record per message and recipient)
-		await storage.put(k, rec);
-		if (next === null || rec.next < next) next = rec.next;
-	}
-	await mailRetryArm(storage, next);
-}
-// #1215: hand the #969 email-due wake to the cron object. #1238 (the #1225 rule): from the Worker it goes to the
-// request's waitUntil, so the order answers without it (live, awaited, it cost 215 to 441 ms per order); from an object
-// (an overflow pool object) it is AWAITED, since waitUntil does not keep an object alive at our compatibility date.
-// Bounded at EMAIL_DUE_SEND_MS either way; a failure is logged, and the minute tick remains.
-const EMAIL_DUE_SEND_MS = 2000;
-async function emailDueToCron(env) {
-	const t0 = Date.now();
-	try {
-		const stub = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(CRON_OBJECT_NAME));
-		const res = await stub.fetch(new Request('https://do.internal' + EMAIL_DUE_PATH, { method: 'POST', headers: { [EMAIL_DUE_HEADER]: '1' }, signal: AbortSignal.timeout(EMAIL_DUE_SEND_MS) }));
-		const j = res.ok ? await res.json().catch(() => null) : null;
-		console.log(JSON.stringify({ m: 'email-due', routed: 'a-cron', status: res.status, armed: j ? j.armed : null, inMs: j ? j.inMs : null, ms: Date.now() - t0 }));
-	} catch (e) {
-		console.log(JSON.stringify({ m: 'email-due', routed: 'a-cron', error: String((e && e.message) || e).slice(0, 160), ms: Date.now() - t0 }));
-	}
-}
-async function mailRetryPut(env, failures) {
-	const now = Date.now();
-	const split = splitFailures(failures, now);
-	const n = split.retry.length + split.dead.length;
-	if (!n) return;
-	const log = (o) => console.log(JSON.stringify(o));
-	try {
-		const st = mailStoreFor(env);
-		if (st) {
-			const out = await storeFirstFailures({ storage: st, failures, now, log });
-			await mailRetryArm(st, out.next);
-			return;
-		}
-		if (approachACronEnabled(env) && env.PHP_RUNTIME) {
-			const stub = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(CRON_OBJECT_NAME));
-			const res = await stub.fetch(new Request('https://do.internal' + MAIL_RETRY_PATH, { method: 'POST', headers: { [MAIL_RETRY_HEADER]: '1', 'content-type': 'application/json' }, body: JSON.stringify([...split.retry, ...split.dead]) }));
-			if (res.ok) return; // the cron object stores them and logs email-dead for a new permanent refusal
-			throw new Error('cron object answered ' + res.status);
-		}
-		console.log(JSON.stringify({ m: 'email-retry', unavailable: n, why: 'no durable store here (approach A needs A_CRON)' }));
-	} catch (e) {
-		console.log(JSON.stringify({ m: 'email-retry', unstored: n, error: String((e && e.message) || e).slice(0, 160) }));
-	}
-}
-// The drain, from the object's alarm: no PHP. A retry is one message to its one recipient through sendEmail.
-async function mailRetryDrain(env, storage) {
-	const out = await drainRetries({
-		storage,
-		now: Date.now(),
-		send: async (email) => {
-			const ps = sendEmail(env, email);
-			if (!ps.length) throw new Error('not sendable (no sender, no binding, or no deliverable recipient)');
-			await ps[0];
-		},
-		log: (o) => console.log(JSON.stringify(o)),
-	});
-	await mailRetryArm(storage, out.next);
-	return out;
-}
-async function mailDeadForHealth(env) {
-	try {
-		const st = env && env.PHP_IN_DO === 'on' ? objStorage : null;
-		if (st) return { ok: true, dead: await mailDeadCount(st) };
-		if (approachACronEnabled(env) && env.PHP_RUNTIME) {
-			const stub = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(CRON_OBJECT_NAME));
-			const r = await stub.fetch(new Request('https://do.internal' + MAIL_RETRY_PATH + '?count=1', { headers: { [MAIL_RETRY_HEADER]: '1' } }));
-			if (r.ok) return { ok: true, dead: Number((await r.json()).dead) || 0 };
-		}
-		return { ok: false, why: 'no durable mail store' };
-	} catch (e) {
-		return { ok: false, why: String((e && e.message) || e).slice(0, 120) };
-	}
-}
-async function mailDeadCount(storage) {
-	// #1062 review: only dead letters inside their expiry count (the drain prunes the rest).
-	const now = Date.now();
-	let n = 0;
-	for (const [, d] of await storage.list({ prefix: DEAD_PREFIX, limit: 1000 })) if (!(d && Number.isFinite(d.expiresAt)) || d.expiresAt > now) n++;
-	return n;
-}
-
-// Drain the queued wp_mail messages (emailOp) and send them through the send_email binding.
-// Both the request path and the DO alarm call this, so the deferred WC order emails are actually
-// SENT even when no request follows on a low-traffic store (#185): emailOp only enqueues into the
-// pendingEmails module global, so without a drain the queued mails were lost on the next isolate
-// recycle. Returns a promise resolving to the count sent, or null when nothing is queued; the
-// caller waitUntil's it (request/alarm, non-blocking) or awaits it (a manual /_runcron).
-function sendPending(env) {
-	if (!pendingEmails.length) return null;
-	const toSend = pendingEmails;
-	pendingEmails = [];
-	return sendList(env, toSend);
-}
-
-// Send a list of wp_mail messages: to the durable queue when it is on (#190), else straight
-// through the send_email binding. Returns a promise of { sent, failed }, or null for an empty list.
-function sendListOutcome(env, toSend) {
-	if (!toSend.length) return null;
-	if (!env || !env.EMAIL || !sender(env)) {
-		console.log('email send: ' + toSend.length + ' dropped, MAIL_FROM or the send_email binding is not set');
-		return Promise.resolve({ sent: 0, failed: 0 });
-	}
-	// Durable path (#190): hand the drain to the queue; the consumer delivers with retry.
-	if (emailQueueEnabled(env)) return enqueueEmails(env, toSend).then((n) => ({ sent: n, failed: 0 }));
-	const items = toSend.flatMap((e) => sendEmail(env, e).map((p) => ({ e, p })));
-	return Promise.allSettled(items.map((x) => x.p)).then(async (rs) => {
-		const failures = [];
-		rs.forEach((x, i) => {
-			if (x.status === 'rejected') failures.push({ email: items[i].e, to: items[i].p.to, error: String((x.reason && x.reason.message) || x.reason), code: x.reason && x.reason.code ? String(x.reason.code) : '', ms: x.reason && Number.isFinite(x.reason.pfSendMs) ? x.reason.pfSendMs : null });
-		});
-		if (failures.length) {
-			console.log('email send: ' + failures.length + ' of ' + rs.length + ' failed');
-			// #1088 B (#104, #856): each refused send is logged loudly WITH its reason (addresses and URLs scrubbed) and the
-			// recipient's domain only. #1138: a permanent refusal is dead-lettered, not queued for retry.
-			for (const f of failures) console.log(JSON.stringify({ '@event': 'email-send-failed', m: 'email-send-failed', reason: scrub(f.error), domain: domainOfAddress(f.to), ms: f.ms, retry: permanentRefusal(f.code ? { code: f.code, message: f.error } : f.error) ? 'dead' : 'queued' }));
-			await mailRetryPut(env, failures); // #1057 retries a transient refusal; #1138 dead-letters a permanent one
-		}
-		const retry = failures.some((f) => !permanentRefusal(f.code ? { code: f.code, message: f.error } : f.error));
-		return { sent: rs.length - failures.length, failed: failures.length, reason: failures.length ? scrub(failures[0].error) : null, retry: failures.length ? retry : undefined };
-	});
-}
-// The sent count only (the request path's flush).
-function sendList(env, toSend) {
-	const p = sendListOutcome(env, toSend);
-	return p ? p.then((o) => o.sent) : null;
-}
-
-// Producer: hand the drained wp_mail messages to the durable queue (#190). The
-// consumer (the queue() export) delivers them with retry + backoff + dead-letter.
-// On a queue outage, fall back to a best-effort direct send so a transient Queues
-// failure does not lose the mail; the fallback is the v1 path.
-async function enqueueEmails(env, emails) {
-	try {
-		for (const chunk of chunkBatch(emails, 100)) {
-			await env.EMAIL_QUEUE.sendBatch(chunk.map((body) => ({ body })));
-		}
-		stats.emailQueued = (stats.emailQueued || 0) + emails.length;
-		return emails.length;
-	} catch (e) {
-		console.log('email queue: enqueue failed (' + String((e && e.message) || e).slice(0, 120) + '), direct send fallback');
-		const rs = await Promise.allSettled(emails.flatMap((em) => sendEmail(env, em)));
-		return rs.filter((x) => x.status === 'fulfilled').length;
-	}
-}
-
-// Consumer: deliver one queued wp_mail message. Ack on success (or when there is
-// nothing deliverable), retry with backoff on a send failure. After the consumer's
-// max_retries the runtime routes the message to the dead-letter queue (#190). The
-// ack/retry/backoff control flow is handleQueuedEmail (email-queue.mjs), unit-tested.
-async function deliverQueuedEmail(msg, env) {
-	return handleQueuedEmail(
-		msg,
-		async (email) => {
-			if (!env || !env.EMAIL || !sender(env)) return { attempted: 0, failed: 0 };
-			const results = sendEmail(env, email);
-			if (!results.length) return { attempted: 0, failed: 0 };
-			const rs = await Promise.allSettled(results);
-			const failed = rs.filter((x) => x.status === 'rejected').length;
-			if (failed) stats.emailQueueFailed = (stats.emailQueueFailed || 0) + 1;
-			else stats.emailQueueSent = (stats.emailQueueSent || 0) + rs.length;
-			return { attempted: rs.length, failed };
-		},
-		{ onRetry: (delaySeconds) => console.log(JSON.stringify({ m: 'email-queue-retry', attempts: msg.attempts, delaySeconds })) }
-	);
-}
-
-// A dead-lettered message has exhausted its retries. Log and meter it for operator
-// visibility, then ack so it does not loop.
-function deadLetterEmail(msg) {
-	stats.emailDead = (stats.emailDead || 0) + 1;
-	const to = msg.body && msg.body.to;
-	// A recipient count, never an address: Workers Logs is not a mail log.
-	console.log(JSON.stringify({ m: 'email-dead-letter', recipients: (Array.isArray(to) ? to : [to]).filter(Boolean).length, subject: String((msg.body && msg.body.subject) || '').slice(0, 80) || null }));
-	msg.ack();
-}
-
-// The queue() consumer. One handler serves both the email queue and its dead-letter
-// queue (the "-dlq" suffix). b-dosql only; harmless when no consumer is configured,
-// since the runtime never calls it then.
-async function consumeEmailQueue(batch, env) {
-	ENV = env;
-	if (isDeadLetterQueue(batch && batch.queue)) {
-		for (const msg of batch.messages) deadLetterEmail(msg);
-		return;
-	}
-	for (const msg of batch.messages) await deliverQueuedEmail(msg, env);
-}
-
 // Caption an uploaded image for alt text (php/ai-alt-text.php). PHP sends the
 // public URL and the R2 key of a rendition that has no alt text; the Worker asks
 // the AI binding for a one-line description and returns it. Fail safe: any error
@@ -1727,6 +1397,9 @@ function analyticsOp(op) {
 	}
 }
 
+// One message from PHP: a D1 statement, an R2 or Images operation, a cache
+// purge, or a failure report. In the Worker it comes through php.onMessage; in
+// the former checkout Container (removed, #1812).
 async function handleMessage(raw, epoch = runEpoch) {
 	phpLock.progress(); // #1060: the running PHP run is working (slow is not stuck)
 	// #452: a message that is not a JSON object is refused with an error PHP can read, never a throw.
@@ -1762,7 +1435,7 @@ async function handleMessage(raw, epoch = runEpoch) {
 	// reports only that (no dbstat, no PRAGMA page_count). Without the object's database: no size.
 	if (m.dbSize) return JSON.stringify(sqlDb ? { ok: true, bytes: sqlDb.databaseSize } : { ok: false, error: 'no database in the object' });
 	if (m.oc) return JSON.stringify(await objectCacheOp(m.oc));
-	if (m.mailDead) return JSON.stringify(await mailDeadForHealth(ENV)); // #1057: Site Health
+	if (m.mailDead) return JSON.stringify(await mailDeadForHealth(ENV, mailState)); // #1057: Site Health
 	if (m.probeMem) return JSON.stringify({ wasm: lastBootedPhp ? lastBootedPhp[__private__dont__use].HEAPU8.length : null });
 	if (m.heapRead) return JSON.stringify(heapOk ? heapSnap() : { off: true }); // hb1202 (#1591): the live heap, operator requests only
 	if (m.memTrace) { lastMemTrace = m.memTrace; return '1'; }
@@ -1772,13 +1445,13 @@ async function handleMessage(raw, epoch = runEpoch) {
 	if (m.cronMark) {
 		const mk = cronMarkOf(m.cronMark);
 		console.log(JSON.stringify({ m: 'cron', mark: 'start', ...mk }));
-		if (cronRunSink) await cronRunSink({ lastMark: { t: Date.now(), ...mk } });
+		if (mailState.cronRunSink) await mailState.cronRunSink({ lastMark: { t: Date.now(), ...mk } });
 		return '1';
 	}
 	if (m.cronFatal) {
 		const f = cronFatalOf(m.cronFatal);
 		console.log(JSON.stringify({ m: 'cron', fatal: 'php', ...f }));
-		if (cronRunSink) await cronRunSink({ lastFatal: { t: Date.now(), ...f } });
+		if (mailState.cronRunSink) await mailState.cronRunSink({ lastFatal: { t: Date.now(), ...f } });
 		return '1';
 	}
 	// One trace checkpoint as it happens (#434), so a request killed by an isolate reset still
@@ -1795,8 +1468,8 @@ async function handleMessage(raw, epoch = runEpoch) {
 	if (m.qtraceOn) return qtrace ? '1' : '0'; // #296 step 3: PHP asks once per request whether to send callers
 	if (m.memMark) { console.log(JSON.stringify({ m: 'mem-mark', ...(typeof m.id === 'string' && MEM_ID_RE.test(m.id) ? { id: m.id } : {}), k: m.memMark })); return '1'; }
 	if (m.r2) return JSON.stringify(await r2op(m.r2));
-	if (m.email) return JSON.stringify(await emailOp(m.email));
-	if (m.emailDue) { emailDueRequest = true; return '1'; }
+	if (m.email) return JSON.stringify(await emailOp(m.email, ENV, mailState, stats));
+	if (m.emailDue) { mailState.emailDueRequest = true; return '1'; }
 	if (m.aiAlt) return JSON.stringify(await aiAltOp(m.aiAlt));
 	if (m.aiEmbed) return JSON.stringify(await aiEmbedOp(ENV && ENV.AI, m.aiEmbed));
 	if (m.vectorize) return JSON.stringify(await vectorizeOp(ENV && ENV.SEARCH_INDEX, m.vectorize));
@@ -2425,8 +2098,16 @@ async function imageJob(B, job) {
 }
 // Set by the Edge Cache mu-plugin when content changes. Read after the request.
 let purgeRequested = false;
-let pendingEmails = [];
-let emailDueRequest = false;
+// The mail state (#1996): the bindings the email area (runtime/index/email.mjs) reads and writes, as one object passed in. Were six
+// module lets in this file; the fields keep their meaning:
+//   tickMail         the mail side of the cron tick that is running PHP now, or null. Set and cleared by runCron inside its
+//                    withPhp turn, so only that tick's PHP sees it.
+//   cronRunSink      the running cron leg's record writer (#471, cron-health.mjs), set by the alarm around runCron.
+//   objStorage       this object's durable mail store (#1057, mailStoreFor in email.mjs decides whether it is the one).
+//   inCronLeg        true while the object's alarm runs the cron leg (#1057).
+//   pendingEmails    the wp_mail messages collected by emailOp, sent after the response or by the alarm (sendPending).
+//   emailDueRequest  the request asked for the email-due wake (#969); handleInner sends it after the answer.
+const mailState = { tickMail: null, cronRunSink: null, objStorage: null, inCronLeg: false, pendingEmails: [], emailDueRequest: false };
 let lastOrigin = null;
 let selfTickKicked = false; // #1310: this isolate sent its one self-tick kick (CRON_SELF_TICK=on)
 // Workers Cache purges always have Free-tier limits: 5 a minute, bursts of 25,
@@ -3406,9 +3087,9 @@ export class PhpRuntime extends DurableObject {
 		try {
 			// #1057: this object's durable mail store (email-retry.mjs): its due retries go first, with no PHP, bounded
 			// like the cron drain; a cron leg below that fails a send stores it here too (inCronLeg).
-			objStorage = this.ctx.storage;
-			inCronLeg = true;
-			const drained = await boundedWait(mailRetryDrain(this.env, this.ctx.storage).catch((e) => console.log(JSON.stringify({ m: 'email-retry', drainError: String((e && e.message) || e).slice(0, 160) }))), SEND_TIMEOUT_MS);
+			mailState.objStorage = this.ctx.storage;
+			mailState.inCronLeg = true;
+			const drained = await boundedWait(mailRetryDrain(this.env, this.ctx.storage, stats).catch((e) => console.log(JSON.stringify({ m: 'email-retry', drainError: String((e && e.message) || e).slice(0, 160) }))), SEND_TIMEOUT_MS);
 			// #1059: the next mail retry, so the idle back-off below never passes it (mailRetryArm only pulls sooner).
 			this.mailNext = drained && drained !== TIMED_OUT ? drained.next : null;
 			await this.alarmRun();
@@ -3416,7 +3097,7 @@ export class PhpRuntime extends DurableObject {
 			const rec = await recordAlarmFatal(this.ctx.storage, e, Date.now());
 			console.log(JSON.stringify({ m: 'alarm', fatal: rec.error, count: rec.count }));
 		} finally {
-			inCronLeg = false;
+			mailState.inCronLeg = false;
 		}
 	}
 
@@ -3490,7 +3171,7 @@ export class PhpRuntime extends DurableObject {
 				ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: inflateArena ? inflateArena.counts.evicts : 0 };
 				if (ledgerActive) ledgerLog('cron-start');
 				const runStorage = this.ctx.storage;
-				cronRunSink = async (patch) => {
+				mailState.cronRunSink = async (patch) => {
 					const cur = (await runStorage.get(CRON_RUN_KEY)) || {};
 					await runStorage.put(CRON_RUN_KEY, { ...cur, ...patch });
 				};
@@ -3510,7 +3191,7 @@ export class PhpRuntime extends DurableObject {
 				let mail = null;
 				try {
 					const cleanDue = cronCleanDue(await this.ctx.storage.get(CRON_CLEAN_KEY), Date.now());
-					mail = tickMailFor(this.env, this.ctx.storage);
+					mail = tickMailFor(this.env, this.ctx.storage, () => resetFailTotal, stats, mailState);
 					try {
 						// #809: no cron write under a stranded frame (it would be erased at the recovery). The leg is
 						// deferred, as a refused boot is; the next tick is already armed (armBeforeRun) and recovers first.
@@ -3530,13 +3211,13 @@ export class PhpRuntime extends DurableObject {
 					if (cr && cr.cleaned) await this.ctx.storage.put(CRON_CLEAN_KEY, Date.now());
 					// Finished (#471): the death count resets. A throw above leaves it unfinished, so it counts. A
 					// deferred leg ran nothing: closed, the deaths kept, the deferral recorded (#705 second review, 7).
-					cronRunSink = null;
+					mailState.cronRunSink = null;
 					const runRec = await this.ctx.storage.get(CRON_RUN_KEY);
 					// bd1201 (#1581): a leg that LOST a write (rolled back above) is left unfinished on purpose: the next leg counts it as a
 					// death, so a leg that fails every time backs off 2, 4, 8 ... minutes (cron-health.mjs) instead of rolling back each tick.
 					if (!(cr && cr.lostWrites > 0)) await this.ctx.storage.put(CRON_RUN_KEY, cr && cr.deferred ? cronRunDeferred(runRec, Date.now(), cr.deferred) : cronRunDone(runRec, Date.now()));
 				} finally {
-					cronRunSink = null;
+					mailState.cronRunSink = null;
 					// #1589: no frame or PHP-transaction close here any more. A PHP transaction the leg left open is rolled back, and the leg's
 					// frame kept, by cronFrame's txnEnd INSIDE runCron's PHP lock (a close out here could only hit the transaction of a request
 					// that had already queued behind the leg).
@@ -3553,8 +3234,8 @@ export class PhpRuntime extends DurableObject {
 				// alarm until the DO wall-clock kills it, which drops the whole cron record (#194); a send
 				// still in flight at the bound finishes during the rest of the alarm, or the DO alarm retry
 				// is the backstop.
-				const drained = pendingEmails.length;
-				const sp = sendPending(this.env);
+				const drained = mailState.pendingEmails.length;
+				const sp = sendPending(this.env, stats, mailState);
 				if (sp) await boundedWait(sp, SEND_TIMEOUT_MS);
 				const cst = (await this.ctx.storage.get(PURGE_STATE_KEY)) || {};
 				// queued = cumulative wp_mail messages enqueued; sent = cumulative actually delivered (now
@@ -3604,7 +3285,7 @@ export class PhpRuntime extends DurableObject {
 			// failure and every later tick throws too, so a low-traffic store's deferred order emails
 			// never drain until a request reboots the runtime (#191). Reset so the next tick reboots fresh.
 			dropRuntime();
-			cronRunSink = null; // #471: no cron leg is running any more
+			mailState.cronRunSink = null; // #471: no cron leg is running any more
 			// #348: the thrown message starts with WordPress's HTML error page, so the
 			// first 200 characters never reach the fatal. Log the fatal from stderr.
 			const detail = cronFailureLine(e);
@@ -3656,7 +3337,7 @@ export class PhpRuntime extends DurableObject {
 	}
 
 	async fetch(raw) {
-		objStorage = this.ctx.storage; // #1057: this object's durable mail store (mailStoreFor decides whether it is the one)
+		mailState.objStorage = this.ctx.storage; // #1057: this object's durable mail store (mailStoreFor decides whether it is the one)
 		const env = this.env;
 		ENV = env;
 		{ const b = lockBoundsFromEnv(env); phpLock.configure({ staleMs: b.staleMs, stallMs: b.stallMs }); } // bd1201 (#1571)
@@ -3899,7 +3580,7 @@ export class PhpRuntime extends DurableObject {
 		// also its cron driver (a pool object must never run cron), and an object cannot purge the Worker's page
 		// cache anyway (measured locally: "no cache API").
 		const ctx = { inObject: true, overflowed, storage: this.ctx.storage, waitUntil: (p) => this.ctx.waitUntil(p), requestPurge: overflowed ? async () => 'front' : () => this.requestPurge() };
-		ctx.mailGate = createMailGate({ peek: () => pendingEmails, clear: () => { pendingEmails = []; }, send: () => sendPending(env), waitUntil: (p) => this.ctx.waitUntil(p), log: (e) => console.log(JSON.stringify(e)) }); // #1633
+		ctx.mailGate = createMailGate({ peek: () => mailState.pendingEmails, clear: () => { mailState.pendingEmails = []; }, send: () => sendPending(env, stats, mailState), waitUntil: (p) => this.ctx.waitUntil(p), log: (e) => console.log(JSON.stringify(e)) }); // #1633
 		ctx.callId = callId; // #708 review 2: per request, so overlapping runs (after a stale takeover) keep their own id
 		if (url.pathname === '/_d1ping') return d1ping(req, env, url, ctx);
 		// DB_IN_DO=on: WordPress's database is this object's SQLite (8j).
@@ -4154,7 +3835,7 @@ async function runCron(getBooted, cleanDue = false, mail = null, { held = false,
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
 		const { php } = await getBooted();
 		// The tick's mail handoff (#362) is live only for this PHP run.
-		tickMail = mail;
+		mailState.tickMail = mail;
 		let asN = 0;
 		const lineMib = recycleLine(ENV, ENGINE_RECYCLE_MIB).mib;
 		const heapNow = () => { try { return php[__private__dont__use].HEAPU8.length / 1048576; } catch { return undefined; } };
@@ -4305,7 +3986,7 @@ async function runCron(getBooted, cleanDue = false, mail = null, { held = false,
 			}
 			echo json_encode( array( 'ran' => $ran, 'wp_cron_events' => $events, 'wp_cron_hooks' => implode( ',', $wp_hooks ), 'wp_cron_skipped' => implode( ',', array_keys( $skipped ) ), 'wp_cron_due' => implode( ',', array_keys( $wp_due ) ), 'released' => $released, 'as_actions' => $as_n, 'as_stop' => $as_stop, 'as_pass' => isset( $as_pass ) ? $as_pass : null, 'as_dates' => implode( ',', $as_dates ), 'as_hooks' => implode( ',', $as_list ), 'as_pending' => $as_pending, 'as_due' => $as_due, 'cleaned' => $cleaned ) );` });
 		} finally {
-			tickMail = null;
+			mailState.tickMail = null;
 			cronMoreGate = null;
 			evictLazy();
 			if (remotePacks) remotePacks.endRequest(); // #563: held packs live for one request
@@ -4913,7 +4594,8 @@ export default {
 		return out;
 	},
 	async queue(batch, env, ctx) {
-		return consumeEmailQueue(batch, env);
+		ENV = env; // moved here from consumeEmailQueue (#1996): the consumer takes env as a parameter
+		return consumeEmailQueue(batch, env, stats);
 	},
 	async scheduled(event, env, ctx) {
 		return approachACronScheduled(event, env, ctx, siteOrigin, BUILD_ID);
@@ -4987,12 +4669,12 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// handle inside it). Pass held so runCron does not take the lock again. The alarm calls
 			// runCron without it, so that leg always takes the lock. #603 (B): the runtime is resolved in
 			// runCron, under that lock.
-			const mail = tickMailFor(env, sqlStorage);
+			const mail = tickMailFor(env, sqlStorage, () => resetFailTotal, stats, mailState);
 			const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true });
 			// Drain + SEND here too (a manual run), awaiting delivery so the response reports actual
 			// sends, not enqueues (#185). The alarm uses waitUntil; a manual trigger awaits the signal.
-			const drained = pendingEmails.length;
-			const sp = sendPending(env);
+			const drained = mailState.pendingEmails.length;
+			const sp = sendPending(env, stats, mailState);
 			// Bound the drain the same way the alarm does (#198): a manual /_runcron must
 			// not hang on a send env.EMAIL.send will not promptly answer. sendBounded flags
 			// a send still in flight at the bound; the next alarm tick (and #190's Queue)
@@ -5325,8 +5007,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			}
 			if (body && body.length > maxBody) return new Response('request body too large', { status: 413 });
 			purgeRequested = false;
-			pendingEmails = [];
-			emailDueRequest = false;
+			mailState.pendingEmails = [];
+			mailState.emailDueRequest = false;
 			const r2before = JSON.stringify(stats.r2);
 			const r2start = JSON.parse(r2before);
 			// OPcache counters before and after (two extra php.run calls): on a boot request, where a cold boot's CPU is
@@ -5384,16 +5066,16 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// request path, so checkout never waits on delivery. No binding, no MAIL_FROM, or no ctx:
 			// sendPending drops them and says so. Decided only AFTER the lost writes are counted (#368,
 			// HOLD): a request with a loss sends no mail, and each held mail is an email-held event.
-			if (pendingEmails.length) {
+			if (mailState.pendingEmails.length) {
 				// #1633: a request that answers a failure from its own statements (a platform failure that is not the memory text, a
 				// refused read or write) holds its mail too; the numeric loss is the only one counted above.
 				const failedAnswer = lost ? 0 : failedAnswerCount(d.failures, { platformFailures, readRefusal, writeRefusal });
-				const plan = heldRequestMail(pendingEmails, lost || failedAnswer, { method: req.method, path: url.pathname, ...(lost ? {} : { why: 'statement-failure' }) });
+				const plan = heldRequestMail(mailState.pendingEmails, lost || failedAnswer, { method: req.method, path: url.pathname, ...(lost ? {} : { why: 'statement-failure' }) });
 				for (const e of plan.events) console.log(JSON.stringify(e));
-				if (plan.events.length) pendingEmails = [];
+				if (plan.events.length) mailState.pendingEmails = [];
 				else if (ctx && ctx.mailGate) ctx.mailGate.defer(); // #1633: in an object, sent only after the frame closed (the fetch releases it)
 				else if (ctx && ctx.waitUntil) {
-					const sp = sendPending(env);
+					const sp = sendPending(env, stats, mailState);
 					if (sp) ctx.waitUntil(sp);
 				}
 			}
@@ -5423,8 +5105,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			}
 			// #969: the order request queued a deferred email. Wake the alarm soon. A lost write
 			// rolled the queue row back, so that path returns above and does not arm this.
-			if (emailDueRequest) {
-				emailDueRequest = false;
+			if (mailState.emailDueRequest) {
+				mailState.emailDueRequest = false;
 				// #1186: only the object that owns the cron arms its own alarm; #1215: approach A hands it to the cron object.
 				const route = emailDueRoute({ storage: ctx && ctx.storage, overflowed: Boolean(ctx && ctx.overflowed), env: ENV });
 				if (route === 'local') {

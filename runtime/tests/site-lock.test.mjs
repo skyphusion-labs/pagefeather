@@ -56,7 +56,7 @@ test('the default is locked: only CODE_LOCK=off renders no lock defines (#458)',
 const src = engineSrc();
 
 test('index.js sendEmail returns nothing when the demo lock is on, before any send', () => {
-	const start = src.indexOf('function sendEmail(env, email) {');
+	const start = src.indexOf('function sendEmail(env, email, stats) {');
 	assert.ok(start >= 0, 'sendEmail not found');
 	const body = src.slice(start, src.indexOf('\n}\n', start));
 	const guard = body.indexOf('if (demoLocked(env)) return [];');
