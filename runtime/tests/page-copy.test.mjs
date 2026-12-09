@@ -3,9 +3,9 @@
 // for a URL that has a stored guest copy, but the request did NOT go to the cached Pages entrypoint (a WP cookie), the
 // edge serves the stored guest copy STALE in its place. A 429 reaches the client as is. So a busy answer for such a
 // request is a 429. The scope is the cache's own conditions (page-copy.mjs), never a second copy of them.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { pageCopyShape, pageCacheRoute, storeRequestSide, missesStoredCopy, busyAnswerFor, WP_COOKIE } from '../page-copy.mjs';
 
 const ENV = { PAGE_CACHE_TTL: '120' };
@@ -95,7 +95,7 @@ test('busyAnswerFor: everything else is returned untouched (the same object)', (
 	}
 });
 test('index.js: the gateway fetch passes every answer through busyAnswerFor, and uses the module conditions', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /return operatorNoStore\(scrubPerfHeaders\(busyAnswerFor\(req, new URL\(req\.url\), env, await this\.serve\(req, env, ctx\)\), await perfHeadersAllowed\(req, env\)\), req\);/);
 	assert.doesNotMatch(src, /^function pageCacheRoute\(/m, 'pageCacheRoute lives in page-copy.mjs only');
 	assert.doesNotMatch(src, /^const (WP_COOKIE|PAGE_CACHE_NO_PATH|PAGE_CACHE_NO_PARAM) =/m, 'the conditions live in page-copy.mjs only');

@@ -3,9 +3,9 @@
 // One test per row of the issue's table. Each row proves its FAULT FIRED (the answer is a failure, and an `email-held` event is
 // the proof) and that 0 mails reach the send binding (a counting stub). The old decision (heldRequestMail with the numeric loss
 // only, 0 here) is run on the same inputs to show it WOULD have sent: that is what the fault is.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createMailGate, failedAnswerCount, holdPending } from '../mail-gate.mjs';
 import { heldRequestMail, resetFailures, platformFailures, readRefusal, writeRefusal } from '../write-loss.mjs';
 
@@ -115,7 +115,7 @@ test('#1633 the success path: after the frame closed the deferred mail is releas
 });
 
 // The wiring in index.js, one assertion per failure return (the unit rows above are only as good as these).
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('#1633 index.js: handle defers in an object and holds the answered-failure classes', () => {
 	assert.match(src, /const failedAnswer = lost \? 0 : failedAnswerCount\(d\.failures, \{ platformFailures, readRefusal, writeRefusal \}\);/);
 	assert.match(src, /heldRequestMail\(pendingEmails, lost \|\| failedAnswer,/);

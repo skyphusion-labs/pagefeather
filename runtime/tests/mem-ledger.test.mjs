@@ -1,11 +1,11 @@
 // node --test runtime/tests/mem-ledger.test.mjs (#394, the isolate memory ledger)
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, currentSerial } from '../mem-ledger.mjs';
 
 const MIB = 1048576;
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 // A small Emscripten-shaped FS: directories hold {name: node}; files hold a Uint8Array.
 const DIR = 0o040000, FILE = 0o100000;
 function fakeFs() {

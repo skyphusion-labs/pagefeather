@@ -2,9 +2,9 @@
 // logged and dropped. Now: it goes into the durable store (the PHP object's storage) with an attempt count and a
 // next-try time, backoff 1, 5, 30 minutes then hourly, capped, then dead-lettered (kept, an email-dead event, counted
 // for Site Health). The alarm drain respects next-try, and a message is never sent twice.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { RETRY_PREFIX, DEAD_PREFIX, BACKOFF_MS, MAX_ATTEMPTS, failureRecords, drainRetries, retryKey, permanentRefusal, storeFirstFailures } from '../email-retry.mjs';
 
 const MIN = 60_000;
@@ -228,6 +228,6 @@ test('#1138 a permanent refusal is dead-lettered on its first failure, and a tra
 	assert.ok(!JSON.stringify([...s2.m.values()]).includes('a@x.test'));
 });
 test('#1138 index.js stores a first failure through storeFirstFailures', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /storeFirstFailures\(/);
 });

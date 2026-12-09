@@ -2,9 +2,9 @@
 // The lead's ruling (2026-11-22): a marker before each new key, cleared when PHP answers any status,
 // and a bounded sweep (attached / not attached / sub-size / fresh / SELECT error / 200 per run).
 // An overwrite makes no marker. A failed marker write does not fail the put.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import {
 	isMediaUploadRequest,
 	markerKey,
@@ -339,7 +339,7 @@ test('clearMarkers deletes each marker and ignores a delete that fails', async (
 });
 
 test('index.js: mark before the put and the copy, clear on any PHP answer, sweep on upload and on the A_CRON tick', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /await uploadIntentMark\(B, op\.key\);[^\n]*\n\t+await r2RecordIfNew\(B, op\.key\);\n\t+await B\.put\(op\.key/);
 	assert.match(src, /await uploadIntentMark\(B, op\.to\);/);
 	assert.match(src, /await uploadIntentMark\(B, job\.dest\);/);

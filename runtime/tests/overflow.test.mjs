@@ -2,10 +2,10 @@
 // runs on a pool Durable Object instead, before it has run. Pure decisions, plus a two-isolate
 // simulation on the REAL php-lock.mjs and a fake clock: never two runs at once in one isolate or object,
 // and every request runs exactly once, wherever it runs.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { overflowSettings, shouldOverflow, createPicker, overflowName, objectBusy, overHeld, overflowCapResponse } from '../overflow.mjs';
-import { readFileSync } from 'node:fs';
 import { createPhpLock } from '../php-lock.mjs';
 
 test('settings: off by default; on, always, the depth, the pool and the hint', () => {
@@ -132,7 +132,7 @@ test('control: overflow off keeps all 40 in the two isolates (and they still run
 // the POOL OBJECT schedule its own purge, so its alarm fired, and the alarm is the object's cron driver: a cron
 // run happened in a pool object. Its purge also failed ("no cache API": an object cannot purge the Worker's page
 // cache). So an overflowed request hands its purge back to the front Worker.
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('an overflowed request never arms the object alarm: neither the cron rearm nor a purge alarm', () => {
 	// #715 review2 5: the guard is named armsCron, and the rearm happens inside the run.
 	assert.match(src, /const armsCron = !url\.pathname\.startsWith\('\/_'\) && !overflowed( && !aCronObjectOff\(env\))?;/, 'the cron rearm is skipped'); // #1186: and on a cron-off A build
@@ -257,7 +257,7 @@ test('#714 the at-cap answer: a fast, retry-safe 503 that never ran', async () =
 	assert.match(await r.text(), /try again/i);
 });
 test('#714 index.js: the held count wraps the forward (decremented in finally), the cap answers before forwarding, and MEM_LEDGER=on logs the held count', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const at = src.indexOf('shouldOverflow(ovs,');
 	assert.ok(at > 0);
 	const branch = src.slice(at, src.indexOf('overflow-local', at));
@@ -270,7 +270,7 @@ test('#714 index.js: the held count wraps the forward (decremented in finally), 
 // #714 after the #715 rebase: overflow-local logs the call id after the held-count try/finally, so the id must be
 // declared OUTSIDE that try. Inside it, the line throws a ReferenceError on every both-busy fallback (block scope).
 test('the call id is declared before the held-count try, so overflow-local can read it', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const decl = src.indexOf('const callId = crypto.randomUUID(); // #708: one id for this request across its choices');
 	const tryAt = src.indexOf('\t\t\ttry {\n', src.indexOf('ovHeld++;', src.indexOf('if (overHeld(ovs, ovHeld)) {'))); // #1157: the dispatch, not selfFetchOnPool
 	const local = src.indexOf("event: 'overflow-local'");
@@ -305,7 +305,7 @@ test('#714 held-block: a fast, retry-safe 503 that never ran', async () => {
 	assert.match(await r.text(), /try again/i);
 });
 test('#714 index.js: blocks local PHP while ovHeld > 0, before withPhp and on overflow-local', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const wp = src.indexOf('const workerRun = await withPhp(() => withRunCall(callId, () => handle(req, env, url, spikeOk, maxBody, ctx), Date.now() - lockT0)');
 	assert.ok(wp > 0);
 	const before = src.slice(wp - 1200, wp);
@@ -342,7 +342,7 @@ test('#1177 a cold isolate holding overflowed requests sends the next request to
 	assert.equal(overflowHeldToPool(overflowSettings({}), 1, false, u, false), false);
 });
 test('#1177 index.js: the overflow branch also takes a cold held isolate, and both held-block checks pass the runtime state', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /\(shouldOverflow\(ovs, \{ running: phpLock\.running, waiting: phpLock\.waiting \}, url, ovUpload\) \|\| overflowHeldToPool\(ovs, ovHeld, runtimeLive\(\), url, ovUpload\)\)/);
 	assert.equal((src.match(/overflowHeldBlocksLocal\(ovs, ovHeld, runtimeLive\(\)\)/g) || []).length, 2);
 	assert.doesNotMatch(src, /overflowHeldBlocksLocal\(ovs, ovHeld\)/);

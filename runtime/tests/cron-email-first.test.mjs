@@ -8,14 +8,15 @@
 //   the measured 41 an hour (fdprobe1112j, 2026-11-12).
 // - The fix: pass 1 claims the woocommerce-emails group newest first, and the order filter is gone
 //   again before pass 2; pass 2 (everything, oldest first) runs only when pass 1 claimed nothing.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const h = src.indexOf('async function runCron(');
 assert.ok(h >= 0, 'runCron is in index.js');
 const open = src.indexOf('php.run({ code: `', h) + 'php.run({ code: `'.length;

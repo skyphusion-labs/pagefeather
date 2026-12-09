@@ -1,9 +1,9 @@
 // #705 second review, findings 3 and 7: a cron leg whose boot the gate refused is DEFERRED, not done, and a
 // cron leg never runs on a runtime that was released while it waited for the PHP lock.
 // node --test tests/cron-deferred.test.mjs
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { cronRunStart, cronRunDone, cronRunDeferred } from '../cron-health.mjs';
 
 test('a deferred leg closes the run record without resetting the deaths, and says so', () => {
@@ -15,7 +15,7 @@ test('a deferred leg closes the run record without resetting the deaths, and say
 	assert.equal(cronRunStart(d, 60).rec.deaths, 3);
 });
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('index.js: the alarm records a deferred leg as deferred (no cronRunDone, no done:1 line, a deferred summary)', () => {
 	const leg = src.slice(src.indexOf('async alarmRun() {'), src.indexOf('await this.ctx.storage.put(PURGE_STATE_KEY, cst);'));
 	assert.match(leg, /cronRunDeferred\(/, 'the deferral is not recorded as such');

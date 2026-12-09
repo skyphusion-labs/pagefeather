@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { engineSrc } from './engine-src.mjs';
 import { tokensEqual } from '../token-equal.mjs';
 
 const SECRET = 'spike-token-value';
@@ -25,8 +26,10 @@ test('tokensEqual accepts the secret and refuses a wrong token of either length'
 // configured secret to a fixed string, not a request value, so it is not this pattern.
 const PLAIN = /headers\.get\(\s*['"]x-(?:spike|snapshot)-token['"]\s*\)\s*[!=]==|[!=]==\s*(?:env\.)?(?:SPIKE_TOKEN|SNAPSHOT_TOKEN)\b/;
 
+// The engine is read through engineSrc(); every other source by its path.
+const readSource = (name, rel) => (rel === null ? engineSrc() : readFileSync(new URL(rel, import.meta.url), 'utf8'));
 const SOURCES = [
-	['index.js', '../index.js'],
+	['index.js', null], // the engine: engineSrc() (index.js and runtime/index/*.mjs)
 	['sql-import.js', '../sql-import.js'],
 	['perf-headers.mjs', '../perf-headers.mjs'],
 	['db-snapshot.mjs', '../db-snapshot.mjs'],
@@ -38,7 +41,7 @@ const SOURCES = [
 test('no request token is compared with === or !==', () => {
 	const bad = [];
 	for (const [name, rel] of SOURCES) {
-		const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+		const src = readSource(name, rel);
 		for (const line of src.split('\n')) {
 			const t = line.trim();
 			if (t.startsWith('//') || t.startsWith('*')) continue;
@@ -50,7 +53,7 @@ test('no request token is compared with === or !==', () => {
 
 test('every token check calls the shared helper', () => {
 	for (const [name, rel] of SOURCES) {
-		const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+		const src = readSource(name, rel);
 		const direct = src.includes('tokensEqual(');
 		const through = name === 'wp-cli-endpoint.mjs' && src.includes('timingSafeEqualString(');
 		assert.ok(direct || through, name + ' does not call tokensEqual');

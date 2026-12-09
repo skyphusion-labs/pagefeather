@@ -1,8 +1,8 @@
 // #1617: the front Worker relabelled every object-answered write-loss that was not storage as x-isolate-reset: memory, so an
 // internal-kind loss (run ended, frame-close, request killed) was counted with the real memory resets. The kind is now carried through.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { writeLossResponse, rolledBackResponse, lossKindOf } from '../write-loss.mjs';
 
 const H = (o) => new Headers(o);
@@ -31,7 +31,7 @@ test('#1617 lossKindOf: an unmarked answer is internal, never a false memory', (
 	assert.equal(lossKindOf(H({ 'x-platform-error': 'internal' })), 'internal');
 });
 test('#1617 index.js hands the object answer headers to lossKindOf at the object-answered rollback', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /rolledBackResponse\(wantsJson\(url\.pathname, url\.search, req\.headers\.get\('accept'\)\), lossKindOf\(r\.headers\), fr\.undone\)/);
 	assert.ok(!/r\.headers\.get\('x-isolate-reset'\) === 'storage' \? 'storage' : 'memory'/.test(src), 'the memory-by-default ternary is gone');
 });

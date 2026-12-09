@@ -1,7 +1,7 @@
 // cron-bound.mjs (issue #291): a bounded cron tick on a big store.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { cronBounds, cronCleanDue, CLEAN_MS, DEFAULT_ACTIONS, DEFAULT_WP_EVENTS } from '../cron-bound.mjs';
 
 test('defaults when unset or bad', () => {
@@ -35,7 +35,7 @@ test('THE LEAD CASE: a 900-action backlog at one action a minute never idles, ye
 	}
 	assert.equal(cleans, 18);
 });
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('index.js: the cron uses its own claim loop, not the queue runner', () => {
 	const r = src.slice(src.indexOf('async function runCron('));
 	const body = r.slice(0, r.indexOf('async function toPhpObject'));

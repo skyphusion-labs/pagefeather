@@ -6,9 +6,9 @@
 // A virtual clock and a model of the account purge bucket (5 a minute, a bucket of 25, code 1134 when empty; #699).
 // The gateway purger is the shipped code. The cron object below is a MODEL of index.js PhpRuntime.requestPurge and its
 // alarm, built on the same purge-state.mjs functions: it proves the decision path, not the deployed object.
+import { engineSrc } from './engine-src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createGatewayPurger, aPurgeRoute, WAITUNTIL_BUDGET_MS, PURGE_OBJECT_NAME } from '../a-purge.mjs';
 import { CRON_OBJECT_NAME } from '../a-cron.mjs';
 import { PURGE_GAP_MS, RETRY_MS, purgeWindowMs, onAsk, onDue, onResult } from '../purge-state.mjs';
@@ -94,7 +94,7 @@ test('the route: the site purge object when the Worker has A_CRON=on and PHP_RUN
 
 // index.js cannot be imported under node (it loads php-wasm), so its wiring is read as text, as rpc-dispose does.
 test('index.js wiring: the hand-off asks the purge object purge-only, and its alarm sends purges and nothing else', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /idFromName\(PURGE_OBJECT_NAME\)\)\.requestPurge\(\{ purgeOnly: true \}\)/, 'the gateway hands off to the purge object');
 	assert.doesNotMatch(src, /idFromName\(CRON_OBJECT_NAME\)\)\.requestPurge/, 'never to the cron object');
 	const alarm = src.indexOf('\tasync alarm() {');

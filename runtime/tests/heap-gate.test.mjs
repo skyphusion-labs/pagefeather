@@ -1,11 +1,12 @@
 // node --test runtime/tests/heap-gate.test.mjs (hb1202, #1591). The heap instrument is operator only and OFF by
 // default. index.js cannot be imported under node (it loads php-wasm), so these read its source, as mem-trace.test.mjs does.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { stripOperatorHeaders } from '../operator-headers.mjs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const php = readFileSync(new URL('../php/mem-trace.php', import.meta.url), 'utf8');
 
 test('the heapRead bridge message answers {off:true} unless an operator request armed it', () => {

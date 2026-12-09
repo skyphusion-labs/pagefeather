@@ -1,3 +1,4 @@
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveMailFrom, sender, replyTo, sendEmailBinding, mailVarLines, undeliverable, deliverableRecipients } from '../mail-from.mjs';
@@ -87,8 +88,7 @@ test('#1096 every address the binding can receive has a string name or none at a
 	}
 });
 test('#1096 index.js: sendEmail passes from and replyTo through bindingAddress', async () => {
-	const { readFileSync } = await import('node:fs');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const msg = \{ to: null, from: bindingAddress\(from\), subject, html, text \};/);
 	assert.match(src, /if \(rt\) msg\.replyTo = bindingAddress\(rt\);/);
 });

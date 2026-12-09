@@ -3,10 +3,10 @@
 // (exec(sql, ...params) -> a cursor with raw(), one(), toArray(), columnNames, rowsWritten) and
 // ctx.storage.transactionSync. A "new isolate" is a NEW createUndoLog on the SAME database: what the
 // module keeps in memory is gone, as after an isolate reset; what SQLite stored stays.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
 import { createUndoLog, mayWrite, isDdl, pluginStatusWrite } from '../undo-log.mjs';
 
 function objectSql(onExec) {
@@ -1070,7 +1070,7 @@ test('#938 an inserted active_plugins row does not survive write-loss', () => {
 });
 
 test('#938 index.js passes statement params so a plugin status write can be held', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /undoLog\.statement\(db, sqlStorage, m\.sql, run, params\)/);
 });
 
@@ -1126,7 +1126,7 @@ test('#954 recovery after a commit point restores the plugin and drops the optio
 });
 
 test('#954 index.js holds options cache sets and rolls a thrown activate back', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /pluginStatusHeld\(\)/);
 	assert.match(src, /defer\(doSet, holdOptions\)/);
 	assert.match(src, /function dropOptionsGroup\(/);

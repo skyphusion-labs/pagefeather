@@ -1,3 +1,4 @@
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -76,7 +77,7 @@ test('#1271: a request without the token gets no x-wasm-mib, and one with it doe
 	assert.equal(withToken.headers.get('x-wasm-mib'), '108', 'the valid token keeps the heap header');
 	const on = scrubPerfHeaders(page(), await perfHeadersAllowed(req(), { PERF_HEADERS: 'on' }));
 	assert.equal(on.headers.get('x-wasm-mib'), '108', 'PERF_HEADERS=on keeps it');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /out\.set\('x-wasm-mib', String\(Math\.round\(wasmBytes \/ 1048576\)\)\);/, 'the Worker still measures the heap');
 });
 
@@ -86,7 +87,7 @@ test('a response that carries none of them is returned untouched', () => {
 });
 
 // index.js cannot be imported under node (it loads php-wasm), so these read its source.
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('every answer of the Worker passes through the scrub', () => {
 	assert.match(src, /import \{ perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore, serverTimingPhp \} from '\.\/perf-headers\.mjs';/);
@@ -155,7 +156,7 @@ test('noStoreAnywhere works on a Headers in place', () => {
 });
 
 test('index.js: an operator request never reaches the cached entrypoint, and both entrypoints mark its answer', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const route = readFileSync(new URL('../page-copy.mjs', import.meta.url), 'utf8').replace(/^[\s\S]*?export function pageCacheRoute\(/, 'function pageCacheRoute(').replace(/export function storeRequestSide[\s\S]*$/, '');
 	assert.match(route, /!isOperatorRequest\(req\)/, 'pageCacheRoute refuses an operator request');
 	assert.match(src, /return operatorNoStore\(scrubPerfHeaders\(busyAnswerFor\(req, new URL\(req\.url\), env, await this\.serve\(req, env, ctx\)\), await perfHeadersAllowed\(req, env\)\), req\);/, 'the site answer is marked');
@@ -176,6 +177,6 @@ test('#716: the Server-Timing php entry says it is wall time at I/O points, not 
 	assert.match(e[0], /I\/O/);
 	assert.equal(e[1], 'db;dur=3;desc="12 statements"', 'db is unchanged');
 	assert.deepEqual(m.serverTimingPhp({}), [], 'no phpMs: no entries');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.ok(/t\.push\(\.\.\.serverTimingPhp\(p\)\)/.test(src) && !/`php;dur=\$\{p\.phpMs\}`/.test(src), 'index.js builds it there, nowhere else');
 });

@@ -20,8 +20,9 @@ function ok( $label, $cond ) {
 }
 
 $root = dirname( __DIR__ );
+require_once __DIR__ . '/engine-src.php';
 $php  = file_get_contents( $root . '/php/navigation-rest-headroom.php' );
-$idx  = file_get_contents( $root . '/index.js' );
+$idx  = engine_src( $root );
 $bld  = file_get_contents( $root . '/build.sh' );
 ok( 'the gate returns when the constant is off', false !== strpos( $php, "if ( ! defined( 'SKYPHUSION_NAV_HEADROOM' ) || ! SKYPHUSION_NAV_HEADROOM ) {\n\treturn;\n}" ) );
 ok( 'index.js defines the gate on b-dosql', false !== strpos( $idx, "define('SKYPHUSION_NAV_HEADROOM', true)" ) );

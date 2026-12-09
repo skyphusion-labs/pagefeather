@@ -4,9 +4,9 @@
 // query head (and db_error was null, because a later statement succeeded). Every failed statement already passes
 // noteFailure with its SQL and error; now each gets a sequence number, and /_activate returns the ones after its start,
 // bounded (count, at most 20 entries, error and SQL cut), never cut mid-message for the first 400 characters.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { failuresSince, MAX_FAILURES, ERROR_CHARS, SQL_CHARS } from '../activate-report.mjs';
 
 test('only the failures after the run started, in order, with the total count', () => {
@@ -32,7 +32,7 @@ test('a failure without a sequence number (none should exist) is never counted a
 	assert.equal(failuresSince([{ sql: 'x', error: 'y' }], 0).count, 0);
 });
 test('index.js wiring: noteFailure numbers each failure; /_activate returns its own failures', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ failuresSince \} from '\.\/activate-report\.mjs';/);
 	const nf = src.slice(src.indexOf('function noteFailure('), src.indexOf('function noteFailure(') + 300);
 	assert.match(nf, /f\.seq = \+\+failureSeq;/, 'each failure gets the next sequence number');

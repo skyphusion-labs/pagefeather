@@ -5,12 +5,10 @@
 // shipped source the way build-evict-test.mjs does. A live run is the lead's Paid
 // measurement step.
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+import { engineSrc } from './engine-src.mjs';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const path = process.argv[2] || resolve(here, '..', 'index.js');
-const src = readFileSync(path, 'utf8');
+const path = process.argv[2];
+const src = path ? readFileSync(path, 'utf8') : engineSrc();
 let fails = 0;
 const ok = (name, cond) => { console.log((cond ? 'PASS ' : 'FAIL ') + name); if (!cond) fails++; };
 

@@ -2,6 +2,7 @@
 // The three operator token headers never reach PHP, valid token or not, under every spelling PHP derives the same key
 // from; the Worker-set marker is the only thing a PHP test fixture trusts, and a client cannot send it. What a plugin
 // sees is read from REAL php-wasm (the pinned @php-wasm/web-8-3 binary behind PHPRequestHandler), not from a model of it.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -61,7 +62,7 @@ test('the marker is set only when the Worker verified the token, and a client-se
 	assert.equal((await dump(pipeline([[MARKER, 'evil']], true)))[phpKey(MARKER)], '1', 'valid token: the Worker value wins');
 });
 test('index.js: one call, after the copy and the operator strip, before the only handler.request; nothing earlier strips the token', () => {
-	const src = readFileSync(new URL('index.js', ROOT), 'utf8');
+	const src = engineSrc();
 	const copy = src.indexOf('req.headers.forEach((v, k) => (headers[k] = v));');
 	const op = src.indexOf('stripOperatorHeaders(headers, spikeOk);');
 	const seal = src.indexOf('sealTokenHeaders(headers, spikeOk);');

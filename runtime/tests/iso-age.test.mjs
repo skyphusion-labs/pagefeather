@@ -1,11 +1,11 @@
 // node --test runtime/tests/iso-age.test.mjs (#474)
 // x-perf isoAgeS must be the isolate's age, not epoch seconds: Date.now() reads 0 at module scope in
 // Workers, so isolateStart is set on the first request, never at module scope.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('isolateStart is not Date.now() at module scope', () => {
 	assert.ok(!/^const isolateStart = Date\.now\(\);/m.test(src), 'module-scope Date.now() reads 0 in Workers');

@@ -5,14 +5,15 @@
 // import runs from a .mjs copy, against a fake MySQL client: no Cloudflare
 // account and no live site.
 //   node --test runtime/tests/sqlimport-do.test.mjs
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, copyFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, copyFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 function between(startMark, endMark) {
 	const s = src.indexOf(startMark);

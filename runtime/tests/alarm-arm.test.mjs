@@ -1,8 +1,8 @@
 // alarm-arm.mjs (issue #291): a stale alarm no longer blocks the cron for good.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { shouldArmAlarm, STALE_MS, armBeforeRun, rearm, recordAlarmFatal, ALARM_FATAL_KEY, snapshotRearm, setAlarmRecorded, ALARM_SET_KEY, emailRushDue, emailAlarmAt, EMAIL_RUSH_MS, EMAIL_DUE_MAX_MS } from '../alarm-arm.mjs';
-import { readFileSync } from 'node:fs';
 
 const now = Date.parse('2026-11-11T21:15:00Z');
 
@@ -55,7 +55,7 @@ test('setAlarmRecorded sets the alarm and records when, for when, and by whom', 
 });
 
 test('alarm() calls armBeforeRun before it boots PHP or runs the cron (index.js source order)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('async alarm() {');
 	assert.ok(a >= 0, 'alarm() found');
 	const body = src.slice(a, src.indexOf('async fetch(raw)', a));
@@ -90,7 +90,7 @@ test('rearm: a future or just-due alarm is untouched', async () => {
 	}
 });
 test('index.js: every alarm it sets is recorded (no bare storage.setAlarm), and /_purgestate reports the record', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.equal(/\.storage\.setAlarm\(/.test(src), false, 'no bare this.ctx.storage.setAlarm( in index.js');
 	assert.equal((src.match(/await setAlarmRecorded\(this\.ctx\.storage/g) || []).length, 7, 'the purge request, the purge retry, the budget wait, the email-due retry, the Action Scheduler backlog (#1120), the approach A tick moving an idle alarm earlier to due work (#1164), and the cron object taking an approach A email-due wake (#1215)');
 	assert.match(src, /if \(dueAt !== null\) await setAlarmRecorded\(this\.ctx\.storage, dueAt, nowDue, 'email-due'\);/, 'the #1215 site is recorded as email-due');
@@ -99,7 +99,7 @@ test('index.js: every alarm it sets is recorded (no bare storage.setAlarm), and 
 	assert.ok(/alarmSet: \(await this\.ctx\.storage\.get\(ALARM_SET_KEY\)\) \|\| null/.test(ps), '/_purgestate reports alarmSet');
 });
 test('index.js: both re-arm sites go through rearm (no bare setAlarm over a stale alarm)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.equal((src.match(/await rearm\(this\.ctx\.storage/g) || []).length, 2);
 	assert.equal(/shouldArmAlarm\(await this\.ctx\.storage\.getAlarm\(\)/.test(src), false);
 });
@@ -115,7 +115,7 @@ test('recordAlarmFatal stores time, message, stack and a running count', async (
 	assert.deepEqual(m.get(ALARM_FATAL_KEY), r2);
 });
 test('index.js: alarm() arms first, then runs alarmRun inside a catch that does not rethrow', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('async alarm() {');
 	const r = src.indexOf('async alarmRun() {', a);
 	assert.ok(a >= 0 && r > a, 'alarm() and alarmRun() exist');
@@ -126,7 +126,7 @@ test('index.js: alarm() arms first, then runs alarmRun inside a catch that does 
 	assert.ok(src.slice(r, src.indexOf('async fetch(raw)', r)).indexOf('armBeforeRun(') < 0, 'alarmRun does not re-arm first again');
 });
 test('index.js: a failed cron run is stored in the cron record, not only logged', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const i = src.indexOf("console.log(JSON.stringify({ m: 'cron', error:");
 	assert.ok(i >= 0);
 	assert.ok(/cst\.cron = \{ t: Date\.now\(\), error:/.test(src.slice(i, i + 600)), 'the catch writes cron.error');
@@ -156,7 +156,7 @@ test('#841: a future alarm is left alone, and reported ok', async () => {
 	assert.deepEqual(s.calls, []);
 });
 test('index.js #841: the snapshot path re-arms (snapshotRearm) after its token gate and BEFORE any other return, passes the result to takeSnapshot, and runs no cron', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const i = src.indexOf('if (url.pathname === SNAPSHOT_PATH) {');
 	assert.ok(i >= 0);
 	const end = src.indexOf('\n\t\t}\n', i);
@@ -174,7 +174,7 @@ test('index.js #841: the snapshot path re-arms (snapshotRearm) after its token g
 // can arm an alarm that fires while the import still holds the site. That is safe only because alarmRun refuses the
 // cron then: its gate requires !importHeld, and every PHP boot (boot, runCron) is inside that gate.
 test('index.js #846: an alarm during an import boots no PHP (cronGo needs !importHeld; boot and runCron only inside if (cronGo))', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const r = src.indexOf('async alarmRun() {');
 	const body = src.slice(r, src.indexOf('async fetch(raw)', r));
 	assert.ok(/const importHeld = cronHeld\(await this\.ctx\.storage\.get\(IMPORT_HOLD_KEY\)/.test(body), 'alarmRun reads the import hold');

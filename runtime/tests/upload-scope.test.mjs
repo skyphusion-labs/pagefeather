@@ -2,9 +2,9 @@
 // GET /wp-content/uploads/<path> is served from R2 by serveUpload with no PHP and no login check. A stock install's web
 // server refuses the upload folders WooCommerce writes "deny from all" into; this engine must refuse them too, to a
 // guest and to anyone else, without reading R2.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { serveUpload, protectedUploadKey, PROTECTED_UPLOAD_DIRS } from '../upload-scope.mjs';
 
 function fakeEnv() {
@@ -61,7 +61,7 @@ test('the protected folders are the three WooCommerce denies', () => {
 	assert.equal(protectedUploadKey('uploads/2026/11/a'), false);
 });
 test('index.js serves uploads through this module, and nowhere else reads an uploads key for the web', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.ok(src.includes("import { serveUpload } from './upload-scope.mjs';"));
 	assert.ok(!src.includes('async function serveUpload('), 'no second copy left in index.js');
 });

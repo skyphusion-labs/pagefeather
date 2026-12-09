@@ -1,5 +1,6 @@
 // qtrace.mjs (#296 step 3, measure first): where a request's queries go. The shape keeps NO literal (a value can be
 // row data: an email, an order key), so a trace is safe to log; the aggregate names tables, callers and shapes only.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sqlShape, sqlVerb, createTrace } from '../qtrace.mjs';
@@ -63,8 +64,7 @@ test('createTrace caps what it keeps: top lists, and shapes cut at 200 character
 // #1090: back-to-back renders made the same 47 option reads, and the trace could not say whether they shared an isolate
 // (no iso) or which code asked (the caller stopped at option.php; hyperdrive-qtrace.php now appends "<- the asker").
 test('#1090 the qtrace line carries the isolate, and a caller with its asker (up to 240 chars) is kept whole', async () => {
-	const { readFileSync } = await import('node:fs');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /console\.log\(JSON\.stringify\(\{ m: 'qtrace', \.\.\.\(await memIdOf\(req, env\)\), iso: ISOLATE_ID, method: req\.method/);
 	const t = createTrace();
 	const c = 'core:option.php::get_option <- plugin:woocommerce:Features.php::' + 'X'.repeat(150);

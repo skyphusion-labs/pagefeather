@@ -1,6 +1,7 @@
 // #1375: POST /_admin-password sets a user's password on an installed site.
 // The password is a header. It is never a URL, a log line, or the answer.
 //   node --test runtime/tests/admin-password.test.mjs
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -293,7 +294,7 @@ test('#1375 a raw PHP answer that echoes the password is not forwarded', async (
 
 test('#1375 source: the password value is in no log line, and the script calls wp_set_password', () => {
 	const src = readFileSync(new URL('../admin-password.mjs', import.meta.url), 'utf8');
-	const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const index = engineSrc();
 	for (const arg of consoleLogArgs(src)) {
 		assert.equal(/\bpw\b/.test(arg), false, arg);
 		assert.equal(arg.includes('$pw'), false, arg);

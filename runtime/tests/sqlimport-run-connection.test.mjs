@@ -4,6 +4,7 @@
 //   node --test runtime/tests/sqlimport-run-connection.test.mjs
 // Measured on a deployed kind a WfP site (strummer, 2026-11-28): bindings HYPERDRIVE and PHP_RUNTIME, NO PHP_IN_DO and
 // NO DB_IN_DO. So the env below is that one, and the #1498 guard keyed on PHP_IN_DO could never fire on it.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, copyFileSync, rmSync } from 'node:fs';
@@ -187,7 +188,7 @@ test('the older guard (#1498 shape, PHP_IN_DO=on without DB_IN_DO) still refuses
 });
 
 test('index.js wires the route: the refusal in the object, the lock (withPhp) in the worker branch', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /return serveSqlImport\(req, env, url, dbHandler, \(fn\) => withPhp\(fn, \{ tag: 'sqlimport' \}\), sqlImport\);/);
 	assert.match(src, /sqlImportRefusal\(env, url, req\.method\) \|\| sqlImport\(req, env, url, dbHandler\)/);
 	assert.doesNotMatch(src, /return sqlImport\(req, env, url, dbHandler\);/, 'no bare sqlImport call is left');

@@ -2,6 +2,7 @@
 // PHP sees a request header as $_SERVER['HTTP_' + name.toUpperCase().replace(/-/g, '_')] (php-wasm's prepare
 // $_SERVER, @php-wasm/universal). So "x-oc-off", "x_oc_off" and "X_Oc-Off" all reach PHP as HTTP_X_OC_OFF. An operator
 // switch must be removed, without a spike token, under EVERY spelling that maps to its PHP key.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -61,7 +62,7 @@ test('every HTTP_X_* header the engine PHP reads is an operator header, or named
 	for (const k of read) assert.ok(covered.has(k) || SAFE[k], k + ' is read by PHP but neither stripped nor explained');
 });
 test('index.js strips through the helper, after the copy and before PHP runs, with no stray delete', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const copy = src.indexOf('req.headers.forEach((v, k) => (headers[k] = v));');
 	const strip = src.indexOf('stripOperatorHeaders(headers, spikeOk);');
 	const run = src.indexOf('await handler.request({ url: handoffUrl(');

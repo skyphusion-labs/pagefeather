@@ -7,14 +7,15 @@
 //   reset the isolate in 19 of 19 ticks (fdprobe1112g, 2026-11-12).
 // - The fix: the runner never runs, the slot goes to the next due event, and run_queue is not
 //   unscheduled (Action Scheduler would only schedule it again).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const h = src.indexOf('async function runCron(');
 assert.ok(h >= 0, 'runCron is in index.js');
 const open = src.indexOf('php.run({ code: `', h) + 'php.run({ code: `'.length;

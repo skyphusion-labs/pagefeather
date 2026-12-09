@@ -2,9 +2,9 @@
 // "nothing saved" without the /_frame probe's proof. Only a frame that is rolled-back with NO commit point
 // proves it; anything else (unknown, still open, kept, rolled back after a commit point) keeps today's
 // "some changes may have been saved" answer.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { frameProvesRollback, rolledBackResponse, writeLossResponse, ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE } from '../write-loss.mjs';
 
 test('only rolled-back with 0 commit points proves nothing was kept', () => {
@@ -28,7 +28,7 @@ test('the rolled-back answer is still a 500, says nothing was saved, and is neve
 	assert.equal(writeLossResponse(3).headers['x-write-loss'], '3', "today's answer is unchanged");
 });
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 test('index.js: both write-loss paths answer "rolled back" ONLY behind frameProvesRollback, and /_frame is refused to clients', () => {
 	const uses = [...src.matchAll(/rolledBackResponse\(/g)].length;
 	assert.equal(uses, 3, 'three answer sites: the killed request, the object-answered one, and #794 (a reset-class failure in a surviving isolate, rolled back at once)');
@@ -49,13 +49,13 @@ test('index.js: /_frame-probe is spike-gated and needs HEADROOM_PROBE=on; plain,
 // was false for the whole isolate (no frame armed, A kept after a reset). The decision must not depend on
 // which runs first.
 test('index.js: the undo log reads REQUEST_FRAMES when a request arms, not when the log is made', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /createUndoLog\(\{[^}]*frames:\s*\(\)\s*=>/, 'frames is a function');
 	const ctor = src.slice(src.indexOf('export class PhpRuntime'), src.indexOf('export class PhpRuntime') + 1200);
 	assert.match(ctor, /ENV = env;[\s\S]*txnRecover/, 'the constructor sets ENV before its recovery');
 });
 test('index.js: the Worker logs the /_frame probe raw result, and /_frame answers a spike-token holder', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /m: 'frame-probe-raw'/);
 	assert.match(src, /url\.pathname === '\/_frame' && frameSpikeOk/);
 	assert.match(src, /wl\.headers\['x-pf-req'\] = pfReq/, 'the write-loss answer names its request id');
@@ -65,7 +65,7 @@ test('index.js: the Worker logs the /_frame probe raw result, and /_frame answer
 // but every /_frame call answered 500 "missing x-wp-public-origin": the object's fetch refuses a request
 // with no public origin BEFORE it routes, and the Worker's probe sends none. /_frame needs no origin.
 test('index.js: the object answers /_frame BEFORE its public-origin guard (the probe carries no origin)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const f = src.indexOf('async fetch(raw) {');
 	assert.ok(f > 0);
 	const body = src.slice(f, f + 20000);
@@ -79,6 +79,6 @@ test('index.js: the object answers /_frame BEFORE its public-origin guard (the p
 // The frame's close runs after x-perf is built (txnEnd follows handle()), so frame.own is the OPEN side
 // only. frame.ownTotal is the isolate's running count: the next request's value includes this close.
 test('index.js: x-perf frame carries the running ownTotal, so the close side can be measured', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /own: c\.own - frame0\.own, ownTotal: c\.own,/);
 });

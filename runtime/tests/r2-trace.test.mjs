@@ -1,13 +1,14 @@
 // node --test runtime/tests/r2-trace.test.mjs
 // #1424 step 1: the per-call R2 bridge trace is operator-only end to end. index.js cannot be imported under node
 // (it loads php-wasm), so these read its source, as mem-trace.test.mjs does. The PHP half is r2-trace-test.php.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { PERF_HEADERS, scrubPerfHeaders } from '../perf-headers.mjs';
 import { OPERATOR_PHP_HEADERS, stripOperatorHeaders } from '../operator-headers.mjs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const php = readFileSync(new URL('../php/r2-uploads.php', import.meta.url), 'utf8');
 
 test('x-pf-r2-trace is an operator header: removed without a spike token, kept with one', () => {

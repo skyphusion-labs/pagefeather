@@ -3,6 +3,7 @@
 // (deploy/wfp/snapshot.py, over S3) are the only readers and writers. The R2 op path that site PHP
 // drives refuses every op kind on it, in every spelling, and a listing never names it.
 // The second half runs the REAL r2opInner source from index.js against a fake bucket.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -71,7 +72,7 @@ test('filterListing drops keys and folders at or under _snapshots/ and keeps the
 
 // The real r2opInner, cut out of index.js, with its collaborators faked.
 function loadInner(calls, listing) {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('async function r2opInner(op) {');
 	const b = src.indexOf('\n}\n', a);
 	assert.ok(a > 0 && b > a, 'r2opInner found in index.js');
@@ -162,7 +163,7 @@ test('r2opInner still serves normal keys and leaves _build/ reads and mutation r
 });
 
 test('the Worker snapshot writer and the op path are separate: the op path source has no snapshot call', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('async function r2opInner(op) {');
 	const body = src.slice(a, src.indexOf('\n}\n', a));
 	assert.doesNotMatch(body, /takeSnapshot|SNAPSHOT_PREFIX|dbimport/);
@@ -171,7 +172,7 @@ test('the Worker snapshot writer and the op path are separate: the op path sourc
 
 // aiAltOp reads an image from R2 by a key PHP sends, outside r2opInner.
 function loadAiAlt(calls) {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const a = src.indexOf('async function aiAltOp(op) {');
 	const b = src.indexOf('\n}\n', a);
 	assert.ok(a > 0 && b > a, 'aiAltOp found in index.js');

@@ -1,6 +1,6 @@
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { collapsedSlashRedirect } from '../slash-path.mjs';
 import { mayHaveWritten } from '../object-error.mjs';
 
@@ -48,7 +48,7 @@ test('PUT, PATCH and DELETE on a doubled slash are not redirects (#1005)', () =>
 });
 
 test('the gateway passes the method, so a POST is not answered 301 (#1005)', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const at = src.indexOf('const merged = collapsedSlashRedirect(');
 	assert.ok(at !== -1, 'gateway calls collapsedSlashRedirect');
 	const call = src.slice(at, src.indexOf('\n', at));

@@ -4,11 +4,11 @@
 // or ran out of its pass with other work due (any leg that ran actions), with as_due above 0, now arms the next alarm CRON_BACKLOG_GAP_MS later (default 5 s), and that
 // alarm's leg is due by the backlog mark, not the interval. b-dosql keeps the interval (#470: its alarm boots PHP in the
 // isolate that serves the admin). Every other gate (the dying-leg back-off, holds, the lock) still applies.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { cronBacklogNext, cronBacklogDue, cronBacklogGapMs, backlogStreak, BACKLOG_GAP_MS, BACKLOG_MAX_LEGS, CRON_SLACK_MS } from '../cron-bound.mjs';
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('#1120 the backlog gap knob: 1 to 60 s, default 5 s, a bad value is the default', () => {
 	assert.equal(BACKLOG_GAP_MS, 5000);

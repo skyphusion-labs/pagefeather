@@ -4,11 +4,11 @@
 // self-check reads its hot pack) fell outside the rsN delta, while rsPacks (per request) counted them.
 // The remote counters must be snapshotted BEFORE the request awaits the boot, and x-perf's rf* and rs*
 // deltas must use that snapshot.
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 
 test('the remote counters are snapshotted before the request awaits boot()', () => {
 	const boot = src.indexOf('			bootPromise ??= boot(origin);\n			const { php, handler, bootMs } = await bootPromise;');

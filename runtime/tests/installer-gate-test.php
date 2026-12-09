@@ -78,6 +78,7 @@ function cli( $script ) {
 }
 
 $root   = dirname( __DIR__ );
+require_once __DIR__ . '/engine-src.php';
 $repo   = dirname( $root );
 $research = $repo . "/research";
 // Every wp-config.php a build ships. b-dosql, approach A and the Workers for Platforms kinds all take the first one
@@ -161,7 +162,7 @@ foreach ( $configs as $which => $pair ) {
 	rmtree( $bad );
 }
 
-$idx = file_get_contents( $root . '/index.js' );
+$idx = engine_src( $root );
 ok( 'index.js: /_install still runs wp_install() from its own code, not the browser installer', false !== strpos( $idx, "require '/wordpress/wp-load.php';\nrequire_once ABSPATH . 'wp-admin/includes/upgrade.php';\nif ( is_blog_installed() )" ) && false === strpos( $idx, "wp-admin/install.php'" ) );
 $c1 = file_get_contents( $research . '/c1-woo-container/php/install.php' );
 ok( 'c1: the container installer calls wp_install() itself and does not load the browser installer', false !== strpos( $c1, 'wp_install(' ) && false === strpos( $c1, 'wp-admin/install.php' ) );

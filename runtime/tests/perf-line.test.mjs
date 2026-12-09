@@ -3,9 +3,9 @@
 // the object (ctx.inObject), so a tail could not time a real suite request on A. aPerfLine is the same line for A:
 // wall, boot, PHP time, the query count and their total round trip (on A every MySQL query is one bridge call), the
 // isolate and the runtime. Path only, never a query string (a store's URLs carry order keys and logins there).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { aPerfLine } from '../perf-line.mjs';
 
 test('the A perf line carries the timing split and the query count and time', () => {
@@ -31,7 +31,7 @@ test('path only: a query string never reaches the log', () => {
 	assert.ok(!JSON.stringify(l).includes('SECRET'));
 });
 test('index.js: approach A (not in the object) logs aPerfLine with this request d.calls and d.ms', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ aPerfLine[ ,}][^\n]*from '\.\/perf-line\.mjs';/);
 	assert.match(src, /\} else \{\n\t\t\t\t\/\/ #1078[^\n]*\n(?:\t\t\t\t\/\/[^\n]*\n)*\t\t\t\tconsole\.log\(JSON\.stringify\(aPerfLine\(\{[^\n]*dbN: d\.calls, dbMs: d\.ms/);
 });
@@ -48,7 +48,7 @@ test('#1078: the A line carries OPcache, remote pack fetches, outbound HTTP and 
 	);
 });
 test('#1078: index.js passes the per-request deltas, and OPcache counters are not object-only any more', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	// #1253: also on every boot request now (the lead's ruling); still never on a warm request without the operator header.
 	assert.match(src, /const wantOpcache = booted \|\| \(spikeOk && req\.headers\.get\('x-perf-opcache'\) === '1'\);/);
 	assert.match(src, /aPerfLine\(\{[^\n]*rfN: stats\.rfN - remote0\.rfN[^\n]*rsN: stats\.rsN - remote0\.rsN[^\n]*httpN: stats\.httpCalls - start\.httpCalls[^\n]*opHits: op1\.hits - op0\.hits - 1/);
@@ -62,7 +62,7 @@ test('#1078: the A line carries the object cache bridge calls and the KV L2 read
 	assert.deepEqual([l.ocCalls, l.ocHits, l.l2N, l.l2Hits, l.l2Misses, l.l2Ms], [300, 120, 180, 3, 177, 11400]);
 });
 test('#1078: objectCacheOp counts and times every OC_KV.get, and the A line passes the deltas', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const tl2 = Date\.now\(\);\n\t\t\t\ttry \{ kv = await ENV\.OC_KV\.get\(ocKvKey\(k\)\); \} catch \{ kv = null; \}\n\t\t\t\tstats\.l2N\+\+;\n\t\t\t\tstats\.l2Ms \+= Date\.now\(\) - tl2;/);
 	assert.match(src, /aPerfLine\(\{[^\n]*ocCalls: stats\.ocCalls - start\.ocCalls[^\n]*l2N: stats\.l2N - start\.l2N[^\n]*l2Ms: stats\.l2Ms - start\.l2Ms/);
 });
@@ -74,14 +74,14 @@ test('#1119 aPerfLine carries lockWaitMs', () => {
 	assert.equal(aPerfLine({ path: '/', status: 200 }).lockWaitMs, undefined, 'absent stays absent');
 });
 test('#1119 index.js: the worker run measures its lock wait at the grant and the A perf line logs it', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const lockT0 = Date\.now\(\);\n\t+const workerRun = await withPhp\(\(\) => withRunCall\(callId, \(\) => handle\(req, env, url, spikeOk, maxBody, ctx\), Date\.now\(\) - lockT0\)/);
 	assert.match(src, /lockWaitMs: runLockWaitMs, /);
 });
 
 // #1153: php/php-fatal-line.php sends a PHP fatal (or a 500 wp_die) through the bridge; the Worker logs php-fatal.
 test('#1153 index.js logs a PHP fatal as php-fatal, with its fields (bounded) and the call id', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const at = src.indexOf('if (m.phpFatal) {');
 	assert.ok(at > 0);
 	const line = src.slice(at, src.indexOf('\n', at));
@@ -93,7 +93,7 @@ test('#1153 index.js logs a PHP fatal as php-fatal, with its fields (bounded) an
 // #1090: php/option-prime.php reports a cold isolate's prime (count and bytes) through the bridge; the Worker logs it as
 // an option-prime line, numbers only (option names and values never leave PHP).
 test('#1090 index.js logs a cold option prime as option-prime, numbers only', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /if \(m\.optionPrime\) \{[^\n]*console\.log\(JSON\.stringify\(\{ m: 'option-prime', iso: ISOLATE_ID, n: n\(o\.n\), bytes: n\(o\.bytes\), listed: n\(o\.listed\) \}\)\); return '1'; \}/);
 });
 
@@ -103,7 +103,7 @@ test('#1169 aPerfLine carries dbConnN and dbConnMs, and index.js passes the per-
 	const l = aPerfLine({ path: '/', status: 200, dbConnN: 1, dbConnMs: 412 });
 	assert.deepEqual([l.dbConnN, l.dbConnMs], [1, 412]);
 	assert.equal(aPerfLine({ path: '/', status: 200 }).dbConnN, undefined, 'absent stays absent (the D1 tiers)');
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /const conn0 = dbConnStats\(\);/);
 	assert.match(src, /dbConnN: conn1 \? conn1\.n - conn0\.n : undefined, dbConnMs: conn1 \? conn1\.ms - conn0\.ms : undefined/);
 });
@@ -129,7 +129,7 @@ test('#1402: the A perf line carries r2, and drops a malformed entry', () => {
 	assert.ok(!('r2' in aPerfLine({ path: '/', status: 200 })), 'no ops: no r2 key');
 });
 test('#1402: both perf lines in index.js log the per-request r2 delta', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /r2: r2OpsSnapshot\(stats\.r2\)/, 'the start snapshot');
 	assert.equal((src.match(/r2: r2OpsDelta\(stats\.r2, start\.r2\)/g) || []).length, 2, 'the A line and the object line');
 });

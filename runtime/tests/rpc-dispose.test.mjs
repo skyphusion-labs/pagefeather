@@ -1,11 +1,12 @@
 // node --test runtime/tests/rpc-dispose.test.mjs (#510)
 // Every Pages.purge RPC result is disposed once its fields are read. disposeRpc() is taken from the
 // shipped source and run as is (index.js cannot be imported under node: it loads php-wasm).
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const src = engineSrc();
 const at = src.indexOf('function disposeRpc(r) {');
 assert.ok(at >= 0, 'disposeRpc is in index.js');
 const body = src.slice(at, src.indexOf('\n}\n', at) + 2);

@@ -1,6 +1,6 @@
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { asyncEmailDefine } from '../async-email-wiring.mjs';
 
 const LINE = "define('SKYPHUSION_ASYNC_EMAIL', true);";
@@ -24,7 +24,7 @@ test('ASYNC_EMAIL=off disables both tiers', () => {
 });
 
 test('index.js wires asyncEmailDefine at boot', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.ok(src.includes("import { asyncEmailDefine } from './async-email-wiring.mjs';"));
 	assert.ok(src.includes('asyncEmailDefine(ENV, Boolean(dbHandler))'));
 	assert.ok(!src.includes('PHP_IN_DO === \'on\' && ENV.DB_IN_DO === \'on\' && ENV.ASYNC_EMAIL'), 'the old b-dosql-only gate must be gone');

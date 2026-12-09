@@ -4,9 +4,9 @@
 // x-object-deadline. A stub that answers inside T is unchanged. An exempt
 // path (install, import, sqlimport, cron) is not cut. A method that may
 // have written gets the write-loss answer, never "nothing was saved".
+import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { WRITE_LOSS_CODE, WRITE_LOSS_MESSAGE, ROLLED_BACK_MESSAGE } from '../write-loss.mjs';
 import { classifyObjectError } from '../object-error.mjs';
 
@@ -253,7 +253,7 @@ test('an object reset still rejects with the platform error', async () => {
 });
 
 test('index.js applies the deadline inside toPhpObject and returns it before any frame probe', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.match(src, /import \{ callPhpObject, isObjectCallDeadline, objectCallDeadlineMs, objectCallExempt \} from '\.\/object-deadline\.mjs';/);
 	const fnStart = src.indexOf('async function toPhpObjectCall(') /* #708: the body behind the toPhpObject wrapper */;
 	const fn = src.slice(fnStart, src.indexOf('\n}\n', fnStart));

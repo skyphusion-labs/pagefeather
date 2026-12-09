@@ -2,9 +2,9 @@
 // that rendered it, so two reads with the same stamp were served from a cache, whatever the outer
 // cf-cache-status says. Measured 2026-11-15 on pfa-sb1114l (a flat config with a top-level [cache]):
 // 934 front runs and 21 Pages runs answered with EXPIRED outside, so the outer status hid the inner hit.
+import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { RENDERED_HEADER, stampRendered } from '../page-stamp.mjs';
 
 test('the stamp is the render time in milliseconds, under one header name', () => {
@@ -29,7 +29,7 @@ test('the default clock is Date.now', () => {
 });
 
 test('index.js stamps in Pages.fetch, on the response the cache stores, and nowhere else', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	const pages = src.slice(src.indexOf('export class Pages extends WorkerEntrypoint'));
 	const fetchBody = pages.slice(0, pages.indexOf('async purge('));
 	assert.match(fetchBody, /stampRendered\(out\.headers\)/, 'Pages.fetch stamps its answer');
