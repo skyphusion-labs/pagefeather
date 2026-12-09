@@ -1,0 +1,60 @@
+// The tarball is an exact file list (np1209, ernst TM-NP1209-8; pagefeather#2003).
+//
+// `npm pack --dry-run --json` is compared to tests/package/golden-files.txt, path for path. A deny list alone is not the
+// gate: a `files` entry that names a folder would ship its tests and configs. Both run: the exact list, and a deny
+// pattern over every path (so a wrong golden edit still fails on a name that must never ship).
+// package.json must have no lifecycle script and no dependency of any kind.
+//
+// PACK_ROOT (default: the repository root) is the package folder to check. tests/package/mutations-test.mjs points it at a
+// copy with a planted file, to prove this test goes red.
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(process.env.PACK_ROOT || join(here, '..', '..'));
+const golden = readFileSync(join(here, 'golden-files.txt'), 'utf8').split('\n').filter(Boolean);
+
+// Names that must never ship, whatever the golden list says.
+export const DENY = [
+  [/tfstate/i, 'tfstate'], [/(^|\/)\.env/i, '.env'], [/\.token$/i, '*.token'], [/credentials/i, 'credentials'],
+  [/results/i, 'results'], [/research/i, 'research'], [/spikes/i, 'spikes'], [/live-sites/i, 'live-sites'],
+  [/(^|\/)tests?\//i, 'tests'], [/-test\.m?js$/i, 'a test file'], [/wrangler(\.demo)?\.toml$/i, 'wrangler.toml'],
+  [/demo-sites/i, 'demo-sites'], [/\.(pem|key)$/i, 'a key file'],
+];
+const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepare', 'prepack', 'postpack', 'prepublish', 'prepublishOnly', 'publish', 'postpublish'];
+const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies'];
+
+let pass = 0, fail = 0;
+const ok = (n, c, why = '') => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n, why); } };
+
+const raw = execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+const paths = JSON.parse(raw)[0].files.map((f) => f.path).sort();
+
+const extra = paths.filter((p) => !golden.includes(p));
+const missing = golden.filter((p) => !paths.includes(p));
+ok('the tarball holds exactly the golden file list: nothing extra', extra.length === 0, `NOT IN THE GOLDEN LIST: ${extra.join(' ')}`);
+ok('the tarball holds exactly the golden file list: nothing missing', missing.length === 0, `MISSING FROM THE TARBALL: ${missing.join(' ')}`);
+for (const [re, label] of DENY) {
+  const hit = paths.filter((p) => re.test(p));
+  ok(`no shipped path matches ${label}`, hit.length === 0, `MATCHED: ${hit.join(' ')}`);
+}
+ok('the golden list itself names none of the denied names', golden.every((p) => DENY.every(([re]) => !re.test(p))));
+ok('the golden list is sorted and has no duplicate', golden.every((p, i) => i === 0 || golden[i - 1] < p));
+
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const lifecycle = Object.keys(pkg.scripts || {}).filter((k) => LIFECYCLE.includes(k) || /^(pre|post)/.test(k));
+ok('package.json has no install, prepare, prepack or postpack script', lifecycle.length === 0, lifecycle.join(' '));
+ok('package.json has no script at all', pkg.scripts === undefined);
+const deps = DEP_FIELDS.filter((k) => pkg[k] !== undefined);
+ok('package.json has no dependency of any kind', deps.length === 0, deps.join(' '));
+ok('files is an exact list: no folder, no glob, no negation', Array.isArray(pkg.files) && pkg.files.length > 0 && pkg.files.every((f) => /^[A-Za-z0-9_./-]+\.[a-z]+$/.test(f) && !f.includes('..') && !f.startsWith('!')), JSON.stringify(pkg.files));
+ok('every files entry is in the tarball', (pkg.files || []).every((f) => paths.includes(f)));
+ok('the version equals VERSION', pkg.version === readFileSync(join(root, 'VERSION'), 'utf8').trim(), `${pkg.version} vs VERSION`);
+ok('bin is pagefeather -> bin/pagefeather.mjs, shipped', pkg.bin && pkg.bin.pagefeather === 'bin/pagefeather.mjs' && Object.keys(pkg.bin).length === 1 && paths.includes('bin/pagefeather.mjs'));
+ok('engines.node is >=22, module type, GPL-2.0-or-later', pkg.engines && pkg.engines.node === '>=22' && pkg.type === 'module' && pkg.license === 'GPL-2.0-or-later');
+ok('name is pagefeather', pkg.name === 'pagefeather' && !pkg.private);
+
+console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
+process.exit(fail === 0 ? 0 : 1);

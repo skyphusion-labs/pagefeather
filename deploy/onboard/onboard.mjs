@@ -30,8 +30,15 @@ import {
 } from './hyperdrive.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
 import { sqlModeOk, providerCaps } from '../provision/provider-caps.mjs';
+import { scrubError } from '../provision/scrub.mjs';
+import { isMain } from '../provision/is-main.mjs';
+import { overridesSet } from '../provision/effective.mjs';
 import { preflight, formatReport } from './preflight.mjs';
 import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE } from './derive.mjs';
+
+// Variables that move an onboard write target or a credential (names only are printed).
+const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME', 'ONBOARD_OUT', 'PS_DB_NAME', 'PSCALE_ORG', 'PS_REGION', 'PLACEMENT', 'HYPERDRIVE_ID', 'HYPERDRIVE_SQL_MODE', 'PLANETSCALE_SERVICE_TOKEN', 'PLANETSCALE_SERVICE_TOKEN_ID',
+  'PS_DIRECT_HOST', 'PS_CLUSTER_SIZE', 'PS_PASSWORD_NAME', 'MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_ACCESS_CLIENT_ID', 'MYSQL_ACCESS_CLIENT_SECRET', 'MYSQL_PLAN', 'MYSQL_REGION', 'MYSQL_ZONE_ID'];
 
 export const PROVIDERS = ['azure', 'planetscale', 'vultr', 'external'];
 
@@ -308,6 +315,12 @@ export async function onboard(provider, io) {
     io.log('preflight: ok');
   }
   if (!io.acct || !io.token) throw new Error('set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN');
+  // TM-NP1209-24: where this will write, before the first provider step. Names only for every override.
+  io.log(`effective settings for onboard ${provider}, before the first write:`);
+  io.log(`  account:  ${io.acct}`);
+  io.log(`  config:   ${io.name || '(not set)'}${io.out ? `; contract file ${io.out}` : ''}`);
+  if (provider === 'external') io.log(`  target:   ${io.env.MYSQL_HOST || '(MYSQL_HOST not set)'} (a host, not a secret)`);
+  io.log(`  overrides set (names only): ${overridesSet(io.env, ONBOARD_OVERRIDES).join(' ') || '(none)'}`);
   // The output file is checked BEFORE the first provider step: an existing file stops the run here, not after the
   // database, the admin login and the Hyperdrive config are made (their ids would be in the log only). The exclusive
   // create at the write stays: this is the early answer, that is the guard.
@@ -382,21 +395,11 @@ async function finish(io, result) {
 // The text main prints for a failure. The message is ours or from a Cloudflare reply, and no request error carries a
 // header (cfFetch keeps only a safe code); as a last line, any secret value in the environment, and each piece of a
 // multi-line one, is removed from it, so a token cannot reach stderr by any path.
-export function describeError(e, env = {}) {
-  let m = String((e && e.message) || e);
-  const secrets = [env.CLOUDFLARE_API_TOKEN, env.PLANETSCALE_SERVICE_TOKEN, env.PLANETSCALE_SERVICE_TOKEN_ID];
-  for (const v of secrets) {
-    if (!v) continue;
-    for (const piece of [String(v), ...String(v).split(/[\r\n\0]+/)]) {
-      if (piece.trim().length >= 3) m = m.split(piece.trim()).join('[hidden]');
-    }
-  }
-  return m;
-}
+export const describeError = scrubError;
 
-async function main() {
-  const { provider, opts } = parseArgs(process.argv.slice(2));
-  const env = process.env;
+// The entry point. The bin (bin/shell.mjs) calls this directly; it never relies on the isMain guard below (#1733 T2).
+export async function main(argv = process.argv.slice(2), env = process.env) {
+  const { provider, opts } = parseArgs(argv);
   const here = dirname(fileURLToPath(import.meta.url));
   const io = {
     env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
@@ -407,11 +410,13 @@ async function main() {
   const result = await onboard(provider, io);
   if (result.check) {
     console.log(formatReport(result));
-    process.exit(result.ok ? 0 : 1);
+    if (!result.ok) process.exitCode = 1;
+    return;
   }
   console.log(JSON.stringify(result, null, 2));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run as `node deploy/onboard/onboard.mjs`. A real-path compare, so a spaced or symlinked path still runs (#1733 T2).
+if (isMain(import.meta.url)) {
   main().catch((e) => { console.error('error:', describeError(e, process.env)); process.exit(1); });
 }

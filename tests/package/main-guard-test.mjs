@@ -1,0 +1,58 @@
+// cli.mjs and onboard.mjs run when started as the program, from a path with a space and through a symlink
+// (pagefeather#1733 T2). The old test, import.meta.url === `file://${argv[1]}`, made both do nothing and exit 0 there.
+// Run as the bin the way npx lays it out too (node_modules/.bin/pagefeather is a symlink).
+import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { copyPackage, pkgRoot, harness } from './lib.mjs';
+
+const { ok, done } = harness();
+const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'pf-guard-')));
+try {
+  // Layouts: where the program file is, as the operator types it.
+  const plain = join(tmp, 'plain'); copyPackage(pkgRoot, plain);
+  const spaced = join(tmp, 'sp ace', 'my pagefeather'); copyPackage(pkgRoot, spaced);
+  const real = join(tmp, 'real'); copyPackage(pkgRoot, real);
+  symlinkSync(real, join(tmp, 'linkdir'));
+  mkdirSync(join(tmp, 'a b'));
+  const fileLinks = {};
+  for (const [name, rel] of [['cli', 'deploy/provision/cli.mjs'], ['onboard', 'deploy/onboard/onboard.mjs']]) {
+    symlinkSync(join(real, rel), join(tmp, `link-${name}.mjs`));
+    symlinkSync(join(real, rel), join(tmp, 'a b', `link ${name}.mjs`));
+    fileLinks[name] = { file: join(tmp, `link-${name}.mjs`), spacedFile: join(tmp, 'a b', `link ${name}.mjs`) };
+  }
+  const layouts = (name, rel) => [
+    ['a plain path', join(plain, rel)],
+    ['a path with a space', join(spaced, rel)],
+    ['a symlink to the file', fileLinks[name].file],
+    ['a symlink to the folder', join(tmp, 'linkdir', rel)],
+    ['a spaced path to a symlink', fileLinks[name].spacedFile],
+  ];
+  const run = (file, args, env = {}) => spawnSync(process.execPath, [file, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
+
+  for (const [name, rel, usage] of [['cli.mjs', 'deploy/provision/cli.mjs', /usage: site add/], ['onboard.mjs', 'deploy/onboard/onboard.mjs', /usage: onboard/]]) {
+    for (const [label, file] of layouts(name.replace('.mjs', ''), rel)) {
+      const r = run(file, []);
+      ok(`${name} from ${label} runs: usage on stderr, exit 1 (it did nothing and exited 0 before)`, r.status === 1 && usage.test(r.stderr), `status ${r.status} stderr ${r.stderr}`);
+    }
+  }
+  // The error door of each entry point scrubs a token it is handed back (a flag that echoes it).
+  const c = run(join(spaced, 'deploy/provision/cli.mjs'), ['add', '--kind', 'wp', 'x', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
+  ok('cli.mjs run directly scrubs the token out of its error', c.status === 1 && /unknown flag/.test(c.stderr) && !c.stderr.includes('tokval') && /\[hidden\]/.test(c.stderr), c.stderr);
+  const o = run(join(spaced, 'deploy/onboard/onboard.mjs'), ['planetscale', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
+  ok('onboard.mjs run directly scrubs the token out of its error', o.status === 1 && /unknown option/.test(o.stderr) && !o.stderr.includes('tokval'), o.stderr);
+
+  // The bin, laid out as npx lays it out: node_modules/.bin/pagefeather is a symlink to the package's bin file.
+  const proj = join(tmp, 'npx dir', 'node_modules');
+  copyPackage(pkgRoot, join(proj, 'pagefeather'));
+  mkdirSync(join(proj, '.bin'));
+  symlinkSync('../pagefeather/bin/pagefeather.mjs', join(proj, '.bin', 'pagefeather'));
+  const viaNode = run(join(proj, '.bin', 'pagefeather'), ['--version']);
+  ok('the bin through the .bin symlink, in a spaced path, prints the version', viaNode.status === 0 && /^\d+\.\d+\.\d+/.test(viaNode.stdout), viaNode.stderr);
+  const viaSite = run(join(proj, '.bin', 'pagefeather'), ['site']);
+  ok('the bin through the .bin symlink: `site` prints the usage and exits 1, never silence with exit 0', viaSite.status === 1 && /usage: site add/.test(viaSite.stderr), `${viaSite.status} ${viaSite.stderr}`);
+  const direct = spawnSync(join(proj, '.bin', 'pagefeather'), ['site', '--help'], { encoding: 'utf8' });
+  ok('the bin run as a program (its shebang) through the symlink works', direct.status === 0 && /site add/.test(direct.stdout), `${direct.status} ${direct.stderr}`);
+} finally { rmSync(tmp, { recursive: true, force: true }); }
+done();

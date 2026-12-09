@@ -34,6 +34,9 @@ import { preflightAdd, resolveAccount, bindSaasHost, DOMAIN_RE } from './preflig
 import { loadLocalPacks } from './local-packs.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { waitForDns, DNS_FLUSH_HINT } from './dns-wait.mjs';
+import { printEffective } from './effective.mjs';
+import { isMain } from './is-main.mjs';
+import { scrubError } from './scrub.mjs';
 
 // genSecret lives in shared.mjs (the Worker uses it too); re-export so the CLI
 // surface and cli-test are unchanged.
@@ -864,9 +867,10 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   return { exitCode: 0, result: r, summary, check };
 }
 
-async function main() {
-  const parsed = parseArgs(process.argv.slice(2));
-  let env = process.env;
+// The entry point. The bin (bin/shell.mjs) calls this directly; it never relies on the isMain guard below (#1733 T2).
+export async function main(argv = process.argv.slice(2), processEnv = process.env) {
+  const parsed = parseArgs(argv);
+  let env = processEnv;
   // Before any API call: a reference-deployment site belongs to deploy/wfp/site (#294).
   if (parsed.cmd !== 'hostname') {
     const refusal = operatorSiteRefusal(parsed.cmd, parsed.name, env);
@@ -877,17 +881,23 @@ async function main() {
   if (acct.stop) throw new Error(acct.stop);
   if (acct.derived) console.error(`derived: CLOUDFLARE_ACCOUNT_ID=${acct.value} (the only account this token sees)`);
   const ctx = { acct: acct.value, token: env.CLOUDFLARE_API_TOKEN };
-  if (parsed.cmd === 'hostname') { await hostnameCommand(ctx, parsed, env); return; }
-  if (parsed.cmd === 'remove') { await removeCommand(ctx, parsed, env); return; }
-  if (parsed.cmd === 'update') { await updateCommand(ctx, parsed, env); return; }
+  // TM-NP1209-24: where this will write, before the first write. The site host name is bound first (#1781: read from the SaaS zone,
+  // a reads-only step), so the block shows the real hostname; each command binds again (the bound name is kept, no second log line).
+  // `add` prints after its preflight, which binds the host and finds the site map id.
+  const effective = (e) => printEffective(ctx, parsed, e, { hostname: parsed.name && e.WP_HOSTNAME ? siteHostname(parsed.name, e) : null });
+  if (parsed.cmd === 'hostname') { if (parsed.sub === 'add') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); } await hostnameCommand(ctx, parsed, env); return; }
+  if (parsed.cmd === 'remove') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await removeCommand(ctx, parsed, env); return; }
+  if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
   // #1777: every missing setting is found, and every refusal made, before the first thing is created (#1776).
   env = (await preflightAdd(ctx, parsed, env)).env;
+  await effective(env);
   if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
   const { exitCode } = await addCommand(ctx, parsed, env);
   if (exitCode) process.exitCode = exitCode;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  main().catch((e) => { console.error('error:', e.message); process.exit(e.exitCode || 1); });
+// Run as `node deploy/provision/cli.mjs`. A real-path compare, so a spaced or symlinked path still runs (#1733 T2).
+if (isMain(import.meta.url)) {
+  main().catch((e) => { console.error('error:', scrubError(e, process.env)); process.exit(e.exitCode || 1); });
 }
