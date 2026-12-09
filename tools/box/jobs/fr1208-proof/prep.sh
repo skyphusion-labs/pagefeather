@@ -48,4 +48,27 @@ done
 ( . deploy/wfp/reference.env; export ACCOUNT_ID; . deploy/wfp/lib.sh; cd "$APP"; npm ci --silent; engine_ensure; ./prepare.sh )
 ( . deploy/wfp/reference.env; export ACCOUNT_ID; . deploy/wfp/lib.sh; tfr shared init -input=false > /dev/null; tfr site init -input=false > /dev/null )
 echo "limit: the packages, the engine and the Terraform providers are installed by the pagefeather scripts (npm ci, prepare.sh, terraform init), not by a docs line of their own; root runs them here, before any credential" >> "$F"
+# memwatch (#2034): attempt 4 lost the dev server in the approach A file trace with no evidence of why. This ROOT watcher (started here, before any
+# untrusted code) samples memory every 5 s for the whole box life: MemAvailable, the peak RSS (VmHWM) per process name, and any OOM-killer line in dmesg.
+# It writes to the box.log stdout it inherits (shared offset, so its lines interleave safely), so the evidence ships even when the build fails and
+# out.tgz is never made; job.sh copies /root/diag into out.tgz. Numbers and process names only: box.log ships unscanned.
+mkdir -p /root/diag
+cat > /root/memwatch.sh <<'MW'
+#!/bin/bash
+D=/root/diag; : > "$D/peak.txt"; seen=0; mina=999999; mint=-; last=0; low=0
+echo "memwatch start $(date -u +%T): $(nproc) cpu; $(free -m | awk '/^Mem:/{printf "mem %s MiB", $2} /^Swap:/{printf ", swap %s MiB", $2}')"
+while :; do
+  now=$(date -u +%s); a=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+  [ "$a" -lt "$mina" ] && { mina=$a; mint=$(date -u +%T); }
+  cat /proc/[0-9]*/status 2> /dev/null | awk '/^Name:/{n=$2} /^VmHWM:/{print n, int($2/1024)}' | cat "$D/peak.txt" - | awk '{if ($2 > m[$1]) m[$1] = $2} END {for (k in m) print k, m[k]}' | sort -k2,2nr | head -12 > "$D/peak.tmp" && mv "$D/peak.tmp" "$D/peak.txt"
+  echo "$(date -u +%T) avail $a" >> "$D/mem.log"
+  n=$(dmesg 2> /dev/null | grep -ciE 'out of memory|oom-kill|killed process'); n=${n:-0}
+  if [ "$n" -gt "$seen" ]; then dmesg | grep -iE 'out of memory|oom-kill|killed process' | tail -n $((n - seen)) | sed 's/^/memwatch OOM: /' | tee -a "$D/oom.log"; seen=$n; fi
+  if [ "$a" -lt 150 ] && [ "$low" = 0 ]; then echo "memwatch $(date -u +%T) LOW: MemAvailable $a MiB"; low=1; fi
+  if [ $((now - last)) -ge 30 ]; then echo "memwatch $(date -u +%T) avail $a MiB, min $mina MiB at $mint; peak rss: $(head -4 "$D/peak.txt" | awk '{printf "%s %s MiB; ", $1, $2}')"; last=$now; fi
+  sleep 5
+done
+MW
+bash /root/memwatch.sh &
+echo "limit: a root memory watcher (memwatch, #2034) runs for the whole box life; it is a diagnostic, not a prerequisite" >> "$F"
 echo "prep ok"

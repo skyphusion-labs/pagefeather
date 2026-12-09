@@ -47,7 +47,11 @@ pack() {  # pack <b|a>: the id of the build, the links copied, build/ (without t
 build_dosql || exit 21
 pack b
 a_remote_pack_defaults
-build_a || exit 23
+mkdir -p "$W/diag"
+# #2034: on a failed build, the tail of the dev server's own log goes to box.log (pfjob holds no credential; the dev server uses local values only),
+# and a copy goes to $W/diag, which job.sh ships in out.tgz on a pass. The memwatch lines in box.log say whether the OOM killer ended it.
+build_a || { rc=$?; tail -n 400 "$APP/dev.log" > "$W/diag/dev-a.log" 2> /dev/null; echo "build_a rc $rc; free -m: $(free -m | awk '/^Mem:/{print "used " $3 " avail " $7}'); dev.log tail:"; grep -v '^[[:space:]]*$' "$APP/dev.log" 2> /dev/null | grep -v 'Duplicate key\|original key\|SEEK_\|^ *[│╵~]' | tail -n 40 | cut -c1-300; exit 23; }
+tail -n 400 "$APP/dev.log" > "$W/diag/dev-a.log" 2> /dev/null || true
 rm -f "$APP/build/opcache.log"   # the marker of a b-dosql build, as deploy/wfp/site does after build_a (#1931)
 a_build_check || exit 24
 pack a

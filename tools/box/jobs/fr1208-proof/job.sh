@@ -49,6 +49,9 @@ finalize() {
   log "finalize start (job rc $rc)"
   cp "$RT/findings-prep.txt" "$O/findings-prep.txt" 2> /dev/null || true
   cp "$RAW" "$O/job.log"
+  # #2034: the memwatch record (root) and the build's dev.log copy (pfjob's, DATA: regular files only, capped), then memory and dmesg at the end
+  mkdir -p "$O/diag"; for f in /root/diag/* "$HOMEJ"/diag/*; do [ -f "$f" ] && [ ! -L "$f" ] && tail -c 2000000 "$f" > "$O/diag/$(basename "$f")"; done
+  { free -m; dmesg 2> /dev/null | tail -n 60; } > "$O/diag/end.txt" 2>&1
   {  # findings.txt: what the docs did not name (TM: each missing prerequisite is a finding). Fixed words and tool names only.
     echo "# findings: prerequisites the run needed that docs/guide/start-here-mysql.md and onboarding.md do not name"
     echo "# a missing tool shows as '<tool>: command not found' in a step file; this file lists each, with the step"
