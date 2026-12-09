@@ -242,9 +242,12 @@ rm "$SRC/plugins/shop/hosts"
 PYC="$T/pyc"
 mkdir -p "$PYC"
 cp "$HERE/../build_inputs.py" "$HERE/../snapshot.py" "$PYC/"
+# #2078: snapshot.py imports cf_retry from ../lib, as in the repo.
+mkdir -p "$T/lib"; cp "$HERE/../../lib/cf_retry.py" "$T/lib/"
 python3 -I -c 'import runpy, sys; sys.dont_write_bytecode = False; sys.pycache_prefix = None; sys.argv = ["build_inputs.py", "env-json", "c00000000", "", "b"]; runpy.run_path("'"$PYC"'/build_inputs.py", run_name="__main__")' > "$T/pyc.out" 2>&1
 check "the bytecode probe ran" "$?" 0
 check "build_inputs.py writes no __pycache__ next to snapshot.py" "$([ -e "$PYC/__pycache__" ] && echo present || echo none)" none
+check "build_inputs.py writes no __pycache__ next to cf_retry.py" "$([ -e "$T/lib/__pycache__" ] && echo present || echo none)" none
 
 # 7. The wiring in deploy/wfp/site: read before the refusals and the snapshot, recorded after a good update.
 S="$HERE/../site"
