@@ -1,0 +1,207 @@
+#!/bin/bash
+# cf1209 (epic #2068): the STOCK conformance arms on one throwaway box, the way the #1558 stock rows were run.
+# Stock wp-env in Docker (no Pagefeather), the suites at the pins in tests/conformance/pins.env, `vps-run.sh install` then
+# `vps-run.sh baseline` for wp, wc and wc-api in that order, 1 worker, the suite's own local headless Chromium, no PF_TIER
+# (the #1558 stock rows ran with none: tier n/a), the exclude lists in tests/conformance/exclude/ unchanged.
+#
+# NO CREDENTIALS. This job reads no creds file and calls no API. Create the box WITHOUT --creds. The box only calls out
+# (apt, NodeSource, Docker Hub, GitHub, npm, the Playwright CDN) and PUTs out.tgz to the presigned url box.py gave it.
+#
+# Operator step before create: replace __PF_SHA__ (a full 40-hex pagefeather commit, lower case) with sed, then read the line back:
+#   sed -i 's/^PF_SHA=__PF_SHA__$/PF_SHA=<40 hex>/' job.sh      (GNU sed; on macOS: sed -i '' ...)     grep -n '^PF_SHA=' job.sh
+# Anything that is not 40 lower-case hex (the placeholder included) ends the job at once, exit 9, with STOP.txt.
+#
+# Outputs: BOX_OUTPUTS="out.tgz STOP.txt?". /root/out stays EMPTY until the end: every file is written to /root/stage, which is
+# redacted (redact.py --enforce), scanned with a positive control first (scan.py check), tarred, and the tar is extracted and
+# scanned again. A failed redact or scan leaves only STOP.txt (exit 20 or more). Traces never leave the box.
+# Exit codes: 9 bad PF_SHA; 10 apt; 11 Docker; 12 clone or sha; 13 node; 22 a step failed, an arm has no report or a wrong total
+# (the box marks FAILED; whatever was measured still ships, redacted); 20 and up from finalize (nothing shipped).
+# A failing TEST is a result, not a failure: Playwright exit 1 is accepted when the report has the expected total.
+# Test hooks: BOX_ROOT (default /root). tools/box/tests/cf1209-test.py runs this file on stubs.
+set -uo pipefail
+PF_SHA=__PF_SHA__
+RT=${BOX_ROOT:-/root}
+export HOME=$RT DEBIAN_FRONTEND=noninteractive
+OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; C=$PFD/tests/conformance; FAILS=$RT/jobfail.txt
+mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; : > "$FAILS"
+exec >> "$RAW" 2>&1
+utc() { date -u +%FT%TZ; }
+log() { echo "$(utc) $*"; }
+jobfail() { echo "$*" >> "$FAILS"; log "FAIL: $*"; }
+# The expected test totals of the #1558 stock rows (docs/results.md): wp 22, wc 229, wc-api 214.
+expected_total() { case $1 in wp) echo 22 ;; wc) echo 229 ;; wc-api) echo 214 ;; *) echo 0 ;; esac; }
+report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' "$1" 2>/dev/null || echo unreadable; }
+total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1")" ]; }
+
+# step <name> <limit-seconds> <command...>: one bounded step. Output goes to its own file in the stage, start and end UTC to times.txt.
+# Returns the command's status (124 is the limit); a non-zero status is recorded by the CALLER with jobfail, so it can choose.
+step() {
+  local name=$1 limit=$2 t0 rc; shift 2
+  [[ $limit =~ ^[1-9][0-9]*$ ]] || { echo "step $name: no time limit (a step without one is refused)" > "$O/$name.log"; return 125; }
+  t0=$(utc)
+  timeout -k 60 "$limit" "$@" > "$O/$name.log" 2>&1; rc=$?
+  echo "$name start $t0 end $(utc) rc $rc limit ${limit}s" >> "$O/times.txt"
+  log "step $name rc $rc"
+  return "$rc"
+}
+
+# Chromium of the suite's own Playwright: every browser binary under the Playwright cache, with its version.
+chromium_versions() {
+  local b found=0
+  while IFS= read -r b; do
+    found=1; echo "$b: $(timeout 30 "$b" --version 2>&1 | head -1)"
+  done < <(find "$HOME/.cache/ms-playwright" -type f \( -name chrome -o -name headless_shell \) 2>/dev/null | sort)
+  [ "$found" = 1 ] || echo "no Chromium binary found under $HOME/.cache/ms-playwright (could not measure)"
+}
+
+conditions() {
+  local f=$O/conditions.txt a rep
+  {
+    echo "recorded $(utc)"
+    echo "pagefeather_sha_requested=$PF_SHA head=$(git -C "$PFD" rev-parse HEAD 2>/dev/null || echo unreadable)"
+    echo "job_script_sha256=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)"
+    echo "method: stock wp-env in Docker, no Pagefeather; vps-run.sh install then baseline; PF_TIER unset; PF_BROWSER unset (the suite's own local Chromium); workers 1 (the wrapper config)"
+    [ ! -f "$C/pins.env" ] || grep -E '^(WP_VERSION|WP_DEVELOP_SHA|WC_SHA|GB_SHA)=' "$C/pins.env"
+    echo "box: $(uname -sr) cpus $(nproc 2>/dev/null || echo unknown); $(free -m 2>/dev/null | awk '/^Mem:/ {print $2 " MB memory"}')"
+    echo "docker: $(docker --version 2>&1 | head -1); $(docker compose version 2>&1 | head -1)"
+    echo "php: $(php --version 2>&1 | head -1); node now: $(node --version 2>&1 | head -1); pnpm: $(pnpm --version 2>&1 | head -1)"
+    echo "job failures: $( [ -s "$FAILS" ] && tr '\n' ';' < "$FAILS" || echo none)"
+    for a in wp wc wc-api; do
+      rep=$O/report-$a.json
+      echo "arm $a: node $(cat "$RT/node-$a.txt" 2>/dev/null || echo not-run)"
+      grep -E "^(install-$([ "$a" = wp ] && echo wp || echo wc)|arm-$a) " "$O/times.txt" 2>/dev/null | sed 's/^/  /'
+      if [ -s "$rep" ]; then
+        echo "  playwright $(jq -r '.config.version // "unreadable"' "$rep" 2>/dev/null); tests $(jq -c '.stats | {expected,unexpected,skipped,flaky,duration}' "$rep" 2>/dev/null || echo unreadable)"
+        echo "  total $(report_total "$rep") of expected $(expected_total "$a") ($(total_ok "$a" "$rep" && echo MATCH || echo 'MISMATCH: not measured'))"
+      else echo "  no report (the arm did not run to a report)"; fi
+      [ ! -f "$O/chromium-$a.txt" ] || sed 's/^/  chromium: /' "$O/chromium-$a.txt"
+    done
+    ( cd "$RT" && sha256sum pf/tests/conformance/exclude/*.txt pf/tests/conformance/pins.env 2>&1 | sed 's/^/exclude-and-pins: /' )
+  } > "$f"
+  ( cd "$RT" && sha256sum pf/tests/conformance/exclude/*.txt pf/tests/conformance/pins.env > "$O/exclude-and-pins.txt" 2>/dev/null )
+}
+
+# ---- finalize: redact, scan with a positive control, tar, scan the tar, ship ONLY out.tgz (or STOP.txt)
+finalize() {
+  local rc=$? stop="" x=""
+  trap - EXIT
+  set +e; set +o pipefail
+  log "finalize start (job rc $rc)"
+  conditions
+  cp "$RAW" "$O/job.log"
+  if [ ! -f "$C/redact.py" ] || [ ! -f "$C/scan.py" ]; then stop="no redact.py or scan.py at $PFD (the clone failed): nothing can be redacted"; fi
+  if [ -z "$stop" ]; then python3 -I "$C/redact.py" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"; fi
+  if [ -z "$stop" ]; then python3 -I "$C/scan.py" check "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (the control or a finding)"; fi
+  if [ -z "$stop" ]; then tar -czf "$RT/out.tgz.tmp" -C "$O" . || stop="tar failed"; fi
+  if [ -z "$stop" ]; then
+    x=$(mktemp -d "$RT/tarcheck.XXXXXX")
+    { tar -xzf "$RT/out.tgz.tmp" -C "$x" && python3 -I "$C/scan.py" scan "$x" >> "$O/finalize.log" 2>&1; } || stop="the scan of the tar contents failed"
+  fi
+  [ -z "$x" ] || rm -rf "$x"
+  if [ -n "$stop" ]; then
+    find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$RT/out.tgz.tmp"
+    printf 'STOPPED: %s\n' "$stop" > "$OUT/STOP.txt"
+    echo "cf1209-stock: STOP: $stop; /root/out holds only STOP.txt" >&2
+    exit $(( rc > 20 ? rc : 20 ))
+  fi
+  mv "$RT/out.tgz.tmp" "$OUT/out.tgz" || { printf 'STOPPED: the final move of out.tgz failed\n' > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); }
+  find "$O" -mindepth 1 -delete
+  log "finalize ok: redacted, scanned with a control, tar scanned"
+  exit "$rc"
+}
+trap finalize EXIT
+
+# ---- the pin: 40 lower-case hex, checked before the first apt or network call
+find "$O" "$OUT" -mindepth 1 -delete 2> /dev/null
+if ! [[ $PF_SHA =~ ^[0-9a-f]{40}$ ]]; then
+  log "PF_SHA is not 40 lower-case hex (the operator replaces __PF_SHA__): refused, nothing was installed"
+  trap - EXIT
+  printf 'STOPPED: PF_SHA is not 40 lower-case hex (replace __PF_SHA__ with sed). Nothing was installed.\n' > "$OUT/STOP.txt"
+  exit 9
+fi
+log "job start, pagefeather $PF_SHA"
+
+# ---- toolchain. Docker (wp-env), git, python3, jq, perl (vps-run.sh redacts Authorization with perl), php-cli and composer (the wc
+# postinstall runs composer install), and the php extensions composer needs. Node comes per suite below.
+if ! step apt-update 900 bash -c 'for i in 1 2 3; do apt-get update -q && exit 0; sleep 10; done; exit 1' \
+  || ! step apt-install 1800 apt-get install -yq git python3 curl unzip ca-certificates jq perl zip php-cli composer php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-sqlite3 docker.io docker-compose-v2; then
+  jobfail "apt failed"; exit 10
+fi
+if ! step docker-start 300 bash -c 'systemctl enable --now docker && for i in $(seq 1 60); do docker info > /dev/null 2>&1 && exit 0; sleep 2; done; exit 1' \
+  || ! step docker-compose 60 docker compose version; then
+  jobfail "docker did not start, or has no compose v2 (wp-env needs it)"; exit 11
+fi
+if ! step clone 900 git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD" \
+  || ! step checkout 120 git -C "$PFD" checkout -q "$PF_SHA"; then
+  jobfail "clone or checkout of $PF_SHA failed"; exit 12
+fi
+[ "$(git -C "$PFD" rev-parse HEAD 2> /dev/null)" = "$PF_SHA" ] || { jobfail "HEAD is not $PF_SHA after checkout"; exit 12; }
+[ -f "$C/vps-run.sh" ] && [ -f "$C/runner.py" ] && [ -f "$C/redact.py" ] && [ -f "$C/scan.py" ] && [ -f "$C/pins.env" ] \
+  || { jobfail "PF_SHA lacks vps-run.sh, runner.py, redact.py, scan.py or pins.env: refused"; exit 12; }
+# shellcheck disable=SC1091
+. "$C/pins.env"
+log "pagefeather HEAD $(git -C "$PFD" rev-parse HEAD); suites: wp $WP_DEVELOP_SHA, wc $WC_SHA"
+
+# nvmrc_major <repo url> <sha>: the Node major the suite names at its pin (raw file at that sha, never a branch)
+nvmrc_major() {
+  local r=${1#https://github.com/} v
+  r=${r%.git}
+  v=$(curl -q -fsS -m 60 "https://raw.githubusercontent.com/$r/$2/.nvmrc" | tr -d 'v \r\n' | cut -d. -f1) || return 1
+  [[ $v =~ ^[0-9]{1,2}$ ]] || return 1
+  echo "$v"
+}
+# ensure_node <major>: NodeSource, as start-here.md and box-job.sh name it (the setup script is not pinned; stated in the README)
+ensure_node() {
+  local want=$1 have
+  have=$(node --version 2> /dev/null | sed 's/^v//; s/\..*//')
+  [ "$have" = "$want" ] && return 0
+  step "node-$want" 900 bash -o pipefail -c "curl -q -fsSL https://deb.nodesource.com/setup_$want.x | bash - && apt-get install -yq nodejs" || return 1
+  have=$(node --version 2> /dev/null | sed 's/^v//; s/\..*//')
+  [ "$have" = "$want" ]
+}
+
+# run_arm <suite> <install limit s> <baseline limit s>
+run_arm() {
+  local suite=$1 ilim=$2 rlim=$3 co repo sha major work run rx want
+  want=$(expected_total "$suite")
+  case $suite in
+    wp) co=wp; repo=$WP_DEVELOP_REPO; sha=$WP_DEVELOP_SHA ;;
+    wc | wc-api) co="wc"; repo=$WC_REPO; sha=$WC_SHA ;;
+    *) jobfail "unknown suite $suite"; return 1 ;;
+  esac
+  work=$RT/work-$co; run=$RT/run-$suite
+  log "arm $suite start"
+  major=$(nvmrc_major "$repo" "$sha") || { jobfail "arm $suite: the .nvmrc of the pin could not be read"; return 1; }
+  ensure_node "$major" || { jobfail "arm $suite: node $major could not be installed"; return 1; }
+  echo "$(node --version) (.nvmrc major $major)" > "$RT/node-$suite.txt"
+  if [ "$co" = wc ]; then   # corepack: Node 25 and later do not bundle it (#1287)
+    command -v corepack > /dev/null 2>&1 || step corepack 300 npm install -g corepack || { jobfail "arm $suite: corepack is missing and did not install"; return 1; }
+  fi
+  if [ ! -e "$RT/installed-$co" ] && [ ! -e "$RT/install-failed-$co" ]; then   # wc and wc-api share one checkout and one install; a failed one is not retried
+    if step "install-$co" "$ilim" bash "$C/vps-run.sh" install "$suite" "$work"; then : > "$RT/installed-$co"
+    else : > "$RT/install-failed-$co"; jobfail "arm $suite: install failed (see install-$co.log)"; return 1; fi
+  fi
+  [ -e "$RT/installed-$co" ] || { jobfail "arm $suite: its checkout has no good install"; return 1; }
+  # PF_TIER and the Pagefeather switches are cleared: the stock arm is the same on every tier
+  step "arm-$suite" "$rlim" env -u PF_TIER -u PF_SPECS -u PF_BROWSER -u PF_WORKERS bash "$C/vps-run.sh" baseline "$suite" "$work" "$run"
+  rx=$?
+  mv "$O/arm-$suite.log" "$O/run-$suite.log"
+  # Playwright exits 1 when tests fail (a result). Any other status (a STOP 2 or 3, the limit 124, a kill) is a failed run.
+  [ "$rx" = 0 ] || [ "$rx" = 1 ] || jobfail "arm $suite: baseline exit $rx"
+  chromium_versions > "$O/chromium-$suite.txt"
+  [ -s "$run/report.json" ] && cp "$run/report.json" "$O/report-$suite.json"
+  [ -s "$O/report-$suite.json" ] || { jobfail "arm $suite: no report"; return 1; }
+  python3 -I "$C/runner.py" summarize --report "$run/report.json" --out "$O/results-$suite.json" > "$O/summarize-$suite.log" 2>&1 \
+    || jobfail "arm $suite: summarize failed (see summarize-$suite.log)"
+  total_ok "$suite" "$O/report-$suite.json" || jobfail "arm $suite: test total $(report_total "$O/report-$suite.json") is not the expected $want: not measured"
+  log "arm $suite end: $(report_total "$O/report-$suite.json") tests"
+}
+
+# Limits (seconds): the install of a suite, then its baseline run. The #1558 test phases took 51 s (wp), 810 s (wc), 47 s (wc-api);
+# the builds and installs dominate. The limits are generous bounds, not estimates.
+run_arm wp 5400 5400
+run_arm wc 7200 10800
+run_arm wc-api 7200 5400
+
+if [ -s "$FAILS" ]; then log "job FAILED: $(tr '\n' ';' < "$FAILS")"; exit 22; fi
+log "job end: three arms, no failed step"

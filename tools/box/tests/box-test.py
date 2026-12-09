@@ -1022,6 +1022,11 @@ _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test
 if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
 check("np1209 npx job: tools/box/tests/np1209-test.py passes (exit 0)", _rc, 0)
 
+# 12d. the cf1209 stock-arms job (tools/box/jobs/cf1209-stock, #2070): its own test file, the same way.
+_rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test.py")], env=dict(os.environ), limit=3000)
+if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
+check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
+
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.

@@ -153,6 +153,33 @@ Three limits of this token. (a) The account groups reach EVERY Worker, KV namesp
 
 **Limits of this job, stated.** `prep.sh` pipes the NodeSource setup script to bash as root with no pin, before the creds arrive (as the setup guide names it, and as the run-3 job does). The attestation URL is recorded, not verified. `out.tgz` holds the account's topology (every KV title, Worker name and Hyperdrive config name the read-backs list, and the database user name that onboard prints): no secret, but do not attach it to a public issue. The Cloudflare token is in the environment of every package step after the sourcing (they all need it) and of curl and `/root/need-creds2`; it is the pinned package and our own text. Not covered by a red test (listed by the review as clean-up proofs, not secret guards): the pre-ship scan, the tar-contents scan and the planted-value control in `finalize`.
 
+## The cf1209 stock-arms job (`tools/box/jobs/cf1209-stock/`, epic #2068, #2070)
+
+One job, `job.sh`, runs the three STOCK arms (stock wp-env in Docker, no Pagefeather) the way the #1558 stock rows were run: a fresh Vultr box, no inbound, results by R2, the suite checkout at its pin, `vps-run.sh install` then `vps-run.sh baseline`, 1 worker, the suite's own local headless Chromium, the pins in `tests/conformance/pins.env`, the exclude lists in `tests/conformance/exclude/` unchanged. No PF_TIER is set (the #1558 stock rows are tier n/a); the job clears PF_TIER, PF_SPECS, PF_BROWSER and PF_WORKERS for each baseline call.
+
+**No credentials.** Create the box WITHOUT `--creds`. The job reads no creds file and calls no API. It needs only the presigned PUT urls `box.py` already gives every box.
+
+**Before create.** Replace `__PF_SHA__` with the full 40-hex pagefeather commit, then read the line back. Anything that is not 40 lower-case hex (the placeholder included) ends the job at once (exit 9, `STOP.txt`, nothing installed).
+
+```
+sed -i 's/^PF_SHA=__PF_SHA__$/PF_SHA=<40 hex>/' tools/box/jobs/cf1209-stock/job.sh   # GNU sed; on macOS: sed -i '' ...
+grep -n '^PF_SHA=' tools/box/jobs/cf1209-stock/job.sh
+export BOX_PLAN=vhp-8c-16gb-amd BOX_REGION=lax BOX_OUTPUTS="out.tgz STOP.txt?"      # the plan and region of the #1558 stock rows
+python3 -I tools/box/box.py create cf1209-stock-run1 tools/box/jobs/cf1209-stock/job.sh
+python3 -I tools/box/box.py status cf1209-stock-run1     # started ... done, or FAILED
+python3 -I tools/box/box.py fetch cf1209-stock-run1 <out dir>; python3 -I tools/box/box.py destroy cf1209-stock-run1
+```
+
+**Steps, in order.** apt (git, python3, jq, perl, php-cli, composer, the php extensions, `docker.io`, `docker-compose-v2`); Docker started and `docker compose version` read; clone of pagefeather checked out at `PF_SHA` (HEAD must equal it); then for each of wp, wc, wc-api: read the suite's `.nvmrc` at its pin (raw file at that sha), install that Node major from NodeSource if the box has another (wp pins Node 20, wc pins Node 24 at the current pins), install corepack if missing (wc), `vps-run.sh install` (wc-api shares the wc checkout and install; a failed install is not retried), `vps-run.sh baseline`, `runner.py summarize`, the Chromium versions found under the Playwright cache. Every step runs under `timeout -k 60 <limit>` and has its own log and its start and end UTC in `times.txt`.
+
+**Pass and fail.** A failing test is a result: Playwright exit 1 is accepted. The job exits 22 (the box marks FAILED, and everything measured still ships) when apt, Docker, the clone, an install or a baseline step fails, when a baseline exits other than 0 or 1 (a STOP 2 or 3, or the limit 124), when `summarize` fails, when an arm has no report, or when a report total is not the #1558 total (wp 22, wc 229, wc-api 214: "not measured"). Exit 9 is a bad pin, 10 apt, 11 Docker, 12 clone or sha, 20 and up from finalize (nothing shipped but `STOP.txt`).
+
+**Outputs.** `out.tgz` holds, per arm: `report-<arm>.json`, `results-<arm>.json`, `run-<arm>.log`, `summarize-<arm>.log`, `chromium-<arm>.txt`, plus `install-wp.log`, `install-wc.log`, the toolchain step logs, `times.txt`, `job.log`, `finalize.log`, `exclude-and-pins.txt` (the `sha256sum` of the four exclude lists and `pins.env`, in the format of `docs/results-raw/ev1130/exclude-and-pins.sha256`; rename it when committing, `redact.py --enforce` allows only `.log`, `.json` and `.txt`) and `conditions.txt` (pagefeather sha requested and HEAD, job script sha256, the pins, box CPU and memory, Docker, PHP, Node per arm, Playwright version, test stats, total against expected, Chromium version, start and end UTC of each arm). Everything is staged in `/root/stage`; `/root/out` stays empty until the end. Finalize runs `redact.py --enforce`, then `scan.py check` (a positive control first), tars, extracts the tar and scans it again. A failed redact or scan leaves only `STOP.txt`. Traces never leave the box (no `collect`).
+
+**Time.** Expected 2 to 3 hours on `vhp-8c-16gb-amd` (an estimate: the #1558 test phases took 51 s for wp, 810 s for wc and 47 s for wc-api; the installs and the WooCommerce build were not timed). The hard bound is the sum of the step limits, about 11.2 hours (toolchain 4080 s, Node 1800 s, corepack 300 s, wp 5400 + 5400 s, wc 7200 + 10800 s, wc-api 5400 s).
+
+**Limits, stated.** The job has not run on a real box. The test (`tools/box/tests/cf1209-test.py`, run by `box-test.py`, so by CI) runs the REAL `job.sh` text under bash on stubs (apt-get, docker, systemctl, node, curl, git, timeout, a fake `vps-run.sh`) with the real `redact.py`, `scan.py` and `runner.py summarize`; it proves the order, the guards, the redaction and the exit codes, not apt, Docker, wp-env, Playwright or cloud-init. A mutation phase breaks one guard per copy of `job.sh` (the pin check, the total check, the exit-status check, the PF_TIER clear, redact, scan, the HEAD check); each must turn the suite red. Not pinned, so a later run can differ from #1558: the apt packages (Docker, PHP, composer), the NodeSource setup script (piped to bash as root, as the other jobs do), npm and pnpm resolution beyond the suites' lockfiles, and Docker Hub images (anonymous pulls can hit the Docker Hub rate limit on a shared Vultr address: a failed pull ends the arm FAILED, and the run is repeated). The Chromium is whatever each suite's own Playwright pins; `conditions.txt` records it.
+
 ## Limits
 
 - The creds file is in R2 from `release` until the box reads it. That is up to 1 hour if the box is slow to boot, and the box polls every 15 s for at most 60 min. Run `release` only after `create`.

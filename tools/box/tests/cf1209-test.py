@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Tests of the cf1209 stock-arms box job (tools/box/jobs/cf1209-stock, #2070). No network, no Docker, no Vultr, no Cloudflare.
+  python3 -I tools/box/tests/cf1209-test.py          (box-test.py runs it, so CI does)
+The REAL job.sh text runs under bash on stubs (apt-get, docker, systemctl, node, curl, git, timeout, a fake vps-run.sh) with /root
+mapped to a temp dir. The REAL redact.py, scan.py and runner.py of tests/conformance run on the fake reports. The stubs prove the order,
+the guards and the shell logic; they do not prove apt, Docker, wp-env, Playwright or cloud-init: the first real run is the proof.
+A mutation phase edits job.sh once per guard (each edit proved loaded) and each must turn this suite RED.
+Set BOX_NO_MUTANTS to skip the mutation phase (box-test.py's own mutation copies do)."""
+import json, os, re, shutil, subprocess, sys, tarfile, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+JOB = os.path.join(HERE, "..", "jobs", "cf1209-stock", "job.sh")
+CONF = os.path.join(REPO, "tests", "conformance")
+GOOD = "0123456789abcdef0123456789abcdef01234567"
+TEMPS = []
+QUIET = False
+fails = 0
+
+
+def check(name, got, want):
+    global fails
+    if got == want:
+        if not QUIET: print("PASS " + name)
+    else:
+        if not QUIET: print("FAIL %s: got [%s], want [%s]" % (name, got, want))
+        fails += 1
+
+
+def find_bash():
+    for c in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash", "/bin/bash", shutil.which("bash") or ""):
+        if c and os.path.exists(c):
+            v = subprocess.run([c, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True).stdout.strip()
+            if v.isdigit() and int(v) >= 4: return c
+    return None
+
+
+BASH = find_bash()
+if BASH is None: print("FAIL a bash 4+ is available"); sys.exit(1)
+
+STUBS = {
+    "apt-get": 'echo "apt-get $*" >> "$STUB_LOG"; exit 0',
+    "systemctl": 'echo "systemctl $*" >> "$STUB_LOG"; exit 0',
+    "docker": 'case "$1" in info) exit 0;; --version) echo "Docker version 27.0.0, build stub";; compose) echo "Docker Compose version v2.0.0";; esac; exit 0',
+    "node": 'echo "v$(cat "$BOX_ROOT/node-major").0.0"',
+    "npm": 'echo 10.0.0', "pnpm": 'echo 9.0.0', "corepack": 'exit 0', "composer": 'exit 0', "php": 'echo "PHP 8.3.0 (stub)"',
+    "free": 'echo "              total"; echo "Mem:          16000        1        2"', "nproc": 'echo 8',
+    "sha256sum": 'exec shasum -a 256 "$@"',
+    "timeout": '''while [[ $1 == -* ]]; do [ "$1" = -k ] && shift; shift; done
+limit=$1; shift; echo "timeout $limit $*" >> "$STUB_LOG"
+case "$*" in *"${FAKE_TIMEOUT:-@@none@@}"*) exit 124;; esac
+exec "$@"''',
+    "curl": '''u=""; for a in "$@"; do case $a in http*) u=$a;; esac; done; echo "curl $u" >> "$STUB_LOG"
+case $u in
+  *raw.githubusercontent.com/WordPress/*/.nvmrc) echo 20;;
+  *raw.githubusercontent.com/woocommerce/*/.nvmrc) echo v24;;
+  *deb.nodesource.com/setup_*) n=${u##*setup_}; n=${n%%.*}; echo "echo $n > \\"$BOX_ROOT/node-major\\"; echo nodesource-$n >> \\"$STUB_LOG\\"";;
+  *) echo "unexpected url $u" >&2; exit 22;;
+esac''',
+    "git": '''if [ "$1" = -C ]; then d=$2; shift 2; else d=.; fi
+case "$1" in
+  clone) shift; [ "$1" = -q ] && shift; echo "git clone $1" >> "$STUB_LOG"; mkdir -p "$2" && cp -R "$FAKE_REPO/." "$2/";;
+  checkout) echo "$3" > "$d/.head";;
+  rev-parse) echo "${FAKE_HEAD:-$(cat "$d/.head" 2>/dev/null)}";;
+  *) exit 1;;
+esac''',
+}
+FAKE_VPS = r'''#!/bin/bash
+act=$1 suite=$2 work=$3 run=${4:-}
+k=${suite//-/_}; k=${k^^}
+echo "vps-run $act $suite PF_TIER=[${PF_TIER-unset}] PF_BROWSER=[${PF_BROWSER-unset}] PF_SPECS=[${PF_SPECS-unset}] node=$(node --version)" >> "$STUB_LOG"
+case $act in
+  install)
+    eval "f=\${FAKE_INSTALL_FAIL_$k:-}"; [ -z "$f" ] || { echo "install failed"; exit 3; }
+    mkdir -p "$work" "$HOME/.cache/ms-playwright/chromium-1/chrome-linux"
+    printf '#!/bin/bash\necho "Chromium 150.0.0.0 stub"\n' > "$HOME/.cache/ms-playwright/chromium-1/chrome-linux/chrome"; chmod +x "$HOME/.cache/ms-playwright/chromium-1/chrome-linux/chrome"
+    echo "installed $suite" ;;
+  baseline)
+    mkdir -p "$run"
+    case $suite in wp) e=22 ;; wc) e=224 ;; wc-api) e=211 ;; esac
+    u=0; [ "$suite" = wc ] && u=5; [ "$suite" = wc-api ] && u=3
+    eval "t=\${FAKE_TOTAL_$k:-}"; [ -z "$t" ] || { e=$t; u=0; }
+    export E=$e U=$u
+    python3 -I - "$run/report.json" <<'PY'
+import json, os, sys
+e, u = int(os.environ["E"]), int(os.environ["U"])
+tests = [{"projectName": "chromium", "status": "expected", "results": [{"status": "passed"}]} for _ in range(e)]
+tests += [{"projectName": "chromium", "status": "unexpected", "results": [{"status": "failed", "error": {"message": "Authorization: Basic cGxhbnRlZDpjYW5hcnk="}}]} for _ in range(u)]
+specs = [{"title": "t%d" % i, "file": "a.spec.ts", "tests": [t]} for i, t in enumerate(tests)]
+json.dump({"config": {"version": "1.2.3"}, "stats": {"expected": e, "unexpected": u, "skipped": 0, "flaky": 0, "duration": 1}, "suites": [{"title": "a.spec.ts", "specs": specs}]}, open(sys.argv[1], "w"))
+PY
+    echo "run log of $suite: Authorization: Basic cGxhbnRlZDpjYW5hcnk="
+    eval "r=\${FAKE_RC_$k:-}"; [ -n "$r" ] && exit "$r"
+    [ "$u" = 0 ] || exit 1; exit 0 ;;
+esac
+'''
+
+
+def build(tmp, scan_ok=True):
+    bindir, root, repo = (os.path.join(tmp, d) for d in ("bin", "root", "fake-repo"))
+    for d in (bindir, root, os.path.join(repo, "tests", "conformance")): os.makedirs(d)
+    for n, body in STUBS.items():
+        p = os.path.join(bindir, n); open(p, "w").write("#!/bin/bash\n" + body + "\n"); os.chmod(p, 0o755)
+    os.symlink(BASH, os.path.join(bindir, "bash"))
+    cd = os.path.join(repo, "tests", "conformance")
+    for n in ("redact.py", "runner.py", "pins.env"): shutil.copy(os.path.join(CONF, n), cd)
+    if scan_ok: shutil.copy(os.path.join(CONF, "scan.py"), cd)
+    else: open(os.path.join(cd, "scan.py"), "w").write("import sys\nsys.exit(3)\n")
+    shutil.copytree(os.path.join(CONF, "exclude"), os.path.join(cd, "exclude"))
+    open(os.path.join(cd, "vps-run.sh"), "w").write(FAKE_VPS)
+    open(os.path.join(root, "node-major"), "w").write("18")
+    return bindir, root, repo
+
+
+def run_job(text, sha=GOOD, env=None, scan_ok=True):
+    tmp = tempfile.mkdtemp(prefix="cf1209-test-"); TEMPS.append(tmp)
+    bindir, root, repo = build(tmp, scan_ok)
+    job = os.path.join(tmp, "job.sh")
+    open(job, "w").write(text.replace("\nPF_SHA=__PF_SHA__\n", "\nPF_SHA=" + sha + "\n", 1))
+    e = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"], BOX_ROOT=root, STUB_LOG=os.path.join(tmp, "calls.log"), FAKE_REPO=repo, PF_TIER="WfP", PF_BROWSER="browser-run")
+    e.update(env or {})
+    p = subprocess.run([BASH, job], env=e, capture_output=True, text=True, timeout=600)
+    calls = open(os.path.join(tmp, "calls.log")).read() if os.path.exists(os.path.join(tmp, "calls.log")) else ""
+    return p.returncode, root, calls, p
+
+
+def tgz(root):
+    p = os.path.join(root, "out", "out.tgz")
+    if not os.path.exists(p): return None
+    d = tempfile.mkdtemp(prefix="cf1209-x-"); TEMPS.append(d)
+    with tarfile.open(p) as t: t.extractall(d)
+    return d
+
+
+def rd(d, n):
+    p = os.path.join(d, n)
+    return open(p, errors="replace").read() if os.path.exists(p) else None
+
+
+def suite(text, label):
+    """Returns the number of failures of one pass over every scenario, for the job text given."""
+    global fails
+    before = fails
+    # 1. happy path: failing tests are a RESULT (wc has 5, wc-api 3), exit 0
+    rc, root, calls, p = run_job(text)
+    check(label + "happy path: exit 0 (failing tests are a result)", rc, 0)
+    check(label + "happy path: out.tgz is shipped, STOP.txt is not", (os.path.exists(os.path.join(root, "out", "out.tgz")), os.path.exists(os.path.join(root, "out", "STOP.txt"))), (True, False))
+    x = tgz(root)
+    if x is None: check(label + "happy path: out.tgz readable", False, True); return fails - before
+    names = sorted(os.listdir(x))
+    for n in ("conditions.txt", "exclude-and-pins.txt", "job.log", "times.txt", "report-wp.json", "report-wc.json", "report-wc-api.json", "results-wp.json", "results-wc.json", "results-wc-api.json", "run-wp.log", "run-wc.log", "run-wc-api.log", "install-wp.log", "install-wc.log", "finalize.log"):
+        check(label + "out.tgz holds " + n, n in names, True)
+    allt = "\n".join(rd(x, n) or "" for n in names)
+    check(label + "the planted Authorization value is NOT in out.tgz (redacted)", "cGxhbnRlZDpjYW5hcnk" in allt, False)
+    check(label + "redact marker is present (the value was masked, not just absent)", "Basic ***" in allt, True)
+    cond = rd(x, "conditions.txt") or ""
+    check(label + "conditions: the pagefeather sha", "pagefeather_sha_requested=%s head=%s" % (GOOD, GOOD) in cond, True)
+    pins = open(os.path.join(CONF, "pins.env")).read()
+    for k in ("WP_DEVELOP_SHA", "WC_SHA"): check(label + "conditions: pin " + k, re.search(r"^%s=(\S+)" % k, pins, re.M).group(0) in cond, True)
+    sums = rd(x, "exclude-and-pins.txt") or ""
+    check(label + "exclude-and-pins.txt lists the four exclude lists and pins.env, in the #1558 order", [l.split()[-1].replace("pf/tests/conformance/", "") for l in sums.splitlines()], ["exclude/gb.txt", "exclude/wc-api.txt", "exclude/wc.txt", "exclude/wp.txt", "pins.env"])
+    check(label + "exclude-and-pins.txt hashes are the real ones", all(l.split()[0] == subprocess.run(["shasum", "-a", "256", os.path.join(CONF, l.split()[-1].replace("pf/tests/conformance/", ""))], capture_output=True, text=True).stdout.split()[0] for l in sums.splitlines()), True)
+    check(label + "conditions: Chromium version per arm", cond.count("Chromium 150.0.0.0 stub") >= 3, True)
+    check(label + "conditions: totals MATCH for all three arms", cond.count("MATCH") - cond.count("MISMATCH") * 2, 3)
+    check(label + "conditions: playwright version, docker version, node per arm", ("playwright 1.2.3" in cond, "Docker version 27.0.0" in cond, "arm wp: node v20" in cond, "arm wc: node v24" in cond, "arm wc-api: node v24" in cond), (True,) * 5)
+    tm = rd(x, "times.txt") or ""
+    order = [l.split()[0] for l in tm.splitlines() if l.startswith(("arm-", "install-"))]
+    check(label + "times.txt: arms in order wp, wc, wc-api, one install each for wp and wc", order, ["install-wp", "arm-wp", "install-wc", "arm-wc", "arm-wc-api"])
+    check(label + "times.txt: every arm has a start and an end UTC", all(re.search(r"start \d{4}-\d\d-\d\dT[\d:]+Z end \d{4}-\d\d-\d\dT[\d:]+Z rc \d", l) for l in tm.splitlines() if l.startswith("arm-")), True)
+    check(label + "the summarize ran: wc has 229 rows", len(json.loads(rd(x, "results-wc.json"))), 229)
+    check(label + "PF_TIER, PF_BROWSER and PF_SPECS are unset for every baseline call (the box env had PF_TIER=WfP)", [l for l in calls.splitlines() if l.startswith("vps-run baseline") and "PF_TIER=[unset] PF_BROWSER=[unset] PF_SPECS=[unset]" not in l], [])
+    check(label + "the vps-run calls, in order (wc-api has no second install)", [" ".join(l.split()[1:3]) for l in calls.splitlines() if l.startswith("vps-run")], ["install wp", "baseline wp", "install wc", "baseline wc", "baseline wc-api"])
+    check(label + "node per suite: wp under 20, wc and wc-api under 24", [l.split()[-1] for l in calls.splitlines() if l.startswith("vps-run")], ["node=v20.0.0", "node=v20.0.0", "node=v24.0.0", "node=v24.0.0", "node=v24.0.0"])
+    check(label + "every timeout has a positive limit, and each vps-run call runs under one", sum(1 for l in calls.splitlines() if re.match(r"timeout [1-9]\d* .*vps-run\.sh", l)), 5)
+    check(label + "docker is installed and started before the clone", calls.index("docker.io") < calls.index("systemctl enable --now docker") < calls.index("git clone"), True)
+    check(label + "no credential is read: no creds file, no API", ("creds" in calls, "api.cloudflare" in calls), (False, False))
+    # 2. a bad pin ends the job before the first apt call
+    for bad in ("__PF_SHA__", GOOD.upper(), GOOD[:39], GOOD + "0", "main"):
+        rc, root, calls, p = run_job(text, sha=bad)
+        check(label + "PF_SHA %r is refused: exit 9, STOP.txt only, no apt" % bad, (rc, os.listdir(os.path.join(root, "out")), "apt-get" in calls), (9, ["STOP.txt"], False))
+    # 3. a failed step fails the job but the results of the other arms still ship
+    rc, root, calls, p = run_job(text, env={"FAKE_RC_WC": "3"})
+    check(label + "a baseline that exits 3 (a STOP) fails the job: exit 22", rc, 22)
+    x = tgz(root)
+    check(label + "...and the other arms still ship", x is not None and "report-wp.json" in os.listdir(x) and "report-wc-api.json" in os.listdir(x), True)
+    check(label + "...and conditions says why", "baseline exit 3" in ((rd(x, "conditions.txt") or "") if x else ""), True)
+    rc, root, calls, p = run_job(text, env={"FAKE_TOTAL_WP": "21"})
+    check(label + "a wrong test total is not measured: exit 22, MISMATCH", (rc, "MISMATCH" in (rd(tgz(root), "conditions.txt") or "")), (22, True))
+    rc, root, calls, p = run_job(text, env={"FAKE_TIMEOUT": "baseline wc "})
+    check(label + "a baseline past its limit (124) fails the job: exit 22", rc, 22)
+    rc, root, calls, p = run_job(text, env={"FAKE_INSTALL_FAIL_WC": "1"})
+    check(label + "a failed wc install fails the job and wc-api does not retry it", (rc, sum(1 for l in calls.splitlines() if l.startswith("vps-run install wc"))), (22, 1))
+    rc, root, calls, p = run_job(text, env={"FAKE_HEAD": "f" * 40})
+    check(label + "a HEAD that is not the pin: exit 12, no suite run", (rc, "vps-run" in calls), (12, False))
+    # 4. a scan that fails ships NOTHING but STOP.txt
+    rc, root, calls, p = run_job(text, scan_ok=False)
+    check(label + "a failed scan: exit 20 or more, /root/out holds only STOP.txt", (rc >= 20, os.listdir(os.path.join(root, "out"))), (True, ["STOP.txt"]))
+    return fails - before
+
+
+text = open(JOB).read()
+check("job.sh passes bash -n", subprocess.run([BASH, "-n", JOB]).returncode, 0)
+check("job.sh has no --creds, creds file, token or API use", [w for w in ("creds.env", "--creds", "CLOUDFLARE_API", "api.cloudflare.com", "BROWSER_RUN_TOKEN") if w in re.sub(r"(?m)^\s*#.*$", "", text)], [])
+check("the placeholder line is present exactly once", text.count("\nPF_SHA=__PF_SHA__\n"), 1)
+code = re.sub(r"(?m)^\s*#.*$", "", text)
+check("every step call names a positive limit (a number, or a variable the arm table sets)", [m for m in re.findall(r"\bstep (\"?[\w$-]+\"?) (\S+)", code) if m[0] not in ("without", "$name") and not re.fullmatch(r"[1-9][0-9]*|\"\$(ilim|rlim)\"", m[1])], [])
+check("every run_arm call gives two positive limits", re.findall(r"(?m)^run_arm (\S+) (\S+) (\S+)$", code), [("wp", "5400", "5400"), ("wc", "7200", "10800"), ("wc-api", "7200", "5400")])
+suite(text, "")
+
+MUT = os.environ.get("BOX_NO_MUTANTS") is None
+MUTANTS = (
+    ("M-sha", "the 40-hex pin check", 'if ! [[ $PF_SHA =~ ^[0-9a-f]{40}$ ]]; then', 'if false; then'),
+    ("M-total", "the expected-total check", '  total_ok "$suite" "$O/report-$suite.json" || jobfail', '  true || jobfail'),
+    ("M-rc", "the baseline exit status check", '[ "$rx" = 0 ] || [ "$rx" = 1 ] || jobfail', 'true || jobfail'),
+    ("M-tier", "PF_TIER is cleared", 'env -u PF_TIER -u PF_SPECS', 'env -u PF_SPECS'),
+    ("M-redact", "the redact step", 'python3 -I "$C/redact.py" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"', 'true'),
+    ("M-scan", "the pre-ship scan with its control (with redact removed too, the planted value must ship and be seen)", 'python3 -I "$C/scan.py" check "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed (the control or a finding)"', 'true'),
+    ("M-head", "the HEAD equals the pin check", '[ "$(git -C "$PFD" rev-parse HEAD 2> /dev/null)" = "$PF_SHA" ]', 'true'),
+)
+if MUT:
+    print("--- mutation phase: each edit must turn the suite red")
+    for name, what, old, new in MUTANTS:
+        n = text.count(old)
+        if n != 1: check("%s: the edit text occurs once in job.sh (loaded)" % name, n, 1); continue
+        m = text.replace(old, new)
+        if name == "M-scan": m = m.replace('python3 -I "$C/redact.py" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"', 'true')
+        if m == text: check("%s: the edit changed the file" % name, False, True); continue
+        saved, QUIET = fails, True
+        red = suite(m, name + ": ")
+        fails, QUIET = saved, False   # a mutant is MEANT to fail; only whether it did counts
+        check("%s (%s) turns the suite red" % (name, what), red > 0, True)
+
+for t in TEMPS: shutil.rmtree(t, ignore_errors=True)
+print("\ncf1209-test: %s" % ("FAILED (%d)" % fails if fails else "ok"))
+sys.exit(1 if fails else 0)
