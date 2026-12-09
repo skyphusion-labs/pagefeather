@@ -192,6 +192,8 @@ pagefeather teardown --zone-name <zone.name> --yes    # deletes
 Read the token from a mode 600 file or `read -rs`; never type it on the command line. `--zone-name` is required and must equal
 the name that `WFP_SAAS_ZONE_ID` resolves to (an id alone is not accepted). Exit codes: 0 done (or a dry run), 2 refused, 3 `teardown --yes` finished what it may but left the namespace or site map behind (not complete), 1 failed. Every line the bin prints, a refusal included, goes through the secret scrub.
 
+**Read-back budget (`PF_TEARDOWN_READBACK_S`).** Cloudflare lists lag for seconds after an accepted delete, so `teardown --yes` polls every read-back (each piece, the floor rules, the site map) instead of reading once. The budget is **180 s by default**, with growing pauses (1, 2, 4, 8, then 15 s each). Set `PF_TEARDOWN_READBACK_S` to a whole number of seconds from **10 to 900** to change it; any other value (empty, a sign, a decimal, text, out of range) is refused by name before any API call, exit 2. Past the budget the error is the plain "was deleted but does not read back gone"; run it again, it works on a partial set. Measured lag, **upper bounds only** because nothing was read in between (np1209 exit proof run 1, pagefeather 0.4.1): the zone fallback origin up to ~80 s, the http_ratelimit rules up to ~25 s, the custom rules up to ~25 s. A refusal 1039 on the fallback origin has taken over a minute to clear before (#1983); that delete has its own retry (five tries), separate from this budget.
+
 **What setup makes, in this order** (the names are those of `deploy/wfp/terraform/shared` and the dispatcher template):
 
 1. the Worker `wp-wfp-outbound` (`deploy/wfp/outbound/worker.js`);

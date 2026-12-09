@@ -66,10 +66,10 @@ export function makeAccount(init = {}) {
       if (method === 'POST') { const r = { id: id('d'), ...JSON.parse(init2.body) }; st.dns.push(r); return okJ(r); }
     }
     if ((m = path.match(/^\/zones\/[^/]+\/dns_records\/(\w+)$/)) && method === 'DELETE') { st.dns = st.dns.filter((r) => r.id !== m[1]); return okJ({ id: m[1] }); }
-    if (path === `/zones/${ZONE}/rulesets` && method === 'GET') return okJ(Object.entries(st.rulesets).map(([ph, r]) => ({ id: r.id, phase: ph, kind: 'zone', name: r.name })));
+    if (path === `/zones/${ZONE}/rulesets` && method === 'GET') return okJ(Object.entries(st.rulesets).filter(([, r]) => !(st.hideEmptyFromList && r.rules.length === 0)).map(([ph, r]) => ({ id: r.id, phase: ph, kind: 'zone', name: r.name })));
     if ((m = path.match(/^\/zones\/[^/]+\/rulesets\/phases\/(\w+)\/entrypoint$/))) {
       const ph = m[1];
-      if (method === 'GET') return st.rulesets[ph] ? okJ(st.rulesets[ph]) : nf(10003, 'no ruleset');
+      if (method === 'GET') { const rs0 = st.rulesets[ph]; if (!rs0) return nf(10003, 'no ruleset'); if (st.omitEmptyRules && rs0.rules.length === 0) { const { rules, ...rest } = rs0; return okJ(rest); } return okJ(rs0); }
       if (method === 'PUT') {
         const b = JSON.parse(init2.body);
         if (st.rulesets[ph] && st.rulesets[ph].rules.length && !st.rulesets[ph].marked && st.putOverRulesRefused) return res(409, { success: false, errors: [{ code: 1, message: 'conflict' }] });
