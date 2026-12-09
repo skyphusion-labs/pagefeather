@@ -30,6 +30,7 @@
     "deploy/provision/bundle-pin.json",
     "deploy/provision/cf.mjs",
     "deploy/provision/cli.mjs",
+    "deploy/provision/data-teardown.mjs",
     "deploy/provision/dns-wait.mjs",
     "deploy/provision/effective.mjs",
     "deploy/provision/hyperdrive-gate.mjs",

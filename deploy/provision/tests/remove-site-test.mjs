@@ -142,6 +142,7 @@ function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, listS
       if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => JSON.stringify(body) } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
       if (m === 'DELETE') { if (!sticky) { st.entry = false; st.stale = staleGets; } st.deleted = true; return okJ({}); }
     }
+    if (m === 'GET' && /\/dispatch\/namespaces\/NS\/scripts\/site-acme\/bindings$/.test(p)) return st.script ? okJ([{ type: 'r2_bucket', name: 'MEDIA' }]) : res(404, { success: false, errors: [{ code: 10007, message: 'not found' }] }); // a b-dosql site: no Hyperdrive binding
     if (/\/dispatch\/namespaces\/NS\/scripts\/site-acme$/.test(p)) {
       if (m === 'GET' && !st.script && scriptGhost) return okJ({ script: null });
       if (m === 'GET' && scriptStays) return okJ({ script: { id: 'site-acme' } });

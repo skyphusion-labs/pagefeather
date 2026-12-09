@@ -33,6 +33,7 @@ import { checkSite, formatCheck } from './site-check.mjs';
 import { preflightAdd, resolveAccount, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
 import { loadLocalPacks } from './local-packs.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
+import { planDataTeardown, executeDataTeardown, plannedLeft, leftLines, leftWords } from './data-teardown.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { waitForDns, DNS_FLUSH_HINT } from './dns-wait.mjs';
 import { printEffective } from './effective.mjs';
@@ -118,9 +119,9 @@ export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
-    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
+    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
   }
-  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, compatDate, compatFlags, tokenFile;
+  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, keepDatabase = false, compatDate, compatFlags, tokenFile;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--kind') kind = rest[++i];
@@ -133,6 +134,7 @@ export function parseArgs(argv) {
     else if (cmd === 'update' && a === '--compat-flags') compatFlags = rest[++i];
     else if (cmd === 'remove' && a === '--delete-data') deleteData = true;
     else if (cmd === 'remove' && a === '--no-entry') noEntry = true;
+    else if (cmd === 'remove' && a === '--keep-database') keepDatabase = true; // #2053
     else if (!a.startsWith('--')) name = a;
     else throw new Error(`unknown flag ${a}`);
   }
@@ -160,7 +162,7 @@ export function parseArgs(argv) {
   }
   if (cmd === 'remove') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('remove needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
-    return { cmd, name, deleteData, noEntry };
+    return { cmd, name, deleteData, noEntry, keepDatabase };
   }
   if (cmd === 'update') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('update needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
@@ -553,7 +555,7 @@ async function stillThere(ctx, env, { kvId, hostname, script, ns }) {
 // --delete-data. After a real removal it reads back the entry and the script, and fails if either is still there.
 // #1484: the exit code of a removal that finished every part but one it could not delete (a Vectorize index; it holds content).
 export const REMOVE_PARTIAL_EXIT = 3;
-export async function removeCommand(ctx, parsed, env, { out = console.log } = {}) {
+export async function removeCommand(ctx, parsed, env, { out = console.log, psFetch, confirm, sleep } = {}) {
   if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw new Error('site remove: set WFP_KV_ID and WFP_NAMESPACE');
   env = await withBoundHost(ctx, parsed.name, env, (m) => console.error(m)); // #1781, also for --no-entry
   const hostname = siteHostname(parsed.name, env);
@@ -575,7 +577,24 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
     }
     else throw new Error(`site remove: ${hostname} has no registry entry and no site code. For a half-made site, rerun with --delete-data --no-entry to remove its parts by their derived names. Nothing was changed.`);
   }
-  const r = await removeNamespaceSite(ctx, { ns, kvId, hostname, name: parsed.name, entry, saasZoneId: env.WFP_SAAS_ZONE_ID, deleteData: parsed.deleteData, withEntry: !!entry || keyMayExist });
+  // #2053: the Hyperdrive config and the PlanetScale database onboarding made are PROVEN to be this site's before the first delete
+  // of the whole remove (a refusal changes nothing), and deleted after the site code is gone. --keep-database leaves both alone.
+  let dataPlan = null;
+  if (parsed.deleteData && !parsed.keepDatabase) {
+    dataPlan = await planDataTeardown(ctx, env, { ns, name: parsed.name, confirm, psFetch });
+  }
+  // A PARTIAL exit for what the data teardown left: names it, never silent about billing, exit 3.
+  const dataPartial = (head, items) => { const e = new Error(`${head} ${leftWords(items)}. Finish it by hand (the commands are printed above).`); e.exitCode = REMOVE_PARTIAL_EXIT; return e; };
+  let r;
+  try {
+    r = await removeNamespaceSite(ctx, { ns, kvId, hostname, name: parsed.name, entry, saasZoneId: env.WFP_SAAS_ZONE_ID, deleteData: parsed.deleteData, withEntry: !!entry || keyMayExist });
+  } catch (e) {
+    // The site code may be gone by now, and it was the only link to the config id. The plan in hand has both: name them (nothing of them is deleted on this path).
+    const items = plannedLeft(dataPlan, 'the site removal stopped part way');
+    if (!items.length) throw e;
+    for (const l of leftLines(items)) out(l);
+    throw dataPartial(`${(e && e.message) || e} ALSO:`, items);
+  }
   out(`site remove ${parsed.name} (${hostname}):`);
   const notDeleted = new Set((r.leftBehind || []).map((x) => x.part));
   for (const x of r.plan) out(`  ${r.dryRun ? 'would delete' : (notDeleted.has(x.part) ? 'NOT deleted' : 'deleted or absent')}: ${x.part} (${x.what})`);
@@ -586,15 +605,35 @@ export async function removeCommand(ctx, parsed, env, { out = console.log } = {}
     // holds the uploads, so both stay. Exit non-zero and name them.
     const kept = r.plan.filter((x) => x.part === 'site code and database' || x.part === 'media bucket');
     for (const x of kept) out(`  kept: ${x.part} (${x.what})`);
+    out('  kept: the Hyperdrive config and the PlanetScale database that onboarding made (a kind a site). --delete-data deletes them too, after it proves they are this site\'s and you confirm the database by name; --keep-database leaves them.');
     out('  nothing was deleted. Rerun with --delete-data to remove the site and its data.');
     const what = kept.map((x) => `${x.part} (${x.what})`).join('; ');
     throw new Error(`site remove: stopped before deleting data. Kept: ${what}. Nothing was deleted. Rerun with --delete-data to remove the site and its data.`);
   }
+  // #2053: after the site code, the Hyperdrive config, then the database; each read back gone. A step that fails is reported, not "done".
+  let dataLeft = [];
+  if (dataPlan) {
+    for (const n of dataPlan.notes) out(`  kept: ${n}`);
+    const t = await executeDataTeardown(ctx, env, dataPlan, { ns, name: parsed.name, psFetch, sleep });
+    for (const d of t.done) out(`  deleted: ${d}`);
+    dataLeft = [...dataPlan.preLeft, ...t.leftBehind];
+    for (const l of leftLines(dataLeft)) out(l); // before any read-back that can throw: what is left is said first
+  } else if (parsed.deleteData) {
+    out('  kept by --keep-database: the Hyperdrive config and the PlanetScale database that onboarding made (if any). Delete them by hand; the database keeps billing until you do.');
+  }
   const script = `site-${parsed.name}`;
-  const still = await stillThere(ctx, env, { kvId, hostname, script, ns });
+  const still = await stillThere(ctx, env, { kvId, hostname, script, ns }); // it reports a failed read as 'could not be read', it does not throw
   // Every delete was sent. A rerun of --delete-data is not the way on: if the name was added again meanwhile, it deletes the new site.
-  if (still.length) throw new Error(`site remove ${parsed.name}: not yet gone, read again. After about 90 s: ${still.join('; ')}. Every delete was sent; Cloudflare KV can take a minute or more to show it. Read the key and the script list again in a minute; do not rerun --delete-data.`);
+  if (still.length) {
+    const m = `site remove ${parsed.name}: not yet gone, read again. After about 90 s: ${still.join('; ')}. Every delete was sent; Cloudflare KV can take a minute or more to show it. Read the key and the script list again in a minute; do not rerun --delete-data.`;
+    if (dataLeft.length) throw dataPartial(`${m} ALSO:`, dataLeft);
+    throw new Error(m);
+  }
   out('  checked: the registry entry and the site code are gone');
+  if (dataLeft.length) {
+    for (const x of r.leftBehind || []) out(`  LEFT BEHIND: ${x.part} (${x.what}): ${x.why}`);
+    throw dataPartial(`site remove ${parsed.name}: PARTIAL. The site is gone, but`, dataLeft);
+  }
   if ((r.leftBehind || []).length) {
     for (const x of r.leftBehind) out(`  LEFT BEHIND: ${x.part} (${x.what}): ${x.why}`);
     const cmds = r.leftBehind.filter((x) => x.part === 'search index').map((x) => `deploy/wr vectorize delete ${x.what} --force`);

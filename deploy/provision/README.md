@@ -113,6 +113,12 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   registry entry last, so a failed run can be retried. After a real removal it reads back the entry and the
   code. `--no-entry` removes a half-made site by its derived names. A name with no registry entry is refused
   before any delete. The Analytics Engine dataset has no delete, so it stays.
+  `--delete-data` also deletes a kind a site's Hyperdrive config and PlanetScale database that onboarding made (#2053,
+  `data-teardown.mjs`): proved first (config bound by the site code, named like the site, on a PlanetScale host and a
+  database named like the site, not shared, its login a live password named `hyperdrive`), confirmed by name
+  (`DELETE_DATABASE`), deleted in the order site code, Hyperdrive config, database, each read back 404. It uses
+  `PLANETSCALE_SERVICE_TOKEN_ID`, `PLANETSCALE_SERVICE_TOKEN` and `PSCALE_ORG` over the PlanetScale API. With no token
+  the database is kept, reported with the hand command, and the exit is 3. `--keep-database` leaves both.
   `update` re-uploads the user Worker from the bundle directory. It reads the live script's bindings and sends
   those non-secret bindings again, so it does not drop one and it does not change a plain text value. Secrets
   are not sent again: the upload sets `keep_bindings` to `secret_text`, which keeps every secret of that type

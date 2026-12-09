@@ -13,6 +13,7 @@ globalThis.fetch = async (url, init) => {
     if (m === 'GET') return st.entry ? { ok: true, status: 200, text: async () => JSON.stringify({ script: 'site-acme', kind: 'wp' }) } : res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] });
     if (m === 'DELETE') { st.entry = false; return okJ({}); }
   }
+  if (m === 'GET' && /\/dispatch\/namespaces\/NS\/scripts\/site-acme\/bindings$/.test(p)) return st.script ? okJ([{ type: 'r2_bucket', name: 'MEDIA' }]) : res(404, { success: false, errors: [{ code: 10007, message: 'not found' }] }); // a b-dosql site (#2053)
   if (/\/dispatch\/namespaces\/NS\/scripts\/site-acme$/.test(p)) {
     if (m === 'GET') return st.script ? okJ({ script: { id: 'site-acme' } }) : res(404, { success: false, errors: [{ code: 10007, message: 'not found' }] });
     if (m === 'DELETE') { st.script = false; return okJ({}); }
