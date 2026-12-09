@@ -55,13 +55,14 @@ import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: w
 import { DEDUPE_PREFIX } from './email-handoff.mjs';
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, SEND_TIMEOUT_MS, emailOp, tickMailFor, sendPending, mailRetryDrain, mailDeadForHealth, mailDeadCount, mailRetryStore, emailDueToCron, consumeEmailQueue } from './index/email.mjs';
 import { DEAD_PREFIX, RETRY_PREFIX } from './email-retry.mjs';
-import { routeClass, createTrace } from './file-trace.mjs';
+import { routeClass } from './file-trace.mjs';
 import { refuseSocketsDecorator, parseMessage } from './runtime-guards.mjs';
 import wasmModule from './vendor/php_8_3.wasm';
 import * as loader from './vendor/php_8_3.js';
 import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__dont__use } from '@php-wasm/universal';
-import { tablePrefix, readFailed, ocGroupOf, dbTableOf, diffCounts, ocKvKey, RunEnded, RUN_ENDED_REPLY, lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, buildZipIndex, lazyEntryData, lazyEntrySize, cleanAlt, disposeRpc, b64encode, b64decode, sqlChanges, sqlParams, sqlRow, quoteId } from './index/pure.mjs'; // #1995: the pure helpers
-import { createArena } from './inflate-arena.mjs';
+import { tablePrefix, readFailed, ocGroupOf, dbTableOf, diffCounts, ocKvKey, RunEnded, RUN_ENDED_REPLY, lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, cleanAlt, disposeRpc, b64encode, b64decode, sqlChanges, sqlParams, sqlRow, quoteId } from './index/pure.mjs'; // #1995: the pure helpers
+import { createLfs, tracing, evictLazy, lazyFile, mountLazyZip } from './index/lazy-fs.mjs'; // #2012: the lazy file system
+import { createPacks, remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, remoteSiteFile, remoteFile, loadBootPacks, dropBootPack } from './index/packs.mjs'; // #2012: the remote and site packs
 import { headroomStream } from './headroom.mjs';
 import { faultArmed, isFaultTarget, exhaustMemory, sqlFailNeedle, sqlFailMessage, undoFailSet, UNDO_FAIL_MESSAGE, endFailNow, END_FAIL_MESSAGE, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
@@ -113,7 +114,7 @@ import OPCACHE_REMOTE from './build/opcache-remote-index.js';
 // null on a default build. There is NO runtime off switch: the bytes are not in the bundle, so the
 // rollback is a deploy without SITE_REMOTE.
 import SITE_REMOTE from './build/site-remote-index.js';
-import { createSegFile, splitUnitIni, readAheadDefault, holdDefault, fetchCapDefault } from './remote-segments.mjs';
+import { splitUnitIni, readAheadDefault, holdDefault, fetchCapDefault } from './remote-segments.mjs';
 import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
 // The build id baked at build time (build.sh writes build/build-id.js), so the
 // object can report which code version it runs (issue #35 slice 5).
@@ -488,7 +489,7 @@ function ledgerSnapshot(at) {
 	} catch (e) {
 		memfs = { error: String((e && e.message) || e).slice(0, 80) };
 	}
-	return { at, iso: ISOLATE_ID, rt: runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(runtimeSerial, !!bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: spare.mib, lastOffer: lastSpareOffer, ...spare.counts }, memfs, inflatedMiB: LEDGER_MIB(inflatedBytes), ocMiB: LEDGER_MIB(objectCacheBytes), sql: sqlMeter.read(), ...(heapOk ? { heap: heapSnap() } : {}), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(inflateArena ? { arena: { mib: LEDGER_MIB(inflateArena.size), arenaEvict: inflateArena.counts.evicts - ledgerInfl0.ae, over: inflateArena.counts.over } } : {}) } };
+	return { at, iso: ISOLATE_ID, rt: runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(runtimeSerial, !!bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: spare.mib, lastOffer: lastSpareOffer, ...spare.counts }, memfs, inflatedMiB: LEDGER_MIB(lfs.inflatedBytes), ocMiB: LEDGER_MIB(objectCacheBytes), sql: sqlMeter.read(), ...(heapOk ? { heap: heapSnap() } : {}), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(lfs.inflateArena ? { arena: { mib: LEDGER_MIB(lfs.inflateArena.size), arenaEvict: lfs.inflateArena.counts.evicts - ledgerInfl0.ae, over: lfs.inflateArena.counts.over } } : {}) } };
 }
 // #394 /_headroom: the parts of the ledger that show memory arriving during the probe loop.
 function headroomLedger() {
@@ -729,420 +730,9 @@ function trimStats() {
 	if (stats.failures.length > 500) stats.failures.splice(0, stats.failures.length - 250);
 }
 
-// A MEMFS file whose contents are made on first read. Its size is known at
-// once, so stat() does not inflate it. A write replaces the lazy contents.
-// Lazy files whose contents are inflated now. evictLazy() drops them after a
-// request: OPcache holds the compiled code, and a file can be inflated again.
-// Measured 2026-11-04: with WooCommerce, keeping them hit "Worker exceeded
-// memory limit".
-// Within a request too: the inflated copies are capped at LAZY_CACHE_BYTES,
-// oldest dropped first. A WooCommerce checkout reads about 1,500 compiled files.
-// 2 MiB since #394 (was 8). At every failing post-new INSERT on pf394a the cache sat at its cap; at 2
-// post-new died 60 of 100 rounds against 82 of 100 at 8, with boot time and inflates per boot unchanged
-// (repeat pair, 2026-11-13/14, #394 issuecomment-6868335297). LAZY_CACHE_MB overrides (#218).
-let LAZY_CACHE_BYTES = 2 * 1024 * 1024;
-// #394 step 2 (LAZY_ARENA, ON by default since hb1202 #1607; LAZY_ARENA=off opts out): inflate into ONE reused arena per isolate instead of a
-// new buffer per file (inflate-arena.mjs). LAZY_ARENA_MB sizes it (default: LAZY_CACHE_BYTES).
-let inflateArena = null;
-function arenaOn() { return !(ENV && ENV.LAZY_ARENA === 'off'); }
-function getArena() {
-	if (!inflateArena) {
-		const mb = Number(ENV && ENV.LAZY_ARENA_MB);
-		inflateArena = createArena(Number.isFinite(mb) && mb >= 1 && mb <= 64 ? Math.round(mb) * 1048576 : LAZY_CACHE_BYTES);
-	}
-	return inflateArena;
-}
-const inflated = new Map(); // drop function -> bytes
-// FILE_TRACE=on (#394 M0): record which bundle files each request reads (file-trace.mjs, GET /_trace).
-// Off by default; it changes no behavior, only notes the path of each read.
-const fileTrace = createTrace();
-const tracing = () => Boolean(ENV && ENV.FILE_TRACE === 'on');
-let inflatedBytes = 0;
-// #394 L1: the boot pack's file nodes, mounted for one request when a runtime boots.
-let bootPackPaths = null;
-// #563: the remote OPcache packs of the runtime booted last (null: none), and what its boot did with
-// them, for x-perf (remote): 'packs <n> files', 'off', 'fallback:no-assets-binding', or 'none'.
-let remotePacks = null;
-// #569: the site packs of the runtime booted last, the request budget both share (the soft cap for
-// OPcache opens, the hard cap for site opens), and the site state for x-perf (siteRemote).
-let sitePacks = null;
-let siteHooks = null; // #569: the hybrid hooks (createSiteHooks): .php at read, others at open
-let fetchBudget = null;
-let siteState = 'none';
-let remoteState = 'none';
+const lfs = createLfs(() => ENV); // #2012: the lazy file system state of index/lazy-fs.mjs, passed in
+const packs = createPacks(); // #2012: the remote and site packs state of index/packs.mjs, passed in
 const remoteOn = () => Boolean(OPCACHE_REMOTE && ENV && ENV.OPCACHE_REMOTE !== 'off');
-// The loader's open() asks this first (prepare.sh, #563). null: open now. A promise: PHP waits for the
-// pack; if it rejects, the open fails with EIO and OPcache compiles the script from source.
-function remoteOpenHook(path) {
-	if (path.length > OPCACHE_DIR.length + 1 && path.startsWith(OPCACHE_DIR + '/')) {
-		if (!remotePacks) return null;
-		const rel = path.slice(OPCACHE_DIR.length + 1);
-		const sf = segFiles.get(rel);
-		if (!sf) return remotePacks.open(rel);
-		// #582 E2, a split file: once its head was read and its hot entry is copied out, a later open (a body load) needs
-		// no pack. That is what stops the refetch of the boot pack on every body load.
-		if (sf.ready()) return null;
-		const p = remotePacks.open(rel);
-		if (p === null) {
-			sf.grab();
-			return null;
-		}
-		return p.then(() => sf.grab());
-	}
-	// #569: a site file (site.zip names have no leading slash). The hybrid: only a NON-.php is fetched at
-	// open (a .php at its first read, remoteReadHook). A directory or a file the index does not hold
-	// (one PHP wrote) is no fetch.
-	return siteHooks ? siteHooks.open(path) : null;
-}
-// #569: the loader's reads ask this first (prepare.sh PY6). A remote .php whose pack is not held yet
-// returns a promise: PHP waits, then reads; a rejection fails the read with EIO before any byte.
-// #569: the remote pack counters, read BEFORE a request awaits its boot, so x-perf counts the fetches
-// the boot itself made (the site self-check). The post-boot start snapshot missed them (pf570m: rsN 13
-// against rsPacks 14 on a booting request).
-function remoteCounters() {
-	return { rfN: stats.rfN, rfBytes: stats.rfBytes, rfMs: stats.rfMs, rfFail: stats.rfFail, rfCapped: stats.rfCapped, rsN: stats.rsN, rsBytes: stats.rsBytes, rsMs: stats.rsMs, rsFail: stats.rsFail, rsCapped: stats.rsCapped, rsRetry: stats.rsRetry };
-}
-function remoteReadHook(stream, kind, position, length) {
-	const sf = stream && stream.node && stream.node.pfSeg;
-	if (sf) {
-		// #582 E2: a read of a cold range of a split file waits for its cold pack (one fetch, checked like every pack). A
-		// failed or refused fetch rejects, the read fails with EIO, the body load fails and throws, and the next call tries again.
-		if (!sf.needsCold(position, length)) return null;
-		const name = stream.node.pfSegName;
-		const p = remotePacks && remotePacks.openCold(name);
-		return p ? p.then(() => sf.fillCold()) : (sf.fillCold(), null);
-	}
-	return siteHooks ? siteHooks.read(stream, kind) : null;
-}
-async function fetchRemotePack(name) {
-	if (ENV && ENV.REMOTE_TRACE === 'on') console.log(JSON.stringify({ m: 'rfetch', pack: name })); // a measurement: which pack, in what order (names only)
-	const r = await ENV.ASSETS.fetch(new Request('https://assets.local/_pf/' + (OPCACHE_REMOTE || SITE_REMOTE).id + '/' + name));
-	if (!r.ok) throw new Error(name + ' answered ' + r.status);
-	return new Uint8Array(await r.arrayBuffer());
-}
-// A node per remote file: its size is known at once (stat needs no bytes), its contents come from
-// the held pack. A read with the pack not held fails with EIO (the open fetches it first).
-// #569: a remote SITE file. The same, but PINNED while open (attachLazyContents tag.pin): no evict
-// drops an open file's bytes, so after a successful open() every read succeeds.
-function remoteSiteFile(FS, path, name, size) {
-	FS.writeFile(path, new Uint8Array(0));
-	attachLazyContents(FS.lookupPath(path).node, size, (out) => {
-		const b = sitePacks && sitePacks.data(name, out);
-		if (!b) throw new FS.ErrnoError(29);
-		return b;
-	}, { src: 'site', path, pin: siteHooks.pinMode(name) });
-}
-// #582 E2: the split lazy-body files of the runtime booted last, by name (remote-segments.mjs).
-const segFiles = new Map();
-function remoteSegFile(FS, path, name, size, seg) {
-	FS.writeFile(path, new Uint8Array(0));
-	const node = FS.lookupPath(path).node;
-	const sf = createSegFile({ name, size, seg, packs: remotePacks, noteInflated, ErrnoError: FS.ErrnoError });
-	segFiles.set(name, sf);
-	node.pfSeg = sf;
-	node.pfSegName = name;
-	// stat() needs no bytes. A whole-file read of a split file has no honest answer (a cold range may not be here), so
-	// `contents` fails the access with EIO rather than hand out zeros; the engine reads through stream_ops.read.
-	Object.defineProperty(node, 'usedBytes', { configurable: true, get: () => size, set: () => {} });
-	Object.defineProperty(node, 'contents', { configurable: true, get() { throw new FS.ErrnoError(29); }, set() { throw new FS.ErrnoError(13); } });
-	const base = node.stream_ops;
-	node.stream_ops = Object.assign(Object.create(base), {
-		read: (stream, buffer, offset, length, position) => sf.read(buffer, offset, length, position),
-		// A packed .bin is never rewritten in place: a write fails with EACCES and OPcache goes on without the file cache entry.
-		write() { throw new FS.ErrnoError(13); },
-	});
-}
-function remoteFile(FS, path, name, size) {
-	const seg = remotePacks && remotePacks.seg(name);
-	if (seg) return remoteSegFile(FS, path, name, size, seg);
-	FS.writeFile(path, new Uint8Array(0));
-	attachLazyContents(FS.lookupPath(path).node, size, (out) => {
-		const b = remotePacks && remotePacks.data(name, out);
-		if (!b) throw new FS.ErrnoError(29);
-		return b;
-	}, { src: 'opcache', path });
-}
-// What the last boot did with the boot pack, for x-perf (l1): 'assets', 'fallback:<why>', or 'none'.
-let l1State = 'none';
-async function loadBootPacks() {
-	const t = Date.now();
-	const base = 'https://assets.local/_pf/' + OPCACHE_BOOT.id + '/';
-	// OPCACHE_BOOT_SOURCE=none forces the no-pack path (a test of it; see tests/l1-e2e.sh).
-	if (ENV && ENV.ASSETS && ENV.OPCACHE_BOOT_SOURCE !== 'none') {
-		try {
-			const packs = await Promise.all(
-				OPCACHE_BOOT.chunks.map(async (c) => {
-					const r = await ENV.ASSETS.fetch(new Request(base + c));
-					if (!r.ok) throw new Error(c + ' answered ' + r.status);
-					return new Uint8Array(await r.arrayBuffer());
-				}),
-			);
-			// #801: a pack that is not the length the split wrote (truncated, or another build's) is refused, loudly,
-			// rather than reported as 'assets' while OPcache compiles the boot from source. An older index has no
-			// chunkBytes and is not checked.
-			const want = Array.isArray(OPCACHE_BOOT.chunkBytes) ? OPCACHE_BOOT.chunkBytes : null;
-			if (want) packs.forEach((p, i) => { if (p.length !== want[i]) throw new Error(OPCACHE_BOOT.chunks[i] + ' is ' + p.length + ' bytes, the index says ' + want[i]); });
-			const kib = Math.round(packs.reduce((n, p) => n + p.length, 0) / 1024);
-			console.log(JSON.stringify({ m: 'l1', source: 'assets', chunks: packs.length, kib, ms: Date.now() - t }));
-			l1State = `assets ${kib}KiB ${Date.now() - t}ms`;
-			return packs;
-		} catch (e) {
-			l1State = 'fallback:compile:assets-failed';
-			console.error(JSON.stringify({ m: 'l1', fallback: 'compile', why: 'assets failed: ' + String((e && e.message) || e).slice(0, 160) }));
-			return [];
-		}
-	}
-	// No boot pack: this boot compiles the boot-only scripts from source (OPcache's normal path).
-	// There is NO in-memory fallback on purpose: #411 measured that a data module costs isolate memory
-	// even when it is never imported (p411-lazy, 144 MiB, 3 of 3), so a fallback module would cost
-	// exactly the memory L1 saves. Said loudly, every time.
-	l1State = ENV && ENV.ASSETS ? 'fallback:compile:forced' : 'fallback:compile:no-assets-binding';
-	console.error(JSON.stringify({ m: 'l1', fallback: 'compile', why: ENV && ENV.ASSETS ? 'OPCACHE_BOOT_SOURCE=none' : 'no ASSETS binding' }));
-	return [];
-}
-function dropBootPack(FS) {
-	if (!bootPackPaths) return;
-	// #1556: under a lazy-body engine a script that booted from these files still holds bodies it has not run, each read
-	// from its .bin on first use, so the files stay for the life of the runtime (the pack bytes stay with them). Dropped,
-	// the next admin request died with "Cannot load the body of ...". The boot pack is still fetched per boot, not bundled.
-	if (OPCACHE_BOOT && OPCACHE_BOOT.lazy) {
-		bootPackPaths = null;
-		return;
-	}
-	for (const p of bootPackPaths) {
-		try {
-			FS.unlink(p);
-		} catch {
-			// already gone
-		}
-	}
-	bootPackPaths = null;
-}
-function evictLazy() {
-	for (const drop of inflated.keys()) drop();
-	for (const sf of segFiles.values()) sf.evict(); // #582 E2: the compressed hot entries stay
-	if (inflateArena) inflateArena.evictAll(); // #394: the arena's entries too; the arena itself stays
-	inflated.clear();
-	inflatedBytes = 0;
-}
-function noteInflated(drop, bytes) {
-	stats.inflates++;
-	stats.inflateBytes += bytes;
-	inflated.set(drop, bytes);
-	inflatedBytes += bytes;
-	for (const [old, n] of inflated) {
-		if (inflatedBytes <= LAZY_CACHE_BYTES || old === drop) break;
-		old();
-		inflated.delete(old);
-		inflatedBytes -= n;
-	}
-}
-
-// Set the lazy contents getter on an already-created MEMFS file node: inflate on
-// first read, cap+evict the inflated copies (noteInflated). Shared by lazyFile
-// (eager node) and the lazy-node mount (node created on lookup).
-function attachLazyContents(node, size, dataFn, tag) {
-	let contents = null;
-	let written = false;
-	let used = size;
-	let inflations = 0; // #394: a second inflate of this file is a RE-inflate (its copy was evicted)
-	// #569: tag.pin (a REMOTE site file). Its bytes come from a pack that may be evicted, so from the
-	// point its pack was fetched until its close, the inflated copy is PINNED: no evict drops it, and it
-	// never lives in the arena (a later alloc could reuse that memory). Two modes (the hybrid):
-	// - 'open' (non-.php): fetched at open(), pinned and inflated by the open;
-	// - 'read' (.php): fetched at the FIRST READ (prepare.sh PY6), pinned there by pagefeatherPin.
-	// After the pin, every read succeeds; the only failure point is the fetch: never a half file.
-	const pin = tag && tag.pin ? (tag.pin === 'read' ? 'read' : 'open') : null;
-	let pins = 0;
-	const drop = () => {
-		if (!written && pins === 0) contents = null;
-	};
-	Object.defineProperty(node, 'contents', {
-		configurable: true,
-		get() {
-			if (tag && tracing()) fileTrace.read(tag.src, tag.path, size);
-			if (contents === null) {
-				if (inflations++ > 0) stats.reinflates++;
-				// #394 step 2: with LAZY_ARENA=on, a deflated file inflates into the arena (a stored one is a view
-				// of the bundle and needs no buffer; a file larger than the arena gets its own, as before).
-				let inArena = false;
-				const out = arenaOn() && !pin ? (n) => { const v = getArena().alloc(n, drop); inArena = !!v; return v; } : null;
-				contents = dataFn(out);
-				if (inArena) {
-					stats.inflates++;
-					stats.inflateBytes += contents.length;
-				} else {
-					noteInflated(drop, contents.length);
-				}
-			}
-			return contents;
-		},
-		set(v) {
-			contents = v;
-			written = true; // PHP wrote this file. Keep it.
-		},
-	});
-	// #1022: what this node holds now (the inflated, pinned or written copy, or null), for memfs-held.mjs.
-	// It never inflates: the perf line's fsKiB must not change what it measures.
-	Object.defineProperty(node, 'pfHeld', { configurable: true, value: () => contents });
-	Object.defineProperty(node, 'usedBytes', {
-		configurable: true,
-		get() {
-			return used;
-		},
-		set(v) {
-			used = v;
-		},
-	});
-	// #530: MEMFS.write overwrites in place (contents.set) when a write fits inside usedBytes, and
-	// never assigns node.contents, so the setter above never saw it: the file stayed unwritten and
-	// drop() threw the edit away at the next evict (or, with LAZY_ARENA, the next ring overlap).
-	// Every PHP write goes through stream.stream_ops.write, which FS.open copies from node.stream_ops,
-	// so this node gets its own ops: before ANY write, take a private copy of the contents (never a
-	// view into the bundle, the inflate cache or the arena) and mark the file written. msync calls
-	// MEMFS.stream_ops.write directly, so it is wrapped too.
-	const base = node.stream_ops;
-	// #569 (Gate 2, step 3): FILE_TRACE=on also records each OPEN of a bundle file, as "<src>-open:" keys
-	// beside the reads (the contents getter). The open() hook fetches on an open, and PHP opens files it
-	// never reads (OPcache resolves a source it serves from its cache), so a trace of reads alone
-	// measured the wrong event. Off with FILE_TRACE; consumers that match "site:" or "opcache:" never
-	// see these keys.
-	if (tag && base && tracing()) {
-		const tbase = node.stream_ops;
-		node.stream_ops = Object.assign(Object.create(tbase), {
-			open(stream) {
-				fileTrace.read(tag.src + '-open', tag.path, size);
-				if (typeof tbase.open === 'function') tbase.open(stream);
-			},
-		});
-	}
-	const base2 = node.stream_ops;
-	if (pin && base2) {
-		// #569: FS.open copies node.stream_ops into the stream and calls its open, FS.close its close.
-		const pinStream = (stream) => {
-			pins++;
-			stream.pfPinned = true;
-			try {
-				void node.contents; // inflate now, from the pack the fetch made sure is held
-			} catch (e) {
-				pins--;
-				stream.pfPinned = false;
-				throw e;
-			}
-		};
-		const pinned = Object.create(base2);
-		if (pin === 'open') {
-			pinned.open = function (stream) {
-				pinStream(stream);
-				if (typeof base2.open === 'function') base2.open(stream);
-			};
-		} else {
-			// The read hook (remote-packs.mjs createSiteHooks) pins at the first read.
-			node.pagefeatherName = tag.path.slice(1);
-			node.pagefeatherPin = pinStream;
-		}
-		pinned.close = function (stream) {
-			if (stream.pfPinned) {
-				stream.pfPinned = false;
-				if (pins > 0) pins--;
-			}
-			if (typeof base2.close === 'function') base2.close(stream);
-		};
-		node.stream_ops = pinned;
-	}
-	const wbase = node.stream_ops;
-	if (wbase && typeof wbase.write === 'function') {
-		const own = () => {
-			if (written) return;
-			const c = node.contents; // inflates if it was dropped
-			contents = c ? c.slice() : null;
-			written = true;
-			stats.lazyWrites++;
-			if (tag && tag.src === 'opcache') stats.opRewrites++; // #1253: a packed .bin rewritten = a packed script recompiled
-		};
-		node.stream_ops = Object.assign(Object.create(wbase), {
-			write(stream, buffer, offset, length, position, canOwn) {
-				own();
-				return wbase.write(stream, buffer, offset, length, position, canOwn);
-			},
-			...(typeof wbase.msync === 'function' ? { msync(stream, buffer, offset, length, flags) { own(); return wbase.msync(stream, buffer, offset, length, flags); } } : {}),
-		});
-	}
-}
-
-function lazyFile(FS, path, entry, src) {
-	FS.writeFile(path, new Uint8Array(0));
-	attachLazyContents(FS.lookupPath(path).node, entry.size, (out) => entry.data(out), src ? { src, path } : null);
-}
-
-const lazyOpsCache = new WeakMap();
-const isLazyOps = new WeakSet();
-function lazyOpsFor(base, FS, store) {
-	let ops = lazyOpsCache.get(base);
-	if (ops) return ops;
-	// Materialise one child node from the index on first lookup. INVARIANT: the
-	// name is deleted from the index BEFORE base.mknod, so a name is in the index
-	// XOR a real MEMFS child, never both; that is what keeps a later lazy lookup
-	// from shadowing a file PHP has since written (its setter marks it written).
-	const child = (parent, name) => {
-		const idx = parent.lazyIndex;
-		if (!idx) return null;
-		const sub = idx.dirs.get(name);
-		if (sub) {
-			idx.dirs.delete(name);
-			const node = base.mknod(parent, name, 0o40755, 0);
-			makeLazyDir(FS, node, sub, store);
-			lazyStats.nodes++;
-			return node;
-		}
-		const p = idx.files.get(name);
-		if (p === undefined) return null;
-		idx.files.delete(name);
-		const node = base.mknod(parent, name, 0o100644, 0);
-		attachLazyContents(node, lazyEntrySize(store.dv, p), (out) => lazyEntryData(store.zip, store.dv, p, out));
-		lazyStats.nodes++;
-		return node;
-	};
-	const all = (node) => {
-		const idx = node.lazyIndex;
-		if (!idx) return;
-		for (const name of [...idx.dirs.keys(), ...idx.files.keys()]) child(node, name);
-	};
-	ops = {
-		...base,
-		lookup(parent, name) {
-			return child(parent, name) || base.lookup(parent, name);
-		},
-		readdir(node) {
-			all(node);
-			return base.readdir(node);
-		},
-		rmdir(parent, name) {
-			all(FS.lookupNode(parent, name));
-			return base.rmdir(parent, name);
-		},
-		rename(oldNode, newDir, newName) {
-			try {
-				all(FS.lookupNode(newDir, newName));
-			} catch {}
-			return base.rename(oldNode, newDir, newName);
-		},
-	};
-	lazyOpsCache.set(base, ops);
-	isLazyOps.add(ops);
-	return ops;
-}
-const lazyStats = { nodes: 0 };
-function makeLazyDir(FS, node, index, store) {
-	node.lazyIndex = index;
-	if (!isLazyOps.has(node.node_ops)) node.node_ops = lazyOpsFor(node.node_ops, FS, store);
-}
-// Mount a whole zip's tree lazily under a MEMFS directory (default root). The
-// zip's own top-level directory (e.g. "wordpress") materialises on first lookup.
-function mountLazyZip(FS, mountPath, zip) {
-	const store = buildZipIndex(zip);
-	makeLazyDir(FS, FS.lookupPath(mountPath).node, store.root, store);
-}
 
 // Caption an uploaded image for alt text (php/ai-alt-text.php). PHP sends the
 // public URL and the R2 key of a rendition that has no alt text; the Worker asks
@@ -1607,7 +1197,7 @@ async function boot(origin) {
 	// arrives during the waits below sees this origin (no second runtime for a stale one), and a drop during them
 	// is seen by the check after them.
 	const tB0 = Date.now(); // #1022 E2: the boot's start, for bootPh (boot-phases.mjs)
-	const rc0 = remoteCounters(); // #1022 E2: the remote pack counters at the start, for bootPh.packs
+	const rc0 = remoteCounters(stats); // #1022 E2: the remote pack counters at the start, for bootPh.packs
 	const gen = bootGen; // #566: a drop during this boot makes it superseded (before instantiation) or an orphan (after)
 	bootOrigin = origin;
 	// #724 review, finding 3: the waits below exist only for reuse and the gate; with both off, boot() runs as main
@@ -1671,9 +1261,9 @@ async function boot(origin) {
 		// is that outbound traffic goes through the WordPress HTTP API and its host allowlist.
 		websocket: { decorator: refuseSocketsDecorator((info) => console.log(JSON.stringify({ m: 'socket', refused: info }))) },
 		// #563: only on an OPCACHE_REMOTE build. Without it the loader does not wrap open() at all.
-		...(remoteOn() || SITE_REMOTE ? { pagefeatherOpen: remoteOpenHook } : {}),
+		...(remoteOn() || SITE_REMOTE ? { pagefeatherOpen: (path) => remoteOpenHook(path, packs, OPCACHE_DIR) } : {}),
 		// #569: only on a SITE_REMOTE build. Without it no read path is wrapped at all.
-		...(SITE_REMOTE || remoteOn() ? { pagefeatherRead: remoteReadHook } : {}),
+		...(SITE_REMOTE || remoteOn() ? { pagefeatherRead: (stream, kind, position, length) => remoteReadHook(stream, kind, position, length, packs) } : {}),
 		// #598 / #603: prepare.sh makes the engine import its memory; the loader takes this one when set.
 		...(reuse ? { pagefeatherMemory: reuse } : {}),
 		// #603: the loader installs its reuse guards (the in-flight count, the retired refusals) only for a reuse
@@ -1761,20 +1351,20 @@ async function boot(origin) {
 	let fileBytes = 0;
 	if (ENV.LAZY_CACHE_MB) {
 		const mb = Number(ENV.LAZY_CACHE_MB);
-		if (Number.isFinite(mb)) LAZY_CACHE_BYTES = Math.max(1, mb) * 1024 * 1024; // a non-numeric value keeps the default, not NaN.
+		if (Number.isFinite(mb)) lfs.LAZY_CACHE_BYTES = Math.max(1, mb) * 1024 * 1024; // a non-numeric value keeps the default, not NaN.
 	}
 	// #569: the request budget, shared by the OPcache and the site packs.
 	const intEnv = (v, lo, hi, dflt) => { const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi ? n : dflt; };
 	const softCap = intEnv(ENV.REMOTE_FETCH_CAP, 0, 1000, fetchCapDefault(OPCACHE_REMOTE, REMOTE_FETCH_CAP));
 	const hardCap = Math.max(softCap, intEnv(ENV.SITE_FETCH_CAP, 0, 1000, SITE_FETCH_CAP));
-	fetchBudget = createFetchBudget({ soft: softCap, hard: hardCap });
-	sitePacks = null;
-	siteState = SITE_REMOTE ? 'none' : 'none:not-built';
+	packs.fetchBudget = createFetchBudget({ soft: softCap, hard: hardCap });
+	packs.sitePacks = null;
+	packs.siteState = SITE_REMOTE ? 'none' : 'none:not-built';
 	if (SITE_REMOTE) {
 		// site.zip is EMPTY on this build: every site file is a remote node. Without the binding the
 		// site cannot be served at all, so the boot fails, loudly (never a site with no files).
 		if (!ENV.ASSETS) {
-			siteState = 'fail:no-assets-binding';
+			packs.siteState = 'fail:no-assets-binding';
 			console.error(JSON.stringify({ m: 'site-remote', fail: 'no ASSETS binding: a SITE_REMOTE build cannot serve its files' }));
 			throw siteRefusal('no-assets', 'a SITE_REMOTE build without an ASSETS binding cannot serve its files');
 		}
@@ -1782,30 +1372,30 @@ async function boot(origin) {
 		// script compiles, so every source is read: woo.py's checkout passed the hard cap of 96). Refused,
 		// loudly, never a thrash.
 		if (!OPCACHE_REMOTE || ENV.OPCACHE_REMOTE === 'off') {
-			siteState = 'fail:opcache-off';
+			packs.siteState = 'fail:opcache-off';
 			console.error(JSON.stringify({ m: 'site-remote', fail: 'OPCACHE_REMOTE is off: a SITE_REMOTE build needs the remote OPcache' }));
 			throw siteRefusal('opcache-off', 'a SITE_REMOTE build with OPcache off cannot fit the fetch budget');
 		}
 		const siteHold = intEnv(ENV.SITE_HOLD_KIB, 0, 65536, SITE_HOLD_BYTES / 1024) * 1024;
-		siteHooks = null;
-		sitePacks = createRemotePacks({
-			index: SITE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, prefix: 'rs', budget: fetchBudget, limit: 'hard',
+		packs.siteHooks = null;
+		packs.sitePacks = createRemotePacks({
+			index: SITE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ENV, OPCACHE_REMOTE, SITE_REMOTE), parse: zipEntries, stats, prefix: 'rs', budget: packs.fetchBudget, limit: 'hard',
 			holdBytes: siteHold, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), retries: 1, retryDelayMs: intEnv(ENV.SITE_RETRY_MS, 0, 5000, 50), fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), log: (o) => console.error(JSON.stringify(o)),
 		});
-		siteHooks = createSiteHooks(sitePacks);
+		packs.siteHooks = createSiteHooks(packs.sitePacks);
 		for (const d of SITE_REMOTE.dirs) mkdirp('/' + d);
 		for (const [name, [, size]] of Object.entries(SITE_REMOTE.files)) {
 			const full = '/' + name;
-			remoteSiteFile(FS, full, name, size);
+			remoteSiteFile(FS, full, name, size, packs, lfs, stats);
 			count++;
 			fileBytes += size;
 		}
-		siteState = `packs ${SITE_REMOTE.packs.length} hotKiB ${SITE_REMOTE.hot ? Math.round(SITE_REMOTE.hot.bytes / 1024) : 0} files ${count} cap ${hardCap} holdKiB ${Math.round(siteHold / 1024)}`;
+		packs.siteState = `packs ${SITE_REMOTE.packs.length} hotKiB ${SITE_REMOTE.hot ? Math.round(SITE_REMOTE.hot.bytes / 1024) : 0} files ${count} cap ${hardCap} holdKiB ${Math.round(siteHold / 1024)}`;
 	} else if (ENV.LAZY_NODES === 'on') {
 		// Lazy MEMFS nodes (#218): mount the site tree by index; nodes are created
 		// only when PHP first looks a path up, not ~6800 at boot. b-dosql default
 		// off (the eager path below is unchanged) until this is proven for A.
-		mountLazyZip(FS, '/', new Uint8Array(siteZip));
+		mountLazyZip(FS, '/', new Uint8Array(siteZip), lfs, stats);
 	} else {
 		for (const e of zipEntries(new Uint8Array(siteZip))) {
 			const full = '/' + e.name;
@@ -1814,7 +1404,7 @@ async function boot(origin) {
 				continue;
 			}
 			mkdirp(full.slice(0, full.lastIndexOf('/')));
-			lazyFile(FS, full, e, 'site');
+			lazyFile(FS, full, e, 'site', lfs, stats);
 			count++;
 			fileBytes += e.size;
 		}
@@ -1822,17 +1412,17 @@ async function boot(origin) {
 	const tSite = Date.now() - t0 - tWasm;
 	let opcacheFiles = 0;
 	// #394 L1: the BOOT files of a split build, for this boot request only (dropped after it).
-	bootPackPaths = null;
-	l1State = OPCACHE_BOOT ? (ENV.OPCACHE_SPLIT === 'off' ? 'none:split-off' : 'none') : 'none:unsplit';
+	packs.bootPackPaths = null;
+	packs.l1State = OPCACHE_BOOT ? (ENV.OPCACHE_SPLIT === 'off' ? 'none:split-off' : 'none') : 'none:unsplit';
 	if (OPCACHE_BOOT && ENV.OPCACHE_SPLIT !== 'off') {
-		bootPackPaths = [];
-		for (const pack of await loadBootPacks()) {
+		packs.bootPackPaths = [];
+		for (const pack of await loadBootPacks(ENV, OPCACHE_BOOT, packs)) {
 			for (const e of zipEntries(pack)) {
 				if (e.name.endsWith('/')) continue;
 				const full = OPCACHE_DIR + '/' + e.name;
 				mkdirp(full.slice(0, full.lastIndexOf('/')));
-				lazyFile(FS, full, e, 'opcache');
-				bootPackPaths.push(full);
+				lazyFile(FS, full, e, 'opcache', lfs, stats);
+				packs.bootPackPaths.push(full);
 			}
 		}
 	}
@@ -1841,31 +1431,31 @@ async function boot(origin) {
 		const full = OPCACHE_DIR + '/' + e.name;
 		mkdirp(full.slice(0, full.lastIndexOf('/')));
 		if (e.method === 0) FS.writeFile(full, e.data(), { canOwn: true });
-		else lazyFile(FS, full, e, 'opcache');
+		else lazyFile(FS, full, e, 'opcache', lfs, stats);
 		opcacheFiles++;
 	}
 	// #563: every OPcache file of an OPCACHE_REMOTE build, as remote nodes (opcache.zip is empty then).
-	remotePacks = null;
-	remoteState = OPCACHE_REMOTE ? 'none' : 'none:not-built';
-	if (OPCACHE_REMOTE && ENV.OPCACHE_REMOTE === 'off') remoteState = 'off';
+	packs.remotePacks = null;
+	packs.remoteState = OPCACHE_REMOTE ? 'none' : 'none:not-built';
+	if (OPCACHE_REMOTE && ENV.OPCACHE_REMOTE === 'off') packs.remoteState = 'off';
 	else if (OPCACHE_REMOTE && !ENV.ASSETS) {
 		// No pack can be fetched: the warm scripts compile from source (OPcache's normal path). Said loudly.
-		remoteState = 'fallback:no-assets-binding';
+		packs.remoteState = 'fallback:no-assets-binding';
 		console.error(JSON.stringify({ m: 'remote', fallback: 'compile', why: 'no ASSETS binding' }));
 	} else if (OPCACHE_REMOTE) {
 		const cap = softCap;
 		const holdBytes = intEnv(ENV.REMOTE_HOLD_KIB, 0, 65536, holdDefault(OPCACHE_REMOTE, REMOTE_HOLD_BYTES) / 1024) * 1024;
 		// #569: the shared budget; OPcache opens stop at the soft cap (a compile), site opens go on.
-		segFiles.clear(); // #582 E2: this runtime's split files
-		remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: fetchRemotePack, parse: zipEntries, stats, budget: fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
+		packs.segFiles.clear(); // #582 E2: this runtime's split files
+		packs.remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ENV, OPCACHE_REMOTE, SITE_REMOTE), parse: zipEntries, stats, budget: packs.fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
 		let n = 0;
 		for (const [name, [, size]] of Object.entries(OPCACHE_REMOTE.files)) {
 			const full = OPCACHE_DIR + '/' + name;
 			mkdirp(full.slice(0, full.lastIndexOf('/')));
-			remoteFile(FS, full, name, size);
+			remoteFile(FS, full, name, size, packs, lfs, stats);
 			n++;
 		}
-		remoteState = `packs ${OPCACHE_REMOTE.packs.length} files ${n} cap ${cap} holdKiB ${Math.round(holdBytes / 1024)}`;
+		packs.remoteState = `packs ${OPCACHE_REMOTE.packs.length} files ${n} cap ${cap} holdKiB ${Math.round(holdBytes / 1024)}`;
 	}
 	const tFiles = Date.now() - t0 - tWasm;
 	memAt.afterFiles = mem();
@@ -2037,9 +1627,9 @@ async function boot(origin) {
 			if (!SITE_REMOTE.selfcheck) throw new Error('site self-check failed: the site index has no selfcheck entry (an old site-remote.py?)');
 			const r = await php.run({ code: selfCheckCode(SITE_REMOTE.selfcheck) });
 			checkSelfCheck(r.text, SITE_REMOTE.selfcheck);
-			siteState += ' selfcheck ok';
+			packs.siteState += ' selfcheck ok';
 		} catch (e) {
-			siteState = 'fail:selfcheck';
+			packs.siteState = 'fail:selfcheck';
 			console.error(JSON.stringify({ m: 'site-remote', fail: String((e && e.message) || e).slice(0, 300) }));
 			throw siteRefusal('selfcheck', 'the boot self-check failed: SITE_REMOTE reads are not working');
 		}
@@ -2077,7 +1667,7 @@ async function boot(origin) {
 		// it now, so it is only queued, and the end of the next PHP run releases it.
 		retirer.retire(php, true);
 	}
-	return { php, handler, bootMs: { wasm: tWasm, site: tSite, files: tFiles, fileCount: count, fileBytes, opcacheFiles, memAt, marks: { b0: tB0, waitDone: tWaitDone, t0, wasm: tWasm, site: tSite, files: tFiles, end: Date.now(), reused: !!reuse, salted: tSalted, check0: tCheck0, check1: tCheck1, rc0, rc1: remoteCounters() } } };
+	return { php, handler, bootMs: { wasm: tWasm, site: tSite, files: tFiles, fileCount: count, fileBytes, opcacheFiles, memAt, marks: { b0: tB0, waitDone: tWaitDone, t0, wasm: tWasm, site: tSite, files: tFiles, end: Date.now(), reused: !!reuse, salted: tSalted, check0: tCheck0, check1: tCheck1, rc0, rc1: remoteCounters(stats) } } };
 }
 
 let reserveTableReady = false;
@@ -3168,7 +2758,7 @@ export class PhpRuntime extends DurableObject {
 				if (typeof this.ctx.storage.sync === 'function') await this.ctx.storage.sync();
 				// #394: the ledger at the start of a cron leg, when MEM_LEDGER=on (a cron leg has no operator header).
 				heapOk = false; ledgerActive = this.env.MEM_LEDGER === 'on'; ledgerId = null; ledgerFailLogged = false; sqlMeter.reset();
-				ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: inflateArena ? inflateArena.counts.evicts : 0 };
+				ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: lfs.inflateArena ? lfs.inflateArena.counts.evicts : 0 };
 				if (ledgerActive) ledgerLog('cron-start');
 				const runStorage = this.ctx.storage;
 				mailState.cronRunSink = async (patch) => {
@@ -3988,11 +3578,11 @@ async function runCron(getBooted, cleanDue = false, mail = null, { held = false,
 		} finally {
 			mailState.tickMail = null;
 			cronMoreGate = null;
-			evictLazy();
-			if (remotePacks) remotePacks.endRequest(); // #563: held packs live for one request
-			if (sitePacks) sitePacks.endRequest(); // #569: the site packs too (not the hot pack)
-			if (fetchBudget) fetchBudget.reset(); // #569: the request's subrequest budget
-			dropBootPack(php[__private__dont__use].FS); // #394 L1: a cron run that booted drops the boot files too
+			evictLazy(lfs, packs);
+			if (packs.remotePacks) packs.remotePacks.endRequest(); // #563: held packs live for one request
+			if (packs.sitePacks) packs.sitePacks.endRequest(); // #569: the site packs too (not the hot pack)
+			if (packs.fetchBudget) packs.fetchBudget.reset(); // #569: the request's subrequest budget
+			dropBootPack(php[__private__dont__use].FS, packs, OPCACHE_BOOT); // #394 L1: a cron run that booted drops the boot files too
 		}
 		let out = {};
 		try { out = JSON.parse(String(r.text).slice(String(r.text).lastIndexOf('{'))); } catch (e) { out = { parse: String(r.text).slice(-200) }; }
@@ -4805,13 +4395,13 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		}
 		if (url.pathname === '/_trace') {
 			// The file reads recorded since the last call (FILE_TRACE=on, #394 M0), then cleared.
-			return Response.json({ on: tracing(), ...fileTrace.drain() });
+			return Response.json({ on: tracing(ENV), ...lfs.fileTrace.drain() });
 		}
 		if (url.pathname === '/_mem') {
 			if (!bootPromise) return Response.json({ booted: false });
 			const { php, bootMs } = await bootPromise;
 			const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
-			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: remotePacks ? remotePacks.tuning() : null, split: [...segFiles.keys()].length });
+			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: packs.remotePacks ? packs.remotePacks.tuning() : null, split: [...packs.segFiles.keys()].length });
 		}
 		if (url.pathname === '/_heap') {
 			// hb1202 (#1591): the heap instrument at rest. The spike token is already checked (every /_ path). ?boot=1 boots a
@@ -4910,12 +4500,12 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			ledgerId = ledgerActive ? (await memIdOf(req, env)).id || null : null;
 			ledgerFailLogged = false;
 			sqlMeter.reset();
-			ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: inflateArena ? inflateArena.counts.evicts : 0 };
+			ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: lfs.inflateArena ? lfs.inflateArena.counts.evicts : 0 };
 			if (ledgerActive) ledgerLog('start');
 			const tBoot = Date.now();
 			const booted = !bootPromise;
-			if (tracing()) fileTrace.begin({ cls: routeClass(req.method, url.pathname, url.search), method: req.method, path: url.pathname, boot: booted ? 1 : 0 });
-			const remote0 = remoteCounters();
+			if (tracing(ENV)) lfs.fileTrace.begin({ cls: routeClass(req.method, url.pathname, url.search), method: req.method, path: url.pathname, boot: booted ? 1 : 0 });
+			const remote0 = remoteCounters(stats);
 			const conn0 = dbConnStats(); // #1169
 			const frame0 = undoLog ? undoLog.counts() : null; // #352: the frame counts, before this request
 			bootPromise ??= boot(origin);
@@ -5225,12 +4815,12 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			console.log(JSON.stringify({ m: 'req', path: url.pathname, boot: booted, d1: d.calls, ...callTag(ctx) }));
 			if (qtrace) { console.log(JSON.stringify({ m: 'qtrace', ...(await memIdOf(req, env)), iso: ISOLATE_ID, method: req.method, status: r.httpStatusCode, ...qtrace.summary() })); qtrace = null; }
 			globalThis.__lastRequest = { url: url.pathname, status: r.httpStatusCode, ...d };
-			if (tracing()) fileTrace.end({ status: r.httpStatusCode });
-			evictLazy();
-			if (remotePacks) remotePacks.endRequest(); // #563: held packs live for one request
-			if (sitePacks) sitePacks.endRequest(); // #569: the site packs too (not the hot pack)
-			if (fetchBudget) fetchBudget.reset(); // #569: the request's subrequest budget
-			dropBootPack(php[__private__dont__use].FS); // #394 L1: the boot files are no longer needed
+			if (tracing(ENV)) lfs.fileTrace.end({ status: r.httpStatusCode });
+			evictLazy(lfs, packs);
+			if (packs.remotePacks) packs.remotePacks.endRequest(); // #563: held packs live for one request
+			if (packs.sitePacks) packs.sitePacks.endRequest(); // #569: the site packs too (not the hot pack)
+			if (packs.fetchBudget) packs.fetchBudget.reset(); // #569: the request's subrequest budget
+			dropBootPack(php[__private__dont__use].FS, packs, OPCACHE_BOOT); // #394 L1: the boot files are no longer needed
 			const wasmBytes = php[__private__dont__use].HEAPU8.length;
 			out.set('x-wasm-mib', String(Math.round(wasmBytes / 1048576)));
 			// php-wasm answers a crashed runtime with a bare 500. Never reuse it.
@@ -5292,23 +4882,23 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 					wasm0MiB: Math.round(wasm0 / 1048576),
 					wasm1MiB: Math.round(wasmBytes / 1048576),
 					...(fsHeld ? { fsWhy, fsKiB: Math.round(fsHeld.bytes / 1024), fsFiles: fsHeld.files } : {}), // #1022: sampled requests only
-					...(booted ? { l1: l1State } : {}), // #394 L1: where this boot's OPcache boot pack came from
+					...(booted ? { l1: packs.l1State } : {}), // #394 L1: where this boot's OPcache boot pack came from
 					...(booted && bootMs ? { bootPh: bootPhases(bootMs.marks) } : {}), // #1022 E2: the boot's phases (wall between I/O points)
-					...(booted && OPCACHE_REMOTE ? { remote: remoteState } : {}), // #563: the remote OPcache packs at this boot
-					...(booted && SITE_REMOTE ? { siteRemote: siteState } : {}), // #569: the remote site packs at this boot
+					...(booted && OPCACHE_REMOTE ? { remote: packs.remoteState } : {}), // #563: the remote OPcache packs at this boot
+					...(booted && SITE_REMOTE ? { siteRemote: packs.siteState } : {}), // #569: the remote site packs at this boot
 					// #352: this request's frame: opened (the first write armed it), commit points, misses, and the
 					// rows its PHP transactions undid. Only with REQUEST_FRAMES=on.
 					...(env.REQUEST_FRAMES === 'on' && undoLog && frame0 ? (() => { const c = undoLog.counts(); return { frame: { opened: c.opened - frame0.opened, kept: c.kept - frame0.kept, points: c.points - frame0.points, miss: c.miss - frame0.miss, noop: c.noop - frame0.noop, own: c.own - frame0.own, ownTotal: c.own, ...(c.opened > frame0.opened ? { by: undoLog.openedBy(), req: req.headers.get('x-pf-req') || null } : {}) } }; })() : {}),
 					// #569: site pack fetches this request (subrequests, the one retry included), KiB, ms,
 					// the failed ones (an honest 500 if PHP required the file), the retries, the opens past
 					// the hard cap, the distinct packs, and the held high-water (the hot pack not included).
-					...(SITE_REMOTE ? { rsN: stats.rsN - remote0.rsN, rsKiB: Math.round((stats.rsBytes - remote0.rsBytes) / 1024), rsMs: stats.rsMs - remote0.rsMs, rsFail: stats.rsFail - remote0.rsFail, rsRetry: stats.rsRetry - remote0.rsRetry, rsCapped: stats.rsCapped - remote0.rsCapped, rsPacks: sitePacks ? sitePacks.lastDistinct() : 0, rsHeldKiB: sitePacks ? Math.round(sitePacks.lastHeldMax() / 1024) : 0 } : {}),
+					...(SITE_REMOTE ? { rsN: stats.rsN - remote0.rsN, rsKiB: Math.round((stats.rsBytes - remote0.rsBytes) / 1024), rsMs: stats.rsMs - remote0.rsMs, rsFail: stats.rsFail - remote0.rsFail, rsRetry: stats.rsRetry - remote0.rsRetry, rsCapped: stats.rsCapped - remote0.rsCapped, rsPacks: packs.sitePacks ? packs.sitePacks.lastDistinct() : 0, rsHeldKiB: packs.sitePacks ? Math.round(packs.sitePacks.lastHeldMax() / 1024) : 0 } : {}),
 					// #563: remote OPcache pack fetches this request (each one is a subrequest), their KiB and ms,
 					// the failed ones (a clean miss: OPcache compiled from source), the opens past the cap, and
 					// the high-water of held packs (after LRU eviction; a dropped pack is garbage until V8
 					// collects it, which /_headroom measures, not this field), and the DISTINCT packs fetched:
 					// rfN minus rfPacks is the refetch count, the held budget thrashing.
-					...(OPCACHE_REMOTE ? { rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rfCapped: stats.rfCapped - remote0.rfCapped, rfHeldKiB: remotePacks ? Math.round(remotePacks.lastHeldMax() / 1024) : 0, rfPacks: remotePacks ? remotePacks.lastDistinct() : 0 } : {}),
+					...(OPCACHE_REMOTE ? { rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rfCapped: stats.rfCapped - remote0.rfCapped, rfHeldKiB: packs.remotePacks ? Math.round(packs.remotePacks.lastHeldMax() / 1024) : 0, rfPacks: packs.remotePacks ? packs.remotePacks.lastDistinct() : 0 } : {}),
 					...(ledgerActive ? { mem: ledgerSnapshot('end') } : {}), // #394: the isolate memory ledger
 					bytes: r.bytes.length,
 					httpCalls: stats.httpCalls - start.httpCalls,
