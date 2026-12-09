@@ -50,8 +50,8 @@ run_case gate-401 0 1 "answered HTTP 401"
 run_case edge-then-site 0 3 "answered HTTP 403 after 2 s"
 
 run_disp() {
-	local mode=$1 want_rc=$2 want_text=$3 rc out
-	rm -f "$T/port"
+	local mode=$1 want_rc=$2 want_text=$3 want_n=${4:-} rc out n
+	rm -f "$T/port" "$T/port.count"
 	python3 -I "$HERE/fake-script-api.py" "$T/port" "$mode" & pid=$!
 	for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 	out=$(
@@ -59,17 +59,29 @@ run_disp() {
 		export WFP_API CLOUDFLARE_API_TOKEN
 		# shellcheck disable=SC1090
 		. "$LIB"
+		# #2078: a fake clock (each wait moves it, nothing sleeps), a 10 s bound polled every 5 s, and cf_curl's own waits recorded only.
+		DISPATCHER_WAIT_S=10 DISPATCHER_WAIT_STEP=5; export DISPATCHER_WAIT_S DISPATCHER_WAIT_STEP
+		clock=0; wait_sleep() { clock=$((clock + $1)); }; wait_now() { echo "$clock"; }; cf_retry_sleep() { :; }
 		dispatcher_script_present wp-one 2>&1
 	); rc=$?
 	kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+	n=$(wc -l < "$T/port.count" 2>/dev/null | tr -d ' ')
 	local ok=1
 	[ "$rc" = "$want_rc" ] || ok=0
 	printf '%s' "$out" | grep -q -- "$want_text" || ok=0
-	if [ $ok = 1 ]; then echo "PASS dispatcher $mode: exit $rc"; else echo "FAIL dispatcher $mode: exit $rc (want exit $want_rc, \"$want_text\")"; fails=$((fails + 1)); fi
+	[ -z "$want_n" ] || [ "$n" = "$want_n" ] || ok=0
+	if [ $ok = 1 ]; then echo "PASS dispatcher $mode: exit $rc, $n GET(s)"; else echo "FAIL dispatcher $mode: exit $rc, $n GET(s) (want exit $want_rc${want_n:+, $want_n GET(s)}, \"$want_text\")"; fails=$((fails + 1)); fi
 	printf '%s\n' "$out" | sed 's/^/   /'
 }
-run_disp present 0 "dispatcher wp-one is on the account (API 200)"
-run_disp absent 1 "not waiting for the site"
+run_disp present 0 "dispatcher wp-one is on the account (API 200)" 1
+# 404 is polled to the bound (t 0, 5, 10: 3 GETs), then it still fails (#783).
+run_disp absent 1 "not on the account after deploy (API 404); not waiting for the site" 3
+# The cf1209-k1-r2 failure (#2078): one HTTP 500, then 200. cf_curl retries it inside one check: on the account, 2 GETs.
+run_disp 500-once 0 "cf api: GET /workers/scripts/wp-one answered HTTP 500 on try 1 of 4; retrying" 2
+# 500 on every try: 4 tries per check, 3 checks to the bound (12 GETs), then the add fails and names the code.
+run_disp 500-always 1 "not on the account after deploy (API 500)" 12
+# Any other code fails at once, with no retry and no wait.
+run_disp 403 1 "not on the account after deploy (API 403)" 1
 
 # Each wrangler_deploy in site.sh up must be followed by its own check, before wait_site.
 # A check that only follows the second deploy does not pair with the first.

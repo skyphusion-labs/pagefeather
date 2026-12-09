@@ -1505,11 +1505,14 @@ curl_cfg() {
     curl -q -K "$cfg" "$@"
   )
 }
-# API calls: the token goes to curl in that mode-600 file, never in argv.
-api() { # api <method> <path> [curl args...]: prints the body, then a line with the HTTP code
-  local m=$1 p=$2 text; shift 2
-  text=$(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN")
-  curl_cfg "$text" -s -m 60 -X "$m" -w '\n%{http_code}' "$API$p" "$@"
+# API calls go through cf_curl (#2078): the token in a mode-600 -K file, never in argv, and the bounded retry rule
+# (5xx, Cloudflare 10002, 429, a drop, a timeout) of deploy/lib/cf-api.sh.
+# shellcheck source=../lib/cf-api.sh
+. "$WFP/../lib/cf-api.sh"
+api() { # api [--cf-idempotent] <method> <path> [curl args...]: prints the body, then a line with the HTTP code
+  local idem=""; if [ "${1:-}" = --cf-idempotent ]; then idem=$1; shift; fi
+  local m=$1 p=$2; shift 2
+  cf_curl $idem -s -m 60 -X "$m" -w '\n%{http_code}' "$API$p" "$@"
 }
 api_code() { api "$@" | tail -1; }
 # The bounded gone checks (#789, deploy/lib/gone-wait.sh): a just-deleted script can read back as present for 30 s
@@ -1613,13 +1616,23 @@ kv_wait_writable() { # kv_wait_writable <namespace id>
 # The dispatcher script must exist before wait_site. wrangler_deploy retries, and a
 # retry in the log is not the script (#783, the pf756m2 add). Fail, and say so,
 # when the account does not have it. dispatcher_script_present <script name>
+# #2078: each GET already has cf_curl's retry. On top of that, a 5xx, a 000 (no answer) or a 404 (a script deployed
+# seconds ago can read back late) is polled for DISPATCHER_WAIT_S (60) s, every DISPATCHER_WAIT_STEP (5) s, like the
+# site map probe above. When the bound runs out the add fails as before: a 404 is still "not on the account" (#783).
+# Any other code fails at once. The clock and the sleep are wait_now and wait_sleep, so a test drives them.
 dispatcher_script_present() {
-  local c
-  c=$(api_code GET "/workers/scripts/$1") || c=000
-  if [ "$c" = 200 ]; then
-    echo "  dispatcher $1 is on the account (API 200)"
-    return 0
-  fi
+  local c t0; t0=$(wait_now)
+  while :; do
+    c=$(api_code GET "/workers/scripts/$1") || c=000
+    if [ "$c" = 200 ]; then
+      echo "  dispatcher $1 is on the account (API 200)$([ "$(($(wait_now) - t0))" -gt 0 ] && echo " after $(($(wait_now) - t0)) s")"
+      return 0
+    fi
+    case "$c" in 404|5??|000) ;; *) break ;; esac
+    [ "$(($(wait_now) - t0))" -lt "${DISPATCHER_WAIT_S:-60}" ] || break
+    echo "  dispatcher $1: API $c; asking again in ${DISPATCHER_WAIT_STEP:-5} s" >&2
+    wait_sleep "${DISPATCHER_WAIT_STEP:-5}"
+  done
   echo "dispatcher $1 is not on the account after deploy (API $c); not waiting for the site" >&2
   return 1
 }

@@ -72,7 +72,99 @@ export function safeErrCode(e) {
   return 'error';
 }
 
-export async function cfFetch(token, method, path, { body, headers, fetchImpl = fetch } = {}) {
+// The Cloudflare API retry rule (#2078), the Node twin of deploy/lib/cf-api.sh (cf_curl) and deploy/lib/cf_retry.py.
+// All three pass the same cases (deploy/lib/cf-retry-vectors.json); the rule is written out in cf-api.sh. In short:
+// bounded tries (4) with backoff (2 s, doubled) on HTTP 5xx, Cloudflare code 10002 in any answer, 429 (Retry-After,
+// capped at 60 s), a dropped connection, a timeout and no connection; never on another 4xx. A POST or PATCH is
+// retried only when the caller marks it idempotent, except on 429 and no connection (Cloudflare did not act on those).
+// Each retry logs the method, the path (account id masked, no query string), the code and the try; never the token.
+// When the tries run out, the last answer (or the last error) goes to the caller unchanged.
+export const CF_RETRY = Object.freeze({ tries: 4, baseMs: 2000, afterMaxMs: 60000 });
+const CF_IDEMPOTENT = new Set(['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']);
+const CF_10002 = /"code"\s*:\s*10002(?![0-9])/;
+const NET_CONNECT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
+const NET_TIMEOUT = new Set(['ETIMEDOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'TimeoutError', 'AbortError']);
+
+// connect (never sent), timeout or drop. Any other thrown error from fetch is a drop: it is retried only when idempotent.
+export function cfErrorKind(e) {
+  const c = e && (e.netCode || e.code || (e.cause && e.cause.code) || e.name);
+  if (NET_CONNECT.has(c)) return 'connect';
+  if (NET_TIMEOUT.has(c)) return 'timeout';
+  return 'drop';
+}
+
+// The path a retry line prints.
+export function cfApiPath(url) {
+  let u = String(url).replace(/^[a-z]+:\/\/[^/]*/i, '');
+  u = u.split('?')[0];
+  if (u.startsWith('/client/v4')) u = u.slice('/client/v4'.length);
+  return (u || '/').replace(/\/accounts\/[^/]+/, '/accounts/<acct>');
+}
+
+// CF_RETRY_TRIES, CF_RETRY_BASE_S and CF_RETRY_AFTER_MAX_S, as the shell and Python twins read them; in node only (a
+// Worker has no process.env, and an opts value wins).
+const envNum = (name, scale) => {
+  const v = typeof process !== 'undefined' && process.env ? process.env[name] : undefined;
+  return v !== undefined && /^[0-9]+$/.test(v) ? Number(v) * scale : undefined;
+};
+const NULL_BODY = new Set([101, 204, 205, 304]);
+const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const defaultLog = (m) => console.error(m);
+
+// cfRetryFetch(url, init, opts): a drop-in for fetch(url, init) on a Cloudflare API URL. It reads the body to look for
+// 10002 and returns a new Response with the same status, headers and body text. opts: fetchImpl, idempotent, sleep,
+// log, tries, baseMs, afterMaxMs.
+export async function cfRetryFetch(url, init = {}, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const sleep = opts.sleep || defaultSleep;
+  const log = opts.log || defaultLog;
+  const tries = opts.tries ?? envNum('CF_RETRY_TRIES', 1) ?? CF_RETRY.tries;
+  const baseMs = opts.baseMs ?? envNum('CF_RETRY_BASE_S', 1000) ?? CF_RETRY.baseMs;
+  const afterMaxMs = opts.afterMaxMs ?? envNum('CF_RETRY_AFTER_MAX_S', 1000) ?? CF_RETRY.afterMaxMs;
+  const method = String(init.method || 'GET').toUpperCase();
+  const idem = Boolean(opts.idempotent) || CF_IDEMPOTENT.has(method);
+  const path = cfApiPath(url);
+  for (let t = 1; ; t++) {
+    let res = null, text = '', err = null;
+    try {
+      res = await fetchImpl(url, init);
+      text = await res.text();
+    } catch (e) { err = e; }
+    let why = null, anytime = false;
+    if (err) {
+      const kind = cfErrorKind(err);
+      why = { connect: 'no connection', timeout: 'a timeout', drop: 'a dropped connection' }[kind] + ` (${safeErrCode(err)})`;
+      anytime = kind === 'connect';
+    } else if (res.status === 429) {
+      why = 'HTTP 429'; anytime = true;
+    } else if (CF_10002.test(text)) {
+      why = `HTTP ${res.status} (Cloudflare code 10002)`;
+    } else if (res.status >= 500 && res.status <= 599) {
+      why = `HTTP ${res.status}`;
+    }
+    let giveUp = false;
+    if (why && !anytime && !idem) {
+      log(`cf api: ${method} ${path} answered ${why} on try ${t}; not retried (${method} is not idempotent here)`);
+      giveUp = true;
+    } else if (why && t >= tries) {
+      log(`cf api: ${method} ${path} answered ${why} on try ${t} of ${tries}; no tries left`);
+      giveUp = true;
+    }
+    if (!why || giveUp) {
+      if (err) throw err;
+      return new Response(NULL_BODY.has(res.status) ? null : text, { status: res.status, statusText: res.statusText || '', headers: res.headers });
+    }
+    let waitMs = baseMs * 2 ** (t - 1);
+    if (res && res.status === 429) {
+      const ra = String((res.headers && res.headers.get && res.headers.get('retry-after')) || '').trim();
+      if (/^[0-9]+$/.test(ra)) waitMs = Math.min(Number(ra) * 1000, afterMaxMs);
+    }
+    log(`cf api: ${method} ${path} answered ${why} on try ${t} of ${tries}; retrying in ${waitMs / 1000} s`);
+    await sleep(waitMs);
+  }
+}
+
+export async function cfFetch(token, method, path, { body, headers, fetchImpl = fetch, idempotent = false, sleep, log } = {}) {
   if (!cfTokenShapeOk(token)) throw new Error(BAD_TOKEN_SHAPE);
   const h = { authorization: `Bearer ${token}`, ...(headers || {}) };
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
@@ -86,7 +178,7 @@ export async function cfFetch(token, method, path, { body, headers, fetchImpl = 
     payload = JSON.stringify(body);
   }
   let r;
-  try { r = await fetchImpl(`${CF_API}${path}`, { method, headers: h, body: payload }); }
+  try { r = await cfRetryFetch(`${CF_API}${path}`, { method, headers: h, body: payload }, { fetchImpl, idempotent, sleep, log }); }
   catch (e) {
     // A fetch error can quote the request headers (the token): keep only a safe code, never the message.
     const code = safeErrCode(e);

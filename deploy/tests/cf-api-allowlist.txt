@@ -1,0 +1,15 @@
+# Allowed raw HTTP calls in deploy files that talk to the Cloudflare API (#2078, deploy/tests/cf-api-audit.py).
+# <file> | <text on the line> | <reason>. An entry must still match a line.
+
+# The helpers themselves.
+deploy/lib/cf-api.sh | curl -q -K "$w/cfg" -D "$w/h" | the helper: cf_curl's own curl
+deploy/provision/cf.mjs | res = await fetchImpl(url, init); | the helper: cfRetryFetch's own fetch
+
+# deploy/wfp/lib.sh: calls to the site, not to the Cloudflare API.
+deploy/wfp/lib.sh | curl -q -K "$cfg" "$@" | curl_cfg itself: a curl -K wrapper for site calls with a secret header (spike token); Cloudflare API calls use api() and cf_curl
+deploy/wfp/lib.sh | curl_cfg "$text" -s -m 120 "$1/_dbexport" | the site's /_dbexport (row_count), not the Cloudflare API
+deploy/wfp/lib.sh | store_api_code() { curl -q -s -o /dev/null | the site's Store API probe, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_dbping?nocache= | wait_site's probe of the site, not the Cloudflare API
+deploy/wfp/lib.sh | body=$(curl -q -s -m 60 -w '\n%{http_code}' "$1" | a GET of a site URL, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_build" | the site's /_build, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_evict" | the site's /_evict, not the Cloudflare API
