@@ -101,5 +101,7 @@ mutate "a Worker is absent when its confirming read fails" "return isAbsent(tags
 mutate "a ruleset is absent when its confirming read fails" "return isAbsent(entryRes, ABSENT.ruleset) ? state('absent') :" "return true ? state('absent') :"
 mutate "teardown deletes the outbound anchor with a namespace left behind" "if (p.outbound.state === 'ours' && !leftBehind) steps.push(" "if (p.outbound.state === 'ours') steps.push("
 mutate "teardown prints done with a namespace left behind" "if (leftBehind) { out('teardown is NOT complete:" "if (false) { out('teardown is NOT complete:"
+mutate "an incomplete teardown exits 0" "The namespace or site map is still there.'); return EXIT_INCOMPLETE; }" "The namespace or site map is still there.'); return 0; }"
+mutate "the ruleset container delete is not read back" "        await gone(ctx, \`the \${spec.phase} ruleset\`, 'GET'" "        void (ctx, \`the \${spec.phase} ruleset\`, 'GET'"
 echo "$n mutants, $bad survived"
 [ "$bad" = 0 ]

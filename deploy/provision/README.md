@@ -184,7 +184,7 @@ pagefeather teardown --zone-name <zone.name> --yes    # deletes
 ```
 
 Read the token from a mode 600 file or `read -rs`; never type it on the command line. `--zone-name` is required and must equal
-the name that `WFP_SAAS_ZONE_ID` resolves to (an id alone is not accepted). Exit codes: 0 done (or a dry run), 2 refused, 1 failed.
+the name that `WFP_SAAS_ZONE_ID` resolves to (an id alone is not accepted). Exit codes: 0 done (or a dry run), 2 refused, 3 `teardown --yes` finished what it may but left the namespace or site map behind (not complete), 1 failed. Every line the bin prints, a refusal included, goes through the secret scrub.
 
 **What setup makes, in this order** (the names are those of `deploy/wfp/terraform/shared` and the dispatcher template):
 

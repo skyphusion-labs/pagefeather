@@ -75,6 +75,8 @@ export const FLOOR_RULESETS = [
 const OUR_REFS = new Set(FLOOR_RULESETS.flatMap((s) => s.rules.map((r) => r.ref)));
 const rulesetDescription = (s) => `${MARK_TEXT}: floor WAF, ${s.phase}`;
 
+// Exit codes of main: 0 done (or a dry run), 2 refused, 3 teardown --yes ran but left the namespace or site map behind.
+export const EXIT_INCOMPLETE = 3;
 export class Refusal extends Error {}
 const refuse = (m) => { throw new Refusal(m); };
 
@@ -534,7 +536,7 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
   if (p.kv.state === 'ours' && !kvOk) out(`left alone: KV namespace ${KV_TITLE}: no marked ${DISPATCHER} names it. If it is empty, run setup again to finish and then teardown, or delete it by hand.`);
   if (p.ns.state === 'ours' && !nsOk) out(`left alone: dispatch namespace ${NAMESPACE}: no marked ${DISPATCHER} binds it. If it is empty, run setup again to finish and then teardown, or delete it by hand.`);
   if (leftBehind && p.outbound.state === 'ours') out(`kept: Worker ${OUTBOUND}, the mark that lets setup and teardown find what is left behind`);
-  if (!steps.length) { out(leftBehind ? 'teardown has nothing it may delete. It is NOT complete: see "left alone" above.' : 'nothing carrying the setup mark was found: nothing to tear down.'); return 0; }
+  if (!steps.length) { out(leftBehind ? 'teardown has nothing it may delete. It is NOT complete: see "left alone" above.' : 'nothing carrying the setup mark was found: nothing to tear down.'); return leftBehind && yes ? EXIT_INCOMPLETE : 0; }
   out(yes ? 'teardown will delete, in this order:' : 'DRY RUN. teardown would delete, in this order:');
   for (const [, t] of steps) out(`  - ${t}`);
   if (!yes) { out('Nothing was changed. Run again with --yes to delete these.'); return 0; }
@@ -573,6 +575,7 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
       if (!left || left.some((x) => OUR_REFS.has(x.ref))) throw new Error(`teardown: the ${spec.phase} rules were deleted but do not read back gone`);
       if (left.length === 0) { // our empty container, marked by its description: remove it
         await rm('deleteRuleset', spec.phase, `/zones/${z}/rulesets/${rs.id}`);
+        await gone(ctx, `the ${spec.phase} ruleset`, 'GET', `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`, (r) => isAbsent(r, ABSENT.ruleset));
       } else {
         out(`left: ${spec.phase} still holds ${left.length} rule(s) of yours, so it keeps the setup mark in its description. Setup will refuse this zone until you clear that description or delete the ruleset by hand.`);
       }
@@ -603,7 +606,7 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
     e.message = `${e.message}; teardown stopped part way. Run it again: it works on a partial set`;
     throw e;
   }
-  if (leftBehind) { out('teardown is NOT complete: what it was allowed to delete is gone and read back gone; see "left alone" above. The namespace or site map is still there.'); return 0; }
+  if (leftBehind) { out('teardown is NOT complete: what it was allowed to delete is gone and read back gone; see "left alone" above. The namespace or site map is still there.'); return EXIT_INCOMPLETE; }
   out('teardown done: every piece was deleted and read back gone.');
   return 0;
 }

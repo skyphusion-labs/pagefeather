@@ -37,6 +37,9 @@ for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs']
   finally { rmSync(copy, { recursive: true, force: true }); }
 }
 
+// ernst #2020: the bin hands setup and teardown scrubbed sinks
+mutant('the bin passes raw sinks to setup and teardown', 'shell-test.mjs', [['bin/shell.mjs', 'out: (m) => out(scrubText(m, env)), err: (m) => err(scrubText(m, env))', 'out, err']]);
+
 // TM-NP1209-8: the exact list
 mutant('an injected .env', 'pack-files-test.mjs', [addFile('.env')], plant('.env'));
 mutant('an injected deploy/provision/wrangler.toml (the reference account ids)', 'pack-files-test.mjs', [addFile('deploy/provision/wrangler.toml')], plant('deploy/provision/wrangler.toml', 'deploy/provision/wrangler.toml'));

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { imp, pkgRoot, snapshot, harness } from './lib.mjs';
+import { imp, pkgRoot, snapshot, harness, repoRoot } from './lib.mjs';
 
 const { ok, done } = harness();
 const shell = await imp('bin/shell.mjs');
@@ -177,7 +177,7 @@ const go = async (argv, env = {}, subcommands) => {
   }
   const errs = []; const realErr = console.error; console.error = (...a) => errs.push(a.join(' '));
   let r; try { r = await go(['setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: TOKEN }); } finally { console.error = realErr; }
-  ok('a refusal of setup maps through as exit code 2, and the token is in no output', r.code === 2 && !errs.join('\n').includes(TOKEN) && /REFUSED/.test(errs.join('\n')), `${r.code} ${errs.join('|')}`);
+  ok('a refusal of setup maps through as exit code 2, and the token is in no output', r.code === 2 && !(r.err + errs.join('\n')).includes(TOKEN) && /REFUSED/.test(r.err), `${r.code} ${r.err}`);
   const t = await go(['teardown'], { CLOUDFLARE_API_TOKEN: TOKEN }).catch((e) => ({ code: 99, err: String(e) }));
   ok('teardown with no --zone-name is a refusal, exit 2', t.code === 2, `${t.code} ${t.err}`);
   for (const c of ['setup', 'teardown']) {
@@ -194,6 +194,35 @@ const go = async (argv, env = {}, subcommands) => {
   }
   const tc = await go(['setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: 'a bad token' }).catch((e) => ({ code: 99, err: String(e) }));
   ok('a malformed token through the real setup is a refusal (exit 2), not a crash', tc.code === 2, `${tc.code} ${tc.err}`);
+}
+
+// ernst #2020: every line setup and teardown print is scrubbed, a refusal and a success line included (the REAL setup.mjs)
+{
+  const { makeAccount, ACCT, ZONE, FALLBACK } = await import(join(repoRoot, 'deploy/provision/tests/setup-fake-cf.mjs'));
+  const tok = randomBytes(24).toString('hex');
+  const env = { CLOUDFLARE_API_TOKEN: tok, CLOUDFLARE_ACCOUNT_ID: ACCT, WFP_SAAS_ZONE_ID: ZONE, WFP_SAAS_FALLBACK: FALLBACK };
+  const reply = (status, body) => ({ ok: status < 300, status, text: async () => JSON.stringify(body) });
+  const leak = (match, method = 'GET') => (st) => { const f = st.fetchImpl; st.fetchImpl = async (u, i) => ((i.method || 'GET') === method && match.test(String(u)) ? reply(500, { success: false, errors: [{ code: 10001, message: `upstream said ${tok}` }] }) : f(u, i)); };
+  const via = async (argv, st, plant) => {
+    if (plant) plant(st);
+    const realFetch = globalThis.fetch; const realErr = console.error; const errs = [];
+    globalThis.fetch = (u, i) => st.fetchImpl(u, i); console.error = (...a) => errs.push(a.join(' '));
+    try { const r = await go(argv, env); return { ...r, all: [r.out, r.err, errs.join('\n')].join('\n') }; } finally { globalThis.fetch = realFetch; console.error = realErr; }
+  };
+  const Z = ['--zone-name', 'saas.example'];
+  const a = await via(['setup', ...Z], makeAccount(), leak(/\/workers\/routes$/));
+  ok('a refusal that echoes the token (a list read) exits 2 and the token is in no output', a.code === 2 && !a.all.includes(tok) && /\[hidden\]/.test(a.all) && /REFUSED/.test(a.all), a.code + ' ' + a.all);
+  const b = await via(['setup', ...Z], makeAccount(), leak(/\/workers\/scripts\/wp-wfp-outbound$/, 'PUT'));
+  ok('a write that fails with the token in the message exits 1 and the token is in no output', b.code === 1 && !b.all.includes(tok) && /\[hidden\]/.test(b.all), b.code + ' ' + b.all);
+  const c = await via(['setup', ...Z], makeAccount(), (st) => { const f = st.fetchImpl; st.fetchImpl = async (u, i) => (String(u).endsWith('/accounts/' + ACCT) ? reply(200, { success: true, errors: [], result: { id: ACCT, name: 'acct ' + tok } }) : f(u, i)); });
+  ok('a success line that holds the token (the account name) is scrubbed', c.code === 0 && !c.all.includes(tok) && /\[hidden\]/.test(c.all), c.code + ' ' + c.all);
+  const d = await via(['teardown', ...Z, '--yes'], makeAccount(), leak(/kv\/namespaces\?/));
+  ok('a teardown refusal that echoes the token is scrubbed', d.code === 2 && !d.all.includes(tok), d.code + ' ' + d.all);
+  const mkLeft = (st) => { st.ns = { namespace_name: 'wp-wfp' }; st.kv = [{ id: 'e'.repeat(32), title: 'wp-wfp-sites' }]; st.kvKeys = { ['e'.repeat(32)]: [] }; st.scripts = { 'wp-wfp-outbound': { tags: ['pagefeather-setup'], meta: {}, sub: {} } }; };
+  const e3 = await via(['teardown', ...Z, '--yes'], makeAccount(), mkLeft);
+  ok('teardown --yes that leaves the namespace behind: exit 3 through the bin', e3.code === 3 && !/teardown done/.test(e3.all), e3.code + ' ' + e3.all);
+  const e0 = await via(['teardown', ...Z], makeAccount(), mkLeft);
+  ok('the dry run of the same state: exit 0', e0.code === 0, e0.code + ' ' + e0.all);
 }
 
 // M2: PlanetScale token shapes, with the token NOT in the environment; the guard runs before any echo of argv
