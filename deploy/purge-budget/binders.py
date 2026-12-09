@@ -16,6 +16,9 @@ Prints names only: never a value, never the token.
 """
 import datetime, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+
 BUDGET = "pf-purge-budget"
 ENV = os.environ
 
@@ -25,7 +28,7 @@ def api(path):
     base = ENV.get("WFP_API") or "https://api.cloudflare.com/client/v4/accounts/" + acct
     req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + ENV.get("CLOUDFLARE_API_TOKEN", ""), "User-Agent": "pf-purge-budget-binders"})
     try:
-        r = urllib.request.urlopen(req, timeout=60)
+        r = cf_retry.urlopen(req, timeout=60)
         return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, None

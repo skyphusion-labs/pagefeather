@@ -1440,6 +1440,8 @@ rollback_deploy_dir() {
     mkdir -p "$rb/deploy/wfp"; cp -p "$ROOT/deploy/wr" "$rb/deploy/wr"
     # #1410: the mirror's deploy/wr re-applies the log redaction after the deploy, with the obs_settings.py next to it.
     cp -p "$ROOT/deploy/wfp/obs_settings.py" "$rb/deploy/wfp/obs_settings.py" || { echo "  the copy of deploy/wfp/obs_settings.py failed" >&2; rm -rf "$rb"; return 1; }
+    # #2078: obs_settings.py calls the Cloudflare API through deploy/lib/cf_retry.py (../lib from its own directory).
+    mkdir -p "$rb/deploy/lib"; cp -p "$ROOT/deploy/lib/cf_retry.py" "$rb/deploy/lib/cf_retry.py" || { echo "  the copy of deploy/lib/cf_retry.py failed" >&2; rm -rf "$rb"; return 1; }
     python3 -I -c 'import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True)' "$ROOT/deploy/tools" "$rb/deploy/tools" || { echo "  the copy of deploy/tools failed" >&2; rm -rf "$rb"; return 1; }
     wr="$rb/deploy/wr"
   fi

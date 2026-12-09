@@ -7,7 +7,7 @@ import http.server, json, os, subprocess, sys, threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 OBS = os.path.join(HERE, "..", "obs_settings.py")
 state = {"paths": [], "settings": {}, "broken": False, "stale": 0, "old": {}, "exports": {}, "bodies": {}, "no_exports_read": False, "drop_always": False,
-         "n": 0, "fail": None}
+         "n": 0, "fail": None, "c10002": 0}
 # #1859 review: fail one call, or every call from one on. fail = (index, "500" | "close", persist).
 def failing(h):
     f = state["fail"]
@@ -61,6 +61,11 @@ class H(http.server.BaseHTTPRequestHandler):
         state["paths"].append(("PATCH", self.path))
         sent = json.loads(body[body.index("{"):body.rindex("}") + 1])
         obs = sent["observability"]
+        # #2078 (cf1209-a2): Cloudflare answered 10002 on the settings PATCH. c10002 = how many of the redacting PATCHes
+        # answer it (-1: every one); the logs-OFF PATCH of the fallback is never refused, so the fallback can run.
+        if state["c10002"] != 0 and obs.get("redact_query_string") is True:
+            state["c10002"] -= 1 if state["c10002"] > 0 else 0
+            return self._send(500, {"success": False, "errors": [{"code": 10002, "message": "Internal server error"}]})
         state["bodies"][skey(self.path)] = sent
         # #1859, measured 2026-12-08: a settings PATCH makes a new version, and it keeps exports ONLY when the
         # PATCH sends them. drop_always: the platform drops them even then (the read-back must catch it).
@@ -76,7 +81,7 @@ class H(http.server.BaseHTTPRequestHandler):
 
 srv = http.server.HTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-env = dict(os.environ, WFP_API="http://127.0.0.1:%d" % srv.server_port, CLOUDFLARE_API_TOKEN="test", OBS_READBACK_DELAYS="0,0.01,0.01,0.01")
+env = dict(os.environ, CF_RETRY_BASE_S="0", WFP_API="http://127.0.0.1:%d" % srv.server_port, CLOUDFLARE_API_TOKEN="test", OBS_READBACK_DELAYS="0,0.01,0.01,0.01")
 fails = 0
 def check(name, ok):
     global fails
@@ -121,6 +126,17 @@ check("  and the script's observability reads back OFF", state["settings"]["/wor
 state["broken"] = False; state["settings"]["/workers/scripts/wp-d/settings"] = dict(on)
 r = run("redact-or-off", "-", "wp-d")
 check("redact-or-off: a good redaction exits 0 and leaves the logs on", r.returncode == 0 and state["settings"]["/workers/scripts/wp-d/settings"].get("enabled") is True)
+# #2078 (cf1209-a2, site cf1209aa, 2026-12-09): ONE 10002 on the settings PATCH, then success: the call passes on try 2.
+state["settings"]["/workers/scripts/wp-r1/settings"] = dict(on); state["c10002"] = 1; k = len(state["paths"])
+r = run("redact-or-off", "-", "wp-r1")
+check("#2078 one 10002 on the PATCH, then success: exit 0, logs on and redacted", r.returncode == 0 and state["settings"]["/workers/scripts/wp-r1/settings"].get("redact_query_string") is True and state["settings"]["/workers/scripts/wp-r1/settings"].get("enabled") is True)
+check("  the PATCH was sent twice (try 1 refused, try 2 landed)", state["paths"][k:].count(("PATCH", "/workers/scripts/wp-r1/settings")) == 2)
+# 10002 on EVERY try of the redacting PATCH: the tries run out and the redact-or-off fallback runs unchanged (logs OFF read back, exit 1).
+state["settings"]["/workers/scripts/wp-r2/settings"] = dict(on); state["c10002"] = -1; k = len(state["paths"])
+r = run("redact-or-off", "-", "wp-r2")
+state["c10002"] = 0
+check("#2078 10002 on every try: the fallback turns the logs OFF, read back (exit 1)", r.returncode == 1 and state["settings"]["/workers/scripts/wp-r2/settings"].get("enabled") is False and "now OFF (read back)" in r.stderr)
+check("  the redacting PATCH was tried 4 times, then the one OFF PATCH", state["paths"][k:].count(("PATCH", "/workers/scripts/wp-r2/settings")) == 5)
 # #1859: a settings PATCH drops exports unless it sends them, so every redaction must keep the Pages cache config.
 r = run("redact", "-", "wp-a-lean")
 check("#1859 redact keeps an ordinary Worker's exports (Pages cache on): exit 0", r.returncode == 0)
