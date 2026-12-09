@@ -39,6 +39,7 @@ run() { bash "$pin" --dir "$work/assets" --tag "$TAG" --out "$work/pin.json" "$@
 fresh; run --attest "$REPO" "$SHA"; expect "a good attested set pins" 0 $?
 want=$(h "$work/assets/a.SHA256SUMS")
 grep -q "\"sha256\": \"$want\"" "$work/pin.json" && grep -q "\"tag\": \"$TAG\"" "$work/pin.json"; expect "the pin holds the tag and the sha256 of a.SHA256SUMS" 0 $?
+grep -q -- "--deny-self-hosted-runners" "$STUB_LOG"; expect "the verify denies self-hosted runners" 0 $?
 grep -q -- "--signer-workflow $STUB_ATT_WF" "$STUB_LOG" && grep -q -- "--source-ref refs/tags/$TAG" "$STUB_LOG" && grep -q -- "--source-digest $SHA" "$STUB_LOG"; expect "the verify names the signer workflow, the tag ref and the tag commit" 0 $?
 
 fresh; STUB_ATT_REF=refs/heads/main run --attest "$REPO" "$SHA"; expect "an attestation from a BRANCH run does not pass" 1 $?
@@ -77,6 +78,7 @@ if [ -z "${NPM_PIN:-}" ]; then
     if [ $? -ne 0 ]; then echo "PASS mutation $1 turns the test red ($(grep -c '^FAIL' "$work/mut.out") case(s))"; else echo "FAIL mutation $1 stayed green"; fail=1; fi
   }
   mutate no-attest 'gh attestation verify ' 'true '
+  mutate no-deny-self-hosted ' --deny-self-hosted-runners' ''
   mutate no-digest-check '[ "$(hash256 "$f")" = "$h" ]' 'true'
   mutate no-name-set '[ "$have" != "$named" ]' '[ 0 = 1 ]'
   mutate no-shape '[ "$bad" = 0 ]' 'true'

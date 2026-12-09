@@ -90,7 +90,6 @@ jobs:
       attestations: read
     env:
       TAG: ${{ github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -120,12 +119,16 @@ jobs:
           fi
           echo "$out" | grep -q 'No match found for version' || { echo "::error::npm view did not say the version is absent, so absence is unproven: $out"; exit 1; }
       - name: Download the release's a.* assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/assets"
           gh release download "$TAG" --pattern 'a.*' --dir "$RUNNER_TEMP/assets"
           [ -f "$RUNNER_TEMP/assets/a.SHA256SUMS" ] || { echo "::error::release $TAG has no a.SHA256SUMS"; exit 1; }
       - name: Verify the attestation of a.SHA256SUMS, check every asset against it, write the pin
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash deploy/release/npm-pin.sh --dir "$RUNNER_TEMP/assets" --tag "$TAG" --out deploy/provision/bundle-pin.json --attest "$GITHUB_REPOSITORY" "$GITHUB_SHA"
       - name: Pack, the exact file list, the tarball secret scan
         id: pack

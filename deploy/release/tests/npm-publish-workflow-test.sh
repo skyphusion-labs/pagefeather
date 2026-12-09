@@ -10,6 +10,7 @@ set -u
 cd "$(dirname "$0")/../../.." || exit 1
 wf=${WF_DIR:-.github/workflows}
 npm="$wf/npm-publish.yml"; rb="$wf/release-bundle.yml"
+pc=${WF_DIR:+$WF_DIR/npm-pack-check.sh}; pc=${pc:-deploy/release/npm-pack-check.sh}
 fail=0
 ok() { if [ "$2" = 0 ]; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
 # job <file> <name>: the lines of one job (two-space indent under jobs:)
@@ -17,18 +18,18 @@ job() { awk -v j="$2:" '/^jobs:/{inj=1; next} inj && /^  [A-Za-z0-9_-]+:/{on=($1
 has() { grep -qE -e "$2" <<< "$1"; }   # has <text> <regex>
 body() { grep -vE '^\s*#' "$1"; }       # the file without comment lines
 
-if [ -z "${MUTANT:-}" ]; then :; fi
 pub=$(job "$npm" publish); dry=$(job "$npm" dry); rpub=$(job "$rb" publish)
 [ -n "$pub" ] && [ -n "$dry" ] && [ -n "$rpub" ]; ok "the jobs publish, dry and release-bundle publish are found" $?
 
-has "$pub" "^    if: .*github\.ref_type == 'tag'" && has "$pub" "startsWith\(github\.ref, 'refs/tags/v'\)" && has "$pub" "workflow_dispatch"; ok "publish runs only on a v* tag ref, by dispatch" $?
-! has "$(grep -E '^    if:' <<< "$pub")" "pull_request"; ok "publish's condition never names pull_request" $?
+[ "$(grep -E '^    if:' <<< "$pub")" = "    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')" ]; ok "publish's whole condition is: dispatch, on a tag ref, v*, and nothing else" $?
 has "$pub" '^    environment: npm$'; ok "publish is in environment npm" $?
 has "$pub" '^      id-token: write$' && has "$pub" '^      contents: read$'; ok "publish holds id-token: write and contents: read" $?
 ! has "$pub" '(contents|actions|attestations|pull-requests|packages): write'; ok "publish holds no other write permission" $?
 ! has "$dry" 'environment:|id-token'; ok "the dry job has no environment and no id-token" $?
 ! has "$dry" 'npm publish|--attest|--provenance'; ok "the dry job never publishes and never claims an attestation" $?
 has "$dry" 'npm-pin\.sh .*--dry' ; ok "the dry job pins with --dry" $?
+[ "$(grep -c 'GH_TOKEN' <<< "$pub")" = 2 ] && ! has "$(sed '/^    steps:/q' <<< "$pub")" 'GH_TOKEN'; ok "GH_TOKEN is on exactly two steps of publish (download, pin), not job-wide" $?
+! has "$(grep -B3 -A6 'npm publish\|npm-pack-check' <<< "$pub")" 'GH_TOKEN'; ok "npm pack and npm publish never see GH_TOKEN" $?
 has "$pub" 'npm-pin\.sh .*--attest "\$GITHUB_REPOSITORY" "\$GITHUB_SHA"'; ok "publish pins only with --attest at the run's commit" $?
 has "$pub" 'npm publish "\$TGZ" --provenance --access public --ignore-scripts' && has "$pub" 'TGZ: \$\{\{ steps\.pack\.outputs\.tgz \}\}'; ok "publish publishes the packed tarball with provenance and --ignore-scripts" $?
 has "$pub" 'npm-pack-check\.sh' && has "$dry" 'npm-pack-check\.sh'; ok "both jobs pack and check through npm-pack-check.sh" $?
@@ -45,7 +46,18 @@ bad=$(body "$npm" "$rb" | grep -E '^\s*-?\s*uses:' | grep -vcE '@[0-9a-f]{40}( |
 body "$npm" | grep -qE '^  pull_request:'; ok "the dry path is on pull_request" $?
 
 has "$rpub" 'uses: actions/attest-build-provenance@[0-9a-f]{40}' && has "$rpub" 'subject-path: .*/published/a\.SHA256SUMS'; ok "release-bundle attests the downloaded a.SHA256SUMS" $?
-has "$rpub" 'gh workflow run npm-publish\.yml --ref "\$TAG"' && ! has "$rpub" 'workflow run npm-publish\.yml.*(-f|--field|--raw-field)'; ok "release-bundle dispatches npm-publish.yml on the tag ref with no input" $?
+has "$rpub" 'gh workflow run npm-publish\.yml --ref "refs/tags/\$TAG"$' && ! has "$rpub" 'workflow run npm-publish\.yml.*(-f|--field|--raw-field)'; ok "release-bundle dispatches npm-publish.yml on the QUALIFIED tag ref with no input" $?
+has "$rpub" "ref: \\$\\{\\{ format\\('refs/tags/\\{0\\}'"; ok "release-bundle checks out refs/tags/<tag>, never a bare name a branch could take" $?
+! has "$rpub" 'git cat-file -e "\$TAG:'; ok "release-bundle reads the tag by its qualified name only" $?
+has "$rpub" '^          c=\$\(git rev-parse "refs/tags/\$TAG\^\{commit\}"\)$'; ok "the tag commit is resolved once, by the qualified name" $?
+has "$rpub" '^          \[ "\$GITHUB_REF" = "refs/tags/\$TAG" \] \|\| \{ .*exit 1; \}$'; ok "release-bundle refuses a run whose ref is not refs/tags/<tag>, unconditionally" $?
+has "$rpub" '^          \[ "\$GITHUB_SHA" = "\$c" \] \|\| \{ .*exit 1; \}$'; ok "release-bundle refuses a run whose commit is not the tag commit, unconditionally" $?
+has "$rpub" '^          \[ "\$\(git rev-parse HEAD\)" = "\$c" \] \|\| \{ .*exit 1; \}$'; ok "release-bundle refuses a checkout that is not the tag commit" $?
+has "$rpub" 'git merge-base --is-ancestor "\$c" origin/main'; ok "release-bundle checks main ancestry on that one resolved commit" $?
+r=$(grep -n '^          \[ "\$GITHUB_REF" = ' "$rb" | head -1 | cut -d: -f1); b=$(grep -n 'VERSION_TAG="\$TAG" deploy/release/build-bundle.sh' "$rb" | head -1 | cut -d: -f1)
+[ -n "$r" ] && [ -n "$b" ] && [ "$r" -lt "$b" ]; ok "the ref refusal comes before the first publish-job build" $?
+has "$(cat "$pc")" 'cmp - deploy/provision/bundle-pin.json'; ok "npm-pack-check compares the pin bytes in the tarball to the written pin" $?
+! has "$(cat "$pc")" '\|\| true'; ok "npm-pack-check has no || true" $?
 [ "$(body "$rb" | grep -c 'actions: write')" = 1 ] && has "$rpub" '^      actions: write$'; ok "actions: write is in the release-bundle publish job only, once" $?
 ! has "$(job "$rb" package)" 'write'; ok "the release-bundle pull request job holds no write permission" $?
 a=$(grep -n 'attest-build-provenance' "$rb" | head -1 | cut -d: -f1); u=$(grep -n 'gh release upload' "$rb" | head -1 | cut -d: -f1); d=$(grep -n 'gh workflow run npm-publish' "$rb" | head -1 | cut -d: -f1)
@@ -56,7 +68,7 @@ if [ -z "${WF_DIR:-}" ]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/npm-wf-test.XXXXXX") || exit 1
   trap 'rm -rf "$work"' EXIT
   mutate() { # name, file, old, new
-    local d="$work/$1"; mkdir -p "$d"; cp "$wf"/npm-publish.yml "$wf"/release-bundle.yml "$d/"
+    local d="$work/$1"; mkdir -p "$d"; cp "$wf"/npm-publish.yml "$wf"/release-bundle.yml "$d/"; cp "$pc" "$d/npm-pack-check.sh"
     local s; s=$(cat "$d/$2"); printf '%s\n' "${s//"$3"/"$4"}" > "$d/$2"
     if cmp -s "$wf/$2" "$d/$2"; then echo "FAIL mutation $1: the edit did not change the file"; fail=1; return; fi
     WF_DIR="$d" bash "$0" > "$work/out" 2>&1
@@ -94,8 +106,24 @@ if [ -z "${WF_DIR:-}" ]; then
   mutate no-provenance npm-publish.yml " --provenance --access public" " --access public"
   mutate scripts-run npm-publish.yml '--access public --ignore-scripts' '--access public'
   mutate no-attest-in-rb release-bundle.yml "uses: actions/attest-build-provenance@" "uses: actions/checkout@"
-  mutate dispatch-input release-bundle.yml 'gh workflow run npm-publish.yml --ref "$TAG"' 'gh workflow run npm-publish.yml --ref "$TAG" -f tag="$TAG"'
-  mutate dispatch-on-main release-bundle.yml 'gh workflow run npm-publish.yml --ref "$TAG"' 'gh workflow run npm-publish.yml'
+  mutate dispatch-input release-bundle.yml 'gh workflow run npm-publish.yml --ref "refs/tags/$TAG"' 'gh workflow run npm-publish.yml --ref "refs/tags/$TAG" -f tag="$TAG"'
+  mutate dispatch-on-main release-bundle.yml 'gh workflow run npm-publish.yml --ref "refs/tags/$TAG"' 'gh workflow run npm-publish.yml'
+  mutate dispatch-short-name release-bundle.yml 'gh workflow run npm-publish.yml --ref "refs/tags/$TAG"' 'gh workflow run npm-publish.yml --ref "$TAG"'
+  mutate checkout-short-name release-bundle.yml "ref: \${{ format('refs/tags/{0}', github.event_name == 'release' && github.event.release.tag_name || inputs.tag) }}" "ref: \${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}"
+  mutate no-ref-refusal release-bundle.yml '[ "$GITHUB_REF" = "refs/tags/$TAG" ] ||' 'true ||'
+  mutate no-sha-refusal release-bundle.yml '[ "$GITHUB_SHA" = "$c" ] ||' 'true ||'
+  mutate no-head-refusal release-bundle.yml '[ "$(git rev-parse HEAD)" = "$c" ] ||' 'true ||'
+  mutate ref-refusal-conditional release-bundle.yml '          [ "$GITHUB_REF" = "refs/tags/$TAG" ] ||' '          git cat-file -e "$TAG:.github/workflows/npm-publish.yml" 2>/dev/null && [ "$GITHUB_REF" = "refs/tags/$TAG" ] ||'
+  mutate short-cat-file release-bundle.yml 'git cat-file -e "refs/tags/$TAG:.github' 'git cat-file -e "$TAG:.github'
+  mutate publish-or-true npm-publish.yml "startsWith(github.ref, 'refs/tags/v')
+    runs-on" "startsWith(github.ref, 'refs/tags/v') || true
+    runs-on"
+  mutate token-job-wide npm-publish.yml "      TAG: \${{ github.ref_name }}
+" "      TAG: \${{ github.ref_name }}
+      GH_TOKEN: \${{ github.token }}
+"
+  mutate no-pin-cmp npm-pack-check.sh 'cmp - deploy/provision/bundle-pin.json' 'cat >/dev/null'
+  mutate pack-or-true npm-pack-check.sh 'tarball-scan.sh "$tgz" >&2' 'tarball-scan.sh "$tgz" >&2 || true'
   mutate actions-write-twice release-bundle.yml "  package:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

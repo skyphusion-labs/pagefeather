@@ -24,8 +24,7 @@ want=$(LC_ALL=C sort tests/package/golden-files.txt)
 if [ "$got" != "$want" ]; then
   echo "npm-pack-check: the tarball's files are not the golden list:" >&2
   echo "$want" > "$dest/want.txt"; echo "$got" > "$dest/got.txt"
-  diff "$dest/want.txt" "$dest/got.txt" >&2 || true
-  rm -f "$dest/want.txt" "$dest/got.txt"
+  diff "$dest/want.txt" "$dest/got.txt" >&2
   exit 1
 fi
 
@@ -33,6 +32,8 @@ bash tests/ci/tarball-scan.sh "$tgz" >&2
 
 version=$(tr -d '[:space:]' < VERSION)
 pin=$(tar -xzOf "$tgz" package/deploy/provision/bundle-pin.json)
+# The pin that was attested and written is the pin that ships: the bytes, not the shape.
+tar -xzOf "$tgz" package/deploy/provision/bundle-pin.json | cmp - deploy/provision/bundle-pin.json >&2 || { echo "npm-pack-check: the pin in the tarball is not the pin file that was written" >&2; exit 1; }
 echo "$pin" | node -e '
   const p = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const v = process.argv[1];

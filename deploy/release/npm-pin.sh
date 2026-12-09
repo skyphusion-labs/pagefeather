@@ -47,7 +47,7 @@ if [ "$mode" = attest ]; then
   gh attestation verify "$sums" --repo "$repo" \
     --signer-workflow "$repo/.github/workflows/release-bundle.yml" \
     --source-ref "refs/tags/$tag" --source-digest "$sha" \
-    --cert-oidc-issuer https://token.actions.githubusercontent.com >/dev/null \
+    --cert-oidc-issuer https://token.actions.githubusercontent.com --deny-self-hosted-runners >/dev/null \
     || die "a.SHA256SUMS has no valid attestation from release-bundle.yml on refs/tags/$tag at $sha; refusing to pin"
   echo "npm-pin: a.SHA256SUMS is attested by release-bundle.yml on refs/tags/$tag at $sha"
 else

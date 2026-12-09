@@ -32,7 +32,7 @@ A release is a version of this repository, `vX.Y.Z`. The version is in the file 
 
 5. Read the Release page. It must list `manifest.json`, `SHA256SUMS`, `wordpress-static.tar.gz`, `NOTICE`, `SOURCE`, `LICENSES.tar.gz` and the modules (`index.js` and the `.wasm` and `.zip` files). The approach-A bundle is the same names with the `a.` prefix.
 
-If the build fails, fix the cause on `main` and cut the next PATCH version. To run the build again for a tag whose Release has no assets yet, run the workflow by hand ON THE TAG REF, with that tag (`gh workflow run release-bundle.yml --ref v0.1.0 -f tag=v0.1.0`). A run on another ref is refused before the upload, because the attestation below records the ref.
+If the build fails, fix the cause on `main` and cut the next PATCH version. To run the build again for a tag whose Release has no assets yet, run the workflow by hand ON THE TAG REF, with that tag (`gh workflow run release-bundle.yml --ref refs/tags/v0.1.0 -f tag=v0.1.0`). A run on any other ref, or on one tag with another tag's name in `-f tag`, is refused before anything is built, because the attestation below records the run's ref and commit and the npm publish pins on them. A tag from before this check rebuilds the same way, with `--ref` on that tag; that tag's own workflow file runs (no attestation, no npm).
 
 ## The npm package (pagefeather#2006)
 
@@ -43,7 +43,7 @@ The package `pagefeather` on npm is published by `.github/workflows/npm-publish.
 **What happens after the bundle job.** In `release-bundle.yml` (job `publish`), after the assets are uploaded and downloaded again and verified:
 
 1. It makes an artifact attestation for `a.SHA256SUMS` (`actions/attest-build-provenance`). This ties the digest to this workflow, on this tag, at this commit.
-2. It starts `npm-publish.yml` ON THE TAG REF (`gh workflow run npm-publish.yml --ref vX.Y.Z`). There is no `workflow_run` and no input. The environment `npm` allows only `v*` tag refs, and only organization admins can create a `v*` tag (ruleset 19175737), so no branch and no pull request can reach the npm token.
+2. It starts `npm-publish.yml` ON THE TAG REF (`gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z`). There is no `workflow_run` and no input. The environment `npm` allows only `v*` tag refs, and only organization admins can create a `v*` tag (ruleset 19175737), so no branch and no pull request can reach the npm token.
 
 `npm-publish.yml` (job `publish`) then:
 
@@ -55,7 +55,7 @@ The package `pagefeather` on npm is published by `.github/workflows/npm-publish.
 
 A pull request runs the `dry` job of the same file: no environment, no `id-token`, a made-up pin, the pack and both checks, and never a publish.
 
-**If the publish fails.** Read the failed run. Nothing was published unless step 4 ran. If the cause is in the code, fix it on `main` and cut the next PATCH version (a new tag, a new release, new assets). Never re-run the workflow on assets that were replaced, and never replace the assets of a release to make the pin match: a release's assets are never replaced (see below), and a version that npm has is never replaced either. If only the read-back (step 5) is red, check `npm view pagefeather@X.Y.Z dist` first; npm can be late, and the same tag can be run again with `gh workflow run npm-publish.yml --ref vX.Y.Z` (the publish then refuses at step 1 if the version is already there, which is the answer).
+**If the publish fails.** Read the failed run. Nothing was published unless step 4 ran. If the cause is in the code, fix it on `main` and cut the next PATCH version (a new tag, a new release, new assets). Never re-run the workflow on assets that were replaced, and never replace the assets of a release to make the pin match: a release's assets are never replaced (see below), and a version that npm has is never replaced either. If only the read-back (step 5) is red, check `npm view pagefeather@X.Y.Z dist` first; npm can be late, and the same tag can be run again with `gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z` (the publish then refuses at step 1 if the version is already there, which is the answer).
 
 **Limits.** The npm provenance covers the tarball. It covers the release assets only through the pin and the attestation above. Anyone with repository write can still delete or replace the assets of a published release; every install of that version then stops (fail closed), and the fix is a new version.
 
