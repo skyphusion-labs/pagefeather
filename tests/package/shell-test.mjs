@@ -63,6 +63,10 @@ const go = async (argv, env = {}, subcommands) => {
   }
   const multi = await go(['site', 'x'], { CLOUDFLARE_API_TOKEN: 'AAAA1111\nBBBB2222-secret' }, { site: boom('piece BBBB2222-secret leaked') });
   ok('each line of a multi-line secret is scrubbed', !multi.err.includes('BBBB2222-secret'), multi.err);
+  const ret = (v) => ({ about: 'x', usage: async () => '', run: async () => v });
+  const rc = { two: ret(2), zero: ret(0), none: ret(undefined), junk: ret('2') };
+  ok('a subcommand main that returns 2 gives exit code 2', (await go(['two'], {}, rc)).code === 2);
+  ok('a main that returns 0, nothing or a non-number gives exit code 0', (await go(['zero'], {}, rc)).code === 0 && (await go(['none'], {}, rc)).code === 0 && (await go(['junk'], {}, rc)).code === 0);
   const ex = await go(['third'], env0, subs);
   ok('an error exitCode is the bin exit code', ex.code === 3 && /error: plain/.test(ex.err));
   // The real cli.mjs path: an unknown flag that is the token text is echoed by parseArgs; the scrub removes it.

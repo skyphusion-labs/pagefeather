@@ -56,6 +56,8 @@ mutant('cli.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy
 mutant('onboard.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/onboard/onboard.mjs', 'export const describeError = scrubError;', 'export const describeError = (e) => String((e && e.message) || e);']]);
 mutant('the scrub forgets the PlanetScale token id', 'shell-test.mjs', [['deploy/provision/scrub.mjs', "'PLANETSCALE_SERVICE_TOKEN_ID',", '']]);
 
+mutant('the bin drops a numeric return of a subcommand main', 'shell-test.mjs', [['bin/shell.mjs', 'return Number.isInteger(code) && code > 0 ? code : 0;', 'return 0;']]);
+
 // TM-NP1209-23: planetscale and external only
 mutant('onboard accepts azure and vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['planetscale', 'external'];", "['planetscale', 'external', 'azure', 'vultr'];"]]);
 

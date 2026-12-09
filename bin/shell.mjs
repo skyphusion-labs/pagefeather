@@ -76,8 +76,9 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (!sub) throw new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`);
     if (secretOnArgv(argv, env)) throw new Error('a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.');
     if (rest[0] === '--help' || rest[0] === '-h') { out(await sub.usage()); return 0; }
-    await sub.run(rest, env);
-    return 0;
+    // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
+    const code = await sub.run(rest, env);
+    return Number.isInteger(code) && code > 0 ? code : 0;
   } catch (e) {
     err(`error: ${scrubError(e, env)}`);
     return (e && Number.isInteger(e.exitCode) && e.exitCode > 0) ? e.exitCode : 1;
