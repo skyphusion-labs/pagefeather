@@ -33,10 +33,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.dont_write_bytecode = True  # no __pycache__: it would make the tree dirty (#377); set before the import below
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
-
-sys.dont_write_bytecode = True  # no __pycache__: it would make the tree dirty (#377)
 BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
 TTL_MIN, TTL_MAX = 60, 604800  # the API's maximum is 7 days; 60 s is our floor, not Cloudflare's
 

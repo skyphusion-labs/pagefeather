@@ -142,6 +142,9 @@ for label, raw in [
     ("a tenant site host", '-s "https://site-one.example.workers.dev/_dbping"'),
     ("an Authorization header", "-s -H 'Authorization: Bearer x' \"%s\"" % U),
     ("a caller -K", '-s -K /dev/null "%s"' % U),
+    ("a host hidden behind #@", '-s "https://nonexistent.invalid#@api.cloudflare.com/client/v4/x"'),
+    ("a second URL", '-s "%s" "https://nonexistent.invalid/second"' % U),
+    ("a backslash in the URL", "-s 'https://nonexistent.invalid\\@api.cloudflare.com/client/v4/x'"),
 ]:
     pr, calls, sleeps, out, rc, left = run([{"status": 200, "body": "{}"}], "GET", False, raw=raw, stdin="b")
     check("refused, %s: exit 2 and nothing sent" % label, (rc, len(calls)), ("2", 0))

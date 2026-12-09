@@ -34,6 +34,8 @@
 # #2078: every Cloudflare API call of this file goes through cf_curl (shell) or cf_retry.urlopen (the mail check's Python),
 # the bounded retry rule of deploy/lib. Sourced once; a test that redefines cf_retry_sleep keeps its version.
 C1_LIB=$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)
+# An empty C1_LIB would put the current directory first on the mail check's sys.path (ernst rt1209-b d).
+[ -n "$C1_LIB" ] && [ -f "$C1_LIB/cf_retry.py" ] || { echo "c1: deploy/lib not found next to this script" >&2; exit 1; }
 # shellcheck source=../lib/cf-api.sh
 declare -F cf_curl >/dev/null || . "$C1_LIB/cf-api.sh"
 

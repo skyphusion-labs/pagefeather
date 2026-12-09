@@ -85,13 +85,18 @@ cf_curl() {
             *@-*|*@/dev/stdin*|*@/dev/fd/*|*'<-'*|*'</dev/stdin'*) refuse "a body read from stdin in a form cf_curl does not buffer ($a); use -d @- or --data-binary @-" ;;
           esac
           args+=("$a" "$v"); continue ;;
-        http://*|https://*) [ -n "$url" ] || url=$a ;;
+        http://*|https://*)
+          # One URL only: curl calls every URL on its line, and the host check below reads the first (ernst rt1209-b #1).
+          [ -z "$url" ] || refuse "a second URL ($a); one cf_curl call is one Cloudflare API call"
+          url=$a ;;
       esac
       args+=("$a")
     done
     # The token goes only to the Cloudflare API (ernst rt1209 #3): a site call routed onto cf_curl by mistake would send
     # it to a tenant site. A loopback host is allowed for the test stand-ins.
-    host=${url#*://}; host=${host%%/*}; host=${host%%\?*}; host=${host##*@}
+    # The host ends at / ? or # (curl reads "https://evil#@api.cloudflare.com/" as the host evil); a backslash is refused.
+    case "$url" in *\\*) refuse "a backslash in the URL" ;; esac
+    host=${url#*://}; host=${host%%/*}; host=${host%%\?*}; host=${host%%#*}; host=${host##*@}
     case "$host" in
       api.cloudflare.com|api.cloudflare.com:443|127.0.0.1|127.0.0.1:*|localhost|localhost:*|'[::1]'|'[::1]:'*) ;;
       *) refuse "the host ${host:-(none)} is not api.cloudflare.com; cf_curl sends the account token, so it calls only the Cloudflare API" ;;
