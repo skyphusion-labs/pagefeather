@@ -1,6 +1,7 @@
 // #782: site update for a core-path site, and the remove checks that are not already
 // pinned in remove-site-test.mjs. A stand-in account only: no live Cloudflare call.
 // Run: node deploy/provision/tests/update-site-test.mjs
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

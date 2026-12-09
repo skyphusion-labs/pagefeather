@@ -2,6 +2,7 @@
 // server-config.mjs, isolated from fetch. Proves each guard can go BOTH ways
 // (reject AND accept), so none is a check that only ever fails or only ever
 // passes.
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { createHash } from 'node:crypto';
 import {
   authorize, validateRequest, resolveBase, selectToken, deriveTarget, buildServerCfg, BadRequest, UpstreamError,

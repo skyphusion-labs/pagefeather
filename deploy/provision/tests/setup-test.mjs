@@ -1,5 +1,6 @@
 // setup.mjs and teardown (#2005), against a stateful fake Cloudflare API (setup-fake-cf.mjs).
 // Run: node deploy/provision/tests/setup-test.mjs [path to a copy of setup.mjs]   (the mutation run passes a mutant copy)
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -140,7 +141,7 @@ async function refused(label, st, argv, re, e = env()) {
 
 // ---- 4. a part-way setup: the route is not made, the rerun resumes, a completed one writes nothing
 {
-  const st = makeAccount({ fail: [`PUT /zones/${ZONE}/rulesets/phases/http_ratelimit`], failOnce: true });
+  const st = makeAccount({ fail: [`PUT /zones/${ZONE}/rulesets/phases/http_ratelimit`], failTimes: 4 }); // 4 = the helper's tries: the PUT is idempotent, so one 500 would be absorbed by the retry
   let threw = null;
   try { await run(mod, st, SETUP); } catch (e) { threw = e; }
   ok('a refused ruleset stops the run (it throws)', !!threw && /stopped part way/.test(threw.message), threw && threw.message);
@@ -330,7 +331,7 @@ const routeAfter = (st, ph) => lastIdx(st.writes, `PUT /zones/${ZONE}/rulesets/p
 }
 {
   // MUST 2: a marked Worker is read on every run and turned off when on
-  const st = makeAccount({ fail: [`POST /accounts/${ACCT}/workers/scripts/wp-wfp-outbound/subdomain`], failOnce: true });
+  const st = makeAccount({ fail: [`POST /accounts/${ACCT}/workers/scripts/wp-wfp-outbound/subdomain`], failTimes: 4 }); // 4 = the helper's tries (the POST is marked idempotent)
   let threw = null; try { await run(mod, st, SETUP); } catch (e) { threw = e; }
   ok('a subdomain POST that fails stops the first run', !!threw);
   const r = await run(mod, st, SETUP);
@@ -466,6 +467,39 @@ for (const [what, mk, re] of LAGS) {
   let threw = null; try { await run(mod, st2, [...TEARDOWN, '--yes'], env(), { sleep: s2.sleep }); } catch (e) { threw = e; }
   ok(`lag: ${what} still present past the bound: the same error as before`, !!threw && re.test(threw.message), threw && threw.message);
   ok(`lag: ${what}: the default bound is 180 s of pauses, each at most 15 s`, s2.total() >= 180000 && s2.total() <= 195000 && s2.ms.every((x) => x <= 15000) && s2.ms.includes(15000), s2.total());
+}
+
+// ---- pagefeather#2065 repro, #2078: ONE transient 500 on a teardown read-back is absorbed by cfFetch's retry, not by the per-call poll ----
+// The first read-back GET of the fallback origin after its DELETE answers HTTP 500, then the real answer. Measured: the requests of that
+// read, the retry lines cfFetch logged (console.error is its default log), and the pauses of settle() (io.sleep). With the helper's
+// retry the read is two requests, one retry line, and settle never pauses. With CF_RETRY_TRIES=1 (the control) the same fault costs a
+// settle pause and no retry line, so this check tells the two apart: run this file with CF_RETRY_TRIES=1 and the first two checks go red.
+async function readbackFault500Once() {
+  const st = await done(); const f = st.fetchImpl; let armed = false, faulted = false, reads = 0;
+  const re = /custom_hostnames\/fallback_origin$/;
+  st.fetchImpl = async (u, i) => {
+    const m = i.method || 'GET'; const full = String(u).split('/client/v4')[1];
+    if (m === 'DELETE' && re.test(full)) armed = true;
+    if (armed && m === 'GET' && re.test(full)) {
+      reads++;
+      if (!faulted) { faulted = true; return { ok: false, status: 500, text: async () => JSON.stringify({ success: false, errors: [{ code: 10001, message: 'stand-in transient failure' }] }) }; }
+    }
+    return f(u, i);
+  };
+  const sl = sleeper(); const lines = []; const realErr = console.error;
+  console.error = (m) => { lines.push(String(m)); };
+  let r;
+  try { r = await run(mod, st, [...TEARDOWN, '--yes'], env(), { sleep: sl.sleep }); } finally { console.error = realErr; }
+  const retries = lines.filter((l) => /^cf api: GET \/zones\/<?\w*>?\/custom_hostnames\/fallback_origin answered HTTP 500 on try 1 of \d+; retrying/.test(l)).length;
+  return { r, reads, retries, pauses: sl.ms.length, faulted };
+}
+{
+  const x = await readbackFault500Once();
+  ok('2065 repro: a read-back that answers 500 once: teardown finishes in the one run', x.faulted && x.r.code === 0 && /teardown done/.test(x.r.out), x.r.err + x.r.out);
+  ok('2065 repro: the helper retried it (2 requests, 1 retry line) and the per-call poll never paused', x.reads === 2 && x.retries === 1 && x.pauses === 0, JSON.stringify({ reads: x.reads, retries: x.retries, pauses: x.pauses }));
+  const prev = process.env.CF_RETRY_TRIES; process.env.CF_RETRY_TRIES = '1';
+  let c; try { c = await readbackFault500Once(); } finally { if (prev === undefined) delete process.env.CF_RETRY_TRIES; else process.env.CF_RETRY_TRIES = prev; }
+  ok('2065 repro control: with the helper retry off (CF_RETRY_TRIES=1) the poll does the work: one pause, no retry line', c.r.code === 0 && c.retries === 0 && c.pauses === 1 && c.reads === 2, JSON.stringify({ reads: c.reads, retries: c.retries, pauses: c.pauses }));
 }
 
 // ---- pagefeather#2065: setup's EMPTY marked container is removed by teardown, read back gone, in the one run ----

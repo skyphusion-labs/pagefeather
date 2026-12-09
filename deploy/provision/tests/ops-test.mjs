@@ -3,6 +3,7 @@
 // right Cloudflare API calls, that the R2 secret is SHA-256(value) with NO
 // trailing newline (the fresh-store finding), and that the shop deploy
 // references a pushed image DIGEST (no build, the hinge).
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import { sha256Hex, r2BucketResource } from '../cf.mjs';

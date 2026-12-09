@@ -3,6 +3,7 @@
 // live account is touched.
 // Run: node deploy/provision/tests/data-teardown-test.mjs
 // PF_SRC=<dir holding provision/ and onboard/> runs the same cases against a copy (data-teardown-mutations.sh breaks one check each).
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';

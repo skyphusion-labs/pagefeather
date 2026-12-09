@@ -60,5 +60,8 @@ deploy/wfp/snapshot.py | subprocess.run(["curl", "-s", "-m", "60", "-K", "-", "-
 # ---- end Python files.
 
 # ---- Node files (seat joan-rt1209).
+deploy/onboard/derive-cli.mjs | const fetchImpl = base ? (url, opts) => fetch(String(url).replace(CF_API, base), opts) : fetch; | 1 | the transport seam handed to deriveAccount, which sends every call through cfFetch (so the retry rule applies); DERIVE_CF_API only rewrites the base URL for tests
+deploy/oneclick-live/live.mjs | const res = await fetchImpl(url + p, { method: 'GET', redirect: 'manual' | 1 | the stranger check: a GET of the Worker's workers.dev URL (the site), not the Cloudflare API; it has its own try loop
+deploy/provision/cli.mjs | curl -sS -H @- -X POST | 1 | a printed install command for the operator to run against the site's /_install, not a call and not the Cloudflare API
 
 # ---- end Node files.

@@ -107,14 +107,15 @@ function parseArgs(argv) {
 }
 
 // One API call; a failed request is a status 0 answer, never a throw that could carry a header.
-async function call(ctx, method, path, body) {
-  try { return await cfFetch(ctx.token, method, path, { body, fetchImpl: ctx.fetchImpl }); }
+// idempotent (#2078): true only for a POST or PATCH that sets the same values each time; every GET, PUT and DELETE retries anyway.
+async function call(ctx, method, path, body, idempotent = false) {
+  try { return await cfFetch(ctx.token, method, path, { body, fetchImpl: ctx.fetchImpl, idempotent }); }
   catch (e) {
     return { status: 0, ok: false, result: null, json: null, raw: '', errors: [{ code: 0, message: `the request failed (${safeErrCode(e)})` }] };
   }
 }
-async function must(ctx, op, subject, method, path, body) {
-  const r = await call(ctx, method, path, body);
+async function must(ctx, op, subject, method, path, body, idempotent = false) {
+  const r = await call(ctx, method, path, body, idempotent);
   if (!r.ok) throw opError(op, subject, r);
   return r;
 }
@@ -332,7 +333,7 @@ async function readSource(rel) { return readFile(fileURLToPath(new URL(rel, impo
 // The workers.dev and preview URLs of a Worker: off, read back (TM-NP1209-14).
 async function forceOff(ctx, name) {
   const sub = `/accounts/${ctx.acct}/workers/scripts/${name}/subdomain`;
-  await must(ctx, 'workersDevOff', name, 'POST', sub, { enabled: false, previews_enabled: false });
+  await must(ctx, 'workersDevOff', name, 'POST', sub, { enabled: false, previews_enabled: false }, true); // #2078: marked, sets the same values and the next line reads them back
   const back = await must(ctx, 'workersDevOff readback', name, 'GET', sub);
   if (!back.result || back.result.enabled !== false || back.result.previews_enabled !== false) throw new Error(`workersDevOff(${name}): workers.dev or preview URLs did not read back off`);
 }

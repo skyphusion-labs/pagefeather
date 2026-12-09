@@ -1,7 +1,9 @@
 // A stateful stand-in for the parts of the Cloudflare API that setup.mjs and teardown use (#2005). In memory, no network.
 // `calls` logs every request as "METHOD path"; `writes` keeps the ones that are not a GET.
 // Knobs on the returned `st`: st.deny (a list of "METHOD /path-prefix" answered 403), st.fail (answered 500, with st.failOnce
-// to fail only the first time), st.chMode ('on' | 'off' | 'auth'), st.subdomainSticky (workers.dev stays on after the POST).
+// to fail only the first time, or st.failTimes: n to fail only the first n times), st.chMode ('on' | 'off' | 'auth'),
+// st.subdomainSticky (workers.dev stays on after the POST). cfFetch retries a 5xx on a GET, PUT, DELETE or marked POST,
+// so a fault that must stop a run has to last the helper's tries (CF_RETRY_TRIES, 4): failTimes: 4.
 export const ACCT = 'a'.repeat(32);
 export const ZONE = 'b'.repeat(32);
 export const ZONE_NAME = 'saas.example';
@@ -31,7 +33,8 @@ export function makeAccount(init = {}) {
     if (method !== 'GET') st.writes.push(tag);
     if (st.deny.some((d) => tag.startsWith(d))) return res(403, { success: false, errors: [{ code: 10000, message: 'Authentication error' }] });
     const fk = st.fail.find((d) => tag.startsWith(d));
-    if (fk && !(st.failOnce && st.failed.has(fk))) { st.failed.add(fk); return res(500, { success: false, errors: [{ code: 10001, message: 'stand-in failure' }] }); }
+    const lim = st.failTimes ?? (st.failOnce ? 1 : Infinity); st.failsSeen = st.failsSeen || {};
+    if (fk && (st.failsSeen[fk] || 0) < lim) { st.failed.add(fk); st.failsSeen[fk] = (st.failsSeen[fk] || 0) + 1; return res(500, { success: false, errors: [{ code: 10001, message: 'stand-in failure' }] }); }
     let m;
     // accounts
     if (method === 'GET' && path === '/accounts') return okJ(st.accounts, { result_info: { total_count: st.accounts.length } });

@@ -3,6 +3,7 @@
 // The button builds ONLY deploy/oneclick, so: the vendored copies equal their
 // sources, no runtime file imports anything outside the directory, the Wrangler pin
 // matches the repo pin, and the setup-page values are named and described.
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
