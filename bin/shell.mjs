@@ -44,8 +44,16 @@ export const SUBCOMMANDS = {
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
     },
   },
-  // setup: { about: '...', usage: ..., run: ... },     (pagefeather#2005)
-  // teardown: { about: '...', usage: ..., run: ... },  (pagefeather#2005)
+  setup: {
+    about: 'make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)',
+    usage: async () => (await import('../deploy/provision/setup.mjs')).USAGE,
+    run: async (argv, env) => (await import('../deploy/provision/setup.mjs')).main(['setup', ...argv], env), // 0 done, 2 refused
+  },
+  teardown: {
+    about: 'remove what setup made (a dry run unless --yes)',
+    usage: async () => (await import('../deploy/provision/setup.mjs')).USAGE,
+    run: async (argv, env) => (await import('../deploy/provision/setup.mjs')).main(['teardown', ...argv], env),
+  },
 };
 
 export const version = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;

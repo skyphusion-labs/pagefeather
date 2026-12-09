@@ -43,9 +43,12 @@
     "deploy/provision/remote-packs.mjs",
     "deploy/provision/scrub.mjs",
     "deploy/provision/server-config.mjs",
+    "deploy/provision/setup.mjs",
     "deploy/provision/shared.mjs",
     "deploy/provision/site-check.mjs",
     "deploy/provision/wp-site-config.mjs",
-    "deploy/release/bundle-manifest.mjs"
+    "deploy/release/bundle-manifest.mjs",
+    "deploy/wfp/dispatcher/worker.js",
+    "deploy/wfp/outbound/worker.js"
   ]
 }

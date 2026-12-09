@@ -109,7 +109,7 @@ async function refused(label, st, argv, re, e = env()) {
   // an answer that is not the documented shape
   const shaped = makeAccount(); const f = shaped.fetchImpl;
   shaped.fetchImpl = async (u, i) => (String(u).includes('/workers/routes') && (i.method || 'GET') === 'GET' ? { ok: true, status: 200, text: async () => JSON.stringify({ success: true, errors: [], result: 'none' }) } : f(u, i));
-  await refused('a route list that is not a list', shaped, SETUP, /could not be read as a list/);
+  await refused('a route list that is not a list', shaped, SETUP, /did not answer a list/);
   const unstructured = makeAccount({ scripts: { 'wp-wfp-outbound': { tags: [], meta: {}, sub: {} } } }); const f2 = unstructured.fetchImpl;
   unstructured.fetchImpl = async (u, i) => (String(u).includes('/tags') ? { ok: false, status: 404, text: async () => '<html>Not Found</html>' } : f2(u, i));
   await refused('an existing Worker whose tags read is a bare 404 is refused, not overwritten', unstructured, SETUP, /exists and its tags could not be read/);
@@ -268,7 +268,9 @@ async function refused(label, st, argv, re, e = env()) {
   try { await run(mod, st, SETUP); } catch { /* expected */ }
   st.fail = [];
   const r = await run(mod, st, [...TEARDOWN, '--yes']);
-  ok('teardown works on a partial set: the marked Worker goes, the unbound namespace is left and named', r.code === 0 && !st.scripts['wp-wfp-outbound'] && st.ns !== null && /left alone: dispatch namespace/.test(r.out), r.err + r.out);
+  ok('teardown on a partial set: the unbound namespace is left and named, the outbound anchor is KEPT, and no done line', r.code === 0 && !!st.scripts['wp-wfp-outbound'] && st.ns !== null && /left alone: dispatch namespace/.test(r.out) && /kept: Worker wp-wfp-outbound/.test(r.out) && !/teardown done/.test(r.out) && /NOT complete/.test(r.out), r.err + r.out);
+  const again = await run(mod, st, SETUP);
+  ok('the kept anchor lets setup resume and finish after a partial teardown', again.code === 0 && st.routes.length === 1 && /resuming/.test(again.out), again.err + again.out);
 }
 {
   const st = await done(); st.foDelete1039 = 2; let sleeps = 0;
@@ -367,7 +369,7 @@ const routeAfter = (st, ph) => lastIdx(st.writes, `PUT /zones/${ZONE}/rulesets/p
   // item 4: the namespace and the map are deleted only when a marked wp-dispatch names them
   const st = makeAccount({ ns: { namespace_name: 'wp-wfp' }, kv: [{ id: 'e'.repeat(32), title: 'wp-wfp-sites' }], kvKeys: { ['e'.repeat(32)]: [] }, scripts: { 'wp-wfp-outbound': { tags: ['pagefeather-setup'], meta: {}, sub: {} } } });
   const r = await run(mod, st, [...TEARDOWN, '--yes']);
-  ok('with only a marked outbound Worker, an empty namespace and map are NOT deleted', r.code === 0 && st.ns !== null && st.kv.length === 1 && !st.scripts['wp-wfp-outbound'], r.err + r.out);
+  ok('with only a marked outbound Worker, an empty namespace and map are NOT deleted', r.code === 0 && st.ns !== null && st.kv.length === 1 && !!st.scripts['wp-wfp-outbound'] && !/teardown done/.test(r.out), r.err + r.out);
   ok('and they are named as left alone', /left alone: KV namespace wp-wfp-sites/.test(r.out) && /left alone: dispatch namespace wp-wfp/.test(r.out));
 }
 {
@@ -399,6 +401,22 @@ const routeAfter = (st, ph) => lastIdx(st.writes, `PUT /zones/${ZONE}/rulesets/p
   const st5 = await done(); st5.scripts['wp-dispatch'].bindingsOverride = [{ type: 'kv_namespace', name: 'SITES', namespace_id: st5.kv[0].id }];
   const r5 = await run(mod, st5, [...TEARDOWN, '--yes']);
   ok('a marked dispatcher that does not bind the namespace: the namespace is left alone, the map goes', r5.code === 0 && st5.ns !== null && st5.kv.length === 0 && /left alone: dispatch namespace/.test(r5.out), r5.err + r5.out);
+  ok('and then there is no done line, the outbound Worker is kept as the anchor, and it says NOT complete', !/teardown done/.test(r5.out) && /NOT complete/.test(r5.out) && !!st5.scripts['wp-wfp-outbound'], r5.out);
+}
+{
+  // A: every list is an array before use; "absent" only on the 404 of the confirming read
+  const asList = (needle, result) => { const st = makeAccount(); const f = st.fetchImpl; st.fetchImpl = async (u, i) => ((i.method || 'GET') === 'GET' && needle(String(u)) ? { ok: true, status: 200, text: async () => JSON.stringify({ success: true, errors: [], result }) } : f(u, i)); return st; };
+  await refused('an account Worker list that is not a list', asList((u) => u.endsWith('/workers/scripts'), { id: 'x' }), SETUP, /account Worker list did not answer a list/);
+  await refused('a zone ruleset list that is not a list', asList((u) => u.endsWith('/rulesets'), 'none'), SETUP, /zone rulesets did not answer a list/);
+  await refused('a KV list that is not a list', asList((u) => /kv\/namespaces\?/.test(u), null), SETUP, /KV namespaces/);
+  await refused('a proxied DNS list that is not a list', asList((u) => /proxied=true/.test(u), {}), SETUP, /proxied DNS records did not answer a list/);
+  await refused('a name DNS list that is not a list', asList((u) => /dns_records\?name=/.test(u), {}), SETUP, /fallback DNS name did not answer a list/);
+  const wk = (status, body) => { const st = makeAccount(); const f = st.fetchImpl; st.fetchImpl = async (u, i) => (String(u).endsWith('/wp-dispatch/tags') ? { ok: false, status, text: async () => JSON.stringify(body) } : f(u, i)); return st; };
+  await refused('a Worker absent from the list whose confirming read is a 500 is NOT absent', wk(500, { success: false, errors: [{ code: 10001, message: 'x' }] }), SETUP, /did not confirm it is absent/);
+  await refused('a Worker absent from the list whose confirming 404 has another code is NOT absent', wk(404, { success: false, errors: [{ code: 7003, message: 'x' }] }), SETUP, /did not confirm it is absent/);
+  const rsx = (status, body) => { const st = makeAccount(); const f = st.fetchImpl; st.fetchImpl = async (u, i) => (String(u).endsWith('/http_ratelimit/entrypoint') && (i.method || 'GET') === 'GET' ? { ok: false, status, text: async () => JSON.stringify(body) } : f(u, i)); return st; };
+  await refused('a ruleset absent from the list whose confirming read is a 500 is NOT absent', rsx(500, { success: false, errors: [{ code: 10001, message: 'x' }] }), SETUP, /did not confirm it is absent/);
+  await refused('a ruleset absent from the list whose confirming 404 has another code is NOT absent', rsx(404, { success: false, errors: [{ code: 7003, message: 'x' }] }), SETUP, /did not confirm it is absent/);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);

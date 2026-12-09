@@ -80,7 +80,7 @@ const refuse = (m) => { throw new Refusal(m); };
 
 const ID_RE = /^[0-9a-f]{32}$/;
 const DNS_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/; // waf.tf / saas-home.tf
-const USAGE = 'usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]\n'
+export const USAGE = 'usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]\n'
   + 'env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK';
 
 const why = (r) => (r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`);
@@ -117,7 +117,7 @@ async function must(ctx, op, subject, method, path, body) {
 // Absence is judged per piece, on the code that piece answers (ernst #2020 MUST 3). A 404 with any other code, or none, is a wrong
 // path or a proxy and is never "absent" (never 7000 or 7003). FROM DOCS / #1983, LIVE CHECK PENDING: an unknown code is a refusal.
 // A Worker is judged by the account script list instead (a positive read), the rulesets by the zone ruleset list.
-const ABSENT = { ns: [100119], ruleset: [10003], fo: [1551] };
+const ABSENT = { ns: [100119], ruleset: [10003], fo: [1551], worker: [10007] };
 const isAbsent = (r, codes) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => codes.includes(e.code));
 const authGap = (r) => r.status === 401 || r.status === 403 || (r.errors || []).some((e) => e.code === 10000 || e.code === 9109);
 
@@ -144,15 +144,15 @@ function specs(ctx, z, fallback) {
     { key: 'acct', perm: null, what: 'the account', path: a, soft: true }, // its name only; not needed
     { key: 'ch', perm: SSL, what: 'the custom hostnames (Cloudflare for SaaS)', path: `/zones/${z}/custom_hostnames?per_page=1`, soft: true },
     { key: 'fo', perm: SSL, what: 'the zone fallback origin', path: `/zones/${z}/custom_hostnames/fallback_origin`, absent: ABSENT.fo },
-    { key: 'routes', perm: RT, what: 'the Worker routes', path: `/zones/${z}/workers/routes` },
-    { key: 'dnsProxied', perm: DNS, what: 'the proxied DNS records', path: `/zones/${z}/dns_records?proxied=true&per_page=100` },
-    { key: 'dnsName', perm: DNS, what: 'the fallback DNS name', path: `/zones/${z}/dns_records?name=${encodeURIComponent(fallback)}&per_page=100` },
-    { key: 'rsList', perm: WAF, what: 'the zone rulesets', path: `/zones/${z}/rulesets` },
+    { key: 'routes', list: true, perm: RT, what: 'the Worker routes', path: `/zones/${z}/workers/routes` },
+    { key: 'dnsProxied', list: true, perm: DNS, what: 'the proxied DNS records', path: `/zones/${z}/dns_records?proxied=true&per_page=100` },
+    { key: 'dnsName', list: true, perm: DNS, what: 'the fallback DNS name', path: `/zones/${z}/dns_records?name=${encodeURIComponent(fallback)}&per_page=100` },
+    { key: 'rsList', list: true, perm: WAF, what: 'the zone rulesets', path: `/zones/${z}/rulesets` },
     { key: 'rsCustom', perm: WAF, what: `the ${PHASE_CUSTOM} ruleset`, path: `/zones/${z}/rulesets/phases/${PHASE_CUSTOM}/entrypoint`, soft: true }, // judged only when the list holds it
     { key: 'rsRate', perm: WAF, what: `the ${PHASE_RATE} ruleset`, path: `/zones/${z}/rulesets/phases/${PHASE_RATE}/entrypoint`, soft: true },
     { key: 'ns', perm: WS, what: `the dispatch namespace ${NAMESPACE}`, path: `${a}/workers/dispatch/namespaces/${NAMESPACE}`, absent: ABSENT.ns },
-    { key: 'kv', perm: KVP, what: 'the KV namespaces', run: () => listKv(ctx) },
-    { key: 'scripts', perm: WS, what: 'the account Worker list', path: `${a}/workers/scripts` },
+    { key: 'kv', list: true, perm: KVP, what: 'the KV namespaces', run: () => listKv(ctx) },
+    { key: 'scripts', list: true, perm: WS, what: 'the account Worker list', path: `${a}/workers/scripts` },
     { key: 'outbound', perm: WS, what: `the tags of ${OUTBOUND}`, path: `${a}/workers/scripts/${OUTBOUND}/tags`, soft: true }, // the mark only; existence is the list
     { key: 'dispatcher', perm: WS, what: `the tags of ${DISPATCHER}`, path: `${a}/workers/scripts/${DISPATCHER}/tags`, soft: true },
   ];
@@ -164,7 +164,7 @@ async function gather(ctx, z, fallback) {
   const reads = {}; const gaps = new Map(); const bad = [];
   sp.forEach((s, i) => {
     const r = res[i]; reads[s.key] = r;
-    if (r.ok) return;
+    if (r.ok) { if (s.list && !Array.isArray(r.result)) bad.push(`${s.what} did not answer a list`); return; }
     if (authGap(r) && s.perm) { gaps.set(s.perm, [...(gaps.get(s.perm) || []), s.what]); return; }
     if (s.soft || (s.absent && isAbsent(r, s.absent))) return;
     bad.push(`${s.what} could not be read (${why(r)})`);
@@ -187,7 +187,11 @@ const state = (s, note, data) => ({ state: s, note, ...(data ? { data } : {}) })
 // Existence from the account Worker list (positive); the tags read judges the mark only.
 function workerState(listRes, tagsRes, name) {
   const listed = Array.isArray(listRes.result) && listRes.result.some((s) => s && s.id === name);
-  if (!listed) return tagsRes.ok ? state('foreign', `${name} is not in the account Worker list but its tags read answered: the two reads disagree, so it is not treated as absent`) : state('absent');
+  if (!listed) {
+    if (tagsRes.ok) return state('foreign', `${name} is not in the account Worker list but its tags read answered: the two reads disagree, so it is not treated as absent`);
+    // Absent only when the list omits it AND the confirming read is the 404 of a Worker that is not there (never an error, never another code).
+    return isAbsent(tagsRes, ABSENT.worker) ? state('absent') : state('foreign', `${name} is not in the account Worker list but its tags read did not confirm it is absent (${why(tagsRes)})`);
+  }
   if (!tagsRes.ok || !Array.isArray(tagsRes.result)) return state('foreign', `${name} exists and its tags could not be read`);
   return tagsRes.result.includes(TAG) ? state('ours') : state('foreign', `${name} exists and has no setup mark (made by Terraform, by hand or by another tool)`);
 }
@@ -205,7 +209,10 @@ const isDone = (st) => st.state === 'ours' && st.complete === true;
 
 function rulesetState(listRes, entryRes, spec) {
   const listed = Array.isArray(listRes.result) && listRes.result.some((x) => x && x.phase === spec.phase && x.kind === 'zone');
-  if (!listed) return entryRes.ok ? state('foreign', `the zone ruleset list does not hold the ${spec.phase} ruleset but its entrypoint read answered: the two reads disagree, so it is not treated as absent`) : state('absent');
+  if (!listed) {
+    if (entryRes.ok) return state('foreign', `the zone ruleset list does not hold the ${spec.phase} ruleset but its entrypoint read answered: the two reads disagree, so it is not treated as absent`);
+    return isAbsent(entryRes, ABSENT.ruleset) ? state('absent') : state('foreign', `the ${spec.phase} ruleset is not in the zone ruleset list but its entrypoint read did not confirm it is absent (${why(entryRes)})`);
+  }
   if (!entryRes.ok) return state('foreign', `the ${spec.phase} ruleset exists and could not be read (${why(entryRes)})`);
   const rs = entryRes.result;
   if (!rs || typeof rs !== 'object' || !Array.isArray(rs.rules)) return state('foreign', `the ${spec.phase} ruleset is not the documented shape`);
@@ -519,12 +526,15 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
   if (p.dispatcher.state === 'ours') steps.push(['dispatcher', `Worker ${DISPATCHER}`]);
   if (kvOk) steps.push(['kv', `KV namespace ${KV_TITLE} (${kvId})`]);
   if (nsOk) steps.push(['ns', `dispatch namespace ${NAMESPACE}`]);
-  if (p.outbound.state === 'ours') steps.push(['outbound', `Worker ${OUTBOUND}`]);
+  // ernst #2020 B: the marked outbound Worker is the anchor that lets setup and teardown find a namespace or map left behind.
+  const leftBehind = (p.ns.state === 'ours' && !nsOk) || (p.kv.state === 'ours' && !kvOk);
+  if (p.outbound.state === 'ours' && !leftBehind) steps.push(['outbound', `Worker ${OUTBOUND}`]);
   out(`account ${ctx.acct} (${zc.accountName}), zone ${zoneName} (${z})`);
   for (const [k, spec] of [['custom', FLOOR_RULESETS[0]], ['rate', FLOOR_RULESETS[1]]]) if (p[k].state === 'foreign' && !p[k].marked) out(`left alone: ${spec.phase} holds rules that are not setup's (no setup mark)`);
   if (p.kv.state === 'ours' && !kvOk) out(`left alone: KV namespace ${KV_TITLE}: no marked ${DISPATCHER} names it. If it is empty, run setup again to finish and then teardown, or delete it by hand.`);
   if (p.ns.state === 'ours' && !nsOk) out(`left alone: dispatch namespace ${NAMESPACE}: no marked ${DISPATCHER} binds it. If it is empty, run setup again to finish and then teardown, or delete it by hand.`);
-  if (!steps.length) { out('nothing carrying the setup mark was found: nothing to tear down.'); return 0; }
+  if (leftBehind && p.outbound.state === 'ours') out(`kept: Worker ${OUTBOUND}, the mark that lets setup and teardown find what is left behind`);
+  if (!steps.length) { out(leftBehind ? 'teardown has nothing it may delete. It is NOT complete: see "left alone" above.' : 'nothing carrying the setup mark was found: nothing to tear down.'); return 0; }
   out(yes ? 'teardown will delete, in this order:' : 'DRY RUN. teardown would delete, in this order:');
   for (const [, t] of steps) out(`  - ${t}`);
   if (!yes) { out('Nothing was changed. Run again with --yes to delete these.'); return 0; }
@@ -593,6 +603,7 @@ export async function teardown({ ctx, z, zoneName, fallback, yes }, io) {
     e.message = `${e.message}; teardown stopped part way. Run it again: it works on a partial set`;
     throw e;
   }
+  if (leftBehind) { out('teardown is NOT complete: what it was allowed to delete is gone and read back gone; see "left alone" above. The namespace or site map is still there.'); return 0; }
   out('teardown done: every piece was deleted and read back gone.');
   return 0;
 }

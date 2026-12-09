@@ -167,6 +167,35 @@ const go = async (argv, env = {}, subcommands) => {
   }
 }
 
+// setup and teardown (pagefeather#2005)
+{
+  const h = await go(['--help']);
+  ok('--help lists setup and teardown', /\bsetup\b/.test(h.out) && /\bteardown\b/.test(h.out), h.out);
+  for (const c of ['setup', 'teardown']) {
+    const u = await go([c, '--help']);
+    ok(`${c} --help prints the usage, exit 0`, u.code === 0 && /--zone-name/.test(u.out) && /WFP_SAAS_ZONE_ID/.test(u.out), u.out);
+  }
+  const errs = []; const realErr = console.error; console.error = (...a) => errs.push(a.join(' '));
+  let r; try { r = await go(['setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: TOKEN }); } finally { console.error = realErr; }
+  ok('a refusal of setup maps through as exit code 2, and the token is in no output', r.code === 2 && !errs.join('\n').includes(TOKEN) && /REFUSED/.test(errs.join('\n')), `${r.code} ${errs.join('|')}`);
+  const t = await go(['teardown'], { CLOUDFLARE_API_TOKEN: TOKEN }).catch((e) => ({ code: 99, err: String(e) }));
+  ok('teardown with no --zone-name is a refusal, exit 2', t.code === 2, `${t.code} ${t.err}`);
+  for (const c of ['setup', 'teardown']) {
+    const g = await go([c, '--zone-name', TOKEN], { CLOUDFLARE_API_TOKEN: TOKEN });
+    ok(`${c}: a secret on the command line is refused before anything runs (exit 1), and is in no output`, g.code === 1 && /secret value is on the command line/.test(g.err) && !g.err.includes(TOKEN) && !g.out.includes(TOKEN), g.err);
+    const k = 'cfut_' + 'k'.repeat(30);
+    const g2 = await go([c, '--zone-name', k], {});
+    ok(`${c}: a key shaped value on argv is refused`, g2.code === 1 && !g2.err.includes(k), g2.err);
+  }
+  const boom = (m) => ({ about: 'x', usage: async () => '', run: async () => { throw new Error(m); } });
+  for (const c of ['setup', 'teardown']) {
+    const s = await go([c, 'x'], env0, { [c]: boom(`failed with ${TOKEN} then ${PSID}`) });
+    ok(`the one catch scrubs a ${c} error`, s.code === 1 && !s.err.includes(TOKEN) && !s.err.includes(PSID) && /\[hidden\]/.test(s.err), s.err);
+  }
+  const tc = await go(['setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: 'a bad token' }).catch((e) => ({ code: 99, err: String(e) }));
+  ok('a malformed token through the real setup is a refusal (exit 2), not a crash', tc.code === 2, `${tc.code} ${tc.err}`);
+}
+
 // M2: PlanetScale token shapes, with the token NOT in the environment; the guard runs before any echo of argv
 {
   const tk = ['pscale_tkn_' + 'AbC9'.repeat(8), 'pscale_pw_' + 'xY7_'.repeat(8)];
