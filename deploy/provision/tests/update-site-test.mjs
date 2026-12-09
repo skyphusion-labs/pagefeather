@@ -58,6 +58,7 @@ function account({ entry = ENTRY, script = true, bindings = LIVE, bindingsStatus
     const p = url.split('/client/v4')[1];
     const m = init.method;
     calls.push(`${m} ${p}`);
+    if (m === 'GET' && /\/zones\/[^/?]+$/.test(p)) return okJ({ name: 'skyphusionwp.dev' });
     // The key list, as the real API answers it (#1806: the remove read-back judges absence from the value GET and this list).
     if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []);
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
@@ -82,7 +83,7 @@ function account({ entry = ENTRY, script = true, bindings = LIVE, bindingsStatus
       }
       if (m === 'DELETE') { st.script = false; return okJ({}); }
     }
-    if (m === 'GET' && /\/dns_records\?/.test(p)) return okJ([{ id: 'DNS1' }]);
+    if (m === 'GET' && /\/dns_records\?/.test(p)) return okJ([{ id: 'DNS1', type: 'AAAA', name: 'acme.skyphusionwp.dev', content: '100::', proxied: true }]);
     if (m === 'GET' && /\/storage\/kv\/namespaces\?/.test(p)) return okJ([{ id: 'OC1', title: 'wp-wfp-acme-oc' }]);
     if (m === 'GET' && /\/queues\?/.test(p)) return okJ([{ queue_id: 'Q1', queue_name: 'wp-wfp-acme-email' }, { queue_id: 'Q2', queue_name: 'wp-wfp-acme-email-dlq' }]);
     if (m === 'GET' && /\/r2\/buckets\/[^/]+\/objects/.test(p)) return okJ({ objects: [] });
@@ -221,7 +222,7 @@ const at = (calls, s) => calls.findIndex((c) => c.startsWith(s));
     const p = String(url).split('/client/v4')[1];
     calls.push(`${init.method} ${p}`);
     const okBody = (result) => ({ ok: true, status: 200, text: async () => JSON.stringify({ success: true, result }) });
-    if (init.method === 'GET' && /\/dns_records/.test(p)) return okBody([{ id: 'rec1' }]);
+    if (init.method === 'GET' && /\/dns_records/.test(p)) return okBody([{ id: 'rec1', type: 'AAAA', name: 'demo-ddd.skyphusionwp.dev', content: '100::', proxied: true }]);
     if (init.method === 'GET' && /\/storage\/kv\/namespaces\?/.test(p)) return okBody([{ id: 'OCOLD', title: 'wp-wfp-demo-ddd-oc' }]);
     if (init.method === 'GET' && /\/queues\?/.test(p)) return okBody([
       { queue_id: 'Q1', queue_name: 'wp-wfp-demo-ddd-email' },
@@ -235,7 +236,7 @@ const at = (calls, s) => calls.findIndex((c) => c.startsWith(s));
   const done = await teardownDemoSite({ acct: 'ACCT', token: 'wp-tok', fetchImpl }, env, 'demo-ddd.skyphusionwp.dev',
     { name: 'demo-ddd', script: 'site-demo-ddd', mediaBucket: 'wp-wfp-demo-ddd-media', saasZoneId: 'SERVERZONE' });
   const want = [
-    'GET /zones/SERVERZONE/dns_records?type=AAAA&name=demo-ddd.skyphusionwp.dev',
+    'GET /zones/SERVERZONE/dns_records?type=AAAA&name=demo-ddd.skyphusionwp.dev&content=100%3A%3A',
     'DELETE /zones/SERVERZONE/dns_records/rec1',
     'DELETE /accounts/ACCT/workers/dispatch/namespaces/wp-wfp/scripts/site-demo-ddd',
     'GET /accounts/ACCT/storage/kv/namespaces?per_page=100&page=1',

@@ -546,12 +546,17 @@ export async function deleteVectorizeIndex(ctx, name) {
   throw opError('deleteVectorizeIndex', name, r);
 }
 
+// TM-NP1209-22: delete only the record `ensureProxiedHostname` makes: type AAAA, this exact name, content 100::, proxied.
+// A record of the same name with other content (or not proxied) is someone else's and stays; it is never listed for deletion.
+const isOurRoutingRecord = (rec, hostname) => Boolean(rec) && typeof rec.id === 'string' && rec.id !== ''
+  && rec.type === 'AAAA' && typeof rec.name === 'string' && rec.name.toLowerCase() === String(hostname).toLowerCase()
+  && rec.content === '100::' && rec.proxied === true;
 export async function deleteProxiedHostname(ctx, { zoneId, hostname }) {
   const list = await cfFetch(ctx.token, 'GET',
-    `/zones/${zoneId}/dns_records?type=AAAA&name=${encodeURIComponent(hostname)}`, { fetchImpl: ctx.fetchImpl });
+    `/zones/${zoneId}/dns_records?type=AAAA&name=${encodeURIComponent(hostname)}&content=${encodeURIComponent('100::')}`, { fetchImpl: ctx.fetchImpl });
   if (list.status === 404) return { deleted: hostname, count: 0 };
   if (!list.ok) throw opError('deleteProxiedHostname list', hostname, list);
-  const recs = list.result || [];
+  const recs = (Array.isArray(list.result) ? list.result : []).filter((rec) => isOurRoutingRecord(rec, hostname));
   for (const rec of recs) {
     const d = await cfFetch(ctx.token, 'DELETE', `/zones/${zoneId}/dns_records/${rec.id}`, { fetchImpl: ctx.fetchImpl });
     if (!d.ok && d.status !== 404) throw opError('deleteProxiedHostname', hostname, d);

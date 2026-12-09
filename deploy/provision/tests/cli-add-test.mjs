@@ -22,6 +22,7 @@ function fakeApi({ installFails = false, existing = null } = {}) {
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || 'GET';
     calls.push({ url, method, body: init.body });
+    if (method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return res({ success: true, result: { name: 'skyphusionwp.dev' } });
     if (method === 'POST' && url.endsWith('/_install')) {
       return installFails ? res({}, 503) : res({ out: '{"installed":true,"user_id":1}' });
     }
@@ -118,7 +119,7 @@ ok('installFinishHint quotes a path with a space', installFinishHint('x', 'h.exa
   const api = fakeApi();
   const tf = join(dir, 'host.token');
   const msg = await rej(() => run(api, tf, { WP_HOSTNAME: 'a.dev/$(touch INJECTED)' }));
-  ok('N1: a WP_HOSTNAME that is not an FQDN is refused, nothing made, no token file', /not a valid FQDN/.test(msg || '') && api.mutating().length === 0 && !existsSync(tf));
+  ok('N1: a WP_HOSTNAME that is not an FQDN is refused, nothing made, no token file', /not inside the SaaS zone/.test(msg || '') && api.mutating().length === 0 && !existsSync(tf));
   ok('N1: the hint quotes the URL', installFinishCommand('h.example.dev', '/t').includes("'https://h.example.dev/_install'"));
 }
 // N6: a token file value starting with - is refused
@@ -229,6 +230,7 @@ function statefulApi({ dnsFailsOnce = true, seed = {}, seedScripts = [], kvStale
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || 'GET';
     calls.push({ url, method, body: init.body });
+    if (method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return res({ success: true, result: { name: 'skyphusionwp.dev' } });
     let m;
     if (method === 'POST' && url.endsWith('/_install')) return res({ out: '{"installed":true,"user_id":1}' });
     if (method === 'POST' && /\/dns_records$/.test(url)) {

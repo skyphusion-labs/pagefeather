@@ -18,8 +18,9 @@ function account({ have = {}, fail = null } = {}) {
   const fetchImpl = async (url, init) => {
     const p = url.split('/client/v4')[1]; const m = init.method; const c = `${m} ${p}`;
     calls.push(c);
+    if (m === 'GET' && /\/zones\/[^/?]+$/.test(p)) return okJ({ name: 'skyphusionwp.dev' });
     if (fail && c.startsWith(fail)) return res(500, { success: false, errors: [{ code: 10000, message: 'stand-in failure' }] });
-    if (m === 'GET' && /\/dns_records\?/.test(p)) return okJ(have.dns ? [{ id: 'DNS1' }] : []);
+    if (m === 'GET' && /\/dns_records\?/.test(p)) return okJ(have.dns ? [{ id: 'DNS1', type: 'AAAA', name: 'acme.skyphusionwp.dev', content: '100::', proxied: true }] : []);
     if (m === 'GET' && /\/storage\/kv\/namespaces\?/.test(p)) return okJ(have.oc ? [{ id: 'OC1', title: 'wp-wfp-acme-oc' }, { id: 'OTHER', title: 'wp-wfp-other-oc' }] : [{ id: 'OTHER', title: 'wp-wfp-other-oc' }]);
     if (m === 'GET' && /\/queues\?/.test(p)) return okJ(have.queues ? [{ queue_id: 'Q1', queue_name: 'wp-wfp-acme-email' }, { queue_id: 'Q2', queue_name: 'wp-wfp-acme-email-dlq' }] : []);
     if (m === 'GET' && /\/r2\/buckets\/[^/]+\/objects/.test(p)) return have.bucket ? okJ({ objects: [] }) : res(404, { success: false, errors: [{ code: 10006, message: 'no bucket' }] });
@@ -133,6 +134,7 @@ function live({ entry = true, sticky = false, hideGets = 0, staleGets = 0, listS
   const st = { entry, script: true, hide: hideGets, stale: 0, listStale, deleted: false }; const calls = [];
   const fetchImpl = async (url, init) => {
     const p = url.split('/client/v4')[1]; const m = init.method; calls.push(`${m} ${p}`);
+    if (m === 'GET' && /\/zones\/[^/?]+$/.test(p)) return okJ({ name: 'skyphusionwp.dev' });
     if (m === 'GET' && /\/storage\/kv\/namespaces\/MAP\/keys/.test(p)) { if (readFails && st.deleted) return res(500, { success: false, errors: [{ code: 10000, message: 'stand-in' }] }); if (st.deleted && st.listStale > 0) { st.listStale--; return okJ([{ name: 'acme.skyphusionwp.dev' }]); } return okJ(st.entry ? [{ name: 'acme.skyphusionwp.dev' }] : []); }
     if (/\/storage\/kv\/namespaces\/MAP\/values\//.test(p)) {
       if (m === 'GET' && st.entry && st.hide > 0) { st.hide--; return res(404, { success: false, errors: [{ code: 10009, message: 'key not found' }] }); }

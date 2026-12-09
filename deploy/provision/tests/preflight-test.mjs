@@ -23,6 +23,7 @@ function api({ accounts = [{ id: ACCT, name: 'one' }], kvTitles = [{ id: KV, tit
     if (/\/accounts\?/.test(url)) return res(200, { success: true, result: accounts, result_info: { total_count: accounts.length } });
     if (/\/storage\/kv\/namespaces\?/.test(url)) return res(200, { success: true, result: kvTitles });
     if (/\/workers\/dispatch\/namespaces\/[^/]+$/.test(url)) return res(nsStatus, nsStatus < 400 ? { success: true, result: {} } : { success: false, errors: [{ code: 100119, message: 'namespace not found' }] });
+    if (/\/zones\/[^/]+$/.test(url)) return res(200, { success: true, result: { name: 'skyphusionwp.dev' } });
     if (/\/zones\/[^/]+\/dns_records/.test(url)) return res(zoneStatus, zoneStatus < 400 ? { success: true, result: [] } : { success: false, errors: [{ code: 10000, message: 'Authentication error' }] });
     return res(404, { success: false, errors: [{ code: 7003, message: 'no route' }] });
   };

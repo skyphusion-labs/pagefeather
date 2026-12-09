@@ -298,7 +298,9 @@ export const REMOVE_DATA_LOSS = 'Deleting the site code deletes the site databas
 export async function removeNamespaceSite(ctx, { ns, kvId, hostname, name, entry = null, saasZoneId, deleteData = false, withEntry = true, keepGoing = false }) {
   assertValidName(name);
   const e = entry || {};
-  const script = typeof e.script === 'string' ? e.script : `site-${name}`;
+  // pagefeather#1781: an entry that is not this site's own is never acted on (the rule of #1775). Checked before any plan or call.
+  if (entry && entry.script !== `site-${name}`) throw new Error(`removeNamespaceSite: the registry entry ${hostname} has script ${JSON.stringify(entry.script)}, not site-${name}. It belongs to another site. Nothing was deleted.`);
+  const script = `site-${name}`;
   const zone = saasZoneId || e.saasZoneId;
   const steps = [];
   if (zone && e.customHostnameId) steps.push({ part: 'custom hostname', what: e.customHostnameId, run: () => deleteCustomHostname(ctx, { saasZoneId: zone, id: e.customHostnameId }) });
