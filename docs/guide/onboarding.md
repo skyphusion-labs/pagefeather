@@ -204,7 +204,7 @@ Look for `"cloudflare_billed": true` in the answer. Measured by the lead on 2026
   ```
 
   The last command must answer that the database is not found. If it shows the database, it is still running, and it still costs money.
-- **The npm CLI does the same (#2053).** `node deploy/provision/cli.mjs remove my-store --delete-data` (a SaaS-zone site) deletes the Hyperdrive config and the database, with the proofs, the confirmation by name and the read-back described in [the operator guide](operator.md#a-saas-zone-site-the-provisioning-cli). It needs `PSCALE_ORG`, `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` with the three accesses below. With no token it keeps the database, prints the hand command above and exits 3.
+- **The npm CLI does the same (#2053).** `node deploy/provision/cli.mjs remove my-store --delete-data` (a SaaS-zone site) deletes the Hyperdrive config and the database, with the proofs, the confirmation by name and the read-back described in [the operator guide](operator.md#a-saas-zone-site-the-provisioning-cli). It needs `PSCALE_ORG`, `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` with the three accesses below. With no token it keeps the database, prints the hand command above and exits 3. The package does the same from version 0.4.2; see [the npm package](#the-npm-package-no-clone).
 - **The login for the delete.** Do not use the token from step 3 (it has no delete access, and it must not get it: see the note in step 3). Log in with `pscale auth login`. Or make a separate service token for this one remove, and delete that token after. The remove passes `PLANETSCALE_SERVICE_TOKEN` and `PLANETSCALE_SERVICE_TOKEN_ID` to `pscale` when they are set, so unset both in that shell if you use `pscale auth login`.
 
   The separate token needs three accesses, because the remove must read the database (HTTP 200) and list its branch passwords before it deletes it. Measured on 2026-12-08 with pscale 0.360.0: with `delete_databases` alone the read answers HTTP 404 and the remove stops with "could not check", and nothing is deleted. Adding `read_database` for the one database makes the read answer 200. With `delete_databases` and `read_database` the remove then stops with "could not read the password list", and nothing is deleted. Adding `read_branch` for the one database makes the list answer. Use `--ttl` short; replace the dots with your values:
@@ -302,6 +302,84 @@ node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID" 
 `add` prints the admin address, user and password once (#1779); copy the password then. `--token-file` saves the site token to a new file, mode 600 (a file that already exists is refused). You need that token to run the post-install check by hand or to finish a failed install, and it cannot be read back from the Worker. If the install fails, `add` exits 1 and prints the one step that finishes it.
 
 `--hyperdrive` is required for `--kind a` (it is the config id from onboarding). The CLI reads the configuration: a PlanetScale host gives the provider (and from it the SQL mode and the object cache versions off, #1722) and, for a direct host such as `us-east.connect.psdb.cloud`, the placement `aws:us-east-1` (#1766). It prints what it found. For another provider, `--placement` is required (#1063): the database's region as `<aws|gcp|azure>:<region>`, for example `azure:westus2`, so the Worker runs next to its database. Measured on #1054, a Worker across the country from its database was 2 to 5 times slower. `--placement none` places none, on purpose. `--hyperdrive-sql-mode` is only for a strict provider that the CLI cannot tell from the host. There is no SQLite migration step: the database lives in your provider, not in a Durable Object. See [deploy/provision/cli.mjs](../../deploy/provision/cli.mjs) (PR #243).
+
+#### The npm package (no clone)
+
+You can run the same steps with no clone of this repository. The npm package `pagefeather` holds the command line. Run it with `npx` from an empty folder. The package fetches the approach A bundle for you, and it checks every file of that bundle against a digest that is pinned inside the package (the release attestation backs that digest). If a check fails, nothing is uploaded.
+
+**Pin the version.** Put `pagefeather@<version>` on every command. The examples use `0.4.2`. Do not use a bare `npx pagefeather`: a pinned version is the one you can read about and check. `npm view pagefeather@0.4.2 version dist.integrity` shows what npm serves.
+
+**What 0.4.2 changed** (the first version with both):
+
+- `site remove <name> --delete-data` now also deletes the Hyperdrive config and the PlanetScale database that onboarding made for the site (#2054). In 0.4.1 it kept both, and the database kept billing until you deleted it by hand. The command proves first that both belong to this site. You confirm the database by name (`DELETE_DATABASE=<the exact database name>`, or type the name on the terminal). It needs a PlanetScale token with database-level access on that one database, not the token you made the database with. Each delete is read back (HTTP 404) before the command says it is gone. The details are in the [operator guide](operator.md#a-saas-zone-site-the-provisioning-cli).
+- `teardown --yes` polls each read-back. The budget is 180 seconds by default. `PF_TEARDOWN_READBACK_S` sets it, a whole number from 10 to 900 (#2066). In 0.4.1 teardown read once, and the lag of Cloudflare's lists stopped it part way.
+
+**What you need.**
+
+- Node 22 or later. The command stops at once on an older Node and runs nothing.
+- `pscale` (the PlanetScale command line), for `onboard planetscale` ([step 2 above](#get-planetscale-through-cloudflare)).
+- A SaaS zone: a zone you made for this, with Cloudflare for SaaS on, no Worker route, no proxied DNS record and no custom hostname. `setup` refuses a zone that is in use.
+- A Cloudflare API token, scoped to the one account and the one zone. It needs these permissions:
+
+  | Scope | Permission | What needs it |
+  | --- | --- | --- |
+  | Account | Workers Scripts Edit | setup, teardown, site add and remove |
+  | Account | Workers KV Storage Edit | setup, teardown, site add and remove |
+  | Account | Hyperdrive Edit | onboard, site add and remove |
+  | Account | Hyperdrive PlanetScale Setup | onboard (Hyperdrive Edit does not cover it) |
+  | Account | Workers R2 Storage Edit | site remove (the media bucket) |
+  | Account | Queues Edit | site remove (the email queues) |
+  | Account | Vectorize Edit | site remove (the search index) |
+  | Zone | Zone Read | setup, teardown, site add |
+  | Zone | DNS Edit | setup, teardown, site add and remove |
+  | Zone | Workers Routes Edit | setup, teardown |
+  | Zone | SSL and Certificates Edit | setup, teardown |
+  | Zone | Zone WAF Edit | setup, teardown |
+
+  Set an end date on the token and delete it when you are done. The account permissions reach every Worker, KV namespace, bucket, Hyperdrive config, queue and index of the account, because Cloudflare has no narrower scope. Use a test account, or an account where that is acceptable.
+- A PlanetScale token for the database you make: the organization access `create_databases` and nothing more ([step 3 of PlanetScale](#get-planetscale-through-cloudflare)). For the remove, a second token with database-level access on the one site database, with a short `--ttl` (see "Stop it" above).
+
+Every secret comes from the environment. The command refuses a secret on the command line.
+
+**The steps.** Run them in an empty folder. Put your values in place of the dots.
+
+```sh
+mkdir pagefeather-run && cd pagefeather-run
+export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... PSCALE_ORG=...
+export PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
+export WFP_SAAS_ZONE_ID=... WFP_SAAS_FALLBACK=fallback.<your SaaS zone>
+
+npx pagefeather@0.4.2 --version
+npx pagefeather@0.4.2 onboard planetscale --name my-store --out onboard.env
+npx pagefeather@0.4.2 setup --zone-name <your SaaS zone>
+```
+
+`setup` prints `setup done. WFP_KV_ID=<id>`. Keep that id. Then add the site. `onboard.env` holds `HYPERDRIVE_ID`.
+
+```sh
+. ./onboard.env
+npx pagefeather@0.4.2 site add my-store --kind a --hyperdrive "$HYPERDRIVE_ID" --token-file ./my-store.token
+```
+
+`site add` prints the admin address, the user and the password once. Copy the password then. The site is at `https://my-store.<your SaaS zone>/`.
+
+To remove the site and its data, first change the PlanetScale token to the remove token. Then:
+
+```sh
+export WFP_KV_ID=<the id from setup> WFP_NAMESPACE=wp-wfp DELETE_DATABASE=my-store
+npx pagefeather@0.4.2 site remove my-store --delete-data
+```
+
+With no PlanetScale token, no organization or no confirmation, the command keeps the database. It prints the hand command and exits 3. A database that is kept still bills. When no site is left in the zone, make the shared pieces go away:
+
+```sh
+npx pagefeather@0.4.2 teardown --zone-name <your SaaS zone>          # a dry run
+npx pagefeather@0.4.2 teardown --zone-name <your SaaS zone> --yes
+```
+
+Teardown ends with the line `teardown done: every piece was deleted and read back gone.` Exit 3 means it deleted what it may and left the namespace or the site map behind. It refuses while a site is left. It deletes only pieces that carry setup's mark.
+
+**Limits of the npm path.** The list is in [limits](limits.md#the-npm-package-npx-pagefeather). In short: approach A sites only, SaaS-zone sites only, the setup pieces are not in Terraform state, and the WAF is the floor only. Read that section before you use it.
 
 Compare with the b-dosql kind, which is `site add --kind wp` in [framework.md](framework.md).
 

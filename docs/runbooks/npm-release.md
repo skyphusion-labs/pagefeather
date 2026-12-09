@@ -1,0 +1,164 @@
+# Runbook: release the npm package
+
+**Status: written 2026-12-09 for sprint np1209 (epic #2002, issue #2007).** This page is the operator's step list for one release. [releasing.md](../engineering/releasing.md) is the contract: it says what a release is and why. If this page and that page disagree, that page wins and this page has a defect.
+
+A release makes three things: a GitHub Release with the bundle assets, an attestation of `a.SHA256SUMS`, and the npm package `pagefeather` with provenance. One tag starts all three.
+
+## Who does what
+
+- **A maintainer** opens the release pull request.
+- **An organization admin** creates the `v*` tag. Only admins can (ruleset 19175737, as [releasing.md](../engineering/releasing.md#the-npm-package-pagefeather2006) says), and the npm token path depends on that.
+- **An npm owner of the package** re-creates the trusted publisher when it expires (step 7). No one else can.
+
+## 1. The release pull request
+
+1. Change `VERSION` and `version` in `package.json` to the same new value, in one pull request. Before 1.0, a change that adds something is a MINOR bump. A fix is a PATCH bump.
+2. Run `node tests/package/pack-files-test.mjs`. It fails when the two files differ.
+3. Title: `chore(release): vX.Y.Z`. The body says why and lists the files.
+4. Merge it through the merge queue (next section). Nobody pushes a release commit to `main`.
+
+## 2. The merge queue
+
+`main` merges through a merge queue. Use GraphQL. `gh pr view --json isInMergeQueue` does not exist.
+
+**Enqueue.** Read the pull request id and the head sha. Then enqueue with `expectedHeadOid`. The call is refused when the head moved after you read it.
+
+```sh
+gh pr view <n> --repo skyphusion-labs/pagefeather --json id,headRefOid
+gh api graphql -f query='mutation($id: ID!, $oid: GitObjectID) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $oid}) { mergeQueueEntry { state position } } }' -f id=<the id> -f oid=<the head sha>
+```
+
+**Read the state.**
+
+```sh
+gh api graphql -f query='{repository(owner:"skyphusion-labs",name:"pagefeather"){pullRequest(number:<n>){state isInMergeQueue mergeQueueEntry{state position}}}}'
+```
+
+**Read why a pull request left the queue.** Read the last `REMOVED_FROM_MERGE_QUEUE_EVENT`. Its `reason` is a word, for example `manual`, `failed_checks` or `merged` (read on #2061, 2026-12-09).
+
+```sh
+gh api graphql -f query='{repository(owner:"skyphusion-labs",name:"pagefeather"){pullRequest(number:<n>){timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT], last:3){nodes{... on RemovedFromMergeQueueEvent{reason createdAt}}}}}}'
+```
+
+**Rules.**
+
+- The approval must come from someone other than the person who pushed last. A push after the approval discards it.
+- The queue tests the merge onto the current `main`. Do not rebase or update an approved pull request only to catch up ([AGENTS.md](../../AGENTS.md)).
+- After the merge, read `state` again. It must read `MERGED`. Then read the merge commit sha from `mergeCommit { oid }`; the tag in step 3 goes on that sha.
+
+## 3. The signed tag
+
+Tag the merge commit, with a signed annotated tag. Never tag a branch head.
+
+```sh
+git fetch origin
+git tag -s -a vX.Y.Z -m "vX.Y.Z" <merge commit sha>
+git tag -v vX.Y.Z
+git rev-parse "vX.Y.Z^{commit}"     # must print the merge commit sha
+git push origin vX.Y.Z
+```
+
+`git push` of a `v*` tag works only for an admin. Do not move or delete a tag after you push it. A wrong tag means a new PATCH version.
+
+## 4. The GitHub Release
+
+Write the notes to a file first. Never put the notes in a quoted shell string.
+
+```sh
+gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file notes.md
+```
+
+`--verify-tag` refuses a tag that is not on the remote. Publishing the Release starts `release-bundle.yml`.
+
+## 5. `release-bundle.yml` (job `publish`)
+
+The job runs on the tag ref. It takes about 60 minutes in the worst case; its limit is 100 minutes (the workflow file says why). It does these things, in order:
+
+1. **Refusals.** It stops when the tag is not `vX.Y.Z`, when the run is not on `refs/tags/<tag>`, when the run's commit is not the tag's commit, when the tag is not on `main`, or when the Release already has assets. Assets are never replaced.
+2. **Tests and build.** It runs the manifest, notices and upload tests. Then it builds the b-dosql bundle and the approach A bundle (`a.` prefix).
+3. **Paced upload (#2047).** `deploy/release/upload-assets.sh` uploads one file at a time with a pause between files (2 s by default). One upload of about 200 files in parallel hit GitHub's secondary rate limit in the v0.4.0 run, and a release left half uploaded can never be re-run. On a rate-limit answer, a pass ends. The script waits 60, 120, 240, 480 and 960 s, and then runs a new pass; the limit is 6 passes. A file on the Release with another size or digest is a red stop at once. At the end the Release must hold exactly the files given.
+4. **Verify.** It downloads every asset again. It checks `SHA256SUMS` and `a.SHA256SUMS`, the manifests, and the notice files.
+5. **Attest.** It makes an artifact attestation for the downloaded `a.SHA256SUMS` (`actions/attest-build-provenance`).
+6. **Dispatch.** It runs `gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z`. A tag that has no such workflow file prints a notice and publishes nothing to npm.
+
+Read the run in the Actions tab. Every step must be green. Then read the Release page: it must hold `manifest.json`, `SHA256SUMS`, `a.SHA256SUMS`, `a.manifest.json`, and the modules. (`gh release view vX.Y.Z --json assets -q '.assets | length'` read 205 for v0.4.2 on 2026-12-09.)
+
+## 6. `npm-publish.yml` (job `publish`)
+
+The job runs in the GitHub environment `npm`, on a `v*` tag ref only. A run on a branch ends red in the job `not-a-tag`; it never reads green by skipping. The job:
+
+1. Checks that npm is 11.5.1 or later (the trusted-publishing floor).
+2. **Refuses** a tag that is not `vX.Y.Z`, a tag that is not on `main`, a `VERSION` or `package.json` version that differs from the tag, and a version that npm already has. It first proves that `npm view pagefeather name` reads, so "absent" is never a guess.
+3. Downloads the Release's `a.*` assets.
+4. **Verifies the attestation** of `a.SHA256SUMS` (`gh attestation verify`: this repository, `release-bundle.yml`, the tag ref, the tag commit). It checks every asset against `a.SHA256SUMS`. Then it **writes the pin**: the sha256 of `a.SHA256SUMS` and the tag, into `deploy/provision/bundle-pin.json`.
+5. **Pack check.** It packs once. It checks the file list against `tests/package/golden-files.txt`, scans the unpacked tarball for secrets, and checks the pin inside it.
+6. **Publishes that exact tarball:** `npm publish <tgz> --provenance --access public --ignore-scripts`.
+7. **Reads it back.** It polls `npm view` every 20 s, up to 45 times (15 minutes). The version must exist, `dist.integrity` must equal the packed tarball, and `dist.attestations` must be present. A different integrity is red at once.
+
+## 7. The trusted publisher (OIDC)
+
+npm trusts one workflow, by a trusted publisher setting on the package. There is no npm token.
+
+| Field | Value |
+| --- | --- |
+| Provider | GitHub Actions |
+| Owner | `skyphusion-labs` |
+| Repository | `pagefeather` |
+| Workflow file | `npm-publish.yml` |
+| Environment | `npm` |
+
+**Measured 2026-12-09: a trusted publisher that never completed a publish EXPIRED.** The config (id 78b70d31) was created 2026-11-20, and no publish ran on it. The first OIDC publish, for v0.4.1 (run 48310392034), failed at `npm publish --provenance` with `npm error code ENEEDAUTH`. The job had `environment: npm` and `id-token: write`. The error is `ENEEDAUTH`, not an OIDC message. So read an `ENEEDAUTH` as a trust-config problem first.
+
+**Fix.** This is an npm OWNER step (Conrad). Re-create the trusted publisher with the five values above. Then run the publish again on the same tag. No new version is needed, because nothing was published:
+
+```sh
+gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z
+```
+
+The rerun for v0.4.1 (run 48311339009) published 0.4.1 with provenance.
+
+**Limit, stated.** We know this one cause of `ENEEDAUTH`. We did not measure how long a config lives. We know only that one that never published had expired by day 19 (created 2026-11-20, failed 2026-12-09). After a long gap between releases, check the setting before you tag.
+
+## 8. The operator's read-back
+
+Do this after the run is green. Do not trust the green run alone. Use a scratch folder.
+
+```sh
+npm view pagefeather@X.Y.Z version dist.integrity dist.attestations.provenance.predicateType
+npm view pagefeather dist-tags
+```
+
+Expected: the version you released; a `sha512-` integrity; the predicate type `https://slsa.dev/provenance/v1`; and `latest` set to the new version (for a normal release). On 2026-12-09, v0.4.2 read as `version = '0.4.2'`, that predicate type, and `latest` 0.4.2.
+
+Then check the pin inside the tarball against the Release:
+
+```sh
+mkdir -p ~/scratch/npm-readback && cd ~/scratch/npm-readback
+npm pack pagefeather@X.Y.Z --silent
+tar -xzOf pagefeather-X.Y.Z.tgz package/deploy/provision/bundle-pin.json
+gh release download vX.Y.Z --repo skyphusion-labs/pagefeather --pattern a.SHA256SUMS --dir .
+shasum -a 256 a.SHA256SUMS
+```
+
+The `sha256` in `bundle-pin.json` must equal the `shasum` line, and `tag` must be `vX.Y.Z`. They were equal for v0.4.2 on 2026-12-09 (`1778a2a2...e9323c`). A mismatch means every install of that version refuses its bundle; cut a new PATCH.
+
+## 9. When something fails
+
+| What failed | What it means | What to do |
+| --- | --- | --- |
+| Release bundle build, upload or verify (before the attestation) | No usable bundle. Assets are never replaced, and a half-uploaded Release cannot be re-run. | Fix the cause on `main`. Cut a **new PATCH** (new PR, new tag, new Release). v0.4.0 is the example: its upload hit the rate limit, and v0.4.1 carries the paced upload. v0.4.0 is not on npm. |
+| `npm-publish.yml` before step 6 of section 6, for a cause in code | Nothing was published. | Fix on `main`. Cut a new PATCH. |
+| `npm publish` fails with `ENEEDAUTH` | The trusted publisher is missing or expired (section 7). | An npm owner re-creates it. Run `gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z` on the **same tag**. No new version. |
+| Only the read-back is red | npm can be late. | Run `npm view pagefeather@X.Y.Z dist` first. If the version is there, check section 8. A rerun on the same tag then refuses at step 2 of section 6 because npm has the version. That refusal is the answer. |
+
+Rules that hold in every row: a failed bundle means a new PATCH; a failed publish alone means a rerun on the same tag. Never replace the assets of a Release. Never replace a version npm already has.
+
+## 10. Known flakes
+
+- **Terraform download, curl 35 (#2071).** In the merge-group `ci` run for #2061 (run 48365823039), the step "Install Terraform 1.17.1 (checksum-verified)" got `curl: (35) Recv failure: Connection reset by peer` from releases.hashicorp.com. The pull request left the queue, and no code was wrong. **Re-enqueue it.** Read the removal reason first (section 2) to be sure it is this and not a real failure. The fix (a bounded retry on that curl) is an open issue.
+
+## Related
+
+- [releasing.md](../engineering/releasing.md): the contract.
+- [npx-exit-proof.md](npx-exit-proof.md): the clean-room proof that a published version installs on a fresh box.
+- [deploy/release/README.md](../../deploy/release/README.md): what is in the bundle.

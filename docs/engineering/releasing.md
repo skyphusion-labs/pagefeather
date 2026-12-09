@@ -1,6 +1,6 @@
 # Releasing
 
-**Status: current from issue #405.** This page is for a maintainer who cuts a release. A release publishes the WordPress bundle that the one-click admin downloads (#401).
+**Status: current from issue #405.** This page is for a maintainer who cuts a release. A release publishes the WordPress bundle that the one-click admin downloads (#401). The operator's step list, with every command, is the runbook [npm-release.md](../runbooks/npm-release.md). This page is the contract.
 
 ## What a release is
 
@@ -13,10 +13,10 @@ A release is a version of this repository, `vX.Y.Z`. The version is in the file 
 ## Cut a release
 
 1. Open a pull request that changes `VERSION` to the new version, for example `0.1.0`. Before 1.0, a change that adds something is a MINOR bump; a fix is a PATCH bump. The same pull request changes `version` in `package.json` to the same value; `tests/package/pack-files-test.mjs` fails when the two differ (pagefeather#2003).
-2. When it is merged, tag the merge commit:
+2. When it is merged, tag the merge commit with a signed annotated tag:
 
    ```sh
-   git fetch origin && git tag -a v0.1.0 -m "v0.1.0" <merge commit sha> && git push origin v0.1.0
+   git fetch origin && git tag -s -a v0.1.0 -m "v0.1.0" <merge commit sha> && git push origin v0.1.0
    ```
 
 3. Publish the GitHub Release from the tag. Write the notes to a file first; never put the notes in a quoted shell string:
@@ -28,7 +28,7 @@ A release is a version of this repository, `vX.Y.Z`. The version is in the file 
 4. Publishing starts `.github/workflows/release-bundle.yml` (job `publish`). Check that it is green. It:
    - refuses a tag that is not `vX.Y.Z`, a tag that is not on `main`, and a tag that does not match `VERSION`;
    - refuses a release that already has assets (assets are never replaced, see below);
-   - builds both bundles with `deploy/release/build-bundle.sh` (the b-dosql bundle, then `BUNDLE_ENGINE=a` for the approach-A bundle of the Hyperdrive store, #431), uploads them in one upload, then downloads them again and checks every file of each.
+   - builds both bundles with `deploy/release/build-bundle.sh` (the b-dosql bundle, then `BUNDLE_ENGINE=a` for the approach-A bundle of the Hyperdrive store, #431), uploads them one file at a time with a pause between files, and a bounded retry when GitHub's secondary rate limit answers (`deploy/release/upload-assets.sh`, #2044; one parallel upload of about 200 files failed in the v0.4.0 run), then downloads them again and checks every file of each.
 
 5. Read the Release page. It must list `manifest.json`, `SHA256SUMS`, `wordpress-static.tar.gz`, `NOTICE`, `SOURCE`, `LICENSES.tar.gz` and the modules (`index.js` and the `.wasm` and `.zip` files). The approach-A bundle is the same names with the `a.` prefix.
 
@@ -56,6 +56,8 @@ The package `pagefeather` on npm is published by `.github/workflows/npm-publish.
 A pull request runs the `dry` job of the same file: no environment, no `id-token`, a made-up pin, the pack and both checks, and never a publish.
 
 **If the publish fails.** Read the failed run. Nothing was published unless step 4 ran. If the cause is in the code, fix it on `main` and cut the next PATCH version (a new tag, a new release, new assets). Never re-run the workflow on assets that were replaced, and never replace the assets of a release to make the pin match: a release's assets are never replaced (see below), and a version that npm has is never replaced either. If only the read-back (step 5) is red, check `npm view pagefeather@X.Y.Z dist` first; npm can be late, and the same tag can be run again with `gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z` (the publish then refuses at step 1 if the version is already there, which is the answer).
+
+**The trusted publisher expires if it never publishes (measured 2026-12-09).** The npm trusted publisher (GitHub, owner `skyphusion-labs`, repository `pagefeather`, workflow `npm-publish.yml`, environment `npm`) that never completed a publish EXPIRED. Config 78b70d31 was created 2026-11-20, and no publish ran on it. The first OIDC publish, for v0.4.1 (npm-publish run 48310392034), failed at `npm publish --provenance` with `npm error code ENEEDAUTH`, although the job had `environment: npm` and `id-token: write`. The failure is `ENEEDAUTH`, not an OIDC message, so read it as a trust-config problem first. The fix is an npm owner step: re-create the trusted publisher with those five values. Then run `gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z` on the same tag. No new version is needed, because nothing was published. That rerun (run 48311339009) published 0.4.1 with provenance. Limit: we did not measure how long a config lives; we know only that one that never published had expired by day 19.
 
 **Limits.** The npm provenance covers the tarball. It covers the release assets only through the pin and the attestation above. Anyone with repository write can still delete or replace the assets of a published release; every install of that version then stops (fail closed), and the fix is a new version.
 

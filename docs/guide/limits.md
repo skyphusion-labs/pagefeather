@@ -168,6 +168,26 @@ One window is 16 batch product creates on one throwaway site. Run #1572. Build i
 
 Do not run `site add` where stdout is kept. If it was kept, change the admin password after the first login. A later `--password-file` option (a new file, mode 600, the password left out of the JSON) would remove both problems; it is not built.
 
+## The npm package (`npx pagefeather`)
+
+The steps are in [onboarding](onboarding.md#the-npm-package-no-clone). These are its limits. Most are stated in the package's own code and tests. Each one has a source.
+
+- **Approach A sites only.** `site add --kind wp` (the b-dosql kind) needs a bundle folder that you build from a clone (`BDOSQL_BUNDLE_DIR`). The package ships no b-dosql bundle and fetches none. Only the approach A bundle is fetched.
+- **SaaS-zone sites only.** With no `WFP_SAAS_ZONE_ID`, the command refuses and names `deploy/wfp/site` (#294). The reference path with Terraform workspaces is a clone path.
+- **`onboard` handles `planetscale` and `external`.** `onboard azure` and `onboard vultr` are refused through the package. `azure` defaults to a host that is not yours. `vultr` runs Terraform from a folder the package does not ship.
+- **It needs Node 22 or later,** `pscale` for the PlanetScale step, and network access to github.com (the bundle download) and to the PlanetScale API (the remove).
+- **The bundle is pinned.** The package carries the digest of the release's `a.SHA256SUMS`, and the release attestation backs that digest. A release whose assets were swapped or deleted after the build stops every install of that version (fail closed). The fix is a new version. The attestation proves the build, not that the code is safe.
+- **The setup pieces are not in Terraform state.** `setup` makes the shared pieces of the SaaS zone through the Cloudflare API. Never mix it with `deploy/wfp/up.sh` on one account. `setup` refuses a deployment that `up.sh` made, and teardown will not delete it. The other way is not guarded: `up.sh` may adopt or fight pieces that `setup` made.
+- **The zone must be one made for this.** The `*/*` route sends every proxied host of the zone to the dispatcher. So `setup` refuses a zone that has any Worker route, any proxied DNS record or any custom hostname. No flag accepts them.
+- **The WAF is the floor only.** `setup` makes three custom rules and one rate limit rule, on every plan: it blocks requests for `wp-config.php`, `/wp-content/debug.log`, `/.env`, `/.git/` and PHP files under `/wp-content/uploads/`; it challenges author enumeration (`/?author=N`); it blocks `xmlrpc.php` outright (so a site with `XMLRPC=on` loses it); and it blocks `wp-login.php` above 5 requests per IP in 10 s, for 10 s (counted per IP and per colo). It has no Cloudflare Managed Ruleset and no `xmlrpc.php` flood limit on Pro and up. `up.sh` installs those two. The outbound Worker passes every request on (no allowlist).
+- **Teardown deletes only what carries setup's mark.** The namespace and the site map cannot carry a mark. Teardown deletes them only when a marked `wp-dispatch` binds them and both are empty. Otherwise it leaves them, says "NOT complete" and exits 3. A rule of yours in a ruleset that `setup` made stays, and that ruleset keeps the mark in its description. `setup` then refuses the zone until you clear the description or delete the ruleset by hand.
+- **Read-back lag.** Cloudflare lists lag after a delete. In np1209 run 1 on 0.4.1, teardown stopped on that lag, at the fallback origin and then at the two rule sets. The upper bounds were about 80 s (fallback origin) and about 25 s (each set of rules). They are upper bounds, because nothing was read in between. From 0.4.2, teardown polls each read-back for 180 s by default (`PF_TEARDOWN_READBACK_S`, 10 to 900; #2066). Past the budget it says the piece "does not read back gone". Run it again: it works on a partial set.
+- **`site remove --delete-data` needs `WFP_KV_ID` and `WFP_NAMESPACE`.** `site add` finds them. `site remove` does not. Use the id that `setup` prints.
+- **The PlanetScale delete is not measured on a live account.** The delete of the database and of the Hyperdrive config (#2054) is tested against stand-in APIs. The np1209 exit run measures it; its result is in the [run record](../runbooks/npx-exit-proof.md#run-record). A whole clean run of every step on 0.4.2 is not recorded yet.
+- **`site add` prints the admin password once, on stdout** (#1802, above). Do not run it where stdout is kept.
+- **The token file** (`--token-file`) is removed only when the Worker upload was never started. After the upload starts, it is kept, and the message names it (#1802, fixed in #2021).
+- **A test gap that stays open (#1733, T1).** No test fails when a caller of `provider-caps-cli.mjs` reads exit 0 alone. The callers are bash scripts, and the package does not ship them. So this limit does not reach the npm path. It stays open for the clone path.
+
 ## Requests to the site's own URL (#1157)
 
 A Worker cannot fetch its own site. Cloudflare refuses a same-zone `fetch()` without a service binding (error 1042, `workers.dev` included). The PHP runtime that asks is also busy with the request that asks. So a `wp_remote_get()` of the site's own URL (a "self-fetch") is answered in one of these ways, in this order:
