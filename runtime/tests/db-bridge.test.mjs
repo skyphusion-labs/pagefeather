@@ -220,6 +220,25 @@ test('undoFor: frames is asked at each arm from getEnv or the env of the call; u
 	assert.doesNotThrow(() => u.rollbackFrame(db, storage));
 });
 
+test('undoFor: the env is read live at each arm: a log made while getEnv answered nothing opens frames once it answers (the (env || getEnv()) fallback)', () => {
+	const { db, storage } = fakeSql();
+	db.exec('CREATE TABLE t (v TEXT)');
+	let current = null;
+	const dbState = createDbState();
+	const u = undoFor(dbState, { txnOps: 0, undoRows: 0 }, {}, () => current);
+	u.recover(db, storage);
+	const write = (req) => {
+		u.arm(db, req);
+		u.statement(db, storage, "INSERT INTO t VALUES ('x')", () => ({ reply: { ok: true, changes: 1 }, rowsWritten: 1 }), []);
+		const open = u.frameOpen();
+		u.end(db, storage);
+		return open;
+	};
+	assert.equal(write('r-none'), false, 'no env yet: no frame');
+	current = { REQUEST_FRAMES: 'on' };
+	assert.equal(write('r-on'), true, 'getEnv now answers: the same log opens a frame');
+});
+
 test('shapeTableNames: nothing without a database, the table names once, then the cached map', () => {
 	const dbState = createDbState();
 	assert.equal(shapeTableNames(dbState), null);
@@ -317,6 +336,9 @@ test('#1999 index.js call sites pass the state and callbacks the moved functions
 	assert.ok(src.includes('return undoFor(dbState, stats, oc, () => ENV, env);'), 'undo() keeps its env = ENV default');
 	assert.ok(src.includes('function undo(env = ENV) {'));
 	assert.equal(count(/^const dbState = createDbState\(\); \/\/ /gm), 1, 'created bare: no seam on at start');
+	assert.equal(count(/\n\t+fault\.endFailOn = false; \/\/ bd1201: after the close above/g), 1, 'the post-run clear of endFailOn');
+	assert.ok(/fault\.endFailOn = false;[^\n]*\n\t+fault\.killMsg = null;\n/.test(src), 'and of killMsg, right after it, in the finally');
+	assert.equal(count(/if \(uf !== null\) \{ dbState\.undoFailOn = uf;/g), 1, 'the undoFailOn arm writes dbState.undoFailOn');
 	assert.equal(count(/^const fault = createFaultState\(\); \/\/ /gm), 1, 'created bare: nothing armed at start');
 });
 test('#1999 no bare old state name is left in the engine: every read and write is dbState.x or fault.x', () => {
