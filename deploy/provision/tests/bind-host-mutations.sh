@@ -46,5 +46,11 @@ mutate "preflight: the zone binding is skipped" preflight.mjs "const b = await b
 mutate "deleteProxiedHostname: any content is deleted" ops.mjs "&& rec.content === '100::' && rec.proxied === true;" ";"
 mutate "deleteProxiedHostname: any type is deleted" ops.mjs "&& rec.type === 'AAAA' && typeof rec.name" "&& typeof rec.name"
 mutate "deleteProxiedHostname: another name is deleted" ops.mjs "rec.name.toLowerCase() === String(hostname).toLowerCase()" "true"
+mutate "FQDN check of the host is skipped" preflight.mjs "if (typeof host !== 'string' || !DOMAIN_RE.test(host)) return" "if (false) return"
+mutate "FQDN check of the zone name is skipped" preflight.mjs "if (!DOMAIN_RE.test(z.name)) return" "if (false) return"
+mutate "install follows redirects" ops.mjs "{ method: 'POST', headers, redirect: 'manual' }" "{ method: 'POST', headers }"
+mutate "cache versions follow redirects" ops.mjs "{ method, headers, redirect: 'manual' }" "{ method, headers }"
+mutate "install treats a 3xx as a try that can pass" ops.mjs "if (status >= 300 && status < 400) throw new Error(\`HTTP" "if (false) throw new Error(\`HTTP"
+mutate "cache versions treat a 3xx like any other" ops.mjs "if (res.status >= 300 && res.status < 400) throw new Error(\`/_ocversions" "if (false) throw new Error(\`/_ocversions"
 echo "$n mutants, $bad not killed"
 [ "$bad" = 0 ]

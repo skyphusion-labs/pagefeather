@@ -30,7 +30,7 @@ import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.
 import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
-import { preflightAdd, resolveAccount, bindSaasHost } from './preflight.mjs';
+import { preflightAdd, resolveAccount, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
 import { loadLocalPacks } from './local-packs.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { waitForDns, DNS_FLUSH_HINT } from './dns-wait.mjs';
@@ -43,7 +43,7 @@ export { genSecret };
 // leading or trailing hyphen), at least two labels, a letter-only TLD. It reaches
 // the Cloudflare for SaaS create body and the DNS record names, so validate it
 // before any API call (fail early on a typo, keep junk out of the request).
-export const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
+export { DOMAIN_RE };
 
 // A compatibility date is the YYYY-MM-DD the Workers runtime stores. A rolled
 // date such as 2025-02-31 matches the shape and is still refused.

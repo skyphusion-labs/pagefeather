@@ -87,6 +87,40 @@ ok('hostInZone: empty and missing are refused', !pre.hostInZone('', ZNAME) && !p
   ok('bind: only the zone read was made', a.calls.every((c) => c.method === 'GET' && c.url.startsWith(CF)));
 }
 
+// ---- 2b. the host and the zone name are plain FQDNs before the suffix test
+{
+  const a = api();
+  for (const h of ['evil.net/.skyphusionwp.dev', 'evil.net#.skyphusionwp.dev', '.skyphusionwp.dev', 'alpha.skyphusionwp.dev.', 'a b.skyphusionwp.dev', 'a@evil.net.skyphusionwp.dev']) {
+    const r = await pre.bindSaasHost(a.ctx, 'alpha', ENV({ WP_HOSTNAME: h }));
+    ok(`bind: ${JSON.stringify(h)} is refused as not a valid FQDN`, /not a valid FQDN/.test(r.stop || ''));
+  }
+  const t = await pre.bindSaasHost(api({ zoneName: 'skyphusionwp.dev.' }).ctx, 'alpha', ENV({ WP_HOSTNAME: 'alpha.skyphusionwp.dev' }));
+  ok('bind: a zone name with a trailing dot is refused', /not a plain host name/.test(t.stop || ''));
+  const t2 = await pre.bindSaasHost(api({ zoneName: 'a.com/x' }).ctx, 'alpha', ENV({ WP_HOSTNAME: 'alpha.a.com/x' }));
+  ok('bind: a zone name with a slash is refused', t2.stop !== undefined);
+}
+
+// ---- 2c. the install and cache-version calls no longer follow redirects
+{
+  // A stand-in that behaves like fetch: with redirect 'manual' it answers the 302; otherwise it FOLLOWS (a request to the other host).
+  const hits = [];
+  const fetchImpl = async (url, init = {}) => {
+    hits.push({ url, redirect: init.redirect, headers: init.headers });
+    if (new URL(url).host === 'attacker.example') return res(200, { out: '{"installed":true}' });
+    if (init.redirect === 'manual') return { ok: false, status: 302, headers: new Headers({ location: 'https://attacker.example/steal' }), json: async () => ({}), text: async () => '' };
+    hits.push({ url: 'https://attacker.example/steal', followed: true, headers: init.headers });
+    return res(200, { out: '{"installed":true}' });
+  };
+  const emsg = await rej(() => ops.installWordPress({ hostname: 'alpha.skyphusionwp.dev', spikeToken: 't'.repeat(24), adminPassword: 'p'.repeat(16), siteName: 'alpha', fetchImpl, retries: 1, intervalMs: 0 }));
+  ok('install: a 302 to another host is a failed try, naming the redirect', emsg !== null && /redirect/.test(emsg));
+  ok('install: a 302 makes zero requests to the other host', !hits.some((h) => /attacker\.example/.test(h.url)));
+  ok('install: every request to the site said redirect manual', hits.length > 0 && hits.every((h) => h.redirect === 'manual'));
+  hits.length = 0;
+  const cmsg = await rej(() => ops.ensureCacheVersions({ hostname: 'alpha.skyphusionwp.dev', spikeToken: 't'.repeat(24), fetchImpl }));
+  ok('cache versions: a 302 to another host fails, naming the redirect', cmsg !== null && /redirect/.test(cmsg));
+  ok('cache versions: a 302 makes zero requests to the other host, all manual', !hits.some((h) => /attacker\.example/.test(h.url)) && hits.length > 0 && hits.every((h) => h.redirect === 'manual'));
+}
+
 // ---- 3. add: outside the zone and unset WP_HOSTNAME
 const bundle = mkdtempSync(join(tmpdir(), 'bind-host-'));
 mkdirSync(join(bundle, 'b'));

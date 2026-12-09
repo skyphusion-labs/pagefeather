@@ -24,6 +24,8 @@ import { deriveAccount } from '../onboard/derive.mjs';
 import { packProblems } from './local-packs.mjs';
 import { SITE_NAME_RE } from './shared.mjs';
 
+// A host name is an FQDN: labels of letters, digits and hyphens, a letter-only TLD, no trailing dot (also used by cli.mjs).
+export const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
 export const KV_MAP_TITLE = 'wp-wfp-sites';
 const ACCT_RE = /^[0-9a-f]{32}$/;
 const ZONE_RE = /^[0-9a-f]{32}$/;
@@ -72,8 +74,11 @@ export async function bindSaasHost(ctx, name, env) {
   if (typeof name !== 'string' || !SITE_NAME_RE.test(name)) return { stop: 'the site name is not valid (lower case, digits, hyphens)' };
   const z = await zoneNameOf(ctx, zoneId);
   if (z.stop) return z;
+  // The zone's name and the host are each a plain FQDN before the suffix test: no slash, hash, leading dot or trailing dot can ride in.
+  if (!DOMAIN_RE.test(z.name)) return { stop: `the name of zone ${zoneId} is not a plain host name, so the site host name cannot be checked against it` };
   const derived = !env.WP_HOSTNAME;
   const host = derived ? `${name}.${z.name}` : env.WP_HOSTNAME;
+  if (typeof host !== 'string' || !DOMAIN_RE.test(host)) return { stop: `the site host name ${JSON.stringify(String(host).slice(0, 80))} (WP_HOSTNAME) is not a valid FQDN (no slash, hash, leading or trailing dot)` };
   if (!hostInZone(host, z.name)) return { stop: `the site host name ${JSON.stringify(String(host).slice(0, 80))} (WP_HOSTNAME) is not inside the SaaS zone ${z.name}. It must end with .${z.name}. Unset WP_HOSTNAME to use ${name}.${z.name}` };
   return { host, derived, zoneName: z.name };
 }

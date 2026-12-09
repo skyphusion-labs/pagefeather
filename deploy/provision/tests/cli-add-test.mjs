@@ -119,7 +119,7 @@ ok('installFinishHint quotes a path with a space', installFinishHint('x', 'h.exa
   const api = fakeApi();
   const tf = join(dir, 'host.token');
   const msg = await rej(() => run(api, tf, { WP_HOSTNAME: 'a.dev/$(touch INJECTED)' }));
-  ok('N1: a WP_HOSTNAME that is not an FQDN is refused, nothing made, no token file', /not inside the SaaS zone/.test(msg || '') && api.mutating().length === 0 && !existsSync(tf));
+  ok('N1: a WP_HOSTNAME that is not an FQDN is refused, nothing made, no token file', /not a valid FQDN/.test(msg || '') && api.mutating().length === 0 && !existsSync(tf));
   ok('N1: the hint quotes the URL', installFinishCommand('h.example.dev', '/t').includes("'https://h.example.dev/_install'"));
 }
 // N6: a token file value starting with - is refused

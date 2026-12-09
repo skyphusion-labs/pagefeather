@@ -655,9 +655,10 @@ export async function installWordPress({
         // The dispatch binding routes to site-<name> directly (no DNS/KV race).
         res = await dispatcher.get(scriptName).fetch(new Request('https://internal/_install', { method: 'POST', headers }));
       } else {
-        res = await fetchImpl(`https://${hostname}/_install`, { method: 'POST', headers });
+        res = await fetchImpl(`https://${hostname}/_install`, { method: 'POST', headers, redirect: 'manual' }); // the token and password go here: never follow
       }
       status = (res && res.status) || 0;
+      if (status >= 300 && status < 400) throw new Error(`HTTP ${status}, a redirect; it is never followed (the request carries the site token and the admin password)`);
       noSite = !viaDispatch && await isDispatcherNoSite(res);
       const parsed = await parseInstallResponse(res);
       if (parsed.ok) return { ...parsed.result, via: viaDispatch ? 'dispatch' : 'http' };
@@ -683,7 +684,8 @@ export async function ensureCacheVersions({ dispatcher, scriptName, hostname, sp
   const call = async (method, op) => {
     const res = viaDispatch
       ? await dispatcher.get(scriptName).fetch(new Request(`https://internal/_ocversions?op=${op}`, { method, headers }))
-      : await fetchImpl(`https://${hostname}/_ocversions?op=${op}`, { method, headers });
+      : await fetchImpl(`https://${hostname}/_ocversions?op=${op}`, { method, headers, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}, a redirect; it is never followed`);
     if (!res.ok) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}`);
     return res.json();
   };
