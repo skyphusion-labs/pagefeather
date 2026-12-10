@@ -1039,6 +1039,10 @@ jobs:
           node --test deploy/product-site/tests/originless-decide-test.mjs
       - name: WfP reference tests
         # deploy/wfp (issue #35): the dispatcher, the rendered configs (one dispatcher config), the namespace-script check, the new site map write wait.
+        # #2078: the fakes answer 5xx and drop on purpose; the retry's real 2, 4, 8 s waits doubled this step (1056 s to 2255 s).
+        # No test here checks a retry wait; the retry's own waits are tested in the cf retry step, without this.
+        env:
+          CF_RETRY_BASE_S: "0"
         run: |
           node deploy/wfp/tests/dispatcher-test.mjs
           node deploy/wfp/tests/vendor-sync-test.mjs

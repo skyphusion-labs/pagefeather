@@ -7,6 +7,8 @@ import { randomBytes } from 'node:crypto';
 import { imp, pkgRoot, snapshot, harness, repoRoot } from './lib.mjs';
 
 const { ok, done } = harness();
+// #2078: the stubs answer 5xx and throw on purpose; the retry's 2, 4, 8 s waits would only slow the suite. No case here checks a wait.
+process.env.CF_RETRY_BASE_S = '0';
 const shell = await imp('bin/shell.mjs');
 const cli = await imp('deploy/provision/cli.mjs');
 const TOKEN = 'tok_' + 'Q7x'.repeat(14);
