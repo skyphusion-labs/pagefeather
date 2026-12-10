@@ -3923,7 +3923,6 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 					ocKiB: Math.round(oc.objectCacheBytes / 1024),
 					dbTables: ocTables,
 					ocGroups: ocGroupStats,
-					iso: ISOLATE_ID, // skyphusion-labs/pagefeather#2153 (R22): the isolate that ran PHP and holds the L1 (a pool object, not the front Worker)
 					...(op0 && op1 ? { opHits: op1.hits - op0.hits - 1, opMisses: op1.misses - op0.misses, opCached: op1.cached, opFull: op1.full } : {}),
 				};
 				out.set('x-perf', JSON.stringify(perf));
