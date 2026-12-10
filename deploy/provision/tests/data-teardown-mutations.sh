@@ -73,6 +73,9 @@ mutate "a delete answer that is not 2xx is reported" $D "if (del.status < 200 ||
 mutate "the database read-back needs a 404" $D "if (after.status === 404) {" "if (true) {"
 mutate "PS_GONE_TRIES is a bounded positive integer" $D "const tries = posInt(env.PS_GONE_TRIES, 12, 100);" "const tries = Number(env.PS_GONE_TRIES === undefined ? 12 : env.PS_GONE_TRIES);"
 mutate "a sent delete that is not read back says SENT" $D "it may still be deleting\`, false)" "it may still be deleting\`, true)"
+mutate "a failed read-back request calls a sent delete kept" $D "else reportUnconfirmed(detail);" "else keepDb(detail);"
+mutate "a failed removal drops the database already reported unknown" $D 'const out = [...(plan?.preLeft || [])];' 'const out = [];'
+mutate "a shared binding on page two is missed" $D 'if (r.result.length < 100) return out;' 'return out;'
 mutate "a config that is already gone reports the database of unknown state" cli.mjs "dataLeft = [...dataPlan.preLeft, ...t.leftBehind];" "dataLeft = t.leftBehind;"
 mutate "what is left is printed before any read-back that can throw" cli.mjs "for (const l of leftLines(dataLeft)) out(l); // before" "// before"
 mutate "a read-back that is not yet gone still reports what is left (exit 3)" cli.mjs "if (dataLeft.length) throw dataPartial(\`\${m} ALSO:\`, dataLeft);" ""
