@@ -30,7 +30,14 @@ shared_namespace_check || exit 2
 # unreadable state stops here, before any site is removed, and is never read as "no SaaS route".
 shared_settle_moves || { echo "the shared state could not be settled or read: nothing was removed" >&2; exit 2; }
 STATE_ADDRS=$(shared_state_addrs) || { echo "the shared state could not be read: nothing was removed" >&2; exit 2; }
-KV_ID=$(tfr shared output -raw kv_namespace_id)
+# #2182: the site map id. A failed up.sh leaves a shared state with no such output; that is an answer, not a raw Terraform error.
+if ! KV_ID=$(tfr shared output -raw kv_namespace_id 2>/dev/null) || [ -z "$KV_ID" ]; then
+  n_addrs=$(printf '%s\n' "$STATE_ADDRS" | grep -c . || true)
+  echo "down.sh: the shared stack has no kv_namespace_id output (a failed up.sh leaves none), so no site map can be named; nothing was removed" >&2
+  if [ "$n_addrs" = 0 ]; then echo "down.sh: the shared state holds no resources, so there is nothing left in it to remove" >&2
+  else echo "down.sh: the shared state still holds $n_addrs resource address(es); none of them was removed (run deploy/wfp/up.sh to finish the stack, then down.sh)" >&2; fi
+  exit 1
+fi
 SUB=$(subdomain)
 
 for s in $SITES; do "$WFP/site.sh" down "$s"; done
