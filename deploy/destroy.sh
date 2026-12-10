@@ -66,6 +66,14 @@ delete_worker() { # delete_worker <command...>
 
 # 1. Checks, before anything is deleted.
 site_state "$TF"
+# #2180: a deploy that failed before Terraform wrote its outputs leaves resources and no "name" output. That one case has its own
+# path (it reads the state, not the outputs, and names every bucket it could not remove). Any other state still goes through the name check.
+if ! (cd "$TF" && terraform workspace select "$NAME" >/dev/null 2>&1 && terraform output -raw name >/dev/null 2>&1); then
+  # shellcheck source=SCRIPTDIR/variants/c1-partial-destroy.sh
+  . "$ROOT/deploy/variants/c1-partial-destroy.sh"
+  c1_partial_destroy
+  exit $?
+fi
 site_name_matches "$TF"
 VARS=$(site_vars "$TF" "$W/site.tfvars")
 tfs() { (cd "$TF" && terraform workspace select "$NAME" >/dev/null && terraform "$@"); }
