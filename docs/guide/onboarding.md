@@ -312,7 +312,7 @@ You can run the same steps with no clone of this repository. The npm package `pa
 **What 0.4.2 changed** (the first version with both):
 
 - `site remove <name> --delete-data` now also deletes the Hyperdrive config and the PlanetScale database that onboarding made for the site (#2054). In 0.4.1 it kept both, and the database kept billing until you deleted it by hand. The command proves first that both belong to this site. You confirm the database by name (`DELETE_DATABASE=<the exact database name>`, or type the name on the terminal). It needs a PlanetScale token with database-level access on that one database, not the token you made the database with. Each delete is read back (HTTP 404) before the command says it is gone. The details are in the [operator guide](operator.md#a-saas-zone-site-the-provisioning-cli).
-- `teardown --yes` polls each read-back. The budget is 180 seconds by default. `PF_TEARDOWN_READBACK_S` sets it, a whole number from 10 to 900 (#2066). In 0.4.1 teardown read once, and the lag of Cloudflare's lists stopped it part way.
+- `teardown --yes` polls each read-back. The budget is 180 seconds by default. `PF_READBACK_S` sets it, a whole number from 10 to 900 (#2066; the old name `PF_TEARDOWN_READBACK_S` still works). `setup` polls its create read-backs with the same budget (pagefeather#2093). In 0.4.1 teardown read once, and the lag of Cloudflare's lists stopped it part way.
 
 **What you need.**
 
