@@ -55,8 +55,9 @@ export function afterSql(prefix, groups) {
 export function inTxSql(prefix, groups) {
 	return `UPDATE ${seqTable(prefix)} SET v = v + 1 WHERE grp IN (${list(groups)})`;
 }
+// Only the version moves (F6 of the #2159 review): n and hot_until belong to a writer that may be in flight right now.
 export function bumpAllSql(prefix) {
-	return `UPDATE ${seqTable(prefix)} SET v = v + 1, n = 0, hot_until = 0`;
+	return `UPDATE ${seqTable(prefix)} SET v = v + 1`;
 }
 
 // ---- the statement reader ------------------------------------------------------------------------------------------
@@ -164,7 +165,7 @@ export function withSeqlock(handler, { now = Date.now, log = (o) => console.log(
 	if (!handler) return handler;
 	let st = fresh();
 	let absentUntil = 0;
-	function fresh() { return { env: null, inRun: false, inTx: false, leased: new Map(), txDirty: new Set() }; }
+	function fresh() { return { env: null, inRun: false, inTx: false, leased: new Map(), txDirty: new Set(), wrote: new Set(), endP: null }; }
 	const on = (env) => Boolean(env) && env.OBJECT_CACHE_SEQLOCK === 'on';
 	const prefixOf = (env) => (typeof tablePrefix === 'function' ? tablePrefix(env) : 'wp_');
 	const absent = () => absentUntil > now();
@@ -202,20 +203,33 @@ export function withSeqlock(handler, { now = Date.now, log = (o) => console.log(
 		}
 		return { ok: true };
 	}
-	async function release(env) {
-		if (!st.leased.size) return;
+	// A bump that is retried once, on its own; a bump that is lost is logged (the lease and the 10 s key bound cover it).
+	async function bumpTwice(env, sql) {
+		let r = await bump(env, sql);
+		if (!r.ok) r = await bump(env, sql);
+		if (!r.ok) log({ '@event': 'ocv-bump-lost', m: 'ocv-bump-lost', error: reasonOf(r).slice(0, 160) });
+	}
+	// The end of a run. It acts on the state it is GIVEN (s), never on `st`: end() is called twice per request (index.js
+	// waitUntil, then withDbRun) and a reset() for the next run can come while this one is still awaiting (F4 of the #2159 review).
+	async function release(s, env) {
+		// F5: a transaction still open at the end of the run is rolled back by the close. Say so first, on this connection, so
+		// the bump below is outside it (a bump inside it would be rolled back too), then move the version for what it wrote.
+		if (s.inTx) {
+			try { await handler.query(env, { mysql: 'ROLLBACK' }); } catch { /* the connection is gone: the transaction went with it */ }
+			s.inTx = false;
+		}
+		if (s.txDirty.size) {
+			const g = new Set(s.txDirty);
+			s.txDirty.clear();
+			await bumpTwice(env, inTxSql(prefixOf(env), g));
+		}
+		if (!s.leased.size) return;
 		const live = new Set();
 		const late = new Set();
-		for (const [g, t] of st.leased) (leaseLive(env, t) ? live : late).add(g);
-		st.leased = new Map();
-		const stmts = [];
-		if (live.size) stmts.push(afterSql(prefixOf(env), live));
-		if (late.size) stmts.push(inTxSql(prefixOf(env), late)); // lease ended: only the version moves (a newer writer owns n and hot_until)
-		for (const sql of stmts) {
-			let r = await bump(env, sql);
-			if (!r.ok) r = await bump(env, sql);
-			if (!r.ok) log({ '@event': 'ocv-bump-lost', m: 'ocv-bump-lost', error: reasonOf(r).slice(0, 160) });
-		}
+		for (const [g, t] of s.leased) (leaseLive(env, t) ? live : late).add(g);
+		s.leased = new Map();
+		if (live.size) await bumpTwice(env, afterSql(prefixOf(env), live));
+		if (late.size) await bumpTwice(env, inTxSql(prefixOf(env), late)); // lease ended: only the version moves (a newer writer owns n and hot_until)
 	}
 	const refused = (r) => ({ ok: false, error: `cache version bump failed, write refused: ${reasonOf(r)}`.slice(0, 300), errno: 2000 });
 
@@ -226,15 +240,32 @@ export function withSeqlock(handler, { now = Date.now, log = (o) => console.log(
 			st.inRun = true;
 			return handler.reset();
 		},
+		// Single flight per run (F4 of the #2159 review). index.js calls end() twice for one request: in ctx.waitUntil (not awaited),
+		// then withDbRun awaits it again. The second call gets the FIRST call's promise, so the inner end() runs once, after the
+		// bumps, and never closes the connection under a bump or under the next run. Off, the call goes straight to the inner end().
 		async end() {
-			try {
-				if (st.env && on(st.env)) await release(st.env);
-			} catch (e) {
-				log({ '@event': 'ocv-bump-lost', m: 'ocv-bump-lost', error: String((e && e.message) || e).slice(0, 160) });
+			const s = st;
+			if (s.endP) return s.endP;
+			if (!(s.env && on(s.env))) {
+				s.inRun = false;
+				return handler.end();
 			}
-			st.inRun = false;
-			return handler.end();
+			s.endP = (async () => {
+				try {
+					await release(s, s.env);
+				} catch (e) {
+					log({ '@event': 'ocv-bump-lost', m: 'ocv-bump-lost', error: String((e && e.message) || e).slice(0, 160) });
+				}
+				s.inRun = false;
+				return handler.end();
+			})();
+			return s.endP;
 		},
+		// True when this run has written the group. The object cache stores nothing more under it in this run (F5: the writer's
+		// own re-read of an uncommitted row must not reach L1 or L2). False when the flag is off (st.wrote is only filled when on).
+		wrote(group) { return st.wrote.has(group); },
+		// /_ocversions install or remove: the "no table" verdict is wrong from now on in this isolate (F6).
+		forgetAbsent() { absentUntil = 0; },
 		async query(env, m) {
 			if (!on(env) || m.mysql === undefined) return handler.query(env, m);
 			st.env = env;
@@ -247,7 +278,12 @@ export function withSeqlock(handler, { now = Date.now, log = (o) => console.log(
 			if (c.txn === 'rollback') {
 				const r = await handler.query(env, m);
 				st.inTx = false;
-				st.txDirty.clear();
+				// F5: the rows are gone but the writer's own re-read may sit in the cache under the live key: move the version.
+				if (st.txDirty.size) {
+					const g = new Set(st.txDirty);
+					st.txDirty.clear();
+					await bumpTwice(env, inTxSql(prefixOf(env), g));
+				}
 				return r;
 			}
 			if (c.txn === 'commit') {
@@ -262,17 +298,19 @@ export function withSeqlock(handler, { now = Date.now, log = (o) => console.log(
 			}
 			if (c.kind !== 'write' || !c.groups.size) return handler.query(env, m);
 			if (st.inTx) {
+				for (const g of c.groups) st.wrote.add(g);
 				const r = await handler.query(env, m);
 				if (r.ok) for (const g of c.groups) st.txDirty.add(g);
 				return r;
 			}
 			const l = await lease(env, c.groups);
 			if (!l.ok) return refused(l);
+			for (const g of c.groups) st.wrote.add(g);
 			const r = await handler.query(env, m);
-			if (!st.inRun) await release(env); // a statement outside a run (no reset() before it) is its own run
+			if (!st.inRun) await release(st, env); // a statement outside a run (no reset() before it) is its own run
 			return r;
 		},
-		_state: () => ({ leased: [...st.leased.keys()], inTx: st.inTx, txDirty: [...st.txDirty], inRun: st.inRun, absent: absent() }),
+		_state: () => ({ leased: [...st.leased.keys()], inTx: st.inTx, txDirty: [...st.txDirty], wrote: [...st.wrote], inRun: st.inRun, absent: absent() }),
 	};
 	// The cron idle read and the media sweep: their own connection. A write there takes its own lease and releases it.
 	// Only when the handler has oneShot (index.js tests for the function).
@@ -316,12 +354,14 @@ export async function remove(qq, prefix) {
 }
 // A table made again starts above every number the old one held (R17): the rows start at the time in ms, and a row that is
 // already there moves to max(v + 1, now).
-export async function install(qq, prefix, nowMs = Date.now()) {
+// F6 of the #2159 review: an isolate that wrote while the table was missing keeps a "no table" verdict for ABSENT_TTL_MS and sends
+// no bump. So the rows start HOT for that long plus one lease: every reader stays per request until every such verdict has run out.
+export async function install(qq, prefix, nowMs = Date.now(), lease = leaseMs({})) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
 	const t = seqTable(prefix);
 	const steps = [
 		`CREATE TABLE IF NOT EXISTS ${t} (grp VARCHAR(32) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED NOT NULL DEFAULT 0, n INT UNSIGNED NOT NULL DEFAULT 0, hot_until BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB`,
-		`INSERT INTO ${t} (grp, v, n, hot_until) VALUES ${SEQ_GROUPS.map(({ grp }) => `('${grp}', ${Math.trunc(nowMs)}, 0, 0)`).join(', ')} ON DUPLICATE KEY UPDATE v = GREATEST(v + 1, VALUES(v)), n = 0, hot_until = 0`,
+		`INSERT INTO ${t} (grp, v, n, hot_until) VALUES ${SEQ_GROUPS.map(({ grp }) => `('${grp}', ${Math.trunc(nowMs)}, 0, ${NOW_MS} + ${Math.trunc(ABSENT_TTL_MS + lease)})`).join(', ')} ON DUPLICATE KEY UPDATE v = GREATEST(v + 1, VALUES(v)), n = 0, hot_until = VALUES(hot_until)`,
 	];
 	for (const s of steps) {
 		const r = await qq(s);

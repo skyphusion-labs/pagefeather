@@ -176,7 +176,7 @@ test('a missing table (1146) is not an error: the write goes, and the verdict is
 	await w.query(ENV, { mysql: 'UPDATE wp_posts SET a = 1' });
 	assert.equal(h.log.filter((s) => s.includes('skyph_cache_seq')).length, 2, 'after a minute it asks again');
 });
-test('R11: inside a transaction the bump joins it, just before COMMIT; a rollback sends none', async () => {
+test('R11: inside a transaction the bump joins it, just before COMMIT; a rollback sends the version-only bump after it (F5)', async () => {
 	let h = fake();
 	let w = mk(h);
 	w.reset();
@@ -189,7 +189,41 @@ test('R11: inside a transaction the bump joins it, just before COMMIT; a rollbac
 	w.reset();
 	for (const sql of ['START TRANSACTION', 'UPDATE wp_posts SET a = 1', 'ROLLBACK']) await w.query(ENV, { mysql: sql });
 	await w.end();
-	assert.deepEqual(kinds(h.log), ['RESET', 'START TRANSACTION', 'UPDATE wp_posts SET a = 1', 'ROLLBACK', 'END']);
+	// F5 of the #2159 review: the writer re-read its uncommitted row and stored it under the live key; the rollback moves the version.
+	assert.deepEqual(kinds(h.log), ['RESET', 'START TRANSACTION', 'UPDATE wp_posts SET a = 1', 'ROLLBACK', 'TXBUMP', 'END']);
+	assert.match(h.log[4], /^UPDATE wp_skyph_cache_seq SET v = v \+ 1 WHERE grp IN \('posts'\)$/);
+});
+test('F5: a transaction still open at the end of the run is rolled back first (outside it), then the version moves; a clean run sends nothing extra', async () => {
+	let h = fake();
+	let w = mk(h);
+	w.reset();
+	for (const sql of ['START TRANSACTION', 'UPDATE wp_postmeta SET a = 1']) await w.query(ENV, { mysql: sql });
+	await w.end();
+	assert.deepEqual(kinds(h.log), ['RESET', 'START TRANSACTION', 'UPDATE wp_postmeta SET a = 1', 'ROLLBACK', 'TXBUMP', 'END'], 'the bump is after the ROLLBACK, so it is not rolled back with the transaction');
+	assert.match(h.log[4], /WHERE grp IN \('post_meta'\)$/);
+	h = fake();
+	w = mk(h);
+	w.reset();
+	for (const sql of ['START TRANSACTION', 'SELECT 1', 'ROLLBACK']) await w.query(ENV, { mysql: sql });
+	await w.end();
+	assert.deepEqual(kinds(h.log), ['RESET', 'START TRANSACTION', 'SELECT 1', 'ROLLBACK', 'END'], 'a transaction that wrote nothing sends no bump');
+});
+test('F5: wrote(group): true for a group this run wrote (leased, in a transaction, rolled back), false for others, and cleared by the next reset; off: never', async () => {
+	const w = mk(fake());
+	w.reset();
+	assert.equal(w.wrote('posts'), false);
+	await w.query(ENV, { mysql: 'UPDATE wp_posts SET a = 1' });
+	assert.equal(w.wrote('posts'), true);
+	assert.equal(w.wrote('post_meta'), false);
+	for (const sql of ['START TRANSACTION', 'UPDATE wp_postmeta SET a = 1', 'ROLLBACK']) await w.query(ENV, { mysql: sql });
+	assert.equal(w.wrote('post_meta'), true, 'a rollback does not take it back: a store before it may be in a key, the version moves, but this run stores nothing more');
+	await w.end();
+	w.reset();
+	assert.equal(w.wrote('posts'), false);
+	const off = mk(fake());
+	off.reset();
+	await off.query({}, { mysql: 'UPDATE wp_posts SET a = 1' });
+	assert.equal(off.wrote('posts'), false);
 });
 test('R11: a failed in-transaction bump refuses the COMMIT (nothing is published)', async () => {
 	const h = fake({ failOn: 'SET v = v + 1' });
@@ -245,6 +279,75 @@ test('oneShot (the cron idle read, the media sweep): a write takes its lease and
 	assert.deepEqual(kinds(log), ['SELECT 1 FROM wp_posts', 'BEFORE', 'DELETE FROM wp_postmeta WHERE post_id = 1', 'AFTER']);
 	assert.equal(typeof mk(fake()).oneShot, 'undefined', 'no oneShot on a handler without one');
 });
+test('F4: end() is single flight: index.js calls it twice (waitUntil, then withDbRun); the inner end() runs ONCE, after the after-bump, and the next run sees no call from the first', async () => {
+	const { withDbRun } = await import('../db-lifecycle.mjs');
+	const log = [];
+	const tick = () => new Promise((r) => setTimeout(r, 5));
+	const h = {
+		async query(_e, m) { await tick(); log.push(m.mysql.startsWith('UPDATE wp_skyph_cache_seq SET hot_until = IF(n') ? 'AFTER' : m.mysql.startsWith('UPDATE wp_skyph_cache_seq SET n = IF') ? 'BEFORE' : m.mysql); return { ok: true }; },
+		reset() { log.push('RESET'); },
+		async end() { await tick(); log.push('END'); },
+	};
+	const w = mk(h);
+	await withDbRun(w, async () => {
+		await w.query(ENV, { mysql: 'UPDATE wp_posts SET a = 1' });
+		void w.end(); // the ctx.waitUntil(dbHandler.end()) of index.js: started, not awaited
+	}); // then withDbRun's own await of end()
+	assert.deepEqual(log, ['RESET', 'BEFORE', 'UPDATE wp_posts SET a = 1', 'AFTER', 'END'], 'one inner end, after the after-bump (a second end would close the socket under it)');
+	// a second run: nothing of the first run is still in flight
+	await withDbRun(w, async () => { await w.query(ENV, { mysql: 'UPDATE wp_posts SET a = 2' }); });
+	assert.deepEqual(log.slice(5), ['RESET', 'BEFORE', 'UPDATE wp_posts SET a = 2', 'AFTER', 'END']);
+	await tick(); await tick();
+	assert.equal(log.length, 10, 'nothing from the first run arrives late');
+	assert.equal(log.filter((x) => x === 'END').length, 2);
+});
+test('F4: the first run\'s late end must not act on the next run\'s state (reset in between)', async () => {
+	const log = [];
+	const tick = () => new Promise((r) => setTimeout(r, 5));
+	const h = {
+		async query(_e, m) { await tick(); log.push(m.mysql.includes('SET hot_until = IF(n') ? 'AFTER' : m.mysql.includes('SET n = IF') ? 'BEFORE' : m.mysql); return { ok: true }; },
+		reset() { log.push('RESET'); },
+		async end() { await tick(); log.push('END'); },
+	};
+	const w = mk(h);
+	w.reset();
+	await w.query(ENV, { mysql: 'UPDATE wp_posts SET a = 1' });
+	const first = w.end();
+	w.reset(); // the next run starts while the first is still releasing
+	await w.query(ENV, { mysql: 'UPDATE wp_postmeta SET a = 2' });
+	await first;
+	assert.equal(w._state().inRun, true, 'the first run\'s late end did not clear the NEW run\'s inRun');
+	assert.deepEqual(w._state().leased, ['post_meta'], 'nor release the NEW run\'s lease');
+	await w.end();
+	assert.equal(log.filter((x) => x === 'AFTER').length, 2, 'each run is counted out once: posts by the first, post_meta by the second');
+});
+test('F6: after a "no table" verdict, forgetAbsent() makes the next write send its bump again (install or remove through /_ocversions)', async () => {
+	let t = 1000;
+	let there = false;
+	const h = {
+		log: [],
+		async query(_e, m) { this.log.push(m.mysql); if (m.mysql.includes('skyph_cache_seq') && !there) return { ok: false, error: 'no table', errno: 1146 }; return { ok: true }; },
+		reset() {}, async end() {},
+	};
+	const w = mk(h, { now: () => t });
+	w.reset();
+	await w.query(ENV, { mysql: 'UPDATE wp_posts SET a = 1' }); // table missing: verdict
+	there = true; t += 5000; // installed in ANOTHER isolate, 5 s ago (probe P1 of the review)
+	await w.query(ENV, { mysql: 'UPDATE wp_postmeta SET a = 1' });
+	assert.equal(h.log.filter((s) => s.startsWith('UPDATE wp_skyph_cache_seq SET n = IF')).length, 1, 'with only the verdict, the second write sends no bump (what the finding shows)');
+	w.forgetAbsent();
+	await w.query(ENV, { mysql: 'DELETE FROM wp_posts WHERE ID = 3' });
+	assert.equal(h.log.filter((s) => s.startsWith('UPDATE wp_skyph_cache_seq SET n = IF')).length, 2, 'after forgetAbsent the write announces itself');
+});
+test('F6: install makes the rows HOT for the verdict time plus a lease, from the DB clock; bump-all moves only the version', async () => {
+	const sqls = [];
+	const q = async (sql) => { sqls.push(sql); if (sql.includes('information_schema.tables')) return { ok: true, rows: [['1']] }; if (sql.startsWith('SELECT grp, v, n')) return { ok: true, rows: [['posts', '9', '0', '1'], ['post_meta', '9', '0', '1']] }; return { ok: true }; };
+	await S.install(q, 'wp_', 1700000000000, 40000);
+	const want = `CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS UNSIGNED) + ${S.ABSENT_TTL_MS + 40000}`;
+	assert.ok(sqls[1].includes(`('posts', 1700000000000, 0, ${want}), ('post_meta', 1700000000000, 0, ${want})`), sqls[1]);
+	assert.match(sqls[1], /ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, VALUES\(v\)\), n = 0, hot_until = VALUES\(hot_until\)$/);
+	assert.equal(S.bumpAllSql('wp_'), 'UPDATE wp_skyph_cache_seq SET v = v + 1', 'n and hot_until belong to a writer in flight');
+});
 test('the lease is the query bound plus a margin, and is read from DB_QUERY_TIMEOUT_MS (not guessed)', () => {
 	assert.equal(S.leaseMs({}), 30000 + S.LEASE_MARGIN_MS);
 	assert.equal(S.leaseMs({ DB_QUERY_TIMEOUT_MS: '5000' }), 5000 + S.LEASE_MARGIN_MS);
@@ -256,26 +359,36 @@ test('the lease is the query bound plus a margin, and is read from DB_QUERY_TIME
 // (v, hot) at its start, then read the data or a cache entry under "s<v>", storing what it read under that key (unless hot).
 // Invariants: (1) a read that STARTS after a write was acknowledged (its after-bump done) returns that write or a later one;
 // (2) a read that starts after a dead writer's lease ended returns every value that writer committed.
-function simulate(seed, { counter = true, before = true, lease = 100, late = true, trace = null } = {}) {
+// F5 of the #2159 review: a transaction writer (never commits here). In a transaction there is no before-bump, so the writer is not hot;
+// it re-reads its own uncommitted row and stores it under the live key "s<v>" (ownStore: false is the fix, the writer stores nothing
+// for the group it wrote). On ROLLBACK the version moves (rbBump). Invariant (3): no read ever returns an uncommitted or rolled-back value.
+function simulate(seed, { counter = true, before = true, lease = 100, late = true, ownStore = false, rbBump = true, trace = null } = {}) {
 	let x = seed >>> 0;
 	const rnd = (n) => { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; return x % n; };
 	let t = 0, data = 0, counterSeq = 0, v = 1, n = 0, hotUntil = 0;
+	const uncommitted = new Set(); // values written in an open transaction, and then rolled back: nothing may ever read them
 	const cache = new Map();
 	const acked = []; // [ackTime, value]
 	const committed = []; // [commitTime, value, leaseEnd, writerDead]
 	const writers = [];
 	let violations = 0;
 	const hot = () => hotUntil > t;
-	const mkWriter = (dies) => ({ step: 0, dies, leaseEnd: 0, leaseStart: 0, val: 0 });
+	const mkWriter = (dies, tx = false) => ({ step: 0, dies, tx, leaseEnd: 0, leaseStart: 0, val: 0 });
 	const readers = [];
 	for (let i = 0; i < 400; i++) {
 		t += rnd(7);
 		const a = rnd(10);
-		if (a < 3 && writers.length < 6) writers.push(mkWriter(rnd(4) === 0 ? 1 + rnd(3) : 0));
+		if (a < 3 && writers.length < 6) { const dies = rnd(4) === 0 ? 1 + rnd(3) : 0; writers.push(mkWriter(dies, !dies && rnd(4) === 0)); }
 		else if (a < 7 && writers.length) {
 			const w = writers[rnd(writers.length)];
 			if (w.done) continue;
 			if (w.dies && w.step >= w.dies) { w.done = true; w.dead = true; continue; }
+			if (w.tx) {
+				if (w.step === 1) { w.val = ++counterSeq; uncommitted.add(w.val); if (ownStore && !hot()) cache.set(v, w.val); } // the write, then the writer's own re-read stored
+				else if (w.step === 2) { if (rbBump) v++; w.done = true; } // ROLLBACK
+				w.step++;
+				continue;
+			}
 			if (w.step === 0) {
 				if (before) { n = hotUntil > t ? n + 1 : 1; hotUntil = t + lease; v++; w.leaseEnd = t + lease; w.leaseStart = t; } else { w.leaseEnd = t + lease; w.leaseStart = t; }
 			} else if (w.step === 1) {
@@ -302,7 +415,7 @@ function simulate(seed, { counter = true, before = true, lease = 100, late = tru
 			const need = Math.max(0, ...acked.filter((e) => e.at <= start).map((e) => e.val));
 			const deadNeed = Math.max(0, ...committed.filter((e) => e.dead && e.leaseEnd < start).map((e) => e.val));
 			if (trace) trace.push({ t: start, reader: { ver, isHot, got, need, deadNeed } });
-			if (got < need || got < deadNeed) violations++;
+			if (got < need || got < deadNeed || uncommitted.has(got)) violations++;
 		}
 	}
 	return { violations, reads: readers.length };
@@ -321,6 +434,12 @@ test('R11: the model can fail: with no writer count, or no before-bump, it finds
 	assert.ok(bad({ counter: false }) > 0, 'no writer count (an early after-bump clears a live writer\'s lease)');
 	assert.ok(bad({ before: false }) > 0, 'no before-bump (the write is not announced)');
 	assert.ok(bad({ late: false }) > 0, 'a writer past its lease counting itself out of a newer writer\'s generation (found by this model, seed 231)');
+});
+test('F5: transaction writers that roll back: no read returns a rolled-back value; with the writer\'s own store allowed (or no bump on rollback) the model finds one', () => {
+	const bad = (opt) => { let v = 0; for (let s = 1; s <= 3000; s++) v += simulate(s, opt).violations; return v; };
+	assert.equal(bad({}), 0, 'the fix: the writer stores nothing for the group it wrote, and the rollback moves the version');
+	assert.ok(bad({ ownStore: true }) > 0, 'the writer\'s own store reaches the live key: a reader before the rollback gets uncommitted data');
+	assert.ok(bad({ ownStore: true, rbBump: false }) > bad({ ownStore: true }), 'and with no bump on rollback it stays there');
 });
 
 // ---- R12: the L1 key spelling -----------------------------------------------------------------------------------------
@@ -343,8 +462,8 @@ test('install: the table, the rows at the time in ms, an existing row moves ABOV
 	const r = await S.install(q, 'wp_', 1700000000000);
 	assert.equal(r.ok, true);
 	assert.match(sqls[0], /CREATE TABLE IF NOT EXISTS wp_skyph_cache_seq \(grp VARCHAR\(32\) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED/);
-	assert.match(sqls[1], /VALUES \('posts', 1700000000000, 0, 0\), \('post_meta', 1700000000000, 0, 0\) ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, VALUES\(v\)\), n = 0, hot_until = 0/);
+	assert.match(sqls[1], /VALUES \('posts', 1700000000000, 0, .*?\), \('post_meta', 1700000000000, 0, .*? ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, VALUES\(v\)\), n = 0, hot_until = VALUES\(hot_until\)/);
 	assert.equal((await S.bumpAll(q, 'wp_')).ok, true);
-	assert.equal(sqls.at(-1), 'UPDATE wp_skyph_cache_seq SET v = v + 1, n = 0, hot_until = 0');
+	assert.equal(sqls.at(-1), 'UPDATE wp_skyph_cache_seq SET v = v + 1');
 	assert.equal((await S.install(q, 'bad prefix!')).ok, false);
 });

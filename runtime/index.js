@@ -158,7 +158,7 @@ const WRITE_LOSS_EVENT = 'write-loss'; // the counted event (write-loss.mjs); th
 //   ocCtx     the current request ctx: L2 write-through via waitUntil, and the self-fetch recursion guard (inObject, overflowed)
 //   ocL2W     the one KV writer per isolate (#500), made on first use
 //   ocvMissLogged   a missing versions table is logged once per isolate (#734)
-const oc = { objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: OBJECT_CACHE_BYTES, ocReq: null, ocCtx: null, ocL2W: null, ocvMissLogged: false };
+const oc = { objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: OBJECT_CACHE_BYTES, ocReq: null, ocCtx: null, ocL2W: null, ocvMissLogged: false, seqWrote: (g) => Boolean(dbHandler && typeof dbHandler.wrote === 'function' && dbHandler.wrote(g)) }; // seqWrote: the seqlock wrapper's "this run wrote the group" (#2159 F5)
 
 // #1720: the versions read's own verdict (versions-guard.mjs): per isolate, a missing table skips the read for a short time.
 const versionsGuard = createVersionsGuard();
@@ -2719,10 +2719,11 @@ const site = {
 			const seq = env.OBJECT_CACHE_SEQLOCK === 'on'; // skyphusion-labs/pagefeather#2153: the same ops act on the seqlock table when that flag is on
 			const op = url.searchParams.get('op') || 'status';
 			if (!(seq ? Object.keys(seqlock.ops) : ['status', 'install', 'remove']).includes(op)) return new Response(seq ? 'op is status, install, remove or bump-all' : 'op is status, install or remove', { status: 400 });
-			if (op !== 'status' && req.method !== 'POST') return new Response('install, remove and bump-all need POST', { status: 405 });
+			if (op !== 'status' && req.method !== 'POST') return new Response(seq ? 'install, remove and bump-all need POST' : 'install and remove need POST', { status: 405 });
 			const q = (sql) => dbHandler.query(env, { mysql: sql });
-			const out = await withPhp(() => (seq ? seqlock.ops[op] : cacheVersions[op])(q, tablePrefix(env))); // #1087: under the lock, its own connection
+			const out = await withPhp(() => (seq ? seqlock.ops[op](q, tablePrefix(env), Date.now(), seqlock.leaseMs(env)) : cacheVersions[op](q, tablePrefix(env)))); // #1087: under the lock, its own connection
 			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
+			if (op !== 'status' && seq && typeof dbHandler.forgetAbsent === 'function') dbHandler.forgetAbsent(); // #2159 F6: and a "no table" verdict of the seqlock wrapper is no longer true
 			// #1840: the site's own flag, so deploy/doctor --check judges a no-table answer against the site, not a default.
 			return Response.json({ ...out, objectCacheVersions: env.OBJECT_CACHE_VERSIONS === 'on' ? 'on' : 'off', ...(seq ? { signal: 'seqlock' } : {}) }, { status: out.ok ? 200 : 500 });
 		}

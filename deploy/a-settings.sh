@@ -65,7 +65,7 @@
 #                     write, a reader reads it once per request. It works on PlanetScale (no triggers). Exact only on a Hyperdrive config
 #                     that does not cache queries (the same #650 gate). Install the table first: POST /_ocversions?op=install with the flag
 #                     on. It adds about 3 statements to a request that writes; it stays off until a paid run shows a net saving.
-#                     Exclusive with OBJECT_CACHE_VERSIONS=1 in this version.
+#                     Exclusive with OBJECT_CACHE_VERSIONS=1 in this version. EXPERIMENTAL: refused unless THROWAWAY=1.
 #   OBJECT_CACHE_L2   0 (default, #1078) or 1: the object cache's KV L2. Off: on Hyperdrive a cold KV read (95 to 125 ms) costs
 #                     more than the query it saves (about 12 ms), and an options write makes every options key cold.
 #   WOO_HPOS_CACHE    on (default since #296 step 3; unset is on) or off: WooCommerce's HPOS Data Caching (#697), through
@@ -137,6 +137,9 @@ a_settings_check() {
   case "${WOO_HPOS_CACHE:-}" in ''|on|off) ;; *) echo "WOO_HPOS_CACHE must be on, off or unset, not ${WOO_HPOS_CACHE}" >&2; return 2 ;; esac
   case "${OBJECT_CACHE_SEQLOCK:-0}" in 0|1) ;; *) echo "OBJECT_CACHE_SEQLOCK must be 0 or 1, not ${OBJECT_CACHE_SEQLOCK}" >&2; return 2 ;; esac
   if [ "${OBJECT_CACHE_SEQLOCK:-0}" = 1 ] && [ "${OBJECT_CACHE_VERSIONS:-0}" = 1 ]; then echo "OBJECT_CACHE_SEQLOCK=1 and OBJECT_CACHE_VERSIONS=1 are exclusive in this version" >&2; return 2; fi
+  # skyphusion-labs/pagefeather#2159 review F1: the ON path is experimental (cache signal not yet proven; #2157 gate), so a site must be called a throwaway.
+  if [ "${OBJECT_CACHE_SEQLOCK:-0}" = 1 ] && [ "${THROWAWAY:-}" != 1 ]; then echo "OBJECT_CACHE_SEQLOCK=1 is experimental and needs THROWAWAY=1 (say the site is a throwaway)" >&2; return 2; fi
+  if [ "${OBJECT_CACHE_SEQLOCK:-0}" = 1 ] && [ -z "${OBJECT_CACHE_VERSIONS:-}" ]; then echo "note: OBJECT_CACHE_SEQLOCK=1 turns the options versions cache (OBJECT_CACHE_VERSIONS) off for this site (they are exclusive; options stay per request)" >&2; fi
   case "${OBJECT_CACHE_L2:-0}" in 0|1) ;; *) echo "OBJECT_CACHE_L2 must be 0 or 1, not ${OBJECT_CACHE_L2}" >&2; return 2 ;; esac
   v=${PHP_OVERFLOW_POOL:-}
   if [ -n "$v" ] && ! a_overflow_on; then

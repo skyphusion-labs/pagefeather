@@ -187,3 +187,22 @@ test('every ocCtx line in index.js reads or writes the one oc object; none is a 
 	assert.ok(/if \(oc\.ocCtx && oc\.ocCtx\.inObject\) return httpOpRun\(\{ \.\.\.op, blocking: true \}\);/.test(src), 'httpOp: in an object a request is awaited');
 	assert.ok(/schedulePurge\(oc\.ocCtx, ENV, purge\)/.test(src));
 });
+
+test('#2159 F5: a seqlock key for a group this run wrote is not stored (L1 or L2); other keys, other groups and a run that wrote nothing are', async () => {
+	const oc = newOc();
+	const wrote = new Set(['posts']);
+	oc.seqWrote = (g) => wrote.has(g);
+	const store = kv();
+	const o = { oc, getEnv: () => ({ OBJECT_CACHE_L2: 'on', OC_KV: store }) };
+	const r = await run({ op: 'set', k: 'posts\0s42\0wp_:5', v: 'AAAA', ttl: 10 }, o);
+	assert.equal(r.ok, true);
+	assert.equal(oc.objectCache.size, 0, 'not in L1');
+	assert.equal(store.calls.length, 0, 'not in L2');
+	await run({ op: 'set', k: 'post_meta\0s42\0wp_:5', v: 'BBBB', ttl: 10 }, o); // a group this run did not write
+	await run({ op: 'set', k: 'options\0v42\0wp_:alloptions', v: 'CCCC', ttl: 0 }, o); // not a seqlock key
+	await run({ op: 'set', k: 'posts\0wp_:5', v: 'DDDD', ttl: 10 }, o); // an unsalted key
+	assert.deepEqual([...oc.objectCache.keys()].sort(), ['options\0v42\0wp_:alloptions', 'post_meta\0s42\0wp_:5', 'posts\0wp_:5']);
+	const oc2 = newOc(); // no seqWrote at all (the flag off, or a fixture): stored as before
+	await run({ op: 'set', k: 'posts\0s42\0wp_:5', v: 'AAAA', ttl: 10 }, { oc: oc2 });
+	assert.equal(oc2.objectCache.size, 1);
+});
