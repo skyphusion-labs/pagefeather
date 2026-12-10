@@ -197,7 +197,7 @@ def suite(JOBT, label=""):
     r = run_job(JOBT)
     chk("happy: the job ends 0", r["rc"], 0)
     chk("happy: every product step is npx, in the ruled order", npx_words(r), ["--version", "onboard planetscale", "setup", "site add", "site remove", "teardown"])
-    chk("happy: every npx call names the pinned spec and nothing else", all(re.match(r"^npx (--yes )?pagefeather@0\.4\.2( |$)", l) for l in r["ev"] if l.startswith("npx ")), True)
+    chk("happy: every npx call names the pinned spec and nothing else", all(re.match(r"^npx (--yes )?pagefeather@0\.4\.3( |$)", l) for l in r["ev"] if l.startswith("npx ")), True)
     chk("happy: the pre-check reads the account before setup", (idx(r["ev"], "dispatch/namespaces") or 99) < (idx(r["ev"], " setup ") or 0), True)
     chk("happy: the pre-check reads the namespace, the fallback origin and the 100:: records", [bool(idx(r["ev"], x)) for x in ("workers/dispatch/namespaces", "custom_hostnames/fallback_origin", "content=100")], [True, True, True])
     chk("happy: every product step runs in the new work folder", all(l.endswith("np1209-work") for l in r["ev"] if l.startswith("npx ")), True)
@@ -328,7 +328,7 @@ def static_rules(job, prep, unt):
     for n, t in (("job", j), ("untrusted", u)):
         for l in t.splitlines():
             if re.search(r"\bnpx\s+(?!--yes\s+\"\$SPEC\")", l): bad.append("%s: an npx line without the pinned spec: %s" % (n, l.strip()[:60]))
-    if not re.search(r"^PKG_VERSION=0\.4\.2$", j, re.M) or not re.search(r"^PKG_VERSION=0\.4\.2$", u, re.M): bad.append("the package version is not the constant 0.4.3 in both files")
+    if not re.search(r"^PKG_VERSION=0\.4\.3$", j, re.M) or not re.search(r"^PKG_VERSION=0\.4\.3$", u, re.M): bad.append("the package version is not the constant 0.4.3 in both files")
     if len(re.findall(r'\. "\$RT/creds2\.env"', j)) != 1 or "\nsite_remove() (" not in j: bad.append("creds2 is not sourced exactly once, inside the site_remove subshell")
     if re.search(r"-X DELETE|\bcfdel\b|pscale database delete|hyperdrive_delete|\bps_delete\b", j): bad.append("a job-side delete (the product's own site remove deletes the Hyperdrive config and the database)")
     m = re.search(r"^EXPECT_INTEGRITY=(\S+)", job, re.M)
