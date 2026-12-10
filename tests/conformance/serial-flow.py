@@ -236,22 +236,25 @@ def main(argv, env):
     if not base or not pw:
         print("serial-flow: B and ADMIN_PASSWORD must be set in the environment", file=sys.stderr)
         return 2
-    fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", newline="") as f:
-        w = csv.writer(f, lineterminator="\n")
-        w.writerow(HEADER)
-        try:
-            s = Session(base, a.sleep_ms, w, f.flush)
-        except ValueError as e:
-            print("serial-flow: %s" % e, file=sys.stderr)
-            return 2
-        try:
+    try:
+        fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", newline="") as f:
+            w = csv.writer(f, lineterminator="\n")
+            w.writerow(HEADER)
+            try:
+                s = Session(base, a.sleep_ms, w, f.flush)
+            except ValueError as e:
+                print("serial-flow: %s" % e, file=sys.stderr)
+                return 2
             login(s, env.get("ADMIN_USER", "admin"), pw)
             for rnd in range(1, a.rounds + 1):
                 one_round(s, rnd)
-        except Fail as e:
-            print("serial-flow: FAILED: %s" % e, file=sys.stderr)
-            return 1
+    except Fail as e:
+        print("serial-flow: FAILED: %s" % e, file=sys.stderr)
+        return 1
+    except Exception as e:
+        print("serial-flow: FAILED: %s" % type(e).__name__, file=sys.stderr)
+        return 1
     print("serial-flow: %d rounds, every step as expected" % a.rounds)
     return 0
 

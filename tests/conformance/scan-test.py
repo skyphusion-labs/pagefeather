@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tests/conformance/scan.py (#1630, TM-WC1202 T14): the control fires, a broken scanner is caught by it, gather refuses a
 short secret, and the scan reports a file and a class but never a value."""
-import io, os, shutil, sys, tempfile
+import io, os, re, shutil, sys, tempfile
 from contextlib import redirect_stderr, redirect_stdout
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +22,12 @@ redact.redact_text = lambda s: (s, 0)                 # mutant: the shape layer 
 f2 = scan.control()
 redact.redact_text = real_rt
 ok("the control goes RED when the shape layer is blind", any("shape layer" in x for x in f2))
+real_nonce = redact.WP_NONCE
+redact.WP_NONCE = re.compile(r"(?!)")
+f_nonce = scan.control()
+redact.WP_NONCE = real_nonce
+ok("the control goes RED when either WordPress nonce shape can ship",
+   all(any(name in failure for failure in f_nonce) for name in ("shape-nonce-query.log", "shape-nonce-header.log")))
 real_al = redact.allowed
 redact.allowed = lambda p: True                       # mutant: the allowlist lets everything out
 f3 = scan.control()

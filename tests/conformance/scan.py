@@ -88,6 +88,8 @@ def control():
             "shape-basic.log": "Authorization: Basic cGxhbnRlZDpjYW5hcnk=\n",
             "shape-cookie.log": "cookie: wordpress_logged_in_27e2304b6d8f4e1f9d0a1b2c3d4e5f60=admin%7C1%7CPLANT%7Chm\n",
             "shape-url.log": "https://admin:PlantedPw99@host/x\n",
+            "shape-nonce-query.log": "GET /wp-admin/post.php?action=trash&_wpnonce=1a2b3c4d5e\n",
+            "shape-nonce-header.log": 'request headers: {"X-WP-Nonce": "5e4d3c2b1a"}\n',
         }
         for n, t in plant.items():
             open(os.path.join(d, n), "w").write(t)

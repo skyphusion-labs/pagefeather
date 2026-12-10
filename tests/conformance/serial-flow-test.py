@@ -4,7 +4,9 @@ stub WordPress on 127.0.0.1 that plants a nonce, a cookie and a password and ref
 logged in, or missing the right nonce. Every output (the CSV, stdout, stderr) is scanned for the planted values. The scrub
 and the extractors each have a MUTANT run (a copy of serial-flow.py with that one edit); a mutant that does not turn the test
 red fails the test."""
+import csv
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -76,8 +78,9 @@ ok("scrub_path: no query, no fragment, ids templated",
 
 # ---- the stub WordPress ---------------------------------------------------------------------------------------------
 class Stub:
-    def __init__(self, break_step=None):
+    def __init__(self, break_step=None, login_cookie=True, rest_id=91):
         self.log, self.inflight, self.max_inflight, self.lock, self.break_step = [], 0, 0, threading.Lock(), break_step
+        self.login_cookie, self.rest_id = login_cookie, rest_id
         self.bad = []   # requests the driver should never make
 
 
@@ -122,8 +125,9 @@ def make_handler(st):
                     f = urllib.parse.parse_qs(body.decode())
                     step = "login"
                     if self._cookies().get("wordpress_test_cookie") and f.get("log") == ["admin"] and f.get("pwd") == [PASSWORD]:
-                        code, extra = 302, [("Set-Cookie", "wordpress_logged_in_abc=%s; path=/; HttpOnly" % COOKIE_VAL),
-                                            ("Set-Cookie", "wordpress_test_cookie=deleted; path=/"), ("Location", "/wp-admin/")]
+                        code, extra = 302, [("Set-Cookie", "wordpress_test_cookie=deleted; path=/"), ("Location", "/wp-admin/")]
+                        if st.login_cookie:
+                            extra.append(("Set-Cookie", "wordpress_logged_in_abc=%s; path=/; HttpOnly" % COOKIE_VAL))
                     else:
                         code = 200
                 elif not self._logged():
@@ -147,7 +151,7 @@ def make_handler(st):
                     step = "rest_save"
                     j = json.loads(body.decode() or "{}")
                     good = self.headers.get("X-WP-Nonce") == NONCE_REST and j.get("status") == "draft"
-                    code, resp = (201, json.dumps({"id": 91, "status": "draft"}).encode()) if good else (403, b"{}")
+                    code, resp = (201, json.dumps({"id": st.rest_id, "status": "draft"}).encode()) if good else (403, b"{}")
                 elif method == "DELETE" and u.path == "/wp-json/wp/v2/posts/91":
                     step = "rest_delete"
                     good = self.headers.get("X-WP-Nonce") == NONCE_REST and q.get("force") == ["true"]
@@ -227,6 +231,40 @@ for brk in ("rest_save", "dashboard", "trash"):
 p = drive(SRC, Stub(), 1, 0, os.path.join(tmp, "bad-pw.csv"), password="notThePassword")
 ok("a wrong password: exit 1, step login, the password is not in the output", p.returncode == 1 and "login" in p.stderr and "notThePassword" not in p.stdout + p.stderr)
 
+def safe_missing_cookie(script, out):
+    p = drive(script, Stub(login_cookie=False), 1, 0, out)
+    return p.returncode == 1 and p.stderr.startswith("serial-flow: FAILED: step login: no logged-in cookie") and not leaked(open(out).read(), p.stdout, p.stderr)
+
+
+class NoAnswer:
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def request(self, *_args, **_kwargs):
+        raise OSError(PASSWORD)
+
+    def close(self):
+        pass
+
+
+def safe_no_answer(mod):
+    out = io.StringIO()
+    session = mod.Session("http://127.0.0.1", 0, csv.writer(out), out.flush)
+    session.conn_cls = NoAnswer
+    try:
+        session.request(1, "dashboard", "GET", "/wp-admin/")
+    except mod.Fail as error:
+        return str(error) == "round 1 step dashboard: no answer (OSError)" and not leaked(out.getvalue(), str(error))
+    return False
+
+
+ok("a 302 without a logged-in cookie stops with a safe login message", safe_missing_cookie(SRC, os.path.join(tmp, "no-cookie.csv")))
+ok("an unanswered request names only the exception class", safe_no_answer(sf))
+out = os.path.join(tmp, "bad-rest-id.csv")
+p = drive(SRC, Stub(rest_id=float("inf")), 1, 0, out)
+ok("an unexpected REST id error prints only the exception class",
+   p.returncode == 1 and p.stderr.strip() == "serial-flow: FAILED: OverflowError" and not leaked(open(out).read(), p.stdout, p.stderr))
+
 print("-- usage")
 base_env = dict(os.environ, B="http://127.0.0.1:9", ADMIN_PASSWORD="x")
 for args, why in (([ "--rounds", "0"], "rounds 0"), (["--rounds", "51"], "rounds 51"), (["--sleep-ms", "9999"], "sleep 9999")):
@@ -236,6 +274,8 @@ r = subprocess.run([sys.executable, "-I", SRC, "--out", os.path.join(tmp, "u.csv
 ok("plain http to a non-loopback host is refused (the password would cross in clear): exit 2", r.returncode == 2)
 r = subprocess.run([sys.executable, "-I", SRC, "--out", os.path.join(tmp, "u.csv")], env={k: v for k, v in base_env.items() if k != "ADMIN_PASSWORD"}, capture_output=True, text=True)
 ok("no ADMIN_PASSWORD: exit 2", r.returncode == 2)
+r = subprocess.run([sys.executable, "-I", SRC, "--out", os.path.join(tmp, "missing", "u.csv")], env=base_env, capture_output=True, text=True)
+ok("a CSV open failure prints only the exception class", r.returncode == 1 and r.stderr.strip() == "serial-flow: FAILED: FileNotFoundError")
 
 
 def mutant(name, old, new):
@@ -281,6 +321,12 @@ m = mutant("trashpost", 'q.get("post") == [str(post_id)] and ', "")
 if m:
     mod = load(m)
     ok("MUTANT the post id is not matched: another post's trash link is taken", mod.trash_nonce(EDIT, TEST_ID) != NONCE_TRASH)
+m = mutant("no-answer-message", "err = type(e).__name__", "err = repr(e)")
+if m:
+    ok("MUTANT an exception message fails the no-answer output check", not safe_no_answer(load(m)))
+m = mutant("no-cookie-password", 'a login challenge is on)")', 'a login challenge is on): " + password)')
+if m:
+    ok("MUTANT a password in the no-cookie message fails the login output check", not safe_missing_cookie(m, os.path.join(tmp, "no-cookie-mutant.csv")))
 
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)

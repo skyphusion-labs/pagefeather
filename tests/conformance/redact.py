@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """#1291: redact credentials from collected conformance files, in place, before they leave the box.
 
-A failing request's dump (Axios in the WooCommerce suite, Playwright's error context) can print the site's Basic
-credentials in two shapes:
+A failing request's dump (Axios in the WooCommerce suite, Playwright's error context) can print credentials:
   - URL userinfo:  https://admin:<password>@host/...   becomes   https://admin:***@host/...
   - an Authorization header, in any quoting:  Authorization: Basic <token>  /  'authorization': 'Basic <token>'  /
     "authorization":"Bearer <token>"   becomes   ... Basic ***  (or Bearer ***)
@@ -11,6 +10,7 @@ credentials in two shapes:
     wp-settings-time-<n>=, and the whole value of a Cookie or Set-Cookie header, becomes ***.
   - a secret-named key (#1630): password: '<v>', "password":"<v>", admin_password=<v>, consumer_key=<v>, token: <v>,
     in a config echo, a JSON body or a query string, becomes ...: '***'.
+  - the value of a WordPress _wpnonce field or X-WP-Nonce header becomes ***.
 A pattern is never the gate (TM-WC1202 T14). Two more layers, both opt-in so the collect step keeps its old behaviour:
   --values-file F   a file of known secret values, one per line. Every occurrence of each value is masked in four
                     encodings: raw, URL-encoded (quote and quote_plus), JSON-escaped, and base64 of the value at all 3
@@ -42,6 +42,9 @@ _Q = r"(?:\\?[\"'])?"
 SECRET_KV = re.compile(
     r"(?i)(" + _Q + r"[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key)[\w.-]*" + _Q
     + r"\s*[:=]\s*" + _Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
+WP_NONCE = re.compile(
+    r"(?i)(?<![\w.-])(" + _Q + r"(?:_wpnonce|x-wp-nonce)" + _Q + r"\s*[:=]\s*" + _Q
+    + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
 BINARY_EXT = (".zip", ".png", ".webm", ".jpg", ".jpeg", ".gz", ".tgz")
 ALLOW_EXT = (".log", ".json", ".txt")
 # RULING S2H3: the ONE .jsonl that may leave the box is the harness rows file, by its exact name (rows-<slug>.jsonl, rows-<site>.jsonl).
@@ -57,6 +60,7 @@ def redact_text(s):
     s, c = COOKIE_NAMED.subn(lambda m: m.group(1) + "***", s)
     s, d = COOKIE_SETTINGS.subn(lambda m: m.group(1) + "***", s)
     s, f = SECRET_KV.subn(lambda m: m.group(1) + "***", s)
+    s, g = WP_NONCE.subn(lambda m: m.group(1) + "***", s)
     # every name=value pair of a Cookie or Set-Cookie header loses its value; the names stay, so the shape is readable
     e = 0
     def hdr(m):
@@ -65,7 +69,7 @@ def redact_text(s):
         e += k
         return m.group(1) + v
     s = COOKIE_HDR.sub(hdr, s)
-    return s, a + b + c + d + e + f
+    return s, a + b + c + d + e + f + g
 
 
 def b64_alignments(v):

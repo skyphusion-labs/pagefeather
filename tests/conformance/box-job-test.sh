@@ -1054,15 +1054,15 @@ for v in on off; do
   R=$T/p-dct-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded DB_CLOCK_TICK=$v
   ok "DB_CLOCK_TICK=$v on approach-a passes the preflight (reaches apt-get)" "$(wentOn "$R")"
 done
-for v in ON yes 1 "on;x" tick; do
+for v in ON yes 1 "on;x" dctFixtureValue2106; do
   R=$T/p-dct-bad-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded DB_CLOCK_TICK="$v"
-  ok "DB_CLOCK_TICK=$v is refused: exit 19, no apt-get or curl call, STOP.txt names the variable" "$(refused "$R" && grep -q 'DB_CLOCK_TICK must be unset, on or off' "$R/out/STOP.txt" && echo 0 || echo 1)"
+  ok "invalid DB_CLOCK_TICK is refused before API calls and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'DB_CLOCK_TICK must be unset, on or off: refused' "$R/out/STOP.txt" && echo 0 || echo 1)"
 done
 R=$T/p-dct-a; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded DB_CLOCK_TICK=on
 ok "DB_CLOCK_TICK=on on kind a is refused (approach-a only)" "$(refused "$R" && grep -q 'DB_CLOCK_TICK is for tier approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
 R=$T/p-dct-b; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh" SITE_KIND=b-dosql DB_CLOCK_TICK=off
 ok "DB_CLOCK_TICK=off on b-dosql is refused (approach-a only)" "$(refused "$R" && grep -q 'DB_CLOCK_TICK is for tier approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/dct1.sh" '  case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off, not [${DB_CLOCK_TICK:0:20}]: refused"; bad=1;; esac' ':'
+mutate "$here/box-job.sh" "$T/m/dct1.sh" '  case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off: refused"; bad=1;; esac' ':'
 R=$T/m-dct1; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/dct1.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded DB_CLOCK_TICK=maybe
 ok "MUTANT the value check removed: DB_CLOCK_TICK=maybe gets through (the test can go red)" "$(wentOn "$R")"
 mutate "$here/box-job.sh" "$T/m/dct2.sh" '  [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }' ':'
@@ -1158,7 +1158,7 @@ serrun() {  # serrun <root> <pyrc> <csv 1|0> [script]: the real serial_arm_run (
   cat > "$r/body.sh" <<EOT
 . "\$BOX_ROOT/serarm.src"
 ADDED=""; ARMS="serial"; SUB=s; SERIAL_ROUNDS=3; SITE_WP=bl1203a; SITE_KIND=approach-a
-site_secrets() { APW=PWplanted99xyz; STOK=x; }
+site_secrets() { APW=PWplanted99xyz; STOK=x; addval "\$APW"; }
 tmo() { shift; "\$@"; }
 python3() {
   printf '%s\n' "\$*" > "\$BOX_ROOT/py.argv"; echo "pwset=\${ADMIN_PASSWORD:+yes} b=\$B" > "\$BOX_ROOT/py.env"
@@ -1174,7 +1174,17 @@ R=$T/sr-ok; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 1; run "$R" "$h
 ok "serial_arm_run: the driver is called with --rounds 3 and --out <stage>/serial.csv.txt, python3 -I, and the password is NOT in argv" "$(grep -q -- '-I tests/conformance/serial-flow.py --rounds 3 --out .*/stage/serial.csv.txt' "$R/py.argv" && ! grep -q PWplanted99xyz "$R/py.argv" && echo 0 || echo 1)"
 ok "serial_arm_run: the password reached the driver by its environment, with the site origin in B" "$(grep -q '^pwset=yes b=https://bl1203a.s.workers.dev$' "$R/py.env" && echo 0 || echo 1)"
 ok "a clean serial arm ends rc 0 and serial.csv.txt SHIPS (the output allowlist takes it)" "$([ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/serial.csv.txt" ] && echo 0 || echo 1)"
+ok "the serial arm creates no unused scratch directory" "$([ ! -e "$R/serial-run" ] && echo 0 || echo 1)"
 ok "the serial window (start and end, UTC) is in the job log and in conditions.txt with the rounds" "$(grep -q 'arm serial window start 20' "$R/out/job.log" && grep -q 'arm serial_exit:0 window end 20' "$R/out/job.log" && grep -Eq '^arm serial: rounds=3 window 20[0-9T:Z-]+ \.\. 20[0-9T:Z-]+ \(UTC' "$R/out/conditions.txt" && echo 0 || echo 1)"
+serial_password_clean() {
+  grep -Fxq PWplanted99xyz "$1/vals.extra" && [ -s "$1/out/job.log" ] &&
+    ! grep -Fq PWplanted99xyz "$1/job.raw" && ! grep -rFq PWplanted99xyz "$1/out"
+}
+serial_password_clean "$R"; ok "the serial password is registered and absent from the raw job log and shipped files" "$?"
+mutate "$here/box-job.sh" "$T/m/ser-password.sh" '  SERIAL_WIN_START=$(date -u +%FT%TZ); log "arm serial window start' '  log "serial test canary $APW"
+  SERIAL_WIN_START=$(date -u +%FT%TZ); log "arm serial window start'
+R=$T/m-sr-password; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 1 "$T/m/ser-password.sh"; run "$R" "$T/m/ser-password.sh" SITE_KIND=approach-a
+ok "MUTANT the raw serial log contains the password, which is still masked before shipping" "$(grep -Fq 'serial test canary PWplanted99xyz' "$R/job.raw" && grep -Fq 'serial test canary ***' "$R/out/job.log" && ! serial_password_clean "$R" && echo 0 || echo 1)"
 R=$T/sr-fail; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 1 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
 ok "a failing driver (exit 1) fails the job: rc 22, conditions.txt names it" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm serial exit 1' "$R/out/conditions.txt" && echo 0 || echo 1)"
 R=$T/sr-nocsv; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 0; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
