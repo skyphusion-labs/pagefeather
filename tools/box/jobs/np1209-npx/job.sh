@@ -2,8 +2,8 @@
 # np1209 npx job (epic #2002, #2051), PHASE 3 of 3: the TRUSTED JOB. Root, WITH the creds1 file, started by the box only after the untrusted phase exited 0,
 # every pfjob process is dead (read back), build-done is marked and /root/creds.env arrived. The box runs it under a time limit (box.py job_timeout_s).
 # The second creds (the remove token) come only when this job calls /root/need-creds2.
-# THE CLAIM: the PUBLISHED npm package pagefeather@0.4.2 installs a WordPress site on a stock Ubuntu LTS box with NO clone of the repository.
-# So every product step below is `npx --yes pagefeather@0.4.2 <subcommand>`, run in a NEW EMPTY folder; the job asserts the folder is empty and that no checkout exists.
+# THE CLAIM: the PUBLISHED npm package pagefeather@0.4.3 installs a WordPress site on a stock Ubuntu LTS box with NO clone of the repository.
+# So every product step below is `npx --yes pagefeather@0.4.3 <subcommand>`, run in a NEW EMPTY folder; the job asserts the folder is empty and that no checkout exists.
 # Operator step before create: replace __SITE__ (it must start with np1209; the lead's fixed name is np1209x) and __ZONE__ (the SaaS zone NAME, lower-case DNS name)
 # with sed, then read the file back. Both are constants of this text: nothing on the box (no state file, no env) decides which site or zone is removed.
 # creds.env keys (a fixed list, checked before the file is read): CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID WFP_SAAS_ZONE_ID PSCALE_ORG PS_CREATE_TOKEN_ID PS_CREATE_TOKEN
@@ -24,9 +24,9 @@
 # NOT RUN yet: the first real run is the proof.
 set -euo pipefail
 export HOME=/root
-PKG_VERSION=0.4.2
+PKG_VERSION=0.4.3
 SPEC=pagefeather@$PKG_VERSION
-EXPECT_INTEGRITY=sha512-e2wVq+jYQ9RYTpYBG39GlDfzEAXnZEsbuWnYV8b+rv8GZT9go70g7OjVQuu8iHutYH96p10xcOWsVUPbfvCP7A==   # npm view pagefeather@0.4.2 dist.integrity, read 2026-12-09
+EXPECT_INTEGRITY=sha512-5a9Xud68RY51/tvBz+qRXaVtDOfdn9BsjmwTWI3knaEJoejdreANIlWXGGHxWZhzBD/DogXgWdiFrsxSDMYAlg==   # npm view pagefeather@0.4.3 dist.integrity, read 2026-12-10
 SITE=__SITE__
 ZONE=__ZONE__
 [[ $EXPECT_INTEGRITY =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "EXPECT_INTEGRITY is not a filled sha512 integrity (replace the placeholder with npm view pagefeather@0.4.2 dist.integrity)"; exit 9; }
@@ -100,6 +100,7 @@ finalize() {
     cat "$RT/findings-prep.txt" 2> /dev/null | grep '^FINDING\|^limit' || true
     echo "FIXED in 0.4.2: site remove --delete-data deletes the Hyperdrive config and the PlanetScale database (#2054; 0.4.1 left both, and the 0.4.1 job deleted them itself); this job deletes nothing and asserts both are gone"
     echo "FIXED in 0.4.2: teardown --yes finishes in ONE run (#2066: it polls each read-back and removes setup's empty marked ruleset); this job runs it once"
+    echo "FIXED in 0.4.3: setup polls its create read-backs (#2093: a read-after-write lag failed run 3 on 0.4.2)"
     echo "FINDING setup and teardown need WFP_SAAS_FALLBACK (a name inside the zone) in the environment: --zone-name alone is not enough; this job set fallback.<zone>"
     echo "FINDING site remove needs WFP_KV_ID and WFP_NAMESPACE in the environment (site add derives them); this job read the KV id from the setup output"
     echo "# the job's own steps use python3 -I, curl, sed, grep, awk, tar, date and sleep (ship with Ubuntu); node, npm and pscale come from prep"
