@@ -11,7 +11,7 @@ These are the raw runs behind the `docs/results.md` rows whose Ids start with `#
 | `stock-wp/` | cf1209-stock-run4 | stock wp (22 of 22) |
 | `stock-wc/` | cf1209-stock-run3 | stock wc (224 of 229) and wc-api (211 of 214) |
 | `appa-wp-abn1/`, `-abn2/`, `-abn3r/` | f3622c64 | approach A wp on PlanetScale: 21, 20, 19 |
-| `appa-wp-abo1/`, `-abo2/`, `-abo3r/` | 5f0eb9b0 | approach A wp on PlanetScale: 22, 21, 17 |
+| `appa-wp-abo1/`, `-abo2/`, `-abo3r/` | 5f0eb9b0 | approach A wp on PlanetScale: 22, 21, 17. The control: 5f0eb9b0 contains the #2028 and #2029 split steps, so this control tests only the later runtime steps in `5f0eb9b0..f3622c64`: #2037, #2030, #2038, #2039 and #2041 |
 | `appa-wp-a2r3/` | f3622c64 | approach A wp, first run (21), not in the median |
 | `appa-wp-az1/`, `-az2s/`, `-az3/` | f3622c64 | approach A wp on Azure westus2: 21, 22, 22 |
 | `appa-wc-api/` | cf1209-a1-r2 | approach A wc-api (214 of 214); its wc arm has no result |
@@ -19,7 +19,7 @@ These are the raw runs behind the `docs/results.md` rows whose Ids start with `#
 | `kinda-wp/` | cf1209-k2r | kind a wp, preloaded store (20 of 22) |
 | `kinda-wc/` | cf1209-k1-r4 | kind a wc (184 of 229) and wc-api (213 of 214) |
 | `bdosql-d1r3/`, `-dbn1/`, `-dbc1/` | f3622c64 | b-dosql on main: seeds and setup 500 |
-| `bdosql-dbo1/` | runtime from 5f0eb9b0 | b-dosql split instrument: seeds 500 |
+| `bdosql-dbo1/` | runtime from 5f0eb9b0 | b-dosql split instrument: seeds 500. The same control: it contains #2028 and #2029 and tests only the later steps |
 | `bdosql-dbe1/` | v0.3.0 engine | b-dosql engine instrument: 21, 191, 239 |
 | `bdosql-dbh/` | hot profile off | b-dosql hot-profile instrument: wc 162, wc-api 239 |
 
