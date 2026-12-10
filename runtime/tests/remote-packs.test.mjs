@@ -559,6 +559,22 @@ test('boot plan, R5: kicked packs of an ended request are thrown away, and the n
 	assert.ok(r.data('f0'), 'and holds its own fetch');
 });
 
+test('boot plan, B3: endRequest clears the read-ahead marks, so a bad pack kicked in an ended request is fetched once in the next, like a fresh object', async () => {
+	const bad = (b) => { b[500] ^= 0xff; return b; };
+	const { r, started, release } = gatedP({ ahead: 2, mutate: { 0: bad } });
+	r.kick();
+	r.endRequest(); // the kicked fetches are still in flight: their own cleanup is skipped, they are of an ended request
+	await release(0); await release(2); await release(3);
+	const first = r.open('f0');
+	const settled = first.then(() => 'held', (e) => String(e.message));
+	await release(0);
+	assert.match(await settled, /SHA-256 mismatch/);
+	const second = r.open('f0');
+	assert.ok(second, 'not served from memory');
+	await assert.rejects(second, /failed earlier in this request/, 'the open that waited marked the pack failed: no third fetch');
+	assert.equal(started.filter((x) => x === 'oc-0.zip').length, 2, 'one fetch by the kick, ONE by the next request (a stale mark made it two)');
+});
+
 test('boot plan, R4: packs come from the fetch function only, and live in memory: no caches, KV or R2 in the pack path', async () => {
 	const { readFile } = await import('node:fs/promises');
 	for (const f of ['../remote-packs.mjs', '../index/packs.mjs']) {

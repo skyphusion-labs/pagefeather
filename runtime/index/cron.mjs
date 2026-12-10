@@ -18,7 +18,7 @@ import { DEDUPE_PREFIX } from '../email-handoff.mjs';
 import { ocReqForget } from './object-cache.mjs';
 import { txnEnd } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
-import { dropBootPack } from './packs.mjs';
+import { dropBootPack, endPackRequest } from './packs.mjs';
 
 // #1120: the running cron leg's gate (cronMore with its clock, budget and heap), or null outside a leg.
 export const createCronState = () => ({ cronMoreGate: null });
@@ -246,9 +246,7 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 			x.setTickMail(null);
 			cron.cronMoreGate = null;
 			evictLazy(x.lfs, x.packs);
-			if (x.packs.remotePacks) x.packs.remotePacks.endRequest(); // #563: held packs live for one request
-			if (x.packs.sitePacks) x.packs.sitePacks.endRequest(); // #569: the site packs too (not the hot pack)
-			if (x.packs.fetchBudget) x.packs.fetchBudget.reset(); // #569: the request's subrequest budget
+			endPackRequest(x.packs); // #563, #569: held packs live for one request; the subrequest budget starts again
 			dropBootPack(php[x.PRIVATE].FS, x.packs, x.OPCACHE_BOOT); // #394 L1: a cron run that booted drops the boot files too
 		}
 		let out = {};

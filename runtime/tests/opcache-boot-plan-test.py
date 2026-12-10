@@ -40,8 +40,10 @@ for i, n in enumerate(NAMES):
     FILES[n] = make(i + 1)
     FILES[n + '.hot'] = hotfile(0xABCD1234, 4, [1, 3])   # every file splits: a boot pack and a cold pack each
 
+DIRS = []   # every temp dir build() made, removed in the finally at the end (REVIEW-2158-ERNST B4)
 def build(boots, split=None, share=None):
     d = tempfile.mkdtemp(prefix='ab1210-plan-')
+    DIRS.append(d)
     b = os.path.join(d, 'build'); os.makedirs(os.path.join(b, 'public', '_pf', 'bid'), exist_ok=True)
     with zipfile.ZipFile(os.path.join(b, 'opcache.zip'), 'w', zipfile.ZIP_DEFLATED) as z:
         for n, data in FILES.items(): z.writestr(n, data)
@@ -56,30 +58,33 @@ def build(boots, split=None, share=None):
     idx = json.loads(open(os.path.join(b, 'opcache-remote-index.js')).read()[len('export default '):].rstrip(';\n')) if r.returncode == 0 else None
     return b, r, idx
 
-BOOTS = [[0, 1, 2], [0, 1, 3], [0, 2]]       # f0 3 of 3, f1 2, f2 2, f3 1, f4 0
-b, r, idx = build(BOOTS)
-ok('the build runs', r.returncode == 0)
-pk = lambda i: idx['files'][NAMES[i]][0]
-ok('every file splits: cold packs exist', any(p.get('cold') for p in idx['packs']))
-ok('the files are in distinct packs', len({pk(i) for i in range(5)}) == 5)
-ok('the plan is the packs read by at least half of the 3 boot requests, ascending', idx.get('boot') == sorted({pk(0), pk(1), pk(2)}))
-ok('the plan names no cold pack and no unknown pack', all(0 <= n < len(idx['packs']) and not idx['packs'][n].get('cold') for n in idx['boot']))
-ok('a file read by one boot of three (f3) and by no boot (f4, warm only) is off the plan', pk(3) not in idx['boot'] and pk(4) not in idx['boot'])
-ok('the plan line is printed', 'opcache boot plan (ab1210 #2151): 3 of' in r.stdout)
+try:
+    BOOTS = [[0, 1, 2], [0, 1, 3], [0, 2]]       # f0 3 of 3, f1 2, f2 2, f3 1, f4 0
+    b, r, idx = build(BOOTS)
+    ok('the build runs', r.returncode == 0)
+    pk = lambda i: idx['files'][NAMES[i]][0]
+    ok('every file splits: cold packs exist', any(p.get('cold') for p in idx['packs']))
+    ok('the files are in distinct packs', len({pk(i) for i in range(5)}) == 5)
+    ok('the plan is the packs read by at least half of the 3 boot requests, ascending', idx.get('boot') == sorted({pk(0), pk(1), pk(2)}))
+    ok('the plan names no cold pack and no unknown pack', all(0 <= n < len(idx['packs']) and not idx['packs'][n].get('cold') for n in idx['boot']))
+    ok('a file read by one boot of three (f3) and by no boot (f4, warm only) is off the plan', pk(3) not in idx['boot'] and pk(4) not in idx['boot'])
+    ok('the plan line is printed', 'opcache boot plan (ab1210 #2151): 3 of' in r.stdout)
 
-b2, r2, idx2 = build(BOOTS)
-ok('same trace, same order: the same index, byte for byte', json.dumps(idx, sort_keys=True) == json.dumps(idx2, sort_keys=True))
-b3, r3, idx3 = build([[0, 1], [0, 1], [3]])
-ok('another trace gives another plan or other pack numbers', idx3['boot'] != idx['boot'] or idx3['packs'] != idx['packs'])
-b4, r4, idx4 = build(BOOTS, share='1')
-ok('REMOTE_BOOT_SHARE=1: only the packs EVERY boot read', idx4['boot'] == [idx4['files'][NAMES[0]][0]])
-b5, r5, idx5 = build(BOOTS, split='off')
-ok('REMOTE_SPLIT=off: no plan (a whole-pack build keeps its pack-number read-ahead)', r5.returncode == 0 and 'boot' not in idx5)
-b6, r6, _ = build(BOOTS, share='0')
-ok('a share of 0 is refused', r6.returncode != 0 and 'REMOTE_BOOT_SHARE' in r6.stderr)
-# the packs of the split build, with and without the plan, are the same bytes: the plan is index-only
-without = {k: v for k, v in idx.items() if k != 'boot'}
-ok('removing the plan key leaves a valid index of the same id, packs and files', without['id'] == 'bid' and without['packs'] == idx['packs'] and without['files'] == idx['files'])
-for x in (b, b2, b3, b4, b5, b6): shutil.rmtree(os.path.dirname(x), ignore_errors=True)
+    b2, r2, idx2 = build(BOOTS)
+    ok('same trace, same order: the same index, byte for byte', json.dumps(idx, sort_keys=True) == json.dumps(idx2, sort_keys=True))
+    b3, r3, idx3 = build([[0, 1], [0, 1], [3]])
+    pk3 = lambda i: idx3['files'][NAMES[i]][0]
+    ok('another trace [[0,1],[0,1],[3]] gives exactly the packs of f0 and f1 (2 of 3 boots), not the first plan', idx3['boot'] == sorted({pk3(0), pk3(1)}) and idx3['boot'] != idx['boot'])
+    b4, r4, idx4 = build(BOOTS, share='1')
+    ok('REMOTE_BOOT_SHARE=1: only the packs EVERY boot read', idx4['boot'] == [idx4['files'][NAMES[0]][0]])
+    b5, r5, idx5 = build(BOOTS, split='off')
+    ok('REMOTE_SPLIT=off: no plan (a whole-pack build keeps its pack-number read-ahead)', r5.returncode == 0 and 'boot' not in idx5)
+    b6, r6, _ = build(BOOTS, share='0')
+    ok('a share of 0 is refused', r6.returncode != 0 and 'REMOTE_BOOT_SHARE' in r6.stderr)
+    # the packs of the split build, with and without the plan, are the same bytes: the plan is index-only
+    without = {k: v for k, v in idx.items() if k != 'boot'}
+    ok('removing the plan key leaves a valid index of the same id, packs and files', without['id'] == 'bid' and without['packs'] == idx['packs'] and without['files'] == idx['files'])
+finally:
+    for d in DIRS: shutil.rmtree(d, ignore_errors=True)
 print('FAILED' if fails else 'all ok')
 sys.exit(1 if fails else 0)

@@ -23,6 +23,14 @@ export function createPacks() {
 		segFiles: new Map(),
 	};
 }
+// ab1210 (#2151, REVIEW-2158-ERNST F1): the ONE end of a pack request. Every route that boots or reuses the runtime and keeps it calls
+// this in a finally (tests/boot-routes-end-packs.test.mjs fails when one does not): held packs live for one request, a kicked or
+// read-ahead fetch nobody waited for is told its request ended (the epoch moves), and the request's subrequest budget starts again.
+export function endPackRequest(packs) {
+	if (packs.remotePacks) packs.remotePacks.endRequest(); // #563
+	if (packs.sitePacks) packs.sitePacks.endRequest(); // #569: the site packs too (not the hot pack)
+	if (packs.fetchBudget) packs.fetchBudget.reset(); // #569
+}
 // The loader's open() asks this first (prepare.sh, #563). null: open now. A promise: PHP waits for the
 // pack; if it rejects, the open fails with EIO and OPcache compiles the script from source.
 export function remoteOpenHook(path, packs, OPCACHE_DIR) {

@@ -72,7 +72,10 @@ export function createFetchBudget({ soft = REMOTE_FETCH_CAP, hard = SITE_FETCH_C
 	};
 }
 
-// index: { id, packs: [{ name, bytes, sha256 }], files: { <name>: [packNo, size] }, hot? }
+// index: { id, packs: [{ name, bytes, sha256 }], files: { <name>: [packNo, size] }, hot?, boot? }
+//   boot (ab1210, #2151): the boot plan, the pack numbers a boot reads, ascending (opcache-remote.py); absent on a build without one.
+//     kick() starts its head at boot, and open() reads ahead along it. Entries that are not integers, are out of range or name a cold
+//     pack are dropped at load.
 //   hot (site, #569): { name, bytes, sha256 }, the pack of the files with packNo -1. It is fetched
 //   once per runtime and held across requests, outside the LRU budget.
 // fetchPack(name) -> Promise<Uint8Array> (throws on a non-200); parse(bytes) -> zip entries
@@ -326,6 +329,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		endRequest() {
 			epoch++;
 			pending.clear();
+			specs.clear(); // a kicked fetch of the ended request never reaches its own cleanup: the next request must not read its pack as a read-ahead (REVIEW-2158-ERNST B3)
 			held.clear();
 			heldBytes = 0;
 			lastHeldMax = heldMax;

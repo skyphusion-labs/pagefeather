@@ -328,6 +328,7 @@ jobs:
           node --test runtime/tests/template-boot.test.mjs
           node --test runtime/tests/ocv-missing.test.mjs
           node --test runtime/tests/remote-perf-boot.test.mjs
+          node --test runtime/tests/boot-routes-end-packs.test.mjs
       - name: WP-CLI allowlist under the code lock (issue #1258)
         # wp-cli-allow.mjs decides. WP-CLI does not read DISALLOW_FILE_MODS.
         # user list and user get refuse user_pass and user_activation_key.
