@@ -3,6 +3,7 @@
 // (deploy/wfp/snapshot.py, over S3) are the only readers and writers. The R2 op path that site PHP
 // drives refuses every op kind on it, in every spelling, and a listing never names it.
 // The second half runs the REAL r2opInner source from index.js against a fake bucket.
+import { aiAltOp } from '../index/service-ops.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -170,35 +171,24 @@ test('the Worker snapshot writer and the op path are separate: the op path sourc
 });
 
 // aiAltOp reads an image from R2 by a key PHP sends, outside r2opInner.
-function loadAiAlt(calls) {
-	const src = engineSrc();
-	const a = src.indexOf('async function aiAltOp(op) {');
-	const b = src.indexOf('\n}\n', a);
-	assert.ok(a > 0 && b > a, 'aiAltOp found in index.js');
-	const ctx = {
-		stats: {},
-		ENV: {
-			AI: { run: async () => ({ description: 'a red barn' }) },
-			MEDIA: { get: async (k) => (calls.push(['get', k]), { arrayBuffer: async () => new ArrayBuffer(4), httpMetadata: {} }) },
-		},
-		AI_ALT_DEFAULT_MODEL: 'm',
-		captionLength: () => 'medium',
-		b64encode: () => '',
-		isReadGuarded: guard.isReadGuarded,
+function aiEnv(calls) {
+	return {
+		AI: { run: async () => ({ description: 'a red barn' }) },
+		MEDIA: { get: async (k) => (calls.push(['get', k]), { arrayBuffer: async () => new ArrayBuffer(4), httpMetadata: {} }) },
+		AI_ALT_TIMEOUT_MS: 1000,
 	};
-	const names = Object.keys(ctx);
-	return new Function(...names, src.slice(a, b + 2) + '\nreturn aiAltOp;')(...names.map((n) => ctx[n]));
 }
 
 test('aiAltOp refuses a _snapshots/ key in every spelling and reads nothing, and still reads a normal key', async () => {
 	for (const k of SPELLINGS) {
 		const calls = [];
-		const r = await loadAiAlt(calls)({ key: k });
+		const r = await aiAltOp({ key: k }, aiEnv(calls), {});
 		assert.equal(r.ok, false, k);
 		assert.match(r.error, /deploy-owned/, k);
 		assert.deepEqual(calls, [], k);
 	}
 	const calls = [];
-	await loadAiAlt(calls)({ key: 'uploads/2026/12/a.jpg' });
+	const result = await aiAltOp({ key: 'uploads/2026/12/a.jpg' }, aiEnv(calls), {});
+	assert.deepEqual(result, { ok: true, alt: 'A red barn' });
 	assert.deepEqual(calls, [['get', 'uploads/2026/12/a.jpg']]);
 });
