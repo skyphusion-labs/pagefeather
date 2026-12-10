@@ -1096,6 +1096,7 @@ jobs:
           deploy/wfp/tests/tf-init-remove-test.sh
           deploy/wfp/tests/list-unreadable-test.sh
           deploy/wfp/tests/down-select-test.sh
+          deploy/wfp/tests/kv-output-test.sh
           deploy/tests/tf-init-test.sh
           deploy/tests/tf-init-grep-test.sh
           deploy/tests/tf-init-mutations.sh

@@ -36,7 +36,11 @@ if [ "$cmd" = up ]; then conformance_var "$s" || exit 2; fi
 umask 077
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p "$GEN"
-KV_ID=$(tfr shared output -raw kv_namespace_id)
+# #2182: no kv_namespace_id output (a failed up.sh leaves none) is an answer in our own words, not a raw Terraform error.
+if ! KV_ID=$(tfr shared output -raw kv_namespace_id 2>/dev/null) || [ -z "$KV_ID" ]; then
+  echo "site.sh $cmd $s: the shared stack has no kv_namespace_id output (run deploy/wfp/up.sh first; a failed up.sh leaves none); nothing was changed" >&2
+  exit 1
+fi
 SUB=$(subdomain)
 D=$(dispatcher_name "$s"); U=$(user_script "$s")
 HOST="$(site_host "$s" "$SUB")"; ORIGIN="https://$HOST" # phase A workers.dev, phase B the Custom Domain (lib.sh)
