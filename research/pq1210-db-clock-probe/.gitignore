@@ -1,0 +1,4 @@
+# The filled-in config holds the deploy's ids: never commit it.
+wrangler.toml
+.wrangler/
+.dev.vars

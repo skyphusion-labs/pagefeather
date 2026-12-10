@@ -184,6 +184,11 @@ esac
 # shellcheck source=SCRIPTDIR/fault-inject.sh
 . "$ROOT/deploy/fault-inject.sh"
 fault_check "$VARIANT" "${NAME:-}" || exit 2
+# DB_CLOCK_TICK (pq1210, #2099, TM-PQ1210-2): the database clock-tick timing mode, a throwaway-only measurement; refused here for a
+# live site, before any step. Never recorded: a deploy without it renders nothing, which is off.
+# shellcheck source=SCRIPTDIR/db-clock-tick.sh
+. "$ROOT/deploy/db-clock-tick.sh"
+db_clock_tick_check "$VARIANT" "${NAME:-}" || exit 2
 # PAGE_CACHE_TTL (#759): the edge page cache seconds on b-dosql (0 = off); checked before any step.
 # shellcheck source=SCRIPTDIR/page-cache-ttl.sh
 . "$ROOT/deploy/page-cache-ttl.sh"

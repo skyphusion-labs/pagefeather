@@ -71,6 +71,21 @@ The object also logs `{"m":"perf","id":...}` with the request's `x-perf-id`. `te
 
 **The clock.** In a Worker and in a Durable Object, `Date.now()` moves only at I/O. PHP with its database in the object does no I/O while it runs, so on Cloudflare every millisecond figure measured inside the object reads near 0 (`phpMs`, `dbMs`, `bootWaitMs`, `inMs`). `inboxMs` read about -600 ms, because the two clocks stop at different points, so `inbox` and `outbox` are valid locally only. On Cloudflare, use `x-object-ms` (the Worker's clock moves at the call to the object) and tail CPU. The counts do not depend on the clock.
 
+**What `dbMs` measures on approach A (pq1210, #2099, for #2083).** Approach A logs one `{"m":"perf"}` line per request (`runtime/perf-line.mjs`). Its `dbN` is the number of MySQL statements and `dbMs` is their summed naive time. The clock above moves only at I/O, and PHP does no I/O between two statements. So the start stamp of a statement is the time of the LAST I/O (the previous reply), not the time the statement was sent. A statement's naive time is therefore: the PHP CPU since the last I/O, PLUS the round trip. Both are in `dbMs`, and `dbMs / dbN` is not the cost of one round trip.
+
+A second mode separates the two. It is OFF by default and it is for measurement only. When it is on, one zero timer runs before each statement, so the clock catches up and the start stamp is the time the statement is sent. The perf line then adds these fields. They are absent when the mode is off:
+
+| Field | Meaning |
+| --- | --- |
+| `dbRttMs`, `dbRttMax` | The round trips of this request, summed, and the longest one: from the start stamp (after the timer) to the reply. |
+| `dbGapMs`, `dbGapMax` | The time before each statement, summed, and the longest one: the PHP CPU since the last I/O, plus the timer. |
+| `dbRttHist`, `dbGapHist` | Six counts each: statements with a time of 0 to 2, 2 to 5, 5 to 10, 10 to 20, 20 to 50 and 50 or more ms. |
+| `dbInflSendMax`, `dbInflSendSum`, `dbInflDoneMax`, `dbInflDoneSum` | Requests in the PHP path of this isolate (queued ones included) when a statement was sent and when its reply came back: the largest value and the sum over the statements. |
+
+`dbMs` keeps its meaning (the time from the stamp before the timer to the reply, so the naive figure plus the timer), so old and new lines compare. The sum of `dbGapMs` and `dbRttMs` is `dbMs`. The statements that the versions guard answers from its cached "no table" verdict send nothing, so they are not counted in these fields.
+
+How to turn it on: the Worker var `DB_CLOCK_TICK=on` (exactly `on`) for a whole run. `deploy/deploy.sh` refuses it unless `THROWAWAY=1`, the site has a name, and the site is not a live site (`deploy/db-clock-tick.sh`); it is never recorded and the WfP emitter never renders it. Or for one request: the spike token and the header `x-pf-db-clock: 1`. The var form makes no query trace and no response header: the numbers go only to the perf line. A request with the header form and also `x-pf-qtrace: 1` gets, in the `qtrace` line, `dist` (p50, p90 and max of the naive, gap and rtt times) and `guard` (versions reads sent, skipped, and answered with no table). Each timer is one more point where another request can run its JS between two statements of one PHP run; read the numbers with that in mind. The research probe for the same question, with synthetic CPU before each statement, is `research/pq1210-db-clock-probe/`.
+
 **Citing CPU (#716).** `phpMs`, `php;dur` and `x-php-ms` are `Date.now()` around PHP, so on Cloudflare they hold PHP's wall time at I/O points (R2, subrequests, storage at commit, the KV object cache), never its CPU. Measured on #716: REST creates with 0 to 512 KiB of content read `phpMs` 79 to 127, while the client's wall time went from 1.21 s to 3.29 s. A measurement or a run spec that needs CPU cites the platform's figure instead:
 
 - **Per invocation:** the invocation record's `$workers.cpuTimeMs` (and `$workers.wallTimeMs`) in Workers Logs, or tail's `cpuTime`. Join it to a request through the object's `{"m":"perf","id":...}` line: that line's `id` is the request's `x-perf-id`, and the line and its invocation record share `$metadata.requestId` (the field `deploy/doctor` reads). `tests/load/perf_tail.py` does the same join for tail.

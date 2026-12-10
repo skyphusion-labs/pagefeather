@@ -100,3 +100,36 @@ test('with 30 or fewer distinct entries nothing is cut', () => {
 	assert.deepEqual(s.callersCut, { distinct: 1, cutN: 0, cutMs: 0 });
 	assert.deepEqual(s.byTableVerb, { 'wp_options SELECT': { n: 2, ms: 5 } });
 });
+
+// pq1210 (#2099): the per-statement time distribution and the versions guard's verdict counts. Numbers only.
+test('pq1210: the summary carries p50, p90 and max of the naive time; gap and rtt only when the clock-tick mode was on', () => {
+	const t = createTrace();
+	for (let i = 1; i <= 10; i++) t.add('SELECT ' + i + ' FROM wp_options', i);
+	const s = t.summary();
+	assert.deepEqual(s.dist.naive, { n: 10, p50: 5, p90: 9, max: 10 });
+	assert.ok(!('gap' in s.dist) && !('rtt' in s.dist), 'no gap or rtt when the mode was off');
+	assert.equal(s.dist.cut, 0);
+	const u = createTrace();
+	[[10, 2, 8], [20, 5, 15], [30, 5, 25], [40, 10, 30]].forEach(([n, g, r], i) => u.add('SELECT ' + i + ' FROM wp_options', n, 'core:x.php::f', { gapMs: g, rttMs: r }));
+	const d = u.summary().dist;
+	assert.deepEqual(d.naive, { n: 4, p50: 20, p90: 40, max: 40 });
+	assert.deepEqual(d.gap, { n: 4, p50: 5, p90: 10, max: 10 });
+	assert.deepEqual(d.rtt, { n: 4, p50: 15, p90: 30, max: 30 });
+});
+test('pq1210: guard verdict counts: versions reads sent, skipped from the cached verdict, and answered no-table', () => {
+	const t = createTrace();
+	t.add('SELECT grp, v FROM wp_skyph_cache_versions', 3, undefined, { verdict: { versions: true, skipped: false, noTable: true } });
+	t.add('SELECT grp, v FROM wp_skyph_cache_versions', 0, undefined, { verdict: { versions: true, skipped: true, noTable: true } });
+	t.add('SELECT grp, v FROM wp_skyph_cache_versions', 3, undefined, { verdict: { versions: true, skipped: false, noTable: false } });
+	t.add('SELECT 1', 3, undefined, { verdict: { versions: false, skipped: false, noTable: false } });
+	assert.deepEqual(t.summary().guard, { sent: 2, skipped: 1, noTable: 2 });
+});
+test('pq1210: the sample arrays are capped, and what is past the cap is counted; the distribution holds no SQL', async () => {
+	const { SAMPLE_CAP } = await import('../qtrace.mjs');
+	const t = createTrace();
+	for (let i = 0; i < SAMPLE_CAP + 5; i++) t.add("SELECT * FROM wp_users WHERE user_email = 'victim" + i + "@example.com'", 1);
+	const s = t.summary();
+	assert.equal(s.dist.naive.n, SAMPLE_CAP);
+	assert.equal(s.dist.cut, 5);
+	assert.ok(!/victim|example\.com/.test(JSON.stringify({ dist: s.dist, guard: s.guard })));
+});

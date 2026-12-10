@@ -73,6 +73,7 @@ import { reuseOn, createSpare, bootTestDelayMs, bootTestDelayAt, moduleImportsMe
 import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight } from './php-lock.mjs';
 import { withDbRun } from './db-lifecycle.mjs';
 import { aPerfLine, r2OpsSnapshot, r2OpsDelta } from './perf-line.mjs';
+import { createDbClock, dbClockOn } from './db-clock.mjs'; // pq1210 (#2099): the clock-tick timing mode, off by default
 import { serveUpload } from './upload-scope.mjs';
 import { stripOperatorHeaders } from './operator-headers.mjs';
 import { sealTokenHeaders } from './token-headers.mjs';
@@ -275,6 +276,12 @@ const sqlMeter = createSqlMeter();
 let ledgerActive = false;
 // #296 step 3: the query trace of THIS request (qtrace.mjs), or null. Spike token AND x-pf-qtrace: 1 only.
 let qtrace = null;
+// pq1210 (#2099, TM-PQ1210-4): the clock-tick timing of THIS request (db-clock.mjs), or null (off, the default). Set inside the PHP
+// lock at the start of a request (handleInner) and cleared in its finally, so a request that throws leaves nothing on for the
+// next run or for a cron leg. fetchesInFlight counts the requests in the Worker's PHP path in this isolate, queued ones included (decremented in a finally).
+let dbClockCur = null;
+let fetchesInFlight = 0;
+const dbClockOff = createDbClock(); // the old path: one stamp before, one after, no timer
 let ledgerId = null;
 let ledgerFailLogged = false;
 // The inflate counters when this request (or cron leg) started (#394): every inflated copy is a new
@@ -911,15 +918,17 @@ async function handleMessage(raw, epoch = runEpoch) {
 		return '{}';
 	}
 	if (dbHandler && (m.mysql !== undefined || m.mysql_b64 !== undefined)) {
-		const t = Date.now();
 		stats.calls++;
 		if (m.mysql !== undefined) countTable(String(m.mysql), stats);
 		const sql = String(m.mysql !== undefined ? m.mysql : '(binary SQL)');
 		// #1720: the versions read, with no versions table (1146 on that statement only), is not a failed statement.
-		const verdict = await versionsGuard.run(sql, tablePrefix(ENV), () => dbHandler.query(ENV, m));
+		// pq1210 (#2099): the clock times the statement. Off (dbClockCur null) it is the old path, one stamp before and one after.
+		// On, a zero timer runs first so the send stamp is the real send time; dbMs stays done - before in both modes.
+		const timed = await (dbClockCur || dbClockOff).time(() => versionsGuard.run(sql, tablePrefix(ENV), () => dbHandler.query(ENV, m)), (v) => v.skipped);
+		const verdict = timed.value;
 		const reply = verdict.reply;
-		stats.ms += Date.now() - t;
-		if (qtrace && m.mysql !== undefined) qtrace.add(String(m.mysql), Date.now() - t, typeof m.c === 'string' ? m.c : undefined);
+		stats.ms += timed.dbMs;
+		if (qtrace && m.mysql !== undefined) qtrace.add(String(m.mysql), timed.dbMs, typeof m.c === 'string' ? m.c : undefined, { verdict, ...(timed.rec ? { gapMs: timed.rec.gapMs, rttMs: timed.rec.rttMs } : {}) });
 		if (verdict.noTable) stats.log.push('ocv no versions table (' + (verdict.skipped ? 'read skipped' : 'probe') + '): options stay per request');
 		else if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
 		else {
@@ -2246,7 +2255,7 @@ export class PhpRuntime extends DurableObject {
 				await this.ctx.storage.put(CRON_RUN_KEY, runStart.rec);
 				if (typeof this.ctx.storage.sync === 'function') await this.ctx.storage.sync();
 				// #394: the ledger at the start of a cron leg, when MEM_LEDGER=on (a cron leg has no operator header).
-				heapOk = false; ledgerActive = this.env.MEM_LEDGER === 'on'; ledgerId = null; ledgerFailLogged = false; sqlMeter.reset();
+				heapOk = false; dbClockCur = null; ledgerActive = this.env.MEM_LEDGER === 'on'; ledgerId = null; ledgerFailLogged = false; sqlMeter.reset();
 				ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: lfs.inflateArena ? lfs.inflateArena.counts.evicts : 0 };
 				if (ledgerActive) ledgerLog('cron-start');
 				const runStorage = this.ctx.storage;
@@ -3434,7 +3443,10 @@ export default {
 			if (pages) return ctx.exports.Pages.fetch(pages);
 			pcvMissed = true;
 		}
-		const r = await site.fetch(req, env, ctx);
+		// pq1210 (#2099, TM-PQ1210-4): requests in the PHP path of this isolate (queued for the lock included), for the clock-tick record. Down in a finally.
+		let r;
+		fetchesInFlight++;
+		try { r = await site.fetch(req, env, ctx); } finally { fetchesInFlight--; }
 		if (probeColo) {
 			const pout = new Response(r.body, r);
 			pout.headers.set('x-pf-probe-arm', probe);
@@ -3745,6 +3757,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			ledgerActive = ledgerOn(env, req.headers.get('x-mem-ledger'), await perfHeadersAllowed(req, env));
 			heapOk = spikeOk && env.HEAP_PROBE === 'on' && /(^|,)\s*heap\s*(,|$)/i.test(req.headers.get('x-mem-trace') || ''); // hb1202 (#1591): the spike token itself, never PERF_HEADERS=on
 			qtrace = (await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN)) && req.headers.get('x-pf-qtrace') === '1' ? createQueryTrace() : null;
+			// pq1210 (#2099, TM-PQ1210-1): DB_CLOCK_TICK=on (exactly) or a valid spike token AND x-pf-db-clock: 1. The var form makes no qtrace.
+			dbClockCur = (await dbClockOn(env, req.headers)) ? createDbClock({ on: true, inflight: () => fetchesInFlight }) : null;
 			ledgerId = ledgerActive ? (await memIdOf(req, env)).id || null : null;
 			ledgerFailLogged = false;
 			sqlMeter.reset();
@@ -4166,7 +4180,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			} else {
 				// #1078: approach A (PHP in the Worker, index-a.js) logs the same timing line, so a tail can time a real suite
 				// request: wall, boot, PHP time, and the query count and round-trip total (one bridge call per MySQL query).
-				console.log(JSON.stringify(aPerfLine({ id: (await memIdOf(req, env)).id, method: req.method, path: url.pathname, status: r.httpStatusCode, iso: ISOLATE_ID, lockWaitMs: runLockWaitMs, isoAgeS: Math.round((Date.now() - isolateStart) / 1000), rt: runtimeSerial, rtAgeS: Math.round((Date.now() - runtimeBootAt) / 1000), boot: booted, bootWaitMs, bootPh: booted && bootMs ? bootPhases(bootMs.marks) : undefined, phpMs: phpOnlyMs, dbN: d.calls, dbMs: d.ms, ...(() => { const conn1 = dbConnStats(dbHandler); return { dbConnN: conn1 ? conn1.n - conn0.n : undefined, dbConnMs: conn1 ? conn1.ms - conn0.ms : undefined }; })(), wallMs: Date.now() - tBoot, wasm1MiB: Math.round(wasmBytes / 1048576), recycled: recycleWhy || null, rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rsN: stats.rsN - remote0.rsN, rsKiB: Math.round((stats.rsBytes - remote0.rsBytes) / 1024), rsMs: stats.rsMs - remote0.rsMs, rsFail: stats.rsFail - remote0.rsFail, httpN: stats.httpCalls - start.httpCalls, httpMs: stats.httpMs - (start.httpMs || 0), r2: r2OpsDelta(stats.r2, start.r2), inflates: stats.inflates - start.inflates, inflateKiB: Math.round((stats.inflateBytes - start.inflateBytes) / 1024), ocCalls: stats.ocCalls - start.ocCalls, ocHits: stats.ocHits - start.ocHits, l2N: stats.l2N - start.l2N, l2Hits: stats.l2Hits - start.l2Hits, l2Misses: (stats.l2N - start.l2N) - (stats.l2Hits - start.l2Hits), l2Ms: stats.l2Ms - start.l2Ms, ...(op0 && op1 ? { opHits: op1.hits - op0.hits - 1, opMisses: op1.misses - op0.misses, opCached: op1.cached, opFull: op1.full, opCompiled: op0.plain === null || op1.plain === null ? undefined : op1.plain - op0.plain + (op1.rewrites - op0.rewrites) } : {}) })));
+				console.log(JSON.stringify(aPerfLine({ id: (await memIdOf(req, env)).id, method: req.method, path: url.pathname, status: r.httpStatusCode, iso: ISOLATE_ID, lockWaitMs: runLockWaitMs, isoAgeS: Math.round((Date.now() - isolateStart) / 1000), rt: runtimeSerial, rtAgeS: Math.round((Date.now() - runtimeBootAt) / 1000), boot: booted, bootWaitMs, bootPh: booted && bootMs ? bootPhases(bootMs.marks) : undefined, phpMs: phpOnlyMs, dbN: d.calls, dbMs: d.ms, dbClock: dbClockCur ? dbClockCur.summary() : undefined, ...(() => { const conn1 = dbConnStats(dbHandler); return { dbConnN: conn1 ? conn1.n - conn0.n : undefined, dbConnMs: conn1 ? conn1.ms - conn0.ms : undefined }; })(), wallMs: Date.now() - tBoot, wasm1MiB: Math.round(wasmBytes / 1048576), recycled: recycleWhy || null, rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rsN: stats.rsN - remote0.rsN, rsKiB: Math.round((stats.rsBytes - remote0.rsBytes) / 1024), rsMs: stats.rsMs - remote0.rsMs, rsFail: stats.rsFail - remote0.rsFail, httpN: stats.httpCalls - start.httpCalls, httpMs: stats.httpMs - (start.httpMs || 0), r2: r2OpsDelta(stats.r2, start.r2), inflates: stats.inflates - start.inflates, inflateKiB: Math.round((stats.inflateBytes - start.inflateBytes) / 1024), ocCalls: stats.ocCalls - start.ocCalls, ocHits: stats.ocHits - start.ocHits, l2N: stats.l2N - start.l2N, l2Hits: stats.l2Hits - start.l2Hits, l2Misses: (stats.l2N - start.l2N) - (stats.l2Hits - start.l2Hits), l2Ms: stats.l2Ms - start.l2Ms, ...(op0 && op1 ? { opHits: op1.hits - op0.hits - 1, opMisses: op1.misses - op0.misses, opCached: op1.cached, opFull: op1.full, opCompiled: op0.plain === null || op1.plain === null ? undefined : op1.plain - op0.plain + (op1.rewrites - op0.rewrites) } : {}) })));
 			}
 			const response = new Response(r.bytes, { status: r.httpStatusCode, headers: out });
 			// #394 (b): a recycled runtime is RELEASED, not only forgotten. bootPromise = null alone left
@@ -4193,6 +4207,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			return new Response('internal error', { status: 500 });
 		} finally {
 			heapOk = false; // hb1202 (#1591): the heap instrument is on for one operator request only
+			dbClockCur = null; // pq1210 (#2099, TM-PQ1210-4): the clock-tick mode is on for one request only
 		}
 	}
 }
