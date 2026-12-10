@@ -20,7 +20,7 @@ A run that fails any of these is a failed run. It stays in the record. The next 
 
 ## The job and the run order
 
-The job is `tools/box/jobs/np1209-npx/` (`prep.sh`, `untrusted.sh`, `job.sh`). The steps are in the box README. **Read the job at the head you run.** The version under test is a constant in the job files (`PKG_VERSION` and the pinned integrity). At `origin/main` on 2026-12-09 (`0a46c7e2`) the job files pin `0.4.1`, and they delete the Hyperdrive config and the PlanetScale database by hand after `site remove --delete-data`. Version 0.4.2 deletes both itself (#2054). A job that still deletes them by hand does not prove that. Check that the job matches the version before you create the box.
+The job is `tools/box/jobs/np1209-npx/` (`prep.sh`, `untrusted.sh`, `job.sh`). The steps are in the box README. **Read the job at the head you run.** The version under test is a constant in the job files (`PKG_VERSION` and the pinned integrity). At `origin/main` on 2026-12-09 (`0a46c7e2`) the job files pin `0.4.1`, and they delete the Hyperdrive config and the PlanetScale database by hand after `site remove --delete-data`. Version 0.4.2 deletes both itself (#2054). A job that still deletes them by hand does not prove that. Check that the job matches the version before you create the box. On 2026-12-10 the job files were bumped to pin `0.4.3` (PR #2102; `origin/main` was `bfad0d07` and pinned `0.4.2` before it): 0.4.3 polls setup's create read-backs (#2093), which run 3 on 0.4.2 lacked. Read `PKG_VERSION` at the head you run.
 
 The order is fixed. Read each step back before the next one.
 
