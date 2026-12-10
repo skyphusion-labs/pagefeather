@@ -31,6 +31,9 @@ export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 . "$ROOT/deploy/tf-backend.sh"
 # shellcheck source=SCRIPTDIR/lib/gone-wait.sh
 . "$ROOT/deploy/lib/gone-wait.sh"
+# #2078: the Worker read goes through cf_curl (the bounded retry rule, deploy/lib/cf-api.sh).
+# shellcheck source=SCRIPTDIR/lib/cf-api.sh
+declare -F cf_curl >/dev/null || . "$ROOT/deploy/lib/cf-api.sh"
 W=$(mktemp -d "${TMPDIR:-/tmp}/wp-destroy.XXXXXX"); trap 'rm -rf "${W:?}"' EXIT
 
 # The Worker: delete it, then ASK the API whether it is gone. wrangler
@@ -43,7 +46,7 @@ W=$(mktemp -d "${TMPDIR:-/tmp}/wp-destroy.XXXXXX"); trap 'rm -rf "${W:?}"' EXIT
 # for deploy/tests/destroy-test.sh.
 CF_API=${CF_API:-https://api.cloudflare.com/client/v4}
 worker_status() { # -> HTTP status of GET .../workers/scripts/NAME
-  curl -q -s -o /dev/null -w '%{http_code}' -m 30 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$NAME" || echo 000
+  cf_curl -s -o /dev/null -w '%{http_code}' -m 30 "$CF_API/accounts/$ACCOUNT_ID/workers/scripts/$NAME" || echo 000
 }
 worker_gone_state() { gone_http_state "$(worker_status)"; }
 delete_worker() { # delete_worker <command...>

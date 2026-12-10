@@ -7,7 +7,7 @@
 #   never         1   retried until the budget, no DELETE
 #   forbidden     1   ONE PUT (403 is not retried), no DELETE
 #   flaky-500     0   a 500, retried, then 200 and the DELETE
-#   delete-fails  1   the test key could not be deleted: said, not ignored
+#   delete-fails  1   the test key could not be deleted: said, not ignored (cf_curl retries the DELETE 4 times, #2078)
 # Exits 0 only when every case gives what it must. Needs bash, curl, python3.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,8 +21,8 @@ run_case() {
 	for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 	t0=$SECONDS
 	out=$(
-		WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test KV_READY_S=4 KV_READY_STEP=0.3
-		export WFP_API CLOUDFLARE_API_TOKEN KV_READY_S KV_READY_STEP
+		WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test KV_READY_S=4 KV_READY_STEP=0.3 CF_RETRY_BASE_S=0
+		export WFP_API CLOUDFLARE_API_TOKEN KV_READY_S KV_READY_STEP CF_RETRY_BASE_S  # #2078: the retry with no real wait
 		# shellcheck disable=SC1090
 		. "$LIB"
 		kv_wait_writable kv123 2>&1
@@ -42,6 +42,6 @@ run_case new-2s 0 3+ 1
 run_case never 1 5+ 0
 run_case forbidden 1 1 0
 run_case flaky-500 0 2 1
-run_case delete-fails 1 1 1
+run_case delete-fails 1 1 4
 echo "$fails failing case(s)"
 exit $fails

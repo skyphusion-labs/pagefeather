@@ -299,6 +299,17 @@ jobs:
       - name: /_install retries until the site is installed (#811)
         # A stub answers 403, then the install JSON. A stub that never installs fails the step.
         run: bash deploy/tests/install-retry-test.sh
+      - name: Cloudflare API calls go through one retrying helper (#2078)
+        # The shared cases (deploy/lib/cf-retry-vectors.json) against the shell, Python and Node helpers; 18 mutants
+        # (never retries, retries a 4xx or a POST 500, ignores Retry-After, misses 10002, prints the raw URL), each
+        # red; the audit fails on a raw call in a deploy file that talks to the API, outside the helpers and the allowlist.
+        run: |
+          python3 -I deploy/tests/cf-retry-shell-test.py
+          python3 -I deploy/tests/cf-retry-py-test.py
+          node deploy/provision/tests/cf-retry-test.mjs
+          bash deploy/tests/cf-retry-mutations.sh
+          python3 -I deploy/tests/cf-api-audit.py --self-test
+          python3 -I deploy/tests/cf-api-audit.py
       - name: Dialect tests
         run: php runtime/tests/dialect-test.php
       - name: The browser installer is refused, and the operator's install is not
@@ -1059,6 +1070,10 @@ jobs:
           node --test deploy/product-site/tests/originless-decide-test.mjs
       - name: WfP reference tests
         # deploy/wfp (issue #35): the dispatcher, the rendered configs (one dispatcher config), the namespace-script check, the new site map write wait.
+        # #2078: the fakes answer 5xx and drop on purpose; the retry's real 2, 4, 8 s waits doubled this step (1056 s to 2255 s).
+        # No test here checks a retry wait; the retry's own waits are tested in the cf retry step, without this.
+        env:
+          CF_RETRY_BASE_S: "0"
         run: |
           node deploy/wfp/tests/dispatcher-test.mjs
           node deploy/wfp/tests/vendor-sync-test.mjs

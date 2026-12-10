@@ -3,6 +3,7 @@
 // response. Asserts the request SHAPE the real POST /hyperdrive/configs expects
 // (the one seam that cannot be unit-verified against live CF), plus caching
 // always disabled, the two origin shapes, and the error path.
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import assert from 'node:assert';
 import { CF_API } from '../../provision/cf.mjs';
 import {

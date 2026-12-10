@@ -30,6 +30,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATASET = "cloudflare-workers"
 OUTCOMES = ("ok", "exceededMemory", "exceededCpu", "exception", "canceled")
@@ -72,7 +75,7 @@ class Api(object):
         self._token = token
         self.calls = 0
 
-    def _req(self, method, path, body=None):
+    def _req(self, method, path, body=None, idempotent=False):
         self.calls += 1
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method)
@@ -80,7 +83,7 @@ class Api(object):
         if data is not None:
             req.add_header("content-type", "application/json")
         try:
-            with _OPEN.open(req, timeout=60) as r:
+            with cf_retry.urlopen(req, timeout=60, idempotent=idempotent, opener=_OPEN.open) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             return {"success": False, "status": e.code}
@@ -88,7 +91,7 @@ class Api(object):
             return {"success": False, "status": None, "why": type(e).__name__}
 
     def query(self, body):
-        d = self._req("POST", "/workers/observability/telemetry/query", body)
+        d = self._req("POST", "/workers/observability/telemetry/query", body, idempotent=True)  # a read-only query: same answer on every try
         if not d.get("success"):
             return None
         return d.get("result") or {}

@@ -12,7 +12,7 @@ export { assetContentHash };
 // 1. R2 bucket. Create one; an already-existing bucket is success (idempotent).
 export async function createR2Bucket(ctx, name) {
   const r = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/r2/buckets`,
-    { body: { name }, fetchImpl: ctx.fetchImpl });
+    { body: { name }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, an existing bucket (10004 or 409) is success below
   if (r.ok) return { name, created: true };
   // 10004 = bucket already exists; a 409 is the same case.
   // #1481: 10073 is also a 409 but means the NAME was deleted less than 60 s ago and cannot be re-created yet (measured
@@ -169,7 +169,7 @@ export async function uploadDispatchAssets(ctx, { ns, name, files, runWorkerFirs
   }
   const session = await cfFetch(ctx.token, 'POST',
     `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}/assets-upload-session`,
-    { body: { manifest }, fetchImpl: ctx.fetchImpl });
+    { body: { manifest }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, the same manifest opens the same session
   if (!session.ok || !session.result || !session.result.jwt) throw opError('uploadDispatchAssets session', name, session);
   let jwt = session.result.jwt;
   const byHash = new Map(ready.map((f) => [f.hash, f]));
@@ -181,7 +181,7 @@ export async function uploadDispatchAssets(ctx, { ns, name, files, runWorkerFirs
       form.append(hash, new Blob([bytesToBase64(f.bytes)], { type: 'application/octet-stream' }));
     }
     const up = await cfFetch(jwt, 'POST', `/accounts/${ctx.acct}/workers/assets/upload?base64=true`,
-      { body: form, fetchImpl: ctx.fetchImpl });
+      { body: form, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, assets are stored by content hash
     if (!up.ok) throw opError('uploadDispatchAssets upload', name, up);
     if (up.result && up.result.jwt) jwt = up.result.jwt;
   }
@@ -308,7 +308,7 @@ export async function activeVersionBindings(ctx, name, op = 'activeVersionBindin
 
 export async function enableWorkersDevSubdomain(ctx, name) {
   const r = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/workers/scripts/${name}/subdomain`,
-    { body: { enabled: true }, fetchImpl: ctx.fetchImpl });
+    { body: { enabled: true }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, sets the same value
   if (!r.ok) throw opError('enableWorkersDevSubdomain', name, r);
   return { subdomain: name };
 }
@@ -378,7 +378,7 @@ export async function deployContainerWorkerFromDigest(ctx, {
   let appResp;
   if (existing) {
     appResp = await cfFetch(ctx.token, 'PATCH', `/accounts/${ctx.acct}/containers/applications/${existing.id}`,
-      { body: { max_instances: maxInstances, configuration: body.configuration, constraints }, fetchImpl: ctx.fetchImpl });
+      { body: { max_instances: maxInstances, configuration: body.configuration, constraints }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, sets the same values
   } else {
     appResp = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/containers/applications`,
       { body, fetchImpl: ctx.fetchImpl });
@@ -394,7 +394,7 @@ export async function deployContainerWorkerFromDigest(ctx, {
 // the record carries no origin of its own.
 export async function ensureProxiedHostname(ctx, { zoneId, hostname }) {
   const r = await cfFetch(ctx.token, 'POST', `/zones/${zoneId}/dns_records`,
-    { body: { type: 'AAAA', name: hostname, content: '100::', proxied: true }, fetchImpl: ctx.fetchImpl });
+    { body: { type: 'AAAA', name: hostname, content: '100::', proxied: true }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, an existing record (81053, 81057) is success below
   if (!r.ok && !r.errors.some((e) => e.code === 81053 || e.code === 81057)) throw opError('ensureProxiedHostname', hostname, r);
   return { routed: hostname, zone: zoneId };
 }
@@ -408,7 +408,7 @@ export async function placeNamespaceScript(ctx, { ns, name, placement }) {
   form.append('settings', new Blob([JSON.stringify({ placement })], { type: 'application/json' }));
   const r = await cfFetch(ctx.token, 'PATCH',
     `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}/settings`,
-    { body: form, fetchImpl: ctx.fetchImpl });
+    { body: form, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, sets the same placement and the caller reads the echo
   if (!r.ok) throw opError('placeNamespaceScript', name, r);
   const got = (r.result && r.result.placement) || {};
   if (got.region !== placement.region) throw opError('placeNamespaceScript', name, { status: 200, errors: [{ code: 0, message: 'the answer did not echo the placement' }] });
@@ -469,7 +469,7 @@ export async function addCustomHostname(ctx, {
   if (mode === 'managed') {
     if (!custZoneId) throw new Error('addCustomHostname(managed): custZoneId (the zone we control for the customer domain) is required');
     for (const r of records) {
-      const resp = await cfFetch(ctx.token, 'POST', `/zones/${custZoneId}/dns_records`, { body: dnsRecordBody(r), fetchImpl: ctx.fetchImpl });
+      const resp = await cfFetch(ctx.token, 'POST', `/zones/${custZoneId}/dns_records`, { body: dnsRecordBody(r), fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, an existing record (81053, 81057) is success below
       if (!resp.ok && !resp.errors.some((e) => e.code === 81053 || e.code === 81057)) throw opError('addCustomHostname placeRecord', r.name, resp);
     }
   }
@@ -707,7 +707,7 @@ export async function ensureCacheVersions({ dispatcher, scriptName, hostname, sp
 // list) rather than creating a duplicate.
 export async function ensureKVNamespace(ctx, title) {
   const r = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/storage/kv/namespaces`,
-    { body: { title }, fetchImpl: ctx.fetchImpl });
+    { body: { title }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, an existing title (10014 or 409) is found and reused below
   if (r.ok && r.result && r.result.id) return { id: r.result.id, title, created: true };
   // 10014 = a namespace with this title already exists. A 409 is the same case.
   // Find it by title in the list and reuse it (idempotent, no duplicate).
@@ -806,7 +806,7 @@ export const createKvNamespace = ensureKVNamespace;
 // node or a Worker, matching createR2Bucket / ensureKVNamespace.
 export async function createQueue(ctx, name) {
   const r = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/queues`,
-    { body: { queue_name: name }, fetchImpl: ctx.fetchImpl });
+    { body: { queue_name: name }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, an existing queue (409) is found and reused below
   const idOf = (res) => res && (res.queue_id || res.id);
   if (r.ok && idOf(r.result)) return { id: idOf(r.result), name, created: true };
   if (r.status === 409 || r.errors.some((e) => e.code === 10019 || /exist/i.test(e.message || ''))) {
@@ -843,7 +843,7 @@ async function findQueueIdByName(ctx, name) {
 // Pure fetch on cf.mjs, callable from node or a Worker.
 export async function createVectorizeIndex(ctx, name, { preset }) {
   const r = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/vectorize/v2/indexes`,
-    { body: { name, config: { preset } }, fetchImpl: ctx.fetchImpl });
+    { body: { name, config: { preset } }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, an existing index (409) is found and reused below
   if (r.ok && r.result && r.result.name) return { name, created: true };
   if (r.status === 409 || r.errors.some((e) => /exist/i.test(e.message || ''))) {
     const found = await findVectorizeIndexByName(ctx, name);

@@ -16,6 +16,9 @@ import datetime
 import sys
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+
 
 def site_file(path):
     return dict(line.split("=", 1) for line in open(path).read().splitlines() if re.match(r"^[A-Z_]+=", line))
@@ -25,7 +28,7 @@ def _get(path):
     url = "https://api.cloudflare.com/client/v4/accounts/%s/workers/scripts/%s%s" % (os.environ["ACCOUNT_ID"], os.environ["WORKER"], path)
     req = urllib.request.Request(url, headers={
         "Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"], "User-Agent": "wp-deploy-workers"})
-    return json.load(urllib.request.urlopen(req, timeout=30))
+    return json.load(cf_retry.urlopen(req, timeout=30))
 
 
 def live_bindings():
@@ -74,7 +77,7 @@ def custom_domains():
                % (os.environ["ACCOUNT_ID"], os.environ["WORKER"]))
         req = urllib.request.Request(url, headers={
             "Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"], "User-Agent": "wp-deploy-workers"})
-        data = json.load(urllib.request.urlopen(req, timeout=30))
+        data = json.load(cf_retry.urlopen(req, timeout=30))
     if not data.get("success", True):
         raise RuntimeError("domains read did not succeed")
     return sorted(d["hostname"] for d in data["result"] if d.get("service", os.environ["WORKER"]) == os.environ["WORKER"])

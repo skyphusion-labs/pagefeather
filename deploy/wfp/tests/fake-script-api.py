@@ -3,8 +3,13 @@
 
   fake-script-api.py <port-file> <mode>
 
-  present   every GET is HTTP 200
-  absent    every GET is HTTP 404
+  present     every GET is HTTP 200
+  absent      every GET is HTTP 404
+  500-once    the first GET is HTTP 500, then 200 (the cf1209-k1-r2 read-back, #2078)
+  500-always  every GET is HTTP 500
+  403         every GET is HTTP 403
+
+Each GET appends a line to <port-file>.count.
 
 The mode comes from argv. Response headers are constants. The request path,
 query and headers are never copied into a response header.
@@ -27,8 +32,15 @@ class H(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"{}")
 
     def do_GET(self):
-        if mode == "present":
+        with open(port_file + ".count", "a") as f:
+            f.write("GET\n")
+        n = len(open(port_file + ".count").read().splitlines())
+        if mode == "present" or (mode == "500-once" and n > 1):
             return self.finish_const(200)
+        if mode in ("500-once", "500-always"):
+            return self.finish_const(500)
+        if mode == "403":
+            return self.finish_const(403)
         return self.finish_const(404)
 
 

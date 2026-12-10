@@ -3,6 +3,7 @@
 //   node deploy/oneclick/tests/admin-test.mjs
 // Every refusal has a passing control next to it, so a guard that never fires
 // cannot hide behind a green run.
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

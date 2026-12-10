@@ -3,6 +3,7 @@
 // s500, redirect, timeout, badjson. The token rules hold in every world: the token is only ever the x-spike-token header of
 // an operator request, never a URL, never a guest request, never the output, and no request follows a redirect.
 //   node deploy/provision/tests/site-check-test.mjs [module to test]
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { pathToFileURL } from 'node:url';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

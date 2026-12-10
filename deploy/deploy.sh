@@ -85,6 +85,9 @@ TF="$ROOT/deploy/terraform"
 APP="$ROOT/runtime"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
+# #2078: every Cloudflare API call of this script goes through cf_curl (the bounded retry rule, deploy/lib/cf-api.sh).
+# shellcheck source=lib/cf-api.sh
+declare -F cf_curl >/dev/null || . "$ROOT/deploy/lib/cf-api.sh"
 # #1262: CUSTOM_DOMAIN (opt-in) is checked here, before any step: a hostname in a zone on this account, never
 # *.workers.dev. It sets SITE_ORIGIN to https://<host> for every later step; a different explicit SITE_ORIGIN is refused.
 # shellcheck source=lib/custom-domain.sh
@@ -398,7 +401,7 @@ fi
 # or the workers.dev address, from the account's subdomain. The token goes to
 # curl in a config on a pipe, not in the arguments.
 if [ -z "${SITE_ORIGIN:-}" ]; then
-  SUB=$(curl -q -sf -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  SUB=$(cf_curl -sf \
     "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
     | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["subdomain"])')
   SITE_ORIGIN="https://$NAME.$SUB.workers.dev"

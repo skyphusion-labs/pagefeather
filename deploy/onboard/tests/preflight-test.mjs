@@ -1,6 +1,7 @@
 // Offline tests for the onboard preflight (#1742 item 2, #1746). Tools are checked with the REAL runner against a
 // fake PATH (a temp dir of tiny scripts); pscale and Cloudflare use an injected runner and fetch. Nothing is
 // created, no network, no pscale, no spend. Each check is shown going red with its line.
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { mkdtemp, mkdir, writeFile, chmod, rm, readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';

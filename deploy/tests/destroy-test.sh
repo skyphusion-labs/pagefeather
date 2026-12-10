@@ -19,6 +19,7 @@ cp "${1:-$SRC/destroy.sh}" "$T/deploy/destroy.sh"; chmod +x "$T/deploy/destroy.s
 mkdir -p "$T/deploy/wfp" && cp "$SRC/wfp/r2_temp.py" "$T/deploy/wfp/"
 mkdir -p "$T/deploy/lib" && cp "$SRC/lib/gone-wait.sh" "$T/deploy/lib/"  # #789: the bounded gone check
 cp "$SRC/lib/custom-domain.sh" "$T/deploy/lib/"  # #1262: the custom-domain detach before the Worker delete
+cp "$SRC/lib/cf-api.sh" "$SRC/lib/cf_retry.py" "$T/deploy/lib/"  # #2078: custom-domain.sh and r2_temp.py call the API through them
 cp -R "$SRC/variants" "$T/deploy/"
 # #1196: copy the Terraform files WITHOUT any *_override.tf. A real deploy with DEPLOY_STATE=r2 leaves a gitignored
 # deploy/terraform/backend_override.tf (the R2 state backend); copied in, it made this test init an S3 backend with no

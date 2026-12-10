@@ -9,6 +9,7 @@
 // namespace stays in step. Idempotent: an existing namespace is success.
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { cfRetryFetch } from '../vendor/provision/cf.mjs'; // #2078: the retry rule; deploy/oneclick is self-contained, so the vendored copy
 
 const API = 'https://api.cloudflare.com/client/v4';
 
@@ -20,11 +21,12 @@ export function namespaceFromToml(toml) {
 }
 
 async function call(fetchImpl, token, method, path, body) {
-  const res = await fetchImpl(`${API}${path}`, {
+  // The namespace POST is not marked idempotent: a repeat after a created-but-lost answer would read as a failure below.
+  const res = await cfRetryFetch(`${API}${path}`, {
     method,
     headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
-  });
+  }, { fetchImpl });
   let json = null;
   try { json = await res.json(); } catch { json = null; }
   return { status: res.status, ok: res.ok, json };

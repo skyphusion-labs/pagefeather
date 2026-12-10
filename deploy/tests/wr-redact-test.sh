@@ -21,6 +21,7 @@ tree() {
   mkdir -p "$1/deploy/tools/node_modules/.bin" "$1/deploy/wfp"
   cp "$2" "$1/deploy/wr"; chmod +x "$1/deploy/wr"
   cp "${3:-$ROOT/deploy/wfp/obs_settings.py}" "$1/deploy/wfp/obs_settings.py"
+  mkdir -p "$1/deploy/lib"; cp "$ROOT/deploy/lib/cf_retry.py" "$1/deploy/lib/"  # #2078: obs_settings.py imports it from ../lib
   cat > "$1/deploy/tools/node_modules/.bin/wrangler" <<'PYSTUB'
 #!/usr/bin/env python3
 # Stub wrangler: log argv; a real deploy applies the UPLOADED config (the --config file, JSON or TOML) to the stand-in

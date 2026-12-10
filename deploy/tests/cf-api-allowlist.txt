@@ -1,0 +1,67 @@
+# Allowed raw HTTP calls in deploy files that talk to the Cloudflare API (#2078, deploy/tests/cf-api-audit.py).
+# <file> | <text on the line> | <count of lines> | <reason>. An entry must match exactly its count of lines.
+
+# The helpers themselves.
+deploy/lib/cf-api.sh | curl -q -K "$w/cfg" -D "$w/h" | 2 | the helper: cf_curl's own curl
+deploy/lib/cf-api.sh | authorization:*) refuse | 1 | the helper refusing a caller Authorization header, not a call
+deploy/provision/cf.mjs | res = await fetchImpl(url, init); | 1 | the helper: cfRetryFetch's own fetch
+
+# deploy/wfp/lib.sh: calls to the site, not to the Cloudflare API.
+deploy/wfp/lib.sh | curl -q -K "$cfg" "$@" | 1 | curl_cfg itself: a curl -K wrapper for site calls with a secret header (spike token); Cloudflare API calls use api() and cf_curl
+deploy/wfp/lib.sh | curl_cfg "$text" -s -m 120 "$1/_dbexport" | 1 | the site's /_dbexport (row_count), not the Cloudflare API
+deploy/wfp/lib.sh | store_api_code() { curl -q -s -o /dev/null | 1 | the site's Store API probe, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_dbping?nocache= | 1 | wait_site's probe of the site, not the Cloudflare API
+deploy/wfp/lib.sh | body=$(curl -q -s -m 60 -w '\n%{http_code}' "$1" | 1 | a GET of a site URL, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_build" | 1 | the site's /_build, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_evict" | 1 | the site's /_evict, not the Cloudflare API
+
+# ---- shell files (seat strummer-rt1209): site calls and printed hints, each with its reason.
+deploy/deploy.sh | "$URL${PING_PATH}nocache=$RANDOM$i" | 1 | the site's ping path with the spike token, not the Cloudflare API
+deploy/import.sh | -o /dev/null -w '%{http_code}' "$URL/?nocache=import$RANDOM" | 1 | a GET of the imported site's home page, not the Cloudflare API
+deploy/import.sh | -o "$WORK/home.html" -w '%{http_code}' "$URL/?nocache=import$RANDOM" | 1 | a GET of the imported site's home page, not the Cloudflare API
+deploy/install.sh | "$dir/body" -w '%{http_code}' -X POST | 1 | the site's POST /_install with the spike token, not the Cloudflare API
+deploy/install.sh | "$url/_activate?plugin=woocommerce/woocommerce.php" | 1 | the site's POST /_activate with the spike token, not the Cloudflare API
+deploy/import/c1.sh | s3() { curl -q -sS | 1 | an R2 S3 call signed with the site's Litestream key (--aws-sigv4), not the Cloudflare API
+deploy/import/c1.sh | "$URL/_stats.php?what=seed" | 1 | the container's /_stats.php with the spike token, not the Cloudflare API
+deploy/product-site/redirect-com.sh | echo "  curl -sI https://pagefeather.com/ | 1 | a printed hint for the operator, not a call
+deploy/product-site/redirect-com.sh | echo "  curl -sI https://www.pagefeather.com/about/ | 1 | a printed hint for the operator, not a call
+deploy/variants/c1.sh | "$URL/?nocache=$RANDOM$RANDOM" | 1 | a GET of the site's home page, not the Cloudflare API
+deploy/variants/c1.sh | scode=$(curl -q -s -m 60 -o "$sb" | 1 | the site's POST /_store-stop with the spike token, not the Cloudflare API
+deploy/variants/c1.sh | "$URL$1" | 1 | python3 -c | a GET of a site path with the spike token, not the Cloudflare API
+deploy/variants/c1.sh | -m 15 -w '%{http_code}' "$URL/_boot.txt" | 1 | a GET of the site's /_boot.txt, not the Cloudflare API
+deploy/variants/c1.sh | "$URL/_fpm-ping" | 1 | a GET of the site's /_fpm-ping, not the Cloudflare API
+deploy/variants/c1.sh | grep -q '"still_running":true' | 1 | the site's POST /_store-stop with the spike token, not the Cloudflare API
+deploy/variants/c1.sh | boot0=$(curl -q -s -m 30 "$URL/_boot.txt" | 1 | a GET of the site's /_boot.txt, not the Cloudflare API
+deploy/variants/c1.sh | > /dev/null || true | 1 | the site's POST /_store-stop with the spike token, not the Cloudflare API
+deploy/variants/c1.sh | b=$(curl -q -s -m 120 "$URL/_boot.txt" | 1 | a GET of the site's /_boot.txt, not the Cloudflare API
+deploy/wfp/cross.sh | "https://$host/_probe/secret" | 1 | a GET of the probe site, not the Cloudflare API
+deploy/wfp/cross.sh | subprocess.run(["curl", "-s", "-m", "60", u] | 1 | a GET of a site URL from the Python read, not the Cloudflare API
+deploy/wfp/cross.sh | get() { curl -q -s -m 60 "$1"; } | 1 | a GET of a site URL, not the Cloudflare API
+deploy/wfp/measure-activation.sh | "$ORIGIN/_build" | 1 | the site's /_build with the spike token, not the Cloudflare API
+deploy/wfp/measure-activation.sh | "$ORIGIN/_evict" | 1 | the site's /_evict with the spike token, not the Cloudflare API
+deploy/wfp/site | "$ORIGIN/?nocache=$RANDOM" | 1 | a GET of the site's home page, not the Cloudflare API
+deploy/wfp/state-bucket.sh | "$S3/$B/" | 1 | the ANONYMOUS read of the bucket's S3 endpoint; it must be refused, and no Cloudflare API token is sent
+deploy/zone/apply.sh | echo "  curl -sI https://$HOSTNAME/ | 1 | a printed hint for the operator, not a call
+deploy/zone/apply.sh | echo "  curl -sL https://$HOSTNAME/ | 1 | a printed hint for the operator, not a call
+deploy/zone/apply.sh | echo "  curl -sI https://<tenant-host>/ | 1 | a printed hint for the operator, not a call
+deploy/zone/apply.sh | echo "  curl -sL https://<tenant-host>/ | 1 | a printed hint for the operator, not a call
+
+# ---- end shell files.
+
+# ---- Python files (seat rollins-rt1209).
+deploy/doctor-lib/facts.py | _OPEN = urllib.request.build_opener(_NoRedirect) | 1 | builds the no-redirect opener only; Api._req sends every call through cf_retry.urlopen(opener=_OPEN.open)
+deploy/wfp/alarm-record.py | r = urllib.request.urlopen(req, timeout=timeout) | 1 | the else branch of http_json (cf=False): a GET of the site's /_purgestate, not the Cloudflare API; every API call passes cf=True
+deploy/wfp/check.py | o = urllib.request.build_opener(*hs) | 1 | builds the opener for the site calls and the API call; the API call (cf=True) goes through cf_retry.urlopen(opener=o.open), the rest are site URLs
+deploy/wfp/snapshot.py | r = urllib.request.urlopen(req, timeout=60) | 1 | the else branch of http() (cf=False): the site's /_dbexport, /_dbcounts, /_dbimport and home page, not the Cloudflare API; api() and the token verify pass cf=True
+deploy/wfp/snapshot.py | curl --aws-sigv4 with the key in a config | 1 | a docstring about the R2 S3 call (s3()), not the Cloudflare API
+deploy/wfp/snapshot.py | args = ["curl", "-s", "-m", "300", "-K", "-", "--aws-sigv4" | 1 | s3(): the R2 S3 endpoint (<acct>.r2.cloudflarestorage.com) with SigV4 keys, not the Cloudflare API; its keys go on stdin (-K -)
+deploy/wfp/snapshot.py | subprocess.run(["curl", "-s", "-m", "60", "-K", "-", "--aws-sigv4" | 1 | s3 HEAD: the R2 S3 endpoint with SigV4 keys, not the Cloudflare API
+
+# ---- end Python files.
+
+# ---- Node files (seat joan-rt1209).
+deploy/onboard/derive-cli.mjs | const fetchImpl = base ? (url, opts) => fetch(String(url).replace(CF_API, base), opts) : fetch; | 1 | the transport seam handed to deriveAccount, which sends every call through cfFetch (so the retry rule applies); DERIVE_CF_API only rewrites the base URL for tests
+deploy/oneclick-live/live.mjs | const res = await fetchImpl(url + p, { method: 'GET', redirect: 'manual' | 1 | the stranger check: a GET of the Worker's workers.dev URL (the site), not the Cloudflare API; it has its own try loop
+deploy/provision/cli.mjs | curl -sS -H @- -X POST | 1 | a printed install command for the operator to run against the site's /_install, not a call and not the Cloudflare API
+
+# ---- end Node files.

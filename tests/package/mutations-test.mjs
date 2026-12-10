@@ -45,6 +45,8 @@ mutant('an injected .env', 'pack-files-test.mjs', [addFile('.env')], plant('.env
 mutant('an injected deploy/provision/wrangler.toml (the reference account ids)', 'pack-files-test.mjs', [addFile('deploy/provision/wrangler.toml')], plant('deploy/provision/wrangler.toml', 'deploy/provision/wrangler.toml'));
 mutant('an injected deploy/provision/wrangler.demo.toml', 'pack-files-test.mjs', [addFile('deploy/provision/wrangler.demo.toml')], plant('deploy/provision/wrangler.demo.toml', 'deploy/provision/wrangler.demo.toml'));
 mutant('an injected tests/ file', 'pack-files-test.mjs', [addFile('tests/x-test.mjs')], plant('tests/x-test.mjs'));
+// #2078: a shipped module that imports a file the package does not ship (the retry helpers of deploy/lib do not ship).
+mutant('a shipped module imports an unshipped deploy/lib file', 'pack-files-test.mjs', [['deploy/provision/cf.mjs', "export const CF_API = ", "import { x } from '../lib/cf-retry.mjs';\nexport const CF_API = "]]);
 mutant('an injected harmless-named file (not on the golden list)', 'pack-files-test.mjs', [addFile('deploy/provision/extra.mjs')], plant('deploy/provision/extra.mjs'));
 mutant('a folder entry in files (ships what is under it)', 'pack-files-test.mjs', [['package.json', '    "bin/pagefeather.mjs",', '    "bin/pagefeather.mjs",\n    "deploy/onboard",']]);
 mutant('a file dropped from files', 'pack-files-test.mjs', [['package.json', '    "deploy/provision/scrub.mjs",\n', '']]);

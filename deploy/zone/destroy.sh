@@ -25,9 +25,12 @@ ACCOUNT_ID=${ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-}}
 : "${ACCOUNT_ID:?set ACCOUNT_ID (or CLOUDFLARE_ACCOUNT_ID)}"
 : "${ZONE_ID:?set ZONE_ID}"
 
+# The call goes through cf_curl (#2078): the token in a mode-600 -K config, never in argv, and the bounded retry rule.
+# shellcheck source=../lib/cf-api.sh
+. "$SCRIPT_DIR/../lib/cf-api.sh"
 cf() { # cf <METHOD> <PATH> [curl args...]
   local m=$1 p=$2; shift 2
-  curl -q -s -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  cf_curl -s -m 60 -X "$m" \
     -H 'content-type: application/json' -w '\n%{http_code}' "$API$p" "$@"
 }
 cf_ok() { # cf_ok <label> <METHOD> <PATH> [curl args...]

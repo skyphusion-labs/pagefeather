@@ -92,6 +92,9 @@ def mutant(name, a, b):
     d = os.path.join(T, "m-" + name)
     os.makedirs(os.path.join(d, "wfp"))
     shutil.copytree(PB, os.path.join(d, "purge-budget"), ignore=shutil.ignore_patterns("__pycache__"))
+    # #2078: binders.py imports cf_retry from ../lib; without it every mutant would fail on the import, not on its mutation.
+    os.makedirs(os.path.join(d, "lib"))
+    shutil.copy(os.path.join(WFP, "..", "lib", "cf_retry.py"), os.path.join(d, "lib"))
     s = open(os.path.join(WFP, "shared_dispatcher.py")).read()
     assert s.count(a) == 1, name
     open(os.path.join(d, "wfp", "shared_dispatcher.py"), "w").write(s.replace(a, b, 1))

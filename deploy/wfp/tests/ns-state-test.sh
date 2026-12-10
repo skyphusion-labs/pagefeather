@@ -21,8 +21,8 @@ for c in ghost:gone ghost-nested:gone present:present absent:gone list-lags:pres
 	python3 -I "$HERE/fake-ns-api.py" "$T/port" "$mode" & pid=$!
 	for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 	got=$(
-		WFP_API="http://127.0.0.1:$(cat "$T/port")" NAMESPACE=wp-wfp CLOUDFLARE_API_TOKEN=test
-		export WFP_API NAMESPACE CLOUDFLARE_API_TOKEN
+		WFP_API="http://127.0.0.1:$(cat "$T/port")" NAMESPACE=wp-wfp CLOUDFLARE_API_TOKEN=test CF_RETRY_BASE_S=0
+		export WFP_API NAMESPACE CLOUDFLARE_API_TOKEN CF_RETRY_BASE_S  # #2078: the retry with no real wait
 		# shellcheck disable=SC1090
 		. "$LIB"
 		ns_script_state site-one

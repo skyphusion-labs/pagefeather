@@ -62,13 +62,16 @@ _pf_secrets_disarm() {
 # substitution, never argv. WFP_API overrides the API base (the same seam as
 # deploy/wfp/obs_settings.py). Unset, the URL is the live deployments endpoint.
 # Needs ACCOUNT_ID, NAME, CLOUDFLARE_API_TOKEN.
+# #2078: the read goes through cf_curl (bounded retry). Sourced once; a test that redefines cf_retry_sleep keeps it.
+# shellcheck source=lib/cf-api.sh
+declare -F cf_curl >/dev/null || . "$(dirname "${BASH_SOURCE[0]}")/lib/cf-api.sh"
 pf_print_serving_version() {
   local base vid
   base=${WFP_API:-https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID}
   # pipefail stays inside the subshell, so a curl failure is not python's exit.
   vid=$(
     set -o pipefail
-    curl -q -sf --max-time 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+    cf_curl -sf --max-time 60 \
       "$base/workers/scripts/$NAME/deployments" | python3 -I -c '
 import json, sys
 try:

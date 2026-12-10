@@ -2,6 +2,7 @@
 // packs from disk (the way the Worker door reads them from R2), checks them, sets the /_pf/ assets and the OPCACHE_REMOTE /
 // SITE_REMOTE bindings, and the preflight refuses an empty-zip bundle with no index. The real provisionSite runs against a
 // fake Cloudflare API; only the network is faked. Also the public-resolver (DoH) wait. No live call.
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';

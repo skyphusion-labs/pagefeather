@@ -89,7 +89,7 @@ mutate "a user rule is deleted with ours" "if (!OUR_REFS.has(rule.ref)) continue
 mutate "a ruleset that holds a user rule is deleted whole" "if (left.length === 0 && same) {" "if (true) {"
 mutate "setup resumes a dispatcher bound to another map" "if (!sites || sites.namespace_id !== p.kv.id) p.dispatcher =" "if (false) p.dispatcher ="
 mutate "workers.dev is not read back" "if (!back.result || back.result.enabled !== false || back.result.previews_enabled !== false) throw" "if (false) throw"
-mutate "workers.dev is left on" "{ enabled: false, previews_enabled: false });" "{ enabled: true, previews_enabled: true });"
+mutate "workers.dev is left on" "{ enabled: false, previews_enabled: false }, true);" "{ enabled: true, previews_enabled: true }, true);"
 mutate "the 1039 retry has no bound" "if (!refused1039 || i >= 5) throw" "if (!refused1039) throw"
 mutate "a delete is not read back" "async () => isGone(await call(ctx, method, path)), bound))) throw" "async () => true, bound))) throw"
 mutate "the outbound Worker is deleted first" "    if (has('route')) {" "    if (has('outbound')) { await rm('deleteWorker', OUTBOUND, \`/accounts/\${ctx.acct}/workers/scripts/\${OUTBOUND}\`); }

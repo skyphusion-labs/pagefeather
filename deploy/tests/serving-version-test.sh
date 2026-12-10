@@ -394,8 +394,9 @@ ok "deploy.sh calls deploy_code_and_secrets, then obs_redact, then pf_print_serv
 ' "$D")"
 ok "deploy.sh does not run secret bulk" "$(grep -q 'secret bulk' "$D" && echo 0 || echo 1)"
 ok "deploy-upload.sh uses --secrets-file, not secret bulk" "$(grep -q -- '--secrets-file' "$U" && ! grep -q 'secret bulk' "$U" && echo 1 || echo 0)"
-ok "the deployments read is curl -K with a process substitution, not -H Authorization" "$(
-  grep -q 'workers/scripts/\$NAME/deployments' "$U" && grep -q -- '-K <(printf' "$U" && ! grep -q -- '-H "Authorization' "$U" && echo 1 || echo 0
+# #2078: cf_curl holds the token in a mode-600 -K file (deploy/lib/cf-api.sh) and retries; the read is never a raw curl or -H.
+ok "the deployments read is cf_curl (token in a -K file), not a raw curl or -H Authorization" "$(
+  grep -q 'workers/scripts/\$NAME/deployments' "$U" && grep -qE '^[[:space:]]*cf_curl .*--max-time 60' "$U" && ! grep -qE '(^|[^_])curl -q' "$U" && ! grep -q -- '-H "Authorization' "$U" && echo 1 || echo 0
 )"
 # #1476 review: the cron-schedules source must sit outside the CODE_ONLY terraform branch and before
 # the readback call, or a code-only deploy calls an undefined cron_schedules_readback and fails

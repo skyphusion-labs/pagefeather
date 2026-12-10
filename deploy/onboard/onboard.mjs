@@ -197,7 +197,7 @@ async function resolvePlanetscale(io) {
   log('cf: createDatabaseSignature (one Cloudflare bill)');
   const sigRes = await cfFetch(io.token, 'POST',
     `/accounts/${io.acct}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature`,
-    { fetchImpl: io.fetchImpl });
+    { fetchImpl: io.fetchImpl, idempotent: true }); // #2078: marked, it signs a payload and creates nothing
   if (!sigRes.ok || !sigRes.result) throw opError('createDatabaseSignature', 'planetScale', sigRes);
   const signaturePayload = JSON.stringify(sigRes.result); // { account_id, timestamp, signature }
   // 2. pscale database create, signature piped on stdin (@-). --wait: the password and the

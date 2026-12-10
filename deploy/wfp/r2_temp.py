@@ -33,7 +33,9 @@ import time
 import urllib.error
 import urllib.request
 
-sys.dont_write_bytecode = True  # no __pycache__: it would make the tree dirty (#377)
+sys.dont_write_bytecode = True  # no __pycache__: it would make the tree dirty (#377); set before the import below
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
 BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
 TTL_MIN, TTL_MAX = 60, 604800  # the API's maximum is 7 days; 60 s is our floor, not Cloudflare's
 
@@ -43,13 +45,13 @@ def base():
     return os.environ.get("WFP_API") or "https://api.cloudflare.com/client/v4/accounts/" + acct
 
 
-def call(method, url, body=None):
+def call(method, url, body=None, idempotent=False):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
         "Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"], "Content-Type": "application/json",
         "User-Agent": "pagefeather-wfp-r2-temp"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with cf_retry.urlopen(req, timeout=60, idempotent=idempotent) as r:
             return r.status, json.load(r)
     except urllib.error.HTTPError as e:
         try:
@@ -111,7 +113,8 @@ def mint(bucket, ttl, out):
     # expiry is at or after the time logged, never before it.
     t0 = time.time()
     st, d = call("POST", base() + "/r2/temp-access-credentials", {
-        "bucket": bucket, "parentAccessKeyId": tid, "permission": "object-read-write", "ttlSeconds": ttl})
+        "bucket": bucket, "parentAccessKeyId": tid, "permission": "object-read-write", "ttlSeconds": ttl},
+                 idempotent=True)  # a second mint on a retry only leaves one more credential for this bucket that expires with the TTL; the caller uses the answer of the try that returned
     if st != 200 or not (d or {}).get("success"):
         print("r2 temp: the mint for %s was refused (HTTP %s %s). The deploy token needs R2 Storage Write." % (bucket, st, codes(d)), file=sys.stderr)
         return 1

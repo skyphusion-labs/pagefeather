@@ -70,7 +70,9 @@ T = tempfile.mkdtemp(prefix="down-saas-teardown-test.")
 atexit.register(shutil.rmtree, T, True)
 os.makedirs(os.path.join(T, "tmp"))  # a private TMPDIR: shared_destroy's logs (and a mutant's leak) are counted and removed with it
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.path.join(T, "tmp"),
-       "ACCOUNT_ID": "acc1", "CLOUDFLARE_API_TOKEN": "t", "WFP_API": API, "NAMESPACE": NS}
+       "ACCOUNT_ID": "acc1", "CLOUDFLARE_API_TOKEN": "t", "WFP_API": API, "NAMESPACE": NS,
+       # #2078: the 500 rows are retried 4 times; with the real 2, 4, 8 s waits, once per mutant, this file took 1424 s, not 372 s
+       "CF_RETRY_BASE_S": "0"}
 STATEF = os.path.join(T, "state.json")
 TF = shutil.which("terraform")
 IN_CI = bool(os.environ.get("CI"))

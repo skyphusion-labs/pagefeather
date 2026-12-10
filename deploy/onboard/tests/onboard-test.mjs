@@ -4,6 +4,7 @@
 // origin + side-effect sequence, the SQL_MODE contract, the Azure reuse branch
 // (no recreate), the PlanetScale direct-host guard, the Vultr small-plan warning,
 // --dry-run leaking no secret, and that a password never reaches a log or stdout.
+process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import assert from 'node:assert';
 import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

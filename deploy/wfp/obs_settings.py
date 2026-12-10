@@ -34,15 +34,18 @@ import urllib.error
 import urllib.request
 import uuid
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+
 API = os.environ.get("WFP_API") or "https://api.cloudflare.com/client/v4/accounts/%s" % os.environ.get("ACCOUNT_ID", os.environ.get("CLOUDFLARE_ACCOUNT_ID", ""))
 
 
-def call(method, path, body=None, ctype=None):
+def call(method, path, body=None, ctype=None, idempotent=False):
     req = urllib.request.Request(API + path, data=body, method=method, headers={"Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"]})
     if ctype:
         req.add_header("Content-Type", ctype)
     try:
-        d = json.load(urllib.request.urlopen(req, timeout=60))
+        d = json.load(cf_retry.urlopen(req, timeout=60, idempotent=idempotent))
     except urllib.error.HTTPError as e:
         return {"success": False, "status": e.code, "errors": [{"message": e.read()[:200].decode("utf-8", "replace")}]}
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
@@ -199,7 +202,9 @@ def patch_obs(ns, script, obs, keep_required=True):
         settings["exports"] = exports
     b = "----wfp" + uuid.uuid4().hex
     body = ("--%s\r\nContent-Disposition: form-data; name=\"settings\"; filename=\"settings.json\"\r\nContent-Type: application/json\r\n\r\n%s\r\n--%s--\r\n" % (b, json.dumps(settings), b)).encode()
-    d = call("PATCH", settings_path(ns, script), body, "multipart/form-data; boundary=" + b)
+    # idempotent (#2078): the PATCH carries the same observability and exports on every try (built once above), so a second
+    # try after a 5xx or a 10002 sets the same values; the read-back below judges the result.
+    d = call("PATCH", settings_path(ns, script), body, "multipart/form-data; boundary=" + b, idempotent=True)
     if not d.get("success"):
         return d
     if not ok:
