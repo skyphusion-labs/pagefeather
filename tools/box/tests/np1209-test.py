@@ -58,8 +58,8 @@ case "$sub" in
        badint) printf '{"packages":{"node_modules/pagefeather":{"integrity":"sha512-other"}}}' > "$HOME/.npm/_npx/abc/node_modules/.package-lock.json";;
        extra) printf '{"packages":{"node_modules/pagefeather":{"integrity":"%s"},"node_modules/evil":{}}}' "$STUB_INTEGRITY" > "$HOME/.npm/_npx/abc/node_modules/.package-lock.json";;
      esac
-     echo "${STUB_NPX_VERSION:-0.4.2}"; exit 0;;
-  --help) printf 'pagefeather %s\n\ncommands:\n  site      x\n  onboard   x\n  setup     x\n  teardown  x\n' "${STUB_NPX_VERSION:-0.4.2}"; exit 0;;
+     echo "${STUB_NPX_VERSION:-0.4.3}"; exit 0;;
+  --help) printf 'pagefeather %s\n\ncommands:\n  site      x\n  onboard   x\n  setup     x\n  teardown  x\n' "${STUB_NPX_VERSION:-0.4.3}"; exit 0;;
   "onboard planetscale"*) f=""; for a in "$@"; do [ "$p" = --out ] && f=$a; p=$a; done
      ( umask 177; printf 'HYPERDRIVE_ID=%s\nSQL_MODE=x\nPROVIDER=planetscale\nPS_ORG=org1\nPS_DATABASE=%s\nMADE_BY=onboard\n' "$STUB_HD" "${STUB_ONBOARD_DB:-$STUB_SITE}" > "$f" ); echo '{"hyperdrive_id":"x"}'; exit 0;;
   "setup "*) [ "${STUB_FAIL:-}" = setup ] && { echo "setup failed (stub)"; exit 1; }; echo "setup done. WFP_KV_ID=$STUB_KV"; exit 0;;
@@ -90,7 +90,7 @@ case "$*" in
   "ls -g"*) [ -n "${STUB_GLOBAL:-}" ] && echo /usr/lib/node_modules/pagefeather;;
   *dist.integrity*) echo "${STUB_INTEGRITY}";;
   *dist.attestations*) echo "https://registry.example/attestations";;
-  *" version"*) echo "${STUB_NPM_VERSION:-0.4.2}";;
+  *" version"*) echo "${STUB_NPM_VERSION:-0.4.3}";;
 esac
 exit 0'''
 STUB_PSCALE = r'''#!/bin/bash
@@ -163,7 +163,7 @@ def run_job(text, env=None, creds=None, prework=None, site=SITE, limit=120, fill
     ck = creds if creds is not None else "CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=%s\nWFP_SAAS_ZONE_ID=%s\nPSCALE_ORG=org1\nPS_CREATE_TOKEN_ID=%s\nPS_CREATE_TOKEN=%s\n" % (CF, ACCT, ZID, PSCID, PSC)
     open(R + "/root/creds.env", "w").write(ck); os.chmod(R + "/root/creds.env", 0o600)
     open(R + "/root/findings-prep.txt", "w").write("FINDING from prep (stub)\n")
-    for f in ("untrusted-version.txt", "untrusted-help.txt"): open(R + "/home/" + f, "w").write("0.4.2\n")
+    for f in ("untrusted-version.txt", "untrusted-help.txt"): open(R + "/home/" + f, "w").write("0.4.3\n")
     if prework: prework(R)
     e = {"PATH": st + ":/usr/bin:/bin:/usr/sbin:/sbin", "STUB_R": R, "STUB_RT": R + "/root", "STUB_KV": KV, "STUB_HD": HD, "STUB_SITE": site, "STUB_ADMINPW": ADMINPW,
          "STUB_INTEGRITY": INTEGRITY, "STUB_ZID": ZID, "STUB_ZONE": ZONE, "STUB_PSR": PSR, "STUB_PSRID": PSRID, "TRIES": "1", "HOME": R + "/root"}
@@ -201,7 +201,7 @@ def suite(JOBT, label=""):
     chk("happy: the pre-check reads the account before setup", (idx(r["ev"], "dispatch/namespaces") or 99) < (idx(r["ev"], " setup ") or 0), True)
     chk("happy: the pre-check reads the namespace, the fallback origin and the 100:: records", [bool(idx(r["ev"], x)) for x in ("workers/dispatch/namespaces", "custom_hostnames/fallback_origin", "content=100")], [True, True, True])
     chk("happy: every product step runs in the new work folder", all(l.endswith("np1209-work") for l in r["ev"] if l.startswith("npx ")), True)
-    chk("happy: site add ran in np1209-work", any(l.startswith("npx --yes pagefeather@0.4.2 site add") and l.endswith("np1209-work") for l in r["ev"]), True)
+    chk("happy: site add ran in np1209-work", any(l.startswith("npx --yes pagefeather@0.4.3 site add") and l.endswith("np1209-work") for l in r["ev"]), True)
     chk("happy: the creds2 fetch is before the site remove, the teardown after it", (idx(r["ev"], "need-creds2") or 99) < (idx(r["ev"], "site remove") or 99) < (idx(r["ev"], " teardown ") or 99), True)
     chk("happy: the JOB deletes nothing: no Cloudflare DELETE call and no pscale database delete", [l for l in r["ev"] if l.startswith("curl DELETE") or "database delete" in l], [])
     chk("happy: the remove ran with the SITE constant as DELETE_DATABASE, the org, the token id and the site-map ids", [l for l in r["ev"] if l.startswith("RM ")], ["RM DD=%s ORG=org1 TID=SET KV=SET NS=wp-wfp" % SITE])
@@ -272,9 +272,9 @@ def suite(JOBT, label=""):
     r = run_job(JOBT, env={"STUB_INTEGRITY": "sha512-other"})
     chk("an integrity that is not the pinned one stops the job before any npx call", (r["rc"], npx_subs(r)), (22, []))
     r = run_job(JOBT, env={"STUB_NPM_VERSION": "0.4.1"})
-    chk("a version npm resolves that is not 0.4.2 stops the job", (r["rc"], npx_subs(r)), (22, []))
+    chk("a version npm resolves that is not 0.4.3 stops the job", (r["rc"], npx_subs(r)), (22, []))
     r = run_job(JOBT, env={"STUB_NPX_VERSION": "0.4.1"})
-    chk("a version the package prints that is not 0.4.2 stops the job before onboard", (r["rc"], [w for w in npx_words(r) if w != "--version"]), (22, []))
+    chk("a version the package prints that is not 0.4.3 stops the job before onboard", (r["rc"], [w for w in npx_words(r) if w != "--version"]), (22, []))
     # F. a failing step stops FAILED, later steps do not run, the results still ship
     r = run_job(JOBT, env={"STUB_FAIL": "setup"})
     chk("a failing step: the job ends 22", r["rc"], 22)
@@ -328,7 +328,7 @@ def static_rules(job, prep, unt):
     for n, t in (("job", j), ("untrusted", u)):
         for l in t.splitlines():
             if re.search(r"\bnpx\s+(?!--yes\s+\"\$SPEC\")", l): bad.append("%s: an npx line without the pinned spec: %s" % (n, l.strip()[:60]))
-    if not re.search(r"^PKG_VERSION=0\.4\.2$", j, re.M) or not re.search(r"^PKG_VERSION=0\.4\.2$", u, re.M): bad.append("the package version is not the constant 0.4.2 in both files")
+    if not re.search(r"^PKG_VERSION=0\.4\.2$", j, re.M) or not re.search(r"^PKG_VERSION=0\.4\.2$", u, re.M): bad.append("the package version is not the constant 0.4.3 in both files")
     if len(re.findall(r'\. "\$RT/creds2\.env"', j)) != 1 or "\nsite_remove() (" not in j: bad.append("creds2 is not sourced exactly once, inside the site_remove subshell")
     if re.search(r"-X DELETE|\bcfdel\b|pscale database delete|hyperdrive_delete|\bps_delete\b", j): bad.append("a job-side delete (the product's own site remove deletes the Hyperdrive config and the database)")
     m = re.search(r"^EXPECT_INTEGRITY=(\S+)", job, re.M)
@@ -354,7 +354,7 @@ check("static: every rule holds for the three scripts", static_rules(JOB, PREP, 
 for what, args in (("a git clone in job", (JOB + "\ngit clone x\n", PREP, UNT)), ("npm ci in prep", (JOB, PREP + "\nnpm ci\n", UNT)), ("terraform in prep", (JOB, PREP.replace("nodejs >", "nodejs terraform >"), UNT)),
                    ("an extra prep install", (JOB, PREP.replace("install -yq nodejs", "install -yq nodejs jq"), UNT)), ("no pscale checksum", (JOB, PREP.replace("sha256sum", "true"), UNT)),
                    ("an npx line without the pin", (JOB + '\nnpx --yes pagefeather site list\n', PREP, UNT)), ("a repository script", (JOB + "\n./deploy/wfp/up.sh\n", PREP, UNT)),
-                   ("a version other than 0.4.2 in untrusted", (JOB, PREP, UNT.replace("PKG_VERSION=0.4.2", "PKG_VERSION=0.4.1"))),
+                   ("a version other than 0.4.3 in untrusted", (JOB, PREP, UNT.replace("PKG_VERSION=0.4.3", "PKG_VERSION=0.4.1"))),
                    ("creds2 sourced twice", (JOB + '\n. "$RT/creds2.env"\n', PREP, UNT)), ("set -x", (JOB.replace("set -euo pipefail", "set -euxo pipefail", 1), PREP, UNT)),
                    ("a local date call", (JOB + "\nT=$(date +%s)\n", PREP, UNT)), ("a bare curl", (JOB.replace("curl -q -sS -o", "curl -sS -o", 1), PREP, UNT)),
                    ("org delete access", (JOB + "\n# delete_databases\n", PREP, UNT)), ("no User-Agent", (JOB.replace('headers={"User-Agent": UA}', 'headers={}'), PREP, UNT)),
@@ -378,11 +378,11 @@ def run_unt(text, env=None, prework=None):
     p = subprocess.run([BASH, f], env=e, capture_output=True, text=True, timeout=60)
     return p.returncode, R, p.stdout
 rc, R, so = run_unt(UNT)
-check("untrusted: the real script passes on a 0.4.2 stub", rc, 0)
-check("untrusted: it ran --version and --help in an empty folder, with the pinned spec", ([l.split(" | ")[0] for l in open(R + "/events.log")], os.listdir(R + "/home/empty")), (["npx --yes pagefeather@0.4.2 --version", "npx --yes pagefeather@0.4.2 --help"], []))
+check("untrusted: the real script passes on a 0.4.3 stub", rc, 0)
+check("untrusted: it ran --version and --help in an empty folder, with the pinned spec", ([l.split(" | ")[0] for l in open(R + "/events.log")], os.listdir(R + "/home/empty")), (["npx --yes pagefeather@0.4.3 --version", "npx --yes pagefeather@0.4.3 --help"], []))
 check("untrusted: the records are in work/", sorted(f for f in os.listdir(R + "/home/work") if f.endswith(".txt")), ["untrusted-help.txt", "untrusted-version.txt"])
 rc, R, so = run_unt(UNT, env={"STUB_NPX_VERSION": "0.4.1"})
-check("untrusted: any version but 0.4.2 is refused (exit 16)", rc, 16)
+check("untrusted: any version but 0.4.3 is refused (exit 16)", rc, 16)
 rc, R, so = run_unt(UNT, prework=lambda R: (os.makedirs(R + "/home/empty"), open(R + "/home/empty/package.json", "w").write("{}")))
 check("untrusted: a folder that is not empty is refused (exit 14)", rc, 14)
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # np1209 npx job (epic #2002, #2051), PHASE 1 of 3: PREP. Root, on the box, NO credential on the box.
 #   box.py create <run> job.sh --creds-late --creds2 --prep prep.sh --untrusted untrusted.sh
-# The claim under test: the PUBLISHED package `pagefeather@0.4.2` installs a site with NO clone of the repository on the box. So this phase
+# The claim under test: the PUBLISHED package `pagefeather@0.4.3` installs a site with NO clone of the repository on the box. So this phase
 # installs ONLY what a person needs before the first `npx` line, and nothing else:
 #   Node.js 22 (the package's engines.node is >=22; bin/pagefeather.mjs refuses an older one), from NodeSource, as docs/guide/start-here.md names it;
 #   the pscale CLI .deb (docs/guide/onboarding.md, step 2, Linux), pinned to a version and a sha256.
