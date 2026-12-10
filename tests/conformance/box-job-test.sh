@@ -459,13 +459,14 @@ STUB
 #!/bin/bash
 res=$(grep -c "^site " "$ROOT/resources.txt" 2>/dev/null); res=${res:-0}
 echo "dbclock=${DB_CLOCK_TICK-unset}" >> "$AR/dbclock"
+echo "seqlock=${OBJECT_CACHE_SEQLOCK-unset} l2=${OBJECT_CACHE_L2-unset} throwaway=${THROWAWAY-unset}" >> "$AR/ocenv"
 echo "deploy.sh NAME=$NAME VARIANT=$VARIANT MYSQL=$MYSQL STATE=$DEPLOY_STATE BUCKET=$STATE_BUCKET pwset=${MYSQL_PASSWORD:+yes} db=$MYSQL_DATABASE media=$MEDIA provider=$HYPERDRIVE_PROVIDER sqlmode=${HYPERDRIVE_SQL_MODE:-unset} res=$res" >> "$AR/deploys"
 env | cut -d= -f1 | sort > "$AR/deploy-env.names"
 exit "$(cat "$AR/site.rc" 2>/dev/null || echo 0)"
 STUB
   chmod +x "$AR/pf/deploy/wfp/site" "$AR/pf/deploy/deploy.sh"
   printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$gj" > "$AR/grants.json"
-  ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; SITE_KIND=$kind; ARMS="wp wc wc-api"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
+  ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; SITE_KIND=$kind; ARMS="${TEST_ARMS:-wp wc wc-api}"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}; OBJECT_CACHE_SEQLOCK=${TEST_SEQ:-}; OBJECT_CACHE_L2=${TEST_L2:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
     SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=$gc; STATE_CODE=$stc; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
     for f in cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite; do eval "$(fn "$sc" $f)"; done
     log() { :; }; sleep() { :; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
@@ -648,7 +649,7 @@ ok "MUTANT the total check removed: 214 tests on wc passes as measured" "$([ "$(
 mutate "$here/box-job.sh" "$T/m/v4.sh" '[ $sm = 0 ] || jobfail "arm $label summarize exit $sm"' '[ $sm = 0 ] || :'
 R=$T/m-v4; v "$R" wc 229 1 0 3 1; vrun "$R" "$T/m/v4.sh" SITE_KIND=a
 ok "MUTANT a failed summarize is not a failure: rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/v5.sh" '  for a in $ARMS; do [ "$a" = serial ] || [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report"; done
+mutate "$here/box-job.sh" "$T/m/v5.sh" '  for a in $ARMS; do case $a in serial|cache) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
 ' ''
 R=$T/m-v5; v "$R" wc 229 1 0 0 1 "wc wc-api"; vrun "$R" "$T/m/v5.sh" SITE_KIND=a
 ok "MUTANT the requested-arm report check removed: a requested arm with no report ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
@@ -1115,7 +1116,7 @@ done
 mutate "$here/box-job.sh" "$T/m/dct3.sh" '    [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210' '    :   # pq1210'
 A=$T/m-dct3; TEST_DCT=on addrun "$T/m/dct3.sh" "$A" approach-a "$GOODG" 200
 ok "MUTANT the export removed: deploy.sh does not see DB_CLOCK_TICK=on (the pass-through test can go red)" "$(grep -q '^dbclock=on$' "$A/dbclock" && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/m/dct4.sh" '  want_arm "$arm" || { [ "$arm" = wp ] && want_arm serial; } ||' '  want_arm "$arm" ||'
+mutate "$here/box-job.sh" "$T/m/dct4.sh" '  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache; }; } ||' '  want_arm "$arm" ||'
 A=$T/m-dct4; addrun "$T/m/dct4.sh" "$A" approach-a "$GOODG" 200
 ok "(control) the wp site add with ARMS wp is unchanged by the serial clause" "$([ "$(cat "$A/rc1")" = 0 ] && echo 0 || echo 1)"
 
@@ -1124,6 +1125,7 @@ serbody() {  # serbody <root> <arms>: the real wp_arm_run, wp_site_arms and the 
   cat > "$1/body.sh" <<EOT
 ADDED=""; ARMS="$2"
 serial_arm_run() { echo serial >> "\$BOX_ROOT/calls"; }
+cache_arm_run() { echo cache >> "\$BOX_ROOT/calls"; }
 . "\$BOX_ROOT/wparm.src"
 addsite() { return 0; }; preloaded_ready() { echo "ready \$1" >> "\$BOX_ROOT/calls"; return 0; }; load_sample() { echo loader >> "\$BOX_ROOT/calls"; return 0; }
 runarm() { echo "runarm \$1 \$2" >> "\$BOX_ROOT/calls"; }
@@ -1138,7 +1140,9 @@ ok "ARMS=serial alone: the serial arm runs and the wp suite does NOT" "$([ "$(tr
 R=$T/ser-none; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "wp wc"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
 ok "ARMS without serial: no serial arm, the wp suite runs as before" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a runarm wp bl1203a ' ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/ser6.sh" '  want_arm serial && serial_arm_run
-  if want_arm wp; then' '  if want_arm wp; then'
+  want_arm cache && cache_arm_run
+  if want_arm wp; then' '  want_arm cache && cache_arm_run
+  if want_arm wp; then'
 mutate "$T/m/ser6.sh" "$T/m/ser7.sh" '    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
   fi
 }' '    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
@@ -1148,7 +1152,9 @@ mutate "$T/m/ser6.sh" "$T/m/ser7.sh" '    WP_WIN_END=$(date -u +%FT%TZ); log "ar
 R=$T/m-ser7; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial wp wc" "$T/m/ser7.sh"; run "$R" "$T/m/ser7.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
 ok "MUTANT the serial arm after the wp arm: the order assertion goes red" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a runarm wp bl1203a serial ' ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/ser8.sh" '  want_arm serial && serial_arm_run
-  if want_arm wp; then' '  if want_arm wp; then'
+  want_arm cache && cache_arm_run
+  if want_arm wp; then' '  want_arm cache && cache_arm_run
+  if want_arm wp; then'
 R=$T/m-ser8; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial wp wc" "$T/m/ser8.sh"; run "$R" "$T/m/ser8.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
 ok "MUTANT the serial arm never called: it does not run (the test can go red)" "$(grep -q serial "$R/calls" && echo 1 || echo 0)"
 
@@ -1201,6 +1207,273 @@ mutate "$here/box-job.sh" "$T/m/ser12.sh" '--out "$O/serial.csv.txt"' '--out "$O
 R=$T/m-sr-ext; mkroot "$R" "$here"; mysql_creds "$R"; serrun "$R" 0 1 "$T/m/ser12.sh"; run "$R" "$T/m/ser12.sh" SITE_KIND=approach-a
 ok "MUTANT the CSV named serial.csv: the output allowlist DROPS it (why it ships as serial.csv.txt)" "$([ ! -e "$R/out/serial.csv" ] && [ ! -e "$R/out/serial.csv.txt" ] && echo 0 || echo 1)"
 
+
+echo "-- ab1210 (#2154, #2152): OBJECT_CACHE_SEQLOCK, OBJECT_CACHE_L2, PLACEMENT smart and the cache arm; refused before any API call"
+for v in 0 1; do
+  R=$T/p-seq-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=$v OBJECT_CACHE_L2=$v
+  ok "OBJECT_CACHE_SEQLOCK=$v and OBJECT_CACHE_L2=$v on approach-a pass the preflight (reach apt-get)" "$(wentOn "$R")"
+done
+for v in 2 on "1;x" seqFixtureValue2154; do
+  R=$T/p-seq-bad-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK="$v"
+  ok "invalid OBJECT_CACHE_SEQLOCK [$v] is refused before API calls, STOP.txt names the input only" "$(refused "$R" && grep -Fq 'OBJECT_CACHE_SEQLOCK must be unset, 0 or 1: refused' "$R/out/STOP.txt" && ! grep -Fq seqFixtureValue2154 "$R/out/STOP.txt" && echo 0 || echo 1)"
+  R=$T/p-l2-bad-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_L2="$v"
+  ok "invalid OBJECT_CACHE_L2 [$v] is refused before API calls, STOP.txt names the input only" "$(refused "$R" && grep -Fq 'OBJECT_CACHE_L2 must be unset, 0 or 1: refused' "$R/out/STOP.txt" && ! grep -Fq seqFixtureValue2154 "$R/out/STOP.txt" && echo 0 || echo 1)"
+done
+R=$T/p-seq-a; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=1
+ok "OBJECT_CACHE_SEQLOCK=1 on kind a is refused (approach-a only)" "$(refused "$R" && grep -q 'OBJECT_CACHE_SEQLOCK is for tier approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/p-l2-b; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh" SITE_KIND=b-dosql OBJECT_CACHE_L2=1
+ok "OBJECT_CACHE_L2=1 on b-dosql is refused (approach-a only)" "$(refused "$R" && grep -q 'OBJECT_CACHE_L2 is for tier approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/seq1.sh" '  case ${OBJECT_CACHE_SEQLOCK:-} in ""|0|1) ;; *) echo "OBJECT_CACHE_SEQLOCK must be unset, 0 or 1: refused"; bad=1;; esac' ':'
+R=$T/m-seq1; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/seq1.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=maybe
+ok "MUTANT the SEQLOCK value check removed: OBJECT_CACHE_SEQLOCK=maybe gets through (the test can go red)" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/seq2.sh" '  [ -z "${OBJECT_CACHE_SEQLOCK:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "OBJECT_CACHE_SEQLOCK is for tier approach-a only: refused"; bad=1; }' ':'
+R=$T/m-seq2; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/seq2.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=1
+ok "MUTANT the SEQLOCK tier check removed: kind a gets through" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/l21.sh" '  case ${OBJECT_CACHE_L2:-} in ""|0|1) ;; *) echo "OBJECT_CACHE_L2 must be unset, 0 or 1: refused"; bad=1;; esac' ':'
+R=$T/m-l21; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/l21.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_L2=maybe
+ok "MUTANT the L2 value check removed: OBJECT_CACHE_L2=maybe gets through" "$(wentOn "$R")"
+
+echo "-- ab1210 (#2152): PLACEMENT is held to render-conf.sh placement_check on approach-a; smart and host are accepted"
+plrun() {  # plrun <dir> <PLACEMENT value> <script> [kind]
+  mkroot "$1" "$here"; mysql_creds "$1"; sed -i.bak "s/^PLACEMENT=.*/PLACEMENT=$2/" "$1/creds.env"
+  prerun "$1" "$3" $MYSITES SITE_KIND=${4:-approach-a} WP_STORE=preloaded
+}
+for v in smart host aws:us-east-1 azure:westus2 gcp:us-central1; do
+  plrun "$T/p-pl-${v//:/-}" "$v" "$here/box-job.sh"
+  ok "PLACEMENT=$v passes the approach-a preflight (reaches apt-get)" "$(wentOn "$T/p-pl-${v//:/-}")"
+done
+for v in mars aws: SMART "smart;x" plFixtureValue2152; do
+  d=$T/p-plbad-${v//[:;]/-}; plrun "$d" "$v" "$here/box-job.sh"
+  ok "PLACEMENT [$v] is refused before API calls, and its value is not printed" "$(refused "$d" && grep -Fq 'PLACEMENT must be host, smart or <aws|gcp|azure>:<region>' "$d/out/STOP.txt" && ! grep -Fq plFixtureValue2152 "$d/out/STOP.txt" && echo 0 || echo 1)"
+done
+plrun "$T/p-pl-kinda" mars "$here/box-job.sh" a
+ok "(control) kind a keeps its old rule: PLACEMENT=mars is not judged here (deploy/wfp/kind-a.sh does)" "$(wentOn "$T/p-pl-kinda")"
+PLRE="PLACEMENT_RE='^(host|smart|(aws|gcp|azure):[a-z0-9-]{2,40})\$';"
+mutate "$here/box-job.sh" "$T/m/pl1.sh" "$PLRE" "PLACEMENT_RE='^.*\$';"
+plrun "$T/m-pl1" mars "$T/m/pl1.sh"
+ok "MUTANT the placement shape check is empty: PLACEMENT=mars gets through (the refusal test can go red)" "$(wentOn "$T/m-pl1")"
+mutate "$here/box-job.sh" "$T/m/pl2.sh" "$PLRE" "PLACEMENT_RE='^((aws|gcp|azure):[a-z0-9-]{2,40})\$';"
+plrun "$T/m-pl2" smart "$T/m/pl2.sh"
+ok "MUTANT smart missing from the shape: PLACEMENT=smart is refused (the accepted-smart test can go red)" "$(refused "$T/m-pl2" && echo 0 || echo 1)"
+
+echo "-- ab1210 (#2154): ARMS may name cache (approach-a, preloaded store, OBJECT_CACHE_SEQLOCK=1); it shares the wp login with serial and wp"
+R=$T/p-cache; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=1 ARMS=cache
+ok "ARMS=cache passes the preflight and logs its arms" "$([ "$(cat "$R/rc")" = 10 ] && grep -q 'tier approach-a, PF_TIER=Hyperdrive, arms: cache' "$R/out/job.log" && echo 0 || echo 1)"
+for a in "serial cache" "cache wp" "serial cache wp"; do
+  R=$T/p-cache-${a// /-}; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=1 ARMS="$a"
+  ok "ARMS=[$a] passes (the wp database and login are read once, not flagged as used twice)" "$(wentOn "$R")"
+done
+R=$T/p-cache-np; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a OBJECT_CACHE_SEQLOCK=1 ARMS=cache
+ok "ARMS=cache without WP_STORE=preloaded is refused" "$(refused "$R" && grep -q 'ARMS names cache: it runs on the preloaded wp store' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/p-cache-ns; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=cache
+ok "ARMS=cache without OBJECT_CACHE_SEQLOCK=1 is refused (a site with no cross-request cache fails the checks by design)" "$(refused "$R" && grep -q 'ARMS names cache: its checks need the cross-request cache' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/p-cache-s0; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=0 ARMS=cache
+ok "ARMS=cache with OBJECT_CACHE_SEQLOCK=0 is refused" "$(refused "$R" && grep -q 'ARMS names cache: its checks need' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/p-cache-a; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded ARMS=cache
+ok "ARMS=cache on kind a is refused (approach-a only)" "$(refused "$R" && grep -q 'ARMS names cache: it is for tier approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cache1.sh" '[ "${OBJECT_CACHE_SEQLOCK:-}" = 1 ] || { echo "ARMS names cache: its checks need the cross-request cache, so OBJECT_CACHE_SEQLOCK must be 1: refused"; bad=1; } ;; esac' ': ;; esac'
+R=$T/m-cache1; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/cache1.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=cache
+ok "MUTANT the SEQLOCK=1 condition of cache removed: it gets through" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/cache2.sh" 'cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;;' 'cache) echo WP;;'
+R=$T/m-cache2; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/cache2.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=1 ARMS="serial cache"
+ok "MUTANT cache always adds the WP tag: ARMS=serial cache is refused as a database used twice (the dedupe test can go red)" "$(refused "$R" && grep -q 'used twice' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cache3.sh" 'cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;;' 'cache) ;;'
+R=$T/m-cache3; mkroot "$R" "$here"; mysql_creds "$R"; sed -i.bak '/MYSQL_PASSWORD_WP/d' "$R/creds.env"; prerun "$R" "$T/m/cache3.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=1 ARMS=cache
+ok "MUTANT cache needs no WP tag: ARMS=cache with no WP password gets through (the need-the-WP-login test can go red)" "$(wentOn "$R")"
+R=$T/p-cache-nopw; mkroot "$R" "$here"; mysql_creds "$R"; sed -i.bak '/MYSQL_PASSWORD_WP/d' "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded OBJECT_CACHE_SEQLOCK=1 ARMS=cache
+ok "ARMS=cache with no WP database password is refused (the arm needs the wp site login)" "$(refused "$R" && grep -q 'MYSQL_PASSWORD_WP' "$R/out/STOP.txt" && echo 0 || echo 1)"
+
+echo "-- ab1210 (#2153): OBJECT_CACHE_SEQLOCK and OBJECT_CACHE_L2 reach deploy.sh for every site, with THROWAWAY=1; the cache arm adds the wp site"
+A=$T/oc-def; addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
+ok "both unset: deploy.sh sees both unset, for both sites (THROWAWAY=1 is the job's own)" "$([ "$(grep -c '^seqlock=unset l2=unset throwaway=1$' "$A/ocenv")" = 2 ] && echo 0 || echo 1)"
+for v in 0 1; do
+  A=$T/oc-$v; TEST_SEQ=$v TEST_L2=$v addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
+  ok "OBJECT_CACHE_SEQLOCK=$v and OBJECT_CACHE_L2=$v: deploy.sh gets both as env vars, for both sites, with THROWAWAY=1" "$([ "$(grep -c "^seqlock=$v l2=$v throwaway=1\$" "$A/ocenv")" = 2 ] && echo 0 || echo 1)"
+done
+mutate "$here/box-job.sh" "$T/m/oc3.sh" '    [ -z "${OBJECT_CACHE_SEQLOCK:-}" ] || export OBJECT_CACHE_SEQLOCK   # ab1210 #2153: the flag deploy.sh reads (it needs THROWAWAY=1, set above)' '    :'
+A=$T/m-oc3; TEST_SEQ=1 addrun "$T/m/oc3.sh" "$A" approach-a "$GOODG" 200
+ok "MUTANT the SEQLOCK export removed: deploy.sh does not see OBJECT_CACHE_SEQLOCK=1 (the pass-through test can go red)" "$(grep -q '^seqlock=1 ' "$A/ocenv" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/oc4.sh" '    [ -z "${OBJECT_CACHE_L2:-}" ] || export OBJECT_CACHE_L2
+' '    :
+'
+A=$T/m-oc4; TEST_L2=1 addrun "$T/m/oc4.sh" "$A" approach-a "$GOODG" 200
+ok "MUTANT the L2 export removed: deploy.sh does not see OBJECT_CACHE_L2=1" "$(grep -q 'l2=1 ' "$A/ocenv" && echo 1 || echo 0)"
+A=$T/oc-cache; TEST_ARMS=cache addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
+ok "ARMS=cache alone: the wp site IS added (rc 0, deploy.sh ran once) and the wc site is not (rc != 0)" "$([ "$(cat "$A/rc1")" = 0 ] && [ "$(cat "$A/rc2")" != 0 ] && [ "$(grep -c deploy.sh "$A/deploys")" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/oc5.sh" '  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache; }; } ||' '  want_arm "$arm" || { [ "$arm" = wp ] && want_arm serial; } ||'
+A=$T/m-oc5; TEST_ARMS=cache addrun "$T/m/oc5.sh" "$A" approach-a "$GOODG" 200
+ok "MUTANT the addsite gate does not know cache: ARMS=cache adds no site (the wp site test can go red)" "$([ "$(cat "$A/rc1")" != 0 ] && [ ! -s "$A/deploys" ] && echo 0 || echo 1)"
+
+echo "-- ab1210 (#2154): the cache arm runs after serial and BEFORE the wp suite; alone it runs no wp suite"
+R=$T/cr-all; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial cache wp wc"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
+ok "ARMS=serial cache wp: the store check, serial, cache, then the wp suite, in that order" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a serial cache runarm wp bl1203a ' ] && echo 0 || echo 1)"
+R=$T/cr-only; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "cache"; run "$R" "$here/box-job.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
+ok "ARMS=cache alone: the cache arm runs and the wp suite does NOT" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a cache ' ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cr1.sh" '  want_arm cache && cache_arm_run
+  if want_arm wp; then' '  if want_arm wp; then'
+mutate "$T/m/cr1.sh" "$T/m/cr2.sh" '    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
+  fi
+}' '    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
+  fi
+  want_arm cache && cache_arm_run
+}'
+R=$T/m-cr2; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "serial cache wp" "$T/m/cr2.sh"; run "$R" "$T/m/cr2.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
+ok "MUTANT the cache arm after the wp suite: the order assertion goes red" "$([ "$(tr '\n' ' ' < "$R/calls")" = 'ready bl1203a serial runarm wp bl1203a cache ' ] && echo 0 || echo 1)"
+R=$T/m-cr1; mkroot "$R" "$here"; mysql_creds "$R"; serbody "$R" "cache wp" "$T/m/cr1.sh"; run "$R" "$T/m/cr1.sh" SITE_KIND=approach-a WP_STORE=preloaded SITE_WP=bl1203a
+ok "MUTANT the cache arm never called: it does not run (the test can go red)" "$(grep -q cache "$R/calls" && echo 1 || echo 0)"
+
+cachrun() {  # cachrun <root> <check rc> <A part in the log 1|0> <evidence rc> <evidence file 1|0> [script] [cache_check_a.py present 1|0]: the real cache_arm_run (extracted), python3 stubbed (records argv and env), then job_verdict with ARMS=cache
+  local r=$1
+  mkdir -p "$r/pf/runtime/tests"; [ "${7:-1}" != 1 ] || : > "$r/pf/runtime/tests/cache_check_a.py"
+  fn "${6:-$here/box-job.sh}" cache_arm_run > "$r/cacharm.src"
+  cat > "$r/body.sh" <<EOT
+. "\$BOX_ROOT/cacharm.src"
+ADDED=""; ARMS="cache"; SUB=s; SITE_WP=bl1203a; SITE_KIND=approach-a; PF_SHA=$P40
+site_secrets() { APW=PWplanted99xyz; STOK=TOKplanted88abc; addval "\$APW"; addval "\$STOK"; }
+tmo() { shift; "\$@"; }
+python3() {
+  case "\$*" in
+    *cache_check.py*) printf '%s\n' "\$*" > "\$BOX_ROOT/py1.argv"; echo "pwset=\${ADMIN_PASSWORD:+yes} tok=\${SPIKE_TOKEN:+yes} b=\$B strict=\$STRICT_SKIPS only=\$CACHE_CHECK_ONLY_A l2=\$CACHE_ARM_L2" > "\$BOX_ROOT/py1.env"
+      if [ $3 = 1 ]; then echo "A arm: L2=\$CACHE_ARM_L2 isolates>=3 writes=12 readers=6 burst=12"; echo "PASS A1 stand-in"; echo "11 of 11 passed, 4 skipped"; else echo "the older checks only"; fi
+      return $2 ;;
+    *oc-evidence.py*) printf '%s\n' "\$*" > "\$BOX_ROOT/py2.argv"; echo "pwset=\${ADMIN_PASSWORD:+yes} tok=\${SPIKE_TOKEN:+yes} b=\$B" > "\$BOX_ROOT/py2.env"
+      [ $5 = 1 ] && printf '{"v": 1}\n' > "\${!#}"
+      return $4 ;;
+  esac
+}
+cache_arm_run
+echo "after=\${SPIKE_TOKEN:+LEAKED}\${ADMIN_PASSWORD:+LEAKED}" > "\$BOX_ROOT/after.env"
+unset -f python3
+job_verdict
+EOT
+}
+R=$T/cc-ok; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
+ok "cache_arm_run: cache_check.py runs under python3 -I, with the A part alone, STRICT_SKIPS=1, the operator token and the site origin" "$(grep -q -- '-I runtime/tests/cache_check.py' "$R/py1.argv" && grep -q '^pwset=yes tok=yes b=https://bl1203a.s.workers.dev strict=1 only=1 l2=off$' "$R/py1.env" && echo 0 || echo 1)"
+ok "cache_arm_run: neither the password nor the token is in any argv" "$(! grep -qe PWplanted99xyz -e TOKplanted88abc "$R/py1.argv" "$R/py2.argv" && echo 0 || echo 1)"
+ok "cache_arm_run: oc-evidence.py gets the stage path oc-evidence.json and the same token by environment" "$(grep -q -- '-I tests/conformance/oc-evidence.py .*/stage/oc-evidence.json' "$R/py2.argv" && grep -q '^pwset=yes tok=yes b=https://bl1203a.s.workers.dev$' "$R/py2.env" && echo 0 || echo 1)"
+ok "R22: the token and the password do not outlive the arm in the job shell (the browser suite gets no token)" "$([ "$(cat "$R/after.env")" = 'after=' ] && echo 0 || echo 1)"
+ok "a clean cache arm ends rc 0 and cache-check.log.txt and oc-evidence.json SHIP (the output allowlist takes both)" "$([ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/cache-check.log.txt" ] && [ -s "$R/out/oc-evidence.json" ] && echo 0 || echo 1)"
+ok "the cache window (UTC), the L2 label and the missing A11 red run are in conditions.txt" "$(grep -Eq '^arm cache: window 20[0-9T:Z-]+ \.\. 20[0-9T:Z-]+ \(UTC; cache-check.log.txt and oc-evidence.json; STRICT_SKIPS=1, CACHE_ARM_L2=off; the A11 red run was NOT made by this job\)' "$R/out/conditions.txt" && echo 0 || echo 1)"
+ok "the cache-arm password and token are registered and absent from the raw job log and shipped files" "$(grep -Fxq PWplanted99xyz "$R/vals.extra" && grep -Fxq TOKplanted88abc "$R/vals.extra" && ! grep -rFqe PWplanted99xyz -e TOKplanted88abc "$R/out" && echo 0 || echo 1)"
+R=$T/cc-l2; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a OBJECT_CACHE_L2=1
+ok "OBJECT_CACHE_L2=1: the arm label is on, in the check environment and in conditions.txt" "$(grep -q 'l2=on$' "$R/py1.env" && grep -q 'CACHE_ARM_L2=on; the A11' "$R/out/conditions.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cc1.sh" '  [ "${OBJECT_CACHE_L2:-}" != 1 ] || l2=on' '  l2=on'
+R=$T/m-cc1; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 1 "$T/m/cc1.sh"; run "$R" "$T/m/cc1.sh" SITE_KIND=approach-a
+ok "MUTANT the label is always on: the site that deployed L2 off is labelled on (the off-label assertion can go red)" "$(grep -q 'l2=off$' "$R/py1.env" && echo 1 || echo 0)"
+R=$T/cc-fail; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 1 1 0 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
+ok "a failing cache_check (exit 1) fails the job: rc 22, conditions.txt names it, the log still ships" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm cache exit 1' "$R/out/conditions.txt" && [ -s "$R/out/cache-check.log.txt" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cc2.sh" '  [ $rc = 0 ] || jobfail "arm cache exit $rc"' '  :'
+R=$T/m-cc2; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 1 1 0 1 "$T/m/cc2.sh"; run "$R" "$T/m/cc2.sh" SITE_KIND=approach-a
+ok "MUTANT a failed cache_check is not a failure: rc 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+R=$T/cc-noa; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 0 0 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
+ok "cache_check exits 0 but its log has no A part (an arm that never ran): rc 22, conditions.txt says so" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm cache: the log has no A part' "$R/out/conditions.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cc3.sh" '  grep -q '"'"'^A arm: L2='"'"' "$lg" && grep -Eq '"'"'^[0-9]+ of [0-9]+ passed'"'"' "$lg" || { jobfail "arm cache: the log has no A part (arm line or summary)"; rc=1; }' ':'
+R=$T/m-cc3; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 0 0 1 "$T/m/cc3.sh"; run "$R" "$T/m/cc3.sh" SITE_KIND=approach-a
+ok "MUTANT the A-part guard removed: an empty log with exit 0 ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+R=$T/cc-evfail; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 3 1; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
+ok "oc-evidence exits 3 (an answer was not kept): rc 22, conditions.txt names it" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm cache: oc-evidence exit 3' "$R/out/conditions.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cc4.sh" '[ $ex = 0 ] || { jobfail "arm cache: oc-evidence exit $ex"; rc=1; }' ':'
+R=$T/m-cc4; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 3 1 "$T/m/cc4.sh"; run "$R" "$T/m/cc4.sh" SITE_KIND=approach-a
+ok "MUTANT a failed oc-evidence is not a failure: rc 0 (it still ships the file the stub wrote)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+R=$T/cc-nofile; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 0; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
+ok "oc-evidence exits 0 and wrote no file: rc 22 (job_verdict)" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm cache: no oc-evidence.json' "$R/out/conditions.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cc5.sh" '  ! want_arm cache || [ -s "$O/oc-evidence.json" ] || jobfail "arm cache: no oc-evidence.json"' ':'
+R=$T/m-cc5; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 0 "$T/m/cc5.sh"; run "$R" "$T/m/cc5.sh" SITE_KIND=approach-a
+ok "MUTANT no evidence check in job_verdict: a cache arm with no oc-evidence.json ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+R=$T/cc-nosha; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 1 "" 0; run "$R" "$here/box-job.sh" SITE_KIND=approach-a
+ok "a PF_SHA with no cache_check_a.py (#2157 not in it): the checks do NOT run, rc 22, conditions.txt names it" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/py1.argv" ] && grep -q 'arm cache: no cache_check_a.py at this sha' "$R/out/conditions.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cc6.sh" '  [ -f "$PFD/runtime/tests/cache_check_a.py" ] ||' '  : ||'
+R=$T/m-cc6; mkroot "$R" "$here"; mysql_creds "$R"; cachrun "$R" 0 1 0 1 "$T/m/cc6.sh" 0; run "$R" "$T/m/cc6.sh" SITE_KIND=approach-a
+ok "MUTANT the sha guard removed: the checks run against a sha that has no cache_check_a.py" "$([ -e "$R/py1.argv" ] && echo 0 || echo 1)"
+ok "R22: box-job.sh sets no PERF_HEADERS (no code line mentions it)" "$(grep -v '^[[:space:]]*#' "$here/box-job.sh" | grep -q PERF_HEADERS && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/r22.sh" 'start_clean   # RV-1629c N2' 'export PERF_HEADERS=on
+start_clean   # RV-1629c N2'
+ok "MUTANT a PERF_HEADERS export added: the R22 assertion goes red" "$(grep -v '^[[:space:]]*#' "$T/m/r22.sh" | grep -q PERF_HEADERS && echo 0 || echo 1)"
+
+echo "-- ab1210 (#2154): conditions.txt records the placement, the SEQLOCK and L2 inputs (approach-a finalize)"
+R=$T/fa-oc; mkroot "$R" "$here"; mkaa "$R"; echo 404 > "$R/state.code"
+run "$R" "$here/box-job.sh" SITE_KIND=approach-a PATH="$R/bin:$PATH" AWS_ACCESS_KEY_ID=kidFIXTURE0123 AWS_SECRET_ACCESS_KEY=secFIXTURE0123456789abcdef CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788 OBJECT_CACHE_SEQLOCK=1 OBJECT_CACHE_L2=1  # gitleaks:allow (a planted fake)
+ok "conditions.txt: placement aws:us-east-1, object_cache_seqlock 1 and object_cache_l2 1 are recorded" "$(grep -q '^placement: aws:us-east-1 (creds.env PLACEMENT' "$R/out/conditions.txt" && grep -q '^object_cache_seqlock: 1 ' "$R/out/conditions.txt" && grep -q '^object_cache_l2: 1 ' "$R/out/conditions.txt" && echo 0 || echo 1)"
+R=$T/fa-oc0; mkroot "$R" "$here"; mkaa "$R"; echo 404 > "$R/state.code"; aarun "$R"
+ok "conditions.txt with both inputs unset says unset (not a guess), and an arm cache line says not requested" "$(grep -q '^object_cache_seqlock: unset ' "$R/out/conditions.txt" && grep -q '^object_cache_l2: unset ' "$R/out/conditions.txt" && grep -q '^arm cache: not requested' "$R/out/conditions.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cnd1.sh" '    if [ "$SITE_KIND" = approach-a ]; then pl=$(cred PLACEMENT); if [[ $pl =~ $PLACEMENT_RE ]]; then' '    if false; then pl=$(cred PLACEMENT); if [[ $pl =~ $PLACEMENT_RE ]]; then'
+R=$T/m-cnd1; mkroot "$R" "$here"; mkaa "$R"; echo 404 > "$R/state.code"; aarun "$R" "$T/m/cnd1.sh"
+ok "MUTANT the placement line is not written for approach-a: the placement assertion goes red" "$(grep -q '^placement: aws:us-east-1' "$R/out/conditions.txt" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/m/cnd2.sh" '    echo "object_cache_seqlock: ${OBJECT_CACHE_SEQLOCK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
+' ''
+R=$T/m-cnd2; mkroot "$R" "$here"; mkaa "$R"; echo 404 > "$R/state.code"
+run "$R" "$T/m/cnd2.sh" SITE_KIND=approach-a PATH="$R/bin:$PATH" AWS_ACCESS_KEY_ID=kidFIXTURE0123 AWS_SECRET_ACCESS_KEY=secFIXTURE0123456789abcdef CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788 OBJECT_CACHE_SEQLOCK=1  # gitleaks:allow (a planted fake)
+ok "MUTANT the seqlock line is not written: the seqlock assertion goes red" "$(grep -q '^object_cache_seqlock: 1 ' "$R/out/conditions.txt" && echo 1 || echo 0)"
+
+echo "-- ab1210 (#2153 step 2): oc-evidence.py keeps one x-oc-stats header of a draft save and the /_ocversions answer, and can fail"
+cat > "$T/oc-stub.py" <<'PYEOF'
+# a stand-in site: login, REST nonce, a draft save that answers x-oc-stats only for the operator token, /_ocversions
+import http.server, json, os, sys
+MODE = os.environ.get("STUB_MODE", "ok"); LOG = os.environ["STUB_LOG"]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _send(self, code, body=b"", headers=None):
+        self.send_response(code)
+        for k, v in (headers or {}).items(): self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def _rec(self): open(LOG, "a").write("%s %s tok=%s\n" % (self.command, self.path, "yes" if self.headers.get("x-spike-token") == "TOKoc2154" else "no"))
+    def do_GET(self):
+        self._rec()
+        if self.path.startswith("/wp-login.php"): return self._send(200, b"login", {"Set-Cookie": "wordpress_test_cookie=x; Path=/"})
+        if "action=rest-nonce" in self.path: return self._send(200, b"abcdef0123")
+        if self.path.startswith("/_ocversions"):
+            if MODE == "ocv404" or self.headers.get("x-spike-token") != "TOKoc2154": return self._send(404, b"{}")
+            return self._send(200, json.dumps({"signal": "seqlock", "version": 3}).encode(), {"Content-Type": "application/json"})
+        self._send(404)
+    def do_POST(self):
+        self._rec(); n = int(self.headers.get("Content-Length") or 0); self.rfile.read(n)
+        if self.path.startswith("/wp-login.php"): return self._send(302, b"", {"Location": "/wp-admin/"})
+        if "rest_route=/wp/v2/posts" in self.path:
+            h = {"Content-Type": "application/json"}
+            if MODE != "nostats" and self.headers.get("x-spike-token") == "TOKoc2154": h["x-oc-stats"] = json.dumps({"dbN": 5, "groups": {"posts.miss": 1}})
+            return self._send(201, json.dumps({"id": 42}).encode(), h)
+        self._send(404)
+    def do_DELETE(self):
+        self._rec(); self._send(200, b"{}")
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_address[1])); s.serve_forever()
+PYEOF
+ocrun() {  # ocrun <name> <mode> <script> [VAR=val ...]: the helper against the stand-in; the exit code lands in <T>/<name>.rc, the file in <T>/<name>.json
+  local n=$1 mode=$2 sc=$3; shift 3
+  : > "$T/$n.port"; : > "$T/$n.log"
+  STUB_MODE=$mode STUB_LOG="$T/$n.log" python3 -I "$T/oc-stub.py" "$T/$n.port" & local sp=$!
+  local i=0; while [ ! -s "$T/$n.port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  ( env B="http://127.0.0.1:$(cat "$T/$n.port")" ADMIN_PASSWORD=ocPWplanted2154 "$@" python3 -I "$sc" "$T/$n.json" > "$T/$n.out" 2>&1 ); echo $? > "$T/$n.rc"  # gitleaks:allow (a planted fake)
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+}
+ocrun oc-ok ok "$here/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+ok "oc-evidence: exit 0, the draft save kept its x-oc-stats and the /_ocversions answer is in the file" "$([ "$(cat "$T/oc-ok.rc")" = 0 ] && python3 -I -c "
+import json,sys
+d=json.load(open(sys.argv[1]))
+ok = d['draft_save']['x_oc_stats']['dbN']==5 and d['draft_save']['http']==201 and d['draft_save']['draft_deleted_http']==200 and d['ocversions']['answer']['version']==3
+sys.exit(0 if ok else 1)" "$T/oc-ok.json" && echo 0 || echo 1)"
+ok "oc-evidence: the operator token was sent on every answer it kept, the draft was deleted, and no token or password is in the file or the output" "$(grep -q '^POST /?rest_route=/wp/v2/posts.* tok=yes$' "$T/oc-ok.log" && grep -q '^GET /_ocversions tok=yes$' "$T/oc-ok.log" && grep -q '^DELETE .*posts/42.* tok=yes$' "$T/oc-ok.log" && ! grep -qe TOKoc2154 -e ocPWplanted2154 "$T/oc-ok.json" "$T/oc-ok.out" && echo 0 || echo 1)"
+ocrun oc-nostats nostats "$here/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+ok "oc-evidence: a draft save with NO x-oc-stats header exits 3 and the file says present false (an absent answer is not a kept one)" "$([ "$(cat "$T/oc-nostats.rc")" = 3 ] && grep -q '"x_oc_stats_present": false' "$T/oc-nostats.json" && echo 0 || echo 1)"
+ocrun oc-ocv404 ocv404 "$here/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+ok "oc-evidence: /_ocversions answering 404 exits 3" "$([ "$(cat "$T/oc-ocv404.rc")" = 3 ] && echo 0 || echo 1)"
+ocrun oc-notok ok "$here/oc-evidence.py"
+ok "oc-evidence: no SPIKE_TOKEN exits 2 and makes no request" "$([ "$(cat "$T/oc-notok.rc")" = 2 ] && [ ! -s "$T/oc-notok.log" ] && echo 0 || echo 1)"
+ocmut() {  # ocmut <name> <old> <new>: a copy of the helper under a tree that still reaches runtime/tests (the helper finds break_lib by its own path)
+  mkdir -p "$T/ocm/$1/tests/conformance"; ln -sfn "$here/../../runtime" "$T/ocm/$1/runtime"
+  mutate "$here/oc-evidence.py" "$T/ocm/$1/tests/conformance/oc-evidence.py" "$2" "$3"
+}
+ocmut m1 '    return 0 if ok else 3' '    return 0'
+ocrun oc-m1 nostats "$T/ocm/m1/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+ok "MUTANT the verdict always 0: a draft save with no x-oc-stats header exits 0 (the exit-3 test can go red)" "$([ "$(cat "$T/oc-m1.rc")" = 0 ] && echo 0 || echo 1)"
+ocmut m2 '        if made:' '        if False:'
+ocrun oc-m2 ok "$T/ocm/m2/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+ok "MUTANT the draft is never deleted: the stand-in sees no DELETE (the cleanup assertion can go red)" "$(grep -q '^DELETE ' "$T/oc-m2.log" && echo 1 || echo 0)"
+ocmut m3 '        raw = h.get("x-oc-stats") if hasattr(h, "get") else None' '        raw = None'
+ocrun oc-m3 ok "$T/ocm/m3/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+ok "MUTANT the header is never read: the file loses the x-oc-stats answer (the content assertion can go red)" "$(python3 -I -c "
+import json,sys
+d=json.load(open(sys.argv[1])); sys.exit(0 if d['draft_save']['x_oc_stats'] is None else 1)" "$T/oc-m3.json" && echo 0 || echo 1)"
 
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"

@@ -44,6 +44,17 @@
 #   runs SERIAL_ROUNDS rounds (default 10, 1..50) of the wp arm's slow flows, one request at a time, 300 ms before each. Its CSV ships as
 #   serial.csv.txt (the output allowlist takes .log, .json and .txt only; serial-flow.py writes no nonce, cookie, body, password or query).
 #   The job log and conditions.txt carry the UTC window of the serial arm and of the wp arm (Workers Logs are joined by these).
+# ab1210 (#2154, #2152), approach-a only, set at the top of the job script text (never a secret). Each is validated in the preflight before any API call
+# (exit 19, STOP.txt names the input and never its value), exported only into the deploy environment of each site this job adds, and recorded in conditions.txt:
+#   OBJECT_CACHE_SEQLOCK (unset, 0 or 1; the #2153 flag: posts and post_meta in the cross-isolate cache under a trigger-free signal; deploy.sh reads it, and the job
+#   sets THROWAWAY=1 on every site it adds, which the flag needs) and OBJECT_CACHE_L2 (unset, 0 or 1; the object cache KV L2, a deploy input since #1078).
+#   PLACEMENT stays a creds.env key (the database region for the Worker [placement]); on approach-a the preflight now holds it to the rule of deploy/render-conf.sh
+#   placement_check (host, smart, or <aws|gcp|azure>:<region>), so smart is accepted and a value deploy would refuse is refused before the paid box. conditions.txt records it.
+#   ARMS may name cache (approach-a, WP_STORE=preloaded, OBJECT_CACHE_SEQLOCK=1): on the wp site, after the serial arm and BEFORE the wp suite, runtime/tests/cache_check.py
+#   runs its approach A part alone (CACHE_CHECK_ONLY_A=1, assertions A1 to A11 of cache_check_a.py, #2157) with STRICT_SKIPS=1 and CACHE_ARM_L2=on or off as OBJECT_CACHE_L2 says
+#   (the label is the deployed setting, never a separate claim). Its log ships as cache-check.log.txt. tests/conformance/oc-evidence.py then keeps ONE x-oc-stats header of a
+#   draft save and the GET /_ocversions answer in oc-evidence.json (#2153 step 2). The A11 red run (the bump off) needs a deploy switch that does not exist yet: this job does not make one.
+#   SPIKE_TOKEN reaches only those two commands (a subshell each): the browser suite gets no token and PERF_HEADERS is not set (R22). Isolate ids for Workers Logs come from the perf lines.
 # The creds.env KEY NAMES are an allowlist per tier (the preflight refuses any other key, RV-1685 m5): b-dosql has only
 # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and BROWSER_RUN_TOKEN; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
 # A refused preflight ships its reason in /root/out/STOP.txt (names only, no value) and exits 19, with no clone and no API call.
@@ -73,12 +84,13 @@ SITE_TAG=${SITE_TAG:-bl1203}; NAMESPACE=${NAMESPACE:-}
 SITEMAP_TITLE=${SITEMAP_TITLE:-}; OUTBOUND_NAME=${OUTBOUND_NAME:-}   # the stack names on the test account; none has a default that is production's
 SITE_WP=${SITE_WP:-${SITE_TAG}a}; SITE_WC=${SITE_WC:-${SITE_TAG}b}; SITE_WCAPI=${SITE_WCAPI:-${SITE_TAG}c}
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
+OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""   # ab1210 #2154
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 FORBID_TAG=pc1202; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
 PROD_NAMES="wp-wfp wp-wfp-sites wp-wfp-outbound wp-dispatch"; PROD_STATE_BUCKET=wp-on-cf-tfstate   # the production stack; np1209 deletes these by name on the paid test account too
-DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='^([a-z0-9-]+\.)+connect\.psdb\.cloud$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
+DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='^([a-z0-9-]+\.)+connect\.psdb\.cloud$'; PLACEMENT_RE='^(host|smart|(aws|gcp|azure):[a-z0-9-]{2,40})$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
 case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lists read (BL1681-ANSWER); SITE_SENSITIVE: the sensitive terraform outputs finalize must read (F7)
   b-dosql)    PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
   a)          PF_TIER_VAL=Hyperdrive; SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
@@ -149,7 +161,7 @@ mysql_env() {  # mysql_env <tag>: exports the site's MySQL settings, the passwor
   export HYPERDRIVE_PROVIDER=planetscale
   p=$(cred HYPERDRIVE_SQL_MODE); [ -z "$p" ] || export HYPERDRIVE_SQL_MODE=$p
 }
-arm_tags() { local a; for a in $ARMS; do case $a in wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; esac; done; }
+arm_tags() { local a; for a in $ARMS; do case $a in wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
 mysql_need_tags() { [ "$SITE_KIND" = b-dosql ] || arm_tags; }
 mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; echo "$out"; }
 want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
@@ -162,8 +174,10 @@ report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' 
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1" "$SITE_KIND")" ]; }
 job_verdict() {  # the last step of the job: a failed step, a requested arm with no report, or a wrong total makes the job FAIL (MUST 11, pc1202 M6)
   local a
-  for a in $ARMS; do [ "$a" = serial ] || [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report"; done
+  for a in $ARMS; do case $a in serial|cache) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
   ! want_arm serial || [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"
+  ! want_arm cache || [ -s "$O/cache-check.log.txt" ] || jobfail "arm cache: no cache-check.log"
+  ! want_arm cache || [ -s "$O/oc-evidence.json" ] || jobfail "arm cache: no oc-evidence.json"
   if [ -s "$ROOT/jobfail.txt" ]; then log "job FAILED: $(tr '\n' ';' < "$ROOT/jobfail.txt")"; exit 22; fi
   log "job end"
 }
@@ -253,7 +267,7 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
   [ "$bad" = 0 ]
 }
 tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs BEFORE any API call (MUST 1, 3). Reads names and the creds file; never prints a password
-  local bad=0 s t a d u p seen="" acct n
+  local bad=0 s t a d u p seen="" acct n pl
   [[ $SITE_TAG =~ $TAG_RE ]] || { echo "SITE_TAG must be 2 letters, 4 digits and an optional letter (for example cf1209): refused"; return 1; }
   [ "$SITE_TAG" != "$FORBID_TAG" ] || { echo "SITE_TAG is $FORBID_TAG: refused"; return 1; }
   [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a or approach-a, not $SITE_KIND"; bad=1; }
@@ -272,9 +286,17 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   case $WP_STORE in ""|preloaded) ;; *) echo "WP_STORE must be unset or preloaded, not $WP_STORE"; bad=1;; esac
   [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: b-dosql loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
-  for a in $ARMS; do case $a in wp|wc|wc-api|serial) ;; *) echo "ARMS may name wp, wc, wc-api and serial, not $a"; bad=1;; esac; done
+  for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache) ;; *) echo "ARMS may name wp, wc, wc-api, serial and cache, not $a"; bad=1;; esac; done
   case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off: refused"; bad=1;; esac   # pq1210 #2101
   [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }
+  case ${OBJECT_CACHE_SEQLOCK:-} in ""|0|1) ;; *) echo "OBJECT_CACHE_SEQLOCK must be unset, 0 or 1: refused"; bad=1;; esac   # ab1210 #2153
+  [ -z "${OBJECT_CACHE_SEQLOCK:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "OBJECT_CACHE_SEQLOCK is for tier approach-a only: refused"; bad=1; }
+  case ${OBJECT_CACHE_L2:-} in ""|0|1) ;; *) echo "OBJECT_CACHE_L2 must be unset, 0 or 1: refused"; bad=1;; esac
+  [ -z "${OBJECT_CACHE_L2:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "OBJECT_CACHE_L2 is for tier approach-a only: refused"; bad=1; }
+  case " $ARMS " in *" cache "*)
+    [ "$SITE_KIND" = approach-a ] || { echo "ARMS names cache: it is for tier approach-a only: refused"; bad=1; }
+    [ "$WP_STORE" = preloaded ] || { echo "ARMS names cache: it runs on the preloaded wp store, so WP_STORE must be preloaded: refused"; bad=1; }
+    [ "${OBJECT_CACHE_SEQLOCK:-}" = 1 ] || { echo "ARMS names cache: its checks need the cross-request cache, so OBJECT_CACHE_SEQLOCK must be 1: refused"; bad=1; } ;; esac
   case " $ARMS " in *" serial "*)
     [ "$SITE_KIND" = approach-a ] || { echo "ARMS names serial: it is for tier approach-a only: refused"; bad=1; }
     [ "$WP_STORE" = preloaded ] || { echo "ARMS names serial: it runs on the preloaded wp store, so WP_STORE must be preloaded: refused"; bad=1; } ;; esac
@@ -290,6 +312,9 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
     if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "tier approach-a has no sample-store loader in this job (the loader reads a deploy/wfp site workspace): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
     d=$(cred MYSQL_HOST); [[ $d =~ $HOST_RE ]] || { echo "MYSQL_HOST is missing or not a PlanetScale direct host (<region>.connect.psdb.cloud): refused"; bad=1; }
     [ -n "$(cred PLACEMENT)" ] || { echo "PLACEMENT (the database region, for example aws:us-east-1) is missing"; bad=1; }
+    if [ "$SITE_KIND" = approach-a ]; then   # ab1210 #2152: the rule of deploy/render-conf.sh placement_check, before the paid box (host and smart are valid)
+      pl=$(cred PLACEMENT); [ -z "$pl" ] || [[ $pl =~ $PLACEMENT_RE ]] || { echo "PLACEMENT must be host, smart or <aws|gcp|azure>:<region> (render-conf.sh placement_check): refused (its value is not printed)"; bad=1; }
+    fi
     for t in $(arm_tags); do
       d=$(cred "MYSQL_DATABASE_$t"); u=$(cred "MYSQL_USER_$t")
       [[ $d =~ $DB_RE ]] || { echo "MYSQL_DATABASE_$t [$d] is not $SITE_TAG<x> of a-z, 0-9, _: refused"; bad=1; }
@@ -329,7 +354,7 @@ cron_readback() {  # cron_readback <site>: the value the deploy recorded for the
 }
 
 conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no secret in it
-  local f=$O/conditions.txt arm s
+  local f=$O/conditions.txt arm s pl
   {
     echo "recorded $(date -u +%FT%TZ) (a row compares these with hb1202c: fewer tests, a longer cron interval, a preseed, a renamed event or 4 login tries can each lower a count with no fix)"
     echo "pagefeather_sha=$(git -C "$PFD" rev-parse HEAD 2>/dev/null) requested=${PF_SHA:-unset}"
@@ -339,6 +364,11 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "stack: account $(cred CLOUDFLARE_ACCOUNT_ID | cut -c1-8)... (a test account; the production account is refused) tag=$SITE_TAG namespace=${NAMESPACE:-none} outbound=${OUTBOUND_NAME:-none} sitemap_title=${SITEMAP_TITLE:-none} site_map_id=${STACK_SITEMAP:+${STACK_SITEMAP:0:8}...} state_bucket=$STATE_BUCKET_NAME"
     [ "$SITE_KIND" = b-dosql ] || echo "database: PlanetScale, one database per site (made by the lead); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
     echo "db_clock_tick: ${DB_CLOCK_TICK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
+    echo "object_cache_seqlock: ${OBJECT_CACHE_SEQLOCK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
+    echo "object_cache_l2: ${OBJECT_CACHE_L2:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
+    if [ "$SITE_KIND" = approach-a ]; then pl=$(cred PLACEMENT); if [[ $pl =~ $PLACEMENT_RE ]]; then echo "placement: $pl (creds.env PLACEMENT, the Worker [placement] of every site this job adds; checked in the preflight against render-conf.sh placement_check)"; else echo "placement: unreadable or not a valid shape"; fi
+    else echo "placement: not recorded (tier $SITE_KIND)"; fi
+    if want_arm cache; then echo "arm cache: window ${CACHE_WIN_START:-not started} .. ${CACHE_WIN_END:-not ended} (UTC; cache-check.log.txt and oc-evidence.json; STRICT_SKIPS=1, CACHE_ARM_L2=$([ "${OBJECT_CACHE_L2:-}" = 1 ] && echo on || echo off); the A11 red run was NOT made by this job)"; else echo "arm cache: not requested"; fi
     if want_arm serial; then echo "arm serial: rounds=$SERIAL_ROUNDS window ${SERIAL_WIN_START:-not started} .. ${SERIAL_WIN_END:-not ended} (UTC; serial.csv.txt, one request at a time, 300 ms before each)"; else echo "arm serial: not requested"; fi
     echo "arm wp window: ${WP_WIN_START:-not started} .. ${WP_WIN_END:-not ended} (UTC, from the first seed request to the end of the run)"
     [ ! -s "$ROOT/arm-tier.txt" ] || sed 's/^/  /' "$ROOT/arm-tier.txt"
@@ -498,7 +528,7 @@ curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$
 addsite() {  # addsite <site> <suite>
   local s=$1 suite=$2 line t="" arm=""
   case $s in "$SITE_WP") t=WP; arm="wp";; "$SITE_WC") t=WC; arm="wc";; "$SITE_WCAPI") t=WCAPI; arm="wc-api";; esac
-  want_arm "$arm" || { [ "$arm" = wp ] && want_arm serial; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
+  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
   [ ! -e "$ROOT/tier.stop" ] || { log "tier stopped by an earlier refusal: site $s is NOT added"; jobfail "site $s not added: the tier was stopped"; return 1; }
   resources_add "$s" "$t"   # BEFORE the first create of this site (MUST 14): a box that dies leaves the list
   ADDED="$ADDED $s"
@@ -508,6 +538,8 @@ addsite() {  # addsite <site> <suite>
   log "site add $s start ($suite, tier $SITE_KIND)"
   ( cd "$PFD" && eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1
     [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210 #2101: reaches deploy/deploy.sh, whose gate (#2099) refuses it on a live site
+    [ -z "${OBJECT_CACHE_SEQLOCK:-}" ] || export OBJECT_CACHE_SEQLOCK   # ab1210 #2153: the flag deploy.sh reads (it needs THROWAWAY=1, set above)
+    [ -z "${OBJECT_CACHE_L2:-}" ] || export OBJECT_CACHE_L2
     deploy_site "$s" "$t" ) > $O/add-$s.log 2>&1
   local rc=$?; log "site_add_${s}_exit:$rc"
   # RV-1629c B1: a good add means terraform holds the site: read all 5 outputs NOW, while the per-run token is fresh
@@ -605,8 +637,26 @@ serial_arm_run() {  # pq1210 #2101: the serial arm on the wp site (the preloaded
   [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"
   return $rc
 }
+cache_arm_run() {  # ab1210 #2154: cache_check.py, approach A part alone (A1 to A11, #2157), then one x-oc-stats header and the /_ocversions answer; non-zero = it failed, and the job fails
+  local APW STOK base rc=0 l2=off lg=$O/cache-check.log.txt
+  [ "${OBJECT_CACHE_L2:-}" != 1 ] || l2=on
+  [ -f "$PFD/runtime/tests/cache_check_a.py" ] || { log "arm cache: $PF_SHA has no runtime/tests/cache_check_a.py (#2157 is not in this sha): the arm does not run"; jobfail "arm cache: no cache_check_a.py at this sha"; return 1; }
+  base=$(site_url "$SITE_WP"); site_secrets "$SITE_WP"
+  CACHE_WIN_START=$(date -u +%FT%TZ); log "arm cache window start $CACHE_WIN_START (site $SITE_WP, L2 $l2)"
+  ( ADMIN_PASSWORD="$APW" B="$base" SPIKE_TOKEN="$STOK" STRICT_SKIPS=1 CACHE_ARM_L2=$l2 CACHE_CHECK_ONLY_A=1; export ADMIN_PASSWORD B SPIKE_TOKEN STRICT_SKIPS CACHE_ARM_L2 CACHE_CHECK_ONLY_A
+    cd "$PFD" && tmo 2400 python3 -I runtime/tests/cache_check.py ) > "$lg" 2>&1
+  rc=$?; log "arm cache_check_exit:$rc"
+  [ $rc = 0 ] || jobfail "arm cache exit $rc"
+  # a check that never ran reads like a pass: the A part prints its arm line and a summary, and no line may say FAIL
+  grep -q '^A arm: L2=' "$lg" && grep -Eq '^[0-9]+ of [0-9]+ passed' "$lg" || { jobfail "arm cache: the log has no A part (arm line or summary)"; rc=1; }
+  ( ADMIN_PASSWORD="$APW" B="$base" SPIKE_TOKEN="$STOK"; export ADMIN_PASSWORD B SPIKE_TOKEN; cd "$PFD" && tmo 300 python3 -I tests/conformance/oc-evidence.py "$O/oc-evidence.json" ) > "$O/oc-evidence.log" 2>&1
+  local ex=$?; log "arm cache oc_evidence_exit:$ex"; [ $ex = 0 ] || { jobfail "arm cache: oc-evidence exit $ex"; rc=1; }
+  CACHE_WIN_END=$(date -u +%FT%TZ); log "arm cache window end $CACHE_WIN_END"
+  return $rc
+}
 wp_site_arms() {  # the arms on the wp site once its store is ready: serial FIRST (a site the wp suite has not touched), then the wp suite; each logs its UTC window (pq1210 #2101)
   want_arm serial && serial_arm_run
+  want_arm cache && cache_arm_run
   if want_arm wp; then
     WP_WIN_START=$(date -u +%FT%TZ); log "arm wp window start $WP_WIN_START"
     runarm wp "$SITE_WP" wp "SEED_X=1"
