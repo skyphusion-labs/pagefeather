@@ -51,7 +51,9 @@ echo "== 2/4 generate the OPcache cache on D1 (installs WP, activates Woo, runs 
 PORT=$(opcache_a_port) || exit 1
 export PORT
 echo "port $PORT"
-WOO_ACTIVE=$W ./opcache.sh
+# PF_PROFILE_VARIANT=a: this D1 priming run makes the approach-A cache, so its hot-profile default is approach A's (the
+# build id of step 3 says -hot by the same rule, engine.sh engine_variant).
+PF_PROFILE_VARIANT=a WOO_ACTIVE=$W ./opcache.sh
 
 cp build/opcache.zip "$SRC"
 if [ "${TRACE:-0}" = 1 ]; then

@@ -75,12 +75,25 @@ engine_tag() {
     echo npm
   fi
 }
-# engine_profile_default <engine name>: 1 for the pinned lean engine (PHP_ENGINE_RESOLVED, or the PHP_ENGINE of
-# vendor/engine.mjs), else 0 (#1556). The pinned lean engine has lazy bodies, so a plain build runs the hot-set profile
-# pass (opcache.sh PROFILE_HOT) and a site built from main gets the split with a hot set, not lazy bodies with an empty
-# one. npm and custom engines are not known to be lazy-body engines (the pass fails on one that is not), so they keep 0.
-# An explicit PROFILE_HOT wins. build-id.sh and opcache.sh both ask this, so the id and the build agree.
-engine_profile_default() { if [ "${1:-}" = lean ]; then echo 1; else echo 0; fi; }
+# engine_variant: the build variant the hot-profile default is decided for: ENGINE, as
+# build.sh and build-id.sh read it (a = approach A, d1 = b-dosql; unset is d1). opcache-a.sh primes on a D1 build for
+# approach A, so it sets PF_PROFILE_VARIANT=a for that one run; that wins over ENGINE. build-id.sh and opcache.sh both
+# call this, so they read ONE source.
+engine_variant() { echo "${PF_PROFILE_VARIANT:-${ENGINE:-d1}}"; }
+# engine_profile_default <engine name> <variant>: 1 only for the pinned lean engine (PHP_ENGINE_RESOLVED, or the
+# PHP_ENGINE of vendor/engine.mjs) on approach A (variant a), else 0 (#1556, #2089). The pinned lean engine has lazy
+# bodies, so a plain approach-A build runs the hot-set profile pass (opcache.sh PROFILE_HOT) and gets the split with a
+# hot set. b-dosql (variant d1) defaults to 0: with the pass on, its seeds and setup fail with 500 (#2089, evidence on
+# #1570). An unknown or empty variant is 0, never a guess. npm and custom engines keep 0 (the pass fails on an engine
+# that is not a lazy-body engine). An explicit PROFILE_HOT (0 or 1) wins. build-id.sh and opcache.sh both ask this with
+# engine_variant, so the id and the build agree.
+engine_profile_default() { if [ "${1:-}" = lean ] && [ "${2:-}" = a ]; then echo 1; else echo 0; fi; }
+# engine_profile_note <engine name> <variant>: the R22 line. PROFILE_HOT=1 on b-dosql is the known-failing config (#1570).
+engine_profile_note() {
+  if [ "${PROFILE_HOT:-}" = 1 ] && [ "${2:-}" = d1 ]; then
+    echo "PROFILE_HOT=1 on b-dosql: this is the known-failing config (seed and setup 500, #1570, #2089); it is an opt-in for the #1570 work only."
+  fi
+}
 # engine_mjs: vendor/engine.mjs as prepare.sh writes it: the name, the default recycle line (index.js reads both) and
 # the tag (#827).
 engine_mjs() {
