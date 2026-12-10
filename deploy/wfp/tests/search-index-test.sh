@@ -51,7 +51,7 @@ run_case() { # run_case <label> <fn> <site> <state json> <want rc> <want writes>
 		. "$LIB"
 		"$fn" "$s" 2>&1
 	); rc=$?
-	w=$(wc -l < "$T/state.json.writes" 2>/dev/null | tr -d ' '); w=${w:-0}
+	w=$(wc -l 2>/dev/null < "$T/state.json.writes" | tr -d ' '); w=${w:-0}
 	local ok=1
 	[ "$rc" = "$want_rc" ] && [ "$w" = "$want_w" ] || ok=0
 	[ -z "$want_text" ] || { grep -q -- "$want_text" <<< "$out$(cat "$T/state.json.writes" 2>/dev/null)" || ok=0; }
@@ -86,6 +86,7 @@ run_case "replace: the exact name deletes, makes it again with the marker, reads
 run_case "replace: another name (not the exact one) does not replace: refused, zero writes" ensure_search_index one '{"indexes": ["wp-wfp-one-search"]}' 2 0 "not proven" WFP_SEARCH_REPLACE_INDEX=wp-wfp-two-search
 run_case "replace: an index that does not read 0 vectors is removed and not bound (DELETE, POST, DELETE)" ensure_search_index one '{"indexes": ["wp-wfp-one-search"], "vectors": {"wp-wfp-one-search": 40}}' 1 3 "does not read 0 vectors" WFP_SEARCH_REPLACE_INDEX=wp-wfp-one-search
 run_case "the create made an index that reads back with no marker: it is removed again (POST, DELETE), exit 1" ensure_search_index one '{"indexes": [], "marker_drop": true}' 1 2 "removing the index this run made"
+run_case "S1 the description read fails after the state read answered present: exit 1, zero writes, not read as no marker" ensure_search_index one '{"indexes": ["wp-wfp-one-search"], "get_fail_after": {"wp-wfp-one-search": 1}, "bindings": {"site-one": [{"type": "vectorize", "name": "SEARCH_INDEX", "index_name": "wp-wfp-one-search"}]}}' 1 0 "description could not be read"
 run_case "no snapshot_token to make the marker from: stops before the create, zero writes" ensure_search_index one '{"indexes": []}' 1 0 "marker cannot be made" TF_NOTOKEN=1
 # Another site's index is never touched: after "remove present", two's is still there.
 echo '{"indexes": ["wp-wfp-one-search", "wp-wfp-two-search"]}' > "$T/state.json"
@@ -93,6 +94,8 @@ echo '{"indexes": ["wp-wfp-one-search", "wp-wfp-two-search"]}' > "$T/state.json"
   # shellcheck disable=SC1090
   . "$LIB"; remove_search_index one >/dev/null 2>&1 )
 if python3 -I -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["indexes"] == ["wp-wfp-two-search"] else 1)' "$T/state.json"; then echo "PASS remove leaves another site index"; else echo "FAIL remove leaves another site index"; fails=$((fails + 1)); fi
+# S2 (RV-2188-ERNST-1): "zero wrangler calls" is proven here by the order of the lines in both callers and a mutant on them, not by a run of
+# site.sh up (that needs a built site and Terraform). The function level is run against the stub API above.
 # Wiring (#1915): both callers pass the refusal's status on (exit 2 / return 2), before any upload, and the status is read in the same line.
 W=$(dirname "$LIB")
 callers_ok() { # callers_ok <site.sh> <site>
@@ -106,11 +109,11 @@ if [ "$(grep -n 'ensure_search_index' "$W/site.sh" | head -1 | cut -d: -f1)" -lt
 mutc=$T/mutc; mkdir -p "$mutc"; sed 's/exit "\$rc"; }/exit 1; }/' "$W/site.sh" > "$mutc/site.sh"
 if callers_ok "$mutc/site.sh" "$W/site"; then echo "FAIL MUTANT site.sh back to exit 1 was not seen"; fails=$((fails + 1)); else echo "PASS MUTANT site.sh back to exit 1: the wiring check goes red"; fi
 # MUTANT: the old ensure (present = kept) in a copy of lib.sh. The refusal must go away, so a green run shows the check LOADED.
-mut=$T/mut; mkdir -p "$mut"; cp -R "$(dirname "$LIB")" "$mut/wfp"; cp -R "$(dirname "$LIB")/../lib" "$mut/lib"
+mut=$T/mut; mkdir -p "$mut"; cp -R "$(dirname "$LIB")" "$mut/wfp"; cp -R "$(dirname "$LIB")/../lib" "$mut/lib"; cp "$(dirname "$LIB")/../object-time.sh" "$mut/"; cp -R "$(dirname "$LIB")/../purge-budget" "$mut/"
 python3 -I - "$mut/wfp/lib.sh" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
-old = '  d=$(search_index_desc "$1")\n  if [ -n "$m" ] && [ "$d" = "$m" ]; then'
+old = '  d=$(search_index_desc "$1") || { echo "search index $n: its description'
 assert s.count(old) == 1, "the text to mutate is not in lib.sh"
 open(sys.argv[1], "w").write(s.replace(old, '  echo "  search index $n exists"; return 0\n' + old))
 PY

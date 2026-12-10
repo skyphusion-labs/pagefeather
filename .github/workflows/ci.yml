@@ -1175,6 +1175,7 @@ jobs:
           node deploy/provision/tests/assets-upload-test.mjs
           node deploy/provision/tests/vendor-sync-test.mjs
           node deploy/provision/tests/provision-test.mjs
+          node deploy/provision/tests/vectorize-undo-test.mjs
           node deploy/provision/tests/remove-site-test.mjs
           # pagefeather#2053: site remove --delete-data deletes the site's Hyperdrive config and PlanetScale database after proving them its own; 46 mutants, each red.
           node deploy/provision/tests/data-teardown-test.mjs

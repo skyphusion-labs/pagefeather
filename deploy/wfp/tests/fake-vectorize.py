@@ -59,6 +59,12 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, {"success": True, "result": {"vectorCount": s.get("vectors", {}).get(n, 0)}})
         if n in s.get("hidden_get", []):
             return self.send(404, {"success": True})
+        if n in s.get("get_fail_after", {}):
+            # the Nth GET of the index and later ones answer 500 (state "get_fail_after": {"<name>": N}), kept in "gets"
+            s.setdefault("gets", {})[n] = s.get("gets", {}).get(n, 0) + 1
+            save(s)
+            if s["gets"][n] > s["get_fail_after"][n]:
+                return self.send(500, {"success": False})
         if n in s.get("get_status", {}):
             return self.send(s["get_status"][n], {"success": False, "errors": [{"code": 10000, "message": "Authentication error"}]})
         if n in s["indexes"]:

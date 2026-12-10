@@ -1045,13 +1045,16 @@ search_marker() { # search_marker <site>: the marker of the site's workspace (it
   h=$(printf 'pf-search-marker\n%s' "$t" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:32])') || return 1
   printf 'pagefeather-site:%s:%s' "$1" "$h"
 }
-# The description a present index carries, or nothing.
+# The description a present index carries (empty: it has none). Returns 1 when it cannot be read (not 200, not JSON, no result): an unreadable
+# description is its own answer, never "no marker" (RV-2188-ERNST-1 S1, TM-FI1211-25).
 search_index_desc() { # search_index_desc <site>
   local out; out=$(api GET "/vectorize/v2/indexes/$(search_index "$1")")
-  [ "${out##*$'\n'}" = 200 ] || return 0
+  [ "${out##*$'\n'}" = 200 ] || return 1
   printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
-try: d = json.load(sys.stdin)["result"].get("description")
-except (ValueError, KeyError, AttributeError, TypeError): d = None
+try: r = json.load(sys.stdin)["result"]
+except (ValueError, KeyError, TypeError): sys.exit(1)
+if not isinstance(r, dict): sys.exit(1)
+d = r.get("description")
 print(d if isinstance(d, str) else "")'
 }
 # 0 when the site's live user Worker already binds the index (a vectorize binding with this index_name); 1 otherwise or unreadable.
@@ -1085,7 +1088,7 @@ search_index_create() { # search_index_create <site> <marker>
     *) if printf '%s' "$b" | grep -qi 'already exist'; then echo "search index $n: the create answered $c (already exists), so this run did not make it; refused" >&2; return 2; fi
        echo "search index $n: create answered $c; stopping" >&2; return 1 ;;
   esac
-  st=$(search_index_state "$1"); d=$(search_index_desc "$1")
+  st=$(search_index_state "$1"); d=$(search_index_desc "$1") || d=""
   if [ "$st" != present ] || [ "$d" != "$2" ]; then
     echo "search index $n: not readable with its marker after the create ($st); removing the index this run made" >&2
     api DELETE "/vectorize/v2/indexes/$n" > /dev/null || true
@@ -1104,7 +1107,7 @@ ensure_search_index() { # ensure_search_index <site>: 0 bound or made, 2 refused
     present) ;;
     *) echo "search index $n: $st; stopping" >&2; return 1 ;;
   esac
-  d=$(search_index_desc "$1")
+  d=$(search_index_desc "$1") || { echo "search index $n: its description could not be read; stopping (an unreadable description is not a missing marker)" >&2; return 1; }
   if [ -n "$m" ] && [ "$d" = "$m" ]; then echo "  search index $n exists (its marker is this site's)"; return 0; fi
   if [ -z "$d" ] && search_bound_live "$1"; then echo "  search index $n exists (no marker: made before #1915; this site's live Worker already binds it)"; return 0; fi
   if [ "${WFP_SEARCH_REPLACE_INDEX:-}" = "$n" ]; then

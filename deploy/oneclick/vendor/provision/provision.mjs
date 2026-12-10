@@ -101,7 +101,25 @@ function halfMadeProof(found, cfg, script, takeoverMs, now) {
   return { runId: m.runId, startedAt: m.startedAt };
 }
 
+// #1915 (TM-FI1211-26): a Vectorize index THIS run made (the op answered created === true) is removed when the provision then
+// fails, so the plain retry ("run the same command again") finds no leftover and is not refused. Only an index this run made is
+// ever deleted: a refused create throws before it is in `made`, so nothing is deleted on a refusal. A delete that fails is said on
+// the error (`indexLeftBehind`), never hidden.
 async function provisionNamespaceSite(ctx, cfg) {
+  const made = [];
+  try {
+    return await provisionNamespaceSiteRun(ctx, cfg, made);
+  } catch (e) {
+    const left = [];
+    for (const name of made) {
+      try { await deleteVectorizeIndex(ctx, name); } catch { left.push(name); }
+    }
+    if (e && typeof e === 'object' && left.length) e.indexLeftBehind = left;
+    throw e;
+  }
+}
+
+async function provisionNamespaceSiteRun(ctx, cfg, made) {
   assertValidName(cfg.name);
   // #650: before ANY read or write of the site, an approach-A site with OBJECT_CACHE_VERSIONS=on must be bound to
   // a Hyperdrive config that does not cache queries (hyperdrive-gate.mjs; fail closed). Nothing is created first.
@@ -160,6 +178,7 @@ async function provisionNamespaceSite(ctx, cfg) {
   // bind through. A step the op returns is recorded under its descriptor name.
   for (const spec of cfg.resourceCreateOps || []) {
     const step = await spec.op(ctx, { cfg, bindings });
+    if (step && step.created === true && typeof step.index === 'string') made.push(step.index); // #1915: this run made it
     steps.push({ resource: spec.name, ...(step || {}) });
   }
   // sqliteClasses: the SQLite Durable Object classes the bundle defines. For
