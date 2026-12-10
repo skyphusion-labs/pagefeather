@@ -164,6 +164,45 @@ function dohStub(answerAfter) {
   const w = await waitForDns('x.example.dev', { fetchImpl: f, timeoutMs: 15000, intervalMs: 3000, sleep: async (ms) => { t += ms; }, now: () => t });
   ok('DoH wait: times out when no answer comes', w.ok === false && w.waitedMs <= 15000 && w.polls >= 2);
 }
+for (const phase of ['headers', 'body']) {
+  let t = 0;
+  let started = false;
+  let aborted = false;
+  const empty = { ok: true, json: async () => ({ Status: 3 }) };
+  const stall = (signal) => new Promise((resolve, reject) => {
+    started = true;
+    // Release the stub even if the request has no signal or gets a new budget.
+    const watchdog = setTimeout(() => resolve(empty), 250);
+    signal?.addEventListener('abort', () => {
+      aborted = true;
+      clearTimeout(watchdog);
+      reject(signal.reason);
+    }, { once: true });
+  });
+  const f = async (url, { signal } = {}) => {
+    if (t === 0 || new URL(url).searchParams.get('type') === 'AAAA') return empty;
+    if (phase === 'headers') return stall(signal);
+    return { ok: true, json: () => stall(signal) };
+  };
+  const w = await waitForDns('x.example.dev', {
+    fetchImpl: f, timeoutMs: 450, intervalMs: 400,
+    sleep: async (ms) => { t += ms; }, now: () => t,
+  });
+  ok('DoH wait: the remaining budget cancels a stall in ' + phase, started && aborted && !w.ok && w.polls === 2);
+}
+{
+  const signals = [];
+  const w = await waitForDns('x.example.dev', {
+    timeoutMs: 20,
+    fetchImpl: async (url, { signal } = {}) => {
+      signals.push(signal);
+      const type = new URL(url).searchParams.get('type') === 'A' ? 1 : 28;
+      return { ok: true, json: async () => ({ Status: 0, Answer: [{ type }] }) };
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  ok('DoH wait: a finished poll clears its timer', w.ok && w.polls === 1 && signals.length === 2 && signals.every((signal) => signal && !signal.aborted));
+}
 // in addCommand: the wait runs before the install; a timeout prints the cache-flush hint after the finish step
 {
   const b = await makeBundle('dnswait');
