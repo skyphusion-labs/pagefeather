@@ -29,7 +29,7 @@ SPEC=pagefeather@$PKG_VERSION
 EXPECT_INTEGRITY=sha512-5a9Xud68RY51/tvBz+qRXaVtDOfdn9BsjmwTWI3knaEJoejdreANIlWXGGHxWZhzBD/DogXgWdiFrsxSDMYAlg==   # npm view pagefeather@0.4.3 dist.integrity, read 2026-12-10
 SITE=__SITE__
 ZONE=__ZONE__
-[[ $EXPECT_INTEGRITY =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "EXPECT_INTEGRITY is not a filled sha512 integrity (replace the placeholder with npm view pagefeather@0.4.2 dist.integrity)"; exit 9; }
+[[ $EXPECT_INTEGRITY =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "EXPECT_INTEGRITY is not a filled sha512 integrity (replace the placeholder with npm view $SPEC dist.integrity)"; exit 9; }
 [[ $SITE =~ ^np1209[a-z0-9-]{0,22}$ ]] || { echo "SITE is not a np1209 site name (the operator replaces __SITE__; it must start with np1209)"; exit 9; }
 [[ $ZONE =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] || { echo "ZONE is not a lower-case DNS name (the operator replaces __ZONE__)"; exit 9; }
 RT=/root; OUT=$RT/out; O=$RT/stage; RAW=$RT/job.raw; HOMEJ=/home/pfjob/work
@@ -191,11 +191,38 @@ export WFP_SAAS_FALLBACK=$FALLBACK
 cfget() {  # cfget <path> <outfile>: prints the HTTP code; the body is in <outfile>. The token goes to curl on a config line, never argv.
   curl -q -sS -o "$2" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/$1"
 }
+# Cloudflare's managed rulesets are always on a Pro zone. Count only zone-kind rulesets.
+# An invalid list cannot establish that the zone has none.
+ruleset_counts() {
+  python3 -I - "$1" <<'PY_RULESETS'
+import collections, json, sys
+
+try:
+    with open(sys.argv[1]) as source:
+        response = json.load(source)
+except (OSError, ValueError):
+    sys.exit(1)
+if not isinstance(response, dict) or response.get("success") is not True:
+    sys.exit(1)
+rulesets = response.get("result")
+if not isinstance(rulesets, list):
+    sys.exit(1)
+counts = collections.Counter()
+for ruleset in rulesets:
+    if not isinstance(ruleset, dict):
+        sys.exit(1)
+    kind = ruleset.get("kind")
+    if not isinstance(kind, str) or not kind:
+        sys.exit(1)
+    counts[kind] += 1
+print("%d|%s" % (counts.get("zone", 0), ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items())) or "none"))
+PY_RULESETS
+}
 # ---- the PRE-CHECK of the account (lead addendum, sprint psa1206 shares this account). The shared pieces must be OURS or absent: a WfP namespace already present, a fallback
 # origin already set, or a 100:: DNS record already on the zone means they are not ours. Then STOP, exit 19: no setup and no teardown --yes is ever run. A read that fails is a STOP too
 # (absence is not proven). Counts only in the record.
 precheck() {
-  local code n=0 bad=0 zn
+  local code n=0 bad=0 zn out kinds
   code=$(cfget "zones/$WFP_SAAS_ZONE_ID" "$RT/pre-zone.json") || { echo "the zone could not be read (the request failed)"; return 1; }
   zn=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["result"]["name"] if d.get("success") else "")' "$RT/pre-zone.json" 2> /dev/null) || zn=""
   if [ "$code" != 200 ] || [ "$zn" != "$ZONE" ]; then echo "STOP: the zone read answered HTTP $code and its name is not the constant ZONE"; bad=1; fi
@@ -222,7 +249,8 @@ else: print("unreadable")' "$RT/pre-fo.json" "$code" 2> /dev/null) || n=unreadab
   elif [ "$n" -gt 0 ]; then echo "STOP: $n DNS record(s) with content 100:: are already on the zone: the shared pieces are not ours"; bad=1
   else echo "ok: no 100:: DNS record on the zone"; fi
   code=$(cfget "zones/$WFP_SAAS_ZONE_ID/rulesets" "$RT/pre-rs.json") || code=0
-  out=$(python3 -I -c 'import json,sys,collections; d=json.load(open(sys.argv[1])); r=d.get("result"); ok=d.get("success") and isinstance(r,list); c=collections.Counter(str(x.get("kind")) for x in r if isinstance(x,dict)) if ok else {}; print("%d|%s"%(c.get("zone",0) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))' "$RT/pre-rs.json" 2> /dev/null) || out="-1|unreadable"; n=${out%%|*}; kinds=${out#*|}   # only kind zone counts: Cloudflare's managed rulesets are on every Pro zone and are not ours
+  out=$(ruleset_counts "$RT/pre-rs.json" 2> /dev/null) || out="-1|unreadable"
+  n=${out%%|*}; kinds=${out#*|}
   if [ "$code" != 200 ] || [ "$n" -lt 0 ]; then echo "STOP: the zone rulesets could not be read (HTTP $code)"; bad=1
   elif [ "$n" -gt 0 ]; then echo "STOP: $n zone-kind ruleset(s) are already on the zone (by kind: $kinds): the shared pieces are not ours (and the final empty check would not mean anything)"; bad=1
   else echo "ok: no zone-kind ruleset on the zone (by kind: $kinds)"; fi
@@ -371,7 +399,7 @@ teardown_zone() {
 step teardown teardown_zone
 # ---- list read-backs with the run token: none of the run's names (or the shared pieces) are left
 readbacks() {
-  local c names left=0 PLANETSCALE_SERVICE_TOKEN_ID=$PS_CREATE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_CREATE_TOKEN
+  local c names out n left=0 PLANETSCALE_SERVICE_TOKEN_ID=$PS_CREATE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_CREATE_TOKEN
   export PLANETSCALE_SERVICE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN
   c=$(cfget "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/dispatch/namespaces" "$RT/rb-ns.json") || return 1; echo "WfP namespaces: HTTP $c: $(python3 -I -c 'import json,sys; print([n.get("namespace_name") for n in json.load(open(sys.argv[1])).get("result") or []])' "$RT/rb-ns.json")"
   [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if (json.load(open(sys.argv[1])).get("result") or []) else 0)' "$RT/rb-ns.json" || { echo "CHECK: a WfP namespace is left"; left=1; }
@@ -383,7 +411,10 @@ readbacks() {
   [ "$c" = 200 ] && ! grep -qE "\"$HID\"|\"$SITE\"|\"wp-wfp-$SITE\"" "$RT/rb-hd.json" || { echo "CHECK: a Hyperdrive config of the run is left"; left=1; }
   c=$(cfget "zones/$WFP_SAAS_ZONE_ID/workers/routes" "$RT/rb-rt.json") || return 1; echo "zone routes: HTTP $c: $(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("result") or []))' "$RT/rb-rt.json") route(s)"
   [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if (json.load(open(sys.argv[1])).get("result") or []) else 0)' "$RT/rb-rt.json" || { echo "CHECK: a zone route is left"; left=1; }
-  c=$(cfget "zones/$WFP_SAAS_ZONE_ID/rulesets" "$RT/rb-rs.json") || return 1; out=$(python3 -I -c 'import json,sys,collections; d=json.load(open(sys.argv[1])); r=d.get("result"); ok=d.get("success") and isinstance(r,list); c=collections.Counter(str(x.get("kind")) for x in r if isinstance(x,dict)) if ok else {}; print("%d|%s"%(c.get("zone",0) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))' "$RT/rb-rs.json" 2> /dev/null) || out="-1|unreadable"; n=${out%%|*}; echo "zone rulesets: HTTP $c: $n zone-kind (by kind: ${out#*|})"
+  c=$(cfget "zones/$WFP_SAAS_ZONE_ID/rulesets" "$RT/rb-rs.json") || return 1
+  out=$(ruleset_counts "$RT/rb-rs.json" 2> /dev/null) || out="-1|unreadable"
+  n=${out%%|*}
+  echo "zone rulesets: HTTP $c: $n zone-kind (by kind: ${out#*|})"
   { [ "$c" = 200 ] && [ "$n" = 0 ]; } || { echo "CHECK: a zone-kind ruleset is left (a setup container), or the list cannot be read"; left=1; }
   c=$(cfget "zones/$WFP_SAAS_ZONE_ID/dns_records?content=100%3A%3A&per_page=100" "$RT/rb-dns.json") || return 1; echo "DNS records 100:: : HTTP $c: $(python3 -I -c 'import json,sys; print(len([x for x in json.load(open(sys.argv[1])).get("result") or [] if x.get("content")=="100::"]))' "$RT/rb-dns.json") record(s)"
   [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if [x for x in json.load(open(sys.argv[1])).get("result") or [] if x.get("content")=="100::"] else 0)' "$RT/rb-dns.json" || { echo "CHECK: a 100:: DNS record is left"; left=1; }

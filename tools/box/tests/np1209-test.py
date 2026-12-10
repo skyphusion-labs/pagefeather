@@ -66,7 +66,8 @@ case "$sub" in
   "site add"*) [ -n "${STUB_DBSWAP:-}" ] && { c=$(cat onboard.env); printf '%s\n' "${c//PS_DATABASE=$STUB_SITE/PS_DATABASE=otherdb}" > onboard.env; }
      [ -n "${STUB_LEAK:-}" ] && echo "leak: $STUB_ADMINPW $CLOUDFLARE_API_TOKEN $PLANETSCALE_SERVICE_TOKEN" >&2
      echo "{\"installed\": true, \"admin\": {\"user\": \"admin\", \"password\": \"$STUB_ADMINPW\"}}"; echo "site check: ok" >&2; exit 0;;
-  "site remove"*) echo "RM DD=${DELETE_DATABASE:-} ORG=${PSCALE_ORG:-} TID=${PLANETSCALE_SERVICE_TOKEN_ID:+SET} KV=${WFP_KV_ID:+SET} NS=${WFP_NAMESPACE:-}" >> "$STUB_R/events.log"
+  "site remove"*) printf '%s\0' "$@" >> "$STUB_R/remove.argv"
+     echo "RM DD=${DELETE_DATABASE:-} ORG=${PSCALE_ORG:-} TID=${PLANETSCALE_SERVICE_TOKEN_ID:+SET} KV=${WFP_KV_ID:+SET} NS=${WFP_NAMESPACE:-}" >> "$STUB_R/events.log"
      [ -n "${STUB_LEAK:-}" ] && echo "leak: $PLANETSCALE_SERVICE_TOKEN" >&2
      if [ "${DELETE_DATABASE:-}" != "$STUB_SITE" ]; then echo "  kept: the PlanetScale database: the name was not confirmed"; echo "  LEFT BEHIND: PlanetScale database $STUB_SITE: KEPT"; exit 3; fi
      mode=${STUB_RMODE:-ok}
@@ -105,7 +106,15 @@ esac
 exit 0'''
 STUB_CURL = r'''#!/bin/bash
 out=""; fmt=""; method=GET; url=""; a=("$@")
-for ((i=0;i<$#;i++)); do case "${a[i]}" in -o) out=${a[i+1]};; -w) fmt=${a[i+1]};; -X) method=${a[i+1]};; esac; done
+for ((i=0;i<$#;i++)); do
+  case "${a[i]}" in
+    -o) out=${a[++i]};;
+    -w) fmt=${a[++i]};;
+    -X|--request) method=${a[++i]};;
+    -X?*) method=${a[i]#-X};;
+    --request=*) method=${a[i]#--request=};;
+  esac
+done
 url="${a[$#-1]}"
 echo "curl $method $url" >> "$STUB_R/events.log"; echo "$*" >> "$STUB_R/curl-argv.log"
 torn=0; [ -f "$STUB_R/torn" ] && torn=1
@@ -122,7 +131,14 @@ case "$url" in
      [ "${STUB_PRE:-}" = dnsread ] && { code=500; body='{"success":false}'; };;
   */rulesets) body='{"success":true,"result":[{"id":"m1","kind":"managed","phase":"ddos_l7"},{"id":"m2","kind":"managed","phase":"http_request_sbfm"}]}'   # Cloudflare's own managed rulesets are always on a Pro zone
      if [ "${STUB_PRE:-}" = rs ] && [ $torn = 0 ]; then body='{"success":true,"result":[{"id":"m1","kind":"managed","phase":"ddos_l7"},{"id":"m2","kind":"managed","phase":"http_request_sbfm"},{"id":"r1","kind":"zone","phase":"http_request_firewall_custom"}]}'; fi
-     [ "${STUB_PRE:-}" = rsread ] && { code=500; body='{"success":false}'; }
+     rs_mode=${STUB_PRE:-}; [ "$torn" = 0 ] || rs_mode=${STUB_RS_READBACK:-}
+     case "$rs_mode" in
+       rshttp) code=500;;
+       rsfailed) body='{"success":false,"result":[]}';;
+       rsjson) body='{"success":true,"result":[';;
+       rsmissingkind) body='{"success":true,"result":[{"id":"unknown-kind"}]}';;
+       rsnotobject) body='{"success":true,"result":[null]}';;
+     esac
      [ -n "${STUB_RSLEFT:-}" ] && [ $torn = 1 ] && body='{"success":true,"result":[{"id":"m1","kind":"managed","phase":"ddos_l7"},{"id":"m2","kind":"managed","phase":"http_request_sbfm"},{"id":"r1","kind":"zone","phase":"http_ratelimit"}]}';;
   */hyperdrive/configs/*) if [ "$method" = DELETE ]; then : > "$STUB_R/hddeleted"; body='{"success":true,"result":null}'
      elif [ -f "$STUB_R/hddeleted" ] && [ -z "${STUB_HDSTAY:-}" ]; then code=404; body='{"success":false}'
@@ -171,7 +187,7 @@ def run_job(text, env=None, creds=None, prework=None, site=SITE, limit=120, fill
     f = os.path.join(R, "job.sh"); open(f, "w").write(t)
     p = subprocess.run([BASH, f], env=e, capture_output=True, text=True, timeout=limit)
     ev = open(R + "/events.log").read().splitlines() if os.path.exists(R + "/events.log") else []
-    return {"rc": p.returncode, "ev": ev, "R": R, "out": R + "/root/out", "stderr": p.stderr}
+    return {"rc": p.returncode, "ev": ev, "R": R, "out": R + "/root/out", "stdout": p.stdout, "stderr": p.stderr}
 def npx_subs(r): return [re.sub(r"^npx --yes \S+ ", "", l.split(" | ")[0]) for l in r["ev"] if l.startswith("npx ")]
 def npx_words(r): return [" ".join(s.split()[:2]) if s.split()[:1] in (["site"], ["onboard"]) else s.split()[0] for s in npx_subs(r)]
 def tar_text(r):
@@ -185,6 +201,7 @@ def tar_text(r):
 def read_out(r, n):
     p = os.path.join(r["out"], n); return open(p).read() if os.path.exists(p) else None
 def idx(ev, pat): return next((i for i, l in enumerate(ev) if pat in l), None)
+RULESET_FAILURES = ("rshttp", "rsfailed", "rsjson", "rsmissingkind", "rsnotobject")
 
 def suite(JOBT, label=""):
     """Every behavioural check against one job text. Returns the list of failing check names (the global `fails` is untouched)."""
@@ -204,6 +221,9 @@ def suite(JOBT, label=""):
     chk("happy: site add ran in np1209-work", any(l.startswith("npx --yes pagefeather@0.4.3 site add") and l.endswith("np1209-work") for l in r["ev"]), True)
     chk("happy: the creds2 fetch is before the site remove, the teardown after it", (idx(r["ev"], "need-creds2") or 99) < (idx(r["ev"], "site remove") or 99) < (idx(r["ev"], " teardown ") or 99), True)
     chk("happy: the JOB deletes nothing: no Cloudflare DELETE call and no pscale database delete", [l for l in r["ev"] if l.startswith("curl DELETE") or "database delete" in l], [])
+    remove_argv = os.path.join(r["R"], "remove.argv")
+    chk("happy: the site remove argv is exact", open(remove_argv, "rb").read().split(b"\0") if os.path.isfile(remove_argv) else [],
+        [b"site", b"remove", SITE.encode(), b"--delete-data", b""])
     chk("happy: the remove ran with the SITE constant as DELETE_DATABASE, the org, the token id and the site-map ids", [l for l in r["ev"] if l.startswith("RM ")], ["RM DD=%s ORG=org1 TID=SET KV=SET NS=wp-wfp" % SITE])
     chk("happy: the Hyperdrive config is read (GET) after the remove and answers gone", (idx(r["ev"], "site remove") or 99) < (idx(r["ev"], "curl GET https://api.cloudflare.com/client/v4/accounts/%s/hyperdrive/configs/%s" % (ACCT, HD)) or -1), True)
     chk("happy: the teardown ran exactly once", len([l for l in r["ev"] if " teardown " in l + " "]), 1)
@@ -234,13 +254,18 @@ def suite(JOBT, label=""):
     chk("leak run: no planted secret is in the shipped files", [v for v in (CF, PSC, PSCID, PSR, PSRID, ADMINPW) if v in tt], [])
     chk("leak run: the shipped files show the mask where the leak was", tt.count("[REDACTED]") >= 3, True)
     # B. the account pre-check: STOP 19, no setup, no teardown
-    for pre, what in (("ns", "a WfP namespace is already present"), ("fo", "a fallback origin is already set"), ("dns", "a 100:: DNS record is on the zone"), ("nsread", "the namespace list cannot be read"), ("zone", "the zone name is not the constant ZONE"), ("fo500", "the fallback origin cannot be read"), ("dnsread", "the 100:: list cannot be read"), ("rs", "a ruleset is already on the zone"), ("rsread", "the zone ruleset list cannot be read")):
+    for pre, what in (("ns", "a WfP namespace is already present"), ("fo", "a fallback origin is already set"), ("dns", "a 100:: DNS record is on the zone"), ("nsread", "the namespace list cannot be read"), ("zone", "the zone name is not the constant ZONE"), ("fo500", "the fallback origin cannot be read"), ("dnsread", "the 100:: list cannot be read"), ("rs", "a ruleset is already on the zone")):
         r = run_job(JOBT, env={"STUB_PRE": pre})
         chk("precheck (%s): the job stops with exit 19" % what, r["rc"], 19)
         chk("precheck (%s): no setup, onboard, site or teardown ran" % what, [w for w in npx_words(r) if w != "--version"], [])
         chk("precheck (%s): no pscale call and no write to Cloudflare" % what, ([l for l in r["ev"] if l.startswith("pscale ")], [l for l in r["ev"] if l.startswith("curl ") and not l.startswith("curl GET")]), ([], []))
         stop = read_out(r, "STOP.txt") or ""
         chk("precheck (%s): STOP.txt says so, with no value" % what, ("pre-check failed" in stop, "STOP:" in stop, CF in stop), (True, True, False))
+    for mode in RULESET_FAILURES:
+        r = run_job(JOBT, env={"STUB_PRE": mode})
+        stop = read_out(r, "STOP.txt") or ""
+        chk("precheck rulesets (%s): refuse before product steps" % mode,
+            (r["rc"], npx_words(r), "the zone rulesets could not be read" in stop), (19, ["--version"], True))
     # C. the site name
     for bad in ("demo", "psa1206x", "x-np1209", "np1209" + "y" * 40, "NP1209x"):
         r = run_job(JOBT, site=bad)
@@ -267,8 +292,12 @@ def suite(JOBT, label=""):
         r = run_job(JOBT, env={"STUB_LOCK": lk})
         chk("%s stops the job after the first npx call" % what, (r["rc"], npx_subs(r)), (22, ["--version"]))
     # E. the version pin
-    r = run_job(re.sub(r"^EXPECT_INTEGRITY=\S+", "EXPECT_INTEGRITY=__INTEGRITY__", JOBT, flags=re.M), fill=False)   # the placeholder, whatever the committed line holds
+    unfilled = re.sub(r"^EXPECT_INTEGRITY=\S+", "EXPECT_INTEGRITY=__INTEGRITY__", JOBT, flags=re.M)
+    r = run_job(unfilled, fill=False)
     chk("an EXPECT_INTEGRITY that is the unfilled placeholder is refused (exit 9) before any call", (r["rc"], r["ev"]), (9, []))
+    r = run_job(re.sub(r"^PKG_VERSION=\S+", "PKG_VERSION=0.4.123", unfilled, flags=re.M), fill=False)
+    chk("the unfilled integrity hint follows the package spec after a version bump",
+        (r["rc"], r["ev"], "npm view pagefeather@0.4.123 dist.integrity" in r["stdout"]), (9, [], True))
     r = run_job(JOBT, env={"STUB_INTEGRITY": "sha512-other"})
     chk("an integrity that is not the pinned one stops the job before any npx call", (r["rc"], npx_subs(r)), (22, []))
     r = run_job(JOBT, env={"STUB_NPM_VERSION": "0.4.1"})
@@ -308,6 +337,10 @@ def suite(JOBT, label=""):
     chk("a zone-kind ruleset on the zone stops the job and the stop names the count by kind", (r["rc"], "1 zone-kind ruleset(s)" in (read_out(r, "STOP.txt") or ""), "2 managed, 1 zone" in (read_out(r, "STOP.txt") or "")), (19, True, True))
     r = run_job(JOBT, env={"STUB_RSLEFT": "1"})
     chk("a zone ruleset left after the teardown fails the readbacks (the setup container)", (r["rc"], "readbacks" in (read_out(r, "STOP.txt") or "")), (22, True))
+    for mode in RULESET_FAILURES:
+        r = run_job(JOBT, env={"STUB_RS_READBACK": mode})
+        stop = read_out(r, "STOP.txt") or ""
+        chk("readback rulesets (%s): fail after teardown" % mode, (r["rc"], "readbacks" in stop), (22, True))
     r = run_job(JOBT, env={"STUB_ONBOARD_DB": "otherdb"})
     chk("an onboard.env that names another database stops the job before setup", (r["rc"], [w for w in npx_words(r) if w in ("setup", "site add")]), (22, []))
     # H. the creds list is a fixed allowlist
@@ -330,7 +363,8 @@ def static_rules(job, prep, unt):
             if re.search(r"\bnpx\s+(?!--yes\s+\"\$SPEC\")", l): bad.append("%s: an npx line without the pinned spec: %s" % (n, l.strip()[:60]))
     if not re.search(r"^PKG_VERSION=0\.4\.3$", j, re.M) or not re.search(r"^PKG_VERSION=0\.4\.3$", u, re.M): bad.append("the package version is not the constant 0.4.3 in both files")
     if len(re.findall(r'\. "\$RT/creds2\.env"', j)) != 1 or "\nsite_remove() (" not in j: bad.append("creds2 is not sourced exactly once, inside the site_remove subshell")
-    if re.search(r"-X DELETE|\bcfdel\b|pscale database delete|hyperdrive_delete|\bps_delete\b", j): bad.append("a job-side delete (the product's own site remove deletes the Hyperdrive config and the database)")
+    if re.search(r"""(?:-X\s*|--request(?:\s+|=))["']?DELETE\b|\bcfdel\b|pscale database delete|hyperdrive_delete|\bps_delete\b""", j):
+        bad.append("a job-side delete (the product's own site remove deletes the Hyperdrive config and the database)")
     m = re.search(r"^EXPECT_INTEGRITY=(\S+)", job, re.M)
     if not m or not (m.group(1) == "__INTEGRITY__" or re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", m.group(1))): bad.append("EXPECT_INTEGRITY is neither the placeholder nor a sha512 integrity")
     if re.search(r"set -x|set -[a-z]*x", job + prep + unt): bad.append("set -x")
@@ -367,6 +401,9 @@ for what, args in (("a git clone in job", (JOB + "\ngit clone x\n", PREP, UNT)),
                    ("no site prefix check", (JOB.replace("^np1209", "^x1209"), PREP, UNT))):
     check("static: planted violation caught: %s" % what, static_rules(*args) != [], True)
 for n in ("job.sh", "prep.sh", "untrusted.sh"): check("%s parses (bash -n)" % n, subprocess.run([BASH, "-n", os.path.join(JD, n)], capture_output=True).returncode, 0)
+for option in ("--request DELETE", "--request=DELETE", "-XDELETE"):
+    check("static: a curl method override is caught (%s)" % option,
+          any("job-side delete" in finding for finding in static_rules(JOB + "\ncurl -q %s x\n" % option, PREP, UNT)), True)
 
 # untrusted.sh: the real text under bash, on a stub npx, in a temp HOME
 def run_unt(text, env=None, prework=None):
@@ -429,22 +466,32 @@ MUT = (
     ("N-lock-extra", "another package in the npx lockfile is accepted", [('set(p) == {"node_modules/pagefeather"} and ', '')]),
     ("N-lock-count", "a missing npx lockfile is accepted", [('[ "$n" = 1 ] || { echo "CHECK: expected one npx hidden lockfile', 'true || { echo "CHECK: expected one npx hidden lockfile')]),
     ("N-integrity-unfilled", "the unfilled EXPECT_INTEGRITY placeholder is not refused", [('[[ $EXPECT_INTEGRITY =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] ||', 'true ||')]),
+    ("N-integrity-hint", "the integrity hint gives an old package spec", [('npm view $SPEC dist.integrity)"', 'npm view pagefeather@0.4.2 dist.integrity)"')]),
     ("N-ps-dbcheck", "the pre-remove check of onboard.env is gone", [(r"""  grep -q "^PS_DATABASE=$SITE\$" "$WORK/onboard.env" || { echo "CHECK: onboard.env does not name the database $SITE"; return 1; }""", '  true')]),
     ("N-db-from-env", "DELETE_DATABASE is read from onboard.env, not the constant SITE", [('DELETE_DATABASE="$SITE"', """DELETE_DATABASE="$(sed -n 's/^PS_DATABASE=//p' "$WORK/onboard.env")\"""")]),
     ("N-creds2-rm", "creds2.env is not removed when the remove ends", [('  rm -f "$RT/creds2.env"\n  exit "$rc"\n', '  exit "$rc"\n')]),
     ("N-remove-rc", "a site remove that exits 3 is accepted", [('  exit "$rc"\n)\nstep site-remove', '  exit 0\n)\nstep site-remove')]),
+    ("N-keep-database", "site remove is called with an extra keep-database flag", [('npx --yes "$SPEC" site remove "$SITE" --delete-data', 'npx --yes "$SPEC" site remove "$SITE" --delete-data --keep-database')]),
     ("N-said-hd", "the remove output need not say the Hyperdrive config was deleted", [('grep -qF "  deleted: Hyperdrive config $HID is gone (read back HTTP 404)" "$RMLOG" ||', 'true ||')]),
     ("N-said-db", "the remove output need not say the database was deleted", [('grep -qF "  deleted: PlanetScale database $SITE (organization $PSCALE_ORG) is gone (read back HTTP 404" "$RMLOG" ||', 'true ||')]),
     ("N-said-left", "a left-behind part in the remove output is accepted", [("! grep -q 'LEFT BEHIND' \"$RMLOG\" ||", 'true ||')]),
     ("N-hd-404", "the Hyperdrive read after the remove need not answer 404", [('[ "$c" = 404 ] || return 1', 'true')]),
     ("N-jobside-hd", "a job-side Hyperdrive DELETE is back", [('step hyperdrive-gone hd_gone\n', 'curl -q -sS -o /dev/null -X DELETE -K <(printf \'header = "Authorization: Bearer %s"\\n\' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID"\nstep hyperdrive-gone hd_gone\n')]),
+    *[("N-delete-" + name, "a job-side DELETE uses " + option,
+       [('step hyperdrive-gone hd_gone\n', 'curl -q -sS -o /dev/null ' + option + ' "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID"\nstep hyperdrive-gone hd_gone\n')])
+      for name, option in (("long", "--request DELETE"), ("equals", "--request=DELETE"), ("short", "-XDELETE"))],
     ("N-jobside-db", "a job-side pscale database delete is back", [('step ps-gone ps_gone\n', 'pscale database delete "$SITE" --org "$PSCALE_ORG" --force\nstep ps-gone ps_gone\n')]),
     ("N-teardown-twice", "the teardown runs twice (a retry)", [('step teardown teardown_zone\n', 'teardown_zone > /dev/null 2>&1 || true\nstep teardown teardown_zone\n')]),
     ("N-rs-readback", "a zone-kind ruleset left after the teardown is accepted", [('{ [ "$c" = 200 ] && [ "$n" = 0 ]; } ||', 'true ||')]),
     ("N-pre-rs", "a zone-kind ruleset already on the zone does not stop the job", [('elif [ "$n" -gt 0 ]; then echo "STOP: $n zone-kind', 'elif false; then echo "STOP: $n zone-kind')]),
     ("N-pre-rs-unreadable", "a ruleset list that cannot be read counts as clean", [('if [ "$code" != 200 ] || [ "$n" -lt 0 ]; then echo "STOP: the zone rulesets could not be read', 'if false; then echo "STOP: the zone rulesets could not be read')]),
-    ("N-pre-rs-all", "the pre-check counts EVERY ruleset, Cloudflare managed ones too", [('c.get("zone",0) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))\' "$RT/pre-rs.json', 'sum(c.values()) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))\' "$RT/pre-rs.json')]),
-    ("N-rb-rs-all", "the read-back counts EVERY ruleset, Cloudflare managed ones too", [('c.get("zone",0) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))\' "$RT/rb-rs.json', 'sum(c.values()) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))\' "$RT/rb-rs.json')]),
+    ("N-pre-rs-http", "the pre-check accepts a failed HTTP status", [('if [ "$code" != 200 ] || [ "$n" -lt 0 ]; then echo "STOP: the zone rulesets could not be read', 'if [ "$n" -lt 0 ]; then echo "STOP: the zone rulesets could not be read')]),
+    ("N-rb-rs-http", "the read-back accepts a failed HTTP status", [('{ [ "$c" = 200 ] && [ "$n" = 0 ]; } ||', '[ "$n" = 0 ] ||')]),
+    ("N-rs-json", "invalid ruleset JSON counts as an empty list", [('except (OSError, ValueError):\n    sys.exit(1)', 'except (OSError, ValueError):\n    response = {"success": True, "result": []}')]),
+    ("N-rs-success", "a failed API result counts as an empty list", [(' or response.get("success") is not True', '')]),
+    ("N-rs-kind", "a ruleset without a kind is skipped", [('if not isinstance(kind, str) or not kind:\n        sys.exit(1)', 'if not isinstance(kind, str) or not kind:\n        continue')]),
+    ("N-rs-entry", "a ruleset that is not an object is skipped", [('if not isinstance(ruleset, dict):\n        sys.exit(1)', 'if not isinstance(ruleset, dict):\n        continue')]),
+    ("N-rs-all", "the ruleset count includes Cloudflare-managed rulesets", [('counts.get("zone", 0)', 'sum(counts.values())')]),
     ("N-keys", "the creds key list is not enforced", [('case " $want " in *" $k "*) ;; *) echo "creds.env line $n has a key that is not in the fixed list"; return 1 ;; esac', ":")]),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):
