@@ -120,9 +120,10 @@ case "$url" in
      else code=404; body='{"success":false,"errors":[{"code":1551}]}'; fi;;
   */dns_records*) if [ "${STUB_PRE:-}" = dns ] && [ $torn = 0 ]; then body='{"success":true,"result":[{"type":"AAAA","content":"100::","name":"x.example"}]}'; fi
      [ "${STUB_PRE:-}" = dnsread ] && { code=500; body='{"success":false}'; };;
-  */rulesets) if [ "${STUB_PRE:-}" = rs ] && [ $torn = 0 ]; then body='{"success":true,"result":[{"id":"r1","phase":"http_request_firewall_custom"}]}'; fi
+  */rulesets) body='{"success":true,"result":[{"id":"m1","kind":"managed","phase":"ddos_l7"},{"id":"m2","kind":"managed","phase":"http_request_sbfm"}]}'   # Cloudflare's own managed rulesets are always on a Pro zone
+     if [ "${STUB_PRE:-}" = rs ] && [ $torn = 0 ]; then body='{"success":true,"result":[{"id":"m1","kind":"managed","phase":"ddos_l7"},{"id":"m2","kind":"managed","phase":"http_request_sbfm"},{"id":"r1","kind":"zone","phase":"http_request_firewall_custom"}]}'; fi
      [ "${STUB_PRE:-}" = rsread ] && { code=500; body='{"success":false}'; }
-     [ -n "${STUB_RSLEFT:-}" ] && [ $torn = 1 ] && body='{"success":true,"result":[{"id":"r1","phase":"http_ratelimit"}]}';;
+     [ -n "${STUB_RSLEFT:-}" ] && [ $torn = 1 ] && body='{"success":true,"result":[{"id":"m1","kind":"managed","phase":"ddos_l7"},{"id":"m2","kind":"managed","phase":"http_request_sbfm"},{"id":"r1","kind":"zone","phase":"http_ratelimit"}]}';;
   */hyperdrive/configs/*) if [ "$method" = DELETE ]; then : > "$STUB_R/hddeleted"; body='{"success":true,"result":null}'
      elif [ -f "$STUB_R/hddeleted" ] && [ -z "${STUB_HDSTAY:-}" ]; then code=404; body='{"success":false}'
      else body="{\"success\":true,\"result\":{\"name\":\"${STUB_HDNAME:-$STUB_SITE}\"}}"; fi;;
@@ -224,7 +225,7 @@ def suite(JOBT, label=""):
     chk("happy: the http checks passed on the stub site", "ok   admin login answers 302" in tt and "ok   /wp-admin/ answers 200 and shows the Dashboard" in tt, True)
     ps = [l for l in r["ev"] if l.startswith("pscale ")]
     chk("creds2: no pscale call exists that could delete (the job runs only version, org list, api reads)", sorted({l.split()[1] for l in ps}), ["api", "org", "version"])
-    chk("creds2: the read-back after the delete holds the create token again (the subshell kept it)", [l for l in ps if l.startswith("pscale org list")][-1].endswith("PS=" + PSC), True)
+    chk("creds2: the read-back after the delete holds the create token again (the subshell kept it)", ([l for l in ps if l.startswith("pscale org list")] or [""])[-1].endswith("PS=" + PSC), True)
     # a secret that a step PRINTS (stderr of site add, of the delete) is masked in every shipped file: a leak run, with its own positive control (the raw job.log holds it)
     r = run_job(JOBT, env={"STUB_LEAK": "1"})
     tt = tar_text(r) or ""
@@ -303,6 +304,8 @@ def suite(JOBT, label=""):
     chk("a failing teardown is run exactly once and fails the job", (r["rc"], len(nt(r))), (22, 1))
     r = run_job(JOBT, env={"STUB_NSLEFT": "1"})
     chk("a namespace left after the teardown fails the readbacks", (r["rc"], "readbacks" in (read_out(r, "STOP.txt") or "")), (22, True))
+    r = run_job(JOBT, env={"STUB_PRE": "rs"})
+    chk("a zone-kind ruleset on the zone stops the job and the stop names the count by kind", (r["rc"], "1 zone-kind ruleset(s)" in (read_out(r, "STOP.txt") or ""), "2 managed, 1 zone" in (read_out(r, "STOP.txt") or "")), (19, True, True))
     r = run_job(JOBT, env={"STUB_RSLEFT": "1"})
     chk("a zone ruleset left after the teardown fails the readbacks (the setup container)", (r["rc"], "readbacks" in (read_out(r, "STOP.txt") or "")), (22, True))
     r = run_job(JOBT, env={"STUB_ONBOARD_DB": "otherdb"})
@@ -437,9 +440,11 @@ MUT = (
     ("N-jobside-hd", "a job-side Hyperdrive DELETE is back", [('step hyperdrive-gone hd_gone\n', 'curl -q -sS -o /dev/null -X DELETE -K <(printf \'header = "Authorization: Bearer %s"\\n\' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID"\nstep hyperdrive-gone hd_gone\n')]),
     ("N-jobside-db", "a job-side pscale database delete is back", [('step ps-gone ps_gone\n', 'pscale database delete "$SITE" --org "$PSCALE_ORG" --force\nstep ps-gone ps_gone\n')]),
     ("N-teardown-twice", "the teardown runs twice (a retry)", [('step teardown teardown_zone\n', 'teardown_zone > /dev/null 2>&1 || true\nstep teardown teardown_zone\n')]),
-    ("N-rs-readback", "a zone ruleset left after the teardown is accepted", [("""  [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if (json.load(open(sys.argv[1])).get("result") or []) else 0)' "$RT/rb-rs.json" ||""", '  true ||')]),
-    ("N-pre-rs", "a ruleset already on the zone does not stop the job", [('elif [ "$n" -gt 0 ]; then echo "STOP: $n ruleset(s) are already', 'elif false; then echo "STOP: $n ruleset(s) are already')]),
+    ("N-rs-readback", "a zone-kind ruleset left after the teardown is accepted", [('{ [ "$c" = 200 ] && [ "$n" = 0 ]; } ||', 'true ||')]),
+    ("N-pre-rs", "a zone-kind ruleset already on the zone does not stop the job", [('elif [ "$n" -gt 0 ]; then echo "STOP: $n zone-kind', 'elif false; then echo "STOP: $n zone-kind')]),
     ("N-pre-rs-unreadable", "a ruleset list that cannot be read counts as clean", [('if [ "$code" != 200 ] || [ "$n" -lt 0 ]; then echo "STOP: the zone rulesets could not be read', 'if false; then echo "STOP: the zone rulesets could not be read')]),
+    ("N-pre-rs-all", "the pre-check counts EVERY ruleset, Cloudflare managed ones too", [('c.get("zone",0) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))\' "$RT/pre-rs.json', 'sum(c.values()) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))\' "$RT/pre-rs.json')]),
+    ("N-rb-rs-all", "the read-back counts EVERY ruleset, Cloudflare managed ones too", [('c.get("zone",0) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))\' "$RT/rb-rs.json', 'sum(c.values()) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))\' "$RT/rb-rs.json')]),
     ("N-keys", "the creds key list is not enforced", [('case " $want " in *" $k "*) ;; *) echo "creds.env line $n has a key that is not in the fixed list"; return 1 ;; esac', ":")]),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):

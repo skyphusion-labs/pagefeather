@@ -221,10 +221,10 @@ else: print("unreadable")' "$RT/pre-fo.json" "$code" 2> /dev/null) || n=unreadab
   elif [ "$n" -gt 0 ]; then echo "STOP: $n DNS record(s) with content 100:: are already on the zone: the shared pieces are not ours"; bad=1
   else echo "ok: no 100:: DNS record on the zone"; fi
   code=$(cfget "zones/$WFP_SAAS_ZONE_ID/rulesets" "$RT/pre-rs.json") || code=0
-  n=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d.get("result"); print(len(r) if d.get("success") and isinstance(r,list) else -1)' "$RT/pre-rs.json" 2> /dev/null) || n=-1
+  out=$(python3 -I -c 'import json,sys,collections; d=json.load(open(sys.argv[1])); r=d.get("result"); ok=d.get("success") and isinstance(r,list); c=collections.Counter(str(x.get("kind")) for x in r if isinstance(x,dict)) if ok else {}; print("%d|%s"%(c.get("zone",0) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))' "$RT/pre-rs.json" 2> /dev/null) || out="-1|unreadable"; n=${out%%|*}; kinds=${out#*|}   # only kind zone counts: Cloudflare's managed rulesets are on every Pro zone and are not ours
   if [ "$code" != 200 ] || [ "$n" -lt 0 ]; then echo "STOP: the zone rulesets could not be read (HTTP $code)"; bad=1
-  elif [ "$n" -gt 0 ]; then echo "STOP: $n ruleset(s) are already on the zone: the shared pieces are not ours (and the final empty-list check would not mean anything)"; bad=1
-  else echo "ok: no ruleset on the zone"; fi
+  elif [ "$n" -gt 0 ]; then echo "STOP: $n zone-kind ruleset(s) are already on the zone (by kind: $kinds): the shared pieces are not ours (and the final empty check would not mean anything)"; bad=1
+  else echo "ok: no zone-kind ruleset on the zone (by kind: $kinds)"; fi
   return "$bad"
 }
 pre_rc=0; precheck > "$O/precheck.log" 2>&1 || pre_rc=$?
@@ -382,8 +382,8 @@ readbacks() {
   [ "$c" = 200 ] && ! grep -qE "\"$HID\"|\"$SITE\"|\"wp-wfp-$SITE\"" "$RT/rb-hd.json" || { echo "CHECK: a Hyperdrive config of the run is left"; left=1; }
   c=$(cfget "zones/$WFP_SAAS_ZONE_ID/workers/routes" "$RT/rb-rt.json") || return 1; echo "zone routes: HTTP $c: $(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("result") or []))' "$RT/rb-rt.json") route(s)"
   [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if (json.load(open(sys.argv[1])).get("result") or []) else 0)' "$RT/rb-rt.json" || { echo "CHECK: a zone route is left"; left=1; }
-  c=$(cfget "zones/$WFP_SAAS_ZONE_ID/rulesets" "$RT/rb-rs.json") || return 1; echo "zone rulesets: HTTP $c: $(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("result") or []))' "$RT/rb-rs.json") ruleset(s)"
-  [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if (json.load(open(sys.argv[1])).get("result") or []) else 0)' "$RT/rb-rs.json" || { echo "CHECK: a zone ruleset is left (a setup container)"; left=1; }
+  c=$(cfget "zones/$WFP_SAAS_ZONE_ID/rulesets" "$RT/rb-rs.json") || return 1; out=$(python3 -I -c 'import json,sys,collections; d=json.load(open(sys.argv[1])); r=d.get("result"); ok=d.get("success") and isinstance(r,list); c=collections.Counter(str(x.get("kind")) for x in r if isinstance(x,dict)) if ok else {}; print("%d|%s"%(c.get("zone",0) if ok else -1, ", ".join("%d %s"%(v,k) for k,v in sorted(c.items())) or "none"))' "$RT/rb-rs.json" 2> /dev/null) || out="-1|unreadable"; n=${out%%|*}; echo "zone rulesets: HTTP $c: $n zone-kind (by kind: ${out#*|})"
+  { [ "$c" = 200 ] && [ "$n" = 0 ]; } || { echo "CHECK: a zone-kind ruleset is left (a setup container), or the list cannot be read"; left=1; }
   c=$(cfget "zones/$WFP_SAAS_ZONE_ID/dns_records?content=100%3A%3A&per_page=100" "$RT/rb-dns.json") || return 1; echo "DNS records 100:: : HTTP $c: $(python3 -I -c 'import json,sys; print(len([x for x in json.load(open(sys.argv[1])).get("result") or [] if x.get("content")=="100::"]))' "$RT/rb-dns.json") record(s)"
   [ "$c" = 200 ] && python3 -I -c 'import json,sys; sys.exit(1 if [x for x in json.load(open(sys.argv[1])).get("result") or [] if x.get("content")=="100::"] else 0)' "$RT/rb-dns.json" || { echo "CHECK: a 100:: DNS record is left"; left=1; }
   c=$(cfget "zones/$WFP_SAAS_ZONE_ID/custom_hostnames?per_page=50" "$RT/rb-ch.json") || return 1; echo "custom hostnames: HTTP $c: $(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("result") or []))' "$RT/rb-ch.json") hostname(s)"
