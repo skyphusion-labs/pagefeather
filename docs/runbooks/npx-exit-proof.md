@@ -118,7 +118,7 @@ A token that is not read back gone is still live. Say so in the record.
 
 ## What teardown needs to be given
 
-`setup` and `teardown` take their settings from the environment: `CLOUDFLARE_API_TOKEN`, `WFP_SAAS_ZONE_ID` and `WFP_SAAS_FALLBACK`, plus `--zone-name`. `site remove` needs `WFP_KV_ID` and `WFP_NAMESPACE` (the job reads the KV id from the `setup done. WFP_KV_ID=` line). The read-back budget is `PF_TEARDOWN_READBACK_S`, 180 s by default, from 10 to 900. After run 1 (below), the default is the value to use. Do not shorten it for a run.
+`setup` and `teardown` take their settings from the environment: `CLOUDFLARE_API_TOKEN`, `WFP_SAAS_ZONE_ID` and `WFP_SAAS_FALLBACK`, plus `--zone-name`. `site remove` needs `WFP_KV_ID` and `WFP_NAMESPACE` (the job reads the KV id from the `setup done. WFP_KV_ID=` line). The read-back budget is `PF_READBACK_S` (the old name `PF_TEARDOWN_READBACK_S` still works), for `setup` and `teardown`, 180 s by default, from 10 to 900. After run 1 (below), the default is the value to use. Do not shorten it for a run.
 
 ## Run 1 (before the record): what is known
 

@@ -84,7 +84,8 @@ const ID_RE = /^[0-9a-f]{32}$/;
 const DNS_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/; // waf.tf / saas-home.tf
 export const USAGE = 'usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]\n'
   + 'env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK\n'
-  + 'teardown env: PF_TEARDOWN_READBACK_S, how long each read-back after a delete is polled: a whole number of seconds, 10 to 900, default 180\n'
+  + 'optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180\n'
+  + '  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)\n'
   + '  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)';
 
 const why = (r) => (r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`);
@@ -317,25 +318,43 @@ function saasOn(r) {
 
 async function inputs(argv, env, io) {
   const a = parseArgs(argv);
-  if (a.cmd === 'teardown') a.readbackMs = readbackBoundMs(env); // refused by name before any API call
+  a.readbackMs = readbackBoundMs(env); // setup and teardown both: refused by name before any API call
   const z = env.WFP_SAAS_ZONE_ID || ''; const fallback = env.WFP_SAAS_FALLBACK || '';
   if (!ID_RE.test(z)) refuse('set WFP_SAAS_ZONE_ID (the SaaS zone id, 32 lower-case hex characters)');
   if (!DNS_RE.test(fallback)) refuse('set WFP_SAAS_FALLBACK (the fallback hostname, a lower-case DNS name inside the SaaS zone)');
   const acct = await resolveAccount(env, { fetchImpl: io.fetchImpl });
   if (acct.stop) refuse(acct.stop);
-  return { ...a, z, fallback, ctx: { acct: acct.value, token: env.CLOUDFLARE_API_TOKEN, fetchImpl: io.fetchImpl } };
+  return { ...a, z, fallback, ctx: { acct: acct.value, token: env.CLOUDFLARE_API_TOKEN, fetchImpl: io.fetchImpl, sleep: io.sleep, bound: a.readbackMs } };
 }
 
 // ---------------------------------------------------------------- setup
 
 async function readSource(rel) { return readFile(fileURLToPath(new URL(rel, import.meta.url)), 'utf8'); }
 
+// readAfterCreate (pagefeather#2093): the poll for a read right AFTER a create. It is NOT the transport retry of cf.mjs (#2078): that one
+// retries 5xx, 10002 and 429 inside one call and never a 4xx. This one sits above it, is used only right after a create, and waits for
+// read-after-write lag with settle(), the bounded poll teardown already uses (#2065). A create read-back is polled like a delete read-back (setup: the outbound tag read hit 10007 right after the script PUT on a fresh
+// box). Lag looks like "not there yet" (a 404, or an answer that is not yet equal) and is polled for the bound, through ctx.sleep. Any
+// other failure (401, 403, 400, 5xx, a request that failed) is not lag: it throws at once, with no second read. Past the bound it
+// returns null, and the caller throws its own error. `get` returns one call answer; `equal` judges an ok answer.
+async function readAfterCreate(ctx, op, subject, get, equal) {
+  let last = null; let hard = null;
+  const settled = await settle(ctx.sleep, async () => {
+    last = await get();
+    if (last.ok) return equal(last);
+    if (last.status === 404) return false;
+    hard = last; return true;
+  }, ctx.bound === undefined ? READBACK_BOUND_MS : ctx.bound);
+  if (hard) throw opError(op, subject, hard);
+  return settled ? last : null;
+}
+
 // The workers.dev and preview URLs of a Worker: off, read back (TM-NP1209-14).
 async function forceOff(ctx, name) {
   const sub = `/accounts/${ctx.acct}/workers/scripts/${name}/subdomain`;
   await must(ctx, 'workersDevOff', name, 'POST', sub, { enabled: false, previews_enabled: false }, true); // #2078: marked, sets the same values and the next line reads them back
-  const back = await must(ctx, 'workersDevOff readback', name, 'GET', sub);
-  if (!back.result || back.result.enabled !== false || back.result.previews_enabled !== false) throw new Error(`workersDevOff(${name}): workers.dev or preview URLs did not read back off`);
+  const back = await readAfterCreate(ctx, 'workersDevOff readback', name, () => call(ctx, 'GET', sub), (r) => !!r.result && r.result.enabled === false && r.result.previews_enabled === false);
+  if (!back) throw new Error(`workersDevOff(${name}): workers.dev or preview URLs did not read back off`);
 }
 // A marked Worker on every run (a resume included): read it, and turn it off when either is on (ernst #2020 MUST 2).
 async function ensureOff(ctx, name) {
@@ -351,17 +370,26 @@ async function uploadWorker(ctx, { name, source, bindings, flags }) {
   form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
   form.append('worker.js', new Blob([source], { type: 'application/javascript+module' }), 'worker.js');
   await must(ctx, 'uploadWorker', name, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${name}`, form);
-  // The mark must read back; if the upload metadata did not keep it, set it, then read again.
+  // The mark must read back; if the upload metadata did not keep it, set it, then read again. Both reads are polled: right after the
+  // script PUT the tags read can answer 10007 for a while (read-after-write lag). `mark` is what the LAST tags read showed:
+  // 'absent' only for an answered list without the mark, 'unknown' when no read answered. Only 'absent' may say "delete by hand".
   const tagsPath = `/accounts/${ctx.acct}/workers/scripts/${name}/tags`;
+  const getTags = () => call(ctx, 'GET', tagsPath);
+  const has = (r) => Array.isArray(r.result) && r.result.includes(TAG);
+  let mark = 'unknown';
   try {
-    let t = await call(ctx, 'GET', tagsPath);
-    if (!(t.ok && Array.isArray(t.result) && t.result.includes(TAG))) {
+    const first = await readAfterCreate(ctx, 'tagWorker read', name, getTags, (r) => { if (!Array.isArray(r.result)) return false; mark = has(r) ? 'present' : 'absent'; return true; });
+    if (!first) throw new Error(`tagWorker(${name}): the tags could not be read within the read-back bound`);
+    if (mark === 'absent') {
       await must(ctx, 'tagWorker', name, 'PUT', tagsPath, [TAG]);
-      t = await must(ctx, 'tagWorker readback', name, 'GET', tagsPath);
-      if (!(Array.isArray(t.result) && t.result.includes(TAG))) throw new Error(`tagWorker(${name}): the mark did not read back`);
+      mark = 'unknown'; // the PUT was accepted; what it did is judged by the read below
+      const back = await readAfterCreate(ctx, 'tagWorker readback', name, getTags, (r) => { if (!Array.isArray(r.result)) return false; mark = has(r) ? 'present' : 'absent'; return mark === 'present'; });
+      if (!back) throw new Error(`tagWorker(${name}): the mark did not read back`);
     }
   } catch (e) {
-    e.message = `${e.message}; the Worker ${name} is uploaded WITHOUT the setup mark, so setup and teardown both refuse it: delete ${name} by hand, then run setup again`;
+    e.message = mark === 'absent'
+      ? `${e.message}; the Worker ${name} is uploaded WITHOUT the setup mark (its tags read back without it), so setup and teardown both refuse it: delete ${name} by hand, then run setup again`
+      : `${e.message}; the mark on ${name} could not be read back, so it is not known whether the Worker carries it. Run setup again: a Worker that carries the mark is resumed`;
     throw e;
   }
   await forceOff(ctx, name);
@@ -378,8 +406,8 @@ function dispatcherBindings(kvId) {
 async function putRuleset(ctx, z, spec) {
   const path = `/zones/${z}/rulesets/phases/${spec.phase}/entrypoint`;
   await must(ctx, 'putRuleset', spec.phase, 'PUT', path, { name: spec.name, description: rulesetDescription(spec), rules: spec.rules });
-  const back = await must(ctx, 'putRuleset readback', spec.phase, 'GET', path);
-  if (!rulesComplete(spec, (back.result && back.result.rules) || [])) throw new Error(`putRuleset(${spec.phase}): the rules did not read back equal to the floor table`);
+  const back = await readAfterCreate(ctx, 'putRuleset readback', spec.phase, () => call(ctx, 'GET', path), (r) => rulesComplete(spec, (r.result && r.result.rules) || []));
+  if (!back) throw new Error(`putRuleset(${spec.phase}): the rules did not read back equal to the floor table`);
 }
 
 // Read the routes, proxied records and custom hostnames again right before the route (ernst #2020 item 5).
@@ -439,15 +467,16 @@ export async function setup({ ctx, z, zoneName, fallback }, io) {
     if (todo.includes('namespace')) {
       out(`dispatch namespace ${NAMESPACE}`);
       await must(ctx, 'createNamespace', NAMESPACE, 'POST', `/accounts/${ctx.acct}/workers/dispatch/namespaces`, { name: NAMESPACE });
-      await must(ctx, 'createNamespace readback', NAMESPACE, 'GET', `/accounts/${ctx.acct}/workers/dispatch/namespaces/${NAMESPACE}`);
+      const nsBack = await readAfterCreate(ctx, 'createNamespace readback', NAMESPACE, () => call(ctx, 'GET', `/accounts/${ctx.acct}/workers/dispatch/namespaces/${NAMESPACE}`), () => true);
+      if (!nsBack) throw new Error('createNamespace: the namespace did not read back');
     }
     if (todo.includes('kv')) {
       out(`site map ${KV_TITLE}`);
       const c = await must(ctx, 'createKV', KV_TITLE, 'POST', `/accounts/${ctx.acct}/storage/kv/namespaces`, { title: KV_TITLE });
       kvId = c.result && c.result.id;
       if (!ID_RE.test(String(kvId))) throw new Error('createKV: the answer holds no namespace id');
-      const back = await listKv(ctx);
-      if (!(back.ok && back.result.some((n) => n.id === kvId && n.title === KV_TITLE))) throw new Error('createKV: the site map did not read back');
+      const back = await readAfterCreate(ctx, 'createKV readback', KV_TITLE, () => listKv(ctx), (r) => r.result.some((n) => n.id === kvId && n.title === KV_TITLE));
+      if (!back) throw new Error('createKV: the site map did not read back');
     }
     if (todo.includes('dispatcher')) { out(`dispatcher Worker ${DISPATCHER}`); await uploadWorker(ctx, { name: DISPATCHER, source: await readSource('../wfp/dispatcher/worker.js'), bindings: dispatcherBindings(kvId), flags: DISPATCHER_FLAGS }); }
     // The WAF before the route: a ruleset that is refused stops the run here (#1907).
@@ -456,21 +485,21 @@ export async function setup({ ctx, z, zoneName, fallback }, io) {
     if (todo.includes('record')) {
       out(`fallback record AAAA ${fallback}`);
       await must(ctx, 'createRecord', fallback, 'POST', `/zones/${z}/dns_records`, { type: 'AAAA', name: fallback, content: '100::', proxied: true, ttl: 1, comment: MARK_TEXT });
-      const b = await must(ctx, 'createRecord readback', fallback, 'GET', `/zones/${z}/dns_records?name=${encodeURIComponent(fallback)}&per_page=100`);
-      if (!(Array.isArray(b.result) && b.result.some((x) => x.type === 'AAAA' && x.proxied === true && x.comment === MARK_TEXT))) throw new Error('createRecord: the fallback record did not read back');
+      const b = await readAfterCreate(ctx, 'createRecord readback', fallback, () => call(ctx, 'GET', `/zones/${z}/dns_records?name=${encodeURIComponent(fallback)}&per_page=100`), (r) => Array.isArray(r.result) && r.result.some((x) => x.type === 'AAAA' && x.proxied === true && x.comment === MARK_TEXT));
+      if (!b) throw new Error('createRecord: the fallback record did not read back');
     }
     if (todo.includes('fo')) {
       out(`zone fallback origin ${fallback}`);
       await must(ctx, 'setFallbackOrigin', fallback, 'PUT', `/zones/${z}/custom_hostnames/fallback_origin`, { origin: fallback });
-      const b = await must(ctx, 'setFallbackOrigin readback', fallback, 'GET', `/zones/${z}/custom_hostnames/fallback_origin`);
-      if (!b.result || b.result.origin !== fallback) throw new Error('setFallbackOrigin: the origin did not read back');
+      const b = await readAfterCreate(ctx, 'setFallbackOrigin readback', fallback, () => call(ctx, 'GET', `/zones/${z}/custom_hostnames/fallback_origin`), (r) => !!r.result && r.result.origin === fallback);
+      if (!b) throw new Error('setFallbackOrigin: the origin did not read back');
     }
     if (todo.includes('route')) {
       await recheckInUse(ctx, z, fallback, zoneName);
       out(`route ${ROUTE_PATTERN} -> ${DISPATCHER} (last)`);
       await must(ctx, 'createRoute', ROUTE_PATTERN, 'POST', `/zones/${z}/workers/routes`, { pattern: ROUTE_PATTERN, script: DISPATCHER });
-      const b = await must(ctx, 'createRoute readback', ROUTE_PATTERN, 'GET', `/zones/${z}/workers/routes`);
-      if (!(Array.isArray(b.result) && b.result.some((x) => x.pattern === ROUTE_PATTERN && x.script === DISPATCHER))) throw new Error('createRoute: the route did not read back');
+      const b = await readAfterCreate(ctx, 'createRoute readback', ROUTE_PATTERN, () => call(ctx, 'GET', `/zones/${z}/workers/routes`), (r) => Array.isArray(r.result) && r.result.some((x) => x.pattern === ROUTE_PATTERN && x.script === DISPATCHER));
+      if (!b) throw new Error('createRoute: the route did not read back');
     }
   } catch (e) {
     e.message = `${e.message}; ${PARTIAL}`;
@@ -499,21 +528,27 @@ async function noSites(ctx, nsPresent, kvId) {
 }
 
 // pagefeather#2065: Cloudflare's lists are eventually consistent for seconds, so a read right after an accepted DELETE can still show
-// the piece. A read-back is polled, bounded (about 60 s of pauses: 1, 2, 4, then 8 s each), through io.sleep so tests stay fast. Past the
+// the piece (and a read right after an accepted write can still miss it: setup uses the same poll for its create read-backs). A read-back is polled, bounded (about 60 s of pauses: 1, 2, 4, then 8 s each), through io.sleep so tests stay fast. Past the
 // bound the error is the same one a single read gave.
-// The budget is 180 s by default (PF_TEARDOWN_READBACK_S, a whole number from 10 to 900, overrides it): the fallback origin has been
+// The budget is 180 s by default (PF_READBACK_S, a whole number from 10 to 900, overrides it; PF_TEARDOWN_READBACK_S, the name of 0.4.2, is the alias): the fallback origin has been
 // measured at up to ~80 s to read gone, the rate-limit and custom rules at up to ~25 s each (upper bounds, np1209 run 1 on 0.4.1),
 // and a 1039 refusal on the fallback origin has taken over a minute (#1983). The pauses grow (1, 2, 4, 8, then 15 s each).
 export const READBACK_DEFAULT_S = 180;
 export const READBACK_MIN_S = 10;
 export const READBACK_MAX_S = 900;
 export const READBACK_BOUND_MS = READBACK_DEFAULT_S * 1000;
-export function readbackBoundMs(env = {}) {
-  const v = env.PF_TEARDOWN_READBACK_S;
-  if (v === undefined) return READBACK_BOUND_MS;
+export const READBACK_ENV = 'PF_READBACK_S';
+export const READBACK_ENV_OLD = 'PF_TEARDOWN_READBACK_S'; // 0.4.2 name; still read, PF_READBACK_S wins; both are judged
+function boundOf(env, name) {
+  const v = env[name];
+  if (v === undefined) return undefined;
   const n = /^[0-9]{1,4}$/.test(String(v)) ? Number(v) : NaN;
-  if (!(n >= READBACK_MIN_S && n <= READBACK_MAX_S)) refuse(`PF_TEARDOWN_READBACK_S must be a whole number of seconds from ${READBACK_MIN_S} to ${READBACK_MAX_S} (default ${READBACK_DEFAULT_S}); it is ${JSON.stringify(String(v).slice(0, 40))}`);
+  if (!(n >= READBACK_MIN_S && n <= READBACK_MAX_S)) refuse(`${name} must be a whole number of seconds from ${READBACK_MIN_S} to ${READBACK_MAX_S} (default ${READBACK_DEFAULT_S}); it is ${JSON.stringify(String(v).slice(0, 40))}`);
   return n * 1000;
+}
+export function readbackBoundMs(env = {}) {
+  const a = boundOf(env, READBACK_ENV); const b = boundOf(env, READBACK_ENV_OLD);
+  return a !== undefined ? a : b !== undefined ? b : READBACK_BOUND_MS;
 }
 async function settle(sleep, check, boundMs = READBACK_BOUND_MS) {
   let waited = 0;
