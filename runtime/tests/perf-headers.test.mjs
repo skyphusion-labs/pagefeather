@@ -180,3 +180,12 @@ test('#716: the Server-Timing php entry says it is wall time at I/O points, not 
 	const src = engineSrc();
 	assert.ok(/t\.push\(\.\.\.serverTimingPhp\(p\)\)/.test(src) && !/`php;dur=\$\{p\.phpMs\}`/.test(src), 'index.js builds it there, nowhere else');
 });
+
+// skyphusion-labs/pagefeather#2153 (R22): approach A runs PHP in the Worker, so its answer must name that isolate (cache_check A2 reads it),
+// and a pool object's answer names the object's isolate in x-perf. Both stay on the operator-only list.
+test('approach A answers carry the isolate id that ran PHP; a pool object names its own in x-perf', () => {
+	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	assert.match(src, /\n\t\t\t\tconsole\.log\(JSON\.stringify\(aPerfLine\([^\n]*\n\t\t\t\tout\.set\('x-perf-worker', JSON\.stringify\(\{ colo: \(req\.cf && req\.cf\.colo\) \|\| null, iso: ISOLATE_ID \}\)\);/);
+	assert.match(src, /ocGroups: ocGroupStats,\n\t\t\t\t\tiso: ISOLATE_ID,/);
+	assert.ok(PERF_HEADERS.includes('x-perf-worker') && PERF_HEADERS.includes('x-perf'));
+});

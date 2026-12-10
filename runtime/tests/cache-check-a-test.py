@@ -5,7 +5,14 @@ posts and post_meta, a shared "database", the operator headers x-perf-worker and
   correct  a write bumps the group version; a read is a hit only at the current version (the shape of the #2153 signal)
   stale    the bump is OFF (the A11 mutant): only the writing isolate drops its own entry, so others serve old data
   inert    nothing is ever stored (the pq1210 state): every read is a miss
-  lost     like correct, but a write is merged into the cached (stale) row, so a stale title is written back (A6)
+  lost     reads are correct, but a SAVE merges into the isolate's own cached (older) row, so an old title is written back (A6 only)
+  lag1     reads of the post body are always one write behind (A3 stale)
+  back     the data commit and the version bump are 40 ms apart, so a reader sees the new value, then the old one (A3 backwards, no stale read)
+  nometa   posts are cached and bumped; post_meta is never cached (A1 needs both)
+  stalemeta  posts are bumped; post_meta has no bump (A3 red from meta, A4 green)
+  deadwrite  correct reads, but every save and delete answers 500 (a broken site, not a stale read)
+  stale500   the bump is off AND every product save answers 500 (a real stale read, with write errors in A3)
+Site options: k isolates, pin (all requests go to one isolate after the first save), hide_feed, pool (x-perf names the pool isolate, x-perf-worker a front one), noiso (no isolate id sent).
 Run: python3 -I runtime/tests/cache-check-a-test.py"""
 import base64, http.server, json, os, random, re, socketserver, subprocess, sys, threading, time, urllib.parse
 
@@ -16,17 +23,19 @@ NONCE = "0a1b2c3d4e"
 
 
 class Site:
-    def __init__(self, mode):
-        self.mode = mode
+    def __init__(self, mode, k=K, pin=False, hide_feed=False, pool=False, noiso=False):
+        self.mode, self.k, self.pin, self.hide_feed, self.pool, self.noiso = mode, k, pin, hide_feed, pool, noiso
+        self.pinned = False
         self.lock = threading.RLock()
         self.rows = {}      # id -> {kind,title,content,excerpt,status,password,meta:[{id,key,value}]}
         self.next = 100
         self.ver = {"posts": 1000, "post_meta": 1000}
-        self.l1 = [dict() for _ in range(K)]
+        self.l1 = [dict() for _ in range(k)]
         self.users = {"admin": {"id": 1, "pw": "admin-pw", "role": "administrator", "apps": {}}}
         self.uid = 1
         self.sessions = {}
-        self.signal = mode in ("correct", "lost")
+        on = mode in ("correct", "lost", "lag1", "back", "nometa", "deadwrite")   # stale500 has no bump
+        self.sig = {"posts": on or mode == "stalemeta", "post_meta": on}
 
     def read(self, iso, group, key, stats, off):
         with self.lock:
@@ -40,23 +49,28 @@ class Site:
             cache = self.l1[iso]
             e = cache.get((group, key))
             v = self.ver.get(group)
-            if self.mode != "inert" and not off:
-                ok = e is not None and (e[1] == v if self.signal else True)
-                if ok and (self.signal and v is None):
+            sg = self.sig[group]
+            nocache = self.mode == "inert" or off or (self.mode == "nometa" and group == "post_meta")
+            if not nocache:
+                ok = e is not None and (e[1] == v if sg else True)
+                if ok and (sg and v is None):
                     ok = False
                 if ok:
                     stats[group + ".hit"] = stats.get(group + ".hit", 0) + 1
                     return json.loads(json.dumps(e[0]))
             stats[group + ".miss"] = stats.get(group + ".miss", 0) + 1
             val = load()
-            if self.mode != "inert" and not off and not (self.signal and v is None):
+            if not nocache and not (sg and v is None):
                 cache[(group, key)] = (json.loads(json.dumps(val)), v)
             return val
 
-    def wrote(self, iso, group, key):
+    def wrote(self, iso, group, key, delay=0):
         with self.lock:
             self.l1[iso].pop((group, key), None)      # core's own delete: only the writing isolate
-            if self.signal and self.ver.get(group) is not None:
+        if delay:
+            time.sleep(delay)                           # the commit is visible, the bump is not yet (mode back)
+        with self.lock:
+            if self.sig[group] and self.ver.get(group) is not None:
                 self.ver[group] += 1
 
 
@@ -73,8 +87,12 @@ def make_handler(site):
             self.send_header("content-length", str(len(data)))
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
-            if self.headers.get("x-spike-token") == TOKEN:
-                self.send_header("x-perf-worker", json.dumps({"colo": "MOCK", "iso": f"iso-{iso}"}))
+            if self.headers.get("x-spike-token") == TOKEN and not site.noiso:
+                if site.pool:
+                    self.send_header("x-perf-worker", json.dumps({"colo": "MOCK", "iso": "front"}))   # one front Worker for every request
+                    self.send_header("x-perf", json.dumps({"iso": f"iso-{iso}"}))
+                else:
+                    self.send_header("x-perf-worker", json.dumps({"colo": "MOCK", "iso": f"iso-{iso}"}))
                 if stats:
                     self.send_header("x-oc-stats", json.dumps({"dbN": 1, "tables": {}, "groups": stats}))
             self.end_headers()
@@ -100,7 +118,7 @@ def make_handler(site):
             return u is not None and site.users[u]["role"] in ("administrator", "editor", "author")
 
         def handle_any(self, method):
-            site_iso = random.randrange(K)
+            site_iso = 0 if site.pinned else random.randrange(site.k)
             off = bool(self.headers.get("x-oc-off")) and self.headers.get("x-spike-token") == TOKEN
             u = urlparse = urllib.parse.urlparse(self.path)
             qs = {k: v[-1] for k, v in urllib.parse.parse_qs(urlparse.query).items()}
@@ -132,7 +150,7 @@ def make_handler(site):
                     elif op == "install":
                         base = int(time.time() * 1000)   # starts above every old value, as install does (R17)
                         site.ver = {"posts": base, "post_meta": base}
-                return self.send(200, {"ok": True, "objectCacheVersions": "on" if site.signal else "off"}, **kw)
+                return self.send(200, {"ok": True, "objectCacheVersions": "on" if site.sig["posts"] else "off"}, **kw)
             if "rest_route" in qs:
                 return self.rest(method, qs["rest_route"], qs, raw, off, **kw)
             return self.page(qs, path, off, **kw)
@@ -167,11 +185,23 @@ def make_handler(site):
             if method in ("PUT", "POST"):
                 if not self.can_write(u):
                     return self.send(401 if u is None else 403, {"code": "rest_cannot_edit"}, **kw)
+                if site.mode == "deadwrite" or (site.mode == "stale500" and kind == "p"):
+                    return self.send(500, {"code": "internal_error"}, **kw)
+                if site.pin:
+                    site.pinned = True
+                delay = 0.04 if site.mode == "back" else 0
+                bump_meta = False
                 with site.lock:
-                    row = site.read(iso, "posts", pid, stats, off) if site.mode == "lost" else {k: v for k, v in site.rows[pid].items() if k != "meta"}
+                    if site.mode == "lost":
+                        e = site.l1[iso].get(("posts", pid))   # the isolate's own cached row, whatever its version
+                        row = json.loads(json.dumps(e[0])) if e else {k: v for k, v in site.rows[pid].items() if k != "meta"}
+                    else:
+                        row = {k: v for k, v in site.rows[pid].items() if k != "meta"}
                     # wp_update_post merges into the post it just read (cached or not) and writes every column
                     for k in ("title", "content", "excerpt", "status", "password"):
                         if k in body:
+                            if k == "content" and site.mode == "lag1":
+                                row["prev"] = site.rows[pid]["content"]
                             row[k] = body[k]
                     if "meta_data" in body:
                         meta = site.rows[pid]["meta"]
@@ -179,11 +209,15 @@ def make_handler(site):
                             for mm in meta:
                                 if mm["id"] == x.get("id"):
                                     mm["value"] = str(x["value"])
-                        site.wrote(iso, "post_meta", pid)
+                        bump_meta = True
                     site.rows[pid].update(row)
-                    site.wrote(iso, "posts", pid)
+                if bump_meta:
+                    site.wrote(iso, "post_meta", pid, delay)
+                site.wrote(iso, "posts", pid, delay)
                 return self.send(200, {"id": pid}, **kw)
             if method == "DELETE":
+                if site.mode == "deadwrite":
+                    return self.send(500, {"code": "internal_error"}, **kw)
                 if not self.can_write(u):
                     return self.send(401 if u is None else 403, {"code": "rest_cannot_delete"}, **kw)
                 with site.lock:
@@ -206,7 +240,7 @@ def make_handler(site):
             ctx_edit = qs.get("context") == "edit" and admin
             out = {"id": pid, "status": row["status"],
                    "title": {"rendered": row["title"], **({"raw": row["title"]} if ctx_edit else {})},
-                   "content": {"rendered": "" if prot else row["content"], "protected": prot},
+                   "content": {"rendered": "" if prot else (row.get("prev", row["content"]) if site.mode == "lag1" else row["content"]), "protected": prot},
                    "excerpt": {"rendered": row["excerpt"], **({"raw": row["excerpt"]} if ctx_edit else {})}}
             return self.send(200, out, **kw)
 
@@ -223,6 +257,11 @@ def make_handler(site):
                     site.uid += 1
                     site.users[body["username"]] = {"id": site.uid, "pw": body["password"], "role": body["roles"][0], "apps": {}}
                 return self.send(201, {"id": site.uid}, **kw)
+            if method == "GET" and sel is None:
+                if not admin:
+                    return self.send(403, {}, **kw)
+                q = qs.get("search", "")
+                return self.send(200, [{"id": v["id"], "slug": k} for k, v in site.users.items() if q in k], **kw)
             if sel == "me":
                 return self.send(200, {"id": site.users[u]["id"], "name": u}, **kw)
             name = next((k for k, v in site.users.items() if str(v["id"]) == sel), None)
@@ -254,6 +293,8 @@ def make_handler(site):
         def page(self, qs, path, off, stats, iso):
             kw = dict(stats=stats, iso=iso)
             ids = sorted(site.rows)
+            if "feed" in qs and site.hide_feed:
+                return self.send(200, b"", **kw)
             def show(i):
                 r = site.read(iso, "posts", i, stats, off)
                 return r if r and r["kind"] == "w" and r["status"] in ("publish",) else None
@@ -281,17 +322,19 @@ class Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 128
 
 
-def run_check(mode, extra_env=None):
-    site = Site(mode)
+def run_check(mode, extra_env=None, token=True, timeout=300, **opts):
+    site = Site(mode, **opts)
     srv = Srv(("127.0.0.1", 0), make_handler(site))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    env = {k: v for k, v in os.environ.items() if k not in ("SPIKE_TOKEN", "A11_EXPECT_RED", "STRICT_SKIPS", "CACHE_EXPECT", "CACHE_ARM_L2")}
-    env.update({"B": f"http://127.0.0.1:{srv.server_port}", "ADMIN_PASSWORD": "admin-pw", "SPIKE_TOKEN": TOKEN, "CACHE_CHECK_ONLY_A": "1",
+    env = {k: v for k, v in os.environ.items() if k not in ("SPIKE_TOKEN", "A11_EXPECT_RED", "STRICT_SKIPS", "CACHE_EXPECT", "CACHE_ARM_L2", "A_ISOLATES")}
+    env.update({"B": f"http://127.0.0.1:{srv.server_port}", "ADMIN_PASSWORD": "admin-pw", "CACHE_CHECK_ONLY_A": "1",
                 "A_ISOLATES": "3", "A_WRITES": "6", "A_READERS": "4"})
+    if token:
+        env["SPIKE_TOKEN"] = TOKEN
     env.update(extra_env or {})
-    p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "cache_check.py")], env=env, capture_output=True, text=True, timeout=300)
+    p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "cache_check.py")], env=env, capture_output=True, text=True, timeout=timeout)
     srv.shutdown()
-    return p.returncode, p.stdout + p.stderr
+    return p.returncode, p.stdout + p.stderr, site
 
 
 fails = 0
@@ -307,39 +350,93 @@ def has(out, pat):
     return re.search(pat, out, re.M) is not None
 
 
+def counts(out):
+    m = re.search(r"^(\d+) of (\d+) passed, (\d+) skipped", out, re.M)
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
 # 1. a correct signal: every A check that can run passes, the rest are named SKIPs
-rc, out = run_check("correct")
+rc, out, site = run_check("correct")
 expect("correct: exit 0", rc == 0, out[-1500:])
-for a in ("A1 the cache was live", "A2 at least 3 isolates", "A3 no stale read", "A4 after the write", "A5 a demoted editor", "A6 no lost update", "A8 with the version store removed", "A9 no persistent", "A10 x-oc-off"):
+for a in ("A1 the cache was live", "A2 at least 3 isolates", "A3 no stale read", "A4 after the write", "A5 a demoted editor", "A6 no lost update", "A8 with the version store removed", "A9 no persistent", "A10 x-oc-off reads bypass", "A10 x-oc-off gives the same answers"):
     expect("correct: PASS " + a, has(out, r"^PASS " + re.escape(a)), out[-1500:])
 expect("correct: the checks that cannot run say SKIP and why", has(out, r"^SKIP A7 /_pf/wp-cli  .*allowlist") and has(out, r"^SKIP A11  "), out[-800:])
-# 2. the A11 mutant: bump off. A3 and A4 (and A6, A8 are not required) go RED; without the expectation the run exits 1
-rc, out = run_check("stale")
+c = counts(out)
+expect("correct: the summary count equals the PASS lines (a SKIP adds no pass)", c is not None and c[0] == c[1] == len(re.findall(r"^PASS ", out, re.M)) and c[0] > 10, f"{c} {out[-300:]}")
+expect("F6: the A5 test user is gone, and no password is printed", len(site.users) == 1 and not has(out, r"Pw-\d+-x1") and not has(out, r"-new\b"), str(list(site.users)))
+# 2. the A11 mutant: bump off. A3 and A4 go RED; without the expectation the run exits 1
+rc, out, _ = run_check("stale")
 expect("stale (bump off): exit 1", rc == 1, out[-1500:])
-expect("stale: A3 is FAIL", has(out, r"^FAIL A3 "), out[-1500:])
+expect("stale: A3 is FAIL from a stale read", has(out, r"^FAIL A3 .*stale [1-9]"), out[-1500:])
 expect("stale: A4 is FAIL", has(out, r"^FAIL A4 "), out[-1500:])
-rc, out = run_check("stale", {"A11_EXPECT_RED": "1"})
+expect("stale: A6 is FAIL", has(out, r"^FAIL A6 "), out[-1500:])
+rc, out, _ = run_check("stale", {"A11_EXPECT_RED": "1"})
 expect("stale with A11_EXPECT_RED=1: A3 and A4 RED-EXPECTED, A11 PASS, exit 0", rc == 0 and has(out, r"^RED-EXPECTED A3 ") and has(out, r"^RED-EXPECTED A4 ") and has(out, r"^PASS A11 "), out[-1500:])
-# 3. A11 on a site that does NOT go red with the bump off: the experiment fails
-rc, out = run_check("correct", {"A11_EXPECT_RED": "1"})
+# 3. A11 is not proven by anything but a stale read
+rc, out, _ = run_check("correct", {"A11_EXPECT_RED": "1"})
 expect("correct with A11_EXPECT_RED=1: A11 FAIL (the checks could not fail), exit 1", rc == 1 and has(out, r"^FAIL A11 "), out[-1500:])
+rc, out, _ = run_check("deadwrite", {"A11_EXPECT_RED": "1"})
+expect("F3: a healthy signal and writes that answer 500: A11 FAIL (an error is not a stale read), exit 1", rc == 1 and has(out, r"^FAIL A11 "), out[-1500:])
+rc, out, _ = run_check("stale500", {"A11_EXPECT_RED": "1"})
+expect("F3: a stale read AND write errors in A3: A11 FAIL (the red is not clean)", rc == 1 and has(out, r"^FAIL A11 ") and has(out, r"^RED-EXPECTED A3 .*stale [1-9]"), out[-1500:])
+rc, out, _ = run_check("stale", {"A11_EXPECT_RED": "1"}, hide_feed=True)
+expect("F3: a leak in A4 AND a surface that never showed the post: A11 FAIL", rc == 1 and has(out, r"^FAIL A11 .*A4 .*red-from-leak False"), out[-1500:])
+rc, out, _ = run_check("stalemeta", {"A11_EXPECT_RED": "1"})
+expect("F3: red on A3 only (post_meta has no bump, posts do): A11 FAIL", rc == 1 and has(out, r"^FAIL A11 ") and has(out, r"^RED-EXPECTED A3 "), out[-1500:])
 # 4. an inert cache (the pq1210 state) is red at A1, not green
-rc, out = run_check("inert")
+rc, out, _ = run_check("inert")
 expect("inert cache: A1 is FAIL, exit 1", rc == 1 and has(out, r"^FAIL A1 the cache was live"), out[-1500:])
-rc, out = run_check("inert", {"CACHE_EXPECT": "off"})
-expect("inert with CACHE_EXPECT=off: A1 is a named SKIP, exit 0", rc == 0 and has(out, r"^SKIP A1  CACHE_EXPECT=off"), out[-1500:])
-# 5. a lost update: a stale post object written back is red at A6
-rc, out = run_check("stale")
-expect("stale: A6 is FAIL (the stale title is written back)", has(out, r"^FAIL A6 "), out[-1500:])
-# 6. no operator token: every A check is a named SKIP, never a PASS; STRICT_SKIPS fails it
-site = Site("correct"); srv = Srv(("127.0.0.1", 0), make_handler(site)); threading.Thread(target=srv.serve_forever, daemon=True).start()
-env = {k: v for k, v in os.environ.items() if k != "SPIKE_TOKEN"}
-env.update({"B": f"http://127.0.0.1:{srv.server_port}", "ADMIN_PASSWORD": "admin-pw", "CACHE_CHECK_ONLY_A": "1"})
-p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "cache_check.py")], env=env, capture_output=True, text=True, timeout=60)
-env["STRICT_SKIPS"] = "1"
-p2 = subprocess.run([sys.executable, "-I", os.path.join(HERE, "cache_check.py")], env=env, capture_output=True, text=True, timeout=60)
-srv.shutdown()
-expect("no SPIKE_TOKEN: 11 named SKIPs, no PASS, exit 0", p.returncode == 0 and p.stdout.count("SKIP A") == 11 and "PASS" not in p.stdout, p.stdout + p.stderr)
-expect("no SPIKE_TOKEN with STRICT_SKIPS=1: exit 1", p2.returncode == 1, p2.stdout + p2.stderr)
+rc, out, _ = run_check("inert", {"CACHE_EXPECT": "off"})
+expect("inert with CACHE_EXPECT=off: A1 is a named SKIP (waived by name), exit 0", rc == 0 and has(out, r"^SKIP A1  CACHE_EXPECT=off") and not has(out, r"counts as a failure"), out[-1500:])
+rc, out, _ = run_check("nometa")
+expect("A1 needs BOTH posts and post_meta hits: a cache that never serves post_meta is FAIL", rc == 1 and has(out, r"^FAIL A1 the cache was live"), out[-1500:])
+# 5. F7: the lost-update mode is real: reads are right (A3 and A4 PASS), the save writes an old title back (A6 FAIL)
+rc, out, _ = run_check("lost")
+expect("lost update: A3 PASS, A4 PASS, A6 FAIL (a save merges the isolate's old row)", rc == 1 and has(out, r"^PASS A3 ") and has(out, r"^PASS A4 ") and has(out, r"^FAIL A6 "), out[-1500:])
+# a read one write behind is stale; a reader that goes backwards is red even when no read is stale
+rc, out, _ = run_check("lag1")
+expect("reads one write behind: A3 FAIL with stale reads", rc == 1 and has(out, r"^FAIL A3 .*stale [1-9]"), out[-1500:])
+rc, out, _ = run_check("back", {"A_WRITES": "12"})
+expect("a reader that goes backwards with no stale read: A3 FAIL, stale 0, backwards above 0", rc == 1 and has(out, r"^FAIL A3 .*stale 0 backwards [1-9]"), out[-1500:])
+# a surface that never showed the post proves nothing
+rc, out, _ = run_check("correct", hide_feed=True)
+expect("a surface that never showed the post: A4 FAIL says so", rc == 1 and has(out, r"^FAIL A4 .*never showed the post"), out[-1500:])
+# 6. F2: the isolate floor and the post-write isolate count
+for bad in ("0", "1", "x"):
+    rc, out, _ = run_check("correct", {"A_ISOLATES": bad})
+    expect(f"A_ISOLATES={bad} is refused, exit 1", rc == 1 and has(out, r"^FAIL A isolates: A_ISOLATES must be") and not has(out, r"^PASS A3"), out[-600:])
+rc, out, _ = run_check("correct", k=1)
+expect("one isolate: A2 FAIL and A3 FAIL, exit 1", rc == 1 and has(out, r"^FAIL A2 ") and has(out, r"^FAIL A3 .*isolates after the first ack 1 \(need 3\)"), out[-1500:])
+rc, out, _ = run_check("correct", pin=True)
+expect("every request on one isolate after the first save: A3, A4, A5 and A6 each FAIL on the isolate count (bump on, reads right)",
+       rc == 1 and all(has(out, r"^FAIL " + a) for a in ("A3 ", "A4 ", "A5 a demoted", "A6 ")) and has(out, r"^FAIL A3 .*stale 0"), out[-2000:])
+rc, out, _ = run_check("stale", {"A11_EXPECT_RED": "1"}, pin=True)
+expect("A11 does not pass when the red came from too few isolates", rc == 1 and has(out, r"^FAIL A11 "), out[-1500:])
+# 7. F1: the isolate id: x-perf iso (the pool object) comes first; none at all is a loud A2 FAIL
+rc, out, _ = run_check("correct", pool=True)
+expect("a pool site (x-perf-worker names one front Worker, x-perf names the isolate that ran PHP): A2 PASS", rc == 0 and has(out, r"^PASS A2 at least 3 isolates"), out[-1500:])
+rc, out, _ = run_check("correct", noiso=True)
+expect("no isolate id in any answer: A2 FAIL and says the build does not send it", rc == 1 and has(out, r"^FAIL A2 .*no answer carried an isolate id"), out[-1500:])
+# 8. F4: nothing asserted is not green; STRICT_SKIPS means no SKIP outside the fixed list
+rc, out, _ = run_check("correct", token=False, timeout=60)
+c = counts(out)
+expect("no SPIKE_TOKEN: 11 named SKIPs, no PASS, exit 1", rc == 1 and out.count("SKIP A") == 11 and not has(out, r"^PASS") and c == (0, 11, 11), f"{c} {out[-600:]}")
+rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1", "CACHE_ARM_L2": "on"})
+expect("STRICT_SKIPS=1 with every optional SKIP waived (CACHE_ARM_L2 set): exit 0, only the fixed SKIPs remain", rc == 0, out[-1500:])
+rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1"})
+expect("STRICT_SKIPS=1 with a SKIP outside the fixed list (no CACHE_ARM_L2): exit 1", rc == 1 and has(out, r"^SKIP A10 L2 arm"), out[-800:])
+# 9. F6: SIGTERM in the middle of A5 still deletes the test user
+site = Site("correct")
+srv = Srv(("127.0.0.1", 0), make_handler(site)); threading.Thread(target=srv.serve_forever, daemon=True).start()
+env = {k: v for k, v in os.environ.items() if k not in ("STRICT_SKIPS", "A11_EXPECT_RED", "CACHE_EXPECT", "CACHE_ARM_L2")}
+env.update({"B": f"http://127.0.0.1:{srv.server_port}", "ADMIN_PASSWORD": "admin-pw", "SPIKE_TOKEN": TOKEN, "CACHE_CHECK_ONLY_A": "1", "A_ISOLATES": "3", "A_WRITES": "6", "A_READERS": "4"})
+pr = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "cache_check.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+t0 = time.time(); killed = False
+while time.time() - t0 < 120 and pr.poll() is None:
+    if len(site.users) > 1:
+        pr.terminate(); killed = True; break
+    time.sleep(0.002)
+pr.wait(timeout=60); srv.shutdown()
+expect("F6: SIGTERM while the A5 user exists: the user is deleted and the run exits non-zero", killed and len(site.users) == 1 and pr.returncode != 0, f"killed {killed} users {list(site.users)} rc {pr.returncode}")
 print("%d failed" % fails)
 sys.exit(1 if fails else 0)
