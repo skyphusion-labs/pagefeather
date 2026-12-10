@@ -64,12 +64,35 @@ down_init_stop() { # down_init_stop <where>
   echo "site $s: NOT fully removed: run deploy/wfp/site remove $s again when the registry and the state answer" >&2
   exit 1
 }
+# #2165 (TM-FI1211-39): is there a workspace for this site? THREE answers, as has_ws in deploy/wfp/site: 0 yes (it is selected now),
+# 1 no (the select failed AND the workspace list was read and does not hold it), 2 unreadable (the select failed and the list cannot
+# be read, or the list holds the workspace so the select failed for another reason). A failed select alone is never read as "no
+# workspace": the site's recorded hostname and Custom Domain are in that workspace, and a down that goes on without them removes the
+# wrong site map entry and leaves the real one routing the hostname.
+ws_state() { # ws_state <site>
+  local l
+  if tfr site workspace select "$1" >/dev/null 2>&1; then return 0; fi
+  l=$(list_sites) || return 2
+  if printf '%s\n' "$l" | grep -qx "$1"; then return 2; fi
+  return 1
+}
+# The stop for answer 2: before the next delete, what this run removed, what is still up (read by name), how to run it again.
+down_ws_stop() { # down_ws_stop <where>
+  echo "site $s: the workspace could not be selected or listed $1 (neither 'no workspace' nor 'workspace gone'; read the error above)" >&2
+  echo "site $s: removed by this remove so far: ${SITE_REMOVE_DONE_BEFORE:+$SITE_REMOVE_DONE_BEFORE; then }${DOWN_DONE:-nothing in this pass}" >&2
+  echo "site $s: still up (read by name from the API):" >&2
+  remove_leftovers "$s"
+  echo "site $s: NOT fully removed: run deploy/wfp/site remove $s again when the state answers" >&2
+  exit 1
+}
 # down: an existing site's workspace records its hostname, Custom Domain and
 # zone (lib.sh site_vars); those win, so a remove of a site on its own apex
 # detaches and deletes exactly what it has.
 if [ "$cmd" = down ]; then
   tfr_init site -input=false >/dev/null || down_init_stop "at the start of this down"
-  if tfr site workspace select "$s" >/dev/null 2>&1; then
+  wsr=0; ws_state "$s" || wsr=$?
+  [ "$wsr" != 2 ] || down_ws_stop "at the start of this down"
+  if [ "$wsr" = 0 ]; then
     site_vars "$s" "$SUB" "$KV_ID" || exit 1
     HOST=$REC_HOST; ORIGIN="https://$HOST"; CD=$REC_CD; VARS=("${REC_VARS[@]}"); if [ "$REC_KIND" = a ]; then SITE_KIND=a; elif site_b_known; then export SITE_B_KNOWN=1; fi
     [ "$CD" = true ] && WFP_CUSTOM_DOMAIN=1
@@ -178,7 +201,9 @@ elif [ "$cmd" = down ]; then
   if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ]; then
     log "site $s: phase B, detach the Custom Domain $HOST first (CR #138 remove order: the hostname before the entry)"
     tfr_init site -input=false >/dev/null || down_init_stop "before the Custom Domain was detached"
-    if tfr site workspace select "$s" >/dev/null 2>&1; then
+    wsr=0; ws_state "$s" || wsr=$?
+    [ "$wsr" != 2 ] || down_ws_stop "before the Custom Domain was detached"
+    if [ "$wsr" = 0 ]; then
       tfr site destroy -input=false -auto-approve "${VARS[@]}" -target=cloudflare_workers_custom_domain.site >/dev/null || true
     fi
     log "site $s: its cron-only copy $D (#533)"
@@ -219,7 +244,9 @@ elif [ "$cmd" = down ]; then
   log "site $s: media bucket emptied, then the workspace destroyed"
   # A down never creates: no workspace means no data plane to remove.
   tfr_init site -input=false >/dev/null || down_init_stop "after the parts listed above were removed, before the bucket and the workspace"
-  if tfr site workspace select "$s" >/dev/null 2>&1; then
+  wsr=0; ws_state "$s" || wsr=$?
+  [ "$wsr" != 2 ] || down_ws_stop "after the parts listed above were removed, before the bucket and the workspace"
+  if [ "$wsr" = 0 ]; then
     # Empty the bucket with a temporary credential that can reach only that
     # bucket (lib.sh down_empty_bucket, #273).
     down_empty_bucket "$s"
