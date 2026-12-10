@@ -78,6 +78,10 @@ PR #1224 fixed the delay (#1215, merged 2026-11-21): a queued email wakes the cr
 
 #1221 is closed. PR #1227 fixed it (merged 2026-11-21): the build now keeps the files that WooCommerce probes, so PHP sees them. A live check on `cf759p` after the merge found the notice on 0 of 3 WooCommerce admin pages, against 3 of 3 before (results.md row "#1227 live"). That is a live check, not a suite run: no conformance suite row tests the notice.
 
+### WooCommerce does not install on Workers Free (#2178)
+
+#2178 is open. On the built-in database option on Workers Free, WooCommerce did not activate: a deploy with `WOO_ACTIVE=1` failed after 442 s with the PHP fatal "Cannot load the body of ActionScheduler::init()" in 4 tries, and a second run named `WC_Plugin_Api_Updater::load()`. Activating from wp-admin gave a 500, `/shop/` gave a 500, add to cart gave a 500, and checkout redirected to the cart. A plain WordPress site on the same box served `/` with 200 (219 s and 256 s deploys). Source: the fi1211 stranger run, main d9360b24, rows on #1861 and #2178. Seen on a 2 vCPU, 2 GB box; whether Workers Paid shows the same fatal was not measured. Until #2178 is fixed, use a plain WordPress site on Free, or Workers Paid for WooCommerce.
+
 ### WooCommerce on the built-in database option: the site resets under heavy load, a tracked limit (#1022)
 
 #1022 is open and is a tracked limit, not active work. A real store should use approach A on Hyperdrive. On b-dosql, WooCommerce runs PHP in one Durable Object per site. Under load, that object's isolate runs out of memory and the platform resets it: "Durable Object's isolate exceeded its memory limit and was reset." A write in flight on that isolate can be lost (`x-write-loss`), and the client can see "Network connection lost."

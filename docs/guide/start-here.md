@@ -30,7 +30,7 @@ This page installs the built-in database option. It runs on both plans. The plan
 
 What is different on Workers Free ([plan limits](cost.md#plan-limits)):
 
-- **A WooCommerce store you edit does not fit.** Shop, cart and checkout work. Editing a store in wp-admin does not fit Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)). Use Workers Paid for a store you edit.
+- **WooCommerce does not install on Workers Free today ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)).** A deploy with `WOO_ACTIVE=1` failed, activating WooCommerce from wp-admin gave a 500, and `/shop/` gave a 500 (fi1211 stranger run, main d9360b24, rows on [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861)). A plain WordPress site does install and serve on Free. Before that, WooCommerce editing was already measured as not fitting Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)). Use Workers Paid for WooCommerce; whether the built-in database option installs WooCommerce on Paid was not measured in that run.
 - **Daily caps.** 100,000 Worker requests a day, and 5 million rows read and 100,000 rows written a day in the site's database ([deploy reference](../../deploy/README.md)). A page served from the cache costs none of the database rows.
 - **The Worker has 10 ms of CPU time for each request.** The site's Worker used 1 to 4 ms when measured; PHP runs in a Durable Object ([deploy reference](../../deploy/README.md)).
 - **Other paths need Workers Paid.** The MySQL option stops at Free's CPU limit, and many sites on Workers for Platforms need a paid plan ([cost](cost.md)).
@@ -96,7 +96,9 @@ export ACCOUNT_ID=...
 VARIANT=b-dosql MEDIA=1 BENCH=0 NAME=my-site ./deploy/deploy.sh
 ```
 
-It builds WordPress, makes the site in your account, and installs WordPress. At the end it prints your site's address. On our test machine (Linux, 4 CPUs) this took 90 seconds. A slower computer takes longer.
+It builds WordPress, makes the site in your account, and installs WordPress. At the end it prints your site's address. On our test machine (Linux, 4 CPUs) this took 90 seconds. On a 2 vCPU, 2 GB box a plain WordPress site took 219 s and 256 s in two runs (fi1211 stranger run, [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861)). A slower computer takes longer.
+
+**WooCommerce at deploy time (`WOO_ACTIVE=1`).** Add `WOO_ACTIVE=1` to the command above to activate WooCommerce when the site is made. The MySQL option's command uses it ([Start here: MySQL](start-here-mysql.md)). On Workers Free with this page's built-in database it fails ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)); leave it out on Free.
 
 ### Step 5: get your admin password
 
