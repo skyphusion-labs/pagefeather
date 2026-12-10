@@ -78,6 +78,10 @@ PR #1224 fixed the delay (#1215, merged 2026-11-21): a queued email wakes the cr
 
 #1221 is closed. PR #1227 fixed it (merged 2026-11-21): the build now keeps the files that WooCommerce probes, so PHP sees them. A live check on `cf759p` after the merge found the notice on 0 of 3 WooCommerce admin pages, against 3 of 3 before (results.md row "#1227 live"). That is a live check, not a suite run: no conformance suite row tests the notice.
 
+### WooCommerce does not install on Workers Free (#2178)
+
+#2178 is open. On the built-in database option on Workers Free, WooCommerce did not activate: a deploy with `WOO_ACTIVE=1` failed after 442 s with the PHP fatal "Cannot load the body of ActionScheduler::init()" in 4 tries, and a second run named `WC_Plugin_Api_Updater::load()`. Activating from wp-admin gave a 500, `/shop/` gave a 500, add to cart gave a 500, and checkout redirected to the cart. A plain WordPress site on the same box served `/` with 200 (219 s and 256 s deploys). Source: the fi1211 stranger run, main d9360b24, rows on #1861 and #2178. Seen on a 2 vCPU, 2 GB box; whether Workers Paid shows the same fatal was not measured. Until #2178 is fixed, use a plain WordPress site on Free, or Workers Paid for WooCommerce.
+
 ### WooCommerce on the built-in database option: the site resets under heavy load, a tracked limit (#1022)
 
 #1022 is open and is a tracked limit, not active work. A real store should use approach A on Hyperdrive. On b-dosql, WooCommerce runs PHP in one Durable Object per site. Under load, that object's isolate runs out of memory and the platform resets it: "Durable Object's isolate exceeded its memory limit and was reset." A write in flight on that isolate can be lost (`x-write-loss`), and the client can see "Network connection lost."
@@ -166,6 +170,17 @@ One window is 16 batch product creates on one throwaway site. Run #1572. Build i
 - **16 readers, 10 rounds, no writers:** 0 failed, 0 different. **16 readers with 4 editors saving drafts at the same time, 10 rounds:** 0 failed, 0 different. That is 160 reads with writers.
 - **What this does not show:** the wc suite's load on an isolate near the memory line. The one 503 that earlier tails traced to its error was `Network connection lost.` (the platform dropping the object's storage link; a read, so nothing was lost). The same error cut `/_dbexport` off in 3 of 36 attempts in the #1022 readback runs. The limit is that a read can answer 503 when the platform drops the object; it is honest and retryable.
 
+
+## The sample store is a maintainer fixture (#2173)
+
+The docs measure on a fixed WooCommerce sample store: 2,609 products and 900 orders. Its dump is `tests/fixtures/sample-store.env` and the file it pins. The dump is in a private bucket (`SAMPLE_STORE_BUCKET`, marked private in that file). The comment in `tests/fixtures/sample-store.env` says it holds one real credential-shaped row (the admin email and a password hash), and gives that as the reason the bucket is private. That claim is the maintainers' own; it was not re-measured here.
+
+What this means for you:
+
+- A clone of this repository cannot fetch the dump. `tests/fixtures/load-sample-store.sh` needs that dump as a file (`SAMPLE_STORE`). Only a maintainer with the bucket key can get it.
+- Every figure in the docs and in [results](../results.md) that names the sample store was measured on that store. You cannot reproduce those figures with the same data.
+- What you can do: make your own catalog, for example with the WooCommerce REST batch endpoint (`POST /wp-json/wc/v3/products/batch`), which is how the sample catalog was made. A store of a different size gives different memory and speed figures.
+- Open: a public way to fetch the fixture needs a data review first. No issue is open for that decision yet; [#2173](https://github.com/skyphusion-labs/pagefeather/issues/2173) tracks this text.
 
 ## `site add` prints the admin password once, on stdout (#1802)
 

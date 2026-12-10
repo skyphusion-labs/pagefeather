@@ -136,6 +136,8 @@ storefront page. We test it on a fixed WooCommerce sample store (2,609 products 
 `tests/fixtures/sample-store.env`), never on an empty site, so the numbers are close to a real
 store.
 
+**Limit: you cannot fetch this store.** The dump is a maintainer fixture. It is in a private bucket, so a clone of this repository cannot load it ([#2173](https://github.com/skyphusion-labs/pagefeather/issues/2173); see [the sample store](limits.md#the-sample-store-is-a-maintainer-fixture-2173)). Your numbers on a store you make yourself will differ from the ones measured here.
+
 Where it stands, plainly:
 
 - In our 7-screen admin round on that store, the remote packs (now the default, #595) took the
