@@ -34,6 +34,10 @@ async function bodyOf(body) {
       if ('failedAt' in m) m.failedAt = '<failed-at>';
       v = { ...v, provisioning: m };
     }
+    // The Vectorize create body (#1915) holds the add run's random mark, pagefeather-add:<uuid>: a golden holds the shape, not the uuid.
+    if (v && typeof v === 'object' && typeof v.description === 'string') {
+      v = { ...v, description: v.description.replace(/^(pagefeather-add:)[0-9a-fA-F-]{36}$/, '$1<run-uuid>') };
+    }
     return v;
   }
   return String(body);
