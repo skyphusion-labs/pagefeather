@@ -24,7 +24,9 @@ tfr_init shared -input=false >/dev/null || { echo "isolation.sh: terraform init 
 KV_ID=$(tfr shared output -raw kv_namespace_id)
 SUB=$(subdomain)
 export KV_ID SUB NAMESPACE CLOUDFLARE_ACCOUNT_ID
-have=$(list_sites | tr '\n' ' ')
+# #2164: an unreadable list is a stop of its own, not "the sites are not there".
+LISTED=$(list_sites) || { echo "isolation.sh: the workspace list could not be read (terraform init or workspace list failed); nothing was changed" >&2; exit 1; }
+have=$(printf '%s\n' "$LISTED" | tr '\n' ' ')
 [ "$have" = "one two " ] || { echo "isolation.sh needs exactly the sites one and two (up.sh); there are: ${have:-none}" >&2; exit 2; }
 R="$WFP/results/isolation-$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -p "$R"
 snap() { python3 -I "$WFP/snapshot.py" take "$R/$1.json" "${@:2}" > /dev/null; }

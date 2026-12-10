@@ -24,7 +24,9 @@ tfr_init shared -input=false >/dev/null || { echo "cross.sh: terraform init of t
 KV_ID=$(tfr shared output -raw kv_namespace_id)
 SUB=$(subdomain)
 export KV_ID SUB NAMESPACE CLOUDFLARE_ACCOUNT_ID
-have=$(list_sites | tr '\n' ' ')
+# #2164: an unreadable list is a stop of its own, not "the sites are not there".
+LISTED=$(list_sites) || { echo "cross.sh: the workspace list could not be read (terraform init or workspace list failed); nothing was changed" >&2; exit 1; }
+have=$(printf '%s\n' "$LISTED" | tr '\n' ' ')
 [ "$have" = "one two " ] || { echo "cross.sh needs the sites one and two (up.sh); there are: ${have:-none}" >&2; exit 2; }
 # Refuse to run, or emit any verdict, unless the setup is fully green: both
 # sites answer their OWN title through the dispatcher. A half-built setup

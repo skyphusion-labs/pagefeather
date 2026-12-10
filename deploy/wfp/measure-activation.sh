@@ -23,7 +23,9 @@ need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 tfr_init shared -input=false >/dev/null || { echo "measure-activation.sh: terraform init of the shared root failed (read the error above); nothing was changed" >&2; exit 1; }
 SUB=$(subdomain); export SUB
-list_sites | grep -qx one || { echo "run up.sh first (site one must exist)" >&2; exit 2; }
+# #2164: an unreadable list is a stop of its own, not "site one is missing".
+LISTED=$(list_sites) || { echo "measure-activation.sh: the workspace list could not be read (terraform init or workspace list failed); nothing was changed" >&2; exit 1; }
+printf '%s\n' "$LISTED" | grep -qx one || { echo "run up.sh first (site one must exist)" >&2; exit 2; }
 HOST="wp-one.$SUB.workers.dev"; ORIGIN="https://$HOST"
 TOK=$(cd "$WFP/terraform/site" && terraform workspace select one >/dev/null && terraform output -raw spike_token)
 build_now() {
