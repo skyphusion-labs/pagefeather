@@ -1255,6 +1255,7 @@ jobs:
           terraform -chdir=deploy/terraform init -backend=false -input=false -lockfile=readonly >/dev/null
           git diff --exit-code deploy/terraform/.terraform.lock.hcl
           deploy/tests/destroy-test.sh
+          deploy/tests/destroy-partial-test.sh
       - name: c1 load analysis tests
         # tests/load/c1_arm.py (issue #99): held requests, CPU per order, the split, on a synthetic job.
         run: python3 tests/load/c1_arm_test.py
