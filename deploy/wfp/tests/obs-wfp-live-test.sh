@@ -138,7 +138,7 @@ order() { # order <label> <file> <awk program printing 1 when the early line is 
   ok "$1" "$got"
 }
 order "site refuses full before shared terraform init" "$SITE" \
-  '/obs_refuse_full/ && !e {e=NR} /tfr shared init/ && !t {t=NR} END {print (e && t && e < t) ? 1 : 0}'
+  '/obs_refuse_full/ && !e {e=NR} /tfr_init shared/ && !t {t=NR} END {print (e && t && e < t) ? 1 : 0}'
 order "site update_one refuses full before its build_dosql" "$SITE" \
   '/update_one_inner\(\)/ {u=NR} /obs_refuse_full/ && u && !r {r=NR} /build_dosql/ && u && !b {b=NR} END {print (u && r && b && u < r && r < b) ? 1 : 0}'
 order "site.sh up refuses full before the user Worker upload" "$SITESH" \

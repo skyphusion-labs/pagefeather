@@ -54,11 +54,40 @@ if [ "$cmd" = update ] && [ "$s" != "--all" ]; then obs_refuse_full "$s" || exit
 if [ "$cmd" = add ] || { [ "$cmd" = update ] && [ "$s" != "--all" ]; }; then fault_inject_var "$s" >/dev/null || exit 2; fi
 # #764: conformance content (deploy/conformance.sh) is refused here too, before shared init, the build or any upload.
 if [ "$cmd" = add ] || { [ "$cmd" = update ] && [ "$s" != "--all" ]; }; then conformance_var "$s" || exit 2; fi
-tfr shared init -input=false >/dev/null
+# #2085 (R5, R6, R9): terraform init goes through tfr_init (deploy/lib/tf-init.sh) and its status is read in the line, never after it.
+# A remove that cannot init says that nothing was removed, lists the parts of the site that exist now (read by name from the API, yes,
+# no or unknown), and says to run it again. The listing never prints Terraform output or an API body.
+remove_stop() { # remove_stop <what failed>: a remove that stops before it removed anything
+  SUB=${SUB:-}
+  echo "site remove $s: $1; nothing was removed by this run. Parts of the site now (read by name from the API):" >&2
+  remove_leftovers "$s"
+  echo "site remove $s: run deploy/wfp/site remove $s again when the registry and the state answer" >&2
+  exit 1
+}
+tfr_init shared -input=false >/dev/null || {
+  if [ "$cmd" = remove ]; then remove_stop "terraform init of the shared root failed (read the error above)"; fi
+  echo "site $cmd: terraform init of the shared root failed (read the error above); nothing was changed" >&2; exit 1
+}
 KV_ID=$(tfr shared output -raw kv_namespace_id 2>/dev/null) || { echo "no shared pieces (run up.sh first)" >&2; exit 2; }
 [ -n "$KV_ID" ] || { echo "no shared pieces (run up.sh first)" >&2; exit 2; }
 SUB=$(subdomain)
-has_ws() { list_sites | grep -qx "$1"; }
+# has_ws <site>: 0 the workspace is there, 1 it is not, 2 the list could not be read (init or workspace list failed). The third answer is
+# never "no workspace" and never "the workspace is gone" (#2085, R6).
+has_ws() { local l; l=$(list_sites) || return 2; printf '%s\n' "$l" | grep -qx "$1"; }
+# need_ws <site> <text for no workspace>: 0 when the workspace is there; else says why on stderr and returns 2 (none) or 1 (could not read).
+need_ws() {
+  local rc=0; has_ws "$1" || rc=$?
+  case $rc in
+    0) return 0 ;;
+    1) echo "$2" >&2; return 2 ;;
+    *) echo "site $1: the workspace list could not be read (terraform init or workspace list failed); nothing was changed" >&2; return 1 ;;
+  esac
+}
+# ws_enter <site>: init the site root, then select the site's workspace. Either failing is a stop (status 1), said in one line.
+ws_enter() {
+  tfr_init site -input=false >/dev/null || { echo "site $1: terraform init of the site root failed (read the error above); stopping before any change" >&2; return 1; }
+  tfr site workspace select "$1" >/dev/null || { echo "site $1: its workspace could not be selected; stopping before any change" >&2; return 1; }
+}
 # render-conf.sh reads Terraform outputs by this name (site.sh defines the same one).
 # A kind a update uses it for the recorded Hyperdrive id and the object cache id.
 out() { tfr site output -raw "$1"; }
@@ -108,8 +137,8 @@ update_one_inner() {
   # update --all reaches this; a single update is also refused before shared init, above.
   obs_refuse_full "$s" || return 2
   fault_inject_var "$s" >/dev/null || return 2  # #736: before the snapshot, the build and the upload
-  has_ws "$s" || { echo "no site $s (run site add first)" >&2; return 2; }
-  tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  need_ws "$s" "no site $s (run site add first)" || return $?
+  ws_enter "$s" || return 1
   # The hostname, Custom Domain and zone the workspace records win over the
   # computed ones (lib.sh site_vars): recomputing them would re-key the entry
   # or replace the Custom Domain, and take the site off its domain.
@@ -402,8 +431,8 @@ update_one_inner() {
 restore_one() {
   local s=$1 key=${2:-}
   valid_site "$s" || { echo "bad site name: $s" >&2; return 2; }
-  has_ws "$s" || { echo "no site $s" >&2; return 2; }
-  tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  need_ws "$s" "no site $s" || return $?
+  ws_enter "$s" || return 1
   site_vars "$s" "$SUB" "$KV_ID" || return 1
   kind_a_refuse "$s" || return 2  # #1319
   local ORIGIN="https://$REC_HOST" TOK bucket EP hold
@@ -435,8 +464,8 @@ restore_one() {
 schedule_one() {
   local s=$1
   valid_site "$s" || { echo "bad site name: $s" >&2; return 2; }
-  has_ws "$s" || { echo "no site $s" >&2; return 2; }
-  tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  need_ws "$s" "no site $s" || return $?
+  ws_enter "$s" || return 1
   site_vars "$s" "$SUB" "$KV_ID" || return 1
   kind_a_refuse "$s" || return 2  # #1319
   local D U names want got W
@@ -480,8 +509,8 @@ import_one() {
   local s=$1
   valid_site "$s" || { echo "bad site name '$s': lower case, digits, hyphens; 1 to 30; not a shared Worker name (probe, dispatch, cacheprobe, cacheprobe-direct, wfp-*), not auto" >&2; return 2; }
   [ -n "${SQLITE:-}${DUMP:-}" ] || { echo "site import needs SQLITE=<file> or DUMP=<mysqldump file>" >&2; return 2; }
-  has_ws "$s" || { echo "no site $s (run site add first)" >&2; return 2; }
-  tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  need_ws "$s" "no site $s (run site add first)" || return $?
+  ws_enter "$s" || return 1
   # The hostname, Custom Domain and zone the workspace records (lib.sh site_vars):
   # the import's origin is the site's real one.
   site_vars "$s" "$SUB" "$KV_ID" || return 1
@@ -610,9 +639,11 @@ if [ "$cmd" = add ]; then
   [ "$SITE_KIND" = a ] || provider_apply b-dosql || exit 2  # HYPERDRIVE_PROVIDER and HYPERDRIVE_SQL_MODE are kind a only
   fp=$(search_downgrade "$s" "$(site_footprint "$s")")
   footprint_unreadable_refuse "$s" "$fp" || exit 2
-  if has_ws "$s" || ! footprint_absent "$fp"; then
+  hw=0; has_ws "$s" || hw=$?
+  [ "$hw" != 2 ] || { echo "site $s: the workspace list could not be read (terraform init or workspace list failed); nothing was changed" >&2; exit 1; }
+  if [ "$hw" = 0 ] || ! footprint_absent "$fp"; then
     echo "site $s already exists, in part or in full; nothing was changed:" >&2
-    has_ws "$s" && echo "  workspace $s" >&2
+    [ "$hw" != 0 ] || echo "  workspace $s" >&2
     printf '%s\n' "$fp" | sed 's/^/  /' >&2
     exit 2
   fi
@@ -677,7 +708,7 @@ if [ "$cmd" = add ]; then
   fi
   # psi1205 (#1723): judge the new site as a visitor and as the operator before calling it done. The site stays (a remove is the
   # operator's call); the add fails so a script never reads a BYPASS store as installed.
-  tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  ws_enter "$s" || exit 1
   post_check "https://$(site_host "$s" "$SUB")" "$SITE_KIND" "$(tfr site output -raw spike_token)" || { echo "site add $s: ADDED, but the post-install check FAILED (read it above). The site is up at https://$(site_host "$s" "$SUB"); fix the cause, then run: SPIKE_TOKEN=... deploy/doctor --check https://$(site_host "$s" "$SUB")" >&2; exit 1; }
   echo "site add $s: done, https://$(site_host "$s" "$SUB")"
 else
@@ -686,22 +717,26 @@ else
   export FOOTPRINT_KIND_A=1
   # An existing site's recorded hostname and domain decide what its parts are
   # (lib.sh site_vars), so the footprint checks the right entry and domain.
-  if has_ws "$s"; then
-    tfr site init -input=false >/dev/null; tfr site workspace select "$s" >/dev/null
+  # #2085 (R6): ONE read of the workspace list, three answers: 0 there, 1 not there, 2 could not be read. The third stops the remove; it is
+  # never read as "no workspace" (which would take the by-name path below).
+  hw=0; has_ws "$s" || hw=$?
+  [ "$hw" != 2 ] || remove_stop "the workspace list could not be read (terraform init or workspace list failed); that is neither 'no workspace' nor 'workspace gone'"
+  if [ "$hw" = 0 ]; then
+    ws_enter "$s" || remove_stop "terraform init or the workspace select failed"
     site_vars "$s" "$SUB" "$KV_ID" || exit 1
     ! site_b_known || export SITE_B_KNOWN=1
     tfr site workspace select default >/dev/null
   fi
   fp=$(search_downgrade "$s" "$(site_footprint "$s")")
   # #1749: no workspace (a failed first add): never a delete, but say whether a PlanetScale database may still bill.
-  has_ws "$s" || ps_nows_warning "$s"
-  if ! has_ws "$s" && footprint_absent "$fp"; then
+  [ "$hw" = 0 ] || ps_nows_warning "$s"
+  if [ "$hw" != 0 ] && footprint_absent "$fp"; then
     echo "no site $s: nothing to remove" >&2
     exit 2
   fi
   # A site the provisioning core made (cli.mjs, the provisioning Worker) has no workspace here
   # and parts this package does not make; refuse it whole, before any change (#294).
-  if ! has_ws "$s"; then
+  if [ "$hw" != 0 ]; then
     by=$(entry_by_core "$s")
     if [ "$by" = core ] || [ "$by" = unknown ]; then
       why="the provisioning core wrote its site map entry"; [ "$by" = unknown ] && why="who wrote its site map entry is unknown"
@@ -722,10 +757,14 @@ else
   trap 'rm -f "$SEARCH_UNCHECKED_FILE"' EXIT
   # #1749: a kind a site's PlanetScale database is dealt with HERE, the remove door, after the user Worker is gone and before the
   # Hyperdrive config and the workspace (the record) are removed, so a remove that stops asks again on the next run.
-  if has_ws "$s" && [ "${REC_KIND:-}" = a ]; then
+  if [ "$hw" = 0 ] && [ "${REC_KIND:-}" = a ]; then
     DOWN_STOP_BEFORE_HD=1 "$WFP/site.sh" down "$s"
     if [ "${WFP_NO_DB_DELETE:-0}" = 1 ]; then dbmode=keep; else dbmode=delete; fi
     ps_remove_database "$s" "$dbmode" || { echo "site $s: stopped before the Hyperdrive config and the workspace were removed; run deploy/wfp/site remove $s again" >&2; exit 1; }
+    # #2085 (R8): what this run removed so far, for the stop messages of the second pass of site.sh down.
+    done_db=""; [ "$dbmode" != delete ] || done_db=", the PlanetScale database"
+    SITE_REMOVE_DONE_BEFORE="the dispatcher copy or Custom Domain, the user Worker, the search index$done_db (first pass)"
+    export SITE_REMOVE_DONE_BEFORE
   fi
   "$WFP/site.sh" down "$s"
   fp=$(site_footprint "$s")
@@ -734,7 +773,12 @@ else
     unchecked=1; fp=$(printf '%s\n' "$fp" | grep -vx 'search unknown 403' || true)
   fi
   footprint_absent "$fp" || { echo "site $s: not every part is gone after the remove:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
-  has_ws "$s" && { echo "site $s: its workspace is still there" >&2; exit 1; }
+  hw=0; has_ws "$s" || hw=$?
+  case $hw in
+    0) echo "site $s: its workspace is still there" >&2; exit 1 ;;
+    2) echo "site remove $s: the parts above were removed, but the workspace list could not be read to confirm the workspace is gone (terraform init or workspace list failed); that is not 'gone'. Parts of the site now (read by name from the API):" >&2
+       remove_leftovers "$s"; echo "site remove $s: run deploy/wfp/site remove $s again when the registry and the state answer" >&2; exit 1 ;;
+  esac
   if [ "$unchecked" = 1 ]; then
     if [ "$(cat "$SEARCH_UNCHECKED_FILE")" = off ]; then basis="the recorded settings show search off"; else basis="no settings are recorded; search is treated as off"; fi
     echo "site remove $s: done, every part that could be read is gone; the search index was NOT checked (could not check search: HTTP 403, the token has no Vectorize Read; $basis)"

@@ -27,7 +27,7 @@ check "  and says nothing was changed" "$(printf '%s' "$msg" | grep -c 'Nothing 
 python_floor_check 2>/dev/null; check "the real python3 ($(python3 -V 2>&1)): accepted (0)" "$?" 0
 # The site file calls it for update, before shared init (so before the build and any upload).
 call=$(grep -n '^if \[ "$cmd" = update \]; then python_floor_check || exit 2; fi$' "$SITE" | cut -d: -f1)
-init=$(grep -n '^tfr shared init' "$SITE" | head -1 | cut -d: -f1)
+init=$(grep -n '^tfr_init shared' "$SITE" | head -1 | cut -d: -f1)
 check "the site file calls python_floor_check for update" "$([ -n "$call" ] && echo yes || echo no)" yes
 check "  before shared init" "$([ -n "$call" ] && [ -n "$init" ] && [ "$call" -lt "$init" ] && echo yes || echo no)" yes
 echo "$fails failing check(s)"

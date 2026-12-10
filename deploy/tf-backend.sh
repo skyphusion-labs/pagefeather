@@ -7,6 +7,10 @@
 # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY), so any clone can read it.
 # Uses NAME.
 
+# tf_init: the one place that runs terraform init (#2085): the retry of a registry or network failure, and the plugin cache.
+# shellcheck source=lib/tf-init.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/tf-init.sh"
+
 # backend <root dir>: with DEPLOY_STATE=r2, write the backend override for
 # that root (deploy/terraform or deploy/mysql).
 backend() {
@@ -49,7 +53,7 @@ TF
 site_state() {
   local dir=$1
   backend "$dir" || return 1
-  (cd "$dir" && terraform init -input=false -reconfigure >/dev/null) || { echo "terraform init failed in $dir" >&2; return 1; }
+  tf_init "$dir" -input=false -reconfigure >/dev/null || { echo "terraform init failed in $dir" >&2; return 1; }
   if ! (cd "$dir" && terraform workspace select "$NAME" >/dev/null 2>&1); then
     if [ "${DEPLOY_STATE:-local}" = r2 ]; then
       echo "no Terraform state for $NAME in the R2 state bucket ($STATE_BUCKET): check NAME" >&2

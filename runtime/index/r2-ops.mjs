@@ -1,0 +1,300 @@
+import { refuseOp, isDeployOwned, filterListing } from '../r2-owned-prefix.mjs';
+import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from '../r2-reserve.mjs';
+import { sweepUploadOrphans, markNewKey } from '../upload-intent.mjs';
+import { verifyDownload, parseDownloadQuery } from '../pdf-invoice.mjs';
+import { tablePrefix, b64encode, b64decode, sqlChanges } from './pure.mjs';
+
+// D1 keeps a row up to 2 MB. A larger body cannot be stored, and a 4 MB body
+// ran the isolate out of memory (measured 2026-11-04). Override with MAX_BODY_BYTES.
+export const MAX_BODY_BYTES = 2 * 1024 * 1024;
+// A media upload can be larger: the Worker stores it in R2 first, and PHP gets
+// a small marker (php/r2-uploads.php). 20 MB is the Images binding input limit.
+export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+export const STAGE_MIN_BYTES = 1024 * 1024;
+
+// The type of a file from its first bytes, and whether it looks like markup or code.
+function sniff(b) {
+	const at = (o, str) => [...str].every((c, i) => b[o + i] === c.charCodeAt(0));
+	let type = 'application/octet-stream';
+	if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) type = 'image/jpeg';
+	else if (at(0, '\x89PNG')) type = 'image/png';
+	else if (at(0, 'GIF8')) type = 'image/gif';
+	else if (at(0, 'RIFF') && at(8, 'WEBP')) type = 'image/webp';
+	else if (at(4, 'ftyp')) {
+		const brand = String.fromCharCode(...b.slice(8, 12));
+		type = /avif|avis/.test(brand) ? 'image/avif' : /heic|heix|mif1|msf1/.test(brand) ? 'image/heic' : 'video/mp4';
+	} else if (at(0, '%PDF')) type = 'application/pdf';
+	const head = new TextDecoder().decode(b.slice(0, 1024)).toLowerCase();
+	return { type, dangerous: /<\?php|<script|<html|<!doctype html|<svg/.test(head) };
+}
+
+async function stageFile(env, bytes, contentType) {
+	const key = 'staging/' + crypto.randomUUID();
+	await env.MEDIA.put(key, bytes, { httpMetadata: { contentType: contentType || 'application/octet-stream' } });
+	const s = sniff(bytes);
+	return new TextEncoder().encode('R2STAGED\n' + JSON.stringify({ key, size: bytes.length, sniffed: s.type, dangerous: s.dangerous }));
+}
+
+// Store the file part(s) of a large media upload in R2. Returns the body and
+// content type PHP gets instead.
+export async function stageUpload(req, env) {
+	const ct = req.headers.get('content-type') || '';
+	if (/^multipart\/form-data/i.test(ct)) {
+		const form = await req.formData();
+		const out = new FormData();
+		for (const [k, v] of form) {
+			if (typeof v !== 'string' && v.size > 0) {
+				const marker = await stageFile(env, new Uint8Array(await v.arrayBuffer()), v.type);
+				out.append(k, new File([marker], v.name, { type: v.type }));
+			} else {
+				out.append(k, v);
+			}
+		}
+		const res = new Response(out);
+		return { body: new Uint8Array(await res.arrayBuffer()), contentType: res.headers.get('content-type') };
+	}
+	const marker = await stageFile(env, new Uint8Array(await req.arrayBuffer()), ct);
+	return { body: marker, contentType: ct };
+}
+
+// Source from R2, transforms by the Images binding, result to R2 (if dest).
+async function imageJob(B, job, state) {
+	const o = await B.get(job.src);
+	if (!o) throw new Error('source not found: ' + job.src);
+	let h = state.env.IMAGES.input(o.body);
+	for (const t of job.ops || []) h = h.transform(t);
+	const out = await h.output({ format: job.format, ...(job.quality ? { quality: job.quality } : {}) });
+	const bytes = new Uint8Array(await out.response().arrayBuffer());
+	if (job.dest) {
+		await uploadIntentMark(B, job.dest, state); // #1039: a sub-size written by the Images binding is a created key too
+		await B.put(job.dest, bytes, { httpMetadata: { contentType: job.format } });
+	}
+	return bytes;
+}
+
+// One R2 operation for the R2 Uploads mu-plugin (php/r2-uploads.php).
+// Bodies cross the PHP to JS bridge as base64.
+export async function r2op(op, state) {
+	const { stats } = state;
+	const t0 = Date.now();
+	try {
+		return await r2opInner(op, state);
+	} finally {
+		// Wall time advances during I/O, so these numbers are real.
+		const ms = Date.now() - t0;
+		stats.r2[op.op] = stats.r2[op.op] || { n: 0, ms: 0 };
+		stats.r2[op.op].n++;
+		stats.r2[op.op].ms += ms;
+	}
+}
+
+async function r2opInner(op, state) {
+	const { dbState } = state;
+	try {
+		// #1729: _build/ is written by the deploy tool only; a write, copy target, move source or delete there is refused.
+		// #1651: _snapshots/ is the site backups; every op on it, read or write, is refused, and a list never names it.
+		const refused = refuseOp(op);
+		if (refused) return refused;
+		const B = state.env.MEDIA;
+		if (op.op === 'get') {
+			const o = await B.get(op.key, op.length ? { range: { offset: op.offset || 0, length: op.length } } : undefined);
+			if (!o) return { ok: true, found: false };
+			const bytes = new Uint8Array(await o.arrayBuffer());
+			return { ok: true, found: true, body: b64encode(bytes), size: o.size, mtime: Math.floor(o.uploaded.getTime() / 1000) };
+		}
+		if (op.op === 'head') {
+			const o = await B.head(op.key);
+			return o ? { ok: true, found: true, size: o.size, mtime: Math.floor(o.uploaded.getTime() / 1000) } : { ok: true, found: false };
+		}
+		if (op.op === 'put') {
+			// #352: a put may become an orphan if the request rolls back (its attachment rows go). Logged for the sweep.
+			if (dbState.undoLog && dbState.undoLog.frameOpen()) console.log(JSON.stringify({ m: 'frame-r2-put', key: String(op.key).slice(0, 200) }));
+			// #1039: a key this request CREATES is recorded before the put, so a proven rollback deletes it. An overwrite is
+			// never recorded: the old bytes are gone either way, and a kept row may point at the key.
+			await uploadIntentMark(B, op.key, state); // #1039, approach A: an upload's created file is marked first
+			await r2RecordIfNew(B, op.key, state);
+			await B.put(op.key, b64decode(op.body), { httpMetadata: { contentType: op.type || 'application/octet-stream' } });
+			return { ok: true };
+		}
+		if (op.op === 'copy') {
+			// Copy inside R2 (rename, staged uploads). The bytes never go to PHP.
+			if (dbState.undoLog && dbState.undoLog.frameOpen() && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
+			const o = await B.get(op.from);
+			if (!o) return { ok: true, found: false };
+			await uploadIntentMark(B, op.to, state); // #1039: as a put
+			await r2RecordIfNew(B, op.to, state); // #1039: as a put
+			await B.put(op.to, o.body, { httpMetadata: { contentType: op.type || o.httpMetadata?.contentType || 'application/octet-stream' } });
+			if (op.move) {
+				await releaseReservedKey(op.from, state);
+				await B.delete(op.from);
+			}
+			return { ok: true, found: true };
+		}
+		if (op.op === 'delete') {
+			if (dbState.undoLog && dbState.undoLog.frameOpen() && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-delete'); // #352: the bytes are gone
+			await releaseReservedKey(op.key, state);
+			await B.delete(op.key);
+			return { ok: true };
+		}
+		if (op.op === 'info') {
+			const o = await B.get(op.key);
+			if (!o) return { ok: true, found: false };
+			const i = await state.env.IMAGES.info(o.body); // .info() is not billed
+			return { ok: true, found: true, format: i.format, width: i.width, height: i.height, size: i.fileSize };
+		}
+		if (op.op === 'image') {
+			const bytes = await imageJob(B, op, state);
+			return { ok: true, size: bytes.length, ...(op.body ? { body: b64encode(bytes) } : {}) };
+		}
+		if (op.op === 'images') {
+			// Several Images jobs in parallel (sub-sizes of one upload).
+			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j, state)));
+			const failed = results.filter((x) => x.status === 'rejected').map((x) => String(x.reason));
+			return { ok: true, failed };
+		}
+		if (op.op === 'reserve' && dbState.sqlDb) {
+			// #946: one insert owns the name. releaseReservedKey drops that row when the file goes.
+			// #952: a row whose object is already gone is taken again. One PHP request runs at a time.
+			return { ok: true, reserved: tryReserveName(dbState.sqlDb, op.key, !!(await B.head(op.key)), Date.now(), sqlChanges) };
+		}
+		if (op.op === 'reserve') {
+			// Approach A has no D1: r2-uploads.php falls back to core's unique names.
+			if (!state.env.DB) return { ok: false, error: 'unknown r2 op reserve' };
+			// One atomic insert decides who gets a file name.
+			if (!state.reserveTableReady) {
+				await state.env.DB.prepare(RESERVE_DDL).run();
+				state.reserveTableReady = true;
+			}
+			if (await B.head(op.key)) return { ok: true, reserved: false };
+			// Do not drop a leftover row here. Two isolates can reserve one name at once.
+			const r = await state.env.DB.prepare(RESERVE_INSERT).bind(op.key, Date.now()).run();
+			return { ok: true, reserved: r.meta.changes === 1 };
+		}
+		if (op.op === 'list') {
+			const l = await B.list({ prefix: op.prefix, delimiter: '/', limit: op.limit || 1000 });
+			const out = { ok: true, keys: l.objects.map((o) => o.key), prefixes: l.delimitedPrefixes };
+			// #1424: PHP treats only boolean false as a full page. A missing value marks nobody absent.
+			if (typeof l.truncated === 'boolean') out.truncated = l.truncated;
+			return filterListing(out);
+		}
+		return { ok: false, error: 'unknown r2 op' };
+	} catch (e) {
+		return { ok: false, error: String((e && e.message) || e) };
+	}
+}
+
+// #1039: record an R2 key the armed request is about to CREATE (undo-log.mjs r2Created). head() only when recording is on.
+async function r2RecordIfNew(B, key, state) {
+	const { dbState } = state;
+	if (!dbState.undoLog || !dbState.sqlDb || !dbState.undoLog.r2Tracking()) return;
+	try {
+		if (!(await B.head(key))) dbState.undoLog.r2Created(dbState.sqlDb, key);
+	} catch (e) {
+		console.log(JSON.stringify({ m: 'frame-r2-record-failed', error: String((e && e.message) || e).slice(0, 160) }));
+	}
+}
+// #1039: delete the R2 keys a rolled-back request created, and their name reservations (#946). True when every key went
+// (then the record is forgotten); false keeps the record, and the caller must not claim that nothing was saved.
+export async function deleteFrameR2(req, keys, state) {
+	const { dbState } = state;
+	if (!keys || !keys.length) return true;
+	let failed = 0;
+	let skipped = 0;
+	for (const k of keys) {
+		// The list comes from _wp_frame_r2, a table in the SQLite site statements run on: never delete a deploy-owned key.
+		if (isDeployOwned(k)) {
+			skipped++;
+			continue;
+		}
+		try {
+			await releaseReservedKey(k, state);
+			await state.env.MEDIA.delete(k);
+		} catch {
+			failed++;
+		}
+	}
+	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: keys.length - failed - skipped, failed, skipped }));
+	if (!failed && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
+	return failed === 0;
+}
+// #1039, approach A (upload-intent.mjs): the R2 keys the PHP request now running created, or null when this
+// is not approach A. One PHP run at a time (withPhp), so one slot. Each new key is marked before its put.
+async function uploadIntentMark(B, key, state) {
+	if (!state.uploadRun) return;
+	const mark = await markNewKey(B, key, { reqId: state.runCallId || '', log: (e) => console.log(JSON.stringify(e)) });
+	if (mark.marked) state.uploadRun.push(String(key));
+}
+// The sweep at the start of a media upload, at most once per 10 minutes per site.
+// Throttle: OC_KV key pf:upload-sweep with expirationTtl 600. That is the KV approach A already binds
+// for the object-cache L2 (present or absent per site). With no OC_KV binding, uploadSweepAt is a
+// per-isolate timestamp of the same 10 minutes. The A_CRON tick calls runMediaSweep and does not take this throttle.
+export async function uploadSweepThrottled(env, state) {
+	// oneShot is the read that does not share the PHP connection (mysql-lean-bridge.js, the default approach A
+	// entry). The mysql2 entry does not register it, so the sweep does not run there.
+	if (!env || !env.MEDIA || !state.dbHandler || typeof state.dbHandler.oneShot !== 'function') return;
+	const KEY = 'pf:upload-sweep';
+	try {
+		if (env.OC_KV) {
+			if (await env.OC_KV.get(KEY)) return;
+			await env.OC_KV.put(KEY, '1', { expirationTtl: 600 });
+		} else {
+			if (Date.now() - state.uploadSweepAt < 600000) return;
+			state.uploadSweepAt = Date.now();
+		}
+	} catch (e) {
+		// A broken throttle must not skip the sweep and must not fail the upload. Two isolates may both sweep.
+		console.log(JSON.stringify({ m: 'media-sweep-throttle', error: String((e && e.message) || e).slice(0, 160) }));
+	}
+	await runMediaSweep(env, state);
+}
+export async function runMediaSweep(env, state) {
+	if (!env || !env.MEDIA || !state.dbHandler || typeof state.dbHandler.oneShot !== 'function') return;
+	try {
+		await sweepUploadOrphans({
+			bucket: env.MEDIA,
+			query: (sql) => state.dbHandler.oneShot(env, sql),
+			prefix: tablePrefix(env),
+			log: (e) => console.log(JSON.stringify(e)),
+			release: (k) => releaseReservedKey(k, state),
+		});
+	} catch (e) {
+		console.log(JSON.stringify({ m: 'media-sweep', seen: 0, 'kept-attached': 0, deleted: 0, 'kept-error': 0, 'skipped-fresh': 0, 'kept-other': 0, 'kept-shape': 0, error: String((e && e.message) || e).slice(0, 160) }));
+	}
+}
+
+async function releaseReservedKey(key, state) {
+	const { dbState } = state;
+	// #946: free the name before the object goes. A concurrent upload still sees the object and refuses the name.
+	if (dbState.sqlDb) {
+		releaseReservedName(dbState.sqlDb, key);
+		return;
+	}
+	if (state.env && state.env.DB) await releaseReservedD1(state.env.DB, key);
+}
+
+// GET/HEAD /skyphusion-invoice?k=&e=&s= : a signed, expiring link to an order's invoice
+// PDF (issue #227). verifyDownload checks the HMAC, the expiry and that the key is a
+// well-formed invoices/ key, so a link cannot be edited to read another object or used
+// after it expires. The secret never leaves the Worker.
+export async function serveInvoice(req, env, url) {
+	const { key, exp, sig } = parseDownloadQuery(url.searchParams);
+	const ok = await verifyDownload(env.INVOICE_TOKEN, key, exp, sig, Math.floor(Date.now() / 1000));
+	if (!ok) return new Response('invalid or expired link', { status: 403 });
+	let o;
+	try {
+		o = await env.MEDIA.get(key);
+	} catch {
+		return new Response('not found', { status: 404 });
+	}
+	if (!o) return new Response('not found', { status: 404 });
+	const h = new Headers();
+	o.writeHttpMetadata(h);
+	if (!h.has('content-type')) h.set('content-type', 'application/pdf');
+	h.set('etag', o.httpEtag);
+	h.set('content-length', String(o.size));
+	// An invoice is per customer: never let the edge cache keep it.
+	h.set('cache-control', 'private, no-store');
+	h.set('x-content-type-options', 'nosniff');
+	h.set('content-disposition', 'inline; filename="invoice.pdf"');
+	return new Response(req.method === 'HEAD' ? null : o.body, { status: 200, headers: h });
+}

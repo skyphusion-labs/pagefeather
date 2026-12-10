@@ -155,6 +155,13 @@ async function resolveExternal(io) {
 }
 
 // ---- Vultr ------------------------------------------------------------------
+// #2085: `terraform init` is run by deploy/lib/tf-init.sh only: it retries a registry or network failure (and nothing else), sets the plugin cache
+// for the init child, and passes -lockfile=readonly. The same argv on every attempt; no backend flag is added.
+const TF_INIT = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'tf-init.sh');
+async function tfInit(run, dir) {
+  const r = await run('bash', [TF_INIT, dir, '-input=false', '-reconfigure']);
+  if (r.code !== 0) throw new Error(`terraform init failed (code ${r.code}): ${(r.stderr || '').trim()}`);
+}
 async function tf(run, dir, args) {
   const r = await run('terraform', args, { cwd: dir });
   if (r.code !== 0) throw new Error(`terraform ${args[0]} failed (code ${r.code}): ${r.stderr.trim()}`);
@@ -172,7 +179,7 @@ async function resolveVultr(io, name) {
   }
   const dir = io.mysqlTfDir;
   log(`terraform: Vultr MariaDB for ${name} (${env.MYSQL_HOST}, region ${region}, plan ${plan})`);
-  await tf(run, dir, ['init', '-input=false', '-reconfigure']);
+  await tfInit(run, dir);
   await tf(run, dir, ['workspace', 'select', '-or-create', name]);
   await tf(run, dir, ['apply', '-input=false', '-auto-approve',
     '-var', `name=${name}`, '-var', `zone_id=${env.MYSQL_ZONE_ID}`, '-var', `hostname=${env.MYSQL_HOST}`,

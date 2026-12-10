@@ -330,17 +330,29 @@ print("== 5. shared_apply passes the tier as -var")
 tlog = os.path.join(T, "tf-args.log")
 shim = os.path.join(T, "shim")
 os.makedirs(shim)
-with open(os.path.join(shim, "terraform"), "w") as f:
+tf_shim = os.path.abspath(os.path.join(shim, "terraform"))
+with open(tf_shim, "w") as f:
     f.write('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "@L@"\ncase "$1" in plan) for a in "$@"; do case "$a" in -out=*) : > "${a#-out=}" ;; esac; done ;; show) echo \'{"resource_changes":[]}\' ;; esac\nexit 0\n'.replace("@L@", tlog))
-os.chmod(os.path.join(shim, "terraform"), 0o755)
+os.chmod(tf_shim, 0o755)
 
 
 def apply_args(env):
     open(tlog, "w").close()
-    e = dict(BASE_ENV, PATH=shim + ":" + BASE_PATH, ACCOUNT_ID=ACC)
+    e = dict(BASE_ENV, ACCOUNT_ID=ACC, WAF_TEST_TF_SHIM=tf_shim)
     e.update(env)
-    p = subprocess.run(["bash", "-c", '. "$0"; tfr() { local r=$1; shift; terraform "$@"; }; shared_apply wp-wfp; echo rc=$?', LIB], env=e, capture_output=True, text=True)
-    return p.stdout + p.stderr, [l for l in open(tlog).read().splitlines() if l.startswith("plan")]
+    # A bare terraform call must fail here without reaching the real binary.
+    script = '''
+. "$0"
+terraform() { echo "section 5 used bare terraform" >&2; return 97; }
+tfr() { shift; "$WAF_TEST_TF_SHIM" "$@"; }
+shared_apply wp-wfp
+'''
+    p = subprocess.run(["bash", "-c", script, LIB], env=e, capture_output=True, text=True)
+    with open(tlog) as f:
+        calls = f.read().splitlines()
+    out = "rc=%s\n%s%s" % (p.returncode, p.stdout, p.stderr)
+    ok("section 5: the Terraform shim recorded a call", bool(calls), out)
+    return out, [line for line in calls if line.startswith("plan")]
 
 
 out, pl = apply_args({"TF_VAR_saas_zone_plan": "free"})

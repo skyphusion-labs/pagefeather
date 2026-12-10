@@ -1,11 +1,10 @@
 // node --test runtime/tests/r2-owned-prefix.test.mjs (#1729).
 // The deploy tool owns _build/ (settings.json, inputs.json). The Worker R2 op path refuses every
-// mutation under it. The second half runs the REAL r2opInner source from index.js against a fake bucket.
-import { engineSrc } from './engine-src.mjs';
+// mutation under it. The second half runs the shipped R2 operation against a fake bucket.
+import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeKey, isDeployOwned, mutatedKeys, refuseOp } from '../r2-owned-prefix.mjs';
-import * as guard from '../r2-owned-prefix.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createUndoLog } from '../undo-log.mjs';
 
@@ -50,12 +49,8 @@ test('mutatedKeys: reads change nothing, a move changes both ends', () => {
 	assert.deepEqual(mutatedKeys({ op: 'copy', from: 'uploads/a', to: 'uploads/b', move: true }), ['uploads/b', 'uploads/a']);
 });
 
-// The real r2opInner, cut out of index.js, with its collaborators faked.
+// Run the shipped R2 operation with a fake bucket.
 function loadInner(calls) {
-	const src = engineSrc();
-	const a = src.indexOf('async function r2opInner(op) {');
-	const b = src.indexOf('\n}\n', a);
-	assert.ok(a > 0 && b > a, 'r2opInner found in index.js');
 	const bucket = {
 		get: async (k) => (calls.push(['get', k]), { body: 'x', httpMetadata: {}, size: 0, uploaded: new Date(0), arrayBuffer: async () => new ArrayBuffer(0) }),
 		head: async (k) => (calls.push(['head', k]), null),
@@ -63,22 +58,8 @@ function loadInner(calls) {
 		delete: async (k) => (calls.push(['delete', k])),
 		list: async () => ({ objects: [], delimitedPrefixes: [] }),
 	};
-	const body = src.slice(a, b + 2);
-	const ctx = {
-		ENV: { MEDIA: bucket },
-		dbState: { undoLog: null, sqlDb: null },
-		uploadIntentMark: async () => {},
-		r2RecordIfNew: async () => {},
-		releaseReservedKey: async () => {},
-		b64decode: () => new Uint8Array(),
-		b64encode: () => '',
-		imageJob: async (B, j) => (j.dest && (await B.put(j.dest)), new Uint8Array()),
-		refuseOp: guard.refuseOp,
-		filterListing: guard.filterListing,
-	};
-	const names = Object.keys(ctx);
-	const mk = new Function(...names, body + '\nreturn r2opInner;');
-	return mk(...names.map((n) => ctx[n]));
+	const state = { env: { MEDIA: bucket }, dbState: {}, stats: { r2: {} }, uploadRun: null };
+	return (op) => r2op(op, state);
 }
 
 const mutations = (calls) => calls.filter((c) => c[0] === 'put' || c[0] === 'delete');
@@ -123,7 +104,7 @@ test('refuseOp is null for an unknown op and for no op', () => {
 });
 
 // deleteFrameR2 deletes keys read from _wp_frame_r2, a table in the SQLite site statements run on.
-// The REAL deleteFrameR2 from index.js, with a real undo log on node:sqlite and a fake bucket.
+// The shipped deleteFrameR2, with a real undo log on node:sqlite and a fake bucket.
 function frameDb() {
 	const d = new DatabaseSync(':memory:');
 	const exec = (sql, ...params) => {
@@ -137,16 +118,6 @@ function frameDb() {
 	};
 	return { exec, raw: d };
 }
-function loadDeleteFrame(deleted, undoLog, sqlDb) {
-	const src = engineSrc();
-	const a = src.indexOf('async function deleteFrameR2(req, keys) {');
-	const b = src.indexOf('\n}\n', a);
-	assert.ok(a > 0 && b > a, 'deleteFrameR2 found in index.js');
-	const ctx = { ENV: { MEDIA: { delete: async (k) => deleted.push(k) } }, releaseReservedKey: async () => {}, dbState: { undoLog, sqlDb }, isDeployOwned: guard.isDeployOwned };
-	const names = Object.keys(ctx);
-	return new Function(...names, src.slice(a, b + 2) + '\nreturn deleteFrameR2;')(...names.map((n) => ctx[n]));
-}
-
 test('deleteFrameR2 skips a planted _build/ row and still deletes a normal key', async () => {
 	const db = frameDb();
 	const u = createUndoLog({ stats: { txnOps: 0, undoRows: 0 }, objectCacheDrop() {}, dropOptionsCache: () => Promise.resolve(''), log() {}, frames: true });
@@ -157,8 +128,8 @@ test('deleteFrameR2 skips a planted _build/ row and still deletes a normal key',
 	const keys = u.r2Keys(db, 'r1');
 	assert.equal(keys.length, 4);
 	const deleted = [];
-	const del = loadDeleteFrame(deleted, u, db);
-	assert.equal(await del('r1', keys), true);
+	const state = { env: { MEDIA: { delete: async (key) => deleted.push(key) } }, dbState: { undoLog: u, sqlDb: db } };
+	assert.equal(await deleteFrameR2('r1', keys, state), true);
 	assert.deepEqual(deleted, ['uploads/2026/12/a.jpg']);
 	assert.deepEqual(u.r2Keys(db, 'r1'), [], 'the record is forgotten');
 });

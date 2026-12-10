@@ -32,15 +32,15 @@ ok "terraform/shared has the variable with the production title as its default" 
 bk() {  # bk <env...>: the bucket tfr writes into backend_override.tf (terraform is a stub that does nothing); runs on a COPY, never the real tree (RV-2072 N2)
   local w c; w=$(mktemp -d); c=$w/wfp; mkdir -p "$w/bin"; cp -R "$HERE/.." "$c" 2>/dev/null; rm -f "$c/terraform/shared/backend_override.tf"
   printf '#!/bin/bash\nexit 0\n' > "$w/bin/terraform"; chmod +x "$w/bin/terraform"
-  env -i PATH="$w/bin:$PATH" HOME="$HOME" "$@" WFP_STATE=r2 bash -c '. "$1/lib.sh" || exit 2; tfr shared init' _ "$c" >/dev/null 2>&1
+  env -i PATH="$w/bin:$PATH" HOME="$HOME" "$@" WFP_STATE=r2 bash -c '. "$1/lib.sh" || exit 2; tfr_init shared' _ "$c" >/dev/null 2>&1
   sed -n 's/^ *bucket *= *"\(.*\)"$/\1/p' "$c/terraform/shared/backend_override.tf" 2>/dev/null
   rm -rf "$w"
 }
 stale() {  # stale <lib dir>: tfr twice on one clone, the default stack first, then the cf1209 stack; prints the bucket and the account left in the file
   local w c; w=$(mktemp -d); c=$w/wfp; mkdir -p "$w/bin"; cp -R "$1" "$c" 2>/dev/null; rm -f "$c/terraform/shared/backend_override.tf"
   printf '#!/bin/bash\nexit 0\n' > "$w/bin/terraform"; chmod +x "$w/bin/terraform"
-  env -i PATH="$w/bin:$PATH" HOME="$HOME" ACCOUNT_ID=aaaa WFP_STATE=r2 bash -c '. "$1/lib.sh" || exit 2; tfr shared init' _ "$c" >/dev/null 2>&1
-  env -i PATH="$w/bin:$PATH" HOME="$HOME" ACCOUNT_ID=bbbb WFP_STATE_BUCKET=cf1209-tfstate WFP_STATE=r2 bash -c '. "$1/lib.sh" || exit 2; tfr shared init' _ "$c" >/dev/null 2>&1
+  env -i PATH="$w/bin:$PATH" HOME="$HOME" ACCOUNT_ID=aaaa WFP_STATE=r2 bash -c '. "$1/lib.sh" || exit 2; tfr_init shared' _ "$c" >/dev/null 2>&1
+  env -i PATH="$w/bin:$PATH" HOME="$HOME" ACCOUNT_ID=bbbb WFP_STATE_BUCKET=cf1209-tfstate WFP_STATE=r2 bash -c '. "$1/lib.sh" || exit 2; tfr_init shared' _ "$c" >/dev/null 2>&1
   sed -n 's/^ *bucket *= *"\(.*\)"$/\1/p; s|^.*s3 = "https://\([a-z]*\)\..*$|\1|p' "$c/terraform/shared/backend_override.tf" 2>/dev/null | tr '\n' ' '
   rm -rf "$w"
 }
