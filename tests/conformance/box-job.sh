@@ -37,6 +37,13 @@
 #   sets the site's own admin password through /_admin-password (the install read "already", so the dump's password is still there)
 #   and reads the Store API product count back (SAMPLE_STORE_PRODUCTS); a failure of either is a job failure and the arm does not run.
 #   Unset (the default) refuses the wp arm on approach-a and loads the store on kind a.
+# pq1210 (#2101 for #2100, #2083), approach-a only, both set at the top of the job script text (never a secret):
+#   DB_CLOCK_TICK (unset, on, off; anything else is refused in the preflight, before any API call): exported into the environment of
+#   deploy/deploy.sh for every site this job adds, recorded in conditions.txt. The deploy-side gate that reads it is #2099.
+#   ARMS may name serial (needs WP_STORE=preloaded): on the wp site, after the preloaded store is ready and BEFORE the wp arm, tests/conformance/serial-flow.py
+#   runs SERIAL_ROUNDS rounds (default 10, 1..50) of the wp arm's slow flows, one request at a time, 300 ms before each. Its CSV ships as
+#   serial.csv.txt (the output allowlist takes .log, .json and .txt only; serial-flow.py writes no nonce, cookie, body, password or query).
+#   The job log and conditions.txt carry the UTC window of the serial arm and of the wp arm (Workers Logs are joined by these).
 # The creds.env KEY NAMES are an allowlist per tier (the preflight refuses any other key, RV-1685 m5): b-dosql has only
 # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and BROWSER_RUN_TOKEN; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
 # A refused preflight ships its reason in /root/out/STOP.txt (names only, no value) and exits 19, with no clone and no API call.
@@ -66,6 +73,7 @@ SITE_TAG=${SITE_TAG:-bl1203}; NAMESPACE=${NAMESPACE:-}
 SITEMAP_TITLE=${SITEMAP_TITLE:-}; OUTBOUND_NAME=${OUTBOUND_NAME:-}   # the stack names on the test account; none has a default that is production's
 SITE_WP=${SITE_WP:-${SITE_TAG}a}; SITE_WC=${SITE_WC:-${SITE_TAG}b}; SITE_WCAPI=${SITE_WCAPI:-${SITE_TAG}c}
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
+DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 FORBID_TAG=pc1202; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
@@ -141,7 +149,7 @@ mysql_env() {  # mysql_env <tag>: exports the site's MySQL settings, the passwor
   export HYPERDRIVE_PROVIDER=planetscale
   p=$(cred HYPERDRIVE_SQL_MODE); [ -z "$p" ] || export HYPERDRIVE_SQL_MODE=$p
 }
-arm_tags() { local a; for a in $ARMS; do case $a in wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; esac; done; }
+arm_tags() { local a; for a in $ARMS; do case $a in wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; esac; done; }
 mysql_need_tags() { [ "$SITE_KIND" = b-dosql ] || arm_tags; }
 mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; echo "$out"; }
 want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
@@ -154,7 +162,8 @@ report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' 
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1" "$SITE_KIND")" ]; }
 job_verdict() {  # the last step of the job: a failed step, a requested arm with no report, or a wrong total makes the job FAIL (MUST 11, pc1202 M6)
   local a
-  for a in $ARMS; do [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report"; done
+  for a in $ARMS; do [ "$a" = serial ] || [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report"; done
+  ! want_arm serial || [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"
   if [ -s "$ROOT/jobfail.txt" ]; then log "job FAILED: $(tr '\n' ';' < "$ROOT/jobfail.txt")"; exit 22; fi
   log "job end"
 }
@@ -263,7 +272,13 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   case $WP_STORE in ""|preloaded) ;; *) echo "WP_STORE must be unset or preloaded, not $WP_STORE"; bad=1;; esac
   [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: b-dosql loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
-  for a in $ARMS; do case $a in wp|wc|wc-api) ;; *) echo "ARMS may name wp, wc and wc-api, not $a"; bad=1;; esac; done
+  for a in $ARMS; do case $a in wp|wc|wc-api|serial) ;; *) echo "ARMS may name wp, wc, wc-api and serial, not $a"; bad=1;; esac; done
+  case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off, not [${DB_CLOCK_TICK:0:20}]: refused"; bad=1;; esac   # pq1210 #2101
+  [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }
+  case " $ARMS " in *" serial "*)
+    [ "$SITE_KIND" = approach-a ] || { echo "ARMS names serial: it is for tier approach-a only: refused"; bad=1; }
+    [ "$WP_STORE" = preloaded ] || { echo "ARMS names serial: it runs on the preloaded wp store, so WP_STORE must be preloaded: refused"; bad=1; } ;; esac
+  { [[ $SERIAL_ROUNDS =~ ^[0-9]{1,2}$ ]] && [ "$SERIAL_ROUNDS" -ge 1 ] && [ "$SERIAL_ROUNDS" -le 50 ]; } || { echo "SERIAL_ROUNDS must be a whole number from 1 to 50: refused"; bad=1; }
   for s in "$SITE_WP" "$SITE_WC" "$SITE_WCAPI"; do
     case $s in *"$FORBID_TAG"*) echo "site name $s contains $FORBID_TAG: refused"; bad=1;; esac
     [[ $s =~ $SITE_RE ]] || { echo "site name must be 3 to 24 characters of a-z and 0-9: $s"; bad=1; }
@@ -323,6 +338,9 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "tier: kind=$SITE_KIND PF_TIER=$PF_TIER_VAL arms=$ARMS (b-dosql: WfP; kind a and approach A: Hyperdrive, BL1681-ANSWER)"
     echo "stack: account $(cred CLOUDFLARE_ACCOUNT_ID | cut -c1-8)... (a test account; the production account is refused) tag=$SITE_TAG namespace=${NAMESPACE:-none} outbound=${OUTBOUND_NAME:-none} sitemap_title=${SITEMAP_TITLE:-none} site_map_id=${STACK_SITEMAP:+${STACK_SITEMAP:0:8}...} state_bucket=$STATE_BUCKET_NAME"
     [ "$SITE_KIND" = b-dosql ] || echo "database: PlanetScale, one database per site (made by the lead); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
+    echo "db_clock_tick: ${DB_CLOCK_TICK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
+    if want_arm serial; then echo "arm serial: rounds=$SERIAL_ROUNDS window ${SERIAL_WIN_START:-not started} .. ${SERIAL_WIN_END:-not ended} (UTC; serial.csv.txt, one request at a time, 300 ms before each)"; else echo "arm serial: not requested"; fi
+    echo "arm wp window: ${WP_WIN_START:-not started} .. ${WP_WIN_END:-not ended} (UTC, from the first seed request to the end of the run)"
     [ ! -s "$ROOT/arm-tier.txt" ] || sed 's/^/  /' "$ROOT/arm-tier.txt"
     echo "job failures: $( [ -s "$ROOT/jobfail.txt" ] && tr '\n' ';' < "$ROOT/jobfail.txt" || echo none)"
     echo "files changed since v0.3.0 (15a39f0) at this sha: $(git -C "$PFD" diff --name-only 15a39f0 HEAD 2>/dev/null | tr '\n' ' ' | grep . || echo 'none, or the diff could not be read')"
@@ -480,7 +498,7 @@ curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$
 addsite() {  # addsite <site> <suite>
   local s=$1 suite=$2 line t="" arm=""
   case $s in "$SITE_WP") t=WP; arm="wp";; "$SITE_WC") t=WC; arm="wc";; "$SITE_WCAPI") t=WCAPI; arm="wc-api";; esac
-  want_arm "$arm" || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
+  want_arm "$arm" || { [ "$arm" = wp ] && want_arm serial; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
   [ ! -e "$ROOT/tier.stop" ] || { log "tier stopped by an earlier refusal: site $s is NOT added"; jobfail "site $s not added: the tier was stopped"; return 1; }
   resources_add "$s" "$t"   # BEFORE the first create of this site (MUST 14): a box that dies leaves the list
   ADDED="$ADDED $s"
@@ -489,6 +507,7 @@ addsite() {  # addsite <site> <suite>
   case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter: refused"; return 1;; esac
   log "site add $s start ($suite, tier $SITE_KIND)"
   ( cd "$PFD" && eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1
+    [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210 #2101: reaches deploy/deploy.sh, whose gate (#2099) refuses it on a live site
     deploy_site "$s" "$t" ) > $O/add-$s.log 2>&1
   local rc=$?; log "site_add_${s}_exit:$rc"
   # RV-1629c B1: a good add means terraform holds the site: read all 5 outputs NOW, while the per-run token is fresh
@@ -576,15 +595,34 @@ preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded 
   SAMPLE_STATUS="$SAMPLE_STATUS; admin password set through /_admin-password; Store API products $n (want $want)"
   log "preloaded store: $SAMPLE_STATUS"
 }
+serial_arm_run() {  # pq1210 #2101: the serial arm on the wp site (the preloaded store is ready, the admin password is the site's own); non-zero = it failed, and the job fails
+  local APW STOK D=$ROOT/serial-run base rc
+  base=$(site_url "$SITE_WP"); site_secrets "$SITE_WP"
+  mkdir -p "$D"; chmod 700 "$D"
+  SERIAL_WIN_START=$(date -u +%FT%TZ); log "arm serial window start $SERIAL_WIN_START (site $SITE_WP, $SERIAL_ROUNDS rounds)"
+  ( ADMIN_PASSWORD="$APW" B="$base"; export ADMIN_PASSWORD B; cd "$PFD" && tmo 1800 python3 -I $C/serial-flow.py --rounds "$SERIAL_ROUNDS" --out "$O/serial.csv.txt" ) > "$O/serial-run.log" 2>&1
+  rc=$?; SERIAL_WIN_END=$(date -u +%FT%TZ); log "arm serial_exit:$rc window end $SERIAL_WIN_END"
+  [ $rc = 0 ] || jobfail "arm serial exit $rc"
+  [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"
+  return $rc
+}
+wp_site_arms() {  # the arms on the wp site once its store is ready: serial FIRST (a site the wp suite has not touched), then the wp suite; each logs its UTC window (pq1210 #2101)
+  want_arm serial && serial_arm_run
+  if want_arm wp; then
+    WP_WIN_START=$(date -u +%FT%TZ); log "arm wp window start $WP_WIN_START"
+    runarm wp "$SITE_WP" wp "SEED_X=1"
+    WP_WIN_END=$(date -u +%FT%TZ); log "arm wp window end $WP_WIN_END"
+  fi
+}
 wp_arm_run() {  # the wp arm: the site, then its store (the loader, or a store the lead preloaded into the wp database), then the suite
   if addsite "$SITE_WP" "wp wc"; then
     if [ "$WP_STORE" = preloaded ]; then   # a MySQL tier has no working loader at v0.3.0; the lead loaded the store on the laptop before the box (BL1203-LEAD, D-K1)
       SAMPLE_STATUS="store preloaded by the lead into $(cred MYSQL_DATABASE_WP) (no loader ran; this job did not load it)"
       log "arm wp: $SAMPLE_STATUS"
-      if preloaded_ready "$SITE_WP"; then runarm wp "$SITE_WP" wp "SEED_X=1"
+      if preloaded_ready "$SITE_WP"; then wp_site_arms
       else log "arm wp: the preloaded store is not ready, STOP (no suite run)"; fi
     elif load_sample "$SITE_WP"; then
-      runarm wp "$SITE_WP" wp "SEED_X=1"
+      wp_site_arms
     else
       log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"
     fi

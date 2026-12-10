@@ -531,6 +531,7 @@ jobs:
           bash tests/conformance/throwaway-php-test.sh
           python3 -I tests/conformance/seed-test.py
           python3 -I tests/conformance/routes-test.py
+          python3 -I tests/conformance/serial-flow-test.py
       - name: conformance upload persistence probe against a stub (#759)
         run: python3 -I tests/conformance/media_probe_test.py
       - name: x-wasm-mib leaves only with the spike token (#1271)
