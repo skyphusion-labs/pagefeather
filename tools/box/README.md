@@ -24,6 +24,8 @@ python3 -I tools/box/box.py destroy <run>                  # exit 0 only when bo
 
 - `<run>` is letters, digits and dashes. The box is labelled `pfbox-<run>`. Its ids go to `$BOX_STATE_DIR` (default `~/scratch/box/<run>`, mode 700).
 - Results go to `box/<run>/` in the bucket: the markers, `box.log`, and `out/<name>`.
+- Mint the R2 results key before you run `create`. Before it allocates a firewall or box, `create` writes a small test object, checks it, deletes it and checks that it is gone. If the check returns HTTP 403, confirm that the key has access to the results bucket. If the key is new, wait briefly and retry `create`.
+- The box retries an HTTP 403 on marker and output uploads up to five times, with five seconds between attempts. The job starts after the `started` upload succeeds.
 - Defaults: `BOX_REGION=lax`, `BOX_PLAN=vhf-3c-8gb` (3 vCPU, 8 GB, about $0.066/h). `create` reads `/plans?type=all` first and stops if the plan is not offered in the region. When that happens, read `/regions/<r>/availability` before deciding why (see #1327's notes).
 - The presigned urls last 6 days, the S3 presign maximum is 7. The box keeps them only for its own life, and destroying it ends that.
 

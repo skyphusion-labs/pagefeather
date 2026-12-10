@@ -264,7 +264,13 @@ case "$url" in
   *169.254.169.254*) echo "meta-probe" >> "$STUB_LOG"
     if [ -n "${AS_PFJOB:-}" ]; then [ "${STUB_META:-closed}" = open ] && exit 0; exit 7; fi
     [ "${STUB_ROOT_META:-up}" = down ] && exit 7; exit 0;;
-  *put/*) n="${url##*put/}"; echo "PUT $n" >> "$STUB_LOG"; exit 0;;
+  *put/*) n="${url##*put/}"
+    if [[ $n == out/* ]]; then kind=output; else kind=$n; fi
+    if [[ " ${STUB_PUT_403_ONCE:-} " == *" $kind "* ]] && [ ! -e "$STUB_R/denied-$kind" ]; then
+      : > "$STUB_R/denied-$kind"; echo "403 $n" >> "$STUB_LOG"; printf 403; exit 22
+    fi
+    if [ "${STUB_PUT_403_ALWAYS:-}" = "$kind" ]; then echo "403 $n" >> "$STUB_LOG"; printf 403; exit 22; fi
+    echo "PUT $n" >> "$STUB_LOG"; exit 0;;
   *get/creds2*) echo "GET creds2 -> $(basename "$outf")" >> "$STUB_LOG"; case "${STUB_CREDS2:-present}" in missing) exit 22;; flaky) n=$(cat "$STUB_R/c2n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$STUB_R/c2n"; [ $n -le 3 ] && exit 22; printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=tokv\\n' > "$outf";; extra) printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=tokv\\nOTHER_KEY=x\\n' > "$outf";; badvalue) printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=$(touch /tmp/pwned)\\n' > "$outf";; badkey) printf 'OTHER_KEY=badvalue-zq7\\n' > "$outf";; *) printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=tokv\\n' > "$outf";; esac; exit 0;;
   *get/creds*) echo "GET creds -> $(basename "$outf")" >> "$STUB_LOG"; [ "${STUB_CREDS:-present}" = missing ] && exit 22; echo "K=v" > "$outf"; exit 0;;
 esac
@@ -322,12 +328,23 @@ def run_ud(ud, env=None, limit=20, udtext="user-data stand-in X-Amz-Signature=st
     return log, rc, R
 PUTS = {m: "http://stub/put/" + m for m in box.MARKERS}; PUTS["box.log"] = "http://stub/put/box.log"; PUTS["out/summary.txt"] = "http://stub/put/out/summary.txt"
 GETU = "http://stub/get/creds"
-FAST = dict(build_timeout_s=1, creds_polls=2, creds_poll_s=0.05)
+FAST = dict(build_timeout_s=1, creds_polls=2, creds_poll_s=0.05, put_retry_s=0)
 JOB_OK = "echo K > /root/job-saw-creds; cat /root/creds.env > /dev/null && echo result > /root/out/summary.txt\n"
 def late_ud(build="true\n", job=JOB_OK, outputs=("summary.txt",), tune=FAST, secrets=()):
     return box.build_userdata(job.replace("/root", "$STUB_ROOT"), PUTS, GETU, secrets, late=True, untrusted=build, prep="echo prep\n", outputs=outputs, tune=tune)
 def idx(log, pat): return next((i for i, l in enumerate(log) if pat in l), None)
 gets = lambda log: [l for l in log if l.startswith("GET creds ->")]
+lg, rc, R = run_ud(late_ud(), env={"STUB_PUT_403_ONCE": "started output"})
+check("R2: a first 403 retries the started marker before the build and retries the output",
+      (rc, lg.count("403 started"), lg.count("403 out/summary.txt"), "PUT out/summary.txt" in lg,
+       idx(lg, "PUT started") is not None and idx(lg, "PUT started") < (idx(lg, "runuser build") or 0)),
+      (0, 1, 1, True, True))
+lg, rc, R = run_ud(late_ud(), env={"STUB_PUT_403_ALWAYS": "started"})
+check("R2: a persistent 403 on started stops after six attempts before any build or creds read",
+      (rc, lg.count("403 started"), "runuser build" in lg, gets(lg)), (1, 6, False, []))
+lg, rc, R = run_ud(late_ud(), env={"STUB_PUT_403_ALWAYS": "output"})
+check("R2: a persistent output 403 ends FAILED even when the job passed",
+      (rc, lg.count("403 out/summary.txt"), "PUT FAILED" in lg, "PUT done" in lg), (1, 6, True, False))
 
 lg, rc, R = run_ud(late_ud())
 check("late happy: ends done", ("PUT done" in lg, "PUT FAILED" in lg, rc), (True, False, 0))
@@ -485,11 +502,16 @@ finally:
 # 10. main: create passes the late flag through (ernst: `main` was never called), refuses a reused run name, records ids.
 class MV(http.server.BaseHTTPRequestHandler):
     posted = {}
+    create_calls = []
+    results = set()
+    result_ops = []
+    result_write_blocked = False
     def log_message(self, *a): pass
     def j(self, code, obj):
         b = json.dumps(obj).encode(); self.send_response(code); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
     def do_POST(self):
         p = self.path.split("?")[0]; n = int(self.headers.get("content-length") or 0); b = json.loads(self.rfile.read(n) or b"{}")
+        MV.create_calls.append(p)
         if p == "/v2/firewalls": self.j(201, {"firewall_group": {"id": "fw1"}})
         elif p.endswith("/rules"): self.j(201, {})
         elif p == "/v2/instances": MV.posted = b; self.j(202, {"instance": {"id": "i1"}})
@@ -499,18 +521,46 @@ class MV(http.server.BaseHTTPRequestHandler):
         elif p.endswith("/rules"): self.j(200, {"firewall_rules": [{"id": 1}]})
         elif p == "/v2/instances/i1": self.j(200, {"instance": {"id": "i1", "v6_main_ip": ""}})
         else: self.j(404, {})
+    def result_op(self, code):
+        path = self.path.split("?")[0]
+        MV.result_ops.append((self.command, path))
+        self.send_response(code); self.end_headers()
+    def do_PUT(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        if MV.result_write_blocked:
+            self.result_op(403); return
+        MV.results.add(self.path.split("?")[0])
+        self.result_op(200)
+    def do_HEAD(self):
+        self.result_op(200 if self.path.split("?")[0] in MV.results else 404)
+    def do_DELETE(self):
+        MV.results.discard(self.path.split("?")[0])
+        self.result_op(204)
 mvs = http.server.HTTPServer(("127.0.0.1", 0), MV); threading.Thread(target=mvs.serve_forever, daemon=True).start()
 _Vultr = box.Vultr; box.Vultr = lambda key: _Vultr(key, base="http://127.0.0.1:%d/v2" % mvs.server_port)
 MD = tempfile.mkdtemp(); TEMPS.append(MD)
 for n, body in (("job.sh", "echo job\n"), ("build.sh", "echo build\n")): open(os.path.join(MD, n), "w").write(body)
-os.environ.update(BOX_R2_ENDPOINT="https://acct.r2.cloudflarestorage.com", BOX_R2_BUCKET="bkt", BOX_R2_KEY_ID="kid", BOX_R2_SECRET="fixture-r2-secret", VULTR_API_KEY="fixture-vultr-secret",
+os.environ.update(BOX_R2_ENDPOINT="http://127.0.0.1:%d" % mvs.server_port, BOX_R2_BUCKET="bkt", BOX_R2_KEY_ID="kid", BOX_R2_SECRET="fixture-r2-secret", VULTR_API_KEY="fixture-vultr-secret",
                   BOX_STATE_DIR=MD + "/state", BOX_OUTPUTS="summary.txt")
 os.environ.pop("BOX_CREDS_FILE", None)
 import io, contextlib
 _real_rm = box.run_markers; box.run_markers = lambda *a, **k: []  # no R2 here: the markers check has its own cases (main #1668)
+MV.result_write_blocked = True
+os.environ["BOX_STATE_DIR"] = MD + "/state-r2-denied"
+err = io.StringIO()
+with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+    rc = box.main(["box.py", "create", "run-r2-denied", MD + "/job.sh"])
+check("R2: a 403 on the canary refuses create before allocating a firewall or instance",
+      (rc, "HTTP 403" in err.getvalue(), MV.create_calls, os.path.exists(MD + "/state-r2-denied/ids.json")), (3, True, [], False))
+MV.result_write_blocked = False
+MV.result_ops.clear()
+MV.posted = {}
+os.environ["BOX_STATE_DIR"] = MD + "/state"
 with contextlib.redirect_stdout(io.StringIO()):
     rc1 = box.main(["box.py", "create", "run-main", MD + "/job.sh", "--creds-late", "--untrusted", MD + "/build.sh"])
 ud_posted = base64.b64decode(MV.posted.get("user_data", "")).decode()
+check("R2: create writes, checks and removes one canary", ([m for m, _ in MV.result_ops], len({p for _, p in MV.result_ops}), MV.results),
+      (["PUT", "HEAD", "DELETE", "HEAD"], 1, set()))
 check("main: create --creds-late builds the LATE user-data (the pfjob wall, the build timeout, the required output)", (rc1, "useradd -m" in ud_posted, "timeout -k 30 7200" in ud_posted, "REQ=( 'summary.txt' )" in ud_posted), (0, True, True, True))
 ids = json.load(open(MD + "/state/ids.json"))
 check("main: ids.json records late and a unique creds name; the user-data's GET uses that key", (ids["late"], ids["creds_name"].startswith("creds-"), ids["creds_name"] in ud_posted), (True, True, True))
@@ -576,7 +626,7 @@ def create2(n, extra=(), env=None, job="job.sh"):
     return rc_, err.getvalue(), (base64.b64decode(MV.posted.get("user_data", "")).decode() if MV.posted else "")
 import re as _re2
 def url_expiry(ud, needle):
-    m_ = _re2.search(r"https://[^' \"]*%s[^' \"]*" % _re2.escape(needle), ud)
+    m_ = _re2.search(r"https?://[^' \"]*%s[^' \"]*" % _re2.escape(needle), ud)
     return urllib.parse.parse_qs(urllib.parse.urlsplit(m_.group(0)).query).get("X-Amz-Expires", ["?"])[0] if m_ else "no url"
 LATE2 = ["--creds-late", "--untrusted", MD + "/build.sh", "--creds2"]
 rc_, err_, ud_ = create2(1, LATE2)
@@ -682,6 +732,9 @@ N2 = "$STUB_ROOT/need-creds2"
 J2_OK = "echo r1 > /root/out/summary.txt; /root/need-creds2 || exit 7; cp /root/creds2.env /root/saw2; echo ok >> /root/out/summary.txt\n"
 lg, rc, R = run_ud(late_ud2(J2_OK))
 check("creds2 happy: ends done", ("PUT done" in lg, "PUT FAILED" in lg, rc), (True, False, 0))
+retry_lg, retry_rc, _ = run_ud(late_ud2(J2_OK), env={"STUB_PUT_403_ONCE": "wants-creds2 creds2-read"})
+check("R2: the second creds markers retry a first 403",
+      (retry_rc, retry_lg.count("403 wants-creds2"), retry_lg.count("403 creds2-read"), "PUT done" in retry_lg), (0, 1, 1, True))
 check("creds2 happy: the order is build-done, creds-read, wants-creds2, GET creds2, creds2-read, done (TM 3)",
       [idx(lg, p) for p in ("PUT build-done", "PUT creds-read", "PUT wants-creds2", "GET creds2", "PUT creds2-read", "PUT done")] == sorted(idx(lg, p) or 9999 for p in ("PUT build-done", "PUT creds-read", "PUT wants-creds2", "GET creds2", "PUT creds2-read", "PUT done")), True)
 check("creds2 happy: exactly one creds2 GET, through a part file, and the job read creds2.env", (gets2(lg), os.path.exists(R + "/root/saw2")), (["GET creds2 -> creds2.env.part"], True))  # gitleaks:allow (a planted fake)
@@ -1031,6 +1084,9 @@ check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
 MUTANTS = (
+    ("M-r2-retry", "a 403 on a marker or output is not retried", '[ "$code" = 403 ] && [ "$attempt" -lt 6 ] || return 1', 'return 1'),
+    ("M-r2-start-gate", "the job starts after the started marker upload failed", 'mkdir -p /root/out; mark started || finish 1', 'mkdir -p /root/out; mark started'),
+    ("M-r2-probe", "create skips the R2 results key write check", 'probe_error = results_probe_error(st, key)', 'probe_error = None'),
     ("M-gate", "poll the creds even when the build failed", 'if [ "$BRC" = 0 ]; then', 'if true; then'),
     ("M-timeout", "no time limit on the build", '"timeout -k 30 %d runuser', '"runuser'),
     ("M-timeout-arg", "(arg of the removed wrapper)", '% t["build_timeout_s"],', None),
@@ -1104,8 +1160,8 @@ MUTANTS = (
     ("C2-names", "need-creds2 does not check key names", 'case " __KEYS__ " in', 'case " $k " in'),
     ("C2-chars", "need-creds2 does not check value characters", '[[ $v =~ ^[A-Za-z0-9_.:@+/=-]*$ ]] || { rm -f /root/creds2.env.part; fail', 'true || { rm -f /root/creds2.env.part; fail'),
     ("C2-part", "creds2 written in place", '-K "$D/get.cfg" -o /root/creds2.env.part', '-K "$D/get.cfg" -o /root/creds2.env'),
-    ("C2-want-marker", "need-creds2 writes no wants-creds2", 'curl -fsS --retry 3 -K "$D/want.cfg" > /dev/null 2>&1 || fail', 'true || fail'),
-    ("C2-read-marker", "need-creds2 writes no creds2-read", 'curl -fsS --retry 3 -K "$D/read.cfg" > /dev/null 2>&1 || {', 'true || {'),
+    ("C2-want-marker", "need-creds2 writes no wants-creds2", 'put_request -K "$D/want.cfg" || fail', 'true || fail'),
+    ("C2-read-marker", "need-creds2 writes no creds2-read", 'put_request -K "$D/read.cfg" || {', 'true || {'),
     ("C2-job-limit", "the job has no time limit", '("timeout -k 30 %d bash /root/job.sh" % t["job_timeout_s"]) if creds2 else ', ''),
     ("C2-finish-file", "finish keeps creds2.env", ' /root/creds2.env /root/creds2.env.part; rm -rf', '; rm -rf'),
     ("C2-finish-dir", "finish keeps the url files", '; rm -rf /root/creds2.d\',', '\','),
