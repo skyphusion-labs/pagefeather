@@ -39,7 +39,7 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
             echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
             exit 1
@@ -80,7 +80,7 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
             echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
             exit 1
@@ -130,7 +130,7 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
             echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
             exit 1
@@ -156,6 +156,12 @@ jobs:
     # Every step before the box step except the doctor and plugin steps: about 12 min.
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
+      # These are terraform's documented knobs: a 60 s client timeout, 6 retries for discovery and registry calls, 6 for provider downloads.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "6"
+      TF_PROVIDER_DOWNLOAD_RETRY: "6"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -175,7 +181,7 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
             echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
             exit 1
@@ -191,6 +197,10 @@ jobs:
         # has if or continue-on-error, no other workflow has a job named ci, and the step list is the baseline.
         # The test plants each defect on a copy and demands a failure.
         run: python3 -I tests/ci/ci_split_test.py
+      - name: HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
+        # tests/ci/hashicorp-retry-test.sh runs the shipped "Install Terraform" step against a local server that answers 503 twice:
+        # a good zip installs after 3 attempts, a zip with the wrong sha256 is refused after the same retries, a dead server stops at 6.
+        run: bash tests/ci/hashicorp-retry-test.sh
       - name: PHP syntax
         run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l "$f"; done
       - name: JS syntax
@@ -949,6 +959,15 @@ jobs:
     # Every step after the box step, to the Python 3.12 floor: about 12 min. Node 24 and Python 3.12 are switched on inside this part only.
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
+      # These are terraform's documented knobs: a 60 s client timeout, 6 retries for discovery and registry calls, 6 for provider downloads.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "6"
+      TF_PROVIDER_DOWNLOAD_RETRY: "6"
+      # The CLI config the warm step writes: the cached providers become a filesystem mirror, so the tests' own terraform init
+      # reads the locked roots' providers from disk and never asks the registry. Absent until the warm step runs (terraform only warns).
+      TF_CLI_CONFIG_FILE: /home/runner/.terraform.d/mirror.tfrc
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -968,13 +987,24 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
             echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
             exit 1
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
           terraform version
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.terraform.d/plugin-cache
+          # The locks of the roots deploy/tests/tf-warm-cache.sh warms (tests/ci/hashicorp-retry-test.sh checks the two lists agree).
+          key: tf-providers-${{ runner.os }}-${{ hashFiles('deploy/terraform/.terraform.lock.hcl', 'deploy/wfp/terraform/shared/.terraform.lock.hcl', 'deploy/wfp/terraform/site/.terraform.lock.hcl', 'tests/fixtures/terraform/.terraform.lock.hcl') }}
+          restore-keys: tf-providers-${{ runner.os }}-
+      - name: Warm the Terraform provider cache (bounded retry, #2071)
+        # One `terraform init -backend=false -lockfile=readonly` per locked root, in a copy. A cache hit reads the mirror and makes no
+        # registry call; a miss fetches the providers with 4 tries and the cache step saves them when the job passes. Then it writes
+        # TF_CLI_CONFIG_FILE, so the tests' own init reads the mirror, and the lock's h1 hashes still verify what it reads.
+        run: deploy/tests/tf-warm-cache.sh ~/.terraform.d/plugin-cache
       - name: Fetch the SQLite driver
         run: |
           git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration

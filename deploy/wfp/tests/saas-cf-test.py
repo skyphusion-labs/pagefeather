@@ -169,7 +169,9 @@ ok("a bare 403 (no code): up.sh exit 2 naming SSL and Certificates Read, ZERO te
 print("== 3. terraform plans the zone fallback origin")
 TF = shutil.which("terraform")
 TFENV = {"CLOUDFLARE_API_TOKEN": "0" * 40, "CLOUDFLARE_BASE_URL": API + "/client/v4", "TF_IN_AUTOMATION": "1",
-         "TF_PLUGIN_CACHE_DIR": os.path.join(T, "plugcache"), "TF_CLI_ARGS_init": "-backend=false"}
+         "TF_PLUGIN_CACHE_DIR": os.path.join(T, "plugcache"), "TF_CLI_ARGS_init": "-backend=false",
+         # #2071: terraform's registry timeout and retries, so a slow registry does not fail the init (ci.yml sets them for the job).
+         "TF_REGISTRY_CLIENT_TIMEOUT": os.environ.get("TF_REGISTRY_CLIENT_TIMEOUT", "60"), "TF_REGISTRY_DISCOVERY_RETRY": os.environ.get("TF_REGISTRY_DISCOVERY_RETRY", "6"), "TF_PROVIDER_DOWNLOAD_RETRY": os.environ.get("TF_PROVIDER_DOWNLOAD_RETRY", "6")}
 os.makedirs(TFENV["TF_PLUGIN_CACHE_DIR"], exist_ok=True)
 
 

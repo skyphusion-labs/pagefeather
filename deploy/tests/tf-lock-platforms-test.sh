@@ -9,6 +9,8 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
+# shellcheck source=../lib/retry.sh
+. "$ROOT/deploy/lib/retry.sh"
 PLATFORMS="linux_amd64 linux_arm64 darwin_arm64 darwin_amd64"
 ROOTS="deploy/terraform deploy/mysql deploy/wfp/terraform/shared deploy/wfp/terraform/site"
 # #1389: the test fixtures' roots too. A clone that ran their init is just as dirty for build-id.sh.
@@ -23,7 +25,8 @@ for r in $ROOTS; do
   check "$r: its lock file is tracked" "$(git -C "$ROOT" ls-files --error-unmatch "$r/.terraform.lock.hcl" >/dev/null 2>&1 && echo yes || echo no)" yes
   mkdir -p "$T/$r"; cp "$ROOT/$r"/*.tf "$ROOT/$r/.terraform.lock.hcl" "$T/$r/"
   # shellcheck disable=SC2086
-  (cd "$T/$r" && terraform providers lock $args > "$T/out" 2>&1); rc=$?
+  # `providers lock` asks the registry for every platform's hashes, so the plugin cache cannot serve it: a bounded retry (#2071).
+  (cd "$T/$r" && retry_bounded 4 5 terraform providers lock $args > "$T/out" 2>&1); rc=$?
   check "$r: terraform providers lock ran" "$rc" 0
   [ "$rc" = 0 ] || { tail -3 "$T/out" | sed 's/^/   /'; continue; }
   added=$(diff "$ROOT/$r/.terraform.lock.hcl" "$T/$r/.terraform.lock.hcl" | grep -c '^>')
