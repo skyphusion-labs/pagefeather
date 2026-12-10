@@ -16,7 +16,7 @@ saas_inputs down || exit 2
 SITES=${SITES-$(list_sites | tr '\n' ' ')}
 echo "sites: ${SITES:-none}"
 for s in $SITES; do valid_site "$s" || { echo "bad site name: $s" >&2; exit 2; }; done
-tfr shared init -input=false >/dev/null
+tfr_init shared -input=false >/dev/null || { echo "down.sh: terraform init of the shared root failed (read the error above); nothing was changed" >&2; exit 1; }
 # #1908: before the first site goes. The state decides, not the inputs; a SaaS home in it needs WFP_SAAS_DOWN=<its zone id>.
 saas_down_guard || exit 2
 # #1983 B1: the state must hold this NAMESPACE (or none), before any removal.

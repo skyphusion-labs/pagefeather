@@ -26,6 +26,8 @@ WFP=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=../purge-budget/budget.sh
 . "$WFP/../purge-budget/budget.sh" # #699 part B: PURGE_BUDGET_BIND and the binding render_user appends
 ROOT=$(cd "$WFP/../.." && pwd -P)
+# shellcheck source=../lib/tf-init.sh
+. "$WFP/../lib/tf-init.sh" # #2085: tf_init, the one place that runs `terraform init` (retry, plugin cache)
 # shellcheck source=../lib/provider.sh
 . "$WFP/../lib/provider.sh" # #1721: provider_apply, the provider table (provider-caps.mjs) asked from bash
 # The pinned Wrangler. A test points WR at a stub.
@@ -1765,7 +1767,11 @@ site_footprint() { # site_footprint <name>
   if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ] || { [ "${REC_SITE:-}" = "$s" ] && [ "${REC_CD:-}" = true ]; }; then
     # Phase B: the per-site routing is the Custom Domain, not a per-site Worker; the site's
     # cron-only copy wp-<site> (#533) carries its scheduled snapshot.
-    if api GET "/workers/domains" | grep -q "\"$(site_key "$s")\""; then echo "domain yes"; else echo "domain no"; fi
+    # #2085 (R9): a read that fails is "unknown <code>", never "no".
+    local dout dcode
+    dout=$(api GET "/workers/domains"); dcode=${dout##*$'\n'}
+    if [ "$dcode" != 200 ]; then echo "domain unknown $dcode"
+    elif printf '%s\n' "${dout%$'\n'*}" | grep -q "\"$(site_key "$s")\""; then echo "domain yes"; else echo "domain no"; fi
     c=$(api_code GET "/workers/scripts/$(dispatcher_name "$s")")
     case "$c" in 200) echo "cron yes" ;; 404) echo "cron no" ;; *) echo "cron unknown $c" ;; esac
   else
@@ -1773,8 +1779,13 @@ site_footprint() { # site_footprint <name>
     case "$c" in 200) echo "dispatcher yes" ;; 404) echo "dispatcher no" ;; *) echo "dispatcher unknown $c" ;; esac
   fi
   echo "script $(ns_script_state "$(user_script "$s")")"
-  c=$(api_code GET "/storage/kv/namespaces/$KV_ID/values/$(site_key "$s")")
-  case "$c" in 200) echo "entry yes" ;; 404) echo "entry no" ;; *) echo "entry unknown $c" ;; esac
+  if [ -z "${KV_ID:-}" ]; then
+    # #2085 (R9): the shared state was not read (its init failed), so the site map id is not known: the entry is unknown, never skipped.
+    echo "entry unknown no-site-map-id"
+  else
+    c=$(api_code GET "/storage/kv/namespaces/$KV_ID/values/$(site_key "$s")")
+    case "$c" in 200) echo "entry yes" ;; 404) echo "entry no" ;; *) echo "entry unknown $c" ;; esac
+  fi
   c=$(api_code GET "/r2/buckets/$(media_bucket "$s")")
   case "$c" in 200) echo "bucket yes" ;; 404) echo "bucket no" ;; *) echo "bucket unknown $c" ;; esac
   # The search index (#330): a part when WP_VECTORIZE_SEARCH is on, or whenever one exists.
@@ -1809,6 +1820,18 @@ entry_by_core() { # entry_by_core <name>; needs KV_ID and SUB
 try: d = json.loads(sys.stdin.read())
 except ValueError: print("unknown"); sys.exit(0)
 print("core" if isinstance(d, dict) and "kind" in d else "workspace")'
+}
+# remove_leftovers <site>: what of a site is still there NOW, for a remove that stopped (#2085, R9, R10). From the API only, by name, through
+# site_footprint: one line per part, "<part>: yes | no | unknown <HTTP code>". A part that could not be read is unknown, never no. It runs no
+# terraform output, show or state command and prints no API body, so no token, password or database host from the state can reach the log.
+# The result is on stderr. Needs the account and token; KV_ID may be empty (the entry is then unknown).
+remove_leftovers() {
+  local s=$1 fp
+  valid_site "$s" 2>/dev/null || { echo "  (the site name is not valid, so no part is read)" >&2; return 0; }
+  fp=$(FOOTPRINT_KIND_A=1 site_footprint "$s" 2>/dev/null) || fp=""
+  if [ -z "$fp" ]; then echo "  every part: unknown (the API could not be read)" >&2; return 0; fi
+  printf '%s\n' "$fp" | sed -E -e 's/^([a-z]+) unknown ([^ ]+)$/  \1: unknown \2/' -e 's/^([a-z]+) (yes|no|present|gone)$/  \1: \2/' -e 's/^([a-z]+) unknown$/  \1: unknown/' >&2
+  echo "  (yes or present: still there; no or gone: not there; unknown: could not be read, so it may be there)" >&2
 }
 footprint_absent() { # footprint_absent <footprint text>: 0 when every part is absent
   ! printf '%s\n' "$1" | grep -qvE '^(dispatcher no|domain no|cron no|script gone|entry no|bucket no|search no|hyperdrive no|ockv no)$'
@@ -1876,7 +1899,7 @@ site_vars() { # site_vars <site> <workers.dev subdomain> <kv id>
 # The sites: the Terraform workspaces of terraform/site, without "default".
 list_sites() {
   # Loud on failure (#338): a silent exit 1 here hid a missing state credential.
-  tfr site init -input=false >/dev/null 2>&1 || {
+  tfr_init site -input=false >/dev/null 2>&1 || {
     echo "list_sites: terraform init of deploy/wfp/terraform/site failed (WFP_STATE=${WFP_STATE:-local}; with r2 it needs the R2 state credentials AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY loaded)" >&2
     return 1
   }
@@ -1942,8 +1965,9 @@ subdomain() {
 # Terraform: tfr <root> <args...> in deploy/wfp/terraform/<root>. WFP_STATE=r2
 # keeps the state in the R2 state bucket (wp-on-cf-tfstate, key
 # wfp-ref/<root>.tfstate; a site workspace adds its own prefix), as deploy/ does.
-tfr() {
-  local r=$1; shift
+# tfr_backend <root>: with WFP_STATE=r2, (re)write the backend override of that root. tfr and tfr_init both call it, before the command.
+tfr_backend() {
+  local r=$1
   if [ "${WFP_STATE:-local}" = r2 ]; then
     # cf1209 N1: the file is (re)written whenever it is not the one THIS run's bucket and account name. A stale file from an earlier run on the same clone
     # (another bucket or account) is replaced, never honoured; terraform init then refuses a changed backend instead of reading the other stack's state.
@@ -1967,6 +1991,20 @@ HCL
 )
     [ "$(cat "$WFP/terraform/$r/backend_override.tf" 2>/dev/null)" = "$want" ] || printf '%s\n' "$want" > "$WFP/terraform/$r/backend_override.tf"
   fi
+}
+# tfr_init <root> [init flags]: the ONLY way deploy/wfp runs `terraform init` (#2085). It writes the backend override ONCE, before the first
+# attempt, then tf_init (deploy/lib/tf-init.sh) retries a registry or network failure only. Callers pass -input=false and no -reconfigure, so a
+# changed backend is refused, not followed. The caller checks the status in its own line.
+tfr_init() {
+  local r=$1; shift
+  tfr_backend "$r" || return 1
+  tf_init "$WFP/terraform/$r" "$@"
+}
+tfr() {
+  local r=$1; shift
+  # A `tfr <root> init` that is not spelled tfr_init still goes through the helper (the callers outside deploy/ are not changed by #2085).
+  if [ "${1:-}" = init ]; then shift; tfr_init "$r" "$@"; return; fi
+  tfr_backend "$r" || return 1
   (cd "$WFP/terraform/$r" && terraform "$@")
 }
 # The shared stack apply (#1889 B1): up.sh NEVER deletes on it. Plan to a file, read the plan as JSON, refuse (return 2)

@@ -262,7 +262,7 @@ if [ "$VARIANT" = a ]; then
     log "terraform: MySQL box for $NAME ($MYSQL_HOST)"
     M="$ROOT/deploy/mysql"; backend "$M"; mkdir -p "$M/sites"
     printf 'name = "%s"\nzone_id = "%s"\nhostname = "%s"\n' "$NAME" "$MYSQL_ZONE_ID" "$MYSQL_HOST" > "$M/sites/$NAME.tfvars"
-    (cd "$M" && terraform init -input=false -reconfigure >/dev/null)
+    tf_init "$M" -input=false -reconfigure >/dev/null || exit 1
     tf "$M" apply -input=false -auto-approve -var-file="sites/$NAME.tfvars" >/dev/null
     MYSQL_USER=$(tf "$M" output -raw user); MYSQL_DATABASE=$(tf "$M" output -raw database)
     MYSQL_PASSWORD=$(tf "$M" output -raw password)
@@ -286,7 +286,7 @@ fi
 . "$ROOT/deploy/lib/cron-version.sh"
 log "terraform: $VARIANT data plane for $NAME ($LOCATION)"
 backend "$TF"; mkdir -p "$TF/sites"
-(cd "$TF" && terraform init -input=false -reconfigure >/dev/null)
+tf_init "$TF" -input=false -reconfigure >/dev/null || exit 1
 # #1428: the data-plane apply keeps the inputs already recorded. this_inputs is the value inputs_check
 # compares (before the build, and before SITE_ORIGIN is derived). It is written only after the upload.
 if ! kept=$(recorded_deploy_inputs "$TF" "$NAME"); then
