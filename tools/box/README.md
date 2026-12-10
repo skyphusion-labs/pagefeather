@@ -162,6 +162,8 @@ Three limits of this token. (a) The account groups reach EVERY Worker, KV namesp
 
 ## The cf1209 stock-arms job (`tools/box/jobs/cf1209-stock/`, epic #2068, #2070)
 
+The runbook for this job is [docs/runbooks/conformance.md](../../docs/runbooks/conformance.md) (section 6).
+
 One job, `job.sh`, runs the three STOCK arms (stock wp-env in Docker, no Pagefeather) the way the #1558 stock rows were run: a fresh Vultr box, no inbound, results by R2, the suite checkout at its pin, `vps-run.sh install` then `vps-run.sh baseline`, 1 worker, the suite's own local headless Chromium, the pins in `tests/conformance/pins.env`, the exclude lists in `tests/conformance/exclude/` unchanged. PF_TIER follows the #1558 stock run logs, not the "n/a" of their results rows: no tier for wp and wc, `--tier Hyperdrive` for wc-api (so the `[Hyperdrive]` exclude row applies: 214 tests; without it 244). The job clears PF_TIER, PF_SPECS, PF_BROWSER and PF_WORKERS for each baseline call, then sets PF_TIER only for wc-api.
 
 **No credentials.** Create the box WITHOUT `--creds`. The job reads no creds file and calls no API. It needs only the presigned PUT urls `box.py` already gives every box.
@@ -202,6 +204,8 @@ python3 -I tools/box/box.py fetch cf1209-stock-run1 <out dir>; python3 -I tools/
 `python3 -I tools/box/tests/box-test.py` (CI job `ci`) runs with no network. It also runs the mutation phase: one-line removals of the gates above (the creds2 gates included), each in a copy of `tools/box`, each proved loaded (the edit occurred once, compiles, hash changed) and each must turn the suite red; an unmutated copy must stay green. It needs bash 4+ (the user-data uses `declare -A`). It checks that the SigV4 presigning reproduces AWS's published example, and that a secret in the job script (plain or base64) is refused. Against the fake S3 (`deploy/wfp/tests/fake-s3.py`), it checks that the handoff passes only on a 404 read-back and **fails when the object is left in place**. Against a fake Vultr API, it checks that `destroy` fails when a firewall is still listed.
 
 ## The conformance job on three tiers (#1680, TM-BL1203)
+
+The operator's runbook for a full conformance run (every tier, the ledger, the tokens, the teardown and the docs) is [docs/runbooks/conformance.md](../../docs/runbooks/conformance.md).
 
 `tests/conformance/box-job.sh` makes its three sites (wp, wc, wc-api) on one tier, chosen by `SITE_KIND` at the top of the job script text: `b-dosql` (default; PF_TIER=WfP), `a` (WfP kind a, MySQL through Hyperdrive; PF_TIER=Hyperdrive) or `approach-a` (`deploy/deploy.sh VARIANT=a`, a standalone Worker; PF_TIER=Hyperdrive). `ARMS` (default `wp wc wc-api`) picks the arms. Kind a loads the sample store itself (through the `mysql` client; #1478 is fixed), unless `WP_STORE=preloaded`. Approach-a refuses `wp` unless `WP_STORE=preloaded`: the job wires no loader for it.
 

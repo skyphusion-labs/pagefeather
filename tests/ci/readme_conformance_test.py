@@ -138,5 +138,21 @@ with tempfile.TemporaryDirectory() as d:
     got = open(os.path.join(d, "R.md")).read()
     ok("ours: the OURS count (3 + 60) leads the class cell", "| 63 ours (data loss); 11 suite; 15 latency; 39 unexplained;" in got)
 
+MED_RES = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #3 stock wp | stock | 2026-01-01 | n/a | x | **5 of 5 expected, 0 unexpected** |
+| #3 ap wp | Paid (ap) | 2026-01-01 | 4 | Main ddddddd | **median 20.5 of 22 over 6 runs (17 to 22).** 9 LATENCY (#2083). |
+"""
+# cf1209 (#2068): an arm run several times keeps every run; the cell is the median and the range, never one run.
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(MED_RES)
+    open(os.path.join(d, "R.md"), "w").write(README.replace("#9", "#3"))
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("median: the cell is the median and the range of the runs", rc == 0 and "| ap | Paid (ap) | median 20.5 of 22 (6 runs, 17 to 22) | not measured | not measured | 9 latency; [#2083]" in got)
+    open(os.path.join(d, "res.md"), "w").write(MED_RES.replace("median 20.5 of 22 over 6 runs (17 to 22)", "median 20.5 of 22 over 6 runs"))
+    rc, out = run(d)
+    ok("median: a median with no range is not a result (exit 2)", rc == 2)
+
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)
