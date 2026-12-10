@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRemotePacks, createFetchBudget } from '../remote-packs.mjs';
-import { createSegFile, splitUnitIni, readAheadDefault, holdDefault } from '../remote-segments.mjs';
+import { createSegFile, splitUnitIni, readAheadDefault, planAheadDefault, holdDefault } from '../remote-segments.mjs';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 // The files: 4 bytes of a letter per range, so a wrong range shows at once.
@@ -206,4 +206,14 @@ test('fetchCapDefault: a split index gets 256; a whole index and no index keep t
 	assert.equal(fetchCapDefault(whole, 64), 64);
 	assert.equal(fetchCapDefault(null, 64), 64);
 	assert.equal(fetchCapDefault(split, 300), 300, 'never lowers a larger whole-pack default');
+});
+
+test('ab1210 (#2151): a split index with a boot plan reads ahead (the whole-pack default); with none, or an empty one, it keeps 0; REMOTE_AHEAD=0 stays the switch', () => {
+	const split = { files: { 'a.bin': [0, 70, { h: [0, 70], t: [] }] } };
+	assert.equal(planAheadDefault({ ...split, boot: [0, 2] }, 2), 2);
+	assert.equal(planAheadDefault(split, 2), 0, 'no plan: today\'s split default');
+	assert.equal(planAheadDefault({ ...split, boot: [] }, 2), 0, 'an empty plan is no plan');
+	assert.equal(planAheadDefault({ files: { 'a.bin': [0, 70] } }, 2), 2, 'a whole-pack index: unchanged');
+	assert.equal(planAheadDefault(null, 2), 2);
+	assert.equal(readAheadDefault({ ...split, boot: [0, 2] }, 2), 0, 'the site packs keep readAheadDefault: a plan changes only the OPcache packs');
 });

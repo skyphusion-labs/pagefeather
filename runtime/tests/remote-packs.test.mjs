@@ -449,3 +449,145 @@ test('a cold pack past the soft cap is fetched (it takes the hard cap)', async (
 	assert.ok(r.data('f2') && r.data('f3') && r.data('f4'), 'every cold pack was fetched past the soft cap');
 	assert.equal(stats.rfCapped || 0, 0, 'no Capped count for a cold pack');
 });
+
+// ab1210 (pagefeather#2151): the BOOT PLAN (index.boot), the read-ahead that follows it, and kick() at boot.
+// Packs 0 to 4 are boot packs, 5 and 6 are cold. The plan skips pack 1 (a boot pack most boots do not read).
+const bytesP = [0, 1, 2, 3, 4, 5, 6].map((n) => new Uint8Array(1000).fill(n + 1));
+const mkIndexP = (boot) => ({
+	id: 'tp',
+	packs: bytesP.map((b, n) => ({ name: (n < 5 ? 'oc-' : 'ocold-') + n + '.zip', ...(n >= 5 ? { cold: true } : {}), bytes: b.length, sha256: createHash('sha256').update(b).digest('hex') })),
+	files: Object.fromEntries(bytesP.slice(0, 5).map((_, n) => ['f' + n, [n, 4]])),
+	...(boot ? { boot } : {}),
+});
+function gatedP(extra = {}) {
+	const started = [];
+	const waiting = new Map();
+	const stats = {};
+	const mutate = extra.mutate || {};
+	const r = createRemotePacks({
+		index: mkIndexP(extra.boot === undefined ? [0, 2, 3, 4] : extra.boot), stats, cap: extra.cap, holdBytes: 5000, ahead: extra.ahead, budget: extra.budget, limit: extra.limit,
+		parse: (b) => [{ name: 'f' + (b[0] - 1), data: () => b.subarray(0, 4) }],
+		fetchPack: (name) => {
+			started.push(name);
+			const n = Number(name.match(/-(\d)\.zip$/)[1]);
+			return new Promise((res) => waiting.set(n, () => res(mutate[n] ? mutate[n](bytesP[n].slice()) : bytesP[n].slice())));
+		},
+	});
+	const release = async (n) => { waiting.get(n)(); await new Promise((r2) => setTimeout(r2, 5)); };
+	return { r, started, stats, release };
+}
+
+test('boot plan: a read-ahead follows the plan, not the pack number (pack 1 is off the plan and is skipped)', async () => {
+	const { r, started } = gatedP({ ahead: 2 });
+	r.open('f0');
+	assert.deepEqual(started, ['oc-0.zip', 'oc-2.zip', 'oc-3.zip']);
+});
+
+test('boot plan: a pack off the plan starts no read-ahead', async () => {
+	const { r, started } = gatedP({ ahead: 2 });
+	r.open('f1');
+	assert.deepEqual(started, ['oc-1.zip']);
+});
+
+test('boot plan: the window moves on the open of a HELD planned pack (without a plan it moves only on a fetch)', async () => {
+	const { r, started, release } = gatedP({ ahead: 2 });
+	const p = r.open('f0');
+	await release(0); await release(2); await release(3);
+	await p;
+	assert.equal(r.open('f2'), null, 'pack 2 was read ahead: held, no wait');
+	assert.deepEqual(started, ['oc-0.zip', 'oc-2.zip', 'oc-3.zip', 'oc-4.zip'], 'opening held pack 2 started pack 4');
+	const noPlan = gatedP({ ahead: 2, boot: null });
+	const q = noPlan.r.open('f0');
+	await noPlan.release(0); await noPlan.release(1); await noPlan.release(2);
+	await q;
+	assert.equal(noPlan.r.open('f1'), null);
+	assert.deepEqual(noPlan.started, ['oc-0.zip', 'oc-1.zip', 'oc-2.zip'], 'no plan: opening held pack 1 starts nothing (the old shape)');
+});
+
+test('boot plan: kick() starts the first ahead + 1 planned packs at once, and the first open joins the one in flight', async () => {
+	const { r, started, stats, release } = gatedP({ ahead: 2 });
+	assert.equal(r.kick(), 3);
+	assert.deepEqual(started, ['oc-0.zip', 'oc-2.zip', 'oc-3.zip']);
+	const p = r.open('f0');
+	assert.equal(started.length, 3, 'the open of pack 0 joined the kicked fetch: no second fetch');
+	await release(0);
+	await p;
+	assert.ok(r.data('f0'));
+	assert.equal(stats.rfN, 3);
+	assert.equal(r.kick(), 0, 'a second kick finds them all held or in flight');
+});
+
+test('boot plan: kick() does nothing without a plan, with read-ahead off, or with no budget slack; a cold pack is never started', async () => {
+	assert.equal(gatedP({ ahead: 2, boot: null }).r.kick(), 0, 'no plan');
+	const off = gatedP({ ahead: 0 });
+	assert.equal(off.r.kick(), 0);
+	assert.deepEqual(off.started, [], 'ahead 0: nothing');
+	const budget = createFetchBudget({ soft: 2, hard: 2 });
+	const tight = gatedP({ ahead: 2, budget, limit: 'soft' });
+	assert.equal(tight.r.kick(), 1, 'budget 2: one fetch, one left as slack');
+	const cold = gatedP({ ahead: 4, boot: [0, 5, 6, 99, -1, 'x', 1.5, 2] });
+	assert.equal(cold.r.kick(), 2, 'a cold pack, an unknown pack and a non-integer are dropped from the plan: packs 0 and 2 only');
+	assert.deepEqual(cold.started, ['oc-0.zip', 'oc-2.zip']);
+});
+
+test('boot plan, R3: a kicked pack with one changed byte, or the wrong length, is never held, and its open fetches it itself', async () => {
+	const bad = (b) => { b[500] ^= 0xff; return b; };
+	const { r, started, stats, release } = gatedP({ ahead: 2, mutate: { 2: bad, 3: (b) => b.slice(0, 500) } });
+	r.kick();
+	const p0 = r.open('f0');
+	await release(0); await p0;
+	await release(2); await release(3);
+	assert.equal(r.data('f2'), null, 'a changed byte: not held');
+	assert.equal(r.data('f3'), null, 'a short pack: not held');
+	assert.equal(stats.rfFail, 2);
+	const join = r.open('f2');
+	assert.equal(started.filter((x) => x === 'oc-2.zip').length, 2, 'the open of the failed pack fetched it again');
+	assert.ok(join);
+});
+
+test('boot plan, R5: kicked packs of an ended request are thrown away, and the next request neither waits on them nor holds them', async () => {
+	const { r, started, release } = gatedP({ ahead: 2 });
+	r.kick();
+	r.endRequest();
+	await release(0); await release(2); await release(3);
+	assert.equal(r.heldPacks(), 0, 'nothing held across requests');
+	const p = r.open('f0');
+	assert.ok(p, 'the next request fetches pack 0 itself');
+	assert.ok(started.filter((x) => x === 'oc-0.zip').length === 2);
+	await release(0);
+	await p;
+	assert.ok(r.data('f0'), 'and holds its own fetch');
+});
+
+test('boot plan, R4: packs come from the fetch function only, and live in memory: no caches, KV or R2 in the pack path', async () => {
+	const { readFile } = await import('node:fs/promises');
+	for (const f of ['../remote-packs.mjs', '../index/packs.mjs']) {
+		const src = await readFile(new URL(f, import.meta.url), 'utf8');
+		assert.doesNotMatch(src.replace(/\/\/.*$/gm, ''), /\bcaches\b|OC_KV|\bMEDIA\b|\.put\(/, f + ' touches a store');
+	}
+});
+
+test('boot plan, model: with a 43 ms fetch and 130 ms of PHP per pack, read-ahead 2 plus the kick cuts the clock wait on packs (scaled 1:10)', async () => {
+	const N = 12;
+	const bs = Array.from({ length: N }, (_, n) => new Uint8Array(1000).fill((n % 200) + 1));
+	const idx = { id: 'm', packs: bs.map((b, n) => ({ name: 'oc-' + n + '.zip', bytes: b.length, sha256: createHash('sha256').update(b).digest('hex') })), files: Object.fromEntries(bs.map((_, n) => ['f' + n, [n, 4]])), boot: bs.map((_, n) => n) };
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+	async function run(ahead, kick) {
+		const r = createRemotePacks({ index: idx, stats: {}, holdBytes: 8000, ahead, parse: (b) => [{ name: 'f' + (b[0] - 1), data: () => b }], fetchPack: async (name) => { await sleep(4.3); return bs[Number(name.match(/-(\d+)\.zip$/)[1])].slice(); } });
+		if (kick) r.kick();
+		await sleep(8); // the salts and the self-check run while the kicked packs travel
+		let waited = 0;
+		for (let n = 0; n < N; n++) {
+			const t = Date.now();
+			const p = r.open('f' + n);
+			if (p) await p;
+			waited += Date.now() - t;
+			await sleep(13); // PHP runs the scripts of this pack
+		}
+		return waited;
+	}
+	const seq = await run(0, false);
+	const ahead = await run(2, true);
+	assert.ok(seq >= 30, 'the sequential run waits on every pack (about ' + N + ' x 4.3 ms): ' + seq);
+	assert.ok(ahead < seq / 2, 'read-ahead 2 plus the kick waits under half as long: ' + ahead + ' against ' + seq);
+});

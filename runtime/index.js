@@ -113,7 +113,7 @@ import OPCACHE_REMOTE from './build/opcache-remote-index.js';
 // null on a default build. There is NO runtime off switch: the bytes are not in the bundle, so the
 // rollback is a deploy without SITE_REMOTE.
 import SITE_REMOTE from './build/site-remote-index.js';
-import { splitUnitIni, readAheadDefault, holdDefault, fetchCapDefault } from './remote-segments.mjs';
+import { splitUnitIni, readAheadDefault, planAheadDefault, holdDefault, fetchCapDefault } from './remote-segments.mjs';
 import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
 // The build id baked at build time (build.sh writes build/build-id.js), so the
 // object can report which code version it runs (issue #35 slice 5).
@@ -1043,7 +1043,7 @@ async function boot(origin) {
 		const holdBytes = intEnv(ENV.REMOTE_HOLD_KIB, 0, 65536, holdDefault(OPCACHE_REMOTE, REMOTE_HOLD_BYTES) / 1024) * 1024;
 		// #569: the shared budget; OPcache opens stop at the soft cap (a compile), site opens go on.
 		packs.segFiles.clear(); // #582 E2: this runtime's split files
-		packs.remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ENV, OPCACHE_REMOTE, SITE_REMOTE), parse: zipEntries, stats, budget: packs.fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
+		packs.remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ENV, OPCACHE_REMOTE, SITE_REMOTE), parse: zipEntries, stats, budget: packs.fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, planAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
 		let n = 0;
 		for (const [name, [, size]] of Object.entries(OPCACHE_REMOTE.files)) {
 			const full = OPCACHE_DIR + '/' + name;
@@ -1052,6 +1052,9 @@ async function boot(origin) {
 			n++;
 		}
 		packs.remoteState = `packs ${OPCACHE_REMOTE.packs.length} files ${n} cap ${cap} holdKiB ${Math.round(holdBytes / 1024)}`;
+		// ab1210 (#2151): start the head of the boot plan now, so its packs travel while the salts and the self-check run.
+		const kicked = packs.remotePacks.kick();
+		if (kicked) packs.remoteState += ` kick ${kicked}`;
 	}
 	const tFiles = Date.now() - t0 - tWasm;
 	memAt.afterFiles = mem();

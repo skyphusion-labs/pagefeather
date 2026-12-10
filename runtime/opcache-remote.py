@@ -23,6 +23,36 @@ import hashlib, io, json, os, re, sys, zipfile
 PREFIX = 'opcache:/internal/shared/opcache/'
 
 
+def boot_share():
+    try:
+        v = float(os.environ.get('REMOTE_BOOT_SHARE', '0.5'))
+    except ValueError:
+        sys.exit('opcache-remote: REMOTE_BOOT_SHARE is not a number')
+    if not 0 < v <= 1:
+        sys.exit('opcache-remote: REMOTE_BOOT_SHARE must be above 0 and at most 1')
+    return v
+
+
+def boot_plan(reqs, files, packs):
+    """Pack numbers (ascending, never a cold pack) that at least boot_share() of the traced boot requests read a file of."""
+    boots = [r for r in reqs if r.get('boot')]
+    if not boots:
+        return []
+    seen = {}
+    for r in boots:
+        mine = set()
+        for k, _ in r.get('reads', []):
+            if not k.startswith(PREFIX):
+                continue
+            f = files.get(k[len(PREFIX):])
+            if f is not None and not packs[f[0]].get('cold'):
+                mine.add(f[0])
+        for p in mine:
+            seen[p] = seen.get(p, 0) + 1
+    need = boot_share() * len(boots)
+    return sorted(p for p, c in seen.items() if c >= need)
+
+
 def main():
     if len(sys.argv) != 4:
         sys.exit('usage: opcache-remote.py <opcache.zip> <file-trace.json> <build-id.js>')
@@ -163,6 +193,13 @@ def main():
             (' (' + ', '.join('%s: %d' % kv for kv in sorted(reasons.items())) + ')') if reasons else ''))
     d = os.path.dirname(zpath)
     idx = {'id': build_id, 'packs': packs, 'files': files}
+    # ab1210 (#2151): the BOOT PLAN. The non-cold packs that at least REMOTE_BOOT_SHARE (default 0.5) of the traced boot requests read
+    # at least one file of, in pack order (the order a cold boot reads them). The runtime reads ahead along it and starts its head at
+    # boot (remote-packs.mjs kick). Only for a split build (a whole-pack build keeps its pack-number read-ahead). Derived from the
+    # same trace and the same order as the packs, in this one run, so it cannot name a pack another build holds.
+    plan = boot_plan(reqs, files, packs) if n_split else []
+    if plan:
+        idx['boot'] = plan
     zipfile.ZipFile(zpath, 'w').close()
     open(os.path.join(d, 'opcache-boot-index.js'), 'w').write('export default null;\n')
     stale = os.path.join(d, 'opcache-boot.zip')
@@ -172,6 +209,9 @@ def main():
     total = sum(p['bytes'] for p in packs)
     print('opcache remote (#563): %d files (%d traced, from %d boot request(s) first) in %d pack(s), %.2f MiB, under _pf/%s; opcache.zip empty, no boot pack' % (
         len(files), traced, sum(1 for r in reqs if r.get('boot')), len(packs), total / 1048576, build_id))
+    if plan:
+        print('opcache boot plan (ab1210 #2151): %d of %d non-cold pack(s) read by at least %.0f%% of %d traced boot request(s)' % (
+            len(plan), sum(1 for p in packs if not p.get('cold')), 100 * boot_share(), sum(1 for r in reqs if r.get('boot'))))
     if os.environ.get('REMOTE_SPLIT_REPORT'):
         bb = sum(p['bytes'] for p in packs if p['name'].startswith('oc-'))
         cb = sum(p['bytes'] for p in packs if p['name'].startswith('ocold-'))
