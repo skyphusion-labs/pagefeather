@@ -607,3 +607,30 @@ test('boot plan, model: with a 43 ms fetch and 130 ms of PHP per pack, read-ahea
 	assert.ok(seq >= 30, 'the sequential run waits on every pack (about ' + N + ' x 4.3 ms): ' + seq);
 	assert.ok(ahead < seq / 2, 'read-ahead 2 plus the kick waits under half as long: ' + ahead + ' against ' + seq);
 });
+
+// ab1210 (pagefeather#2151, #2158 opcache-build packs case): the plan's read-ahead must NOT raise the held budget. A split build holds
+// REMOTE_HOLD_KIB (8192) and the CI remote case measured rfHeldKiB 10747 (= 8192 + 2 * 1280 - 5) with the plan against 7641 on main.
+test('boot plan: the held high-water stays at the hold budget; no plan keeps the #1078 growth of ahead packs', async () => {
+	const N = 12, SZ = 1000;
+	const bs = Array.from({ length: N }, (_, n) => new Uint8Array(SZ).fill(n + 1));
+	const run = async (boot) => {
+		const stats = {};
+		const fetched = [];
+		const r = createRemotePacks({
+			index: { id: 'th', packs: bs.map((b, n) => ({ name: 'oc-' + n + '.zip', bytes: SZ, sha256: createHash('sha256').update(b).digest('hex') })), files: Object.fromEntries(bs.map((_, n) => ['f' + n, [n, 4]])), ...(boot ? { boot } : {}) },
+			stats, cap: 100, holdBytes: 4 * SZ, ahead: 2,
+			parse: (b) => [{ name: 'f' + (b[0] - 1), data: () => b.subarray(0, 4) }],
+			fetchPack: async (name) => { fetched.push(name); return bs[Number(name.match(/-(\d+)\.zip$/)[1])].slice(); },
+		});
+		if (r.kick) r.kick();
+		for (let n = 0; n < N; n++) await open(r, 'f' + n);
+		await new Promise((r2) => setTimeout(r2, 5));
+		r.endRequest();
+		return { held: r.lastHeldMax(), n: stats.rfN };
+	};
+	const planned = await run(Array.from({ length: N }, (_, n) => n));
+	assert.ok(planned.held <= 4 * SZ, 'with a plan the high-water is at most the hold budget (' + planned.held + ')');
+	assert.equal(planned.n, N, 'a sequential read in plan order still fetches each pack once: no refetch');
+	const plain = await run(null);
+	assert.ok(plain.held > 4 * SZ, 'no plan: the budget still grows by the read-ahead (' + plain.held + ')');
+});

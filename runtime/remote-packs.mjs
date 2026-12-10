@@ -102,9 +102,20 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 	// packNo -> Map(name -> entry), this request only. A Map keeps insertion order: the first key is
 	// the least recently used pack (touch() moves a pack to the end).
 	const held = new Map();
+	// ab1210 (#2151): the BOOT PLAN, index.boot, the non-cold packs at least half of the traced boot requests read, in pack
+	// order (opcache-remote.py). With a plan, a read-ahead follows it (the next planned packs, not pack number + 1) and kick()
+	// starts its head at once. An unknown or bad entry is dropped, so a hand-edited or old index only loses the plan, never
+	// a pack: every fetch it starts goes through load() and fetchChecked() like any other.
+	const plan = Array.isArray(index.boot)
+		? [...new Set(index.boot.filter((n) => Number.isInteger(n) && n >= 0 && n < index.packs.length && !index.packs[n].cold))]
+		: [];
 	// A read-ahead pack lands while PHP still reads the current one: the budget grows by `ahead` packs (about 1.2 MiB each)
 	// so the pack being read is never the one evicted to make room for the next.
-	const holdLimit = holdBytes + ahead * 1280 * 1024;
+	// Except: a build WITH a boot plan keeps the held budget exactly at holdBytes (ab1210, #2151): a plan read-ahead follows the order the boot reads,
+	// so the pack being read is the newest-touched and the oldest one goes first; the extra ahead packs are not needed, and without this
+	// the plan's default read-ahead (planAheadDefault) raised a split build's held memory from REMOTE_HOLD_KIB (8192) to 10752 KiB (measured
+	// rfHeldKiB 10747 against 7641 on main, same 17 fetches). A build with no plan keeps the #1078 growth.
+	const holdLimit = holdBytes + (plan.length ? 0 : ahead * 1280 * 1024);
 	let heldBytes = 0;
 	let heldMax = 0;
 	let lastHeldMax = 0;
@@ -127,13 +138,6 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 	const K = (s) => prefix + s;
 	for (const s of ['N', 'Bytes', 'Ms', 'Fail', 'Capped', 'Retry']) if (typeof stats[K(s)] !== 'number') stats[K(s)] = 0;
 	const packAt = (packNo) => (packNo === -1 ? index.hot : index.packs[packNo]);
-	// ab1210 (#2151): the BOOT PLAN, index.boot, the non-cold packs at least half of the traced boot requests read, in pack
-	// order (opcache-remote.py). With a plan, a read-ahead follows it (the next planned packs, not pack number + 1) and kick()
-	// starts its head at once. An unknown or bad entry is dropped, so a hand-edited or old index only loses the plan, never
-	// a pack: every fetch it starts goes through load() and fetchChecked() like any other.
-	const plan = Array.isArray(index.boot)
-		? [...new Set(index.boot.filter((n) => Number.isInteger(n) && n >= 0 && n < index.packs.length && !index.packs[n].cold))]
-		: [];
 	const planPos = new Map(plan.map((n, i) => [n, i]));
 
 	function touch(packNo) {
