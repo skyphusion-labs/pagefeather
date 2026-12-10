@@ -1,7 +1,6 @@
 #!/bin/bash
-# Mutation run of the pagefeather#1781 checks. Each check is broken in a COPY of deploy/provision and deploy/onboard, the copy is
-# proved to differ from the original (the edit LOADED: the old text occurs once, the copy is not equal), and bind-host-test.mjs
-# run against the copy (PF_SRC) must go RED. The original is run before and must be green. Exit 0 only when every mutant is killed.
+# Mutation run of the pagefeather#1781 checks. The original and an unmutated copy must pass.
+# Each edit must change the copy, and bind-host-test.mjs must report a failed assertion for every mutant.
 #   deploy/provision/tests/bind-host-mutations.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -10,12 +9,22 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/bind-host-mut.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 node "$HERE/bind-host-test.mjs" > "$T/before" 2>&1 || { echo "FAIL the original is not green before the mutations"; tail -3 "$T/before"; exit 1; }
 echo "PASS the original is green before the mutations"
+copy_source() {
+  mkdir -p "$1" && cp -R "$DEPLOY/provision" "$DEPLOY/onboard" "$DEPLOY/release" "$1/"
+}
+control=$T/control
+copy_source "$control" || exit 1
+PF_SRC=$control node "$HERE/bind-host-test.mjs" > "$T/control.out" 2>&1 || {
+  echo "FAIL the unmutated copy is not green"
+  cat "$T/control.out"
+  exit 1
+}
+echo "PASS the unmutated copy is green before the mutations"
 bad=0; n=0
 mutate() { # <name> <file under provision/> <old> <new>
   n=$((n + 1))
   local d=$T/m$n
-  mkdir -p "$d"
-  cp -R "$DEPLOY/provision" "$d/provision" && cp -R "$DEPLOY/onboard" "$d/onboard"
+  copy_source "$d" || exit 1
   python3 -I - "$d/provision/$2" "$3" "$4" << 'PY' || { echo "FAIL $1: the mutation did not apply (the text to break is not in $2 once)"; bad=$((bad + 1)); return; }
 import sys
 f, old, new = sys.argv[1:4]
@@ -25,8 +34,17 @@ if s.count(old) != 1:
 open(f, "w").write(s.replace(old, new))
 PY
   if cmp -s "$DEPLOY/provision/$2" "$d/provision/$2"; then echo "FAIL $1: the copy equals the original"; bad=$((bad + 1)); return; fi
-  PF_SRC=$d node "$HERE/bind-host-test.mjs" > "$T/out.$n" 2>&1
-  if [ $? != 0 ]; then echo "PASS $1: red ($(grep -c '^FAIL' "$T/out.$n") case(s) failed)"; else echo "FAIL $1: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
+  local status=0 failed
+  PF_SRC=$d node "$HERE/bind-host-test.mjs" > "$T/out.$n" 2>&1 || status=$?
+  failed=$(grep -c '^FAIL ' "$T/out.$n")
+  if [ "$status" = 1 ] && [ "$failed" -gt 0 ] && [ "$(tail -1 "$T/out.$n")" = "$failed failing" ]; then
+    echo "PASS $1: red"
+    grep '^FAIL ' "$T/out.$n" | sed 's/^FAIL /  Failed assertion: /'
+  else
+    echo "FAIL $1: expected a completed test run with failed assertions (exit $status)"
+    cat "$T/out.$n"
+    bad=$((bad + 1))
+  fi
 }
 mutate "cli remove: the entry script check" cli.mjs "if (entry && entry.script !== \`site-\${name}\`) {" "if (false) {"
 mutate "removeNamespaceSite: the entry script check" provision.mjs "if (entry && entry.script !== \`site-\${name}\`) throw" "if (false) throw"

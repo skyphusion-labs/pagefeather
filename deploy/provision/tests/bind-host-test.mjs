@@ -4,7 +4,7 @@
 //      There is no workers.dev default. A host outside the zone makes no request to any host but the Cloudflare API.
 //   3. deleteProxiedHostname deletes only the record the site made (AAAA, this name, 100::, proxied).
 // Run: node deploy/provision/tests/bind-host-test.mjs
-// PF_SRC=<dir holding provision/ and onboard/> runs the same cases against a copy (bind-host-mutations.sh breaks one check).
+// PF_SRC=<dir holding provision/, onboard/ and release/> runs the same cases against a copy.
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -138,8 +138,10 @@ const addRun = (a, env, tokenFile) => cli.addCommand(a.ctx, { ...addParsed, toke
 }
 {
   const a = api({ scripts: [] }); const tf = join(bundle, 'unset.token');
-  const r = await addRun(a, addEnv(), tf); // WP_HOSTNAME and WFP_SUBDOMAIN both unset
-  ok('add: an unset WP_HOSTNAME derives <name>.<zone name>', r.result.hostname === 'alpha.skyphusionwp.dev');
+  let r;
+  const msg = await rej(async () => { r = await addRun(a, addEnv(), tf); }); // WP_HOSTNAME and WFP_SUBDOMAIN both unset
+  ok('add: an unset WP_HOSTNAME derives <name>.<zone name>' + (msg === null ? '' : ` (add failed: ${msg})`),
+    msg === null && r.result.hostname === 'alpha.skyphusionwp.dev');
   ok('add: no request names undefined or workers.dev', a.calls.every((c) => !/undefined|workers\.dev/.test(c.url)));
   ok('add: the only non-API host is the derived site host', a.nonCf().length > 0 && a.nonCf().every((c) => c.url.startsWith('https://alpha.skyphusionwp.dev/')));
 }
@@ -157,8 +159,12 @@ const addRun = (a, env, tokenFile) => cli.addCommand(a.ctx, { ...addParsed, toke
   const msg = await rej(() => pre.preflightAdd(pctx, { cmd: 'add', kind: 'wp', name: 'alpha' }, { ...env, WP_HOSTNAME: 'alpha.attacker.example' }, { log: () => {} }));
   ok('preflight: a host outside the zone is refused with nothing made', /preflight failed, nothing was made/.test(msg || '') && /not inside the SaaS zone/.test(msg || '') && a.writes().length === 0);
   const logs = [];
-  const r = await pre.preflightAdd(pctx, { cmd: 'add', kind: 'wp', name: 'alpha' }, env, { log: (m) => logs.push(m) });
-  ok('preflight: an unset WP_HOSTNAME is derived, returned and printed', r.env.WP_HOSTNAME === 'alpha.skyphusionwp.dev' && logs.some((l) => /WP_HOSTNAME=alpha\.skyphusionwp\.dev/.test(l)));
+  let r;
+  const error = await rej(async () => {
+    r = await pre.preflightAdd(pctx, { cmd: 'add', kind: 'wp', name: 'alpha' }, env, { log: (m) => logs.push(m) });
+  });
+  ok('preflight: an unset WP_HOSTNAME is derived, returned and printed',
+    error === null && r.env.WP_HOSTNAME === 'alpha.skyphusionwp.dev' && logs.some((l) => /WP_HOSTNAME=alpha\.skyphusionwp\.dev/.test(l)));
 }
 
 // ---- 4. remove: a stale WP_HOSTNAME that points at another site's entry
