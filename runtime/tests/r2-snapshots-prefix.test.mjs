@@ -2,13 +2,13 @@
 // _snapshots/ holds the site's own database backups. The Worker (db-snapshot.mjs) and the deploy tool
 // (deploy/wfp/snapshot.py, over S3) are the only readers and writers. The R2 op path that site PHP
 // drives refuses every op kind on it, in every spelling, and a listing never names it.
-// The second half runs the REAL r2opInner source from index.js against a fake bucket.
+// Run both the shipped R2 operation and AI alt text handler against a fake bucket.
 import { aiAltOp } from '../index/service-ops.mjs';
+import { r2op } from '../index/r2-ops.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import * as guard from '../r2-owned-prefix.mjs';
 import { isDeployOwned, isReadGuarded, readKeys, refuseOp, filterListing } from '../r2-owned-prefix.mjs';
 import { SNAPSHOT_PREFIX, snapshotKey } from '../db-snapshot.mjs';
 
@@ -71,12 +71,8 @@ test('filterListing drops keys and folders at or under _snapshots/ and keeps the
 	assert.deepEqual(out, { ok: true, keys: ['a.txt'], prefixes: ['_build/', 'uploads/'], truncated: false });
 });
 
-// The real r2opInner, cut out of index.js, with its collaborators faked.
+// Run the shipped R2 operation with a fake bucket.
 function loadInner(calls, listing) {
-	const src = engineSrc();
-	const a = src.indexOf('async function r2opInner(op) {');
-	const b = src.indexOf('\n}\n', a);
-	assert.ok(a > 0 && b > a, 'r2opInner found in index.js');
 	const obj = (k) => (calls.push(['get', k]), { body: 'x', httpMetadata: {}, size: 0, uploaded: new Date(0), arrayBuffer: async () => new ArrayBuffer(0) });
 	const bucket = {
 		get: async (k) => obj(k),
@@ -85,20 +81,8 @@ function loadInner(calls, listing) {
 		delete: async (k) => calls.push(['delete', k]),
 		list: async (o) => (calls.push(['list', o.prefix]), listing || { objects: [], delimitedPrefixes: [] }),
 	};
-	const ctx = {
-		ENV: { MEDIA: bucket, IMAGES: { info: async (b) => (calls.push(['info']), { format: 'png', width: 1, height: 1, fileSize: 1 }) } },
-		dbState: { undoLog: null, sqlDb: null },
-		uploadIntentMark: async () => {},
-		r2RecordIfNew: async () => {},
-		releaseReservedKey: async () => {},
-		b64decode: () => new Uint8Array(),
-		b64encode: () => '',
-		imageJob: async (B, j) => (j.src && (await B.get(j.src)), j.dest && (await B.put(j.dest)), new Uint8Array()),
-		refuseOp: guard.refuseOp,
-		filterListing: guard.filterListing,
-	};
-	const names = Object.keys(ctx);
-	return new Function(...names, src.slice(a, b + 2) + '\nreturn r2opInner;')(...names.map((n) => ctx[n]));
+	const state = { env: { MEDIA: bucket, IMAGES: { info: async () => (calls.push(['info']), { format: 'png', width: 1, height: 1, fileSize: 1 }) } }, dbState: {}, stats: { r2: {} }, uploadRun: null };
+	return (op) => r2op(op, state);
 }
 
 test('r2opInner refuses every op kind on _snapshots/ in every spelling and touches nothing', async () => {
@@ -164,7 +148,8 @@ test('r2opInner still serves normal keys and leaves _build/ reads and mutation r
 
 test('the Worker snapshot writer and the op path are separate: the op path source has no snapshot call', () => {
 	const src = engineSrc();
-	const a = src.indexOf('async function r2opInner(op) {');
+	const a = src.indexOf('async function r2opInner(op, state) {');
+	assert.ok(a >= 0, 'the R2 op exists');
 	const body = src.slice(a, src.indexOf('\n}\n', a));
 	assert.doesNotMatch(body, /takeSnapshot|SNAPSHOT_PREFIX|dbimport/);
 	assert.match(readFileSync(new URL('../db-snapshot.mjs', import.meta.url), 'utf8'), /await media\.put\(key, bytes/);

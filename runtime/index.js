@@ -1,8 +1,8 @@
 // Spike B2: WordPress in a Worker, database on D1.
 import { sqlImport } from './sql-import.js';
-import { refuseOp, isDeployOwned, isReadGuarded, filterListing } from './r2-owned-prefix.mjs'; // #1729: no mutation under a deploy-owned prefix
+import { isReadGuarded } from './r2-owned-prefix.mjs';
 import { sqlImportRefusal, serveSqlImport } from './sqlimport-route.mjs';
-import { releaseReservedName, releaseReservedD1, tryReserveName, RESERVE_DDL, RESERVE_INSERT } from './r2-reserve.mjs';
+import { MAX_BODY_BYTES, MAX_UPLOAD_BYTES, STAGE_MIN_BYTES, stageUpload, r2op, deleteFrameR2 as deleteFrameR2WithState, uploadSweepThrottled, runMediaSweep, serveInvoice } from './index/r2-ops.mjs';
 import { collapsedSlashRedirect } from './slash-path.mjs';
 import { emailBackoffDelay } from './email-queue.mjs';
 import { boundedWait, TIMED_OUT } from './promise-bound.mjs';
@@ -26,9 +26,9 @@ import { SNAPSHOT_PATH, snapshotGate, gateResponse, takeSnapshot } from './db-sn
 import { cronCleanDue, cronLegDue, cronBacklogNext, cronBacklogDue, cronBacklogGapMs, backlogStreak } from './cron-bound.mjs';
 import { CRON_RUN_KEY, cronBackoff, cronRunStart, cronRunDone, cronRunDeferred, cronMarkOf, cronFatalOf } from './cron-health.mjs';
 import { emailDueRoute, EMAIL_DUE_PATH, EMAIL_DUE_HEADER, aCronObjectOff, approachACronEnabled, approachACronScheduled, cronSelfTickOn, CRON_TICK_PATH, CRON_TICK_HEADER, CRON_OBJECT_NAME, CRON_BUILD_HEADER, CRON_BUILD_PATH, cronVersionAbort, cronBuildState, CRON_WAKE_PATH, CRON_WAKE_HEADER, cronWakeRoute, cronObjectWake } from './a-cron.mjs';
-import { isMediaUploadRequest, sweepUploadOrphans, markNewKey, clearMarkers } from './upload-intent.mjs';
+import { isMediaUploadRequest, clearMarkers } from './upload-intent.mjs';
 import { cronFailureLine } from './cron-error.mjs';
-import { pdfInvoiceEnabled, verifyDownload, parseDownloadQuery } from './pdf-invoice.mjs';
+import { pdfInvoiceEnabled } from './pdf-invoice.mjs';
 import { turnstileEnabled, turnstileForms, sanitizeSiteKey, verifyToken, siteHost, TURNSTILE_ACTION, setResultHeader, takeResultHeader, turnstileRoute, readRouteFields, readGatedToken, encodeResult, TurnstileSlot, turnstileTimeoutMs, retryAfterFor } from './turnstile.mjs';
 import { analyticsEnabled } from './analytics.mjs';
 import { aiAltOp, purgeZoneOp, browserRenderOp, turnstileOp, analyticsOp } from './index/service-ops.mjs';
@@ -61,7 +61,7 @@ import { refuseSocketsDecorator, parseMessage } from './runtime-guards.mjs';
 import wasmModule from './vendor/php_8_3.wasm';
 import * as loader from './vendor/php_8_3.js';
 import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__dont__use } from '@php-wasm/universal';
-import { tablePrefix, readFailed, ocGroupOf, dbTableOf, diffCounts, ocKvKey, RunEnded, RUN_ENDED_REPLY, lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, disposeRpc, b64encode, b64decode, sqlChanges, sqlParams, sqlRow, quoteId } from './index/pure.mjs'; // #1995: the pure helpers
+import { tablePrefix, readFailed, ocGroupOf, dbTableOf, diffCounts, ocKvKey, RunEnded, RUN_ENDED_REPLY, lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, disposeRpc, b64encode, b64decode, sqlParams, sqlRow, quoteId } from './index/pure.mjs'; // #1995: the pure helpers
 import { createLfs, tracing, evictLazy, lazyFile, mountLazyZip } from './index/lazy-fs.mjs'; // #2012: the lazy file system
 import { createPacks, remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, remoteSiteFile, remoteFile, loadBootPacks, dropBootPack } from './index/packs.mjs'; // #2012: the remote and site packs
 import { headroomStream } from './headroom.mjs';
@@ -496,59 +496,6 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 		},
 	);
 }
-// D1 keeps a row up to 2 MB. A larger body cannot be stored, and a 4 MB body
-// ran the isolate out of memory (measured 2026-11-04). Override with MAX_BODY_BYTES.
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
-// A media upload can be larger: the Worker stores it in R2 first, and PHP gets
-// a small marker (php/r2-uploads.php). 20 MB is the Images binding input limit.
-const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
-const STAGE_MIN_BYTES = 1024 * 1024;
-
-// The type of a file from its first bytes, and whether it looks like markup or code.
-function sniff(b) {
-	const at = (o, str) => [...str].every((c, i) => b[o + i] === c.charCodeAt(0));
-	let type = 'application/octet-stream';
-	if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) type = 'image/jpeg';
-	else if (at(0, '\x89PNG')) type = 'image/png';
-	else if (at(0, 'GIF8')) type = 'image/gif';
-	else if (at(0, 'RIFF') && at(8, 'WEBP')) type = 'image/webp';
-	else if (at(4, 'ftyp')) {
-		const brand = String.fromCharCode(...b.slice(8, 12));
-		type = /avif|avis/.test(brand) ? 'image/avif' : /heic|heix|mif1|msf1/.test(brand) ? 'image/heic' : 'video/mp4';
-	} else if (at(0, '%PDF')) type = 'application/pdf';
-	const head = new TextDecoder().decode(b.slice(0, 1024)).toLowerCase();
-	return { type, dangerous: /<\?php|<script|<html|<!doctype html|<svg/.test(head) };
-}
-
-async function stageFile(env, bytes, contentType) {
-	const key = 'staging/' + crypto.randomUUID();
-	await env.MEDIA.put(key, bytes, { httpMetadata: { contentType: contentType || 'application/octet-stream' } });
-	const s = sniff(bytes);
-	return new TextEncoder().encode('R2STAGED\n' + JSON.stringify({ key, size: bytes.length, sniffed: s.type, dangerous: s.dangerous }));
-}
-
-// Store the file part(s) of a large media upload in R2. Returns the body and
-// content type PHP gets instead.
-async function stageUpload(req, env) {
-	const ct = req.headers.get('content-type') || '';
-	if (/^multipart\/form-data/i.test(ct)) {
-		const form = await req.formData();
-		const out = new FormData();
-		for (const [k, v] of form) {
-			if (typeof v !== 'string' && v.size > 0) {
-				const marker = await stageFile(env, new Uint8Array(await v.arrayBuffer()), v.type);
-				out.append(k, new File([marker], v.name, { type: v.type }));
-			} else {
-				out.append(k, v);
-			}
-		}
-		const res = new Response(out);
-		return { body: new Uint8Array(await res.arrayBuffer()), contentType: res.headers.get('content-type') };
-	}
-	const marker = await stageFile(env, new Uint8Array(await req.arrayBuffer()), ct);
-	return { body: marker, contentType: ct };
-}
-
 // Every statement failure goes through here. resetFailTotal counts the isolate memory resets among
 // them and only grows, so a cron tick can read how many writes it has lost so far (#362) even when
 // trimStats cuts the list.
@@ -651,7 +598,7 @@ async function handleMessage(raw, epoch = runEpoch) {
 	if (m.optionPrime) { const o = m.optionPrime; const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : null); console.log(JSON.stringify({ m: 'option-prime', iso: ISOLATE_ID, n: n(o.n), bytes: n(o.bytes), listed: n(o.listed) })); return '1'; }
 	if (m.qtraceOn) return qtrace ? '1' : '0'; // #296 step 3: PHP asks once per request whether to send callers
 	if (m.memMark) { console.log(JSON.stringify({ m: 'mem-mark', ...(typeof m.id === 'string' && MEM_ID_RE.test(m.id) ? { id: m.id } : {}), k: m.memMark })); return '1'; }
-	if (m.r2) return JSON.stringify(await r2op(m.r2));
+	if (m.r2) return JSON.stringify(await r2op(m.r2, r2State));
 	if (m.email) return JSON.stringify(await emailOp(m.email, ENV, mailState, stats));
 	if (m.emailDue) { mailState.emailDueRequest = true; return '1'; }
 	if (m.aiAlt) return JSON.stringify(await aiAltOp(m.aiAlt, ENV, stats));
@@ -1266,22 +1213,14 @@ async function boot(origin) {
 	return { php, handler, bootMs: { wasm: tWasm, site: tSite, files: tFiles, fileCount: count, fileBytes, opcacheFiles, memAt, marks: { b0: tB0, waitDone: tWaitDone, t0, wasm: tWasm, site: tSite, files: tFiles, end: Date.now(), reused: !!reuse, salted: tSalted, check0: tCheck0, check1: tCheck1, rc0, rc1: remoteCounters(stats) } } };
 }
 
-let reserveTableReady = false;
+// Upload state belongs to the Worker. Read the live bindings when an R2 operation uses them.
+const r2State = {
+	dbState, stats, reserveTableReady: false, uploadRun: null, uploadSweepAt: 0,
+	get env() { return ENV; },
+	get dbHandler() { return dbHandler; },
+	get runCallId() { return runCallId; },
+};
 
-// Source from R2, transforms by the Images binding, result to R2 (if dest).
-async function imageJob(B, job) {
-	const o = await B.get(job.src);
-	if (!o) throw new Error('source not found: ' + job.src);
-	let h = ENV.IMAGES.input(o.body);
-	for (const t of job.ops || []) h = h.transform(t);
-	const out = await h.output({ format: job.format, ...(job.quality ? { quality: job.quality } : {}) });
-	const bytes = new Uint8Array(await out.response().arrayBuffer());
-	if (job.dest) {
-		await uploadIntentMark(B, job.dest); // #1039: a sub-size written by the Images binding is a created key too
-		await B.put(job.dest, bytes, { httpMetadata: { contentType: job.format } });
-	}
-	return bytes;
-}
 // Set by the Edge Cache mu-plugin when content changes. Read after the request.
 const purge = { purgeRequested: false, gatewayPurger: null }; // #1998: the purge state of index/page-cache.mjs, passed in
 // The mail state (#1996): the bindings the email area (runtime/index/email.mjs) reads and writes, as one object passed in. Were six
@@ -1305,231 +1244,10 @@ const PURGE_STATE_KEY = 'skyphusion-purge';
 const PURGE_ONLY_KEY = 'skyphusion-purge-only';
 const ORIGIN_KEY = 'skyphusion-origin';
 
-// One R2 operation for the R2 Uploads mu-plugin (php/r2-uploads.php).
-// Bodies cross the PHP to JS bridge as base64.
-async function r2op(op) {
-	const t0 = Date.now();
-	try {
-		return await r2opInner(op);
-	} finally {
-		// Wall time advances during I/O, so these numbers are real.
-		const ms = Date.now() - t0;
-		stats.r2[op.op] = stats.r2[op.op] || { n: 0, ms: 0 };
-		stats.r2[op.op].n++;
-		stats.r2[op.op].ms += ms;
-	}
+// Keep the two-argument rollback callback used by txnRecover.
+function deleteFrameR2(req, keys) {
+	return deleteFrameR2WithState(req, keys, r2State);
 }
-
-async function r2opInner(op) {
-	try {
-		// #1729: _build/ is written by the deploy tool only; a write, copy target, move source or delete there is refused.
-		// #1651: _snapshots/ is the site backups; every op on it, read or write, is refused, and a list never names it.
-		const refused = refuseOp(op);
-		if (refused) return refused;
-		const B = ENV.MEDIA;
-		if (op.op === 'get') {
-			const o = await B.get(op.key, op.length ? { range: { offset: op.offset || 0, length: op.length } } : undefined);
-			if (!o) return { ok: true, found: false };
-			const bytes = new Uint8Array(await o.arrayBuffer());
-			return { ok: true, found: true, body: b64encode(bytes), size: o.size, mtime: Math.floor(o.uploaded.getTime() / 1000) };
-		}
-		if (op.op === 'head') {
-			const o = await B.head(op.key);
-			return o ? { ok: true, found: true, size: o.size, mtime: Math.floor(o.uploaded.getTime() / 1000) } : { ok: true, found: false };
-		}
-		if (op.op === 'put') {
-			// #352: a put may become an orphan if the request rolls back (its attachment rows go). Logged for the sweep.
-			if (dbState.undoLog && dbState.undoLog.frameOpen()) console.log(JSON.stringify({ m: 'frame-r2-put', key: String(op.key).slice(0, 200) }));
-			// #1039: a key this request CREATES is recorded before the put, so a proven rollback deletes it. An overwrite is
-			// never recorded: the old bytes are gone either way, and a kept row may point at the key.
-			await uploadIntentMark(B, op.key); // #1039, approach A: an upload's created file is marked first
-			await r2RecordIfNew(B, op.key);
-			await B.put(op.key, b64decode(op.body), { httpMetadata: { contentType: op.type || 'application/octet-stream' } });
-			return { ok: true };
-		}
-		if (op.op === 'copy') {
-			// Copy inside R2 (rename, staged uploads). The bytes never go to PHP.
-			if (dbState.undoLog && dbState.undoLog.frameOpen() && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-copy'); // #352: may replace bytes
-			const o = await B.get(op.from);
-			if (!o) return { ok: true, found: false };
-			await uploadIntentMark(B, op.to); // #1039: as a put
-			await r2RecordIfNew(B, op.to); // #1039: as a put
-			await B.put(op.to, o.body, { httpMetadata: { contentType: op.type || o.httpMetadata?.contentType || 'application/octet-stream' } });
-			if (op.move) {
-				await releaseReservedKey(op.from);
-				await B.delete(op.from);
-			}
-			return { ok: true, found: true };
-		}
-		if (op.op === 'delete') {
-			if (dbState.undoLog && dbState.undoLog.frameOpen() && dbState.sqlDb) dbState.undoLog.commitPoint(dbState.sqlDb, 'r2-delete'); // #352: the bytes are gone
-			await releaseReservedKey(op.key);
-			await B.delete(op.key);
-			return { ok: true };
-		}
-		if (op.op === 'info') {
-			const o = await B.get(op.key);
-			if (!o) return { ok: true, found: false };
-			const i = await ENV.IMAGES.info(o.body); // .info() is not billed
-			return { ok: true, found: true, format: i.format, width: i.width, height: i.height, size: i.fileSize };
-		}
-		if (op.op === 'image') {
-			const bytes = await imageJob(B, op);
-			return { ok: true, size: bytes.length, ...(op.body ? { body: b64encode(bytes) } : {}) };
-		}
-		if (op.op === 'images') {
-			// Several Images jobs in parallel (sub-sizes of one upload).
-			const results = await Promise.allSettled((op.jobs || []).map((j) => imageJob(B, j)));
-			const failed = results.filter((x) => x.status === 'rejected').map((x) => String(x.reason));
-			return { ok: true, failed };
-		}
-		if (op.op === 'reserve' && dbState.sqlDb) {
-			// #946: one insert owns the name. releaseReservedKey drops that row when the file goes.
-			// #952: a row whose object is already gone is taken again. One PHP request runs at a time.
-			return { ok: true, reserved: tryReserveName(dbState.sqlDb, op.key, !!(await B.head(op.key)), Date.now(), sqlChanges) };
-		}
-		if (op.op === 'reserve') {
-			// Approach A has no D1: r2-uploads.php falls back to core's unique names.
-			if (!ENV.DB) return { ok: false, error: 'unknown r2 op reserve' };
-			// One atomic insert decides who gets a file name.
-			if (!reserveTableReady) {
-				await ENV.DB.prepare(RESERVE_DDL).run();
-				reserveTableReady = true;
-			}
-			if (await B.head(op.key)) return { ok: true, reserved: false };
-			// Do not drop a leftover row here. Two isolates can reserve one name at once.
-			const r = await ENV.DB.prepare(RESERVE_INSERT).bind(op.key, Date.now()).run();
-			return { ok: true, reserved: r.meta.changes === 1 };
-		}
-		if (op.op === 'list') {
-			const l = await B.list({ prefix: op.prefix, delimiter: '/', limit: op.limit || 1000 });
-			const out = { ok: true, keys: l.objects.map((o) => o.key), prefixes: l.delimitedPrefixes };
-			// #1424: PHP treats only boolean false as a full page. A missing value marks nobody absent.
-			if (typeof l.truncated === 'boolean') out.truncated = l.truncated;
-			return filterListing(out);
-		}
-		return { ok: false, error: 'unknown r2 op' };
-	} catch (e) {
-		return { ok: false, error: String((e && e.message) || e) };
-	}
-}
-
-// #1039: record an R2 key the armed request is about to CREATE (undo-log.mjs r2Created). head() only when recording is on.
-async function r2RecordIfNew(B, key) {
-	if (!dbState.undoLog || !dbState.sqlDb || !dbState.undoLog.r2Tracking()) return;
-	try {
-		if (!(await B.head(key))) dbState.undoLog.r2Created(dbState.sqlDb, key);
-	} catch (e) {
-		console.log(JSON.stringify({ m: 'frame-r2-record-failed', error: String((e && e.message) || e).slice(0, 160) }));
-	}
-}
-// #1039: delete the R2 keys a rolled-back request created, and their name reservations (#946). True when every key went
-// (then the record is forgotten); false keeps the record, and the caller must not claim that nothing was saved.
-async function deleteFrameR2(req, keys) {
-	if (!keys || !keys.length) return true;
-	let failed = 0;
-	let skipped = 0;
-	for (const k of keys) {
-		// The list comes from _wp_frame_r2, a table in the SQLite site statements run on: never delete a deploy-owned key.
-		if (isDeployOwned(k)) {
-			skipped++;
-			continue;
-		}
-		try {
-			await releaseReservedKey(k);
-			await ENV.MEDIA.delete(k);
-		} catch {
-			failed++;
-		}
-	}
-	console.log(JSON.stringify({ m: 'frame-r2-deleted', req, n: keys.length - failed - skipped, failed, skipped }));
-	if (!failed && dbState.undoLog && dbState.sqlDb) dbState.undoLog.r2Forget(dbState.sqlDb, req);
-	return failed === 0;
-}
-// #1039, approach A (upload-intent.mjs): the R2 keys the PHP request now running created, or null when this
-// is not approach A. One PHP run at a time (withPhp), so one slot. Each new key is marked before its put.
-let uploadRun = null;
-async function uploadIntentMark(B, key) {
-	if (!uploadRun) return;
-	const mark = await markNewKey(B, key, { reqId: runCallId || '', log: (e) => console.log(JSON.stringify(e)) });
-	if (mark.marked) uploadRun.push(String(key));
-}
-// The sweep at the start of a media upload, at most once per 10 minutes per site.
-// Throttle: OC_KV key pf:upload-sweep with expirationTtl 600. That is the KV approach A already binds
-// for the object-cache L2 (present or absent per site). With no OC_KV binding, uploadSweepAt is a
-// per-isolate timestamp of the same 10 minutes. The A_CRON tick calls runMediaSweep and does not take this throttle.
-let uploadSweepAt = 0;
-async function uploadSweepThrottled(env) {
-	// oneShot is the read that does not share the PHP connection (mysql-lean-bridge.js, the default approach A
-	// entry). The mysql2 entry does not register it, so the sweep does not run there.
-	if (!env || !env.MEDIA || !dbHandler || typeof dbHandler.oneShot !== 'function') return;
-	const KEY = 'pf:upload-sweep';
-	try {
-		if (env.OC_KV) {
-			if (await env.OC_KV.get(KEY)) return;
-			await env.OC_KV.put(KEY, '1', { expirationTtl: 600 });
-		} else {
-			if (Date.now() - uploadSweepAt < 600000) return;
-			uploadSweepAt = Date.now();
-		}
-	} catch (e) {
-		// A broken throttle must not skip the sweep and must not fail the upload. Two isolates may both sweep.
-		console.log(JSON.stringify({ m: 'media-sweep-throttle', error: String((e && e.message) || e).slice(0, 160) }));
-	}
-	await runMediaSweep(env);
-}
-async function runMediaSweep(env) {
-	if (!env || !env.MEDIA || !dbHandler || typeof dbHandler.oneShot !== 'function') return;
-	try {
-		await sweepUploadOrphans({
-			bucket: env.MEDIA,
-			query: (sql) => dbHandler.oneShot(env, sql),
-			prefix: tablePrefix(env),
-			log: (e) => console.log(JSON.stringify(e)),
-			release: (k) => releaseReservedKey(k),
-		});
-	} catch (e) {
-		console.log(JSON.stringify({ m: 'media-sweep', seen: 0, 'kept-attached': 0, deleted: 0, 'kept-error': 0, 'skipped-fresh': 0, 'kept-other': 0, 'kept-shape': 0, error: String((e && e.message) || e).slice(0, 160) }));
-	}
-}
-
-async function releaseReservedKey(key) {
-	// #946: free the name before the object goes. A concurrent upload still sees the object and refuses the name.
-	if (dbState.sqlDb) {
-		releaseReservedName(dbState.sqlDb, key);
-		return;
-	}
-	if (ENV && ENV.DB) await releaseReservedD1(ENV.DB, key);
-}
-
-// GET/HEAD /skyphusion-invoice?k=&e=&s= : a signed, expiring link to an order's invoice
-// PDF (issue #227). verifyDownload checks the HMAC, the expiry and that the key is a
-// well-formed invoices/ key, so a link cannot be edited to read another object or used
-// after it expires. The secret never leaves the Worker.
-async function serveInvoice(req, env, url) {
-	const { key, exp, sig } = parseDownloadQuery(url.searchParams);
-	const ok = await verifyDownload(env.INVOICE_TOKEN, key, exp, sig, Math.floor(Date.now() / 1000));
-	if (!ok) return new Response('invalid or expired link', { status: 403 });
-	let o;
-	try {
-		o = await env.MEDIA.get(key);
-	} catch {
-		return new Response('not found', { status: 404 });
-	}
-	if (!o) return new Response('not found', { status: 404 });
-	const h = new Headers();
-	o.writeHttpMetadata(h);
-	if (!h.has('content-type')) h.set('content-type', 'application/pdf');
-	h.set('etag', o.httpEtag);
-	h.set('content-length', String(o.size));
-	// An invoice is per customer: never let the edge cache keep it.
-	h.set('cache-control', 'private, no-store');
-	h.set('x-content-type-options', 'nosniff');
-	h.set('content-disposition', 'inline; filename="invoice.pdf"');
-	return new Response(req.method === 'HEAD' ? null : o.body, { status: 200, headers: h });
-}
-
-
 
 // Outbound HTTP for PHP (php/http-bridge.php, issue #26). WordPress's wp_remote_*()
 // requests come here and go out with fetch(). The design is WordPress
@@ -2291,7 +2009,7 @@ export class PhpRuntime extends DurableObject {
 			if (pulled.pulled) console.log(JSON.stringify({ m: 'alarm', pulledBy: 'a-cron-tick', plan: plan.action, wasInMs: pulled.was - tickNow }));
 			else if (due) console.log(JSON.stringify({ m: 'alarm', heldBy: 'a-cron-tick', idle: true, streak: idleStreak, inMs: Number(tickAlarm) - tickNow }));
 			// #1039: the A_CRON tick sweeps stale media markers. Bounded. A failure does not fail the tick.
-			await runMediaSweep(env);
+			await runMediaSweep(env, r2State);
 			return Response.json({ ok: true, tick: 'cron', alarm: watch.state, at: watch.at, ...(pulled.pulled ? { pulled: true } : {}) }, { headers: { 'cache-control': 'no-store' } });
 		}
 		const origin = raw.headers.get(ORIGIN_HEADER);
@@ -3528,8 +3246,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// #1039: at the start of a media upload, sweep stale markers (once per 10 minutes per site) so a dead
 			// upload's name is free before this upload picks one. Marking itself is armed later, around handler.request.
 			// Null here so a request that died before its clear cannot collect this request's keys.
-			uploadRun = null;
-			if (dbHandler && isMediaUploadRequest(req.method, url.pathname, url.search)) await uploadSweepThrottled(env);
+			r2State.uploadRun = null;
+			if (dbHandler && isMediaUploadRequest(req.method, url.pathname, url.search)) await uploadSweepThrottled(env, r2State);
 			const start = { dbTables: { ...stats.dbTables }, ocGroups: { ...stats.ocGroups }, r2: r2OpsSnapshot(stats.r2), calls: stats.calls, ms: stats.ms, fail: stats.failures.length, log: stats.log.length, rowsRead: stats.rowsRead, rowsWritten: stats.rowsWritten, inflates: stats.inflates, inflateBytes: stats.inflateBytes, reinflates: stats.reinflates, lazyWrites: stats.lazyWrites, rfN: stats.rfN, rfBytes: stats.rfBytes, rfMs: stats.rfMs, rfFail: stats.rfFail, rfCapped: stats.rfCapped, rsN: stats.rsN, rsBytes: stats.rsBytes, rsMs: stats.rsMs, rsFail: stats.rsFail, rsCapped: stats.rsCapped, rsRetry: stats.rsRetry, ocCalls: stats.ocCalls, ocHits: stats.ocHits, l2N: stats.l2N, l2Ms: stats.l2Ms, l2Hits: stats.l2Hits, httpCalls: stats.httpCalls, httpMs: stats.httpMs, txnOps: stats.txnOps, undoRows: stats.undoRows };
 			const delta = () => ({ calls: stats.calls - start.calls, ms: stats.ms - start.ms, failures: stats.failures.slice(start.fail), log: stats.log.slice(start.log) });
 			const t0 = Date.now();
@@ -3622,7 +3340,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			const tPhp = Date.now();
 			// #1039: approach A marks each R2 key this request creates. Armed here, after the early returns, so a
 			// probe or /_install does not leave markers it never clears.
-			uploadRun = dbHandler ? [] : null;
+			r2State.uploadRun = dbHandler ? [] : null;
 			lastMemTrace = null;
 			const r = await handler.request({ url: handoffUrl(url.origin, url.pathname, url.search), method: req.method, headers, body });
 			if (runEpochAtStart !== runEpoch) throw new RunEnded(); // bd1201 (#1571): this run was ended by the lock while it waited; nothing below may touch the new run
@@ -3631,13 +3349,13 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			const phpOnlyMs = Date.now() - tPhp;
 			// #1039: PHP answered, any status. This request's files stay; its markers go in waitUntil.
 			// A kill before this line leaves the markers, and the sweep decides.
-			if (uploadRun && uploadRun.length) {
-				const keys = uploadRun.slice();
+			if (r2State.uploadRun && r2State.uploadRun.length) {
+				const keys = r2State.uploadRun.slice();
 				const p = clearMarkers(ENV.MEDIA, keys);
 				if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
 				else await p;
 			}
-			uploadRun = null;
+			r2State.uploadRun = null;
 			const op1 = wantOpcache ? opcacheMark(await opcacheStats(php), php) : null;
 			// Approach A: close this request's MySQL connection after the response.
 			if (dbHandler) (ctx ? ctx.waitUntil(dbHandler.end()) : dbHandler.end());

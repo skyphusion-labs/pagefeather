@@ -340,17 +340,18 @@ test('clearMarkers deletes each marker and ignores a delete that fails', async (
 
 test('index.js: mark before the put and the copy, clear on any PHP answer, sweep on upload and on the A_CRON tick', () => {
 	const src = engineSrc();
-	assert.match(src, /await uploadIntentMark\(B, op\.key\);[^\n]*\n\t+await r2RecordIfNew\(B, op\.key\);\n\t+await B\.put\(op\.key/);
-	assert.match(src, /await uploadIntentMark\(B, op\.to\);/);
-	assert.match(src, /await uploadIntentMark\(B, job\.dest\);/);
-	assert.match(src, /markNewKey\(B, key, \{ reqId: runCallId \|\| ''/);
-	assert.match(src, /if \(dbHandler && isMediaUploadRequest\(req\.method, url\.pathname, url\.search\)\) await uploadSweepThrottled\(env\);/);
-	assert.match(src, /uploadRun = dbHandler \? \[\] : null;\n\t+lastMemTrace = null;\n\t+const r = await handler\.request/);
+	assert.match(src, /await r2op\(m\.r2, r2State\)/);
+	assert.match(src, /await uploadIntentMark\(B, op\.key, state\);[^\n]*\n\t+await r2RecordIfNew\(B, op\.key, state\);\n\t+await B\.put\(op\.key/);
+	assert.match(src, /await uploadIntentMark\(B, op\.to, state\);/);
+	assert.match(src, /await uploadIntentMark\(B, job\.dest, state\);/);
+	assert.match(src, /markNewKey\(B, key, \{ reqId: state\.runCallId \|\| ''/);
+	assert.match(src, /if \(dbHandler && isMediaUploadRequest\(req\.method, url\.pathname, url\.search\)\) await uploadSweepThrottled\(env, r2State\);/);
+	assert.match(src, /r2State\.uploadRun = dbHandler \? \[\] : null;\n\t+lastMemTrace = null;\n\t+const r = await handler\.request/);
 	assert.match(src, /const p = clearMarkers\(ENV\.MEDIA, keys\);\n\t+if \(ctx && typeof ctx\.waitUntil === 'function'\) ctx\.waitUntil\(p\);\n\t+else await p;/);
 	assert.doesNotMatch(src, /dropMarkersOn/);
 	assert.match(src, /expirationTtl: 600/);
 	assert.match(src, /pf:upload-sweep/);
 	const tick = src.slice(src.indexOf('objectUrl.pathname === CRON_TICK_PATH'), src.indexOf('const origin = raw.headers.get(ORIGIN_HEADER);'));
-	assert.match(tick, /await runMediaSweep\(env\);/);
+	assert.match(tick, /await runMediaSweep\(env, r2State\);/);
 	assert.ok(!tick.includes('this.alarm()'), 'the tick still does not run a cron leg');
 });
