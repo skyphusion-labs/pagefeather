@@ -1,7 +1,6 @@
 // setup.mjs and teardown (#2005), against a stateful fake Cloudflare API (setup-fake-cf.mjs).
 // Run: node deploy/provision/tests/setup-test.mjs [path to a copy of setup.mjs]   (the mutation run passes a mutant copy)
 process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
-process.env.CF_RETRY_TRIES = '4';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
