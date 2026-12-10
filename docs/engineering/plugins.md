@@ -168,7 +168,7 @@ Who sets these rules up:
 
 ## Mail plugins: API mailers only
 
-Ruling (Conrad, 2026-12-05, #1754): **API mailers only. SMTP is not supported.**
+**API mailers only. SMTP is not supported.** See #1754.
 
 By default, `wp_mail()` goes through the Worker to Cloudflare Email Service ([from-lamp.md](../guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)). A mail plugin such as wp-mail-smtp replaces that transport, so a site can send through its own provider.
 
@@ -246,18 +246,18 @@ This part, and the two sections after it, are a working record for maintainers, 
 
 `tests/plugins/gate2.py` tests the Gate 2 list in `tests/plugins/gate2.txt` on the sample store with WooCommerce active. WooCommerce is the control. The Nov 5 suite above used a near-empty site; this harness does not. It runs on a throwaway site only.
 
-- **Plugins and themes are in the build** (`PLUGINS=`, `THEMES=`). Conrad's ruling (2026-11-13): installs and updates are code deploys, so the harness has no wp-admin install phase. The old `install`, `check` and `fetch` phases were removed.
+- **Plugins and themes are in the build** (`PLUGINS=`, `THEMES=`). Installs and updates are code deploys, so the harness has no wp-admin install phase. The old `install`, `check` and `fetch` phases were removed.
 - **Phases:** `function` (activate, admin screens, settings save, visible job, deactivate), `stack-activate` (tier 1), `cms` (below), and `report`.
 - **Recording:** one JSON line per request, with headers only. Every write is read back and classed `ok/ok`, `fail/fail`, `fail/changed` or `ok/unchanged`. The last two are answer/state disagreements.
 - **write-loss:** counted from `x-write-loss`, and from a Workers Logs export (`report --logs`).
 - **The report:** it prints each item's first failing step next to its prediction.
-- **One SEO plugin per site** (Conrad, 2026-11-13): Yoast and Rank Math are each tested alone. Before the harness activates one, it checks that the other is not active. If the other is active, it records a refusal and runs nothing for that item.
+- **One SEO plugin per site.** Yoast and Rank Math are each tested alone. Before the harness activates one, it checks that the other is not active. If the other is active, it records a refusal and runs nothing for that item.
 
-The first use is a one-pass prediction check (a maintainer ruling, 2026-11-13). Payments, mail, the stack profile and the 10-round runs are deferred until #293, #407 and the admin memory work (#394, #411) move.
+The first use is a one-pass prediction check. Payments, mail, the stack profile and the 10-round runs are deferred until #293, #407 and the admin memory work (#394, #411) move.
 
 ## Gate 2, tier 1: the CMS phase (#422)
 
-"Feels like WordPress" means the standard CMS work in wp-admin works (Conrad, 2026-11-13). `gate2.py cms` (code in `tests/plugins/cms.py`) measures it on the built-in stack, one step per function:
+"Feels like WordPress" means the standard CMS work in wp-admin works. `gate2.py cms` (code in `tests/plugins/cms.py`) measures it on the built-in stack, one step per function:
 
 | Function | What the phase does |
 |---|---|

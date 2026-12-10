@@ -4,7 +4,7 @@ The raw data of the block editor round on #394. It holds names, numbers, statuse
 
 ## What ran
 
-- **Client:** one headless Chromium 156 (Playwright 1.64.1), sequential, on Conrad's laptop.
+- **Client:** one headless Chromium 156 (Playwright 1.64.1), sequential, on a laptop.
 - **Steps per iteration (14):**
   - for a post: open post-new, type a title and a paragraph, Publish, reload and verify;
   - for the store's existing published post: open, append a paragraph, Save, reload and verify;
