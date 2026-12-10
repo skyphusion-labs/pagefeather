@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 jobs:
-  # Decides, cheaply, whether the 45 min build and e2e run. PR: the PR's own files (merge base to head). Merge queue:
+  # Decides whether the build and e2e jobs run. PR: the PR's own files (merge base to head). Merge queue:
   # base_sha to head_sha, which covers every PR in the group. Plain git, no third-party action.
   changes:
     runs-on: ubuntu-latest
@@ -51,13 +51,18 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The heavy job (was `opcache-build`). Skipped, not failed, when no path matched.
+  # Each suite primes its own build. Recent runs 48582932376, 48579618541 and 48581183639 took
+  # 38m42s to 53m02s in one job. The runtime e2e step took 29m41s to 38m10s, and the build took
+  # 1m09s to 1m51s. Those timings put the longest suite near 40 min, about 20 min below the
+  # unchanged limit. This is an estimate from the old jobs.
   opcache-build-run:
     needs: changes
     if: needs.changes.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [runtime, packs]
     runs-on: ubuntu-latest
-    # 60: the job ran 44 min 31 s to 44 min 48 s on three heads on 2026-11-30 (runs 46392105111, 46372120946,
-    # 46365285362), and php-source-layers-e2e.sh adds about 30 s, so 45 cancelled the remote-pack steps (run 46393423626).
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -96,6 +101,7 @@ jobs:
             exit 1
           fi
       - name: The default b-dosql build runs NO profile pass (pagefeather#2089)
+        if: matrix.suite == 'packs'
         # #2089: the hot profile is off by default on b-dosql (with it on, its seeds and setup 500; evidence on #1570).
         # This runs the REAL opcache.sh with no PROFILE_HOT, as a plain b-dosql build does, and asserts that it primed and
         # ran no profile pass. Its profile pass is the opt-in step below. build/ is saved first and put back EXACTLY.
@@ -113,6 +119,7 @@ jobs:
           echo "default b-dosql build: no profile pass, as #2089 requires"
           rm -rf build && mv "$RUNNER_TEMP/woo-on-build-default" build
       - name: WooCommerce off, PROFILE_HOT=1 (opt-in), runs the REAL profile pass to the end (pagefeather#1883)
+        if: matrix.suite == 'packs'
         # The first step primes with WOO_ACTIVE=1, so nothing here ran the WOO_ACTIVE=0 path on real
         # WordPress: pagefeather#1564 made every plain build profile, and the profile pass STOPPED on a site with no
         # product ("no product to open in the editor"). Since pagefeather#2089 a plain b-dosql build runs no pass, so this sets PROFILE_HOT=1 (the opt-in, still the pass machinery
@@ -136,6 +143,7 @@ jobs:
           grep 'WooCommerce is not active' build/profile-pages.out; tail -1 build/profile-pages.out
           rm -rf build && mv "$RUNNER_TEMP/woo-on-build" build
       - name: The request frame off and on, end to end on workerd, with its cost measured (issue #352)
+        if: matrix.suite == 'packs'
         # On the primed bundled build (before the remote steps, which empty the zips): e2e.sh and woo.py
         # both ways, then 10 saves, 10 post-new GETs and 10 public GETs read for dbMs, rows and frame.
         working-directory: runtime
@@ -144,6 +152,7 @@ jobs:
             echo "::error::frames-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
           fi
       - name: No WooCommerce block registration on admin screens that render none, on against off (issue #504)
+        if: matrix.suite == 'packs'
         # On the primed bundled build: the profile GET, the profile save and options-general.php register fewer
         # WooCommerce block types with the switch on than off (#1556: this replaced a 4 MiB peak bar, which the
         # lazy-body engine took to 0 to 2 MiB); their HTML is identical once the per-load values are blanked; the editors
@@ -154,6 +163,7 @@ jobs:
             echo "::error::woo-blocks-scope-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
           fi
       - name: The #598 reproducer flipped by #603, the recycle loop, the boot race, the bounded gate (issue #603)
+        if: matrix.suite == 'runtime'
         # recycle-stack-e2e.sh: the deploy flow and two forced recycles; with PHP_MEMORY_REUSE and BOOT_GATE on, ONE
         # live memory each time; with both off it must FAIL with the VIOLATION (the stacking is still reproduced).
         # recycle-loop-e2e.sh (#603 A): three requests on an inherited memory above the line, no recycle.
@@ -211,6 +221,7 @@ jobs:
           fi
           grep 'VIOLATION' build/recycle-red.log || { echo "::error::the red run failed for another reason"; cat build/recycle-red.log; exit 1; }
       - name: ALL OPcache files as remote packs, end to end on workerd (issue #563, OPCACHE_REMOTE, no split; and #801, the #394 L1 split)
+        if: matrix.suite == 'packs'
         # On the primed build above: the trace, opcache-remote.py, then tests/remote-e2e.sh runs the
         # pages, the admin and the store three ways (remote packs, cap 0, off). Each must work.
         working-directory: runtime
@@ -248,7 +259,7 @@ jobs:
           fi
           echo "remote steps took $(( $(date +%s) - s )) s"
       - name: The l1-e2e per-case logs, kept when a step fails (issue #1851)
-        if: failure()
+        if: failure() && matrix.suite == 'packs'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: l1-e2e-logs
@@ -259,6 +270,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: A first WooCommerce activation that died mid-install still ends installed (issue #661)
+        if: matrix.suite == 'packs'
         # The lock a dead first attempt leaves (planted by the test-only fixture tests/fixtures/wc-lock): /_activate
         # must answer active AND installed, and the store must be a real install (version, no lock, the admin's caps,
         # the customer role) with a guest page failing no statement. It builds with the fixture and rebuilds without
@@ -270,7 +282,7 @@ jobs:
           fi
 
   # THE REQUIRED CONTEXT: `opcache-build`. It always runs (pull_request and merge_group). Green means: no path
-  # matched (explicit skip line), or the build and every e2e script passed. Red on a failed or cancelled run, and
+  # matched (explicit skip line), or both build and e2e suites passed. Red on a failed or cancelled run, and
   # on a failed path check; a path check that could not run is not a pass.
   opcache-build:
     needs: [changes, opcache-build-run]
@@ -288,8 +300,11 @@ jobs:
           [ "$CHANGES" = success ] || { echo "::error::the path check did not succeed ($CHANGES)"; exit 1; }
           if [ "$RUN" = true ]; then
             [ "$BUILD" = success ] || { echo "::error::paths matched and the build/e2e result is $BUILD"; exit 1; }
-            echo "opcache-build and the e2e scripts ran and passed"
-          else
+            echo "both opcache-build suites ran and passed"
+          elif [ "$RUN" = false ]; then
             [ "$BUILD" = skipped ] || { echo "::error::no paths matched but the build result is $BUILD"; exit 1; }
             echo "skipped: no matching paths"
+          else
+            echo "::error::the path check did not report true or false ($RUN)"
+            exit 1
           fi
