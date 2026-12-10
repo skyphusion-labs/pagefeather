@@ -833,21 +833,34 @@ async function findQueueIdByName(ctx, name) {
 
 
 // createVectorizeIndex: a Cloudflare Vectorize index for the b-dosql semantic-
-// search descriptor (#201 Phase 2). Idempotent by NAME: a create conflict (409,
-// or an "already exists" error) means a prior provision made it, so find it by
-// name and reuse it rather than fail the provision, matching createQueue /
-// ensureKVNamespace. The index carries the embedding model as a Vectorize v2
-// `preset`, which fixes dimensions and metric, so a WfP-provisioned index is a
-// drop-in for the skyphusion-ai plugin that reads and writes it through the
-// binding (the plugin creates the same shape, config.preset = the bge model).
+// search descriptor (#201 Phase 2). The index carries the embedding model as a
+// Vectorize v2 `preset`, which fixes dimensions and metric, so a WfP-provisioned
+// index is a drop-in for the skyphusion-ai plugin that reads and writes it through
+// the binding (the plugin creates the same shape, config.preset = the bge model).
 // Pure fetch on cf.mjs, callable from node or a Worker.
+//
+// #1915 (TM-FI1211-21 to 26, 28): the create is the lock, and an index this call did
+// not make is never bound. The name is `wp-wfp-<site>-search`; it is not proof of
+// anything (a removed site, or another stack on the same account, can leave one with
+// content). Resource ops run on a fresh provision only, so an index that exists at
+// that point is not this site's. A 409 or an "exists" error is a REFUSAL, never a
+// reuse. The one exception is a retry after a lost success: every call sends a
+// description made of a fresh random value (the same value on each retry of this call),
+// so an index that carries it was made by this very call and is accepted. An index
+// that cannot be read, or that carries any other description, is refused.
 export async function createVectorizeIndex(ctx, name, { preset }) {
+  const description = `pagefeather-add:${globalThis.crypto.randomUUID()}`;
   const r = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/vectorize/v2/indexes`,
-    { body: { name, config: { preset } }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, an existing index (409) is found and reused below
+    { body: { name, description, config: { preset } }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked; a retry after a lost success answers 409, read below
   if (r.ok && r.result && r.result.name) return { name, created: true };
   if (r.status === 409 || r.errors.some((e) => /exist/i.test(e.message || ''))) {
     const found = await findVectorizeIndexByName(ctx, name);
-    if (found) return { name, created: false, existed: true };
+    if (found && found.description === description) return { name, created: true };
+    const e = new Error(`createVectorizeIndex(${name}) refused: a Vectorize index named ${name} already exists and this run cannot show that it made it, so it is not bound (it may hold another site's content). Nothing was uploaded. If it is a leftover, delete that index (site remove for the site, or the Cloudflare dashboard), then add the site again.`);
+    e.status = r.status;
+    e.errors = r.errors;
+    e.refused = true;
+    throw e;
   }
   throw opError('createVectorizeIndex', name, r);
 }

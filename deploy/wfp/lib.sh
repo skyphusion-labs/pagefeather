@@ -1030,18 +1030,101 @@ sys.exit(0 if any(isinstance(e, dict) and e.get("code") == 3005 for e in (d.get(
     *) echo "unknown $code" ;;
   esac
 }
-# The site's search index (#330): make it when absent (idempotent: an existing one is kept), with
-# the bge-large preset (1024 dimensions, cosine). Exit 1 when it cannot be made or read back.
-ensure_search_index() { # ensure_search_index <site>
-  local n c st; n=$(search_index "$1")
-  st=$(search_index_state "$1")
-  case "$st" in present) echo "  search index $n exists"; return 0 ;; gone) ;; *) echo "search index $n: $st; stopping" >&2; return 1 ;; esac
-  # #2078: not marked --cf-idempotent: a retry after a lost success answers "exists" (4xx), which this create does not accept.
-  c=$(api_code POST "/vectorize/v2/indexes" -H 'content-type: application/json' --data "{\"name\":\"$n\",\"config\":{\"preset\":\"$SEARCH_EMBED_PRESET\"}}")
-  case "$c" in 200|201) ;; *) echo "search index $n: create answered $c; stopping" >&2; return 1 ;; esac
-  st=$(search_index_state "$1")
-  [ "$st" = present ] || { echo "search index $n: not readable after the create ($st)" >&2; return 1; }
+# #1915 (TM-FI1211-21 to 26): the NAME of the search index (wp-wfp-<site>-search) is not proof that the index is this site's. A removed
+# site, or another stack on the same account, can leave one that holds content. An index is bound only when this run made it or one
+# of these proves it is this site's:
+#   1. its description is this site's marker (search_marker), written in the create call itself; the marker is a hash of the site
+#      workspace's own snapshot_token, which a later site of the same name (a new workspace) does not have; or
+#   2. a site made before this fix has no marker: its LIVE user Worker in this namespace already binds this very index
+#      (search_bound_live). A leftover index has no live Worker bound to it, so a new site does not meet this.
+# Anything else is a REFUSAL (return 2, before any upload, nothing written). The operator's choice is WFP_SEARCH_REPLACE_INDEX=<the exact
+# index name>: that index is deleted, made again with the marker, and bound only when it reads 0 vectors.
+search_marker() { # search_marker <site>: the marker of the site's workspace (it must be selected); fails when the token cannot be read
+  local t h
+  t=$(tfr site output -raw snapshot_token 2>/dev/null) && [ -n "$t" ] || return 1
+  h=$(printf 'pf-search-marker\n%s' "$t" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:32])') || return 1
+  printf 'pagefeather-site:%s:%s' "$1" "$h"
+}
+# The description a present index carries, or nothing.
+search_index_desc() { # search_index_desc <site>
+  local out; out=$(api GET "/vectorize/v2/indexes/$(search_index "$1")")
+  [ "${out##*$'\n'}" = 200 ] || return 0
+  printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
+try: d = json.load(sys.stdin)["result"].get("description")
+except (ValueError, KeyError, AttributeError, TypeError): d = None
+print(d if isinstance(d, str) else "")'
+}
+# 0 when the site's live user Worker already binds the index (a vectorize binding with this index_name); 1 otherwise or unreadable.
+search_bound_live() { # search_bound_live <site>
+  local out; out=$(api GET "/workers/dispatch/namespaces/$NAMESPACE/scripts/$(user_script "$1")/bindings")
+  [ "${out##*$'\n'}" = 200 ] || return 1
+  printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
+try: r = json.load(sys.stdin)["result"]
+except (ValueError, KeyError, TypeError): sys.exit(1)
+sys.exit(0 if isinstance(r, list) and any(isinstance(b, dict) and b.get("type") == "vectorize" and b.get("index_name") == sys.argv[1] for b in r) else 1)' "$(search_index "$1")"
+}
+# The vectors an index holds (Vectorize index info), or nothing when it cannot be read.
+search_index_vectors() { # search_index_vectors <site>
+  local out; out=$(api GET "/vectorize/v2/indexes/$(search_index "$1")/info")
+  [ "${out##*$'\n'}" = 200 ] || return 0
+  printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
+try: v = json.load(sys.stdin)["result"]["vectorCount"]
+except (ValueError, KeyError, TypeError): sys.exit(0)
+print(v if isinstance(v, int) and not isinstance(v, bool) else "")'
+}
+# The create: the create call is the lock. 0 made (and read back with the marker), 2 refused (the index exists: 409 or an "exists"
+# error), 1 anything else. An index it made and could not read back is removed again (TM-FI1211-26). #2078: not marked --cf-idempotent:
+# a retry after a lost success answers "exists" (4xx), which is a refusal here.
+search_index_create() { # search_index_create <site> <marker>
+  local n out c b st d; n=$(search_index "$1")
+  out=$(api POST "/vectorize/v2/indexes" -H 'content-type: application/json' --data "{\"name\":\"$n\",\"description\":\"$2\",\"config\":{\"preset\":\"$SEARCH_EMBED_PRESET\"}}")
+  c=${out##*$'\n'}; b=${out%$'\n'*}
+  case "$c" in
+    200|201) ;;
+    409) echo "search index $n: the create answered 409, so the index exists and this run did not make it; refused" >&2; return 2 ;;
+    *) if printf '%s' "$b" | grep -qi 'already exist'; then echo "search index $n: the create answered $c (already exists), so this run did not make it; refused" >&2; return 2; fi
+       echo "search index $n: create answered $c; stopping" >&2; return 1 ;;
+  esac
+  st=$(search_index_state "$1"); d=$(search_index_desc "$1")
+  if [ "$st" != present ] || [ "$d" != "$2" ]; then
+    echo "search index $n: not readable with its marker after the create ($st); removing the index this run made" >&2
+    api DELETE "/vectorize/v2/indexes/$n" > /dev/null || true
+    return 1
+  fi
   echo "  search index $n made ($SEARCH_EMBED_PRESET)"
+}
+ensure_search_index() { # ensure_search_index <site>: 0 bound or made, 2 refused (an index that is not proven this site's), 1 cannot be made or read
+  local n st m d; n=$(search_index "$1")
+  st=$(search_index_state "$1")
+  m=$(search_marker "$1") || m=""
+  case "$st" in
+    gone)
+      [ -n "$m" ] || { echo "search index $n: the site's marker cannot be made (the workspace has no readable snapshot_token); stopping before the create" >&2; return 1; }
+      search_index_create "$1" "$m"; return $? ;;
+    present) ;;
+    *) echo "search index $n: $st; stopping" >&2; return 1 ;;
+  esac
+  d=$(search_index_desc "$1")
+  if [ -n "$m" ] && [ "$d" = "$m" ]; then echo "  search index $n exists (its marker is this site's)"; return 0; fi
+  if [ -z "$d" ] && search_bound_live "$1"; then echo "  search index $n exists (no marker: made before #1915; this site's live Worker already binds it)"; return 0; fi
+  if [ "${WFP_SEARCH_REPLACE_INDEX:-}" = "$n" ]; then
+    echo "  search index $n: WFP_SEARCH_REPLACE_INDEX names it, so it is deleted and made again"
+    [ -n "$m" ] || { echo "search index $n: the site's marker cannot be made; nothing was deleted" >&2; return 1; }
+    api DELETE "/vectorize/v2/indexes/$n" > /dev/null || true
+    [ "$(search_index_state "$1")" = gone ] || { echo "search index $n: NOT gone after the delete; stopping" >&2; return 1; }
+    search_index_create "$1" "$m" || return $?
+    if [ "$(search_index_vectors "$1")" != 0 ]; then
+      echo "search index $n: the new index does not read 0 vectors; removing it and stopping" >&2
+      api DELETE "/vectorize/v2/indexes/$n" > /dev/null || true
+      return 1
+    fi
+    return 0
+  fi
+  local why="it has no marker, and no live Worker of this site binds it"
+  [ -z "$d" ] || why="its marker is another site"
+  echo "search index $n already exists and is not proven to be this site (the proof is the site marker, or, for a site made before #1915, its live Worker already binding the index; here $why). It may hold another site content, so it is NOT bound and nothing was uploaded." >&2
+  echo "  To replace it on purpose, set WFP_SEARCH_REPLACE_INDEX=$n (the exact name): that deletes the index and makes a new one for this site." >&2
+  return 2
 }
 # What the site's RECORDED settings say about search (#1785): on, off, none (no record) or unreadable.
 search_recorded() { # search_recorded <site>

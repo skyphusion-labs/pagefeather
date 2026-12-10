@@ -356,7 +356,7 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
 
 // 7f. createVectorizeIndex (#201 Phase 2): a per-site Vectorize index for the
 // semantic-search descriptor. POST /vectorize/v2/indexes with the model preset,
-// idempotent by name on a create conflict, throws on any other error.
+// refuses an index it did not make (#1915), throws on any other error.
 {
   const s = stub([{ status: 200, body: '{"success":true,"result":{"name":"wp-wfp-blog-search"}}' }]);
   const r = await createVectorizeIndex(ctxOf(s), 'wp-wfp-blog-search', { preset: '@cf/baai/bge-large-en-v1.5' });
@@ -365,13 +365,35 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
     JSON.parse(s.calls[0].body).name === 'wp-wfp-blog-search' &&
     JSON.parse(s.calls[0].body).config.preset === '@cf/baai/bge-large-en-v1.5');
   ok('createVectorizeIndex returns created on a fresh index', r.created === true && r.name === 'wp-wfp-blog-search');
+  // #1915 (TM-FI1211-21, 22, 24, 28): a 409 or "exists" is a REFUSAL, never a reuse. The name is not proof.
+  const exists = '{"success":false,"errors":[{"code":1000,"message":"index already exists"}]}';
   const s2 = stub([
-    { status: 409, body: '{"success":false,"errors":[{"code":1000,"message":"index already exists"}]}' },
-    { status: 200, body: '{"success":true,"result":[{"name":"wp-wfp-blog-search"}]}' },
+    { status: 409, body: exists },
+    { status: 200, body: '{"success":true,"result":[{"name":"wp-wfp-blog-search","description":"someone else"}]}' },
   ]);
-  const r2 = await createVectorizeIndex(ctxOf(s2), 'wp-wfp-blog-search', { preset: '@cf/baai/bge-large-en-v1.5' });
-  ok('createVectorizeIndex treats an existing index as idempotent success (found by name)',
-    r2.created === false && r2.existed === true && s2.calls[1].method === 'GET');
+  let e2 = null; try { await createVectorizeIndex(ctxOf(s2), 'wp-wfp-blog-search', { preset: '@cf/baai/bge-large-en-v1.5' }); } catch (e) { e2 = e; }
+  ok('createVectorizeIndex REFUSES an existing index it cannot show it made (409), names it, and binds nothing (#1915)',
+    e2 && e2.refused === true && /wp-wfp-blog-search/.test(e2.message) && /refused/.test(e2.message));
+  ok('createVectorizeIndex makes no write after the refusal: one POST, one read, no DELETE (the index may be another site\'s)',
+    s2.calls.length === 2 && s2.calls[0].method === 'POST' && s2.calls[1].method === 'GET');
+  const s2b = stub([{ status: 400, body: '{"success":false,"errors":[{"code":3002,"message":"vectorize.index.already_exists"}]}' }, { status: 200, body: '{"success":true,"result":[{"name":"wp-wfp-blog-search"}]}' }]);
+  let e2b = null; try { await createVectorizeIndex(ctxOf(s2b), 'wp-wfp-blog-search', { preset: '@cf/baai/bge-large-en-v1.5' }); } catch (e) { e2b = e; }
+  ok('createVectorizeIndex REFUSES an "exists" error that is not a 409, and an index with no description (a pre-fix or hand-made one)', e2b && e2b.refused === true);
+  const s2c = stub([{ status: 409, body: exists }, { status: 403, body: '{"success":false,"errors":[{"code":10000,"message":"forbidden"}]}' }]);
+  let e2c = null; try { await createVectorizeIndex(ctxOf(s2c), 'wp-wfp-blog-search', { preset: '@cf/baai/bge-large-en-v1.5' }); } catch (e) { e2c = e; }
+  ok('createVectorizeIndex REFUSES when the existing index cannot be read (an unreadable index is not an owned one)', e2c && e2c.refused === true);
+  // A retry after a lost success: the create made the index, its answer was lost, the retry answers 409. The index carries THIS call's description.
+  const calls3 = [];
+  const lost = async (url, init) => {
+    calls3.push({ url, method: init.method, body: init.body });
+    if (init.method === 'POST') return { ok: false, status: 409, text: async () => exists };
+    const d = JSON.parse(calls3[0].body).description;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: [{ name: 'wp-wfp-blog-search', description: d }] }) };
+  };
+  const r3 = await createVectorizeIndex({ acct: ACCT, token: 'T', fetchImpl: lost }, 'wp-wfp-blog-search', { preset: '@cf/baai/bge-large-en-v1.5' });
+  ok('createVectorizeIndex accepts an index that carries THIS call\'s own description (a retry after a lost success)', r3.created === true);
+  ok('createVectorizeIndex sends a description in the create call itself, a fresh one each call',
+    /^pagefeather-add:/.test(JSON.parse(calls3[0].body).description));
   const s3 = stub([{ status: 403, body: '{"success":false,"errors":[{"code":9109,"message":"forbidden"}]}' }]);
   let threw = false; try { await createVectorizeIndex(ctxOf(s3), 'wp-wfp-blog-search', { preset: '@cf/baai/bge-large-en-v1.5' }); } catch { threw = true; }
   ok('createVectorizeIndex throws on a non-conflict error', threw);
