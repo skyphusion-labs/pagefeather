@@ -273,7 +273,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: b-dosql loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
   for a in $ARMS; do case $a in wp|wc|wc-api|serial) ;; *) echo "ARMS may name wp, wc, wc-api and serial, not $a"; bad=1;; esac; done
-  case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off, not [${DB_CLOCK_TICK:0:20}]: refused"; bad=1;; esac   # pq1210 #2101
+  case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off: refused"; bad=1;; esac   # pq1210 #2101
   [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }
   case " $ARMS " in *" serial "*)
     [ "$SITE_KIND" = approach-a ] || { echo "ARMS names serial: it is for tier approach-a only: refused"; bad=1; }
@@ -596,9 +596,8 @@ preloaded_ready() {  # preloaded_ready <site>: the site add found the preloaded 
   log "preloaded store: $SAMPLE_STATUS"
 }
 serial_arm_run() {  # pq1210 #2101: the serial arm on the wp site (the preloaded store is ready, the admin password is the site's own); non-zero = it failed, and the job fails
-  local APW STOK D=$ROOT/serial-run base rc
+  local APW STOK base rc
   base=$(site_url "$SITE_WP"); site_secrets "$SITE_WP"
-  mkdir -p "$D"; chmod 700 "$D"
   SERIAL_WIN_START=$(date -u +%FT%TZ); log "arm serial window start $SERIAL_WIN_START (site $SITE_WP, $SERIAL_ROUNDS rounds)"
   ( ADMIN_PASSWORD="$APW" B="$base"; export ADMIN_PASSWORD B; cd "$PFD" && tmo 1800 python3 -I $C/serial-flow.py --rounds "$SERIAL_ROUNDS" --out "$O/serial.csv.txt" ) > "$O/serial-run.log" 2>&1
   rc=$?; SERIAL_WIN_END=$(date -u +%FT%TZ); log "arm serial_exit:$rc window end $SERIAL_WIN_END"
