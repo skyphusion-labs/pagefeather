@@ -650,6 +650,8 @@ jobs:
         run: python3 -I runtime/tests/measure394-state-test.py
       - name: break_lib records the first failed SQL statement when asked (#638)
         run: python3 -I runtime/tests/break-lib-first-failure-test.py
+      - name: cache_check approach A part goes red on a stale read, an inert cache and a lost update (#2153 R18)
+        run: python3 -I runtime/tests/cache-check-a-test.py
       - name: login and Store API checkout send the Turnstile test token when set (#718)
         run: python3 -I runtime/tests/turnstile-tools-test.py
       - name: measure394 tallies each REST write by answer, read-back and frame state (#589)
