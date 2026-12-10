@@ -24,22 +24,23 @@ test('#1215 the timeout: a blocking request keeps its own (1 s floor, 5 s defaul
 
 test('#1215 index.js: a non-blocking op is checked, then queued in waitUntil, and PHP gets queued at once', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ httpBlocking, httpTimeoutMs \} from '\.\/http-nonblocking\.mjs';/);
-	const at = src.indexOf('async function httpOp(op) {');
+	assert.match(src, /await httpOp\(m\.http, httpContext\)/);
+	assert.match(src, /import \{ httpBlocking, httpTimeoutMs \} from '\.\.\/http-nonblocking\.mjs';/);
+	const at = src.indexOf('async function httpOp(op, ctx) {');
 	assert.ok(at > 0);
 	const body = src.slice(at, src.indexOf('\n}\n', at));
 	assert.match(body, /if \(!httpBlocking\(op\)\) \{/, 'the non-blocking branch');
-	assert.match(body, /httpFirstHopRefusal\(op\)/, 'a refusal is still answered as an error');
+	assert.match(body, /httpFirstHopRefusal\(op, ctx\)/, 'a refusal is still answered as an error');
 	assert.match(body, /ocCtx\.waitUntil\(/, 'the request runs on after PHP has its answer');
 	assert.match(body, /return \{ queued: true \};/);
 	// #1225 (the lead's ruling, option 1): queued ONLY outside an object; in one it is awaited as a blocking request.
-	assert.match(body, /if \(oc\.ocCtx && oc\.ocCtx\.inObject\) return httpOpRun\(\{ \.\.\.op, blocking: true \}\);/);
+	assert.match(body, /if \(oc\.ocCtx && oc\.ocCtx\.inObject\) return httpOpRun\(\{ \.\.\.op, blocking: true \}, ctx\);/);
 	assert.ok(body.indexOf('ocCtx.inObject') < body.indexOf('ocCtx.waitUntil('), 'the object check comes before any queueing');
-	assert.match(body, /httpOpRun\(\{ \.\.\.op, discard: true \}\)/, 'a queued request holds no body');
+	assert.match(body, /httpOpRun\(\{ \.\.\.op, discard: true \}, ctx\)/, 'a queued request holds no body');
 	assert.match(src, /if \(op\.discard\) continue;/);
-	assert.match(src, /\.\.\.\(op\.discard \? \{ queued: true, iso: ISOLATE_ID \} : \{\}\)/, 'a queued request\'s http line says so, and where it ran');
+	assert.match(src, /\.\.\.\(op\.discard \? \{ queued: true, iso: ctx\.isolateId \} : \{\}\)/, 'a queued request\'s http line says so, and where it ran');
 	// #1226 kept: the hop's route is selfFetchRoute's, so only a refused SELF-fetch is logged as one.
-	assert.match(src, /const self = httpHop\(url, ovs\);\n\t\t\tconst why = self\.why;/);
+	assert.match(src, /const self = httpHop\(url, ovs, ctx\);\n\t\t\tconst why = self\.why;/);
 	assert.match(src, /return \{ route: self\.route, why(, missWhy: self\.missWhy)? \};/);
 	assert.match(src, /const timeoutMs = httpTimeoutMs\(op\);/, 'one timeout rule');
 });

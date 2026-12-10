@@ -1,12 +1,12 @@
 // The object cache, run as code (#2011, #1320). runtime/index.js cannot be imported under node (it loads php-wasm), so the
 // object-cache source tests could only read the text. The code now lives in runtime/index/object-cache.mjs, which node can
 // import. This file calls every export with a fake oc state object, fake env (KV) and fake undo log, and pins the
-// ocCtx lines that stay in index.js: httpHop reads ocCtx for the self-fetch recursion guard (ernst's review of #2011).
+// ocCtx wiring: httpHop reads ocCtx for the self-fetch recursion guard (ernst's review of #2011).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { engineSrc } from './engine-src.mjs';
 import { OBJECT_CACHE_BYTES, objectCacheClear, ocReqBegin, ocReqForget, objectCacheDrop, ocCount, ocL2Writer, ocL2On, ocTtlMs, ocStore, objectCacheOp } from '../index/object-cache.mjs';
-import { selfFetchRoute, selfFetchPoolAvailable } from '../self-fetch.mjs';
+import { httpHop } from '../index/http-op.mjs';
 
 const newOc = () => ({ objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: OBJECT_CACHE_BYTES, ocReq: null, ocCtx: null, ocL2W: null, ocvMissLogged: false });
 const newStats = () => ({ ocCalls: 0, ocHits: 0, ocGroups: {}, l2N: 0, l2Ms: 0, l2Hits: 0 });
@@ -153,17 +153,10 @@ test('ocCount, ocTtlMs and the writer: counted per group; the TTL is bounded; th
 	assert.equal(typeof w.set, 'function');
 });
 
-// --- the ocCtx lines that stay in index.js (ernst's review of #2011): httpHop's read is the self-fetch recursion guard.
-function httpHopOf(oc) {
-	const src = engineSrc();
-	const start = src.indexOf('function httpHop(url, ovs) {');
-	assert.ok(start > 0, 'httpHop exists');
-	const fn = src.slice(start, src.indexOf('\n}\n', start) + 2);
-	return new Function('selfFetchRoute', 'selfFetchPoolAvailable', 'isSelfHost', 'oc', 'ENV', 'overHeld', 'ovHeld', 'httpRefusal', fn + '\nreturn httpHop;')(selfFetchRoute, selfFetchPoolAvailable, () => true, oc, {}, () => false, 0, () => null);
-}
 test('httpHop reads the SAME live oc.ocCtx at each call: inside an object a same-host hop is refused, and a ctx swapped later is seen', () => {
 	const oc = newOc();
-	const hop = httpHopOf(oc);
+	const ctx = { oc, bootOrigin: 'https://shop.example', env: {}, ovHeld: 0 };
+	const hop = (url, ovs) => httpHop(url, ovs, ctx);
 	const url = new URL('https://shop.example/a-page');
 	oc.ocCtx = { inObject: false, overflowed: false, exports: { Pages: {} } };
 	assert.equal(hop(url, { on: false }).route, 'cache');
@@ -184,8 +177,8 @@ test('every ocCtx line in index.js reads or writes the one oc object; none is a 
 	assert.equal((src.match(/oc\.ocCtx = ctx;/g) || []).length, 1, 'set once, at the start of handleInner');
 	assert.equal((src.match(/^const oc = \{/gm) || []).length, 1, 'one state object');
 	assert.ok(/inObject: Boolean\(oc\.ocCtx && oc\.ocCtx\.inObject\), overflowed: Boolean\(oc\.ocCtx && oc\.ocCtx\.overflowed\)/.test(src), 'httpHop reads inObject and overflowed from it');
-	assert.ok(/if \(oc\.ocCtx && oc\.ocCtx\.inObject\) return httpOpRun\(\{ \.\.\.op, blocking: true \}\);/.test(src), 'httpOp: in an object a request is awaited');
-	assert.ok(/schedulePurge\(oc\.ocCtx, ENV, purge\)/.test(src));
+	assert.ok(/if \(oc\.ocCtx && oc\.ocCtx\.inObject\) return httpOpRun\(\{ \.\.\.op, blocking: true \}, ctx\);/.test(src), 'httpOp: in an object a request is awaited');
+	assert.ok(/schedulePurge\(oc\.ocCtx, ctx\.env, ctx\.purge\)/.test(src));
 });
 
 test('#2159 F5: a seqlock key for a group this run wrote is not stored (L1 or L2); other keys, other groups and a run that wrote nothing are', async () => {
