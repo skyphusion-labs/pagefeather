@@ -372,17 +372,19 @@ async function uploadWorker(ctx, { name, source, bindings, flags }) {
   await must(ctx, 'uploadWorker', name, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${name}`, form);
   // The mark must read back; if the upload metadata did not keep it, set it, then read again. Both reads are polled: right after the
   // script PUT the tags read can answer 10007 for a while (read-after-write lag). `mark` is what the LAST tags read showed:
-  // 'absent' only for an answered list without the mark, 'unknown' when no read answered. Only 'absent' may say "delete by hand".
+  // 'absent' only for a tags list without the mark, 'unknown' when the last read did not return a tags list.
   const tagsPath = `/accounts/${ctx.acct}/workers/scripts/${name}/tags`;
-  const getTags = () => call(ctx, 'GET', tagsPath);
-  const has = (r) => Array.isArray(r.result) && r.result.includes(TAG);
   let mark = 'unknown';
+  const getTags = () => {
+    mark = 'unknown'; // Every read must establish the mark again.
+    return call(ctx, 'GET', tagsPath);
+  };
+  const has = (r) => Array.isArray(r.result) && r.result.includes(TAG);
   try {
     const first = await readAfterCreate(ctx, 'tagWorker read', name, getTags, (r) => { if (!Array.isArray(r.result)) return false; mark = has(r) ? 'present' : 'absent'; return true; });
     if (!first) throw new Error(`tagWorker(${name}): the tags could not be read within the read-back bound`);
     if (mark === 'absent') {
       await must(ctx, 'tagWorker', name, 'PUT', tagsPath, [TAG]);
-      mark = 'unknown'; // the PUT was accepted; what it did is judged by the read below
       const back = await readAfterCreate(ctx, 'tagWorker readback', name, getTags, (r) => { if (!Array.isArray(r.result)) return false; mark = has(r) ? 'present' : 'absent'; return mark === 'present'; });
       if (!back) throw new Error(`tagWorker(${name}): the mark did not read back`);
     }

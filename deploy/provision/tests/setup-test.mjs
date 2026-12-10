@@ -571,6 +571,12 @@ for (const name of ['PF_READBACK_S', 'PF_TEARDOWN_READBACK_S']) {
   ok('budget: the readme states them too', /PF_READBACK_S/.test(read('../README.md')) && /180/.test(read('../README.md')) && /~80 s/.test(read('../README.md')));
   ok('budget: the readback bound reads the name, the alias, and the name wins', mod.readbackBoundMs({ PF_READBACK_S: '20' }) === 20000 && mod.readbackBoundMs({ PF_TEARDOWN_READBACK_S: '30' }) === 30000 && mod.readbackBoundMs({ PF_READBACK_S: '20', PF_TEARDOWN_READBACK_S: '30' }) === 20000 && mod.readbackBoundMs({}) === 180000);
 }
+for (const cmd of [SETUP, [...TEARDOWN, '--yes']]) {
+  const st = makeAccount();
+  const r = await run(mod, st, cmd, env({ PF_READBACK_S: '60', PF_TEARDOWN_READBACK_S: 'bad', CLOUDFLARE_ACCOUNT_ID: undefined }));
+  ok(`budget: ${cmd[0]} validates the alias even when the primary name is set`,
+    r.code === 2 && /PF_TEARDOWN_READBACK_S must be a whole number/.test(r.err) && st.calls.length === 0, r.err);
+}
 {
   // the bound reaches setup: a tag read that never answers is polled for the bound, no longer
   const st = makeAccount(); const sl = sleeper();
@@ -632,6 +638,8 @@ function json(status, body) { return { ok: status >= 200 && status < 300, status
 function gone(code) { return () => json(404, { success: false, errors: [{ code, message: 'not found' }], result: null }); }
 function answers(result) { return () => json(200, { success: true, errors: [], result }); }
 function denied() { return () => json(403, { success: false, errors: [{ code: 10000, message: 'Authentication error' }] }); }
+const OUTBOUND_UPLOAD = /^PUT .*\/scripts\/wp-wfp-outbound$/;
+const OUTBOUND_TAG_READ = /^GET .*\/wp-wfp-outbound\/tags$/;
 const A = `/accounts/${ACCT}`; const Z = `/zones/${ZONE}`;
 const READBACKS = [
   // [name, arm, read, a stale "not yet" answer, the error after the bound]
@@ -661,6 +669,52 @@ for (const [what, arm, read, stale, never] of READBACKS) {
   { const st = makeAccount(); const sl = sleeper(); const seen = lagAfter(st, { arm, read, stale: denied(), n: 1e6 });
     let threw = null; try { await run(mod, st, SETUP, env(), { sleep: sl.sleep }); } catch (e) { threw = e; }
     ok(`lag: ${what} answers 403 on the read-back: it fails at once, one read, no pause`, !!threw && /readback|tagWorker read|403|10000/.test(threw.message) && /10000 Authentication error/.test(threw.message) && seen.reads === 1 && sl.ms.length === 0, `reads=${seen.reads} pauses=${sl.ms.length} ${threw && threw.message}`); }
+}
+for (const [status, stale, attempts, message] of [
+  [0, () => { throw new Error('fake transport failure'); }, 4, /the request failed/],
+  [500, () => json(500, { success: false }), 4, /HTTP 500/],
+  [401, () => json(401, { success: false }), 1, /HTTP 401/],
+  [400, () => json(400, { success: false }), 1, /HTTP 400/],
+]) {
+  const st = makeAccount();
+  const sl = sleeper();
+  const seen = lagAfter(st, { arm: OUTBOUND_UPLOAD, read: OUTBOUND_TAG_READ, stale, n: attempts });
+  let threw;
+  try { await run(mod, st, SETUP, env(), { sleep: sl.sleep }); } catch (e) { threw = e; }
+  ok(`read-back: status ${status} stops after transport attempts with no read-back pause`,
+    threw && message.test(threw.message) && seen.reads === attempts && sl.ms.length === 0,
+    `reads=${seen.reads} pauses=${sl.ms.length} ${threw?.message}`);
+}
+
+for (const [what, mismatch, result] of [
+  ['the site map (KV)', 'a different ID', () => [{ id: '0'.repeat(32), title: mod.KV_TITLE }]],
+  ['the site map (KV)', 'a different title', (st) => [{ id: st.kv[0].id, title: 'another-map' }]],
+  ['the fallback record', 'a different mark', () => [{ type: 'AAAA', proxied: true, name: FALLBACK, comment: 'another mark' }]],
+  ['the fallback origin', 'a different origin', () => ({ origin: `other.${ZONE_NAME}` })],
+  ['the route', 'a different script', () => [{ pattern: mod.ROUTE_PATTERN, script: 'other-worker' }]],
+]) {
+  const [, arm, read] = READBACKS.find(([name]) => name === what);
+  const st = makeAccount();
+  const sl = sleeper();
+  const seen = lagAfter(st, { arm, read, stale: () => answers(result(st))(), n: 1 });
+  const r = await run(mod, st, SETUP, env(), { sleep: sl.sleep });
+  ok(`read-back: ${what} waits for the matching answer after ${mismatch}`,
+    r.code === 0 && /setup done/.test(r.out) && seen.reads === 2 && sl.ms.length === 1, `reads=${seen.reads} pauses=${sl.ms.length} ${r.err}`);
+}
+
+for (const [label, next] of [['404', gone(10007)], ['403', denied()], ['malformed tag list', answers(null)]]) {
+  const st = makeAccount({ dropUploadTags: true });
+  let reads = 0;
+  lagAfter(st, {
+    arm: /^PUT .*\/wp-wfp-outbound\/tags$/,
+    read: OUTBOUND_TAG_READ,
+    stale: () => ++reads === 1 ? answers([])() : next(),
+    n: 1e6,
+  });
+  let threw;
+  try { await run(mod, st, SETUP, env({ PF_READBACK_S: '10' })); } catch (e) { threw = e; }
+  ok(`mark message: an absent mark followed by ${label} gives no manual deletion advice`,
+    reads > 1 && threw && /could not be read back/.test(threw.message) && !/by hand|WITHOUT/.test(threw.message), threw?.message);
 }
 {
   // the Worker mark, the three truths of the message

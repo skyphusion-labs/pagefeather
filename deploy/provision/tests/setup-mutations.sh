@@ -144,13 +144,23 @@ mutate "readAfterCreate does not retry a 404" "if (last.status === 404) return f
 mutate "readAfterCreate ignores the bound" "}, ctx.bound === undefined ? READBACK_BOUND_MS : ctx.bound);" "}, READBACK_BOUND_MS);"
 mutate "readAfterCreate does not throw a hard error" "if (hard) throw opError(op, subject, hard);" "if (hard) return null;"
 mutate "the unread mark is called unmarked (the old message)" "e.message = mark === 'absent'" "e.message = true"
-mutate "the mark message keeps a stale absent after the tag PUT" "mark = 'unknown'; // the PUT was accepted; what it did is judged by the read below" "// no reset"
+mutate "the mark message keeps a stale absent on a later read" "mark = 'unknown'; // Every read must establish the mark again." "// no reset"
 mutate "an absent mark never says delete by hand" "e.message = mark === 'absent'" "e.message = false"
 mutate "a tag read that answered 200 without the mark is not judged absent" "mark = has(r) ? 'present' : 'absent'; return true; }" "mark = 'present'; return true; }"
 mutate "setup does not read the budget variable" "a.readbackMs = readbackBoundMs(env); // setup and teardown both" "if (a.cmd === 'teardown') a.readbackMs = readbackBoundMs(env); // setup and teardown both"
 mutate "the old budget name is not read" "a !== undefined ? a : b !== undefined ? b : READBACK_BOUND_MS" "a !== undefined ? a : READBACK_BOUND_MS"
 mutate "the old budget name wins over the new one" "a !== undefined ? a : b !== undefined ? b : READBACK_BOUND_MS" "b !== undefined ? b : a !== undefined ? a : READBACK_BOUND_MS"
 mutate "the old budget name is not judged" "const b = boundOf(env, READBACK_ENV_OLD);" "const b = env[READBACK_ENV_OLD] === undefined ? undefined : 60000;"
+# pagefeather#2095: errors are not lag, both budget names are validated, and matching read-backs are required.
+for status in 0 500 401 400; do
+  mutate "readAfterCreate retries status $status as lag" "if (last.status === 404) return false;" "if (last.status === 404 || last.status === $status) return false;"
+done
+mutate "the alias is not validated when the primary budget is set" "const b = boundOf(env, READBACK_ENV_OLD);" "const b = a === undefined ? boundOf(env, READBACK_ENV_OLD) : undefined;"
+mutate "the site map ID is not compared" "n.id === kvId && n.title === KV_TITLE" "n.title === KV_TITLE"
+mutate "the site map title is not compared" "n.id === kvId && n.title === KV_TITLE" "n.id === kvId"
+mutate "the fallback record mark is not compared" "x.proxied === true && x.comment === MARK_TEXT" "x.proxied === true"
+mutate "the fallback origin is not compared" "!!r.result && r.result.origin === fallback" "!!r.result"
+mutate "the route script is not compared" "Array.isArray(r.result) && r.result.some((x) => x.pattern === ROUTE_PATTERN && x.script === DISPATCHER)" "Array.isArray(r.result) && r.result.some((x) => x.pattern === ROUTE_PATTERN)"
 for op in "tagWorker read" "tagWorker readback" "workersDevOff readback" "createNamespace readback" "createKV readback" "putRuleset readback" "createRecord readback" "setFallbackOrigin readback" "createRoute readback"; do
   mutate "the $op is one read, not a poll" "await readAfterCreate(ctx, '$op'" "await (async (c, o, sb, g, e) => { const r = await g(); return r.ok && e(r) ? r : null; })(ctx, '$op'"
 done
