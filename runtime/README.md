@@ -107,6 +107,8 @@ WooCommerce is in the build (`WOO_VERSION` in `build.sh`). `tests/woo.py` runs a
 | `index/packs.mjs` | The boot pack, the remote OPcache packs and the site packs, fetched on demand under a per-request budget. State: `packs`. |
 | `index/db-bridge.mjs` | Runs PHP's SQL on the object's SQLite, the undo log of real transactions, the dump and import of a site, and the fault seams. State: `dbState`, `fault`. |
 | `index/cron.mjs` | The WordPress cron leg. State: `cron`. Boot, the PHP lock and the alarms stay in `index.js` and come in as callbacks. |
+| `index/service-ops.mjs` | AI alt text, zone purge, browser rendering for invoice PDFs, Turnstile verification, and analytics pageviews. The module owns no mutable state. The Turnstile slot stays in `index.js`. |
+| `index/r2-ops.mjs` | R2 bridge operations and name reservations, upload staging and cleanup, rollback file removal, and signed invoice downloads. State: `r2State`. |
 
 A test that reads the engine source reads `index.js` and every `index/*.mjs` together, through `tests/engine-src.mjs` (or `.sh`, `.php`). Do not read `index.js` alone: CI (`tests/ci/engine-src-guard.sh`) fails a test that does.
 
