@@ -484,6 +484,10 @@ jobs:
           node --test runtime/tests/cache-versions.test.mjs
       - name: A missing versions table is not a failed statement, and nothing else is excused (#1720)
         run: node --test runtime/tests/versions-guard.test.mjs
+      - name: approach A posts and post_meta under the trigger-free seqlock signal, behind a flag that is off (#2153)
+        run: |
+          node --test runtime/tests/seqlock.test.mjs
+          php runtime/tests/object-cache-seqlock-test.php
       - name: Approach A object cache source invariants (issue #218)
         # runtime/index.js: the approach-A gate, the x-oc-off bracket, and
         # the per-table / per-group instrumentation, as shipped-source invariants.

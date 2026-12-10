@@ -62,6 +62,6 @@ test('index.js: every locked PHP run goes through withDbRun; no reset outside th
 	assert.match(src, /retirer\.runStart\(\);\n\t\t\ttry \{\n\t\t\t\treturn await withDbRun\(dbHandler, fn\);/);
 	assert.equal((src.match(/dbHandler\.reset\(\)/g) || []).length, 0, 'the reset lives in withDbRun only');
 	assert.match(src, /return dbHandler \? withPhp\(\(\) => d1pingRun\(req, env, url, ctx, dbHandler\)\) : d1pingRun\(req, env, url, ctx, dbHandler\);/);
-	assert.match(src, /const out = await withPhp\(\(\) => cacheVersions\[op\]\(q, tablePrefix\(env\)\)\);/);
+	assert.match(src, /const out = await withPhp\(\(\) => \(seq \? seqlock\.ops\[op\] : cacheVersions\[op\]\)\(q, tablePrefix\(env\)\)\);/); // skyphusion-labs/pagefeather#2153: the seqlock ops run under the same lock
 	assert.match(src, /const out = await withPhp\(\(\) => pageVersions\[op\]\(q, tablePrefix\(env\)\)\);/);
 });

@@ -35,16 +35,22 @@ export const HINT_SQL_MODES = Object.freeze([
 const HINT_MODES = new Set(HINT_SQL_MODES);
 const HINT_HEAD = "SELECT /*+ SET_VAR(sql_mode='";
 const HINT_MID = "') */ ";
-function hintedMode(sql, prefix) {
+// The seqlock reader (runtime/seqlock.mjs seqReadSql, skyphusion-labs/pagefeather#2153) is the same case: a missing table means no
+// signal, so the group is read per request, and it is not a failed statement. Same two forms, with its own body (a copy of
+// seqReadSql's text; versions-guard.test.mjs fails if they differ).
+const seqBody = (prefix) => `grp, v, (hot_until > CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS UNSIGNED)) AS hot FROM ${prefix}skyph_cache_seq`;
+function hintedMode(sql, prefix, body = `grp, v FROM ${prefix}skyph_cache_versions`) {
 	if (!sql.startsWith(HINT_HEAD)) return null;
-	const tail = `${HINT_MID}grp, v FROM ${prefix}skyph_cache_versions`;
+	const tail = `${HINT_MID}${body}`;
 	if (!sql.endsWith(tail)) return null;
 	const modes = sql.slice(HINT_HEAD.length, sql.length - tail.length);
 	if (!modes || !modes.split(',').every((m) => HINT_MODES.has(m))) return null;
 	return modes;
 }
 export function isVersionsRead(sql, prefix) {
-	return typeof sql === 'string' && (sql === versionsReadSql(prefix) || hintedMode(sql, prefix) !== null);
+	if (typeof sql !== 'string') return false;
+	if (sql === versionsReadSql(prefix) || hintedMode(sql, prefix) !== null) return true;
+	return sql === `SELECT ${seqBody(prefix)}` || hintedMode(sql, prefix, seqBody(prefix)) !== null;
 }
 // errno 1146 only. A string "1146" from a driver counts; a missing errno (a timeout) never does.
 export function isNoTable(reply) {

@@ -81,6 +81,8 @@ import { sealTokenHeaders } from './token-headers.mjs';
 import { tokensEqual } from './token-equal.mjs';
 import { templateQueuePriority, templateLookupYield, templateLookupForwardYield } from './template-boot.mjs';
 import * as cacheVersions from './cache-versions.mjs';
+import * as seqlock from './seqlock.mjs';
+import { withSeqlock } from './seqlock.mjs';
 import { overflowSettings, shouldOverflow, createPicker, overflowName, objectBusy, overHeld, overflowCapResponse, overflowHeldBlocksLocal, overflowHeldBlockResponse, overflowHeldToPool } from './overflow.mjs';
 import { selfFetchRoute, selfFetchPoolAvailable, selfFetchCalls, selfFetchSameIsolate, selfFetchOutcome, SELF_FETCH_OBJECT, SELF_SAME_ISOLATE_HEADER, SELF_REFUSAL_SAME_ISOLATE, SELF_CACHE_ONLY_HEADER, SELF_CACHE_MISS_HEADER, selfCacheMissResponse, httpErrorReply } from './self-fetch.mjs';
 import { probeTrace } from './probe-trace.mjs';
@@ -140,7 +142,9 @@ let ENV;
 // every database message goes to D1.
 let dbHandler = null;
 export function setDbHandler(h) {
-	dbHandler = h;
+	// OBJECT_CACHE_SEQLOCK (skyphusion-labs/pagefeather#2153, runtime/seqlock.mjs): every PHP statement passes this handler, so the
+	// trigger-free cache signal is bumped here, around each write. Off (the default) the wrapper passes every call through.
+	dbHandler = h ? withSeqlock(h, { tablePrefix }) : h;
 }
 const dbState = createDbState(); // #1999: the state of index/db-bridge.mjs, passed in (a local `db` is the SQL connection in many places here)
 setShapeTables(() => shapeTableNames(dbState));
@@ -1104,6 +1108,9 @@ async function boot(origin) {
 		// from <prefix>skyph_cache_versions (one read per request; AFTER triggers on wp_options bump it, and
 		// skip transients). Without the table (not installed, or no triggers) the #491 posture holds.
 		if (ENV.OBJECT_CACHE_VERSIONS === 'on') lines.push("define('JS_OBJECT_CACHE_VERSIONED', 'options');");
+		// OBJECT_CACHE_SEQLOCK=on (skyphusion-labs/pagefeather#2153, runtime/seqlock.mjs): posts and post_meta persist under the seqlock version
+		// of <prefix>skyph_cache_seq, read once per request; a group that is hot (a write in flight) stays per request.
+		if (ENV.OBJECT_CACHE_SEQLOCK === 'on') lines.push("define('JS_OBJECT_CACHE_SEQLOCK', " + JSON.stringify(seqlock.SEQ_GROUPS.map((g) => g.grp).join(',')) + ");");
 		if (ENV.THEME_JSON_CACHE !== 'off') lines.push("define('JS_THEME_JSON_CACHE', true);");
 	}
 	// Real SQL transactions (php/real-transactions.php, #60): the database in the
@@ -2991,14 +2998,15 @@ const site = {
 		// the schema is installed and read back before OBJECT_CACHE_VERSIONS=on is deployed.
 		if (url.pathname === '/_ocversions') {
 			if (!dbHandler || env.PHP_IN_DO === 'on') return new Response('approach A only', { status: 404 });
+			const seq = env.OBJECT_CACHE_SEQLOCK === 'on'; // skyphusion-labs/pagefeather#2153: the same ops act on the seqlock table when that flag is on
 			const op = url.searchParams.get('op') || 'status';
-			if (!['status', 'install', 'remove'].includes(op)) return new Response('op is status, install or remove', { status: 400 });
-			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
+			if (!(seq ? Object.keys(seqlock.ops) : ['status', 'install', 'remove']).includes(op)) return new Response(seq ? 'op is status, install, remove or bump-all' : 'op is status, install or remove', { status: 400 });
+			if (op !== 'status' && req.method !== 'POST') return new Response('install, remove and bump-all need POST', { status: 405 });
 			const q = (sql) => dbHandler.query(env, { mysql: sql });
-			const out = await withPhp(() => cacheVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
+			const out = await withPhp(() => (seq ? seqlock.ops[op] : cacheVersions[op])(q, tablePrefix(env))); // #1087: under the lock, its own connection
 			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
 			// #1840: the site's own flag, so deploy/doctor --check judges a no-table answer against the site, not a default.
-			return Response.json({ ...out, objectCacheVersions: env.OBJECT_CACHE_VERSIONS === 'on' ? 'on' : 'off' }, { status: out.ok ? 200 : 500 });
+			return Response.json({ ...out, objectCacheVersions: env.OBJECT_CACHE_VERSIONS === 'on' ? 'on' : 'off', ...(seq ? { signal: 'seqlock' } : {}) }, { status: out.ok ? 200 : 500 });
 		}
 		// The page version counter and its triggers (#296 step 1, page-versions.mjs): approach A only.
 		// op=status (default), install (all or nothing; versioned false when the provider cannot make
