@@ -615,8 +615,10 @@ if [ "$cmd" = schedule ]; then schedule_one "$s"; exit $?; fi
 
 if [ "$cmd" = update ]; then
   if [ "$s" = "--all" ]; then
-    # shellcheck disable=SC2046
-    update_all update_one $(list_sites); exit $?
+    # #2164: an unreadable list is a third answer, never "no sites" (a failure inside $(...) in an argument list is lost, and the run said "updated: none", rc 0).
+    ws_all=$(list_sites) || { echo "site update --all: the workspace list could not be read (terraform init or workspace list failed); nothing was changed" >&2; exit 1; }
+    # shellcheck disable=SC2086
+    update_all update_one $ws_all; exit $?
   fi
   update_one "$s"; exit $?
 fi

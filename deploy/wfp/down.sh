@@ -13,7 +13,12 @@ need_account
 # #1889 E2: the SaaS inputs are checked for format only; a destroy needs neither. Phase B is not checked: each site's
 # recorded hostname and zone win on a remove (site.sh down).
 saas_inputs down || exit 2
-SITES=${SITES-$(list_sites | tr '\n' ' ')}
+# #2164: an unreadable workspace list stops here, before any removal. It is a third answer, never "no sites": the next steps would
+# remove the shared pieces (the namespace and the site map) while sites are still up.
+if [ -z "${SITES+x}" ]; then
+  LISTED=$(list_sites) || { echo "down.sh: the workspace list could not be read (terraform init or workspace list failed); nothing was removed" >&2; exit 1; }
+  SITES=$(printf '%s\n' "$LISTED" | tr '\n' ' ')
+fi
 echo "sites: ${SITES:-none}"
 for s in $SITES; do valid_site "$s" || { echo "bad site name: $s" >&2; exit 2; }; done
 tfr_init shared -input=false >/dev/null || { echo "down.sh: terraform init of the shared root failed (read the error above); nothing was changed" >&2; exit 1; }
