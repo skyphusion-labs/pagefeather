@@ -1088,6 +1088,7 @@ jobs:
           node deploy/wfp/tests/vendor-sync-test.mjs
           deploy/wfp/tests/render-test.sh
           deploy/wfp/tests/stack-names-test.sh
+          deploy/wfp/tests/tf-local-override-test.sh
           deploy/wfp/tests/tf-init-remove-test.sh
           deploy/tests/tf-init-test.sh
           deploy/tests/tf-init-grep-test.sh

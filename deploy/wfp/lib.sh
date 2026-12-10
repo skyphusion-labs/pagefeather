@@ -1965,7 +1965,8 @@ subdomain() {
 # Terraform: tfr <root> <args...> in deploy/wfp/terraform/<root>. WFP_STATE=r2
 # keeps the state in the R2 state bucket (wp-on-cf-tfstate, key
 # wfp-ref/<root>.tfstate; a site workspace adds its own prefix), as deploy/ does.
-# tfr_backend <root>: with WFP_STATE=r2, (re)write the backend override of that root. tfr and tfr_init both call it, before the command.
+# tfr_backend <root>: with WFP_STATE=r2, (re)write the backend override of that root; with local state, refuse (return 2) one this run did not write (#2124).
+# tfr and tfr_init both call it, before the command.
 tfr_backend() {
   local r=$1
   if [ "${WFP_STATE:-local}" = r2 ]; then
@@ -1990,6 +1991,12 @@ terraform {
 HCL
 )
     [ "$(cat "$WFP/terraform/$r/backend_override.tf" 2>/dev/null)" = "$want" ] || printf '%s\n' "$want" > "$WFP/terraform/$r/backend_override.tf"
+  elif [ -e "$WFP/terraform/$r/backend_override.tf" ] || [ -L "$WFP/terraform/$r/backend_override.tf" ]; then
+    # #2124 (TM-FI1211-40): the local branch writes no override, so one that is here is from an earlier WFP_STATE=r2 run on this clone (or from someone else).
+    # Terraform would still honour it and read and write that R2 state under a run that looks local. Refuse, before any terraform call. It is NOT removed:
+    # the .terraform dir of the root still names the R2 backend, and an init after a delete can move or copy state.
+    echo "$WFP/terraform/$r/backend_override.tf exists and this run (WFP_STATE=${WFP_STATE:-local}) did not write it: it is from an earlier WFP_STATE=r2 run and terraform would use that R2 state. Nothing was run. Set WFP_STATE=r2 (with the state bucket credentials) to use that state on purpose, or move the file and the root's .terraform dir away yourself to use local state." >&2
+    return 2
   fi
 }
 # tfr_init <root> [init flags]: the ONLY way deploy/wfp runs `terraform init` (#2085). It writes the backend override ONCE, before the first
@@ -1997,14 +2004,14 @@ HCL
 # changed backend is refused, not followed. The caller checks the status in its own line.
 tfr_init() {
   local r=$1; shift
-  tfr_backend "$r" || return 1
+  tfr_backend "$r" || return $?
   tf_init "$WFP/terraform/$r" "$@"
 }
 tfr() {
   local r=$1; shift
   # A `tfr <root> init` that is not spelled tfr_init still goes through the helper (the callers outside deploy/ are not changed by #2085).
   if [ "${1:-}" = init ]; then shift; tfr_init "$r" "$@"; return; fi
-  tfr_backend "$r" || return 1
+  tfr_backend "$r" || return $?
   (cd "$WFP/terraform/$r" && terraform "$@")
 }
 # The shared stack apply (#1889 B1): up.sh NEVER deletes on it. Plan to a file, read the plan as JSON, refuse (return 2)
