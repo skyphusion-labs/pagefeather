@@ -390,7 +390,7 @@ test('index.js runs the gate first in the gateway, hands PHP an absolute URL, an
 	assert.match(src, /import \{ adminGate, adminPathRefusal, handoffUrl, xmlrpcOff \} from '\.\/access-gate\.mjs';/);
 	const gate = src.indexOf('const adminRefused = await adminGate(req, env);');
 	assert.ok(gate > 0);
-	for (const later of ['kickPurge(ctx, ENV, purge); // #837', 'collapsedSlashRedirect(req.url, req.method)', 'if (pageCacheRoute(req, url, env)) {', 'const r = await site.fetch(req, env, ctx);']) {
+	for (const later of ['kickPurge(ctx, ENV, purge); // #837', 'collapsedSlashRedirect(req.url, req.method)', 'if (pageCacheRoute(req, url, env)) {', 'try { r = await site.fetch(req, env, ctx); }']) {
 		assert.ok(src.indexOf(later, gate) > gate, 'the gate is before: ' + later);
 	}
 	assert.equal(src.split('await adminGate(').length, 2, 'one gateway call');
