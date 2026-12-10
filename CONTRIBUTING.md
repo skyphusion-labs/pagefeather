@@ -107,8 +107,17 @@ The subject says what changed. The body says why.
 
 ## Checks
 
-CI on a pull request runs the checks below. If you run them before you open the pull
-request, you find a problem sooner than CI does.
+Run `deploy/tests/precheck.sh` before each push. It runs a set of fast checks offline.
+The full suite runs on the pull request. Its commands are in [the CI workflow](.github/workflows/ci.yml).
+
+Before you push, open the workflow at your branch head. Find the steps that cover the
+files you changed and run their `run:` commands from the repository root. Use the setup
+steps in the same job if a command needs a tool or fixture. For example, the workflow
+runs `bash deploy/tests/serving-version-test.sh` for live-site code redeploys and
+`bash deploy/wfp/tests/obs-redact-site-test.sh` for site log redaction. Both run outside
+precheck.
+
+These commands cover syntax and the PHP dialect:
 
 ```bash
 php -l runtime/php/*.php

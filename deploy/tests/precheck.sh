@@ -74,4 +74,5 @@ if [ "$nfail" -ne 0 ]; then
   echo "FAILED:$failed"
   exit 1
 fi
-echo "precheck: all green"
+echo "precheck: all fast checks passed"
+echo "For the full CI suite, see .github/workflows/ci.yml. Run the steps that cover your changes before you push."
