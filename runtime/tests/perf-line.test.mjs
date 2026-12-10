@@ -134,26 +134,30 @@ test('#1402: both perf lines in index.js log the per-request r2 delta', () => {
 	assert.equal((src.match(/r2: r2OpsDelta\(stats\.r2, start\.r2\)/g) || []).length, 2, 'the A line and the object line');
 });
 
-// pq1210 (#2099): the clock-tick mode's fields exist ONLY when the mode was on for the request.
-const CLOCK_KEYS = ['dbRttMs', 'dbGapMs', 'dbRttMax', 'dbGapMax', 'dbRttHist', 'dbGapHist', 'dbInflSendMax', 'dbInflSendSum', 'dbInflDoneMax', 'dbInflDoneSum'];
-test('pq1210: with the clock-tick mode off, the line carries none of the new fields (absent, not null)', () => {
+// pq1210 (#2099, #2112): the DB wait mode's fields exist ONLY when the mode was on for the request.
+const CLOCK_KEYS = ['dbWaitMs', 'dbWaitMax', 'dbWaitHist', 'dbInflSendMax', 'dbInflSendSum', 'dbInflDoneMax', 'dbInflDoneSum'];
+test('pq1210: with the wait mode off, the line carries none of the new fields (absent, not null)', () => {
 	const l = aPerfLine({ path: '/', status: 200, dbN: 3, dbMs: 40 });
 	for (const k of CLOCK_KEYS) assert.ok(!(k in l), k + ' absent');
 	const l2 = aPerfLine({ path: '/', status: 200, dbN: 3, dbMs: 40, dbClock: undefined });
-	assert.deepEqual(Object.keys(l2).filter((k) => /^db(Rtt|Gap|Infl)/.test(k)), []);
+	assert.deepEqual(Object.keys(l2).filter((k) => /^db(Wait|Rtt|Gap|Infl)/.test(k)), []);
 });
-test('pq1210: with the mode on, the line carries the sums, the maxima, two six-bucket histograms and the in-flight figures', () => {
-	const clock = { n: 3, rttMs: 21, gapMs: 90, rttMax: 12, gapMax: 60, rttHist: [0, 1, 1, 1, 0, 0], gapHist: [1, 0, 0, 1, 0, 1], inflSendMax: 4, inflSendSum: 7, inflDoneMax: 3, inflDoneSum: 6 };
-	const l = aPerfLine({ path: '/wp-admin/post.php', status: 200, dbN: 3, dbMs: 111, dbClock: clock });
-	assert.equal(l.dbMs, 111, 'the naive figure is unchanged');
-	assert.deepEqual({ a: l.dbRttMs, b: l.dbGapMs, c: l.dbRttMax, d: l.dbGapMax }, { a: 21, b: 90, c: 12, d: 60 });
-	assert.deepEqual(l.dbRttHist, [0, 1, 1, 1, 0, 0]);
-	assert.deepEqual(l.dbGapHist, [1, 0, 0, 1, 0, 1]);
+test('pq1210: with the mode on, the line carries the sum, the maximum, one six-bucket histogram and the in-flight figures; no gap or rtt field', () => {
+	const clock = { n: 3, waitMs: 21, waitMax: 12, waitHist: [0, 1, 1, 1, 0, 0], inflSendMax: 4, inflSendSum: 7, inflDoneMax: 3, inflDoneSum: 6 };
+	const l = aPerfLine({ path: '/wp-admin/post.php', status: 200, dbN: 3, dbMs: 21, dbClock: clock });
+	assert.equal(l.dbMs, 21, 'the naive figure is unchanged');
+	assert.deepEqual({ a: l.dbWaitMs, b: l.dbWaitMax }, { a: 21, b: 12 });
+	assert.deepEqual(l.dbWaitHist, [0, 1, 1, 1, 0, 0]);
 	assert.deepEqual({ a: l.dbInflSendMax, b: l.dbInflSendSum, c: l.dbInflDoneMax, d: l.dbInflDoneSum }, { a: 4, b: 7, c: 3, d: 6 });
+	assert.deepEqual(Object.keys(l).filter((k) => /^db(Rtt|Gap)/.test(k)), [], 'no gap or rtt field');
+	const old = aPerfLine({ path: '/', status: 200, dbClock: { rttMs: 5, gapMs: 9, rttMax: 5, gapMax: 9, rttHist: [1, 0, 0, 0, 0, 0], gapHist: [1, 0, 0, 0, 0, 0] } });
+	assert.deepEqual(Object.keys(old).filter((k) => /^db/.test(k)), [], 'the old gap and rtt inputs are not read');
 });
 test('pq1210: numbers only: a hostile dbClock cannot put text or a wrong-shaped array on the line', () => {
-	const l = aPerfLine({ path: '/', status: 200, dbClock: { rttMs: 'SELECT secret', gapMs: NaN, rttHist: ['x', 1, 1, 1, 1, 1], gapHist: [1, 2, 3], sql: 'SELECT 1', table: 'wp_users' } });
+	const l = aPerfLine({ path: '/', status: 200, dbClock: { waitMs: 'SELECT secret', waitMax: NaN, waitHist: ['x', 1, 1, 1, 1, 1], sql: 'SELECT 1', table: 'wp_users' } });
 	const text = JSON.stringify(l);
 	assert.ok(!/SELECT|wp_users|secret/.test(text));
 	for (const k of CLOCK_KEYS) assert.ok(!(k in l), k + ' dropped');
+	const l2 = aPerfLine({ path: '/', status: 200, dbClock: { waitHist: [1, 2, 3] } });
+	assert.ok(!('dbWaitHist' in l2), 'a wrong-length histogram is dropped');
 });

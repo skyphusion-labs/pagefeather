@@ -21,9 +21,10 @@ binding = "HYPERDRIVE"
 id = "<HYPERDRIVE_CONFIG_ID>"
 
 [vars]
-TABLE_PREFIX = "wp_" # the site's table prefix; the one indexed read is <prefix>options, option_name = 'siteurl'
+TABLE_PREFIX = "wp_" # the site's table prefix; used by the fixed read-only statements of shapes mode
 
-# N is at most 100 and K at most 10 ms: up to 400 statements and 4 s of synthetic CPU in one request.
+# Shapes mode: n at most 60, six statements: up to 360 statements. Clock mode: n at most 2e8 spin iterations, reps at most 30,
+# two spins per rep: seconds of CPU in one request.
 [limits]
 cpu_ms = 30000
 

@@ -73,7 +73,7 @@ import { reuseOn, createSpare, bootTestDelayMs, bootTestDelayAt, moduleImportsMe
 import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight } from './php-lock.mjs';
 import { withDbRun } from './db-lifecycle.mjs';
 import { aPerfLine, r2OpsSnapshot, r2OpsDelta } from './perf-line.mjs';
-import { createDbClock, dbClockOn } from './db-clock.mjs'; // pq1210 (#2099): the clock-tick timing mode, off by default
+import { createDbClock, dbClockOn } from './db-clock.mjs'; // pq1210 (#2099): the DB wait timing mode, off by default
 import { serveUpload } from './upload-scope.mjs';
 import { stripOperatorHeaders } from './operator-headers.mjs';
 import { sealTokenHeaders } from './token-headers.mjs';
@@ -281,7 +281,7 @@ let qtrace = null;
 // next run or for a cron leg. fetchesInFlight counts the requests in the Worker's PHP path in this isolate, queued ones included (decremented in a finally).
 let dbClockCur = null;
 let fetchesInFlight = 0;
-const dbClockOff = createDbClock(); // the old path: one stamp before, one after, no timer
+const dbClockOff = createDbClock(); // the old path: one stamp before, one after
 let ledgerId = null;
 let ledgerFailLogged = false;
 // The inflate counters when this request (or cron leg) started (#394): every inflated copy is a new
@@ -923,12 +923,12 @@ async function handleMessage(raw, epoch = runEpoch) {
 		const sql = String(m.mysql !== undefined ? m.mysql : '(binary SQL)');
 		// #1720: the versions read, with no versions table (1146 on that statement only), is not a failed statement.
 		// pq1210 (#2099): the clock times the statement. Off (dbClockCur null) it is the old path, one stamp before and one after.
-		// On, a zero timer runs first so the send stamp is the real send time; dbMs stays done - before in both modes.
+		// On, the wait, its histogram and the in-flight counts are recorded too (no timer: #2112); dbMs stays done - before in both modes.
 		const timed = await (dbClockCur || dbClockOff).time(() => versionsGuard.run(sql, tablePrefix(ENV), () => dbHandler.query(ENV, m)), (v) => v.skipped);
 		const verdict = timed.value;
 		const reply = verdict.reply;
 		stats.ms += timed.dbMs;
-		if (qtrace && m.mysql !== undefined) qtrace.add(String(m.mysql), timed.dbMs, typeof m.c === 'string' ? m.c : undefined, { verdict, ...(timed.rec ? { gapMs: timed.rec.gapMs, rttMs: timed.rec.rttMs } : {}) });
+		if (qtrace && m.mysql !== undefined) qtrace.add(String(m.mysql), timed.dbMs, typeof m.c === 'string' ? m.c : undefined, { verdict, ...(timed.rec ? { waitMs: timed.rec.waitMs } : {}) });
 		if (verdict.noTable) stats.log.push('ocv no versions table (' + (verdict.skipped ? 'read skipped' : 'probe') + '): options stay per request');
 		else if (reply.ok) stats.log.push('ok  ' + sql.slice(0, 160).replace(/\s+/g, ' '));
 		else {

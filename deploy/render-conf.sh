@@ -169,7 +169,7 @@ render_conf() {
   esac
   # FAULT_INJECT (#730): checked before any step (deploy/fault-inject.sh, fault_check). Unset writes nothing.
   fault_line
-  # DB_CLOCK_TICK (pq1210, #2099, TM-PQ1210-2): the clock-tick timing mode, a throwaway measurement (deploy/db-clock-tick.sh). deploy.sh
+  # DB_CLOCK_TICK (pq1210, #2099, TM-PQ1210-2): the DB wait timing mode, a throwaway measurement (deploy/db-clock-tick.sh). deploy.sh
   # checked it before any step; checked again here. The WfP emitter NEVER renders it: under RENDER_WFP=1 any value but off is refused.
   if [ "${RENDER_WFP:-0}" = 1 ]; then
     case "${DB_CLOCK_TICK:-}" in ''|off) ;; *) echo "DB_CLOCK_TICK is for deploy/deploy.sh (approach A standalone) only, never a WfP site" >&2; return 2 ;; esac

@@ -27,20 +27,18 @@ function r2Field(r) {
 	for (const [k, v] of Object.entries(r)) if (v && num(v.n) !== undefined && num(v.ms) !== undefined) o[k] = { n: v.n, ms: v.ms };
 	return Object.keys(o).length ? o : undefined;
 }
-// pq1210 (#2099): the clock-tick mode's totals (db-clock.mjs summary), only when the mode was on for this request. Numbers and
-// two fixed-size histograms (buckets in ms: 0-2, 2-5, 5-10, 10-20, 20-50, 50+). Nothing else comes through.
+// pq1210 (#2099, #2112): the DB wait mode's totals (db-clock.mjs summary), only when the mode was on for this request. Numbers and
+// one fixed-size histogram (buckets in ms: 0-2, 2-5, 5-10, 10-20, 20-50, 50+). Nothing else comes through. The wait is the naive
+// per-statement time (I/O wait plus rare stalls; JS and PHP CPU is not in it), so no field here calls it a round trip.
 function histField(h) {
 	return Array.isArray(h) && h.length === 6 && h.every((x) => Number.isInteger(x) && x >= 0) ? h.slice() : undefined;
 }
 function dbClockFields(c) {
 	if (!c || typeof c !== 'object') return {};
 	return {
-		dbRttMs: num(c.rttMs), // the round trips, summed: the time from the send stamp (after the tick) to the reply
-		dbGapMs: num(c.gapMs), // PHP time since the last I/O before each statement, plus the tick, summed
-		dbRttMax: num(c.rttMax),
-		dbGapMax: num(c.gapMax),
-		dbRttHist: histField(c.rttHist),
-		dbGapHist: histField(c.gapHist),
+		dbWaitMs: num(c.waitMs), // the per-statement waits (reply stamp minus the stamp before the send), summed
+		dbWaitMax: num(c.waitMax),
+		dbWaitHist: histField(c.waitHist),
 		dbInflSendMax: num(c.inflSendMax), // requests in the PHP path of this isolate (queued ones included) when a statement was sent
 		dbInflSendSum: num(c.inflSendSum),
 		dbInflDoneMax: num(c.inflDoneMax), // and when its reply came back
