@@ -184,7 +184,7 @@ esac
 # shellcheck source=SCRIPTDIR/fault-inject.sh
 . "$ROOT/deploy/fault-inject.sh"
 fault_check "$VARIANT" "${NAME:-}" || exit 2
-# DB_CLOCK_TICK (pq1210, #2099, TM-PQ1210-2): the database clock-tick timing mode, a throwaway-only measurement; refused here for a
+# DB_CLOCK_TICK (pq1210, #2099, TM-PQ1210-2): the database wait timing mode (DB_CLOCK_TICK), a throwaway-only measurement; refused here for a
 # live site, before any step. Never recorded: a deploy without it renders nothing, which is off.
 # shellcheck source=SCRIPTDIR/db-clock-tick.sh
 . "$ROOT/deploy/db-clock-tick.sh"

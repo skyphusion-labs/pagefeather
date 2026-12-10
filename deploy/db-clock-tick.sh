@@ -1,8 +1,8 @@
 # shellcheck shell=bash
-# DB_CLOCK_TICK (pq1210, #2099, TM-PQ1210-2): the database clock-tick timing mode (runtime/db-clock.mjs). A MEASUREMENT for
-# THROWAWAY sites. With the var on, EVERY request puts one zero timer before each MySQL statement, with no token, and each
-# timer is a point where other requests run JS between two statements of one PHP run. That is not proven safe for a live
-# site, and the runtime cannot know which site is live, so the rule is here, in the deploy (the same shape as
+# DB_CLOCK_TICK (pq1210, #2099, TM-PQ1210-2): the database wait timing mode (runtime/db-clock.mjs; the var keeps its name). A
+# MEASUREMENT for THROWAWAY sites. With the var on, EVERY request, with no token, records each MySQL statement's wait, its
+# histogram and the in-flight counts on the perf line (no timer: the model is in runtime/db-clock.mjs, #2112). Not proven safe for
+# a live site, and the runtime cannot know which site is live, so the rule is here, in the deploy (the same shape as
 # deploy/heap-probe.sh). Allowed only when ALL hold:
 #   - DB_CLOCK_TICK is "on" or "off"; unset renders nothing; anything else is refused. The runtime reads exactly "on";
 #   - the variant is a (approach A, the MySQL path; the other tiers have no such statement path);
@@ -21,7 +21,7 @@ db_clock_tick_check() {
   case "$DB_CLOCK_TICK" in on|off) ;; *) echo "DB_CLOCK_TICK must be on, off or unset, not ${DB_CLOCK_TICK}" >&2; return 2 ;; esac
   [ "$DB_CLOCK_TICK" = on ] || return 0
   [ "$v" = a ] || { echo "DB_CLOCK_TICK=on is for variant a (the MySQL statement path), not ${v:-unset}" >&2; return 2; }
-  [ "${THROWAWAY:-}" = 1 ] || { echo "DB_CLOCK_TICK=on needs THROWAWAY=1 (it is a measurement that adds a timer to every statement; say the site is a throwaway)" >&2; return 2; }
+  [ "${THROWAWAY:-}" = 1 ] || { echo "DB_CLOCK_TICK=on needs THROWAWAY=1 (it is a measurement that records every statement of every request; say the site is a throwaway)" >&2; return 2; }
   [ -n "$n" ] || { echo "DB_CLOCK_TICK=on needs the site's name, to check it is not a live site" >&2; return 2; }
   root=${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
   if [ -e "$root/deploy/live-sites/$n.env" ]; then echo "DB_CLOCK_TICK=on is for throwaways, and $n is a live site (deploy/live-sites/$n.env)" >&2; return 2; fi

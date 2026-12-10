@@ -102,19 +102,19 @@ test('with 30 or fewer distinct entries nothing is cut', () => {
 });
 
 // pq1210 (#2099): the per-statement time distribution and the versions guard's verdict counts. Numbers only.
-test('pq1210: the summary carries p50, p90 and max of the naive time; gap and rtt only when the clock-tick mode was on', () => {
+test('pq1210: the summary carries p50, p90 and max of the naive time; wait only when the DB wait mode was on', () => {
 	const t = createTrace();
 	for (let i = 1; i <= 10; i++) t.add('SELECT ' + i + ' FROM wp_options', i);
 	const s = t.summary();
 	assert.deepEqual(s.dist.naive, { n: 10, p50: 5, p90: 9, max: 10 });
-	assert.ok(!('gap' in s.dist) && !('rtt' in s.dist), 'no gap or rtt when the mode was off');
+	assert.ok(!('wait' in s.dist) && !('gap' in s.dist) && !('rtt' in s.dist), 'no wait, gap or rtt when the mode was off');
 	assert.equal(s.dist.cut, 0);
 	const u = createTrace();
-	[[10, 2, 8], [20, 5, 15], [30, 5, 25], [40, 10, 30]].forEach(([n, g, r], i) => u.add('SELECT ' + i + ' FROM wp_options', n, 'core:x.php::f', { gapMs: g, rttMs: r }));
+	[10, 20, 30, 40].forEach((n, i) => u.add('SELECT ' + i + ' FROM wp_options', n, 'core:x.php::f', { waitMs: n }));
 	const d = u.summary().dist;
 	assert.deepEqual(d.naive, { n: 4, p50: 20, p90: 40, max: 40 });
-	assert.deepEqual(d.gap, { n: 4, p50: 5, p90: 10, max: 10 });
-	assert.deepEqual(d.rtt, { n: 4, p50: 15, p90: 30, max: 30 });
+	assert.deepEqual(d.wait, { n: 4, p50: 20, p90: 40, max: 40 });
+	assert.ok(!('gap' in d) && !('rtt' in d), 'no gap or rtt');
 });
 test('pq1210: guard verdict counts: versions reads sent, skipped from the cached verdict, and answered no-table', () => {
 	const t = createTrace();

@@ -86,13 +86,13 @@ export function createTrace() {
 	const seen = new Set();
 	const runs = [];
 	let n = 0, ms = 0, last = null, runLen = 0;
-	// pq1210 (#2099): numbers only. naive is every statement's dbMs; gap and rtt exist only when the clock-tick mode was on.
-	const naive = [], gap = [], rtt = [];
+	// pq1210 (#2099): numbers only. naive is every statement's dbMs; wait exists only when the DB wait mode was on.
+	const naive = [], wait = [];
 	let distCut = 0;
 	const guard = { sent: 0, skipped: 0, noTable: 0 };
 	const closeRun = () => { if (runLen >= 2) runs.push({ shape: last, len: runLen }); };
 	return {
-		/** extra (optional, numbers and a verdict only): { gapMs, rttMs } from db-clock.mjs, { verdict } from versions-guard.mjs. */
+		/** extra (optional, numbers and a verdict only): { waitMs } from db-clock.mjs, { verdict } from versions-guard.mjs. */
 		add(sql, qms, caller, extra) {
 			const shape = sqlShape(sql).slice(0, SHAPE_MAX);
 			const t = Math.max(0, Number(qms) || 0);
@@ -106,8 +106,7 @@ export function createTrace() {
 			seen.add(String(sql));
 			if (naive.length < SAMPLE_CAP) {
 				naive.push(t);
-				if (extra && Number.isFinite(extra.gapMs)) gap.push(Math.max(0, extra.gapMs));
-				if (extra && Number.isFinite(extra.rttMs)) rtt.push(Math.max(0, extra.rttMs));
+				if (extra && Number.isFinite(extra.waitMs)) wait.push(Math.max(0, extra.waitMs));
 			} else distCut++;
 			const v = extra && extra.verdict;
 			if (v && v.versions) {
@@ -130,9 +129,9 @@ export function createTrace() {
 				runs: { count: runs.length, saved: runs.reduce((a, x) => a + x.len - 1, 0), top: r.slice(0, 10) },
 				dupes: { distinct: seen.size, extra: n - seen.size },
 				// pq1210 (#2099): per-statement time distribution (ms) and the versions guard's verdict counts.
-				// gap and rtt are present only when the clock-tick mode was on for the request. sent: versions reads that left for the
+				// wait is present only when the DB wait mode was on for the request. sent: versions reads that left for the
 				// database; skipped: answered from the cached no-table verdict; noTable: answers of errno 1146 (counted in sent, or in skipped).
-				dist: { naive: dist(naive), ...(gap.length ? { gap: dist(gap) } : {}), ...(rtt.length ? { rtt: dist(rtt) } : {}), cut: distCut },
+				dist: { naive: dist(naive), ...(wait.length ? { wait: dist(wait) } : {}), cut: distCut },
 				guard: { ...guard },
 			};
 		},

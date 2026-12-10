@@ -38,7 +38,7 @@
 #   and reads the Store API product count back (SAMPLE_STORE_PRODUCTS); a failure of either is a job failure and the arm does not run.
 #   Unset (the default) refuses the wp arm on approach-a and loads the store on kind a.
 # pq1210 (#2101 for #2100, #2083), approach-a only, both set at the top of the job script text (never a secret):
-#   DB_CLOCK_TICK (unset, on, off; anything else is refused in the preflight, before any API call): exported into the environment of
+#   DB_CLOCK_TICK (the DB wait timing mode, #2112: per-statement wait, histogram and in-flight counts; unset, on, off; anything else is refused in the preflight, before any API call): exported into the environment of
 #   deploy/deploy.sh for every site this job adds, recorded in conditions.txt. The deploy-side gate that reads it is #2099.
 #   ARMS may name serial (needs WP_STORE=preloaded): on the wp site, after the preloaded store is ready and BEFORE the wp arm, tests/conformance/serial-flow.py
 #   runs SERIAL_ROUNDS rounds (default 10, 1..50) of the wp arm's slow flows, one request at a time, 300 ms before each. Its CSV ships as
