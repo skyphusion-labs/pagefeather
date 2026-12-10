@@ -13,14 +13,34 @@ We use two names on this page:
 
 ### What you need
 
-- A Cloudflare account on the **Workers Paid** plan. It costs $5 a month ([plan limits and cost](cost.md#plan-limits)).
+- A Cloudflare account on **Workers Free** or on **Workers Paid**. The built-in database option runs on both. Workers Free costs nothing and has lower limits. Workers Paid costs $5 a month ([plan limits and cost](cost.md#plan-limits)). Read [Free or Paid](#free-or-paid) below before you choose.
 - A computer with macOS or Linux. On Windows, use WSL (Windows Subsystem for Linux) and follow the Linux steps.
 - A little time for the Cloudflare setup in your browser. The commands then run by themselves.
+
+### Free or Paid
+
+This page installs the built-in database option. It runs on both plans. The plan changes the limits, not the commands.
+
+| Step | Workers Free | Workers Paid |
+| --- | --- | --- |
+| Step 1, item 1 (sign in) | Do it | Do it |
+| Step 1, item 2 (buy Workers Paid) | **Skip it** | Do it |
+| Step 1, items 3 to 6 (workers.dev name, R2, token, Account ID) | Do them | Do them |
+| Steps 2 to 5 (tools, code, make the site, password) | Same commands | Same commands |
+
+What is different on Workers Free ([plan limits](cost.md#plan-limits)):
+
+- **A WooCommerce store you edit does not fit.** Shop, cart and checkout work. Editing a store in wp-admin does not fit Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)). Use Workers Paid for a store you edit.
+- **Daily caps.** 100,000 Worker requests a day, and 5 million rows read and 100,000 rows written a day in the site's database ([deploy reference](../../deploy/README.md)). A page served from the cache costs none of the database rows.
+- **The Worker has 10 ms of CPU time for each request.** The site's Worker used 1 to 4 ms when measured; PHP runs in a Durable Object ([deploy reference](../../deploy/README.md)).
+- **Other paths need Workers Paid.** The MySQL option stops at Free's CPU limit, and many sites on Workers for Platforms need a paid plan ([cost](cost.md)).
+
+Limit of this page: Free was measured on 2026-11-15 for the memory limit ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638), [From a LAMP host](from-lamp.md)). The steps on this page were not run again on a fresh Free account for this text, and a plan limit can change ([cost](cost.md)).
 
 ### Step 1: set up Cloudflare (in your browser)
 
 1. Sign up at [dash.cloudflare.com](https://dash.cloudflare.com/sign-up), or sign in.
-2. Buy **Workers Paid**: go to **Workers & Pages**, then **Plans**, and choose **Workers Paid**.
+2. **Workers Paid only:** buy **Workers Paid**: go to **Workers & Pages**, then **Plans**, and choose **Workers Paid**. **On Workers Free, skip this step.**
 3. While you are in **Workers & Pages**, note your **workers.dev** name. Cloudflare asks you to choose one the first time. Your site's address uses it.
 4. Turn on **R2**: go to **R2 Object Storage** and select **Purchase R2 Plan** (the free tier is enough). Your uploaded images and files are kept there.
 5. Make an API token: go to **My Profile**, then **API Tokens**, then **Create Token**, then **Create Custom Token**. Give it these permissions, for your account:
@@ -127,7 +147,7 @@ Near the end it prints `Destroy complete! Resources: 5 destroyed.` That count is
 
 Each line has its measured figure and a link to the evidence.
 
-- **Cost:** $5 a month for Workers Paid. Images and files use R2's free tier, 10 GB a month, then a small metered charge ([plan limits](cost.md#plan-limits)).
+- **Cost:** Workers Free costs nothing and has the lower limits in [Free or Paid](#free-or-paid). Workers Paid costs $5 a month. Images and files use R2's free tier, 10 GB a month, then a small metered charge ([plan limits](cost.md#plan-limits)).
 - **You cannot install plugins from wp-admin.** The site is code-locked: install, update and edit are off, by design. You can activate and deactivate plugins in wp-admin ([why](from-lamp.md)).
 - **You add plugins when you deploy.** [How to add, update and remove plugins and themes](plugins-and-themes.md). In short: add `PLUGINS="slug slug"` to the step 4 command. You can use the 18 popular plugins that are already checked and pinned ([the list](limits.md#the-18-checked-plugins)). Any other plugin has to be pinned first.
 - **Memory decides how many plugins fit, not a count.** A page fails at about 117 to 119 MiB of memory. A WordPress-only site uses about 81 MiB on its heaviest admin page, so it has room for several typical plugins ([how many plugins fit](limits.md#how-many-plugins-fit)).
