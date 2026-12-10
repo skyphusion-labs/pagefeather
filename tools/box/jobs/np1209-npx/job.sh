@@ -188,6 +188,30 @@ addval "$CLOUDFLARE_API_TOKEN"; addval "$PS_CREATE_TOKEN"; addval "$PS_CREATE_TO
 export -n PS_CREATE_TOKEN_ID PS_CREATE_TOKEN   # shell variables only: no child holds the create token. The functions that need it (pscale_ok, onboard, ps_gone, readbacks) export the pair for themselves.
 export CLOUDFLARE_ACCOUNT_ID WFP_SAAS_ZONE_ID PSCALE_ORG
 export WFP_SAAS_FALLBACK=$FALLBACK
+# #2067: the harness guard. This job has NO clone on the box (that is its claim), so it carries the core of tests/prod-guard.sh BYTE FOR BYTE
+# between the two marker lines below; tests/prod-guard-test.sh compares the block with the file. It refuses the production account and the
+# production site map by id, before the first write (the onboarding makes a Hyperdrive config), again before site add, and in the remove subshell.
+# BEGIN pg-core
+# The core has no dependency: a job that must stand alone (np1209, no clone on the box) carries this block byte for byte; the test compares.
+pg_account_is_prod() { case $1 in fabcb25d*) return 0 ;; esac; return 1; }
+pg_sitemap_is_prod() { case $1 in 6b50a17e*) return 0 ;; esac; return 1; }
+pg_check_account() {  # pg_check_account <id>: 0 only when <id> is an account id and not the production one. Prints at most 8 characters of an id.
+  local a
+  a=$(printf '%s' "${1-}" | tr 'A-F' 'a-f')
+  [[ $a =~ ^[0-9a-f]{32}$ ]] || { echo "harness guard: the account id is missing or is not 32 hex characters: REFUSED" >&2; return 1; }
+  if pg_account_is_prod "$a"; then echo "harness guard: the account is the PRODUCTION account (${a:0:8}...): a harness runs on a test account only: REFUSED" >&2; return 1; fi
+  return 0
+}
+pg_check_sitemap() {  # pg_check_sitemap <id>: 0 only when <id> was read, is a KV namespace id and is not the production site map
+  local k
+  k=$(printf '%s' "${1-}" | tr 'A-F' 'a-f')
+  [[ $k =~ ^[0-9a-f]{32}$ ]] || { echo "harness guard: the site map id is missing or could not be read (not 32 hex characters): REFUSED" >&2; return 1; }
+  if pg_sitemap_is_prod "$k"; then echo "harness guard: the site map is the PRODUCTION one (${k:0:8}...): a harness writes to a test stack only: REFUSED" >&2; return 1; fi
+  return 0
+}
+# END pg-core
+guard_account() { pg_check_account "$CLOUDFLARE_ACCOUNT_ID" || { FAILED_STEP="harness guard (the account)"; log "CHECK: the harness guard refused the account: STOP"; exit 23; }; }
+guard_account
 cfget() {  # cfget <path> <outfile>: prints the HTTP code; the body is in <outfile>. The token goes to curl on a config line, never argv.
   curl -q -sS -o "$2" -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/$1"
 }
@@ -289,6 +313,7 @@ setup_zone() { cd "$WORK" || return 1; npx --yes "$SPEC" setup --zone-name "$ZON
 step setup setup_zone
 KVID=$(sed -n 's/^setup done\. WFP_KV_ID=\([0-9a-f]\{32\}\)$/\1/p' "$(stepfile setup)")
 [ -n "$KVID" ] || { FAILED_STEP="read the site map id from the setup output"; exit 22; }
+guard_account; pg_check_sitemap "$KVID" || { FAILED_STEP="harness guard (the site map)"; log "CHECK: the harness guard refused the site map: STOP"; exit 23; }   # #2067: before the site is added
 # ---- 05 site add (kind a, MySQL through Hyperdrive, the onboard contract). stdout is the JSON that holds the admin password ONCE: it goes to a root file, never to a step log.
 site_add() {
   cd "$WORK" || return 1
@@ -358,6 +383,7 @@ ckmsg=$(creds_keys_ok "$RT/creds2.env" "PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN") || 
 addval "$(sed -n 's/^PS_REMOVE_TOKEN=//p' "$RT/creds2.env")"; addval "$(sed -n 's/^PS_REMOVE_TOKEN_ID=//p' "$RT/creds2.env")"
 site_remove() (  # a SUBSHELL: the remove token is in the environment of the one remove process below and nowhere else; creds2.env is removed the moment it ends. DELETE_DATABASE is the constant SITE.
   cd "$WORK" || exit 1
+  pg_check_account "$CLOUDFLARE_ACCOUNT_ID" && pg_check_sitemap "$KVID" || exit 23   # #2067: in this subshell, before the write
   . "$RT/creds2.env"
   rc=0
   env WFP_KV_ID="$KVID" WFP_NAMESPACE=wp-wfp PLANETSCALE_SERVICE_TOKEN_ID="$PS_REMOVE_TOKEN_ID" PLANETSCALE_SERVICE_TOKEN="$PS_REMOVE_TOKEN" DELETE_DATABASE="$SITE" npx --yes "$SPEC" site remove "$SITE" --delete-data || rc=$?

@@ -143,7 +143,13 @@ cfapi() { curl -q -fsS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLO
 tid=$(cfapi tokens/verify | jq -r .result.id); [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 printf %s "$(cfapi tokens/verify)" | python3 -I "$S/token-expiry.py" --budget 28800 || [ $? != 4 ] || { log "token expires before the run can end"; exit 18; }
 export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY; AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1); addval r2-key "$AWS_SECRET_ACCESS_KEY"
-. deploy/wfp/reference.env; export ACCOUNT_ID WFP_STATE=r2
+# #2067: the account is the one in creds.env, NEVER deploy/wfp/reference.env (that file is the production account: pc1202a lived on the production
+# site map). The shared harness guard (tests/prod-guard.sh) refuses the production account and the production site map by id, before the first write
+# and again in every subshell that calls deploy/wfp.
+# shellcheck source=../../prod-guard.sh
+. tests/prod-guard.sh
+ACCOUNT_ID=$CLOUDFLARE_ACCOUNT_ID; export ACCOUNT_ID WFP_STATE=r2
+pg_guard_wfp || { log "CHECK: the harness guard refused the account or the site map (production is never a test target): STOP"; exit 23; }
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain); [ -n "$SUB" ] && [ "$SUB" != null ] || { log "no workers subdomain"; exit 15; }
 tf_out() { ( . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && tfr site output -raw "$2" ); }
 # BEGIN tfsecrets
@@ -160,7 +166,7 @@ finalize() {
   local rc=$? s stop="" vf=$RT/vals.txt x="" n
   trap - EXIT; STOP_PHASE=finalize; log "finalize start (job rc $rc)"   # #1852: from here the ERR trap ships STOP.txt for a set -e death
   FSTEP=tf_read; for s in $SITE_A $ADDED; do tf_final "$s" || { log "CHECK: the terraform secrets of $s cannot all be read: STOP"; stop="the terraform secrets of $s could not all be read (they would be missing from the mask)"; }; done
-  FSTEP=site_remove; for s in $ADDED; do ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$s" ) > "$O/remove-$s.log" 2>&1 || { log "SITE $s STILL UP"; stop="site $s still up (remove failed)"; rc=${rc:-21}; [ $rc != 0 ] || rc=21; }; done
+  FSTEP=site_remove; for s in $ADDED; do ( export WFP_STATE=r2; pg_guard_wfp && timeout 900 deploy/wfp/site remove "$s" ) > "$O/remove-$s.log" 2>&1 || { log "SITE $s STILL UP"; stop="site $s still up (remove failed)"; rc=${rc:-21}; [ $rc != 0 ] || rc=21; }; done
   FSTEP=copy_log; cp "$RAW" "$O/job.log"
   FSTEP=gather
   python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,AWS_SECRET_ACCESS_KEY,PC_LOG_TOKEN,PC_ADMIN_PASSWORD_A --env-file "$RT/creds.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="${stop:-could not gather the secret values}"
@@ -262,7 +268,9 @@ deploy_one() {  # deploy_one <slug> <add|update>: 0, or the status of `site`; th
     tier_env
     plain_guard "$SITE" "$BUILD" || exit 43
     BUILD_ID=$(staged_id "$slug") || exit 72; export BUILD_ID   # #1670 M1: BUILD=0 names the build it deploys, and `site update` refuses a name that is not the staged id
+    pg_guard_wfp || exit 23   # #2067: in this subshell, in its environment, before the write
     deploy/wfp/site "$verb" "$SITE" ) > "$O/deploy-$slug.log" 2>&1 || rc=$?
+  [ "$rc" != 23 ] || { log "CHECK: the harness guard refused the account or the site map ($slug, $SITE): STOP"; exit 23; }
   [ "$rc" != 43 ] || { log "CHECK: the ALLOW_PLAIN_BUILD guard refused ($slug, $SITE): STOP"; exit 43; }
   fetch_absent_ok "$O/deploy-$slug.log" || { log "CHECK: a fetch.sh line after the creds arrived, or no real deploy log ($slug)"; exit 41; }
   return $rc
@@ -502,7 +510,7 @@ brick_mask() {  # the five terraform secrets of $SITE into the mask: each is rea
 }
 brick_replace_b() {  # brick_replace_b <slug> [cooldown s, default 75; the test passes a short one, no environment knob]: remove $SITE, read back every part gone, wait, make the next bundle a fresh add with the store reloaded. 0, or 47 / 48. RB_WAITED = the seconds waited.
   local l=$O/remove-brick-$1.log cool=${2:-75} rm_done
-  ( . deploy/wfp/reference.env; export WFP_STATE=r2; timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || { log "CHECK: the bricked site $SITE could not be removed ($1): STOP"; return 47; }
+  ( export WFP_STATE=r2; pg_guard_wfp && timeout 900 deploy/wfp/site remove "$SITE" ) > "$l" 2>&1 || { log "CHECK: the bricked site $SITE could not be removed ($1): STOP"; return 47; }
   grep -q 'every part is gone' "$l" || { log "CHECK: the removal of $SITE does not read back every part gone ($1): STOP"; return 48; }
   # RULING R2-WAIT (s2h4-b): Cloudflare refuses a same-name R2 bucket for 60 s after it was deleted (10073). The next add of this name waits until 75 s have passed since the removal FINISHED.
   # A 10073 on a FIRST add (no removal before it) is not waited out: it stays a STOP.

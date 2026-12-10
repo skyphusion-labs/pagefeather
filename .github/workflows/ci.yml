@@ -1093,6 +1093,8 @@ jobs:
           deploy/wfp/tests/render-test.sh
           deploy/wfp/tests/stack-names-test.sh
           deploy/wfp/tests/tf-local-override-test.sh
+          bash tests/prod-guard-test.sh
+          python3 -I tests/harness-guard-coverage-test.py
           deploy/wfp/tests/tf-init-remove-test.sh
           deploy/wfp/tests/list-unreadable-test.sh
           deploy/wfp/tests/down-select-test.sh

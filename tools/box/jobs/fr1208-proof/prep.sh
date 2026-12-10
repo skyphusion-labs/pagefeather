@@ -45,8 +45,8 @@ for f in tests/conformance/scan.py tests/conformance/redact.py deploy/onboard/on
   [ -f "$f" ] || { echo "CHECK: PF_SHA has no $f"; exit 17; }
 done
 # packages and engine for the deploy tools, from the lock file, and the Terraform providers: third-party code that runs as root HERE, with no credential
-( . deploy/wfp/reference.env; export ACCOUNT_ID; . deploy/wfp/lib.sh; cd "$APP"; npm ci --silent; engine_ensure; ./prepare.sh )
-( . deploy/wfp/reference.env; export ACCOUNT_ID; . deploy/wfp/lib.sh; tfr shared init -input=false > /dev/null; tfr site init -input=false > /dev/null )
+( . deploy/wfp/lib.sh; cd "$APP"; npm ci --silent; engine_ensure; ./prepare.sh )   # #2067: no reference.env (the production account); no credential, no API call here
+( . deploy/wfp/lib.sh; tfr shared init -input=false > /dev/null; tfr site init -input=false > /dev/null )
 echo "limit: the packages, the engine and the Terraform providers are installed by the pagefeather scripts (npm ci, prepare.sh, terraform init), not by a docs line of their own; root runs them here, before any credential" >> "$F"
 # memwatch (#2034): attempt 4 lost the dev server in the approach A file trace with no evidence of why. This ROOT watcher (started here, before any
 # untrusted code) samples memory every 5 s for the whole box life: MemAvailable, the peak RSS (VmHWM) per process name, and any OOM-killer line in dmesg.

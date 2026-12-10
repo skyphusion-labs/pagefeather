@@ -16,8 +16,7 @@ mkdir -p "$W"
 git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD"
 cd "$PFD" && git checkout -q "$PF_SHA"
 [ "$(git rev-parse HEAD)" = "$PF_SHA" ] || { echo "clone HEAD is not PF_SHA"; exit 13; }
-. deploy/wfp/reference.env; export ACCOUNT_ID
-. deploy/wfp/lib.sh
+. deploy/wfp/lib.sh   # #2067: no reference.env (the production account); this phase holds no credential and makes no API call
 export WOO_ACTIVE=1
 # deref_links <build dir>: build.sh keeps an upstream clone in build/cache with a symlink. Root refuses every link in the tarball, so each link is replaced by a copy
 # of its target. A link whose target is not inside <build dir>, or does not exist, is refused (28); a link left after the pass is refused too.

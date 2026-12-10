@@ -2,8 +2,9 @@
 # Load the WooCommerce sample store into one site (Conrad's rule: every WordPress test
 # loads it, never an empty site). REPLACES the site's whole database.
 #
-#   . deploy/wfp/reference.env && WFP_STATE=r2 SAMPLE_STORE=<file.sql.gz> \
+#   ACCOUNT_ID=<the TEST account id> WFP_STATE=r2 SAMPLE_STORE=<file.sql.gz> \
 #     tests/fixtures/load-sample-store.sh <site>
+#   The production account and site map are refused (tests/prod-guard.sh, #2067): a loader REPLACES a site's whole database.
 #
 # WHERE THE SITE COMES FROM (SITE_SOURCE, psi1205, pagefeather#1772). The default, wfp, is the only source that
 # existed and is unchanged. The other two read the site's address, kind, bucket and secrets from where that install
@@ -101,6 +102,15 @@ tail -c 200 "$WORK/store.sql" | grep -q "Dump completed" || { echo "sample store
 LOGIN=$(python3 -I "$HERE/sample-store-admin.py" "$WORK/store.sql")
 [ -n "$LOGIN" ] || { echo "sample store: no admin (ID 1) row in the dump" >&2; exit 1; }
 
+# #2067: the checks above are local (the pin, the dump). The first read of an account is below, so the guard is here: it refuses the
+# production account or site map before anything is read or written (it reads the effective values).
+# shellcheck disable=SC1091
+. "$HERE/../prod-guard.sh"
+case "$SOURCE" in
+  wfp) pg_guard_wfp || exit 23 ;;
+  registry) { pg_guard_account && pg_check_sitemap "${WFP_KV_ID-}"; } || exit 23 ;;
+  deploy) pg_guard_account || exit 23 ;;
+esac
 # shellcheck disable=SC1091
 . "$ROOT/deploy/wfp/lib.sh"
 # shellcheck disable=SC1091

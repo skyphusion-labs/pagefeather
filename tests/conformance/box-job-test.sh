@@ -15,6 +15,7 @@ mkroot() {  # mkroot <dir> <conformance dir>
   local r=$1; [ ! -e "$r/pf/tests/conformance" ] || { echo "  FAIL mkroot ran twice on one root (its symlink would land inside the real tests/conformance): $r"; fails=$((fails+1)); return 1; }
   mkdir -p "$r/pf/tests/fixtures" "$r/pf/deploy/wfp" "$r/pf/runtime" "$r/seed-wc-x" "$r/out" "$r/stage" "$r/tfvals"
   ln -s "$2" "$r/pf/tests/conformance"
+  ln -s "$here/../prod-guard.sh" "$r/pf/tests/prod-guard.sh"   # #2067: the shared harness guard, as the job sources it from its clone
   printf 'CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788\nBROWSER_RUN_TOKEN=%s\n' "$CF" "$BR" > "$r/creds.env"
   printf 'export WP_USERNAME=admin\nexport WP_PASSWORD=%s\n' "$SEED" > "$r/seed-wc-x/creds.env"
   printf 'Pw"s/p+q=xZ12abc\n' > "$r/vals.extra"
@@ -514,7 +515,8 @@ ok "MUTANT the positive control removed: a blind state probe passes (the test ca
 echo "-- MUST 3, 13: removal names one exact site; approach A state is read back gone (HEAD 404 only)"
 rmrun() {  # rmrun <script> <dir> <kind> <site> [state code]: the real site_remove, state_gone and state_code; prints the rc; the calls land in <dir>/calls
   local sc=$1 AR=$2 kind=$3 site=$4 stc=${5:-404}
-  mkdir -p "$AR/pf/deploy/wfp" "$AR/pf/tools"; printf 'ACCOUNT_ID=32ce15b8c0ffee001122334455667788\nexport ACCOUNT_ID\n' > "$AR/pf/deploy/wfp/reference.env"; : > "$AR/calls"; rm -f "$AR/curl.cfg"
+  mkdir -p "$AR/pf/deploy/wfp" "$AR/pf/tools" "$AR/pf/tests"; printf 'ACCOUNT_ID=32ce15b8c0ffee001122334455667788\nexport ACCOUNT_ID\n' > "$AR/pf/deploy/wfp/reference.env"; : > "$AR/calls"; rm -f "$AR/curl.cfg"
+  [ -e "$AR/pf/tests/prod-guard.sh" ] || ln -s "$here/../prod-guard.sh" "$AR/pf/tests/prod-guard.sh"   # #2067
   [ -e "$AR/pf/tools/box" ] || ln -s "$here/../../tools/box" "$AR/pf/tools/box"
   ( ROOT=$AR; export AR; PFD=$AR/pf; SITE_KIND=$kind; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; AWS_ACCESS_KEY_ID=kidFIXTURE0123; AWS_SECRET_ACCESS_KEY=secFIXTURE0123456789abcdef; STATE_CODE=$stc  # gitleaks:allow (a planted fake)
     export CLOUDFLARE_ACCOUNT_ID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
@@ -870,7 +872,7 @@ for c in "CLOUDFLARE_ACCOUNT_ID=$PRODACCT" "CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee
   ok "MUTANT the doubled-key check removed: the doubled account (${c##*=}) is no longer refused by the preflight (the test can go red)" "$(wentOn "$R")"
 done
 denv() {  # denv <script> <root>: the REAL cred, load_creds, acct_check and stack_env on this creds.env (the last line wins in the environment); prints rc|ACCOUNT_ID
-  ( ROOT=$2; unset CLOUDFLARE_ACCOUNT_ID ACCOUNT_ID; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; TEST_ACCOUNT_PREFIXES=${DENV_TAP:-"32ce15b8 b7fc7545"}
+  ( ROOT=$2; PFD=$2/pf; unset CLOUDFLARE_ACCOUNT_ID ACCOUNT_ID; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; TEST_ACCOUNT_PREFIXES=${DENV_TAP:-"32ce15b8 b7fc7545"}
     NAMESPACE=cf1209-wfp; SITEMAP_TITLE=cf1209-wfp-sites; OUTBOUND_NAME=cf1209-wfp-outbound; STATE_BUCKET_NAME=cf1209-tfstate
     eval "$(fn "$1" cred)"; eval "$(fn "$1" load_creds)"; eval "$(fn "$1" acct_check)"; eval "$(fn "$1" stack_env)"
     load_creds >/dev/null 2>&1; stack_env >/dev/null 2>&1; rc=$?; printf '%s|%s' "$rc" "${ACCOUNT_ID:-}" ) 2>/dev/null
@@ -983,17 +985,23 @@ ok "no readable site map (no shared pieces on this account): REFUSED, fail close
 R=$T/sg-junk; sgrun "$R" "$here/box-job.sh" 'not-an-id'
 ok "an answer that is not a 32-hex id is REFUSED" "$([ "$(cat "$R/src")" = 1 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/sg1.sh" 'case $id in "$PROD_SITEMAP_PREFIX"*)' 'case $id in "NOPE_x"*)'
-R=$T/m-sg1; sgrun "$R" "$T/m/sg1.sh" $PRODKV
+R=$T/m-sg1x; sgrun "$R" "$T/m/sg1.sh" $PRODKV
+ok "with the early prefix check removed, the shared harness guard (#2067) still refuses the production site map: two layers" "$([ "$(cat "$R/src")" = 1 ] && echo 0 || echo 1)"
+mutate "$T/m/sg1.sh" "$T/m/sg1b.sh" '{ . "$PFD/tests/prod-guard.sh" && pg_check_sitemap "$id"; }' 'true'
+R=$T/m-sg1; sgrun "$R" "$T/m/sg1b.sh" $PRODKV
 ok "MUTANT the production site map prefix check removed: the production site map is accepted" "$([ "$(cat "$R/src")" = 0 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/sg2.sh" '[[ $id =~ ^[0-9a-f]{32}$ ]] ||' 'true ||'
-R=$T/m-sg2; sgrun "$R" "$T/m/sg2.sh" -
+R=$T/m-sg2x; sgrun "$R" "$T/m/sg2.sh" -
+ok "with the early id-was-read check removed, the shared guard (#2067) still refuses an unreadable site map: two layers" "$([ "$(cat "$R/src")" = 1 ] && echo 0 || echo 1)"
+mutate "$T/m/sg2.sh" "$T/m/sg2b.sh" '{ . "$PFD/tests/prod-guard.sh" && pg_check_sitemap "$id"; }' 'true'
+R=$T/m-sg2; sgrun "$R" "$T/m/sg2b.sh" -
 ok "MUTANT the id-was-read check removed: an unreadable site map is accepted" "$([ "$(cat "$R/src")" = 0 ] && echo 0 || echo 1)"
 sg_order() { awk '/^stack_env \|\| /{a=NR} /sitemap_guard \|\| exit 23/{b=NR} /^wp_arm_run$/{c=NR} /^bash \$C\/vps-run.sh install wp/{d=NR} END{exit !(a&&b&&c&&d&&a<b&&b<d&&d<c)}' "$1"; }
 ok "the guard runs after stack_env and BEFORE the first install and the first site add (line order)" "$(sg_order "$here/box-job.sh" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/sg3.sh" 'if [ "$SITE_KIND" != approach-a ]; then sitemap_guard || exit 23; fi' ':'
 ok "MUTANT the guard call removed: the order assertion goes red" "$(sg_order "$T/m/sg3.sh" && echo 1 || echo 0)"
 senv() {  # senv <script> <root>: stack_env in a subshell with a stale production environment; prints rc|ACCOUNT_ID|WFP_ZONE_ID|WFP_SAAS_ZONE_ID|WFP_CUSTOM_DOMAIN|WFP_STATE|names
-  ( ROOT=$2; CLOUDFLARE_ACCOUNT_ID=$3; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; NAMESPACE=cf1209-wfp; SITEMAP_TITLE=cf1209-wfp-sites; OUTBOUND_NAME=cf1209-wfp-outbound; STATE_BUCKET_NAME=cf1209-tfstate
+  ( ROOT=$2; PFD=$2/pf; CLOUDFLARE_ACCOUNT_ID=$3; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; NAMESPACE=cf1209-wfp; SITEMAP_TITLE=cf1209-wfp-sites; OUTBOUND_NAME=cf1209-wfp-outbound; STATE_BUCKET_NAME=cf1209-tfstate
     export WFP_ZONE_ID=zzz WFP_SAAS_ZONE_ID=yyy WFP_CUSTOM_DOMAIN=1 ACCOUNT_ID=$PRODACCT
     TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"; eval "$(fn "$1" cred)"; eval "$(fn "$1" acct_check)"; eval "$(fn "$1" stack_env)"; stack_env >/dev/null; rc=$?
     printf '%s|%s|%s|%s|%s|%s|%s' "$rc" "${ACCOUNT_ID:-}" "${WFP_ZONE_ID:-}" "${WFP_SAAS_ZONE_ID:-}" "${WFP_CUSTOM_DOMAIN:-}" "${WFP_STATE:-}" "${NAMESPACE:-} ${WFP_OUTBOUND:-} ${WFP_SITEMAP_TITLE:-} ${WFP_STATE_BUCKET:-}" ) 2>/dev/null
@@ -1004,7 +1012,9 @@ ok "stack_env: the production account is refused (rc 64), so a remove can never 
 mutate "$here/box-job.sh" "$T/m/se1.sh" '  unset WFP_ZONE_ID WFP_SUBDOMAIN WFP_SAAS_ZONE_ID WFP_SAAS_FALLBACK WFP_CUSTOM_DOMAIN' '  :'
 ok "MUTANT the zone variables are not unset: a stale WFP_ZONE_ID survives into deploy/wfp" "$([ "$(senv "$T/m/se1.sh" "$R" 32ce15b8c0ffee001122334455667788 | cut -d'|' -f3)" = zzz ] && echo 0 || echo 1)"
 mutate "$T/m/a1w.sh" "$T/m/se2.sh" 'm=$(acct_check "$a") || { echo "stack_env: $m"; return 64; }' ':'
-ok "MUTANT stack_env no longer calls the account check: the production account gets rc 0" "$([ "$(senv "$T/m/se2.sh" "$R" $PRODACCT | cut -d'|' -f1)" = 0 ] && echo 0 || echo 1)"
+ok "stack_env with the early check removed: the shared harness guard (tests/prod-guard.sh, #2067) still refuses the production account (rc 64): two layers" "$([ "$(senv "$T/m/se2.sh" "$R" $PRODACCT | cut -d'|' -f1)" = 64 ] && echo 0 || echo 1)"
+mutate "$T/m/se2.sh" "$T/m/se2b.sh" '  { . "$PFD/tests/prod-guard.sh" && pg_check_account "$a"; } || { echo "stack_env: the shared harness guard refused the account (or is not in the clone)"; return 64; }' '  :'
+ok "MUTANT stack_env calls neither the early check nor the shared guard: the production account gets rc 0" "$([ "$(senv "$T/m/se2b.sh" "$R" $PRODACCT | cut -d'|' -f1)" = 0 ] && echo 0 || echo 1)"
 
 echo "-- kind a loads the sample store itself through the mysql client (#1478); the password reaches that subshell only"
 lsrun() {  # lsrun <root> <script> <kind>: the real load_sample with the loader stubbed; the stub lib.sh resets ROOT as the real one does
