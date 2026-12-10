@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+# Approach A part of cache_check.py (ab1210, #2153, R18 and assertions A1 to A11 of TM-AB1210-ERNST,
+# #2155 comment 7595502813). The older checks in cache_check.py read in sequence and look for x-c1-pid, which only C1
+# sends: on approach A one isolate can answer every read and an inert cache passes. These checks use the operator
+# headers (SPIKE_TOKEN): x-perf-worker (the isolate) and x-oc-stats (the persistent cache tally per group).
+#
+# A check that cannot run says SKIP and why; a SKIP is never a PASS. STRICT_SKIPS=1 turns every SKIP into a FAIL.
+# CACHE_EXPECT=off says the site has no cross-request cache for posts (A1 then SKIPs, not FAILs).
+# A11_EXPECT_RED=1 is for a run against a site whose bump is OFF: A3 and A4 must go RED, and then A11 passes.
+import json, os, re, threading, time, urllib.parse, concurrent.futures as cf
+from collections import Counter
+from break_lib import opener, req, login, rest, par
+
+NAMES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11"]
+SEEN = Counter()   # every x-oc-stats group counter seen in this section, for the A9 per-request-groups rule
+ISOS = set()
+
+
+def _json(s):
+    try:
+        return json.loads(s)
+    except Exception:
+        return None
+
+
+def iso_of(r):
+    h = r.get("h") or {}
+    v = _json(h.get("x-perf-worker") or "")
+    return v.get("iso") if isinstance(v, dict) else None
+
+
+def stats_of(r):
+    h = r.get("h") or {}
+    v = _json(h.get("x-oc-stats") or "")
+    return v if isinstance(v, dict) else {}
+
+
+def track(r):
+    i = iso_of(r)
+    if i:
+        ISOS.add(i)
+    for k, n in (stats_of(r).get("groups") or {}).items():
+        if isinstance(n, int):
+            SEEN[k] += n
+    return r
+
+
+def get(o, path, headers=None):
+    sep = "&" if "?" in path else "?"
+    return track(req(o, f"{path}{sep}nocache={time.time_ns()}", headers=headers))
+
+
+def burst(o, path, n, headers=None, workers=8):
+    return par(lambda _i: get(o, path, headers), range(n), workers)
+
+
+def hits(rs, group):
+    return sum(int((stats_of(r).get("groups") or {}).get(group + ".hit", 0)) for r in rs)
+
+
+def body(r):
+    return r["body"].decode("utf-8", "replace") if isinstance(r.get("body"), (bytes, bytearray)) else str(r.get("body"))
+
+
+def run(check, skip):
+    expect_red = os.environ.get("A11_EXPECT_RED") == "1"
+    mutant = {}
+
+    def chk(name, ok, extra="", sensitive=False):
+        # A "sensitive" check is one a stale cache must turn red. In an A11 run its result is the experiment, not a verdict.
+        if expect_red and sensitive:
+            mutant[name] = bool(ok)
+            print(("RED-EXPECTED-BUT-GREEN " if ok else "RED-EXPECTED ") + name + (f"  {extra}" if extra else ""))
+        else:
+            check(name, ok, extra)
+
+    if not os.environ.get("SPIKE_TOKEN"):
+        for n in NAMES:
+            skip(n, "no SPIKE_TOKEN: x-perf-worker and x-oc-stats are operator-only, so isolates and cache hits cannot be read")
+        return
+    N = int(os.environ.get("A_ISOLATES", "3"))
+    W = int(os.environ.get("A_WRITES", "12"))
+    READERS = int(os.environ.get("A_READERS", "6"))
+    BURST = max(4 * N, 12)
+    T = int(time.time())
+    arm = os.environ.get("CACHE_ARM_L2", "")
+    print(f"A arm: L2={arm or 'unset'} isolates>={N} writes={W} readers={READERS} burst={BURST}")
+
+    o = login()
+    made = []
+
+    def cleanup():
+        for kind, i in made:
+            try:
+                rest(o, f"/{'wc/v3/products' if kind == 'p' else 'wp/v2/posts'}/{i}?force=true", method="DELETE")
+            except Exception:
+                pass
+
+    try:
+        _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, check)
+    finally:
+        cleanup()
+
+
+def mk_post(o, made, T, tag, status="publish", **kw):
+    p = {"title": f"CC{T}{tag}title", "content": f"CC{T}{tag}body-0", "status": status}
+    p.update(kw)
+    r = rest(o, "/wp/v2/posts", p)
+    d = _json(body(r)) or {}
+    if r["code"] == 201 and d.get("id"):
+        made.append(("w", d["id"]))
+    return r, d
+
+
+def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, check):
+    anon = opener()
+    # --- setup: one post (content counter) and one product (post meta counter)
+    r, d = mk_post(o, made, T, "main")
+    pid = d.get("id")
+    check("A setup: create a post", bool(pid), str({k: r.get(k) for k in ("code",)}))
+    pr = rest(o, "/wc/v3/products", {"name": f"CC{T} mug", "type": "simple", "regular_price": "5.00", "status": "publish",
+                                      "meta_data": [{"key": "cc_counter", "value": "0"}]})
+    pd = _json(body(pr)) or {}
+    qid = pd.get("id") if pr["code"] == 201 else None
+    if qid:
+        made.append(("p", qid))
+    mid = next((m.get("id") for m in (pd.get("meta_data") or []) if m.get("key") == "cc_counter"), None)
+    check("A setup: create a product with a post meta counter", bool(qid and mid), str({"code": pr.get("code")}))
+    if not (pid and qid and mid):
+        return
+    post_path = f"/?rest_route=/wp/v2/posts/{pid}"
+    prod_path = f"/?rest_route=/wc/v3/products/{qid}"
+    body_re = re.compile(rf"CC{T}mainbody-(\d+)")
+
+    def read_post(opn):
+        r = get(opn, post_path)
+        m = body_re.search(body(r))
+        return r, (int(m.group(1)) if m else None)
+
+    def read_meta(opn):
+        r = get(opn, prod_path)
+        dd = _json(body(r)) or {}
+        for m in dd.get("meta_data") or []:
+            if m.get("key") == "cc_counter":
+                try:
+                    return r, int(m.get("value"))
+                except Exception:
+                    return r, None
+        return r, None
+
+    # --- warm: many concurrent reads so that several isolates hold the post and the meta
+    w1 = burst(anon, post_path, BURST * 2) + burst(o, prod_path, BURST * 2)
+    w2 = burst(anon, post_path, BURST * 2) + burst(o, prod_path, BURST * 2)
+    isos_old = {iso_of(r) for r in w2 if iso_of(r) and body_re.search(body(r)) and int(body_re.search(body(r)).group(1)) == 0}
+    cache_on = os.environ.get("CACHE_EXPECT", "on") != "off"
+    hp, hm = hits(w2, "posts"), hits(w2, "post_meta")
+    # A1
+    if cache_on:
+        check("A1 the cache was live: persistent hits on posts and post_meta after the warm reads", hp > 0 and hm > 0, f"posts.hit {hp} post_meta.hit {hm} over {len(w2)} reads")
+    else:
+        skip("A1", "CACHE_EXPECT=off: the site is said to have no cross-request cache for posts")
+    sqlh = [(stats_of(r).get("sql") or {}) for r in w2]
+    if any(sqlh):
+        check("A1 the SQL cache was live: hits above 0", sum(int(s.get("hit", 0)) for s in sqlh) > 0, f"sql.hit {sum(int(s.get('hit', 0)) for s in sqlh)}")
+    else:
+        skip("A1 sql cache", "x-oc-stats has no sql section: the SQL cache (#296 step 2) is not built on this site")
+    # A2
+    check(f"A2 at least {N} isolates each answered a read of the old value", len(isos_old) >= N, f"isolates {len(isos_old)} {sorted(isos_old)[:6]}")
+
+    # --- A3 stale read under concurrent load: counters in post content and in one post meta
+    ack = {"post": {}, "meta": {}}
+    done = threading.Event()
+    reads = []  # (kind, thread, start, observed, iso)
+    lock = threading.Lock()
+
+    def reader(tid):
+        opn = anon if tid % 2 == 0 else o
+        while not done.is_set():
+            kind = "post" if tid % 2 == 0 else "meta"
+            t0 = time.monotonic()
+            r, v = (read_post if kind == "post" else read_meta)(opn)
+            with lock:
+                reads.append((kind, tid, t0, v, iso_of(r), r.get("code")))
+
+    ths = [threading.Thread(target=reader, args=(i,), daemon=True) for i in range(READERS)]
+    for t in ths:
+        t.start()
+    werr = 0
+    for k in range(1, W + 1):
+        a = rest(o, f"/wp/v2/posts/{pid}", {"content": f"CC{T}mainbody-{k}"}, method="PUT")
+        if a["code"] == 200:
+            ack["post"][k] = time.monotonic()
+        else:
+            werr += 1
+        b = rest(o, f"/wc/v3/products/{qid}", {"meta_data": [{"id": mid, "key": "cc_counter", "value": str(k)}]}, method="PUT")
+        if b["code"] == 200:
+            ack["meta"][k] = time.monotonic()
+        else:
+            werr += 1
+    time.sleep(0.5)
+    done.set()
+    for t in ths:
+        t.join(timeout=30)
+    stale = back = unread = 0
+    last = {}
+    for kind, tid, t0, v, iso, code in sorted(reads, key=lambda x: (x[1], x[2])):
+        if v is None:
+            unread += 1
+            continue
+        need = max([k for k, ts in ack[kind].items() if ts <= t0], default=0)
+        if v < need:
+            stale += 1
+        if last.get((kind, tid), -1) > v:
+            back += 1
+        last[(kind, tid)] = v
+    isos3 = {x[4] for x in reads if x[4]}
+    chk("A3 no stale read under concurrent load, and no reader goes backwards", werr == 0 and stale == 0 and back == 0 and len(reads) - unread > 0,
+        f"writes {W}x2 (errors {werr}) reads {len(reads) - unread} unreadable {unread} stale {stale} backwards {back} isolates {len(isos3)}", sensitive=True)
+
+    # --- A4 visibility: after the acknowledgement, no surface shows a post that left publish
+    month = time.strftime("%Y%m", time.gmtime())
+    def surfaces(i, link, tok):
+        return {"rest": f"/?rest_route=/wp/v2/posts/{i}", "permalink": link, "feed": "/?feed=rss2", "search": f"/?s={tok}", "archive": f"/?m={month}"}
+    a4_bad = []
+    a4_n = 0
+    for step in ("draft", "private", "password", "trash", "delete"):
+        r1, d1 = mk_post(o, made, T, "vis" + step)
+        i1 = d1.get("id")
+        if not i1:
+            a4_bad.append(f"{step}: create failed")
+            continue
+        link = urllib.parse.urlparse(d1.get("link", "")).path
+        lq = urllib.parse.urlparse(d1.get("link", "")).query
+        link = link + ("?" + lq if lq else "")
+        tok = f"CC{T}vis{step}"
+        title_m, body_m = f"CC{T}vis{step}title", f"CC{T}vis{step}body-0"
+        sf = surfaces(i1, link or f"/?p={i1}", tok)
+        for _ in range(2):
+            for p in sf.values():
+                burst(anon, p, BURST)
+        seen_before = {n: any(body_m in body(r) or title_m in body(r) for r in burst(anon, p, 4)) for n, p in sf.items()}
+        if step == "draft":
+            a = rest(o, f"/wp/v2/posts/{i1}", {"status": "draft"}, method="PUT")
+        elif step == "private":
+            a = rest(o, f"/wp/v2/posts/{i1}", {"status": "private"}, method="PUT")
+        elif step == "password":
+            a = rest(o, f"/wp/v2/posts/{i1}", {"password": "cc-pass-" + str(T)}, method="PUT")
+        elif step == "trash":
+            a = rest(o, f"/wp/v2/posts/{i1}", method="DELETE")
+        else:
+            a = rest(o, f"/wp/v2/posts/{i1}?force=true", method="DELETE")
+            if a["code"] == 200:
+                made[:] = [m for m in made if m != ("w", i1)]
+        if a["code"] != 200:
+            a4_bad.append(f"{step}: write answered {a['code']}")
+            continue
+        for n, p in sf.items():
+            rs = burst(anon, p, BURST)
+            a4_n += len(rs)
+            leak_body = sum(1 for r in rs if body_m in body(r))
+            leak_title = sum(1 for r in rs if title_m in body(r)) if step != "password" else 0  # WordPress lists a protected post by title
+            if not seen_before[n]:
+                a4_bad.append(f"{step}/{n}: surface never showed the post before the change (proves nothing)")
+            if leak_body or leak_title:
+                a4_bad.append(f"{step}/{n}: content in {leak_body} and title in {leak_title} of {len(rs)} reads")
+    chk("A4 after the write is acknowledged, no surface (REST, permalink, feed, search, archive) shows a post that left publish", not a4_bad,
+        f"reads {a4_n}; " + ("; ".join(a4_bad[:6]) if a4_bad else "no leak"), sensitive=True)
+
+    # --- A5 revoke: users stay per request; this keeps it so
+    _a5(o, made, check, skip, BURST, T)
+
+    # --- A6 no lost update: a stale post object must not be written back
+    bad6 = []
+    for i in range(6):
+        burst(anon, post_path, BURST)
+        burst(o, f"/?rest_route=/wp/v2/posts/{pid}&context=edit", BURST)
+        a = rest(o, f"/wp/v2/posts/{pid}", {"title": f"CC{T}title-{i}"}, method="PUT")
+        b = rest(o, f"/wp/v2/posts/{pid}", {"excerpt": f"CC{T}excerpt-{i}"}, method="PUT")
+        g = _json(body(get(o, f"/?rest_route=/wp/v2/posts/{pid}&context=edit"))) or {}
+        t_raw = (g.get("title") or {}).get("raw")
+        e_raw = (g.get("excerpt") or {}).get("raw")
+        if a["code"] != 200 or b["code"] != 200 or t_raw != f"CC{T}title-{i}" or e_raw != f"CC{T}excerpt-{i}":
+            bad6.append(f"round {i}: title {t_raw!r} excerpt {e_raw!r} codes {a['code']} {b['code']}")
+    chk("A6 no lost update: a save of one field keeps the title another request just wrote", not bad6, "6 rounds; " + ("; ".join(bad6[:3]) if bad6 else "kept"), sensitive=True)
+    skip("A6 cron object", "the cron object cannot be made to save a post from a client; covered by the bridge-level test of #2153")
+
+    # --- A7 writes that pass no hook
+    skip("A7 direct $wpdb->query", "no client path runs SQL on a live site; the statement classifier is proven by its own table test in the #2153 cache PR")
+    skip("A7 /_pf/wp-cli", "the endpoint allowlist (wp-cli-allow.mjs RULES) has no write command and needs an Access JWT; covered by the bridge-level test")
+    skip("A7 cron object write", "no client path; covered by the bridge-level test")
+    skip("A7 /_sqlimport", "needs a dump load on a throwaway and refuses replace=1 on a kind a site; covered by the bridge-level test")
+
+    # --- A8 the signal goes away
+    _a8(o, anon, check, skip, chk, BURST, T, pid, post_path, body_re)
+
+    # --- A9 per-request groups never persist-hit
+    forbidden = re.compile(r"^(users|user_meta|usermeta|userlogins|useremail|userslugs|user_|comment|counts|sessions|wc_|woocommerce|orders|cart|product_|posts_lookup|wc_session)")
+    bad = {k: n for k, n in SEEN.items() if k.endswith(".hit") and forbidden.match(k) and n > 0}
+    check("A9 no persistent cache hit for users, comments, sessions or WooCommerce cart, order, stock and price groups", not bad, f"groups seen {len(SEEN)}; offending {bad or 'none'}")
+    skip("A9 cart and stock never from the SQL cache", "the SQL cache (#296 step 2) is not built; the check reads per-table hit counts when x-oc-stats has a sql section")
+
+    # --- A10 arms
+    off = {"x-oc-off": "1"}
+    p_off = burst(anon, post_path, BURST, off) + burst(o, prod_path, BURST, off)
+    total_hits = sum(int(n) for r in p_off for k, n in (stats_of(r).get("groups") or {}).items() if k.endswith(".hit"))
+    cur_p = [read_post(anon)[1] for _ in range(4)]
+    off_p = [body_re.search(body(r)) and int(body_re.search(body(r)).group(1)) for r in burst(anon, post_path, 4, off)]
+    check("A10 x-oc-off gives the same answers with zero cache hits", total_hits == 0 and len(set(cur_p + off_p)) == 1, f"hits {total_hits} values {sorted(set(map(str, cur_p + off_p)))}")
+    if arm in ("on", "off"):
+        check(f"A10 arm L2={arm} ran (run again with the other value)", True)
+    else:
+        skip("A10 L2 arm", "CACHE_ARM_L2 is not set: run twice, once per deploy with OBJECT_CACHE_L2 off and on, with CACHE_ARM_L2=off|on")
+
+    # --- A11 it can fail
+    if expect_red:
+        red = [n for n in ("A3 no stale read under concurrent load, and no reader goes backwards",) if mutant.get(n) is False]
+        red4 = [n for n in mutant if n.startswith("A4") and mutant[n] is False]
+        check("A11 with the bump off, A3 and A4 went RED (the checks can fail)", bool(red) and bool(red4), f"A3 red {bool(red)} A4 red {bool(red4)}")
+    else:
+        skip("A11", "run against a site with the bump off and A11_EXPECT_RED=1 (the switch lands with the #2153 cache change); the stand-in mutant runs in runtime/tests/cache-check-a-test.py")
+
+
+def login_as(user, pw):
+    o = opener()
+    req(o, "/wp-login.php")
+    r = req(o, "/wp-login.php", {"log": user, "pwd": pw, "wp-submit": "Log In", "redirect_to": "/wp-admin/", "testcookie": "1"})
+    n = req(o, "/wp-admin/admin-ajax.php?action=rest-nonce")
+    o.nonce = n["body"].decode().strip()
+    return o, r
+
+
+def _a5(o, made, check, skip, BURST, T):
+    import base64
+    user, pw = f"cc{T}ed", f"Pw-{T}-x1"
+    r = rest(o, "/wp/v2/users", {"username": user, "email": f"{user}@example.invalid", "password": pw, "roles": ["editor"]})
+    d = _json(body(r)) or {}
+    uid = d.get("id")
+    if r["code"] != 201 or not uid:
+        skip("A5", f"could not create a user (HTTP {r['code']})")
+        return
+    try:
+        eo, lr = login_as(user, pw)
+        create = lambda: req(eo, "/?rest_route=/wp/v2/posts", json.dumps({"title": f"CC{T}ed", "status": "draft"}).encode(), {"X-WP-Nonce": eo.nonce, "Content-Type": "application/json"})
+        warm = par(lambda _i: create(), range(4), 4)
+        for w in warm:
+            if w["code"] == 201:
+                made.append(("w", (_json(body(w)) or {}).get("id")))
+        okc = sum(1 for w in warm if w["code"] == 201)
+        rest(o, f"/wp/v2/users/{uid}", {"roles": ["subscriber"]}, method="PUT")
+        rs = par(lambda _i: create(), range(BURST), 8)
+        for w in rs:
+            if w["code"] == 201:
+                made.append(("w", (_json(body(w)) or {}).get("id")))
+        denied = sum(1 for w in rs if w["code"] in (401, 403))
+        check("A5 a demoted editor is refused (401 or 403) on every read", okc > 0 and denied == len(rs), f"before: {okc}/4 created; after demotion: refused {denied}/{len(rs)}")
+        # password change: the old session cookie is refused
+        rest(o, f"/wp/v2/users/{uid}", {"roles": ["editor"], "password": pw + "-new"}, method="PUT")
+        me = lambda: req(eo, "/?rest_route=/wp/v2/users/me", None, {"X-WP-Nonce": eo.nonce})
+        ms = par(lambda _i: me(), range(BURST), 8)
+        refused = sum(1 for w in ms if w["code"] in (401, 403))
+        check("A5 after a password change the old cookie is refused on every read", refused == len(ms), f"refused {refused}/{len(ms)}")
+        # application password revoke
+        ap = rest(o, f"/wp/v2/users/{uid}/application-passwords", {"name": f"cc{T}"})
+        apd = _json(body(ap)) or {}
+        if ap["code"] == 201 and apd.get("password"):
+            auth = {"Authorization": "Basic " + base64.b64encode(f"{user}:{apd['password']}".encode()).decode()}
+            ao = opener()
+            good = par(lambda _i: req(ao, "/?rest_route=/wp/v2/users/me", None, auth), range(4), 4)
+            rest(o, f"/wp/v2/users/{uid}/application-passwords/{apd.get('uuid')}", method="DELETE")
+            bad = par(lambda _i: req(ao, "/?rest_route=/wp/v2/users/me", None, auth), range(BURST), 8)
+            gok = sum(1 for w in good if w["code"] == 200)
+            rej = sum(1 for w in bad if w["code"] in (401, 403))
+            check("A5 a revoked application password is refused on every read", gok > 0 and rej == len(bad), f"before {gok}/4 ok; after revoke refused {rej}/{len(bad)}")
+        else:
+            skip("A5 application password", f"could not create one (HTTP {ap['code']}); WordPress needs https for them")
+        skip("A5 log out everywhere", "WordPress has no REST route that destroys all sessions; the password change above is the same revocation path")
+    finally:
+        rest(o, f"/wp/v2/users/{uid}?force=true&reassign=1", method="DELETE")
+
+
+def _a8(o, anon, check, skip, chk, BURST, T, pid, post_path, body_re):
+    st = req(o, "/_ocversions")
+    sd = _json(body(st)) or {}
+    if st["code"] != 200 or not (sd.get("objectCacheVersions") == "on" or sd.get("signal")):
+        skip("A8", f"the versions signal is off on this site (/_ocversions: HTTP {st['code']}, objectCacheVersions {sd.get('objectCacheVersions')!r}, signal {sd.get('signal')!r}): there is no signal to remove")
+        return
+    rm = req(o, "/_ocversions?op=remove", b"", method="POST")
+    try:
+        burst(anon, post_path, BURST)
+        a = rest(o, f"/wp/v2/posts/{pid}", {"content": f"CC{T}mainbody-801"}, method="PUT")
+        rs = burst(anon, post_path, BURST * 2)
+        mid_bad = sum(1 for r in rs if not body_re.search(body(r)) or int(body_re.search(body(r)).group(1)) != 801)
+        ins = req(o, "/_ocversions?op=install", b"", method="POST")
+        rs2 = burst(anon, post_path, BURST * 2)
+        late_bad = sum(1 for r in rs2 if not body_re.search(body(r)) or int(body_re.search(body(r)).group(1)) != 801)
+        chk("A8 with the version store removed, then made again, no read shows an older value", rm["code"] == 200 and a["code"] == 200 and ins["code"] == 200 and mid_bad == 0 and late_bad == 0,
+            f"remove {rm['code']} write {a['code']} install {ins['code']} stale while removed {mid_bad}/{len(rs)} after install {late_bad}/{len(rs2)}", sensitive=True)
+    finally:
+        req(o, "/_ocversions?op=install", b"", method="POST")
