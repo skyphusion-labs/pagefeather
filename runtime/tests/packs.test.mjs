@@ -39,7 +39,7 @@ const quiet = async (fn) => {
 
 test('the module exports exactly the moved names', () => {
 	assert.deepEqual(Object.keys(packsMod).sort(), [
-		'createPacks', 'dropBootPack', 'fetchRemotePack', 'loadBootPacks', 'remoteCounters', 'remoteFile', 'remoteOpenHook',
+		'createPacks', 'dropBootPack', 'endPackRequest', 'fetchRemotePack', 'loadBootPacks', 'remoteCounters', 'remoteFile', 'remoteOpenHook',
 		'remoteReadHook', 'remoteSegFile', 'remoteSiteFile',
 	]);
 });
