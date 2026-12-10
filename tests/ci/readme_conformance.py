@@ -13,7 +13,8 @@ whose Id starts with a tag is read. An Id is `<tag> <tier> <suite>`, where suite
 A table cell comes from the LAST listed run that has a row for that tier and suite; inside that run
 a `, repeat` row wins over the first row. The cell is the row's own bold result:
 `**N of T expected, ...**`, `**N expected, M unexpected of T**` (M skipped may follow), or
-`**STOP...**` / `**NOT RUN...**` (read as "not measured"). No row at all also reads "not measured".
+`**median M of T over K runs (A to B)**` (several runs of one arm, #2068: the cell is
+"median M of T (K runs, A to B)"), or `**STOP...**` / `**NOT RUN...**` (read as "not measured"). No row at all also reads "not measured".
 Nothing in the block is typed by hand, so the README cannot drift from the measured rows.
 
 A second, optional block holds the measured write-load limit of the built-in database (#1572):
@@ -45,6 +46,7 @@ SUITES = ("wp", "wc", "wc-api")
 SUITE_NAMES = {"wp": "WordPress", "wc": "WooCommerce", "wc-api": "WooCommerce REST API"}
 RAN_OF = re.compile(r"^\*\*(\d+) of (\d+) expected, (\d+) unexpected\*\*")
 RAN_UN = re.compile(r"^\*\*(\d+) expected, (\d+) unexpected(?:, (\d+) skipped)? of (\d+)\.?\*\*")
+RAN_MED = re.compile(r"^\*\*median (\d+(?:\.\d+)?) of (\d+) over (\d+) runs \((\d+) to (\d+)\)\.?\*\*")
 STOP = re.compile(r"^\*\*(STOP|NOT RUN)")
 ISSUE = re.compile(r"#(\d{3,5})\b")
 REPO = "https://github.com/skyphusion-labs/pagefeather/issues/"
@@ -89,6 +91,9 @@ def cell(result):
     m = RAN_UN.match(result)
     if m:
         return "%s of %s" % (m.group(1), m.group(4))
+    m = RAN_MED.match(result)
+    if m:
+        return "median %s of %s (%s runs, %s to %s)" % m.groups()
     if STOP.match(result):
         return "not measured"
     die("result cell has no bold count or STOP: " + result[:80])

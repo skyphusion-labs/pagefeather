@@ -36,6 +36,6 @@ Short pointers:
 - [prior-art.md](engineering/prior-art.md). Credit for the projects this work builds on.
 - [limits-engineering.md](engineering/limits-engineering.md). Limits for an engineer or operator only.
 
-Runbooks for a maintainer: [release the npm package](runbooks/npm-release.md) and [the npx exit proof](runbooks/npx-exit-proof.md).
+Runbooks for a maintainer: [the conformance run on every tier](runbooks/conformance.md), [the WfP Pro WAF proof](runbooks/wfp-pro-waf-proof.md), [the live import proof](runbooks/import-proof.md), [release the npm package](runbooks/npm-release.md) and [the npx exit proof](runbooks/npx-exit-proof.md).
 
 The code sits next to the tool: `deploy/provision`, `deploy/onboard`, `deploy/wfp`, `deploy/zone`, and `research/` ([research/README.md](../research/README.md)).

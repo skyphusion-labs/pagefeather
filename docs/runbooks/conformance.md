@@ -4,7 +4,7 @@ This runbook tells you how to run the official WordPress and WooCommerce test su
 
 First written for sprint cf1209 (epic #2068, 2026-12-09). The v0.3.0 baseline it replaces is #1558 (stock) and #1682 (Pagefeather).
 
-Status: DRAFT. Sprint cf1209 writes it as the run goes. The PR that adds the cf1209 results finishes it.
+Status: complete for sprint cf1209. Its results are the `#2068` rows in `docs/results.md`.
 
 ## 1. The tiers and the arms
 
@@ -35,7 +35,7 @@ Before the first write, read the account back with a short read token (section 4
 - The WfP stack on a shared test account needs its own names. Set `NAMESPACE`, `WFP_OUTBOUND`, `WFP_SITEMAP_TITLE` and `WFP_STATE_BUCKET` (#2072). Never use `wp-wfp`, `wp-wfp-sites`, `wp-dispatch` or `wp-wfp-outbound`: another sprint's teardown deletes those by exact name on the same account.
 - A sprint that shares the account (for example the npx exit proof) may refuse to start while any WfP namespace exists. Agree a window with it, and create your stack outside its window.
 
-## 4. Tokens: mint, use, delete, read back
+## 4. Tokens (mint, use, delete, read back)
 
 - Mint each token for one job, with the least groups and a short expiry. Record the id, name, groups and expiry in the ledger. Never print the value.
 - Account tokens on `32ce15b8`: mint with the account mint token (`POST /accounts/<id>/tokens`).
@@ -54,11 +54,21 @@ Before the first write, read the account back with a short read token (section 4
 
 - No credentials. The box only PUTs results to presigned URLs.
 - Run the suites as the non-root user `pf`, never as root. As root, WP-CLI refuses to run ("YIKES! ... running this as root") and wp-env cannot write the checkout (run 1, below).
-- (TO FINISH) the uid 1000 rule for wordpress-develop's containers, the `PF_TIER` handling that gives #1558's 214 wc-api tests, and the container logs the job saves on a wp-arm failure.
+- Give the user's uid to wordpress-develop's containers as `PHP_FPM_UID` and `PHP_FPM_GID`. If you do not, the containers cannot write `wp-config.php` in the checkout (run 2, below).
+- Run wc-api with `PF_TIER=Hyperdrive`, as #1558's `runner.py --tier Hyperdrive` did, so the `[Hyperdrive]` exclude row applies. If you do not, wc-api runs 244 tests, not 214 (run 2).
+- Use Node 24 for every arm, as `box-job.sh` does. Under Node 20 (the `.nvmrc`), the wp arm's Playwright config fails with an ESM import error (run 3).
+- On a wp-arm failure, the job saves the container logs in its outputs.
+- A valid stock result for one arm can come from a different run than another arm. cf1209 took wc and wc-api from run 3 and wp from run 4.
 
 ## 7. The Pagefeather tiers
 
-(TO FINISH) stack bring-up on the test account, PlanetScale databases per site, the run token and its release, the three box runs.
+1. **Stack.** Run `deploy/wfp/up.sh` with `SITES=none` and the sprint's own names (`NAMESPACE`, `WFP_OUTBOUND`, `WFP_SITEMAP_TITLE`, `WFP_STATE_BUCKET`, `WFP_STATE=r2`, every `WFP_SAAS_*` unset). Start it only when the 1-minute load is below 8: the local file-trace probe fails on a loaded laptop. `up.sh` also deploys account-wide names that have no override: `pf-purge-budget`, `wp-probe`, `wp-cacheprobe` and `wp-cacheprobe-direct`. Declare them in the ledger, and agree them with any sprint that shares the account.
+2. **Databases.** Make one PlanetScale database per MySQL site (`us-east`, PS-10, billed through Cloudflare) with a service token that can only create databases. That token gets a full grant on each database it makes. Put the Worker in the same region (`PLACEMENT=aws:us-east-1`).
+3. **The wp arm's store.** On kind a and approach A, preload the sample store into the wp database with the `mysql` client BEFORE the box, then run the box with `WP_STORE=preloaded`. Prepare the store with the site's own origin. On kind a that origin is `https://wp-<site>.<subdomain>.workers.dev`; on approach A it is `https://<site>.<subdomain>.workers.dev`. Read back 52 tables and 2,609 products. The job's own loader on kind a races the site's cron (#1829).
+4. **The run token.** Mint it with an expiry more than `BUDGET` seconds ahead (the job refuses with exit 18 when it expires within 115,200 s). Release the credentials to the box (`box.py release`) and check `head_after 404`.
+5. **Public identifiers.** `box.py create` refuses a job whose text holds a credentials-file value (`SecretInUserData`). The database names equal the site names, so pass `BOX_PUBLIC_KEYS="CLOUDFLARE_ACCOUNT_ID PLACEMENT MYSQL_DATABASE_WP MYSQL_DATABASE_WC MYSQL_DATABASE_WCAPI"`. Users and passwords stay checked.
+6. **Runs.** One box per tier, all arms on one box. Watch it with a bounded watcher, then `fetch` and `destroy` in the same script. Write `destroy` into that script and read back `instance_left False`; cf1209 found two boxes still running hours after their fetch.
+7. **Repeats.** A run that did not reach its suite is no result. Repeat it on a new box with a new run name. Record each attempt.
 
 ## 8. Merge-queue watcher
 
@@ -68,16 +78,40 @@ Before the first write, read the account back with a short read token (section 4
 
 ## 9. Teardown
 
-(TO FINISH) sites, stack, PlanetScale databases, R2 bucket, tokens, boxes; each with its read-back.
+Do it in this order. Read back each step.
+1. Boxes: `box.py destroy <run>` for every run in the ledger. Then list the Vultr instances and firewall groups, and check that no `pfbox-<sprint>` label is left.
+2. Stack: `deploy/wfp/down.sh` with the same environment as `up.sh`. Each name must answer API 404. `down.sh` also removes the account-wide probe Workers and `pf-purge-budget`.
+3. R2 buckets on the test account (the state bucket, `wp-test-fixtures`): empty each one, then `DELETE` it, then `GET` must answer 404.
+4. Tokens on the test account: `DELETE`, then `GET` must answer 404. A deleted run token must get 401.
+5. Tell any sprint that shares the account that your window has ended, and list what you deleted.
+6. PlanetScale: `pscale database delete` with the create token. The token then loses its read, so read back with an org-level token (`database list` empty, or the names absent). Delete the service token through the API (`DELETE /v1/organizations/<org>/service-tokens/<id>`, 204, then `GET` 404); the CLI refuses this when it is logged in with a service token.
+7. Free account: empty and delete the results bucket with its own R2 token, then delete that token with the user mint token.
+8. Instrument branches and worktrees.
+9. The final read-back: the account must equal the baseline of section 2.
 
 ## 10. From results to the docs
 
-(TO FINISH) `docs/results-raw/<sprint>/`, the `docs/results.md` rows, the classification, the README table block between `conformance:begin` and `conformance:end`, and `docs/guide/limits.md`.
+1. Raw data: for each run, gzip `results-<arm>.json`, `report-<arm>.json` and the run, seed and prepare logs, plus `job.log` and `conditions.txt`. Put them in `docs/results-raw/<sprint>/<tier>-<run>/`. Before copying, run `tests/conformance/scan.py gather` over every credentials file and token file of the sprint, then `scan.py check` on an unzipped copy. Plant one gathered value in a copy of one file and check that the scan goes red.
+2. Classify each failing test against the earlier run (same pins): pass-to-fail, fail-to-pass, fail in both. Read the slowest request and the write-loss, memory-reset and php-fatal events in the test's window from Workers Logs. Do this BEFORE you delete the observability token.
+3. Rows: one `docs/results.md` row per tier and arm, with the Id `#<epic> <tier> <arm>`. An arm with several runs uses `**median M of T over K runs (A to B)**`. A run that did not reach its suite uses `**NOT RUN, ...**`. A row that tests a cause gets an Id that does not start with the run tag, so the README does not read it.
+4. README: set `run=` on the `conformance:begin` marker, then run `python3 -I tests/ci/readme_conformance.py README.md docs/results.md`. Never edit the block by hand: CI runs `--check`.
+5. Update `docs/guide/limits.md` and the plain words under the README table.
 
 ## Known failures and their causes
 
 | Run | Date | What failed | Cause | Fix |
 | --- | --- | --- | --- | --- |
 | cf1209-stock-run1 | 2026-12-09 | All three stock arms: no report (exit 22 in 12 min) | The job ran the suites as root. WP-CLI refuses root (wc, wc-api). In wp, MySQL was healthy (compose said so); WP-CLI in the cli container could not write `wp-config.php` in the root-owned checkout, and install.js then printed its "database did not accept connections within 120 seconds" retry message. That line is not a MySQL timing. | Run as `pf` (#2073 round 2) |
-| cf1209-stock-run2 | 2026-12-09 | wp: `Could not create new 'wp-config.php' file` again, as `pf`. wc-api: 244 tests, not 214. wc ran: 224 of 229, the same as #1558. | wp: (TO CONFIRM) the containers run as uid 1000 and `pf` was not uid 1000. wc-api: `PF_TIER` was cleared, so the `[Hyperdrive]` exclude row did not apply. | #2073 round 3 |
+| cf1209-stock-run2 | 2026-12-09 | wp: `Could not create new 'wp-config.php' file` again, as `pf`. wc-api: 244 tests, not 214. wc ran: 224 of 229, the same as #1558. | wp: the containers ran PHP as uid 1000 and `pf` is uid 1001, so PHP could not write the checkout. Run 3 passed the install with `PHP_FPM_UID` set to 1001 (confirmed). wc-api: `PF_TIER` was cleared, so the `[Hyperdrive]` exclude row did not apply. | #2073 round 3 |
+| cf1209-stock-run3 | 2026-12-09 | wp: Playwright config SyntaxError (ESM import). wc 224 of 229 and wc-api 211 of 214 ran and are valid. | Node 20 from `.nvmrc` | Node 24 for every arm (#2073 round 4); run 4 wp 22 of 22 |
+| cf1209-d1, -k1, -a1 | 2026-12-09 | refused with exit 18 before any site | The run token expired within the job's 115,200 s budget | Mint it with a longer expiry, or widen it with `PUT` (value unchanged) |
+| cf1209-k1, -a1 (create) | 2026-12-09 | `box.py create` refused: `SecretInUserData` | The database names (equal to the site names) and `PLACEMENT` are in the credentials file and in the job text | `BOX_PUBLIC_KEYS` (section 7) |
+| cf1209-a2, -a2-r2, -k1-r3 | 2026-12-09 | site add exit 1: the observability settings `PATCH` answered 10002, so logs went OFF and the job removed the site | A Cloudflare Workers API degradation on the account (about 20:58Z to 21:19Z; script GET 500 on 10 of 15) | #2078 (no retry). Gate new launches on an API health check: 3 rounds of 10 reads, all ok |
+| cf1209-k1-r2, -d1-r2 | 2026-12-09 | site add exit 1: a dispatcher read-back answered 500 | The same API degradation | #2078 |
+| cf1209-k1-r4 | 2026-12-10 | `site remove cf1209kb` exit 1 | `terraform init` could not reach registry.terraform.io; no retry, no plugin cache | #2085. Remove the site from the laptop with the same stack env |
+| cf1209-k1-r4 (wp) | 2026-12-09 | wp: SAMPLE STORE NOT LOADED, STOP | The loader's row check races the site's cron (#1829) | Preload the store and use `WP_STORE=preloaded` (section 7) |
+| cf1209-k2, -az2r, -dbh1 | 2026-12-10 | site add exit 1: settings or exports could not be read back after the upload, so logs went OFF | The first settings read and the exports read-back have no retry and log no status | #2088 |
+| cf1209-az2 | 2026-12-10 | wp seed: permalinks stayed plain, so the WooCommerce pages answered 404 | The seed found no nonce on options-permalink.php (GET 200, no POST followed); seen once | Repeat. File an issue if it happens again |
+| cf1209-d1-r3, -dbn1, -dbc1 | 2026-12-09 | b-dosql seeds and setup answered 500 | The lazy engine's hot-profile default (#1564) | #2089 |
+| cf1209-a1-r3 | 2026-12-09 | approach A wc: the global setup login timed out (10 s) | Cold isolate boots on PlanetScale (#2083) | Open |
 | v0.3.0 baseline (#1682) | 2026-12-04 | not a failure: the WfP rows ran on the production account | `box-job.sh` sourced `deploy/wfp/reference.env` | #2069 (#2072) |

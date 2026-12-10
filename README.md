@@ -29,24 +29,24 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 
 We run the official WordPress and WooCommerce test suites against every way of running a site, and against stock WordPress with the same versions. The goal is to match stock. CI builds this table from the [measured results](docs/results.md), so it cannot drift.
 
-<!-- conformance:begin run=#1558,#1682 -->
+<!-- conformance:begin run=#2068 -->
 | Tier | Plan | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
 | --- | --- | --- | --- | --- | --- |
 | stock | stock wp-env (Docker, WP 7.1.5), no Pagefeather | 22 of 22 | 224 of 229 | 211 of 214 | reference |
-| approach A | Paid (approach A, Hyperdrive) | 22 of 22 | 219 of 229 | 214 of 214 | 2 suite; 6 latency; 2 unexplained; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
-| WfP b-dosql | Paid (WfP, b-dosql) | 19 of 22 | 82 of 229 | 240 of 244 | 63 ours (data loss); 11 suite; 15 latency; 41 unexplained; [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
-| WfP kind a | Paid (WfP, kind a) | 21 of 22 | 196 of 229 | 214 of 214 | 6 suite; 19 latency; 1 unexplained; [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078) |
+| approach A | Paid (approach A, Hyperdrive) | median 20.5 of 22 (6 runs, 17 to 22) | not measured | 214 of 214 | [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083) |
+| WfP b-dosql | Paid (WfP, b-dosql) | not measured | not measured | not measured | [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570) |
+| WfP kind a | Paid (WfP, kind a) | 20 of 22 | 184 of 229 | 213 of 214 | 6 suite; 33 latency; 9 unexplained; [#1829](https://github.com/skyphusion-labs/pagefeather/issues/1829), [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078), [#2086](https://github.com/skyphusion-labs/pagefeather/issues/2086) |
 
-Passed tests of expected, per suite. Stock: run #1558, 2026-11-30; Pagefeather: run #1682, 2026-12-04, build 22d24a59. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/bl1203/README.md).
+Passed tests of expected, per suite. Pagefeather: run #2068, 2026-12-09, 2026-12-10, build f3622c64. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/cf1209/README.md).
 <!-- conformance:end -->
 
 In plain words:
 
-- **MySQL** matches stock WordPress and the WooCommerce REST API. In the WooCommerce browser tests it fails more than stock, and every extra failure is a slow admin page or a flaky test, not a broken feature. Making the admin faster is open work ([#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078)).
-- **Built-in database** passes most WordPress tests, but WooCommerce results are not stable under the test load. That is the memory limit above. Use MySQL for a store.
+- **MySQL** matches stock on the WooCommerce REST API (214 of 214 on approach A). On PlanetScale, the default MySQL host, the browser tests fail more than stock and more than v0.3.0 on Azure. The failures are slow admin pages and cold starts: each query costs about 15 ms and a save makes about 100 of them ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078)). The same build on Azure passed 22 of 22 WordPress tests in 2 of 3 runs. Approach A's WooCommerce browser suite did not start: its login setup timed out on cold starts. One kind a WooCommerce failure group is a defect we have not explained yet ([#2086](https://github.com/skyphusion-labs/pagefeather/issues/2086)).
+- **Built-in database** does not run on main today: its seeds fail with errors since the engine's hot profile became the default. With that profile off, every seed passes again. The fix is [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089). Even when it runs, WooCommerce on it is not stable under the test load. That is the memory limit above. Use MySQL for a store.
 - **No stranger has tried the installer yet.** If you set it up on a fresh Cloudflare account, please tell us how it went in [#1557](https://github.com/skyphusion-labs/pagefeather/issues/1557).
 
-The test classes, every failing test and the per-tier notes are on the [limits](docs/guide/limits.md) page and in the [results](docs/results.md).
+The test classes, every failing test and the per-tier notes are on the [limits](docs/guide/limits.md) page and in the [results](docs/results.md). How to run these tests again: the [conformance runbook](docs/runbooks/conformance.md).
 
 ## What to expect
 
