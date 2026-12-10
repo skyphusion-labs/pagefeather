@@ -40,8 +40,17 @@ MARKERS = ("started", "build-done", "creds-read", "wants-creds2", "creds2-read",
 CREDS2_MARKERS = ("wants-creds2", "creds2-read")  # presigned only for a --creds2 run
 # creds2 (#1972, TM-FR1208-BOX): the names of the keys of a creds2 file are a FIXED list (never a name pattern). The two creds files share no key name.
 CREDS2_KEYS = ("PS_REMOVE_TOKEN_ID", "PS_REMOVE_TOKEN")
-DEFAULT_TUNE = dict(build_timeout_s=7200, creds_polls=240, creds_poll_s=15, job_timeout_s=10800, creds2_polls=240, creds2_poll_s=15)
+DEFAULT_TUNE = dict(build_timeout_s=7200, creds_polls=240, creds_poll_s=15, job_timeout_s=10800, creds2_polls=240, creds2_poll_s=15, put_retry_s=5)
 MAX_URL_LIFE_S = 12 * 3600  # a creds2 url never lives longer than this (TM 7); create refuses a derived life past it
+
+PUT_REQUEST = r'''put_request() {
+  local code attempt
+  for ((attempt=1; attempt<=6; attempt++)); do
+    code=$(curl -q -fsS --retry 3 --retry-max-time 60 --max-time 15 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null) && return 0
+    [ "$code" = 403 ] && [ "$attempt" -lt 6 ] || return 1
+    sleep __PUT_RETRY_S__
+  done
+}'''
 
 
 def creds2_life(t):
@@ -109,6 +118,22 @@ class S3:
     def head(self, key): return self._do("HEAD", key)[0]
 
 
+def results_probe_error(st, key):
+    """Check the R2 key without writing a run marker or storing any credentials."""
+    probe = "%s/.write-check-%s" % (key, _secrets.token_hex(8))
+    put = st.put(probe, b"Pagefeather results probe\n")
+    if not 200 <= put < 300:
+        return "PUT HTTP %d" % put
+    try:
+        head = st.head(probe)
+    finally:
+        delete = st.delete(probe)
+        gone = st.head(probe)
+    if head != 200 or not 200 <= delete < 300 or gone != 404:
+        return "HEAD HTTP %d, DELETE HTTP %d, final HEAD HTTP %d" % (head, delete, gone)
+    return None
+
+
 def split_outputs(spec):
     """BOX_OUTPUTS -> (required, optional). A name ending in ? is OPTIONAL (R3): it gets a presigned PUT and is fetched when the job
     wrote it, but its absence does not fail the box. Every other name is required (pc1202 M6)."""
@@ -166,15 +191,16 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         "export HOME=/root",
         "set -m",  # each background job gets its own process group, so a kill reaches its children (ernst N2)
         "declare -A PUT=( %s )" % puts_decl,
-        'put() { [ -n "${PUT[$2]:-}" ] || { echo "no put url for $2"; return 0; }; curl -fsS --retry 3 -T "$1" "${PUT[$2]}" > /dev/null || echo "put failed: $2"; }',
+        PUT_REQUEST.replace("__PUT_RETRY_S__", _sh(str(t["put_retry_s"]))),
+        'put() { [ -n "${PUT[$2]:-}" ] || { echo "no put url for $2"; return 0; }; put_request -T "$1" "${PUT[$2]}" || { echo "put failed: $2"; return 1; }; }',
         'mark() { date -u +%FT%TZ > /root/.m; put /root/.m "$1"; }',
         "REQ=( %s )" % req,
         # finish <rc>: ONE exit path. The creds file is removed, every output is shipped, a required output that is absent or empty
         # turns rc into 1 (pc1202 M6), and the terminal marker is written.
         'finish() { local rc=$1 jrc=$1 f; rm -f /root/creds.env /root/creds.env.part /root/get.cfg /root/creds2.env /root/creds2.env.part; rm -rf /root/creds2.d',
-        '  for f in /root/out/*; do [ -f "$f" ] && put "$f" "out/$(basename "$f")"; done',
+        '  for f in /root/out/*; do if [ -f "$f" ]; then put "$f" "out/$(basename "$f")" || rc=1; fi; done',
         '  for f in "${REQ[@]}"; do [ -s "/root/out/$f" ] || { echo "required output missing or empty: $f"; rc=1; }; done',
-        '  echo "job script rc $jrc, final rc $rc"; put /root/box.log box.log; [ "$rc" = 0 ] && mark done || mark FAILED; exit "$rc"; }',
+        '  echo "job script rc $jrc, final rc $rc"; put /root/box.log box.log || rc=1; if [ "$rc" = 0 ]; then mark done || rc=1; fi; [ "$rc" = 0 ] || mark FAILED; exit "$rc"; }',
         # M7 (ernst RV2 M7): after the untrusted phase root closes every way pfjob could run again, then READS BACK that none is left.
         # reap: lock the account, deny cron and at, drop its crontab and at jobs, end its systemd user manager and lingering, REJECT all its
         # traffic, kill every process (real uid and effective uid).
@@ -193,7 +219,7 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         "  loginctl list-users --no-legend > /root/lu.txt 2>/dev/null; if [ -n \"$(awk '$2==\"pfjob\"' /root/lu.txt)\" ]; then echo 'pfjob has a systemd user manager'; bad=1; fi",
         "  if [ -e /var/lib/systemd/linger/pfjob ]; then echo 'pfjob has lingering enabled'; bad=1; fi",
         '  return $bad; }',
-        "mkdir -p /root/out; mark started",
+        "mkdir -p /root/out; mark started || finish 1",
         "echo %s | base64 -d > /root/job.sh" % b64(job_script),
     ]
     poll = lambda ind: [
@@ -241,16 +267,16 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
             "reap",
             "reap_check || BRC=1",
             'if [ "$BRC" = 0 ]; then',
-            "  mark build-done",
+            "  mark build-done || finish 1",
         ] + poll("  ") + [
-            "  if [ -s /root/creds.env ]; then mark creds-read; %s; finish $?; else echo 'no creds.env'; finish 1; fi" % (("timeout -k 30 %d bash /root/job.sh" % t["job_timeout_s"]) if creds2 else "bash /root/job.sh"),
+            "  if [ -s /root/creds.env ]; then mark creds-read || finish 1; %s; finish $?; else echo 'no creds.env'; finish 1; fi" % (("timeout -k 30 %d bash /root/job.sh" % t["job_timeout_s"]) if creds2 else "bash /root/job.sh"),
             "fi",
             "finish 1",
         ]
     elif get:
         lines += poll("") + [
             '[ -s /root/creds.env ] || { echo "no creds.env"; finish 1; }',
-            "mark creds-read",
+            "mark creds-read || finish 1",
             "bash /root/job.sh; finish $?",
         ]
     else:
@@ -279,7 +305,8 @@ def need_creds2_lines(c2, t):
             out.append("printf 'upload-file = \"/root/.m2\"\\n' >> %s/%s.cfg" % (d, name))
     out.append("echo %d > %s/deadline; chmod 600 %s/deadline" % (int(c2["deadline"]), d, d))
     out.append("cat > /root/need-creds2 <<'NEEDCREDS2EOF'")
-    out.append(NEED_CREDS2.replace("__KEYS__", " ".join(CREDS2_KEYS)).replace("__POLLS__", str(int(t["creds2_polls"]))).replace("__POLL_S__", str(t["creds2_poll_s"])).rstrip("\n"))
+    put_request = PUT_REQUEST.replace("__PUT_RETRY_S__", _sh(str(t["put_retry_s"])))
+    out.append(NEED_CREDS2.replace("__PUT_REQUEST__", put_request).replace("__KEYS__", " ".join(CREDS2_KEYS)).replace("__POLLS__", str(int(t["creds2_polls"]))).replace("__POLL_S__", str(t["creds2_poll_s"])).rstrip("\n"))
     out += ["NEEDCREDS2EOF", "chmod 700 /root/need-creds2"]
     return out
 
@@ -288,13 +315,14 @@ NEED_CREDS2 = r'''#!/bin/bash
 # need_creds2 (#1972, TM-FR1208-BOX). Called ONCE by the trusted job, at the step that needs the second creds. It prints fixed words only (box.log ships unscanned).
 D=/root/creds2.d
 fail() { echo "need_creds2: $1"; exit 1; }
+__PUT_REQUEST__
 [ -d "$D" ] || fail "no creds2 directory"
 [ ! -e "$D/used" ] || fail "a second call is refused"
 : > "$D/used"
 DL=$(cat "$D/deadline" 2>/dev/null) || DL=0
 [ "$(date +%s)" -lt "$DL" ] || fail "past the deadline of the creds2 url; nothing was asked"
 date -u +%FT%TZ > /root/.m2
-curl -fsS --retry 3 -K "$D/want.cfg" > /dev/null 2>&1 || fail "could not write the wants-creds2 marker"
+put_request -K "$D/want.cfg" || fail "could not write the wants-creds2 marker"
 rm -f /root/creds2.env.part
 for i in $(seq 1 __POLLS__); do
   [ "$(date +%s)" -lt "$DL" ] || break
@@ -316,7 +344,7 @@ done < /root/creds2.env.part
 for k in __KEYS__; do case $seen in *" $k "*) ;; *) rm -f /root/creds2.env.part; fail "creds2 lacks the key $k";; esac; done
 chmod 600 /root/creds2.env.part && mv /root/creds2.env.part /root/creds2.env || fail "could not place creds2.env"
 date -u +%FT%TZ > /root/.m2
-curl -fsS --retry 3 -K "$D/read.cfg" > /dev/null 2>&1 || { rm -f /root/creds2.env; fail "could not write the creds2-read marker"; }
+put_request -K "$D/read.cfg" || { rm -f /root/creds2.env; fail "could not write the creds2-read marker"; }
 rm -f "$D/get.cfg" "$D/want.cfg" "$D/read.cfg"
 echo "need_creds2: ok"
 '''
@@ -593,6 +621,10 @@ def main(argv):
                 print("note: BOX_PUBLIC_KEYS names %s, not in BOX_CREDS2_FILE" % " ".join(absent2), file=sys.stderr)
         secrets = [os.environ["BOX_R2_SECRET"], os.environ["VULTR_API_KEY"]] + creds_vals + creds2_vals
         ud = build_userdata(job, puts, get, secrets, late=late, untrusted=untrusted, prep=prep, outputs=outs, tune=tune or None, creds2=c2)
+        probe_error = results_probe_error(st, key)
+        if probe_error:
+            print("R2 results key could not pass the write check (%s). Nothing was created." % probe_error, file=sys.stderr)
+            return 3
         r = create(Vultr(os.environ["VULTR_API_KEY"]), "pfbox-" + run, ud, os.environ.get("BOX_REGION", "lax"), os.environ.get("BOX_PLAN", "vhf-3c-8gb"))
         r.update(late=late, creds_name=creds_name)
         if creds2:

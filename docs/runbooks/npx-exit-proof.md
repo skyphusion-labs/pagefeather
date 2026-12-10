@@ -58,6 +58,8 @@ Make each token as late as you can, with the shortest life that works. Name each
 | **PlanetScale remove token** | DATABASE-level access on the one database `np1209x`: `read_database`, `read_branch` and the delete access. No organization `delete_databases`: it covers every database of the organization. | `--ttl 3600` or less | ONLY when `status` reads `wants-creds2` |
 | **R2 key for results** | One S3 key for the results bucket. Kept on the laptop; the box gets only presigned URLs. | Short | Before `create` |
 
+Mint the R2 results key before `create`. The command writes a test object, checks it, deletes it and checks that it is gone before it creates a box. If a new key returns HTTP 403, check its bucket access, wait briefly and retry.
+
 Limits, stated:
 
 - The Cloudflare account groups reach EVERY Worker, KV namespace, R2 bucket, Hyperdrive config, queue and index of the account, another sprint's included. Cloudflare has no narrower scope. This is why the token is short-lived and why the ledger rule matters.
