@@ -11,6 +11,8 @@ that a body on stdin (-d @-) reaches every try. CF_API_SH points it at another c
 """
 import json
 import os
+import atexit
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -72,8 +74,16 @@ def check(name, got, want):
         print("FAIL %s: got %r, want %r" % (name, got, want))
 
 
+ROOT_TMP = tempfile.mkdtemp(prefix="cfretry-run.")
+atexit.register(shutil.rmtree, ROOT_TMP, True)
+
+
+def mktmp():
+    return tempfile.mkdtemp(prefix="cfretry.", dir=ROOT_TMP)
+
+
 def run(answers, method, idem, extra="", stdin="", url=None, env_extra=None, raw=None):
-    d = tempfile.mkdtemp(prefix="cfretry.")
+    d = mktmp()
     os.makedirs(os.path.join(d, "bin"))
     p = os.path.join(d, "bin", "curl")
     open(p, "w").write(FAKE)
@@ -123,7 +133,7 @@ for c in VEC["cases"]:
 pr, calls, sleeps, out, rc, left = run([{"status": 500, "body": ""}, {"status": 200, "body": "{}"}], "PUT", False, "--data-binary @-", "the-body")
 check("stdin body: both tries send it", [k["data"] for k in calls], ["the-body", "the-body"])
 # -o: the caller's file gets the last body; with -f a 4xx exits 22 as curl does.
-d = tempfile.mkdtemp(prefix="cfretry.")
+d = mktmp()
 pr, calls, sleeps, out, rc, left = run([{"status": 502, "body": "bad"}, {"status": 200, "body": "good"}], "GET", False, "-o %s/got" % d)
 check("-o: the caller's file holds the last body", open(d + "/got").read(), "good")
 pr, calls, sleeps, out, rc, left = run([{"status": 403, "body": "{}"}], "GET", False, "-f")
@@ -152,7 +162,7 @@ for label, raw in [
 # The knobs are digits only (ernst rt1209 #4): a word falls back to 4 tries; a $( ) in a knob never runs.
 pr, calls, sleeps, out, rc, left = run([{"status": 503, "body": ""}], "GET", False, env_extra={"CF_RETRY_TRIES": "abc"})
 check("CF_RETRY_TRIES=abc: the default 4 tries", len(calls), 4)
-d0 = tempfile.mkdtemp(prefix="cfretry.")
+d0 = mktmp()
 pr, calls, sleeps, out, rc, left = run([{"status": 503, "body": ""}], "GET", False,
                                        env_extra={"CF_RETRY_BASE_S": "x[$(touch %s/pwned)]" % d0, "CF_RETRY_AFTER_MAX_S": "a[$(touch %s/pwned)]" % d0})
 check("a $( ) in CF_RETRY_BASE_S never runs", os.path.exists(d0 + "/pwned"), False)

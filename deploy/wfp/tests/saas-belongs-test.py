@@ -100,10 +100,10 @@ def run(code, body, env=None, saas=True, api=API, up=None):
     return p.returncode, out, list(reqs), [l for l in open(calls).read().splitlines() if l]
 
 
-def refused(label, code, body, env=None, show=(), api=API):
+def refused(label, code, body, env=None, show=(), api=API, gets=1):
     rc, out, rq, tf = run(code, body, env, api=api)
-    ok("%s: exit 2, one zone GET only, ZERO terraform calls" % label,
-       rc == 2 and tf == [] and (rq == ["GET /zones/" + Z] or api != API) and "REFUSED" in out and all(x in out for x in show) and "Traceback" not in out, (rc, rq, tf, out))
+    ok("%s: exit 2, %s, ZERO terraform calls" % (label, "one zone GET only" if gets == 1 else "%d zone GETs (the retry, #2078)" % gets),
+       rc == 2 and tf == [] and (rq == ["GET /zones/" + Z] * gets or api != API) and "REFUSED" in out and all(x in out for x in show) and "Traceback" not in out, (rc, rq, tf, out))
 
 
 print("== #1904 saas_zone_check")
@@ -119,8 +119,10 @@ refused("a fallback that ends with the zone name WITHOUT the dot", 200, zone_bod
 refused("a fallback that is the zone apex", 200, zone_body(), env={"WFP_SAAS_FALLBACK": ZNAME}, show=(ZNAME,))
 refused("a fallback in a sibling zone that shares a suffix", 200, zone_body(), env={"WFP_SAAS_FALLBACK": "fallback.myzone.example"}, show=("fallback.myzone.example",))
 refused("the zone name is a parent of the fallback only by text (zone one.example, fallback two.example)", 200, zone_body(name="one.example"), env={"WFP_SAAS_FALLBACK": "x.two.example"})
-for code in (403, 404, 500, 401, 301, 204):
+for code in (403, 404, 401, 301, 204):
     refused("HTTP %d with a body that would otherwise match" % code, code, zone_body(), show=(str(code),))
+# #2078: a 5xx is retried (4 tries) and each retry prints its code; it still refuses after the last try.
+refused("HTTP 500 with a body that would otherwise match", 500, zone_body(), env={"CF_RETRY_BASE_S": "0"}, show=("500", "cf api: GET", "try 1 of 4", "no tries left"), gets=4)
 refused("HTTP 200 with a body that is not JSON", 200, b"<html>nope</html>", show=("cannot be read",))
 refused("HTTP 200 with success false", 200, zone_body(success=False), show=("success false",))
 refused("HTTP 200 with another zone's id", 200, zone_body(zid="f" * 32), show=("another zone",))
