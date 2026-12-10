@@ -20,6 +20,8 @@ chk hb9x HEAP_PROBE=on; ok "no THROWAWAY: refused (rc 2), named" "$([ $? = 2 ] &
 chk hb9x HEAP_PROBE=on THROWAWAY=0; ok "THROWAWAY=0: refused" "$([ $? = 2 ] && echo 1 || echo 0)"
 chk zarapo HEAP_PROBE=on THROWAWAY=1; ok "a deploy/live-sites/<name>.env site: refused even with THROWAWAY=1" "$([ $? = 2 ] && grep -q 'zarapo is a live site' "$T/chk.err" && echo 1 || echo 0)"
 chk ggc-test HEAP_PROBE=on THROWAWAY=1; ok "a deploy/wfp/live-sites/<name> site (ggc-test): refused even with THROWAWAY=1" "$([ $? = 2 ] && grep -q 'ggc-test is a live site' "$T/chk.err" && echo 1 || echo 0)"
+chk ZaRaPo HEAP_PROBE=on THROWAWAY=1; ok "mixed-case standalone live site is refused and names its marker" "$([ $? = 2 ] && grep -Fq 'ZaRaPo is a live site (deploy/live-sites/zarapo.env)' "$T/chk.err" && echo 1 || echo 0)"
+chk GgC-TeSt HEAP_PROBE=on THROWAWAY=1; ok "mixed-case WfP live site is refused and names its marker" "$([ $? = 2 ] && grep -Fq 'GgC-TeSt is a live site (deploy/wfp/live-sites/ggc-test)' "$T/chk.err" && echo 1 || echo 0)"
 chk '' HEAP_PROBE=on THROWAWAY=1; ok "no site name: refused (cannot be checked)" "$([ $? = 2 ] && grep -q "needs the site's name" "$T/chk.err" && echo 1 || echo 0)"
 chk ggc HEAP_PROBE=off; ok "off is allowed anywhere (it is the default)" "$([ $? = 0 ] && echo 1 || echo 0)"
 for bad in 1 yes ON true; do chk hb9x HEAP_PROBE=$bad THROWAWAY=1; ok "HEAP_PROBE=$bad: refused" "$([ $? = 2 ] && grep -q 'must be on, off or unset' "$T/chk.err" && echo 1 || echo 0)"; done

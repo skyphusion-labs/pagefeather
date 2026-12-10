@@ -10,17 +10,21 @@
 # Never recorded (deploy/wfp/site_settings.py MEASUREMENT): the next update without it turns it off.
 # Test: deploy/tests/heap-probe-test.sh.
 
+# shellcheck source=SCRIPTDIR/lib/live-site.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/live-site.sh" || return
+
 # heap_probe_check <name>: exit status 2 and the reason on stderr when refused; 0 when allowed or unset.
 heap_probe_check() {
-  local n=${1:-} root
+  local n=${1:-} marker
   [ -n "${HEAP_PROBE:-}" ] || return 0
   case "$HEAP_PROBE" in on|off) ;; *) echo "HEAP_PROBE must be on, off or unset, not ${HEAP_PROBE}" >&2; return 2 ;; esac
   [ "$HEAP_PROBE" = on ] || return 0
   [ "${THROWAWAY:-}" = 1 ] || { echo "HEAP_PROBE=on needs THROWAWAY=1 (it is a measurement; say the site is a throwaway)" >&2; return 2; }
   [ -n "$n" ] || { echo "HEAP_PROBE=on needs the site's name, to check it is not a live site" >&2; return 2; }
-  root=${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
-  if [ -e "$root/deploy/live-sites/$n.env" ]; then echo "HEAP_PROBE=on is for throwaways, and $n is a live site (deploy/live-sites/$n.env)" >&2; return 2; fi
-  if [ -e "$root/deploy/wfp/live-sites/$n" ]; then echo "HEAP_PROBE=on is for throwaways, and $n is a live site (deploy/wfp/live-sites/$n)" >&2; return 2; fi
+  if marker=$(live_site_marker "$n"); then
+    echo "HEAP_PROBE=on is for throwaways, and $n is a live site ($marker)" >&2
+    return 2
+  fi
   return 0
 }
 

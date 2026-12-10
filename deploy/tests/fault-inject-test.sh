@@ -48,6 +48,8 @@ chk a pf9x FAULT_INJECT=after-insert THROWAWAY=1; ok "after-insert stays b-dosql
 for v in a b-do c1; do chk $v pf9x FAULT_INJECT=after-insert THROWAWAY=1; ok "variant $v: refused (frames are b-dosql)" "$([ $? = 2 ] && grep -q 'FAULT_INJECT is for variant b-dosql' "$T/chk.err" && echo 1 || echo 0)"; done
 chk b-dosql zarapo FAULT_INJECT=after-insert THROWAWAY=1; ok "a deploy/live-sites/<name>.env site: refused even with THROWAWAY=1" "$([ $? = 2 ] && grep -q 'zarapo is a live site (deploy/live-sites/zarapo.env)' "$T/chk.err" && echo 1 || echo 0)"
 chk b-dosql ggc FAULT_INJECT=after-insert THROWAWAY=1; ok "a deploy/wfp/live-sites/<name> site: refused even with THROWAWAY=1" "$([ $? = 2 ] && grep -q 'ggc is a live site (deploy/wfp/live-sites/ggc)' "$T/chk.err" && echo 1 || echo 0)"
+chk b-dosql ZaRaPo FAULT_INJECT=after-insert THROWAWAY=1; ok "mixed-case standalone live site is refused and names its marker" "$([ $? = 2 ] && grep -Fq 'ZaRaPo is a live site (deploy/live-sites/zarapo.env)' "$T/chk.err" && echo 1 || echo 0)"
+chk b-dosql GgC FAULT_INJECT=after-insert THROWAWAY=1; ok "mixed-case WfP live site is refused and names its marker" "$([ $? = 2 ] && grep -Fq 'GgC is a live site (deploy/wfp/live-sites/ggc)' "$T/chk.err" && echo 1 || echo 0)"
 chk b-dosql '' FAULT_INJECT=after-insert THROWAWAY=1; ok "no site name: refused (a nameless run cannot be checked against the live list)" "$([ $? = 2 ] && echo 1 || echo 0)"
 
 echo "2. deploy/deploy.sh refuses before any step"

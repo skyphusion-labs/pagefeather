@@ -25,6 +25,8 @@ chk a pq9x DB_CLOCK_TICK=on THROWAWAY=0; ok "THROWAWAY=0: refused" "$([ $? = 2 ]
 chk a '' DB_CLOCK_TICK=on THROWAWAY=1; ok "no site name: refused (cannot be checked)" "$([ $? = 2 ] && grep -q "needs the site's name" "$T/chk.err" && echo 1 || echo 0)"
 chk a zarapo DB_CLOCK_TICK=on THROWAWAY=1; ok "a deploy/live-sites/<name>.env site: refused even with THROWAWAY=1" "$([ $? = 2 ] && grep -q 'zarapo is a live site (deploy/live-sites/zarapo.env)' "$T/chk.err" && echo 1 || echo 0)"
 chk a ggc DB_CLOCK_TICK=on THROWAWAY=1; ok "a deploy/wfp/live-sites/<name> site (ggc): refused even with THROWAWAY=1" "$([ $? = 2 ] && grep -q 'ggc is a live site (deploy/wfp/live-sites/ggc)' "$T/chk.err" && echo 1 || echo 0)"
+chk a ZaRaPo DB_CLOCK_TICK=on THROWAWAY=1; ok "mixed-case standalone live site is refused and names its marker" "$([ $? = 2 ] && grep -Fq 'ZaRaPo is a live site (deploy/live-sites/zarapo.env)' "$T/chk.err" && echo 1 || echo 0)"
+chk a GgC DB_CLOCK_TICK=on THROWAWAY=1; ok "mixed-case WfP live site is refused and names its marker" "$([ $? = 2 ] && grep -Fq 'GgC is a live site (deploy/wfp/live-sites/ggc)' "$T/chk.err" && echo 1 || echo 0)"
 for v in b-dosql b-do c1 ''; do chk "$v" pq9x DB_CLOCK_TICK=on THROWAWAY=1; ok "variant '$v': refused (the MySQL path is approach A)" "$([ $? = 2 ] && grep -q 'is for variant a' "$T/chk.err" && echo 1 || echo 0)"; done
 chk a ggc DB_CLOCK_TICK=off; ok "off is allowed anywhere (it is the default)" "$([ $? = 0 ] && echo 1 || echo 0)"
 for bad in 1 yes ON On true 0 ' on' 'on '; do chk a pq9x DB_CLOCK_TICK="$bad" THROWAWAY=1; ok "DB_CLOCK_TICK='$bad': refused" "$([ $? = 2 ] && grep -q 'must be on, off or unset' "$T/chk.err" && echo 1 || echo 0)"; done

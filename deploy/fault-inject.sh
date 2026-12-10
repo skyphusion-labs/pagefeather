@@ -19,9 +19,12 @@
 # Neither is ever recorded (deploy/wfp/site_settings.py MEASUREMENT), so the next update without them turns them off.
 # Test: deploy/tests/fault-inject-test.sh.
 
+# shellcheck source=SCRIPTDIR/lib/live-site.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/live-site.sh" || return
+
 # fault_check <variant> <name>: exit status 2 and the reason on stderr when refused; 0 when allowed or unset.
 fault_check() {
-  local v=${1:-} n=${2:-} root
+  local v=${1:-} n=${2:-} marker
   if [ -n "${EMAIL_FAULT:-}" ] && [ "${FAULT_INJECT:-}" != email ]; then echo "EMAIL_FAULT needs FAULT_INJECT=email (a half-armed seam is refused)" >&2; return 2; fi
   [ -n "${FAULT_INJECT:-}" ] || return 0
   case "$FAULT_INJECT" in after-insert|sql-fail|email) ;; *) echo "FAULT_INJECT must be after-insert, sql-fail, email or unset, not ${FAULT_INJECT}" >&2; return 2 ;; esac
@@ -34,9 +37,10 @@ fault_check() {
   fi
   [ "${THROWAWAY:-}" = 1 ] || { echo "FAULT_INJECT needs THROWAWAY=1 (it kills the PHP object's isolate on purpose; say the site is a throwaway)" >&2; return 2; }
   [ -n "$n" ] || { echo "FAULT_INJECT needs the site's name, to check it is not a live site" >&2; return 2; }
-  root=${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
-  if [ -e "$root/deploy/live-sites/$n.env" ]; then echo "FAULT_INJECT kills the object on purpose, and $n is a live site (deploy/live-sites/$n.env)" >&2; return 2; fi
-  if [ -e "$root/deploy/wfp/live-sites/$n" ]; then echo "FAULT_INJECT kills the object on purpose, and $n is a live site (deploy/wfp/live-sites/$n)" >&2; return 2; fi
+  if marker=$(live_site_marker "$n"); then
+    echo "FAULT_INJECT kills the object on purpose, and $n is a live site ($marker)" >&2
+    return 2
+  fi
   return 0
 }
 
