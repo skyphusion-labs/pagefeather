@@ -51,21 +51,30 @@ _tf_init_int() {
 }
 
 # _tf_init_dir_safe <path>: 0 only for a real directory (not a symlink), owned by this user, not writable by group or other.
+# Trailing slashes are cut first: `test -L link/` follows the link, so a symlink named with a trailing slash would pass.
+_tf_init_strip() { # _tf_init_strip <path>: the path without trailing slashes ("/" stays "/")
+  local p=$1
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done
+  printf '%s' "$p"
+}
 _tf_init_dir_safe() {
-  [ ! -L "$1" ] && [ -d "$1" ] || return 1
-  [ -n "$(find "$1" -maxdepth 0 -user "$(id -u)" 2>/dev/null)" ] || return 1
-  [ -z "$(find "$1" -maxdepth 0 \( -perm -020 -o -perm -002 \) 2>/dev/null)" ] || return 1
+  local d; d=$(_tf_init_strip "$1")
+  [ ! -L "$d" ] && [ -d "$d" ] || return 1
+  [ -n "$(find "$d" -maxdepth 0 -user "$(id -u)" 2>/dev/null)" ] || return 1
+  [ -z "$(find "$d" -maxdepth 0 \( -perm -020 -o -perm -002 \) 2>/dev/null)" ] || return 1
 }
 
 # _tf_init_mkdir <path>: makes the directory (mode 0700) when nothing is there. A path that exists is left for the check.
 _tf_init_mkdir() {
-  [ -e "$1" ] || [ -L "$1" ] || mkdir -m 700 "$1" 2>/dev/null
+  local d; d=$(_tf_init_strip "$1")
+  [ -e "$d" ] || [ -L "$d" ] || mkdir -m 700 "$d" 2>/dev/null
   return 0
 }
 
 # _tf_init_cache: prints the cache directory to use, or nothing for "no cache". Status 2 (and a line on stderr) for a refused path.
 _tf_init_cache() {
-  local p=${TF_PLUGIN_CACHE_DIR:-} d
+  local p d
+  p=$(_tf_init_strip "${TF_PLUGIN_CACHE_DIR:-}")
   if [ "${PF_TF_PLUGIN_CACHE:-}" = off ]; then echo "tf_init: no plugin cache (PF_TF_PLUGIN_CACHE=off)" >&2; return 0; fi
   if [ -n "$p" ]; then
     _tf_init_mkdir "$p"

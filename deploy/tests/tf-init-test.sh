@@ -204,6 +204,13 @@ rm -rf "$T/home/.pagefeather"; ln -s "$T/elsewhere" "$T/home/.pagefeather"
 run_tf "ok" "$IN" -input=false
 check "a symlinked parent directory is refused too" "$RC/$(wc -l < "$T/log" | tr -d ' ')" "2/0"
 rm -f "$T/home/.pagefeather"
+# the same parent as a symlink, HOME and the path written with trailing slashes (N1)
+ln -s "$T/elsewhere" "$T/home/.pagefeather"
+EXTRA1="HOME=$T/home/" run_tf "ok" "$IN" -input=false
+check "a symlinked parent is refused when HOME is written with a trailing slash" "$RC/$(wc -l < "$T/log" | tr -d ' ')" "2/0"
+EXTRA1="TF_PLUGIN_CACHE_DIR=$T/home/.pagefeather/" run_tf "ok" "$IN" -input=false
+check "a symlinked operator path (the parent link) with a trailing slash is refused" "$RC/$(wc -l < "$T/log" | tr -d ' ')" "2/0"
+rm -f "$T/home/.pagefeather"
 # mode 0777 and 0770 and 0707
 for m in 777 770 707 722; do
   rm -rf "$T/home/.pagefeather"; mkdir -p "$T/home/.pagefeather/tf-plugin-cache"; chmod 700 "$T/home/.pagefeather"; chmod $m "$T/home/.pagefeather/tf-plugin-cache"
@@ -224,6 +231,12 @@ check "...a world-writable operator path is refused (exit 2, no init)" "$RC/$(wc
 chmod 700 "$T/opcache"; ln -s "$T/opcache" "$T/oplink"
 EXTRA1="TF_PLUGIN_CACHE_DIR=$T/oplink" run_tf "ok" "$IN" -input=false
 check "...a symlinked operator path is refused" "$RC/$(wc -l < "$T/log" | tr -d ' ')" "2/0"
+EXTRA1="TF_PLUGIN_CACHE_DIR=$T/oplink/" run_tf "ok" "$IN" -input=false
+check "...a symlinked operator path WITH a trailing slash is refused too (N1: test -L follows link/)" "$RC/$(wc -l < "$T/log" | tr -d ' ')" "2/0"
+EXTRA1="TF_PLUGIN_CACHE_DIR=$T/oplink//" run_tf "ok" "$IN" -input=false
+check "...and with two trailing slashes" "$RC/$(wc -l < "$T/log" | tr -d ' ')" "2/0"
+EXTRA1="TF_PLUGIN_CACHE_DIR=$T/opcache/" run_tf "ok" "$IN" -input=false
+check "...a real operator directory with a trailing slash is used, slash cut (control)" "$RC/$(sed -n 's/.*|cache=\([^|]*\)|.*/\1/p' "$T/log")" "0/$T/opcache"
 EXTRA1="TF_PLUGIN_CACHE_DIR=$T/opcache-new" run_tf "ok" "$IN" -input=false
 check "...an operator path that does not exist yet is made, mode 0700" "$(ls -ld "$T/opcache-new" | cut -c1-10)/$RC" "drwx------/0"
 EXTRA1="PF_TF_PLUGIN_CACHE=off" run_tf "ok" "$IN" -input=false
