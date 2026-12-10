@@ -46,7 +46,12 @@ function world(o = {}) {
       if (m === 'GET') return st.entries[key] ? { ok: true, status: 200, text: async () => JSON.stringify(st.entries[key]) } : notFound();
       if (m === 'DELETE') { if (!o.kvStale) delete st.entries[key]; return okJ({}); }
     }
-    if (m === 'GET' && /\/dispatch\/namespaces\/NS\/scripts\?/.test(p)) return o.scriptListFails ? res(500, { success: false, errors: [] }) : okJ(Object.keys(st.scripts).map((id) => ({ id })));
+    if (m === 'GET' && /\/dispatch\/namespaces\/NS\/scripts\?/.test(p)) {
+      if (o.scriptListFails) return res(500, { success: false, errors: [] });
+      const query = new URLSearchParams(p.split('?')[1]);
+      const perPage = Number(query.get('per_page') || 100), page = Number(query.get('page') || 1);
+      return okJ(Object.keys(st.scripts).slice((page - 1) * perPage, page * perPage).map((id) => ({ id })));
+    }
     if (o.r2Fails && /\/r2\/buckets\//.test(p)) return m === 'GET' ? okJ({ objects: [] }) : res(500, { success: false, errors: [{ code: 1, message: 'stand-in r2' }] });
     let mm = /\/dispatch\/namespaces\/NS\/scripts\/([^/]+)\/bindings$/.exec(p);
     if (mm && m === 'GET') { if (o.bindingsFail && mm[1] === 'site-acme') return res(500, { success: false, errors: [] }); return st.scripts[mm[1]] ? okJ(st.scripts[mm[1]]) : notFound(); }
@@ -73,6 +78,7 @@ function world(o = {}) {
     if (o.psThrowsOnDelete && m === 'DELETE') throw new Error(`socket hang up, authorization ${TOKEN_ID}:${TOKEN}`);
     if (m === 'GET' && /^organizations\/[^/]+\/databases\/acme$/.test(p)) {
       if (o.readDenied) return res(404, { code: 'not_found' });
+      if (o.psThrowsAfterDelete && !st.dbs.acme) throw new Error('socket hang up, authorization ' + TOKEN_ID + ':' + TOKEN);
       const nth = ps.filter((x) => x.m === 'GET' && x.p.endsWith('databases/acme')).length;
       if (o.vanishAfterPlan && nth > 1) return res(404, { code: 'not_found' });
       if (st.dbs.acme) return res(200, { name: 'acme', cloudflare_billed: true, ...(o.noDbId ? {} : { id: o.idChangesAfterPlan && nth > 1 ? 'dbid-2' : 'dbid-1' }) });
@@ -301,6 +307,35 @@ const hand = (x) => /KEPT and KEEPS BILLING/.test(x.text) && /pscale database de
   const d = mkdtempSync(join(tmpdir(), 'dt-tty-')); writeFileSync(join(d, 'no'), 'x\n');
   await dt.confirmByName({}, 'myorg', 'acme', { ttyPath: join(d, 'no'), say: (m) => said.push(m) }); rmSync(d, { recursive: true, force: true });
   ok('9 the prompt says the site itself is still removed', said.some((m) => /site itself is still removed/.test(m)));
+}
+
+// ---- pagefeather#2057: report what is known after failure and check the next script page ----
+{
+  const w = world({ psThrowsAfterDelete: true }); const x = await run(w, DEL, ENV());
+  const deleteAt = w.ps.findIndex((c) => c.m === 'DELETE');
+  ok('2057 a network failure after an accepted delete reports SENT, exit 3 and possible billing',
+    x.threw?.exitCode === 3 && /delete was SENT \(HTTP 204\)/.test(x.text) && /PlanetScale request failed/.test(x.text)
+    && !/KEPT and KEEPS BILLING/.test(x.text) && /may still bill/.test(x.threw.message));
+  ok('2057 the read-back failed after a single database delete, with no credential in the output',
+    deleteAt >= 0 && w.ps.slice(deleteAt + 1).some((c) => c.m === 'GET' && c.p.endsWith('databases/acme'))
+    && w.ps.filter((c) => c.m === 'DELETE').length === 1 && !x.text.includes(TOKEN) && !x.text.includes(TOKEN_ID));
+}
+{
+  const w = world({ r2Fails: true }); w.st.configs = {};
+  const x = await run(w, DEL, ENV());
+  ok('2057 a failed site removal after the config was already gone reports the database as unknown, exit 3',
+    x.threw?.exitCode === 3 && /deleteR2Bucket/.test(x.threw.message) && /PlanetScale database \(acme\): its state is UNKNOWN/.test(x.text)
+    && /pscale database delete acme --org myorg/.test(x.text));
+  ok('2057 the already-gone config is not deleted again and no database call is made',
+    !cfDeletes(w).some((c) => c.includes('/hyperdrive/configs/')) && w.ps.length === 0);
+}
+{
+  const otherScripts = Object.fromEntries(Array.from({ length: 99 }, (_, i) => ['site-fixture-' + i, []]));
+  otherScripts['site-shared'] = [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }];
+  const w = world({ otherScripts }); const x = await run(w, DEL, ENV());
+  ok('2057 a shared binding on the second page refuses removal before any delete',
+    w.calls.some((c) => c.endsWith('/scripts?per_page=100&page=2')) && /also bound by site-shared/.test(x.threw?.message)
+    && cfDeletes(w).length === 0 && w.ps.length === 0);
 }
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

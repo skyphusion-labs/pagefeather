@@ -108,7 +108,7 @@ const hdLeft = (id, why) => ({ part: 'Hyperdrive config', what: id, why, command
 const dbLeft = (org, db, why, billing = true) => ({ part: 'PlanetScale database', what: db, why, command: dbHandCommand(org, db), billing });
 // What a removal that stopped part way left: both named, with the commands, NOT deleted on that path.
 export function plannedLeft(plan, why) {
-  const out = [];
+  const out = [...(plan?.preLeft || [])];
   if (plan && plan.hyperdrive) out.push(hdLeft(plan.hyperdrive.id, `not deleted: ${why}`));
   if (plan && plan.database) out.push(dbLeft(plan.database.org, plan.database.name, `KEPT: ${why}`));
   return out;
@@ -252,6 +252,8 @@ export async function executeDataTeardown(ctx, env, plan, { ns, name, psFetch = 
   if (db.action !== 'delete') { keepDb(db.why); return { done, leftBehind }; }
   // The database: the SAME database that was proven (id and login re-read just before), DELETE, then read back 404 (polled).
   const cred = psCredentials(env);
+  let sentStatus;
+  const reportUnconfirmed = (detail) => keepDb(`the delete was SENT (HTTP ${sentStatus}) but the database could not be read back gone (${detail}); it may still be deleting`, false);
   try {
     const before = await psCall(cred, psFetch, 'GET', dbPath(db.org, db.name));
     if (before.status !== 200) { keepDb(`could not check it before the delete (HTTP ${before.status}); nothing was deleted`); return { done, leftBehind }; }
@@ -261,11 +263,17 @@ export async function executeDataTeardown(ctx, env, plan, { ns, name, psFetch = 
     if (!hasMark(rows, db.user, db.pwName)) { keepDb(`its login is no longer a live password named ${JSON.stringify(db.pwName)}; nothing was deleted`); return { done, leftBehind }; }
     const del = await psCall(cred, psFetch, 'DELETE', dbPath(db.org, db.name));
     if (del.status < 200 || del.status >= 300) { keepDb(`the delete answered HTTP ${del.status}; check it with pscale database show`); return { done, leftBehind }; }
+    sentStatus = del.status;
     for (let i = 0; ; i++) {
       const after = await psCall(cred, psFetch, 'GET', dbPath(db.org, db.name));
       if (after.status === 404) { done.push(`PlanetScale database ${db.name} (organization ${db.org}) is gone (read back HTTP 404 after HTTP 200 before)`); return { done, leftBehind }; }
-      if (i + 1 >= tries) { keepDb(`the delete was SENT (HTTP ${del.status}) but the database could not be read back gone (last HTTP ${after.status}); it may still be deleting`, false); return { done, leftBehind }; }
+      if (i + 1 >= tries) { reportUnconfirmed(`last HTTP ${after.status}`); return { done, leftBehind }; }
       await sleep(wait);
     }
-  } catch (e) { keepDb(String((e && e.message) || e).slice(0, 200)); return { done, leftBehind }; }
+  } catch (e) {
+    const detail = String((e && e.message) || e).slice(0, 200);
+    if (sentStatus === undefined) keepDb(detail);
+    else reportUnconfirmed(detail);
+    return { done, leftBehind };
+  }
 }
