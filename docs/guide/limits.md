@@ -169,13 +169,13 @@ One window is 16 batch product creates on one throwaway site. Run #1572. Build i
 
 ## The sample store is a maintainer fixture (#2173)
 
-The docs measure on a fixed WooCommerce sample store: 2,609 products and 900 orders. Its dump is `tests/fixtures/sample-store.env` and the file it pins. The dump is in a private bucket (`SAMPLE_STORE_BUCKET`, marked private in that file). It holds one real credential-shaped row, the admin email and password hash, so it is not public.
+The docs measure on a fixed WooCommerce sample store: 2,609 products and 900 orders. Its dump is `tests/fixtures/sample-store.env` and the file it pins. The dump is in a private bucket (`SAMPLE_STORE_BUCKET`, marked private in that file). The comment in `tests/fixtures/sample-store.env` says it holds one real credential-shaped row (the admin email and a password hash), and gives that as the reason the bucket is private. That claim is the maintainers' own; it was not re-measured here.
 
 What this means for you:
 
 - A clone of this repository cannot fetch the dump. `tests/fixtures/load-sample-store.sh` needs that dump as a file (`SAMPLE_STORE`). Only a maintainer with the bucket key can get it.
 - Every figure in the docs and in [results](../results.md) that names the sample store was measured on that store. You cannot reproduce those figures with the same data.
-- What you can do: make your own catalog, for example with the WooCommerce REST batch endpoint (`POST /wp-json/wc/v3/products/batch`), which is how the sample catalog was made. A store of a different size gives different memory and speed figures. The fi1211 stranger run made 20 products this way.
+- What you can do: make your own catalog, for example with the WooCommerce REST batch endpoint (`POST /wp-json/wc/v3/products/batch`), which is how the sample catalog was made. A store of a different size gives different memory and speed figures.
 - Open: a public way to fetch the fixture needs a data review first. No issue is open for that decision yet; [#2173](https://github.com/skyphusion-labs/pagefeather/issues/2173) tracks this text.
 
 ## `site add` prints the admin password once, on stdout (#1802)
