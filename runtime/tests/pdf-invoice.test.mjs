@@ -1,10 +1,8 @@
-// node --test tests/pdf-invoice.test.mjs
-// Unit tests for the Browser Rendering PDF-invoice helpers (issue #227, part of #201).
-// These are the pure parts index.js builds the browserRender op, the download route
-// and the config gate from. Browser Rendering itself does not run here (it needs the
-// binding, Paid); the render and R2 store are exercised by the lead on a live run.
+// node --test runtime/tests/pdf-invoice.test.mjs
+// Test the invoice helpers and the download handler with an in-memory bucket.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { serveInvoice } from '../index/r2-ops.mjs';
 import {
 	pdfInvoiceEnabled,
 	escapeHtml,
@@ -160,4 +158,54 @@ test('download path round-trips through the query parser', () => {
 	assert.equal(q.exp, '1762600000');
 	assert.equal(q.sig, 'deadbeef');
 	assert.deepEqual(parseDownloadQuery(new URLSearchParams()), { key: '', exp: '', sig: '' });
+});
+
+test('serveInvoice checks the signed URL before reading R2', async (t) => {
+	const token = 'invoice-test-token';
+	const key = 'invoices/1234-abcdef01.pdf';
+	const now = Math.floor(Date.now() / 1000);
+	const exp = now + 600;
+	const sig = await signDownload(token, key, exp);
+	const expiredSig = await signDownload(token, key, now - 60);
+	const wrongSig = await signDownload('other-test-token', key, exp);
+	const pdf = '%PDF-1.7 fixture';
+	const reads = [];
+	const env = {
+		INVOICE_TOKEN: token,
+		MEDIA: {
+			async get(name) {
+				reads.push(name);
+				return { body: pdf, size: pdf.length, httpEtag: '"invoice"', writeHttpMetadata() {} };
+			},
+		},
+	};
+
+	for (const [label, expires, signature] of [
+		['missing signature', exp, ''],
+		['bad signature', exp, wrongSig],
+		['expired signature', now - 60, expiredSig],
+	]) {
+		await t.test(label, async () => {
+			reads.length = 0;
+			const url = new URL(invoiceDownloadPath(key, expires, signature), 'https://shop.example');
+			if (!signature) url.searchParams.delete('s');
+			const response = await serveInvoice(new Request(url), env, url);
+			assert.equal(response.status, 403);
+			assert.deepEqual(reads, []);
+		});
+	}
+
+	for (const method of ['GET', 'HEAD']) {
+		await t.test(`valid signed ${method}`, async () => {
+			reads.length = 0;
+			const url = new URL(invoiceDownloadPath(key, exp, sig), 'https://shop.example');
+			const response = await serveInvoice(new Request(url, { method }), env, url);
+			assert.equal(response.status, 200);
+			assert.deepEqual(reads, [key]);
+			assert.equal(response.headers.get('content-type'), 'application/pdf');
+			assert.equal(response.headers.get('cache-control'), 'private, no-store');
+			if (method === 'HEAD') assert.equal(response.body, null);
+			else assert.equal(await response.text(), pdf);
+		});
+	}
 });
