@@ -89,10 +89,28 @@ jobs:
             tail -40 build/opcache.log; echo '--- dev.log'; tail -40 dev.log 2>/dev/null || true
             exit 1
           fi
-      - name: WooCommerce off, the default build, runs the REAL profile pass to the end (pagefeather#1883)
-        # The step above primes with WOO_ACTIVE=1, so nothing here ran the default path (WOO_ACTIVE unset, so 0) on real
+      - name: The default b-dosql build runs NO profile pass (pagefeather#2089)
+        # #2089: the hot profile is off by default on b-dosql (with it on, its seeds and setup 500; evidence on #1570).
+        # This runs the REAL opcache.sh with no PROFILE_HOT, as a plain b-dosql build does, and asserts that it primed and
+        # ran no profile pass. Its profile pass is the opt-in step below. build/ is saved first and put back EXACTLY.
+        working-directory: runtime
+        run: |
+          set -euo pipefail
+          cp -a build "$RUNNER_TEMP/woo-on-build-default"
+          if ! env -u PROFILE_HOT -u PF_PROFILE_PASS -u PF_PROFILE_VARIANT -u ENGINE DEV_ENV=dosql-local WOO_ACTIVE=0 ./opcache.sh > build/opcache-default.log 2>&1; then
+            echo "::error::opcache.sh (default b-dosql build) failed; last lines of build/opcache-default.log and dev.log:"
+            tail -40 build/opcache-default.log; echo '--- dev.log'; tail -40 dev.log 2>/dev/null || true
+            exit 1
+          fi
+          grep -q '^opcache.zip ' build/opcache-default.log || { echo "::error::the default build did not write opcache.zip (the check could not see a run)"; tail -20 build/opcache-default.log; exit 1; }
+          if grep -q 'profile pass' build/opcache-default.log; then echo "::error::the default b-dosql build ran a profile pass (#2089)"; grep 'profile pass' build/opcache-default.log; exit 1; fi
+          echo "default b-dosql build: no profile pass, as #2089 requires"
+          rm -rf build && mv "$RUNNER_TEMP/woo-on-build-default" build
+      - name: WooCommerce off, PROFILE_HOT=1 (opt-in), runs the REAL profile pass to the end (pagefeather#1883)
+        # The first step primes with WOO_ACTIVE=1, so nothing here ran the WOO_ACTIVE=0 path on real
         # WordPress: pagefeather#1564 made every plain build profile, and the profile pass STOPPED on a site with no
-        # product ("no product to open in the editor"). This runs opcache.sh, whose profile pass is the real
+        # product ("no product to open in the editor"). Since pagefeather#2089 a plain b-dosql build runs no pass, so this sets PROFILE_HOT=1 (the opt-in, still the pass machinery
+        # on a d1 build). It runs opcache.sh, whose profile pass is the real
         # profile-pages.sh against WordPress booted by wrangler dev --local, with WOO_ACTIVE=0, and asserts it completes
         # and says "WooCommerce is not active". build/ is saved first and put back EXACTLY (opcache.sh rewrites
         # opcache.zip and the index files; the steps after this one want the WooCommerce-primed build).
@@ -101,12 +119,12 @@ jobs:
           set -euo pipefail
           cp -a build "$RUNNER_TEMP/woo-on-build"
           s=$(date +%s)
-          if ! DEV_ENV=dosql-local WOO_ACTIVE=0 ./opcache.sh > build/opcache-woo-off.log 2>&1; then
+          if ! PROFILE_HOT=1 DEV_ENV=dosql-local WOO_ACTIVE=0 ./opcache.sh > build/opcache-woo-off.log 2>&1; then
             echo "::error::opcache.sh with WOO_ACTIVE=0 failed; last lines of build/opcache-woo-off.log and dev.log:"
             tail -40 build/opcache-woo-off.log; echo '--- dev.log'; tail -40 dev.log 2>/dev/null || true
             exit 1
           fi
-          echo "opcache.sh (WOO_ACTIVE=0) took $(( $(date +%s) - s )) s"
+          echo "opcache.sh (WOO_ACTIVE=0, PROFILE_HOT=1) took $(( $(date +%s) - s )) s"
           grep -q 'profile pass: ' build/opcache-woo-off.log || { echo "::error::no profile pass ran with WOO_ACTIVE=0"; tail -20 build/opcache-woo-off.log; exit 1; }
           grep -q 'WooCommerce is not active' build/profile-pages.out || { echo "::error::profile-pages.sh did not say WooCommerce is not active"; cat build/profile-pages.out; exit 1; }
           grep 'WooCommerce is not active' build/profile-pages.out; tail -1 build/profile-pages.out
