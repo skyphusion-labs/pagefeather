@@ -125,5 +125,20 @@ ok('negative control: a-paid-lean does not set OBJECT_CACHE = off', !aLean.inclu
   ok('#1078: deploy.sh OBJECT_CACHE_L2=1 renders on', /^OBJECT_CACHE_L2 = "on"$/m.test(toml({ OBJECT_CACHE_L2: '1' })));
 }
 
+// skyphusion-labs/pagefeather#2153: OBJECT_CACHE_SEQLOCK, default OFF; a real true turns it on; a non-boolean throws; exclusive with versions.
+{
+  ok('#2153: seqlock is OFF by default (no var)', !aVars({ siteOrigin: 'https://x' }).some((v) => v.name === 'OBJECT_CACHE_SEQLOCK'));
+  const on = aVars({ siteOrigin: 'https://x', objectCacheSeqlock: true, objectCacheVersions: false }).find((v) => v.name === 'OBJECT_CACHE_SEQLOCK');
+  ok('#2153: objectCacheSeqlock true renders OBJECT_CACHE_SEQLOCK = on', on && on.text === 'on');
+  let t1 = false, t2 = false, t3 = false;
+  try { aVars({ siteOrigin: 'https://x', objectCacheSeqlock: 'on' }); } catch { t1 = true; }
+  try { aVars({ siteOrigin: 'https://x', objectCacheSeqlock: true, objectCacheVersions: true }); } catch { t2 = true; }
+  try { aVars({ siteOrigin: 'https://x', objectCacheSeqlock: true, provider: 'planetscale' }); } catch { t3 = true; }
+  ok('#2153: seqlock alone (versions unset) turns the versions default off', aVars({ siteOrigin: 'https://x', objectCacheSeqlock: true }).some((v) => v.name === 'OBJECT_CACHE_SEQLOCK') && !aVars({ siteOrigin: 'https://x', objectCacheSeqlock: true }).some((v) => v.name === 'OBJECT_CACHE_VERSIONS'));
+  ok('#2153: a non-boolean throws', t1);
+  ok('#2153: seqlock and versions together throw (exclusive in this version)', t2);
+  ok('#2153: seqlock IS allowed on PlanetScale (it needs no trigger)', !t3);
+}
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

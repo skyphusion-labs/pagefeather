@@ -16,6 +16,8 @@ import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from '../object-cache-cap.
 import { isVersionedKey, l1ExpFor } from '../oc-l1.mjs';
 import { ocGroupOf, ocKvKey } from './pure.mjs';
 
+const SEQ_KEY = /^[^\0]*\0s\d+\0/; // the seqlock salt (runtime/seqlock.mjs); the trigger salt is v<N>
+
 // Object cache across requests (php/object-cache.php, docs/research/perf-dosql.md), in
 // the PHP object with DB_IN_DO only: one object is the only writer, so
 // WordPress's own deletes keep it exact. Least recently used goes first past
@@ -122,6 +124,9 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		if (getUndoLog()) getUndoLog().touch(op.k);
 		const req0 = oc.ocReq; // #766
 		if (req0) req0.writes.add(op.k);
+		// #2159 F5: a seqlock key (group NUL s<N> NUL ...) is not stored by a request that has written the group: its own re-read of a row
+		// it wrote in a transaction is uncommitted, and a rollback moves no version it could be cleared by before the next reader.
+		if (SEQ_KEY.test(op.k) && typeof oc.seqWrote === 'function' && oc.seqWrote(ocGroupOf(op.k))) return { ok: true, skipped: 'written' };
 		const n = op.k.length + op.v.length;
 		if (n > oc.objectCacheCap / 4) return { ok: false };
 		ocStore(op.k, op.v, isVersionedKey(op.k) ? 0 : op.ttl > 0 ? now + op.ttl * 1000 : 0, oc); // #1078: a versioned key cannot go stale

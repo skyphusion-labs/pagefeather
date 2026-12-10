@@ -37,6 +37,13 @@ class JS_Object_Cache {
 	private $versioned = array();
 	/** @var array<string,int>|null The versions, read once per request on first use; null before. */
 	private $versions = null;
+	/**
+	 * @var array<string,bool> Groups under the trigger-free seqlock signal (skyphusion-labs/pagefeather#2153, runtime/seqlock.mjs):
+	 * JS_OBJECT_CACHE_SEQLOCK. Each persists under the salt "s<v>" from <prefix>skyph_cache_seq, unless a write to it is in flight.
+	 */
+	private $seq_groups = array();
+	/** @var bool The seqlock table was read this request (once). */
+	private $seq_read = false;
 	/** @var int Version reads this request (0 or 1), for x-oc-stats. */
 	public $version_reads = 0;
 
@@ -83,6 +90,14 @@ class JS_Object_Cache {
 				register_shutdown_function( array( $self, 'transient_flush' ) );
 			}
 		);
+		if ( defined( 'JS_OBJECT_CACHE_SEQLOCK' ) ) {
+			foreach ( explode( ',', (string) JS_OBJECT_CACHE_SEQLOCK ) as $g ) {
+				$g = trim( $g );
+				if ( '' !== $g ) {
+					$this->seq_groups[ $g ] = true;
+				}
+			}
+		}
 		if ( defined( 'JS_OBJECT_CACHE_VERSIONED' ) ) {
 			foreach ( explode( ',', (string) JS_OBJECT_CACHE_VERSIONED ) as $g ) {
 				$g = trim( $g );
@@ -116,7 +131,35 @@ class JS_Object_Cache {
 	 * nobody asks for any more. No table, no row or an error: the group keeps its unversioned posture
 	 * (for options on approach A, #491: per request only).
 	 */
+	/**
+	 * Skyphusion-labs/pagefeather#2153: the seqlock signal. The versions are read ONCE per request (one statement for every group),
+	 * before any data read. A group whose row says hot (a write is in flight, or its writer died inside the lease) gets no salt,
+	 * so it stays per request. A missing table, no row, an error or a value that is not exactly 0 leaves the group per request too.
+	 */
+	private function seq_gate( $group ) {
+		if ( $this->seq_read || ! isset( $this->seq_groups[ $group ] ) || $this->force_off ) {
+			return;
+		}
+		$this->seq_read = true;
+		global $wpdb;
+		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_results' ) ) {
+			return;
+		}
+		$quiet = method_exists( $wpdb, 'suppress_errors' ) ? $wpdb->suppress_errors( true ) : null;
+		$rows  = $wpdb->get_results( 'SELECT grp, v, (hot_until > CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS UNSIGNED)) AS hot FROM ' . $wpdb->prefix . 'skyph_cache_seq', ARRAY_N );
+		if ( null !== $quiet ) {
+			$wpdb->suppress_errors( $quiet );
+		}
+		++$this->version_reads;
+		foreach ( (array) $rows as $row ) {
+			if ( is_array( $row ) && isset( $row[0], $row[1], $row[2], $this->seq_groups[ $row[0] ] ) && is_numeric( $row[1] ) && '0' === (string) $row[2] ) {
+				$this->set_group_salt( $row[0], 's' . (int) $row[1] );
+			}
+		}
+	}
+
 	private function version_gate( $group ) {
+		$this->seq_gate( $group );
 		if ( null !== $this->versions || ! isset( $this->versioned[ $group ] ) || $this->force_off ) {
 			return;
 		}
