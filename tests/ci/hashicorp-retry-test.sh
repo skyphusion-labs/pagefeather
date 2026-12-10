@@ -40,7 +40,7 @@ for j in ("ci-rest-a", "ci-rest-b"):
     for k, v in (("TF_REGISTRY_CLIENT_TIMEOUT", '"60"'), ("TF_REGISTRY_DISCOVERY_RETRY", '"6"'), ("TF_PROVIDER_DOWNLOAD_RETRY", '"6"')):
         print("%s sets %s=%s: %s" % (j, k, v, "yes" if re.search(r"^      %s: %s$" % (k, v), b, re.M) else "no"))
 b = job("ci-rest-b")
-print("ci-rest-b sets TF_CLI_CONFIG_FILE and warms the cached path: %s" % ("yes" if "TF_CLI_CONFIG_FILE: /home/runner/.terraform.d/mirror.tfrc" in b and "path: ~/.terraform.d/plugin-cache" in b and "run: deploy/tests/tf-warm-cache.sh ~/.terraform.d/plugin-cache" in b else "no"))
+print("ci-rest-b sets TF_CLI_CONFIG_FILE and warms the cached path: %s" % ("yes" if "TF_CLI_CONFIG_FILE: /home/runner/tf-mirror.tfrc" in b and "path: ~/.terraform.d/plugin-cache" in b and "run: deploy/tests/tf-warm-cache.sh ~/.terraform.d/plugin-cache" in b else "no"))
 print("ci-rest-b warms after the cache restore and before its tests: %s" % ("yes" if b.index("actions/cache@") < b.index("deploy/tests/tf-warm-cache.sh") < b.index("run: tests/fixtures/tests/tf-clean-test.sh") else "no"))
 key = re.search(r"hashFiles\(([^)]*)\)", b).group(1)
 locks = sorted(re.findall(r"'([^']+)'", key))
@@ -49,6 +49,13 @@ print("the cache key hashes exactly the locks of the warmed roots: %s" % ("yes" 
 PY
 while IFS= read -r l; do check "${l%: *}" "${l##*: }" yes; done < "$T/static.out"
 [ "$(wc -l < "$T/static.out" | tr -d ' ')" = 9 ] || check "the static probe printed its 9 lines" bad ok
+
+# The first CI run failed because the mirror rc sat in ~/.terraform.d, which terraform loads by itself (every *.tfrc there), so the
+# warm step's registry path used the mirror too. The warm script now refuses such a path.
+mkdir -p "$T/fakehome/.terraform.d"
+mkdir -p "$T/stub"; printf '#!/bin/sh\nexit 1\n' > "$T/stub/terraform"; chmod +x "$T/stub/terraform"
+(WARM_TRIES=1 TF_CLI_CONFIG_FILE="$T/fakehome/.terraform.d/m.tfrc" PATH="$T/stub:$PATH" bash "$ROOT/deploy/tests/tf-warm-cache.sh" "$T/mirror" >/dev/null 2>&1); rc=$?
+check "tf-warm-cache.sh refuses a mirror rc under .terraform.d (exit 2) even with terraform on PATH" "$rc" 2
 
 # 2. behavior of the shipped step
 python3 -I - "$CI_YML" "$T/step.sh" <<'PY'

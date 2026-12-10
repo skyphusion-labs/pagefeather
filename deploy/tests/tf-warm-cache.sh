@@ -3,7 +3,7 @@
 #   TF_CLI_CONFIG_FILE=<rc to write> deploy/tests/tf-warm-cache.sh <mirror dir>
 # A plain plugin cache (TF_PLUGIN_CACHE_DIR) saves the provider DOWNLOAD only: `terraform init` still asks the registry
 # which package to use, and that query is what timed out (#2071). A filesystem mirror removes the registry from the path.
-# The cache layout (HOST/NAMESPACE/TYPE/VERSION/PLATFORM) is also a valid filesystem mirror, so one directory is both.
+# The rc must not live under ~/.terraform.d (terraform loads every *.tfrc there by itself; measured). The cache layout (HOST/NAMESPACE/TYPE/VERSION/PLATFORM) is also a valid filesystem mirror, so one directory is both.
 #
 # For each root below the script copies the .tf files and the tracked lock to a temp dir (the checkout gets no .terraform/
 # it did not have; tf-clean-test.sh asserts that) and runs `terraform init -backend=false -lockfile=readonly` there:
@@ -22,6 +22,7 @@ ROOTS="deploy/terraform deploy/wfp/terraform/shared deploy/wfp/terraform/site te
 MIRROR=${1:-}
 RC=${TF_CLI_CONFIG_FILE:-}
 [ -n "$MIRROR" ] && [ -n "$RC" ] || { echo "usage: TF_CLI_CONFIG_FILE=<rc file to write> $0 <mirror dir>" >&2; exit 2; }
+case "$RC" in */.terraform.d/*) echo "tf-warm-cache: $RC is under .terraform.d, where terraform loads every *.tfrc by itself; the registry path below would use the mirror too" >&2; exit 2 ;; esac
 command -v terraform >/dev/null 2>&1 || { echo "tf-warm-cache: no terraform on PATH" >&2; exit 2; }
 mkdir -p "$MIRROR" "$(dirname "$RC")" || exit 2
 unset TF_CLI_CONFIG_FILE TF_PLUGIN_CACHE_DIR

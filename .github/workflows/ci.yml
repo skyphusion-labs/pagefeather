@@ -967,7 +967,8 @@ jobs:
       TF_PROVIDER_DOWNLOAD_RETRY: "6"
       # The CLI config the warm step writes: the cached providers become a filesystem mirror, so the tests' own terraform init
       # reads the locked roots' providers from disk and never asks the registry. Absent until the warm step runs (terraform only warns).
-      TF_CLI_CONFIG_FILE: /home/runner/.terraform.d/mirror.tfrc
+      # NOT under ~/.terraform.d: terraform loads every *.tfrc there on its own, which would put the mirror on the warm step's registry path.
+      TF_CLI_CONFIG_FILE: /home/runner/tf-mirror.tfrc
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
