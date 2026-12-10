@@ -36,7 +36,43 @@ test('#1157 index.js: every bridge hop asks selfFetchRoute, sends pool hops thro
 	assert.match(src, /res = self\.route === 'pool' \? \(await selfFetchFromCache\(url, method, headers, signal, ctx\)\) \|\| \(await selfFetchOnPool\(url, method, headers, body, signal, ctx\)\) : (self\.route === 'cache' \? await selfFetchCacheOrRefuse\(url, method, headers, signal, self\.missWhy, ctx\) : )?await fetch\(url, \{ method, headers, body, redirect: 'manual', signal \}\);/); // #1170 lever: the cache first; #1157 after #1298: the cache route between
 	assert.match(src, /toPhpObject\(new Request\(url, \{ method, headers, body, signal, redirect: 'manual' \}\), ctx\.env, url, null, \{ name: SELF_FETCH_OBJECT, hint: ovs\.hint, overflow: true, callId \}\)/);
 	assert.match(src, /m: 'self-fetch'/);
-	assert.doesNotMatch(src, /function httpRefusal\(url, ctx\) \{\n[^\n]*\n\tif \(bootOrigin && url\.hostname === new URL\(bootOrigin\)\.hostname\)/, 'the old blanket refusal is gone');
+	const refusal = src.match(/^function httpRefusal\(url, ctx\) \{\n[\s\S]*?^\}/m);
+	assert.ok(refusal, 'httpRefusal exists');
+	assert.doesNotMatch(refusal[0], /if \((?:ctx\.)?bootOrigin && url\.hostname === new URL\((?:ctx\.)?bootOrigin\)\.hostname\)/, 'the old blanket refusal is gone');
+});
+test('the Worker HTTP context reads live state and updates the shared held count', () => {
+	const declaration = engineSrc().match(/^const httpContext = \{\n[\s\S]*?^\};/m);
+	assert.ok(declaration, 'the Worker declares httpContext');
+	// Evaluate the shipped declaration with stand-ins for the Worker bindings.
+	const { ctx, replace, held } = new Function(`
+		const oc = {}, dbState = {}, stats = {}, purge = {}, ISOLATE_ID = 'fixture';
+		function toPhpObject() {}
+		let ENV = {}, dbHandler = null, bootOrigin = null, runCallId = null, ovHeld = 0;
+		${declaration[0]}
+		return {
+			ctx: httpContext,
+			replace(env, handler, origin, callId, count) {
+				ENV = env;
+				dbHandler = handler;
+				bootOrigin = origin;
+				runCallId = callId;
+				ovHeld = count;
+			},
+			held: () => ovHeld,
+		};
+	`)();
+
+	const env = { PHP_RUNTIME: {} }, handler = {};
+	replace(env, handler, 'https://shop.example', 'request-1', 2);
+	assert.equal(ctx.env, env);
+	assert.equal(ctx.dbHandler, handler);
+	assert.equal(ctx.bootOrigin, 'https://shop.example');
+	assert.equal(ctx.runCallId, 'request-1');
+	assert.equal(ctx.ovHeld, 2);
+	ctx.ovHeld++;
+	assert.equal(held(), 3);
+	ctx.ovHeld--;
+	assert.equal(held(), 2);
 });
 test('#1157 same-isolate guard: an object finds an in-flight hop of its own isolate and answers at once', async () => {
 	const { selfFetchCalls, selfFetchSameIsolate } = await import('../self-fetch.mjs');
