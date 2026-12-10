@@ -598,5 +598,5 @@ test('#1571 progressWhileInFlight: progress every second while a call is in flig
 test('#1571 index.js: the outbound call keeps the lock alive through the capped helper, for the run that sent it only', () => {
 	const src = engineSrc();
 	assert.match(src, /const stopKeep = progressWhileInFlight\(\(\) => \{ if \(epoch === runEpoch\) phpLock\.progress\(\); \}\);/);
-	assert.match(src, /try \{ return JSON\.stringify\(await httpOp\(m\.http\)\); \} finally \{ stopKeep\(\); \}/);
+	assert.match(src, /try \{ return JSON\.stringify\(await httpOp\(m\.http, httpContext\)\); \} finally \{ stopKeep\(\); \}/);
 });
