@@ -18,7 +18,7 @@ ROOT=$WFP; APP=$WFP/../app; GEN=$WFP/gen; NAMESPACE=wp-test; OUTBOUND=wp-wfp-out
 need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary() { :; }
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
-build_dosql() { :; }; log() { echo "== $*"; }; tfr() { case "$2" in output) echo kv1 ;; esac; }
+build_dosql() { :; }; log() { echo "== $*"; }; tfr() { case "$2" in output) echo kv1 ;; esac; }; tfr_init() { :; }  # #2085: init goes through tfr_init
 saas_zone_check() { echo "ZONE_CHECK" >> "$WFP/calls"; } # #1904: the real one is tested in saas-belongs-test.py
 shared_apply() { echo "SHARED_APPLY" >> "$WFP/calls"; }
 subdomain() { echo sub; }; render_outbound() { :; }; wrangler_deploy() { :; }

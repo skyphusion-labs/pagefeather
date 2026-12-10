@@ -1084,6 +1084,11 @@ jobs:
           node deploy/wfp/tests/vendor-sync-test.mjs
           deploy/wfp/tests/render-test.sh
           deploy/wfp/tests/stack-names-test.sh
+          deploy/wfp/tests/tf-init-remove-test.sh
+          deploy/tests/tf-init-test.sh
+          deploy/tests/tf-init-grep-test.sh
+          deploy/tests/tf-init-mutations.sh
+          deploy/tests/tf-init-cache-test.sh
           deploy/wfp/tests/state-bucket-test.sh
           deploy/wfp/tests/remote-assets-test.sh
           deploy/wfp/tests/remote-default-test.sh

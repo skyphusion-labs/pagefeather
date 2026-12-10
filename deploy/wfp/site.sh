@@ -51,11 +51,24 @@ if [ "$cmd" = up ] && [ "$SITE_KIND" = a ]; then
   [[ "${SITE_HD_ID:-}" =~ ^[0-9a-f]{32}$ ]] || { echo "site.sh up: a kind a site needs SITE_HD_ID (deploy/wfp/site add makes the config)" >&2; exit 2; }
   VARS+=(-var "kind=a" -var "hyperdrive_id=$SITE_HD_ID")
 fi
+# #2085 (R5, R8): a failed terraform init stops the command in its own line. In a down it says what this remove already took
+# (DOWN_DONE here, SITE_REMOVE_DONE_BEFORE from the first pass of a kind a remove), what is still there (read by name from the API,
+# yes, no or unknown; no Terraform output, no API body), and that site remove must be run again.
+DOWN_DONE=""
+down_done() { DOWN_DONE="${DOWN_DONE}${DOWN_DONE:+, }$1"; }
+down_init_stop() { # down_init_stop <where>
+  echo "site $s: terraform init failed $1 (the registry or the state backend; read the error above, after the retries)" >&2
+  echo "site $s: removed by this remove so far: ${SITE_REMOVE_DONE_BEFORE:+$SITE_REMOVE_DONE_BEFORE; then }${DOWN_DONE:-nothing in this pass}" >&2
+  echo "site $s: parts of the site now (read by name from the API):" >&2
+  remove_leftovers "$s"
+  echo "site $s: NOT fully removed: run deploy/wfp/site remove $s again when the registry and the state answer" >&2
+  exit 1
+}
 # down: an existing site's workspace records its hostname, Custom Domain and
 # zone (lib.sh site_vars); those win, so a remove of a site on its own apex
 # detaches and deletes exactly what it has.
 if [ "$cmd" = down ]; then
-  tfr site init -input=false >/dev/null
+  tfr_init site -input=false >/dev/null || down_init_stop "at the start of this down"
   if tfr site workspace select "$s" >/dev/null 2>&1; then
     site_vars "$s" "$SUB" "$KV_ID" || exit 1
     HOST=$REC_HOST; ORIGIN="https://$HOST"; CD=$REC_CD; VARS=("${REC_VARS[@]}"); if [ "$REC_KIND" = a ]; then SITE_KIND=a; elif site_b_known; then export SITE_B_KNOWN=1; fi
@@ -69,12 +82,12 @@ fi
 # secret key names exist (#421).
 BUILD_ID=$(sed -n 's/export default "\(.*\)";/\1/p' "$APP/build/build-id.js" 2>/dev/null || true); BUILD_ID=${BUILD_ID:-unknown}
 out() { tfr site output -raw "$1"; }
-ws() { tfr site init -input=false >/dev/null && tfr site workspace select -or-create "$s" >/dev/null; }
+ws() { tfr_init site -input=false >/dev/null && tfr site workspace select -or-create "$s" >/dev/null; }
 
 if [ "$cmd" = up ]; then
   log "site $s: data plane and site map entry (workspace $s)"
   kv_wait_writable "$KV_ID"
-  ws
+  ws || { echo "site $s: terraform init or the workspace select failed (read the error above); nothing was made by this step" >&2; exit 1; }
   # #1547: an add right after a remove of the same name meets R2's one-minute name block (code 10073): retry on that code only, bounded.
   apply_r2_name_retry "$W/apply.err" tfr site apply -input=false -auto-approve "${VARS[@]}" -var "build=$BUILD_ID"
 
@@ -164,30 +177,30 @@ if [ "$cmd" = up ]; then
 elif [ "$cmd" = down ]; then
   if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ]; then
     log "site $s: phase B, detach the Custom Domain $HOST first (CR #138 remove order: the hostname before the entry)"
-    tfr site init -input=false >/dev/null
+    tfr_init site -input=false >/dev/null || down_init_stop "before the Custom Domain was detached"
     if tfr site workspace select "$s" >/dev/null 2>&1; then
       tfr site destroy -input=false -auto-approve "${VARS[@]}" -target=cloudflare_workers_custom_domain.site >/dev/null || true
     fi
     log "site $s: its cron-only copy $D (#533)"
     case "$(api_code GET "/workers/scripts/$D")" in
       200) (cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name "$D" --force) > "$W/del.log" 2>&1 || tail -5 "$W/del.log"
-           gone "cron-only copy $D" "/workers/scripts/$D" ;;
+           gone "cron-only copy $D" "/workers/scripts/$D"; down_done "cron-only copy $D" ;;
       404) echo "  no cron-only copy $D (a phase B site made before #533 has none)" ;;
       *) echo "  the cron-only copy $D cannot be read: stopping" >&2; exit 1 ;;
     esac
   else
     log "site $s: dispatcher $D (the hostname first)"
     (cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name "$D" --force) > "$W/del.log" 2>&1 || tail -5 "$W/del.log"
-    gone "dispatcher $D" "/workers/scripts/$D"
+    gone "dispatcher $D" "/workers/scripts/$D"; down_done "dispatcher $D"
   fi
 
   log "site $s: user Worker $U"
   api DELETE "/workers/dispatch/namespaces/$NAMESPACE/scripts/$U?force=true" > /dev/null || true
   # Not by the single GET's status (a deleted script can read 200 there): lib.sh ns_script_state, polled (#789).
-  ns_gone "user Worker $U" "$U"
+  ns_gone "user Worker $U" "$U"; down_done "user Worker $U"
 
   log "site $s: search index (after the user Worker that binds it)"
-  remove_search_index "$s" || exit 1
+  remove_search_index "$s" || exit 1; down_done "search index"
 
   # #1749: deploy/wfp/site remove deletes the site's PlanetScale database between this point (the user Worker is gone) and the
   # Hyperdrive config and workspace below, so it asks for a stop here and runs this down again for the rest. Every other
@@ -201,10 +214,11 @@ elif [ "$cmd" = down ]; then
   # the id as a variable only, no Hyperdrive resource, so nothing in it needs the config to exist.
   log "site $s: Hyperdrive config $(hd_name "$s") (and the config the workspace records), before the workspace"
   hd_delete "$s" || { echo "site $s: the Hyperdrive config was NOT removed and the workspace is still there, so run site remove $s again (it reads the recorded id)" >&2; exit 1; }
+  down_done "Hyperdrive config"
 
   log "site $s: media bucket emptied, then the workspace destroyed"
   # A down never creates: no workspace means no data plane to remove.
-  tfr site init -input=false >/dev/null
+  tfr_init site -input=false >/dev/null || down_init_stop "after the parts listed above were removed, before the bucket and the workspace"
   if tfr site workspace select "$s" >/dev/null 2>&1; then
     # Empty the bucket with a temporary credential that can reach only that
     # bucket (lib.sh down_empty_bucket, #273).

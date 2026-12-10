@@ -15,13 +15,14 @@ ACCOUNT_ID=test
 . "$HERE/../lib.sh"
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
-eval "$(sed -n '/^update_one_inner() {/,/^}/p' "$SITE")"
+eval "$(sed -n '/^update_one_inner() {/,/^}/p;/^need_ws() {/,/^}/p;/^ws_enter() {/,/^}/p' "$SITE")"
 type update_one_inner >/dev/null 2>&1 || { echo "FAIL update_one_inner was not found in $SITE"; exit 1; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/conformance-recorded-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 SUB=sub; KV_ID=kv; NAMESPACE=wp-wfp
 valid_site() { return 0; }; has_ws() { return 0; }; obs_refuse_full() { return 0; }; fault_inject_var() { return 0; }
 tfr() { case "$*" in "site output -raw"*) printf x ;; *) return 0 ;; esac; }
+tfr_init() { return 0; }  # #2085: init goes through tfr_init (deploy/lib/tf-init.sh); this test stubs Terraform
 site_vars() { REC_HOST=127.0.0.1:9; REC_CD=false; REC_VARS=(-var host=x); }
 media_bucket() { echo "wp-wfp-$1-media"; }
 entry_build() { echo bbbbbbbbbbbb-c1a2b3c4d-wooprimed; }

@@ -20,7 +20,7 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
-tfr shared init -input=false >/dev/null
+tfr_init shared -input=false >/dev/null || { echo "cross.sh: terraform init of the shared root failed (read the error above); nothing was changed" >&2; exit 1; }
 KV_ID=$(tfr shared output -raw kv_namespace_id)
 SUB=$(subdomain)
 export KV_ID SUB NAMESPACE CLOUDFLARE_ACCOUNT_ID

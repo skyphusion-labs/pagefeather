@@ -371,6 +371,7 @@ ok "the canary is in no output line of the add" "$(grep -q "$CANARY" "$T/n4.out"
   # G2 (ernst): the REAL list_sites (lib.sh text), with a stub tfr. A failed `workspace list` is rc 1, never an empty list.
   eval "$(sed -n '/^list_sites() {/,/^}/p' "$WFP/lib.sh")"
   tfr() { case "$2" in init) return "${INIT_RC:-0}" ;; workspace) [ "${LIST_RC:-0}" = 0 ] || return 1; printf '%s' "$LIST_OUT" ;; esac; }
+  tfr_init() { return "${INIT_RC:-0}"; }  # #2085: list_sites runs init through tfr_init
   LIST_OUT=$'* default\n  blog\n  shop\n'; r=$(list_sites 2>/dev/null; echo "rc=$?"); ok "list_sites: the workspaces, without default (rc 0) ($(echo $r))" "$([ "$r" = $'blog\nshop\nrc=0' ] && echo 1 || echo 0)"
   LIST_OUT=$'* default\n'; r=$(list_sites 2>/dev/null; echo "rc=$?"); ok "list_sites: a site with zero workspaces is rc 0 and empty ($r)" "$([ "$r" = "rc=0" ] && echo 1 || echo 0)"
   LIST_RC=1 LIST_OUT=x; r=$(list_sites 2>/dev/null; echo "rc=$?"); ok "list_sites: a failed workspace list is rc 1 and prints no sites ($r)" "$([ "$r" = "rc=1" ] && echo 1 || echo 0)"

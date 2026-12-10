@@ -62,7 +62,7 @@ deploy_shared_dispatcher() { # needs KV_ID and the outbound Worker (its config b
   render_shared_dispatcher "$KV_ID" > "$GEN/$SHARED_DISPATCHER.toml"
   wrangler_deploy "$GEN" "$W/dispatch.log" --config "$SHARED_DISPATCHER.toml" || { tail -20 "$W/dispatch.log"; exit 1; }
 }
-tfr shared init -input=false >/dev/null
+tfr_init shared -input=false >/dev/null || { echo "up.sh: terraform init of the shared root failed (read the error above); nothing was changed" >&2; exit 1; }
 DISPATCHER_DONE=0
 OUTBOUND_DONE=0
 # #1976: the SaaS `*/*` route points at the dispatcher, and Cloudflare refuses a route to a Worker that does not exist (HTTP 400, code

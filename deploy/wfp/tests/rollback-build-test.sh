@@ -62,7 +62,7 @@ check "build_dosql fails when build.sh fails, with set -e off" "$r" 1
 check "  and opcache.sh did not run on the half-built tree" "$([ -e "$B/build/opcache-ran" ] && echo ran || echo no)" no
 
 # The update itself: update_one_inner, cut out of the site file, with stand-ins.
-eval "$(sed -n '/^update_one_inner() {/,/^}/p' "$SITE")"
+eval "$(sed -n '/^update_one_inner() {/,/^}/p;/^need_ws() {/,/^}/p;/^ws_enter() {/,/^}/p' "$SITE")"
 type update_one_inner >/dev/null 2>&1 || { echo "FAIL update_one_inner was not found in $SITE"; exit 1; }
 cat > "$T/wrangler" <<'SH'
 #!/bin/bash
@@ -78,6 +78,7 @@ export WRLOG=$T/wr.log
 WR=$T/wrangler; NAMESPACE=wp-wfp; SUB=sub; KV_ID=kv
 LIVE_B=bbbbbbbbbbbb-wooprimed
 valid_site() { return 0; }; has_ws() { return 0; }
+tfr_init() { return 0; }  # #2085: init goes through tfr_init (deploy/lib/tf-init.sh); this test stubs Terraform
 tfr() { case "$*" in
     "site output -json") printf '{"wp_salt":{"value":"s"},"spike_token":{"value":"t"}}' ;;
     "site output -raw spike_token") printf SECRET-SPIKE-TOKEN ;;
@@ -225,7 +226,7 @@ check "  it names the hold and the restore command" "$(grep -c "update REFUSED.*
 rm -f "$T/hold"; run_update "$LIVE_B" FORCE_FAIL=verify NO_SNAPSHOT=0
 check "control: the restore works: exit 1 (a failed update, rolled back) and no hold" "$(grep -c '^rc=1$' "$T/out"):$(cat "$T/hold" 2>/dev/null)" "1:"
 # site restore (restore_one, cut out of the site file).
-eval "$(sed -n '/^restore_one() {/,/^}/p' "$SITE")"
+eval "$(sed -n '/^restore_one() {/,/^}/p;/^need_ws() {/,/^}/p;/^ws_enter() {/,/^}/p' "$SITE")"
 row_count() { echo 97696; }
 printf '%s' "$key" > "$T/hold"; : > "$T/snap.log"
 ( export STUB_RESTORE=1; restore_one siteb; echo "rc=$?" ) > "$T/rs.out" 2>&1
