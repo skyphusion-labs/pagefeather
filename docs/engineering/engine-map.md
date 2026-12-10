@@ -8,16 +8,18 @@ This page is a map. It changes no code. It is step 1 of the plan in #1320 (track
 
 ## Result in short
 
+The counts and plans below describe the original map. The R2 and Cloudflare service sections describe the modules after #2141 and #2132.
+
 - `runtime/index.js` is **5890 lines**. It holds 164 top-level function, class and export lines by the #1320 count, 154 top-level variable lines (81 `let` or `var`, 73 `const`), and one large object (`site`).
 - **The order in #2001 does not work as listed.** `runCron` calls into four other areas (db, boot, object cache, lazy file system and packs), so cron moves last, not third. Order that works: pure, email, page cache, object cache, lazy file system and packs, database bridge, cron. Boot (and its `rt` rename prep, #2013) is deferred to a later sprint and stays in `index.js`; cron takes the boot names it calls as injected callbacks. See [Order](#order-of-the-moves).
-- **Two extra areas are worth doing in this sprint:** object cache and the lazy file system with remote packs. They are self-contained and shrink `boot`. Three more (R2 and uploads, outbound HTTP, Cloudflare service ops) are clean areas too, but all three touch gates; recommend a later sprint.
+- **Two extra areas are worth doing in this sprint:** object cache and the lazy file system with remote packs. They are self-contained and shrink `boot`. The original plan deferred R2 and uploads, outbound HTTP, and Cloudflare service ops because they touch gates.
 - **First move PR (#1995) is 24 functions, one class and one constant** with no module state and no I/O. See [Pure functions](#pure-functions-the-first-move-pr). Two more pure functions wait for their area because they sit on a security surface.
 - **Awkward state:** `boot` rebinds 16 `let` bindings. `PhpRuntime.fetch` and `handleInner` rebind 18 each. Those three stay or get a state object first. See [Awkward state](#awkward-state).
 - **Tests:** 135 test files name `index.js` on a non-comment line; about 114 read it as text. A plain move breaks few of them once #1994 lands. What still breaks is listed per area: 198 assertion lines that pin call text (kind A), 3 order assertions that cross files (kind B), and 14 tests that cut a function out of the source and run it (kind D).
 
 ## Areas at a glance
 
-"Lines" is the code of the area with its leading comments, summed over its ranges (approximate; ranges overlap by a comment line at most). "Functions" counts top-level functions and classes that move (state declarations are extra). "Ernst" says whether the move PR gets a security review (see [Security surface](#security-surface)).
+"Lines" is the code of the area with its leading comments, summed over its ranges (approximate; ranges overlap by a comment line at most). For the two completed extra areas, "Lines" counts the whole module. "Functions" counts top-level functions and classes that move (state declarations are extra). "Ernst" says whether the move PR gets a security review (see [Security surface](#security-surface)).
 
 | Order | Area | Target file | Lines | Functions | Issue | Ernst review |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -31,9 +33,9 @@ This page is a map. It changes no code. It is step 1 of the plan in #1320 (track
 | later | Boot prep: the `rt` rename (no move) | `runtime/index.js` only | n/a | n/a | #2013 | no |
 | later | Boot and runtime life | `runtime/index/boot.mjs, runtime/index/runtime-life.mjs` | 614 | 9 | #2000 | yes |
 | 7 | Cron | `runtime/index/cron.mjs` | 236 | 3 | #1997 | no (note) |
-| later | R2, uploads, invoices (extra) | `runtime/index/r2-ops.mjs` | 289 | 13 | file later | yes |
+| Moved in #2141 | R2, uploads, invoices (extra) | `runtime/index/r2-ops.mjs` | 300 | 13 | #2015 | yes |
 | later | Outbound HTTP (extra) | `runtime/index/http-op.mjs` | 222 | 9 | file later | yes |
-| later | Cloudflare service ops (extra) | `runtime/index/bridge-ops.mjs` | 267 | 7 | file later | yes |
+| Moved in #2132 | Cloudflare service ops (extra) | `runtime/index/service-ops.mjs` | 258 | 6 | #2017 | yes |
 | stays | Everything else | `runtime/index.js` | 2598 | 26 | n/a | n/a |
 
 Issues #2011, #2012 and #2013 were filed by the lead on epic #2001. "file later" means the area waits for a later sprint and has no issue yet. Notes: the cron count is 3 functions plus 8 key constants (`CRON_*_KEY`) and the `cronMoreGate` binding. The pure count is 24 functions and the class `RunEnded`. Email: the move does not change the recipient checks (`precheckRecipients`, `demoLocked`), but they are abuse controls, so name them in the PR body. Cron: `runCron` has a test hook (`CRON_TEST_FATAL`, line 4494) that injects PHP; keep it byte for byte.
@@ -57,7 +59,7 @@ The rule from #1320: state goes in as a parameter and never hides in a second mo
 - **R5 A mutable `const` (Map, Set, WeakMap, counters like `stats`, a created instance).** Pass the reference.
 - **R6 `ENV`.** Pass `env`. The caller in `index.js` still sets `ENV`.
 
-Proposed state objects (owned by `index.js`, one per cluster). Names in the tables have the form `object.field`:
+State objects in the original plan (owned by `index.js`, one per cluster). The R2 row shows the state that shipped. Names in the tables have the form `object.field`:
 
 | Object | Fields | Used by |
 | --- | --- | --- |
@@ -71,7 +73,7 @@ Proposed state objects (owned by `index.js`, one per cluster). Names in the tabl
 | `lfs` | `inflated`, `inflatedBytes`, `inflateArena`, `LAZY_CACHE_BYTES`, `lazyOpsCache`, `isLazyOps`, `lazyStats`, `fileTrace` | lazy file system, `boot` |
 | `packs` | `bootPackPaths`, `remotePacks`, `sitePacks`, `siteHooks`, `fetchBudget`, `siteState`, `remoteState`, `l1State`, `segFiles` | remote packs, `boot`, cron, `handleInner` |
 | `rt` | `bootPromise`, `lastBootedPhp`, `bootGen`, `retirer`, `spare`, `memOf`, `lastSpareOffer`, `droppedAtSerial`, `reuseMismatchLogged`, `instantiating`, `gateDecisions`, `gateClock`, `runtimeSerial`, `runtimeServed`, `runtimeBootAt`, `runtimeBootBytes`, `bootOrigin` | boot, runtime life, `handleInner`, `PhpRuntime.alarmRun` |
-| `up` | `reserveTableReady`, `uploadRun`, `uploadSweepAt` | R2 and uploads, `handleInner` |
+| `r2State` | `reserveTableReady`, `uploadRun`, `uploadSweepAt`, `dbState`, `stats`, live accessors for `env`, `dbHandler`, `runCallId` | R2 and uploads, `handleInner` |
 | `led` | `ledger`, `sqlMeter`, `ledgerActive`, `ledgerId`, `ledgerFailLogged`, `ledgerInfl0`, `heapOk`, `heapReaders`, `lastMemTrace`, `lastR2Trace`, `qtrace` | ledger code (stays), `handleMessage`, `handleInner`, `PhpRuntime.alarmRun` |
 | `fail` | `resetFailTotal`, `failureSeq` | `noteFailure` (stays), email, cron |
 | `iso` | `recycleRefusedLogged`, `isolateStart`, `siteOriginWarned`, `phpShedRefusedLogged`, `selfTickKicked`, `lastOrigin`, `ovPicker` | stays |
@@ -103,9 +105,9 @@ Two pairs are circular, and the plan breaks each:
 
 - **Lazy file system and packs** call each other (`remoteFile` calls `attachLazyContents`; `evictLazy` reads `segFiles`). Move both in one PR, or move `segFiles` with the lazy file system and pass it to packs.
 - **Database bridge and object cache** (`objectCacheOp` reads `undoLog`; `undo` calls `objectCacheDrop`). The object cache takes `undoLog` as a parameter (R1). The bridge imports the object cache. No import cycle. Move the object cache first.
-- **Database bridge and R2** (`txnRecover` calls `deleteFrameR2`). If R2 stays in `index.js`, `txnRecover` takes `deleteFrameR2` as a callback parameter.
+- **Database bridge and R2** (`txnRecover` calls `deleteFrameR2`). `txnRecover` takes the two-argument `deleteFrameR2` wrapper from `index.js` as a callback. The wrapper passes `r2State` to the R2 module.
 
-Recommended order: **1 pure (#1995), 2 email (#1996), 3 page cache (#1998), 4 object cache (#2011), 5 lazy file system and packs (#2012), 6 database bridge (#1999), 7 cron (#1997, last of this sprint).** Boot (#2000) and its rename-only prep PR #2013 (creates `rt`) are deferred to a later sprint; boot stays in `index.js` this sprint. Because boot stays, cron takes `dropRuntime` and the other boot names it calls as injected callbacks (see the cron section). That is 7 move PRs this sprint after #1994 (one more than the epic lists; the epic checkpoint is at 12 PRs). A later sprint takes R2, HTTP and the Cloudflare service ops.
+Recommended order: **1 pure (#1995), 2 email (#1996), 3 page cache (#1998), 4 object cache (#2011), 5 lazy file system and packs (#2012), 6 database bridge (#1999), 7 cron (#1997, last of this sprint).** Boot (#2000) and its rename-only prep PR #2013 (creates `rt`) are deferred to a later sprint; boot stays in `index.js` this sprint. Because boot stays, cron takes `dropRuntime` and the other boot names it calls as injected callbacks (see the cron section). That is 7 move PRs this sprint after #1994 (one more than the epic lists; the epic checkpoint is at 12 PRs). The plan deferred R2, HTTP and Cloudflare service ops. R2 moved in #2141 and Cloudflare service ops moved in #2132.
 
 The calls above only cover `name(` and bare names. A function passed by name as a value is counted if the name appears in the body; one case is `createRetirer(releaseRuntime)` (line 386), a load-time link from `retirer` to the runtime-life code.
 
@@ -194,7 +196,7 @@ Target `runtime/index/pure.mjs`. Functions whose body uses no module state, no a
 
 **State passing:** none. Constants that travel with them: `OC_SEP` (line 230, for `ocGroupOf`), `RUN_ENDED_REPLY` (576). Imports that travel: `inflateSync` from `fflate` (`zipEntries`, `lazyEntryData`), `shedAnswer` (`phpShedResponse`).
 
-**Held back from the first PR:** `pageCacheHeaders` (31 lines, the edge-cache store decision; moves in #1998 with ernst review) and `sniff` (14 lines, the upload "dangerous content" flag; moves with R2 and uploads).
+**Held back from the first PR:** `pageCacheHeaders` (31 lines, the edge-cache store decision; moves in #1998 with ernst review) and `sniff` (14 lines, the upload "dangerous content" flag; moved with R2 and uploads in #2141).
 
 **Tests that this move hits:**
 
@@ -469,7 +471,7 @@ Target `runtime/index/db-bridge.mjs`. The database handle bindings, the fault-in
 
 **`undo`** rebinds `undoLog` (it makes it on first use) and reads `undoFailOn` and `stats`; `txnOp`, `txnRecover`, `txnEnd*` call `undo`. So `undo` returns the log and the caller stores it, or `undo` takes `db`.
 
-**`txnRecover`** calls `deleteFrameR2` (R2 area). Pass it as a callback until R2 moves.
+**`txnRecover`** calls the two-argument `deleteFrameR2` callback. The wrapper in `index.js` supplies `r2State` when it calls the R2 module.
 
 **Operator switches:** the fault seams (`sqlFailAt`, `stallAt`, `endFailOn`, `killMsg`, `undoFailOn`) are armed from request headers in `PhpRuntime.fetch` (`faultArmed`, line 4216) and only for a request that passed the spike-token check. They are state here; the arming code stays. `dumpTo` and `importInto` read and replace the whole database.
 
@@ -566,52 +568,31 @@ Target `runtime/index/cron.mjs`. The cron leg (`runCron`, 177 lines with an embe
 - Order assertions whose pieces all stay inside this area (kept if the area keeps its file order): cron-health.test.mjs: 91, 94, 95
 - Test files that name a function of this area on a non-comment line (14): alarm-arm.test.mjs, cron-bound.test.mjs, cron-deferred.test.mjs, cron-email-first.test.mjs, cron-health.test.mjs, cron-leg-due.test.mjs, cron-run-queue.test.mjs, cron-wake.test.mjs, db-lifecycle.test.mjs, email-handoff.test.mjs, import-hold.test.mjs, move-hold.test.mjs, runcron-lock.test.mjs, write-loss.test.mjs.
 
-## R2, uploads, invoices (extra, later)
+## R2, uploads, invoices
 
-Target `runtime/index/r2-ops.mjs`. The R2 bridge op, the upload staging, the upload-intent sweep, the signed invoice download.
+Moved to [`runtime/index/r2-ops.mjs`](../../runtime/index/r2-ops.mjs) in #2141 (#2015).
 
-**Line ranges** (289 lines, 13 functions):
+| Function | Module lines | Parameters | Use |
+| --- | --- | --- | --- |
+| `sniff` | 16-29 | `b` | Reads the file type and checks for markup or code. |
+| `stageFile` | 31-36 | `env, bytes, contentType` | Stores bytes in R2 and returns a staging marker. |
+| `stageUpload` | 40-58 | `req, env` | Stages a raw body or the file parts of a form. |
+| `imageJob` | 61-73 | `B, job, state` | Uses the Images binding and marks a destination before writing it. |
+| `r2op` | 77-89 | `op, state` | Runs the operation and updates R2 stats. |
+| `r2opInner` | 91-184 | `op, state` | Checks the key prefix and performs the bucket operation. |
+| `r2RecordIfNew` | 187-195 | `B, key, state` | Records new keys in the undo log for rollback. |
+| `deleteFrameR2` | 198-219 | `req, keys, state` | Removes keys created by a rolled-back request. It skips deploy-owned keys. |
+| `uploadIntentMark` | 222-226 | `B, key, state` | Marks a new key and records it in the active upload slot. |
+| `uploadSweepThrottled` | 231-249 | `env, state` | Limits upload sweeps with KV or the Worker timestamp. |
+| `runMediaSweep` | 250-263 | `env, state` | Checks for orphan files with the separate database read. |
+| `releaseReservedKey` | 265-273 | `key, state` | Releases the name in SQLite or D1. |
+| `serveInvoice` | 279-300 | `req, env, url` | Verifies the signed link before it reads the invoice. |
 
-| Lines | What is there |
-| --- | --- |
-| 691-697 | MAX_BODY_BYTES, MAX_UPLOAD_BYTES, STAGE_MIN_BYTES |
-| 706-749 | sniff, stageFile, stageUpload |
-| 2574-2589 | reserveTableReady, imageJob |
-| 2682-2877 | r2op, r2opInner, r2RecordIfNew, deleteFrameR2, uploadRun, uploadIntentMark, uploadSweepAt, and 3 more |
-| 2892-2917 | serveInvoice |
+The module exports `MAX_BODY_BYTES`, `MAX_UPLOAD_BYTES`, and `STAGE_MIN_BYTES`. The Worker owns `r2State`, which holds `dbState` and `stats`, the reservation flag, the active upload slot, and the sweep timestamp. Its getters read the live environment, database handler, and request ID.
 
-**State and constants declared here:** `MAX_BODY_BYTES` (693), `MAX_UPLOAD_BYTES` (696), `STAGE_MIN_BYTES` (697), `reserveTableReady` (2574), `uploadRun` (2825), `uploadSweepAt` (2835).
+`handleMessage` passes `r2State` to `r2op`. The cron tick passes it to `runMediaSweep`. The request path passes it to `uploadSweepThrottled` and uses the upload slot when it clears markers. The Worker keeps the two-argument `deleteFrameR2` wrapper for transaction recovery and other rollback paths.
 
-**Functions and what they touch:**
-
-| Function | Lines | Rebinds | Mutates | Reads | Takes after the move |
-| --- | --- | --- | --- | --- | --- |
-| `sniff` (pure) | 707-720 | - | - | - | b |
-| `stageFile` (no module state) | 722-727 | - | - | - | env, bytes, contentType |
-| `stageUpload` (no module state) | 731-749 | - | - | - | req, env |
-| `imageJob` | 2577-2589 | - | - | ENV | B, job, env |
-| `r2op` | 2684-2695 | - | stats | - | op, stats |
-| `r2opInner` | 2697-2789 | up.reserveTableReady | - | ENV, db.sqlDb, db.undoLog | op, env, db, up |
-| `r2RecordIfNew` | 2792-2799 | - | - | db.sqlDb, db.undoLog | B, key, db |
-| `deleteFrameR2` | 2802-2822 | - | - | db.sqlDb, db.undoLog | req, keys, env, db |
-| `uploadIntentMark` | 2826-2830 | - | up.uploadRun | run.runCallId | B, key, run, up |
-| `uploadSweepThrottled` | 2836-2854 | up.uploadSweepAt | - | db.dbHandler | env, db, up |
-| `runMediaSweep` | 2855-2868 | - | - | db.dbHandler | env, db |
-| `releaseReservedKey` | 2870-2877 | - | - | ENV, db.sqlDb | key, env, db |
-| `serveInvoice` (no module state) | 2896-2917 | - | - | - | req, env, url |
-
-**State:** `up` (R4: `reserveTableReady`, `uploadRun`, `uploadSweepAt`); reads `sqlDb`, `undoLog`, `dbHandler`, `runCallId`.
-
-Security content: `r2opInner` refuses a mutation under a deploy-owned prefix and guards reads (`r2-owned-prefix.mjs`); `serveInvoice` verifies a signed download.
-
-**Call sites outside the area that change (caller calls callee), 6:** abandonRun calls deleteFrameR2; handleMessage calls r2op; txnRecover calls deleteFrameR2; PhpRuntime.fetch calls runMediaSweep; handleInner calls deleteFrameR2; handleInner calls uploadSweepThrottled.
-
-**Tests that this move hits:**
-
-- **Text of a call or of a state name changes** (kind A, measured): 20 assertion lines. r2-owned-prefix.test.mjs: 56, 143; r2-reserve.test.mjs: 146, 150, 154, 155, 156, 157; r2-snapshots-prefix.test.mjs: 75, 166; upload-intent.test.mjs: 343, 344, 345, 346, 347, 354; write-loss.test.mjs: 332, 413, 414, 415
-- **Order of two pieces that land in different files** (kind B, measured): none found.
-- Order assertions whose pieces all stay inside this area (kept if the area keeps its file order): r2-reserve.test.mjs: 148, 152
-- Test files that name a function of this area on a non-comment line (6): cron-wake.test.mjs, r2-owned-prefix.test.mjs, r2-reserve.test.mjs, r2-snapshots-prefix.test.mjs, upload-intent.test.mjs, write-loss.test.mjs.
+The prefix tests use a fake bucket and run the shipped R2 operations. The reservation, upload-intent, and write-loss tests check the order of reservation release, marker writes, and rollback.
 
 ## Outbound HTTP and self-fetch (extra, later)
 
@@ -652,45 +633,22 @@ Security content: `httpRefusal` (allow-list and sockets refusal), `httpHop` (red
 - Order assertions whose pieces all stay inside this area (kept if the area keeps its file order): http-nonblocking.test.mjs: 37; self-fetch.test.mjs: 79, 118, 169
 - Test files that name a function of this area on a non-comment line (4): http-nonblocking.test.mjs, overflow.test.mjs, php-lock.test.mjs, self-fetch.test.mjs.
 
-## Cloudflare service ops (extra, later)
+## Cloudflare service ops
 
-Target `runtime/index/bridge-ops.mjs`. AI alt text, zone purge, PDF render, Turnstile, analytics. `preverifyTurnstile` (4540) is the front Worker's side of Turnstile; it moves with them.
+Moved to [`runtime/index/service-ops.mjs`](../../runtime/index/service-ops.mjs) in #2132 (#2017).
 
-**Line ranges** (267 lines, 7 functions):
+| Function | Module lines | Parameters | Use |
+| --- | --- | --- | --- |
+| `captionLength` | 28-30 | `env` | Reads the caption length setting. |
+| `aiAltOp` | 31-82 | `op, env, stats` | Gets image alt text from the AI binding. |
+| `purgeZoneOp` | 84-123 | `op, env, stats` | Sends a purge limited to the site host. |
+| `browserRenderOp` | 131-185 | `op, env, stats` | Renders and stores an invoice PDF, then signs its download link. |
+| `turnstileOp` | 201-230 | `op, env, stats, turnstileSlot` | Verifies in the Worker or uses the saved result in a Durable Object. |
+| `analyticsOp` | 239-258 | `op, env, stats` | Records an anonymized pageview. |
 
-| Lines | What is there |
-| --- | --- |
-| 1622-1644 | AI_ALT_DEFAULT_MODEL, captionLength |
-| 1664-1818 | aiAltOp, purgeZoneOp, browserRenderOp |
-| 1821-1892 | turnstileSlot, turnstileOp, analyticsOp |
-| 4537-4553 | preverifyTurnstile |
+The module defines the default AI model. The Worker passes the environment and the shared stats to each handler. The `turnstileSlot` instance stays in `index.js`. `preverifyTurnstile` stays there too. The front Worker verifies tokens before forwarding. The Durable Object uses its slot to pass the result to the handler.
 
-**State and constants declared here:** `AI_ALT_DEFAULT_MODEL` (1641), `turnstileSlot` (1834).
-
-**Functions and what they touch:**
-
-| Function | Lines | Rebinds | Mutates | Reads | Takes after the move |
-| --- | --- | --- | --- | --- | --- |
-| `captionLength` | 1642-1644 | - | - | ENV | env |
-| `aiAltOp` | 1664-1715 | - | stats | ENV | op, env, stats |
-| `purgeZoneOp` | 1717-1756 | - | stats | ENV | op, env, stats |
-| `browserRenderOp` | 1764-1818 | - | stats | ENV | op, env, stats |
-| `turnstileOp` | 1835-1864 | - | stats | ENV, turnstileSlot | op, env, stats, turnstileSlot |
-| `analyticsOp` | 1873-1892 | - | stats | ENV | op, env, stats |
-| `preverifyTurnstile` (no module state) | 4540-4553 | - | - | - | req, env, url |
-
-**State:** only `stats` (R5) and `ENV`; the Turnstile slot is a created instance (`turnstileSlot`, R5).
-
-Security content: `turnstileOp` and `preverifyTurnstile` (the token check), `browserRenderOp` (signs download links with `INVOICE_TOKEN`), `purgeZoneOp` (zone purge with an API credential).
-
-**Call sites outside the area that change (caller calls callee), 5:** handleMessage calls aiAltOp; handleMessage calls purgeZoneOp; handleMessage calls browserRenderOp; handleMessage calls turnstileOp; handleMessage calls analyticsOp.
-
-**Tests that this move hits:**
-
-- **Text of a call or of a state name changes** (kind A, measured): 4 assertion lines. r2-snapshots-prefix.test.mjs: 175; turnstile.test.mjs: 513, 514, 515
-- **Order of two pieces that land in different files** (kind B, measured): none found.
-- Order assertions whose pieces all stay inside this area (kept if the area keeps its file order): none found.
-- Test files that name a function of this area on a non-comment line (3): r2-snapshots-prefix.test.mjs, runcron-lock.test.mjs, turnstile.test.mjs.
+The Turnstile tests check the front Worker and object handoff. The snapshot prefix tests call the shipped AI handler and check that it refuses reads under the backup prefix.
 
 ## What stays in index.js
 
