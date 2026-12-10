@@ -81,7 +81,7 @@ This is the default path for every new site, throwaway and test site (ps1204, #1
 **Before you start.** You need four things. The steps below make each one.
 
 1. **A PlanetScale account, its organization, and `pscale` on your computer.** The organization needs no card on file.
-2. **A Cloudflare API token with the right permissions.** See the token list in [Start here: the MySQL option, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). Two lines matter for PlanetScale: Account, **Hyperdrive PlanetScale Setup**, and Account, **Hyperdrive**, Edit. Measured by the lead on 2026-12-05 (#1742): the Cloudflare call `createDatabaseSignature` needs Hyperdrive PlanetScale Setup, and a token with only Hyperdrive Edit is refused (HTTP 403). Hyperdrive Edit is still needed, to make and delete the Hyperdrive configuration.
+2. **A Cloudflare API token with the right permissions.** See the token list in [Start here: the MySQL option, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). Two lines matter for PlanetScale: Account, **Hyperdrive PlanetScale Setup**, and Account, **Hyperdrive**, Edit. Measured on 2026-12-05 (#1742): the Cloudflare call `createDatabaseSignature` needs Hyperdrive PlanetScale Setup, and a token with only Hyperdrive Edit is refused (HTTP 403). Hyperdrive Edit is still needed, to make and delete the Hyperdrive configuration.
 3. **No dashboard link between PlanetScale and Cloudflare.** Measured on 2026-12-05 (#1742): the database was made through the API on an organization that never did the dashboard flow. If this headless path stops working, the fallback is the dashboard: in Cloudflare, go to **Storage & databases**, then **Postgres & MySQL (Hyperdrive)**, then **Create PlanetScale database**. This fallback is the documented one; the headless path is not (see "Limits" below).
 4. **A way to confirm that the database is billed by Cloudflare.** The last step below does it.
 
@@ -129,7 +129,7 @@ On Linux, download the `.deb` or `.rpm` from the [PlanetScale CLI releases](http
   export PLANETSCALE_SERVICE_TOKEN=...
   ```
 
-  Measured by the lead on 2026-12-05 (#1742, pscale 0.360.0): the organization access `create_databases`, alone, was enough to make a Cloudflare-billed database and an admin password. `pscale org list` works with any service token. `pscale database list` does not, until the token has made a database. **Do not add `delete_databases` to this token.** An organization access of `delete_databases` on a service token covers EVERY database of the organization, not only the one for this site. This token needs `create_databases` and nothing more. For `site remove` (see "Stop it"), log in with `pscale auth login`, or make a separate token for the remove and delete it after.
+  Measured on 2026-12-05 (#1742, pscale 0.360.0): the organization access `create_databases`, alone, was enough to make a Cloudflare-billed database and an admin password. `pscale org list` works with any service token. `pscale database list` does not, until the token has made a database. **Do not add `delete_databases` to this token.** An organization access of `delete_databases` on a service token covers EVERY database of the organization, not only the one for this site. This token needs `create_databases` and nothing more. For `site remove` (see "Stop it"), log in with `pscale auth login`, or make a separate token for the remove and delete it after.
 
 Steps 8 and the "Stop it" commands below use `PSCALE_ORG`, your organization name (`pscale org list` shows it). The onboarding step does not need it when you can see only one organization. If you did not set it above, set it now:
 
@@ -182,7 +182,7 @@ What this needs, and what it does not:
 pscale api "organizations/$PSCALE_ORG/databases/my-store"
 ```
 
-Look for `"cloudflare_billed": true` in the answer. Measured by the lead on 2026-12-05 (#1742): a database made this way reads `cloudflare_billed: true` and `plan: scaler_pro`. The organization itself still reads `valid_billing_info: false`; that is expected.
+Look for `"cloudflare_billed": true` in the answer. Measured on 2026-12-05 (#1742): a database made this way reads `cloudflare_billed: true` and `plan: scaler_pro`. The organization itself still reads `valid_billing_info: false`; that is expected.
 
 **Where the charge shows on the Cloudflare invoice is not measured.** We did not read a Cloudflare invoice with this charge on it. Do not rely on this page for that line. Check your Cloudflare billing page after the first month.
 
@@ -225,7 +225,7 @@ Look for `"cloudflare_billed": true` in the answer. Measured by the lead on 2026
   A token that cannot read the database also gets HTTP 404 for a database that is live, so a "not found" from that token proves nothing. Check that the database is gone only with a token that could read it before the delete.
 
   A remove that stopped can be run again. It re-confirms the dispatcher, the user Worker and the search index that are already gone, and goes on. On the delete of the already missing dispatcher, wrangler prints a block that asks you to open an issue, and then the remove says "is gone (API 404)". The block is noise, not a failure (measured 2026-12-08, #1963).
-- **Limit.** The delete and its read-back were tested offline with a stand-in `pscale` ([#1930](https://github.com/skyphusion-labs/pagefeather/pull/1930)). The lead measured the `pscale` answers it relies on, read only, on 2026-12-08 (pscale 0.360.0): a database read answers exit 0 with JSON; a missing database answers exit 2 with the code `not_found` on stdout; the password list is paged. Only the delete itself is not measured yet; the sprint's exit proof measures it.
+- **Limit.** The delete and its read-back were tested offline with a stand-in `pscale` ([#1930](https://github.com/skyphusion-labs/pagefeather/pull/1930)). A read-only test measured the `pscale` answers on 2026-12-08 (pscale 0.360.0): a database read answers exit 0 with JSON; a missing database answers exit 2 with the code `not_found` on stdout; the password list is paged. The delete itself still needs a live test.
 
 #### Object cache versions
 
@@ -256,7 +256,7 @@ Use the same three variables on every later `site` command for that site.
 - PS-10 is a paid plan. Cloudflare bills it. A database made for a test costs money until you delete it.
 - `createDatabaseSignature` makes nothing by itself (measured 2026-12-05: the Hyperdrive configs and the databases were the same before and after four calls).
 
-Other limits: a mysqldump loads as it is, except the `SET UNIQUE_CHECKS` line, which PlanetScale refuses (VT12001); `deploy/import/mysql-prepare.py` already drops it (it skips every conditional comment). Measured by the lead on 2026-12-04: the pinned sample store loaded (52 tables, 2609 products, 900 orders, 1 user). A table can lag across pooled connections, so an install may need a re-run.
+Other limits: a mysqldump loads as it is, except the `SET UNIQUE_CHECKS` line, which PlanetScale refuses (VT12001); `deploy/import/mysql-prepare.py` already drops it (it skips every conditional comment). Measured on 2026-12-04: the pinned sample store loaded (52 tables, 2609 products, 900 orders, 1 user). A table can lag across pooled connections, so an install may need a re-run.
 
 ### Step 3: add a type-a site
 

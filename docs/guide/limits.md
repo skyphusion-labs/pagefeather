@@ -31,7 +31,7 @@ The rows are in the results table ([evidence](../results.md)), 2026-11-20 and 20
 
 On `cf759hl`, 3 guest product pages on a page-cache MISS took 9 to 12 s at the browser, past the suite's 10 s wait. The render ran in the `Pages` isolate at the visitor's edge, far from the database: about 57 ms per query under load, against about 17 direct.
 
-#1296 rendered a MISS in the placed gateway instead. It was **reverted** on 2026-11-22 (the lead's ruling), because the full wc suite on `cf759hl` (hlm029) found two regressions:
+#1296 rendered a MISS in the placed gateway instead. It was **reverted** on 2026-11-22 because the full wc suite on `cf759hl` (hlm029) found two regressions:
 - a cookieless guest copy was served to a request with the WooCommerce cart cookies, so the shopper saw an empty cart (#1328);
 - about a quarter of the `Pages` MISS calls stalled about 19 s before the placed render started, and after 15:50Z every guest MISS did. The guest-page timeouts went from 4 to 8 (#1277).
 
@@ -80,7 +80,7 @@ PR #1224 fixed the delay (#1215, merged 2026-11-21): a queued email wakes the cr
 
 ### WooCommerce on the built-in database option: the site resets under heavy load, a tracked limit (#1022)
 
-#1022 is open and is a tracked limit, not active work (Conrad's ruling, 2026-11-22). A real store should use approach A on Hyperdrive. On b-dosql, WooCommerce runs PHP in one Durable Object per site. Under load, that object's isolate runs out of memory and the platform resets it: "Durable Object's isolate exceeded its memory limit and was reset." A write in flight on that isolate can be lost (`x-write-loss`), and the client can see "Network connection lost."
+#1022 is open and is a tracked limit, not active work. A real store should use approach A on Hyperdrive. On b-dosql, WooCommerce runs PHP in one Durable Object per site. Under load, that object's isolate runs out of memory and the platform resets it: "Durable Object's isolate exceeded its memory limit and was reset." A write in flight on that isolate can be lost (`x-write-loss`), and the client can see "Network connection lost."
 
 **Measured counts.** These come from `cf759a` (WfP, WooCommerce active, engine defaults, `OPCACHE_MC` 64), counted with `tests/load/reuse_score.py` at ddf83b2e (`platform_deaths`: distinct isolates, the death text in any field; a line's request is its `$metadata.requestId`). Lost writes are `write-loss` lines.
 
@@ -106,7 +106,7 @@ The engine code on this path was the same in both suite windows, and they gave 5
 | One reused inflate buffer (`LAZY_ARENA`, E3) | FAIL on deaths: 9 against 14, where the bar was half. It is a large latency gain (guest p95 0.38x), parked as E4. Since hb1202 (#1607) it is ON by default, with the AST cache gate (#1604): alone each left the dashboard's isolate churn (arena 36 of 36 warm loads, the gate 7 of 8 and 8 of 8), together 2 of 8 and 0 of 8 |
 | Smaller OPcache, 32 MiB (E5) | stopped at its local pre-check: the heap high-water was higher than at 48 MiB |
 | A smaller boot file set (#1253) | closed: the file set is what WordPress and WooCommerce include; the engine already holds only what PHP opens |
-| OPcache 48 MiB on a store (E6) | queued: the last lever (Conrad, 2026-11-22). Its bars are on #1022 |
+| OPcache 48 MiB on a store (E6) | queued as the last option. See #1022 for the pass criteria |
 
 **Client told against database read, on v0.2.0 (2026-11-28).** `tests/load/readback_rounds.py` (new): 10 rounds, each with 4 logged-in editors in parallel doing `post-new.php`, a REST draft save and a REST update (12 steps a round). After each round it exports the object's own SQLite (`/_dbexport`) and looks for every marker the client was told about. A step the client was told succeeded and that is absent is a LOST WRITE. Build `6106f93805ae-e187d5fa1-wooprimed`, throwaway b-dosql site with WooCommerce active and the pinned sample store, workers.dev, Paid account.
 - **Lost writes:** 0 in runs 4 to 8 (5 runs, 50 rounds, 600 steps). Run 3 was 0 in 9 rounds (round 10's export failed before the harness retried). Run 2 had one round with 4 `post-new.php` steps that showed no auto-draft row; its export was not kept, so that round is **unresolved, not zero**. Run 1 is void (no check for a cut-off export).
@@ -201,7 +201,7 @@ A Worker cannot fetch its own site. Cloudflare refuses a same-zone `fetch()` wit
 2. **The pool is off, and the page is in the front page cache:** a guest GET is answered from the cache (#1326).
 3. **Otherwise:** the request is refused. PHP gets a `WP_Error` ("a request to this site itself is refused ..."). A refused self-fetch logs one `self-fetch` line with `outcome: "refused"`.
 
-**One workaround for case 3: url-details** (`GET /wp-block-editor/v1/url-details`, the block editor's link preview; Conrad's choice, 2026-11-22). When the refused request is a GET that core's url-details controller sent (it is tagged through `rest_url_details_http_request_args`), `php/url-details-self.php` answers it in-process, with no HTTP hop. The answer is a 200 whose body is a minimal `<head>` built from WordPress's own data. Core's controller then parses it, caches it (its 1 h site transient) and applies `rest_prepare_url_details`, as it does for a fetched page. The response carries `x-pf-synthetic: url-details-self`. This is the site's own host only, GET only, and url-details only.
+**One workaround for case 3: url-details** (`GET /wp-block-editor/v1/url-details`, the block editor's link preview). When the refused request is a GET that core's url-details controller sent (it is tagged through `rest_url_details_http_request_args`), `php/url-details-self.php` answers it in-process, with no HTTP hop. The answer is a 200 whose body is a minimal `<head>` built from WordPress's own data. Core's controller then parses it, caches it (its 1 h site transient) and applies `rest_prepare_url_details`, as it does for a fetched page. The response carries `x-pf-synthetic: url-details-self`. This is the site's own host only, GET only, and url-details only.
 
 **How it differs from stock WordPress:**
 - **`title`:** core's document title for the post that the URL names (`url_to_postid`), or for the front page. It uses the same parts and the `document_title_separator`, `document_title_parts` and `document_title` filters, but without the main query. A plugin that changes the title by reading the main query (`pre_get_document_title`, or a `document_title_parts` callback that checks `is_singular()`, as SEO plugins do) gets a different result. A paged URL (`/page/2`) has no "Page 2" part.
@@ -339,7 +339,7 @@ What that table does not tell you:
 - **One run per plugin per tier,** with no repeat, and **one plugin at a time** (see [How many plugins fit](#how-many-plugins-fit)).
 - **Not yet (a break on at least one tier):** elementor, wordpress-seo, wordfence, all-in-one-seo-pack, complianz-gdpr, duplicator, google-listings-and-ads. Tracked in #1714, #1715, #1719 and #1790.
 
-**Mail plugins: SMTP is not supported.** PHP has no socket on this stack, so a plugin's SMTP mailer (port 587 or 465) cannot connect. Choose the plugin's API mailer (SendGrid, Mailgun, Postmark, Brevo, Amazon SES and others), which sends over HTTP. This is Conrad's ruling of 2026-12-05 (#1754). API mailers are not measured yet (#1754).
+**Mail plugins: SMTP is not supported.** PHP has no socket on this stack, so a plugin's SMTP mailer (port 587 or 465) cannot connect. Choose the plugin's API mailer (SendGrid, Mailgun, Postmark, Brevo, Amazon SES and others), which sends over HTTP. API mailers are not measured yet (#1754).
 
 **Page cache plugins cannot write their cache.** There is no writable disk, and the Worker cache plus the zone cache already cover guest pages. See [Cloudflare does this](../engineering/plugins.md#cloudflare-does-this).
 

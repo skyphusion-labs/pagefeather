@@ -1,8 +1,7 @@
 # engine
 
 The pagefeather engine (issue #582): our own WebAssembly build of PHP 8.3. The product name is
-"pagefeather engine", never a name with "PHP" in it (PHP License clause 4, Conrad's ruling of
-2026-11-14); its notices say that it includes PHP. Today the Worker runs WordPress
+"pagefeather engine", never a name with "PHP" in it (PHP License clause 4). Its notices say that it includes PHP. Today the Worker runs WordPress
 Playground's prebuilt `@php-wasm/web-8-3` 3.1.62, patched by `runtime/prepare.sh`.
 This directory will hold the build of our own engine. The design is in issue #582.
 
@@ -36,7 +35,7 @@ asks fileinfo (`finfo_file`) for the real type. php-src compiles libmagic's whol
 engine: 7.59 MiB of static memory, the largest single item in it. The pagefeather engine keeps
 fileinfo and builds a smaller database from the same source.
 
-**What it holds** (Conrad's spec and the lead's ruling, 2026-11-14):
+**What it holds:**
 
 - the types WordPress accepts for upload: `wp_get_mime_types()` as `get_allowed_mime_types()` leaves it,
   plus the Font Library's otf, ttf, woff and woff2 (`fileinfo/accepted.txt`);
@@ -54,8 +53,7 @@ engine's static data end is 5.44 MiB (11.37 MiB with the full database).
 `video/` or `audio/` extension. A full database names almost every format; this one names only the
 accepted types and the rejection signatures. So a HARMLESS file of a type WordPress does not accept,
 renamed to an accepted `application/`, `video/` or `audio/` extension, is ACCEPTED here, where a host
-with the full database refuses it. Example: a SQLite database renamed `report.doc`. The lead accepted
-this on 2026-11-14:
+with the full database refuses it. Example: a SQLite database renamed `report.doc`. This trade-off saves memory and keeps these checks:
 
 - every dangerous class is still refused, renamed to any accepted extension;
 - images are not affected (`getimagesize` decides, and octet-stream is refused for `image/` types);

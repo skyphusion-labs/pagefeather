@@ -15,7 +15,7 @@ Each pinned suite states its own engine floor in its `package.json` (`engines`).
 | WooCommerce | `67e007c3` | `^24.15.0`, but pnpm runs it on its own Node 24.15.0 (`useNodeVersion: 24.15.0` in the pin's `pnpm-workspace.yaml`), whatever the system Node is | not stated |
 | Gutenberg | `8daba429` | `>=24.18.0` | `>=11.16.0` |
 
-So the box's SYSTEM Node must meet only Gutenberg's floor and wordpress-develop's: **Node 24.18 or later**, and **npm 11.16 or later**. WooCommerce (wc, wc-api, wc-cpt) runs on pnpm's own Node 24.15.0, downloaded by pnpm, so the system Node does not need to be in WooCommerce's `^24` range (measured by joan: `ps` shows pnpm's 24.15.0 on her wc runs, on a Node 26 laptop).
+So the box's SYSTEM Node must meet only Gutenberg's floor and wordpress-develop's: **Node 24.18 or later**, and **npm 11.16 or later**. WooCommerce (wc, wc-api, wc-cpt) runs on pnpm's own Node 24.15.0, downloaded by pnpm, so the system Node does not need to be in WooCommerce's `^24` range (`ps` showed pnpm's 24.15.0 during WooCommerce runs on a laptop with Node 26).
 - Node 22 fails the Gutenberg install. The conf759 boxes used Node 22, which held for the earlier Gutenberg pin only. The sb1120 gb baseline box `gbbase-gb1` failed `npm ci` 14 s after it started.
 - On Ubuntu, install with NodeSource `setup_24.x` (or later), then `npm install -g npm@11`.
 
@@ -37,7 +37,7 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
 |---|---|---|
 | `wp` | `wordpress-develop` `tests/e2e` | 7.1.5 (`984163c92ef6`) |
 | `wc` | `woocommerce` `plugins/woocommerce/tests/e2e`, core profile | 11.2.1 (`67e007c3c4cc`) |
-| `wc-api` | the same checkout, its `tests/api-tests` (the API half, Rollins, #785) | 11.2.1 (`67e007c3c4cc`) |
+| `wc-api` | the same checkout, its `tests/api-tests` (the API half, #785) | 11.2.1 (`67e007c3c4cc`) |
 | `wc-cpt` | the same checkout, its `@hpos` tests with HPOS OFF, as upstream `envs/default-hpos-disabled` (#759) | 11.2.1 (`67e007c3c4cc`) |
 | `gb` | `gutenberg` `test/e2e` | `89408c2b9bd9`: the sha that wordpress-develop 7.1.5 names; GB_SHA follows the WordPress version (#1201) |
 
@@ -64,14 +64,14 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
 2. **The site.** Build and deploy a throwaway with the lean engine. Put that line in front of the build. Set `TURNSTILE_LOGIN=off`. WooCommerce `auth.setup.ts` posts the login with no token. The login gate fails closed without one. Set `TURNSTILE_LOSTPASSWORD=off`. The suite lost-password posts cannot complete the challenge. Set `TURNSTILE_SITEKEY` to `1x00000000000000000000AA`. Set `TURNSTILE_SECRET` to `1x0000000000000000000000000000000AA`. Those are the always-pass test keys. The checkout gate and the comment gate stay on. The deploy refuses any other pair. A real site key stops classic checkout (#940). Our own test in the matrix covers Turnstile on login.
    - Set `HTTP_ALLOW_HOSTS=.wordpress.org,.woocommerce.com,.gravatar.com,cldup.com`. Gutenberg's image spec sideloads an image from cldup.com, which the default list refuses (docs/engineering/conformance.md).
    - For the cache-on run, keep the default page cache.
-   - For the cache-off run, the site needs `PAGE_CACHE_TTL=0`. Only the c1 variant renders that setting today, and it refuses 0. Rollins is adding it to `deploy/wfp` as a recorded setting. Until then, `prepare --cache off` STOPs on a cached answer, so the pass cannot run mislabelled.
+   - For the cache-off run, the site needs `PAGE_CACHE_TTL=0`. Only the c1 variant renders that setting today, and it refuses 0. Until `deploy/wfp` records this setting, `prepare --cache off` STOPs on a cached answer, so the pass cannot run mislabelled.
 3. **Install the suite on the VPS:** `vps-run.sh install <suite> <work-dir>`.
 4. **The baseline:** `vps-run.sh baseline <suite> <work-dir> <base-run>`. It runs the suite on stock upstream in Docker (wp-env), at the same pins.
-5. **Check our site:** first, Rollins' seed sets the site up. It owns ALL setup, and it reruns before each suite. The seed writes `WP_USERNAME`, `WP_PASSWORD`, `CUSTOMER_USERNAME` and `CUSTOMER_PASSWORD` to `<seed out>/creds.env`, mode 600. Run `. <seed out>/creds.env`, then `runner.py prepare --suite <suite> --base-url https://<site> --cache on|off --run-dir <our-run>`.
+5. **Check our site:** first, the seed script sets the site up. It owns ALL setup, and it reruns before each suite. The seed writes `WP_USERNAME`, `WP_PASSWORD`, `CUSTOMER_USERNAME` and `CUSTOMER_PASSWORD` to `<seed out>/creds.env`, mode 600. Run `. <seed out>/creds.env`, then `runner.py prepare --suite <suite> --base-url https://<site> --cache on|off --run-dir <our-run>`.
    - It never writes to the site: one owner (the seed), one checker (the runner).
    - It STOPS if a check fails. The checks: https; the marker for this host; the deny list; the admin form login; the cache matches `--cache`.
    - The cache check reads `x-pf-rendered`, not `cf-cache-status` (#1336). With `--cache on`, a later guest GET of `/` must carry an earlier GET's stamp, which means a stored body was served. An EXPIRED answer with a new stamp is a render. With no stamp at all, the check STOPs as could-not-measure. With `--cache off`, a repeated stamp or a HIT STOPs.
-   - `--cache on-unverified --arm a` is for #1277 round 2 arm (a) ONLY (the lead's ruling, 2026-11-23), whose build serves no stored guest copy of `/`. It runs the same check as `--cache on` and logs `UNVERIFIED` when no stored body is served, but goes on. Since the lead's changed ruling (2026-11-23), it also goes on when it could not measure (no stamp on any fetch; arm (a)'s no-stamp stored copy is its defect), recorded as `PF_CONFORMANCE_CACHE_SERVED=unknown` with the guard's 3 raw lines (`PF_CONFORMANCE_CACHE_RAW_1` to `_3`). Every other mode keeps both stops. Any other arm, or none, stops. The run's env records `PF_CONFORMANCE_CACHE=on-unverified` and `PF_CONFORMANCE_ARM=a`, so a reading can never pass it off as a verified cache-on run.
+   - `--cache on-unverified --arm a` is for #1277 round 2 arm (a) ONLY, whose build serves no stored guest copy of `/`. It runs the same check as `--cache on` and logs `UNVERIFIED` when no stored body is served, but goes on. It also goes on when it could not measure (no stamp on any fetch; arm (a)'s no-stamp stored copy is its defect), recorded as `PF_CONFORMANCE_CACHE_SERVED=unknown` with the guard's 3 raw lines (`PF_CONFORMANCE_CACHE_RAW_1` to `_3`). Every other mode keeps both stops. Any other arm, or none, stops. The run's env records `PF_CONFORMANCE_CACHE=on-unverified` and `PF_CONFORMANCE_ARM=a`, so a reading can never pass it off as a verified cache-on run.
    - For `wc`, more checks:
      - Basic is 200 with `WP_PASSWORD` and 401 with a wrong one;
      - the customer (`CUSTOMER_USERNAME`, default `customer`) exists, with the role customer and a working form login;
@@ -81,7 +81,7 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
      - the 3 test images, matched by stem: upstream `image-01.png` is a JPEG, so WordPress stores it as `image-01.jpg`, on stock WordPress too.
      - the active theme is `twentytwentythree`, as upstream's external setup leaves it. The wp and gb setups switch to `twentytwentyone`, so the seed resets it before each wc or wc-api pass;
      - `woocommerce_allow_tracking` is `yes` (the WooCommerce settings API). Do not deploy the throwaway with `WOO_EXTRAS=off`, which forces it off.
-6. **Our run:** `vps-run.sh run <suite> <work-dir> <our-run>`. The login is ASSERTED before any test (lead ruling), because upstream auth setup never checks its response. An empty login would otherwise read as hundreds of test failures.
+6. **Our run:** `vps-run.sh run <suite> <work-dir> <our-run>`. The login is ASSERTED before any test, because upstream auth setup never checks its response. An empty login would otherwise read as hundreds of test failures.
    - WordPress and Gutenberg: `assert-login.mjs` runs after the upstream `globalSetup`.
    - WooCommerce: the setup projects run first. Then `runner.py check-state` checks `.state/admin.json` and `.state/customer.json`. Then the tests run with `--no-deps`.
    - `check-state` sends each saved login to `/wp-admin/`. A redirect to `wp-login.php`, or the login form, STOPS the run.
@@ -125,7 +125,7 @@ In each cache pass, run the API half first: wc-api, then the REST route check (`
 
 The WordPress and Gutenberg suites log in through the `wp-login.php` form and a REST nonce.
 
-The WooCommerce suite uses one `ADMIN_PASSWORD` for the form AND for HTTP Basic. So the seed creates an application password and sets the admin ACCOUNT password to that same string. The unmodified suite then passes both. No Basic-Auth plugin is used (lead ruling on #759). `prepare` checks it: the form login works, and Basic answers 200 with that value and 401 with a wrong one. No password is printed.
+The WooCommerce suite uses one `ADMIN_PASSWORD` for the form AND for HTTP Basic. So the seed creates an application password and sets the admin ACCOUNT password to that same string. The unmodified suite then passes both. No Basic-Auth plugin is used (#759). `prepare` checks it: the form login works, and Basic answers 200 with that value and 401 with a wrong one. No password is printed.
 
 Basic auth on b2 needs #761 (`PHP_AUTH_USER` was never set). Until that fix merges, `prepare --suite wc` stops at the Basic check.
 
@@ -161,7 +161,7 @@ That stop keeps a bad row from hiding the whole file.
 
 ## What is not run yet
 
-- The WooCommerce blocks profile (102 specs). It restores the database per test (lead ruling on #759).
+- The WooCommerce blocks profile (102 specs). It restores the database per test (#759).
 - Gutenberg's collaboration specs. They need a WebSocket provider.
 - The specs in `exclude/`.
 

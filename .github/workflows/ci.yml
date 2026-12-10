@@ -1272,6 +1272,11 @@ jobs:
         run: |
           tests/ci/no-em-en-dash-test.sh
           tests/ci/no-em-en-dash.sh
+      - name: Public guides omit internal ruling notes (#1886)
+        run: |
+          status=0
+          git grep -inE "(^|[^[:alnum:]_])(lead(['’]s)? ruling|(Conrad|Mackaye|Strummer|Rollins|Albini|Ernst|Joan)['’]s (ruling|spec|choice))" -- README.md ':(glob)docs/guide/**/*.md' || status=$?
+          test "$status" -eq 1
       - name: Docs links resolve (#1305, #1377)
         # tests/ci/doc_links.py: a relative Markdown link to a missing file, a stub ("This page
         # moved to") with no link to a file that exists, a docs/<name>.md path string that

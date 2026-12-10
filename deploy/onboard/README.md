@@ -147,8 +147,7 @@ admin may on PlanetScale; an admin login can drop the database's tables). It goe
 
 The anycast "optimized" host `aws.connect.psdb.cloud` is about 27 ms per query
 slower through Hyperdrive (`docs/research/approach-a2.md`, result 1); the step REFUSES it. The Worker placement
-next to the direct host is derived from the region (`PLACEMENT`, above; `aws:us-east-1` for `us-east`). PlanetScale
-org `conrad-skyphusion`, region slug `us-east`, `PS-10` (measured by the lead, 2026-12-04).
+next to the direct host is derived from the region (`PLACEMENT`, above; `aws:us-east-1` for `us-east`). The measurement used a PlanetScale organization in `us-east` with `PS-10` on 2026-12-04.
 
 Every derived value is printed to stderr (`derived: NAME=value (why)`) before anything is created, and an explicit
 variable still wins. So the whole PlanetScale path asks for the Cloudflare token, a PlanetScale login (or service

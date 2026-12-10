@@ -27,7 +27,7 @@ python3 -I tools/box/box.py destroy <run>                  # exit 0 only when bo
 - Defaults: `BOX_REGION=lax`, `BOX_PLAN=vhf-3c-8gb` (3 vCPU, 8 GB, about $0.066/h). `create` reads `/plans?type=all` first and stops if the plan is not offered in the region. When that happens, read `/regions/<r>/availability` before deciding why (see #1327's notes).
 - The presigned urls last 6 days, the S3 presign maximum is 7. The box keeps them only for its own life, and destroying it ends that.
 
-## `create --creds-late`: no creds while third-party code runs (pc1202, TM-PC1202 MUST 3 and M5; ernst RV-CREDS-LATE)
+## `create --creds-late`: no creds while third-party code runs (pc1202, TM-PC1202 MUST 3 and M5; RV-CREDS-LATE)
 
 With `--creds`, the creds are on the box before the job starts. A job that fetches and builds third-party code (plugin zips) must not have them. `--creds-late` splits the job in three and puts the creds between the second and the third:
 

@@ -6,10 +6,10 @@ The data behind [docs/research/admin-memory-matrix.md](../../../../docs/research
 |---|---|---|
 | `a-in-do-pfa-do-joan.csv` | A with PHP in a Durable Object, 210 requests (the 7-screen round, 10 rounds at +0, +20 and +60 min) | `tools/admin-round.py`, then `tools/to-csv.py` |
 | `hostlesswp-hwp504.csv` | HostlessWP v0.1.1 (`739e8e7`), 210 requests, the same round, with the `x-hostlesswp` fields per request | the same |
-| `b-dosql-arena-ab-pf394a.csv` | b-dosql, `LAZY_ARENA` off (abA1, abA2) and on (abB1, abB2), 405 requests, plus the failed first try of A1 (abA1-loginfail) | Rollins's `measure394.py pnrest` (#537, frozen copy sha256 `633dcb16c0f0`), then `tools/ab-to-csv.py` |
+| `b-dosql-arena-ab-pf394a.csv` | b-dosql, `LAZY_ARENA` off (abA1, abA2) and on (abB1, abB2), 405 requests, plus the failed first try of A1 (abA1-loginfail) | `measure394.py pnrest` (#537, frozen copy sha256 `633dcb16c0f0`), then `tools/ab-to-csv.py` |
 | `b-dosql-566fix-pf394a.csv` | b-dosql on the #566 fix (`c5af3c8d8229-wooprimed`), 210 requests, the 7-screen round at +0, +20 and +60 min, the cron held | `tools/admin-round.py`, then `tools/to-csv.py` |
 | `b-dosql-566ctl-pf394a.csv` | the same round on the control, the build before #571 (`6ef17dda850b-wooprimed`), 210 requests | the same |
-| `graphql/m4-pfa-m3-joan.json` | Cloudflare GraphQL, A with PHP in the Worker, 08:21 to 09:27Z | the lead's read: `workersInvocationsAdaptive`, filter `scriptName` and the window |
+| `graphql/m4-pfa-m3-joan.json` | Cloudflare GraphQL, A with PHP in the Worker, 08:21 to 09:27Z | `workersInvocationsAdaptive`, filter `scriptName` and the window |
 | `graphql/do-activation.json` | the A-in-DO WooCommerce activation, 09:37 to 09:39Z | `workersInvocationsAdaptive` and `durableObjectsInvocationsAdaptiveGroups`, the same filter |
 | `graphql/do-plus0.json`, `do-plus20.json`, `do-plus60.json` | A with PHP in a DO, per window | the same two datasets |
 | `graphql/hwp-plus0.json`, `hwp-plus20.json`, `hwp-plus60.json` | HostlessWP, per window | `workersInvocationsAdaptive` |

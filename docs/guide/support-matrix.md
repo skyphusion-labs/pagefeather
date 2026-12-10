@@ -1,6 +1,6 @@
 # Support matrix
 
-This page says what works on each tier and each deploy path, what is limited, and why. Conrad asked for it in #759: "document things that are limited and why".
+This page says what works on each tier and each deploy path, what is limited, and why. See #759 for the scope.
 
 The November 20 and 21 sb1120 runs (#759) form the baseline. Later measurements are dated in the summaries below. See [results.md](../results.md) for the builds and run conditions. A cell that still says "not measured" has no row for that feature.
 
@@ -10,7 +10,7 @@ The November 20 and 21 sb1120 runs (#759) form the baseline. Later measurements 
 
 WordPress only, `cf759hw`, with `PLACEMENT` set to the database region (#1054). The wp suite is 18 of 18. routes.py called 61 routes and had 0 failures. This is the first fully clean tier in the sprint ([results.md](../results.md), the `cf759hw` wp and routes rows, 2026-11-20). Before #1054, Hyperdrive with WooCommerce was 6 of 18 on wp.
 
-On a Hyperdrive store (`cf759hl`, WooCommerce on) the wp suite is 17 of 18 on two browsers (Browser Run at 00:01Z, and strummer's VPS Chrome rerun on main `9c8f407`). The one failure is edit-posts "Trash button" both times. A traced rerun from Mac Chromium on `9c8f407` passed 5 of 5, that test included: every request answered in 3.0 s or less, where the failing runs had about 5 s. So it passes or fails on our admin latency (#1078; row "sb1120, wp trace").
+On a Hyperdrive store (`cf759hl`, WooCommerce on) the wp suite is 17 of 18 on two browsers (Browser Run at 00:01Z, and a Chrome rerun on a VPS on main `9c8f407`). The one failure is edit-posts "Trash button" both times. A traced rerun from Mac Chromium on `9c8f407` passed 5 of 5, that test included: every request answered in 3.0 s or less, where the failing runs had about 5 s. So it passes or fails on our admin latency (#1078; row "sb1120, wp trace").
 
 ### Hyperdrive WooCommerce
 
@@ -149,7 +149,7 @@ So only the first page after a fresh install was affected. #790 keeps the instal
 
 A b-dosql site has one PHP object, and that object has a memory ceiling. `post-new.php` alone takes it from about 65 MiB at boot to a median of 118 MiB. That is the write ceiling. It was measured on b-dosql in the #724 runs on 2026-11-16, on the sample store. About 1 in 5 admin requests answers 500, even on the lean engine with reuse off. Memory reuse cannot help, because the page reaches the ceiling within one request. #768 is open, to find and cut the page's own peak.
 
-Rollins bisected the peak on 2026-11-16 (#768). WooCommerce costs about 37 MiB. The wc blocks package costs about 8 MiB. The REST preload costs about 6 MiB. The REST route registration step costs about 10 MiB in the hook trace. Shipped mitigations include `wc-route-defer.php`, `woo-blocks-scope.php`, and `rest-route-cache.php`. None of them alone is measured to clear the write ceiling. The next step is a measured cut at the root, with a red test.
+A bisection traced the peak on 2026-11-16 (#768). WooCommerce costs about 37 MiB. The wc blocks package costs about 8 MiB. The REST preload costs about 6 MiB. The REST route registration step costs about 10 MiB in the hook trace. Shipped mitigations include `wc-route-defer.php`, `woo-blocks-scope.php`, and `rest-route-cache.php`. None of them alone is measured to clear the write ceiling. The next step is a measured cut at the root, with a red test.
 
 On Workers Free, a WooCommerce store's editor does not fit the memory limit (#638). Use Workers Paid to edit a store.
 
@@ -193,7 +193,7 @@ Our HTTP bridge refuses the installer's loopback probe, so a fresh install keeps
 
 ### HTTP Basic auth was broken, now fixed in code (#761, #762)
 
-Before #762, PHP never received `PHP_AUTH_USER` and `PHP_AUTH_PW`. So application passwords and WooCommerce REST keys in the `Authorization: Basic` header failed. The lead confirmed it live on 2026-11-16. #762 maps the header and is merged. A live run on a site built from main is still pending, so the cells say "yes in code".
+Before #762, PHP never received `PHP_AUTH_USER` and `PHP_AUTH_PW`. So application passwords and WooCommerce REST keys in the `Authorization: Basic` header failed. A live test confirmed the failure on 2026-11-16. #762 maps the header and is merged. A live run on a site built from main is still pending, so the cells say "yes in code".
 
 ### Site Health directory sizes (#780, fixed)
 

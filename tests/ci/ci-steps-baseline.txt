@@ -239,6 +239,7 @@ R2 empty tests
 Onboarding Phase 1 Hyperdrive config tests (issue #240)
 Licence tarballs are read from a local directory, and a missing one names the row (issue #604)
 No em or en dashes
+Public guides omit internal ruling notes (#1886)
 Docs links resolve (#1305, #1377)
 README conformance table matches docs/results.md (#1541)
 Secret scan
