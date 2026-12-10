@@ -68,8 +68,14 @@ jobs:
         run: |
           if command -v wrangler; then echo "::error::a global wrangler is on the runner PATH; this job could not see a bare call"; exit 1; fi
           echo "no global wrangler: ok"
-      - name: Build (b-dosql, WooCommerce primed)
+      - name: Build (b-dosql, WooCommerce primed, hot profile on)
+        # PROFILE_HOT=1 (#2089): the steps after this one (remote packs, the split, the frames and blocks cases) test the
+        # HOT build, as the default was before #2089 (hot 15.57 MiB, rfN 27, held 7640 KiB in main runs; the cold build
+        # reads 256 files and holds 8191 KiB, over remote-e2e.sh's bar). The default build is asserted separately, below.
+        # build.sh gets it too, so the build id says -hot exactly when the pass ran.
         working-directory: runtime
+        env:
+          PROFILE_HOT: '1'
         run: |
           set -euo pipefail
           npm ci --silent
