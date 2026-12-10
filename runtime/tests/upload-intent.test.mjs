@@ -2,6 +2,7 @@
 // The lead's ruling (2026-11-22): a marker before each new key, cleared when PHP answers any status,
 // and a bounded sweep (attached / not attached / sub-size / fresh / SELECT error / 200 per run).
 // An overwrite makes no marker. A failed marker write does not fail the put.
+import { r2op } from '../index/r2-ops.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -337,6 +338,30 @@ test('clearMarkers deletes each marker and ignores a delete that fails', async (
 	await clearMarkers(bucket, ['uploads/a.png', 'uploads/b.png']);
 	assert.deepEqual(gone, [markerKey('uploads/a.png')]);
 });
+
+for (const tracking of [true, false]) {
+	test(`R2 put with upload tracking ${tracking ? 'on' : 'off'} records only marked keys`, async () => {
+		const key = 'uploads/2026/11/a.png';
+		const calls = [];
+		const bucket = {
+			async head(k) { calls.push(['head', k]); return null; },
+			async put(k) { calls.push(['put', k]); },
+		};
+		const state = {
+			env: { MEDIA: bucket },
+			dbState: {},
+			stats: { r2: {} },
+			runCallId: 'req-9',
+			uploadRun: tracking ? [] : null,
+		};
+
+		assert.deepEqual(await r2op({ op: 'put', key, body: '' }, state), { ok: true });
+		assert.deepEqual(calls, tracking
+			? [['head', key], ['put', markerKey(key)], ['put', key]]
+			: [['put', key]]);
+		assert.deepEqual(state.uploadRun, tracking ? [key] : null);
+	});
+}
 
 test('index.js: mark before the put and the copy, clear on any PHP answer, sweep on upload and on the A_CRON tick', () => {
 	const src = engineSrc();
