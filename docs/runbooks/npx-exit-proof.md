@@ -62,7 +62,7 @@ Limits, stated:
 
 - The Cloudflare account groups reach EVERY Worker, KV namespace, R2 bucket, Hyperdrive config, queue and index of the account, another sprint's included. Cloudflare has no narrower scope. This is why the token is short-lived and why the ledger rule matters.
 - The create token can delete the one database it made (the box README states it). The true claim is no access to any OTHER database at any time.
-- The database-level delete access name and the delete call were not measured on a live account when this page was written. Run 2 is the first measure. Use the run record below, not this page, for the result.
+- **Measured (runs 1 and 5, 2026-12-09 and 2026-12-10):** a token that holds ONLY the database-level access `delete_database`, `read_branch` and `read_database` on the one database deletes it. In run 5 the PRODUCT made the delete call (`site remove --delete-data`), with the password-list read under `read_branch`. The organization access `delete_databases` is not needed.
 
 ## The shared account
 
@@ -132,19 +132,30 @@ Version 0.4.2 polls each read-back (180 s by default) and removes setup's own em
 
 ## Run record
 
-**To be filled in by the lead after run 2. This section holds no result yet.**
+**Filled in by the lead, 2026-12-10.** Sprint np1209, epic #2002. Each run is a new run name. A failed run stays in the record.
+
+### The passing run: `np1209x-run5`
 
 | Item | Value |
 | --- | --- |
-| Run name | |
-| Version under test, and its integrity | |
-| Window START and END (UTC), and who was told | |
-| Job head (sha) | |
-| Steps passed, and the first failed step | |
-| `teardown done` line on the box (yes or no) | |
-| Laptop reruns or hand deletes (none, or each one) | |
-| Baseline equal after `destroy` (each list) | |
-| Wait before the lists read equal | |
-| Tokens deleted and read back gone (each one) | |
-| Findings (`findings.txt`) | |
-| Result (pass or fail) | |
+| Run name | `np1209x-run5` (Vultr instance `cab340d8`, firewall `2caf57e5`, plan vc2-2c-2gb, region lax, stock Ubuntu LTS) |
+| Version under test, and its integrity | `pagefeather@0.4.3`, `sha512-5a9Xud68RY51/tvBz+qRXaVtDOfdn9BsjmwTWI3knaEJoejdreANIlWXGGHxWZhzBD/DogXgWdiFrsxSDMYAlg==` (SLSA v1 provenance; the pin in the tarball equals the sha256 of the Release's `a.SHA256SUMS`, `26e6d7ff...f9fe`) |
+| Window START and END (UTC), and who was told | START 2026-12-10 02:22Z, told to cf1209. cf1209 closed during the window, so the window stayed np1209's through runs 2 to 5. END 2026-12-10 13:15Z, told to pq1210 with the read-back. |
+| Job head (sha) | `c9e0f114` (main after #2102; the job pins 0.4.3) |
+| Steps passed, and the first failed step | Steps 01 to 15 all rc 0: no-checkout, resolve, pscale, onboard, setup, site-add, wp-checks, pre-remove, need-creds2, site-remove, remove-said, hyperdrive-gone, ps-gone, teardown, readbacks. No failed step. |
+| `teardown done` line on the box (yes or no) | Yes. One `teardown --yes`, exit 0: `teardown done: every piece was deleted and read back gone.` |
+| Laptop reruns or hand deletes (none, or each one) | None. The PRODUCT's `site remove --delete-data` deleted the Hyperdrive config (`bb37156e`, read back 404) and the database `np1209x` (read back 404 after 200). |
+| Baseline equal after `destroy` (each list) | Equal, list by list, to the 12:00Z baseline: WfP namespaces 0, Workers scripts 2 (both there before the run), KV 0, Hyperdrive 0, R2 buckets 2, D1 1, zones 2; on both zones Worker routes 0, DNS records 0, custom hostnames 0, zone-kind rulesets 0 (Cloudflare's own managed rulesets on the Pro zone are not counted), fallback origin 404. PlanetScale `skyphusion-testing`: databases 0. |
+| Wait before the lists read equal | None. The first read after `destroy` was equal. |
+| Tokens deleted and read back gone (each one) | Cloudflare run token `7ab92a4b` (DELETE 200, GET 404); PlanetScale create token `z7w5k2khasqw` and remove token `e8h28syq055r` (deleted; the organization lists only an unrelated pre-existing token); R2 results key `0a8755f6` (DELETE 200, GET 404) after its bucket was emptied and deleted; the two baseline read tokens deleted themselves (200, then 404). |
+| Findings (`findings.txt`) | The docs name the pscale releases page but no file name or architecture (the run used `pscale_0.360.0_linux_amd64.deb`). `setup` and `teardown` need `WFP_SAAS_FALLBACK` in the environment. `site remove` needs `WFP_KV_ID` and `WFP_NAMESPACE`. FIXED: #2054 and #2066 (0.4.2), #2093 (0.4.3). |
+| Result (pass or fail) | **PASS.** HTTP checks: home 200, `wp-login.php` 200, admin login 302, `/wp-admin/` 200 with Dashboard. |
+
+### The failed runs
+
+| Run | Version | What failed | What it led to |
+| --- | --- | --- | --- |
+| `np1209x-run1` | 0.4.1 | Steps 01 to 12 passed. The job deleted the Hyperdrive config and the database itself, because 0.4.1 did not. Step 13 `teardown` stopped on read-back lag; it took 3 laptop reruns and 2 hand deletes of empty rulesets. | #2053 (fixed in #2054) and #2065 (fixed in #2066), released as 0.4.2 |
+| `np1209x-run2` | 0.4.2 | The job's own pre-check stopped (exit 19, before any change): it counted Cloudflare's 7 managed rulesets as foreign. | #2090 (fixed in #2092) |
+| `np1209x-run3` | 0.4.2 | `setup` stopped at its first piece: the outbound Worker's tag read-back got 10007 right after the upload, although the tag was there. Leftovers (the outbound Worker, the Hyperdrive config, the database) were removed from the laptop by ledger name. | #2093 (fixed in #2094), released as 0.4.3 |
+| `np1209x-run4` | 0.4.3 | The box wrote no marker in 40 minutes. Nothing was made. Probable cause, not proven: the R2 results key was minted 30 s before `create`. | #2109 |
