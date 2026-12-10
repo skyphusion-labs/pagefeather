@@ -26,7 +26,7 @@ set -euo pipefail
 export HOME=/root
 PKG_VERSION=0.4.3
 SPEC=pagefeather@$PKG_VERSION
-EXPECT_INTEGRITY=sha512-e2wVq+jYQ9RYTpYBG39GlDfzEAXnZEsbuWnYV8b+rv8GZT9go70g7OjVQuu8iHutYH96p10xcOWsVUPbfvCP7A==   # npm view pagefeather@0.4.2 dist.integrity, read 2026-12-09
+EXPECT_INTEGRITY=sha512-5a9Xud68RY51/tvBz+qRXaVtDOfdn9BsjmwTWI3knaEJoejdreANIlWXGGHxWZhzBD/DogXgWdiFrsxSDMYAlg==   # npm view pagefeather@0.4.3 dist.integrity, read 2026-12-10
 SITE=__SITE__
 ZONE=__ZONE__
 [[ $EXPECT_INTEGRITY =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "EXPECT_INTEGRITY is not a filled sha512 integrity (replace the placeholder with npm view pagefeather@0.4.2 dist.integrity)"; exit 9; }
