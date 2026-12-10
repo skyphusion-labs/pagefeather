@@ -2,7 +2,10 @@ uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 run: php -v
 uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=22]
 Install Terraform 1.17.1 (checksum-verified)
+uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+Warm the Terraform provider cache (bounded retry, #2071)
 Fetch the SQLite driver
+HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
 PHP syntax
 JS syntax
 Shell syntax

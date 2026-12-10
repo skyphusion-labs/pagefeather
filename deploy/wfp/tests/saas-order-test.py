@@ -94,6 +94,8 @@ def main():
     cache = os.path.join(T, "plugcache"); os.makedirs(cache)
     env = dict(BASE_ENV, CLOUDFLARE_API_TOKEN="0" * 40, CLOUDFLARE_BASE_URL="http://127.0.0.1:%d/client/v4" % srv.server_address[1],
                TF_IN_AUTOMATION="1", TF_PLUGIN_CACHE_DIR=cache, TF_CLI_ARGS_init="-backend=false",
+               # #2071: the registry timeout and retries (ci.yml sets them for the job).
+               TF_REGISTRY_CLIENT_TIMEOUT=os.environ.get("TF_REGISTRY_CLIENT_TIMEOUT", "60"), TF_REGISTRY_DISCOVERY_RETRY=os.environ.get("TF_REGISTRY_DISCOVERY_RETRY", "6"), TF_PROVIDER_DOWNLOAD_RETRY=os.environ.get("TF_PROVIDER_DOWNLOAD_RETRY", "6"),
                TF_VAR_account_id="acc1", TF_VAR_saas_zone_id=Z, TF_VAR_saas_fallback_hostname="fallback.zone.example", TF_VAR_saas_zone_plan="pro")
 
     def copy(name, edit=None):
