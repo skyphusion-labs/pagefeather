@@ -93,6 +93,18 @@ echo '{"indexes": ["wp-wfp-one-search", "wp-wfp-two-search"]}' > "$T/state.json"
   # shellcheck disable=SC1090
   . "$LIB"; remove_search_index one >/dev/null 2>&1 )
 if python3 -I -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["indexes"] == ["wp-wfp-two-search"] else 1)' "$T/state.json"; then echo "PASS remove leaves another site index"; else echo "FAIL remove leaves another site index"; fails=$((fails + 1)); fi
+# Wiring (#1915): both callers pass the refusal's status on (exit 2 / return 2), before any upload, and the status is read in the same line.
+W=$(dirname "$LIB")
+callers_ok() { # callers_ok <site.sh> <site>
+	grep -qF 'ensure_search_index "$s" || { rc=$?; rm -f "$W/secrets.json"; exit "$rc"; }' "$1" &&
+		grep -qF 'ensure_search_index "$s" || { rc=$?; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return "$rc"; }' "$2"
+}
+if callers_ok "$W/site.sh" "$W/site"; then echo "PASS site.sh up and site update pass the refusal rc on (no flattened exit 1)"; else echo "FAIL a caller of ensure_search_index flattens the refusal to 1"; fails=$((fails + 1)); fi
+# the upload comes after the ensure in both callers
+if [ "$(grep -n 'ensure_search_index' "$W/site.sh" | head -1 | cut -d: -f1)" -lt "$(grep -nF 'deploy --config "$CONF"' "$W/site.sh" | head -1 | cut -d: -f1)" ] && [ "$(grep -n 'ensure_search_index' "$W/site" | head -1 | cut -d: -f1)" -lt "$(grep -nF 'deploy --config "$CONF"' "$W/site" | head -1 | cut -d: -f1)" ]; then echo "PASS in both callers the ensure comes before the wrangler upload"; else echo "FAIL the ensure is not before the upload"; fails=$((fails + 1)); fi
+# MUTANT: a caller back to the old exit 1: the wiring check must go red.
+mutc=$T/mutc; mkdir -p "$mutc"; sed 's/exit "\$rc"; }/exit 1; }/' "$W/site.sh" > "$mutc/site.sh"
+if callers_ok "$mutc/site.sh" "$W/site"; then echo "FAIL MUTANT site.sh back to exit 1 was not seen"; fails=$((fails + 1)); else echo "PASS MUTANT site.sh back to exit 1: the wiring check goes red"; fi
 # MUTANT: the old ensure (present = kept) in a copy of lib.sh. The refusal must go away, so a green run shows the check LOADED.
 mut=$T/mut; mkdir -p "$mut"; cp -R "$(dirname "$LIB")" "$mut/wfp"; cp -R "$(dirname "$LIB")/../lib" "$mut/lib"
 python3 -I - "$mut/wfp/lib.sh" <<'PY'
