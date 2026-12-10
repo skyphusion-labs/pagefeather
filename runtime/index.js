@@ -63,7 +63,7 @@ import * as loader from './vendor/php_8_3.js';
 import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__dont__use } from '@php-wasm/universal';
 import { tablePrefix, readFailed, ocGroupOf, dbTableOf, diffCounts, ocKvKey, RunEnded, RUN_ENDED_REPLY, lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, disposeRpc, b64encode, b64decode, sqlParams, sqlRow, quoteId } from './index/pure.mjs'; // #1995: the pure helpers
 import { createLfs, tracing, evictLazy, lazyFile, mountLazyZip } from './index/lazy-fs.mjs'; // #2012: the lazy file system
-import { createPacks, remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, remoteSiteFile, remoteFile, loadBootPacks, dropBootPack } from './index/packs.mjs'; // #2012: the remote and site packs
+import { createPacks, remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, remoteSiteFile, remoteFile, loadBootPacks, dropBootPack, endPackRequest } from './index/packs.mjs'; // #2012: the remote and site packs
 import { headroomStream } from './headroom.mjs';
 import { faultArmed, sqlFailNeedle, sqlFailMessage, undoFailSet, endFailNow, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
@@ -113,7 +113,7 @@ import OPCACHE_REMOTE from './build/opcache-remote-index.js';
 // null on a default build. There is NO runtime off switch: the bytes are not in the bundle, so the
 // rollback is a deploy without SITE_REMOTE.
 import SITE_REMOTE from './build/site-remote-index.js';
-import { splitUnitIni, readAheadDefault, holdDefault, fetchCapDefault } from './remote-segments.mjs';
+import { splitUnitIni, readAheadDefault, planAheadDefault, holdDefault, fetchCapDefault } from './remote-segments.mjs';
 import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from './remote-packs.mjs';
 // The build id baked at build time (build.sh writes build/build-id.js), so the
 // object can report which code version it runs (issue #35 slice 5).
@@ -990,7 +990,7 @@ async function boot(origin) {
 		const holdBytes = intEnv(ENV.REMOTE_HOLD_KIB, 0, 65536, holdDefault(OPCACHE_REMOTE, REMOTE_HOLD_BYTES) / 1024) * 1024;
 		// #569: the shared budget; OPcache opens stop at the soft cap (a compile), site opens go on.
 		packs.segFiles.clear(); // #582 E2: this runtime's split files
-		packs.remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ENV, OPCACHE_REMOTE, SITE_REMOTE), parse: zipEntries, stats, budget: packs.fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
+		packs.remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ENV, OPCACHE_REMOTE, SITE_REMOTE), parse: zipEntries, stats, budget: packs.fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ENV.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ENV.REMOTE_AHEAD, 0, 4, planAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
 		let n = 0;
 		for (const [name, [, size]] of Object.entries(OPCACHE_REMOTE.files)) {
 			const full = OPCACHE_DIR + '/' + name;
@@ -999,6 +999,9 @@ async function boot(origin) {
 			n++;
 		}
 		packs.remoteState = `packs ${OPCACHE_REMOTE.packs.length} files ${n} cap ${cap} holdKiB ${Math.round(holdBytes / 1024)}`;
+		// ab1210 (#2151): start the head of the boot plan now, so its packs travel while the salts and the self-check run.
+		const kicked = packs.remotePacks.kick();
+		if (kicked) packs.remoteState += ` kick ${kicked}`;
 	}
 	const tFiles = Date.now() - t0 - tWasm;
 	memAt.afterFiles = mem();
@@ -2121,15 +2124,20 @@ export class PhpRuntime extends DurableObject {
 		// slice 5). ctx.abort() may not exist on an older compat date: then 501,
 		// and the caller falls back to waiting for the idle sleep.
 		if (url.pathname === '/_evict') {
-			if (typeof this.ctx.abort !== 'function') return Response.json({ evicted: false, reason: 'ctx.abort is not available on this compatibility date', build: BUILD_ID }, { status: 501 });
-			// Drop the PHP runtime too (#279). It lives in module scope (bootPromise), and abort()
-			// resets the object, not the isolate: on fdprobe1112e (2026-11-12) the next request ran on
-			// the same isolate and the same runtime (x-perf rt 1, rtServed counting on), so
-			// plugin-memory.py never read a fresh runtime. Like /_activate, this is a restart on
-			// purpose and is not counted in runtimeDrops. #566: released once the PHP queue settles.
-			dropRuntime();
-			this.ctx.waitUntil(Promise.resolve().then(() => this.ctx.abort('evict for a new build (issue #35)')));
-			return Response.json({ evicting: true, build: BUILD_ID });
+			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
+			try {
+				if (typeof this.ctx.abort !== 'function') return Response.json({ evicted: false, reason: 'ctx.abort is not available on this compatibility date', build: BUILD_ID }, { status: 501 });
+				// Drop the PHP runtime too (#279). It lives in module scope (bootPromise), and abort()
+				// resets the object, not the isolate: on fdprobe1112e (2026-11-12) the next request ran on
+				// the same isolate and the same runtime (x-perf rt 1, rtServed counting on), so
+				// plugin-memory.py never read a fresh runtime. Like /_activate, this is a restart on
+				// purpose and is not counted in runtimeDrops. #566: released once the PHP queue settles.
+				dropRuntime();
+				this.ctx.waitUntil(Promise.resolve().then(() => this.ctx.abort('evict for a new build (issue #35)')));
+				return Response.json({ evicting: true, build: BUILD_ID });
+			} finally {
+				endPackRequest(packs);
+			}
 		}
 		const maxBody = env.MEDIA && isMediaUpload(req, url) ? Number(env.MAX_UPLOAD_BYTES || MAX_UPLOAD_BYTES) : Number(env.MAX_BODY_BYTES || MAX_BODY_BYTES);
 		// An overflowed request (#296 (3)) hands its purge back to the front Worker: the object's purge alarm is
@@ -2969,14 +2977,19 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		// /_activate after /_runcron answers its own result.
 		if (url.pathname === '/_last') return Response.json(globalThis.__lastRequest || {});
 		if (url.pathname === '/_peak') {
-			bootPromise ??= boot(origin);
-			const { php } = await bootPromise;
-			const r = await php.run({ code: `<?php
-				$a = memory_get_peak_usage(false); $b = memory_get_peak_usage(true);
-				register_shutdown_function(function () use ($a, $b) { while (ob_get_level()) ob_end_clean(); echo 'PEAK' . json_encode(array('before' => array($a, $b), 'peak' => memory_get_peak_usage(false), 'peak_real' => memory_get_peak_usage(true), 'limit' => ini_get('memory_limit'), 'files' => count(get_included_files()))); });
-				define('WP_USE_THEMES', true);
-				ob_start(); require '/wordpress/wp-blog-header.php';` });
-			return new Response(r.text.slice(r.text.indexOf('PEAK')));
+			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
+			try {
+				bootPromise ??= boot(origin);
+				const { php } = await bootPromise;
+				const r = await php.run({ code: `<?php
+					$a = memory_get_peak_usage(false); $b = memory_get_peak_usage(true);
+					register_shutdown_function(function () use ($a, $b) { while (ob_get_level()) ob_end_clean(); echo 'PEAK' . json_encode(array('before' => array($a, $b), 'peak' => memory_get_peak_usage(false), 'peak_real' => memory_get_peak_usage(true), 'limit' => ini_get('memory_limit'), 'files' => count(get_included_files()))); });
+					define('WP_USE_THEMES', true);
+					ob_start(); require '/wordpress/wp-blog-header.php';` });
+				return new Response(r.text.slice(r.text.indexOf('PEAK')));
+			} finally {
+				endPackRequest(packs);
+			}
 		}
 		if (url.pathname === '/_runcron') {
 			// Run due background work off the request path (issue #185, Phase 2). WP-Cron is
@@ -3007,217 +3020,242 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			return new Response(JSON.stringify({ ...r, drained, sent, mail: mail.counts, lostWrites: mail.lostWritesSeen(), ...(sendBounded ? { sendBounded: true } : {}) }), { headers: { 'content-type': 'application/json' } });
 		}
 		if (url.pathname === '/_activate') {
-			// Activate a plugin, e.g. ?plugin=woocommerce/woocommerce.php. Spike only.
-			bootPromise ??= boot(origin);
-			const { php } = await bootPromise;
-			const plugin = url.searchParams.get('plugin') || '';
-			// Underscores are allowed (#279: All in One SEO is all-in-one-seo-pack/all_in_one_seo_pack.php).
-			// No dot, quote or second slash: the value is interpolated into the PHP below.
-			if (!/^[a-z0-9_-]+\/[a-z0-9_-]+\.php$/.test(plugin)) return new Response('bad plugin', { status: 400 });
-			const start = stats.calls;
-			const failSeq0 = failureSeq; // #744: this run's database failures are the ones numbered after this
-			let r;
+			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
 			try {
-				r = await php.run({ code: `<?php
-					define( 'WP_ADMIN', true );
-					// A deploy-time activation never runs the store's queued work (#289). In an admin load,
-					// Action Scheduler starts its async queue runner, and on a store with pending actions
-					// that ran one inside this request; its failure (an uncaught InvalidArgumentException
-					// from mark_failure) ended the request before the activation was saved. The filter is
-					// pre-seeded in $wp_filter (WP_Hook::build_preinitialized_hooks), because Action
-					// Scheduler reads it while wp-load runs, before any add_filter here could. The cron
-					// alarm stays the one runner of that queue.
-					$GLOBALS['wp_filter']['action_scheduler_allow_async_request_runner'][999]['skyphusion_activate_no_queue'] = array( 'function' => '__return_false', 'accepted_args' => 1 );
-					require '/wordpress/wp-load.php';
-					remove_all_actions( 'action_scheduler_run_queue' );
-					require_once ABSPATH . 'wp-admin/includes/plugin.php';
-					wp_set_current_user( 1 );
-					// Deploy-time activation race (#35): seed WooCommerce's own attribute-taxonomies transient so
-					// its admin init (wc_get_attribute_taxonomies) does not read wp_woocommerce_attribute_taxonomies
-					// before the activation creates it. A cold just-deployed isolate hits this read-before-create
-					// window and logs "no such table"; a warm activate does not, because the table already exists.
-					// wc_get_attribute_taxonomies() checks this transient before the DB, and there are no attributes
-					// at activation, so an empty seed is correct; WC_Install then creates the table and normal cache
-					// invalidation takes over.
-					if ( '${plugin}' === 'woocommerce/woocommerce.php' ) { set_transient( 'wc_attribute_taxonomies', array() ); }
-					// The result is printed from a shutdown function, so it is printed also when a plugin
-					// ends the request itself (#289): Slim SEO's activated_plugin hook redirects to its
-					// settings page and calls die AFTER the activation is saved, and /_activate answered an
-					// empty out for an activation that had worked (sample store, 2026-11-12). exited is true
-					// when the run did not reach the end of this script.
-					$GLOBALS['skyphusion_act'] = array( 'r' => null, 'done' => false, 'lock_cleared' => 0 );
-					// #661: did WooCommerce really INSTALL? Activation alone is not proof. WC_Install::install() takes the
-					// wc_installing lock first and, while a lock under 10 minutes old exists, returns WITHOUT installing; and
-					// WordPress saves the plugin as active AFTER the activation hook. So a first attempt that died mid-install
-					// (#198's cold-isolate reset) left the lock, the retry skipped the install, and deploy.sh passed on
-					// "active": every request then failed the lock INSERT, and with create_roles never run, every WooCommerce
-					// REST write answered 403 (#661, #791's control, 2026-11-17). Read from the table, not the cache.
-					function skyphusion_wc_installed() {
-						global $wpdb;
-						$ver = $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'woocommerce_version'" );
-						$lock = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name = 'wc_installing'" );
-						$roles = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $wpdb->prefix . 'user_roles' ) ) );
-						$caps = ( is_array( $roles ) && isset( $roles['administrator']['capabilities'] ) ) ? $roles['administrator']['capabilities'] : array();
-						$code = defined( 'WC_VERSION' ) ? WC_VERSION : null;
-						$ok = null !== $code && $ver === $code && 0 === $lock && ! empty( $caps['edit_products'] ) && ! empty( $caps['manage_woocommerce'] );
-						return array( 'ok' => $ok, 'detail' => array( 'version' => $ver, 'code' => $code, 'lock' => $lock, 'edit_products' => ! empty( $caps['edit_products'] ), 'manage_woocommerce' => ! empty( $caps['manage_woocommerce'] ), 'lock_cleared' => $GLOBALS['skyphusion_act']['lock_cleared'] ) );
-					}
-					register_shutdown_function( function () {
-						global $wpdb;
-						$a = $GLOBALS['skyphusion_act']; $r = $a['r'];
-						echo json_encode( array( 'active' => is_plugin_active( '${plugin}' ), 'error' => is_wp_error( $r ) ? $r->get_error_message() : null, 'exited' => ! $a['done'], 'db_error' => $wpdb->last_error ? $wpdb->last_error : null, 'queue_runs' => did_action( 'action_scheduler_run_queue' ), 'installed' => '${plugin}' === 'woocommerce/woocommerce.php' ? ( $w = skyphusion_wc_installed() ) && $w['ok'] : null, 'install' => '${plugin}' === 'woocommerce/woocommerce.php' ? $w['detail'] : null ) );
-					} );
-					// #661: a retry clears the lock its own dead attempt left. Safe because WooCommerce is NOT active yet: no
-					// request loads WooCommerce, so none runs check_version or holds this lock; only an earlier /_activate can
-					// have written it. With WooCommerce already active the lock is left alone (a live takeover may own it).
-					if ( '${plugin}' === 'woocommerce/woocommerce.php' && ! is_plugin_active( '${plugin}' ) ) {
-						$GLOBALS['skyphusion_act']['lock_cleared'] = (int) $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name = 'wc_installing'" );
-						delete_transient( 'wc_installing' );
-					}
-					$r = activate_plugin( '${plugin}' );
-					$GLOBALS['skyphusion_act']['r'] = $r;
-					// WooCommerce sends the first admin visit to its setup wizard (a 302 on /wp-admin/). A deploy has no use for it.
-					delete_transient( '_wc_activation_redirect' );
-					// WooCommerce makes its order tables (HPOS) on the first admin page view. dbDelta
-					// first runs DESCRIBE on each missing table, which is an error by design. Make them
-					// here, so that one-time step is part of the activation and not of a visitor's page.
-					if ( function_exists( 'wc_get_container' ) && class_exists( 'Automattic\\\\WooCommerce\\\\Internal\\\\DataStores\\\\Orders\\\\DataSynchronizer' ) ) {
-						$sync = wc_get_container()->get( 'Automattic\\\\WooCommerce\\\\Internal\\\\DataStores\\\\Orders\\\\DataSynchronizer' );
-						if ( ! $sync->check_orders_table_exists() ) $sync->create_database_tables();
-					}
-					// db_error (the last database error of this run) and queue_runs (did Action Scheduler run
-					// its queue in this request) are printed by the shutdown function above (#289).
-					$GLOBALS['skyphusion_act']['done'] = true;` });
-			} catch (e) {
-				dropRuntime();
-				return new Response('activate failed: ' + String((e && e.message) || e), { status: 500 });
+				// Activate a plugin, e.g. ?plugin=woocommerce/woocommerce.php. Spike only.
+				bootPromise ??= boot(origin);
+				const { php } = await bootPromise;
+				const plugin = url.searchParams.get('plugin') || '';
+				// Underscores are allowed (#279: All in One SEO is all-in-one-seo-pack/all_in_one_seo_pack.php).
+				// No dot, quote or second slash: the value is interpolated into the PHP below.
+				if (!/^[a-z0-9_-]+\/[a-z0-9_-]+\.php$/.test(plugin)) return new Response('bad plugin', { status: 400 });
+				const start = stats.calls;
+				const failSeq0 = failureSeq; // #744: this run's database failures are the ones numbered after this
+				let r;
+				try {
+					r = await php.run({ code: `<?php
+						define( 'WP_ADMIN', true );
+						// A deploy-time activation never runs the store's queued work (#289). In an admin load,
+						// Action Scheduler starts its async queue runner, and on a store with pending actions
+						// that ran one inside this request; its failure (an uncaught InvalidArgumentException
+						// from mark_failure) ended the request before the activation was saved. The filter is
+						// pre-seeded in $wp_filter (WP_Hook::build_preinitialized_hooks), because Action
+						// Scheduler reads it while wp-load runs, before any add_filter here could. The cron
+						// alarm stays the one runner of that queue.
+						$GLOBALS['wp_filter']['action_scheduler_allow_async_request_runner'][999]['skyphusion_activate_no_queue'] = array( 'function' => '__return_false', 'accepted_args' => 1 );
+						require '/wordpress/wp-load.php';
+						remove_all_actions( 'action_scheduler_run_queue' );
+						require_once ABSPATH . 'wp-admin/includes/plugin.php';
+						wp_set_current_user( 1 );
+						// Deploy-time activation race (#35): seed WooCommerce's own attribute-taxonomies transient so
+						// its admin init (wc_get_attribute_taxonomies) does not read wp_woocommerce_attribute_taxonomies
+						// before the activation creates it. A cold just-deployed isolate hits this read-before-create
+						// window and logs "no such table"; a warm activate does not, because the table already exists.
+						// wc_get_attribute_taxonomies() checks this transient before the DB, and there are no attributes
+						// at activation, so an empty seed is correct; WC_Install then creates the table and normal cache
+						// invalidation takes over.
+						if ( '${plugin}' === 'woocommerce/woocommerce.php' ) { set_transient( 'wc_attribute_taxonomies', array() ); }
+						// The result is printed from a shutdown function, so it is printed also when a plugin
+						// ends the request itself (#289): Slim SEO's activated_plugin hook redirects to its
+						// settings page and calls die AFTER the activation is saved, and /_activate answered an
+						// empty out for an activation that had worked (sample store, 2026-11-12). exited is true
+						// when the run did not reach the end of this script.
+						$GLOBALS['skyphusion_act'] = array( 'r' => null, 'done' => false, 'lock_cleared' => 0 );
+						// #661: did WooCommerce really INSTALL? Activation alone is not proof. WC_Install::install() takes the
+						// wc_installing lock first and, while a lock under 10 minutes old exists, returns WITHOUT installing; and
+						// WordPress saves the plugin as active AFTER the activation hook. So a first attempt that died mid-install
+						// (#198's cold-isolate reset) left the lock, the retry skipped the install, and deploy.sh passed on
+						// "active": every request then failed the lock INSERT, and with create_roles never run, every WooCommerce
+						// REST write answered 403 (#661, #791's control, 2026-11-17). Read from the table, not the cache.
+						function skyphusion_wc_installed() {
+							global $wpdb;
+							$ver = $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'woocommerce_version'" );
+							$lock = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name = 'wc_installing'" );
+							$roles = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $wpdb->prefix . 'user_roles' ) ) );
+							$caps = ( is_array( $roles ) && isset( $roles['administrator']['capabilities'] ) ) ? $roles['administrator']['capabilities'] : array();
+							$code = defined( 'WC_VERSION' ) ? WC_VERSION : null;
+							$ok = null !== $code && $ver === $code && 0 === $lock && ! empty( $caps['edit_products'] ) && ! empty( $caps['manage_woocommerce'] );
+							return array( 'ok' => $ok, 'detail' => array( 'version' => $ver, 'code' => $code, 'lock' => $lock, 'edit_products' => ! empty( $caps['edit_products'] ), 'manage_woocommerce' => ! empty( $caps['manage_woocommerce'] ), 'lock_cleared' => $GLOBALS['skyphusion_act']['lock_cleared'] ) );
+						}
+						register_shutdown_function( function () {
+							global $wpdb;
+							$a = $GLOBALS['skyphusion_act']; $r = $a['r'];
+							echo json_encode( array( 'active' => is_plugin_active( '${plugin}' ), 'error' => is_wp_error( $r ) ? $r->get_error_message() : null, 'exited' => ! $a['done'], 'db_error' => $wpdb->last_error ? $wpdb->last_error : null, 'queue_runs' => did_action( 'action_scheduler_run_queue' ), 'installed' => '${plugin}' === 'woocommerce/woocommerce.php' ? ( $w = skyphusion_wc_installed() ) && $w['ok'] : null, 'install' => '${plugin}' === 'woocommerce/woocommerce.php' ? $w['detail'] : null ) );
+						} );
+						// #661: a retry clears the lock its own dead attempt left. Safe because WooCommerce is NOT active yet: no
+						// request loads WooCommerce, so none runs check_version or holds this lock; only an earlier /_activate can
+						// have written it. With WooCommerce already active the lock is left alone (a live takeover may own it).
+						if ( '${plugin}' === 'woocommerce/woocommerce.php' && ! is_plugin_active( '${plugin}' ) ) {
+							$GLOBALS['skyphusion_act']['lock_cleared'] = (int) $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name = 'wc_installing'" );
+							delete_transient( 'wc_installing' );
+						}
+						$r = activate_plugin( '${plugin}' );
+						$GLOBALS['skyphusion_act']['r'] = $r;
+						// WooCommerce sends the first admin visit to its setup wizard (a 302 on /wp-admin/). A deploy has no use for it.
+						delete_transient( '_wc_activation_redirect' );
+						// WooCommerce makes its order tables (HPOS) on the first admin page view. dbDelta
+						// first runs DESCRIBE on each missing table, which is an error by design. Make them
+						// here, so that one-time step is part of the activation and not of a visitor's page.
+						if ( function_exists( 'wc_get_container' ) && class_exists( 'Automattic\\\\WooCommerce\\\\Internal\\\\DataStores\\\\Orders\\\\DataSynchronizer' ) ) {
+							$sync = wc_get_container()->get( 'Automattic\\\\WooCommerce\\\\Internal\\\\DataStores\\\\Orders\\\\DataSynchronizer' );
+							if ( ! $sync->check_orders_table_exists() ) $sync->create_database_tables();
+						}
+						// db_error (the last database error of this run) and queue_runs (did Action Scheduler run
+						// its queue in this request) are printed by the shutdown function above (#289).
+						$GLOBALS['skyphusion_act']['done'] = true;` });
+				} catch (e) {
+					dropRuntime();
+					return new Response('activate failed: ' + String((e && e.message) || e), { status: 500 });
+				}
+				// #798: the runtime is KEPT after an activation. WordPress reads the active plugins from the database on every
+				// request, so the next request loads the new plugin on this runtime; a drop here made that request boot beside
+				// this runtime's uncollected memory. A FAILED activation (the catch above) still drops: its runtime is not trusted.
+				// #744: dbFailures names each failed statement of this run (its error and SQL, bounded), which the 2,000-character
+				// errors cut hid: WooCommerce's cart-page probe failed mid-query and showed only the query head.
+				return new Response(JSON.stringify({ out: r.text.slice(-2000), errors: String(r.errors).slice(0, 2000), d1: stats.calls - start, dbFailures: failuresSince(stats.failures, failSeq0) }), { headers: { 'content-type': 'application/json' } });
+			} finally {
+				endPackRequest(packs);
 			}
-			// #798: the runtime is KEPT after an activation. WordPress reads the active plugins from the database on every
-			// request, so the next request loads the new plugin on this runtime; a drop here made that request boot beside
-			// this runtime's uncollected memory. A FAILED activation (the catch above) still drops: its runtime is not trusted.
-			// #744: dbFailures names each failed statement of this run (its error and SQL, bounded), which the 2,000-character
-			// errors cut hid: WooCommerce's cart-page probe failed mid-query and showed only the query head.
-			return new Response(JSON.stringify({ out: r.text.slice(-2000), errors: String(r.errors).slice(0, 2000), d1: stats.calls - start, dbFailures: failuresSince(stats.failures, failSeq0) }), { headers: { 'content-type': 'application/json' } });
 		}
 		if (url.pathname === '/_opcache-dump') {
-			// Zip of the OPcache file cache, for opcache.sh. Run it after the e2e
-			// requests, so it holds the scripts real pages use.
-			// x-isolate and x-runtime-drops: opcache.sh needs the isolate it started with
-			// and 0 drops, so one runtime compiled everything the pages used.
-			const dumpHeaders = { 'x-isolate': ISOLATE_ID, 'x-runtime-drops': String(runtimeDrops), 'x-runtimes': String(runtimeSerial) };
-			if (!bootPromise) return new Response('not booted', { status: 409, headers: dumpHeaders });
-			const { php } = await bootPromise;
-			const files = {};
-			const walk = (dir) => {
-				for (const name of php.listFiles(dir)) {
-					const p = dir + '/' + name;
-					if (php.isDir(p)) walk(p);
-					else if (!p.endsWith('/wordpress/wp-runtime.php.bin')) files[p.slice(OPCACHE_DIR.length + 1)] = php.readFileAsBuffer(p);
-				}
-			};
-			walk(OPCACHE_DIR);
-			const { zipSync } = await import('fflate');
-			// Deflated: with WooCommerce, a stored zip passes the 64 MiB Worker size
-			// limit. The Worker inflates each file on its first read only.
-			return new Response(zipSync(files, { level: 6 }), { headers: { 'content-type': 'application/zip', 'x-files': String(Object.keys(files).length), ...dumpHeaders } });
+			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
+			try {
+				// Zip of the OPcache file cache, for opcache.sh. Run it after the e2e
+				// requests, so it holds the scripts real pages use.
+				// x-isolate and x-runtime-drops: opcache.sh needs the isolate it started with
+				// and 0 drops, so one runtime compiled everything the pages used.
+				const dumpHeaders = { 'x-isolate': ISOLATE_ID, 'x-runtime-drops': String(runtimeDrops), 'x-runtimes': String(runtimeSerial) };
+				if (!bootPromise) return new Response('not booted', { status: 409, headers: dumpHeaders });
+				const { php } = await bootPromise;
+				const files = {};
+				const walk = (dir) => {
+					for (const name of php.listFiles(dir)) {
+						const p = dir + '/' + name;
+						if (php.isDir(p)) walk(p);
+						else if (!p.endsWith('/wordpress/wp-runtime.php.bin')) files[p.slice(OPCACHE_DIR.length + 1)] = php.readFileAsBuffer(p);
+					}
+				};
+				walk(OPCACHE_DIR);
+				const { zipSync } = await import('fflate');
+				// Deflated: with WooCommerce, a stored zip passes the 64 MiB Worker size
+				// limit. The Worker inflates each file on its first read only.
+				return new Response(zipSync(files, { level: 6 }), { headers: { 'content-type': 'application/zip', 'x-files': String(Object.keys(files).length), ...dumpHeaders } });
+			} finally {
+				endPackRequest(packs);
+			}
 		}
 		if (url.pathname === '/_trace') {
 			// The file reads recorded since the last call (FILE_TRACE=on, #394 M0), then cleared.
 			return Response.json({ on: tracing(ENV), ...lfs.fileTrace.drain() });
 		}
 		if (url.pathname === '/_mem') {
-			if (!bootPromise) return Response.json({ booted: false });
-			const { php, bootMs } = await bootPromise;
-			const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
-			return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: packs.remotePacks ? packs.remotePacks.tuning() : null, split: [...packs.segFiles.keys()].length });
+			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
+			try {
+				if (!bootPromise) return Response.json({ booted: false });
+				const { php, bootMs } = await bootPromise;
+				const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
+				return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: packs.remotePacks ? packs.remotePacks.tuning() : null, split: [...packs.segFiles.keys()].length });
+			} finally {
+				endPackRequest(packs);
+			}
 		}
 		if (url.pathname === '/_heap') {
-			// hb1202 (#1591): the heap instrument at rest. The spike token is already checked (every /_ path). ?boot=1 boots a
-			// runtime first, so the reading is of a booted runtime that has served no request. The JS side (heap-reading.mjs, the
-			// memory ledger) and the PHP-visible side (OPcache, extensions). It runs one small PHP request, like /_mem.
-			if (env.HEAP_PROBE !== 'on') return new Response('Not Found', { status: 404 }); // off by default, like /_headroom
-			if (url.searchParams.get('boot') === '1') bootPromise ??= boot(origin);
-			if (!bootPromise) return Response.json({ booted: false });
-			const { php } = await bootPromise;
-			const r = await php.run({ code: HEAP_PHP_PROBE });
-			let phpSide;
-			try { phpSide = JSON.parse(r.text || '{}'); } catch { phpSide = { parse_error: true }; }
-			return Response.json({ iso: ISOLATE_ID, rt: runtimeSerial, served: runtimeServed, heap: heapSnap(), ledger: ledgerSnapshot('heap-route'), php: phpSide });
+			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
+			try {
+				// hb1202 (#1591): the heap instrument at rest. The spike token is already checked (every /_ path). ?boot=1 boots a
+				// runtime first, so the reading is of a booted runtime that has served no request. The JS side (heap-reading.mjs, the
+				// memory ledger) and the PHP-visible side (OPcache, extensions). It runs one small PHP request, like /_mem.
+				if (env.HEAP_PROBE !== 'on') return new Response('Not Found', { status: 404 }); // off by default, like /_headroom
+				if (url.searchParams.get('boot') === '1') bootPromise ??= boot(origin);
+				if (!bootPromise) return Response.json({ booted: false });
+				const { php } = await bootPromise;
+				const r = await php.run({ code: HEAP_PHP_PROBE });
+				let phpSide;
+				try { phpSide = JSON.parse(r.text || '{}'); } catch { phpSide = { parse_error: true }; }
+				return Response.json({ iso: ISOLATE_ID, rt: runtimeSerial, served: runtimeServed, heap: heapSnap(), ledger: ledgerSnapshot('heap-route'), php: phpSide });
+			} finally {
+				endPackRequest(packs);
+			}
 		}
 		if (url.pathname === '/_memprobe') {
-			// Decompose the Woo-warmed admin-upload working set (issue #189), so the biggest
-			// FREEABLE chunk is visible. Bootstraps WordPress in the admin-upload context
-			// (WooCommerce active, the wp-admin media includes) and reports memory at each
-			// phase, the OPcache breakdown, and WooCommerce's share of loaded files, classes
-			// and functions; the Worker adds the WASM heap size and the cross-request object
-			// cache. Spike-token gated (every /_ path is). A measurement run: it loads
-			// WooCommerce into the runtime, so run it on an isolate you are done measuring.
-			bootPromise ??= boot(origin);
-			const { php } = await bootPromise;
-			const r = await php.run({ code: `<?php
-				$P = array('limit' => ini_get('memory_limit'), 'use_zend_alloc' => (memory_get_usage(true) > 0 ? '1' : '0')); // #547: not getenv, which php-wasm sets to "0" itself
-				$heap = function () {
-					if (!function_exists('post_message_to_js')) { return null; }
-					$r = json_decode(post_message_to_js(json_encode(array('probeMem' => 1))), true);
-					return (is_array($r) && isset($r['wasm'])) ? $r['wasm'] : null;
-				};
-				register_shutdown_function(function () use (&$P, $heap) {
-					while (ob_get_level()) { ob_end_clean(); }
-					$P['wasm_end'] = $heap();
-					// memory_get_usage reports 0 under USE_ZEND_ALLOC=0 (the Zend allocator is
-					// bypassed), so the wasm_* heap samples above are the memory of record.
-					$P['php_mem_end'] = memory_get_usage(true);
-					$P['php_mem_peak'] = memory_get_peak_usage(true);
-					if (function_exists('opcache_get_status')) {
-						$st = @opcache_get_status(false);
-						if (is_array($st)) {
-							$P['opcache'] = array(
-								'used' => isset($st['memory_usage']['used_memory']) ? $st['memory_usage']['used_memory'] : null,
-								'free' => isset($st['memory_usage']['free_memory']) ? $st['memory_usage']['free_memory'] : null,
-								'wasted' => isset($st['memory_usage']['wasted_memory']) ? $st['memory_usage']['wasted_memory'] : null,
-								'scripts' => isset($st['opcache_statistics']['num_cached_scripts']) ? $st['opcache_statistics']['num_cached_scripts'] : null,
-								'interned_used' => isset($st['interned_strings_usage']['used_memory']) ? $st['interned_strings_usage']['used_memory'] : null,
-							);
+			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
+			try {
+				// Decompose the Woo-warmed admin-upload working set (issue #189), so the biggest
+				// FREEABLE chunk is visible. Bootstraps WordPress in the admin-upload context
+				// (WooCommerce active, the wp-admin media includes) and reports memory at each
+				// phase, the OPcache breakdown, and WooCommerce's share of loaded files, classes
+				// and functions; the Worker adds the WASM heap size and the cross-request object
+				// cache. Spike-token gated (every /_ path is). A measurement run: it loads
+				// WooCommerce into the runtime, so run it on an isolate you are done measuring.
+				bootPromise ??= boot(origin);
+				const { php } = await bootPromise;
+				const r = await php.run({ code: `<?php
+					$P = array('limit' => ini_get('memory_limit'), 'use_zend_alloc' => (memory_get_usage(true) > 0 ? '1' : '0')); // #547: not getenv, which php-wasm sets to "0" itself
+					$heap = function () {
+						if (!function_exists('post_message_to_js')) { return null; }
+						$r = json_decode(post_message_to_js(json_encode(array('probeMem' => 1))), true);
+						return (is_array($r) && isset($r['wasm'])) ? $r['wasm'] : null;
+					};
+					register_shutdown_function(function () use (&$P, $heap) {
+						while (ob_get_level()) { ob_end_clean(); }
+						$P['wasm_end'] = $heap();
+						// memory_get_usage reports 0 under USE_ZEND_ALLOC=0 (the Zend allocator is
+						// bypassed), so the wasm_* heap samples above are the memory of record.
+						$P['php_mem_end'] = memory_get_usage(true);
+						$P['php_mem_peak'] = memory_get_peak_usage(true);
+						if (function_exists('opcache_get_status')) {
+							$st = @opcache_get_status(false);
+							if (is_array($st)) {
+								$P['opcache'] = array(
+									'used' => isset($st['memory_usage']['used_memory']) ? $st['memory_usage']['used_memory'] : null,
+									'free' => isset($st['memory_usage']['free_memory']) ? $st['memory_usage']['free_memory'] : null,
+									'wasted' => isset($st['memory_usage']['wasted_memory']) ? $st['memory_usage']['wasted_memory'] : null,
+									'scripts' => isset($st['opcache_statistics']['num_cached_scripts']) ? $st['opcache_statistics']['num_cached_scripts'] : null,
+									'interned_used' => isset($st['interned_strings_usage']['used_memory']) ? $st['interned_strings_usage']['used_memory'] : null,
+								);
+							}
 						}
-					}
-					$inc = get_included_files();
-					$tot = 0; $wc_files = 0; $wc_bytes = 0;
-					foreach ($inc as $f) {
-						$sz = @filesize($f);
-						if ($sz !== false) { $tot += $sz; }
-						if (strpos($f, '/plugins/woocommerce/') !== false) { $wc_files++; if ($sz !== false) { $wc_bytes += $sz; } }
-					}
-					$wc_classes = 0;
-					foreach (get_declared_classes() as $c) { if (stripos($c, 'woocommerce') !== false) { $wc_classes++; } }
-					$fns = get_defined_functions();
-					$user_fns = isset($fns['user']) ? $fns['user'] : array();
-					$wc_fns = 0;
-					foreach ($user_fns as $fn) { if (stripos($fn, 'woocommerce') !== false || strpos($fn, 'wc_') === 0) { $wc_fns++; } }
-					$P['included'] = array('count' => count($inc), 'bytes' => $tot);
-					$P['woocommerce'] = array('files' => $wc_files, 'file_bytes' => $wc_bytes, 'classes' => $wc_classes, 'functions' => $wc_fns);
-					$P['classes_total'] = count(get_declared_classes());
-					$P['user_functions'] = count($user_fns);
-					echo 'PROBE' . json_encode($P);
+						$inc = get_included_files();
+						$tot = 0; $wc_files = 0; $wc_bytes = 0;
+						foreach ($inc as $f) {
+							$sz = @filesize($f);
+							if ($sz !== false) { $tot += $sz; }
+							if (strpos($f, '/plugins/woocommerce/') !== false) { $wc_files++; if ($sz !== false) { $wc_bytes += $sz; } }
+						}
+						$wc_classes = 0;
+						foreach (get_declared_classes() as $c) { if (stripos($c, 'woocommerce') !== false) { $wc_classes++; } }
+						$fns = get_defined_functions();
+						$user_fns = isset($fns['user']) ? $fns['user'] : array();
+						$wc_fns = 0;
+						foreach ($user_fns as $fn) { if (stripos($fn, 'woocommerce') !== false || strpos($fn, 'wc_') === 0) { $wc_fns++; } }
+						$P['included'] = array('count' => count($inc), 'bytes' => $tot);
+						$P['woocommerce'] = array('files' => $wc_files, 'file_bytes' => $wc_bytes, 'classes' => $wc_classes, 'functions' => $wc_fns);
+						$P['classes_total'] = count(get_declared_classes());
+						$P['user_functions'] = count($user_fns);
+						echo 'PROBE' . json_encode($P);
+					});
+					$P['wasm_start'] = $heap();
+					if (!defined('WP_ADMIN')) { define('WP_ADMIN', true); }
+					$_SERVER['REQUEST_URI'] = '/wp-admin/';
+					require '/wordpress/wp-load.php';
+					$P['wasm_after_wp_load'] = $heap();
+					if (function_exists('wp_set_current_user')) { wp_set_current_user(1); }
+					require_once ABSPATH . 'wp-admin/includes/image.php';
+					require_once ABSPATH . 'wp-admin/includes/media.php';
+					require_once ABSPATH . 'wp-admin/includes/admin.php';
+					$P['wasm_after_media_includes'] = $heap();` });
+				let phpSide;
+				const marker = r.text.indexOf('PROBE');
+				try { phpSide = JSON.parse(r.text.slice(marker + 5)); } catch { phpSide = { parse_error: true, raw: r.text.slice(Math.max(0, marker), marker + 500) }; }
+				return Response.json({
+					wasmMemoryBytes: php[__private__dont__use].HEAPU8.length,
+					recycleThresholdBytes: recycleLine(env, ENGINE_RECYCLE_MIB).bytes,
+					objectCache: { entries: oc.objectCache.size, bytes: oc.objectCacheBytes, capBytes: OBJECT_CACHE_BYTES },
+					php: phpSide,
 				});
-				$P['wasm_start'] = $heap();
-				if (!defined('WP_ADMIN')) { define('WP_ADMIN', true); }
-				$_SERVER['REQUEST_URI'] = '/wp-admin/';
-				require '/wordpress/wp-load.php';
-				$P['wasm_after_wp_load'] = $heap();
-				if (function_exists('wp_set_current_user')) { wp_set_current_user(1); }
-				require_once ABSPATH . 'wp-admin/includes/image.php';
-				require_once ABSPATH . 'wp-admin/includes/media.php';
-				require_once ABSPATH . 'wp-admin/includes/admin.php';
-				$P['wasm_after_media_includes'] = $heap();` });
-			let phpSide;
-			const marker = r.text.indexOf('PROBE');
-			try { phpSide = JSON.parse(r.text.slice(marker + 5)); } catch { phpSide = { parse_error: true, raw: r.text.slice(Math.max(0, marker), marker + 500) }; }
-			return Response.json({
-				wasmMemoryBytes: php[__private__dont__use].HEAPU8.length,
-				recycleThresholdBytes: recycleLine(env, ENGINE_RECYCLE_MIB).bytes,
-				objectCache: { entries: oc.objectCache.size, bytes: oc.objectCacheBytes, capBytes: OBJECT_CACHE_BYTES },
-				php: phpSide,
-			});
+			} finally {
+				endPackRequest(packs);
+			}
 		}
 		try {
 			if (!isolateStart) isolateStart = Date.now(); // #474: the isolate's first request
@@ -3547,9 +3585,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			globalThis.__lastRequest = { url: url.pathname, status: r.httpStatusCode, ...d };
 			if (tracing(ENV)) lfs.fileTrace.end({ status: r.httpStatusCode });
 			evictLazy(lfs, packs);
-			if (packs.remotePacks) packs.remotePacks.endRequest(); // #563: held packs live for one request
-			if (packs.sitePacks) packs.sitePacks.endRequest(); // #569: the site packs too (not the hot pack)
-			if (packs.fetchBudget) packs.fetchBudget.reset(); // #569: the request's subrequest budget
+			endPackRequest(packs); // #563, #569: held packs live for one request; the subrequest budget starts again
 			dropBootPack(php[__private__dont__use].FS, packs, OPCACHE_BOOT); // #394 L1: the boot files are no longer needed
 			const wasmBytes = php[__private__dont__use].HEAPU8.length;
 			out.set('x-wasm-mib', String(Math.round(wasmBytes / 1048576)));
@@ -3676,6 +3712,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		} finally {
 			heapOk = false; // hb1202 (#1591): the heap instrument is on for one operator request only
 			dbClockCur = null; // pq1210 (#2099, TM-PQ1210-4): the clock-tick mode is on for one request only
+			endPackRequest(packs); // ab1210 (#2151): backstop for a page-path return or throw before the end above; a second end is harmless
 		}
 	}
 }

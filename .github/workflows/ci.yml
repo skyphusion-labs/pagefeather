@@ -328,6 +328,7 @@ jobs:
           node --test runtime/tests/template-boot.test.mjs
           node --test runtime/tests/ocv-missing.test.mjs
           node --test runtime/tests/remote-perf-boot.test.mjs
+          node --test runtime/tests/boot-routes-end-packs.test.mjs
       - name: WP-CLI allowlist under the code lock (issue #1258)
         # wp-cli-allow.mjs decides. WP-CLI does not read DISALLOW_FILE_MODS.
         # user list and user get refuse user_pass and user_activation_key.
@@ -638,6 +639,7 @@ jobs:
           python3 -I runtime/tests/opcache-remote-pack-test.py
           python3 -I runtime/tests/opcache-segments-test.py
           python3 -I runtime/tests/opcache-remote-split-test.py
+          python3 -I runtime/tests/opcache-boot-plan-test.py
       - name: The hot set is profiled on the admin screens and the front, and a page that errors stops the build (issue #582 E3)
         run: bash runtime/tests/profile-pages-test.sh
       - name: b-dosql the site.zip trace report reads hand-computed fetches right (issue #569)

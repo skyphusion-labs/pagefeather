@@ -72,7 +72,10 @@ export function createFetchBudget({ soft = REMOTE_FETCH_CAP, hard = SITE_FETCH_C
 	};
 }
 
-// index: { id, packs: [{ name, bytes, sha256 }], files: { <name>: [packNo, size] }, hot? }
+// index: { id, packs: [{ name, bytes, sha256 }], files: { <name>: [packNo, size] }, hot?, boot? }
+//   boot (ab1210, #2151): the boot plan, the pack numbers a boot reads, ascending (opcache-remote.py); absent on a build without one.
+//     kick() starts its head at boot, and open() reads ahead along it. Entries that are not integers, are out of range or name a cold
+//     pack are dropped at load.
 //   hot (site, #569): { name, bytes, sha256 }, the pack of the files with packNo -1. It is fetched
 //   once per runtime and held across requests, outside the LRU budget.
 // fetchPack(name) -> Promise<Uint8Array> (throws on a non-200); parse(bytes) -> zip entries
@@ -99,9 +102,20 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 	// packNo -> Map(name -> entry), this request only. A Map keeps insertion order: the first key is
 	// the least recently used pack (touch() moves a pack to the end).
 	const held = new Map();
+	// ab1210 (#2151): the BOOT PLAN, index.boot, the non-cold packs at least half of the traced boot requests read, in pack
+	// order (opcache-remote.py). With a plan, a read-ahead follows it (the next planned packs, not pack number + 1) and kick()
+	// starts its head at once. An unknown or bad entry is dropped, so a hand-edited or old index only loses the plan, never
+	// a pack: every fetch it starts goes through load() and fetchChecked() like any other.
+	const plan = Array.isArray(index.boot)
+		? [...new Set(index.boot.filter((n) => Number.isInteger(n) && n >= 0 && n < index.packs.length && !index.packs[n].cold))]
+		: [];
 	// A read-ahead pack lands while PHP still reads the current one: the budget grows by `ahead` packs (about 1.2 MiB each)
 	// so the pack being read is never the one evicted to make room for the next.
-	const holdLimit = holdBytes + ahead * 1280 * 1024;
+	// Except: a build WITH a boot plan keeps the held budget exactly at holdBytes (ab1210, #2151): a plan read-ahead follows the order the boot reads,
+	// so the pack being read is the newest-touched and the oldest one goes first; the extra ahead packs are not needed, and without this
+	// the plan's default read-ahead (planAheadDefault) raised a split build's held memory from REMOTE_HOLD_KIB (8192) to 10752 KiB (measured
+	// rfHeldKiB 10747 against 7641 on main, same 17 fetches). A build with no plan keeps the #1078 growth.
+	const holdLimit = holdBytes + (plan.length ? 0 : ahead * 1280 * 1024);
 	let heldBytes = 0;
 	let heldMax = 0;
 	let lastHeldMax = 0;
@@ -124,6 +138,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 	const K = (s) => prefix + s;
 	for (const s of ['N', 'Bytes', 'Ms', 'Fail', 'Capped', 'Retry']) if (typeof stats[K(s)] !== 'number') stats[K(s)] = 0;
 	const packAt = (packNo) => (packNo === -1 ? index.hot : index.packs[packNo]);
+	const planPos = new Map(plan.map((n, i) => [n, i]));
 
 	function touch(packNo) {
 		const m = held.get(packNo);
@@ -228,13 +243,24 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 	// request's fetch budget (a read-ahead that cannot be afforded is simply not started: no Capped count, no log). A
 	// read-ahead that fails is not an error of this request: the pack is fetched again, and judged, when PHP opens one of its files.
 	function readAhead(packNo) {
+		if (plan.length) {
+			const at = planPos.get(packNo);
+			if (at === undefined) return; // a pack off the plan (a rare one): no window from it
+			for (let n = at + 1; n <= at + ahead && n < plan.length; n++) if (!startAhead(plan[n])) return;
+			return;
+		}
 		for (let n = packNo + 1; n <= packNo + ahead && n < index.packs.length; n++) {
 			if (index.packs[n].cold) return; // the cold packs (#582 E2) follow every boot pack: a read-ahead never fetches one
-			if (held.has(n) || pending.has(n) || failed.has(n)) continue;
-			if (bud.n >= (lim === 'hard' ? bud.hard : bud.soft) - 1) return;
-			const p = load(n, true);
-			if (p) p.catch(() => {});
+			if (!startAhead(n)) return;
 		}
+	}
+	// One read-ahead fetch. false: stop the window (the budget has no slack left). A pack held, in flight or failed is skipped.
+	function startAhead(n) {
+		if (held.has(n) || pending.has(n) || failed.has(n)) return true;
+		if (bud.n >= (lim === 'hard' ? bud.hard : bud.soft) - 1) return false;
+		const p = load(n, true);
+		if (p) p.catch(() => {});
+		return true;
 	}
 
 	return {
@@ -244,10 +270,25 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			const f = index.files[name];
 			if (f === undefined) return null;
 			const p = load(f[0]);
-			if (p !== null && ahead > 0 && f[0] >= 0) readAhead(f[0]);
+			// Without a plan the window moves only when a pack is fetched (the #1078 shape). With one it moves on every open of a
+			// planned pack, held or not, so a pack the window already brought in still starts the next one.
+			if ((p !== null || plan.length) && ahead > 0 && f[0] >= 0) readAhead(f[0]);
 			// An open that joins a read-ahead fetch still in flight: if that fetch fails, the open fetches the pack itself, once.
 			if (p !== null && specs.has(f[0])) return p.catch(() => load(f[0]) || undefined);
 			return p;
+		},
+		// ab1210 (#2151): at boot, before the first open, start the head of the plan: the first ahead + 1 planned packs, together.
+		// Returns how many fetches it started (0: no plan, or read-ahead off). Same budget slack rule as a read-ahead.
+		kick() {
+			if (!plan.length || !(ahead > 0)) return 0;
+			let started = 0;
+			for (let i = 0; i <= ahead && i < plan.length; i++) {
+				const n = plan[i];
+				if (held.has(n) || pending.has(n) || failed.has(n)) continue;
+				if (!startAhead(n)) break;
+				started++;
+			}
+			return started;
 		},
 		// The bytes of a remote file from its held pack, or null when the pack is not held.
 		data(name, out) {
@@ -257,7 +298,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			return e ? e.data(out) : null;
 		},
 		// What this runtime really uses (the live read-back of /_mem): the held budget, the read-ahead, the cap.
-		tuning: () => ({ holdKiB: Math.round(holdLimit / 1024), ahead, cap: lim === 'hard' ? bud.hard : bud.soft }),
+		tuning: () => ({ holdKiB: Math.round(holdLimit / 1024), ahead, plan: plan.length, cap: lim === 'hard' ? bud.hard : bud.soft }),
 		// #582 E2: the byte ranges of a split lazy-body .bin (index.files[name][2]), or null for a whole file.
 		seg(name) {
 			const f = index.files[name];
@@ -292,6 +333,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		endRequest() {
 			epoch++;
 			pending.clear();
+			specs.clear(); // a kicked fetch of the ended request never reaches its own cleanup: the next request must not read its pack as a read-ahead (REVIEW-2158-ERNST B3)
 			held.clear();
 			heldBytes = 0;
 			lastHeldMax = heldMax;

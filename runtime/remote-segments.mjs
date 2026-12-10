@@ -171,6 +171,12 @@ function isSplitIndex(index) {
 export function readAheadDefault(index, wholeDefault) {
 	return isSplitIndex(index) ? 0 : wholeDefault;
 }
+// ab1210 (#2151): the OPcache packs' default. A split index that carries a boot plan (index.boot, written by opcache-remote.py from the
+// traced boot requests) reads ahead along the plan, whose packs nearly every boot reads in order, so the wandering that made the
+// split default 0 does not apply; it takes the whole-pack default. A split index with no plan keeps 0. REMOTE_AHEAD=0 is the switch.
+export function planAheadDefault(index, wholeDefault) {
+	return Array.isArray(index && index.boot) && index.boot.length ? wholeDefault : readAheadDefault(index, wholeDefault);
+}
 
 // The held budget a pack index wants by default: REMOTE_HOLD_BYTES (4 MiB) for whole packs; SPLIT_HOLD_BYTES (8 MiB) for a split
 // build, whose boot packs are smaller and whose boot re-reads them in different orders (measured on pfbwk, 2026-11-29: 1.0 refetch
