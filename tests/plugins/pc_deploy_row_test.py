@@ -136,6 +136,8 @@ if not os.environ.get("PC_NO_MUTANTS"):
             shutil.copytree(os.path.join(ROOT, "tests"), root + "/tests", ignore=shutil.ignore_patterns("__pycache__", "results"))
             os.makedirs(root + "/deploy")
             shutil.copytree(os.path.join(ROOT, "deploy", "doctor-lib"), root + "/deploy/doctor-lib", ignore=shutil.ignore_patterns("__pycache__"))
+            os.makedirs(root + "/deploy/lib")  # #2078: facts.py imports cf_retry from ../lib
+            shutil.copy(os.path.join(ROOT, "deploy", "lib", "cf_retry.py"), root + "/deploy/lib/")
             rel, old, new = edit
             p = os.path.join(root, rel); s = open(p).read()
             if s.count(old) != 1:

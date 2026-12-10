@@ -56,5 +56,21 @@ ok('bin is pagefeather -> bin/pagefeather.mjs, shipped', pkg.bin && pkg.bin.page
 ok('engines.node is >=22, module type, GPL-2.0-or-later', pkg.engines && pkg.engines.node === '>=22' && pkg.type === 'module' && pkg.license === 'GPL-2.0-or-later');
 ok('name is pagefeather', pkg.name === 'pagefeather' && !pkg.private);
 
+// #2078: every relative import of a shipped module is itself shipped. The deploy scripts call the Cloudflare API through
+// helpers in deploy/lib that the package does not ship; a shipped file that reached for one (or for any file outside the
+// list) would pass the exact-list check and fail only on a user's npx run.
+const REL = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|new URL\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+const reach = [];
+for (const p of paths.filter((x) => /\.(m?js|cjs)$/.test(x))) {
+  const src = readFileSync(join(root, p), 'utf8');
+  for (const m of src.matchAll(REL)) {
+    const target = join(dirname(p), m[1]).split('\\').join('/');
+    if (m[1].endsWith('/')) continue; // a folder URL (bundle-fetch.mjs: the package root) is not a file import
+    if (!paths.includes(target)) reach.push(`${p} -> ${m[1]}`);
+  }
+}
+ok('every relative import of a shipped module is shipped (no reach into deploy/lib or any unshipped file)', reach.length === 0, `UNSHIPPED: ${reach.join(' ')}`);
+ok('no shell or Python file ships (they need deploy/lib, which does not ship)', paths.every((x) => !/\.(sh|py)$/.test(x)), paths.filter((x) => /\.(sh|py)$/.test(x)).join(' '));
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
