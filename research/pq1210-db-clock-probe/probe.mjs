@@ -55,7 +55,8 @@ export async function calibrate({ now, tick, run = work, targetMs = 50, startIte
 		if (ms >= targetMs) break;
 		iters *= 2;
 	}
-	return { iterPerMs: ms > 0 ? iters / ms : 0, iters, ms: Math.round(ms * 10) / 10, tickMs: Math.round(tickMs * 100) / 100 };
+	// A run that ended below targetMs (the rounds ran out, or the clock never moved) is not a rate: 0, and the caller refuses the K run.
+	return { iterPerMs: ms >= targetMs ? iters / ms : 0, iters, ms: Math.round(ms * 10) / 10, tickMs: Math.round(tickMs * 100) / 100 };
 }
 
 const intParam = (v, dflt, min, max) => {
@@ -92,7 +93,8 @@ export function createProbe({ connect, now = Date.now, tick = zeroTimer, run = w
 				phase = 'query';
 				// 3. Calibrate the spin once, with the ticked clock, so K ms of CPU is K ms.
 				const cal = await calibrate({ now, tick, run });
-				const spin = (ms) => { if (ms > 0 && cal.iterPerMs > 0) run(Math.round(cal.iterPerMs * ms)); };
+				if (!(cal.iterPerMs > 0)) throw Object.assign(new Error('calibration'), { probePhase: 'calibrate' });
+				const spin = (ms) => { if (ms > 0) run(Math.round(cal.iterPerMs * ms)); };
 				const naiveClock = createDbClock({ on: false, now });
 				const out = {};
 				for (const s of STATEMENTS) out[s] = { naive: [], gap: [], rtt: [] };
@@ -117,8 +119,9 @@ export function createProbe({ connect, now = Date.now, tick = zeroTimer, run = w
 			} catch (e) {
 				// A class word and a number. Never e.message: it can name the user and the host.
 				const errno = e && Number.isInteger(e.errno) ? e.errno : null;
-				log({ m: 'pq1210-probe', error: phase, errno });
-				return json(502, { ok: false, error: phase, errno });
+				const cls = e && e.probePhase ? e.probePhase : phase;
+				log({ m: 'pq1210-probe', error: cls, errno });
+				return json(502, { ok: false, error: cls, errno });
 			} finally {
 				if (c) { try { await Promise.race([c.end(), new Promise((r) => setTimeout(r, 2000))]); } catch { try { c.destroy(); } catch { /* the socket is gone */ } } }
 			}

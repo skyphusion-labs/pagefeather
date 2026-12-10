@@ -2255,7 +2255,7 @@ export class PhpRuntime extends DurableObject {
 				await this.ctx.storage.put(CRON_RUN_KEY, runStart.rec);
 				if (typeof this.ctx.storage.sync === 'function') await this.ctx.storage.sync();
 				// #394: the ledger at the start of a cron leg, when MEM_LEDGER=on (a cron leg has no operator header).
-				heapOk = false; ledgerActive = this.env.MEM_LEDGER === 'on'; ledgerId = null; ledgerFailLogged = false; sqlMeter.reset();
+				heapOk = false; dbClockCur = null; ledgerActive = this.env.MEM_LEDGER === 'on'; ledgerId = null; ledgerFailLogged = false; sqlMeter.reset();
 				ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: lfs.inflateArena ? lfs.inflateArena.counts.evicts : 0 };
 				if (ledgerActive) ledgerLog('cron-start');
 				const runStorage = this.ctx.storage;

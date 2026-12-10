@@ -145,6 +145,8 @@ test('the calibration reads the spin with a ticked clock: 1000 iterations per ms
 	const t = await calibrate({ now: w2.now, tick: w2.tick, run: w2.run });
 	assert.ok(Math.abs(t.iterPerMs - 1000) < 1, 'the tick cost is taken off: ' + t.iterPerMs);
 	assert.equal(t.tickMs, 2);
+	const short = await calibrate({ now: w.now, tick: w.tick, run: () => {}, targetMs: 50, maxRounds: 3 });
+	assert.equal(short.iterPerMs, 0, 'a run that ends below targetMs is not a rate');
 	const z = await calibrate({ now: () => 0, tick: async () => {}, run: () => {} });
 	assert.equal(z.iterPerMs, 0, 'a clock that never moves reads no rate, not a division by zero');
 });
@@ -181,4 +183,17 @@ test('TM-PQ1210-5.6: research/ holds no account id, Hyperdrive id, database name
 	assert.match(tpl, /workers_dev = true/);
 	assert.match(tpl, /preview_urls = false/);
 	assert.ok(!/^\s*(routes?|triggers|\[triggers\]|crons|\[\[queues|custom_domain)/m.test(tpl.replace(/^#.*$/gm, '')), 'no route, cron or queue');
+});
+
+test('a calibration that cannot reach targetMs is an error before any statement, never a huge spin', async () => {
+	const w = rig();
+	let spun = 0;
+	// CPU that costs no clock time: every calibration round reads under targetMs.
+	const probe = createProbe({ connect: w.connect, now: w.now, tick: w.tick, run: () => { spun++; }, log: (o) => w.logs.push(o) });
+	const r = await probe.handle(new Request('https://probe.example/?n=3&k=10', { headers: OK }), { PROBE_TOKEN: TOKEN });
+	assert.equal(r.status, 502);
+	assert.equal((await r.json()).error, 'calibrate');
+	assert.equal(w.sql.length, 0, 'no statement was sent');
+	assert.ok(spun <= 12, 'only the bounded calibration rounds ran: ' + spun);
+	assert.equal(w.ends, 1, 'the connection is closed');
 });

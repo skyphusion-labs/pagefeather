@@ -161,6 +161,12 @@ test('TM-PQ1210-3/4 wiring: the clock is set per request after the lock, cleared
 	const uses = lines.filter((l) => /dbClockCur/.test(l));
 	for (const l of uses) assert.ok(!/headers|\.set\(|new Response|Response\.json/.test(l.replace(/req\.headers/g, '')), 'dbClockCur is never near a response: ' + l.trim().slice(0, 100));
 	assert.equal(lines.filter((l) => /dbClockCur = \(await dbClockOn\(env, req\.headers\)\)/.test(l)).length, 1, 'one place turns it on, through dbClockOn');
+	// Exactly three assignments after the declaration: the one gate, the clear in handleInner's finally, the clear at the cron leg start.
+	const assigns = lines.filter((l) => /\bdbClockCur = /.test(l) && !/^\s*let dbClockCur = null;/.test(l));
+	assert.equal(assigns.length, 3, 'dbClockCur is assigned in exactly three places: ' + assigns.map((l) => l.trim().slice(0, 60)).join(' | '));
+	assert.equal(assigns.filter((l) => /dbClockCur = null;/.test(l)).length, 2, 'two clears (the request finally, the cron leg start)');
+	assert.equal(assigns.filter((l) => /dbClockCur = \(await dbClockOn\(env, req\.headers\)\)/.test(l)).length, 1, 'one gate');
+	assert.match(src, /heapOk = false; dbClockCur = null; ledgerActive = this\.env\.MEM_LEDGER === 'on';/, 'cleared at the cron leg start');
 	assert.ok(!/env\.DB_CLOCK_TICK|get\('x-pf-db-clock'\)|ENV\.DB_CLOCK_TICK/.test(src), 'the var and the header are read only in db-clock.mjs');
 	// cleared in the finally that already clears heapOk
 	assert.match(src, /finally \{\n\t+heapOk = false;[^\n]*\n\t+dbClockCur = null;/);
