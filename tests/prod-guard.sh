@@ -52,6 +52,14 @@ pg_guard_account() {
     for v in ACCOUNT_ID CLOUDFLARE_ACCOUNT_ID TF_VAR_account_id; do
       pg_check_account "${!v-}" || { echo "harness guard: ($v)" >&2; exit 1; }
     done
+    # The id that goes in the URL is the id that is checked (the #2184 review MUST-2): WFP_API replaces the account base of every api call in
+    # deploy/wfp/lib.sh, so a harness never takes one that is not a loopback stand-in (host 127.0.0.1 or localhost, a numeric port, then end or a
+    # path: "http://127.0.0.1:1@host/" has another host and is refused). Unset, the base is the one lib.sh builds from the checked account.
+    if [ -n "${WFP_API-}" ]; then
+      [[ $WFP_API =~ ^http://(127\.0\.0\.1|localhost):[0-9]+(/|$) ]] || { echo "harness guard: WFP_API is not a loopback stand-in (a harness writes through the account base it checked): REFUSED" >&2; exit 1; }
+    else
+      [ "${API-}" = "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID" ] || { echo "harness guard: the API base is not the checked account's: REFUSED" >&2; exit 1; }
+    fi
   )
 }
 

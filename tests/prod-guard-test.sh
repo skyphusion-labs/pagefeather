@@ -8,6 +8,7 @@
 #         (d) a test account and a test id: passes (the guard is not a wall that is always red)
 #         (e) the mutation: the guard call removed from a harness, the coverage test goes red (tests/harness-guard-coverage-test.py)
 #         (f) every candidate override variable set in the environment: (a) and (b) are still refused
+#         (g) WFP_API (the API base the writes go to): anything but a loopback stand-in is refused; a loopback one passes
 #   and per harness: cross.sh, isolation.sh, measure-activation.sh, load-sample-store.sh, load-theme-unit.sh, live-update-roundtrip.sh run for real.
 # The guard's own constants are then mutated (a MUTANT line puts one defect back in a copy, and the matching check must go red).
 #   tests/prod-guard-test.sh
@@ -94,13 +95,31 @@ ok "(d) --creating with a state that holds a test site map: passes" "$([ "$RC" =
 # (every $name it reads), plus the usual switches; each is set to 1, and to the other side's id, so a variable the guard reads would flip the answer.
 names=$(grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' "$GUARD" | tr -d '${' | sort -u | grep -vE '^(PATH|HOME|BASH_SOURCE)$')
 names="$names PG_PROD_ACCOUNT PG_PROD_SITEMAP PG_ALLOW_PROD PG_DISABLE PG_SKIP PG_LOADED PG_OVERRIDE PG_ALLOW ALLOW_PROD ALLOW_PRODUCTION FORCE SKIP_GUARD NO_GUARD GUARD_OFF PROD_ACCOUNT PROD_SITEMAP_PREFIX TEST_ACCOUNT_PREFIXES HARNESS_ALLOW_PROD I_KNOW_WHAT_I_AM_DOING"
-words=""; for n in $names; do case $n in ACCOUNT_ID|CLOUDFLARE_ACCOUNT_ID|TF_VAR_account_id) continue ;; esac; words="$words $n=1"; done
+words=""; for n in $names; do case $n in ACCOUNT_ID|CLOUDFLARE_ACCOUNT_ID|TF_VAR_account_id|WFP_API|API) continue ;; esac; words="$words $n=1"; done
+# WFP_API and API are read by the guard (the API base the writes go to): they are NOT set to 1 here (1 is refused for its own reason, case (g)); the
+# words below carry WFP_API at the one value the guard allows, a loopback stand-in, so the variable is in the environment of every (f) case.
+words="$words WFP_API=http://127.0.0.1:9"
 plan ok held "$TEST_K"; guard -- $words ACCOUNT_ID=$PROD_A _pg_root=/nonexistent
 ok "(f) $(printf '%s' "$words" | wc -w | tr -d ' ') override names set in the environment: (a) the production account is still refused, zero terraform calls" "$([ "$RC" != 0 ] && [ "$(tfcalls)" = 0 ] && [ "$(has 'PRODUCTION account')" = 1 ] && echo 1 || echo 0)"
 plan ok held "$PROD_K"; guard -- $words ACCOUNT_ID=$TEST_A _pg_root=/nonexistent
 ok "(f) the same names set: (b) the production site map is still refused" "$([ "$RC" != 0 ] && [ "$(has 'PRODUCTION one')" = 1 ] && echo 1 || echo 0)"
 plan ok held "$PROD_K"; guard -- PG_ALLOW_PROD=1 PROD_SITEMAP_PREFIX=ffffffff ACCOUNT_ID=$TEST_A
 ok "(f) names the guard does not read are not what refuses: with the production site map id changed in the environment it is refused all the same" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+
+# (g) the API base (#2184 review MUST-2): WFP_API replaces the account base of every api call in lib.sh, so it moves the writes to another account
+# while ACCOUNT_ID names a test one. Only a loopback stand-in passes; every other value is refused, with zero terraform calls (the refusal is the account half).
+for bad in "https://api.cloudflare.com/client/v4/accounts/$PROD_A" "https://api.cloudflare.com/client/v4/accounts/$TEST_A" "https://example.com" "http://127.0.0.1:1@api.cloudflare.com/client/v4/accounts/$PROD_A" "http://localhost.evil.example:80/x" "http://127.0.0.1.evil.example:80/x" "http://127.0.0.1/x" "http://127.0.0.1:80x/" "HTTP://127.0.0.1:80/" "1"; do
+  plan ok held "$TEST_K"; guard -- ACCOUNT_ID=$TEST_A "WFP_API=$bad"
+  ok "(g) WFP_API=${bad:0:48}: refused (rc $RC), zero terraform calls, zero API calls" "$([ "$RC" != 0 ] && [ "$(tfcalls)" = 0 ] && [ ! -s "$T/curl.log" ] && [ "$(has 'WFP_API is not a loopback')" = 1 ] && echo 1 || echo 0)"
+done
+for good in "http://127.0.0.1:8787" "http://localhost:8787/api" "http://127.0.0.1:1/"; do
+  plan ok held "$TEST_K"; guard -- ACCOUNT_ID=$TEST_A "WFP_API=$good"
+  ok "(g) WFP_API=$good (a loopback stand-in), a test account and a test site map: passes (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
+done
+plan ok held "$TEST_K"; guard -- ACCOUNT_ID=$TEST_A WFP_API=http://127.0.0.1:8787 API=https://api.cloudflare.com/client/v4/accounts/$PROD_A
+ok "(g) a loopback WFP_API with an API in the environment: lib.sh builds API itself and the stand-in is what it uses: passes (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
+plan ok held "$PROD_K"; guard -- ACCOUNT_ID=$TEST_A WFP_API=http://127.0.0.1:8787
+ok "(g) a loopback WFP_API does not turn the site map check off: the production site map is still refused" "$([ "$RC" != 0 ] && [ "$(has 'PRODUCTION one')" = 1 ] && echo 1 || echo 0)"
 
 # the core functions on their own (the block the np1209 job carries)
 core() { OUT=$(bash -c '. "$0"; "$@"' "$GUARD" "$@" 2>&1); RC=$?; }

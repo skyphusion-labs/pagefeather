@@ -28,7 +28,11 @@ WRITE = [
     re.compile(r'storage/kv/namespaces/[^\s]*values'),
 ]
 GUARD_SOURCE = re.compile(r'(^|[\s;&(|])(\.|source)\s+\S*prod-guard\.sh\b')
-GUARD_CALL = re.compile(r'\b(pg_guard_wfp|pg_guard_account|pg_check_account)\b')
+# A CALL, not a definition: `name() {` and `name () (` are definitions and do not match (the lookahead), and code_lines() drops the whole
+# line of a function definition (`guard_account() { pg_check_account ...; }` runs nothing until `guard_account` is called) and every line
+# inside the `pg-core` block (np1209 carries the core, whose function definitions are not calls). `guard_account` is np1209's own wrapper.
+GUARD_CALL = re.compile(r'\b(pg_guard_wfp|pg_guard_account|pg_check_account|pg_check_sitemap|guard_account)\b(?!\s*\(\s*\))')
+DEF_LINE = re.compile(r'[A-Za-z_]\w*\s*\(\s*\)\s*[{(]')
 SOURCES_REFERENCE_ENV = re.compile(r'(^|[\s;&(|])(\.|source)\s+["\']?\S*reference\.env\b')
 # The product, which is not a harness (TM-FI1211-31): the production deploy does not run through the guard.
 PRODUCT = {
@@ -44,6 +48,20 @@ PRODUCT = {
 OTHER = {
     "tests/fixtures/sample-store-build.sh": "sourced only by tests/fixtures/load-sample-store.sh (guarded); not run on its own",
     "tests/fixtures/sample-store-source.sh": "sourced only by tests/fixtures/load-sample-store.sh (guarded); not run on its own",
+}
+# How many LINES of each harness call the guard (S2 of the #2184 review: a removed call in a later subshell must go red, not only the first one).
+# A changed count is red either way: a removed call is a hole, an added one needs this pin changed on purpose.
+EXPECTED_CALLS = {
+    "tests/conformance/box-job.sh": 2,
+    "tests/plugins/pc1202-s2/pc1202-s2-job.sh": 4,
+    "tools/box/jobs/fr1208-proof/job.sh": 5,
+    "tools/box/jobs/np1209-npx/job.sh": 3,
+    "deploy/wfp/cross.sh": 1,
+    "deploy/wfp/isolation.sh": 1,
+    "deploy/wfp/measure-activation.sh": 1,
+    "tests/fixtures/load-sample-store.sh": 3,
+    "tests/fixtures/load-theme-unit.sh": 1,
+    "deploy/provision/tests/live-update-roundtrip.sh": 1,
 }
 # What the grep must find, or the grep itself has rotted (a lister that finds nothing proves nothing).
 EXPECTED = [
@@ -70,12 +88,23 @@ def ok(name, cond, detail=""):
         fails += 1
 
 
-def code_lines(path):
-    """(line number, text) of every line that is not a comment and not a `for ... in` list."""
+def code_lines(path, calls=False):
+    """(line number, text) of every line that is not a comment and not a `for ... in` list. With calls=True, also not a function definition
+    line and not a line inside the pg-core block: what is left can RUN the guard (a definition cannot)."""
     out = []
+    in_core = False
     for i, line in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
         t = line.strip()
+        if t == "# BEGIN pg-core":
+            in_core = True
+        if in_core:
+            if t == "# END pg-core":
+                in_core = False
+            if calls:
+                continue
         if not t or t.startswith("#"):
+            continue
+        if calls and DEF_LINE.match(t):
             continue
         if re.match(r"for\s+\w+\s+in\b", t):
             continue
@@ -130,7 +159,7 @@ def check_tree(root):
             continue
         lines = code_lines(os.path.join(root, rel))
         src = [n for n, t in lines if GUARD_SOURCE.search(t)]
-        call = [n for n, t in lines if GUARD_CALL.search(t)]
+        call = [n for n, t in code_lines(os.path.join(root, rel), calls=True) if GUARD_CALL.search(t)]
         if not src and carries_core(root, rel):
             src = [0]
         if not src:
@@ -139,7 +168,26 @@ def check_tree(root):
             bad.append("%s: sources the guard and never calls it" % rel)
         elif min(call) > first_write:
             bad.append("%s: the first guard call (line %d) is after the first write (line %d)" % (rel, min(call), first_write))
+        elif rel in EXPECTED_CALLS and len(call) != EXPECTED_CALLS[rel]:
+            bad.append("%s: %d guard call line(s), the pinned count is %d (a call was removed, or one was added without changing the pin)" % (rel, len(call), EXPECTED_CALLS[rel]))
     return bad
+
+
+def mutate_calls(text):
+    """The text with every guard CALL replaced by `true`: comments, the pg-core block and definitions are left as they are (a mutant that
+    rewrote the definitions would go red on the byte-equal check, which is not the check under test)."""
+    out, in_core = [], False
+    for l in text.split("\n"):
+        t = l.strip()
+        if t == "# BEGIN pg-core":
+            in_core = True
+        if in_core or t.startswith("#"):
+            out.append(l)
+            if t == "# END pg-core":
+                in_core = False
+            continue
+        out.append(GUARD_CALL.sub("true", l))
+    return "\n".join(out)
 
 
 found = writers(ROOT)
@@ -171,12 +219,33 @@ try:
     for rel in EXPECTED:
         p = os.path.join(tmp, rel)
         orig = open(p, encoding="utf-8").read()
-        mutated = "\n".join(l if l.strip().startswith("#") else GUARD_CALL.sub("true", l) for l in orig.split("\n"))
+        mutated = mutate_calls(orig)
         loaded = mutated != orig
         open(p, "w", encoding="utf-8").write(mutated)
         viol = check_tree(tmp)
         ok("MUTANT the guard call removed from %s (the edit loaded: %s): the coverage check goes red on it" % (rel, loaded), loaded and any(v.startswith(rel + ":") for v in viol), viol)
         open(p, "w", encoding="utf-8").write(orig)
+    # S2: ONE call line removed at a time (a later subshell, a second guard): the pinned count goes red on each
+    for rel in EXPECTED:
+        p = os.path.join(tmp, rel)
+        orig = open(p, encoding="utf-8").read()
+        lines = orig.split("\n")
+        cl = [n for n, t in code_lines(p, calls=True) if GUARD_CALL.search(t)]
+        res = []
+        for n in cl:
+            m = list(lines)
+            m[n - 1] = GUARD_CALL.sub("true", m[n - 1])
+            open(p, "w", encoding="utf-8").write("\n".join(m))
+            res.append(any(v.startswith(rel + ":") for v in check_tree(tmp)))
+        open(p, "w", encoding="utf-8").write(orig)
+        ok("MUTANT each of the %d guard call line(s) of %s removed ONE at a time: red every time" % (len(cl), rel), len(cl) == EXPECTED_CALLS[rel] and all(res), res)
+    # a function DEFINITION is not a call: the np1209 shape (the core block kept, every call line removed) is red
+    p = os.path.join(tmp, "tools/box/jobs/np1209-npx/job.sh")
+    orig = open(p, encoding="utf-8").read()
+    open(p, "w", encoding="utf-8").write(mutate_calls(orig))
+    ok("MUTANT np1209: every call line removed, the pg-core block kept: red (a definition is not a call)", any(v.startswith("tools/box/jobs/np1209-npx/job.sh:") for v in check_tree(tmp)))
+    open(p, "w", encoding="utf-8").write(orig)
+    ok("a definition line and the core block do not count as calls", not GUARD_CALL.search("pg_check_account() {  # def") and not GUARD_CALL.search("pg_guard_wfp () ("), GUARD_CALL.pattern)
     # a harness that sources the guard and calls it AFTER the first write is red too
     rel = "deploy/wfp/cross.sh"
     p = os.path.join(tmp, rel)

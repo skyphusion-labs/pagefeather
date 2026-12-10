@@ -253,6 +253,23 @@ def suite(JOBT, label=""):
     chk("leak run: the redactor found and replaced occurrences (positive control for the masking below)", bool(re.search(r"redact: \d+ values, \d+ files, [1-9]\d* occurrences", tt)), True)
     chk("leak run: no planted secret is in the shipped files", [v for v in (CF, PSC, PSCID, PSR, PSRID, ADMINPW) if v in tt], [])
     chk("leak run: the shipped files show the mask where the leak was", tt.count("[REDACTED]") >= 3, True)
+    # A2. #2067 (TM-FI1211-29, -32; the #2184 review MUST-1): the harness guard REFUSES the production account and the production site map. These are the
+    # behaviour cases the static coverage test cannot be: the real job, the ids at their real places (creds.env, the setup output), the exit and the calls.
+    PROD_ACCT, PROD_KV = "fabcb25d" + "0" * 24, "6b50a17e" + "0" * 24
+    prod_creds = "CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=%s\nWFP_SAAS_ZONE_ID=%s\nPSCALE_ORG=org1\nPS_CREATE_TOKEN_ID=%s\nPS_CREATE_TOKEN=%s\n" % (CF, PROD_ACCT, ZID, PSCID, PSC)
+    r = run_job(JOBT, creds=prod_creds)
+    chk("guard: CLOUDFLARE_ACCOUNT_ID is the production account: the job ends 23", r["rc"], 23)
+    # the guard sits after the resolve step (it holds no credential: npm and the one `npx --version` read the pinned package) and before creds.env is used
+    refused = lambda r: ([w for w in npx_words(r) if w != "--version"], [l for l in r["ev"] if l.startswith(("curl ", "pscale "))], [l for l in r["ev"] if "CF=SET" in l or "PSC=SET" in l])
+    chk("guard: the production account: no npx product call (only the resolve --version), zero API calls, zero pscale calls, no credential in any call", refused(r), ([], [], []))
+    chk("guard: the production account: STOP.txt names the guard", "harness guard (the account)" in (read_out(r, "STOP.txt") or ""), True)
+    r = run_job(JOBT, creds=prod_creds.replace(PROD_ACCT, PROD_ACCT.upper()))
+    chk("guard: the production account in upper case is refused too (exit 23, no product call)", (r["rc"], refused(r)), (23, ([], [], [])))
+    r = run_job(JOBT, env={"STUB_KV": PROD_KV})
+    chk("guard: the setup output gives the production site map id: the job ends 23", r["rc"], 23)
+    chk("guard: the production site map id: no site add, no site remove, no teardown, no creds2 fetch (the refusal is before the site is added)",
+        ([w for w in npx_words(r) if w in ("site add", "site remove", "teardown")], [l for l in r["ev"] if "need-creds2" in l]), ([], []))
+    chk("guard: the production site map id: STOP.txt names the guard", "harness guard (the site map)" in (read_out(r, "STOP.txt") or ""), True)
     # B. the account pre-check: STOP 19, no setup, no teardown
     for pre, what in (("ns", "a WfP namespace is already present"), ("fo", "a fallback origin is already set"), ("dns", "a 100:: DNS record is on the zone"), ("nsread", "the namespace list cannot be read"), ("zone", "the zone name is not the constant ZONE"), ("fo500", "the fallback origin cannot be read"), ("dnsread", "the 100:: list cannot be read"), ("rs", "a ruleset is already on the zone")):
         r = run_job(JOBT, env={"STUB_PRE": pre})
@@ -492,6 +509,8 @@ MUT = (
     ("N-rs-kind", "a ruleset without a kind is skipped", [('if not isinstance(kind, str) or not kind:\n        sys.exit(1)', 'if not isinstance(kind, str) or not kind:\n        continue')]),
     ("N-rs-entry", "a ruleset that is not an object is skipped", [('if not isinstance(ruleset, dict):\n        sys.exit(1)', 'if not isinstance(ruleset, dict):\n        continue')]),
     ("N-rs-all", "the ruleset count includes Cloudflare-managed rulesets", [('counts.get("zone", 0)', 'sum(counts.values())')]),
+    ("N-guard-account", "the harness guard of the account is gone (#2067)", [('guard_account\ncfget() {', 'cfget() {')]),
+    ("N-guard-sitemap", "the harness guard of the site map is gone (#2067)", [('guard_account; pg_check_sitemap "$KVID" || {', 'true || {')]),
     ("N-keys", "the creds key list is not enforced", [('case " $want " in *" $k "*) ;; *) echo "creds.env line $n has a key that is not in the fixed list"; return 1 ;; esac', ":")]),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):
