@@ -133,3 +133,27 @@ test('#1402: both perf lines in index.js log the per-request r2 delta', () => {
 	assert.match(src, /r2: r2OpsSnapshot\(stats\.r2\)/, 'the start snapshot');
 	assert.equal((src.match(/r2: r2OpsDelta\(stats\.r2, start\.r2\)/g) || []).length, 2, 'the A line and the object line');
 });
+
+// pq1210 (#2099): the clock-tick mode's fields exist ONLY when the mode was on for the request.
+const CLOCK_KEYS = ['dbRttMs', 'dbGapMs', 'dbRttMax', 'dbGapMax', 'dbRttHist', 'dbGapHist', 'dbInflSendMax', 'dbInflSendSum', 'dbInflDoneMax', 'dbInflDoneSum'];
+test('pq1210: with the clock-tick mode off, the line carries none of the new fields (absent, not null)', () => {
+	const l = aPerfLine({ path: '/', status: 200, dbN: 3, dbMs: 40 });
+	for (const k of CLOCK_KEYS) assert.ok(!(k in l), k + ' absent');
+	const l2 = aPerfLine({ path: '/', status: 200, dbN: 3, dbMs: 40, dbClock: undefined });
+	assert.deepEqual(Object.keys(l2).filter((k) => /^db(Rtt|Gap|Infl)/.test(k)), []);
+});
+test('pq1210: with the mode on, the line carries the sums, the maxima, two six-bucket histograms and the in-flight figures', () => {
+	const clock = { n: 3, rttMs: 21, gapMs: 90, rttMax: 12, gapMax: 60, rttHist: [0, 1, 1, 1, 0, 0], gapHist: [1, 0, 0, 1, 0, 1], inflSendMax: 4, inflSendSum: 7, inflDoneMax: 3, inflDoneSum: 6 };
+	const l = aPerfLine({ path: '/wp-admin/post.php', status: 200, dbN: 3, dbMs: 111, dbClock: clock });
+	assert.equal(l.dbMs, 111, 'the naive figure is unchanged');
+	assert.deepEqual({ a: l.dbRttMs, b: l.dbGapMs, c: l.dbRttMax, d: l.dbGapMax }, { a: 21, b: 90, c: 12, d: 60 });
+	assert.deepEqual(l.dbRttHist, [0, 1, 1, 1, 0, 0]);
+	assert.deepEqual(l.dbGapHist, [1, 0, 0, 1, 0, 1]);
+	assert.deepEqual({ a: l.dbInflSendMax, b: l.dbInflSendSum, c: l.dbInflDoneMax, d: l.dbInflDoneSum }, { a: 4, b: 7, c: 3, d: 6 });
+});
+test('pq1210: numbers only: a hostile dbClock cannot put text or a wrong-shaped array on the line', () => {
+	const l = aPerfLine({ path: '/', status: 200, dbClock: { rttMs: 'SELECT secret', gapMs: NaN, rttHist: ['x', 1, 1, 1, 1, 1], gapHist: [1, 2, 3], sql: 'SELECT 1', table: 'wp_users' } });
+	const text = JSON.stringify(l);
+	assert.ok(!/SELECT|wp_users|secret/.test(text));
+	for (const k of CLOCK_KEYS) assert.ok(!(k in l), k + ' dropped');
+});

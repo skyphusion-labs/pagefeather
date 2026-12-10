@@ -9,6 +9,8 @@
 . "$(dirname "${BASH_SOURCE[0]}")/db-query-timeout.sh" # #1364
 # shellcheck source=SCRIPTDIR/fault-inject.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fault-inject.sh"
+# shellcheck source=SCRIPTDIR/db-clock-tick.sh
+. "$(dirname "${BASH_SOURCE[0]}")/db-clock-tick.sh" # pq1210 (#2099)
 # shellcheck source=SCRIPTDIR/page-cache-ttl.sh
 . "$(dirname "${BASH_SOURCE[0]}")/page-cache-ttl.sh"
 # shellcheck source=SCRIPTDIR/purge-budget/budget.sh
@@ -167,6 +169,14 @@ render_conf() {
   esac
   # FAULT_INJECT (#730): checked before any step (deploy/fault-inject.sh, fault_check). Unset writes nothing.
   fault_line
+  # DB_CLOCK_TICK (pq1210, #2099, TM-PQ1210-2): the clock-tick timing mode, a throwaway measurement (deploy/db-clock-tick.sh). deploy.sh
+  # checked it before any step; checked again here. The WfP emitter NEVER renders it: under RENDER_WFP=1 any value but off is refused.
+  if [ "${RENDER_WFP:-0}" = 1 ]; then
+    case "${DB_CLOCK_TICK:-}" in ''|off) ;; *) echo "DB_CLOCK_TICK is for deploy/deploy.sh (approach A standalone) only, never a WfP site" >&2; return 2 ;; esac
+  else
+    db_clock_tick_check "$VARIANT" "${NAME:-}" || return 2
+    db_clock_tick_line
+  fi
   # OBJECT_CALL_DEADLINE_S, OBJECT_START_BY_S (#703, #708): deploy/object-time.sh. Unset writes nothing.
   object_time_vars || return 1
   # PAGE_CACHE_PRODUCT_TTL (#706): the same function the one-click paths use. A store renders 30.

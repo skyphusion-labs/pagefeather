@@ -6,6 +6,18 @@
 
 const TOP = 30;
 const SHAPE_MAX = 200;
+// pq1210 (#2099): the per-statement time samples (naive, gap, rtt) are kept in bounded arrays; what is past the cap is counted.
+export const SAMPLE_CAP = 4096;
+
+/** Nearest-rank percentile of a sorted array. */
+function pct(sorted, p) {
+	if (!sorted.length) return 0;
+	return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
+}
+function dist(samples) {
+	const s = samples.slice().sort((a, b) => a - b);
+	return { n: s.length, p50: pct(s, 50), p90: pct(s, 90), max: s.length ? s[s.length - 1] : 0 };
+}
 
 /** The query with every literal replaced by ?: strings (backslash and doubled-quote escapes), hex, numbers; IN lists
  * of literals collapse to IN (?+), so one shape covers every list length. Whitespace collapses. */
@@ -74,9 +86,14 @@ export function createTrace() {
 	const seen = new Set();
 	const runs = [];
 	let n = 0, ms = 0, last = null, runLen = 0;
+	// pq1210 (#2099): numbers only. naive is every statement's dbMs; gap and rtt exist only when the clock-tick mode was on.
+	const naive = [], gap = [], rtt = [];
+	let distCut = 0;
+	const guard = { sent: 0, skipped: 0, noTable: 0 };
 	const closeRun = () => { if (runLen >= 2) runs.push({ shape: last, len: runLen }); };
 	return {
-		add(sql, qms, caller) {
+		/** extra (optional, numbers and a verdict only): { gapMs, rttMs } from db-clock.mjs, { verdict } from versions-guard.mjs. */
+		add(sql, qms, caller, extra) {
 			const shape = sqlShape(sql).slice(0, SHAPE_MAX);
 			const t = Math.max(0, Number(qms) || 0);
 			n++; ms += t;
@@ -87,6 +104,17 @@ export function createTrace() {
 			bump(byCaller, typeof caller === 'string' && caller ? caller.slice(0, 240) : '?', t); // #1090: room for "<- the asker"
 			bump(byShape, shape, t);
 			seen.add(String(sql));
+			if (naive.length < SAMPLE_CAP) {
+				naive.push(t);
+				if (extra && Number.isFinite(extra.gapMs)) gap.push(Math.max(0, extra.gapMs));
+				if (extra && Number.isFinite(extra.rttMs)) rtt.push(Math.max(0, extra.rttMs));
+			} else distCut++;
+			const v = extra && extra.verdict;
+			if (v && v.versions) {
+				if (v.skipped) guard.skipped++;
+				else guard.sent++;
+				if (v.noTable) guard.noTable++;
+			}
 			if (shape === last) runLen++;
 			else { closeRun(); last = shape; runLen = 1; }
 		},
@@ -101,6 +129,11 @@ export function createTrace() {
 				shapesCut: cut(byShape),
 				runs: { count: runs.length, saved: runs.reduce((a, x) => a + x.len - 1, 0), top: r.slice(0, 10) },
 				dupes: { distinct: seen.size, extra: n - seen.size },
+				// pq1210 (#2099): per-statement time distribution (ms) and the versions guard's verdict counts.
+				// gap and rtt are present only when the clock-tick mode was on for the request. sent: versions reads that left for the
+				// database; skipped: answered from the cached no-table verdict; noTable: answers of errno 1146 (counted in sent, or in skipped).
+				dist: { naive: dist(naive), ...(gap.length ? { gap: dist(gap) } : {}), ...(rtt.length ? { rtt: dist(rtt) } : {}), cut: distCut },
+				guard: { ...guard },
 			};
 		},
 	};

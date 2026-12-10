@@ -27,6 +27,26 @@ function r2Field(r) {
 	for (const [k, v] of Object.entries(r)) if (v && num(v.n) !== undefined && num(v.ms) !== undefined) o[k] = { n: v.n, ms: v.ms };
 	return Object.keys(o).length ? o : undefined;
 }
+// pq1210 (#2099): the clock-tick mode's totals (db-clock.mjs summary), only when the mode was on for this request. Numbers and
+// two fixed-size histograms (buckets in ms: 0-2, 2-5, 5-10, 10-20, 20-50, 50+). Nothing else comes through.
+function histField(h) {
+	return Array.isArray(h) && h.length === 6 && h.every((x) => Number.isInteger(x) && x >= 0) ? h.slice() : undefined;
+}
+function dbClockFields(c) {
+	if (!c || typeof c !== 'object') return {};
+	return {
+		dbRttMs: num(c.rttMs), // the round trips, summed: the time from the send stamp (after the tick) to the reply
+		dbGapMs: num(c.gapMs), // PHP time since the last I/O before each statement, plus the tick, summed
+		dbRttMax: num(c.rttMax),
+		dbGapMax: num(c.gapMax),
+		dbRttHist: histField(c.rttHist),
+		dbGapHist: histField(c.gapHist),
+		dbInflSendMax: num(c.inflSendMax), // requests in the PHP path of this isolate (queued ones included) when a statement was sent
+		dbInflSendSum: num(c.inflSendSum),
+		dbInflDoneMax: num(c.inflDoneMax), // and when its reply came back
+		dbInflDoneSum: num(c.inflDoneSum),
+	};
+}
 export function aPerfLine(f) {
 	const path = typeof f.path === 'string' ? f.path.split('?')[0] : undefined;
 	const dbN = num(f.dbN);
@@ -80,6 +100,7 @@ export function aPerfLine(f) {
 		l2Hits: num(f.l2Hits),
 		l2Misses: num(f.l2Misses),
 		l2Ms: num(f.l2Ms),
+		...dbClockFields(f.dbClock),
 		r2: r2Field(f.r2), // #1402: {op: {n, ms}}, the R2 and Images bridge ops this request ran
 	};
 	for (const k of Object.keys(line)) if (line[k] === undefined) delete line[k];
