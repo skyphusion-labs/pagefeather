@@ -2,6 +2,18 @@
 
 **The short version.** Pagefeather runs WordPress on your own Cloudflare account. Today you install it from a terminal: you set up Cloudflare in 6 steps in your browser, then copy and paste 11 command lines on macOS or 15 on Linux. (A line with `&&` or a pipe counts as one. The count is the lines in the code blocks of steps 2, 3, 4 and 5.) There is no one-click installer for a single site yet ([#401](https://github.com/skyphusion-labs/pagefeather/issues/401)). If you have used cPanel and SSH, or a LAMP server, you can do this. On a 2 vCPU, 2 GB Ubuntu 24.04 box, the commands took 316 seconds, about 5 minutes, from the first `apt-get update` to the admin password. The deploy (step 4) was 255 seconds of that. A slower computer takes longer ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870), row `plain1`, pi1211 stranger run). This page has three parts: how to install, how to log in, and what the limits are.
 
+## At a glance
+
+- **Plan.** Workers Free or Workers Paid. This page is the start for Workers Free. On Workers Paid with MySQL, use [Start here (Workers Paid)](start-paid.md).
+- **What it costs a month.** Workers Free: $0. Workers Paid: $5 ([cost](cost.md#plan-limits), read 2026-11-03). Images and files use R2's free tier, 10 GB a month, then a small metered charge.
+- **Limits, measured.**
+  - On Workers Free: 100,000 Worker requests a day, 5 million database rows read and 100,000 rows written a day, 10 ms of CPU time for each request ([Free or Paid](#free-or-paid)).
+  - WooCommerce does not install on Workers Free ([limits: #2178](limits.md#woocommerce-does-not-install-on-workers-free-2178)).
+  - The built-in database passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option ([limits](limits.md#which-tier-and-the-b-dosql-limits)).
+  - A site resets under heavy WooCommerce load ([limits: #1022](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)). Memory decides how many plugins fit ([limits](limits.md#how-many-plugins-fit)).
+  - More: [3. What are my limits?](#3-what-are-my-limits) and the [known limitations](limits.md).
+- **Remove it.** [Remove a site](#remove-a-site): one command, and it deletes everything.
+
 We use two names on this page:
 
 - **The built-in database option.** Your site's database lives inside Cloudflare, next to the site. You need no MySQL server. This page installs this option.
@@ -127,7 +139,9 @@ Keep this password safe. The folder `deploy/terraform/terraform.tfstate.d/` hold
 **Other ways to install** (one line each):
 
 - **Many sites on one account:** the [site manager](../../deploy/oneclick/README.md), with a Deploy button and no terminal, on Workers for Platforms ($30 a month). See also the [operator guide](operator.md).
-- **A real WooCommerce store:** the MySQL option, in [its own Start here](start-here-mysql.md).
+- **One MySQL site on Workers Paid, with one command:** [Start here (Workers Paid)](start-paid.md).
+- **A real WooCommerce store from a clone:** the MySQL option, in [its own Start here](start-here-mysql.md).
+- **All other ways:** [Other ways to install](other-ways-to-install.md).
 - **Move an existing site here:** [import from a mysqldump](../../deploy/import/README.md).
 - **Every setting, for engineers:** the [full reference](../../deploy/README.md).
 
