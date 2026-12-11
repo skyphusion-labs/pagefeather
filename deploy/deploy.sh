@@ -89,6 +89,9 @@ APP="$ROOT/runtime"
 . "$ROOT/deploy/lib/site-name.sh"
 site_name_check || exit 2
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
+# shellcheck source=lib/child-env.sh
+. "$ROOT/deploy/lib/child-env.sh" # #2233: each child gets only the secrets it needs (nosecrets, the terraform wrapper)
+child_env_init
 # #2078: every Cloudflare API call of this script goes through cf_curl (the bounded retry rule, deploy/lib/cf-api.sh).
 # shellcheck source=lib/cf-api.sh
 declare -F cf_curl >/dev/null || . "$ROOT/deploy/lib/cf-api.sh"
@@ -296,13 +299,13 @@ if [ "$VARIANT" = a ]; then
   fi
   : "${MYSQL_HOST:?set MYSQL_HOST}" "${MYSQL_PASSWORD:?set MYSQL_PASSWORD}"
   MYSQL_USER=${MYSQL_USER:-wp}; MYSQL_DATABASE=${MYSQL_DATABASE:-wordpress}
-  export TF_VAR_mysql_password=$MYSQL_PASSWORD
+  TF_VAR_mysql_password=$MYSQL_PASSWORD # #2233: not exported; only the terraform wrapper (lib/child-env.sh) passes it, and only to Terraform
   # Access-tunnel origin (CR #141): Hyperdrive reaches the box through its
   # Cloudflare Tunnel behind Access, so no inbound port and no SSL is needed.
   if [ -n "${MYSQL_ACCESS_CLIENT_ID:-}${MYSQL_ACCESS_CLIENT_SECRET:-}" ]; then
     : "${MYSQL_ACCESS_CLIENT_ID:?set MYSQL_ACCESS_CLIENT_ID}" "${MYSQL_ACCESS_CLIENT_SECRET:?set MYSQL_ACCESS_CLIENT_SECRET}"
-    export TF_VAR_mysql_access_client_id=$MYSQL_ACCESS_CLIENT_ID
-    export TF_VAR_mysql_access_client_secret=$MYSQL_ACCESS_CLIENT_SECRET
+    TF_VAR_mysql_access_client_id=$MYSQL_ACCESS_CLIENT_ID
+    TF_VAR_mysql_access_client_secret=$MYSQL_ACCESS_CLIENT_SECRET
   fi
 fi
 
@@ -392,24 +395,27 @@ opcache() {
 }
 log "build"
 cd "$APP"
-[ -d node_modules ] || npm ci --silent
+# #2233: the build downloads and runs other people's code (npm packages, WordPress, plugins, PHP, Node). Each build child
+# runs through nosecrets: no Cloudflare token, no database password, no Access client secret. opcache.sh runs
+# `wrangler dev --local` (#371), which needs no account token.
+[ -d node_modules ] || nosecrets npm ci --silent
 # Every build regenerates the loader (#394, #446): a stale vendor/ never picks up a new patch.
 # No pipe: a pipe would hide a failed patch assert and ship the old loader.
-./prepare.sh || { echo "prepare.sh failed: the loader was not rebuilt"; exit 1; }
+nosecrets ./prepare.sh || { echo "prepare.sh failed: the loader was not rebuilt"; exit 1; }
 echo "engine: $PHP_ENGINE_RESOLVED (${PF_ENGINE_WASM:-the pinned @php-wasm/web-8-3}), recycle line $(engine_recycle_mib) MiB unless RECYCLE_WASM_MIB"
 if [ "$VARIANT" = b-do ] || [ "$VARIANT" = b-dosql ]; then
   # No pipe (#464): a pipe takes tail's status, so a failed build.sh went on with a half-built tree.
   BLOG=$(mktemp)
-  ./build.sh > "$BLOG" || { echo "build.sh failed:"; tail -25 "$BLOG"; rm -f "$BLOG"; exit 1; }
+  nosecrets ./build.sh > "$BLOG" || { echo "build.sh failed:"; tail -25 "$BLOG"; rm -f "$BLOG"; exit 1; }
   tail -1 "$BLOG"; rm -f "$BLOG"
-  DEV_ENV=$([ "$VARIANT" = b-dosql ] && echo dosql-local || echo do-local) opcache || exit 1
+  DEV_ENV=$([ "$VARIANT" = b-dosql ] && echo dosql-local || echo do-local) nosecrets opcache || exit 1
   # #598: the pack step deploy/wfp's build_dosql runs (deploy/lib/remote-packs.sh). Nothing with OPCACHE_REMOTE=0.
-  [ "$VARIANT" != b-dosql ] || remote_pack_build "$WOO_ACTIVE" || exit 1
+  [ "$VARIANT" != b-dosql ] || nosecrets remote_pack_build "$WOO_ACTIVE" || exit 1
 elif [ "${OPCACHE_A:-0}" = 1 ]; then
   # #1319: the one primed approach A build, shared with deploy/wfp kind a (a-settings.sh a_build_primed).
-  a_build_primed || exit 1
+  nosecrets a_build_primed || exit 1
 else
-  ENGINE=a ./build.sh | tail -1
+  ENGINE=a nosecrets ./build.sh | tail -1
   # OPcache is primed against a temporary local MariaDB (env a-local); without
   # Docker the site runs, but every new isolate compiles PHP first (OPCACHE_A=1 primes without it).
   if docker info >/dev/null 2>&1; then
@@ -419,7 +425,7 @@ else
     trap 'rc=$?; docker rm -f "$C" >/dev/null 2>&1 || true; left_behind $rc' EXIT
     docker run -d --name "$C" -p 127.0.0.1:3399:3306 -e MARIADB_ROOT_PASSWORD="$LP" -e MARIADB_DATABASE=wordpress -e MARIADB_USER=wp -e MARIADB_PASSWORD="$LP" mariadb:11.4 >/dev/null
     for i in $(seq 1 30); do docker exec "$C" mariadb -uwp -p"$LP" -e 'select 1' wordpress >/dev/null 2>&1 && break; sleep 2; done
-    WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="mysql://wp:$LP@127.0.0.1:3399/wordpress" DEV_ENV=a-local opcache
+    WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="mysql://wp:$LP@127.0.0.1:3399/wordpress" DEV_ENV=a-local nosecrets opcache
     docker rm -f "$C" >/dev/null
   else
     echo "  no Docker: OPcache not primed (the site works; cold starts are slower)"

@@ -98,6 +98,14 @@ _tf_init_cache() {
   printf '%s\n' "$HOME/.pagefeather/tf-plugin-cache"
 }
 
+# _tf_init_clean: inside the init subshell, drop the secrets init does not use (#2233). deploy.sh sources lib/child-env.sh,
+# which sets PF_NOSECRET_INIT_VARS (the token, the database values, not the AWS_ R2 key). deploy/wfp does not source it
+# and sets none, so nothing is dropped there.
+_tf_init_clean() {
+  # shellcheck disable=SC2086 # a fixed word list
+  [ -z "${PF_NOSECRET_INIT_VARS:-}" ] || unset $PF_NOSECRET_INIT_VARS
+}
+
 # _tf_init_norm <file>: the text of the file on one line: no colour codes, no box bars, white space squeezed. Terraform wraps its
 # messages at the box edge, so a phrase can sit on two lines.
 _tf_init_norm() {
@@ -166,12 +174,14 @@ _tf_init_main() {
       ( unset TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE
         if [ -n "$cache" ]; then export TF_PLUGIN_CACHE_DIR="$cache"; else unset TF_PLUGIN_CACHE_DIR; fi
         cd "$dir" || exit 127
+        _tf_init_clean
         terraform init "$@" -lockfile=readonly ) 2>"$err" || rc=$?
       cat "$err" >&2
     else
       ( unset TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE
         if [ -n "$cache" ]; then export TF_PLUGIN_CACHE_DIR="$cache"; else unset TF_PLUGIN_CACHE_DIR; fi
         cd "$dir" || exit 127
+        _tf_init_clean
         terraform init "$@" -lockfile=readonly ) || rc=$?
     fi
     [ "$rc" = 0 ] && return 0
