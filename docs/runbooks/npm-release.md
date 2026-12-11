@@ -2,7 +2,7 @@
 
 **Status: written 2026-12-09 for sprint np1209 (epic #2002, issue #2007).** This page is the operator's step list for one release. [releasing.md](../engineering/releasing.md) is the contract: it says what a release is and why. If this page and that page disagree, that page wins and this page has a defect.
 
-A release makes three things: a GitHub Release with the bundle assets, an attestation of `a.SHA256SUMS`, and the npm package `pagefeather` with provenance. One tag starts all three.
+A release makes three things: a GitHub Release with the bundle assets, an attestation of `a.SHA256SUMS` and of `SHA256SUMS` (the b-dosql bundle, #2244; the first release cut after #2244 merged is the first that has it), and the npm package `pagefeather` with provenance. One tag starts all three.
 
 ## Who does what
 
@@ -78,7 +78,7 @@ The job runs on the tag ref. It takes about 60 minutes in the worst case; its li
 2. **Tests and build.** It runs the manifest, notices and upload tests. Then it builds the b-dosql bundle and the approach A bundle (`a.` prefix).
 3. **Paced upload (#2047).** `deploy/release/upload-assets.sh` uploads one file at a time with a pause between files (2 s by default). One upload of about 200 files in parallel hit GitHub's secondary rate limit in the v0.4.0 run, and a release left half uploaded can never be re-run. On a rate-limit answer, a pass ends. The script waits 60, 120, 240, 480 and 960 s, and then runs a new pass; the limit is 6 passes. A file on the Release with another size or digest is a red stop at once. At the end the Release must hold exactly the files given.
 4. **Verify.** It downloads every asset again. It checks `SHA256SUMS` and `a.SHA256SUMS`, the manifests, and the notice files.
-5. **Attest.** It makes an artifact attestation for the downloaded `a.SHA256SUMS` (`actions/attest-build-provenance`).
+5. **Attest.** It makes an artifact attestation for the downloaded `a.SHA256SUMS` and one for the downloaded `SHA256SUMS` (`actions/attest-build-provenance`, twice).
 6. **Dispatch.** It runs `gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z`. A tag that has no such workflow file prints a notice and publishes nothing to npm.
 
 Read the run in the Actions tab. Every step must be green. Then read the Release page: it must hold `manifest.json`, `SHA256SUMS`, `a.SHA256SUMS`, `a.manifest.json`, and the modules. (`gh release view vX.Y.Z --json assets -q '.assets | length'` read 205 for v0.4.2 on 2026-12-09.)
@@ -89,8 +89,8 @@ The job runs in the GitHub environment `npm`, on a `v*` tag ref only. A run on a
 
 1. Checks that npm is 11.5.1 or later (the trusted-publishing floor).
 2. **Refuses** a tag that is not `vX.Y.Z`, a tag that is not on `main`, a `VERSION` or `package.json` version that differs from the tag, and a version that npm already has. It first proves that `npm view pagefeather name` reads, so "absent" is never a guess.
-3. Downloads the Release's `a.*` assets.
-4. **Verifies the attestation** of `a.SHA256SUMS` (`gh attestation verify`: this repository, `release-bundle.yml`, the tag ref, the tag commit). It checks every asset against `a.SHA256SUMS`. Then it **writes the pin**: the sha256 of `a.SHA256SUMS` and the tag, into `deploy/provision/bundle-pin.json`.
+3. Downloads the Release's assets, and splits them by the `a.` prefix into two folders.
+4. **Verifies the attestations** of `a.SHA256SUMS` and `SHA256SUMS` (`gh attestation verify`: this repository, `release-bundle.yml`, the tag ref, the tag commit). It checks every asset of each set against its sums file. Then it **writes the pin**: the sha256 of each sums file (`sha256`, `sha256Wp`) and the tag, into `deploy/provision/bundle-pin.json`.
 5. **Pack check.** It packs once. It checks the file list against `tests/package/golden-files.txt`, scans the unpacked tarball for secrets, and checks the pin inside it.
 6. **Publishes that exact tarball:** `npm publish <tgz> --provenance --access public --ignore-scripts`.
 7. **Reads it back.** It polls `npm view` every 20 s, up to 45 times (15 minutes). The version must exist, `dist.integrity` must equal the packed tarball, and `dist.attestations` must be present. A different integrity is red at once.
@@ -140,7 +140,7 @@ gh release download vX.Y.Z --repo skyphusion-labs/pagefeather --pattern a.SHA256
 shasum -a 256 a.SHA256SUMS
 ```
 
-The `sha256` in `bundle-pin.json` must equal the `shasum` line, and `tag` must be `vX.Y.Z`. They were equal for v0.4.2 on 2026-12-09 (`1778a2a2...e9323c`). A mismatch means every install of that version refuses its bundle; cut a new PATCH.
+The `sha256` in `bundle-pin.json` must equal the `shasum` line, and `tag` must be `vX.Y.Z`. Do the same for `sha256Wp` with the asset `SHA256SUMS` (from the first release cut after #2244 merged). They were equal for v0.4.2 on 2026-12-09 (`1778a2a2...e9323c`). A mismatch means every install of that version refuses its bundle; cut a new PATCH.
 
 ## 9. When something fails
 

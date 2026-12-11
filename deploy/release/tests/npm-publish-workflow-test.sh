@@ -4,7 +4,7 @@
 #   npm-publish.yml: the publish job is on a tag ref only, in environment npm, with id-token; the dry job has no environment and no
 #   id-token and never publishes; no workflow_run, no input, no cache, no install; every action pinned by sha; npm-pin.sh is called
 #   with --attest in publish and --dry in dry; publish packs, then publishes that tarball with provenance and --ignore-scripts.
-#   release-bundle.yml: attests a.SHA256SUMS, dispatches npm-publish.yml on the tag ref, holds actions: write in one job only.
+#   release-bundle.yml: attests a.SHA256SUMS and SHA256SUMS (#2244), dispatches npm-publish.yml on the tag ref, holds actions: write in one job only.
 # A mutation per property turns it red (shown at the bottom). WF_DIR=<folder> runs the same checks on a copy of the workflows.
 set -u
 cd "$(dirname "$0")/../../.." || exit 1
@@ -31,6 +31,9 @@ has "$dry" 'npm-pin\.sh .*--dry' ; ok "the dry job pins with --dry" $?
 [ "$(grep -c 'GH_TOKEN' <<< "$pub")" = 2 ] && ! has "$(sed '/^    steps:/q' <<< "$pub")" 'GH_TOKEN'; ok "GH_TOKEN is on exactly two steps of publish (download, pin), not job-wide" $?
 ! has "$(grep -B3 -A6 'npm publish\|npm-pack-check' <<< "$pub")" 'GH_TOKEN'; ok "npm pack and npm publish never see GH_TOKEN" $?
 has "$pub" 'npm-pin\.sh .*--attest "\$GITHUB_REPOSITORY" "\$GITHUB_SHA"'; ok "publish pins only with --attest at the run's commit" $?
+has "$pub" 'npm-pin\.sh --dir "\$RUNNER_TEMP/assets" --dir-wp "\$RUNNER_TEMP/assets-wp" '; ok "publish pins both sets (--dir and --dir-wp, #2244)" $?
+has "$dry" 'npm-pin\.sh --dir "\$d" --dir-wp "\$w" '; ok "the dry job pins both sets too" $?
+has "$pub" 'gh release download "\$TAG" --dir "\$RUNNER_TEMP/all"' && has "$pub" 'SHA256SUMS \(the b-dosql bundle\)'; ok "publish downloads the whole release and refuses one with no SHA256SUMS" $?
 has "$pub" 'npm publish "\$TGZ" --provenance --access public --ignore-scripts' && has "$pub" 'TGZ: \$\{\{ steps\.pack\.outputs\.tgz \}\}'; ok "publish publishes the packed tarball with provenance and --ignore-scripts" $?
 has "$pub" 'npm-pack-check\.sh' && has "$dry" 'npm-pack-check\.sh'; ok "both jobs pack and check through npm-pack-check.sh" $?
 has "$pub" 'dist\.integrity|m\.dist\.integrity' && has "$pub" 'm\.dist\.attestations'; ok "publish reads back the integrity and the attestation" $?
@@ -46,6 +49,8 @@ bad=$(body "$npm" "$rb" | grep -E '^\s*-?\s*uses:' | grep -vcE '@[0-9a-f]{40}( |
 body "$npm" | grep -qE '^  pull_request:'; ok "the dry path is on pull_request" $?
 
 has "$rpub" 'uses: actions/attest-build-provenance@[0-9a-f]{40}' && has "$rpub" 'subject-path: .*/published/a\.SHA256SUMS'; ok "release-bundle attests the downloaded a.SHA256SUMS" $?
+has "$rpub" 'subject-path: .*/published/SHA256SUMS$'; ok "release-bundle attests the downloaded SHA256SUMS (the b-dosql bundle, #2244)" $?
+[ "$(grep -c 'uses: actions/attest-build-provenance@' "$rb")" = 2 ]; ok "release-bundle makes exactly two attestations, one per sums file" $?
 has "$rpub" 'gh workflow run npm-publish\.yml --ref "refs/tags/\$TAG"$' && ! has "$rpub" 'workflow run npm-publish\.yml.*(-f|--field|--raw-field)'; ok "release-bundle dispatches npm-publish.yml on the QUALIFIED tag ref with no input" $?
 has "$rpub" "ref: \\$\\{\\{ format\\('refs/tags/\\{0\\}'"; ok "release-bundle checks out refs/tags/<tag>, never a bare name a branch could take" $?
 ! has "$rpub" 'git cat-file -e "\$TAG:'; ok "release-bundle reads the tag by its qualified name only" $?
@@ -60,7 +65,7 @@ has "$(cat "$pc")" 'cmp - deploy/provision/bundle-pin.json'; ok "npm-pack-check 
 ! has "$(cat "$pc")" '\|\| true'; ok "npm-pack-check has no || true" $?
 [ "$(body "$rb" | grep -c 'actions: write')" = 1 ] && has "$rpub" '^      actions: write$'; ok "actions: write is in the release-bundle publish job only, once" $?
 ! has "$(job "$rb" package)" 'write'; ok "the release-bundle pull request job holds no write permission" $?
-a=$(grep -n 'attest-build-provenance' "$rb" | head -1 | cut -d: -f1); u=$(grep -n 'bash deploy/release/upload-assets.sh ' "$rb" | head -1 | cut -d: -f1); d=$(grep -n 'gh workflow run npm-publish' "$rb" | head -1 | cut -d: -f1)
+a=$(grep -n 'attest-build-provenance' "$rb" | tail -1 | cut -d: -f1); u=$(grep -n 'bash deploy/release/upload-assets.sh ' "$rb" | head -1 | cut -d: -f1); d=$(grep -n 'gh workflow run npm-publish' "$rb" | head -1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$u" ] && [ -n "$d" ] && [ "$u" -lt "$a" ] && [ "$a" -lt "$d" ]; ok "order in release-bundle: upload, attest, dispatch" $?
 
 # ---- mutations: only at the top level
@@ -105,6 +110,9 @@ if [ -z "${WF_DIR:-}" ]; then
   mutate unpinned npm-publish.yml "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0" "actions/setup-node@v4"
   mutate no-provenance npm-publish.yml " --provenance --access public" " --access public"
   mutate scripts-run npm-publish.yml '--access public --ignore-scripts' '--access public'
+  mutate no-wp-pin npm-publish.yml '--dir "$RUNNER_TEMP/assets" --dir-wp "$RUNNER_TEMP/assets-wp" ' '--dir "$RUNNER_TEMP/assets" '
+  mutate no-wp-pin-dry npm-publish.yml '--dir "$d" --dir-wp "$w" ' '--dir "$d" '
+  mutate no-wp-attest-in-rb release-bundle.yml 'subject-path: ${{ runner.temp }}/published/SHA256SUMS' 'subject-path: ${{ runner.temp }}/published/a.SHA256SUMS'
   mutate no-attest-in-rb release-bundle.yml "uses: actions/attest-build-provenance@" "uses: actions/checkout@"
   mutate dispatch-input release-bundle.yml 'gh workflow run npm-publish.yml --ref "refs/tags/$TAG"' 'gh workflow run npm-publish.yml --ref "refs/tags/$TAG" -f tag="$TAG"'
   mutate dispatch-on-main release-bundle.yml 'gh workflow run npm-publish.yml --ref "refs/tags/$TAG"' 'gh workflow run npm-publish.yml'

@@ -17,8 +17,10 @@ cat > "$work/bin/gh" <<'STUB'
 # gh attestation verify <file> --repo R --signer-workflow W --source-ref REF --source-digest SHA ...
 echo "$*" >> "$STUB_LOG"
 [ "$1 $2" = "attestation verify" ] || exit 9
-wf=""; ref=""; dg=""
+file=$3; wf=""; ref=""; dg=""
 while [ $# -gt 0 ]; do case "$1" in --signer-workflow) wf=$2; shift 2 ;; --source-ref) ref=$2; shift 2 ;; --source-digest) dg=$2; shift 2 ;; *) shift ;; esac; done
+# STUB_ATT_FILES, when set, names the only files (by basename) that have an attestation
+if [ -n "${STUB_ATT_FILES:-}" ]; then case " $STUB_ATT_FILES " in *" $(basename "$file") "*) ;; *) echo "no attestation for $(basename "$file")" >&2; exit 1 ;; esac; fi
 [ "$wf" = "$STUB_ATT_WF" ] && [ "$ref" = "$STUB_ATT_REF" ] && [ "$dg" = "$STUB_ATT_SHA" ] || { echo "no matching attestation" >&2; exit 1; }
 STUB
 chmod +x "$work/bin/gh"
@@ -73,6 +75,44 @@ fresh; : > "$work/assets/a.SHA256SUMS"; run --dry; expect "an empty a.SHA256SUMS
 fresh; run --dry --tag v1.2; expect "a malformed tag is refused" 1 $?
 fresh; rm "$work/assets/a.SHA256SUMS"; run --dry; expect "a missing a.SHA256SUMS is refused" 1 $?
 
+# ---- the b-dosql set (--dir-wp, pagefeather#2244): the same checks on SHA256SUMS and the unprefixed assets ----
+freshwp() { # fresh, plus a b-dosql set in $work/assets-wp
+  fresh; rm -rf "$work/assets-wp"; mkdir "$work/assets-wp"
+  echo uno > "$work/assets-wp/manifest.json"; echo dos > "$work/assets-wp/index.js"; echo tres > "$work/assets-wp/NOTICE"
+  (cd "$work/assets-wp" && for f in NOTICE index.js manifest.json; do echo "$(h "$f")  $f"; done > SHA256SUMS)
+}
+runwp() { bash "$pin" --dir "$work/assets" --dir-wp "$work/assets-wp" --tag "$TAG" --out "$work/pin.json" "$@" > "$work/out" 2>&1; }
+freshwp; : > "$STUB_LOG"; runwp --attest "$REPO" "$SHA"; expect "a good attested pair of sets pins" 0 $?
+wantwp=$(h "$work/assets-wp/SHA256SUMS")
+grep -q "\"sha256\": \"$want\"" "$work/pin.json" && grep -q "\"sha256Wp\": \"$wantwp\"" "$work/pin.json"; expect "the pin holds both digests, one per kind" 0 $?
+[ "$(grep -c '^attestation verify' "$STUB_LOG")" = 2 ] && grep -q "SHA256SUMS" "$STUB_LOG"; expect "both sums files are attestation-verified" 0 $?
+loadpin2() { node --input-type=module -e 'const { loadPin } = await import(process.argv[1]); try { const p = await loadPin(process.argv[2], process.argv[3], process.argv[4]); console.log(JSON.stringify(p)); } catch (e) { console.log("REFUSED " + e.message); process.exit(3); }' "$PWD/deploy/provision/bundle-fetch.mjs" "$1" "$2" "$3"; }
+loadpin2 "$work/pin.json" "${TAG#v}" wp | grep -q "\"sha256\":\"$wantwp\""; expect "bundle-fetch loadPin kind wp reads the b-dosql digest the script wrote" 0 $?
+loadpin2 "$work/pin.json" "${TAG#v}" a | grep -q "\"sha256\":\"$want\""; expect "bundle-fetch loadPin kind a still reads the a digest" 0 $?
+fresh; run --dry; loadpin2 "$work/pin.json" "${TAG#v}" wp > "$work/lp" 2>&1; expect "a pin made without --dir-wp is refused for kind wp by bundle-fetch" 3 $?
+grep -q 'sha256Wp' "$work/lp"; expect "and the refusal names the b-dosql digest" 0 $?
+! grep -q sha256Wp "$work/pin.json"; expect "no --dir-wp writes no b-dosql digest (the a-only pin is unchanged)" 0 $?
+
+freshwp; STUB_ATT_FILES="a.SHA256SUMS" runwp --attest "$REPO" "$SHA"; expect "SHA256SUMS with no attestation is refused (only a.SHA256SUMS attested)" 1 $?
+untouched; expect "a refused b-dosql attestation writes no pin" 0 $?
+freshwp; STUB_ATT_FILES="SHA256SUMS" runwp --attest "$REPO" "$SHA"; expect "a.SHA256SUMS with no attestation is refused when --dir-wp is given" 1 $?
+untouched; expect "a refused a attestation writes no pin" 0 $?
+freshwp; runwp --dry; expect "--dry pins the pair without gh" 0 $?
+freshwp; echo tampered > "$work/assets-wp/index.js"; runwp --dry; expect "a changed b-dosql asset is refused" 1 $?
+untouched; expect "a changed b-dosql asset writes no pin" 0 $?
+freshwp; echo extra > "$work/assets-wp/extra.js"; runwp --dry; expect "a b-dosql file SHA256SUMS does not name is refused" 1 $?
+freshwp; echo x > "$work/assets-wp/a.stray"; runwp --dry; expect "an a. file in the b-dosql folder is refused" 1 $?
+freshwp; echo x > "$work/assets-wp/a.stray"; echo "$(h "$work/assets-wp/a.stray")  a.stray" >> "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "an a. name in the b-dosql sums is refused even when the file is there" 1 $?
+untouched; expect "an a. name in the b-dosql sums writes no pin" 0 $?
+freshwp; rm "$work/assets-wp/index.js"; runwp --dry; expect "a b-dosql asset the sums names but the folder lacks is refused" 1 $?
+freshwp; head -n 1 "$work/assets-wp/SHA256SUMS" >> "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "a duplicate b-dosql line is refused" 1 $?
+freshwp; printf '%s  ../index.js\n' "$(printf 'a%.0s' $(seq 1 64))" > "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "a path in a b-dosql name is refused" 1 $?
+freshwp; : > "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "an empty SHA256SUMS is refused" 1 $?
+freshwp; rm "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "a missing SHA256SUMS is refused" 1 $?
+freshwp; bash "$pin" --dir "$work/assets" --dir-wp "$work/assets" --tag "$TAG" --out "$work/pin.json" --dry > "$work/out" 2>&1; expect "the same folder for both sets is refused" 1 $?
+freshwp; bash "$pin" --dir "$work/assets" --dir-wp "$work/nodir" --tag "$TAG" --out "$work/pin.json" --dry > "$work/out" 2>&1; expect "a --dir-wp that is not a folder is refused" 1 $?
+freshwp; echo tampered > "$work/assets/a.mod.js"; runwp --dry; expect "a changed a asset is still refused when --dir-wp is given" 1 $?
+
 # Mutations: each removes one check from a copy of the script. Run only at the top level (NPM_PIN unset). Every mutant must turn
 # this test red, and the edit must have changed the copy (an edit that did not load proves nothing).
 if [ -z "${NPM_PIN:-}" ]; then
@@ -88,6 +128,10 @@ if [ -z "${NPM_PIN:-}" ]; then
   mutate no-digest-check '[ "$(hash256 "$f")" = "$h" ]' 'true'
   mutate no-name-set '[ "$have" != "$named" ]' '[ 0 = 1 ]'
   mutate no-shape '[ "$bad" = 0 ]' 'true'
+  mutate no-wp-attest 'for att in "$sums" ${sumswp:+"$sumswp"}; do' 'for att in "$sums"; do'
+  mutate no-wp-check-set 'reswp=$(check_set "$dirwp" "") || exit 1' 'reswp="$(hash256 "$sumswp") 0"'
+  mutate no-wp-a-guard "[ \"\$bad\" != 0 ] || bad=\$(grep -Ec '^[0-9a-f]{64}  a\\.' \"\$s\")" ':'
+  mutate no-wp-digest '"sha256Wp": "%s"' '"sha256Wp": "0"'
   mutate no-mode-guard '[ -n "$dir" ] && [ -n "$tag" ] && [ -n "$out" ] && [ -n "$mode" ] || usage' 'true'
 fi
 exit "$fail"

@@ -34,6 +34,12 @@ The release procedure is [docs/engineering/releasing.md](../../docs/engineering/
 
 The approach-A assets are the same table with every name prefixed `a.`: `a.index-a-lean.js`, `a.<hash>-<name>.wasm` and `.zip`, `a.manifest.json`, `a.wordpress-static.tar.gz`, `a.NOTICE`, `a.SOURCE`, `a.LICENSES.tar.gz`, `a.SHA256SUMS`. Inside `a.manifest.json` the module names are the real ones (no prefix), because they are the names `index-a-lean.js` imports. A loader reads asset `a.<name>` for module `<name>`. The pack index works the same way: `asset` is `oc-0.zip`, and the file in the release is `a.oc-0.zip`. CI checks that no `a.` asset name equals a b-dosql one.
 
+## The npm package pins both bundles (#2244)
+
+The `pagefeather` npm package fetches a release bundle and checks it against a pin, `deploy/provision/bundle-pin.json`. The pin holds one digest per kind: `sha256` is the digest of `a.SHA256SUMS` (approach A) and `sha256Wp` is the digest of `SHA256SUMS` (the b-dosql bundle). `release-bundle.yml` attests both files. `npm-publish.yml` verifies both attestations, checks each set against its sums file, and writes both digests (`deploy/release/npm-pin.sh --dir ... --dir-wp ...`). `bundle-fetch.mjs` takes a kind (`a` or `wp`) on one code path, and refuses a kind whose digest the pin lacks, by name.
+
+**The first release that can pin the b-dosql bundle is the first one cut after the pull request for #2244 merges.** Only that release's `release-bundle` run attests `SHA256SUMS`. Every earlier release has no such attestation, and every earlier package has a pin with no `sha256Wp`. Those packages refuse a b-dosql fetch and say so (the message names `sha256Wp`). An earlier tag cannot be pinned later: its assets are never replaced, and its attestation cannot be made after the fact.
+
 ## Which engine
 
 A `vX.Y.Z` product release ships the pinned lean engine in both bundles (b-dosql and approach-A), from `runtime/engine.lock` (#771, #1027). `prepare.sh` applies the loader patches. `build-bundle.sh` packages the lean-bundle notices. `PHP_ENGINE=npm` builds the npm Playground engine and packages the playground notices instead.
