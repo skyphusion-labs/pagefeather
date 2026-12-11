@@ -259,6 +259,7 @@ jobs:
           bash deploy/tests/fault-inject-test.sh
           bash deploy/tests/heap-probe-test.sh
           bash deploy/tests/db-clock-tick-test.sh
+          bash deploy/tests/boot-sql-prefetch-test.sh
           bash deploy/tests/page-cache-ttl-test.sh
           bash deploy/tests/conformance-test.sh
           bash deploy/tests/conformance-marker-test.sh
