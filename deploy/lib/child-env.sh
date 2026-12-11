@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Which child process gets which secret (#2233, TM-ADOPT1211-T2). Sourced by deploy.sh.
+# Which child process gets which secret (#2233, TM-ADOPT1211-T2). Sourced by deploy.sh and import.sh.
 #
 # deploy.sh needs CLOUDFLARE_API_TOKEN, and for variant a a database password and maybe an Access client secret. A child
 # that does not use one must not hold it: the build downloads code (npm packages, WordPress, plugins) and runs Node and PHP
@@ -19,7 +19,8 @@
 # another TF_VAR_) still reaches every child, the build included. The README says so too.
 
 # Every name terraform init must not see: the secrets of the list below, without the R2 state key. Init downloads providers
-# and reads the state; it needs the AWS_ names (the R2 backend, DEPLOY_STATE=r2) and no token or database value.
+# and reads the state; it needs the AWS_ names (the R2 backend, DEPLOY_STATE=r2) and no token or database value. tf_init
+# (lib/tf-init.sh, _tf_init_clean) unsets exactly these names in its init subshell; deploy.sh and import.sh both source this file.
 PF_NOSECRET_INIT_VARS="CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CF_CURL_TOKEN TF_VAR_mysql_password TF_VAR_mysql_access_client_id TF_VAR_mysql_access_client_secret MYSQL_PASSWORD MYSQL_ACCESS_CLIENT_ID MYSQL_ACCESS_CLIENT_SECRET VULTR_API_KEY PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID"
 
 # Every name a build step must not see: the init list plus the R2 state key (the state holds the database password, the
@@ -33,13 +34,6 @@ PF_NOSECRET_VARS="$PF_NOSECRET_INIT_VARS AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 nosecrets() {
   # shellcheck disable=SC2086 # the names are a fixed word list
   ( unset $PF_NOSECRET_VARS; "$@" )
-}
-
-# nosecrets_init <command...>: the same for terraform init: PF_NOSECRET_INIT_VARS only, the AWS_ names stay. The unset also
-# drops the TF_VAR_ shell variables, so the terraform function has nothing to hand on. tf_init (lib/tf-init.sh) calls it.
-nosecrets_init() {
-  # shellcheck disable=SC2086 # the names are a fixed word list
-  ( unset $PF_NOSECRET_INIT_VARS; "$@" )
 }
 
 # child_env_init: a TF_VAR_ secret or a MYSQL_ credential the operator exported is no longer exported (its value stays as a

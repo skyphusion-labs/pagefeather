@@ -147,5 +147,39 @@ for tok in './prepare.sh' './build.sh' 'npm ci' 'opcache' 'remote_pack_build "' 
 done
 ok "all $sites build call sites in deploy.sh go through nosecrets (not wrapped:${unwrapped:- none})" "$([ "$sites" = 8 ] && [ -z "$unwrapped" ] && echo 1 || echo 0)"
 
+# #2251 item 1: every function of child-env.sh has a caller outside it. A helper nobody calls (nosecrets_init was one) is
+# a comment that says "tf_init calls it" and nothing does.
+orphans=""
+for fn in $(sed -nE 's/^([a-z_]+)\(\) *[({].*/\1/p' "$ROOT/deploy/lib/child-env.sh"); do
+  grep -rqE "(^|[^A-Za-z0-9_])$fn([^A-Za-z0-9_]|$)" "$ROOT/deploy" --include='*.sh' --exclude=child-env.sh --exclude=child-env-test.sh \
+    || orphans="$orphans $fn"
+done
+ok "every function of child-env.sh has a caller (without:${orphans:- none})" "$([ -z "$orphans" ] && echo 1 || echo 0)"
+
+# #2251 item 2: import.sh runs terraform init with the same name list as deploy.sh. The real import.sh runs with a terraform
+# stub that records the environment of init and then fails `output`, so import stops right after init (no network).
+rm -rf "$T/rec2"; mkdir -p "$T/rec2" "$T/ibin"
+cat > "$T/ibin/terraform" <<STUB
+#!/bin/sh
+[ "\$1" = init ] && env > "$T/rec2/tfinit"
+[ "\$1" = output ] && exit 1
+exit 0
+STUB
+printf '#!/bin/sh\necho pdo_sqlite\n' > "$T/ibin/php"
+chmod +x "$T/ibin/terraform" "$T/ibin/php"
+echo 'CREATE TABLE wp_options (a int);' > "$T/dump.sql"
+env -i PATH="$T/ibin:$PATH" HOME="${HOME:-/tmp}" TMPDIR="${TMPDIR:-/tmp}" NAME=pf2251-import URL=https://x.example DUMP="$T/dump.sql" \
+  CLOUDFLARE_API_TOKEN=sentinel-cf-token CLOUDFLARE_API_KEY=sentinel-cf-key CF_CURL_TOKEN=sentinel-cf-curl \
+  TF_VAR_mysql_password=sentinel-tfvar-pw MYSQL_PASSWORD=sentinel-mysql-pw VULTR_API_KEY=sentinel-vultr \
+  AWS_ACCESS_KEY_ID=sentinel-aws-id AWS_SECRET_ACCESS_KEY=sentinel-aws-secret \
+  bash "$ROOT/deploy/import.sh" > "$T/import.out" 2>&1
+ok "import.sh ran terraform init" "$([ -s "$T/rec2/tfinit" ] && echo 1 || echo 0)"
+iileak=""
+for n in $SECRET_NAMES; do
+  case " $INIT_KEEP " in *" $n "*) ;; *) grep -q "^$n=" "$T/rec2/tfinit" 2>/dev/null && iileak="$iileak $n" ;; esac
+done
+ok "import.sh's terraform init sees none of the secret names but the AWS_ ones (leaks:${iileak:- none})" "$([ -s "$T/rec2/tfinit" ] && [ -z "$iileak" ] && echo 1 || echo 0)"
+ok "import.sh's terraform init keeps the AWS_ names for the R2 backend" "$(grep -q '^AWS_ACCESS_KEY_ID=sentinel-aws-id$' "$T/rec2/tfinit" 2>/dev/null && grep -q '^AWS_SECRET_ACCESS_KEY=sentinel-aws-secret$' "$T/rec2/tfinit" && echo 1 || echo 0)"
+
 [ "$fails" = 0 ] && echo "child-env: all checks pass" || echo "child-env: $fails failing check(s)"
 exit $((fails > 0))

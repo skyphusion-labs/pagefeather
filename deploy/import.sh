@@ -83,6 +83,10 @@ fi
 : "${URL:?set URL to the site address that deploy.sh printed}"
 # Terraform state of the site, as deploy.sh keeps it (DEPLOY_STATE; tf-backend.sh).
 TF="$ROOT/deploy/terraform"
+# #2251: the same child-env list as deploy.sh. tf_init (tf-backend.sh) unsets PF_NOSECRET_INIT_VARS in its init subshell, so
+# without this file terraform init in import.sh would hold the Cloudflare token and the database values.
+# shellcheck source=SCRIPTDIR/lib/child-env.sh
+. "$ROOT/deploy/lib/child-env.sh"
 # shellcheck source=SCRIPTDIR/tf-backend.sh
 . "$ROOT/deploy/tf-backend.sh"
 TF_READY=""

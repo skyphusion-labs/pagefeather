@@ -144,6 +144,33 @@ ok('A3 http_allow: a hostile value round-trips', esc({ http_allow: '.a"\\\nb' },
 ok('A3 php_env: a single quote is refused', refuses({ php_env: "a'b" }, /PHP_ENV/));
 ok('A3 php_env: a newline is refused', refuses({ php_env: 'a\nb' }, /PHP_ENV/));
 
+// #2251: the render child gets an allowlist, not the caller's environment. A `node` shim first on PATH records the
+// environment of the child (render_user_parts runs node) and then runs the real node, so the record is what the child
+// really held. The secrets below must not be in it; a setting (OBSERVABILITY) and PATH must be.
+import { mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as WT from '../wrangler-toml.mjs';
+const { renderUserParts } = WT;
+const RENDER_ENV_ALLOW = WT.RENDER_ENV_ALLOW || null; // absent on the old code: the check below then fails
+const shimDir = mkdtempSync(join(tmpdir(), 'wt-shim-'));
+const record = join(shimDir, 'child-env.txt');
+writeFileSync(join(shimDir, 'node'), `#!/bin/sh\nenv >> '${record}'\nexec '${process.execPath}' "$@"\n`);
+chmodSync(join(shimDir, 'node'), 0o755);
+const SECRETS = {
+  CLOUDFLARE_API_TOKEN: 'sentinel-cf-token', CF_CURL_TOKEN: 'sentinel-cf-curl', AWS_SECRET_ACCESS_KEY: 'sentinel-aws',
+  AWS_ACCESS_KEY_ID: 'sentinel-aws-id', TF_VAR_mysql_password: 'sentinel-tfvar', MYSQL_PASSWORD: 'sentinel-mysql',
+  SPIKE_TOKEN: 'sentinel-spike', TURNSTILE_SECRET: 'sentinel-turnstile', GITHUB_TOKEN: 'sentinel-gh', NPM_TOKEN: 'sentinel-npm',
+};
+try {
+  renderUserParts('one', 'https://wp-one.sub.workers.dev', { ...baseEnv, PATH: `${shimDir}:${process.env.PATH}`, OBSERVABILITY: '1', ...SECRETS });
+} catch (e) { console.log('render for the env record threw:', e.message); }
+const seen = existsSync(record) ? readFileSync(record, 'utf8') : '';
+ok('the render child ran (the shim recorded an environment)', /^PATH=/m.test(seen));
+ok('the render child keeps the setting it reads (OBSERVABILITY)', /^OBSERVABILITY=1$/m.test(seen));
+for (const [k, v] of Object.entries(SECRETS)) ok(`the render child does not get ${k}`, seen !== '' && !seen.includes(v));
+ok('no credential name is on the render allowlist', !!RENDER_ENV_ALLOW && !RENDER_ENV_ALLOW.some((k) => /(^|_)(TOKEN|SECRET)(_|$)|^MYSQL_PASSWORD$|API_KEY|^AWS_|^TF_VAR_/.test(k)));
+rmSync(shimDir, { recursive: true, force: true });
+
 if (fail) {
   console.error(`${fail} failed, ${pass} passed`);
   process.exit(1);
