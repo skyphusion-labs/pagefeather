@@ -164,7 +164,7 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/published/a.SHA256SUMS
           create-storage-record: false
-      - name: Attest SHA256SUMS (the b-dosql bundle: the npm package pins its digest too, #2244)
+      - name: 'Attest SHA256SUMS (the b-dosql bundle: the npm package pins its digest too, #2244)'
         # Subject: the file just downloaded and verified above. The first release made after #2244 merged is the first with this
         # attestation, so it is the first the package can pin the b-dosql bundle for.
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
