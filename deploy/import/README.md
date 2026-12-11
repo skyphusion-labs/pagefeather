@@ -62,6 +62,8 @@ The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `t
 
    On PlanetScale (Vitess), use MySQL's `mysqldump` without `--single-transaction`: Vitess refuses `ROLLBACK TO SAVEPOINT`, so that flag fails. `mariadb-dump` also fails, because it sends `MAX_STATEMENT_TIME`, which only MariaDB has (measured by the lead on 2026-11-06 with mysqldump 8.4 against the a2 test database).
 
+If `import.sh` or `deploy.sh` stops, read the last lines and see [If a command stops](../../docs/guide/operator.md#if-a-command-stops). `deploy.sh` can be run again with the same command; a transient API read stopped it once (import3, step 3).
+
 The import replaces the whole database of the target site. Log in with the users and passwords of the source site.
 
 **The source WordPress must not be newer than the build's.** See "Rules and limits" below. Run `wp core version` on the source first.
@@ -69,6 +71,8 @@ The import replaces the whole database of the target site. Log in with the users
 Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for the work files.
 
 ## A source that is already SQLite
+
+**Known limit: no step here makes this file from a stock site.** A stock WordPress site on MySQL has no driver-made SQLite file, and this repository has no command that makes one from it. For that site, use `DUMP` (steps 1 to 4 above). Use `SQLITE` only when you already have the file. The SQLite path was not run in the pi1211 stranger rows for this reason.
 
 A site that already keeps its database in SQLite made by the `sqlite-database-integration` driver needs no MySQL dump. A c1 container store is one example, and so is its Litestream replica restored to a file. Give the file as `SQLITE` in place of `DUMP` (variant `b-dosql` only):
 

@@ -112,6 +112,8 @@ On Workers Paid it works. What to expect, measured on a 2 vCPU, 2 GB box ([row w
 - The log has the line `== activate WooCommerce`, and after it `"installed":true,"version":"11.2.1"` and `"active":true`. The version is the one that run installed.
 - Then go to the shop pages in [How do I get to my site?](#2-how-do-i-get-to-my-site).
 
+**If the command stops before the end.** A transient Cloudflare API error can stop `deploy.sh` (in one import run it stopped with exit 1 after 218 s, on a read of the deployments API, and printed that it was stopping). Read the last lines. Run the same command again. Do not go to step 5 until the command ends with exit 0. The general advice is in [If a command stops](operator.md#if-a-command-stops). We did not measure whether a second run always clears the error.
+
 ### Step 5: get your admin password
 
 ```sh

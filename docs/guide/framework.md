@@ -10,6 +10,8 @@ New to this from a traditional LAMP WordPress host (a Linux box with Apache or n
 
 This page is about `wp` (called b-dosql), the kind with zero outside infrastructure. The second kind is `a`: PHP-WASM in a Worker with MySQL through Hyperdrive. That is the real store path. It has its own flow in [onboarding.md](onboarding.md) (`site add --kind a`). Both kinds go through the same provisioning core.
 
+**Kind `wp` on the `deploy/wfp/site` command.** That command has no `wp` option. A plain `site add <name>` makes a `wp` site (a `b-dosql` site; it is the default), and `KIND=a site add <name>` makes a kind a site. The `--kind wp` flag exists only in the provisioning CLI below, which needs a SaaS zone.
+
 A `wp` site is WordPress with PHP and its SQLite database inside one Durable Object. It runs as a user Worker in the dispatch namespace. A site can be:
 
 - a content site (a blog or a brochure site); or
@@ -98,7 +100,7 @@ export WP_HOSTNAME=<name>.<your SaaS zone>
 
 # a WordPress site (a blog, or a WooCommerce store: same command)
 export BDOSQL_BUNDLE_DIR=<the built b-dosql bundle dir>
-node deploy/provision/cli.mjs add --kind wp blog
+node deploy/provision/cli.mjs add --kind wp blog      # `wp` is the b-dosql kind; deploy/wfp/site add has no --kind flag
 ```
 
 A store is the same kind of site. You turn on WooCommerce inside the site, as you would on any WordPress host.
