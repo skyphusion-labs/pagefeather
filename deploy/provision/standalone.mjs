@@ -301,8 +301,8 @@ export function openAdminFile(path) {
 }
 
 // O1: the database for a new site (pagefeather#1747): `onboard planetscale` in process, named after the site. It runs its own preflight
-// (#1742) before it creates anything. Returns the contract { hyperdrive_id, sql_mode, placement, ps_org, ps_database }. NOTE (ernst, open #2233): only
-// the org read and the tool probes get the filtered environment (deploy/onboard/derive.mjs); the pscale create calls still inherit the whole one.
+// (#1742) before it creates anything. Returns the contract { hyperdrive_id, sql_mode, placement, ps_org, ps_database }. Every pscale call,
+// the two creates included, gets the filtered environment pscaleEnv (deploy/onboard/derive.mjs; onboard.mjs since #2248).
 // onMade is called by onboard the moment `pscale database create` succeeds, so a later stop can name the database. onboardSkipPreflight: tests only.
 async function defaultOnboard({ name, env, acct, token, fetchImpl, log, run, onMade, skipPreflight }) {
   const m = await import('../onboard/onboard.mjs');

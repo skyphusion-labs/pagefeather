@@ -34,31 +34,24 @@ Every secret comes from the environment. The command refuses a secret on the com
 
 ## Check the plan
 
-<!-- CHANGES AFTER #1747: this section is replaced by one sentence. The one command will run the plan check before onboard. -->
-
-Today the plan check runs inside `worker add`, after `onboard` has made the database. On Workers Free, `onboard` would make a billed PlanetScale database and then `worker add` would refuse. So check the plan yourself before you start: in the Cloudflare dashboard, go to **Workers & Pages**, then **Plans**, and read the plan name. It must say **Workers Paid**.
+`worker add` checks the plan first, before it makes anything. On Workers Free it stops with exit 2 and makes no database.
 
 ## Make the site
 
 Run these in an empty folder. Put your values in place of the dots. Choose a short site name in place of `my-site`: lower-case letters, digits and hyphens.
 
-<!-- CHANGES AFTER #1747: the commands below are the lines the one command will replace. -->
-
 ```sh
 mkdir my-site && cd my-site
 export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... PSCALE_ORG=...
 export PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
-npx pagefeather@<version> onboard planetscale --name my-site --out onboard.env
-HYPERDRIVE_ID=$(sed -n 's/^HYPERDRIVE_ID=//p' onboard.env)   # read one value; never `source` onboard.env
-PLACEMENT=$(sed -n 's/^PLACEMENT=//p' onboard.env)
-npx pagefeather@<version> worker add --kind a my-site --hyperdrive "$HYPERDRIVE_ID" --placement "$PLACEMENT" --token-file ./my-site.token
+npx pagefeather@<version> worker add --kind a my-site --token-file ./my-site.token
 ```
 
 - **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). The `worker` command is on `main` and in no release yet: the latest release, 0.4.3, does not have it (`git tag --contains 45dc1bbb` lists no tag, read 2026-12-11). Use the first release after 0.4.3. Until then, run it from a clone as `node bin/pagefeather.mjs worker add ...`.
-- `onboard` makes the PlanetScale database and the Hyperdrive config. It prints no secret. Its output file has only the config id and the region.
-- `worker add` makes the Worker, marks it as yours (the tag `pagefeather-standalone`), and installs WordPress. It prints a JSON summary with the site address.
+- The one command checks the plan, fetches the bundle, then makes the PlanetScale database and the Hyperdrive config (named after the site), then makes the Worker, marks it as yours (the tag `pagefeather-standalone`), installs WordPress and checks the site. It prints no secret. It prints a JSON summary with the site address, the check result and the database name, and the login page last.
+- To use a Hyperdrive config you made yourself, add `--hyperdrive <id>`. Then no database is made.
 - **It never prints the admin password.** It writes `my-site.admin.json` (mode 600) with the user and the password. Log in, change the password, then delete that file.
-- **Exit codes.** 0 is done. 2 is a refusal, and nothing was made. 3 means something was left behind, and the message names it.
+- **Exit codes.** 0 is done. 1 means the site was made but the post-install check failed; the site stays, and the message says how to run the check again. 2 is a refusal: before the database step nothing was made; after it, the message names the Hyperdrive config and the PlanetScale database left behind (the database bills until you delete it). 3 means something was left behind or the site was not yet reachable for the check, and the message names it.
 - `worker add` refuses a name that already exists, also one that you made by hand. It never overwrites a Worker.
 
 ## Open your site
@@ -83,7 +76,7 @@ npx pagefeather@<version> worker add --kind a my-site --hyperdrive "$HYPERDRIVE_
    pscale database delete <database> --org "$PSCALE_ORG" --force
    ```
 
-   `<database>` is the `PS_DATABASE` value in `onboard.env`. `--force` is needed when there is no terminal ([why](onboarding.md#get-planetscale-through-cloudflare)). The Hyperdrive config `my-site` stays on your account until you delete it too ([how](../../deploy/onboard/README.md)).
+   `<database>` is `database.name` in the JSON summary of `worker add`. If you used `--hyperdrive`, it is the database you made yourself. `--force` is needed when there is no terminal ([why](onboarding.md#get-planetscale-through-cloudflare)). The Hyperdrive config `my-site` stays on your account until you delete it too ([how](../../deploy/onboard/README.md)).
 3. Delete the token file `my-site.token` and the admin file `my-site.admin.json`, and delete the API token in Cloudflare.
 
 ## Other ways to install
