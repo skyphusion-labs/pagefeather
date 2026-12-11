@@ -129,6 +129,8 @@ From [Containers pricing](https://developers.cloudflare.com/containers/platform/
 
 The token in `CLOUDFLARE_API_TOKEN` must be able to: deploy Workers (Workers Scripts edit), make Containers and push their image, make R2 buckets (Workers R2 Storage edit), and make an account API token (Account API Tokens edit), because Terraform makes the Litestream key. Without the last one, `terraform apply` fails at `cloudflare_account_token.litestream`. The deploy also reads the container rollout (`c1_wait`, issue #106); "Workers Containers Write", which making Containers needs, is enough for that (read 2026-11-06: applications and rollouts both 200 with a token that had only that group).
 
+**Account API Tokens edit is a high-risk permission.** A token that can make tokens can make one with any permission and no end date, and deleting this token does not delete the tokens it made. Use a short end date on it. After the deploy, list the account's tokens and delete any you do not know. After `destroy.sh`, check that the Litestream token is gone. **Make this token in the dashboard.** Cloudflare refuses API Tokens edit on a token made through the API (error 1001, [deploy/wfp/README.md](wfp/README.md#the-bucket-keys-273); measured on 2026-12-11 for a minted token with `Account API Tokens Write`, [#2199 comment](https://github.com/skyphusion-labs/pagefeather/issues/2199#issuecomment-7613549557)), so a script cannot make it.
+
 ### Mail for b-dosql
 
 `b-dosql` has no mail program either. `php/wp-mail-queue.php` hands each `wp_mail()` to the Worker, which sends it with the `send_email` binding after the request. The From address is `MAIL_FROM` when you set it. When you do not, and the site host is a domain that can send (not `workers.dev`), the address is `wordpress@<that host>`. A `workers.dev` site sends nothing until you set `MAIL_FROM`. The display name is `MAIL_FROM_NAME` only. It is not the name WooCommerce, and it is not `wordpress@skyphusionwp.dev`, unless you set that address yourself for a demo.
@@ -348,7 +350,7 @@ Tests: `deploy/tests/destroy-test.sh` (offline, local state, an `npx` stub).
 
 ## Terraform state holds secrets
 
-The admin password, the salt and the spike token are in the state. Keep it private: the local state is in `deploy/terraform/terraform.tfstate.d/` (ignored by git). To read the admin password:
+The admin password, the salt and the spike token are in the state. For variant `a`, the MySQL password is in the state too: `deploy/deploy.sh:272` sets `TF_VAR_mysql_password`, and `deploy/terraform/main.tf:76` stores it in `cloudflare_hyperdrive_config.wp`. Keep it private: the local state is in `deploy/terraform/terraform.tfstate.d/` (ignored by git). To read the admin password:
 
 ```sh
 cd deploy/terraform && terraform workspace select my-site && terraform output -raw admin_password
