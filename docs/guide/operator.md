@@ -12,7 +12,7 @@ This is the day-one walkthrough for one operator who runs a couple of WordPress 
 - Your Cloudflare **account id**, exported as `ACCOUNT_ID`. Every command below uses it.
 - Node and Wrangler (4.107.0 or later), and this repository.
 - Terraform (1.5 or later).
-- A Cloudflare **API token** with edit on: Workers Scripts, Workers KV, Workers for Platforms and R2. It does not need API Tokens: the short-lived keys that empty a bucket and put an import's uploads are R2 temporary credentials made from this token (#273), so the token can itself be made through the API. It is exported as `CLOUDFLARE_API_TOKEN`.
+- A Cloudflare **API token** with the permissions in [the measured list](../../deploy/wfp/README.md#the-deploy-token): Workers Scripts, Workers KV Storage and Workers R2 Storage (all Write) and Vectorize (Read at least). Account Settings Read was in the measured token but is not shown to be needed. That list has no Workers for Platforms group: Workers Scripts covers the dispatch namespace, and the measured token had none. Set an end date on the token and delete it when you are done; the account permissions reach every Worker, KV namespace and bucket of the account (Cloudflare has no narrower scope). It does not need API Tokens: the short-lived keys that empty a bucket and put an import's uploads are R2 temporary credentials made from this token (#273), so the token can itself be made through the API. It is exported as `CLOUDFLARE_API_TOKEN`.
 - Optional, recommended: keep the Terraform state in R2 (so it survives your shell). Set `WFP_STATE=r2` and the R2 state bucket's S3 key in `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`. Without it the state is local to the clone.
 
 Nothing is configured in the dashboard; everything below is a command.

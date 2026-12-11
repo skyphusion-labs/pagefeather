@@ -46,7 +46,9 @@ Limit of this page: Free was measured on 2026-11-15 for the memory limit ([#638]
 5. Make an API token: go to **My Profile**, then **API Tokens**, then **Create Token**, then **Create Custom Token**. Give it these permissions, for your account:
    - Account, **Workers Scripts**, Edit
    - Account, **Workers R2 Storage**, Edit
-   - Account, **Account Settings**, Read
+   - Account, **Account Settings**, Read (not measured as needed: a Workers for Platforms deploy ran without any call to it, [the measured list](../../deploy/wfp/README.md#the-deploy-token))
+
+   Set an end date on the token and delete it when you are done. Cloudflare has no narrower scope than the account, so these permissions reach every Worker and every R2 bucket of the account, not only this site's. If the account holds other Workers or buckets, use a separate test account. The [onboarding guide](onboarding.md) says the same.
 
    Select **Continue to summary**, then **Create Token**. Copy the token now. Cloudflare shows it only once.
 6. Copy your **Account ID**. It is on the right side of the **Workers & Pages** page.

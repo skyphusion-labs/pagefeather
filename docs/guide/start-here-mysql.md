@@ -52,6 +52,8 @@ We use two names, as on [Start here](start-here.md):
    - Account, **Vectorize**, Edit: only if you turn on search with `WP_VECTORIZE_SEARCH`. Search is off by default. Leave this line out when it is off.
    - Zone, **DNS**, Edit, on your SaaS zone (only if you make sites with a SaaS zone through `deploy/provision/cli.mjs`; see [the onboarding guide](onboarding.md#step-3-add-a-type-a-site))
 
+   Set an end date on the token and delete it when you are done. Cloudflare has no narrower scope than the account, so these permissions reach every Worker, KV namespace, R2 bucket, Hyperdrive config and Vectorize index of the account, not only this site's. If the account holds other resources, use a separate test account. The [onboarding guide](onboarding.md) says the same. The [measured permission list](../../deploy/wfp/README.md#the-deploy-token) is for the Workers for Platforms commands; Account Settings Read is not measured as needed there.
+
    Select **Continue to summary**, then **Create Token**. Copy the token now. Cloudflare shows it only once.
 6. Copy your **Account ID**. It is on the right side of the **Workers & Pages** page.
 
@@ -97,7 +99,7 @@ export PSCALE_ORG=...
 pscale password create my-store main deploy --role admin --org "$PSCALE_ORG"
 ```
 
-Use the `username` and the `password` it prints as `MYSQL_USER` and `MYSQL_PASSWORD`, `us-east.connect.psdb.cloud` as `MYSQL_HOST` (not the `aws.connect.psdb.cloud` host it prints), and your site name as `MYSQL_DATABASE`. The password is shown once.
+Use the `username` and the `password` it prints as `MYSQL_USER` and `MYSQL_PASSWORD`, `us-east.connect.psdb.cloud` as `MYSQL_HOST` (not the `aws.connect.psdb.cloud` host it prints), and your site name as `MYSQL_DATABASE`. The password is shown once. It is printed on the terminal, so keep it out of logs and tickets: do not run the command where the output is recorded (a CI step, a shared session log), and do not paste the password in an issue. The deploy also keeps it in the Terraform state ([Terraform state holds secrets](../../deploy/README.md#terraform-state-holds-secrets)).
 
 **Delete the Hyperdrive configuration that onboarding made, BEFORE the deploy.** Step 6 of onboarding makes a Hyperdrive configuration named after your site. This deploy makes its own configuration with the same name, and Cloudflare refuses a second one (error 2017, "A Hyperdrive config with the given name already exists"). The deploy does not use the first one, so delete it now, with the id in `onboard.env`. This does not touch the database or the login you just made:
 
