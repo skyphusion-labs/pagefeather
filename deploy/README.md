@@ -3,7 +3,7 @@
 One command makes the site, installs WordPress and measures it. Everything the site needs is code: Terraform makes the data plane, Wrangler deploys the code from a config that the script writes from the Terraform outputs. You do not copy an id by hand, and you do not click in a dashboard.
 
 ```sh
-export CLOUDFLARE_API_TOKEN=...   # Workers Scripts, D1 (and R2 if MEDIA=1)
+export CLOUDFLARE_API_TOKEN=...   # the default VARIANT=b-do: Workers Scripts, D1 (and R2 if MEDIA=1); not measured. VARIANT=b-dosql has no D1: see docs/guide/start-here.md, step 1
 export ACCOUNT_ID=...
 NAME=my-site ./deploy/deploy.sh
 ```

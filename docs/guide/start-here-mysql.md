@@ -47,12 +47,16 @@ We use two names, as on [Start here](start-here.md):
    - Account, **Workers R2 Storage**, Edit
    - Account, **Hyperdrive**, Edit
    - Account, **Hyperdrive PlanetScale Setup** (only for a new PlanetScale database made through Cloudflare, see [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare); Hyperdrive Edit does not cover it)
-   - Account, **Account Settings**, Read
+   - Account, **Account Settings**, Read (in the measured token of the site commands; not shown to be needed, [the measured list](../../deploy/wfp/README.md#the-deploy-token))
    - Account, **Vectorize**, Read (the `deploy/wfp/site` commands of the [onboarding guide](onboarding.md) read the site's search index, to check what exists. Read cannot make or delete an index.)
    - Account, **Vectorize**, Edit: only if you turn on search with `WP_VECTORIZE_SEARCH`. Search is off by default. Leave this line out when it is off.
-   - Zone, **DNS**, Edit, on your SaaS zone (only if you make sites with a SaaS zone through `deploy/provision/cli.mjs`; see [the onboarding guide](onboarding.md#step-3-add-a-type-a-site))
+   - Zone, **DNS**, Edit, on your SaaS zone (only if you make sites with a SaaS zone through `deploy/provision/cli.mjs`; see [the onboarding guide](onboarding.md#step-3-add-a-type-a-site)). That command also reads the zone (**Zone Read**). Its `setup` and `teardown` need more zone permissions: see the [npm package token table](onboarding.md#the-npm-package-no-clone).
 
    Set an end date on the token and delete it when you are done. Cloudflare has no narrower scope than the account, so these permissions reach every Worker, KV namespace, R2 bucket, Hyperdrive config and Vectorize index of the account, not only this site's. If the account holds other resources, use a separate test account. The [onboarding guide](onboarding.md) says the same. The [measured permission list](../../deploy/wfp/README.md#the-deploy-token) is for the Workers for Platforms commands; Account Settings Read is not measured as needed there.
+
+   This list is for approach A with `deploy.sh` and for the `deploy/wfp/site` commands. The npm package has its own list, in the [onboarding guide](onboarding.md#the-npm-package-no-clone). It asks for more on purpose: its `site remove` always asks for Queues Edit and Vectorize Edit. Here, Vectorize Read is always needed and Vectorize Edit only with `WP_VECTORIZE_SEARCH`.
+
+   The dashboard calls a permission **Edit**. The account's permission group list (`GET /accounts/{id}/tokens/permission_groups`) calls the same group **Write**: Workers Scripts Edit is the group `Workers Scripts Write`. [deploy/wfp/README.md](../../deploy/wfp/README.md#the-deploy-token) uses the API names.
 
    Select **Continue to summary**, then **Create Token**. Copy the token now. Cloudflare shows it only once.
 6. Copy your **Account ID**. It is on the right side of the **Workers & Pages** page.

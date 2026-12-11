@@ -69,7 +69,7 @@ Options:
 
 **Measured 2026-11-14** (the #512 live proof on the throwaway pf512, main `48bdc2a`, wrangler 4.107.0, run by the lead): `site add` (146 s) and `site remove` (29 s) ran to the end with a token that had exactly these groups and no API Tokens permission: Account Settings Read, Vectorize Write, Workers AI Read, Workers KV Storage Write, Workers R2 Storage Write, Workers Scripts Write. So that set is enough for the site commands. It does not show that each group is needed; only Vectorize is measured as needed (below).
 
-**For the site commands** (`site add`, `update`, `remove`, `import`, `restore`, `list`), on the account:
+**For the site commands** (`site add`, `update`, `remove`, `import`, `restore`, `list`), on the account. This table uses the API group names (`Write`). The dashboard calls the same groups **Edit**. The account's permission group list (`GET /accounts/{id}/tokens/permission_groups`) lists them as **Write**: Workers Scripts Edit is the group `Workers Scripts Write`. The other pages use the dashboard names. Other token lists: [Start here](../../docs/guide/start-here.md#step-1-set-up-cloudflare-in-your-browser) (b-dosql), [Start here: MySQL](../../docs/guide/start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser) and the [npm package](../../docs/guide/onboarding.md#the-npm-package-no-clone).
 
 | Permission | Why (the code that needs it) | Status |
 | --- | --- | --- |
@@ -79,6 +79,7 @@ Options:
 | Vectorize (Read at least) | every `site add` and `site remove` reads the site's search index for its footprint (`lib.sh site_footprint`) | measured as NEEDED: with a key that had no Vectorize permission, the add stopped at once with `search unknown` (exit 2). Vectorize Write, in the measured set, includes Read |
 | Vectorize Write | with `WP_VECTORIZE_SEARCH=1`, the per-site index is made and deleted (`ensure_search_index`, `remove_search_index`) | in the measured set; the search path itself was not run (search off) |
 | Workers AI Read | with `WP_VECTORIZE_SEARCH=1`, the site's `AI` binding for the embeddings | in the measured set; not exercised (search off) |
+| Hyperdrive Edit | kind a sites only (`site add`, `site remove`); a `b-dosql` site needs no Hyperdrive permission (below) | not measured |
 | Account Settings Read | no call in deploy/wfp was traced to it (`tokens/verify` needs no permission) | in the measured set; not shown to be needed |
 
 A `b-dosql` site needs no Hyperdrive permission: it has no Hyperdrive config, so `site remove` does not require Hyperdrive Read for it (#1590). When the token is refused the Hyperdrive list (HTTP 403) and the site's workspace is known to be `b-dosql`, the step prints "not read" and goes on. For a kind a site, or a site with no workspace (a failed kind a add), the read still fails closed. Kind a sites need Hyperdrive Edit (not measured).
