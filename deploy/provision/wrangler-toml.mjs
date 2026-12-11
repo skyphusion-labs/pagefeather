@@ -5,6 +5,7 @@
 // come from siteNames (#328 PR 1). Every golden must stay byte-identical.
 
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { siteNames } from './wp-site-config.mjs';
@@ -63,10 +64,23 @@ export const RENDER_ENV_ALLOW = [
   'COMMENT_HEADROOM', 'NAV_HEADROOM', 'OPCACHE_MC',
 ];
 
+// The one conditional name. conformance_turnstile (deploy/conformance.sh) compares TURNSTILE_SECRET with Cloudflare's published
+// always-pass test value and refuses a conformance build for any other value. That value is public, not a credential, so the
+// child gets TURNSTILE_SECRET when it equals it, and never otherwise. The constant is read from conformance.sh, the one
+// source; if it cannot be read, nothing is passed (the render then refuses, as a real secret would).
+function conformanceTestSecret() {
+  try {
+    const m = /^CONFORMANCE_TURNSTILE_SECRET=([A-Za-z0-9_-]+)$/m.exec(readFileSync(join(ROOT, 'deploy/conformance.sh'), 'utf8'));
+    return m ? m[1] : null;
+  } catch { return null; }
+}
+
 // The allowlisted names of `env`, with PATH and HOME falling back to this process (the old behaviour for those two).
 export function renderChildEnv(env = process.env) {
   const out = {};
   for (const k of RENDER_ENV_ALLOW) if (env[k] !== undefined) out[k] = env[k];
+  const test = conformanceTestSecret();
+  if (test && env.TURNSTILE_SECRET === test) out.TURNSTILE_SECRET = test;
   out.PATH = out.PATH || process.env.PATH;
   out.HOME = out.HOME || process.env.HOME || '';
   return out;
