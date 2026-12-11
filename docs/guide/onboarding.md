@@ -278,7 +278,7 @@ The CLI needs these settings. It finds the first two itself (#1777), the rest yo
 
 | Setting | Where it comes from |
 | --- | --- |
-| `CLOUDFLARE_API_TOKEN` | The token from [Start here, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). For this path it also needs **Zone, DNS, Edit** on your SaaS zone: the CLI writes the site's routing record there. |
+| `CLOUDFLARE_API_TOKEN` | The token from [Start here, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). For this path it also needs **Zone, DNS, Edit** on your SaaS zone, where the CLI writes the site's routing record, and **Zone, Zone Read**, where it reads the zone. `setup` and `teardown` need more: see the table under [The npm package](#the-npm-package-no-clone). |
 | `CLOUDFLARE_ACCOUNT_ID` | Found from the token when it sees one account (as `deploy/wfp/site` does, #1745). With more than one account the CLI stops and lists them; then set it. `onboard.env` sets it too. |
 | `WFP_KV_ID` | Found as the KV namespace titled `wp-wfp-sites`, the site map that `deploy/wfp/up.sh` makes. Set it to use another. |
 | `WFP_NAMESPACE` | The dispatch namespace. The default is `wp-wfp`. The CLI checks it exists. |
@@ -335,6 +335,10 @@ You can run the same steps with no clone of this repository. The npm package `pa
   | Zone | Workers Routes Edit | setup, teardown |
   | Zone | SSL and Certificates Edit | setup, teardown |
   | Zone | Zone WAF Edit | setup, teardown |
+
+  Each row is named from the code that makes the call, not measured with a token that has only these groups ([the trace, in the box README, section "Cloudflare API token permissions for this run"](../../tools/box/README.md)). This list differs from the others on purpose. `site remove` here always lists and deletes the site's two email queues and its search index, so it always needs Queues Edit and Vectorize Edit. Without Vectorize Edit it ends PARTIAL with exit 3. The `deploy/wfp/site` commands ask for Vectorize Read, and Vectorize Edit only with `WP_VECTORIZE_SEARCH` ([that list](../../deploy/wfp/README.md#the-deploy-token)). Account Settings Read is on the other lists; no call here was traced to it, so it is not in this table. On the zone, `site add` needs Zone Read and DNS Edit, and `site remove` needs DNS Edit.
+
+  The dashboard calls a permission **Edit**. The account's permission group list (`GET /accounts/{id}/tokens/permission_groups`) calls the same group **Write**: Workers Scripts Edit is the group `Workers Scripts Write`. [deploy/wfp/README.md](../../deploy/wfp/README.md#the-deploy-token) uses the API names.
 
   Set an end date on the token and delete it when you are done. The account permissions reach every Worker, KV namespace, bucket, Hyperdrive config, queue and index of the account, because Cloudflare has no narrower scope. Use a test account, or an account where that is acceptable.
 - A PlanetScale token for the database you make: the organization access `create_databases` and nothing more ([step 3 of PlanetScale](#get-planetscale-through-cloudflare)). For the remove, a second token with database-level access on the one site database, with a short `--ttl` (see "Stop it" above).
