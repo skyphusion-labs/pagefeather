@@ -6,7 +6,7 @@ import { readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { Refusal, parseArgs, parseDbFile, planCost, run, usage, TEST_ACCOUNT_PREFIX } from './runner.mjs';
+import { Refusal, ABORT_SIGNALS, parseArgs, parseDbFile, planCost, run, usage, TEST_ACCOUNT_PREFIX } from './runner.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const say = (s) => console.log(s);
@@ -26,7 +26,7 @@ async function main() {
 	const db = parseDbFile(readFileSync(dbFile, 'utf8'));
 	const ac = new AbortController();
 	let hits = 0;
-	for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { hits++; say(`${sig}: stopping after this step, then tearing down${hits > 1 ? ' (a second signal does not skip the teardown)' : ''}`); ac.abort(); });
+	for (const sig of ABORT_SIGNALS) process.on(sig, () => { hits++; say(`${sig}: stopping after this step, then tearing down${hits > 1 ? ' (a second signal does not skip the teardown)' : ''}`); ac.abort(); });
 	const r = await run({
 		token, acct, db, args, signal: ac.signal,
 		fetchImpl: fetch, probeFetch: fetch, now: Date.now, log: say, randomBytes,

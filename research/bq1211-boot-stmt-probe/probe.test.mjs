@@ -2,6 +2,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createProbe, statements, SQL_SMALL, SQL_BIG, MODES, BURNS, K_MAX, BURN_ITERS_MAX, TABLE } from './probe.mjs';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+test('N2: the gate compares the header with tokensEqual (constant time), not with an operator', () => {
+	const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'probe.mjs'), 'utf8');
+	assert.match(src, /await tokensEqual\(req\.headers\.get\('x-probe-token'\), env && env\.PROBE_TOKEN\)/);
+	assert.doesNotMatch(src, /PROBE_TOKEN\s*[!=]==|[!=]==\s*[^;\n]*PROBE_TOKEN/);
+});
 
 const TOKEN = 'probe-token-for-the-test';
 const SECRET_CELL = 'SECRET-OPTION-VALUE-9f3a';

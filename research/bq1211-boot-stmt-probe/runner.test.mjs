@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-	parseArgs, planCost, parseDbFile, percentile, summarize, formatTables, parseCsv, CSV_HEADER, run, buildBundle, rewriteImports, guardAccount,
+	parseArgs, planCost, parseDbFile, percentile, summarize, formatTables, parseCsv, CSV_HEADER, run, buildBundle, rewriteImports, guardAccount, ABORT_SIGNALS,
 	SCRIPT, HD_NAME, SECRET, TEST_ACCOUNT_PREFIX, DEFAULT_CELLS, READBACK_TRIES,
 } from './runner.mjs';
 import { createProbe, SQL_BIG } from './probe.mjs';
@@ -23,9 +23,12 @@ const nf = () => new Response(JSON.stringify({ success: false, errors: [{ code: 
 // The fake account. Reads of a deleted thing keep answering 200 for `lag` more reads (Cloudflare reads lag). A delete that is
 // `broken` answers 200 and removes nothing. Each upload is a new version: its own isolate (a new createProbe), and the first
 // `stale` requests after an upload are still served by the old version.
-function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = false, settings404 = false, openDoor = false, dbDown = false, stale = 1, uploadStatus = 200 } = {}) {
-	const w = { staleServed: 0, scripts: new Map(), hds: new Map(), calls: [], deletes: [], uploads: 0, secretSeen: null, versions: [], sdOn: false, prev: null };
-	if (scriptExists) w.scripts.set(SCRIPT, { nonce: 'x', secret: 'theirs', gone: 0, probe: null });
+// Options for the review fixes: hdLost (the create lands, the answer is a 500), hdExists (a bq1211 config is already there),
+// forcePreviews (the platform reads preview URLs back as on whatever was sent), cpuRead and obsRead (what the settings read answers).
+function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = false, settings404 = false, openDoor = false, dbDown = false, stale = 1, uploadStatus = 200, hdLost = false, hdExists = false, forcePreviews = false, cpuRead = null, obsRead = null } = {}) {
+	const w = { staleServed: 0, scripts: new Map(), hds: new Map(), calls: [], deletes: [], uploads: 0, secretSeen: null, versions: [], sdOn: false, prev: null, urls: [], sd: null };
+	if (hdExists) w.hds.set('hd-old', { name: 'bq1211-old-config', gone: 0 });
+	if (scriptExists) w.scripts.set(SCRIPT, { nonce: 'x', secret: 'theirs', gone: 0, probe: null, meta: { limits: { cpu_ms: 2000 }, observability: { enabled: false } } });
 	const mkProbe = (e) => createProbe({
 		now: (() => { let t = 1000; return () => (t += 3); })(),
 		spin: () => {}, randomId: () => 'iso' + w.versions.length.toString().padStart(5, '0'), log: () => {},
@@ -55,9 +58,10 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 				w.secretSeen = secret;
 				assert.deepEqual(meta.placement, { region: 'aws:us-east-1' });
 				assert.equal(meta.limits.cpu_ms, 2000);
+				assert.deepEqual(meta.observability, { enabled: false });
 				w.uploads++;
 				const old = s ? s.probe : null;
-				w.scripts.set(name, { nonce, secret, gone: 0, probe: mkProbe(), old, staleLeft: stale });
+				w.scripts.set(name, { nonce, secret, gone: 0, probe: mkProbe(), old, staleLeft: stale, meta });
 				w.versions.push(nonce);
 				return ok({ id: name });
 			}
@@ -66,12 +70,12 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 				if (s) s.gone = 1;
 				return ok(null);
 			}
-			if (m === 'POST' && sub === 'subdomain') { w.sdOn = true; return ok({ enabled: true, previews_enabled: false }); }
+			if (m === 'POST' && sub === 'subdomain') { w.sdOn = true; w.sd = JSON.parse(init.body); return ok(w.sd); }
 			if (m === 'GET') {
 				if (!s || (sub === 'settings' && settings404)) return nf();
 				if (s.gone) { if (s.gone++ > lag) { w.scripts.delete(name); return nf(); } }
-				if (sub === 'subdomain') return ok({ enabled: true, previews_enabled: false });
-				return ok({ placement: { region: 'aws:us-east-1' } });
+				if (sub === 'subdomain') return ok({ enabled: true, previews_enabled: false, ...(w.sd || {}), ...(forcePreviews ? { previews_enabled: true } : {}) });
+				return ok({ placement: { region: 'aws:us-east-1' }, limits: cpuRead === null ? s.meta.limits : { cpu_ms: cpuRead }, observability: obsRead === null ? s.meta.observability : obsRead });
 			}
 		}
 		if (p === '/hyperdrive/configs' && m === 'POST') {
@@ -79,6 +83,7 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 			assert.equal(b.caching.disabled, true);
 			assert.equal(b.name, HD_NAME);
 			w.hds.set('hd-id-1', { name: b.name, gone: 0 });
+			if (hdLost) return new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: 'upstream' }] }), { status: 500 });
 			return ok({ id: 'hd-id-1', name: b.name, caching: { disabled: true } });
 		}
 		if ((mm = /^\/hyperdrive\/configs\/([^/]+)$/.exec(p))) {
@@ -89,11 +94,12 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 			return ok({ id: mm[1], name: h.name, caching: { disabled: true } });
 		}
 		if (p === '/workers/scripts' && m === 'GET') return ok([...w.scripts.keys()].map((id) => ({ id })));
-		if (p === '/hyperdrive/configs' && m === 'GET') return ok([...w.hds.values()].map((h) => ({ name: h.name })));
+		if (p === '/hyperdrive/configs' && m === 'GET') return ok([...w.hds.entries()].map(([id, h]) => ({ id, name: h.name })));
 		throw new Error(`fake: unhandled ${m} ${p}`);
 	};
 	// The probe, from outside: the version the API holds, but the first `stale` requests after an upload see the old one.
 	w.probeFetch = async (url, init = {}) => {
+		w.urls.push(String(url));
 		const s = w.scripts.get(SCRIPT);
 		if (!s || s.gone) return new Response('', { status: 530 });
 		let target = s;
@@ -208,7 +214,7 @@ test('a full run: deploys, closed to a stranger, cold samples are fresh isolates
 	const r = await run(cfg);
 	assert.equal(r.code, 0, logs.join('\n'));
 	// R4
-	for (const what of ['no token', 'a wrong token', 'the token in the URL']) assert.ok(logs.some((l) => l.startsWith(`R4: ${what}: 404`)), what);
+	for (const what of ['no token', 'a wrong token', 'a wrong token in the URL']) assert.ok(logs.some((l) => l.startsWith(`R4: ${what}: 404`)), what);
 	// 4 cold samples (2 per cell x 2 cells) and 4 warm ones; cold means seq 1 on a never-seen iso
 	const rows = parseCsv(files.get('x.csv'));
 	const cold = rows.filter((x) => x.temp === 'cold' && x.pos === 0), warm = rows.filter((x) => x.temp === 'warm' && x.pos === 0);
@@ -232,6 +238,74 @@ test('a full run: deploys, closed to a stranger, cold samples are fresh isolates
 	// nothing secret in a log line or the CSV
 	const all = text + files.get('x.csv');
 	for (const secret of [TOKEN, DB.password, w.secretSeen]) assert.ok(secret && !all.includes(secret), 'a secret reached a log or the CSV');
+});
+test('S3: the real token is in no URL the runner calls; the stranger check sends a wrong value in the URL', async () => {
+	const w = world();
+	const { cfg, logs } = cfgFor(w);
+	assert.equal((await run(cfg)).code, 0, logs.join('\n'));
+	assert.ok(w.secretSeen && w.urls.length > 8, 'the instrument saw the token and the calls');
+	assert.deepEqual(w.urls.filter((u) => u.includes(w.secretSeen)), []);
+	assert.ok(w.urls.some((u) => /[?&]token=wrong-/.test(u)), 'a wrong value was sent in the URL');
+});
+test('S3: Workers Logs that read back as on stop the run, and the teardown still runs', async () => {
+	const w = world({ obsRead: { enabled: true } });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 1);
+	assert.match(logs.join('\n'), /observability \(Workers Logs\) does not read back as off/);
+	assert.equal(w.urls.length, 0, 'no request went to the probe');
+	assert.equal(w.scripts.size + w.hds.size, 0);
+});
+test('S4: a cpu_ms limit that does not read back as 2000 stops the run, and the teardown still runs', async () => {
+	for (const cpuRead of [10, 30000, undefined]) {
+		const w = world({ cpuRead: cpuRead === undefined ? 0 : cpuRead });
+		const { cfg, logs } = cfgFor(w);
+		const r = await run(cfg);
+		assert.equal(r.code, 1, String(cpuRead));
+		assert.match(logs.join('\n'), /cpu_ms limit does not read back as 2000/);
+		assert.equal(w.urls.length, 0);
+		assert.equal(w.scripts.size + w.hds.size, 0);
+	}
+});
+test('S2: preview URLs that read back as on stop the run, and the teardown still runs', async () => {
+	const w = world({ forcePreviews: true });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 1);
+	assert.match(logs.join('\n'), /workers\.dev did not read back as on with previews off/);
+	assert.equal(w.urls.length, 0, 'no request went to the probe');
+	assert.equal(w.sd.previews_enabled, false, 'the run asked for previews off');
+	assert.equal(w.scripts.size + w.hds.size, 0);
+});
+test('S1: a Hyperdrive create that lands and loses its answer: found by exact name, deleted, read back 404 by the same call', async () => {
+	const w = world({ hdLost: true });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 1, 'the run failed (no id)');
+	const text = logs.join('\n');
+	assert.match(text, /no id came back from the create; 1 found by exact name bq1211-boot-probe-hd/);
+	assert.deepEqual(w.deletes, ['hd hd-id-1']);
+	assert.match(text, /before hyperdrive config: \/hyperdrive\/configs\/hd-id-1: 200 \(present\)/);
+	assert.match(text, /after hyperdrive config: \/hyperdrive\/configs\/hd-id-1: 404 \(gone\)/);
+	assert.doesNotMatch(text, /TEARDOWN FAIL/);
+	assert.equal(w.hds.size, 0);
+});
+test('S1: a bq1211 Hyperdrive config that exists at the start is refused, never deleted, nothing created', async () => {
+	const w = world({ hdExists: true });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 2);
+	assert.match(logs.join('\n'), /1 Hyperdrive config\(s\) already start with bq1211/);
+	assert.deepEqual(w.deletes, []);
+	assert.equal(w.uploads, 0);
+	assert.ok(w.hds.has('hd-old'));
+	assert.ok(!w.calls.some((c) => c.startsWith('POST')), 'no create');
+});
+test('S5: the abort signals are SIGINT, SIGTERM and SIGHUP, and the command wires exactly that list', () => {
+	assert.deepEqual([...ABORT_SIGNALS].sort(), ['SIGHUP', 'SIGINT', 'SIGTERM']);
+	const src = readFileSync(join(here, 'run.mjs'), 'utf8');
+	assert.match(src, /for \(const sig of ABORT_SIGNALS\) process\.on\(sig,/);
+	assert.doesNotMatch(src, /\[\s*'SIG/);
 });
 test('R7: Cloudflare read lag is polled, bounded: a delete that shows 200 for three more reads still ends 404', async () => {
 	const w = world({ lag: 3 });
@@ -313,7 +387,7 @@ test('R8: no 32-hex account id, no database host, no token or password in the co
 		assert.doesNotMatch(text, /\b[0-9a-f]{32}\b/, `${f}: a 32-hex id`);
 		assert.doesNotMatch(text, /psdb\.cloud|pscale_pw_|\.planetscale\.com/, `${f}: a database host or password`);
 		assert.doesNotMatch(text, /fabcb25d/, `${f}: the production account`);
-		assert.doesNotMatch(text, /[–—]/, `${f}: a dash the style forbids`);
+		assert.doesNotMatch(text, /[\u2013\u2014]/, `${f}: a dash the style forbids`);
 	}
 	assert.equal(DEFAULT_CELLS.length, 6);
 	assert.ok(READBACK_TRIES >= 5);

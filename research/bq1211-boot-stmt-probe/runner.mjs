@@ -32,6 +32,9 @@ export const COLD_POLL_TRIES = 20;
 export const MAX_FAILED_SAMPLES = 5;
 export const CSV_HEADER = 'ts,cell,mode,burn,temp,sample,nonce,iso,seq,connect_ms,pos,label,wait_ms,rows,bytes';
 
+// The signals that stop the run and still tear down (S5): a closed terminal sends SIGHUP.
+export const ABORT_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM', 'SIGHUP']);
+
 export class Refusal extends Error { constructor(m) { super(m); this.refusal = true; } }
 
 // ---------- arguments ----------
@@ -239,6 +242,11 @@ export async function run(cfg) {
 		// A name that exists is not ours: refuse, never delete it.
 		const s0 = await call(c, 'GET', `/workers/scripts/${SCRIPT}/settings`);
 		if (s0.status !== 404) throw new Refusal(`${SCRIPT} already exists or cannot be read (HTTP ${s0.status}); refusing, nothing was changed`);
+		// A Hyperdrive config that starts bq1211 already exists: not ours to delete (it may hold a password). Fail closed on an unreadable list.
+		const pre = await call(c, 'GET', '/hyperdrive/configs');
+		if (!pre.ok || !Array.isArray(pre.result)) throw new Refusal(`could not read the Hyperdrive configs (HTTP ${pre.status}); refusing (fail closed)`);
+		const left = pre.result.filter((x) => String((x && x.name) || '').startsWith(NAME_PREFIX));
+		if (left.length) throw new Refusal(`${left.length} Hyperdrive config(s) already start with ${NAME_PREFIX}; remove them by hand and read them back 404, then run again; refusing, nothing was changed`);
 		const sub = await call(c, 'GET', '/workers/subdomain');
 		const subdomain = sub.ok && sub.result && typeof sub.result.subdomain === 'string' ? sub.result.subdomain : '';
 		if (!/^[a-z0-9-]{1,63}$/.test(subdomain)) throw new Refusal('the account has no workers.dev subdomain readable by this token; refusing');
@@ -246,7 +254,8 @@ export async function run(cfg) {
 		// Hyperdrive: caching off, its own config, the probe user only.
 		cleanup.push({ label: 'hyperdrive config', definite: false, id: null });
 		const hd = await call(c, 'POST', '/hyperdrive/configs', { name: HD_NAME, origin: { scheme: 'mysql', host: cfg.db.host, port: cfg.db.port, database: cfg.db.database, user: cfg.db.user, password: cfg.db.password }, caching: { disabled: true } });
-		if (!hd.ok || !hd.result || !hd.result.id) throw new Error(`hyperdrive create failed (HTTP ${hd.status})`);
+		// No id in the answer does not mean no config: a create can land and the answer be lost. The teardown then finds it by exact name (S1).
+		if (!hd.ok || !hd.result || !hd.result.id) throw new Error(`hyperdrive create did not answer with an id (HTTP ${hd.status}); the teardown looks for the config by exact name`);
 		const hdId = hd.result.id;
 		cleanup[0].id = hdId;
 		cleanup[0].definite = true;
@@ -258,7 +267,7 @@ export async function run(cfg) {
 		const upload = async (nonce) => {
 			const metadata = {
 				main_module: 'index.mjs', compatibility_date: COMPAT_DATE, compatibility_flags: ['nodejs_compat'],
-				placement: { region: args.placement }, limits: { cpu_ms: CPU_MS }, tags: [NAME_PREFIX],
+				placement: { region: args.placement }, limits: { cpu_ms: CPU_MS }, tags: [NAME_PREFIX], observability: { enabled: false },
 				bindings: [
 					{ type: 'hyperdrive', name: 'HYPERDRIVE', id: hdId },
 					{ type: 'plain_text', name: 'RUN_NONCE', text: String(nonce) },
@@ -278,11 +287,17 @@ export async function run(cfg) {
 		const sdr = await call(c, 'GET', `/workers/scripts/${SCRIPT}/subdomain`);
 		if (!sd.ok || !sdr.ok || !sdr.result || sdr.result.enabled !== true || sdr.result.previews_enabled !== false) throw new Error('workers.dev did not read back as on with previews off; stopping');
 		const settings = await call(c, 'GET', `/workers/scripts/${SCRIPT}/settings`);
-		log(`placement as the API reads it: ${JSON.stringify(settings.result && settings.result.placement ? settings.result.placement : null)} (asked ${args.placement})`);
-		// R4: the stranger. No token, a wrong token, the token in the URL: each a plain 404. Vantage: this host, no credentials.
+		const st = settings.ok && settings.result ? settings.result : null;
+		log(`placement as the API reads it: ${JSON.stringify(st && st.placement ? st.placement : null)} (asked ${args.placement})`);
+		// S4: the CPU limit is read back, not assumed. S3: Workers Logs (they keep URLs) are off, read back.
+		if (!st || !st.limits || st.limits.cpu_ms !== CPU_MS) throw new Error(`the Worker cpu_ms limit does not read back as ${CPU_MS}; stopping`);
+		if (!st.observability || st.observability.enabled !== false) throw new Error('observability (Workers Logs) does not read back as off; stopping');
+		// R4: the stranger. No token, a wrong token, a wrong token in the URL: each a plain 404. Vantage: this host, no credentials.
+		// The real token never goes in a URL (Workers Logs keep URLs). That a token in the URL opens nothing is proven offline (probe.test.mjs).
 		const pf = (url, headers = {}) => probeFetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(30000) });
 		const hello = `${base}?mode=hello`;
-		const strangers = [['no token', hello, {}], ['a wrong token', hello, { 'x-probe-token': 'wrong-' + hex(8, cfg.randomBytes) }], ['the token in the URL', `${hello}&token=${tokenValue}&x-probe-token=${tokenValue}`, {}]];
+		const wrong = 'wrong-' + hex(8, cfg.randomBytes);
+		const strangers = [['no token', hello, {}], ['a wrong token', hello, { 'x-probe-token': wrong }], ['a wrong token in the URL', `${hello}&token=${wrong}&x-probe-token=${wrong}`, {}]];
 		let ready = false;
 		for (let t = 0; t < COLD_POLL_TRIES && !ready; t++) { // the door is live when the right token is answered 200
 			try { const r = await pf(hello, { 'x-probe-token': tokenValue }); ready = r.status === 200; } catch { ready = false; }
@@ -339,11 +354,22 @@ export async function run(cfg) {
 			items.push({ label: 'worker secret PROBE_TOKEN', path: `/workers/scripts/${SCRIPT}/secrets/${SECRET}`, definite: sc.definite, del: null });
 			items.push({ label: 'worker script', path: `/workers/scripts/${SCRIPT}/settings`, definite: sc.definite, del: { path: `/workers/scripts/${SCRIPT}?force=true` } });
 		}
-		const hc = cleanup.find((x) => x.label === 'hyperdrive config' && x.id);
-		if (hc) items.push({ label: 'hyperdrive config', path: `/hyperdrive/configs/${encodeURIComponent(hc.id)}`, definite: hc.definite, del: { path: `/hyperdrive/configs/${encodeURIComponent(hc.id)}` } });
+		const hcl = cleanup.find((x) => x.label === 'hyperdrive config');
+		const addHd = (id, definite) => items.push({ label: 'hyperdrive config', path: `/hyperdrive/configs/${encodeURIComponent(id)}`, definite, del: { path: `/hyperdrive/configs/${encodeURIComponent(id)}` } });
+		if (hcl && hcl.id) addHd(hcl.id, hcl.definite);
 		// Delete order is item order: the script first (it holds the binding and the secret and the workers.dev name), the config after.
 		try {
-			if (cfg.acct && /^[0-9a-f]{32}$/.test(cfg.acct) && cfg.acct.startsWith(TEST_ACCOUNT_PREFIX) && (items.length || code !== 2)) {
+			if (cfg.acct && /^[0-9a-f]{32}$/.test(cfg.acct) && cfg.acct.startsWith(TEST_ACCOUNT_PREFIX) && (items.length || hcl || code !== 2)) {
+				if (hcl && !hcl.id) { // S1: the create was tried and no id came back. Find the config by exact name; delete it and read it back by the same call.
+					let lr;
+					try { lr = await call(c, 'GET', '/hyperdrive/configs'); } catch { lr = { ok: false, status: 0 }; }
+					if (!lr.ok || !Array.isArray(lr.result)) { code = 1; log(`TEARDOWN FAIL: hyperdrive/configs: the list could not be read (HTTP ${lr.status}), so a config whose create answer was lost cannot be found`); }
+					else {
+						const hits = lr.result.filter((x) => x && x.name === HD_NAME && typeof x.id === 'string' && x.id);
+						log(`hyperdrive config: no id came back from the create; ${hits.length} found by exact name ${HD_NAME}`);
+						for (const h of hits) addHd(h.id, true);
+					}
+				}
 				teardownRes = await teardown(c, items, { sleep, log });
 				if (!teardownRes.ok) code = 1;
 			}

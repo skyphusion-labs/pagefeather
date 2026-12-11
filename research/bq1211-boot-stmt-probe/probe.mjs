@@ -16,7 +16,7 @@
 //
 // Controls (ernst TM-BQ1211, rows R4 and R5):
 //  - the token is in the header (never the URL: Workers Logs keep URLs), compared with tokensEqual (runtime/token-equal.mjs). Without
-//    a valid token the answer is a plain 404 BEFORE any parse, any counter, any connect and any spin. An empty or unset secret never matches.
+//    a valid token the answer is a plain 404 BEFORE any parameter parse, any counter, any connect and any spin. An empty or unset secret never matches.
 //  - no SQL comes in and no row goes out. The statements are constants below, chosen by the short enum `mode`. The answer and the log
 //    lines hold labels, times, counts and sizes only. On an error: a class word and an errno, never the text.
 //  - the CPU burn has a top value (BURN_ITERS_MAX) and the Worker has a cpu_ms limit (the runner sets it). Out of bounds is a 400.

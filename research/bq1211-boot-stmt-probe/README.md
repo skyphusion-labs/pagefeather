@@ -40,10 +40,10 @@ After each cold sample the runner sends `--warm-per-deploy` more requests (defau
 | R1 | A per-run token, account only, expiry within 24 h. A lead step (below). | lead |
 | R2 | The run refuses unless `CF_ACCOUNT_ID` starts with `32ce15b8`, and the API says the token reaches exactly that one account. No route, no custom domain, no zone call. | `runner.mjs` `guardAccount` |
 | R3 | A read-only PlanetScale password on the existing test database. A lead step. The runner reads it from a mode-600 file and only hands it to the Hyperdrive config. | lead, `parseDbFile` |
-| R4 | The token header is checked before any database work; a plain 404 otherwise. The runner proves a 404 for no token, a wrong token and the token in the URL, then stops if any answers anything else. The vantage is the host that runs the runner: public internet, no Cloudflare credentials. workers.dev is on, preview URLs are off, both read back. | `probe.mjs`, `runner.mjs` |
-| R5 | No SQL in, no row out. A short enum picks the statements. The answer and log lines hold labels, times, counts and sizes. The burn has a top value (50,000,000 iterations) and the Worker has `cpu_ms = 2000`. | `probe.mjs` |
+| R4 | The token header is checked before any database work; a plain 404 otherwise. The runner proves a 404 for no token, a wrong token and a wrong value in the URL (the real token never goes in a URL: Workers Logs keep URLs), then stops if any answers anything else. The upload sets observability off and the run reads it back; it stops unless it reads off. The vantage is the host that runs the runner: public internet, no Cloudflare credentials. workers.dev is on, preview URLs are off, both read back. | `probe.mjs`, `runner.mjs` |
+| R5 | No SQL in, no row out. A short enum picks the statements. The answer and log lines hold labels, times, counts and sizes. The burn has a top value (50,000,000 iterations) and the Worker has `cpu_ms = 2000`; the run reads it back and stops unless it reads 2000. | `probe.mjs`, `runner.mjs` |
 | R6 | The cost is printed before the run (`--plan` prints it and calls nothing). Caching off, Smart Placement off, no new database. The lead announces the window and reads the account baseline. | `run.mjs`, lead |
-| R7 | The script secret, the script, and the Hyperdrive config: one read each BEFORE the delete (it must answer 200) and the same read AFTER it (polled, bounded, it must answer 404). A read that cannot answer 200 first fails the run. The final list calls for the `bq1211` prefix print their totals. Any read-back that is not 404 is exit 1. The teardown runs on every path: an error, a refusal after a create, and SIGINT or SIGTERM. | `runner.mjs` `teardown` |
+| R7 | The script secret, the script, and the Hyperdrive config: one read each BEFORE the delete (it must answer 200) and the same read AFTER it (polled, bounded, it must answer 404). A read that cannot answer 200 first fails the run. The final list calls for the `bq1211` prefix print their totals. Any read-back that is not 404 is exit 1. The teardown runs on every path: an error, a refusal after a create, and SIGINT, SIGTERM or SIGHUP. A Hyperdrive create whose answer is lost (no id) is found by its exact name, deleted, and read back 404 by the same call; the run refuses at the start if any `bq1211` Hyperdrive config already exists. | `runner.mjs` `teardown` |
 | R8 | No account id, database host or token in the committed code (a test scans for it). | `runner.test.mjs` |
 
 ## The run (the lead; paid account, nothing here runs in CI)
@@ -56,7 +56,8 @@ Every resource name starts `bq1211` (`bq1211-boot-probe`, `bq1211-boot-probe-hd`
    - Account: **Hyperdrive: Edit** (create, read, delete, list)
    - Account: **Account Settings: Read** (the account guard lists the accounts the token reaches)
    - No zone permission. No other account.
-3. On the PlanetScale test database (the existing PS-10, no new cluster): create a read-only password named `bq1211-probe` (R3), and apply `seed.sql` with a writer. Write a mode-600 file with `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (the probe password) for the runner.
+   - The token that mints this token (the privileged one) is never given to the runner. The runner gets only the per-run token.
+3. On the PlanetScale test database (the existing PS-10, no new cluster): create a read-only password named `bq1211-probe` (R3), and apply `seed.sql` with a writer. Write a mode-600 file with `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (the probe password) for the runner. If the seed writer is a new password, delete it after `seed.sql` is applied and read it back gone.
 4. Run, from the repo root, with Node 22 or later:
 
    ```
@@ -65,7 +66,7 @@ Every resource name starts `bq1211` (`bq1211-boot-probe`, `bq1211-boot-probe-hd`
    ```
 
    Read the token and the file from a mode-600 source; never put a value on the command line. `--plan` first prints the cost. Exit 0 means sampled and every read-back was 404.
-5. After the run (R1, R3): drop the table (`teardown.sql`) and read it back; delete the PlanetScale password and read it back gone; delete the per-run token and read it back not active; read the account baseline.
+5. After the run (R1, R3): drop the table (`teardown.sql`) and read it back; delete the PlanetScale password and read it back gone; delete the mode-600 database file; delete the per-run token and read it back not active; read the account baseline.
 6. Post the table (the runner prints it; the CSV is the raw data) on #2202 with n stated.
 
 Default size: 6 cells (`order` and `size`, each with burn `none`, `pre`, `during`), 20 cold samples each, 2 warm requests per deploy: 120 cold and 240 warm samples, 121 deploys, about 365 requests and at most 1,440 statements. Expected cost: nothing beyond the Workers paid plan the account already has. Uploads, workers.dev and Hyperdrive config creation have no per-use charge; the request count is under the plan's allowance by orders of magnitude (a retry storm is bounded to 20 polls per deploy). A read-only password on the existing database costs nothing. Cap it with `--n-cold`, `--warm-per-deploy` and `--cells`.
