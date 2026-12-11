@@ -34,7 +34,7 @@ import { scrubError } from '../provision/scrub.mjs';
 import { isMain } from '../provision/is-main.mjs';
 import { overridesSet } from '../provision/effective.mjs';
 import { preflight, formatReport } from './preflight.mjs';
-import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE } from './derive.mjs';
+import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE, pscaleEnv, azEnv, tfInitEnv, terraformEnv } from './derive.mjs';
 
 // Variables that move an onboard write target or a credential (names only are printed).
 const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME', 'ONBOARD_OUT', 'PS_DB_NAME', 'PSCALE_ORG', 'PS_REGION', 'PLACEMENT', 'HYPERDRIVE_ID', 'HYPERDRIVE_SQL_MODE', 'PLANETSCALE_SERVICE_TOKEN', 'PLANETSCALE_SERVICE_TOKEN_ID',
@@ -95,8 +95,11 @@ function requireEnv(env, keys, provider) {
 
 // A default shell runner: spawn a command, feed optional stdin, collect output.
 // Injected (io.run) so tests drive every provider path with no real CLI.
+// #2233: the child gets exactly the `env` its caller passes (an allowlist built in derive.mjs). A call with no `env` is
+// refused, never run: spawn would hand the child the whole environment, the Cloudflare token included.
 export function makeRunner() {
   return (cmd, args, { cwd, input, env } = {}) => new Promise((resolve, reject) => {
+    if (!env || typeof env !== 'object') { reject(new Error(`run ${cmd}: no env passed; a child gets an explicit allowlisted env, never the inherited one`)); return; }
     const p = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     p.stdout.on('data', (d) => { stdout += d; });
@@ -122,7 +125,7 @@ export async function azureRelax(io) {
   }
   log(`az: relax sql_mode on ${srv} to ${AZURE_SQL_MODE_VALUE}`);
   const r = await run('az', ['mysql', 'flexible-server', 'parameter', 'set',
-    '--resource-group', rg, '--server-name', srv, '--name', 'sql_mode', '--value', AZURE_SQL_MODE_VALUE]);
+    '--resource-group', rg, '--server-name', srv, '--name', 'sql_mode', '--value', AZURE_SQL_MODE_VALUE], { env: azEnv(env) });
   if (r.code !== 0) throw new Error(`az parameter set failed (code ${r.code}): ${r.stderr.trim()}`);
   return true;
 }
@@ -158,12 +161,12 @@ async function resolveExternal(io) {
 // #2085: `terraform init` is run by deploy/lib/tf-init.sh only: it retries a registry or network failure (and nothing else), sets the plugin cache
 // for the init child, and passes -lockfile=readonly. The same argv on every attempt; no backend flag is added.
 const TF_INIT = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'tf-init.sh');
-async function tfInit(run, dir) {
-  const r = await run('bash', [TF_INIT, dir, '-input=false', '-reconfigure']);
+async function tfInit(run, dir, env) {
+  const r = await run('bash', [TF_INIT, dir, '-input=false', '-reconfigure'], { env: tfInitEnv(env) });
   if (r.code !== 0) throw new Error(`terraform init failed (code ${r.code}): ${(r.stderr || '').trim()}`);
 }
-async function tf(run, dir, args) {
-  const r = await run('terraform', args, { cwd: dir });
+async function tf(run, dir, args, env) {
+  const r = await run('terraform', args, { cwd: dir, env: terraformEnv(env) });
   if (r.code !== 0) throw new Error(`terraform ${args[0]} failed (code ${r.code}): ${r.stderr.trim()}`);
   return r.stdout;
 }
@@ -179,15 +182,15 @@ async function resolveVultr(io, name) {
   }
   const dir = io.mysqlTfDir;
   log(`terraform: Vultr MariaDB for ${name} (${env.MYSQL_HOST}, region ${region}, plan ${plan})`);
-  await tfInit(run, dir);
-  await tf(run, dir, ['workspace', 'select', '-or-create', name]);
+  await tfInit(run, dir, env);
+  await tf(run, dir, ['workspace', 'select', '-or-create', name], env);
   await tf(run, dir, ['apply', '-input=false', '-auto-approve',
     '-var', `name=${name}`, '-var', `zone_id=${env.MYSQL_ZONE_ID}`, '-var', `hostname=${env.MYSQL_HOST}`,
-    '-var', `region=${region}`, '-var', `plan=${plan}`]);
-  const host = (await tf(run, dir, ['output', '-raw', 'host'])).trim();
-  const user = (await tf(run, dir, ['output', '-raw', 'user'])).trim();
-  const database = (await tf(run, dir, ['output', '-raw', 'database'])).trim();
-  const password = (await tf(run, dir, ['output', '-raw', 'password'])).trim(); // sensitive: never logged
+    '-var', `region=${region}`, '-var', `plan=${plan}`], env);
+  const host = (await tf(run, dir, ['output', '-raw', 'host'], env)).trim();
+  const user = (await tf(run, dir, ['output', '-raw', 'user'], env)).trim();
+  const database = (await tf(run, dir, ['output', '-raw', 'database'], env)).trim();
+  const password = (await tf(run, dir, ['output', '-raw', 'password'], env)).trim(); // sensitive: never logged
   const origin = buildOrigin({ host, database, user, password, port: 3306 });
   return { origin, host, database, user, note: `Vultr MariaDB (plan ${plan}, region ${region}), SSL; port 3306 open to Cloudflare ranges only` };
 }
@@ -212,13 +215,13 @@ async function resolvePlanetscale(io) {
   //    "vtgate connection error: no endpoints" (measured by the lead, ps1204, 2026-12-04).
   log(`pscale: database create ${db} (org ${org}, region ${region}, ${clusterSize}, CF-billed)`);
   const create = await run('pscale', ['database', 'create', db, '--org', org, '--region', region,
-    '--cluster-size', clusterSize, '--cloudflare-billing', '@-', '--wait', '--format', 'json'], { input: signaturePayload });
+    '--cluster-size', clusterSize, '--cloudflare-billing', '@-', '--wait', '--format', 'json'], { input: signaturePayload, env: pscaleEnv(env) });
   if (create.code !== 0) throw new Error(`pscale database create failed (code ${create.code}): ${create.stderr.trim()}`);
   // 3. Branch password for the Hyperdrive origin. --role admin is passed BY NAME, never left to the tool's
   //    default (not measured): WordPress installs and updates run DDL, and only admin may on PlanetScale. An
   //    admin login can drop the database's tables; it goes to Hyperdrive only, and is on no disk (#1721, R1).
   log(`pscale: password create ${db} main ${pwName} (role admin)`);
-  const pw = await run('pscale', ['password', 'create', db, 'main', pwName, '--org', org, '--role', 'admin', '--format', 'json']);
+  const pw = await run('pscale', ['password', 'create', db, 'main', pwName, '--org', org, '--role', 'admin', '--format', 'json'], { env: pscaleEnv(env) });
   if (pw.code !== 0) throw new Error(`pscale password create failed (code ${pw.code}): ${pw.stderr.trim()}`);
   let creds;
   try { creds = JSON.parse(pw.stdout); } catch { throw new Error('pscale password create did not return JSON'); }

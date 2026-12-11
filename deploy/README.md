@@ -348,6 +348,17 @@ Every answer of the object path that the edge never keeps carries `x-pf-call`: a
 
 Tests: `deploy/tests/destroy-test.sh` (offline, local state, an `npx` stub).
 
+## Which child process gets which secret (#2233)
+
+`deploy.sh` needs `CLOUDFLARE_API_TOKEN`, and for variant a a database password and maybe an Access client secret. The build downloads code (npm packages, WordPress, plugins) and runs Node and PHP on it, so it gets none of them:
+
+- `npm ci`, `prepare.sh`, `build.sh`, the OPcache run and the pack steps run with no `CLOUDFLARE_API_TOKEN` (also `CLOUDFLARE_API_KEY`, `CF_CURL_TOKEN`), no `TF_VAR_mysql_*`, no `MYSQL_PASSWORD`, no `MYSQL_ACCESS_CLIENT_*`, no `VULTR_API_KEY` and no PlanetScale token (`deploy/lib/child-env.sh`, `nosecrets`). The OPcache run is `wrangler dev --local`, which needs no account token.
+- `TF_VAR_mysql_password` and the two Access client values are never exported by `deploy.sh`. A `terraform` function hands them to the Terraform process and to no other child. The `MYSQL_*` values you gave are made unexported once they are copied.
+- Wrangler and the Cloudflare API calls (`cf_curl`) get the Cloudflare token; they get no database secret.
+- `deploy/onboard/onboard.mjs` spawns each child with an explicit allowlisted environment: `pscale` gets the PlanetScale token and no Cloudflare token; `az` gets no secret of ours; `terraform init` gets no credential; `terraform` (the Vultr box) gets the Cloudflare and Vultr tokens and no database secret. A call with no environment is refused.
+
+Not covered: the `c1` variant's own build (`deploy/variants/c1.sh`), `deploy/wfp`, and Docker's CLI during the variant a OPcache priming still inherit the environment. `deploy/tests/child-env-test.sh` and `deploy/onboard/tests/child-env-test.mjs` hold the guards.
+
 ## Terraform state holds secrets
 
 The admin password, the salt and the spike token are in the state. For variant `a`, the MySQL password is in the state too: `deploy/deploy.sh:272` sets `TF_VAR_mysql_password`, and `deploy/terraform/main.tf:76` stores it in `cloudflare_hyperdrive_config.wp`. Keep it private: the local state is in `deploy/terraform/terraform.tfstate.d/` (ignored by git). To read the admin password:

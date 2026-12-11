@@ -274,6 +274,7 @@ jobs:
           bash deploy/tests/recorded-inputs-test.sh
           bash deploy/tests/inputs-after-success-test.sh
           bash deploy/tests/left-behind-test.sh
+          bash deploy/tests/child-env-test.sh
           bash deploy/tests/db-query-timeout-test.sh
           bash deploy/tests/custom-domain-test.sh
           bash deploy/tests/cron-version-readback-test.sh
@@ -1282,6 +1283,7 @@ jobs:
         run: |
           node deploy/onboard/tests/hyperdrive-test.mjs
           node deploy/onboard/tests/onboard-test.mjs
+          node deploy/onboard/tests/child-env-test.mjs
           node deploy/onboard/tests/preflight-test.mjs
       - name: Licence tarballs are read from a local directory, and a missing one names the row (issue #604)
         # engine/tools/licenses-test.py: a fake archive and its pinned sha256, with no network; a
