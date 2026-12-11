@@ -59,6 +59,7 @@ function makeCf(init = {}) {
       return okJ({ deployments: [{ created_on: '2026-12-11T00:00:00Z', versions: [{ version_id: 'v1', percentage: 100 }] }] });
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v1$`).exec(path))) {
+      if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001);
       const s = st.scripts.get(m[1]); return okJ({ resources: { bindings: s.bindings || [] } });
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)$`).exec(path))) {
@@ -93,9 +94,12 @@ function makeCf(init = {}) {
       if (method === 'DELETE') { st.buckets.delete(n); return okJ({}); }
     }
     if (path === `${A}/storage/kv/namespaces` && method === 'POST') {
-      const t = JSON.parse(init2.body).title; const id = `kv${String(st.seq++).padStart(30, '0')}`;
+      const t = JSON.parse(init2.body).title;
+      if ([...st.kvs.values()].includes(t)) return bad(409, 10014);
+      const id = `kv${String(st.seq++).padStart(30, '0')}`;
       st.kvs.set(id, t); return okJ({ id, title: t });
     }
+    if (path === `${A}/storage/kv/namespaces` && method === 'GET') return okJ([...st.kvs.entries()].map(([id, title]) => ({ id, title })));
     if ((m = new RegExp(`^${A}/storage/kv/namespaces/([^/]+)$`).exec(path))) {
       const id = m[1];
       if (method === 'GET') return st.kvs.has(id) ? okJ({ id, title: st.kvs.get(id) }) : nf(10013);
@@ -149,6 +153,14 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('add when the tags read answers a 500 (not a 404 of an absent Worker): refused, zero writes', r2.code === 2 && s2.writes().length === 0, `${r2.code} ${r2.err} ${s2.writes()}`);
 }
 
+// R2 again: a Worker made under the name AFTER the first read, while add works, is not overwritten
+{
+  const st = makeCf();
+  const r = await go(['add', '--kind', 'wp', 'blog'], st, { extra: { loadBundle: async () => { seed(st, 'blog', [], WP); return bundle(); } } });
+  const puts = st.calls.filter((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/blog'));
+  ok('add: a Worker that appears after the first read is not overwritten (read again before the upload)', r.code === 2 && puts.length === 0 && st.scripts.get('blog').tags.length === 0, `${r.code} ${r.err} ${puts}`);
+}
+
 // ---- add, kind wp: the whole path
 {
   const st = makeCf(); const tf = join(work, 'site.token');
@@ -184,6 +196,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const st = makeCf(); st.buckets.add('pf-sa-blog-media');
   const r = await go(['add', '--kind', 'wp', 'blog'], st);
   ok('add with a bucket pf-sa-blog-media that already exists: refused, no script made (never adopted)', r.code === 2 && st.scripts.size === 0 && /not adopted/.test(r.err), `${r.code} ${r.err}`);
+}
+
+// a KV namespace of that name that exists is never adopted (approach A)
+{
+  const st = makeCf(); st.kvs.set('kv' + '9'.padStart(30, '0'), 'pf-sa-mystore-oc');
+  const r = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], st);
+  ok('add --kind a with a KV namespace pf-sa-mystore-oc that already exists: refused, no script, not adopted', r.code === 2 && !st.scripts.has('mystore') && /not adopted/.test(r.err), `${r.code} ${r.err}`);
 }
 
 // ---- P1 to P3: the Free refusal of kind a comes before any create
@@ -240,6 +259,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media');
   const r = await go(['remove', 'blog'], st);
   ok('remove of b-dosql without --delete-data: exit 2, names --delete-data, zero DELETE, the Worker stays', r.code === 2 && /--delete-data/.test(r.err) && deletes(st).length === 0 && st.scripts.has('blog'), `${r.code} ${r.err}`);
+  // F1: a Worker with the PhpRuntime class AND a Hyperdrive binding is neither kind add makes: refused, never read as approach A
+  const both = [...WP, { type: 'hyperdrive', name: 'HD2', id: HD }];
+  for (const args of [['remove', 'blog'], ['remove', 'blog', '--delete-data'], ['update', 'blog']]) {
+    const b = makeCf(); seed(b, 'blog', [sa.TAG], both); b.buckets.add('pf-sa-blog-media');
+    const rb = await go(args, b);
+    ok(`${args.join(' ')} of a Worker with the PhpRuntime class and a Hyperdrive binding: exit 2, zero DELETE, zero writes`, rb.code === 2 && deletes(b).length === 0 && b.writes().length === 0 && b.scripts.has('blog'), `${rb.code} ${rb.err} ${b.writes()}`);
+  }
   ok('the usage text says it', /--delete-data/.test(sa.USAGE) && /database is inside the Worker/.test(sa.USAGE));
 }
 
@@ -251,6 +277,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const odd = makeCf(); seed(odd, 'blog', [sa.TAG], [WP[0], { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'someone-elses-bucket' }]); odd.buckets.add('someone-elses-bucket');
   const ro = await go(['remove', 'blog', '--delete-data'], odd);
   ok('a bucket that is not the one pagefeather made for this name is never deleted (not built from the argument either)', ro.code === 3 && odd.buckets.has('someone-elses-bucket') && !deletes(odd).some((c) => c.includes('someone-elses-bucket')), `${ro.code} ${ro.err}`);
+  const kvA = 'kv' + '1'.padStart(30, '0');
+  const kt = makeCf(); seed(kt, 'mystore', [sa.TAG], A); kt.kvs.set(kvA, 'someone-elses-cache');
+  const rk = await go(['remove', 'mystore'], kt);
+  ok('a KV namespace whose title is not the one made for this site is kept, reported, exit 3 (R3 title proof)', rk.code === 3 && kt.kvs.has(kvA) && !deletes(kt).some((c) => c.includes('/storage/kv/')) && /LEFT BEHIND: KV namespace/.test(rk.err), `${rk.code} ${rk.err}`);
+  const ru = makeCf({ unreadable: ['other'] }); seed(ru, 'blog', [sa.TAG], WP); ru.buckets.add('pf-sa-blog-media'); seed(ru, 'other', [], []);
+  const rru = await go(['remove', 'blog', '--delete-data'], ru);
+  ok('another script whose bindings cannot be read counts as sharing: the bucket is kept, exit 3 (R3)', rru.code === 3 && ru.buckets.has('pf-sa-blog-media') && !deletes(ru).some((c) => c.includes('/r2/')) && /could not be read/.test(rru.err), `${rru.code} ${rru.err}`);
   const stuck = makeCf({ deleteStuck: true }); seed(stuck, 'blog', [sa.TAG], WP);
   const rs = await go(['remove', 'blog', '--delete-data'], stuck);
   ok('a Worker that does not read back gone: an error with exit code 3, and no data delete', rs.thrown && rs.thrown.exitCode === 3 && /did not read back gone/.test(rs.thrown.message) && deletes(stuck).length === 1, `${rs.code} ${rs.thrown && rs.thrown.message}`);

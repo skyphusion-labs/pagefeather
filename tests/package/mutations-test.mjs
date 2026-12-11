@@ -111,6 +111,11 @@ mutant('worker remove: a bucket another script binds is deleted (R3)', SA, [[SF,
 mutant('worker remove: a bucket that is not the one made for this name is deleted (R3)', SA, [[SF, "const keep = id !== mediaBucketFor(name) ?", "const keep = false ?"]]);
 mutant('worker remove: something left behind exits 0 (R7)', SA, [[SF, "return left.some((l) => !l.info) ? EXIT_INCOMPLETE : 0;", "return 0;"]]);
 mutant('worker: the two account ids may differ (R5)', SA, [[SF, "  if (env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID !== env.CLOUDFLARE_ACCOUNT_ID) {", "  if (false) {"], [SF, "  if (env.ACCOUNT_ID && env.ACCOUNT_ID !== acct.value) refuse(", "  if (false) refuse("]]);
+mutant('worker: kindOf reads a Hyperdrive binding as approach A before the PhpRuntime class (R4, ernst F1)', SA, [[SF, "  return wp && a ? null : wp ? 'wp' : a ? 'a' : null;", "  return a ? 'a' : wp ? 'wp' : null;"]]);
+mutant('worker add: the name is not read again before the upload (R2, ernst F2)', SA, [[SF, "if (again.state !== 'absent') refuse(", "if (false) refuse("]]);
+mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== ocKvTitleFor(name) ?", "!t.ok || !t.result ?"]]);
+mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "const shared = (pred) => others === null || others.some(", "const shared = (pred) => (others || []).some("]]);
+mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "if (kv.created !== true) refuse(", "if (false) refuse("]]);
 mutant('worker add --kind a: no plan probe before the first create (P1)', SA, [[SF, "  if (a.kind === 'a') { // P1: the first WRITE", "  if (false) { // P1: the first WRITE"]]);
 mutant('worker add --kind a: an answer that is not Paid goes on (P2)', SA, [[SF, "    if (plan.state !== 'paid') throw new Error(", "    if (false) throw new Error("]]);
 mutant('worker add --kind a: any 4xx reads as Free (P2)', SA, [[SF, "if (r.status >= 400 && r.status < 500 && codes.includes(FREE_CODE))", "if (r.status >= 400 && r.status < 500)"]]);

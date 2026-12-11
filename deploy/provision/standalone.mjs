@@ -158,8 +158,13 @@ function requireOurs(own, verb, name) {
   refuse(`worker ${verb}: ${own.state === 'absent' ? `no Worker named ${name} on this account` : own.state === 'foreign' ? `the Worker ${name} was not made by pagefeather worker add (it has no ${TAG} mark)` : `the Worker ${name} could not be judged (${own.note})`}. Nothing was changed.`);
 }
 
-export const kindOf = (bindings) => (bindings.some((b) => b.type === 'hyperdrive') ? 'a'
-  : bindings.some((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime') ? 'wp' : null);
+// R4 keys on the PhpRuntime Durable Object: a Worker that holds one holds its database inside it. A Worker with the class AND a
+// Hyperdrive binding is neither kind `add` makes, so it is null (remove and update refuse); it is never read as approach A.
+export const kindOf = (bindings) => {
+  const wp = bindings.some((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime');
+  const a = bindings.some((b) => b.type === 'hyperdrive');
+  return wp && a ? null : wp ? 'wp' : a ? 'a' : null;
+};
 
 // ---------------------------------------------------------------- the plan probe (port of deploy/lib/plan-check.sh, #2197)
 
@@ -283,6 +288,8 @@ async function addCmd(ctx, a, env, io) {
     if (a.kind === 'wp') metadata.migrations = { new_tag: 'v1', new_sqlite_classes: ['PhpRuntime'] };
     if (placement) metadata.placement = placement;
     if (limits) metadata.limits = limits;
+    const again = await ownership(ctx, a.name); // R2: read again right before the write; the reads above took minutes
+    if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running. It is never overwritten. Pick another <name>.`);
     const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker add upload', a.name, up);
     made.push(`Worker ${a.name}`);
