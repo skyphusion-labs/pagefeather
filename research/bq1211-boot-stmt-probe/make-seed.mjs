@@ -31,8 +31,9 @@ export function rows() {
 
 export function seedSql() {
 	const lines = [
-		'-- bq1211 (#2202): the autoload-sized table of the boot statement probe. Test database only. Apply with a writer; the probe user is read-only.',
-		`CREATE TABLE ${TABLE} (`,
+		// The header is a /* */ comment on the CREATE line, never a line of its own: the mysql client sends a comment-only line as its own
+		// statement and Vitess answers ERROR 1065 (42000) Query was empty (measured 2026-12-11). No semicolon inside it.
+		`/* bq1211 (#2202): the autoload-sized table of the boot statement probe. Test database only. Apply with a writer, the probe user is read-only. */ CREATE TABLE ${TABLE} (`,
 		'  option_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,',
 		'  option_name VARCHAR(191) NOT NULL,',
 		'  option_value LONGTEXT NOT NULL,',

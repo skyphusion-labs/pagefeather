@@ -8,7 +8,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	parseArgs, planCost, parseDbFile, percentile, summarize, formatTables, parseCsv, CSV_HEADER, run, buildBundle, rewriteImports, guardAccount, ABORT_SIGNALS,
-	SCRIPT, HD_NAME, SECRET, TEST_ACCOUNT_PREFIX, DEFAULT_CELLS, READBACK_TRIES,
+	SCRIPT, HD_NAME, SECRET, TEST_ACCOUNT_PREFIX, DEFAULT_CELLS, READBACK_TRIES, pollUntil200, observabilityOff, READ_LAG_TRIES, READ_LAG_BOUND_MS, READ_LAG_STEP_MS,
 } from './runner.mjs';
 import { createProbe, SQL_BIG } from './probe.mjs';
 
@@ -18,15 +18,17 @@ const OTHER = 'fabcb25d' + 'b'.repeat(24); // a made-up id with the production a
 const DB = { host: 'db.internal.example', port: 3306, database: 'dbname', user: 'probe_ro', password: 'DB-PASSWORD-VALUE' };
 const TOKEN = 'cf-token-value-for-the-test';
 const ok = (result, extra = {}) => new Response(JSON.stringify({ success: true, errors: [], messages: [], result, ...extra }), { status: 200, headers: { 'content-type': 'application/json' } });
-const nf = () => new Response(JSON.stringify({ success: false, errors: [{ code: 10007, message: 'not found' }], result: null }), { status: 404, headers: { 'content-type': 'application/json' } });
+const nf = (code = 10007) => new Response(JSON.stringify({ success: false, errors: [{ code, message: 'not found' }], result: null }), { status: 404, headers: { 'content-type': 'application/json' } });
+const DEF = Symbol('default'); // the fake answers what the upload said, unless a test names another observability answer (null included)
 
 // The fake account. Reads of a deleted thing keep answering 200 for `lag` more reads (Cloudflare reads lag). A delete that is
 // `broken` answers 200 and removes nothing. Each upload is a new version: its own isolate (a new createProbe), and the first
 // `stale` requests after an upload are still served by the old version.
 // Options for the review fixes: hdLost (the create lands, the answer is a 500), hdExists (a bq1211 config is already there),
-// forcePreviews (the platform reads preview URLs back as on whatever was sent), cpuRead and obsRead (what the settings read answers).
-function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = false, settings404 = false, openDoor = false, dbDown = false, stale = 1, uploadStatus = 200, hdLost = false, hdExists = false, forcePreviews = false, cpuRead = null, obsRead = null } = {}) {
-	const w = { staleServed: 0, scripts: new Map(), hds: new Map(), calls: [], deletes: [], uploads: 0, secretSeen: null, versions: [], sdOn: false, prev: null, urls: [], sd: null };
+// forcePreviews (the platform reads preview URLs back as on whatever was sent), cpuRead and obsRead (what the settings read answers),
+// lagUp ({settings, secrets, script}: that many 404s on each read after the FIRST upload, measured on the real API 2026-12-11) and nfCode (the code of a 404).
+function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = false, settings404 = false, openDoor = false, dbDown = false, stale = 1, uploadStatus = 200, hdLost = false, hdExists = false, forcePreviews = false, cpuRead = null, obsRead = DEF, lagUp = {}, nfCode = 10007, edge1042 = 0 } = {}) {
+	const w = { edge1042, nfCode, staleServed: 0, scripts: new Map(), hds: new Map(), calls: [], deletes: [], uploads: 0, secretSeen: null, versions: [], sdOn: false, prev: null, urls: [], sd: null };
 	if (hdExists) w.hds.set('hd-old', { name: 'bq1211-old-config', gone: 0 });
 	if (scriptExists) w.scripts.set(SCRIPT, { nonce: 'x', secret: 'theirs', gone: 0, probe: null, meta: { limits: { cpu_ms: 2000 }, observability: { enabled: false } } });
 	const mkProbe = (e) => createProbe({
@@ -61,7 +63,7 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 				assert.deepEqual(meta.observability, { enabled: false });
 				w.uploads++;
 				const old = s ? s.probe : null;
-				w.scripts.set(name, { nonce, secret, gone: 0, probe: mkProbe(), old, staleLeft: stale, meta });
+				w.scripts.set(name, { nonce, secret, gone: 0, probe: mkProbe(), old, staleLeft: stale, meta, lag: s ? s.lag : { ...lagUp } });
 				w.versions.push(nonce);
 				return ok({ id: name });
 			}
@@ -72,10 +74,12 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 			}
 			if (m === 'POST' && sub === 'subdomain') { w.sdOn = true; w.sd = JSON.parse(init.body); return ok(w.sd); }
 			if (m === 'GET') {
-				if (!s || (sub === 'settings' && settings404)) return nf();
+				if (!s || (sub === 'settings' && settings404)) return nf(nfCode);
+				const lk = sub ? sub.split('/')[0] : 'script';
+				if (s.lag && s.lag[lk] > 0) { s.lag[lk]--; return nf(nfCode); }
 				if (s.gone) { if (s.gone++ > lag) { w.scripts.delete(name); return nf(); } }
 				if (sub === 'subdomain') return ok({ enabled: true, previews_enabled: false, ...(w.sd || {}), ...(forcePreviews ? { previews_enabled: true } : {}) });
-				return ok({ placement: { region: 'aws:us-east-1' }, limits: cpuRead === null ? s.meta.limits : { cpu_ms: cpuRead }, observability: obsRead === null ? s.meta.observability : obsRead });
+				return ok({ placement: { region: 'aws:us-east-1' }, limits: cpuRead === null ? s.meta.limits : { cpu_ms: cpuRead }, observability: obsRead === DEF ? s.meta.observability : obsRead });
 			}
 		}
 		if (p === '/hyperdrive/configs' && m === 'POST') {
@@ -100,12 +104,13 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 	// The probe, from outside: the version the API holds, but the first `stale` requests after an upload see the old one.
 	w.probeFetch = async (url, init = {}) => {
 		w.urls.push(String(url));
+		if (w.edge1042 > 0) { w.edge1042--; w.edgeHits = (w.edgeHits || 0) + 1; return new Response('error code: 1042', { status: 404 }); }
 		const s = w.scripts.get(SCRIPT);
 		if (!s || s.gone) return new Response('', { status: 530 });
 		let target = s;
 		if (s.staleLeft > 0 && s.old) { s.staleLeft--; w.staleServed++; target = { ...s.old.__v, probe: s.old }; }
 		const req = new Request(url, { method: init.method, headers: init.headers });
-		if (openDoor) return new Response('{}', { status: 200 });
+		if (openDoor) return new Response('{"nonce":0}', { status: 200 });
 		const e = { PROBE_TOKEN: s.secret, RUN_NONCE: target === s ? s.nonce : String(Number(s.nonce) - 1) };
 		return (target === s ? s.probe : s.old).handle(req, e);
 	};
@@ -391,4 +396,157 @@ test('R8: no 32-hex account id, no database host, no token or password in the co
 	}
 	assert.equal(DEFAULT_CELLS.length, 6);
 	assert.ok(READBACK_TRIES >= 5);
+});
+
+// ---------- the first real run, 2026-12-11: read lag, observability null, the absent code ----------
+const settingsReads = (w) => w.calls.filter((c) => c === `GET /accounts/<a>/workers/scripts/${SCRIPT}/settings`).length;
+test('read lag: the settings read answers 404 for six reads after the upload, then 200: the run goes on and ends 0', async () => {
+	const w = world({ lagUp: { settings: 6 } });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 0, logs.join('\n'));
+	assert.ok(settingsReads(w) >= 7, 'it polled');
+	assert.match(logs.join('\n'), /placement as the API reads it: \{"region":"aws:us-east-1"\}/);
+});
+test('read lag: a 404 that outlasts the bound is a stop, after exactly READ_LAG_TRIES reads, and the teardown still runs', async () => {
+	const w = world({ lagUp: { settings: 100000 } });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 1);
+	assert.match(logs.join('\n'), /settings read answered 404 at the read-lag bound/);
+	const stopAt = logs.findIndex((l) => /read-lag bound/.test(l));
+	assert.ok(stopAt >= 0);
+	assert.equal(READ_LAG_TRIES, 31);
+	assert.equal(READ_LAG_BOUND_MS, 60000);
+	assert.equal(w.uploads, 1, 'no sample was taken');
+	assert.equal(w.hds.size, 0, 'the Hyperdrive config is deleted');
+});
+test('read lag: the poll sleeps the step between reads and no longer than the bound', async () => {
+	const w = world({ lagUp: { settings: 100000 } });
+	const slept = [];
+	const { cfg } = cfgFor(w, { sleep: async (ms) => { slept.push(ms); } });
+	await run(cfg);
+	assert.ok(slept.filter((ms) => ms === READ_LAG_STEP_MS).length >= READ_LAG_TRIES - 1);
+	assert.ok(READ_LAG_STEP_MS * (READ_LAG_TRIES - 1) <= READ_LAG_BOUND_MS);
+});
+test('pollUntil200: 200 at once, 404 then 200, a 404 to the bound, and a 500 ends it (it is not lag)', async () => {
+	const seq = (arr) => { let i = 0; return async () => arr[Math.min(i++, arr.length - 1)]; };
+	const sleep = async () => {};
+	assert.equal(await pollUntil200(seq([200]), sleep), 200);
+	assert.equal(await pollUntil200(seq([404, 404, 200]), sleep), 200);
+	assert.equal(await pollUntil200(seq([404]), sleep), 404);
+	let n = 0;
+	assert.equal(await pollUntil200(async () => (n++ < 2 ? 404 : 500), sleep), 500);
+	assert.equal(n, 3);
+});
+test('R7: a lagged 404 on the secret and the script read BEFORE the delete is polled, not taken as nothing to prove', async () => {
+	const w = world({ lagUp: { secrets: 5, script: 5 } });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 0, logs.join('\n'));
+	assert.match(logs.join('\n'), /before worker secret PROBE_TOKEN: .*: 200 \(present\)/);
+	assert.doesNotMatch(logs.join('\n'), /TEARDOWN FAIL/);
+});
+test('R7: a before-read that is still 404 at the bound fails the run (a read that cannot answer 200 first)', async () => {
+	const w = world({ lagUp: { secrets: 100000 } });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 1);
+	assert.match(logs.join('\n'), /TEARDOWN FAIL: worker secret PROBE_TOKEN: the read answered 404 before the delete, not 200/);
+});
+test('observability: the API answers null or nothing for a script uploaded with enabled false: that is off, the run goes on', async () => {
+	for (const obsRead of [null, undefined]) {
+		const w = world({ obsRead });
+		const { cfg, logs } = cfgFor(w);
+		assert.equal((await run(cfg)).code, 0, String(obsRead) + '\n' + logs.join('\n'));
+	}
+	for (const o of [null, undefined, { enabled: false }]) assert.equal(observabilityOff(o), true);
+	for (const o of [{ enabled: true }, {}, { enabled: 'false' }, { enabled: 0 }, [], 'off', 0, false]) assert.equal(observabilityOff(o), false, JSON.stringify(o));
+});
+test('observability: enabled true, an empty object or a string is a stop, and the teardown still runs', async () => {
+	for (const obsRead of [{ enabled: true }, {}, 'off']) {
+		const w = world({ obsRead });
+		const { cfg, logs } = cfgFor(w);
+		const r = await run(cfg);
+		assert.equal(r.code, 1, JSON.stringify(obsRead));
+		assert.match(logs.join('\n'), /observability \(Workers Logs\) does not read back as off/);
+		assert.equal(w.scripts.size + w.hds.size, 0);
+	}
+});
+test('the start guard: a 404 with code 10007 or 10222 is absent; a 404 with any other code is not, and nothing is created', async () => {
+	for (const nfCode of [10007, 10222]) {
+		const w = world({ nfCode });
+		const { cfg, logs } = cfgFor(w);
+		assert.equal((await run(cfg)).code, 0, String(nfCode) + '\n' + logs.join('\n'));
+	}
+	const w = world({ nfCode: 10000 });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 2);
+	assert.match(logs.join('\n'), /already exists or cannot be read \(HTTP 404\)/);
+	assert.equal(w.uploads, 0);
+	assert.ok(!w.calls.some((c) => c.startsWith('POST') || c.startsWith('PUT')), 'nothing was created');
+});
+
+test('workers.dev routing lag: 404 "error code: 1042" for six requests after the enable, then live: the run waits, then the stranger checks pass', async () => {
+	const w = world({ edge1042: 6 });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 0, logs.join('\n'));
+	assert.equal(w.edgeHits, 6);
+	for (const what of ['no token', 'a wrong token', 'a wrong token in the URL']) assert.ok(logs.some((l) => l.startsWith(`R4: ${what}: 404`)), what);
+	assert.ok(w.urls.slice(0, 7).every((u) => !/token/.test(u)), 'the wait never puts the token in the URL');
+});
+test('workers.dev routing lag: never live is a stop at the bound, after READ_LAG_TRIES requests, no stranger check ran, teardown still runs', async () => {
+	const w = world({ edge1042: 100000 });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 1);
+	assert.match(logs.join('\n'), /the probe was not live .* within the bound of 60000 ms/);
+	assert.equal(w.urls.length, READ_LAG_TRIES);
+	assert.ok(!logs.some((l) => l.startsWith('R4:')));
+	assert.equal(w.scripts.size + w.hds.size, 0);
+});
+// The "no token" stranger (no header, no token in the URL) gets the scripted answers in order, the last repeating. Every other request is the real fake probe.
+const strangerFetch = (w, script, seen) => async (u, i) => {
+	const noToken = !(i.headers || {})['x-probe-token'] && !/[?&](x-probe-)?token=/.test(String(u));
+	if (!noToken) return w.probeFetch(u, i);
+	seen.urls.push(String(u));
+	const a = script[Math.min(seen.urls.length - 1, script.length - 1)];
+	return new Response(a.body, { status: a.status });
+};
+const S1042 = { status: 404, body: 'error code: 1042' };
+test('stranger 1042 twice then Not Found: the same request is re-sent and the check passes, with the re-send count logged', async () => {
+	const w = world();
+	const seen = { urls: [] };
+	const { cfg, logs } = cfgFor(w, { probeFetch: strangerFetch(w, [S1042, S1042, { status: 404, body: 'Not Found' }], seen) });
+	const r = await run(cfg);
+	assert.equal(r.code, 0, logs.join('\n'));
+	assert.ok(logs.some((l) => l.startsWith('R4: no token: 404') && /2 re-sends on error code 1042/.test(l)), logs.join('\n'));
+	assert.ok(logs.some((l) => l.startsWith('R4: a wrong token: 404') && /0 re-sends/.test(l)));
+	assert.equal(seen.urls.length, 3);
+	assert.equal(new Set(seen.urls).size, 1, 'the SAME request was re-sent');
+});
+test('stranger 1042 to the bound: a stop with the could-not-run message, never a pass; the teardown still runs', async () => {
+	const w = world();
+	const seen = { urls: [] };
+	const { cfg, logs } = cfgFor(w, { probeFetch: strangerFetch(w, [S1042], seen) });
+	const r = await run(cfg);
+	assert.equal(r.code, 1);
+	assert.match(logs.join('\n'), /R4 COULD NOT RUN: no token still answered 404 "error code: 1042"/);
+	assert.doesNotMatch(logs.join('\n'), /R4 FAIL/);
+	assert.ok(!logs.some((l) => l.startsWith('R4: ')));
+	assert.equal(seen.urls.length, READ_LAG_TRIES);
+	assert.equal(w.scripts.size + w.hds.size, 0);
+});
+test('a stranger that gets 200, or a 404 with another body, fails at once and the request is sent once', async () => {
+	for (const bad of [{ status: 200, body: '{}' }, { status: 404, body: 'Not found' }, { status: 404, body: 'error code: 1042 ' }, { status: 530, body: 'error code: 1042' }]) {
+		const w = world();
+		const seen = { urls: [] };
+		const { cfg, logs } = cfgFor(w, { probeFetch: strangerFetch(w, [bad], seen) });
+		const r = await run(cfg);
+		assert.equal(r.code, 1, JSON.stringify(bad));
+		assert.match(logs.join('\n'), /R4 FAIL: no token answered/);
+		assert.equal(seen.urls.length, 1, JSON.stringify(bad));
+	}
 });
