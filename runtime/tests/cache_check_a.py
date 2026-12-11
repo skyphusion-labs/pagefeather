@@ -418,7 +418,9 @@ def login_as(user, pw):
     req(o, "/wp-login.php")
     r = req(o, "/wp-login.php", {"log": user, "pwd": pw, "wp-submit": "Log In", "redirect_to": "/wp-admin/", "testcookie": "1"})
     n = req(o, "/wp-admin/admin-ajax.php?action=rest-nonce")
-    o.nonce = n["body"].decode().strip()
+    o.nonce = n["body"].decode("utf-8", "replace").strip()
+    if not re.fullmatch(r"[a-f0-9]{10}", o.nonce):   # as login() does (break_lib.py): a failed login must not put a page body in a header (S2)
+        raise RuntimeError(f"A5 login_as: no REST nonce for the test user (login HTTP {r['code']}, nonce answer HTTP {n['code']})")
     return o, r
 
 
@@ -432,6 +434,7 @@ def _a5(o, made, check, skip, BURST, T, N):
     for s in old:
         signal.signal(s, lambda *_a: sys.exit(143))
     uid = None
+    r = None   # the answer to the user create: None means a signal landed before we read it
     try:
         r = rest(o, "/wp/v2/users", {"username": user, "email": f"{user}@example.invalid", "password": pw, "roles": ["editor"]})
         uid = (_json(body(r)) or {}).get("id")
@@ -484,14 +487,42 @@ def _a5(o, made, check, skip, BURST, T, N):
     finally:
         for s, h in old.items():
             signal.signal(s, h)
+        _a5_delete(o, check, uid, user, r)
+
+
+def _a5_delete(o, check, uid, user, created):
+    # M1 (X2 of TM-BQ1211-ERNST): the test user is an editor with a live password. Its removal is READ BACK, never trusted from the status of
+    # the DELETE: the user must read 200 before the delete and 404 after it, and the result goes through check(), so a miss is a FAIL and the run
+    # exits non-zero. A user we made but cannot find by name is a FAIL too, never a pass.
+    name = "A5 the test user is deleted (read 200 before the delete, 404 after)"
+    try:
+        if not uid and created is not None and 400 <= created["code"] < 500:
+            return   # the site refused the create: nothing was made (the SKIP in A5 says so)
         if not uid:   # a signal can land after the site made the user and before we read its id: look it up by name
-            try:
-                uid = next((x.get("id") for x in (_json(body(rest(o, f"/wp/v2/users?search={user}&context=edit"))) or []) if x.get("slug") == user or x.get("username") == user), None)
-            except Exception:
-                uid = None
-        dr = rest(o, f"/wp/v2/users/{uid}?force=true&reassign=1", method="DELETE") if uid else {"code": 200}
-        if dr["code"] != 200:
-            print(f"WARNING A5 test user id {uid} (login {user}) was NOT deleted (HTTP {dr['code']}): delete it by hand")
+            sr = rest(o, f"/wp/v2/users?search={user}&context=edit")
+            lst = _json(body(sr))
+            if sr["code"] == 200 and isinstance(lst, list):
+                uid = next((x.get("id") for x in lst if isinstance(x, dict) and (x.get("slug") == user or x.get("username") == user)), None)
+                if not uid:
+                    if created is not None and created["code"] == 201:
+                        check(name, False, f"the user was made (create HTTP 201) but a search by name found none: it cannot be read back; check the site for {user} by hand")
+                    return   # nothing was made (create refused, or a signal landed before the site made it): there is nothing to delete
+            else:
+                check(name, False, f"the user could not be looked up by name (HTTP {sr['code']}): check the site for {user} by hand")
+                return
+        url = f"/wp/v2/users/{uid}?context=edit"
+        before = rest(o, url)["code"]
+        dr = rest(o, f"/wp/v2/users/{uid}?force=true&reassign=1", method="DELETE")
+        after = None
+        for k in range(4):   # bounded: a delete that is slow to show is not a failure, one that never shows is
+            after = rest(o, url)["code"]
+            if after == 404:
+                break
+            time.sleep(0.5)
+        ok = before == 200 and dr["code"] == 200 and after == 404
+        check(name, ok, f"user id {uid}: read before the delete HTTP {before}, DELETE HTTP {dr['code']}, read after HTTP {after}" + ("" if ok else f"; login {user} may still exist: delete it by hand"))
+    except Exception as e:
+        check(name, False, f"{type(e).__name__} while deleting user id {uid} (login {user}); delete it by hand")
 
 
 def _a8(o, anon, check, skip, chk, BURST, T, pid, post_path, body_re):

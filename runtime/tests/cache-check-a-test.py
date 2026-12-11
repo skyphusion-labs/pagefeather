@@ -25,8 +25,13 @@ NONCE = "0a1b2c3d4e"
 
 
 class Site:
-    def __init__(self, mode, k=K, pin=False, hide_feed=False, pool=False, noiso=False, hot_for=0.0):
+    def __init__(self, mode, k=K, pin=False, hide_feed=False, pool=False, noiso=False, hot_for=0.0, udel=None, ajax0=False):
         self.mode, self.k, self.pin, self.hide_feed, self.pool, self.noiso, self.hot_for = mode, k, pin, hide_feed, pool, noiso, hot_for
+        self.udel = udel      # M1: None = a user DELETE works; "500" = it answers 500 and removes nothing; "noop" = it answers 200 and removes nothing
+        self.ajax0 = ajax0    # S2: admin-ajax answers "0" (a page, not a nonce) to any session but the admin's
+        self.secrets = set()  # S1: every secret this site made (session ids, passwords, application passwords), for the output scan
+        self.nonce_in_path = 0  # S1: requests that carried the nonce in the URL
+
         self.hot_until = {"posts": 0.0, "post_meta": 0.0}
         self.pinned = False
         self.lock = threading.RLock()
@@ -134,6 +139,8 @@ def make_handler(site):
             stats = {}
             kw = dict(stats=stats, iso=site_iso)
             path = urlparse.path
+            if NONCE in self.path:
+                site.nonce_in_path += 1
             if path == "/wp-login.php":
                 if method == "GET":
                     return self.send(200, b"login", **kw)
@@ -144,8 +151,12 @@ def make_handler(site):
                 sid = "s%x" % random.getrandbits(48)
                 with site.lock:
                     site.sessions[sid] = f["log"]
+                    site.secrets.add(sid)
                 return self.send(302, b"", extra={"set-cookie": f"mock_sid={sid}; Path=/", "location": "/wp-admin/"}, **kw)
             if path == "/wp-admin/admin-ajax.php":
+                sm = re.search(r"mock_sid=([a-z0-9]+)", self.headers.get("cookie") or "")
+                if site.ajax0 and not (sm and site.sessions.get(sm.group(1)) == "admin"):
+                    return self.send(200, b"0", **kw)
                 return self.send(200, NONCE.encode(), **kw)
             if path == "/_ocversions":
                 if self.headers.get("x-spike-token") != TOKEN:
@@ -265,6 +276,7 @@ def make_handler(site):
                     return self.send(403, {}, **kw)
                 with site.lock:
                     site.uid += 1
+                    site.secrets.add(body["password"])
                     site.users[body["username"]] = {"id": site.uid, "pw": body["password"], "role": body["roles"][0], "apps": {}}
                 return self.send(201, {"id": site.uid}, **kw)
             if method == "GET" and sel is None:
@@ -281,6 +293,7 @@ def make_handler(site):
             if "application-passwords" in route:
                 if method == "POST":
                     pw = "ap%x" % random.getrandbits(64); uu = "u%x" % random.getrandbits(32)
+                    site.secrets.add(pw)
                     with site.lock:
                         usr["apps"][uu] = pw
                     return self.send(201, {"uuid": uu, "password": pw}, **kw)
@@ -288,14 +301,18 @@ def make_handler(site):
                     usr["apps"].pop(app, None)
                 return self.send(200, {}, **kw)
             if method == "DELETE":
-                with site.lock:
-                    site.users.pop(name)
+                if site.udel == "500":
+                    return self.send(500, {"code": "internal_error"}, **kw)
+                if site.udel != "noop":
+                    with site.lock:
+                        site.users.pop(name)
                 return self.send(200, {}, **kw)
             with site.lock:
                 if "roles" in body:
                     usr["role"] = body["roles"][0]
                 if "password" in body:
                     usr["pw"] = body["password"]
+                    site.secrets.add(body["password"])
                     for s in [s for s, n in site.sessions.items() if n == name]:
                         del site.sessions[s]     # a password change destroys the user's sessions
             return self.send(200, {"id": usr["id"]}, **kw)
@@ -332,6 +349,9 @@ class Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 128
 
 
+RUNS = []   # (output, site) of every run_check, for the X1 scan at the end (S1)
+
+
 def run_check(mode, extra_env=None, token=True, timeout=300, tests_dir=HERE, **opts):
     site = Site(mode, **opts)
     srv = Srv(("127.0.0.1", 0), make_handler(site))
@@ -344,6 +364,7 @@ def run_check(mode, extra_env=None, token=True, timeout=300, tests_dir=HERE, **o
     env.update(extra_env or {})
     p = subprocess.run([sys.executable, "-I", os.path.join(tests_dir, "cache_check.py")], env=env, capture_output=True, text=True, timeout=timeout)
     srv.shutdown()
+    RUNS.append((p.stdout + p.stderr, site))
     return p.returncode, p.stdout + p.stderr, site
 
 
@@ -458,9 +479,6 @@ try:
     expect("mutant (get() sends no nonce): A3 FAIL unreadable, A6 FAIL unreadable, exit 1", rc == 1 and has(out, r"^FAIL A3 .*unreadable [1-9]") and has(out, r"^FAIL A6 .*unreadable \(HTTP"), out[-1500:])
 finally:
     shutil.rmtree(mut, ignore_errors=True)
-# the nonce is never in a URL and never printed
-out_all = out
-expect("X1: no nonce value in any line of output", NONCE not in out_all and "nonce=" not in out_all.lower().replace("nocache=", ""), out_all[-600:])
 # 8c. A1 reports .hit next to .l2hit per group, and waits for a hot group to cool (the writer lease) before it warms
 rc, out, _ = run_check("correct")
 expect("A1 prints get, hit, l2hit, miss, l2miss, set and del for posts and post_meta", has(out, r"^PASS A1 the cache was live.*posts get \d+ hit \d+ l2hit \d+ miss \d+ l2miss \d+ set \d+ del \d+; post_meta get"), out[-1500:])
@@ -481,5 +499,38 @@ while time.time() - t0 < 120 and pr.poll() is None:
     time.sleep(0.002)
 pr.wait(timeout=60); srv.shutdown()
 expect("F6: SIGTERM while the A5 user exists: the user is deleted and the run exits non-zero", killed and len(site.users) == 1 and pr.returncode != 0, f"killed {killed} users {list(site.users)} rc {pr.returncode}")
+RUNS.append(("", site))   # the SIGTERM run above: its site counts for the nonce-in-path check
+# M1: the A5 test user is read back after the delete; a failed delete is RED
+rc, out, usite = run_check("correct")
+expect("M1: a good delete: the A5 delete line PASSes and the user is gone", has(out, r"^PASS A5 the test user is deleted") and len(usite.users) == 1, out[-800:])
+rc, out, usite = run_check("correct", udel="500")
+expect("M1 stand-in (users DELETE answers 500): exit 1, A5 delete line FAIL", rc == 1 and has(out, r"^FAIL A5 the test user is deleted .*DELETE HTTP 500") and len(usite.users) == 2, f"rc {rc} users {list(usite.users)} {out[-800:]}")
+rc, out, usite = run_check("correct", udel="noop")
+expect("M1 stand-in (DELETE answers 200 and removes nothing): exit 1, A5 delete line FAIL on the read-back", rc == 1 and has(out, r"^FAIL A5 the test user is deleted .*DELETE HTTP 200, read after HTTP 200") and len(usite.users) == 2, f"rc {rc} users {list(usite.users)} {out[-800:]}")
+# S2: a login that gives no nonce stops the run with a plain error, and the user is still deleted
+rc, out, site = run_check("correct", ajax0=True)
+expect("S2: login_as with no nonce shape: exit non-zero, a one-line error with no page body, the user deleted", rc != 0 and has(out, r"RuntimeError: A5 login_as: no REST nonce") and len(site.users) == 1, f"rc {rc} users {list(site.users)} {out[-800:]}")
+# the nonce is never in a URL and never printed, and no secret is in any line of output of ANY run (X1, S1)
+def leaks(text, site):
+    return sorted(x for x in (site.secrets | {TOKEN, "admin-pw", NONCE}) if x and x in text)
+all_out = "\n".join(o for o, _ in RUNS)
+secrets_all = set().union(*[st.secrets for _, st in RUNS]) | {TOKEN, "admin-pw", NONCE}
+found = sorted(x for x in secrets_all if x in all_out)
+expect("X1: no nonce, spike token, admin password, session id or application password in the output of any run (%d runs, %d secrets searched)" % (len(RUNS), len(secrets_all)), not found and len(secrets_all) > 20, f"{len(found)} found")
+expect("X1: no request in any run carried the nonce in the URL (%d runs)" % len(RUNS), sum(st.nonce_in_path for _, st in RUNS) == 0, str([st.nonce_in_path for _, st in RUNS]))
+expect("X1 control: the output scan finds a secret that is there", leaks("x " + NONCE + " y", RUNS[0][1]) == [NONCE] and bool(RUNS[0][1].secrets))
+# mutant: the nonce goes into the URL: the counter must see it
+mut = tempfile.mkdtemp(prefix="cca-mutant-")
+try:
+    for f in ("cache_check.py", "cache_check_a.py", "break_lib.py"):
+        shutil.copy(os.path.join(HERE, f), os.path.join(mut, f))
+    src = open(os.path.join(mut, "cache_check_a.py")).read()
+    old = 'h["X-WP-Nonce"] = nonce'
+    expect("mutant setup: the nonce line is in cache_check_a.py", src.count(old) == 1)
+    open(os.path.join(mut, "cache_check_a.py"), "w").write(src.replace(old, 'path = path + "&_wpnonce=" + nonce'))
+    _, _, msite = run_check("correct", tests_dir=mut)
+    expect("X1 mutant (nonce put in the URL): the nonce-in-path counter goes above 0", msite.nonce_in_path > 0, str(msite.nonce_in_path))
+finally:
+    shutil.rmtree(mut, ignore_errors=True)
 print("%d failed" % fails)
 sys.exit(1 if fails else 0)
