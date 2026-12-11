@@ -5,6 +5,7 @@
 // come from siteNames (#328 PR 1). Every golden must stay byte-identical.
 
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { siteNames } from './wp-site-config.mjs';
@@ -21,6 +22,70 @@ export class WranglerTomlError extends Error {
   }
 }
 
+// #2251: the render child (deploy/wfp/lib.sh render_user_parts) gets only these names, never the whole caller
+// environment. The rule: a name is here only if the render path can read it from the environment (a setting it renders, a
+// recorded setting, a seam of lib.sh or of a file it sources, or PATH/HOME/LANG for the tools). No credential is here:
+// the Cloudflare token, the database and R2 secrets, WP_SALT, the dev keys and the spike token reach the Worker by the
+// secrets JSON, never by this child. Add one name at a time, by hand, when render_user_parts starts to read it, and say why
+// in the commit. Never regenerate the list from the sources: a derivation is how a credential (WP_SALT) once got on it.
+// The test (deploy/provision/tests/wrangler-toml-test.mjs) checks the list for credential shapes and for named exclusions.
+export const RENDER_ENV_ALLOW = [
+  'PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'XDG_CACHE_HOME', 'http_allow_mode', 'ACCESS_AUD',
+  'ACCESS_GATE_DERIVED', 'ACCESS_TEAM', 'ACCOUNT_ID', 'ALLOW_DIRTY', 'ALLOW_KIND_A_CUSTOM_DOMAIN',
+  'ALLOW_PLAIN_BUILD', 'BOOT_GATE', 'BOOT_TEST_DELAY_AT', 'BOOT_TEST_DELAY_MS', 'BUILD', 'BUILD_EVICT_AFTER',
+  'BUILD_ID', 'BUILD_POLL_S', 'BUILD_WAIT', 'BUNDLE_MAX_MIB', 'CF_RETRY_AFTER_MAX_S', 'CF_RETRY_BASE_S',
+  'CF_RETRY_TRIES', 'CLOUDFLARE_ACCOUNT_ID', 'CONFORMANCE', 'CONFORMANCE_MARKER', 'CONFORMANCE_PLUGINS',
+  'CONFORMANCE_TURNSTILE_SITEKEY', 'CRON_INTERVAL_MS', 'CROSS_OUTBOUND', 'CUSTOM_DOMAIN', 'DB_QUERY_TIMEOUT_MS',
+  'DEMO_LOCK', 'DEV_LOCAL', 'DISPATCHER_WAIT_S', 'DISPATCHER_WAIT_STEP', 'DISPATCH_PERF_LOG', 'DROP_SETTINGS',
+  'EMAIL', 'EMAIL_FAULT', 'ENGINE', 'FAULT_INJECT', 'FOOTPRINT_KIND_A', 'FORCE_UPLOAD', 'GONE_LAST', 'GONE_POLL_S',
+  'GONE_READS', 'GONE_WAITED', 'GONE_WAIT_S', 'GRANTS_RETRY_S', 'HEADROOM_GATES', 'HEADROOM_PROBE', 'HEAP_PROBE',
+  'HTTP_ALLOW_HOSTS', 'HYPERDRIVE_CONFIG_LIMIT', 'HYPERDRIVE_ID', 'HYPERDRIVE_PROVIDER', 'HYPERDRIVE_SQL_MODE',
+  'IMPORT_CONTENT', 'IMPORT_MU_PLUGINS', 'IMPORT_PLUGINS', 'IMPORT_THEMES', 'KIND', 'KIND_A_RECORDED_PLACEMENT',
+  'KV_ID', 'KV_READY_S', 'KV_READY_STEP', 'LAZY_ARENA', 'LAZY_ARENA_MB', 'LAZY_CACHE_MB', 'LEAN_BASE_URL',
+  'LEAN_JS_ASSET', 'LEAN_JS_SHA256', 'LEAN_TAG', 'LEAN_WASM_ASSET', 'LEAN_WASM_SHA256', 'MAIL_ALLOWED_TO',
+  'MAIL_FROM', 'MAIL_FROM_NAME', 'MEM_LEDGER', 'NAMESPACE', 'OBJECT_CACHE_VERSIONS', 'OBJECT_CALL_DEADLINE_S',
+  'OBJECT_DISCONNECT_SHED', 'OBJECT_START_BY_S', 'OBSERVABILITY', 'OPCACHE_A', 'OPCACHE_REMOTE', 'OPCACHE_SPLIT',
+  'OUTBOUND', 'PAGE_CACHE_PRODUCT_TTL', 'PAGE_CACHE_TTL', 'PDF_INVOICE', 'PF_ENGINE_BASE_URL', 'PF_ENGINE_CACHE',
+  'PF_ENGINE_JS', 'PF_ENGINE_WASM', 'PF_PROFILE_VARIANT', 'PHP_ENGINE', 'PHP_ENGINE_RESOLVED', 'PHP_INI',
+  'PHP_LOCATION', 'PHP_MEMORY_REUSE', 'PHP_RECYCLE', 'PLACEMENT', 'PLUGINS', 'PROFILE_HOT', 'PURGE_BUDGET_API',
+  'PURGE_BUDGET_BIND', 'PURGE_BUDGET_SCRIPT', 'R2_EMPTY', 'R2_TEMP_TTL', 'RECYCLE_WASM_MIB', 'REC_CD', 'REC_HD_ID',
+  'REC_HOST', 'REC_KIND', 'REC_SITE', 'REC_STATE_LISTED', 'REC_TREE', 'REPLACE_INPUTS', 'REQUEST_FRAMES',
+  'RESERVED_SITE_NAMES', 'SAAS_OLD_ADDRS', 'SEARCH_EMBED_PRESET', 'SEARCH_UNCHECKED_FILE', 'SETTINGS_RECORDED',
+  'SHARED_DESTROY_POLL_S', 'SHARED_DESTROY_WAIT_S', 'SHARED_DISPATCHER', 'SHARED_WORKER_SITE_NAMES', 'SITE_B_KNOWN',
+  'SITE_HD_ID', 'SITE_KIND', 'SITE_ORIGIN', 'SITE_REMOTE', 'SITE_TITLE', 'SITE_WAIT', 'SITE_WAIT_STEP',
+  'SNAPSHOT_CRON', 'SNAPSHOT_TIMEOUT_MS', 'STATE_BUCKET_WFP', 'SUITE', 'THEMES', 'THEME_SUITE', 'THROWAWAY',
+  'TURNSTILE', 'TURNSTILE_COMMENTS', 'TURNSTILE_LOGIN', 'TURNSTILE_LOSTPASSWORD', 'TURNSTILE_SITEKEY',
+  'TURNSTILE_WOO', 'WFP_API', 'WFP_CUSTOM_DOMAIN', 'WFP_DISPATCH_GRACE', 'WFP_OUTBOUND', 'WFP_PHP_ENV',
+  'WFP_PLACEMENT_RUN', 'WFP_SAAS_DOWN', 'WFP_SAAS_FALLBACK', 'WFP_SAAS_ZONE_ID', 'WFP_SEARCH_REPLACE_INDEX',
+  'WFP_SITEMAP_TITLE', 'WFP_STATE', 'WFP_STATE_BUCKET', 'WFP_SUBDOMAIN', 'WFP_ZONE_ID', 'WOO_ACTIVE', 'WOO_EXTRAS',
+  'WP_CLI_ENDPOINT', 'WP_CLI_SLOW_MS', 'WP_CLI_WALL_MS', 'WP_VECTORIZE_SEARCH', 'WRANGLER_RETRIES',
+  'WRANGLER_RETRY_S', 'TURNSTILE_REGISTER', 'TURNSTILE_WOO_REGISTER', 'REMOTE_FETCH_CAP', 'REMOTE_HOLD_KIB',
+  'SITE_FETCH_CAP', 'SITE_HOLD_KIB', 'SITE_RETRY_MS', 'APP_PASSWORD_HEADROOM', 'PRODUCT_HEADROOM',
+  'COMMENT_HEADROOM', 'NAV_HEADROOM', 'OPCACHE_MC',
+];
+
+// The one conditional name. conformance_turnstile (deploy/conformance.sh) compares TURNSTILE_SECRET with Cloudflare's published
+// always-pass test value and refuses a conformance build for any other value. That value is public, not a credential, so the
+// child gets TURNSTILE_SECRET when it equals it, and never otherwise. The constant is read from conformance.sh, the one
+// source; if it cannot be read, nothing is passed (the render then refuses, as a real secret would).
+function conformanceTestSecret() {
+  try {
+    const m = /^CONFORMANCE_TURNSTILE_SECRET=([A-Za-z0-9_-]+)$/m.exec(readFileSync(join(ROOT, 'deploy/conformance.sh'), 'utf8'));
+    return m ? m[1] : null;
+  } catch { return null; }
+}
+
+// The allowlisted names of `env`, with PATH and HOME falling back to this process (the old behaviour for those two).
+export function renderChildEnv(env = process.env) {
+  const out = {};
+  for (const k of RENDER_ENV_ALLOW) if (env[k] !== undefined) out[k] = env[k];
+  const test = conformanceTestSecret();
+  if (test && env.TURNSTILE_SECRET === test) out.TURNSTILE_SECRET = test;
+  out.PATH = out.PATH || process.env.PATH;
+  out.HOME = out.HOME || process.env.HOME || '';
+  return out;
+}
+
 // Collect fragments from lib.sh render_user_parts (same helpers, same refusals).
 export function renderUserParts(site, origin, env = process.env) {
   const r = spawnSync(
@@ -29,11 +94,7 @@ export function renderUserParts(site, origin, env = process.env) {
     {
       cwd: ROOT,
       encoding: 'utf8',
-      env: {
-        PATH: env.PATH || process.env.PATH,
-        HOME: env.HOME || process.env.HOME || '',
-        ...env,
-      },
+      env: renderChildEnv(env),
     },
   );
   if (r.status !== 0) {

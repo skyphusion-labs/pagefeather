@@ -144,6 +144,69 @@ ok('A3 http_allow: a hostile value round-trips', esc({ http_allow: '.a"\\\nb' },
 ok('A3 php_env: a single quote is refused', refuses({ php_env: "a'b" }, /PHP_ENV/));
 ok('A3 php_env: a newline is refused', refuses({ php_env: 'a\nb' }, /PHP_ENV/));
 
+// #2251: the render child gets an allowlist, not the caller's environment. A `node` shim first on PATH records the
+// environment of the child (render_user_parts runs node) and then runs the real node, so the record is what the child
+// really held. The secrets below must not be in it; a setting (OBSERVABILITY) and PATH must be.
+import { mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as WT from '../wrangler-toml.mjs';
+const { renderUserParts } = WT;
+const RENDER_ENV_ALLOW = WT.RENDER_ENV_ALLOW || null; // absent on the old code: the check below then fails
+const shimDir = mkdtempSync(join(tmpdir(), 'wt-shim-'));
+const record = join(shimDir, 'child-env.txt');
+writeFileSync(join(shimDir, 'node'), `#!/bin/sh\nenv >> '${record}'\nexec '${process.execPath}' "$@"\n`);
+chmodSync(join(shimDir, 'node'), 0o755);
+const SECRETS = {
+  CLOUDFLARE_API_TOKEN: 'sentinel-cf-token', CF_CURL_TOKEN: 'sentinel-cf-curl', AWS_SECRET_ACCESS_KEY: 'sentinel-aws',
+  AWS_ACCESS_KEY_ID: 'sentinel-aws-id', WP_SALT: 'sentinel-wp-salt', TF_VAR_mysql_password: 'sentinel-tfvar', MYSQL_PASSWORD: 'sentinel-mysql',
+  SPIKE_TOKEN: 'sentinel-spike', TURNSTILE_SECRET: 'sentinel-turnstile', GITHUB_TOKEN: 'sentinel-gh', NPM_TOKEN: 'sentinel-npm',
+};
+try {
+  renderUserParts('one', 'https://wp-one.sub.workers.dev', { ...baseEnv, PATH: `${shimDir}:${process.env.PATH}`, OBSERVABILITY: '1', ...SECRETS });
+} catch (e) { console.log('render for the env record threw:', e.message); }
+const seen = existsSync(record) ? readFileSync(record, 'utf8') : '';
+ok('the render child ran (the shim recorded an environment)', /^PATH=/m.test(seen));
+ok('the render child keeps the setting it reads (OBSERVABILITY)', /^OBSERVABILITY=1$/m.test(seen));
+for (const [k, v] of Object.entries(SECRETS)) ok(`the render child does not get ${k}`, seen !== '' && !seen.includes(v));
+// Conformance (ernst, #2269): a conformance render compares TURNSTILE_SECRET with the public always-pass test value inside the
+// child. The value is read from deploy/conformance.sh (one source). A real-looking value is never passed to the child.
+const confSrc = readFileSync(join(root, 'deploy/conformance.sh'), 'utf8');
+const TEST_SECRET = /^CONFORMANCE_TURNSTILE_SECRET=(\S+)$/m.exec(confSrc)[1];
+const TEST_SITEKEY = /^CONFORMANCE_TURNSTILE_SITEKEY=(\S+)$/m.exec(confSrc)[1];
+const confEnv = (secret) => ({
+  ...baseEnv, PATH: `${shimDir}:${process.env.PATH}`, CONFORMANCE: 'on', THROWAWAY: '1', IMPORT_MU_PLUGINS: 'pf-conformance-throwaway.php',
+  TURNSTILE_LOGIN: 'off', TURNSTILE_LOSTPASSWORD: 'off', TURNSTILE_SITEKEY: TEST_SITEKEY, TURNSTILE_SECRET: secret,
+});
+let confOk = false;
+try { renderUserParts('one', 'https://wp-one.sub.workers.dev', confEnv(TEST_SECRET)); confOk = true; } catch (e) { console.log('conformance render threw:', (e.stderr || e.message).slice(0, 200)); }
+ok('a conformance render with the always-pass test pair renders (ernst repro)', confOk);
+const REAL = 'sentinel-real-turnstile-secret-0x4AAAAAAA';
+rmSync(record, { force: true });
+let realRefused = false;
+try { renderUserParts('one', 'https://wp-one.sub.workers.dev', confEnv(REAL)); } catch (e) { realRefused = /always-pass TURNSTILE_SECRET/.test(e.stderr || e.message); }
+const seenReal = existsSync(record) ? readFileSync(record, 'utf8') : '';
+ok('a conformance render with a real-looking TURNSTILE_SECRET is refused', realRefused);
+ok('the real-looking TURNSTILE_SECRET never reaches the child', !seenReal.includes(REAL));
+ok('the test value is the public always-pass constant read from conformance.sh', /^1x0+AA$/.test(TEST_SECRET));
+// A credential-shaped name is refused on the list. The named exceptions are settings, not secrets.
+const CRED_SHAPE = /PASSWORD|PASSWD|(^|_)(TOKEN|SECRET|SALT|PWD|CRED|CREDS|CREDENTIALS?|PRIVATE|DSN|CLIENT_ID)(_|$)|(^|_)KEYS?(_|$)|API_KEY|_B64$|_URL$|^AWS_|^TF_VAR_|^PLANETSCALE|^MYSQL_PWD$/;
+const CRED_OK = new Set(['APP_PASSWORD_HEADROOM', 'TURNSTILE_LOSTPASSWORD', 'LEAN_BASE_URL', 'PF_ENGINE_BASE_URL']);
+const shaped = RENDER_ENV_ALLOW ? RENDER_ENV_ALLOW.filter((k) => CRED_SHAPE.test(k) && !CRED_OK.has(k)) : null;
+ok(`no credential-shaped name is on the render allowlist (found: ${shaped ? shaped.join(' ') || 'none' : 'no list'})`, !!shaped && shaped.length === 0);
+// The names left out by hand are asserted by exact name, so the guard above is not the only line.
+// TURNSTILE_SECRET is not on the list by name: renderChildEnv passes it only when it equals the public always-pass test value
+// (checked below). It is absent from this list on purpose, and conditional in code.
+const MUST_NOT = ['TURNSTILE_SECRET', 'WP_SALT', 'WP_CLI_DEV_KEYS_B64', 'R2_CRED_FILE', 'MYSQL_ACCESS_CLIENT_ID', 'MYSQL_ACCESS_CLIENT_SECRET', 'MYSQL_PASSWORD', 'MYSQL_PWD',
+  'CLOUDFLARE_API_TOKEN', 'CF_CURL_TOKEN', 'SPIKE_TOKEN', 'INVOICE_TOKEN', 'SNAPSHOT_TOKEN', 'TURNSTILE_SECRET', 'CONFORMANCE_TURNSTILE_SECRET',
+  'ADMIN_PASSWORD', 'PGPASSWORD', 'DATABASE_URL', 'SSH_PRIVATE_KEY', 'GITHUB_TOKEN', 'NPM_TOKEN'];
+for (const k of MUST_NOT) ok(`${k} is not on the render allowlist`, !!RENDER_ENV_ALLOW && !RENDER_ENV_ALLOW.includes(k));
+// Every entry is a name the render path can read: a variable shape, none of the prose, shellcheck or bash-special words.
+ok('every allowlist entry is a plain variable name', !!RENDER_ENV_ALLOW && RENDER_ENV_ALLOW.every((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !/^SC\d+$|_$/.test(k)));
+// The guard itself: it flags WP_SALT and the other shapes (so it would have failed with WP_SALT on the list).
+ok('the credential guard flags WP_SALT and the other credential shapes', ['WP_SALT', 'WP_CLI_DEV_KEYS_B64', 'R2_CRED_FILE', 'MYSQL_ACCESS_CLIENT_ID', 'ADMIN_PASSWORD', 'PGPASSWORD', 'DATABASE_URL', 'SSH_PRIVATE_KEY', 'STRIPE_KEY']
+  .every((k) => CRED_SHAPE.test(k) && !CRED_OK.has(k)));
+rmSync(shimDir, { recursive: true, force: true });
+
 if (fail) {
   console.error(`${fail} failed, ${pass} passed`);
   process.exit(1);
