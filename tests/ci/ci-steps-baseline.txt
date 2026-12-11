@@ -69,6 +69,7 @@ Approach A object cache source invariants (issue #218)
 Import tests
 approach A /_sqlimport reaches the PhpRuntime object when PHP_IN_DO=on (issue #551)
 approach A /_sqlimport runs on a connection of its own, on a real kind a env (issue #1478)
+Import refuses early without pdo_sqlite and for a source newer than the build (issue #2215)
 Import media refusal tests
 Import media uses a temporary R2 credential, not an account token (issue #1031)
 plugin-memory.py never counts a page-cache copy as a fresh runtime (issue #344)
