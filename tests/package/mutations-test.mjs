@@ -136,6 +136,17 @@ mutant('worker add --kind a: an answer that is not Paid goes on (P2)', SA, [[SF,
 mutant('worker add --kind a: any 4xx reads as Free (P2)', SA, [[SF, "if (r.status >= 400 && r.status < 500 && codes.includes(FREE_CODE))", "if (r.status >= 400 && r.status < 500)"]]);
 mutant('worker add --kind a: the probe Worker is not cleaned up', SA, [[SF, "    if (made) await cleanProbe(ctx, io, name, path);", "    if (false) await cleanProbe(ctx, io, name, path);"]]);
 mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
+// the admin password never reaches stdout or stderr; it goes to a new 0600 file
+mutant('worker add: the admin password is printed in the JSON on stdout', SA, [[SF, "admin: { user: 'admin', passwordFile: a.adminFile }", "admin: { user: 'admin', password: adminPassword, passwordFile: a.adminFile }"]]);
+mutant('worker add: the admin password is named in the stderr hint', SA, [[SF, "err(`The admin password is in ${a.adminFile} (mode 600), not printed.", "err(`The admin password is ${adminPassword} and in ${a.adminFile} (mode 600), not printed."]]);
+mutant('worker add: the admin file is not mode 600', SA, [[SF, "fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_NOFOLLOW || 0), 0o644)"]]);
+mutant('worker add: an existing admin file is written over (no O_EXCL, no O_NOFOLLOW)', SA, [[SF, "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC, 0o600)"]]);
+mutant('worker add: a symlink admin file is followed (O_EXCL and O_NOFOLLOW off, existing files still refused)', SA, [[SF, "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (existsSync(path) && !lstatSync(path).isSymbolicLink() ? fsConstants.O_EXCL : 0), 0o600)"], [SF, "import { resolve } from 'node:path';", "import { resolve } from 'node:path';\nimport { existsSync, lstatSync } from 'node:fs';"]]);
+mutant('worker add: the admin file is made only after the first request (not first)', SA, [[SF, "  const fd = openAdminFile(a.adminFile);\n  try { writeSync(fd,", "  await ownership(ctx, a.name);\n  const fd = openAdminFile(a.adminFile);\n  try { writeSync(fd,"]]);
+mutant('worker add: the path in the JSON is not the one given', SA, [[SF, "passwordFile: a.adminFile }", "passwordFile: resolve(a.name + '.admin.json') }"]]);
+mutant('worker add: a failed add leaves its admin file', SA, [[SF, "  catch (e) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } throw e; }", "  catch (e) { throw e; }"]]);
+mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF, "o.adminFile || `${o.name}.admin.json`", "o.adminFile || `${o.name}.pw`"]]);
+
 mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes } from 'node:crypto';", "import { randomBytes } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);
 mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
 mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {', '  workerx: {']]);

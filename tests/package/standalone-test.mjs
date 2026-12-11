@@ -1,8 +1,8 @@
 // `pagefeather worker` (pagefeather#2230): the gates of the adopt1211 threat model, in process, against a stateful stand-in for the
 // Cloudflare API. No network, no account. Every gate has a mutation in mutations-test.mjs that turns the test of it RED.
-import { mkdtempSync, readFileSync, statSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { imp, pkgRoot, harness } from './lib.mjs';
 
 const { ok, done } = harness();
@@ -133,7 +133,9 @@ const A = [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }, { type: 'r2_bucke
 const seed = (st, name, tags, bindings) => st.scripts.set(name, { tags, bindings, meta: {}, mods: [] });
 const bundle = async () => ({ mainModule: 'index.js', modules: [{ name: 'index.js', content: 'export default {}' }] });
 
-async function go(args, st, { env = baseEnv, extra = {} } = {}) {
+let adminSeq = 0; // every add gets its own admin file in the work folder (the default is the current folder, which a test must not fill)
+async function go(args0, st, { env = baseEnv, extra = {} } = {}) {
+  const args = args0[0] === 'add' && !args0.some((x) => String(x).startsWith('--admin-file')) ? [...args0, '--admin-file', join(work, `admin-${++adminSeq}.json`)] : args0;
   const o = []; const e = []; const installs = [];
   const io = { out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
   let code; let thrown = null;
@@ -266,9 +268,39 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('add: the upload carries the DO migration, the tag, the media bucket pf-sa-blog-media', s.meta.migrations && s.meta.migrations.new_sqlite_classes[0] === 'PhpRuntime' && s.meta.tags[0] === sa.TAG && st.buckets.has('pf-sa-blog-media'));
   ok('add: the workers.dev route is enabled and the install ran against it', st.calls.some((c) => c.endsWith('/workers/scripts/blog/subdomain')) && r.installs.length === 1 && r.installs[0].hostname === 'blog.acme.workers.dev');
   const j = JSON.parse(r.out);
-  ok('add: stdout carries the url and the admin login once', j.url === 'https://blog.acme.workers.dev' && j.admin.user === 'admin' && j.admin.password.length >= 12);
+  ok('add: stdout carries the url and the admin user, and the password file path, never the password', j.url === 'https://blog.acme.workers.dev' && j.admin.user === 'admin' && !('password' in j.admin) && typeof j.admin.passwordFile === 'string' && existsSync(j.admin.passwordFile));
+  ok('add: the admin password is in neither stdout nor stderr', r.installs[0].adminPassword.length >= 12 && !r.out.includes(r.installs[0].adminPassword) && !r.err.includes(r.installs[0].adminPassword));
+  ok('add: the admin file is mode 600 and holds the password the install used', (statSync(j.admin.passwordFile).mode & 0o777) === 0o600 && JSON.parse(readFileSync(j.admin.passwordFile, 'utf8')).password === r.installs[0].adminPassword);
+  ok('add: the stderr hint names the admin file and says to delete it', r.err.includes(j.admin.passwordFile) && /delete that file/.test(r.err));
   ok('add: the token file is mode 600 and holds the site token the install used', (statSync(tf).mode & 0o777) === 0o600 && readFileSync(tf, 'utf8').trim() === r.installs[0].spikeToken);
   ok('add: the site token is not printed', !r.out.includes(r.installs[0].spikeToken) && !r.err.includes(r.installs[0].spikeToken));
+}
+// ---- the admin password goes to a new file (mode 600), never to stdout or stderr
+{
+  const af = join(work, 'given.admin.json');
+  const st = makeCf(); const r = await go(['add', '--kind', 'wp', 'blog', '--admin-file', af], st);
+  ok('--admin-file: the path in the JSON is the path given', r.code === 0 && JSON.parse(r.out).admin.passwordFile === af, r.out);
+  const eq = makeCf(); const af2 = join(work, 'eq.admin.json'); const r2 = await go(['add', '--kind', 'wp', 'blog', `--admin-file=${af2}`], eq);
+  ok('--admin-file=<path> is read too', r2.code === 0 && existsSync(af2));
+  ok('the default admin file is ./<name>.admin.json in the current folder (resolved, not made here)', sa.parseArgs(['add', '--kind', 'wp', 'blog']).adminFile === resolve('blog.admin.json'));
+  // an existing file: refused, no request at all (so no install call), the file is untouched
+  const ex = join(work, 'exists.admin.json'); writeFileSync(ex, 'KEEP');
+  const s1 = makeCf(); const r3 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', ex], s1);
+  ok('an existing admin file is refused (exit 2): no request, no install call, the file is not changed', r3.code === 2 && s1.calls.length === 0 && r3.installs.length === 0 && readFileSync(ex, 'utf8') === 'KEEP', `${r3.code} ${s1.calls.length} ${r3.err}`);
+  // a symlink, dangling or not, is refused and never written through
+  const target = join(work, 'link-target'); const ln = join(work, 'link.admin.json'); symlinkSync(target, ln);
+  const s2 = makeCf(); const r4 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', ln], s2);
+  ok('a symlink as the admin file is refused: nothing written through it, no request', r4.code === 2 && !existsSync(target) && lstatSync(ln).isSymbolicLink() && s2.calls.length === 0, `${r4.code} ${r4.err}`);
+  // a path that cannot be created: refused before any change
+  const s3 = makeCf(); const r5 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', join(work, 'no-such-dir', 'a.json')], s3);
+  ok('an admin file that cannot be created stops the add before any request (exit 2, the reason named)', r5.code === 2 && s3.calls.length === 0 && r5.installs.length === 0 && /could not be created/.test(r5.err), `${r5.code} ${s3.calls.length} ${r5.err}`);
+  // an add that fails leaves no admin file (the password was never set); a finished add keeps it
+  const bf = join(work, 'refused.admin.json'); const s4 = makeCf(); s4.buckets.add('pf-sa-blog-media');
+  const r6 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', bf], s4);
+  ok('add refused at the bucket check: the admin file it made is removed', r6.code === 2 && !existsSync(bf), `${r6.code}`);
+  const ff = join(work, 'failed-install.admin.json'); const s5 = makeCf();
+  const r7 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', ff], s5, { extra: { install: async () => { throw new Error('boom'); } } });
+  ok('a failed install: the admin file is removed (the password was never set) and the message does not hold it', r7.thrown && !existsSync(ff), `${r7.thrown && r7.thrown.message}`);
 }
 // the mark is repaired when the upload did not keep it, and a mark that cannot be set is an error that names the Worker
 {

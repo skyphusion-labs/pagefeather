@@ -29,7 +29,8 @@
 // Node builtins and the package's own modules only. main(argv, env, io) returns the exit code: 0 done, 2 refused, 3 something left
 // behind. Any other failure throws, for the bin's one exit door to scrub.
 import { randomBytes } from 'node:crypto';
-import { writeSync, closeSync, unlinkSync } from 'node:fs';
+import { openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } from 'node:fs';
+import { resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret } from './shared.mjs';
@@ -61,7 +62,7 @@ export const ocKvTitleFor = (name) => `pf-sa-${name}-oc`;
 export class Refusal extends Error {}
 const refuse = (m) => { throw new Refusal(m); };
 
-export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none] [--token-file <new file>]\n'
+export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none] [--token-file <new file>] [--admin-file <new file>]\n'
   + '       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]\n'
   + '       pagefeather worker remove <name> [--delete-data]\n'
   + '       pagefeather worker list\n'
@@ -83,8 +84,8 @@ export function checkName(name) {
 export function parseArgs(argv) {
   const [verb, ...rest] = Array.isArray(argv) ? argv.map(String) : [];
   if (!['add', 'remove', 'update', 'list'].includes(verb)) refuse(USAGE);
-  const o = { verb, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '' };
-  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file'], update: ['--placement'], remove: [], list: [] }[verb];
+  const o = { verb, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '' };
+  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file'], update: ['--placement'], remove: [], list: [] }[verb];
   for (let i = 0; i < rest.length; i++) {
     let a = rest[i]; let val;
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
@@ -93,7 +94,7 @@ export function parseArgs(argv) {
     else if (takes.includes(a)) {
       if (val === undefined) val = rest[++i];
       if (val === undefined || val === '' || String(val).startsWith('--')) refuse(`${a} needs a value.\n${USAGE}`);
-      o[{ '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--token-file': 'tokenFile' }[a]] = String(val);
+      o[{ '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--token-file': 'tokenFile', '--admin-file': 'adminFile' }[a]] = String(val);
     } else if (!a.startsWith('--') && verb !== 'list' && !o.name) o.name = a;
     else refuse(`an argument is not understood (an unknown flag, or a second name).\n${USAGE}`);
   }
@@ -101,6 +102,7 @@ export function parseArgs(argv) {
   checkName(o.name);
   if (verb === 'add') {
     if (o.kind !== 'wp' && o.kind !== 'a') refuse(`add needs --kind wp (b-dosql, Free or Paid) or --kind a (approach A, Paid).\n${USAGE}`);
+    o.adminFile = resolve(o.adminFile || `${o.name}.admin.json`); // the admin password goes here, never to stdout or stderr
     if (o.kind === 'a') {
       if (!HYPERDRIVE_ID_RE.test(o.hyperdrive)) refuse('add --kind a needs --hyperdrive <id>: the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.');
       placementOf(o.placement, 'add --kind a');
@@ -271,7 +273,33 @@ const dedupe = (a) => [...new Set(a)];
 
 // ---------------------------------------------------------------- add
 
+// The admin password is never printed (CodeQL: clear-text logging). It goes to a NEW file, mode 600: O_EXCL refuses an existing path,
+// O_NOFOLLOW and O_EXCL together refuse a symlink. The file is made and written FIRST, before the first request, so a path that cannot
+// be written stops the add before any change it could not report. It is removed again when the add does not reach a finished install:
+// the password was then never set on the site.
+export function openAdminFile(path) {
+  try { return openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600); }
+  catch (e) {
+    if (e && e.code === 'EEXIST') throw new Refusal(`worker add: --admin-file ${path} already exists. Name a new file; the admin password is never written over an existing one (or through a symlink). Nothing was made.`);
+    throw new Refusal(`worker add: --admin-file ${path} could not be created (${(e && e.code) || 'error'}). The admin password has nowhere to go, so nothing was made.`);
+  }
+}
+
 async function addCmd(ctx, a, env, io) {
+  const adminPassword = genSecret(16);
+  const fd = openAdminFile(a.adminFile);
+  try { writeSync(fd, `${JSON.stringify({ user: 'admin', password: adminPassword, site: a.name })}\n`); }
+  catch (e) {
+    try { closeSync(fd); } catch { /* closed or never usable */ }
+    try { unlinkSync(a.adminFile); } catch { /* it is gone */ }
+    throw new Refusal(`worker add: the admin password could not be written to ${a.adminFile} (${(e && e.code) || 'error'}). Nothing was made.`);
+  }
+  closeSync(fd);
+  try { return await addRun(ctx, a, env, io, adminPassword); }
+  catch (e) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } throw e; }
+}
+
+async function addRun(ctx, a, env, io, adminPassword) {
   const out = io.out; const err = io.err;
   const nowOf = io.now || Date.now;
   const own = await ownership(ctx, a.name);
@@ -288,7 +316,7 @@ async function addCmd(ctx, a, env, io) {
   const origin = `https://${a.name}.${sub}.workers.dev`;
   const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io);
   const fd = a.tokenFile ? openTokenFile(a.tokenFile) : null;
-  const spike = genSecret(24); const adminPassword = genSecret(16);
+  const spike = genSecret(24);
   if (fd !== null) { try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); } }
   const made = [];
   let uploadStarted = false;
@@ -344,8 +372,8 @@ async function addCmd(ctx, a, env, io) {
   } catch (e) {
     throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind)}`);
   }
-  out(JSON.stringify({ name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', password: adminPassword }, tokenFile: a.tokenFile || null }, null, 2));
-  err('The admin password is printed once, above. The site token is in the token file, or was not kept.');
+  out(JSON.stringify({ name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, tokenFile: a.tokenFile || null }, null, 2));
+  err(`The admin password is in ${a.adminFile} (mode 600), not printed. Log in as admin, change it, then delete that file. The site token is in the token file, or was not kept.`);
   return 0;
 }
 
