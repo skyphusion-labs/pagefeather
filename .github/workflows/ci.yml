@@ -766,6 +766,8 @@ jobs:
           node --test runtime/tests/perf-line.test.mjs
           node --test runtime/tests/db-clock.test.mjs
           node --test research/pq1210-db-clock-probe/probe.test.mjs
+      - name: The bq1211 boot statement probe, its runner (fake API, teardown read-back) and its seed, offline (#2202)
+        run: node --test research/bq1211-boot-stmt-probe/probe.test.mjs research/bq1211-boot-stmt-probe/runner.test.mjs research/bq1211-boot-stmt-probe/seed.test.mjs
       - name: A manual /_runcron takes the PHP lock once (#720)
         run: node --test runtime/tests/runcron-lock.test.mjs
       - name: A queued request never runs after its caller gave up; the start-by and the call id (#708)
