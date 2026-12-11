@@ -42,13 +42,13 @@ The package `pagefeather` on npm is published by `.github/workflows/npm-publish.
 
 **What happens after the bundle job.** In `release-bundle.yml` (job `publish`), after the assets are uploaded and downloaded again and verified:
 
-1. It makes an artifact attestation for `a.SHA256SUMS` (`actions/attest-build-provenance`). This ties the digest to this workflow, on this tag, at this commit.
+1. It makes an artifact attestation for `a.SHA256SUMS` and one for `SHA256SUMS` (`actions/attest-build-provenance`, #2244). This ties each digest to this workflow, on this tag, at this commit. The first release cut after #2244 merged is the first with the second attestation; the npm package pins the b-dosql bundle only from that release on.
 2. It starts `npm-publish.yml` ON THE TAG REF (`gh workflow run npm-publish.yml --ref refs/tags/vX.Y.Z`). There is no `workflow_run` and no input. The environment `npm` allows only `v*` tag refs, and only organization admins can create a `v*` tag (ruleset 19175737), so no branch and no pull request can reach the npm token.
 
 `npm-publish.yml` (job `publish`) then:
 
 1. Refuses a tag that is not `vX.Y.Z` on `main`, a `VERSION` or `package.json` version that differs from the tag, and a version that npm already has.
-2. Downloads every `a.*` asset of the release, runs `gh attestation verify` on `a.SHA256SUMS` (signer `release-bundle.yml` of this repository, source ref `refs/tags/vX.Y.Z`, source commit the tag commit), checks the folder against `a.SHA256SUMS` (the same files, each at its digest), and writes the digest of `a.SHA256SUMS` and the tag into `deploy/provision/bundle-pin.json`. That is the pin the CLI checks every bundle against. A release asset swapped after `release-bundle` built it has no valid attestation, so it is never pinned.
+2. Downloads every asset of the release into two folders (the `a.*` set and the unprefixed b-dosql set), runs `gh attestation verify` on `a.SHA256SUMS` and on `SHA256SUMS` (signer `release-bundle.yml` of this repository, source ref `refs/tags/vX.Y.Z`, source commit the tag commit), checks each folder against its sums file (the same files, each at its digest), and writes both digests and the tag into `deploy/provision/bundle-pin.json` (`sha256` for `a.SHA256SUMS`, `sha256Wp` for `SHA256SUMS`). That is the pin the CLI checks every bundle against. A release asset swapped after `release-bundle` built it has no valid attestation, so it is never pinned.
 3. Packs once (`npm pack --ignore-scripts`), checks the tarball's file list against `tests/package/golden-files.txt`, scans the unpacked tarball for secrets and reference ids (`tests/ci/tarball-scan.sh`), and checks the pin inside it.
 4. Publishes that exact tarball: `npm publish <tgz> --provenance --access public --ignore-scripts`.
 5. Reads it back from npm (it can take a few minutes): the version exists, `dist.integrity` equals the packed tarball, and `dist.attestations` is present. A mismatch is red.

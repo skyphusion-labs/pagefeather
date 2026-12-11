@@ -78,7 +78,10 @@ jobs:
           d="$RUNNER_TEMP/fake-assets"; mkdir -p "$d"
           echo '{}' > "$d/a.manifest.json"; echo notice > "$d/a.NOTICE"
           (cd "$d" && sha256sum a.NOTICE a.manifest.json > a.SHA256SUMS)
-          bash deploy/release/npm-pin.sh --dir "$d" --tag "v$v" --out deploy/provision/bundle-pin.json --dry
+          w="$RUNNER_TEMP/fake-assets-wp"; mkdir -p "$w"
+          echo '{}' > "$w/manifest.json"; echo notice > "$w/NOTICE"
+          (cd "$w" && sha256sum NOTICE manifest.json > SHA256SUMS)
+          bash deploy/release/npm-pin.sh --dir "$d" --dir-wp "$w" --tag "v$v" --out deploy/provision/bundle-pin.json --dry
       - name: Pack, the exact file list, the tarball secret scan
         run: bash deploy/release/npm-pack-check.sh "$RUNNER_TEMP/pack"
 
@@ -121,18 +124,23 @@ jobs:
             echo "::error::pagefeather@$v is already on npm ($out); a published version is never replaced, cut a new PATCH"; exit 1
           fi
           echo "$out" | grep -q 'No match found for version' || { echo "::error::npm view did not say the version is absent, so absence is unproven: $out"; exit 1; }
-      - name: Download the release's a.* assets
+      - name: Download the release's assets, the a.* set (approach A) and the unprefixed set (b-dosql)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/assets"
-          gh release download "$TAG" --pattern 'a.*' --dir "$RUNNER_TEMP/assets"
+          mkdir -p "$RUNNER_TEMP/all" "$RUNNER_TEMP/assets" "$RUNNER_TEMP/assets-wp"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/all"
+          # Two folders, split by the a. prefix; npm-pin.sh checks that each holds exactly the files its sums file names.
+          for f in "$RUNNER_TEMP"/all/*; do
+            case "$(basename "$f")" in a.*) mv "$f" "$RUNNER_TEMP/assets/" ;; *) mv "$f" "$RUNNER_TEMP/assets-wp/" ;; esac
+          done
           [ -f "$RUNNER_TEMP/assets/a.SHA256SUMS" ] || { echo "::error::release $TAG has no a.SHA256SUMS"; exit 1; }
-      - name: Verify the attestation of a.SHA256SUMS, check every asset against it, write the pin
+          [ -f "$RUNNER_TEMP/assets-wp/SHA256SUMS" ] || { echo "::error::release $TAG has no SHA256SUMS (the b-dosql bundle)"; exit 1; }
+      - name: Verify the attestations of a.SHA256SUMS and SHA256SUMS, check every asset against them, write the pin
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash deploy/release/npm-pin.sh --dir "$RUNNER_TEMP/assets" --tag "$TAG" --out deploy/provision/bundle-pin.json --attest "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+        run: bash deploy/release/npm-pin.sh --dir "$RUNNER_TEMP/assets" --dir-wp "$RUNNER_TEMP/assets-wp" --tag "$TAG" --out deploy/provision/bundle-pin.json --attest "$GITHUB_REPOSITORY" "$GITHUB_SHA"
       - name: Pack, the exact file list, the tarball secret scan
         id: pack
         run: |
