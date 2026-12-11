@@ -294,8 +294,6 @@ if [ "$VARIANT" = a ]; then
     TF_VAR_mysql_access_client_id=$MYSQL_ACCESS_CLIENT_ID
     TF_VAR_mysql_access_client_secret=$MYSQL_ACCESS_CLIENT_SECRET
   fi
-  # #2233: the operator's own MYSQL_* credentials were copied above; no later child needs them from the environment.
-  export -n MYSQL_PASSWORD MYSQL_ACCESS_CLIENT_ID MYSQL_ACCESS_CLIENT_SECRET
 fi
 
 # 1b. Data plane.

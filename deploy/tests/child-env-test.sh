@@ -14,7 +14,9 @@ clean_sites
 trap 'clean_sites; rm -rf "${T:?}"' EXIT
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
-SECRET_NAMES="CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CF_CURL_TOKEN TF_VAR_mysql_password TF_VAR_mysql_access_client_id TF_VAR_mysql_access_client_secret MYSQL_PASSWORD MYSQL_ACCESS_CLIENT_ID MYSQL_ACCESS_CLIENT_SECRET VULTR_API_KEY PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID"
+SECRET_NAMES="CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CF_CURL_TOKEN TF_VAR_mysql_password TF_VAR_mysql_access_client_id TF_VAR_mysql_access_client_secret MYSQL_PASSWORD MYSQL_ACCESS_CLIENT_ID MYSQL_ACCESS_CLIENT_SECRET VULTR_API_KEY PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
+# terraform init is the one step that needs the AWS_ names (the R2 state backend); it gets every other name of SECRET_NAMES removed.
+INIT_KEEP="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
 
 mkdir -p "$T/bin" "$T/app/build" "$T/rec"
 # recorder <path>: a script that writes its environment (and its name) to $T/rec/<name>.<n>, then does <rest>.
@@ -29,7 +31,7 @@ recorder "$T/app/opcache.sh" opcache 1   # exits 1: deploy.sh stops right after 
 cat > "$T/bin/terraform" <<STUB
 #!/bin/sh
 n=\$(ls "$T/rec" | wc -l | tr -d " ")
-env > "$T/rec/terraform.\$n"
+if [ "\$1" = init ]; then env > "$T/rec/tfinit.\$n"; else env > "$T/rec/terraform.\$n"; fi
 cmd=\$1
 shift
 case "\$cmd" in
@@ -59,6 +61,7 @@ env -i PATH="$T/bin:$PATH" HOME="${HOME:-/tmp}" TMPDIR="${TMPDIR:-/tmp}" BASH_EN
   TF_VAR_mysql_password=sentinel-tfvar-pw TF_VAR_mysql_access_client_id=sentinel-tfvar-id TF_VAR_mysql_access_client_secret=sentinel-tfvar-secret \
   MYSQL_PASSWORD=sentinel-mysql-pw MYSQL_ACCESS_CLIENT_ID=sentinel-acc-id MYSQL_ACCESS_CLIENT_SECRET=sentinel-acc-secret \
   VULTR_API_KEY=sentinel-vultr PLANETSCALE_SERVICE_TOKEN=sentinel-ps-token PLANETSCALE_SERVICE_TOKEN_ID=sentinel-ps-id \
+  AWS_ACCESS_KEY_ID=sentinel-aws-id AWS_SECRET_ACCESS_KEY=sentinel-aws-secret AWS_SESSION_TOKEN=sentinel-aws-session \
   bash "$ROOT/deploy/deploy.sh" > "$T/out" 2>&1
 rc=$?
 
@@ -83,6 +86,18 @@ for f in "$T"/rec/terraform.*; do
     && grep -q '^TF_VAR_mysql_access_client_secret=sentinel-tfvar-secret$' "$f" || tfbad=$((tfbad + 1))
 done
 ok "every terraform call still gets the Cloudflare token and the TF_VAR_ secrets (bad: $tfbad)" "$([ "$tfbad" = 0 ] && echo 1 || echo 0)"
+# F2: terraform init gets none of the secret names except the AWS_ names (R2 backend), which it must keep.
+ninit=$(ls "$T"/rec/tfinit.* 2>/dev/null | wc -l | tr -d ' ')
+ok "terraform init ran ($ninit calls)" "$([ "$ninit" -gt 0 ] && echo 1 || echo 0)"
+initleak=""; initmiss=""
+for f in "$T"/rec/tfinit.*; do
+  [ -e "$f" ] || continue
+  for n in $SECRET_NAMES; do
+    case " $INIT_KEEP " in *" $n "*) grep -q "^$n=sentinel-" "$f" || initmiss="$initmiss $n" ;; *) grep -q "^$n=" "$f" && initleak="$initleak $n" ;; esac
+  done
+done
+ok "terraform init sees none of the secret names but the AWS_ ones (leaks:${initleak:- none})" "$([ "$ninit" -gt 0 ] && [ -z "$initleak" ] && echo 1 || echo 0)"
+ok "terraform init keeps the AWS_ names for the R2 backend (missing:${initmiss:- none})" "$([ "$ninit" -gt 0 ] && [ -z "$initmiss" ] && echo 1 || echo 0)"
 ok "deploy.sh reached the build and stopped at the opcache stub (rc $rc)" "$([ "$rc" = 1 ] && grep -q 'opcache.sh failed' "$T/out" && echo 1 || echo 0)"
 
 # The terraform function and nosecrets, apart from deploy.sh: terraform gets the TF_VAR_ values, no other child does,
@@ -99,6 +114,22 @@ ok "a TF_VAR_ secret is in no other child's environment, and the shell still hol
 ok "terraform gets all three TF_VAR_ values (set by the operator or by deploy.sh)" "$(grep -q '^TF_VAR_mysql_password=pw1$' "$last" && grep -q '^TF_VAR_mysql_access_client_id=id1$' "$last" && grep -q '^TF_VAR_mysql_access_client_secret=sec1$' "$last" && echo 1 || echo 0)"
 ok "a TF_VAR_ that is not set is not passed" "$(env -i PATH="$T/bin:$PATH" HOME="${HOME:-/tmp}" bash -c '. "$1/deploy/lib/child-env.sh"; child_env_init; terraform workspace list >/dev/null' _ "$ROOT"; l=$(latest_tf); ! grep -q '^TF_VAR_' "$l" && echo 1 || echo 0)"
 ok "deploy.sh exports no TF_VAR_ secret" "$(! grep -nE '^[[:space:]]*export[[:space:]]+TF_VAR_mysql' "$ROOT/deploy/deploy.sh" >/dev/null && echo 1 || echo 0)"
+
+# F3: the terraform function starts no `env` program (a value on an argument list is readable with ps). A stub env on PATH
+# records its arguments; Terraform still gets the three values.
+mkdir -p "$T/envbin"
+printf '#!/bin/sh\nfor a in "$@"; do printf "%%s\\n" "$a"; done >> "%s/env-args"\nexec /usr/bin/env "$@"\n' "$T" > "$T/envbin/env"; chmod +x "$T/envbin/env"
+: > "$T/env-args"
+env -i PATH="$T/envbin:$T/bin:$PATH" HOME="${HOME:-/tmp}" TF_VAR_mysql_password=pw3 TF_VAR_mysql_access_client_id=id3 TF_VAR_mysql_access_client_secret=sec3 \
+  bash -c '. "$1/deploy/lib/child-env.sh"; child_env_init; terraform workspace list >/dev/null' _ "$ROOT"
+l=$(latest_tf)
+ok "the terraform function puts no TF_VAR_ value on any program's argument list" "$(! grep -q 'TF_VAR_\|pw3\|sec3' "$T/env-args" && echo 1 || echo 0)"
+ok "terraform still gets all three values through the function" "$(grep -q '^TF_VAR_mysql_password=pw3$' "$l" && grep -q '^TF_VAR_mysql_access_client_secret=sec3$' "$l" && echo 1 || echo 0)"
+
+# Note 1: MYSQL_* an operator exported are unexported by child_env_init, the values stay as shell variables.
+out=$(env -i PATH="$PATH" HOME="${HOME:-/tmp}" MYSQL_PASSWORD=mp MYSQL_ACCESS_CLIENT_ID=mi MYSQL_ACCESS_CLIENT_SECRET=ms \
+  bash -c '. "$1/deploy/lib/child-env.sh"; child_env_init; echo "child: $(env | grep -c "^MYSQL_")"; echo "own: $MYSQL_PASSWORD $MYSQL_ACCESS_CLIENT_ID $MYSQL_ACCESS_CLIENT_SECRET"' _ "$ROOT" 2>&1)
+ok "child_env_init unexports MYSQL_* (no child sees them) and the shell keeps the values" "$(grep -q '^child: 0$' <<<"$out" && grep -q '^own: mp mi ms$' <<<"$out" && echo 1 || echo 0)"
 
 # nosecrets runs a shell FUNCTION too (opcache, a_build_primed and remote_pack_build are functions), and the caller's shell keeps the token.
 out=$(env -i PATH="$PATH" HOME="${HOME:-/tmp}" CLOUDFLARE_API_TOKEN=tok MYSQL_PASSWORD=pw bash -c '. "$1/deploy/lib/child-env.sh"
