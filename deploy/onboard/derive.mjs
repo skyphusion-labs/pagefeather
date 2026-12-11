@@ -76,7 +76,7 @@ const pick = (env, names) => Object.fromEntries(names.filter((k) => env[k] !== u
 export const probeEnv = (env) => pick(env, ['PATH', 'HOME', 'LANG']);
 export const pscaleEnv = (env) => pick(env, ['PATH', 'HOME', 'LANG', 'XDG_CONFIG_HOME', 'PLANETSCALE_SERVICE_TOKEN_ID', 'PLANETSCALE_SERVICE_TOKEN']);
 // #2233: the other children of onboard.mjs, each an allowlist. pscale gets the PlanetScale token and no Cloudflare token;
-// az gets its own login and no secret of ours; terraform init gets the plugin cache knobs and no credential; terraform
+// az gets its own login and no secret of ours; the init step gets the plugin cache knobs and no credential; terraform
 // (the Vultr box, whose providers are cloudflare and vultr) gets those two provider tokens and nothing else. The proxy
 // and CA names are not secrets: a machine behind a proxy needs them to reach a registry or a cloud API.
 const NET_ENV = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR'];
