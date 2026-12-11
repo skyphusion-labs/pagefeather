@@ -105,12 +105,13 @@ export async function remove(q, prefix) {
 
 // All or nothing: the table and its row, then every trigger. If ANY step fails, everything is
 // removed again (versioned: false, reason), so a site is never half-versioned.
-export async function install(q, prefix) {
+// Start a fresh table at the install time to avoid reusing low versions after a database load.
+export async function install(q, prefix, now = Date.now()) {
 	if (!validPrefix(prefix)) return { ok: false, error: 'bad table prefix' };
 	const vt = versionTable(prefix);
 	for (const s of [
 		`CREATE TABLE IF NOT EXISTS ${vt} (grp VARCHAR(32) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB`,
-		`INSERT IGNORE INTO ${vt} (grp, v) VALUES ('pages', 0)`,
+		`INSERT IGNORE INTO ${vt} (grp, v) VALUES ('pages', ${Math.trunc(now)})`,
 	]) {
 		const r = await q(s);
 		if (!r.ok) { const back = await remove(q, prefix); return { ok: true, versioned: false, reason: `the version table: ${err(r)}`, removed: back.ok }; }

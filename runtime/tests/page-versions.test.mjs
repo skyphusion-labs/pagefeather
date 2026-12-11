@@ -15,7 +15,7 @@ function fakeDb({ refuseTrigger = null, binary = false } = {}) {
 		db.log.push(sql);
 		let m;
 		if ((m = sql.match(/^CREATE TABLE IF NOT EXISTS (\w+)/))) { db.tables.add(m[1]); return { ok: true, affected: 0 }; }
-		if ((m = sql.match(/^INSERT IGNORE INTO (\w+) \(grp, v\) VALUES \('pages', 0\)$/))) { if (db.v === null) db.v = 0; return { ok: true }; }
+		if ((m = sql.match(/^INSERT IGNORE INTO (\w+) \(grp, v\) VALUES \('pages', (\d+)\)$/))) { if (db.v === null) db.v = Number(m[2]); return { ok: true }; }
 		if ((m = sql.match(/^DROP TRIGGER IF EXISTS (\w+)$/))) { db.triggers.delete(m[1]); return { ok: true }; }
 		if ((m = sql.match(/^CREATE TRIGGER (\w+) AFTER (INSERT|UPDATE|DELETE) ON (\w+) FOR EACH ROW /))) {
 			if (refuseTrigger && refuseTrigger(m[1])) return { ok: false, errno: 1235, error: 'This version of MySQL does not yet support triggers' };
@@ -64,13 +64,13 @@ test('the skips: transients and cron, orders and revisions, edit locks and order
 
 test('install is all or nothing; status and remove read state; a bad prefix is refused', async () => {
 	const db = fakeDb();
-	const r = await install(db.q, 'wp_');
+	const r = await install(db.q, 'wp_', 1700000000000);
 	assert.equal(r.versioned, true);
 	assert.equal(db.triggers.size, 21);
-	assert.equal(db.v, 0);
+	assert.equal(db.v, 1700000000000);
 	const s = await status(db.q, 'wp_');
 	assert.equal(s.complete, true);
-	assert.equal(s.version, 0);
+	assert.equal(s.version, 1700000000000);
 	const gone = await remove(db.q, 'wp_');
 	assert.equal(gone.ok, true);
 	assert.equal(db.triggers.size, 0);
@@ -82,6 +82,22 @@ test('install is all or nothing; status and remove read state; a bad prefix is r
 	assert.equal(half.triggers.size, 0, 'a refused trigger removes every trigger');
 	assert.equal(half.tables.size, 0, 'and the table');
 	assert.equal((await install(db.q, 'wp_; DROP')).ok, false);
+});
+
+test('install after a database load does not reuse the old page cache key', async () => {
+	const db = fakeDb();
+	await install(db.q, 'wp_', 0);
+	db.v++;
+	const site = 'https://s.example/shop/';
+	const old = versionedUrl(site, (await readPageVersion(db.q, 'wp_')).v);
+	const edge = new Map([[old, 'page before import']]);
+	assert.equal((await remove(db.q, 'wp_')).ok, true);
+	assert.equal((await install(db.q, 'wp_', 1700000000000.75)).versioned, true);
+	db.v++;
+	const current = versionedUrl(site, (await readPageVersion(db.q, 'wp_')).v);
+	assert.equal(edge.has(current), false, 'the first write after import does not reopen the old cache entry');
+	assert.equal((await status(db.q, 'wp_')).version, 1700000000001);
+	assert.equal((await install(db.q, 'wp_', 1700000009000)).status.version, 1700000000001, 'install keeps an existing counter');
 });
 
 test('readPageVersion: a string or a binary cell; no table or no row is a failure, not version 0', async () => {
