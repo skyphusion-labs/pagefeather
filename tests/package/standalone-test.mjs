@@ -15,6 +15,7 @@ const HD = 'h'.repeat(0) + 'c'.repeat(32);
 const API = 'https://api.cloudflare.com/client/v4';
 const baseEnv = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCT };
 const work = mkdtempSync(join(tmpdir(), 'pf-standalone-test-'));
+process.on('exit', () => rmSync(work, { recursive: true, force: true })); // also on a crash (the mutations run this test red on purpose)
 
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });
 const okJ = (result) => res(200, { success: true, errors: [], messages: [], result });
@@ -322,5 +323,4 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   if (existsSync(p)) ok('PLAN_CPU_MS equals the cpu_ms deploy/render-conf.sh writes', new RegExp(`cpu_ms = ${sa.PLAN_CPU_MS}'`).test(readFileSync(p, 'utf8')));
 }
 
-rmSync(work, { recursive: true, force: true });
 done();
