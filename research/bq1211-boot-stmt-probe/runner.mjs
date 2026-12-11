@@ -326,12 +326,19 @@ export async function run(cfg) {
 		const hello = `${base}?mode=hello`;
 		const wrong = 'wrong-' + hex(8, cfg.randomBytes);
 		const strangers = [['no token', hello, {}], ['a wrong token', hello, { 'x-probe-token': wrong }], ['a wrong token in the URL', `${hello}&token=${wrong}&x-probe-token=${wrong}`, {}]];
+		// workers.dev routing lags a few seconds after the enable (measured 2026-12-11: 404 with body "error code: 1042" at t+0 s, the
+		// Worker's own "Not Found" at t+3 s). So wait until the probe is LIVE: the right token (in the header, never the URL) answers 200
+		// with this run's nonce, to the same bound as the read lag. Only the wait polls. The three stranger checks below run once each,
+		// unchanged: a 1042 is not a plain 404 and is not accepted there.
 		let ready = false;
-		for (let t = 0; t < COLD_POLL_TRIES && !ready; t++) { // the door is live when the right token is answered 200
-			try { const r = await pf(hello, { 'x-probe-token': tokenValue }); ready = r.status === 200; } catch { ready = false; }
-			if (!ready) await sleep(1500);
+		for (let t = 0; t < READ_LAG_TRIES && !ready; t++) {
+			try {
+				const r = await pf(hello, { 'x-probe-token': tokenValue });
+				if (r.status === 200) { const j = await r.json(); ready = j && j.nonce === 0; }
+			} catch { ready = false; }
+			if (!ready && t < READ_LAG_TRIES - 1) await sleep(READ_LAG_STEP_MS);
 		}
-		if (!ready) throw new Error('the probe did not answer its own token within the bound; stopping');
+		if (!ready) throw new Error(`the probe was not live (200 with this run's nonce) within the bound of ${READ_LAG_BOUND_MS} ms; stopping`);
 		for (const [what, url, headers] of strangers) {
 			const r = await pf(url, headers);
 			const body = await r.text();

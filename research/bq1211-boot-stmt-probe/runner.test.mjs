@@ -27,8 +27,8 @@ const DEF = Symbol('default'); // the fake answers what the upload said, unless 
 // Options for the review fixes: hdLost (the create lands, the answer is a 500), hdExists (a bq1211 config is already there),
 // forcePreviews (the platform reads preview URLs back as on whatever was sent), cpuRead and obsRead (what the settings read answers),
 // lagUp ({settings, secrets, script}: that many 404s on each read after the FIRST upload, measured on the real API 2026-12-11) and nfCode (the code of a 404).
-function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = false, settings404 = false, openDoor = false, dbDown = false, stale = 1, uploadStatus = 200, hdLost = false, hdExists = false, forcePreviews = false, cpuRead = null, obsRead = DEF, lagUp = {}, nfCode = 10007 } = {}) {
-	const w = { nfCode, staleServed: 0, scripts: new Map(), hds: new Map(), calls: [], deletes: [], uploads: 0, secretSeen: null, versions: [], sdOn: false, prev: null, urls: [], sd: null };
+function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = false, settings404 = false, openDoor = false, dbDown = false, stale = 1, uploadStatus = 200, hdLost = false, hdExists = false, forcePreviews = false, cpuRead = null, obsRead = DEF, lagUp = {}, nfCode = 10007, edge1042 = 0 } = {}) {
+	const w = { edge1042, nfCode, staleServed: 0, scripts: new Map(), hds: new Map(), calls: [], deletes: [], uploads: 0, secretSeen: null, versions: [], sdOn: false, prev: null, urls: [], sd: null };
 	if (hdExists) w.hds.set('hd-old', { name: 'bq1211-old-config', gone: 0 });
 	if (scriptExists) w.scripts.set(SCRIPT, { nonce: 'x', secret: 'theirs', gone: 0, probe: null, meta: { limits: { cpu_ms: 2000 }, observability: { enabled: false } } });
 	const mkProbe = (e) => createProbe({
@@ -104,12 +104,13 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 	// The probe, from outside: the version the API holds, but the first `stale` requests after an upload see the old one.
 	w.probeFetch = async (url, init = {}) => {
 		w.urls.push(String(url));
+		if (w.edge1042 > 0) { w.edge1042--; w.edgeHits = (w.edgeHits || 0) + 1; return new Response('error code: 1042', { status: 404 }); }
 		const s = w.scripts.get(SCRIPT);
 		if (!s || s.gone) return new Response('', { status: 530 });
 		let target = s;
 		if (s.staleLeft > 0 && s.old) { s.staleLeft--; w.staleServed++; target = { ...s.old.__v, probe: s.old }; }
 		const req = new Request(url, { method: init.method, headers: init.headers });
-		if (openDoor) return new Response('{}', { status: 200 });
+		if (openDoor) return new Response('{"nonce":0}', { status: 200 });
 		const e = { PROBE_TOKEN: s.secret, RUN_NONCE: target === s ? s.nonce : String(Number(s.nonce) - 1) };
 		return (target === s ? s.probe : s.old).handle(req, e);
 	};
@@ -485,4 +486,33 @@ test('the start guard: a 404 with code 10007 or 10222 is absent; a 404 with any 
 	assert.match(logs.join('\n'), /already exists or cannot be read \(HTTP 404\)/);
 	assert.equal(w.uploads, 0);
 	assert.ok(!w.calls.some((c) => c.startsWith('POST') || c.startsWith('PUT')), 'nothing was created');
+});
+
+test('workers.dev routing lag: 404 "error code: 1042" for six requests after the enable, then live: the run waits, then the stranger checks pass', async () => {
+	const w = world({ edge1042: 6 });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 0, logs.join('\n'));
+	assert.equal(w.edgeHits, 6);
+	for (const what of ['no token', 'a wrong token', 'a wrong token in the URL']) assert.ok(logs.some((l) => l.startsWith(`R4: ${what}: 404`)), what);
+	assert.ok(w.urls.slice(0, 7).every((u) => !/token/.test(u)), 'the wait never puts the token in the URL');
+});
+test('workers.dev routing lag: never live is a stop at the bound, after READ_LAG_TRIES requests, no stranger check ran, teardown still runs', async () => {
+	const w = world({ edge1042: 100000 });
+	const { cfg, logs } = cfgFor(w);
+	const r = await run(cfg);
+	assert.equal(r.code, 1);
+	assert.match(logs.join('\n'), /the probe was not live .* within the bound of 60000 ms/);
+	assert.equal(w.urls.length, READ_LAG_TRIES);
+	assert.ok(!logs.some((l) => l.startsWith('R4:')));
+	assert.equal(w.scripts.size + w.hds.size, 0);
+});
+test('the stranger check is not relaxed: a 1042 answer to a stranger is an R4 FAIL, not polled', async () => {
+	const w = world();
+	let n = 0;
+	const { cfg, logs } = cfgFor(w, { probeFetch: async (u, i) => ((i.headers || {})['x-probe-token'] ? w.probeFetch(u, i) : (n++, new Response('error code: 1042', { status: 404 }))) });
+	const r = await run(cfg);
+	assert.equal(r.code, 1);
+	assert.match(logs.join('\n'), /R4 FAIL: no token answered 404, not a plain 404/);
+	assert.equal(n, 1);
 });

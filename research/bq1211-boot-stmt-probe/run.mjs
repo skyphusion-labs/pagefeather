@@ -34,7 +34,7 @@ async function main() {
 		readText: (p) => readFileSync(resolve(here, p), 'utf8'),
 		writeFile: (p, text) => { mkdirSync(dirname(resolve(p)), { recursive: true }); writeFileSync(p, text, { mode: 0o600 }); say(`wrote ${p}`); },
 	});
-	say('Lead steps left (R1, R3): delete the PlanetScale probe password and read it back gone; drop bq1211_autoload (teardown.sql) and read it back; delete the per-run Cloudflare token and read it back not active; read the account baseline after.');
+	say('Lead steps left (R1, R3): delete the PlanetScale probe password and read it back gone; delete the per-run PlanetScale database bq1211p (this removes bq1211_autoload) and read it back 404; delete the per-run Cloudflare token and read it back not active; read the account baseline after.');
 	return r.code;
 }
 
