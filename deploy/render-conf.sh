@@ -11,6 +11,8 @@
 . "$(dirname "${BASH_SOURCE[0]}")/fault-inject.sh"
 # shellcheck source=SCRIPTDIR/db-clock-tick.sh
 . "$(dirname "${BASH_SOURCE[0]}")/db-clock-tick.sh" # pq1210 (#2099)
+# shellcheck source=SCRIPTDIR/boot-sql-prefetch.sh
+. "$(dirname "${BASH_SOURCE[0]}")/boot-sql-prefetch.sh" # bq1211 (#2246)
 # shellcheck source=SCRIPTDIR/page-cache-ttl.sh
 . "$(dirname "${BASH_SOURCE[0]}")/page-cache-ttl.sh"
 # shellcheck source=SCRIPTDIR/purge-budget/budget.sh
@@ -176,6 +178,14 @@ render_conf() {
   else
     db_clock_tick_check "$VARIANT" "${NAME:-}" || return 2
     db_clock_tick_line
+  fi
+  # BOOT_SQL_PREFETCH (bq1211, #2246): deploy/boot-sql-prefetch.sh. deploy.sh checked it before any step; checked again here. Only on renders a line.
+  # The WfP emitter NEVER renders it: under RENDER_WFP=1 any value but off is refused.
+  if [ "${RENDER_WFP:-0}" = 1 ]; then
+    case "${BOOT_SQL_PREFETCH:-}" in ''|off) ;; *) echo "BOOT_SQL_PREFETCH is for deploy/deploy.sh (approach A standalone) only, never a WfP site" >&2; return 2 ;; esac
+  else
+    boot_sql_prefetch_check "$VARIANT" || return 2
+    boot_sql_prefetch_line
   fi
   # OBJECT_CALL_DEADLINE_S, OBJECT_START_BY_S (#703, #708): deploy/object-time.sh. Unset writes nothing.
   object_time_vars || return 1
