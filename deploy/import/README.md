@@ -4,7 +4,19 @@
 
 This version supports the variants `b-dosql` (the database is the SQLite of the PHP Durable Object), `c1` (the database, uploads, theme and plugins; see "Variant c1") and `a`, with `a2` (the database, uploads, theme and plugins; see "Variant a and a2"). The design for the other variants is in [issue #31](https://github.com/skyphusion-labs/pagefeather/issues/31). Prior art: [docs/engineering/prior-art.md](../../docs/engineering/prior-art.md), "Moving existing sites".
 
-The live proof that import works on every path is the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run yet.
+The live proof that import works on every path is the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run for every path. Variant `b-dosql` was run on a deployed site on 2026-11-06 (see "Measured on a deployed site" below) and again by a stranger run on 2026-12-11 ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618207661), main 3d8fb89b).
+
+## What you need
+
+The machine that runs `import.sh` needs all of these. Measured on Ubuntu 24.04 with php-cli 8.3 (pi1211 stranger run, [row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618207661)):
+
+- **`php` (the CLI) with the `pdo_sqlite` extension.** On Ubuntu or Debian: `sudo apt-get install -y php-cli php-sqlite3`. Check it: `php -m | grep -x pdo_sqlite` must print `pdo_sqlite`. On macOS, install PHP with Homebrew (`brew install php`) and run the same check; this was not tested on macOS. [Start here, step 2](../../docs/guide/start-here.md#step-2-install-the-tools-in-your-terminal) installs no PHP.
+- **`python3`, `curl`, `tar`, `zip` and `unzip`, and Terraform.** These are the tools of Start here, step 2. `NAME` makes the script read the site's Terraform state.
+- **Network access.** Step 1 of "Steps" gets the SQLite driver at `SQLITE_DI_REF` of `runtime/build.sh`.
+
+Known limit: `import.sh` does not check for `pdo_sqlite`. Without it, the dry run and the import both stop with `PHP Fatal error: Uncaught PDOException: could not find driver` and exit 255, with no hint about what to install. Run the check above first. A preflight is tracked in [#2215](https://github.com/skyphusion-labs/pagefeather/issues/2215).
+
+The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `tar`).
 
 ## Use
 
@@ -28,7 +40,15 @@ The live proof that import works on every path is the runbook [docs/runbooks/imp
    URL=https://my-site.acct.workers.dev DUMP=site.sql CONTENT=wp-content.tar.gz SPIKE_TOKEN=x DRY_RUN=1 ./deploy/import.sh
    ```
 
-3. Make the target site with that line: `IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... VARIANT=b-dosql MEDIA=1 NAME=my-site ./deploy/deploy.sh`. `MEDIA=1` makes the R2 media bucket for the uploads.
+   **On a first run the dry run exits 1. That is expected.** The theme and the plugins are not in the build yet, so it prints `NOT IN THE BUILD (the site will not look or work the same): ...` and stops with exit 1 (measured, import2). The deploy line is printed before that. Read it, then go to step 3. A script with `set -e` stops at this line. `ALLOW_MISSING=1` makes the dry run exit 0, and it also imports without this check, so set it only for a dry run.
+
+3. Make the target site with that line. The printed line holds only `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`. Copy the whole line, with its quotes (`IMPORT_PLUGINS='a b'`), and put `VARIANT=b-dosql MEDIA=1 NAME=my-site` before `./deploy/deploy.sh`. `NAME` is the site name you use again in step 4. `MEDIA=1` makes the R2 media bucket for the uploads. Export `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID` first, as in [Start here, step 4](../../docs/guide/start-here.md#step-4-make-your-site). The result:
+
+   ```sh
+   IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... VARIANT=b-dosql MEDIA=1 NAME=my-site ./deploy/deploy.sh
+   ```
+
+   **Do not run step 4 until this command ends with exit 0.** In one run (import3) `deploy.sh` stopped with exit 1 after 218 s, after the Worker upload, with `the serving version could not be read from the deployments API; the deploy stops`. It was not run again, so we do not know that a second run clears it. The script's own advice is to run the deploy again. [If a command stops](../../docs/guide/operator.md#if-a-command-stops) has the general advice.
 
 4. Import:
 
@@ -43,6 +63,8 @@ The live proof that import works on every path is the runbook [docs/runbooks/imp
    On PlanetScale (Vitess), use MySQL's `mysqldump` without `--single-transaction`: Vitess refuses `ROLLBACK TO SAVEPOINT`, so that flag fails. `mariadb-dump` also fails, because it sends `MAX_STATEMENT_TIME`, which only MariaDB has (measured by the lead on 2026-11-06 with mysqldump 8.4 against the a2 test database).
 
 The import replaces the whole database of the target site. Log in with the users and passwords of the source site.
+
+**The source WordPress must not be newer than the build's.** See "Rules and limits" below. Run `wp core version` on the source first.
 
 Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for the work files.
 
@@ -244,6 +266,7 @@ So the hint keeps id 0 on both servers, and without it both renumber.
 - **`--hex-blob` is necessary.** Without it, mysqldump writes binary values as `_binary '...'`. The driver (3.1.3) does not read a character set introducer, so the script stops on that statement and tells you to use `--hex-blob`. Upstream issue [#456](https://github.com/WordPress/sqlite-database-integration/issues/456) (charset and collation support) is open and can be related.
 - **The table prefix becomes `wp_`.** The runtime reads `wp_options` by name. The prefix changes in the dump text, before the driver reads it. The driver cannot rename a table after it makes it: `ALTER TABLE ... RENAME TO` returns no error and does not change the table, and `RENAME TABLE` is not supported (3.1.3, measured 2026-11-06). The script also changes the option `<prefix>user_roles` and the user meta keys that start with the prefix. A table without the prefix keeps its name.
 - **The site address.** `home` and `siteurl` must be the same origin with no path. WordPress in a subdirectory is not supported. Both schemes (`http://` and `https://`) of the old host change to the new origin. So does the JSON form (`https:\/\/`). A longer host (`old.example.com.other.net`) or another port does not change. The `guid` column does not change (WordPress uses it as an identifier). A `C:` serialized value (custom serialization) does not change, and the output counts it.
+- **The source WordPress version must not be newer than the build's.** The build runs the `WP_VERSION` of `runtime/build.sh` (7.1.5 on main 3d8fb89b). Measured (import3, [row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618207661)): the source was WordPress 7.2, which `wp core download` gave on 2026-12-11. The front end, the REST API and the login worked, and the posts, pages, media, users, plugins and theme matched the source. But after a good login, `/wp-admin/` and every admin page redirected to `/wp-admin/upgrade.php`. WordPress sends admin pages to the database upgrade screen when the imported `db_version` is not the code's. `import.sh` gave no warning: it ended with `done. Log in with the source site's users`. Not tested: whether `upgrade.php` completes, what it does to a database that is newer than the code, and a source that is older than the build. Until the check exists ([#2215](https://github.com/skyphusion-labs/pagefeather/issues/2215)), install the source at the build's version or older.
 - **Not supported:** a multisite network (a `<prefix>blogs` table), and a dump that is not one site.
 - **The work files hold the site's data** (user e-mail addresses and password hashes). The directory is mode 700. Remove it when you are done.
 - **Numbers.** A dump file from `dbmove-file.py` writes a whole REAL value as `1.0`. The Worker writes it as `1`. The columns are REAL, so SQLite stores both as REAL. That is why step 6 compares row counts, not the text of the rows.
