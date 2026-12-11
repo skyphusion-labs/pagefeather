@@ -246,6 +246,14 @@ fi
 . "$ROOT/runtime/engine.sh"
 engine_resolve || exit 2
 
+# #2197: variant a refuses a Workers Free account here, after every local check and before Terraform and any build
+# (deploy/lib/plan-check.sh: one probe upload with the deploy limits block, deleted and read back 404 on Paid).
+if [ "$VARIANT" = a ]; then
+  # shellcheck source=lib/plan-check.sh
+  . "$ROOT/deploy/lib/plan-check.sh"
+  plan_check_a || exit $?
+fi
+
 # Terraform state: local by default; DEPLOY_STATE=r2 writes a backend override
 # for the root in $1 (deploy/terraform or deploy/mysql). backend() is in tf-backend.sh.
 # shellcheck source=SCRIPTDIR/tf-backend.sh
