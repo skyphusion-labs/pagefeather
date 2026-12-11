@@ -235,6 +235,10 @@ EXTRA1="TF_PLUGIN_CACHE_DIR=$T/oplink/" run_tf "ok" "$IN" -input=false
 check "...a symlinked operator path WITH a trailing slash is refused too (N1: test -L follows link/)" "$RC/$(wc -l < "$T/log" | tr -d ' ')" "2/0"
 EXTRA1="TF_PLUGIN_CACHE_DIR=$T/oplink//" run_tf "ok" "$IN" -input=false
 check "...and with two trailing slashes" "$RC/$(wc -l < "$T/log" | tr -d ' ')" "2/0"
+for ending in '/.' '/./' '//.' '/..' '/../'; do
+  EXTRA1="TF_PLUGIN_CACHE_DIR=$T/oplink$ending" run_tf "ok" "$IN" -input=false
+  check "...an operator path ending in $ending is refused before init (#2146)" "$RC/$(attempts)" "2/0"
+done
 EXTRA1="TF_PLUGIN_CACHE_DIR=$T/opcache/" run_tf "ok" "$IN" -input=false
 check "...a real operator directory with a trailing slash is used, slash cut (control)" "$RC/$(sed -n 's/.*|cache=\([^|]*\)|.*/\1/p' "$T/log")" "0/$T/opcache"
 EXTRA1="TF_PLUGIN_CACHE_DIR=$T/opcache-new" run_tf "ok" "$IN" -input=false
