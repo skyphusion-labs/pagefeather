@@ -158,7 +158,7 @@ writeFileSync(join(shimDir, 'node'), `#!/bin/sh\nenv >> '${record}'\nexec '${pro
 chmodSync(join(shimDir, 'node'), 0o755);
 const SECRETS = {
   CLOUDFLARE_API_TOKEN: 'sentinel-cf-token', CF_CURL_TOKEN: 'sentinel-cf-curl', AWS_SECRET_ACCESS_KEY: 'sentinel-aws',
-  AWS_ACCESS_KEY_ID: 'sentinel-aws-id', TF_VAR_mysql_password: 'sentinel-tfvar', MYSQL_PASSWORD: 'sentinel-mysql',
+  AWS_ACCESS_KEY_ID: 'sentinel-aws-id', WP_SALT: 'sentinel-wp-salt', TF_VAR_mysql_password: 'sentinel-tfvar', MYSQL_PASSWORD: 'sentinel-mysql',
   SPIKE_TOKEN: 'sentinel-spike', TURNSTILE_SECRET: 'sentinel-turnstile', GITHUB_TOKEN: 'sentinel-gh', NPM_TOKEN: 'sentinel-npm',
 };
 try {
@@ -168,7 +168,21 @@ const seen = existsSync(record) ? readFileSync(record, 'utf8') : '';
 ok('the render child ran (the shim recorded an environment)', /^PATH=/m.test(seen));
 ok('the render child keeps the setting it reads (OBSERVABILITY)', /^OBSERVABILITY=1$/m.test(seen));
 for (const [k, v] of Object.entries(SECRETS)) ok(`the render child does not get ${k}`, seen !== '' && !seen.includes(v));
-ok('no credential name is on the render allowlist', !!RENDER_ENV_ALLOW && !RENDER_ENV_ALLOW.some((k) => /(^|_)(TOKEN|SECRET)(_|$)|^MYSQL_PASSWORD$|API_KEY|^AWS_|^TF_VAR_/.test(k)));
+// A credential-shaped name is refused on the list. The named exceptions are settings, not secrets.
+const CRED_SHAPE = /PASSWORD|PASSWD|(^|_)(TOKEN|SECRET|SALT|PWD|CRED|CREDS|CREDENTIALS?|PRIVATE|DSN|CLIENT_ID)(_|$)|(^|_)KEYS?(_|$)|API_KEY|_B64$|_URL$|^AWS_|^TF_VAR_|^PLANETSCALE|^MYSQL_PWD$/;
+const CRED_OK = new Set(['APP_PASSWORD_HEADROOM', 'TURNSTILE_LOSTPASSWORD', 'LEAN_BASE_URL', 'PF_ENGINE_BASE_URL']);
+const shaped = RENDER_ENV_ALLOW ? RENDER_ENV_ALLOW.filter((k) => CRED_SHAPE.test(k) && !CRED_OK.has(k)) : null;
+ok(`no credential-shaped name is on the render allowlist (found: ${shaped ? shaped.join(' ') || 'none' : 'no list'})`, !!shaped && shaped.length === 0);
+// The names left out by hand are asserted by exact name, so the guard above is not the only line.
+const MUST_NOT = ['WP_SALT', 'WP_CLI_DEV_KEYS_B64', 'R2_CRED_FILE', 'MYSQL_ACCESS_CLIENT_ID', 'MYSQL_ACCESS_CLIENT_SECRET', 'MYSQL_PASSWORD', 'MYSQL_PWD',
+  'CLOUDFLARE_API_TOKEN', 'CF_CURL_TOKEN', 'SPIKE_TOKEN', 'INVOICE_TOKEN', 'SNAPSHOT_TOKEN', 'TURNSTILE_SECRET', 'CONFORMANCE_TURNSTILE_SECRET',
+  'ADMIN_PASSWORD', 'PGPASSWORD', 'DATABASE_URL', 'SSH_PRIVATE_KEY', 'GITHUB_TOKEN', 'NPM_TOKEN'];
+for (const k of MUST_NOT) ok(`${k} is not on the render allowlist`, !!RENDER_ENV_ALLOW && !RENDER_ENV_ALLOW.includes(k));
+// Every entry is a name the render path can read: a variable shape, none of the prose, shellcheck or bash-special words.
+ok('every allowlist entry is a plain variable name', !!RENDER_ENV_ALLOW && RENDER_ENV_ALLOW.every((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !/^SC\d+$|_$/.test(k)));
+// The guard itself: it flags WP_SALT and the other shapes (so it would have failed with WP_SALT on the list).
+ok('the credential guard flags WP_SALT and the other credential shapes', ['WP_SALT', 'WP_CLI_DEV_KEYS_B64', 'R2_CRED_FILE', 'MYSQL_ACCESS_CLIENT_ID', 'ADMIN_PASSWORD', 'PGPASSWORD', 'DATABASE_URL', 'SSH_PRIVATE_KEY', 'STRIPE_KEY']
+  .every((k) => CRED_SHAPE.test(k) && !CRED_OK.has(k)));
 rmSync(shimDir, { recursive: true, force: true });
 
 if (fail) {
