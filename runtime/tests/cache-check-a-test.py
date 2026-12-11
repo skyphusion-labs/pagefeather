@@ -32,18 +32,19 @@ class Site:
         self.secrets = set()  # S1: every secret this site made (session ids, passwords, application passwords), for the output scan
         self.nonce_in_path = 0  # S1: requests that carried the nonce in the URL
 
-        self.hot_until = {"posts": 0.0, "post_meta": 0.0}
+        self.hot_until = {"posts": 0.0, "post_meta": 0.0, "options": 0.0}
+        self.opt = {"description": "orig-desc"}   # the options of the site: only the one the A12 case writes (#2200)
         self.pinned = False
         self.lock = threading.RLock()
         self.rows = {}      # id -> {kind,title,content,excerpt,status,password,meta:[{id,key,value}]}
         self.next = 100
-        self.ver = {"posts": 1000, "post_meta": 1000}
+        self.ver = {"posts": 1000, "post_meta": 1000, "options": 1000}
         self.l1 = [dict() for _ in range(k)]
         self.users = {"admin": {"id": 1, "pw": "admin-pw", "role": "administrator", "apps": {}}}
         self.uid = 1
         self.sessions = {}
-        on = mode in ("correct", "lost", "lag1", "back", "nometa", "deadwrite", "refuse")   # stale500 has no bump
-        self.sig = {"posts": on or mode == "stalemeta", "post_meta": on}
+        on = mode in ("correct", "lost", "lag1", "back", "nometa", "deadwrite", "refuse", "nooptbump")   # stale500 has no bump; nooptbump: every bump but the options one (the #2200 mutant)
+        self.sig = {"posts": on or mode == "stalemeta", "post_meta": on, "options": (on or mode == "stalemeta") and mode != "nooptbump"}
 
     def read(self, iso, group, key, stats, off):
         with self.lock:
@@ -68,6 +69,29 @@ class Site:
                     return json.loads(json.dumps(e[0]))
             stats[group + ".miss"] = stats.get(group + ".miss", 0) + 1
             val = load()
+            if not nocache and not (sg and v is None):
+                cache[(group, key)] = (json.loads(json.dumps(val)), v)
+            return val
+
+    def read_opt(self, iso, key, stats, off):
+        # the options group: one option (the site description), cached per isolate under the group version, exactly as read() does for a post
+        with self.lock:
+            group = "options"
+            stats[group + ".get"] = stats.get(group + ".get", 0) + 1
+            cache = self.l1[iso]
+            e = cache.get((group, key))
+            v = self.ver.get(group)
+            sg = self.sig[group]
+            nocache = self.mode == "inert" or off or time.time() < self.hot_until[group]
+            if not nocache:
+                ok = e is not None and (e[1] == v if sg else True)
+                if ok and (sg and v is None):
+                    ok = False
+                if ok:
+                    stats[group + ".hit"] = stats.get(group + ".hit", 0) + 1
+                    return json.loads(json.dumps(e[0]))
+            stats[group + ".miss"] = stats.get(group + ".miss", 0) + 1
+            val = self.opt.get(key)
             if not nocache and not (sg and v is None):
                 cache[(group, key)] = (json.loads(json.dumps(val)), v)
             return val
@@ -164,11 +188,11 @@ def make_handler(site):
                 op = qs.get("op", "status")
                 with site.lock:
                     if op == "remove":
-                        site.ver = {"posts": None, "post_meta": None}
+                        site.ver = {"posts": None, "post_meta": None, "options": None}
                     elif op == "install":
                         base = int(time.time() * 1000)   # starts above every old value, as install does (R17)
-                        site.ver = {"posts": base, "post_meta": base}
-                vs = {g: {"v": site.ver.get(g), "writers": 0, "hot": time.time() < site.hot_until[g]} for g in ("posts", "post_meta")} if site.sig["posts"] else None
+                        site.ver = {"posts": base, "post_meta": base, "options": base}
+                vs = {g: {"v": site.ver.get(g), "writers": 0, "hot": time.time() < site.hot_until[g]} for g in ("posts", "post_meta", "options")} if site.sig["posts"] else None
                 return self.send(200, {"ok": True, "objectCacheVersions": "on" if site.sig["posts"] else "off", **({"versions": vs} if vs else {})}, **kw)
             if "rest_route" in qs:
                 return self.rest(method, qs["rest_route"], qs, raw, off, **kw)
@@ -185,6 +209,20 @@ def make_handler(site):
             m = re.fullmatch(r"/wp/v2/users(?:/(me|\d+))?(?:/application-passwords(?:/([\w-]+))?)?", route)
             if m:
                 return self.users(method, route, m, u, body, qs, **kw)
+            if route == "/wp/v2/settings":
+                # the site description, the one option the A12 case writes (#2200); GET is the administrator's, as in WordPress
+                if u is None or site.users[u]["role"] != "administrator":
+                    return self.send(401 if u is None else 403, {"code": "rest_cannot_view"}, **kw)
+                if method == "GET":
+                    if site.mode == "nodesc":
+                        return self.send(200, {"title": "T"}, **kw)
+                    return self.send(200, {"title": "T", "description": site.read_opt(iso, "description", stats, off)}, **kw)
+                if site.mode == "deadwrite":
+                    return self.send(500, {"code": "internal_error"}, **kw)
+                with site.lock:
+                    site.opt["description"] = body.get("description")   # None deletes the option
+                site.wrote(iso, "options", "description")
+                return self.send(200, {"description": body.get("description")}, **kw)
             m = re.fullmatch(r"/(wp/v2/posts|wc/v3/products)(?:/(\d+))?", route)
             if not m:
                 return self.send(404, {"code": "rest_no_route"}, **kw)
@@ -395,14 +433,28 @@ expect("correct: the checks that cannot run say SKIP and why", has(out, r"^SKIP 
 c = counts(out)
 expect("correct: the summary count equals the PASS lines (a SKIP adds no pass)", c is not None and c[0] == c[1] == len(re.findall(r"^PASS ", out, re.M)) and c[0] > 10, f"{c} {out[-300:]}")
 expect("F6: the A5 test user is gone, and no password is printed", len(site.users) == 1 and not has(out, r"Pw-\d+-x1") and not has(out, r"-new\b"), str(list(site.users)))
+# 1b. #2200 (O10 of TM-BQ1211-ERNST): the options case, on a correct signal it passes, reads from at least 3 isolates, is read back and prints no value
+expect("A12: PASS (no stale read of an option, from 3 isolates, every read judged), the control PASS, the description put back", has(out, r"^PASS A12 no stale read of an option .*stale 0 ") and has(out, r"^PASS A12 control: options were served from the cross-request cache") and has(out, r"^PASS A12 the site description is put back") and site.opt["description"] == "orig-desc", out[-1800:])
+expect("A12: the isolates are counted (3 after the first write) and no read was unreadable", has(out, r"^PASS A12 no stale read .*unreadable 0 .*isolates after the first write [3-9] \(need 3\)"), out[-1800:])
+expect("O8: A12 prints counts only: no option value, marker or padding in the output", not has(out, r"CC\d+opt") and not has(out, r"orig-desc") and not has(out, r"x{50}"), out[-600:])
 # 2. the A11 mutant: bump off. A3 and A4 go RED; without the expectation the run exits 1
 rc, out, _ = run_check("stale")
 expect("stale (bump off): exit 1", rc == 1, out[-1500:])
 expect("stale: A3 is FAIL from a stale read", has(out, r"^FAIL A3 .*stale [1-9]"), out[-1500:])
 expect("stale: A4 is FAIL", has(out, r"^FAIL A4 "), out[-1500:])
 expect("stale: A6 is FAIL", has(out, r"^FAIL A6 "), out[-1500:])
+expect("stale: A12 is FAIL from a stale read of the option", has(out, r"^FAIL A12 no stale read .*stale [1-9]"), out[-1500:])
 rc, out, _ = run_check("stale", {"A11_EXPECT_RED": "1"})
-expect("stale with A11_EXPECT_RED=1: A3 and A4 RED-EXPECTED, A11 PASS, exit 0", rc == 0 and has(out, r"^RED-EXPECTED A3 ") and has(out, r"^RED-EXPECTED A4 ") and has(out, r"^PASS A11 "), out[-1500:])
+expect("stale with A11_EXPECT_RED=1: A3, A4 and A12 RED-EXPECTED, A11 PASS, exit 0", rc == 0 and has(out, r"^RED-EXPECTED A3 ") and has(out, r"^RED-EXPECTED A4 ") and has(out, r"^RED-EXPECTED A12 ") and has(out, r"^PASS A11 "), out[-1500:])
+# #2200 O10: the mutant with the OPTIONS bump skipped (every other bump on): only the options case sees it
+rc, out, osite = run_check("nooptbump")
+expect("nooptbump (the options bump skipped, posts and post_meta bumped): A12 is FAIL from a stale read, exit 1", rc == 1 and has(out, r"^FAIL A12 no stale read .*stale [1-9]"), out[-1800:])
+expect("nooptbump: A3, A4 and A6 stay PASS (the posts signal is fine): only A12 can see this mutant", has(out, r"^PASS A3 ") and has(out, r"^PASS A4 ") and has(out, r"^PASS A6 "), out[-1800:])
+expect("nooptbump: the description is still put back (the cleanup does not depend on the verdict)", osite.opt["description"] == "orig-desc", str(osite.opt))
+rc, out, _ = run_check("nooptbump", {"A11_EXPECT_RED": "1"})
+expect("nooptbump with A11_EXPECT_RED=1: A11 FAIL (A3 and A4 did not go red, so this is not the all-bumps-off site A11 asks for)", rc == 1 and has(out, r"^FAIL A11 "), out[-1500:])
+rc, out, _ = run_check("nodesc")
+expect("an answer with no description field: A12 FAIL, and says the settings could not be read", rc == 1 and has(out, r"^FAIL A12 the site settings could be read"), out[-1500:])
 # 3. A11 is not proven by anything but a stale read
 rc, out, _ = run_check("correct", {"A11_EXPECT_RED": "1"})
 expect("correct with A11_EXPECT_RED=1: A11 FAIL (the checks could not fail), exit 1", rc == 1 and has(out, r"^FAIL A11 "), out[-1500:])
@@ -417,6 +469,7 @@ expect("F3: red on A3 only (post_meta has no bump, posts do): A11 FAIL", rc == 1
 # 4. an inert cache (the pq1210 state) is red at A1, not green
 rc, out, _ = run_check("inert")
 expect("inert cache: A1 is FAIL, exit 1", rc == 1 and has(out, r"^FAIL A1 the cache was live"), out[-1500:])
+expect("inert cache: the A12 control FAILs (a check that never saw a cached option proves nothing)", has(out, r"^FAIL A12 control"), out[-1500:])
 rc, out, _ = run_check("inert", {"CACHE_EXPECT": "off"})
 expect("inert with CACHE_EXPECT=off: A1 is a named SKIP (waived by name), exit 0", rc == 0 and has(out, r"^SKIP A1  CACHE_EXPECT=off") and not has(out, r"counts as a failure"), out[-1500:])
 rc, out, _ = run_check("nometa")
@@ -451,7 +504,7 @@ expect("no isolate id in any answer: A2 FAIL and says the build does not send it
 # 8. F4: nothing asserted is not green; STRICT_SKIPS means no SKIP outside the fixed list
 rc, out, _ = run_check("correct", token=False, timeout=60)
 c = counts(out)
-expect("no SPIKE_TOKEN: 11 named SKIPs, no PASS, exit 1", rc == 1 and out.count("SKIP A") == 11 and not has(out, r"^PASS") and c == (0, 11, 11), f"{c} {out[-600:]}")
+expect("no SPIKE_TOKEN: 12 named SKIPs, no PASS, exit 1", rc == 1 and out.count("SKIP A") == 12 and not has(out, r"^PASS") and c == (0, 12, 12), f"{c} {out[-600:]}")
 rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1", "CACHE_ARM_L2": "on"})
 expect("STRICT_SKIPS=1 with every optional SKIP waived (CACHE_ARM_L2 set): exit 0, only the fixed SKIPs remain", rc == 0, out[-1500:])
 rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1"})
@@ -465,6 +518,7 @@ expect("refuse (every authenticated read answers 401 even with a nonce): exit 1"
 expect("refuse: A3 is FAIL, with unreadable reads counted", has(out, r"^FAIL A3 .*unreadable [1-9]"), out[-1500:])
 expect("refuse: A6 is FAIL, and says the reads were unreadable", has(out, r"^FAIL A6 .*unreadable \(HTTP"), out[-1500:])
 expect("refuse: the A5 control FAILs (a refusal means nothing when every read is refused)", has(out, r"^FAIL A5 control"), out[-1500:])
+expect("refuse: A12 is FAIL too (an unreadable read is a FAIL, never a pass)", has(out, r"^FAIL A12 "), out[-1500:])
 # the mutant: the old get(), with no nonce, against the nonce-enforcing site. A3 and A6 must go RED. This is the defect the ab1210 runs met.
 import shutil, tempfile
 mut = tempfile.mkdtemp(prefix="cca-mutant-")

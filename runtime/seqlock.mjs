@@ -1,8 +1,9 @@
 // A trigger-free invalidation signal for the approach A object cache (skyphusion-labs/pagefeather#2153, step 3; design on
 // the issue, comment 7595578968, approved with conditions). OBJECT_CACHE_SEQLOCK=on, default OFF.
 //
-// One small table per site, <prefix>skyph_cache_seq (grp, v, n, hot_until), holds a version per cache group (posts and
-// post_meta first). The Worker's DB bridge, where EVERY PHP statement passes, bumps it around each write (a seqlock with a
+// One small table per site, <prefix>skyph_cache_seq (grp, v, n, hot_until), holds a version per cache group (posts, post_meta and,
+// since skyphusion-labs/pagefeather#2200, options: alloptions, notoptions and the single options). The Worker's DB bridge, where
+// EVERY PHP statement passes, bumps it around each write (a seqlock with a
 // lease), so the signal needs no trigger (PlanetScale has none) and no WordPress hook (a hook misses direct $wpdb writes):
 //
 //   before the first write of a group in a run, awaited:  n = n + 1 (or 1 when the lease ran out), hot_until = now + lease, v = v + 1
@@ -22,10 +23,28 @@
 // Pure apart from the handler it wraps: query is the dbHandler (mysql-lean-bridge.js) shape, async (env, {mysql}) -> {ok, rows?, error?, errno?}.
 import { queryTimeoutMs } from './connector.mjs';
 
-export const SEQ_GROUPS = Object.freeze([{ grp: 'posts', table: 'posts' }, { grp: 'post_meta', table: 'postmeta' }]);
+// O9 of TM-BQ1211-ERNST: this list is the whole scope. Only options joined it in #2200: never users, user_meta, site-options,
+// sessions or a WooCommerce group (a test pins the list). It is also what the PHP drop-in is told to put under the signal
+// (index.js defines JS_OBJECT_CACHE_SEQLOCK from it).
+export const SEQ_GROUPS = Object.freeze([{ grp: 'posts', table: 'posts' }, { grp: 'post_meta', table: 'postmeta' }, { grp: 'options', table: 'options' }]);
 export const LEASE_MARGIN_MS = 10000;
 export const ABSENT_TTL_MS = 60000;
 const NO_TABLE_ERRNO = 1146;
+
+// O11 of TM-BQ1211-ERNST: the signal is read from the primary, and a replica can answer an older row than the version it
+// just read. A replica reader is refused: the flag counts as OFF (no bump, nothing under the signal in PHP) and the isolate
+// logs it once. This repo spells a replica reader two ways, and both are refused: user@replica in the login (PlanetScale)
+// and <database>@replica in the database name (see foldDb in deploy/provision/data-teardown.mjs). A PlanetScale replica
+// credential with no mark in the login or the database name cannot be seen here: that is the adopt doctor check (pagefeather#2262).
+export function replicaLogin(env) {
+	const h = env && env.HYPERDRIVE;
+	const marked = (v) => typeof v === 'string' && /@replica\b/i.test(v);
+	return Boolean(h) && (marked(h.user) || marked(h.database));
+}
+// The one question "is the seqlock signal on for this site": the flag is exactly 'on' and the login is not a replica.
+export function seqlockOn(env) {
+	return Boolean(env) && env.OBJECT_CACHE_SEQLOCK === 'on' && !replicaLogin(env);
+}
 
 export function validPrefix(prefix) {
 	return typeof prefix === 'string' && /^[A-Za-z0-9_]{1,20}$/.test(prefix);
@@ -121,6 +140,74 @@ export function scan(sql) {
 	return toks;
 }
 
+// ---- O3: the one options write that needs no bump ----------------------------------------------------------------------------
+// The drop-in keeps transients as option rows (php/object-cache-js.php skyphusion_transient_put and _delete) and writes them on most
+// requests. A bump for each would keep the options group hot all day. So a write of ONLY transient rows skips the bump, and only
+// for the exact statements the drop-in sends (wpdb::replace and a prepared DELETE), each name a _transient_ or _site_transient_
+// name. This reader is separate from scan() on purpose: scan() drops every string, this one needs the first one. It FAILS CLOSED:
+// the lexer knows only words, plain identifiers, single-quoted strings with no backslash in them, ( ) , and the one optimizer hint
+// that php/hyperdrive-sql-mode.php adds. Anything else (a number or hex literal, X'..', a charset introducer, a double-quoted name,
+// =, ;, a comment, a backslash) is a null, and a null is a bump. The token symbols are then matched whole against two shapes.
+const NAME_OK = /^(?:_transient_|_site_transient_)[^\\']*$/;
+const HINT_OK = /^\/\*\+ SET_VAR\(sql_mode='[A-Za-z_,]*'\) \*\/$/;
+const REPLACE_SHAPE = /^replace (?:HINT )?into TBL \( option_name , option_value , autoload \) values \( S , S , S \)$/;
+const DELETE_SHAPE = /^delete (?:HINT )?from TBL where option_name in \( S(?: , S)* \)$/;
+function lexExact(sql, optionsTable) {
+	const s = String(sql);
+	const n = s.length;
+	const toks = [];
+	let i = 0;
+	while (i < n) {
+		const c = s[i];
+		if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { i++; continue; }
+		if (c === '/') {
+			const e = s.indexOf('*/', i + 2);
+			if (s[i + 1] !== '*' || s[i + 2] !== '+' || e < 0 || !HINT_OK.test(s.slice(i, e + 2))) return null;
+			toks.push({ k: 'HINT' });
+			i = e + 2;
+		} else if (c === "'") {
+			let j = i + 1;
+			for (;;) {
+				if (j >= n || s[j] === '\\') return null;
+				if (s[j] === "'") { if (s[j + 1] === "'") { j += 2; continue; } break; }
+				j++;
+			}
+			toks.push({ k: 'S', s: s.slice(i + 1, j) });
+			i = j + 1;
+		} else if (c === '`') {
+			const e = s.indexOf('`', i + 1);
+			if (e < 0 || !/^[A-Za-z0-9_$]+$/.test(s.slice(i + 1, e))) return null;
+			const v = s.slice(i + 1, e).toLowerCase();
+			toks.push({ k: optionsTable.test(v) ? 'TBL' : v });
+			i = e + 1;
+		} else if (/[A-Za-z_]/.test(c)) {
+			let j = i + 1;
+			while (j < n && /[A-Za-z0-9_$]/.test(s[j])) j++;
+			const v = s.slice(i, j).toLowerCase();
+			toks.push({ k: optionsTable.test(v) ? 'TBL' : v });
+			i = j;
+		} else if (c === '(' || c === ')' || c === ',') {
+			toks.push({ k: c });
+			i++;
+		} else {
+			return null;
+		}
+	}
+	return toks;
+}
+// True ONLY for a one-row REPLACE (the name in the first value position, autoload off) or a DELETE ... WHERE option_name IN (...) on
+// the options table, every name a transient name.
+export function transientWrite(sql, prefix) {
+	const lp = String(prefix).toLowerCase().replace(/[^a-z0-9_]/g, '');
+	const toks = lexExact(sql, new RegExp(`^${lp}(\\d+_)?options$`));
+	if (toks === null) return false;
+	const syms = toks.map((t) => t.k).join(' ');
+	const strs = toks.filter((t) => t.k === 'S').map((t) => t.s);
+	if (REPLACE_SHAPE.test(syms)) return NAME_OK.test(strs[0]) && strs[2] === 'off';
+	if (DELETE_SHAPE.test(syms)) return strs.every((x) => NAME_OK.test(x));
+	return false;
+}
+
 const NO_BUMP_FIRST = new Set(['set', 'use', 'start', 'begin', 'commit', 'rollback', 'savepoint', 'release']);
 const READ_FIRST = new Set(['select', 'show', 'describe', 'desc', 'explain']);
 const MAY_NAME_TABLES = new Set(['insert', 'replace', 'update', 'delete', 'with', 'select']);
@@ -128,7 +215,8 @@ const MAY_NAME_TABLES = new Set(['insert', 'replace', 'update', 'delete', 'with'
 // -> { kind: 'read' | 'none' | 'write', groups: Set<string>, txn: null | 'begin' | 'commit' | 'rollback' }
 // A write names the groups whose tables its text mentions anywhere; `groups` holds every group for anything it cannot
 // place (unreadable, DDL, CALL, LOAD, an unknown first word).
-export function classify(sql, prefix) {
+// recog is a test seam: the recognizer of the one write that needs no options bump (the mutants of seqlock.test.mjs pass their own).
+export function classify(sql, prefix, recog = transientWrite) {
 	const ALL = () => new Set(SEQ_GROUPS.map((g) => g.grp));
 	const toks = scan(sql);
 	if (toks === null || !toks.length) return { kind: 'write', groups: ALL(), txn: null };
@@ -153,6 +241,8 @@ export function classify(sql, prefix) {
 	if (READ_FIRST.has(first) && !hasInto) return { kind: 'read', groups: new Set(), txn };
 	if (!MAY_NAME_TABLES.has(first) && !READ_FIRST.has(first)) return { kind: 'write', groups: ALL(), txn };
 	// insert, replace, update, delete, with, select ... into: the groups the text names, none when it names none
+	// O3: a statement that names the options table and nothing else is no bump ONLY when it is exactly a transient write.
+	if ((first === 'replace' || first === 'delete') && found.size === 1 && found.has('options') && recog(sql, prefix)) found.delete('options');
 	return { kind: 'write', groups: found, txn };
 }
 
@@ -166,7 +256,15 @@ export function withSeqlock(handler, { now = Date.now, log = (o) => console.log(
 	let st = fresh();
 	let absentUntil = 0;
 	function fresh() { return { env: null, inRun: false, inTx: false, leased: new Map(), txDirty: new Set(), wrote: new Set(), endP: null }; }
-	const on = (env) => Boolean(env) && env.OBJECT_CACHE_SEQLOCK === 'on';
+	let replicaLogged = false;
+	const on = (env) => {
+		if (seqlockOn(env)) return true;
+		if (Boolean(env) && env.OBJECT_CACHE_SEQLOCK === 'on' && replicaLogin(env) && !replicaLogged) {
+			replicaLogged = true; // names only, once per isolate (O8)
+			log({ '@event': 'ocv-replica-refused', m: 'ocv-replica-refused', reason: 'the database login reads from a replica: OBJECT_CACHE_SEQLOCK is off for this site' });
+		}
+		return false;
+	};
 	const prefixOf = (env) => (typeof tablePrefix === 'function' ? tablePrefix(env) : 'wp_');
 	const absent = () => absentUntil > now();
 	const q = (env, sql) => handler.query(env, { mysql: sql });
@@ -260,6 +358,14 @@ export function withSeqlock(handler, { now = Date.now, log = (o) => console.log(
 				return handler.end();
 			})();
 			return s.endP;
+		},
+		// O4 of TM-BQ1211-ERNST: this run saw a failed statement and set an options key. Nothing of its options reaches the shared
+		// store (object-cache.mjs ocReqSettle), and the version moves once at the end of the run, outside any lease, so every key
+		// that run could have touched is left behind. No-op when the flag is off. Returns whether it was taken.
+		poison(group) {
+			if (!(st.env && on(st.env)) || !SEQ_GROUPS.some((g) => g.grp === group)) return false;
+			st.txDirty.add(group);
+			return true;
 		},
 		// True when this run has written the group. The object cache stores nothing more under it in this run (F5: the writer's
 		// own re-read of an uncommitted row must not reach L1 or L2). False when the flag is off (st.wrote is only filled when on).
@@ -361,7 +467,12 @@ export async function install(qq, prefix, nowMs = Date.now(), lease = leaseMs({}
 	const t = seqTable(prefix);
 	const steps = [
 		`CREATE TABLE IF NOT EXISTS ${t} (grp VARCHAR(32) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED NOT NULL DEFAULT 0, n INT UNSIGNED NOT NULL DEFAULT 0, hot_until BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB`,
-		`INSERT INTO ${t} (grp, v, n, hot_until) VALUES ${SEQ_GROUPS.map(({ grp }) => `('${grp}', ${Math.trunc(nowMs)}, 0, ${NOW_MS} + ${Math.trunc(ABSENT_TTL_MS + lease)})`).join(', ')} ON DUPLICATE KEY UPDATE v = GREATEST(v + 1, VALUES(v)), n = 0, hot_until = VALUES(hot_until)`,
+		// O6 of TM-BQ1211-ERNST (B8a of #2159): a row that is already there keeps its n. n counts the writers in flight and is not
+		// the installer's to reset: "n = 0" under a writer in flight made that writer's after-bump end the hot time of every other
+		// writer. The hot time can only grow here (GREATEST), so adding the options row to a table that has the two old rows moves
+		// their versions and never shortens a lease. A stale n from a dead writer heals by itself: the next before-bump after the
+		// lease sets n = 1.
+		`INSERT INTO ${t} (grp, v, n, hot_until) VALUES ${SEQ_GROUPS.map(({ grp }) => `('${grp}', ${Math.trunc(nowMs)}, 0, ${NOW_MS} + ${Math.trunc(ABSENT_TTL_MS + lease)})`).join(', ')} ON DUPLICATE KEY UPDATE v = GREATEST(v + 1, VALUES(v)), hot_until = GREATEST(hot_until, VALUES(hot_until))`,
 	];
 	for (const s of steps) {
 		const r = await qq(s);

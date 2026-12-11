@@ -35,23 +35,34 @@ const TABLE = [
 	['INSERT INTO wp_other SELECT * FROM wp_postmeta', 'write', ['post_meta'], null],
 	['UPDATE wp_other SET a = (SELECT COUNT(*) FROM wp_posts)', 'write', ['posts'], null],
 	['UPDATE wp_posts /* a comment */ SET a = 1', 'write', ['posts'], null],
-	['UPDATE wp_options SET option_value = \'wp_posts\' WHERE option_name = \'x\'', 'write', [], null], // a string is not a table
-	['INSERT INTO wp_options (option_name) VALUES (\'wp_postmeta\')', 'write', [], null],
+	['UPDATE wp_options SET option_value = \'wp_posts\' WHERE option_name = \'x\'', 'write', ['options'], null], // a string is not a table (this one names only the options table)
+	['INSERT INTO wp_options (option_name) VALUES (\'wp_postmeta\')', 'write', ['options'], null],
 	['UPDATE wp_users SET a = 1', 'write', [], null],
+	['UPDATE wp_options SET option_value = 1 WHERE option_name = \'blogname\'', 'write', ['options'], null], // #2200: options joined the groups
+	['update `wp_options` set option_value = 1', 'write', ['options'], null],
+	['INSERT INTO wp_options (option_name, option_value, autoload) VALUES (\'x\', \'y\', \'yes\') ON DUPLICATE KEY UPDATE option_value = \'y\'', 'write', ['options'], null],
+	['DELETE FROM wp_options WHERE option_name = \'active_plugins\'', 'write', ['options'], null],
+	['UPDATE wp_2_options SET a = 1', 'write', ['options'], null], // a multisite blog's table
+	['UPDATE mydb.wp_options SET a = 1', 'write', ['options'], null],
+	['UPDATE wp_options o JOIN wp_posts p ON p.ID = 1 SET o.option_value = 1', 'write', ['options', 'posts'], null],
+	['SELECT option_value FROM wp_options WHERE option_name = \'siteurl\'', 'read', [], null],
+	['SELECT * FROM wp_options WHERE autoload = \'yes\'', 'read', [], null],
+	['UPDATE wp_sitemeta SET meta_value = 1', 'write', [], null], // O9: network options are not in scope
+	['UPDATE wp_usermeta SET meta_value = 1', 'write', [], null],
 	['UPDATE mydb.wp_posts SET a = 1', 'write', ['posts'], null],
 	['UPDATE wp_2_posts SET a = 1', 'write', ['posts'], null], // a multisite blog's table
-	['TRUNCATE TABLE wp_posts', 'write', ['post_meta', 'posts'], null],
-	['ALTER TABLE wp_options ADD x INT', 'write', ['post_meta', 'posts'], null],
-	['DROP TABLE IF EXISTS wp_posts', 'write', ['post_meta', 'posts'], null],
-	['RENAME TABLE a TO b', 'write', ['post_meta', 'posts'], null],
-	['CREATE TABLE t (a INT)', 'write', ['post_meta', 'posts'], null],
-	['CALL some_proc()', 'write', ['post_meta', 'posts'], null],
-	['LOAD DATA INFILE \'x\' INTO TABLE wp_posts', 'write', ['post_meta', 'posts'], null],
-	['SELECT 1; DELETE FROM wp_options', 'write', ['post_meta', 'posts'], null], // a second statement: unreadable
-	['UPDATE wp_posts SET a = \'unbalanced', 'write', ['post_meta', 'posts'], null],
-	['/*!50000 DROP TABLE wp_options */ SELECT 1', 'write', ['post_meta', 'posts'], null], // a conditional comment runs as SQL
-	['', 'write', ['post_meta', 'posts'], null],
-	['FROBNICATE wp_options', 'write', ['post_meta', 'posts'], null],
+	['TRUNCATE TABLE wp_posts', 'write', ['options', 'post_meta', 'posts'], null],
+	['ALTER TABLE wp_options ADD x INT', 'write', ['options', 'post_meta', 'posts'], null],
+	['DROP TABLE IF EXISTS wp_posts', 'write', ['options', 'post_meta', 'posts'], null],
+	['RENAME TABLE a TO b', 'write', ['options', 'post_meta', 'posts'], null],
+	['CREATE TABLE t (a INT)', 'write', ['options', 'post_meta', 'posts'], null],
+	['CALL some_proc()', 'write', ['options', 'post_meta', 'posts'], null],
+	['LOAD DATA INFILE \'x\' INTO TABLE wp_posts', 'write', ['options', 'post_meta', 'posts'], null],
+	['SELECT 1; DELETE FROM wp_options', 'write', ['options', 'post_meta', 'posts'], null], // a second statement: unreadable
+	['UPDATE wp_posts SET a = \'unbalanced', 'write', ['options', 'post_meta', 'posts'], null],
+	['/*!50000 DROP TABLE wp_options */ SELECT 1', 'write', ['options', 'post_meta', 'posts'], null], // a conditional comment runs as SQL
+	['', 'write', ['options', 'post_meta', 'posts'], null],
+	['FROBNICATE wp_options', 'write', ['options', 'post_meta', 'posts'], null],
 	['SELECT * FROM wp_posts INTO OUTFILE \'x\'', 'write', ['posts'], null],
 	['SET autocommit = 0', 'none', [], null],
 	['START TRANSACTION', 'none', [], 'begin'],
@@ -140,9 +151,9 @@ test('a read, a SET, and a write that names no cache table send no bump', async 
 	const h = fake();
 	const w = mk(h);
 	w.reset();
-	for (const sql of ['SELECT 1', 'SET autocommit = 1', 'UPDATE wp_options SET option_value = 1', 'INSERT INTO wp_users (a) VALUES (1)']) await w.query(ENV, { mysql: sql });
+	for (const sql of ['SELECT 1', 'SET autocommit = 1', 'UPDATE wp_sitemeta SET meta_value = 1', 'INSERT INTO wp_users (a) VALUES (1)']) await w.query(ENV, { mysql: sql });
 	await w.end();
-	assert.deepEqual(kinds(h.log), ['RESET', 'SELECT 1', 'SET autocommit = 1', 'UPDATE wp_options SET option_value = 1', 'INSERT INTO wp_users (a) VALUES (1)', 'END']);
+	assert.deepEqual(kinds(h.log), ['RESET', 'SELECT 1', 'SET autocommit = 1', 'UPDATE wp_sitemeta SET meta_value = 1', 'INSERT INTO wp_users (a) VALUES (1)', 'END']);
 });
 test('off: every call passes straight through, with no bump', async () => {
 	const h = fake();
@@ -341,11 +352,12 @@ test('F6: after a "no table" verdict, forgetAbsent() makes the next write send i
 });
 test('F6: install makes the rows HOT for the verdict time plus a lease, from the DB clock; bump-all moves only the version', async () => {
 	const sqls = [];
-	const q = async (sql) => { sqls.push(sql); if (sql.includes('information_schema.tables')) return { ok: true, rows: [['1']] }; if (sql.startsWith('SELECT grp, v, n')) return { ok: true, rows: [['posts', '9', '0', '1'], ['post_meta', '9', '0', '1']] }; return { ok: true }; };
+	const q = async (sql) => { sqls.push(sql); if (sql.includes('information_schema.tables')) return { ok: true, rows: [['1']] }; if (sql.startsWith('SELECT grp, v, n')) return { ok: true, rows: [['posts', '9', '0', '1'], ['post_meta', '9', '0', '1'], ['options', '9', '0', '1']] }; return { ok: true }; };
 	await S.install(q, 'wp_', 1700000000000, 40000);
 	const want = `CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS UNSIGNED) + ${S.ABSENT_TTL_MS + 40000}`;
-	assert.ok(sqls[1].includes(`('posts', 1700000000000, 0, ${want}), ('post_meta', 1700000000000, 0, ${want})`), sqls[1]);
-	assert.match(sqls[1], /ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, VALUES\(v\)\), n = 0, hot_until = VALUES\(hot_until\)$/);
+	assert.ok(sqls[1].includes(`('posts', 1700000000000, 0, ${want}), ('post_meta', 1700000000000, 0, ${want}), ('options', 1700000000000, 0, ${want})`), sqls[1]); // O7: the options row starts hot too
+	assert.match(sqls[1], /ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, VALUES\(v\)\), hot_until = GREATEST\(hot_until, VALUES\(hot_until\)\)$/);
+	assert.ok(!/\bn = /.test(sqls[1]), 'O6: an existing row keeps its n (a writer may be in flight)');
 	assert.equal(S.bumpAllSql('wp_'), 'UPDATE wp_skyph_cache_seq SET v = v + 1', 'n and hot_until belong to a writer in flight');
 });
 test('the lease is the query bound plus a margin, and is read from DB_QUERY_TIMEOUT_MS (not guessed)', () => {
@@ -456,14 +468,213 @@ test('install: the table, the rows at the time in ms, an existing row moves ABOV
 	const q = async (sql) => {
 		sqls.push(sql);
 		if (sql.includes('information_schema.tables')) return { ok: true, rows: [['1']] };
-		if (sql.startsWith('SELECT grp, v, n')) return { ok: true, rows: [['posts', '9', '0', '0'], ['post_meta', '9', '0', '0']] };
+		if (sql.startsWith('SELECT grp, v, n')) return { ok: true, rows: [['posts', '9', '0', '0'], ['post_meta', '9', '0', '0'], ['options', '9', '0', '0']] };
 		return { ok: true };
 	};
 	const r = await S.install(q, 'wp_', 1700000000000);
 	assert.equal(r.ok, true);
 	assert.match(sqls[0], /CREATE TABLE IF NOT EXISTS wp_skyph_cache_seq \(grp VARCHAR\(32\) NOT NULL PRIMARY KEY, v BIGINT UNSIGNED/);
-	assert.match(sqls[1], /VALUES \('posts', 1700000000000, 0, .*?\), \('post_meta', 1700000000000, 0, .*? ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, VALUES\(v\)\), n = 0, hot_until = VALUES\(hot_until\)/);
+	assert.match(sqls[1], /VALUES \('posts', 1700000000000, 0, .*?\), \('post_meta', 1700000000000, 0, .*?\), \('options', 1700000000000, 0, .*? ON DUPLICATE KEY UPDATE v = GREATEST\(v \+ 1, VALUES\(v\)\), hot_until = GREATEST\(hot_until, VALUES\(hot_until\)\)/);
 	assert.equal((await S.bumpAll(q, 'wp_')).ok, true);
 	assert.equal(sqls.at(-1), 'UPDATE wp_skyph_cache_seq SET v = v + 1');
 	assert.equal((await S.install(q, 'bad prefix!')).ok, false);
+});
+
+// ---- #2200: options through the seqlock (O3, O4, O6, O7, O9, O11 of TM-BQ1211-ERNST) ------------------------------------------------
+
+const GROUPS_PINNED = ['posts', 'post_meta', 'options'];
+test('O9: only options joined the groups: the list is pinned (and so is what PHP is told)', async () => {
+	assert.deepEqual(S.SEQ_GROUPS.map((g) => g.grp), GROUPS_PINNED);
+	assert.deepEqual(S.SEQ_GROUPS.map((g) => g.table), ['posts', 'postmeta', 'options']);
+	assert.ok(Object.isFrozen(S.SEQ_GROUPS));
+	const M = await loadMutant('users-joins', "{ grp: 'options', table: 'options' }]);", "{ grp: 'options', table: 'options' }, { grp: 'users', table: 'users' }]);");
+	assert.notDeepEqual(M.SEQ_GROUPS.map((g) => g.grp), GROUPS_PINNED, 'the pin is RED when users joins');
+});
+
+// What the drop-in sends: wpdb::replace and a prepared DELETE (php/object-cache-js.php skyphusion_transient_put and _delete), plain and
+// as php/hyperdrive-sql-mode.php skyphusion_hd_hint makes them (the two hinted lines are the output of that function, run on 2026-12-11).
+const HINT = "/*+ SET_VAR(sql_mode='ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION') */";
+const REPL = (vals, tbl = '`wp_options`') => `REPLACE INTO ${tbl} (\`option_name\`, \`option_value\`, \`autoload\`) VALUES (${vals})`;
+const NO_BUMP = [
+	REPL("'_transient_a', 'v', 'off'"),
+	"REPLACE /*+ SET_VAR(sql_mode='ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION') */ INTO `wp_options` (`option_name`, `option_value`, `autoload`) VALUES ('_transient_x', 'v', 'off')",
+	REPL("'_transient_timeout_a', '1800000000', 'off'"),
+	REPL("'_site_transient_a', 'v', 'off'"),
+	REPL("'_site_transient_timeout_a', '1800000000', 'off'"),
+	REPL("'_transient_a', 'v', 'off'", '`wp_2_options`'),
+	REPL("'_transient_a', 'it''s; DELETE FROM wp_options -- x /* y */ \"z\"', 'off'"), // a string is opaque: ; -- /* and quotes inside it
+	"DELETE FROM wp_options WHERE option_name IN ('_transient_a','_transient_timeout_a')",
+	"DELETE /*+ SET_VAR(sql_mode='ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION') */ FROM wp_options WHERE option_name IN ('_transient_a','_transient_timeout_a')",
+	"DELETE FROM wp_options WHERE option_name IN ('_site_transient_a','_transient_b')",
+	"DELETE FROM wp_options WHERE option_name IN ('_transient_a')",
+	"DELETE FROM wp_options WHERE option_name IN (" + Array.from({ length: 400 }, (_, i) => `'_transient_n${i}'`).join(',') + ')',
+	"DELETE FROM wp_2_options WHERE option_name IN ('_transient_a')",
+];
+// The bump cases of O3, each a statement that must bump `options`, with the naive recognizer that would wrongly skip it.
+const OPT = (sql) => /^\s*(replace|insert|delete)\b/i.test(sql) && /\bwp_options\b/.test(sql);
+const FIRST = /values\s*\(\s*/i;
+const BUMP = [
+	['a value holds _transient_ and the name is a real option', REPL("'active_plugins', '_transient_x', 'off'"), (q) => OPT(q) && /'_transient_/.test(q)],
+	['a multi-row VALUES', REPL("'_transient_a', 'v', 'off'), ('active_plugins', 'v', 'off'"), (q) => OPT(q) && /values\s*\(\s*'(_site)?_transient_/i.test(q)],
+	['ON DUPLICATE KEY UPDATE (INSERT)', "INSERT INTO wp_options (option_name, option_value, autoload) VALUES ('_transient_a', 'v', 'off') ON DUPLICATE KEY UPDATE option_name = 'active_plugins'", (q) => OPT(q) && /values\s*\(\s*'(_site)?_transient_/i.test(q), "(first === 'replace' || first === 'delete') && found.size", "(first === 'replace' || first === 'delete' || first === 'insert') && found.size"],
+	['SET option_name = ...', "REPLACE INTO wp_options SET option_name = '_transient_a', option_value = 'v', autoload = 'off'", (q) => OPT(q) && /option_name\s*=\s*'_transient_/i.test(q)],
+	['mixed IN', "DELETE FROM wp_options WHERE option_name IN ('_transient_a', 'active_plugins')", (q) => OPT(q) && /in\s*\(\s*'_transient_/i.test(q)],
+	['OR', "DELETE FROM wp_options WHERE option_name IN ('_transient_a') OR option_name = 'active_plugins'", (q) => OPT(q) && /in\s*\(\s*'_transient_/i.test(q)],
+	['LIKE', "DELETE FROM wp_options WHERE option_name LIKE '_transient_%'", (q) => OPT(q) && /like\s+'_transient_/i.test(q)],
+	['WHERE option_id = N', 'DELETE FROM wp_options WHERE option_id = 5', (q) => OPT(q) && /where\s+option_id\s*=/i.test(q)],
+	["a hex literal X'..'", REPL("X'5f7472616e7369656e745f61', 'v', 'off'"), (q) => OPT(q) && /values\s*\(\s*x'/i.test(q)],
+	['a hex literal 0x..', REPL("0x6163746976655f706c7567696e73, 'v', 'off'"), (q) => OPT(q) && /values\s*\(\s*0x/i.test(q)],
+	['a charset introducer', REPL("_utf8mb4'_transient_a', 'v', 'off'"), (q) => OPT(q) && /values\s*\(\s*_[a-z0-9]+\s*'_transient_/i.test(q)],
+	['_binary introducer', REPL("_binary'_transient_a', 'v', 'off'"), (q) => OPT(q) && /values\s*\(\s*_[a-z0-9]+\s*'_transient_/i.test(q)],
+	['two adjacent literals', REPL("'_transient_a' 'ctive_plugins', 'v', 'off'"), (q) => OPT(q) && /values\s*\(\s*'_transient_[^']*'\s*'/i.test(q)],
+	['ANSI_QUOTES names', 'DELETE FROM wp_options WHERE option_name IN ("_transient_a")', (q) => OPT(q) && /in\s*\(\s*"_transient_/i.test(q)],
+	['a multi-table DELETE', "DELETE o, t FROM wp_options o JOIN wp_options t ON t.option_name = '_transient_a' WHERE o.option_name = 'siteurl'", (q) => OPT(q) && /^\s*delete\s+\w+\s*,\s*\w+\s+from/i.test(q) && /'_transient_/.test(q)],
+	// not in the list of the threat model, but each a way the shape could be loosened
+	['autoload on (the row would enter alloptions)', REPL("'_transient_a', 'v', 'yes'"), (q) => OPT(q) && /values\s*\(\s*'(_site)?_transient_/i.test(q)],
+	['a backslash in a string', REPL("'_transient_a', 'v\\\\', 'off'"), (q) => OPT(q) && /values\s*\(\s*'(_site)?_transient_/i.test(q)],
+	['a hint that is not the sql_mode hint', "REPLACE /*+ MAX_EXECUTION_TIME(1) */ INTO `wp_options` (`option_name`, `option_value`, `autoload`) VALUES ('_transient_a', 'v', 'off')", (q) => OPT(q) && /values\s*\(\s*'(_site)?_transient_/i.test(q)],
+	['a second statement', REPL("'_transient_a', 'v', 'off'") + '; DELETE FROM wp_options', (q) => OPT(q) && /values\s*\(\s*'(_site)?_transient_/i.test(q), "if (semi) return null;\n\t\t\ttoks.push({ t: 'w'", "toks.push({ t: 'w'"],
+	['a name with the wrong case', REPL("'_TRANSIENT_a', 'v', 'off'"), (q) => OPT(q) && /values\s*\(\s*'_transient_/i.test(q)],
+	['a name that only starts like one', REPL("'_transientx', 'v', 'off'"), (q) => OPT(q) && /values\s*\(\s*'_transient/i.test(q)],
+	['a name that only contains one', REPL("'my_transient_a', 'v', 'off'"), (q) => OPT(q) && /values\s*\(\s*'[^']*_transient_/i.test(q)],
+	['a column list in another order', "REPLACE INTO `wp_options` (`autoload`, `option_name`, `option_value`) VALUES ('off', '_transient_a', 'v')", (q) => OPT(q) && /'_transient_/.test(q)],
+	['a name from a nested select', "DELETE FROM wp_options WHERE option_name IN (SELECT option_name FROM wp_options WHERE autoload = 'yes')", (q) => OPT(q) && /\bin\s*\(/i.test(q)],
+	['REPLACE ... SELECT', "REPLACE INTO wp_options (option_name, option_value, autoload) SELECT '_transient_a', option_value, 'off' FROM wp_options WHERE option_name = 'siteurl'", (q) => OPT(q) && /'_transient_/.test(q)],
+];
+const rowsOf = (classify, recog) => {
+	const bad = [];
+	for (const sql of NO_BUMP) { const c = classify(sql, 'wp_', recog); if (c.kind !== 'write' || c.groups.size) bad.push(`no-bump row bumps: ${sql.slice(0, 70)}`); }
+	for (const [label, sql] of BUMP) { const c = classify(sql, 'wp_', recog); if (c.kind !== 'write' || !c.groups.has('options')) bad.push(`bump row skipped: ${label}`); }
+	return bad;
+};
+test('O3: exactly the statements the drop-in sends need no options bump; every other options write bumps (one row for each case)', () => {
+	assert.deepEqual(rowsOf(S.classify), []);
+	assert.ok(BUMP.length >= 15 && NO_BUMP.length >= 12);
+});
+test('O3: a naive recognizer for each bump case would skip its bump, and the statement table sees it (one mutant for each row, RED)', async () => {
+	for (const [label, sql, naive, from, to] of BUMP) {
+		assert.equal(naive(sql), true, `the naive recognizer for "${label}" accepts its row`);
+		// an INSERT never reaches the recognizer: its mutant also lets the verb guard of classify() through
+		const bad = rowsOf(from ? (await loadMutant('verb-' + label.length, from, to)).classify : S.classify, naive);
+		assert.ok(bad.includes(`bump row skipped: ${label}`), `mutant "${label}" must turn its own row RED, got ${JSON.stringify(bad)}`);
+	}
+});
+test('O3: every guard of the real recognizer is live: removing one turns a row RED', async () => {
+	const guards = [
+		['name-from-any-string', "NAME_OK.test(strs[0]) && strs[2] === 'off'", "strs.some((x) => NAME_OK.test(x)) && strs[2] === 'off'", 'a value holds _transient_ and the name is a real option'],
+		['autoload-not-checked', " && strs[2] === 'off'", '', 'autoload on (the row would enter alloptions)'],
+		['every-name-not-required', 'strs.every((x) => NAME_OK.test(x))', 'strs.some((x) => NAME_OK.test(x))', 'mixed IN'],
+		['no-end-anchor', "values \\( S , S , S \\)$/;", "values \\( S , S , S \\)/;", 'a multi-row VALUES'],
+		['backslash-allowed', "if (j >= n || s[j] === '\\\\') return null;", 'if (j >= n) return null;', 'a backslash in a string'],
+		['any-comment-allowed', "|| !HINT_OK.test(s.slice(i, e + 2))) return null;", ') return null;', 'a hint that is not the sql_mode hint'],
+		['name-not-anchored', 'const NAME_OK = /^(?:_transient_|_site_transient_)', 'const NAME_OK = /(?:_transient_|_site_transient_)', 'a name that only contains one'],
+		['second-statement-allowed', "if (toks === null) return false;\n\tconst syms", "if (toks === null) return false;\n\tconst syms"],
+	].filter((g) => g[0] !== 'second-statement-allowed');
+	for (const [name, from, to, row] of guards) {
+		const M = await loadMutant(name, from, to);
+		const bad = rowsOf(M.classify);
+		assert.ok(bad.includes(`bump row skipped: ${row}`), `mutant ${name} must turn "${row}" RED, got ${JSON.stringify(bad)}`);
+	}
+});
+test('O3: a transient write and a plain options write, through the wrapper: the first sends no bump and no lease, the second leases the group', async () => {
+	const h = fake();
+	const w = mk(h);
+	w.reset();
+	await w.query(ENV, { mysql: NO_BUMP[0] });
+	await w.query(ENV, { mysql: NO_BUMP[7] });
+	assert.deepEqual(kinds(h.log), ['RESET', NO_BUMP[0], NO_BUMP[7]]);
+	assert.equal(w.wrote('options'), false, 'a transient write is not a write of the group');
+	await w.query(ENV, { mysql: "UPDATE wp_options SET option_value = 'x' WHERE option_name = 'blogname'" });
+	assert.equal(w.wrote('options'), true);
+	await w.end();
+	assert.deepEqual(kinds(h.log).map((x) => x.slice(0, 22)), ['RESET', NO_BUMP[0].slice(0, 22), NO_BUMP[7].slice(0, 22), 'BEFORE', "UPDATE wp_options SET ", 'AFTER', 'END']);
+	assert.match(h.log.find((x) => x.startsWith('UPDATE wp_skyph_cache_seq SET n = IF')), /WHERE grp IN \('options'\)$/);
+});
+test('O6: the writer bumps options whenever the row exists: the flag is the only switch, there is no reader switch on the writer', async () => {
+	const h = fake();
+	const w = mk(h);
+	w.reset();
+	await w.query(ENV, { mysql: "UPDATE wp_options SET option_value = 'x' WHERE option_name = 'siteurl'" });
+	await w.query(ENV, { mysql: 'UPDATE wp_posts SET a = 1' });
+	await w.end();
+	assert.match(h.log.filter((x) => x.startsWith('UPDATE wp_skyph_cache_seq SET n = IF'))[0], /WHERE grp IN \('options'\)$/);
+	assert.match(h.log.find((x) => x.startsWith('UPDATE wp_skyph_cache_seq SET hot_until = IF(n')), /WHERE grp IN \('options', 'posts'\)$/);
+});
+test('O6: install does not set n = 0 on a row that is there (a writer may be in flight); RED on the mutant that does', async () => {
+	const sqls = [];
+	const q = async (sql) => { sqls.push(sql); if (sql.includes('information_schema.tables')) return { ok: true, rows: [['1']] }; if (sql.startsWith('SELECT grp, v, n')) return { ok: true, rows: [['posts', '9', '1', '1'], ['post_meta', '9', '0', '1'], ['options', '9', '0', '1']] }; return { ok: true }; };
+	await S.install(q, 'wp_', 1700000000000, 40000);
+	assert.ok(!/\bn = /.test(sqls[1]) && /hot_until = GREATEST\(hot_until, VALUES\(hot_until\)\)/.test(sqls[1]), sqls[1]);
+	const M = await loadMutant('install-resets-n', 'ON DUPLICATE KEY UPDATE v = GREATEST(v + 1, VALUES(v)), hot_until = GREATEST(hot_until, VALUES(hot_until))', 'ON DUPLICATE KEY UPDATE v = GREATEST(v + 1, VALUES(v)), n = 0, hot_until = VALUES(hot_until)');
+	const sqls2 = [];
+	await M.install(async (sql) => { sqls2.push(sql); return sql.includes('information_schema') ? { ok: true, rows: [['1']] } : { ok: true, rows: [] }; }, 'wp_', 1700000000000, 40000);
+	assert.ok(/\bn = 0\b/.test(sqls2[1]), 'the mutant resets n: the pin above would be RED');
+});
+test('O6/O7: a table with the two old rows is incomplete until the options row is there (status.complete), so the installer is run again', async () => {
+	const q = (rows) => async (sql) => (sql.includes('information_schema.tables') ? { ok: true, rows: [['1']] } : sql.startsWith('SELECT grp, v, n') ? { ok: true, rows } : { ok: true });
+	assert.equal((await S.status(q([['posts', '9', '0', '0'], ['post_meta', '9', '0', '0']]), 'wp_')).complete, false);
+	assert.equal((await S.status(q([['posts', '9', '0', '0'], ['post_meta', '9', '0', '0'], ['options', '9', '0', '0']]), 'wp_')).complete, true);
+});
+test('O4: poison(options) makes the end of the run send ONE version-only bump, outside any lease; a clean run sends none; flag off: nothing', async () => {
+	let h = fake();
+	let w = mk(h);
+	w.reset();
+	await w.query(ENV, { mysql: 'SELECT 1' });
+	assert.equal(w.poison('users'), false, 'only a group in the list');
+	assert.equal(w.poison('options'), true);
+	await w.end();
+	assert.deepEqual(kinds(h.log), ['RESET', 'SELECT 1', 'TXBUMP', 'END']);
+	assert.match(h.log[2], /^UPDATE wp_skyph_cache_seq SET v = v \+ 1 WHERE grp IN \('options'\)$/, 'no n, no hot_until: a writer in flight is not touched');
+	h = fake();
+	w = mk(h);
+	w.reset();
+	await w.query(ENV, { mysql: 'SELECT 1' });
+	await w.end();
+	assert.deepEqual(kinds(h.log), ['RESET', 'SELECT 1', 'END'], 'a clean run: no bump');
+	h = fake();
+	w = mk(h);
+	w.reset();
+	await w.query({}, { mysql: 'SELECT 1' });
+	assert.equal(w.poison('options'), false);
+	await w.end();
+	assert.deepEqual(h.log, ['RESET', 'SELECT 1', 'END']);
+	const M = await loadMutant('poison-is-a-no-op', '\t\t\tst.txDirty.add(group);\n\t\t\treturn true;', '\t\t\treturn true;');
+	h = fake();
+	const mw = M.withSeqlock(h, { tablePrefix: () => 'wp_', log: () => {} });
+	mw.reset();
+	await mw.query(ENV, { mysql: 'SELECT 1' });
+	mw.poison('options');
+	await mw.end();
+	assert.deepEqual(kinds(h.log), ['RESET', 'SELECT 1', 'END'], 'the mutant sends no bump: the assertion above is RED on it');
+});
+test('O11: a replica login is refused with the flag on: no bump, nothing under the signal, one log line with no credential', async () => {
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'app@replica' } }), true);
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'APP@Replica' } }), true);
+	for (const u of ['app', 'app@primary', 'replica', 'app@replicas', 'replica@app', undefined, null, 5]) assert.equal(S.replicaLogin({ HYPERDRIVE: { user: u } }), false, String(u));
+	assert.equal(S.replicaLogin({}), false);
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'acme@replica' } }), true, 'the replica mark in the database name');
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'ACME@Replica' } }), true);
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'acme' } }), false, 'a plain database is allowed');
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'acme@replicas' } }), false);
+	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE: { user: 'app', database: 'acme@replica' } }), false);
+	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE: { user: 'app', database: 'acme' } }), true);
+	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE: { user: 'app@replica' } }), false);
+	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE: { user: 'app' } }), true);
+	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'ON' }), false, 'exactly on');
+	const lines = [];
+	const h = fake();
+	const w = mk(h, { log: (o) => lines.push(JSON.stringify(o)) });
+	const env = { OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE: { user: 'app@replica', password: 'PW-SECRET-1', host: 'db.example' } };
+	w.reset();
+	await w.query(env, { mysql: 'UPDATE wp_posts SET a = 1' });
+	await w.query(env, { mysql: "UPDATE wp_options SET option_value = 'x'" });
+	await w.end();
+	assert.deepEqual(kinds(h.log), ['RESET', 'UPDATE wp_posts SET a = 1', "UPDATE wp_options SET option_value = 'x'", 'END'], 'no bump on a replica login');
+	assert.equal(lines.length, 1, 'logged once per isolate');
+	assert.match(lines[0], /ocv-replica-refused/);
+	assert.ok(!/PW-SECRET-1|db\.example|app@replica/.test(lines[0]), 'no credential, no host, no login in the line (O8)');
+	const U = await loadMutant('user-only', 'return Boolean(h) && (marked(h.user) || marked(h.database));', 'return Boolean(h) && marked(h.user);');
+	assert.equal(U.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'acme@replica' } }), false, 'the user-only code lets a database replica through: the database rows above are RED on it');
+	const M = await loadMutant('replica-allowed', 'return Boolean(h) && (marked(h.user) || marked(h.database));', 'return false;');
+	assert.equal(M.replicaLogin({ HYPERDRIVE: { user: 'app@replica' } }), false, 'the mutant lets a replica through: the assertions above are RED on it');
 });
