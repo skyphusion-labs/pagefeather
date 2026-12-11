@@ -21,7 +21,8 @@
 #   delete or the 404 read-back fails  exit 1, names the probe script so the operator can remove it by hand.
 # A trap in the probe's own subshell runs the cleanup on every exit path of the probe, signals included: the Worker is
 # treated as MADE from before the PUT is sent, and only Cloudflare's own code 100328 on a 4xx clears that (a signal
-# during the upload may land after Cloudflare accepted it). The cleanup ignores INT and TERM while it runs. The
+# during the upload may land after Cloudflare accepted it). The cleanup ignores HUP, INT and TERM while it runs (up to
+# GONE_WAIT_S plus the delete's retries; deploy.sh itself still dies at once and this subshell finishes the cleanup). The
 # read-back after the delete is bounded (deploy/lib/gone-wait.sh; GONE_WAIT_S, its own default of 90 s, and GONE_POLL_S,
 # here 2 s by default), because Cloudflare can answer 200 for a moment after a script delete.
 # One limit remains that no code can close: a PUT that a signal cuts can still be accepted by Cloudflare AFTER the cleanup
@@ -61,7 +62,7 @@ plan_check_a() {
     plan_check_gone_probe() { gone_http_state "$(cf_curl -s -o /dev/null -w '%{http_code}' "$url")"; }
     cleanup() { # delete the probe and read it back 404; says so, and names the script, when it cannot
       local rc=$1 d g
-      trap '' INT TERM
+      trap '' HUP INT TERM
       if [ "$made" = 1 ]; then
         d=$(cf_curl -s -o "$w/del" -w '%{http_code}' -X DELETE "$url")
         case "$d" in 2??|404) ;; *) echo "plan check (#2197): the probe Worker $name could NOT be deleted (HTTP ${d:-none}). Remove the Worker script $name from account $ACCOUNT_ID by hand before you go on." >&2; rm -rf "$w"; exit 1 ;; esac
@@ -73,7 +74,7 @@ plan_check_a() {
       exit "$rc"
     }
     trap 'cleanup $?' EXIT
-    trap "exit 130" INT TERM
+    trap "exit 130" HUP INT TERM
     printf 'export default { fetch () { return new Response("plan check"); } };\n' > "$w/worker.mjs"
     printf '{"main_module":"worker.mjs","compatibility_date":"%s","limits":{"cpu_ms":%s}}' "$compat" "$cpu" > "$w/meta.json"
     echo "plan check (#2197): is this account on Workers Paid? One probe upload, $name, deleted at once."
