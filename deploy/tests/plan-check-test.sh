@@ -9,8 +9,9 @@
 # stay under the run's TMPDIR, and a TERM during one cf_curl call must leave none either. The shebang of deploy/deploy.sh
 # is /bin/bash, which is 3.2.57 on macOS; bash 3.2 does not run the EXIT trap of a subshell started from inside an EXIT
 # trap, nor after a signal. LIMIT: CI runs bash 5 on ubuntu, so the bash 3.2 behaviour is PROVEN only by a run on a Mac with
-# /bin/bash (run this file as: /bin/bash deploy/tests/plan-check-test.sh). Without the fix these cases were measured red under
-# both /bin/bash 3.2.57 and bash 5.3.
+# /bin/bash (run this file as: /bin/bash deploy/tests/plan-check-test.sh). deploy.sh and the cf_curl case run under "$BASH",
+# the same bash that runs this file, never the first bash on PATH (on a Mac with Homebrew that is bash 5). Without the fix
+# these cases were measured red under /bin/bash 3.2.57.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/plan-check-test.XXXXXX"); trap '[ -z "${SRV:-}" ] || kill "$SRV" 2>/dev/null; rm -rf "${T:?}"' EXIT
@@ -75,7 +76,7 @@ run() { # run <scenario> [port override] ; sets rc, $T/out, $T/calls, $T/api.log
   ( cd "$ROOT" && ${SIG:+python3 "$T/drv.py" $SIG} env -i HOME="$T" PATH="$T/bin:$PATH" TMPDIR="$T" GONE_WAIT_S=${GW:-2} GONE_POLL_S=0.3 CLOUDFLARE_API_TOKEN=test-token ACCOUNT_ID=acct0000 NAME=plancheck \
       VARIANT=a MYSQL=external MYSQL_HOST=db.example.com MYSQL_USER=u MYSQL_PASSWORD=p MYSQL_DATABASE=d PLACEMENT=smart PHP_ENGINE=npm \
       PF_CF_API_BASE="http://127.0.0.1:$port" CF_RETRY_BASE_S=0 CF_RETRY_TRIES=2 ${XENV:-} \
-      bash deploy/deploy.sh ) > "$T/out" 2>&1; rc=$?
+      "$BASH" deploy/deploy.sh ) > "$T/out" 2>&1; rc=$?
   [ -z "${SIG:-}" ] || return 0 # the signalled run leaves an orphaned cleanup that still needs the stub; stopsrv ends it
   if [ -n "${SRV:-}" ]; then kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; SRV=; fi
 }
@@ -120,7 +121,7 @@ nolefts "SIGNAL TERM during the DELETE"
 mkdir -p "$T/slowbin"; printf '#!/bin/bash\nsleep 5\n' > "$T/slowbin/curl"; chmod +x "$T/slowbin/curl"
 rm -rf "$T"/pf-cfapi.*
 ( cd "$ROOT" && python3 "$T/drv.py" SIGTERM env -i HOME="$T" PATH="$T/slowbin:$PATH" TMPDIR="$T" CLOUDFLARE_API_TOKEN=test-token \
-    bash -c 'trap : EXIT; . deploy/lib/cf-api.sh; x=$(cf_curl -s https://api.cloudflare.com/client/v4/user)' ) > "$T/out" 2>&1
+    "$BASH" -c 'trap : EXIT; . deploy/lib/cf-api.sh; x=$(cf_curl -s https://api.cloudflare.com/client/v4/user)' ) > "$T/out" 2>&1
 sleep 0.5
 nolefts "SIGNAL TERM during one slow cf_curl call"
 # SHOULD 3: no random name (od fails) refuses before any request: a fixed path would be PUT over.
