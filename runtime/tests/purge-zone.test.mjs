@@ -1,6 +1,7 @@
 // node --test tests/purge-zone.test.mjs
 // Unit tests for the zone cache purge helpers (issue #205). These are the pure
 // parts index.js builds the purgeZone op and the config gate from.
+import { purgeZoneOp } from '../index/service-ops.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -105,4 +106,41 @@ test('the gate is on only with the DO profile and both bindings, off switch wins
 	assert.equal(cachePurgeEnabled({ ...on, PHP_IN_DO: 'off' }), false);
 	assert.equal(cachePurgeEnabled({ ...on, DB_IN_DO: 'off' }), false);
 	assert.equal(cachePurgeEnabled(undefined), false);
+});
+
+const purgeEnv = { SITE_ORIGIN: 'https://shop.example', PURGE_ZONE: 'zone-fixture', PURGE_TOKEN: 'purge-fixture' };
+
+test('purgeZoneOp takes the purge host from SITE_ORIGIN', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ success: true }));
+	const result = await purgeZoneOp({ everything: true, host: 'other.example' }, purgeEnv, {});
+	assert.equal(result.purged, true);
+	assert.equal(fetch.mock.callCount(), 1);
+	const [url, request] = fetch.mock.calls[0].arguments;
+	assert.equal(url, cfPurgeEndpoint(purgeEnv.PURGE_ZONE));
+	assert.deepEqual(JSON.parse(request.body), { hosts: ['shop.example'] });
+});
+
+test('purgeZoneOp skips fetch when either binding is missing', async (t) => {
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ success: true }));
+	for (const binding of ['PURGE_TOKEN', 'PURGE_ZONE']) {
+		const result = await purgeZoneOp({ everything: true }, { ...purgeEnv, [binding]: undefined }, {});
+		assert.deepEqual(result, { ok: true, degraded: 'no purge binding' }, binding);
+	}
+	assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('purgeZoneOp degrades when fetch throws', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	t.mock.method(globalThis, 'fetch', () => { throw new Error('fetch failed'); });
+	assert.deepEqual(await purgeZoneOp({ everything: true }, purgeEnv, {}), { ok: true, degraded: 'fetch failed' });
+});
+
+test('purgeZoneOp degrades when fetch times out', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const fetch = t.mock.method(globalThis, 'fetch', () => new Promise(() => {}));
+	const pending = purgeZoneOp({ everything: true }, { ...purgeEnv, PURGE_TIMEOUT_MS: 1000 }, {});
+	t.mock.timers.tick(1000);
+	assert.deepEqual(await pending, { ok: true, degraded: 'purge timeout' });
+	assert.equal(fetch.mock.callCount(), 1);
 });

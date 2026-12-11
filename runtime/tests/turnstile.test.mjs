@@ -3,6 +3,7 @@
 // index.js builds the turnstile op and the config gate from. verifyToken is tested
 // with an injected fetch stub, so no network is touched; the box test exercises it
 // against the real siteverify endpoint with the documented test keys.
+import { turnstileOp } from '../index/service-ops.mjs';
 import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -530,4 +531,31 @@ test('index.js: the object never verifies, and the front Worker sets the answer 
 	// #705: the call may be wrapped in withBootRefusal (a refused boot is the known 503); it is still inside the slot
 	assert.match(run, /await (withBootRefusal\(\(\) => )?handle\(req, env, url, spikeOk, maxBody, ctx\)/);
 	assert.match(run, /finally \{\s*turnstileSlot\.clear\(\);/);
+});
+
+test('turnstileOp refuses a missing secret without verifying', async (t) => {
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ success: true }));
+	const slot = { take: t.mock.fn(() => ({ success: true })) };
+	const result = await turnstileOp({ token: 'fixture-token' }, { PHP_IN_DO: 'on' }, {}, slot);
+	assert.deepEqual(result, { ok: true, success: false, error: 'no turnstile secret' });
+	assert.equal(slot.take.mock.callCount(), 0);
+	assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('turnstileOp refuses a verification error', async (t) => {
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ success: true }));
+	const slot = { take() { throw new Error('slot failed'); } };
+	const result = await turnstileOp({ token: 'fixture-token' }, { PHP_IN_DO: 'on', TURNSTILE_SECRET: 'fixture-secret' }, {}, slot);
+	assert.deepEqual(result, { ok: true, success: false, error: 'slot failed' });
+	assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('turnstileOp in an object only takes the saved result', async (t) => {
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ success: false }));
+	const slot = { take: t.mock.fn(() => ({ success: true })) };
+	const result = await turnstileOp({ token: 'fixture-token' }, { PHP_IN_DO: 'on', TURNSTILE_SECRET: 'fixture-secret' }, {}, slot);
+	assert.equal(result.success, true);
+	assert.equal(slot.take.mock.callCount(), 1);
+	assert.deepEqual(slot.take.mock.calls[0].arguments, ['fixture-token']);
+	assert.equal(fetch.mock.callCount(), 0);
 });
