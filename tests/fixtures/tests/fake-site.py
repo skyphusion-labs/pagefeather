@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""A stand-in for a kind a site's /_sqlimport and /_ocversions, for sample-store-mysql-client-test.sh.
+"""A stand-in for a kind a site's /_sqlimport, /_ocversions and /_pcversions, for sample-store-mysql-client-test.sh.
 
   fake-site.py <log-file>   prints the port, serves until killed, appends "METHOD path-and-query token-seen" per request.
 
-It keeps a small state of the versions schema (table, trigger count) and writes it to <log-file>.state after each request.
-The scenario is read from <log-file>.scenario on every request (default "ok"):
+It keeps a small state per versions route (table, trigger count) and writes it to <log-file>.state after each request
+(a JSON object keyed by route; the old two keys "table" and "triggers" are the /_ocversions state).
+The scenario is read from <log-file>.scenario on every request (default "ok"). A plain name acts on /_ocversions only;
+the same name with a "pc-" prefix (pc-remove-leaves-table, ...) acts on /_pcversions only (skyphusion-labs/pagefeather#1736):
   ok                    remove drops the table and triggers; install makes both; counts match
   install-unversioned   install answers versioned false, removed false and leaves table true, triggers 0 (ernst on #1537)
   status-incomplete     install answers versioned true but status reads complete false
@@ -18,19 +20,30 @@ import os
 import sys
 
 log = sys.argv[1]
-state = {"table": True, "triggers": 15}  # a site that was versioned before the load
+ROUTES = ("/_ocversions", "/_pcversions")
+TRIG = {"/_ocversions": 15, "/_pcversions": 21}
+states = {r: {"table": True, "triggers": TRIG[r]} for r in ROUTES}  # a site that was versioned before the load
 
 
-def scenario():
+def scenario(route="/_ocversions"):
     try:
-        return open(log + ".scenario").read().strip() or "ok"
+        sc = open(log + ".scenario").read().strip() or "ok"
     except OSError:
-        return "ok"
+        sc = "ok"
+    if sc in ("counts-differ",):
+        return sc
+    if route == "/_pcversions":
+        return sc[3:] if sc.startswith("pc-") else "ok"
+    return "ok" if sc.startswith("pc-") else sc
+
+
+def route_of(path):
+    return next((r for r in ROUTES if r in path), None)
 
 
 def save():
     with open(log + ".state", "w") as f:
-        json.dump(state, f)
+        json.dump({**states["/_ocversions"], "pc": states["/_pcversions"]}, f)
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -50,11 +63,12 @@ class H(http.server.BaseHTTPRequestHandler):
         with open(log, "a") as f:
             f.write(f"{self.command} {self.path} token={'yes' if self.headers.get('x-spike-token') else 'no'}\n")
 
-    def status(self):
+    def status(self, route):
+        state = states[route]
         t = [f"wp_skyph_v_{i}" for i in range(state["triggers"])]
         out = {"ok": True, "table": state["table"], "triggers": t, "versions": {"options": 7} if state["table"] else None,
-               "complete": state["table"] and state["triggers"] == 15}
-        if scenario() == "status-incomplete":
+               "complete": state["table"] and state["triggers"] == TRIG[route]}
+        if scenario(route) == "status-incomplete":
             out["complete"] = False
         return out
 
@@ -62,28 +76,30 @@ class H(http.server.BaseHTTPRequestHandler):
         self.note()
         if "counts=1" in self.path:
             self.reply({"ok": True, "tables": {"wp_a": {"rows": 2 if scenario() == "counts-differ" else 1}}})
-        elif "op=status" in self.path:
-            self.reply(self.status())
+        elif route_of(self.path) and "op=status" in self.path:
+            self.reply(self.status(route_of(self.path)))
         else:
             self.reply({"ok": False}, 404)
 
     def do_POST(self):
         self.note()
-        sc = scenario()
-        if "/_ocversions" in self.path and "op=remove" in self.path:
+        route = route_of(self.path)
+        sc = scenario(route or "/_ocversions")
+        state = states.get(route)
+        if route and "op=remove" in self.path:
             if sc == "remove-leaves-triggers":
                 state.update(table=False, triggers=3)
             elif sc != "remove-leaves-table":
                 state.update(table=False, triggers=0)
             save()
             self.reply({"ok": True, "errors": []})
-        elif "/_ocversions" in self.path and "op=install" in self.path:
+        elif route and "op=install" in self.path:
             if sc == "install-unversioned":
                 state.update(table=True, triggers=0)
                 save()
                 self.reply({"ok": True, "versioned": False, "removed": False, "reason": "the trigger x: no"})
             else:
-                state.update(table=True, triggers=15)
+                state.update(table=True, triggers=TRIG[route])
                 save()
                 self.reply({"ok": True, "versioned": True})
         else:
