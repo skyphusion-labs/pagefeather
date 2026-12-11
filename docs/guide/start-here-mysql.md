@@ -24,6 +24,14 @@ We use two names, as on [Start here](start-here.md):
 - At least **2 CPUs and 2 GB of memory, with swap**. The site build runs a local copy of the site, and two of its processes each reach about 1 GB of memory. We measured this on fresh Ubuntu 24.04 machines ([#2034](https://github.com/skyphusion-labs/pagefeather/issues/2034)):
   - 1 CPU, 2 GB: 2 of 6 builds failed (the local server stopped, or a request got no answer in 180 seconds).
   - 2 CPUs, 2 GB: the build passed, with 168 MB of memory left at the lowest point. That machine had 6 GB of swap. Without swap, use 4 GB of memory. We did not test 4 GB.
+  - A stock 2 GB Linux server often has no swap. Check with `swapon --show` (no output means none). To add 6 GB until the next reboot:
+
+    ```sh
+    sudo fallocate -l 6G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+    swapon --show
+    ```
+
+    To keep it after a reboot, add the line `/swapfile none swap sw 0 0` to `/etc/fstab`. These are standard Linux commands. We did not run them in a stranger run: the machines that measured this already had swap. On macOS, the system manages swap.
 - A **MySQL server** (MySQL 8 or MariaDB; the default for a new site is PlanetScale, see the [onboarding guide](onboarding.md#planetscale-for-a-new-site). PlanetScale made through Cloudflare needs a paid Cloudflare plan, as this page does). Check each line before you start:
   - [ ] It has a **host name**, such as `db.example.com`, not only an IP address. By IP address, every query was about 6 times slower ([evidence](../research/approach-a.md)).
   - [ ] It accepts **SSL** connections.
@@ -86,7 +94,7 @@ git switch --detach '<release-tag>'
 
 ```sh
 export CLOUDFLARE_API_TOKEN=...
-export ACCOUNT_ID=...
+export ACCOUNT_ID=...                # the same id as CLOUDFLARE_ACCOUNT_ID in the onboarding step
 VARIANT=a MYSQL=external \
   MYSQL_HOST=... MYSQL_USER=... MYSQL_PASSWORD=... MYSQL_DATABASE=... \
   PLACEMENT=aws:us-east-1 \
@@ -94,7 +102,9 @@ VARIANT=a MYSQL=external \
   WOO_ACTIVE=1 MEDIA=1 BENCH=0 NAME=my-store ./deploy/deploy.sh
 ```
 
-It connects Cloudflare to your database, makes the site in your account, and installs WordPress and WooCommerce into your database. At the end it prints your site's address. On our test machine (Linux, 3 CPUs) it took 15 minutes. 10 of those minutes were a wait for the site's background jobs to start, which happens on a new site today (#1381). The deploy still ends with success.
+**Two names for one id.** `deploy.sh` needs `ACCOUNT_ID`. The onboarding step ([onboarding guide](onboarding.md#get-planetscale-through-cloudflare)) reads `CLOUDFLARE_ACCOUNT_ID`, or `ACCOUNT_ID` when that is not set. Both hold the same Cloudflare account id. If you exported only one on the other page, export the other too, with the same value.
+
+It connects Cloudflare to your database, makes the site in your account, and installs WordPress and WooCommerce into your database. At the end it prints your site's address. Measured on a 2 vCPU, 2 GB box (Ubuntu 24.04, PlanetScale, WooCommerce on, pi1211 stranger run, [row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7619680130)): the whole deploy took 668 s (11 minutes), and it ended with exit 0. The log showed that the site's cron object ran the deployed build 2 s after the upload. After the upload, `deploy.sh` wakes that object and reads `/_cron-build` for up to 10 minutes ([deploy README](../../deploy/README.md)). The 10 minute wait applies only when the object does not run the new build; the deploy then warns and still ends with success. An earlier run on a 3 CPU machine took 15 minutes, with a 10 minute wait ([#1381](https://github.com/skyphusion-labs/pagefeather/issues/1381), now closed).
 
 **A new PlanetScale database for this step.** Make the database with steps 1 to 6 of [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare), with your site name in place of `my-store`. Then make a login for this deploy (`--role admin`: WordPress makes tables, and only admin may on PlanetScale). Use your site name and your organization in place of `my-store` and the dots:
 
@@ -103,14 +113,26 @@ export PSCALE_ORG=...
 pscale password create my-store main deploy --role admin --org "$PSCALE_ORG"
 ```
 
-Use the `username` and the `password` it prints as `MYSQL_USER` and `MYSQL_PASSWORD`, `us-east.connect.psdb.cloud` as `MYSQL_HOST` (not the `aws.connect.psdb.cloud` host it prints), and your site name as `MYSQL_DATABASE`. The password is shown once. It is printed on the terminal, so keep it out of logs and tickets: do not run the command where the output is recorded (a CI step, a shared session log), and do not paste the password in an issue. The deploy also keeps it in the Terraform state ([Terraform state holds secrets](../../deploy/README.md#terraform-state-holds-secrets)).
+By default it prints a table. Use the `username` and the `password` in it as `MYSQL_USER` and `MYSQL_PASSWORD`, `us-east.connect.psdb.cloud` as `MYSQL_HOST` (not the `aws.connect.psdb.cloud` host it prints), and your site name as `MYSQL_DATABASE`. In a script, add `--format json`. The fields are `username` and `plain_text` (the password); the run that measured this read them from that output. This keeps the password off the terminal:
+
+```sh
+PW_JSON=$(pscale password create my-store main deploy --role admin --org "$PSCALE_ORG" --format json)
+MYSQL_USER=$(printf '%s' "$PW_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')
+MYSQL_PASSWORD=$(printf '%s' "$PW_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["plain_text"])')
+unset PW_JSON
+export MYSQL_USER MYSQL_PASSWORD
+```
+
+The password is shown once. With the table, it is printed on the terminal, so keep it out of logs and tickets: do not run the command where the output is recorded (a CI step, a shared session log), and do not paste the password in an issue. With `--format json`, do not print the variable either. The deploy also keeps it in the Terraform state ([Terraform state holds secrets](../../deploy/README.md#terraform-state-holds-secrets)).
 
 **Delete the Hyperdrive configuration that onboarding made, BEFORE the deploy.** Step 6 of onboarding makes a Hyperdrive configuration named after your site. This deploy makes its own configuration with the same name, and Cloudflare refuses a second one (error 2017, "A Hyperdrive config with the given name already exists"). The deploy does not use the first one, so delete it now, with the id in `onboard.env`. This does not touch the database or the login you just made:
 
 ```sh
-. ./onboard.env
+HYPERDRIVE_ID=$(sed -n 's/^HYPERDRIVE_ID=//p' onboard.env)
 ./deploy/wr hyperdrive delete "$HYPERDRIVE_ID"
 ```
+
+The first line reads one value from the file. It does not run the file: [the onboard README](../../deploy/onboard/README.md) says never to `source` `onboard.env`.
 
 (If you skip this, the deploy stops at once with error 2017 and tells you to do it. Delete the configuration, then run the deploy again.)
 
@@ -139,7 +161,7 @@ The first settings to check are the same as in [Start here](start-here.md#2-how-
 
 ## Remove a site
 
-**This deletes the site, its uploaded files and its secrets, but not your database. It cannot be undone.** This page's path removes with `deploy/destroy.sh`, and `deploy/destroy.sh` never deletes a database, also not one that onboarding made for you with PlanetScale. That database keeps billing (about $39 a month for PS-10) until you delete it. Only `deploy/wfp/site remove`, the command of the [onboarding guide](onboarding.md#get-planetscale-through-cloudflare), deletes a database, and only for a site that `deploy/wfp/site add` made. It does not cover a site made with `deploy/deploy.sh`. For a site from this page, delete the database by hand with `pscale database delete <database> --org <organization>`, then check with `pscale database show <database> --org <organization>`; the last command must answer not found. It deletes the site's Worker, its bucket of uploaded images and files, Cloudflare's connection to your database, and the site's secrets.
+**This deletes the site, its uploaded files and its secrets, but not your database. It cannot be undone.** This page's path removes with `deploy/destroy.sh`, and `deploy/destroy.sh` never deletes a database, also not one that onboarding made for you with PlanetScale. That database keeps billing (about $39 a month for PS-10) until you delete it. Only `deploy/wfp/site remove`, the command of the [onboarding guide](onboarding.md#get-planetscale-through-cloudflare), deletes a database, and only for a site that `deploy/wfp/site add` made. It does not cover a site made with `deploy/deploy.sh`. For a site from this page, delete the database by hand with `pscale database delete <database> --org <organization> --force`, then check with `pscale database show <database> --org <organization>`. `--force` skips the confirmation prompt; without it, a command with no terminal fails (exit 2) and deletes nothing. The last command must answer that the database does not exist (exit 2). It deletes the site's Worker, its bucket of uploaded images and files, Cloudflare's connection to your database, and the site's secrets.
 
 From the `pagefeather` folder, with the same two `export` lines from step 4 in place:
 
@@ -160,7 +182,7 @@ Each line has its measured figure and a link to the evidence.
 - **Checkout is slow:** the order step took 4.8 to 6.8 s in our tests ([checkout](limits.md#woocommerce-checkout-is-slow-on-the-mysql-option-1218-1210)).
 - **WooCommerce admin and bulk product edits are slow:** a product save takes about 2 to 3 s, and a batch of 5 new products took 6.5 s ([admin](limits.md#woocommerce-admin-screens-and-bulk-product-edits-are-slow-on-the-mysql-option-1078)).
 - **A page that is not in the cache yet can be slow:** 9 to 12 s under load in our tests ([the cache MISS](limits.md#on-the-mysql-option-a-guest-product-page-that-was-not-cached-yet-was-slow-1277-open-until-measured-end-to-end)). A cached page runs no PHP.
-- **A new site's first deploy waits 10 minutes** for its background jobs (WP-Cron and WooCommerce's scheduled actions) to start, and they may not start in that time. The site itself works. This is a known problem, tracked in [#1381](https://github.com/skyphusion-labs/pagefeather/issues/1381).
+- **A new site's first deploy can wait up to 10 minutes** for its background jobs (WP-Cron and WooCommerce's scheduled actions) to start, and they may not start in that time. The site itself works. The last measured run did not wait: the jobs ran 2 s after the upload (whole deploy 668 s, [row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7619680130)). The earlier wait was tracked in [#1381](https://github.com/skyphusion-labs/pagefeather/issues/1381), now closed.
 - **A database query stops after 30 s** ([the query limit](limits.md#a-database-query-is-cut-off-after-30-s-on-the-mysql-option-1359)).
 - **You cannot install plugins from wp-admin,** and **email is off until you set it up**, as on the built-in database option ([Start here, limits](start-here.md#3-what-are-my-limits)).
 
