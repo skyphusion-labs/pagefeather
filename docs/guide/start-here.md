@@ -30,7 +30,7 @@ This page installs the built-in database option. It runs on both plans. The plan
 
 What is different on Workers Free ([plan limits](cost.md#plan-limits)):
 
-- **WooCommerce does not install on Workers Free today ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)).** A deploy with `WOO_ACTIVE=1` failed, activating WooCommerce from wp-admin gave a 500, and `/shop/` gave a 500 (fi1211 stranger run, main d9360b24, rows on [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861)). A plain WordPress site does install and serve on Free. Before that, WooCommerce editing was already measured as not fitting Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)). Use Workers Paid for WooCommerce; whether the built-in database option installs WooCommerce on Paid was not measured in that run.
+- **WooCommerce does not install on Workers Free today ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)).** A deploy with `WOO_ACTIVE=1` failed, activating WooCommerce from wp-admin gave a 500, and `/shop/` gave a 500 (fi1211 stranger run, main d9360b24, rows on [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861)). A plain WordPress site does install and serve on Free. Before that, WooCommerce editing was already measured as not fitting Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)). Use Workers Paid for WooCommerce. On Workers Paid it installs: the deploy ended with exit 0, WooCommerce 11.2.1 was active, and the shop pages answered ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358), pi1211 stranger run, main 3d8fb89b, `WOO_ACTIVE=1 VARIANT=b-dosql`; see step 4 and "How do I get to my site?").
 - **Daily caps.** 100,000 Worker requests a day, and 5 million rows read and 100,000 rows written a day in the site's database ([deploy reference](../../deploy/README.md)). A page served from the cache costs none of the database rows.
 - **The Worker has 10 ms of CPU time for each request.** The site's Worker used 1 to 4 ms when measured; PHP runs in a Durable Object ([deploy reference](../../deploy/README.md)).
 - **Other paths need Workers Paid.** The MySQL option stops at Free's CPU limit, and many sites on Workers for Platforms need a paid plan ([cost](cost.md)).
@@ -102,6 +102,12 @@ It builds WordPress, makes the site in your account, and installs WordPress. At 
 
 **WooCommerce at deploy time (`WOO_ACTIVE=1`).** Add `WOO_ACTIVE=1` to the command above to activate WooCommerce when the site is made. The MySQL option's command uses it ([Start here: MySQL](start-here-mysql.md)). On Workers Free with this page's built-in database it fails ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)); leave it out on Free.
 
+On Workers Paid it works. What to expect, measured on a 2 vCPU, 2 GB box ([row woo1 and woo2](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358)):
+
+- The deploy ends with exit 0. It took 361 s and 388 s in two runs. A plain site took 255 s on the same box, so WooCommerce adds about 100 s.
+- The log has the line `== activate WooCommerce`, and after it `"installed":true,"version":"11.2.1"` and `"active":true`. The version is the one that run installed.
+- Then go to the shop pages in [How do I get to my site?](#2-how-do-i-get-to-my-site).
+
 ### Step 5: get your admin password
 
 ```sh
@@ -123,6 +129,17 @@ Keep this password safe. The folder `deploy/terraform/terraform.tfstate.d/` hold
 
 - **Your site:** `https://my-site.<your-workers.dev-name>.workers.dev`. Step 4 prints it.
 - **wp-admin:** add `/wp-admin/` to that address. The user name is `admin`. The password is the one from step 5. If you lose it, [set a new one](operator.md#lost-the-admin-password).
+
+**If you made the site with `WOO_ACTIVE=1` (WooCommerce, Workers Paid).** Add these paths to the same address:
+
+- `/shop/`, `/cart/` and `/my-account/` each answered 200 on a new site. The shop lists nothing until you add a product.
+- `/checkout/` answered 302 to `/cart/` while the cart was empty. That is how WooCommerce answers an empty cart. It is not a fault.
+- With a product in the cart, `/cart/` and `/checkout/` each answered 200, and the checkout block was on the page.
+- To add a product, use **Products**, then **Add New** in wp-admin. We made the test product through the WooCommerce REST API (201), not in the wp-admin editor. WooCommerce here is a light shop, and the site can reset under heavy load ([limits](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)).
+- **Checkout cannot finish out of the box.** No payment method is set up (the Store API listed `payment_methods: []`). Placing an order was not tested.
+- A new product did not show on `/shop/` right after it was made. The test did not fetch the page again after waiting, so we cannot say if the page cache was the cause ([a changed page can show its old copy](#3-what-are-my-limits)).
+
+Source: [rows woo1 and woo2](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358), pi1211 stranger run, main 3d8fb89b, Workers Paid.
 
 **First settings to check:**
 
