@@ -31,7 +31,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs']) {
+for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -94,5 +94,30 @@ mutant('the block prints an override VALUE', 'shell-test.mjs', [['deploy/provisi
 
 // #1733 T2: the main guard
 mutant('the old main guard (url equals file://argv1)', 'main-guard-test.mjs', [['deploy/provision/is-main.mjs', 'return realpathSync(argv1) === realpathSync(fileURLToPath(metaUrl));', 'return metaUrl === `file://${argv1}`;']]);
+
+// pagefeather#2230: each gate of `pagefeather worker` has a test, and the test goes RED when the gate is removed.
+const SA = 'standalone-test.mjs';
+const SF = 'deploy/provision/standalone.mjs';
+mutant('worker: the name rule is not applied in parseArgs (R6)', SA, [[SF, "  checkName(o.name);\n  if (verb === 'add') {", "  if (verb === 'add') {"]]);
+mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
+mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
+mutant('worker add: adopts a bucket that already exists', SA, [[SF, "if (b.created !== true) refuse(", "if (false) refuse("]]);
+mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(await ownership(ctx, name), 'remove', name);\n  const live", "await ownership(ctx, name);\n  const live"], [SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  const del =", "  const del ="]]);
+mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  const del =", "  const del ="]]);
+mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs(await ownership(ctx, a.name), 'update', a.name);\n  const live", "  await ownership(ctx, a.name);\n  const live"], [SF, "  requireOurs(await ownership(ctx, a.name), 'update', a.name); // read again right before the write\n", ""]]);
+mutant('worker update: the mark is not read again before the upload (R1)', SA, [[SF, "  requireOurs(await ownership(ctx, a.name), 'update', a.name); // read again right before the write\n", ""]]);
+mutant('worker remove: b-dosql remove without --delete-data goes ahead (R4)', SA, [[SF, "  if (kind === 'wp' && !a.deleteData) refuse(R4_TEXT(name));\n", ""]]);
+mutant('worker remove: a bucket another script binds is deleted (R3)', SA, [[SF, "const shared = (pred) => others === null || others.some(", "const shared = (pred) => false && others.some("]]);
+mutant('worker remove: a bucket that is not the one made for this name is deleted (R3)', SA, [[SF, "const keep = id !== mediaBucketFor(name) ?", "const keep = false ?"]]);
+mutant('worker remove: something left behind exits 0 (R7)', SA, [[SF, "return left.some((l) => !l.info) ? EXIT_INCOMPLETE : 0;", "return 0;"]]);
+mutant('worker: the two account ids may differ (R5)', SA, [[SF, "  if (env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID !== env.CLOUDFLARE_ACCOUNT_ID) {", "  if (false) {"], [SF, "  if (env.ACCOUNT_ID && env.ACCOUNT_ID !== acct.value) refuse(", "  if (false) refuse("]]);
+mutant('worker add --kind a: no plan probe before the first create (P1)', SA, [[SF, "  if (a.kind === 'a') { // P1: the first WRITE", "  if (false) { // P1: the first WRITE"]]);
+mutant('worker add --kind a: an answer that is not Paid goes on (P2)', SA, [[SF, "    if (plan.state !== 'paid') throw new Error(", "    if (false) throw new Error("]]);
+mutant('worker add --kind a: any 4xx reads as Free (P2)', SA, [[SF, "if (r.status >= 400 && r.status < 500 && codes.includes(FREE_CODE))", "if (r.status >= 400 && r.status < 500)"]]);
+mutant('worker add --kind a: the probe Worker is not cleaned up', SA, [[SF, "    if (made) await cleanProbe(ctx, io, name, path);", "    if (false) await cleanProbe(ctx, io, name, path);"]]);
+mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
+mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes } from 'node:crypto';", "import { randomBytes } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);
+mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
+mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {', '  workerx: {']]);
 
 done();

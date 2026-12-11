@@ -219,7 +219,7 @@ function moduleType(f) {
   if (f.endsWith('.wasm')) return 'application/wasm';
   return 'application/octet-stream';
 }
-async function loadModules(dir) {
+export async function loadModules(dir) {
   if (!dir) throw new Error('no bundle dir set (BDOSQL_BUNDLE_DIR for kind wp, A_BUNDLE_DIR for kind a)');
   const files = (await readdir(dir)).filter((f) => !f.endsWith('.map') && f !== 'README.md' && /\.(m?js|wasm|zip|bin|dat|data)$/.test(f));
   const mods = [];

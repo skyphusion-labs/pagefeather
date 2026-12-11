@@ -69,6 +69,11 @@ export const SUBCOMMANDS = {
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
     },
   },
+  worker: {
+    about: 'add, remove, update and list sites that are each their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
+    usage: async () => (await import('../deploy/provision/standalone.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/provision/standalone.mjs')).main(argv, env, io), // 0 done, 2 refused, 3 something left behind
+  },
   // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
   ...Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])),
 };
