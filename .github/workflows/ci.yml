@@ -275,6 +275,7 @@ jobs:
           bash deploy/tests/inputs-after-success-test.sh
           bash deploy/tests/left-behind-test.sh
           bash deploy/tests/child-env-test.sh
+          bash deploy/tests/name-guard-test.sh
           bash deploy/tests/db-query-timeout-test.sh
           bash deploy/tests/custom-domain-test.sh
           bash deploy/tests/cron-version-readback-test.sh
@@ -491,6 +492,8 @@ jobs:
         run: |
           node --test runtime/tests/seqlock.test.mjs
           php runtime/tests/object-cache-seqlock-test.php
+      - name: approach A boot statements sent from JS while PHP starts, behind a flag that is off (#2201)
+        run: node --test runtime/tests/boot-prefetch.test.mjs
       - name: Approach A object cache source invariants (issue #218)
         # runtime/index.js: the approach-A gate, the x-oc-off bracket, and
         # the per-table / per-group instrumentation, as shipped-source invariants.
@@ -508,6 +511,9 @@ jobs:
         # run sqlImport under the PHP lock (withDbRun), or a request reuses another request's socket. Source shape
         # plus a fake socket with workerd's ownership rule: no Cloudflare account and no live site.
         run: node --test runtime/tests/sqlimport-run-connection.test.mjs
+      - name: Import refuses early without pdo_sqlite and for a source newer than the build (issue #2215)
+        # deploy/import.sh: a stub php whose -m lacks pdo_sqlite, and a fake build whose version.php sets $wp_db_version. DRY_RUN only.
+        run: deploy/import/tests/preflight-test.sh
       - name: Import media refusal tests
         # deploy/import/media.sh (issue #124): a refused or failed HEAD is retried, then fails; it never counts as missing.
         run: deploy/import/tests/media-refuse-test.sh
@@ -767,6 +773,8 @@ jobs:
           node --test runtime/tests/perf-line.test.mjs
           node --test runtime/tests/db-clock.test.mjs
           node --test research/pq1210-db-clock-probe/probe.test.mjs
+      - name: The bq1211 boot statement probe, its runner (fake API, teardown read-back) and its seed, offline (#2202)
+        run: node --test research/bq1211-boot-stmt-probe/probe.test.mjs research/bq1211-boot-stmt-probe/runner.test.mjs research/bq1211-boot-stmt-probe/seed.test.mjs
       - name: A manual /_runcron takes the PHP lock once (#720)
         run: node --test runtime/tests/runcron-lock.test.mjs
       - name: A queued request never runs after its caller gave up; the start-by and the call id (#708)

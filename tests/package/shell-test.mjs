@@ -412,4 +412,46 @@ const go = async (argv, env = {}, subcommands) => {
   ok('the accepted set is unchanged: edge space, tab, CR, LF trimmed; inner space, form feed, NBSP, empty refused', cfTokenShapeOk(' tok\r\n') && cfTokenShapeOk('\ttok') && !cfTokenShapeOk('a b') && !cfTokenShapeOk('\ftok') && !cfTokenShapeOk('\u00a0tok') && !cfTokenShapeOk('') && !cfTokenShapeOk(' \t ') && !cfTokenShapeOk('to\nk') && !cfTokenShapeOk(null));
 }
 
+// pagefeather#2234 (design #2183): the WfP commands live under `wfp`; the bare 0.4.x spelling is an alias for one MINOR
+{
+  const calls = [];
+  const spy = async (argv, env, io) => { calls.push(argv.join(' ')); io.out('ran ' + argv.join(' ')); return 0; };
+  const saved = Object.fromEntries(Object.entries(shell.WFP_SUBCOMMANDS).map(([k, v]) => [k, v.run]));
+  for (const v of Object.values(shell.WFP_SUBCOMMANDS)) v.run = spy;
+  try {
+    const NOTE = (k) => `note: "pagefeather ${k}" is now "pagefeather wfp ${k}"; the bare form is removed in 0.6.0`;
+    for (const k of ['site', 'setup', 'teardown']) {
+      calls.length = 0;
+      const bare = await go([k, 'list'], {});
+      const nested = await go(['wfp', k, 'list'], {});
+      ok(`wfp ${k} runs the same function as bare ${k} (one call each, same argv)`, calls.length === 2 && calls[0] === `list` && calls[1] === `list`, calls.join('|'));
+      ok(`bare ${k}: the notice is one stderr line, exactly the design text`, bare.err === NOTE(k), bare.err);
+      ok(`bare ${k}: stdout and exit code equal the wfp spelling`, bare.out === nested.out && bare.out === 'ran list' && bare.code === nested.code && bare.code === 0, `${bare.out} | ${nested.out}`);
+      ok(`wfp ${k} prints no notice`, nested.err === '', nested.err);
+    }
+    const bareHelp = await go(['site', '--help']);
+    ok('bare site --help prints the usage with no notice', bareHelp.code === 0 && bareHelp.err === '' && /site add/.test(bareHelp.out), bareHelp.err);
+    const nestedHelp = await go(['wfp', 'site', '--help']);
+    ok('wfp site --help prints the same usage as site --help', nestedHelp.code === 0 && nestedHelp.out === bareHelp.out && nestedHelp.err === '');
+    // The notice goes through the scrub: a secret in the environment that equals a piece of the note is hidden there too.
+    const sc = await go(['site', 'list'], { CLOUDFLARE_API_TOKEN: 'is now "pagefeather wfp site"' });
+    ok('the alias notice goes through the scrub (the same io.err as every line)', /\[hidden\]/.test(sc.err) && !sc.err.includes('is now "pagefeather wfp site"'), sc.err);
+    // The argv guard is first, before the group is looked at, so a key never reaches the unknown-command echo or the spy.
+    calls.length = 0;
+    const KEY = 'cfut_' + 'A1b2C3d4E5'.repeat(3);
+    for (const argv of [['wfp', 'site', 'add', '--token', KEY], ['wfp', KEY], ['site', 'add', '--token', KEY], ['wfp', '--help', KEY]]) {
+      const r = await go(argv, {});
+      ok(`the argv guard fires first for: ${argv[0]} ${argv[1] === KEY ? '<key>' : argv[1]}`, r.code === 1 && /a secret value is on the command line/.test(r.err) && !r.err.includes(KEY) && r.out === '' && calls.length === 0, `${r.code} ${r.err}`);
+    }
+  } finally { for (const [k, v] of Object.entries(saved)) shell.WFP_SUBCOMMANDS[k].run = v; }
+  const top = await go(['--help']);
+  ok('--help lists the wfp group first and marks the bare commands as aliases removed in 0.6.0', top.code === 0 && /^\s+wfp\s/m.test(top.out) && (top.out.match(/alias of "wfp (site|setup|teardown)", removed in 0\.6\.0/g) || []).length === 3, top.out);
+  const gh = await go(['wfp', '--help']);
+  ok('wfp --help lists site, setup and teardown and exits 0', gh.code === 0 && /^\s+site\s/m.test(gh.out) && /^\s+setup\s/m.test(gh.out) && /^\s+teardown\s/m.test(gh.out) && /usage: pagefeather wfp/.test(gh.out), gh.out);
+  const g0 = await go(['wfp']);
+  ok('wfp with no command prints the group help and exits 1', g0.code === 1 && /usage: pagefeather wfp/.test(g0.out));
+  const gb = await go(['wfp', 'frobnicate']);
+  ok('wfp with an unknown command exits 1 and names the wfp commands', gb.code === 1 && /unknown wfp command/.test(gb.err) && /teardown/.test(gb.err), gb.err);
+}
+
 done();

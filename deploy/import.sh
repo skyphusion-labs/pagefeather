@@ -55,6 +55,10 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP="$ROOT/runtime"
 IMP="$ROOT/deploy/import"
+# #2235: NAME is optional here (a caller can give the media target instead); when it is set it has the one shape rule.
+# shellcheck source=lib/site-name.sh
+. "$ROOT/deploy/lib/site-name.sh"
+[ -z "${NAME:-}" ] || site_name_check || exit 2
 VARIANT=${VARIANT:-b-dosql}
 if [ -n "${SQLITE:-}" ]; then
   [ -z "${DUMP:-}" ] && [ -z "${SSH:-}" ] || { echo "SQLITE replaces DUMP and SSH: set one of them" >&2; exit 2; }
@@ -68,6 +72,13 @@ else
   [ -r "$DUMP" ] || { echo "cannot read DUMP=$DUMP" >&2; exit 2; }
 fi
 case "$VARIANT" in b-dosql|c1|a) ;; *) echo "VARIANT=$VARIANT: import supports b-dosql, c1 and a (deploy/import/README.md)" >&2; exit 2 ;; esac
+
+# PHP needs pdo_sqlite for every input (#2215): without it the dump step dies with "could not find driver" and exit 255.
+# c1 phase 2 (VERIFY) runs no PHP. The pipe is read from a variable so grep -q cannot SIGPIPE php under pipefail.
+if [ -z "${VERIFY:-}" ]; then
+  php_mods=$(php -m 2>/dev/null) || { echo "php (the CLI) is not installed or does not run: install php-cli and php-sqlite3 (Ubuntu or Debian), or Homebrew php (macOS)" >&2; exit 2; }
+  printf '%s\n' "$php_mods" | grep -qx pdo_sqlite || { echo "php has no pdo_sqlite extension, which import needs. Ubuntu or Debian: sudo apt-get install -y php-sqlite3. macOS: Homebrew php includes it. Check: php -m | grep -x pdo_sqlite" >&2; exit 2; }
+fi
 
 : "${URL:?set URL to the site address that deploy.sh printed}"
 # Terraform state of the site, as deploy.sh keeps it (DEPLOY_STATE; tf-backend.sh).
@@ -165,6 +176,18 @@ print("active plugins: " + (", ".join(s["active_plugins"] or []) or "none"))
 if r["without_prefix"]:
     print("tables without the prefix (kept): " + ", ".join(r["without_prefix"]))
 PY
+
+# 2b. The source must not be newer than the build (#2215): WordPress sends every admin page to upgrade.php when the
+# database version is not the code's. The report has the source's db_version for every input (DUMP, SSH, SQLITE).
+# The build's value comes from the build's own wp-includes/version.php (or the cached zip of the pinned version).
+# IMPORT_SKIP_VERSION_CHECK=1 skips it (the offline tests of the wiring use it; do not set it for a real import).
+if [ "${IMPORT_SKIP_VERSION_CHECK:-0}" != 1 ]; then
+  if [ "$VARIANT" = c1 ]; then VBUILD="$ROOT/research/c1-woo-container/build.sh"; else VBUILD="$APP/build.sh"; fi
+  VPIN=$(sed -n 's/^WP_VERSION=//p' "$VBUILD")
+  [ -n "$VPIN" ] || { echo "no WP_VERSION in $VBUILD" >&2; exit 1; }
+  if [ "$VARIANT" = c1 ]; then VWP="$ROOT/research/c1-woo-container/build/wordpress"; else VWP="$APP/build/wordpress"; fi
+  python3 -I "$IMP/version-check.py" "$WORK/report.json" "$VWP" "$APP/build/cache/wordpress-$VPIN.zip" "$VPIN"
+fi
 
 # 3. The site address. Home and siteurl must be one origin with no path.
 OLD_ORIGIN=${OLD_ORIGIN:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["site"]["home"] or "")' "$WORK/report.json")}

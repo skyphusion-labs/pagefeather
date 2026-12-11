@@ -242,7 +242,7 @@ The hint is not a promise. An `enam` object landed in EWR two times in three and
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `NAME` | (required) | Site name: the Worker, the D1 database and the bucket |
+| `NAME` | (required) | Site name: the Worker, the D1 database and the bucket. Lower case letters, digits and hyphens, 1 to 30, not starting or ending with a hyphen; `deploy.sh`, `destroy.sh` and `import.sh` refuse any other value before they do anything (#2235). A first deploy (no resources in the state for `NAME`) also refuses a `NAME` whose Worker is already on the account, so it never replaces another Worker's code: it reads `GET .../workers/scripts/NAME`, goes on only on a clean 404, refuses on 200 and fails closed on any other answer. |
 | `LOCATION` | `enam` | Region hint for D1 and the PHP object |
 | `PLACEMENT` | required for an external MySQL | Variant `a`: where the Worker runs, next to its database (#1054). `<aws\|gcp\|azure>:<region>` (for example `aws:us-east-1`, the PlanetScale `us-east` region that new sites use), `host` (Cloudflare probes `MYSQL_HOST`:`MYSQL_PORT`), or `smart`. `MYSQL=vultr` defaults to `aws:us-east-2` (deploy/mysql's box is in ord). Measured on cf759hw: `aws:us-east-2` against an Azure westus2 database ran 2 to 5 times slower than `azure:westus2`; `host` placed in ORD, not next to the database. |
 | `MEDIA` | `0` | `1` makes an R2 bucket for uploads. Without it, uploads do not persist. R2 must be turned on for the account first. |

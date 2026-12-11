@@ -65,10 +65,12 @@ Transients are durable with the object cache on: a transient set in one runtime 
 approach A options persist across isolates under an exact version, never stale (#296)
 A missing versions table is not a failed statement, and nothing else is excused (#1720)
 approach A posts and post_meta under the trigger-free seqlock signal, behind a flag that is off (#2153)
+approach A boot statements sent from JS while PHP starts, behind a flag that is off (#2201)
 Approach A object cache source invariants (issue #218)
 Import tests
 approach A /_sqlimport reaches the PhpRuntime object when PHP_IN_DO=on (issue #551)
 approach A /_sqlimport runs on a connection of its own, on a real kind a env (issue #1478)
+Import refuses early without pdo_sqlite and for a source newer than the build (issue #2215)
 Import media refusal tests
 Import media uses a temporary R2 credential, not an account token (issue #1031)
 plugin-memory.py never counts a page-cache copy as a fresh runtime (issue #344)
@@ -145,6 +147,7 @@ Approach A's default lean bridge: connect retried once, connect and end bounded,
 The PHP lock never boots a second runtime beside a live one, and sheds past its bound (#296)
 A versioned object cache key stays in the isolate L1 until memory evicts it (#1078)
 Approach A logs the per-request perf line: timing split, queries, OPcache, packs, HTTP, KV L2 (#1078)
+The bq1211 boot statement probe, its runner (fake API, teardown read-back) and its seed, offline (#2202)
 A manual /_runcron takes the PHP lock once (#720)
 A queued request never runs after its caller gave up; the start-by and the call id (#708)
 A queued PHP request overflows to a pool object before it runs, and runs once (#296)

@@ -397,6 +397,98 @@ for (const [label, to] of [
   ok('update kind a: the verified bundle is uploaded', js && Buffer.compare(js, files.get('a.index-a-lean.js')) === 0 && C.calls.some((c) => c.startsWith('PUT ')));
 }
 
+// ===== 13. kind wp: the b-dosql bundle, unprefixed assets, its own pin digest (pagefeather#2244) =====
+{
+  // The same build with the a. prefix taken off every asset and its own SHA256SUMS, as build-bundle.sh writes the b-dosql set.
+  const unprefix = (a, sumsText) => {
+    const files = new Map();
+    for (const [n, b] of a) if (n !== 'a.SHA256SUMS') files.set(n.replace(/^a\./, ''), b);
+    const lines = [...files.keys()].sort().map((n) => `${sha(files.get(n))}  ${n}`);
+    files.set('SHA256SUMS', Buffer.from(sumsText ?? lines.join('\n') + '\n'));
+    return files;
+  };
+  const both = (a, wp) => ({ tag: TAG, sha256: sha(a.get('a.SHA256SUMS')), sha256Wp: sha(wp.get('SHA256SUMS')) });
+  const base = async (js) => makeRelease(js ? { js } : {});
+  const a = await base(), wp = unprefix(a);
+  const asked = (f) => f.calls.map((c) => new URL(c.url).pathname.split('/').pop());
+  const runWp = (w, f, extra = {}) => run(w, f, { kind: 'wp', ...extra });
+
+  const w = makeWorld(a, { pin: both(a, wp) }), f = fakeFetch(wp);
+  const got = await runWp(w, f).catch((e) => ({ err: e.message }));
+  ok('wp good: the modules are the release bytes (unprefixed assets) and the kind is reported', got.kind === 'wp' && got.mainModule === 'index-a-lean.js' && got.modules?.length === 4 && got.modules.every((m) => Buffer.compare(m.content, wp.get(m.name)) === 0));
+  ok('wp good: the packs are loaded and checked', got.packs && got.packs.files.length === 2 && got.packs.buildId === 'BID');
+  ok('wp good: SHA256SUMS first, no a.* asset and no NOTICE or static tarball requested', asked(f)[0] === 'SHA256SUMS' && asked(f).every((n) => !n.startsWith('a.') && n !== 'NOTICE' && n !== 'wordpress-static.tar.gz') && asked(f).includes('manifest.json') && asked(f).includes('oc-1.zip'));
+  ok('wp good: every request is https on github.com first, redirect manual, user-agent the only header', f.calls.every((c) => c.init.redirect === 'manual' && Object.keys(c.init.headers).join() === 'user-agent'));
+
+  // The approach-A path with the same two-digest pin: unchanged, and it never asks for an unprefixed asset.
+  const wa = makeWorld(a, { pin: both(a, wp) }), fa = fakeFetch(a);
+  const gotA = await run(wa, fa);
+  ok('a with a two-digest pin: fetched from the a. assets only, kind a', gotA.kind === 'a' && asked(fa).every((n) => n.startsWith('a.')) && gotA.modules.length === 4);
+
+  // A SHA256SUMS the pin does not name is refused BEFORE it is parsed or anything else is requested.
+  const evilA = await base('export default { fetch() { return new Response("EVIL"); } }\n');
+  const evil = unprefix(evilA);
+  const we = makeWorld(a, { pin: both(a, wp) }), fe = fakeFetch(evil);
+  const emsg = await rej(() => runWp(we, fe));
+  ok('wp swapped SHA256SUMS: a consistent evil release is refused at the pin, before parse', emsg !== null && /SHA256SUMS does not match its checksum pinned in this package/.test(emsg) && !/a\.SHA256SUMS/.test(emsg));
+  ok('wp swapped SHA256SUMS: only SHA256SUMS was requested (nothing parsed or fetched past the pin)', fe.calls.length > 0 && asked(fe).every((n) => n === 'SHA256SUMS'));
+  // Not even a sums file that would fail the parse is parsed: garbage with the wrong digest dies at the pin, not at the parse.
+  const wg = makeWorld(a, { pin: both(a, wp) }), fg = fakeFetch(wp, { serve: { SHA256SUMS: Buffer.from('not a sums file') } });
+  ok('wp garbage SHA256SUMS: refused at the pin, not at the parse', /does not match its checksum pinned/.test((await rej(() => runWp(wg, fg))) || ''));
+  // The approach-A digest cannot stand in for the b-dosql one.
+  const wx = makeWorld(a, { pin: { tag: TAG, sha256: sha(a.get('a.SHA256SUMS')), sha256Wp: sha(a.get('a.SHA256SUMS')) } });
+  ok('wp: the a.SHA256SUMS digest in the b-dosql slot does not verify the b-dosql set', /does not match its checksum pinned/.test((await rej(() => runWp(wx, fakeFetch(wp)))) || ''));
+
+  // A pin with no b-dosql digest (a package published before #2244): refused by name, nothing requested.
+  const wn = makeWorld(a), fn = fakeFetch(wp);
+  const nmsg = await rej(() => runWp(wn, fn));
+  ok('wp, pin has no b-dosql digest: refused by name, nothing requested', nmsg !== null && /no b-dosql digest \(sha256Wp\)/.test(nmsg) && fn.calls.length === 0);
+  for (const [label, pin] of [['a malformed digest', { tag: TAG, sha256: sha(a.get('a.SHA256SUMS')), sha256Wp: 'abc' }], ['a null digest', { tag: TAG, sha256: sha(a.get('a.SHA256SUMS')), sha256Wp: null }], ['the placeholder', { tag: 'PLACEHOLDER', sha256: 'PLACEHOLDER' }]]) {
+    const ww = makeWorld(a, { pin }), fw = fakeFetch(wp);
+    const m = await rej(() => runWp(ww, fw));
+    ok(`wp, pin with ${label}: refused, nothing requested`, m !== null && fw.calls.length === 0 && /pin|pinned|placeholder|b-dosql/.test(m));
+  }
+  ok('loadPin wp: the placeholder pin of the repository is refused', /placeholder or malformed/.test((await rej(() => loadPin(undefined, '0.3.0', 'wp'))) || ''));
+  ok('loadPin wp: a pin with only the a digest is refused by name; the same pin still serves kind a', await (async () => {
+    const wo = makeWorld(a);
+    const m = await rej(() => loadPin(wo.pinPath, '9.9.9', 'wp'));
+    const pa = await loadPin(wo.pinPath, '9.9.9', 'a');
+    return /sha256Wp/.test(m || '') && pa.sha256 === sha(a.get('a.SHA256SUMS'));
+  })());
+  ok('loadPin wp: returns the b-dosql digest, never the a one', await (async () => {
+    const wo = makeWorld(a, { pin: both(a, wp) });
+    return (await loadPin(wo.pinPath, '9.9.9', 'wp')).sha256 === sha(wp.get('SHA256SUMS')) && (await loadPin(wo.pinPath, '9.9.9')).sha256 === sha(a.get('a.SHA256SUMS'));
+  })());
+
+  // One flipped byte in a module, and a cache edited after it was written.
+  const bad = Buffer.from(wp.get('index-a-lean.js')); bad[3] ^= 1;
+  const wb = makeWorld(a, { pin: both(a, wp) });
+  const bmsg = await rej(() => runWp(wb, fakeFetch(wp, { serve: { 'index-a-lean.js': bad } })));
+  ok('wp flipped byte: refused naming the file, the cache is deleted', bmsg !== null && /index-a-lean\.js does not match its checksum/.test(bmsg) && !existsSync(wb.cache));
+  const wc = makeWorld(a, { pin: both(a, wp) }), fc = fakeFetch(wp);
+  await runWp(wc, fc).catch(() => {});
+  const pth = join(wc.cache, 'index-a-lean.js'); const ed = existsSync(pth) ? Buffer.from(readFileSync(pth)) : Buffer.alloc(1); ed[0] ^= 1; if (existsSync(pth)) writeFileSync(pth, ed);
+  ok('wp edited cache: refused as a changed cache copy', /does not match its checksum \(the cached copy was changed\)/.test((await rej(() => runWp(wc, fc))) || ''));
+
+  // The two sets cannot be mixed: an a. line in the b-dosql sums, and a plain line in the a sums.
+  const h = 'a'.repeat(64);
+  ok('parseSums wp refuses an a.-prefixed name', /bad line/.test((await rej(() => parseSums(Buffer.from(`${h}  a.x\n`), 'wp'))) || ''));
+  ok('parseSums wp accepts the unprefixed shape and refuses a path', parseSums(Buffer.from(`${h}  index.js\n${'b'.repeat(64)}  oc-1.zip\n`), 'wp').size === 2 && /bad line/.test((await rej(() => parseSums(Buffer.from(`${h}  sub/x\n`), 'wp'))) || ''));
+  ok('parseSums wp refuses itself', /lists itself/.test((await rej(() => parseSums(Buffer.from(`${h}  SHA256SUMS\n`), 'wp'))) || ''));
+  ok('parseSums a still refuses an unprefixed name (default kind)', /bad line/.test((await rej(() => parseSums(Buffer.from(`${h}  index.js\n`)))) || ''));
+  const mixed = unprefix(a, `${'c'.repeat(64)}  a.stray\n`);
+  const wm2 = makeWorld(a, { pin: { tag: TAG, sha256: sha(a.get('a.SHA256SUMS')), sha256Wp: sha(mixed.get('SHA256SUMS')) } });
+  ok('wp: a pinned SHA256SUMS that names an a. file is refused at the parse', /bad line/.test((await rej(() => runWp(wm2, fakeFetch(mixed)))) || ''));
+
+  // An unknown kind is refused before any request.
+  const wu = makeWorld(a, { pin: both(a, wp) }), fu = fakeFetch(wp);
+  ok('an unknown kind is refused, nothing requested', /unknown bundle kind/.test((await rej(() => run(wu, fu, { kind: 'x' }))) || '') && fu.calls.length === 0);
+  ok('a prototype-name kind is refused', /unknown bundle kind/.test((await rej(() => run(wu, fu, { kind: '__proto__' }))) || '') && fu.calls.length === 0);
+  // A_MAIN is an approach A switch: it still stops kind a, and does not stop kind wp (it names nothing in a b-dosql bundle).
+  const wam = makeWorld(a, { pin: both(a, wp) });
+  ok('A_MAIN still refuses kind a', /A_MAIN is set/.test((await rej(() => run(wam, fakeFetch(a), { env: { ...wam.env, A_MAIN: 'x.js' } }))) || ''));
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

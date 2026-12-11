@@ -46,15 +46,21 @@ let lostInTx = false;
 const tempTables = new Set();
 const LOST_IN_TX = 'mysql: connection lost earlier in this run (in a transaction): not reconnected';
 
+// The reply of one statement, in the shape php/hyperdrive-db.php expects (one function for the run's statements, the one-shot's
+// and the boot prefetch's, so a prefetched answer has exactly the shape of a live one).
+function replyOf(res) {
+	if (res.kind === 'ok') return { ok: true, affected: res.affectedRows || 0, insert_id: res.insertId || 0 };
+	const binary = res.columns.map((f) => f.characterSet === 63);
+	const rows = res.rows.map((r) => r.map((v, i) => (v === null ? null : binary[i] ? { $b: Buffer.from(v).toString('base64') } : Buffer.from(v).toString('utf8'))));
+	return { ok: true, columns: res.columns.map((f) => f.name), rows };
+}
+
 async function runOnce(env, sql) {
 	let c = null;
 	try {
 		c = await connection(env);
 		const res = await boundedQuery(c.query(sql), queryTimeoutMs(env)); // #1359 (a)
-		if (res.kind === 'ok') return { ok: true, affected: res.affectedRows || 0, insert_id: res.insertId || 0 };
-		const binary = res.columns.map((f) => f.characterSet === 63);
-		const rows = res.rows.map((r) => r.map((v, i) => (v === null ? null : binary[i] ? { $b: Buffer.from(v).toString('base64') } : Buffer.from(v).toString('utf8'))));
-		return { ok: true, columns: res.columns.map((f) => f.name), rows };
+		return replyOf(res);
 	} catch (e) {
 		const error = String((e && e.message) || e);
 		// #1810: unsent is true only on proof the query packet never reached writer.write(): no connection was made, or the
@@ -141,15 +147,44 @@ export async function mysqlOneShot(env, sql) {
 			}
 			throw e;
 		}
-		if (res.kind === 'ok') return { ok: true, affected: res.affectedRows || 0, insert_id: res.insertId || 0 };
-		const binary = res.columns.map((f) => f.characterSet === 63);
-		const rows = res.rows.map((r) => r.map((v, i) => (v === null ? null : binary[i] ? { $b: Buffer.from(v).toString('base64') } : Buffer.from(v).toString('utf8'))));
-		return { ok: true, columns: res.columns.map((f) => f.name), rows };
+		return replyOf(res);
 	} catch (e) {
 		return { ok: false, error: String((e && e.message) || e), errno: e && e.errno };
 	} finally {
 		await one.end();
 	}
+}
+
+// skyphusion-labs/pagefeather#2201: a connection of its own for the boot prefetch (boot-prefetch.mjs), opened and closed by the caller.
+// Its own connector: the connect and the close are bounded (3 s, 2 s) as everywhere; it never touches the run's connection. query()
+// answers the reply shape of mysqlQuery and never throws (a failure is { ok: false }); a timed out query destroys the connection.
+export async function mysqlOpenAux(env) {
+	const one = createConnector(openLean(env), { log });
+	const c = await one.get();
+	let closed = false;
+	return {
+		async query(sql) {
+			try {
+				return replyOf(await boundedQuery(c.query(sql), queryTimeoutMs(env)));
+			} catch (e) {
+				if (e && e.timedOut) {
+					one.reset();
+					try { if (typeof c.destroy === 'function') c.destroy(); } catch { /* already closed */ }
+				}
+				return { ok: false, error: String((e && e.message) || e), errno: e && e.errno };
+			}
+		},
+		async end() {
+			if (closed) return;
+			closed = true;
+			await one.end();
+		},
+		destroy() {
+			closed = true;
+			one.reset();
+			try { if (typeof c.destroy === 'function') c.destroy(); } catch { /* already closed */ }
+		},
+	};
 }
 
 // Forget a connection another request opened (a Worker request cannot touch another request's I/O). Not closed here.

@@ -277,7 +277,7 @@ set +e; srv "$R/home" db > /dev/null 2> "$T/ssh.err"; code=$?; set -e
 check "ssh db: no wp-config.php is an error" "$code:$(grep -c 'no wp-config.php' "$T/ssh.err" || true)" "2:1"
 # The import.sh wiring, as far as DRY_RUN (b-dosql).
 set +e
-HOME="$R/home" PATH="$SRVPATH" SSH=server SSH_WP="$R/wp" SSH_CMD="$FSSH" URL=https://wp.acct.workers.dev SPIKE_TOKEN=x DRY_RUN=1 ALLOW_MISSING=1 WORK="$T/sshwork" "$IMP/../import.sh" > "$T/ssh-import.out" 2>&1; code=$?
+HOME="$R/home" PATH="$SRVPATH" SSH=server SSH_WP="$R/wp" SSH_CMD="$FSSH" URL=https://wp.acct.workers.dev SPIKE_TOKEN=x DRY_RUN=1 ALLOW_MISSING=1 IMPORT_SKIP_VERSION_CHECK=1 WORK="$T/sshwork" "$IMP/../import.sh" > "$T/ssh-import.out" 2>&1; code=$?
 set -e
 check "import.sh SSH=: dump and archive read, dry run reached" "$code:$(grep -c '^ssh: dump\|^ssh: wp-content archive\|^prefix wpx_\|^DRY_RUN' "$T/ssh-import.out")" "0:4"
 chmod -R u+w "$R/wp" "$R/home"

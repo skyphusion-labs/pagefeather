@@ -99,28 +99,29 @@ stop_site() { [ -z "$SRV" ] || { kill "$SRV"; wait "$SRV"; } 2>/dev/null; SRV=""
 run_load() { ( set -e; WORK=$T/work IMP=$IMP TO_PREFIX=wp_ URL="http://127.0.0.1:$PORT"; export SPIKE_TOKEN=tok A_LOAD_VIA=mysql PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load ) >"$T/load.out" 2>&1; }
 seq_() { cut -d' ' -f1,2 "$T/requests" | tr '\n' ','; }
 state_() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["table"], s["triggers"])' "$T/requests.state"; }
+pcstate_() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["pc"]; print(s["table"], s["triggers"])' "$T/requests.state"; }
 mysql_calls() { if [ -e "$T/calls" ]; then wc -l < "$T/calls" | tr -d ' '; else echo 0; fi; }
 
 start_site; login; rm -f "$T/calls"
 run_load; rc=$?
 check "a_load via mysql passes against the stand-in site" "$rc" 0
-check "order: remove, status (before the client), counts, install, status" "$(seq_)" "POST /_ocversions?op=remove,GET /_ocversions?op=status,GET /_sqlimport?counts=1,POST /_ocversions?op=install,GET /_ocversions?op=status,"
+check "order: remove and status of both schemas (before the client), counts, install and status of both" "$(seq_)" "POST /_ocversions?op=remove,GET /_ocversions?op=status,POST /_pcversions?op=remove,GET /_pcversions?op=status,GET /_sqlimport?counts=1,POST /_ocversions?op=install,GET /_ocversions?op=status,POST /_pcversions?op=install,GET /_pcversions?op=status,"
 check "no request carried replace=1 or a load part" "$(grep -c -e 'replace=1' -e 'preflight' "$T/requests")" 0
-check "every request carried the token" "$(grep -c 'token=yes' "$T/requests")" 5
-check "the load output says the versions were removed and reinstalled" "$(grep -c -e 'versions: table and triggers removed and read back' -e 'versions: table and triggers installed and read back' "$T/load.out")" 2
-check "the versions are back in place after a good load" "$(state_)" "True 15"
+check "every request carried the token" "$(grep -c 'token=yes' "$T/requests")" 9
+check "the load output says the versions were removed and reinstalled" "$(grep -c -e 'versions: object-cache table and triggers removed and read back' -e 'versions: page-cache table and triggers removed and read back' -e 'versions: object-cache table and triggers installed and read back' -e 'versions: page-cache table and triggers installed and read back' "$T/load.out")" 4
+check "the versions are back in place after a good load (object cache, then page cache)" "$(state_):$(pcstate_)" "True 15:True 21"
 check "mysql ran once for the load, and the connection check once before it" "$(mysql_calls):$(wc -l < "$T/probe-calls" | tr -d ' ')" "1:1"
 check "the connection check used --defaults-file and SELECT 1" "$(head -1 "$T/probe-argv" | grep -c '^--defaults-file='):$(grep -c '^SELECT 1$' "$T/probe-argv")" "1:1"
 
 # the client stops after its DROP: the versions step never ran, and no versions row is left (remove ran first)
 start_site; login; rm -f "$T/calls"; FAKE_RC=1 run_load; rc=$?
 check "client stop: the load fails" "$rc" 1
-check "client stop: remove ran, install never ran" "$(grep -c 'op=remove' "$T/requests"):$(grep -c 'op=install' "$T/requests")" "1:0"
-check "client stop: no versions table and no trigger is left" "$(state_)" "False 0"
+check "client stop: both removes ran, no install ran" "$(grep -c 'op=remove' "$T/requests"):$(grep -c 'op=install' "$T/requests")" "2:0"
+check "client stop: no versions table and no trigger is left, for either schema" "$(state_):$(pcstate_)" "False 0:False 0"
 # rows differ after the client: same
 start_site; echo counts-differ > "$T/requests.scenario"; login; run_load; rc=$?
 check "ROWS DIFFER: the load fails, install never ran" "$rc:$(grep -c 'op=install' "$T/requests")" "1:0"
-check "ROWS DIFFER: no versions table and no trigger is left" "$(state_)" "False 0"
+check "ROWS DIFFER: no versions table and no trigger is left, for either schema" "$(state_):$(pcstate_)" "False 0:False 0"
 # the remove is not read back as table false: nothing is dropped, the client never runs
 start_site; echo remove-leaves-table > "$T/requests.scenario"; login; rm -f "$T/calls"; run_load; rc=$?
 check "remove not read back: the load fails and mysql is NOT run (nothing dropped)" "$rc:$(mysql_calls)" "1:0"
@@ -132,6 +133,16 @@ check "install versioned:false but a table is left: says so" "$(grep -c 'A PART 
 # install says versioned true but the status is not complete
 start_site; echo status-incomplete > "$T/requests.scenario"; login; run_load; rc=$?
 check "install versioned:true but status incomplete: the load fails" "$rc:$(grep -c 'READ-BACK INCOMPLETE' "$T/load.out")" "1:1"
+# /_pcversions (skyphusion-labs/pagefeather#1736): the same four refusals, aimed at the page schema alone
+start_site; echo pc-remove-leaves-table > "$T/requests.scenario"; login; rm -f "$T/calls"; run_load; rc=$?
+check "pc remove not read back: the load fails and mysql is NOT run (nothing dropped)" "$rc:$(mysql_calls)" "1:0"
+check "pc remove not read back: names /_pcversions" "$(grep -c 'VERSIONS REMOVE NOT READ BACK (/_pcversions' "$T/load.out")" 1
+start_site; echo pc-remove-leaves-triggers > "$T/requests.scenario"; login; rm -f "$T/calls"; run_load; rc=$?
+check "pc remove leaves triggers (table false): not read back, mysql did not load" "$rc:$(mysql_calls):$(grep -c 'VERSIONS REMOVE NOT READ BACK (/_pcversions' "$T/load.out")" "1:0:1"
+start_site; echo pc-install-unversioned > "$T/requests.scenario"; login; run_load; rc=$?
+check "pc install versioned:false but a table is left: the load fails and names /_pcversions" "$rc:$(grep -c 'A PART IS LEFT (/_pcversions' "$T/load.out")" "1:1"
+start_site; echo pc-status-incomplete > "$T/requests.scenario"; login; run_load; rc=$?
+check "pc install versioned:true but status incomplete: the load fails and names /_pcversions" "$rc:$(grep -c 'READ-BACK INCOMPLETE (/_pcversions' "$T/load.out")" "1:1"
 stop_site
 
 # --- #1795: the DDL runs under the site's sql_mode (a strict server refuses DEFAULT '0000-00-00 00:00:00', ERROR 1067) ---

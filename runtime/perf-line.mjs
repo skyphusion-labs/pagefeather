@@ -71,6 +71,8 @@ export function aPerfLine(f) {
 		lockWaitMs: num(f.lockWaitMs), // #1119: the PHP lock wait before this run (wallMs starts after it)
 		dbConnN: num(f.dbConnN), // #1169: the MySQL connects this request opened, and their time (inside dbMs)
 		dbConnMs: num(f.dbConnMs),
+		dbPfServed: num(f.dbPfServed), // #2201 (P11): statements answered from the boot prefetch; dbN counts them too, so live = dbN - dbPfServed
+		dbLiveN: dbN !== undefined && num(f.dbPfServed) !== undefined ? dbN - num(f.dbPfServed) : undefined,
 		wasm1MiB: num(f.wasm1MiB),
 		recycled: f.recycled || undefined,
 		// #1078 round 2: what PHP waited on besides MySQL, and whether OPcache served (spike token + x-perf-opcache: 1).
