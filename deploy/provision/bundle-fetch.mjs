@@ -43,7 +43,7 @@ export const LIMITS = Object.freeze({
 // What a kind changes: the asset prefix, the name shape, and the pin field. Nothing else differs between the two fetches.
 export const KINDS = Object.freeze({
   a: Object.freeze({ prefix: 'a.', pinField: 'sha256', label: 'approach A', nameRe: /^a\.[A-Za-z0-9._-]{1,200}$/, lineRe: /^([0-9a-f]{64}) {2}(a\.[A-Za-z0-9._-]{1,200})$/ }),
-  wp: Object.freeze({ prefix: '', pinField: 'sha256Wp', label: 'b-dosql', nameRe: /^(?!a\.)[A-Za-z0-9._-]{1,200}$/, lineRe: /^([0-9a-f]{64}) {2}((?!a\.)[A-Za-z0-9._-]{1,200})$/ }),
+  wp: Object.freeze({ prefix: '', pinField: 'sha256Wp', label: 'b-dosql', nameRe: /^(?!a\.)[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$/, lineRe: /^([0-9a-f]{64}) {2}((?!a\.)[A-Za-z0-9_-][A-Za-z0-9._-]{0,199})$/ }),
 });
 const kindOf = (kind) => { const k = Object.hasOwn(KINDS, kind) ? KINDS[kind] : null; if (!k) throw refuse(`unknown bundle kind ${JSON.stringify(String(kind).slice(0, 20))} (a or wp)`); return k; };
 const TAG_RE = /^v\d+\.\d+\.\d+$/;
@@ -261,7 +261,7 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
     };
 
     const sums = parseSums(await take(SUMS, limits.metaBytes, pin.sha256), kind);
-    const line = (name) => { const h = sums.get(name); if (!h) throw refuse(`${name} is not in a.SHA256SUMS`); return h; };
+    const line = (name) => { const h = sums.get(name); if (!h) throw refuse(`${name} is not in ${SUMS}`); return h; };
     let manifest;
     const mBuf = await take(MANIFEST, limits.metaBytes, line(MANIFEST));
     try { manifest = JSON.parse(mBuf.toString('utf8')); } catch { throw refuse(`${MANIFEST} is not JSON`); }

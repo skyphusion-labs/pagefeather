@@ -81,8 +81,8 @@ check_set() {
   if [ -n "$pre" ]; then
     bad=$(grep -Evc '^[0-9a-f]{64}  a\.[A-Za-z0-9._-]{1,200}$' "$s")
   else
-    # the b-dosql set: a plain name, and never an a. name, so the two sets cannot be mixed
-    bad=$(grep -Evc '^[0-9a-f]{64}  [A-Za-z0-9._-]{1,200}$' "$s")
+    # the b-dosql set: a plain name (no leading dot, so never . or ..), and never an a. name, so the two sets cannot be mixed
+    bad=$(grep -Evc '^[0-9a-f]{64}  [A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$' "$s")
     [ "$bad" != 0 ] || bad=$(grep -Ec '^[0-9a-f]{64}  a\.' "$s")
   fi
   [ "$bad" = 0 ] || { echo "npm-pin: ${pre}SHA256SUMS has $bad line(s) that are not '<sha256>  ${pre:-<not a.>}<name>'" >&2; return 1; }
