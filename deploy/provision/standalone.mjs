@@ -301,15 +301,21 @@ export function openAdminFile(path) {
 }
 
 // O1: the database for a new site (pagefeather#1747): `onboard planetscale` in process, named after the site. It runs its own preflight
-// (#1742) before it creates anything. Returns the contract { hyperdrive_id, sql_mode, placement, ps_org, ps_database }. The token and the
-// PlanetScale credentials stay in this process and in the environment filter onboard applies to the pscale child (deploy/onboard/derive.mjs).
-async function defaultOnboard({ name, env, acct, token, fetchImpl, log, run }) {
+// (#1742) before it creates anything. Returns the contract { hyperdrive_id, sql_mode, placement, ps_org, ps_database }. NOTE (ernst, open #2233): only
+// the org read and the tool probes get the filtered environment (deploy/onboard/derive.mjs); the pscale create calls still inherit the whole one.
+// onMade is called by onboard the moment `pscale database create` succeeds, so a later stop can name the database. onboardSkipPreflight: tests only.
+async function defaultOnboard({ name, env, acct, token, fetchImpl, log, run, onMade, skipPreflight }) {
   const m = await import('../onboard/onboard.mjs');
-  return m.onboard('planetscale', { env, run: run || m.makeRunner(), fetchImpl: fetchImpl || globalThis.fetch, log, acct, token, name, dryRun: false, check: false });
+  return m.onboard('planetscale', { env, run: run || m.makeRunner(), fetchImpl: fetchImpl || globalThis.fetch, log, acct, token, name, dryRun: false, check: false, onMade, skipPreflight });
 }
-async function onboardFor(ctx, a, env, io, err) {
+const printable = (s) => String(s).replace(/[^\x20-\x7e]/g, '');
+const dbLeft = (org, db) => `PlanetScale database ${printable(db)}${org ? ` in organization ${printable(org)}` : ''}: it may exist and it BILLS until you delete it (look with: pscale database list${org ? ` --org ${printable(org)}` : ''})`;
+async function onboardFor(ctx, a, env, io, err, made) {
   err(`worker add: no --hyperdrive, so the database is made first (pagefeather onboard planetscale --name ${a.name}): a PlanetScale database billed through Cloudflare.`);
-  const r = await (io.onboard || defaultOnboard)({ name: a.name, env, acct: ctx.acct, token: ctx.token, fetchImpl: ctx.fetchImpl, log: err, run: io.onboardRun });
+  let named = false; // O1: recorded the moment the create succeeds, not when onboard returns
+  const onMade = ({ org, database }) => { named = true; made.push(dbLeft(org, database)); };
+  const r = await (io.onboard || defaultOnboard)({ name: a.name, env, acct: ctx.acct, token: ctx.token, fetchImpl: ctx.fetchImpl, log: err, run: io.onboardRun, onMade, skipPreflight: io.onboardSkipPreflight });
+  if (!named && r && r.ps_database) { named = true; made.push(dbLeft(r.ps_org, r.ps_database)); }
   if (!r || !HYPERDRIVE_ID_RE.test(String(r.hyperdrive_id))) throw new Error('onboard did not return a Hyperdrive config id (32 hex characters). Nothing was made for the site; look at the account for a config named ' + a.name + '.');
   return r;
 }
@@ -353,10 +359,10 @@ async function addRun(ctx, a, env, io, adminPassword) {
   let hyperdriveId = a.hyperdrive; let provider = env.HYPERDRIVE_PROVIDER || undefined; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
   try {
     if (a.kind === 'a' && !a.hyperdrive) { // O2: after the plan probe above, before the first create
-      onboarded = await onboardFor(ctx, a, env, io, err);
+      onboarded = await onboardFor(ctx, a, env, io, err, made);
       hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;
       if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';
-      made.push(`Hyperdrive config ${hyperdriveId} and PlanetScale database ${onboarded.ps_database || '(see the onboard lines above)'}${onboarded.ps_org ? ` in organization ${onboarded.ps_org}` : ''} (the database bills until you delete it)`);
+      made.push(`Hyperdrive config ${hyperdriveId}`);
     }
     const bucket = mediaBucketFor(a.name);
     const b = await createR2Bucket(ctx, bucket);
@@ -415,7 +421,9 @@ async function addRun(ctx, a, env, io, adminPassword) {
   let check = null;
   if (a.kind === 'a') {
     check = await checkSite({
-      origin, token: spike, kind: 'a', versionsOn, waitMs: io.checkWaitMs ?? 90000, noSiteWaitMs: io.checkWaitMs ?? 75000, // checkWaitMs: tests only withholdFirstFailure: Boolean(env.CI || env.GITHUB_ACTIONS), log: err,
+      origin, token: spike, kind: 'a', versionsOn,
+      waitMs: io.checkWaitMs ?? 90000, noSiteWaitMs: io.checkWaitMs ?? 75000, // checkWaitMs: tests only
+      withholdFirstFailure: Boolean(env.CI || env.GITHUB_ACTIONS), log: err,
       sleep: sleepOf(io),
       ...(io.checkFetch ? { fetchImpl: io.checkFetch, settleMs: 0, retryMs: 0 } : {}),
     });
@@ -440,7 +448,7 @@ async function addRun(ctx, a, env, io, adminPassword) {
   }
   return 0;
 }
-const siteFinishCheck = (origin, tokenFile) => `SPIKE_TOKEN="$(cat '${String(tokenFile).replace(/'/g, "'\\''")}')" deploy/doctor --check '${origin}'`;
+const siteFinishCheck = (origin, tokenFile) => `SPIKE_TOKEN="$(cat '${String(tokenFile).replace(/'/g, "'\\''")}')" deploy/doctor --check '${origin}' (from a clone of the repository: the npm package does not ship deploy/doctor)`;
 
 // ---------------------------------------------------------------- update
 

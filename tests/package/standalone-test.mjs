@@ -99,6 +99,8 @@ function makeCf(init = {}) {
         return okJ({ id: n });
       }
     }
+    if (path === `${A}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature` && method === 'POST') return okJ({ account_id: ACCT, timestamp: 1, signature: 'SIG' });
+    if (path === `${A}/hyperdrive/configs` && method === 'POST') { if (st.hdFail) return bad(500, 10001); return okJ({ id: 'e'.repeat(32), name: 'x' }); }
     if (path === `${A}/workers/subdomain`) return st.subdomain ? okJ({ subdomain: st.subdomain }) : nf(10007);
     if (path === `${A}/r2/buckets` && method === 'POST') {
       const n = JSON.parse(init2.body).name;
@@ -563,10 +565,37 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const rr = await go(A1, real, { env: { ...baseEnv, PSCALE_ORG: 'acme-org' }, extra: { onboardRun: async () => ({ code: 127, stdout: '', stderr: 'not found' }) } });
   ok('the real onboard preflight runs: missing tools stop the add before any database, config, bucket or Worker', rr.thrown && /preflight: \d+ checks? failed; nothing was created/.test(rr.thrown.message) && !real.calls.some((c) => /hyperdrive\/configs|createDatabaseSignature/.test(c) && !c.startsWith('GET ')) && real.buckets.size === 0 && !real.scripts.has('mystore'), `${rr.code} ${rr.thrown && rr.thrown.message}`);
 
+  // ernst blocking 1: a stop INSIDE onboard, after `pscale database create`, still names the database and says it bills (the real onboard, a fake pscale)
+  const pscale = (over = {}) => async (cmd, args) => {
+    if (args[0] === 'database' && args[1] === 'create') return { code: 0, stdout: '{}', stderr: '' };
+    if (args[0] === 'password') return over.pw || { code: 0, stdout: JSON.stringify({ username: 'u', plain_text: 'PWSECRETVALUE' }), stderr: '' };
+    return { code: 1, stdout: '', stderr: 'unexpected' };
+  };
+  const inEnv = { ...baseEnv, PSCALE_ORG: 'acme-org' };
+  const a1 = makeCf(); const ra = await go(A1, a1, { env: inEnv, extra: { onboardSkipPreflight: true, onboardRun: pscale({ pw: { code: 1, stdout: '', stderr: 'boom' } }) } });
+  ok('(a) database create OK, password create fails: the error names the database and the organization and says it bills', ra.thrown && /password create failed/.test(ra.thrown.message) && /PlanetScale database mystore in organization acme-org/.test(ra.thrown.message) && /BILLS until you delete/.test(ra.thrown.message) && /pscale database list/.test(ra.thrown.message) && a1.buckets.size === 0, `${ra.code} ${ra.thrown && ra.thrown.message}`);
+  const b1 = makeCf({ hdFail: true }); const rb2 = await go(A1, b1, { env: inEnv, extra: { onboardSkipPreflight: true, onboardRun: pscale() } });
+  ok('(b) password OK, the Hyperdrive create fails: the error names the database and says it bills', rb2.thrown && /createHyperdriveConfig/.test(rb2.thrown.message) && /PlanetScale database mystore/.test(rb2.thrown.message) && /BILLS until you delete/.test(rb2.thrown.message), `${rb2.code} ${rb2.thrown && rb2.thrown.message}`);
+  ok('(a) and (b): no secret in the error (the password, the token)', !ra.thrown.message.includes('PWSECRETVALUE') && !rb2.thrown.message.includes(TOKEN) && !rb2.thrown.message.includes('PWSECRETVALUE'));
+  const c1 = makeCf(); const rc = await go(A1, c1, { extra: { onboard: async () => ({ ps_org: 'acme-org', ps_database: 'mystore' }) } });
+  ok('(c) onboard returns no usable id: the error names the database and says it bills', rc.thrown && /did not return a Hyperdrive config id/.test(rc.thrown.message) && /PlanetScale database mystore/.test(rc.thrown.message) && /BILLS until you delete/.test(rc.thrown.message), `${rc.code} ${rc.thrown && rc.thrown.message}`);
+  ok('a preflight stop still says nothing was created (no database named, no BILLS line)', rr.thrown && /nothing was created/.test(rr.thrown.message) && !/BILLS/.test(rr.thrown.message), rr.thrown && rr.thrown.message);
+
+  // ernst blocking 2: the check gets the CI withhold and the log
+  const secretSql = "INSERT INTO wp_options VALUES ('SECRETROW')";
+  const failSite = () => { const s0 = makeSite({ failures: 2 }); const f = s0.fetchImpl; s0.fetchImpl = async (u, i) => { const r0 = await f(u, i); if (r0.status === 200 && !String(u).includes('_ocversions')) { const h = new Headers(r0.headers); h.set('x-d1-first-failure', `errno 1064 ${secretSql}`); return new Response('<html>', { status: 200, headers: h }); } return r0; }; return s0; };
+  const ci = makeCf(); const rci = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], ci, { env: { ...baseEnv, CI: 'true' }, extra: { checkFetch: failSite().fetchImpl } });
+  ok('CI set: a red check withholds the first-failure text (the SQL is not printed, "withheld" is)', rci.code === 1 && /withheld/.test(rci.err) && !rci.err.includes('SECRETROW'), rci.err);
+  const noci = makeCf(); const rnoci = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], noci, { env: { ...baseEnv, CI: '', GITHUB_ACTIONS: '' }, extra: { checkFetch: failSite().fetchImpl } });
+  ok('CI not set: the cut first-failure text is printed (the instrument can say both)', rnoci.code === 1 && rnoci.err.includes('SECRETROW') && !/withheld/.test(rnoci.err), rnoci.err);
+  const late = makeCf(); const rlate = await go([...A1, '--hyperdrive', HD, '--placement', 'none', '--token-file', join(work, 'late.token')], late, { extra: { checkFetch: makeSite({ noSite: true }).fetchImpl, checkWaitMs: 5 } });
+  ok('the wait for the site is logged on stderr (site check: GET / after ...)', /site check: GET \/ after/.test(rlate.err), rlate.err);
+  ok('the rerun hint says the doctor is in a clone, not the npm package', /from a clone of the repository/.test(rlate.err), rlate.err);
+
   // a stop AFTER onboard names what onboard made: the database bills until it is deleted
   const lf = makeCf(); lf.buckets.add('pf-sa-mystore-media'); const tfl = join(work, 'left.token');
   const rl = await go([...A1, '--token-file', tfl], lf, { extra: { onboard: onboardStub(lf) } });
-  ok('a stop after onboard names the Hyperdrive config and the PlanetScale database left behind', rl.code === 2 && rl.err.includes(PSHD) && /PlanetScale database mystore/.test(rl.err) && /bills until/.test(rl.err), `${rl.code} ${rl.err}`);
+  ok('a stop after onboard names the Hyperdrive config and the PlanetScale database left behind', rl.code === 2 && rl.err.includes(PSHD) && /PlanetScale database mystore/.test(rl.err) && /BILLS until/.test(rl.err), `${rl.code} ${rl.err}`);
 
   // O3: the post-install check
   ok('one command: the post-install check ran against the new site (and only against it)', rp.checks.length > 0 && rp.checks.every((c) => c.host === 'mystore.acme.workers.dev'), JSON.stringify(rp.checks.slice(0, 3)));
