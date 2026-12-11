@@ -1,5 +1,4 @@
--- bq1211 (#2202): the autoload-sized table of the boot statement probe. Test database only. Apply with a writer; the probe user is read-only.
-CREATE TABLE bq1211_autoload (
+/* bq1211 (#2202): the autoload-sized table of the boot statement probe. Test database only. Apply with a writer, the probe user is read-only. */ CREATE TABLE bq1211_autoload (
   option_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   option_name VARCHAR(191) NOT NULL,
   option_value LONGTEXT NOT NULL,

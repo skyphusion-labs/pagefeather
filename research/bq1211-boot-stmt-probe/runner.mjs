@@ -28,6 +28,13 @@ export const COMPAT_DATE = '2026-07-01';
 export const DEFAULT_CELLS = Object.freeze(['order:none', 'order:pre', 'order:during', 'size:none', 'size:pre', 'size:during']);
 export const READBACK_TRIES = 10;
 export const READBACK_SLEEP_MS = 2000;
+// Read lag after a create (measured 2026-12-11, real API): an upload answered success, then the settings, secret and script reads
+// answered 404 code 10007 at t+0 and t+10 s and 200 from t+20 s. A 404 inside this bound is lag; a 404 at the bound is a stop.
+export const READ_LAG_BOUND_MS = 60000;
+export const READ_LAG_STEP_MS = 2000;
+export const READ_LAG_TRIES = Math.floor(READ_LAG_BOUND_MS / READ_LAG_STEP_MS) + 1;
+// The codes the API gives for "no such script". A 404 with another code (a wrong path) is not "absent".
+export const ABSENT_CODES = Object.freeze([10007, 10222]);
 export const COLD_POLL_TRIES = 20;
 export const MAX_FAILED_SAMPLES = 5;
 export const CSV_HEADER = 'ts,cell,mode,burn,temp,sample,nonce,iso,seq,connect_ms,pos,label,wait_ms,rows,bytes';
@@ -179,6 +186,22 @@ export function formatTables(rows) {
 	return out;
 }
 
+// ---------- bounded read after a create ----------
+/** Poll rd() (it returns an HTTP status) until it answers 200. A 404 inside the bound is read lag. Any other status, or a 404 at the
+ *  bound, ends the poll. Returns the last status. */
+export async function pollUntil200(rd, sleep) {
+	let s = 0;
+	for (let t = 0; t < READ_LAG_TRIES; t++) {
+		s = await rd();
+		if (s === 200 || s !== 404) return s;
+		if (t < READ_LAG_TRIES - 1) await sleep(READ_LAG_STEP_MS);
+	}
+	return s;
+}
+/** R4/S3 (Workers Logs keep URLs): the settings read says observability is off when it is null or absent (what the API answers for a
+ *  script uploaded with {enabled:false}, measured 2026-12-11) or {enabled:false}. Anything else is not off. */
+export const observabilityOff = (o) => o === null || o === undefined || (typeof o === 'object' && !Array.isArray(o) && o.enabled === false);
+
 // ---------- teardown with read-back (R7) ----------
 /** items: [{ label, path, del, definite }]. path is read BEFORE (must answer 200 for a definite item: the instrument must be able to
  *  show a positive) and AFTER (must answer 404, polled: Cloudflare reads lag). del is { path } or null (it goes with its parent). */
@@ -189,7 +212,7 @@ export async function teardown(c, items, { sleep, log }) {
 	const rd = async (it) => { try { return (await call(c, 'GET', it.path)).status; } catch { return 0; } };
 	const before = [];
 	for (const it of items) {
-		const s = await rd(it);
+		const s = await pollUntil200(() => rd(it), sleep); // a lagged 404 is not "nothing to prove": poll to the bound
 		before.push(s);
 		if (s === 200) say(`before ${it.label}: ${it.path}: 200 (present)`);
 		else if (!it.definite && s === 404) say(`before ${it.label}: 404 (never made or already gone)`);
@@ -240,8 +263,10 @@ export async function run(cfg) {
 		await guardAccount(cfg); // R2: nothing below runs on another account
 		tokenValue = hex(32, cfg.randomBytes);
 		// A name that exists is not ours: refuse, never delete it.
+		// Absent is a 404 with the API's own "no such script" code. A 404 with another code is a wrong path, not absence (fail closed).
 		const s0 = await call(c, 'GET', `/workers/scripts/${SCRIPT}/settings`);
-		if (s0.status !== 404) throw new Refusal(`${SCRIPT} already exists or cannot be read (HTTP ${s0.status}); refusing, nothing was changed`);
+		const s0Absent = s0.status === 404 && Array.isArray(s0.errors) && s0.errors.some((e) => e && ABSENT_CODES.includes(e.code));
+		if (!s0Absent) throw new Refusal(`${SCRIPT} already exists or cannot be read (HTTP ${s0.status}); refusing, nothing was changed`);
 		// A Hyperdrive config that starts bq1211 already exists: not ours to delete (it may hold a password). Fail closed on an unreadable list.
 		const pre = await call(c, 'GET', '/hyperdrive/configs');
 		if (!pre.ok || !Array.isArray(pre.result)) throw new Refusal(`could not read the Hyperdrive configs (HTTP ${pre.status}); refusing (fail closed)`);
@@ -286,12 +311,15 @@ export async function run(cfg) {
 		const sd = await call(c, 'POST', `/workers/scripts/${SCRIPT}/subdomain`, { enabled: true, previews_enabled: false });
 		const sdr = await call(c, 'GET', `/workers/scripts/${SCRIPT}/subdomain`);
 		if (!sd.ok || !sdr.ok || !sdr.result || sdr.result.enabled !== true || sdr.result.previews_enabled !== false) throw new Error('workers.dev did not read back as on with previews off; stopping');
-		const settings = await call(c, 'GET', `/workers/scripts/${SCRIPT}/settings`);
+		// The read lags a fresh upload (404 for up to about 20 s): poll to the bound, then read from the answer that is 200.
+		let settings = null;
+		const rs = await pollUntil200(async () => { settings = await call(c, 'GET', `/workers/scripts/${SCRIPT}/settings`); return settings.status; }, sleep);
+		if (rs !== 200) throw new Error(`the Worker settings read answered ${rs} at the read-lag bound (${READ_LAG_BOUND_MS} ms), not 200; stopping`);
 		const st = settings.ok && settings.result ? settings.result : null;
 		log(`placement as the API reads it: ${JSON.stringify(st && st.placement ? st.placement : null)} (asked ${args.placement})`);
 		// S4: the CPU limit is read back, not assumed. S3: Workers Logs (they keep URLs) are off, read back.
 		if (!st || !st.limits || st.limits.cpu_ms !== CPU_MS) throw new Error(`the Worker cpu_ms limit does not read back as ${CPU_MS}; stopping`);
-		if (!st.observability || st.observability.enabled !== false) throw new Error('observability (Workers Logs) does not read back as off; stopping');
+		if (!observabilityOff(st.observability)) throw new Error('observability (Workers Logs) does not read back as off; stopping');
 		// R4: the stranger. No token, a wrong token, a wrong token in the URL: each a plain 404. Vantage: this host, no credentials.
 		// The real token never goes in a URL (Workers Logs keep URLs). That a token in the URL opens nothing is proven offline (probe.test.mjs).
 		const pf = (url, headers = {}) => probeFetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(30000) });

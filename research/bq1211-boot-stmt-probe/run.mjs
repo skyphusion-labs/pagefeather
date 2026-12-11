@@ -15,7 +15,7 @@ async function main() {
 	const args = parseArgs(process.argv.slice(2));
 	if (args.help) { say(usage()); return 0; }
 	const cost = planCost(args);
-	say(`bq1211 plan: ${cost.cells} cells, ${cost.coldSamples} cold and ${cost.warmSamples} warm samples, ${cost.deploys} deploys, up to ${cost.requests} requests, up to ${cost.statementsMax} statements; caching off, Smart Placement off, placement ${args.placement}, no new database`);
+	say(`bq1211 plan: ${cost.cells} cells, ${cost.coldSamples} cold and ${cost.warmSamples} warm samples, ${cost.deploys} deploys, up to ${cost.requests} requests, up to ${cost.statementsMax} statements; caching off, Smart Placement off, placement ${args.placement}, the runner makes no database (the lead makes and deletes the per-run database bq1211p, README step 3)`);
 	if (args.plan) return 0;
 	const token = process.env.CF_API_TOKEN, acct = process.env.CF_ACCOUNT_ID, dbFile = process.env.BQ1211_DB_FILE;
 	if (!token) throw new Refusal('CF_API_TOKEN is not set');
