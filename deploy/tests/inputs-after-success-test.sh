@@ -20,7 +20,7 @@ fails=0
 ok() { if [ "$2" = 1 ]; then echo "  ok   $1"; else echo "  FAIL $1"; fails=$((fails + 1)); fi; }
 
 mkdir -p "$T/bin" "$T/app" "$T/fetch-dest/plugins" "$T/cache"
-# terraform: `output -raw deploy_inputs` is $T/rec. `apply` copies the var file's
+# terraform (#2235: `state list` shows a resource once a record exists, so this is a redeploy and the new-site Worker guard stays quiet): `output -raw deploy_inputs` is $T/rec. `apply` copies the var file's
 # deploy_inputs into that record, which is what a real apply writes into state.
 cat > "$T/bin/terraform" <<STUB
 #!/bin/sh
@@ -47,7 +47,7 @@ case "\$cmd" in
       exit 1
     fi
     exit 0 ;;
-  state) exit 0 ;;
+  state) [ -f "$T/rec" ] && echo cloudflare_d1_database.this; exit 0 ;;
   plan)
     for a in "\$@"; do
       case "\$a" in -out=*) printf '%s\n' '{"resource_changes":[]}' > "\${a#-out=}" ;; esac

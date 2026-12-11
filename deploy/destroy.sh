@@ -26,6 +26,10 @@ WR=${WR:-$ROOT/deploy/wr}
 TF="$ROOT/deploy/terraform"
 APP="$ROOT/runtime"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"
+# #2235: one NAME shape rule (deploy/lib/site-name.sh), before NAME is used in any path, file name or API call.
+# shellcheck source=lib/site-name.sh
+. "$ROOT/deploy/lib/site-name.sh"
+site_name_check || exit 2
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 # shellcheck source=SCRIPTDIR/tf-backend.sh
 . "$ROOT/deploy/tf-backend.sh"

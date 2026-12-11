@@ -24,7 +24,7 @@ mkdir -p "$T/bin" "$T/api" "$T/state"
 mk_tree() { # mk_tree <dir> <destroy.sh>
   mkdir -p "$1/deploy/terraform" "$1/deploy/lib" "$1/runtime"
   cp "$2" "$1/deploy/destroy.sh"; chmod +x "$1/deploy/destroy.sh"; cp "$SRC/tf-backend.sh" "$1/deploy/"
-  cp "$SRC/lib/gone-wait.sh" "$SRC/lib/tf-init.sh" "$SRC/lib/cf-api.sh" "$SRC/lib/cf_retry.py" "$SRC/lib/custom-domain.sh" "$1/deploy/lib/"
+  cp "$SRC/lib/gone-wait.sh" "$SRC/lib/site-name.sh" "$SRC/lib/tf-init.sh" "$SRC/lib/cf-api.sh" "$SRC/lib/cf_retry.py" "$SRC/lib/custom-domain.sh" "$1/deploy/lib/"
   cp -R "$SRC/variants" "$1/deploy/"
 }
 mk_tree "$T/ok" "$DESTROY"

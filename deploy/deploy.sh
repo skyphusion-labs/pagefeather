@@ -84,10 +84,16 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P) # physical, as deploy/wfp/lib.sh: a sy
 TF="$ROOT/deploy/terraform"
 APP="$ROOT/runtime"
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}" "${NAME:?set NAME}"
+# #2235: one NAME shape rule (deploy/lib/site-name.sh), before NAME is used in any path, file name or API call.
+# shellcheck source=lib/site-name.sh
+. "$ROOT/deploy/lib/site-name.sh"
+site_name_check || exit 2
 export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
 # #2078: every Cloudflare API call of this script goes through cf_curl (the bounded retry rule, deploy/lib/cf-api.sh).
 # shellcheck source=lib/cf-api.sh
 declare -F cf_curl >/dev/null || . "$ROOT/deploy/lib/cf-api.sh"
+# CF_API exists for deploy/tests/name-guard-test.sh (a stub API), as in destroy.sh.
+CF_API=${CF_API:-https://api.cloudflare.com/client/v4}
 # #1262: CUSTOM_DOMAIN (opt-in) is checked here, before any step: a hostname in a zone on this account, never
 # *.workers.dev. It sets SITE_ORIGIN to https://<host> for every later step; a different explicit SITE_ORIGIN is refused.
 # shellcheck source=lib/custom-domain.sh
@@ -269,6 +275,13 @@ tf() { local dir=$1; shift; (cd "$dir" && terraform workspace select -or-create 
 out() { tf "$TF" output -raw "$1"; }
 
 if [ "$CODE_ONLY" != 1 ]; then
+# 0. #2235: the state of NAME is read first. A NAME with no resources in its state is a first deploy, and it must not
+# upload over a Worker that is already on the account under that name. This is before any create (1a makes a MySQL box).
+# shellcheck source=lib/name-guard.sh
+. "$ROOT/deploy/lib/name-guard.sh"
+backend "$TF"; mkdir -p "$TF/sites"
+tf_init "$TF" -input=false -reconfigure >/dev/null || exit 1
+new_site_worker_guard || exit $?
 # 1a. Variant a with MYSQL=vultr: the database box, its own Terraform root.
 if [ "$VARIANT" = a ]; then
   if [ "${MYSQL:-external}" = vultr ]; then
@@ -299,8 +312,6 @@ fi
 # shellcheck source=lib/cron-version.sh
 . "$ROOT/deploy/lib/cron-version.sh"
 log "terraform: $VARIANT data plane for $NAME ($LOCATION)"
-backend "$TF"; mkdir -p "$TF/sites"
-tf_init "$TF" -input=false -reconfigure >/dev/null || exit 1
 # #1428: the data-plane apply keeps the inputs already recorded. this_inputs is the value inputs_check
 # compares (before the build, and before SITE_ORIGIN is derived). It is written only after the upload.
 if ! kept=$(recorded_deploy_inputs "$TF" "$NAME"); then
