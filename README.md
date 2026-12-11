@@ -8,9 +8,16 @@
 
 You build WordPress sites and you are tired of looking after a server. Pagefeather runs WordPress on Cloudflare Workers instead. Your wp-admin, plugins and themes work the way you expect. You keep your own Cloudflare account. There is no hosted Pagefeather service, and nothing here sells you one.
 
-**New here?** Go to [Start here](docs/guide/start-here.md): install a site, log in, and see the limits. Coming from cPanel or a LAMP host? Read [From a LAMP host](docs/guide/from-lamp.md) first.
+## Install: one start for your plan
 
-**Many sites on a SaaS zone, with no clone?** Run the npm package from an empty folder: `npx pagefeather@<version>`. The steps, the token permissions and the limits are in [Onboarding: the npm package](docs/guide/onboarding.md#the-npm-package-no-clone) and [limits](docs/guide/limits.md#the-npm-package-npx-pagefeather). It makes approach A sites on a SaaS zone only. The commands for a SaaS zone are `npx pagefeather wfp <setup|teardown|site ...>`; the bare `site`, `setup` and `teardown` of 0.4.x work as aliases of `wfp` for one MINOR release, with a note on stderr, and are removed in 0.6.0.
+Pick the plan your Cloudflare account is on. Each start page states its plan, its monthly cost, its measured limits and how to remove the site.
+
+| Your plan | Start | Cost a month |
+| --- | --- | --- |
+| **Workers Free** | [Start here (Workers Free)](docs/guide/start-here.md): a site with the built-in database, the try-it path. A plain WordPress site installs. WooCommerce does not ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). | $0 for Workers Free ([cost](docs/guide/cost.md#plan-limits)) |
+| **Workers Paid** | [Start here (Workers Paid)](docs/guide/start-paid.md): one command, `npx pagefeather@<version> worker add --kind a`, with MySQL on PlanetScale. | $5 for Workers Paid, plus about $39 for the database, so about $44 ([cost](docs/guide/cost.md#the-mysql-option-the-database-server)) |
+
+Coming from cPanel or a LAMP host? Read [From a LAMP host](docs/guide/from-lamp.md) first. Every other way to install (many sites, a clone with `deploy.sh`, import, the site manager, a SaaS zone) is on [Other ways to install](docs/guide/other-ways-to-install.md).
 
 This is pre-alpha. Some parts are measured and solid, some are still being built, and the [known limitations](docs/guide/limits.md) page says which is which. Please read it before you build.
 
@@ -19,7 +26,7 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 | | Workers Free | Workers Paid ($5 a month) |
 | --- | --- | --- |
 | **Built-in database.** The database lives inside Cloudflare, next to the site. No MySQL server. | WordPress. WooCommerce needs Workers Paid: Free allows 50 subrequests for each request and WooCommerce needs 57 to 123 ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). | WordPress and a light shop. [Start here](docs/guide/start-here.md). |
-| **MySQL.** The site uses a MySQL server you run somewhere else. Use this for a real store. | No. Measured on Free: Cloudflare refuses the Worker upload (code 100328), and without that setting PHP stops at the 10 ms CPU limit ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195)). | WordPress and a real store. [Start here: MySQL](docs/guide/start-here-mysql.md). You also pay for the MySQL server. |
+| **MySQL.** The site uses a MySQL server you run somewhere else. Use this for a real store. | No. Measured on Free: Cloudflare refuses the Worker upload (code 100328), and without that setting PHP stops at the 10 ms CPU limit ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195)). | WordPress and a real store. [Start here: MySQL](docs/guide/start-here-mysql.md), listed on [Other ways to install](docs/guide/other-ways-to-install.md). You also pay for the MySQL server. |
 
 **Which tier do we recommend?** MySQL on PlanetScale (WfP kind a, or approach A). Reasons: setup and redundancy. Setup: Cloudflare bills the database and `deploy/onboard/onboard.mjs` makes it ([onboarding](docs/guide/onboarding.md#get-planetscale-through-cloudflare)). Redundancy: a PS-10 database is one primary and 2 replicas across availability zones, with automatic failover; Azure Burstable has no high availability ([sources](docs/results.md#1837-load-on-azure-eastus-approach-a-control-sprint-azctl1206)). It is not a speed claim: in the same region, Azure and PlanetScale served about the same load there. Put the database in the same region as the Worker's placement. **The built-in database (b-dosql)** is for small or simple sites. It passes 82 of 229 WooCommerce tests, against 196 to 219 for the MySQL tiers (run #1682), and it has open defects ([limits](docs/guide/limits.md#which-tier-and-the-b-dosql-limits)). Speed on PlanetScale: [results](docs/results.md), sections #1706 and #1819 (load) and rows #1738 (admin).
 

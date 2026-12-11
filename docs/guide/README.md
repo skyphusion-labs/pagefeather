@@ -1,6 +1,6 @@
 # Guide
 
-**New here? [Start here](start-here.md).** One page: how to install a site, how to log in, and what the limits are.
+**New here? Pick your plan.** [Workers Free: Start here](start-here.md). [Workers Paid: Start here](start-paid.md). Each page covers how to install a site, how to log in, the limits and how to remove it. Every other way is on [Other ways to install](other-ways-to-install.md).
 
 **Plugins and themes:** you add them when you deploy, not in wp-admin. [How to add, update and remove them](plugins-and-themes.md).
 
