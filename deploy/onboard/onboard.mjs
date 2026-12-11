@@ -217,6 +217,7 @@ async function resolvePlanetscale(io) {
   const create = await run('pscale', ['database', 'create', db, '--org', org, '--region', region,
     '--cluster-size', clusterSize, '--cloudflare-billing', '@-', '--wait', '--format', 'json'], { input: signaturePayload, env: pscaleEnv(env) });
   if (create.code !== 0) throw new Error(`pscale database create failed (code ${create.code}): ${create.stderr.trim()}`);
+  if (io.onMade) io.onMade({ org, database: db }); // the database exists and bills from here: a caller that stops later can name it (pagefeather#1747)
   // 3. Branch password for the Hyperdrive origin. --role admin is passed BY NAME, never left to the tool's
   //    default (not measured): WordPress installs and updates run DDL, and only admin may on PlanetScale. An
   //    admin login can drop the database's tables; it goes to Hyperdrive only, and is on no disk (#1721, R1).

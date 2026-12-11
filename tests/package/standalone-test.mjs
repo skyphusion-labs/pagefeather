@@ -99,6 +99,8 @@ function makeCf(init = {}) {
         return okJ({ id: n });
       }
     }
+    if (path === `${A}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature` && method === 'POST') return okJ({ account_id: ACCT, timestamp: 1, signature: 'SIG' });
+    if (path === `${A}/hyperdrive/configs` && method === 'POST') { if (st.hdFail) return bad(500, 10001); return okJ({ id: 'e'.repeat(32), name: 'x' }); }
     if (path === `${A}/workers/subdomain`) return st.subdomain ? okJ({ subdomain: st.subdomain }) : nf(10007);
     if (path === `${A}/r2/buckets` && method === 'POST') {
       const n = JSON.parse(init2.body).name;
@@ -133,14 +135,31 @@ const A = [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }, { type: 'r2_bucke
 const seed = (st, name, tags, bindings) => st.scripts.set(name, { tags, bindings, meta: {}, mods: [] });
 const bundle = async () => ({ mainModule: 'index.js', modules: [{ name: 'index.js', content: 'export default {}' }] });
 
+// The site the post-install check (#1723) talks to: a stand-in that answers as a healthy approach A site (operator reads x-d1-failures 0, the second
+// guest read is a HIT, /_ocversions complete). Knobs: failures (the x-d1-failures value), noSite (every answer is the 404 of a site map entry not yet
+// at the edge). It records every request, so a test can say what the check sent and to where.
+function makeSite(knobs = {}) {
+  const seen = [];
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url); const h = init.headers || {};
+    seen.push({ host: u.host, path: u.pathname + u.search, token: h['x-spike-token'] });
+    if (knobs.noSite) return new Response('x', { status: 404, headers: { 'x-wfp-error': 'no-site' } });
+    if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
+    if (u.pathname === '/_ocversions') return new Response(JSON.stringify({ ok: true, table: true, complete: true }), { status: 200 });
+    return new Response('<html>', { status: 200, headers: { 'x-d1-failures': String(knobs.failures ?? 0), 'cf-cache-status': 'HIT' } });
+  };
+  return { seen, fetchImpl };
+}
+
 let adminSeq = 0; // every add gets its own admin file in the work folder (the default is the current folder, which a test must not fill)
 async function go(args0, st, { env = baseEnv, extra = {} } = {}) {
   const args = args0[0] === 'add' && !args0.some((x) => String(x).startsWith('--admin-file')) ? [...args0, '--admin-file', join(work, `admin-${++adminSeq}.json`)] : args0;
   const o = []; const e = []; const installs = [];
-  const io = { out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
+  const site = makeSite();
+  const io = { checkFetch: site.fetchImpl, out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
   let code; let thrown = null;
   try { code = await sa.main(args, env, io); } catch (x) { thrown = x; }
-  return { code, thrown, out: o.join('\n'), err: e.join('\n'), installs };
+  return { code, thrown, out: o.join('\n'), err: e.join('\n'), installs, checks: (extra.checkFetch ? [] : site.seen) };
 }
 const deletes = (st) => st.calls.filter((c) => c.startsWith('DELETE '));
 const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWith('POST '));
@@ -487,6 +506,119 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 {
   const p = join(pkgRoot, 'deploy/render-conf.sh');
   if (existsSync(p)) ok('PLAN_CPU_MS equals the cpu_ms deploy/render-conf.sh writes', new RegExp(`cpu_ms = ${sa.PLAN_CPU_MS}'`).test(readFileSync(p, 'utf8')));
+}
+
+// ---- O1 to O4 (pagefeather#1747): one command for a new MySQL site: plan check, onboard, the site, the post-install check, the URL and the login
+{
+  const PSHD = 'd'.repeat(32);
+  const onboardStub = (st, over = {}) => { const f = async (x) => { f.calls.push(x); st.calls.push('ONBOARD'); if (over.throws) throw new Error(over.throws); return { provider: 'planetscale', hyperdrive_id: PSHD, sql_mode: 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION', placement: 'aws:us-east-1', ps_org: 'acme-org', ps_database: 'mystore', ...over.result }; }; f.calls = []; return f; };
+  const A1 = ['add', '--kind', 'a', 'mystore'];
+
+  // O2: the Free refusal makes no onboard call (red on the old code: it refused the missing --hyperdrive and never reached the probe)
+  const free = makeCf({ plan: 'free' }); const ob0 = onboardStub(free);
+  const rf = await go(A1, free, { extra: { onboard: ob0 } });
+  ok('one command, Free account: exit 2 with the Free text (the plan check ran)', rf.code === 2 && /Workers Free/.test(rf.err), `${rf.code} ${rf.err}`);
+  ok('one command, Free account: onboard is NEVER called (no billed database, then a refusal)', ob0.calls.length === 0 && !free.calls.includes('ONBOARD'));
+  ok('one command, Free account: the only write is the probe upload', free.writes().length === 1 && /PUT .*pf-plancheck-/.test(free.writes()[0]), free.writes().join(' | '));
+  const weird = makeCf({ plan: 'weird' }); const obw = onboardStub(weird);
+  const rw = await go(A1, weird, { extra: { onboard: obw } });
+  ok('one command, a plan answer that is neither Free nor Paid: fails closed, onboard is NEVER called', rw.thrown && /could not tell Free from Paid/.test(rw.thrown.message) && obw.calls.length === 0, `${rw.code} ${rw.thrown && rw.thrown.message}`);
+
+  // Paid: the order is probe, onboard, bucket, KV, upload; the database the site binds is the one onboard made
+  const paid = makeCf(); const ob1 = onboardStub(paid); const tf = join(work, 'one.token');
+  const rp = await go(A1, paid, { extra: { onboard: ob1 } }); // no token file: the default case of the old tests
+  const rp2 = rp; void tf;
+  const iProbe = paid.calls.findIndex((c) => /^PUT .*pf-plancheck-/.test(c)); const iOb = paid.calls.indexOf('ONBOARD');
+  const iBucket = paid.calls.findIndex((c) => c.startsWith('POST ') && c.endsWith('/r2/buckets')); const iUp = paid.calls.findIndex((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/mystore'));
+  ok('one command, Paid: exit 0 and onboard ran once, named after the site, with the account and token the run resolved', rp.code === 0 && ob1.calls.length === 1 && ob1.calls[0].name === 'mystore' && ob1.calls[0].acct === ACCT && ob1.calls[0].token === TOKEN, `${rp.code} ${rp.thrown && rp.thrown.message} ${rp.err}`);
+  ok('one command, Paid: the order is plan probe, onboard, then the first create (bucket), then the upload', iProbe >= 0 && iProbe < iOb && iOb < iBucket && iBucket < iUp, `${iProbe} ${iOb} ${iBucket} ${iUp}`);
+  const sa1 = paid.scripts.get('mystore'); const bnd = (sa1 && sa1.meta.bindings) || [];
+  ok('one command, Paid: the Worker binds the Hyperdrive config onboard made', bnd.some((b) => b.type === 'hyperdrive' && b.id === PSHD), JSON.stringify(bnd.filter((b) => b.type === 'hyperdrive')));
+  ok('one command, Paid: the PlanetScale caps ride along (the sql_mode, and the object cache versions are off: Vitess has no triggers)', bnd.some((b) => b.name === 'HYPERDRIVE_SQL_MODE' && b.text === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION') && !bnd.some((b) => b.name === 'OBJECT_CACHE_VERSIONS' && b.text === 'on'), JSON.stringify(bnd.map((b) => b.name)));
+  ok('one command, Paid: the placement is the one onboard derived from the database region', sa1 && sa1.meta.placement && sa1.meta.placement.region === 'aws:us-east-1', JSON.stringify(sa1 && sa1.meta.placement));
+  const pj = JSON.parse(rp.out);
+  ok('one command, Paid: stdout names the database that was made (so it can be deleted by hand), and no secret', pj.database && pj.database.hyperdriveId === PSHD && pj.database.name === 'mystore' && pj.database.org === 'acme-org' && !rp.out.includes(TOKEN), rp.out);
+  // an explicit --placement wins over the derived one; 'host' from onboard is no placement at all
+  const pl = makeCf(); const rpl = await go([...A1, '--placement', 'gcp:us-east4'], pl, { extra: { onboard: onboardStub(pl) } });
+  ok('one command: a --placement given wins over the derived one', rpl.code === 0 && pl.scripts.get('mystore').meta.placement.region === 'gcp:us-east4', `${rpl.code} ${rpl.err}`);
+  const hs = makeCf(); const rhs = await go(A1, hs, { extra: { onboard: onboardStub(hs, { result: { placement: 'host' } }) } });
+  ok('one command: a placement onboard gives as "host" is not sent to Cloudflare as a region (no placement)', rhs.code === 0 && !hs.scripts.get('mystore').meta.placement, `${rhs.code} ${rhs.err}`);
+  // with --hyperdrive the user's own config is used and onboard is not called
+  const own = makeCf(); const obo = onboardStub(own);
+  const ro = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], own, { extra: { onboard: obo } });
+  ok('--hyperdrive given: onboard is NOT called and the config given is the one bound', ro.code === 0 && obo.calls.length === 0 && own.scripts.get('mystore').meta.bindings.some((b) => b.type === 'hyperdrive' && b.id === HD), `${ro.code} ${ro.err}`);
+  ok('--hyperdrive with a value that is not an id is refused with no request', (await go([...A1, '--hyperdrive', 'nope', '--placement', 'none'], makeCf())).code === 2);
+  ok('the old rule stands: --kind wp takes no --hyperdrive', (await go(['add', '--kind', 'wp', 'blog', '--hyperdrive', HD], makeCf())).code === 2);
+
+  // the bundle is had BEFORE a database is made
+  const nb = makeCf(); const obn = onboardStub(nb);
+  const rnb = await go(A1, nb, { extra: { onboard: obn, loadBundle: async () => { throw new Error('no bundle'); } } });
+  ok('a bundle that cannot be had stops the add BEFORE onboard (no database for a site that cannot be made)', rnb.thrown && /no bundle/.test(rnb.thrown.message) && obn.calls.length === 0, `${rnb.code} ${rnb.thrown && rnb.thrown.message}`);
+
+  // onboard fails: nothing of the site is made, the token file is not left, the error reaches the caller
+  const nf2 = makeCf(); const tfo = join(work, 'ob-fail.token');
+  const rof = await go([...A1, '--token-file', tfo], nf2, { extra: { onboard: onboardStub(nf2, { throws: 'preflight: 2 checks failed; nothing was created' }) } });
+  ok('onboard fails: the error is thrown, no bucket, no KV namespace, no Worker, no token file', rof.thrown && /preflight: 2 checks failed/.test(rof.thrown.message) && nf2.buckets.size === 0 && nf2.kvs.size === 0 && !nf2.scripts.has('mystore') && !existsSync(tfo), `${rof.code} ${rof.thrown && rof.thrown.message}`);
+
+  // the REAL onboard, with a pscale and a toolchain that are missing: its own preflight (#1742) stops it before it creates anything
+  const real = makeCf();
+  const rr = await go(A1, real, { env: { ...baseEnv, PSCALE_ORG: 'acme-org' }, extra: { onboardRun: async () => ({ code: 127, stdout: '', stderr: 'not found' }) } });
+  ok('the real onboard preflight runs: missing tools stop the add before any database, config, bucket or Worker', rr.thrown && /preflight: \d+ checks? failed; nothing was created/.test(rr.thrown.message) && !real.calls.some((c) => /hyperdrive\/configs|createDatabaseSignature/.test(c) && !c.startsWith('GET ')) && real.buckets.size === 0 && !real.scripts.has('mystore'), `${rr.code} ${rr.thrown && rr.thrown.message}`);
+
+  // ernst blocking 1: a stop INSIDE onboard, after `pscale database create`, still names the database and says it bills (the real onboard, a fake pscale)
+  const pscale = (over = {}) => async (cmd, args) => {
+    if (args[0] === 'database' && args[1] === 'create') return { code: 0, stdout: '{}', stderr: '' };
+    if (args[0] === 'password') return over.pw || { code: 0, stdout: JSON.stringify({ username: 'u', plain_text: 'PWSECRETVALUE' }), stderr: '' };
+    return { code: 1, stdout: '', stderr: 'unexpected' };
+  };
+  const inEnv = { ...baseEnv, PSCALE_ORG: 'acme-org' };
+  const a1 = makeCf(); const ra = await go(A1, a1, { env: inEnv, extra: { onboardSkipPreflight: true, onboardRun: pscale({ pw: { code: 1, stdout: '', stderr: 'boom' } }) } });
+  ok('(a) database create OK, password create fails: the error names the database and the organization and says it bills', ra.thrown && /password create failed/.test(ra.thrown.message) && /PlanetScale database mystore in organization acme-org/.test(ra.thrown.message) && /BILLS until you delete/.test(ra.thrown.message) && /pscale database list/.test(ra.thrown.message) && a1.buckets.size === 0, `${ra.code} ${ra.thrown && ra.thrown.message}`);
+  const b1 = makeCf({ hdFail: true }); const rb2 = await go(A1, b1, { env: inEnv, extra: { onboardSkipPreflight: true, onboardRun: pscale() } });
+  ok('(b) password OK, the Hyperdrive create fails: the error names the database and says it bills', rb2.thrown && /createHyperdriveConfig/.test(rb2.thrown.message) && /PlanetScale database mystore/.test(rb2.thrown.message) && /BILLS until you delete/.test(rb2.thrown.message), `${rb2.code} ${rb2.thrown && rb2.thrown.message}`);
+  ok('(a) and (b): no secret in the error (the password, the token)', !ra.thrown.message.includes('PWSECRETVALUE') && !rb2.thrown.message.includes(TOKEN) && !rb2.thrown.message.includes('PWSECRETVALUE'));
+  const c1 = makeCf(); const rc = await go(A1, c1, { extra: { onboard: async () => ({ ps_org: 'acme-org', ps_database: 'mystore' }) } });
+  ok('(c) onboard returns no usable id: the error names the database and says it bills', rc.thrown && /did not return a Hyperdrive config id/.test(rc.thrown.message) && /PlanetScale database mystore/.test(rc.thrown.message) && /BILLS until you delete/.test(rc.thrown.message), `${rc.code} ${rc.thrown && rc.thrown.message}`);
+  ok('a preflight stop still says nothing was created (no database named, no BILLS line)', rr.thrown && /nothing was created/.test(rr.thrown.message) && !/BILLS/.test(rr.thrown.message), rr.thrown && rr.thrown.message);
+
+  // ernst blocking 2: the check gets the CI withhold and the log
+  const secretSql = "INSERT INTO wp_options VALUES ('SECRETROW')";
+  const failSite = () => { const s0 = makeSite({ failures: 2 }); const f = s0.fetchImpl; s0.fetchImpl = async (u, i) => { const r0 = await f(u, i); if (r0.status === 200 && !String(u).includes('_ocversions')) { const h = new Headers(r0.headers); h.set('x-d1-first-failure', `errno 1064 ${secretSql}`); return new Response('<html>', { status: 200, headers: h }); } return r0; }; return s0; };
+  const ci = makeCf(); const rci = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], ci, { env: { ...baseEnv, CI: 'true' }, extra: { checkFetch: failSite().fetchImpl } });
+  ok('CI set: a red check withholds the first-failure text (the SQL is not printed, "withheld" is)', rci.code === 1 && /withheld/.test(rci.err) && !rci.err.includes('SECRETROW'), rci.err);
+  const noci = makeCf(); const rnoci = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], noci, { env: { ...baseEnv, CI: '', GITHUB_ACTIONS: '' }, extra: { checkFetch: failSite().fetchImpl } });
+  ok('CI not set: the cut first-failure text is printed (the instrument can say both)', rnoci.code === 1 && rnoci.err.includes('SECRETROW') && !/withheld/.test(rnoci.err), rnoci.err);
+  const late = makeCf(); const rlate = await go([...A1, '--hyperdrive', HD, '--placement', 'none', '--token-file', join(work, 'late.token')], late, { extra: { checkFetch: makeSite({ noSite: true }).fetchImpl, checkWaitMs: 5 } });
+  ok('the wait for the site is logged on stderr (site check: GET / after ...)', /site check: GET \/ after/.test(rlate.err), rlate.err);
+  ok('the rerun hint says the doctor is in a clone, not the npm package', /from a clone of the repository/.test(rlate.err), rlate.err);
+
+  // a stop AFTER onboard names what onboard made: the database bills until it is deleted
+  const lf = makeCf(); lf.buckets.add('pf-sa-mystore-media'); const tfl = join(work, 'left.token');
+  const rl = await go([...A1, '--token-file', tfl], lf, { extra: { onboard: onboardStub(lf) } });
+  ok('a stop after onboard names the Hyperdrive config and the PlanetScale database left behind', rl.code === 2 && rl.err.includes(PSHD) && /PlanetScale database mystore/.test(rl.err) && /BILLS until/.test(rl.err), `${rl.code} ${rl.err}`);
+
+  // O3: the post-install check
+  ok('one command: the post-install check ran against the new site (and only against it)', rp.checks.length > 0 && rp.checks.every((c) => c.host === 'mystore.acme.workers.dev'), JSON.stringify(rp.checks.slice(0, 3)));
+  ok('the check sent the operator token only to the new site, and the same token the install used', rp.checks.some((c) => c.token) && rp.checks.filter((c) => c.token).every((c) => c.token === rp.installs[0].spikeToken));
+  ok('the check passed is said on stderr and in the JSON', /site check: passed/.test(rp.err) && pj.check === 'passed', rp.err);
+  ok('the site token never reaches stdout or stderr (the check holds it in memory)', !rp.out.includes(rp.installs[0].spikeToken) && !rp.err.includes(rp.installs[0].spikeToken));
+  const badSite = makeSite({ failures: 3 }); const cf1 = makeCf();
+  const rbad = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], cf1, { extra: { checkFetch: badSite.fetchImpl } });
+  ok('a red check (x-d1-failures 3): exit 1, the site stays, the JSON still names the URL, and the stderr says FAILED', rbad.code === 1 && cf1.scripts.has('mystore') && JSON.parse(rbad.out).url === 'https://mystore.acme.workers.dev' && JSON.parse(rbad.out).check === 'failed' && /post-install check FAILED/.test(rbad.err), `${rbad.code} ${rbad.err}`);
+  const waitSite = makeSite({ noSite: true }); const cf2 = makeCf();
+  const rpend = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], cf2, { extra: { checkFetch: waitSite.fetchImpl, checkWaitMs: 1 } });
+  ok('a site not yet reachable (404 no-site): exit 3, the site stays, not judged', rpend.code === 3 && cf2.scripts.has('mystore') && JSON.parse(rpend.out).check === 'pending' && /was not judged/.test(rpend.err), `${rpend.code} ${rpend.err}`);
+  const wp = makeCf(); const rwp = await go(['add', '--kind', 'wp', 'blog'], wp);
+  ok('--kind wp makes no onboard call and runs no approach A check (no /_ocversions request)', rwp.code === 0 && !rwp.checks.length && !('check' in JSON.parse(rwp.out)) && !('database' in JSON.parse(rwp.out)), `${rwp.code} ${rwp.checks.length}`);
+
+  // O4: the URL and the way in
+  ok('the site URL and the login page are printed, with the admin file named', rp.err.includes('Site: https://mystore.acme.workers.dev') && rp.err.includes('https://mystore.acme.workers.dev/wp-login.php') && rp.err.includes(JSON.parse(rp.out).admin.passwordFile));
+
+  // the sample store is never loaded: asking for it is refused by name, before any request
+  const ss = makeCf(); const rss = await go([...A1, '--sample-store'], ss);
+  ok('--sample-store is refused by name (a maintainer fixture), zero requests', rss.code === 2 && /sample store/.test(rss.err) && /maintainer fixture/.test(rss.err) && ss.calls.length === 0, `${rss.code} ${rss.err}`);
+  const help = sa.USAGE;
+  ok('the usage paragraph names the one command', /One command for a new MySQL site/.test(help) && /worker add --kind a <name> --token-file/.test(help));
 }
 
 done();
