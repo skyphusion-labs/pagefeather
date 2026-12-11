@@ -21,6 +21,11 @@
 //       with its id and the exit code is 3.
 //   P1-P3  approach A: the plan probe is the first write of add, before any bucket, namespace or script (port of
 //       deploy/lib/plan-check.sh, #2197). Only an HTTP 200 with success is Paid; only a 4xx with code 100328 is Free.
+//   O1-O4  approach A, one command (pagefeather#1747): with no --hyperdrive, add runs `onboard planetscale` (its own preflight, #1742) AFTER
+//       the plan probe and BEFORE the first create, so a Workers Free account never gets a billed PlanetScale database and then a refusal.
+//       After the install, the post-install check (#1723, site-check.mjs) judges the site as operator and as visitor; a red check exits 1
+//       and a site not yet reachable exits 3. The site URL and the way to log in are printed last. No sample store is loaded (it is a
+//       maintainer fixture, #2173): --sample-store is refused by name.
 //
 // MEASURED 2026-12-11 (free test account, raw curl, strummer, pagefeather#2252 comment 7628074561): a settings read of a missing Worker is 404 code
 // 10007; result.tags is an array; a settings PATCH of only tags changes nothing else but makes a new version and deployment; every read and the
@@ -39,6 +44,8 @@ import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
+import { checkSite, formatCheck } from './site-check.mjs';
+import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { COMPAT } from './setup.mjs';
 import { PLACEMENT_REGION_RE } from './server-config.mjs';
 
@@ -67,6 +74,9 @@ export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperd
   + '       pagefeather worker remove <name> [--delete-data]\n'
   + '       pagefeather worker list\n'
   + 'A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.\n'
+  + 'One command for a new MySQL site (Workers Paid):  pagefeather worker add --kind a <name> --token-file <new file>\n'
+  + '  It checks the plan (Free is refused before anything is billed), makes the PlanetScale database and the Hyperdrive config (pagefeather onboard planetscale,\n'
+  + '  with its own checks), makes the site, runs the post-install check, then prints the site URL and how to log in. With --hyperdrive <id> it uses your own config instead.\n'
   + 'remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).\n'
   + 'env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.';
 
@@ -91,6 +101,7 @@ export function parseArgs(argv) {
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
     if (eq > 0) { val = a.slice(eq + 1); a = a.slice(0, eq); }
     if (a === '--delete-data' && verb === 'remove' && val === undefined) o.deleteData = true;
+    else if (a === '--sample-store' && verb === 'add') refuse('--sample-store is not available through the package: the sample store is a maintainer fixture that a clone cannot fetch (#2173). The command never loads it. Nothing was run.');
     else if (takes.includes(a)) {
       if (val === undefined) val = rest[++i];
       if (val === undefined || val === '' || String(val).startsWith('--')) refuse(`${a} needs a value.\n${USAGE}`);
@@ -104,8 +115,12 @@ export function parseArgs(argv) {
     if (o.kind !== 'wp' && o.kind !== 'a') refuse(`add needs --kind wp (b-dosql, Free or Paid) or --kind a (approach A, Paid).\n${USAGE}`);
     o.adminFile = resolve(o.adminFile || `${o.name}.admin.json`); // the admin password goes here, never to stdout or stderr
     if (o.kind === 'a') {
-      if (!HYPERDRIVE_ID_RE.test(o.hyperdrive)) refuse('add --kind a needs --hyperdrive <id>: the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.');
-      placementOf(o.placement, 'add --kind a');
+      // With --hyperdrive (your own config) the placement is required, as before. Without it, add makes the database itself
+      // (onboard planetscale, after the plan check) and takes the placement from it; a --placement given still wins.
+      if (o.hyperdrive) {
+        if (!HYPERDRIVE_ID_RE.test(o.hyperdrive)) refuse('add --kind a: --hyperdrive is the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.');
+        placementOf(o.placement, 'add --kind a');
+      } else if (o.placement) placementOf(o.placement, 'add --kind a');
     } else if (o.hyperdrive || o.placement) refuse('--hyperdrive and --placement are for --kind a only.');
   }
   if (verb === 'update' && o.placement) placementOf(o.placement, 'update');
@@ -285,6 +300,20 @@ export function openAdminFile(path) {
   }
 }
 
+// O1: the database for a new site (pagefeather#1747): `onboard planetscale` in process, named after the site. It runs its own preflight
+// (#1742) before it creates anything. Returns the contract { hyperdrive_id, sql_mode, placement, ps_org, ps_database }. The token and the
+// PlanetScale credentials stay in this process and in the environment filter onboard applies to the pscale child (deploy/onboard/derive.mjs).
+async function defaultOnboard({ name, env, acct, token, fetchImpl, log, run }) {
+  const m = await import('../onboard/onboard.mjs');
+  return m.onboard('planetscale', { env, run: run || m.makeRunner(), fetchImpl: fetchImpl || globalThis.fetch, log, acct, token, name, dryRun: false, check: false });
+}
+async function onboardFor(ctx, a, env, io, err) {
+  err(`worker add: no --hyperdrive, so the database is made first (pagefeather onboard planetscale --name ${a.name}): a PlanetScale database billed through Cloudflare.`);
+  const r = await (io.onboard || defaultOnboard)({ name: a.name, env, acct: ctx.acct, token: ctx.token, fetchImpl: ctx.fetchImpl, log: err, run: io.onboardRun });
+  if (!r || !HYPERDRIVE_ID_RE.test(String(r.hyperdrive_id))) throw new Error('onboard did not return a Hyperdrive config id (32 hex characters). Nothing was made for the site; look at the account for a config named ' + a.name + '.');
+  return r;
+}
+
 async function addCmd(ctx, a, env, io) {
   const adminPassword = genSecret(16);
   const fd = openAdminFile(a.adminFile);
@@ -314,13 +343,21 @@ async function addRun(ctx, a, env, io, adminPassword) {
   }
   const sub = await readSubdomain(ctx);
   const origin = `https://${a.name}.${sub}.workers.dev`;
-  const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io);
+  const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io); // before onboard: a bundle that cannot be had must not cost a database
+  let onboarded = null; let versionsOn = false;
   const fd = a.tokenFile ? openTokenFile(a.tokenFile) : null;
   const spike = genSecret(24);
   if (fd !== null) { try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); } }
   const made = [];
   let uploadStarted = false;
+  let hyperdriveId = a.hyperdrive; let provider = env.HYPERDRIVE_PROVIDER || undefined; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
   try {
+    if (a.kind === 'a' && !a.hyperdrive) { // O2: after the plan probe above, before the first create
+      onboarded = await onboardFor(ctx, a, env, io, err);
+      hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;
+      if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';
+      made.push(`Hyperdrive config ${hyperdriveId} and PlanetScale database ${onboarded.ps_database || '(see the onboard lines above)'}${onboarded.ps_org ? ` in organization ${onboarded.ps_org}` : ''} (the database bills until you delete it)`);
+    }
     const bucket = mediaBucketFor(a.name);
     const b = await createR2Bucket(ctx, bucket);
     if (b.created !== true) refuse(`an R2 bucket named ${bucket} already exists, so it is not adopted (it may hold another site's files). Delete it if it is yours, or pick another <name>. Nothing else was made.`);
@@ -333,8 +370,9 @@ async function addRun(ctx, a, env, io, adminPassword) {
       const kv = await ensureKVNamespace(ctx, title);
       if (kv.created !== true) refuse(`a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
       made.push(`KV namespace ${title} (${kv.id})`);
-      bindings = aBindings({ mediaBucket: bucket, hyperdriveId: a.hyperdrive, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, ocKvNamespaceId: kv.id, provider: env.HYPERDRIVE_PROVIDER || undefined, hyperdriveSqlMode: env.HYPERDRIVE_SQL_MODE || undefined });
-      placement = placementOf(a.placement, 'add --kind a');
+      bindings = aBindings({ mediaBucket: bucket, hyperdriveId, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, ocKvNamespaceId: kv.id, provider, hyperdriveSqlMode: sqlMode });
+      placement = placementOf(placementText, 'add --kind a');
+      versionsOn = versionsFlagOn(bindings);
       limits = { cpu_ms: PLAN_CPU_MS };
     }
     const metadata = {
@@ -372,10 +410,37 @@ async function addRun(ctx, a, env, io, adminPassword) {
   } catch (e) {
     throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind)}`);
   }
-  out(JSON.stringify({ name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, tokenFile: a.tokenFile || null }, null, 2));
+  // O3: the post-install check (#1723), approach A only: judge the new site as the operator and as a visitor before calling it done. The site
+  // token is the one generated above (in memory; the check sends it only in the x-spike-token header of a request to this site's own origin).
+  let check = null;
+  if (a.kind === 'a') {
+    check = await checkSite({
+      origin, token: spike, kind: 'a', versionsOn, waitMs: io.checkWaitMs ?? 90000, noSiteWaitMs: io.checkWaitMs ?? 75000, // checkWaitMs: tests only withholdFirstFailure: Boolean(env.CI || env.GITHUB_ACTIONS), log: err,
+      sleep: sleepOf(io),
+      ...(io.checkFetch ? { fetchImpl: io.checkFetch, settleMs: 0, retryMs: 0 } : {}),
+    });
+    err(formatCheck(check));
+  }
+  const checkState = check === null ? 'not run' : check.ok ? 'passed' : check.pending ? 'pending' : 'failed';
+  out(JSON.stringify({
+    name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, tokenFile: a.tokenFile || null,
+    ...(check ? { check: checkState } : {}),
+    ...(onboarded ? { database: { hyperdriveId: onboarded.hyperdrive_id, provider: 'planetscale', org: onboarded.ps_org || null, name: onboarded.ps_database || null, madeBy: 'worker add' } } : {}),
+  }, null, 2));
+  // O4: the site URL and the way in, last.
+  err(`Site: ${origin}   Log in at ${origin}/wp-login.php as admin.`);
   err(`The admin password is in ${a.adminFile} (mode 600), not printed. Log in as admin, change it, then delete that file. The site token is in the token file, or was not kept.`);
+  if (check && check.pending) {
+    err(`worker add ${a.name}: ADDED, but the post-install check could not reach the site yet (read it above). The site stays and was not judged. Run the check again in a minute: ${a.tokenFile ? siteFinishCheck(origin, a.tokenFile) : 'the site token was not saved (no --token-file), so the check cannot be rerun by hand'}. Exit status ${EXIT_INCOMPLETE}.`);
+    return EXIT_INCOMPLETE;
+  }
+  if (check && !check.ok) {
+    err(`worker add ${a.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause${a.tokenFile ? `, then run: ${siteFinishCheck(origin, a.tokenFile)}` : ' (the site token was not saved, so the check cannot be rerun by hand; or remove the site and add it again with --token-file <new file>)'}. A failed check is exit 1.`);
+    return 1;
+  }
   return 0;
 }
+const siteFinishCheck = (origin, tokenFile) => `SPIKE_TOKEN="$(cat '${String(tokenFile).replace(/'/g, "'\\''")}')" deploy/doctor --check '${origin}'`;
 
 // ---------------------------------------------------------------- update
 
