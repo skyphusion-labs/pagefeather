@@ -103,6 +103,17 @@ export function ocStore(k, v, exp, oc) {
 	for (const kk of oc.objectCache.keys()) { if (oc.objectCacheBytes <= oc.objectCacheCap) break; objectCacheDrop(kk, oc); }
 	return true;
 }
+// Invalidation cancels writes still held by the request or the undo log.
+function cancelHeldCacheWrites(oc, undo, matches) {
+	if (oc.ocReq) {
+		for (const key of oc.ocReq.optKeys) {
+			if (!matches(key)) continue;
+			oc.ocReq.held.delete(key);
+			oc.ocReq.optKeys.delete(key);
+		}
+	}
+	undo?.cancelDeferred(matches);
+}
 // #734: a missing versions table is logged once per isolate (m: ocv), so deploy/doctor can warn.
 export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId) {
 	stats.ocCalls++;
@@ -161,13 +172,30 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		const ttlS = seqKey ? seqTtlS(op.ttl) : op.ttl; // O5: a seqlock key has a hard time bound whatever the caller or OBJECT_CACHE_TTL says
 		ocStore(op.k, op.v, isVersionedKey(op.k) ? 0 : ttlS > 0 ? now + ttlS * 1000 : 0, oc); // #1078: a versioned key cannot go stale
 		if (seqOptions) req0.optKeys.add(op.k);
-		if (l2 && oc.ocCtx) { const ttl = Math.max(60, ttlS > 0 ? ttlS : 60); const k2 = ocKvKey(op.k), v2 = op.v, c2 = oc.ocCtx; const doSet = () => { if (req0 && req0.poisoned) return; try { const w = ocL2Writer(oc, getEnv).set(k2, v2, ttl); if (w) c2.waitUntil(w); } catch {} }; if (seqOptions) req0.held.set(op.k, doSet); else { const holdOptions = !!(getUndoLog() && getUndoLog().pluginStatusHeld() && ocGroupOf(op.k) === 'options'); if (!(getUndoLog() && getUndoLog().defer(doSet, holdOptions))) doSet(); } } // #352: held until the frame is kept; #954: an options set during a plugin hold waits for the request end; O4: a seqlock options set waits for ocReqSettle
+		if (l2 && oc.ocCtx) {
+			const ttl = Math.max(60, ttlS > 0 ? ttlS : 60);
+			const key = op.k, kvKey = ocKvKey(key), value = op.v, ctx = oc.ocCtx;
+			const doSet = () => {
+				if (req0 && req0.poisoned) return;
+				try {
+					const write = ocL2Writer(oc, getEnv).set(kvKey, value, ttl);
+					if (write) ctx.waitUntil(write);
+				} catch {}
+			};
+			if (seqOptions) req0.held.set(key, doSet);
+			else {
+				const undo = getUndoLog();
+				const hold = !!(undo && undo.pluginStatusHeld() && ocGroupOf(key) === 'options');
+				if (!(undo && undo.defer(doSet, hold, key))) doSet();
+			}
+		}
 		return { ok: true };
 	}
 	if (op.op === 'del') {
 		if (getUndoLog()) for (const k of op.k) getUndoLog().touch(k);
 		if (oc.ocReq) for (const k of op.k) oc.ocReq.writes.add(k); // #766
-		if (oc.ocReq) for (const k of op.k) { oc.ocReq.held.delete(k); oc.ocReq.optKeys.delete(k); } // #2200 T3: a deleted options key must not be written back to KV by the settle
+		const keys = new Set(op.k);
+		cancelHeldCacheWrites(oc, getUndoLog(), (key) => keys.has(key));
 		let n = 0;
 		for (const k of op.k) { ocCount(k, "del", stats); if (objectCacheDrop(k, oc)) n++; if (l2 && oc.ocCtx) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocKvKey(k))); } catch {} } }
 		return { n };
@@ -178,11 +206,14 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		return { ok: true, n: oc.objectCacheCap };
 	}
 	if (op.op === 'flush') {
+		cancelHeldCacheWrites(oc, getUndoLog(), () => true);
 		objectCacheClear(oc);
 		return { ok: true };
 	}
 	if (op.op === 'flush_group') {
-		for (const k of [...oc.objectCache.keys()]) if (k.startsWith(op.g)) objectCacheDrop(k, oc);
+		const matches = (key) => key.startsWith(op.g);
+		cancelHeldCacheWrites(oc, getUndoLog(), matches);
+		for (const k of [...oc.objectCache.keys()]) if (matches(k)) objectCacheDrop(k, oc);
 		return { ok: true };
 	}
 	return { ok: false };
