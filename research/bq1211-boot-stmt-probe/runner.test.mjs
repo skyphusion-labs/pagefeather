@@ -507,12 +507,46 @@ test('workers.dev routing lag: never live is a stop at the bound, after READ_LAG
 	assert.ok(!logs.some((l) => l.startsWith('R4:')));
 	assert.equal(w.scripts.size + w.hds.size, 0);
 });
-test('the stranger check is not relaxed: a 1042 answer to a stranger is an R4 FAIL, not polled', async () => {
+// The "no token" stranger (no header, no token in the URL) gets the scripted answers in order, the last repeating. Every other request is the real fake probe.
+const strangerFetch = (w, script, seen) => async (u, i) => {
+	const noToken = !(i.headers || {})['x-probe-token'] && !/[?&](x-probe-)?token=/.test(String(u));
+	if (!noToken) return w.probeFetch(u, i);
+	seen.urls.push(String(u));
+	const a = script[Math.min(seen.urls.length - 1, script.length - 1)];
+	return new Response(a.body, { status: a.status });
+};
+const S1042 = { status: 404, body: 'error code: 1042' };
+test('stranger 1042 twice then Not Found: the same request is re-sent and the check passes, with the re-send count logged', async () => {
 	const w = world();
-	let n = 0;
-	const { cfg, logs } = cfgFor(w, { probeFetch: async (u, i) => ((i.headers || {})['x-probe-token'] ? w.probeFetch(u, i) : (n++, new Response('error code: 1042', { status: 404 }))) });
+	const seen = { urls: [] };
+	const { cfg, logs } = cfgFor(w, { probeFetch: strangerFetch(w, [S1042, S1042, { status: 404, body: 'Not Found' }], seen) });
+	const r = await run(cfg);
+	assert.equal(r.code, 0, logs.join('\n'));
+	assert.ok(logs.some((l) => l.startsWith('R4: no token: 404') && /2 re-sends on error code 1042/.test(l)), logs.join('\n'));
+	assert.ok(logs.some((l) => l.startsWith('R4: a wrong token: 404') && /0 re-sends/.test(l)));
+	assert.equal(seen.urls.length, 3);
+	assert.equal(new Set(seen.urls).size, 1, 'the SAME request was re-sent');
+});
+test('stranger 1042 to the bound: a stop with the could-not-run message, never a pass; the teardown still runs', async () => {
+	const w = world();
+	const seen = { urls: [] };
+	const { cfg, logs } = cfgFor(w, { probeFetch: strangerFetch(w, [S1042], seen) });
 	const r = await run(cfg);
 	assert.equal(r.code, 1);
-	assert.match(logs.join('\n'), /R4 FAIL: no token answered 404, not a plain 404/);
-	assert.equal(n, 1);
+	assert.match(logs.join('\n'), /R4 COULD NOT RUN: no token still answered 404 "error code: 1042"/);
+	assert.doesNotMatch(logs.join('\n'), /R4 FAIL/);
+	assert.ok(!logs.some((l) => l.startsWith('R4: ')));
+	assert.equal(seen.urls.length, READ_LAG_TRIES);
+	assert.equal(w.scripts.size + w.hds.size, 0);
+});
+test('a stranger that gets 200, or a 404 with another body, fails at once and the request is sent once', async () => {
+	for (const bad of [{ status: 200, body: '{}' }, { status: 404, body: 'Not found' }, { status: 404, body: 'error code: 1042 ' }, { status: 530, body: 'error code: 1042' }]) {
+		const w = world();
+		const seen = { urls: [] };
+		const { cfg, logs } = cfgFor(w, { probeFetch: strangerFetch(w, [bad], seen) });
+		const r = await run(cfg);
+		assert.equal(r.code, 1, JSON.stringify(bad));
+		assert.match(logs.join('\n'), /R4 FAIL: no token answered/);
+		assert.equal(seen.urls.length, 1, JSON.stringify(bad));
+	}
 });

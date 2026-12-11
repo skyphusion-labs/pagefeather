@@ -340,10 +340,20 @@ export async function run(cfg) {
 		}
 		if (!ready) throw new Error(`the probe was not live (200 with this run's nonce) within the bound of ${READ_LAG_BOUND_MS} ms; stopping`);
 		for (const [what, url, headers] of strangers) {
-			const r = await pf(url, headers);
-			const body = await r.text();
+			// A 404 with the body "error code: 1042" is the platform saying the request did not reach the Worker (routing flaps after
+			// the enable, measured 2026-12-11), so the check did not RUN. Re-send the SAME request after one step, to the bound. Any other
+			// answer is judged once: exactly 404 and "Not Found" passes, anything else is R4 FAIL. Still 1042 at the bound is a stop.
+			let r, body, resends = 0;
+			for (;;) {
+				r = await pf(url, headers);
+				body = await r.text();
+				if (!(r.status === 404 && body === 'error code: 1042')) break;
+				if (resends >= READ_LAG_TRIES - 1) throw new Error(`R4 COULD NOT RUN: ${what} still answered 404 "error code: 1042" (the request never reached the Worker) after ${resends} re-sends over ${READ_LAG_BOUND_MS} ms; stopping, this is not a pass`);
+				resends++;
+				await sleep(READ_LAG_STEP_MS);
+			}
 			if (r.status !== 404 || body !== 'Not Found') throw new Error(`R4 FAIL: ${what} answered ${r.status}, not a plain 404; stopping`);
-			log(`R4: ${what}: 404 (vantage: this host, public internet, no Cloudflare credentials)`);
+			log(`R4: ${what}: 404 (vantage: this host, public internet, no Cloudflare credentials; ${resends} re-sends on error code 1042)`);
 		}
 		// Sampling. Cell i % cells for deploy i: the cells interleave, so a slow hour hits all of them alike.
 		const seen = new Set();
