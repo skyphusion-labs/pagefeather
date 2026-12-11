@@ -1423,14 +1423,32 @@ class H(http.server.BaseHTTPRequestHandler):
         if "action=rest-nonce" in self.path: return self._send(200, b"abcdef0123")
         if self.path.startswith("/_ocversions"):
             if MODE == "ocv404" or self.headers.get("x-spike-token") != "TOKoc2154": return self._send(404, b"{}")
-            return self._send(200, json.dumps({"signal": "seqlock", "version": 3}).encode(), {"Content-Type": "application/json"})
+            seq = {"ok": True, "table": True, "complete": True, "scheme": "seqlock", "signal": "seqlock",
+                   "objectCacheVersions": "off", "versions": {"posts": {"v": 3, "writers": 0, "hot": False},
+                                                               "post_meta": {"v": 2, "writers": 0, "hot": True}}}
+            trigger = {"ok": True, "table": False, "complete": False, "triggers": [],
+                       "objectCacheVersions": "off", "versions": None}
+            trigger_rows = dict(trigger, table=True, triggers=["wp_skyph_v_posts_ai"], versions={"posts": 3})
+            answers = {"ocv-json": b"not-json", "ocv-type": b"[]", "ocv-shape": b"{}",
+                       "trigger-list": json.dumps(dict(trigger_rows, triggers="wp_skyph_v_posts_ai")).encode(),
+                       "trigger-name": json.dumps(dict(trigger_rows, triggers=[42])).encode(),
+                       "trigger-version": json.dumps(dict(trigger_rows, versions={"posts": -1})).encode(),
+                       "ocv-row": json.dumps(dict(seq, versions={"posts": {"v": 3, "writers": False, "hot": False}})).encode(),
+                       "ocv-failed": json.dumps(dict(seq, ok=False)).encode()}
+            body = answers.get(MODE, json.dumps(trigger if MODE == "trigger" else seq).encode())
+            return self._send(200, body, {"Content-Type": "application/json"})
         self._send(404)
     def do_POST(self):
         self._rec(); n = int(self.headers.get("Content-Length") or 0); self.rfile.read(n)
         if self.path.startswith("/wp-login.php"): return self._send(302, b"", {"Location": "/wp-admin/"})
         if "rest_route=/wp/v2/posts" in self.path:
             h = {"Content-Type": "application/json"}
-            if MODE != "nostats" and self.headers.get("x-spike-token") == "TOKoc2154": h["x-oc-stats"] = json.dumps({"dbN": 5, "groups": {"posts.miss": 1}})
+            if MODE != "nostats" and self.headers.get("x-spike-token") == "TOKoc2154":
+                stats = {"dbN": 5, "dbMs": 2.5, "tables": {"posts": 1}, "groups": {"posts.miss": 1}, "ocKeys": 1, "ocKiB": 0}
+                headers = {"stats-json": "not-json", "stats-type": "[]", "stats-missing": '{"dbN": 5}',
+                           "stats-bool": json.dumps(dict(stats, dbN=True)),
+                           "stats-map": json.dumps(dict(stats, groups=[]))}
+                h["x-oc-stats"] = headers.get(MODE, json.dumps(stats))
             return self._send(201, json.dumps({"id": 42}).encode(), h)
         self._send(404)
     def do_DELETE(self):
@@ -1450,13 +1468,23 @@ ocrun oc-ok ok "$here/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
 ok "oc-evidence: exit 0, the draft save kept its x-oc-stats and the /_ocversions answer is in the file" "$([ "$(cat "$T/oc-ok.rc")" = 0 ] && python3 -I -c "
 import json,sys
 d=json.load(open(sys.argv[1]))
-ok = d['draft_save']['x_oc_stats']['dbN']==5 and d['draft_save']['http']==201 and d['draft_save']['draft_deleted_http']==200 and d['ocversions']['answer']['version']==3
+ok = d['draft_save']['x_oc_stats']['dbN']==5 and d['draft_save']['http']==201 and d['draft_save']['draft_deleted_http']==200 and d['ocversions']['answer']['versions']['posts']['v']==3
 sys.exit(0 if ok else 1)" "$T/oc-ok.json" && echo 0 || echo 1)"
 ok "oc-evidence: the operator token was sent on every answer it kept, the draft was deleted, and no token or password is in the file or the output" "$(grep -q '^POST /?rest_route=/wp/v2/posts.* tok=yes$' "$T/oc-ok.log" && grep -q '^GET /_ocversions tok=yes$' "$T/oc-ok.log" && grep -q '^DELETE .*posts/42.* tok=yes$' "$T/oc-ok.log" && ! grep -qe TOKoc2154 -e ocPWplanted2154 "$T/oc-ok.json" "$T/oc-ok.out" && echo 0 || echo 1)"
 ocrun oc-nostats nostats "$here/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
 ok "oc-evidence: a draft save with NO x-oc-stats header exits 3 and the file says present false (an absent answer is not a kept one)" "$([ "$(cat "$T/oc-nostats.rc")" = 3 ] && grep -q '"x_oc_stats_present": false' "$T/oc-nostats.json" && echo 0 || echo 1)"
 ocrun oc-ocv404 ocv404 "$here/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
 ok "oc-evidence: /_ocversions answering 404 exits 3" "$([ "$(cat "$T/oc-ocv404.rc")" = 3 ] && echo 0 || echo 1)"
+ocrun oc-trigger trigger "$here/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+ok "oc-evidence: a valid trigger status with no table exits 0" "$([ "$(cat "$T/oc-trigger.rc")" = 0 ] && echo 0 || echo 1)"
+oc_rejects() {
+  local n=$1
+  [ "$(cat "$T/$n.rc")" = 3 ] && [ -s "$T/$n.json" ] && grep -q '^DELETE .*posts/42.* tok=yes$' "$T/$n.log"
+}
+for bad in stats-json stats-type stats-missing stats-bool stats-map ocv-json ocv-type ocv-shape ocv-row ocv-failed trigger-list trigger-name trigger-version; do
+  ocrun "oc-$bad" "$bad" "$here/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+  ok "oc-evidence: $bad fails and the draft is deleted" "$(oc_rejects "oc-$bad" && echo 0 || echo 1)"
+done
 ocrun oc-notok ok "$here/oc-evidence.py"
 ok "oc-evidence: no SPIKE_TOKEN exits 2 and makes no request" "$([ "$(cat "$T/oc-notok.rc")" = 2 ] && [ ! -s "$T/oc-notok.log" ] && echo 0 || echo 1)"
 ocmut() {  # ocmut <name> <old> <new>: a copy of the helper under a tree that still reaches runtime/tests (the helper finds break_lib by its own path)
@@ -1474,6 +1502,23 @@ ocrun oc-m3 ok "$T/ocm/m3/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc215
 ok "MUTANT the header is never read: the file loses the x-oc-stats answer (the content assertion can go red)" "$(python3 -I -c "
 import json,sys
 d=json.load(open(sys.argv[1])); sys.exit(0 if d['draft_save']['x_oc_stats'] is None else 1)" "$T/oc-m3.json" && echo 0 || echo 1)"
+
+ocmut stats '        stats_ok = valid_stats(stats)' '        stats_ok = bool(raw)'
+for bad in stats-json stats-type stats-missing; do
+  ocrun "oc-m-$bad" "$bad" "$T/ocm/stats/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+  ok "MUTANT no statistics validation accepts $bad and fails the rejection assertion" "$([ "$(cat "$T/oc-m-$bad.rc")" = 0 ] && ! oc_rejects "oc-m-$bad" && echo 0 || echo 1)"
+done
+ocmut versions '    versions_ok = valid_versions(answer)' '    versions_ok = v["code"] == 200'
+for bad in ocv-json ocv-type ocv-shape ocv-row ocv-failed; do
+  ocrun "oc-m-$bad" "$bad" "$T/ocm/versions/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+  ok "MUTANT no status validation accepts $bad and fails the rejection assertion" "$([ "$(cat "$T/oc-m-$bad.rc")" = 0 ] && ! oc_rejects "oc-m-$bad" && echo 0 || echo 1)"
+done
+
+ocmut triggers '    triggers = value.get("triggers")' '    return True'
+for bad in trigger-list trigger-name trigger-version; do
+  ocrun "oc-m-$bad" "$bad" "$T/ocm/triggers/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+  ok "MUTANT no trigger validation accepts $bad and fails the rejection assertion" "$([ "$(cat "$T/oc-m-$bad.rc")" = 0 ] && ! oc_rejects "oc-m-$bad" && echo 0 || echo 1)"
+done
 
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
