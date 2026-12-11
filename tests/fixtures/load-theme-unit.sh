@@ -2,8 +2,9 @@
 # Load the Theme Unit Test fixture into one plain deploy/wfp site (Gate 2 tier 1, #422). REPLACES
 # the site's whole database and adds the fixture's media to its bucket.
 #
-#   . deploy/wfp/reference.env && WFP_STATE=r2 THEME_UNIT_SQLITE=<file.sqlite.gz> \
+#   ACCOUNT_ID=<the TEST account id> WFP_STATE=r2 THEME_UNIT_SQLITE=<file.sqlite.gz> \
 #     THEME_UNIT_CONTENT=<file.wp-content.tar.gz> tests/fixtures/load-theme-unit.sh <site>
+#   The production account and site map are refused (tests/prod-guard.sh, #2067).
 #
 # The two files come from the private fixtures bucket (tests/fixtures/theme-unit.env). Both must
 # match their SHA-256 pins, or nothing is loaded. Then: deploy/wfp/site import (SQLITE= and
@@ -31,6 +32,9 @@ gzip -dc "$THEME_UNIT_SQLITE" > "$WORK/theme-unit.sqlite"
 # The admin login is user ID 1 of the fixture (admin).
 LOGIN=admin
 
+# #2067: the checks above are local (the pins). The first write is the import below: refused on the production account or site map before it.
+# shellcheck disable=SC1091
+. "$HERE/../prod-guard.sh"; pg_guard_wfp || exit 23
 mkdir -m 700 "$WORK/import"
 SQLITE="$WORK/theme-unit.sqlite" CONTENT="$THEME_UNIT_CONTENT" WORK="$WORK/import" "$ROOT/deploy/wfp/site" import "$s"
 

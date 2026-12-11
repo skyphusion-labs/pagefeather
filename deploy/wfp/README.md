@@ -28,7 +28,7 @@ export CLOUDFLARE_API_TOKEN=...   # the deploy token: see "The deploy token" bel
 export ACCOUNT_ID=...             # your Cloudflare account id. No default: every tool stops with exit 2 without it
 # Optional, both or neither: a SaaS home zone you own (see "Limits: what edge security this installs" below).
 # export WFP_SAAS_ZONE_ID=...  WFP_SAAS_FALLBACK=fallback.your-zone.example
-# The Skyphusion reference deploy sets its own ACCOUNT_ID, WFP_ZONE_ID, WFP_SUBDOMAIN, WFP_SAAS_ZONE_ID and WFP_SAAS_FALLBACK with:  . deploy/wfp/reference.env
+# A test site never goes on the account this file sets (docs/runbooks/test-sites.md). The Skyphusion reference deploy sets its own ACCOUNT_ID, WFP_ZONE_ID, WFP_SUBDOMAIN, WFP_SAAS_ZONE_ID and WFP_SAAS_FALLBACK with:  . deploy/wfp/reference.env
 # Nothing else in deploy/wfp names a Skyphusion account, zone or subdomain, and no value above has a default (#1889).
 ./deploy/wfp/up.sh                # SITES="one two" by default
 ./deploy/wfp/down.sh              # removes all of it; every step is checked against the API (a SaaS home in the state needs WFP_SAAS_DOWN=<zone id>, see Limits)

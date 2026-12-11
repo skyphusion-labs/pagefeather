@@ -183,10 +183,11 @@ run_rb() {  # run_rb <dir> <live id> <front code> <want id>: the REAL rbread blo
   ( set -uo pipefail; RB_SLEEP=0; LIVE=$2; FRONT=$3; live_id() { printf '%s' "$LIVE"; }; front_code() { printf '%s' "$FRONT"; }; eval "$(extract "$1/pc1202-s2-job.sh" rbread)"; rolled_back_ok "$4"; echo $? )
 }
 run_brick() {  # run_brick <dir> <remove exit code> <remove log line>: the REAL brick block (brick_replace_b, cooldown 1 s as an ARGUMENT) over a shim `deploy/wfp/site` whose removal takes 1 s; prints rc, the three variables it resets, whether the cooldown loop slept AFTER the removal ended, read from a marker the sleep shim writes, never from the clock (w) and RB_WAITED (rbw)
-  ( set -uo pipefail; w=$(mktemp -d "$T/brick.XXXXXX"); mkdir -p "$w/deploy/wfp" "$w/o"; : > "$w/deploy/wfp/reference.env"
+  ( set -uo pipefail; w=$(mktemp -d "$T/brick.XXXXXX"); mkdir -p "$w/deploy/wfp" "$w/o"
     printf '#!/bin/bash\nsleep 1\n: > "%s/rm_end"\necho "%s"\nexit %s\n' "$w" "$3" "$2" > "$w/deploy/wfp/site"; chmod +x "$w/deploy/wfp/site"
     cd "$w" || exit 99; O=$w/o; SITE=pc1202b; ADDED=" pc1202b"; B_ADDED=1; STORE_DONE=1; log() { :; }
     sleep() { [ ! -e "$w/rm_end" ] || : >> "$w/slept_after_rm"; command sleep "$@"; }   # the cooldown loop itself marks a sleep made AFTER the removal ended; no wall-clock reading (#1992)
+    pg_guard_wfp() { return 0; }   # #2067: the shared guard has its own tests (tests/prod-guard-test.sh); here the removal and its read-back are the subject
     eval "$(extract "$1/pc1202-s2-job.sh" brick)"; rc=0; brick_replace_b p1 1 || rc=$?
     echo "rc=$rc ADDED='$ADDED' B=$B_ADDED S=$STORE_DONE w=$([ -e "$w/slept_after_rm" ] && echo waited || echo nowait) rbw=$([ "${RB_WAITED:-x}" -ge 1 ] 2> /dev/null && echo y || echo n)" )
 }

@@ -42,7 +42,7 @@ for f in tests/conformance/scan.py tests/conformance/redact.py tests/conformance
   [ -f "$f" ] || { echo "CHECK: PF_SHA has no $f"; exit 17; }
 done
 # Packages and engine for the deploy tools, from the lock file, as root, no creds. (Third-party package scripts run here: trusted by choice, no creds yet.)
-( . deploy/wfp/reference.env; export ACCOUNT_ID; . deploy/wfp/lib.sh; cd "$APP"; npm ci --silent; engine_ensure; ./prepare.sh )
+( . deploy/wfp/lib.sh; cd "$APP"; npm ci --silent; engine_ensure; ./prepare.sh )
 ( cd deploy/wfp && [ ! -f package-lock.json ] || npm ci --silent )
 # The sample store: fetched and pin-checked here (a 1 h url), so phase 3 fetches nothing.
 curl -q -fsSL -o /root/sample-store.sql.gz "$FIXTURE_URL"

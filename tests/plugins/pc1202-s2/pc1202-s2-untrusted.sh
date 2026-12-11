@@ -18,8 +18,7 @@ mkdir -p "$W"
 git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD"
 cd "$PFD" && git checkout -q "$PF_SHA"
 [ "$(git rev-parse HEAD)" = "$PF_SHA" ] || { echo "clone HEAD is not PF_SHA"; exit 13; }
-. deploy/wfp/reference.env; export ACCOUNT_ID
-. deploy/wfp/lib.sh
+. deploy/wfp/lib.sh   # #2067: no reference.env (the production account); this phase holds no credential and makes no API call
 # every slug of the plugin list is in the build (the harness runs them one at a time, each activated by the harness)
 # S2-ONE (lead ruling, #1649 7384819342; #1673): ONE box per tier, and every bundle is the base plus ONE plugin plus the known-bad fixture. All 60
 # installed plugins together run the isolate out of memory (s2d), so the installed set stays small. TIER is a or b; BATCH is N-M, a 1-based line range of

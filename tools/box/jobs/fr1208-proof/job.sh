@@ -131,11 +131,18 @@ onboarding() {
   pscale api "organizations/$PSCALE_ORG/databases/$SITE" > "$RT/db-read.json" || return 1
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("cloudflare_billed:", d.get("cloudflare_billed")); sys.exit(0 if d.get("cloudflare_billed") is True else 1)' "$RT/db-read.json"
 }
+# #2067: the shared harness guard (tests/prod-guard.sh) refuses the production account and the production site map by id, on the EFFECTIVE values,
+# before the FIRST write (the onboarding makes a Hyperdrive config on the account) and again before each later write and in the remove subshell. up.sh makes the shared stack, so a state that holds
+# nothing yet may pass here (--creating); every later call needs the site map id to read, and not to be production's.
+# shellcheck source=../../../../tests/prod-guard.sh
+. tests/prod-guard.sh
+pg_guard_wfp --creating || { FAILED_STEP="harness guard (before the onboarding)"; log "CHECK: the harness guard refused the account or the site map: STOP"; exit 23; }
 step onboarding onboarding
 # ---- 02, 03: the shared pieces and the site, each from the staged build (BUILD=0: root builds nothing, TM-FR1208-BOX 1)
 step stage-b stage_build b
 step up env BUILD=0 SITES=none ./deploy/wfp/up.sh
 step stage-a stage_build a
+pg_guard_wfp || { FAILED_STEP="harness guard (before site add)"; log "CHECK: the harness guard refused the account or the site map: STOP"; exit 23; }
 step site-add env BUILD=0 KIND=a WOO_ACTIVE=1 ONBOARD_ENV=onboard.env ./deploy/wfp/site add "$SITE"
 T_ADD=$(epoch)
 # the secrets of the site are masked from here on (the add printed the admin password once)
@@ -195,6 +202,7 @@ remove_and_read() (  # the body is a SUBSHELL ( ), so the creds2 token and its P
   set -a; . "$RT/creds2.env"; set +a
   export PLANETSCALE_SERVICE_TOKEN_ID=$PS_REMOVE_TOKEN_ID PLANETSCALE_SERVICE_TOKEN=$PS_REMOVE_TOKEN
   unset PS_REMOVE_TOKEN_ID PS_REMOVE_TOKEN
+  pg_guard_wfp || exit 1   # #2067: in this subshell, in its environment, before the write
   DELETE_DATABASE=$DELETE_DATABASE ./deploy/wfp/site remove "$SITE" || exit 1
   rc=0
   out=$(pscale database show "$SITE" --org "$PSCALE_ORG" 2>&1) || rc=$?
@@ -207,12 +215,14 @@ step site-remove remove_and_read
 rm -f "$RT/creds2.env"
 second_remove() {  # #1939: no Hyperdrive config is left, the namespace still is. A clean refusal or no-op; never a crash on the empty list.
   local rc=0
+  pg_guard_wfp || return 1   # #2067
   ./deploy/wfp/site remove "$SITE" || rc=$?
   echo "second site remove: exit $rc"
   [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "CHECK: exit $rc is neither a no-op (0) nor a clean refusal (2)"; return 1; }
 }
 step second-remove second_remove
 ! grep -qiE 'Traceback|TypeError|ReferenceError|unbound variable|command not found|Cannot read prop' "$O"/step-*-second-remove.log || { FAILED_STEP="second-remove (a crash text)"; exit 22; }
+pg_guard_wfp || { FAILED_STEP="harness guard (before down.sh)"; log "CHECK: the harness guard refused the account or the site map: STOP"; exit 23; }   # #2067
 step down ./deploy/wfp/down.sh
 readbacks() {
   local ns hd kv

@@ -102,6 +102,11 @@ esac
 case "$CLOUDFLARE_ACCOUNT_ID" in
   *[!A-Za-z0-9]*) die_cnm "CLOUDFLARE_ACCOUNT_ID has an unexpected character" ;;
 esac
+# #2067: the production account and the production site map are refused by id, before anything is created (tests/prod-guard.sh).
+# This harness writes the site map by key, so it checks the id it puts in the URL.
+# shellcheck source=../../../tests/prod-guard.sh
+. "$ROOT/tests/prod-guard.sh"
+{ pg_check_account "$CLOUDFLARE_ACCOUNT_ID" && pg_check_sitemap "$WFP_KV_ID"; } || { echo "refusing: this harness runs on a test account and a test site map only" >&2; exit 2; }
 case "$WFP_KV_ID" in
   *[!A-Za-z0-9]*) die_cnm "WFP_KV_ID has an unexpected character" ;;
 esac

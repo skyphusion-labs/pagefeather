@@ -21,6 +21,8 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
+# #2067: a harness never writes to the production account or the production site map (tests/prod-guard.sh), whatever the environment says.
+. "$ROOT/tests/prod-guard.sh"; pg_guard_wfp || exit 23
 tfr_init shared -input=false >/dev/null || { echo "measure-activation.sh: terraform init of the shared root failed (read the error above); nothing was changed" >&2; exit 1; }
 SUB=$(subdomain); export SUB
 # #2164: an unreadable list is a stop of its own, not "site one is missing".

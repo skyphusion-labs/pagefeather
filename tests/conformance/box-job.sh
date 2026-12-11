@@ -118,6 +118,10 @@ acct_check() {  # acct_check <id>: the ONE account check (RV-2072 B1), used by t
 stack_env() {  # the WfP stack of THIS job, from creds.env and the job inputs; NEVER deploy/wfp/reference.env (the production account). Run in every subshell that calls deploy/wfp
   local a=${CLOUDFLARE_ACCOUNT_ID:-$(cred CLOUDFLARE_ACCOUNT_ID)}
   local m; m=$(acct_check "$a") || { echo "stack_env: $m"; return 64; }   # the value that is EXPORTED is the value that is checked
+  # #2067: the ONE harness guard (tests/prod-guard.sh), after the clone, in every subshell that runs this function. The early check above
+  # (before the clone exists) keeps its own copy of the production ids; tests/prod-guard-test.sh pins that the two agree.
+  # shellcheck source=../prod-guard.sh
+  { . "$PFD/tests/prod-guard.sh" && pg_check_account "$a"; } || { echo "stack_env: the shared harness guard refused the account (or is not in the clone)"; return 64; }
   ACCOUNT_ID=$a; CLOUDFLARE_ACCOUNT_ID=$a; WFP_STATE=r2
   export ACCOUNT_ID CLOUDFLARE_ACCOUNT_ID WFP_STATE
   unset WFP_ZONE_ID WFP_SUBDOMAIN WFP_SAAS_ZONE_ID WFP_SAAS_FALLBACK WFP_CUSTOM_DOMAIN   # no SaaS zone, no custom domain: phase A, workers.dev
@@ -132,6 +136,8 @@ sitemap_guard() {  # reads (a read, not a write) the id of the site map the stac
   id=$( ( stack_env && cd "$PFD" && . deploy/wfp/lib.sh && tfr shared init -input=false >/dev/null && tfr shared output -raw kv_namespace_id ) 2>/dev/null ) || id=""
   [[ $id =~ ^[0-9a-f]{32}$ ]] || { log "stack guard: the site map id of the stack could not be read (no shared pieces on this account, or the state is unreadable): REFUSED"; return 1; }
   case $id in "$PROD_SITEMAP_PREFIX"*) log "stack guard: the site map of this stack is the PRODUCTION one (id ${id:0:8}...): REFUSED"; return 1;; esac
+  # shellcheck source=../prod-guard.sh
+  { . "$PFD/tests/prod-guard.sh" && pg_check_sitemap "$id"; } || { log "stack guard: the shared harness guard refused the site map id: REFUSED"; return 1; }   # #2067
   STACK_SITEMAP=$id; log "stack guard: site map id ${id:0:8}... is not the production one"
 }
 tmo() { timeout "$@"; }   # one place for the time limits; the box is Ubuntu (coreutils timeout)
