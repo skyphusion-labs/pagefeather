@@ -184,9 +184,9 @@ Wrangler. `main(argv, env)` takes `setup` or `teardown`; the `pagefeather` bin (
 
 ```
 WFP_SAAS_ZONE_ID=<zone id> WFP_SAAS_FALLBACK=<fallback.zone.name> CLOUDFLARE_API_TOKEN=<setup token> \
-  pagefeather setup --zone-name <zone.name>
-pagefeather teardown --zone-name <zone.name>          # a dry run: it prints the plan and changes nothing
-pagefeather teardown --zone-name <zone.name> --yes    # deletes
+  pagefeather wfp setup --zone-name <zone.name>
+pagefeather wfp teardown --zone-name <zone.name>      # a dry run: it prints the plan and changes nothing
+pagefeather wfp teardown --zone-name <zone.name> --yes # deletes
 ```
 
 Read the token from a mode 600 file or `read -rs`; never type it on the command line. `--zone-name` is required and must equal
@@ -264,7 +264,7 @@ bucket (see `HARDENING.md`, bundle source).
 
 The same code runs as one command, with no clone: `npx pagefeather <command>`. Run it from the repository folder as `node bin/pagefeather.mjs <command>`.
 
-- `pagefeather site add|remove|update|hostname|list ...` is `deploy/provision/cli.mjs`.
+- `pagefeather wfp site add|remove|update|hostname|list ...` is `deploy/provision/cli.mjs`.
 - `pagefeather onboard planetscale|external ...` is `deploy/onboard/onboard.mjs`. `azure` and `vultr` are refused through the package: `azure` defaults to a reference host that is not yours, and `vultr` runs Terraform from a folder the package does not ship. Use a clone for those.
 - `pagefeather --version` and `--help`.
 
