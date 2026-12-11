@@ -461,13 +461,14 @@ STUB
 res=$(grep -c "^site " "$ROOT/resources.txt" 2>/dev/null); res=${res:-0}
 echo "dbclock=${DB_CLOCK_TICK-unset}" >> "$AR/dbclock"
 echo "seqlock=${OBJECT_CACHE_SEQLOCK-unset} l2=${OBJECT_CACHE_L2-unset} throwaway=${THROWAWAY-unset}" >> "$AR/ocenv"
+echo "bsp=${BOOT_SQL_PREFETCH-unset}" >> "$AR/bspenv"
 echo "deploy.sh NAME=$NAME VARIANT=$VARIANT MYSQL=$MYSQL STATE=$DEPLOY_STATE BUCKET=$STATE_BUCKET pwset=${MYSQL_PASSWORD:+yes} db=$MYSQL_DATABASE media=$MEDIA provider=$HYPERDRIVE_PROVIDER sqlmode=${HYPERDRIVE_SQL_MODE:-unset} res=$res" >> "$AR/deploys"
 env | cut -d= -f1 | sort > "$AR/deploy-env.names"
 exit "$(cat "$AR/site.rc" 2>/dev/null || echo 0)"
 STUB
   chmod +x "$AR/pf/deploy/wfp/site" "$AR/pf/deploy/deploy.sh"
   printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$gj" > "$AR/grants.json"
-  ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; SITE_KIND=$kind; ARMS="${TEST_ARMS:-wp wc wc-api}"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}; OBJECT_CACHE_SEQLOCK=${TEST_SEQ:-}; OBJECT_CACHE_L2=${TEST_L2:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
+  ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; SITE_KIND=$kind; ARMS="${TEST_ARMS:-wp wc wc-api}"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}; OBJECT_CACHE_SEQLOCK=${TEST_SEQ:-}; OBJECT_CACHE_L2=${TEST_L2:-}; BOOT_SQL_PREFETCH=${TEST_BSP:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
     SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=$gc; STATE_CODE=$stc; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
     for f in cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite; do eval "$(fn "$sc" $f)"; done
     log() { :; }; sleep() { :; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
@@ -1414,6 +1415,45 @@ mutate "$here/box-job.sh" "$T/m/cnd2.sh" '    echo "object_cache_seqlock: ${OBJE
 R=$T/m-cnd2; mkroot "$R" "$here"; mkaa "$R"; echo 404 > "$R/state.code"
 run "$R" "$T/m/cnd2.sh" SITE_KIND=approach-a PATH="$R/bin:$PATH" AWS_ACCESS_KEY_ID=kidFIXTURE0123 AWS_SECRET_ACCESS_KEY=secFIXTURE0123456789abcdef CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788 OBJECT_CACHE_SEQLOCK=1  # gitleaks:allow (a planted fake)
 ok "MUTANT the seqlock line is not written: the seqlock assertion goes red" "$(grep -q '^object_cache_seqlock: 1 ' "$R/out/conditions.txt" && echo 1 || echo 0)"
+
+echo "-- bq1211 (#2201 item 3, #2246): BOOT_SQL_PREFETCH, unset, on or off, approach-a only; refused before any API call"
+for v in on off; do
+  R=$T/p-bsp-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded BOOT_SQL_PREFETCH=$v
+  ok "BOOT_SQL_PREFETCH=$v on approach-a passes the preflight (reaches apt-get)" "$(wentOn "$R")"
+done
+for v in 1 0 yes "on;x" bspFixtureValue2201; do
+  R=$T/p-bsp-bad-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded BOOT_SQL_PREFETCH="$v"
+  ok "invalid BOOT_SQL_PREFETCH [$v] is refused before API calls, STOP.txt names the input only" "$(refused "$R" && grep -Fq 'BOOT_SQL_PREFETCH must be unset, on or off: refused' "$R/out/STOP.txt" && ! grep -Fq bspFixtureValue2201 "$R/out/STOP.txt" && echo 0 || echo 1)"
+done
+R=$T/p-bsp-a; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded BOOT_SQL_PREFETCH=on
+ok "BOOT_SQL_PREFETCH=on on kind a is refused (approach-a only)" "$(refused "$R" && grep -q 'BOOT_SQL_PREFETCH is for tier approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/p-bsp-b; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh" SITE_KIND=b-dosql BOOT_SQL_PREFETCH=off
+ok "BOOT_SQL_PREFETCH=off on b-dosql is refused (approach-a only)" "$(refused "$R" && grep -q 'BOOT_SQL_PREFETCH is for tier approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/bsp1.sh" '  case ${BOOT_SQL_PREFETCH:-} in ""|on|off) ;; *) echo "BOOT_SQL_PREFETCH must be unset, on or off: refused"; bad=1;; esac   # bq1211 #2201' ':'
+R=$T/m-bsp1; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/bsp1.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded BOOT_SQL_PREFETCH=1
+ok "MUTANT the BOOT_SQL_PREFETCH value check removed: BOOT_SQL_PREFETCH=1 gets through (the test can go red)" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/bsp2.sh" '  [ -z "${BOOT_SQL_PREFETCH:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "BOOT_SQL_PREFETCH is for tier approach-a only: refused"; bad=1; }' ':'
+R=$T/m-bsp2; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/bsp2.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded BOOT_SQL_PREFETCH=on
+ok "MUTANT the BOOT_SQL_PREFETCH tier check removed: kind a gets through" "$(wentOn "$R")"
+A=$T/bsp-def; addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
+ok "BOOT_SQL_PREFETCH unset: deploy.sh sees it unset, for both sites" "$([ "$(grep -c '^bsp=unset$' "$A/bspenv")" = 2 ] && echo 0 || echo 1)"
+for v in on off; do
+  A=$T/bsp-$v; TEST_BSP=$v addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
+  ok "BOOT_SQL_PREFETCH=$v: deploy.sh gets it as an env var, for both sites" "$([ "$(grep -c "^bsp=$v\$" "$A/bspenv")" = 2 ] && echo 0 || echo 1)"
+done
+mutate "$here/box-job.sh" "$T/m/bsp3.sh" '    [ -z "${BOOT_SQL_PREFETCH:-}" ] || export BOOT_SQL_PREFETCH   # bq1211 #2201: the flag runtime/boot-prefetch.mjs reads; deploy/ passes it on once #2246 lands' '    :'
+A=$T/m-bsp3; TEST_BSP=on addrun "$T/m/bsp3.sh" "$A" approach-a "$GOODG" 200
+ok "MUTANT the BOOT_SQL_PREFETCH export removed: deploy.sh does not see BOOT_SQL_PREFETCH=on (the pass-through test can go red)" "$(grep -q '^bsp=on$' "$A/bspenv" && echo 1 || echo 0)"
+R=$T/fa-bsp; mkroot "$R" "$here"; mkaa "$R"; echo 404 > "$R/state.code"
+run "$R" "$here/box-job.sh" SITE_KIND=approach-a PATH="$R/bin:$PATH" AWS_ACCESS_KEY_ID=kidFIXTURE0123 AWS_SECRET_ACCESS_KEY=secFIXTURE0123456789abcdef CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788 BOOT_SQL_PREFETCH=on  # gitleaks:allow (a planted fake)
+ok "conditions.txt records boot_sql_prefetch on" "$(grep -q '^boot_sql_prefetch: on ' "$R/out/conditions.txt" && echo 0 || echo 1)"
+R=$T/fa-bsp0; mkroot "$R" "$here"; mkaa "$R"; echo 404 > "$R/state.code"; aarun "$R"
+ok "conditions.txt with BOOT_SQL_PREFETCH unset says unset (not a guess)" "$(grep -q '^boot_sql_prefetch: unset ' "$R/out/conditions.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/bsp4.sh" '    echo "boot_sql_prefetch: ${BOOT_SQL_PREFETCH:-unset} (approach-a only; exported to deploy.sh for every site this job adds; deploy/ reads it once #2246 lands)"
+' ''
+R=$T/m-bsp4; mkroot "$R" "$here"; mkaa "$R"; echo 404 > "$R/state.code"
+run "$R" "$T/m/bsp4.sh" SITE_KIND=approach-a PATH="$R/bin:$PATH" AWS_ACCESS_KEY_ID=kidFIXTURE0123 AWS_SECRET_ACCESS_KEY=secFIXTURE0123456789abcdef CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788 BOOT_SQL_PREFETCH=on  # gitleaks:allow (a planted fake)
+ok "MUTANT the boot_sql_prefetch line is not written: the conditions assertion goes red" "$(grep -q '^boot_sql_prefetch: on ' "$R/out/conditions.txt" && echo 1 || echo 0)"
 
 echo "-- ab1210 (#2153 step 2): oc-evidence.py keeps one x-oc-stats header of a draft save and the /_ocversions answer, and can fail"
 cat > "$T/oc-stub.py" <<'PYEOF'
