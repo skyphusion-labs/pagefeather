@@ -81,6 +81,8 @@ Full figures: [cost](docs/guide/cost.md).
 - [Engineering](docs/engineering/README.md): how it works, conformance, measured results, IaC.
 - [Docs map](docs/README.md) and the [deploy reference](deploy/README.md).
 
+If you use an engine mirror, keep logins out of `LEAN_BASE_URL` and `PF_ENGINE_BASE_URL`. Use a public base URL. See [engine download settings](deploy/README.md#engine-download-settings).
+
 The repository was named `wordpress-on-cloudflare` before 2026-11-13.
 
 ## Contributing

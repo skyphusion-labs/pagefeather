@@ -226,6 +226,12 @@ The admin memory fixes built on the b-dosql path, for approach A (b-dosql has th
 
 Before the upload, `deploy/wfp/remote_assets_check.py` refuses a remote build whose config lacks the `ASSETS` binding or `/_pf/` first. It is the same guard that deploy/wfp runs.
 
+### Engine download settings
+
+`LEAN_BASE_URL` in [the engine lock](../runtime/engine.lock) sets the download base for the pinned engine. Set `PF_ENGINE_BASE_URL` to use a mirror. The build adds each asset name to the base URL and checks the file against its pinned SHA-256 hash.
+
+Use a public base URL. Keep logins and signed query strings out of both settings. The URL may appear in deploy records or error logs. For private assets, download each file separately with its signed URL and check both hashes against the engine lock. Then set `PF_ENGINE_JS` and `PF_ENGINE_WASM` to the local files.
+
 ### Workers Logs (`OBSERVABILITY`, variants `b-do`, `b-dosql` and `a`)
 
 Off unless set; the values are deploy/wfp's (`deploy/observability.sh`). `0` renders an explicit `enabled = false`; `1` logs events only (our structured lines and uncaught exceptions, no request metadata); `full` adds the invocation logs, each request's outcome, URL, client IP and user agent, so it is for a throwaway only, and enforced: `full` needs `THROWAWAY=1` on the run (an explicit statement that the site is a throwaway; without it the deploy is refused, so an unmarked site fails closed), and it is refused for a site in `deploy/live-sites/` even with `THROWAWAY=1`. With `1` or `full`, right after the upload `deploy/wfp/obs_settings.py redact-or-off` sets `redact_query_string` and reads it back; if it does not read back, the logs are turned off and the deploy fails.
