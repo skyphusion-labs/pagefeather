@@ -22,8 +22,11 @@
 # A trap in the probe's own subshell runs the cleanup on every exit path of the probe, signals included: the Worker is
 # treated as MADE from before the PUT is sent, and only Cloudflare's own code 100328 on a 4xx clears that (a signal
 # during the upload may land after Cloudflare accepted it). The cleanup ignores INT and TERM while it runs. The
-# read-back after the delete is bounded (deploy/lib/gone-wait.sh; GONE_WAIT_S, here 30 s by default, and GONE_POLL_S),
-# because Cloudflare can answer 200 for a moment after a script delete.
+# read-back after the delete is bounded (deploy/lib/gone-wait.sh; GONE_WAIT_S, its own default of 90 s, and GONE_POLL_S,
+# here 2 s by default), because Cloudflare can answer 200 for a moment after a script delete.
+# One limit remains that no code can close: a PUT that a signal cuts can still be accepted by Cloudflare AFTER the cleanup
+# DELETE read back 404. Then the probe stays and nothing says so (it has a random pf-plancheck- name and no data).
+# Temp files: this subshell's TMPDIR is its own temp dir, removed by the cleanup, so cf_curl leaves nothing behind.
 # PF_CF_API_BASE is a hook for deploy/tests/plan-check-test.sh ONLY (cf_curl holds it to loopback); never set it in a deploy.
 # Test: deploy/tests/plan-check-test.sh.
 
@@ -44,8 +47,13 @@ plan_check_a() {
   (
     set +e
     umask 077
-    local w name url code body rc cf_code made=0
+    # No `local` here: the EXIT trap reads w, name, url and made, and under bash 3.2 started as `bash -c` it can run after
+    # a function scope is gone. The subshell already scopes these names.
+    made=0
     w=$(mktemp -d "${TMPDIR:-/tmp}/pf-plancheck.XXXXXX") || exit 1
+    # Every cf_curl temp dir of this probe lives under $w, so the cleanup's rm -rf takes any leftover (bash 3.2 runs no
+    # EXIT trap for a cf_curl subshell started from inside the cleanup trap).
+    export TMPDIR="$w"
     name=pf-plancheck-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
     # A name that is not 12 random hex characters (od or /dev/urandom failed) would PUT over a fixed path: refuse.
     [[ "$name" =~ ^pf-plancheck-[0-9a-f]{12}$ ]] || { echo "plan check (#2197): could not make a random probe name (got '$name'); refusing to go on" >&2; rm -rf "$w"; exit 1; }
@@ -57,7 +65,7 @@ plan_check_a() {
       if [ "$made" = 1 ]; then
         d=$(cf_curl -s -o "$w/del" -w '%{http_code}' -X DELETE "$url")
         case "$d" in 2??|404) ;; *) echo "plan check (#2197): the probe Worker $name could NOT be deleted (HTTP ${d:-none}). Remove the Worker script $name from account $ACCOUNT_ID by hand before you go on." >&2; rm -rf "$w"; exit 1 ;; esac
-        GONE_WAIT_S=${GONE_WAIT_S:-30} GONE_POLL_S=${GONE_POLL_S:-2} wait_gone plan_check_gone_probe
+        GONE_POLL_S=${GONE_POLL_S:-2} wait_gone plan_check_gone_probe
         g=$?
         [ "$g" = 0 ] || { echo "plan check (#2197): the probe Worker $name did not read back 404 after the delete (last answer ${GONE_LAST:-none}). Remove the Worker script $name from account $ACCOUNT_ID by hand before you go on." >&2; rm -rf "$w"; exit 1; }
       fi
@@ -96,6 +104,7 @@ except Exception:
       exit 0
     fi
     # Not a clean answer either way: the upload may have been accepted, so the cleanup deletes and reads back.
+    [ "$cf_code" != free ] || cf_code=100328 # shown as the number; reached with free only when the HTTP status was not 4xx
     echo "plan check (#2197): could not tell Free from Paid: HTTP ${code:-none}, Cloudflare error code(s) $cf_code (transfer exit $rc). Failing closed; nothing else was started." >&2
     exit 1
   )

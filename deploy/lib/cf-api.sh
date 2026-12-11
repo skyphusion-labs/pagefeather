@@ -45,6 +45,14 @@ cf_curl() {
     # The path is written into the trap text now; the subshell's EXIT removes the token file, the body and the stdin copy.
     trap "rm -rf $(printf '%q' "$w")" EXIT
     chmod 700 "$w" || exit 1
+    # Temp-file hygiene under bash 3.2 (the shebang of deploy.sh on macOS): it runs no EXIT trap for a subshell that is
+    # started from inside the caller's EXIT trap, nor after a signal. So the normal return below removes $w itself, and
+    # HUP, INT and TERM remove it and exit 128+signal. A signal the caller ignores on purpose stays ignored.
+    for sg in HUP:129 INT:130 TERM:143; do
+      [ -z "$(trap -p "${sg%%:*}")" ] || continue
+      # shellcheck disable=SC2064 # the path and the exit code are fixed into the trap text now, on purpose
+      trap "rm -rf $(printf '%q' "$w"); exit ${sg##*:}" "${sg%%:*}"
+    done
     # The knobs are digits only, else the default (ernst rt1209 #4: a non-number looped for ever, and bash arithmetic
     # runs a $( ) inside a variable). Tries are capped at 10.
     tries=${CF_RETRY_TRIES:-4}; base=${CF_RETRY_BASE_S:-2}; ramax=${CF_RETRY_AFTER_MAX_S:-60}
@@ -156,6 +164,7 @@ cf_curl() {
     if [ -n "$out" ] && [ "$out" != /dev/null ]; then
       if [ "$out" = - ]; then cat "$w/body" 2>/dev/null; else cat "$w/body" > "$out" 2>/dev/null || : > "$out"; fi
     fi
+    rm -rf "$w"
     exit "$rc"
   )
 }

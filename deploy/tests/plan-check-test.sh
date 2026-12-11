@@ -5,6 +5,12 @@
 #   deploy/tests/plan-check-test.sh
 # Scenarios: Free (100328), Paid (accepted, deleted, read back 404), Paid with a failed delete, Paid whose delete is
 # answered but the Worker still reads back, another error, an answer that is not JSON, and no connection.
+# Temp-file hygiene: after the Paid, signal and failure scenarios no pf-cfapi.* dir and no file holding the test token may
+# stay under the run's TMPDIR, and a TERM during one cf_curl call must leave none either. The shebang of deploy/deploy.sh
+# is /bin/bash, which is 3.2.57 on macOS; bash 3.2 does not run the EXIT trap of a subshell started from inside an EXIT
+# trap, nor after a signal. LIMIT: CI runs bash 5 on ubuntu, so the bash 3.2 behaviour is PROVEN only by a run on a Mac with
+# /bin/bash (run this file as: /bin/bash deploy/tests/plan-check-test.sh). Without the fix these cases were measured red under
+# both /bin/bash 3.2.57 and bash 5.3.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/plan-check-test.XXXXXX"); trap '[ -z "${SRV:-}" ] || kill "$SRV" 2>/dev/null; rm -rf "${T:?}"' EXIT
@@ -59,7 +65,7 @@ DRV
 # deploy.sh VARIANT=a must get past every local check to the plan check: npm engine (no fetch), an external MySQL host.
 run() { # run <scenario> [port override] ; sets rc, $T/out, $T/calls, $T/api.log
   local scen=$1 port=${2:-}
-  rm -f "$T/calls" "$T/api.log" "$T/api.log.put"; : > "$T/out"
+  rm -f "$T/calls" "$T/api.log" "$T/api.log.put"; : > "$T/out"; rm -rf "$T"/pf-cfapi.* "$T"/pf-plancheck.*
   if [ -z "$port" ]; then
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     SCEN=$scen LOG="$T/api.log" python3 "$T/api.py" "$port" & SRV=$!
@@ -77,6 +83,10 @@ stopsrv() { [ -z "${SRV:-}" ] || { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/n
 calls() { [ -s "$T/calls" ] && cat "$T/calls" || true; }
 has() { grep -q -- "$1" "$T/out" && echo 1 || echo 0; }
 alog() { [ -f "$T/api.log" ] && cat "$T/api.log" || true; }
+# Sets LEFT to the pf-cfapi.* and pf-plancheck.* dirs and the files holding the test token under the run's TMPDIR ($T).
+LEFT=""
+leftovers() { LEFT=$( { find "$T" \( -name 'pf-cfapi.*' -o -name 'pf-plancheck.*' \) 2>/dev/null; grep -rl -- test-token "$T" 2>/dev/null; } | sed "s#^$T/##" | sort -u | tr '\n' ' '); }
+nolefts() { leftovers; ok "$1: no pf-cfapi dir and no file with the test token left under TMPDIR [${LEFT:-none}]" "$([ -z "$LEFT" ] && echo 1 || echo 0)"; }
 
 run free
 ok "FREE: exit 2 (rc $rc)" "$([ $rc = 2 ] && echo 1 || echo 0)"
@@ -85,10 +95,12 @@ ok "FREE: terraform, wrangler, npm and npx were never called" "$([ -z "$(calls)"
 ok "FREE: one PUT, no DELETE (nothing was made, nothing to delete)" "$([ "$(alog | grep -c '^PUT')" = 1 ] && ! alog | grep -q '^DELETE' && echo 1 || echo 0)"
 ok "FREE: the probe carried limits.cpu_ms from render-conf.sh and a pf-plancheck- name" "$(grep -aq '"cpu_ms":30000' "$T/api.log.put" && alog | grep -q 'scripts/pf-plancheck-[0-9a-f]\{12\}$' && echo 1 || echo 0)"
 ok "FREE: no data-plane stop message (left_behind stays silent)" "$(! grep -q 'AFTER Terraform' "$T/out" && echo 1 || echo 0)"
+nolefts FREE
 
 run paid
 ok "PAID: the probe is deleted and read back 404, then the deploy goes on to Terraform (stub exit 97)" "$([ "$(alog | sed -n 1p | cut -d' ' -f1)$(alog | sed -n 2p | cut -d' ' -f1)$(alog | sed -n 3p | cut -d' ' -f1)" = PUTDELETEGET ] && calls | grep -q '^terraform' && echo 1 || echo 0)"
 ok "PAID: Terraform's first call saw all 3 probe requests (PUT, DELETE, GET) already made" "$(calls | head -1 | grep -q 'api_lines=3' && echo 1 || echo 0)"
+nolefts PAID
 
 # MUST 1 (ernst RV-2206): a signal during the upload, which Cloudflare accepts and answers late, must still delete and read back
 # the probe. The signal goes to the whole process group; deploy.sh dies at once and the probe subshell finishes the cleanup.
@@ -96,11 +108,21 @@ settle() { for _ in $(seq 1 40); do alog | grep -q '^GET' && return 0; sleep 0.2
 for sg in TERM INT; do
   SIG=SIG$sg; run slowput; SIG=; settle; sleep 0.5; stopsrv
   pth=$(alog | sed -n 's/^PUT //p' | head -1)
+  nolefts "SIGNAL $sg during a slow accepted PUT"
   ok "SIGNAL $sg during a slow accepted PUT: the stub saw DELETE and GET for the same probe name" "$([ -n "$pth" ] && alog | grep -qx "DELETE $pth" && alog | grep -qx "GET $pth" && echo 1 || echo 0)"
 done
 # SHOULD 2: a signal DURING the cleanup (the delete is slow) must not cut it short: the GET read-back still happens.
 SIG=SIGTERM; run slowdel; SIG=; settle; sleep 0.5; stopsrv
 ok "SIGNAL TERM during the DELETE: the cleanup ignores it and still reads the probe back (GET)" "$(alog | grep -q '^DELETE' && alog | grep -q '^GET' && echo 1 || echo 0)"
+nolefts "SIGNAL TERM during the DELETE"
+# A TERM during one cf_curl call (curl is slow) must leave no pf-cfapi dir. The caller has its own EXIT trap, as plan-check.sh
+# has; bash 3.2 then skips the EXIT trap of the cf_curl subshell on a signal.
+mkdir -p "$T/slowbin"; printf '#!/bin/bash\nsleep 5\n' > "$T/slowbin/curl"; chmod +x "$T/slowbin/curl"
+rm -rf "$T"/pf-cfapi.*
+( cd "$ROOT" && python3 "$T/drv.py" SIGTERM env -i HOME="$T" PATH="$T/slowbin:$PATH" TMPDIR="$T" CLOUDFLARE_API_TOKEN=test-token \
+    bash -c 'trap : EXIT; . deploy/lib/cf-api.sh; x=$(cf_curl -s https://api.cloudflare.com/client/v4/user)' ) > "$T/out" 2>&1
+sleep 0.5
+nolefts "SIGNAL TERM during one slow cf_curl call"
 # SHOULD 3: no random name (od fails) refuses before any request: a fixed path would be PUT over.
 ODFAIL=1 run paid; ODFAIL=
 ok "NO RANDOM NAME (od fails): refuses, rc 1, no API call (rc $rc)" "$([ $rc = 1 ] && [ "$(has 'random probe name')" = 1 ] && [ -z "$(alog)" ] && echo 1 || echo 0)"
@@ -112,10 +134,13 @@ GW=20 run lag
 ok "LAG: two 200s after the delete, then 404: Paid still passes (3 or more GETs, then Terraform)" "$([ "$(alog | grep -c '^GET')" -ge 3 ] && calls | grep -q '^terraform' && echo 1 || echo 0)"
 run delfail
 ok "PAID, delete fails: exit 1, names the probe script, nothing else ran (rc $rc)" "$([ $rc = 1 ] && grep -q 'pf-plancheck-[0-9a-f]\{12\}' "$T/out" && grep -q 'by hand' "$T/out" && [ -z "$(calls)" ] && echo 1 || echo 0)"
+nolefts "PAID, delete fails"
 run stuck
 ok "PAID, delete answered but the Worker still reads back: exit 1, names the probe, nothing else ran (rc $rc)" "$([ $rc = 1 ] && grep -q 'did not read back 404' "$T/out" && grep -q 'pf-plancheck-[0-9a-f]\{12\}' "$T/out" && [ -z "$(calls)" ] && echo 1 || echo 0)"
+nolefts "PAID, delete stuck"
 run other
 ok "OTHER error (403, code 10000): fail closed, rc 1, HTTP and Cloudflare code named, nothing ran, cleanup attempted (rc $rc)" "$([ $rc = 1 ] && [ "$(has 'HTTP 403')$(has 10000)" = 11 ] && [ -z "$(calls)" ] && alog | grep -q '^DELETE' && echo 1 || echo 0)"
+nolefts OTHER
 run html
 ok "UNREADABLE answer (200, not JSON): fail closed, rc 1, never read as Paid, nothing ran (rc $rc)" "$([ $rc = 1 ] && has unreadable | grep -q 1 && [ -z "$(calls)" ] && echo 1 || echo 0)"
 dead=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
