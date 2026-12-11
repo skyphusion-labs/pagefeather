@@ -48,6 +48,8 @@
 # (exit 19, STOP.txt names the input and never its value), exported only into the deploy environment of each site this job adds, and recorded in conditions.txt:
 #   OBJECT_CACHE_SEQLOCK (unset, 0 or 1; the #2153 flag: posts and post_meta in the cross-isolate cache under a trigger-free signal; deploy.sh reads it, and the job
 #   sets THROWAWAY=1 on every site it adds, which the flag needs) and OBJECT_CACHE_L2 (unset, 0 or 1; the object cache KV L2, a deploy input since #1078).
+#   BOOT_SQL_PREFETCH (unset, on or off; the #2158/#2201 boot prefetch flag; runtime/boot-prefetch.mjs bootPrefetchOn treats exactly "on" as on, so 1 is refused here, never a silent no-op):
+#   deploy/ reads it once #2246 lands; until then it is exported but has no effect on the site. Approach-a only, same as the two above.
 #   PLACEMENT stays a creds.env key (the database region for the Worker [placement]); on approach-a the preflight now holds it to the rule of deploy/render-conf.sh
 #   placement_check (host, smart, or <aws|gcp|azure>:<region>), so smart is accepted and a value deploy would refuse is refused before the paid box. conditions.txt records it.
 #   ARMS may name cache (approach-a, WP_STORE=preloaded, OBJECT_CACHE_SEQLOCK=1): on the wp site, after the serial arm and BEFORE the wp suite, runtime/tests/cache_check.py
@@ -85,6 +87,7 @@ SITEMAP_TITLE=${SITEMAP_TITLE:-}; OUTBOUND_NAME=${OUTBOUND_NAME:-}   # the stack
 SITE_WP=${SITE_WP:-${SITE_TAG}a}; SITE_WC=${SITE_WC:-${SITE_TAG}b}; SITE_WCAPI=${SITE_WCAPI:-${SITE_TAG}c}
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
 OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""   # ab1210 #2154
+BOOT_SQL_PREFETCH=${BOOT_SQL_PREFETCH:-}   # bq1211 #2201 item 3, #2246
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 FORBID_TAG=pc1202; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
@@ -298,6 +301,8 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   case ${OBJECT_CACHE_SEQLOCK:-} in ""|0|1) ;; *) echo "OBJECT_CACHE_SEQLOCK must be unset, 0 or 1: refused"; bad=1;; esac   # ab1210 #2153
   [ -z "${OBJECT_CACHE_SEQLOCK:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "OBJECT_CACHE_SEQLOCK is for tier approach-a only: refused"; bad=1; }
   case ${OBJECT_CACHE_L2:-} in ""|0|1) ;; *) echo "OBJECT_CACHE_L2 must be unset, 0 or 1: refused"; bad=1;; esac
+  case ${BOOT_SQL_PREFETCH:-} in ""|on|off) ;; *) echo "BOOT_SQL_PREFETCH must be unset, on or off: refused"; bad=1;; esac   # bq1211 #2201
+  [ -z "${BOOT_SQL_PREFETCH:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "BOOT_SQL_PREFETCH is for tier approach-a only: refused"; bad=1; }
   [ -z "${OBJECT_CACHE_L2:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "OBJECT_CACHE_L2 is for tier approach-a only: refused"; bad=1; }
   case " $ARMS " in *" cache "*)
     [ "$SITE_KIND" = approach-a ] || { echo "ARMS names cache: it is for tier approach-a only: refused"; bad=1; }
@@ -372,6 +377,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "db_clock_tick: ${DB_CLOCK_TICK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "object_cache_seqlock: ${OBJECT_CACHE_SEQLOCK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "object_cache_l2: ${OBJECT_CACHE_L2:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
+    echo "boot_sql_prefetch: ${BOOT_SQL_PREFETCH:-unset} (approach-a only; exported to deploy.sh for every site this job adds; deploy/ reads it once #2246 lands)"
     if [ "$SITE_KIND" = approach-a ]; then pl=$(cred PLACEMENT); if [[ $pl =~ $PLACEMENT_RE ]]; then echo "placement: $pl (creds.env PLACEMENT, the Worker [placement] of every site this job adds; checked in the preflight against render-conf.sh placement_check)"; else echo "placement: unreadable or not a valid shape"; fi
     else echo "placement: not recorded (tier $SITE_KIND)"; fi
     if want_arm cache; then echo "arm cache: window ${CACHE_WIN_START:-not started} .. ${CACHE_WIN_END:-not ended} (UTC; cache-check.log.txt and oc-evidence.json; STRICT_SKIPS=1, CACHE_ARM_L2=$([ "${OBJECT_CACHE_L2:-}" = 1 ] && echo on || echo off); the A11 red run was NOT made by this job)"; else echo "arm cache: not requested"; fi
@@ -546,6 +552,7 @@ addsite() {  # addsite <site> <suite>
     [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210 #2101: reaches deploy/deploy.sh, whose gate (#2099) refuses it on a live site
     [ -z "${OBJECT_CACHE_SEQLOCK:-}" ] || export OBJECT_CACHE_SEQLOCK   # ab1210 #2153: the flag deploy.sh reads (it needs THROWAWAY=1, set above)
     [ -z "${OBJECT_CACHE_L2:-}" ] || export OBJECT_CACHE_L2
+    [ -z "${BOOT_SQL_PREFETCH:-}" ] || export BOOT_SQL_PREFETCH   # bq1211 #2201: the flag runtime/boot-prefetch.mjs reads; deploy/ passes it on once #2246 lands
     deploy_site "$s" "$t" ) > $O/add-$s.log 2>&1
   local rc=$?; log "site_add_${s}_exit:$rc"
   # RV-1629c B1: a good add means terraform holds the site: read all 5 outputs NOW, while the per-run token is fresh
