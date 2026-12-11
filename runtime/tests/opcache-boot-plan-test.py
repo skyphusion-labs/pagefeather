@@ -4,7 +4,7 @@ opcache-remote.py writes the BOOT PLAN into the index: the non-cold packs that a
 requests read, ascending. It is a function of the trace and the pack order (same inputs, same plan; another trace, another plan),
 it never names a cold pack, it is absent from a build that is not split, and the packs themselves (names, bytes, hashes) are the
 same with and without it."""
-import json, os, shutil, struct, subprocess, sys, tempfile, zipfile, zlib
+import difflib, json, os, shutil, struct, subprocess, sys, tempfile, time, zipfile, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACK = os.path.join(HERE, '..', 'opcache-remote.py')
@@ -72,6 +72,22 @@ try:
 
     b2, r2, idx2 = build(BOOTS)
     ok('same trace, same order: the same index, byte for byte', json.dumps(idx, sort_keys=True) == json.dumps(idx2, sort_keys=True))
+    # bq1211 (#2224): the pack zips carried the wall clock (2 s steps), so two builds a clock step apart differed in pack bytes and
+    # sha256, and in the index. Wait past one step, build again, and compare the two indexes with a NAMED diff on failure.
+    time.sleep(2.2)
+    b2b, r2b, idx2b = build(BOOTS)
+    same = idx is not None and idx2b is not None and json.dumps(idx, sort_keys=True) == json.dumps(idx2b, sort_keys=True)
+    ok('same trace, a clock step (2.2 s) later: the same index, byte for byte', same)
+    if not same:
+        a, c = json.dumps(idx, sort_keys=True, indent=1).splitlines(), json.dumps(idx2b, sort_keys=True, indent=1).splitlines()
+        print('\n'.join(list(difflib.unified_diff(a, c, 'build1', 'build2', lineterm='', n=1))[:60]))
+    def zdates(base, idx_):
+        out = set()
+        for p_ in idx_['packs']:
+            with zipfile.ZipFile(os.path.join(base, 'public', '_pf', 'bid', p_['name'])) as z:
+                out |= {i.date_time for i in z.infolist()}
+        return out
+    ok('every pack entry has the fixed time 1980-01-01 (no wall clock in a pack)', zdates(b, idx) == {(1980, 1, 1, 0, 0, 0)})
     b3, r3, idx3 = build([[0, 1], [0, 1], [3]])
     pk3 = lambda i: idx3['files'][NAMES[i]][0]
     ok('another trace [[0,1],[0,1],[3]] gives exactly the packs of f0 and f1 (2 of 3 boots), not the first plan', idx3['boot'] == sorted({pk3(0), pk3(1)}) and idx3['boot'] != idx['boot'])
