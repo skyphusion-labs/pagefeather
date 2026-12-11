@@ -26,23 +26,23 @@ const ONBOARD_USAGE = `usage: pagefeather onboard <${ONBOARD_PROVIDERS.join('|')
   + 'The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.\n'
   + 'azure and vultr are not available through the package: they need a clone of the repository (deploy/onboard).';
 
+// The note goes to stderr, through the same scrub as every other line (the io.err the dispatcher passes). stdout is unchanged.
+export const aliasNote = (k) => `note: "pagefeather ${k}" is now "pagefeather wfp ${k}"; the bare form is removed in ${REMOVE_IN}`;
+const aliasOf = (k, v) => ({
+  about: `${v.about} (alias of "wfp ${k}", removed in ${REMOVE_IN})`,
+  usage: v.usage,
+  run: async (argv, env, io) => { io.err(aliasNote(k)); return v.run(argv, env, io); },
+});
+
 // name -> { about, usage(): text, run(argv, env): promise }. One line each.
-export const SUBCOMMANDS = {
+// WFP_SUBCOMMANDS are the commands that work with the dispatch Worker (Workers for Platforms). They are nested under
+// `pagefeather wfp` (pagefeather#2234, design #2183). The bare spelling stays for one MINOR as an alias (REMOVE_IN).
+export const REMOVE_IN = '0.6.0';
+export const WFP_SUBCOMMANDS = {
   site: {
     about: 'add, remove, update, hostname and list sites (a SaaS-zone site)',
     usage: async () => { const m = await import('../deploy/provision/cli.mjs'); try { m.parseArgs([]); } catch (e) { return e.message; } return 'usage: pagefeather site <add|remove|update|hostname|list> ...'; },
     run: async (argv, env) => (await import('../deploy/provision/cli.mjs')).main(argv, env),
-  },
-  onboard: {
-    about: 'make a Hyperdrive config for a PlanetScale or an existing external MySQL',
-    usage: async () => ONBOARD_USAGE,
-    run: async (argv, env) => {
-      if (!ONBOARD_PROVIDERS.includes(argv[0])) {
-        const named = ['azure', 'vultr'].includes(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
-        throw new Error(`${named}${ONBOARD_USAGE}`);
-      }
-      return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
-    },
   },
   setup: {
     about: 'make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)',
@@ -54,6 +54,23 @@ export const SUBCOMMANDS = {
     usage: async () => (await import('../deploy/provision/setup.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/setup.mjs')).main(['teardown', ...argv], env, io), // 0 done or dry run, 2 refused, 3 not complete
   },
+};
+
+export const SUBCOMMANDS = {
+  wfp: { about: 'Workers for Platforms: setup, teardown and site (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
+  onboard: {
+    about: 'make a Hyperdrive config for a PlanetScale or an existing external MySQL',
+    usage: async () => ONBOARD_USAGE,
+    run: async (argv, env) => {
+      if (!ONBOARD_PROVIDERS.includes(argv[0])) {
+        const named = ['azure', 'vultr'].includes(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
+        throw new Error(`${named}${ONBOARD_USAGE}`);
+      }
+      return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
+    },
+  },
+  // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
+  ...Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])),
 };
 
 export const version = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -74,6 +91,12 @@ export function helpText(subcommands = SUBCOMMANDS) {
   ].join('\n');
 }
 
+export function groupHelpText(name, group) {
+  const w = Math.max(...Object.keys(group.subcommands).map((k) => k.length));
+  return [`usage: pagefeather ${name} <command> [args]   (pagefeather ${name} <command> --help shows that command)`, '', 'commands:',
+    ...Object.entries(group.subcommands).map(([k, v]) => `  ${k.padEnd(w)}  ${v.about}`)].join('\n');
+}
+
 // A value on the command line that is a secret, by shape or by equality with one in the environment. The text never echoes it.
 export function secretOnArgv(argv, env) {
   const known = secretValues(env, { minLen: 8, classMinLen: 8 });
@@ -85,11 +108,20 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
   try {
     // The guard runs FIRST: before the version, the help, the unknown-command text or any echo of an argument.
     if (secretOnArgv(argv, env)) throw new Error(SECRET_ARGV_MSG);
-    const [cmd, ...rest] = argv;
+    const [cmd, ...restArgs] = argv;
+    let rest = restArgs;
     if (cmd === '--version' || cmd === '-v') { out(version()); return 0; }
     if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return cmd ? 0 : 1; }
-    const sub = subcommands[cmd];
+    let sub = subcommands[cmd];
     if (!sub) throw new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`);
+    // A group (wfp) takes its own subcommand. The argv guard above already ran, so a secret never reaches this echo.
+    if (sub.subcommands) {
+      const [g, ...inner] = rest;
+      if (!g || g === '--help' || g === '-h') { out(groupHelpText(cmd, sub)); return g ? 0 : 1; }
+      const next = sub.subcommands[g];
+      if (!next) throw new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}\n${groupHelpText(cmd, sub)}`);
+      sub = next; rest = inner;
+    }
     if (rest[0] === '--help' || rest[0] === '-h') { out(await sub.usage()); return 0; }
     // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
     // Every line a subcommand prints goes through the same scrub as the catch below, not only a thrown error (ernst #2020).

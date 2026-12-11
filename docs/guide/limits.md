@@ -194,6 +194,7 @@ Do not run `site add` where stdout is kept. If it was kept, change the admin pas
 
 The steps are in [onboarding](onboarding.md#the-npm-package-no-clone). These are its limits. Most are stated in the package's own code and tests. Each one has a source.
 
+- **The command spelling is `pagefeather wfp <setup|teardown|site ...>`** (#2234). Everything on this page that says `site add`, `setup` or `teardown` means the `wfp` group: `npx pagefeather wfp site add ...`. The bare 0.4.x spelling still works for one MINOR release as an alias, with a one-line note on stderr (stdout and the exit code are unchanged), and is removed in 0.6.0. `onboard` stays a top-level command.
 - **Approach A sites only.** `site add --kind wp` (the b-dosql kind) needs a bundle folder that you build from a clone (`BDOSQL_BUNDLE_DIR`). The package ships no b-dosql bundle and fetches none. Only the approach A bundle is fetched.
 - **SaaS-zone sites only.** With no `WFP_SAAS_ZONE_ID`, the command refuses and names `deploy/wfp/site` (#294). The reference path with Terraform workspaces is a clone path.
 - **`onboard` handles `planetscale` and `external`.** `onboard azure` and `onboard vultr` are refused through the package. `azure` defaults to a host that is not yours. `vultr` runs Terraform from a folder the package does not ship.

@@ -10,7 +10,7 @@ You build WordPress sites and you are tired of looking after a server. Pagefeath
 
 **New here?** Go to [Start here](docs/guide/start-here.md): install a site, log in, and see the limits. Coming from cPanel or a LAMP host? Read [From a LAMP host](docs/guide/from-lamp.md) first.
 
-**Many sites on a SaaS zone, with no clone?** Run the npm package from an empty folder: `npx pagefeather@<version>`. The steps, the token permissions and the limits are in [Onboarding: the npm package](docs/guide/onboarding.md#the-npm-package-no-clone) and [limits](docs/guide/limits.md#the-npm-package-npx-pagefeather). It makes approach A sites on a SaaS zone only.
+**Many sites on a SaaS zone, with no clone?** Run the npm package from an empty folder: `npx pagefeather@<version>`. The steps, the token permissions and the limits are in [Onboarding: the npm package](docs/guide/onboarding.md#the-npm-package-no-clone) and [limits](docs/guide/limits.md#the-npm-package-npx-pagefeather). It makes approach A sites on a SaaS zone only. The commands for a SaaS zone are `npx pagefeather wfp <setup|teardown|site ...>`; the bare `site`, `setup` and `teardown` of 0.4.x work as aliases of `wfp` for one MINOR release, with a note on stderr, and are removed in 0.6.0.
 
 This is pre-alpha. Some parts are measured and solid, some are still being built, and the [known limitations](docs/guide/limits.md) page says which is which. Please read it before you build.
 
