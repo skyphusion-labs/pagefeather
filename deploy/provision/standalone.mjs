@@ -22,8 +22,10 @@
 //   P1-P3  approach A: the plan probe is the first write of add, before any bucket, namespace or script (port of
 //       deploy/lib/plan-check.sh, #2197). Only an HTTP 200 with success is Paid; only a 4xx with code 100328 is Free.
 //
-// FROM DOCS, LIVE CHECK PENDING (the #2230 exit run measures them): the settings read and PATCH of `tags` (and the code a settings read answers for a missing Worker), `DELETE ...?force=true` of a Worker
-// with a Durable Object class, the `tags` filter of the list call, GET /workers/subdomain.
+// MEASURED 2026-12-11 (free test account, raw curl, strummer, pagefeather#2252 comment 7628074561): a settings read of a missing Worker is 404 code
+// 10007; result.tags is an array; a settings PATCH of only tags changes nothing else but makes a new version and deployment; every read and the
+// ?tags= filter flap for ~2 minutes after an upload or a PATCH; DELETE of a Worker with a Durable Object class succeeds without force unless
+// another Worker binds the class (403 code 10064). NOT measured: a Paid account, GET /workers/subdomain.
 // Node builtins and the package's own modules only. main(argv, env, io) returns the exit code: 0 done, 2 refused, 3 something left
 // behind. Any other failure throws, for the bin's one exit door to scrub.
 import { randomBytes } from 'node:crypto';
@@ -46,6 +48,10 @@ export const FREE_CODE = 100328;
 export const EXIT_REFUSED = 2;
 export const EXIT_INCOMPLETE = 3;
 export const READBACK_BOUND_MS = 180000;
+// Measured 2026-12-11 (free test account, raw curl): after an upload or a settings PATCH, the script, settings and list reads and the
+// ?tags= filter flap between present and absent for about 2 minutes. One "absent" is not proof; add needs two, this far apart.
+export const ABSENT_GAP_MS = 120000;
+const LAG_HINT = 'A write to this Worker in the last 2 minutes (an upload or a settings PATCH) can cause this: the account answers inconsistently for about 2 minutes after a write. Wait 3 minutes and run it again.';
 const POLL_MS = 2000;
 const HYPERDRIVE_ID_RE = /^[0-9a-f]{32}$/;
 const FLAGS = ['nodejs_compat', 'enable_request_signal']; // as cli.mjs buildCfg
@@ -152,7 +158,7 @@ export async function ownership(ctx, name) {
   if (!list.ok || !Array.isArray(list.result)) return { state: 'unknown', note: `the Worker list could not be read (${why(list)})` };
   const listed = list.result.some((s) => s && s.id === name);
   if (!listed) {
-    if (set.ok) return { state: 'unknown', note: `${name} is not in the Worker list but its settings read answered: the two reads disagree` };
+    if (set.ok) return { state: 'unknown', note: `${name} is not in the Worker list but its settings read answered: the two reads disagree. ${LAG_HINT}` };
     return isAbsentRead(set) ? { state: 'absent' } : { state: 'unknown', note: `${name} is not in the Worker list and its settings read did not confirm that (${why(set)})` };
   }
   const tags = tagsOf(set);
@@ -161,7 +167,7 @@ export async function ownership(ctx, name) {
   // that is not answered does not decide anything (the settings read is the record).
   const filt = await call(ctx, 'GET', `${base}?tags=${TAG}:yes`);
   if (filt.ok && Array.isArray(filt.result) && filt.result.some((s) => s && s.id === name) !== tags.includes(TAG)) {
-    return { state: 'unknown', note: `the settings read and the tag filter of the Worker list disagree about the ${TAG} mark on ${name}` };
+    return { state: 'unknown', note: `the settings read and the tag filter of the Worker list disagree about the ${TAG} mark on ${name}. ${LAG_HINT}` };
   }
   return tags.includes(TAG) ? { state: 'ours', tags } : { state: 'foreign', tags, note: `${name} exists and does not carry the ${TAG} mark` };
 }
@@ -267,7 +273,9 @@ const dedupe = (a) => [...new Set(a)];
 
 async function addCmd(ctx, a, env, io) {
   const out = io.out; const err = io.err;
+  const nowOf = io.now || Date.now;
   const own = await ownership(ctx, a.name);
+  const firstRead = nowOf();
   if (own.state !== 'absent') {
     refuse(`worker add: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.`);
   }
@@ -309,8 +317,13 @@ async function addCmd(ctx, a, env, io) {
     if (a.kind === 'wp') metadata.migrations = { new_tag: 'v1', new_sqlite_classes: ['PhpRuntime'] };
     if (placement) metadata.placement = placement;
     if (limits) metadata.limits = limits;
-    const again = await ownership(ctx, a.name); // R2: read again right before the write; the reads above took minutes
-    if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running. It is never overwritten. Pick another <name>.`);
+    // R2: absence is proven only by two "absent" reads at least ABSENT_GAP_MS apart (the account flaps for ~2 minutes after a write
+    // and one 404 proves nothing). The second read is right before the write; if the work above took less than the gap, wait it out.
+    const wait = ABSENT_GAP_MS - (nowOf() - firstRead);
+    if (wait > 0) { err(`worker add: waiting ${Math.ceil(wait / 1000)} s so that "no Worker named ${a.name}" is read twice, ${ABSENT_GAP_MS / 1000} s apart (the account answers inconsistently for about 2 minutes after a write).`); await sleepOf(io)(wait); }
+    const again = await ownership(ctx, a.name);
+    if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running (${again.note || 'second read'}). It is never overwritten. Pick another <name>.`);
+    err(`worker add: ${a.name} read absent twice, ${Math.round((nowOf() - firstRead) / 1000)} s apart.`);
     uploadStarted = true;
     const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker add upload', a.name, up);
@@ -375,11 +388,11 @@ async function listCmd(ctx, io) {
   const all = await call(ctx, 'GET', base);
   if (!all.ok || !Array.isArray(all.result)) throw opError('worker list', 'scripts', all);
   const ids = all.result.map((s) => s && s.id).filter((x) => typeof x === 'string');
-  // The tag filter narrows the reads; every Worker it returns is confirmed through its own tags (a filter that returned fewer rows is not trusted).
+  // The settings read of EVERY Worker is the record. The tag filter is a hint only: it is never trusted for what it omits (measured
+  // 2026-12-11: it flaps for ~2 minutes after a write), so a disagreement is a note, not a verdict.
   const filtered = await call(ctx, 'GET', `${base}?tags=${TAG}:yes`);
-  const candidates = filtered.ok && Array.isArray(filtered.result) ? filtered.result.map((s) => s && s.id).filter((x) => ids.includes(x)) : ids;
   const mine = [];
-  for (const id of dedupe(candidates)) {
+  for (const id of dedupe(ids)) {
     const t = tagsOf(await call(ctx, 'GET', settingsPath(ctx, id)));
     if (t && t.includes(TAG)) mine.push(id);
   }
@@ -388,7 +401,11 @@ async function listCmd(ctx, io) {
     try { kind = kindOf(await activeVersionBindings(ctx, id, 'worker list')) || '?'; } catch { /* the kind column only */ }
     io.out(`${id}\t${kind}`);
   }
-  io.err(`${ids.length} Worker(s) on the account, ${mine.length} carry the ${TAG} mark${filtered.ok ? '' : ' (the tag filter was not answered; every Worker was read)'}.`);
+  io.err(`${ids.length} Worker(s) on the account, ${mine.length} carry the ${TAG} mark (every Worker's settings were read; the tag filter is a hint only).`);
+  if (filtered.ok && Array.isArray(filtered.result)) {
+    const hint = filtered.result.map((s) => s && s.id).filter((x) => typeof x === 'string').sort().join();
+    if (hint !== [...mine].sort().join()) io.err(`note: the tag filter lists a different set than the settings reads. ${LAG_HINT}`);
+  }
   return 0;
 }
 
@@ -436,7 +453,10 @@ async function removeCmd(ctx, a, io) {
   }
   // Read the mark again right before the delete: the last read before the first DELETE.
   requireOurs(await ownership(ctx, name), 'remove', name);
-  const del = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/workers/scripts/${name}${kind === 'wp' ? '?force=true' : ''}`);
+  // DELETE without force (measured 2026-12-11: it succeeds when no other Worker binds the Durable Object class, so R4 lives only in
+  // this code). A 403 with code 10064 means another Worker binds the class: refuse and name it. Force is never sent.
+  const del = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/workers/scripts/${name}`);
+  if (del.status === 403 && (del.errors || []).some((e) => e.code === 10064)) refuse(`worker remove: Cloudflare refused to delete ${name} (403, code 10064): another Worker binds its Durable Object class (a shared namespace). Deleting it would break that Worker, so this command never forces it. Nothing was deleted. Remove or change the other Worker first.`);
   if (!del.ok && del.status !== 404) throw opError('worker remove', name, del);
   const gone = await poll(io, READBACK_BOUND_MS, async () => (await ownership(ctx, name)).state === 'absent');
   if (!gone) throw Object.assign(new Error(`worker remove: the Worker ${name} did not read back gone after the delete. Its data was NOT touched. Run worker remove again, or delete ${name} by hand.`), { exitCode: EXIT_INCOMPLETE });

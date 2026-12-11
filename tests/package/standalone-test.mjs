@@ -17,12 +17,13 @@ const baseEnv = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCT };
 const work = mkdtempSync(join(tmpdir(), 'pf-standalone-test-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true })); // also on a crash (the mutations run this test red on purpose)
 
+const clock = { t: 0 }; // a fake clock: the io sleep advances it, so the 120 s wait costs nothing and its length can be asserted
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });
 const okJ = (result) => res(200, { success: true, errors: [], messages: [], result });
 const nf = (code) => res(404, { success: false, errors: [{ code, message: 'not found' }], result: null });
 const bad = (status, code) => res(status, { success: false, errors: [{ code, message: 'stand-in' }], result: null });
 
-// scripts: name -> { tags, bindings, meta }. Knobs on st: plan ('paid'|'free'|'weird'), listFail, tagsFail (the settings read), dropTags (an upload drops the tags), tagStuck (a PATCH is ignored), patchDrops (a PATCH empties the tags), filterOmits (the list filter hides marked Workers), filterAll (the list filter shows every Worker),
+// scripts: name -> { tags, bindings, meta }. Knobs on st: missCode (the code of a settings 404), listHides (names the plain list omits), tagsNull (names whose settings answer tags null), breakOnDelete (a deleted Worker's settings read answers 500), doShared (names whose DELETE without force is 403 code 10064), plan ('paid'|'free'|'weird'), listFail, tagsFail (the settings read), dropTags (an upload drops the tags), tagStuck (a PATCH is ignored), patchDrops (a PATCH empties the tags), filterOmits (the list filter hides marked Workers), filterAll (the list filter shows every Worker),
 // deleteStuck, probeDeleteFail, untag { name, afterReads }, subdomain.
 function makeCf(init = {}) {
   const st = { calls: [], scripts: new Map(), buckets: new Set(), kvs: new Map(), plan: 'paid', subdomain: 'acme', seq: 1, tagReads: {}, ...init };
@@ -41,6 +42,7 @@ function makeCf(init = {}) {
       if (st.filterFail && query) return bad(500, 10001);
       const want = /tags=([^:]+):yes/.exec(query);
       if (want && st.filterOmits) return okJ([]);
+      if (!want && st.listHides) return okJ([...st.scripts.keys()].filter((id) => !st.listHides.includes(id)).map((id) => ({ id })));
       return okJ([...st.scripts.entries()].filter(([, s]) => !want || st.filterAll || s.tags.includes(want[1])).map(([id]) => ({ id })));
     }
     // The settings route, as the published API describes it: GET result.tags; PATCH is multipart with ONE part, `settings` (JSON).
@@ -49,8 +51,10 @@ function makeCf(init = {}) {
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/settings$`).exec(path))) {
       const n = m[1]; const s = st.scripts.get(n);
       if (method === 'GET') {
-        if (st.tagsFail) return bad(500, 10001);
-        if (!s) return nf(10007);
+        if (st.tagsFail || (st.brokenSettings && st.brokenSettings.has(n))) return bad(500, 10001);
+        (st.setTimes = st.setTimes || {})[n] = (st.setTimes[n] || []).concat(clock.t);
+        if (!s) return nf(st.missCode || 10007);
+        if (st.tagsNull && st.tagsNull.includes(n)) return okJ({ tags: null });
         st.tagReads[n] = (st.tagReads[n] || 0) + 1;
         if (st.untag && st.untag.name === n && st.tagReads[n] > st.untag.afterReads) s.tags = s.tags.filter((t) => t !== sa.TAG);
         return okJ({ tags: s.tags, compatibility_date: '2026-01-01' });
@@ -79,6 +83,8 @@ function makeCf(init = {}) {
       if (method === 'GET') return s ? okJ({ id: n }) : nf(10007);
       if (method === 'DELETE') {
         if (n.startsWith('pf-plancheck-') && st.probeDeleteFail) return bad(403, 10000);
+        if (st.doShared && st.doShared.includes(n) && !query.includes('force=true')) return bad(403, 10064);
+        if (st.breakOnDelete) (st.brokenSettings = st.brokenSettings || new Set()).add(n);
         if (!st.deleteStuck || n.startsWith('pf-plancheck-')) st.scripts.delete(n);
         return okJ({});
       }
@@ -129,7 +135,7 @@ const bundle = async () => ({ mainModule: 'index.js', modules: [{ name: 'index.j
 
 async function go(args, st, { env = baseEnv, extra = {} } = {}) {
   const o = []; const e = []; const installs = [];
-  const io = { out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, sleep: async () => {}, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
+  const io = { out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
   let code; let thrown = null;
   try { code = await sa.main(args, env, io); } catch (x) { thrown = x; }
   return { code, thrown, out: o.join('\n'), err: e.join('\n'), installs };
@@ -212,6 +218,39 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const s3 = makeCf();
   const r3 = await go(['add', '--kind', 'wp', 'blog'], s3, { extra: { install: async () => { throw new Error('boom'); } } });
   ok('a failed install without a token file names the worker commands, not the site group commands', r3.thrown && /worker remove blog --delete-data/.test(r3.thrown.message) && !/site remove|site add/.test(r3.thrown.message), `${r3.thrown && r3.thrown.message}`);
+}
+
+// ---- ernst T1 to T5: absence is proven only by a clean 404 with code 10007 on an unlisted name, twice; every other answer is unknown
+{
+  const t1 = makeCf({ missCode: 7003 });
+  const r1 = await go(['add', '--kind', 'wp', 'blog'], t1);
+  ok('T1: a settings 404 with another code (7003) is not absence: add refuses, zero writes', r1.code === 2 && t1.writes().length === 0, `${r1.code} ${r1.err}`);
+  const t2 = makeCf({ listHides: ['blog'] }); seed(t2, 'blog', [], WP);
+  const r2 = await go(['add', '--kind', 'wp', 'blog'], t2);
+  ok('T2: not in the list but the settings read answers: the reads disagree, add refuses, zero writes, the lag is named', r2.code === 2 && t2.writes().length === 0 && /disagree/.test(r2.err) && /2 minutes/.test(r2.err), `${r2.code} ${r2.err}`);
+  const t3 = makeCf({ tagsNull: ['blog'] }); seed(t3, 'blog', [], WP);
+  const r3 = await go(['add', '--kind', 'wp', 'blog'], t3);
+  ok('T3: listed and its tags unreadable is not absence: add refuses, zero writes', r3.code === 2 && t3.writes().length === 0, `${r3.code} ${r3.err}`);
+  const r3b = await go(['remove', 'blog', '--delete-data'], t3);
+  ok('T3: remove of a Worker whose tags are unreadable refuses, zero DELETE', r3b.code === 2 && deletes(t3).length === 0, `${r3b.code} ${r3b.err}`);
+  const t4 = makeCf({ breakOnDelete: true }); seed(t4, 'blog', [sa.TAG], WP); t4.buckets.add('pf-sa-blog-media');
+  const r4 = await go(['remove', 'blog', '--delete-data'], t4);
+  ok('T4: after the Worker delete a settings read that cannot be judged is not "gone": exit 3 and the bucket is not deleted', r4.thrown && r4.thrown.exitCode === 3 && t4.buckets.has('pf-sa-blog-media') && !deletes(t4).some((c) => c.includes('/r2/')), `${r4.code} ${r4.thrown && r4.thrown.message}`);
+  const t5 = makeCf();
+  const r5 = await go(['add', '--kind', 'wp', 'blog'], t5, { extra: { loadBundle: async () => { t5.tagsFail = true; return bundle(); } } });
+  ok('T5: the second read right before the upload cannot be judged: add refuses, no script PUT', r5.code === 2 && !t5.calls.some((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/blog')), `${r5.code} ${r5.err}`);
+}
+
+// ---- add proves absence on two reads at least 120 s apart (the account flaps for ~2 minutes after a write)
+{
+  const st = makeCf();
+  const r = await go(['add', '--kind', 'wp', 'blog'], st);
+  const ts = st.setTimes.blog;
+  ok('add: the first two settings reads of the name are at least 120 s apart (it waited), and the output says so', r.code === 0 && ts.length >= 2 && ts[1] - ts[0] >= 120000 && /waiting \d+ s/.test(r.err) && /read absent twice/.test(r.err), `${r.code} ${ts} ${r.err}`);
+  const slow = makeCf();
+  const r2 = await go(['add', '--kind', 'wp', 'blog'], slow, { extra: { loadBundle: async () => { clock.t += 130000; return bundle(); } } });
+  const t2 = slow.setTimes.blog;
+  ok('add: when the work already took 120 s, it does not wait again', r2.code === 0 && t2[1] - t2[0] >= 120000 && !/waiting \d+ s/.test(r2.err), `${r2.code} ${t2} ${r2.err}`);
 }
 
 // ---- add, kind wp: the whole path
@@ -298,7 +337,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const firstDel = good.calls.findIndex((c) => c.startsWith('DELETE '));
   const lastTagBefore = good.calls.map((c, i) => [c, i]).filter(([c, i]) => i < firstDel && c.endsWith('/blog/settings')).length;
   ok('remove of a marked Worker: tags read BEFORE the first DELETE, exit 0, Worker and bucket gone', rg.code === 0 && lastTagBefore >= 1 && !good.scripts.has('blog') && !good.buckets.has('pf-sa-blog-media'), `${rg.code} ${rg.err} ${rg.thrown && rg.thrown.message}`);
-  ok('remove --delete-data of b-dosql sends force=true (the Durable Object class)', good.calls.some((c) => /^DELETE .*\/workers\/scripts\/blog\?force=true$/.test(c)));
+  ok('remove --delete-data of b-dosql sends a plain DELETE, never force (measured: it succeeds unforced when the class is unshared)', good.calls.some((c) => c === `DELETE /accounts/${ACCT}/workers/scripts/blog`) && !good.calls.some((c) => c.includes('force')));
+  const sh = makeCf({ doShared: ['blog'] }); seed(sh, 'blog', [sa.TAG], WP); sh.buckets.add('pf-sa-blog-media');
+  const rsh = await go(['remove', 'blog', '--delete-data'], sh);
+  ok('a DELETE answered 403 code 10064 (another Worker binds the Durable Object class): refused naming the sharing, never forced, nothing deleted', rsh.code === 2 && /10064/.test(rsh.err) && /another Worker binds/.test(rsh.err) && sh.scripts.has('blog') && sh.buckets.has('pf-sa-blog-media') && !sh.calls.some((c) => c.includes('force')) && deletes(sh).length === 1, `${rsh.code} ${rsh.err} ${deletes(sh)}`);
   const u = makeCf(); seed(u, 'blog', [], WP);
   const ru = await go(['update', 'blog'], u);
   ok('update of an UNMARKED Worker: exit 2, zero writes', ru.code === 2 && u.writes().length === 0, `${ru.code} ${u.writes()}`);
@@ -375,7 +417,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('list prints the denominator', /4 Worker\(s\) on the account, 2 carry the pagefeather-standalone mark/.test(r.err), r.err);
   const f = makeCf({ filterFail: true }); seed(f, 'blog', [sa.TAG], WP); seed(f, 'x', [], []);
   const rf = await go(['list'], f);
-  ok('list falls back to reading every Worker when the tag filter is not answered', rf.code === 0 && rf.out === 'blog\twp' && /every Worker was read/.test(rf.err), `${rf.out} ${rf.err}`);
+  ok('list still reads every Worker when the tag filter is not answered', rf.code === 0 && rf.out === 'blog\twp' && /every Worker's settings were read/.test(rf.err), `${rf.out} ${rf.err}`);
+  const fo = makeCf({ filterOmits: true }); seed(fo, 'blog', [sa.TAG], WP); seed(fo, 'x', [], []);
+  const rfo = await go(['list'], fo);
+  ok('list does not trust the filter for what it omits: a marked Worker the filter hides is still listed, with a lag note', rfo.code === 0 && rfo.out === 'blog\twp' && /2 minutes/.test(rfo.err), `${rfo.out} ${rfo.err}`);
+  const fa = makeCf({ filterAll: true }); seed(fa, 'blog', [sa.TAG], WP); seed(fa, 'x', [], []);
+  const rfa = await go(['list'], fa);
+  ok('list does not take a Worker the filter lists as marked unless its settings carry the mark', rfa.code === 0 && rfa.out === 'blog\twp', `${rfa.out}`);
 }
 
 // ---- the token (ernst T1 to T3, T5): never in argv, never in a child, never off the Cloudflare host, never printed
