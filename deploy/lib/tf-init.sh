@@ -77,6 +77,13 @@ _tf_init_cache() {
   p=$(_tf_init_strip "${TF_PLUGIN_CACHE_DIR:-}")
   if [ "${PF_TF_PLUGIN_CACHE:-}" = off ]; then echo "tf_init: no plugin cache (PF_TF_PLUGIN_CACHE=off)" >&2; return 0; fi
   if [ -n "$p" ]; then
+    # The last component must name a directory so the symlink check sees it.
+    case "${p##*/}" in
+      .|..)
+        echo "tf_init: refused: TF_PLUGIN_CACHE_DIR must not end in . or .." >&2
+        return 2
+        ;;
+    esac
     _tf_init_mkdir "$p"
     if _tf_init_dir_safe "$p"; then printf '%s\n' "$p"; return 0; fi
     echo "tf_init: refused: the plugin cache $p (TF_PLUGIN_CACHE_DIR) is not a real directory of this user that only this user can write (a symlink, another owner, or group or world write); fix it or set another path" >&2

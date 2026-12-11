@@ -42,6 +42,9 @@ unit f-no-readonly-lockfile 's/ -lockfile=readonly//'
 # (j) N1: trailing slashes are not cut, so a symlink named with a trailing slash passes the symlink check.
 unit j-trailing-slash-not-cut 's/^  while \[ "\$\{#p\}" -gt 1 \].*$/  :/'
 
+# (k) #2146: a final dot component hides the symlink from the cache check.
+unit k-dot-component-allowed '/# The last component must name a directory/,/^    esac$/d'
+
 # R1: the grep test goes red when a bare init comes back. A copy of deploy/ gets one bare line in a real caller.
 CP="$T/copy"; mkdir -p "$CP"
 ( cd "$ROOT" && tar -cf - --exclude='.terraform' --exclude='node_modules' --exclude='results' --exclude='deploy/wfp/gen' deploy ) | ( cd "$CP" && tar -xf - )
