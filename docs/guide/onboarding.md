@@ -70,6 +70,8 @@ export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
 node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 ```
 
+The onboarding step reads `CLOUDFLARE_ACCOUNT_ID` (or `ACCOUNT_ID`). `deploy/deploy.sh`, on the [MySQL Start here](start-here-mysql.md#step-4-make-your-store) path, needs `ACCOUNT_ID`. Both hold the same account id.
+
 It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPERDRIVE_ID` and `SQL_MODE` (the file carries no secret, only the config id and the mode string). `SQL_MODE` is set for PlanetScale only, whose Vitess engine is strict. Azure is relaxed at the server during onboarding, so its `SQL_MODE` stays empty, as it does for the other providers. Add `--dry-run` to print the plan without creating anything. See [deploy/onboard/onboard.mjs](../../deploy/onboard/onboard.mjs) (PR #242).
 
 ### PlanetScale for a new site
@@ -96,7 +98,16 @@ brew install planetscale/tap/pscale
 pscale version
 ```
 
-On Linux, download the `.deb` or `.rpm` from the [PlanetScale CLI releases](https://github.com/planetscale/cli/releases). Install it with `sudo dpkg -i` and the file name (Debian and Ubuntu), or `sudo rpm -i` and the file name. This is the text in PlanetScale's own [environment setup page](https://planetscale.com/docs/cli/planetscale-environment-setup), read on 2026-12-05. That page lists `brew install pscale` for macOS. We use the tap name because `deploy/onboard/tools.json` names it.
+On Linux, download the package from the [PlanetScale CLI releases](https://github.com/planetscale/cli/releases) (`https://github.com/planetscale/cli/releases`). The file name is `pscale_<version>_linux_<arch>.deb` (Debian and Ubuntu) or the same name with `.rpm`. `<arch>` is `amd64` or `arm64`. Pick the latest `<version>`. Then install it. On Debian and Ubuntu:
+
+```sh
+sudo dpkg -i pscale_<version>_linux_<arch>.deb
+pscale version
+```
+
+On a system with `rpm`, use `sudo rpm -i pscale_<version>_linux_<arch>.rpm`. Measured on 2026-12-11 (pi1211 stranger run): the latest release was 0.362.0, and `pscale_0.362.0_linux_amd64.deb` installed with `dpkg -i`. The steps below were measured on 0.360.0 (2026-12-08); a newer version worked in that run. The `.rpm` install was not run.
+
+The install steps follow PlanetScale's own [environment setup page](https://planetscale.com/docs/cli/planetscale-environment-setup), read on 2026-12-05. That page lists `brew install pscale` for macOS. We use the tap name because `deploy/onboard/tools.json` names it.
 
 **3. Log in to PlanetScale.** Choose one way.
 
@@ -199,11 +210,11 @@ Look for `"cloudflare_billed": true` in the answer. Measured on 2026-12-05 (#174
 - **A database the tool did not make is kept.** This covers a site with no onboarding record (made before #1749, or added with `HYPERDRIVE_ID`), a database you brought, and a database that another Hyperdrive configuration also uses. The remove prints a warning that the database keeps billing, and the hand command:
 
   ```sh
-  pscale database delete <database> --org "$PSCALE_ORG"
+  pscale database delete <database> --org "$PSCALE_ORG" --force
   pscale database show <database> --org "$PSCALE_ORG"
   ```
 
-  The last command must answer that the database is not found. If it shows the database, it is still running, and it still costs money.
+  `--force` skips the confirmation prompt. Without a terminal (a script, CI), the command fails with `cannot confirm deletion ... (run with --force to override)`, exits 2, and deletes nothing. With `--force` it deletes at once and it cannot be undone, so check the database name first. The last command must answer that the database does not exist (exit 2; measured on 2026-12-11 with pscale 0.362.0). If it shows the database, it is still running, and it still costs money.
 - **The npm CLI does the same (#2053).** `node deploy/provision/cli.mjs remove my-store --delete-data` (a SaaS-zone site) deletes the Hyperdrive config and the database, with the proofs, the confirmation by name and the read-back described in [the operator guide](operator.md#a-saas-zone-site-the-provisioning-cli). It needs `PSCALE_ORG`, `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` with the three accesses below. With no token it keeps the database, prints the hand command above and exits 3. The package does the same from version 0.4.2; see [the npm package](#the-npm-package-no-clone).
 - **The login for the delete.** Do not use the token from step 3 (it has no delete access, and it must not get it: see the note in step 3). Log in with `pscale auth login`. Or make a separate service token for this one remove, and delete that token after. The remove passes `PLANETSCALE_SERVICE_TOKEN` and `PLANETSCALE_SERVICE_TOKEN_ID` to `pscale` when they are set, so unset both in that shell if you use `pscale auth login`.
 
@@ -293,7 +304,7 @@ Before it makes anything, the CLI checks all of this and reports every problem i
 Put your SaaS zone id and your SaaS zone name in place of the dots:
 
 ```sh
-. ./onboard.env
+HYPERDRIVE_ID=$(sed -n 's/^HYPERDRIVE_ID=//p' onboard.env)   # read one value; never `source` onboard.env
 export WFP_SAAS_ZONE_ID=... WP_HOSTNAME=myshop.<your SaaS zone>
 export A_BUNDLE_DIR=<the modules folder of the built bundle>   # its release folder beside it is found by itself
 node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID" --token-file ./myshop.token
@@ -361,7 +372,7 @@ npx pagefeather@0.4.2 setup --zone-name <your SaaS zone>
 `setup` prints `setup done. WFP_KV_ID=<id>`. Keep that id. Then add the site. `onboard.env` holds `HYPERDRIVE_ID`.
 
 ```sh
-. ./onboard.env
+HYPERDRIVE_ID=$(sed -n 's/^HYPERDRIVE_ID=//p' onboard.env)   # read one value; never `source` onboard.env
 npx pagefeather@0.4.2 site add my-store --kind a --hyperdrive "$HYPERDRIVE_ID" --token-file ./my-store.token
 ```
 
