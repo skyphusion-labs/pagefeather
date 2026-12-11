@@ -12,7 +12,9 @@ posts and post_meta, a shared "database", the operator headers x-perf-worker and
   stalemeta  posts are bumped; post_meta has no bump (A3 red from meta, A4 green)
   deadwrite  correct reads, but every save and delete answers 500 (a broken site, not a stale read)
   stale500   the bump is off AND every product save answers 500 (a real stale read, with write errors in A3)
-Site options: k isolates, pin (all requests go to one isolate after the first save), hide_feed, pool (x-perf names the pool isolate, x-perf-worker a front one), noiso (no isolate id sent).
+  refuse     reads are correct, but every authenticated read answers 401 even with a valid nonce (bq1211, #2190: A3, A5 and A6 must go RED)
+Like WordPress, a COOKIE request with no valid X-WP-Nonce runs as user 0 for every method, GET included: a check that sends no nonce reads nothing.
+Site options: hot_for (a group stays hot, and is read per request, for that many seconds after a write: the seqlock writer lease), k isolates, pin (all requests go to one isolate after the first save), hide_feed, pool (x-perf names the pool isolate, x-perf-worker a front one), noiso (no isolate id sent).
 Run: python3 -I runtime/tests/cache-check-a-test.py"""
 import base64, http.server, json, os, random, re, socketserver, subprocess, sys, threading, time, urllib.parse
 
@@ -23,8 +25,9 @@ NONCE = "0a1b2c3d4e"
 
 
 class Site:
-    def __init__(self, mode, k=K, pin=False, hide_feed=False, pool=False, noiso=False):
-        self.mode, self.k, self.pin, self.hide_feed, self.pool, self.noiso = mode, k, pin, hide_feed, pool, noiso
+    def __init__(self, mode, k=K, pin=False, hide_feed=False, pool=False, noiso=False, hot_for=0.0):
+        self.mode, self.k, self.pin, self.hide_feed, self.pool, self.noiso, self.hot_for = mode, k, pin, hide_feed, pool, noiso, hot_for
+        self.hot_until = {"posts": 0.0, "post_meta": 0.0}
         self.pinned = False
         self.lock = threading.RLock()
         self.rows = {}      # id -> {kind,title,content,excerpt,status,password,meta:[{id,key,value}]}
@@ -34,7 +37,7 @@ class Site:
         self.users = {"admin": {"id": 1, "pw": "admin-pw", "role": "administrator", "apps": {}}}
         self.uid = 1
         self.sessions = {}
-        on = mode in ("correct", "lost", "lag1", "back", "nometa", "deadwrite")   # stale500 has no bump
+        on = mode in ("correct", "lost", "lag1", "back", "nometa", "deadwrite", "refuse")   # stale500 has no bump
         self.sig = {"posts": on or mode == "stalemeta", "post_meta": on}
 
     def read(self, iso, group, key, stats, off):
@@ -50,7 +53,7 @@ class Site:
             e = cache.get((group, key))
             v = self.ver.get(group)
             sg = self.sig[group]
-            nocache = self.mode == "inert" or off or (self.mode == "nometa" and group == "post_meta")
+            nocache = self.mode == "inert" or off or (self.mode == "nometa" and group == "post_meta") or time.time() < self.hot_until[group]
             if not nocache:
                 ok = e is not None and (e[1] == v if sg else True)
                 if ok and (sg and v is None):
@@ -72,6 +75,8 @@ class Site:
         with self.lock:
             if self.sig[group] and self.ver.get(group) is not None:
                 self.ver[group] += 1
+            if self.hot_for and self.sig[group]:
+                self.hot_until[group] = time.time() + self.hot_for
 
 
 def make_handler(site):
@@ -102,6 +107,8 @@ def make_handler(site):
             ck = self.headers.get("cookie") or ""
             m = re.search(r"mock_sid=([a-z0-9]+)", ck)
             if m and m.group(1) in site.sessions:
+                if self.headers.get("x-wp-nonce") != NONCE:
+                    return None   # WordPress: a cookie request with no valid nonce is user 0, for a GET as for a write
                 return site.sessions[m.group(1)]
             a = self.headers.get("authorization") or ""
             if a.startswith("Basic "):
@@ -150,7 +157,8 @@ def make_handler(site):
                     elif op == "install":
                         base = int(time.time() * 1000)   # starts above every old value, as install does (R17)
                         site.ver = {"posts": base, "post_meta": base}
-                return self.send(200, {"ok": True, "objectCacheVersions": "on" if site.sig["posts"] else "off"}, **kw)
+                vs = {g: {"v": site.ver.get(g), "writers": 0, "hot": time.time() < site.hot_until[g]} for g in ("posts", "post_meta")} if site.sig["posts"] else None
+                return self.send(200, {"ok": True, "objectCacheVersions": "on" if site.sig["posts"] else "off", **({"versions": vs} if vs else {})}, **kw)
             if "rest_route" in qs:
                 return self.rest(method, qs["rest_route"], qs, raw, off, **kw)
             return self.page(qs, path, off, **kw)
@@ -161,6 +169,8 @@ def make_handler(site):
             body = json.loads(raw.decode() or "{}") if raw else {}
             if method != "GET" and self.headers.get("authorization", "").startswith("Basic ") is False and self.headers.get("x-wp-nonce") != NONCE:
                 return self.send(403, {"code": "rest_cookie_invalid_nonce"}, **kw)
+            if site.mode == "refuse" and method == "GET" and u is not None:
+                return self.send(401, {"code": "rest_forbidden"}, **kw)   # a site that refuses every authenticated read, nonce or not
             m = re.fullmatch(r"/wp/v2/users(?:/(me|\d+))?(?:/application-passwords(?:/([\w-]+))?)?", route)
             if m:
                 return self.users(method, route, m, u, body, qs, **kw)
@@ -322,7 +332,7 @@ class Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 128
 
 
-def run_check(mode, extra_env=None, token=True, timeout=300, **opts):
+def run_check(mode, extra_env=None, token=True, timeout=300, tests_dir=HERE, **opts):
     site = Site(mode, **opts)
     srv = Srv(("127.0.0.1", 0), make_handler(site))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -332,7 +342,7 @@ def run_check(mode, extra_env=None, token=True, timeout=300, **opts):
     if token:
         env["SPIKE_TOKEN"] = TOKEN
     env.update(extra_env or {})
-    p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "cache_check.py")], env=env, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run([sys.executable, "-I", os.path.join(tests_dir, "cache_check.py")], env=env, capture_output=True, text=True, timeout=timeout)
     srv.shutdown()
     return p.returncode, p.stdout + p.stderr, site
 
@@ -425,6 +435,39 @@ rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1", "CACHE_ARM_L2": "on"})
 expect("STRICT_SKIPS=1 with every optional SKIP waived (CACHE_ARM_L2 set): exit 0, only the fixed SKIPs remain", rc == 0, out[-1500:])
 rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1"})
 expect("STRICT_SKIPS=1 with a SKIP outside the fixed list (no CACHE_ARM_L2): exit 1", rc == 1 and has(out, r"^SKIP A10 L2 arm"), out[-800:])
+# 8b. bq1211 (#2190, X1 and X2 of TM-BQ1211-ERNST): an authenticated read sends the nonce, and a read that cannot be judged is RED.
+rc, out, _ = run_check("correct")
+expect("nonce: on a site that, like WordPress, treats a cookie request with no nonce as user 0, A3 reads every request (unreadable 0)", has(out, r"^PASS A3 .*unreadable 0 ") and has(out, r"^PASS A5 control"), out[-1500:])
+expect("nonce: A6 reads title.raw and excerpt.raw on every round", has(out, r"^PASS A6 "), out[-1500:])
+rc, out, _ = run_check("refuse")
+expect("refuse (every authenticated read answers 401 even with a nonce): exit 1", rc == 1, out[-1500:])
+expect("refuse: A3 is FAIL, with unreadable reads counted", has(out, r"^FAIL A3 .*unreadable [1-9]"), out[-1500:])
+expect("refuse: A6 is FAIL, and says the reads were unreadable", has(out, r"^FAIL A6 .*unreadable \(HTTP"), out[-1500:])
+expect("refuse: the A5 control FAILs (a refusal means nothing when every read is refused)", has(out, r"^FAIL A5 control"), out[-1500:])
+# the mutant: the old get(), with no nonce, against the nonce-enforcing site. A3 and A6 must go RED. This is the defect the ab1210 runs met.
+import shutil, tempfile
+mut = tempfile.mkdtemp(prefix="cca-mutant-")
+try:
+    for f in ("cache_check.py", "cache_check_a.py", "break_lib.py"):
+        shutil.copy(os.path.join(HERE, f), os.path.join(mut, f))
+    src = open(os.path.join(mut, "cache_check_a.py")).read()
+    old = 'h["X-WP-Nonce"] = nonce'
+    expect("mutant setup: the nonce line is in cache_check_a.py", src.count(old) == 1)
+    open(os.path.join(mut, "cache_check_a.py"), "w").write(src.replace(old, "pass"))
+    rc, out, _ = run_check("correct", tests_dir=mut)
+    expect("mutant (get() sends no nonce): A3 FAIL unreadable, A6 FAIL unreadable, exit 1", rc == 1 and has(out, r"^FAIL A3 .*unreadable [1-9]") and has(out, r"^FAIL A6 .*unreadable \(HTTP"), out[-1500:])
+finally:
+    shutil.rmtree(mut, ignore_errors=True)
+# the nonce is never in a URL and never printed
+out_all = out
+expect("X1: no nonce value in any line of output", NONCE not in out_all and "nonce=" not in out_all.lower().replace("nocache=", ""), out_all[-600:])
+# 8c. A1 reports .hit next to .l2hit per group, and waits for a hot group to cool (the writer lease) before it warms
+rc, out, _ = run_check("correct")
+expect("A1 prints get, hit, l2hit, miss, l2miss, set and del for posts and post_meta", has(out, r"^PASS A1 the cache was live.*posts get \d+ hit \d+ l2hit \d+ miss \d+ l2miss \d+ set \d+ del \d+; post_meta get"), out[-1500:])
+rc, out, _ = run_check("correct", {"A_COOL_S": "30"}, hot_for=3.0)
+expect("hot group (a 3 s writer lease after the setup writes): A1 waits for it to cool, then PASS", rc == 0 and has(out, r"^PASS A1 .*waited [2-9]s") and has(out, r"hot=False"), out[-1500:])
+rc, out, _ = run_check("correct", {"A_COOL_S": "0"}, hot_for=3.0)
+expect("hot group with A_COOL_S=0: A1 FAIL (the warm reads fell inside the lease, so nothing was cached), and says so", rc == 1 and has(out, r"^FAIL A1 .*posts get \d+ hit 0 l2hit 0 .*hot=True"), out[-1500:])
 # 9. F6: SIGTERM in the middle of A5 still deletes the test user
 site = Site("correct")
 srv = Srv(("127.0.0.1", 0), make_handler(site)); threading.Thread(target=srv.serve_forever, daemon=True).start()

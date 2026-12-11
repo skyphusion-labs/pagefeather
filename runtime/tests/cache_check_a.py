@@ -9,6 +9,10 @@
 # isolates (floor 2): a green check on one isolate proves nothing about a cache that is shared.
 # CACHE_EXPECT=off says the site has no cross-request cache for posts (A1 then SKIPs, not FAILs).
 # A11_EXPECT_RED=1 is for a run against a site whose bump is OFF: A3 and A4 must go RED, and then A11 passes.
+# An authenticated read sends X-WP-Nonce (a cookie request with no nonce runs as user 0 in WordPress and is refused: bq1211, #2190). The nonce
+# goes in the header only, never in a URL, and no line of output holds a nonce, cookie, token or password (X1 of TM-BQ1211-ERNST).
+# A read that cannot be judged (refused, an error, no field) is a FAIL for A3, A5 and A6, never a skip and never a pass (X2).
+# A_COOL_S (default 60, 0 = off) is how long A1 waits for both seqlock groups to leave the writer lease before it warms (the lease is 40 s).
 import json, os, re, secrets, signal, sys, threading, time, urllib.parse, concurrent.futures as cf
 from collections import Counter
 from break_lib import opener, req, login, rest, par
@@ -58,15 +62,49 @@ def track(r):
 
 def get(o, path, headers=None):
     sep = "&" if "?" in path else "?"
-    return track(req(o, f"{path}{sep}nocache={time.time_ns()}", headers=headers))
+    h = dict(headers or {})
+    nonce = getattr(o, "nonce", None)   # only the logged-in opener has one (login()); the anonymous opener sends none
+    if nonce and not any(k.lower() == "x-wp-nonce" for k in h):
+        h["X-WP-Nonce"] = nonce   # a header, never the URL: Workers Logs keep URLs (X1)
+    return track(req(o, f"{path}{sep}nocache={time.time_ns()}", headers=h))
 
 
 def burst(o, path, n, headers=None, workers=8):
     return par(lambda _i: get(o, path, headers), range(n), workers)
 
 
-def hits(rs, group):
-    return sum(int((stats_of(r).get("groups") or {}).get(group + ".hit", 0)) for r in rs)
+TALLY = ("get", "hit", "l2hit", "miss", "l2miss", "set", "del")
+
+
+def tally(rs, group):
+    # the per-group counters of x-oc-stats, summed over the answers: .hit is an isolate L1 hit, .l2hit a KV hit (object-cache.mjs)
+    g = lambda r: stats_of(r).get("groups") or {}
+    return {f: sum(int(g(r).get(f"{group}.{f}", 0)) for r in rs) for f in TALLY}
+
+
+def tally_txt(group, t):
+    return group + " " + " ".join(f"{f} {t[f]}" for f in TALLY)
+
+
+def seq_state(o):
+    # /_ocversions (operator route): which seqlock groups are hot (a write in flight, or a writer's lease not over) and how many writers.
+    r = req(o, "/_ocversions")
+    d = _json(body(r)) or {}
+    vs = d.get("versions") if isinstance(d.get("versions"), dict) else None
+    if r["code"] != 200 or vs is None:
+        return None
+    return {g: {"hot": bool((vs.get(g) or {}).get("hot")), "writers": (vs.get(g) or {}).get("writers")} for g in ("posts", "post_meta")}
+
+
+def wait_cool(o, limit):
+    # A group that is hot is read per request: nothing is stored under it. The warm reads of A1 start right after the setup writes, so
+    # without this wait they can all fall inside the writer lease and A1 measures the lease, not the cache.
+    t0 = time.monotonic()
+    st = seq_state(o)
+    while limit > 0 and st is not None and any(v["hot"] for v in st.values()) and time.monotonic() - t0 < limit:
+        time.sleep(1)
+        st = seq_state(o)
+    return time.monotonic() - t0, st
 
 
 def body(r):
@@ -167,14 +205,22 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
         return r, None
 
     # --- warm: many concurrent reads so that several isolates hold the post and the meta
+    try:
+        cool = float(os.environ.get("A_COOL_S", "60"))
+    except ValueError:
+        cool = 60.0
+    waited, sst = wait_cool(o, cool)
     w1 = burst(anon, post_path, BURST * 2) + burst(o, prod_path, BURST * 2)
     w2 = burst(anon, post_path, BURST * 2) + burst(o, prod_path, BURST * 2)
     isos_old = {iso_of(r) for r in w2 if iso_of(r) and body_re.search(body(r)) and int(body_re.search(body(r)).group(1)) == 0}
     cache_on = os.environ.get("CACHE_EXPECT", "on") != "off"
-    hp, hm = hits(w2, "posts"), hits(w2, "post_meta")
+    tp, tm = tally(w2, "posts"), tally(w2, "post_meta")
     # A1
     if cache_on:
-        check("A1 the cache was live: persistent hits on posts and post_meta after the warm reads", hp > 0 and hm > 0, f"posts.hit {hp} post_meta.hit {hm} over {len(w2)} reads")
+        state = "unreadable" if sst is None else ",".join(f"{g} hot={v['hot']} writers={v['writers']}" for g, v in sst.items())
+        check("A1 the cache was live: persistent hits (isolate or KV) on posts and post_meta after the warm reads",
+              (tp["hit"] + tp["l2hit"]) > 0 and (tm["hit"] + tm["l2hit"]) > 0,
+              f"{tally_txt('posts', tp)}; {tally_txt('post_meta', tm)}; over {len(w2)} reads; waited {waited:.0f}s for the signal to cool (A_COOL_S {cool:g}), state at the first read: {state}")
     else:
         skip("A1", "CACHE_EXPECT=off: the site is said to have no cross-request cache for posts")  # waived by name: not fatal
     sqlh = [(stats_of(r).get("sql") or {}) for r in w2]
@@ -235,9 +281,11 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
         last[(kind, tid)] = v
     first_ack = min([ts for kind in ack.values() for ts in kind.values()], default=None)
     isos3 = {x[4] for x in reads if x[4] and first_ack is not None and x[2] >= first_ack}   # the reads that started after a write was acknowledged
-    info["a3"] = {"stale": stale, "back": back, "werr": werr, "isos": len(isos3)}
-    chk("A3 no stale read under concurrent load, and no reader goes backwards", werr == 0 and stale == 0 and back == 0 and len(reads) - unread > 0 and len(isos3) >= N,
-        f"writes {W}x2 (errors {werr}) reads {len(reads) - unread} unreadable {unread} stale {stale} backwards {back} isolates after the first ack {len(isos3)} (need {N})", sensitive=True)
+    info["a3"] = {"stale": stale, "back": back, "werr": werr, "isos": len(isos3), "unread": unread}
+    codes3 = dict(Counter(str(x[5]) for x in reads if x[3] is None))
+    kinds3 = dict(Counter(x[0] for x in reads if x[3] is None))
+    chk("A3 no stale read under concurrent load, and no reader goes backwards, and every read could be judged", werr == 0 and stale == 0 and back == 0 and unread == 0 and len(reads) - unread > 0 and len(isos3) >= N,
+        f"writes {W}x2 (errors {werr}) reads {len(reads) - unread} unreadable {unread} (kinds {kinds3 or 'none'}, HTTP {codes3 or 'none'}) stale {stale} backwards {back} isolates after the first ack {len(isos3)} (need {N})", sensitive=True)
 
     # --- A4 visibility: after the acknowledgement, no surface shows a post that left publish
     month = time.strftime("%Y%m", time.gmtime())
@@ -309,9 +357,14 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
         gs = burst(o, f"/?rest_route=/wp/v2/posts/{pid}&context=edit", BURST)   # reads from many isolates, after both writes were acknowledged
         a6_isos |= isos_of(gs)
         gd = [_json(body(g)) or {} for g in gs]
-        t_raw = sorted({str((g.get("title") or {}).get("raw")) for g in gd})
-        e_raw = sorted({str((g.get("excerpt") or {}).get("raw")) for g in gd})
-        if a["code"] != 200 or b["code"] != 200 or t_raw != [f"CC{T}title-{i}"] or e_raw != [f"CC{T}excerpt-{i}"]:
+        raw = lambda d, f: d.get(f).get("raw") if isinstance(d.get(f), dict) else None
+        ok_r = [g.get("code") == 200 and raw(d, "title") is not None and raw(d, "excerpt") is not None for g, d in zip(gs, gd)]
+        unread6 = len(ok_r) - sum(ok_r)   # a read with no raw title or excerpt (refused, an error, no nonce) cannot show a lost update: FAIL (X2)
+        t_raw = sorted({str(raw(d, "title")) for d, k in zip(gd, ok_r) if k})
+        e_raw = sorted({str(raw(d, "excerpt")) for d, k in zip(gd, ok_r) if k})
+        if unread6:
+            bad6.append(f"round {i}: {unread6} of {len(gs)} reads unreadable (HTTP {dict(Counter(str(g.get('code')) for g in gs))})")
+        if a["code"] != 200 or b["code"] != 200 or (not unread6 and (t_raw != [f"CC{T}title-{i}"] or e_raw != [f"CC{T}excerpt-{i}"])):
             bad6.append(f"round {i}: titles {t_raw} excerpts {e_raw} codes {a['code']} {b['code']}")
     if len(a6_isos) < N:
         bad6.append(f"the reads after the writes came from {len(a6_isos)} isolates, need {N}")
@@ -387,6 +440,11 @@ def _a5(o, made, check, skip, BURST, T, N):
             return
         eo, lr = login_as(user, pw)
         create = lambda: req(eo, "/?rest_route=/wp/v2/posts", json.dumps({"title": f"CC{T}ed", "status": "draft"}).encode(), {"X-WP-Nonce": eo.nonce, "Content-Type": "application/json"})
+        me = lambda: req(eo, "/?rest_route=/wp/v2/users/me", None, {"X-WP-Nonce": eo.nonce})
+        ctl = par(lambda _i: me(), range(4), 4)
+        nctl = sum(1 for w in ctl if w["code"] == 200)
+        # a control (X2): a refusal proves nothing on a site that refuses every authenticated read, so the valid session must read first
+        check("A5 control: a valid session reads /users/me (HTTP 200) before any revocation", nctl == len(ctl), f"{nctl}/{len(ctl)} answered 200, HTTP {dict(Counter(str(w['code']) for w in ctl))}")
         warm = par(lambda _i: create(), range(4), 4)
         for w in warm:
             if w["code"] == 201:
@@ -402,7 +460,6 @@ def _a5(o, made, check, skip, BURST, T, N):
         check("A5 a demoted editor is refused (401 or 403) on every read, answered by at least %d isolates" % N, okc > 0 and denied == len(rs) and len(i1) >= N,
               f"before: {okc}/4 created; after demotion: refused {denied}/{len(rs)} from {len(i1)} isolates")
         rest(o, f"/wp/v2/users/{uid}", {"roles": ["editor"], "password": pw2}, method="PUT")
-        me = lambda: req(eo, "/?rest_route=/wp/v2/users/me", None, {"X-WP-Nonce": eo.nonce})
         ms = par(lambda _i: me(), range(BURST), 8)
         refused = sum(1 for w in ms if w["code"] in (401, 403))
         i2 = isos_of(ms)
