@@ -306,7 +306,7 @@ update_one_inner() {
   settings_dropcheck "$(user_script "$s")" "$CONF" "$W/sec.json" "$W" || { echo "site $s: update refused; nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
   echo "site $s: upload build $new (was ${rollback:-unknown}); reason: $reasons"
   # WP_VECTORIZE_SEARCH (#330): the binding needs its index to exist at deploy (lib.sh).
-  if search_on; then ensure_search_index "$s" || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }; fi
+  if search_on; then ensure_search_index "$s" || { rc=$?; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return "$rc"; }; fi # #1915: 2 is a refusal (an index not proven this site's), passed on as it is
   # #569: a remote build is never uploaded without its ASSETS binding and /_pf/ first.
   remote_assets_check "$CONF" "$APP" || { echo "site $s: update refused; nothing was uploaded" >&2; rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 2; }
   bundle_size_check || { rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 1; }

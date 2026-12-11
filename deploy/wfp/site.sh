@@ -125,7 +125,7 @@ if [ "$cmd" = up ]; then
   render_user "$s" "$ORIGIN" > "$CONF"
   tfr site output -json | site_secrets_json "$W/secrets.json"
   # WP_VECTORIZE_SEARCH (#330): the binding needs its index to exist at deploy.
-  if search_on; then ensure_search_index "$s" || { rm -f "$W/secrets.json"; exit 1; }; fi
+  if search_on; then ensure_search_index "$s" || { rc=$?; rm -f "$W/secrets.json"; exit "$rc"; }; fi # #1915: 2 is a refusal (an index not proven this site's), passed on as it is, before any upload
   # #569: a remote build is never uploaded without its ASSETS binding and /_pf/ first.
   remote_assets_check "$CONF" "$APP" || { rm -f "$W/secrets.json"; exit 2; }
   bundle_size_check || exit 1
