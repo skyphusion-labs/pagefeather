@@ -480,6 +480,20 @@ for (const [label, to] of [
   const wm2 = makeWorld(a, { pin: { tag: TAG, sha256: sha(a.get('a.SHA256SUMS')), sha256Wp: sha(mixed.get('SHA256SUMS')) } });
   ok('wp: a pinned SHA256SUMS that names an a. file is refused at the parse', /bad line/.test((await rej(() => runWp(wm2, fakeFetch(mixed)))) || ''));
 
+  // #2250: the b-dosql name shape refuses `.`, `..` and a leading dot (it is the filename the asset is saved and requested under).
+  for (const nm of ['.', '..', '.hidden']) ok(`parseSums wp refuses the name ${nm}`, /bad line/.test((await rej(() => parseSums(Buffer.from(`${h}  ${nm}\n`), 'wp'))) || ''));
+  ok('parseSums wp still accepts a dot inside a name', parseSums(Buffer.from(`${h}  index-a-lean.js\n`), 'wp').size === 1);
+  // #2250: a name the verified sums file lacks is refused naming THAT kind's sums file.
+  {
+    const noMan = (t) => t.split('\n').filter((l) => !/ (a\.)?manifest\.json$/.test(l)).join('\n');
+    const aNo = await makeRelease({ sumsText: noMan(a.get('a.SHA256SUMS').toString()) });
+    const wNo = unprefix(a, noMan(wp.get('SHA256SUMS').toString()));
+    const mA = await rej(() => run(makeWorld(aNo), fakeFetch(aNo)));
+    const mW = await rej(() => runWp(makeWorld(a, { pin: { tag: TAG, sha256: sha(a.get('a.SHA256SUMS')), sha256Wp: sha(wNo.get('SHA256SUMS')) } }), fakeFetch(wNo)));
+    ok('kind a: a name missing from the sums names a.SHA256SUMS', /a\.manifest\.json is not in a\.SHA256SUMS/.test(mA || ''));
+    ok('kind wp: a name missing from the sums names SHA256SUMS, not a.SHA256SUMS', /manifest\.json is not in SHA256SUMS/.test(mW || '') && !/a\.SHA256SUMS/.test(mW || ''));
+  }
+
   // An unknown kind is refused before any request.
   const wu = makeWorld(a, { pin: both(a, wp) }), fu = fakeFetch(wp);
   ok('an unknown kind is refused, nothing requested', /unknown bundle kind/.test((await rej(() => run(wu, fu, { kind: 'x' }))) || '') && fu.calls.length === 0);

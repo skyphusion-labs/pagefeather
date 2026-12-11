@@ -107,6 +107,7 @@ untouched; expect "an a. name in the b-dosql sums writes no pin" 0 $?
 freshwp; rm "$work/assets-wp/index.js"; runwp --dry; expect "a b-dosql asset the sums names but the folder lacks is refused" 1 $?
 freshwp; head -n 1 "$work/assets-wp/SHA256SUMS" >> "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "a duplicate b-dosql line is refused" 1 $?
 freshwp; printf '%s  ../index.js\n' "$(printf 'a%.0s' $(seq 1 64))" > "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "a path in a b-dosql name is refused" 1 $?
+freshwp; echo x > "$work/assets-wp/.hidden"; echo "$(h "$work/assets-wp/.hidden")  .hidden" >> "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "a leading-dot name in the b-dosql sums is refused even when the file is there (#2250)" 1 $?
 freshwp; : > "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "an empty SHA256SUMS is refused" 1 $?
 freshwp; rm "$work/assets-wp/SHA256SUMS"; runwp --dry; expect "a missing SHA256SUMS is refused" 1 $?
 freshwp; bash "$pin" --dir "$work/assets" --dir-wp "$work/assets" --tag "$TAG" --out "$work/pin.json" --dry > "$work/out" 2>&1; expect "the same folder for both sets is refused" 1 $?
