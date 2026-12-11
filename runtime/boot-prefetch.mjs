@@ -167,7 +167,13 @@ export function withBootPrefetch(handler, { tablePrefix, log = defaultLog, now =
 			if (!bootPrefetchOn(env) || typeof handler.openAux !== 'function') return false;
 			const s = st;
 			if (s.entries || s.dead) return false;
-			const b = buildBootSet(env, prefixOf(env));
+			// #2201 (S3): a throw while the list is built never reaches the request. The set is refused and PHP runs live.
+			let b;
+			try {
+				b = buildBootSet(env, prefixOf(env));
+			} catch {
+				b = { refused: 'build-error' };
+			}
 			if (b.refused) {
 				s.dead = true;
 				s.reason = 'refused';

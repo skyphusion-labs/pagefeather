@@ -530,3 +530,45 @@ test('composed: the flag off, nothing changes for the seqlock wrapper (no aux ca
 	assert.equal(aux.opened, 0);
 	assert.deepEqual(inner.live, [ALLOPT]);
 });
+
+// ---- bq1211 review fixes (ernst S2, S3) ------------------------------------------------------------------------------------
+// S2: the entry is answered and PHP's matching statement is inside its wait when a drop lands. The answered row must NOT be served.
+// Mutant E: remove the "if (s.dead) return handler.query(env, m)" line after waitFor in boot-prefetch.mjs.
+for (const how of ['reset', 'end', 'oneshot-write']) {
+	test(`S2: an answered entry is not served when a drop (${how}) lands while PHP's matching statement waits`, async () => {
+		const b = build();
+		await started(b);
+		assert.equal(b.aux.sent[0], ALLOPT);
+		const p = q(b, ALLOPT); // enters its wait now; the entry is already answered
+		if (how === 'reset') b.w.reset();
+		else if (how === 'end') b.w.end();
+		else await b.w.oneShot(b.env, "UPDATE wp_options SET option_value = 'x' WHERE option_name = 'k'");
+		const r = await p;
+		assert.deepEqual(b.inner.live.filter((s) => s === ALLOPT), [ALLOPT], 'the statement ran live');
+		assert.equal(b.w.prefetchStats().served, 0, 'nothing was served');
+		assert.deepEqual(r, dbReply(ALLOPT));
+	});
+}
+
+// S3: prefetchStart never throws into the request. Mutant: remove the try/catch around buildBootSet in prefetchStart.
+test('S3: a throw while the list is built is refused with one log line; PHP runs live; no connection opens', async () => {
+	const boom = { BOOT_SQL_PREFETCH: 'on' };
+	Object.defineProperty(boom, 'HYPERDRIVE_SQL_MODE', { get() { throw new Error('list entry is not a plain SELECT'); } });
+	const b = build({}, boom);
+	assert.doesNotThrow(() => b.w.prefetchStart(boom));
+	assert.equal(b.w.prefetchStart(boom), false);
+	assert.equal(b.aux.opened, 0);
+	const lines = b.logs.filter((l) => l.action === 'refused');
+	assert.equal(lines.length, 1, 'one log line');
+	assert.equal(lines[0].reason, 'build-error');
+	assert.ok(!JSON.stringify(lines).includes('plain SELECT'), 'no error text in the log');
+	assert.deepEqual(await q(b, ALLOPT), dbReply(ALLOPT));
+	assert.equal(b.inner.live.length, 1);
+	// a throwing table prefix is the same
+	const aux = makeAux();
+	const inner = makeInner(aux);
+	const w = withBootPrefetch(inner, { tablePrefix: () => { throw new Error('x'); }, log: () => {}, waitMs: 40 });
+	w.reset();
+	assert.equal(w.prefetchStart(ON), false);
+	assert.equal(aux.opened, 0);
+});
