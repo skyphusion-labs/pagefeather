@@ -163,6 +163,7 @@ jobs:
             echo "::error::woo-blocks-scope-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
           fi
       - name: The #598 reproducer flipped by #603, the recycle loop, the boot race, the bounded gate (issue #603)
+        id: runtime-e2e
         if: matrix.suite == 'runtime'
         # recycle-stack-e2e.sh: the deploy flow and two forced recycles; with PHP_MEMORY_REUSE and BOOT_GATE on, ONE
         # live memory each time; with both off it must FAIL with the VIOLATION (the stacking is still reproduced).
@@ -206,7 +207,16 @@ jobs:
         working-directory: runtime
         run: |
           for t in tests/recycle-stack-e2e.sh tests/php-source-layers-e2e.sh tests/recycle-loop-e2e.sh tests/boot-race-e2e.sh tests/boot-gate-e2e.sh tests/spare-persist-e2e.sh tests/runcron-boot-e2e.sh tests/rest-list-memory-e2e.sh tests/false-404-e2e.sh tests/failed-read-rollback-e2e.sh tests/stranded-frame-e2e.sh tests/a-cron-e2e.sh tests/stale-lock-e2e.sh tests/frame-r2-orphan-e2e.sh tests/email-retry-e2e.sh tests/cron-idle-e2e.sh tests/deploy-flow-e2e.sh tests/wc-route-defer-e2e.sh tests/a-as-drain-e2e.sh tests/mail-truth-e2e.sh tests/write-truth-e2e.sh tests/request-mail-e2e.sh tests/php-lock-release-e2e.sh; do
-            if ! "$t"; then echo "::error::$t failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1; fi
+            # #2179: keep only this test's log, even when setup fails before Wrangler starts.
+            if [ "$t" = tests/php-lock-release-e2e.sh ]; then : > dev.log; fi
+            if ! "$t"; then
+              if [ "$t" = tests/php-lock-release-e2e.sh ] && [ -s dev.log ]; then
+                echo "php_lock_log=true" >> "$GITHUB_OUTPUT"
+              fi
+              echo "::error::$t failed; last lines of dev.log:"
+              tail -40 dev.log 2>/dev/null || true
+              exit 1
+            fi
           done
           for arm in "" "SELF_OFF=1" "FATAL=1"; do
             if ! env $arm tests/a-cron-self-e2e.sh; then echo "::error::a-cron-self-e2e.sh ($arm) failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1; fi
@@ -220,6 +230,14 @@ jobs:
             echo "::error::recycle-stack-e2e.sh passed with reuse off: the reproducer no longer reproduces"; cat build/recycle-red.log; exit 1
           fi
           grep 'VIOLATION' build/recycle-red.log || { echo "::error::the red run failed for another reason"; cat build/recycle-red.log; exit 1; }
+      - name: Keep the local PHP lock test log on failure (issue #2179)
+        if: failure() && matrix.suite == 'runtime' && steps.runtime-e2e.outputs.php_lock_log == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: php-lock-release-e2e-log
+          path: runtime/dev.log
+          if-no-files-found: error
+          retention-days: 7
       - name: ALL OPcache files as remote packs, end to end on workerd (issue #563, OPCACHE_REMOTE, no split; and #801, the #394 L1 split)
         if: matrix.suite == 'packs'
         # On the primed build above: the trace, opcache-remote.py, then tests/remote-e2e.sh runs the
