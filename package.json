@@ -47,6 +47,7 @@
     "deploy/provision/setup.mjs",
     "deploy/provision/shared.mjs",
     "deploy/provision/site-check.mjs",
+    "deploy/provision/standalone.mjs",
     "deploy/provision/wp-site-config.mjs",
     "deploy/release/bundle-manifest.mjs",
     "deploy/wfp/dispatcher/worker.js",

@@ -1,0 +1,492 @@
+// `pagefeather worker` (pagefeather#2230): the gates of the adopt1211 threat model, in process, against a stateful stand-in for the
+// Cloudflare API. No network, no account. Every gate has a mutation in mutations-test.mjs that turns the test of it RED.
+import { mkdtempSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { imp, pkgRoot, harness } from './lib.mjs';
+
+const { ok, done } = harness();
+process.env.CF_RETRY_BASE_S = '0'; // the stand-in answers 5xx on purpose; the retry waits would only slow the suite
+const sa = await imp('deploy/provision/standalone.mjs');
+const shell = await imp('bin/shell.mjs');
+const ACCT = 'a'.repeat(32);
+const TOKEN = 'tok_' + 'Q7x'.repeat(14);
+const HD = 'h'.repeat(0) + 'c'.repeat(32);
+const API = 'https://api.cloudflare.com/client/v4';
+const baseEnv = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCT };
+const work = mkdtempSync(join(tmpdir(), 'pf-standalone-test-'));
+process.on('exit', () => rmSync(work, { recursive: true, force: true })); // also on a crash (the mutations run this test red on purpose)
+
+const clock = { t: 0 }; // a fake clock: the io sleep advances it, so the 120 s wait costs nothing and its length can be asserted
+const res = (status, body) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });
+const okJ = (result) => res(200, { success: true, errors: [], messages: [], result });
+const nf = (code) => res(404, { success: false, errors: [{ code, message: 'not found' }], result: null });
+const bad = (status, code) => res(status, { success: false, errors: [{ code, message: 'stand-in' }], result: null });
+
+// scripts: name -> { tags, bindings, meta }. Knobs on st: missCode (the code of a settings 404), listHides (names the plain list omits), tagsNull (names whose settings answer tags null), breakOnDelete (a deleted Worker's settings read answers 500), doShared (names whose DELETE without force is 403 code 10064), plan ('paid'|'free'|'weird'), listFail, tagsFail (the settings read), dropTags (an upload drops the tags), tagStuck (a PATCH is ignored), patchDrops (a PATCH empties the tags), filterOmits (the list filter hides marked Workers), filterAll (the list filter shows every Worker),
+// deleteStuck, probeDeleteFail, untag { name, afterReads }, subdomain.
+function makeCf(init = {}) {
+  const st = { calls: [], scripts: new Map(), buckets: new Set(), kvs: new Map(), plan: 'paid', subdomain: 'acme', seq: 1, tagReads: {}, ...init };
+  st.writes = () => st.calls.filter((c) => !c.startsWith('GET '));
+  st.fetchImpl = async (url, init2 = {}) => {
+    st.urls = (st.urls || []).concat(String(url));
+    st.headers = (st.headers || []).concat([init2.headers || {}]);
+    const full = String(url).split('/client/v4')[1];
+    const method = init2.method || 'GET';
+    const [path, query = ''] = full.split('?');
+    st.calls.push(`${method} ${full}`);
+    const A = `/accounts/${ACCT}`;
+    let m;
+    if (path === `${A}/workers/scripts` && method === 'GET') {
+      if (st.listFail && !query) return bad(500, 10001);
+      if (st.filterFail && query) return bad(500, 10001);
+      const want = /tags=([^:]+):yes/.exec(query);
+      if (want && st.filterOmits) return okJ([]);
+      if (!want && st.listHides) return okJ([...st.scripts.keys()].filter((id) => !st.listHides.includes(id)).map((id) => ({ id })));
+      return okJ([...st.scripts.entries()].filter(([, s]) => !want || st.filterAll || s.tags.includes(want[1])).map(([id]) => ({ id })));
+    }
+    // The settings route, as the published API describes it: GET result.tags; PATCH is multipart with ONE part, `settings` (JSON).
+    // The plain-script /tags route is NOT in the API: asking for it is a 404 with a code that is not 10007.
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/tags$`).exec(path))) return bad(404, 7003);
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/settings$`).exec(path))) {
+      const n = m[1]; const s = st.scripts.get(n);
+      if (method === 'GET') {
+        if (st.tagsFail || (st.brokenSettings && st.brokenSettings.has(n))) return bad(500, 10001);
+        (st.setTimes = st.setTimes || {})[n] = (st.setTimes[n] || []).concat(clock.t);
+        if (!s) return nf(st.missCode || 10007);
+        if (st.tagsNull && st.tagsNull.includes(n)) return okJ({ tags: null });
+        st.tagReads[n] = (st.tagReads[n] || 0) + 1;
+        if (st.untag && st.untag.name === n && st.tagReads[n] > st.untag.afterReads) s.tags = s.tags.filter((t) => t !== sa.TAG);
+        return okJ({ tags: s.tags, compatibility_date: '2026-01-01' });
+      }
+      if (method === 'PATCH') {
+        if (!s) return nf(10007);
+        const parts = [...init2.body.keys()];
+        const settings = JSON.parse(await init2.body.get('settings').text());
+        (st.patches = st.patches || []).push({ path, parts, settings, type: init2.body.get('settings').type });
+        if (st.patchDrops) s.tags = [];
+        else if (!st.tagStuck) s.tags = settings.tags;
+        return okJ({ tags: s.tags });
+      }
+    }
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/subdomain$`).exec(path))) return okJ({ enabled: true });
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/deployments$`).exec(path))) {
+      if (!st.scripts.has(m[1])) return nf(10007);
+      return okJ({ deployments: [{ created_on: '2026-12-11T00:00:00Z', versions: [{ version_id: 'v1', percentage: 100 }] }] });
+    }
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v1$`).exec(path))) {
+      if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001);
+      const s = st.scripts.get(m[1]); return okJ({ resources: { bindings: s.bindings || [] } });
+    }
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)$`).exec(path))) {
+      const n = m[1]; const s = st.scripts.get(n);
+      if (method === 'GET') return s ? okJ({ id: n }) : nf(10007);
+      if (method === 'DELETE') {
+        if (n.startsWith('pf-plancheck-') && st.probeDeleteFail) return bad(403, 10000);
+        if (st.doShared && st.doShared.includes(n) && !query.includes('force=true')) return bad(403, 10064);
+        if (st.breakOnDelete) (st.brokenSettings = st.brokenSettings || new Set()).add(n);
+        if (!st.deleteStuck || n.startsWith('pf-plancheck-')) st.scripts.delete(n);
+        return okJ({});
+      }
+      if (method === 'PUT') {
+        const meta = JSON.parse(await init2.body.get('metadata').text());
+        if (n.startsWith('pf-plancheck-')) {
+          if (st.plan === 'free') return bad(400, 100328);
+          if (st.plan === 'weird') return bad(403, 10000);
+        }
+        const mods = [...init2.body.keys()].filter((k) => k !== 'metadata');
+        st.scripts.set(n, { tags: st.dropTags ? [] : (meta.tags || []), bindings: (meta.bindings || []).map((b) => (b.type === 'secret_text' ? { type: 'secret_text', name: b.name } : b)), meta, mods });
+        return okJ({ id: n });
+      }
+    }
+    if (path === `${A}/workers/subdomain`) return st.subdomain ? okJ({ subdomain: st.subdomain }) : nf(10007);
+    if (path === `${A}/r2/buckets` && method === 'POST') {
+      const n = JSON.parse(init2.body).name;
+      if (st.buckets.has(n)) return bad(409, 10004);
+      st.buckets.add(n); return okJ({ name: n });
+    }
+    if ((m = new RegExp(`^${A}/r2/buckets/([^/]+)/objects$`).exec(path))) return okJ({ objects: [] });
+    if ((m = new RegExp(`^${A}/r2/buckets/([^/]+)$`).exec(path))) {
+      const n = m[1];
+      if (method === 'GET') return st.buckets.has(n) ? okJ({ name: n }) : nf(10006);
+      if (method === 'DELETE') { st.buckets.delete(n); return okJ({}); }
+    }
+    if (path === `${A}/storage/kv/namespaces` && method === 'POST') {
+      const t = JSON.parse(init2.body).title;
+      if ([...st.kvs.values()].includes(t)) return bad(409, 10014);
+      const id = `kv${String(st.seq++).padStart(30, '0')}`;
+      st.kvs.set(id, t); return okJ({ id, title: t });
+    }
+    if (path === `${A}/storage/kv/namespaces` && method === 'GET') return okJ([...st.kvs.entries()].map(([id, title]) => ({ id, title })));
+    if ((m = new RegExp(`^${A}/storage/kv/namespaces/([^/]+)$`).exec(path))) {
+      const id = m[1];
+      if (method === 'GET') return st.kvs.has(id) ? okJ({ id, title: st.kvs.get(id) }) : nf(10013);
+      if (method === 'DELETE') { st.kvs.delete(id); return okJ({}); }
+    }
+    return bad(404, 7000);
+  };
+  return st;
+}
+
+const WP = [{ type: 'durable_object_namespace', name: 'PHP_RUNTIME', class_name: 'PhpRuntime' }, { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'pf-sa-blog-media' }, { type: 'secret_text', name: 'SPIKE_TOKEN' }];
+const A = [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }, { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'pf-sa-mystore-media' }, { type: 'kv_namespace', name: 'OC_KV', namespace_id: 'kv' + '1'.padStart(30, '0') }, { type: 'secret_text', name: 'SPIKE_TOKEN' }];
+const seed = (st, name, tags, bindings) => st.scripts.set(name, { tags, bindings, meta: {}, mods: [] });
+const bundle = async () => ({ mainModule: 'index.js', modules: [{ name: 'index.js', content: 'export default {}' }] });
+
+let adminSeq = 0; // every add gets its own admin file in the work folder (the default is the current folder, which a test must not fill)
+async function go(args0, st, { env = baseEnv, extra = {} } = {}) {
+  const args = args0[0] === 'add' && !args0.some((x) => String(x).startsWith('--admin-file')) ? [...args0, '--admin-file', join(work, `admin-${++adminSeq}.json`)] : args0;
+  const o = []; const e = []; const installs = [];
+  const io = { out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
+  let code; let thrown = null;
+  try { code = await sa.main(args, env, io); } catch (x) { thrown = x; }
+  return { code, thrown, out: o.join('\n'), err: e.join('\n'), installs };
+}
+const deletes = (st) => st.calls.filter((c) => c.startsWith('DELETE '));
+const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWith('POST '));
+
+// ---- R6: the name rule, before the first request, for every verb
+{
+  for (const n of ['../x', 'a/b', 'Upper', 'a'.repeat(31), '-x', 'x-', 'www', 'site-x', 'a b']) {
+    for (const args of [['add', '--kind', 'wp', n], ['remove', n], ['update', n]]) {
+      const st = makeCf();
+      const r = await go(args, st);
+      ok(`name ${JSON.stringify(n)} on ${args[0]}: refused (exit 2), zero requests`, r.code === 2 && st.calls.length === 0, `${r.code} ${st.calls.length} ${r.thrown && r.thrown.message}`);
+    }
+  }
+  const st = makeCf(); const r = await go(['add', '--kind', 'wp', 'a'.repeat(30)], st);
+  ok('a 30 character name passes the rule (the control: the guard can say yes)', r.code === 0, `${r.code} ${r.err} ${r.thrown && r.thrown.message}`);
+}
+
+// ---- R2: add never writes over a Worker of that name, and fails closed on an answer that is not a clean absence
+{
+  for (const [label, tags] of [['an unmarked Worker', []], ['a marked Worker', [sa.TAG]]]) {
+    const st = makeCf(); seed(st, 'blog', tags, WP);
+    const r = await go(['add', '--kind', 'wp', 'blog'], st);
+    ok(`add over ${label}: refused (exit 2), zero writes`, r.code === 2 && st.writes().length === 0, `${r.code} ${st.writes()}`);
+  }
+  const s1 = makeCf({ listFail: true });
+  const r1 = await go(['add', '--kind', 'wp', 'blog'], s1);
+  ok('add with an unreadable Worker list: refused, zero writes', r1.code === 2 && s1.writes().length === 0, `${r1.code} ${r1.err}`);
+  const s2 = makeCf({ tagsFail: true });
+  const r2 = await go(['add', '--kind', 'wp', 'blog'], s2);
+  ok('add when the tags read answers a 500 (not a 404 of an absent Worker): refused, zero writes', r2.code === 2 && s2.writes().length === 0, `${r2.code} ${r2.err} ${s2.writes()}`);
+}
+
+// R2 again: a Worker made under the name AFTER the first read, while add works, is not overwritten
+{
+  const st = makeCf();
+  const r = await go(['add', '--kind', 'wp', 'blog'], st, { extra: { loadBundle: async () => { seed(st, 'blog', [], WP); return bundle(); } } });
+  const puts = st.calls.filter((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/blog'));
+  ok('add: a Worker that appears after the first read is not overwritten (read again before the upload)', r.code === 2 && puts.length === 0 && st.scripts.get('blog').tags.length === 0, `${r.code} ${r.err} ${puts}`);
+}
+
+// ---- the ownership record is the Worker's SETTINGS (the plain-script /tags route is not in the published API)
+{
+  const st = makeCf({ dropTags: true }); const tf = join(work, 'shape.token');
+  const r = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf], st);
+  const p = (st.patches || [])[0];
+  ok('the mark write is PATCH /accounts/<acct>/workers/scripts/<name>/settings, ONE multipart part named settings, JSON {"tags":[mark]}', r.code === 0 && (st.patches || []).length === 1 && p.path === `/accounts/${ACCT}/workers/scripts/blog/settings` && p.parts.join() === 'settings' && /^application\/json/.test(p.type) && JSON.stringify(p.settings) === JSON.stringify({ tags: [sa.TAG] }), JSON.stringify(p));
+  ok('the mark is read with GET .../scripts/<name>/settings', st.calls.includes(`GET /accounts/${ACCT}/workers/scripts/blog/settings`));
+  const all = makeCf(); seed(all, 'blog', [sa.TAG, 'team:x'], WP); seed(all, 'mystore', [sa.TAG], A); seed(all, 'other', [], []);
+  await go(['list'], all); await go(['update', 'blog'], all); await go(['remove', 'mystore'], all); await go(['add', '--kind', 'wp', 'fresh'], all);
+  ok('no verb ever calls the plain-script /tags route (it is not in the published API)', !all.calls.concat(st.calls).some((c) => /\/tags$/.test(c.split('?')[0])), all.calls.filter((c) => /\/tags/.test(c)).join(' | '));
+  // a PATCH that does not keep the mark is caught by the read back, and names the Worker
+  const bad1 = makeCf({ dropTags: true, patchDrops: true }); const rb = await go(['add', '--kind', 'wp', 'blog'], bad1);
+  ok('a settings PATCH that drops the tags is caught by the read back: an error naming the Worker, no silent success', rb.thrown && /did not read back/.test(rb.thrown.message) && /blog/.test(rb.thrown.message) && rb.out === '', `${rb.code} ${rb.thrown && rb.thrown.message}`);
+  // the list filter is a cross-check: a disagreement is a refusal
+  const dis = makeCf({ filterOmits: true }); seed(dis, 'blog', [sa.TAG], WP); dis.buckets.add('pf-sa-blog-media');
+  const rd = await go(['remove', 'blog', '--delete-data'], dis);
+  ok('the settings read says marked but the tag filter omits the Worker: refused, zero DELETE', rd.code === 2 && deletes(dis).length === 0 && /disagree/.test(rd.err), `${rd.code} ${rd.err}`);
+  const dis2 = makeCf({ filterAll: true }); seed(dis2, 'blog', [], WP);
+  const rd2 = await go(['add', '--kind', 'wp', 'blog'], dis2);
+  ok('the settings read says unmarked but the tag filter lists the Worker: refused, zero writes', rd2.code === 2 && dis2.writes().length === 0 && /disagree/.test(rd2.err), `${rd2.code} ${rd2.err}`);
+  // update keeps the user's other tags (ernst note 5)
+  const up = makeCf(); seed(up, 'blog', [sa.TAG, 'team:x'], WP);
+  const ru = await go(['update', 'blog'], up);
+  ok('update sends the other tags back with the mark (an upload replaces the tag list)', ru.code === 0 && up.scripts.get('blog').tags.includes('team:x') && up.scripts.get('blog').tags.includes(sa.TAG), `${ru.code} ${up.scripts.get('blog').tags}`);
+}
+
+// a refused add leaves no token file; an add that got to the upload keeps it (it is then the only copy of the site token)
+{
+  const tf = join(work, 'refused.token');
+  const st = makeCf(); st.buckets.add('pf-sa-blog-media');
+  const r = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf], st);
+  ok('add refused at the bucket check: the token file it made is removed (the next run does not trip on it)', r.code === 2 && !existsSync(tf), `${r.code} ${r.err}`);
+  const tf2 = join(work, 'kept.token');
+  const s2 = makeCf({ dropTags: true, tagStuck: true });
+  const r2 = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf2], s2);
+  ok('add that failed AFTER the upload keeps the token file', r2.thrown && existsSync(tf2));
+  const s3 = makeCf();
+  const r3 = await go(['add', '--kind', 'wp', 'blog'], s3, { extra: { install: async () => { throw new Error('boom'); } } });
+  ok('a failed install without a token file names the worker commands, not the site group commands', r3.thrown && /worker remove blog --delete-data/.test(r3.thrown.message) && !/site remove|site add/.test(r3.thrown.message), `${r3.thrown && r3.thrown.message}`);
+}
+
+// ---- ernst T1 to T5: absence is proven only by a clean 404 with code 10007 on an unlisted name, twice; every other answer is unknown
+{
+  const t1 = makeCf({ missCode: 7003 });
+  const r1 = await go(['add', '--kind', 'wp', 'blog'], t1);
+  ok('T1: a settings 404 with another code (7003) is not absence: add refuses, zero writes', r1.code === 2 && t1.writes().length === 0, `${r1.code} ${r1.err}`);
+  const t2 = makeCf({ listHides: ['blog'] }); seed(t2, 'blog', [], WP);
+  const r2 = await go(['add', '--kind', 'wp', 'blog'], t2);
+  ok('T2: not in the list but the settings read answers: the reads disagree, add refuses, zero writes, the lag is named', r2.code === 2 && t2.writes().length === 0 && /disagree/.test(r2.err) && /2 minutes/.test(r2.err), `${r2.code} ${r2.err}`);
+  const t3 = makeCf({ tagsNull: ['blog'] }); seed(t3, 'blog', [], WP);
+  const r3 = await go(['add', '--kind', 'wp', 'blog'], t3);
+  ok('T3: listed and its tags unreadable is not absence: add refuses, zero writes', r3.code === 2 && t3.writes().length === 0, `${r3.code} ${r3.err}`);
+  const r3b = await go(['remove', 'blog', '--delete-data'], t3);
+  ok('T3: remove of a Worker whose tags are unreadable refuses, zero DELETE', r3b.code === 2 && deletes(t3).length === 0, `${r3b.code} ${r3b.err}`);
+  const t4 = makeCf({ breakOnDelete: true }); seed(t4, 'blog', [sa.TAG], WP); t4.buckets.add('pf-sa-blog-media');
+  const r4 = await go(['remove', 'blog', '--delete-data'], t4);
+  ok('T4: after the Worker delete a settings read that cannot be judged is not "gone": exit 3 and the bucket is not deleted', r4.thrown && r4.thrown.exitCode === 3 && t4.buckets.has('pf-sa-blog-media') && !deletes(t4).some((c) => c.includes('/r2/')), `${r4.code} ${r4.thrown && r4.thrown.message}`);
+  const t5 = makeCf();
+  const r5 = await go(['add', '--kind', 'wp', 'blog'], t5, { extra: { loadBundle: async () => { t5.tagsFail = true; return bundle(); } } });
+  ok('T5: the second read right before the upload cannot be judged: add refuses, no script PUT', r5.code === 2 && !t5.calls.some((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/blog')), `${r5.code} ${r5.err}`);
+}
+
+// ---- add proves absence on two reads at least 120 s apart (the account flaps for ~2 minutes after a write)
+{
+  const st = makeCf();
+  const r = await go(['add', '--kind', 'wp', 'blog'], st);
+  const ts = st.setTimes.blog;
+  ok('add: the first two settings reads of the name are at least 120 s apart (it waited), and the output says so', r.code === 0 && ts.length >= 2 && ts[1] - ts[0] >= 120000 && /waiting \d+ s/.test(r.err) && /read absent twice/.test(r.err), `${r.code} ${ts} ${r.err}`);
+  const slow = makeCf();
+  const r2 = await go(['add', '--kind', 'wp', 'blog'], slow, { extra: { loadBundle: async () => { clock.t += 130000; return bundle(); } } });
+  const t2 = slow.setTimes.blog;
+  ok('add: when the work already took 120 s, it does not wait again', r2.code === 0 && t2[1] - t2[0] >= 120000 && !/waiting \d+ s/.test(r2.err), `${r2.code} ${t2} ${r2.err}`);
+}
+
+// ---- add, kind wp: the whole path
+{
+  const st = makeCf(); const tf = join(work, 'site.token');
+  const r = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf], st);
+  const s = st.scripts.get('blog');
+  ok('add --kind wp: exit 0 and the Worker exists with the mark', r.code === 0 && s && s.tags.includes(sa.TAG), `${r.code} ${r.thrown && r.thrown.message} ${r.err}`);
+  ok('add --kind wp: no plan probe (b-dosql never probes)', !st.calls.some((c) => c.includes('pf-plancheck-')));
+  const putIdx = st.calls.findIndex((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/blog'));
+  const tagIdx = st.calls.findIndex((c, i) => i > putIdx && c.endsWith('/workers/scripts/blog/settings'));
+  ok('add: the mark is read back after the upload', putIdx > 0 && tagIdx > putIdx);
+  ok('add: the upload carries the DO migration, the tag, the media bucket pf-sa-blog-media', s.meta.migrations && s.meta.migrations.new_sqlite_classes[0] === 'PhpRuntime' && s.meta.tags[0] === sa.TAG && st.buckets.has('pf-sa-blog-media'));
+  ok('add: the workers.dev route is enabled and the install ran against it', st.calls.some((c) => c.endsWith('/workers/scripts/blog/subdomain')) && r.installs.length === 1 && r.installs[0].hostname === 'blog.acme.workers.dev');
+  const j = JSON.parse(r.out);
+  ok('add: stdout carries the url and the admin user, and the password file path, never the password', j.url === 'https://blog.acme.workers.dev' && j.admin.user === 'admin' && !('password' in j.admin) && typeof j.admin.passwordFile === 'string' && existsSync(j.admin.passwordFile));
+  ok('add: the admin password is in neither stdout nor stderr', r.installs[0].adminPassword.length >= 12 && !r.out.includes(r.installs[0].adminPassword) && !r.err.includes(r.installs[0].adminPassword));
+  ok('add: the admin file is mode 600 and holds the password the install used', (statSync(j.admin.passwordFile).mode & 0o777) === 0o600 && JSON.parse(readFileSync(j.admin.passwordFile, 'utf8')).password === r.installs[0].adminPassword);
+  ok('add: the stderr hint names the admin file and says to delete it', r.err.includes(j.admin.passwordFile) && /delete that file/.test(r.err));
+  ok('add: the token file is mode 600 and holds the site token the install used', (statSync(tf).mode & 0o777) === 0o600 && readFileSync(tf, 'utf8').trim() === r.installs[0].spikeToken);
+  ok('add: the site token is not printed', !r.out.includes(r.installs[0].spikeToken) && !r.err.includes(r.installs[0].spikeToken));
+}
+// ---- the admin password goes to a new file (mode 600), never to stdout or stderr
+{
+  const af = join(work, 'given.admin.json');
+  const st = makeCf(); const r = await go(['add', '--kind', 'wp', 'blog', '--admin-file', af], st);
+  ok('--admin-file: the path in the JSON is the path given', r.code === 0 && JSON.parse(r.out).admin.passwordFile === af, r.out);
+  const eq = makeCf(); const af2 = join(work, 'eq.admin.json'); const r2 = await go(['add', '--kind', 'wp', 'blog', `--admin-file=${af2}`], eq);
+  ok('--admin-file=<path> is read too', r2.code === 0 && existsSync(af2));
+  ok('the default admin file is ./<name>.admin.json in the current folder (resolved, not made here)', sa.parseArgs(['add', '--kind', 'wp', 'blog']).adminFile === resolve('blog.admin.json'));
+  // an existing file: refused, no request at all (so no install call), the file is untouched
+  const ex = join(work, 'exists.admin.json'); writeFileSync(ex, 'KEEP');
+  const s1 = makeCf(); const r3 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', ex], s1);
+  ok('an existing admin file is refused (exit 2): no request, no install call, the file is not changed', r3.code === 2 && s1.calls.length === 0 && r3.installs.length === 0 && readFileSync(ex, 'utf8') === 'KEEP', `${r3.code} ${s1.calls.length} ${r3.err}`);
+  // a symlink, dangling or not, is refused and never written through
+  const target = join(work, 'link-target'); const ln = join(work, 'link.admin.json'); symlinkSync(target, ln);
+  const s2 = makeCf(); const r4 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', ln], s2);
+  ok('a symlink as the admin file is refused: nothing written through it, no request', r4.code === 2 && !existsSync(target) && lstatSync(ln).isSymbolicLink() && s2.calls.length === 0, `${r4.code} ${r4.err}`);
+  // a path that cannot be created: refused before any change
+  const s3 = makeCf(); const r5 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', join(work, 'no-such-dir', 'a.json')], s3);
+  ok('an admin file that cannot be created stops the add before any request (exit 2, the reason named)', r5.code === 2 && s3.calls.length === 0 && r5.installs.length === 0 && /could not be created/.test(r5.err), `${r5.code} ${s3.calls.length} ${r5.err}`);
+  // an add that fails leaves no admin file (the password was never set); a finished add keeps it
+  const bf = join(work, 'refused.admin.json'); const s4 = makeCf(); s4.buckets.add('pf-sa-blog-media');
+  const r6 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', bf], s4);
+  ok('add refused at the bucket check: the admin file it made is removed', r6.code === 2 && !existsSync(bf), `${r6.code}`);
+  const ff = join(work, 'failed-install.admin.json'); const s5 = makeCf();
+  const r7 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', ff], s5, { extra: { install: async () => { throw new Error('boom'); } } });
+  ok('a failed install: the admin file is removed (the password was never set) and the message does not hold it', r7.thrown && !existsSync(ff), `${r7.thrown && r7.thrown.message}`);
+}
+// the mark is repaired when the upload did not keep it, and a mark that cannot be set is an error that names the Worker
+{
+  const st = makeCf({ dropTags: true }); const r = await go(['add', '--kind', 'wp', 'blog'], st);
+  ok('add: an upload that dropped the tag is repaired by a settings PATCH and read back', r.code === 0 && st.scripts.get('blog').tags.includes(sa.TAG), `${r.code} ${r.thrown && r.thrown.message}`);
+  const s2 = makeCf({ dropTags: true, tagStuck: true }); const r2 = await go(['add', '--kind', 'wp', 'blog'], s2);
+  ok('add: a mark that never reads back fails loudly and names the Worker (no silent success)', r2.thrown && /WITHOUT it/.test(r2.thrown.message) && /blog/.test(r2.thrown.message), `${r2.code} ${r2.thrown && r2.thrown.message}`);
+}
+// kind wp with no bundle: refused by name, nothing made
+{
+  const st = makeCf(); const r = await go(['add', '--kind', 'wp', 'blog'], st, { extra: { loadBundle: undefined } });
+  ok('add --kind wp with no BDOSQL_BUNDLE_DIR: refused by name (the pin is #2244), no bucket, no script', r.code === 2 && /pagefeather#2244/.test(r.err) && st.writes().length === 0, `${r.code} ${r.err}`);
+}
+
+// an R2 bucket of that name that exists is never adopted
+{
+  const st = makeCf(); st.buckets.add('pf-sa-blog-media');
+  const r = await go(['add', '--kind', 'wp', 'blog'], st);
+  ok('add with a bucket pf-sa-blog-media that already exists: refused, no script made (never adopted)', r.code === 2 && st.scripts.size === 0 && /not adopted/.test(r.err), `${r.code} ${r.err}`);
+}
+
+// a KV namespace of that name that exists is never adopted (approach A)
+{
+  const st = makeCf(); st.kvs.set('kv' + '9'.padStart(30, '0'), 'pf-sa-mystore-oc');
+  const r = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], st);
+  ok('add --kind a with a KV namespace pf-sa-mystore-oc that already exists: refused, no script, not adopted', r.code === 2 && !st.scripts.has('mystore') && /not adopted/.test(r.err), `${r.code} ${r.err}`);
+}
+
+// ---- P1 to P3: the Free refusal of kind a comes before any create
+{
+  const free = makeCf({ plan: 'free' });
+  const r = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'aws:us-east-1'], free);
+  ok('Free account: exit 2 with the Free text and the b-dosql way out', r.code === 2 && /Workers Free/.test(r.err) && /worker add --kind wp/.test(r.err), r.err);
+  const w = free.writes();
+  ok('Free account: the only write is the probe upload; no bucket, no KV namespace, no script, no delete', w.length === 1 && /PUT .*pf-plancheck-/.test(w[0]) && free.scripts.size === 0 && free.buckets.size === 0 && free.kvs.size === 0, w.join(' | '));
+  const weird = makeCf({ plan: 'weird' });
+  const r2 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'aws:us-east-1'], weird);
+  ok('an answer that is neither Free nor Paid fails closed: it throws (exit 1), makes nothing', r2.thrown && /could not tell Free from Paid/.test(r2.thrown.message) && weird.buckets.size === 0 && weird.kvs.size === 0 && ![...weird.scripts.keys()].includes('mystore'), `${r2.code} ${r2.thrown && r2.thrown.message}`);
+  ok('an unreadable answer: the probe delete is still issued', weird.calls.some((c) => /^DELETE .*pf-plancheck-/.test(c)));
+  const paid = makeCf(); const tf = join(work, 'a.token');
+  const r3 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'aws:us-east-1', '--token-file', tf], paid);
+  const firstWrite = paid.writes()[0];
+  ok('Paid account: the probe upload is the FIRST write of the command (before the bucket, the KV namespace, the script)', /PUT .*pf-plancheck-/.test(firstWrite), firstWrite);
+  ok('Paid account: the probe is deleted and read back 404 (no pf-plancheck- Worker is left)', ![...paid.scripts.keys()].some((k) => k.startsWith('pf-plancheck-')) && paid.calls.some((c) => /^DELETE .*pf-plancheck-/.test(c)));
+  const s = paid.scripts.get('mystore');
+  ok('add --kind a: exit 0, marked, hyperdrive binding, cpu_ms limit, placement, KV pf-sa-mystore-oc', r3.code === 0 && s && s.tags.includes(sa.TAG) && s.meta.bindings.some((b) => b.type === 'hyperdrive' && b.id === HD) && s.meta.limits.cpu_ms === 30000 && s.meta.placement.region === 'aws:us-east-1' && [...paid.kvs.values()].includes('pf-sa-mystore-oc') && !s.meta.migrations, `${r3.code} ${r3.thrown && r3.thrown.message}`);
+  const stuck = makeCf({ probeDeleteFail: true }); const r4 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], stuck);
+  ok('a probe that cannot be deleted stops add and names the probe Worker for a hand delete', r4.thrown && /could NOT be deleted/.test(r4.thrown.message) && /pf-plancheck-[0-9a-f]{12}/.test(r4.thrown.message) && stuck.buckets.size === 0, `${r4.thrown && r4.thrown.message}`);
+}
+
+// ---- R1: remove and update act only on a marked Worker, read at that moment
+{
+  const st = makeCf(); seed(st, 'blog', [], WP);
+  const r = await go(['remove', 'blog', '--delete-data'], st);
+  ok('remove of an UNMARKED Worker of that name: exit 2, zero DELETE calls, the Worker stays', r.code === 2 && deletes(st).length === 0 && st.scripts.has('blog'), `${r.code} ${deletes(st)}`);
+  const none = makeCf(); const r0 = await go(['remove', 'blog', '--delete-data'], none);
+  ok('remove of a name that is not on the account: exit 2, zero DELETE calls', r0.code === 2 && deletes(none).length === 0);
+  const flaky = makeCf({ tagsFail: true }); seed(flaky, 'blog', [sa.TAG], WP);
+  const rf = await go(['remove', 'blog', '--delete-data'], flaky);
+  ok('remove when the tags cannot be read: refused, zero DELETE calls', rf.code === 2 && deletes(flaky).length === 0, `${rf.code} ${rf.err}`);
+  const race = makeCf({ untag: { name: 'blog', afterReads: 1 } }); seed(race, 'blog', [sa.TAG], WP); race.buckets.add('pf-sa-blog-media');
+  const rr = await go(['remove', 'blog', '--delete-data'], race);
+  ok('remove: the mark is read AGAIN right before the delete (a mark that vanished in between stops it)', rr.code === 2 && deletes(race).length === 0 && race.scripts.has('blog'), `${rr.code} ${rr.err} ${deletes(race)}`);
+  const good = makeCf(); seed(good, 'blog', [sa.TAG], WP); good.buckets.add('pf-sa-blog-media');
+  const rg = await go(['remove', 'blog', '--delete-data'], good);
+  const firstDel = good.calls.findIndex((c) => c.startsWith('DELETE '));
+  const lastTagBefore = good.calls.map((c, i) => [c, i]).filter(([c, i]) => i < firstDel && c.endsWith('/blog/settings')).length;
+  ok('remove of a marked Worker: tags read BEFORE the first DELETE, exit 0, Worker and bucket gone', rg.code === 0 && lastTagBefore >= 1 && !good.scripts.has('blog') && !good.buckets.has('pf-sa-blog-media'), `${rg.code} ${rg.err} ${rg.thrown && rg.thrown.message}`);
+  ok('remove --delete-data of b-dosql sends a plain DELETE, never force (measured: it succeeds unforced when the class is unshared)', good.calls.some((c) => c === `DELETE /accounts/${ACCT}/workers/scripts/blog`) && !good.calls.some((c) => c.includes('force')));
+  const sh = makeCf({ doShared: ['blog'] }); seed(sh, 'blog', [sa.TAG], WP); sh.buckets.add('pf-sa-blog-media');
+  const rsh = await go(['remove', 'blog', '--delete-data'], sh);
+  ok('a DELETE answered 403 code 10064 (another Worker binds the Durable Object class): refused naming the sharing, never forced, nothing deleted', rsh.code === 2 && /10064/.test(rsh.err) && /another Worker binds/.test(rsh.err) && sh.scripts.has('blog') && sh.buckets.has('pf-sa-blog-media') && !sh.calls.some((c) => c.includes('force')) && deletes(sh).length === 1, `${rsh.code} ${rsh.err} ${deletes(sh)}`);
+  const u = makeCf(); seed(u, 'blog', [], WP);
+  const ru = await go(['update', 'blog'], u);
+  ok('update of an UNMARKED Worker: exit 2, zero writes', ru.code === 2 && u.writes().length === 0, `${ru.code} ${u.writes()}`);
+  const ur = makeCf({ untag: { name: 'blog', afterReads: 1 } }); seed(ur, 'blog', [sa.TAG], WP);
+  const rur = await go(['update', 'blog'], ur);
+  ok('update: the mark is read again right before the upload', rur.code === 2 && ur.writes().length === 0, `${rur.code} ${ur.writes()}`);
+}
+
+// ---- R4: a b-dosql remove without --delete-data refuses and names the flag
+{
+  const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media');
+  const r = await go(['remove', 'blog'], st);
+  ok('remove of b-dosql without --delete-data: exit 2, names --delete-data, zero DELETE, the Worker stays', r.code === 2 && /--delete-data/.test(r.err) && deletes(st).length === 0 && st.scripts.has('blog'), `${r.code} ${r.err}`);
+  // F1: a Worker with the PhpRuntime class AND a Hyperdrive binding is neither kind add makes: refused, never read as approach A
+  const both = [...WP, { type: 'hyperdrive', name: 'HD2', id: HD }];
+  for (const args of [['remove', 'blog'], ['remove', 'blog', '--delete-data'], ['update', 'blog']]) {
+    const b = makeCf(); seed(b, 'blog', [sa.TAG], both); b.buckets.add('pf-sa-blog-media');
+    const rb = await go(args, b);
+    ok(`${args.join(' ')} of a Worker with the PhpRuntime class and a Hyperdrive binding: exit 2, zero DELETE, zero writes`, rb.code === 2 && deletes(b).length === 0 && b.writes().length === 0 && b.scripts.has('blog'), `${rb.code} ${rb.err} ${b.writes()}`);
+  }
+  ok('the usage text says it', /--delete-data/.test(sa.USAGE) && /database is inside the Worker/.test(sa.USAGE));
+}
+
+// ---- R3, R7: what remove deletes besides the Worker is proven first, and what stays is reported with its id and exit 3
+{
+  const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media'); seed(st, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
+  const r = await go(['remove', 'blog', '--delete-data'], st);
+  ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
+  const odd = makeCf(); seed(odd, 'blog', [sa.TAG], [WP[0], { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'someone-elses-bucket' }]); odd.buckets.add('someone-elses-bucket');
+  const ro = await go(['remove', 'blog', '--delete-data'], odd);
+  ok('a bucket that is not the one pagefeather made for this name is never deleted (not built from the argument either)', ro.code === 3 && odd.buckets.has('someone-elses-bucket') && !deletes(odd).some((c) => c.includes('someone-elses-bucket')), `${ro.code} ${ro.err}`);
+  const kvA = 'kv' + '1'.padStart(30, '0');
+  const kt = makeCf(); seed(kt, 'mystore', [sa.TAG], A); kt.kvs.set(kvA, 'someone-elses-cache');
+  const rk = await go(['remove', 'mystore'], kt);
+  ok('a KV namespace whose title is not the one made for this site is kept, reported, exit 3 (R3 title proof)', rk.code === 3 && kt.kvs.has(kvA) && !deletes(kt).some((c) => c.includes('/storage/kv/')) && /LEFT BEHIND: KV namespace/.test(rk.err), `${rk.code} ${rk.err}`);
+  const ru = makeCf({ unreadable: ['other'] }); seed(ru, 'blog', [sa.TAG], WP); ru.buckets.add('pf-sa-blog-media'); seed(ru, 'other', [], []);
+  const rru = await go(['remove', 'blog', '--delete-data'], ru);
+  ok('another script whose bindings cannot be read counts as sharing: the bucket is kept, exit 3 (R3)', rru.code === 3 && ru.buckets.has('pf-sa-blog-media') && !deletes(ru).some((c) => c.includes('/r2/')) && /could not be read/.test(rru.err), `${rru.code} ${rru.err}`);
+  const stuck = makeCf({ deleteStuck: true }); seed(stuck, 'blog', [sa.TAG], WP);
+  const rs = await go(['remove', 'blog', '--delete-data'], stuck);
+  ok('a Worker that does not read back gone: an error with exit code 3, and no data delete', rs.thrown && rs.thrown.exitCode === 3 && /did not read back gone/.test(rs.thrown.message) && deletes(stuck).length === 1, `${rs.code} ${rs.thrown && rs.thrown.message}`);
+  const a = makeCf(); seed(a, 'mystore', [sa.TAG], A); a.buckets.add('pf-sa-mystore-media'); a.kvs.set('kv' + '1'.padStart(30, '0'), 'pf-sa-mystore-oc');
+  const ra = await go(['remove', 'mystore'], a);
+  ok('remove of approach A: Worker and KV cache deleted, media bucket kept by design, exit 0, the database is named as untouched', ra.code === 0 && !a.scripts.has('mystore') && a.kvs.size === 0 && a.buckets.has('pf-sa-mystore-media') && /Hyperdrive config and the MySQL database/.test(ra.err), `${ra.code} ${ra.err}`);
+  const a2 = makeCf(); seed(a2, 'mystore', [sa.TAG], A);
+  const ra2 = await go(['remove', 'mystore', '--delete-data'], a2);
+  ok('remove --delete-data of approach A is refused before any delete (the database is not this command\'s)', ra2.code === 2 && deletes(a2).length === 0);
+}
+
+// ---- update
+{
+  const st = makeCf(); seed(st, 'blog', [sa.TAG], WP);
+  const r = await go(['update', 'blog'], st);
+  const s = st.scripts.get('blog');
+  ok('update of a marked b-dosql Worker: keep_bindings secret_text, no secret text sent, no migrations, the mark kept', r.code === 0 && s.meta.keep_bindings[0] === 'secret_text' && !s.meta.bindings.some((b) => b.type === 'secret_text') && !s.meta.migrations && s.tags.includes(sa.TAG), `${r.code} ${r.thrown && r.thrown.message}`);
+  const a = makeCf(); seed(a, 'mystore', [sa.TAG], A);
+  const ra = await go(['update', 'mystore'], a);
+  ok('update of an approach A Worker without --placement is refused before any write', ra.code === 2 && a.writes().length === 0 && /--placement/.test(ra.err));
+}
+
+// ---- R5
+{
+  const st = makeCf(); const r = await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, ACCOUNT_ID: 'b'.repeat(32) } });
+  ok('CLOUDFLARE_ACCOUNT_ID and ACCOUNT_ID that differ: refused, zero requests', r.code === 2 && st.calls.length === 0 && /ONE account/.test(r.err), `${r.code} ${r.err}`);
+  const st2 = makeCf(); const r2 = await go(['add', '--kind', 'wp', 'blog'], st2, { env: { ...baseEnv, ACCOUNT_ID: ACCT } });
+  ok('the same id in both is accepted (the control)', r2.code === 0, `${r2.code} ${r2.err}`);
+}
+
+// ---- list reads the mark only (R8)
+{
+  const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); seed(st, 'mystore', [sa.TAG], A); seed(st, 'mine-not', [], []); seed(st, 'prefix-lookalike', ['other'], []);
+  const r = await go(['list'], st);
+  ok('list prints the marked Workers with their kind, never an unmarked one', r.code === 0 && r.out.split('\n').sort().join('|') === 'blog\twp|mystore\ta', r.out);
+  ok('list prints the denominator', /4 Worker\(s\) on the account, 2 carry the pagefeather-standalone mark/.test(r.err), r.err);
+  const f = makeCf({ filterFail: true }); seed(f, 'blog', [sa.TAG], WP); seed(f, 'x', [], []);
+  const rf = await go(['list'], f);
+  ok('list still reads every Worker when the tag filter is not answered', rf.code === 0 && rf.out === 'blog\twp' && /every Worker's settings were read/.test(rf.err), `${rf.out} ${rf.err}`);
+  const fo = makeCf({ filterOmits: true }); seed(fo, 'blog', [sa.TAG], WP); seed(fo, 'x', [], []);
+  const rfo = await go(['list'], fo);
+  ok('list does not trust the filter for what it omits: a marked Worker the filter hides is still listed, with a lag note', rfo.code === 0 && rfo.out === 'blog\twp' && /2 minutes/.test(rfo.err), `${rfo.out} ${rfo.err}`);
+  const fa = makeCf({ filterAll: true }); seed(fa, 'blog', [sa.TAG], WP); seed(fa, 'x', [], []);
+  const rfa = await go(['list'], fa);
+  ok('list does not take a Worker the filter lists as marked unless its settings carry the mark', rfa.code === 0 && rfa.out === 'blog\twp', `${rfa.out}`);
+}
+
+// ---- the token (ernst T1 to T3, T5): never in argv, never in a child, never off the Cloudflare host, never printed
+{
+  const calls = []; const realFetch = globalThis.fetch;
+  globalThis.fetch = async (...a) => { calls.push(a); throw new Error('no network in this test'); };
+  const o = []; const e = [];
+  let code;
+  try { code = await shell.run(['worker', 'add', '--kind', 'wp', 'blog', TOKEN], baseEnv, { out: (m) => o.push(m), err: (m) => e.push(m) }); } finally { globalThis.fetch = realFetch; }
+  ok('a token on the worker command line: refused by the bin, exit 1, no request made, the value not echoed', code === 1 && calls.length === 0 && !o.concat(e).join('\n').includes(TOKEN) && /command line/.test(e.join('\n')), `${code} ${calls.length} ${e.join(' ')}`);
+  const src = readFileSync(join(pkgRoot, 'deploy/provision/standalone.mjs'), 'utf8');
+  ok('the module starts no child process (nothing for a token to be inherited by, or put on argv of)', !/child_process|\bspawn\b|\bexecFile\b|\bexecSync\b|\bfork\(/.test(src));
+  const st = makeCf(); const r = await go(['add', '--kind', 'wp', 'blog'], st);
+  ok('every request goes to the Cloudflare API host', st.urls.every((u) => u.startsWith(API)), st.urls.find((u) => !u.startsWith(API)));
+  ok('the token is in no request body or url, only in the Authorization header', st.urls.every((u) => !u.includes(TOKEN)) && st.headers.every((h) => Object.entries(h).every(([k, v]) => k.toLowerCase() === 'authorization' || !String(v).includes(TOKEN))));
+  ok('the install step is handed no Cloudflare token', r.installs.length === 1 && !JSON.stringify(r.installs[0]).includes(TOKEN));
+  ok('nothing printed holds the token', !r.out.includes(TOKEN) && !r.err.includes(TOKEN));
+}
+
+// ---- the group is in the one dispatcher (T5)
+{
+  const o = []; const code = await shell.run(['worker', '--help'], baseEnv, { out: (m) => o.push(m), err: () => {} });
+  ok('worker --help goes through the dispatcher and prints the usage', code === 0 && /pagefeather worker remove/.test(o.join('\n')));
+  const h = []; await shell.run(['--help'], baseEnv, { out: (m) => h.push(m), err: () => {} });
+  ok('the top level help lists worker', /\bworker\b/.test(h.join('\n')));
+}
+
+// ---- constants that must equal their twins (render-conf.sh is not in the package copy the mutations use; the repo run checks it)
+{
+  const p = join(pkgRoot, 'deploy/render-conf.sh');
+  if (existsSync(p)) ok('PLAN_CPU_MS equals the cpu_ms deploy/render-conf.sh writes', new RegExp(`cpu_ms = ${sa.PLAN_CPU_MS}'`).test(readFileSync(p, 'utf8')));
+}
+
+done();

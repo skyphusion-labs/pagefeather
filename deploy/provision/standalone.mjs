@@ -1,0 +1,532 @@
+// `pagefeather worker add|remove|update|list` (pagefeather#2230, epic #1751, design #2183): one site as its OWN Worker on the
+// caller's account. No dispatch namespace, no site map, no clone, no child process (so no token ever reaches a child, ernst T1 to T3).
+//
+// STATE LIVES ON THE ACCOUNT, NOTHING ELSE (#2183 question 3). The ownership record is a Worker tag, `pagefeather-standalone`,
+// written in the upload metadata and READ BACK before add returns. It is read from the Worker's SETTINGS (GET .../scripts/{name}/settings,
+// the `tags` field) and written with PATCH .../settings. The plain-script `.../tags` route is not in the published API (it exists only
+// under dispatch namespaces), so this module never calls it. `remove` and `update` act only on a Worker whose tag list is
+// read, at that moment, and holds the mark. No local file decides anything. A bare name is never enough (ernst R1).
+//
+// The gates (threat model #1751 c7625351166, gates comment #2230 c7625373171), each with a test that turns red when the check is removed
+// (tests/package/standalone-test.mjs, tests/package/mutations-test.mjs):
+//   R6  the name rule runs in parseArgs, before the first request, for every verb.
+//   R2  add refuses unless the account answers "absent" for the name, from the Worker list AND the settings read; add reads it again right before the script PUT. An answer that is
+//       not a clean absence (a 5xx, a disagreement, an unmarked or a marked Worker) is a refusal, never a write.
+//   R1  remove and update read the tags first; no mark, no write and no delete.
+//   R4  on b-dosql the database is the Worker's Durable Object. remove refuses without --delete-data and names the flag.
+//   R3  the ids of the bucket and the KV namespace come from the Worker's own bindings, and each is proven (the name Pagefeather
+//       made for this site, and no other script binds it) before it is deleted. Anything not proven is left and reported.
+//   R5  one account id per run: CLOUDFLARE_ACCOUNT_ID and ACCOUNT_ID must agree.
+//   R7  the order is: every read and proof, the Worker delete, a read back, then the data. A piece not read back gone is reported
+//       with its id and the exit code is 3.
+//   P1-P3  approach A: the plan probe is the first write of add, before any bucket, namespace or script (port of
+//       deploy/lib/plan-check.sh, #2197). Only an HTTP 200 with success is Paid; only a 4xx with code 100328 is Free.
+//
+// MEASURED 2026-12-11 (free test account, raw curl, strummer, pagefeather#2252 comment 7628074561): a settings read of a missing Worker is 404 code
+// 10007; result.tags is an array; a settings PATCH of only tags changes nothing else but makes a new version and deployment; every read and the
+// ?tags= filter flap for ~2 minutes after an upload or a PATCH; DELETE of a Worker with a Durable Object class succeeds without force unless
+// another Worker binds the class (403 code 10064). NOT measured: a Paid account, GET /workers/subdomain.
+// Node builtins and the package's own modules only. main(argv, env, io) returns the exit code: 0 done, 2 refused, 3 something left
+// behind. Any other failure throws, for the bin's one exit door to scrub.
+import { randomBytes } from 'node:crypto';
+import { openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } from 'node:fs';
+import { resolve } from 'node:path';
+import { cfFetch, opError, safeErrCode } from './cf.mjs';
+import { resolveAccount } from './preflight.mjs';
+import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret } from './shared.mjs';
+import { activeVersionBindings, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, buildScriptForm } from './ops.mjs';
+import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
+import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
+import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
+import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
+import { COMPAT } from './setup.mjs';
+import { PLACEMENT_REGION_RE } from './server-config.mjs';
+
+export const TAG = 'pagefeather-standalone';
+export const PROBE_PREFIX = 'pf-plancheck-';
+export const PLAN_CPU_MS = 30000; // the cpu_ms deploy/render-conf.sh writes for variant a; a test keeps them equal
+export const FREE_CODE = 100328;
+export const EXIT_REFUSED = 2;
+export const EXIT_INCOMPLETE = 3;
+export const READBACK_BOUND_MS = 180000;
+// Measured 2026-12-11 (free test account, raw curl): after an upload or a settings PATCH, the script, settings and list reads and the
+// ?tags= filter flap between present and absent for about 2 minutes. One "absent" is not proof; add needs two, this far apart.
+export const ABSENT_GAP_MS = 120000;
+const LAG_HINT = 'A write to this Worker in the last 2 minutes (an upload or a settings PATCH) can cause this: the account answers inconsistently for about 2 minutes after a write. Wait 3 minutes and run it again.';
+const POLL_MS = 2000;
+const HYPERDRIVE_ID_RE = /^[0-9a-f]{32}$/;
+const FLAGS = ['nodejs_compat', 'enable_request_signal']; // as cli.mjs buildCfg
+export const mediaBucketFor = (name) => `pf-sa-${name}-media`;
+export const ocKvTitleFor = (name) => `pf-sa-${name}-oc`;
+
+export class Refusal extends Error {}
+const refuse = (m) => { throw new Refusal(m); };
+
+export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none] [--token-file <new file>] [--admin-file <new file>]\n'
+  + '       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]\n'
+  + '       pagefeather worker remove <name> [--delete-data]\n'
+  + '       pagefeather worker list\n'
+  + 'A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.\n'
+  + 'remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).\n'
+  + 'env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.';
+
+export const FREE_TEXT = 'this account is on Workers Free. Approach A (MySQL through Hyperdrive) needs Workers Paid: Cloudflare refuses its Worker upload with code 100328 (CPU limits are not supported for the Free plan), and without that limit PHP stops at the 10 ms CPU limit.\n'
+  + 'Nothing was made.\n'
+  + 'On Workers Free use:  pagefeather worker add --kind wp <name>   (PHP and the database in one Durable Object, no MySQL)';
+
+// The name goes into API paths: the one rule (shared.mjs) before the first request (ernst R6). Reserved names are refused too.
+export function checkName(name) {
+  if (typeof name !== 'string' || !SITE_NAME_RE.test(name)) refuse(`${JSON.stringify(String(name).slice(0, 40))} is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.`);
+  if (isReservedName(name) || isCallerReservedName(name)) refuse(`<name> ${name} is reserved (an infrastructure, service or demo label). Pick another. Nothing was run.`);
+  return name;
+}
+
+export function parseArgs(argv) {
+  const [verb, ...rest] = Array.isArray(argv) ? argv.map(String) : [];
+  if (!['add', 'remove', 'update', 'list'].includes(verb)) refuse(USAGE);
+  const o = { verb, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '' };
+  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file'], update: ['--placement'], remove: [], list: [] }[verb];
+  for (let i = 0; i < rest.length; i++) {
+    let a = rest[i]; let val;
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    if (eq > 0) { val = a.slice(eq + 1); a = a.slice(0, eq); }
+    if (a === '--delete-data' && verb === 'remove' && val === undefined) o.deleteData = true;
+    else if (takes.includes(a)) {
+      if (val === undefined) val = rest[++i];
+      if (val === undefined || val === '' || String(val).startsWith('--')) refuse(`${a} needs a value.\n${USAGE}`);
+      o[{ '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--token-file': 'tokenFile', '--admin-file': 'adminFile' }[a]] = String(val);
+    } else if (!a.startsWith('--') && verb !== 'list' && !o.name) o.name = a;
+    else refuse(`an argument is not understood (an unknown flag, or a second name).\n${USAGE}`);
+  }
+  if (verb === 'list') return o;
+  checkName(o.name);
+  if (verb === 'add') {
+    if (o.kind !== 'wp' && o.kind !== 'a') refuse(`add needs --kind wp (b-dosql, Free or Paid) or --kind a (approach A, Paid).\n${USAGE}`);
+    o.adminFile = resolve(o.adminFile || `${o.name}.admin.json`); // the admin password goes here, never to stdout or stderr
+    if (o.kind === 'a') {
+      if (!HYPERDRIVE_ID_RE.test(o.hyperdrive)) refuse('add --kind a needs --hyperdrive <id>: the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.');
+      placementOf(o.placement, 'add --kind a');
+    } else if (o.hyperdrive || o.placement) refuse('--hyperdrive and --placement are for --kind a only.');
+  }
+  if (verb === 'update' && o.placement) placementOf(o.placement, 'update');
+  return o;
+}
+
+function placementOf(p, who) {
+  if (p === 'none') return null;
+  if (!PLACEMENT_REGION_RE.test(p || '')) refuse(`${who} needs --placement <aws|gcp|azure>:<region> (for example aws:us-east-1), or none: the Worker runs next to its database.`);
+  return { mode: 'targeted', region: p };
+}
+
+// ---------------------------------------------------------------- the account
+
+const why = (r) => (r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`);
+async function call(ctx, method, path, body, idempotent = false) {
+  try { return await cfFetch(ctx.token, method, path, { body, fetchImpl: ctx.fetchImpl, idempotent }); }
+  catch (e) { return { status: 0, ok: false, result: null, json: null, raw: '', errors: [{ code: 0, message: `the request failed (${safeErrCode(e)})` }] }; }
+}
+const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);
+const sleepOf = (io) => io.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+async function poll(io, boundMs, fn) { // true when fn() was true within the bound; fn is read again after each wait
+  for (let waited = 0; ; waited += POLL_MS) {
+    if (await fn()) return true;
+    if (waited >= boundMs) return false;
+    await sleepOf(io)(POLL_MS);
+  }
+}
+
+async function inputs(a, env, io) {
+  // R5: one account id per run. Both names are read in the wild; they must agree.
+  if (env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID !== env.CLOUDFLARE_ACCOUNT_ID) {
+    refuse('CLOUDFLARE_ACCOUNT_ID and ACCOUNT_ID are both set and differ. A run acts on ONE account: unset one of them. Nothing was run.');
+  }
+  const acct = await resolveAccount(env, { fetchImpl: io.fetchImpl });
+  if (acct.stop) refuse(acct.stop);
+  if (env.ACCOUNT_ID && env.ACCOUNT_ID !== acct.value) refuse('ACCOUNT_ID differs from the account this run resolved. A run acts on ONE account: unset one of them. Nothing was run.');
+  return { acct: acct.value, token: env.CLOUDFLARE_API_TOKEN, fetchImpl: io.fetchImpl };
+}
+
+// ---------------------------------------------------------------- the ownership record
+
+// 'absent' | 'ours' | 'foreign' | 'unknown'. Absent only when the Worker list omits the name AND the tags read is the 404 of a
+// Worker that is not there (code 10007). Any other answer is not absence (ernst R2; the card: absence is unproven).
+// The tags of a Worker: GET /accounts/{acct}/workers/scripts/{name}/settings, result.tags (an array of strings), or not readable.
+const settingsPath = (ctx, name) => `/accounts/${ctx.acct}/workers/scripts/${name}/settings`;
+const tagsOf = (r) => (r.ok && r.result && Array.isArray(r.result.tags) && r.result.tags.every((t) => typeof t === 'string') ? r.result.tags : null);
+export async function ownership(ctx, name) {
+  const base = `/accounts/${ctx.acct}/workers/scripts`;
+  const list = await call(ctx, 'GET', base);
+  const set = await call(ctx, 'GET', settingsPath(ctx, name));
+  if (!list.ok || !Array.isArray(list.result)) return { state: 'unknown', note: `the Worker list could not be read (${why(list)})` };
+  const listed = list.result.some((s) => s && s.id === name);
+  if (!listed) {
+    if (set.ok) return { state: 'unknown', note: `${name} is not in the Worker list but its settings read answered: the two reads disagree. ${LAG_HINT}` };
+    return isAbsentRead(set) ? { state: 'absent' } : { state: 'unknown', note: `${name} is not in the Worker list and its settings read did not confirm that (${why(set)})` };
+  }
+  const tags = tagsOf(set);
+  if (!tags) return { state: 'unknown', note: `${name} exists and its tags could not be read from its settings (${why(set)})` };
+  // The cross-check: the list filter must agree with the settings read. A filter that answers and disagrees is a refusal; a filter
+  // that is not answered does not decide anything (the settings read is the record).
+  const filt = await call(ctx, 'GET', `${base}?tags=${TAG}:yes`);
+  if (filt.ok && Array.isArray(filt.result) && filt.result.some((s) => s && s.id === name) !== tags.includes(TAG)) {
+    return { state: 'unknown', note: `the settings read and the tag filter of the Worker list disagree about the ${TAG} mark on ${name}. ${LAG_HINT}` };
+  }
+  return tags.includes(TAG) ? { state: 'ours', tags } : { state: 'foreign', tags, note: `${name} exists and does not carry the ${TAG} mark` };
+}
+function requireOurs(own, verb, name) {
+  if (own.state === 'ours') return;
+  refuse(`worker ${verb}: ${own.state === 'absent' ? `no Worker named ${name} on this account` : own.state === 'foreign' ? `the Worker ${name} was not made by pagefeather worker add (it has no ${TAG} mark)` : `the Worker ${name} could not be judged (${own.note})`}. Nothing was changed.`);
+}
+
+// The finish text of the `site` group tells the user to run site remove and site add; for `worker` the commands are these.
+const installFinishHint = (name, hostname, tokenFile, kind) => (tokenFile ? siteFinishHint(name, hostname, tokenFile)
+  : `The site token was not saved (no --token-file) and cannot be read back from the Worker, so the install cannot be finished by hand. Remove the site and add it again with a token file: worker remove ${name}${kind === 'wp' ? ' --delete-data' : ''}, then worker add --kind ${kind} ${name} ... --token-file <new file>.`);
+
+// R4 keys on the PhpRuntime Durable Object: a Worker that holds one holds its database inside it. A Worker with the class AND a
+// Hyperdrive binding is neither kind `add` makes, so it is null (remove and update refuse); it is never read as approach A.
+export const kindOf = (bindings) => {
+  const wp = bindings.some((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime');
+  const a = bindings.some((b) => b.type === 'hyperdrive');
+  return wp && a ? null : wp ? 'wp' : a ? 'a' : null;
+};
+
+// ---------------------------------------------------------------- the plan probe (port of deploy/lib/plan-check.sh, #2197)
+
+// { state: 'free' | 'paid' | 'unknown', detail }. The probe Worker is treated as MADE from before the PUT; only code 100328 on a
+// 4xx clears that. Whenever it may exist it is deleted and read back 404, or the error names it for a hand delete.
+export async function planProbe(ctx, io, say) {
+  const name = `${PROBE_PREFIX}${randomBytes(6).toString('hex')}`;
+  const path = `/accounts/${ctx.acct}/workers/scripts/${name}`;
+  const metadata = { main_module: 'worker.mjs', compatibility_date: COMPAT, limits: { cpu_ms: PLAN_CPU_MS } };
+  const form = buildScriptForm(metadata, [{ name: 'worker.mjs', content: 'export default { fetch () { return new Response("plan check"); } };\n' }]);
+  say(`plan check (#2197): is this account on Workers Paid? One probe upload, ${name}, deleted at once.`);
+  let made = true;
+  let result;
+  try {
+    const r = await call(ctx, 'PUT', path, form);
+    const codes = (r.errors || []).map((e) => e.code);
+    if (r.status >= 400 && r.status < 500 && codes.includes(FREE_CODE)) { made = false; result = { state: 'free' }; }
+    else if (r.ok && r.status === 200 && r.json && r.json.success === true) result = { state: 'paid' };
+    else result = { state: 'unknown', detail: `HTTP ${r.status || 'none'}, Cloudflare error code(s) ${codes.join(',') || 'none'}` };
+  } finally {
+    if (made) await cleanProbe(ctx, io, name, path);
+  }
+  return result;
+}
+async function cleanProbe(ctx, io, name, path) {
+  const hand = `Remove the Worker script ${name} from account ${ctx.acct} by hand before you go on.`;
+  const d = await call(ctx, 'DELETE', path);
+  if (!(d.ok || d.status === 404)) throw new Error(`plan check: the probe Worker ${name} could NOT be deleted (${why(d)}). ${hand}`);
+  const gone = await poll(io, READBACK_BOUND_MS, async () => (await call(ctx, 'GET', path)).status === 404);
+  if (!gone) throw new Error(`plan check: the probe Worker ${name} did not read back 404 after the delete. ${hand}`);
+}
+
+// ---------------------------------------------------------------- the bundle (the one seam of the build side)
+
+// { mainModule, modules: [{ name, content, type }] }. kind wp: a local bundle only until the b-dosql bundle is pinned in this package
+// (pagefeather#2244). kind a: a local bundle, or the pinned and verified release bundle (bundle-fetch.mjs).
+export async function defaultLoadBundle(kind, env, io) {
+  if (kind === 'wp') {
+    if (!env.BDOSQL_BUNDLE_DIR) refuse('the b-dosql bundle is not pinned in this package yet (pagefeather#2244), so there is nothing verified to upload. Set BDOSQL_BUNDLE_DIR to a built b-dosql bundle folder (a local bundle is NOT checked against a pin). Nothing was made.');
+    io.err(LOCAL_BUNDLE_NOTICE.replace('A_BUNDLE_DIR', 'BDOSQL_BUNDLE_DIR'));
+    return { mainModule: env.WP_MAIN || 'index.js', modules: await loadModules(env.BDOSQL_BUNDLE_DIR) };
+  }
+  if (env.A_BUNDLE_DIR) {
+    io.err(LOCAL_BUNDLE_NOTICE);
+    return { mainModule: env.A_MAIN || 'index-a-lean.js', modules: await loadModules(env.A_BUNDLE_DIR) };
+  }
+  const f = await fetchReleaseBundle({ env, fetchImpl: io.bundleFetchImpl || globalThis.fetch, log: io.err });
+  return { mainModule: f.mainModule, modules: f.modules };
+}
+
+// ---------------------------------------------------------------- shared pieces
+
+async function readSubdomain(ctx) {
+  const r = await call(ctx, 'GET', `/accounts/${ctx.acct}/workers/subdomain`);
+  const sub = r.ok && r.result && typeof r.result.subdomain === 'string' ? r.result.subdomain : '';
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(sub)) refuse(`this account has no workers.dev subdomain, or it could not be read (${why(r)}). Make one in the Cloudflare dashboard (Workers and Pages) and run again. Nothing was made.`);
+  return sub;
+}
+
+// The mark must read back. The upload metadata sets it; if the settings read shows it missing, PATCH the whole tag list (what was
+// there plus the mark) and read again. A PATCH that did not keep the mark is an error that names the Worker, never a silent success.
+// Bounded polls: right after a script PUT the settings read can answer 10007 for a while (read-after-write lag).
+async function ensureMark(ctx, io, name) {
+  let last = null;
+  const read = async () => { last = await call(ctx, 'GET', settingsPath(ctx, name)); return tagsOf(last); };
+  const has = async () => { const t = await read(); return !!t && t.includes(TAG); };
+  if (await poll(io, READBACK_BOUND_MS, async () => !!(await read()))) {
+    const cur = tagsOf(last);
+    if (cur.includes(TAG)) return;
+    const form = new FormData();
+    form.append('settings', new Blob([JSON.stringify({ tags: [...new Set([...cur, TAG])] })], { type: 'application/json' }));
+    const patch = await call(ctx, 'PATCH', settingsPath(ctx, name), form);
+    if (!patch.ok) throw new Error(`tagWorker(${name}): ${why(patch)}; the Worker is uploaded WITHOUT the ${TAG} mark, so remove and update refuse it. Delete ${name} by hand.`);
+    if (await poll(io, READBACK_BOUND_MS, has)) return;
+    throw new Error(`tagWorker(${name}): the mark did not read back; the Worker is uploaded WITHOUT it, so remove and update refuse it. Delete ${name} by hand.`);
+  }
+  throw new Error(`tagWorker(${name}): the tags could not be read back, so it is not known whether the Worker carries the mark. Run worker list; delete ${name} by hand if it is not listed.`);
+}
+
+const secretBindingsOf = (secrets) => Object.entries(secrets).map(([n, text]) => ({ type: 'secret_text', name: n, text }));
+const dedupe = (a) => [...new Set(a)];
+
+// ---------------------------------------------------------------- add
+
+// The admin password is never printed (CodeQL: clear-text logging). It goes to a NEW file, mode 600: O_EXCL refuses an existing path,
+// O_NOFOLLOW and O_EXCL together refuse a symlink. The file is made and written FIRST, before the first request, so a path that cannot
+// be written stops the add before any change it could not report. It is removed again when the add does not reach a finished install:
+// the password was then never set on the site.
+export function openAdminFile(path) {
+  try { return openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600); }
+  catch (e) {
+    if (e && e.code === 'EEXIST') throw new Refusal(`worker add: --admin-file ${path} already exists. Name a new file; the admin password is never written over an existing one (or through a symlink). Nothing was made.`);
+    throw new Refusal(`worker add: --admin-file ${path} could not be created (${(e && e.code) || 'error'}). The admin password has nowhere to go, so nothing was made.`);
+  }
+}
+
+async function addCmd(ctx, a, env, io) {
+  const adminPassword = genSecret(16);
+  const fd = openAdminFile(a.adminFile);
+  try { writeSync(fd, `${JSON.stringify({ user: 'admin', password: adminPassword, site: a.name })}\n`); }
+  catch (e) {
+    try { closeSync(fd); } catch { /* closed or never usable */ }
+    try { unlinkSync(a.adminFile); } catch { /* it is gone */ }
+    throw new Refusal(`worker add: the admin password could not be written to ${a.adminFile} (${(e && e.code) || 'error'}). Nothing was made.`);
+  }
+  closeSync(fd);
+  try { return await addRun(ctx, a, env, io, adminPassword); }
+  catch (e) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } throw e; }
+}
+
+async function addRun(ctx, a, env, io, adminPassword) {
+  const out = io.out; const err = io.err;
+  const nowOf = io.now || Date.now;
+  const own = await ownership(ctx, a.name);
+  const firstRead = nowOf();
+  if (own.state !== 'absent') {
+    refuse(`worker add: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.`);
+  }
+  if (a.kind === 'a') { // P1: the first WRITE of the command, before any bucket, namespace or script
+    const plan = await planProbe(ctx, io, err);
+    if (plan.state === 'free') refuse(FREE_TEXT);
+    if (plan.state !== 'paid') throw new Error(`could not tell Free from Paid: ${plan.detail}. Nothing else was started.`);
+  }
+  const sub = await readSubdomain(ctx);
+  const origin = `https://${a.name}.${sub}.workers.dev`;
+  const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io);
+  const fd = a.tokenFile ? openTokenFile(a.tokenFile) : null;
+  const spike = genSecret(24);
+  if (fd !== null) { try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); } }
+  const made = [];
+  let uploadStarted = false;
+  try {
+    const bucket = mediaBucketFor(a.name);
+    const b = await createR2Bucket(ctx, bucket);
+    if (b.created !== true) refuse(`an R2 bucket named ${bucket} already exists, so it is not adopted (it may hold another site's files). Delete it if it is yours, or pick another <name>. Nothing else was made.`);
+    made.push(`R2 bucket ${bucket}`);
+    let bindings; let placement; let limits;
+    if (a.kind === 'wp') {
+      bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam' });
+    } else {
+      const title = ocKvTitleFor(a.name);
+      const kv = await ensureKVNamespace(ctx, title);
+      if (kv.created !== true) refuse(`a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
+      made.push(`KV namespace ${title} (${kv.id})`);
+      bindings = aBindings({ mediaBucket: bucket, hyperdriveId: a.hyperdrive, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, ocKvNamespaceId: kv.id, provider: env.HYPERDRIVE_PROVIDER || undefined, hyperdriveSqlMode: env.HYPERDRIVE_SQL_MODE || undefined });
+      placement = placementOf(a.placement, 'add --kind a');
+      limits = { cpu_ms: PLAN_CPU_MS };
+    }
+    const metadata = {
+      main_module: bundle.mainModule, compatibility_date: COMPAT, compatibility_flags: FLAGS,
+      bindings: [...bindings, ...secretBindingsOf({ WP_SALT: genSecret(), SPIKE_TOKEN: spike })],
+      tags: [TAG],
+    };
+    if (a.kind === 'wp') metadata.migrations = { new_tag: 'v1', new_sqlite_classes: ['PhpRuntime'] };
+    if (placement) metadata.placement = placement;
+    if (limits) metadata.limits = limits;
+    // R2: absence is proven only by two "absent" reads at least ABSENT_GAP_MS apart (the account flaps for ~2 minutes after a write
+    // and one 404 proves nothing). The second read is right before the write; if the work above took less than the gap, wait it out.
+    const wait = ABSENT_GAP_MS - (nowOf() - firstRead);
+    if (wait > 0) { err(`worker add: waiting ${Math.ceil(wait / 1000)} s so that "no Worker named ${a.name}" is read twice, ${ABSENT_GAP_MS / 1000} s apart (the account answers inconsistently for about 2 minutes after a write).`); await sleepOf(io)(wait); }
+    const again = await ownership(ctx, a.name);
+    if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running (${again.note || 'second read'}). It is never overwritten. Pick another <name>.`);
+    err(`worker add: ${a.name} read absent twice, ${Math.round((nowOf() - firstRead) / 1000)} s apart.`);
+    uploadStarted = true;
+    const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
+    if (!up.ok) throw opError('worker add upload', a.name, up);
+    made.push(`Worker ${a.name}`);
+    await ensureMark(ctx, io, a.name);
+    await enableWorkersDevSubdomain(ctx, a.name);
+  } catch (e) {
+    // A token file is removed only when the upload never started: after that it is the only copy of a live site's token (as in site add, #1802).
+    if (fd !== null && !uploadStarted) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
+    if (e instanceof Refusal && made.length === 0) throw e;
+    const left = made.length ? ` Made before the stop: ${made.join(', ')}. worker remove ${a.name} deletes a marked Worker; the rest by hand.` : '';
+    if (e instanceof Refusal) throw new Refusal(`${e.message}${left}`);
+    e.message = `${e.message}${left}`;
+    throw e;
+  }
+  try {
+    await (io.install || installWordPress)({ hostname: `${a.name}.${sub}.workers.dev`, scriptName: a.name, spikeToken: spike, adminPassword, siteName: a.name, title: env.SITE_TITLE || undefined, fetchImpl: io.siteFetchImpl || globalThis.fetch, log: err });
+  } catch (e) {
+    throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind)}`);
+  }
+  out(JSON.stringify({ name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, tokenFile: a.tokenFile || null }, null, 2));
+  err(`The admin password is in ${a.adminFile} (mode 600), not printed. Log in as admin, change it, then delete that file. The site token is in the token file, or was not kept.`);
+  return 0;
+}
+
+// ---------------------------------------------------------------- update
+
+async function updateCmd(ctx, a, env, io) {
+  const own0 = await ownership(ctx, a.name);
+  requireOurs(own0, 'update', a.name);
+  const live = await activeVersionBindings(ctx, a.name, 'worker update');
+  if (!Array.isArray(live) || live.length === 0) refuse(`worker update: ${a.name} returned no bindings. Refusing to upload, which would drop them. Nothing was uploaded.`);
+  const kind = kindOf(live);
+  if (!kind) refuse(`worker update: the kind of ${a.name} could not be told from its bindings. Nothing was uploaded.`);
+  let placement;
+  if (kind === 'a') {
+    if (!a.placement) refuse('worker update of an approach A site needs --placement <aws|gcp|azure>:<region> or none: an upload without it would drop the placement. Nothing was uploaded.');
+    placement = placementOf(a.placement, 'update');
+  } else if (a.placement) refuse('--placement is for an approach A site only.');
+  const { bindings } = splitLiveBindings(live);
+  const bundle = await (io.loadBundle || defaultLoadBundle)(kind, env, io);
+  const own1 = await ownership(ctx, a.name);
+  requireOurs(own1, 'update', a.name); // read again right before the write
+  const keepTags = [...new Set([...own1.tags, TAG])]; // an upload replaces the tag list: the user's other tags are sent back
+  const metadata = {
+    main_module: bundle.mainModule, compatibility_date: COMPAT, compatibility_flags: FLAGS,
+    bindings, keep_bindings: UPDATE_KEEP_BINDINGS, tags: keepTags,
+  };
+  if (placement) metadata.placement = placement;
+  if (kind === 'a') metadata.limits = { cpu_ms: PLAN_CPU_MS };
+  const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
+  if (!up.ok) throw opError('worker update upload', a.name, up);
+  await ensureMark(ctx, io, a.name); // an upload that drops the tags would orphan the site from remove
+  io.out(JSON.stringify({ name: a.name, kind, updated: true }, null, 2));
+  return 0;
+}
+
+// ---------------------------------------------------------------- list
+
+async function listCmd(ctx, io) {
+  const base = `/accounts/${ctx.acct}/workers/scripts`;
+  const all = await call(ctx, 'GET', base);
+  if (!all.ok || !Array.isArray(all.result)) throw opError('worker list', 'scripts', all);
+  const ids = all.result.map((s) => s && s.id).filter((x) => typeof x === 'string');
+  // The settings read of EVERY Worker is the record. The tag filter is a hint only: it is never trusted for what it omits (measured
+  // 2026-12-11: it flaps for ~2 minutes after a write), so a disagreement is a note, not a verdict.
+  const filtered = await call(ctx, 'GET', `${base}?tags=${TAG}:yes`);
+  const mine = [];
+  for (const id of dedupe(ids)) {
+    const t = tagsOf(await call(ctx, 'GET', settingsPath(ctx, id)));
+    if (t && t.includes(TAG)) mine.push(id);
+  }
+  for (const id of mine) {
+    let kind = '?';
+    try { kind = kindOf(await activeVersionBindings(ctx, id, 'worker list')) || '?'; } catch { /* the kind column only */ }
+    io.out(`${id}\t${kind}`);
+  }
+  io.err(`${ids.length} Worker(s) on the account, ${mine.length} carry the ${TAG} mark (every Worker's settings were read; the tag filter is a hint only).`);
+  if (filtered.ok && Array.isArray(filtered.result)) {
+    const hint = filtered.result.map((s) => s && s.id).filter((x) => typeof x === 'string').sort().join();
+    if (hint !== [...mine].sort().join()) io.err(`note: the tag filter lists a different set than the settings reads. ${LAG_HINT}`);
+  }
+  return 0;
+}
+
+// ---------------------------------------------------------------- remove
+
+export const R4_TEXT = (name) => `worker remove ${name}: this is a b-dosql site. Its database lives inside the Worker's Durable Object, so removing the Worker DELETES all its content (posts, users, orders). There is no undo. Run it again with --delete-data to do that on purpose. Nothing was deleted.`;
+
+async function bindingsOfOthers(ctx, name, ids) {
+  const seen = []; // [{ script, bindings }]
+  for (const id of ids.filter((x) => x !== name)) {
+    try { seen.push({ script: id, bindings: await activeVersionBindings(ctx, id, 'worker remove') }); }
+    catch { return null; } // an unreadable script means sharing is not ruled out
+  }
+  return seen;
+}
+
+async function removeCmd(ctx, a, io) {
+  const name = a.name;
+  requireOurs(await ownership(ctx, name), 'remove', name);
+  const live = await activeVersionBindings(ctx, name, 'worker remove');
+  const kind = kindOf(live);
+  if (!kind) refuse(`worker remove: the kind of ${name} could not be told from its bindings. Nothing was deleted.`);
+  if (kind === 'wp' && !a.deleteData) refuse(R4_TEXT(name));
+  if (kind === 'a' && a.deleteData) refuse(`worker remove ${name} --delete-data: the database of an approach A site is a Hyperdrive config and a MySQL database, which this command does not delete. Remove the Worker without --delete-data, then delete the database by hand. Nothing was deleted.`);
+  // The proofs (R3): ids from the Worker's own bindings, the name Pagefeather made, and no other script binds them.
+  const listed = await call(ctx, 'GET', `/accounts/${ctx.acct}/workers/scripts`);
+  if (!listed.ok || !Array.isArray(listed.result)) throw opError('worker remove list', 'scripts', listed);
+  const others = await bindingsOfOthers(ctx, name, listed.result.map((s) => s && s.id).filter((x) => typeof x === 'string'));
+  const shared = (pred) => others === null || others.some((o) => o.bindings.some(pred));
+  const items = []; // { part, id, del, keep (why not) }
+  const bucketB = live.find((b) => b.type === 'r2_bucket' && b.name === 'MEDIA');
+  if (bucketB && kind === 'wp') {
+    const id = bucketB.bucket_name;
+    const keep = id !== mediaBucketFor(name) ? `the binding names a bucket that is not the one pagefeather made for this site (${mediaBucketFor(name)})`
+      : shared((b) => b.type === 'r2_bucket' && b.bucket_name === id) ? (others === null ? 'another script could not be read, so sharing is not ruled out' : 'another script binds it') : null;
+    items.push({ part: 'R2 bucket', id, keep });
+  } else if (bucketB) items.push({ part: 'R2 bucket', id: bucketB.bucket_name, keep: 'media files are data, kept unless --delete-data (not available for approach A)', info: true });
+  const kvB = live.find((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
+  if (kvB) {
+    const id = kvB.namespace_id;
+    const t = await call(ctx, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${id}`);
+    const keep = !t.ok || !t.result || t.result.title !== ocKvTitleFor(name) ? `its title is not the one pagefeather made for this site (${ocKvTitleFor(name)}), or it could not be read`
+      : shared((b) => b.type === 'kv_namespace' && b.namespace_id === id) ? (others === null ? 'another script could not be read, so sharing is not ruled out' : 'another script binds it') : null;
+    items.push({ part: 'KV namespace', id, keep });
+  }
+  // Read the mark again right before the delete: the last read before the first DELETE.
+  requireOurs(await ownership(ctx, name), 'remove', name);
+  // DELETE without force (measured 2026-12-11: it succeeds when no other Worker binds the Durable Object class, so R4 lives only in
+  // this code). A 403 with code 10064 means another Worker binds the class: refuse and name it. Force is never sent.
+  const del = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/workers/scripts/${name}`);
+  if (del.status === 403 && (del.errors || []).some((e) => e.code === 10064)) refuse(`worker remove: Cloudflare refused to delete ${name} (403, code 10064): another Worker binds its Durable Object class (a shared namespace). Deleting it would break that Worker, so this command never forces it. Nothing was deleted. Remove or change the other Worker first.`);
+  if (!del.ok && del.status !== 404) throw opError('worker remove', name, del);
+  const gone = await poll(io, READBACK_BOUND_MS, async () => (await ownership(ctx, name)).state === 'absent');
+  if (!gone) throw Object.assign(new Error(`worker remove: the Worker ${name} did not read back gone after the delete. Its data was NOT touched. Run worker remove again, or delete ${name} by hand.`), { exitCode: EXIT_INCOMPLETE });
+  io.out(`deleted the Worker ${name} (read back gone)${kind === 'wp' ? '; its database went with it' : ''}`);
+  const left = [];
+  for (const it of items) {
+    if (it.keep) { left.push({ ...it }); continue; }
+    try {
+      if (it.part === 'R2 bucket') {
+        await deleteR2Bucket(ctx, it.id);
+        if (!await poll(io, READBACK_BOUND_MS, async () => (await call(ctx, 'GET', `/accounts/${ctx.acct}/r2/buckets/${it.id}`)).status === 404)) throw new Error('it did not read back gone');
+      } else {
+        const d = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/storage/kv/namespaces/${it.id}`);
+        if (!d.ok && d.status !== 404) throw new Error(why(d));
+        if (!await poll(io, READBACK_BOUND_MS, async () => (await call(ctx, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${it.id}`)).status === 404)) throw new Error('it did not read back gone');
+      }
+      io.out(`deleted the ${it.part} ${it.id} (read back gone)`);
+    } catch (e) { left.push({ ...it, keep: `the delete failed (${(e && e.message) || 'error'})` }); }
+  }
+  for (const l of left) {
+    if (l.info) { io.err(`  kept: ${l.part} ${l.id}: ${l.keep}`); continue; }
+    io.err(`  LEFT BEHIND: ${l.part} ${l.id}: ${l.keep}. By hand: ${l.part === 'R2 bucket' ? `wrangler r2 bucket delete ${l.id}` : `wrangler kv namespace delete --namespace-id ${l.id}`}`);
+  }
+  if (kind === 'a') io.err('The Hyperdrive config and the MySQL database of this site were not touched. Delete them by hand when you no longer need the data.');
+  return left.some((l) => !l.info) ? EXIT_INCOMPLETE : 0;
+}
+
+// ---------------------------------------------------------------- the entry
+
+// io: { out, err, fetchImpl, sleep, loadBundle, install, siteFetchImpl, bundleFetchImpl } (all but out and err optional; tests inject).
+export async function main(argv, env = process.env, io = {}) {
+  const out = io.out || ((m) => console.log(m)); const err = io.err || ((m) => console.error(m));
+  const full = { ...io, out, err };
+  try {
+    const a = parseArgs(argv);
+    const ctx = await inputs(a, env, full);
+    if (a.verb === 'add') return await addCmd(ctx, a, env, full);
+    if (a.verb === 'update') return await updateCmd(ctx, a, env, full);
+    if (a.verb === 'remove') return await removeCmd(ctx, a, full);
+    return await listCmd(ctx, full);
+  } catch (e) {
+    if (e instanceof Refusal) { err(e.message); return EXIT_REFUSED; }
+    throw e;
+  }
+}
