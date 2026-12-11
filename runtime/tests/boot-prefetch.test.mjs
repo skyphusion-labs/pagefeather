@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withBootPrefetch, buildBootSet, bootPrefetchOn, PREFETCH_WAIT_MS, PREFETCH_MAX_AGE_MS } from '../boot-prefetch.mjs';
+import { engineSrc } from './engine-src.mjs';
 import { BOOT_SQL_SET } from '../boot-sql-set.mjs';
 import { classify, seqReadSql, withSeqlock } from '../seqlock.mjs';
 import { versionsReadSql, createVersionsGuard } from '../versions-guard.mjs';
@@ -82,7 +83,7 @@ test('P10: the flag is exactly "on" in the deploy env; every other value, and an
 	assert.equal(b.inner.live.length, 1);
 });
 test('P10: the flag is read from the env only; no header or query string reaches it (source)', () => {
-	const idx = fs.readFileSync(path.join(HERE, '..', 'index.js'), 'utf8');
+	const idx = engineSrc();
 	for (const line of idx.split('\n')) if (/BOOT_SQL_PREFETCH/i.test(line)) assert.ok(!/headers\.get|searchParams|url\.search/.test(line), line);
 	const mod = fs.readFileSync(path.join(HERE, '..', 'boot-prefetch.mjs'), 'utf8');
 	assert.ok(!/headers|searchParams|Request/.test(mod.replace(/\/\/.*$/gm, '')), 'the module never sees a request');
@@ -90,7 +91,7 @@ test('P10: the flag is read from the env only; no header or query string reaches
 	assert.ok(!/BOOT_SQL_PREFETCH\s*(!==|!=|\|\|)\s*'off'/.test(mod), 'never "on unless off"');
 });
 test('wiring: the wrapper sits below the seqlock wrapper, and prefetchStart runs only on a cold boot (source)', () => {
-	const idx = fs.readFileSync(path.join(HERE, '..', 'index.js'), 'utf8');
+	const idx = engineSrc();
 	assert.match(idx, /withSeqlock\(withBootPrefetch\(h, \{ tablePrefix \}\), \{ tablePrefix \}\)/);
 	const calls = idx.split('\n').filter((l) => /prefetchStart\(/.test(l));
 	assert.equal(calls.length, 1);
