@@ -154,6 +154,7 @@ export async function writeKVMapEntry(ctx, { kvId, key, value }) {
 // An empty bucket list means Cloudflare already has every file: the session jwt is the completion token.
 // https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/static-assets/
 // (read 2026-11-20).
+// ns unset: the assets session is on the account script path (a standalone Worker, `worker add --kind a`, #2280).
 export async function uploadDispatchAssets(ctx, { ns, name, files, runWorkerFirst = ['/_pf/*'] }) {
   if (!files || !files.length) throw new Error('uploadDispatchAssets: no files');
   const manifest = {};
@@ -168,7 +169,7 @@ export async function uploadDispatchAssets(ctx, { ns, name, files, runWorkerFirs
     ready.push({ path: f.path, bytes: f.bytes, hash });
   }
   const session = await cfFetch(ctx.token, 'POST',
-    `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}/assets-upload-session`,
+    `${ns ? `/accounts/${ctx.acct}/workers/dispatch/namespaces/${ns}/scripts/${name}` : `/accounts/${ctx.acct}/workers/scripts/${name}`}/assets-upload-session`,
     { body: { manifest }, fetchImpl: ctx.fetchImpl, idempotent: true }); // #2078: marked, the same manifest opens the same session
   if (!session.ok || !session.result || !session.result.jwt) throw opError('uploadDispatchAssets session', name, session);
   let jwt = session.result.jwt;
@@ -204,6 +205,13 @@ export function pageCacheMetadata() {
   };
 }
 
+// The assets part of the script upload metadata and the ASSETS binding, shared by the namespace upload and `worker add --kind a`.
+export const ASSETS_BINDING = { type: 'assets', name: 'ASSETS' };
+export const assetsMetadata = (assets) => ({
+  jwt: assets.jwt,
+  config: { not_found_handling: 'none', run_worker_first: assets.runWorkerFirst || ['/_pf/*'] },
+});
+
 // 5. wp / b-dosql: upload the user Worker into the dispatch namespace. The
 // b-dosql code is in the uploaded bundle (modules), so there is NO build. PUT
 // replaces the script, so it is idempotent.
@@ -225,11 +233,8 @@ export async function deployNamespaceScript(ctx, {
   // #1036: packs under /_pf/ are static assets. The completion jwt comes from uploadDispatchAssets.
   // run_worker_first keeps the asset router from serving the packs (PHP source and compiled PHP).
   if (assets && assets.jwt) {
-    metadata.assets = {
-      jwt: assets.jwt,
-      config: { not_found_handling: 'none', run_worker_first: assets.runWorkerFirst || ['/_pf/*'] },
-    };
-    bound = [...bindings, { type: 'assets', name: 'ASSETS' }];
+    metadata.assets = assetsMetadata(assets);
+    bound = [...bindings, ASSETS_BINDING];
   }
   metadata.bindings = bound;
   // A SQLite Durable Object class binding is REJECTED (API 10061) unless a

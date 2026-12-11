@@ -39,11 +39,13 @@ import { resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret } from './shared.mjs';
-import { activeVersionBindings, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, buildScriptForm } from './ops.mjs';
+import { activeVersionBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, buildScriptForm } from './ops.mjs';
 import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
+import { loadLocalPacks } from './local-packs.mjs';
+import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { COMPAT } from './setup.mjs';
@@ -238,7 +240,7 @@ async function cleanProbe(ctx, io, name, path) {
 
 // ---------------------------------------------------------------- the bundle (the one seam of the build side)
 
-// { mainModule, modules: [{ name, content, type }] }. kind wp: a local bundle only until the b-dosql bundle is pinned in this package
+// { mainModule, modules: [{ name, content, type }], packs }. packs (kind a only) is the remote pack set or null (a build with OPCACHE_REMOTE=0). kind wp: a local bundle only until the b-dosql bundle is pinned in this package
 // (pagefeather#2244). kind a: a local bundle, or the pinned and verified release bundle (bundle-fetch.mjs).
 export async function defaultLoadBundle(kind, env, io) {
   if (kind === 'wp') {
@@ -248,10 +250,10 @@ export async function defaultLoadBundle(kind, env, io) {
   }
   if (env.A_BUNDLE_DIR) {
     io.err(LOCAL_BUNDLE_NOTICE);
-    return { mainModule: env.A_MAIN || 'index-a-lean.js', modules: await loadModules(env.A_BUNDLE_DIR) };
+    return { mainModule: env.A_MAIN || 'index-a-lean.js', modules: await loadModules(env.A_BUNDLE_DIR), packs: await loadLocalPacks(env) };
   }
   const f = await fetchReleaseBundle({ env, fetchImpl: io.bundleFetchImpl || globalThis.fetch, log: io.err });
-  return { mainModule: f.mainModule, modules: f.modules };
+  return { mainModule: f.mainModule, modules: f.modules, packs: f.packs || null };
 }
 
 // ---------------------------------------------------------------- shared pieces
@@ -281,6 +283,17 @@ async function ensureMark(ctx, io, name) {
     throw new Error(`tagWorker(${name}): the mark did not read back; the Worker is uploaded WITHOUT it, so remove and update refuse it. Delete ${name} by hand.`);
   }
   throw new Error(`tagWorker(${name}): the tags could not be read back, so it is not known whether the Worker carries the mark. Run worker list; delete ${name} by hand if it is not listed.`);
+}
+
+// #2280: the remote packs of a kind a bundle, as cli.mjs does for the dispatch path: remotePackConfig, then the assets upload session
+// on the account script, then the ASSETS binding and OPCACHE_REMOTE / SITE_REMOTE. A bundle with no packs gets none of it.
+const packConfigOf = (kind, bundle, env) => (kind === 'a' ? remotePackConfig(env, bundle.packs, Refusal) : null);
+async function applyPacks(ctx, name, remote, metadata, io, err) {
+  if (!remote || !remote.assets) return;
+  err(`worker ${name}: uploading ${remote.assets.files.length} remote pack file(s) (/_pf/) as Worker assets.`);
+  const assets = await uploadDispatchAssets(ctx, { name, files: remote.assets.files, runWorkerFirst: remote.assets.runWorkerFirst });
+  metadata.assets = assetsMetadata(assets);
+  metadata.bindings = [...applyRemotePackBindings(metadata.bindings.filter((b) => !(b && b.type === 'assets' && b.name === 'ASSETS')), remote), ASSETS_BINDING];
 }
 
 const secretBindingsOf = (secrets) => Object.entries(secrets).map(([n, text]) => ({ type: 'secret_text', name: n, text }));
@@ -350,6 +363,7 @@ async function addRun(ctx, a, env, io, adminPassword) {
   const sub = await readSubdomain(ctx);
   const origin = `https://${a.name}.${sub}.workers.dev`;
   const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io); // before onboard: a bundle that cannot be had must not cost a database
+  const remote = packConfigOf(a.kind, bundle, env); // also before onboard: a refusal must not cost a database
   let onboarded = null; let versionsOn = false;
   const fd = a.tokenFile ? openTokenFile(a.tokenFile) : null;
   const spike = genSecret(24);
@@ -396,6 +410,7 @@ async function addRun(ctx, a, env, io, adminPassword) {
     const again = await ownership(ctx, a.name);
     if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running (${again.note || 'second read'}). It is never overwritten. Pick another <name>.`);
     err(`worker add: ${a.name} read absent twice, ${Math.round((nowOf() - firstRead) / 1000)} s apart.`);
+    await applyPacks(ctx, a.name, remote, metadata, io, err);
     uploadStarted = true;
     const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker add upload', a.name, up);
@@ -466,6 +481,7 @@ async function updateCmd(ctx, a, env, io) {
   } else if (a.placement) refuse('--placement is for an approach A site only.');
   const { bindings } = splitLiveBindings(live);
   const bundle = await (io.loadBundle || defaultLoadBundle)(kind, env, io);
+  const remote = packConfigOf(kind, bundle, env);
   const own1 = await ownership(ctx, a.name);
   requireOurs(own1, 'update', a.name); // read again right before the write
   const keepTags = [...new Set([...own1.tags, TAG])]; // an upload replaces the tag list: the user's other tags are sent back
@@ -475,6 +491,7 @@ async function updateCmd(ctx, a, env, io) {
   };
   if (placement) metadata.placement = placement;
   if (kind === 'a') metadata.limits = { cpu_ms: PLAN_CPU_MS };
+  await applyPacks(ctx, a.name, remote, metadata, io, io.err);
   const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
   if (!up.ok) throw opError('worker update upload', a.name, up);
   await ensureMark(ctx, io, a.name); // an upload that drops the tags would orphan the site from remove
