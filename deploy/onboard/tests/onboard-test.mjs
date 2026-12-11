@@ -148,23 +148,28 @@ await ok('vultr: terraform apply then a config to the box host; password never l
   return r.sql_mode === '' && post.body.origin.host === 'mysql-site.skyphusion.org'
     && post.body.origin.password === 'vultrSecretPW' && applied && noSecret(io, r, 'vultrSecretPW');
 });
-await ok('vultr: failed Terraform init reports only its exit code and stops before apply', async () => {
-  const fetchImpl = fakeFetch(cfHandler);
+await ok('vultr: failed Terraform init keeps a bounded helper summary and stops before apply', async () => {
   const trace = 'provider trace detail';
-  const run = fakeRun((cmd) => cmd === 'bash' ? {
-    code: 7,
-    stderr: `${trace}\n`.repeat(100),
-  } : { code: 0 });
-  const io = makeIo({ env: { VULTR_API_KEY: 'k', MYSQL_ZONE_ID: 'z', MYSQL_HOST: 'h' }, fetchImpl, run });
-  try {
-    await onboard('vultr', io);
-    return false;
-  } catch (error) {
-    return error.message === 'terraform init failed (code 7)'
-      && !io._logs.join('\n').includes(trace)
-      && run.calls.length === 1 && run.calls[0].cmd === 'bash'
-      && fetchImpl.calls.length === 0;
+  const summary = 'tf_init: terraform init in mysql failed after 4 attempts (registry or network error); giving up';
+  for (const [stderr, detail] of [
+    [`${trace}\n`.repeat(100), ''],
+    [`tf_init: earlier attempt\n${trace}\n`.repeat(100) + `${summary}\r\n${trace}\n`, `: ${summary}`],
+    [`tf_init: ${'x'.repeat(1500)}`, `: tf_init: ${'x'.repeat(1015)}`],
+  ]) {
+    const fetchImpl = fakeFetch(cfHandler);
+    const run = fakeRun((cmd) => cmd === 'bash' ? { code: 7, stderr } : { code: 0 });
+    const io = makeIo({ env: { VULTR_API_KEY: 'k', MYSQL_ZONE_ID: 'z', MYSQL_HOST: 'h' }, fetchImpl, run });
+    try {
+      await onboard('vultr', io);
+      return false;
+    } catch (error) {
+      if (error.message !== `terraform init failed (code 7)${detail}`
+        || io._logs.join('\n').includes(trace)
+        || run.calls.length !== 1 || run.calls[0].cmd !== 'bash'
+        || fetchImpl.calls.length !== 0) return false;
+    }
   }
+  return true;
 });
 await ok('vultr: a vc2-1c plan emits the flaky-under-load warning', async () => {
   const fetchImpl = fakeFetch(cfHandler);
