@@ -16,9 +16,9 @@ for c in terraform wrangler npm npx; do
 done
 # The stub API. SCEN picks the answers; every request is logged as "METHOD path". A probe name is remembered once PUT.
 cat > "$T/api.py" <<'PY'
-import http.server, os, sys
+import http.server, os, sys, time
 scen, log = os.environ["SCEN"], os.environ["LOG"]
-state = {"made": False, "gone": False}
+state = {"made": False, "gone": False, "gets": 0}
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body, ctype="application/json"):
@@ -32,20 +32,30 @@ class H(http.server.BaseHTTPRequestHandler):
         return data
     def do_PUT(self):
         self.rec()
-        if scen == "free": self.send(400, '{"success":false,"errors":[{"code":100328,"message":"CPU limits are not supported for the Free plan"}],"result":null}')
+        if scen == "slowput": time.sleep(3); self.send(200, '{"success":true,"errors":[],"result":{"id":"x"}}'); return
+        if scen == "longcode": self.send(400, '{"success":false,"errors":[{"code":1003281,"message":"a longer code that holds the digits"}],"result":null}')
+        elif scen == "free": self.send(400, '{"success":false,"errors":[{"code":100328,"message":"CPU limits are not supported for the Free plan"}],"result":null}')
         elif scen == "other": self.send(403, '{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}')
         elif scen == "html": self.send(200, "<html>proxy</html>", "text/html")
         else: state["made"] = True; self.send(200, '{"success":true,"errors":[],"result":{"id":"x"}}')
     def do_DELETE(self):
         self.rec()
+        if scen == "slowdel": time.sleep(3)
         if scen == "delfail": self.send(400, '{"success":false,"errors":[{"code":10000,"message":"nope"}]}')
         else: state["gone"] = True; self.send(200, '{"success":true,"errors":[],"result":null}')
     def do_GET(self):
         self.rec()
-        if scen == "stuck" or not state["gone"]: self.send(200, '{"success":true,"errors":[],"result":{}}')
+        if state["gone"]: state["gets"] += 1
+        if scen == "stuck" or not state["gone"] or (scen == "lag" and state["gets"] <= 2): self.send(200, '{"success":true,"errors":[],"result":{}}')
         else: self.send(404, '{"success":false,"errors":[{"code":10007,"message":"not found"}]}')
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
+# Signal driver: runs argv in its OWN process group, sends the signal to the whole group after 1 s (a box job's timeout, Ctrl-C).
+cat > "$T/drv.py" <<'DRV'
+import os, signal, subprocess, sys, time
+sig = getattr(signal, sys.argv[1]); p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+time.sleep(1); os.killpg(p.pid, sig); p.wait()
+DRV
 # deploy.sh VARIANT=a must get past every local check to the plan check: npm engine (no fetch), an external MySQL host.
 run() { # run <scenario> [port override] ; sets rc, $T/out, $T/calls, $T/api.log
   local scen=$1 port=${2:-}
@@ -55,12 +65,15 @@ run() { # run <scenario> [port override] ; sets rc, $T/out, $T/calls, $T/api.log
     SCEN=$scen LOG="$T/api.log" python3 "$T/api.py" "$port" & SRV=$!
     for _ in 1 2 3 4 5 6 7 8 9 10; do python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1",int(sys.argv[1])),1)' "$port" 2>/dev/null && break; sleep 0.3; done
   fi
-  ( cd "$ROOT" && env -i HOME="$T" PATH="$T/bin:$PATH" TMPDIR="$T" CLOUDFLARE_API_TOKEN=test-token ACCOUNT_ID=acct0000 NAME=plancheck \
+  rm -f "$T/bin/od"; [ -z "${ODFAIL:-}" ] || { printf '#!/bin/bash\nexit 1\n' > "$T/bin/od"; chmod +x "$T/bin/od"; }
+  ( cd "$ROOT" && ${SIG:+python3 "$T/drv.py" $SIG} env -i HOME="$T" PATH="$T/bin:$PATH" TMPDIR="$T" GONE_WAIT_S=${GW:-2} GONE_POLL_S=0.3 CLOUDFLARE_API_TOKEN=test-token ACCOUNT_ID=acct0000 NAME=plancheck \
       VARIANT=a MYSQL=external MYSQL_HOST=db.example.com MYSQL_USER=u MYSQL_PASSWORD=p MYSQL_DATABASE=d PLACEMENT=smart PHP_ENGINE=npm \
-      PF_CF_API_BASE="http://127.0.0.1:$port" CF_RETRY_BASE_S=0 CF_RETRY_TRIES=2 \
+      PF_CF_API_BASE="http://127.0.0.1:$port" CF_RETRY_BASE_S=0 CF_RETRY_TRIES=2 ${XENV:-} \
       bash deploy/deploy.sh ) > "$T/out" 2>&1; rc=$?
+  [ -z "${SIG:-}" ] || return 0 # the signalled run leaves an orphaned cleanup that still needs the stub; stopsrv ends it
   if [ -n "${SRV:-}" ]; then kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; SRV=; fi
 }
+stopsrv() { [ -z "${SRV:-}" ] || { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; SRV=; }; }
 calls() { [ -s "$T/calls" ] && cat "$T/calls" || true; }
 has() { grep -q -- "$1" "$T/out" && echo 1 || echo 0; }
 alog() { [ -f "$T/api.log" ] && cat "$T/api.log" || true; }
@@ -77,6 +90,26 @@ run paid
 ok "PAID: the probe is deleted and read back 404, then the deploy goes on to Terraform (stub exit 97)" "$([ "$(alog | sed -n 1p | cut -d' ' -f1)$(alog | sed -n 2p | cut -d' ' -f1)$(alog | sed -n 3p | cut -d' ' -f1)" = PUTDELETEGET ] && calls | grep -q '^terraform' && echo 1 || echo 0)"
 ok "PAID: Terraform's first call saw all 3 probe requests (PUT, DELETE, GET) already made" "$(calls | head -1 | grep -q 'api_lines=3' && echo 1 || echo 0)"
 
+# MUST 1 (ernst RV-2206): a signal during the upload, which Cloudflare accepts and answers late, must still delete and read back
+# the probe. The signal goes to the whole process group; deploy.sh dies at once and the probe subshell finishes the cleanup.
+settle() { for _ in $(seq 1 40); do alog | grep -q '^GET' && return 0; sleep 0.25; done; return 1; }
+for sg in TERM INT; do
+  SIG=SIG$sg; run slowput; SIG=; settle; sleep 0.5; stopsrv
+  pth=$(alog | sed -n 's/^PUT //p' | head -1)
+  ok "SIGNAL $sg during a slow accepted PUT: the stub saw DELETE and GET for the same probe name" "$([ -n "$pth" ] && alog | grep -qx "DELETE $pth" && alog | grep -qx "GET $pth" && echo 1 || echo 0)"
+done
+# SHOULD 2: a signal DURING the cleanup (the delete is slow) must not cut it short: the GET read-back still happens.
+SIG=SIGTERM; run slowdel; SIG=; settle; sleep 0.5; stopsrv
+ok "SIGNAL TERM during the DELETE: the cleanup ignores it and still reads the probe back (GET)" "$(alog | grep -q '^DELETE' && alog | grep -q '^GET' && echo 1 || echo 0)"
+# SHOULD 3: no random name (od fails) refuses before any request: a fixed path would be PUT over.
+ODFAIL=1 run paid; ODFAIL=
+ok "NO RANDOM NAME (od fails): refuses, rc 1, no API call (rc $rc)" "$([ $rc = 1 ] && [ "$(has 'random probe name')" = 1 ] && [ -z "$(alog)" ] && echo 1 || echo 0)"
+# SHOULD 4: the code is matched exactly: 1003281 holds the digits of 100328 and is NOT Workers Free.
+run longcode
+ok "CODE 1003281 is not read as Workers Free: fail closed rc 1, no Free message, cleanup tried (rc $rc)" "$([ $rc = 1 ] && [ "$(has 'Workers Free')" = 0 ] && alog | grep -q '^DELETE' && echo 1 || echo 0)"
+# Item 4: a read-back that answers 200 for a moment after the delete is read again, bounded, then passes.
+GW=20 run lag
+ok "LAG: two 200s after the delete, then 404: Paid still passes (3 or more GETs, then Terraform)" "$([ "$(alog | grep -c '^GET')" -ge 3 ] && calls | grep -q '^terraform' && echo 1 || echo 0)"
 run delfail
 ok "PAID, delete fails: exit 1, names the probe script, nothing else ran (rc $rc)" "$([ $rc = 1 ] && grep -q 'pf-plancheck-[0-9a-f]\{12\}' "$T/out" && grep -q 'by hand' "$T/out" && [ -z "$(calls)" ] && echo 1 || echo 0)"
 run stuck
@@ -88,6 +121,12 @@ ok "UNREADABLE answer (200, not JSON): fail closed, rc 1, never read as Paid, no
 dead=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 run none "$dead"
 ok "NO CONNECTION: fail closed, rc 1, nothing ran (rc $rc)" "$([ $rc = 1 ] && has 'could not tell' | grep -q 1 && [ -z "$(calls)" ] && echo 1 || echo 0)"
+# Every LOCAL input refusal comes before the one network call: a missing input costs no round trip. (Free stub: if the plan
+# check ran first, the refusal would be the Workers Free one and the stub log would hold a PUT.)
+for case in "MYSQL_HOST=:MYSQL_HOST" "MYSQL_PASSWORD=:MYSQL_PASSWORD" "MYSQL=vultr VULTR_API_KEY=:VULTR_API_KEY" "MYSQL=vultr MYSQL_ZONE_ID= VULTR_API_KEY=k:MYSQL_ZONE_ID"; do
+  XENV=${case%%:*}; want=${case##*:}; run free; XENV=
+  ok "MISSING $want: exit 2, refuses with 'set $want', no API call, nothing ran (rc $rc)" "$([ $rc = 2 ] && grep -q "set $want" "$T/out" && [ -z "$(alog)" ] && [ -z "$(calls)" ] && ! grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
+done
 ok "the check runs only for variant a: b-dosql never calls it" "$(grep -q 'if \[ "\$VARIANT" = a \]; then' "$ROOT/deploy/deploy.sh" && grep -B1 -A3 'plan-check.sh' "$ROOT/deploy/deploy.sh" | grep -q 'plan_check_a' && echo 1 || echo 0)"
 [ "$fails" = 0 ] && echo "plan-check-test: all passed" || echo "plan-check-test: $fails FAILED"
 exit $((fails > 0))
