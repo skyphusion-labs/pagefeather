@@ -15,6 +15,8 @@ So the naive wait of a MySQL statement (`dbMs` in the perf line) is the I/O wait
 
 ## The two modes
 
+`/noop` is public. It returns an empty 200 without a token.
+
 One door, one secret, `GET /?mode=<clock|shapes>`, header `x-probe-token: <the probe secret>`. No valid token (missing, wrong, empty, or in the URL): **404, before any parse, connect or spin**. A missing or unknown `mode` is a 400.
 
 ### `?mode=clock` (no database)
@@ -33,7 +35,7 @@ The floor of each statement shape. One connection with the lean client the produ
 
 The statements are constants in `probe.mjs`; the table prefix is the `TABLE_PREFIX` var, checked against `[A-Za-z0-9_]{1,32}`. No SQL comes from the request. The credential must be read-only as well (below). No row value is returned or logged: counts only.
 
-An error answers a class word (`connect`, `query` or `fetch`) and an errno, never the error text.
+An error answers a class word (`connect`, `query` or `fetch`) and an errno, never the error text. A non-200 self-fetch also reports its HTTP status and stops the clock measurement.
 
 ## How to deploy (the lead; nothing here runs in CI)
 
@@ -41,7 +43,7 @@ An error answers a class word (`connect`, `query` or `fetch`) and an errno, neve
 2. `cp wrangler.toml.template wrangler.toml` and fill the two placeholders (`<PLACEMENT_REGION>`, `<HYPERDRIVE_CONFIG_ID>`). `wrangler.toml` must not be committed: the repo's `.gitignore` for this folder lists it. This folder holds no account id, no Hyperdrive id, no database name and no host.
 3. Set the secret from a mode-600 file, never on argv: `wrangler secret put PROBE_TOKEN < file`.
 4. The clock mode self-fetches over workers.dev, so deploy with `workers_dev = true` (the template does). Call each mode from the same vantage as the arm it is compared with, and keep the answers in scratch.
-5. Teardown: delete the Worker, the Hyperdrive config, the database user and the token file; read each back.
+5. In the same session as the last run, delete the Worker, the Hyperdrive config, the database user and the token file. Check that each is gone.
 
 ## Test
 

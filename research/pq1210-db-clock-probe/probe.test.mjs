@@ -10,11 +10,11 @@ import { createProbe, runClock, runShapes, median, intParam, shapes, SHAPE_LABEL
 
 const TOKEN = 'probe-secret-value';
 const SECRET_ROW = 'https://victim.example/SECRET_ROW_VALUE';
-function rig({ waitMs = 6, failConnect = null, failQuery = null, failFetch = false } = {}) {
+function rig({ waitMs = 6, failConnect = null, failQuery = null, failFetch = false, fetchStatus = 200 } = {}) {
 	const w = { C: 0, connects: 0, destroys: 0, spins: [], fetches: [], sql: [], logs: [] };
 	w.now = () => w.C;
 	w.spin = (n) => { w.spins.push(n); }; // CPU: the clock does not move
-	w.selfFetch = async (u) => { w.fetches.push(u); if (failFetch) throw new Error('boom'); w.C += 2; return new Response(null, { status: 200 }); };
+	w.selfFetch = async (...args) => { w.fetches.push(args); if (failFetch) throw new Error('boom'); w.C += 2; return new Response(null, { status: fetchStatus }); };
 	w.connect = async () => {
 		w.connects++;
 		if (failConnect) throw failConnect;
@@ -123,7 +123,7 @@ test('runClock: a clock that does see CPU would read it (the instrument can prod
 
 test('clock mode: one self-fetch to /noop on the same host per A, B, C; the answer holds n, reps and the deltas', async () => {
 	const w = rig();
-	const r = await w.call('/?mode=clock&n=1000&reps=3', OK);
+	const r = await w.call('/?mode=clock&n=1000&reps=3&u=https%3A%2F%2Fother.example%2F', { ...OK, 'x-extra': 'ignored' });
 	assert.equal(r.status, 200);
 	const body = await r.json();
 	assert.equal(body.mode, 'clock');
@@ -133,7 +133,7 @@ test('clock mode: one self-fetch to /noop on the same host per A, B, C; the answ
 	assert.deepEqual(body.b, [2, 2, 2]);
 	assert.deepEqual(body.c, [2, 2, 2]);
 	assert.equal(w.fetches.length, 9, 'three per rep');
-	assert.ok(w.fetches.every((u) => u === 'https://probe.example/noop'), 'every self-fetch goes to /noop of this Worker, and carries no token in the URL');
+	assert.deepEqual(w.fetches, Array.from({ length: 9 }, () => ['https://probe.example/noop']), 'only the fixed URL is passed to each self-fetch');
 	assert.deepEqual(w.spins, [1000, 1000, 1000, 1000, 1000, 1000]);
 	assert.equal(w.connects, 0, 'no database in clock mode');
 	assert.equal((await (await w.call('/?mode=clock', OK)).json()).reps, 10, 'defaults');
@@ -145,6 +145,17 @@ test('clock mode: a failed self-fetch is a 502 with a class word and no text', a
 	assert.equal(r.status, 502);
 	assert.deepEqual(await r.json(), { ok: false, error: 'fetch', errno: null });
 	assert.ok(!/boom/.test(JSON.stringify(w.logs)));
+});
+
+test('clock mode: a non-200 self-fetch fails the measurement and reports its status', async () => {
+	for (const status of [204, 302, 503]) {
+		const w = rig({ fetchStatus: status });
+		const r = await w.call('/?mode=clock&reps=2', OK);
+		assert.equal(r.status, 502);
+		assert.deepEqual(await r.json(), { ok: false, error: 'fetch', errno: null, status });
+		assert.deepEqual(w.logs, [{ m: 'pq1210-probe', mode: 1, error: 'fetch', errno: null, status }]);
+		assert.equal(w.fetches.length, 1, 'the probe stops before timing another fetch');
+	}
 });
 
 test('runShapes: median, min, max, rows and bytes per statement', async () => {

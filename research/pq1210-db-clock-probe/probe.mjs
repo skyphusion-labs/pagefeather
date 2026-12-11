@@ -115,7 +115,7 @@ export async function runShapes({ query, now, list, n }) {
 	return out;
 }
 
-export function createProbe({ connect, now = Date.now, spin = work, selfFetch = (u) => fetch(u), log = (o) => console.log(JSON.stringify(o)) }) {
+export function createProbe({ connect, now = Date.now, spin = work, selfFetch = (u) => fetch(u, { redirect: 'manual' }), log = (o) => console.log(JSON.stringify(o)) }) {
 	return {
 		async handle(req, env) {
 			const url = new URL(req.url);
@@ -133,13 +133,23 @@ export function createProbe({ connect, now = Date.now, spin = work, selfFetch = 
 				const reps = intParam(q.get('reps'), REPS_DEFAULT, 1, REPS_MAX);
 				if (Number.isNaN(n) || Number.isNaN(reps)) return json(400, { ok: false, error: 'bounds', nMax: N_SPIN_MAX, repsMax: REPS_MAX });
 				const noop = new URL(NOOP_PATH, url).toString();
+				let status;
 				try {
-					const r = await runClock({ now, spin, io: () => Promise.resolve(selfFetch(noop)).then((x) => x.arrayBuffer()), n, reps });
+					const io = async () => {
+						const response = await selfFetch(noop);
+						if (response.status !== 200) {
+							status = response.status;
+							throw new Error('self-fetch returned a non-200 status');
+						}
+						return response.arrayBuffer();
+					};
+					const r = await runClock({ now, spin, io, n, reps });
 					log({ m: 'pq1210-probe', mode: 1, n, reps, aMedian: median(r.a), bMedian: median(r.b), cMedian: median(r.c) });
 					return json(200, { ok: true, mode: 'clock', n, reps, a: r.a, b: r.b, c: r.c });
 				} catch (e) {
-					log({ m: 'pq1210-probe', mode: 1, error: 'fetch', errno: null });
-					return json(502, { ok: false, error: 'fetch', errno: null });
+					const failure = { error: 'fetch', errno: null, status };
+					log({ m: 'pq1210-probe', mode: 1, ...failure });
+					return json(502, { ok: false, ...failure });
 				}
 			}
 			const n = intParam(q.get('n'), N_DEFAULT, 1, N_MAX);
