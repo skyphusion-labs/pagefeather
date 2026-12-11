@@ -1428,7 +1428,11 @@ class H(http.server.BaseHTTPRequestHandler):
                                                                "post_meta": {"v": 2, "writers": 0, "hot": True}}}
             trigger = {"ok": True, "table": False, "complete": False, "triggers": [],
                        "objectCacheVersions": "off", "versions": None}
+            trigger_rows = dict(trigger, table=True, triggers=["wp_skyph_v_posts_ai"], versions={"posts": 3})
             answers = {"ocv-json": b"not-json", "ocv-type": b"[]", "ocv-shape": b"{}",
+                       "trigger-list": json.dumps(dict(trigger_rows, triggers="wp_skyph_v_posts_ai")).encode(),
+                       "trigger-name": json.dumps(dict(trigger_rows, triggers=[42])).encode(),
+                       "trigger-version": json.dumps(dict(trigger_rows, versions={"posts": -1})).encode(),
                        "ocv-row": json.dumps(dict(seq, versions={"posts": {"v": 3, "writers": False, "hot": False}})).encode(),
                        "ocv-failed": json.dumps(dict(seq, ok=False)).encode()}
             body = answers.get(MODE, json.dumps(trigger if MODE == "trigger" else seq).encode())
@@ -1477,7 +1481,7 @@ oc_rejects() {
   local n=$1
   [ "$(cat "$T/$n.rc")" = 3 ] && [ -s "$T/$n.json" ] && grep -q '^DELETE .*posts/42.* tok=yes$' "$T/$n.log"
 }
-for bad in stats-json stats-type stats-missing stats-bool stats-map ocv-json ocv-type ocv-shape ocv-row ocv-failed; do
+for bad in stats-json stats-type stats-missing stats-bool stats-map ocv-json ocv-type ocv-shape ocv-row ocv-failed trigger-list trigger-name trigger-version; do
   ocrun "oc-$bad" "$bad" "$here/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
   ok "oc-evidence: $bad fails and the draft is deleted" "$(oc_rejects "oc-$bad" && echo 0 || echo 1)"
 done
@@ -1508,6 +1512,12 @@ ocmut versions '    versions_ok = valid_versions(answer)' '    versions_ok = v["
 for bad in ocv-json ocv-type ocv-shape ocv-row ocv-failed; do
   ocrun "oc-m-$bad" "$bad" "$T/ocm/versions/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
   ok "MUTANT no status validation accepts $bad and fails the rejection assertion" "$([ "$(cat "$T/oc-m-$bad.rc")" = 0 ] && ! oc_rejects "oc-m-$bad" && echo 0 || echo 1)"
+done
+
+ocmut triggers '    triggers = value.get("triggers")' '    return True'
+for bad in trigger-list trigger-name trigger-version; do
+  ocrun "oc-m-$bad" "$bad" "$T/ocm/triggers/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
+  ok "MUTANT no trigger validation accepts $bad and fails the rejection assertion" "$([ "$(cat "$T/oc-m-$bad.rc")" = 0 ] && ! oc_rejects "oc-m-$bad" && echo 0 || echo 1)"
 done
 
 echo "== red path: no scan.py at the tested sha"
