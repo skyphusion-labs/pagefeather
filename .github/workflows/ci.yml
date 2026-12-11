@@ -491,6 +491,8 @@ jobs:
         run: |
           node --test runtime/tests/seqlock.test.mjs
           php runtime/tests/object-cache-seqlock-test.php
+      - name: approach A boot statements sent from JS while PHP starts, behind a flag that is off (#2201)
+        run: node --test runtime/tests/boot-prefetch.test.mjs
       - name: Approach A object cache source invariants (issue #218)
         # runtime/index.js: the approach-A gate, the x-oc-off bracket, and
         # the per-table / per-group instrumentation, as shipped-source invariants.
