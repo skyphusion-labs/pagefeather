@@ -34,6 +34,10 @@ export ACCOUNT_ID=...             # your Cloudflare account id. No default: ever
 ./deploy/wfp/down.sh              # removes all of it; every step is checked against the API (a SaaS home in the state needs WFP_SAAS_DOWN=<zone id>, see Limits)
 ```
 
+**Names, and the three you can change.** The scripts use fixed names: the dispatch namespace `wp-wfp`, the outbound Worker `wp-wfp-outbound`, the site map (a KV namespace) `wp-wfp-sites`, the purge budget Worker `pf-purge-budget`, the stale-entry probe `wp-probe`, and for each site `<name>` the dispatcher `wp-<name>`, the user Worker `site-<name>` and the media bucket `wp-wfp-<name>-media`. Three of them have an override, for an account that holds another stack: `NAMESPACE` (the dispatch namespace), `WFP_OUTBOUND` (the outbound Worker) and `WFP_SITEMAP_TITLE` (the site map title). `WFP_OUTBOUND` and `WFP_SITEMAP_TITLE` must be a lower case name of 3 to 52 characters (a-z, 0-9, hyphen); a bad value stops the command with exit 2 before any write (`deploy/wfp/lib.sh`, the block that starts "cf1209"). Set the same values for every command of that stack: `up.sh`, `site` and `down.sh`. A `down.sh` run with other values looks for the default names, not your stack.
+
+Known limit: `pf-purge-budget`, `wp-probe`, the `wp-` and `site-` prefixes and the media bucket pattern have no override. On an account that holds another pagefeather stack, they are the same names, so the two stacks collide on them. `pf-purge-budget` is one per account by design. This needs a code change; it is tracked in [#2226](https://github.com/skyphusion-labs/pagefeather/issues/2226).
+
 `up.sh` (day one; afterwards `site add` and `site remove` change one site at a time):
 1. builds `b-dosql` once (`runtime`);
 2. applies `terraform/shared` (the namespace and the site map). **With a SaaS zone set (phase A too, #1976) this is in stages, because Cloudflare refuses a `*/*` route to a Worker that does not exist (HTTP 400, code 10019) and the dispatcher `wp-dispatch` needs the site map id and the outbound Worker:** stage 1 applies only the namespace and the site map (a `-target` pair, read by the same no-delete guard); then the outbound Worker and `wp-dispatch` are deployed, once (phase B does not deploy it again); then the full apply makes the fallback record, the rulesets and last the route (#1907). Stage 1 is skipped when the state already holds the namespace and the site map (a rerun, or a state made before #1889 whose five SaaS resources sit at un-indexed addresses: a `-target` call fails on those, and the full apply records the moves); a state that cannot be read stops `up.sh` with exit 2 before any write. With no SaaS zone it is one apply and the order below is unchanged;
@@ -260,15 +264,30 @@ Each untouched site must be unchanged: its dispatcher's etag and `modified_on`, 
 ## Importing an existing site
 
 ```sh
-SQLITE=store.sqlite CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>   # a source that is already driver-made SQLite
+SQLITE=store.sqlite CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>   # a source that is already driver-made SQLite (see the limit below)
 DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>         # a MySQL dump (--hex-blob)
 ```
 
 `site import` runs `deploy/import.sh` against one site that `site add` made. **It replaces the site's whole database.** Everything the import needs comes from the site's own workspace: its origin (`site_host`), its `SPIKE_TOKEN` and its media bucket. Nothing is read from `deploy/terraform`. With `CONTENT`, the uploads go into `wp-wfp-<name>-media` with a temporary R2 credential that can read and write objects in that bucket only (see "The bucket keys" below). `DRY_RUN=1` and `SKIP_MEDIA=1` make no credential.
 
-The theme and the active plugins must be in the build (the import checks the local `runtime/build`), so build with the `IMPORT_*` line the import prints before `site add`, or `site update` afterwards. The import's rules, refusals and steps are in [`deploy/import/README.md`](../import/README.md).
+The theme and the active plugins must be in the build (the import checks the local `runtime/build`). Do it in this order:
 
-The live proof of this path is in the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run yet.
+1. Run the dry run. `DRY_RUN=1 DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>`. It prints the `IMPORT_*` line.
+2. **On a first run the dry run exits 1. That is expected.** It prints `NOT IN THE BUILD (the site will not look or work the same): ...` because the theme and plugins are not built in yet (measured, run wfp1).
+3. Build them in with `site update`. Copy the names from the printed line:
+
+   ```sh
+   env IMPORT_CONTENT=<path> IMPORT_THEMES='<theme names>' IMPORT_PLUGINS='<plugin names>' ./deploy/wfp/site update <name>
+   ```
+
+   Copy all three values from the printed line. `IMPORT_CONTENT` is the path of the unpacked content that the dry run made. Do this before `site import`. You can also give the same `IMPORT_*` values to `site add` when you make the site.
+4. Run the import (the second command above, with no `DRY_RUN`).
+
+The import's rules, refusals and steps are in [`deploy/import/README.md`](../import/README.md).
+
+**Known limit: no step here makes a SQLite source.** `SQLITE` takes a file that the `sqlite-database-integration` driver already made, for example a c1 container store or its Litestream replica. A stock WordPress site on MySQL has no such file, and this repository has no command that makes one from it. For a stock site, use `DUMP` (a MySQL dump). The SQLite import path was not run in the pi1211 stranger row for this reason.
+
+The live proof of this path is the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run in full. One run is measured: a MySQL-dump `site import` on a `b-dosql` site on Workers for Platforms, Workers Paid, at main `fcefa1f60302`, with source WordPress 7.1.5. It passed ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618732103)): the posts, pages, media, users, theme and plugins matched, and the source passwords worked. It was not run for a `SQLITE` source, for a kind a site, or with a SaaS zone or a custom domain. A source newer than the build's WordPress (7.2 at that time) sends the admin to `upgrade.php` (see `deploy/import/README.md`).
 
 Tests (offline): `site-cmd-test.sh` refuses `site import` with no source, for a site that does not exist and for a bad name, with no write to the account. `tf-test.sh` checks the key's graph. The caller-key path of `import.sh` (MEDIA_BUCKET, R2_ENDPOINT, R2_KEY_ID and R2_SECRET) has no offline test; it runs end to end only against a live site.
 
