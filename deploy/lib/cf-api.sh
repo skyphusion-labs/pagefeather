@@ -45,6 +45,18 @@ cf_curl() {
     # The path is written into the trap text now; the subshell's EXIT removes the token file, the body and the stdin copy.
     trap "rm -rf $(printf '%q' "$w")" EXIT
     chmod 700 "$w" || exit 1
+    # Temp-file hygiene under bash 3.2 (the shebang of deploy.sh on macOS): it runs no EXIT trap for a subshell that is
+    # started from inside the caller's EXIT trap, nor after a signal. So the normal return below removes $w itself, and
+    # HUP, INT, QUIT and TERM remove it and then die of the same signal (exit 128+signal only as a fall-back): bash stops
+    # a script on Ctrl-C only when the child died OF SIGINT, so an `exit 130` would let `api DELETE ... || true` go on.
+    # A signal the caller ignores on purpose stays ignored. Only an IGNORED signal is skipped: a subshell does not inherit
+    # the caller's handlers, and under bash 3.2 `trap -p` in a $( ) prints the caller's handler anyway.
+    me=${BASHPID:-$(exec sh -c 'echo $PPID')}
+    for sg in HUP:129 INT:130 QUIT:131 TERM:143; do
+      case "$(trap -p "${sg%%:*}")" in "trap -- '' "*) continue ;; esac
+      # shellcheck disable=SC2064 # the path, the pid and the exit code are fixed into the trap text now, on purpose
+      trap "rm -rf $(printf '%q' "$w"); trap - ${sg%%:*}; kill -${sg%%:*} $me; exit ${sg##*:}" "${sg%%:*}"
+    done
     # The knobs are digits only, else the default (ernst rt1209 #4: a non-number looped for ever, and bash arithmetic
     # runs a $( ) inside a variable). Tries are capped at 10.
     tries=${CF_RETRY_TRIES:-4}; base=${CF_RETRY_BASE_S:-2}; ramax=${CF_RETRY_AFTER_MAX_S:-60}
@@ -156,6 +168,7 @@ cf_curl() {
     if [ -n "$out" ] && [ "$out" != /dev/null ]; then
       if [ "$out" = - ]; then cat "$w/body" 2>/dev/null; else cat "$w/body" > "$out" 2>/dev/null || : > "$out"; fi
     fi
+    rm -rf "$w"
     exit "$rc"
   )
 }

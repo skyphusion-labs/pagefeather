@@ -246,6 +246,20 @@ fi
 . "$ROOT/runtime/engine.sh"
 engine_resolve || exit 2
 
+# #2197: variant a refuses a Workers Free account here, after every local check (including the variant a inputs) and before Terraform and any build
+# (deploy/lib/plan-check.sh: one probe upload with the deploy limits block, deleted and read back 404 on Paid).
+if [ "$VARIANT" = a ]; then
+  # Every LOCAL input refusal comes before the one network call (the probe upload), so a missing input never costs a round trip.
+  # A bare ': "${X:?}"' exits with the PRIOR status (0 here, after a true test), so a refusal would read as success: say it and exit 2.
+  if [ "$CODE_ONLY" != 1 ]; then
+    if [ "${MYSQL:-external}" = vultr ]; then need="VULTR_API_KEY MYSQL_ZONE_ID MYSQL_HOST"; else need="MYSQL_HOST MYSQL_PASSWORD"; fi
+    for v in $need; do [ -n "${!v:-}" ] || { echo "set $v" >&2; exit 2; }; done
+  fi
+  # shellcheck source=lib/plan-check.sh
+  . "$ROOT/deploy/lib/plan-check.sh"
+  plan_check_a || exit $?
+fi
+
 # Terraform state: local by default; DEPLOY_STATE=r2 writes a backend override
 # for the root in $1 (deploy/terraform or deploy/mysql). backend() is in tf-backend.sh.
 # shellcheck source=SCRIPTDIR/tf-backend.sh
