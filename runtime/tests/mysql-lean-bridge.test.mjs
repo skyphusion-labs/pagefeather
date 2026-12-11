@@ -91,7 +91,7 @@ test('DEFAULT PATH: a_main renders index-a-lean.js unless A_CLIENT=mysql2', () =
 test('DEFAULT PATH: index-a-lean.js registers mysql-lean-bridge.js, which uses connector.mjs (the #1101 fix is on the loaded bridge)', () => {
 	const entry = readFileSync(new URL('../index-a-lean.js', import.meta.url), 'utf8');
 	assert.match(entry, /from '\.\/mysql-lean-bridge\.js';/);
-	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot(, connStats: mysqlConnStats)? \}\);/); // #1169: plus the connect counts
+	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot(, connStats: mysqlConnStats)?(, openAux: mysqlOpenAux)? \}\);/); // #1169: plus the connect counts; #2201: and the boot prefetch's own connection
 	assert.doesNotMatch(entry, /mysql-bridge\.js/, 'not the mysql2 bridge');
 	const bridge = readFileSync(new URL('../mysql-lean-bridge.js', import.meta.url), 'utf8');
 	assert.match(bridge, /import \{ createConnector(, [A-Za-z, ]+)? \} from '\.\/connector\.mjs';/); // #1359: plus the query bound's names
@@ -297,7 +297,7 @@ live('#1169 the lean bridge counts its connects (n and ms) for the perf line; in
 	assert.ok(s1.ms - s0.ms >= 0);
 	await bridge.mysqlEnd();
 	const entry = readFileSync(new URL('../index-a-lean.js', import.meta.url), 'utf8');
-	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot, connStats: mysqlConnStats \}\);/);
+	assert.match(entry, /setDbHandler\(\{ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux \}\);/);
 });
 
 // #1359 (a): a query is bounded. mysqlQuery awaited c.query() with no timeout (connect and end were bounded, #1101). A query
@@ -567,4 +567,45 @@ test('#1810 review: the reserved word list is pinned (a dropped word goes red)',
 	for (const w of ['accessible', 'select', 'update', 'delete', 'insert', 'replace', 'for', 'into', 'analyze', 'with', 'lock', 'table', 'values', 'procedure', 'outfile', 'current_role', 'returning', 'zerofill', 'window', 'recursive']) assert.ok(RESERVED_WORDS.has(w), w);
 	for (const w of ['next', 'nextval', 'lastval', 'previous']) assert.ok(DIALECT_WORDS.has(w), w);
 	assert.equal(retryVerdict('SELECT 1 FROM wp_x WHERE a = ACCESSIBLE').ok, false);
+});
+
+// skyphusion-labs/pagefeather#2201: the boot prefetch's connection (mysqlOpenAux). Its answer has exactly the shape of a live one, it never
+// touches the run's connection, and a failure is an answer, not a throw.
+live('#2201 mysqlOpenAux answers the same shape as mysqlQuery (text, binary and NULL columns; an OK packet), on a connection of its own', async () => {
+	const mixed = { kind: 'rows', columns: [{ name: 'a', characterSet: 33 }, { name: 'b', characterSet: 63 }, { name: 'c', characterSet: 33 }], rows: [[Buffer.from('x'), Buffer.from([1, 2, 255]), null]] };
+	const st = scripted([[mixed, okw]]);
+	const live1 = await bridge.mysqlQuery(ENV, { mysql: 'SELECT a, b, c FROM t' });
+	const live2 = await bridge.mysqlQuery(ENV, { mysql: 'SELECT 1' });
+	await bridge.mysqlEnd();
+	const st2 = scripted([[mixed, okw]]);
+	const aux = await bridge.mysqlOpenAux(ENV);
+	assert.deepEqual(await aux.query('SELECT a, b, c FROM t'), live1);
+	assert.deepEqual(await aux.query('SELECT 1'), live2);
+	assert.equal(st2.connects, 1, 'one connection for the aux session');
+	await aux.end();
+	await aux.end();
+	assert.equal(st2.connects, 1);
+	assert.ok(st.connects >= 1);
+});
+live('#2201 mysqlOpenAux: a failing query is an answer { ok: false }, never a throw; a connect failure rejects (the caller falls back)', async () => {
+	scripted([[new Error('boom')]]);
+	const aux = await bridge.mysqlOpenAux(ENV);
+	const r = await aux.query('SELECT 1');
+	assert.equal(r.ok, false);
+	assert.match(r.error, /boom/);
+	await aux.end();
+	lean.connect = async () => { throw new Error('no route'); };
+	bridge.mysqlReset();
+	await assert.rejects(() => bridge.mysqlOpenAux(ENV), /no route/);
+});
+live('#2201 mysqlOpenAux does not use or change the run connection: the run keeps its own', async () => {
+	const st = scripted([[rows]]);
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 1' })).ok, true);
+	const aux = await bridge.mysqlOpenAux(ENV);
+	assert.equal((await aux.query('SELECT 2')).ok, true);
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 3' })).ok, true);
+	assert.equal(st.connects, 2, 'the run connection and the aux one, two in all');
+	assert.deepEqual(st.queries.map(([n, q]) => [n, q]), [[0, 'SELECT 1'], [1, 'SELECT 2'], [0, 'SELECT 3']]);
+	await aux.end();
+	await bridge.mysqlEnd();
 });

@@ -65,6 +65,7 @@ Transients are durable with the object cache on: a transient set in one runtime 
 approach A options persist across isolates under an exact version, never stale (#296)
 A missing versions table is not a failed statement, and nothing else is excused (#1720)
 approach A posts and post_meta under the trigger-free seqlock signal, behind a flag that is off (#2153)
+approach A boot statements sent from JS while PHP starts, behind a flag that is off (#2201)
 Approach A object cache source invariants (issue #218)
 Import tests
 approach A /_sqlimport reaches the PhpRuntime object when PHP_IN_DO=on (issue #551)

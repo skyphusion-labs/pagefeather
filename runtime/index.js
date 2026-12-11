@@ -82,6 +82,7 @@ import { templateQueuePriority, templateLookupYield, templateLookupForwardYield 
 import * as cacheVersions from './cache-versions.mjs';
 import * as seqlock from './seqlock.mjs';
 import { withSeqlock } from './seqlock.mjs';
+import { withBootPrefetch } from './boot-prefetch.mjs';
 import { overflowSettings, shouldOverflow, createPicker, overflowName, objectBusy, overHeld, overflowCapResponse, overflowHeldBlocksLocal, overflowHeldBlockResponse, overflowHeldToPool } from './overflow.mjs';
 import { selfFetchSameIsolate, SELF_SAME_ISOLATE_HEADER, SELF_CACHE_ONLY_HEADER, selfCacheMissResponse } from './self-fetch.mjs';
 import { probeTrace } from './probe-trace.mjs';
@@ -143,7 +144,9 @@ let dbHandler = null;
 export function setDbHandler(h) {
 	// OBJECT_CACHE_SEQLOCK (skyphusion-labs/pagefeather#2153, runtime/seqlock.mjs): every PHP statement passes this handler, so the
 	// trigger-free cache signal is bumped here, around each write. Off (the default) the wrapper passes every call through.
-	dbHandler = h ? withSeqlock(h, { tablePrefix }) : h;
+	// BOOT_SQL_PREFETCH=on (skyphusion-labs/pagefeather#2201, runtime/boot-prefetch.mjs): the fixed boot statements are sent from here while the PHP
+	// runtime starts and answer PHP's matching statements. It sits BELOW the seqlock wrapper: every statement still passes the seqlock first.
+	dbHandler = h ? withSeqlock(withBootPrefetch(h, { tablePrefix }), { tablePrefix }) : h;
 }
 const dbState = createDbState(); // #1999: the state of index/db-bridge.mjs, passed in (a local `db` is the SQL connection in many places here)
 setShapeTables(() => shapeTableNames(dbState));
@@ -3068,6 +3071,9 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			if (ledgerActive) ledgerLog('start');
 			const tBoot = Date.now();
 			const booted = !bootPromise;
+			// #2201: a cold boot starts the boot statements now, on a connection of their own (a warm runtime has nothing to overlap; off: nothing happens).
+			if (booted && dbHandler && typeof dbHandler.prefetchStart === 'function') dbHandler.prefetchStart(env);
+			const pf0 = dbHandler && typeof dbHandler.prefetchStats === 'function' ? dbHandler.prefetchStats() : null; // #2201 (P11)
 			if (tracing(ENV)) lfs.fileTrace.begin({ cls: routeClass(req.method, url.pathname, url.search), method: req.method, path: url.pathname, boot: booted ? 1 : 0 });
 			const remote0 = remoteCounters(stats);
 			const conn0 = dbConnStats(dbHandler); // #1169
@@ -3480,7 +3486,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			} else {
 				// #1078: approach A (PHP in the Worker, index-a.js) logs the same timing line, so a tail can time a real suite
 				// request: wall, boot, PHP time, and the query count and round-trip total (one bridge call per MySQL query).
-				console.log(JSON.stringify(aPerfLine({ id: (await memIdOf(req, env)).id, method: req.method, path: url.pathname, status: r.httpStatusCode, iso: ISOLATE_ID, lockWaitMs: runLockWaitMs, isoAgeS: Math.round((Date.now() - isolateStart) / 1000), rt: runtimeSerial, rtAgeS: Math.round((Date.now() - runtimeBootAt) / 1000), boot: booted, bootWaitMs, bootPh: booted && bootMs ? bootPhases(bootMs.marks) : undefined, phpMs: phpOnlyMs, dbN: d.calls, dbMs: d.ms, dbClock: dbClockCur ? dbClockCur.summary() : undefined, ...(() => { const conn1 = dbConnStats(dbHandler); return { dbConnN: conn1 ? conn1.n - conn0.n : undefined, dbConnMs: conn1 ? conn1.ms - conn0.ms : undefined }; })(), wallMs: Date.now() - tBoot, wasm1MiB: Math.round(wasmBytes / 1048576), recycled: recycleWhy || null, rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rsN: stats.rsN - remote0.rsN, rsKiB: Math.round((stats.rsBytes - remote0.rsBytes) / 1024), rsMs: stats.rsMs - remote0.rsMs, rsFail: stats.rsFail - remote0.rsFail, httpN: stats.httpCalls - start.httpCalls, httpMs: stats.httpMs - (start.httpMs || 0), r2: r2OpsDelta(stats.r2, start.r2), inflates: stats.inflates - start.inflates, inflateKiB: Math.round((stats.inflateBytes - start.inflateBytes) / 1024), ocCalls: stats.ocCalls - start.ocCalls, ocHits: stats.ocHits - start.ocHits, l2N: stats.l2N - start.l2N, l2Hits: stats.l2Hits - start.l2Hits, l2Misses: (stats.l2N - start.l2N) - (stats.l2Hits - start.l2Hits), l2Ms: stats.l2Ms - start.l2Ms, ...(op0 && op1 ? { opHits: op1.hits - op0.hits - 1, opMisses: op1.misses - op0.misses, opCached: op1.cached, opFull: op1.full, opCompiled: op0.plain === null || op1.plain === null ? undefined : op1.plain - op0.plain + (op1.rewrites - op0.rewrites) } : {}) })));
+				console.log(JSON.stringify(aPerfLine({ id: (await memIdOf(req, env)).id, method: req.method, path: url.pathname, status: r.httpStatusCode, iso: ISOLATE_ID, lockWaitMs: runLockWaitMs, isoAgeS: Math.round((Date.now() - isolateStart) / 1000), rt: runtimeSerial, rtAgeS: Math.round((Date.now() - runtimeBootAt) / 1000), boot: booted, bootWaitMs, bootPh: booted && bootMs ? bootPhases(bootMs.marks) : undefined, phpMs: phpOnlyMs, dbN: d.calls, dbMs: d.ms, dbClock: dbClockCur ? dbClockCur.summary() : undefined, ...(() => { const pf1 = dbHandler && typeof dbHandler.prefetchStats === 'function' ? dbHandler.prefetchStats() : null; return pf0 && pf1 ? { dbPfServed: pf1.served - pf0.served } : {}; })(), ...(() => { const conn1 = dbConnStats(dbHandler); return { dbConnN: conn1 ? conn1.n - conn0.n : undefined, dbConnMs: conn1 ? conn1.ms - conn0.ms : undefined }; })(), wallMs: Date.now() - tBoot, wasm1MiB: Math.round(wasmBytes / 1048576), recycled: recycleWhy || null, rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rsN: stats.rsN - remote0.rsN, rsKiB: Math.round((stats.rsBytes - remote0.rsBytes) / 1024), rsMs: stats.rsMs - remote0.rsMs, rsFail: stats.rsFail - remote0.rsFail, httpN: stats.httpCalls - start.httpCalls, httpMs: stats.httpMs - (start.httpMs || 0), r2: r2OpsDelta(stats.r2, start.r2), inflates: stats.inflates - start.inflates, inflateKiB: Math.round((stats.inflateBytes - start.inflateBytes) / 1024), ocCalls: stats.ocCalls - start.ocCalls, ocHits: stats.ocHits - start.ocHits, l2N: stats.l2N - start.l2N, l2Hits: stats.l2Hits - start.l2Hits, l2Misses: (stats.l2N - start.l2N) - (stats.l2Hits - start.l2Hits), l2Ms: stats.l2Ms - start.l2Ms, ...(op0 && op1 ? { opHits: op1.hits - op0.hits - 1, opMisses: op1.misses - op0.misses, opCached: op1.cached, opFull: op1.full, opCompiled: op0.plain === null || op1.plain === null ? undefined : op1.plain - op0.plain + (op1.rewrites - op0.rewrites) } : {}) })));
 				out.set('x-perf-worker', JSON.stringify({ colo: (req.cf && req.cf.colo) || null, iso: ISOLATE_ID })); // skyphusion-labs/pagefeather#2153 (R22): approach A runs PHP here, so this isolate holds the L1; operator-only (PERF_HEADERS)
 			}
 			const response = new Response(r.bytes, { status: r.httpStatusCode, headers: out });

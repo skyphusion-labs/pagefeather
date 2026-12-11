@@ -5,10 +5,11 @@
 // an approach-A WooCommerce write fit under the 128 MiB isolate cap (#218).
 // mysql2 is never imported here, so it is absent from this bundle entirely.
 import worker, { setDbHandler } from './index.js';
-import { mysqlQuery, mysqlEnd, mysqlReset, mysqlOneShot, mysqlConnStats } from './mysql-lean-bridge.js';
+import { mysqlQuery, mysqlEnd, mysqlReset, mysqlOneShot, mysqlConnStats, mysqlOpenAux } from './mysql-lean-bridge.js';
 
-// oneShot: one query on its own connection (the #296 page version read in the gateway).
-setDbHandler({ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot, connStats: mysqlConnStats });
+// oneShot: one query on its own connection (the #296 page version read in the gateway). openAux: a connection of its own for the
+// boot prefetch (skyphusion-labs/pagefeather#2201, boot-prefetch.mjs; off unless BOOT_SQL_PREFETCH=on).
+setDbHandler({ query: mysqlQuery, end: mysqlEnd, reset: mysqlReset, oneShot: mysqlOneShot, connStats: mysqlConnStats, openAux: mysqlOpenAux });
 
 export default worker;
 // The cached entrypoint of the page cache (issue #63).

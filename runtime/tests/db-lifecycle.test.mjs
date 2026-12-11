@@ -70,7 +70,7 @@ test('index.js: every locked PHP run goes through withDbRun; no reset outside th
 // behaviour of the four in-Worker writers is #2157 A7, which is a SKIP until it can run, so this is what goes red if a refactor unhooks it.
 test('#2159 F2: every database call goes through the seqlock wrapper; the define reaches PHP only with the flag; install and remove forget the verdict', () => {
 	const src = engineSrc();
-	assert.match(src, /dbHandler = h \? withSeqlock\(h, \{ tablePrefix \}\) : h;/, 'setDbHandler wraps the handler: no bare dbHandler = h');
+	assert.match(src, /dbHandler = h \? withSeqlock\((withBootPrefetch\(h, \{ tablePrefix \}\)|h), \{ tablePrefix \}\) : h;/, 'setDbHandler wraps the handler (the boot prefetch, #2201, sits inside the seqlock wrapper): no bare dbHandler = h');
 	assert.equal((src.match(/dbHandler = h\b/g) || []).length, 1, 'the only assignment is the wrapped one');
 	assert.match(src, /if \(ENV\.OBJECT_CACHE_SEQLOCK === 'on'\) lines\.push\("define\('JS_OBJECT_CACHE_SEQLOCK', " \+ JSON\.stringify\(seqlock\.SEQ_GROUPS\.map\(\(g\) => g\.grp\)\.join\(','\)\) \+ "\);"\);/, 'the define is sent when (and only when) the flag is on');
 	assert.match(src, /if \(op !== 'status' && seq && typeof dbHandler\.forgetAbsent === 'function'\) dbHandler\.forgetAbsent\(\);/, 'F6: install and remove drop the no-table verdict');
