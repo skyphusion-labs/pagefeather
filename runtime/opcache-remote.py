@@ -120,7 +120,11 @@ def main():
             return len(packs)  # the number this pack will have
 
         def add(self, name, data):
-            self.curz.writestr(name, data)
+            # bq1211 (#2224): a FIXED entry time. writestr(name, data) stamps the wall clock (DOS time, 2 s steps), so two builds from
+            # one trace gave different pack bytes, so different sha256 in the index, whenever the clock crossed a 2 s step between them.
+            zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.external_attr = 0o600 << 16
+            self.curz.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
 
     # #582 E2: with REMOTE_SPLIT (default on) a lazy-body .bin is cut by byte range: the head and the hot bodies go in the
     # boot pack, in the cold-boot order; the cold bodies go in cold packs (ocold-<n>.zip) that only a call of a body that is
