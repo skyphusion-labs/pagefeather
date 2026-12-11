@@ -19,7 +19,7 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 | | Workers Free | Workers Paid ($5 a month) |
 | --- | --- | --- |
 | **Built-in database.** The database lives inside Cloudflare, next to the site. No MySQL server. | WordPress and a light shop. Editing a WooCommerce store does not fit in Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)). | WordPress and a light shop. [Start here](docs/guide/start-here.md). |
-| **MySQL.** The site uses a MySQL server you run somewhere else. Use this for a real store. | No. The installer stops at Free's CPU limit. | WordPress and a real store. [Start here: MySQL](docs/guide/start-here-mysql.md). You also pay for the MySQL server. |
+| **MySQL.** The site uses a MySQL server you run somewhere else. Use this for a real store. | No. Measured on Free: Cloudflare refuses the Worker upload (code 100328), and without that setting PHP stops at the 10 ms CPU limit ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195)). | WordPress and a real store. [Start here: MySQL](docs/guide/start-here-mysql.md). You also pay for the MySQL server. |
 
 **Which tier do we recommend?** MySQL on PlanetScale (WfP kind a, or approach A). Reasons: setup and redundancy. Setup: Cloudflare bills the database and `deploy/onboard/onboard.mjs` makes it ([onboarding](docs/guide/onboarding.md#get-planetscale-through-cloudflare)). Redundancy: a PS-10 database is one primary and 2 replicas across availability zones, with automatic failover; Azure Burstable has no high availability ([sources](docs/results.md#1837-load-on-azure-eastus-approach-a-control-sprint-azctl1206)). It is not a speed claim: in the same region, Azure and PlanetScale served about the same load there. Put the database in the same region as the Worker's placement. **The built-in database (b-dosql)** is for small or simple sites. It passes 82 of 229 WooCommerce tests, against 196 to 219 for the MySQL tiers (run #1682), and it has open defects ([limits](docs/guide/limits.md#which-tier-and-the-b-dosql-limits)). Speed on PlanetScale: [results](docs/results.md), sections #1706 and #1819 (load) and rows #1738 (admin).
 
@@ -64,7 +64,7 @@ Pagefeather runs PHP as WebAssembly inside Workers, not in a container. We expec
 
 - One site on Workers Paid: $5 a month.
 - Many sites on Workers for Platforms: $30 a month for two or more sites.
-- MySQL option: Workers Paid plus a MySQL host (PlanetScale is the recommended host, billed through Cloudflare; any MySQL 8 server works, and Azure is legacy).
+- MySQL option: Workers Paid plus a MySQL host (PlanetScale is the recommended host, billed through Cloudflare, which needs a paid Cloudflare plan; any MySQL 8 server works, and Azure is legacy). It does not run on Workers Free ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195)).
 
 Full figures: [cost](docs/guide/cost.md).
 
