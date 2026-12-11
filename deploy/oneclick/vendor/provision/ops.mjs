@@ -417,7 +417,7 @@ export async function placeNamespaceScript(ctx, { ns, name, placement }) {
 
 // A modules-format script upload body: one JSON metadata part plus each module
 // file. Shared by the namespace and standalone deploys.
-function buildScriptForm(metadata, modules) {
+export function buildScriptForm(metadata, modules) {
   const form = new FormData();
   form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
   for (const m of modules) {
