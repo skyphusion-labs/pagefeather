@@ -807,13 +807,16 @@ def remove_env_run(fn_text):
     open(D + "/creds2.env", "w").write("PS_REMOVE_TOKEN_ID=idrm-zq7\nPS_REMOVE_TOKEN=tokrm-zq7\n")  # gitleaks:allow (a planted fake)
     for n_, body in (("deploy/wfp/site", 'echo "SAW $PLANETSCALE_SERVICE_TOKEN $DELETE_DATABASE" >> %s/saw.txt' % D), ("bin/pscale", 'echo not_found; exit 2')):
         open(D + "/" + n_, "w").write("#!/bin/bash\n" + body + "\n"); os.chmod(D + "/" + n_, 0o755)
-    open(D + "/h.sh", "w").write("set -euo pipefail\ncd %s; PATH=%s/bin:$PATH; RT=%s; SITE=s1; PSCALE_ORG=o1; DELETE_DATABASE=s1\nexport PLANETSCALE_SERVICE_TOKEN_ID=idcr-zq7 PLANETSCALE_SERVICE_TOKEN=tokcr-zq7\n%s\nrc=0; remove_and_read > out.txt 2>&1 || rc=$?\necho \"rc $rc\" > rc.txt\nenv > after.env\n" % (D, D, D, fn_text))  # gitleaks:allow (planted fakes)
+    open(D + "/h.sh", "w").write("set -euo pipefail\ncd %s; pg_guard_wfp() { echo guard >> %s/guard.txt; }\nPATH=%s/bin:$PATH; RT=%s; SITE=s1; PSCALE_ORG=o1; DELETE_DATABASE=s1\nexport PLANETSCALE_SERVICE_TOKEN_ID=idcr-zq7 PLANETSCALE_SERVICE_TOKEN=tokcr-zq7\n%s\nrc=0; remove_and_read > out.txt 2>&1 || rc=$?\necho \"rc $rc\" > rc.txt\nenv > after.env\n" % (D, D, D, D, fn_text))  # gitleaks:allow (planted fakes)
     subprocess.run([BASH, D + "/h.sh"], capture_output=True, timeout=60)
     rd = lambda n_: open(D + "/" + n_).read() if os.path.exists(D + "/" + n_) else ""
+    # pg_guard_wfp above is a stand-in for tests/prod-guard.sh (the job calls it in the remove subshell, #2067; prod-guard-test.sh tests the real one). Without it the function exits 1 on command-not-found before the site is called.
+    remove_env_run.guard_calls = len(rd("guard.txt").split())
     return rd("rc.txt").strip(), rd("saw.txt"), rd("after.env")
 _fn = job_fn(_job_text) if "_job_text" in globals() else job_fn(open(os.path.join(HERE, "..", "jobs", "fr1208-proof", "job.sh")).read())
 _rc, _saw, _after = remove_env_run(_fn)
 check("creds2 scope: the remove runs with the remove token (positive control: the stub site saw it) and the database constant", (_rc, _saw.strip()), ("rc 0", "SAW tokrm-zq7 s1"))
+check("creds2 scope: the remove calls the harness guard once, inside the subshell, before the write (#2067)", remove_env_run.guard_calls, 1)
 check("creds2 scope: after the remove the shell's environment holds NO remove token and NO creds2 name (TM 4)", ("tokrm-zq7" in _after, "idrm-zq7" in _after, "PS_REMOVE_TOKEN" in _after), (False, False, False))
 check("creds2 scope: the create token is still the shell's own after the remove (the subshell did not rewrite it)", ("PLANETSCALE_SERVICE_TOKEN=tokcr-zq7" in _after), True)
 _brace = _fn.replace("remove_and_read() (", "remove_and_read() {", 1).rstrip()
