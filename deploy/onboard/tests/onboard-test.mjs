@@ -148,6 +148,24 @@ await ok('vultr: terraform apply then a config to the box host; password never l
   return r.sql_mode === '' && post.body.origin.host === 'mysql-site.skyphusion.org'
     && post.body.origin.password === 'vultrSecretPW' && applied && noSecret(io, r, 'vultrSecretPW');
 });
+await ok('vultr: failed Terraform init reports only its exit code and stops before apply', async () => {
+  const fetchImpl = fakeFetch(cfHandler);
+  const trace = 'provider trace detail';
+  const run = fakeRun((cmd) => cmd === 'bash' ? {
+    code: 7,
+    stderr: `${trace}\n`.repeat(100),
+  } : { code: 0 });
+  const io = makeIo({ env: { VULTR_API_KEY: 'k', MYSQL_ZONE_ID: 'z', MYSQL_HOST: 'h' }, fetchImpl, run });
+  try {
+    await onboard('vultr', io);
+    return false;
+  } catch (error) {
+    return error.message === 'terraform init failed (code 7)'
+      && !io._logs.join('\n').includes(trace)
+      && run.calls.length === 1 && run.calls[0].cmd === 'bash'
+      && fetchImpl.calls.length === 0;
+  }
+});
 await ok('vultr: a vc2-1c plan emits the flaky-under-load warning', async () => {
   const fetchImpl = fakeFetch(cfHandler);
   const io = makeIo({ env: { VULTR_API_KEY: 'k', MYSQL_ZONE_ID: 'z', MYSQL_HOST: 'h', MYSQL_PLAN: 'vc2-1c-2gb' }, fetchImpl, run: vultrRun('vc2-1c-2gb') });

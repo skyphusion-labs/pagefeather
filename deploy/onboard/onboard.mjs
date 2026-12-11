@@ -163,7 +163,8 @@ async function resolveExternal(io) {
 const TF_INIT = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'tf-init.sh');
 async function tfInit(run, dir, env) {
   const r = await run('bash', [TF_INIT, dir, '-input=false', '-reconfigure'], { env: tfInitEnv(env) });
-  if (r.code !== 0) throw new Error(`terraform init failed (code ${r.code}): ${(r.stderr || '').trim()}`);
+  // Init can emit provider traces and repeat its error on each attempt.
+  if (r.code !== 0) throw new Error(`terraform init failed (code ${r.code})`);
 }
 async function tf(run, dir, args, env) {
   const r = await run('terraform', args, { cwd: dir, env: terraformEnv(env) });
