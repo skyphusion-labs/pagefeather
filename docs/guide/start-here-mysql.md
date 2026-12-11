@@ -24,7 +24,7 @@ We use two names, as on [Start here](start-here.md):
 - At least **2 CPUs and 2 GB of memory, with swap**. The site build runs a local copy of the site, and two of its processes each reach about 1 GB of memory. We measured this on fresh Ubuntu 24.04 machines ([#2034](https://github.com/skyphusion-labs/pagefeather/issues/2034)):
   - 1 CPU, 2 GB: 2 of 6 builds failed (the local server stopped, or a request got no answer in 180 seconds).
   - 2 CPUs, 2 GB: the build passed, with 168 MB of memory left at the lowest point. That machine had 6 GB of swap. Without swap, use 4 GB of memory. We did not test 4 GB.
-- A **MySQL server** (MySQL 8 or MariaDB; the default for a new site is PlanetScale, see the [onboarding guide](onboarding.md#planetscale-for-a-new-site)). Check each line before you start:
+- A **MySQL server** (MySQL 8 or MariaDB; the default for a new site is PlanetScale, see the [onboarding guide](onboarding.md#planetscale-for-a-new-site). PlanetScale made through Cloudflare needs a paid Cloudflare plan, as this page does). Check each line before you start:
   - [ ] It has a **host name**, such as `db.example.com`, not only an IP address. By IP address, every query was about 6 times slower ([evidence](../research/approach-a.md)).
   - [ ] It accepts **SSL** connections.
   - [ ] Port **3306** is open to [Cloudflare's IP ranges](https://www.cloudflare.com/ips/).
@@ -150,7 +150,7 @@ It ends with `Deleted workspace "my-store"!`. It also prints a line that starts 
 Each line has its measured figure and a link to the evidence.
 
 - **Cost:** see the top of this page: $5 a month for Workers Paid, plus whatever your MySQL server costs you ([the database server](cost.md#the-mysql-option-the-database-server)).
-- **Not on Workers Free.** The install stops at Free's 10 ms CPU limit ([plan limits](cost.md#plan-limits)).
+- **Not on Workers Free** (measured, ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195))). Cloudflare refuses the Worker upload with `CPU limits are not supported for the Free plan` (code 100328). The deploy has made its Terraform resources and the build by then, so run `deploy/destroy.sh`. Without that setting, PHP stops at Free's 10 ms CPU limit ([plan limits](cost.md#plan-limits)). On Free, use the built-in database ([Start here](start-here.md)).
 - **Checkout is slow:** the order step took 4.8 to 6.8 s in our tests ([checkout](limits.md#woocommerce-checkout-is-slow-on-the-mysql-option-1218-1210)).
 - **WooCommerce admin and bulk product edits are slow:** a product save takes about 2 to 3 s, and a batch of 5 new products took 6.5 s ([admin](limits.md#woocommerce-admin-screens-and-bulk-product-edits-are-slow-on-the-mysql-option-1078)).
 - **A page that is not in the cache yet can be slow:** 9 to 12 s under load in our tests ([the cache MISS](limits.md#on-the-mysql-option-a-guest-product-page-that-was-not-cached-yet-was-slow-1277-open-until-measured-end-to-end)). A cached page runs no PHP.
