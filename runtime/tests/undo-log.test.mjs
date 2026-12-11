@@ -227,6 +227,24 @@ test('deferred work (the KV L2 sets) runs only when the frame is KEPT, never aft
 	assert.equal(isolate().u.defer(() => ran.push('now')), false, 'no frame: the caller runs it at once');
 });
 
+test('#2263: cancel matching deferred work and keep work queued after cancellation', () => {
+	const { db } = site();
+	const { u } = isolate();
+	const ran = [];
+	u.arm(db, 'cancel-deferred');
+	run(u, db, "INSERT INTO t (v) VALUES ('A')");
+	u.defer(() => ran.push('old'), false, 'options:one');
+	u.defer(() => ran.push('also old'), true, 'options:one');
+	u.defer(() => ran.push('other'), false, 'posts:one');
+	u.defer(() => ran.push('unkeyed'));
+	u.cancelDeferred((key) => key.startsWith('options:'));
+	u.defer(() => ran.push('new'), true, 'options:one');
+	u.commitPoint(db, 'http');
+	assert.deepEqual(ran, ['other', 'unkeyed']);
+	u.end(db);
+	assert.deepEqual(ran, ['other', 'unkeyed', 'new']);
+});
+
 test('ROW-ID REUSE: a rolled-back insert id is reused; after a commit point it is not', () => {
 	const { db, storage } = site();
 	const a = isolate();
@@ -1128,7 +1146,7 @@ test('#954 recovery after a commit point restores the plugin and drops the optio
 test('#954 index.js holds options cache sets and rolls a thrown activate back', () => {
 	const src = engineSrc();
 	assert.match(src, /pluginStatusHeld\(\)/);
-	assert.match(src, /defer\(doSet, holdOptions\)/);
+	assert.match(src, /defer\(doSet, hold, key\)/);
 	assert.match(src, /function dropOptionsGroup\(/);
 	assert.match(src, /await txnRecover\(/);
 	const c = src.indexOf('if (e && e.bootRefused) throw e;');

@@ -398,8 +398,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		deferred = [];
 		const again = [];
 		for (const item of work) {
-			const fn = typeof item === 'function' ? item : item.fn;
-			const hold = typeof item === 'function' ? false : !!item.hold;
+			const { fn, hold } = item;
 			if (!runHeld && hold) { again.push(item); continue; }
 			try { fn(); } catch (e) { log({ m: 'frame-deferred-failed', error: String((e && e.message) || e).slice(0, 160) }); }
 		}
@@ -626,10 +625,14 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 			r2ForgetOf(db, req);
 		},
 		/** Run fn when the frame is kept; returns false (fn not taken) when no frame is open. */
-		defer(fn, hold = false) {
+		defer(fn, hold = false, key) {
 			if (!frameOpen) return false;
-			deferred.push(hold ? { fn, hold: true } : fn);
+			deferred.push({ fn, hold, key });
 			return true;
+		},
+		/** Cancel deferred cache writes whose keys match the invalidation. */
+		cancelDeferred(matches) {
+			deferred = deferred.filter(({ key }) => key === undefined || !matches(key));
 		},
 		/** #954: true after this request saved a plugin-status hold that end() has not dropped. */
 		pluginStatusHeld: () => pluginHeld,

@@ -121,9 +121,9 @@ test('index.js: every KV put and delete goes through the writer; reads are noted
 	assert.ok(!/ENV\.OC_KV\.put\(ocKvKey/.test(src), 'no direct KV put is left in objectCacheOp');
 	assert.ok(!/waitUntil\(ENV\.OC_KV\.delete\(/.test(src), 'no direct KV delete is left');
 	// #352: the set still goes through the writer, inside doSet, which a request frame holds until it is kept.
-	assert.match(src, /const k2 = ocKvKey\(op\.k\), v2 = op\.v, c2 = oc\.ocCtx; const doSet = \(\) => \{ if \(req0 && req0\.poisoned\) return; try \{ const w = ocL2Writer\(oc, getEnv\)\.set\(k2, v2, ttl\); if \(w\) c2\.waitUntil\(w\); \} catch \{\} \};/); // #766: a poisoned request's held set never runs
+	assert.match(src, /const doSet = \(\) => \{\s*if \(req0 && req0\.poisoned\) return;\s*try \{\s*const write = ocL2Writer\(oc, getEnv\)\.set\(kvKey, value, ttl\);\s*if \(write\) ctx\.waitUntil\(write\);/);
 	// #954: an options set during a plugin hold is deferred until the request end.
-	assert.match(src, /const holdOptions = !!\(getUndoLog\(\) && getUndoLog\(\)\.pluginStatusHeld\(\) && ocGroupOf\(op\.k\) === 'options'\); if \(!\(getUndoLog\(\) && getUndoLog\(\)\.defer\(doSet, holdOptions\)\)\) doSet\(\);/);
+	assert.match(src, /const hold = !!\(undo && undo\.pluginStatusHeld\(\) && ocGroupOf\(key\) === 'options'\);\s*if \(!\(undo && undo\.defer\(doSet, hold, key\)\)\) doSet\(\);/);
 	assert.match(src, /ocL2Writer\(oc, getEnv\)\.noteRead\(ocKvKey\(k\), kv\);/);
 	assert.match(src, /oc\.ocCtx\.waitUntil\(ocL2Writer\(oc, getEnv\)\.del\(ocKvKey\(k\)\)\)/);
 	assert.match(src, /if \(oc\.ocL2W\) oc\.ocL2W\.beginRequest\(\);/);

@@ -125,7 +125,7 @@ test('an L2 get hit warms L1 and counts; the env is read through the accessor at
 
 test('the undo log is read live through its accessor: touch on set and del, defer on an L2 set', async () => {
 	const oc = newOc(); const touched = []; const deferred = [];
-	let undo = { touch: (k) => touched.push(k), pluginStatusHeld: () => false, defer: (fn) => { deferred.push(fn); return true; } };
+	let undo = { touch: (k) => touched.push(k), pluginStatusHeld: () => false, cancelDeferred() {}, defer: (fn) => { deferred.push(fn); return true; } };
 	const getUndoLog = () => undo;
 	oc.ocCtx = { waitUntil: () => {} };
 	const getEnv = () => ({ OC_KV: kv(), OBJECT_CACHE_L2: 'on' });
@@ -336,9 +336,39 @@ test('T3: a seqlock options key set then deleted in one run is not written to KV
 	const real = await go({ ocReqBegin, ocReqSettle, objectCacheOp });
 	assert.equal(real.length, 1, 'only the key that was not deleted reaches KV');
 	assert.ok(!real.some((k) => k.includes('alloptions')), 'the deleted key is never put after its del');
-	const M = await mutantOf('index/object-cache.mjs', 'del-keeps-held', 'oc.ocReq.held.delete(k); oc.ocReq.optKeys.delete(k);', '');
+	const M = await mutantOf('index/object-cache.mjs', 'del-keeps-held', 'cancelHeldCacheWrites(oc, getUndoLog(), (key) => keys.has(key));', '');
 	assert.equal((await go(M)).length, 2, 'mutant: the settle writes the deleted key back: the assertions above are RED on it');
 });
+for (const operation of ['del', 'flush', 'flush_group']) {
+	for (const key of ['options\0s7\0wp_:alloptions', 'posts\0s7\0wp_:5', 'posts\0wp_:5']) {
+		test(`#2263: ${operation} cancels the held KV write for ${JSON.stringify(key)}`, async () => {
+			const oc = newOc();
+			const store = kv();
+			const { ctx, waits } = runCtx();
+			oc.ocCtx = ctx;
+			ocReqBegin(oc);
+			let pending = [];
+			const undo = {
+				touch() {},
+				pluginStatusHeld: () => false,
+				defer(fn, hold, k) { pending.push({ fn, k }); return true; },
+				cancelDeferred(matches) { pending = pending.filter(({ k }) => !matches(k)); },
+			};
+			const o = { oc, getEnv: l2env(store), getUndoLog: () => undo };
+			const other = 'theme_json\0wp_:other';
+			await run({ op: 'set', k: key, v: b64('OLD'), ttl: 0 }, o);
+			await run({ op: 'set', k: other, v: b64('OTHER'), ttl: 0 }, o);
+			assert.deepEqual(store.calls, [], 'both sets wait for the run to finish');
+			await run({ op: operation, k: [key], g: key.split('\0')[0] + '\0' }, o);
+			ocReqSettle(oc, oc.ocReq, false, () => {});
+			for (const { fn } of pending) fn();
+			await Promise.all(waits);
+			const puts = store.calls.filter(([op]) => op === 'put').map(([, k]) => k);
+			assert.deepEqual(puts, operation === 'flush' ? [] : ['oc:' + encodeURIComponent(other)]);
+		});
+	}
+}
+
 test('O4 mutants: the KV write is sent at once; a failed run is treated as clean; the failed branch moves no version: each RED', async () => {
 	const failedRun = async (mod) => {
 		const oc = newOc(); const store = kv(); const { ctx, waits } = runCtx(); oc.ocCtx = ctx;
@@ -351,7 +381,7 @@ test('O4 mutants: the KV write is sent at once; a failed run is treated as clean
 	};
 	const real = await failedRun({ ocReqBegin, ocReqSettle, objectCacheOp });
 	assert.deepEqual(real, { puts: 0, poisons: ['options'], l1: false });
-	const sendNow = await mutantOf('index/object-cache.mjs', 'send-now', 'if (seqOptions) req0.held.set(op.k, doSet); else {', 'if (false) req0.held.set(op.k, doSet); else {');
+	const sendNow = await mutantOf('index/object-cache.mjs', 'send-now', 'if (seqOptions) req0.held.set(key, doSet);', 'if (false) req0.held.set(key, doSet);');
 	assert.equal((await failedRun(sendNow)).puts, 1, 'mutant: the empty alloptions reaches KV');
 	const cleanAlways = await mutantOf('index/object-cache.mjs', 'failed-is-clean', 'if (failed || r.poisoned) {', 'if (r.poisoned) {');
 	assert.notDeepEqual(await failedRun(cleanAlways), real, 'mutant: a failed run sends its sets');
