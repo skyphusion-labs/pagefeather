@@ -440,6 +440,30 @@ Every path, in this run: a time-limited token expired during the run three times
    - The throwaway site manager, its Access application and its key, the guide token, the four measure tokens and the three PlanetScale service tokens of the run are deleted.
 8. The #1744 rows are this table. The guide starts from a user with no PlanetScale organization: onboarding "Get PlanetScale through Cloudflare" step 1 (#1742).
 
+## #2231 time to first site, the Free start and the Paid start (sprint adopt1211, #1751)
+
+Item 4 of #2231: the two starts of the README, measured again with the columns of the #1744 table above, at main 0e145fd0 (after #2271), wrangler 4.107.0, on 2026-12-11.
+
+| Path | Account | Sha | Minutes | Guide steps | Typed values | Browser steps | Places the user left the guide |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Free start: start-here.md, `VARIANT=b-dosql MEDIA=1 BENCH=0 ./deploy/deploy.sh` | b7fc7545, Workers Free | 0e145fd0 | 3.5 | 9 | 3 | 5 | 0 on the install. 1 on the removal: wrangler prints a red KV `Authentication error [code: 10000]` with the guide's token (fixed in start-here.md "Remove a site" by this change). |
+| Paid start: start-paid.md, `worker add --kind a` from a clone | 32ce15b8, Workers Paid, PlanetScale PS-10 us-east | 0e145fd0 | not reached | not counted | not counted | not counted | 2: the bundle build (start-paid.md did not say a clone needs `A_BUNDLE_DIR`; fixed by this change); the site answered 503 `no-assets` and the install failed (#2280). |
+
+**Free start, the run.** Clone 22:01:16Z. `deploy.sh` ran 22:01:19Z to 22:04:20Z (3 min 01 s, rc 0). Step 5 read the password, and the admin login passed at 22:04:43Z (POST 302 to `/wp-admin/`, then 200). Total 3 min 27 s. A guest GET of `/` answered `MISS`, then `HIT`. `destroy.sh` exited 0: the Worker read back 404, Terraform destroyed 5, and the account read back with no script, bucket or KV namespace of the site.
+
+**Paid start, the run.** The bundle build ran 22:16:27Z to 22:19:15Z (2 min 48 s, rc 0). `worker add --kind a pf-ttfs-paid` ran 23:31:20Z to 23:33:58Z and exited 1. The plan check, the PlanetScale database, the Hyperdrive config and the Worker upload passed. The install met 404 once, then 503 five times. The site answered `503 site unavailable: no-assets`: the command uploads no remote packs, and a default kind-a build needs them (#2280). Everything was removed and read back clean (Worker, KV namespace, media bucket, Hyperdrive config, database). The Paid row is measured again after #2280.
+
+**Against #1744.** The Free start has no MySQL, so the nearest #1744 row is path 5 (`deploy.sh VARIANT=a MYSQL=external`): 9 guide steps against 13, 3 typed values against 8, 5 browser steps against 7, and 3.5 minutes against 5.0. The PlanetScale sign-up, the Hyperdrive config and the five MySQL values are the difference.
+
+**Method.** The #1744 method, with these changes.
+- **Start state:** a Cloudflare account, the tools of the guide already installed, and a new clone at the sha.
+- **Minutes:** wall clock from the clone to a passing admin login. Step 2 (install the tools) is not timed. The lead ran every command by script on the laptop (macOS).
+- **Guide steps (Free):** start-here.md step 1 items 1, 3, 4, 5 and 6 (item 2 is for Paid only), and steps 2 to 5.
+- **Typed values (Free):** the Cloudflare token, the account id and the site name.
+- **Browser steps (Free):** sign in, note the workers.dev name, turn on R2, make the token, copy the account id.
+- **Tokens:** each run used a per-run Cloudflare token with the guide's permissions, deleted after the run and read back 404.
+- **Limits:** one run per path, one reader of the guide (the lead), and not a user study.
+
 ## #1706 load on PlanetScale, approach A (sprint psa1206)
 
 Date 2026-12-06, run 12:03Z to 12:11Z. The WfP kind a half of the run (#1819) was dropped: the kind a site `psa1206-ka` was built without WooCommerce primed (#1824), so it measured a misbuilt site. Kind a is re-measured later under #1819 (#1819 stays open).
