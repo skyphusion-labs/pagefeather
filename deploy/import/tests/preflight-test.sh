@@ -1,0 +1,99 @@
+#!/bin/bash
+# Test of the two early refusals of deploy/import.sh (issue #2215). Offline, DRY_RUN only.
+#   deploy/import/tests/preflight-test.sh
+#   1. php without pdo_sqlite (a stub php on PATH whose -m lacks it): exit 2, names php-sqlite3, no work done.
+#   2. a source newer than the build: exit 1. Not newer (equal, older): the dry run is reached.
+#      A source with no db_version, and a build whose version.php cannot be found: exit 1.
+#      The SQLITE input form reads the same db_version.
+# import.sh runs from a copy of the tree (symlinks) whose runtime/ holds a fake build, so the real build is not touched.
+# Needs php (pdo_sqlite), python3, bash, and the SQLite driver checkout in runtime/build/cache (as in CI).
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+IMP=$(cd "$HERE/.." && pwd)
+REPO=$(cd "$IMP/../.." && pwd)
+DRV="$REPO/runtime/build/cache/sqlite-database-integration"
+[ -f "$DRV/packages/mysql-on-sqlite/src/load.php" ] || { echo "no driver at $DRV" >&2; exit 2; }
+REALPHP=$(command -v php) || { echo "no php" >&2; exit 2; }
+T=$(mktemp -d "${TMPDIR:-/tmp}/wp-import-preflight.XXXXXX")
+trap 'chmod -R u+w "${T:?}" 2>/dev/null; rm -rf "${T:?}"' EXIT
+fails=0; n=0
+check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
+
+# The fake tree: deploy/ and research/ as symlinked entries (so import.sh finds its ROOT here), runtime/ real.
+R="$T/root"; mkdir -p "$R/deploy" "$R/runtime/build/cache" "$R/research"
+for e in "$REPO"/deploy/*; do ln -s "$e" "$R/deploy/$(basename "$e")"; done
+rm "$R/deploy/import.sh"; cp "$REPO/deploy/import.sh" "$R/deploy/import.sh"
+ln -s "$REPO/runtime/build.sh" "$R/runtime/build.sh"
+for e in "$REPO"/runtime/*; do [ -e "$R/runtime/$(basename "$e")" ] || ln -s "$e" "$R/runtime/$(basename "$e")"; done
+ln -s "$DRV" "$R/runtime/build/cache/sqlite-database-integration"
+PIN=$(sed -n 's/^WP_VERSION=//p' "$REPO/runtime/build.sh")
+fake_build() { # <db_version>
+  rm -rf "$R/runtime/build/wordpress"; mkdir -p "$R/runtime/build/wordpress/wp-includes"
+  printf '<?php\n$wp_version = "%s";\n$wp_db_version = %s;\n' "$PIN" "$1" > "$R/runtime/build/wordpress/wp-includes/version.php"
+}
+# The fixture dump with a db_version option added to wpx_options.
+dump_with() { # <db_version or ""> <out>
+  awk -v v="$1" -v q="'" '{print} /^LOCK TABLES `wpx_options` WRITE;/ && v != "" {print "INSERT INTO `wpx_options` VALUES (99," q "db_version" q "," q v q "," q "yes" q ");"}' "$HERE/fixture.sql" > "$2"
+}
+imp() { # <extra env words...>; runs the copy, sets $code, out in $T/out
+  n=$((n + 1))
+  env URL=https://wp.acct.workers.dev SPIKE_TOKEN=x DRY_RUN=1 ALLOW_MISSING=1 WORK="$T/work$n" "$@" "$R/deploy/import.sh" > "$T/out" 2>&1; code=$?
+}
+
+# 1. No pdo_sqlite.
+mkdir -p "$T/stub"
+cat > "$T/stub/php" <<STUB
+#!/bin/bash
+if [ "\$1" = "-m" ]; then printf '[PHP Modules]\nCore\ndate\nPDO\nsqlite3\n'; exit 0; fi
+exec "$REALPHP" "\$@"
+STUB
+chmod +x "$T/stub/php"
+dump_with 1 "$T/ok.sql"
+fake_build 1
+imp PATH="$T/stub:$PATH" DUMP="$T/ok.sql"
+check "no pdo_sqlite: exit 2" "$code" "2"
+check "no pdo_sqlite: names php-sqlite3" "$(grep -c 'php-sqlite3' "$T/out" || true)" "1"
+check "no pdo_sqlite: no work was done" "$(grep -c '^work files:' "$T/out" || true)" "0"
+check "no PHP fatal" "$(grep -c 'PDOException' "$T/out" || true)" "0"
+# The stub passes everything else to the real php, so the same run without the stub passes the preflight.
+imp DUMP="$T/ok.sql"
+check "pdo_sqlite present: the preflight lets the run go on" "$code:$(grep -c '^DRY_RUN' "$T/out")" "0:1"
+
+# 2. The version check.
+fake_build 60000
+dump_with 60001 "$T/newer.sql"; dump_with 60000 "$T/equal.sql"; dump_with 59000 "$T/older.sql"; dump_with "" "$T/none.sql"
+imp DUMP="$T/newer.sql"
+check "source newer: exit 1" "$code" "1"
+check "source newer: says so, with both numbers" "$(grep -c 'source.s db_version 60001 is newer than the build.s 60000' "$T/out" || true)" "1"
+check "source newer: the dry run is not reached" "$(grep -c '^DRY_RUN' "$T/out" || true)" "0"
+imp DUMP="$T/equal.sql"
+check "source equal: dry run reached" "$code:$(grep -c '^DRY_RUN' "$T/out")" "0:1"
+imp DUMP="$T/older.sql"
+check "source older: dry run reached" "$code:$(grep -c '^DRY_RUN' "$T/out")" "0:1"
+imp DUMP="$T/none.sql"
+check "no db_version in the source: exit 1" "$code:$(grep -c 'no usable db_version' "$T/out")" "1:1"
+imp DUMP="$T/newer.sql" IMPORT_SKIP_VERSION_CHECK=1
+check "IMPORT_SKIP_VERSION_CHECK=1 skips it" "$code:$(grep -c '^DRY_RUN' "$T/out")" "0:1"
+
+# 2b. SQLITE input: the same db_version, read from a driver-made file.
+php "$IMP/dump-to-sqlite.php" "$DRV" "$T/newer.sql" "$T/newer.sqlite" > /dev/null
+imp SQLITE="$T/newer.sqlite"
+check "SQLITE input newer: exit 1" "$code:$(grep -c 'is newer than the build' "$T/out")" "1:1"
+php "$IMP/dump-to-sqlite.php" "$DRV" "$T/equal.sql" "$T/equal.sqlite" > /dev/null
+imp SQLITE="$T/equal.sqlite"
+check "SQLITE input equal: dry run reached" "$code:$(grep -c '^DRY_RUN' "$T/out")" "0:1"
+
+# 2c. The build's value from the cached zip, and from nowhere.
+rm -rf "$R/runtime/build/wordpress"
+mkdir -p "$T/zipsrc/wordpress/wp-includes" "$R/runtime/build/cache"
+printf '<?php\n$wp_db_version = 60000;\n' > "$T/zipsrc/wordpress/wp-includes/version.php"
+(cd "$T/zipsrc" && python3 -I -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],"w"); z.write("wordpress/wp-includes/version.php"); z.close()' "$R/runtime/build/cache/wordpress-$PIN.zip")
+imp DUMP="$T/newer.sql"
+check "build value from the cached zip: newer refused" "$code:$(grep -c 'is newer than the build' "$T/out")" "1:1"
+imp DUMP="$T/equal.sql"
+check "build value from the cached zip: equal passes" "$code:$(grep -c '^DRY_RUN' "$T/out")" "0:1"
+rm -f "$R/runtime/build/cache/wordpress-$PIN.zip"
+imp DUMP="$T/equal.sql"
+check "no build and no zip: exit 1, never a pass" "$code:$(grep -c 'cannot read the build' "$T/out")" "1:1"
+
+[ "$fails" = 0 ] && echo "preflight tests: all ok" || { echo "preflight tests: $fails failed"; exit 1; }

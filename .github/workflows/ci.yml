@@ -507,6 +507,9 @@ jobs:
         # run sqlImport under the PHP lock (withDbRun), or a request reuses another request's socket. Source shape
         # plus a fake socket with workerd's ownership rule: no Cloudflare account and no live site.
         run: node --test runtime/tests/sqlimport-run-connection.test.mjs
+      - name: Import refuses early without pdo_sqlite and for a source newer than the build (issue #2215)
+        # deploy/import.sh: a stub php whose -m lacks pdo_sqlite, and a fake build whose version.php sets $wp_db_version. DRY_RUN only.
+        run: deploy/import/tests/preflight-test.sh
       - name: Import media refusal tests
         # deploy/import/media.sh (issue #124): a refused or failed HEAD is retried, then fails; it never counts as missing.
         run: deploy/import/tests/media-refuse-test.sh
