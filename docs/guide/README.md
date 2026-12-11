@@ -39,7 +39,7 @@ A Worker can mint sites over HTTP (`deploy/provision/worker.mjs`). This is not t
 - Code can mint `kind: wp` and `kind: a` ([#1456](https://github.com/skyphusion-labs/pagefeather/pull/1456)).
 - Free single-site through this Worker: **UNBUILT** (wrong surface).
 - Measured HTTP Path A after hardening: **UNBUILT** ([#1458](https://github.com/skyphusion-labs/pagefeather/issues/1458)). A Worker-made site is not the measured `deploy/wfp` site ([#328](https://github.com/skyphusion-labs/pagefeather/issues/328)).
-- Hyperdrive on Free: **Fail** (CPU limit).
+- Hyperdrive on Free: **Fail**, measured ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195)): the Worker upload is refused (code 100328), and without the `cpu_ms` setting PHP stops at the 10 ms CPU limit (`exceededCpu`).
 
 Manual: [Provision from a Worker](framework.md#provision-from-a-worker).
 
@@ -48,7 +48,7 @@ Manual: [Provision from a Worker](framework.md#provision-from-a-worker).
 You want a real WooCommerce store. Use the MySQL option (approach A). PHP runs in a Worker. Your MySQL is reached through Hyperdrive. Deploy with `deploy/deploy.sh` and `VARIANT=a`.
 
 - Workers Paid only ($5 a month), plus a managed MySQL host ([cost](cost.md)). Prefer Azure or PlanetScale.
-- This path does not run on Workers Free. The installer stops at the 10 ms CPU limit.
+- This path does not run on Workers Free (measured, ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195))). Cloudflare refuses the Worker upload with code 100328, after Terraform and the build ran, so run `deploy/destroy.sh` then. Without the `cpu_ms` setting, PHP stops at the 10 ms CPU limit. On Free, use the built-in database above.
 - Checkout and admin screens have measured timing limits ([limits](limits.md)).
 
 Manual: [Start here: MySQL](start-here-mysql.md). More notes: [Onboarding](onboarding.md).
