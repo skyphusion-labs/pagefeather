@@ -55,6 +55,10 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP="$ROOT/runtime"
 IMP="$ROOT/deploy/import"
+# #2235: NAME is optional here (a caller can give the media target instead); when it is set it has the one shape rule.
+# shellcheck source=lib/site-name.sh
+. "$ROOT/deploy/lib/site-name.sh"
+[ -z "${NAME:-}" ] || site_name_check || exit 2
 VARIANT=${VARIANT:-b-dosql}
 if [ -n "${SQLITE:-}" ]; then
   [ -z "${DUMP:-}" ] && [ -z "${SSH:-}" ] || { echo "SQLITE replaces DUMP and SSH: set one of them" >&2; exit 2; }

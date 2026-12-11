@@ -17,7 +17,7 @@ mkdir -p "$T/deploy/terraform/.terraform" "$T/deploy/mysql/.terraform" "$T/runti
 cp "${1:-$SRC/destroy.sh}" "$T/deploy/destroy.sh"; chmod +x "$T/deploy/destroy.sh"; cp "$SRC/tf-backend.sh" "$T/deploy/"
 # #1031: the media bucket is emptied with a temporary R2 credential (the deploy/wfp minter).
 mkdir -p "$T/deploy/wfp" && cp "$SRC/wfp/r2_temp.py" "$T/deploy/wfp/"
-mkdir -p "$T/deploy/lib" && cp "$SRC/lib/gone-wait.sh" "$T/deploy/lib/"  # #789: the bounded gone check
+mkdir -p "$T/deploy/lib" && cp "$SRC/lib/gone-wait.sh" "$SRC/lib/site-name.sh" "$T/deploy/lib/"  # #789: the bounded gone check
 cp "$SRC/lib/custom-domain.sh" "$T/deploy/lib/"  # #1262: the custom-domain detach before the Worker delete
 cp "$SRC/lib/tf-init.sh" "$T/deploy/lib/"  # #2085: tf-backend.sh sources the one init helper
 cp "$SRC/lib/cf-api.sh" "$SRC/lib/cf_retry.py" "$T/deploy/lib/"  # #2078: custom-domain.sh and r2_temp.py call the API through them
