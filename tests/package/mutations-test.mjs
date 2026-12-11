@@ -104,8 +104,8 @@ mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA
 mutant('worker add: adopts a bucket that already exists', SA, [[SF, "if (b.created !== true) refuse(", "if (false) refuse("]]);
 mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(await ownership(ctx, name), 'remove', name);\n  const live", "await ownership(ctx, name);\n  const live"], [SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  const del =", "  const del ="]]);
 mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  const del =", "  const del ="]]);
-mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs(await ownership(ctx, a.name), 'update', a.name);\n  const live", "  await ownership(ctx, a.name);\n  const live"], [SF, "  requireOurs(await ownership(ctx, a.name), 'update', a.name); // read again right before the write\n", ""]]);
-mutant('worker update: the mark is not read again before the upload (R1)', SA, [[SF, "  requireOurs(await ownership(ctx, a.name), 'update', a.name); // read again right before the write\n", ""]]);
+mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs(own0, 'update', a.name);\n  const live", "  const live"], [SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
+mutant('worker update: the mark is not read again before the upload (R1)', SA, [[SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
 mutant('worker remove: b-dosql remove without --delete-data goes ahead (R4)', SA, [[SF, "  if (kind === 'wp' && !a.deleteData) refuse(R4_TEXT(name));\n", ""]]);
 mutant('worker remove: a bucket another script binds is deleted (R3)', SA, [[SF, "const shared = (pred) => others === null || others.some(", "const shared = (pred) => false && others.some("]]);
 mutant('worker remove: a bucket that is not the one made for this name is deleted (R3)', SA, [[SF, "const keep = id !== mediaBucketFor(name) ?", "const keep = false ?"]]);
@@ -116,6 +116,12 @@ mutant('worker add: the name is not read again before the upload (R2, ernst F2)'
 mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== ocKvTitleFor(name) ?", "!t.ok || !t.result ?"]]);
 mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "const shared = (pred) => others === null || others.some(", "const shared = (pred) => (others || []).some("]]);
 mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "if (kv.created !== true) refuse(", "if (false) refuse("]]);
+mutant('worker: the mark read back after the settings PATCH is skipped (a PATCH that drops tags passes)', SA, [[SF, "    if (await poll(io, READBACK_BOUND_MS, has)) return;\n    throw new Error(`tagWorker(${name}): the mark did not read back", "    return;\n    throw new Error(`tagWorker(${name}): the mark did not read back"]]);
+mutant('worker: the list filter disagreement is not a refusal (settings cross-check)', SA, [[SF, ".some((s) => s && s.id === name) !== tags.includes(TAG)) {", ".some((s) => s && s.id === name) !== tags.includes(TAG) && false) {"]]);
+mutant('worker update: the other tags are dropped (ernst note 5)', SA, [[SF, "const keepTags = [...new Set([...own1.tags, TAG])];", "const keepTags = [TAG];"]]);
+mutant('worker add: the token file of a refused add is left (ernst note 4)', SA, [[SF, "if (fd !== null && !uploadStarted) {", "if (false) {"]]);
+mutant('worker add: the finish hint is the site group text (ernst note 3)', SA, [[SF, "const installFinishHint = (name, hostname, tokenFile, kind) => (tokenFile ?", "const installFinishHint = (name, hostname, tokenFile, kind) => (true ?"]]);
+mutant('worker: ownership asks the plain-script /tags route again', SA, [[SF, "const settingsPath = (ctx, name) => `/accounts/${ctx.acct}/workers/scripts/${name}/settings`;", "const settingsPath = (ctx, name) => `/accounts/${ctx.acct}/workers/scripts/${name}/tags`;"]]);
 mutant('worker add --kind a: no plan probe before the first create (P1)', SA, [[SF, "  if (a.kind === 'a') { // P1: the first WRITE", "  if (false) { // P1: the first WRITE"]]);
 mutant('worker add --kind a: an answer that is not Paid goes on (P2)', SA, [[SF, "    if (plan.state !== 'paid') throw new Error(", "    if (false) throw new Error("]]);
 mutant('worker add --kind a: any 4xx reads as Free (P2)', SA, [[SF, "if (r.status >= 400 && r.status < 500 && codes.includes(FREE_CODE))", "if (r.status >= 400 && r.status < 500)"]]);

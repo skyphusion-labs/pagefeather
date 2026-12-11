@@ -22,7 +22,7 @@ const okJ = (result) => res(200, { success: true, errors: [], messages: [], resu
 const nf = (code) => res(404, { success: false, errors: [{ code, message: 'not found' }], result: null });
 const bad = (status, code) => res(status, { success: false, errors: [{ code, message: 'stand-in' }], result: null });
 
-// scripts: name -> { tags, bindings, meta }. Knobs on st: plan ('paid'|'free'|'weird'), listFail, tagsFail, dropTags, tagStuck,
+// scripts: name -> { tags, bindings, meta }. Knobs on st: plan ('paid'|'free'|'weird'), listFail, tagsFail (the settings read), dropTags (an upload drops the tags), tagStuck (a PATCH is ignored), patchDrops (a PATCH empties the tags), filterOmits (the list filter hides marked Workers), filterAll (the list filter shows every Worker),
 // deleteStuck, probeDeleteFail, untag { name, afterReads }, subdomain.
 function makeCf(init = {}) {
   const st = { calls: [], scripts: new Map(), buckets: new Set(), kvs: new Map(), plan: 'paid', subdomain: 'acme', seq: 1, tagReads: {}, ...init };
@@ -40,18 +40,30 @@ function makeCf(init = {}) {
       if (st.listFail && !query) return bad(500, 10001);
       if (st.filterFail && query) return bad(500, 10001);
       const want = /tags=([^:]+):yes/.exec(query);
-      return okJ([...st.scripts.entries()].filter(([, s]) => !want || s.tags.includes(want[1])).map(([id]) => ({ id })));
+      if (want && st.filterOmits) return okJ([]);
+      return okJ([...st.scripts.entries()].filter(([, s]) => !want || st.filterAll || s.tags.includes(want[1])).map(([id]) => ({ id })));
     }
-    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/tags$`).exec(path))) {
+    // The settings route, as the published API describes it: GET result.tags; PATCH is multipart with ONE part, `settings` (JSON).
+    // The plain-script /tags route is NOT in the API: asking for it is a 404 with a code that is not 10007.
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/tags$`).exec(path))) return bad(404, 7003);
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/settings$`).exec(path))) {
       const n = m[1]; const s = st.scripts.get(n);
       if (method === 'GET') {
         if (st.tagsFail) return bad(500, 10001);
         if (!s) return nf(10007);
         st.tagReads[n] = (st.tagReads[n] || 0) + 1;
         if (st.untag && st.untag.name === n && st.tagReads[n] > st.untag.afterReads) s.tags = s.tags.filter((t) => t !== sa.TAG);
-        return okJ(s.tags);
+        return okJ({ tags: s.tags, compatibility_date: '2026-01-01' });
       }
-      if (method === 'PUT') { if (!st.tagStuck) s.tags = JSON.parse(init2.body); return okJ(s.tags); }
+      if (method === 'PATCH') {
+        if (!s) return nf(10007);
+        const parts = [...init2.body.keys()];
+        const settings = JSON.parse(await init2.body.get('settings').text());
+        (st.patches = st.patches || []).push({ path, parts, settings, type: init2.body.get('settings').type });
+        if (st.patchDrops) s.tags = [];
+        else if (!st.tagStuck) s.tags = settings.tags;
+        return okJ({ tags: s.tags });
+      }
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/subdomain$`).exec(path))) return okJ({ enabled: true });
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/deployments$`).exec(path))) {
@@ -161,6 +173,47 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('add: a Worker that appears after the first read is not overwritten (read again before the upload)', r.code === 2 && puts.length === 0 && st.scripts.get('blog').tags.length === 0, `${r.code} ${r.err} ${puts}`);
 }
 
+// ---- the ownership record is the Worker's SETTINGS (the plain-script /tags route is not in the published API)
+{
+  const st = makeCf({ dropTags: true }); const tf = join(work, 'shape.token');
+  const r = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf], st);
+  const p = (st.patches || [])[0];
+  ok('the mark write is PATCH /accounts/<acct>/workers/scripts/<name>/settings, ONE multipart part named settings, JSON {"tags":[mark]}', r.code === 0 && (st.patches || []).length === 1 && p.path === `/accounts/${ACCT}/workers/scripts/blog/settings` && p.parts.join() === 'settings' && /^application\/json/.test(p.type) && JSON.stringify(p.settings) === JSON.stringify({ tags: [sa.TAG] }), JSON.stringify(p));
+  ok('the mark is read with GET .../scripts/<name>/settings', st.calls.includes(`GET /accounts/${ACCT}/workers/scripts/blog/settings`));
+  const all = makeCf(); seed(all, 'blog', [sa.TAG, 'team:x'], WP); seed(all, 'mystore', [sa.TAG], A); seed(all, 'other', [], []);
+  await go(['list'], all); await go(['update', 'blog'], all); await go(['remove', 'mystore'], all); await go(['add', '--kind', 'wp', 'fresh'], all);
+  ok('no verb ever calls the plain-script /tags route (it is not in the published API)', !all.calls.concat(st.calls).some((c) => /\/tags$/.test(c.split('?')[0])), all.calls.filter((c) => /\/tags/.test(c)).join(' | '));
+  // a PATCH that does not keep the mark is caught by the read back, and names the Worker
+  const bad1 = makeCf({ dropTags: true, patchDrops: true }); const rb = await go(['add', '--kind', 'wp', 'blog'], bad1);
+  ok('a settings PATCH that drops the tags is caught by the read back: an error naming the Worker, no silent success', rb.thrown && /did not read back/.test(rb.thrown.message) && /blog/.test(rb.thrown.message) && rb.out === '', `${rb.code} ${rb.thrown && rb.thrown.message}`);
+  // the list filter is a cross-check: a disagreement is a refusal
+  const dis = makeCf({ filterOmits: true }); seed(dis, 'blog', [sa.TAG], WP); dis.buckets.add('pf-sa-blog-media');
+  const rd = await go(['remove', 'blog', '--delete-data'], dis);
+  ok('the settings read says marked but the tag filter omits the Worker: refused, zero DELETE', rd.code === 2 && deletes(dis).length === 0 && /disagree/.test(rd.err), `${rd.code} ${rd.err}`);
+  const dis2 = makeCf({ filterAll: true }); seed(dis2, 'blog', [], WP);
+  const rd2 = await go(['add', '--kind', 'wp', 'blog'], dis2);
+  ok('the settings read says unmarked but the tag filter lists the Worker: refused, zero writes', rd2.code === 2 && dis2.writes().length === 0 && /disagree/.test(rd2.err), `${rd2.code} ${rd2.err}`);
+  // update keeps the user's other tags (ernst note 5)
+  const up = makeCf(); seed(up, 'blog', [sa.TAG, 'team:x'], WP);
+  const ru = await go(['update', 'blog'], up);
+  ok('update sends the other tags back with the mark (an upload replaces the tag list)', ru.code === 0 && up.scripts.get('blog').tags.includes('team:x') && up.scripts.get('blog').tags.includes(sa.TAG), `${ru.code} ${up.scripts.get('blog').tags}`);
+}
+
+// a refused add leaves no token file; an add that got to the upload keeps it (it is then the only copy of the site token)
+{
+  const tf = join(work, 'refused.token');
+  const st = makeCf(); st.buckets.add('pf-sa-blog-media');
+  const r = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf], st);
+  ok('add refused at the bucket check: the token file it made is removed (the next run does not trip on it)', r.code === 2 && !existsSync(tf), `${r.code} ${r.err}`);
+  const tf2 = join(work, 'kept.token');
+  const s2 = makeCf({ dropTags: true, tagStuck: true });
+  const r2 = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf2], s2);
+  ok('add that failed AFTER the upload keeps the token file', r2.thrown && existsSync(tf2));
+  const s3 = makeCf();
+  const r3 = await go(['add', '--kind', 'wp', 'blog'], s3, { extra: { install: async () => { throw new Error('boom'); } } });
+  ok('a failed install without a token file names the worker commands, not the site group commands', r3.thrown && /worker remove blog --delete-data/.test(r3.thrown.message) && !/site remove|site add/.test(r3.thrown.message), `${r3.thrown && r3.thrown.message}`);
+}
+
 // ---- add, kind wp: the whole path
 {
   const st = makeCf(); const tf = join(work, 'site.token');
@@ -169,7 +222,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('add --kind wp: exit 0 and the Worker exists with the mark', r.code === 0 && s && s.tags.includes(sa.TAG), `${r.code} ${r.thrown && r.thrown.message} ${r.err}`);
   ok('add --kind wp: no plan probe (b-dosql never probes)', !st.calls.some((c) => c.includes('pf-plancheck-')));
   const putIdx = st.calls.findIndex((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/blog'));
-  const tagIdx = st.calls.findIndex((c, i) => i > putIdx && c.endsWith('/workers/scripts/blog/tags'));
+  const tagIdx = st.calls.findIndex((c, i) => i > putIdx && c.endsWith('/workers/scripts/blog/settings'));
   ok('add: the mark is read back after the upload', putIdx > 0 && tagIdx > putIdx);
   ok('add: the upload carries the DO migration, the tag, the media bucket pf-sa-blog-media', s.meta.migrations && s.meta.migrations.new_sqlite_classes[0] === 'PhpRuntime' && s.meta.tags[0] === sa.TAG && st.buckets.has('pf-sa-blog-media'));
   ok('add: the workers.dev route is enabled and the install ran against it', st.calls.some((c) => c.endsWith('/workers/scripts/blog/subdomain')) && r.installs.length === 1 && r.installs[0].hostname === 'blog.acme.workers.dev');
@@ -181,7 +234,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 // the mark is repaired when the upload did not keep it, and a mark that cannot be set is an error that names the Worker
 {
   const st = makeCf({ dropTags: true }); const r = await go(['add', '--kind', 'wp', 'blog'], st);
-  ok('add: an upload that dropped the tag is repaired by a tags PUT and read back', r.code === 0 && st.scripts.get('blog').tags.includes(sa.TAG), `${r.code} ${r.thrown && r.thrown.message}`);
+  ok('add: an upload that dropped the tag is repaired by a settings PATCH and read back', r.code === 0 && st.scripts.get('blog').tags.includes(sa.TAG), `${r.code} ${r.thrown && r.thrown.message}`);
   const s2 = makeCf({ dropTags: true, tagStuck: true }); const r2 = await go(['add', '--kind', 'wp', 'blog'], s2);
   ok('add: a mark that never reads back fails loudly and names the Worker (no silent success)', r2.thrown && /WITHOUT it/.test(r2.thrown.message) && /blog/.test(r2.thrown.message), `${r2.code} ${r2.thrown && r2.thrown.message}`);
 }
@@ -243,7 +296,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const good = makeCf(); seed(good, 'blog', [sa.TAG], WP); good.buckets.add('pf-sa-blog-media');
   const rg = await go(['remove', 'blog', '--delete-data'], good);
   const firstDel = good.calls.findIndex((c) => c.startsWith('DELETE '));
-  const lastTagBefore = good.calls.map((c, i) => [c, i]).filter(([c, i]) => i < firstDel && c.endsWith('/blog/tags')).length;
+  const lastTagBefore = good.calls.map((c, i) => [c, i]).filter(([c, i]) => i < firstDel && c.endsWith('/blog/settings')).length;
   ok('remove of a marked Worker: tags read BEFORE the first DELETE, exit 0, Worker and bucket gone', rg.code === 0 && lastTagBefore >= 1 && !good.scripts.has('blog') && !good.buckets.has('pf-sa-blog-media'), `${rg.code} ${rg.err} ${rg.thrown && rg.thrown.message}`);
   ok('remove --delete-data of b-dosql sends force=true (the Durable Object class)', good.calls.some((c) => /^DELETE .*\/workers\/scripts\/blog\?force=true$/.test(c)));
   const u = makeCf(); seed(u, 'blog', [], WP);
