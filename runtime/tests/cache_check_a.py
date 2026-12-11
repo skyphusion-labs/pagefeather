@@ -12,12 +12,17 @@
 # An authenticated read sends X-WP-Nonce (a cookie request with no nonce runs as user 0 in WordPress and is refused: bq1211, #2190). The nonce
 # goes in the header only, never in a URL, and no line of output holds a nonce, cookie, token or password (X1 of TM-BQ1211-ERNST).
 # A read that cannot be judged (refused, an error, no field) is a FAIL for A3, A5 and A6, never a skip and never a pass (X2).
-# A_COOL_S (default 60, 0 = off) is how long A1 waits for both seqlock groups to leave the writer lease before it warms (the lease is 40 s).
+# A12 (skyphusion-labs/pagefeather#2200, O10 of TM-BQ1211-ERNST) is the options case: the site description (the option blogdescription, read and written
+# through /wp/v2/settings) is written as an option that is in alloptions, as a single option over 150 KB (WordPress 6.6 and later store a new option that big
+# with autoload off), and as a name that is deleted and added again (it moves into and out of notoptions). Each read is compared with the cache-off read
+# (x-oc-off) taken after the write, from at least A_ISOLATES isolates. An unreadable read is a FAIL. Only counts are printed: no option value (O8). The test
+# site's description is put back at the end and read back; use a throwaway only.
+# A_COOL_S (default 60, 0 = off) is how long A1 waits for every seqlock group to leave the writer lease before it warms (the lease is 40 s).
 import json, os, re, secrets, signal, sys, threading, time, urllib.parse, concurrent.futures as cf
 from collections import Counter
 from break_lib import opener, req, login, rest, par
 
-NAMES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11"]
+NAMES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12"]
 SEEN = Counter()   # every x-oc-stats group counter seen in this section, for the A9 per-request-groups rule
 ISOS = set()
 
@@ -93,7 +98,7 @@ def seq_state(o):
     vs = d.get("versions") if isinstance(d.get("versions"), dict) else None
     if r["code"] != 200 or vs is None:
         return None
-    return {g: {"hot": bool((vs.get(g) or {}).get("hot")), "writers": (vs.get(g) or {}).get("writers")} for g in ("posts", "post_meta")}
+    return {g: {"hot": bool((vs.get(g) or {}).get("hot")), "writers": (vs.get(g) or {}).get("writers")} for g in ("posts", "post_meta", "options") if g in vs}
 
 
 def wait_cool(o, limit):
@@ -371,6 +376,9 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
     chk("A6 no lost update: a save of one field keeps the title another request just wrote", not bad6, "6 rounds; " + ("; ".join(bad6[:3]) if bad6 else "kept"), sensitive=True)
     skip("A6 cron object", "the cron object cannot be made to save a post from a client; covered by the bridge-level test of #2153", fixed=True)
 
+    # --- A12 options through the seqlock (#2200, O10)
+    _a12(o, chk, check, skip, N, W, BURST, T, cache_on, info)
+
     # --- A7 writes that pass no hook
     skip("A7 direct $wpdb->query", "no client path runs SQL on a live site; the statement classifier is proven by its own table test in the #2153 cache PR", fixed=True)
     skip("A7 /_pf/wp-cli", "the endpoint allowlist (wp-cli-allow.mjs RULES) has no write command and needs an Access JWT; covered by the bridge-level test", fixed=True)
@@ -407,10 +415,95 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
         a3, a4 = info.get("a3", {}), info.get("a4", {})
         red3 = (a3.get("stale", 0) > 0 or a3.get("back", 0) > 0) and a3.get("werr", 1) == 0 and a3.get("isos", 0) >= N
         red4 = a4.get("leak", 0) > 0 and a4.get("err", 1) == 0
-        check("A11 with the bump off, A3 and A4 went RED from a stale read (the checks can fail)", red3 and red4,
-              f"A3 {a3} red-from-stale {red3}; A4 {a4} red-from-leak {red4}")
+        a12 = info.get("a12")   # the options case, when it ran: it must be red from a stale read too (no write error, no unreadable read, enough isolates)
+        red12 = True if a12 is None else (a12.get("stale", 0) > 0 and a12.get("werr", 1) == 0 and a12.get("unread", 1) == 0 and a12.get("isos", 0) >= N)
+        check("A11 with the bump off, A3 and A4 went RED from a stale read (the checks can fail)", red3 and red4 and red12,
+              f"A3 {a3} red-from-stale {red3}; A4 {a4} red-from-leak {red4}" + ("" if a12 is None else f"; A12 {a12} red-from-stale {red12}"))
     else:
         skip("A11", "run against a site with the bump off and A11_EXPECT_RED=1 (the switch lands with the #2153 cache change); the stand-in mutant runs in runtime/tests/cache-check-a-test.py", fixed=True)
+
+
+def _a12(o, chk, check, skip, N, W, BURST, T, cache_on, info):
+    path = "/?rest_route=/wp/v2/settings"
+    mark = f"CC{T}opt"
+    off = {"x-oc-off": "1"}
+    pad = "x" * 150100   # over 150000 bytes: a new option this big is stored with autoload off (WordPress 6.6 and later), so it is read as a single option
+    st = {"stale": 0, "unread": 0, "reads": 0, "werr": 0, "wrote": 0, "notruth": 0}
+    isos, codes = set(), Counter()
+
+    def val(r):
+        d = _json(body(r)) if r.get("code") == 200 else None
+        if not (isinstance(d, dict) and "description" in d):
+            return None   # refused, an error, or no field: not a reading
+        v = d["description"]
+        return "" if v is None else (v if isinstance(v, str) else None)   # REST answers null (or the default) for an option that is not set
+
+    first = lambda s: None if s is None else s.split("|", 1)[0]   # the big values carry their marker before the first |
+
+    def truth():
+        return first(val(get(o, path, off)))   # the cache-off read: the database's answer
+
+    def write(v):
+        a = rest(o, "/wp/v2/settings", {"description": v}, method="PUT")   # None deletes the option (REST settings)
+        if a["code"] != 200:
+            st["werr"] += 1
+            return False
+        st["wrote"] += 1
+        return True
+
+    def step(v):
+        burst(o, path, BURST)   # warm: many isolates hold the old value
+        if not write(v):
+            return
+        exp = truth()
+        if exp is None:
+            st["notruth"] += 1
+            return
+        rs = burst(o, path, BURST)   # after the acknowledgement
+        isos.update(isos_of(rs))
+        for r in rs:
+            v2 = val(r)
+            if v2 is None:
+                st["unread"] += 1
+                codes[str(r.get("code"))] += 1
+            else:
+                st["reads"] += 1
+                if first(v2) != exp:
+                    st["stale"] += 1
+
+    orig = val(get(o, path, off))
+    if orig is None:
+        check("A12 the site settings could be read before the check (HTTP 200 with a description)", False, "the options case needs /wp/v2/settings as the admin")
+        return
+    try:
+        for i in range(1, max(3, min(W, 5)) + 1):
+            step(f"{mark}A-{i}")    # an option in alloptions changes
+            step(None)              # the name moves into notoptions
+            step(f"{mark}B-{i}")    # and out of it
+        for i in range(1, 4):
+            step(None)
+            step(f"{mark}C-{i}|{pad}")   # a single option, over 150 KB (autoload off)
+            step(f"{mark}D-{i}|{pad}")   # and its update
+    finally:
+        back = write(orig)
+        again = val(get(o, path, off))
+        check("A12 the site description is put back (read back with the cache off)", back and again == orig, f"restore write {'ok' if back else 'FAILED'}; read back {'equal' if again == orig else 'DIFFERENT or unreadable'}")
+    info["a12"] = {"stale": st["stale"], "werr": st["werr"], "unread": st["unread"], "isos": len(isos), "reads": st["reads"]}
+    ok = st["werr"] == 0 and st["stale"] == 0 and st["unread"] == 0 and st["notruth"] == 0 and st["reads"] > 0 and len(isos) >= N
+    chk("A12 no stale read of an option (in alloptions, a single option over 150 KB, a name moved into and out of notoptions), from at least %d isolates, and every read could be judged" % N, ok,
+        f"writes {st['wrote']} (errors {st['werr']}) reads {st['reads']} unreadable {st['unread']} (HTTP {dict(codes) or 'none'}) stale {st['stale']} cache-off reads that failed {st['notruth']} isolates after the first write {len(isos)} (need {N})", sensitive=True)
+    if cache_on:
+        # the control: once the options group has left the writer lease, reads of the settings are served from the cross-request cache (hits above 0)
+        try:
+            cool = float(os.environ.get("A_COOL_S", "60"))
+        except ValueError:
+            cool = 60.0
+        waited, _st = wait_cool(o, cool)
+        ctl = burst(o, path, BURST * 2) + burst(o, path, BURST * 2)
+        t = tally(ctl, "options")
+        check("A12 control: options were served from the cross-request cache (hits above 0), so the check could see a stale one", (t["hit"] + t["l2hit"]) > 0, tally_txt("options", t) + f"; over {len(ctl)} reads, waited {waited:.0f}s for the signal to cool")
+    else:
+        skip("A12 control", "CACHE_EXPECT=off: the site is said to have no cross-request cache for options")
 
 
 def login_as(user, pw):

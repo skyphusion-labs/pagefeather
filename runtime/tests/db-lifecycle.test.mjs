@@ -72,8 +72,9 @@ test('#2159 F2: every database call goes through the seqlock wrapper; the define
 	const src = engineSrc();
 	assert.match(src, /dbHandler = h \? withSeqlock\((withBootPrefetch\(h, \{ tablePrefix \}\)|h), \{ tablePrefix \}\) : h;/, 'setDbHandler wraps the handler (the boot prefetch, #2201, sits inside the seqlock wrapper): no bare dbHandler = h');
 	assert.equal((src.match(/dbHandler = h\b/g) || []).length, 1, 'the only assignment is the wrapped one');
-	assert.match(src, /if \(ENV\.OBJECT_CACHE_SEQLOCK === 'on'\) lines\.push\("define\('JS_OBJECT_CACHE_SEQLOCK', " \+ JSON\.stringify\(seqlock\.SEQ_GROUPS\.map\(\(g\) => g\.grp\)\.join\(','\)\) \+ "\);"\);/, 'the define is sent when (and only when) the flag is on');
+	assert.match(src, /if \(seqlock\.seqlockOn\(ENV\)\) lines\.push\("define\('JS_OBJECT_CACHE_SEQLOCK', " \+ JSON\.stringify\(seqlock\.SEQ_GROUPS\.map\(\(g\) => g\.grp\)\.join\(','\)\) \+ "\);"\);/, 'the define is sent when (and only when) the flag is on and the login is not a replica (#2200, O11)');
 	assert.match(src, /if \(op !== 'status' && seq && typeof dbHandler\.forgetAbsent === 'function'\) dbHandler\.forgetAbsent\(\);/, 'F6: install and remove drop the no-table verdict');
 	assert.match(src, /seqWrote: \(g\) => Boolean\(dbHandler && typeof dbHandler\.wrote === 'function' && dbHandler\.wrote\(g\)\)/, 'F5: the object cache can ask the wrapper');
+	assert.match(src, /seqPoison: \(g\) => Boolean\(dbHandler && typeof dbHandler\.poison === 'function' && dbHandler\.poison\(g\)\)/, '#2200 O4: and tell it that a run is poisoned');
 	assert.match(src, /seq \? 'install, remove and bump-all need POST' : 'install and remove need POST'/, 'F3a: flag off keeps the old 405 text');
 });
