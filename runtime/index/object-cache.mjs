@@ -167,6 +167,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 	if (op.op === 'del') {
 		if (getUndoLog()) for (const k of op.k) getUndoLog().touch(k);
 		if (oc.ocReq) for (const k of op.k) oc.ocReq.writes.add(k); // #766
+		if (oc.ocReq) for (const k of op.k) { oc.ocReq.held.delete(k); oc.ocReq.optKeys.delete(k); } // #2200 T3: a deleted options key must not be written back to KV by the settle
 		let n = 0;
 		for (const k of op.k) { ocCount(k, "del", stats); if (objectCacheDrop(k, oc)) n++; if (l2 && oc.ocCtx) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocKvKey(k))); } catch {} } }
 		return { n };

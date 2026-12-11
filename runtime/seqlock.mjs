@@ -32,11 +32,14 @@ export const ABSENT_TTL_MS = 60000;
 const NO_TABLE_ERRNO = 1146;
 
 // O11 of TM-BQ1211-ERNST: the signal is read from the primary, and a replica can answer an older row than the version it
-// just read. A Hyperdrive login of the form user@replica (PlanetScale) is therefore refused: the flag counts as OFF
-// (no bump, nothing under the signal in PHP) and the isolate logs it once. The provision-time check (deploy/doctor) is adopt's.
+// just read. A replica reader is refused: the flag counts as OFF (no bump, nothing under the signal in PHP) and the isolate
+// logs it once. This repo spells a replica reader two ways, and both are refused: user@replica in the login (PlanetScale)
+// and <database>@replica in the database name (see foldDb in deploy/provision/data-teardown.mjs). A PlanetScale replica
+// credential with no mark in the login or the database name cannot be seen here: that is the adopt doctor check (pagefeather#2262).
 export function replicaLogin(env) {
-	const u = env && env.HYPERDRIVE && env.HYPERDRIVE.user;
-	return typeof u === 'string' && /@replica\b/i.test(u);
+	const h = env && env.HYPERDRIVE;
+	const marked = (v) => typeof v === 'string' && /@replica\b/i.test(v);
+	return Boolean(h) && (marked(h.user) || marked(h.database));
 }
 // The one question "is the seqlock signal on for this site": the flag is exactly 'on' and the login is not a replica.
 export function seqlockOn(env) {

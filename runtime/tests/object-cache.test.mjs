@@ -320,6 +320,25 @@ test('O4: a request that ocReqForget already poisoned is poisoned at the settle 
 	assert.equal(oc3.objectCache.size, 0);
 	assert.deepEqual(ocReqSettle(oc3, null, true), { sent: 0, dropped: 0 });
 });
+test('T3: a seqlock options key set then deleted in one run is not written to KV by the settle; a key set after the delete is', async () => {
+	const go = async (mod) => {
+		const oc = newOc(); const store = kv(); const { ctx, waits } = runCtx(); oc.ocCtx = ctx;
+		mod.ocReqBegin(oc);
+		const o = (op) => mod.objectCacheOp(op, l2env(store), oc, newStats(), () => null, 'iso1');
+		await o({ op: 'set', k: OPT_K, v: b64('OLD'), ttl: 0 });
+		await o({ op: 'del', k: [OPT_K] });
+		const other = 'options\0s7\0wp_:blogname';
+		await o({ op: 'set', k: other, v: b64('NEW'), ttl: 0 });
+		mod.ocReqSettle(oc, oc.ocReq, false, () => {});
+		await Promise.all(waits);
+		return store.calls.filter((c) => c[0] === 'put').map((c) => c[1]);
+	};
+	const real = await go({ ocReqBegin, ocReqSettle, objectCacheOp });
+	assert.equal(real.length, 1, 'only the key that was not deleted reaches KV');
+	assert.ok(!real.some((k) => k.includes('alloptions')), 'the deleted key is never put after its del');
+	const M = await mutantOf('index/object-cache.mjs', 'del-keeps-held', 'oc.ocReq.held.delete(k); oc.ocReq.optKeys.delete(k);', '');
+	assert.equal((await go(M)).length, 2, 'mutant: the settle writes the deleted key back: the assertions above are RED on it');
+});
 test('O4 mutants: the KV write is sent at once; a failed run is treated as clean; the failed branch moves no version: each RED', async () => {
 	const failedRun = async (mod) => {
 		const oc = newOc(); const store = kv(); const { ctx, waits } = runCtx(); oc.ocCtx = ctx;

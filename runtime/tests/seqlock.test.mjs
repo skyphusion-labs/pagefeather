@@ -652,6 +652,12 @@ test('O11: a replica login is refused with the flag on: no bump, nothing under t
 	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'APP@Replica' } }), true);
 	for (const u of ['app', 'app@primary', 'replica', 'app@replicas', 'replica@app', undefined, null, 5]) assert.equal(S.replicaLogin({ HYPERDRIVE: { user: u } }), false, String(u));
 	assert.equal(S.replicaLogin({}), false);
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'acme@replica' } }), true, 'the replica mark in the database name');
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'ACME@Replica' } }), true);
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'acme' } }), false, 'a plain database is allowed');
+	assert.equal(S.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'acme@replicas' } }), false);
+	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE: { user: 'app', database: 'acme@replica' } }), false);
+	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE: { user: 'app', database: 'acme' } }), true);
 	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE: { user: 'app@replica' } }), false);
 	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE: { user: 'app' } }), true);
 	assert.equal(S.seqlockOn({ OBJECT_CACHE_SEQLOCK: 'ON' }), false, 'exactly on');
@@ -667,6 +673,8 @@ test('O11: a replica login is refused with the flag on: no bump, nothing under t
 	assert.equal(lines.length, 1, 'logged once per isolate');
 	assert.match(lines[0], /ocv-replica-refused/);
 	assert.ok(!/PW-SECRET-1|db\.example|app@replica/.test(lines[0]), 'no credential, no host, no login in the line (O8)');
-	const M = await loadMutant('replica-allowed', "return typeof u === 'string' && /@replica\\b/i.test(u);", 'return false;');
+	const U = await loadMutant('user-only', 'return Boolean(h) && (marked(h.user) || marked(h.database));', 'return Boolean(h) && marked(h.user);');
+	assert.equal(U.replicaLogin({ HYPERDRIVE: { user: 'app', database: 'acme@replica' } }), false, 'the user-only code lets a database replica through: the database rows above are RED on it');
+	const M = await loadMutant('replica-allowed', 'return Boolean(h) && (marked(h.user) || marked(h.database));', 'return false;');
 	assert.equal(M.replicaLogin({ HYPERDRIVE: { user: 'app@replica' } }), false, 'the mutant lets a replica through: the assertions above are RED on it');
 });
