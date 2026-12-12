@@ -527,7 +527,7 @@ jobs:
         # deploy/import.sh media_step: one mint for the media bucket (deploy/wfp/r2_temp.py), no Terraform apply,
         # and a refused mint sends nothing. Against deploy/wfp/tests/fake-r2-temp.py; no account.
         run: deploy/import/tests/media-mint-test.sh
-      - name: Media move: pull from one bucket, push to another, read back (issue #1750; M12, M13, M14)
+      - name: Media move, pull from one bucket and push to another and read back (issue #1750; M12, M13, M14)
         # deploy/import/media-move.sh and media-pull.py, with the real r2_temp.py and media.sh, against deploy/wfp/tests/fake-r2-temp.py:
         # a read-only credential for uploads/ only, unsafe keys refused, the stored content type kept, a read-back that goes red. No account.
         run: deploy/import/tests/media-move-test.sh
