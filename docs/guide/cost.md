@@ -34,18 +34,18 @@ The per-plan Cloudflare limits that decide the matrix in the root [README](../..
 
 ## The MySQL option: the database server
 
-The MySQL option runs on Workers Paid ($5 a month) and needs a MySQL server. Prefer a managed host. We measured Azure Database for MySQL and PlanetScale for approach A ([evidence](../research/approach-a-overview.md#choose-a-database-provider); [onboarding](onboarding.md); [full reference](../../deploy/README.md#variant-a-php-in-the-worker-mysql-through-hyperdrive-workers-paid)).
+The MySQL option runs on Workers Paid ($5 a month) and needs a MySQL server. Use your own MySQL, or a managed host. We measured Azure Database for MySQL and PlanetScale for approach A ([evidence](../research/approach-a-overview.md#choose-a-database-provider); [onboarding](onboarding.md); [full reference](../../deploy/README.md#variant-a-php-in-the-worker-mysql-through-hyperdrive-workers-paid)).
 
 | Host | What we measured | Bill |
 | --- | --- | --- |
-| PlanetScale (PS-10, billed through Cloudflare) | Approach A on Vitess MySQL, 2026-11-09 | About $39 a month on the Cloudflare bill ([approach-a2.md](../research/approach-a2.md)) |
+| PlanetScale (PS-10, billed through Cloudflare) | Approach A on Vitess MySQL, 2026-11-09. A supported, slower option: no triggers, so `OBJECT_CACHE_VERSIONS` is off and a page runs about twice the queries ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), table [#2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)). In return you get one Cloudflare bill. | About $39 a month on the Cloudflare bill ([approach-a2.md](../research/approach-a2.md)) |
 | Azure Database for MySQL (Flexible Server, Standard_B1ms) | Approach A, West US 2, 2026-11-08 and 2026-11-09 | A separate Azure bill. Check the Azure price for your region and SKU. |
 
-**Per site and per account, a month.** One site with `deploy/deploy.sh`: $5 (Workers Paid) plus its MySQL server; with a PlanetScale PS-10 database through Cloudflare, about $44. Many sites on Workers for Platforms: $30 for the account plus about $39 for each site's database, so $30 plus $39 times the number of sites. The Cloudflare figures were read on 2026-11-06; the PS-10 figure was measured on 2026-11-09. A database bills until it is deleted.
+**Per site and per account, a month.** One site with `deploy/deploy.sh`: $5 (Workers Paid) plus its MySQL server. The server price depends on the host you choose. For example, with a PlanetScale PS-10 database through Cloudflare the total is about $44 (that is the PlanetScale choice, not the price of every site). Many sites on Workers for Platforms: $30 for the account plus each site's database. With PlanetScale PS-10 that is about $39 each, so $30 plus $39 times the number of sites. The Cloudflare figures were read on 2026-11-06; the PS-10 figure was measured on 2026-11-09. A database bills until it is deleted.
 
 **Smallest PlanetScale MySQL plan (read 2026-12-08, [planetscale.com/pricing](https://planetscale.com/pricing)).** PS-5 exists only for PlanetScale Postgres and does not apply to MySQL; PS-10 is the smallest MySQL plan.
 
-Do not stand up a VPS only for MySQL. A VPS path exists for tests and for a database you already run. It is not the recommended host for a new site.
+Do not stand up a VPS only for MySQL. A VPS path exists for tests and for a database you already run. It is not a path to start a new site on.
 
 ## Cost of a pagefeather Workers for Platforms account
 

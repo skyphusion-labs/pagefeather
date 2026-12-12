@@ -34,7 +34,7 @@ try {
   for (const [name, rel, usage] of [['cli.mjs', 'deploy/provision/cli.mjs', /usage: site add/], ['onboard.mjs', 'deploy/onboard/onboard.mjs', /usage: onboard/]]) {
     for (const [label, file] of layouts(name.replace('.mjs', ''), rel)) {
       const r = run(file, []);
-      ok(`${name} from ${label} runs: usage on stderr, exit 1 (it did nothing and exited 0 before)`, r.status === 1 && usage.test(r.stderr), `status ${r.status} stderr ${r.stderr}`);
+      ok(`${name} from ${label} runs: usage on stderr, exit 1 for site add, 2 for onboard (a refusal, #2301) (it did nothing and exited 0 before)`, r.status === (name === 'onboard.mjs' ? 2 : 1) && usage.test(r.stderr), `status ${r.status} stderr ${r.stderr}`);
     }
   }
   // The error door of each entry point scrubs a token it is handed back (a flag that echoes it).

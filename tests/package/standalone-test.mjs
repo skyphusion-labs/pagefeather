@@ -538,7 +538,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 {
   const PSHD = 'd'.repeat(32);
   const onboardStub = (st, over = {}) => { const f = async (x) => { f.calls.push(x); st.calls.push('ONBOARD'); if (over.throws) throw new Error(over.throws); return { provider: 'planetscale', hyperdrive_id: PSHD, sql_mode: 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION', placement: 'aws:us-east-1', ps_org: 'acme-org', ps_database: 'mystore', ...over.result }; }; f.calls = []; return f; };
-  const A1 = ['add', '--kind', 'a', 'mystore'];
+  const A0 = ['add', '--kind', 'a', 'mystore'];
+  const A1 = ['add', '--kind', 'a', 'mystore', '--planetscale']; // #2301: PlanetScale is an explicit opt-in, never the default
 
   // O2: the Free refusal makes no onboard call (red on the old code: it refused the missing --hyperdrive and never reached the probe)
   const free = makeCf({ plan: 'free' }); const ob0 = onboardStub(free);
@@ -571,9 +572,9 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('one command: a placement onboard gives as "host" is not sent to Cloudflare as a region (no placement)', rhs.code === 0 && !hs.scripts.get('mystore').meta.placement, `${rhs.code} ${rhs.err}`);
   // with --hyperdrive the user's own config is used and onboard is not called
   const own = makeCf(); const obo = onboardStub(own);
-  const ro = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], own, { extra: { onboard: obo } });
+  const ro = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], own, { extra: { onboard: obo } });
   ok('--hyperdrive given: onboard is NOT called and the config given is the one bound', ro.code === 0 && obo.calls.length === 0 && own.scripts.get('mystore').meta.bindings.some((b) => b.type === 'hyperdrive' && b.id === HD), `${ro.code} ${ro.err}`);
-  ok('--hyperdrive with a value that is not an id is refused with no request', (await go([...A1, '--hyperdrive', 'nope', '--placement', 'none'], makeCf())).code === 2);
+  ok('--hyperdrive with a value that is not an id is refused with no request', (await go([...A0, '--hyperdrive', 'nope', '--placement', 'none'], makeCf())).code === 2);
   ok('the old rule stands: --kind wp takes no --hyperdrive', (await go(['add', '--kind', 'wp', 'blog', '--hyperdrive', HD], makeCf())).code === 2);
 
   // the bundle is had BEFORE a database is made
@@ -610,11 +611,11 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   // ernst blocking 2: the check gets the CI withhold and the log
   const secretSql = "INSERT INTO wp_options VALUES ('SECRETROW')";
   const failSite = () => { const s0 = makeSite({ failures: 2 }); const f = s0.fetchImpl; s0.fetchImpl = async (u, i) => { const r0 = await f(u, i); if (r0.status === 200 && !String(u).includes('_ocversions')) { const h = new Headers(r0.headers); h.set('x-d1-first-failure', `errno 1064 ${secretSql}`); return new Response('<html>', { status: 200, headers: h }); } return r0; }; return s0; };
-  const ci = makeCf(); const rci = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], ci, { env: { ...baseEnv, CI: 'true' }, extra: { checkFetch: failSite().fetchImpl } });
+  const ci = makeCf(); const rci = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], ci, { env: { ...baseEnv, CI: 'true' }, extra: { checkFetch: failSite().fetchImpl } });
   ok('CI set: a red check withholds the first-failure text (the SQL is not printed, "withheld" is)', rci.code === 1 && /withheld/.test(rci.err) && !rci.err.includes('SECRETROW'), rci.err);
-  const noci = makeCf(); const rnoci = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], noci, { env: { ...baseEnv, CI: '', GITHUB_ACTIONS: '' }, extra: { checkFetch: failSite().fetchImpl } });
+  const noci = makeCf(); const rnoci = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], noci, { env: { ...baseEnv, CI: '', GITHUB_ACTIONS: '' }, extra: { checkFetch: failSite().fetchImpl } });
   ok('CI not set: the cut first-failure text is printed (the instrument can say both)', rnoci.code === 1 && rnoci.err.includes('SECRETROW') && !/withheld/.test(rnoci.err), rnoci.err);
-  const late = makeCf(); const rlate = await go([...A1, '--hyperdrive', HD, '--placement', 'none', '--token-file', join(work, 'late.token')], late, { extra: { checkFetch: makeSite({ noSite: true }).fetchImpl, checkWaitMs: 5 } });
+  const late = makeCf(); const rlate = await go([...A0, '--hyperdrive', HD, '--placement', 'none', '--token-file', join(work, 'late.token')], late, { extra: { checkFetch: makeSite({ noSite: true }).fetchImpl, checkWaitMs: 5 } });
   ok('the wait for the site is logged on stderr (site check: GET / after ...)', /site check: GET \/ after/.test(rlate.err), rlate.err);
   ok('the rerun hint says the doctor is in a clone, not the npm package', /from a clone of the repository/.test(rlate.err), rlate.err);
 
@@ -629,10 +630,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('the check passed is said on stderr and in the JSON', /site check: passed/.test(rp.err) && pj.check === 'passed', rp.err);
   ok('the site token never reaches stdout or stderr (the check holds it in memory)', !rp.out.includes(rp.installs[0].spikeToken) && !rp.err.includes(rp.installs[0].spikeToken));
   const badSite = makeSite({ failures: 3 }); const cf1 = makeCf();
-  const rbad = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], cf1, { extra: { checkFetch: badSite.fetchImpl } });
+  const rbad = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], cf1, { extra: { checkFetch: badSite.fetchImpl } });
   ok('a red check (x-d1-failures 3): exit 1, the site stays, the JSON still names the URL, and the stderr says FAILED', rbad.code === 1 && cf1.scripts.has('mystore') && JSON.parse(rbad.out).url === 'https://mystore.acme.workers.dev' && JSON.parse(rbad.out).check === 'failed' && /post-install check FAILED/.test(rbad.err), `${rbad.code} ${rbad.err}`);
   const waitSite = makeSite({ noSite: true }); const cf2 = makeCf();
-  const rpend = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], cf2, { extra: { checkFetch: waitSite.fetchImpl, checkWaitMs: 1 } });
+  const rpend = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], cf2, { extra: { checkFetch: waitSite.fetchImpl, checkWaitMs: 1 } });
   ok('a site not yet reachable (404 no-site): exit 3, the site stays, not judged', rpend.code === 3 && cf2.scripts.has('mystore') && JSON.parse(rpend.out).check === 'pending' && /was not judged/.test(rpend.err), `${rpend.code} ${rpend.err}`);
   const wp = makeCf(); const rwp = await go(['add', '--kind', 'wp', 'blog'], wp);
   ok('--kind wp makes no onboard call and runs no approach A check (no /_ocversions request)', rwp.code === 0 && !rwp.checks.length && !('check' in JSON.parse(rwp.out)) && !('database' in JSON.parse(rwp.out)), `${rwp.code} ${rwp.checks.length}`);
@@ -644,7 +645,23 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const ss = makeCf(); const rss = await go([...A1, '--sample-store'], ss);
   ok('--sample-store is refused by name (a maintainer fixture), zero requests', rss.code === 2 && /sample store/.test(rss.err) && /maintainer fixture/.test(rss.err) && ss.calls.length === 0, `${rss.code} ${rss.err}`);
   const help = sa.USAGE;
-  ok('the usage paragraph names the one command', /One command for a new MySQL site/.test(help) && /worker add --kind a <name> --token-file/.test(help));
+  ok('the usage names both choices, and PlanetScale as a supported option with its trade (one Cloudflare bill, slower)', /--hyperdrive <id>/.test(help) && /--planetscale/.test(help) && /one Cloudflare bill, but slower/.test(help) && /pagefeather#2083/.test(help) && !/default/i.test(help.split('\n').filter((l) => /planetscale/i.test(l)).join(' ')), help);
+
+  // #2301: no provisioner path picks PlanetScale unasked. The mock is the instrument: zero Cloudflare calls and zero onboard calls.
+  const none = makeCf(); const obx = onboardStub(none);
+  const rnone = await go(['add', '--kind', 'a', 'mystore'], none, { extra: { onboard: obx } });
+  ok('#2301 neither --hyperdrive nor --planetscale: exit 2, ZERO Cloudflare calls, ZERO onboard calls', rnone.code === 2 && none.calls.length === 0 && obx.calls.length === 0 && /--hyperdrive/.test(rnone.err) && /--planetscale/.test(rnone.err), `${rnone.code} ${none.calls.length} ${rnone.err}`);
+  const both = makeCf(); const obb = onboardStub(both);
+  const rboth = await go([...A1, '--hyperdrive', HD, '--placement', 'none'], both, { extra: { onboard: obb } });
+  ok('#2301 both --hyperdrive and --planetscale: exit 2 (a conflict), zero Cloudflare calls, zero onboard calls', rboth.code === 2 && both.calls.length === 0 && obb.calls.length === 0 && /two different choices/.test(rboth.err), `${rboth.code} ${both.calls.length} ${rboth.err}`);
+  const wpps = makeCf(); const rwpps = await go(['add', '--kind', 'wp', 'blog', '--planetscale'], wpps);
+  ok('#2301 --planetscale on --kind wp: exit 2, zero Cloudflare calls', rwpps.code === 2 && wpps.calls.length === 0, `${rwpps.code} ${rwpps.err}`);
+  const hyp = makeCf(); const obh = onboardStub(hyp);
+  const rhyp = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], hyp, { extra: { onboard: obh } });
+  ok('#2301 --hyperdrive alone: no PlanetScale step (onboard never called), the config given is bound', rhyp.code === 0 && obh.calls.length === 0 && hyp.scripts.get('mystore').meta.bindings.some((b) => b.type === 'hyperdrive' && b.id === HD), `${rhyp.code} ${rhyp.err}`);
+  const ps = makeCf(); const obp = onboardStub(ps);
+  const rps = await go(['add', '--kind', 'a', 'mystore', '--planetscale'], ps, { extra: { onboard: obp } });
+  ok('#2301 --planetscale alone: the database step runs once and its config is bound', rps.code === 0 && obp.calls.length === 1 && ps.scripts.get('mystore').meta.bindings.some((b) => b.type === 'hyperdrive' && b.id === PSHD), `${rps.code} ${rps.err}`);
 }
 
 // ---- #2280: worker add / update --kind a carries the remote packs (assets session on the ACCOUNT script, jwt, ASSETS, SITE_REMOTE)

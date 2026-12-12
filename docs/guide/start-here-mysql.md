@@ -2,8 +2,8 @@
 
 **What it costs a month.** The figures come from [cost.md](cost.md), read on the dates shown. Prices change. Check them before you rely on them.
 
-- **One site, with `deploy/deploy.sh`** (this page): Workers Paid, $5 (read 2026-11-06), plus your MySQL server. A PlanetScale PS-10 database made through Cloudflare is about $39 on the Cloudflare bill (measured 2026-11-09), so about $44 in all. Another provider bills you itself.
-- **Many sites, on Workers for Platforms** ([onboarding guide](onboarding.md)): the account costs $30 (Workers for Platforms Paid $25 plus Workers Paid $5, read 2026-11-06). Each site also has its own PlanetScale database, about $39 each (measured 2026-11-09). So the total is $30 plus $39 for each site: about $69 with one site, about $108 with two.
+- **One site, with `deploy/deploy.sh`** (this page): Workers Paid, $5 (read 2026-11-06), plus your MySQL server. Your host bills you for the server. If you choose PlanetScale, a PS-10 database made through Cloudflare is about $39 on the Cloudflare bill (measured 2026-11-09), so about $44 in all for that choice.
+- **Many sites, on Workers for Platforms** ([onboarding guide](onboarding.md)): the account costs $30 (Workers for Platforms Paid $25 plus Workers Paid $5, read 2026-11-06). Each site also has its own database. With PlanetScale that is about $39 each (measured 2026-11-09), so the total is $30 plus $39 for each site: about $69 with one site, about $108 with two. Another host bills you itself.
 - **A database bills until it is deleted,** also when nobody visits the site. Traffic is extra and metered.
 
 **The short version.** This page puts a real WooCommerce store on your own Cloudflare account. The store keeps its data in a MySQL database that you already have, on any provider. You set up Cloudflare in your browser, check your database, then copy and paste the commands below. There is no one-click installer. **Status: pre-alpha (#1077).** Test with it. Do not run a real shop on it yet.
@@ -13,7 +13,7 @@ We use two names, as on [Start here](start-here.md):
 - **The built-in database option.** The database lives inside Cloudflare. [Start here](start-here.md) installs it.
 - **The MySQL option.** Your site uses a MySQL database on a server outside Cloudflare. It is for a real WooCommerce store. This page installs it.
 
-**Why PlanetScale.** We recommend it for setup (Cloudflare bills it, and the onboarding step makes it) and for redundancy (a primary and 2 replicas, with automatic failover). It is not a speed claim. Put the database in the same region as the Worker's placement. Details and sources: [limits](limits.md#which-tier-and-the-b-dosql-limits).
+**PlanetScale, one option among several.** PlanetScale is a supported option: one Cloudflare bill, but slower (about twice the queries a page; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). The cause is measured: it has no triggers, so `OBJECT_CACHE_VERSIONS` is off and a page runs about twice the queries ([table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)). Its setup is integrated (Cloudflare bills it, and the onboarding step makes it), and it has a primary and 2 replicas with automatic failover. Your own MySQL, reached through Hyperdrive, is the other path on this page. Put the database in the same region as the Worker's placement. Details and sources: [limits](limits.md#which-tier-and-the-b-dosql-limits).
 
 ## 1. How do I install it?
 
@@ -32,7 +32,7 @@ We use two names, as on [Start here](start-here.md):
     ```
 
     To keep it after a reboot, add the line `/swapfile none swap sw 0 0` to `/etc/fstab`. These are standard Linux commands. We did not run them in a stranger run: the machines that measured this already had swap. On macOS, the system manages swap.
-- A **MySQL server** (MySQL 8 or MariaDB; the default for a new site is PlanetScale, see the [onboarding guide](onboarding.md#planetscale-for-a-new-site). PlanetScale made through Cloudflare needs a paid Cloudflare plan, as this page does). Check each line before you start:
+- A **MySQL server** (MySQL 8 or MariaDB; your own, or a managed host; PlanetScale is one option, see the [onboarding guide](onboarding.md#planetscale-for-a-new-site). PlanetScale made through Cloudflare needs a paid Cloudflare plan, as this page does). Check each line before you start:
   - [ ] It has a **host name**, such as `db.example.com`, not only an IP address. By IP address, every query was about 6 times slower ([evidence](../research/approach-a.md)).
   - [ ] It accepts **SSL** connections.
   - [ ] Port **3306** is open to [Cloudflare's IP ranges](https://www.cloudflare.com/ips/).
@@ -41,7 +41,7 @@ We use two names, as on [Start here](start-here.md):
 
   To test the connection from your computer, first install a MySQL client (on Ubuntu: `sudo apt-get install -y mysql-client`; on macOS: `brew install mysql-client`, then follow brew's note to add it to your PATH). Then run `mysql --ssl-mode=REQUIRED -h <host> -u <user> -p <database>` and type the password. If it does not connect, your server may also need to allow your computer's IP address for this test. Cloudflare's IP ranges alone are enough for the site.
 
-  No server yet? Choose a managed provider in the [onboarding guide](onboarding.md). Use PlanetScale for a new site; with no PlanetScale account yet, start at [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare). Azure is legacy. Both are measured for approach A ([evidence](../research/approach-a-overview.md#choose-a-database-provider)).
+  No server yet? Choose a provider in the [onboarding guide](onboarding.md): your own MySQL (`onboard external`) or a managed host. PlanetScale is a supported option: one Cloudflare bill, but slower (about twice the queries a page; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)); with no PlanetScale account yet, start at [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare). Azure is legacy. Both are measured for approach A ([evidence](../research/approach-a-overview.md#choose-a-database-provider)).
 
 ### Step 1: set up Cloudflare (in your browser)
 

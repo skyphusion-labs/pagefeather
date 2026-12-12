@@ -4,6 +4,8 @@ This page says what works on each tier and each deploy path, what is limited, an
 
 The November 20 and 21 sb1120 runs (#759) form the baseline. Later measurements are dated in the summaries below. See [results.md](../results.md) for the builds and run conditions. A cell that still says "not measured" has no row for that feature.
 
+**Which MySQL host.** The approach A columns work with any MySQL 8 server through Hyperdrive. No host is the default. PlanetScale is a supported option: one Cloudflare bill, but slower. It has no triggers, so `OBJECT_CACHE_VERSIONS` is off and a page runs about twice the queries ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), table [#2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)).
+
 ## Latest suite results (sb1120)
 
 ### Hyperdrive WordPress

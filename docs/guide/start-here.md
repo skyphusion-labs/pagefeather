@@ -19,7 +19,7 @@ We use two names on this page:
 - **The built-in database option.** Your site's database lives inside Cloudflare, next to the site. You need no MySQL server. This page installs this option.
 - **The MySQL option.** Your site uses a MySQL database that you run somewhere else. It is for a real WooCommerce store. It has [its own Start here](start-here-mysql.md).
 
-**Which one?** We recommend the MySQL option, with MySQL on PlanetScale. This page, the built-in database, is for small or simple sites. It passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
+**Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for small or simple sites. It passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
 
 ## 1. How do I install it?
 

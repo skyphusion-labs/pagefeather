@@ -21,7 +21,7 @@
 //       with its id and the exit code is 3.
 //   P1-P3  approach A: the plan probe is the first write of add, before any bucket, namespace or script (port of
 //       deploy/lib/plan-check.sh, #2197). Only an HTTP 200 with success is Paid; only a 4xx with code 100328 is Free.
-//   O1-O4  approach A, one command (pagefeather#1747): with no --hyperdrive, add runs `onboard planetscale` (its own preflight, #1742) AFTER
+//   O1-O4  approach A, one command (pagefeather#1747): with --planetscale (explicit; #2301 requires --hyperdrive or --planetscale), add runs `onboard planetscale` (its own preflight, #1742) AFTER
 //       the plan probe and BEFORE the first create, so a Workers Free account never gets a billed PlanetScale database and then a refusal.
 //       After the install, the post-install check (#1723, site-check.mjs) judges the site as operator and as visitor; a red check exits 1
 //       and a site not yet reachable exits 3. The site URL and the way to log in are printed last. No sample store is loaded (it is a
@@ -72,14 +72,15 @@ export const ocKvTitleFor = (name) => `pf-sa-${name}-oc`;
 export class Refusal extends Error {}
 const refuse = (m) => { throw new Refusal(m); };
 
-export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none] [--token-file <new file>] [--admin-file <new file>]\n'
+export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>]\n'
   + '       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]\n'
   + '       pagefeather worker remove <name> [--delete-data]\n'
   + '       pagefeather worker list\n'
   + 'A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.\n'
-  + 'One command for a new MySQL site (Workers Paid):  pagefeather worker add --kind a <name> --token-file <new file>\n'
-  + '  It checks the plan (Free is refused before anything is billed), makes the PlanetScale database and the Hyperdrive config (pagefeather onboard planetscale,\n'
-  + '  with its own checks), makes the site, runs the post-install check, then prints the site URL and how to log in. With --hyperdrive <id> it uses your own config instead.\n'
+  + 'A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:\n'
+  + '  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)\n'
+  + '  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).\n'
+  + '  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.\n'
   + 'remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).\n'
   + 'env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.';
 
@@ -97,13 +98,14 @@ export function checkName(name) {
 export function parseArgs(argv) {
   const [verb, ...rest] = Array.isArray(argv) ? argv.map(String) : [];
   if (!['add', 'remove', 'update', 'list'].includes(verb)) refuse(USAGE);
-  const o = { verb, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '' };
+  const o = { verb, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '', planetscale: false };
   const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file'], update: ['--placement'], remove: [], list: [] }[verb];
   for (let i = 0; i < rest.length; i++) {
     let a = rest[i]; let val;
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
     if (eq > 0) { val = a.slice(eq + 1); a = a.slice(0, eq); }
     if (a === '--delete-data' && verb === 'remove' && val === undefined) o.deleteData = true;
+    else if (a === '--planetscale' && verb === 'add' && val === undefined) o.planetscale = true;
     else if (a === '--sample-store' && verb === 'add') refuse('--sample-store is not available through the package: the sample store is a maintainer fixture that a clone cannot fetch (#2173). The command never loads it. Nothing was run.');
     else if (takes.includes(a)) {
       if (val === undefined) val = rest[++i];
@@ -118,13 +120,15 @@ export function parseArgs(argv) {
     if (o.kind !== 'wp' && o.kind !== 'a') refuse(`add needs --kind wp (b-dosql, Free or Paid) or --kind a (approach A, Paid).\n${USAGE}`);
     o.adminFile = resolve(o.adminFile || `${o.name}.admin.json`); // the admin password goes here, never to stdout or stderr
     if (o.kind === 'a') {
-      // With --hyperdrive (your own config) the placement is required, as before. Without it, add makes the database itself
-      // (onboard planetscale, after the plan check) and takes the placement from it; a --placement given still wins.
+      // #2301: PlanetScale is not the default. Approach A needs ONE explicit choice, made before any request:
+      // --hyperdrive <id> (your own config, placement required) or --planetscale (add makes the database, then takes the placement from it).
+      if (o.hyperdrive && o.planetscale) refuse(`add --kind a: --hyperdrive and --planetscale are two different choices. Give one. Nothing was run.\n${USAGE}`);
+      if (!o.hyperdrive && !o.planetscale) refuse(`add --kind a needs one explicit choice for the database. Nothing was run.\n  --hyperdrive <id>   use a Hyperdrive config you already have (from pagefeather onboard external, onboard azure, or by hand)\n  --planetscale       make a PlanetScale database: one Cloudflare bill, but slower (about twice the queries a page; pagefeather#2083)\n${USAGE}`);
       if (o.hyperdrive) {
         if (!HYPERDRIVE_ID_RE.test(o.hyperdrive)) refuse('add --kind a: --hyperdrive is the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.');
         placementOf(o.placement, 'add --kind a');
       } else if (o.placement) placementOf(o.placement, 'add --kind a');
-    } else if (o.hyperdrive || o.placement) refuse('--hyperdrive and --placement are for --kind a only.');
+    } else if (o.hyperdrive || o.placement || o.planetscale) refuse('--hyperdrive, --planetscale and --placement are for --kind a only.');
   }
   if (verb === 'update' && o.placement) placementOf(o.placement, 'update');
   return o;
@@ -325,7 +329,7 @@ async function defaultOnboard({ name, env, acct, token, fetchImpl, log, run, onM
 const printable = (s) => String(s).replace(/[^\x20-\x7e]/g, '');
 const dbLeft = (org, db) => `PlanetScale database ${printable(db)}${org ? ` in organization ${printable(org)}` : ''}: it may exist and it BILLS until you delete it (look with: pscale database list${org ? ` --org ${printable(org)}` : ''})`;
 async function onboardFor(ctx, a, env, io, err, made) {
-  err(`worker add: no --hyperdrive, so the database is made first (pagefeather onboard planetscale --name ${a.name}): a PlanetScale database billed through Cloudflare.`);
+  err(`worker add: --planetscale was given, so the database is made first (pagefeather onboard planetscale --name ${a.name}): a PlanetScale database billed through Cloudflare.`);
   let named = false; // O1: recorded the moment the create succeeds, not when onboard returns
   const onMade = ({ org, database }) => { named = true; made.push(dbLeft(org, database)); };
   const r = await (io.onboard || defaultOnboard)({ name: a.name, env, acct: ctx.acct, token: ctx.token, fetchImpl: ctx.fetchImpl, log: err, run: io.onboardRun, onMade, skipPreflight: io.onboardSkipPreflight });
@@ -373,7 +377,7 @@ async function addRun(ctx, a, env, io, adminPassword) {
   let uploadStarted = false;
   let hyperdriveId = a.hyperdrive; let provider = env.HYPERDRIVE_PROVIDER || undefined; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
   try {
-    if (a.kind === 'a' && !a.hyperdrive) { // O2: after the plan probe above, before the first create
+    if (a.kind === 'a' && a.planetscale) { // O2: after the plan probe above, before the first create
       onboarded = await onboardFor(ctx, a, env, io, err, made);
       hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;
       if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';

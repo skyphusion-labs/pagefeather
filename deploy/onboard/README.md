@@ -15,7 +15,7 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
 
     node deploy/onboard/onboard.mjs <provider> --name <config-name> [--out FILE] [--dry-run]
 
-- `<provider>`: `planetscale`, `azure`, `vultr`, or `external`. A new site uses `planetscale` (ps1204, #1707). `azure` is legacy: only the pc1202 conformance run still uses it, until #1705.
+- `<provider>` (required, no default): `azure`, `external`, `planetscale` (supported: one Cloudflare bill, but slower, #2083) or `vultr`. `azure` is legacy: only the pc1202 conformance run still uses it, until #1705.
 - `--name`: the Hyperdrive config name (lower case, digits, hyphens, 1 to 40).
   May also be given as `ONBOARD_NAME`.
 - `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...`, `PROVIDER=...` (and, for `planetscale`, `PLACEMENT=...`, and `PS_ORG=...`, `PS_DATABASE=...` and `MADE_BY=onboard` for the database it made: `site remove` can then offer to delete it, #1749) to FILE, for Phase 2
@@ -103,7 +103,9 @@ no new config):
     HYPERDRIVE_ID=84ab72d4ef5d479a99348b436b44f717 \
       node deploy/onboard/onboard.mjs azure --name wpref-a
 
-### planetscale (the default for a new site)
+### planetscale (supported: one Cloudflare bill, but slower)
+
+Not the default: no provider is. It has no triggers, so `OBJECT_CACHE_VERSIONS` is off and a page runs about twice the queries (pagefeather#2083).
 
 **Preflight (#1742, #1746).** `node deploy/onboard/onboard.mjs planetscale --check` runs only the preflight, creates
 nothing, and exits 0 only if every check passes. It reports ALL failures in one run, each with its fix and the

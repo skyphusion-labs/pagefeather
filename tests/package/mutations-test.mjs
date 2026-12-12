@@ -82,7 +82,7 @@ mutant('a failed name read fails the command', 'shell-test.mjs', [['deploy/provi
 mutant('the account name read is fatal in main (printEffective throws when it is not read)', 'shell-test.mjs', [['deploy/provision/effective.mjs', "  const zoneId = env.WFP_SAAS_ZONE_ID || '';", "  if (ctx.acct && !acctName) throw new Error('account name not read');\n  const zoneId = env.WFP_SAAS_ZONE_ID || '';"]]);
 
 // TM-NP1209-23: planetscale and external only
-mutant('onboard accepts azure and vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['planetscale', 'external'];", "['planetscale', 'external', 'azure', 'vultr'];"]]);
+mutant('onboard accepts azure and vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['external', 'planetscale']; // plain", "['external', 'planetscale', 'azure', 'vultr']; // plain"]]);
 
 // TM-NP1209-24: the effective settings before the first write
 mutant('site remove prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await removeCommand", 'await removeCommand']]);
@@ -139,12 +139,14 @@ mutant('worker add --kind a: the probe Worker is not cleaned up', SA, [[SF, "   
 mutant('worker add --kind a: onboard runs BEFORE the plan check (a Free account gets a billed database, then a refusal) (O2)', SA, [[SF, "  if (a.kind === 'a') { // P1: the first WRITE", "  if (a.kind === 'a' && !a.hyperdrive) await onboardFor(ctx, a, env, io, err);\n  if (a.kind === 'a') { // P1: the first WRITE"]]);
 mutant('worker add --kind a: the plan check is skipped when onboard makes the database (O2)', SA, [[SF, "  if (a.kind === 'a') { // P1: the first WRITE", "  if (a.kind === 'a' && a.hyperdrive) { // P1: the first WRITE"]]);
 mutant('worker add --kind a: onboard runs before the bundle is had (O2)', SA, [[SF, "  const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io); // before onboard", "  if (a.kind === 'a' && !a.hyperdrive) await onboardFor(ctx, a, env, io, err);\n  const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io); // before onboard"]]);
-mutant('worker add --kind a: onboard is never run (O1)', SA, [[SF, "    if (a.kind === 'a' && !a.hyperdrive) { // O2", "    if (false) { // O2"]]);
+mutant('worker add --kind a: onboard is never run (O1)', SA, [[SF, "    if (a.kind === 'a' && a.planetscale) { // O2", "    if (false) { // O2"]]);
 mutant('worker add --kind a: the Worker binds a config that is not the one onboard made (O1)', SA, [[SF, "      hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale';", "      provider = 'planetscale';"]]);
 mutant('worker add --kind a: the PlanetScale provider and sql_mode are not passed on (O1)', SA, [[SF, "provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;", "provider = undefined; sqlMode = undefined;"]]);
 mutant('worker add --kind a: the placement onboard derived is not used (O1)', SA, [[SF, "      if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';", "      if (!placementText) placementText = 'none';"]]);
 mutant('worker add --kind a: a stop after onboard does not name the Hyperdrive config left behind (O1)', SA, [[SF, "      made.push(`Hyperdrive config ${hyperdriveId}`);", "      void (`Hyperdrive config ${hyperdriveId}`);"]]);
-mutant('worker add --kind a: onboard is called even with --hyperdrive (the config given is ignored) (O1)', SA, [[SF, "    if (a.kind === 'a' && !a.hyperdrive) { // O2", "    if (a.kind === 'a') { // O2"]]);
+mutant('worker add --kind a: onboard is called even with --hyperdrive (the config given is ignored) (O1)', SA, [[SF, "    if (a.kind === 'a' && a.planetscale) { // O2", "    if (a.kind === 'a') { // O2"]]);
+mutant('worker add --kind a: neither --hyperdrive nor --planetscale is accepted (#2301)', SA, [[SF, "if (!o.hyperdrive && !o.planetscale) refuse", "if (false) refuse"]]);
+mutant('onboard: a missing provider exits 1, not 2 (#2301)', 'shell-test.mjs', [['bin/shell.mjs', "{ exitCode: 2 }); // a refusal: nothing was run\n      }", "{ exitCode: 1 }); // a refusal: nothing was run\n      }"]]);
 mutant('worker add --kind a: onboard preflight (#1742) is skipped', 'standalone-test.mjs', [['deploy/onboard/onboard.mjs', "if (provider === 'planetscale' && !io.skipPreflight) {", "if (false) {"]]);
 mutant('worker add --kind a: onboard does not report the database the moment it is created (ernst 1a, 1b)', SA, [['deploy/onboard/onboard.mjs', "  if (io.onMade) io.onMade({ org, database: db });", "  if (false) io.onMade({ org, database: db });"], [SF, "  if (!named && r && r.ps_database) {", "  if (false) {"]]);
 mutant('worker add --kind a: onboard returning no id does not name the database (ernst 1c)', SA, [[SF, "  if (!named && r && r.ps_database) {", "  if (false) {"]]);

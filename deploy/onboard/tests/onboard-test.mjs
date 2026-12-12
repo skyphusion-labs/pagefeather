@@ -66,9 +66,12 @@ await ok('parseArgs accepts a provider and --name/--out/--dry-run', () => {
   return a.provider === 'external' && a.opts.name === 'wp-x' && a.opts.out === '/t/f' && a.opts.dryRun === true;
 });
 await ok('parseArgs lists all four providers', () =>
-  JSON.stringify(PROVIDERS) === JSON.stringify(['azure', 'planetscale', 'vultr', 'external']));
+  JSON.stringify(PROVIDERS) === JSON.stringify(['azure', 'external', 'planetscale', 'vultr']));
 await ok('parseArgs rejects an unknown provider', () => throws(() => parseArgs(['mongo', '--name', 'x'])));
-await ok('parseArgs rejects a missing provider', () => throws(() => parseArgs([])));
+await ok('parseArgs rejects a missing provider with exit code 2, lists every provider, and names no default (#2301)', () => {
+  try { parseArgs([]); return false; } catch (e) { return e.exitCode === 2 && PROVIDERS.every((p) => e.message.includes(p)) && /no default/.test(e.message) && !/the default/i.test(e.message); }
+});
+await ok('parseArgs rejects an unknown provider with exit code 2', () => { try { parseArgs(['mongo']); return false; } catch (e) { return e.exitCode === 2; } });
 await ok('parseArgs rejects an unknown option (secrets are env-only)', () => throws(() => parseArgs(['external', '--password', 'p'])));
 
 // ---- name validation --------------------------------------------------------

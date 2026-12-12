@@ -33,8 +33,9 @@ const frontDoorName = (name) => `wp-${name}`;
 // "Get Hyperdrive Configuration": the password is write-only).
 export const DB_KEY_PREFIX = '_db/';
 // The providers the store choice offers: a FIXED set, read with Object.hasOwn (a plain lookup answers for
-// `constructor` and `__proto__`). PlanetScale is the recommended one again (psi1205, #1709); it was left out under
-// #431 ruling 2. Each is mapped to a name in the capabilities table (deploy/provision/provider-caps.mjs), which gives
+// `constructor` and `__proto__`). No provider is the default and none is pre-chosen (#2301): the owner chooses, and an add with no provider is
+// refused. PlanetScale is a supported option, one Cloudflare bill but slower (pagefeather#2083); it is offered again
+// (psi1205, #1709; it was left out under #431 ruling 2). Each is mapped to a name in the capabilities table (deploy/provision/provider-caps.mjs), which gives
 // the per-statement sql_mode and whether the versions table is on. The mode is NEVER typed: addSite derives it from
 // the stored provider, on the server.
 export const PROVIDERS = { planetscale: 'PlanetScale', azure: 'Azure Database for MySQL', mysql: 'Another MySQL 8' };
