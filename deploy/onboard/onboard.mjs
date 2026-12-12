@@ -444,7 +444,7 @@ export async function onboard(provider, io) {
     return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, placement: azPlacement, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; nothing was made on the server', reused: true });
   }
 
-  // pagefeather#2371: the CA first, so a token without the Mutual TLS permission stops here, before a database or user is made.
+  // pagefeather#2371: the CA first, so a token without Account: SSL and Certificates, Write stops here, before a database or user is made.
   let mtls;
   if (provider === 'azure') {
     requireEnv(io.env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure'); // the cheap input checks first, as resolveAzure does

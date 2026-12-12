@@ -10,7 +10,7 @@ import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
-import { WP_SQL_MODE, pemSha256 } from '../hyperdrive.mjs';
+import { WP_SQL_MODE, pemFingerprints } from '../hyperdrive.mjs';
 import { AZURE_CA_PEM, AZURE_CA_SHA256, AZURE_CA_NAME } from '../azure-ca.mjs';
 import { X509Certificate } from 'node:crypto';
 import { parseArgs, onboard, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
@@ -48,7 +48,7 @@ function fakeRun(impl) {
 const CA_ID = 'ca000000000000000000000000000001';
 function cfHandler(m, p, b) {
   if (p.endsWith('/createDatabaseSignature')) return { obj: { success: true, result: { account_id: 'ACCT', timestamp: 1, signature: 'sig' }, errors: [] } };
-  if (m === 'GET' && p.endsWith('/mtls_certificates')) return { obj: { success: true, result: [], errors: [] } };
+  if (m === 'GET' && p.split('?')[0].endsWith('/mtls_certificates')) return { obj: { success: true, result: [], errors: [] } };
   if (m === 'POST' && p.endsWith('/mtls_certificates')) return { obj: { success: true, result: { id: CA_ID, name: b.name, ca: true }, errors: [] } };
   if (m === 'POST' && p.endsWith('/hyperdrive/configs')) return { obj: { success: true, result: { id: '0123456789abcdef0123456789abcdef', name: b.name, origin: { scheme: 'mysql', host: b.origin.host, database: b.origin.database, user: b.origin.user }, caching: { disabled: true } }, errors: [] } };
   if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: p.split('/').pop(), origin: { host: 'srv1.mysql.database.azure.com', database: 'wpsite', user: 'u0123456789abcdef' } }, errors: [] } };
@@ -695,9 +695,9 @@ await ok('derive placementFromHost (#1766): a PlanetScale direct host gives the 
 
 // ---- azure: VERIFY_IDENTITY with the DigiCert Global Root G2 CA (pagefeather#2371) ---------------------------------------
 const FAKE_PEM = '-----BEGIN CERTIFICATE-----\nAAECAwQFBgcICQ==\n-----END CERTIFICATE-----\n'; // some other certificate: other bytes, other fingerprint
-const caList = (items) => (m, p, b) => (m === 'GET' && p.endsWith('/mtls_certificates')) ? { obj: { success: true, result: items, errors: [] } } : cfHandler(m, p, b);
+const caList = (items) => (m, p, b) => (m === 'GET' && p.split('?')[0].endsWith('/mtls_certificates')) ? { obj: { success: true, result: items, errors: [] } } : cfHandler(m, p, b);
 await ok('azure CA: the vendored PEM has the DigiCert Global Root G2 fingerprint (the node X509 parser and the Web Crypto path agree)', async () =>
-  new X509Certificate(AZURE_CA_PEM.trim()).fingerprint256 === AZURE_CA_SHA256 && (await pemSha256(AZURE_CA_PEM)) === AZURE_CA_SHA256
+  new X509Certificate(AZURE_CA_PEM.trim()).fingerprint256 === AZURE_CA_SHA256 && (await pemFingerprints(AZURE_CA_PEM)).join() === AZURE_CA_SHA256
   && AZURE_CA_SHA256 === 'CB:3C:CB:B7:60:31:E5:E0:13:8F:8D:D3:9A:23:F9:DE:47:FF:C3:5E:43:C1:14:4C:EA:27:D4:6A:5A:B1:CB:5F');
 await ok('azure CA: a CA with the right fingerprint is reused (any name), nothing is uploaded, and the create body carries the mtls fields', async () => {
   const fetchImpl = fakeFetch(caList([{ id: 'ca00000000000000000000000000beef', name: 'someone-elses-name', ca: true, certificates: AZURE_CA_PEM }]));
@@ -712,7 +712,7 @@ await ok('azure CA: a CA with another fingerprint is NOT reused: the vendored PE
   await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() }));
   const up = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'));
   const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
-  return up && up.body.name === AZURE_CA_NAME && up.body.ca === true && (await pemSha256(up.body.certificates)) === AZURE_CA_SHA256
+  return up && up.body.name === AZURE_CA_NAME && up.body.ca === true && (await pemFingerprints(up.body.certificates)).join() === AZURE_CA_SHA256
     && post.body.mtls.ca_certificate_id === CA_ID && post.body.mtls.sslmode === 'VERIFY_IDENTITY';
 });
 await ok('azure CA: a matching certificate that is not a CA (ca false) is not reused; no list at all uploads', async () => {
@@ -721,11 +721,33 @@ await ok('azure CA: a matching certificate that is not a CA (ca false) is not re
   return fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'));
 });
 await ok('azure CA: a token without the permission stops BEFORE site_db.py makes a database, and the error names the permission', async () => {
-  const fetchImpl = fakeFetch((m, p, b) => (p.endsWith('/mtls_certificates') ? { status: 403, obj: { success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null } } : cfHandler(m, p, b)));
+  const fetchImpl = fakeFetch((m, p, b) => (p.split('?')[0].endsWith('/mtls_certificates') ? { status: 403, obj: { success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null } } : cfHandler(m, p, b)));
   const run = siteDbRun();
   let m = '';
   try { await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run })); } catch (e) { m = e.message; }
-  return /Mutual TLS Certificates/.test(m) && run.calls.length === 0 && !fetchImpl.calls.some((c) => c.path.endsWith('/hyperdrive/configs'));
+  return /SSL and Certificates, Write/.test(m) && !/permission, read and edit/.test(m) && run.calls.length === 0 && !fetchImpl.calls.some((c) => c.path.endsWith('/hyperdrive/configs'));
+});
+await ok('azure CA: a CA on PAGE 2 of the list is found (result_info is followed); a miss on page 1 does not upload a duplicate', async () => {
+  const filler = Array.from({ length: 50 }, (_, i) => ({ id: `f${i}`, name: `f${i}`, ca: true, certificates: FAKE_PEM }));
+  const fetchImpl = fakeFetch((m, p, b) => {
+    if (m === 'GET' && p.split('?')[0].endsWith('/mtls_certificates')) {
+      const page = Number(/page=(\d+)/.exec(p)[1]);
+      return { obj: { success: true, result: page === 1 ? filler : [{ id: 'ca00000000000000000000000000cafe', name: 'x', ca: true, certificates: AZURE_CA_PEM }], result_info: { page, per_page: 50, total_pages: 2, total_count: 51 }, errors: [] } };
+    }
+    return cfHandler(m, p, b);
+  });
+  await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() }));
+  const gets = fetchImpl.calls.filter((c) => c.method === 'GET' && c.path.includes('/mtls_certificates'));
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return gets.length === 2 && /page=1/.test(gets[0].path) && /page=2/.test(gets[1].path) && post.body.mtls.ca_certificate_id === 'ca00000000000000000000000000cafe'
+    && !fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'));
+});
+await ok('azure CA: a certificate text that holds the root AND another certificate is not reused (exactly one certificate, exactly the root)', async () => {
+  const fetchImpl = fakeFetch(caList([{ id: 'ca00000000000000000000000000b00b', name: 'bundle', ca: true, certificates: `${AZURE_CA_PEM.trim()}\n${FAKE_PEM}` }]));
+  await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() }));
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return (await pemFingerprints(`${AZURE_CA_PEM.trim()}\n${FAKE_PEM}`)).length === 2
+    && fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates')) && post.body.mtls.ca_certificate_id === CA_ID;
 });
 await ok('azure CA: the out file and the log carry no certificate text', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');

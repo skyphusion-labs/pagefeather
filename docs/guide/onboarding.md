@@ -64,7 +64,7 @@ The onboarding step reads your provider choice and makes the Hyperdrive configur
 
 Output of this step: the id of one Hyperdrive configuration, plus the `SQL_MODE` the provider needs. Step 3 takes both as input.
 
-Set your Cloudflare account id and an API token that can edit Hyperdrive (for `azure`, also Mutual TLS Certificates, Edit), then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `azure`, `external`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
+Set your Cloudflare account id and an API token that can edit Hyperdrive (for `azure`, also SSL and Certificates, Write), then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `azure`, `external`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
@@ -346,7 +346,7 @@ You can run the same steps with no clone of this repository. The npm package `pa
   | Account | Workers Scripts Edit | setup, teardown, site add and remove |
   | Account | Workers KV Storage Edit | setup, teardown, site add and remove |
   | Account | Hyperdrive Edit | onboard, site add and remove |
-  | Account | Mutual TLS Certificates Edit | `onboard azure` (finds or uploads the CA certificate for `VERIFY_IDENTITY`) |
+  | Account | SSL and Certificates Write | `onboard azure` (finds or uploads the CA certificate for `VERIFY_IDENTITY`); the account group, not the zone group of the same name below; not "Access: Mutual TLS Certificates", which a list call refuses (measured, pagefeather#2371) |
   | Account | Hyperdrive PlanetScale Setup | onboard (Hyperdrive Edit does not cover it) |
   | Account | Workers R2 Storage Edit | site remove (the media bucket) |
   | Account | Queues Edit | site remove (the email queues) |

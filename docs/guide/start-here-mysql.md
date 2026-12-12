@@ -54,7 +54,7 @@ We use two names, as on [Start here](start-here.md):
    - Account, **Workers KV Storage**, Edit
    - Account, **Workers R2 Storage**, Edit
    - Account, **Hyperdrive**, Edit
-   - Account, **Mutual TLS Certificates**, Edit (only for `onboard azure`: it finds or uploads the one CA certificate that makes the Azure connection check the server's host name, [why](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-ernst-f1-measured-pagefeather2371))
+   - Account, **SSL and Certificates**, Write, account scope (only for `onboard azure`; not the Access mutual TLS group: it finds or uploads the one CA certificate that makes the Azure connection check the server's host name, [why](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-ernst-f1-measured-pagefeather2371))
    - Account, **Hyperdrive PlanetScale Setup** (only for a new PlanetScale database made through Cloudflare, see [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare); Hyperdrive Edit does not cover it)
    - Account, **Account Settings**, Read (in the measured token of the site commands; not shown to be needed, [the measured list](../../deploy/wfp/README.md#the-deploy-token))
    - Account, **Vectorize**, Read (the `deploy/wfp/site` commands of the [onboarding guide](onboarding.md) read the site's search index, to check what exists. Read cannot make or delete an index.)

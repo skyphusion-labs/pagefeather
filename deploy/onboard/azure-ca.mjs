@@ -1,6 +1,6 @@
 // The Azure MySQL server certificate chain ends at DigiCert Global Root G2 (measured on pf-mysql-test, pagefeather#2371).
 // Hyperdrive VERIFY_IDENTITY needs that root as an account CA certificate. It is vendored here, not downloaded at run time,
-// and the fingerprint below is asserted in a test (deploy/onboard/tests/azure-ca-test.mjs) against the PEM. A .pem file would
+// and the fingerprint below is asserted against the PEM in the azure CA tests of deploy/onboard/tests/onboard-test.mjs. A .pem file would
 // be refused by the package deny list, so the PEM is a string. It is a public root, not a secret.
 export const AZURE_CA_NAME = 'pagefeather-azure-digicert-g2';
 export const AZURE_CA_SHA256 = 'CB:3C:CB:B7:60:31:E5:E0:13:8F:8D:D3:9A:23:F9:DE:47:FF:C3:5E:43:C1:14:4C:EA:27:D4:6A:5A:B1:CB:5F';
