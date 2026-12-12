@@ -161,7 +161,10 @@ export function retryVerdict(sql, tempTables = null) {
 	for (const t of toks) {
 		if (t.kind !== 'str') continue;
 		if (isCall(text, t.end)) return refuse('string-call');
-		if (t.raw[0] === '"' && tempTables && tempTables.size && tempTables.has(t.raw.slice(1, -1).replace(/""/g, '"').toLowerCase())) return refuse('temp-table');
+		if (t.raw[0] !== '"') continue;
+		const name = t.raw.slice(1, -1).replace(/""/g, '"').toLowerCase();
+		if (tempTables?.has(name)) return refuse('temp-table');
+		if (dotBefore(text, t.start) && DIALECT_WORDS.has(name)) return refuse('keyword:' + shortWord(name));
 	}
 	// 2. the first word, and how many head tokens it consumes.
 	const first = words[0].text;
@@ -191,6 +194,7 @@ export function retryVerdict(sql, tempTables = null) {
 		if (i < head) continue;
 		const call = isCall(text, t.end);
 		if (t.kind === 'quoted') {
+			if (dotBefore(text, t.start) && DIALECT_WORDS.has(t.text)) return refuse('keyword:' + shortWord(t.text));
 			if (call) return refuse('quoted-function'); // a backtick name before "(" is a stored function, never a built-in
 			continue;
 		}
@@ -216,9 +220,21 @@ export function retryableRead(sql, tempTables = null) {
 	return retryVerdict(sql, tempTables).ok;
 }
 
-// The table a CREATE TEMPORARY TABLE names, lowercased (backtick-quoted or bare), or null.
+// Return the table name without its schema. Accept both SQL identifier quote styles.
+const TEMP_TABLE_HEAD = /^\s*CREATE\s+TEMPORARY\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?/i;
+const TEMP_TABLE_PART = /^`(?:[^`]|``)+`|^"(?:[^"]|"")+"|^[A-Za-z0-9_$]+/;
+
 export function tempTableName(sql) {
-	const m = /^\s*CREATE\s+TEMPORARY\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`((?:[^`]|``)+)`|([A-Za-z0-9_$]+))/i.exec(String(sql || ''));
-	if (!m) return null;
-	return (m[1] !== undefined ? m[1].replace(/``/g, '`') : m[2]).toLowerCase();
+	const text = String(sql || '');
+	const head = TEMP_TABLE_HEAD.exec(text);
+	if (!head) return null;
+	const rest = text.slice(head[0].length);
+	const first = TEMP_TABLE_PART.exec(rest);
+	if (!first) return null;
+	const suffix = rest.slice(first[0].length).trimStart();
+	const name = suffix.startsWith('.') ? TEMP_TABLE_PART.exec(suffix.slice(1).trimStart())?.[0] : first[0];
+	if (!name) return null;
+	if (name.startsWith('`')) return name.slice(1, -1).replace(/``/g, '`').toLowerCase();
+	if (name.startsWith('"')) return name.slice(1, -1).replace(/""/g, '"').toLowerCase();
+	return name.toLowerCase();
 }

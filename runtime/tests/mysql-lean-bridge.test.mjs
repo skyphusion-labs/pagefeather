@@ -398,7 +398,20 @@ live('#1359 the one-shot query is bounded too', async () => {
 // #1810: the retry decision fails CLOSED. Rule 1: any statement is sent again only when the client proves the packet never
 // reached writer.write(). Rule 2: otherwise only a pure read, by allow lists on the first word, every reserved word and every
 // called function. Nothing comes from the error text, and a comment is code.
-import { retryVerdict } from '../mysql-fault.mjs';
+import { retryVerdict, tempTableName } from '../mysql-fault.mjs';
+
+test('CREATE TEMPORARY TABLE records the unqualified table name', () => {
+	assert.equal(tempTableName('CREATE TEMPORARY TABLE "Scratch" (x INT)'), 'scratch');
+	assert.equal(tempTableName('CREATE TEMPORARY TABLE IF NOT EXISTS db.`Scratch` (x INT)'), 'scratch');
+	assert.equal(tempTableName('CREATE TEMPORARY TABLE "db"."Scratch" (x INT)'), 'scratch');
+	assert.equal(tempTableName('CREATE TEMPORARY TABLE db.'), null);
+});
+
+test('qualified dialect words are refused even when quoted', () => {
+	assert.equal(retryVerdict('SELECT t.`nextval` FROM t').reason, 'keyword:nextval');
+	assert.equal(retryVerdict('SELECT t."nextval" FROM t').reason, 'keyword:nextval');
+	assert.equal(retryVerdict('SELECT `nextval` FROM t').ok, true);
+});
 const MODES = 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 const HINT = `SELECT /*+ SET_VAR(sql_mode='${MODES}') */ `; // as wpdb sends it (php/hyperdrive-sql-mode.php skyphusion_hd_hint)
 const NOT_RETRIED = [
