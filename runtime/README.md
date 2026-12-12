@@ -23,6 +23,8 @@ Admin login for the local spike: `admin` / `local-spike-password`. These and the
 
 A response has `x-d1-calls`, `x-d1-ms`, `x-d1-failures` and `x-php-ms` (on Cloudflare, wall time at I/O points, not CPU: #716, `docs/research/perf-dosql.md` "Citing CPU") (and the other timing and statistics headers listed in `perf-headers.mjs`) only when the request carries the valid `x-spike-token`, or when the Worker has the var `PERF_HEADERS=on`. `GET /_last` returns the statements of the last request.
 
+The [local Deno target](deno/README.md) runs one WordPress site with SQLite.
+
 ## Deploy
 
 ```sh
