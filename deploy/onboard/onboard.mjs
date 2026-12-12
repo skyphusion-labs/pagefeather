@@ -28,7 +28,7 @@ import { constants as fsc } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
-  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, AZURE_SSLMODE,
+  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE,
 } from './hyperdrive.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
 import { sqlModeOk, providerCaps, providerFromHost, resolveProvider } from '../provision/provider-caps.mjs';
@@ -50,7 +50,7 @@ export const PROVIDER_NOTES = {
   planetscale: 'supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)',
   vultr: 'a MySQL host made with Terraform in deploy/mysql',
 };
-export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check] [--host <server>.mysql.database.azure.com (azure only)]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;
+export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check] [--tls-upgrade (azure, with HYPERDRIVE_ID)] [--host <server>.mysql.database.azure.com (azure only)]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;
 
 // A Hyperdrive config name: lower case, digits, hyphens, 1 to 40, no leading or
 // trailing hyphen. It is the only operator-supplied label that reaches the CF
@@ -88,11 +88,13 @@ export function parseArgs(argv) {
     else if (a === '--out') opts.out = rest[++i];
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--check') opts.check = true;
+    else if (a === '--tls-upgrade') { if (provider !== 'azure') throw new Error('--tls-upgrade is only for the azure provider'); opts.tlsUpgrade = true; }
     else if (a === '--host') { if (provider !== 'azure') throw new Error('--host is only for the azure provider'); opts.host = rest[++i]; if (!opts.host || opts.host.startsWith('--')) throw new Error('--host needs a value: <server>.mysql.database.azure.com'); }
     else if (a === '--placement') { if (provider !== 'azure') throw new Error('--placement is only for the azure provider (the others use PLACEMENT in the environment or derive it)'); opts.placement = rest[++i]; if (!opts.placement || opts.placement.startsWith('--')) throw new Error('--placement needs a value: azure:<region>'); }
     else throw new Error(`unknown option: ${a} (secrets and provider params come from the environment, see README)`);
   }
   if (opts.check && provider !== 'planetscale' && provider !== 'azure') throw new Error('--check is only for the planetscale and azure providers');
+  if (opts.check && opts.tlsUpgrade) throw new Error('--tls-upgrade changes a config: do not combine it with --check');
   if (opts.check && (opts.dryRun || opts.out)) throw new Error('--check runs the preflight only: do not combine it with --dry-run or --out');
   return { provider, opts };
 }
@@ -343,10 +345,11 @@ export function psDerive(name, env) {
 
 // A dry-run PLAN: no secrets, no create, no side effects. It states the provider,
 // the non-secret target it would use, and that caching is disabled.
-function planFor(provider, name, env) {
+function planFor(provider, name, env, tlsUpgrade = false) {
   const base = { provider, config_name: name, caching: 'disabled', sql_mode: providerSqlMode(provider) };
   if (provider === 'azure') {
     const reuse = env.HYPERDRIVE_ID ? { reuse_hyperdrive_id: env.HYPERDRIVE_ID } : {};
+    if (reuse.reuse_hyperdrive_id && tlsUpgrade) return { ...base, ...reuse, placement: azurePlacement(env), tls_upgrade: true, note: `would read the existing Hyperdrive config, refuse it unless its host ends .mysql.database.azure.com, and if it is not already ${AZURE_SSLMODE} with the DigiCert Global Root G2 CA, reuse or upload that CA, PATCH only the mtls setting, and read it back (nothing is made on the server; no database or user is created)` };
     if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, placement: azurePlacement(env), note: 'would read the existing Hyperdrive config and reuse it (nothing is made on the server; no database or user is created)' };
     return { ...base, placement: azurePlacement(env), host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
       admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
@@ -368,6 +371,7 @@ export async function onboard(provider, io) {
     return { check: true, ...(await preflight(io, { provider, scope: 'install' })) };
   }
   const name = io.name;
+  if (io.tlsUpgrade && (provider !== 'azure' || !io.env.HYPERDRIVE_ID)) throw new Error('the TLS upgrade (--tls-upgrade or AZ_TLS_UPGRADE=1) needs the azure provider and HYPERDRIVE_ID: it changes an existing config');
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
   const sqlMode = providerSqlMode(provider);
@@ -383,7 +387,7 @@ export async function onboard(provider, io) {
   if (provider === 'planetscale') derived = psDerive(name, io.env);
 
   if (io.dryRun) {
-    return { dryRun: true, ...planFor(provider, name, io.env) };
+    return { dryRun: true, ...planFor(provider, name, io.env, Boolean(io.tlsUpgrade)) };
   }
 
   // The Cloudflare token shape, once, before any request or provider step, on every provider path (a bad value makes
@@ -440,7 +444,10 @@ export async function onboard(provider, io) {
       throw new Error('refusing: the existing Hyperdrive config runs as the admin login; make a per-site user with site_db.py and a new config');
     }
     io.log(`azure: reusing existing Hyperdrive config ${existing.id} (not recreated; nothing made on the server)`);
-    if (!existing.mtls || existing.mtls.sslmode !== AZURE_SSLMODE) io.log(`azure: note: config ${existing.id} does not use ${AZURE_SSLMODE} (the host name is not checked); it was not changed. See deploy/azure-mysql/README.md, TLS to Hyperdrive`);
+    if (io.tlsUpgrade) {
+      const up = await upgradeAzureTls(ctx, existing.id);
+      io.log(up.changed ? `azure: config ${existing.id} upgraded to ${AZURE_SSLMODE} with CA ${up.ca_id} (${up.reused_ca ? 'reused' : 'uploaded'}); read back and confirmed` : `azure: config ${existing.id} already uses ${AZURE_SSLMODE} with the DigiCert Global Root G2 CA ${up.ca_id}; nothing changed`);
+    } else if (!existing.mtls || existing.mtls.sslmode !== AZURE_SSLMODE) io.log(`azure: note: config ${existing.id} does not use ${AZURE_SSLMODE} (the host name is not checked); it was not changed (add --tls-upgrade or AZ_TLS_UPGRADE=1 to upgrade it). See deploy/azure-mysql/README.md, TLS to Hyperdrive`);
     return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, placement: azPlacement, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; nothing was made on the server', reused: true });
   }
 
@@ -537,7 +544,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const io = {
     env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
     acct: env.CLOUDFLARE_ACCOUNT_ID || env.ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
-    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun), check: Boolean(opts.check),
+    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun), check: Boolean(opts.check), tlsUpgrade: Boolean(opts.tlsUpgrade) || env.AZ_TLS_UPGRADE === '1',
     mysqlTfDir: join(here, '..', 'mysql'),
   };
   const result = await onboard(provider, io);
