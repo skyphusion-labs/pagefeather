@@ -94,3 +94,19 @@ python3 -I runtime/tests/deno-smoke.py --http-sql --profile-sql
   SQL database.
 - Add an edge host adapter and a persistent media backend before deploying a
   site. The local rehearsal does not provision a Bunny Storage zone.
+
+## Follow-up local measurements
+
+The reviewed build repeated the SQL counts above with both optimizations on.
+Five starts of the direct SQLite mode on macOS reached the listening state in
+78 to 125 ms. The first home page took 711 to 1,065 ms after listening.
+Resident process memory was 88.6 to 89.4 MiB at listening and 210.0 to
+273.0 MiB after the first home page. These measurements include local Deno
+and PHP and cannot establish Bunny isolate memory use.
+
+The first two SQL requests enable SQLite foreign keys and read the pinned
+translator's saved driver version. The experimental
+`--prefetch-driver-version` switch combines those two operations when the
+translator reads the version immediately. Run the profiled HTTP smoke test
+with and without the switch after security review. The expected saving is
+one SQL request per matching page request.

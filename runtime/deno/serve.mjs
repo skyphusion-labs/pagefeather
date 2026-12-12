@@ -85,17 +85,18 @@ async function privateDatabase(path, install) {
 }
 
 async function run() {
-	const flags = new Set(['--no-option-prime', '--no-schema-prefetch', '--prime-rest-terms']);
+	const flags = new Set(['--no-option-prime', '--no-schema-prefetch', '--prime-rest-terms', '--prefetch-driver-version']);
 	const args = Deno.args.filter((arg) => !flags.has(arg));
 	const [command, dataDir, portArg = '8000', sqlUrl] = args;
 	const port = Number(portArg);
 	if (args.length > 4 || !['install', 'serve'].includes(command) || !dataDir || !/^\d+$/.test(portArg) || port < 1 || port > 65535) {
-		throw new Error('Usage: serve.mjs <install|serve> <data-directory> [port] [local-sql-url] [--no-option-prime] [--no-schema-prefetch] [--prime-rest-terms]');
+		throw new Error('Usage: serve.mjs <install|serve> <data-directory> [port] [local-sql-url] ' + [...flags].map((flag) => '[' + flag + ']').join(' '));
 	}
 	const sqlToken = sqlUrl ? Deno.env.get('PAGEFEATHER_DENO_SQL_TOKEN') : undefined;
 	if (sqlUrl && !/^[a-f0-9]{64}$/.test(sqlToken ?? '')) throw new Error('A local SQL fixture token is required');
 	const httpSql = sqlUrl ? connectLocalHttpSql(sqlUrl, fetch, {
 		prefetchSchema: command === 'serve' && !Deno.args.includes('--no-schema-prefetch'),
+		prefetchDriverVersion: command === 'serve' && Deno.args.includes('--prefetch-driver-version'),
 		token: sqlToken,
 	}) : null;
 	const plugins = [];

@@ -212,8 +212,9 @@ def main():
     parser.add_argument("--no-option-prime", action="store_true")
     parser.add_argument("--no-schema-prefetch", action="store_true")
     parser.add_argument("--prime-rest-terms", action="store_true")
+    parser.add_argument("--prefetch-driver-version", action="store_true")
     args = parser.parse_args()
-    if (args.profile_sql or args.no_option_prime or args.no_schema_prefetch) and not args.http_sql:
+    if (args.profile_sql or args.no_option_prime or args.no_schema_prefetch or args.prefetch_driver_version) and not args.http_sql:
         parser.error("Profiling and SQL optimization switches require --http-sql")
     if args.prime_rest_terms and not args.profile_sql:
         parser.error("--prime-rest-terms requires --http-sql --profile-sql")
@@ -237,6 +238,8 @@ def main():
             backend.append("--no-schema-prefetch")
         if args.prime_rest_terms:
             backend.append("--prime-rest-terms")
+        if args.prefetch_driver_version:
+            backend.append("--prefetch-driver-version")
         server_address = f"127.0.0.1:{port}"
         network = f"--allow-net={server_address},{sql_address}" if sql_address else f"--allow-net={server_address}"
         command = [

@@ -3,6 +3,57 @@ import { test } from 'node:test';
 import { connectLocalHttpSql } from '../deno/http-sql.mjs';
 
 const endpoint = 'http://127.0.0.1:10000/v2/pipeline';
+const driverVersion = {
+	sql: 'SELECT value FROM `_wp_sqlite_global_variables` WHERE name = ?',
+	params: ['_wp_sqlite_driver_version'],
+};
+
+function bootstrapEndpoint({ prefetchDriverVersion = true, versionAvailable = true } = {}) {
+	const calls = [];
+	const client = connectLocalHttpSql(endpoint, (_url, { body }) => {
+		const { requests } = JSON.parse(body);
+		calls.push(requests.map(({ type, stmt }) => stmt?.sql ?? type));
+		const results = requests.map(({ type, stmt }) => {
+			const result = { cols: [], rows: [], affected_row_count: 0, last_insert_rowid: null };
+			if (stmt?.sql === driverVersion.sql) {
+				if (!versionAvailable) return { type: 'error', error: { message: 'no such table' } };
+				result.cols = [{ name: 'value' }];
+				result.rows = [[{ type: 'text', value: '2.0.0' }]];
+			}
+			return { type: 'ok', response: { type, result } };
+		});
+		return Response.json({ baton: requests.at(-1).type === 'close' ? null : 'bootstrap', results });
+	}, { prefetchDriverVersion });
+	return { client, calls, send: async (message) => JSON.parse(await client.message(JSON.stringify(message))) };
+}
+
+test('driver version prefetch saves one call when the original lookup comes next', async () => {
+	const sql = 'PRAGMA foreign_keys = ON';
+	for (const prefetchDriverVersion of [true, false]) {
+		const { client, calls, send } = bootstrapEndpoint({ prefetchDriverVersion });
+		assert.equal((await send({ sql })).ok, true);
+		assert.deepEqual((await send(driverVersion)).rows, [['2.0.0']]);
+		assert.deepEqual(calls, prefetchDriverVersion ? [[sql, driverVersion.sql]] : [[sql], [driverVersion.sql]]);
+		assert.equal(await client.endRequest(), prefetchDriverVersion ? 2 : 3);
+	}
+});
+
+test('driver version prefetch falls back on a missing table or an intervening statement', async () => {
+	const pragma = 'PRAGMA foreign_keys = ON';
+	const update = 'UPDATE wp_options SET option_value = NULL';
+	const missing = bootstrapEndpoint({ versionAvailable: false });
+	assert.equal((await missing.send({ sql: pragma })).ok, true);
+	assert.deepEqual(await missing.send(driverVersion), { ok: false, error: 'no such table' });
+	assert.deepEqual(missing.calls, [[pragma, driverVersion.sql], [driverVersion.sql]]);
+	await missing.client.endRequest();
+
+	const { client, calls, send } = bootstrapEndpoint();
+	assert.equal((await send({ sql: pragma })).ok, true);
+	assert.equal((await send({ sql: update })).ok, true);
+	assert.deepEqual((await send(driverVersion)).rows, [['2.0.0']]);
+	assert.deepEqual(calls, [[pragma, driverVersion.sql], [update], [driverVersion.sql]]);
+	await client.endRequest();
+});
 
 test('SQL messages use one session with positional results and roll back on request exit', async () => {
 	const seen = [];
