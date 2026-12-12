@@ -25,7 +25,7 @@ const runtime = new URL('../', import.meta.url);
 const DOCROOT = '/wordpress';
 const hostname = '127.0.0.1';
 
-async function boot(origin, salt, message, plugins) {
+export async function boot(origin, salt, message, plugins, configure = null) {
 	const loader = await import(new URL('vendor/php_8_3.mjs', runtime).href);
 	const wasm = await WebAssembly.compile(await Deno.readFile(new URL('vendor/php_8_3.wasm', runtime)));
 	const id = await loadPHPRuntime(loader, {
@@ -62,6 +62,7 @@ foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'A
 unset( $key );
 `);
 	php.isFile = strictIsFile(fs, php.isFile.bind(php));
+	if (configure) await configure(php);
 	const handler = new PHPRequestHandler({
 		php, documentRoot: DOCROOT, absoluteUrl: origin, cookieStore: false,
 		getFileNotFoundAction: () => ({ type: 'internal-redirect', uri: '/index.php' }),
@@ -200,4 +201,4 @@ async function run() {
 	}
 }
 
-await run();
+if (import.meta.main) await run();
