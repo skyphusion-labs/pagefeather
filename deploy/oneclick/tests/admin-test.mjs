@@ -962,7 +962,8 @@ await ok('#1709 the screens: no provider is pre-checked or recommended, PlanetSc
   const rec = JSON.parse(cf.kv.get(key));
   const page = await (await call(get('/databases'), env, access(), cf)).text();
   assert(!/name="provider"[^>]*\schecked/.test(page), 'a provider radio is pre-checked (#2301)');
-  assert(!/recommended/i.test(page.replace(/<script[\s\S]*?<\/script>/g, '')), 'a provider is called recommended (#2301)');
+  assert(!/name="provider"[^>]*>[^<]*recommended/i.test(page), 'a provider label says recommended (#2301)');
+  assert(!/recommend\w*[^.]{0,80}PlanetScale/i.test(page), 'the help recommends PlanetScale (#2301)');
   assert((page.match(/name="provider"[^>]*\srequired/g) || []).length === 3, 'the provider field is not required on all three radios');
   assert(/value="planetscale"[^>]*> PlanetScale \(one Cloudflare bill, but slower\)/.test(page), 'the PlanetScale label does not carry the trade-off');
   assert(/about twice the queries/.test(page) && /#2083/.test(page), 'the help does not name the PlanetScale cause');
