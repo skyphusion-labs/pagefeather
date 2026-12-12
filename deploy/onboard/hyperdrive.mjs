@@ -119,14 +119,54 @@ async function listMtlsCertificates(ctx) {
 // Returns { id, reused }. Needs Account: SSL and Certificates, Write (account scope, not the zone group of the same name).
 // Reuse only when the certificate text is exactly ONE certificate and it is the vendored root: a bundle that holds it
 // next to another root is not that CA (Hyperdrive refuses a bundle of more than one CA anyway).
-export async function ensureAzureCa(ctx) {
+async function azureCaIds(ctx) {
+  const ids = [];
   for (const c of await listMtlsCertificates(ctx)) {
     if (!c || c.ca !== true || !c.id) continue;
     const fps = await pemFingerprints(c.certificates);
-    if (fps.length === 1 && fps[0] === AZURE_CA_SHA256) return { id: c.id, reused: true };
+    if (fps.length === 1 && fps[0] === AZURE_CA_SHA256) ids.push(c.id);
   }
+  return ids;
+}
+
+export async function ensureAzureCa(ctx) {
+  const ids = await azureCaIds(ctx);
+  if (ids.length) return { id: ids[0], reused: true };
   const body = { name: AZURE_CA_NAME, ca: true, certificates: `${AZURE_CA_PEM.trim()}\n` };
   const r = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/mtls_certificates`, { body, fetchImpl: ctx.fetchImpl });
   if (!r.ok || !r.result || !r.result.id) throw opError('uploadMtlsCertificate (the token needs Account: SSL and Certificates, Write)', AZURE_CA_NAME, r);
   return { id: r.result.id, reused: false };
+}
+
+// ---- upgrade an EXISTING config to VERIFY_IDENTITY (pagefeather#2380) ----------------------------------------------------
+// PATCH carries { mtls } ONLY: never the origin and never the password (Cloudflare never returns the password, so a body that
+// repeated the origin could not be complete). Needs Hyperdrive Write on the token.
+export async function patchHyperdriveMtls(ctx, id, mtls) {
+  if (!id) throw new Error('patchHyperdriveMtls needs a config id');
+  if (!mtls || !mtls.ca_certificate_id || !mtls.sslmode) throw new Error('patchHyperdriveMtls needs { ca_certificate_id, sslmode }');
+  const r = await cfFetch(ctx.token, 'PATCH', `/accounts/${ctx.acct}/hyperdrive/configs/${id}`, { body: { mtls }, fetchImpl: ctx.fetchImpl });
+  if (!r.ok || !r.result) throw opError('patchHyperdriveMtls', id, r);
+  return r.result;
+}
+
+// Azure only (host ends .mysql.database.azure.com). No-op when the config already has VERIFY_IDENTITY with the vendored G2 CA.
+// Otherwise: reuse or upload the CA, PATCH, then READ BACK and throw unless the config now says VERIFY_IDENTITY with that CA.
+// Returns { changed, ca_id, reused_ca }.
+export async function upgradeAzureTls(ctx, id) {
+  const cfg = await getHyperdriveConfig(ctx, id);
+  const host = cfg.origin && cfg.origin.host;
+  if (typeof host !== 'string' || !host.toLowerCase().endsWith('.mysql.database.azure.com')) {
+    throw new Error(`refusing to upgrade TLS on config ${id}: origin host ${JSON.stringify(host)} is not an Azure MySQL host (.mysql.database.azure.com)`);
+  }
+  const cur = cfg.mtls || {};
+  if (cur.sslmode === AZURE_SSLMODE && cur.ca_certificate_id && (await azureCaIds(ctx)).includes(cur.ca_certificate_id)) {
+    return { changed: false, ca_id: cur.ca_certificate_id, reused_ca: true };
+  }
+  const ca = await ensureAzureCa(ctx);
+  await patchHyperdriveMtls(ctx, id, { ca_certificate_id: ca.id, sslmode: AZURE_SSLMODE });
+  const after = await getHyperdriveConfig(ctx, id);
+  if (!after.mtls || after.mtls.sslmode !== AZURE_SSLMODE || after.mtls.ca_certificate_id !== ca.id) {
+    throw new Error(`upgradeAzureTls: config ${id} read back as sslmode ${JSON.stringify(after.mtls && after.mtls.sslmode)}, CA ${JSON.stringify(after.mtls && after.mtls.ca_certificate_id)}; expected ${AZURE_SSLMODE} with CA ${ca.id}. The change did not take.`);
+  }
+  return { changed: true, ca_id: ca.id, reused_ca: ca.reused };
 }

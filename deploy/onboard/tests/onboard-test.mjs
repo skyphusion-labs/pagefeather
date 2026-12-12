@@ -768,5 +768,90 @@ await ok('azure REUSE: a config without VERIFY_IDENTITY gets one note line and i
   return notes(io1) === 1 && notes(io2) === 0 && [f1, f2].every((f) => f.calls.every((c) => c.method === 'GET'));
 });
 
+// ---- azure TLS upgrade of an existing config (pagefeather#2380) ----
+const UP_ID = 'fedcba9876543210fedcba9876543210';
+// A stateful CF mock: one config (mtls, host), a CA list, and knobs for the PATCH.
+function upgradeMock({ host = AZ_HOST, mtls = null, caList = [], patchStatus = 200, patchApplies = true } = {}) {
+  const st = { mtls, patched: [] };
+  const f = fakeFetch((m, p, b) => {
+    if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: UP_ID, origin: { host, database: 'wpsite', user: SITE_USER }, ...(st.mtls ? { mtls: st.mtls } : {}) }, errors: [] } };
+    if (m === 'PATCH' && p.endsWith(`/hyperdrive/configs/${UP_ID}`)) {
+      st.patched.push(b);
+      if (patchStatus !== 200) return { status: patchStatus, obj: { success: false, result: null, errors: [{ code: 2010, message: 'patch refused' }] } };
+      if (patchApplies) st.mtls = b.mtls;
+      return { obj: { success: true, result: { id: UP_ID, mtls: st.mtls }, errors: [] } };
+    }
+    if (m === 'GET' && p.split('?')[0].endsWith('/mtls_certificates')) return { obj: { success: true, result: caList, errors: [] } };
+    return cfHandler(m, p, b);
+  });
+  f.st = st;
+  return f;
+}
+const G2_CA = { id: 'ca0000000000000000000000000000aa', ca: true, certificates: AZURE_CA_PEM };
+const upIo = (fetchImpl, over = {}) => makeIo({ env: { HYPERDRIVE_ID: UP_ID, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run: siteDbRun(), ...over });
+await ok('azure TLS upgrade: without the opt-in nothing is written (note only); with --tls-upgrade parseArgs accepts it for azure only', async () => {
+  const f = upgradeMock();
+  await onboard('azure', upIo(f));
+  return f.calls.every((c) => c.method === 'GET') && parseArgs(['azure', '--tls-upgrade']).opts.tlsUpgrade === true
+    && throws(() => parseArgs(['external', '--tls-upgrade'])) && throws(() => parseArgs(['azure', '--check', '--tls-upgrade']));
+});
+await ok('azure TLS upgrade: no-op when the config already has VERIFY_IDENTITY with the G2 CA (no PATCH, no upload)', async () => {
+  const f = upgradeMock({ mtls: { ca_certificate_id: G2_CA.id, sslmode: 'VERIFY_IDENTITY' }, caList: [G2_CA] });
+  const io = { ...upIo(f), tlsUpgrade: true };
+  await onboard('azure', io);
+  return !f.calls.some((c) => c.method === 'PATCH' || c.method === 'POST') && io._logs.some((l) => /already uses VERIFY_IDENTITY/.test(l));
+});
+await ok('azure TLS upgrade: VERIFY_IDENTITY with a CA that is NOT the G2 root is upgraded, not skipped', async () => {
+  const f = upgradeMock({ mtls: { ca_certificate_id: 'otherca', sslmode: 'VERIFY_IDENTITY' }, caList: [G2_CA] });
+  await onboard('azure', { ...upIo(f), tlsUpgrade: true });
+  return f.st.patched.length === 1 && f.st.patched[0].mtls.ca_certificate_id === G2_CA.id;
+});
+await ok('azure TLS upgrade: refuses a non-Azure host before any PATCH or upload', async () => {
+  const f = upgradeMock({ host: 'db.example.com' });
+  let m = null;
+  try { await onboard('azure', { ...upIo(f), tlsUpgrade: true }); } catch (e) { m = e.message; }
+  return /not an Azure MySQL host/.test(m || '') && !f.calls.some((c) => c.method === 'PATCH' || c.method === 'POST');
+});
+await ok('azure TLS upgrade: the PATCH body is { mtls } only, with no password, origin or any other key; the CA is REUSED (no upload)', async () => {
+  const f = upgradeMock({ caList: [G2_CA] });
+  const io = { ...upIo(f, { env: { HYPERDRIVE_ID: UP_ID, PLACEMENT: AZ_PLACEMENT, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW } }), tlsUpgrade: true };
+  const r = await onboard('azure', io);
+  const body = f.st.patched[0];
+  return Object.keys(body).join() === 'mtls' && Object.keys(body.mtls).sort().join() === 'ca_certificate_id,sslmode'
+    && !/password/i.test(JSON.stringify(body)) && !JSON.stringify(f.calls).includes(ADMIN_PW)
+    && body.mtls.ca_certificate_id === G2_CA.id && body.mtls.sslmode === 'VERIFY_IDENTITY'
+    && !f.calls.some((c) => c.method === 'POST') && r.reused === true && io._logs.some((l) => /upgraded to VERIFY_IDENTITY.*reused/.test(l));
+});
+await ok('azure TLS upgrade: with no CA on the account it uploads the vendored one once, then PATCHes it', async () => {
+  const f = upgradeMock();
+  await onboard('azure', { ...upIo(f), tlsUpgrade: true });
+  const posts = f.calls.filter((c) => c.method === 'POST');
+  return posts.length === 1 && posts[0].path.endsWith('/mtls_certificates') && f.st.patched[0].mtls.ca_certificate_id === CA_ID;
+});
+await ok('azure TLS upgrade: a read-back that does not show VERIFY_IDENTITY throws and claims no success', async () => {
+  const f = upgradeMock({ caList: [G2_CA], patchApplies: false });
+  const io = { ...upIo(f), tlsUpgrade: true };
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  return /did not take/.test(m || '') && !io._logs.some((l) => /upgraded to/.test(l));
+});
+await ok('azure TLS upgrade: a PATCH failure surfaces the Cloudflare error and claims no success', async () => {
+  const f = upgradeMock({ caList: [G2_CA], patchStatus: 400 });
+  const io = { ...upIo(f), tlsUpgrade: true };
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  return /patchHyperdriveMtls/.test(m || '') && /patch refused|2010/.test(m || '') && !io._logs.some((l) => /upgraded to/.test(l));
+});
+await ok('azure TLS upgrade: the dry run states the plan and makes no request', async () => {
+  const f = upgradeMock();
+  const r = await onboard('azure', { ...upIo(f, { dryRun: true }), tlsUpgrade: true });
+  return r.dryRun === true && r.tls_upgrade === true && /PATCH only the mtls/.test(r.note) && f.calls.length === 0;
+});
+await ok('azure TLS upgrade: refused without HYPERDRIVE_ID or for another provider', async () => {
+  const a = await rejects(() => onboard('azure', { ...makeIo({ env: azEnv(), fetchImpl: fakeFetch(cfHandler), run: siteDbRun() }), tlsUpgrade: true }));
+  const b = await rejects(() => onboard('external', { ...makeIo({ env: { MYSQL_HOST: 'h', MYSQL_USER: 'u', MYSQL_PASSWORD: 'p', MYSQL_DATABASE: 'd' }, fetchImpl: fakeFetch(cfHandler) }), tlsUpgrade: true }));
+  return a && b;
+});
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
