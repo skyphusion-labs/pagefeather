@@ -473,6 +473,23 @@ The Paid start replaces #1744 path 2 (`cli.mjs add --kind a`): 11 guide steps ag
 - **Tokens:** each run used a per-run Cloudflare token with the guide's permissions, deleted after the run and read back 404.
 - **Limits:** one run per path, one reader of the guide (the lead), and not a user study.
 
+## #2311 every install door on Azure, time to first site (sprint az1212, #2300)
+
+Child I of az1212: each install door run from the guide text of #2347 (docs only, then in the merge queue), at main `efa28082`, on 2026-12-12, on Paid test account 32ce15b8 against Azure Database for MySQL Flexible Server `pf-mysql-test` (B1ms, eastus, CR #2314), placement `azure:eastus`. One run per door, by script on the lead's laptop (macOS). `OBJECT_CACHE_SEQLOCK` unset on every deploy.
+
+| Door | Guide | rc | Time to first site | Result | Places the run left the guide |
+| --- | --- | --- | --- | --- | --- |
+| 1. `onboard azure --name <site> --out onboard.env` | onboarding.md step 2 | 0 | 4 to 5 s a run | pass. The site user has 12 privileges on its own database only, no GRANT OPTION, `max_user_connections` 20; the Hyperdrive origin user is that user, query cache off; the admin login is in no output (0 matches in log, JSON, out file, Hyperdrive read back) | 0 |
+| 2. Approach A one site, `VARIANT=a MYSQL=external ... ./deploy/deploy.sh`, site `az1212ia` | start-here-mysql.md step 4 | 0 | 8.1 min (database made 16:55:11Z, `/` 200 at 17:03:14Z) | pass. `deploy/doctor --check` passed; `/_ocversions` versions on, table and 3 triggers complete (the #1723 check, #2307) | 1: the page has no Azure path to `MYSQL_USER` and `MYSQL_PASSWORD`; the run used `deploy/azure-mysql/site_db.py create --out` (#2367 item 3) |
+| 3. WfP, `SITES=none ./deploy/wfp/up.sh`, then `KIND=a ONBOARD_ENV=onboard.env ./deploy/wfp/site add`, site `az1212iw` | onboarding.md step 3, operator.md | 0 | 9.4 min from `up.sh` (17:04Z) to the site (17:13:25Z); `site add` alone 4 min 41 s | pass. doctor passed, versions complete, `/_install` (operator token) `installed: true`, `user_id: 1` | 2: `site add` exited 2 for a missing `PLACEMENT`, which the `onboard azure` file does not hold (#2367 item 1); `site remove` with no terminal kept the database (#2367 item 2) |
+| 4. `worker add --kind a az1212is --hyperdrive <id> --placement azure:eastus`, from a clone | start-paid.md | 0 | 6.2 min: bundle build 3 min 00 s, then `worker add` 17:30:22Z to 17:33:31Z (3 min 09 s, 121 s of it the name read wait, #1747) | pass with a defect: the versions table was not made, and the summary said `"check": "passed"` (#2366) | 1: `POST /_ocversions?op=install` to finish the table |
+
+**C item 5 and D proof 3 (site add, then site remove drops the database and the user).** `site add` logged that it recorded the database `az1212iw` and its user for a later remove. `site remove` with `DELETE_DATABASE=az1212iw` dropped both; read back as admin: schema count 0, user count 0. Without a terminal and without `DELETE_DATABASE`, the remove kept both and exited 0 (#2367 item 2).
+
+**Teardown.** `destroy.sh` (door 2), `site remove` and `down.sh` (door 3: namespace, KV, outbound Worker, purge budget, each read back 404), `worker remove` plus the media bucket and Hyperdrive config by exact name (door 4). Every `az1212i*` database and user dropped (read back 0 and 0), no `pf-operator-*` firewall rule left, every run token deleted (read back 404). The account read back at 17:37Z to its baseline: scripts `cf759f`, `wp-dosql-free`; no KV, no Hyperdrive; R2 `cf759f-media`, `postern-attachments`; no dispatch namespace.
+
+**Limits.** One run per door, one reader (the lead's runner), the guide of an unmerged docs PR, a B1ms test server. Times exclude the 2 minute laptop firewall rule step, which a user on an allowed network does not need. Not a user study.
+
 ## #1706 load on PlanetScale, approach A (sprint psa1206)
 
 Date 2026-12-06, run 12:03Z to 12:11Z. The WfP kind a half of the run (#1819) was dropped: the kind a site `psa1206-ka` was built without WooCommerce primed (#1824), so it measured a misbuilt site. Kind a is re-measured later under #1819 (#1819 stays open).
