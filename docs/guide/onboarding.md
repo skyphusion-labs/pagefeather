@@ -71,9 +71,15 @@ export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
 node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 ```
 
+**Azure needs the region.** The region is not in the host name, so `onboard azure` cannot work it out. Give it with `--placement azure:<region>` (or `PLACEMENT=azure:<region>`), the region of your Azure MySQL server. It is required. With none, or a value that is not `<aws|gcp|azure>:<region>`, the command exits 2 and makes nothing: no request, no database. The command writes it to `onboard.env`, and step 3 reads it from there:
+
+```sh
+node deploy/onboard/onboard.mjs azure --name wpref-db --host <server>.mysql.database.azure.com --placement azure:westus2 --out onboard.env
+```
+
 The onboarding step reads `CLOUDFLARE_ACCOUNT_ID` (or `ACCOUNT_ID`). `deploy/deploy.sh`, on the [MySQL Start here](start-here-mysql.md#step-4-make-your-store) path, needs `ACCOUNT_ID`. Both hold the same account id.
 
-It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPERDRIVE_ID` and `SQL_MODE` (the file carries no secret, only the config id and the mode string). `SQL_MODE` is set for PlanetScale only, whose Vitess engine is strict. Azure is relaxed at the server, so its `SQL_MODE` stays empty, as it does for the other providers. Add `--dry-run` to print the plan without creating anything. See [deploy/onboard/onboard.mjs](../../deploy/onboard/onboard.mjs) (PR #242).
+It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPERDRIVE_ID`, `SQL_MODE` and `PLACEMENT` (the file carries no secret, only the config id, the mode string and the region; PlanetScale derives `PLACEMENT` from its region, Azure takes it from `--placement`). `SQL_MODE` is set for PlanetScale only, whose Vitess engine is strict. Azure is relaxed at the server, so its `SQL_MODE` stays empty, as it does for the other providers. Add `--dry-run` to print the plan without creating anything. See [deploy/onboard/onboard.mjs](../../deploy/onboard/onboard.mjs) (PR #242).
 
 ### PlanetScale for a new site
 
@@ -407,7 +413,16 @@ After a site is added:
 - The install ran: a user exists and the tables are in the database (the check `/_install` reports `installed: true` with `user_id: 1`; on a strict server a bad `sql_mode` shows `user_id: 0`).
 - For a store, turn on WooCommerce in wp-admin, as on any WordPress host: go to **Plugins**, and select **Activate** under WooCommerce. Then run a test checkout. `WOO_ACTIVE=1` does not do this on `site update`. There it is a build input only (`woo_active_for_build` in `deploy/wfp/lib.sh`), and `site update` refuses a build that would not prime WooCommerce when the live store already answers on the Store API. On `site add`, `WOO_ACTIVE=1` makes the add activate WooCommerce after the install. The add command in step 3 does not set it.
 
-`site add` reports the deployed Worker URL. Check the site by hand: `curl -sI https://<worker>.workers.dev/` for a 200, and open `/_install` to confirm `installed: true` with `user_id: 1`.
+`site add` reports the deployed Worker URL. Check the site by hand: `curl -sI https://<worker>.workers.dev/` for a 200, and send a POST to `/_install` to confirm `installed: true` with `user_id: 1`. `/_install` is a POST, and it needs the site's operator token (see the next paragraph for where it is). Without it, the answer is 403 "forbidden". Send the token in the header `x-spike-token`, but not in the command line and not in a URL. Put the header in a curl config file that only you can read, and pass the file with `-K`:
+
+```sh
+CFG=$(mktemp)   # mktemp makes the file readable by you only
+printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN" > "$CFG"
+curl -q -s -X POST -K "$CFG" https://<worker>.workers.dev/_install
+rm -f "$CFG"
+```
+
+`SPIKE_TOKEN` is set as in the next paragraph. On a site that is already installed, the call changes nothing, and the answer says `already`: that also shows the install ran. `deploy/doctor --check` does the same inside, so it is the shorter way.
 
 **The post-install check, `deploy/doctor --check`.** `site add` runs it at the end with the token it holds. To run it again, you need the site's operator token. It is the Terraform output `spike_token` of the site's workspace, next to `admin_password` ([operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). With `WFP_STATE=r2`, set the three R2 variables first (see "State in R2"). Put the token in the environment of the one command, never in the command line or a URL:
 

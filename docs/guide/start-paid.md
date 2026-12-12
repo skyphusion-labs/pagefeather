@@ -92,8 +92,18 @@ npx pagefeather@<version> worker add --kind a my-site --planetscale --token-file
    pscale database delete <database> --org "$PSCALE_ORG" --force
    ```
 
-   `<database>` is `database.name` in the JSON summary of `worker add`. `--force` is needed when there is no terminal ([why](onboarding.md#get-planetscale-through-cloudflare)). The Hyperdrive config `my-site` stays on your account until you delete it too ([how](../../deploy/onboard/README.md)).
-3. Delete the token file `my-site.token` and the admin file `my-site.admin.json`, and delete the API token in Cloudflare.
+   `<database>` is `database.name` in the JSON summary of `worker add`. `--force` is needed when there is no terminal ([why](onboarding.md#get-planetscale-through-cloudflare)). The Hyperdrive config `my-site` stays on your account until you delete it too (step 3).
+3. Delete the media bucket and the Hyperdrive config. `worker remove` keeps both. Run these in a clone of this repository, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set (the token needs Workers R2 Storage Edit and Hyperdrive Edit). The bucket is named `pf-sa-<site>-media`. Delete its files first, because Cloudflare refuses to delete a bucket that is not empty. The Hyperdrive id is `HYPERDRIVE_ID` in `onboard.env`, or the `--hyperdrive` value you gave to `worker add`:
+
+   ```sh
+   ./deploy/wr r2 bucket list                              # find pf-sa-my-site-media
+   # empty the bucket (dashboard: R2, the bucket, Settings, or any S3 tool), then:
+   ./deploy/wr r2 bucket delete pf-sa-my-site-media
+   ./deploy/wr hyperdrive delete <hyperdrive-id>
+   ```
+
+   This cannot be undone. The media files of the site are in that bucket.
+4. Delete the token file `my-site.token` and the admin file `my-site.admin.json`, and delete the API token in Cloudflare.
 
 ## Other ways to install
 
