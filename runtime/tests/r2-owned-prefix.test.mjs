@@ -98,9 +98,10 @@ test('r2opInner still serves a normal media key, and reads under _build/', async
 	assert.equal((await inner({ op: 'copy', from: '_build/settings.json', to: 'uploads/c.json' })).found, true);
 });
 
-test('refuseOp is null for an unknown op and for no op', () => {
-	assert.equal(refuseOp({ op: 'nope', key: '_build/x' }), null);
-	assert.equal(refuseOp(undefined), null);
+test('refuseOp rejects a kind with no key rules and a missing op', () => {
+	const refused = { ok: false, error: 'unknown r2 op' };
+	assert.deepEqual(refuseOp({ op: 'unregistered' }), refused);
+	assert.deepEqual(refuseOp(undefined), refused);
 });
 
 // deleteFrameR2 deletes keys read from _wp_frame_r2, a table in the SQLite site statements run on.
