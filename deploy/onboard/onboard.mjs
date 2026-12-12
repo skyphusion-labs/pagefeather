@@ -372,6 +372,7 @@ export async function onboard(provider, io) {
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
   const sqlMode = providerSqlMode(provider);
   // #2367: the Azure placement, before anything else: no request, no secret, no database is made without it.
+  if (provider === 'azure' && !io.env.HYPERDRIVE_ID) azureHost(io.env); // a missing host is reported first (exit 1), as before
   const azPlacement = provider === 'azure' ? azurePlacement(io.env) : null;
   // #2306: a real azure run needs site_db.py. Say so first, before any secret is asked for and before any request.
   if (provider === 'azure' && !io.dryRun && !io.env.HYPERDRIVE_ID) await requireSiteDb();

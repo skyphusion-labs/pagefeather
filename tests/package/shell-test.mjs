@@ -48,8 +48,8 @@ const go = async (argv, env = {}, subcommands) => {
   }
   const noHost = await go(['onboard', 'azure', '--name', 'shop-db', '--dry-run'], {});
   ok('onboard azure with no host exits 1 and says there is no default server; no plan is printed', noHost.code === 1 && /needs the server host/.test(noHost.err) && noHost.out === '', `${noHost.code} ${noHost.err}`);
-  const az = await go(['onboard', 'azure', '--name', 'shop-db', '--host', 'srv1.mysql.database.azure.com', '--dry-run'], {});
-  ok('onboard azure --host --dry-run runs the real main and prints a plan (no network, no admin value)', az.code === 0 && /"dryRun": true/.test(az.out) && /"database": "shopdb"/.test(az.out) && /site_db\.py create/.test(az.out), `${az.code} ${az.err}`);
+  const az = await go(['onboard', 'azure', '--name', 'shop-db', '--host', 'srv1.mysql.database.azure.com', '--placement', 'azure:eastus', '--dry-run'], {});
+  ok('onboard azure --host --dry-run runs the real main and prints a plan (no network, no admin value)', az.code === 0 && /"dryRun": true/.test(az.out) && /"database": "shopdb"/.test(az.out) && /site_db\.py create/.test(az.out) && /azure:eastus/.test(az.out), `${az.code} ${az.err}`);
   const bad = await go(['onboard', 'mystery', '--dry-run'], {});
   ok('onboard with an unknown provider exits 2 with the usage', bad.code === 2 && /usage: pagefeather onboard/.test(bad.err));
   const none = await go(['onboard'], {});
