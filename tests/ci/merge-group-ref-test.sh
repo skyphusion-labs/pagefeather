@@ -172,7 +172,10 @@ check "codeql.yml answers merge_group" "$(grep -c '^  merge_group:' "$ROOT/.gith
 check "approval-at-head.yml answers merge_group" "$(grep -c '^  merge_group:' "$WF")" "1"
 pins=$(grep 'approval-at-head-reusable.yml@' "$WF" | sed 's/.*@//' | sort -u)
 check "both jobs use one pinned judge" "$(printf '%s\n' "$pins" | wc -l | tr -d ' ')" "1"
-check "the retrigger uses that same pin" "$(grep -c "@$pins" "$ROOT/.github/workflows/approval-at-head-retrigger.yml")" "1"
+check "the retrigger-run uses that same pin" "$(grep -c "@$pins" "$ROOT/.github/workflows/approval-at-head-retrigger-run.yml")" "1"
+# fleet-chezmoi#2816: the review workflow is a signal only; it holds no write grant and calls no reusable.
+check "the review signal calls no reusable" "$(grep -c 'uses: skyphusion-labs/' "$ROOT/.github/workflows/approval-at-head-retrigger.yml")" "0"
+check "the review signal has no permissions" "$(grep -c '^permissions: {}$' "$ROOT/.github/workflows/approval-at-head-retrigger.yml")" "1"
 check "the queue job is skipped unless it is a merge_group run" "$(grep -c "if: github.event_name == 'merge_group'" "$WF")" "2"
 check "the pull_request job is skipped on a merge_group run" "$(grep -c "if: github.event_name == 'pull_request'" "$WF")" "1"
 check "the queue job waits for the ref check" "$(grep -c 'needs: queue-ref' "$WF")" "1"
