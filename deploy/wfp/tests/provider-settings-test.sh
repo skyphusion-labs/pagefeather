@@ -33,6 +33,32 @@ for m in NO_BACKSLASH_ESCAPES ANSI_QUOTES PIPES_AS_CONCAT; do
   ok "the old [A-Za-z_,]* class passed $m (the gap the allowlist closes)" "$([[ "$m" =~ ^[A-Za-z_,]*$ ]] && echo 1 || echo 0)"
 done
 
+# The CLI can exit successfully without returning a decision.
+mkdir -p "$T/empty-cli/deploy/provision"
+printf 'process.exit(0);\n' > "$T/empty-cli/deploy/provision/provider-caps-cli.mjs"
+(
+  ROOT=$T/empty-cli
+  . "$WFP/../lib/provider.sh"
+  caps_check_mode "$PS_MODE" > "$T/empty-mode.out" 2> "$T/empty-mode.err"
+); rc=$?
+ok "caps_check_mode refuses a silent exit 0" "$([ "$rc" = 2 ] && [ ! -s "$T/empty-mode.out" ] && echo 1 || echo 0)"
+(
+  ROOT=$T/empty-cli
+  . "$WFP/../lib/provider.sh"
+  caps_triggers azure > "$T/empty-triggers.out" 2> "$T/empty-triggers.err"
+); rc=$?
+ok "caps_triggers refuses a silent exit 0" "$([ "$rc" = 2 ] && [ ! -s "$T/empty-triggers.out" ] && echo 1 || echo 0)"
+python3 -I - "$SS" "$T/empty-cli/deploy/provision/provider-caps-cli.mjs" <<'PYEOF'
+import runpy
+import sys
+
+valid = runpy.run_path(sys.argv[1])["valid_setting"]
+valid.__globals__["PROVIDER_CAPS"] = sys.argv[2]
+sys.exit(valid("HYPERDRIVE_SQL_MODE", "NO_ZERO_DATE") or valid("HYPERDRIVE_PROVIDER", "azure"))
+PYEOF
+rc=$?
+ok "recorded provider settings refuse a silent exit 0" "$([ "$rc" = 0 ] && echo 1 || echo 0)"
+
 echo "2. the record: a plain update keeps the provider settings; this run's value wins; DROP_SETTINGS drops one"
 envrun() { env -i PATH="$PATH" "$@"; }
 envrun HYPERDRIVE_PROVIDER=planetscale HYPERDRIVE_SQL_MODE="$PS_MODE" OBJECT_CACHE_VERSIONS=0 MYSQL_PASSWORD="$CANARY" python3 -I "$SS" env-json > "$T/rec.json"; rc=$?
