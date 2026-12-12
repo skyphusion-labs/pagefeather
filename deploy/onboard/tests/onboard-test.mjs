@@ -216,6 +216,32 @@ await ok('azure --dry-run: no request, no command; the plan names the host, the 
   return r.dryRun === true && r.host === AZ_HOST && r.database === 'wpsite' && /site_db\.py create/.test(r.note) && /grants_check\.py --azure/.test(r.note) && /sets no server parameter/.test(r.note)
     && !t.includes(ADMIN_USER) && !t.includes(ADMIN_PW) && fetchImpl.calls.length === 0 && run.calls.length === 0 && !/az mysql|relax/i.test(t);
 });
+await ok('azure: a stopped run (the Hyperdrive create fails) names the hand drop command with both names, writes no out file, leaves no credential file, and the error holds no password', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
+  const fetchImpl = fakeFetch((m, p, b) => (m === 'POST' && p.endsWith('/hyperdrive/configs') ? { status: 400, obj: { success: false, result: null, errors: [{ code: 2008, message: `bad origin ${JSON.stringify(b.origin)}` }] } } : cfHandler(m, p, b)));
+  const run = siteDbRun(), io = makeIo({ env: azEnv(), fetchImpl, run, out: f });
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  const wrote = existsSync(f), cred = existsSync(run.outFile);
+  await rm(dir, { recursive: true, force: true });
+  return m !== null && io._logs.some((l) => l.includes(`to undo by hand: site_db.py drop --database wpsite --user ${SITE_USER}`)) && !wrote && !cred
+    && !m.includes(SITE_PW) && !io._logs.join('\n').includes(SITE_PW) && !m.includes(ADMIN_PW);
+});
+await ok('azure: with no site_db.py (the package) a real run stops first, before any secret is required, any request or any command (item 3)', async () => {
+  const { cp } = await import('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'az-pkg-'));
+  const here = new URL('..', import.meta.url).pathname; // deploy/onboard/
+  await cp(here, join(root, 'deploy', 'onboard'), { recursive: true });
+  await cp(join(here, '..', 'provision'), join(root, 'deploy', 'provision'), { recursive: true });
+  const mod = await import(join(root, 'deploy', 'onboard', 'onboard.mjs'));
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  let m = null;
+  try { await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST }, fetchImpl, run })); } catch (e) { m = e.message; }
+  await rm(root, { recursive: true, force: true });
+  return /site_db\.py is not present/.test(m || '') && !/AZ_MYSQL_ADMIN/.test(m || '') && fetchImpl.calls.length === 0 && run.calls.length === 0;
+});
+await ok('azure: --host with no value, or followed by an option, is an error', () =>
+  throws(() => parseArgs(['azure', '--name', 'x', '--host'])) && throws(() => parseArgs(['azure', '--host', '--dry-run'])));
 await ok('azure: the run never writes a server parameter: no az command, no sql_mode write (F7)', async () => {
   const run = siteDbRun();
   await onboard('azure', makeIo({ env: azEnv({ AZ_RESOURCE_GROUP: 'rg', AZ_SERVER_NAME: 'srv' }), fetchImpl: fakeFetch(cfHandler), run }));

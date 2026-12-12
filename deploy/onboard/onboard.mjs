@@ -88,7 +88,7 @@ export function parseArgs(argv) {
     else if (a === '--out') opts.out = rest[++i];
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--check') opts.check = true;
-    else if (a === '--host') { if (provider !== 'azure') throw new Error('--host is only for the azure provider'); opts.host = rest[++i]; }
+    else if (a === '--host') { if (provider !== 'azure') throw new Error('--host is only for the azure provider'); opts.host = rest[++i]; if (!opts.host || opts.host.startsWith('--')) throw new Error('--host needs a value: <server>.mysql.database.azure.com'); }
     else throw new Error(`unknown option: ${a} (secrets and provider params come from the environment, see README)`);
   }
   if (opts.check && provider !== 'planetscale' && provider !== 'azure') throw new Error('--check is only for the planetscale and azure providers');
@@ -145,6 +145,10 @@ export function azureDatabaseFor(name) {
   return n;
 }
 
+async function requireSiteDb() {
+  try { await stat(SITE_DB_PY); } catch { throw new Error('deploy/azure-mysql/site_db.py is not present; a real azure run needs a clone of the repository (the npm package ships no Python file)'); }
+}
+
 // F8 (#2306): the Hyperdrive origin is built from the per-site user that deploy/azure-mysql/site_db.py create made, and from
 // nothing else. The admin login (AZ_MYSQL_ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD) goes only to site_db.py, as its child
 // environment; it never reaches the origin, the Worker, the contract file or a log. site_db.py reads SHOW GRANTS FOR the new
@@ -156,7 +160,7 @@ async function resolveAzure(io, name) {
   const host = azureHost(env);
   requireEnv(env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure');
   const database = azureDatabaseFor(name);
-  try { await stat(SITE_DB_PY); } catch { throw new Error('deploy/azure-mysql/site_db.py is not present; a real azure run needs a clone of the repository (the npm package ships no Python file)'); }
+  await requireSiteDb();
   const dir = await mkdtemp(join(tmpdir(), 'pf-azdb-'));
   const credFile = join(dir, 'site-credential.json');
   try {
@@ -169,11 +173,11 @@ async function resolveAzure(io, name) {
     let cred;
     try { cred = JSON.parse(await readFile(credFile, 'utf8')); } catch { throw new Error('site_db.py create wrote no readable credential file'); }
     const user = cred.user, password = cred.password;
+    if (typeof user === 'string' && AZ_NAME_RE.test(user)) log(`azure: made database ${database} and user ${user} on ${host}; to undo by hand: site_db.py drop --database ${database} --user ${user}`);
     if (cred.host !== host || cred.database !== database || !AZ_NAME_RE.test(String(user)) || !AZ_PW_RE.test(String(password))) {
       throw new Error('site_db.py create returned a credential of the wrong shape; refused (the database and user it made are named in the log)');
     }
     if (user === env.AZ_MYSQL_ADMIN_USER || password === env.AZ_MYSQL_ADMIN_PASSWORD) throw new Error('refusing: the per-site credential is the admin login');
-    log(`azure: made database ${database} and user ${user} on ${host}; to undo by hand: site_db.py drop --database ${database} --user ${user}`);
     const origin = buildOrigin({ host, database, user, password, port: 3306 });
     return { origin, host, database, user, note: 'Azure MySQL Flexible Server (TLS): one database and one least-privilege user for this site; the admin login is not in the config. sql_mode is a server setting made once in Terraform (deploy/azure-mysql)' };
   } finally {
@@ -352,6 +356,8 @@ export async function onboard(provider, io) {
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
   const sqlMode = providerSqlMode(provider);
+  // #2306: a real azure run needs site_db.py. Say so first, before any secret is asked for and before any request.
+  if (provider === 'azure' && !io.dryRun && !io.env.HYPERDRIVE_ID) await requireSiteDb();
 
   // psi1205 (#1745): the pure PlanetScale derivations first (a stop here costs no request): the database name and the
   // placement. An explicit PS_DB_NAME or PLACEMENT wins.
@@ -421,7 +427,14 @@ export async function onboard(provider, io) {
 
   const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name) : RESOLVERS[provider];
   const { origin, host, database, user, note, org } = await resolver(io);
-  const cfg = await createHyperdriveConfig(ctx, { name, origin });
+  let cfg;
+  try { cfg = await createHyperdriveConfig(ctx, { name, origin }); }
+  catch (e) {
+    // The site password lives only in memory, so the environment scrub cannot know it. Remove it from the message here.
+    const pw = origin && origin.password;
+    if (pw && String(pw).length >= 8 && e && typeof e.message === 'string') e.message = e.message.split(String(pw)).join('[removed]');
+    throw e;
+  }
   io.log(`hyperdrive: created config ${cfg.id} (caching disabled) for ${provider}`);
   return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), ...(provider === 'azure' ? { az_database: database, az_user: user } : {}), host, database, user, note, reused: false });
 }
