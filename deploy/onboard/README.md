@@ -17,9 +17,10 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
 
 - `<provider>` (required, no default): `azure`, `external`, `planetscale` or `vultr`. The tool never picks one for you. `azure` is the recommended host: a shared Azure MySQL server with one database and one least-privilege user for each site. `planetscale` is supported but slower: one Cloudflare bill, no triggers, so the versions cache is off and a page runs about twice the queries (#2083).
 - `--host <server>.mysql.database.azure.com`: the Azure server (azure only; the same as `AZ_MYSQL_HOST`; the flag wins). There is no default server.
+- `--placement azure:<region>`: the Azure region of the server (azure only; the same as `PLACEMENT`; the flag wins). **Required for azure** (#2367): the region is not in the host name, so it cannot be derived. It is checked with the same pattern as `PLACEMENT` elsewhere (`host`, `smart`, or `<aws|gcp|azure>:<region>`). With none, or a bad value, the run exits 2 before any request, secret or database, also with `--dry-run`. It is written to the `--out` file as `PLACEMENT=...`.
 - `--name`: the Hyperdrive config name (lower case, digits, hyphens, 1 to 40).
   May also be given as `ONBOARD_NAME`.
-- `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...`, `PROVIDER=...` (and, for `planetscale`, `PLACEMENT=...`, and `PS_ORG=...`, `PS_DATABASE=...` and `MADE_BY=onboard` for the database it made: `site remove` can then offer to delete it, #1749; for `azure`, `AZ_DATABASE=...`, `AZ_USER=...` and `MADE_BY=onboard` for the database and user it made, #2306) to FILE, for Phase 2
+- `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...`, `PROVIDER=...` (and `PLACEMENT=...` for `planetscale` (derived from the region) and `azure` (from `--placement`), and `PS_ORG=...`, `PS_DATABASE=...` and `MADE_BY=onboard` for the database it made: `site remove` can then offer to delete it, #1749; for `azure`, `AZ_DATABASE=...`, `AZ_USER=...` and `MADE_BY=onboard` for the database and user it made, #2306) to FILE, for Phase 2
   (`deploy/wfp/site add`, `ONBOARD_ENV=FILE`) to READ. May also be given as `ONBOARD_OUT`. The file holds
   no secret. It is made with exclusive create (an existing file, a symlink or a path that is not a regular file is
   refused) and mode 600 from the first byte, and each value is checked as it is written. Phase 2 PARSES it
@@ -94,6 +95,7 @@ The server is made once, with Terraform, in [`deploy/azure-mysql`](../azure-mysq
 The admin login stays on your machine. It goes only to the `site_db.py` child process.
 
     AZ_MYSQL_HOST                          required, or --host: <server>.mysql.database.azure.com (exact suffix; no default)
+    PLACEMENT                              required, or --placement: azure:<region> (the region of the server; written to --out)
     AZ_MYSQL_ADMIN_USER                    required, the admin login (never given to a site)
     AZ_MYSQL_ADMIN_PASSWORD                required (export from your local secrets store)
     AZ_MYSQL_SSL_CA                        optional, a CA file for the client of site_db.py
@@ -103,8 +105,8 @@ The database name is the config name with only lower case letters and digits (`w
 first). It must fit `^[a-z][a-z0-9]{2,31}$`, or the run stops. `AZ_MYSQL_USER`, `AZ_MYSQL_PASSWORD`, `AZ_MYSQL_DATABASE`, `AZ_RESOURCE_GROUP`
 and `AZ_SERVER_NAME` are not read any more.
 
-    node deploy/onboard/onboard.mjs azure --name wp-acme --host srv1.mysql.database.azure.com --out /path/onboard.env
-    node deploy/onboard/onboard.mjs azure --name wp-acme --dry-run      # prints the plan; no request, no command
+    node deploy/onboard/onboard.mjs azure --name wp-acme --host srv1.mysql.database.azure.com --placement azure:westus2 --out /path/onboard.env
+    node deploy/onboard/onboard.mjs azure --name wp-acme --placement azure:westus2 --dry-run      # prints the plan; no request, no command
     node deploy/onboard/onboard.mjs azure --check                       # offline: host, admin login set, python3, site_db.py
 
 Limits:

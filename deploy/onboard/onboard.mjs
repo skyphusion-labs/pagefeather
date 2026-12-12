@@ -89,6 +89,7 @@ export function parseArgs(argv) {
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--check') opts.check = true;
     else if (a === '--host') { if (provider !== 'azure') throw new Error('--host is only for the azure provider'); opts.host = rest[++i]; if (!opts.host || opts.host.startsWith('--')) throw new Error('--host needs a value: <server>.mysql.database.azure.com'); }
+    else if (a === '--placement') { if (provider !== 'azure') throw new Error('--placement is only for the azure provider (the others use PLACEMENT in the environment or derive it)'); opts.placement = rest[++i]; if (!opts.placement || opts.placement.startsWith('--')) throw new Error('--placement needs a value: azure:<region>'); }
     else throw new Error(`unknown option: ${a} (secrets and provider params come from the environment, see README)`);
   }
   if (opts.check && provider !== 'planetscale' && provider !== 'azure') throw new Error('--check is only for the planetscale and azure providers');
@@ -306,6 +307,20 @@ export async function azureCheck(io) {
   return { check: true, ok: items.every((i) => i.level !== 'fail'), items };
 }
 
+// #2367: the Azure region cannot be read from the host name, so `onboard azure` takes PLACEMENT (or --placement) and writes it to
+// the out file, where `deploy/wfp/site add` reads it. It is required, checked with the one PLACEMENT_RE, and a miss is a refusal
+// (exit 2) before any request, secret or database. No default.
+export function azurePlacement(env) {
+  const v = env.PLACEMENT;
+  if (v === undefined || v === '') {
+    throw Object.assign(new Error('azure needs --placement azure:<region> (or PLACEMENT=azure:<region>), the region of your Azure MySQL server, for example azure:westus2. The region is not in the host name, so it cannot be derived. Nothing was made.'), { exitCode: 2 });
+  }
+  if (!PLACEMENT_RE.test(String(v))) {
+    throw Object.assign(new Error(`PLACEMENT ${JSON.stringify(String(v).slice(0, 60))} is not host, smart, or <aws|gcp|azure>:<region>; nothing was made`), { exitCode: 2 });
+  }
+  return String(v);
+}
+
 // The pure part of the PlanetScale derivation: the database name (PS_DB_NAME, else the --name) and the placement
 // (PLACEMENT, else from the region). Throws the stop message. No request, no secret.
 export function psDerive(name, env) {
@@ -332,8 +347,8 @@ function planFor(provider, name, env) {
   const base = { provider, config_name: name, caching: 'disabled', sql_mode: providerSqlMode(provider) };
   if (provider === 'azure') {
     const reuse = env.HYPERDRIVE_ID ? { reuse_hyperdrive_id: env.HYPERDRIVE_ID } : {};
-    if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, note: 'would read the existing Hyperdrive config and reuse it (nothing is made on the server; no database or user is created)' };
-    return { ...base, host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
+    if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, placement: azurePlacement(env), note: 'would read the existing Hyperdrive config and reuse it (nothing is made on the server; no database or user is created)' };
+    return { ...base, placement: azurePlacement(env), host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
       admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
       note: 'would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only, and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
   }
@@ -356,6 +371,8 @@ export async function onboard(provider, io) {
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
   const sqlMode = providerSqlMode(provider);
+  // #2367: the Azure placement, before anything else: no request, no secret, no database is made without it.
+  const azPlacement = provider === 'azure' ? azurePlacement(io.env) : null;
   // #2306: a real azure run needs site_db.py. Say so first, before any secret is asked for and before any request.
   if (provider === 'azure' && !io.dryRun && !io.env.HYPERDRIVE_ID) await requireSiteDb();
 
@@ -422,7 +439,7 @@ export async function onboard(provider, io) {
       throw new Error('refusing: the existing Hyperdrive config runs as the admin login; make a per-site user with site_db.py and a new config');
     }
     io.log(`azure: reusing existing Hyperdrive config ${existing.id} (not recreated; nothing made on the server)`);
-    return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; nothing was made on the server', reused: true });
+    return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, placement: azPlacement, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; nothing was made on the server', reused: true });
   }
 
   const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name) : RESOLVERS[provider];
@@ -436,7 +453,7 @@ export async function onboard(provider, io) {
     throw e;
   }
   io.log(`hyperdrive: created config ${cfg.id} (caching disabled) for ${provider}`);
-  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), ...(provider === 'azure' ? { az_database: database, az_user: user } : {}), host, database, user, note, reused: false });
+  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(azPlacement ? { placement: azPlacement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), ...(provider === 'azure' ? { az_database: database, az_user: user } : {}), host, database, user, note, reused: false });
 }
 
 // Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE, PROVIDER, and PLACEMENT for planetscale) for Phase 2 (deploy/wfp
@@ -505,6 +522,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const here = dirname(fileURLToPath(import.meta.url));
   // --host is the azure server (a name, not a secret). It is the same input as AZ_MYSQL_HOST; the flag wins.
   if (opts.host !== undefined) env = { ...env, AZ_MYSQL_HOST: opts.host };
+  // --placement is the azure region of the server (a name, not a secret). The same input as PLACEMENT; the flag wins (#2367).
+  if (opts.placement !== undefined) env = { ...env, PLACEMENT: opts.placement };
   const io = {
     env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
     acct: env.CLOUDFLARE_ACCOUNT_ID || env.ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,

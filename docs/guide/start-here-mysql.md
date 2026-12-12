@@ -90,7 +90,8 @@ git switch --detach '<release-tag>'
 
 1. Put your values in place of the dots. Choose a short site name in place of `my-store`: lower-case letters, numbers and dashes.
 2. **PlanetScale** (a host that ends in `.connect.psdb.cloud`): delete the `PLACEMENT` and the `HYPERDRIVE_SQL_MODE` lines. The deploy works out the placement from the host's region (`us-east` gives `aws:us-east-1`), the SQL mode from the provider, and turns the object cache versions off. It prints what it found (#1766). For a new PlanetScale database and its login, see "A new PlanetScale database for this step" below.
-3. **Another server:** set `PLACEMENT` to your server's cloud and region, in place of `aws:us-east-1`. It is required. On a strict server (Azure, or MySQL 8 as it comes), keep the `HYPERDRIVE_SQL_MODE` line. On a relaxed server, delete that line.
+3. **Another server:** set `PLACEMENT` to your server's cloud and region, in place of `aws:us-east-1`. It is required. On a strict server (MySQL 8 as it comes), keep the `HYPERDRIVE_SQL_MODE` line. On a relaxed server, delete that line.
+4. **Azure** (a host that ends in `.mysql.database.azure.com`): set `PLACEMENT` to `azure:<region>`, the region of your server (it is not in the host name). Delete the `HYPERDRIVE_SQL_MODE` line: the Azure server sets its own `sql_mode` ([deploy/azure-mysql](../../deploy/azure-mysql/README.md)). Do not set `HYPERDRIVE_PROVIDER`. The deploy reads it from the host and prints `derived: HYPERDRIVE_PROVIDER=azure` (`deploy/lib/provider.sh`, `provider_from_host`). Setting `HYPERDRIVE_PROVIDER=azure` yourself is allowed and gives the same result; a different value for an Azure host is refused. For `MYSQL_USER` and `MYSQL_PASSWORD`, see "A new Azure database for this step" below.
 
 ```sh
 export CLOUDFLARE_API_TOKEN=...
@@ -124,6 +125,29 @@ export MYSQL_USER MYSQL_PASSWORD
 ```
 
 The password is shown once. With the table, it is printed on the terminal, so keep it out of logs and tickets: do not run the command where the output is recorded (a CI step, a shared session log), and do not paste the password in an issue. With `--format json`, do not print the variable either. The deploy also keeps it in the Terraform state ([Terraform state holds secrets](../../deploy/README.md#terraform-state-holds-secrets)).
+
+**A new Azure database for this step.** Make a database and a user for this site on your Azure server, with `site_db.py` and the server admin login. The user can reach this one database and nothing else. Your computer must be allowed through the server firewall while it runs ([Admin access](../../deploy/azure-mysql/README.md)). The database name is lower case letters and digits only (3 to 32, no dash), so use `mystore` for the site `my-store`:
+
+```sh
+export AZ_MYSQL_HOST=<server>.mysql.database.azure.com
+export AZ_MYSQL_ADMIN_USER=...        # the admin login of the server; never give it to a site
+export AZ_MYSQL_ADMIN_PASSWORD=...
+CRED_DIR=$(mktemp -d)                 # a folder only you can read
+python3 -I deploy/azure-mysql/site_db.py create --database mystore --out "$CRED_DIR/db.json"
+```
+
+`create` prints no password. It writes the file (mode 600) with `host`, `database`, `user` and `password`. Read the fields into the environment, as the PlanetScale block does, then delete the file and the admin login. Do not print the variables:
+
+```sh
+MYSQL_HOST=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["host"])' "$CRED_DIR/db.json")
+MYSQL_USER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["user"])' "$CRED_DIR/db.json")
+MYSQL_PASSWORD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["password"])' "$CRED_DIR/db.json")
+MYSQL_DATABASE=mystore
+rm -rf "$CRED_DIR"; unset CRED_DIR AZ_MYSQL_ADMIN_USER AZ_MYSQL_ADMIN_PASSWORD
+export MYSQL_HOST MYSQL_USER MYSQL_PASSWORD MYSQL_DATABASE
+```
+
+Then run the deploy command above with `PLACEMENT=azure:<region>` and without the `HYPERDRIVE_SQL_MODE` line, and without the `MYSQL_HOST=... MYSQL_USER=...` words (they are already exported). If you ran `onboard azure` before, delete its Hyperdrive configuration first, as in the next paragraph. Same reason: the deploy makes its own configuration with the same name.
 
 **Delete the Hyperdrive configuration that onboarding made, BEFORE the deploy.** Step 6 of onboarding makes a Hyperdrive configuration named after your site. This deploy makes its own configuration with the same name, and Cloudflare refuses a second one (error 2017, "A Hyperdrive config with the given name already exists"). The deploy does not use the first one, so delete it now, with the id in `onboard.env`. This does not touch the database or the login you just made:
 

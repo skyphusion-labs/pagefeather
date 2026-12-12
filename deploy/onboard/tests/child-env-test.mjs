@@ -79,7 +79,7 @@ await ok('pscale gets the PlanetScale token and NOT the Cloudflare token (nor an
 
 await ok('the Azure site step gets the admin login and the host, and no Cloudflare token, database password or other secret', async () => {
   await clear();
-  await onboard('azure', io({ AZ_MYSQL_HOST: 'srv1.mysql.database.azure.com', AZ_MYSQL_ADMIN_USER: 'sentinel-az-admin', AZ_MYSQL_ADMIN_PASSWORD: 'sentinel-az-admin-pw' }));
+  await onboard('azure', io({ PLACEMENT: 'azure:westus2', AZ_MYSQL_HOST: 'srv1.mysql.database.azure.com', AZ_MYSQL_ADMIN_USER: 'sentinel-az-admin', AZ_MYSQL_ADMIN_PASSWORD: 'sentinel-az-admin-pw' }));
   const envs = await recorded('python3');
   return envs.length === 1 && envs[0].AZ_MYSQL_ADMIN_USER === 'sentinel-az-admin' && envs[0].AZ_MYSQL_ADMIN_PASSWORD === 'sentinel-az-admin-pw'
     && lacks(envs, Object.keys(SECRETS)) && 'PATH' in envs[0] && 'HOME' in envs[0];

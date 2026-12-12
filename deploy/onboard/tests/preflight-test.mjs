@@ -331,7 +331,7 @@ for (const [kind, tok] of Object.entries(BADTOKENS)) {
     await ok(`token ${kind}: onboard ${provider} refuses before any provider step or request, with no token text`, async () => {
       const f = strictFetch(cfFake());
       const run = async () => { throw new Error('a provider step ran'); };
-      const env = { HYPERDRIVE_ID: 'abc', MYSQL_HOST: 'h', MYSQL_USER: 'u', MYSQL_PASSWORD: 'p', MYSQL_DATABASE: 'd', AZ_MYSQL_PASSWORD: 'p', VULTR_API_KEY: 'k', MYSQL_ZONE_ID: 'z' };
+      const env = { HYPERDRIVE_ID: 'abc', MYSQL_HOST: 'h', MYSQL_USER: 'u', MYSQL_PASSWORD: 'p', MYSQL_DATABASE: 'd', AZ_MYSQL_PASSWORD: 'p', VULTR_API_KEY: 'k', MYSQL_ZONE_ID: 'z', PLACEMENT: 'azure:westus2' };
       const io = { env, run, fetchImpl: f, acct: 'ACCT', token: tok, log: () => {}, name: 'wp-x', mysqlTfDir: '/nonexistent' };
       let msg = null;
       try { await onboard(provider, io); } catch (e) { msg = e.message; }
@@ -367,7 +367,7 @@ const ONBOARD = join(fileURLToPath(new URL('..', import.meta.url)), 'onboard.mjs
 for (const [kind, tok] of [['LF', 'DUMMYTOK\nEN'], ['CR', 'DUMMYTOK\rEN']]) {
   await ok(`CLI with a ${kind} token (azure reuse path, real fetch): exit 1, stdout and stderr have no token text`, () => {
     const r = spawnSync(process.execPath, [ONBOARD, 'azure', '--name', 'wp-x'], {
-      env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'ACCT', CLOUDFLARE_API_TOKEN: tok, HYPERDRIVE_ID: '84ab72d4ef5d479a99348b436b44f717' }, encoding: 'utf8',
+      env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'ACCT', CLOUDFLARE_API_TOKEN: tok, HYPERDRIVE_ID: '84ab72d4ef5d479a99348b436b44f717', PLACEMENT: 'azure:westus2' }, encoding: 'utf8',
     });
     return r.status === 1 && r.stderr.includes('malformed') && !/DUMMYTOK/.test(r.stdout + r.stderr);
   });

@@ -108,6 +108,7 @@ await ok('external: a missing env var is rejected', async () =>
 const ADMIN_USER = 'wpadminlogin', ADMIN_PW = 'AdminSecretPW0123456789012345678901234567';
 const SITE_USER = 'u0123456789abcdef', SITE_PW = 'SitePasswordAbcdefghijklmnopqrstuvwx1234';
 const AZ_HOST = 'srv1.mysql.database.azure.com';
+const AZ_PLACEMENT = 'azure:westus2';
 function siteDbRun(over = {}) {
   const calls = [];
   const f = async (cmd, args, opt) => {
@@ -123,7 +124,7 @@ function siteDbRun(over = {}) {
   f.calls = calls;
   return f;
 }
-const azEnv = (more = {}) => ({ AZ_MYSQL_HOST: AZ_HOST, AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW, CLOUDFLARE_API_TOKEN: 'cf-token-xyz', ...more });
+const azEnv = (more = {}) => ({ AZ_MYSQL_HOST: AZ_HOST, AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW, CLOUDFLARE_API_TOKEN: 'cf-token-xyz', PLACEMENT: AZ_PLACEMENT, ...more });
 const noAdmin = (io, r, extra = []) => [ADMIN_USER, ADMIN_PW, ...extra].every((v) => noSecret(io, r, v));
 
 await ok('azure: the Hyperdrive origin is the per-site user and password from site_db.py, on the derived database; the admin login is nowhere in it (F8)', async () => {
@@ -159,11 +160,11 @@ await ok('azure: the out file carries AZ_DATABASE, AZ_USER and MADE_BY=onboard, 
   const r = await onboard('azure', io);
   const text = await readFile(f, 'utf8');
   await rm(dir, { recursive: true, force: true });
-  return text === `HYPERDRIVE_ID=0123456789abcdef0123456789abcdef\nSQL_MODE=\nPROVIDER=azure\nAZ_DATABASE=wpsite\nAZ_USER=${SITE_USER}\nMADE_BY=onboard\n`
+  return text === `HYPERDRIVE_ID=0123456789abcdef0123456789abcdef\nSQL_MODE=\nPROVIDER=azure\nPLACEMENT=azure:westus2\nAZ_DATABASE=wpsite\nAZ_USER=${SITE_USER}\nMADE_BY=onboard\n`
     && ![ADMIN_USER, ADMIN_PW, SITE_PW, AZ_HOST].some((v) => text.includes(v)) && noAdmin(io, r, [SITE_PW]);
 });
 await ok('azure: no host is a clear stop, in a run, in a dry run and with an empty value; there is no default server', async () => {
-  const noHost = { AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW };
+  const noHost = { AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW, PLACEMENT: AZ_PLACEMENT };
   const msgs = [];
   for (const env of [noHost, { ...noHost, AZ_MYSQL_HOST: '' }]) {
     for (const dryRun of [false, true]) {
@@ -177,7 +178,7 @@ await ok('azure: no host is a clear stop, in a run, in a dry run and with an emp
 await ok('azure: the admin login is required (a run with only a host stops before any call)', async () => {
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
   let m = null;
-  try { await onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST }, fetchImpl, run })); } catch (e) { m = e.message; }
+  try { await onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run })); } catch (e) { m = e.message; }
   return /AZ_MYSQL_ADMIN_USER/.test(m || '') && !fetchImpl.calls.some((c) => c.method === 'POST') && run.calls.length === 0;
 });
 await ok('azure (F11): the host must be <server>.mysql.database.azure.com exactly; a PlanetScale host, a look-alike and a bare suffix are refused', () => {
@@ -236,7 +237,7 @@ await ok('azure: with no site_db.py (the package) a real run stops first, before
   const mod = await import(join(root, 'deploy', 'onboard', 'onboard.mjs'));
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
   let m = null;
-  try { await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST }, fetchImpl, run })); } catch (e) { m = e.message; }
+  try { await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run })); } catch (e) { m = e.message; }
   await rm(root, { recursive: true, force: true });
   return /site_db\.py is not present/.test(m || '') && !/AZ_MYSQL_ADMIN/.test(m || '') && fetchImpl.calls.length === 0 && run.calls.length === 0;
 });
@@ -250,7 +251,7 @@ await ok('azure: the run never writes a server parameter: no az command, no sql_
 await ok('azure REUSE: with HYPERDRIVE_ID it verifies and does NOT recreate, runs no command, and the file has no MADE_BY', async () => {
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun(), dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
   const id = 'fedcba9876543210fedcba9876543210';
-  const io = makeIo({ env: { HYPERDRIVE_ID: id }, fetchImpl, run, out: f });
+  const io = makeIo({ env: { HYPERDRIVE_ID: id, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run, out: f });
   const r = await onboard('azure', io);
   const text = await readFile(f, 'utf8');
   await rm(dir, { recursive: true, force: true });
@@ -260,8 +261,46 @@ await ok('azure REUSE: with HYPERDRIVE_ID it verifies and does NOT recreate, run
 await ok('azure REUSE: a config that runs as the admin login is refused', async () => {
   const fetchImpl = fakeFetch(cfHandler);
   let m = null;
-  try { await onboard('azure', makeIo({ env: { HYPERDRIVE_ID: 'fedcba9876543210fedcba9876543210', AZ_MYSQL_ADMIN_USER: SITE_USER }, fetchImpl, run: siteDbRun() })); } catch (e) { m = e.message; }
+  try { await onboard('azure', makeIo({ env: { HYPERDRIVE_ID: 'fedcba9876543210fedcba9876543210', AZ_MYSQL_ADMIN_USER: SITE_USER, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run: siteDbRun() })); } catch (e) { m = e.message; }
   return /admin login/.test(m || '');
+});
+// ---- azure PLACEMENT (#2367) ----
+await ok('azure (#2367): the out file carries PLACEMENT, from --placement or PLACEMENT; site add reads it from there', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'az-pl-'));
+  const texts = [];
+  for (const placement of ['azure:westus2', 'azure:eastus']) {
+    const f = join(dir, `o-${placement.slice(6)}.env`);
+    await onboard('azure', makeIo({ env: azEnv({ PLACEMENT: placement }), fetchImpl: fakeFetch(cfHandler), run: siteDbRun(), out: f }));
+    texts.push(await readFile(f, 'utf8'));
+  }
+  await rm(dir, { recursive: true, force: true });
+  return texts[0].includes('\nPLACEMENT=azure:westus2\n') && texts[1].includes('\nPLACEMENT=azure:eastus\n');
+});
+await ok('azure (#2367): --placement is parsed, takes a value, and is for azure only', () => {
+  const p = parseArgs(['azure', '--name', 'x', '--placement', 'azure:westus2']);
+  return p.opts.placement === 'azure:westus2'
+    && throws(() => parseArgs(['azure', '--placement'])) && throws(() => parseArgs(['azure', '--placement', '--dry-run']))
+    && throws(() => parseArgs(['planetscale', '--placement', 'aws:us-east-1']));
+});
+await ok('azure (#2367): no PLACEMENT, or one that is not valid, is a refusal with exit code 2 before any request, command or database, in a run, a dry run and a reuse run', async () => {
+  for (const bad of [undefined, '', 'westus2', 'azure:', 'azure:West US', 'azure:westus2\nX=1', 'azure:a']) {
+    for (const extra of [{}, { dryRun: true }, { reuse: true }]) {
+      const env = azEnv({ PLACEMENT: bad });
+      if (bad === undefined) delete env.PLACEMENT;
+      if (extra.reuse) env.HYPERDRIVE_ID = 'fedcba9876543210fedcba9876543210';
+      const fetchImpl = fakeFetch(cfHandler), run = siteDbRun(), dir = await mkdtemp(join(tmpdir(), 'az-pl-')), f = join(dir, 'o.env');
+      let e = null;
+      try { await onboard('azure', makeIo({ env, fetchImpl, run, out: f, dryRun: Boolean(extra.dryRun) })); } catch (x) { e = x; }
+      const wrote = existsSync(f);
+      await rm(dir, { recursive: true, force: true });
+      if (!e || e.exitCode !== 2 || !/PLACEMENT|--placement/.test(e.message) || fetchImpl.calls.length || run.calls.length || wrote) return false;
+    }
+  }
+  return true;
+});
+await ok('azure (#2367): the dry-run plan names the placement', async () => {
+  const r = await onboard('azure', makeIo({ env: azEnv(), fetchImpl: fakeFetch(cfHandler), run: siteDbRun(), dryRun: true }));
+  return r.dryRun === true && r.placement === AZ_PLACEMENT;
 });
 await ok('azure --check: names what a run needs, offline; a missing host and a missing admin login fail it; nothing is made', async () => {
   const run = siteDbRun(), fetchImpl = fakeFetch(cfHandler);

@@ -157,10 +157,10 @@ runcase "azc2 another config uses the same host and user: REFUSED, kept" azc2 0 
 rm -f "$T/srv/server.json"
 # azd, aze, azf: the confirmation
 addsite azd 7 "$HOST" dbd ud1aa; addrec azd "$HOST" dbd ud1aa; addsrv dbd ud1aa
-runcase "azd no terminal and no DELETE_DATABASE: kept" azd 0 no "no terminal to confirm on" "" WFP_CONFIRM_TTY=/nonexistent/tty
+runcase "azd no terminal and no DELETE_DATABASE: kept, the exact hand command with the recorded names, and the warning that a second remove cannot drop it (#2367)" azd 0 no "site_db.py drop --database dbd --user ud1aa.*" "" WFP_CONFIRM_TTY=/nonexistent/tty
 rm -f "$T/srv/server.json"
 addsite aze 8 "$HOST" dbe ue1aa; addrec aze "$HOST" dbe ue1aa; addsrv dbe ue1aa
-runcase "aze DELETE_DATABASE=wrong: kept" aze 0 no "DELETE_DATABASE does not equal the database name" "" DELETE_DATABASE=wrong
+runcase "aze DELETE_DATABASE=wrong: kept, and the warning that a second remove finds no site (#2367)" aze 0 no "a second site remove finds no site" "" DELETE_DATABASE=wrong
 rm -f "$T/srv/server.json"
 addsite azf 9 "$HOST" dbf uf1aa; addrec azf "$HOST" dbf uf1aa; addsrv dbf uf1aa
 echo dbf > "$T/tty-ok"; echo nope > "$T/tty-bad"
