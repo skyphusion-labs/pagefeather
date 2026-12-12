@@ -7,7 +7,7 @@ site user A to prove what A can and cannot do. It SKIPS (exit 0, says so) unless
   PF_TEST_MYSQL_PORT=33399 PF_TEST_MYSQL_ADMIN_USER=... PF_TEST_MYSQL_ADMIN_PASSWORD=... python3 -I live-isolation-test.py
 
 The server must have log_bin_trust_function_creators=ON (the Terraform module sets it on Azure; on a local server run
-SET GLOBAL log_bin_trust_function_creators=1) and the admin needs CREATE USER and GRANT OPTION. Host is 127.0.0.1, so the
+SET GLOBAL log_bin_trust_function_creators=1) and the admin needs CREATE USER and GRANT OPTION. The host is PF_TEST_MYSQL_HOST (default 127.0.0.1), so the
 client uses --ssl-mode=REQUIRED (a local server has a self-signed certificate; Azure uses VERIFY_IDENTITY). Where this
 runs, stated: a local mysqld 8.4, not Azure. The lead runs it, or the same checks by hand, on the Azure test server.
 """
@@ -29,7 +29,7 @@ if not PORT:
     sys.exit(0)
 ADMIN = os.environ["PF_TEST_MYSQL_ADMIN_USER"]
 APW = os.environ["PF_TEST_MYSQL_ADMIN_PASSWORD"]
-HOST = "127.0.0.1"
+HOST = os.environ.get("PF_TEST_MYSQL_HOST", "127.0.0.1")
 fails = 0
 
 

@@ -109,12 +109,13 @@ def account(user):
 
 
 def create_statements(database, user, password, max_connections=DEFAULT_MAX_CONNECTIONS):
-    """The SQL of create, in order. F5: the names hold no _ or %, so the grant needs no pattern escape."""
+    """The SQL of create, in order. F5: the names hold no _ or %, so the grant needs no pattern escape.
+    password=None is the plan form: the statement carries the fixed text '***' and no password value ever exists."""
     if not isinstance(max_connections, int) or isinstance(max_connections, bool) or not 1 <= max_connections <= 500:
         raise Refused("MAX_USER_CONNECTIONS must be a whole number from 1 to 500")
     return [
         "CREATE DATABASE %s CHARACTER SET utf8mb4" % qi(database),
-        "CREATE USER %s IDENTIFIED BY %s REQUIRE SSL WITH MAX_USER_CONNECTIONS %d" % (account(user), qs(password), max_connections),
+        "CREATE USER %s IDENTIFIED BY %s REQUIRE SSL WITH MAX_USER_CONNECTIONS %d" % (account(user), "'***'" if password is None else qs(password), max_connections),
         "GRANT %s ON %s.* TO %s" % (PRIVS, qi(database), account(user)),
     ]
 
@@ -284,8 +285,8 @@ def main(argv):
             user = a.user or new_user_name()
             check_name("database", a.database)
             check_name("user", user)
-            for st in create_statements(a.database, user, "x" * 40, getattr(a, "max_connections", DEFAULT_MAX_CONNECTIONS)):
-                print(st.replace("x" * 40, "***") + ";")
+            for st in create_statements(a.database, user, None, getattr(a, "max_connections", DEFAULT_MAX_CONNECTIONS)):
+                print(st + ";")
             return 0
         if a.cmd in ("check", "verify", "drop") and not a.user:
             raise Refused("--user is required")

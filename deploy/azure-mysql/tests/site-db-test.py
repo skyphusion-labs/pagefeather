@@ -87,6 +87,9 @@ ok("create: the credential file already exists -> refused (exclusive create), no
 # ---- create: the defaults and the dry run
 r = run(server("plan"), ["plan", "--database", "pfsite9"], env_extra={"AZ_MYSQL_ADMIN_PASSWORD": ""})
 ok("plan: prints the SQL with the password masked and connects to nothing", r.returncode == 0 and "IDENTIFIED BY '***'" in r.stdout and "CREATE DATABASE `pfsite9`" in r.stdout)
+ok("plan: no password value is made, so none is in the output (only the text ***)", __import__("re").search(r"IDENTIFIED BY '[A-Za-z0-9]{8,}'", r.stdout + r.stderr) is None)
+_r2 = run(server("plan2"), ["create", "--dry-run", "--database", "pfsite9", "--user", "uplan1"], env_extra={"AZ_MYSQL_ADMIN_PASSWORD": ""})
+ok("create --dry-run: same, masked, no connection (no client call logged)", _r2.returncode == 0 and "'***'" in _r2.stdout and not os.path.exists(os.path.join(T, "plan2", "calls.log")))
 r = run(server("noout"), ["create", "--database", "pfsite9"])
 ok("create without --out is refused (the password never goes to stdout)", r.returncode == 1 and "--out" in r.stderr)
 s2 = server("anon"); out2 = os.path.join(T, "anon.json")
