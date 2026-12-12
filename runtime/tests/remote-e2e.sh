@@ -100,7 +100,10 @@ print(1 if ($want) and site_ok else 0)" "$line" "$SITE")"
 # The held budget is REMOTE_HOLD_KIB (default 4096) plus the read-ahead packs (REMOTE_AHEAD, default 2, about 1.25 MiB each, #1078)
 # plus at most one pack over it (about 1.1 MiB). This bar is the HOT build's (PROFILE_HOT=1, hot set present).
 COLD=${REMOTE_E2E_COLD:-0}
-BOOT_RFN_MAX=${REMOTE_E2E_BOOT_RFN_MAX:-9999}
+# The boot request's fetch ceiling for the cold default (#2136): measured 272, 265, 265 on opcache-build run 48961037854 attempts 1 to 3 (68 to 69
+# distinct packs, the rest refetches at the 8 MiB hold). 320 is the worst of the three plus about 18 percent. Thrash that gets worse (a smaller
+# hold, a worse eviction order, a bigger boot) passes it, goes red, and says so before the 512 cap is near.
+BOOT_RFN_MAX=${REMOTE_E2E_BOOT_RFN_MAX:-320}
 if [ "$COLD" != 1 ]; then
 run_case remote "" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and 0 < n('heldKiB') <= 4096 + 2 * 1280 + 1200 and d['remote'].startswith('packs_')"
 else
