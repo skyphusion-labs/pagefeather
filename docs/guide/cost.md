@@ -38,10 +38,21 @@ The MySQL option runs on Workers Paid ($5 a month) and needs a MySQL server. Use
 
 | Host | What we measured | Bill |
 | --- | --- | --- |
-| PlanetScale (PS-10, billed through Cloudflare) | Approach A on Vitess MySQL, 2026-11-09. A supported, slower option: no triggers, so `OBJECT_CACHE_VERSIONS` is off and a page runs about twice the queries ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), table [#2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)). In return you get one Cloudflare bill. | About $39 a month on the Cloudflare bill ([approach-a2.md](../research/approach-a2.md)) |
-| Azure Database for MySQL (Flexible Server, Standard_B1ms) | Approach A, West US 2, 2026-11-08 and 2026-11-09 | A separate Azure bill. Check the Azure price for your region and SKU. |
+| Azure Database for MySQL (Flexible Server, Burstable B1ms, East US), recommended | Approach A. The 2026-12-12 pair ([#2300 pair](https://github.com/skyphusion-labs/pagefeather/issues/2300#issuecomment-7650106841)) ran B1ms with the versions cache on: a mean of 31 statements a request. | A separate Azure bill. About $14.71 a month for one server at 20 GiB (line items below). One server can hold many sites' databases. |
+| PlanetScale (PS-10, billed through Cloudflare) | Approach A on Vitess MySQL, 2026-11-09. A supported, slower option: no triggers, so `OBJECT_CACHE_VERSIONS` is off and a page runs about twice the queries ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097); 2026-12-12 pair: a mean of 62 statements a request against 31 on Azure). In return you get one Cloudflare bill. | About $39 a month on the Cloudflare bill ([approach-a2.md](../research/approach-a2.md)) |
 
-**Per site and per account, a month.** One site with `deploy/deploy.sh`: $5 (Workers Paid) plus its MySQL server. The server price depends on the host you choose. For example, with a PlanetScale PS-10 database through Cloudflare the total is about $44 (that is the PlanetScale choice, not the price of every site). Many sites on Workers for Platforms: $30 for the account plus each site's database. With PlanetScale PS-10 that is about $39 each, so $30 plus $39 times the number of sites. The Cloudflare figures were read on 2026-11-06; the PS-10 figure was measured on 2026-11-09. A database bills until it is deleted.
+**Per site and per account, a month.** One site with `deploy/deploy.sh`: $5 (Workers Paid) plus its MySQL server. The server price depends on the host you choose. For example, with Azure B1ms the total is about $19.71 (about $14.71 for the server, read 2026-12-12), and with a PlanetScale PS-10 database through Cloudflare it is about $44. Each is a choice, not the price of every site. Many sites on Workers for Platforms: $30 for the account plus each site's database. With Azure, sites can share one server, so it is $30 plus the server cost once, about $44.71 with the B1ms figure above (this is arithmetic, not a measured multi-site bill). With PlanetScale PS-10 that is about $39 each, so $30 plus $39 times the number of sites. The Cloudflare figures were read on 2026-11-06; the PS-10 figure was measured on 2026-11-09. A database bills until it is deleted.
+
+**Azure Database for MySQL line items (pay as you go, East US, read 2026-12-12).** The Azure pricing page ([azure.microsoft.com/pricing/details/mysql](https://azure.microsoft.com/en-us/pricing/details/mysql/)) shows "$-" for every price when fetched without a browser, so we could not read these figures there. We read them from Microsoft's public Retail Prices API for the same meters (`https://prices.azure.com/api/retail/prices`, filter: service "Azure Database for MySQL", region `eastus`, type Consumption). A 730-hour month is our assumption. The server size is the one the pair used (`deploy/azure-mysql/`, B1ms); the 20 GiB disk is the smallest the module allows, not a measured need. TODO: confirm the figures on the pricing page in a browser, and re-read before you rely on them.
+
+| Item | Rate | Month |
+| --- | --- | --- |
+| Compute, Burstable B1ms (1 vCore, 2 GiB) | $0.017 an hour | about $12.41 |
+| Storage, 20 GiB provisioned | $0.115 per GB a month | $2.30 |
+| Backup storage, LRS | $0.095 per GB a month | $0.00 (no charge up to 100% of provisioned storage, per the pricing page) |
+| Total, one server | | about $14.71 |
+
+High availability, a larger SKU or more storage cost more; the Azure bill is separate from Cloudflare. We did not measure how many sites one B1ms server can carry. Do not rely on one server for many busy sites.
 
 **Smallest PlanetScale MySQL plan (read 2026-12-08, [planetscale.com/pricing](https://planetscale.com/pricing)).** PS-5 exists only for PlanetScale Postgres and does not apply to MySQL; PS-10 is the smallest MySQL plan.
 

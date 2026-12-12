@@ -4,8 +4,8 @@ This page makes one WordPress site on your Cloudflare account with the MySQL opt
 
 You choose the database. There is no default. `worker add --kind a` needs one of two flags and exits 2, before it makes anything, if you give neither or both:
 
-- `--hyperdrive <id>`: your own MySQL, through a Hyperdrive config you already have (from `pagefeather onboard external`, from `onboard azure` in a clone, or made by hand).
-- `--planetscale`: the command makes a PlanetScale database and the Hyperdrive config first. PlanetScale is a supported option: one Cloudflare bill, but slower (it has no triggers, so a page runs about twice the queries; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)).
+- `--hyperdrive <id>`: your own MySQL, through a Hyperdrive config you already have. We recommend Azure Database for MySQL: make the config with `onboard azure` in a clone ([onboarding](onboarding.md#step-1-choose-a-mysql-provider)). You can also get one from `pagefeather onboard external`, or make it by hand.
+- `--planetscale`: the command makes a PlanetScale database and the Hyperdrive config first. PlanetScale is a supported option: one Cloudflare bill, but slower. It has no triggers, so the object cache versions are off and a page runs about twice the queries ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097); measured 2026-12-12: 31 statements a request on Azure, 62 on PlanetScale, [#2300 pair](https://github.com/skyphusion-labs/pagefeather/issues/2300#issuecomment-7650106841)).
 
 On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For every other way to install, see [Other ways to install](other-ways-to-install.md).
 
@@ -15,6 +15,7 @@ On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For eve
 - **What it costs a month.** The figures come from [cost.md](cost.md), read on the dates shown. Prices change. Check them before you rely on them.
   - Workers Paid: $5 (read 2026-11-06).
   - Your own MySQL: what your host charges. This page does not price it.
+  - If you choose Azure (`--hyperdrive` with an Azure config): the Azure server bills you apart from Cloudflare. The lines are in [cost.md](cost.md#the-mysql-option-the-database-server).
   - If you choose `--planetscale`: one PlanetScale PS-10 database made through Cloudflare, about $39 on the Cloudflare bill (measured 2026-11-09). PS-10 is the smallest MySQL plan (read 2026-12-08). With the $5, that is about $44 a month for that choice.
   - **A database that bills bills until it is deleted,** also when nobody visits the site. `worker remove` does not delete it (see [Remove the site](#remove-the-site)). Traffic is extra and metered.
 - **Limits, measured.**

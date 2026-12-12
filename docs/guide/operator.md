@@ -54,7 +54,7 @@ Known limit: `pf-purge-budget`, `wp-probe`, the `wp-` and `site-` prefixes and t
 
 Adding or removing a site changes no other site. The removal is verified like a teardown: the script is gone, the bucket emptied and deleted, the map entry removed.
 
-**A kind a site made with onboarding:** `site remove` also deletes the PlanetScale database that onboarding made for the site, after you type its name (or set `DELETE_DATABASE=<the exact database name>` when there is no terminal), and reads it back gone. A database the tool did not make is kept: the remove prints the billing warning and the hand command. A service token with `delete_databases` covers every database of the organization; for the remove, use `pscale auth login` or a separate token. The steps and limits are in [Stop it](onboarding.md#get-planetscale-through-cloudflare).
+**A kind a site made with onboarding:** for Azure, `site remove` also drops the site's database and user on the shared server (`deploy/azure-mysql/site_db.py`; see [onboarding](onboarding.md#step-1-choose-a-mysql-provider)). For PlanetScale, `site remove` also deletes the PlanetScale database that onboarding made for the site, after you type its name (or set `DELETE_DATABASE=<the exact database name>` when there is no terminal), and reads it back gone. A database the tool did not make is kept: the remove prints the billing warning and the hand command. A service token with `delete_databases` covers every database of the organization; for the remove, use `pscale auth login` or a separate token. The steps and limits are in [Stop it](onboarding.md#get-planetscale-through-cloudflare).
 
 ## Update a site, with a way back
 
