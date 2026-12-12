@@ -14,6 +14,9 @@ test('Deno SQLite preserves positional rows, blobs, and native transaction bound
 		const txn = (op, name) => send({ txn: { op, name } });
 		const rows = async () => (await sql('SELECT id, payload FROM example')).rows;
 
+		const attach = await database.message(JSON.stringify({ sql: "ATTACH DATABASE ':memory:' AS other" }));
+		assert.equal(JSON.parse(attach).ok, false);
+		assert.deepEqual((await sql('PRAGMA database_list')).rows.map((row) => row[1]), ['main']);
 		await sql('CREATE TABLE example (id INTEGER PRIMARY KEY, payload BLOB)');
 		const payload = { $b: 'AAH/' };
 		await txn('begin');

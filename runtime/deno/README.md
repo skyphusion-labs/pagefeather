@@ -5,7 +5,7 @@ the pinned Pagefeather engine. WordPress data and uploaded media share a local
 SQLite database. The same data directory holds the login keys. Scheduled jobs,
 mail, WooCommerce, and hosting on Bunny are outside this target.
 
-Use Deno 2.9.9, Node.js with npm, Python 3, Git, curl, zip, unzip, and cpio.
+On macOS or Linux, use Deno 2.9.9, Node.js with npm, Python 3, Git, curl, zip, unzip, and cpio.
 Run these commands in Bash from the repository root.
 
 ```sh
@@ -15,15 +15,17 @@ site_data="$PWD/build/deno-site"
 read -rsp 'WordPress admin password (12 characters minimum): ' PAGEFEATHER_ADMIN_PASSWORD
 printf '\n'
 export PAGEFEATHER_ADMIN_PASSWORD
-deno run --node-modules-dir=manual --allow-read --allow-env --allow-write="$site_data" \
+deno run --no-prompt --node-modules-dir=manual --allow-read=.,"$site_data" --allow-write="$site_data" \
+  --allow-env=NODE_ENV,PAGEFEATHER_ADMIN_PASSWORD,PAGEFEATHER_ADMIN_EMAIL,PAGEFEATHER_SITE_TITLE \
   deno/serve.mjs install "$site_data"
 unset PAGEFEATHER_ADMIN_PASSWORD
-deno run --node-modules-dir=manual --allow-read --allow-env --allow-write="$site_data" \
-  --allow-net=127.0.0.1:8000 deno/serve.mjs serve "$site_data"
+deno run --no-prompt --node-modules-dir=manual --allow-read=.,"$site_data" --allow-write="$site_data" \
+  --allow-env=NODE_ENV --allow-net=127.0.0.1:8000 deno/serve.mjs serve "$site_data"
 ```
 
 Sign in at `http://127.0.0.1:8000/wp-admin/` as `admin`. Use the same data
-directory and port after a restart. To use a different port for a new site,
+directory and port after a restart. An existing data directory needs mode
+0700. To use a different port for a new site,
 supply the port after the data directory in both commands and adjust
 `--allow-net`.
 

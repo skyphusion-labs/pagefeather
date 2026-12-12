@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { constants, DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState, sqlStatement } from '../index/db-bridge.mjs';
 import { r2op } from '../index/r2-ops.mjs';
 import { newStats, quoteId } from '../index/pure.mjs';
@@ -8,6 +8,11 @@ import { sqliteMedia } from './media.mjs';
 export function openDatabase(path) {
 	const database = new DatabaseSync(path, { enableForeignKeyConstraints: false });
 	database.exec('PRAGMA busy_timeout = 5000');
+	// SQL sent by PHP must stay on this connection's database.
+	database.setAuthorizer((operation) => (
+		operation === constants.SQLITE_ATTACH || operation === constants.SQLITE_DETACH
+			? constants.SQLITE_DENY : constants.SQLITE_OK
+	));
 	const db = {
 		exec(sql, ...params) {
 			const statement = database.prepare(sql);

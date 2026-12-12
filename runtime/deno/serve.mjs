@@ -8,10 +8,10 @@ import { installPhpBasicAuth } from '../php-auth.mjs';
 import { createPhpLock, PHP_SHED } from '../php-lock.mjs';
 import { installPhpSelf } from '../php-self.mjs';
 import { phpSourcePath, strictIsFile } from '../php-source-guard.mjs';
-import { phpRequestBody } from '../request-body.mjs';
 import { refuseSocketsDecorator } from '../runtime-guards.mjs';
 import { sealTokenHeaders } from '../token-headers.mjs';
 import { serveUpload } from '../upload-scope.mjs';
+import { boundedRequestBody } from './request-body.mjs';
 import { openDatabase } from './sqlite.mjs';
 
 const require = createRequire(import.meta.url);
@@ -78,6 +78,21 @@ unset( $key );
 	return { php, handler };
 }
 
+async function privateDatabase(path, install) {
+	if (install) {
+		try {
+			const file = await Deno.open(path, { createNew: true, write: true, mode: 0o600 });
+			file.close();
+		} catch (error) {
+			if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
+		}
+	}
+	const file = await Deno.lstat(path);
+	if (!file.isFile || file.mode === null) throw new Error('Expected a regular SQLite data file with Unix permissions');
+	if ((file.mode & 0o7777) !== 0o600) await Deno.chmod(path, 0o600);
+	return openDatabase(path);
+}
+
 async function run() {
 	const [command, dataDir, portArg = '8000'] = Deno.args;
 	const port = Number(portArg);
@@ -89,6 +104,10 @@ async function run() {
 		throw new Error('Set PAGEFEATHER_ADMIN_PASSWORD to an admin password of at least 12 characters');
 	}
 	await Deno.mkdir(dataDir, { recursive: true, mode: 0o700 });
+	const directory = await Deno.lstat(dataDir);
+	if (!directory.isDirectory || directory.mode === null || (directory.mode & 0o077) !== 0) {
+		throw new Error('The site data directory must be a directory with no group or other permissions (0700)');
+	}
 	const lock = await Deno.open(join(dataDir, 'site.lock'), { create: true, write: true, mode: 0o600 });
 	try {
 		await lock.lock(true);
@@ -103,8 +122,8 @@ async function run() {
 		}
 		const salt = await Deno.readTextFile(saltPath);
 		if (!/^[0-9a-f]{64}$/.test(salt)) throw new Error('Invalid salt file in the site data directory');
-		const origin = `http://${hostname}:${port}`;
-		const database = openDatabase(join(dataDir, 'wordpress.sqlite'));
+		const origin = new URL(`http://${hostname}:${port}`).origin;
+		const database = await privateDatabase(join(dataDir, 'wordpress.sqlite'), command === 'install');
 		try {
 			const { php, handler } = await boot(origin, salt, database);
 			if (command === 'install') {
@@ -127,6 +146,8 @@ async function run() {
 				if (url.origin !== origin || phpSourcePath(url.pathname) || xmlrpcOff(request.url)) {
 					return new Response('Not Found', { status: 404 });
 				}
+				const body = await boundedRequestBody(request, url);
+				if (body === null) return new Response('request body too large', { status: 413 });
 				const result = await queue.run(async () => {
 					try {
 						if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/wp-content/uploads/')) {
@@ -137,7 +158,7 @@ async function run() {
 						sealTokenHeaders(headers, false);
 						const response = await handler.request({
 							url: handoffUrl(origin, url.pathname, url.search), method: request.method,
-							headers, body: await phpRequestBody(request),
+							headers, body,
 						});
 						const outgoing = new Headers();
 						for (const [name, values] of Object.entries(response.headers)) {
