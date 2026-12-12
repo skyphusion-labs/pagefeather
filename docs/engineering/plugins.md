@@ -8,15 +8,15 @@ Sprint pc1202 measured the 60 most popular plugins on wordpress.org, one at a ti
 
 **The tiers:**
 - **Tier b** is the built-in database (`b-dosql`: PHP and SQLite in the site's Durable Object). All 60 plugins ran on it.
-- **Tier a** is MySQL through Hyperdrive. It has two columns. **Azure MySQL, legacy:** plugins 1 to 20 only, on the Azure host that is being retired; the column is kept as the record. **PlanetScale:** all 60 plugins, measured in sprint psa1206 (epic #1741, issue #1726) on the host that new sites use. How that column was measured, and what it does not tell you, is in [Tier a on PlanetScale](#tier-a-on-planetscale-sprint-psa1206).
+- **Tier a** is MySQL through Hyperdrive. It has two columns. **Azure MySQL (earlier run):** plugins 1 to 20 only, on an older Azure server that no longer runs; the column is kept as the record. **PlanetScale:** all 60 plugins, measured in sprint psa1206 (epic #1741, issue #1726) on the host that new sites use. How that column was measured, and what it does not tell you, is in [Tier a on PlanetScale](#tier-a-on-planetscale-sprint-psa1206).
 
 **The cut rule:**
 - **works:** works on every tier that was measured.
 - **limited:** degraded on at least one tier, and breaks on none.
 - **not yet:** breaks on at least one tier.
-- **The legacy Azure column is not counted.** The retired host does not demote a plugin. The cut reads tier a (PlanetScale) and tier b.
+- **The earlier Azure column is not counted.** The older server does not demote a plugin. The cut reads tier a (PlanetScale) and tier b.
 
-**Tally** (the rule above, over tier a (PlanetScale) and tier b): 36 works, 17 limited, 7 not yet. Plugins 1 to 20: 8 works, 8 limited, 4 not yet. Plugins 21 to 60: 28 works, 9 limited, 3 not yet. Before the PlanetScale column the tally was 40 works, 12 limited, 8 not yet. Five plugins moved from works to limited because tier a now shows a degraded verdict for them: google-analytics-for-wordpress (22), code-snippets (27), cookie-law-info (38), wp-file-manager (42) and yith-woocommerce-wishlist (58). One plugin moved from not yet to works: jetpack (16), which broke on the legacy Azure host (php-fatal) and works on PlanetScale and tier b.
+**Tally** (the rule above, over tier a (PlanetScale) and tier b): 36 works, 17 limited, 7 not yet. Plugins 1 to 20: 8 works, 8 limited, 4 not yet. Plugins 21 to 60: 28 works, 9 limited, 3 not yet. Before the PlanetScale column the tally was 40 works, 12 limited, 8 not yet. Five plugins moved from works to limited because tier a now shows a degraded verdict for them: google-analytics-for-wordpress (22), code-snippets (27), cookie-law-info (38), wp-file-manager (42) and yith-woocommerce-wishlist (58). One plugin moved from not yet to works: jetpack (16), which broke on the older Azure server (php-fatal) and works on PlanetScale and tier b.
 
 ### What this table does not tell you
 
@@ -30,9 +30,9 @@ Sprint pc1202 measured the 60 most popular plugins on wordpress.org, one at a ti
 
 The Cloudflare column says why a site may not need the plugin. It never changes the measured verdict. See [Cloudflare does this](#cloudflare-does-this) below.
 
-The Azure column (legacy) is shown for history and is not counted in the cut.
+The Azure column (earlier run) is shown for history and is not counted in the cut.
 
-| # | Plugin | Tier a (Azure MySQL, legacy) | Tier a (PlanetScale) | Tier b (built-in database) | Cut | Cloudflare or stack overlap |
+| # | Plugin | Tier a (Azure MySQL, earlier run) | Tier a (PlanetScale) | Tier b (built-in database) | Cut | Cloudflare or stack overlap |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | elementor | breaks, ours-other (php-fatal) | works | breaks, ours-other, site bricked and replaced | **not yet** | |
 | 2 | wordpress-seo | degraded, ours-other (statement-failure) | degraded, ours-other (statement-failure) | breaks, sql, deactivate fail (#1714) | **not yet** | |

@@ -4,8 +4,8 @@
 
 **What it costs a month.** The figures come from [cost.md](cost.md), read on the dates shown. Prices change. Check them before you rely on them.
 
-- **One site, with `deploy/deploy.sh`** ([Start here: the MySQL option](start-here-mysql.md)): Workers Paid, $5 (read 2026-11-06), plus your MySQL server. Your host bills you for the server. If you choose PlanetScale, a PS-10 database made through Cloudflare is about $39 on the Cloudflare bill (measured 2026-11-09), so about $44 in all for that choice.
-- **Many sites, on Workers for Platforms** (this page): the account costs $30 (Workers for Platforms Paid $25 plus Workers Paid $5, read 2026-11-06). Each site also has its own database. With PlanetScale that is about $39 each (measured 2026-11-09), so the total is $30 plus $39 for each site: about $69 with one site, about $108 with two. Another host bills you itself.
+- **One site, with `deploy/deploy.sh`** ([Start here: the MySQL option](start-here-mysql.md)): Workers Paid, $5 (read 2026-11-06), plus your MySQL server. Your host bills you for the server. We recommend Azure Database for MySQL; its lines are in [cost.md](cost.md#the-mysql-option-the-database-server). If you choose PlanetScale, a PS-10 database made through Cloudflare is about $39 on the Cloudflare bill (measured 2026-11-09), so about $44 in all for that choice.
+- **Many sites, on Workers for Platforms** (this page): the account costs $30 (Workers for Platforms Paid $25 plus Workers Paid $5, read 2026-11-06). Each site also has its own database. On Azure, a site can share one server, so the server cost is not repeated for each site ([cost.md](cost.md#the-mysql-option-the-database-server)). With PlanetScale that is about $39 each (measured 2026-11-09), so the total is $30 plus $39 for each site: about $69 with one site, about $108 with two. Another host bills you itself.
 - **A database bills until it is deleted,** also when nobody visits the site. Traffic is extra and metered.
 
 This page is for you if you want to run WordPress or WooCommerce sites on your own Cloudflare account, on the path that scales out: the MySQL option ([evidence and design](../research/approach-a-overview.md)). If you would rather have zero outside infrastructure, the b-dosql kind in [framework.md](framework.md) is simpler; it needs no onboarding step.
@@ -34,14 +34,14 @@ Approach A needs a MySQL database, and you choose where it lives. An onboarding 
 
 ### Step 1: choose a MySQL provider
 
-Pick the one that suits you. There is no default provider: the onboarding command needs you to name one. The short table below is enough to choose. The full table, with measured speed and cost, is the [evidence](../research/approach-a-overview.md#choose-a-database-provider).
+Pick the one that suits you. We recommend Azure Database for MySQL. The onboarding command still picks no provider for you: you must name one, and with none it exits 2. The short table below is enough to choose. The full table, with measured speed and cost, is the [evidence](../research/approach-a-overview.md#choose-a-database-provider).
 
 | Choice | Pick it when |
 | --- | --- |
-| Your own MySQL, through Hyperdrive (`external`) | You run MySQL already, or want the faster page: it keeps the object cache versions on. |
-| PlanetScale, billed through Cloudflare (supported, slower) | You want one Cloudflare bill and the least to manage, and you accept about twice the queries a page (no triggers, so `OBJECT_CACHE_VERSIONS` is off; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)). |
-| Azure Database for MySQL (legacy) | Only the existing pc1202 run uses it, until #1705. Do not start a new site on it. |
-| An existing managed MySQL you already have | You already run Azure, PlanetScale, or another managed host. Use `external` with its host. |
+| Azure Database for MySQL, Flexible Server (`azure`, recommended) | You want the faster page: Azure has triggers, so the object cache versions stay on. Azure bills you apart from Cloudflare. `onboard azure --name <site> --host <server>` runs from a clone of this repository, and the server comes from `deploy/azure-mysql/`. |
+| PlanetScale, billed through Cloudflare (supported, slower) | You want one Cloudflare bill and the least to manage, and you accept about twice the queries a page (no triggers, so `OBJECT_CACHE_VERSIONS` is off; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097); measured pair in [PlanetScale for a new site](#planetscale-for-a-new-site)). |
+| Your own MySQL, through Hyperdrive (`external`) | You run MySQL already. It keeps the object cache versions on if it has triggers. |
+| An existing managed MySQL you already have | You already run a managed host. Use `external` with its host. |
 
 Do not stand up a VPS only to host MySQL for approach A. Use a managed host or one you already run.
 
@@ -58,7 +58,7 @@ The onboarding step reads your provider choice and makes the Hyperdrive configur
 
 - It uses the database **host name**, not the IP address. By IP, every query measured about 6 times slower.
 - It turns the Hyperdrive **query cache off**. The default cache serves stale WordPress reads.
-- It sets the right `sql_mode` handling for a strict provider (PlanetScale, Azure MySQL 8.0). See the [details](../research/approach-a2.md).
+- It sets the right `sql_mode` handling for a strict provider (PlanetScale). The Azure server sets its own `sql_mode` ([deploy/azure-mysql](../../deploy/azure-mysql/README.md)). See the [details](../research/approach-a2.md).
 - For PlanetScale it uses the direct host, not the optimized host.
 - It places the Worker in the region of the database.
 
@@ -73,11 +73,11 @@ node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 
 The onboarding step reads `CLOUDFLARE_ACCOUNT_ID` (or `ACCOUNT_ID`). `deploy/deploy.sh`, on the [MySQL Start here](start-here-mysql.md#step-4-make-your-store) path, needs `ACCOUNT_ID`. Both hold the same account id.
 
-It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPERDRIVE_ID` and `SQL_MODE` (the file carries no secret, only the config id and the mode string). `SQL_MODE` is set for PlanetScale only, whose Vitess engine is strict. Azure is relaxed at the server during onboarding, so its `SQL_MODE` stays empty, as it does for the other providers. Add `--dry-run` to print the plan without creating anything. See [deploy/onboard/onboard.mjs](../../deploy/onboard/onboard.mjs) (PR #242).
+It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPERDRIVE_ID` and `SQL_MODE` (the file carries no secret, only the config id and the mode string). `SQL_MODE` is set for PlanetScale only, whose Vitess engine is strict. Azure is relaxed at the server, so its `SQL_MODE` stays empty, as it does for the other providers. Add `--dry-run` to print the plan without creating anything. See [deploy/onboard/onboard.mjs](../../deploy/onboard/onboard.mjs) (PR #242).
 
 ### PlanetScale for a new site
 
-This is one supported option, not the default (ps1204, #1707; #2301). PlanetScale: one Cloudflare bill, but slower (about twice the queries a page; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). Use one PlanetScale database per site. You can start with no PlanetScale account. The bill for the database goes to your Cloudflare account, not to a card on PlanetScale.
+This is a supported option. We recommend Azure Database for MySQL instead (sprint az1212, #2300). PlanetScale: one Cloudflare bill, but slower. It has no triggers, so the object cache versions are off and a page runs about twice the queries ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)). Measured on 2026-12-12 ([#2300 pair](https://github.com/skyphusion-labs/pagefeather/issues/2300#issuecomment-7650106841), raw data #2323): the same WordPress arm made a mean of 31 statements a request on Azure (median 22) and 62 on PlanetScale (median 49). Time per statement was about the same. Use one PlanetScale database per site. You can start with no PlanetScale account. The bill for the database goes to your Cloudflare account, not to a card on PlanetScale.
 
 #### Get PlanetScale through Cloudflare
 
