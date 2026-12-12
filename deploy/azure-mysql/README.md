@@ -1,6 +1,6 @@
 # Azure MySQL server (Terraform)
 
-This directory makes ONE Azure Database for MySQL flexible server for ONE environment (`test` or `prod`). It is the shared MySQL host for approach A and `kind a` sites (sprint az1212, epic #2300, issue #2303). Never make this server in the portal.
+This directory makes ONE Azure Database for MySQL flexible server for ONE environment (`test` or `prod`; a sprint server is the third, apart case: see "A second, separate server"). It is the shared MySQL host for approach A and `kind a` sites (sprint az1212, epic #2300, issue #2303). Never make this server in the portal.
 
 **Apply is not part of the PR.** Each environment is applied under its own CR issue (a ledger of names, the teardown command and the read-back). The lead applies.
 
@@ -8,8 +8,8 @@ This directory makes ONE Azure Database for MySQL flexible server for ONE enviro
 
 | Resource | Name | Notes |
 | --- | --- | --- |
-| Resource group | `rg-pf-mysql-<env>` | In `eastus`, next to the Worker placement `aws:us-east-1`. |
-| MySQL flexible server | `pf-mysql-<env><name_suffix>` | MySQL 8.0.21. The name is a public DNS label: it must be unique in Azure. Set `name_suffix` if it is taken. |
+| Resource group | `rg-pf-mysql-<env>`, or `resource_group_name` | In `eastus`, next to the Worker placement `aws:us-east-1`. |
+| MySQL flexible server | `pf-mysql-<env><name_suffix>`, or `server_name` | MySQL 8.0.21. The name is a public DNS label: it must be unique in Azure. Set `name_suffix` if it is taken. |
 | Admin password | none made here | You make it and pass it as `TF_VAR_admin_password` (see "Admin password"). It is a write-only argument: it is not in the state or the plan. |
 | Server parameters | see below | One `azurerm_mysql_flexible_server_configuration` each. |
 | Firewall rules | one for each Cloudflare IPv4 range (15 on 2026-12-12) | From the `cloudflare_ip_ranges` data source. See "Network access". |
@@ -39,7 +39,7 @@ The server has a public endpoint, with TLS required, a generated admin password 
 The admin login is for `CREATE DATABASE`, `CREATE USER`, `GRANT` and the drops. It stays on the operator's machine, in a mode 600 file, and is never given to a Hyperdrive config, a Worker, a contract file, CI or a log. The operator's machine is not in the allowlist, so each session adds one named rule, removes it in a trap, and reads back that it is gone. Terraform does not manage these rules (it ignores rules it did not make).
 
 ```sh
-RG=rg-pf-mysql-test; SRV=pf-mysql-test            # your names
+RG=<your-resource-group>; SRV=<your-server>   # your names: `terraform output`
 RULE=pf-operator-$(date -u +%Y%m%dT%H%M%S)
 # refuse to start if an old rule of ours is still there
 old=$(az mysql flexible-server firewall-rule list -g "$RG" -n "$SRV" --query "[?starts_with(name,'pf-operator-')].name" -o tsv)
@@ -75,7 +75,7 @@ The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyp
 One server holds many sites. Each site gets its own database and its own MySQL user. The user can reach its database and nothing else. `site_db.py` makes them, with the admin login, on the operator's machine. See "Admin access" for how to open the firewall for that session.
 
 ```sh
-export AZ_MYSQL_HOST=pf-mysql-test.mysql.database.azure.com   # exact suffix .mysql.database.azure.com
+export AZ_MYSQL_HOST=<your-server>.mysql.database.azure.com   # exact suffix .mysql.database.azure.com
 export AZ_MYSQL_ADMIN_USER=<admin login>                        # from your mode 600 file; never put it in a Worker or a config
 export AZ_MYSQL_ADMIN_PASSWORD=<admin password>
 python3 -I deploy/azure-mysql/site_db.py plan   --database mysite            # prints the SQL, connects to nothing
@@ -172,7 +172,7 @@ export TF_VAR_admin_password=$(cat /Users/<you>/credentials/pf-mysql-<env>.pw)
 
 It must be 32 or more characters of `A-Za-z0-9._~-` (it goes into a `mysql://` URL); a plan refuses anything else. The test and prod servers get different passwords. To rotate: make a new value, set it, and raise `admin_password_version`. Azure never returns the password, so the file is the only copy: lose it and you reset it with `az mysql flexible-server update --admin-password`.
 
-The state (R2 bucket, proposed name `pf-azure-mysql-tfstate`, private) still holds the server id, the names and the Cloudflare range list, but no secret. Keep the bucket private anyway. The backend is partial: copy `backend.hcl.example` to `backend.hcl` (git ignores it), put your account id in it, and set one `key` per environment.
+The state (R2 bucket, proposed name `pf-azure-mysql-tfstate`, private) still holds the server id, the names and the Cloudflare range list, but no secret. Keep the bucket private anyway. The backend is partial: copy `backend.hcl.example` to `backend.hcl` (git ignores it), put your account id in it, and set one `key` per server (`azure-mysql/test.tfstate`, `azure-mysql/prod.tfstate`, `azure-mysql/<sprint>.tfstate`).
 
 ## Init, plan, apply
 
@@ -184,16 +184,30 @@ terraform plan  -var-file=test.tfvars -out=test.tfplan   # TF_VAR_admin_password
 terraform apply test.tfplan               # the lead, under the CR issue
 ```
 
-Use `prod.tfvars` and the `prod` key for production. Never use one state key for both: the two servers then replace each other.
+Use `prod.tfvars` and the `prod` key for production. Never use one state key for two servers: the servers then replace each other.
+
+`test` is a LIVE server: the conformance runs and the ggc.sh site use it. `test.tfvars` and the `test` state key belong to it alone.
 
 The outputs are not secret: `terraform output fqdn admin_login firewall_rule_count`.
+
+## A second, separate server
+
+Make a second server (for a sprint, or to try a change) with its own resource group, name, state key and password. Do not reuse anything of `test` or `prod`.
+
+1. Copy `rc1212.tfvars` to `<sprint>.tfvars`. Set `environment = "sprint"`, `resource_group_name`, `server_name`, and a `sprint` tag. A `sprint` server must set both names, and both names must NOT start with `pf-mysql-` or `rg-pf-mysql-` (the plan fails if they do). `server_name` is a public DNS label, so it must be unique across Azure; Azure tells you at apply time if it is taken.
+2. Pick its own state key in `backend.hcl`: `key = "azure-mysql/<sprint>.tfstate"`. Never the `test` or `prod` key: with that key a plan would see the live server and want to replace it.
+3. Make its own admin password (see "Admin password and state"), in its own file. Never reuse the value of another server.
+4. Plan with `-var-file=<sprint>.tfvars`. The plan must show only new resources (every line `+ create`, none `~` or `-/+`). Any other line means you are on the wrong state key: stop.
+5. Tear it down with that state key and `terraform destroy -var-file=<sprint>.tfvars`, then read back with the commands in "Destroy". `az resource list --tag sprint=<sprint>` must print nothing.
+
+With `resource_group_name` and `server_name` unset (the `test` and `prod` files), the names are the derived ones, so those plans do not change. `tests/tf-test.sh` checks that, with mocked providers and no credential.
 
 ## Destroy
 
 Teardown is one command:
 
 ```sh
-terraform destroy -var-file=test.tfvars   # needs TF_VAR_admin_password set (any valid value)
+terraform destroy -var-file=<your>.tfvars   # with the state key of that server; needs TF_VAR_admin_password set (any valid value)
 ```
 
 On `prod` the delete lock makes this fail on purpose: a destroy loses every site's data. Remove the lock first with `az lock delete`, or set `delete_lock = false` and apply.
@@ -201,8 +215,8 @@ On `prod` the delete lock makes this fail on purpose: a destroy loses every site
 Read back that nothing is left (both must fail or be empty):
 
 ```sh
-az group show -n rg-pf-mysql-test                               # want: ResourceGroupNotFound
-az mysql flexible-server list --query "[?starts_with(name,'pf-mysql-test')]" -o tsv   # want: empty
+az group show -n <your-resource-group>                          # want: ResourceGroupNotFound
+az mysql flexible-server list --query "[?name=='<your-server>']" -o tsv   # want: empty
 ```
 
 Then remove the password file, any `pf-operator-*` rule is gone with the server, and the state key if the environment is gone for good.
@@ -244,4 +258,4 @@ What the table does not show:
 
 ## Verification
 
-On 2026-12-12 the module was checked with `terraform fmt -check`, `terraform validate`, and `terraform test` with a mocked `azurerm` provider and the real `cloudflare_ip_ranges` data source (it needs no token): 15 Cloudflare rules for `test` and none named `allow-all`; one `allow-all` rule with `firewall_open_all`; the delete lock on `prod` only; a plan failure above `firewall_rule_limit`; a plan failure for a short admin password. No Azure resource was made and no `terraform plan` against Azure was run (no login on that seat).
+`tests/tf-test.sh` (CI runs it) runs `terraform fmt -check`, `terraform validate` and `terraform test` with both providers mocked, using the real `test.tfvars`, `prod.tfvars` and `rc1212.tfvars`. It checks the derived names of `test` and `prod`, the sprint names and tags, and that a bad name is refused. On 2026-12-12 the module was also checked with `terraform fmt -check`, `terraform validate`, and `terraform test` with a mocked `azurerm` provider and the real `cloudflare_ip_ranges` data source (it needs no token): 15 Cloudflare rules for `test` and none named `allow-all`; one `allow-all` rule with `firewall_open_all`; the delete lock on `prod` only; a plan failure above `firewall_rule_limit`; a plan failure for a short admin password. No Azure resource was made and no `terraform plan` against Azure was run (no login on that seat).

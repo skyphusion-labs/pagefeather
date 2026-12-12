@@ -1,6 +1,6 @@
 locals {
-  rg_name     = "rg-pf-mysql-${var.environment}"
-  server_name = "pf-mysql-${var.environment}${var.name_suffix}"
+  rg_name     = coalesce(var.resource_group_name, "rg-pf-mysql-${var.environment}")
+  server_name = coalesce(var.server_name, "pf-mysql-${var.environment}${var.name_suffix}")
   tags        = merge({ project = "pagefeather", environment = var.environment, managed-by = "terraform" }, var.tags)
 
   delete_lock = coalesce(var.delete_lock, var.environment == "prod")
