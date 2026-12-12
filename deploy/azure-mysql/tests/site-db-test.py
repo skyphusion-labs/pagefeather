@@ -214,6 +214,52 @@ r = run(s3, ["rotate", "--user", "unone1", "--out", os.path.join(T, "rot2.json")
 ok("F4 rotate: a user that does not exist is refused (never a new user)", r.returncode == 1 and "CREATE USER" not in sqllog(s3))
 ok("F4 rotate: the source never builds a CREATE USER in rotate()", "CREATE USER" not in text.split("def rotate(")[1].split("def verify(")[0])
 
+# ---- ernst B1: the credential file is made FIRST; 1 is only ever a refusal with nothing changed
+s8 = server("b1")
+run(s8, ["create", "--database", "pfb1a", "--user", "ub1a1", "--out", os.path.join(T, "b1.json")])
+n_before = sqllog(s8).count("ALTER USER")
+r = run(s8, ["rotate", "--user", "ub1a1", "--out", os.path.join(T, "b1.json")])
+ok("B1 rotate with an existing --out: refused (exit 1) and NO ALTER USER was sent", r.returncode == 1 and sqllog(s8).count("ALTER USER") == n_before == 0)
+s9 = server("b1b")
+r = run(s9, ["create", "--database", "pfb1b", "--user", "ub1b1", "--out", os.path.join(T, "no-such-dir", "c.json")])
+ok("B1 create with an unwritable --out: exit 2 and NO CREATE was sent, nothing on the server", r.returncode == 2 and "CREATE" not in sqllog(s9) and srv(s9)["dbs"] == [])
+r = run(s9, ["rotate", "--user", "ub1b1", "--out", os.path.join(T, "no-such-dir", "r.json")])
+ok("B1 rotate with an unwritable --out: exit 2 and no statement was sent", r.returncode == 2 and "ALTER" not in sqllog(s9))
+# a write that fails AFTER the SQL: in-process, write_out made to fail
+import importlib.util as _iu
+_sp = _iu.spec_from_file_location("site_db_b1", SRC); _m2 = _iu.module_from_spec(_sp); _sp.loader.exec_module(_m2)
+def _boom(fd, data):
+    os.close(fd); raise OSError("disk full")
+_m2.write_out = _boom
+s10 = server("b1c")
+_env = {"PF_MYSQL_BIN": fake_bin, "FAKE_MYSQL_STATE": s10, "AZ_MYSQL_HOST": HOST, "AZ_MYSQL_ADMIN_USER": ADMIN, "AZ_MYSQL_ADMIN_PASSWORD": APW}
+_old = {k: os.environ.get(k) for k in _env}; os.environ.update(_env)
+_o = os.path.join(T, "b1c.json")
+import io, contextlib
+_err = io.StringIO()
+with contextlib.redirect_stderr(_err), contextlib.redirect_stdout(io.StringIO()):
+    rc = _m2.main(["site_db.py", "create", "--database", "pfb1c", "--user", "ub1c1", "--out", _o])
+ok("B1 a write that fails after the SQL: exit 2, the database and user are rolled back, no file", rc == 2 and srv(s10)["dbs"] == ["information_schema", "mysql", "sys", "performance_schema"] and srv(s10)["users"] == {} and not os.path.exists(_o))
+run(s10, ["create", "--database", "pfb1d", "--user", "ub1d1", "--out", os.path.join(T, "b1d.json")])
+os.environ.update(_env)
+_err = io.StringIO()
+with contextlib.redirect_stderr(_err), contextlib.redirect_stdout(io.StringIO()):
+    rc = _m2.main(["site_db.py", "rotate", "--user", "ub1d1", "--out", os.path.join(T, "b1e.json")])
+ok("B1 rotate whose write fails after ALTER USER: exit 2 and a plain message that the password WAS CHANGED", rc == 2 and "WAS CHANGED" in _err.getvalue() and not os.path.exists(os.path.join(T, "b1e.json")))
+for k, v in _old.items():
+    os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+def _boom2(*a, **k): raise KeyError("x")
+_m3 = _iu.module_from_spec(_sp); _sp.loader.exec_module(_m3); _m3.count_schema = _boom2
+os.environ.update(_env)
+with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+    rc = _m3.main(["site_db.py", "verify", "--database", "pfb1d", "--user", "ub1d1"])
+ok("B1 any other exception is exit 2, never 1 and never a traceback", rc == 2)
+for k, v in _old.items():
+    os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+# ernst 5: the plan text is the create text with the password masked
+_pw = _m.new_password()
+ok("plan_statements equals create_statements with the password replaced by ***", [x.replace(_pw, "***") for x in _m.create_statements("pfsite1", "uabc123", _pw)] == _m.plan_statements("pfsite1", "uabc123"))
+
 # ---- verify and drop (the remove door's proof)
 s4 = server("drop")
 run(s4, ["create", "--database", "pfdrop1", "--user", "udrop1", "--out", os.path.join(T, "d.json")])

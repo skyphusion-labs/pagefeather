@@ -184,6 +184,22 @@ def user_problems(run, database, user, ssl=True):
     return bad
 
 
+def rollback_site(run, database, user, made):
+    """Drop what create made (the user, then the database). Returns what could not be dropped."""
+    left = []
+    if "user" in made:
+        try:
+            run("DROP USER %s" % account(user))
+        except DbError:
+            left.append("user " + user)
+    if "database" in made:
+        try:
+            run("DROP DATABASE %s" % qi(database))
+        except DbError:
+            left.append("database " + database)
+    return left
+
+
 def make_site(run, database, user, admin="", max_connections=DEFAULT_MAX_CONNECTIONS, say=print):
     """Create the database and user and prove the grants. Returns the credential dict. Raises Refused or DbError."""
     check_name("database", database, admin)
@@ -205,17 +221,7 @@ def make_site(run, database, user, admin="", max_connections=DEFAULT_MAX_CONNECT
         if bad:
             raise Refused("the grants guard refused the new user: " + "; ".join(bad))
     except (Refused, DbError) as e:
-        left = []
-        if "user" in made:
-            try:
-                run("DROP USER %s" % account(user))
-            except DbError:
-                left.append("user " + user)
-        if "database" in made:
-            try:
-                run("DROP DATABASE %s" % qi(database))
-            except DbError:
-                left.append("database " + database)
+        left = rollback_site(run, database, user, made)
         if left:
             raise DbError("%s; AND the rollback failed, LEFT BEHIND: %s" % (e, ", ".join(left)))
         raise
@@ -259,11 +265,28 @@ def drop(run, database, user, admin="", say=print):
     say("dropped database %s and user %s (read back: 0 and 0)" % (database, user))
 
 
-def write_credentials(path, data):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+def open_out(path):
+    """Make the credential file FIRST (exclusive, mode 600), before any statement that cannot be undone. An existing file is a
+    refusal (nothing changed); any other failure to make it is exit 2 (nothing changed either, but not a rule)."""
+    try:
+        return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise Refused("--out %s exists; refused (exclusive create)" % path)
+    except OSError as e:
+        raise DbError("--out %s cannot be made (%s); nothing was changed on the server" % (path, type(e).__name__))
+
+
+def write_out(fd, data):
     with os.fdopen(fd, "w") as f:
         json.dump(data, f, sort_keys=True)
         f.write("\n")
+
+
+def drop_out(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def admin_session():
@@ -307,17 +330,35 @@ def main(argv):
         if a.cmd == "create":
             if not a.out:
                 raise Refused("--out FILE is required (the credential goes to a mode 600 file, never to stdout)")
-            if os.path.exists(a.out):
-                raise Refused("--out %s exists; refused (exclusive create)" % a.out)
             user = a.user or new_user_name()
-            c = make_site(run, a.database, user, admin, a.max_connections)
-            write_credentials(a.out, {"host": host, "port": 3306, "database": c["database"], "user": c["user"], "password": c["password"]})
+            fd = open_out(a.out)
+            try:
+                c = make_site(run, a.database, user, admin, a.max_connections)
+            except BaseException:
+                os.close(fd)
+                drop_out(a.out)
+                raise
+            try:
+                write_out(fd, {"host": host, "port": 3306, "database": c["database"], "user": c["user"], "password": c["password"]})
+            except Exception as e:
+                drop_out(a.out)
+                left = rollback_site(run, c["database"], c["user"], ("database", "user", "grant"))
+                raise DbError("the credential could not be written (%s); the database and user were rolled back%s" % (
+                    type(e).__name__, "" if not left else ", BUT LEFT BEHIND: " + ", ".join(left)))
             print("credentials written to %s (mode 600)" % a.out)
         elif a.cmd == "rotate":
-            c = rotate(run, a.user or "", admin)
-            if os.path.exists(a.out):
-                raise Refused("--out %s exists; refused (exclusive create)" % a.out)
-            write_credentials(a.out, {"host": host, "port": 3306, "user": c["user"], "password": c["password"]})
+            fd = open_out(a.out)
+            try:
+                c = rotate(run, a.user or "", admin)
+            except BaseException:
+                os.close(fd)
+                drop_out(a.out)
+                raise
+            try:
+                write_out(fd, {"host": host, "port": 3306, "user": c["user"], "password": c["password"]})
+            except Exception as e:
+                drop_out(a.out)
+                raise DbError("the password of %s WAS CHANGED but the new password could not be written (%s); rotate again" % (c["user"], type(e).__name__))
             print("new password written to %s (mode 600); update the Hyperdrive config's origin password next" % a.out)
         elif a.cmd == "check":
             check_name("database", a.database, admin)
@@ -336,6 +377,9 @@ def main(argv):
         return 1
     except DbError as e:
         print("site_db: could not finish: %s" % e, file=sys.stderr)
+        return 2
+    except Exception as e:  # 1 is only ever a refusal with nothing changed; anything else is 2
+        print("site_db: could not finish: %s" % type(e).__name__, file=sys.stderr)
         return 2
     return 0
 
