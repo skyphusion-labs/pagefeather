@@ -104,13 +104,20 @@ check("6. the oracle: the control and R3's write are kept; the late end did not 
 #    schedule request and consumed by the leg's first REPLACE); a request that queues behind it is shed and the leg is ENDED; then a killed GET
 #    that writes (it also releases the leg) must get the write-loss 500, g1 + 1, never be retried onto its kept part (g1 1 -> 3).
 LEGNEEDLE = "REPLACE INTO `wp_pf_wt`"
+def schedule_stall(resume_ms=None):
+    seam = {"x-pf-fault-stall": LEGNEEDLE}
+    if resume_ms is not None:
+        seam["x-pf-fault-stall-ms"] = str(resume_ms)
+    # Check the schedule in the same request. A later status request could take the shed
+    # response and release the lock before the request that tests the shed.
+    status, _, body = req("cronsched", seam=seam, oc_off=False)
+    if status != 200 or body.strip() != "scheduled=1":
+        raise RuntimeError("could not schedule the cron stall (HTTP %s)" % status)
+
 st, _, _ = req("getwrites"); g1 = lambda: value("g1")
 before = g1()
 e0 = len(logs('"event":"run-ended"')); s0 = len([l for l in logs('"fault-inject"') if '"at":"stall"' in l])
-for a in range(5):
-    req("cronsched", seam={"x-pf-fault-stall": LEGNEEDLE}, oc_off=False)
-    if "scheduled=1" in req("cronstate")[2]: break
-    time.sleep(1)
+schedule_stall()
 check("7. the cron leg STALLED at its write (the fault fired)", until(lambda: len([l for l in logs('"fault-inject"') if '"at":"stall"' in l]) > s0, 150))
 st, h, _ = req("get", "control", timeout=60)
 check("7. a request queued behind the stalled leg is shed (stuck)", st in (429, 503), str(st))
@@ -125,10 +132,7 @@ check("7. the oracle: its kept part ran once (g1 + 1), never twice", after == "v
 #    line outside the lock, used to roll R's transaction back: R answered 200 and txna was gone, 3 of 3).
 req("put", "txna", "none"); req("put", "txnb", "none")
 s0 = stalls(); e0 = len(logs('"event":"run-ended"'))
-for a in range(5):
-    req("cronsched", seam={"x-pf-fault-stall": LEGNEEDLE, "x-pf-fault-stall-ms": "11000"}, oc_off=False)
-    if "scheduled=1" in req("cronstate")[2]: break
-    time.sleep(1)
+schedule_stall(11000)
 check("8. the cron leg stalled (it resumes by itself after 11 s)", until(lambda: stalls() > s0, 150))
 st, _, _ = req("get", "control", timeout=60)
 check("8. a request queued behind it is shed and the leg is ended", st in (429, 503) and until(lambda: len(logs('"event":"run-ended"')) > e0, 8), str(st))
@@ -143,10 +147,7 @@ check("8. the oracle: R's transaction was NOT rolled back: txna AND txnb are kep
 # 9. (R1584B, mutant c1) An ended leg must not judge the NEW run's failures. While the ended leg is suspended, a new request has a PLATFORM failure
 #    recorded; when the leg resumes it must log no write-loss of its own (kind cron) and drop nothing of the new run.
 s0 = stalls(); e0 = len(logs('"event":"run-ended"')); k0 = len(logs('"kind":"cron"'))
-for a in range(5):
-    req("cronsched", seam={"x-pf-fault-stall": LEGNEEDLE, "x-pf-fault-stall-ms": "12000"}, oc_off=False)
-    if "scheduled=1" in req("cronstate")[2]: break
-    time.sleep(1)
+schedule_stall(12000)
 check("9. the cron leg stalled again", until(lambda: stalls() > s0, 150))
 req("get", "control", timeout=60)
 check("9. and was ended", until(lambda: len(logs('"event":"run-ended"')) > e0, 8))
