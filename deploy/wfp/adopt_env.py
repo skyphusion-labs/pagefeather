@@ -27,9 +27,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from site_settings import valid_setting  # noqa: E402
 
-KEYS = ("HYPERDRIVE_ID", "SQL_MODE", "PROVIDER", "PLACEMENT", "PS_ORG", "PS_DATABASE", "MADE_BY")
+KEYS = ("HYPERDRIVE_ID", "SQL_MODE", "PROVIDER", "PLACEMENT", "PS_ORG", "PS_DATABASE", "MADE_BY", "AZ_DATABASE", "AZ_USER")
 ID_RE = re.compile(r"[0-9a-f]{32}")
 PS_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+AZ_NAME_RE = re.compile(r"[a-z][a-z0-9]{2,31}")
 PLACEMENT_RE = re.compile(r"(?:(?:aws|gcp|azure):[a-z0-9-]{2,40}|host|smart)")
 
 
@@ -96,13 +97,21 @@ def main(argv):
     if "PLACEMENT" in rec and not PLACEMENT_RE.fullmatch(rec["PLACEMENT"]):
         fail("PLACEMENT is not <aws|gcp|azure>:<region>, host or smart; refused")
     # #1749: the PlanetScale record (the organization and database onboard made): all three or none, each checked here.
-    ps = [k for k in ("PS_ORG", "PS_DATABASE", "MADE_BY") if k in rec]
+    # #2305: the Azure record (the database and user onboard made): AZ_DATABASE, AZ_USER and MADE_BY, or none; never both families.
+    az = [k for k in ("AZ_DATABASE", "AZ_USER") if k in rec]
+    if az and any(k in rec for k in ("PS_ORG", "PS_DATABASE")):
+        fail("the PlanetScale keys and the Azure keys cannot both be set; refused")
+    if az and (len(az) != 2 or "MADE_BY" not in rec):
+        fail("AZ_DATABASE, AZ_USER and MADE_BY go together; refused")
+    if az and (not AZ_NAME_RE.fullmatch(rec["AZ_DATABASE"]) or not AZ_NAME_RE.fullmatch(rec["AZ_USER"]) or rec["MADE_BY"] != "onboard"):
+        fail("AZ_DATABASE and AZ_USER must be ^[a-z][a-z0-9]{2,31}$ and MADE_BY must be onboard; refused")
+    ps = [k for k in ("PS_ORG", "PS_DATABASE", "MADE_BY") if k in rec] if not az else []
     if ps and len(ps) != 3:
         fail("PS_ORG, PS_DATABASE and MADE_BY go together; refused")
     if ps and (not PS_NAME_RE.fullmatch(rec["PS_ORG"]) or not PS_NAME_RE.fullmatch(rec["PS_DATABASE"]) or rec["MADE_BY"] != "onboard"):
         fail("PS_ORG and PS_DATABASE must be plain names and MADE_BY must be onboard; refused")
     print("HYPERDRIVE_ID %s" % hid)
-    for k in ("SQL_MODE", "PROVIDER", "PLACEMENT", "PS_ORG", "PS_DATABASE", "MADE_BY"):
+    for k in ("SQL_MODE", "PROVIDER", "PLACEMENT", "PS_ORG", "PS_DATABASE", "AZ_DATABASE", "AZ_USER", "MADE_BY"):
         if k in rec:
             print("%s %s" % (k, rec[k]))
     return 0

@@ -276,6 +276,7 @@ jobs:
           bash deploy/tests/inputs-after-success-test.sh
           bash deploy/tests/left-behind-test.sh
           bash deploy/tests/child-env-test.sh
+          bash deploy/tests/grants-guard-test.sh
           bash deploy/tests/name-guard-test.sh
           bash deploy/tests/db-query-timeout-test.sh
           bash deploy/tests/custom-domain-test.sh
@@ -1148,6 +1149,7 @@ jobs:
           deploy/wfp/tests/r2-name-retry-test.sh
           deploy/wfp/tests/ps-db-remove-test.sh
           deploy/wfp/tests/ps-record-test.sh
+          deploy/wfp/tests/az-db-remove-test.sh
           deploy/wfp/tests/down-key-test.sh
           deploy/wfp/tests/gone-wait-test.sh
           deploy/wfp/tests/r2-temp-test.sh
@@ -1247,6 +1249,7 @@ jobs:
           bash deploy/wfp/tests/provider-recover-test.sh
           python3 -I deploy/wfp/tests/grants-check-test.py
           bash deploy/wfp/tests/grants-flow-test.sh
+          python3 -I deploy/azure-mysql/tests/site-db-test.py
           python3 -I deploy/wfp/tests/bindings-render-test.py
           python3 deploy/wfp/tests/cross-test.py
           deploy/wfp/tests/probe-entry-test.sh

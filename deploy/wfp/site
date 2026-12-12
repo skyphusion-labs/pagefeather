@@ -29,10 +29,16 @@ set -euo pipefail
 # python never see it; ps_run (ps-db.sh) puts it into the environment of one pscale call only.
 _PS_SVC_TOKEN=${PLANETSCALE_SERVICE_TOKEN:-}; _PS_SVC_ID=${PLANETSCALE_SERVICE_TOKEN_ID:-}
 unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
+# az1212 #2305: the same for the Azure ADMIN login (the per-site drop). It never reaches terraform, wrangler, node or python; az_run (az-db.sh)
+# puts it into the environment of one site_db.py call.
+_AZ_ADMIN_USER=${AZ_MYSQL_ADMIN_USER:-}; _AZ_ADMIN_PW=${AZ_MYSQL_ADMIN_PASSWORD:-}
+unset AZ_MYSQL_ADMIN_USER AZ_MYSQL_ADMIN_PASSWORD
 # #1987: the account (ACCOUNT_ID, CLOUDFLARE_ACCOUNT_ID, or the token's only account) is resolved by need_account in lib.sh, with the PS token out of the derivation child's environment.
 . "$(dirname "$0")/lib.sh"
 # shellcheck source=ps-db.sh
 . "$WFP/ps-db.sh"
+# shellcheck source=az-db.sh
+. "$WFP/az-db.sh"
 need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 cmd=${1:-}; s=${2:-}
@@ -609,6 +615,17 @@ ps_record_put() { # ps_record_put <site>
     || echo "site $1: the PlanetScale database could not be recorded; a remove keeps it" >&2
 }
 
+# az1212 #2305: the twin for the Azure database and user onboard made (ADOPT_AZ_DB, ADOPT_AZ_USER from the onboard file). The config
+# must be on an Azure MySQL host (exact suffix), on that database, with that user. Best effort: with no record the remove keeps both.
+az_record_put() { # az_record_put <site>
+  [ -n "${ADOPT_AZ_DB:-}" ] && [ -n "${ADOPT_AZ_USER:-}" ] || return 0
+  az_host_ok "${MYSQL_HOST:-}" || { echo "site $1: the Azure database is not recorded (the config host is not an Azure MySQL host); a remove keeps it" >&2; return 0; }
+  [ "${MYSQL_DATABASE:-}" = "$ADOPT_AZ_DB" ] && [ "${MYSQL_USER:-}" = "$ADOPT_AZ_USER" ] || { echo "site $1: the Azure database is not recorded (the config uses another database or user than the onboard file names); a remove keeps it" >&2; return 0; }
+  python3 -I "$WFP/az_record.py" put "$(media_bucket "$1")" "$MYSQL_HOST" "$ADOPT_AZ_DB" "$ADOPT_AZ_USER" >/dev/null 2>&1 \
+    && echo "  Azure database $ADOPT_AZ_DB and user $ADOPT_AZ_USER on $MYSQL_HOST recorded for a later site remove" \
+    || echo "site $1: the Azure database could not be recorded; a remove keeps it" >&2
+}
+
 if [ "$cmd" = import ]; then import_one "$s"; exit $?; fi
 if [ "$cmd" = restore ]; then restore_one "$s" "${3:-}"; exit $?; fi
 if [ "$cmd" = schedule ]; then schedule_one "$s"; exit $?; fi
@@ -689,8 +706,9 @@ if [ "$cmd" = add ]; then
       echo "site add $s: REFUSED (the MySQL user reaches beyond $MYSQL_DATABASE); every part was removed" >&2
       exit 2
     fi
-    [ "$SITE_KIND" != a ] || { ps_record_put "$s" || true; echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; }; exit "$rc"; }
+    [ "$SITE_KIND" != a ] || { ps_record_put "$s" || true; az_record_put "$s" || true; echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; }; exit "$rc"; }
   ps_record_put "$s"
+  az_record_put "$s"
   fp=$(search_downgrade "$s" "$(site_footprint "$s")")
   footprint_present "$fp" || { echo "site $s: not every part is there after the add:" >&2; printf '%s\n' "$fp" | sed 's/^/  /' >&2; exit 1; }
   # #1794: the settings this add rendered are recorded FIRST. Every step below can stop the add under set -e (the bindings
@@ -762,7 +780,10 @@ else
   if [ "$hw" = 0 ] && [ "${REC_KIND:-}" = a ]; then
     DOWN_STOP_BEFORE_HD=1 "$WFP/site.sh" down "$s"
     if [ "${WFP_NO_DB_DELETE:-0}" = 1 ]; then dbmode=keep; else dbmode=delete; fi
-    ps_remove_database "$s" "$dbmode" || { echo "site $s: stopped before the Hyperdrive config and the workspace were removed; run deploy/wfp/site remove $s again" >&2; exit 1; }
+    # az1212 #2305: a site with an Azure record goes through az_remove_database (7 = no Azure record: the PlanetScale path, which also says what it can about a site with no record).
+    rc=0; az_remove_database "$s" "$dbmode" || rc=$?
+    if [ "$rc" = 7 ]; then rc=0; ps_remove_database "$s" "$dbmode" || rc=$?; fi
+    [ "$rc" = 0 ] || { echo "site $s: stopped before the Hyperdrive config and the workspace were removed; run deploy/wfp/site remove $s again" >&2; exit 1; }
     # #2085 (R8): what this run removed so far, for the stop messages of the second pass of site.sh down.
     done_db=""; [ "$dbmode" != delete ] || done_db=", the PlanetScale database"
     SITE_REMOVE_DONE_BEFORE="the dispatcher copy or Custom Domain, the user Worker, the search index$done_db (first pass)"
