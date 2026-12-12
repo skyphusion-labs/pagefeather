@@ -81,6 +81,8 @@ triggers use individual schema lookups. Use `--no-schema-prefetch` with
 `--http-sql --profile-sql` to isolate this change. This test mode uses one
 site process with exclusive ownership of its disposable SQL database.
 
-Add `--prefetch-driver-version` to test batching the translator's saved driver
-version read with its first foreign key PRAGMA. The bridge can use the
-prefetched value only on the immediately following database operation.
+Add `--prefetch-driver-version` with `--http-sql --profile-sql` to test
+batching the translator's saved driver version read with its first foreign key
+PRAGMA. The smoke test checks that both statements share one HTTP request and
+that the lookup runs only once. The bridge can use the prefetched value only
+on the immediately following database operation.

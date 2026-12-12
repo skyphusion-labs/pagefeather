@@ -104,9 +104,16 @@ Resident process memory was 88.6 to 89.4 MiB at listening and 210.0 to
 273.0 MiB after the first home page. These measurements include local Deno
 and PHP and cannot establish Bunny isolate memory use.
 
-The first two SQL requests enable SQLite foreign keys and read the pinned
-translator's saved driver version. The experimental
+The approved baseline traced these statements as the first two SQL requests
+on all three publishes, the image upload, and the cold post read. The first
+request enables SQLite foreign keys. The second reads the pinned translator's
+saved driver version once. The experimental
 `--prefetch-driver-version` switch combines those two operations when the
 translator reads the version immediately. Run the profiled HTTP smoke test
 with and without the switch after security review. The expected saving is
 one SQL request per matching page request.
+
+```sh
+python3 -I runtime/tests/deno-smoke.py --http-sql --profile-sql
+python3 -I runtime/tests/deno-smoke.py --http-sql --profile-sql --prefetch-driver-version
+```

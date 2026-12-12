@@ -8,14 +8,18 @@ const driverVersion = {
 	params: ['_wp_sqlite_driver_version'],
 };
 
-function bootstrapEndpoint({ prefetchDriverVersion = true, versionAvailable = true } = {}) {
+function bootstrapEndpoint({ prefetchDriverVersion = true, versionAvailable = true, pragmaFails = false } = {}) {
 	const calls = [];
 	const client = connectLocalHttpSql(endpoint, (_url, { body }) => {
 		const { requests } = JSON.parse(body);
 		calls.push(requests.map(({ type, stmt }) => stmt?.sql ?? type));
 		const results = requests.map(({ type, stmt }) => {
 			const result = { cols: [], rows: [], affected_row_count: 0, last_insert_rowid: null };
+			if (pragmaFails && stmt?.sql === 'PRAGMA foreign_keys = ON') {
+				return { type: 'error', error: { message: 'foreign key setup failed' } };
+			}
 			if (stmt?.sql === driverVersion.sql) {
+				assert.deepEqual(stmt.args, [{ type: 'text', value: driverVersion.params[0] }]);
 				if (!versionAvailable) return { type: 'error', error: { message: 'no such table' } };
 				result.cols = [{ name: 'value' }];
 				result.rows = [[{ type: 'text', value: '2.0.0' }]];
@@ -52,6 +56,25 @@ test('driver version prefetch falls back on a missing table or an intervening st
 	assert.equal((await send({ sql: update })).ok, true);
 	assert.deepEqual((await send(driverVersion)).rows, [['2.0.0']]);
 	assert.deepEqual(calls, [[pragma, driverVersion.sql], [update], [driverVersion.sql]]);
+	await client.endRequest();
+});
+
+test('driver version prefetch preserves a pragma error and discards its paired result', async () => {
+	const pragma = 'PRAGMA foreign_keys = ON';
+	const { client, calls, send } = bootstrapEndpoint({ pragmaFails: true });
+	assert.deepEqual(await send({ sql: pragma }), { ok: false, error: 'foreign key setup failed' });
+	assert.deepEqual((await send(driverVersion)).rows, [['2.0.0']]);
+	assert.deepEqual(calls, [[pragma, driverVersion.sql], [driverVersion.sql]]);
+	await client.endRequest();
+});
+
+test('an unused prefetched driver version expires with the SQL session', async () => {
+	const pragma = 'PRAGMA foreign_keys = ON';
+	const { client, calls, send } = bootstrapEndpoint();
+	assert.equal((await send({ sql: pragma })).ok, true);
+	await client.endRequest();
+	assert.deepEqual((await send(driverVersion)).rows, [['2.0.0']]);
+	assert.deepEqual(calls, [[pragma, driverVersion.sql], ['close'], [driverVersion.sql]]);
 	await client.endRequest();
 });
 
