@@ -51,5 +51,25 @@ check "  the step returns 0" "$(grep -c '^rc=0$' "$T/out")" "1"
 curl -q -s -o /dev/null -X POST "$R2/_refuse_mint"
 run
 check "a refused mint: the step stops, nothing is sent" "$(grep -c '^rc=1$' "$T/out"):$(wc -l < "$T/media.log" | tr -d ' '):$(grep -c 'nothing was sent' "$T/out")" "1:0:1"
+# Use the real uploader with caller credentials and a local S3 server.
+python3 -I "$HERE/fake-s3.py" "$T/s3.port" "$T/s3.log" & S3_PID=$!
+trap 'kill "$PID" "$S3_PID" 2>/dev/null; wait "$PID" "$S3_PID" 2>/dev/null; rm -rf "$T"' EXIT
+for _ in $(seq 1 50); do [ -s "$T/s3.port" ] && break; sleep 0.1; done
+[ -s "$T/s3.port" ] || { echo "FAIL the S3 fixture did not start"; exit 1; }
+: > "$T/tf.log"
+mkdir -p "$T/caller-work"
+(
+  set -e
+  # shellcheck disable=SC2034 # read by media_step
+  IMP="$HERE/.." WORK="$T/caller-work" SRC_CONTENT="$T/src/wp-content"
+  unset SKIP_MEDIA R2_CRED_FILE R2_CRED_REFRESH R2_SESSION_TOKEN CLOUDFLARE_API_TOKEN
+  MEDIA_BUCKET=caller-media R2_ENDPOINT="http://127.0.0.1:$(cat "$T/s3.port")"
+  R2_KEY_ID=fixture-key R2_SECRET=fixture-secret
+  media_step
+) > "$T/caller.out" 2>&1
+check "caller credentials import the uploads" "$?" 0
+check "one upload reaches the S3 fixture" "$(wc -l < "$T/s3.log" | tr -d ' ')" 1
+check "the check pass finds the existing object" "$(grep -c '^media: 0 sent, 1 already there, 0 failed$' "$T/caller-work/media-check.txt" 2>/dev/null)" 1
+check "the caller credential route needs no Terraform" "$(wc -l < "$T/tf.log" | tr -d ' ')" 0
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]
