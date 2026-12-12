@@ -66,6 +66,14 @@ The HTTP SQL mode primes common WordPress options in one query per request.
 Use `--no-option-prime` with `--http-sql --profile-sql` to measure the same
 workloads with option priming disabled.
 
+Use `--http-sql --profile-sql --prime-rest-terms` to test priming the cache for
+categories and tags together. The experiment uses the stock post response
+after priming. It skips requests that omit either field, custom post
+taxonomies, and plugins that filter term queries. The profiled smoke tests
+the term order after assignment and checks that clearing tags preserves the
+assigned categories. Run with and without `--prime-rest-terms` to compare
+the SQL request counts for the same workload.
+
 The local HTTP SQL bridge also batches translator metadata for the five core
 tables used during post publishing. It holds the results for one request
 and refreshes after schema-changing or unrecognized writes. Databases with

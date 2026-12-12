@@ -33,6 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           php runtime/tests/deno-option-prime-test.php
+          php runtime/tests/deno-rest-terms-test.php
           bash runtime/deno/prepare.sh
           (cd runtime && deno test --node-modules-dir=manual tests/deno-sqlite.test.mjs tests/deno-http-sql.test.mjs)
           python3 -I runtime/tests/deno-smoke.py

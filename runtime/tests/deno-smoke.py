@@ -172,15 +172,51 @@ def check_body_limits(port, origin):
             assert response.status == 200
 
 
+def check_rest_terms(client, origin, post_id, profile):
+    with client.open(origin + "/wp-admin/admin-ajax.php?action=rest-nonce", timeout=10) as response:
+        nonce = response.read().decode()
+    headers = {"Content-Type": "application/json", "X-WP-Nonce": nonce}
+    terms = {}
+    for taxonomy in ("categories", "tags"):
+        ids = []
+        for name in ("Zebra smoke term", "Alpha smoke term"):
+            create = request.Request(
+                f"{origin}/wp-json/wp/v2/{taxonomy}", data=json.dumps({"name": name}).encode(), headers=headers,
+            )
+            with client.open(create, timeout=10) as response:
+                assert response.status == 201
+                ids.append(json.load(response)["id"])
+        terms[taxonomy] = list(reversed(ids))
+
+    url = f"{origin}/wp-json/wp/v2/posts/{post_id}"
+    assignments = {name: list(reversed(ids)) for name, ids in terms.items()}
+    update = request.Request(url, data=json.dumps(assignments).encode(), headers=headers)
+    with client.open(update, timeout=10) as response:
+        payload = json.load(response)
+        assert all(payload[name] == ids for name, ids in terms.items())
+        summarize_sql("REST taxonomy update", profile, int(response.headers["x-pagefeather-sql-requests"]))
+    with client.open(url + "?_fields=categories,tags", timeout=10) as response:
+        assert json.load(response) == terms
+        summarize_sql("REST taxonomy read", profile, int(response.headers["x-pagefeather-sql-requests"]))
+
+    clear = request.Request(url, data=b'{"tags":[]}', headers=headers)
+    with client.open(clear, timeout=10) as response:
+        payload = json.load(response)
+        assert payload["tags"] == [] and payload["categories"] == terms["categories"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--http-sql", action="store_true")
     parser.add_argument("--profile-sql", action="store_true")
     parser.add_argument("--no-option-prime", action="store_true")
     parser.add_argument("--no-schema-prefetch", action="store_true")
+    parser.add_argument("--prime-rest-terms", action="store_true")
     args = parser.parse_args()
     if (args.profile_sql or args.no_option_prime or args.no_schema_prefetch) and not args.http_sql:
         parser.error("Profiling and SQL optimization switches require --http-sql")
+    if args.prime_rest_terms and not args.profile_sql:
+        parser.error("--prime-rest-terms requires --http-sql --profile-sql")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -199,6 +235,8 @@ def main():
             backend.append("--no-option-prime")
         if args.no_schema_prefetch:
             backend.append("--no-schema-prefetch")
+        if args.prime_rest_terms:
+            backend.append("--prime-rest-terms")
         server_address = f"127.0.0.1:{port}"
         network = f"--allow-net={server_address},{sql_address}" if sql_address else f"--allow-net={server_address}"
         command = [
@@ -325,6 +363,8 @@ def main():
             else:
                 raise AssertionError("A matching media ETag must return 304")
             print("Post, login session, and original image survived restart", flush=True)
+            if profile:
+                check_rest_terms(client, origin, post["id"], profile)
 
 
 if __name__ == "__main__":
