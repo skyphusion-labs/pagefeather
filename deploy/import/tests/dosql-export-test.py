@@ -347,6 +347,32 @@ loose = os.path.join(W, "loose"); open(loose, "w").write(TOKEN)
 os.chmod(loose, 0o644)
 r = subprocess.run(base + ["--url", s.url, "--token-file", loose], capture_output=True, text=True, env=dict(envn, DOSQL_TEST_LOOPBACK_HTTP="1"))
 ok("M6 a token file that is not mode 600 is refused", r.returncode != 0 and "mode 600" in r.stderr and TOKEN not in r.stderr)
+# F1: a pre-made 644 .part and a hard-linked .part are never reused: the dump is new, mode 600, one link
+fx = os.path.join(W, "f1"); os.makedirs(fx)
+pre = os.path.join(fx, "dump.sql.part"); open(pre, "w").write("PRE")
+os.chmod(pre, 0o644)
+leak = os.path.join(fx, "other-name"); os.link(pre, leak)
+tf1 = os.path.join(W, "token")
+r = subprocess.run([sys.executable, "-I", TOOL, "--url", s.url, "--ddl", os.path.join(W, "native.sql"), "--out", os.path.join(fx, "dump.sql"), "--token-file", tf1],
+                   capture_output=True, text=True, env=dict(envn, DOSQL_TEST_LOOPBACK_HTTP="1", TMPDIR=os.path.join(W, "tmp")))
+st = os.stat(os.path.join(fx, "dump.sql")) if os.path.exists(os.path.join(fx, "dump.sql")) else None
+ok("F1 a 644 / hard-linked .part: the dump is mode 600 with one link, or the run failed", r.returncode != 0 or (st and st.st_mode & 0o777 == 0o600 and st.st_nlink == 1))
+ok("F1 the pre-made file is not written into and holds no rows", open(leak).read() == "PRE")
+ok("F1 no .part left but the pre-made one", sorted(os.listdir(fx)) == ["dump.sql", "dump.sql.part", "other-name"])
+# F2: with the switch ON only the literal loopback hosts pass; no connect is made for the others
+env_on = dict(envn, DOSQL_TEST_LOOPBACK_HTTP="1")
+for url in ("http://name.invalid", "http://127.0.0.1@name.invalid", "http://evil.example@127.0.0.1:9", "http://localhost:9", "http://LOCALHOST:9", "http://127.0.0.2:9", "http://[::ffff:127.0.0.1]:9", "http://0.0.0.0:9"):
+    r = subprocess.run(base + ["--url", url, "--token-file", tf1], capture_output=True, text=True, env=env_on)
+    ok(f"F2 switch ON still refuses {url}", r.returncode != 0 and ("https" in r.stderr or "user name" in r.stderr) and "could not read" not in r.stderr)
+r = subprocess.run(base + ["--url", "https://user:pw@name.invalid", "--token-file", tf1], capture_output=True, text=True, env=envn)
+ok("F2 userinfo is refused and the password is not printed", r.returncode != 0 and "pw" not in r.stderr + r.stdout and "Traceback" not in r.stderr)
+# F2: an http_proxy variable is ignored: a proxy stub receives nothing, the request reaches the source
+px = Src()
+r, out = convert(s, "proxy")
+rp = subprocess.run([sys.executable, "-I", TOOL, "--url", s.url, "--ddl", os.path.join(W, "native.sql"), "--out", os.path.join(W, "px.sql"), "--token-file", tf1],
+                    capture_output=True, text=True, env=dict(env_on, http_proxy=px.url, HTTP_PROXY=px.url, TMPDIR=os.path.join(W, "tmp")))
+ok("F2 an http_proxy is ignored: the run works and the proxy stub saw nothing", rp.returncode == 0 and px.seen == [])
+px.close()
 # a 302 to another origin: the second origin receives no request at all
 other = Src()
 s.redirect_to = other.url

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read a b-dosql site's rows over /_mysqlexport and write a mysqldump file (skyphusion-labs/pagefeather#1750).
+r"""Read a b-dosql site's rows over /_mysqlexport and write a mysqldump file (skyphusion-labs/pagefeather#1750).
 
   dosql-to-mysqldump.py --url URL --ddl NATIVE.sql --out DUMP.sql
       [--prefix wp_] [--tables a,b] [--exclude a,b] [--page 2000] [--token-file F]
@@ -157,11 +157,19 @@ class Source:
         u = urllib.parse.urlsplit(base)
         if u.scheme not in ("http", "https") or not u.hostname:
             fail("--url must be https://host")
-        if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost", "::1") and os.environ.get("DOSQL_TEST_LOOPBACK_HTTP") == "1"):
+        if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "::1") and os.environ.get("DOSQL_TEST_LOOPBACK_HTTP") == "1"):
             fail("--url must be https:// (the token and the rows must not cross the network in the clear)")
-        self.base = f"{u.scheme}://{u.netloc}"
+        if "@" in u.netloc or u.username is not None or u.password is not None:
+            fail("--url must not carry a user name or password")
+        try:
+            port = u.port
+        except ValueError:
+            fail("--url has a bad port")
+        host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+        self.base = f"{u.scheme}://{host}" + (f":{port}" if port else "")
         self.token = token
-        self.opener = urllib.request.build_opener(NoRedirect)
+        # http exists only as the loopback test seam: no proxy may carry it anywhere else.
+        self.opener = urllib.request.build_opener(NoRedirect, *([urllib.request.ProxyHandler({})] if u.scheme == "http" else []))
 
     def get(self, params):
         req = urllib.request.Request(self.base + "/_mysqlexport?" + urllib.parse.urlencode(params), headers={"x-spike-token": self.token, "user-agent": "dosql-to-mysqldump"})
@@ -310,8 +318,8 @@ def main():
     try:
         part, counts, skipped = run(a, token, work)
         # The dump is written into the work directory, then copied to --out through a new mode 600 file.
-        tmp = a.out + ".part"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        # A NEW file with a random name (O_EXCL, mode 600): a file or hard link that is already there is never reused.
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(a.out) + ".", suffix=".part", dir=outdir)
         try:
             with open(part, "rb") as src, os.fdopen(fd, "wb") as dst:
                 shutil.copyfileobj(src, dst)
