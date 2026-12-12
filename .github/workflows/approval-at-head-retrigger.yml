@@ -1,21 +1,23 @@
 name: approval-at-head-retrigger
 
-# fleet-chezmoi#2386. Thin caller: a review (submitted or dismissed) re-runs the
-# pull_request run of approval-at-head.yml for the head, so the ONE required
-# context `approval-at-head / gate` is re-judged on live state in its own
-# suite. The reusable lives in skyphusion-labs/.github, pinned by sha; its header
-# says why it re-runs rather than judging here. Pin it to the SAME sha as
-# approval-at-head.yml.
+# fleet-chezmoi#2816. SIGNAL ONLY. A review (submitted or dismissed) fires this
+# workflow, which does nothing but finish. Why it no longer re-runs the gate itself
+# (fleet-chezmoi#2386 did): on a FORK PR the pull_request_review token is read-only,
+# so the re-run 403'd. The write half now lives in approval-at-head-retrigger-run.yml,
+# which runs on workflow_run (the default-branch file, a write token) and re-runs the
+# gate for this head. permissions: {} and no reusable call here, by design.
 on:
   pull_request_review:
     types: [submitted, dismissed]
 
-permissions:
-  contents: read
-  actions: write
+permissions: {}
 
 jobs:
-  approval-at-head-retrigger:
-    uses: skyphusion-labs/.github/.github/workflows/approval-at-head-retrigger-reusable.yml@a3412f45b3355b72651fe39e45923921609f93b7
-    with:
-      head_sha: ${{ github.event.pull_request.head.sha }}
+  signal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: signal the review for the workflow_run half
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: echo "review signal for head $HEAD_SHA"

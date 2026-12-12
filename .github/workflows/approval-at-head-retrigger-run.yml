@@ -1,0 +1,25 @@
+name: approval-at-head-retrigger-run
+
+# fleet-chezmoi#2816, skyphusion-labs/.github#75. The WRITE half of the approval-at-head
+# retrigger. approval-at-head-retrigger.yml is a signal only (a fork PR review token is
+# read-only); when it completes, THIS workflow runs from the DEFAULT branch with a write
+# token and re-runs the gate for the head. The reusable validates the upstream run from
+# the API (event, path, sha, actor permission) before any re-run. No checkout, no PR code.
+# Takes effect only once this file is on main (workflow_run runs the default-branch file).
+# Pinned to the .github#75 merge sha.
+on:
+  workflow_run:
+    workflows: [approval-at-head-retrigger]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retrigger:
+    permissions:
+      contents: read
+      actions: write
+    uses: skyphusion-labs/.github/.github/workflows/approval-at-head-retrigger-run-reusable.yml@b98f79fdb3d6b0b04f1cba0e2fbfe429f14bc71d
+    with:
+      run_id: ${{ github.event.workflow_run.id }}
+      head_sha: ${{ github.event.workflow_run.head_sha }}
