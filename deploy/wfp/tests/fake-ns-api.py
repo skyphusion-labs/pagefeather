@@ -40,7 +40,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == P:
-            if mode == "list-500":
+            if mode == "list-500" or mode.startswith("ns-"):
                 return self.send(500, {"success": False})
             names = ["site-one", "site-two"] if mode in ("present", "list-lags") else ["site-two"]
             return self.send(200, {"success": True, "result": [item(n) for n in names]})
@@ -53,6 +53,17 @@ class H(http.server.BaseHTTPRequestHandler):
             if mode == "one-500":
                 return self.send(500, {"success": False})
             return self.send(404, {"success": False, "errors": [{"code": 10007, "message": "This Worker does not exist on your account."}]})
+        if path == P.removesuffix("/scripts") and mode.startswith("ns-"):
+            if mode == "ns-empty-404":
+                self.send_response(404)
+                self.end_headers()
+                return
+            errors = {
+                "ns-gone": [{"code": 100119}],
+                "ns-other-404": [{"code": 10007}],
+                "ns-malformed-404": {"code": 100119},
+            }
+            return self.send(404, {"success": False, "errors": errors[mode]})
         return self.send(404, {"success": False})
 
 

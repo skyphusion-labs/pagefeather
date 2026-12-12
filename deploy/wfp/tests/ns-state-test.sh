@@ -9,13 +9,15 @@
 #   list-lags     present  (the list still has it: not gone yet)
 #   list-500      unknown  (cannot tell: down.sh stops)
 #   one-500       unknown
+#   ns-gone       gone     (namespace 404 with code 100119 and no namespace in state)
+#   ns-*404       unknown  (namespace 404 with another code or unreadable errors)
 # Exits 0 only when every case gives what it must. Needs bash, curl, python3.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=${1:-$HERE/../lib.sh}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-for c in ghost:gone ghost-nested:gone present:present absent:gone list-lags:present list-500:unknown one-500:unknown; do
+for c in ghost:gone ghost-nested:gone present:present absent:gone list-lags:present list-500:unknown one-500:unknown ns-gone:gone ns-other-404:unknown ns-empty-404:unknown ns-malformed-404:unknown; do
 	mode=${c%%:*}; want=${c#*:}
 	rm -f "$T/port"
 	python3 -I "$HERE/fake-ns-api.py" "$T/port" "$mode" & pid=$!
@@ -25,6 +27,7 @@ for c in ghost:gone ghost-nested:gone present:present absent:gone list-lags:pres
 		export WFP_API NAMESPACE CLOUDFLARE_API_TOKEN CF_RETRY_BASE_S  # #2078: the retry with no real wait
 		# shellcheck disable=SC1090
 		. "$LIB"
+		shared_state_ns_names() { :; } # The fixture state holds no namespace.
 		ns_script_state site-one
 	)
 	kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
