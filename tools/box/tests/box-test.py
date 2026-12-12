@@ -275,6 +275,7 @@ case "$url" in
     if [[ " ${STUB_PUT_403_ONCE:-} " == *" $kind "* ]] && [ ! -e "$STUB_R/denied-$kind" ]; then
       : > "$STUB_R/denied-$kind"; echo "403 $n" >> "$STUB_LOG"; printf 403; exit 22
     fi
+    if [ "${STUB_PUT_404_ALWAYS:-}" = "$kind" ]; then echo "404 $n" >> "$STUB_LOG"; printf 404; exit 22; fi
     if [ "${STUB_PUT_403_ALWAYS:-}" = "$kind" ]; then echo "403 $n" >> "$STUB_LOG"; printf 403; exit 22; fi
     echo "PUT $n" >> "$STUB_LOG"; exit 0;;
   *get/creds2*) echo "GET creds2 -> $(basename "$outf")" >> "$STUB_LOG"; case "${STUB_CREDS2:-present}" in missing) exit 22;; flaky) n=$(cat "$STUB_R/c2n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$STUB_R/c2n"; [ $n -le 3 ] && exit 22; printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=tokv\\n' > "$outf";; extra) printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=tokv\\nOTHER_KEY=x\\n' > "$outf";; badvalue) printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=$(touch /tmp/pwned)\\n' > "$outf";; badkey) printf 'OTHER_KEY=badvalue-zq7\\n' > "$outf";; *) printf 'PS_REMOVE_TOKEN_ID=idv\\nPS_REMOVE_TOKEN=tokv\\n' > "$outf";; esac; exit 0;;
@@ -349,6 +350,14 @@ check("R2: a first 403 retries the started marker before the build and retries t
 lg, rc, R = run_ud(late_ud(), env={"STUB_PUT_403_ALWAYS": "started"})
 check("R2: a persistent 403 on started stops after six attempts before any build or creds read",
       (rc, lg.count("403 started"), "runuser build" in lg, gets(lg)), (1, 6, False, []))
+lg, rc, R = run_ud(late_ud(), env={"STUB_PUT_404_ALWAYS": "started"})
+check("#2133: a 404 on a marker is not retried", (rc, lg.count("404 started"), gets(lg)), (1, 1, []))
+lg, rc, R = run_ud(late_ud(), env={"STUB_PUT_403_ALWAYS": "build-done"})
+check("#2133: a failed build-done marker blocks the credentials GET",
+      (rc, lg.count("403 build-done"), gets(lg), "PUT FAILED" in lg), (1, 6, [], True))
+lg, rc, R = run_ud(late_ud(), env={"STUB_PUT_403_ALWAYS": "done"})
+check("#2133: a failed done marker reports a failed run",
+      (rc, lg.count("403 done"), "PUT FAILED" in lg), (1, 6, True))
 lg, rc, R = run_ud(late_ud(), env={"STUB_PUT_403_ALWAYS": "output"})
 check("R2: a persistent output 403 ends FAILED even when the job passed",
       (rc, lg.count("403 out/summary.txt"), "PUT FAILED" in lg, "PUT done" in lg), (1, 6, True, False))
@@ -595,6 +604,8 @@ with contextlib.redirect_stdout(io.StringIO()):
 ud_posted = base64.b64decode(MV.posted.get("user_data", "")).decode()
 check("R2: create writes, checks and removes one canary", ([m for m, _ in MV.result_ops], len({p for _, p in MV.result_ops}), MV.results),
       (["PUT", "HEAD", "DELETE", "HEAD"], 1, set()))
+check("#2133: the create probe uses only its private canary key",
+      all(path.rsplit("/", 1)[-1].startswith(".write-check-") for _, path in MV.result_ops), True)
 check("main: create --creds-late builds the LATE user-data (the pfjob wall, the build timeout, the required output)", (rc1, "useradd -m" in ud_posted, "timeout -k 30 7200" in ud_posted, "REQ=( 'summary.txt' )" in ud_posted), (0, True, True, True))
 check("#1898: the region and plan sent to Vultr also reach the job environment",
       "export BOX_REGION='%s' BOX_PLAN='%s'" % (MV.posted["region"], MV.posted["plan"]) in ud_posted, True)
@@ -1243,6 +1254,10 @@ MUTANTS = (
     ("C2-cap", "no 12 h cap", 'if creds2 and life > MAX_URL_LIFE_S:', 'if False:'),
     ("D-final-head", "destroy accepts a final HEAD 503", 'before in states and after == 404', 'before in states and after in (404, 503)'),
     ("B-build-tune", "BOX_BUILD_TIMEOUT_S is ignored", 'tune["build_timeout_s"] = int(bt)', 'pass'),
+    ("R2-retry-404", "retry a non-403 upload failure", '[ "$code" = 403 ] && [ "$attempt" -lt 6 ]', '[ "$attempt" -lt 6 ]'),
+    ("R2-build-marker", "continue without build-done", 'mark build-done || finish 1', 'mark build-done'),
+    ("R2-done-marker", "ignore a failed done marker", 'mark done || rc=1', 'mark done'),
+    ("R2-probe-marker", "write the canary to a real marker", '"%s/.write-check-%s" % (key, _secrets.token_hex(8))', '"%s/started" % key'),
     ("C2-env-tune", "BOX_JOB_TIMEOUT_S is ignored", 'tune["job_timeout_s"] = int(jt)', 'pass'),
     ("C2-deadline-val", "the deadline is not set", 'deadline=int(time.time()) + life - 60)', 'deadline=0)'),
     ("C2-late-main", "create takes --creds2 without --creds-late", '        if creds2 and not late:\n            print(', '        if False:\n            print('),
