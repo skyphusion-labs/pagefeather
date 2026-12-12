@@ -211,6 +211,7 @@ else:
         if [ "$qbad" = 1 ]; then warn "product page: the permalink is a query that is not exactly ?product=<slug> (a-z, 0-9, -); it was not requested"; product=""; fi
       else
         ppbad=0
+        [ "${#product}" -le 200 ] || ppbad=1
         case "$product" in /_*) ppbad=1 ;; esac
         case "$product" in *//*) ppbad=1 ;; esac
         case "$product" in */.|*/./*) ppbad=1 ;; esac
