@@ -27,7 +27,7 @@
 #                                                 R2_SECRET, R2_SESSION_TOKEN) instead of minting;
 #                                                 the source one SHOULD be object-read-only
 #   SRC_R2_ENDPOINT, DST_R2_ENDPOINT              default https://<account>.r2.cloudflarestorage.com
-#   R2_TEMP_TTL, SRC_TTL                          seconds for the target (7200) and the source (900) credential;
+#   R2_TEMP_TTL, SRC_TTL (60 to 3600)                           seconds for the target (7200) and the source (900) credential;
 #                                                 a credential cannot be revoked alone, so this is how long it
 #                                                 keeps working
 #   WFP_API                                       tests only: the mint's API base
@@ -39,6 +39,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=${1:?source bucket} DST=${2:?target bucket}
 [ "$SRC" != "$DST" ] || { echo "media move: the source and the target are the same bucket" >&2; exit 2; }
 TTL=${R2_TEMP_TTL:-7200} STTL=${SRC_TTL:-900}
+case $STTL in ''|*[!0-9]*) echo "media move: SRC_TTL must be seconds, 60 to 3600" >&2; exit 2 ;; esac
+[ "$STTL" -ge 60 ] && [ "$STTL" -le 3600 ] || { echo "media move: SRC_TTL must be seconds, 60 to 3600" >&2; exit 2; }
+# A credential file must not be readable by group or others.
+private() { python3 -I -c 'import os, stat, sys; sys.exit(1 if stat.S_IMODE(os.stat(sys.argv[1]).st_mode) & 0o077 else 0)' "$1"; }
 ACCT=${CLOUDFLARE_ACCOUNT_ID:-${ACCOUNT_ID:-}}
 SRC_EP=${SRC_R2_ENDPOINT:-${ACCT:+https://$ACCT.r2.cloudflarestorage.com}}
 DST_EP=${DST_R2_ENDPOINT:-${ACCT:+https://$ACCT.r2.cloudflarestorage.com}}
@@ -46,13 +50,14 @@ DST_EP=${DST_R2_ENDPOINT:-${ACCT:+https://$ACCT.r2.cloudflarestorage.com}}
 W=$(mktemp -d "${TMPDIR:-/tmp}/media-move.XXXXXX")
 cleanup() { rm -rf "${W:?}"; }
 trap cleanup EXIT
-trap 'echo "media move: interrupted" >&2; exit 130' INT TERM
+trap 'echo "media move: interrupted" >&2; exit 130' INT TERM HUP
 mkdir -p "$W/wp-content" "$W/tmp"; chmod 700 "$W" "$W/tmp"
 
 RT="$HERE/../wfp/r2_temp.py"
 refresh="" srefresh=""
 if [ -n "${SRC_CRED_FILE:-}" ]; then
   [ -r "$SRC_CRED_FILE" ] || { echo "media move: SRC_CRED_FILE is not readable" >&2; exit 2; }
+  private "$SRC_CRED_FILE" || { echo "media move: SRC_CRED_FILE must be mode 600" >&2; exit 2; }
   scred=$SRC_CRED_FILE
 else
   [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo "media move: set CLOUDFLARE_API_TOKEN, or SRC_CRED_FILE and DST_CRED_FILE" >&2; exit 2; }
@@ -62,6 +67,7 @@ else
 fi
 if [ -n "${DST_CRED_FILE:-}" ]; then
   [ -r "$DST_CRED_FILE" ] || { echo "media move: DST_CRED_FILE is not readable" >&2; exit 2; }
+  private "$DST_CRED_FILE" || { echo "media move: DST_CRED_FILE must be mode 600" >&2; exit 2; }
   dcred=$DST_CRED_FILE
 else
   [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo "media move: set CLOUDFLARE_API_TOKEN, or SRC_CRED_FILE and DST_CRED_FILE" >&2; exit 2; }

@@ -26,7 +26,7 @@ it is a refusal, not a skip, because writing it could leave the folder or overwr
 
 verify: lists <bucket> under uploads/ and compares it with the manifest: the object count and the
 total bytes must be equal, key by key (a missing key, a key of another size, and a key that the
-manifest does not have are each named), and one HEAD per stored Content-Type must show that type on
+manifest does not have are each named), and a HEAD of EVERY key must show the stored Content-Type on
 the target. Exit 0 only when equal.
 
 Credentials: <cred file> is the file r2_temp.py writes (shell-quoted R2_KEY_ID, R2_SECRET,
@@ -37,6 +37,7 @@ Exit 0 ok, 1 a failure or a partial copy (the counts are named), 2 bad arguments
 import concurrent.futures
 import threading
 import json
+import unicodedata
 import os
 import shlex
 import shutil
@@ -177,12 +178,23 @@ def classify(rows):
                 or any(ord(ch) < 32 or ord(ch) == 127 for ch in key)):
             refused.append(key)
             continue
-        fold = key.casefold()
-        if fold in seen:
+        # One spelling per folded path prefix, every folder part and not only the whole key (M13): on a
+        # case-insensitive disk (APFS, NTFS) Dir/x and dir/y share a folder, and NFC and NFD names join.
+        # A name that is a file in one key and a folder in another cannot be written either.
+        clash = False
+        for i in range(1, len(parts) + 1):
+            f = "/".join(unicodedata.normalize("NFC", x).casefold() for x in parts[:i])
+            spelling = "/".join(parts[:i])
+            is_file = i == len(parts)
+            prev = seen.get(f)
+            if prev is None:
+                seen[f] = (spelling, is_file, key)
+            elif prev[0] != spelling or prev[1] != is_file:
+                clash = True
+                refused.append(prev[2])
+        if clash:
             refused.append(key)
-            refused.append(seen[fold])
             continue
-        seen[fold] = key
         if any(p.startswith(".") for p in parts):
             skipped["dot"] += 1
         elif parts[-1].lower().endswith((".php", ".phtml", ".phar")):
@@ -218,7 +230,10 @@ def pull(endpoint, bucket, cred_file, content, manifest):
         dest = os.path.join(root, key)
         if os.path.commonpath([root, os.path.realpath(os.path.dirname(dest))]) != root:
             return "fail path " + key
-        os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+        try:
+            os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+        except OSError as e:
+            return "fail mkdir %s (%s)" % (key, e.strerror)
         # Create the file NEW (O_EXCL: never overwrites, never follows a link); curl then fills it.
         try:
             os.close(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
@@ -271,17 +286,17 @@ def verify(endpoint, bucket, cred_file, manifest):
     extra = sorted(k for k in have if k not in want)
     for label, ks in (("missing in the target", missing), ("another size in the target", wrong), ("in the target, not in the source", extra)):
         for k in ks[:10]:
-            print("media read-back: %s: %s" % (label, k), file=sys.stderr)
-    # One HEAD per stored type: the target must carry the type the source had (M14).
+            print("media read-back: %s: %r" % (label, k), file=sys.stderr)
+    # One HEAD per key: the target must carry the type the source had (M14).
     badtype = []
     stored = m.get("types", {})
-    for t in sorted(set(stored.values())):
-        k = sorted(x for x in stored if stored[x] == t and x in have)[:1]
-        if not k:
-            continue
-        code, got, _ = get_retry(cred_file, "%s/%s/%s" % (endpoint, bucket, urllib.parse.quote(k[0], safe="/")), head=True)
-        if code != 200 or got != t:
-            badtype.append("%s: source type %r, target %r (HTTP %s)" % (k[0], t, got, code))
+
+    def head(k):
+        code, got, _ = get_retry(cred_file, "%s/%s/%s" % (endpoint, bucket, urllib.parse.quote(k, safe="/")), head=True)
+        return None if code == 200 and got == stored[k] else "%r: source type %r, target %r (HTTP %s)" % (k, stored[k], got, code)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as ex:  # EVERY key, not one per type
+        badtype = [r for r in ex.map(head, sorted(x for x in stored if x in have)) if r]
     for b in badtype:
         print("media read-back: content type differs: " + b, file=sys.stderr)
     if badtype:

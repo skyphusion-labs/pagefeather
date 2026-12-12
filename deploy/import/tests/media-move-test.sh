@@ -21,7 +21,7 @@ export SRC_R2_ENDPOINT=$EP DST_R2_ENDPOINT=$EP LIST_PAGE=2 R2_RETRY_S=3 R2_RETRY
 SRCB=old-site-media DSTB=pf-sa-new-media
 st() { python3 -I -c 'import json, sys, urllib.request; d = json.load(urllib.request.urlopen(sys.argv[1] + "/_state")); print(eval(sys.argv[2]))' "$EP" "$1"; }
 ctl() { python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(urllib.request.Request(sys.argv[1], data=sys.argv[2].encode(), method=sys.argv[3]))' "$EP$1" "${2:-}" "${3:-POST}"; }
-seed() { ctl "/_seed/$1/$2?ct=${4:-application/octet-stream}" "$3" PUT; }
+seed() { local ct=${4:-application/octet-stream}; ctl "/_seed/$1/$2?ct=${ct//+/%2B}" "$3" PUT; }
 nobj() { st "len([o for o in d['objects'] if o.startswith('/$1/')])"; }
 writes() { st "d['writes'].get('$1', 0)"; }
 
@@ -83,11 +83,11 @@ python3 -I "$HERE/../media-pull.py" pull "$EP" $SRCB "$T/ctl/ro2" "$T/ctl/wpc" "
 vfy() { python3 -I "$HERE/../media-pull.py" verify "$EP" $DSTB "$T/ctl/rw" "$T/ctl/manifest.json" > "$T/v.out" 2> "$T/v.err"; echo $?; }
 check "read-back: equal target, exit 0" "$(vfy)" 0
 ctl "/_unseed/$DSTB/uploads/plain.pdf"
-check "read-back: one object missing, exit 1 and it is named" "$(vfy):$(grep -c 'missing in the target: uploads/plain.pdf' "$T/v.err"):$(grep -c 'NOT EQUAL: count 5 vs 4' "$T/v.err")" "1:1:1"
+check "read-back: one object missing, exit 1 and it is named" "$(vfy):$(grep -c 'missing in the target: .uploads/plain.pdf.' "$T/v.err"):$(grep -c 'NOT EQUAL: count 5 vs 4' "$T/v.err")" "1:1:1"
 seed $DSTB uploads/plain.pdf "pdf"
-check "read-back: one object of another size, exit 1 and it is named" "$(vfy):$(grep -c 'another size in the target: uploads/plain.pdf' "$T/v.err")" "1:1"
+check "read-back: one object of another size, exit 1 and it is named" "$(vfy):$(grep -c 'another size in the target: .uploads/plain.pdf.' "$T/v.err")" "1:1"
 seed $DSTB uploads/plain.pdf "pdfpdf"; seed $DSTB uploads/stray.jpg "zz"
-check "read-back: an extra object in the target, exit 1 and it is named" "$(vfy):$(grep -c 'not in the source: uploads/stray.jpg' "$T/v.err")" "1:1"
+check "read-back: an extra object in the target, exit 1 and it is named" "$(vfy):$(grep -c 'not in the source: .uploads/stray.jpg.' "$T/v.err")" "1:1"
 ctl "/_unseed/$DSTB/uploads/stray.jpg"
 
 # A partial copy fails closed: a source object that answers 500 stops the move BEFORE the push.
@@ -136,6 +136,66 @@ printf 'uploads/2026/x.svg\timage/svg+xml\n' > "$T/ms.types"
 python3 -I "$REPO/deploy/wfp/r2_temp.py" mint ms2-media 900 "$T/ctl/ms2" > /dev/null
 R2_TYPES_FILE=$T/ms.types R2_CRED_FILE=$T/ctl/ms2 bash "$REPO/deploy/import/media.sh" "$EP" ms2-media "$T/ms" > /dev/null 2>&1
 check "M14: with a types file the key gets exactly the stored type (and the others stay octet-stream)" "$(st "[d['types']['/ms2-media/uploads/2026/x.svg'], d['types']['/ms2-media/uploads/2026/x.html']]")" "['image/svg+xml', 'application/octet-stream']"
+
+# M14 (review 1 and 2): a source whose stored types DIFFER from what the names say. A jpg stored as
+# octet-stream stays octet-stream; an svg stored as image/svg+xml stays image/svg+xml (already active
+# stays active, as it was); a css keeps text/css. Removing R2_TYPES_FILE from the pushes turns this red.
+TS=ty-src; TD=ty-dst
+seed $TS uploads/odd.jpg "jjjj" application/octet-stream
+seed $TS uploads/live.svg "<svg/>" image/svg+xml
+seed $TS uploads/z.svg "<svg/>" application/octet-stream
+seed $TS uploads/site.css "a{}" text/css
+seed $TD uploads/z.svg "<svg/>" image/svg+xml   # already on the target with the same size and an ACTIVE type
+"$MOVE" $TS $TD > "$T/ty.out" 2> "$T/ty.err"; rc=$?
+ty() { st "d['types'].get('/$TD/uploads/$1')"; }
+check "M14: the move of a source with differing stored types: exit 0" "$rc" 0
+check "M14: a .jpg stored as octet-stream arrives as octet-stream (not guessed image/jpeg)" "$(ty odd.jpg)" "application/octet-stream"
+check "M14: an .svg stored as image/svg+xml keeps it; a .css keeps text/css" "$(ty live.svg):$(ty site.css)" "image/svg+xml:text/css"
+check "M14: a key already on the target with the same size but an ACTIVE type is sent again and ends octet-stream" "$(ty z.svg)" "application/octet-stream"
+# The read-back compares the type of EVERY key: the target differs on a key that is not the first of its type.
+python3 -I "$REPO/deploy/wfp/r2_temp.py" mint $TS 900 "$T/ctl/tsro" object-read-only uploads/ > /dev/null
+python3 -I "$REPO/deploy/wfp/r2_temp.py" mint $TD 900 "$T/ctl/tdrw" > /dev/null
+python3 -I "$HERE/../media-pull.py" pull "$EP" $TS "$T/ctl/tsro" "$T/ctl/tswp" "$T/ctl/ts.json" > /dev/null 2>&1
+tv() { python3 -I "$HERE/../media-pull.py" verify "$EP" $TD "$T/ctl/tdrw" "$T/ctl/ts.json" > "$T/tv.out" 2> "$T/tv.err"; echo $?; }
+check "M14 read-back: types equal on every key: exit 0" "$(tv)" 0
+seed $TD uploads/z.svg "<svg/>" image/svg+xml
+check "M14 read-back: one key (z.svg, same size) of another type: exit 1 and it is named" "$(tv):$(grep -c "content type differs: .uploads/z.svg." "$T/tv.err")" "1:1"
+seed $TD uploads/z.svg "<svg/>" application/octet-stream
+
+# M13 (review 3): a case clash in a FOLDER name, and a name that is a file and a folder, are refused before any download.
+CS=cl-src; CD=cl-dst
+seed $CS uploads/Dir/x.jpg "x" image/jpeg; seed $CS uploads/dir/y.jpg "y" image/jpeg
+w0=$(writes $CD)
+"$MOVE" $CS $CD > "$T/cl.out" 2> "$T/cl.err"; rc=$?
+check "M13: uploads/Dir/x.jpg and uploads/dir/y.jpg: exit 1, both named, nothing downloaded, nothing pushed" "$rc:$(grep -c "refused key" "$T/cl.err"):$(grep -c 'nothing was downloaded' "$T/cl.err"):$(( $(writes $CD) - w0 ))" "1:2:1:0"
+ctl "/_unseed/$CS/uploads/dir/y.jpg"; seed $CS uploads/a "f" image/jpeg; seed $CS uploads/a/b.jpg "b" image/jpeg; ctl "/_unseed/$CS/uploads/Dir/x.jpg"
+"$MOVE" $CS $CD > "$T/cl2.out" 2> "$T/cl2.err"; rc=$?
+check "M13: uploads/a (a file) and uploads/a/b.jpg (a folder): exit 1, refused, no traceback" "$rc:$(grep -c 'nothing was downloaded' "$T/cl2.err"):$(grep -c Traceback "$T/cl2.err")" "1:1:0"
+
+# Guards with no test before (review 5).
+m0=$(st 'len(d["mints"])')
+python3 -I "$REPO/deploy/wfp/r2_temp.py" mint $TS 900 "$T/ctl/adm" admin-read-write > /dev/null 2>&1; rc=$?
+check "r2_temp.py: a permission outside the allowlist (admin-read-write) exits 2 and reaches no mint" "$rc:$(( $(st 'len(d["mints"])') - m0 )):$([ -e "$T/ctl/adm" ] && echo file || echo none)" "2:0:none"
+check "the source mint is 900 s, the target mint 7200 s" "$(st '[(m["bucket"], m["ttlSeconds"]) for m in d["mints"] if m["bucket"] in ("ty-src", "ty-dst")][:2]')" "[('$TS', 900), ('$TD', 7200)]"
+SRC_TTL=99999 "$MOVE" $TS $TD > /dev/null 2>&1; rc=$?
+check "SRC_TTL over 3600 is refused (exit 2)" "$rc" 2
+chmod 644 "$T/ctl/tsro"; SRC_CRED_FILE=$T/ctl/tsro DST_CRED_FILE=$T/ctl/tdrw "$MOVE" $TS $TD > /dev/null 2> "$T/mode.err"; rc=$?
+check "a SRC_CRED_FILE readable by others is refused (exit 2)" "$rc:$(grep -c 'must be mode 600' "$T/mode.err")" "2:1"; chmod 600 "$T/ctl/tsro"
+# O_EXCL: a link already at the destination is not written through, and the pull says so.
+seed ex-src uploads/pre.jpg "NEWBYTES" image/jpeg
+python3 -I "$REPO/deploy/wfp/r2_temp.py" mint ex-src 900 "$T/ctl/ex" object-read-only uploads/ > /dev/null
+mkdir -p "$T/exwp/uploads"; echo "victim" > "$T/victim"; ln -s "$T/victim" "$T/exwp/uploads/pre.jpg"
+python3 -I "$HERE/../media-pull.py" pull "$EP" ex-src "$T/ctl/ex" "$T/exwp" "$T/ex.json" > "$T/ex.out" 2> "$T/ex.err"; rc=$?
+check "O_EXCL: a link already at the destination: exit 1 'fail create', the link target is unchanged" "$rc:$(grep -c 'fail create uploads/pre.jpg' "$T/ex.err"):$(cat "$T/victim")" "1:1:victim"
+
+seed ex-src uploads/pre2.jpg "NEWBYTES" image/jpeg; printf keepme > "$T/exwp/uploads/pre2.jpg"; rm -f "$T/exwp/uploads/pre.jpg"
+python3 -I "$HERE/../media-pull.py" pull "$EP" ex-src "$T/ctl/ex" "$T/exwp" "$T/ex2.json" > "$T/ex2.out" 2> "$T/ex2.err"; rc=$?
+check "O_EXCL: a regular file already at the destination is not overwritten: exit 1 'fail create', content unchanged" "$rc:$(grep -c 'fail create uploads/pre2.jpg' "$T/ex2.err"):$(cat "$T/exwp/uploads/pre2.jpg")" "1:1:keepme"
+
+# CSS keeps its type on the existing import path (review 4).
+echo "a{}" > "$T/ms/uploads/2026/s.css"; python3 -I "$REPO/deploy/wfp/r2_temp.py" mint ms3-media 900 "$T/ctl/ms3" > /dev/null
+R2_CRED_FILE=$T/ctl/ms3 bash "$REPO/deploy/import/media.sh" "$EP" ms3-media "$T/ms" > /dev/null 2>&1
+check "media.sh with no stored type: .css keeps text/css (nosniff would break the style sheet otherwise)" "$(st "d['types']['/ms3-media/uploads/2026/s.css']")" "text/css"
 
 # The credentials: a refused source mint stops before anything is read.
 ctl /_refuse_mint
