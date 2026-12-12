@@ -18,7 +18,8 @@ name: approval-at-head
 # suite's latest run of that name failed, even if a newer run in another suite
 # passed (skyphusion-strummer/check-resolution-test PR 1: BLOCKED, PUT /merge
 # 405). So a review must not produce a second `approval-at-head / gate`. Instead
-# approval-at-head-retrigger.yml re-runs THIS run on a review; the re-run is a new
+# a review signals approval-at-head-retrigger.yml, and approval-at-head-retrigger-run.yml
+# (workflow_run, fleet-chezmoi#2816) re-runs THIS run; the re-run is a new
 # attempt in the same suite and replaces its check (PR 2: CLEAN, merged, rule
 # suite pass).
 #
@@ -149,14 +150,14 @@ jobs:
     name: ${{ github.event_name == 'merge_group' && 'approval-at-head' || 'approval-at-head-queue' }}
     if: github.event_name == 'merge_group'
     needs: queue-ref
-    uses: skyphusion-labs/.github/.github/workflows/approval-at-head-reusable.yml@a3412f45b3355b72651fe39e45923921609f93b7
+    uses: skyphusion-labs/.github/.github/workflows/approval-at-head-reusable.yml@b98f79fdb3d6b0b04f1cba0e2fbfe429f14bc71d
     with:
       pr_number: ${{ fromJSON(needs.queue-ref.outputs.pr) }}
       head_sha: ${{ needs.queue-ref.outputs.sha }}
 
   approval-at-head:
     if: github.event_name == 'pull_request'
-    uses: skyphusion-labs/.github/.github/workflows/approval-at-head-reusable.yml@a3412f45b3355b72651fe39e45923921609f93b7
+    uses: skyphusion-labs/.github/.github/workflows/approval-at-head-reusable.yml@b98f79fdb3d6b0b04f1cba0e2fbfe429f14bc71d
     with:
       pr_number: ${{ github.event.pull_request.number }}
       head_sha: ${{ github.event.pull_request.head.sha }}
