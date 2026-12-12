@@ -73,23 +73,50 @@ variable "ha_mode" {
   }
 }
 
-# Network access (child B, #2304). Default: the public endpoint, with TLS required and a generated
-# admin password, and a firewall that allows every address. Hyperdrive egress has no fixed IP range,
-# so an IP allowlist cannot work. Child B (the ernst threat model) may change this shape, for example
-# to a private path behind an Access tunnel. Keep it a variable until then: an empty list means no
-# firewall rule is made, and the server then accepts no client at all on the public endpoint.
-variable "firewall_rules" {
-  description = "Firewall rules for the public endpoint: a map of rule name to start and end IPv4 address."
-  type = map(object({
-    start_ip_address = string
-    end_ip_address   = string
-  }))
-  default = {
-    allow-all = {
-      start_ip_address = "0.0.0.0"
-      end_ip_address   = "255.255.255.255"
-    }
+# Network access (child B, #2304, ernst threat model on #2300). The public endpoint, TLS required.
+# By default the firewall admits only the published Cloudflare IPv4 ranges (Hyperdrive connects from
+# them), read from the cloudflare_ip_ranges data source, never a hand list. That is noise control,
+# not authentication: any Cloudflare customer sends from the same ranges. The operator's machine is
+# NOT admitted: admin work adds one named rule with az and removes it (README.md, "Admin access").
+# Never use the Azure rule 0.0.0.0 "allow Azure services": it admits other customers' subscriptions.
+variable "firewall_open_all" {
+  description = "true: one rule admits 0.0.0.0 to 255.255.255.255 (the cf1209 shape) instead of the Cloudflare ranges. Use it only if Hyperdrive fails under the allowlist on the test environment, and record the result."
+  type        = bool
+  default     = false
+}
+
+variable "firewall_rule_limit" {
+  description = "Azure allows 500 IP firewall rules per flexible server. The plan fails above this number, which keeps room for the temporary operator and box rules."
+  type        = number
+  default     = 480
+}
+
+variable "delete_lock" {
+  description = "A CanNotDelete lock on the server. null means on for prod and off for test. A terraform destroy then fails until the lock is removed on purpose."
+  type        = bool
+  default     = null
+}
+
+# The admin password is NOT generated here. It is a write-only argument (azurerm 4.81
+# administrator_password_wo), so it is never written to the state or the plan. The operator makes it,
+# keeps it in a mode 600 file, and passes it as TF_VAR_admin_password. Rotate by changing the value
+# and raising admin_password_version.
+variable "admin_password" {
+  description = "MySQL administrator password: 32 or more characters of A-Za-z0-9 and -_.~ (it goes into a mysql:// URL). Ephemeral and sensitive."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+
+  validation {
+    condition     = length(var.admin_password) >= 32 && can(regex("^[A-Za-z0-9._~-]+$", var.admin_password))
+    error_message = "admin_password is 32 or more characters of A-Za-z0-9 . _ ~ -."
   }
+}
+
+variable "admin_password_version" {
+  description = "Raise this number to make Terraform send a new admin_password to Azure."
+  type        = number
+  default     = 1
 }
 
 variable "admin_login" {

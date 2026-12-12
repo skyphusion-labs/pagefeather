@@ -15,10 +15,8 @@ output "admin_login" {
   value = azurerm_mysql_flexible_server.this.administrator_login
 }
 
-output "admin_password" {
-  description = "Read it with: terraform output -raw admin_password > <file mode 600>. Never print it."
-  value       = random_password.admin.result
-  sensitive   = true
+output "firewall_rule_count" {
+  value = length(local.firewall_rules)
 }
 
 output "location" {

@@ -3,6 +3,15 @@ locals {
   server_name = "pf-mysql-${var.environment}${var.name_suffix}"
   tags        = merge({ project = "pagefeather", environment = var.environment, managed-by = "terraform" }, var.tags)
 
+  delete_lock = coalesce(var.delete_lock, var.environment == "prod")
+
+  # One rule for each Cloudflare IPv4 CIDR: first and last address of the block.
+  cf_rules = {
+    for c in data.cloudflare_ip_ranges.this.ipv4_cidrs :
+    "cf-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
+  }
+  firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : local.cf_rules
+
   # Server parameters the runtime needs.
   parameters = {
     # TLS is required. This is also the server default; it is set here so a change shows in a plan.
@@ -14,7 +23,8 @@ locals {
     # Azure lists it as a configurable server parameter).
     log_bin_trust_function_creators = "ON"
     # Mirrors deploy/onboard/onboard.mjs azureRelax (the `az mysql flexible-server parameter set`
-    # call for sql_mode, value AZURE_SQL_MODE_VALUE). With it set here, onboard has nothing to relax.
+    # call for sql_mode, value AZURE_SQL_MODE_VALUE). It is server-wide, so it is set ONCE here (ernst F7):
+    # a per-site door must not change it, because that changes every site on the server.
     sql_mode = var.sql_mode
   }
 }
@@ -25,16 +35,8 @@ resource "azurerm_resource_group" "this" {
   tags     = local.tags
 }
 
-# Letters, digits and URL-safe punctuation only: the password goes into a mysql:// URL for Hyperdrive.
-resource "random_password" "admin" {
-  length           = 32
-  special          = true
-  override_special = "-_.~"
-  min_upper        = 4
-  min_lower        = 4
-  min_numeric      = 4
-  min_special      = 2
-}
+# Cloudflare's published IPv4 ranges (Hyperdrive connects from them). Azure firewall rules are IPv4 only.
+data "cloudflare_ip_ranges" "this" {}
 
 resource "azurerm_mysql_flexible_server" "this" {
   name                = local.server_name
@@ -43,8 +45,10 @@ resource "azurerm_mysql_flexible_server" "this" {
   version             = var.mysql_version
   sku_name            = var.sku_name
 
-  administrator_login    = var.admin_login
-  administrator_password = random_password.admin.result
+  administrator_login = var.admin_login
+  # Write-only: not in the state, not in the plan.
+  administrator_password_wo         = var.admin_password
+  administrator_password_wo_version = var.admin_password_version
 
   backup_retention_days        = var.backup_retention_days
   geo_redundant_backup_enabled = var.geo_redundant_backup
@@ -79,11 +83,27 @@ resource "azurerm_mysql_flexible_server_configuration" "this" {
 }
 
 resource "azurerm_mysql_flexible_server_firewall_rule" "this" {
-  for_each = var.firewall_rules
+  for_each = local.firewall_rules
 
   name                = each.key
   resource_group_name = azurerm_resource_group.this.name
   server_name         = azurerm_mysql_flexible_server.this.name
-  start_ip_address    = each.value.start_ip_address
-  end_ip_address      = each.value.end_ip_address
+  start_ip_address    = each.value.start
+  end_ip_address      = each.value.end
+
+  lifecycle {
+    precondition {
+      condition     = length(local.firewall_rules) <= var.firewall_rule_limit
+      error_message = "${length(local.firewall_rules)} firewall rules is above firewall_rule_limit (Azure allows 500 per server)."
+    }
+  }
+}
+
+resource "azurerm_management_lock" "server" {
+  count = local.delete_lock ? 1 : 0
+
+  name       = "pf-mysql-no-delete"
+  scope      = azurerm_mysql_flexible_server.this.id
+  lock_level = "CanNotDelete"
+  notes      = "A destroy deletes every site's data. Remove this lock on purpose first."
 }
