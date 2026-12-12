@@ -22,9 +22,8 @@ locals {
     # unless log_bin_trust_function_creators is ON (MySQL manual, "Stored Program Binary Logging";
     # Azure lists it as a configurable server parameter).
     log_bin_trust_function_creators = "ON"
-    # Mirrors deploy/onboard/onboard.mjs azureRelax (the `az mysql flexible-server parameter set`
-    # call for sql_mode, value AZURE_SQL_MODE_VALUE). It is server-wide, so it is set ONCE here (ernst F7):
-    # a per-site door must not change it, because that changes every site on the server.
+    # It is server-wide, so it is set ONCE here (ernst F7): a per-site door must not change it, because that
+    # changes every site on the server. The onboard door (deploy/onboard/onboard.mjs) has no `az` step any more (#2306).
     sql_mode = var.sql_mode
   }
 }

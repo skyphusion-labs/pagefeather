@@ -10,8 +10,8 @@
 // value is printed before anything is created; more than one account or organization is a stop that lists them.
 //
 // provider is required (#2301: no provider is the default; with none, the command prints the list and exits 2). It is one of:
-// azure (legacy), external (your own MySQL), planetscale (supported: one Cloudflare bill, but slower, about twice the queries a page,
-// #2083), vultr. The step sets up the
+// azure (a shared Azure MySQL server: one database and one least-privilege user for each site, made here), external (your own
+// MySQL), planetscale (supported: one Cloudflare bill, but slower, about twice the queries a page, #2083), vultr. The step sets up the
 // provider's backing (where needed), creates a Hyperdrive config with caching
 // DISABLED pointing at it, and prints the Phase 2 contract: the config id and
 // whether HYPERDRIVE_SQL_MODE is required. Phase 2 (site add --kind a <name>
@@ -22,20 +22,21 @@
 // logged. Only non-secret fields (config id, host, db, user, sql_mode) are
 // printed. See deploy/onboard/README.md for the full env matrix per provider.
 import { spawn } from 'node:child_process';
-import { open, lstat, stat } from 'node:fs/promises';
+import { open, lstat, stat, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { constants as fsc } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
-  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, WP_SQL_MODE,
+  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig,
 } from './hyperdrive.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
-import { sqlModeOk, providerCaps } from '../provision/provider-caps.mjs';
+import { sqlModeOk, providerCaps, providerFromHost, resolveProvider } from '../provision/provider-caps.mjs';
 import { scrubError } from '../provision/scrub.mjs';
 import { isMain } from '../provision/is-main.mjs';
 import { overridesSet } from '../provision/effective.mjs';
 import { preflight, formatReport } from './preflight.mjs';
-import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE, pscaleEnv, azEnv, tfInitEnv, terraformEnv } from './derive.mjs';
+import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE, pscaleEnv, azDbEnv, tfInitEnv, terraformEnv } from './derive.mjs';
 
 // Variables that move an onboard write target or a credential (names only are printed).
 const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME', 'ONBOARD_OUT', 'PS_DB_NAME', 'PSCALE_ORG', 'PS_REGION', 'PLACEMENT', 'HYPERDRIVE_ID', 'HYPERDRIVE_SQL_MODE', 'PLANETSCALE_SERVICE_TOKEN', 'PLANETSCALE_SERVICE_TOKEN_ID',
@@ -44,12 +45,12 @@ const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME'
 // Plain (alphabetical) order. No provider is the default (#2301).
 export const PROVIDERS = ['azure', 'external', 'planetscale', 'vultr'];
 export const PROVIDER_NOTES = {
-  azure: 'legacy: the reference server of this project',
+  azure: 'a shared Azure MySQL server (the recommended host): one database and one user for each site; needs AZ_MYSQL_HOST and the admin login',
   external: 'your own MySQL, reached through Hyperdrive',
   planetscale: 'supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)',
   vultr: 'a MySQL host made with Terraform in deploy/mysql',
 };
-export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;
+export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check] [--host <server>.mysql.database.azure.com (azure only)]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;
 
 // A Hyperdrive config name: lower case, digits, hyphens, 1 to 40, no leading or
 // trailing hyphen. It is the only operator-supplied label that reaches the CF
@@ -57,13 +58,14 @@ export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [-
 // to 40 because a config name is not a hostname label).
 export const CONFIG_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
 
-// Azure Flexible Server: the sql_mode VALUE the relax sets (drops the strict
-// modes, keeps these two), so WordPress zero-dates and DEFAULT '0000-...' work.
-export const AZURE_SQL_MODE_VALUE = WP_SQL_MODE;
-// The live Azure reference server + config (docs/research/approach-a.md, approach-a2.md).
-// The config id is an opaque resource id, not a secret; the password is NOT here.
-export const AZURE_DEFAULT_HOST = 'wpref-mysql.mysql.database.azure.com';
-export const AZURE_LIVE_HYPERDRIVE_ID = '84ab72d4ef5d479a99348b436b44f717';
+// Azure (sprint az1212, #2306). There is no default server: the host is the operator's own (AZ_MYSQL_HOST or --host), an exact
+// <server>.mysql.database.azure.com name. The server's sql_mode is set once, in Terraform (deploy/azure-mysql); this door never
+// writes a server setting (ernst F7).
+export const AZ_HOST_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.mysql\.database\.azure\.com$/;
+// The names of the per-site database and user: the same rule as deploy/azure-mysql/site_db.py (no underscore, ernst F5).
+export const AZ_NAME_RE = /^[a-z][a-z0-9]{2,31}$/;
+const AZ_PW_RE = /^[A-Za-z0-9]{32,64}$/;
+const SITE_DB_PY = join(dirname(fileURLToPath(import.meta.url)), '..', 'azure-mysql', 'site_db.py');
 // PlanetScale's anycast "optimized" host: ~27 ms slower per query through
 // Hyperdrive (docs/research/approach-a2.md result 1). The onboarding step refuses it.
 export const PS_ANYCAST_HOST = 'aws.connect.psdb.cloud';
@@ -86,9 +88,10 @@ export function parseArgs(argv) {
     else if (a === '--out') opts.out = rest[++i];
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--check') opts.check = true;
+    else if (a === '--host') { if (provider !== 'azure') throw new Error('--host is only for the azure provider'); opts.host = rest[++i]; }
     else throw new Error(`unknown option: ${a} (secrets and provider params come from the environment, see README)`);
   }
-  if (opts.check && provider !== 'planetscale') throw new Error('--check is only for the planetscale provider');
+  if (opts.check && provider !== 'planetscale' && provider !== 'azure') throw new Error('--check is only for the planetscale and azure providers');
   if (opts.check && (opts.dryRun || opts.out)) throw new Error('--check runs the preflight only: do not combine it with --dry-run or --out');
   return { provider, opts };
 }
@@ -121,33 +124,61 @@ export function makeRunner() {
 }
 
 // ---- Azure ------------------------------------------------------------------
-// Idempotent server-side sql_mode relax. Needs the resource group and server
-// name; when they are not given it is skipped with a notice, because the live
-// wpref server is already relaxed (this is the common case for the reference
-// backend). The az CLI auth is the operator's own; we never pass a secret.
-export async function azureRelax(io) {
-  const { env, run, log } = io;
-  const rg = env.AZ_RESOURCE_GROUP, srv = env.AZ_SERVER_NAME;
-  if (!rg || !srv) {
-    log('az: AZ_RESOURCE_GROUP / AZ_SERVER_NAME not set; skipping the sql_mode relax (the live wpref server is already relaxed)');
-    return false;
-  }
-  log(`az: relax sql_mode on ${srv} to ${AZURE_SQL_MODE_VALUE}`);
-  const r = await run('az', ['mysql', 'flexible-server', 'parameter', 'set',
-    '--resource-group', rg, '--server-name', srv, '--name', 'sql_mode', '--value', AZURE_SQL_MODE_VALUE], { env: azEnv(env) });
-  if (r.code !== 0) throw new Error(`az parameter set failed (code ${r.code}): ${r.stderr.trim()}`);
-  return true;
+// The server host: required, never defaulted (#2306). It must be <server>.mysql.database.azure.com. A PlanetScale host is
+// refused by the same exact-suffix table that refuses `planetscale` on an Azure host (provider-caps.mjs, ernst F11).
+export function azureHost(env) {
+  const raw = env.AZ_MYSQL_HOST;
+  if (!raw) throw new Error('azure provider needs the server host: set AZ_MYSQL_HOST (or pass --host) to <server>.mysql.database.azure.com. There is no default server.');
+  const host = String(raw).trim().toLowerCase();
+  if (!AZ_HOST_RE.test(host)) throw new Error('AZ_MYSQL_HOST is not <server>.mysql.database.azure.com (exact suffix); refused');
+  resolveProvider('azure', host); // throws when the host belongs to another provider
+  if (providerFromHost(host) !== 'azure') throw new Error('AZ_MYSQL_HOST is not an Azure MySQL host; refused');
+  return host;
+}
+// The database name of a site: the config name with only lower case letters and digits, a letter first, 3 to 32 characters.
+// The same derive step as site_db.py database_name_for. A name that does not fit the rule is a stop, never a rewrite.
+export function azureDatabaseFor(name) {
+  let n = String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!n || !/^[a-z]/.test(n)) n = `pf${n}`;
+  n = n.slice(0, 32);
+  if (!AZ_NAME_RE.test(n)) throw new Error(`config name ${JSON.stringify(String(name).slice(0, 60))} gives the database name ${JSON.stringify(n)}, which is not ^[a-z][a-z0-9]{2,31}$`);
+  return n;
 }
 
-async function resolveAzure(io) {
-  const { env } = io;
-  await azureRelax(io);
-  requireEnv(env, ['AZ_MYSQL_PASSWORD'], 'azure');
-  const host = envOr(env, 'AZ_MYSQL_HOST', AZURE_DEFAULT_HOST);
-  const database = envOr(env, 'AZ_MYSQL_DATABASE', 'wordpress');
-  const user = envOr(env, 'AZ_MYSQL_USER', 'wpadmin');
-  const origin = buildOrigin({ host, database, user, password: env.AZ_MYSQL_PASSWORD, port: 3306 });
-  return { origin, host, database, user, note: 'Azure MySQL Flexible Server (SSL); sql_mode relaxed at the server, so no per-statement mode' };
+// F8 (#2306): the Hyperdrive origin is built from the per-site user that deploy/azure-mysql/site_db.py create made, and from
+// nothing else. The admin login (AZ_MYSQL_ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD) goes only to site_db.py, as its child
+// environment; it never reaches the origin, the Worker, the contract file or a log. site_db.py reads SHOW GRANTS FOR the new
+// user as admin and passes it through grants_check.py --azure before it writes the credential file: a refusal drops what it
+// made and writes nothing, so a credential that exists here has passed the guard. The credential file is in a private
+// directory and is removed in every case.
+async function resolveAzure(io, name) {
+  const { env, run, log } = io;
+  const host = azureHost(env);
+  requireEnv(env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure');
+  const database = azureDatabaseFor(name);
+  try { await stat(SITE_DB_PY); } catch { throw new Error('deploy/azure-mysql/site_db.py is not present; a real azure run needs a clone of the repository (the npm package ships no Python file)'); }
+  const dir = await mkdtemp(join(tmpdir(), 'pf-azdb-'));
+  const credFile = join(dir, 'site-credential.json');
+  try {
+    log(`azure: site_db.py create database ${database} on ${host} (a new user, REQUIRE SSL, least privilege; grants read back and judged before the credential is written)`);
+    const r = await run('python3', ['-I', SITE_DB_PY, 'create', '--database', database, '--out', credFile], { env: azDbEnv({ ...env, AZ_MYSQL_HOST: host }) });
+    if (r.code !== 0) {
+      const why = (r.stderr || '').trim().split(/\r?\n/).slice(-1)[0] || '';
+      throw new Error(`site_db.py create failed (code ${r.code}${r.code === 1 ? ', refused: nothing was kept' : ''})${why ? `: ${why.slice(0, 300)}` : ''}`);
+    }
+    let cred;
+    try { cred = JSON.parse(await readFile(credFile, 'utf8')); } catch { throw new Error('site_db.py create wrote no readable credential file'); }
+    const user = cred.user, password = cred.password;
+    if (cred.host !== host || cred.database !== database || !AZ_NAME_RE.test(String(user)) || !AZ_PW_RE.test(String(password))) {
+      throw new Error('site_db.py create returned a credential of the wrong shape; refused (the database and user it made are named in the log)');
+    }
+    if (user === env.AZ_MYSQL_ADMIN_USER || password === env.AZ_MYSQL_ADMIN_PASSWORD) throw new Error('refusing: the per-site credential is the admin login');
+    log(`azure: made database ${database} and user ${user} on ${host}; to undo by hand: site_db.py drop --database ${database} --user ${user}`);
+    const origin = buildOrigin({ host, database, user, password, port: 3306 });
+    return { origin, host, database, user, note: 'Azure MySQL Flexible Server (TLS): one database and one least-privilege user for this site; the admin login is not in the config. sql_mode is a server setting made once in Terraform (deploy/azure-mysql)' };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 // ---- external ---------------------------------------------------------------
@@ -251,7 +282,25 @@ async function resolvePlanetscale(io) {
   return { origin, host, database: db, user, org, note: `PlanetScale Vitess (${clusterSize}, ${region}), CF-billed; direct host. HYPERDRIVE_SQL_MODE required (Vitess strict). Vitess schema-propagation lag: install/activate may need a re-run.` };
 }
 
-const RESOLVERS = { azure: resolveAzure, external: resolveExternal, planetscale: resolvePlanetscale };
+const RESOLVERS = { external: resolveExternal, planetscale: resolvePlanetscale };
+
+// --check for azure (#2306): offline. It reads no server and makes nothing. It judges what a run would use: the host, the database
+// name, the admin login being set (names only, never values), and that python3 and site_db.py are there.
+export async function azureCheck(io) {
+  const { env } = io;
+  const items = [];
+  const add = (level, msg, fix) => items.push({ level, msg, ...(fix ? { fix } : {}) });
+  try { const h = azureHost(env); add('ok', `host ${h} is an Azure MySQL host`); } catch (e) { add('fail', e.message, 'set AZ_MYSQL_HOST (or --host) to your server'); }
+  const need = ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].filter((k) => !env[k]);
+  if (need.length) add('fail', `${need.join(' and ')} not set`, 'export the admin login of your server (it stays on this machine and goes to site_db.py only)');
+  else add('ok', 'the admin login is set (used by site_db.py only, never in the config)');
+  if (io.name) { try { add('ok', `database name ${azureDatabaseFor(io.name)}`); } catch (e) { add('fail', e.message); } }
+  else add('info', 'no --name given: the database name is not checked');
+  try { await stat(SITE_DB_PY); add('ok', 'deploy/azure-mysql/site_db.py is present'); } catch { add('fail', 'deploy/azure-mysql/site_db.py is not present: azure needs a clone of the repository', 'run it from a clone'); }
+  const py = await io.run('python3', ['--version'], { env: azDbEnv({ PATH: env.PATH, HOME: env.HOME }) }).catch(() => ({ code: 1 }));
+  add(py.code === 0 ? 'ok' : 'fail', py.code === 0 ? 'python3 is installed' : 'python3 is not installed', 'install python3');
+  return { check: true, ok: items.every((i) => i.level !== 'fail'), items };
+}
 
 // The pure part of the PlanetScale derivation: the database name (PS_DB_NAME, else the --name) and the placement
 // (PLACEMENT, else from the region). Throws the stop message. No request, no secret.
@@ -277,7 +326,13 @@ export function psDerive(name, env) {
 // the non-secret target it would use, and that caching is disabled.
 function planFor(provider, name, env) {
   const base = { provider, config_name: name, caching: 'disabled', sql_mode: providerSqlMode(provider) };
-  if (provider === 'azure') return { ...base, host: envOr(env, 'AZ_MYSQL_HOST', AZURE_DEFAULT_HOST), database: envOr(env, 'AZ_MYSQL_DATABASE', 'wordpress'), user: envOr(env, 'AZ_MYSQL_USER', 'wpadmin'), note: 'would relax sql_mode (if AZ_RESOURCE_GROUP/AZ_SERVER_NAME set), then create or reuse a config' };
+  if (provider === 'azure') {
+    const reuse = env.HYPERDRIVE_ID ? { reuse_hyperdrive_id: env.HYPERDRIVE_ID } : {};
+    if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, note: 'would read the existing Hyperdrive config and reuse it (nothing is made on the server; no database or user is created)' };
+    return { ...base, host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
+      admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
+      note: 'would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only, and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
+  }
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
   if (provider === 'vultr') return { ...base, hostname: env.MYSQL_HOST || '(MYSQL_HOST)', region: envOr(env, 'MYSQL_REGION', 'ord'), plan: envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb'), note: 'would terraform apply deploy/mysql, then create a config to the host' };
   const dbPlan = psDerive(name, env);
@@ -289,7 +344,8 @@ function planFor(provider, name, env) {
 export async function onboard(provider, io) {
   // --check: the preflight alone. It creates nothing and needs no --name.
   if (io.check) {
-    if (provider !== 'planetscale') throw new Error('--check is only for the planetscale provider');
+    if (provider === 'azure') return azureCheck(io);
+    if (provider !== 'planetscale') throw new Error('--check is only for the planetscale and azure providers');
     return { check: true, ...(await preflight(io, { provider, scope: 'install' })) };
   }
   const name = io.name;
@@ -351,21 +407,23 @@ export async function onboard(provider, io) {
   await outPathFree(io.out);
   const ctx = { acct: io.acct, token: io.token, fetchImpl: io.fetchImpl };
 
-  // Azure reuse: with HYPERDRIVE_ID given, do NOT recreate (the live config is
-  // 84ab72d4...). Still run the idempotent sql_mode relax, then VERIFY the config
-  // exists and emit it.
+  // Azure reuse: with HYPERDRIVE_ID given, do NOT recreate and do NOT touch the server. Verify the config exists and emit it. The
+  // contract file carries no AZ_DATABASE, AZ_USER or MADE_BY: this run made nothing, so a later `site remove` drops nothing.
+  // A config that runs as the admin login is refused (F8).
   if (provider === 'azure' && io.env.HYPERDRIVE_ID) {
-    await azureRelax(io);
     const existing = await getHyperdriveConfig(ctx, io.env.HYPERDRIVE_ID);
-    io.log(`azure: reusing existing Hyperdrive config ${existing.id} (not recreated)`);
-    return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; server sql_mode relaxed', reused: true });
+    if (io.env.AZ_MYSQL_ADMIN_USER && existing.origin && existing.origin.user === io.env.AZ_MYSQL_ADMIN_USER) {
+      throw new Error('refusing: the existing Hyperdrive config runs as the admin login; make a per-site user with site_db.py and a new config');
+    }
+    io.log(`azure: reusing existing Hyperdrive config ${existing.id} (not recreated; nothing made on the server)`);
+    return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; nothing was made on the server', reused: true });
   }
 
-  const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : RESOLVERS[provider];
+  const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name) : RESOLVERS[provider];
   const { origin, host, database, user, note, org } = await resolver(io);
   const cfg = await createHyperdriveConfig(ctx, { name, origin });
   io.log(`hyperdrive: created config ${cfg.id} (caching disabled) for ${provider}`);
-  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), host, database, user, note, reused: false });
+  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), ...(provider === 'azure' ? { az_database: database, az_user: user } : {}), host, database, user, note, reused: false });
 }
 
 // Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE, PROVIDER, and PLACEMENT for planetscale) for Phase 2 (deploy/wfp
@@ -402,6 +460,13 @@ export function contractFile(result) {
     if (typeof result.ps_org !== 'string' || typeof result.ps_database !== 'string' || !PS_ID_RE.test(result.ps_org) || !PS_ID_RE.test(result.ps_database)) throw new Error('refusing to write the contract file: PS_ORG or PS_DATABASE is not a plain name');
     made = `PS_ORG=${result.ps_org}\nPS_DATABASE=${result.ps_database}\nMADE_BY=onboard\n`;
   }
+  // #2306: the Azure database and user this tool MADE (the twin of the PlanetScale record above). Both names, checked at the
+  // write; no password, no host. `site add` records them and `site remove` proves them again before it drops anything.
+  if (result.az_database !== undefined || result.az_user !== undefined) {
+    if (made) throw new Error('refusing to write the contract file: a PlanetScale record and an Azure record together');
+    if (provider !== 'azure' || typeof result.az_database !== 'string' || typeof result.az_user !== 'string' || !AZ_NAME_RE.test(result.az_database) || !AZ_NAME_RE.test(result.az_user)) throw new Error('refusing to write the contract file: AZ_DATABASE or AZ_USER is not a plain name');
+    made = `AZ_DATABASE=${result.az_database}\nAZ_USER=${result.az_user}\nMADE_BY=onboard\n`;
+  }
   return `HYPERDRIVE_ID=${id}\nSQL_MODE=${mode}\nPROVIDER=${provider}\n${placement}${made}`;
 }
 async function finish(io, result) {
@@ -411,7 +476,7 @@ async function finish(io, result) {
     try { fh = await open(io.out, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, 0o600); }
     catch (e) { throw new Error(`refusing to write ${io.out}: it must not exist yet (${e.code || 'error'}); remove it or pick another path`); }
     try { await fh.chmod(0o600); await fh.writeFile(body); } finally { await fh.close(); }
-    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE, PROVIDER${result.placement !== undefined ? ', PLACEMENT' : ''}${result.ps_org !== undefined ? ', PS_ORG, PS_DATABASE, MADE_BY' : ''}; no secret; delete it after site add)`);
+    io.log(`wrote ${io.out} (HYPERDRIVE_ID, SQL_MODE, PROVIDER${result.placement !== undefined ? ', PLACEMENT' : ''}${result.ps_org !== undefined ? ', PS_ORG, PS_DATABASE, MADE_BY' : ''}${result.az_database !== undefined ? ', AZ_DATABASE, AZ_USER, MADE_BY' : ''}; no secret; delete it after site add)`);
   }
   return result;
 }
@@ -425,6 +490,8 @@ export const describeError = scrubError;
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const { provider, opts } = parseArgs(argv);
   const here = dirname(fileURLToPath(import.meta.url));
+  // --host is the azure server (a name, not a secret). It is the same input as AZ_MYSQL_HOST; the flag wins.
+  if (opts.host !== undefined) env = { ...env, AZ_MYSQL_HOST: opts.host };
   const io = {
     env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
     acct: env.CLOUDFLARE_ACCOUNT_ID || env.ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,

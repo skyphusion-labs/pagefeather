@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
 import { onboard, makeRunner } from '../onboard.mjs';
-import { pscaleEnv, azEnv, tfInitEnv, terraformEnv } from '../derive.mjs';
+import { pscaleEnv, azDbEnv, tfInitEnv, terraformEnv } from '../derive.mjs';
 
 let pass = 0, fail = 0;
 async function ok(n, fn) {
@@ -33,7 +33,8 @@ async function stub(name, answer) {
   await chmod(f, 0o755);
 }
 await stub('pscale', 'case "$1" in database) echo \'{"name":"d"}\' ;; password) echo \'{"username":"u","plain_text":"pw"}\' ;; esac');
-await stub('az', 'exit 0');
+// The Azure per-site database step (python3 site_db.py create ... --out F): answers as the real door does, with a credential file.
+await stub('python3', 'out=""; prev=""; for a in "$@"; do [ "$prev" = --out ] && out=$a; prev=$a; done; printf \'{"host":"srv1.mysql.database.azure.com","port":3306,"database":"wpsite","user":"u0123456789abcdef","password":"SitePasswordAbcdefghijklmnopqrstuvwx1234"}\' > "$out"');
 await stub('terraform', 'case "$1" in output) case "$3" in host) echo mysql-x.example.org ;; user) echo wp ;; database) echo wordpress ;; password) echo tfpw ;; esac ;; esac');
 Object.assign(process.env, SECRETS, { PATH: `${bin}:${process.env.PATH}`, HOME: home, PF_TF_PLUGIN_CACHE: 'off', PF_TF_INIT_DELAY_S: '0' });
 
@@ -76,11 +77,12 @@ await ok('pscale gets the PlanetScale token and NOT the Cloudflare token (nor an
     && hasNo(envs, ['sentinel-cf-token', 'sentinel-tfvar-pw', 'sentinel-other']);
 });
 
-await ok('az gets no secret of ours', async () => {
+await ok('the Azure site step gets the admin login and the host, and no Cloudflare token, database password or other secret', async () => {
   await clear();
-  await onboard('azure', io({ AZ_RESOURCE_GROUP: 'rg', AZ_SERVER_NAME: 'srv' }));
-  const envs = await recorded('az');
-  return envs.length === 1 && lacks(envs, Object.keys(SECRETS)) && 'PATH' in envs[0] && 'HOME' in envs[0];
+  await onboard('azure', io({ AZ_MYSQL_HOST: 'srv1.mysql.database.azure.com', AZ_MYSQL_ADMIN_USER: 'sentinel-az-admin', AZ_MYSQL_ADMIN_PASSWORD: 'sentinel-az-admin-pw' }));
+  const envs = await recorded('python3');
+  return envs.length === 1 && envs[0].AZ_MYSQL_ADMIN_USER === 'sentinel-az-admin' && envs[0].AZ_MYSQL_ADMIN_PASSWORD === 'sentinel-az-admin-pw'
+    && lacks(envs, Object.keys(SECRETS)) && 'PATH' in envs[0] && 'HOME' in envs[0];
 });
 
 await ok('terraform (the Vultr box) gets the Cloudflare and Vultr tokens and no database, Access or PlanetScale secret', async () => {
@@ -101,7 +103,7 @@ await ok('the allowlists name no secret but the one their child needs', () => {
   const all = Object.fromEntries(Object.keys(SECRETS).map((k) => [k, 'x']));
   const names = (f) => Object.keys(f(all)).sort().join(',');
   return names(pscaleEnv) === 'PLANETSCALE_SERVICE_TOKEN,PLANETSCALE_SERVICE_TOKEN_ID'
-    && names(azEnv) === '' && names(tfInitEnv) === ''
+    && names(azDbEnv) === '' && names(tfInitEnv) === ''
     && names(terraformEnv) === 'CLOUDFLARE_API_TOKEN,VULTR_API_KEY';
 });
 

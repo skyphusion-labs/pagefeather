@@ -65,7 +65,10 @@ export function providerSqlMode(provider) {
 // space). The length rule (255) runs after the trim. An EXACT suffix match with the leading dot follows:
 // `connect.psdb.cloud.example.com`, `evil-psdb.cloud` and `connect.psdb.cloud` itself are not PlanetScale. Returns
 // a provider name or null (null is "a plain host with no known suffix", never a default; also null for a malformed host, which resolveProvider refuses).
-const HOST_SUFFIXES = Object.freeze([['.connect.psdb.cloud', 'planetscale']]);
+// #2306 (ernst F11): the Azure Database for MySQL suffix is known too, so `planetscale` stated on an Azure host is refused, and `azure`
+// stated on a PlanetScale host is refused. Each suffix is matched exactly, with its leading dot: `x.mysql.database.azure.com.example.com`
+// and the bare `mysql.database.azure.com` are not Azure.
+const HOST_SUFFIXES = Object.freeze([['.connect.psdb.cloud', 'planetscale'], ['.mysql.database.azure.com', 'azure']]);
 export function normalizeHost(host) {
   if (typeof host !== 'string') return null;
   let h = host.trim().toLowerCase();
@@ -91,8 +94,11 @@ export function resolveProvider(stated, host) {
   const fromHost = providerFromHost(host);
   if (stated === undefined || stated === null || stated === '') return fromHost === null ? undefined : fromHost;
   if (!providerCaps(stated)) throw new Error(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
-  if (fromHost !== null && fromHost !== stated) throw new Error(`provider ${stated} disagrees with the provider of the Hyperdrive origin host (${fromHost}); refused`);
+  // `external` on an Azure host is kept: an Azure server is also "your own MySQL", and the two have the same capabilities (no mode, triggers on).
+  if (fromHost !== null && fromHost !== stated && !(fromHost === 'azure' && stated === 'external')) throw new Error(`provider ${stated} disagrees with the provider of the Hyperdrive origin host (${fromHost}); refused`);
   if (fromHost === null && stated === 'planetscale') throw new Error('provider planetscale disagrees with the Hyperdrive origin host (not a PlanetScale host); refused');
+  // #2306 (ernst F11): `azure` on a plain host that is not an Azure MySQL host is refused. An empty host is "not known", as before.
+  if (fromHost === null && stated === 'azure' && typeof host === 'string' && host.trim() !== '') throw new Error('provider azure disagrees with the Hyperdrive origin host (not an Azure MySQL host); refused');
   return stated;
 }
 

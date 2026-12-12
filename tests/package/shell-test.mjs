@@ -37,15 +37,19 @@ const go = async (argv, env = {}, subcommands) => {
   const sh = await go(['site', '--help']);
   ok('site --help prints the site usage and exits 0', sh.code === 0 && /site add/.test(sh.out), sh.out);
   const oh = await go(['onboard', '--help']);
-  ok('onboard --help names planetscale and external, not azure or vultr, as providers', oh.code === 0 && /<external\|planetscale>/.test(oh.out) && !/<azure|vultr>/.test(oh.out), oh.out);
+  ok('onboard --help names azure, external and planetscale as providers, not vultr', oh.code === 0 && /<azure\|external\|planetscale>/.test(oh.out) && !/vultr\|/.test(oh.out) && !/\|vultr/.test(oh.out), oh.out);
 }
 
-// TM-NP1209-23: onboard takes planetscale and external only
+// TM-NP1209-23: onboard takes azure, external and planetscale; vultr is refused by name (#2306 adds azure)
 {
-  for (const p of ['azure', 'vultr']) {
+  for (const p of ['vultr']) {
     const r = await go(['onboard', p, '--name', 'x', '--dry-run'], {});
     ok(`onboard ${p} is refused by name, exit 2, and no plan is printed`, r.code === 2 && new RegExp(`onboard ${p} is not available`).test(r.err) && r.out === '', `${r.code} ${r.err} ${r.out}`);
   }
+  const noHost = await go(['onboard', 'azure', '--name', 'shop-db', '--dry-run'], {});
+  ok('onboard azure with no host exits 1 and says there is no default server; no plan is printed', noHost.code === 1 && /needs the server host/.test(noHost.err) && noHost.out === '', `${noHost.code} ${noHost.err}`);
+  const az = await go(['onboard', 'azure', '--name', 'shop-db', '--host', 'srv1.mysql.database.azure.com', '--dry-run'], {});
+  ok('onboard azure --host --dry-run runs the real main and prints a plan (no network, no admin value)', az.code === 0 && /"dryRun": true/.test(az.out) && /"database": "shopdb"/.test(az.out) && /site_db\.py create/.test(az.out), `${az.code} ${az.err}`);
   const bad = await go(['onboard', 'mystery', '--dry-run'], {});
   ok('onboard with an unknown provider exits 2 with the usage', bad.code === 2 && /usage: pagefeather onboard/.test(bad.err));
   const none = await go(['onboard'], {});
