@@ -15,10 +15,11 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
 
     node deploy/onboard/onboard.mjs <provider> --name <config-name> [--out FILE] [--dry-run]
 
-- `<provider>` (required, no default): `azure`, `external`, `planetscale` (supported: one Cloudflare bill, but slower, #2083) or `vultr`. `azure` is legacy: only the pc1202 conformance run still uses it, until #1705.
+- `<provider>` (required, no default): `azure`, `external`, `planetscale` or `vultr`. The tool never picks one for you. `azure` is the recommended host: a shared Azure MySQL server with one database and one least-privilege user for each site. `planetscale` is supported but slower: one Cloudflare bill, no triggers, so the versions cache is off and a page runs about twice the queries (#2083).
+- `--host <server>.mysql.database.azure.com`: the Azure server (azure only; the same as `AZ_MYSQL_HOST`; the flag wins). There is no default server.
 - `--name`: the Hyperdrive config name (lower case, digits, hyphens, 1 to 40).
   May also be given as `ONBOARD_NAME`.
-- `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...`, `PROVIDER=...` (and, for `planetscale`, `PLACEMENT=...`, and `PS_ORG=...`, `PS_DATABASE=...` and `MADE_BY=onboard` for the database it made: `site remove` can then offer to delete it, #1749) to FILE, for Phase 2
+- `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...`, `PROVIDER=...` (and, for `planetscale`, `PLACEMENT=...`, and `PS_ORG=...`, `PS_DATABASE=...` and `MADE_BY=onboard` for the database it made: `site remove` can then offer to delete it, #1749; for `azure`, `AZ_DATABASE=...`, `AZ_USER=...` and `MADE_BY=onboard` for the database and user it made, #2306) to FILE, for Phase 2
   (`deploy/wfp/site add`, `ONBOARD_ENV=FILE`) to READ. May also be given as `ONBOARD_OUT`. The file holds
   no secret. It is made with exclusive create (an existing file, a symlink or a path that is not a regular file is
   refused) and mode 600 from the first byte, and each value is checked as it is written. Phase 2 PARSES it
@@ -59,7 +60,7 @@ Every run prints, and `--out` stores:
 `SQL_MODE`, when set, is what Phase 2 passes as `HYPERDRIVE_SQL_MODE` so each
 statement carries the mode on a strict server that will not keep a session `SET`
 (`docs/research/approach-a2.md`, result 2). It is empty for Azure and Vultr because those
-servers are relaxed at the server instead.
+servers are relaxed at the server instead (for Azure, once, in Terraform: `deploy/azure-mysql`).
 
 Caching is DISABLED on every provider. Hyperdrive's default query cache (60 s,
 not invalidated on writes) serves stale WordPress reads; the a2 measurements
@@ -78,30 +79,41 @@ Access (CR #141, no public port, no SSL on the box).
 
     node deploy/onboard/onboard.mjs external --name wp-acme
 
-### azure (legacy, pc1202 only until #1705)
+### azure (a shared Azure MySQL server, one database and one user for each site)
 
-Do not use this for a new site. New sites, throwaways and test sites use `planetscale`. Azure stays here
-only because the live pc1202 conformance run (epic #1649) still reads `wpref-mysql`.
+The server is made once, with Terraform, in [`deploy/azure-mysql`](../azure-mysql/README.md). It holds the server settings (TLS, `sql_mode`,
+`log_bin_trust_function_creators`, the firewall). This step makes no server setting. It makes, for ONE site:
 
-Azure Database for MySQL Flexible Server. The server `sql_mode` is relaxed to
-`ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` (idempotent) with the `az`
-CLI, then a Hyperdrive config is made (SSL, caching off).
+1. A database and a user on the server, with `deploy/azure-mysql/site_db.py create`, using the admin login. The user has rights on
+   that database only, `REQUIRE SSL`, and no `GRANT OPTION`. The user name is random.
+2. A read-back: `SHOW GRANTS FOR` the new user, judged by `deploy/wfp/grants_check.py --azure`. A refusal drops what was just made and
+   no credential is written.
+3. A Hyperdrive config (caching off) whose origin is that site user and nothing else. The admin login is never in the config, the
+   Worker, the `--out` file or a log. The credential file that `site_db.py` writes is in a private directory and is removed.
 
-    AZ_MYSQL_PASSWORD                      required (export from your local secrets store)
-    AZ_MYSQL_HOST       default wpref-mysql.mysql.database.azure.com
-    AZ_MYSQL_DATABASE   default wordpress
-    AZ_MYSQL_USER       default wpadmin
-    AZ_RESOURCE_GROUP, AZ_SERVER_NAME      both set => run the az sql_mode relax;
-                                           unset => skip it (the live wpref server
-                                           is already relaxed)
-    HYPERDRIVE_ID                          reuse an existing config, do NOT create
+The admin login stays on your machine. It goes only to the `site_db.py` child process.
 
-Azure is the one LIVE backend. Its existing config is
-`84ab72d4ef5d479a99348b436b44f717`. To reuse it (relax sql_mode, verify, emit,
-no new config):
+    AZ_MYSQL_HOST                          required, or --host: <server>.mysql.database.azure.com (exact suffix; no default)
+    AZ_MYSQL_ADMIN_USER                    required, the admin login (never given to a site)
+    AZ_MYSQL_ADMIN_PASSWORD                required (export from your local secrets store)
+    AZ_MYSQL_SSL_CA                        optional, a CA file for the client of site_db.py
+    HYPERDRIVE_ID                          reuse an existing config, do NOT create; nothing is made on the server
 
-    HYPERDRIVE_ID=84ab72d4ef5d479a99348b436b44f717 \
-      node deploy/onboard/onboard.mjs azure --name wpref-a
+The database name is the config name with only lower case letters and digits (`wp-site` gives `wpsite`; a name that starts with a digit gets `pf`
+first). It must fit `^[a-z][a-z0-9]{2,31}$`, or the run stops. `AZ_MYSQL_USER`, `AZ_MYSQL_PASSWORD`, `AZ_MYSQL_DATABASE`, `AZ_RESOURCE_GROUP`
+and `AZ_SERVER_NAME` are not read any more.
+
+    node deploy/onboard/onboard.mjs azure --name wp-acme --host srv1.mysql.database.azure.com --out /path/onboard.env
+    node deploy/onboard/onboard.mjs azure --name wp-acme --dry-run      # prints the plan; no request, no command
+    node deploy/onboard/onboard.mjs azure --check                       # offline: host, admin login set, python3, site_db.py
+
+Limits:
+
+- Your machine must be allowed through the server firewall while `site_db.py` runs (see `deploy/azure-mysql/README.md`, "Admin access"). This step does not add or remove the rule.
+- A real run needs `python3` and a clone of this repository: `site_db.py` is a Python file, and the npm package ships none.
+- A run that stops after the database and the user exist (for example the Hyperdrive request fails) leaves them. The log names them and the hand command to remove them (`site_db.py drop`).
+- Not measured on a live Azure server yet: the admin login's rights, `CREATE TRIGGER` for the site user, and Hyperdrive under the server firewall. The CR for the test server records them.
+- Rotation uses `site_db.py rotate` (`ALTER USER`), never a new user name: a trigger runs as the user that made it.
 
 ### planetscale (supported: one Cloudflare bill, but slower)
 
@@ -200,15 +212,16 @@ name, local by default.
 - Build or deploy a Worker (Phase 2).
 - Enable Hyperdrive query caching (always disabled).
 - Mint a Cloudflare token (operator supplies one).
-- Create a config for `azure` when `HYPERDRIVE_ID` is set (it reuses).
+- Create a config for `azure` when `HYPERDRIVE_ID` is set (it reuses, and makes nothing on the server).
+- Set any server parameter on Azure (Terraform does, once).
 
 ## Cost
 
 - `external` and `azure`-reuse: free (a Hyperdrive config is free).
-- `azure`-create: free config; the Azure server is an existing paid resource.
+- `azure`-create: free config and free database and user; the Azure server (`deploy/azure-mysql`) is a paid resource that all sites share.
 - `planetscale`: `PS-10` is a paid plan (about $39 a month, measured for
   `wp-on-cf-a2`), on the single Cloudflare bill.
-- Prefer PlanetScale for approach A. Do not pitch a VPS MySQL box.
+- No provider is the default. Azure is the recommended host; PlanetScale is supported but slower. Do not pitch a VPS MySQL box.
   The `vultr` provider remains for measured tests only.
 
 ## Tests
@@ -220,16 +233,11 @@ name, local by default.
 All are offline: a fake CF fetch and a fake CLI runner drive every provider
 path, so no network, no `az`, no `pscale`, no `terraform`, no spend. They assert
 the CF request shape, caching always disabled, the SQL_MODE contract, the Azure
-reuse branch, the PlanetScale direct-host guard, the Vultr small-plan warning,
+reuse branch, the Azure per-site user (the admin login is in no origin and no out file), the PlanetScale direct-host guard, the Vultr small-plan warning,
 and that a password never reaches a log or stdout. CI runs both.
 
 ## Live check (operator, once)
 
-The only seam the unit tests cannot cover is the real CF Hyperdrive API. To
-verify it without new spend, against the live Azure host: create a throwaway
-config, read it back, then DELETE it.
-
-    node deploy/onboard/onboard.mjs azure --name wp-live-check   # prints an id
-    # confirm caching.disabled is true on the returned config, then:
-    curl -s -X DELETE -H "authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-      "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/<id>"
+The only seam the unit tests cannot cover is the real CF Hyperdrive API and the real Azure server. The lead runs it on the test server under
+a CR: `site_db.py create` with the admin login, then `onboard azure`, then a read of the config (caching disabled, user is the site
+user), then the teardown by `site_db.py drop` and a DELETE of the config. Not yet measured; see the CR for #2306.

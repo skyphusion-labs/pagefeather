@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
 import { WP_SQL_MODE } from '../hyperdrive.mjs';
-import { parseArgs, onboard, contractFile, PROVIDERS, AZURE_LIVE_HYPERDRIVE_ID, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
+import { parseArgs, onboard, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
+import { existsSync } from 'node:fs';
 import { derivePlacement, placementFromHost, checkDbName, deriveAccount, deriveOrg, PS_REGION_PLACEMENT } from '../derive.mjs';
 
 let pass = 0, fail = 0;
@@ -45,7 +46,7 @@ function fakeRun(impl) {
 function cfHandler(m, p, b) {
   if (p.endsWith('/createDatabaseSignature')) return { obj: { success: true, result: { account_id: 'ACCT', timestamp: 1, signature: 'sig' }, errors: [] } };
   if (m === 'POST' && p.endsWith('/hyperdrive/configs')) return { obj: { success: true, result: { id: '0123456789abcdef0123456789abcdef', name: b.name, origin: { scheme: 'mysql', host: b.origin.host, database: b.origin.database, user: b.origin.user }, caching: { disabled: true } }, errors: [] } };
-  if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: p.split('/').pop(), origin: { host: 'wpref-mysql.mysql.database.azure.com', database: 'wordpress', user: 'wpadmin' } }, errors: [] } };
+  if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: p.split('/').pop(), origin: { host: 'srv1.mysql.database.azure.com', database: 'wpsite', user: 'u0123456789abcdef' } }, errors: [] } };
   return { obj: { success: true, result: null, errors: [] } };
 }
 function makeIo({ env = {}, fetchImpl, run, name = 'wp-site', out, dryRun = false }) {
@@ -102,33 +103,179 @@ await ok('external: a missing env var is rejected', async () =>
   rejects(() => onboard('external', makeIo({ env: { MYSQL_HOST: 'h' }, fetchImpl: fakeFetch(cfHandler) }))));
 
 // ---- azure ------------------------------------------------------------------
-await ok('azure: relaxes sql_mode via az then creates a config, SQL_MODE empty', async () => {
-  const fetchImpl = fakeFetch(cfHandler);
-  const run = fakeRun(() => ({ code: 0, stdout: '', stderr: '' }));
-  const io = makeIo({ env: { AZ_RESOURCE_GROUP: 'rg', AZ_SERVER_NAME: 'wpref-mysql', AZ_MYSQL_PASSWORD: 'azSecretPW' }, fetchImpl, run });
-  const r = await onboard('azure', io);
-  const az = run.calls.find((c) => c.cmd === 'az');
-  return r.sql_mode === '' && r.hyperdrive_id === '0123456789abcdef0123456789abcdef'
-    && az && az.args.includes('sql_mode') && az.args.includes(WP_SQL_MODE)
-    && noSecret(io, r, 'azSecretPW');
-});
-await ok('azure: with no resource group the relax is skipped, config still made', async () => {
-  const fetchImpl = fakeFetch(cfHandler);
-  const run = fakeRun(() => ({ code: 0 }));
-  const io = makeIo({ env: { AZ_MYSQL_PASSWORD: 'pw' }, fetchImpl, run });
-  const r = await onboard('azure', io);
-  return r.hyperdrive_id === '0123456789abcdef0123456789abcdef' && run.calls.every((c) => c.cmd !== 'az');
-});
-await ok('azure REUSE: with HYPERDRIVE_ID it verifies and does NOT recreate', async () => {
-  const fetchImpl = fakeFetch(cfHandler);
-  const run = fakeRun(() => ({ code: 0 }));
-  const io = makeIo({ env: { HYPERDRIVE_ID: AZURE_LIVE_HYPERDRIVE_ID, AZ_RESOURCE_GROUP: 'rg', AZ_SERVER_NAME: 's' }, fetchImpl, run });
-  const r = await onboard('azure', io);
-  const posted = fetchImpl.calls.some((c) => c.method === 'POST');
-  const got = fetchImpl.calls.find((c) => c.method === 'GET');
-  return r.reused === true && r.hyperdrive_id === AZURE_LIVE_HYPERDRIVE_ID && !posted && got && got.path.endsWith(AZURE_LIVE_HYPERDRIVE_ID);
-});
+// The site_db.py stand-in: it answers `create --database D --out F` as the real door does after its grants check passed, by
+// writing the credential file. It records the argv and the child env, and what the file's directory was.
+const ADMIN_USER = 'wpadminlogin', ADMIN_PW = 'AdminSecretPW0123456789012345678901234567';
+const SITE_USER = 'u0123456789abcdef', SITE_PW = 'SitePasswordAbcdefghijklmnopqrstuvwx1234';
+const AZ_HOST = 'srv1.mysql.database.azure.com';
+function siteDbRun(over = {}) {
+  const calls = [];
+  const f = async (cmd, args, opt) => {
+    calls.push({ cmd, args, opt });
+    if (cmd === 'python3' && args.includes('create')) {
+      if (over.code) return { code: over.code, stdout: '', stderr: over.stderr || 'site_db: REFUSED: the grants guard refused the new user' };
+      const out = args[args.indexOf('--out') + 1], database = args[args.indexOf('--database') + 1];
+      f.outFile = out;
+      await writeFile(out, JSON.stringify({ host: over.host || AZ_HOST, port: 3306, database: over.database || database, user: over.user || SITE_USER, password: over.password || SITE_PW }) + '\n', { mode: 0o600 });
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  f.calls = calls;
+  return f;
+}
+const azEnv = (more = {}) => ({ AZ_MYSQL_HOST: AZ_HOST, AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW, CLOUDFLARE_API_TOKEN: 'cf-token-xyz', ...more });
+const noAdmin = (io, r, extra = []) => [ADMIN_USER, ADMIN_PW, ...extra].every((v) => noSecret(io, r, v));
 
+await ok('azure: the Hyperdrive origin is the per-site user and password from site_db.py, on the derived database; the admin login is nowhere in it (F8)', async () => {
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  const io = makeIo({ env: azEnv(), fetchImpl, run });
+  const r = await onboard('azure', io);
+  const post = fetchImpl.calls.find((c) => c.method === 'POST');
+  return r.sql_mode === '' && r.hyperdrive_id === '0123456789abcdef0123456789abcdef'
+    && post.body.origin.user === SITE_USER && post.body.origin.password === SITE_PW && post.body.origin.database === 'wpsite' && post.body.origin.host === AZ_HOST
+    && post.body.caching.disabled === true
+    && !JSON.stringify(post.body).includes(ADMIN_USER) && !JSON.stringify(post.body).includes(ADMIN_PW)
+    && r.user === SITE_USER && r.database === 'wpsite' && noAdmin(io, r, [SITE_PW]);
+});
+await ok('azure: the admin login reaches only the site_db.py child; it gets no Cloudflare token; the credential directory is removed', async () => {
+  const run = siteDbRun(), io = makeIo({ env: azEnv({ AZ_MYSQL_SSL_CA: '/ca.pem' }), fetchImpl: fakeFetch(cfHandler), run });
+  await onboard('azure', io);
+  const c = run.calls.filter((x) => x.cmd === 'python3');
+  const e = c[0].opt.env;
+  return c.length === 1 && c[0].args[0] === '-I' && c[0].args[1].endsWith('azure-mysql/site_db.py') && c[0].args[2] === 'create' && c[0].args.includes('wpsite')
+    && e.AZ_MYSQL_ADMIN_USER === ADMIN_USER && e.AZ_MYSQL_ADMIN_PASSWORD === ADMIN_PW && e.AZ_MYSQL_HOST === AZ_HOST
+    && !('CLOUDFLARE_API_TOKEN' in e) && !c[0].args.join(' ').includes(ADMIN_PW) && !existsSync(run.outFile);
+});
+await ok('azure: AZ_MYSQL_USER and AZ_MYSQL_PASSWORD (the old admin-as-site inputs) are ignored; the database default "wordpress" is gone', async () => {
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  const io = makeIo({ env: azEnv({ AZ_MYSQL_USER: 'wpadmin', AZ_MYSQL_PASSWORD: 'OldAdminPW', AZ_MYSQL_DATABASE: 'wordpress' }), fetchImpl, run });
+  await onboard('azure', io);
+  const post = fetchImpl.calls.find((c) => c.method === 'POST');
+  return post.body.origin.user === SITE_USER && post.body.origin.database === 'wpsite' && !JSON.stringify(post.body).includes('OldAdminPW') && !JSON.stringify(run.calls).includes('OldAdminPW');
+});
+await ok('azure: the out file carries AZ_DATABASE, AZ_USER and MADE_BY=onboard, and no admin login, password or host', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'onboard.env');
+  const io = makeIo({ env: azEnv(), fetchImpl: fakeFetch(cfHandler), run: siteDbRun(), out: f });
+  const r = await onboard('azure', io);
+  const text = await readFile(f, 'utf8');
+  await rm(dir, { recursive: true, force: true });
+  return text === `HYPERDRIVE_ID=0123456789abcdef0123456789abcdef\nSQL_MODE=\nPROVIDER=azure\nAZ_DATABASE=wpsite\nAZ_USER=${SITE_USER}\nMADE_BY=onboard\n`
+    && ![ADMIN_USER, ADMIN_PW, SITE_PW, AZ_HOST].some((v) => text.includes(v)) && noAdmin(io, r, [SITE_PW]);
+});
+await ok('azure: no host is a clear stop, in a run, in a dry run and with an empty value; there is no default server', async () => {
+  const noHost = { AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW };
+  const msgs = [];
+  for (const env of [noHost, { ...noHost, AZ_MYSQL_HOST: '' }]) {
+    for (const dryRun of [false, true]) {
+      const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+      try { await onboard('azure', makeIo({ env, fetchImpl, run, dryRun })); msgs.push(null); } catch (e) { msgs.push(e.message); }
+      if (fetchImpl.calls.length || run.calls.length) return false;
+    }
+  }
+  return msgs.every((m) => m && /needs the server host/.test(m) && /AZ_MYSQL_HOST/.test(m) && !/wpref/.test(m));
+});
+await ok('azure: the admin login is required (a run with only a host stops before any call)', async () => {
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  let m = null;
+  try { await onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST }, fetchImpl, run })); } catch (e) { m = e.message; }
+  return /AZ_MYSQL_ADMIN_USER/.test(m || '') && !fetchImpl.calls.some((c) => c.method === 'POST') && run.calls.length === 0;
+});
+await ok('azure (F11): the host must be <server>.mysql.database.azure.com exactly; a PlanetScale host, a look-alike and a bare suffix are refused', () => {
+  const bad = ['us-east.connect.psdb.cloud', 'x.mysql.database.azure.com.example.com', 'mysql.database.azure.com', 'evilmysql.database.azure.com', 'db.example.com', 'a b.mysql.database.azure.com', 'x.mysql.database.azure.com:3306', '-x.mysql.database.azure.com'];
+  return bad.every((h) => throws(() => azureHost({ AZ_MYSQL_HOST: h }))) && azureHost({ AZ_MYSQL_HOST: ' SRV1.MySQL.Database.Azure.com ' }) === AZ_HOST;
+});
+await ok('azure: a refusal of site_db.py (exit 1) or a failure (exit 2) stops the run: no Hyperdrive config, nothing written, the temp dir gone', async () => {
+  for (const code of [1, 2]) {
+    const fetchImpl = fakeFetch(cfHandler), run = siteDbRun({ code }), dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
+    let m = null;
+    try { await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run, out: f })); } catch (e) { m = e.message; }
+    const wrote = existsSync(f);
+    await rm(dir, { recursive: true, force: true });
+    if (!m || !m.includes(`code ${code}`) || fetchImpl.calls.some((c) => c.method === 'POST') || wrote) return false;
+  }
+  return true;
+});
+await ok('azure (F8): a credential that is the admin login, or for another host or database, or of a bad shape, is refused before any config is made', async () => {
+  for (const over of [{ user: ADMIN_USER }, { password: ADMIN_PW }, { host: 'other.mysql.database.azure.com' }, { database: 'otherdb' }, { user: 'BAD_user' }, { password: 'short' }]) {
+    const fetchImpl = fakeFetch(cfHandler);
+    let m = null;
+    try { await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun(over) })); } catch (e) { m = e.message; }
+    if (!m || fetchImpl.calls.some((c) => c.method === 'POST')) return false;
+  }
+  return true;
+});
+await ok('azure: the database name is derived from the config name by the same rule as site_db.py; a name that does not fit is a stop', () => {
+  return azureDatabaseFor('wp-site') === 'wpsite' && azureDatabaseFor('9shop') === 'pf9shop' && azureDatabaseFor('a'.repeat(40)).length === 32
+    && throws(() => azureDatabaseFor('a-')) && throws(() => azureDatabaseFor('-')) && throws(() => azureDatabaseFor(''));
+});
+await ok('azure --dry-run: no request, no command; the plan names the host, the database, the site_db.py steps and no server setting; no admin value', async () => {
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  const io = makeIo({ env: azEnv(), fetchImpl, run, dryRun: true });
+  const r = await onboard('azure', io);
+  const t = JSON.stringify(r);
+  return r.dryRun === true && r.host === AZ_HOST && r.database === 'wpsite' && /site_db\.py create/.test(r.note) && /grants_check\.py --azure/.test(r.note) && /sets no server parameter/.test(r.note)
+    && !t.includes(ADMIN_USER) && !t.includes(ADMIN_PW) && fetchImpl.calls.length === 0 && run.calls.length === 0 && !/az mysql|relax/i.test(t);
+});
+await ok('azure: a stopped run (the Hyperdrive create fails) names the hand drop command with both names, writes no out file, leaves no credential file, and the error holds no password', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
+  const fetchImpl = fakeFetch((m, p, b) => (m === 'POST' && p.endsWith('/hyperdrive/configs') ? { status: 400, obj: { success: false, result: null, errors: [{ code: 2008, message: `bad origin ${JSON.stringify(b.origin)}` }] } } : cfHandler(m, p, b)));
+  const run = siteDbRun(), io = makeIo({ env: azEnv(), fetchImpl, run, out: f });
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  const wrote = existsSync(f), cred = existsSync(run.outFile);
+  await rm(dir, { recursive: true, force: true });
+  return m !== null && io._logs.some((l) => l.includes(`to undo by hand: site_db.py drop --database wpsite --user ${SITE_USER}`)) && !wrote && !cred
+    && !m.includes(SITE_PW) && !io._logs.join('\n').includes(SITE_PW) && !m.includes(ADMIN_PW);
+});
+await ok('azure: with no site_db.py (the package) a real run stops first, before any secret is required, any request or any command (item 3)', async () => {
+  const { cp } = await import('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'az-pkg-'));
+  const here = new URL('..', import.meta.url).pathname; // deploy/onboard/
+  await cp(here, join(root, 'deploy', 'onboard'), { recursive: true });
+  await cp(join(here, '..', 'provision'), join(root, 'deploy', 'provision'), { recursive: true });
+  const mod = await import(join(root, 'deploy', 'onboard', 'onboard.mjs'));
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  let m = null;
+  try { await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST }, fetchImpl, run })); } catch (e) { m = e.message; }
+  await rm(root, { recursive: true, force: true });
+  return /site_db\.py is not present/.test(m || '') && !/AZ_MYSQL_ADMIN/.test(m || '') && fetchImpl.calls.length === 0 && run.calls.length === 0;
+});
+await ok('azure: --host with no value, or followed by an option, is an error', () =>
+  throws(() => parseArgs(['azure', '--name', 'x', '--host'])) && throws(() => parseArgs(['azure', '--host', '--dry-run'])));
+await ok('azure: the run never writes a server parameter: no az command, no sql_mode write (F7)', async () => {
+  const run = siteDbRun();
+  await onboard('azure', makeIo({ env: azEnv({ AZ_RESOURCE_GROUP: 'rg', AZ_SERVER_NAME: 'srv' }), fetchImpl: fakeFetch(cfHandler), run }));
+  return run.calls.every((c) => c.cmd === 'python3') && !JSON.stringify(run.calls).includes('sql_mode');
+});
+await ok('azure REUSE: with HYPERDRIVE_ID it verifies and does NOT recreate, runs no command, and the file has no MADE_BY', async () => {
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun(), dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
+  const id = 'fedcba9876543210fedcba9876543210';
+  const io = makeIo({ env: { HYPERDRIVE_ID: id }, fetchImpl, run, out: f });
+  const r = await onboard('azure', io);
+  const text = await readFile(f, 'utf8');
+  await rm(dir, { recursive: true, force: true });
+  return r.reused === true && r.hyperdrive_id === id && !fetchImpl.calls.some((c) => c.method === 'POST') && run.calls.length === 0 && !/MADE_BY|AZ_/.test(text)
+    && fetchImpl.calls.find((c) => c.method === 'GET').path.endsWith(id);
+});
+await ok('azure REUSE: a config that runs as the admin login is refused', async () => {
+  const fetchImpl = fakeFetch(cfHandler);
+  let m = null;
+  try { await onboard('azure', makeIo({ env: { HYPERDRIVE_ID: 'fedcba9876543210fedcba9876543210', AZ_MYSQL_ADMIN_USER: SITE_USER }, fetchImpl, run: siteDbRun() })); } catch (e) { m = e.message; }
+  return /admin login/.test(m || '');
+});
+await ok('azure --check: names what a run needs, offline; a missing host and a missing admin login fail it; nothing is made', async () => {
+  const run = siteDbRun(), fetchImpl = fakeFetch(cfHandler);
+  const good = await onboard('azure', { ...makeIo({ env: azEnv(), fetchImpl, run }), check: true });
+  const bad = await onboard('azure', { ...makeIo({ env: {}, fetchImpl, run }), check: true });
+  const text = JSON.stringify(good) + JSON.stringify(bad);
+  return good.check === true && good.ok === true && bad.ok === false && bad.items.filter((i) => i.level === 'fail').length >= 2
+    && !text.includes(ADMIN_PW) && fetchImpl.calls.length === 0 && run.calls.every((c) => c.args[0] === '--version');
+});
+await ok('azure: parseArgs lists azure, keeps no default, takes --host only for azure, and allows --check', () => {
+  const a = parseArgs(['azure', '--name', 'x', '--host', AZ_HOST]), c = parseArgs(['azure', '--check']);
+  return a.opts.host === AZ_HOST && c.opts.check === true && throws(() => parseArgs(['external', '--host', 'h'])) && throws(() => parseArgs(['external', '--check']))
+    && (() => { try { parseArgs([]); return false; } catch (e) { return e.exitCode === 2 && /azure/.test(e.message) && /no default/.test(e.message) && !/legacy/.test(e.message); } })();
+});
 // ---- vultr ------------------------------------------------------------------
 function vultrRun(plan) {
   return fakeRun((cmd, args) => {
@@ -481,6 +628,14 @@ await ok('contractFile (#1749): PS_ORG, PS_DATABASE and MADE_BY=onboard ride alo
     && throws(() => contractFile({ ...base, ps_org: 'o\nEVIL=1', ps_database: 'd' })) && throws(() => contractFile({ ...base, ps_org: 'o', ps_database: '--force' }))
     && throws(() => contractFile({ ...base, ps_org: 'o' })) && throws(() => contractFile({ ...base, ps_org: '$(id)', ps_database: 'd' }));
 });
+await ok('contractFile (#2306): AZ_DATABASE, AZ_USER and MADE_BY=onboard for an Azure site, each checked at the write; never with a PlanetScale record', () => {
+  const base = { hyperdrive_id: HEXID, sql_mode: '', provider: 'azure' };
+  return contractFile({ ...base, az_database: 'wpsite', az_user: SITE_USER }).endsWith('AZ_DATABASE=wpsite\nAZ_USER=u0123456789abcdef\nMADE_BY=onboard\n')
+    && !contractFile(base).includes('AZ_') && throws(() => contractFile({ ...base, az_database: 'wp_site', az_user: SITE_USER })) && throws(() => contractFile({ ...base, az_database: 'wpsite' }))
+    && throws(() => contractFile({ ...base, az_database: 'wpsite\nEVIL=1', az_user: SITE_USER })) && throws(() => contractFile({ ...base, provider: 'external', az_database: 'wpsite', az_user: SITE_USER }))
+    && throws(() => contractFile({ ...base, ps_org: 'o', ps_database: 'd', az_database: 'wpsite', az_user: SITE_USER }));
+});
+
 await ok('dry-run planetscale: shows the derived database name and placement, with no request', async () => {
   const io = makeIo({ env: {}, fetchImpl: fakeFetch(cfHandler), run: fakeRun(() => ({ code: 0 })), dryRun: true, name: 'my-store' });
   const r = await onboard('planetscale', io);

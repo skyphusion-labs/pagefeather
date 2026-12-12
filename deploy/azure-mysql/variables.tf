@@ -131,7 +131,7 @@ variable "admin_login" {
 }
 
 variable "sql_mode" {
-  description = "Server-wide sql_mode. The default is the value deploy/onboard/onboard.mjs sets with az (AZURE_SQL_MODE_VALUE = WP_SQL_MODE): it drops the strict modes so WordPress zero dates work."
+  description = "Server-wide sql_mode. The default is the WordPress value (WP_SQL_MODE in deploy/provision/provider-caps.mjs): it drops the strict modes so WordPress zero dates work."
   type        = string
   default     = "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
 }
