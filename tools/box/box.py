@@ -139,7 +139,12 @@ def results_probe_error(st, key):
         delete = st.delete(probe)
         gone = st.head(probe)
     if head != 200 or not 200 <= delete < 300 or gone != 404:
-        return "HEAD HTTP %d, DELETE HTTP %d, final HEAD HTTP %d" % (head, delete, gone)
+        status = "HEAD HTTP %d, DELETE HTTP %d, final HEAD HTTP %d" % (head, delete, gone)
+        if gone != 404:
+            return "%s. Probe object %r may still exist" % (status, probe)
+        if not 200 <= delete < 300:
+            return "%s. Probe object %r is absent" % (status, probe)
+        return status
     return None
 
 
@@ -658,7 +663,7 @@ def main(argv):
         ud = build_userdata(job, puts, get, secrets, late=late, untrusted=untrusted, prep=prep, outputs=outs, tune=tune or None, creds2=c2, placement=(region, plan))
         probe_error = results_probe_error(st, key)
         if probe_error:
-            print("R2 results key could not pass the write check (%s). Nothing was created." % probe_error, file=sys.stderr)
+            print("R2 results key could not pass the write check (%s). No Vultr resources were created." % probe_error, file=sys.stderr)
             return 3
         api = Vultr(os.environ["VULTR_API_KEY"])
         r = create(api, "pfbox-" + run, ud, region, plan)

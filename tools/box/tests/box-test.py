@@ -549,6 +549,8 @@ class MV(http.server.BaseHTTPRequestHandler):
     results = set()
     result_ops = []
     result_write_blocked = False
+    result_delete_blocked = False
+    result_final_head_blocked = False
     def log_message(self, *a): pass
     def j(self, code, obj):
         b = json.dumps(obj).encode(); self.send_response(code); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
@@ -575,8 +577,14 @@ class MV(http.server.BaseHTTPRequestHandler):
         MV.results.add(self.path.split("?")[0])
         self.result_op(200)
     def do_HEAD(self):
+        if MV.result_final_head_blocked and MV.result_ops[-1][0] == "DELETE":
+            self.result_op(503)
+            return
         self.result_op(200 if self.path.split("?")[0] in MV.results else 404)
     def do_DELETE(self):
+        if MV.result_delete_blocked:
+            self.result_op(403)
+            return
         MV.results.discard(self.path.split("?")[0])
         self.result_op(204)
 mvs = http.server.HTTPServer(("127.0.0.1", 0), MV); threading.Thread(target=mvs.serve_forever, daemon=True).start()
@@ -597,6 +605,22 @@ check("R2: a 403 on the canary refuses create before allocating a firewall or in
       (rc, "HTTP 403" in err.getvalue(), MV.create_calls, os.path.exists(MD + "/state-r2-denied/ids.json")), (3, True, [], False))
 MV.result_write_blocked = False
 MV.result_ops.clear()
+for mode, detail, remains in (("delete", "DELETE HTTP 403", True), ("final_head", "final HEAD HTTP 503", False)):
+    flag = "result_" + mode + "_blocked"
+    setattr(MV, flag, True)
+    run = "run-r2-" + mode.replace("_", "-")
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        rc = box.main(["box.py", "create", run, MD + "/job.sh"])
+    probe_path = MV.result_ops[0][1]
+    message = err.getvalue()
+    check("#2133: a failed R2 probe %s names the key and allocates no box" % mode,
+          (rc, detail in message, probe_path.removeprefix("/bkt/") in message,
+           "Nothing was created" in message, MV.create_calls, probe_path in MV.results),
+          (3, True, True, False, [], remains))
+    setattr(MV, flag, False)
+    MV.results.clear()
+    MV.result_ops.clear()
 MV.posted = {}
 os.environ["BOX_STATE_DIR"] = MD + "/state"
 with contextlib.redirect_stdout(io.StringIO()):
@@ -1278,6 +1302,8 @@ MUTANTS = (
     ("R2-retry-404", "retry a non-403 upload failure", '[ "$code" = 403 ] && [ "$attempt" -lt 6 ]', '[ "$attempt" -lt 6 ]'),
     ("R2-build-marker", "continue without build-done", 'mark build-done || finish 1', 'mark build-done'),
     ("R2-done-marker", "ignore a failed done marker", 'mark done || rc=1', 'mark done'),
+    ("R2-probe-cleanup", "omit the probe key when cleanup is uncertain",
+     'return "%s. Probe object %r may still exist" % (status, probe)', 'return status'),
     ("R2-probe-marker", "write the canary to a real marker", '"%s/.write-check-%s" % (key, _secrets.token_hex(8))', '"%s/started" % key'),
     ("C2-env-tune", "BOX_JOB_TIMEOUT_S is ignored", 'tune["job_timeout_s"] = int(jt)', 'pass'),
     ("C2-deadline-val", "the deadline is not set", 'deadline=int(time.time()) + life - 60)', 'deadline=0)'),
