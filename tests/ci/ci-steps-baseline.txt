@@ -75,6 +75,7 @@ approach A /_sqlimport runs on a connection of its own, on a real kind a env (is
 Import refuses early without pdo_sqlite and for a source newer than the build (issue #2215)
 Import media refusal tests
 Import media uses a temporary R2 credential, not an account token (issue #1031)
+Media move, pull from one bucket and push to another and read back (issue #1750; M12, M13, M14)
 plugin-memory.py never counts a page-cache copy as a fresh runtime (issue #344)
 Gate 2 plugin harness, offline (#426)
 Conformance content and runner, offline (#759)
