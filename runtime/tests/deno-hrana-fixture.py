@@ -1,7 +1,10 @@
 """Minimal loopback implementation of the SQL pipeline used by the Deno smoke test."""
 import base64
+from hashlib import blake2b
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+from pathlib import Path
+import re
 import secrets
 import sqlite3
 import sys
@@ -36,8 +39,35 @@ def authorize(action, *_args):
     return sqlite3.SQLITE_OK
 
 
-def handler_for(path):
+def handler_for(path, profile=None):
     sessions = {}
+    profile_key = secrets.token_bytes(32)
+
+    def record(requests):
+        # Only the synthetic smoke fixture uses this. Retain option names to
+        # identify prefetch candidates. Omit option values and session tokens.
+        entries = []
+        for item in requests:
+            if item["type"] == "close":
+                entries.append({"shape": "CLOSE"})
+                continue
+            stmt = item["stmt"]
+            sql = stmt["sql"]
+            shape = re.sub(r"'(?:''|[^'])*'|\b\d+(?:\.\d+)?\b", "?", sql)
+            shape = " ".join(shape.split())
+            identity = blake2b(
+                json.dumps([sql, stmt.get("args", [])]).encode(), key=profile_key, digest_size=12
+            ).hexdigest()
+            entry = {"shape": shape, "identity": identity}
+            if shape.lower().startswith("select `option_value` from `wp_options` where `option_name` = ?"):
+                args = stmt.get("args", [])
+                literal = re.search(r"`option_name`\s*=\s*'([A-Za-z_][A-Za-z0-9_-]{0,79})'", sql, re.I)
+                name = literal[1] if literal else args[0].get("value", "") if args and args[0].get("type") == "text" else ""
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,79}", name):
+                    entry["option_name"] = name
+            entries.append(entry)
+        with profile.open("a", encoding="utf-8") as out:
+            print(json.dumps(entries), file=out)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -96,6 +126,8 @@ def handler_for(path):
             if connection is not None:
                 baton = secrets.token_hex(16)
                 sessions[baton] = connection
+            if profile is not None:
+                record(body["requests"])
             payload = json.dumps({"baton": baton, "base_url": None, "results": results}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -107,6 +139,7 @@ def handler_for(path):
 
 
 if __name__ == "__main__":
-    with HTTPServer(("127.0.0.1", 0), handler_for(sys.argv[1])) as server:
+    profile = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+    with HTTPServer(("127.0.0.1", 0), handler_for(sys.argv[1], profile)) as server:
         print(server.server_port, flush=True)
         server.serve_forever()

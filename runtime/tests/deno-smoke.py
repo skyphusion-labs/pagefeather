@@ -1,11 +1,13 @@
 """Exercise the local Deno entry point against the prepared WordPress build."""
 import argparse
 import base64
+from collections import Counter
 import contextlib
 import http.client
 import http.cookiejar
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import socket
@@ -24,14 +26,14 @@ PNG = base64.b64decode(
 
 
 @contextlib.contextmanager
-def serving(command, data, port, origin, backend):
+def serving(command, data, port, backend):
     process = subprocess.Popen([*command, "serve", data, str(port), *backend], cwd=RUNTIME)
     try:
         for _ in range(100):
             if process.poll() is not None:
                 raise RuntimeError(f"Deno server exited with status {process.returncode}")
             try:
-                with request.urlopen(origin + "/wp-login.php", timeout=1):
+                with socket.create_connection(("127.0.0.1", port), timeout=1):
                     break
             except OSError:
                 time.sleep(0.1)
@@ -45,11 +47,11 @@ def serving(command, data, port, origin, backend):
 
 
 @contextlib.contextmanager
-def http_sql_fixture(data):
+def http_sql_fixture(data, profile):
     process = subprocess.Popen(
         [
             sys.executable, "-I", Path(__file__).with_name("deno-hrana-fixture.py"),
-            Path(data) / "http.sqlite",
+            Path(data) / "http.sqlite", *([profile] if profile else []),
         ],
         stdout=subprocess.PIPE,
         text=True,
@@ -62,6 +64,74 @@ def http_sql_fixture(data):
             process.terminate()
             process.wait(timeout=10)
         process.stdout.close()
+
+
+def summarize_sql(label, profile, count):
+    # Requests are sequential in this fixture. The response header includes the
+    # closing pipeline, so the last count records belong to this response.
+    all_calls = [json.loads(line) for line in profile.read_text().splitlines()]
+    calls = all_calls[-count:]
+    assert len(calls) == count and calls[-1][-1]["shape"] == "CLOSE"
+    kinds = Counter()
+    families = Counter()
+    shapes = Counter()
+    exact_reads = set()
+    repeats = Counter()
+    for call in calls:
+        for entry in call:
+            shape = entry["shape"]
+            operation = shape.split(maxsplit=1)[0].upper()
+            kinds[operation] += 1
+            names = re.findall(r"(?:FROM|JOIN|INTO|UPDATE)\s+[`\"]*([a-z_][a-z_0-9]*)", shape, re.I)
+            families[(operation, names[0] if names else "-")] += 1
+            shapes[shape] += 1
+            if operation == "SELECT":
+                if entry["identity"] in exact_reads:
+                    repeats[shape] += 1
+                exact_reads.add(entry["identity"])
+            else:
+                exact_reads.clear()
+    print(f"SQL profile for {label}: {count} HTTP calls, {dict(kinds)}")
+    print("  Calls by operation and first table:", ", ".join(
+        f"{operation} {table}={n}" for (operation, table), n in families.most_common()
+    ))
+    for shape, n in shapes.most_common(10):
+        print(f"  {n:2} × {shape[:220]}")
+    names = [entry["option_name"] for call in calls for entry in call if "option_name" in entry]
+    if names:
+        print("  Individual option lookups in order:", ", ".join(names))
+    print(f"  Exact reads repeated with no intervening write: {sum(repeats.values())}")
+    for shape, n in repeats.most_common():
+        print(f"  {n:2} × {shape[:220]}")
+
+    # Replay the fixture trace to estimate hit counts only. A real cross-request
+    # cache would need a database-side version check with all relevant writers.
+    schema = set()
+    options = set()
+    warm_hits = Counter()
+    for index, entries in enumerate(all_calls):
+        for entry in entries:
+            shape = entry["shape"].upper()
+            operation = shape.split(maxsplit=1)[0]
+            metadata = "_WP_SQLITE_MYSQL_INFORMATION_SCHEMA_" in shape
+            option_read = bool(re.search(r" FROM [`\"]?WP_OPTIONS\b", shape))
+            option_write = bool(re.match(r"(?:INSERT(?: OR [A-Z]+)? INTO|REPLACE INTO|UPDATE|DELETE FROM) [`\"]?WP_OPTIONS\b", shape))
+            if operation in {"CREATE", "ALTER", "DROP", "RENAME"}:
+                schema.clear()
+                options.clear()
+            elif operation in {"INSERT", "UPDATE", "DELETE", "REPLACE"}:
+                if metadata:
+                    schema.clear()
+                if option_write:
+                    options.clear()
+            if operation == "SELECT" and (metadata or option_read):
+                cached = schema if metadata else options
+                identity = entry["identity"]
+                if identity in cached and index >= len(all_calls) - count:
+                    warm_hits["schema" if metadata else "options"] += 1
+                cached.add(identity)
+    print("  Modeled warm cache hits (before validation or coordination cost): "
+          f'{warm_hits["schema"]} schema, {warm_hits["options"]} options')
 
 
 def check_body_limits(port, origin):
@@ -89,7 +159,10 @@ def check_body_limits(port, origin):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--http-sql", action="store_true")
+    parser.add_argument("--profile-sql", action="store_true")
     args = parser.parse_args()
+    if args.profile_sql and not args.http_sql:
+        parser.error("--profile-sql requires --http-sql")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -97,7 +170,8 @@ def main():
     password = secrets.token_hex(24)
     with contextlib.ExitStack() as stack:
         data = str(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pagefeather-deno-test-"))).resolve())
-        sql_address = stack.enter_context(http_sql_fixture(data)) if args.http_sql else None
+        profile = Path(data) / "sql-profile.jsonl" if args.profile_sql else None
+        sql_address = stack.enter_context(http_sql_fixture(data, profile)) if args.http_sql else None
         backend = [f"http://{sql_address}/v2/pipeline"] if sql_address else []
         server_address = f"127.0.0.1:{port}"
         network = f"--allow-net={server_address},{sql_address}" if sql_address else f"--allow-net={server_address}"
@@ -129,7 +203,7 @@ def main():
         cookies = http.cookiejar.CookieJar()
         client = request.build_opener(request.HTTPCookieProcessor(cookies))
         title = "Published through Deno"
-        with serving(serve_command, data, port, origin, backend):
+        with serving(serve_command, data, port, backend):
             check_body_limits(port, origin)
             with client.open(origin + "/wp-login.php", timeout=10):
                 pass
@@ -157,6 +231,19 @@ def main():
                     sql_calls = int(response.headers["x-pagefeather-sql-requests"])
                     assert sql_calls > 0
                     print(f"Post publish: {sql_calls} SQL HTTP requests", flush=True)
+                    if profile:
+                        summarize_sql("post publish", profile, sql_calls)
+            if profile:
+                for index in range(2, 4):
+                    subsequent = request.Request(
+                        origin + "/wp-json/wp/v2/posts",
+                        data=json.dumps({"title": f"{title} {index}", "status": "publish"}).encode(),
+                        headers={"Content-Type": "application/json", "X-WP-Nonce": nonce},
+                    )
+                    with client.open(subsequent, timeout=10) as response:
+                        assert response.status == 201
+                        response.read()
+                        summarize_sql(f"post publish {index}", profile, int(response.headers["x-pagefeather-sql-requests"]))
             upload = request.Request(
                 origin + "/wp-json/wp/v2/media",
                 data=PNG,
@@ -169,6 +256,8 @@ def main():
             with client.open(upload, timeout=10) as response:
                 assert response.status == 201
                 attachment = json.load(response)
+                if profile:
+                    summarize_sql("image upload", profile, int(response.headers["x-pagefeather-sql-requests"]))
 
             with client.open(origin + "/wp-includes/js/jquery/jquery.min.js", timeout=10) as response:
                 assert "javascript" in response.headers["Content-Type"]
@@ -182,11 +271,14 @@ def main():
                 raise AssertionError("The HTTP installer must be refused")
             print("Installed, logged in, published a post, uploaded an image, and served a core asset", flush=True)
 
-        with serving(serve_command, data, port, origin, backend):
+        with serving(serve_command, data, port, backend):
             with client.open(origin + f"/wp-json/wp/v2/posts/{post['id']}", timeout=10) as response:
                 assert json.load(response)["title"]["rendered"] == title
                 if sql_address:
-                    print(f"Cold post read: {response.headers['x-pagefeather-sql-requests']} SQL HTTP requests", flush=True)
+                    sql_calls = int(response.headers["x-pagefeather-sql-requests"])
+                    print(f"Cold post read: {sql_calls} SQL HTTP requests", flush=True)
+                    if profile:
+                        summarize_sql("cold post read", profile, sql_calls)
             with client.open(origin + "/wp-admin/", timeout=10) as response:
                 assert parse.urlsplit(response.url).path == "/wp-admin/"
             with client.open(attachment["source_url"], timeout=10) as response:

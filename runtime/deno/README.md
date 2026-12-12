@@ -52,3 +52,8 @@ python3 -I runtime/tests/deno-smoke.py --http-sql
 This mode prints the SQL HTTP request count for publishing a post and reading
 it after a restart. It accepts only a loopback SQL endpoint. The test does
 not deploy an Edge Script or contact an external database.
+
+Add `--profile-sql` to report statement groups, repeated reads, and modeled
+cache hits for post publishes, an image upload, and the first post read after
+a restart. The profile uses disposable local data and omits SQL values and session
+tokens. It shows the synthetic site's option names to identify prefetch candidates.
