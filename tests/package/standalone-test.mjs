@@ -160,7 +160,7 @@ async function go(args0, st, { env = baseEnv, extra = {} } = {}) {
   const args = args0[0] === 'add' && !args0.some((x) => String(x).startsWith('--admin-file')) ? [...args0, '--admin-file', join(work, `admin-${++adminSeq}.json`)] : args0;
   const o = []; const e = []; const installs = [];
   const site = makeSite();
-  const io = { checkFetch: site.fetchImpl, out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
+  const io = { checkFetch: site.fetchImpl, out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, siteFetchImpl: makeSite().fetchImpl, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
   let code; let thrown = null;
   try { code = await sa.main(args, env, io); } catch (x) { thrown = x; }
   return { code, thrown, out: o.join('\n'), err: e.join('\n'), installs, checks: (extra.checkFetch ? [] : site.seen) };
@@ -693,6 +693,35 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const mu = su.scripts.get('packsite').meta;
   ok('#2285 update --kind a: the cache config is sent again', mu.cache_options && mu.cache_options.enabled === true && mu.exports.Pages.cache.enabled === true && mu.exports.default.cache.enabled === false, JSON.stringify(mu.exports));
   ok('#2280 update --kind a with packs: new jwt, one ASSETS binding, one SITE_REMOTE', ru.code === 0 && mu.assets && mu.assets.jwt === 'SESSION-JWT' && mu.bindings.filter((x) => x.name === 'ASSETS').length === 1 && mu.bindings.filter((x) => x.name === 'SITE_REMOTE').length === 1, `${ru.code} ${ru.err} ${ru.thrown && ru.thrown.message} ${JSON.stringify(mu.bindings && mu.bindings.map((x) => x.name))}`);
+  // pagefeather#2366: worker add --kind a makes the object cache versions table when the flag is on, and a table that is not complete is exit 1.
+  // One stateful stand-in is both the install door and the check door, as the real site is: the table is missing until POST op=install,
+  // and while it is missing every guest answer carries x-oc-versions: no-table (the #1720 fail-safe the check used to WARN on).
+  const verSite = (knobs = {}) => {
+    const st = { table: false, calls: [] };
+    const fetchImpl = async (url, init = {}) => {
+      const u = new URL(url); const method = init.method || 'GET';
+      st.calls.push(`${method} ${u.pathname}${u.search}`);
+      if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
+      if (u.pathname === '/_ocversions') {
+        if (method === 'POST') {
+          if (knobs.noTriggers) return new Response(JSON.stringify({ ok: true, versioned: false, reason: 'no triggers' }), { status: 200 });
+          st.table = true; return new Response(JSON.stringify({ ok: true, versioned: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true, table: st.table, complete: st.table, triggers: st.table ? ['a', 'b', 'c'] : [] }), { status: 200 });
+      }
+      return new Response('<html>', { status: 200, headers: { 'x-d1-failures': '0', 'cf-cache-status': 'HIT', ...(st.table ? {} : { 'x-oc-versions': 'no-table' }) } });
+    };
+    return { st, fetchImpl };
+  };
+  const vOk = verSite(); const cv1 = makeCf();
+  const rv1 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv1, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'azure' }, extra: { siteFetchImpl: vOk.fetchImpl, checkFetch: vOk.fetchImpl } });
+  ok('#2366 azure add: the table is installed (status, install, status) and the check passes', rv1.code === 0 && vOk.st.table === true && vOk.st.calls.filter((c) => c.startsWith('POST /_ocversions?op=install')).length === 1 && JSON.parse(rv1.out).check === 'passed', `${rv1.code} ${rv1.err} ${vOk.st.calls.join(' | ')}`);
+  const vBad = verSite({ noTriggers: true }); const cv2 = makeCf();
+  const rv2 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv2, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'azure' }, extra: { siteFetchImpl: vBad.fetchImpl, checkFetch: vBad.fetchImpl } });
+  ok('#2366 the table cannot be made: exit 1, check failed, the message names /_ocversions', rv2.code === 1 && JSON.parse(rv2.out).check === 'failed' && /FAIL\s+\/_ocversions: .*no versions table/.test(rv2.err), `${rv2.code} ${rv2.out} ${rv2.err}`);
+  const vPs = verSite(); const cv3 = makeCf();
+  const rv3 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv3, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'planetscale', HYPERDRIVE_SQL_MODE: undefined }, extra: { siteFetchImpl: vPs.fetchImpl, checkFetch: async (u, i) => (new URL(u).pathname === '/_ocversions' ? new Response(JSON.stringify({ ok: true, table: false, complete: false }), { status: 200 }) : vPs.fetchImpl(u, i)) } });
+  ok('#2366 planetscale (versions off): no /_ocversions call is made by the add, and a missing table is not a failure', !vPs.st.calls.some((c) => c.includes('/_ocversions') && c.startsWith('POST')) && rv3.code === 0, `${rv3.code} ${rv3.err} ${vPs.st.calls.join(' | ')}`);
 }
 
 done();
