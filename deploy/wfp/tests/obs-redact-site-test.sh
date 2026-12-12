@@ -14,7 +14,7 @@ SRV=
 trap '[ -n "$SRV" ] && kill "$SRV" 2>/dev/null; rm -rf "$T"' EXIT
 cat > "$T/api.py" <<'PY'
 import http.server, json, sys
-mode = sys.argv[2]; state = {"obs": {"enabled": True, "head_sampling_rate": 1}, "calls": 0}
+mode = sys.argv[2]; state = {"obs": {"enabled": True, "head_sampling_rate": 1}, "calls": 0, "settings_gets": 0, "patches": 0}
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _send(self, obj):
@@ -24,12 +24,18 @@ class H(http.server.BaseHTTPRequestHandler):
         # #1859: obs_settings.py reads the live exports (script GET, deployments, version) around a PATCH; none here.
         if not self.path.endswith("/settings"): return self._send({"success": True, "result": {"script": {"exports": None}, "deployments": [{"versions": [{"version_id": "v1"}]}], "resources": {"script_runtime": {"exports": None}}}})
         state["calls"] += 1
+        state["settings_gets"] += 1
+        if state["patches"] == 0 and (mode == "missing" or mode == "forbidden" or (mode == "transient" and state["settings_gets"] == 1)):
+            self.send_response(403 if mode == "forbidden" else 404)
+            self.end_headers()
+            self.wfile.write(("settings unavailable " + self.headers.get("Authorization", "")).encode())
+            return
         self._send({"success": True, "result": {"observability": state["obs"]}})
     def do_PATCH(self):
         b = self.rfile.read(int(self.headers.get("content-length", 0))).decode()
         obs = json.loads(b[b.index("{"):b.rindex("}") + 1])["observability"]
         if mode == "broken": obs = dict(obs, redact_query_string=False)
-        state["obs"] = obs; state["calls"] += 1; state["path"] = self.path
+        state["obs"] = obs; state["calls"] += 1; state["patches"] += 1; state["path"] = self.path
         self._send({"success": True, "result": {}})
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
@@ -53,7 +59,7 @@ red() { # red <OBSERVABILITY value of the rendered config>: obs_redact_site for 
   # The env says nothing here (OBSERVABILITY is unset): the rendered config decides (#639, the add and
   # rollback paths upload a config whose env may be another run's).
   conf "$1" "$T/c.toml"
-  env -i PATH="$PATH" HOME="$HOME" WFP_API="http://127.0.0.1:$PORTN" CLOUDFLARE_API_TOKEN=test OBS_READBACK_DELAYS=0 \
+  env -i PATH="$PATH" HOME="$HOME" WFP_API="http://127.0.0.1:$PORTN" CLOUDFLARE_API_TOKEN=obs-fixture-token OBS_READBACK_DELAYS="${2:-0}" \
     bash -c ". '$LIB' && obs_redact_site wfp-ns site-x '$T/c.toml'" > "$T/red.out" 2>&1
 }
 for v in 1 full; do
@@ -61,6 +67,15 @@ for v in 1 full; do
   ok "OBSERVABILITY=$v: a good redaction passes (rc $rc) on the dispatch-namespace path" "$([ $rc = 0 ] && grep -q '"redact_query_string": true' <<<"$st" && grep -q 'dispatch/namespaces/wfp-ns/scripts/site-x/settings' <<<"$st" && echo 1 || echo 0)"
   api broken; red "$v"; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop
   ok "OBSERVABILITY=$v: a redaction that does not read back fails (rc $rc) and turns the logs OFF" "$([ $rc != 0 ] && grep -q '"enabled": false' <<<"$st" && echo 1 || echo 0)"
+done
+api transient; red 1 0,0; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop
+ok "a first settings 404 is retried and the redaction succeeds" "$([ "$rc" = 0 ] && grep -q '"settings_gets": 3' <<<"$st" && grep -q '"redact_query_string": true' <<<"$st" && echo 1 || echo 0)"
+ok "a failed initial read reports the status and omits the token" "$(grep -Eq '404.*settings unavailable' "$T/red.out" && ! grep -q 'obs-fixture-token' "$T/red.out" && echo 1 || echo 0)"
+for mode in missing forbidden; do
+  api "$mode"; red 1 0,0; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop
+  expected=4
+  if [ "$mode" = forbidden ]; then expected=3; fi
+  ok "$mode: the initial read stops at its bound, then the fail-closed PATCH turns logs off" "$([ "$rc" != 0 ] && grep -q "\"settings_gets\": $expected" <<<"$st" && grep -q '"enabled": false' <<<"$st" && echo 1 || echo 0)"
 done
 for v in '' 0 none; do
   api good; red "$v"; rc=$?; st=$(curl -q -s "http://127.0.0.1:$PORTN/_state"); stop

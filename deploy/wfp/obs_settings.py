@@ -47,11 +47,13 @@ def call(method, path, body=None, ctype=None, idempotent=False):
     try:
         d = json.load(cf_retry.urlopen(req, timeout=60, idempotent=idempotent))
     except urllib.error.HTTPError as e:
-        return {"success": False, "status": e.code, "errors": [{"message": e.read()[:200].decode("utf-8", "replace")}]}
+        token = os.environ["CLOUDFLARE_API_TOKEN"].encode()
+        detail = e.read(200 + len(token)).replace(token, b"[redacted]")[:200]
+        return {"success": False, "status": e.code, "errors": [{"message": detail.decode("utf-8", "replace")}]}
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
         # #1859 review: a dropped connection, a timeout or a body that is not JSON is a failed call, never a
         # traceback: a traceback skipped the logs-off fallback and left the logs on and unredacted.
-        return {"success": False, "status": None, "errors": [{"message": ("%s: %s" % (type(e).__name__, e))[:200]}]}
+        return {"success": False, "status": None, "errors": [{"message": "%s: %s" % (type(e).__name__, e)}]}
     return d if isinstance(d, dict) else {"success": False, "status": None, "errors": [{"message": "the answer is not a JSON object"}]}
 
 
@@ -61,15 +63,29 @@ def settings_path(ns, script):
     return "/workers/dispatch/namespaces/%s/scripts/%s/settings" % (ns, script)
 
 
-def read_obs(ns, script):
-    """(True, the observability settings or None) when the settings read; (False, None) when they did not.
-    #1859 review: an unreadable settings GET (a 500, a 429, a dropped connection) is NOT "logs are off"."""
-    d = call("GET", settings_path(ns, script))
-    r = d.get("result") if d.get("success") else None
-    if not isinstance(r, dict):
-        return False, None
-    obs = r.get("observability")
-    return (True, obs) if obs is None or isinstance(obs, dict) else (False, None)
+def read_obs(ns, script, retry_initial=False):
+    """Return (True, settings or None) on a readable GET, or (False, None)."""
+    for wait in readback_delays() if retry_initial else (0,):
+        if wait:
+            time.sleep(wait)
+        d = call("GET", settings_path(ns, script))
+        r = d.get("result") if d.get("success") else None
+        if isinstance(r, dict):
+            obs = r.get("observability")
+            if obs is None or isinstance(obs, dict):
+                return True, obs
+        if retry_initial:
+            status = d.get("status")
+            errors = d.get("errors")
+            first = errors[0] if isinstance(errors, list) and errors else None
+            message = first.get("message") if isinstance(first, dict) else None
+            token = os.environ["CLOUDFLARE_API_TOKEN"]
+            detail = str(message or "unexpected settings response").replace(token, "[redacted]")
+            detail = detail.encode("utf-8")[:200].decode("utf-8", "replace")
+            print("obs settings: %s initial GET failed (HTTP %s): %r" % (script, status or "unknown", detail), file=sys.stderr)
+            if status in (401, 403):
+                break
+    return False, None
 
 
 def show(ns, script):
@@ -93,7 +109,7 @@ def landed(after, desired):
 def redact(ns, script, desired=None):
     """Redact the live logs (desired None), or APPLY desired (the config's observability, #1892): ONE PATCH
     that sets the logs on, redact_query_string and the kept exports together, read back."""
-    ok, obs = read_obs(ns, script)
+    ok, obs = read_obs(ns, script, retry_initial=True)
     if not ok:
         print("obs settings: %s: its settings could not be read, so it is not known whether its logs are on: not redacted" % script, file=sys.stderr)
         return 1
