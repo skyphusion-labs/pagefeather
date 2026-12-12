@@ -156,7 +156,10 @@ mutant('worker add --kind a: a failed post-install check exits 0 (O3)', SA, [[SF
 mutant('worker add --kind a: a site not yet reachable exits 0 (O3)', SA, [[SF, "    return EXIT_INCOMPLETE;\n  }\n  if (check && !check.ok) {", "    return 0;\n  }\n  if (check && !check.ok) {"]]);
 mutant('worker add --kind a: the site URL and the login page are not printed (O4)', SA, [[SF, "  err(`Site: ${origin}   Log in at ${origin}/wp-login.php as admin.`);", "  err('Log in as admin.');"]]);
 mutant('worker add: --sample-store is not named (it falls to the unknown flag)', SA, [[SF, "    else if (a === '--sample-store' && verb === 'add') refuse(", "    else if (false) refuse("]]);
-mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
+mutant('worker add: the approach A cache metadata is missing', SA, [[SF, "      ...(a.kind === 'a' ? pageCacheMetadata() : {}),", ""]]);
+mutant('worker update: the approach A cache metadata is missing', SA, [[SF, "    ...(kind === 'a' ? pageCacheMetadata() : {}),", ""]]);
+mutant('worker: the mark repair drops the approach A Pages exports', SA, [[SF, "{ tags: [...new Set([...cur, TAG])], exports }", "{ tags: [...new Set([...cur, TAG])] }"]]);
+mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
 // the admin password never reaches stdout or stderr; it goes to a new 0600 file
 mutant('worker add: the admin password is printed in the JSON on stdout', SA, [[SF, "admin: { user: 'admin', passwordFile: a.adminFile }", "admin: { user: 'admin', password: adminPassword, passwordFile: a.adminFile }"]]);
 mutant('worker add: the admin password is named in the stderr hint', SA, [[SF, "err(`The admin password is in ${a.adminFile} (mode 600), not printed.", "err(`The admin password is ${adminPassword} and in ${a.adminFile} (mode 600), not printed."]]);

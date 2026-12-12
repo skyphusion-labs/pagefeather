@@ -48,6 +48,7 @@ import { checkSite, formatCheck } from './site-check.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { COMPAT } from './setup.mjs';
 import { PLACEMENT_REGION_RE } from './server-config.mjs';
+import { pageCacheMetadata } from './ops.mjs';
 
 export const TAG = 'pagefeather-standalone';
 export const PROBE_PREFIX = 'pf-plancheck-';
@@ -266,7 +267,7 @@ async function readSubdomain(ctx) {
 // The mark must read back. The upload metadata sets it; if the settings read shows it missing, PATCH the whole tag list (what was
 // there plus the mark) and read again. A PATCH that did not keep the mark is an error that names the Worker, never a silent success.
 // Bounded polls: right after a script PUT the settings read can answer 10007 for a while (read-after-write lag).
-async function ensureMark(ctx, io, name) {
+async function ensureMark(ctx, io, name, exports) {
   let last = null;
   const read = async () => { last = await call(ctx, 'GET', settingsPath(ctx, name)); return tagsOf(last); };
   const has = async () => { const t = await read(); return !!t && t.includes(TAG); };
@@ -274,7 +275,7 @@ async function ensureMark(ctx, io, name) {
     const cur = tagsOf(last);
     if (cur.includes(TAG)) return;
     const form = new FormData();
-    form.append('settings', new Blob([JSON.stringify({ tags: [...new Set([...cur, TAG])] })], { type: 'application/json' }));
+    form.append('settings', new Blob([JSON.stringify({ tags: [...new Set([...cur, TAG])], exports })], { type: 'application/json' }));
     const patch = await call(ctx, 'PATCH', settingsPath(ctx, name), form);
     if (!patch.ok) throw new Error(`tagWorker(${name}): ${why(patch)}; the Worker is uploaded WITHOUT the ${TAG} mark, so remove and update refuse it. Delete ${name} by hand.`);
     if (await poll(io, READBACK_BOUND_MS, has)) return;
@@ -382,6 +383,7 @@ async function addRun(ctx, a, env, io, adminPassword) {
       limits = { cpu_ms: PLAN_CPU_MS };
     }
     const metadata = {
+      ...(a.kind === 'a' ? pageCacheMetadata() : {}),
       main_module: bundle.mainModule, compatibility_date: COMPAT, compatibility_flags: FLAGS,
       bindings: [...bindings, ...secretBindingsOf({ WP_SALT: genSecret(), SPIKE_TOKEN: spike })],
       tags: [TAG],
@@ -400,7 +402,7 @@ async function addRun(ctx, a, env, io, adminPassword) {
     const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker add upload', a.name, up);
     made.push(`Worker ${a.name}`);
-    await ensureMark(ctx, io, a.name);
+    await ensureMark(ctx, io, a.name, metadata.exports);
     await enableWorkersDevSubdomain(ctx, a.name);
   } catch (e) {
     // A token file is removed only when the upload never started: after that it is the only copy of a live site's token (as in site add, #1802).
@@ -470,6 +472,7 @@ async function updateCmd(ctx, a, env, io) {
   requireOurs(own1, 'update', a.name); // read again right before the write
   const keepTags = [...new Set([...own1.tags, TAG])]; // an upload replaces the tag list: the user's other tags are sent back
   const metadata = {
+    ...(kind === 'a' ? pageCacheMetadata() : {}),
     main_module: bundle.mainModule, compatibility_date: COMPAT, compatibility_flags: FLAGS,
     bindings, keep_bindings: UPDATE_KEEP_BINDINGS, tags: keepTags,
   };
@@ -477,7 +480,7 @@ async function updateCmd(ctx, a, env, io) {
   if (kind === 'a') metadata.limits = { cpu_ms: PLAN_CPU_MS };
   const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
   if (!up.ok) throw opError('worker update upload', a.name, up);
-  await ensureMark(ctx, io, a.name); // an upload that drops the tags would orphan the site from remove
+  await ensureMark(ctx, io, a.name, metadata.exports); // an upload that drops the tags would orphan the site from remove
   io.out(JSON.stringify({ name: a.name, kind, updated: true }, null, 2));
   return 0;
 }
