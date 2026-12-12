@@ -156,8 +156,10 @@ mutant('worker add --kind a: a failed post-install check exits 0 (O3)', SA, [[SF
 mutant('worker add --kind a: a site not yet reachable exits 0 (O3)', SA, [[SF, "    return EXIT_INCOMPLETE;\n  }\n  if (check && !check.ok) {", "    return 0;\n  }\n  if (check && !check.ok) {"]]);
 mutant('worker add --kind a: the site URL and the login page are not printed (O4)', SA, [[SF, "  err(`Site: ${origin}   Log in at ${origin}/wp-login.php as admin.`);", "  err('Log in as admin.');"]]);
 mutant('worker add: --sample-store is not named (it falls to the unknown flag)', SA, [[SF, "    else if (a === '--sample-store' && verb === 'add') refuse(", "    else if (false) refuse("]]);
-mutant('worker add: the approach A cache metadata is missing', SA, [[SF, "      ...(a.kind === 'a' ? pageCacheMetadata() : {}),", ""]]);
-mutant('worker update: the approach A cache metadata is missing', SA, [[SF, "    ...(kind === 'a' ? pageCacheMetadata() : {}),", ""]]);
+mutant('worker add: the cache metadata is missing (#2285)', SA, [[SF, '      ...pageCacheMetadata(), // #2285: both kinds. b-dosql via wrangler has the Workers Cache config, so a standalone wp upload must too', '']]);
+mutant('worker update: the cache metadata is missing (#2285)', SA, [[SF, '    ...pageCacheMetadata(), // #2285: both kinds; an upload replaces the script, so the cache config is sent again', '']]);
+mutant('worker add: the cache metadata is sent for kind a only, a wp upload has none (#2285)', SA, [[SF, '      ...pageCacheMetadata(), // #2285: both kinds. b-dosql via wrangler has the Workers Cache config, so a standalone wp upload must too', "      ...(a.kind === 'a' ? pageCacheMetadata() : {}),"]]);
+mutant('worker update: the cache metadata is sent for kind a only (#2285)', SA, [[SF, '    ...pageCacheMetadata(), // #2285: both kinds; an upload replaces the script, so the cache config is sent again', "    ...(kind === 'a' ? pageCacheMetadata() : {}),"]]);
 mutant('worker: the mark repair drops the approach A Pages exports', SA, [[SF, "{ tags: [...new Set([...cur, TAG])], exports }", "{ tags: [...new Set([...cur, TAG])] }"]]);
 mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
 // the admin password never reaches stdout or stderr; it goes to a new 0600 file

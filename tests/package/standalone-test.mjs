@@ -209,8 +209,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const st = makeCf({ dropTags: true }); const tf = join(work, 'shape.token');
   const r = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf], st);
   const p = (st.patches || [])[0];
-  ok('the mark write is PATCH /accounts/<acct>/workers/scripts/<name>/settings, ONE multipart part named settings, JSON {"tags":[mark]}', r.code === 0 && (st.patches || []).length === 1 && p.path === `/accounts/${ACCT}/workers/scripts/blog/settings` && p.parts.join() === 'settings' && /^application\/json/.test(p.type) && JSON.stringify(p.settings) === JSON.stringify({ tags: [sa.TAG] }), JSON.stringify(p));
+  ok('the mark write is PATCH /accounts/<acct>/workers/scripts/<name>/settings, ONE multipart part named settings, JSON {"tags":[mark]} plus the cache exports (#2285: the PATCH must not drop them)', r.code === 0 && (st.patches || []).length === 1 && p.path === `/accounts/${ACCT}/workers/scripts/blog/settings` && p.parts.join() === 'settings' && /^application\/json/.test(p.type) && JSON.stringify(p.settings.tags) === JSON.stringify([sa.TAG]) && p.settings.exports && p.settings.exports.Pages.cache.enabled === true, JSON.stringify(p));
   ok('the mark is read with GET .../scripts/<name>/settings', st.calls.includes(`GET /accounts/${ACCT}/workers/scripts/blog/settings`));
+  const wm = st.scripts.get('blog') && st.scripts.get('blog').meta;
+  ok('#2285 add --kind wp (b-dosql): the script PUT carries the Workers Cache config, as the wrangler deploy does', r.code === 0 && wm && wm.cache_options && wm.cache_options.enabled === true && wm.exports && wm.exports.Pages.cache.enabled === true && wm.exports.default.cache.enabled === false, JSON.stringify(wm && wm.exports));
   const all = makeCf(); seed(all, 'blog', [sa.TAG, 'team:x'], WP); seed(all, 'mystore', [sa.TAG], A); seed(all, 'other', [], []);
   await go(['list'], all); await go(['update', 'blog'], all); await go(['remove', 'mystore'], all); await go(['add', '--kind', 'wp', 'fresh'], all);
   ok('no verb ever calls the plain-script /tags route (it is not in the published API)', !all.calls.concat(st.calls).some((c) => /\/tags$/.test(c.split('?')[0])), all.calls.filter((c) => /\/tags/.test(c)).join(' | '));
@@ -369,6 +371,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('Paid account: the probe upload is the FIRST write of the command (before the bucket, the KV namespace, the script)', /PUT .*pf-plancheck-/.test(firstWrite), firstWrite);
   ok('Paid account: the probe is deleted and read back 404 (no pf-plancheck- Worker is left)', ![...paid.scripts.keys()].some((k) => k.startsWith('pf-plancheck-')) && paid.calls.some((c) => /^DELETE .*pf-plancheck-/.test(c)));
   const s = paid.scripts.get('mystore');
+  ok('#2285 add --kind a: the script PUT carries the Workers Cache config (cache_options on, Pages cached, the gateway not)', (({ meta }) => meta && meta.cache_options && meta.cache_options.enabled === true && meta.exports && meta.exports.Pages.cache.enabled === true && meta.exports.default.cache.enabled === false)(s), JSON.stringify(s && s.meta && { c: s.meta.cache_options, e: s.meta.exports }));
   ok('add --kind a: exit 0, marked, hyperdrive binding, cpu_ms limit, placement, KV pf-sa-mystore-oc', r3.code === 0 && s && s.tags.includes(sa.TAG) && s.meta.bindings.some((b) => b.type === 'hyperdrive' && b.id === HD) && s.meta.limits.cpu_ms === 30000 && s.meta.placement.region === 'aws:us-east-1' && [...paid.kvs.values()].includes('pf-sa-mystore-oc') && !s.meta.migrations, `${r3.code} ${r3.thrown && r3.thrown.message}`);
   const stuck = makeCf({ probeDeleteFail: true }); const r4 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], stuck);
   ok('a probe that cannot be deleted stops add and names the probe Worker for a hand delete', r4.thrown && /could NOT be deleted/.test(r4.thrown.message) && /pf-plancheck-[0-9a-f]{12}/.test(r4.thrown.message) && stuck.buckets.size === 0, `${r4.thrown && r4.thrown.message}`);
@@ -468,6 +471,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP);
   const r = await go(['update', 'blog'], st);
   const s = st.scripts.get('blog');
+  ok('#2285 update (b-dosql): the cache config is sent again, an upload replaces the script', (({ meta }) => meta && meta.cache_options && meta.cache_options.enabled === true && meta.exports && meta.exports.Pages.cache.enabled === true && meta.exports.default.cache.enabled === false)(s), JSON.stringify(s.meta.exports));
   ok('update of a marked b-dosql Worker: keep_bindings secret_text, no secret text sent, no migrations, the mark kept', r.code === 0 && s.meta.keep_bindings[0] === 'secret_text' && !s.meta.bindings.some((b) => b.type === 'secret_text') && !s.meta.migrations && s.tags.includes(sa.TAG), `${r.code} ${r.thrown && r.thrown.message}`);
   const a = makeCf(); seed(a, 'mystore', [sa.TAG], A);
   const ra = await go(['update', 'mystore'], a);
@@ -670,6 +674,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const su = makeCf(); seed(su, 'packsite', [sa.TAG], [...A, { type: 'assets', name: 'ASSETS' }, { type: 'plain_text', name: 'SITE_REMOTE', text: 'on' }]);
   const ru = await go(['update', 'packsite', '--placement', 'none'], su, { extra: { loadBundle: withPacks } });
   const mu = su.scripts.get('packsite').meta;
+  ok('#2285 update --kind a: the cache config is sent again', mu.cache_options && mu.cache_options.enabled === true && mu.exports.Pages.cache.enabled === true && mu.exports.default.cache.enabled === false, JSON.stringify(mu.exports));
   ok('#2280 update --kind a with packs: new jwt, one ASSETS binding, one SITE_REMOTE', ru.code === 0 && mu.assets && mu.assets.jwt === 'SESSION-JWT' && mu.bindings.filter((x) => x.name === 'ASSETS').length === 1 && mu.bindings.filter((x) => x.name === 'SITE_REMOTE').length === 1, `${ru.code} ${ru.err} ${ru.thrown && ru.thrown.message} ${JSON.stringify(mu.bindings && mu.bindings.map((x) => x.name))}`);
 }
 
