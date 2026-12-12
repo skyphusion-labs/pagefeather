@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { connectLocalHttpSql } from '../deno/http-sql.mjs';
+
+const endpoint = 'http://127.0.0.1:10000/v2/pipeline';
+
+test('SQL messages use one session with positional results and roll back on request exit', async () => {
+	const seen = [];
+	const sql = connectLocalHttpSql(endpoint, (url, options) => {
+		assert.equal(url.href, endpoint);
+		assert.equal(options.redirect, 'error');
+		assert.equal(options.headers.authorization, 'Bearer smoke-test');
+		const call = JSON.parse(options.body);
+		seen.push(call);
+		const results = call.requests.map(({ type, stmt }) => {
+			const result = { rows: [], cols: [], affected_row_count: 0, last_insert_rowid: null };
+			if (stmt?.sql.startsWith('INSERT')) {
+				assert.deepEqual(stmt.args, [{ type: 'blob', base64: 'AAE=' }]);
+				result.affected_row_count = 1;
+				result.last_insert_rowid = '9007199254740993';
+			} else if (stmt?.sql.startsWith('SELECT')) {
+				result.cols = [{ name: 'id' }, { name: 'id' }];
+				result.rows = [[{ type: 'integer', value: '9007199254740993' }, { type: 'blob', base64: 'AAE' }]];
+			}
+			return { type: 'ok', response: { type, result } };
+		});
+		const baton = call.requests.some(({ type }) => type === 'close') ? null : 'stream-' + seen.length;
+		return Response.json({ baton, base_url: null, results });
+	}, { token: 'smoke-test' });
+
+	const send = async (message) => JSON.parse(await sql.message(JSON.stringify(message)));
+	assert.equal((await send({ txn: { op: 'begin' } })).ok, true);
+	assert.equal((await send({ sql: 'INSERT INTO test VALUES (?)', params: [{ $b: 'AAE=' }] })).last_row_id,
+		'9007199254740993');
+	const selected = await send({ sql: 'SELECT id, bytes AS id FROM test' });
+	assert.deepEqual(selected.columns, ['id', 'id']);
+	assert.deepEqual(selected.rows, [['9007199254740993', { $b: 'AAE' }]]);
+	assert.equal(selected.blob, true);
+	assert.equal(await sql.endRequest(), 4);
+	assert.deepEqual(seen.map((call) => call.baton), [null, 'stream-1', 'stream-2', 'stream-3']);
+	assert.deepEqual(seen[3].requests.map((request) => request.stmt?.sql ?? request.type), ['ROLLBACK', 'close']);
+	await send({ sql: 'SELECT 1' });
+	assert.equal(seen[4].baton, null);
+	await sql.endRequest();
+});
+
+test('a failed transaction command stops further SQL on that request', async () => {
+	let calls = 0;
+	const sql = connectLocalHttpSql(endpoint, () => {
+		calls++;
+		if (calls === 1) {
+			return Response.json({
+				baton: 'session', base_url: null,
+				results: [{ type: 'error', error: { message: 'database busy' } }],
+			});
+		}
+		return Response.json({ baton: null, base_url: null, results: [{ type: 'ok', response: { type: 'close' } }] });
+	});
+	const send = async (message) => JSON.parse(await sql.message(JSON.stringify(message)));
+	assert.equal((await send({ txn: { op: 'begin' } })).ok, false);
+	assert.equal((await send({ sql: 'INSERT INTO test VALUES (1)' })).ok, false);
+	assert.equal(calls, 1);
+	await assert.rejects(sql.endRequest(), /database busy/);
+	assert.equal(calls, 2);
+});
+
+test('cleanup retries a failed rollback and close once using the same session', async () => {
+	for (const retryFails of [false, true]) {
+		const calls = [];
+		const sql = connectLocalHttpSql(endpoint, (_url, { body }) => {
+			const call = JSON.parse(body);
+			calls.push(call);
+			if (calls.length === 2) return new Response(null, { status: 503 });
+			if (calls.length === 3 && retryFails) return new Response(null, { status: 500 });
+			return Response.json({
+				baton: call.requests.some(({ type }) => type === 'close') ? null : 'writer-session',
+				results: call.requests.map(({ type }) => ({ type: 'ok', response: { type } })),
+			});
+		});
+		const begin = () => sql.message(JSON.stringify({ txn: { op: 'begin' } }));
+		assert.deepEqual(JSON.parse(await begin()), { ok: true });
+		await assert.rejects(sql.endRequest(), /HTTP 503/);
+		assert.deepEqual(calls.map(({ baton, requests }) => [baton, requests.map(({ type, stmt }) => stmt?.sql ?? type)]), [
+			[null, ['BEGIN IMMEDIATE']],
+			['writer-session', ['ROLLBACK', 'close']],
+			['writer-session', ['close']],
+		]);
+		assert.deepEqual(JSON.parse(await begin()), { ok: true });
+		assert.equal(calls[3].baton, null);
+		await sql.endRequest();
+	}
+});
+
+const tableExists = 'SELECT 1 FROM `_wp_sqlite_mysql_information_schema_tables` WHERE table_schema = ? AND table_name = ?';
+const insertColumns = 'SELECT LOWER(column_name) AS COLUMN_NAME, is_nullable, column_default, data_type, extra FROM `_wp_sqlite_mysql_information_schema_columns` WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position';
+
+function schemaEndpoint({ hasTriggers = false, postsName = 'wp_posts' } = {}) {
+	const calls = [];
+	const text = (value) => ({ type: 'text', value });
+	const one = { type: 'integer', value: '1' };
+	const fetcher = (_url, { body }) => {
+		const { requests } = JSON.parse(body);
+		calls.push(requests);
+		const results = requests.map(({ type, stmt }) => {
+			const result = { rows: [], cols: [], affected_row_count: 0, last_insert_rowid: null };
+			if (stmt?.sql.includes('FROM sqlite_schema')) {
+				if (hasTriggers) result.rows = [[one]];
+			} else if (stmt?.sql === tableExists) {
+				result.cols = [{ name: '1' }];
+				result.rows = [[one]];
+			} else if (stmt?.sql.startsWith('SELECT table_name, 1 FROM')) {
+				result.cols = [{ name: 'TABLE_NAME' }, { name: '1' }];
+				result.rows = [[text(postsName), one], [text('wp_options'), one]];
+			} else if (stmt?.sql.startsWith('SELECT table_name, LOWER(column_name) AS COLUMN_NAME, is_nullable, column_default,')) {
+				result.cols = ['TABLE_NAME', 'COLUMN_NAME', 'is_nullable', 'column_default', 'data_type', 'extra'].map((name) => ({ name }));
+				result.rows = [[text('wp_posts'), text('id'), text('NO'), { type: 'null' }, text('integer'), text('')]];
+			} else if (stmt?.sql.startsWith('SELECT table_name, LOWER(column_name) AS COLUMN_NAME, is_nullable, data_type,')) {
+				result.cols = ['TABLE_NAME', 'COLUMN_NAME', 'is_nullable', 'data_type', 'column_default', 'extra'].map((name) => ({ name }));
+			} else if (stmt?.sql.startsWith('SELECT table_name, column_name AS `Field`,')) {
+				result.cols = ['TABLE_NAME', 'Field', 'Type', 'Collation', 'Null', 'Key', 'Default', 'Extra', 'Privileges', 'Comment'].map((name) => ({ name }));
+			}
+			return { type: 'ok', response: { type, result } };
+		});
+		const baton = requests.at(-1).type === 'close' ? null : 'schema-' + calls.length;
+		return Response.json({ baton, base_url: null, results });
+	};
+	return { calls, client: connectLocalHttpSql(endpoint, fetcher, { prefetchSchema: true }) };
+}
+
+test('schema prefetch batches core lookups and refreshes after DDL and request exit', async () => {
+	const { calls, client } = schemaEndpoint();
+	const send = async (sql, params = []) => JSON.parse(await client.message(JSON.stringify({ sql, params })));
+	const first = await send(tableExists, ['wordpress', 'wp_posts']);
+	assert.deepEqual([first.columns, first.rows], [['1'], [[1]]]);
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].length, 5);
+
+	const columns = await send(insertColumns, ['wordpress', 'wp_posts']);
+	assert.deepEqual(columns.columns, ['COLUMN_NAME', 'is_nullable', 'column_default', 'data_type', 'extra']);
+	assert.deepEqual(columns.rows, [['id', 'NO', null, 'integer', '']]);
+	assert.deepEqual((await send(tableExists, ['wordpress', 'wp_options'])).rows, [[1]]);
+	assert.equal(calls.length, 1);
+
+	await send('UPDATE `wp_posts` SET post_title = ? WHERE ID = ?', ['Hello', 1]);
+	await send(tableExists, ['wordpress', 'wp_posts']);
+	assert.equal(calls.length, 2);
+
+	await send('ALTER TABLE `wp_posts` ADD COLUMN example INTEGER');
+	await send(tableExists, ['wordpress', 'wp_posts']);
+	assert.equal(calls.length, 4);
+	assert.equal(calls[3].length, 5);
+
+	await client.endRequest();
+	await send(tableExists, ['wordpress', 'wp_posts']);
+	assert.equal(calls.length, 6);
+	assert.equal(calls[5].length, 5);
+	await client.endRequest();
+});
+
+test('schema reads fall back to individual lookups when the database has triggers', async () => {
+	const { calls, client } = schemaEndpoint({ hasTriggers: true });
+	const send = async (table) => JSON.parse(await client.message(JSON.stringify({
+		sql: tableExists, params: ['wordpress', table],
+	})));
+	assert.deepEqual((await send('wp_posts')).rows, [[1]]);
+	assert.deepEqual((await send('wp_options')).rows, [[1]]);
+	assert.deepEqual(calls.map((pipeline) => pipeline.length), [5, 1, 1]);
+	await client.endRequest();
+});
+
+test('schema reads leave mixed-case table names to the database collation', async () => {
+	const { calls, client } = schemaEndpoint({ postsName: 'WP_POSTS' });
+	const result = JSON.parse(await client.message(JSON.stringify({ sql: tableExists, params: ['wordpress', 'wp_posts'] })));
+	assert.deepEqual(result.rows, [[1]]);
+	assert.deepEqual(calls.map((pipeline) => pipeline.length), [5, 1]);
+	assert.equal(calls[1][0].stmt.sql, tableExists);
+	await client.endRequest();
+});
