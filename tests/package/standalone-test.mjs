@@ -445,6 +445,24 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('remove --delete-data of approach A is refused before any delete (the database is not this command\'s)', ra2.code === 2 && deletes(a2).length === 0);
 }
 
+// ---- approach A page cache
+{
+  const st = makeCf({ dropTags: true });
+  const add = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], st);
+  const metadata = st.scripts.get('mystore')?.meta;
+  const exports = {
+    default: { type: 'worker', cache: { enabled: false } },
+    Pages: { type: 'worker', cache: { enabled: true } },
+  };
+  ok('approach A add enables the cache only on Pages', add.code === 0 && metadata?.cache_options?.enabled === true
+    && JSON.stringify(metadata.exports) === JSON.stringify(exports), add.err);
+  ok('the mark repair sends the Pages exports back', JSON.stringify(st.patches?.[0]?.settings.exports) === JSON.stringify(exports));
+  const update = await go(['update', 'mystore', '--placement', 'none'], st);
+  const updated = st.scripts.get('mystore')?.meta;
+  ok('approach A update keeps the Pages cache enabled', update.code === 0 && updated?.cache_options?.enabled === true
+    && JSON.stringify(updated.exports) === JSON.stringify(exports), update.err);
+}
+
 // ---- update
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP);
