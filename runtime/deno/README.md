@@ -57,3 +57,7 @@ Add `--profile-sql` to report statement groups, repeated reads, and modeled
 cache hits for post publishes, an image upload, and the first post read after
 a restart. The profile uses disposable local data and omits SQL values and session
 tokens. It shows the synthetic site's option names to identify prefetch candidates.
+
+The HTTP SQL mode primes common WordPress options in one query per request.
+Use `--no-option-prime` with `--http-sql --profile-sql` to measure the same
+workloads with option priming disabled.

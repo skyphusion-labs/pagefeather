@@ -160,9 +160,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--http-sql", action="store_true")
     parser.add_argument("--profile-sql", action="store_true")
+    parser.add_argument("--no-option-prime", action="store_true")
     args = parser.parse_args()
-    if args.profile_sql and not args.http_sql:
-        parser.error("--profile-sql requires --http-sql")
+    if (args.profile_sql or args.no_option_prime) and not args.http_sql:
+        parser.error("--profile-sql and --no-option-prime require --http-sql")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -173,6 +174,8 @@ def main():
         profile = Path(data) / "sql-profile.jsonl" if args.profile_sql else None
         sql_address = stack.enter_context(http_sql_fixture(data, profile)) if args.http_sql else None
         backend = [f"http://{sql_address}/v2/pipeline"] if sql_address else []
+        if args.no_option_prime:
+            backend.append("--no-option-prime")
         server_address = f"127.0.0.1:{port}"
         network = f"--allow-net={server_address},{sql_address}" if sql_address else f"--allow-net={server_address}"
         command = [

@@ -25,7 +25,7 @@ const runtime = new URL('../', import.meta.url);
 const DOCROOT = '/wordpress';
 const hostname = '127.0.0.1';
 
-async function boot(origin, salt, message) {
+async function boot(origin, salt, message, primeOptions) {
 	const loader = await import(new URL('vendor/php_8_3.mjs', runtime).href);
 	const wasm = await WebAssembly.compile(await Deno.readFile(new URL('vendor/php_8_3.wasm', runtime)));
 	const id = await loadPHPRuntime(loader, {
@@ -44,6 +44,10 @@ async function boot(origin, salt, message) {
 	const fs = php[__private__dont__use].FS;
 	const site = await Deno.readFile(new URL('build/site.zip', runtime));
 	mountLazyZip(fs, '/', site, createLfs(() => ({})), newStats());
+	if (primeOptions) {
+		const plugin = await Deno.readFile(new URL('./prime-options.php', import.meta.url));
+		php.writeFile(DOCROOT + '/wp-content/mu-plugins/pagefeather-deno-prime-options.php', plugin);
+	}
 	php.writeFile(DOCROOT + '/wp-runtime.php', `<?php
 define( 'WP_HOME', '${origin}' );
 define( 'WP_DEBUG', false );
@@ -81,12 +85,14 @@ async function privateDatabase(path, install) {
 }
 
 async function run() {
-	const [command, dataDir, portArg = '8000', sqlUrl] = Deno.args;
+	const args = Deno.args.filter((arg) => arg !== '--no-option-prime');
+	const [command, dataDir, portArg = '8000', sqlUrl] = args;
 	const port = Number(portArg);
-	if (!['install', 'serve'].includes(command) || !dataDir || !/^\d+$/.test(portArg) || port < 1 || port > 65535) {
-		throw new Error('Usage: serve.mjs <install|serve> <data-directory> [port] [local-sql-url]');
+	if (args.length > 4 || !['install', 'serve'].includes(command) || !dataDir || !/^\d+$/.test(portArg) || port < 1 || port > 65535) {
+		throw new Error('Usage: serve.mjs <install|serve> <data-directory> [port] [local-sql-url] [--no-option-prime]');
 	}
 	const httpSql = sqlUrl ? connectLocalHttpSql(sqlUrl) : null;
+	const primeOptions = command === 'serve' && httpSql !== null && !Deno.args.includes('--no-option-prime');
 	const password = command === 'install' ? Deno.env.get('PAGEFEATHER_ADMIN_PASSWORD')?.trim() : undefined;
 	if (command === 'install' && (!password || password.length < 12)) {
 		throw new Error('Set PAGEFEATHER_ADMIN_PASSWORD to an admin password of at least 12 characters');
@@ -114,7 +120,7 @@ async function run() {
 		const database = await privateDatabase(join(dataDir, 'wordpress.sqlite'), command === 'install');
 		try {
 			const message = httpSql ? (raw) => httpSql.message(raw, database.message) : database.message;
-			const { php, handler } = await boot(origin, salt, message);
+			const { php, handler } = await boot(origin, salt, message, primeOptions);
 			const endRequest = async () => {
 				try {
 					return await httpSql?.endRequest();
