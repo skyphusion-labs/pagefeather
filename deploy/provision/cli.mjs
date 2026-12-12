@@ -882,7 +882,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     ...(tokenFile ? { siteTokenFile: tokenFile } : {}),
   };
   // N7: a public Actions log must not print the password: mask it before the JSON that holds it.
-  if (env.GITHUB_ACTIONS && admin.password) out(`::add-mask::${admin.password}`);
+  if (env.GITHUB_ACTIONS === 'true' && admin.password) out(`::add-mask::${admin.password}`);
   out(JSON.stringify(summary, null, 2));
   if (!r.installed && r.existing) {
     err(`site add ${r.name}: the site ALREADY EXISTS, so nothing was made and no install ran. Its WordPress install did not finish on the earlier run.`);

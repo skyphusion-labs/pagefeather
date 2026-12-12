@@ -136,9 +136,12 @@ ok('N6: --token-file - is refused', await rej(() => parseArgs(['add', '--kind', 
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(undefined), env({ GITHUB_ACTIONS: 'true', CI: 'true' }),
     { out: (x) => outs.push(x), err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
   ok('N7: ::add-mask:: of the password is the first stdout line, before the JSON', outs.length === 2 && outs[0] === `::add-mask::${r.summary.admin.password}` && outs[1].startsWith('{'));
-  const quiet = [];
-  await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: fakeApi().fetchImpl }, parsedFor(undefined), env(), { out: (x) => quiet.push(x), err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
-  ok('N7: outside Actions there is no mask line', quiet.length === 1 && quiet[0].startsWith('{'));
+  for (const actions of [undefined, 'false', '1']) {
+    const quiet = [];
+    await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: fakeApi().fetchImpl }, parsedFor(undefined), env({ GITHUB_ACTIONS: actions }),
+      { out: (x) => quiet.push(x), err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+    ok(`N7: GITHUB_ACTIONS=${actions} emits JSON without a mask line`, quiet.length === 1 && quiet[0].startsWith('{'));
+  }
 }
 // N3, N4: an existing site that is not installed
 {
