@@ -1,0 +1,171 @@
+# Azure MySQL server (Terraform)
+
+This directory makes ONE Azure Database for MySQL flexible server for ONE environment (`test` or `prod`). It is the shared MySQL host for approach A and `kind a` sites (sprint az1212, epic #2300, issue #2303). Never make this server in the portal.
+
+**Apply is not part of the PR.** Each environment is applied under its own CR issue (a ledger of names, the teardown command and the read-back). The lead applies.
+
+## What it makes
+
+| Resource | Name | Notes |
+| --- | --- | --- |
+| Resource group | `rg-pf-mysql-<env>` | In `eastus`, next to the Worker placement `aws:us-east-1`. |
+| MySQL flexible server | `pf-mysql-<env><name_suffix>` | MySQL 8.0.21. The name is a public DNS label: it must be unique in Azure. Set `name_suffix` if it is taken. |
+| Admin password | none made here | You make it and pass it as `TF_VAR_admin_password` (see "Admin password"). It is a write-only argument: it is not in the state or the plan. |
+| Server parameters | see below | One `azurerm_mysql_flexible_server_configuration` each. |
+| Firewall rules | one for each Cloudflare IPv4 range (15 on 2026-12-12) | From the `cloudflare_ip_ranges` data source. See "Network access". |
+| Delete lock (`prod` only) | `pf-mysql-no-delete` | A `CanNotDelete` lock on the server. |
+
+### Server parameters
+
+| Parameter | Value | Why |
+| --- | --- | --- |
+| `require_secure_transport` | `ON` | Every client must use TLS. This is the Azure default; it is set here so a change shows in a plan. |
+| `tls_version` | `TLSv1.2,TLSv1.3` | No TLS 1.0 or 1.1. |
+| `log_bin_trust_function_creators` | `ON` | The versions cache makes triggers. Azure gives the admin no SUPER privilege. With the binary log on, MySQL refuses `CREATE TRIGGER` for a user without SUPER unless this is ON (MySQL manual, "Stored Program Binary Logging"). Azure lists it as a parameter you can set. |
+| `sql_mode` | `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` | The same value `deploy/onboard/onboard.mjs` sets with `az mysql flexible-server parameter set` (function `azureRelax`, constant `AZURE_SQL_MODE_VALUE`). It drops the strict modes so WordPress zero dates work. It is server-wide: every database on this server gets it. |
+
+### Network access (child B, #2304; ernst threat model, comment on #2300)
+
+The server has a public endpoint, with TLS required, a generated admin password and a firewall. A managed database has no shell and no OS for us to patch, so the estate rule for boxes (a tunnel behind Access) does not apply. Port 3306 is the product interface, as it is for PlanetScale.
+
+- **Default firewall:** only Cloudflare's published IPv4 ranges, read from the `cloudflare_ip_ranges` data source on each plan (never a hand list). Hyperdrive connects from those ranges. This is noise control, not authentication: every Cloudflare customer sends from the same ranges, so a stolen password works from a free Cloudflare account. It stops internet scanners, a connection flood, and a stolen password used from a host outside Cloudflare.
+- **Switch:** `firewall_open_all = true` makes one rule for `0.0.0.0` to `255.255.255.255` instead. Use it only if Hyperdrive fails under the allowlist on the test environment, and record the result. #2084 said Hyperdrive has no fixed IP range; the Hyperdrive docs say it connects from the published ranges. That is to be proven on the test environment (Hyperdrive connects, a laptop is refused). It is not measured yet.
+- **Never** the Azure rule `0.0.0.0` to `0.0.0.0` ("allow Azure services"): Microsoft states it admits other customers' subscriptions.
+- **Rule limit:** Azure allows at most **500** IP firewall rules per flexible server, and rules are IPv4 only (Microsoft Learn, "Public Network Access Overview", read 2026-12-12). The list is 15 rules today. A plan fails above `firewall_rule_limit` (default 480), so 20 rules stay free for the temporary operator and box rules. If Cloudflare ever publishes more than 480 ranges, the plan fails: that is the signal to decide, not to raise the limit blind.
+- Rule changes can take up to 5 minutes to take effect (same page).
+
+### Admin access (no standing rule)
+
+The admin login is for `CREATE DATABASE`, `CREATE USER`, `GRANT` and the drops. It stays on the operator's machine, in a mode 600 file, and is never given to a Hyperdrive config, a Worker, a contract file, CI or a log. The operator's machine is not in the allowlist, so each session adds one named rule, removes it in a trap, and reads back that it is gone. Terraform does not manage these rules (it ignores rules it did not make).
+
+```sh
+RG=rg-pf-mysql-test; SRV=pf-mysql-test            # your names
+RULE=pf-operator-$(date -u +%Y%m%dT%H%M%S)
+# refuse to start if an old rule of ours is still there
+old=$(az mysql flexible-server firewall-rule list -g "$RG" -n "$SRV" --query "[?starts_with(name,'pf-operator-')].name" -o tsv)
+[ -z "$old" ] || { echo "old operator rule(s): $old"; exit 1; }
+MYIP=$(curl -q -s https://checkip.amazonaws.com | tr -d '[:space:]')
+trap 'az mysql flexible-server firewall-rule delete -g "$RG" -n "$SRV" --rule-name "$RULE" --yes' EXIT
+az mysql flexible-server firewall-rule create -g "$RG" -n "$SRV" --rule-name "$RULE" --start-ip-address "$MYIP" --end-ip-address "$MYIP"
+sleep 300    # a new rule can take up to 5 minutes
+# ... run the SQL as the admin here ...
+```
+
+After the trap runs, read back: the same `firewall-rule list` query prints nothing. A rule left behind is a defect.
+
+### TLS to Hyperdrive (ernst F1)
+
+The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyperdrive's MySQL default `sslmode` is `REQUIRED`: it checks the server certificate against WebPKI. Its docs state a hostname check only for `VERIFY_IDENTITY`, which needs an uploaded CA certificate. `buildOrigin` sets no `sslmode` today, so every site runs on `REQUIRED`. **`VERIFY_IDENTITY` with the Azure root CA is to be tried on the test environment. It is not measured.** If it works it becomes the Azure default; if it fails, `REQUIRED` stays and the reason is written down. The cost of `VERIFY_IDENTITY`: when Azure changes its root CA, the sites stop until the new CA is uploaded.
+
+### Not made here
+
+- **Defender for Cloud** for MySQL is off. It detects, it does not block, and it costs money (not priced here). `prod` is Conrad's choice; state the price in the CR.
+- **A storage alert** (ernst: a full disk makes the server read-only for every site) is not made here. It needs an action group, which is a decision for the CR.
+
+## Before you start
+
+You need `terraform` 1.11 or later (write-only arguments), and these in the environment. Never put them in a file here.
+
+| Variable | What |
+| --- | --- |
+| `ARM_SUBSCRIPTION_ID` | The pay-as-you-go subscription. |
+| `az login`, or `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`, `ARM_TENANT_ID` | Rights to make a resource group and a MySQL server. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | An R2 key pair that can read and write the state bucket. |
+| `TF_VAR_admin_password` | The admin password (next section). |
+
+The resource provider must be registered once. This module does not register it:
+
+```sh
+az provider show -n Microsoft.DBforMySQL --query registrationState -o tsv   # want: Registered
+az provider register -n Microsoft.DBforMySQL                                 # if not
+```
+
+Check that the SKU exists in the region for your subscription before the first apply:
+
+```sh
+az mysql flexible-server list-skus -l eastus -o table
+```
+
+## Admin password and state (ernst F3)
+
+The admin password is a write-only argument (`administrator_password_wo`, azurerm 4.81). Terraform sends it to Azure and **does not write it to the state or the plan**. The module does not make it: you do, once, into a mode 600 file that only the lead can read.
+
+```sh
+umask 077
+LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 40 > /Users/<you>/credentials/pf-mysql-<env>.pw
+export TF_VAR_admin_password=$(cat /Users/<you>/credentials/pf-mysql-<env>.pw)
+```
+
+It must be 32 or more characters of `A-Za-z0-9._~-` (it goes into a `mysql://` URL); a plan refuses anything else. The test and prod servers get different passwords. To rotate: make a new value, set it, and raise `admin_password_version`. Azure never returns the password, so the file is the only copy: lose it and you reset it with `az mysql flexible-server update --admin-password`.
+
+The state (R2 bucket, proposed name `pf-azure-mysql-tfstate`, private) still holds the server id, the names and the Cloudflare range list, but no secret. Keep the bucket private anyway. The backend is partial: copy `backend.hcl.example` to `backend.hcl` (git ignores it), put your account id in it, and set one `key` per environment.
+
+## Init, plan, apply
+
+```sh
+cd deploy/azure-mysql
+cp backend.hcl.example backend.hcl        # edit: account id, and key = azure-mysql/<env>.tfstate
+terraform init -backend-config=backend.hcl
+terraform plan  -var-file=test.tfvars -out=test.tfplan   # TF_VAR_admin_password set
+terraform apply test.tfplan               # the lead, under the CR issue
+```
+
+Use `prod.tfvars` and the `prod` key for production. Never use one state key for both: the two servers then replace each other.
+
+The outputs are not secret: `terraform output fqdn admin_login firewall_rule_count`.
+
+## Destroy
+
+Teardown is one command:
+
+```sh
+terraform destroy -var-file=test.tfvars   # needs TF_VAR_admin_password set (any valid value)
+```
+
+On `prod` the delete lock makes this fail on purpose: a destroy loses every site's data. Remove the lock first with `az lock delete`, or set `delete_lock = false` and apply.
+
+Read back that nothing is left (both must fail or be empty):
+
+```sh
+az group show -n rg-pf-mysql-test                               # want: ResourceGroupNotFound
+az mysql flexible-server list --query "[?starts_with(name,'pf-mysql-test')]" -o tsv   # want: empty
+```
+
+Then remove the password file, any `pf-operator-*` rule is gone with the server, and the state key if the environment is gone for good.
+
+## Cost
+
+Pay-as-you-go, USD, 730 hours a month. Read from the Azure Retail Prices API on **2026-12-12** (UTC). The API is public and needs no key:
+
+```sh
+curl -q -sG 'https://prices.azure.com/api/retail/prices' \
+  --data-urlencode "\$filter=serviceName eq 'Azure Database for MySQL' and armRegionName eq 'eastus' and priceType eq 'Consumption'"
+```
+
+Unit prices from that query (`eastus`): Burstable `B1MS` 0.017 per hour; Burstable `B2S` 0.068 per hour; General Purpose 0.0855 per vCore per hour (`D2ds_v4` has 2 vCores, so 0.171; the API lists one price for every General Purpose series, and the SKU name was not checked against the subscription); storage 0.115 per GiB per month (0.23 with zone-redundant HA); backup storage 0.095 per GiB per month.
+
+| | `test` (B1ms) | `prod` (B2s) | Option: `prod` on GP D2ds_v4, no HA | Option: GP D2ds_v4 with zone-redundant HA |
+| --- | --- | --- | --- | --- |
+| Compute | 12.41 | 49.64 | 124.83 | 249.66 (two servers) |
+| Storage | 2.30 (20 GiB) | 3.68 (32 GiB) | 3.68 | 7.36 |
+| Backup storage | 0.00 | 0.00 | 0.00 | 0.00 |
+| HA | none | none | none | in the compute and storage lines |
+| **Month** | **14.71** | **53.32** | **128.51** | **257.02** |
+
+Compute is price times 730. Storage is GiB times the storage price. The sums are exact to the cent from the unit prices above.
+
+What the table does not show:
+
+- **Backup storage is 0.00 only while the backups stay inside the free allowance.** Azure documents that backup storage up to the size of the provisioned storage is free. The price API does not state the allowance, so this is from the Azure documentation and is not measured. Above it, each GiB costs 0.095 per month.
+- **The HA storage line** assumes HA bills storage twice (the `Storage ZRS` meter is 0.23, twice 0.115). Not verified against an invoice.
+- Outbound data transfer, extra IOPS and the monitoring logs are not in the table. The included IOPS are enough at these sizes.
+- A stopped server still bills its storage. Burstable `test` can be stopped with `az mysql flexible-server stop` between runs to save the compute line.
+
+### Why these sizes
+
+- `test` is the SKU the cf1209 conformance server ran (#2084), so a result on it compares with that one. Backup is 7 days, not 1: it costs the same here and a bad migration can be rolled back.
+- `prod` is a start. WordPress sends about 60 statements per request in series, so one site waits on latency, not CPU; B2s holds a few sites. Move to General Purpose when the Azure metric "CPU Credits Remaining" runs out. HA is off because Burstable cannot run it and it costs about 5 times more (257.02 against 53.32); turn it on by PR when a customer needs it.
+
+## Verification
+
+On 2026-12-12 the module was checked with `terraform fmt -check`, `terraform validate`, and `terraform test` with a mocked `azurerm` provider and the real `cloudflare_ip_ranges` data source (it needs no token): 15 Cloudflare rules for `test` and none named `allow-all`; one `allow-all` rule with `firewall_open_all`; the delete lock on `prod` only; a plan failure above `firewall_rule_limit`; a plan failure for a short admin password. No Azure resource was made and no `terraform plan` against Azure was run (no login on that seat).

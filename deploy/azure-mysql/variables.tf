@@ -1,0 +1,143 @@
+variable "environment" {
+  description = "The environment this server belongs to. One server per environment."
+  type        = string
+
+  validation {
+    condition     = contains(["test", "prod"], var.environment)
+    error_message = "environment must be test or prod."
+  }
+}
+
+variable "name_suffix" {
+  description = "Appended to the server name (pf-mysql-<environment><suffix>). The server name is a public DNS label, so it must be unique across Azure; set a suffix such as -a1 if the name is taken."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^(-[a-z0-9]+)*$", var.name_suffix)) && length(var.name_suffix) <= 20
+    error_message = "name_suffix is empty, or lower case letters, digits and hyphens that start with a hyphen (20 characters at most)."
+  }
+}
+
+variable "location" {
+  description = "Azure region. eastus is next to the Worker placement aws:us-east-1 used by approach A sites."
+  type        = string
+  default     = "eastus"
+}
+
+variable "sku_name" {
+  description = "Compute SKU, in the azurerm form: B_Standard_B1ms, B_Standard_B2s (Burstable), GP_Standard_D2ds_v4 (General Purpose). High availability needs a GP or MO SKU."
+  type        = string
+}
+
+variable "storage_gb" {
+  description = "Provisioned storage in GiB (20 to 16384). Storage can grow and never shrink. Auto-grow is on."
+  type        = number
+
+  validation {
+    condition     = var.storage_gb >= 20 && var.storage_gb <= 16384
+    error_message = "storage_gb must be 20 to 16384."
+  }
+}
+
+variable "mysql_version" {
+  description = "MySQL version. 8.0.21 is what the cf1209 conformance server ran (#2084) and what the v0.3.0 baseline ran."
+  type        = string
+  default     = "8.0.21"
+}
+
+variable "backup_retention_days" {
+  description = "Days Azure keeps point-in-time backups (1 to 35)."
+  type        = number
+
+  validation {
+    condition     = var.backup_retention_days >= 1 && var.backup_retention_days <= 35
+    error_message = "backup_retention_days must be 1 to 35."
+  }
+}
+
+variable "geo_redundant_backup" {
+  description = "Copy backups to the paired region. It cannot be changed after the server exists."
+  type        = bool
+  default     = false
+}
+
+variable "ha_mode" {
+  description = "High availability: Disabled, ZoneRedundant or SameZone. Anything but Disabled needs a General Purpose or Memory Optimized SKU and about doubles the compute and storage cost."
+  type        = string
+  default     = "Disabled"
+
+  validation {
+    condition     = contains(["Disabled", "ZoneRedundant", "SameZone"], var.ha_mode)
+    error_message = "ha_mode must be Disabled, ZoneRedundant or SameZone."
+  }
+}
+
+# Network access (child B, #2304, ernst threat model on #2300). The public endpoint, TLS required.
+# By default the firewall admits only the published Cloudflare IPv4 ranges (Hyperdrive connects from
+# them), read from the cloudflare_ip_ranges data source, never a hand list. That is noise control,
+# not authentication: any Cloudflare customer sends from the same ranges. The operator's machine is
+# NOT admitted: admin work adds one named rule with az and removes it (README.md, "Admin access").
+# Never use the Azure rule 0.0.0.0 "allow Azure services": it admits other customers' subscriptions.
+variable "firewall_open_all" {
+  description = "true: one rule admits 0.0.0.0 to 255.255.255.255 (the cf1209 shape) instead of the Cloudflare ranges. Use it only if Hyperdrive fails under the allowlist on the test environment, and record the result."
+  type        = bool
+  default     = false
+}
+
+variable "firewall_rule_limit" {
+  description = "Azure allows 500 IP firewall rules per flexible server. The plan fails above this number, which keeps room for the temporary operator and box rules."
+  type        = number
+  default     = 480
+}
+
+variable "delete_lock" {
+  description = "A CanNotDelete lock on the server. null means on for prod and off for test. A terraform destroy then fails until the lock is removed on purpose."
+  type        = bool
+  default     = null
+}
+
+# The admin password is NOT generated here. It is a write-only argument (azurerm 4.81
+# administrator_password_wo), so it is never written to the state or the plan. The operator makes it,
+# keeps it in a mode 600 file, and passes it as TF_VAR_admin_password. Rotate by changing the value
+# and raising admin_password_version.
+variable "admin_password" {
+  description = "MySQL administrator password: 32 or more characters of A-Za-z0-9 and -_.~ (it goes into a mysql:// URL). Ephemeral and sensitive."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+
+  validation {
+    condition     = length(var.admin_password) >= 32 && can(regex("^[A-Za-z0-9._~-]+$", var.admin_password))
+    error_message = "admin_password is 32 or more characters of A-Za-z0-9 . _ ~ -."
+  }
+}
+
+variable "admin_password_version" {
+  description = "Raise this number to make Terraform send a new admin_password to Azure."
+  type        = number
+  default     = 1
+}
+
+variable "admin_login" {
+  description = "MySQL administrator login."
+  type        = string
+  default     = "pfadmin"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9_]{2,31}$", var.admin_login)) && !contains(["admin", "administrator", "root", "guest", "azure_superuser"], var.admin_login)
+    error_message = "admin_login is 3 to 32 characters, lower case, starts with a letter, and is not a reserved name."
+  }
+}
+
+variable "sql_mode" {
+  description = "Server-wide sql_mode. The default is the value deploy/onboard/onboard.mjs sets with az (AZURE_SQL_MODE_VALUE = WP_SQL_MODE): it drops the strict modes so WordPress zero dates work."
+  type        = string
+  default     = "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+}
+
+variable "tags" {
+  description = "Tags on the resource group and the server."
+  type        = map(string)
+  default     = {}
+}
