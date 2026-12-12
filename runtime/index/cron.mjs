@@ -89,6 +89,7 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		const asBudgetMs = cronAsBudgetMs(x.getEnv());
 		return x.withPhp(async () => {
 		return cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
+		const runEpochAtStart = x.runEpoch();
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
 		const { php } = await getBooted();
 		// The tick's mail handoff (#362) is live only for this PHP run.
@@ -246,7 +247,7 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 			x.setTickMail(null);
 			cron.cronMoreGate = null;
 			evictLazy(x.lfs, x.packs);
-			endPackRequest(x.packs); // #563, #569: held packs live for one request; the subrequest budget starts again
+			endPackRequest(x.packs, runEpochAtStart, x.runEpoch()); // #563, #569: held packs live for one request; the subrequest budget starts again
 			dropBootPack(php[x.PRIVATE].FS, x.packs, x.OPCACHE_BOOT); // #394 L1: a cron run that booted drops the boot files too
 		}
 		let out = {};

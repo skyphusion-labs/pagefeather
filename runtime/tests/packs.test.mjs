@@ -2,15 +2,17 @@
 // runtime/index/packs.mjs holds the wiring of the remote OPcache packs, the site packs, the boot packs and the hooks, moved out
 // of index.js. index.js cannot be imported under node (it loads php-wasm); this module can. The pack store is a small stand-in with
 // the methods the module calls (open, openCold, data, seg, ...); the lazy file system and the split file are the shipped ones.
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as packsMod from '../index/packs.mjs';
 import {
 	createPacks, remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, remoteSiteFile, remoteSegFile, remoteFile, loadBootPacks,
-	dropBootPack,
+	dropBootPack, endPackRequest,
 } from '../index/packs.mjs';
 import { createLfs, evictLazy } from '../index/lazy-fs.mjs';
 import { newStats } from '../index/pure.mjs';
+import { createFetchBudget, createRemotePacks } from '../remote-packs.mjs';
 import { engineSrc } from './engine-src.mjs';
 
 const enc = (s) => new TextEncoder().encode(s);
@@ -267,4 +269,27 @@ test('index.js: every call into the packs passes the state it needs', () => {
 		assert.ok(count(new RegExp('\\bpacks\\.' + f + ' = ', 'g')) >= 1, 'boot or a pack function writes packs.' + f);
 		assert.equal(count(new RegExp('(?<![\\w.$\'])' + f + ' = ', 'g')), 0, 'no bare ' + f + ' is assigned');
 	}
+});
+
+test("an abandoned run cannot end the next run's pack fetch", async () => {
+	const packs = createPacks();
+	const bytes = new Uint8Array([1, 2, 3]);
+	const sha256 = createHash('sha256').update(bytes).digest('hex');
+	let deliver;
+	packs.fetchBudget = createFetchBudget();
+	packs.remotePacks = createRemotePacks({
+		index: { id: 'epoch', packs: [{ name: 'pack.zip', bytes: bytes.length, sha256 }], files: { entry: [0, 3] } },
+		stats: {}, budget: packs.fetchBudget, ahead: 0,
+		fetchPack: () => new Promise((resolve) => { deliver = resolve; }),
+		parse: (data) => [{ name: 'entry', data: () => data }],
+	});
+	const pending = packs.remotePacks.open('entry');
+	endPackRequest(packs, 0, 1);
+	deliver(bytes);
+	await pending;
+	assert.deepEqual(packs.remotePacks.data('entry'), bytes);
+	assert.equal(packs.fetchBudget.n, 1);
+	endPackRequest(packs, 1, 1);
+	assert.equal(packs.remotePacks.data('entry'), null);
+	assert.equal(packs.fetchBudget.n, 0);
 });

@@ -40,15 +40,15 @@ export function violations(src) {
 		if (!/bootPromise/.test(b.text) || /runCron\(/.test(b.text)) continue;
 		checked++;
 		covered.push(b);
-		if (!/endPackRequest\(packs\)/.test(b.text)) bad.push('route ' + b.name + ' uses bootPromise and never calls endPackRequest(packs)');
+		if (!/endPackRequest\(packs, runEpochAtStart, runEpoch\);/.test(b.text)) bad.push('route ' + b.name + ' uses bootPromise and never calls endPackRequest(packs)');
 	}
 	const page = src.indexOf(PAGE_BOOT);
 	if (page < 0) bad.push('the page path boot lines moved: update PAGE_BOOT in this test');
 	else {
 		const tail = src.slice(page);
-		if ((tail.match(/endPackRequest\(packs\)/g) || []).length < 2) bad.push('the page path has fewer than 2 endPackRequest(packs) calls (the end before the response, the backstop in its finally)');
+		if ((tail.match(/endPackRequest\(packs, runEpochAtStart, runEpoch\);/g) || []).length < 2) bad.push('the page path has fewer than 2 endPackRequest(packs) calls (the end before the response, the backstop in its finally)');
 	}
-	if (!/endPackRequest\(x\.packs\)/.test(src)) bad.push('cron.mjs does not call endPackRequest(x.packs)');
+	if (!/endPackRequest\(x\.packs, runEpochAtStart, x\.runEpoch\(\)\);/.test(src)) bad.push('cron.mjs does not call endPackRequest(x.packs)');
 	// (2) every boot use is in a checked block, the page path, or a runCron line.
 	const useRe = /await bootPromise|bootPromise \?\?=|(?<!function )\bboot\(origin\)/g;
 	let u;
@@ -72,8 +72,8 @@ test('the gate goes red when one route loses its end (a mutant, in the text)', (
 	const src = engineSrc();
 	const at = src.indexOf("if (url.pathname === '/_peak') {");
 	assert.ok(at > 0);
-	const stop = src.indexOf('endPackRequest(packs);', at);
-	const mutant = src.slice(0, stop) + src.slice(stop + 'endPackRequest(packs);'.length);
+	const stop = src.indexOf('endPackRequest(packs, runEpochAtStart, runEpoch);', at);
+	const mutant = src.slice(0, stop) + src.slice(stop + 'endPackRequest(packs, runEpochAtStart, runEpoch);'.length);
 	const r = violations(mutant);
 	assert.deepEqual(r.bad, ['route /_peak uses bootPromise and never calls endPackRequest(packs)']);
 });
@@ -83,6 +83,6 @@ test('the gate goes red on a new route in another shape and on a cron without it
 	const fresh = src.replace("if (url.pathname === '/_trace') {", "if (url.pathname === '/_new') {\n\t\t\tconst { php } = await bootPromise;\n\t\t\treturn new Response('x');\n\t\t}\n\t\tif (url.pathname === '/_trace') {");
 	assert.notEqual(fresh, src);
 	assert.deepEqual(violations(fresh).bad, ['route /_new uses bootPromise and never calls endPackRequest(packs)']);
-	const noCron = src.replace('endPackRequest(x.packs)', 'void 0');
+	const noCron = src.replace('endPackRequest(x.packs, runEpochAtStart, x.runEpoch());', 'void 0;');
 	assert.deepEqual(violations(noCron).bad, ['cron.mjs does not call endPackRequest(x.packs)']);
 });

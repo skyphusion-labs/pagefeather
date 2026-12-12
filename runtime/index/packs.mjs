@@ -26,7 +26,8 @@ export function createPacks() {
 // ab1210 (#2151, REVIEW-2158-ERNST F1): the ONE end of a pack request. Every route that boots or reuses the runtime and keeps it calls
 // this in a finally (tests/boot-routes-end-packs.test.mjs fails when one does not): held packs live for one request, a kicked or
 // read-ahead fetch nobody waited for is told its request ended (the epoch moves), and the request's subrequest budget starts again.
-export function endPackRequest(packs) {
+export function endPackRequest(packs, startedEpoch, currentEpoch) {
+	if (startedEpoch !== currentEpoch) return;
 	if (packs.remotePacks) packs.remotePacks.endRequest(); // #563
 	if (packs.sitePacks) packs.sitePacks.endRequest(); // #569: the site packs too (not the hot pack)
 	if (packs.fetchBudget) packs.fetchBudget.reset(); // #569

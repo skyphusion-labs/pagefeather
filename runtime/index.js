@@ -1914,6 +1914,7 @@ export class PhpRuntime extends DurableObject {
 		// slice 5). ctx.abort() may not exist on an older compat date: then 501,
 		// and the caller falls back to waiting for the idle sleep.
 		if (url.pathname === '/_evict') {
+			const runEpochAtStart = runEpoch;
 			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
 			try {
 				if (typeof this.ctx.abort !== 'function') return Response.json({ evicted: false, reason: 'ctx.abort is not available on this compatibility date', build: BUILD_ID }, { status: 501 });
@@ -1926,7 +1927,7 @@ export class PhpRuntime extends DurableObject {
 				this.ctx.waitUntil(Promise.resolve().then(() => this.ctx.abort('evict for a new build (issue #35)')));
 				return Response.json({ evicting: true, build: BUILD_ID });
 			} finally {
-				endPackRequest(packs);
+				endPackRequest(packs, runEpochAtStart, runEpoch);
 			}
 		}
 		const maxBody = env.MEDIA && isMediaUpload(req, url) ? Number(env.MAX_UPLOAD_BYTES || MAX_UPLOAD_BYTES) : Number(env.MAX_BODY_BYTES || MAX_BODY_BYTES);
@@ -2778,7 +2779,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 					ob_start(); require '/wordpress/wp-blog-header.php';` });
 				return new Response(r.text.slice(r.text.indexOf('PEAK')));
 			} finally {
-				endPackRequest(packs);
+				endPackRequest(packs, runEpochAtStart, runEpoch);
 			}
 		}
 		if (url.pathname === '/_runcron') {
@@ -2904,7 +2905,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				// errors cut hid: WooCommerce's cart-page probe failed mid-query and showed only the query head.
 				return new Response(JSON.stringify({ out: r.text.slice(-2000), errors: String(r.errors).slice(0, 2000), d1: stats.calls - start, dbFailures: failuresSince(stats.failures, failSeq0) }), { headers: { 'content-type': 'application/json' } });
 			} finally {
-				endPackRequest(packs);
+				endPackRequest(packs, runEpochAtStart, runEpoch);
 			}
 		}
 		if (url.pathname === '/_opcache-dump') {
@@ -2931,7 +2932,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				// limit. The Worker inflates each file on its first read only.
 				return new Response(zipSync(files, { level: 6 }), { headers: { 'content-type': 'application/zip', 'x-files': String(Object.keys(files).length), ...dumpHeaders } });
 			} finally {
-				endPackRequest(packs);
+				endPackRequest(packs, runEpochAtStart, runEpoch);
 			}
 		}
 		if (url.pathname === '/_trace') {
@@ -2946,7 +2947,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
 				return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: packs.remotePacks ? packs.remotePacks.tuning() : null, split: [...packs.segFiles.keys()].length });
 			} finally {
-				endPackRequest(packs);
+				endPackRequest(packs, runEpochAtStart, runEpoch);
 			}
 		}
 		if (url.pathname === '/_heap') {
@@ -2964,7 +2965,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				try { phpSide = JSON.parse(r.text || '{}'); } catch { phpSide = { parse_error: true }; }
 				return Response.json({ iso: ISOLATE_ID, rt: runtimeSerial, served: runtimeServed, heap: heapSnap(), ledger: ledgerSnapshot('heap-route'), php: phpSide });
 			} finally {
-				endPackRequest(packs);
+				endPackRequest(packs, runEpochAtStart, runEpoch);
 			}
 		}
 		if (url.pathname === '/_memprobe') {
@@ -3044,7 +3045,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 					php: phpSide,
 				});
 			} finally {
-				endPackRequest(packs);
+				endPackRequest(packs, runEpochAtStart, runEpoch);
 			}
 		}
 		try {
@@ -3378,7 +3379,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			globalThis.__lastRequest = { url: url.pathname, status: r.httpStatusCode, ...d };
 			if (tracing(ENV)) lfs.fileTrace.end({ status: r.httpStatusCode });
 			evictLazy(lfs, packs);
-			endPackRequest(packs); // #563, #569: held packs live for one request; the subrequest budget starts again
+			endPackRequest(packs, runEpochAtStart, runEpoch); // #563, #569: held packs live for one request; the subrequest budget starts again
 			dropBootPack(php[__private__dont__use].FS, packs, OPCACHE_BOOT); // #394 L1: the boot files are no longer needed
 			const wasmBytes = php[__private__dont__use].HEAPU8.length;
 			out.set('x-wasm-mib', String(Math.round(wasmBytes / 1048576)));
@@ -3506,7 +3507,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		} finally {
 			heapOk = false; // hb1202 (#1591): the heap instrument is on for one operator request only
 			dbClockCur = null; // pq1210 (#2099, TM-PQ1210-4): the clock-tick mode is on for one request only
-			endPackRequest(packs); // ab1210 (#2151): backstop for a page-path return or throw before the end above; a second end is harmless
+			endPackRequest(packs, runEpochAtStart, runEpoch); // ab1210 (#2151): backstop for a page-path return or throw before the end above; a second end is harmless
 		}
 	}
 }
