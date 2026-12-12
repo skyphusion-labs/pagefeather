@@ -397,7 +397,7 @@ async function addRun(ctx, a, env, io, adminPassword) {
       limits = { cpu_ms: PLAN_CPU_MS };
     }
     const metadata = {
-      ...(a.kind === 'a' ? pageCacheMetadata() : {}),
+      ...pageCacheMetadata(), // #2285: both kinds. b-dosql via wrangler has the Workers Cache config, so a standalone wp upload must too
       main_module: bundle.mainModule, compatibility_date: COMPAT, compatibility_flags: FLAGS,
       bindings: [...bindings, ...secretBindingsOf({ WP_SALT: genSecret(), SPIKE_TOKEN: spike })],
       tags: [TAG],
@@ -488,7 +488,7 @@ async function updateCmd(ctx, a, env, io) {
   requireOurs(own1, 'update', a.name); // read again right before the write
   const keepTags = [...new Set([...own1.tags, TAG])]; // an upload replaces the tag list: the user's other tags are sent back
   const metadata = {
-    ...(kind === 'a' ? pageCacheMetadata() : {}),
+    ...pageCacheMetadata(), // #2285: both kinds; an upload replaces the script, so the cache config is sent again
     main_module: bundle.mainModule, compatibility_date: COMPAT, compatibility_flags: FLAGS,
     bindings, keep_bindings: UPDATE_KEEP_BINDINGS, tags: keepTags,
   };
