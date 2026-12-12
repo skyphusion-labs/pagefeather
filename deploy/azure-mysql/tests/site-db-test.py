@@ -143,6 +143,13 @@ def mutant_text(label):
         t = text.replace('NAME_RE = re.compile(r"[a-z][a-z0-9]{2,31}")', 'NAME_RE = re.compile(r"[a-z][a-z0-9_]{2,31}")')
         t = t.replace('re.fullmatch(r"[A-Za-z0-9]+", value)', 're.fullmatch(r"[A-Za-z0-9_]+", value)')
         return t if t.count("[a-z0-9_]{2,31}") == 1 and t.count('[A-Za-z0-9_]+", value') == 1 else None
+    # the grant line is also in plan_statements (printed only); the mutants edit the executed builder, create_statements
+    at = text.index("def create_statements(")
+    head, tail = text[:at], text[at:]
+    if old == GRANT_LINE or old.startswith('"GRANT %s ON %s.* TO %s" % (PRIVS,'):
+        if tail.count(old) != 1:
+            return None
+        return head + tail.replace(old, new)
     if text.count(old) != 1:
         return None
     return text.replace(old, new)
