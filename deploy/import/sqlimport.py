@@ -27,13 +27,21 @@ PART_BYTES = 1_500_000
 USER_AGENT = "wp-on-cf-import/1"
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect())
+
+
 def call(method, url, body=None):
     h = {"User-Agent": USER_AGENT, "x-spike-token": os.environ.get("SPIKE_TOKEN", "")}
     if body is not None:
         h["content-type"] = "application/x-ndjson"
     req = urllib.request.Request(url, data=body, method=method, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with OPENER.open(req, timeout=300) as r:
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         raw = e.read()
