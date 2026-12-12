@@ -34,12 +34,14 @@ deploy/wfp/tests/saas-order-test.py
 deploy/wfp/tests/saas-zone-test.py
 deploy/wfp/tests/waf-by-plan-test.py
 deploy/wfp/tests/down-saas-teardown-test.py
+deploy/azure-mysql/README.md
 "
 # deploy/lib/tf-init.sh              the helper: the one place that runs init
 # deploy/tests/tf-init-*             this test, the helper's tests and mutation runner (they name or fake `terraform init`)
 # deploy/tests/tf-warm-cache.sh      the CI warm step: a copy of a root, -backend=false, its own bounded retry (#2071); not a deploy path
 # deploy/tests/destroy-test.sh       a test that prepares a copy of deploy/terraform with the real provider
 # deploy/wfp/tests/*                 tests that init a COPY of a root with -backend=false to run real Terraform on crafted state
+# deploy/azure-mysql/README.md       the operator steps for the shared Azure MySQL server root (#2303): run by hand once per environment, not a site deploy path
 
 # The matcher. A command position is the line start or one of ( ; & | { ` then / do / $( , then optional VAR=value words.
 POS='(^|[;&|{]|[[:space:]]then|[[:space:]]do|\$\()[[:space:]]*(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|if|while|until|env|sudo|exec|time|nohup|command|!)[[:space:]]+)*(retry_bounded[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+)?'
