@@ -1,6 +1,7 @@
 // #1098: a new install takes the site title from SITE_TITLE, else the site name, else the hostname.
 // An installed site is not touched: blogname stays whatever the owner set in WordPress.
 //   node --test runtime/tests/install-title.test.mjs
+import { INSTALL as install } from '../install-wordpress.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +13,6 @@ import { dirname, join } from 'node:path';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
 const indexSrc = engineSrc();
-const install = indexSrc.slice(indexSrc.indexOf('const INSTALL = `'), indexSrc.indexOf('const site = {'));
 const installHandler = indexSrc.slice(indexSrc.indexOf("if (url.pathname === '/_install') {"), indexSrc.indexOf('return Response.json({ bootMs', indexSrc.indexOf("if (url.pathname === '/_install') {")));
 
 test('#1098 an install with no title gives the site name, and one with a title gives that title', async () => {
@@ -49,6 +49,8 @@ test('#1098 INSTALL uses that title and does not hard-code the old project name'
 });
 
 test('#1098 /_install passes SITE_TITLE, the site name, and the origin host', () => {
+	assert.match(indexSrc, /import \{ INSTALL \} from '\.\/install-wordpress\.mjs';/);
+	assert.match(installHandler, /php\.run\(\{ code: INSTALL \}\)/);
 	assert.match(installHandler, /installSiteTitle/);
 	assert.match(installHandler, /x-site-title/);
 	assert.match(installHandler, /env\.SITE_TITLE/);

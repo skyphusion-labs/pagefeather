@@ -1,0 +1,165 @@
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { adminPathRefusal, handoffUrl, xmlrpcOff } from '../access-gate.mjs';
+import { zipEntries } from '../index/pure.mjs';
+import { INSTALL } from '../install-wordpress.mjs';
+import { stripOperatorHeaders } from '../operator-headers.mjs';
+import { installPhpBasicAuth } from '../php-auth.mjs';
+import { createPhpLock, PHP_SHED } from '../php-lock.mjs';
+import { installPhpSelf } from '../php-self.mjs';
+import { phpSourcePath, strictIsFile } from '../php-source-guard.mjs';
+import { phpRequestBody } from '../request-body.mjs';
+import { refuseSocketsDecorator } from '../runtime-guards.mjs';
+import { sealTokenHeaders } from '../token-headers.mjs';
+import { serveUpload } from '../upload-scope.mjs';
+import { openDatabase } from './sqlite.mjs';
+
+const require = createRequire(import.meta.url);
+// The Emscripten loader uses require when the PHP bridge selects its Node host.
+globalThis.require ??= require;
+const { loadPHPRuntime, PHP, PHPRequestHandler, __private__dont__use } = require('@php-wasm/universal');
+const runtime = new URL('../', import.meta.url);
+const DOCROOT = '/wordpress';
+const hostname = '127.0.0.1';
+
+async function addPublicFiles(php, source, destination) {
+	php.mkdir(destination);
+	for await (const entry of Deno.readDir(source)) {
+		const from = new URL(encodeURIComponent(entry.name) + (entry.isDirectory ? '/' : ''), source);
+		const to = destination + '/' + entry.name;
+		if (entry.isDirectory) await addPublicFiles(php, from, to);
+		else if (entry.isFile && entry.name !== '_headers' && !php.fileExists(to)) {
+			php.writeFile(to, await Deno.readFile(from));
+		}
+	}
+}
+
+async function boot(origin, salt, database) {
+	const loader = await import(new URL('vendor/php_8_3.mjs', runtime).href);
+	const wasm = await WebAssembly.compile(await Deno.readFile(new URL('vendor/php_8_3.wasm', runtime)));
+	const id = await loadPHPRuntime(loader, {
+		ENV: { USE_ZEND_ALLOC: '0' },
+		instantiateWasm(imports, done) {
+			const instance = new WebAssembly.Instance(wasm, imports);
+			done(instance, wasm);
+			return instance.exports;
+		},
+		websocket: { decorator: refuseSocketsDecorator() },
+	});
+	const php = new PHP(id);
+	installPhpBasicAuth(php);
+	installPhpSelf(php);
+	php.onMessage(database.message);
+	for (const file of zipEntries(await Deno.readFile(new URL('build/site.zip', runtime)))) {
+		const path = '/' + file.name;
+		if (path.endsWith('/')) php.mkdir(path);
+		else php.writeFile(path, file.data());
+	}
+	await addPublicFiles(php, new URL('build/public/', runtime), DOCROOT);
+	php.writeFile(DOCROOT + '/wp-runtime.php', `<?php
+define( 'WP_HOME', '${origin}' );
+define( 'WP_DEBUG', false );
+define( 'DISALLOW_FILE_MODS', true );
+define( 'JS_REAL_TRANSACTIONS', true );
+define( 'R2_UPLOADS', true );
+define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );
+define( 'WP_HTTP_BLOCK_EXTERNAL', true );
+foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT' ) as $key ) {
+	define( $key, hash( 'sha256', '${salt}:' . $key ) );
+}
+unset( $key );
+`);
+	const fs = php[__private__dont__use].FS;
+	php.isFile = strictIsFile(fs, php.isFile.bind(php));
+	const handler = new PHPRequestHandler({
+		php, documentRoot: DOCROOT, absoluteUrl: origin, cookieStore: false,
+		getFileNotFoundAction: () => ({ type: 'internal-redirect', uri: '/index.php' }),
+	});
+	return { php, handler };
+}
+
+async function run() {
+	const [command, dataDir, portArg = '8000'] = Deno.args;
+	const port = Number(portArg);
+	if (!['install', 'serve'].includes(command) || !dataDir || !/^\d+$/.test(portArg) || port < 1 || port > 65535) {
+		throw new Error('Usage: serve.mjs <install|serve> <data-directory> [port]');
+	}
+	const password = command === 'install' ? Deno.env.get('PAGEFEATHER_ADMIN_PASSWORD')?.trim() : undefined;
+	if (command === 'install' && (!password || password.length < 12)) {
+		throw new Error('Set PAGEFEATHER_ADMIN_PASSWORD to an admin password of at least 12 characters');
+	}
+	await Deno.mkdir(dataDir, { recursive: true, mode: 0o700 });
+	const lock = await Deno.open(join(dataDir, 'site.lock'), { create: true, write: true, mode: 0o600 });
+	try {
+		await lock.lock(true);
+		const saltPath = join(dataDir, 'salt');
+		if (command === 'install') {
+			const salt = crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');
+			try {
+				await Deno.writeTextFile(saltPath, salt, { createNew: true, mode: 0o600 });
+			} catch (error) {
+				if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
+			}
+		}
+		const salt = await Deno.readTextFile(saltPath);
+		if (!/^[0-9a-f]{64}$/.test(salt)) throw new Error('Invalid salt file in the site data directory');
+		const origin = `http://${hostname}:${port}`;
+		const database = openDatabase(join(dataDir, 'wordpress.sqlite'));
+		try {
+			const { php, handler } = await boot(origin, salt, database);
+			if (command === 'install') {
+				php.writeFile('/tmp/admin-password', password);
+				php.writeFile('/tmp/admin-email', Deno.env.get('PAGEFEATHER_ADMIN_EMAIL') || 'admin@example.com');
+				php.writeFile('/tmp/site-title', Deno.env.get('PAGEFEATHER_SITE_TITLE') || 'Pagefeather');
+				php.writeFile('/tmp/site-timezone', 'UTC');
+				const result = await php.run({ code: INSTALL });
+				database.endRequest();
+				const { installed } = JSON.parse(result.text);
+				if (installed !== true && installed !== 'already') throw new Error('WordPress installation failed');
+				console.log(installed === true ? 'WordPress installed.' : 'WordPress is already installed.');
+				return;
+			}
+			const queue = createPhpLock({ staleAction: 'shed' });
+			const server = Deno.serve({ hostname, port }, async (request) => {
+				const url = new URL(request.url);
+				const refused = adminPathRefusal(request.url);
+				if (refused) return refused;
+				if (url.origin !== origin || phpSourcePath(url.pathname) || xmlrpcOff(request.url)) {
+					return new Response('Not Found', { status: 404 });
+				}
+				const result = await queue.run(async () => {
+					try {
+						if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/wp-content/uploads/')) {
+							return await serveUpload(request, { MEDIA: database.media }, url);
+						}
+						const headers = Object.fromEntries(request.headers);
+						stripOperatorHeaders(headers, false);
+						sealTokenHeaders(headers, false);
+						const response = await handler.request({
+							url: handoffUrl(origin, url.pathname, url.search), method: request.method,
+							headers, body: await phpRequestBody(request),
+						});
+						const outgoing = new Headers();
+						for (const [name, values] of Object.entries(response.headers)) {
+							for (const value of values) outgoing.append(name, value);
+						}
+						const withoutBody = request.method === 'HEAD' || [204, 205, 304].includes(response.httpStatusCode);
+						return new Response(withoutBody ? null : response.bytes, {
+							status: response.httpStatusCode, headers: outgoing,
+						});
+					} finally {
+						database.endRequest();
+					}
+				}, { signal: request.signal, shedMs: 30000 });
+				return result === PHP_SHED ? new Response('Site busy', { status: 503 }) : result;
+			});
+			await server.finished;
+		} finally {
+			database.close();
+		}
+	} finally {
+		lock.close();
+	}
+}
+
+await run();
