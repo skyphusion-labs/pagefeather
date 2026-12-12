@@ -57,3 +57,32 @@ Connect on a new isolate: n 289, p50 3 ms, p90 5 ms. Mean wait per statement, ne
 ## Scan
 
 Before the commit the lead ran `tests/conformance/scan.py gather` over the two credential files the run used, then `scan.py check` on an unzipped copy of both data files: the control passed (every planted canary class found, the clean file not flagged), 0 gathered values found, 2 files scanned. The one finding is `credential-shape` in `probe-run3.log`, from 4 lines where a key NAME ends in `token` (`no token: 404`, `a wrong token: 404`, `secret PROBE_TOKEN: /workers/scripts/.../secrets/PROBE_TOKEN: 200` and its `404` read-back). None carries a value: the probe token never leaves the runner, and these lines are the R4 and R7 evidence, so they are kept as written. The deleted Hyperdrive config id was replaced first. `README.md` and `table.py` are hand-written and hold no host, token or password.
+
+# Items 5, 5b and 5c: the box runs behind the final report
+
+These are the projected runs behind the bq1211 final report on #2203. Each folder is one box run of `tests/conformance/box-job.sh` on paid test account 32ce15b8, placement `aws:us-east-1`, PlanetScale PS-10 in us-east (skyphusion-testing) over Hyperdrive. The store was reloaded and read back before every approach A and kind a run (52 tables, 2,609 products, 900 orders, 1 user).
+
+| Folder | Sha | Kind | Settings | Arms | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| `w7` `w8` `w9` | H2 `7df245af` | approach A | SEQLOCK 1, L2 1, PREFETCH on | serial, wp | w7, w9 seed failed (stale `display_name`); w8 wp 13 of 22 (9 stale reads) |
+| `d5` | H2 `7df245af` | approach A | all flags unset | serial, wp | serial 10 of 10, wp 21 of 22 |
+| `d6` | H2 `7df245af` | approach A | SEQLOCK 1, L2 0 | serial, wp | serial 10 of 10, wp 22 of 22 |
+| `k4` `k5` | H2 `7df245af` | WfP kind a | flags unset | wp | 19, 19 of 22 |
+| `w10` `w11` `w12` | M `e470e324` | approach A | SEQLOCK 1, L2 0, PREFETCH on | serial, wp | serial 30 of 30; wp 22, 21, 22 of 22 |
+| `k6` `k7` `k8` | M `e470e324` | WfP kind a | flags unset | wp | 22, 21, 22 of 22 |
+| `wc4` | M `e470e324` | approach A | SEQLOCK 1, L2 0, PREFETCH on | wc | ran to the end: 201 passed, 25 failed, 3 skipped of 229 (87 min) |
+
+Runs d1, d2 and k1 to k3 are not here: the lab kit gave them the wrong database credentials, so they ran on another run's database at the same time and their results are void (#2302). d4, wc1, wc2 and wc3 produced no result (#2284; a watch bound in the kit; wc3 stopped in the wc login setup on cold boots).
+
+Per folder:
+
+- `perf-wp.txt`: the `m=perf` lines of the site Worker in the wp arm window (from the first seed request to the end of the run), read from Workers Logs BEFORE the observability token was deleted and projected by `docs/results-raw/ab1210/project.py` (the same allowlist: number fields, `method`, plain `path`, `iso`, `m`, `tier`, `bootPh` numbers, timestamp). The serial arm's requests are not in a perf file.
+- `serial.csv.txt` (approach A runs): one row per serial request (`round, step, method, path, status, wall_ms`), as the box wrote it.
+- `results-wp.json`: the 22 wp test titles and their status. w7 and w9 have none (the seed failed before the suite).
+- `results-wc.json` (wc4): the 229 wc test titles and their status. wc4 has no perf file: the job wrote no wc arm window, so its Workers Logs were not pulled.
+
+Counting: `docs/results-raw/ab1210/tab.py` (per statement, boot share, isolates) and `p95.py` (draft save), run against the unzipped files.
+
+**Scan (R23).** Before the commit the lead ran `tests/conformance/scan.py gather` over every bq1211 kit credentials file, token file, MySQL option file and PlanetScale password file (18 values), then `scan.py check` on an unzipped copy of every folder: the control passed, 33 files were scanned, and 0 had a finding. One gathered value planted in a copy of `w10/perf-wp.txt` was found (exit 1). Every data file was then grepped for `_wpnonce`, `nonce=`, `x-spike-token`, `$workers`, `key=`, `?` and `cookie`: 0 files each. `password` matches only the REST path `/wp-json/wp/v2/users/1/application-passwords` (and its per-item UUID form): an application password id on a throwaway site that is now deleted, not a secret. `README.md` is hand-written and holds no host, token or password.
+
+**Limits.** Three runs per arm at M; one placement; one database size. The wp arm's request mix differs from run to run (failed tests stop early). Workers Logs sampling was not measured; counts are the events the query returned.
