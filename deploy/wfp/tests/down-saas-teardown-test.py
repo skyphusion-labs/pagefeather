@@ -173,23 +173,41 @@ def destroy_rows(lib):
     return r
 
 
+# The fixture uses only the built-in terraform_data resource. Its config and
+# initialized data directory can be reused by the control and every mutant.
+real_fixtures = {}
+
+
+def real_fixture(code):
+    if code not in real_fixtures:
+        tf = os.path.join(T, "realtf-%d" % code)
+        os.makedirs(tf)
+        data = os.path.join(tf, "d")
+        body = '{"result":null,"success":false,"errors":[{"code":%d,"message":"%s"}]}' % (code, PHRASE.replace("not allowed.", "not allowedxxxxx."))
+        with open(os.path.join(tf, "main.tf"), "w") as config:
+            config.write(
+                'variable "namespace" { type = string }\nresource "terraform_data" "x" {\n  lifecycle {\n    precondition {\n'
+                '      condition     = var.namespace == "nope"\n      error_message = %s\n    }\n  }\n}\n'
+                % json.dumps("400 Bad Request\n" + body))
+        init = subprocess.run(
+            [TF, "-chdir=" + tf, "init", "-input=false", "-no-color"],
+            capture_output=True, text=True, env=dict(ENV, TF_DATA_DIR=data),
+        )
+        real_fixtures[code] = (tf, data, init)
+    return real_fixtures[code]
+
+
 def real_rows(lib):
-    """REAL terraform -no-color output, wrapped by terraform itself (no account: a terraform_data precondition prints the 1039 body)."""
+    """Run Terraform and test its real diagnostic output with no cloud account."""
     r = []
     for name, code, want, calls_want in (("1039 and the phrase", 1039, 0, 2), ("1040 and the phrase", 1040, 1, 1)):
-        tf = os.path.join(T, "realtf-%d" % code)
-        os.makedirs(tf, exist_ok=True)
-        body = '{"result":null,"success":false,"errors":[{"code":%d,"message":"%s"}]}' % (code, PHRASE.replace("not allowed.", "not allowedxxxxx."))
-        open(os.path.join(tf, "main.tf"), "w").write(
-            'variable "namespace" { type = string }\nresource "terraform_data" "x" {\n  lifecycle {\n    precondition {\n'
-            '      condition     = var.namespace == "nope"\n      error_message = %s\n    }\n  }\n}\n' % json.dumps("400 Bad Request\n" + body))
-        i = subprocess.run([TF, "-chdir=" + tf, "init", "-input=false", "-no-color"], capture_output=True, text=True, env=dict(ENV, TF_DATA_DIR=os.path.join(tf, "d")))
+        tf, data, i = real_fixture(code)
         cnt = os.path.join(T, "cnt")
         open(cnt, "w").write("0")
         # shared_destroy calls `tfr shared destroy <args>`; an empty destroy would not print the precondition, so the first call is an apply with the same args
         script = ('tfr() { local n=$(cat "%s"); n=$((n+1)); echo $n > "%s"; shift; if [ "$n" -le 1 ]; then shift; %s -chdir=%s apply "$@"; else echo applied; fi; }; '
                   'shared_destroy; echo "rc=$?"; echo "calls=$(cat "%s")"') % (cnt, cnt, TF, tf, cnt)
-        rc, out, err = sh(script, lib, {"SHARED_DESTROY_WAIT_S": "5", "SHARED_DESTROY_POLL_S": "1", "TF_DATA_DIR": os.path.join(tf, "d")})
+        rc, out, err = sh(script, lib, {"SHARED_DESTROY_WAIT_S": "5", "SHARED_DESTROY_POLL_S": "1", "TF_DATA_DIR": data})
         m = re.search(r"rc=(\d+)", out)
         c = re.search(r"calls=(\d+)", out)
         calls = int(c.group(1)) if c else -1
@@ -197,7 +215,7 @@ def real_rows(lib):
         r.append(("real terraform -no-color, %s: %s" % (name, "retried (2 calls)" if want == 0 else "NOT retried (1 call)"), m is not None and int(m.group(1)) == want and calls == calls_want, (rc, out, err)))
         if code == 1039:
             a = subprocess.run([TF, "-chdir=" + tf, "apply", "-input=false", "-no-color", "-auto-approve", "-var", "namespace=x"], capture_output=True, text=True,
-                               env=dict(ENV, TF_DATA_DIR=os.path.join(tf, "d")))
+                               env=dict(ENV, TF_DATA_DIR=data))
             r.append(("real terraform output wraps the phrase over two lines (the row exercises the wrap)", re.search(r"fallback\n\s*origin", a.stdout + a.stderr) is not None, a.stdout + a.stderr))
     return r
 
