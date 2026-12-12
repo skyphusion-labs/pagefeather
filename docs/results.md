@@ -442,24 +442,33 @@ Every path, in this run: a time-limited token expired during the run three times
 
 ## #2231 time to first site, the Free start and the Paid start (sprint adopt1211, #1751)
 
-Item 4 of #2231: the two starts of the README, measured again with the columns of the #1744 table above, at main 0e145fd0 (after #2271), wrangler 4.107.0, on 2026-12-11.
+Item 4 of #2231: the two starts of the README, measured again with the columns of the #1744 table above, at main 0e145fd0 (after #2271), wrangler 4.107.0, on 2026-12-11 and 2026-12-12. The second Paid run used the #2283 head.
 
 | Path | Account | Sha | Minutes | Guide steps | Typed values | Browser steps | Places the user left the guide |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Free start: start-here.md, `VARIANT=b-dosql MEDIA=1 BENCH=0 ./deploy/deploy.sh` | b7fc7545, Workers Free | 0e145fd0 | 3.5 | 9 | 3 | 5 | 0 on the install. 1 on the removal: wrangler prints a red KV `Authentication error [code: 10000]` with the guide's token (fixed in start-here.md "Remove a site" by this change). |
-| Paid start: start-paid.md, `worker add --kind a` from a clone | 32ce15b8, Workers Paid, PlanetScale PS-10 us-east | 0e145fd0 | not reached | not counted | not counted | not counted | 2: the bundle build (start-paid.md did not say a clone needs `A_BUNDLE_DIR`; fixed by this change); the site answered 503 `no-assets` and the install failed (#2280). |
+| Paid start: start-paid.md, `worker add --kind a` from a clone | 32ce15b8, Workers Paid, PlanetScale PS-10 us-east | 5d16f66d (#2283 head: 0e145fd0 plus the #2280 fix) | 6.4 (3.6 without the bundle build) | 11 | 8 | 7 | 2: the bundle build (start-paid.md did not say a clone needs `A_BUNDLE_DIR`; fixed by this change); the post-install check prints `site check: FAILED` and exits 1 on a working site, because guest pages are not edge-cached on workers.dev (#2285). The first run, at 0e145fd0, met a third: the site answered 503 `no-assets` (#2280, fixed by #2283). |
 
 **Free start, the run.** Clone 22:01:16Z. `deploy.sh` ran 22:01:19Z to 22:04:20Z (3 min 01 s, rc 0). Step 5 read the password, and the admin login passed at 22:04:43Z (POST 302 to `/wp-admin/`, then 200). Total 3 min 27 s. A guest GET of `/` answered `MISS`, then `HIT`. `destroy.sh` exited 0: the Worker read back 404, Terraform destroyed 5, and the account read back with no script, bucket or KV namespace of the site.
 
-**Paid start, the run.** The bundle build ran 22:16:27Z to 22:19:15Z (2 min 48 s, rc 0). `worker add --kind a pf-ttfs-paid` ran 23:31:20Z to 23:33:58Z and exited 1. The plan check, the PlanetScale database, the Hyperdrive config and the Worker upload passed. The install met 404 once, then 503 five times. The site answered `503 site unavailable: no-assets`: the command uploads no remote packs, and a default kind-a build needs them (#2280). Everything was removed and read back clean (Worker, KV namespace, media bucket, Hyperdrive config, database). The Paid row is measured again after #2280.
+**Paid start, the runs.** The bundle build ran 22:16:27Z to 22:19:15Z (2 min 48 s, rc 0) at 0e145fd0.
+- **Run 1, at 0e145fd0:** `worker add --kind a pf-ttfs-paid` ran 23:31:20Z to 23:33:58Z and exited 1. The plan check, the PlanetScale database, the Hyperdrive config and the Worker upload passed. The install met 404 once, then 503 five times: the site answered `503 site unavailable: no-assets`, because the command uploaded no remote packs (#2280).
+- **Run 2, at the #2283 head 5d16f66d (the same bundle):** `worker add --kind a pf-ttfs-paid2` ran 03:48:10Z to 03:51:15Z (3 min 05 s), on 2026-12-12. It uploaded 91 pack files, and WordPress installed on the first try. Admin login passed at 03:51:43Z. The check passed the operator GET (`x-d1-failures 0`) and failed the guest GET: three guest GETs of `/` were each rendered again (`cache-control: no-cache`, no `cf-cache-status`). The command exited 1 (#2285). About 2 of the 3 minutes are the wait that reads the name as absent twice, 120 s apart (#1747).
+- **Minutes:** 2 min 48 s for the build plus 3 min 33 s from `worker add` to login, so 6.4. The npx route after a release fetches the pinned bundle in place of the build.
+- **Teardown:** both runs were removed and read back clean (Worker, KV namespace, media bucket, Hyperdrive config, database, per-run token). `worker remove` keeps the media bucket and the Hyperdrive config, as start-paid.md says.
 
 **Against #1744.** The Free start has no MySQL, so the nearest #1744 row is path 5 (`deploy.sh VARIANT=a MYSQL=external`): 9 guide steps against 13, 3 typed values against 8, 5 browser steps against 7, and 3.5 minutes against 5.0. The PlanetScale sign-up, the Hyperdrive config and the five MySQL values are the difference.
+
+The Paid start replaces #1744 path 2 (`cli.mjs add --kind a`): 11 guide steps against 12, 8 typed values against 8, 7 browser steps against 7. It no longer needs a separate onboard step, a SaaS zone or a finish step. But it is slower: 6.4 minutes against 2.1 (3.6 without the build, which #1744 did not time). The 120 s double read of the name accounts for 2 minutes. The guide-step count drops to 9 when the npx route has a release (no clone, no build).
 
 **Method.** The #1744 method, with these changes.
 - **Start state:** a Cloudflare account, the tools of the guide already installed, and a new clone at the sha.
 - **Minutes:** wall clock from the clone to a passing admin login. Step 2 (install the tools) is not timed. The lead ran every command by script on the laptop (macOS).
 - **Guide steps (Free):** start-here.md step 1 items 1, 3, 4, 5 and 6 (item 2 is for Paid only), and steps 2 to 5.
 - **Typed values (Free):** the Cloudflare token, the account id and the site name.
+- **Guide steps (Paid, clone route):** the Workers Paid account with a workers.dev name, Node.js, the PlanetScale account and `pscale`, the Cloudflare token, the PlanetScale service token, the clone, the bundle build, the empty folder, the `export` lines, `worker add`, and the login.
+- **Typed values (Paid):** the Cloudflare token, the account id, `PSCALE_ORG`, the service token id and the service token, the site name, the token file name, and `A_BUNDLE_DIR`.
+- **Browser steps (Paid):** sign in, note the workers.dev name, turn on R2, make the Cloudflare token, copy the account id, the PlanetScale sign-up, and the PlanetScale service token.
 - **Browser steps (Free):** sign in, note the workers.dev name, turn on R2, make the token, copy the account id.
 - **Tokens:** each run used a per-run Cloudflare token with the guide's permissions, deleted after the run and read back 404.
 - **Limits:** one run per path, one reader of the guide (the lead), and not a user study.
