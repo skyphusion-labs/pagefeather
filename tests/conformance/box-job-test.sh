@@ -1104,6 +1104,20 @@ mutate "$here/box-job.sh" "$T/m/wa1.sh" '    elif load_sample "$SITE_WP"; then' 
 R=$T/m-wp-a-load; wp_kind_a "$R" "$T/m/wa1.sh"
 ok "MUTANT the loader branch removed: the wp arm no longer runs on kind a (the test can go red)" "$(grep -q 'runarm' "$R/calls" 2>/dev/null && echo 1 || echo 0)"
 
+for pair in WP:wp WC:wc WCAPI:wc-api; do
+  tag=${pair%:*}; arm=${pair#*:}
+  R=$T/expected-db-$tag; mkroot "$R" "$here"; mysql_creds "$R"
+  prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS="$arm" "EXPECT_DB_$tag=bl1203other"
+  ok "EXPECT_DB_$tag refuses the wrong database before work starts" "$(refused "$R" && grep -Fq "EXPECT_DB_$tag does not match MYSQL_DATABASE_$tag" "$R/out/STOP.txt" && echo 0 || echo 1)"
+done
+R=$T/expected-db-match; mkroot "$R" "$here"; mysql_creds "$R"
+prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=wp EXPECT_DB_WP=bl1203a
+ok "a matching expected database reaches apt-get" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/expected-db.sh" 'if [ -n "${!expected:-}" ] && [ "$d" != "${!expected}" ]; then' 'if false; then'
+R=$T/expected-db-mutant; mkroot "$R" "$here"; mysql_creds "$R"
+prerun "$R" "$T/m/expected-db.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=wp EXPECT_DB_WP=bl1203other
+ok "MUTANT a mismatched database reaches apt-get when the guard is removed" "$(wentOn "$R")"
+
 echo "-- pq1210 (#2101): DB_CLOCK_TICK and the serial arm, approach-a only; refused before any API call"
 for v in on off; do
   R=$T/p-dct-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded DB_CLOCK_TICK=$v

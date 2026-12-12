@@ -83,6 +83,8 @@
 #                versions cache stays ON); the preflight and conditions.txt print the provider. For WP_STORE=preloaded the lead loads the
 #                store from the laptop (docs/engineering/sample-store-into-throwaway-mysql.md).
 # MYSQL_DATABASE_T is <SITE_TAG><x>.
+# Set EXPECT_DB_WP, EXPECT_DB_WC or EXPECT_DB_WCAPI to require an exact database
+# name for that arm before the job contacts a site.
 # Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_WP login needs DDL rights (a PlanetScale
 # admin role password, short lived). WP_STORE=preloaded still skips the loader on kind a; approach-a has no loader here and needs it.
 set -u
@@ -290,7 +292,7 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
   [ "$bad" = 0 ]
 }
 tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs BEFORE any API call (MUST 1, 3). Reads names and the creds file; never prints a password
-  local bad=0 s t a d u p seen="" acct n pl
+  local bad=0 s t a d u p seen="" acct n pl expected
   [[ $SITE_TAG =~ $TAG_RE ]] || { echo "SITE_TAG must be 2 letters, 4 digits and an optional letter (for example cf1209): refused"; return 1; }
   [ "$SITE_TAG" != "$FORBID_TAG" ] || { echo "SITE_TAG is $FORBID_TAG: refused"; return 1; }
   [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a or approach-a, not $SITE_KIND"; bad=1; }
@@ -346,6 +348,10 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
     fi
     for t in $(arm_tags); do
       d=$(cred "MYSQL_DATABASE_$t"); u=$(cred "MYSQL_USER_$t")
+      expected=EXPECT_DB_$t
+      if [ -n "${!expected:-}" ] && [ "$d" != "${!expected}" ]; then
+        echo "$expected does not match MYSQL_DATABASE_$t: refused"; bad=1
+      fi
       [[ $d =~ $DB_RE ]] || { echo "MYSQL_DATABASE_$t [$d] is not $SITE_TAG<x> of a-z, 0-9, _: refused"; bad=1; }
       case $MYSQL_PROVIDER in
         azure) [[ $u =~ $AZ_USER_RE ]] || { echo "MYSQL_USER_$t is not an Azure MySQL user name (1 to 32 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; }
