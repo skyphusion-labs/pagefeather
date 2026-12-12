@@ -13,6 +13,16 @@
 # serves them), and a path whose key is longer than 1,024 bytes (R2's limit).
 # --list counts them.
 #
+# Content type (#1750, M14): the object is stored with a type, and the Worker serves that stored type.
+# R2_TYPES_FILE, when set, is lines of <key as --list prints it><TAB><type>: the key gets EXACTLY that
+# type (the pull of media-move.sh records the type each object has on the source). Otherwise the type
+# comes from the file name for passive kinds only (image except SVG, audio, video, PDF, plain text, CSS:
+# nosniff makes a style sheet of another type stop working);
+# every other name, .svg .html .htm .xhtml .xml .js and the rest, is stored as application/octet-stream,
+# the type WordPress itself gives a name it does not allow, so an upload is never made more active than
+# it was. A key that is already there is skipped only if it has the same size AND, when R2_TYPES_FILE
+# is set, the same stored type: a key with another type is sent again (so an old retyped upload is fixed).
+#
 # Resumable: a key that exists with the same size is not sent again. The
 # second run is the check: it must report 0 sent and 0 failed.
 # JOBS (default 8) requests at a time. The key goes to curl in a config file on
@@ -26,11 +36,19 @@
 # of a streak also mints a fresh credential (a temporary credential expires, deploy/wfp #273).
 set -euo pipefail
 # list <dir> [nul]: key, path, type, size. Tab and newline, or NUL after each field.
-list() { python3 -I - "$1" "${2:-}" <<'PY'
+list() { python3 -I - "$1" "${2:-}" "${R2_TYPES_FILE:-}" <<'PY'
 import mimetypes, os, sys, urllib.parse
 nul = sys.argv[2] == "nul"
 root = os.path.join(sys.argv[1], "uploads")
 skipped = {"php": 0, "dot": 0, "long": 0}
+types = {}
+if sys.argv[3]:
+    with open(sys.argv[3]) as tf:
+        for line in tf:
+            k, _, t = line.rstrip("\n").partition("\t")
+            if k and t:
+                types[k] = t
+passive = ("image/", "audio/", "video/")
 if os.path.isdir(root):
     for d, dirs, files in os.walk(root):
         dirs[:] = sorted(x for x in dirs if not x.startswith("."))
@@ -49,8 +67,12 @@ if os.path.isdir(root):
             if len(key.encode()) > 1024:
                 skipped["long"] += 1
                 continue
-            ctype = mimetypes.guess_type(f)[0] or "application/octet-stream"
-            row = (urllib.parse.quote(key, safe="/"), p, ctype, str(os.path.getsize(p)))
+            qkey = urllib.parse.quote(key, safe="/")
+            ctype = types.get(qkey)
+            if ctype is None:
+                g = mimetypes.guess_type(f)[0] or "application/octet-stream"
+                ctype = g if (g.startswith(passive) and g != "image/svg+xml") or g in ("application/pdf", "text/plain", "text/css") else "application/octet-stream"
+            row = (qkey, p, ctype, str(os.path.getsize(p)))
             sys.stdout.write("".join(x + "\0" for x in row) if nul else "\t".join(row) + "\n")
 print(f"# skipped php={skipped['php']} dot={skipped['dot']} long={skipped['long']}", file=sys.stderr)
 PY
@@ -124,10 +146,11 @@ one() {
   local key=$1 path=$2 ctype=$3 size=$4 have hc code t0=$SECONDS refreshed=""
   s3() { curl -q -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:auto:s3" "$@"; }
   while :; do
-    have=$(s3 -I -o /dev/null -w '%{http_code} %header{content-length}' "$EP/$B/$key" 2>/dev/null) || have="000 -"
+    have=$(s3 -I -o /dev/null -w '%{http_code} %header{content-length} %header{content-type}' "$EP/$B/$key" 2>/dev/null) || have="000 -"
     hc=${have%% *}
     case "$hc" in
-      200) [ "$have" = "200 $size" ] && { echo skip; return; }; break ;;
+      200) if [ -n "${R2_TYPES_FILE:-}" ]; then [ "$have" = "200 $size $ctype" ] && { echo skip; return; }
+           else case "$have" in "200 $size"|"200 $size "*) echo skip; return ;; esac; fi; break ;;
       404) break ;;
       *) [ $((SECONDS - t0)) -lt "${R2_RETRY_S:-90}" ] || { echo "fail head $hc $key"; return; }
          case "$hc" in 401|403) [ -n "$refreshed" ] || { r2_refresh; refreshed=1; } ;; esac; sleep "${R2_RETRY_STEP:-3}" ;;
