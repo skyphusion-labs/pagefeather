@@ -1,0 +1,13 @@
+{
+  "stats": {
+    "startTime": "2026-12-12T10:06:56.282Z",
+    "duration": 349959.09099999996,
+    "expected": 21,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  },
+  "failed": [
+    "allows an existing post to be deleted using the Trash button"
+  ]
+}

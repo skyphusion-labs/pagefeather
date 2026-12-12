@@ -1,0 +1,35 @@
+recorded 2026-12-12T10:36:06Z (a row compares these with hb1202c: fewer tests, a longer cron interval, a preseed, a renamed event or 4 login tries can each lower a count with no fix)
+pagefeather_sha=ed4f122c50909978b14d773c6d506f1bad48f060 requested=ed4f122c50909978b14d773c6d506f1bad48f060
+job_script_sha256=2f98bf2d7e4590ee029d51f5453be00ef05333e712a2ad659b10071934887d11
+sites: wp=az1212aa wc=az1212b wc-api=az1212c; browser=browser-run workers=1
+tier: kind=approach-a PF_TIER=Hyperdrive arms=serial wp (b-dosql: WfP; kind a and approach A: Hyperdrive, BL1681-ANSWER)
+stack: account 32ce15b8... (a test account; the production account is refused) tag=az1212 namespace=none outbound=none sitemap_title=none site_map_id= state_bucket=az1212-tfstate
+database: azure, one database per site (made by the lead); HYPERDRIVE_PROVIDER=azure, object-cache versions cache expected ON; the wp store on kind a: preloaded
+db_clock_tick: unset (approach-a only; exported to deploy.sh for every site this job adds)
+object_cache_seqlock: unset (approach-a only; exported to deploy.sh for every site this job adds)
+object_cache_l2: unset (approach-a only; exported to deploy.sh for every site this job adds)
+boot_sql_prefetch: unset (approach-a only; exported to deploy.sh for every site this job adds; deploy/ reads it once #2246 lands)
+placement: aws:us-east-1 (creds.env PLACEMENT, the Worker [placement] of every site this job adds; checked in the preflight against render-conf.sh placement_check)
+arm cache: not requested
+arm serial: rounds=10 window 2026-12-12T10:27:13Z .. 2026-12-12T10:29:43Z (UTC; serial.csv.txt, one request at a time, 300 ms before each)
+arm wp window: 2026-12-12T10:29:43Z .. 2026-12-12T10:35:15Z (UTC, from the first seed request to the end of the run)
+  arm wp PF_TIER=Hyperdrive
+job failures: none
+cron_interval_ms: engine default 60000 (index.js at this sha)
+cron_interval_ms site az1212aa (read back from the deploy record): not read back here (approach A: deploy.sh reads it; there is no deploy/wfp record)
+preseed: none ran
+sample store (wp arm, site az1212aa): store preloaded by the lead into az1212aa (no loader ran; this job did not load it); admin password set through /_admin-password; Store API products 2609 (want 2609)
+arm wp tests: {"expected":22,"unexpected":0,"skipped":0,"flaky":0,"duration":250556.74}
+arm wp total: 22 of expected 22 for tier approach-a (MATCH)
+arm wc tests: no report (the arm did not run to a report)
+arm wc-api tests: no report (the arm did not run to a report)
+seed seed-wp.log: login_attempts": 1 
+event-name 'write-loss' occurs 200 time(s) in runtime at this sha (0 = renamed or gone)
+event-name 'php-fatal' occurs 22 time(s) in runtime at this sha (0 = renamed or gone)
+event-name 'frame-stranded' occurs 11 time(s) in runtime at this sha (0 = renamed or gone)
+event-name 'frame-rollback-failed' occurs 6 time(s) in runtime at this sha (0 = renamed or gone)
+event-name 'frame-recover' occurs 10 time(s) in runtime at this sha (0 = renamed or gone)
+event-name 'memory-reset' occurs 1 time(s) in runtime at this sha (0 = renamed or gone)
+event-name 'x-write-loss' occurs 67 time(s) in runtime at this sha (0 = renamed or gone)
+event-name 'x-platform-error' occurs 17 time(s) in runtime at this sha (0 = renamed or gone)
+log query: not run on the box; the row's query must state its cap (2,000 events per slice) and the window of each arm from job.log
