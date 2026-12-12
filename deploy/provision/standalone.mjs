@@ -39,7 +39,7 @@ import { resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret } from './shared.mjs';
-import { activeVersionBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, buildScriptForm } from './ops.mjs';
+import { activeVersionBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, buildScriptForm } from './ops.mjs';
 import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
@@ -437,12 +437,21 @@ async function addRun(ctx, a, env, io, adminPassword) {
   } catch (e) {
     throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind)}`);
   }
+  // pagefeather#2366: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table here, as provision.mjs does (#734). Before this
+  // the standalone door never made it, and the check below only WARNed on "no table", so the summary said passed on an Azure site with no table.
+  // A failure here is logged, not thrown: the check judges the site next, and with versionsRequired a missing table is red (exit 1).
+  if (a.kind === 'a' && versionsOn) {
+    try {
+      const ocv = await (io.ensureVersions || ensureCacheVersions)({ scriptName: a.name, hostname: `${a.name}.${sub}.workers.dev`, spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch });
+      err(ocv.complete ? `worker add: the object cache versions table is complete${ocv.installed ? ' (installed)' : ''}.` : `worker add: the object cache versions table is NOT complete (${ocv.reason || 'the read-back is not complete'}).`);
+    } catch (e) { err(`worker add: the object cache versions table could not be made (${e && e.message}).`); }
+  }
   // O3: the post-install check (#1723), approach A only: judge the new site as the operator and as a visitor before calling it done. The site
   // token is the one generated above (in memory; the check sends it only in the x-spike-token header of a request to this site's own origin).
   let check = null;
   if (a.kind === 'a') {
     check = await checkSite({
-      origin, token: spike, kind: 'a', versionsOn,
+      origin, token: spike, kind: 'a', versionsOn, versionsRequired: true,
       waitMs: io.checkWaitMs ?? 90000, noSiteWaitMs: io.checkWaitMs ?? 75000, // checkWaitMs: tests only
       withholdFirstFailure: Boolean(env.CI || env.GITHUB_ACTIONS), log: err,
       sleep: sleepOf(io),

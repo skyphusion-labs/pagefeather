@@ -46,7 +46,7 @@ const HTTP_OK_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/; // http:// send
 const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is printed as printable ASCII only
 
 export async function checkSite({
-  origin, token, kind = 'a', woo, versionsOn = true, fetchImpl = fetch,
+  origin, token, kind = 'a', woo, versionsOn = true, versionsRequired = false, fetchImpl = fetch,
   timeoutMs = 60000, settleMs = 2000, hitWaitMs = 30000, hitStepMs = 3000, waitMs = 0, retryMs = 3000, withholdFirstFailure = false,
   noSiteWaitMs = 0, stopOnSameAccountRefusal = false, log = () => {},
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -218,6 +218,7 @@ export async function checkSite({
       else if (d.table && d.complete) add('PASS', '/_ocversions: the versions table and its triggers are complete');
       else if (d.table) fail('/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options');
       else if (!versionsOn) add('PASS', '/_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)');
+      else if (noTable && versionsRequired) fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table (the Worker answers x-oc-versions: no-table); this door installs the table itself, so a missing table is a failed install, not a safe state. Finish with POST /_ocversions?op=install');
       else if (noTable) add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe)');
       else fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached');
     }
