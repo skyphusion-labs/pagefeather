@@ -41,6 +41,8 @@ function world(scn, perma = '', plain = false) {
     if (op) {
       const hdr = { 'x-d1-failures': '0' };
       if (scn === 'failures2' && u.pathname === '/') { hdr['x-d1-failures'] = '2'; hdr['x-d1-first-failure'] = `Table 'ggc.wp_skyph_cache_versions' doesn't exist (errno 1146)\u001b[31m | SELECT v FROM t WHERE s = '${LONG}'`; }
+      if (scn === 'longheaders') hdr['x-d1-failures'] = u.pathname === '/' ? '9'.repeat(512) : 'x'.repeat(512);
+      if (scn === 'longredirect' && u.pathname === '/') return j('', 302, { location: 'https://' + 'a'.repeat(512) + '/private' });
       if (scn === 'nohdr' && u.pathname === '/') delete hdr['x-d1-failures'];
       if (scn === 'ctl' && u.pathname === '/') hdr['x-d1-failures'] = 'x\u001b[31mRED';
       if (scn === 'ctlredirect' && u.pathname === '/') return j('', 301, { location: 'https://oth\u001b[2Jer.example/shop' });
@@ -50,10 +52,10 @@ function world(scn, perma = '', plain = false) {
       return j('<html>', 200, hdr);
     }
     // pagefeather#1960 worlds: the answer by read number n of one guest path (the first read is n 1).
-    const st = scn === 'ctl' ? 'BYPASS\u001b[1;31m' : scn === 'bypass2' ? 'BYPASS' : scn === 'dynamic' ? 'DYNAMIC'
+    const st = scn === 'longheaders' ? 'B'.repeat(512) : scn === 'ctl' ? 'BYPASS\u001b[1;31m' : scn === 'bypass2' ? 'BYPASS' : scn === 'dynamic' ? 'DYNAMIC'
       : scn === 'miss3' ? (n >= 3 ? 'HIT' : 'MISS') : scn === 'expired3' ? (n >= 3 ? 'HIT' : 'expired') : scn === 'missforever' ? 'MISS'
       : scn === 'missupd' ? (n >= 3 ? 'UPDATING' : 'MISS') : /^(UPDATING|STALE|REVALIDATED)$/i.test(scn) ? scn : n >= 2 ? 'HIT' : 'MISS';
-    return j('<html>', 200, { 'cf-cache-status': st, 'cache-control': scn === 'ctl' ? 'private\u001b[2Jx' : 'private, no-store' });
+    return j('<html>', 200, { 'cf-cache-status': st, 'cache-control': scn === 'longheaders' ? 'c'.repeat(512) : scn === 'ctl' ? 'private\u001b[2Jx' : 'private, no-store' });
   };
   return { reqs, fetchImpl };
 }
@@ -161,6 +163,12 @@ x = await run('good', { plain: true, perma: `/?product=${s200}a` });
 ok('slug of 201 characters: refused, not requested', x.r.ok && !x.w.reqs.some((q) => q.url.includes('/?product=')));
 x = await run('ctl'); rules('ctl', x);
 ok('ctl: red, no control character in the report, the printable part is named', !x.r.ok && !/[^\x20-\x7e\n]/.test(x.text) && x.text.includes('cf-cache-status [BYPASS[1;31m]') && x.text.includes('is [x[31mRED], not a number') && x.text.includes('cache-control [private[2Jx]'));
+x = await run('longheaders');
+ok('long numeric failure count: red, at most 80 characters shown', !x.r.ok && x.text.includes('x-d1-failures is ' + '9'.repeat(80)) && !x.text.includes('9'.repeat(81)));
+ok('long invalid failure count: red, at most 80 characters shown', !x.r.ok && x.text.includes('is [' + 'x'.repeat(80) + '], not a number'));
+ok('long cache headers: red, at most 80 characters per value', !x.r.ok && x.text.includes('cf-cache-status [' + 'B'.repeat(80) + '], cache-control [' + 'c'.repeat(80) + ']'));
+x = await run('longredirect');
+ok('long redirect host: red, at most 80 characters shown', !x.r.ok && x.text.includes('host [' + 'a'.repeat(80) + ']'));
 x = await run('ctlredirect'); rules('ctlredirect', x);
 ok('ctlredirect: red, no control character in the report, the host is named without it', !x.r.ok && !/[^\x20-\x7e\n]/.test(x.text) && x.text.includes('host [oth[2Jer.example]'));
 x = await run('good', { kind: 'b-dosql' });

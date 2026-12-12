@@ -44,6 +44,8 @@ function plainProductPath(p) {
 const QUERY_PRODUCT_RE = /^\/\?product=[a-z0-9][a-z0-9-]{0,199}$/;
 const HTTP_OK_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/; // http:// sends the token in clear text: loopback only
 const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is printed as printable ASCII only
+const REPLY_DETAIL_LIMIT = 80;
+const shortHeader = (s) => san(s).slice(0, REPLY_DETAIL_LIMIT);
 
 export async function checkSite({
   origin, token, kind = 'a', woo, versionsOn = true, versionsRequired = false, fetchImpl = fetch,
@@ -81,7 +83,7 @@ export async function checkSite({
     if (r.status >= 300 && r.status < 400) {
       const loc = r.h.get('location') || '';
       const host = san(loc).replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '');
-      fail(`${label}: HTTP ${r.status}, a redirect to host [${host || 'none'}]; the check never follows one with the token`);
+      fail(`${label}: HTTP ${r.status}, a redirect to host [${host.slice(0, REPLY_DETAIL_LIMIT) || 'none'}]; the check never follows one with the token`);
     } else if (r.status === 0) fail(`${label}: no answer within ${Math.round(timeoutMs / 1000)}s (a timeout or a connection failure)`);
     else fail(`${label}: HTTP ${r.status}, not 200`);
   };
@@ -163,9 +165,9 @@ export async function checkSite({
     if (r.status !== 200) { notOk(`operator GET ${p}`, r); continue; }
     const f = r.h.get('x-d1-failures');
     if (f === null) { fail(`operator GET ${p}: no x-d1-failures header (the answer cannot be judged; fail closed)`); continue; }
-    if (!/^[0-9]+$/.test(f)) { fail(`operator GET ${p}: x-d1-failures is [${san(f)}], not a number`); continue; }
+    if (!/^[0-9]+$/.test(f)) { fail(`operator GET ${p}: x-d1-failures is [${shortHeader(f)}], not a number`); continue; }
     if (f !== '0') {
-      fail(`operator GET ${p}: x-d1-failures is ${f}`);
+      fail(`operator GET ${p}: x-d1-failures is ${shortHeader(f)}`);
       const first = r.h.get('x-d1-first-failure');
       if (first !== null) {
         if (withholdFirstFailure) add('NOTE', 'first failure: withheld (CI is set; it can hold site data)');
@@ -205,7 +207,7 @@ export async function checkSite({
     const up = (st || '').toUpperCase();
     // HIT, UPDATING, STALE and REVALIDATED are served from the edge cache (a page past its TTL answers UPDATING while it renews).
     if (up === 'HIT' || up === 'UPDATING' || up === 'STALE' || up === 'REVALIDATED') add('PASS', `guest GET ${p}: second answer cf-cache-status ${up}${up === 'HIT' ? '' : ' (served from the edge cache)'}${waitedMs ? ` after ${Math.round(waitedMs / 1000)} s` : ''}`);
-    else fail(`guest GET ${p}: second answer is not a HIT (cf-cache-status [${san(st || 'absent')}], cache-control [${san(r2.h.get('cache-control') || 'absent')}]); the page is not edge-cached. Read x-d1-failures as the operator for the cause`);
+    else fail(`guest GET ${p}: second answer is not a HIT (cf-cache-status [${shortHeader(st || 'absent')}], cache-control [${shortHeader(r2.h.get('cache-control') || 'absent')}]); the page is not edge-cached. Read x-d1-failures as the operator for the cause`);
   }
 
   if (kind === 'a') {

@@ -75,9 +75,10 @@ mutate "a product path with a . segment is requested" "if (p.split('/').includes
 mutate "a product path with a .. segment is requested" "if (p.split('/').includes('..')) return false;" "if (false) return false;"
 mutate "a product path with a % is requested" "if (p.includes('%')) return false;" "if (false) return false;"
 mutate "the path charset admits a backslash or a control character" "const PRODUCT_PATH_RE = /^\\/[A-Za-z0-9._~%/-]*\$/;" "const PRODUCT_PATH_RE = /^\\/[^?#]*\$/;"
+mutate "reply headers are printed without a length limit" 'const REPLY_DETAIL_LIMIT = 80;' 'const REPLY_DETAIL_LIMIT = Infinity;'
 mutate "the Location host is printed raw" 'const host = san(loc).replace(' 'const host = loc.replace('
-mutate "cache-control is printed raw" "san(r2.h.get('cache-control') || 'absent')" "(r2.h.get('cache-control') || 'absent')"
-mutate "x-d1-failures is printed raw" 'is [${san(f)}], not a number' 'is [${f}], not a number'
+mutate "cache-control is printed raw" "shortHeader(r2.h.get('cache-control') || 'absent')" "(r2.h.get('cache-control') || 'absent')"
+mutate "x-d1-failures is printed raw" 'is [${shortHeader(f)}], not a number' 'is [${f}], not a number'
 mutate "the first failure is printed raw" 'const clean = san(first);' 'const clean = first;'
 # pagefeather#1799: the permalink mode picks the shop and product paths; the query form is exactly /?product=<slug>
 mutate "plain mode keeps the hardcoded /shop/" "paths[1] = '/?post_type=product';" "paths[1] = '/shop/';"
