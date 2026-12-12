@@ -5,7 +5,7 @@
 // are refused where the old character class passed them.
 //   node deploy/provision/tests/provider-caps-test.mjs
 import { readFileSync } from 'node:fs';
-import { ALLOWED_SQL_MODES, PROVIDER_CAPS, WP_SQL_MODE, providerCaps, providerSqlMode, sqlModeOk, providerFromHost, resolveProvider } from '../provider-caps.mjs';
+import { ALLOWED_SQL_MODES, PROVIDER_CAPS, WP_SQL_MODE, providerCaps, providerSqlMode, sqlModeOk, providerFromHost, resolveProvider, managedMysqlOrigin } from '../provider-caps.mjs';
 import { aVars, aBindings, aCacheInputs } from '../wp-site-config.mjs';
 import { parseArgs } from '../cli.mjs';
 import { parseOperatorApproachA } from '../server-config.mjs';
@@ -29,6 +29,14 @@ ok('an unknown provider has no mode (never a default)', providerSqlMode('__proto
 // the frozen entries cannot be edited by a caller
 const caps = providerCaps('planetscale'); try { caps.triggers = true; } catch { /* strict mode throws */ }
 ok('a capability entry cannot be changed by a caller', providerCaps('planetscale').triggers === false);
+
+const managedCa = '01234567-89ab-cdef-0123-456789abcdef';
+const cloudSql = (host) => managedMysqlOrigin('gcp', host, '3306', managedCa);
+ok('Cloud SQL DNS origins verify the server identity', cloudSql('mysql.example.com').mtls.sslmode === 'VERIFY_IDENTITY');
+ok('Cloud SQL dotted-decimal IPv4 origins verify the instance CA', cloudSql('203.0.113.10').mtls.sslmode === 'VERIFY_CA');
+for (const host of ['127.0.0.1', '10.0.0.5', '169.254.169.254', '0x7f.1', '0177.0.0.1', '127.1', '2130706433', '172.16.0.1', '192.168.0.1']) {
+  ok(`Cloud SQL refuses a local or non-canonical IP: ${host}`, throws(() => cloudSql(host)));
+}
 
 // 2. the allowlist
 ok('the PlanetScale mode passes', sqlModeOk(WP_SQL_MODE));
@@ -114,6 +122,14 @@ const PSH = 'x.connect.psdb.cloud';
 ok('1722: resolve: nothing stated, PlanetScale host -> planetscale', resolveProvider(undefined, PSH) === 'planetscale' && resolveProvider('', PSH) === 'planetscale' && resolveProvider(null, PSH) === 'planetscale');
 ok('1722: resolve: nothing stated, unknown host -> undefined', resolveProvider(undefined, 'db.example.com') === undefined);
 ok('1722: resolve: agreeing', resolveProvider('planetscale', PSH) === 'planetscale' && resolveProvider('azure', 'x.mysql.database.azure.com') === 'azure' && resolveProvider('external', 'db.example.com') === 'external');
+const RDS = 'wp.abc123.us-east-1.rds.amazonaws.com';
+const AURORA = 'wp.cluster-abc123.us-east-1.rds.amazonaws.com';
+const READER = 'wp.cluster-ro-abc123.us-east-1.rds.amazonaws.com';
+ok('AWS MySQL and Aurora writer endpoints resolve to aws', [RDS, AURORA].every((host) => resolveProvider(undefined, host) === 'aws' && resolveProvider('aws', host) === 'aws'));
+ok('AWS supports the versions triggers and uses the server SQL mode', providerCaps('aws')?.triggers === true && providerSqlMode('aws') === '');
+ok('AWS reader and custom cluster endpoints are refused', [READER, 'wp.cluster-custom-abc123.us-east-1.rds.amazonaws.com'].every((host) => throws(() => resolveProvider('aws', host))));
+ok('AWS stated on another host is refused, including lookalike suffixes', ['db.example.com', RDS + '.example.com'].every((host) => throws(() => resolveProvider('aws', host))));
+ok('AWS origin remains usable by an existing external provider selection', resolveProvider('external', RDS) === 'external');
 // #2306 (ernst F11): the Azure MySQL suffix is in the table, matched exactly with its leading dot, both directions.
 const AZH = 'srv1.mysql.database.azure.com';
 ok('2306 F11: an Azure host is azure, with nothing stated and with azure stated', providerFromHost(AZH) === 'azure' && resolveProvider(undefined, AZH) === 'azure' && resolveProvider('azure', AZH) === 'azure');

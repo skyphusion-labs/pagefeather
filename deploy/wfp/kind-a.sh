@@ -113,6 +113,22 @@ print("yes" if any(isinstance(x, dict) and x.get("title") == sys.argv[1] for x i
   echo unknown
 }
 
+# A CA enables AWS discovery for new configs. Cloud SQL needs an explicit provider.
+a_managed_mysql_prepare() {
+  local answer
+  MYSQL_HYPERDRIVE_SSLMODE=
+  if [ -z "${HYPERDRIVE_PROVIDER:-}" ] && [ -n "${MYSQL_HOST:-}" ] && [ -n "${MYSQL_CA_CERTIFICATE_ID:-}" ]; then
+    answer=$(caps_ask provider-from-host "$MYSQL_HOST") || return 2
+    if [ "$answer" = host-provider:aws ]; then
+      HYPERDRIVE_PROVIDER=aws
+      export HYPERDRIVE_PROVIDER
+    fi
+  fi
+  case "${HYPERDRIVE_PROVIDER:-}" in aws|gcp) ;; *) return 0 ;; esac
+  provider_from_host || return 2
+  if [ -z "${ADOPT_HD_ID:-}" ]; then managed_mysql_prepare || return 2; fi
+}
+
 # a_inputs_check: the inputs of a kind a site add, before any step. The database is named by MYSQL_HOST,
 # MYSQL_PORT (3306), MYSQL_DATABASE and MYSQL_USER; MYSQL_PASSWORD goes to Hyperdrive only. PLACEMENT is required
 # (render-conf.sh placement_check, the same rule as deploy.sh): the Worker runs next to the database (#1054).
@@ -159,9 +175,12 @@ hd_limit_check() {
 hd_create() {
   local s=$1 out code id
   out=$(python3 -I -c 'import json, os, sys
-print(json.dumps({"name": sys.argv[1], "caching": {"disabled": True}, "origin": {"scheme": "mysql",
+body = {"name": sys.argv[1], "caching": {"disabled": True}, "origin": {"scheme": "mysql",
   "host": os.environ["MYSQL_HOST"], "port": int(os.environ.get("MYSQL_PORT") or 3306), "database": os.environ["MYSQL_DATABASE"],
-  "user": os.environ["MYSQL_USER"], "password": os.environ["MYSQL_PASSWORD"]}}))' "$(hd_name "$s")" \
+  "user": os.environ["MYSQL_USER"], "password": os.environ["MYSQL_PASSWORD"]}}
+if sys.argv[2]:
+    body["mtls"] = {"sslmode": sys.argv[2], "ca_certificate_id": sys.argv[3]}
+print(json.dumps(body))' "$(hd_name "$s")" "${MYSQL_HYPERDRIVE_SSLMODE:-}" "${MYSQL_CA_CERTIFICATE_ID:-}" \
     | api POST "/hyperdrive/configs" -H "Content-Type: application/json" --data-binary @-) || return 1
   code=${out##*$'\n'}
   id=$(printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, re, sys
@@ -181,10 +200,27 @@ hd_readback() {
   out=$(api GET "/hyperdrive/configs/$2") || return 1
   code=${out##*$'\n'}
   [ "$code" = 200 ] || { echo "site $1: Hyperdrive config $2 does not read back (HTTP $code)" >&2; return 1; }
-  printf '%s' "${out%$'\n'*}" | python3 -I -c 'import json, sys
+  printf '%s' "${out%$'\n'*}" | python3 -I -c 'import ipaddress, json, sys
 r = json.load(sys.stdin).get("result") or {}
-ok = (sys.argv[2] == "adopted" or r.get("name") == sys.argv[1]) and (r.get("origin") or {}).get("scheme") == "mysql" and (r.get("caching") or {}).get("disabled") is True
-sys.exit(0 if ok else 1)' "$(hd_name "$1")" "${3:-}" || { echo "site $1: Hyperdrive config $2 reads back with another name, scheme or caching on" >&2; return 1; }
+origin = r.get("origin") or {}
+ok = (sys.argv[2] == "adopted" or r.get("name") == sys.argv[1]) and origin.get("scheme") == "mysql" and (r.get("caching") or {}).get("disabled") is True
+provider = sys.argv[3]
+required = "VERIFY_IDENTITY" if provider in ("aws", "gcp") else None
+if provider == "gcp":
+    host = origin.get("host")
+    if not isinstance(host, str) or not host:
+        sys.exit(1)
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        pass
+    else:
+        required = "VERIFY_CA"
+if required:
+    tls = r.get("mtls") or {}
+    ca_id = tls.get("ca_certificate_id")
+    ok = ok and tls.get("sslmode") == required and bool(ca_id) and (not sys.argv[4] or ca_id == sys.argv[4])
+sys.exit(0 if ok else 1)' "$(hd_name "$1")" "${3:-}" "${HYPERDRIVE_PROVIDER:-}" "${MYSQL_CA_CERTIFICATE_ID:-}" || { echo "site $1: Hyperdrive config $2 reads back with an unexpected name, scheme, cache or TLS setting" >&2; return 1; }
   if [ "${3:-}" = adopted ]; then echo "  Hyperdrive config $2 (adopted, made by deploy/onboard): MySQL, query caching off (read back)" >&2
   else echo "  Hyperdrive config $(hd_name "$1") ($2): MySQL, query caching off (read back)" >&2; fi
 }

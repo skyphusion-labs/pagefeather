@@ -228,6 +228,61 @@ r=$(envrun HYPERDRIVE_ID="$ID" python3 -I "$AE" 2>/dev/null); ok "no file: the i
 envrun HYPERDRIVE_ID="$ID2" python3 -I "$AE" "$T/o.env" >/dev/null 2>&1; rc=$?; ok "the file and the environment disagree: refused (exit $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
 envrun python3 -I "$AE" >/dev/null 2>&1; rc=$?; ok "no file and no id: refused (exit $rc)" "$([ "$rc" = 2 ] && echo 1 || echo 0)"
 
+echo "Managed MySQL uses the account CA and reads TLS back from Hyperdrive"
+(
+  export ROOT WFP
+  . "$WFP/kind-a.sh"; . "$ROOT/deploy/lib/provider.sh"
+  export MYSQL_USER=wp MYSQL_DATABASE=wordpress MYSQL_PASSWORD="$CANARY" MYSQL_PORT=3307
+  export MYSQL_CA_CERTIFICATE_ID=01234567-89ab-cdef-0123-456789abcdef
+  hd_name() { printf 'wp-wfp-%s' "$1"; }
+  api() {
+    if [ "$1" = POST ]; then
+      cat > "$T/managed-origin.json"
+      printf '{"success":true,"result":{"id":"%s"}}\n200' "$ID"
+    else
+      python3 -I -c 'import json, sys
+with open(sys.argv[1]) as body_file:
+    body = json.load(body_file)
+if sys.argv[2] == "missing":
+    body.pop("mtls")
+elif sys.argv[2] == "ca-only":
+    body["mtls"]["sslmode"] = "VERIFY_CA"
+print(json.dumps({"result": body}))' "$T/managed-origin.json" "${TEST_TLS:-}"
+      printf 200
+    fi
+  }
+  for origin in aws gcp-ip gcp-dns; do
+    case "$origin" in
+      aws)
+        unset HYPERDRIVE_PROVIDER
+        export MYSQL_HOST=wp.cluster-abc123.us-east-1.rds.amazonaws.com
+        provider=aws mode=VERIFY_IDENTITY ;;
+      gcp-ip)
+        export MYSQL_HOST=203.0.113.10 HYPERDRIVE_PROVIDER=gcp
+        provider=gcp mode=VERIFY_CA ;;
+      gcp-dns)
+        export MYSQL_HOST=mysql.example.com HYPERDRIVE_PROVIDER=gcp
+        provider=gcp mode=VERIFY_IDENTITY ;;
+    esac
+    a_managed_mysql_prepare || exit 1
+    [ "$HYPERDRIVE_PROVIDER" = "$provider" ] || exit 1
+    [ "$(hd_create sample 2>"$T/managed.err")" = "$ID" ] || exit 1
+    python3 -I - "$T/managed-origin.json" "$mode" "$MYSQL_CA_CERTIFICATE_ID" <<'PYEOF' || exit 1
+import json, sys
+with open(sys.argv[1]) as body_file:
+    body = json.load(body_file)
+assert body["origin"]["port"] == 3307 and body["caching"]["disabled"] is True
+assert body["mtls"] == {"sslmode": sys.argv[2], "ca_certificate_id": sys.argv[3]}
+PYEOF
+    hd_readback sample "$ID" adopted >/dev/null 2>&1 || exit 1
+    if TEST_TLS=missing hd_readback sample "$ID" adopted >/dev/null 2>&1; then exit 1; fi
+    if [ "$mode" = VERIFY_IDENTITY ] && TEST_TLS=ca-only hd_readback sample "$ID" adopted >/dev/null 2>&1; then exit 1; fi
+    if MYSQL_CA_CERTIFICATE_ID= a_managed_mysql_prepare >/dev/null 2>&1; then exit 1; fi
+  done
+)
+rc=$?
+ok "AWS and Cloud SQL creates and adopts require the correct TLS mode" "$([ "$rc" = 0 ] && echo 1 || echo 0)"
+
 echo "9. R1: a_adopt_resolve, hd_state and hd_delete (the API is a stub)"
 ( # a subshell: the stubs and the sourced file stay here
   export ROOT WFP; . "$WFP/kind-a.sh"; . "$ROOT/deploy/lib/provider.sh"

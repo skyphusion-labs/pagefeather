@@ -40,6 +40,8 @@ const ALLOWED = new Set(ALLOWED_SQL_MODES);
 // request reads a table that does not exist and the page cache never stores, ps1204 #1713).
 export const PROVIDER_CAPS = new Map([
   ['planetscale', Object.freeze({ sqlMode: WP_SQL_MODE, triggers: false })],
+  ['aws', Object.freeze({ sqlMode: '', triggers: true })],
+  ['gcp', Object.freeze({ sqlMode: '', triggers: true })],
   ['azure', Object.freeze({ sqlMode: '', triggers: true })],
   ['vultr', Object.freeze({ sqlMode: '', triggers: true })],
   ['external', Object.freeze({ sqlMode: '', triggers: true })],
@@ -68,7 +70,7 @@ export function providerSqlMode(provider) {
 // #2306 (ernst F11): the Azure Database for MySQL suffix is known too, so `planetscale` stated on an Azure host is refused, and `azure`
 // stated on a PlanetScale host is refused. Each suffix is matched exactly, with its leading dot: `x.mysql.database.azure.com.example.com`
 // and the bare `mysql.database.azure.com` are not Azure.
-const HOST_SUFFIXES = Object.freeze([['.connect.psdb.cloud', 'planetscale'], ['.mysql.database.azure.com', 'azure']]);
+const HOST_SUFFIXES = Object.freeze([['.connect.psdb.cloud', 'planetscale'], ['.mysql.database.azure.com', 'azure'], ['.rds.amazonaws.com', 'aws']]);
 export function normalizeHost(host) {
   if (typeof host !== 'string') return null;
   let h = host.trim().toLowerCase();
@@ -92,14 +94,68 @@ export function resolveProvider(stated, host) {
   // #1753: a non-empty host that is not in plain form is refused, not "not known". An empty or non-string host is "not known".
   if (typeof host === 'string' && host !== '' && normalizeHost(host) === null) throw new Error('the Hyperdrive origin host is not in plain form; refused');
   const fromHost = providerFromHost(host);
-  if (stated === undefined || stated === null || stated === '') return fromHost === null ? undefined : fromHost;
+  const inferred = stated === undefined || stated === null || stated === '';
+  if ((stated === 'aws' || (inferred && fromHost === 'aws')) && host) checkAwsMysqlHost(host);
+  if (inferred) return fromHost === null ? undefined : fromHost;
   if (!providerCaps(stated)) throw new Error(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
   // `external` on an Azure host is kept: an Azure server is also "your own MySQL", and the two have the same capabilities (no mode, triggers on).
-  if (fromHost !== null && fromHost !== stated && !(fromHost === 'azure' && stated === 'external')) throw new Error(`provider ${stated} disagrees with the provider of the Hyperdrive origin host (${fromHost}); refused`);
+  if (fromHost !== null && fromHost !== stated && !(['azure', 'aws'].includes(fromHost) && stated === 'external')) throw new Error(`provider ${stated} disagrees with the provider of the Hyperdrive origin host (${fromHost}); refused`);
   if (fromHost === null && stated === 'planetscale') throw new Error('provider planetscale disagrees with the Hyperdrive origin host (not a PlanetScale host); refused');
   // #2306 (ernst F11): `azure` on a plain host that is not an Azure MySQL host is refused. An empty host is "not known", as before.
   if (fromHost === null && stated === 'azure' && typeof host === 'string' && host.trim() !== '') throw new Error('provider azure disagrees with the Hyperdrive origin host (not an Azure MySQL host); refused');
   return stated;
+}
+
+function checkAwsMysqlHost(host) {
+  const name = normalizeHost(host);
+  if (!name || !/^[a-z0-9-]+\.[a-z0-9-]+\.[a-z]{2}(?:-[a-z0-9]+)+-\d+\.rds\.amazonaws\.com$/.test(name)) {
+    throw new Error('MYSQL_HOST must be an RDS MySQL instance or Aurora MySQL writer endpoint');
+  }
+  if (/^(cluster-ro-|cluster-custom-|proxy-)/.test(name.split('.')[1])) {
+    throw new Error('MYSQL_HOST must use an RDS instance or Aurora writer endpoint');
+  }
+  return name;
+}
+
+const DOTTED_IPV4 = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/;
+
+// DNS origins verify the server name. Cloud SQL IPv4 origins need a per-instance CA.
+export function managedMysqlTlsMode(provider, host) {
+  return provider === 'gcp' && DOTTED_IPV4.test(host) ? 'VERIFY_CA' : 'VERIFY_IDENTITY';
+}
+
+function checkCloudSqlHost(name) {
+  const message = 'MYSQL_HOST must be a Cloud SQL DNS name or an IPv4 address in dotted decimal';
+  let parsed;
+  try { parsed = new URL(`http://${name}`).hostname; }
+  catch { throw new Error(message); }
+  // URL parsing normalizes abbreviated, octal and hexadecimal IPv4 forms.
+  if (parsed !== name || /(^|\.)sql-psc\.goog$/.test(name)) throw new Error(message);
+  if (!DOTTED_IPV4.test(name)) return;
+
+  const [a, b] = name.split('.').map(Number);
+  if (a === 0 || a === 10 || a === 127 || a >= 224
+      || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+    throw new Error('MYSQL_HOST must be reachable by Hyperdrive. A local IPv4 address is not supported');
+  }
+}
+
+export function managedMysqlOrigin(provider, host, port, caId) {
+  if (provider !== 'aws' && provider !== 'gcp') throw new Error('expected the aws or gcp MySQL provider');
+  resolveProvider(provider, host);
+  const name = normalizeHost(host);
+  if (!name || name !== host.toLowerCase() || name.length > 253
+      || name.split('.').some((label) => label.length > 63 || label.startsWith('-') || label.endsWith('-'))) {
+    throw new Error('MYSQL_HOST must be a plain DNS name or IPv4 address');
+  }
+  if (provider === 'gcp') checkCloudSqlHost(name);
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw new Error('MYSQL_PORT must be from 1 to 65535');
+  if (!/^(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(caId || '')) {
+    throw new Error('MYSQL_CA_CERTIFICATE_ID must be the ID of the database CA uploaded to Hyperdrive');
+  }
+  const sslmode = managedMysqlTlsMode(provider, name);
+  return { host: name, port: Number(port), mtls: { sslmode, ca_certificate_id: caId } };
 }
 
 // true when the value is a comma list of names from ALLOWED_SQL_MODES: no space, no empty item, no

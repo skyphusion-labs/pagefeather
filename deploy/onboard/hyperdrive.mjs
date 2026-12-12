@@ -48,7 +48,7 @@ export function buildOrigin({ host, database, user, password, port = 3306, acces
 // POST a new config. caching disabled is set HERE, not by the caller, so no
 // provider path can forget it. Returns the CF result ({ id, name, origin without
 // the password, caching, ... }).
-// mtls (optional): { ca_certificate_id, sslmode }. Only the azure path passes it (pagefeather#2371).
+// mtls (optional): { ca_certificate_id, sslmode }. Used by the managed MySQL providers.
 export async function createHyperdriveConfig(ctx, { name, origin, mtls }) {
   if (!name) throw new Error('a Hyperdrive config needs a name');
   if (!origin) throw new Error('a Hyperdrive config needs an origin');

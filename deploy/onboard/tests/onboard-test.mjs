@@ -71,8 +71,8 @@ await ok('parseArgs accepts a provider and --name/--out/--dry-run', () => {
   const a = parseArgs(['external', '--name', 'wp-x', '--out', '/t/f', '--dry-run']);
   return a.provider === 'external' && a.opts.name === 'wp-x' && a.opts.out === '/t/f' && a.opts.dryRun === true;
 });
-await ok('parseArgs lists all four providers', () =>
-  JSON.stringify(PROVIDERS) === JSON.stringify(['azure', 'external', 'planetscale', 'vultr']));
+await ok('parseArgs lists every provider', () =>
+  JSON.stringify(PROVIDERS) === JSON.stringify(['aws', 'azure', 'external', 'gcp', 'planetscale', 'vultr']));
 await ok('parseArgs rejects an unknown provider', () => throws(() => parseArgs(['mongo', '--name', 'x'])));
 await ok('parseArgs rejects a missing provider with exit code 2, lists every provider, and names no default (#2301)', () => {
   try { parseArgs([]); return false; } catch (e) { return e.exitCode === 2 && PROVIDERS.every((p) => e.message.includes(p)) && /no default/.test(e.message) && !/the default/i.test(e.message); }
@@ -853,5 +853,47 @@ await ok('azure TLS upgrade: refused without HYPERDRIVE_ID or for another provid
   return a && b;
 });
 
+const awsEnv = {
+  MYSQL_HOST: 'wp.cluster-abc123.us-east-1.rds.amazonaws.com', MYSQL_DATABASE: 'wordpress',
+  MYSQL_USER: 'wpuser', MYSQL_PASSWORD: 'fixture-aws-password',
+  MYSQL_PORT: '3307', MYSQL_CA_CERTIFICATE_ID: '01234567-89ab-cdef-0123-456789abcdef',
+};
+await ok('AWS onboarding creates only a MySQL Hyperdrive config with verified TLS', async () => {
+  const fetchImpl = fakeFetch(cfHandler);
+  const run = fakeRun();
+  const io = makeIo({ env: awsEnv, fetchImpl, run });
+  const r = await onboard('aws', io);
+  const body = fetchImpl.calls[0]?.body;
+  return r.provider === 'aws' && r.sql_mode === '' && fetchImpl.calls.length === 1 && run.calls.length === 0
+    && body.origin.scheme === 'mysql' && body.origin.port === 3307 && body.caching.disabled === true
+    && body.mtls.sslmode === 'VERIFY_IDENTITY' && body.mtls.ca_certificate_id === awsEnv.MYSQL_CA_CERTIFICATE_ID
+    && !io._logs.join(' ').includes(awsEnv.MYSQL_PASSWORD);
+});
+await ok('AWS refuses invalid connection inputs before any request', async () => {
+  for (const overrides of [{ MYSQL_CA_CERTIFICATE_ID: '' }, { MYSQL_PORT: '65536' }, { MYSQL_HOST: 'wp.cluster-ro-abc123.us-east-1.rds.amazonaws.com' }, { MYSQL_ACCESS_CLIENT_ID: 'access-fixture' }]) {
+    const fetchImpl = fakeFetch(cfHandler);
+    if (!(await rejects(() => onboard('aws', makeIo({ env: { ...awsEnv, ...overrides }, fetchImpl, run: fakeRun() })))) || fetchImpl.calls.length) return false;
+  }
+  return true;
+});
+await ok('Cloud SQL onboarding verifies the database CA when using a public IP', async () => {
+  const env = { ...awsEnv, MYSQL_HOST: '203.0.113.10', MYSQL_PORT: '' };
+  const fetchImpl = fakeFetch(cfHandler);
+  const r = await onboard('gcp', makeIo({ env, fetchImpl, run: fakeRun() }));
+  const body = fetchImpl.calls[0].body;
+  return r.provider === 'gcp' && r.sql_mode === '' && fetchImpl.calls.length === 1
+    && body.origin.host === env.MYSQL_HOST && body.origin.port === 3306
+    && body.mtls.sslmode === 'VERIFY_CA' && body.mtls.ca_certificate_id === env.MYSQL_CA_CERTIFICATE_ID;
+});
+await ok('Cloud SQL DNS onboarding and its dry run use VERIFY_IDENTITY', async () => {
+  const env = { ...awsEnv, MYSQL_HOST: 'mysql.example.com' };
+  const fetchImpl = fakeFetch(cfHandler);
+  const plan = await onboard('gcp', makeIo({ env, fetchImpl, run: fakeRun(), dryRun: true }));
+  if (plan.tls !== 'VERIFY_IDENTITY' || fetchImpl.calls.length !== 0) return false;
+  await onboard('gcp', makeIo({ env, fetchImpl, run: fakeRun() }));
+  const body = fetchImpl.calls[0]?.body;
+  return body?.origin.host === env.MYSQL_HOST && body.mtls.sslmode === 'VERIFY_IDENTITY'
+    && body.mtls.ca_certificate_id === env.MYSQL_CA_CERTIFICATE_ID;
+});
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
