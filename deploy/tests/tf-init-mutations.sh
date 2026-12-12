@@ -55,13 +55,30 @@ grepmut() { # grepmut <name> <file> <line to append>
   if cmp -s "$T/orig" "$CP/$2"; then echo "FAIL mutant $1: the edit did not load"; fails=$((fails + 1)); return; fi
   g=$(bash "$HERE/tf-init-grep-test.sh" "$CP" 2>&1); local rc=$?
   cp "$T/orig" "$CP/$2"
-  if [ "$rc" = 0 ]; then echo "FAIL mutant $1: tf-init-grep-test.sh stayed GREEN"; fails=$((fails + 1)); return; fi
+  if [ "$rc" = 0 ] || ! printf '%s\n' "$g" | grep -q '^FAIL no terraform init outside the helper'; then echo "FAIL mutant $1: the scan did not report the bare init"; fails=$((fails + 1)); return; fi
   echo "PASS mutant $1: tf-init-grep-test.sh went red on it. Failing checks:"
   printf '%s\n' "$g" | grep -E '^FAIL' | cut -c1-150 | head -2 | sed 's/^/     /'
 }
 grepmut g-bare-tfr-init-in-site-sh deploy/wfp/site.sh 'tfr site init -input=false >/dev/null'
 grepmut h-bare-terraform-init-in-deploy-sh deploy/deploy.sh 'terraform -chdir="$d" init -input=false'
 grepmut i-array-form-init-in-onboard deploy/onboard/onboard.mjs "await tf(run, dir, ['init', '-input=false']);"
+
+grepmut l-tf-wrapper-init deploy/deploy.sh 'tf "$M" init -input=false'
+grepmut m-quoted-init deploy/deploy.sh 'terraform "init" -input=false'
+grepmut n-continued-init deploy/deploy.sh $'terraform \\\n  init -input=false'
+grepmut o-shell-string-init deploy/onboard/onboard.mjs 'const command = `terraform init -input=false`;'
+
+# A git checkout must scan a new deploy script before it is added to the index.
+git -C "$CP" init -q
+git -C "$CP" add -f deploy
+printf '%s\n' 'terraform init -input=false' > "$CP/deploy/untracked-init.sh"
+g=$(bash "$HERE/tf-init-grep-test.sh" "$CP" 2>&1)
+if printf '%s\n' "$g" | grep -q '^   deploy/untracked-init.sh:1:'; then
+  echo "PASS mutant p-untracked-init: the scan reported the new file"
+else
+  echo "FAIL mutant p-untracked-init: the scan missed the new file"
+  fails=$((fails + 1))
+fi
 
 echo "$fails failing check(s)"
 exit "$fails"
