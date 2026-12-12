@@ -308,6 +308,8 @@ for fname, body, args, want_refuse in [
     (".env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
     (".env.local", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
     ("custom.env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env-file", "custom.env"), True),
+    ("custom.env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env-file", "custom.env/"), True),
+    ("custom.env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env-file", "custom.env/."), True),
     (".env", 'export CLOUDFLARE_ENV="lean" # c\n', ("--config", "env.toml", "--env", "plain"), False),
     (".env", "\ufeffCLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
     (".env", "A=1\u2028CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
@@ -321,7 +323,9 @@ for fname, body, args, want_refuse in [
 vault_env = {"DOTENV_KEY": "fixture-key"}
 for name, flags in ((".env.vault", ()), (".env.local.vault", ()),
                     ("custom.env.vault", ("--env-file", "custom.env")),
-                    ("custom.env.vault", ("--env-file", "custom.env.vault"))):
+                    ("custom.env.vault", ("--env-file", "custom.env.vault")),
+                    ("v.env.vault", ("--env-file", "v.env/")),
+                    ("v.env.vault", ("--env-file", "v.env.vault/"))):
     path = conf(name, "DOTENV_VAULT_DEVELOPMENT=fixture-ciphertext\n")
     r, w = prep("--config", "env.toml", *flags, extra=vault_env)
     check("#1952 encrypted env file %s requires --env" % name,
