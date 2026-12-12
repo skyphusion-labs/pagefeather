@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A temporary R2 credential for ONE bucket, minted from the deploy token (#273).
 
-    r2_temp.py mint <bucket> <ttl seconds> <out file>
+    r2_temp.py mint <bucket> <ttl seconds> <out file> [object-read-only [<key prefix>]]
 
 `site down`, `site remove` and `site import` with CONTENT need a key that reaches only the site's
 media bucket. They made it as a Cloudflare account token (cloudflare_account_token), which needs
@@ -14,7 +14,11 @@ that has R2 Storage Write and no API Tokens permission: the mint succeeded, the 
 PUT, list, GET and DELETE in its bucket, and another bucket answered 403 to a list and a PUT.
 
 The parent is the deploy token's own id (tokens/verify), which is also its S3 access key id (the
-R2 docs; snapshot.py derives it the same way). The permission is object-read-write. <out file> is
+R2 docs; snapshot.py derives it the same way). The permission is object-read-write, or, with the
+last argument object-read-only (#1750: the source of a media pull is never written), read and list
+only: https://developers.cloudflare.com/r2/api/s3/temporary-credentials/ lists the scopes. A key prefix
+(#1750, M12: the pull reaches uploads/ and not the snapshots under _snapshots/) goes in the API's
+`prefixes` field, the same page, "Paths". <out file> is
 written mode 600, atomically, as shell lines R2_KEY_ID, R2_SECRET and R2_SESSION_TOKEN, for
 deploy/variants/r2-empty.sh and deploy/import/media.sh (R2_CRED_FILE). No value is printed.
 A temporary credential cannot be revoked on its own (only by revoking its parent), so the TTL is
@@ -105,31 +109,44 @@ def write_creds(path, r):
     return True
 
 
-def mint(bucket, ttl, out):
+PERMISSIONS = ("object-read-write", "object-read-only")
+
+
+def mint(bucket, ttl, out, permission="object-read-write", prefix=None):
     tid = token_id()
     if not tid:
         return 1
     # The mint answers no expiry, so it is the time just BEFORE the request plus the TTL: the real
     # expiry is at or after the time logged, never before it.
     t0 = time.time()
-    st, d = call("POST", base() + "/r2/temp-access-credentials", {
-        "bucket": bucket, "parentAccessKeyId": tid, "permission": "object-read-write", "ttlSeconds": ttl},
+    body = {"bucket": bucket, "parentAccessKeyId": tid, "permission": permission, "ttlSeconds": ttl}
+    if prefix:
+        body["prefixes"] = [prefix]
+    st, d = call("POST", base() + "/r2/temp-access-credentials", body,
                  idempotent=True)  # a second mint on a retry only leaves one more credential for this bucket that expires with the TTL; the caller uses the answer of the try that returned
     if st != 200 or not (d or {}).get("success"):
         print("r2 temp: the mint for %s was refused (HTTP %s %s). The deploy token needs R2 Storage Write." % (bucket, st, codes(d)), file=sys.stderr)
         return 1
     if not write_creds(out, (d.get("result") or {})):
         return 1
-    print("r2 temp: a credential for %s only (object-read-write, %d s, expires %s UTC or later) is in %s"
-          % (bucket, ttl, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + ttl)), out))
+    print("r2 temp: a credential for %s only (%s%s, %d s, expires %s UTC or later) is in %s"
+          % (bucket, permission, " under " + prefix if prefix else "", ttl, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 + ttl)), out))
     return 0
 
 
 def main(argv):
-    if len(argv) != 5 or argv[1] != "mint":
+    if len(argv) not in (5, 6, 7) or argv[1] != "mint":
         print(__doc__, file=sys.stderr)
         return 2
     bucket, ttl_s, out = argv[2], argv[3], argv[4]
+    permission = argv[5] if len(argv) >= 6 else "object-read-write"
+    prefix = argv[6] if len(argv) == 7 else None
+    if prefix is not None and (not prefix.endswith("/") or ".." in prefix or prefix.startswith("/") or len(prefix) > 200):
+        print("r2 temp: a key prefix must end in / and hold no .. or leading /", file=sys.stderr)
+        return 2
+    if permission not in PERMISSIONS:
+        print("r2 temp: the permission must be one of %s, not %r" % (", ".join(PERMISSIONS), permission), file=sys.stderr)
+        return 2
     if not BUCKET_RE.match(bucket):
         print("r2 temp: %r is not a bucket name" % bucket, file=sys.stderr)
         return 2
@@ -139,7 +156,7 @@ def main(argv):
     if not os.environ.get("CLOUDFLARE_API_TOKEN"):
         print("r2 temp: set CLOUDFLARE_API_TOKEN (the deploy token)", file=sys.stderr)
         return 2
-    return mint(bucket, int(ttl_s), out)
+    return mint(bucket, int(ttl_s), out, permission, prefix)
 
 
 if __name__ == "__main__":

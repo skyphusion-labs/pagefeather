@@ -13,6 +13,14 @@
 # serves them), and a path whose key is longer than 1,024 bytes (R2's limit).
 # --list counts them.
 #
+# Content type (#1750, M14): the object is stored with a type, and the Worker serves that stored type.
+# R2_TYPES_FILE, when set, is lines of <key as --list prints it><TAB><type>: the key gets EXACTLY that
+# type (the pull of media-move.sh records the type each object has on the source). Otherwise the type
+# comes from the file name for passive kinds only (image except SVG, audio, video, PDF, plain text);
+# every other name, .svg .html .htm .xhtml .xml .js and the rest, is stored as application/octet-stream,
+# the type WordPress itself gives a name it does not allow, so an upload is never made more active than
+# it was. The second run does not retype a key that is already there with the same size.
+#
 # Resumable: a key that exists with the same size is not sent again. The
 # second run is the check: it must report 0 sent and 0 failed.
 # JOBS (default 8) requests at a time. The key goes to curl in a config file on
@@ -26,11 +34,19 @@
 # of a streak also mints a fresh credential (a temporary credential expires, deploy/wfp #273).
 set -euo pipefail
 # list <dir> [nul]: key, path, type, size. Tab and newline, or NUL after each field.
-list() { python3 -I - "$1" "${2:-}" <<'PY'
+list() { python3 -I - "$1" "${2:-}" "${R2_TYPES_FILE:-}" <<'PY'
 import mimetypes, os, sys, urllib.parse
 nul = sys.argv[2] == "nul"
 root = os.path.join(sys.argv[1], "uploads")
 skipped = {"php": 0, "dot": 0, "long": 0}
+types = {}
+if sys.argv[3]:
+    with open(sys.argv[3]) as tf:
+        for line in tf:
+            k, _, t = line.rstrip("\n").partition("\t")
+            if k and t:
+                types[k] = t
+passive = ("image/", "audio/", "video/")
 if os.path.isdir(root):
     for d, dirs, files in os.walk(root):
         dirs[:] = sorted(x for x in dirs if not x.startswith("."))
@@ -49,8 +65,12 @@ if os.path.isdir(root):
             if len(key.encode()) > 1024:
                 skipped["long"] += 1
                 continue
-            ctype = mimetypes.guess_type(f)[0] or "application/octet-stream"
-            row = (urllib.parse.quote(key, safe="/"), p, ctype, str(os.path.getsize(p)))
+            qkey = urllib.parse.quote(key, safe="/")
+            ctype = types.get(qkey)
+            if ctype is None:
+                g = mimetypes.guess_type(f)[0] or "application/octet-stream"
+                ctype = g if (g.startswith(passive) and g != "image/svg+xml") or g in ("application/pdf", "text/plain") else "application/octet-stream"
+            row = (qkey, p, ctype, str(os.path.getsize(p)))
             sys.stdout.write("".join(x + "\0" for x in row) if nul else "\t".join(row) + "\n")
 print(f"# skipped php={skipped['php']} dot={skipped['dot']} long={skipped['long']}", file=sys.stderr)
 PY
