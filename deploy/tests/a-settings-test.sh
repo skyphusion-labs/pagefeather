@@ -35,11 +35,10 @@ for bad in yes 1 off ON; do refuse "BOOT_GATE must be on or unset" VARIANT=a PHP
 refuse "WOO_HPOS_CACHE is for variant a only" VARIANT=b-dosql WOO_HPOS_CACHE=on
 for bad in yes 1 0 ON OFF true; do refuse "WOO_HPOS_CACHE must be on, off or unset" VARIANT=a "WOO_HPOS_CACHE=$bad"; done
 for bad in on yes 2 true; do refuse "OBJECT_CACHE_VERSIONS must be 0 or 1" VARIANT=a "OBJECT_CACHE_VERSIONS=$bad"; done
-refuse "OBJECT_CACHE_SEQLOCK is for variant a only" VARIANT=b-dosql OBJECT_CACHE_SEQLOCK=1  # skyphusion-labs/pagefeather#2153
-for bad in on yes 2 true; do refuse "OBJECT_CACHE_SEQLOCK must be 0 or 1" VARIANT=a "OBJECT_CACHE_SEQLOCK=$bad"; done
-refuse "OBJECT_CACHE_SEQLOCK=1 and OBJECT_CACHE_VERSIONS=1 are exclusive" VARIANT=a OBJECT_CACHE_SEQLOCK=1 OBJECT_CACHE_VERSIONS=1
-refuse "OBJECT_CACHE_SEQLOCK=1 is experimental and needs THROWAWAY=1" VARIANT=a OBJECT_CACHE_SEQLOCK=1  # F1 of the #2159 review: a README reader cannot turn it on for a real site
-refuse "OBJECT_CACHE_SEQLOCK=1 is experimental and needs THROWAWAY=1" VARIANT=a OBJECT_CACHE_SEQLOCK=1 THROWAWAY=0
+# skyphusion-labs/pagefeather#2307: the seqlock was removed. Any value but 0 refuses, on every variant, and the text says the flag is gone.
+for v in a b-dosql c1; do refuse "OBJECT_CACHE_SEQLOCK was removed" VARIANT=$v OBJECT_CACHE_SEQLOCK=1; done
+for bad in on yes 2 true; do refuse "OBJECT_CACHE_SEQLOCK was removed" VARIANT=a "OBJECT_CACHE_SEQLOCK=$bad"; done
+refuse "OBJECT_CACHE_SEQLOCK was removed" VARIANT=a OBJECT_CACHE_SEQLOCK=1 THROWAWAY=1
 refuse "A_CLIENT is for variant a only" VARIANT=b-dosql A_CLIENT=lean
 refuse "PHP_OVERFLOW is for variant a only" VARIANT=b-do PHP_OVERFLOW=1
 refuse "PHP_OVERFLOW_POOL is for variant a only" VARIANT=c1 PHP_OVERFLOW_POOL=32
@@ -115,7 +114,17 @@ ok "done: ONE status read and NO install (a re-deploy never drops and re-makes t
 ok "notrig: rc 0, and a loud WARNING that the var is inert" "$([ "$(cat "$T/ocv-notrig.rc")" = 0 ] && grep -q 'WARNING: OBJECT_CACHE_VERSIONS is on but INERT' "$T/ocv-notrig.out" && echo 1 || echo 0)"
 ok "down: rc 1 (the deploy stops: the default's state is unknown)" "$([ "$(cat "$T/ocv-down.rc")" = 1 ] && echo 1 || echo 0)"
 ok "the output never prints the token" "$(cat "$T"/ocv-*.out | grep -q tok && echo 0 || echo 1)"
-ok "deploy.sh runs it after the install, for variant a unless OBJECT_CACHE_VERSIONS=0" "$(grep -q 'if \[ "\$VARIANT" = a \] && { \[ "\${OBJECT_CACHE_VERSIONS:-1}" != 0 \] || \[ "\${OBJECT_CACHE_SEQLOCK:-0}" = 1 \]; }; then a_ocv_install "\$URL" "\$SPIKE_TOKEN" || exit 1; fi' "$ROOT/deploy/deploy.sh" && [ "$(grep -n 'a_ocv_install "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" -gt "$(grep -n 'install_wordpress "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" ] && echo 1 || echo 0)"
+ok "deploy.sh runs it after the install, for variant a unless OBJECT_CACHE_VERSIONS=0" "$(grep -q 'if \[ "\$VARIANT" = a \] && \[ "\${OBJECT_CACHE_VERSIONS:-1}" != 0 \]; then a_ocv_install "\$URL" "\$SPIKE_TOKEN" || exit 1; fi' "$ROOT/deploy/deploy.sh" && [ "$(grep -n 'a_ocv_install "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" -gt "$(grep -n 'install_wordpress "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" ] && echo 1 || echo 0)"
+# skyphusion-labs/pagefeather#2307: deploy.sh's OWN install line, run after provider_apply (a_ocv_install stubbed to print): Azure takes the
+# table install path, with the provider named or only the host known (no provider is derived from an Azure host); PlanetScale (no triggers) does not.
+INST_LINE=$(grep '^if \[ "\$VARIANT" = a \] && .*a_ocv_install' "$ROOT/deploy/deploy.sh")
+install_path() { env -i PATH="$PATH" ROOT="$ROOT" VARIANT=a URL=u SPIKE_TOKEN=t "$@" bash -c ". \"\$ROOT/deploy/lib/provider.sh\"; provider_from_host >/dev/null 2>&1; provider_apply a >/dev/null 2>&1 || { echo REFUSED; exit 0; }; a_ocv_install() { echo INSTALL; }; $INST_LINE" 2>&1; }
+ok "#2307: the install line is found in deploy.sh (the instrument can see it)" "$([ -n "$INST_LINE" ] && echo 1 || echo 0)"
+ok "#2307: HYPERDRIVE_PROVIDER=azure takes the table install path" "$([ "$(install_path HYPERDRIVE_PROVIDER=azure)" = INSTALL ] && echo 1 || echo 0)"
+ok "#2307: an Azure host with no provider takes the table install path" "$([ "$(install_path MYSQL_HOST=wpref.mysql.database.azure.com)" = INSTALL ] && echo 1 || echo 0)"
+ok "#2307: no provider and no host takes it too (the default is on)" "$([ "$(install_path)" = INSTALL ] && echo 1 || echo 0)"
+ok "#2307: HYPERDRIVE_PROVIDER=planetscale turns the versions off, so no table install" "$([ -z "$(install_path HYPERDRIVE_PROVIDER=planetscale)" ] && echo 1 || echo 0)"
+ok "#2307: a PlanetScale host with no provider derives planetscale, so no table install" "$([ -z "$(install_path MYSQL_HOST=aws-us-east-1.connect.psdb.cloud)" ] && echo 1 || echo 0)"
 
 echo "2. the rendered lines (deploy/a-settings.sh)"
 S="$ROOT/deploy/a-settings.sh"
@@ -128,8 +137,10 @@ ok "RECYCLE_WASM_MIB=140 renders it as a string" "$([ "$(r RECYCLE_WASM_MIB=140)
 ok "variant a refuses the reuse pair at the check (#724 review, finding 7)" "$(env -i PATH="$PATH" bash -c ". '$S' && PHP_MEMORY_REUSE=on BOOT_GATE=on a_settings_check a" >/dev/null 2>&1 && echo 0 || echo 1)"
 ok "RECYCLE_WASM_MIB=064 renders 64 (base 10, not octal)" "$([ "$(r RECYCLE_WASM_MIB=064)" = "$(printf 'RECYCLE_WASM_MIB = "64"\n---')" ] && echo 1 || echo 0)"
 ok "the bounds 64 and 240 pass the check" "$(env -i PATH="$PATH" bash -c ". '$S' && RECYCLE_WASM_MIB=64 a_settings_check a && RECYCLE_WASM_MIB=240 a_settings_check a" >/dev/null 2>&1 && echo 1 || echo 0)"
-ok "F1 (#2159): OBJECT_CACHE_SEQLOCK=1 with THROWAWAY=1 passes the check; without it, refused" "$(env -i PATH="$PATH" bash -c ". '$S' && OBJECT_CACHE_SEQLOCK=1 THROWAWAY=1 a_settings_check a && ! OBJECT_CACHE_SEQLOCK=1 a_settings_check a" >/dev/null 2>&1 && echo 1 || echo 0)"
-ok "F3c (#2159): SEQLOCK=1 with OBJECT_CACHE_VERSIONS unset says the options versions cache goes off" "$(env -i PATH="$PATH" bash -c ". '$S' && OBJECT_CACHE_SEQLOCK=1 THROWAWAY=1 a_settings_check a" 2>&1 | grep -qF 'turns the options versions cache (OBJECT_CACHE_VERSIONS) off' && echo 1 || echo 0)"
+chk_seq() { env -i PATH="$PATH" bash -c ". '$S' && $1 a_settings_check a" 2>&1; echo "rc=$?"; }
+ok "#2307: OBJECT_CACHE_SEQLOCK=0 passes the check" "$([ "$(chk_seq OBJECT_CACHE_SEQLOCK=0)" = rc=0 ] && echo 1 || echo 0)"
+ok "#2307: OBJECT_CACHE_SEQLOCK unset passes the check" "$([ "$(chk_seq '')" = rc=0 ] && echo 1 || echo 0)"
+ok "#2307: OBJECT_CACHE_SEQLOCK=1 is refused (rc 2) and the text says the flag was removed" "$(chk_seq OBJECT_CACHE_SEQLOCK=1 | tr '\n' ' ' | grep -qF 'OBJECT_CACHE_SEQLOCK was removed (skyphusion-labs/pagefeather#2307)' && chk_seq OBJECT_CACHE_SEQLOCK=1 | grep -qx 'rc=2' && echo 1 || echo 0)"
 ok "no setting passes the check on every variant" "$(env -i PATH="$PATH" bash -c ". '$S' && for v in a b-do b-dosql c1; do a_settings_check \$v || exit 1; done" >/dev/null 2>&1 && echo 1 || echo 0)"
 ok "the lean engine pair passes the check" "$(env -i PATH="$PATH" PF_ENGINE_JS="$T/engine.wasm" PF_ENGINE_WASM="$T/engine.wasm" bash -c ". '$S' && a_settings_check a" >/dev/null 2>&1 && echo 1 || echo 0)"
 

@@ -12,23 +12,8 @@ export function isVersionedKey(key) {
 	return VERSIONED_KEY.test(String(key));
 }
 
-// The seqlock salt (runtime/seqlock.mjs): group NUL s<N> NUL key. Its version is the signal, but the signal can be missed (a write made
-// outside the Worker, O12 of TM-BQ1211-ERNST; a lost bump), so EVERY such key also has a hard time bound (O5): this many seconds in L1,
-// and (KV keeps a key at least 60 s) 60 s in KV. A caller expiry or OBJECT_CACHE_TTL above it does not pass it.
-const SEQ_KEY = /^[^\0]*\0s\d+\0/;
-export const SEQ_KEY_MAX_TTL_S = 10;
-/** True for a seqlock-salted key. */
-export function isSeqKey(key) {
-	return SEQ_KEY.test(String(key));
-}
-/** The expiry (seconds) of a seqlock key: 0, below 0, not a number, or above the bound is the bound. */
-export function seqTtlS(ttl) {
-	const t = Number(ttl);
-	return t >= 1 && t < SEQ_KEY_MAX_TTL_S ? Math.floor(t) : SEQ_KEY_MAX_TTL_S;
-}
-
-/** A positive L1 entry's expiry: 0 (no time bound) for a versioned key, else now + the short TTL (a seqlock key: at most SEQ_KEY_MAX_TTL_S). */
+/** A positive L1 entry's expiry: 0 (no time bound) for a versioned key, else now + the short TTL. */
 export function l1ExpFor(key, now, shortMs) {
 	if (isVersionedKey(key)) return 0;
-	return now + (isSeqKey(key) ? Math.min(shortMs, SEQ_KEY_MAX_TTL_S * 1000) : shortMs);
+	return now + shortMs;
 }

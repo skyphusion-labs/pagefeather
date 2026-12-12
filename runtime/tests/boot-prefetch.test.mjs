@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { withBootPrefetch, buildBootSet, bootPrefetchOn, SCHEMA_READ_SQL, PREFETCH_WAIT_MS, PREFETCH_MAX_AGE_MS } from '../boot-prefetch.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { BOOT_SQL_SET } from '../boot-sql-set.mjs';
-import { classify, seqReadSql, withSeqlock } from '../seqlock.mjs';
+import { classify } from '../sql-read.mjs';
 import { versionsReadSql, createVersionsGuard } from '../versions-guard.mjs';
 import { aPerfLine } from '../perf-line.mjs';
 
@@ -90,9 +90,9 @@ test('P10: the flag is read from the env only; no header or query string reaches
 	assert.match(mod, /env\.BOOT_SQL_PREFETCH === 'on'/);
 	assert.ok(!/BOOT_SQL_PREFETCH\s*(!==|!=|\|\|)\s*'off'/.test(mod), 'never "on unless off"');
 });
-test('wiring: the wrapper sits below the seqlock wrapper, and prefetchStart runs only on a cold boot (source)', () => {
+test('wiring: the wrapper is the only one around the handler, and prefetchStart runs only on a cold boot (source)', () => {
 	const idx = engineSrc();
-	assert.match(idx, /withSeqlock\(withBootPrefetch\(h, \{ tablePrefix \}\), \{ tablePrefix \}\)/);
+	assert.match(idx, /dbHandler = h \? withBootPrefetch\(h, \{ tablePrefix \}\) : h;/);
 	const calls = idx.split('\n').filter((l) => /prefetchStart\(/.test(l));
 	assert.equal(calls.length, 1);
 	assert.match(calls[0], /if \(booted && dbHandler/);
@@ -114,11 +114,9 @@ test('the list carries the sql_mode hint exactly as php/hyperdrive-sql-mode.php 
 	const g = buildBootSet({ OBJECT_CACHE_VERSIONS: 'on', HYPERDRIVE_SQL_MODE: 'TRADITIONAL' }, 'wp_');
 	assert.equal(g.entries[0].text, "SELECT /*+ SET_VAR(sql_mode='TRADITIONAL') */ grp, v FROM wp_skyph_cache_versions");
 });
-test('P1: with a version flag on, entry 0 is the version read PHP will make; both flags, or a bad prefix, are refused', () => {
-	assert.equal(buildBootSet({ OBJECT_CACHE_SEQLOCK: 'on' }, 'wp_').entries[0].text, seqReadSql('wp_'));
+test('P1: with the versions flag on, entry 0 is the version read PHP will make; a bad prefix is refused', () => {
 	assert.equal(buildBootSet({ OBJECT_CACHE_VERSIONS: 'on' }, 'wp_').entries[0].text, versionsReadSql('wp_'));
 	assert.equal(buildBootSet({ OBJECT_CACHE_VERSIONS: 'on' }, 'wp_').entries[0].gate, true);
-	assert.deepEqual(buildBootSet({ OBJECT_CACHE_VERSIONS: 'on', OBJECT_CACHE_SEQLOCK: 'on' }, 'wp_'), { refused: 'both-version-flags' });
 	for (const bad of ['', "wp_'; DROP TABLE x;--", 'a b', 'wp-', null, undefined, 'x'.repeat(21)]) assert.deepEqual(buildBootSet({}, bad), { refused: 'prefix' }, String(bad));
 });
 test('P2: no statement is built from a request value; the session user rows are out of the list', () => {
@@ -135,11 +133,10 @@ test('P2: no statement is built from a request value; the session user rows are 
 });
 test('P3: every entry, in every configuration, is one read statement with no side effect (classify gate)', () => {
 	const BAD = /\bINTO\b|FOR\s+UPDATE|LOCK\s+IN\s+SHARE|SQL_CALC_FOUND_ROWS|@|GET_LOCK|SLEEP\s*\(|LAST_INSERT_ID|RELEASE_LOCK|NEXTVAL|;/i;
-	for (const env of [{}, { OBJECT_CACHE_SEQLOCK: 'on' }, { OBJECT_CACHE_VERSIONS: 'on' }, { HYPERDRIVE_SQL_MODE: 'TRADITIONAL' }, { OBJECT_CACHE_SEQLOCK: 'on', HYPERDRIVE_SQL_MODE: 'NO_ENGINE_SUBSTITUTION' }]) {
+	for (const env of [{}, { OBJECT_CACHE_VERSIONS: 'on' }, { HYPERDRIVE_SQL_MODE: 'TRADITIONAL' }, { OBJECT_CACHE_VERSIONS: 'on', HYPERDRIVE_SQL_MODE: 'NO_ENGINE_SUBSTITUTION' }]) {
 		for (const e of buildBootSet(env, 'wp_').entries) {
 			const c = classify(e.text, 'wp_');
 			assert.equal(c.kind, 'read', e.text);
-			assert.equal(c.txn, null);
 			assert.ok(!BAD.test(e.text), e.text);
 			assert.ok(e.text.startsWith('SELECT'), e.text);
 		}
@@ -297,9 +294,9 @@ test('P1: the options read is not SENT until the version answer is back; PHP get
 test('P1 model: a writer commits between the two reads; the pair PHP holds is never (new version, old rows)', async () => {
 	// db: version and rows change together at a writer's commit. A query sees the db at the moment it is EXECUTED (released). The
 	// schedule is the worst one: of the queries that are out, the LAST sent executes first, and the writer commits right after the first.
-	for (const flag of [{ OBJECT_CACHE_VERSIONS: 'on' }, { OBJECT_CACHE_SEQLOCK: 'on' }]) {
+	for (const flag of [{ OBJECT_CACHE_VERSIONS: 'on' }]) {
 		const db = { v: 1, rows: 'A' };
-		const gateSql = flag.OBJECT_CACHE_VERSIONS ? versionsReadSql('wp_') : seqReadSql('wp_');
+		const gateSql = versionsReadSql('wp_');
 		const b = build({ mode: 'hold', reply: (sql) => ({ ok: true, columns: ['x'], rows: [[sql === gateSql ? 'v' + db.v : 'rows' + db.rows]] }) }, { ...ON, ...flag });
 		await started(b);
 		const done = new Set();
@@ -331,7 +328,7 @@ test('P1: a version read that fails sends nothing after it, and PHP runs its own
 	assert.equal(b.inner.live.length, 2);
 });
 test('P1: if PHP asks for the options before the version read, nothing is served', async () => {
-	const b = build({}, { ...ON, OBJECT_CACHE_SEQLOCK: 'on' });
+	const b = build({}, { ...ON, OBJECT_CACHE_VERSIONS: 'on' });
 	await started(b);
 	assert.deepEqual(await q(b, ALLOPT), dbReply(ALLOPT));
 	assert.equal(b.w.prefetchStats().served, 0);
@@ -455,7 +452,7 @@ test('P9: the prefetch connection is closed on every path, and one is opened per
 	assert.equal(aux.sent.length, 0);
 });
 test('P9: a refused configuration opens no connection and says so once', async () => {
-	const b = build({}, { ...ON, OBJECT_CACHE_VERSIONS: 'on', OBJECT_CACHE_SEQLOCK: 'on' });
+	const b = build({}, ON, { tablePrefix: () => "wp_'; DROP TABLE x;--" }); // an unreadable prefix is the refused configuration
 	assert.equal(b.w.prefetchStart(b.env), false);
 	b.w.reset();
 	assert.equal(b.w.prefetchStart(b.env), false);
@@ -496,40 +493,6 @@ test('P11: served and live are counted apart, and the perf line carries both', a
 	const none = aPerfLine({ path: '/', status: 200, dbN: 3, dbMs: 30 });
 	assert.equal(none.dbPfServed, undefined);
 	assert.equal(none.dbLiveN, undefined);
-});
-
-// ---- composed as index.js does it: seqlock wrapper outside, boot prefetch inside ------------------------------------------
-test('composed (seqlock on): the version read and the options read are served in order; the first write, and its bumps, end the set', async () => {
-	const env = { ...ON, OBJECT_CACHE_SEQLOCK: 'on' };
-	const aux = makeAux();
-	const inner = makeInner(aux);
-	const logs = [];
-	const pf = withBootPrefetch(inner, { tablePrefix: PFX, log: (o) => logs.push(o), waitMs: 40 });
-	const h = withSeqlock(pf, { tablePrefix: PFX, log: () => {} });
-	h.reset();
-	assert.equal(h.prefetchStart(env), true, 'prefetchStart reaches the inner wrapper through the seqlock wrapper');
-	await tick(); await tick();
-	assert.deepEqual(aux.sent, [seqReadSql('wp_'), ALLOPT, WPLANG]);
-	assert.deepEqual((await h.query(env, { mysql: seqReadSql('wp_') })).rows, dbReply(seqReadSql('wp_')).rows);
-	assert.deepEqual(await h.query(env, { mysql: ALLOPT }), dbReply(ALLOPT));
-	assert.equal(inner.live.length, 0);
-	await h.query(env, { mysql: "UPDATE wp_posts SET post_status = 'draft' WHERE ID = 5" }); // a write: its bumps and itself run live
-	assert.ok(inner.live.length >= 2, 'the before-bump and the write ran live: ' + JSON.stringify(inner.live));
-	assert.deepEqual(await h.query(env, { mysql: WPLANG }), dbReply(WPLANG));
-	assert.equal(inner.live.at(-1), WPLANG, 'after the write, WPLANG came from the database');
-	assert.equal(pf.prefetchStats().served, 2);
-	await h.end();
-	assert.equal(aux.closed(), 1);
-});
-test('composed: the flag off, nothing changes for the seqlock wrapper (no aux call, every statement live)', async () => {
-	const aux = makeAux();
-	const inner = makeInner(aux);
-	const h = withSeqlock(withBootPrefetch(inner, { tablePrefix: PFX, log: () => {} }), { tablePrefix: PFX, log: () => {} });
-	h.reset();
-	assert.equal(h.prefetchStart({}), false);
-	await h.query({}, { mysql: ALLOPT });
-	assert.equal(aux.opened, 0);
-	assert.deepEqual(inner.live, [ALLOPT]);
 });
 
 // ---- bq1211 review fixes (ernst S2, S3) ------------------------------------------------------------------------------------
@@ -581,8 +544,8 @@ const wpConfigMysql = () => {
 	const src = fs.readFileSync(path.join(HERE, '..', 'php', 'wp-config.php'), 'utf8');
 	return [...src.matchAll(/post_message_to_js\(\s*'\{"mysql":"([^"]*)"\}'\s*\)/g)].map((x) => x[1]);
 };
-const seqEnv = { ...ON, OBJECT_CACHE_SEQLOCK: 'on' };
-const seqBuild = () => build({}, seqEnv);
+const verEnv = { ...ON, OBJECT_CACHE_VERSIONS: 'on' };
+const verBuild = () => build({}, verEnv);
 
 test('schema read: the statements wp-config.php sends before WordPress boots are exactly the one the prefetch lets through', () => {
 	// Fails when wp-config.php gains (or changes) a bridge statement ahead of the gate: the prefetch would drop every boot again.
@@ -590,9 +553,9 @@ test('schema read: the statements wp-config.php sends before WordPress boots are
 	assert.equal(SCHEMA_READ_SQL, SCHEMA);
 });
 test('schema read: the real boot order (wp-config.php statements, the gate read, then the set) serves every entry; the schema read runs live', async () => {
-	const b = seqBuild();
+	const b = verBuild();
 	await started(b);
-	const gate = seqReadSql('wp_');
+	const gate = versionsReadSql('wp_');
 	for (const sql of wpConfigMysql()) assert.deepEqual(await q(b, sql), dbReply(sql));
 	assert.deepEqual(b.inner.live, [SCHEMA], 'PHP own connection answered it, the prefetch connection never saw it');
 	assert.ok(!b.aux.sent.includes(SCHEMA));
@@ -604,16 +567,16 @@ test('schema read: the real boot order (wp-config.php statements, the gate read,
 	assert.ok(!b.logs.some((l) => l.action === 'drop'), JSON.stringify(b.logs));
 });
 test('schema read: twice, or after a served entry, drops the set (the old rule)', async () => {
-	let b = seqBuild();
+	let b = verBuild();
 	await started(b);
 	await q(b, SCHEMA);
 	await q(b, SCHEMA); // second: not the next entry
 	assert.equal(b.logs.filter((l) => l.action === 'drop').length, 1);
-	await q(b, seqReadSql('wp_'));
+	await q(b, versionsReadSql('wp_'));
 	assert.equal(b.w.prefetchStats().served, 0);
-	b = seqBuild();
+	b = verBuild();
 	await started(b);
-	await q(b, seqReadSql('wp_')); // an entry is served first
+	await q(b, versionsReadSql('wp_')); // an entry is served first
 	await q(b, SCHEMA); // now it is a plain miss
 	const d = b.logs.find((l) => l.action === 'drop');
 	assert.ok(d && d.reason === 'mismatch', JSON.stringify(b.logs));
@@ -622,17 +585,17 @@ test('schema read: twice, or after a served entry, drops the set (the old rule)'
 });
 test('schema read: a near miss (case, trailing space, leading space, comment) drops the set, byte for byte', async () => {
 	for (const sql of ['select database()', 'SELECT DATABASE() ', ' SELECT DATABASE()', 'SELECT DATABASE() /**/', 'SELECT  DATABASE()']) {
-		const b = seqBuild();
+		const b = verBuild();
 		await started(b);
 		await q(b, sql);
 		const d = b.logs.find((l) => l.action === 'drop');
 		assert.ok(d && d.reason === 'mismatch', sql);
-		await q(b, seqReadSql('wp_'));
+		await q(b, versionsReadSql('wp_'));
 		assert.equal(b.w.prefetchStats().served, 0, sql);
 	}
 });
 test('schema read: the log line keeps its shape and holds no SQL text (P11)', async () => {
-	const b = seqBuild();
+	const b = verBuild();
 	await started(b);
 	await q(b, 'select database()');
 	const d = b.logs.find((l) => l.action === 'drop');

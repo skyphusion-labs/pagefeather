@@ -220,19 +220,16 @@ test('the hint form is the one the PHP adds (php/hyperdrive-sql-mode.php)', () =
 	assert.ok(php.includes(`$head . ' /*+ ' . $set . ' */' . $rest`), 'the hint placement moved');
 });
 
-// skyphusion-labs/pagefeather#2153: the seqlock reader is excused the same way, and nothing else is.
-import { seqReadSql } from '../seqlock.mjs';
-test('the seqlock reader: a missing table (1146) is not a failed statement, plain or with the sql_mode hint; any other error is', async () => {
+// skyphusion-labs/pagefeather#2307: the seqlock reader was removed. Its read (a missing wp_skyph_cache_seq, errno 1146) is a failed
+// statement again: only the versions read is excused, and nothing else.
+test('the removed seqlock read is no longer excused: a missing table (1146) on it is a failed statement', async () => {
 	const g = createVersionsGuard();
-	const plain = seqReadSql('wp_');
+	const plain = 'SELECT grp, v, (hot_until > CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS UNSIGNED)) AS hot FROM wp_skyph_cache_seq';
 	const hinted = plain.replace('SELECT ', "SELECT /*+ SET_VAR(sql_mode='ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION') */ ");
 	for (const sql of [plain, hinted]) {
 		g.reset();
 		const v = await g.run(sql, 'wp_', async () => ({ ok: false, errno: 1146, error: 'no table' }));
-		assert.equal(v.noTable, true, sql);
-		assert.equal(v.failed, false, sql);
+		assert.equal(v.failed, true, sql);
+		assert.equal(v.noTable, false, sql);
 	}
-	g.reset();
-	assert.equal((await g.run(plain, 'wp_', async () => ({ ok: false, errno: 2013, error: 'lost' }))).failed, true);
-	assert.equal((await g.run(plain.replace('skyph_cache_seq', 'wp_users'), 'wp_', async () => ({ ok: false, errno: 1146, error: 'x' }))).failed, true, 'another table is still a failed statement');
 });

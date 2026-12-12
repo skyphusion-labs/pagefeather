@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ab1210 (#2153 step 2, #2154): the two answers a cache run keeps as evidence, in one JSON file the box job ships.
+# ab1210 (#2154): the two answers a cache run keeps as evidence, in one JSON file the box job ships.
 #   1. ONE x-oc-stats header of a draft save (POST /wp/v2/posts, status draft), then the draft is deleted.
 #   2. The GET /_ocversions answer.
 # Usage: B=https://<site> ADMIN_PASSWORD=... SPIKE_TOKEN=... python3 -I tests/conformance/oc-evidence.py <out.json>
@@ -54,13 +54,6 @@ def valid_versions(value):
     # Both status functions can return null if the table is absent or its rows could not be read.
     if versions is not None and not isinstance(versions, dict):
         return False
-    if "signal" in value or "scheme" in value:
-        return value.get("signal") == value.get("scheme") == "seqlock" and (
-            versions is None or all(
-                isinstance(row, dict) and counter(row.get("v")) and counter(row.get("writers"))
-                and type(row.get("hot")) is bool for row in versions.values()
-            )
-        )
     triggers = value.get("triggers")
     return isinstance(triggers, list) and all(isinstance(name, str) for name in triggers) and (
         versions is None or all(counter(n) for n in versions.values())

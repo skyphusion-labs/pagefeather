@@ -490,10 +490,8 @@ jobs:
           node --test runtime/tests/cache-versions.test.mjs
       - name: A missing versions table is not a failed statement, and nothing else is excused (#1720)
         run: node --test runtime/tests/versions-guard.test.mjs
-      - name: approach A posts and post_meta under the trigger-free seqlock signal, behind a flag that is off (#2153)
-        run: |
-          node --test runtime/tests/seqlock.test.mjs
-          php runtime/tests/object-cache-seqlock-test.php
+      - name: approach A boot prefetch statement reader, moved out of the removed seqlock (#2307)
+        run: node --test runtime/tests/sql-read.test.mjs
       - name: approach A boot statements sent from JS while PHP starts, behind a flag that is off (#2201)
         run: node --test runtime/tests/boot-prefetch.test.mjs
       - name: Approach A object cache source invariants (issue #218)

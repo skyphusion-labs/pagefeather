@@ -17,7 +17,6 @@
 # with autoload off), and as a name that is deleted and added again (it moves into and out of notoptions). Each read is compared with the cache-off read
 # (x-oc-off) taken after the write, from at least A_ISOLATES isolates. An unreadable read is a FAIL. Only counts are printed: no option value (O8). The test
 # site's description is put back at the end and read back; use a throwaway only.
-# A_COOL_S (default 60, 0 = off) is how long A1 waits for every seqlock group to leave the writer lease before it warms (the lease is 40 s).
 import json, os, re, secrets, signal, sys, threading, time, urllib.parse, concurrent.futures as cf
 from collections import Counter
 from break_lib import opener, req, login, rest, par
@@ -89,27 +88,6 @@ def tally(rs, group):
 
 def tally_txt(group, t):
     return group + " " + " ".join(f"{f} {t[f]}" for f in TALLY)
-
-
-def seq_state(o):
-    # /_ocversions (operator route): which seqlock groups are hot (a write in flight, or a writer's lease not over) and how many writers.
-    r = req(o, "/_ocversions")
-    d = _json(body(r)) or {}
-    vs = d.get("versions") if isinstance(d.get("versions"), dict) else None
-    if r["code"] != 200 or vs is None:
-        return None
-    return {g: {"hot": bool((vs.get(g) or {}).get("hot")), "writers": (vs.get(g) or {}).get("writers")} for g in ("posts", "post_meta", "options") if g in vs}
-
-
-def wait_cool(o, limit):
-    # A group that is hot is read per request: nothing is stored under it. The warm reads of A1 start right after the setup writes, so
-    # without this wait they can all fall inside the writer lease and A1 measures the lease, not the cache.
-    t0 = time.monotonic()
-    st = seq_state(o)
-    while limit > 0 and st is not None and any(v["hot"] for v in st.values()) and time.monotonic() - t0 < limit:
-        time.sleep(1)
-        st = seq_state(o)
-    return time.monotonic() - t0, st
 
 
 def body(r):
@@ -210,11 +188,6 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
         return r, None
 
     # --- warm: many concurrent reads so that several isolates hold the post and the meta
-    try:
-        cool = float(os.environ.get("A_COOL_S", "60"))
-    except ValueError:
-        cool = 60.0
-    waited, sst = wait_cool(o, cool)
     w1 = burst(anon, post_path, BURST * 2) + burst(o, prod_path, BURST * 2)
     w2 = burst(anon, post_path, BURST * 2) + burst(o, prod_path, BURST * 2)
     isos_old = {iso_of(r) for r in w2 if iso_of(r) and body_re.search(body(r)) and int(body_re.search(body(r)).group(1)) == 0}
@@ -222,10 +195,9 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
     tp, tm = tally(w2, "posts"), tally(w2, "post_meta")
     # A1
     if cache_on:
-        state = "unreadable" if sst is None else ",".join(f"{g} hot={v['hot']} writers={v['writers']}" for g, v in sst.items())
         check("A1 the cache was live: persistent hits (isolate or KV) on posts and post_meta after the warm reads",
               (tp["hit"] + tp["l2hit"]) > 0 and (tm["hit"] + tm["l2hit"]) > 0,
-              f"{tally_txt('posts', tp)}; {tally_txt('post_meta', tm)}; over {len(w2)} reads; waited {waited:.0f}s for the signal to cool (A_COOL_S {cool:g}), state at the first read: {state}")
+              f"{tally_txt('posts', tp)}; {tally_txt('post_meta', tm)}; over {len(w2)} reads")
     else:
         skip("A1", "CACHE_EXPECT=off: the site is said to have no cross-request cache for posts")  # waived by name: not fatal
     sqlh = [(stats_of(r).get("sql") or {}) for r in w2]
@@ -376,7 +348,7 @@ def _run(o, made, chk, skip, N, W, READERS, BURST, T, arm, expect_red, mutant, c
     chk("A6 no lost update: a save of one field keeps the title another request just wrote", not bad6, "6 rounds; " + ("; ".join(bad6[:3]) if bad6 else "kept"), sensitive=True)
     skip("A6 cron object", "the cron object cannot be made to save a post from a client; covered by the bridge-level test of #2153", fixed=True)
 
-    # --- A12 options through the seqlock (#2200, O10)
+    # --- A12 options through the cross-request cache (#2200, O10)
     _a12(o, chk, check, skip, N, W, BURST, T, cache_on, info)
 
     # --- A7 writes that pass no hook
@@ -493,15 +465,10 @@ def _a12(o, chk, check, skip, N, W, BURST, T, cache_on, info):
     chk("A12 no stale read of an option (in alloptions, a single option over 150 KB, a name moved into and out of notoptions), from at least %d isolates, and every read could be judged" % N, ok,
         f"writes {st['wrote']} (errors {st['werr']}) reads {st['reads']} unreadable {st['unread']} (HTTP {dict(codes) or 'none'}) stale {st['stale']} cache-off reads that failed {st['notruth']} isolates after the first write {len(isos)} (need {N})", sensitive=True)
     if cache_on:
-        # the control: once the options group has left the writer lease, reads of the settings are served from the cross-request cache (hits above 0)
-        try:
-            cool = float(os.environ.get("A_COOL_S", "60"))
-        except ValueError:
-            cool = 60.0
-        waited, _st = wait_cool(o, cool)
+        # the control: reads of the settings are served from the cross-request cache (hits above 0)
         ctl = burst(o, path, BURST * 2) + burst(o, path, BURST * 2)
         t = tally(ctl, "options")
-        check("A12 control: options were served from the cross-request cache (hits above 0), so the check could see a stale one", (t["hit"] + t["l2hit"]) > 0, tally_txt("options", t) + f"; over {len(ctl)} reads, waited {waited:.0f}s for the signal to cool")
+        check("A12 control: options were served from the cross-request cache (hits above 0), so the check could see a stale one", (t["hit"] + t["l2hit"]) > 0, tally_txt("options", t) + f"; over {len(ctl)} reads")
     else:
         skip("A12 control", "CACHE_EXPECT=off: the site is said to have no cross-request cache for options")
 

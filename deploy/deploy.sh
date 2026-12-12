@@ -537,8 +537,7 @@ if [ "${WOO_ACTIVE:-0}" = 1 ]; then
 fi
 
 # #734: OBJECT_CACHE_VERSIONS is on by default for variant a; its versions table is installed here and read back.
-# skyphusion-labs/pagefeather#2159 F3: with OBJECT_CACHE_SEQLOCK=1 the same install makes the seqlock table, also when provider_apply set OBJECT_CACHE_VERSIONS=0 (PlanetScale).
-if [ "$VARIANT" = a ] && { [ "${OBJECT_CACHE_VERSIONS:-1}" != 0 ] || [ "${OBJECT_CACHE_SEQLOCK:-0}" = 1 ]; }; then a_ocv_install "$URL" "$SPIKE_TOKEN" || exit 1; fi
+if [ "$VARIANT" = a ] && [ "${OBJECT_CACHE_VERSIONS:-1}" != 0 ]; then a_ocv_install "$URL" "$SPIKE_TOKEN" || exit 1; fi
 # #1152: did the cron object (A_CRON=1) move to this build? A WARNING if not within CRON_VERSION_WAIT_S; never a failure.
 # #1360: that readback wakes the cron alarm once first (/_cron-wake). A failed wake never fails the deploy.
 cron_version_readback "$URL" "$SPIKE_TOKEN"

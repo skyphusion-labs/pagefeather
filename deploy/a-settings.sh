@@ -60,12 +60,7 @@
 #   OBJECT_CACHE_VERSIONS 1 (default since #296 step 3) or 0: options in the cross-isolate cache under an exact version (#668, #686),
 #                     through aVars. Exact only on a Hyperdrive config that does not cache queries (#650): deploy.sh's
 #                     Terraform makes it with caching disabled, and a-render-test.sh holds that line.
-#   OBJECT_CACHE_SEQLOCK 0 (default, OFF) or 1 (skyphusion-labs/pagefeather#2153): posts and post_meta in the cross-isolate cache under a
-#                     trigger-free version signal (runtime/seqlock.mjs): the Worker's DB bridge bumps <prefix>skyph_cache_seq around every
-#                     write, a reader reads it once per request. It works on PlanetScale (no triggers). Exact only on a Hyperdrive config
-#                     that does not cache queries (the same #650 gate). Install the table first: POST /_ocversions?op=install with the flag
-#                     on. It adds about 3 statements to a request that writes; it stays off until a paid run shows a net saving.
-#                     Exclusive with OBJECT_CACHE_VERSIONS=1 in this version. EXPERIMENTAL: refused unless THROWAWAY=1.
+#   OBJECT_CACHE_SEQLOCK  REMOVED (skyphusion-labs/pagefeather#2307). Unset or 0 is accepted; any other value refuses the deploy and says so.
 #   OBJECT_CACHE_L2   0 (default, #1078) or 1: the object cache's KV L2. Off: on Hyperdrive a cold KV read (95 to 125 ms) costs
 #                     more than the query it saves (about 12 ms), and an options write makes every options key cold.
 #   WOO_HPOS_CACHE    on (default since #296 step 3; unset is on) or off: WooCommerce's HPOS Data Caching (#697), through
@@ -88,6 +83,8 @@
 # a_settings_check <variant>: exit status 2 and the reason on stderr when a setting is wrong.
 a_settings_check() {
   local variant=$1 v
+  # skyphusion-labs/pagefeather#2307: the seqlock cache signal was removed. A deploy that still asks for it stops, on every variant; the flag is never ignored in silence.
+  case "${OBJECT_CACHE_SEQLOCK:-0}" in 0) ;; *) echo "OBJECT_CACHE_SEQLOCK was removed (skyphusion-labs/pagefeather#2307): the seqlock cache signal no longer exists. Unset it (0 is accepted)." >&2; return 2 ;; esac
   if [ "$variant" != a ] && [ "$variant" != b-dosql ]; then
     # #598: the packs are b-dosql's too (on by default there, deploy/lib/remote-packs.sh); b-do and c1 have none.
     for v in OPCACHE_REMOTE SITE_REMOTE; do
@@ -95,7 +92,7 @@ a_settings_check() {
     done
   fi
   if [ "$variant" != a ]; then
-    for v in OPCACHE_A A_CLIENT A_CRON PHP_OVERFLOW PHP_OVERFLOW_POOL PHP_OVERFLOW_MAX_HELD PHP_OVERFLOW_DEPTH MEM_LEDGER OBJECT_CACHE_VERSIONS OBJECT_CACHE_SEQLOCK WOO_HPOS_CACHE OBJECT_CACHE_L2 DB_QUERY_TIMEOUT_MS; do
+    for v in OPCACHE_A A_CLIENT A_CRON PHP_OVERFLOW PHP_OVERFLOW_POOL PHP_OVERFLOW_MAX_HELD PHP_OVERFLOW_DEPTH MEM_LEDGER OBJECT_CACHE_VERSIONS WOO_HPOS_CACHE OBJECT_CACHE_L2 DB_QUERY_TIMEOUT_MS; do
       [ -z "${!v:-}" ] || { echo "$v is for variant a only (deploy/wfp has its own settings for b-dosql)" >&2; return 2; }
     done
   fi
@@ -135,11 +132,6 @@ a_settings_check() {
   case "${PHP_OVERFLOW:-0}" in 0|1|always) ;; *) echo "PHP_OVERFLOW must be 0, 1 or always, not ${PHP_OVERFLOW}" >&2; return 2 ;; esac
   case "${OBJECT_CACHE_VERSIONS:-0}" in 0|1) ;; *) echo "OBJECT_CACHE_VERSIONS must be 0 or 1, not ${OBJECT_CACHE_VERSIONS}" >&2; return 2 ;; esac
   case "${WOO_HPOS_CACHE:-}" in ''|on|off) ;; *) echo "WOO_HPOS_CACHE must be on, off or unset, not ${WOO_HPOS_CACHE}" >&2; return 2 ;; esac
-  case "${OBJECT_CACHE_SEQLOCK:-0}" in 0|1) ;; *) echo "OBJECT_CACHE_SEQLOCK must be 0 or 1, not ${OBJECT_CACHE_SEQLOCK}" >&2; return 2 ;; esac
-  if [ "${OBJECT_CACHE_SEQLOCK:-0}" = 1 ] && [ "${OBJECT_CACHE_VERSIONS:-0}" = 1 ]; then echo "OBJECT_CACHE_SEQLOCK=1 and OBJECT_CACHE_VERSIONS=1 are exclusive in this version" >&2; return 2; fi
-  # skyphusion-labs/pagefeather#2159 review F1: the ON path is experimental (cache signal not yet proven; #2157 gate), so a site must be called a throwaway.
-  if [ "${OBJECT_CACHE_SEQLOCK:-0}" = 1 ] && [ "${THROWAWAY:-}" != 1 ]; then echo "OBJECT_CACHE_SEQLOCK=1 is experimental and needs THROWAWAY=1 (say the site is a throwaway)" >&2; return 2; fi
-  if [ "${OBJECT_CACHE_SEQLOCK:-0}" = 1 ] && [ -z "${OBJECT_CACHE_VERSIONS:-}" ]; then echo "note: OBJECT_CACHE_SEQLOCK=1 turns the options versions cache (OBJECT_CACHE_VERSIONS) off for this site (they are exclusive; options stay per request)" >&2; fi
   case "${OBJECT_CACHE_L2:-0}" in 0|1) ;; *) echo "OBJECT_CACHE_L2 must be 0 or 1, not ${OBJECT_CACHE_L2}" >&2; return 2 ;; esac
   v=${PHP_OVERFLOW_POOL:-}
   if [ -n "$v" ] && ! a_overflow_on; then

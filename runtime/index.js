@@ -50,7 +50,7 @@ import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, current
 import { createHeapReader, heapMiB } from './heap-reading.mjs'; // hb1202 (#1591): the live malloc heap, operator only
 import { recycleLine, recycleDecision } from './recycle-line.mjs';
 import { createCronState, runCron, pruneDedupe, CRON_SKIP_KEY, CRON_CLEAN_KEY, CRON_LAST_KEY, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY, CRON_BACKLOG_KEY, CRON_BACKLOG_STREAK_KEY } from './index/cron.mjs';
-import { OBJECT_CACHE_BYTES, objectCacheClear, ocReqBegin, ocReqForget, ocReqSettle, objectCacheDrop, ocL2Writer, ocL2On, objectCacheOp } from './index/object-cache.mjs';
+import { OBJECT_CACHE_BYTES, objectCacheClear, ocReqBegin, ocReqForget, objectCacheDrop, ocL2Writer, ocL2On, objectCacheOp } from './index/object-cache.mjs';
 import { createDbState, createFaultState, dbConnStats, shapeTableNames, countTable, d1ping, undoFor, txnOp, txnRecover, txnEndStrict, txnEnd, dbping, sqlStatement, dumpTo, importInto } from './index/db-bridge.mjs'; // #1999: the database bridge
 import { PHP_ENGINE, ENGINE_RECYCLE_MIB } from './vendor/engine.mjs'; // #771: written by prepare.sh
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, SEND_TIMEOUT_MS, emailOp, tickMailFor, sendPending, mailRetryDrain, mailDeadForHealth, mailDeadCount, mailRetryStore, emailDueToCron, consumeEmailQueue } from './index/email.mjs';
@@ -80,8 +80,6 @@ import { sealTokenHeaders } from './token-headers.mjs';
 import { tokensEqual } from './token-equal.mjs';
 import { templateQueuePriority, templateLookupYield, templateLookupForwardYield } from './template-boot.mjs';
 import * as cacheVersions from './cache-versions.mjs';
-import * as seqlock from './seqlock.mjs';
-import { withSeqlock } from './seqlock.mjs';
 import { withBootPrefetch } from './boot-prefetch.mjs';
 import { overflowSettings, shouldOverflow, createPicker, overflowName, objectBusy, overHeld, overflowCapResponse, overflowHeldBlocksLocal, overflowHeldBlockResponse, overflowHeldToPool } from './overflow.mjs';
 import { selfFetchSameIsolate, SELF_SAME_ISOLATE_HEADER, SELF_CACHE_ONLY_HEADER, selfCacheMissResponse } from './self-fetch.mjs';
@@ -142,11 +140,9 @@ let ENV;
 // every database message goes to D1.
 let dbHandler = null;
 export function setDbHandler(h) {
-	// OBJECT_CACHE_SEQLOCK (skyphusion-labs/pagefeather#2153, runtime/seqlock.mjs): every PHP statement passes this handler, so the
-	// trigger-free cache signal is bumped here, around each write. Off (the default) the wrapper passes every call through.
 	// BOOT_SQL_PREFETCH=on (skyphusion-labs/pagefeather#2201, runtime/boot-prefetch.mjs): the fixed boot statements are sent from here while the PHP
-	// runtime starts and answer PHP's matching statements. It sits BELOW the seqlock wrapper: every statement still passes the seqlock first.
-	dbHandler = h ? withSeqlock(withBootPrefetch(h, { tablePrefix }), { tablePrefix }) : h;
+	// runtime starts and answer PHP's matching statements.
+	dbHandler = h ? withBootPrefetch(h, { tablePrefix }) : h;
 }
 const dbState = createDbState(); // #1999: the state of index/db-bridge.mjs, passed in (a local `db` is the SQL connection in many places here)
 setShapeTables(() => shapeTableNames(dbState));
@@ -160,7 +156,7 @@ const WRITE_LOSS_EVENT = 'write-loss'; // the counted event (write-loss.mjs); th
 //   ocCtx     the current request ctx: L2 write-through via waitUntil, and the self-fetch recursion guard (inObject, overflowed)
 //   ocL2W     the one KV writer per isolate (#500), made on first use
 //   ocvMissLogged   a missing versions table is logged once per isolate (#734)
-const oc = { objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: OBJECT_CACHE_BYTES, ocReq: null, ocCtx: null, ocL2W: null, ocvMissLogged: false, seqWrote: (g) => Boolean(dbHandler && typeof dbHandler.wrote === 'function' && dbHandler.wrote(g)), seqPoison: (g) => Boolean(dbHandler && typeof dbHandler.poison === 'function' && dbHandler.poison(g)) }; // seqWrote: the seqlock wrapper's "this run wrote the group" (#2159 F5); seqPoison: "this run is poisoned, move the version once at its end" (#2200, O4)
+const oc = { objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: OBJECT_CACHE_BYTES, ocReq: null, ocCtx: null, ocL2W: null, ocvMissLogged: false };
 
 // #1720: the versions read's own verdict (versions-guard.mjs): per isolate, a missing table skips the read for a short time.
 const versionsGuard = createVersionsGuard();
@@ -1060,10 +1056,6 @@ async function boot(origin) {
 		// from <prefix>skyph_cache_versions (one read per request; AFTER triggers on wp_options bump it, and
 		// skip transients). Without the table (not installed, or no triggers) the #491 posture holds.
 		if (ENV.OBJECT_CACHE_VERSIONS === 'on') lines.push("define('JS_OBJECT_CACHE_VERSIONED', 'options');");
-		// OBJECT_CACHE_SEQLOCK=on (skyphusion-labs/pagefeather#2153, runtime/seqlock.mjs): posts, post_meta and options (#2200) persist under the seqlock
-		// version of <prefix>skyph_cache_seq, read once per request; a group that is hot (a write in flight) stays per request.
-		// A replica login is refused (O11 of TM-BQ1211-ERNST): seqlockOn is false, so no group is put under the signal.
-		if (seqlock.seqlockOn(ENV)) lines.push("define('JS_OBJECT_CACHE_SEQLOCK', " + JSON.stringify(seqlock.SEQ_GROUPS.map((g) => g.grp).join(',')) + ");");
 		if (ENV.THEME_JSON_CACHE !== 'off') lines.push("define('JS_THEME_JSON_CACHE', true);");
 	}
 	// Real SQL transactions (php/real-transactions.php, #60): the database in the
@@ -2515,16 +2507,14 @@ const site = {
 		// the schema is installed and read back before OBJECT_CACHE_VERSIONS=on is deployed.
 		if (url.pathname === '/_ocversions') {
 			if (!dbHandler || env.PHP_IN_DO === 'on') return new Response('approach A only', { status: 404 });
-			const seq = env.OBJECT_CACHE_SEQLOCK === 'on'; // skyphusion-labs/pagefeather#2153: the same ops act on the seqlock table when that flag is on
 			const op = url.searchParams.get('op') || 'status';
-			if (!(seq ? Object.keys(seqlock.ops) : ['status', 'install', 'remove']).includes(op)) return new Response(seq ? 'op is status, install, remove or bump-all' : 'op is status, install or remove', { status: 400 });
-			if (op !== 'status' && req.method !== 'POST') return new Response(seq ? 'install, remove and bump-all need POST' : 'install and remove need POST', { status: 405 });
+			if (!['status', 'install', 'remove'].includes(op)) return new Response('op is status, install or remove', { status: 400 });
+			if (op !== 'status' && req.method !== 'POST') return new Response('install and remove need POST', { status: 405 });
 			const q = (sql) => dbHandler.query(env, { mysql: sql });
-			const out = await withPhp(() => (seq ? seqlock.ops[op](q, tablePrefix(env), Date.now(), seqlock.leaseMs(env)) : cacheVersions[op](q, tablePrefix(env)))); // #1087: under the lock, its own connection
+			const out = await withPhp(() => cacheVersions[op](q, tablePrefix(env))); // #1087: under the lock, its own connection
 			if (op !== 'status') versionsGuard.reset(); // #1720: install or remove changes the answer
-			if (op !== 'status' && seq && typeof dbHandler.forgetAbsent === 'function') dbHandler.forgetAbsent(); // #2159 F6: and a "no table" verdict of the seqlock wrapper is no longer true
 			// #1840: the site's own flag, so deploy/doctor --check judges a no-table answer against the site, not a default.
-			return Response.json({ ...out, objectCacheVersions: env.OBJECT_CACHE_VERSIONS === 'on' ? 'on' : 'off', ...(seq ? { signal: 'seqlock' } : {}) }, { status: out.ok ? 200 : 500 });
+			return Response.json({ ...out, objectCacheVersions: env.OBJECT_CACHE_VERSIONS === 'on' ? 'on' : 'off' }, { status: out.ok ? 200 : 500 });
 		}
 		// The page version counter and its triggers (#296 step 1, page-versions.mjs): approach A only.
 		// op=status (default), install (all or nothing; versioned false when the provider cannot make
@@ -3084,7 +3074,6 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			const bootWaitMs = Date.now() - tBoot;
 			const wasm0 = php[__private__dont__use].HEAPU8.length;
 			ocReqBegin(oc); // #766
-			const ocR = oc.ocReq; // #2200 (O4): THIS request's record, for the settle below (a nested request replaces oc.ocReq)
 			// #1039: at the start of a media upload, sweep stale markers (once per 10 minutes per site) so a dead
 			// upload's name is free before this upload picks one. Marking itself is armed later, around handler.request.
 			// Null here so a request that died before its clear cannot collect this request's keys.
@@ -3200,9 +3189,6 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			r2State.uploadRun = null;
 			const op1 = wantOpcache ? opcacheMark(await opcacheStats(php), php) : null;
 			// Approach A: close this request's MySQL connection after the response.
-			// #2200 (O4 of TM-BQ1211-ERNST): the options this request set under the seqlock are kept or dropped NOW, before end(): end() is where a
-			// poisoned run's version-only bump is sent. A request that saw any failed statement keeps none of them.
-			ocReqSettle(oc, ocR, delta().failures.length > 0);
 			if (dbHandler) (ctx ? ctx.waitUntil(dbHandler.end()) : dbHandler.end());
 			if (ctx && ctx.exports && purge.purgeRequested) schedulePurge(ctx, ENV, purge);
 			const out = new Headers();
@@ -3506,7 +3492,6 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			if (e && e.bootRefused) throw e;
 			if (e && e.runEnded) throw e; // bd1201 (#1571): converted once, in the object's fetch
 			if (runEpochAtStart !== runEpoch) throw new RunEnded(); // an ended run's throw of any kind must not roll back or drop the NEW run's frame and runtime
-			ocReqSettle(oc, oc.ocReq, true); // #2200 (O4): a run that threw keeps none of the options it set
 			// #954: a thrown activate is not a finished request. Roll the plugin hold back before end() keeps the frame.
 			try { if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage); } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
 			try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (err) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((err && err.message) || err).slice(0, 160) })); }

@@ -14,7 +14,7 @@ posts and post_meta, a shared "database", the operator headers x-perf-worker and
   stale500   the bump is off AND every product save answers 500 (a real stale read, with write errors in A3)
   refuse     reads are correct, but every authenticated read answers 401 even with a valid nonce (bq1211, #2190: A3, A5 and A6 must go RED)
 Like WordPress, a COOKIE request with no valid X-WP-Nonce runs as user 0 for every method, GET included: a check that sends no nonce reads nothing.
-Site options: hot_for (a group stays hot, and is read per request, for that many seconds after a write: the seqlock writer lease), k isolates, pin (all requests go to one isolate after the first save), hide_feed, pool (x-perf names the pool isolate, x-perf-worker a front one), noiso (no isolate id sent).
+Site options: k isolates, pin (all requests go to one isolate after the first save), hide_feed, pool (x-perf names the pool isolate, x-perf-worker a front one), noiso (no isolate id sent).
 Run: python3 -I runtime/tests/cache-check-a-test.py"""
 import base64, http.server, json, os, random, re, socketserver, subprocess, sys, threading, time, urllib.parse
 
@@ -25,14 +25,13 @@ NONCE = "0a1b2c3d4e"
 
 
 class Site:
-    def __init__(self, mode, k=K, pin=False, hide_feed=False, pool=False, noiso=False, hot_for=0.0, udel=None, ajax0=False):
-        self.mode, self.k, self.pin, self.hide_feed, self.pool, self.noiso, self.hot_for = mode, k, pin, hide_feed, pool, noiso, hot_for
+    def __init__(self, mode, k=K, pin=False, hide_feed=False, pool=False, noiso=False, udel=None, ajax0=False):
+        self.mode, self.k, self.pin, self.hide_feed, self.pool, self.noiso = mode, k, pin, hide_feed, pool, noiso
         self.udel = udel      # M1: None = a user DELETE works; "500" = it answers 500 and removes nothing; "noop" = it answers 200 and removes nothing
         self.ajax0 = ajax0    # S2: admin-ajax answers "0" (a page, not a nonce) to any session but the admin's
         self.secrets = set()  # S1: every secret this site made (session ids, passwords, application passwords), for the output scan
         self.nonce_in_path = 0  # S1: requests that carried the nonce in the URL
 
-        self.hot_until = {"posts": 0.0, "post_meta": 0.0, "options": 0.0}
         self.opt = {"description": "orig-desc"}   # the options of the site: only the one the A12 case writes (#2200)
         self.pinned = False
         self.lock = threading.RLock()
@@ -59,7 +58,7 @@ class Site:
             e = cache.get((group, key))
             v = self.ver.get(group)
             sg = self.sig[group]
-            nocache = self.mode == "inert" or off or (self.mode == "nometa" and group == "post_meta") or time.time() < self.hot_until[group]
+            nocache = self.mode == "inert" or off or (self.mode == "nometa" and group == "post_meta")
             if not nocache:
                 ok = e is not None and (e[1] == v if sg else True)
                 if ok and (sg and v is None):
@@ -82,7 +81,7 @@ class Site:
             e = cache.get((group, key))
             v = self.ver.get(group)
             sg = self.sig[group]
-            nocache = self.mode == "inert" or off or time.time() < self.hot_until[group]
+            nocache = self.mode == "inert" or off
             if not nocache:
                 ok = e is not None and (e[1] == v if sg else True)
                 if ok and (sg and v is None):
@@ -104,8 +103,6 @@ class Site:
         with self.lock:
             if self.sig[group] and self.ver.get(group) is not None:
                 self.ver[group] += 1
-            if self.hot_for and self.sig[group]:
-                self.hot_until[group] = time.time() + self.hot_for
 
 
 def make_handler(site):
@@ -192,7 +189,7 @@ def make_handler(site):
                     elif op == "install":
                         base = int(time.time() * 1000)   # starts above every old value, as install does (R17)
                         site.ver = {"posts": base, "post_meta": base, "options": base}
-                vs = {g: {"v": site.ver.get(g), "writers": 0, "hot": time.time() < site.hot_until[g]} for g in ("posts", "post_meta", "options")} if site.sig["posts"] else None
+                vs = {g: {"v": site.ver.get(g), "writers": 0} for g in ("posts", "post_meta", "options")} if site.sig["posts"] else None
                 return self.send(200, {"ok": True, "objectCacheVersions": "on" if site.sig["posts"] else "off", **({"versions": vs} if vs else {})}, **kw)
             if "rest_route" in qs:
                 return self.rest(method, qs["rest_route"], qs, raw, off, **kw)
@@ -533,13 +530,9 @@ try:
     expect("mutant (get() sends no nonce): A3 FAIL unreadable, A6 FAIL unreadable, exit 1", rc == 1 and has(out, r"^FAIL A3 .*unreadable [1-9]") and has(out, r"^FAIL A6 .*unreadable \(HTTP"), out[-1500:])
 finally:
     shutil.rmtree(mut, ignore_errors=True)
-# 8c. A1 reports .hit next to .l2hit per group, and waits for a hot group to cool (the writer lease) before it warms
+# 8c. A1 reports .hit next to .l2hit per group
 rc, out, _ = run_check("correct")
 expect("A1 prints get, hit, l2hit, miss, l2miss, set and del for posts and post_meta", has(out, r"^PASS A1 the cache was live.*posts get \d+ hit \d+ l2hit \d+ miss \d+ l2miss \d+ set \d+ del \d+; post_meta get"), out[-1500:])
-rc, out, _ = run_check("correct", {"A_COOL_S": "30"}, hot_for=3.0)
-expect("hot group (a 3 s writer lease after the setup writes): A1 waits for it to cool, then PASS", rc == 0 and has(out, r"^PASS A1 .*waited [2-9]s") and has(out, r"hot=False"), out[-1500:])
-rc, out, _ = run_check("correct", {"A_COOL_S": "0"}, hot_for=3.0)
-expect("hot group with A_COOL_S=0: A1 FAIL (the warm reads fell inside the lease, so nothing was cached), and says so", rc == 1 and has(out, r"^FAIL A1 .*posts get \d+ hit 0 l2hit 0 .*hot=True"), out[-1500:])
 # 9. F6: SIGTERM in the middle of A5 still deletes the test user
 site = Site("correct")
 srv = Srv(("127.0.0.1", 0), make_handler(site)); threading.Thread(target=srv.serve_forever, daemon=True).start()
