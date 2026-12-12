@@ -11,10 +11,10 @@ const { zipSync } = require('fflate');
 const cacheDir = '/internal/shared/opcache';
 const blacklist = '/internal/shared/deno-opcache-blacklist.txt';
 const denied = new Set(['wp-runtime.php', 'wp-config.php']);
-const mode = Deno.args[0];
-const data = Deno.args[1];
-const archive = Deno.args[2];
-if (!['default', 'shared', 'empty', 'prime', 'load', 'stored'].includes(mode) || !data || !archive || Deno.args.length !== 3) {
+const [mode, data, archive, memory = '48', workload = 'home'] = Deno.args;
+if (!['default', 'shared', 'empty', 'prime', 'load', 'stored'].includes(mode) || !data || !archive || Deno.args.length > 5 ||
+	!['home', 'mixed'].includes(workload) ||
+	!/^\d+$/.test(memory) || Number(memory) < 8 || Number(memory) > 48) {
 	throw new Error('Expected a mode, disposable site directory, and scratch archive path');
 }
 
@@ -43,7 +43,7 @@ async function configure(php) {
 		'opcache.file_update_protection': '0',
 		'opcache.validate_timestamps': '0',
 		'opcache.file_cache_only': '0',
-		'opcache.memory_consumption': '48',
+		'opcache.memory_consumption': memory,
 		'opcache.interned_strings_buffer': '4',
 		'opcache.max_accelerated_files': '4000',
 	});
@@ -108,8 +108,28 @@ try {
 	if (warm.httpStatusCode !== 200 || !new TextDecoder().decode(warm.bytes).includes('Hello world!')) {
 		throw new Error('The warm home page did not render');
 	}
+	if (workload === 'mixed') {
+		for (const [path, marker] of [['/wp-login.php', 'name="log"'], ['/?rest_route=/wp/v2/posts', 'Hello world!']]) {
+			const page = await handler.request({ url: origin + path, method: 'GET' });
+			database.endRequest();
+			if (page.httpStatusCode !== 200 || !new TextDecoder().decode(page.bytes).includes(marker)) {
+				throw new Error('The mixed-route probe failed for ' + path);
+			}
+		}
+	}
+	const finalWasmBytes = php[__private__dont__use].HEAPU8.length;
 	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', response.bytes)).toHex();
-	console.log(JSON.stringify({ mode, bootMs, requestMs, warmMs, bootRss, pageRss, wasmBytes, cacheFiles, cacheReads: reads.length, digest }));
+	const status = JSON.parse((await php.run({ code: `<?php
+$status = function_exists('opcache_get_status') ? opcache_get_status(false) : false;
+echo json_encode(isset($status['opcache_statistics']['num_cached_scripts'], $status['cache_full']) ? array(
+    'cached' => $status['opcache_statistics']['num_cached_scripts'],
+    'full' => $status['cache_full'],
+) : null);
+` })).text);
+	console.log(JSON.stringify({
+		mode, bootMs, requestMs, warmMs, bootRss, pageRss, wasmBytes, finalWasmBytes,
+		cacheFiles, cacheReads: reads.length, digest, status,
+	}));
 } finally {
 	database.close();
 }
