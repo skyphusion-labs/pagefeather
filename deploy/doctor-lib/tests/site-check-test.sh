@@ -258,6 +258,9 @@ for pp in '/a/../_zq' '/./_zq' '/%2e%2e/_zq' '//_zq' '/%5Fzq' '/a//zq' '/a/./zq'
 done
 run opperma 'FAKE_PERMA=/product/a.b_zq/'; rules opperma
 check "product path [/product/a.b_zq/]: a plain path is requested" "$rc/$(grep -c '^op /product/a.b_zq/$' "$T/fake.opperma/curl.reqs")" "0/1"
+pp=$(python3 -c 'print("/product/" + "zq" * 101)')
+run opperma "FAKE_PERMA=$pp"; rules opperma
+check "a product path over 200 characters is never requested" "$rc/$(has x 'WARN  product page' "$T/out.opperma")/$(grep -c 'zq' "$T/fake.opperma/curl.reqs")" "0/yes/0"
 # pagefeather#1799: the shop and product paths follow the permalink mode the product permalink shows.
 # plain mode: the query-form permalink, /shop/ is a 404 on this fake, the archive and /?product=<slug> are the paths
 run plain 'FAKE_PLAIN=1' 'FAKE_PERMA=/?product=edge-mug-1794219179'; rules plain

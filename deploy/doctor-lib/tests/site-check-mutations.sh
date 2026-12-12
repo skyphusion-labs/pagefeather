@@ -102,6 +102,7 @@ unset SPIKE_TOKEN
 '
 mutate "a guest request carries a cookie (-b)" 'curl -q -s -m "$T"' 'curl -q -s -b "a=b" -m "$T"'
 mutate "an http:// origin is accepted for any host" 'localhost|127.0.0.1) ;;' '*) ;;'
+mutate "a product path above 200 characters is requested" '[ "${#product}" -le 200 ] || ppbad=1' ':'
 mutate "a product path that starts with /_ is requested" 'case "$product" in /_*) ppbad=1' 'case "$product" in /_never) ppbad=1'
 mutate "a product path with an empty segment (//) is requested" 'in *//*) ppbad=1' 'in *//never*) ppbad=1'
 mutate "a product path with a . segment is requested" 'in */.|*/./*) ppbad=1' 'in */.never) ppbad=1'

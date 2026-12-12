@@ -143,6 +143,8 @@ for (const pp of ['/a/../_zq', '/./_zq', '/%2e%2e/_zq', '//_zq', '/%5Fzq', '/a//
 }
 x = await run('opperma', { perma: '/product/a.b_zq/' }); rules('opperma', x);
 ok('product path [/product/a.b_zq/]: a plain path is requested', x.r.ok && x.w.reqs.some((q) => q.op && new URL(q.url).pathname === '/product/a.b_zq/'));
+x = await run('good', { perma: '/product/' + 'zq'.repeat(101) });
+ok('a product path over 200 characters is never requested', x.r.ok && x.text.includes('WARN  product page') && !x.w.reqs.some((q) => q.url.includes('zq')));
 // pagefeather#1799: the permalink mode picks the shop and product paths (same rules as site-check.sh)
 x = await run('good', { plain: true, perma: '/?product=edge-mug-1794219179' }); rules('plain', x);
 ok('plain mode: ok (a plain store goes green)', x.r.ok);

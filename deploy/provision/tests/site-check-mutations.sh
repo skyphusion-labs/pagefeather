@@ -69,6 +69,7 @@ mutate "a guest request carries a cookie" "{ 'user-agent': 'pagefeather-site-che
       });" "{ 'user-agent': 'pagefeather-site-check/1', cookie: 'a=b' },
       });"
 mutate "an http:// origin is accepted for any host" "if (origin.startsWith('http://') && !HTTP_OK_RE.test(origin))" "if (false)"
+mutate "a product path above 200 characters is requested" "if (p.length > 200) return false;" "if (false) return false;"
 mutate "a product path that starts with /_ is requested" "if (p.startsWith('/_')) return false;" "if (false) return false;"
 mutate "a product path with an empty segment (//) is requested" "if (p.includes('//')) return false;" "if (false) return false;"
 mutate "a product path with a . segment is requested" "if (p.split('/').includes('.')) return false;" "if (false) return false;"

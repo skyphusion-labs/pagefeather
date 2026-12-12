@@ -32,6 +32,7 @@ const PRODUCT_PATH_RE = /^\/[A-Za-z0-9._~%/-]*$/;
 // segment (//), no . or .. segment, no % and no backslash or control character (PRODUCT_PATH_RE leaves those out), and its first
 // segment does not start with _. One line per rule.
 function plainProductPath(p) {
+  if (p.length > 200) return false;
   if (!PRODUCT_PATH_RE.test(p)) return false;
   if (p.startsWith('/_')) return false;
   if (p.includes('//')) return false;
