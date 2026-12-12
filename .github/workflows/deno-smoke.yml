@@ -33,5 +33,6 @@ jobs:
         run: |
           set -euo pipefail
           bash runtime/deno/prepare.sh
-          (cd runtime && deno test --node-modules-dir=manual tests/deno-sqlite.test.mjs)
+          (cd runtime && deno test --node-modules-dir=manual tests/deno-sqlite.test.mjs tests/deno-http-sql.test.mjs)
           python3 -I runtime/tests/deno-smoke.py
+          python3 -I runtime/tests/deno-smoke.py --http-sql

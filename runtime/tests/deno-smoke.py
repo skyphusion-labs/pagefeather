@@ -1,4 +1,5 @@
 """Exercise the local Deno entry point against the prepared WordPress build."""
+import argparse
 import base64
 import contextlib
 import http.client
@@ -10,6 +11,7 @@ import secrets
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from urllib import error, parse, request
@@ -22,8 +24,8 @@ PNG = base64.b64decode(
 
 
 @contextlib.contextmanager
-def serving(command, data, port, origin):
-    process = subprocess.Popen([*command, "serve", data, str(port)], cwd=RUNTIME)
+def serving(command, data, port, origin, backend):
+    process = subprocess.Popen([*command, "serve", data, str(port), *backend], cwd=RUNTIME)
     try:
         for _ in range(100):
             if process.poll() is not None:
@@ -40,6 +42,26 @@ def serving(command, data, port, origin):
         if process.poll() is None:
             process.terminate()
             process.wait(timeout=10)
+
+
+@contextlib.contextmanager
+def http_sql_fixture(data):
+    process = subprocess.Popen(
+        [
+            sys.executable, "-I", Path(__file__).with_name("deno-hrana-fixture.py"),
+            Path(data) / "http.sqlite",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        port = int(process.stdout.readline())
+        yield f"127.0.0.1:{port}"
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
+        process.stdout.close()
 
 
 def check_body_limits(port, origin):
@@ -65,41 +87,49 @@ def check_body_limits(port, origin):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--http-sql", action="store_true")
+    args = parser.parse_args()
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
     password = secrets.token_hex(24)
-    with tempfile.TemporaryDirectory(prefix="pagefeather-deno-test-") as data:
+    with contextlib.ExitStack() as stack:
+        data = str(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pagefeather-deno-test-"))).resolve())
+        sql_address = stack.enter_context(http_sql_fixture(data)) if args.http_sql else None
+        backend = [f"http://{sql_address}/v2/pipeline"] if sql_address else []
+        server_address = f"127.0.0.1:{port}"
+        network = f"--allow-net={server_address},{sql_address}" if sql_address else f"--allow-net={server_address}"
         command = [
             DENO, "run", "--no-prompt", "--node-modules-dir=manual",
             f"--allow-read=.,{data}", f"--allow-write={data}",
         ]
         serve_command = [
-            *command, "--allow-env=NODE_ENV", f"--allow-net=127.0.0.1:{port}", "deno/serve.mjs",
+            *command, "--allow-env=NODE_ENV", network, "deno/serve.mjs",
         ]
         install_command = [
             *command, "--allow-env=NODE_ENV,PAGEFEATHER_ADMIN_PASSWORD,PAGEFEATHER_ADMIN_EMAIL,PAGEFEATHER_SITE_TITLE",
-            "deno/serve.mjs", "install",
+            *([f"--allow-net={sql_address}"] if sql_address else []), "deno/serve.mjs", "install",
         ]
         install_env = {**os.environ, "PAGEFEATHER_ADMIN_PASSWORD": password}
         public_data = Path(data) / "public"
         public_data.mkdir()
         public_data.chmod(0o755)
         rejected = subprocess.run(
-            [*install_command, str(public_data), str(port)], cwd=RUNTIME, env=install_env,
+            [*install_command, str(public_data), str(port), *backend], cwd=RUNTIME, env=install_env,
             capture_output=True, text=True,
         )
         assert rejected.returncode != 0 and "site data directory" in rejected.stderr
         assert not (public_data / "wordpress.sqlite").exists()
 
-        subprocess.run([*install_command, data, str(port)], check=True, cwd=RUNTIME, env=install_env)
+        subprocess.run([*install_command, data, str(port), *backend], check=True, cwd=RUNTIME, env=install_env)
         assert stat.S_IMODE((Path(data) / "wordpress.sqlite").stat().st_mode) == 0o600
 
         cookies = http.cookiejar.CookieJar()
         client = request.build_opener(request.HTTPCookieProcessor(cookies))
         title = "Published through Deno"
-        with serving(serve_command, data, port, origin):
+        with serving(serve_command, data, port, origin, backend):
             check_body_limits(port, origin)
             with client.open(origin + "/wp-login.php", timeout=10):
                 pass
@@ -123,6 +153,10 @@ def main():
                 assert response.status == 201
                 post = json.load(response)
                 assert post["status"] == "publish"
+                if sql_address:
+                    sql_calls = int(response.headers["x-pagefeather-sql-requests"])
+                    assert sql_calls > 0
+                    print(f"Post publish: {sql_calls} SQL HTTP requests", flush=True)
             upload = request.Request(
                 origin + "/wp-json/wp/v2/media",
                 data=PNG,
@@ -138,6 +172,8 @@ def main():
 
             with client.open(origin + "/wp-includes/js/jquery/jquery.min.js", timeout=10) as response:
                 assert "javascript" in response.headers["Content-Type"]
+                assert response.headers["X-Content-Type-Options"] == "nosniff"
+                assert response.headers["x-pagefeather-sql-requests"] is None
             try:
                 client.open(origin + "/wp-admin/install.php", timeout=10)
             except error.HTTPError as rejected:
@@ -146,9 +182,11 @@ def main():
                 raise AssertionError("The HTTP installer must be refused")
             print("Installed, logged in, published a post, uploaded an image, and served a core asset", flush=True)
 
-        with serving(serve_command, data, port, origin):
+        with serving(serve_command, data, port, origin, backend):
             with client.open(origin + f"/wp-json/wp/v2/posts/{post['id']}", timeout=10) as response:
                 assert json.load(response)["title"]["rendered"] == title
+                if sql_address:
+                    print(f"Cold post read: {response.headers['x-pagefeather-sql-requests']} SQL HTTP requests", flush=True)
             with client.open(origin + "/wp-admin/", timeout=10) as response:
                 assert parse.urlsplit(response.url).path == "/wp-admin/"
             with client.open(attachment["source_url"], timeout=10) as response:

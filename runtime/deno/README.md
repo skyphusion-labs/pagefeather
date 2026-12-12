@@ -34,6 +34,21 @@ transactions and install a disposable site to verify login, publishing, media,
 and restart persistence.
 
 ```sh
-(cd runtime && deno test --node-modules-dir=manual tests/deno-sqlite.test.mjs)
+(cd runtime && deno test --node-modules-dir=manual tests/deno-sqlite.test.mjs tests/deno-http-sql.test.mjs)
 python3 -I runtime/tests/deno-smoke.py
 ```
+
+### Test the SQL HTTP bridge locally
+
+After security review, run the same smoke test with a loopback SQL server.
+Keep the default local site in its own data directory. The smoke test creates
+a separate directory and starts and stops both processes. WordPress data goes
+through the HTTP bridge. Media stays in the site's local SQLite database.
+
+```sh
+python3 -I runtime/tests/deno-smoke.py --http-sql
+```
+
+This mode prints the SQL HTTP request count for publishing a post and reading
+it after a restart. It accepts only a loopback SQL endpoint. The test does
+not deploy an Edge Script or contact an external database.
