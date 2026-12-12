@@ -495,6 +495,28 @@ try:
     check("M3: destroy finds the creds object, deletes it, reads 404, and is ok", (d["creds_found"], d["creds_left"], d["ok"], st2.head("g7/creds-zz.env")), (True, False, True, 404))
     d = box.destroy(a2, "i7", "f7", settle_s=0, st=st2, creds_key="g7/creds-zz.env")
     check("M3: destroy with no creds object reports not found and is ok", (d["creds_found"], d["ok"]), (False, True))
+    class CredsHeads:
+        def __init__(self):
+            self.statuses = {"one": iter([403, 404]), "two": iter([200, 503])}
+            self.deleted = []
+
+        def head(self, key):
+            return next(self.statuses[key])
+
+        def delete(self, key):
+            self.deleted.append(key)
+            return 204
+
+    heads = CredsHeads()
+    d = box.destroy(a2, "i7", "f7", settle_s=0, st=heads, creds_key="one", creds2_key="two")
+    check("#2064: an unreadable initial HEAD is distinct from present or absent",
+          (d.get("creds_before"), d.get("creds_found"), d.get("creds_after"), d.get("creds_left")),
+          ({"state": "unreadable", "status": 403}, None, {"state": "absent", "status": 404}, False))
+    check("#2064: a failed read-back is unreadable and destroy fails closed",
+          (d.get("creds2_before"), d.get("creds2_after"), d.get("creds2_left"), d["ok"], heads.deleted),
+          ({"state": "present", "status": 200}, {"state": "unreadable", "status": 503}, None, False, ["one", "two"]))
+    unreadable = box.destroy(a2, "i7", "f7", settle_s=0, st=CredsHeads(), creds_key="one")
+    check("#2064: an unreadable initial HEAD keeps destroy failed even after a clean read-back", unreadable["ok"], False)
     s2.shutdown()
 finally:
     fs2.terminate(); fs2.wait()
@@ -1102,7 +1124,7 @@ MUTANTS = (
     ("M-finally", "release deletes only on a normal return",
      '    finally:\n        if not _skip_delete_for_test:\n            out["delete"] = st.delete(k)\n        out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\ndef release2(',
      '    except ZeroDivisionError:\n        pass\n    if not _skip_delete_for_test:\n        out["delete"] = st.delete(k)\n    out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\ndef release2('),
-    ("M-destroy-creds", "destroy does not delete the creds object", "            st.delete(creds_key)", "            pass"),
+    ("M-destroy-creds", "destroy does not delete the creds object", 'if before != 404:', 'if before != 404 and label != "creds":'),
     ("M-required", "a missing or empty required output is not checked", "[ -s \"/root/out/$f\" ] ||", "true ||"),
     ("M-jrc", "the job script's own rc is not named in the log (#1852)", 'echo "job script rc $jrc, final rc $rc"', 'echo "job rc $rc"'),
     ("M-optional", "an optional output (name?) is treated as required", 'return [n for n in names if not n.endswith("?")], ', 'return names, '),
@@ -1155,8 +1177,9 @@ MUTANTS = (
     ("C2-rel2-keys", "release2 takes a file with any key", 'why = keys_error(creds_bytes.decode("utf-8", "replace"), CREDS2_KEYS)', 'why = None'),
     ("C2-keys-outside", "keys_error accepts a key outside the list", 'if m.group(1) not in allowed:', 'if False:'),
     ("C2-keys-missing", "keys_error accepts a missing key", '    for k in allowed:\n        if k not in seen:', '    for k in ():\n        if k not in seen:'),
-    ("C2-destroy-del", "destroy does not delete the creds2 object", '            st.delete(creds2_key)', '            pass'),
-    ("C2-destroy-left", "destroy passes with a creds2 object left", 'out["ok"] = out["ok"] and not out["creds2_left"]', 'pass'),
+    ("C2-destroy-del", "destroy does not delete the creds2 object", 'if before != 404:', 'if before != 404 and label != "creds2":'),
+    ("C2-destroy-left", "destroy passes with a creds2 object left", 'before in states and after == 404', 'before in states and (after == 404 or label == "creds2")'),
+    ("M-destroy-unreadable", "destroy passes after an unreadable initial HEAD", "and before in states and after == 404", "and after == 404"),
     ("C2-destroy-main", "main destroy does not pass the creds2 key", 'creds2_key=("%s/%s" % (key, ids["creds2_name"])) if ids.get("creds2_name") else None)', 'creds2_key=None)'),
     ("C2-once", "need-creds2 can be called twice", '[ ! -e "$D/used" ] || fail "a second call is refused"\n', ''),
     ("C2-deadline", "need-creds2 ignores the deadline", '[ "$(date +%s)" -lt "$DL" ] || fail "past the deadline of the creds2 url; nothing was asked"\n', ''),

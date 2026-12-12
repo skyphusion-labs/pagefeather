@@ -492,7 +492,7 @@ def create(api, label, user_data, region, plan, os_id=2284, v6_wait_s=60, v6_pol
 
 def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None, creds2_key=None):
     """Delete the instance, then the firewall; read both back gone. With st and creds_key it also reads the creds object: if it is
-    there it is deleted, and the destroy FAILS unless the object then reads 404 (M3: an interrupted release must not leave it)."""
+    it might be there it is deleted. The destroy fails on an unreadable HEAD or if the final HEAD does not read 404."""
     out = {"instance_delete": api.call("DELETE", "/instances/" + instance_id)[0] if instance_id else None}
     time.sleep(settle_s)  # Vultr detaches the firewall from a deleted instance a few seconds later
     out["firewall_delete"] = api.call("DELETE", "/firewalls/" + firewall_id)[0] if firewall_id else None
@@ -501,18 +501,21 @@ def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None,
     out["instance_left"] = any(x.get("id") == instance_id for x in i.get("instances") or [])
     out["firewall_left"] = any(x.get("id") == firewall_id for x in f.get("firewall_groups") or [])
     out["ok"] = not out["instance_left"] and not out["firewall_left"]
-    if st is not None and creds_key:
-        out["creds_found"] = st.head(creds_key) != 404
-        if out["creds_found"]:
-            st.delete(creds_key)
-        out["creds_left"] = st.head(creds_key) != 404
-        out["ok"] = out["ok"] and not out["creds_left"]
-    if st is not None and creds2_key:  # TM 16: the delete token must not outlive the box in R2 either
-        out["creds2_found"] = st.head(creds2_key) != 404
-        if out["creds2_found"]:
-            st.delete(creds2_key)
-        out["creds2_left"] = st.head(creds2_key) != 404
-        out["ok"] = out["ok"] and not out["creds2_left"]
+    if st is not None:
+        for label, key in (("creds", creds_key), ("creds2", creds2_key)):
+            if not key:
+                continue
+            before = st.head(key)
+            if before != 404:
+                st.delete(key)
+            after = st.head(key)
+            states = {200: "present", 404: "absent"}
+            out[label + "_before"] = {"state": states.get(before, "unreadable"), "status": before}
+            out[label + "_after"] = {"state": states.get(after, "unreadable"), "status": after}
+            # Keep the old fields for callers. An unreadable HEAD leaves the answer unknown.
+            out[label + "_found"] = before == 200 if before in states else None
+            out[label + "_left"] = after == 200 if after in states else None
+            out["ok"] = out["ok"] and before in states and after == 404
     return out
 
 
