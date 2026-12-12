@@ -2,7 +2,7 @@
 // (#666): aVars and aBindings in wp-site-config.mjs, which a-site-config-test.mjs holds to the measured
 // [env.a-paid-lean]. deploy.sh used to render none of them, so every #296 run used a hand-made config.
 //
-//   SITE_ORIGIN=https://x [OBJECT_CACHE_VERSIONS=1] [OBJECT_CACHE_L2=1] [OBJECT_CACHE_SEQLOCK=1] node a-vars-toml.mjs vars     the object cache and lazy-node [vars] lines
+//   SITE_ORIGIN=https://x [OBJECT_CACHE_VERSIONS=1] [OBJECT_CACHE_L2=1] node a-vars-toml.mjs vars     the object cache and lazy-node [vars] lines
 //   node a-vars-toml.mjs kv <namespace id>              the OC_KV [[kv_namespaces]] block
 //   node a-vars-toml.mjs product-ttl                    PAGE_CACHE_PRODUCT_TTL for every variant (#706)
 //   node a-vars-toml.mjs opcache-mc                     OPCACHE_MC for b-dosql: a store renders 64 (#610)
@@ -24,7 +24,7 @@ if (cmd === 'vars') {
 	try { timeout = { ...dbQueryTimeoutInputs(process.env), ...lazyArenaInputs(process.env) }; }
 	catch (e) { console.error(e.message); process.exit(2); }
 	let vars;
-	try { vars = aVars({ siteOrigin: process.env.SITE_ORIGIN, objectCacheVersions: process.env.OBJECT_CACHE_VERSIONS === '0' ? false : process.env.OBJECT_CACHE_VERSIONS === '1' ? true : undefined, provider: process.env.HYPERDRIVE_PROVIDER || undefined, wooHposCache: process.env.WOO_HPOS_CACHE !== 'off', objectCacheL2: process.env.OBJECT_CACHE_L2 === '1', objectCacheSeqlock: process.env.OBJECT_CACHE_SEQLOCK === '1', ...timeout }); } // #697
+	try { vars = aVars({ siteOrigin: process.env.SITE_ORIGIN, objectCacheVersions: process.env.OBJECT_CACHE_VERSIONS === '0' ? false : process.env.OBJECT_CACHE_VERSIONS === '1' ? true : undefined, provider: process.env.HYPERDRIVE_PROVIDER || undefined, wooHposCache: process.env.WOO_HPOS_CACHE !== 'off', objectCacheL2: process.env.OBJECT_CACHE_L2 === '1', ...timeout }); } // #697
 	catch (e) { console.error(e.message); process.exit(2); } // #1721: a provider or a mode that is refused stops the render
 	for (const v of vars) if (!OWN.has(v.name)) console.log(line(v.name, v.text));
 } else if (cmd === 'kv') {

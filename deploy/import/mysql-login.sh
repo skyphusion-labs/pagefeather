@@ -47,7 +47,7 @@ mysql_login_check() {
   else
     [ -n "${MYSQL_PASSWORD:-}" ] || { echo "mysql login: MYSQL_PASSWORD is not set (the kind a bulk load needs MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE in the environment; see deploy/import/README.md)" >&2; return 1; }
   fi
-  for v in MYSQL_HOST MYSQL_USER MYSQL_PASSWORD MYSQL_DATABASE MYSQL_PORT MYSQL_SSL_MODE MYSQL_SSL_CA; do
+  for v in MYSQL_HOST MYSQL_USER MYSQL_PASSWORD MYSQL_DATABASE MYSQL_PORT MYSQL_SSL_MODE MYSQL_SSL_CA MYSQL_CA_SEARCH; do
     val=${!v:-}
     case "$val" in *$'\n'*|*$'\r'*) echo "mysql login: $v holds a line break; refusing" >&2; return 1 ;; esac
   done

@@ -175,8 +175,7 @@ if diff:
 print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tables)")
 PY
 # Install a fresh versions table and triggers (#1659) and read them back, or the site runs without them and no error
-# shows. The table was removed before the load, so install makes it new: every group starts at 0, there is no old number
-# to keep (the INSERT IGNORE in cache-versions.mjs has nothing to ignore). The start value is the install time in ms, so a number
-# the old table held cannot come back (an isolate that still holds an entry under v7 cannot read it as valid).
+# shows. Each new group starts at the install time in milliseconds. An isolate that still holds an entry under an old
+# version number cannot read it as valid.
 python3 "$IMP/sqlimport.py" versions "$URL"
 }

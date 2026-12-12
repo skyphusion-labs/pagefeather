@@ -302,11 +302,16 @@ const index6 = {
 function gated(extra = {}) {
 	const started = [];
 	const waiting = new Map();
+	const parsed = new Map();
 	const stats = {};
 	const mutate = extra.mutate || {};
 	const r = createRemotePacks({
 		index: index6, stats, cap: extra.cap, holdBytes: 3000, ahead: extra.ahead, budget: extra.budget, limit: extra.limit,
-		parse: (b) => [{ name: 'f' + (b[0] - 1), data: () => b.subarray(0, 4) }],
+		parse: (b) => {
+			const n = b[0] - 1;
+			parsed.get(n)?.();
+			return [{ name: 'f' + n, data: () => b.subarray(0, 4) }];
+		},
 		fetchPack: (name) => {
 			started.push(name);
 			const n = Number(name.slice(3, 4));
@@ -314,18 +319,24 @@ function gated(extra = {}) {
 		},
 	});
 	const release = async (n) => { waiting.get(n)(); await new Promise((r2) => setTimeout(r2, 5)); };
-	return { r, started, stats, release };
+	// Parsing and insertion happen in the same turn. Wait for parsing when
+	// a test needs the pack to be held after release.
+	const releaseAndWaitForParse = (n) => new Promise((resolve) => {
+		parsed.set(n, resolve);
+		waiting.get(n)();
+	});
+	return { r, started, stats, release, releaseAndWaitForParse };
 }
 
-test('read-ahead: opening a file of pack 0 starts packs 1 and 2 at once, before pack 0 has arrived', async () => {
-	const { r, started, release } = gated({ ahead: 2 });
+test('read-ahead: opening a file of pack 0 starts packs 1 and 2 at once, before pack 0 has arrived', { timeout: 2000 }, async () => {
+	const { r, started, releaseAndWaitForParse } = gated({ ahead: 2 });
 	const p = r.open('f0');
 	assert.deepEqual(started, ['oc-0.zip', 'oc-1.zip', 'oc-2.zip'], 'three fetches in flight together');
-	await release(0);
+	await releaseAndWaitForParse(0);
 	await p;
 	assert.ok(r.data('f0'));
-	await release(1);
-	await release(2);
+	await releaseAndWaitForParse(1);
+	await releaseAndWaitForParse(2);
 	assert.ok(r.data('f1') && r.data('f2'), 'the read-ahead packs are held and the pack in use was not evicted');
 	assert.ok(r.data('f0'), 'pack 0 still held: the budget grows by the read-ahead packs');
 	// the files of those packs now open with no new fetch

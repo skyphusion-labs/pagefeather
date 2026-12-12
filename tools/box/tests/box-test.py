@@ -10,7 +10,7 @@ Cases:
   destroy: deletes the instance, then the firewall, and reads both back gone; a firewall still listed FAILS;
   create: asks for no IPv6 address and reads back v6_main_ip; a box that has one FAILS and is destroyed.
 """
-import base64, faulthandler, http.server, json, os, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+import atexit, base64, faulthandler, http.server, json, os, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
 # Whole-run watchdog (psa1206, #1807): if ANY step of this test hangs, dump every thread's stack and exit non-zero, so a hang reads as a red
 # check with a stack in the log, never a stuck CI job. The budget is far above a healthy run (the mutation phase runs about 40 copies).
 faulthandler.dump_traceback_later(int(os.environ.get("BOX_TEST_WATCHDOG_S", "5400")), exit=True)
@@ -35,7 +35,13 @@ def check(name, got, want):
             os._exit(1)
 
 import presign, box  # noqa: E402
-TEMPS = []  # every temp dir this test makes; none may outlive it (a creds fixture was left in TMPDIR, 2026-11-23)
+TEMPS = []
+# Keep this run and its children apart from other tests that share TMPDIR.
+if not os.environ.get("BOX_NO_MUTANTS"):
+    suite_tmp = tempfile.TemporaryDirectory(prefix="box-test-")
+    atexit.register(suite_tmp.cleanup)
+    os.environ["TMPDIR"] = tempfile.tempdir = suite_tmp.name
+
 
 # 1. presign: the expected signatures come from botocore 1.44.9, a separate SigV4 implementation, not from this code:
 # generate_presigned_url("get_object", ...) with the same key id, secret and the signing time pinned to 2013-05-24T00:00:00Z.
@@ -322,7 +328,8 @@ def run_ud(ud, env=None, limit=20, udtext="user-data stand-in X-Amz-Signature=st
     open(R + "/cloud/instance/user-data.txt", "w").write(udtext or "")
     if udtext is None: os.remove(R + "/cloud/instance/user-data.txt"); open(R + "/cloud/other.txt", "w").write("X-Amz-Signature=elsewhere\n")  # no user-data file, but a signed url elsewhere: only the read control can catch it
     f = os.path.join(R, "ud.sh"); open(f, "w").write(ud)
-    e = {"PATH": STUBS + ":/usr/bin:/bin", "STUB_LOG": R + "/log", "STUB_HOME": R + "/home", "STUB_ROOT": R + "/root", "STUB_R": R}; e.update(env or {})
+    e = {"PATH": STUBS + ":/usr/bin:/bin", "STUB_LOG": R + "/log", "STUB_HOME": R + "/home", "STUB_ROOT": R + "/root", "STUB_R": R}; e.update(TMPDIR=R + "/tmp")
+    e.update(env or {})
     rc, _o, _e = run_bounded([BASH, f], env=e, limit=limit)
     log = open(R + "/log").read().splitlines() if os.path.exists(R + "/log") else []
     return log, rc, R
@@ -515,6 +522,11 @@ try:
     check("#2064: a failed read-back is unreadable and destroy fails closed",
           (d.get("creds2_before"), d.get("creds2_after"), d.get("creds2_left"), d["ok"], heads.deleted),
           ({"state": "present", "status": 200}, {"state": "unreadable", "status": 503}, None, False, ["one", "two"]))
+    heads = CredsHeads()
+    d = box.destroy(a2, "i7", "f7", settle_s=0, st=heads, creds2_key="two")
+    check("#2296: an unreadable final HEAD alone makes destroy fail",
+          (d["creds2_before"], d["creds2_after"], d["creds2_left"], d["ok"], heads.deleted),
+          ({"state": "present", "status": 200}, {"state": "unreadable", "status": 503}, None, False, ["two"]))
     unreadable = box.destroy(a2, "i7", "f7", settle_s=0, st=CredsHeads(), creds_key="one")
     check("#2064: an unreadable initial HEAD keeps destroy failed even after a clean read-back", unreadable["ok"], False)
     s2.shutdown()
@@ -584,6 +596,8 @@ ud_posted = base64.b64decode(MV.posted.get("user_data", "")).decode()
 check("R2: create writes, checks and removes one canary", ([m for m, _ in MV.result_ops], len({p for _, p in MV.result_ops}), MV.results),
       (["PUT", "HEAD", "DELETE", "HEAD"], 1, set()))
 check("main: create --creds-late builds the LATE user-data (the pfjob wall, the build timeout, the required output)", (rc1, "useradd -m" in ud_posted, "timeout -k 30 7200" in ud_posted, "REQ=( 'summary.txt' )" in ud_posted), (0, True, True, True))
+check("#1898: the region and plan sent to Vultr also reach the job environment",
+      "export BOX_REGION='%s' BOX_PLAN='%s'" % (MV.posted["region"], MV.posted["plan"]) in ud_posted, True)
 ids = json.load(open(MD + "/state/ids.json"))
 check("main: ids.json records late and a unique creds name; the user-data's GET uses that key", (ids["late"], ids["creds_name"].startswith("creds-"), ids["creds_name"] in ud_posted), (True, True, True))
 check("main: the GET url is short-lived (X-Amz-Expires 12600), not 6 days", "X-Amz-Expires=12600" in ud_posted and "X-Amz-Expires=518340" in ud_posted, True)
@@ -638,7 +652,7 @@ check("N13 fetch: a BOX_OUTPUTS token that is not a plain name is refused (exit 
 # limits (never 6 days), refuses a life past the 12 h cap, needs --creds-late, and checks BOX_CREDS2_FILE values against the user-data and the job.
 def create2(n, extra=(), env=None, job="job.sh"):
     os.environ.update(BOX_STATE_DIR=MD + "/c2s%d" % n, BOX_OUTPUTS="summary.txt")
-    for _k in ("BOX_JOB_TIMEOUT_S", "BOX_CREDS2_FILE", "BOX_CREDS_FILE", "BOX_PUBLIC_KEYS"): os.environ.pop(_k, None)
+    for _k in ("BOX_JOB_TIMEOUT_S", "BOX_BUILD_TIMEOUT_S", "BOX_CREDS2_FILE", "BOX_CREDS_FILE", "BOX_PUBLIC_KEYS"): os.environ.pop(_k, None)
     os.environ.update(env or {})
     MV.posted = {}
     err = io.StringIO()
@@ -662,6 +676,14 @@ _dl = _re2.search(r"echo (\d{10}) > /root/creds2\.d/deadline", ud_)
 check("creds2 main: the box gets an absolute deadline epoch: the url life less a minute from now (TM 8)", bool(_dl) and 23300 < int(_dl.group(1)) - time.time() <= 23400 - 60 + 5, True)
 rc_, err_, ud_ = create2(2, ["--creds-late", "--untrusted", MD + "/build.sh", "--creds2"], env={"BOX_JOB_TIMEOUT_S": "3600"})
 check("creds2 main: BOX_JOB_TIMEOUT_S sets the job limit and the url life follows (16200)", (rc_, "timeout -k 30 3600" in ud_, url_expiry(ud_, json.load(open(MD + "/c2s2/ids.json"))["creds2_name"])), (0, True, "16200"))
+rc_, err_, ud_ = create2(9, LATE2, env={"BOX_BUILD_TIMEOUT_S": "9000"})
+check("#1897: the build limit reaches user-data and extends the creds2 URL life",
+      (rc_, "timeout -k 30 9000 runuser" in ud_, url_expiry(ud_, "/wants-creds2?"),
+       url_expiry(ud_, json.load(open(MD + "/c2s9/ids.json"))["creds_name"])), (0, True, "25200", "14400"))
+rc_, err_, ud_ = create2(10, LATE2, env={"BOX_BUILD_TIMEOUT_S": "59"})
+check("#1897: a build limit below 60 seconds stops create", (rc_, MV.posted), (2, {}))
+rc_, err_, ud_ = create2(11, LATE2, env={"BOX_BUILD_TIMEOUT_S": "21601"})
+check("#1897: a build limit above six hours stops create", (rc_, MV.posted), (2, {}))
 rc_, err_, ud_ = create2(3, LATE2, env={"BOX_JOB_TIMEOUT_S": "40000"})
 check("creds2 main: a url life past the 12 h cap is REFUSED (exit 2), nothing created (TM 7)", (rc_, MV.posted, "12" in err_), (2, {}, True))
 rc_, err_, ud_ = create2(4, ["--creds2"])
@@ -854,7 +876,7 @@ _fin_job = _job_text if "_job_text" in globals() else open(os.path.join(HERE, ".
 _fin = job_finalize(_fin_job)
 # #2034/#2035: finalize reads pfjob's work dir through pfjob_file, so the harness carries the REAL helper line and a HOMEJ of its own
 _pfjob_file = next(l_ for l_ in _fin_job.splitlines() if l_.startswith("pfjob_file() {"))
-def finalize_run(fin_text, steps, token=True, diag=None, members=None):
+def finalize_run(fin_text, steps, token=True, diag=None, members=None, command_shim="", stop_lines=None):
     """Runs fin_text as the EXIT trap of a job under set -euo pipefail whose last act is exit 22. steps: {file name: text}. diag: None, "plain" (a root
     diag file and a pfjob dev-a.log) or "linked" (pfjob's diag is a link to a directory root must not read). members: a list the out.tgz member names go into.
     Returns (rc, listing of /root/out, findings.txt from out.tgz or '')."""
@@ -871,6 +893,7 @@ def finalize_run(fin_text, steps, token=True, diag=None, members=None):
     open(D + "/creds.env", "w").write(("CLOUDFLARE_API_TOKEN=cfzq7fakevalue-zq7\n" if token else "A=1\n"))  # gitleaks:allow (a planted fake)
     open(D + "/creds2.env", "w").write("")
     h = ("set -euo pipefail\nRT=%s; OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; HOMEJ=$RT/pfjob; FAILED_STEP=''\n%s: > $RAW; : > $RT/vals.extra\nlog() { echo \"$*\"; }\n%s\n%s\ntrap finalize EXIT\n" % (D, ('export CLOUDFLARE_API_TOKEN=cfzq7fakevalue-zq7; ' if token else ''), _pfjob_file, fin_text))  # gitleaks:allow (a planted fake)
+    h += command_shim + "\n"
     for n_, t_ in steps.items(): h += "printf '%%s\\n' %s > $O/%s\n" % (shlex.quote(t_), n_)
     h += "FAILED_STEP='2 b'; exit 22\n"
     open(D + "/h.sh", "w").write(h)
@@ -882,6 +905,9 @@ def finalize_run(fin_text, steps, token=True, diag=None, members=None):
             for m_ in tf_.getmembers():
                 if m_.name.endswith("findings.txt"): fnd = tf_.extractfile(m_).read().decode("utf-8", "replace")
                 if members is not None and m_.isfile(): members.append((m_.name.lstrip("./"), tf_.extractfile(m_).read().decode("utf-8", "replace")))
+    if stop_lines is not None and "STOP.txt" in out_l:
+        with open(D + "/out/STOP.txt") as stop:
+            stop_lines.extend(stop.read().splitlines())
     return p.returncode, out_l, fnd
 _steps = {"step-01-a.log": "up.sh: bogustool: command not found", "step-02-b.log": "ok line, nothing missing here"}
 _rc, _ls, _fnd = finalize_run(_fin, _steps)
@@ -890,6 +916,24 @@ check("finalize: findings.txt names the tool the first step file lacked (positiv
 _rc, _ls, _ = finalize_run(_fin, _steps, token=False)
 check("finalize: a stage that fails (gather has no CLOUDFLARE_API_TOKEN) leaves STOP.txt and no out.tgz in /root/out, rc 22 or more", (_rc >= 22, _ls), (True, ["STOP.txt"]))
 # #2034/#2035 F1: root's memwatch record and pfjob's ONE fixed file ship in diag/; a pfjob diag that is a link ships neither its files nor a forged memwatch record
+_stops = []
+_rc, _ls, _ = finalize_run(_fin, _steps, stop_lines=_stops,
+    command_shim='mv() { if [ "$1" = "$RT/out.tgz.tmp" ]; then return 1; fi; command mv "$@"; }')
+check("#1986: a failed final move keeps the failing step and ships no archive",
+      (_rc, "out.tgz" in _ls, any("at step 2 b" in line for line in _stops),
+       "STOPPED: the final move of out.tgz failed" in _stops), (22, False, True, True))
+_members = []
+_rc, _ls, _ = finalize_run(_fin, _steps, members=_members,
+    command_shim='cp() { if [ "$1" = "$RAW" ]; then return 1; fi; command cp "$@"; }')
+check("#1986: the archive names a job log that could not be copied",
+      (_rc, "out.tgz" in _ls, "job.log" in dict(_members), "missing job.log" in dict(_members).get("STOP.txt", "")),
+      (22, True, False, True))
+_stops = []
+_rc, _ls, _ = finalize_run(_fin, _steps, stop_lines=_stops,
+    command_shim='mv() { if [ "${1##*/}" = job.log ]; then return 1; fi; command mv "$@"; }')
+check("#1986: the output names an extracted file that could not be moved",
+      (_rc, "out.tgz" in _ls, "job.log" in _ls, "STOPPED: could not move job.log into the output" in _stops),
+      (22, True, False, True))
 _m = []; _rc, _ls, _ = finalize_run(_fin, _steps, diag="plain", members=_m); _md = dict(_m)
 check("finalize diag: the root memwatch record and pfjob's dev-a.log (as pfjob-dev-a.log) ship in out.tgz, rc 22", (_rc, "out.tgz" in _ls, _md.get("diag/mem.log"), _md.get("diag/pfjob-dev-a.log"), "diag/end.txt" in _md), (22, True, "00:00:01 avail 900\n", "dev line\n", True))
 _m = []; _rc, _ls, _ = finalize_run(_fin, _steps, diag="linked", members=_m); _md = dict(_m)
@@ -1137,7 +1181,8 @@ MUTANTS = (
     ("M-fetch-names", "fetch does not check the BOX_OUTPUTS names", 'why = outputs_error(os.environ.get("BOX_OUTPUTS", ""))\n', 'why = None\n'),
     ("M-create-names", "create does not check the BOX_OUTPUTS names", 'why = outputs_error(os.environ.get("BOX_OUTPUTS", ""), job)\n', 'why = None\n'),
     ("M-ids", "create reuses a run name", 'if os.path.exists(os.path.join(d, "ids.json")):', 'if False:'),
-    ("M-expiry", "the GET url lives 6 days", "7200 + 3600 + 1800", "6 * 86400 - 60"),
+    ("M-expiry", "the GET url lives 6 days",
+     'tune.get("build_timeout_s", DEFAULT_TUNE["build_timeout_s"]) + 3600 + 1800', "6 * 86400 - 60"),
     ("M-partfile", "creds written in place (N1)", "-o /root/creds.env.part", "-o /root/creds.env"),
     ("M7-readback", "the reap read-back is not acted on", '"reap_check || BRC=1",', '"reap_check; true",'),
     ("M7-cron", "a cron entry is not counted", "'pfjob has a cron entry'; bad=1", "'pfjob has a cron entry'; bad=0"),
@@ -1196,6 +1241,8 @@ MUTANTS = (
     ("C2-life", "the creds2 GET url lives 6 days", 'creds2_name), life)', 'creds2_name), exp)'),
     ("C2-life-puts", "the creds2 marker urls live 6 days", '(key, m), life) for m in CREDS2_MARKERS}', '(key, m), exp) for m in CREDS2_MARKERS}'),
     ("C2-cap", "no 12 h cap", 'if creds2 and life > MAX_URL_LIFE_S:', 'if False:'),
+    ("D-final-head", "destroy accepts a final HEAD 503", 'before in states and after == 404', 'before in states and after in (404, 503)'),
+    ("B-build-tune", "BOX_BUILD_TIMEOUT_S is ignored", 'tune["build_timeout_s"] = int(bt)', 'pass'),
     ("C2-env-tune", "BOX_JOB_TIMEOUT_S is ignored", 'tune["job_timeout_s"] = int(jt)', 'pass'),
     ("C2-deadline-val", "the deadline is not set", 'deadline=int(time.time()) + life - 60)', 'deadline=0)'),
     ("C2-late-main", "create takes --creds2 without --creds-late", '        if creds2 and not late:\n            print(', '        if False:\n            print('),
@@ -1205,6 +1252,8 @@ MUTANTS = (
     ("J-pfjob-link", "root reads a pfjob file through a linked directory (#2035 F1)", 'pfjob_file() { [ -f "$1" ] && [ "$(readlink -f -- "$1")" = "$1" ]; }', 'pfjob_file() { [ -f "$1" ]; }'),
     ("J-fin-bare", "finalize runs under the job's set -e and pipefail again (the bare findings pipeline ends the trap)", "  set +e; set +o pipefail   # finalize must NEVER", "  : # finalize must NEVER"),
     ("J-fin-mv", "the final mv of out.tgz is unchecked", 'if ! mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; then', 'if false; then'),
+    ("J-fin-stop", "the final move overwrites the step name",
+     "the final move of out.tgz failed\\n' >>", "the final move of out.tgz failed\\n' >"),
     ("J-ua-post", "the wpcheck login POST goes out without a User-Agent (Python's default: Cloudflare 1010)", 'headers={"User-Agent": UA, "content-type"', 'headers={"content-type"'),
     ("J-ua-get", "the wpcheck GET goes out without a User-Agent", 'headers={"User-Agent": UA}', 'headers={}'),
     ("J-brace", "the remove token stays exported in the job shell (remove_and_read as a brace body)", _fn, _brace),
@@ -1230,7 +1279,11 @@ if not os.environ.get("BOX_NO_MUTANTS"):
             open(bp, "w").write(new)
             loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], a not in new)
         _t0 = time.time()
-        rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/tools/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), limit=900)
+        # A killed mutant cannot run cleanup. Its children use scratch owned by this copy.
+        scratch = os.path.join(root, "tmp")
+        os.mkdir(scratch)
+        rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/tools/box/tests/box-test.py"],
+                                     env=dict(os.environ, BOX_NO_MUTANTS="1", TMPDIR=scratch), limit=900)
         if rc_ == "timeout": red, fails_ = True, ["timeout"]
         else: red = rc_ != 0; fails_ = [l for l in out_.splitlines() if l.startswith("FAIL")]
         return name, ("RED" if red else "GREEN"), (loaded, fails_[:2], int(time.time() - _t0))
@@ -1246,6 +1299,10 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
 
 for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)
-check("cleanup: every temp dir this test made is gone", [d for d in TEMPS if os.path.exists(d)], [])
+if not os.environ.get("BOX_NO_MUTANTS"):
+    check("cleanup: the suite and its children leave no temp entries",
+          sorted(os.listdir(suite_tmp.name)), [])
+else:
+    check("cleanup: every temp dir this test made is gone", [d for d in TEMPS if os.path.exists(d)], [])
 print("%d failing check(s)" % fails)
 sys.exit(1 if fails else 0)

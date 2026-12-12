@@ -37,7 +37,7 @@ const throwsAsync = async (fn, re) => { try { await fn(); return false; } catch 
 ok('cachingDisabled: only an explicit caching.disabled === true', cachingDisabled({ caching: { disabled: true } }) === true
 	&& cachingDisabled({ caching: { disabled: false } }) === false && cachingDisabled({ caching: {} }) === false
 	&& cachingDisabled({}) === false && cachingDisabled(null) === false && cachingDisabled({ caching: { disabled: 'true' } }) === false);
-ok('skyphusion-labs/pagefeather#2153: OBJECT_CACHE_SEQLOCK=on is gated like OBJECT_CACHE_VERSIONS (a caching Hyperdrive config reads old versions)', versionsFlagOn([{ type: 'plain_text', name: 'OBJECT_CACHE_SEQLOCK', text: 'on' }]) === true && versionsFlagOn([{ type: 'plain_text', name: 'OBJECT_CACHE_SEQLOCK', text: 'off' }]) === false);
+ok('skyphusion-labs/pagefeather#2307: the removed OBJECT_CACHE_SEQLOCK var is not a versions flag', versionsFlagOn([{ type: 'plain_text', name: 'OBJECT_CACHE_SEQLOCK', text: 'on' }]) === false);
 ok('versionsFlagOn: reads the plain_text var from a binding list', versionsFlagOn([{ type: 'plain_text', name: 'OBJECT_CACHE_VERSIONS', text: 'on' }]) === true
 	&& versionsFlagOn([{ type: 'plain_text', name: 'OBJECT_CACHE_VERSIONS', text: 'off' }]) === false && versionsFlagOn([]) === false);
 

@@ -21,6 +21,8 @@ The creds file (#1696 M2): the job stops (exit 19) unless the key names of the f
 
 Tests (both run by `tools/box/tests/box-test.py`, so by CI): `s2-test.sh` checks static rules of the three scripts (no `cmd | grep -q`, no `_sqlimport`, database name, port 3306 or versions install in the job, tier A rows tagged) and runs each rule against a planted violation. `s2-behaviour-test.sh` RUNS the real functions of the scripts (the tarball check, the site.zip check, the box's read-only kind a precondition, the laptop prep, the identity files, the row tagging) on real tarballs and on shims that die on a closed pipe, then mutates every guard and demands RED.
 
+Before kind a prep, add `pc1202a` with `WFP_STATE=r2` or move its Terraform workspace to R2. Give the laptop the state bucket credentials. Prep checks that the site operator token can be read from R2 before it changes the database. The token is not printed.
+
 Kind a (pc1202a) has no store import (`/_sqlimport` answers 409, #1478), and the box NEVER gets a database name, credential or route (#1649; the database is PlanetScale, and its password stays on the laptop). Every database step is in `pc1202-s2-a-prep.sh`, which runs on the operator's laptop before the box is created. PlanetScale needs no firewall rule: the prep connects with a password for the site's OWN database (#1820, R10):
 
 | Step | Where |

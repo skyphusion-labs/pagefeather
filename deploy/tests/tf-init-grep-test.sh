@@ -1,8 +1,8 @@
 #!/bin/bash
 # #2085 (R1): no `terraform init` is left under deploy/ outside the helper deploy/lib/tf-init.sh.
 #   bash deploy/tests/tf-init-grep-test.sh [root of a copy of the repo]
-# A literal grep for "terraform init" passes while every `tfr <root> init` call and the JS array form stay outside the helper,
-# so this reads all the spellings, at a COMMAND position (a message that names "terraform init" is not a call):
+# A literal grep misses calls through wrappers and JavaScript.
+# The scan checks command positions and shell strings in JS. It joins continued lines before the check.
 #   terraform init ...                 terraform -chdir=<dir> init ...        (bash)
 #   tfr <root> init ...                the deploy/wfp wrapper                 (bash)
 #   ['init', ...]   , 'init'           the array form of deploy/onboard and of a Python or Node caller
@@ -45,13 +45,28 @@ deploy/azure-mysql/README.md
 
 # The matcher. A command position is the line start or one of ( ; & | { ` then / do / $( , then optional VAR=value words.
 POS='(^|[;&|{]|[[:space:]]then|[[:space:]]do|\$\()[[:space:]]*(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|if|while|until|env|sudo|exec|time|nohup|command|!)[[:space:]]+)*(retry_bounded[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+)?'
-RE_TF="${POS}terraform([[:space:]]+-[^[:space:]]+)*[[:space:]]+init([[:space:]);&|\"']|\$)"
-RE_TFR="${POS}tfr[[:space:]]+[^[:space:]]+[[:space:]]+init([[:space:]);&|\"']|\$)"
+INIT="(\"init\"|'init'|init)([[:space:]);&|\"']|\$)"
+RE_TF="${POS}terraform([[:space:]]+-[^[:space:]]+)*[[:space:]]+${INIT}"
+RE_TFR="${POS}(tf|tfr)[[:space:]]+[^[:space:]]+[[:space:]]+${INIT}"
 RE_ARR="\\[[[:space:]]*['\"]init['\"]|,[[:space:]]*['\"]init['\"][],]"
-matches() { # matches <line>: 0 when the line runs init by one of the three spellings and is not a comment
-  case $1 in [[:space:]]*'#'*|'#'*) return 1 ;; esac
-  printf '%s\n' "$1" | grep -qE -e "$RE_TF" -e "$RE_TFR" -e "$RE_ARR"
+RE_JS="([=,(][[:space:]]*)[\"\`'](terraform([[:space:]]+-[^[:space:]]+)*|tfr?[[:space:]]+[^[:space:]]+)[[:space:]]+init([[:space:]]+-|[[:space:]]*[;|&\"\`'])"
+scan_init() {
+  TF_PAT="$RE_TF" WRAP_PAT="$RE_TFR" ARRAY_PAT="$RE_ARR" JS_PAT="$RE_JS" awk '
+    FNR == 1 { line = "" }
+    line == "" { first = FNR }
+    /^[[:space:]]*#/ && line == "" { next }
+    /\\$/ { line = line substr($0, 1, length($0) - 1); next }
+    {
+      line = line $0
+      if (line ~ ENVIRON["TF_PAT"] || line ~ ENVIRON["WRAP_PAT"] || line ~ ENVIRON["ARRAY_PAT"] ||
+          (FILENAME ~ /\.[cm]?js$/ && line ~ ENVIRON["JS_PAT"])) {
+        print FILENAME ":" first ":" line
+      }
+      line = ""
+    }
+  ' "$@"
 }
+matches() { [ -n "$(printf '%s\n' "$1" | scan_init)" ]; }
 
 # Control: the matcher sees every spelling and passes the allowed ones and the messages.
 for l in 'terraform init -input=false' '  (cd "$d" && terraform init -input=false -reconfigure >/dev/null)' 'terraform -chdir="$T/$r" init -backend=false' \
@@ -68,28 +83,26 @@ for l in 'tfr_init shared -input=false >/dev/null || exit 1' '  tf_init "$M" -in
   check "matcher passes: $l" "$r" 0
 done
 
-# The scan: every text file of deploy/ (tracked files when the root is a git checkout, else all files; never .terraform, node_modules, results, gen).
+# Scan files that can enter the checkout, including new files that git does not ignore.
 if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 && [ "$(git -C "$ROOT" rev-parse --show-toplevel)" = "$(cd "$ROOT" && pwd -P)" ]; then
-  files=$(git -C "$ROOT" ls-files deploy)
+  files=$(git -C "$ROOT" ls-files --cached --others --exclude-standard deploy)
 else
   files=$(cd "$ROOT" && find deploy -type f -not -path '*/.terraform/*' -not -path '*/node_modules/*' -not -path '*/results/*' -not -path 'deploy/wfp/gen/*' | sort)
 fi
 nfiles=$(printf '%s\n' "$files" | grep -c .)
 [ "$nfiles" -gt 100 ] || { echo "FAIL the scan sees only $nfiles files under deploy/"; fails=$((fails + 1)); }
-scan=""
+paths=()
 while IFS= read -r f; do
   [ -f "$ROOT/$f" ] || continue
-  case "$f" in *.lock.hcl) continue ;; esac
+  case $f in *.lock.hcl|*.zip|*.wasm|*.gz|*.png|*.ico|*.jpg) continue ;; esac
   case "$EXCLUDED" in *"
 $f
 "*) continue ;; esac
-  scan="$scan$f
-"
+  paths+=("$f")
 done <<EOT
 $files
 EOT
-# One grep over the scanned files, then the comment lines are dropped (a comment may name any spelling).
-hits=$(cd "$ROOT" && printf '%s' "$scan" | xargs grep -InE -e "$RE_TF" -e "$RE_TFR" -e "$RE_ARR" 2>/dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+hits=$(cd "$ROOT" && scan_init "${paths[@]}") || exit 1
 check "no terraform init outside the helper in deploy/ ($nfiles files scanned, the excluded files named in this test)" "${hits:-none}" none
 [ -z "$hits" ] || printf '%s\n' "$hits" | sed 's/^/   /'
 # The positive control of the scan itself: the files that must call the helper do.

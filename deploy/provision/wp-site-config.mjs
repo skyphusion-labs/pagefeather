@@ -645,9 +645,6 @@ export function aVars({
   // Any options write renames every options key, so after a write each isolate pays a cold KV read per key: a WooCommerce
   // list page took 14 to 17 s with L2 on and 3.9 to 4.9 s with it off. true turns it on; anything but a boolean throws.
   objectCacheL2 = false,
-  // skyphusion-labs/pagefeather#2153: the trigger-free seqlock signal for posts and post_meta (runtime/seqlock.mjs). OFF by default; only a real true
-  // turns it on. Exclusive with objectCacheVersions in this version. The Hyperdrive config must not cache (hyperdrive-gate.mjs).
-  objectCacheSeqlock = false,
   // #706: the same store rule as b-dosql. Unset on a non-store adds no var.
   wooActive, importPlugins, plugins, pageCacheProductTtl, store,
   // #715 review3 6: the PHP-object time bounds (the overflow pool), objectTimeInputs.
@@ -667,7 +664,7 @@ export function aVars({
     caps = providerCaps(provider);
     if (!caps) throw new Error(`aVars: provider must be one of the fixed set (got ${JSON.stringify(String(provider).slice(0, 40))})`);
   }
-  if (objectCacheVersions === undefined || objectCacheVersions === null) objectCacheVersions = objectCacheSeqlock === true ? false : (caps ? caps.triggers : true); // #2153: asking for the seqlock turns the default versions off
+  if (objectCacheVersions === undefined || objectCacheVersions === null) objectCacheVersions = caps ? caps.triggers : true;
   else if (caps && !caps.triggers && objectCacheVersions === true) {
     throw new Error(`aVars: OBJECT_CACHE_VERSIONS cannot be on for provider ${provider}: it cannot make the versions triggers, and with the flag on no page is edge-cached`);
   }
@@ -688,12 +685,10 @@ export function aVars({
   if (nameLine) vars.SITE_NAME = nameLine;
   const titleLine = plainTitle('siteTitle', siteTitle);
   if (titleLine) vars.SITE_TITLE = titleLine;
-  for (const [k, v] of [['objectCacheVersions', objectCacheVersions], ['wooHposCache', wooHposCache], ['objectCacheL2', objectCacheL2], ['objectCacheSeqlock', objectCacheSeqlock]]) {
+  for (const [k, v] of [['objectCacheVersions', objectCacheVersions], ['wooHposCache', wooHposCache], ['objectCacheL2', objectCacheL2]]) {
     if (typeof v !== 'boolean') throw new Error(`aVars: ${k} must be true or false (got ${JSON.stringify(v)})`);
   }
   if (objectCacheVersions) vars.OBJECT_CACHE_VERSIONS = 'on';
-  if (objectCacheSeqlock && objectCacheVersions) throw new Error('aVars: objectCacheSeqlock and objectCacheVersions are exclusive in this version');
-  if (objectCacheSeqlock) vars.OBJECT_CACHE_SEQLOCK = 'on';
   if (wooHposCache) vars.WOO_HPOS_CACHE = 'on';
   // HYPERDRIVE_SQL_MODE (#218): a per-statement sql_mode relax, REQUIRED only for
   // strict backends (PlanetScale/Vitess, e.g.

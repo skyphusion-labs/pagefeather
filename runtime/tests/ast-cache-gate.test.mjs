@@ -99,15 +99,23 @@ class FakeParser { private $q; private $n = 0; function __construct( $q ) { $thi
 	execFileSync('python3', ['-I', pp, eng]);
 	return readFileSync(eng, 'utf8');
 }
-async function held(engine, { uri, extra = '' }) {
+async function held(engine, { uri, extra = '', prime = false }) {
 	const id = await loadPHPRuntime(loader, { ENV: { USE_ZEND_ALLOC: '0' }, instantiateWasm(imports, done) { const inst = new WebAssembly.Instance(wasm, imports); done(inst, wasm); return inst.exports; } });
 	const php = new PHP(id);
 	await php.writeFile('/tmp/engine.php', engine);
 	const r = await php.run({ code: `<?php
-		$_SERVER['REQUEST_URI'] = ${JSON.stringify(uri)}; parse_str( (string) parse_url( $_SERVER['REQUEST_URI'], PHP_URL_QUERY ), $_GET );
+		$_SERVER['REQUEST_URI'] = ${JSON.stringify(prime ? '/' : uri)}; parse_str( (string) parse_url( $_SERVER['REQUEST_URI'], PHP_URL_QUERY ), $_GET );
 		${extra}
 		require '/tmp/engine.php';
 		$d = new WP_MySQL_On_SQLite();
+		${prime ? `
+			$d->run( "SELECT 'a' FROM t" );
+			if ( 1 !== count( WP_MySQL_On_SQLite::$ast_cache ) ) {
+				throw new Exception( 'The storefront did not populate the AST cache' );
+			}
+			WP_MySQL_On_SQLite::$ast_cache_hits = WP_MySQL_On_SQLite::$ast_cache_misses = 0;
+			$_SERVER['REQUEST_URI'] = ${JSON.stringify(uri)};
+		` : ''}
 		$d->run( "SELECT 'a' FROM t" ); $d->run( "SELECT 'a' FROM t" ); $d->run( "INSERT INTO t VALUES (1)" );
 		echo json_encode( array( WP_MySQL_On_SQLite::$ast_cache_hits, WP_MySQL_On_SQLite::$ast_cache_misses, count( WP_MySQL_On_SQLite::$ast_cache ) ) );` });
 	assert.equal(r.errors, '', 'PHP errors: ' + r.errors);
@@ -123,5 +131,15 @@ test('patched parse block: BOOTSTRAP_AST_CACHE=off stores nothing even on the st
 test('control: a patch that stores always (the guard dropped from the parse block) IS caught on the admin path', async () => {
 	const mutant = engineFile('mutant', patch.replace(' || self::ast_cache_skip();', ';'));
 	assert.notDeepEqual(await held(mutant, { uri: '/wp-admin/admin.php?page=wc-admin' }), [0, 3, 0], 'the search could not see a store-always patch');
+});
+const primedAdmin = { uri: '/wp-admin/admin.php?page=wc-admin', prime: true };
+test('patched parse block: the admin ignores an AST already held in the cache', async () => {
+	assert.deepEqual(await held(real, primedAdmin), [0, 3, 1]);
+});
+test('control: dropping the lookup guard lets the admin read the seeded AST', async () => {
+	const lookup = '! $ast_off && isset( self::$ast_cache[ $ast_key ] )';
+	assert.ok(patch.includes(lookup), 'the mutation must match the lookup');
+	const mutant = engineFile('read-always', patch.replace(lookup, 'isset( self::$ast_cache[ $ast_key ] )'));
+	assert.deepEqual(await held(mutant, primedAdmin), [2, 1, 1]);
 });
 test.after(() => rmSync(dir, { recursive: true, force: true }));

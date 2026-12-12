@@ -27,6 +27,7 @@ python3 -I tools/box/box.py destroy <run>                  # exit 0 only when bo
 - Mint the R2 results key before you run `create`. Before it allocates a firewall or box, `create` writes a small test object, checks it, deletes it and checks that it is gone. If the check returns HTTP 403, confirm that the key has access to the results bucket. If the key is new, wait briefly and retry `create`.
 - The box retries an HTTP 403 on marker and output uploads up to five times, with five seconds between attempts. The job starts after the `started` upload succeeds.
 - Defaults: `BOX_REGION=lax`, `BOX_PLAN=vhf-3c-8gb` (3 vCPU, 8 GB, about $0.066/h). `create` reads `/plans?type=all` first and stops if the plan is not offered in the region. When that happens, read `/regions/<r>/availability` before deciding why (see #1327's notes).
+- Set `BOX_BUILD_TIMEOUT_S` to change the time limit for an untrusted build. The default is 7200 seconds. The accepted range is 60 to 21600 seconds. If you use `--creds2`, the build time and job time must fit the 12-hour credential URL limit ([#1897](https://github.com/skyphusion-labs/pagefeather/issues/1897)).
 - The presigned urls last 6 days, the S3 presign maximum is 7. The box keeps them only for its own life, and destroying it ends that.
 
 ## `create --creds-late`: no creds while third-party code runs (pc1202, TM-PC1202 MUST 3 and M5; RV-CREDS-LATE)

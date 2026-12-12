@@ -2047,7 +2047,30 @@ update_all() { # update_all <updater-fn> <site>...
   return "$rc"
 }
 subdomain() {
-  api GET /workers/subdomain | sed '$d' | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["subdomain"])'
+  local reply code value
+  # api uses cf_curl's bounded retries for this GET.
+  if reply=$(api GET /workers/subdomain); then
+    code=${reply##*$'\n'}
+    if [ "$code" = 200 ] && value=$(printf '%s' "${reply%$'\n'*}" | python3 -I -c '
+import json, re, sys
+try:
+    d = json.load(sys.stdin)
+    name = d["result"]["subdomain"] if d["success"] is True else None
+except (KeyError, TypeError, ValueError):
+    sys.exit(1)
+if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name):
+    sys.exit(1)
+print(name)
+'); then
+      printf '%s\n' "$value"
+      return 0
+    fi
+  else
+    code=000
+  fi
+  [[ $code =~ ^[0-9]{3}$ ]] || code=000
+  printf 'cannot read the workers.dev subdomain (HTTP %s)\n' "$code" >&2
+  return 1
 }
 
 # Terraform: tfr <root> <args...> in deploy/wfp/terraform/<root>. WFP_STATE=r2

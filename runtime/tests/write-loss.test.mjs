@@ -556,6 +556,10 @@ test('#1619 sqlShape never takes a table from a string, a comment, a number or a
 		assert.ok(!/LEAK|Zed9|Tok3n|SECRETVALUE|london|jane|secret/i.test(got), 'no value word in ' + got);
 	}
 });
+test('#1621 sqlShape leaves an ambiguous double minus statement unnamed', () => {
+	assert.equal(sqlShape("SELECT * FROM wp_posts WHERE n = 10--5"), 'SELECT ?');
+});
+
 test('#1619 sqlShape: no table list, or a provider that throws, names no table', () => {
 	setShapeTables(() => null);
 	assert.equal(sqlShape('SELECT * FROM wp_posts'), 'SELECT ?');

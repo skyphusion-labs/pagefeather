@@ -46,12 +46,13 @@ step() {  # step <name> <command...>: the output goes to its own step file; a no
 pfjob_file() { [ -f "$1" ] && [ "$(readlink -f -- "$1")" = "$1" ]; }
 # ---- finalize: the shape of tests/conformance/box-job.sh and the pc1202 s2 job: mask by value, scan with a control, tar, scan the tar, ship the EXTRACTED copy
 finalize() {
-  local rc=$? S=$PFD/tests/conformance stop="" vf=$RT/vals.txt x="" f
+  local rc=$? S=$PFD/tests/conformance stop="" vf=$RT/vals.txt x="" f missing_log=""
+  local -a missed=()
   trap - EXIT
   set +e; set +o pipefail   # finalize must NEVER end early (#1982): a grep that finds nothing, in a pipe or alone, is not a failure here. Every stage below is checked by name.
   log "finalize start (job rc $rc)"
   cp "$RT/findings-prep.txt" "$O/findings-prep.txt" 2> /dev/null || true
-  cp "$RAW" "$O/job.log"
+  cp "$RAW" "$O/job.log" || { rm -f "$O/job.log"; missing_log=1; }
   # #2034: the memwatch record (root) and the build's dev.log copy (pfjob's, DATA: regular files only, capped), then memory and dmesg at the end
   # pfjob's side is ONE fixed name, read only when no part of its path is a link (pfjob_file), and staged under its own name, so it can neither point root
   # at another file nor replace a memwatch file (ernst, #2035 F1)
@@ -66,14 +67,21 @@ finalize() {
     echo "# the job's own steps use python3 -I, curl, tar, awk, sed, grep, date and sleep only (python3 is named by the docs; the rest ship with Ubuntu)"
   } > "$O/findings.txt"
   [ "$rc" = 0 ] || printf 'STOPPED: job rc %s at step %s. The site, its Hyperdrive config and its PlanetScale database may still exist and bill: remove them by name from the laptop (tools/box/README.md).\n' "$rc" "${FAILED_STEP:-before the first step}" > "$O/STOP.txt"
+  [ -z "$missing_log" ] || printf 'STOPPED: missing job.log because its copy failed\n' >> "$O/STOP.txt"
   python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,PLANETSCALE_SERVICE_TOKEN,PLANETSCALE_SERVICE_TOKEN_ID --env-file "$RT/creds.env" --env-file "$RT/creds2.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="could not gather the secret values"
   [ -n "$stop" ] || { python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"; }
   [ -n "$stop" ] || { python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed"; }
   [ -n "$stop" ] || { tar -czf "$RT/out.tgz.tmp" -C "$O" . || stop="tar failed"; }
   if [ -z "$stop" ]; then x=$(mktemp -d "$RT/tarcheck.XXXXXX"); tar -xzf "$RT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 || stop="the scan of the tar contents failed"; fi
   if [ -n "$stop" ]; then find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$RT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"; printf 'STOPPED: %s\n' "$stop" > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
-  for f in "$x"/*; do [ -f "$f" ] && [ ! -L "$f" ] && mv "$f" "$OUT/"; done; rm -rf "$x"; find "$O" -mindepth 1 -delete
-  if ! mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; then printf 'STOPPED: the final move of out.tgz failed\n' > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
+  for f in "$x"/*; do
+    if [ -f "$f" ] && [ ! -L "$f" ] && ! mv "$f" "$OUT/"; then
+      missed+=("${f##*/}")
+    fi
+  done
+  for f in "${missed[@]}"; do printf 'STOPPED: could not move %s into the output\n' "$f" >> "$OUT/STOP.txt"; done
+  rm -rf "$x"; find "$O" -mindepth 1 -delete
+  if ! mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; then printf 'STOPPED: the final move of out.tgz failed\n' >> "$OUT/STOP.txt"; rm -f "$RT/out.tgz.tmp"; exit $(( rc > 20 ? rc : 20 )); fi
   log "finalize ok"; exit "$rc"
 }
 trap finalize EXIT

@@ -62,19 +62,16 @@ test('index.js: every locked PHP run goes through withDbRun; no reset outside th
 	assert.match(src, /retirer\.runStart\(\);\n\t\t\ttry \{\n\t\t\t\treturn await withDbRun\(dbHandler, fn\);/);
 	assert.equal((src.match(/dbHandler\.reset\(\)/g) || []).length, 0, 'the reset lives in withDbRun only');
 	assert.match(src, /return dbHandler \? withPhp\(\(\) => d1pingRun\(req, env, url, ctx, dbHandler\)\) : d1pingRun\(req, env, url, ctx, dbHandler\);/);
-	assert.match(src, /const out = await withPhp\(\(\) => \(seq \? seqlock\.ops\[op\]\(q, tablePrefix\(env\), Date\.now\(\), seqlock\.leaseMs\(env\)\) : cacheVersions\[op\]\(q, tablePrefix\(env\)\)\)\);/); // skyphusion-labs/pagefeather#2153: the seqlock ops run under the same lock
+	assert.match(src, /const out = await withPhp\(\(\) => cacheVersions\[op\]\(q, tablePrefix\(env\)\)\);/); // the versions ops run under the same lock
 	assert.match(src, /const out = await withPhp\(\(\) => pageVersions\[op\]\(q, tablePrefix\(env\)\)\);/);
 });
 
-// F2 of the #2159 review: the seqlock is wired at the Worker entry. These are SOURCE invariants (index.js cannot run under node); the
-// behaviour of the four in-Worker writers is #2157 A7, which is a SKIP until it can run, so this is what goes red if a refactor unhooks it.
-test('#2159 F2: every database call goes through the seqlock wrapper; the define reaches PHP only with the flag; install and remove forget the verdict', () => {
+// skyphusion-labs/pagefeather#2307: the seqlock wrapper is gone. These are SOURCE invariants (index.js cannot run under node): the
+// handler is wrapped by the boot prefetch only, and nothing of the seqlock is left in the Worker entry.
+test('#2307: setDbHandler wraps the handler with the boot prefetch only; no seqlock define, import or hook is left in index.js', () => {
 	const src = engineSrc();
-	assert.match(src, /dbHandler = h \? withSeqlock\((withBootPrefetch\(h, \{ tablePrefix \}\)|h), \{ tablePrefix \}\) : h;/, 'setDbHandler wraps the handler (the boot prefetch, #2201, sits inside the seqlock wrapper): no bare dbHandler = h');
+	assert.match(src, /dbHandler = h \? withBootPrefetch\(h, \{ tablePrefix \}\) : h;/, 'setDbHandler wraps the handler (the boot prefetch, #2201)');
 	assert.equal((src.match(/dbHandler = h\b/g) || []).length, 1, 'the only assignment is the wrapped one');
-	assert.match(src, /if \(seqlock\.seqlockOn\(ENV\)\) lines\.push\("define\('JS_OBJECT_CACHE_SEQLOCK', " \+ JSON\.stringify\(seqlock\.SEQ_GROUPS\.map\(\(g\) => g\.grp\)\.join\(','\)\) \+ "\);"\);/, 'the define is sent when (and only when) the flag is on and the login is not a replica (#2200, O11)');
-	assert.match(src, /if \(op !== 'status' && seq && typeof dbHandler\.forgetAbsent === 'function'\) dbHandler\.forgetAbsent\(\);/, 'F6: install and remove drop the no-table verdict');
-	assert.match(src, /seqWrote: \(g\) => Boolean\(dbHandler && typeof dbHandler\.wrote === 'function' && dbHandler\.wrote\(g\)\)/, 'F5: the object cache can ask the wrapper');
-	assert.match(src, /seqPoison: \(g\) => Boolean\(dbHandler && typeof dbHandler\.poison === 'function' && dbHandler\.poison\(g\)\)/, '#2200 O4: and tell it that a run is poisoned');
-	assert.match(src, /seq \? 'install, remove and bump-all need POST' : 'install and remove need POST'/, 'F3a: flag off keeps the old 405 text');
+	assert.doesNotMatch(src, /seqlock|JS_OBJECT_CACHE_SEQLOCK|OBJECT_CACHE_SEQLOCK|seqWrote|seqPoison|forgetAbsent/i, 'no seqlock hook is left');
+	assert.match(src, /'install and remove need POST'/, 'the 405 text of the versions ops');
 });

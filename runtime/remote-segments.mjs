@@ -191,7 +191,12 @@ export function holdDefault(index, wholeBytes) {
 // fatal ("Cannot load the body of ..."). A cold boot of the big Woo sample store on a split build fetched 62 packs (18 MiB) in its
 // first request, past the whole-pack default of 64 once the boot and site packs were added. 256 is 4x that and far under the
 // platform's 10,000 subrequests per invocation. REMOTE_FETCH_CAP still overrides.
-export const SPLIT_FETCH_CAP = 256;
+// 2026-12-12 (pagefeather#2136): 512. The default b-dosql build has no hot set (#2089), so its boot reads 68 to 69 distinct packs
+// and, at the 8 MiB held budget, refetches them to the 256 cap (opcache-build runs 48957194364 and 48959895749: boot rfN=256, 4 opens
+// capped), so 256 left no margin. A pack fetch is ENV.ASSETS.fetch (index/packs.mjs fetchRemotePack), and it COUNTS as a subrequest (Gate 0).
+// So this cap fits Workers Paid (10,000) and every WfP site; it does not fit Free (50), which a site already exceeded at 256 (docs/guide/limits.md:
+// WooCommerce needs Paid). The held budget stays 8 MiB (more is resident memory next to the 128 MiB wall); the real fix is a hot set (#1570).
+export const SPLIT_FETCH_CAP = 512;
 export function fetchCapDefault(index, wholeCap) {
 	return isSplitIndex(index) ? Math.max(wholeCap, SPLIT_FETCH_CAP) : wholeCap;
 }

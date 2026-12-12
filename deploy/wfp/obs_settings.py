@@ -305,8 +305,7 @@ def deploy_plan(argv, cwd="."):
     import tomllib
     # #1892 review 2: dry-run (and --help) is decided HERE, on argv WORDS: only the exact word. --version and -v are NOT
     # dry: the pinned wrangler 4.107.0 still tries a real upload with them, so they are refused as unknown flags.
-    # A value of A value of
-    # another flag (--message "--dry-run"), `--dry-run false` and `--dry-run=false` are refused, never read as a dry run.
+    # A value of another flag (--message "--dry-run"), `--dry-run false` and `--dry-run=false` are refused, never read as a dry run.
     opts, i, dry, envfiles = {}, 0, False, []
     while i < len(argv):
         a = argv[i]
@@ -350,7 +349,12 @@ def deploy_plan(argv, cwd="."):
         if not files:
             files = [".env", ".env.local"]
         for ef in files:
-            efp = ef if os.path.isabs(ef) else os.path.join(cwd, ef)
+            # Wrangler runs path.resolve on the value, so "x.env/" and "x.env/." name x.env (#2345).
+            efp = os.path.normpath(os.path.join(os.path.abspath(cwd), ef))
+            # Dotenv can read an encrypted version of each path when DOTENV_KEY is set.
+            vault = efp if efp.endswith(".vault") else efp + ".vault"
+            if os.environ.get("DOTENV_KEY") and os.path.exists(vault):
+                refuse("an encrypted env file can select CLOUDFLARE_ENV and no --env is given")
             if not os.path.exists(efp):
                 continue
             try:

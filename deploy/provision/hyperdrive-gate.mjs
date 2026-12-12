@@ -13,7 +13,7 @@ export function cachingDisabled(config) {
 
 // The flag, as aVars renders it (a plain_text binding).
 export function versionsFlagOn(bindings) {
-	return (bindings || []).some((b) => b && b.type === 'plain_text' && (b.name === 'OBJECT_CACHE_VERSIONS' || b.name === 'OBJECT_CACHE_SEQLOCK') && b.text === 'on'); // OBJECT_CACHE_SEQLOCK (skyphusion-labs/pagefeather#2153) reads its versions the same way
+	return (bindings || []).some((b) => b && b.type === 'plain_text' && b.name === 'OBJECT_CACHE_VERSIONS' && b.text === 'on');
 }
 
 // ctx { acct, token, fetchImpl? }. Returns { checked: false } with the flag off (no read), { checked: true } when

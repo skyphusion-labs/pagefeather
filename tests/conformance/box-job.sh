@@ -46,16 +46,16 @@
 #   The job log and conditions.txt carry the UTC window of the serial arm and of the wp arm (Workers Logs are joined by these).
 # ab1210 (#2154, #2152), approach-a only, set at the top of the job script text (never a secret). Each is validated in the preflight before any API call
 # (exit 19, STOP.txt names the input and never its value), exported only into the deploy environment of each site this job adds, and recorded in conditions.txt:
-#   OBJECT_CACHE_SEQLOCK (unset, 0 or 1; the #2153 flag: posts and post_meta in the cross-isolate cache under a trigger-free signal; deploy.sh reads it, and the job
-#   sets THROWAWAY=1 on every site it adds, which the flag needs) and OBJECT_CACHE_L2 (unset, 0 or 1; the object cache KV L2, a deploy input since #1078).
+#   OBJECT_CACHE_L2 (unset, 0 or 1; the object cache KV L2, a deploy input since #1078). OBJECT_CACHE_SEQLOCK was removed (skyphusion-labs/pagefeather#2307):
+#   unset or 0 is accepted, any other value is refused in the preflight.
 #   BOOT_SQL_PREFETCH (unset, on or off; the #2158/#2201 boot prefetch flag; runtime/boot-prefetch.mjs bootPrefetchOn treats exactly "on" as on, so 1 is refused here, never a silent no-op):
 #   deploy/ reads it once #2246 lands; until then it is exported but has no effect on the site. Approach-a only, same as the two above.
 #   PLACEMENT stays a creds.env key (the database region for the Worker [placement]); on approach-a the preflight now holds it to the rule of deploy/render-conf.sh
 #   placement_check (host, smart, or <aws|gcp|azure>:<region>), so smart is accepted and a value deploy would refuse is refused before the paid box. conditions.txt records it.
-#   ARMS may name cache (approach-a, WP_STORE=preloaded, OBJECT_CACHE_SEQLOCK=1): on the wp site, after the serial arm and BEFORE the wp suite, runtime/tests/cache_check.py
+#   ARMS may name cache (approach-a, WP_STORE=preloaded, MYSQL_PROVIDER=azure: the versions cache is the cross-request signal, and PlanetScale has no triggers): on the wp site, after the serial arm and BEFORE the wp suite, runtime/tests/cache_check.py
 #   runs its approach A part alone (CACHE_CHECK_ONLY_A=1, assertions A1 to A11 of cache_check_a.py, #2157) with STRICT_SKIPS=1 and CACHE_ARM_L2=on or off as OBJECT_CACHE_L2 says
 #   (the label is the deployed setting, never a separate claim). Its log ships as cache-check.log.txt. tests/conformance/oc-evidence.py then keeps ONE x-oc-stats header of a
-#   draft save and the GET /_ocversions answer in oc-evidence.json (#2153 step 2). The A11 red run (the bump off) needs a deploy switch that does not exist yet: this job does not make one.
+#   draft save and the GET /_ocversions answer in oc-evidence.json. The A11 red run (the bump off) needs a deploy switch that does not exist yet: this job does not make one.
 #   SPIKE_TOKEN reaches only those two commands (a subshell each): the browser suite gets no token and PERF_HEADERS is not set (R22). Isolate ids for Workers Logs come from the perf lines.
 # The creds.env KEY NAMES are an allowlist per tier (the preflight refuses any other key, RV-1685 m5): b-dosql has only
 # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and BROWSER_RUN_TOKEN; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
@@ -312,8 +312,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache) ;; *) echo "ARMS may name wp, wc, wc-api, serial and cache, not $a"; bad=1;; esac; done
   case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off: refused"; bad=1;; esac   # pq1210 #2101
   [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }
-  case ${OBJECT_CACHE_SEQLOCK:-} in ""|0|1) ;; *) echo "OBJECT_CACHE_SEQLOCK must be unset, 0 or 1: refused"; bad=1;; esac   # ab1210 #2153
-  [ -z "${OBJECT_CACHE_SEQLOCK:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "OBJECT_CACHE_SEQLOCK is for tier approach-a only: refused"; bad=1; }
+  case ${OBJECT_CACHE_SEQLOCK:-} in ""|0) ;; *) echo "OBJECT_CACHE_SEQLOCK was removed (skyphusion-labs/pagefeather#2307): unset it: refused"; bad=1;; esac
   case ${OBJECT_CACHE_L2:-} in ""|0|1) ;; *) echo "OBJECT_CACHE_L2 must be unset, 0 or 1: refused"; bad=1;; esac
   case ${BOOT_SQL_PREFETCH:-} in ""|on|off) ;; *) echo "BOOT_SQL_PREFETCH must be unset, on or off: refused"; bad=1;; esac   # bq1211 #2201
   [ -z "${BOOT_SQL_PREFETCH:-}" ] || [ "$SITE_KIND" = approach-a ] || { echo "BOOT_SQL_PREFETCH is for tier approach-a only: refused"; bad=1; }
@@ -321,7 +320,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   case " $ARMS " in *" cache "*)
     [ "$SITE_KIND" = approach-a ] || { echo "ARMS names cache: it is for tier approach-a only: refused"; bad=1; }
     [ "$WP_STORE" = preloaded ] || { echo "ARMS names cache: it runs on the preloaded wp store, so WP_STORE must be preloaded: refused"; bad=1; }
-    [ "${OBJECT_CACHE_SEQLOCK:-}" = 1 ] || { echo "ARMS names cache: its checks need the cross-request cache, so OBJECT_CACHE_SEQLOCK must be 1: refused"; bad=1; } ;; esac
+    [ "$MYSQL_PROVIDER" = azure ] || { echo "ARMS names cache: its checks need the cross-request cache, which is the versions cache (it needs triggers), so MYSQL_PROVIDER must be azure: refused"; bad=1; } ;; esac
   case " $ARMS " in *" serial "*)
     [ "$SITE_KIND" = approach-a ] || { echo "ARMS names serial: it is for tier approach-a only: refused"; bad=1; }
     [ "$WP_STORE" = preloaded ] || { echo "ARMS names serial: it runs on the preloaded wp store, so WP_STORE must be preloaded: refused"; bad=1; } ;; esac
@@ -398,7 +397,6 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "stack: account $(cred CLOUDFLARE_ACCOUNT_ID | cut -c1-8)... (a test account; the production account is refused) tag=$SITE_TAG namespace=${NAMESPACE:-none} outbound=${OUTBOUND_NAME:-none} sitemap_title=${SITEMAP_TITLE:-none} site_map_id=${STACK_SITEMAP:+${STACK_SITEMAP:0:8}...} state_bucket=$STATE_BUCKET_NAME"
     [ "$SITE_KIND" = b-dosql ] || echo "database: $MYSQL_PROVIDER, one database per site (made by the lead); HYPERDRIVE_PROVIDER=$MYSQL_PROVIDER, object-cache versions cache expected $([ "$MYSQL_PROVIDER" = azure ] && echo ON || echo OFF); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
     echo "db_clock_tick: ${DB_CLOCK_TICK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
-    echo "object_cache_seqlock: ${OBJECT_CACHE_SEQLOCK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "object_cache_l2: ${OBJECT_CACHE_L2:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "boot_sql_prefetch: ${BOOT_SQL_PREFETCH:-unset} (approach-a only; exported to deploy.sh for every site this job adds; deploy/ reads it once #2246 lands)"
     if [ "$SITE_KIND" = approach-a ]; then pl=$(cred PLACEMENT); if [[ $pl =~ $PLACEMENT_RE ]]; then echo "placement: $pl (creds.env PLACEMENT, the Worker [placement] of every site this job adds; checked in the preflight against render-conf.sh placement_check)"; else echo "placement: unreadable or not a valid shape"; fi
@@ -573,7 +571,6 @@ addsite() {  # addsite <site> <suite>
   log "site add $s start ($suite, tier $SITE_KIND)"
   ( cd "$PFD" && eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1
     [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210 #2101: reaches deploy/deploy.sh, whose gate (#2099) refuses it on a live site
-    [ -z "${OBJECT_CACHE_SEQLOCK:-}" ] || export OBJECT_CACHE_SEQLOCK   # ab1210 #2153: the flag deploy.sh reads (it needs THROWAWAY=1, set above)
     [ -z "${OBJECT_CACHE_L2:-}" ] || export OBJECT_CACHE_L2
     [ -z "${BOOT_SQL_PREFETCH:-}" ] || export BOOT_SQL_PREFETCH   # bq1211 #2201: the flag runtime/boot-prefetch.mjs reads; deploy/ passes it on once #2246 lands
     deploy_site "$s" "$t" ) > $O/add-$s.log 2>&1

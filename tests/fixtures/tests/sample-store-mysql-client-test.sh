@@ -271,6 +271,11 @@ for sg in INT TERM HUP; do
   check "SIG$sg: no login or load dir is left in WORK" "$(ls -d "$T"/work/mysql-load.* 2>/dev/null | wc -l | tr -d ' ')" 0
 done
 
+( . "$IMP/mysql-login.sh"; login; unset MYSQL_SSL_CA
+  MYSQL_CA_SEARCH=$T/$'bad\npath'; touch "$MYSQL_CA_SEARCH"
+  mysql_login_check ) >"$T/ca-search.out" 2>&1; rc=$?
+check "a line break in MYSQL_CA_SEARCH is refused before the option file is written" "$rc:$(grep -c 'MYSQL_CA_SEARCH holds a line break' "$T/ca-search.out")" "1:1"
+
 # --- staging: the password leaves the environment, the staged file is used, PREFERRED is refused ---
 ( . "$IMP/mysql-login.sh"; login; mysql_login_stage "$T/work" || exit 9
   [ -z "${MYSQL_PASSWORD:-}" ] || exit 1

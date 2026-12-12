@@ -72,6 +72,32 @@ test('heap mode: the trace carries the heap numbers and none of the canaries, in
 	assert.ok(['alloptions', 'object_cache_l1'].every((k) => t.heap.copies[k] > 0));
 });
 
+async function traceObjectCopy(src) {
+	const s = await trace('heap', { src, after: `
+		class WakeupCounter {
+			public static $count = 0;
+			public function __wakeup() { ++self::$count; }
+		}
+		$cache = new ReflectionProperty( $GLOBALS['wp_object_cache'], 'cache' );
+		$cache->setValue( $GLOBALS['wp_object_cache'], array( 'g' => array( 'k' => new WakeupCounter() ) ) );
+		register_shutdown_function( function () {
+			post_message_to_js( json_encode( array( 'wakeupCount' => WakeupCounter::$count ) ) );
+		} );` });
+	assert.equal(typeof s.traces[0].heap.copies.object_cache_l1, 'number', 'the trace made a cache copy');
+	const counts = s.all.map((raw) => JSON.parse(raw)).filter((m) => 'wakeupCount' in m);
+	assert.equal(counts.length, 1, 'the callback ran after the trace');
+	return counts[0].wakeupCount;
+}
+test('the trace can copy a cached object without calling its wakeup method', async () => {
+	assert.equal(await traceObjectCopy(), 0);
+});
+test('control: allowing classes in the trace copy calls the wakeup method', async () => {
+	const src = readFileSync(join(B2, 'php/mem-trace.php'), 'utf8');
+	const guarded = "unserialize( serialize( $value ), array( 'allowed_classes' => false ) )";
+	assert.ok(src.includes(guarded), 'the mutation must match the trace copy');
+	assert.equal(await traceObjectCopy(src.replace(guarded, 'unserialize( serialize( $value ) )')), 1);
+});
+
 test('without heap in x-mem-trace the Worker is never asked for the heap, and the trace has no heap fields', async () => {
 	for (const v of ['1', 'hooks', '']) {
 		const s = await trace(v);

@@ -238,6 +238,38 @@ jobs:
           path: runtime/dev.log
           if-no-files-found: error
           retention-days: 7
+      - name: The shipped default (b-dosql, no hot set) with remote packs, end to end on workerd (pagefeather#2136)
+        if: matrix.suite == 'packs'
+        # The shipped default is a COLD build (no PROFILE_HOT, #2089) with the remote packs deploy renders by default (#598). The
+        # remote steps below test the HOT build (PROFILE_HOT=1), so without this nothing ran the default against a remote-e2e bar.
+        # A cold build is a split index: the runtime's default held budget is 8192 KiB and its fetch cap 256 (remote-segments.mjs),
+        # so tests/remote-e2e.sh REMOTE_E2E_COLD=1 reads the budget from the runtime's own remote state and bounds the held
+        # high-water by it (see the comment there). The hot bar (7856 KiB) is untouched. build/ is saved first and put back EXACTLY,
+        # because the build here replaces build/ with the default one and opcache-remote.py rewrites build/opcache.zip.
+        working-directory: runtime
+        run: |
+          set -euo pipefail
+          s=$(date +%s)
+          cp -a build "$RUNNER_TEMP/woo-on-build-cold"
+          env -u PROFILE_HOT -u PF_PROFILE_PASS -u PF_PROFILE_VARIANT -u ENGINE ./build.sh | tail -1
+          if ! env -u PROFILE_HOT -u PF_PROFILE_PASS -u PF_PROFILE_VARIANT -u ENGINE DEV_ENV=dosql-local WOO_ACTIVE=1 ./opcache.sh > build/opcache-cold.log 2>&1; then
+            echo "::error::opcache.sh (the shipped default, cold) failed; last lines of build/opcache-cold.log and dev.log:"
+            tail -40 build/opcache-cold.log; echo '--- dev.log'; tail -40 dev.log 2>/dev/null || true
+            exit 1
+          fi
+          if grep -q 'profile pass' build/opcache-cold.log; then echo "::error::the default build ran a profile pass (#2089)"; exit 1; fi
+          if ! WOO_ACTIVE=1 DEV_ENV=dosql-local ./file-trace.sh > build/file-trace-cold.log 2>&1; then
+            echo "::error::file-trace.sh (cold) failed"; tail -30 build/file-trace-cold.log; exit 1
+          fi
+          python3 -I opcache-remote.py build/opcache.zip build/file-trace.json build/build-id.js | tee build/opcache-remote-cold.log
+          # The build must really be cold: the split line says "hot 0.00 MiB". A hot build here would test the wrong thing.
+          grep -q 'hot 0.00 MiB' build/opcache-remote-cold.log || { echo "::error::the default build has a hot set; this step would not test the cold default"; exit 1; }
+          if ! REMOTE_E2E_COLD=1 tests/remote-e2e.sh 2>&1 | tee build/remote-e2e-cold.out; then
+            echo "::error::remote-e2e.sh (the shipped cold default) failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
+          fi
+          grep 'PASS remote: pages=' build/remote-e2e-cold.out
+          rm -rf build && mv "$RUNNER_TEMP/woo-on-build-cold" build
+          echo "cold default step took $(( $(date +%s) - s )) s"
       - name: ALL OPcache files as remote packs, end to end on workerd (issue #563, OPCACHE_REMOTE, no split; and #801, the #394 L1 split)
         if: matrix.suite == 'packs'
         # On the primed build above: the trace, opcache-remote.py, then tests/remote-e2e.sh runs the

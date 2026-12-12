@@ -16,6 +16,7 @@ bad() { echo "  FAIL $1" >&2; fails=$((fails + 1)); }
 T=$(mktemp -d "${TMPDIR:-/tmp}/s2beh.XXXXXX"); trap 'rm -rf "$T"' EXIT
 extract() { sed -n "/# BEGIN $2/,/# END $2/p" "$1"; }
 
+
 cat > "$T/mk.py" <<'PYEOF'
 import io, sys, tarfile
 out, kind = sys.argv[1:3]
@@ -172,8 +173,23 @@ run_fetch() {  # run_fetch <dir> <log text or NOFILE>: the status of the REAL fe
   ( set -uo pipefail; rm -f "$T/fl.log"; [ "$2" = NOFILE ] || printf '%b' "$2" > "$T/fl.log"; eval "$(extract "$1/pc1202-s2-job.sh" fetchcheck)"; fetch_absent_ok "$T/fl.log"; echo $? )
 }
 run_cb() {  # run_cb <dir> <cfapi reply text, or FAIL> <bindings.py output text>: the exit status of the REAL check_bindings under the job's own set -euo pipefail, with its three outside calls stubbed (cfapi, bindings.py, the clock of the log)
-  ( set -euo pipefail; R=$T/cb; rm -rf "$R"; mkdir -p "$R/deploy/wfp" "$R/o" "$R/rt"; cd "$R"; O=$R/o; RT=$R/rt; SITE=pc1202b; KV_ID=k; APP=$SPK
-    printf 'import sys\nprint(open(sys.argv[0].replace("deploy/wfp/bindings.py", "bpy.out")).read())\n' > deploy/wfp/bindings.py; printf '%s' "$3" > bpy.out; printf '%s' "$2" > reply.json
+  ( set -euo pipefail; R=$T/cb; rm -rf "$R"; mkdir -p "$R/deploy/wfp" "$R/o" "$R/rt"; cd "$R"; O=$R/o; RT=$R/rt; SITE=pc1202b; TIER=${4:-b}; KV_ID=k; APP=$SPK
+    if [ "$TIER" = a ]; then SITE=pc1202a; fi
+    printf '%s\n' "$SITE${5:+=$5}" > want-arg
+    cat > deploy/wfp/bindings.py <<'PYEOF'
+import sys
+from pathlib import Path
+if sys.argv[1:] != [Path("want-arg").read_text().strip()]:
+    sys.exit(1)
+print(Path("bpy.out").read_text())
+PYEOF
+    printf '%s' "$3" > bpy.out; printf '%s' "$2" > reply.json
+    local fixture_hd=${5-}
+    tf_out() {
+      [ "$1:$2" = pc1202a:hyperdrive_id ] || return 1
+      [ "${HD_READ_FAIL:-0}" != 1 ] || return 1
+      printf '%s\n' "$fixture_hd"
+    }
     log() { :; }; cfapi() { [ "$(cat reply.json)" != FAIL ] || return 22; cat reply.json; }
     eval "$(extract "$1/pc1202-s2-job.sh" httpallow)"; eval "$(extract "$1/pc1202-s2-job.sh" bindread)"; eval "$(extract "$1/pc1202-s2-job.sh" checkbind)"
     rc=0; ( check_bindings ) > /dev/null 2>&1 || rc=$?; echo "$rc" )
@@ -231,6 +247,19 @@ run_prep() {  # run_prep <dir> <code>: the REAL laptop functions (aprep block of
     cd "$T/pf"; RT=$T/rt; mkdir -p "$RT"; chmod 700 "$RT"; A_PREP_SOURCE_ONLY=1
     A_MYSQL_ENV=$T/my.env; A_URL=https://wp-pc1202a.sub.workers.dev; A_SPIKE_TOKEN_FILE=$T/tok; A_PREP_OUT=${PREP_OUT:-$T/out/rec.json}
     PATH="$T/sh:$PATH"; export SH_LOG SH_DIR
+    mkdir -p deploy/wfp
+    cat > deploy/wfp/lib.sh <<'SH'
+tfr() {
+  [ "${WFP_STATE:-}" = r2 ] || return 1
+  case "$*" in
+    "site workspace select pc1202a") return 0 ;;
+    "site output -raw spike_token")
+      [ "${PREP_STATE_MISSING:-0}" = 0 ] && printf 'fixture-operator-token\n' ;;
+    *) return 1 ;;
+  esac
+}
+tfr_init() { [ "${WFP_STATE:-}" = r2 ] && [ "$*" = "site -input=false" ]; }
+SH
     . "$1/pc1202-s2-a-prep.sh" 2>/dev/null; rc=0; eval "$2" || rc=$?; echo "$rc" )
 }
 fresh() { rm -rf "$T/rt" "$T/o" "$T/shd" "$T/out" "$T/repo"; mkdir -p "$T/shd" "$T/out"; SH_LOG=$T/shd/log; SH_DIR=$T/shd; : > "$SH_LOG"; [ -z "${1:-}" ] || echo "$1" > "$SH_DIR/ocv"
@@ -310,6 +339,9 @@ suite_a() {  # the kind a checks: the BOX reads only; the LAPTOP prep does the d
   grep -q 'UPDATE `wp_users`' "$T/shd/stdin.sql" || echo "FAIL a_prep: the identity UPDATE was not sent on stdin"
   grep -q 'op=install' "$T/shd/log" && echo "FAIL a_prep: a complete versions table was reinstalled"
   grep -q '/_build' "$T/shd/log" && echo "FAIL a_prep: the token was sent to /_build, which kind a passes to PHP (B5)"
+  fresh ok; got=$(PREP_STATE_MISSING=1 run_prep "$D" a_prep)
+  [ "$got" = 71 ] && [ ! -e "$T/out/rec.json" ] && ! grep -q . "$T/shd/log" ||
+    echo "FAIL a_prep: unreadable R2 state must stop before database or site actions (rc $got)"
   fresh none;    got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" && grep -q '"versions_table": "installed"' "$T/out/rec.json" || echo "FAIL a_prep: a missing versions table is not installed and recorded (rc $got)"
   fresh two;     got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" || echo "FAIL a_prep: complete with 2 triggers was accepted without an install (rc $got)"
   fresh none;    got=$(OCV_INSTALL=partial run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep: install leaves 2 triggers: want 52 got $got"
@@ -447,7 +479,12 @@ run_fin() {  # run_fin <dir> <ok|norav> <job exit code>: the REAL finalize funct
     printf 'import sys\nsys.exit(0)\n' > "$w/s/scan.py"; cp "$w/s/scan.py" "$w/s/redact.py"
     printf 'x\n' > "$w/vals.extra"; printf 'CLOUDFLARE_API_TOKEN=tok-zq9\n' > "$w/creds.env"; printf 'a job log line\n' > "$w/job.raw"; [ "$2" != norav ] || rm -f "$w/job.raw"
     { echo 'set -euo pipefail'; echo "RT=$w; OUT=$w/out; O=$w/stage; RAW=$w/job.raw; S=$w/s; SITE_A=pc1202a; ADDED=''"; echo 'log() { :; }; tf_final() { return 0; }'
-      extract "$1/pc1202-s2-job.sh" stoptrap; sed -n '/^finalize() {/,/^}/p' "$1/pc1202-s2-job.sh"; echo 'trap finalize EXIT'; echo "exit $3"; } > "$w/s.sh"
+      extract "$1/pc1202-s2-job.sh" stoptrap
+      sed -n '/^finalize() {/,/^}/p' "$1/pc1202-s2-job.sh" |
+        if [ "$2" = handled ]; then
+          awk '/^  FSTEP=copy_log/ { print "  local probe; probe=$(false; printf ok)" } { print }'
+        else cat; fi
+      echo 'trap finalize EXIT'; echo "exit $3"; } > "$w/s.sh"
     ( cd "$w" && bash "$w/s.sh" > /dev/null 2>&1 ) || rc=$?
     echo "rc=$rc tgz=$([ -s "$w/out/out.tgz" ] && echo yes || echo no) $(cat "$w/out/STOP.txt" 2> /dev/null || echo none)" )
 }
@@ -489,6 +526,7 @@ suite_st() {  # #1852: an exit before finalize, a set -e death in the main flow 
   g=$(run_st "$D" 'eval "ls /nonexistent/$(printf "a%.0s" $(seq 400))" > /dev/null 2>&1'); [ "${#g}" -le 330 ] || echo "FAIL stoptrap: the note is not cut to 300 characters (${#g})"
   g=$(run_st "$D" 'eval "$(printf "ls /nonexistent/\001x")" > /dev/null 2>&1'); [ -z "$(printf %s "${g#rc=* }" | LC_ALL=C tr -d '[:print:]')" ] || echo "FAIL stoptrap: a non-printable character reached STOP.txt"
   g=$(run_fin "$D" ok 0);    [ "$g" = "rc=0 tgz=yes none" ] || echo "FAIL finalize: a good job: got '$g'"
+  g=$(run_fin "$D" handled 0); [ "$g" = "rc=0 tgz=yes none" ] || echo "FAIL finalize: a handled substitution left STOP.txt after a good ship: got '$g'"
   g=$(run_fin "$D" ok 5);    [ "$g" = "rc=5 tgz=yes none" ] || echo "FAIL finalize: a non-zero job rc after a good ship is not a stop (no STOP.txt): got '$g'"
   g=$(run_fin "$D" norav 0)
   [ "$g" = "rc=1 tgz=no STOPPED: exit 1 in finalize step copy_log" ] || echo "FAIL finalize: a set -e death INSIDE finalize must ship STOP.txt with the step label: got '$g'"
@@ -615,6 +653,9 @@ suite_cb() {  # check_bindings itself (s2f-b STOP: a `local B=...$s` on the line
   g=$(run_cb "$D" "{\"result\":[$sp,{\"name\":\"MAIL_FROM\",\"type\":\"plain_text\",\"text\":\"a@b.c\"}]}" "$bp");       [ "$g" = 37 ] || echo "FAIL check_bindings: MAIL_FROM set: want 37 got $g"
   g=$(run_cb "$D" "{\"result\":[$sp]}" "${bp%]*}, \"browser B\"${nl}]}}}");                                                     [ "$g" = 35 ] || echo "FAIL check_bindings: a browser binding: want 35 got $g"
   g=$(run_cb "$D" '{}' "$bp");                                                                                                  [ "$g" = 46 ] || echo "FAIL check_bindings: an empty reply: want 46 got $g"
+  local recorded=0123456789abcdef0123456789abcdef
+  g=$(run_cb "$D" "{\"result\":[$sp]}" "$bp" a "$recorded"); [ "$g" = 0 ] || echo "FAIL check_bindings: kind a must pass the recorded Hyperdrive ID (got $g)"
+  g=$(HD_READ_FAIL=1 run_cb "$D" "{\"result\":[$sp]}" "$bp" a); [ "$g" = 34 ] || echo "FAIL check_bindings: unreadable kind a state must stop (got $g)"
   g=$(run_cb "$D" FAIL "$bp");                                                                                                  [ "$g" = 46 ] || echo "FAIL check_bindings: the API read fails: want 46 got $g"
 }
 
@@ -699,9 +740,25 @@ suite_base() {  # the tarball, dereference, zip and packs checks (the head of th
   for k in "good 0" "edge-1mib 0" "big-site 24" "big-opcache 24" "no-site 24" "no-opcache 24" "no-dir 25" "no-oc 25" "no-st 25"; do set -- $k
     got=$(run_packs "$D" "$1"); [ "$got" = "$2" ] || echo "FAIL packs_check $1: want $2 got $got"; done
 }
+suite_vantage() {
+  local vantage out
+  # Mutant workers copy the control fixtures. Start with an empty output directory.
+  out=$(mktemp -d "$T/vantage.XXXXXX") || { echo "FAIL cannot create a vantage fixture directory"; return; }
+  vantage=$(
+    BOX_REGION=ewr BOX_PLAN=vhf-8c-32gb TIER=b kat="fixture" O=$out bash -c '
+      set -u
+      eval "$(sed -n "/^echo \"vantage:/p" "$1")"
+      cat "$O/conditions.txt"
+    ' s2 "$D/pc1202-s2-job.sh"
+  )
+  case "$vantage" in
+    "vantage: Vultr ewr box (plan vhf-8c-32gb), tier b only;"*) : ;;
+    *) echo "FAIL vantage records the box region and plan" ;;
+  esac
+}
 suite() {  # suite <dir>: prints a FAIL line per check that does not hold; S2_GROUPS names the groups to run (default: all, in this order)
   local D=$1 g
-  for g in ${S2_GROUPS:-base bid a sweep cb vc tf ck ps st dg clock}; do
+  for g in ${S2_GROUPS:-base bid a sweep cb vc tf ck ps st dg clock vantage}; do
     if [ "$g" = base ]; then suite_base "$D"; else "suite_$g"; fi
   done
 }
@@ -737,6 +794,7 @@ case $NJ in ''|*[!0-9]*|0) NJ=2 ;; esac
 RES="$T/res"; mkdir -p "$RES"; midx=0; mdone=0; mpid=()
 mutant_groups() {  # mutant_groups <name>: the first group of checks that sees the mutant (measured with S2_CALIB=1 on every mutant and every group, 2026-12-07)
   case $1 in
+    V-hardcoded-vantage) echo vantage ;;
     B4-old-pipe-lines) echo base ;;
     B4-zip-old-pipe) echo base ;;
     B4-no-lister-exit) echo base ;;
@@ -762,6 +820,7 @@ mutant_groups() {  # mutant_groups <name>: the first group of checks that sees t
     A-id-login-used) echo a ;;
     A-rows-untagged) echo a ;;
     A-rows-empty-ok) echo a ;;
+    AP-local-state) echo a ;;
     P-orders-unchecked) echo a ;;
     P-products-unchecked) echo a ;;
     P-prefix-unchecked) echo a ;;
@@ -777,6 +836,7 @@ mutant_groups() {  # mutant_groups <name>: the first group of checks that sees t
     F1-subshell-call) echo ps ;;
     ST-no-err-record) echo st ;;
     ST-no-early-trap) echo st ;;
+    ST-stray-stop) echo st ;;
     ST-finalize-no-step) echo st ;;
     ST-finalize-phase-unset) echo st ;;
     ST-stop-on-zero) echo st ;;
@@ -860,6 +920,7 @@ mutant_groups() {  # mutant_groups <name>: the first group of checks that sees t
     F-control-dropped) echo sweep ;;
     FA-fetch-unchecked) echo sweep ;;
     FA-real-log-unchecked) echo sweep ;;
+    CB-no-recorded-hyperdrive) echo cb ;;
     CB-local-unbound) echo cb ;;
     CB-http-unchecked) echo cb ;;
     CB-mail-unchecked) echo cb ;;
@@ -937,7 +998,7 @@ mutant_work() {  # mutant_work <name> <script> <old> <new> <idx>   (old = "--blo
   if [ -z "${kind:-}" ]; then
     local res g hits="" hint=""
     if [ -n "${S2_CALIB:-}" ]; then   # calibration: which groups see this mutant (the table in mutant_groups, above, comes from this)
-      for g in base bid a sweep cb vc tf ck ps st dg clock; do [ -z "$(S2_GROUPS=$g suite "$m")" ] || hits="$hits $g"; done
+      for g in base bid a sweep cb vc tf ck ps st dg clock vantage; do [ -z "$(S2_GROUPS=$g suite "$m")" ] || hits="$hits $g"; done
       printf '%s\n%s\n' ok "CALIB $n:${hits:- NONE}" > "$RES/$id.tmp" && mv "$RES/$id.tmp" "$RES/$id"; rm -rf "$T2"; return
     fi
     # Only the group of checks that covers the guard this mutant removes is run (#1847); if that group does not see it (a stale table), the
@@ -966,6 +1027,7 @@ mutant_flush() {  # wait for every worker, then report each mutant in listed ord
   echo "  (ran $midx mutants, at most $NJ at a time)"
 }
 J=pc1202-s2-job.sh; U=pc1202-s2-untrusted.sh
+mutant V-hardcoded-vantage $J 'Vultr ${BOX_REGION:-unrecorded} box (plan ${BOX_PLAN:-unrecorded})' 'Vultr lax box'
 mutant B4-old-pipe-lines   $J --block:tgzcheck "$T/old-tgz.sh"
 mutant B4-zip-old-pipe     $U --block:zipcheck "$T/old-zip.sh"
 mutant B4-no-lister-exit   $J '  tar -tzf "$tgz" > "$L" 2> "$w/tar.err" || { echo "CHECK: build tarball cannot be listed"; return 30; }' '  tar -tzf "$tgz" > "$L" 2> "$w/tar.err" || true'
@@ -992,6 +1054,7 @@ mutant A-id-mode            $J 'os.O_TRUNC, 0o600)' 'os.O_TRUNC, 0o644)'
 mutant A-id-login-used      $J '"login_used": False' '"login_used": True'
 mutant A-rows-untagged      $J 'for r in rows: r["load_path"]=sys.argv[2]' 'for r in rows: pass'
 mutant A-rows-empty-ok      $J 'assert rows and all(' 'assert all('
+mutant AP-local-state pc1202-s2-a-prep.sh 'a_state_ready 2>/dev/null || {' 'true || {'
 mutant P-orders-unchecked   $P '[ "$ORDERS" = "$WANT_ORDERS" ]' 'true'
 mutant P-products-unchecked $P '[ "$PRODUCTS" = "$WANT_PRODUCTS" ]' 'true'
 mutant P-prefix-unchecked   $P '[[ $PRE_A =~ ^[A-Za-z0-9_]{1,40}$ ]]' 'true'
@@ -1007,6 +1070,7 @@ mutant L-conditions-host    $J 'no triggers: $A_HOST_LABEL has none)' 'no trigge
 mutant F1-subshell-call     $J 'read_a_inputs "$TIER" "$RT" > "$RT/ainputs.msg" || { log "CHECK: $(cat "$RT/ainputs.msg"): STOP"; exit 21; }' 'aimsg=$(read_a_inputs "$TIER" "$RT") || { log "CHECK: $aimsg: STOP"; exit 21; }'
 mutant ST-no-err-record     $J "printf '%s\\t%s\\t%s\\n' \"\$1\" \"\$2\" \"\$3\" > \"\$ERRREC\"" "printf '%s\\t%s\\t%s\\n' \"\$1\" \"\$2\" \"\$3\" > /dev/null"
 mutant ST-no-early-trap     $J $'}\ntrap stop_on_exit EXIT\n# END stoptrap' $'}\n# END stoptrap'
+mutant ST-stray-stop $J '  rm -f "$OUT/STOP.txt"' '  :'
 mutant ST-finalize-no-step   $J 'FSTEP=copy_log; cp' 'cp'
 mutant ST-finalize-phase-unset $J 'trap - EXIT; STOP_PHASE=finalize;' 'trap - EXIT; STOP_PHASE=main;'
 mutant ST-stop-on-zero      $J 'if [ "$rc" != 0 ]; then stop_write' 'if true; then stop_write'
@@ -1094,6 +1158,7 @@ mutant F-no-vectorize         $J '"(browser|ai|queue|analytics_engine|vectorize)
 mutant F-control-dropped      $J "PHP_RUNTIME\"' \"\$1\" || return 1" "PHP_RUNTIME\"' \"\$1\" || true"
 mutant FA-fetch-unchecked     $J "if grep -q 'fetch.sh' \"\$1\"; then return 1; fi" ':'
 mutant FA-real-log-unchecked  $J "grep -Eq '^site [A-Za-z0-9_-]+: ' \"\$1\" 2> /dev/null || return 2" ':'
+mutant CB-no-recorded-hyperdrive $J 'deploy/wfp/bindings.py "$binding_site"' 'deploy/wfp/bindings.py "$s"'
 mutant CB-local-unbound       $J '  local s=$SITE hdef B   #' '  local s=$SITE hdef B=$RT/bindings-api-$s.json   #'
 mutant CB-http-unchecked      $J 'is neither absent nor exactly the default list: STOP"; exit 36; }' 'is neither absent nor exactly the default list: STOP"; }'
 mutant CB-mail-unchecked      $J 'log "CHECK: MAIL_FROM is set on $s"; exit 37; }' 'log "CHECK: MAIL_FROM is set on $s"; }'

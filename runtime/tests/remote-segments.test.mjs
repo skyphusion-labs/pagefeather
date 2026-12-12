@@ -197,15 +197,15 @@ test('the held budget defaults to 4 MiB for a whole-pack index and to 8 MiB for 
 });
 
 // pagefeather#1560: a split build's default fetch cap is higher than a whole-pack build's (a lazy file has no compile fallback).
-test('fetchCapDefault: a split index gets 256; a whole index and no index keep the whole-pack default', async () => {
+test('fetchCapDefault: a split index gets 512; a whole index and no index keep the whole-pack default', async () => {
 	const { fetchCapDefault, SPLIT_FETCH_CAP } = await import('../remote-segments.mjs');
 	const split = { files: { 'a.php': [0, 100, 1, 50] } };
 	const whole = { files: { 'a.php': [0, 100] } };
-	assert.equal(SPLIT_FETCH_CAP, 256);
-	assert.equal(fetchCapDefault(split, 64), 256);
+	assert.equal(SPLIT_FETCH_CAP, 512);
+	assert.equal(fetchCapDefault(split, 64), 512);
 	assert.equal(fetchCapDefault(whole, 64), 64);
 	assert.equal(fetchCapDefault(null, 64), 64);
-	assert.equal(fetchCapDefault(split, 300), 300, 'never lowers a larger whole-pack default');
+	assert.equal(fetchCapDefault(split, 600), 600, 'never lowers a larger whole-pack default');
 });
 
 test('ab1210 (#2151): a split index with a boot plan reads ahead (the whole-pack default); with none, or an empty one, it keeps 0; REMOTE_AHEAD=0 stays the switch', () => {

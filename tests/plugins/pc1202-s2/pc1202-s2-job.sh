@@ -29,10 +29,13 @@ exec >> "$RAW" 2>&1
 log() { echo "$(date -u +%FT%TZ) $*"; }
 # BEGIN stoptrap
 # #1852: an exit before the finalize trap, or a set -e death inside finalize, shipped nothing, so the cause was invisible (box.log holds nothing of this job). Only SOURCE TEXT and exit
-# codes leave the box here: BASH_COMMAND is the command as written (a variable is named, never expanded), non-printable characters become ?, and the line is cut to 300 characters.
+# codes leave the box here. BASH_COMMAND can contain evaluated text from eval or a sourced file.
+# Before finalize, source only validated credentials or scripts from the root-owned checkout.
+# Non-printable characters become ?, and the line is cut to 300 characters.
 # No job-log line is shipped (its tail can carry untrusted tar entry text and values). The ERR trap RECORDS the last failing command to a root-owned file under $RT. Before finalize the
 # EXIT trap writes STOP.txt, only for a non-zero exit with no STOP.txt yet, so a failure that a caller handled (|| list, if) can never put a stray STOP.txt in a good run. Inside finalize
-# (an EXIT trap cannot set a second EXIT trap, so there is none) the ERR trap writes it at once: there a failure that fires ERR is a death.
+# (an EXIT trap cannot set a second EXIT trap, so there is none) the ERR trap records the step at once.
+# A handled failure can also fire ERR. Remove that record after the archive ships.
 set -E
 STOP_PHASE=main; FSTEP=start; ERRREC=$RT/err.last
 stop_write() {  # stop_write <rc> [fallback text]: STOP.txt from the last recorded failure when its rc is this rc, else the fallback; never over an existing STOP.txt
@@ -176,7 +179,9 @@ finalize() {
   FSTEP=tar_scan; if [ -z "$stop" ]; then x=$(mktemp -d "$RT/tarcheck.XXXXXX"); tar -xzf "$RT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 || stop="the scan of the tar contents failed"; fi
   FSTEP=stop_write; if [ -n "$stop" ]; then find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$RT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"; printf 'STOPPED: %s\n' "$stop" > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
   FSTEP=ship; for f in "$x"/*; do [ -f "$f" ] && [ ! -L "$f" ] && mv "$f" "$OUT/"; done; rm -rf "$x"; find "$O" -mindepth 1 -delete
-  mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; log "finalize ok"; exit "$rc"
+  mv "$RT/out.tgz.tmp" "$OUT/out.tgz"
+  rm -f "$OUT/STOP.txt"
+  log "finalize ok"; exit "$rc"
 }
 trap finalize EXIT
 
@@ -377,7 +382,13 @@ forbidden_ok() {
 check_bindings() {  # after every good deploy: the bindings of this tier's site, no forbidden type, HTTP_ALLOW_HOSTS absent or the default, no MAIL_FROM; each absence read from a reply shown to be real
   local s=$SITE hdef B   # NOT `local ... B=...$s`: the $s of the same local line is expanded before s is set (s2f-b STOP, rc 1, "s: unbound variable", 2026-12-04)
   B=$RT/bindings-api-$s.json
-  ( NAMESPACE=wp-wfp KV_ID=$KV_ID python3 -I deploy/wfp/bindings.py "$s" ) > "$O/bindings-$s.json" 2> "$O/bindings-$s.err" || { log "bindings check FAILED ($s)"; exit 34; }
+  local binding_site=$s hd
+  if [ "$TIER" = a ]; then
+    hd=$(tf_out "$s" hyperdrive_id 2>/dev/null) || hd=""
+    [[ $hd =~ ^[0-9a-f]{32}$ ]] || { log "CHECK: cannot read the Hyperdrive ID recorded for $s: STOP"; exit 34; }
+    binding_site="$s=$hd"
+  fi
+  ( NAMESPACE=wp-wfp KV_ID=$KV_ID python3 -I deploy/wfp/bindings.py "$binding_site" ) > "$O/bindings-$s.json" 2> "$O/bindings-$s.err" || { log "bindings check FAILED ($s)"; exit 34; }
   forbidden_ok "$O/bindings-$s.json" || { log "a forbidden binding type is present, or the bindings.py output is not a real read ($s): STOP"; exit 35; }
   cfapi "workers/dispatch/namespaces/wp-wfp/scripts/site-$s/bindings" > "$B" || { log "CHECK: the bindings of $s cannot be read from the API: STOP"; exit 46; }
   bindings_read_ok "$B" || { log "CHECK: the bindings reply of $s is not a real one (no result array, or no SPIKE_TOKEN once): absence proves nothing: STOP"; exit 46; }
@@ -564,5 +575,5 @@ for slug in $SLUGS; do
 done
 rows_ok "$O/rows-$SITE.jsonl" $SLUGS || { log "CHECK: the rows of $SITE are not exactly one per plugin of this box ($nsl): STOP"; exit 45; }
 if [ "$TIER" = a ]; then kat="kind a placement $A_PLACEMENT on Hyperdrive to the $A_HOST_LABEL database (versions flag OBJECT_CACHE_VERSIONS=$A_OCV), its store loaded in s1 from the laptop (no import) and read back"; else kat="no kind a site on this box"; fi
-echo "vantage: Vultr lax box, tier $TIER only; one bundle per plugin (WooCommerce base, the plugin, the known-bad fixture) on the SAME site, updated in turn; $kat; b-dosql sample store loaded once (2609/900/1); conformance build flags; HTTP_ALLOW_HOSTS absent or the engine default list (read back at every deploy); no browser/AI/search/queue/analytics binding and MAIL_FROM unset (the EMAIL send_email binding every site carries is present on both tiers, measured 2026-12-03); BUILD=0 deploys of builds made by pfjob (ALLOW_PLAIN_BUILD=1, throwaway sites)" >> "$O/conditions.txt"
+echo "vantage: Vultr ${BOX_REGION:-unrecorded} box (plan ${BOX_PLAN:-unrecorded}), tier $TIER only; one bundle per plugin (WooCommerce base, the plugin, the known-bad fixture) on the SAME site, updated in turn; $kat; b-dosql sample store loaded once (2609/900/1); conformance build flags; HTTP_ALLOW_HOSTS absent or the engine default list (read back at every deploy); no browser/AI/search/queue/analytics binding and MAIL_FROM unset (the EMAIL send_email binding every site carries is present on both tiers, measured 2026-12-03); BUILD=0 deploys of builds made by pfjob (ALLOW_PLAIN_BUILD=1, throwaway sites)" >> "$O/conditions.txt"
 log "job end"

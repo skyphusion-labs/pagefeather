@@ -308,6 +308,8 @@ for fname, body, args, want_refuse in [
     (".env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
     (".env.local", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
     ("custom.env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env-file", "custom.env"), True),
+    ("custom.env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env-file", "custom.env/"), True),
+    ("custom.env", "CLOUDFLARE_ENV=lean\n", ("--config", "env.toml", "--env-file", "custom.env/."), True),
     (".env", 'export CLOUDFLARE_ENV="lean" # c\n', ("--config", "env.toml", "--env", "plain"), False),
     (".env", "\ufeffCLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
     (".env", "A=1\u2028CLOUDFLARE_ENV=lean\n", ("--config", "env.toml"), True),
@@ -318,6 +320,19 @@ for fname, body, args, want_refuse in [
     r, w = prep(*args); os.remove(ep)
     check("#1892 env file %s %r with %s: %s" % (fname, body.strip(), " ".join(args[2:]) or "no --env", "refused" if want_refuse else "allowed"),
           (r.returncode != 0 and "nothing was uploaded" in r.stderr and w == []) if want_refuse else r.returncode == 0)
+vault_env = {"DOTENV_KEY": "fixture-key"}
+for name, flags in ((".env.vault", ()), (".env.local.vault", ()),
+                    ("custom.env.vault", ("--env-file", "custom.env")),
+                    ("custom.env.vault", ("--env-file", "custom.env.vault")),
+                    ("v.env.vault", ("--env-file", "v.env/")),
+                    ("v.env.vault", ("--env-file", "v.env.vault/"))):
+    path = conf(name, "DOTENV_VAULT_DEVELOPMENT=fixture-ciphertext\n")
+    r, w = prep("--config", "env.toml", *flags, extra=vault_env)
+    check("#1952 encrypted env file %s requires --env" % name,
+          r.returncode != 0 and "encrypted env file" in r.stderr and "fixture-key" not in r.stderr and w == [])
+    r, w = prep("--config", "env.toml", "--env", "plain", *flags, extra=vault_env)
+    check("#1952 encrypted env file %s is allowed with --env" % name, r.returncode == 0)
+    os.remove(path)
 # traces carry the URL too: a traces-only config is uploaded off and applied in the one PATCH
 conf("tr.toml", 'name = "w1892tr"\nmain = "w.js"\n[observability.traces]\nenabled = true\n')
 r, w = prep("--config", "tr.toml"); j = json.load(open(w[0])) if w and w[0] else {}

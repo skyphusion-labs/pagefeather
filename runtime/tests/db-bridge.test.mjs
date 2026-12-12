@@ -258,6 +258,22 @@ test('shapeTableNames: nothing without a database, the table names once, then th
 	assert.equal(m.has('later'), false);
 });
 
+test('shapeTableNames treats a failed catalog read as unavailable and retries later', () => {
+	const dbState = createDbState();
+	let reads = 0;
+	dbState.sqlDb = { exec() {
+		reads++;
+		if (reads === 1) throw new Error('catalog unavailable');
+		return { raw: () => [['Wp_Posts']] };
+	} };
+	assert.equal(shapeTableNames(dbState), null);
+	assert.equal(dbState.shapeTables, null);
+	const names = shapeTableNames(dbState);
+	assert.equal(names.get('wp_posts'), 'Wp_Posts');
+	assert.equal(shapeTableNames(dbState), names);
+	assert.equal(reads, 2);
+});
+
 test('countTable counts by the table its SQL names, into the stats it is given', () => {
 	const stats = newStats();
 	countTable('SELECT * FROM wp_posts WHERE id = 1', stats);

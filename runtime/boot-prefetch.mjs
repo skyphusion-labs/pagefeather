@@ -11,8 +11,8 @@
 //  - The state is one object made for one run (reset() makes a new one) and held by closures, never read by the next run. The
 //    prefetch connection of a dropped state is always closed.
 //  - P1: the statements go out ONE AT A TIME, in list order. With a version flag on, entry 0 is the version read PHP itself will
-//    make (seqReadSql, or versionsReadSql); the options read is not even SENT until that answer is back, and PHP gets that same
-//    answer. So rows are never older than the version PHP holds. Both version flags on, or an unreadable prefix: refused.
+//    make (versionsReadSql); the options read is not even SENT until that answer is back, and PHP gets that same
+//    answer. So rows are never older than the version PHP holds. An unreadable prefix: refused.
 //  - P7: each result carries its send time and is not served past PREFETCH_MAX_AGE_MS. P8: PHP waits for an entry that is still
 //    in flight at most PREFETCH_WAIT_MS, then runs its own statement live. A failed, timed out or cut statement is never served:
 //    it is dropped and PHP's own statement runs. Served and live statements are counted apart (prefetchStats).
@@ -23,7 +23,7 @@
 //    neither consumes nor drops the set, but only before the first entry is served and only once per run. Any other statement, a
 //    second one, or one after a served entry keeps the rule above. (skyphusion-labs/pagefeather#2201: it dropped every boot.)
 //  - P11: a log line names the list index, the entry id and lengths; never SQL text, never a row.
-import { validPrefix, seqReadSql, classify } from './seqlock.mjs';
+import { validPrefix, classify } from './sql-read.mjs';
 import { versionsReadSql } from './versions-guard.mjs';
 import { BOOT_SQL_SET } from './boot-sql-set.mjs';
 
@@ -52,13 +52,10 @@ function hinted(sql, mode) {
 /** The entries for this deploy: { entries: [{ id, text, gate }] } or { refused: why }. Pure: env and the prefix only. */
 export function buildBootSet(env, prefix) {
 	if (!validPrefix(prefix)) return { refused: 'prefix' };
-	const seq = Boolean(env) && env.OBJECT_CACHE_SEQLOCK === 'on';
 	const ver = Boolean(env) && env.OBJECT_CACHE_VERSIONS === 'on';
-	if (seq && ver) return { refused: 'both-version-flags' };
 	const mode = sqlModeOf(env);
 	const entries = [];
 	// P1: the version read goes first, and is answered before anything after it is sent.
-	if (seq) entries.push({ id: 'gate-seqlock', gate: true, text: hinted(seqReadSql(prefix), mode) });
 	if (ver) entries.push({ id: 'gate-versions', gate: true, text: hinted(versionsReadSql(prefix), mode) });
 	for (const e of BOOT_SQL_SET) entries.push({ id: e.id, gate: false, text: hinted(e.sql.split('{P}').join(prefix), mode) });
 	return { entries };

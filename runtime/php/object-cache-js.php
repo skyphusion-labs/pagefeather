@@ -37,21 +37,8 @@ class JS_Object_Cache {
 	private $versioned = array();
 	/** @var array<string,int>|null The versions, read once per request on first use; null before. */
 	private $versions = null;
-	/**
-	 * @var array<string,bool> Groups under the trigger-free seqlock signal (skyphusion-labs/pagefeather#2153, runtime/seqlock.mjs):
-	 * JS_OBJECT_CACHE_SEQLOCK. Each persists under the salt "s<v>" from <prefix>skyph_cache_seq, unless a write to it is in flight.
-	 */
-	private $seq_groups = array();
-	/** @var bool The seqlock table was read this request (once). */
-	private $seq_read = false;
 	/** @var int Version reads this request (0 or 1), for x-oc-stats. */
 	public $version_reads = 0;
-	/**
-	 * O5 of TM-BQ1211-ERNST (skyphusion-labs/pagefeather#2200): the hard time bound, in seconds, of every key under the seqlock signal. The
-	 * version is the signal, but a write made outside the Worker sends none; this bound is what is left. A caller expiry (or the default
-	 * expiry) above it, or none, is this. The same number is SEQ_KEY_MAX_TTL_S in runtime/oc-l1.mjs (a test fails if they differ).
-	 */
-	const SEQ_MAX_TTL = 10;
 
 	public function __construct() {
 		$this->blog_prefix = is_multisite() ? get_current_blog_id() . ':' : '';
@@ -96,14 +83,6 @@ class JS_Object_Cache {
 				register_shutdown_function( array( $self, 'transient_flush' ) );
 			}
 		);
-		if ( defined( 'JS_OBJECT_CACHE_SEQLOCK' ) ) {
-			foreach ( explode( ',', (string) JS_OBJECT_CACHE_SEQLOCK ) as $g ) {
-				$g = trim( $g );
-				if ( '' !== $g ) {
-					$this->seq_groups[ $g ] = true;
-				}
-			}
-		}
 		if ( defined( 'JS_OBJECT_CACHE_VERSIONED' ) ) {
 			foreach ( explode( ',', (string) JS_OBJECT_CACHE_VERSIONED ) as $g ) {
 				$g = trim( $g );
@@ -120,16 +99,8 @@ class JS_Object_Cache {
 	 * misses here, with no bridge call (49 gets, 39 KV misses and 0.84 sets per request were measured). Core uses
 	 * alloptions or notoptions for them anyway. Approach A, versioned options only.
 	 */
-	/**
-	 * #2200: this request put the group under the seqlock signal (the salt is "s<v>": the group is in JS_OBJECT_CACHE_SEQLOCK, its row was
-	 * read, and it was not hot). A hot group, a missing row or a missing table has no salt, so none of this applies to it.
-	 */
-	private function seq_salted( $group ) {
-		return isset( $this->seq_groups[ $group ], $this->group_salt[ $group ] ) && '' !== $this->group_salt[ $group ] && 's' === $this->group_salt[ $group ][0];
-	}
-
 	private function options_known_miss( $key, $group ) {
-		if ( 'options' !== $group || ! ( isset( $this->versions['options'] ) || $this->seq_salted( 'options' ) ) || 'alloptions' === $key || 'notoptions' === $key ) {
+		if ( 'options' !== $group || ! isset( $this->versions['options'] ) || 'alloptions' === $key || 'notoptions' === $key ) {
 			return false;
 		}
 		$all = isset( $this->cache['options']['alloptions'] ) ? $this->cache['options']['alloptions'] : null;
@@ -145,35 +116,7 @@ class JS_Object_Cache {
 	 * nobody asks for any more. No table, no row or an error: the group keeps its unversioned posture
 	 * (for options on approach A, #491: per request only).
 	 */
-	/**
-	 * Skyphusion-labs/pagefeather#2153: the seqlock signal. The versions are read ONCE per request (one statement for every group),
-	 * before any data read. A group whose row says hot (a write is in flight, or its writer died inside the lease) gets no salt,
-	 * so it stays per request. A missing table, no row, an error or a value that is not exactly 0 leaves the group per request too.
-	 */
-	private function seq_gate( $group ) {
-		if ( $this->seq_read || ! isset( $this->seq_groups[ $group ] ) || $this->force_off ) {
-			return;
-		}
-		$this->seq_read = true;
-		global $wpdb;
-		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_results' ) ) {
-			return;
-		}
-		$quiet = method_exists( $wpdb, 'suppress_errors' ) ? $wpdb->suppress_errors( true ) : null;
-		$rows  = $wpdb->get_results( 'SELECT grp, v, (hot_until > CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS UNSIGNED)) AS hot FROM ' . $wpdb->prefix . 'skyph_cache_seq', ARRAY_N );
-		if ( null !== $quiet ) {
-			$wpdb->suppress_errors( $quiet );
-		}
-		++$this->version_reads;
-		foreach ( (array) $rows as $row ) {
-			if ( is_array( $row ) && isset( $row[0], $row[1], $row[2], $this->seq_groups[ $row[0] ] ) && is_numeric( $row[1] ) && '0' === (string) $row[2] ) {
-				$this->set_group_salt( $row[0], 's' . (int) $row[1] );
-			}
-		}
-	}
-
 	private function version_gate( $group ) {
-		$this->seq_gate( $group );
 		if ( null !== $this->versions || ! isset( $this->versioned[ $group ] ) || $this->force_off ) {
 			return;
 		}
@@ -458,9 +401,8 @@ class JS_Object_Cache {
 		}
 		// #491: on approach A, options stay per request whatever else says, UNLESS this request read
 		// an exact options version (#296 (2)): then a write anywhere moves every options key at once.
-		// #2200: or under the seqlock signal: its salt exists only when the options row was read and was not hot.
 		if ( null !== $this->persist_allow && 'options' === $group ) {
-			return isset( $this->versions['options'] ) || $this->seq_salted( 'options' );
+			return isset( $this->versions['options'] );
 		}
 		if ( isset( $this->group_salt[ $group ] ) && '' !== $this->group_salt[ $group ] ) {
 			return true;
@@ -625,10 +567,6 @@ class JS_Object_Cache {
 		if ( $this->persistent( $group ) ) {
 			if ( 0 === (int) $expire && $this->default_ttl > 0 ) {
 				$expire = $this->default_ttl;
-			}
-			// O5: a key under the seqlock signal has a hard time bound, whatever the caller or the default says.
-			if ( $this->seq_salted( $group ) ) {
-				$expire = ( (int) $expire >= 1 && (int) $expire < self::SEQ_MAX_TTL ) ? (int) $expire : self::SEQ_MAX_TTL;
 			}
 			$this->call( array( 'op' => 'set', 'k' => $this->pkey( $key, $group ), 'v' => base64_encode( serialize( $data ) ), 'ttl' => (int) $expire ) );
 		}

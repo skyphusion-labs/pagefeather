@@ -2,7 +2,7 @@
 //
 // A STATIC list, in the order WordPress sends them at the start of a request. Never learned at run time, never built from a
 // request value: the only substitution is {P}, the table prefix of the deploy (tablePrefix(env)), checked against a strict
-// pattern in boot-prefetch.mjs. Read-only by construction; boot-prefetch.test.mjs runs every entry through seqlock.mjs classify
+// pattern in boot-prefetch.mjs. Read-only by construction; boot-prefetch.test.mjs runs every entry through sql-read.mjs classify
 // (kind read, one statement, no INTO, no lock clause, no user variable, no side-effect function) and fails if one is not.
 //
 // Source of the list: a traced boot of stock WordPress 7.1.5 (runtime/build.sh WP_VERSION), 2026-12-11, php 8.6 CLI on a local

@@ -24,6 +24,15 @@ set -euo pipefail
 WANT_PRODUCTS=2609; WANT_ORDERS=900; SITE=pc1202a
 log() { echo "$(date -u +%FT%TZ) $*" >&2; }
 # BEGIN aprep
+# The box reads its operator token from the R2 workspace. Check it before
+# the laptop changes the database, and do not print the token.
+a_state_ready() (
+  export WFP_STATE=r2
+  . deploy/wfp/lib.sh &&
+    tfr_init site -input=false >/dev/null &&
+    tfr site workspace select "$SITE" >/dev/null &&
+    tfr site output -raw spike_token >/dev/null
+)
 sqlcnf() {  # the database password goes through a 0600 defaults file in $RT, never argv; the trap removes $RT
   [ -f "$A_MYSQL_ENV" ] || { log "CHECK: no A_MYSQL_ENV file"; return 1; }
   [ "$(ls -ld "$A_MYSQL_ENV" | cut -c5-10)" = "------" ] || { log "CHECK: A_MYSQL_ENV is readable by group or others (it must be mode 0600)"; return 1; }
@@ -94,7 +103,14 @@ a_write() {  # the record (no secret) and the two creds lines, both 0600
     printf 'PC_ADMIN_PASSWORD_A=%s\nA_PREP_AT=%s\n' "$PW" "$AT" > "$A_PREP_OUT.creds" )
   chmod 600 "$A_PREP_OUT" "$A_PREP_OUT.creds"
 }
-a_prep() { a_outside_git "$A_PREP_OUT" && a_outside_git "$A_PREP_OUT.creds" && sqlcnf && a_reads && a_ocv && a_build && a_identity && a_write; }
+a_prep() {
+  a_outside_git "$A_PREP_OUT" && a_outside_git "$A_PREP_OUT.creds" || return $?
+  a_state_ready 2>/dev/null || {
+    log "CHECK: cannot read the operator token for $SITE from R2 state. Add the workspace with WFP_STATE=r2 or move it to R2 before prep."
+    return 71
+  }
+  sqlcnf && a_reads && a_ocv && a_build && a_identity && a_write
+}
 # END aprep
 if [ "${A_PREP_SOURCE_ONLY:-0}" != 1 ]; then
   for v in A_MYSQL_ENV A_URL A_SPIKE_TOKEN_FILE A_PREP_OUT A_OCV; do [ -n "${!v:-}" ] || { log "CHECK: $v is not set"; exit 2; }; done
