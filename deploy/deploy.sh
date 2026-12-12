@@ -203,7 +203,7 @@ db_clock_tick_check "$VARIANT" "${NAME:-}" || exit 2
 # BOOT_SQL_PREFETCH (bq1211, #2246): the boot statement prefetch, a throwaway-only experiment; refused here before any step. Never recorded.
 # shellcheck source=SCRIPTDIR/boot-sql-prefetch.sh
 . "$ROOT/deploy/boot-sql-prefetch.sh"
-boot_sql_prefetch_check "$VARIANT" || exit 2
+boot_sql_prefetch_check "$VARIANT" "${NAME:-}" || exit 2
 # PAGE_CACHE_TTL (#759): the edge page cache seconds on b-dosql (0 = off); checked before any step.
 # shellcheck source=SCRIPTDIR/page-cache-ttl.sh
 . "$ROOT/deploy/page-cache-ttl.sh"

@@ -10,14 +10,22 @@
 # ALLOWED_VARS) does not list it. Never recorded: a deploy without it turns the prefetch off.
 # Test: deploy/tests/boot-sql-prefetch-test.sh.
 
-# boot_sql_prefetch_check <variant>: exit status 2 and the reason on stderr when refused; 0 when allowed or unset.
+# shellcheck source=SCRIPTDIR/lib/live-site.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/live-site.sh"
+
+# boot_sql_prefetch_check <variant> <name>: exit status 2 and the reason on stderr when refused; 0 when allowed or unset.
 boot_sql_prefetch_check() {
-  local v=${1:-}
+  local v=${1:-} n=${2:-} marker
   [ -n "${BOOT_SQL_PREFETCH:-}" ] || return 0
   case "$BOOT_SQL_PREFETCH" in on|off) ;; *) echo "BOOT_SQL_PREFETCH must be on, off or unset (the value is not shown)" >&2; return 2 ;; esac
   [ "$BOOT_SQL_PREFETCH" = on ] || return 0
   [ "$v" = a ] || { echo "BOOT_SQL_PREFETCH=on is for variant a (the MySQL statement path), not ${v:-unset}" >&2; return 2; }
   [ "${THROWAWAY:-}" = 1 ] || { echo "BOOT_SQL_PREFETCH=on needs THROWAWAY=1 (it is an experiment; say the site is a throwaway)" >&2; return 2; }
+  [ -n "$n" ] || { echo "BOOT_SQL_PREFETCH=on needs a site name" >&2; return 2; }
+  if marker=$(live_site_marker "$n"); then
+    echo "BOOT_SQL_PREFETCH=on is refused for $n because it is a live site ($marker)" >&2
+    return 2
+  fi
   return 0
 }
 
