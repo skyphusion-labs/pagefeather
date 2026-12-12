@@ -60,6 +60,50 @@ live('a transient connect failure is retried once, and the run proceeds (not 17 
 	assert.equal(calls, 2);
 	await bridge.mysqlEnd();
 });
+for (const setting of ['SET autocommit=0', 'SET autocommit=OFF', 'SET SESSION autocommit = 0']) {
+	live(`manual transactions prevent retry and reconnect: ${setting}`, async () => {
+		let opens = 0;
+		const sent = [];
+		lean.connect = async () => {
+			opens++;
+			return okConn({ query: async (sql) => {
+				sent.push(sql);
+				if (sql === 'SELECT 1' && opens === 1) throw new Error('Network connection lost.');
+				return { kind: 'ok' };
+			} });
+		};
+		bridge.mysqlReset();
+		try {
+			assert.equal((await bridge.mysqlQuery(ENV, { mysql: setting })).ok, true);
+			assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 1' })).ok, false);
+			assert.match((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 2' })).error, /not reconnected/);
+			assert.deepEqual(sent, [setting, 'SELECT 1']);
+			assert.equal(opens, 1);
+		} finally {
+			await bridge.mysqlEnd();
+		}
+	});
+}
+live('reenabling autocommit restores the standalone read retry', async () => {
+	let opens = 0;
+	lean.connect = async () => {
+		opens++;
+		return okConn({ query: async (sql) => {
+			if (sql === 'SELECT 1' && opens === 1) throw new Error('Network connection lost.');
+			return { kind: 'ok' };
+		} });
+	};
+	bridge.mysqlReset();
+	try {
+		for (const sql of ['SET autocommit=0', 'SET SESSION autocommit=ON', 'SELECT 1']) {
+			assert.equal((await bridge.mysqlQuery(ENV, { mysql: sql })).ok, true);
+		}
+		assert.equal(opens, 2);
+	} finally {
+		await bridge.mysqlEnd();
+	}
+});
+
 live('mysqlOneShot is bounded: an end() that never settles still returns its answer within the bound', async () => {
 	lean.connect = async () => okConn({ end: never });
 	const t0 = Date.now();
@@ -97,7 +141,7 @@ test('DEFAULT PATH: index-a-lean.js registers mysql-lean-bridge.js, which uses c
 	assert.match(bridge, /import \{ createConnector(, [A-Za-z, ]+)? \} from '\.\/connector\.mjs';/); // #1359: plus the query bound's names
 	assert.match(bridge, /const connector = createConnector\(/);
 	assert.match(bridge, /const one = createConnector\(openLean\(env\), \{ log \}\);/, 'oneShot is bounded too');
-	assert.match(bridge, /export async function mysqlEnd\(\) \{\n(\t((inTx|lostInTx) = false|tempTables\.clear\(\));\n)*\tawait connector\.end\(\);\n\}/); // #1178: the run's transaction state is cleared first
+	assert.match(bridge, /export async function mysqlEnd\(\) \{\n(\t((inTx|manualCommit|lostInTx) = false|tempTables\.clear\(\));\n)*\tawait connector\.end\(\);\n\}/); // #1178: the run's transaction state is cleared first
 });
 
 // #1101 arm 4 instruments (strummer, the lead): the counts of connect-timeout and db-end-timeout mean something only if a

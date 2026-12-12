@@ -41,6 +41,7 @@ function connection(env) {
 // #1178: this run's transaction state, and whether its connection died inside one (then nothing reconnects until the
 // run ends: a later write on a new connection would land outside the lost transaction).
 let inTx = false;
+let manualCommit = false;
 let lostInTx = false;
 // #1179 review: the TEMPORARY tables this run created: a new connection does not have them, so their reads are not retried.
 const tempTables = new Set();
@@ -81,16 +82,25 @@ function dropDead(conn) {
 	}
 }
 
+function recordSessionState(sql) {
+	const auto = /^\s*SET\s+(?:(?:SESSION|LOCAL)\s+|@@(?:(?:SESSION|LOCAL)\.)?)?autocommit\s*=\s*(0|1|OFF|ON)\s*;?\s*$/i.exec(sql);
+	if (auto) {
+		manualCommit = /^(0|OFF)$/i.test(auto[1]);
+		if (!manualCommit) inTx = false;
+	}
+	if (/^\s*(START\s+TRANSACTION|BEGIN)\b/i.test(sql)) inTx = true;
+	else if (/^\s*(COMMIT|ROLLBACK)\b/i.test(sql) && !/^\s*ROLLBACK\s+TO\b/i.test(sql)) inTx = false;
+	const tmp = tempTableName(sql);
+	if (tmp) tempTables.add(tmp);
+}
+
 export async function mysqlQuery(env, m) {
 	if (m.mysql_b64 !== undefined) return { ok: false, error: 'mysql_b64 is not supported: send binary string literals as hex literals', errno: 2000 };
 	const sql = m.mysql;
 	if (lostInTx) return { ok: false, error: LOST_IN_TX, errno: 2013 };
 	const first = await runOnce(env, sql);
 	if (first.ok) {
-		if (/^\s*(START\s+TRANSACTION|BEGIN)\b/i.test(sql)) inTx = true;
-		else if (/^\s*(COMMIT|ROLLBACK)\b/i.test(sql) && !/^\s*ROLLBACK\s+TO\b/i.test(sql)) inTx = false;
-		const tmp = tempTableName(sql);
-		if (tmp) tempTables.add(tmp);
+		recordSessionState(sql);
 		return first;
 	}
 	const { conn, timedOut, ms, unsent, ...reply } = first;
@@ -98,8 +108,8 @@ export async function mysqlQuery(env, m) {
 	// could wait the bound again); inside a transaction the run fails, as for a lost connection.
 	if (timedOut) {
 		dropDead(conn);
-		log({ '@event': 'query-timeout', m: 'query-timeout', ms, inTx, write: !retryableRead(sql, tempTables) });
-		if (inTx) {
+		log({ '@event': 'query-timeout', m: 'query-timeout', ms, inTx: inTx || manualCommit, write: !retryableRead(sql, tempTables) });
+		if (inTx || manualCommit) {
 			lostInTx = true;
 			inTx = false;
 		}
@@ -107,7 +117,7 @@ export async function mysqlQuery(env, m) {
 	}
 	if (!isConnectionFault(reply.error)) return reply;
 	dropDead(conn);
-	if (inTx) {
+	if (inTx || manualCommit) {
 		lostInTx = true;
 		inTx = false;
 		log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'lost-in-transaction', error: reply.error.slice(0, 120) });
@@ -121,6 +131,7 @@ export async function mysqlQuery(env, m) {
 		return reply;
 	}
 	const second = await runOnce(env, sql);
+	if (second.ok) recordSessionState(sql);
 	const { conn: conn2, unsent: _unsent2, ...reply2 } = second;
 	if (!reply2.ok && isConnectionFault(reply2.error)) dropDead(conn2);
 	log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'retried', reason: verdict.reason, ok: reply2.ok, error: reply.error.slice(0, 120) });
@@ -191,6 +202,7 @@ export async function mysqlOpenAux(env) {
 export function mysqlReset() {
 	connector.reset();
 	inTx = false;
+	manualCommit = false;
 	lostInTx = false;
 	tempTables.clear();
 }
@@ -198,6 +210,7 @@ export function mysqlReset() {
 // The end of a PHP run: references cleared first, then a bounded close (destroy() past the bound).
 export async function mysqlEnd() {
 	inTx = false;
+	manualCommit = false;
 	lostInTx = false;
 	tempTables.clear();
 	await connector.end();
