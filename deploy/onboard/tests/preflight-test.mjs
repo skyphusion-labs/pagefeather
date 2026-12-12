@@ -256,10 +256,10 @@ await ok('secrets: no token or signature reaches the report or any argv; the CF 
 });
 
 // ---- wiring: --check, and the preflight before create -------------------------------
-await ok('parseArgs: --check is planetscale only and excludes --dry-run and --out', () => {
+await ok('parseArgs: --check is planetscale and azure only, and excludes --dry-run and --out', () => {
   const a = parseArgs(['planetscale', '--check']);
   const bad = (argv) => { try { parseArgs(argv); return false; } catch { return true; } };
-  return a.opts.check === true && bad(['azure', '--check']) && bad(['planetscale', '--check', '--dry-run']) && bad(['planetscale', '--check', '--out', '/x']);
+  return a.opts.check === true && !bad(['azure', '--check']) && bad(['external', '--check']) && bad(['vultr', '--check']) && bad(['azure', '--check', '--out', '/x']) && bad(['planetscale', '--check', '--dry-run']) && bad(['planetscale', '--check', '--out', '/x']);
 });
 await ok('onboard --check: runs only the preflight, needs no --name, creates nothing, reports ok', async () => {
   const f = cfFake(), run = psFake();

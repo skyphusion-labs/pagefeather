@@ -769,7 +769,7 @@ async function readKindA(ctx, parsed, env) {
 // message it always had (the reason is added for a PlanetScale host whose region is not in the table). Returns { provider, placement }.
 export async function resolveCliKindA(ctx, parsed, env, log = (m) => console.error(m)) {
   const { hd, stated, provider } = await readKindA(ctx, parsed, env);
-  if (provider !== undefined && !stated) log(`derived: provider ${provider} (the Hyperdrive origin host is a PlanetScale host)`);
+  if (provider !== undefined && !stated) log(`derived: provider ${provider} (the Hyperdrive origin host is a ${provider} host)`);
   let placement = parsed.placement;
   if (placement === undefined) {
     const d = placementFromHost(hd.host);

@@ -7,8 +7,10 @@
 //   * No secret on the command line. A value that looks like a key, or equals a secret in the environment, is refused.
 //     Secrets come from the environment, or a mode 600 file the operator names.
 //   * Nothing is written inside the package folder (the npx cache). This file writes no file at all.
-//   * `onboard` takes planetscale and external only. azure defaults to a host that is not the caller's; vultr runs
-//     Terraform in deploy/mysql, which the package does not ship.
+//   * `onboard` takes azure, external and planetscale. azure needs the host from the caller (AZ_MYSQL_HOST or --host; no default).
+//     Its database step is deploy/azure-mysql/site_db.py, a Python file, and the package ships no Python file (tests/package/
+//     pack-files-test.mjs), so a real azure run needs a clone of the repository and stops with a plain message without one.
+//     vultr runs Terraform in deploy/mysql, which the package does not ship.
 // To add a subcommand (setup, teardown: pagefeather#2005), add ONE line to SUBCOMMANDS.
 import { readFileSync } from 'node:fs';
 import { scrubError, scrubText, secretValues } from '../deploy/provision/scrub.mjs';
@@ -19,15 +21,16 @@ const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and t
 // anything else (negative, 256 or more, a string, null) is 1. Never 0 by accident, never a modulo of 256.
 export const exitCodeOf = (v) => ((v === undefined || v === 0) ? 0 : (Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1));
 
-export const ONBOARD_PROVIDERS = ['external', 'planetscale']; // plain order; no provider is the default (#2301)
+export const ONBOARD_PROVIDERS = ['azure', 'external', 'planetscale']; // plain order; no provider is the default (#2301)
 const KEY_SHAPE = /AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|xox[bap]-[A-Za-z0-9-]{10,}|pscale_(tkn|pw)_[A-Za-z0-9_.-]{20,}/;
 
 const ONBOARD_USAGE = `usage: pagefeather onboard <${ONBOARD_PROVIDERS.join('|')}> --name <config-name> [--out FILE] [--dry-run | --check]\n`
   + 'The provider is required. There is no default.\n'
+  + '  azure        a shared Azure MySQL server, the recommended host: one database and one user for each site (needs AZ_MYSQL_HOST or --host; the database step is a Python file, so a real run needs a clone of the repository)\n'
   + '  external     your own MySQL, reached through Hyperdrive\n'
   + '  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)\n'
   + 'The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.\n'
-  + 'azure and vultr are not available through the package: they need a clone of the repository (deploy/onboard).';
+  + 'vultr is not available through the package: it needs a clone of the repository (deploy/onboard).';
 
 // The note goes to stderr, through the same scrub as every other line (the io.err the dispatcher passes). stdout is unchanged.
 export const aliasNote = (k) => `note: "pagefeather ${k}" is now "pagefeather wfp ${k}"; the bare form is removed in ${REMOVE_IN}`;
@@ -62,11 +65,11 @@ export const WFP_SUBCOMMANDS = {
 export const SUBCOMMANDS = {
   wfp: { about: 'Workers for Platforms: setup, teardown and site (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
   onboard: {
-    about: 'make a Hyperdrive config for your own MySQL (external) or for PlanetScale (one Cloudflare bill, but slower)',
+    about: 'make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)',
     usage: async () => ONBOARD_USAGE,
     run: async (argv, env) => {
       if (!ONBOARD_PROVIDERS.includes(argv[0])) {
-        const named = ['azure', 'vultr'].includes(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
+        const named = ['vultr'].includes(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
         throw Object.assign(new Error(`${named}${ONBOARD_USAGE}`), { exitCode: 2 }); // a refusal: nothing was run
       }
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
