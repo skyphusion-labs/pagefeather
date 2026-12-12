@@ -86,6 +86,8 @@ run_case() { # run_case <label> <DEV_VARS> <python test on the perf_sum line>
   ok "$label: $line" "$(python3 -c "
 import sys; d = dict(kv.split('=', 1) for kv in sys.argv[1].split())
 n = lambda k: int(d[k])
+hold = lambda: int(d['remote'].split('_holdKiB_')[1].split('_')[0])
+capn = lambda: int(d['remote'].split('_cap_')[1].split('_')[0])
 # #569: on a SITE_REMOTE build the boot self-check must have passed (siteRemote ends with selfcheck ok).
 site_ok = (n('rsN') > 0 and n('rsFail') == 0 and n('rsCapped') == 0 and d['site'].endswith('selfcheck_ok')) if sys.argv[2] == '1' else n('rsN') == 0
 print(1 if ($want) and site_ok else 0)" "$line" "$SITE")"
@@ -96,8 +98,21 @@ print(1 if ($want) and site_ok else 0)" "$line" "$SITE")"
   ok "$label: /_pf/ packs are never served (stranger $c1, with the spike token $c2)" "$([ "$c1" = 404 ] && [ "$c2" = 404 ] && echo 1 || echo 0)"
 }
 # The held budget is REMOTE_HOLD_KIB (default 4096) plus the read-ahead packs (REMOTE_AHEAD, default 2, about 1.25 MiB each, #1078)
-# plus at most one pack over it (about 1.1 MiB).
+# plus at most one pack over it (about 1.1 MiB). This bar is the HOT build's (PROFILE_HOT=1, hot set present).
+COLD=${REMOTE_E2E_COLD:-0}
+if [ "$COLD" != 1 ]; then
 run_case remote "" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and 0 < n('heldKiB') <= 4096 + 2 * 1280 + 1200 and d['remote'].startswith('packs_')"
+else
+# REMOTE_E2E_COLD=1 (pagefeather#2136): the SHIPPED DEFAULT, a b-dosql build with no hot set (#2089) and remote packs (#598). Its index is a
+# split index (cold bodies in ocold packs), so the runtime's default held budget is SPLIT_HOLD_BYTES, 8192 KiB, and the fetch cap is
+# SPLIT_FETCH_CAP, 256 (remote-segments.mjs), not the 4096 and 64 the bar above is written for. The runtime reports the budget it took
+# (holdKiB, cap in the boot's remote state), so the bar is read from it: the held high-water must not pass holdKiB plus one pack
+# (about 1.2 MiB; the pack being opened is always kept), plus the read-ahead packs (2 x 1.25 MiB) when the index has no boot plan
+# (no "kick" in the state: with a plan the budget is exactly holdKiB, remote-packs.mjs holdLimit). The state must show the shipped
+# defaults (hold 8192, cap 256), so changing either is a deliberate edit of this bar. It goes red when the hold logic overshoots its budget
+# by more than a pack (a regression in eviction), or when a default moves.
+run_case remote "" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and d['remote'].startswith('packs_') and hold() == 8192 and capn() == 256 and 0 < n('heldKiB') <= hold() + (0 if '_kick_' in d['remote'] else 2 * 1280) + 1200"
+fi
 run_case cap0 "REMOTE_FETCH_CAP:0" "n('pages') == 4 and n('rfN') == 0 and n('rfCapped') > 0"
 # REMOTE_E2E_HOLDS="2048 8192": measurement runs at other held budgets (the fetch budget, #563; the
 # table that chose 4096 is opcache-build run 43603733149).
