@@ -50,11 +50,48 @@ cp "$FETCH_CACHE/plugins/good-plugin-1.0.zip" "$FETCH_CACHE/plugins/bad-sha-1.0.
 export SUITE="$T/plugins.txt" THEME_SUITE="$T/themes.txt"
 run() { local d=$1; shift; mkdir -p "$d"; bash "$HERE/fetch.sh" "$@" > "$T/out" 2>&1; echo $?; }
 
+mkdir "$T/bin"
+export FETCH_FIXTURE="$T"
+cat > "$T/bin/curl" <<'SH'
+#!/bin/bash
+url=$3
+out=$5
+case "$url" in
+  */retry-plugin.1.0.zip)
+    echo call >> "$FETCH_FIXTURE/retry"
+    if [ "$(wc -l < "$FETCH_FIXTURE/retry")" -gt 1 ]; then
+      cp "$FETCH_FIXTURE/good.zip" "$out"
+    else
+      printf 'short body' > "$out"
+    fi
+    ;;
+  */bad-sha.1.0.zip|*/one-digit-plugin.1.0.zip)
+    echo call >> "$FETCH_FIXTURE/bad"
+    cp "$FETCH_FIXTURE/good.zip" "$out"
+    ;;
+  *) exit 22 ;;
+esac
+SH
+printf '#!/bin/bash\nexit 0\n' > "$T/bin/sleep"
+chmod +x "$T/bin/curl" "$T/bin/sleep"
+export PATH="$T/bin:$PATH"
+retry_sha=$(mkzip plugin retry-plugin 1.0)
+mv "$FETCH_CACHE/plugins/retry-plugin-1.0.zip" "$T/good.zip"
+echo "retry-plugin 1.0 $retry_sha" > "$T/retry.txt"
+D=$T/retry-output
+check "a corrupt response is retried and the pinned response installs" "$(SUITE=$T/retry.txt run "$D" "$D" retry-plugin)" 0
+check "the second fetch supplies the good zip" "$(wc -l < "$T/retry" | tr -d ' ')" 2
+check "only the verified zip reaches the cache" "$(cmp -s "$FETCH_CACHE/plugins/retry-plugin-1.0.zip" "$T/good.zip"; echo $?)" 0
+printf 'old bad cache' > "$FETCH_CACHE/plugins/retry-plugin-1.0.zip"
+check "a bad cache entry is fetched again" "$(SUITE=$T/retry.txt run "$D" "$D" retry-plugin)" 0
+
 D=$T/p1; check "control: a pinned plugin installs" "$(run "$D" "$D" good-plugin)" 0
 check "  its files are there" "$(ls "$D")" "good-plugin"
 D=$T/p2; check "THE #457 CASE: a slug that is not pinned is refused (was exit 0, nothing written)" "$(run "$D" "$D" good-plugin no-such-plugin)" 1
 check "  the refusal names the slug" "$(grep -c 'not pinned in .*no-such-plugin' "$T/out")" 1
 D=$T/p3; check "a SHA-256 mismatch is refused" "$(run "$D" "$D" bad-sha)" 1
+check "a persistent mismatch costs three attempts" "$(grep -c '^call$' "$T/bad" 2>/dev/null || true)" 3
+check "a persistent mismatch leaves no cache entry or partial" "$(find "$FETCH_CACHE/plugins" -name 'bad-sha-*' | wc -l | tr -d ' ')" 0
 D=$T/p4; check "a symbolic link in the zip is refused" "$(run "$D" "$D" linked-plugin)" 1
 check "  and the linked tree is removed" "$(ls -A "$D" | wc -l | tr -d ' ')" 0
 D=$T/p5; check "no slug: every plugin of the list is tried (the c1 build) and the bad pins stop it" "$(run "$D" "$D")" 1
@@ -74,10 +111,12 @@ D=$T/t8; check "a missing list is refused" "$(THEME_SUITE=$T/none.txt run "$D" -
 # above is all zeros; this one is a good zip with the last digit of its hash changed.
 flip() { local h=$1 last=${1: -1}; if [ "$last" = 0 ]; then echo "${h%?}1"; else echo "${h%?}0"; fi; }
 PD=$(mkzip plugin one-digit-plugin 1.0)
+cp "$FETCH_CACHE/plugins/one-digit-plugin-1.0.zip" "$T/one-digit.zip"
 echo "one-digit-plugin 1.0 $(flip "$PD") 10" > "$T/onedigit.txt"
 D=$T/d1; check "a pin with ONE changed hash digit is refused" "$(SUITE=$T/onedigit.txt run "$D" "$D" one-digit-plugin)" 1
 check "  the refusal says the hash does not match" "$(grep -c 'does not match the pinned SHA-256' "$T/out")" 1
 check "  and nothing was unzipped" "$(ls -A "$D" | wc -l | tr -d ' ')" 0
+cp "$T/one-digit.zip" "$FETCH_CACHE/plugins/one-digit-plugin-1.0.zip"
 echo "one-digit-plugin 1.0 $PD 10" > "$T/restored.txt"
 D=$T/d2; check "the same pin with the digit restored installs" "$(SUITE=$T/restored.txt run "$D" "$D" one-digit-plugin)" 0
 # The shipped list tests/plugins/pc-top.txt: 60 entries, 50 top and 10 woo, each a 64-hex hash, no repeated slug.
