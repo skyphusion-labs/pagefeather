@@ -186,7 +186,7 @@ What this means for you:
 
 ## `site add` prints the admin password once, on stdout (#1802)
 
-`deploy/provision/cli.mjs add` prints the new site's admin password once, inside the JSON on stdout. Under GitHub Actions the CLI first prints a `::add-mask::` line for it, so that log hides it. The line is on stdout, so a step that parses all of stdout as JSON sees two lines. We did not move the line to stderr: no GitHub documentation page we know of says the runner reads workflow commands from stderr, so we cannot say the mask would still work there. Any other CI system, a `script` session or a terminal log keeps the password as printed.
+`deploy/provision/cli.mjs add` prints the new site's admin password once, inside the JSON on stdout. When GitHub Actions sets `GITHUB_ACTIONS=true`, the CLI first prints a `::add-mask::` line for the password so the Actions log hides it. The line is on stdout, so a step that parses all of stdout as JSON sees two lines. We did not move the line to stderr: no GitHub documentation page we know of says the runner reads workflow commands from stderr, so we cannot say the mask would still work there. Any other CI system, a `script` session or a terminal log keeps the password as printed.
 
 Do not run `site add` where stdout is kept. If it was kept, change the admin password after the first login. A later `--password-file` option (a new file, mode 600, the password left out of the JSON) would remove both problems; it is not built.
 
