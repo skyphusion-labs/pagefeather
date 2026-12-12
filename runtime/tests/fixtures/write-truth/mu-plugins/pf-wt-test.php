@@ -32,6 +32,9 @@ add_action( 'init', function () {
 	if ( 'txn2' === $op ) { $wpdb->query( 'START TRANSACTION' ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('txna', 'written')" ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('txnb', 'written')" ); $wpdb->query( 'COMMIT' ); $out( 'txn2' ); }
 	if ( 'twowrites2' === $op ) { $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('m1', 'written')" ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('m2', 'written')" ); $out( 'twowrites2' ); }
 	if ( 'savepoint' === $op ) { $wpdb->query( 'START TRANSACTION' ); $wpdb->query( 'ROLLBACK TO SAVEPOINT nope' ); $wpdb->query( 'COMMIT' ); $wpdb->query( "REPLACE INTO wp_pf_wt (k, v) VALUES ('$k', '$v')" ); $out( 'savepoint' ); }
-	if ( 'cronsched' === $op ) { wp_schedule_single_event( 1000, 'pf_wt_cron' ); $out( 'scheduled' ); }
+	if ( 'cronsched' === $op ) {
+		wp_schedule_single_event( 1000, 'pf_wt_cron' );
+		$out( false === wp_next_scheduled( 'pf_wt_cron' ) ? 'scheduled=0' : 'scheduled=1' );
+	}
 	if ( 'cronstate' === $op ) { $out( 'scheduled=' . ( false === wp_next_scheduled( 'pf_wt_cron' ) ? '0' : '1' ) . ' ran=' . (string) $wpdb->get_var( "SELECT v FROM wp_pf_wt WHERE k = 'cron'" ) ); }
 } );
