@@ -51,7 +51,7 @@ cf_curl() {
     # a script on Ctrl-C only when the child died OF SIGINT, so an `exit 130` would let `api DELETE ... || true` go on.
     # A signal the caller ignores on purpose stays ignored. Only an IGNORED signal is skipped: a subshell does not inherit
     # the caller's handlers, and under bash 3.2 `trap -p` in a $( ) prints the caller's handler anyway.
-    me=${BASHPID:-$(exec sh -c 'echo $PPID')}
+    me=$(exec sh -c 'echo $PPID')
     for sg in HUP:129 INT:130 QUIT:131 TERM:143; do
       case "$(trap -p "${sg%%:*}")" in "trap -- '' "*) continue ;; esac
       # shellcheck disable=SC2064 # the path, the pid and the exit code are fixed into the trap text now, on purpose

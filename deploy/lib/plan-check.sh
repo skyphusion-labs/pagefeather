@@ -62,7 +62,7 @@ plan_check_a() {
     plan_check_gone_probe() { gone_http_state "$(cf_curl -s -o /dev/null -w '%{http_code}' "$url")"; }
     cleanup() { # delete the probe and read it back 404; says so, and names the script, when it cannot
       local rc=$1 d g
-      trap '' HUP INT TERM
+      trap '' HUP INT QUIT TERM
       if [ "$made" = 1 ]; then
         d=$(cf_curl -s -o "$w/del" -w '%{http_code}' -X DELETE "$url")
         case "$d" in 2??|404) ;; *) echo "plan check (#2197): the probe Worker $name could NOT be deleted (HTTP ${d:-none}). Remove the Worker script $name from account $ACCOUNT_ID by hand before you go on." >&2; rm -rf "$w"; exit 1 ;; esac
@@ -74,7 +74,7 @@ plan_check_a() {
       exit "$rc"
     }
     trap 'cleanup $?' EXIT
-    trap "exit 130" HUP INT TERM
+    trap "exit 130" HUP INT QUIT TERM
     printf 'export default { fetch () { return new Response("plan check"); } };\n' > "$w/worker.mjs"
     printf '{"main_module":"worker.mjs","compatibility_date":"%s","limits":{"cpu_ms":%s}}' "$compat" "$cpu" > "$w/meta.json"
     echo "plan check (#2197): is this account on Workers Paid? One probe upload, $name, deleted at once."

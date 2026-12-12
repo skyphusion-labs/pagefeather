@@ -106,7 +106,7 @@ nolefts PAID
 # MUST 1 (ernst RV-2206): a signal during the upload, which Cloudflare accepts and answers late, must still delete and read back
 # the probe. The signal goes to the whole process group; deploy.sh dies at once and the probe subshell finishes the cleanup.
 settle() { for _ in $(seq 1 40); do alog | grep -q '^GET' && return 0; sleep 0.25; done; return 1; }
-for sg in TERM INT HUP; do
+for sg in TERM INT HUP QUIT; do
   SIG=SIG$sg; run slowput; SIG=; settle; sleep 0.5; stopsrv
   pth=$(alog | sed -n 's/^PUT //p' | head -1)
   nolefts "SIGNAL $sg during a slow accepted PUT"
@@ -124,6 +124,10 @@ rm -rf "$T"/pf-cfapi.*
     "$BASH" -c 'trap : EXIT; . deploy/lib/cf-api.sh; x=$(cf_curl -s https://api.cloudflare.com/client/v4/user)' ) > "$T/out" 2>&1
 sleep 0.5
 nolefts "SIGNAL TERM during one slow cf_curl call"
+( cd "$ROOT" && python3 "$T/drv.py" SIGQUIT env -i HOME="$T" PATH="$T/slowbin:$PATH" TMPDIR="$T" CLOUDFLARE_API_TOKEN=test-token \
+    "$BASH" -c 'trap : EXIT; . deploy/lib/cf-api.sh; x=$(cf_curl -s https://api.cloudflare.com/client/v4/user)' ) > "$T/out" 2>&1
+sleep 0.5
+nolefts "SIGNAL QUIT during one slow cf_curl call"
 # The same with a TERM handler in the caller (ernst RV-2206c SHOULD 2): under bash 3.2 `trap -p` in a $( ) prints the
 # caller's handler, which must not make cf_curl skip its own trap.
 rm -rf "$T"/pf-cfapi.*
