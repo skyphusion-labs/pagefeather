@@ -4,6 +4,9 @@ import { createSchemaPrefetch } from './schema-prefetch.mjs';
 
 const close = { type: 'close' };
 const execute = (sql, args = []) => ({ type: 'execute', stmt: { sql, args } });
+const foreignKeysOn = 'PRAGMA foreign_keys = ON';
+const driverVersionSql = 'SELECT value FROM `_wp_sqlite_global_variables` WHERE name = ?';
+const driverVersionKey = '_wp_sqlite_driver_version';
 const transactionSql = new Map([
 	['commit', 'COMMIT'], ['ddl', 'COMMIT'], ['rollback', 'ROLLBACK'],
 	['savepoint', 'SAVEPOINT'], ['rollback_to', 'ROLLBACK TO'], ['release', 'RELEASE'],
@@ -43,7 +46,7 @@ function sqlReply(result) {
 	};
 }
 
-export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema = false, token } = {}) {
+export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema = false, prefetchDriverVersion = false, token } = {}) {
 	const url = new URL(endpoint);
 	if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/v2/pipeline' ||
 		url.username || url.password || url.search || url.hash) {
@@ -56,8 +59,9 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 	let transactionOpen = false;
 	let failure = null;
 	let calls = 0;
+	let driverVersion = null;
 
-	async function pipeline(requests, closing = false, optionalStatements = false) {
+	async function pipeline(requests, closing = false, requiredStatements = requests.length) {
 		let payload;
 		try {
 			calls++;
@@ -85,9 +89,9 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 			failure ||= error;
 			throw error;
 		}
-		return payload.results.map((result) => {
+		return payload.results.map((result, index) => {
 			if (result.type !== 'ok') {
-				if (optionalStatements) return null;
+				if (index >= requiredStatements) return null;
 				throw new Error(result.error?.message || 'SQL statement failed');
 			}
 			return result.response.result;
@@ -110,7 +114,7 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 	}
 
 	const schema = prefetchSchema ? createSchemaPrefetch(
-		(statements) => pipeline(statements.map(([sql, params]) => execute(sql, params.map(argument))), false, true)
+		(statements) => pipeline(statements.map(([sql, params]) => execute(sql, params.map(argument))), false, 0)
 	) : null;
 
 	async function transaction({ op, name }) {
@@ -143,6 +147,9 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 			const m = parsed.m;
 			if (m.r2) return localMessage(raw);
 			if (m.report) return '{}';
+			// Only the next database operation can consume this speculative read.
+			const prefetchedVersion = driverVersion;
+			driverVersion = null;
 			try {
 				if (failure) throw failure;
 				if (m.txn) {
@@ -160,6 +167,18 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 				}
 				if (typeof m.sql === 'string') {
 					const params = m.params ?? [];
+					if (prefetchedVersion && m.sql === driverVersionSql && params.length === 1 && params[0] === driverVersionKey) {
+						return JSON.stringify(sqlReply(prefetchedVersion));
+					}
+					if (prefetchDriverVersion && calls === 0 && m.sql === foreignKeysOn && params.length === 0) {
+						// The pinned translator reads its saved version after this PRAGMA.
+						// If the version table is absent, let the original read report the error.
+						const [result, version] = await pipeline([
+							execute(foreignKeysOn), execute(driverVersionSql, [argument(driverVersionKey)]),
+						], false, 1);
+						driverVersion = version;
+						return JSON.stringify(sqlReply(result));
+					}
 					if (schema) {
 						const sql = m.sql.trim().replace(/\s+/g, ' ');
 						schema.beforeStatement(sql);
@@ -184,6 +203,7 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 				transactionOpen = false;
 				failure = null;
 				calls = 0;
+				driverVersion = null;
 				schema?.reset();
 			}
 		},

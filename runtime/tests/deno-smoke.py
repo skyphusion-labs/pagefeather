@@ -79,12 +79,19 @@ def http_sql_fixture(data, profile, env):
         process.stdout.close()
 
 
-def summarize_sql(label, profile, count):
+def summarize_sql(label, profile, count, prefetch_driver_version=None):
     # Requests are sequential in this fixture. The response header includes the
     # closing pipeline, so the last count records belong to this response.
     all_calls = [json.loads(line) for line in profile.read_text().splitlines()]
     calls = all_calls[-count:]
     assert len(calls) == count and calls[-1][-1]["shape"] == "CLOSE"
+    if prefetch_driver_version is not None:
+        pragma = "PRAGMA foreign_keys = ON"
+        version = "SELECT value FROM `_wp_sqlite_global_variables` WHERE name = ?"
+        startup = [[entry["shape"] for entry in call] for call in calls]
+        expected = [[pragma, version]] if prefetch_driver_version else [[pragma], [version]]
+        assert startup[:len(expected)] == expected, f"{label}: unexpected driver initialization pipelines"
+        assert sum(call.count(version) for call in startup) == 1, f"{label}: repeated driver version lookup"
     kinds = Counter()
     families = Counter()
     shapes = Counter()
@@ -212,11 +219,14 @@ def main():
     parser.add_argument("--no-option-prime", action="store_true")
     parser.add_argument("--no-schema-prefetch", action="store_true")
     parser.add_argument("--prime-rest-terms", action="store_true")
+    parser.add_argument("--prefetch-driver-version", action="store_true")
     args = parser.parse_args()
-    if (args.profile_sql or args.no_option_prime or args.no_schema_prefetch) and not args.http_sql:
+    if (args.profile_sql or args.no_option_prime or args.no_schema_prefetch or args.prefetch_driver_version) and not args.http_sql:
         parser.error("Profiling and SQL optimization switches require --http-sql")
     if args.prime_rest_terms and not args.profile_sql:
         parser.error("--prime-rest-terms requires --http-sql --profile-sql")
+    if args.prefetch_driver_version and not args.profile_sql:
+        parser.error("--prefetch-driver-version requires --profile-sql to verify the batch")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -237,6 +247,8 @@ def main():
             backend.append("--no-schema-prefetch")
         if args.prime_rest_terms:
             backend.append("--prime-rest-terms")
+        if args.prefetch_driver_version:
+            backend.append("--prefetch-driver-version")
         server_address = f"127.0.0.1:{port}"
         network = f"--allow-net={server_address},{sql_address}" if sql_address else f"--allow-net={server_address}"
         command = [
@@ -297,7 +309,7 @@ def main():
                     assert sql_calls > 0
                     print(f"Post publish: {sql_calls} SQL HTTP requests", flush=True)
                     if profile:
-                        summarize_sql("post publish", profile, sql_calls)
+                        summarize_sql("post publish", profile, sql_calls, args.prefetch_driver_version)
             if profile:
                 for index in range(2, 4):
                     subsequent = request.Request(
@@ -308,7 +320,8 @@ def main():
                     with client.open(subsequent, timeout=10) as response:
                         assert response.status == 201
                         response.read()
-                        summarize_sql(f"post publish {index}", profile, int(response.headers["x-pagefeather-sql-requests"]))
+                        sql_calls = int(response.headers["x-pagefeather-sql-requests"])
+                        summarize_sql(f"post publish {index}", profile, sql_calls, args.prefetch_driver_version)
             upload = request.Request(
                 origin + "/wp-json/wp/v2/media",
                 data=PNG,
@@ -322,7 +335,8 @@ def main():
                 assert response.status == 201
                 attachment = json.load(response)
                 if profile:
-                    summarize_sql("image upload", profile, int(response.headers["x-pagefeather-sql-requests"]))
+                    sql_calls = int(response.headers["x-pagefeather-sql-requests"])
+                    summarize_sql("image upload", profile, sql_calls, args.prefetch_driver_version)
 
             with client.open(origin + "/wp-includes/js/jquery/jquery.min.js", timeout=10) as response:
                 assert "javascript" in response.headers["Content-Type"]
@@ -343,7 +357,7 @@ def main():
                     sql_calls = int(response.headers["x-pagefeather-sql-requests"])
                     print(f"Cold post read: {sql_calls} SQL HTTP requests", flush=True)
                     if profile:
-                        summarize_sql("cold post read", profile, sql_calls)
+                        summarize_sql("cold post read", profile, sql_calls, args.prefetch_driver_version)
             with client.open(origin + "/wp-admin/", timeout=10) as response:
                 assert parse.urlsplit(response.url).path == "/wp-admin/"
             with client.open(attachment["source_url"], timeout=10) as response:
