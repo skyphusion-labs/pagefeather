@@ -68,6 +68,8 @@ approach A boot prefetch statement reader, moved out of the removed seqlock (#23
 approach A boot statements sent from JS while PHP starts, behind a flag that is off (#2201)
 Approach A object cache source invariants (issue #218)
 Import tests
+Import count and volume tests (#1867)
+Multi-site load harness with a local stub (#1867)
 approach A /_sqlimport reaches the PhpRuntime object when PHP_IN_DO=on (issue #551)
 approach A /_sqlimport runs on a connection of its own, on a real kind a env (issue #1478)
 Import refuses early without pdo_sqlite and for a source newer than the build (issue #2215)

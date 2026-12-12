@@ -501,6 +501,12 @@ jobs:
       - name: Import tests
         # deploy/import (issue #31): dump to SQLite, prefix, site address, dbmove dump. Offline.
         run: deploy/import/tests/run.sh
+      - name: Import count and volume tests (#1867)
+        run: |
+          python3 -I deploy/import/tests/count-verify-test.py
+          python3 -I deploy/import/tests/dbmove-volume-test.py
+      - name: Multi-site load harness with a local stub (#1867)
+        run: python3 -I tests/load/multi-stub-test.py
       - name: approach A /_sqlimport reaches the PhpRuntime object when PHP_IN_DO=on (issue #551)
         # The front Worker used to pass a null db, so the route answered 404. It now
         # goes to the object, which runs it with that isolate's MySQL client. A fake
