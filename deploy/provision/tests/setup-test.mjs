@@ -472,9 +472,9 @@ for (const [what, mk, re] of LAGS) {
 // ---- pagefeather#2065 repro, #2078: ONE transient 500 on a teardown read-back is absorbed by cfFetch's retry, not by the per-call poll ----
 // The first read-back GET of the fallback origin after its DELETE answers HTTP 500, then the real answer. Measured: the requests of that
 // read, the retry lines cfFetch logged (console.error is its default log), and the pauses of settle() (io.sleep). With the helper's
-// retry the read is two requests, one retry line, and settle never pauses. With CF_RETRY_TRIES=1 (the control) the same fault costs a
-// settle pause and no retry line, so this check tells the two apart: run this file with CF_RETRY_TRIES=1 and the first two checks go red.
-async function readbackFault500Once() {
+// retry the read is two requests, one retry line, and settle never pauses. The control turns off the helper retry
+// only for the teardown, so setup still runs with its normal retries. Both teardowns must remove the site.
+async function readbackFault500Once({ withoutRetry = false } = {}) {
   const st = await done(); const f = st.fetchImpl; let armed = false, faulted = false, reads = 0;
   const re = /custom_hostnames\/fallback_origin$/;
   st.fetchImpl = async (u, i) => {
@@ -489,17 +489,31 @@ async function readbackFault500Once() {
   const sl = sleeper(); const lines = []; const realErr = console.error;
   console.error = (m) => { lines.push(String(m)); };
   let r;
-  try { r = await run(mod, st, [...TEARDOWN, '--yes'], env(), { sleep: sl.sleep }); } finally { console.error = realErr; }
+  const prev = process.env.CF_RETRY_TRIES;
+  if (withoutRetry) process.env.CF_RETRY_TRIES = '1';
+  try {
+    r = await run(mod, st, [...TEARDOWN, '--yes'], env(), { sleep: sl.sleep });
+  } finally {
+    console.error = realErr;
+    if (prev === undefined) delete process.env.CF_RETRY_TRIES;
+    else process.env.CF_RETRY_TRIES = prev;
+  }
   const retries = lines.filter((l) => /^cf api: GET \/zones\/<?\w*>?\/custom_hostnames\/fallback_origin answered HTTP 500 on try 1 of \d+; retrying/.test(l)).length;
   return { r, reads, retries, pauses: sl.ms.length, faulted };
 }
 {
+  const doneAfterFault = ({ faulted, r }) => faulted && r.code === 0 && /teardown done/.test(r.out);
+  const helperRetried = ({ reads, retries }) => reads === 2 && retries === 1;
+  const noPollPause = ({ pauses }) => pauses === 0;
   const x = await readbackFault500Once();
-  ok('2065 repro: a read-back that answers 500 once: teardown finishes in the one run', x.faulted && x.r.code === 0 && /teardown done/.test(x.r.out), x.r.err + x.r.out);
-  ok('2065 repro: the helper retried it (2 requests, 1 retry line) and the per-call poll never paused', x.reads === 2 && x.retries === 1 && x.pauses === 0, JSON.stringify({ reads: x.reads, retries: x.retries, pauses: x.pauses }));
-  const prev = process.env.CF_RETRY_TRIES; process.env.CF_RETRY_TRIES = '1';
-  let c; try { c = await readbackFault500Once(); } finally { if (prev === undefined) delete process.env.CF_RETRY_TRIES; else process.env.CF_RETRY_TRIES = prev; }
-  ok('2065 repro control: with the helper retry off (CF_RETRY_TRIES=1) the poll does the work: one pause, no retry line', c.r.code === 0 && c.retries === 0 && c.pauses === 1 && c.reads === 2, JSON.stringify({ reads: c.reads, retries: c.retries, pauses: c.pauses }));
+  ok('2065 repro: a read-back that answers 500 once: teardown finishes in the one run', doneAfterFault(x), x.r.err + x.r.out);
+  ok('2065 repro: the helper retried it (2 requests, 1 retry line)', helperRetried(x), JSON.stringify({ reads: x.reads, retries: x.retries }));
+  ok('2065 repro: the per-call poll never paused', noPollPause(x), String(x.pauses));
+
+  const c = await readbackFault500Once({ withoutRetry: true });
+  ok('2065 control: the same fault fired and teardown still finished', doneAfterFault(c), c.r.err + c.r.out);
+  ok('2065 control: disabling the helper retry breaks the retry assertion', !helperRetried(c) && c.reads === 2 && c.retries === 0, JSON.stringify({ reads: c.reads, retries: c.retries }));
+  ok('2065 control: disabling the helper retry breaks the no-pause assertion', !noPollPause(c) && c.pauses === 1, String(c.pauses));
 }
 
 // ---- pagefeather#2065: setup's EMPTY marked container is removed by teardown, read back gone, in the one run ----
