@@ -1123,10 +1123,17 @@ for v in on off; do
   R=$T/p-dct-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded DB_CLOCK_TICK=$v
   ok "DB_CLOCK_TICK=$v on approach-a passes the preflight (reaches apt-get)" "$(wentOn "$R")"
 done
+dct_safe_stop() {
+  grep -Fq 'DB_CLOCK_TICK must be unset, on or off: refused' "$1/out/STOP.txt" &&
+    ! grep -Fq 'dctFixtureValue2106' "$1/out/STOP.txt"
+}
 for v in ON yes 1 "on;x" dctFixtureValue2106; do
   R=$T/p-dct-bad-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded DB_CLOCK_TICK="$v"
-  ok "invalid DB_CLOCK_TICK is refused before API calls and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'DB_CLOCK_TICK must be unset, on or off: refused' "$R/out/STOP.txt" && echo 0 || echo 1)"
+  ok "invalid DB_CLOCK_TICK is refused before API calls and STOP.txt names the variable only" "$(refused "$R" && dct_safe_stop "$R" && echo 0 || echo 1)"
 done
+mutate "$here/box-job.sh" "$T/m/dct-echo.sh" 'echo "DB_CLOCK_TICK must be unset, on or off: refused"' 'echo "DB_CLOCK_TICK must be unset, on or off: refused [$DB_CLOCK_TICK]"'
+R=$T/m-dct-echo; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$T/m/dct-echo.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded DB_CLOCK_TICK=dctFixtureValue2106
+ok "MUTANT a refusal that echoes the value fails the STOP.txt check" "$(refused "$R" && grep -Fq dctFixtureValue2106 "$R/out/STOP.txt" && ! dct_safe_stop "$R" && echo 0 || echo 1)"
 R=$T/p-dct-a; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded DB_CLOCK_TICK=on
 ok "DB_CLOCK_TICK=on on kind a is refused (approach-a only)" "$(refused "$R" && grep -q 'DB_CLOCK_TICK is for tier approach-a only' "$R/out/STOP.txt" && echo 0 || echo 1)"
 R=$T/p-dct-b; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh" SITE_KIND=b-dosql DB_CLOCK_TICK=off
