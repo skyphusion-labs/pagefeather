@@ -13,7 +13,7 @@ variable "environment" {
   }
 
   validation {
-    condition     = var.environment != "sprint" || (!startswith(coalesce(var.server_name, "x"), "pf-mysql-") && !startswith(coalesce(var.resource_group_name, "x"), "rg-pf-mysql-"))
+    condition     = var.environment != "sprint" || (!startswith(lower(coalesce(var.server_name, "x")), "pf-mysql-") && !startswith(lower(coalesce(var.resource_group_name, "x")), "rg-pf-mysql-"))
     error_message = "A sprint server must not use the pf-mysql- or rg-pf-mysql- prefix: those names belong to the test and prod servers."
   }
 }

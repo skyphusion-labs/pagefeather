@@ -82,3 +82,13 @@ run "sprint_needs_both_names" {
 
   expect_failures = [var.environment]
 }
+
+run "sprint_cannot_take_a_live_group_name_in_any_case" {
+  command = plan
+
+  variables {
+    resource_group_name = "RG-PF-MYSQL-TEST"
+  }
+
+  expect_failures = [var.environment]
+}
