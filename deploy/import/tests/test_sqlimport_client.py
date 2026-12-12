@@ -26,6 +26,20 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):
+        seen.append(self.path)
+        if self.path == "/redirect-target":
+            data = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:
+            self.send_response(302)
+            self.send_header("Location", "/redirect-target")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers["content-length"])).decode()
         seen.append(self.path)
@@ -61,6 +75,13 @@ class T(unittest.TestCase):
 
     def load(self):
         return subprocess.run([sys.executable, client, "load", self.url, self.file, "--replace"], capture_output=True, text=True, env={**os.environ, "SPIKE_TOKEN": "t"})
+
+    def test_info_refuses_redirect(self):
+        seen.clear()
+        r = subprocess.run([sys.executable, client, "info", self.url], capture_output=True, text=True,
+                           env={**os.environ, "SPIKE_TOKEN": "fixture-only"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(seen, ["/_sqlimport?info=1"])
 
     def test_preflight_first_then_replace(self):
         seen.clear(); refuse["on"] = False
