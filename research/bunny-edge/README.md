@@ -54,20 +54,21 @@ The profile counts HTTP calls from the local SQL bridge, including the call
 that closes the session. It uses plain WordPress and a disposable SQLite
 database. It omits requests for engine files, static assets, and media bytes.
 
-| Workload | Option priming off | Option priming on |
-| --- | ---: | ---: |
-| First post publish | 65 | 58 |
-| Subsequent post publishes | 63 | 56 |
-| Image upload | 36 | 30 |
-| First post read after restart | 25 | 19 |
+| Workload | Both optimizations off | Option priming only | Both optimizations on |
+| --- | ---: | ---: | ---: |
+| First post publish | 65 | 58 | 46 |
+| Subsequent post publishes | 63 | 56 | 45 |
+| Image upload | 36 | 30 | 25 |
+| First post read after restart | 25 | 19 | 19 |
 
 Option priming uses the WordPress request cache. Publishing used
 12 to 13 reads of translator metadata across five core tables. The proposed
 schema prefetch batches those lookups in the local HTTP bridge, holds the
 results for one request, and discards them after schema changes. It falls
-back to individual lookups on databases with triggers. The schema prefetch
-has syntax and workflow checks. Its runtime behavior and savings still
-need an A/B run.
+back to individual lookups on databases with triggers. A fresh build and all
+three HTTP test modes passed locally. Schema prefetch saved 11 to 12 HTTP
+calls per publish beyond option priming, leaving 4 to 5 requests for other
+work under the documented edge limit.
 
 ## Run the local comparison after security review
 
@@ -85,9 +86,9 @@ python3 -I runtime/tests/deno-smoke.py --http-sql --profile-sql
 - Measure the PHP engine boot and the first WordPress request on Bunny. Verify
   that its managed runtime supports the engine's asynchronous WebAssembly
   calls. Record startup, active isolate memory, and subrequests.
-- Measure the schema prefetch against the 56 to 58 SQL requests after option
-  priming. Leave room for engine and asset fetches within the 50-subrequest
-  limit.
+- Measure the combined SQL, engine, and asset requests on Bunny. The 45 to 46
+  measured SQL calls per publish leave little room for cold asset fetches
+  under the 50-subrequest limit.
 - Verify schema consistency with concurrent writes or changes from another
   instance. The local rehearsal uses one process with exclusive access to its
   SQL database.

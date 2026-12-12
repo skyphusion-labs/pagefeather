@@ -86,6 +86,10 @@ function schemaEndpoint({ hasTriggers = false } = {}) {
 			} else if (stmt?.sql.startsWith('SELECT table_name, LOWER(column_name) AS COLUMN_NAME, is_nullable, column_default,')) {
 				result.cols = ['TABLE_NAME', 'COLUMN_NAME', 'is_nullable', 'column_default', 'data_type', 'extra'].map((name) => ({ name }));
 				result.rows = [[text('wp_posts'), text('id'), text('NO'), { type: 'null' }, text('integer'), text('')]];
+			} else if (stmt?.sql.startsWith('SELECT table_name, LOWER(column_name) AS COLUMN_NAME, is_nullable, data_type,')) {
+				result.cols = ['TABLE_NAME', 'COLUMN_NAME', 'is_nullable', 'data_type', 'column_default', 'extra'].map((name) => ({ name }));
+			} else if (stmt?.sql.startsWith('SELECT table_name, column_name AS `Field`,')) {
+				result.cols = ['TABLE_NAME', 'Field', 'Type', 'Collation', 'Null', 'Key', 'Default', 'Extra', 'Privileges', 'Comment'].map((name) => ({ name }));
 			}
 			return { type: 'ok', response: { type, result } };
 		});
