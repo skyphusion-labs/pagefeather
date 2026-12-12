@@ -114,7 +114,7 @@ export function databasesScreen(databases) {
 <table class="list"><thead><tr><th>Name</th><th>Server</th><th class="hide-sm">Where it runs</th><th>Region</th></tr></thead><tbody>${rows}</tbody></table>
 <div class="card"><h2>Connect a database</h2>
 <ol>
-<li>Make a MySQL 8 database. We recommend <b>PlanetScale</b>, with <b>one database for each store</b>: stores on one PlanetScale database share one login, so each store needs its own database, and the site manager refuses a second store on the same one. Make it in AWS <code>us-east-1</code> (the region is then <code>aws:us-east-1</code>), and connect through the direct host <code>us-east.connect.psdb.cloud</code>, port 3306. There is no <code>sql_mode</code> to set: the store sets it itself for PlanetScale. Another choice is <b>Azure Database for MySQL</b> (Flexible Server), with a separate database for each store; on Azure, set the server parameter <code>sql_mode</code> to <code>ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION</code>, and keep SSL on.</li>
+<li>Make a MySQL 8 database, with <b>one database for each store</b>. You choose the host; none is the default. <b>PlanetScale</b> gives you one Cloudflare bill, but it is slower: it has no triggers, so a page runs about twice the queries (pagefeather#2083, #2097). Stores on one PlanetScale database share one login, so each store needs its own database, and the site manager refuses a second store on the same one. For PlanetScale, make it in AWS <code>us-east-1</code> (the region is then <code>aws:us-east-1</code>), and connect through the direct host <code>us-east.connect.psdb.cloud</code>, port 3306. There is no <code>sql_mode</code> to set: the store sets it itself for PlanetScale. Other choices are <b>Azure Database for MySQL</b> (Flexible Server) or another MySQL 8, with a separate database for each store; on Azure, set the server parameter <code>sql_mode</code> to <code>ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION</code>, and keep SSL on.</li>
 <li>In Cloudflare, go to <b>Storage &amp; databases &gt; Hyperdrive</b>. Select <b>Create configuration</b>. Enter the database's server name, port, database name, user and password. Cloudflare keeps the password. This site manager never sees it.</li>
 <li>Turn <b>caching off</b> for the configuration. With caching on, a store can show old prices and stock.</li>
 <li>Copy the configuration's ID. Paste it below.</li>
@@ -122,9 +122,9 @@ export function databasesScreen(databases) {
 <form id="db-connect"><table class="form-table" role="presentation">
 <tr><th><label for="hyperdrive-id">Hyperdrive configuration ID</label></th><td><input id="hyperdrive-id" name="hyperdriveId" type="text" autocomplete="off" spellcheck="false" maxlength="32" required><p class="description">32 letters and numbers. This is not a password.</p></td></tr>
 <tr><th>Where the database runs</th><td><fieldset><legend class="screen-reader-text">Where the database runs</legend>
-<label><input type="radio" name="provider" value="planetscale" checked> PlanetScale (recommended)</label><br>
-<label><input type="radio" name="provider" value="azure"> Azure Database for MySQL</label><br>
-<label><input type="radio" name="provider" value="mysql"> Another MySQL 8</label></fieldset></td></tr>
+<label><input type="radio" name="provider" value="planetscale" required> PlanetScale (one Cloudflare bill, but slower)</label><br>
+<label><input type="radio" name="provider" value="azure" required> Azure Database for MySQL</label><br>
+<label><input type="radio" name="provider" value="mysql" required> Another MySQL 8</label><p class="description">Choose one. None is chosen for you.</p></fieldset></td></tr>
 <tr><th><label for="db-region">Database region</label></th><td><input id="db-region" name="region" type="text" autocomplete="off" spellcheck="false" maxlength="48" placeholder="aws:us-east-1"><p class="description">The cloud and the region where the database server runs, for example <code>aws:us-east-1</code> (PlanetScale in AWS US East) or <code>azure:westus2</code> (Azure West US 2). The store's code then runs next to its database. A new store needs it.</p></td></tr>
 </table>
 <p><button id="db-submit" class="button button-primary" type="submit">Connect database</button></p></form></div>`;
@@ -312,12 +312,13 @@ export const JS = `(function () {
       ev.preventDefault();
       var id = document.getElementById('hyperdrive-id').value.trim().toLowerCase();
       var prov = dbForm.querySelector('input[name=provider]:checked');
+      if (!prov) { dbFail('Choose where the database runs.'); return; }
       if (!/^[0-9a-f]{32}$/.test(id)) { dbFail('That is not a Hyperdrive configuration ID. Copy the ID (32 letters and numbers) from Cloudflare.'); return; }
       dbErr.hidden = true;
       var btn = document.getElementById('db-submit'); btn.disabled = true;
       var region = (document.getElementById('db-region') || { value: '' }).value.trim().toLowerCase();
       if (region && !/^(aws|gcp|azure):[a-z0-9-]{2,40}$/.test(region)) { btn.disabled = false; dbFail('The database region must be the cloud and the region, for example azure:westus2.'); return; }
-      post('/api/databases', { hyperdriveId: id, provider: prov ? prov.value : 'planetscale', region: region }).then(function (r) {
+      post('/api/databases', { hyperdriveId: id, provider: prov.value, region: region }).then(function (r) {
         if (r && r.ok) { window.location.reload(); return; }
         btn.disabled = false; dbFail((r && r.error) || 'The database was not connected.');
       }, function () { btn.disabled = false; dbFail('The site manager did not answer.'); });

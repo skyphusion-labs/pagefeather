@@ -548,6 +548,8 @@ await ok('connect a database: refused for a bad ID, an unknown ID, a key that ca
     [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: hdConfig({ origin: { scheme: 'postgres', host: 'h', database: 'd' } }) }, 0, /postgres, not MySQL/],
     [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: hdConfig({ caching: { disabled: false } }) }, 0, /Caching is on/],
     [{ hyperdriveId: HD, provider: 'azure' }, { [HD]: hdConfig({ caching: undefined }) }, 0, /Caching is on/],
+    [{ hyperdriveId: HD }, { [HD]: hdConfig() }, 0, /Choose where the database runs/], // #2301: no provider is refused, never defaulted
+    [{ hyperdriveId: HD, provider: '' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
     [{ hyperdriveId: HD, provider: 'oracle' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
     [{ hyperdriveId: HD, provider: 'constructor' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
     [{ hyperdriveId: HD, provider: '__proto__' }, { [HD]: hdConfig() }, 0, /Choose where the database runs/],
@@ -954,13 +956,17 @@ await ok('#1709 a stored provider that is not in the fixed set is refused at add
   }
 });
 
-await ok('#1709 the screens: PlanetScale is the recommended, checked provider with the direct host and region; the label is escaped; no password field', async () => {
+await ok('#1709 the screens: no provider is pre-checked or recommended, PlanetScale is labelled with its trade-off, and the direct host and region are shown; the label is escaped; no password field', async () => {
   const { cf, env } = await psEnv();
   const key = [...cf.kv.keys()].find((k) => k.endsWith(`/_db/${HD}`));
   const rec = JSON.parse(cf.kv.get(key));
   const page = await (await call(get('/databases'), env, access(), cf)).text();
-  assert(/<input type="radio" name="provider" value="planetscale" checked> PlanetScale \(recommended\)/.test(page), 'PlanetScale is not the checked recommended radio');
-  assert(!/value="azure" checked/.test(page) && !/Azure Database for MySQL \(recommended\)/.test(page), 'Azure is still recommended');
+  assert(!/name="provider"[^>]*\schecked/.test(page), 'a provider radio is pre-checked (#2301)');
+  assert(!/recommended/i.test(page.replace(/<script[\s\S]*?<\/script>/g, '')), 'a provider is called recommended (#2301)');
+  assert((page.match(/name="provider"[^>]*\srequired/g) || []).length === 3, 'the provider field is not required on all three radios');
+  assert(/value="planetscale"[^>]*> PlanetScale \(one Cloudflare bill, but slower\)/.test(page), 'the PlanetScale label does not carry the trade-off');
+  assert(/about twice the queries/.test(page) && /#2083/.test(page), 'the help does not name the PlanetScale cause');
+  assert(!/prov \? prov.value : 'planetscale'/.test(page), 'the form script still defaults to PlanetScale');
   for (const s of ['us-east.connect.psdb.cloud', 'aws:us-east-1', 'one database for each store']) assert(page.includes(s), `missing ${s}`);
   assert(/<td class="hide-sm">PlanetScale<\/td>/.test(page), 'the list does not say PlanetScale');
   assert(!/type="password"/.test(page), 'a password field');
