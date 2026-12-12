@@ -64,12 +64,14 @@ The onboarding step reads your provider choice and makes the Hyperdrive configur
 
 Output of this step: the id of one Hyperdrive configuration, plus the `SQL_MODE` the provider needs. Step 3 takes both as input.
 
-Set your Cloudflare account id and an API token that can edit Hyperdrive, then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `azure`, `external`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
+Set your Cloudflare account id and an API token that can edit Hyperdrive (for `azure`, also SSL and Certificates, Write), then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `azure`, `external`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
 node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 ```
+
+**Azure checks the server name.** `onboard azure` makes the config with Hyperdrive TLS mode `VERIFY_IDENTITY` and the DigiCert Global Root G2 CA certificate. If Azure moves the server to a chain under another root, connections fail until the CA changes; the CA certificate cannot be deleted once used. Read [TLS to Hyperdrive](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-ernst-f1-measured-pagefeather2371) before you rely on it.
 
 **Azure needs the region.** The region is not in the host name, so `onboard azure` cannot work it out. Give it with `--placement azure:<region>` (or `PLACEMENT=azure:<region>`), the region of your Azure MySQL server. It is required. With none, or a value that is not `<aws|gcp|azure>:<region>`, the command exits 2 and makes nothing: no request, no database. The command writes it to `onboard.env`, and step 3 reads it from there:
 
@@ -344,6 +346,7 @@ You can run the same steps with no clone of this repository. The npm package `pa
   | Account | Workers Scripts Edit | setup, teardown, site add and remove |
   | Account | Workers KV Storage Edit | setup, teardown, site add and remove |
   | Account | Hyperdrive Edit | onboard, site add and remove |
+  | Account | SSL and Certificates Write | `onboard azure` (finds or uploads the CA certificate for `VERIFY_IDENTITY`); the account group, not the zone group of the same name below; not "Access: Mutual TLS Certificates", which a list call refuses (measured, pagefeather#2371) |
   | Account | Hyperdrive PlanetScale Setup | onboard (Hyperdrive Edit does not cover it) |
   | Account | Workers R2 Storage Edit | site remove (the media bucket) |
   | Account | Queues Edit | site remove (the email queues) |
