@@ -69,6 +69,10 @@ function makeCf(init = {}) {
         return okJ({ tags: s.tags });
       }
     }
+    if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/assets-upload-session$`).exec(path)) && method === 'POST') {
+      (st.sessions = st.sessions || []).push({ name: m[1], manifest: JSON.parse(init2.body).manifest });
+      return okJ({ jwt: 'SESSION-JWT', buckets: [] }); // no bucket: Cloudflare already has every file, the session jwt is the completion token
+    }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/subdomain$`).exec(path))) return okJ({ enabled: true });
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/deployments$`).exec(path))) {
       if (!st.scripts.has(m[1])) return nf(10007);
@@ -619,6 +623,36 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('--sample-store is refused by name (a maintainer fixture), zero requests', rss.code === 2 && /sample store/.test(rss.err) && /maintainer fixture/.test(rss.err) && ss.calls.length === 0, `${rss.code} ${rss.err}`);
   const help = sa.USAGE;
   ok('the usage paragraph names the one command', /One command for a new MySQL site/.test(help) && /worker add --kind a <name> --token-file/.test(help));
+}
+
+// ---- #2280: worker add / update --kind a carries the remote packs (assets session on the ACCOUNT script, jwt, ASSETS, SITE_REMOTE)
+{
+  const files = [{ path: '/_pf/a.zip', bytes: new Uint8Array([1, 2, 3]), kind: 'opcache' }, { path: '/_pf/site.zip', bytes: new Uint8Array([4, 5]), kind: 'site' }];
+  const withPacks = async () => ({ ...(await bundle()), packs: { buildId: 'b1', opcache: {}, site: {}, files } });
+  const PA = ['add', '--kind', 'a', 'packsite', '--hyperdrive', HD, '--placement', 'none'];
+  const st = makeCf();
+  const r = await go(PA, st, { extra: { loadBundle: withPacks } });
+  const meta = st.scripts.get('packsite') && st.scripts.get('packsite').meta;
+  const b = (meta && meta.bindings) || [];
+  ok('#2280 add --kind a with packs: exit 0', r.code === 0, `${r.code} ${r.err} ${r.thrown && r.thrown.message}`);
+  ok('#2280 the assets session is the ACCOUNT script path, not a dispatch namespace, and holds both pack paths', st.sessions && st.sessions.length === 1 && st.sessions[0].name === 'packsite' && !st.calls.some((c) => c.includes('/dispatch/')) && Object.keys(st.sessions[0].manifest).sort().join() === '/_pf/a.zip,/_pf/site.zip', JSON.stringify(st.sessions));
+  ok('#2280 the script PUT metadata carries the assets jwt and run_worker_first', meta && meta.assets && meta.assets.jwt === 'SESSION-JWT' && meta.assets.config.run_worker_first[0] === '/_pf/*', JSON.stringify(meta && meta.assets));
+  ok('#2280 the script PUT binds ASSETS once and sets OPCACHE_REMOTE and SITE_REMOTE', b.filter((x) => x.type === 'assets' && x.name === 'ASSETS').length === 1 && b.some((x) => x.name === 'OPCACHE_REMOTE' && x.text === 'on') && b.some((x) => x.name === 'SITE_REMOTE' && x.text === 'on'), JSON.stringify(b.map((x) => x.name)));
+  ok('#2280 the session came before the script PUT', st.calls.findIndex((c) => c.includes('assets-upload-session')) < st.calls.findIndex((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/packsite')));
+  // no packs: as before
+  const st0 = makeCf();
+  const r0 = await go(PA, st0, { extra: { loadBundle: async () => ({ ...(await bundle()), packs: null }) } });
+  const m0 = st0.scripts.get('packsite') && st0.scripts.get('packsite').meta;
+  ok('#2280 a bundle with no packs: no assets session, no assets metadata, no ASSETS, no SITE_REMOTE or OPCACHE_REMOTE', r0.code === 0 && !st0.sessions && m0 && !m0.assets && !m0.bindings.some((x) => x.type === 'assets' || x.name === 'SITE_REMOTE' || x.name === 'OPCACHE_REMOTE'), JSON.stringify(m0 && m0.bindings.map((x) => x.name)));
+  // the build opted out of the packs after the fact: refused before anything is made
+  const stx = makeCf();
+  const rx = await go(PA, stx, { env: { ...baseEnv, SITE_REMOTE: '0' }, extra: { loadBundle: withPacks } });
+  ok('#2280 SITE_REMOTE=0 with a bundle that carries packs: refused (exit 2), no bucket and no Worker made (only the plan probe wrote)', rx.code === 2 && stx.buckets.size === 0 && !stx.scripts.has('packsite') && !stx.sessions, `${rx.code} ${rx.err}`);
+  // update: the packs go up again, and the live ASSETS binding is not doubled
+  const su = makeCf(); seed(su, 'packsite', [sa.TAG], [...A, { type: 'assets', name: 'ASSETS' }, { type: 'plain_text', name: 'SITE_REMOTE', text: 'on' }]);
+  const ru = await go(['update', 'packsite', '--placement', 'none'], su, { extra: { loadBundle: withPacks } });
+  const mu = su.scripts.get('packsite').meta;
+  ok('#2280 update --kind a with packs: new jwt, one ASSETS binding, one SITE_REMOTE', ru.code === 0 && mu.assets && mu.assets.jwt === 'SESSION-JWT' && mu.bindings.filter((x) => x.name === 'ASSETS').length === 1 && mu.bindings.filter((x) => x.name === 'SITE_REMOTE').length === 1, `${ru.code} ${ru.err} ${ru.thrown && ru.thrown.message} ${JSON.stringify(mu.bindings && mu.bindings.map((x) => x.name))}`);
 }
 
 done();
