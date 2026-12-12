@@ -53,9 +53,17 @@ sleep 300    # a new rule can take up to 5 minutes
 
 After the trap runs, read back: the same `firewall-rule list` query prints nothing. A rule left behind is a defect.
 
-### TLS to Hyperdrive (ernst F1)
+### TLS to Hyperdrive (ernst F1, measured pagefeather#2371)
 
-The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyperdrive's MySQL default `sslmode` is `REQUIRED`: it checks the server certificate against WebPKI. Its docs state a hostname check only for `VERIFY_IDENTITY`, which needs an uploaded CA certificate. `buildOrigin` sets no `sslmode` today, so every site runs on `REQUIRED`. **`VERIFY_IDENTITY` with the Azure root CA is to be tried on the test environment. It is not measured.** If it works it becomes the Azure default; if it fails, `REQUIRED` stays and the reason is written down. The cost of `VERIFY_IDENTITY`: when Azure changes its root CA, the sites stop until the new CA is uploaded.
+The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyperdrive's MySQL default mode, `REQUIRED`, checks the server certificate chain against WebPKI but **not the host name**. Measured on 2026-12-12 on `pf-mysql-test`: a config to the server's bare IP address, with the default mode, connected. So any publicly trusted certificate would pass, and a party on the path with one could stand in for the server.
+
+`onboard azure` therefore makes every new config with **`sslmode: VERIFY_IDENTITY`** and **DigiCert Global Root G2** (the root of the Azure chain: leaf, Microsoft TLS G2 RSA CA, Microsoft TLS RSA Root G2, DigiCert Global Root G2) as the CA certificate. Measured with that mode: the host name connects, the bare IP address is refused ("IP address mismatch"), and a wrong CA (ISRG Root X1) is refused.
+
+- **The CA certificate.** The PEM is vendored in `deploy/onboard/azure-ca.mjs` (not downloaded at run time; a test pins its SHA-256 `CB:3C:CB:B7:60:31:E5:E0:13:8F:8D:D3:9A:23:F9:DE:47:FF:C3:5E:43:C1:14:4C:EA:27:D4:6A:5A:B1:CB:5F`). The command looks for an account CA certificate with that fingerprint (the name does not matter) and **reuses** it. Only if none exists does it upload the PEM as `pagefeather-azure-digicert-g2`. Your API token needs **Mutual TLS Certificates**, Edit (it lists and uploads). With no such permission the command stops before it makes a database.
+- **An existing config is not changed.** With `HYPERDRIVE_ID` given, `onboard azure` reads the config and prints one line if it does not use `VERIFY_IDENTITY`. To change it, make a new config (run `onboard azure` again with a new `--name`) and point the site at it.
+- **The CA cannot be deleted once a config has used it.** Cloudflare refuses the delete (HTTP 400, code 1476 "Certificate cannot be deleted while in use"), even after every config that used it is gone (measured 2026-12-12). So the CA stays on the account. Teardown never promises to remove it. It is a public root certificate and holds no secret. Because every Azure config shares one, it costs one account entry, not one per site.
+- **The cost.** If Azure moves the server to a certificate chain under a different root, every site on it fails to connect until the CA changes. Recover: read the root of the new chain (`openssl s_client -starttls mysql -connect <server>.mysql.database.azure.com:3306 -showcerts`), upload that root as a CA certificate (`wrangler cert upload certificate-authority`, or the `mtls_certificates` API with `ca: true`), then make a new config with that CA id and `VERIFY_IDENTITY` and point each site at it. Changing the vendored root in `deploy/onboard/azure-ca.mjs` makes `onboard azure` do the same for new sites. Microsoft's published Azure CA changes list the roots to expect.
+- **Configs made before this change** run `REQUIRED` and keep running. They are not changed for you.
 
 ### Not made here
 
@@ -198,6 +206,8 @@ az mysql flexible-server list --query "[?starts_with(name,'pf-mysql-test')]" -o 
 ```
 
 Then remove the password file, any `pf-operator-*` rule is gone with the server, and the state key if the environment is gone for good.
+
+The Cloudflare CA certificate `pagefeather-azure-digicert-g2` (made by `onboard azure`) is not part of this teardown and cannot be deleted once a Hyperdrive config has used it (code 1476). Leave it; see "TLS to Hyperdrive" above.
 
 ## Cost
 

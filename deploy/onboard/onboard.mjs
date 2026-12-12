@@ -28,7 +28,7 @@ import { constants as fsc } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
-  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig,
+  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, AZURE_SSLMODE,
 } from './hyperdrive.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
 import { sqlModeOk, providerCaps, providerFromHost, resolveProvider } from '../provision/provider-caps.mjs';
@@ -350,7 +350,7 @@ function planFor(provider, name, env) {
     if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, placement: azurePlacement(env), note: 'would read the existing Hyperdrive config and reuse it (nothing is made on the server; no database or user is created)' };
     return { ...base, placement: azurePlacement(env), host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
       admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
-      note: 'would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only, and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
+      note: 'would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only (TLS mode VERIFY_IDENTITY with the DigiCert Global Root G2 CA certificate, reused by fingerprint or uploaded), and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
   }
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
   if (provider === 'vultr') return { ...base, hostname: env.MYSQL_HOST || '(MYSQL_HOST)', region: envOr(env, 'MYSQL_REGION', 'ord'), plan: envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb'), note: 'would terraform apply deploy/mysql, then create a config to the host' };
@@ -440,13 +440,22 @@ export async function onboard(provider, io) {
       throw new Error('refusing: the existing Hyperdrive config runs as the admin login; make a per-site user with site_db.py and a new config');
     }
     io.log(`azure: reusing existing Hyperdrive config ${existing.id} (not recreated; nothing made on the server)`);
+    if (!existing.mtls || existing.mtls.sslmode !== AZURE_SSLMODE) io.log(`azure: note: config ${existing.id} does not use ${AZURE_SSLMODE} (the host name is not checked); it was not changed. See deploy/azure-mysql/README.md, TLS to Hyperdrive`);
     return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, placement: azPlacement, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; nothing was made on the server', reused: true });
   }
 
+  // pagefeather#2371: the CA first, so a token without the Mutual TLS permission stops here, before a database or user is made.
+  let mtls;
+  if (provider === 'azure') {
+    requireEnv(io.env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure'); // the cheap input checks first, as resolveAzure does
+    const ca = await ensureAzureCa(ctx);
+    mtls = { ca_certificate_id: ca.id, sslmode: AZURE_SSLMODE };
+    io.log(`azure: ${ca.reused ? 'reusing' : 'uploaded'} the DigiCert Global Root G2 CA certificate ${ca.id}; the config will use ${AZURE_SSLMODE}`);
+  }
   const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name) : RESOLVERS[provider];
   const { origin, host, database, user, note, org } = await resolver(io);
   let cfg;
-  try { cfg = await createHyperdriveConfig(ctx, { name, origin }); }
+  try { cfg = await createHyperdriveConfig(ctx, { name, origin, ...(mtls ? { mtls } : {}) }); }
   catch (e) {
     // The site password lives only in memory, so the environment scrub cannot know it. Remove it from the message here.
     const pw = origin && origin.password;

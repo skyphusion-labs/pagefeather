@@ -2,6 +2,7 @@ LICENSE
 README.md
 bin/pagefeather.mjs
 bin/shell.mjs
+deploy/onboard/azure-ca.mjs
 deploy/onboard/derive.mjs
 deploy/onboard/hyperdrive.mjs
 deploy/onboard/onboard.mjs

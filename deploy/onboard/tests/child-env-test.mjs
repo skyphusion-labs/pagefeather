@@ -44,6 +44,7 @@ function fakeFetch() {
     const body = typeof opts.body === 'string' ? JSON.parse(opts.body) : opts.body;
     let obj = { success: true, result: null, errors: [] };
     if (path.endsWith('/createDatabaseSignature')) obj = { success: true, result: { account_id: 'A', timestamp: 1, signature: 's' }, errors: [] };
+    else if (path.endsWith('/mtls_certificates')) obj = { success: true, result: opts.method === 'GET' ? [] : { id: 'ca000000000000000000000000000001', ca: true }, errors: [] };
     else if (opts.method === 'POST' && path.endsWith('/hyperdrive/configs')) obj = { success: true, result: { id: '0123456789abcdef0123456789abcdef', name: body.name, origin: { scheme: 'mysql', host: body.origin.host, database: body.origin.database, user: body.origin.user }, caching: { disabled: true } }, errors: [] };
     return { status: 200, ok: true, text: async () => JSON.stringify(obj) };
   };

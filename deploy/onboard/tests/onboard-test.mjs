@@ -10,7 +10,9 @@ import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
-import { WP_SQL_MODE } from '../hyperdrive.mjs';
+import { WP_SQL_MODE, pemSha256 } from '../hyperdrive.mjs';
+import { AZURE_CA_PEM, AZURE_CA_SHA256, AZURE_CA_NAME } from '../azure-ca.mjs';
+import { X509Certificate } from 'node:crypto';
 import { parseArgs, onboard, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
 import { existsSync } from 'node:fs';
 import { derivePlacement, placementFromHost, checkDbName, deriveAccount, deriveOrg, PS_REGION_PLACEMENT } from '../derive.mjs';
@@ -43,8 +45,11 @@ function fakeRun(impl) {
 }
 // A CF handler that creates a config and echoes a stripped origin (no password,
 // as real CF does), plus a planetScale signature on the signature route.
+const CA_ID = 'ca000000000000000000000000000001';
 function cfHandler(m, p, b) {
   if (p.endsWith('/createDatabaseSignature')) return { obj: { success: true, result: { account_id: 'ACCT', timestamp: 1, signature: 'sig' }, errors: [] } };
+  if (m === 'GET' && p.endsWith('/mtls_certificates')) return { obj: { success: true, result: [], errors: [] } };
+  if (m === 'POST' && p.endsWith('/mtls_certificates')) return { obj: { success: true, result: { id: CA_ID, name: b.name, ca: true }, errors: [] } };
   if (m === 'POST' && p.endsWith('/hyperdrive/configs')) return { obj: { success: true, result: { id: '0123456789abcdef0123456789abcdef', name: b.name, origin: { scheme: 'mysql', host: b.origin.host, database: b.origin.database, user: b.origin.user }, caching: { disabled: true } }, errors: [] } };
   if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: p.split('/').pop(), origin: { host: 'srv1.mysql.database.azure.com', database: 'wpsite', user: 'u0123456789abcdef' } }, errors: [] } };
   return { obj: { success: true, result: null, errors: [] } };
@@ -131,7 +136,7 @@ await ok('azure: the Hyperdrive origin is the per-site user and password from si
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
   const io = makeIo({ env: azEnv(), fetchImpl, run });
   const r = await onboard('azure', io);
-  const post = fetchImpl.calls.find((c) => c.method === 'POST');
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
   return r.sql_mode === '' && r.hyperdrive_id === '0123456789abcdef0123456789abcdef'
     && post.body.origin.user === SITE_USER && post.body.origin.password === SITE_PW && post.body.origin.database === 'wpsite' && post.body.origin.host === AZ_HOST
     && post.body.caching.disabled === true
@@ -151,7 +156,7 @@ await ok('azure: AZ_MYSQL_USER and AZ_MYSQL_PASSWORD (the old admin-as-site inpu
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
   const io = makeIo({ env: azEnv({ AZ_MYSQL_USER: 'wpadmin', AZ_MYSQL_PASSWORD: 'OldAdminPW', AZ_MYSQL_DATABASE: 'wordpress' }), fetchImpl, run });
   await onboard('azure', io);
-  const post = fetchImpl.calls.find((c) => c.method === 'POST');
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
   return post.body.origin.user === SITE_USER && post.body.origin.database === 'wpsite' && !JSON.stringify(post.body).includes('OldAdminPW') && !JSON.stringify(run.calls).includes('OldAdminPW');
 });
 await ok('azure: the out file carries AZ_DATABASE, AZ_USER and MADE_BY=onboard, and no admin login, password or host', async () => {
@@ -192,7 +197,7 @@ await ok('azure: a refusal of site_db.py (exit 1) or a failure (exit 2) stops th
     try { await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run, out: f })); } catch (e) { m = e.message; }
     const wrote = existsSync(f);
     await rm(dir, { recursive: true, force: true });
-    if (!m || !m.includes(`code ${code}`) || fetchImpl.calls.some((c) => c.method === 'POST') || wrote) return false;
+    if (!m || !m.includes(`code ${code}`) || fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs')) || wrote) return false;
   }
   return true;
 });
@@ -201,7 +206,7 @@ await ok('azure (F8): a credential that is the admin login, or for another host 
     const fetchImpl = fakeFetch(cfHandler);
     let m = null;
     try { await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun(over) })); } catch (e) { m = e.message; }
-    if (!m || fetchImpl.calls.some((c) => c.method === 'POST')) return false;
+    if (!m || fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'))) return false;
   }
   return true;
 });
@@ -686,6 +691,59 @@ await ok('derive placementFromHost (#1766): a PlanetScale direct host gives the 
   const non = [placementFromHost('db.example.com'), placementFromHost('us-east.connect.psdb.cloud.example.com'), placementFromHost('a.b.connect.psdb.cloud'), placementFromHost(''), placementFromHost(undefined)];
   return a.value === 'aws:us-east-1' && b.value === 'aws:us-west-2' && !any.value && /not in the placement table/.test(any.stop) && !unk.value && !!unk.stop
     && non.every((x) => !x.value && !x.stop);
+});
+
+// ---- azure: VERIFY_IDENTITY with the DigiCert Global Root G2 CA (pagefeather#2371) ---------------------------------------
+const FAKE_PEM = '-----BEGIN CERTIFICATE-----\nAAECAwQFBgcICQ==\n-----END CERTIFICATE-----\n'; // some other certificate: other bytes, other fingerprint
+const caList = (items) => (m, p, b) => (m === 'GET' && p.endsWith('/mtls_certificates')) ? { obj: { success: true, result: items, errors: [] } } : cfHandler(m, p, b);
+await ok('azure CA: the vendored PEM has the DigiCert Global Root G2 fingerprint (the node X509 parser and the Web Crypto path agree)', async () =>
+  new X509Certificate(AZURE_CA_PEM.trim()).fingerprint256 === AZURE_CA_SHA256 && (await pemSha256(AZURE_CA_PEM)) === AZURE_CA_SHA256
+  && AZURE_CA_SHA256 === 'CB:3C:CB:B7:60:31:E5:E0:13:8F:8D:D3:9A:23:F9:DE:47:FF:C3:5E:43:C1:14:4C:EA:27:D4:6A:5A:B1:CB:5F');
+await ok('azure CA: a CA with the right fingerprint is reused (any name), nothing is uploaded, and the create body carries the mtls fields', async () => {
+  const fetchImpl = fakeFetch(caList([{ id: 'ca00000000000000000000000000beef', name: 'someone-elses-name', ca: true, certificates: AZURE_CA_PEM }]));
+  const io = makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() });
+  await onboard('azure', io);
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return !fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'))
+    && post.body.mtls.ca_certificate_id === 'ca00000000000000000000000000beef' && post.body.mtls.sslmode === 'VERIFY_IDENTITY' && post.body.caching.disabled === true;
+});
+await ok('azure CA: a CA with another fingerprint is NOT reused: the vendored PEM is uploaded as pagefeather-azure-digicert-g2, ca true, and its id is used', async () => {
+  const fetchImpl = fakeFetch(caList([{ id: 'ca00000000000000000000000000dead', name: AZURE_CA_NAME, ca: true, certificates: FAKE_PEM }]));
+  await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() }));
+  const up = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'));
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return up && up.body.name === AZURE_CA_NAME && up.body.ca === true && (await pemSha256(up.body.certificates)) === AZURE_CA_SHA256
+    && post.body.mtls.ca_certificate_id === CA_ID && post.body.mtls.sslmode === 'VERIFY_IDENTITY';
+});
+await ok('azure CA: a matching certificate that is not a CA (ca false) is not reused; no list at all uploads', async () => {
+  const fetchImpl = fakeFetch(caList([{ id: 'ca00000000000000000000000000f00d', name: 'x', ca: false, certificates: AZURE_CA_PEM }]));
+  await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() }));
+  return fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'));
+});
+await ok('azure CA: a token without the permission stops BEFORE site_db.py makes a database, and the error names the permission', async () => {
+  const fetchImpl = fakeFetch((m, p, b) => (p.endsWith('/mtls_certificates') ? { status: 403, obj: { success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null } } : cfHandler(m, p, b)));
+  const run = siteDbRun();
+  let m = '';
+  try { await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run })); } catch (e) { m = e.message; }
+  return /Mutual TLS Certificates/.test(m) && run.calls.length === 0 && !fetchImpl.calls.some((c) => c.path.endsWith('/hyperdrive/configs'));
+});
+await ok('azure CA: the out file and the log carry no certificate text', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
+  const io = makeIo({ env: azEnv(), fetchImpl: fakeFetch(cfHandler), run: siteDbRun(), out: f });
+  await onboard('azure', io);
+  const text = await readFile(f, 'utf8');
+  await rm(dir, { recursive: true, force: true });
+  return !/BEGIN CERTIFICATE|ca_certificate|sslmode/i.test(text) && !io._logs.join('\n').includes('BEGIN CERTIFICATE');
+});
+await ok('azure REUSE: a config without VERIFY_IDENTITY gets one note line and is not changed; one with it gets none', async () => {
+  const id = 'fedcba9876543210fedcba9876543210';
+  const mk = (mtls) => fakeFetch((m, p, b) => (m === 'GET' && p.includes('/hyperdrive/configs/')) ? { obj: { success: true, result: { id, origin: { host: AZ_HOST, database: 'wpsite', user: SITE_USER }, ...(mtls ? { mtls } : {}) }, errors: [] } } : cfHandler(m, p, b));
+  const f1 = mk(null), io1 = makeIo({ env: { HYPERDRIVE_ID: id, PLACEMENT: AZ_PLACEMENT }, fetchImpl: f1, run: siteDbRun() });
+  await onboard('azure', io1);
+  const f2 = mk({ ca_certificate_id: 'x', sslmode: 'VERIFY_IDENTITY' }), io2 = makeIo({ env: { HYPERDRIVE_ID: id, PLACEMENT: AZ_PLACEMENT }, fetchImpl: f2, run: siteDbRun() });
+  await onboard('azure', io2);
+  const notes = (io) => io._logs.filter((l) => /does not use VERIFY_IDENTITY/.test(l)).length;
+  return notes(io1) === 1 && notes(io2) === 0 && [f1, f2].every((f) => f.calls.every((c) => c.method === 'GET'));
 });
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
