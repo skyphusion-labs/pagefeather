@@ -339,3 +339,19 @@ The first deployed run stopped at the import with error 1010 (see "Local tests c
 ## Tests
 
 `deploy/import/tests/run.sh` runs offline (CI step "Import tests"); `KEEP=1` keeps its work files. The dump fixtures are hand-written in the shape of mysqldump 8.0 output; they are not a real site. The archive fixtures are made by the test. The upload loop runs against `tests/fake-s3.py`, a stand-in that accepts any `AWS4-HMAC-SHA256` request: it tests the keys, the content types and the resume, not R2 or the signature.
+
+`deploy/import/tests/dosql-export-test.py` tests `dosql-to-mysqldump.py` (CI step "Import count and volume tests"). A stub serves `/_mysqlexport` from a real SQLite store; the converter's dump goes through the real `mysql-prepare.py`, and every value must come back equal (hostile table plus a seeded fuzz). A missed row, a write during the copy, a column that drifts and a table the target lacks must each exit non-zero naming the table. `DOSQL_TOOL=<copy>` runs the test against a mutated copy of the tool.
+
+## Move a b-dosql site's rows (skyphusion-labs/pagefeather#1750)
+
+`deploy/import/dosql-to-mysqldump.py` reads a b-dosql site over `/_mysqlexport` and writes a mysqldump file that `import.sh` with `A_LOAD_VIA=mysql` accepts. It is the first of the four pieces of the Free to Azure move; it does not hold the cron, load, or move media.
+
+    umask 077
+    mysqldump --no-data --skip-comments --no-tablespaces -h HOST -u USER -p DB > native.sql   # the TARGET's native DDL
+    SPIKE_TOKEN=... dosql-to-mysqldump.py --url https://SOURCE --ddl native.sql --out dump.sql   # or --token-file F
+
+- **Complete or nothing.** Per table the rows paged must equal the count before and after the copy, and the last rowid must reach MAX(rowid) (the check `runtime/mysql-export.mjs` leaves to the caller; reads can miss rows, #519). Otherwise it exits non-zero naming the table and writes no file.
+- **Tables.** Under `--prefix` (default `wp_`); the driver's `_wp_sqlite_*`, other prefixes and `<prefix>skyph_cache_versions` never move. `--tables` and `--exclude` override. A source table the target's DDL lacks is an error naming it.
+- **The token** comes from `--token-file` or `SPIKE_TOKEN`, never argv, and is never printed. Only `https://` is accepted, a redirect is an error and is not followed, and a `--token-file` must be a regular file of yours with mode 600. The dump holds password hashes and e-mail addresses: it is mode 600, work files are in a mode 700 directory under `$TMPDIR`, removed on exit, INT, TERM and HUP.
+- **Values** are written by their JSON type (text is always a quoted string, so a title `NULL` or `0x41` stays text), columns are matched to the native DDL by name (a column on one side only is an error), and table and column names come from the native DDL only: a source table whose name is not `[A-Za-z0-9_]{1,64}` is listed under `not_moved` in the report and never written. An integer beyond 2^53 stops the run (the export already rounded it). Content equality is not proven, only counts (ernst M4: the digest is a later PR).
+- **Limits.** Literals use mysqldump's backslash escapes: a server in `NO_BACKSLASH_ESCAPES` mode would read them wrongly (the load path sets its own `sql_mode`; the Hyperdrive path is not measured here). Values were also loaded into a local MySQL 8.4 and compared byte for byte (239 post rows and 235 option values hex-compared, 0 differed, 2026-12-12; ad hoc, not in CI). The hold, the load and the read-back are not done by this tool.
