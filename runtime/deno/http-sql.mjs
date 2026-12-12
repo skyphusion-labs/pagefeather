@@ -43,13 +43,15 @@ function sqlReply(result) {
 	};
 }
 
-export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema = false } = {}) {
+export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema = false, token } = {}) {
 	const url = new URL(endpoint);
 	if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/v2/pipeline' ||
 		url.username || url.password || url.search || url.hash) {
 		throw new Error('The local SQL endpoint must be http://127.0.0.1:<port>/v2/pipeline');
 	}
 
+	const headers = { 'content-type': 'application/json' };
+	if (token) headers.authorization = 'Bearer ' + token;
 	let baton = null;
 	let transactionOpen = false;
 	let failure = null;
@@ -60,16 +62,17 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 		try {
 			calls++;
 			const response = await fetcher(url, {
-				method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
+				method: 'POST', headers, redirect: 'error',
 				body: JSON.stringify({ baton, requests }), signal: AbortSignal.timeout(5000),
 			});
 			if (!response.ok) throw new Error('SQL endpoint returned HTTP ' + response.status);
 			payload = await response.json();
 			if (typeof payload.baton !== 'string' && payload.baton !== null) throw new Error('Invalid SQL session');
-			if (payload.baton === '' || (!closing && payload.baton === null) || (closing && payload.baton !== null)) {
+			if (payload.baton === '') throw new Error('Invalid SQL session');
+			baton = payload.baton;
+			if ((!closing && baton === null) || (closing && baton !== null)) {
 				throw new Error('Unexpected SQL session state');
 			}
-			baton = payload.baton;
 			if (payload.base_url != null && new URL(payload.base_url).origin !== url.origin) {
 				throw new Error('SQL endpoint attempted to move the session to another origin');
 			}
@@ -89,6 +92,21 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 			}
 			return result.response.result;
 		});
+	}
+
+	async function closeSession() {
+		try {
+			await pipeline(transactionOpen ? [execute('ROLLBACK'), close] : [close], true);
+		} catch (error) {
+			if (baton) {
+				try {
+					await pipeline([close], true);
+				} catch {
+					// Preserve the original failure even when cleanup also fails.
+				}
+			}
+			throw error;
+		}
 	}
 
 	const schema = prefetchSchema ? createSchemaPrefetch(
@@ -158,7 +176,7 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 		},
 		async endRequest() {
 			try {
-				if (baton) await pipeline(transactionOpen ? [execute('ROLLBACK'), close] : [close], true);
+				if (baton) await closeSession();
 				if (failure) throw failure;
 				return calls;
 			} finally {

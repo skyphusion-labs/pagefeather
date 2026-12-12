@@ -29,6 +29,10 @@ directory and port after a restart. An existing data directory needs mode
 supply the port after the data directory in both commands and adjust
 `--allow-net`.
 
+For GET and HEAD, eligible files in the public build directory take priority
+over PHP routes with the same path. Upload paths are excluded from static
+serving. Static responses omit the `x-pagefeather-sql-requests` header.
+
 Run these checks from the repository root after the build. They cover SQLite
 transactions and install a disposable site to verify login, publishing, media,
 and restart persistence.
@@ -50,8 +54,8 @@ python3 -I runtime/tests/deno-smoke.py --http-sql
 ```
 
 This mode prints the SQL HTTP request count for publishing a post and reading
-it after a restart. It accepts only a loopback SQL endpoint. The test does
-not deploy an Edge Script or contact an external database.
+it after a restart. The SQL fixture requires its exact loopback host and a
+token generated for each smoke run. The test runs both processes locally.
 
 Add `--profile-sql` to report statement groups, repeated reads, and modeled
 cache hits for post publishes, an image upload, and the first post read after

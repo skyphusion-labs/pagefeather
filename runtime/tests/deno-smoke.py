@@ -20,14 +20,15 @@ from urllib import error, parse, request
 
 RUNTIME = Path(__file__).resolve().parents[1]
 DENO = os.environ.get("DENO", "deno")
+SQL_TOKEN_ENV = "PAGEFEATHER_DENO_SQL_TOKEN"
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6XbENkAAAAASUVORK5CYII="
 )
 
 
 @contextlib.contextmanager
-def serving(command, data, port, backend):
-    process = subprocess.Popen([*command, "serve", data, str(port), *backend], cwd=RUNTIME)
+def serving(command, data, port, backend, env):
+    process = subprocess.Popen([*command, "serve", data, str(port), *backend], cwd=RUNTIME, env=env)
     try:
         for _ in range(100):
             if process.poll() is not None:
@@ -47,7 +48,7 @@ def serving(command, data, port, backend):
 
 
 @contextlib.contextmanager
-def http_sql_fixture(data, profile):
+def http_sql_fixture(data, profile, env):
     process = subprocess.Popen(
         [
             sys.executable, "-I", Path(__file__).with_name("deno-hrana-fixture.py"),
@@ -55,9 +56,21 @@ def http_sql_fixture(data, profile):
         ],
         stdout=subprocess.PIPE,
         text=True,
+        env=env,
     )
     try:
         port = int(process.stdout.readline())
+        for headers, status in [
+            ({"Host": "example.invalid", "Authorization": f"Bearer {env[SQL_TOKEN_ENV]}"}, 421),
+            ({}, 401),
+        ]:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                connection.request("POST", "/v2/pipeline", b"{}", headers)
+                with connection.getresponse() as response:
+                    assert response.status == status
+            finally:
+                connection.close()
         yield f"127.0.0.1:{port}"
     finally:
         if process.poll() is None:
@@ -176,7 +189,11 @@ def main():
     with contextlib.ExitStack() as stack:
         data = str(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pagefeather-deno-test-"))).resolve())
         profile = Path(data) / "sql-profile.jsonl" if args.profile_sql else None
-        sql_address = stack.enter_context(http_sql_fixture(data, profile)) if args.http_sql else None
+        serve_env = os.environ.copy()
+        sql_address = None
+        if args.http_sql:
+            serve_env[SQL_TOKEN_ENV] = secrets.token_hex(32)
+            sql_address = stack.enter_context(http_sql_fixture(data, profile, serve_env))
         backend = [f"http://{sql_address}/v2/pipeline"] if sql_address else []
         if args.no_option_prime:
             backend.append("--no-option-prime")
@@ -188,14 +205,15 @@ def main():
             DENO, "run", "--no-prompt", "--node-modules-dir=manual",
             f"--allow-read=.,{data}", f"--allow-write={data}",
         ]
-        serve_command = [
-            *command, "--allow-env=NODE_ENV", network, "deno/serve.mjs",
-        ]
+        env_access = "--allow-env=NODE_ENV"
+        if sql_address:
+            env_access += f",{SQL_TOKEN_ENV}"
+        serve_command = [*command, env_access, network, "deno/serve.mjs"]
         install_command = [
-            *command, "--allow-env=NODE_ENV,PAGEFEATHER_ADMIN_PASSWORD,PAGEFEATHER_ADMIN_EMAIL,PAGEFEATHER_SITE_TITLE",
+            *command, env_access + ",PAGEFEATHER_ADMIN_PASSWORD,PAGEFEATHER_ADMIN_EMAIL,PAGEFEATHER_SITE_TITLE",
             *([f"--allow-net={sql_address}"] if sql_address else []), "deno/serve.mjs", "install",
         ]
-        install_env = {**os.environ, "PAGEFEATHER_ADMIN_PASSWORD": password}
+        install_env = {**serve_env, "PAGEFEATHER_ADMIN_PASSWORD": password}
         public_data = Path(data) / "public"
         public_data.mkdir()
         public_data.chmod(0o755)
@@ -212,7 +230,7 @@ def main():
         cookies = http.cookiejar.CookieJar()
         client = request.build_opener(request.HTTPCookieProcessor(cookies))
         title = "Published through Deno"
-        with serving(serve_command, data, port, backend):
+        with serving(serve_command, data, port, backend, serve_env):
             check_body_limits(port, origin)
             with client.open(origin + "/wp-login.php", timeout=10):
                 pass
@@ -280,7 +298,7 @@ def main():
                 raise AssertionError("The HTTP installer must be refused")
             print("Installed, logged in, published a post, uploaded an image, and served a core asset", flush=True)
 
-        with serving(serve_command, data, port, backend):
+        with serving(serve_command, data, port, backend, serve_env):
             with client.open(origin + f"/wp-json/wp/v2/posts/{post['id']}", timeout=10) as response:
                 assert json.load(response)["title"]["rendered"] == title
                 if sql_address:

@@ -36,9 +36,10 @@ export function createSchemaPrefetch(load) {
 				]);
 				const [triggers, ...projectionsByTable] = results;
 				// A trigger could change metadata on an otherwise ordinary write.
-				// Skip optimization for that request, or whenever the snapshot is incomplete.
+				// Let SQLite apply its own collation to noncanonical table names.
 				if (triggers?.rows?.length !== 0 ||
-					projectionsByTable.some((result) => !result?.cols?.length || !result.rows || result.rows.length > maximumRows)) {
+					projectionsByTable.some((result) => !result?.cols?.length || !Array.isArray(result.rows) || result.rows.length > maximumRows ||
+						result.rows.some(([name]) => name?.type !== 'text' || !tables.includes(name.value)))) {
 					disabled = true;
 					return null;
 				}
@@ -48,7 +49,7 @@ export function createSchemaPrefetch(load) {
 			return {
 				...result,
 				cols: result.cols.slice(1),
-				rows: result.rows.filter(([name]) => name?.type === 'text' && name.value.toLowerCase() === table).map((row) => row.slice(1)),
+				rows: result.rows.filter(([name]) => name.value === table).map((row) => row.slice(1)),
 			};
 		},
 		beforeStatement(sql) {

@@ -10,6 +10,12 @@ const types = new Map([
 	['.woff', 'font/woff'], ['.woff2', 'font/woff2'], ['.ttf', 'font/ttf'], ['.eot', 'application/vnd.ms-fontobject'],
 ]);
 
+function isPrivatePath(name) {
+	const lower = name.toLowerCase();
+	return lower === '_headers' || lower === 'wp-content/uploads' || lower.startsWith('wp-content/uploads/') ||
+		lower.endsWith('.php') || name.split('/').some((part) => part.startsWith('.'));
+}
+
 export async function publicAssets(rootUrl) {
 	const root = await Deno.realPath(fileURLToPath(rootUrl));
 	return async (request, pathname) => {
@@ -20,16 +26,13 @@ export async function publicAssets(rootUrl) {
 		} catch {
 			return null;
 		}
-		if (name.includes('\\') || name.includes('\0') ||
-			name.split('/').some((part) => part.startsWith('.')) ||
-			/\.php$/i.test(name) || name === '/_headers' || name.startsWith('/wp-content/uploads/')) return null;
+		if (name.includes('\\') || name.includes('\0') || isPrivatePath(name.replace(/\/+/g, '/').slice(1))) return null;
 
 		try {
 			const path = await Deno.realPath(resolve(root, '.' + name));
 			const child = relative(root, path);
 			if (!child || child === '..' || child.startsWith('..' + sep) || isAbsolute(child) ||
-				child.split(sep).some((part) => part.startsWith('.')) ||
-				/\.php$/i.test(child) || child === '_headers') return null;
+				isPrivatePath(child.split(sep).join('/'))) return null;
 			const info = await Deno.stat(path);
 			if (!info.isFile) return null;
 			const headers = {

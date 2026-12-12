@@ -9,6 +9,7 @@ test('SQL messages use one session with positional results and roll back on requ
 	const sql = connectLocalHttpSql(endpoint, (url, options) => {
 		assert.equal(url.href, endpoint);
 		assert.equal(options.redirect, 'error');
+		assert.equal(options.headers.authorization, 'Bearer smoke-test');
 		const call = JSON.parse(options.body);
 		seen.push(call);
 		const results = call.requests.map(({ type, stmt }) => {
@@ -25,7 +26,7 @@ test('SQL messages use one session with positional results and roll back on requ
 		});
 		const baton = call.requests.some(({ type }) => type === 'close') ? null : 'stream-' + seen.length;
 		return Response.json({ baton, base_url: null, results });
-	});
+	}, { token: 'smoke-test' });
 
 	const send = async (message) => JSON.parse(await sql.message(JSON.stringify(message)));
 	assert.equal((await send({ txn: { op: 'begin' } })).ok, true);
@@ -63,10 +64,37 @@ test('a failed transaction command stops further SQL on that request', async () 
 	assert.equal(calls, 2);
 });
 
+test('cleanup retries a failed rollback and close once using the same session', async () => {
+	for (const retryFails of [false, true]) {
+		const calls = [];
+		const sql = connectLocalHttpSql(endpoint, (_url, { body }) => {
+			const call = JSON.parse(body);
+			calls.push(call);
+			if (calls.length === 2) return new Response(null, { status: 503 });
+			if (calls.length === 3 && retryFails) return new Response(null, { status: 500 });
+			return Response.json({
+				baton: call.requests[0].type === 'close' ? null : 'writer-session',
+				results: call.requests.map(({ type }) => ({ type: 'ok', response: { type } })),
+			});
+		});
+		const begin = () => sql.message(JSON.stringify({ txn: { op: 'begin' } }));
+		assert.deepEqual(JSON.parse(await begin()), { ok: true });
+		await assert.rejects(sql.endRequest(), /HTTP 503/);
+		assert.deepEqual(calls.map(({ baton, requests }) => [baton, requests.map(({ type, stmt }) => stmt?.sql ?? type)]), [
+			[null, ['BEGIN IMMEDIATE']],
+			['writer-session', ['ROLLBACK', 'close']],
+			['writer-session', ['close']],
+		]);
+		assert.deepEqual(JSON.parse(await begin()), { ok: true });
+		assert.equal(calls[3].baton, null);
+		await sql.endRequest();
+	}
+});
+
 const tableExists = 'SELECT 1 FROM `_wp_sqlite_mysql_information_schema_tables` WHERE table_schema = ? AND table_name = ?';
 const insertColumns = 'SELECT LOWER(column_name) AS COLUMN_NAME, is_nullable, column_default, data_type, extra FROM `_wp_sqlite_mysql_information_schema_columns` WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position';
 
-function schemaEndpoint({ hasTriggers = false } = {}) {
+function schemaEndpoint({ hasTriggers = false, postsName = 'wp_posts' } = {}) {
 	const calls = [];
 	const text = (value) => ({ type: 'text', value });
 	const one = { type: 'integer', value: '1' };
@@ -82,7 +110,7 @@ function schemaEndpoint({ hasTriggers = false } = {}) {
 				result.rows = [[one]];
 			} else if (stmt?.sql.startsWith('SELECT table_name, 1 FROM')) {
 				result.cols = [{ name: 'TABLE_NAME' }, { name: '1' }];
-				result.rows = [[text('wp_posts'), one], [text('wp_options'), one]];
+				result.rows = [[text(postsName), one], [text('wp_options'), one]];
 			} else if (stmt?.sql.startsWith('SELECT table_name, LOWER(column_name) AS COLUMN_NAME, is_nullable, column_default,')) {
 				result.cols = ['TABLE_NAME', 'COLUMN_NAME', 'is_nullable', 'column_default', 'data_type', 'extra'].map((name) => ({ name }));
 				result.rows = [[text('wp_posts'), text('id'), text('NO'), { type: 'null' }, text('integer'), text('')]];
@@ -137,5 +165,14 @@ test('schema reads fall back to individual lookups when the database has trigger
 	assert.deepEqual((await send('wp_posts')).rows, [[1]]);
 	assert.deepEqual((await send('wp_options')).rows, [[1]]);
 	assert.deepEqual(calls.map((pipeline) => pipeline.length), [5, 1, 1]);
+	await client.endRequest();
+});
+
+test('schema reads leave mixed-case table names to the database collation', async () => {
+	const { calls, client } = schemaEndpoint({ postsName: 'WP_POSTS' });
+	const result = JSON.parse(await client.message(JSON.stringify({ sql: tableExists, params: ['wordpress', 'wp_posts'] })));
+	assert.deepEqual(result.rows, [[1]]);
+	assert.deepEqual(calls.map((pipeline) => pipeline.length), [5, 1]);
+	assert.equal(calls[1][0].stmt.sql, tableExists);
 	await client.endRequest();
 });

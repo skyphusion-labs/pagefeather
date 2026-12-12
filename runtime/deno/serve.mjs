@@ -92,8 +92,11 @@ async function run() {
 	if (args.length > 4 || !['install', 'serve'].includes(command) || !dataDir || !/^\d+$/.test(portArg) || port < 1 || port > 65535) {
 		throw new Error('Usage: serve.mjs <install|serve> <data-directory> [port] [local-sql-url] [--no-option-prime] [--no-schema-prefetch]');
 	}
+	const sqlToken = sqlUrl ? Deno.env.get('PAGEFEATHER_DENO_SQL_TOKEN') : undefined;
+	if (sqlUrl && !/^[a-f0-9]{64}$/.test(sqlToken ?? '')) throw new Error('A local SQL fixture token is required');
 	const httpSql = sqlUrl ? connectLocalHttpSql(sqlUrl, fetch, {
 		prefetchSchema: command === 'serve' && !Deno.args.includes('--no-schema-prefetch'),
+		token: sqlToken,
 	}) : null;
 	const primeOptions = command === 'serve' && httpSql !== null && !Deno.args.includes('--no-option-prime');
 	const password = command === 'install' ? Deno.env.get('PAGEFEATHER_ADMIN_PASSWORD')?.trim() : undefined;

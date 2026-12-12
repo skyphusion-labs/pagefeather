@@ -2,7 +2,9 @@
 import base64
 from hashlib import blake2b
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from hmac import compare_digest
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -39,9 +41,10 @@ def authorize(action, *_args):
     return sqlite3.SQLITE_OK
 
 
-def handler_for(path, profile=None):
+def handler_for(path, token, profile=None):
     sessions = {}
     profile_key = secrets.token_bytes(32)
+    authorization = b"Bearer " + token.encode("ascii")
 
     def record(requests):
         # Only the synthetic smoke fixture uses this. Retain option names to
@@ -80,8 +83,15 @@ def handler_for(path, profile=None):
             pass
 
         def do_POST(self):
+            if self.headers.get_all("Host") != [f"127.0.0.1:{self.server.server_port}"]:
+                self.send_error(421)
+                return
             if self.path != "/v2/pipeline":
                 self.send_error(404)
+                return
+            credentials = self.headers.get_all("Authorization", [])
+            if len(credentials) != 1 or not compare_digest(credentials[0].encode(), authorization):
+                self.send_error(401)
                 return
             if self.headers.get_content_type() != "application/json":
                 self.send_error(415)
@@ -110,6 +120,7 @@ def handler_for(path, profile=None):
                         connection = None
                     elif kind == "execute" and connection is not None:
                         stmt = item["stmt"]
+                        # The authenticated smoke-test client supplies the statement.
                         cursor = connection.execute(stmt["sql"], [decode(arg) for arg in stmt.get("args", [])])
                         rows = cursor.fetchall()
                         response["result"] = {
@@ -145,7 +156,10 @@ def handler_for(path, profile=None):
 
 
 if __name__ == "__main__":
+    token = os.environ.get("PAGEFEATHER_DENO_SQL_TOKEN", "")
+    if not re.fullmatch("[a-f0-9]{64}", token):
+        raise SystemExit("A local SQL fixture token is required")
     profile = Path(sys.argv[2]) if len(sys.argv) > 2 else None
-    with HTTPServer(("127.0.0.1", 0), handler_for(sys.argv[1], profile)) as server:
+    with HTTPServer(("127.0.0.1", 0), handler_for(sys.argv[1], token, profile)) as server:
         print(server.server_port, flush=True)
         server.serve_forever()
