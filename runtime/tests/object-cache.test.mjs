@@ -34,6 +34,45 @@ test('bytes are counted on set, and an entry past a quarter of the cap is refuse
 	assert.equal(ocStore('k2', 'y'.repeat(5), 0, oc), true);
 });
 
+test('an oversized replacement invalidates the old value in both cache layers', async () => {
+	for (const l2 of [false, true]) {
+		const oc = newOc(), store = kv(), waits = [];
+		oc.ocCtx = { waitUntil: (p) => waits.push(p) };
+		oc.objectCacheCap = 64;
+		const getEnv = () => l2 ? { OC_KV: store, OBJECT_CACHE_L2: 'on' } : {};
+		const options = { oc, getEnv };
+		const key = 'g:x';
+		assert.deepEqual(await run({ op: 'set', k: key, v: 'old', ttl: 0 }, options), { ok: true });
+		await Promise.all(waits);
+		assert.deepEqual(await run({ op: 'get', k: [key] }, options), { v: ['old'] });
+		assert.deepEqual(await run({ op: 'set', k: key, v: 'x'.repeat(32), ttl: 0 }, options), { ok: false });
+		await Promise.all(waits);
+		assert.deepEqual(await run({ op: 'get', k: [key] }, options), { v: [null] }, `L2 enabled: ${l2}`);
+		assert.equal(oc.objectCacheBytes, 0);
+	}
+});
+
+test('an oversized replacement cancels only the matching deferred L2 write', async () => {
+	const oc = newOc(), store = kv(), waits = [];
+	oc.ocCtx = { waitUntil: (p) => waits.push(p) };
+	oc.objectCacheCap = 64;
+	let deferred = [];
+	const undo = {
+		touch() {},
+		pluginStatusHeld: () => false,
+		defer(fn, hold, key) { deferred.push({ fn, key }); return true; },
+		cancelDeferred(matches) { deferred = deferred.filter(({ key }) => !matches(key)); },
+	};
+	const options = { oc, getEnv: () => ({ OC_KV: store, OBJECT_CACHE_L2: 'on' }), getUndoLog: () => undo };
+	await run({ op: 'set', k: 'g:x', v: 'old', ttl: 0 }, options);
+	await run({ op: 'set', k: 'g:y', v: 'keep', ttl: 0 }, options);
+	assert.deepEqual(await run({ op: 'set', k: 'g:x', v: 'x'.repeat(32), ttl: 0 }, options), { ok: false });
+	await Promise.all(waits);
+	for (const { fn } of deferred) await fn();
+	const puts = store.calls.filter(([op]) => op === 'put').map(([, key]) => key);
+	assert.deepEqual(puts, ['oc:' + encodeURIComponent('g:y')]);
+});
+
 test('cap: a lower cap evicts the oldest first; ocReqBegin restores the default cap', async () => {
 	const oc = newOc();
 	for (const k of ['a', 'b', 'c']) await run({ op: 'set', k, v: 'x'.repeat(100 * 1024), ttl: 0 }, { oc });

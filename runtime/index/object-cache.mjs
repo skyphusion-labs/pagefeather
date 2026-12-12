@@ -127,7 +127,15 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		const req0 = oc.ocReq; // #766
 		if (req0) req0.writes.add(op.k);
 		const n = op.k.length + op.v.length;
-		if (n > oc.objectCacheCap / 4) return { ok: false };
+		if (n > oc.objectCacheCap / 4) {
+			// A rejected replacement must not leave the previous value readable.
+			cancelHeldCacheWrites(getUndoLog(), (key) => key === op.k);
+			objectCacheDrop(op.k, oc);
+			if (l2 && oc.ocCtx) {
+				try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocKvKey(op.k))); } catch {}
+			}
+			return { ok: false };
+		}
 		const ttlS = op.ttl;
 		ocStore(op.k, op.v, isVersionedKey(op.k) ? 0 : ttlS > 0 ? now + ttlS * 1000 : 0, oc); // #1078: a versioned key cannot go stale
 		if (l2 && oc.ocCtx) {
