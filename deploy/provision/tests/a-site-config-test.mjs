@@ -130,7 +130,8 @@ ok('negative control: a-paid-lean does not set OBJECT_CACHE = off', !aLean.inclu
 {
   const has = (o) => aVars({ siteOrigin: 'https://x', ...o }).some((v) => v.name === 'OBJECT_CACHE_VERSIONS' && v.text === 'on');
   ok('#2307: provider azure keeps OBJECT_CACHE_VERSIONS on', has({ provider: 'azure' }));
-  ok('#2307: no provider at all keeps it on (an Azure host names no provider: only the PlanetScale suffix is known)', has({}) && providerFromHost('wpref.mysql.database.azure.com') === null);
+  ok('#2307: no provider at all keeps it on', has({}));
+  ok('#2306: an Azure host names the azure provider, which keeps it on', providerFromHost('wpref.mysql.database.azure.com') === 'azure' && has({ provider: providerFromHost('wpref.mysql.database.azure.com') }));
   ok('#2307: planetscale turns it off', !has({ provider: 'planetscale' }));
   ok('#2307: an explicit true on planetscale is refused', throws(() => aVars({ siteOrigin: 'https://x', provider: 'planetscale', objectCacheVersions: true })));
   ok('#2307: azure can make the versions triggers (the provider table says so)', providerCaps('azure').triggers === true && providerCaps('planetscale').triggers === false);
