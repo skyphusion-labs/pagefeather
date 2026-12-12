@@ -385,7 +385,7 @@ cd deploy/terraform && terraform workspace select my-site && terraform output -r
 
 ## Onboarding Phase 1: provider choice to a Hyperdrive config
 
-For variant `a`, `deploy/onboard/onboard.mjs` turns a database PROVIDER choice (`planetscale`, the default for a new site, `azure` (legacy), `vultr`, `external`) into a ready Hyperdrive config (caching disabled) pointing at it, and prints its id, so a site can then be spun up against it. The output is `HYPERDRIVE_ID` and `SQL_MODE` (set only for PlanetScale, which is strict). It does not deploy a Worker. See [onboard/README.md](onboard/README.md).
+For variant `a`, `deploy/onboard/onboard.mjs` turns a database PROVIDER choice (one of `azure` (legacy), `external`, `planetscale` (supported: one Cloudflare bill, but slower), `vultr`; there is no default and the provider is required) into a ready Hyperdrive config (caching disabled) pointing at it, and prints its id, so a site can then be spun up against it. The output is `HYPERDRIVE_ID` and `SQL_MODE` (set only for PlanetScale, which is strict). It does not deploy a Worker. See [onboard/README.md](onboard/README.md).
 
 ## Not yet in this directory
 

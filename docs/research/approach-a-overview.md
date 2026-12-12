@@ -39,11 +39,11 @@ Approach A works with any MySQL (or MariaDB) server that Hyperdrive can reach. F
 
 How to choose:
 
-- **Want one bill and the least to manage?** PlanetScale through Cloudflare. It is the default for every new site (ps1204, #1707), in `us-east` (the rows above were measured in `us-west`).
+- **Want one bill and the least to manage?** PlanetScale through Cloudflare. It is a supported option, not the default (#2301): one Cloudflare bill, but slower, about twice the queries a page (#2083). It uses `us-east` (the rows above were measured in `us-west`).
 - **Want the fastest checkout and have credit or a cloud account?** Azure, co-located with the Hyperdrive region.
 - **Already have a managed MySQL?** Use it with `MYSQL=external`.
 
-Do not stand up a VPS only for MySQL. Prefer Azure or PlanetScale. The VPS row above is a measured record, not a recommendation.
+Do not stand up a VPS only for MySQL. Use a managed host or one you already run. The VPS row above is a measured record, not a recommendation.
 
 Two rules hold for every provider:
 

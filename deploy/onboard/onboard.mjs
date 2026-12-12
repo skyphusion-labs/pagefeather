@@ -9,8 +9,9 @@
 // account) and PLACEMENT (from the region, deploy/onboard/derive.mjs). An explicit variable still wins. Each derived
 // value is printed before anything is created; more than one account or organization is a stop that lists them.
 //
-// provider is one of: planetscale (the default for a new site), azure (legacy), vultr,
-// external. The step sets up the
+// provider is required (#2301: no provider is the default; with none, the command prints the list and exits 2). It is one of:
+// azure (legacy), external (your own MySQL), planetscale (supported: one Cloudflare bill, but slower, about twice the queries a page,
+// #2083), vultr. The step sets up the
 // provider's backing (where needed), creates a Hyperdrive config with caching
 // DISABLED pointing at it, and prints the Phase 2 contract: the config id and
 // whether HYPERDRIVE_SQL_MODE is required. Phase 2 (site add --kind a <name>
@@ -40,7 +41,15 @@ import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE, p
 const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME', 'ONBOARD_OUT', 'PS_DB_NAME', 'PSCALE_ORG', 'PS_REGION', 'PLACEMENT', 'HYPERDRIVE_ID', 'HYPERDRIVE_SQL_MODE', 'PLANETSCALE_SERVICE_TOKEN', 'PLANETSCALE_SERVICE_TOKEN_ID',
   'PS_DIRECT_HOST', 'PS_CLUSTER_SIZE', 'PS_PASSWORD_NAME', 'MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_ACCESS_CLIENT_ID', 'MYSQL_ACCESS_CLIENT_SECRET', 'MYSQL_PLAN', 'MYSQL_REGION', 'MYSQL_ZONE_ID'];
 
-export const PROVIDERS = ['azure', 'planetscale', 'vultr', 'external'];
+// Plain (alphabetical) order. No provider is the default (#2301).
+export const PROVIDERS = ['azure', 'external', 'planetscale', 'vultr'];
+export const PROVIDER_NOTES = {
+  azure: 'legacy: the reference server of this project',
+  external: 'your own MySQL, reached through Hyperdrive',
+  planetscale: 'supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)',
+  vultr: 'a MySQL host made with Terraform in deploy/mysql',
+};
+export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;
 
 // A Hyperdrive config name: lower case, digits, hyphens, 1 to 40, no leading or
 // trailing hyphen. It is the only operator-supplied label that reaches the CF
@@ -58,7 +67,7 @@ export const AZURE_LIVE_HYPERDRIVE_ID = '84ab72d4ef5d479a99348b436b44f717';
 // PlanetScale's anycast "optimized" host: ~27 ms slower per query through
 // Hyperdrive (docs/research/approach-a2.md result 1). The onboarding step refuses it.
 export const PS_ANYCAST_HOST = 'aws.connect.psdb.cloud';
-// New sites default to PlanetScale in us-east (AWS us-east-1, ps1204, #1707). The direct
+// A PlanetScale site uses us-east (AWS us-east-1, ps1204, #1707) unless PS_REGION says otherwise. The direct
 // host is derived from the region; the Worker is placed next to it with aws:us-east-1.
 export const PS_DEFAULT_REGION = 'us-east';
 export const psDirectHost = (region) => `${region}.connect.psdb.cloud`;
@@ -68,7 +77,7 @@ export const VULTR_SMALL_PLAN_PREFIX = 'vc2-1c';
 export function parseArgs(argv) {
   const [provider, ...rest] = argv;
   if (!provider || !PROVIDERS.includes(provider)) {
-    throw new Error(`usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check]; provider is one of: ${PROVIDERS.join(', ')}`);
+    throw Object.assign(new Error(PROVIDER_USAGE), { exitCode: 2 }); // a refusal: nothing was run
   }
   const opts = {};
   for (let i = 0; i < rest.length; i++) {
@@ -433,5 +442,5 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 
 // Run as `node deploy/onboard/onboard.mjs`. A real-path compare, so a spaced or symlinked path still runs (#1733 T2).
 if (isMain(import.meta.url)) {
-  main().catch((e) => { console.error('error:', describeError(e, process.env)); process.exit(1); });
+  main().catch((e) => { console.error('error:', describeError(e, process.env)); process.exit(e && e.exitCode === 2 ? 2 : 1); });
 }

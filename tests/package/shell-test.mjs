@@ -37,19 +37,19 @@ const go = async (argv, env = {}, subcommands) => {
   const sh = await go(['site', '--help']);
   ok('site --help prints the site usage and exits 0', sh.code === 0 && /site add/.test(sh.out), sh.out);
   const oh = await go(['onboard', '--help']);
-  ok('onboard --help names planetscale and external, not azure or vultr, as providers', oh.code === 0 && /<planetscale\|external>/.test(oh.out) && !/<azure|vultr>/.test(oh.out), oh.out);
+  ok('onboard --help names planetscale and external, not azure or vultr, as providers', oh.code === 0 && /<external\|planetscale>/.test(oh.out) && !/<azure|vultr>/.test(oh.out), oh.out);
 }
 
 // TM-NP1209-23: onboard takes planetscale and external only
 {
   for (const p of ['azure', 'vultr']) {
     const r = await go(['onboard', p, '--name', 'x', '--dry-run'], {});
-    ok(`onboard ${p} is refused by name, exit 1, and no plan is printed`, r.code === 1 && new RegExp(`onboard ${p} is not available`).test(r.err) && r.out === '', `${r.code} ${r.err} ${r.out}`);
+    ok(`onboard ${p} is refused by name, exit 2, and no plan is printed`, r.code === 2 && new RegExp(`onboard ${p} is not available`).test(r.err) && r.out === '', `${r.code} ${r.err} ${r.out}`);
   }
   const bad = await go(['onboard', 'mystery', '--dry-run'], {});
-  ok('onboard with an unknown provider exits 1 with the usage', bad.code === 1 && /usage: pagefeather onboard/.test(bad.err));
+  ok('onboard with an unknown provider exits 2 with the usage', bad.code === 2 && /usage: pagefeather onboard/.test(bad.err));
   const none = await go(['onboard'], {});
-  ok('onboard with no provider exits 1 with the usage', none.code === 1 && /usage: pagefeather onboard/.test(none.err));
+  ok('onboard with no provider exits 2 with the usage and names no default', none.code === 2 && /usage: pagefeather onboard/.test(none.err) && /no default/.test(none.err));
   const ps = await go(['onboard', 'planetscale', '--name', 'shop-db', '--dry-run'], {});
   ok('onboard planetscale --dry-run runs the real main and prints a plan (no network)', ps.code === 0 && /"dryRun": true/.test(ps.out) && /planetscale/.test(ps.out), `${ps.code} ${ps.err}`);
   const ex = await go(['onboard', 'external', '--name', 'shop-db', '--dry-run'], {});

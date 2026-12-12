@@ -8,7 +8,7 @@ This page helps you pick a path. It is for you if you want to run a WordPress si
 
 ## Which path is for you
 
-**Recommended: MySQL on PlanetScale** (WfP kind a, or approach A; [Start here: MySQL](start-here-mysql.md)). The built-in database below is for small or simple sites; its limits and the open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
+**Recommended: the MySQL option** (WfP kind a, or approach A; [Start here: MySQL](start-here-mysql.md)). You choose the host. PlanetScale is a supported option: one Cloudflare bill, but slower (about twice the queries a page; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). The built-in database below is for small or simple sites; its limits and the open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
 
 ### One site (built-in database)
 
@@ -47,7 +47,7 @@ Manual: [Provision from a Worker](framework.md#provision-from-a-worker).
 
 You want a real WooCommerce store. Use the MySQL option (approach A). PHP runs in a Worker. Your MySQL is reached through Hyperdrive. Deploy with `deploy/deploy.sh` and `VARIANT=a`.
 
-- Workers Paid only ($5 a month), plus a managed MySQL host ([cost](cost.md)). Prefer Azure or PlanetScale.
+- Workers Paid only ($5 a month), plus a MySQL host you choose ([cost](cost.md)). PlanetScale is a supported option: one Cloudflare bill, but slower (#2083).
 - This path does not run on Workers Free (measured, ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195))). Cloudflare refuses the Worker upload with code 100328, after Terraform and the build ran, so run `deploy/destroy.sh` then. Without the `cpu_ms` setting, PHP stops at the 10 ms CPU limit. On Free, use the built-in database above.
 - Checkout and admin screens have measured timing limits ([limits](limits.md)).
 

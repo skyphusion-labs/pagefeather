@@ -103,7 +103,9 @@ no new config):
     HYPERDRIVE_ID=84ab72d4ef5d479a99348b436b44f717 \
       node deploy/onboard/onboard.mjs azure --name wpref-a
 
-### planetscale (the default for a new site)
+### planetscale (supported: one Cloudflare bill, but slower)
+
+Not the default: no provider is. It has no triggers, so `OBJECT_CACHE_VERSIONS` is off and a page runs about twice the queries (pagefeather#2083).
 
 **Preflight (#1742, #1746).** `node deploy/onboard/onboard.mjs planetscale --check` runs only the preflight, creates
 nothing, and exits 0 only if every check passes. It reports ALL failures in one run, each with its fix and the

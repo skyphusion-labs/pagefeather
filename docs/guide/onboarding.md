@@ -4,8 +4,8 @@
 
 **What it costs a month.** The figures come from [cost.md](cost.md), read on the dates shown. Prices change. Check them before you rely on them.
 
-- **One site, with `deploy/deploy.sh`** ([Start here: the MySQL option](start-here-mysql.md)): Workers Paid, $5 (read 2026-11-06), plus your MySQL server. A PlanetScale PS-10 database made through Cloudflare is about $39 on the Cloudflare bill (measured 2026-11-09), so about $44 in all. Another provider bills you itself.
-- **Many sites, on Workers for Platforms** (this page): the account costs $30 (Workers for Platforms Paid $25 plus Workers Paid $5, read 2026-11-06). Each site also has its own PlanetScale database, about $39 each (measured 2026-11-09). So the total is $30 plus $39 for each site: about $69 with one site, about $108 with two.
+- **One site, with `deploy/deploy.sh`** ([Start here: the MySQL option](start-here-mysql.md)): Workers Paid, $5 (read 2026-11-06), plus your MySQL server. Your host bills you for the server. If you choose PlanetScale, a PS-10 database made through Cloudflare is about $39 on the Cloudflare bill (measured 2026-11-09), so about $44 in all for that choice.
+- **Many sites, on Workers for Platforms** (this page): the account costs $30 (Workers for Platforms Paid $25 plus Workers Paid $5, read 2026-11-06). Each site also has its own database. With PlanetScale that is about $39 each (measured 2026-11-09), so the total is $30 plus $39 for each site: about $69 with one site, about $108 with two. Another host bills you itself.
 - **A database bills until it is deleted,** also when nobody visits the site. Traffic is extra and metered.
 
 This page is for you if you want to run WordPress or WooCommerce sites on your own Cloudflare account, on the path that scales out: the MySQL option ([evidence and design](../research/approach-a-overview.md)). If you would rather have zero outside infrastructure, the b-dosql kind in [framework.md](framework.md) is simpler; it needs no onboarding step.
@@ -34,15 +34,16 @@ Approach A needs a MySQL database, and you choose where it lives. An onboarding 
 
 ### Step 1: choose a MySQL provider
 
-Pick the one that suits you. The short table below is enough to choose. The full table, with measured speed and cost, is the [evidence](../research/approach-a-overview.md#choose-a-database-provider).
+Pick the one that suits you. There is no default provider: the onboarding command needs you to name one. The short table below is enough to choose. The full table, with measured speed and cost, is the [evidence](../research/approach-a-overview.md#choose-a-database-provider).
 
 | Choice | Pick it when |
 | --- | --- |
-| PlanetScale, billed through Cloudflare (the default for a new site) | You want one Cloudflare bill and the least to manage. |
+| Your own MySQL, through Hyperdrive (`external`) | You run MySQL already, or want the faster page: it keeps the object cache versions on. |
+| PlanetScale, billed through Cloudflare (supported, slower) | You want one Cloudflare bill and the least to manage, and you accept about twice the queries a page (no triggers, so `OBJECT_CACHE_VERSIONS` is off; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)). |
 | Azure Database for MySQL (legacy) | Only the existing pc1202 run uses it, until #1705. Do not start a new site on it. |
-| An existing managed MySQL you already have | You already run Azure, PlanetScale, or another managed host. |
+| An existing managed MySQL you already have | You already run Azure, PlanetScale, or another managed host. Use `external` with its host. |
 
-Do not stand up a VPS only to host MySQL for approach A. Prefer a managed host.
+Do not stand up a VPS only to host MySQL for approach A. Use a managed host or one you already run.
 
 Before step 2, have these ready:
 
@@ -63,7 +64,7 @@ The onboarding step reads your provider choice and makes the Hyperdrive configur
 
 Output of this step: the id of one Hyperdrive configuration, plus the `SQL_MODE` the provider needs. Step 3 takes both as input.
 
-Set your Cloudflare account id and an API token that can edit Hyperdrive, then run the onboarding step for your provider. `<provider>` is one of `azure`, `planetscale`, `vultr`, `external`:
+Set your Cloudflare account id and an API token that can edit Hyperdrive, then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `azure`, `external`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
@@ -76,7 +77,7 @@ It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPE
 
 ### PlanetScale for a new site
 
-This is the default path for every new site, throwaway and test site (ps1204, #1707). Use one PlanetScale database per site. You can start with no PlanetScale account. The bill for the database goes to your Cloudflare account, not to a card on PlanetScale.
+This is one supported option, not the default (ps1204, #1707; #2301). PlanetScale: one Cloudflare bill, but slower (about twice the queries a page; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). Use one PlanetScale database per site. You can start with no PlanetScale account. The bill for the database goes to your Cloudflare account, not to a card on PlanetScale.
 
 #### Get PlanetScale through Cloudflare
 
@@ -312,7 +313,7 @@ node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID" 
 
 `add` prints the admin address, user and password once (#1779); copy the password then. `--token-file` saves the site token to a new file, mode 600 (a file that already exists is refused). You need that token to run the post-install check by hand or to finish a failed install, and it cannot be read back from the Worker. If the install fails, `add` exits 1 and prints the one step that finishes it.
 
-`--hyperdrive` is required for `--kind a` (it is the config id from onboarding). The CLI reads the configuration: a PlanetScale host gives the provider (and from it the SQL mode and the object cache versions off, #1722) and, for a direct host such as `us-east.connect.psdb.cloud`, the placement `aws:us-east-1` (#1766). It prints what it found. For another provider, `--placement` is required (#1063): the database's region as `<aws|gcp|azure>:<region>`, for example `azure:westus2`, so the Worker runs next to its database. Measured on #1054, a Worker across the country from its database was 2 to 5 times slower. `--placement none` places none, on purpose. `--hyperdrive-sql-mode` is only for a strict provider that the CLI cannot tell from the host. There is no SQLite migration step: the database lives in your provider, not in a Durable Object. See [deploy/provision/cli.mjs](../../deploy/provision/cli.mjs) (PR #243).
+`--hyperdrive` is required for `--kind a` on this path (it is the config id from onboarding). The npm command `worker add --kind a` takes `--hyperdrive <id>` or the opt-in `--planetscale`, and exits 2 with neither. The CLI reads the configuration: a PlanetScale host gives the provider (and from it the SQL mode and the object cache versions off, #1722) and, for a direct host such as `us-east.connect.psdb.cloud`, the placement `aws:us-east-1` (#1766). It prints what it found. For another provider, `--placement` is required (#1063): the database's region as `<aws|gcp|azure>:<region>`, for example `azure:westus2`, so the Worker runs next to its database. Measured on #1054, a Worker across the country from its database was 2 to 5 times slower. `--placement none` places none, on purpose. `--hyperdrive-sql-mode` is only for a strict provider that the CLI cannot tell from the host. There is no SQLite migration step: the database lives in your provider, not in a Durable Object. See [deploy/provision/cli.mjs](../../deploy/provision/cli.mjs) (PR #243).
 
 #### The npm package (no clone)
 

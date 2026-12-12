@@ -1,6 +1,11 @@
 # Start here on Workers Paid: one site, one command
 
-This page makes one WordPress site on your Cloudflare account with the MySQL option. The site is one Worker. Its database is MySQL on PlanetScale, billed through Cloudflare. You need no clone of this repository.
+This page makes one WordPress site on your Cloudflare account with the MySQL option. The site is one Worker. Its database is a MySQL you choose. You reach it through Hyperdrive. You need no clone of this repository.
+
+You choose the database. There is no default. `worker add --kind a` needs one of two flags and exits 2, before it makes anything, if you give neither or both:
+
+- `--hyperdrive <id>`: your own MySQL, through a Hyperdrive config you already have (from `pagefeather onboard external`, from `onboard azure` in a clone, or made by hand).
+- `--planetscale`: the command makes a PlanetScale database and the Hyperdrive config first. PlanetScale is a supported option: one Cloudflare bill, but slower (it has no triggers, so a page runs about twice the queries; [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)).
 
 On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For every other way to install, see [Other ways to install](other-ways-to-install.md).
 
@@ -9,9 +14,9 @@ On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For eve
 - **Plan.** Workers Paid ($5 a month). Workers Free is refused: Cloudflare rejects the Worker upload with code 100328, and without that setting PHP stops at the 10 ms CPU limit ([#2195](https://github.com/skyphusion-labs/pagefeather/issues/2195), [limits](limits.md#the-npm-package-npx-pagefeather)).
 - **What it costs a month.** The figures come from [cost.md](cost.md), read on the dates shown. Prices change. Check them before you rely on them.
   - Workers Paid: $5 (read 2026-11-06).
-  - One PlanetScale PS-10 database made through Cloudflare: about $39 on the Cloudflare bill (measured 2026-11-09). PS-10 is the smallest MySQL plan (read 2026-12-08).
-  - So one site is about $44 a month.
-  - **The database bills until it is deleted,** also when nobody visits the site. `worker remove` does not delete it (see [Remove the site](#remove-the-site)). Traffic is extra and metered.
+  - Your own MySQL: what your host charges. This page does not price it.
+  - If you choose `--planetscale`: one PlanetScale PS-10 database made through Cloudflare, about $39 on the Cloudflare bill (measured 2026-11-09). PS-10 is the smallest MySQL plan (read 2026-12-08). With the $5, that is about $44 a month for that choice.
+  - **A database that bills bills until it is deleted,** also when nobody visits the site. `worker remove` does not delete it (see [Remove the site](#remove-the-site)). Traffic is extra and metered.
 - **Limits, measured.**
   - Every query costs about 15 ms and a post save makes about 100 of them. WooCommerce admin screens and bulk product edits take seconds ([limits: #1078](limits.md#woocommerce-admin-screens-and-bulk-product-edits-are-slow-on-the-mysql-option-1078); [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)).
   - One MySQL query may take at most 30 s ([limits: #1359](limits.md#a-database-query-is-cut-off-after-30-s-on-the-mysql-option-1359)).
@@ -26,8 +31,9 @@ On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For eve
 
 - A Cloudflare account on **Workers Paid**, with a **workers.dev** name chosen (Cloudflare asks the first time you open **Workers & Pages**). Check the plan first: see [Check the plan](#check-the-plan).
 - Node.js 22 or later. The command stops at once on an older Node and runs nothing.
-- `pscale`, the PlanetScale command line, and a PlanetScale account. The steps to get both are in [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare).
-- A Cloudflare API token and, for PlanetScale, a service token. The permission list is in [Start here: MySQL, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). The groups this command calls are Workers Scripts, Workers KV Storage, Workers R2 Storage, Hyperdrive and Hyperdrive PlanetScale Setup, all Edit. They are named from the code, not measured with a token that has only these groups. Set an end date on the token and delete it when you are done. Cloudflare has no narrower scope than the account, so use a separate test account if the account holds other work.
+- A MySQL database you can reach, and its Hyperdrive config id. If you do not have one, `npx pagefeather@<version> onboard external --name <config-name>` makes the config for a MySQL you already run ([onboarding](onboarding.md)).
+- Only if you choose `--planetscale`: `pscale`, the PlanetScale command line, and a PlanetScale account. The steps to get both are in [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare).
+- A Cloudflare API token and, for `--planetscale`, a service token. The permission list is in [Start here: MySQL, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). The groups this command calls are Workers Scripts, Workers KV Storage, Workers R2 Storage, Hyperdrive and Hyperdrive PlanetScale Setup, all Edit. They are named from the code, not measured with a token that has only these groups. Set an end date on the token and delete it when you are done. Cloudflare has no narrower scope than the account, so use a separate test account if the account holds other work.
 - A computer with macOS or Linux. On Windows, use WSL.
 
 Every secret comes from the environment. The command refuses a secret on the command line.
@@ -36,22 +42,31 @@ Every secret comes from the environment. The command refuses a secret on the com
 
 `worker add` checks the plan first, before it makes anything. On Workers Free it stops with exit 2 and makes no database.
 
+It checks your flags even before that. With neither `--hyperdrive` nor `--planetscale`, or with both, it exits 2 and makes no request.
+
 ## Make the site
 
 Run these in an empty folder. Put your values in place of the dots. Choose a short site name in place of `my-site`: lower-case letters, digits and hyphens.
 
 ```sh
 mkdir my-site && cd my-site
-export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... PSCALE_ORG=...
-export PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
-npx pagefeather@<version> worker add --kind a my-site --token-file ./my-site.token
+export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=...
+# Your own MySQL, through a Hyperdrive config you have:
+npx pagefeather@<version> worker add --kind a my-site --hyperdrive <config-id> --placement <aws|gcp|azure>:<region> --token-file ./my-site.token
+```
+
+To make a PlanetScale database instead (a supported option: one Cloudflare bill, but slower), give `--planetscale` and the PlanetScale values in place of `--hyperdrive`:
+
+```sh
+export PSCALE_ORG=... PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
+npx pagefeather@<version> worker add --kind a my-site --planetscale --token-file ./my-site.token
 ```
 
 - **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). The `worker` command is on `main` and in no release yet: the latest release, 0.4.3, does not have it (`git tag --contains 45dc1bbb` lists no tag, read 2026-12-11). Use the first release after 0.4.3. Until then, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
-- The one command checks the plan, fetches the bundle, then makes the PlanetScale database and the Hyperdrive config (named after the site), then makes the Worker, marks it as yours (the tag `pagefeather-standalone`), installs WordPress and checks the site. It prints no secret. It prints a JSON summary with the site address, the check result and the database name, and the login page last.
-- To use a Hyperdrive config you made yourself, add `--hyperdrive <id>`. Then no database is made.
+- The one command checks the plan, fetches the bundle, then (with `--planetscale` only) makes the PlanetScale database and the Hyperdrive config (named after the site), then makes the Worker, marks it as yours (the tag `pagefeather-standalone`), installs WordPress and checks the site. It prints no secret. It prints a JSON summary with the site address and the check result (and the database name, with `--planetscale`), and the login page last.
+- With `--hyperdrive <id>`, no database is made and the placement is required.
 - **It never prints the admin password.** It writes `my-site.admin.json` (mode 600) with the user and the password. Log in, change the password, then delete that file.
-- **Exit codes.** 0 is done. 1 means the site was made but the post-install check failed; the site stays, and the message says how to run the check again. 2 is a refusal: before the database step nothing was made; after it, the message names the Hyperdrive config and the PlanetScale database left behind (the database bills until you delete it). 3 means something was left behind or the site was not yet reachable for the check, and the message names it.
+- **Exit codes.** 0 is done. 1 means the site was made but the post-install check failed; the site stays, and the message says how to run the check again. 2 is a refusal: no flag or both flags, or a stop before the database step, made nothing; a stop after a `--planetscale` database step names the Hyperdrive config and the PlanetScale database left behind (the database bills until you delete it). 3 means something was left behind or the site was not yet reachable for the check, and the message names it.
 - `worker add` refuses a name that already exists, also one that you made by hand. It never overwrites a Worker.
 
 ## Open your site
@@ -61,7 +76,7 @@ npx pagefeather@<version> worker add --kind a my-site --token-file ./my-site.tok
 
 ## Remove the site
 
-**This deletes the site, and the database step cannot be undone.** Make a copy of your content first if you want to keep it.
+**This deletes the site. Deleting a database cannot be undone.** Make a copy of your content first if you want to keep it.
 
 1. Delete the Worker:
 
@@ -70,13 +85,13 @@ npx pagefeather@<version> worker add --kind a my-site --token-file ./my-site.tok
    ```
 
    It acts only on a Worker that carries the `pagefeather-standalone` mark. It deletes the Worker and its cache namespace. It never deletes the database, the Hyperdrive config or the media bucket, and it says so. `--delete-data` is refused for this kind. If you run it within 2 minutes of `worker add`, it may refuse because of the account's read lag. Wait 3 minutes and run it again.
-2. Delete the database. A database that is kept still bills.
+2. Delete the database if you made one only for this site. A database that is kept still bills. For your own MySQL, use your host's tools. For a PlanetScale database made by `--planetscale`:
 
    ```sh
    pscale database delete <database> --org "$PSCALE_ORG" --force
    ```
 
-   `<database>` is `database.name` in the JSON summary of `worker add`. If you used `--hyperdrive`, it is the database you made yourself. `--force` is needed when there is no terminal ([why](onboarding.md#get-planetscale-through-cloudflare)). The Hyperdrive config `my-site` stays on your account until you delete it too ([how](../../deploy/onboard/README.md)).
+   `<database>` is `database.name` in the JSON summary of `worker add`. `--force` is needed when there is no terminal ([why](onboarding.md#get-planetscale-through-cloudflare)). The Hyperdrive config `my-site` stays on your account until you delete it too ([how](../../deploy/onboard/README.md)).
 3. Delete the token file `my-site.token` and the admin file `my-site.admin.json`, and delete the API token in Cloudflare.
 
 ## Other ways to install

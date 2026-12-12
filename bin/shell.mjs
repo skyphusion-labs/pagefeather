@@ -19,10 +19,13 @@ const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and t
 // anything else (negative, 256 or more, a string, null) is 1. Never 0 by accident, never a modulo of 256.
 export const exitCodeOf = (v) => ((v === undefined || v === 0) ? 0 : (Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1));
 
-export const ONBOARD_PROVIDERS = ['planetscale', 'external'];
+export const ONBOARD_PROVIDERS = ['external', 'planetscale']; // plain order; no provider is the default (#2301)
 const KEY_SHAPE = /AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|xox[bap]-[A-Za-z0-9-]{10,}|pscale_(tkn|pw)_[A-Za-z0-9_.-]{20,}/;
 
 const ONBOARD_USAGE = `usage: pagefeather onboard <${ONBOARD_PROVIDERS.join('|')}> --name <config-name> [--out FILE] [--dry-run | --check]\n`
+  + 'The provider is required. There is no default.\n'
+  + '  external     your own MySQL, reached through Hyperdrive\n'
+  + '  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)\n'
   + 'The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.\n'
   + 'azure and vultr are not available through the package: they need a clone of the repository (deploy/onboard).';
 
@@ -59,12 +62,12 @@ export const WFP_SUBCOMMANDS = {
 export const SUBCOMMANDS = {
   wfp: { about: 'Workers for Platforms: setup, teardown and site (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
   onboard: {
-    about: 'make a Hyperdrive config for a PlanetScale or an existing external MySQL',
+    about: 'make a Hyperdrive config for your own MySQL (external) or for PlanetScale (one Cloudflare bill, but slower)',
     usage: async () => ONBOARD_USAGE,
     run: async (argv, env) => {
       if (!ONBOARD_PROVIDERS.includes(argv[0])) {
         const named = ['azure', 'vultr'].includes(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
-        throw new Error(`${named}${ONBOARD_USAGE}`);
+        throw Object.assign(new Error(`${named}${ONBOARD_USAGE}`), { exitCode: 2 }); // a refusal: nothing was run
       }
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
     },
