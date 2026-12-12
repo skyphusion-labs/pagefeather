@@ -289,7 +289,7 @@ The import's rules, refusals and steps are in [`deploy/import/README.md`](../imp
 
 The live proof of this path is the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run in full. One run is measured: a MySQL-dump `site import` on a `b-dosql` site on Workers for Platforms, Workers Paid, at main `fcefa1f60302`, with source WordPress 7.1.5. It passed ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618732103)): the posts, pages, media, users, theme and plugins matched, and the source passwords worked. It was not run for a `SQLITE` source, for a kind a site, or with a SaaS zone or a custom domain. A source newer than the build's WordPress (7.2 at that time) sends the admin to `upgrade.php` (see `deploy/import/README.md`).
 
-Tests (offline): `site-cmd-test.sh` refuses `site import` with no source, for a site that does not exist and for a bad name, with no write to the account. `tf-test.sh` checks the key's graph. The caller-key path of `import.sh` (MEDIA_BUCKET, R2_ENDPOINT, R2_KEY_ID and R2_SECRET) has no offline test; it runs end to end only against a live site.
+Tests (offline): `site-cmd-test.sh` refuses `site import` with no source, for a site that does not exist and for a bad name, with no write to the account. `tf-test.sh` checks the key's graph. [`deploy/import/tests/media-mint-test.sh`](../import/tests/media-mint-test.sh) runs the media step of `import.sh` with caller-provided `MEDIA_BUCKET`, `R2_ENDPOINT`, `R2_KEY_ID` and `R2_SECRET`. It checks that the uploader sends one object to a local S3 fixture, finds the same object on its check pass and makes no Terraform calls.
 
 ## Updating a site
 
