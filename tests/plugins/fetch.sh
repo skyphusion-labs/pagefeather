@@ -23,6 +23,28 @@ case $list in */*) ;; *) list=$here/$list ;; esac
 [ -f "$list" ] || { echo "fetch: no list $list" >&2; exit 2; }
 cache=${FETCH_CACHE:-$here/../../runtime/build/cache}/${kind}s
 mkdir -p "$cache" "$dest"
+zip_matches() {
+  printf '%s  %s\n' "$1" "$2" | shasum -a 256 -c - >/dev/null 2>&1
+}
+
+fetch_zip() (
+  local z=$1 sha=$2 url=$3 fallback=$4 tmp attempt
+  if [ -f "$z" ]; then
+    zip_matches "$sha" "$z" && exit 0
+    rm -f -- "$z" || exit 1
+  fi
+  tmp=$(mktemp "${z}.part.XXXXXX") || exit 1
+  trap 'rm -f -- "$tmp"' EXIT
+  for attempt in 1 2 3; do
+    if { curl -q -sfL "$url" -o "$tmp" || curl -q -sfL "$fallback" -o "$tmp"; } && zip_matches "$sha" "$tmp"; then
+      mv -f -- "$tmp" "$z"
+      exit $?
+    fi
+    if [ "$attempt" -lt 3 ]; then sleep "$attempt"; fi
+  done
+  exit 1
+)
+
 want=" $* "
 found=" "
 while read -r slug ver sha _; do
@@ -33,9 +55,8 @@ while read -r slug ver sha _; do
   # Some plugins have no zip for their current version (no tag): duplicate-page
   # 4.5.9 answered 404 at <slug>.<ver>.zip and is at <slug>.zip (2026-11-05).
   # The SHA-256 check below refuses the fallback once the plugin moves on.
-  [ -f "$z" ] || curl -q -sfL "https://downloads.wordpress.org/$kind/$slug.$ver.zip" -o "$z" \
-    || curl -q -sfL "https://downloads.wordpress.org/$kind/$slug.zip" -o "$z"
-  echo "$sha  $z" | shasum -a 256 -c - >/dev/null || { echo "fetch: $kind $slug $ver: the zip does not match the pinned SHA-256; refused" >&2; exit 1; }
+  fetch_zip "$z" "$sha" "https://downloads.wordpress.org/$kind/$slug.$ver.zip" \
+    "https://downloads.wordpress.org/$kind/$slug.zip" || { echo "fetch: $kind $slug $ver: the zip could not be fetched or does not match the pinned SHA-256; refused" >&2; exit 1; }
   rm -rf "${dest:?}/$slug"
   unzip -q "$z" -d "$dest"
   [ -d "$dest/$slug" ] || { echo "fetch: $kind $slug: the zip has no $slug/ directory; refused" >&2; exit 1; }
