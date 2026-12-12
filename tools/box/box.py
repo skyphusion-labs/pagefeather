@@ -491,8 +491,8 @@ def create(api, label, user_data, region, plan, os_id=2284, v6_wait_s=60, v6_pol
 
 
 def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None, creds2_key=None):
-    """Delete the instance, then the firewall; read both back gone. With st and creds_key it also reads the creds object: if it is
-    it might be there it is deleted. The destroy fails on an unreadable HEAD or if the final HEAD does not read 404."""
+    """Delete the instance, then the firewall; read both back gone. With st and creds_key it also reads the creds object: unless
+    it reads 404 it is deleted. The destroy fails on an unreadable HEAD or if the final HEAD does not read 404."""
     out = {"instance_delete": api.call("DELETE", "/instances/" + instance_id)[0] if instance_id else None}
     time.sleep(settle_s)  # Vultr detaches the firewall from a deleted instance a few seconds later
     out["firewall_delete"] = api.call("DELETE", "/firewalls/" + firewall_id)[0] if firewall_id else None
