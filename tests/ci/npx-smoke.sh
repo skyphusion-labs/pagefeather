@@ -33,7 +33,10 @@ case "$out" in *"site add"*) echo "PASS site --help prints the usage";; *) echo 
 out=$(npx --yes "$spec" onboard --help 2>&1); rc=$?
 check "npx file:<tarball> onboard --help exits 0" 0 "$rc"
 out=$(npx --yes "$spec" onboard azure --name x --dry-run 2>&1); rc=$?
-check "npx file:<tarball> onboard azure is refused (exit 1)" 1 "$rc"
+check "npx file:<tarball> onboard azure is refused (exit 2)" 2 "$rc"
+out=$(npx --yes "$spec" onboard 2>&1); rc=$?
+check "npx file:<tarball> onboard with no provider is refused (exit 2, #2301)" 2 "$rc"
+case "$out" in *"no default"*) echo "PASS onboard with no provider says there is no default";; *) echo "FAIL onboard with no provider says there is no default: $out"; fail=1;; esac
 out=$(npx --yes "$spec" onboard planetscale --name smoke-db --dry-run 2>&1); rc=$?
 check "npx file:<tarball> onboard planetscale --dry-run works with no network" 0 "$rc"
 
