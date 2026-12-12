@@ -77,15 +77,8 @@ export function ocStore(k, v, exp, oc) {
 	for (const kk of oc.objectCache.keys()) { if (oc.objectCacheBytes <= oc.objectCacheCap) break; objectCacheDrop(kk, oc); }
 	return true;
 }
-// Invalidation cancels writes still held by the request or the undo log.
-function cancelHeldCacheWrites(oc, undo, matches) {
-	if (oc.ocReq) {
-		for (const key of oc.ocReq.optKeys) {
-			if (!matches(key)) continue;
-			oc.ocReq.held.delete(key);
-			oc.ocReq.optKeys.delete(key);
-		}
-	}
+// Invalidation cancels writes still deferred by the undo log. (skyphusion-labs/pagefeather#2307: the request keeps no held writes of its own.)
+function cancelHeldCacheWrites(undo, matches) {
 	undo?.cancelDeferred(matches);
 }
 // #734: a missing versions table is logged once per isolate (m: ocv), so deploy/doctor can warn.
@@ -157,7 +150,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		if (getUndoLog()) for (const k of op.k) getUndoLog().touch(k);
 		if (oc.ocReq) for (const k of op.k) oc.ocReq.writes.add(k); // #766
 		const keys = new Set(op.k);
-		cancelHeldCacheWrites(oc, getUndoLog(), (key) => keys.has(key));
+		cancelHeldCacheWrites(getUndoLog(), (key) => keys.has(key));
 		let n = 0;
 		for (const k of op.k) { ocCount(k, "del", stats); if (objectCacheDrop(k, oc)) n++; if (l2 && oc.ocCtx) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocKvKey(k))); } catch {} } }
 		return { n };
@@ -168,13 +161,13 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		return { ok: true, n: oc.objectCacheCap };
 	}
 	if (op.op === 'flush') {
-		cancelHeldCacheWrites(oc, getUndoLog(), () => true);
+		cancelHeldCacheWrites(getUndoLog(), () => true);
 		objectCacheClear(oc);
 		return { ok: true };
 	}
 	if (op.op === 'flush_group') {
 		const matches = (key) => key.startsWith(op.g);
-		cancelHeldCacheWrites(oc, getUndoLog(), matches);
+		cancelHeldCacheWrites(getUndoLog(), matches);
 		for (const k of [...oc.objectCache.keys()]) if (matches(k)) objectCacheDrop(k, oc);
 		return { ok: true };
 	}

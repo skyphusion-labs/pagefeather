@@ -180,3 +180,18 @@ test('every ocCtx line in index.js reads or writes the one oc object; none is a 
 	assert.ok(/if \(oc\.ocCtx && oc\.ocCtx\.inObject\) return httpOpRun\(\{ \.\.\.op, blocking: true \}, ctx\);/.test(src), 'httpOp: in an object a request is awaited');
 	assert.ok(/schedulePurge\(oc\.ocCtx, ctx\.env, ctx\.purge\)/.test(src));
 });
+
+// skyphusion-labs/pagefeather#2307: the request state made by ocReqBegin has no options-hold fields any more (f59bb201 still read them in
+// cancelHeldCacheWrites: "optKeys is not iterable" on the first set or del of a request, so every REST write failed).
+test('a set and a del with a fresh request state (ocReqBegin) work, and a del cancels the undo log deferred writes', async () => {
+	const oc = newOc(), stats = newStats();
+	ocReqBegin(oc);
+	const cancelled = [];
+	const undo = { touch() {}, defer: () => false, pluginStatusHeld: () => false, cancelDeferred: (m) => cancelled.push(m('options\0v1\0wp_:x')) };
+	const o = { oc, stats, getUndoLog: () => undo };
+	assert.deepEqual(await run({ op: 'set', k: 'options\0v1\0wp_:x', v: 'AAAA', ttl: 0 }, o), { ok: true });
+	assert.deepEqual(await run({ op: 'del', k: ['options\0v1\0wp_:x'] }, o), { n: 1 });
+	assert.equal(oc.objectCache.size, 0);
+	assert.deepEqual(cancelled, [true], 'the matcher the del passed matches its own key');
+	assert.ok(oc.ocReq.writes.has('options\0v1\0wp_:x'));
+});
