@@ -6,6 +6,8 @@ This page is for you if you must put the sample store into a fresh MySQL server 
 
 If your network does reach port 3306, you do not need this page. Set `A_LOAD_VIA=mysql` and run the loader; see "The bulk load on kind a goes through the `mysql` client" in the [import guide](../../deploy/import/README.md).
 
+**Azure MySQL as the box-job database (pagefeather#2309).** The recipe fits the shared Azure MySQL server. Use the per-site user and database that the lead made for the arm, never the admin login. Azure requires TLS, so run the `mysql` client with `--ssl-mode=VERIFY_IDENTITY` and a CA bundle file (`--ssl-ca=<file>`). Azure documents DigiCert Global Root G2 and the Microsoft RSA Root CA 2017 as the roots for its MySQL flexible servers; use the combined bundle from the Azure page "Configure SSL/TLS" for Azure Database for MySQL, because the roots changed over time. This page does not hold the file, and it was not measured against a live Azure server in this change. In the loader, set `MYSQL_SSL_CA` to that file (see the import guide). Run the box job with `MYSQL_PROVIDER=azure`; see [conformance.md](../runbooks/conformance.md) section 7.
+
 ## 1. Check port 3306 first
 
 Run a TCP test from the laptop to the server on 3306. Run the same test to `portquiz.net` on 3306 and on 3307. On 2026-12-06 all three timed out and 443 passed. If 3306 passes for you, stop here and use the note above.

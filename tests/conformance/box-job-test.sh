@@ -468,7 +468,7 @@ exit "$(cat "$AR/site.rc" 2>/dev/null || echo 0)"
 STUB
   chmod +x "$AR/pf/deploy/wfp/site" "$AR/pf/deploy/deploy.sh"
   printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$gj" > "$AR/grants.json"
-  ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; SITE_KIND=$kind; ARMS="${TEST_ARMS:-wp wc wc-api}"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}; OBJECT_CACHE_SEQLOCK=${TEST_SEQ:-}; OBJECT_CACHE_L2=${TEST_L2:-}; BOOT_SQL_PREFETCH=${TEST_BSP:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
+  ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=${TEST_MP:-planetscale}; SITE_KIND=$kind; ARMS="${TEST_ARMS:-wp wc wc-api}"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}; OBJECT_CACHE_SEQLOCK=${TEST_SEQ:-}; OBJECT_CACHE_L2=${TEST_L2:-}; BOOT_SQL_PREFETCH=${TEST_BSP:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
     SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=$gc; STATE_CODE=$stc; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
     for f in cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite; do eval "$(fn "$sc" $f)"; done
     log() { :; }; sleep() { :; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
@@ -958,9 +958,52 @@ envcheck() {  # envcheck <script> <root>: the real mysql_env; prints provider|sq
 }
 R=$T/pv; mkroot "$R" "$here"; mysql_creds "$R"
 ok "mysql_env names HYPERDRIVE_PROVIDER=planetscale and sets NO sql mode (the provider table derives it; the old Azure default is gone)" "$([ "$(envcheck "$here/box-job.sh" "$R")" = "planetscale|unset|$MYPW1" ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/pv1.sh" '  export HYPERDRIVE_PROVIDER=planetscale
+mutate "$here/box-job.sh" "$T/m/pv1.sh" '  export HYPERDRIVE_PROVIDER=${MYSQL_PROVIDER:-planetscale}
 ' ''
 ok "MUTANT HYPERDRIVE_PROVIDER not set: the provider assertion goes red (kind a site add does not derive it from the host)" "$([ "$(envcheck "$T/m/pv1.sh" "$R")" != "planetscale|unset|$MYPW1" ] && echo 0 || echo 1)"
+
+echo "-- az1212 #2309: MYSQL_PROVIDER=azure (the Azure host rule, the user rule, HYPERDRIVE_PROVIDER)"
+AZH=pfaz-test.mysql.database.azure.com
+az_creds() {  # az_creds <root> [WP user] [host]: the MySQL tier keys with an Azure host (and a per-database user)
+  mysql_creds "$1" bl1203a "${2:-wpusr}"; sed -i.bak "s/^MYSQL_HOST=.*/MYSQL_HOST=${3:-$AZH}/" "$1/creds.env"
+}
+R=$T/az-ok; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "AZ1: an Azure host with a short per-database user passes the preflight with MYSQL_PROVIDER=azure (the run reaches the first API call)" "$(wentOn "$R")"
+ok "AZ2: the preflight prints the provider and that the versions cache is expected ON" "$(grep -q 'MYSQL_PROVIDER=azure: HYPERDRIVE_PROVIDER=azure, the object-cache versions cache is expected ON' "$R/preflight.out" 2>/dev/null && echo 0 || echo 1)"
+R=$T/az-def; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
+ok "AZ3: the same Azure host is refused with the default provider (planetscale)" "$(refused "$R" && grep -q 'not a PlanetScale direct host' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/az-ps; mkroot "$R" "$here"; mysql_creds "$R" bl1203a wpusr; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "AZ4: a PlanetScale host is refused with MYSQL_PROVIDER=azure" "$(refused "$R" && grep -q 'not an Azure MySQL host' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/az-ev; mkroot "$R" "$here"; az_creds "$R" wpusr evil.mysql.database.azure.com.example.test; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "AZ5: an Azure host rule is anchored (a host that only CONTAINS .mysql.database.azure.com is refused)" "$(refused "$R" && echo 0 || echo 1)"
+R=$T/az-unk; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=vultr
+ok "AZ6: an unknown provider is refused" "$(refused "$R" && grep -q 'MYSQL_PROVIDER must be planetscale or azure' "$R/out/STOP.txt" && echo 0 || echo 1)"
+for adm in pfadmin azure_superuser root; do
+  R=$T/az-adm-$adm; mkroot "$R" "$here"; az_creds "$R" $adm; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+  ok "AZ7: the admin login name $adm is refused on azure, and its value is not in STOP.txt" "$(refused "$R" && grep -q 'MYSQL_USER_WP is an admin login name' "$R/out/STOP.txt" && ! grep -q "$adm" "$R/out/STOP.txt" && echo 0 || echo 1)"
+done
+R=$T/az-long; mkroot "$R" "$here"; az_creds "$R" abcdefghijklmnopqrstuvwxyz0123456; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "AZ8: an Azure user of 33 characters is refused" "$(refused "$R" && grep -q 'not an Azure MySQL user name' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/az-same; mkroot "$R" "$here"; mysql_creds "$R" bl1203awpdb bl1203awpdb; sed -i.bak "s/^MYSQL_HOST=.*/MYSQL_HOST=$AZH/" "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "AZ9: an Azure user equal to the database name is still refused" "$(refused "$R" && grep -q 'MYSQL_USER_WP is the database name' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/az-ps-short; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=planetscale
+ok "AZ10: planetscale is unchanged: a short user on a PlanetScale host is still refused by the 8 to 64 rule" "$(refused "$R" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/az1.sh" "[[ \$d =~ \$AZ_HOST_RE ]] ||" "true ||"
+R=$T/m-az1; mkroot "$R" "$here"; az_creds "$R" wpusr wpref-mysql.example.test; prerun "$R" "$T/m/az1.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "MUTANT the Azure host check removed: a non-Azure host gets through" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/az2.sh" 'case "$AZ_ADMIN_USERS" in *" $u "*)' 'case "$AZ_ADMIN_USERS" in *" NOPE_x "*)'
+R=$T/m-az2; mkroot "$R" "$here"; az_creds "$R" pfadmin; prerun "$R" "$T/m/az2.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "MUTANT the admin-login refusal removed: pfadmin gets through" "$(wentOn "$R")"
+R=$T/pv-az; mkroot "$R" "$here"; mysql_creds "$R"
+envcheck_az() { ( MYSQL_PROVIDER=azure; ROOT=$2; eval "$(fn "$1" cred)"; eval "$(fn "$1" mysql_pw)"; eval "$(fn "$1" mysql_env)"; mysql_env WP; printf '%s|%s' "$HYPERDRIVE_PROVIDER" "${HYPERDRIVE_SQL_MODE:-unset}" ); }
+ok "AZ11: mysql_env exports HYPERDRIVE_PROVIDER=azure for MYSQL_PROVIDER=azure and sets no sql mode" "$([ "$(envcheck_az "$here/box-job.sh" "$R")" = "azure|unset" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/az3.sh" '  export HYPERDRIVE_PROVIDER=${MYSQL_PROVIDER:-planetscale}' '  export HYPERDRIVE_PROVIDER=planetscale'
+ok "MUTANT mysql_env hardcodes planetscale again: the azure assertion goes red" "$([ "$(envcheck_az "$T/m/az3.sh" "$R")" != "azure|unset" ] && echo 0 || echo 1)"
+A=$T/az-add; TEST_MP=azure addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
+ok "AZ12: approach A deploys with HYPERDRIVE_PROVIDER=azure in the deploy subshell when MYSQL_PROVIDER=azure" "$(grep -q 'media=1 provider=azure sqlmode=unset' "$A/deploys" && echo 0 || echo 1)"
+A=$T/m-az-add; TEST_MP=azure addrun "$T/m/az3.sh" "$A" approach-a "$GOODG" 200
+ok "MUTANT the hardcode: the deploy subshell sees planetscale, so AZ12 goes red" "$(grep -q 'provider=azure' "$A/deploys" && echo 1 || echo 0)"
+ok "AZ13: conditions.txt names the provider and the versions cache expectation (source check of the conditions function)" "$(fn "$here/box-job.sh" conditions | grep -q 'HYPERDRIVE_PROVIDER=\$MYSQL_PROVIDER, object-cache versions cache expected' && echo 0 || echo 1)"
 
 echo "-- stack_env and the site map guard (read before any site is added; the production site map is refused BY ID)"
 sgrun() {  # sgrun <root> <script> <kv id or ->: the real stack_env + sitemap_guard; the stub lib.sh answers tfr shared output from <root>/tfvals/kv_namespace_id
