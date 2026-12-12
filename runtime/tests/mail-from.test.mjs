@@ -1,7 +1,7 @@
 import { engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveMailFrom, sender, replyTo, sendEmailBinding, mailVarLines, undeliverable, deliverableRecipients } from '../mail-from.mjs';
+import { parseAddress, resolveMailFrom, sender, replyTo, sendEmailBinding, mailVarLines, undeliverable, deliverableRecipients } from '../mail-from.mjs';
 
 test('MAIL_FROM wins over the site host', () => {
 	assert.equal(resolveMailFrom({ MAIL_FROM: 'shop@shop.example.co', SITE_ORIGIN: 'https://other.example.co' }), 'shop@shop.example.co');
@@ -203,4 +203,9 @@ test('#1135 PRODUCTION: an unset, empty or blank MAIL_ALLOWED_TO is NO allowlist
 		assert.equal(r.reason, null);
 	}
 	assert.deepEqual(precheckRecipients({}, ['customer@gmail.com', 'load@example.com']).send, ['customer@gmail.com'], 'only #198 still applies');
+});
+
+test('parseAddress removes edge quotes and whitespace from a display name', () => {
+	assert.deepEqual(parseAddress(`"'  Ada O'Neil "' <ada@example.org>`), { name: "Ada O'Neil", email: 'ada@example.org' });
+	assert.deepEqual(parseAddress(`" ' " <ada@example.org>`), { name: '', email: 'ada@example.org' });
 });

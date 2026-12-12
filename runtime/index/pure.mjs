@@ -148,7 +148,10 @@ export function domainOfAddress(to) {
 // word boundary. WordPress sanitizes it again before it is stored.
 export function cleanAlt(text, cap) {
 	let s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
-	s = s.replace(/^["'“”]+|["'“”]+$/g, '').trim();
+	let first = 0, end = s.length;
+	while (first < end && /["'“”]/.test(s[first])) first++;
+	while (end > first && /["'“”]/.test(s[end - 1])) end--;
+	s = s.slice(first, end).trim();
 	s = s.replace(/^(the|this|an?)\s+(image|picture|photo|photograph)\s+(of|showing|shows|depicting|depicts|is of|is|featuring|features|containing|contains|portraying|portrays)\s+/i, '');
 	s = s.replace(/^(image|picture|photo|photograph)\s+of\s+/i, '');
 	s = s.replace(/^in\s+(this|the)\s+(image|picture|photo|photograph)\s*,?\s+/i, '');

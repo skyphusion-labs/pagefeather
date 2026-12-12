@@ -174,6 +174,10 @@ test('domainOfAddress: the domain only, lower-cased, capped, or null', () => {
 	assert.equal(domainOfAddress('a@' + 'd'.repeat(300)).length, 100);
 });
 
+test('cleanAlt trims edge quotes and keeps quotes inside the text', () => {
+	assert.equal(cleanAlt(`“"'cat's collar'”"`, 100), "Cat's collar");
+	assert.equal(cleanAlt('"""', 100), '');
+});
 test('cleanAlt: one line, no wrapping quotes, no opener, capped on a word', () => {
 	assert.equal(cleanAlt('  "This image shows   a red\nbarn at dusk."  ', 200), 'A red barn at dusk.');
 	assert.equal(cleanAlt('A photo of a dog', 200), 'A dog');

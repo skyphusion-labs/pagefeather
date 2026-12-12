@@ -58,7 +58,11 @@ export function parseAddress(raw) {
 	const s = String(raw || '').trim();
 	const wrapped = s.match(/^(.*)<([^>]+)>\s*$/);
 	if (wrapped) {
-		const name = wrapped[1].replace(/^["'\s]+|["'\s]+$/g, '').trim();
+		const display = wrapped[1];
+		let first = 0, end = display.length;
+		while (first < end && /["'\s]/.test(display[first])) first++;
+		while (end > first && /["'\s]/.test(display[end - 1])) end--;
+		const name = display.slice(first, end);
 		return { name, email: wrapped[2].trim() };
 	}
 	if (s.includes('@') && !s.includes(' ')) return { name: '', email: s };
