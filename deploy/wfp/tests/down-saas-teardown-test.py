@@ -217,6 +217,8 @@ CASES = [
     ("list 500, namespace 500: unknown", dict(list=SRV, one=SRV, ns=SRV), NONE, "unknown"),
     ("list 500, namespace 404 (state none): the namespace is gone, so its scripts are", dict(list=SRV, one=SRV, ns=NF), NONE, "gone"),
     ("list 404, namespace answers junk (200 with no body): unknown", dict(list=NF, one=NF, ns=(200, {})), NONE, "unknown"),
+    ("namespace 404 with the wrong error code: unknown", dict(list=NF, one=NF, ns=(404, {"errors": [{"code": 10007}]})), NONE, "unknown"),
+    ("namespace 404 without a readable errors list: unknown", dict(list=NF, one=NF, ns=(404, None)), NONE, "unknown"),
     ("list ok without the script, script 404 (unchanged)", dict(list=LISTOK, one=NF, ns=NSOK), OTHER, "gone"),
     ("list ok WITH the script (unchanged)", dict(list=(200, {"success": True, "result": [{"id": "site-cacheprobe"}]}), one=(200, {"result": {"id": "site-cacheprobe"}}), ns=NSOK), OTHER, "present"),
     ("list ok without it, the single GET a ghost (unchanged)", dict(list=LISTOK, one=(200, {"success": True, "result": {"id": None, "script": {"id": None}}}), ns=NSOK), OTHER, "gone"),
@@ -306,9 +308,10 @@ mutant("only-the-phrase-half", G, "    if grep -qi 'fallback origin' \"$lg\"; th
 mutant("timeout-as-success", '        echo "REFUSED: the destroy was still refused', '        return 0; echo "REFUSED: the destroy was still refused')
 mutant("poll-zero-accepted", '[[ "$poll" =~ ^[1-9][0-9]*$ ]]', '[[ "$poll" =~ ^[0-9]+(\\.[0-9]+)?$ ]] && [ "$poll" != 0 ]')
 mutant("bound-checked-after-sleep", 'if [ $((SECONDS - t0 + poll)) -gt "$cap" ]; then', 'if [ $((SECONDS - t0)) -ge "$cap" ]; then')
-mutant("ns-check-removed", 'print("gone-ns" if nc == "404" else "unknown"); sys.exit()', 'print("unknown"); sys.exit()')
-mutant("list-404-as-gone", 'print("gone-ns" if nc == "404" else "unknown"); sys.exit()', 'print("gone-ns" if lc == "404" else "unknown"); sys.exit()')
-mutant("ns-200-as-gone", 'print("gone-ns" if nc == "404" else "unknown"); sys.exit()', 'print("gone-ns" if nc in ("404", "200") else "unknown"); sys.exit()')
+mutant("ns-check-removed", 'print("gone-ns" if nc == "404" and missing else "unknown"); sys.exit()', 'print("unknown"); sys.exit()')
+mutant("list-404-as-gone", 'print("gone-ns" if nc == "404" and missing else "unknown"); sys.exit()', 'print("gone-ns" if lc == "404" else "unknown"); sys.exit()')
+mutant("ns-200-as-gone", 'print("gone-ns" if nc == "404" and missing else "unknown"); sys.exit()', 'print("gone-ns" if nc == "200" or (nc == "404" and missing) else "unknown"); sys.exit()')
+mutant("any-namespace-404-as-gone", 'print("gone-ns" if nc == "404" and missing else "unknown"); sys.exit()', 'print("gone-ns" if nc == "404" else "unknown"); sys.exit()')
 mutant("state-comparison-dropped-from-the-404-arm", 'if [ "$ok" = 1 ]; then res=gone; else res=unknown; fi', 'res=gone')
 mutant("namespace-comparison-dropped", '[ "$n" = "$NAMESPACE" ] || { echo "REFUSED: the shared state holds', '[ "$n" = "$n" ] || { echo "REFUSED: the shared state holds')
 

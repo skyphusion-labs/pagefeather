@@ -1634,7 +1634,7 @@ ns_script_state() { # ns_script_state <script>
   local t; t=$(mktemp -d)
   api GET "/workers/dispatch/namespaces/$NAMESPACE/scripts?per_page=1000" > "$t/list"
   api GET "/workers/dispatch/namespaces/$NAMESPACE/scripts/$1" > "$t/one"
-  # #1983: when the list cannot be read, ask whether the NAMESPACE is there. A namespace that reads 404 is gone, and so are its scripts:
+  # #1983: when the list cannot be read, ask whether the NAMESPACE is there. A namespace 404 with code 100119 means it and its scripts are gone:
   # a rerun after a partial shared destroy must not stop at "unknown" on a script of a namespace that no longer exists.
   api GET "/workers/dispatch/namespaces/$NAMESPACE" > "$t/ns"
   local res
@@ -1650,8 +1650,10 @@ def read(p):
         return code, None
 lc, l = read(sys.argv[2]); oc, o = read(sys.argv[3]); nc, n = read(sys.argv[4])
 if lc != "200" or not isinstance(l, dict) or not isinstance(l.get("result"), list):
-    # the list is unreadable: only a namespace that reads 404 turns that into "gone" (never a 200, a 5xx or a body that cannot be read)
-    print("gone-ns" if nc == "404" else "unknown"); sys.exit()
+    # A generic 404 does not prove the namespace is gone.
+    errors = n.get("errors") if isinstance(n, dict) else None
+    missing = isinstance(errors, list) and any(isinstance(e, dict) and e.get("code") == 100119 for e in errors)
+    print("gone-ns" if nc == "404" and missing else "unknown"); sys.exit()
 def ids(x):
     return {x.get("id"), (x.get("script") or {}).get("id")} if isinstance(x, dict) else set()
 in_list = any(name in ids(x) for x in l["result"])
@@ -1670,7 +1672,7 @@ else:
 PY
 )
   rm -rf "$t"
-  # #1983 B1: a namespace that reads 404 is "gone" only when this deployment's namespace is the one that was destroyed: the state no longer
+  # #1983 B1: even with the expected namespace 404, the namespace must belong to this deployment: the state no longer
   # holds a namespace, or every one it holds is named $NAMESPACE. NAMESPACE is an input (default wp-wfp); a wrong one reads 404 too while the
   # script sits in the real namespace, and that must still stop. A state that cannot be read is unknown.
   if [ "$res" = gone-ns ]; then
