@@ -22,6 +22,31 @@ chk zarapo HEAP_PROBE=on THROWAWAY=1; ok "a deploy/live-sites/<name>.env site: r
 chk ggc-test HEAP_PROBE=on THROWAWAY=1; ok "a deploy/wfp/live-sites/<name> site (ggc-test): refused even with THROWAWAY=1" "$([ $? = 2 ] && grep -q 'ggc-test is a live site' "$T/chk.err" && echo 1 || echo 0)"
 chk ZaRaPo HEAP_PROBE=on THROWAWAY=1; ok "mixed-case standalone live site is refused and names its marker" "$([ $? = 2 ] && grep -Fq 'ZaRaPo is a live site (deploy/live-sites/zarapo.env)' "$T/chk.err" && echo 1 || echo 0)"
 chk GgC-TeSt HEAP_PROBE=on THROWAWAY=1; ok "mixed-case WfP live site is refused and names its marker" "$([ $? = 2 ] && grep -Fq 'GgC-TeSt is a live site (deploy/wfp/live-sites/ggc-test)' "$T/chk.err" && echo 1 || echo 0)"
+# #2118: the exact entry is readable by path even when the registry cannot be listed.
+R="$T/restricted"
+mkdir -p "$R/deploy/live-sites" "$R/deploy/wfp/live-sites" "$R/deploy/lib"
+cp "$ROOT/deploy/heap-probe.sh" "$R/deploy/heap-probe.sh"
+touch "$R/deploy/live-sites/one.env" "$R/deploy/wfp/live-sites/two"
+chmod 311 "$R/deploy/live-sites" "$R/deploy/wfp/live-sites"
+restricted_check() {
+  ROOT="$R" HEAP_PROBE=on THROWAWAY=1 bash -c '. "$1"; heap_probe_check "$2"' _ "$R/deploy/heap-probe.sh" "$1" 2> "$T/chk.err"
+}
+if [ -r "$R/deploy/live-sites" ] || [ -r "$R/deploy/wfp/live-sites" ]; then
+  echo "  skip restricted registries: this user can still list mode 311 directories"
+else
+  cp "$ROOT/deploy/lib/live-site.sh" "$R/deploy/lib/live-site.sh"
+  restricted_check one
+  ok "an exact standalone marker in an unreadable registry refuses the heap probe" "$([ "$?" = 2 ] && grep -Fq 'deploy/live-sites/one.env' "$T/chk.err" && echo 1 || echo 0)"
+  restricted_check two
+  ok "an exact WfP marker in an unreadable registry refuses the heap probe" "$([ "$?" = 2 ] && grep -Fq 'deploy/wfp/live-sites/two' "$T/chk.err" && echo 1 || echo 0)"
+
+  sed 's/\* "\$standalone"/\*/; s/\* "\$wfp"/\*/' "$ROOT/deploy/lib/live-site.sh" > "$R/deploy/lib/live-site.sh"
+  restricted_check one
+  ok "mutant without the exact standalone path sends the probe through" "$([ "$?" = 0 ] && echo 1 || echo 0)"
+  restricted_check two
+  ok "mutant without the exact WfP path sends the probe through" "$([ "$?" = 0 ] && echo 1 || echo 0)"
+fi
+chmod 700 "$R/deploy/live-sites" "$R/deploy/wfp/live-sites"
 chk '' HEAP_PROBE=on THROWAWAY=1; ok "no site name: refused (cannot be checked)" "$([ $? = 2 ] && grep -q "needs the site's name" "$T/chk.err" && echo 1 || echo 0)"
 chk ggc HEAP_PROBE=off; ok "off is allowed anywhere (it is the default)" "$([ $? = 0 ] && echo 1 || echo 0)"
 for bad in 1 yes ON true; do chk hb9x HEAP_PROBE=$bad THROWAWAY=1; ok "HEAP_PROBE=$bad: refused" "$([ $? = 2 ] && grep -q 'must be on, off or unset' "$T/chk.err" && echo 1 || echo 0)"; done
