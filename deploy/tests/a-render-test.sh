@@ -194,6 +194,17 @@ ok "#1526 http_allow_mode=unset keeps the default allow-list, not an empty one" 
 ok "#1526 an empty CRON_INTERVAL_MS writes no CRON_INTERVAL_MS line" "$(grep -q '^CRON_INTERVAL_MS' "$T/u1526.toml" && echo 0 || echo 1)"
 r1526 set > "$T/s1526.toml"
 ok "#1526 http_allow_mode=set with an empty list still denies every host" "$(grep -qx 'HTTP_ALLOW_HOSTS = ""' "$T/s1526.toml" && echo 1 || echo 0)"
+# #1548: kind a must refuse settings its render cannot write.
+for setting in 'PHP_INI={"opcache.pagefeather_lazy_unit":"hot"}' 'REMOTE_HOLD_KIB=8192'; do
+  name=${setting%%=*}
+  env "$setting" bash -c '
+    cd "$1" || exit
+    . deploy/wfp/lib.sh
+    out() { echo stub; }
+    SITE_KIND=a ACCOUNT_ID=x PLACEMENT=azure:westus2 render_user pfa1548 https://pfa1548.example.workers.dev
+  ' bash "$ROOT" > "$T/1548.toml" 2> "$T/1548.err"; rc=$?
+  ok "kind a refuses $name before it renders" "$([ "$rc" != 0 ] && ! [ -s "$T/1548.toml" ] && grep -Fq "$name" "$T/1548.err" && echo 1 || echo 0)"
+done
 echo "#1319: RENDER_WFP=1, deploy/wfp's kind a site: deploy.sh's variant a lines from the same render, minus four"
 # The ONE source (lib.sh render_user_a calls render_conf): the WfP render must equal deploy.sh's, setting by setting,
 # except the name (site-<name>), workers_dev (none in a namespace), [triggers] (a Cron Trigger never fires on a

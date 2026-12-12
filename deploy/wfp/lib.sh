@@ -931,6 +931,10 @@ render_user() { # render_user <site> <origin>
 # hyperdrive_id and oc_kv_id. A subshell, so render-conf.sh and a-settings.sh define nothing in this shell.
 render_user_a() {
   local s=$1 origin=$2 conf rc=0
+  local setting
+  for setting in PHP_INI REMOTE_HOLD_KIB; do
+    [ -z "${!setting:-}" ] || { echo "$setting is not rendered for a kind a site: unset it and retry" >&2; return 2; }
+  done
   local demo_lock=${DEMO_LOCK:-}
   case "$demo_lock" in
     ""|on) ;;
