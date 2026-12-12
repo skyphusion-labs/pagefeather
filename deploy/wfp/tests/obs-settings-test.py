@@ -33,10 +33,17 @@ def skey(path):
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _send(self, code, obj):
-        b = json.dumps(obj).encode(); self.send_response(code); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
+        self._send_bytes(code, json.dumps(obj).encode())
+    def _send_bytes(self, code, body):
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
     def do_GET(self):
         if failing(self): return
         state["paths"].append(("GET", self.path))
+        if self.path == "/workers/scripts/wp-error/settings":
+            return self._send_bytes(403, state["get_error"])
         if not self.path.endswith("/settings"):
             # #1859: where the live exports are read. A namespace script answers them on its script GET; an ordinary
             # Worker on the version of its latest deployment. no_exports_read: the read fails.
@@ -59,6 +66,8 @@ class H(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get("content-length", 0)); body = self.rfile.read(n).decode()
         if failing(self): return
         state["paths"].append(("PATCH", self.path))
+        if self.path == "/workers/scripts/wp-patch-error/settings":
+            return self._send(200, {"success": False, "errors": [{"message": state["patch_error"]}]})
         sent = json.loads(body[body.index("{"):body.rindex("}") + 1])
         obs = sent["observability"]
         # #2078 (cf1209-a2): Cloudflare answered 10002 on the settings PATCH. c10002 = how many of the redacting PATCHes
@@ -86,10 +95,29 @@ fails = 0
 def check(name, ok):
     global fails
     print(("PASS " if ok else "FAIL ") + name); fails += 0 if ok else 1
-def run(*args):
-    return subprocess.run([sys.executable, "-I", OBS, *args], env=env, capture_output=True, text=True)
+def run(*args, token="test"):
+    return subprocess.run([sys.executable, "-I", OBS, *args], env=dict(env, CLOUDFLARE_API_TOKEN=token), capture_output=True, text=True)
 
 on = {"enabled": True, "head_sampling_rate": 1}
+canary = "fixture-token-" + "z" * 27
+r = run("redact", "-", "wp-error", token=canary + "\n")
+check("invalid Authorization header fails without printing the token",
+      r.returncode == 1 and canary not in r.stdout + r.stderr and "ValueError" in r.stderr)
+state["get_error"] = (canary + " access denied " + "." * 150 + canary).encode()
+r = run("redact", "-", "wp-error", token=canary)
+check("HTTP error redacts both token copies before truncating the body",
+      r.returncode == 1 and canary[:20] not in r.stdout + r.stderr
+      and "access denied" in r.stderr and r.stderr.count("HTTP 403") == 1)
+state["get_error"] = b"access denied"
+r = run("redact", "-", "wp-error", token="")
+check("an empty token leaves the HTTP error message intact",
+      r.returncode == 1 and "access denied" in r.stderr and "[redacted]" not in r.stderr)
+state["settings"]["/workers/scripts/wp-patch-error/settings"] = dict(on)
+state["patch_error"] = "PATCH refused " + canary + "." * 210 + "past the limit"
+r = run("redact", "-", "wp-patch-error", token=canary)
+check("a failed PATCH prints a bounded message without the token",
+      r.returncode == 1 and "PATCH refused" in r.stderr
+      and canary not in r.stdout + r.stderr and "past the limit" not in r.stderr)
 state["settings"]["/workers/scripts/wp-a-lean/settings"] = dict(on)
 r = run("redact", "-", "wp-a-lean")
 check('"-" redacts an ordinary Worker: exit 0', r.returncode == 0)

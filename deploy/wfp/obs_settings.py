@@ -27,6 +27,7 @@ redaction, measured 2026-12-08), then sets logs and redaction in one script-sett
 """
 import json
 import os
+import re
 import sys
 import http.client
 import time
@@ -40,19 +41,38 @@ import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare A
 API = os.environ.get("WFP_API") or "https://api.cloudflare.com/client/v4/accounts/%s" % os.environ.get("ACCOUNT_ID", os.environ.get("CLOUDFLARE_ACCOUNT_ID", ""))
 
 
+def error_detail(message, token):
+    if token:
+        escaped = json.dumps(token)[1:-1]
+        message = re.sub("|".join(map(re.escape, (token, escaped))), "[redacted]", message)
+    return message.encode("utf-8", "replace")[:200].decode("utf-8", "replace")
+
+
 def call(method, path, body=None, ctype=None, idempotent=False):
-    req = urllib.request.Request(API + path, data=body, method=method, headers={"Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"]})
+    token = os.environ["CLOUDFLARE_API_TOKEN"]
+    req = urllib.request.Request(API + path, data=body, method=method, headers={"Authorization": "Bearer " + token})
     if ctype:
         req.add_header("Content-Type", ctype)
     try:
         d = json.load(cf_retry.urlopen(req, timeout=60, idempotent=idempotent))
     except urllib.error.HTTPError as e:
-        return {"success": False, "status": e.code, "errors": [{"message": e.read()[:200].decode("utf-8", "replace")}]}
+        # cf_retry buffers the body. Redact it before cutting the diagnostic.
+        detail = error_detail(e.read().decode("utf-8", "replace"), token)
+        return {"success": False, "status": e.code, "errors": [{"message": detail}]}
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
         # #1859 review: a dropped connection, a timeout or a body that is not JSON is a failed call, never a
         # traceback: a traceback skipped the logs-off fallback and left the logs on and unredacted.
-        return {"success": False, "status": None, "errors": [{"message": ("%s: %s" % (type(e).__name__, e))[:200]}]}
-    return d if isinstance(d, dict) else {"success": False, "status": None, "errors": [{"message": "the answer is not a JSON object"}]}
+        # Exception text can include the Authorization header.
+        return {"success": False, "status": None, "errors": [{"message": type(e).__name__}]}
+    if not isinstance(d, dict):
+        return {"success": False, "status": None, "errors": [{"message": "the answer is not a JSON object"}]}
+    if d.get("success"):
+        return d
+    errors = d.get("errors")
+    first = errors[0] if isinstance(errors, list) and errors else None
+    message = first.get("message") if isinstance(first, dict) else None
+    detail = error_detail(message, token) if isinstance(message, str) else "unexpected API response"
+    return {"success": False, "status": None, "errors": [{"message": detail}]}
 
 
 def settings_path(ns, script):
@@ -61,15 +81,27 @@ def settings_path(ns, script):
     return "/workers/dispatch/namespaces/%s/scripts/%s/settings" % (ns, script)
 
 
-def read_obs(ns, script):
-    """(True, the observability settings or None) when the settings read; (False, None) when they did not.
-    #1859 review: an unreadable settings GET (a 500, a 429, a dropped connection) is NOT "logs are off"."""
-    d = call("GET", settings_path(ns, script))
-    r = d.get("result") if d.get("success") else None
-    if not isinstance(r, dict):
-        return False, None
-    obs = r.get("observability")
-    return (True, obs) if obs is None or isinstance(obs, dict) else (False, None)
+def read_obs(ns, script, retry_initial=False):
+    """Return (True, settings or None) on a readable GET, or (False, None)."""
+    for wait in readback_delays() if retry_initial else (0,):
+        if wait:
+            time.sleep(wait)
+        d = call("GET", settings_path(ns, script))
+        r = d.get("result") if d.get("success") else None
+        if isinstance(r, dict):
+            obs = r.get("observability")
+            if obs is None or isinstance(obs, dict):
+                return True, obs
+        if retry_initial:
+            status = d.get("status")
+            errors = d.get("errors")
+            first = errors[0] if isinstance(errors, list) and errors else None
+            message = first.get("message") if isinstance(first, dict) else None
+            detail = message or "unexpected settings response"
+            print("obs settings: %s initial GET failed (HTTP %s): %r" % (script, status or "unknown", detail), file=sys.stderr)
+            if status in (401, 403):
+                break
+    return False, None
 
 
 def show(ns, script):
@@ -93,7 +125,7 @@ def landed(after, desired):
 def redact(ns, script, desired=None):
     """Redact the live logs (desired None), or APPLY desired (the config's observability, #1892): ONE PATCH
     that sets the logs on, redact_query_string and the kept exports together, read back."""
-    ok, obs = read_obs(ns, script)
+    ok, obs = read_obs(ns, script, retry_initial=True)
     if not ok:
         print("obs settings: %s: its settings could not be read, so it is not known whether its logs are on: not redacted" % script, file=sys.stderr)
         return 1
