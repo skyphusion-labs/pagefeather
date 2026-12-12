@@ -113,7 +113,20 @@ ok('1753: an empty or non-string host is "not known", not a refusal', resolvePro
 const PSH = 'x.connect.psdb.cloud';
 ok('1722: resolve: nothing stated, PlanetScale host -> planetscale', resolveProvider(undefined, PSH) === 'planetscale' && resolveProvider('', PSH) === 'planetscale' && resolveProvider(null, PSH) === 'planetscale');
 ok('1722: resolve: nothing stated, unknown host -> undefined', resolveProvider(undefined, 'db.example.com') === undefined);
-ok('1722: resolve: agreeing', resolveProvider('planetscale', PSH) === 'planetscale' && resolveProvider('azure', 'db.example.com') === 'azure');
+ok('1722: resolve: agreeing', resolveProvider('planetscale', PSH) === 'planetscale' && resolveProvider('azure', 'x.mysql.database.azure.com') === 'azure' && resolveProvider('external', 'db.example.com') === 'external');
+// #2306 (ernst F11): the Azure MySQL suffix is in the table, matched exactly with its leading dot, both directions.
+const AZH = 'srv1.mysql.database.azure.com';
+ok('2306 F11: an Azure host is azure, with nothing stated and with azure stated', providerFromHost(AZH) === 'azure' && resolveProvider(undefined, AZH) === 'azure' && resolveProvider('azure', AZH) === 'azure');
+ok('2306 F11: planetscale stated on an Azure host is refused', throws(() => resolveProvider('planetscale', AZH)));
+ok('2306 F11: azure stated on a PlanetScale host, and on a plain non-Azure host, is refused', throws(() => resolveProvider('azure', PSH)) && throws(() => resolveProvider('azure', 'db.example.com')));
+ok('2306 F11: external or vultr stated on an Azure host: external is kept (same capabilities), vultr is refused', resolveProvider('external', AZH) === 'external' && throws(() => resolveProvider('vultr', AZH)));
+for (const h of ['mysql.database.azure.com', '.mysql.database.azure.com', 'x.mysql.database.azure.com.example.com', 'evil-mysql.database.azure.com', 'xmysql.database.azure.com', 'a.mysql.database.azure.com..', 'x.mysql.database.azure.com/x']) {
+  ok(`2306 F11: look-alike ${JSON.stringify(h)} is not Azure`, providerFromHost(h) === null);
+}
+for (const h of ['SRV1.MYSQL.DATABASE.AZURE.COM', 'srv1.mysql.database.azure.com.', ' srv1.mysql.database.azure.com\n']) {
+  ok(`2306 F11: ${JSON.stringify(h)} is azure after the same normalising`, providerFromHost(h) === 'azure' && throws(() => resolveProvider('planetscale', h)));
+}
+ok('2306 F11: the azure refusal text holds no host', (() => { try { resolveProvider('azure', 'secret-db.example.com'); } catch (e) { return !/secret|example/.test(e.message) && /not an Azure MySQL host/.test(e.message); } return false; })());
 ok('1722: resolve: disagreeing is refused both ways', throws(() => resolveProvider('azure', PSH)) && throws(() => resolveProvider('planetscale', 'db.example.com')));
 for (const p of ['__proto__', 'constructor', 'PlanetScale', 5, ['planetscale'], {}, true]) ok(`1722: resolve: stated ${JSON.stringify(p)} is refused`, throws(() => resolveProvider(p, PSH)));
 

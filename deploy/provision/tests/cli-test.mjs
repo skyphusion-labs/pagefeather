@@ -57,7 +57,11 @@ ok('a custom WP_HOSTNAME WITH a SaaS zone is the core path', operatorSiteRefusal
   ok('1722: --provider planetscale on a PlanetScale host agrees', await resolveCliProvider(ctxFor(PS), parsed({ provider: 'planetscale' }), {}) === 'planetscale');
   ok('1722: HYPERDRIVE_PROVIDER planetscale on a PlanetScale host agrees', await resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: 'planetscale' }) === 'planetscale');
   ok('1722: an unknown host and no flag: no provider (as before)', await resolveCliProvider(ctxFor('db.example.com'), parsed(), {}) === undefined);
-  ok('1722: --provider azure on a non-PlanetScale host is kept', await resolveCliProvider(ctxFor('db.example.com'), parsed({ provider: 'azure' }), {}) === 'azure');
+  ok('2306 F11: --provider azure on a host that is not an Azure MySQL host is refused', /disagrees/.test(await rej(() => resolveCliProvider(ctxFor('db.example.com'), parsed({ provider: 'azure' }), {})) || ''));
+  ok('2306 F11: --provider azure on an Azure MySQL host is kept; nothing stated derives azure; planetscale on it is refused',
+    await resolveCliProvider(ctxFor('srv1.mysql.database.azure.com'), parsed({ provider: 'azure' }), {}) === 'azure'
+    && await resolveCliProvider(ctxFor('srv1.mysql.database.azure.com'), parsed(), {}) === 'azure'
+    && /disagrees/.test(await rej(() => resolveCliProvider(ctxFor('srv1.mysql.database.azure.com'), parsed({ provider: 'planetscale' }), {})) || ''));
   const d1 = await rej(() => resolveCliProvider(ctxFor(PS), parsed({ provider: 'azure' }), {}));
   ok('1722: --provider azure on a PlanetScale host is refused, no host in the text', /disagrees/.test(d1 || '') && !(d1 || '').includes('psdb'));
   ok('1722: HYPERDRIVE_PROVIDER azure on a PlanetScale host is refused', /disagrees/.test(await rej(() => resolveCliProvider(ctxFor(PS), parsed(), { HYPERDRIVE_PROVIDER: 'azure' })) || ''));
@@ -101,7 +105,7 @@ ok('a custom WP_HOSTNAME WITH a SaaS zone is the core path', operatorSiteRefusal
   ok('1766: --placement none stays none on purpose', e2.placement === 'none');
   const e3 = await run('us-east.connect.psdb.cloud', { provider: 'planetscale' });
   ok('1766: an explicit provider is not announced as derived', e3.provider === 'planetscale' && !e3.logs.some((l) => l.includes('provider planetscale')));
-  for (const h of ['db.example.com', 'wpref-mysql.mysql.database.azure.com', 'us-east.connect.psdb.cloud.example.com', 'evil-psdb.cloud', 'connect.psdb.cloud', 'a.b.connect.psdb.cloud']) {
+  for (const h of ['db.example.com', 'srv1.mysql.database.azure.com', 'us-east.connect.psdb.cloud.example.com', 'evil-psdb.cloud', 'connect.psdb.cloud', 'a.b.connect.psdb.cloud']) {
     const m = await rej(() => run(h, {}));
     ok(`1766: host ${h} gives no placement: the flag stays required, with today's message`, /add --kind a needs --placement <aws\|gcp\|azure>:<region>/.test(m || '') && /--placement none/.test(m || ''));
   }

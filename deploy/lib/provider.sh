@@ -32,7 +32,7 @@ provider_from_host() {
   case "$o" in
     host-provider:) return 0 ;;
     host-provider:*) HYPERDRIVE_PROVIDER=${o#host-provider:}; export HYPERDRIVE_PROVIDER
-      echo "  derived: HYPERDRIVE_PROVIDER=$HYPERDRIVE_PROVIDER (MYSQL_HOST $h is a PlanetScale host)" ;;
+      echo "  derived: HYPERDRIVE_PROVIDER=$HYPERDRIVE_PROVIDER (MYSQL_HOST $h is a $HYPERDRIVE_PROVIDER host)" ;;
     *) echo "provider table: provider-from-host gave no positive answer: refused" >&2; return 2 ;;
   esac
 }

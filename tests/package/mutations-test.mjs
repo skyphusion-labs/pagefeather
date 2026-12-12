@@ -81,8 +81,8 @@ mutant('a failed name read fails the command', 'shell-test.mjs', [['deploy/provi
 
 mutant('the account name read is fatal in main (printEffective throws when it is not read)', 'shell-test.mjs', [['deploy/provision/effective.mjs', "  const zoneId = env.WFP_SAAS_ZONE_ID || '';", "  if (ctx.acct && !acctName) throw new Error('account name not read');\n  const zoneId = env.WFP_SAAS_ZONE_ID || '';"]]);
 
-// TM-NP1209-23: planetscale and external only
-mutant('onboard accepts azure and vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['external', 'planetscale']; // plain", "['external', 'planetscale', 'azure', 'vultr']; // plain"]]);
+// TM-NP1209-23: azure, external and planetscale only (#2306)
+mutant('onboard accepts vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['azure', 'external', 'planetscale']; // plain", "['azure', 'external', 'planetscale', 'vultr']; // plain"]]);
 
 // TM-NP1209-24: the effective settings before the first write
 mutant('site remove prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await removeCommand", 'await removeCommand']]);

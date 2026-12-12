@@ -163,7 +163,9 @@ login; export HYPERDRIVE_PROVIDER=planetscale MYSQL_HOST=db.example.com; rm -f "
 check "HYPERDRIVE_PROVIDER=planetscale on a non-PlanetScale host: refused (the table's host check), mysql not run" "$rc:$(mysql_calls)" "1:0"
 login; export HYPERDRIVE_SQL_MODE=NO_ENGINE_SUBSTITUTION; rm -f "$T/calls"; run_client; rc=$?
 check "the site's recorded HYPERDRIVE_SQL_MODE is the mode, with no provider known" "$rc:$(first "$T/stdin")" "0:SET SESSION sql_mode='NO_ENGINE_SUBSTITUTION';"
-login; export HYPERDRIVE_PROVIDER=azure; rm -f "$T/calls" "$T/stdin"; run_client; rc=$?
+login; export HYPERDRIVE_PROVIDER=azure; rm -f "$T/calls"; run_client; rc=$?
+check "HYPERDRIVE_PROVIDER=azure on a non-Azure host: refused (the table's host check, #2306), mysql not run" "$rc:$(mysql_calls)" "1:0"
+login; export HYPERDRIVE_PROVIDER=azure MYSQL_HOST=pf-test.mysql.database.azure.com; rm -f "$T/calls" "$T/stdin"; run_client; rc=$?
 check "a provider with no mode (azure) emits no SET" "$rc:$(grep -c -i '^SET ' "$T/stdin"):$(first "$T/stdin" | cut -c1-10)" "0:0:DROP TABLE"
 login; rm -f "$T/calls" "$T/stdin"; run_client; rc=$?
 check "no provider and no recorded mode (a MariaDB or MySQL 8 host): no SET, the load is as before" "$rc:$(grep -c -i '^SET ' "$T/stdin")" "0:0"

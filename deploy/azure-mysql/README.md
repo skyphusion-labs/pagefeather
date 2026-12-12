@@ -22,7 +22,7 @@ This directory makes ONE Azure Database for MySQL flexible server for ONE enviro
 | `require_secure_transport` | `ON` | Every client must use TLS. This is the Azure default; it is set here so a change shows in a plan. |
 | `tls_version` | `TLSv1.2,TLSv1.3` | No TLS 1.0 or 1.1. |
 | `log_bin_trust_function_creators` | `ON` | The versions cache makes triggers. Azure gives the admin no SUPER privilege. With the binary log on, MySQL refuses `CREATE TRIGGER` for a user without SUPER unless this is ON (MySQL manual, "Stored Program Binary Logging"). Azure lists it as a parameter you can set. |
-| `sql_mode` | `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` | The same value `deploy/onboard/onboard.mjs` sets with `az mysql flexible-server parameter set` (function `azureRelax`, constant `AZURE_SQL_MODE_VALUE`). It drops the strict modes so WordPress zero dates work. It is server-wide: every database on this server gets it. |
+| `sql_mode` | `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` | The WordPress value (`WP_SQL_MODE` in `deploy/provision/provider-caps.mjs`). It drops the strict modes so WordPress zero dates work. It is server-wide: every database on this server gets it. Terraform is the only place that sets it; `deploy/onboard/onboard.mjs azure` and `site_db.py` write no server parameter (ernst F7, #2306). |
 
 ### Network access (child B, #2304; ernst threat model, comment on #2300)
 

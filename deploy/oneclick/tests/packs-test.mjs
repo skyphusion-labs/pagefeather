@@ -293,7 +293,7 @@ await ok('a bundle with no pack index (the opt-out build, and every older releas
   assert(!('OPCACHE_REMOTE' in vars) && !site.metadata.assets, 'packs were rendered for a bundle that has none');
 });
 
-const hdConfig = { id: HD, name: 'shopdb', origin: { scheme: 'mysql', host: 'db.example', port: 3306, database: 'wp', user: 'wp' }, caching: { disabled: true } };
+const hdConfig = { id: HD, name: 'shopdb', origin: { scheme: 'mysql', host: 'shopdb.mysql.database.azure.com', port: 3306, database: 'wp', user: 'wp' }, caching: { disabled: true } };
 
 await ok('an approach A one-click store renders the primed packs (OPCACHE_A index) the same way', async () => {
   const cf = fakeCloudflare({ hyperdrive: { [HD]: hdConfig } });
