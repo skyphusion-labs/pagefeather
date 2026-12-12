@@ -72,8 +72,17 @@
 # the id of the site map the stack resolves to (terraform shared output) and refuses the production site map by id (PROD_SITEMAP_PREFIX),
 # exit 23. No SaaS zone is used: WFP_ZONE_ID, WFP_SUBDOMAIN, WFP_SAAS_* and WFP_CUSTOM_DOMAIN are unset (phase A, workers.dev).
 # SITE_TAG (default bl1203; ^[a-z]{2}[0-9]{4}[a-z]?$, never pc1202) is the sprint tag: every site name and every MySQL database name carries it.
-# MYSQL tiers (PlanetScale, one database per site, made by the lead before the box): MYSQL_HOST is a <region>.connect.psdb.cloud host,
-# MYSQL_DATABASE_T is <SITE_TAG><x>, MYSQL_USER_T is the PlanetScale generated login, HYPERDRIVE_PROVIDER=planetscale is set by the job.
+# MYSQL tiers (one database per site, made by the lead before the box). MYSQL_PROVIDER (az1212 #2309, a job input set at the top of the job
+# script text, never a secret) is planetscale (default) or azure; anything else is refused in the preflight.
+#   planetscale: MYSQL_HOST is a <region>.connect.psdb.cloud host, MYSQL_USER_T is the PlanetScale generated login (8 to 64 of A-Za-z0-9_);
+#                the job sets HYPERDRIVE_PROVIDER=planetscale (the versions cache is off, no triggers).
+#   azure:       MYSQL_HOST is a <server>.mysql.database.azure.com host. The lead makes one database per arm (<SITE_TAG><x>) and ONE
+#                least-privilege MySQL user per database on the shared server (grants on that database only, TRIGGER included), 1 to 32 of
+#                A-Za-z0-9_. A user named pfadmin, azure_superuser or root is refused: the admin login never rides to a box. TLS is
+#                required (the mysql client checks it, VERIFY_IDENTITY). The job sets HYPERDRIVE_PROVIDER=azure (triggers exist, so the
+#                versions cache stays ON); the preflight and conditions.txt print the provider. For WP_STORE=preloaded the lead loads the
+#                store from the laptop (docs/engineering/sample-store-into-throwaway-mysql.md).
+# MYSQL_DATABASE_T is <SITE_TAG><x>.
 # Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_WP login needs DDL rights (a PlanetScale
 # admin role password, short lived). WP_STORE=preloaded still skips the loader on kind a; approach-a has no loader here and needs it.
 set -u
@@ -85,6 +94,7 @@ exec >> "$RAW" 2>&1
 SITE_TAG=${SITE_TAG:-bl1203}; NAMESPACE=${NAMESPACE:-}
 SITEMAP_TITLE=${SITEMAP_TITLE:-}; OUTBOUND_NAME=${OUTBOUND_NAME:-}   # the stack names on the test account; none has a default that is production's
 SITE_WP=${SITE_WP:-${SITE_TAG}a}; SITE_WC=${SITE_WC:-${SITE_TAG}b}; SITE_WCAPI=${SITE_WCAPI:-${SITE_TAG}c}
+MYSQL_PROVIDER=${MYSQL_PROVIDER:-planetscale}   # az1212 #2309: planetscale (default) or azure; a job input, never a secret
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
 OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""   # ab1210 #2154
 BOOT_SQL_PREFETCH=${BOOT_SQL_PREFETCH:-}   # bq1211 #2201 item 3, #2246
@@ -93,7 +103,10 @@ FORBID_TAG=pc1202; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # 
 TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
 PROD_NAMES="wp-wfp wp-wfp-sites wp-wfp-outbound wp-dispatch"; PROD_STATE_BUCKET=wp-on-cf-tfstate   # the production stack; np1209 deletes these by name on the paid test account too
-DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='^([a-z0-9-]+\.)+connect\.psdb\.cloud$'; PLACEMENT_RE='^(host|smart|(aws|gcp|azure):[a-z0-9-]{2,40})$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
+DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='^([a-z0-9-]+\.)+connect\.psdb\.cloud$';
+# az1212 #2309: the Azure rules (MYSQL_PROVIDER=azure). The user is a MySQL user the lead made per database (1 to 32 of A-Za-z0-9_); the admin logins never ride to a box.
+AZ_HOST_RE='^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$'; AZ_USER_RE='^[A-Za-z0-9_]{1,32}$'; AZ_ADMIN_USERS=" pfadmin azure_superuser root "
+ PLACEMENT_RE='^(host|smart|(aws|gcp|azure):[a-z0-9-]{2,40})$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
 case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lists read (BL1681-ANSWER); SITE_SENSITIVE: the sensitive terraform outputs finalize must read (F7)
   b-dosql)    PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
   a)          PF_TIER_VAL=Hyperdrive; SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
@@ -165,9 +178,10 @@ mysql_env() {  # mysql_env <tag>: exports the site's MySQL settings, the passwor
   MYSQL_HOST=$(cred MYSQL_HOST); MYSQL_DATABASE=$(cred "MYSQL_DATABASE_$1"); MYSQL_USER=$(cred "MYSQL_USER_$1"); MYSQL_PASSWORD=$(mysql_pw "$1"); PLACEMENT=$(cred PLACEMENT)
   export MYSQL_HOST MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD PLACEMENT
   p=$(cred MYSQL_PORT); [ -z "$p" ] || export MYSQL_PORT=$p
-  # PlanetScale is the only MySQL host the preflight accepts: the provider is named (deploy/lib/provider.sh then derives the sql_mode and turns the
+  # az1212 #2309: MYSQL_PROVIDER is planetscale (versions cache off) or azure (versions cache on); the preflight refuses any other value.
+  # The provider is named (deploy/lib/provider.sh then derives the sql_mode and turns the
   # object-cache versions off, #1766). kind a site add does not derive it from the host, so the job sets it. creds.env may still name a sql_mode.
-  export HYPERDRIVE_PROVIDER=planetscale
+  export HYPERDRIVE_PROVIDER=${MYSQL_PROVIDER:-planetscale}
   p=$(cred HYPERDRIVE_SQL_MODE); [ -z "$p" ] || export HYPERDRIVE_SQL_MODE=$p
 }
 arm_tags() { local a; for a in $ARMS; do case $a in wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
@@ -198,7 +212,7 @@ resources_add() {  # resources_add <site> <tag>: names only, written BEFORE the 
       a) echo "hyperdrive-config wp-wfp-$s"; echo "kv-namespace wp-wfp-$s-oc" ;;
       approach-a) echo "worker $s"; echo "hyperdrive-config $s"; echo "kv-namespace $s-oc"; echo "r2-bucket $s-media"; echo "terraform-state env:/$s/deploy/$s/terraform.tfstate in $STATE_BUCKET_NAME" ;;
     esac
-    [ -z "$t" ] || [ "$SITE_KIND" = b-dosql ] || echo "mysql-database $(cred "MYSQL_DATABASE_$t") user $(cred "MYSQL_USER_$t") (a PlanetScale database made and dropped by the lead, never by this job)"
+    [ -z "$t" ] || [ "$SITE_KIND" = b-dosql ] || echo "mysql-database $(cred "MYSQL_DATABASE_$t") user $(cred "MYSQL_USER_$t") (a $([ "${MYSQL_PROVIDER:-planetscale}" = azure ] && echo Azure || echo PlanetScale) database made and dropped by the lead, never by this job)"
   } >> "$ROOT/resources.txt"
 }
 deploy_site() {  # deploy_site <site> <tag>: the add itself, run INSIDE addsite's subshell; the MySQL password is exported in a nested subshell for this one command (MUST 7)
@@ -321,7 +335,12 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   if [ "$SITE_KIND" != b-dosql ]; then
     # kind a loads the store itself (the mysql client, #1478 is fixed); approach-a has no loader wired here, so its wp arm needs the lead's preload
     if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "tier approach-a has no sample-store loader in this job (the loader reads a deploy/wfp site workspace): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
-    d=$(cred MYSQL_HOST); [[ $d =~ $HOST_RE ]] || { echo "MYSQL_HOST is missing or not a PlanetScale direct host (<region>.connect.psdb.cloud): refused"; bad=1; }
+    case $MYSQL_PROVIDER in
+      planetscale) d=$(cred MYSQL_HOST); [[ $d =~ $HOST_RE ]] || { echo "MYSQL_HOST is missing or not a PlanetScale direct host (<region>.connect.psdb.cloud): refused"; bad=1; } ;;
+      azure) d=$(cred MYSQL_HOST); [[ $d =~ $AZ_HOST_RE ]] || { echo "MYSQL_PROVIDER=azure: MYSQL_HOST is missing or not an Azure MySQL host (<server>.mysql.database.azure.com): refused"; bad=1; }
+        echo "MYSQL_PROVIDER=azure: HYPERDRIVE_PROVIDER=azure, the object-cache versions cache is expected ON (triggers exist on this backend)" ;;
+      *) echo "MYSQL_PROVIDER must be planetscale or azure: refused"; bad=1 ;;
+    esac
     [ -n "$(cred PLACEMENT)" ] || { echo "PLACEMENT (the database region, for example aws:us-east-1) is missing"; bad=1; }
     if [ "$SITE_KIND" = approach-a ]; then   # ab1210 #2152: the rule of deploy/render-conf.sh placement_check, before the paid box (host and smart are valid)
       pl=$(cred PLACEMENT); [ -z "$pl" ] || [[ $pl =~ $PLACEMENT_RE ]] || { echo "PLACEMENT must be host, smart or <aws|gcp|azure>:<region> (render-conf.sh placement_check): refused (its value is not printed)"; bad=1; }
@@ -329,7 +348,11 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
     for t in $(arm_tags); do
       d=$(cred "MYSQL_DATABASE_$t"); u=$(cred "MYSQL_USER_$t")
       [[ $d =~ $DB_RE ]] || { echo "MYSQL_DATABASE_$t [$d] is not $SITE_TAG<x> of a-z, 0-9, _: refused"; bad=1; }
-      [[ $u =~ $USER_RE ]] || { echo "MYSQL_USER_$t is not a PlanetScale login name (8 to 64 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; }
+      case $MYSQL_PROVIDER in
+        azure) [[ $u =~ $AZ_USER_RE ]] || { echo "MYSQL_USER_$t is not an Azure MySQL user name (1 to 32 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; }
+          case "$AZ_ADMIN_USERS" in *" $u "*) echo "MYSQL_USER_$t is an admin login name: refused (the admin login never rides to a box; its value is not printed)"; bad=1;; esac ;;
+        *) [[ $u =~ $USER_RE ]] || { echo "MYSQL_USER_$t is not a PlanetScale login name (8 to 64 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; } ;;
+      esac
       [ "$u" != "$d" ] || { echo "MYSQL_USER_$t is the database name: refused (the admin login never rides to a box; its value is not printed)"; bad=1; }
       case "$d $u" in *"$FORBID_TAG"*) echo "a MySQL name for $t contains $FORBID_TAG: refused"; bad=1;; esac
       case " $seen " in *" $d "*|*" $u "*) echo "a MySQL database or user name is used twice ($t)"; bad=1;; esac; seen="$seen $d $u"
@@ -373,7 +396,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "sites: wp=$SITE_WP wc=$SITE_WC wc-api=$SITE_WCAPI; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
     echo "tier: kind=$SITE_KIND PF_TIER=$PF_TIER_VAL arms=$ARMS (b-dosql: WfP; kind a and approach A: Hyperdrive, BL1681-ANSWER)"
     echo "stack: account $(cred CLOUDFLARE_ACCOUNT_ID | cut -c1-8)... (a test account; the production account is refused) tag=$SITE_TAG namespace=${NAMESPACE:-none} outbound=${OUTBOUND_NAME:-none} sitemap_title=${SITEMAP_TITLE:-none} site_map_id=${STACK_SITEMAP:+${STACK_SITEMAP:0:8}...} state_bucket=$STATE_BUCKET_NAME"
-    [ "$SITE_KIND" = b-dosql ] || echo "database: PlanetScale, one database per site (made by the lead); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
+    [ "$SITE_KIND" = b-dosql ] || echo "database: $MYSQL_PROVIDER, one database per site (made by the lead); HYPERDRIVE_PROVIDER=$MYSQL_PROVIDER, object-cache versions cache expected $([ "$MYSQL_PROVIDER" = azure ] && echo ON || echo OFF); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
     echo "db_clock_tick: ${DB_CLOCK_TICK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "object_cache_seqlock: ${OBJECT_CACHE_SEQLOCK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "object_cache_l2: ${OBJECT_CACHE_L2:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
