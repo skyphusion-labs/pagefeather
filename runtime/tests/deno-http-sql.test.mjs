@@ -73,7 +73,7 @@ test('cleanup retries a failed rollback and close once using the same session', 
 			if (calls.length === 2) return new Response(null, { status: 503 });
 			if (calls.length === 3 && retryFails) return new Response(null, { status: 500 });
 			return Response.json({
-				baton: call.requests[0].type === 'close' ? null : 'writer-session',
+				baton: call.requests.some(({ type }) => type === 'close') ? null : 'writer-session',
 				results: call.requests.map(({ type }) => ({ type: 'ok', response: { type } })),
 			});
 		});
