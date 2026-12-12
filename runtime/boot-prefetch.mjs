@@ -18,12 +18,17 @@
 //    it is dropped and PHP's own statement runs. Served and live statements are counted apart (prefetchStats).
 //  - P9: only a run that boots PHP starts a prefetch (index.js calls prefetchStart on a cold boot, after every gate), one
 //    connection per run, closed on every path.
+//  - Schema read: PHP's wp-config.php sends SELECT DATABASE() first on a Hyperdrive boot (the login database can differ from the
+//    bridge's schema, so only PHP's own connection can answer it). That one text, byte for byte, runs LIVE on PHP's connection and
+//    neither consumes nor drops the set, but only before the first entry is served and only once per run. Any other statement, a
+//    second one, or one after a served entry keeps the rule above. (skyphusion-labs/pagefeather#2201: it dropped every boot.)
 //  - P11: a log line names the list index, the entry id and lengths; never SQL text, never a row.
 import { validPrefix, seqReadSql, classify } from './seqlock.mjs';
 import { versionsReadSql } from './versions-guard.mjs';
 import { BOOT_SQL_SET } from './boot-sql-set.mjs';
 
 export const PREFETCH_WAIT_MS = 500; // PHP waits this long for a result still in flight, then goes live
+export const SCHEMA_READ_SQL = 'SELECT DATABASE()'; // the text php/wp-config.php sends; a test reads wp-config.php to keep them equal
 export const PREFETCH_MAX_AGE_MS = 10000; // a result older than this (from the send) is not served; a boot p50 is about 2.8 s
 const MODE_RE = /^[A-Za-z_,]*$/;
 
@@ -71,7 +76,7 @@ export function withBootPrefetch(handler, { tablePrefix, log = defaultLog, now =
 	const prefixOf = (env) => (typeof tablePrefix === 'function' ? tablePrefix(env) : 'wp_');
 	let st = fresh();
 	function fresh() {
-		return { entries: null, next: 0, dead: false, reason: null, session: null, closeP: null, served: 0 };
+		return { entries: null, next: 0, dead: false, reason: null, session: null, closeP: null, served: 0, schemaRead: false };
 	}
 	function mkEntry(e) {
 		let settle;
@@ -195,6 +200,10 @@ export function withBootPrefetch(handler, { tablePrefix, log = defaultLog, now =
 			const s = st;
 			if (!s.entries || s.dead) return handler.query(env, m);
 			const e = s.entries[s.next];
+			if (m.mysql === SCHEMA_READ_SQL && s.next === 0 && !s.schemaRead) {
+				s.schemaRead = true; // once per run; PHP's own connection answers it, the prefetch connection never does
+				return handler.query(env, m);
+			}
 			if (!e || m.mysql !== e.text) {
 				drop(s, missReason(env, m), { plen: typeof m.mysql === 'string' ? m.mysql.length : -1, elen: e ? e.text.length : -1 });
 				return handler.query(env, m);

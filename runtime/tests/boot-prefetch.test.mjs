@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withBootPrefetch, buildBootSet, bootPrefetchOn, PREFETCH_WAIT_MS, PREFETCH_MAX_AGE_MS } from '../boot-prefetch.mjs';
+import { withBootPrefetch, buildBootSet, bootPrefetchOn, SCHEMA_READ_SQL, PREFETCH_WAIT_MS, PREFETCH_MAX_AGE_MS } from '../boot-prefetch.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { BOOT_SQL_SET } from '../boot-sql-set.mjs';
 import { classify, seqReadSql, withSeqlock } from '../seqlock.mjs';
@@ -572,4 +572,70 @@ test('S3: a throw while the list is built is refused with one log line; PHP runs
 	w.reset();
 	assert.equal(w.prefetchStart(ON), false);
 	assert.equal(aux.opened, 0);
+});
+
+// ---- the schema read (skyphusion-labs/pagefeather#2201: wp-config.php sends SELECT DATABASE() before the gate read) ----------
+const SCHEMA = 'SELECT DATABASE()';
+// The statements wp-config.php sends through the bridge, in source order, read from the file itself so drift is caught.
+const wpConfigMysql = () => {
+	const src = fs.readFileSync(path.join(HERE, '..', 'php', 'wp-config.php'), 'utf8');
+	return [...src.matchAll(/post_message_to_js\(\s*'\{"mysql":"([^"]*)"\}'\s*\)/g)].map((x) => x[1]);
+};
+const seqEnv = { ...ON, OBJECT_CACHE_SEQLOCK: 'on' };
+const seqBuild = () => build({}, seqEnv);
+
+test('schema read: the statements wp-config.php sends before WordPress boots are exactly the one the prefetch lets through', () => {
+	// Fails when wp-config.php gains (or changes) a bridge statement ahead of the gate: the prefetch would drop every boot again.
+	assert.deepEqual(wpConfigMysql(), [SCHEMA]);
+	assert.equal(SCHEMA_READ_SQL, SCHEMA);
+});
+test('schema read: the real boot order (wp-config.php statements, the gate read, then the set) serves every entry; the schema read runs live', async () => {
+	const b = seqBuild();
+	await started(b);
+	const gate = seqReadSql('wp_');
+	for (const sql of wpConfigMysql()) assert.deepEqual(await q(b, sql), dbReply(sql));
+	assert.deepEqual(b.inner.live, [SCHEMA], 'PHP own connection answered it, the prefetch connection never saw it');
+	assert.ok(!b.aux.sent.includes(SCHEMA));
+	assert.deepEqual(await q(b, gate), dbReply(gate));
+	assert.deepEqual(await q(b, ALLOPT), dbReply(ALLOPT));
+	assert.deepEqual(await q(b, WPLANG), dbReply(WPLANG));
+	assert.equal(b.w.prefetchStats().served, 3, 'served equals the entries length');
+	assert.deepEqual(b.inner.live, [SCHEMA]);
+	assert.ok(!b.logs.some((l) => l.action === 'drop'), JSON.stringify(b.logs));
+});
+test('schema read: twice, or after a served entry, drops the set (the old rule)', async () => {
+	let b = seqBuild();
+	await started(b);
+	await q(b, SCHEMA);
+	await q(b, SCHEMA); // second: not the next entry
+	assert.equal(b.logs.filter((l) => l.action === 'drop').length, 1);
+	await q(b, seqReadSql('wp_'));
+	assert.equal(b.w.prefetchStats().served, 0);
+	b = seqBuild();
+	await started(b);
+	await q(b, seqReadSql('wp_')); // an entry is served first
+	await q(b, SCHEMA); // now it is a plain miss
+	const d = b.logs.find((l) => l.action === 'drop');
+	assert.ok(d && d.reason === 'mismatch', JSON.stringify(b.logs));
+	await q(b, ALLOPT);
+	assert.equal(b.w.prefetchStats().served, 1);
+});
+test('schema read: a near miss (case, trailing space, leading space, comment) drops the set, byte for byte', async () => {
+	for (const sql of ['select database()', 'SELECT DATABASE() ', ' SELECT DATABASE()', 'SELECT DATABASE() /**/', 'SELECT  DATABASE()']) {
+		const b = seqBuild();
+		await started(b);
+		await q(b, sql);
+		const d = b.logs.find((l) => l.action === 'drop');
+		assert.ok(d && d.reason === 'mismatch', sql);
+		await q(b, seqReadSql('wp_'));
+		assert.equal(b.w.prefetchStats().served, 0, sql);
+	}
+});
+test('schema read: the log line keeps its shape and holds no SQL text (P11)', async () => {
+	const b = seqBuild();
+	await started(b);
+	await q(b, 'select database()');
+	const d = b.logs.find((l) => l.action === 'drop');
+	assert.deepEqual(Object.keys(d).sort(), ['@event', 'action', 'at', 'elen', 'id', 'm', 'of', 'plen', 'reason', 'served'].sort());
+	assert.ok(!JSON.stringify(b.logs).toLowerCase().includes('database()'));
 });
