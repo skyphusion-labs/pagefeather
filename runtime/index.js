@@ -3157,6 +3157,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			} else {
 				body = await phpRequestBody(req); // #1344: a GET's JSON body reaches PHP, as on stock (request-body.mjs)
 			}
+			if (runEpochAtStart !== runEpoch) throw new RunEnded();
 			if (body && body.length > maxBody) return new Response('request body too large', { status: 413 });
 			purge.purgeRequested = false;
 			mailState.pendingEmails = [];
@@ -3218,6 +3219,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// request path, so checkout never waits on delivery. No binding, no MAIL_FROM, or no ctx:
 			// sendPending drops them and says so. Decided only AFTER the lost writes are counted (#368,
 			// HOLD): a request with a loss sends no mail, and each held mail is an email-held event.
+			if (runEpochAtStart !== runEpoch) throw new RunEnded();
 			if (mailState.pendingEmails.length) {
 				// #1633: a request that answers a failure from its own statements (a platform failure that is not the memory text, a
 				// refused read or write) holds its mail too; the numeric loss is the only one counted above.

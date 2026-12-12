@@ -171,3 +171,9 @@ test('#1633 B1: the late paths do not own the list when the epoch moved', () => 
 	assert.match(src, /ctx\.mailGate\.hold\('run-ended', \{ method: req\.method, path: url\.pathname \}, \{ owns: false \}\)/);
 	assert.match(src, /if \(ctx\.mailGate\.deferred\) ctx\.mailGate\.hold\('threw', \{ method: req\.method, path: url\.pathname \}, \{ owns: myEpoch === runEpoch \}\)/);
 });
+
+test('request mail state is guarded after the body read and before the mail decision', () => {
+	const src = engineSrc();
+	assert.match(src, /body = await phpRequestBody\(req\);[^\n]*\n\s*\}\n\s*if \(runEpochAtStart !== runEpoch\) throw new RunEnded\(\);\n[^]*?mailState\.pendingEmails = \[\];/);
+	assert.match(src, /if \(runEpochAtStart !== runEpoch\) throw new RunEnded\(\);\n\s*if \(mailState\.pendingEmails\.length\) \{/);
+});
