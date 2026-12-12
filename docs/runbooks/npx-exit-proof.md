@@ -32,6 +32,8 @@ The order is fixed. Read each step back before the next one.
 | fetch | `box.py fetch <run> <out dir>` | `out.tgz` is there (and `STOP.txt` if the job stopped) |
 | destroy | `box.py destroy <run>` | exit 0 only when the instance and the firewall group both read gone |
 
+Use `BOX_STARTED_WAIT_S=300` on create to wait for startup and try teardown on timeout. If you create without this wait and `status` does not show `started` after five minutes, run `box.py destroy <run>`. Check that the instance and firewall IDs are gone. Failure to upload a startup marker does not stop billing.
+
 Set `BOX_OUTPUTS="out.tgz STOP.txt?"` and `BOX_PUBLIC_KEYS="CLOUDFLARE_ACCOUNT_ID WFP_SAAS_ZONE_ID PSCALE_ORG"` before `create`. Replace `__SITE__` and `__ZONE__` in `job.sh` first, and read them back with `grep` (the box README has the command). The site name starts with `np1209`; the fixed name is `np1209x`. The results go to R2 under `box/<run>/`. The R2 key for that bucket stays on the laptop. Delete `box/<run>/` after the fetch, and read the bucket listing back.
 
 A run name is never reused. `create` refuses one that has an `ids.json`.

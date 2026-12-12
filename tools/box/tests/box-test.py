@@ -609,6 +609,27 @@ check("#2133: the create probe uses only its private canary key",
 check("main: create --creds-late builds the LATE user-data (the pfjob wall, the build timeout, the required output)", (rc1, "useradd -m" in ud_posted, "timeout -k 30 7200" in ud_posted, "REQ=( 'summary.txt' )" in ud_posted), (0, True, True, True))
 check("#1898: the region and plan sent to Vultr also reach the job environment",
       "export BOX_REGION='%s' BOX_PLAN='%s'" % (MV.posted["region"], MV.posted["plan"]) in ud_posted, True)
+# A missing started marker must stop the create and hand its saved IDs to teardown.
+from unittest.mock import patch
+with patch.object(box, "time", wraps=time) as clock, \
+     patch.object(box, "destroy", return_value={"ok": True}) as teardown, \
+     patch.dict(os.environ, {"BOX_STARTED_WAIT_S": "6", "BOX_STATE_DIR": MD + "/start-timeout"}), \
+     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    elapsed = 0
+    clock.monotonic.side_effect = lambda: elapsed
+
+    def advance(seconds):
+        global elapsed
+        elapsed += seconds
+
+    clock.sleep.side_effect = advance
+    MV.result_ops.clear()
+    rc = box.main(["box.py", "create", "run-start-timeout", MD + "/job.sh"])
+check("#2134: a startup timeout exits nonzero and tears down the allocated box and firewall",
+      (rc, elapsed, teardown.call_args.args[1:3] if teardown.called else (),
+       os.path.isfile(MD + "/start-timeout/destroyed")), (1, 6, ("i1", "fw1"), True))
+check("#2134: the startup wait polls for the marker until the deadline",
+      sum(method == "HEAD" and path.endswith("/started") for method, path in MV.result_ops), 2)
 ids = json.load(open(MD + "/state/ids.json"))
 check("main: ids.json records late and a unique creds name; the user-data's GET uses that key", (ids["late"], ids["creds_name"].startswith("creds-"), ids["creds_name"] in ud_posted), (True, True, True))
 check("main: the GET url is short-lived (X-Amz-Expires 12600), not 6 days", "X-Amz-Expires=12600" in ud_posted and "X-Amz-Expires=518340" in ud_posted, True)
@@ -1222,7 +1243,7 @@ MUTANTS = (
     ("C2-active", "release2 does not need the instance active", ' or i.get("status") != "active"', ''),
     ("C2-flag2", "release2 ignores the destroyed flag", 'if os.path.exists(os.path.join(state_dir, "destroyed")):\n        return refuse(', 'if False:\n        return refuse('),
     ("C2-flag1", "release ignores the destroyed flag", 'if state_dir and os.path.exists(os.path.join(state_dir, "destroyed")):', 'if False:'),
-    ("C2-flag-write", "destroy does not write the destroyed flag", 'open(os.path.join(d, "destroyed"), "w").write(', 'str('),
+    ("C2-flag-write", "destroy does not write the destroyed flag", 'with open(os.path.join(directory, "destroyed"), "w")', 'with open(os.path.join(directory, "missing-flag"), "w")'),
     ("C2-terminal", "the release2 wait does not stop on FAILED or done", 'if st.head("%s/%s" % (run, m)) != 404:', 'if False:'),
     ("C2-finally", "release2 deletes only on a normal return",
      '    finally:\n        if not _skip_delete_for_test:\n            out["delete"] = st.delete(k)\n        out["head_after"] = st.head(k)\n    out["ok"] = out["read"] and out["head_after"] == 404\n    return out\n\n\nclass Vultr:',

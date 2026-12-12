@@ -28,7 +28,7 @@ the Vultr API and the instance metadata for the box's whole life).
 
 Environment: VULTR_API_KEY; BOX_CREDS_FILE and BOX_CREDS2_FILE (every value is checked against the user-data and the job) and BOX_PUBLIC_KEYS (names of
 its keys that are identifiers, exempt; #1405); BOX_R2_ENDPOINT, BOX_R2_BUCKET, BOX_R2_KEY_ID, BOX_R2_SECRET (an R2 S3 key for the results
-bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb); BOX_BUILD_TIMEOUT_S (untrusted build, default 7200); BOX_JOB_TIMEOUT_S (--creds2 only: the limit on the whole job, default 10800). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
+bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb); BOX_STARTED_WAIT_S (optional startup wait); BOX_BUILD_TIMEOUT_S (untrusted build, default 7200); BOX_JOB_TIMEOUT_S (--creds2 only: the limit on the whole job, default 10800). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
 """
 import base64, json, os, re, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -102,10 +102,10 @@ class S3:
     def presign(self, method, key, expires_s):
         return _presign.presign(method, self.ep, self.bucket, key, self.kid, self.sec, expires_s)
 
-    def _do(self, method, key, data=None):
+    def _do(self, method, key, data=None, timeout=120):
         r = urllib.request.Request(self.presign(method, key, 300), data=data, method=method)
         try:
-            with urllib.request.urlopen(r, timeout=120) as x:
+            with urllib.request.urlopen(r, timeout=timeout) as x:
                 return x.status, x.read()
         except urllib.error.HTTPError as e:
             return e.code, b""
@@ -115,7 +115,16 @@ class S3:
     def put(self, key, data): return self._do("PUT", key, data)[0]
     def get(self, key): return self._do("GET", key)
     def delete(self, key): return self._do("DELETE", key)[0]
-    def head(self, key): return self._do("HEAD", key)[0]
+    def head(self, key, timeout=120): return self._do("HEAD", key, timeout=timeout)[0]
+
+
+def wait_started(st, key, wait_s):
+    deadline = time.monotonic() + wait_s
+    while (remaining := deadline - time.monotonic()) > 0:
+        if st.head(key + "/started", timeout=min(10, remaining)) == 200:
+            return True
+        time.sleep(max(0, min(5, deadline - time.monotonic())))
+    return False
 
 
 def results_probe_error(st, key):
@@ -520,6 +529,15 @@ def destroy(api, instance_id, firewall_id, settle_s=20, st=None, creds_key=None,
     return out
 
 
+def destroy_run(api, st, ids, directory, key):
+    # Block credential release before teardown starts.
+    with open(os.path.join(directory, "destroyed"), "w") as marker:
+        marker.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
+    return destroy(api, ids["instance"], ids["firewall"], st=st,
+                   creds_key="%s/%s" % (key, ids.get("creds_name", "creds.env")),
+                   creds2_key=("%s/%s" % (key, ids["creds2_name"])) if ids.get("creds2_name") else None)
+
+
 def _env_s3():
     e = os.environ
     return S3(e["BOX_R2_ENDPOINT"], e["BOX_R2_BUCKET"], e["BOX_R2_KEY_ID"], e["BOX_R2_SECRET"])
@@ -583,6 +601,11 @@ def main(argv):
             print("--creds-late needs --untrusted <file>", file=sys.stderr); return 2
         if creds2 and not late:
             print("--creds2 needs --creds-late (the second release comes after build-done and creds-read)", file=sys.stderr); return 2
+        startup_wait = os.environ.get("BOX_STARTED_WAIT_S", "0")
+        if not re.fullmatch(r"[0-9]{1,4}", startup_wait) or int(startup_wait) > 3600:
+            print("BOX_STARTED_WAIT_S must be from 0 to 3600 seconds: refused, nothing created", file=sys.stderr)
+            return 2
+        startup_wait = int(startup_wait)
         tune = {}
         bt = os.environ.get("BOX_BUILD_TIMEOUT_S")
         if bt is not None:
@@ -637,11 +660,19 @@ def main(argv):
         if probe_error:
             print("R2 results key could not pass the write check (%s). Nothing was created." % probe_error, file=sys.stderr)
             return 3
-        r = create(Vultr(os.environ["VULTR_API_KEY"]), "pfbox-" + run, ud, region, plan)
+        api = Vultr(os.environ["VULTR_API_KEY"])
+        r = create(api, "pfbox-" + run, ud, region, plan)
         r.update(late=late, creds_name=creds_name)
         if creds2:
             r.update(creds2_name=creds2_name, creds2_wait_s=int(DEFAULT_TUNE["creds2_polls"] * DEFAULT_TUNE["creds2_poll_s"]) + 60, creds2_life_s=life)
         json.dump(r, open(os.path.join(d, "ids.json"), "w"))
+        if startup_wait and not wait_started(st, key, startup_wait):
+            print("startup marker unreadable after %d seconds: destroying %s" % (startup_wait, run), file=sys.stderr)
+            result = destroy_run(api, st, r, d, key)
+            print("destroy", result)
+            if not result["ok"]:
+                print("teardown was not confirmed. Run box.py destroy %s and check both IDs." % run, file=sys.stderr)
+            return 1
         print("created", r, "user-data bytes", len(ud)); return 0
     if cmd == "release":
         ids = _ids(d)
@@ -668,9 +699,7 @@ def main(argv):
         return 0
     if cmd == "destroy":
         ids = _ids(d)
-        open(os.path.join(d, "destroyed"), "w").write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")  # first: release and release2 refuse from here on (TM 11)
-        r = destroy(Vultr(os.environ["VULTR_API_KEY"]), ids["instance"], ids["firewall"], st=st, creds_key="%s/%s" % (key, ids.get("creds_name", "creds.env")),
-                    creds2_key=("%s/%s" % (key, ids["creds2_name"])) if ids.get("creds2_name") else None)
+        r = destroy_run(Vultr(os.environ["VULTR_API_KEY"]), st, ids, d, key)
         print("destroy", r); return 0 if r["ok"] else 1
     print(__doc__, file=sys.stderr); return 2
 
