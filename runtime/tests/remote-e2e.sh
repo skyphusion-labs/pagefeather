@@ -17,8 +17,21 @@ export DEV_ENV=${DEV_ENV:-dosql-local}
 B=
 ST=(-H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}")
 PW=local-spike-password
-ID=$(python3 -c "import json,re; m=re.search(r'\{.*\}', open('build/opcache-remote-index.js').read()); print(json.loads(m.group(0))['id'] if m else '')")
-[ -n "$ID" ] || { echo "FAIL build/opcache-remote-index.js is null: run opcache-split.py --remote first"; exit 1; }
+index_info=$(python3 - <<'PYINDEX'
+import json
+import re
+
+with open("build/opcache-remote-index.js") as index_file:
+    match = re.search(r"\{.*\}", index_file.read())
+if not match:
+    raise SystemExit("FAIL build/opcache-remote-index.js is null: run opcache-split.py --remote first")
+index = json.loads(match.group())
+packs = index["packs"]
+plan = any(type(n) is int and 0 <= n < len(packs) and not packs[n].get("cold") for n in index.get("boot", []))
+print(index["id"], int(plan))
+PYINDEX
+) || exit 1
+read -r ID HAVE_PLAN <<< "$index_info"
 [ -s "build/public/_pf/$ID/oc-0.zip" ] || { echo "FAIL build/public/_pf/$ID/oc-0.zip is missing"; exit 1; }
 [ "$(cat build/opcache-boot-index.js)" = "export default null;" ] || { echo "FAIL build/opcache-boot-index.js is not null: a remote build has no boot pack"; exit 1; }
 python3 -c "import zipfile,sys; sys.exit(0 if zipfile.ZipFile('build/opcache.zip').namelist() == [] else 1)" || { echo "FAIL build/opcache.zip is not empty on a remote build"; exit 1; }
@@ -88,41 +101,42 @@ import sys; d = dict(kv.split('=', 1) for kv in sys.argv[1].split())
 n = lambda k: int(d[k])
 hold = lambda: int(d['remote'].split('_holdKiB_')[1].split('_')[0])
 capn = lambda: int(d['remote'].split('_cap_')[1].split('_')[0])
+held_bound = lambda: hold() + (0 if sys.argv[3] == '1' else 2 * 1280) + 1200
 # #569: on a SITE_REMOTE build the boot self-check must have passed (siteRemote ends with selfcheck ok).
 site_ok = (n('rsN') > 0 and n('rsFail') == 0 and n('rsCapped') == 0 and d['site'].endswith('selfcheck_ok')) if sys.argv[2] == '1' else n('rsN') == 0
-print(1 if ($want) and site_ok else 0)" "$line" "$SITE")"
+print(1 if ($want) and site_ok else 0)" "$line" "$SITE" "$HAVE_PLAN")"
   local c1 c2
   local pk=oc-0.zip; [ "$SITE" = 1 ] && pk=st-0.zip
   c1=$(curl -q -s -o /dev/null -w '%{http_code}' "$B/_pf/$ID/$pk")
   c2=$(curl -q -s -o /dev/null -w '%{http_code}' "${ST[@]}" "$B/_pf/$ID/$pk")
   ok "$label: /_pf/ packs are never served (stranger $c1, with the spike token $c2)" "$([ "$c1" = 404 ] && [ "$c2" = 404 ] && echo 1 || echo 0)"
 }
-# The held budget is REMOTE_HOLD_KIB (default 4096) plus the read-ahead packs (REMOTE_AHEAD, default 2, about 1.25 MiB each, #1078)
-# plus at most one pack over it (about 1.1 MiB). This bar is the HOT build's (PROFILE_HOT=1, hot set present).
+# Read the hold budget from the boot. Allow one open pack over the budget.
+# Only builds without a boot plan also allow space for two read-ahead packs.
 COLD=${REMOTE_E2E_COLD:-0}
 # The boot request's fetch ceiling for the cold default (#2136): measured 272, 265, 265 on opcache-build run 48961037854 attempts 1 to 3 (68 to 69
 # distinct packs, the rest refetches at the 8 MiB hold). 320 is the worst of the three plus about 18 percent. Thrash that gets worse (a smaller
 # hold, a worse eviction order, a bigger boot) passes it, goes red, and says so before the 512 cap is near.
 BOOT_RFN_MAX=${REMOTE_E2E_BOOT_RFN_MAX:-320}
 if [ "$COLD" != 1 ]; then
-run_case remote "" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and 0 < n('heldKiB') <= 4096 + 2 * 1280 + 1200 and d['remote'].startswith('packs_')"
+run_case remote "" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and 0 < n('heldKiB') <= held_bound() and d['remote'].startswith('packs_')"
 else
 # REMOTE_E2E_COLD=1 (pagefeather#2136): the SHIPPED DEFAULT, a b-dosql build with no hot set (#2089) and remote packs (#598). Its index is a
 # split index (cold bodies in ocold packs), so the runtime's default held budget is SPLIT_HOLD_BYTES, 8192 KiB, and the fetch cap is
 # SPLIT_FETCH_CAP, 512 (remote-segments.mjs), not the 4096 and 64 the bar above is written for. The runtime reports the budget it took
 # (holdKiB, cap in the boot's remote state), so the bar is read from it: the held high-water must not pass holdKiB plus one pack
 # (about 1.2 MiB; the pack being opened is always kept), plus the read-ahead packs (2 x 1.25 MiB) when the index has no boot plan
-# (no "kick" in the state: with a plan the budget is exactly holdKiB, remote-packs.mjs holdLimit). The state must show the shipped
+# (the index supplies the boot plan). The state must show the shipped
 # defaults (hold 8192, cap 512), so changing either is a deliberate edit of this bar. It goes red when the hold logic overshoots its budget
 # by more than a pack (a regression in eviction), or when a default moves.
-run_case remote "" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and d['remote'].startswith('packs_') and hold() == 8192 and capn() == 512 and n('bootRfN') <= $BOOT_RFN_MAX and 0 < n('heldKiB') <= hold() + (0 if '_kick_' in d['remote'] else 2 * 1280) + 1200"
+run_case remote "" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and d['remote'].startswith('packs_') and hold() == 8192 and capn() == 512 and n('bootRfN') <= $BOOT_RFN_MAX and 0 < n('heldKiB') <= held_bound()"
 fi
 run_case cap0 "REMOTE_FETCH_CAP:0" "n('pages') == 4 and n('rfN') == 0 and n('rfCapped') > 0"
 # REMOTE_E2E_HOLDS="2048 8192": measurement runs at other held budgets (the fetch budget, #563; the
 # table that chose 4096 is opcache-build run 43603733149).
 # The same checks, with the held bound scaled to the budget plus one pack.
 for h in ${REMOTE_E2E_HOLDS:-}; do
-  run_case "remote-hold$h" "REMOTE_HOLD_KIB:$h" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and 0 < n('heldKiB') <= $h + 2 * 1280 + 1200 and d['remote'].startswith('packs_')"
+  run_case "remote-hold$h" "REMOTE_HOLD_KIB:$h" "n('pages') == 4 and n('rfN') > 0 and n('rfFail') == 0 and n('rfCapped') == 0 and 0 < n('heldKiB') <= held_bound() and hold() == $h and d['remote'].startswith('packs_')"
 done
 if [ "$SITE" = 1 ]; then
   # The lead's ruling on #570: OPcache OFF with SITE_REMOTE is refused at runtime, loudly: a 503 that
