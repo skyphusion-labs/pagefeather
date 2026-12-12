@@ -27,6 +27,7 @@ redaction, measured 2026-12-08), then sets logs and redaction in one script-sett
 """
 import json
 import os
+import re
 import sys
 import http.client
 import time
@@ -40,21 +41,38 @@ import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare A
 API = os.environ.get("WFP_API") or "https://api.cloudflare.com/client/v4/accounts/%s" % os.environ.get("ACCOUNT_ID", os.environ.get("CLOUDFLARE_ACCOUNT_ID", ""))
 
 
+def error_detail(message, token):
+    if token:
+        escaped = json.dumps(token)[1:-1]
+        message = re.sub("|".join(map(re.escape, (token, escaped))), "[redacted]", message)
+    return message.encode("utf-8", "replace")[:200].decode("utf-8", "replace")
+
+
 def call(method, path, body=None, ctype=None, idempotent=False):
-    req = urllib.request.Request(API + path, data=body, method=method, headers={"Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"]})
+    token = os.environ["CLOUDFLARE_API_TOKEN"]
+    req = urllib.request.Request(API + path, data=body, method=method, headers={"Authorization": "Bearer " + token})
     if ctype:
         req.add_header("Content-Type", ctype)
     try:
         d = json.load(cf_retry.urlopen(req, timeout=60, idempotent=idempotent))
     except urllib.error.HTTPError as e:
-        token = os.environ["CLOUDFLARE_API_TOKEN"].encode()
-        detail = e.read(200 + len(token)).replace(token, b"[redacted]")[:200]
-        return {"success": False, "status": e.code, "errors": [{"message": detail.decode("utf-8", "replace")}]}
+        # cf_retry buffers the body. Redact it before cutting the diagnostic.
+        detail = error_detail(e.read().decode("utf-8", "replace"), token)
+        return {"success": False, "status": e.code, "errors": [{"message": detail}]}
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
         # #1859 review: a dropped connection, a timeout or a body that is not JSON is a failed call, never a
         # traceback: a traceback skipped the logs-off fallback and left the logs on and unredacted.
-        return {"success": False, "status": None, "errors": [{"message": "%s: %s" % (type(e).__name__, e)}]}
-    return d if isinstance(d, dict) else {"success": False, "status": None, "errors": [{"message": "the answer is not a JSON object"}]}
+        # Exception text can include the Authorization header.
+        return {"success": False, "status": None, "errors": [{"message": type(e).__name__}]}
+    if not isinstance(d, dict):
+        return {"success": False, "status": None, "errors": [{"message": "the answer is not a JSON object"}]}
+    if d.get("success"):
+        return d
+    errors = d.get("errors")
+    first = errors[0] if isinstance(errors, list) and errors else None
+    message = first.get("message") if isinstance(first, dict) else None
+    detail = error_detail(message, token) if isinstance(message, str) else "unexpected API response"
+    return {"success": False, "status": None, "errors": [{"message": detail}]}
 
 
 def settings_path(ns, script):
@@ -79,9 +97,7 @@ def read_obs(ns, script, retry_initial=False):
             errors = d.get("errors")
             first = errors[0] if isinstance(errors, list) and errors else None
             message = first.get("message") if isinstance(first, dict) else None
-            token = os.environ["CLOUDFLARE_API_TOKEN"]
-            detail = str(message or "unexpected settings response").replace(token, "[redacted]")
-            detail = detail.encode("utf-8")[:200].decode("utf-8", "replace")
+            detail = message or "unexpected settings response"
             print("obs settings: %s initial GET failed (HTTP %s): %r" % (script, status or "unknown", detail), file=sys.stderr)
             if status in (401, 403):
                 break
