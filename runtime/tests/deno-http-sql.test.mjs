@@ -62,3 +62,76 @@ test('a failed transaction command stops further SQL on that request', async () 
 	await assert.rejects(sql.endRequest(), /database busy/);
 	assert.equal(calls, 2);
 });
+
+const tableExists = 'SELECT 1 FROM `_wp_sqlite_mysql_information_schema_tables` WHERE table_schema = ? AND table_name = ?';
+const insertColumns = 'SELECT LOWER(column_name) AS COLUMN_NAME, is_nullable, column_default, data_type, extra FROM `_wp_sqlite_mysql_information_schema_columns` WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position';
+
+function schemaEndpoint({ hasTriggers = false } = {}) {
+	const calls = [];
+	const text = (value) => ({ type: 'text', value });
+	const one = { type: 'integer', value: '1' };
+	const fetcher = (_url, { body }) => {
+		const { requests } = JSON.parse(body);
+		calls.push(requests);
+		const results = requests.map(({ type, stmt }) => {
+			const result = { rows: [], cols: [], affected_row_count: 0, last_insert_rowid: null };
+			if (stmt?.sql.includes('FROM sqlite_schema')) {
+				if (hasTriggers) result.rows = [[one]];
+			} else if (stmt?.sql === tableExists) {
+				result.cols = [{ name: '1' }];
+				result.rows = [[one]];
+			} else if (stmt?.sql.startsWith('SELECT table_name, 1 FROM')) {
+				result.cols = [{ name: 'TABLE_NAME' }, { name: '1' }];
+				result.rows = [[text('wp_posts'), one], [text('wp_options'), one]];
+			} else if (stmt?.sql.startsWith('SELECT table_name, LOWER(column_name) AS COLUMN_NAME, is_nullable, column_default,')) {
+				result.cols = ['TABLE_NAME', 'COLUMN_NAME', 'is_nullable', 'column_default', 'data_type', 'extra'].map((name) => ({ name }));
+				result.rows = [[text('wp_posts'), text('id'), text('NO'), { type: 'null' }, text('integer'), text('')]];
+			}
+			return { type: 'ok', response: { type, result } };
+		});
+		const baton = requests.at(-1).type === 'close' ? null : 'schema-' + calls.length;
+		return Response.json({ baton, base_url: null, results });
+	};
+	return { calls, client: connectLocalHttpSql(endpoint, fetcher, { prefetchSchema: true }) };
+}
+
+test('schema prefetch batches core lookups and refreshes after DDL and request exit', async () => {
+	const { calls, client } = schemaEndpoint();
+	const send = async (sql, params = []) => JSON.parse(await client.message(JSON.stringify({ sql, params })));
+	const first = await send(tableExists, ['wordpress', 'wp_posts']);
+	assert.deepEqual([first.columns, first.rows], [['1'], [[1]]]);
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].length, 5);
+
+	const columns = await send(insertColumns, ['wordpress', 'wp_posts']);
+	assert.deepEqual(columns.columns, ['COLUMN_NAME', 'is_nullable', 'column_default', 'data_type', 'extra']);
+	assert.deepEqual(columns.rows, [['id', 'NO', null, 'integer', '']]);
+	assert.deepEqual((await send(tableExists, ['wordpress', 'wp_options'])).rows, [[1]]);
+	assert.equal(calls.length, 1);
+
+	await send('UPDATE `wp_posts` SET post_title = ? WHERE ID = ?', ['Hello', 1]);
+	await send(tableExists, ['wordpress', 'wp_posts']);
+	assert.equal(calls.length, 2);
+
+	await send('ALTER TABLE `wp_posts` ADD COLUMN example INTEGER');
+	await send(tableExists, ['wordpress', 'wp_posts']);
+	assert.equal(calls.length, 4);
+	assert.equal(calls[3].length, 5);
+
+	await client.endRequest();
+	await send(tableExists, ['wordpress', 'wp_posts']);
+	assert.equal(calls.length, 6);
+	assert.equal(calls[5].length, 5);
+	await client.endRequest();
+});
+
+test('schema reads fall back to individual lookups when the database has triggers', async () => {
+	const { calls, client } = schemaEndpoint({ hasTriggers: true });
+	const send = async (table) => JSON.parse(await client.message(JSON.stringify({
+		sql: tableExists, params: ['wordpress', table],
+	})));
+	assert.deepEqual((await send('wp_posts')).rows, [[1]]);
+	assert.deepEqual((await send('wp_options')).rows, [[1]]);
+	assert.deepEqual(calls.map((pipeline) => pipeline.length), [5, 1, 1]);
+	await client.endRequest();
+});

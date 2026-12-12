@@ -61,3 +61,10 @@ tokens. It shows the synthetic site's option names to identify prefetch candidat
 The HTTP SQL mode primes common WordPress options in one query per request.
 Use `--no-option-prime` with `--http-sql --profile-sql` to measure the same
 workloads with option priming disabled.
+
+The local HTTP SQL bridge also batches translator metadata for the five core
+tables used during post publishing. It holds the results for one request
+and refreshes after schema-changing or unrecognized writes. Databases with
+triggers use individual schema lookups. Use `--no-schema-prefetch` with
+`--http-sql --profile-sql` to isolate this change. This test mode uses one
+site process with exclusive ownership of its disposable SQL database.

@@ -1,5 +1,6 @@
 import { quoteId } from '../index/pure.mjs';
 import { parseMessage } from '../runtime-guards.mjs';
+import { createSchemaPrefetch } from './schema-prefetch.mjs';
 
 const close = { type: 'close' };
 const execute = (sql, args = []) => ({ type: 'execute', stmt: { sql, args } });
@@ -42,7 +43,7 @@ function sqlReply(result) {
 	};
 }
 
-export function connectLocalHttpSql(endpoint, fetcher = fetch) {
+export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema = false } = {}) {
 	const url = new URL(endpoint);
 	if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/v2/pipeline' ||
 		url.username || url.password || url.search || url.hash) {
@@ -54,7 +55,7 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch) {
 	let failure = null;
 	let calls = 0;
 
-	async function pipeline(requests, closing = false) {
+	async function pipeline(requests, closing = false, optionalStatements = false) {
 		let payload;
 		try {
 			calls++;
@@ -82,12 +83,20 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch) {
 			throw error;
 		}
 		return payload.results.map((result) => {
-			if (result.type !== 'ok') throw new Error(result.error?.message || 'SQL statement failed');
+			if (result.type !== 'ok') {
+				if (optionalStatements) return null;
+				throw new Error(result.error?.message || 'SQL statement failed');
+			}
 			return result.response.result;
 		});
 	}
 
+	const schema = prefetchSchema ? createSchemaPrefetch(
+		(statements) => pipeline(statements.map(([sql, params]) => execute(sql, params.map(argument))), false, true)
+	) : null;
+
 	async function transaction({ op, name }) {
+		schema?.invalidate();
 		if (op === 'begin') {
 			if (transactionOpen) {
 				await pipeline([execute('COMMIT')]);
@@ -132,7 +141,14 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch) {
 					return JSON.stringify({ ok: true, bytes: Number(size.rows[0][0].value) });
 				}
 				if (typeof m.sql === 'string') {
-					const [result] = await pipeline([execute(m.sql, (m.params ?? []).map(argument))]);
+					const params = m.params ?? [];
+					if (schema) {
+						const sql = m.sql.trim().replace(/\s+/g, ' ');
+						schema.beforeStatement(sql);
+						const prefetched = await schema.read(sql, params);
+						if (prefetched) return JSON.stringify(sqlReply(prefetched));
+					}
+					const [result] = await pipeline([execute(m.sql, params.map(argument))]);
 					return JSON.stringify(sqlReply(result));
 				}
 				return localMessage(raw);
@@ -150,6 +166,7 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch) {
 				transactionOpen = false;
 				failure = null;
 				calls = 0;
+				schema?.reset();
 			}
 		},
 	};

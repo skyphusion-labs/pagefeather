@@ -85,13 +85,16 @@ async function privateDatabase(path, install) {
 }
 
 async function run() {
-	const args = Deno.args.filter((arg) => arg !== '--no-option-prime');
+	const flags = new Set(['--no-option-prime', '--no-schema-prefetch']);
+	const args = Deno.args.filter((arg) => !flags.has(arg));
 	const [command, dataDir, portArg = '8000', sqlUrl] = args;
 	const port = Number(portArg);
 	if (args.length > 4 || !['install', 'serve'].includes(command) || !dataDir || !/^\d+$/.test(portArg) || port < 1 || port > 65535) {
-		throw new Error('Usage: serve.mjs <install|serve> <data-directory> [port] [local-sql-url] [--no-option-prime]');
+		throw new Error('Usage: serve.mjs <install|serve> <data-directory> [port] [local-sql-url] [--no-option-prime] [--no-schema-prefetch]');
 	}
-	const httpSql = sqlUrl ? connectLocalHttpSql(sqlUrl) : null;
+	const httpSql = sqlUrl ? connectLocalHttpSql(sqlUrl, fetch, {
+		prefetchSchema: command === 'serve' && !Deno.args.includes('--no-schema-prefetch'),
+	}) : null;
 	const primeOptions = command === 'serve' && httpSql !== null && !Deno.args.includes('--no-option-prime');
 	const password = command === 'install' ? Deno.env.get('PAGEFEATHER_ADMIN_PASSWORD')?.trim() : undefined;
 	if (command === 'install' && (!password || password.length < 12)) {

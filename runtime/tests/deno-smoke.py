@@ -100,6 +100,9 @@ def summarize_sql(label, profile, count):
     names = [entry["option_name"] for call in calls for entry in call if "option_name" in entry]
     if names:
         print("  Individual option lookups in order:", ", ".join(names))
+    schema_tables = Counter(entry["schema_table"] for call in calls for entry in call if "schema_table" in entry)
+    if schema_tables:
+        print("  Schema lookups by target table:", ", ".join(f"{table}={n}" for table, n in schema_tables.most_common()))
     print(f"  Exact reads repeated with no intervening write: {sum(repeats.values())}")
     for shape, n in repeats.most_common():
         print(f"  {n:2} × {shape[:220]}")
@@ -161,9 +164,10 @@ def main():
     parser.add_argument("--http-sql", action="store_true")
     parser.add_argument("--profile-sql", action="store_true")
     parser.add_argument("--no-option-prime", action="store_true")
+    parser.add_argument("--no-schema-prefetch", action="store_true")
     args = parser.parse_args()
-    if (args.profile_sql or args.no_option_prime) and not args.http_sql:
-        parser.error("--profile-sql and --no-option-prime require --http-sql")
+    if (args.profile_sql or args.no_option_prime or args.no_schema_prefetch) and not args.http_sql:
+        parser.error("Profiling and SQL optimization switches require --http-sql")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -176,6 +180,8 @@ def main():
         backend = [f"http://{sql_address}/v2/pipeline"] if sql_address else []
         if args.no_option_prime:
             backend.append("--no-option-prime")
+        if args.no_schema_prefetch:
+            backend.append("--no-schema-prefetch")
         server_address = f"127.0.0.1:{port}"
         network = f"--allow-net={server_address},{sql_address}" if sql_address else f"--allow-net={server_address}"
         command = [

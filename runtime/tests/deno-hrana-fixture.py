@@ -65,6 +65,12 @@ def handler_for(path, profile=None):
                 name = literal[1] if literal else args[0].get("value", "") if args and args[0].get("type") == "text" else ""
                 if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,79}", name):
                     entry["option_name"] = name
+            if "_wp_sqlite_mysql_information_schema_" in shape.lower():
+                args = stmt.get("args", [])
+                if len(args) == 2 and args[1].get("type") == "text":
+                    name = args[1].get("value", "")
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", name):
+                        entry["schema_table"] = name
             entries.append(entry)
         with profile.open("a", encoding="utf-8") as out:
             print(json.dumps(entries), file=out)
