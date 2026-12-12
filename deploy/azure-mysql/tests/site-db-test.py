@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""#2305: the per-site database door (deploy/azure-mysql/site_db.py), offline, against a stateful fake `mysql` client.
+
+Security surface: every refusal is also run against MUTANTS (an edited copy of the door, shown to differ and shown to load).
+A mutant door that grants too much must be REFUSED by the real grants guard and leave nothing behind; the guard is shown to be
+the thing that refuses (guard off: the same mutant is accepted). Ernst threat model #2300 comment 7646061321: F4 F5 F6 F7 F8.
+"""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+AZ = os.path.dirname(HERE)
+SRC = os.path.join(AZ, "site_db.py")
+FAKE = os.path.join(HERE, "fake-mysql.py")
+HOST = "pf-mysql-test.mysql.database.azure.com"
+ADMIN, APW = "pfadmin", "AdminSecretPw0123456789abcdefghijkl"
+fails = 0
+
+
+def ok(name, cond):
+    global fails
+    print(("  ok   " if cond else "  FAIL ") + name)
+    fails += 0 if cond else 1
+
+
+T = tempfile.mkdtemp(prefix="az-site-db-")
+os.chmod(T, 0o700)
+fake_bin = os.path.join(T, "mysql")
+open(fake_bin, "w").write("#!/bin/sh\nexec %s -I %s \"$@\"\n" % (sys.executable, FAKE))
+os.chmod(fake_bin, 0o755)
+
+
+def server(name):
+    d = os.path.join(T, name)
+    os.makedirs(d)
+    return d
+
+
+def run(state, args, script=SRC, env_extra=None, admin=ADMIN, host=HOST):
+    env = {"PATH": os.environ.get("PATH", ""), "PF_MYSQL_BIN": fake_bin, "FAKE_MYSQL_STATE": state,
+           "AZ_MYSQL_HOST": host, "AZ_MYSQL_ADMIN_USER": admin, "AZ_MYSQL_ADMIN_PASSWORD": APW}
+    env.update(env_extra or {})
+    return subprocess.run([sys.executable, "-I", script] + args, capture_output=True, text=True, env=env)
+
+
+def sqllog(state):
+    p = os.path.join(state, "sql.log")
+    return open(p).read() if os.path.exists(p) else ""
+
+
+def srv(state):
+    p = os.path.join(state, "server.json")
+    return json.load(open(p)) if os.path.exists(p) else {"dbs": [], "users": {}}
+
+
+# ---- create: the good path
+s = server("good")
+out = os.path.join(T, "good.json")
+r = run(s, ["create", "--database", "pfsite1", "--user", "ugood1", "--out", out])
+ok("create: exit 0 (%s)" % (r.stderr.strip()[:80] or r.stdout.strip()[:60]), r.returncode == 0)
+cred = json.load(open(out)) if os.path.exists(out) else {}
+ok("create: the credential file is mode 600", os.path.exists(out) and stat.S_IMODE(os.stat(out).st_mode) == 0o600)
+ok("create: the file names the host, database and the SITE user, not the admin", cred.get("host") == HOST and cred.get("database") == "pfsite1" and cred.get("user") == "ugood1" and cred.get("user") != ADMIN)
+ok("create: the password is 40 characters of A-Za-z0-9", len(cred.get("password", "")) == 40 and cred["password"].isalnum())
+ok("create: the password is in no output", cred.get("password", "x") not in r.stdout + r.stderr)
+ok("create: the admin password is in no output and not in the credential file", APW not in r.stdout + r.stderr + open(out).read())
+calls = open(os.path.join(s, "calls.log")).read()
+ok("create: every client call had MYSQL_PWD set and the admin password was never in argv", "pwd=none" not in calls and APW not in calls)
+ok("create: every client call used --ssl-mode=VERIFY_IDENTITY", calls.count("--ssl-mode=VERIFY_IDENTITY") == len(calls.strip().splitlines()))
+log = sqllog(s)
+ok("F5: the database grant is the exact allowlist on `pfsite1`.* with no GRANT OPTION and no *.*",
+   "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, CREATE TEMPORARY TABLES, LOCK TABLES ON `pfsite1`.* TO 'ugood1'@'%'\n" in log
+   and "GRANT OPTION" not in log and "*.*" not in log and "ALL PRIVILEGES" not in log)
+ok("create: REQUIRE SSL and MAX_USER_CONNECTIONS are in CREATE USER", "REQUIRE SSL WITH MAX_USER_CONNECTIONS 20" in log)
+ok("create: no statement has IF NOT EXISTS or IF EXISTS", "IF NOT EXISTS" not in log and "IF EXISTS" not in log)
+ok("F7: no server-wide setting is ever sent (no sql_mode, SET GLOBAL, SET PERSIST, SET @@)", not any(w in log for w in ("sql_mode", "SET GLOBAL", "SET PERSIST", "SET @@", "parameter")))
+ok("F8: the grants were read back as admin BEFORE the credential was written (SHOW GRANTS FOR is in the log)", "SHOW GRANTS FOR 'ugood1'@'%'" in log and "SHOW CREATE USER 'ugood1'@'%'" in log)
+ok("create: the server has the database and the user", "pfsite1" in srv(s)["dbs"] and "ugood1" in srv(s)["users"])
+ok("create: the credential file already exists -> refused (exclusive create), nothing more made", run(s, ["create", "--database", "pfsite2", "--out", out]).returncode == 1)
+
+# ---- create: the defaults and the dry run
+r = run(server("plan"), ["plan", "--database", "pfsite9"], env_extra={"AZ_MYSQL_ADMIN_PASSWORD": ""})
+ok("plan: prints the SQL with the password masked and connects to nothing", r.returncode == 0 and "IDENTIFIED BY '***'" in r.stdout and "CREATE DATABASE `pfsite9`" in r.stdout)
+ok("plan: no password value is made, so none is in the output (only the text ***)", __import__("re").search(r"IDENTIFIED BY '[A-Za-z0-9]{8,}'", r.stdout + r.stderr) is None)
+_r2 = run(server("plan2"), ["create", "--dry-run", "--database", "pfsite9", "--user", "uplan1"], env_extra={"AZ_MYSQL_ADMIN_PASSWORD": ""})
+ok("create --dry-run: same, masked, no connection (no client call logged)", _r2.returncode == 0 and "'***'" in _r2.stdout and not os.path.exists(os.path.join(T, "plan2", "calls.log")))
+r = run(server("noout"), ["create", "--database", "pfsite9"])
+ok("create without --out is refused (the password never goes to stdout)", r.returncode == 1 and "--out" in r.stderr)
+s2 = server("anon"); out2 = os.path.join(T, "anon.json")
+r = run(s2, ["create", "--database", "pfsite8", "--out", out2])
+u2 = json.load(open(out2))["user"] if r.returncode == 0 else ""
+ok("create with no --user makes a random user name that is not the site name", r.returncode == 0 and u2.startswith("u") and "pfsite8" not in u2 and len(u2) == 17)
+
+# ---- F5: names
+for label, args in (("an underscore in the database", ["--database", "pf_site"]), ("a capital", ["--database", "PfSite"]),
+                    ("2 characters", ["--database", "ab"]), ("33 characters", ["--database", "a" * 33]), ("a leading digit", ["--database", "1site"]),
+                    ("a hyphen", ["--database", "pf-site"]), ("a backtick", ["--database", "pf`x"]), ("a system name", ["--database", "mysql"]),
+                    ("information_schema", ["--database", "information_schema"]), ("the az default database", ["--database", "flexibleserverdb"]),
+                    ("an underscore in the user", ["--database", "pfsite3", "--user", "u_x1"]), ("the admin name as the user", ["--database", "pfsite3", "--user", ADMIN]),
+                    ("the database name as the user", ["--database", "pfsite3", "--user", "pfsite3"]), ("a quote in the user", ["--database", "pfsite3", "--user", "u'x1"])):
+    st = server("n" + str(abs(hash(label))))
+    r = run(st, ["create", "--out", os.path.join(T, "n.json")] + args)
+    ok("F5 name refused: %s (exit 1, no SQL sent)" % label, r.returncode == 1 and sqllog(st) == "" and not os.path.exists(os.path.join(T, "n.json")))
+r = run(server("host"), ["create", "--database", "pfsite3", "--out", os.path.join(T, "h.json")], host="pf-mysql-test.mysql.database.azure.com.example.com")
+ok("a host with a longer suffix is refused (exact suffix .mysql.database.azure.com)", r.returncode == 1)
+r = run(server("host2"), ["create", "--database", "pfsite3", "--out", os.path.join(T, "h.json")], host="evil.com/x.mysql.database.azure.com")
+ok("a host with a slash is refused", r.returncode == 1)
+r = run(server("noadm"), ["create", "--database", "pfsite3", "--out", os.path.join(T, "h.json")], env_extra={"AZ_MYSQL_ADMIN_PASSWORD": ""})
+ok("no admin password: could not run, exit 2, no file", r.returncode == 2)
+
+# ---- an existing name is a stop, never a reuse (M4: one user for two sites)
+r = run(s, ["create", "--database", "pfsite5", "--user", "ugood1", "--out", os.path.join(T, "m4.json")])
+ok("M4: a second site with the SAME user name is refused, the server is unchanged", r.returncode == 1 and "pfsite5" not in srv(s)["dbs"] and not os.path.exists(os.path.join(T, "m4.json")))
+r = run(s, ["create", "--database", "pfsite1", "--user", "unew1", "--out", os.path.join(T, "m4b.json")])
+ok("an existing database name is refused (no reuse); no user made", r.returncode == 1 and "unew1" not in srv(s)["users"])
+
+# ---- mutants of the door: the real guard refuses them and nothing is left behind
+text = open(SRC).read()
+GRANT_LINE = '"GRANT %s ON %s.* TO %s" % (PRIVS, qi(database), account(user)),'
+MUT = {
+    "M1 grants on *.*": (GRANT_LINE, '"GRANT %s ON *.* TO %s" % (PRIVS, account(user)),'),
+    "M1b ALL PRIVILEGES on the database": ('"GRANT %s ON %s.* TO %s" % (PRIVS,', '"GRANT %s ON %s.* TO %s" % ("ALL PRIVILEGES",'),
+    "M2 WITH GRANT OPTION": (GRANT_LINE, '"GRANT %s ON %s.* TO %s WITH GRANT OPTION" % (PRIVS, qi(database), account(user)),'),
+    "M3 unescaped pattern (name rule off, grant on pf_a1)": (None, None),
+    "M5 a missing privilege (no TRIGGER)": ('PRIVS = ("SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, "', 'PRIVS = ("SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, "'),
+    "M6 a wildcard grant on pfsite%": (GRANT_LINE, '"GRANT %s ON `pfsite%%`.* TO %s" % (PRIVS, account(user)),'),
+    "M7 no REQUIRE SSL": ("IDENTIFIED BY %s REQUIRE SSL WITH", "IDENTIFIED BY %s WITH"),
+    "M8 grants on mysql.*": (GRANT_LINE, '"GRANT %s ON `mysql`.* TO %s" % (PRIVS, account(user)),'),
+}
+mut_path = os.path.join(AZ, "_mutant_site_db.py")
+
+
+def mutant_text(label):
+    old, new = MUT[label]
+    if old is None:  # M3: allow an underscore in names and grant on the unescaped pattern
+        # the door's own two layers (the name rule and the plain-string rule) are relaxed, so only the guard stands
+        t = text.replace('NAME_RE = re.compile(r"[a-z][a-z0-9]{2,31}")', 'NAME_RE = re.compile(r"[a-z][a-z0-9_]{2,31}")')
+        t = t.replace('re.fullmatch(r"[A-Za-z0-9]+", value)', 're.fullmatch(r"[A-Za-z0-9_]+", value)')
+        return t if t.count("[a-z0-9_]{2,31}") == 1 and t.count('[A-Za-z0-9_]+", value') == 1 else None
+    # the grant line is also in plan_statements (printed only); the mutants edit the executed builder, create_statements
+    at = text.index("def create_statements(")
+    head, tail = text[:at], text[at:]
+    if old == GRANT_LINE or old.startswith('"GRANT %s ON %s.* TO %s" % (PRIVS,'):
+        if tail.count(old) != 1:
+            return None
+        return head + tail.replace(old, new)
+    if text.count(old) != 1:
+        return None
+    return text.replace(old, new)
+
+
+def run_mutant(label, extra_edit=None, db="pfsite4", user="umut1"):
+    t = mutant_text(label)
+    if t is None:
+        return None, None, None
+    if extra_edit:
+        assert t.count(extra_edit[0]) == 1, extra_edit[0]
+        t = t.replace(extra_edit[0], extra_edit[1])
+    open(mut_path, "w").write(t)
+    st = server("m" + str(abs(hash((label, str(extra_edit))))))
+    o = os.path.join(T, "mut-%d.json" % abs(hash((label, str(extra_edit)))))
+    r = run(st, ["create", "--database", db, "--user", user, "--out", o], script=mut_path)
+    return r, st, o
+
+
+try:
+    for label in MUT:
+        db = "pf_a1" if label.startswith("M3") else "pfsite4"
+        r, st, o = run_mutant(label, db=db)
+        if r is None:
+            ok("mutant %s: its edit target is in the source exactly once" % label, False)
+            continue
+        ok("mutant %s: loaded (differs from the source)" % label, mutant_text(label) != text)
+        ok("mutant %s: REFUSED by the real guard (exit 1, %s)" % (label, r.stderr.strip()[-90:]), r.returncode == 1 and "REFUSED" in r.stderr)
+        ok("mutant %s: nothing left behind (database and user dropped, no credential file)" % label, srv(st)["dbs"].count(db) == 0 and "umut1" not in srv(st)["users"] and not os.path.exists(o))
+    # the guard is what refuses: switch it off in the mutant door and the over-granting door is ACCEPTED (the test would go red)
+    GUARD_OFF = ("    bad = grants_check.check(database, {\"grants\": lines, \"database\": database}, azure=True)", "    bad = []")
+    for label in ("M1 grants on *.*", "M2 WITH GRANT OPTION", "M3 unescaped pattern (name rule off, grant on pf_a1)", "M6 a wildcard grant on pfsite%"):
+        db = "pf_a1" if label.startswith("M3") else "pfsite4"
+        if label.startswith("M3"):
+            # the M3 door also needs the guard's own name rule off: the guard is the one under test, so only the door's name check is relaxed
+            pass
+        r, st, o = run_mutant(label, extra_edit=GUARD_OFF, db=db)
+        ok("guard OFF + mutant %s: ACCEPTED, credentials written (so the refusal above is the guard's)" % label, r is not None and r.returncode == 0 and os.path.exists(o))
+finally:
+    if os.path.exists(mut_path):
+        os.remove(mut_path)
+
+# ---- M3 in the guard itself: a real unescaped pattern grant on the live-shaped answer
+sys.path.insert(0, os.path.join(AZ, "..", "wfp"))
+import grants_check  # noqa: E402
+FULL = "SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, CREATE TEMPORARY TABLES, LOCK TABLES"
+import importlib.util
+_sp = importlib.util.spec_from_file_location("site_db_real", SRC); _m = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(_m)
+ok("the door's PRIVS constant is exactly the guard's allowlist", set(p.strip() for p in _m.PRIVS.split(",")) == grants_check.AZURE_PRIVS and _m.PRIVS == FULL)
+
+# ---- F4: rotation
+s3 = server("rot")
+oo = os.path.join(T, "rot-create.json")
+run(s3, ["create", "--database", "pfrot1", "--user", "urot1", "--out", oo])
+open(os.path.join(s3, "sql.log"), "w").close()
+ro = os.path.join(T, "rot.json")
+r = run(s3, ["rotate", "--user", "urot1", "--out", ro])
+log = sqllog(s3)
+ok("F4 rotate: exit 0, ALTER USER ... IDENTIFIED BY, and NO CREATE USER", r.returncode == 0 and "ALTER USER 'urot1'@'%' IDENTIFIED BY" in log and "CREATE USER" not in log and "DROP USER" not in log)
+ok("F4 rotate: the user name is unchanged and the password is new", json.load(open(ro))["user"] == "urot1" and json.load(open(ro))["password"] != json.load(open(oo))["password"])
+r = run(s3, ["rotate", "--user", "unone1", "--out", os.path.join(T, "rot2.json")])
+ok("F4 rotate: a user that does not exist is refused (never a new user)", r.returncode == 1 and "CREATE USER" not in sqllog(s3))
+ok("F4 rotate: the source never builds a CREATE USER in rotate()", "CREATE USER" not in text.split("def rotate(")[1].split("def verify(")[0])
+
+# ---- ernst B1: the credential file is made FIRST; 1 is only ever a refusal with nothing changed
+s8 = server("b1")
+run(s8, ["create", "--database", "pfb1a", "--user", "ub1a1", "--out", os.path.join(T, "b1.json")])
+n_before = sqllog(s8).count("ALTER USER")
+r = run(s8, ["rotate", "--user", "ub1a1", "--out", os.path.join(T, "b1.json")])
+ok("B1 rotate with an existing --out: refused (exit 1) and NO ALTER USER was sent", r.returncode == 1 and sqllog(s8).count("ALTER USER") == n_before == 0)
+s9 = server("b1b")
+r = run(s9, ["create", "--database", "pfb1b", "--user", "ub1b1", "--out", os.path.join(T, "no-such-dir", "c.json")])
+ok("B1 create with an unwritable --out: exit 2 and NO CREATE was sent, nothing on the server", r.returncode == 2 and "CREATE" not in sqllog(s9) and srv(s9)["dbs"] == [])
+r = run(s9, ["rotate", "--user", "ub1b1", "--out", os.path.join(T, "no-such-dir", "r.json")])
+ok("B1 rotate with an unwritable --out: exit 2 and no statement was sent", r.returncode == 2 and "ALTER" not in sqllog(s9))
+# a write that fails AFTER the SQL: in-process, write_out made to fail
+import importlib.util as _iu
+_sp = _iu.spec_from_file_location("site_db_b1", SRC); _m2 = _iu.module_from_spec(_sp); _sp.loader.exec_module(_m2)
+def _boom(fd, data):
+    os.close(fd); raise OSError("disk full")
+_m2.write_out = _boom
+s10 = server("b1c")
+_env = {"PF_MYSQL_BIN": fake_bin, "FAKE_MYSQL_STATE": s10, "AZ_MYSQL_HOST": HOST, "AZ_MYSQL_ADMIN_USER": ADMIN, "AZ_MYSQL_ADMIN_PASSWORD": APW}
+_old = {k: os.environ.get(k) for k in _env}; os.environ.update(_env)
+_o = os.path.join(T, "b1c.json")
+import io, contextlib
+_err = io.StringIO()
+with contextlib.redirect_stderr(_err), contextlib.redirect_stdout(io.StringIO()):
+    rc = _m2.main(["site_db.py", "create", "--database", "pfb1c", "--user", "ub1c1", "--out", _o])
+ok("B1 a write that fails after the SQL: exit 2, the database and user are rolled back, no file", rc == 2 and srv(s10)["dbs"] == ["information_schema", "mysql", "sys", "performance_schema"] and srv(s10)["users"] == {} and not os.path.exists(_o))
+run(s10, ["create", "--database", "pfb1d", "--user", "ub1d1", "--out", os.path.join(T, "b1d.json")])
+os.environ.update(_env)
+_err = io.StringIO()
+with contextlib.redirect_stderr(_err), contextlib.redirect_stdout(io.StringIO()):
+    rc = _m2.main(["site_db.py", "rotate", "--user", "ub1d1", "--out", os.path.join(T, "b1e.json")])
+ok("B1 rotate whose write fails after ALTER USER: exit 2 and a plain message that the password WAS CHANGED", rc == 2 and "WAS CHANGED" in _err.getvalue() and not os.path.exists(os.path.join(T, "b1e.json")))
+for k, v in _old.items():
+    os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+def _boom2(*a, **k): raise KeyError("x")
+_m3 = _iu.module_from_spec(_sp); _sp.loader.exec_module(_m3); _m3.count_schema = _boom2
+os.environ.update(_env)
+with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+    rc = _m3.main(["site_db.py", "verify", "--database", "pfb1d", "--user", "ub1d1"])
+ok("B1 any other exception is exit 2, never 1 and never a traceback", rc == 2)
+for k, v in _old.items():
+    os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+# ernst 5: the plan text is the create text with the password masked
+_pw = _m.new_password()
+ok("plan_statements equals create_statements with the password replaced by ***", [x.replace(_pw, "***") for x in _m.create_statements("pfsite1", "uabc123", _pw)] == _m.plan_statements("pfsite1", "uabc123"))
+
+# ---- verify and drop (the remove door's proof)
+s4 = server("drop")
+run(s4, ["create", "--database", "pfdrop1", "--user", "udrop1", "--out", os.path.join(T, "d.json")])
+run(s4, ["create", "--database", "pfdrop2", "--user", "udrop2", "--out", os.path.join(T, "d2.json")])
+r = run(s4, ["verify", "--database", "pfdrop1", "--user", "udrop1"])
+ok("verify: a door-made user passes", r.returncode == 0)
+r = run(s4, ["verify", "--database", "pfdrop1", "--user", "udrop2"])
+ok("verify: a user with rights on ANOTHER database is refused (F10, the grants half)", r.returncode == 1)
+S = srv(s4); S["users"]["udrop1"]["grants"].append("GRANT SELECT ON `pfdrop2`.* TO `udrop1`@`%`"); json.dump(S, open(os.path.join(s4, "server.json"), "w"))
+r = run(s4, ["drop", "--database", "pfdrop1", "--user", "udrop1"])
+ok("drop: a user with rights on a second database is a stop; nothing dropped", r.returncode == 1 and "pfdrop1" in srv(s4)["dbs"] and "udrop1" in srv(s4)["users"] and "DROP USER" not in sqllog(s4) and "DROP DATABASE" not in sqllog(s4))
+r = run(s4, ["drop", "--database", "pfnone1", "--user", "unone1"])
+ok("drop: a database that is not there is an ERROR (exit 2, no positive control), never a pass; no DROP IF EXISTS", r.returncode == 2 and "DROP USER" not in sqllog(s4) and "DROP DATABASE" not in sqllog(s4))
+r = run(s4, ["drop", "--database", "pfdrop2", "--user", "udrop2"], env_extra={"FAKE_DROP_STICKS": "1"})
+ok("drop: a database that is still there after the DROP: exit 2 LEFT BEHIND", r.returncode == 2 and "LEFT BEHIND" in r.stderr)
+s5 = server("drop2")
+run(s5, ["create", "--database", "pfdrop3", "--user", "udrop3", "--out", os.path.join(T, "d3.json")])
+r = run(s5, ["drop", "--database", "pfdrop3", "--user", "udrop3"])
+ok("drop: a clean drop, read back 0 and 0 (exit 0)", r.returncode == 0 and srv(s5) == {"dbs": ["information_schema", "mysql", "sys", "performance_schema"], "users": {}} and "0 and 0" in r.stdout)
+ok("drop: the order is DROP USER, then DROP DATABASE", sqllog(s5).index("DROP USER") < sqllog(s5).index("DROP DATABASE"))
+r = run(server("odd"), ["drop", "--database", "pfdrop3", "--user", "udrop3"], env_extra={"FAKE_COUNT_ODD": "1"})
+ok("drop: a count that is not a number is 'could not check' (exit 2)", r.returncode == 2)
+
+# ---- rollback that fails is loud
+s6 = server("rb")
+r = run(s6, ["create", "--database", "pfrb1", "--user", "urb1", "--out", os.path.join(T, "rb.json")], env_extra={"FAKE_FAIL_ON": "GRANT "})
+ok("a failed GRANT rolls back the user and the database (exit 2, nothing left)", r.returncode == 2 and "pfrb1" not in srv(s6)["dbs"] and "urb1" not in srv(s6)["users"] and not os.path.exists(os.path.join(T, "rb.json")))
+
+shutil.rmtree(T)
+print("site-db-test: " + ("all ok" if not fails else "%d failed" % fails))
+sys.exit(1 if fails else 0)

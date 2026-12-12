@@ -53,6 +53,11 @@ if sys.argv[1] == "mark-deleted":
     open(os.path.join(os.environ["T"], "marked.log"), "a").write(site + "\n"); sys.exit(0)
 sys.exit(2)
 PY
+# az1212 #2305: site remove asks for an Azure record first; a PlanetScale site has none (exit 3 = no record, so the PlanetScale path runs)
+cat > "$W/az_record.py" <<'AZPY'
+import sys
+sys.exit(3 if sys.argv[1] == "get" else 2)
+AZPY
 cat > "$T/bin/terraform" <<'SH'
 #!/bin/sh
 echo "tf tokenenv=$(env | grep -c '^PLANETSCALE_SERVICE_TOKEN')" >> "$T/tf.log"

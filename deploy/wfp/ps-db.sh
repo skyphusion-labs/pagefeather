@@ -132,6 +132,7 @@ ps_remove_database() {
       case "$host" in
         *"$PS_HOST_SUFFIX") [ -n "$db" ] && ps_billing_warning "$s" "$db" - || echo "site $s: its PlanetScale database was NOT deleted and keeps billing until you delete it (pscale database delete <database> --org <your organization>)" >&2 ;;
         "") echo "site $s: its Hyperdrive config could not be read, so nothing is known about its database; it was NOT deleted. If it is on PlanetScale it keeps billing until you delete it." >&2 ;;
+        *.mysql.database.azure.com) echo "site $s: its database ($db) is on an Azure MySQL server and has no record here; it was NOT dropped. Drop the database and its user by hand with deploy/azure-mysql/site_db.py drop (nothing bills on PlanetScale)." >&2 ;;
         *) echo "site $s: its database is not on PlanetScale (host not *$PS_HOST_SUFFIX); nothing was deleted, and nothing here bills on PlanetScale." >&2 ;;
       esac
       return 0 ;;

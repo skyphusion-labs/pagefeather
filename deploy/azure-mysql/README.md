@@ -62,6 +62,72 @@ The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyp
 - **Defender for Cloud** for MySQL is off. It detects, it does not block, and it costs money (not priced here). `prod` is Conrad's choice; state the price in the CR.
 - **A storage alert** (ernst: a full disk makes the server read-only for every site) is not made here. It needs an action group, which is a decision for the CR.
 
+## Per-site database and user (child C, #2305)
+
+One server holds many sites. Each site gets its own database and its own MySQL user. The user can reach its database and nothing else. `site_db.py` makes them, with the admin login, on the operator's machine. See "Admin access" for how to open the firewall for that session.
+
+```sh
+export AZ_MYSQL_HOST=pf-mysql-test.mysql.database.azure.com   # exact suffix .mysql.database.azure.com
+export AZ_MYSQL_ADMIN_USER=<admin login>                        # from your mode 600 file; never put it in a Worker or a config
+export AZ_MYSQL_ADMIN_PASSWORD=<admin password>
+python3 -I deploy/azure-mysql/site_db.py plan   --database mysite            # prints the SQL, connects to nothing
+python3 -I deploy/azure-mysql/site_db.py create --database mysite --out /Users/<you>/credentials/mysite-db.json
+```
+
+`create` writes the credential file (mode 600, host, port, database, user, password) and prints no password. It makes a random user name. The file is the only thing the onboard step needs. The admin login stays in your shell.
+
+### What the user can do
+
+| Item | Value |
+| --- | --- |
+| Database and user names | `^[a-z][a-z0-9]{2,31}$`. No underscore (F5: in a database grant, `_` matches any one character and `%` matches any string, so a name with `_` can reach a sibling database). |
+| Refused names | `mysql`, `sys`, `information_schema`, `performance_schema`, `root`, `azure_superuser`, `azure_sys`, `flexibleserverdb`, the admin login, and any name that already exists. An existing name is a stop, never a reuse. |
+| Grants | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, CREATE TEMPORARY TABLES, LOCK TABLES` on the site database only. |
+| Never | `GRANT OPTION`, any privilege on `*.*` beyond `USAGE`, any other database, a role, a view, a routine or an event right. |
+| TLS | `REQUIRE SSL` on the user. |
+| Connections | `MAX_USER_CONNECTIONS` 20 by default (`--max-connections`). The sum over all sites, plus the admin, must stay under the server's `max_connections`. The SKU limit is in the Terraform plan; it is not read here. |
+
+### The grants guard (F6, F8)
+
+Before it writes the credential file, `create` reads `SHOW GRANTS FOR` the new user as admin and passes the lines to `deploy/wfp/grants_check.py --azure`. The guard judges the privilege list. It refuses `WITH GRANT OPTION`, `ALL PRIVILEGES`, a grant on `*.*`, another schema, a name with `_`, `%` or a backslash, a table-level or column grant, and a database grant that is not exactly the set above. It fails closed: a line it cannot parse is a refusal. A refusal drops the user and the database that `create` just made and writes no file. Run it again at any time:
+
+```sh
+python3 -I deploy/azure-mysql/site_db.py check --database mysite --user <user>
+```
+
+The same strict rules judge the user at run time in the product path, through the site's own Hyperdrive binding, when `HYPERDRIVE_PROVIDER=azure`: `deploy.sh VARIANT=a` (F9) and `site add --kind a`.
+
+### Rotation (F4)
+
+Rotate with `ALTER USER`. Never make a new user name.
+
+```sh
+python3 -I deploy/azure-mysql/site_db.py rotate --user <user> --out /Users/<you>/credentials/mysite-rotated.json
+```
+
+Then put the new password in the Hyperdrive config of the site (same config id). Why: a trigger runs as the user that made it (its definer). The versions cache makes triggers on `wp_options` (`runtime/cache-versions.mjs`). If the user name changes, the definer no longer exists, and every write to `wp_options` fails. This was measured on a MySQL 8.4 server (`tests/live-isolation-test.py`): with the definer user gone, an `UPDATE` on a table with a trigger fails.
+
+### Server settings (F7)
+
+`site_db.py` never sets a server-wide setting. `sql_mode`, `require_secure_transport`, `tls_version` and `log_bin_trust_function_creators` are set once, in Terraform (this directory). A per-site step must not change what every site on the server sees.
+
+### Remove
+
+`deploy/wfp/site remove <site>` drops the database and the user, fail closed (`deploy/wfp/az-db.sh`, the twin of `ps-db.sh`). Set `AZ_MYSQL_ADMIN_USER` and `AZ_MYSQL_ADMIN_PASSWORD` for the command. Without them both are kept, and the remove prints the hand command. The site can write its own bucket, so the record that names the database is only a claim (F10). The drop needs all of these:
+
+1. A record `made_by: onboard` with the host, database and user.
+2. The live Hyperdrive config (the site cannot write it) is MySQL, on the recorded host with the exact suffix `.mysql.database.azure.com`, on the recorded database, with the recorded user.
+3. No other Hyperdrive config uses the same host with the same database or user.
+4. The server agrees: one schema and one user of those names, and the grants of the user pass the guard (rights on that database and nothing else).
+5. You type the database name on the terminal, or `DELETE_DATABASE` equals it. Stdin never counts.
+6. `DROP USER`, then `DROP DATABASE` (never `IF EXISTS`), then a read back: 0 schemas, 0 users. Any other answer is "could not check" and a non-zero exit.
+
+### Tests, and what they do not prove
+
+- `deploy/azure-mysql/tests/site-db-test.py` and `deploy/wfp/tests/grants-check-test.py` (offline, with mutants), `deploy/wfp/tests/az-db-remove-test.sh`, `deploy/tests/grants-guard-test.sh`.
+- `deploy/azure-mysql/tests/live-isolation-test.py` runs the door against a REAL MySQL 8 server and connects as a site user. It skips unless `PF_TEST_MYSQL_PORT` is set. CI does not run it. It ran on a local MySQL 8.4, not on Azure.
+- Not measured on Azure: that the admin login can read `mysql.user` (the remove uses it), that `log_bin_trust_function_creators=ON` lets the site user make triggers, that `REQUIRE SSL` refuses a plain connection, and that the Hyperdrive config connects with the site user under the firewall allowlist. The lead proves these on the test server (CR ledger).
+
 ## Before you start
 
 You need `terraform` 1.11 or later (write-only arguments), and these in the environment. Never put them in a file here.

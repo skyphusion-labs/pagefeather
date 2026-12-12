@@ -510,6 +510,18 @@ fi
 origin_check "$URL" "$SITE_ORIGIN" || exit 1
 SPIKE_TOKEN=$(out spike_token); ADMIN_PASSWORD=$(out admin_password)
 
+# az1212 #2305 (ernst F9): approach A has a grants guard in the product path, as site add --kind a (kind-a.sh) and the conformance
+# box (box-job.sh) have had since #1545. It runs BEFORE the install writes to the database: the MySQL user must reach MYSQL_DATABASE
+# and nothing else (HYPERDRIVE_PROVIDER=azure: the strict rules, no GRANT OPTION). FAIL CLOSED. A refusal stops the deploy; the
+# site stays up and empty, and destroy.sh removes it.
+if [ "$VARIANT" = a ]; then
+  # shellcheck source=lib/grants-guard.sh
+  . "$ROOT/deploy/lib/grants-guard.sh"
+  log "grants guard"
+  pf_grants_guard "$URL" "$SPIKE_TOKEN" "$MYSQL_DATABASE" || { echo "deploy: the MySQL user is REFUSED (the grants guard, #2305); nothing was installed. Fix the user, or run deploy/destroy.sh $NAME" >&2; exit 1; }
+  echo "  grants guard: the MySQL user reaches $MYSQL_DATABASE only (read back through the site's Hyperdrive binding)"
+fi
+
 # 5. Install WordPress. b-do: in the PHP object (on Workers Free too:
 # 901 D1 queries, 57 s measured). a: in the Worker (Workers Paid).
 # #811: the object can still be on the previous version and answer 403. Retry
