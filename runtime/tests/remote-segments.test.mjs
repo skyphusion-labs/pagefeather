@@ -205,7 +205,7 @@ test('fetchCapDefault: a split index gets 512; a whole index and no index keep t
 	assert.equal(fetchCapDefault(split, 64), 512);
 	assert.equal(fetchCapDefault(whole, 64), 64);
 	assert.equal(fetchCapDefault(null, 64), 64);
-	assert.equal(fetchCapDefault(split, 300), 300, 'never lowers a larger whole-pack default');
+	assert.equal(fetchCapDefault(split, 600), 600, 'never lowers a larger whole-pack default');
 });
 
 test('ab1210 (#2151): a split index with a boot plan reads ahead (the whole-pack default); with none, or an empty one, it keeps 0; REMOTE_AHEAD=0 stays the switch', () => {
