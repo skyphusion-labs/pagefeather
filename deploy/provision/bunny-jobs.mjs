@@ -1,7 +1,7 @@
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
-export const USAGE = 'usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot]';
+export const USAGE = 'usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]';
 const regions = new Set(['us-east-1', 'eu-central-1']);
 const validOrigin = /^https:\/\/[a-z0-9-]+\.bunny\.run$/;
 const ledgerName = /^pf-edge-[a-f0-9]{16}$/;
@@ -16,14 +16,14 @@ export async function manageBunnyJobs(action, ledger, options, fetcher = fetch) 
 	const base = `https://qstash-${region}.upstash.io`;
 	const definitions = [{ kind: 'wp-cron', cron }, { kind: 'snapshot', cron: '17 7 * * *' }];
 	const schedules = {};
+	const request = (method, pathname, headers = {}, body) => fetcher(base + pathname, {
+		method, headers: { Authorization: `Bearer ${token}`, ...headers }, body,
+		redirect: 'error', signal: AbortSignal.timeout(15000),
+	});
 	for (const { kind, cron: cadence } of definitions) {
 		const destination = `${ledger.origin}/_jobs/${kind === 'wp-cron' ? 'tick' : 'snapshot'}`;
 		const id = `${ledger.name}-${kind}`;
 		const path = `/v2/schedules/${id}`;
-		const request = (method, pathname, headers = {}, body) => fetcher(base + pathname, {
-			method, headers: { Authorization: `Bearer ${token}`, ...headers }, body,
-			redirect: 'error', signal: AbortSignal.timeout(15000),
-		});
 		async function read() {
 			const response = await request('GET', path);
 			if (response.status === 404) return null;
@@ -61,6 +61,13 @@ export async function manageBunnyJobs(action, ledger, options, fetcher = fetch) 
 		});
 		if (!response.ok) throw new Error(`Bunny job status returned HTTP ${response.status}`);
 		health = await response.json();
+		const scheduleId = schedules['wp-cron'].id;
+		const params = new URLSearchParams({ scheduleId, state: 'DELIVERED', count: '1' });
+		const deliveryLog = await request('GET', '/v2/logs?' + params);
+		if (!deliveryLog.ok) throw new Error(`QStash delivery read returned HTTP ${deliveryLog.status}`);
+		const log = await deliveryLog.json();
+		const delivered = (log.logs ?? log.events ?? []).find((entry) => entry.state === 'DELIVERED' && entry.scheduleId === scheduleId);
+		health.lastScheduledDeliveryAt = delivered?.time ?? null;
 	}
 	return { region, schedules, ...(health ? { health } : {}) };
 }
@@ -90,10 +97,11 @@ export async function main(argv, env, { out }) {
 	});
 	out(JSON.stringify(result));
 	if (action === 'check') {
-		const { completedAt, claimStartedAt, deadMail, oldestMailAt, snapshotAt } = result.health;
+		const { completedAt, claimStartedAt, deadMail, oldestMailAt, snapshotAt, lastScheduledDeliveryAt } = result.health;
 		const bound = Number(values['max-age-seconds']) * 1000;
 		const now = Date.now();
-		if (!completedAt || now - completedAt > bound || (claimStartedAt && now - claimStartedAt > bound) || deadMail ||
+		if (!lastScheduledDeliveryAt || now - lastScheduledDeliveryAt > bound ||
+			!completedAt || now - completedAt > bound || (claimStartedAt && now - claimStartedAt > bound) || deadMail ||
 			(oldestMailAt && now - oldestMailAt > bound) ||
 			(ledger.jobs?.snapshot && (!snapshotAt || now - snapshotAt > 26 * 60 * 60 * 1000))) return 1;
 	}

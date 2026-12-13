@@ -51,8 +51,8 @@ The packaged CLI can reconcile schedules on an installed example using its
 private `run.json` ledger. Set `QSTASH_TOKEN` through your local secret store.
 Set `BUNNY_PROBE_TOKEN` to the site's probe secret for `check`. Run that check
 from an independent monitor. It exits nonzero for a missing schedule, a stale
-heartbeat, a stuck claim, overdue or exhausted mail, or a missing or stale configured
-snapshot. The default heartbeat threshold is 900 seconds. The first check can
+heartbeat, a stale or missing successful QStash delivery, a stuck claim,
+overdue or exhausted mail, or a missing or stale configured snapshot. The default heartbeat threshold is 900 seconds. The first check can
 fail until the scheduler records a successful tick and any configured backup.
 
 ```sh
@@ -119,3 +119,16 @@ wake completed two actions and the outbox recorded one delivery to a
 synthetic HTTPS receiver. The workstation saw the delivery 21.1 seconds
 after the checkout command returned. The script SHA-256 was
 `946bf4290f0e56fcefde36adeb2adb23c1fb27c48f661daee0d1744d6aa47eac`.
+
+A repeat with the final adapter checked the home page before checkout and
+observed one delivery 21.3 seconds after checkout. This used the same
+synthetic receiver. The deployed script SHA-256 was
+`026ead16acbf62926ce0701b5d507416add4f4dd3d82a00672848b2d93b05fa3`.
+
+On Azure MySQL, a disposable checkout created one on-hold order and a
+workstation-signed tick completed two actions and delivered one email to the
+synthetic receiver. Real QStash ticks returned HTTP 502 before the runner
+acquired its SQL claim. An exact firewall rule for the observed Bunny HTTPS
+egress did not fix that route. QStash delivery and the site's own heartbeat
+therefore need independent checks. See the
+[Azure result](../../docs/results.md).

@@ -87,3 +87,26 @@ test('schedule reconciliation cannot delete a schedule for another destination',
 	}), /does not match/);
 	assert.deepEqual(calls, ['GET']);
 });
+
+
+test('a healthy heartbeat alone cannot verify scheduled delivery', async () => {
+	const ledger = { name: 'pf-edge-0000000000000001', origin: 'https://test.bunny.run' };
+	const scheduleId = ledger.name + '-wp-cron';
+	const options = { token: 'fixture', region: 'us-east-1', probeToken: 'probe' };
+	const now = Date.now();
+	for (const activeSchedule of [true, false]) {
+		const result = await manageBunnyJobs('check', ledger, options, async (url) => {
+			const target = new URL(url);
+			if (target.pathname === '/_jobs/status') return Response.json({ completedAt: now });
+			if (target.pathname === '/v2/logs') {
+				assert.equal(target.searchParams.get('scheduleId'), scheduleId);
+				const events = activeSchedule ? [{ state: 'DELIVERED', scheduleId, time: now }] : [];
+				return Response.json({ events });
+			}
+			if (target.pathname.endsWith(scheduleId)) return Response.json({ destination: ledger.origin + '/_jobs/tick', cron: '*/2 * * * *' });
+			return new Response(null, { status: 404 });
+		});
+		assert.equal(result.health.completedAt, now);
+		assert.equal(result.health.lastScheduledDeliveryAt, activeSchedule ? now : null);
+	}
+});
