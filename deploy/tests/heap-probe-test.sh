@@ -42,10 +42,24 @@ else
 
   sed 's/\* "\$standalone"/\*/; s/\* "\$wfp"/\*/' "$ROOT/deploy/lib/live-site.sh" > "$R/deploy/lib/live-site.sh"
   restricted_check one
-  ok "mutant without the exact standalone path sends the probe through" "$([ "$?" = 0 ] && echo 1 || echo 0)"
+  ok "mutant without the exact standalone path loses the marker diagnosis" "$([ "$?" = 2 ] && grep -q "cannot read the live-site registry" "$T/chk.err" && echo 1 || echo 0)"
   restricted_check two
-  ok "mutant without the exact WfP path sends the probe through" "$([ "$?" = 0 ] && echo 1 || echo 0)"
+  ok "mutant without the exact WfP path loses the marker diagnosis" "$([ "$?" = 2 ] && grep -q "cannot read the live-site registry" "$T/chk.err" && echo 1 || echo 0)"
 fi
+# The active switches all need both registries, even for an unlisted name.
+for gate in heap-probe fault-inject db-clock-tick boot-sql-prefetch; do
+  env -i PATH="$PATH" ROOT="$T/missing" THROWAWAY=1 HEAP_PROBE=on FAULT_INJECT=on DB_CLOCK_TICK=on BOOT_SQL_PREFETCH=on \
+    bash -c '
+      . "$1/deploy/$2.sh"
+      case "$2" in
+        heap-probe) heap_probe_check sample ;;
+        fault-inject) FAULT_INJECT=sql-fail fault_check b-dosql sample ;;
+        db-clock-tick) db_clock_tick_check a sample ;;
+        boot-sql-prefetch) boot_sql_prefetch_check a sample ;;
+      esac
+    ' _ "$ROOT" "$gate" 2> "$T/chk.err"
+  ok "$gate: missing registry refuses an active measurement" "$([ "$?" = 2 ] && grep -q 'cannot read the live-site registry' "$T/chk.err" && echo 1 || echo 0)"
+done
 chmod 700 "$R/deploy/live-sites" "$R/deploy/wfp/live-sites"
 chk '' HEAP_PROBE=on THROWAWAY=1; ok "no site name: refused (cannot be checked)" "$([ $? = 2 ] && grep -q "needs the site's name" "$T/chk.err" && echo 1 || echo 0)"
 chk ggc HEAP_PROBE=off; ok "off is allowed anywhere (it is the default)" "$([ $? = 0 ] && echo 1 || echo 0)"
