@@ -36,22 +36,48 @@ The server has a public endpoint, with TLS required, a generated admin password 
 
 ### Admin access (no standing rule)
 
-The admin login is for `CREATE DATABASE`, `CREATE USER`, `GRANT` and the drops. It stays on the operator's machine, in a mode 600 file, and is never given to a Hyperdrive config, a Worker, a contract file, CI or a log. The operator's machine is not in the allowlist, so each session adds one named rule, removes it in a trap, and reads back that it is gone. Terraform does not manage these rules (it ignores rules it did not make).
+The admin login is for `CREATE DATABASE`, `CREATE USER`, `GRANT` and the drops. It stays on the operator's machine, in a mode 600 file, and is never given to a Hyperdrive config, a Worker, a contract file, CI or a log. The operator's machine is not in the allowlist, so each session adds one named rule, deletes it by that exact name, and reads back that it is gone. Terraform does not manage these rules (it ignores rules it did not make).
 
-```sh
-RG=<your-resource-group>; SRV=<your-server>   # your names: `terraform output`
-RULE=pf-operator-$(date -u +%Y%m%dT%H%M%S)
-# refuse to start if an old rule of ours is still there
-old=$(az mysql flexible-server firewall-rule list -g "$RG" -n "$SRV" --query "[?starts_with(name,'pf-operator-')].name" -o tsv)
-[ -z "$old" ] || { echo "old operator rule(s): $old"; exit 1; }
-MYIP=$(curl -q -s https://checkip.amazonaws.com | tr -d '[:space:]')
-trap 'az mysql flexible-server firewall-rule delete -g "$RG" -n "$SRV" --rule-name "$RULE" --yes' EXIT
-az mysql flexible-server firewall-rule create -g "$RG" -n "$SRV" --rule-name "$RULE" --start-ip-address "$MYIP" --end-ip-address "$MYIP"
-sleep 300    # a new rule can take up to 5 minutes
-# ... run the SQL as the admin here ...
-```
+#### Reach the server from your machine
 
-After the trap runs, read back: the same `firewall-rule list` query prints nothing. A rule left behind is a defect.
+These steps connect to the server from your machine, so each needs the rule below: `onboard azure`, `site_db.py` (create, verify, drop) and `site remove` when it drops the database. Make the rule, run the step, delete the rule. The admin password never goes on a command line: it stays in the mode 600 file and in the environment of the one `site_db.py` or `site` call.
+
+1. **Read your egress IPv4 address.** This is the address the server sees, not always the address of your home or office. With Cloudflare WARP connected it is a Cloudflare egress address, and it changes when WARP connects or disconnects. Read it in the same WARP state you will use for the step, and read it again after any WARP change. Print only the `ip=` line, force IPv4 (an Azure rule is IPv4 only), and refuse anything that is not one dotted quad:
+
+   ```sh
+   RG=<your-resource-group>; SRV=<your-server>   # your names: `terraform output`
+   WHO=<your-name>                               # lower case letters, digits and hyphens
+   MYIP=$(curl -4 -s https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^ip=//p' | tr -d '[:space:]')
+   printf '%s' "$MYIP" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || { echo "not an IPv4 address: $MYIP"; false; }
+   RULE=pf-operator-$WHO-$(date -u +%Y%m%dT%H%M%S)
+   ```
+
+2. **Look for rules that are already there.** The list must print nothing. A rule you did not make is someone's live session until they say otherwise: do not delete it, and wait or ask. A rule of yours from an earlier session is deleted by its exact name (step 5):
+
+   ```sh
+   az mysql flexible-server firewall-rule list -g "$RG" -n "$SRV" --query "[?starts_with(name,'pf-operator-')].name" -o tsv
+   ```
+
+3. **Make the rule.** The start address and the end address are both `$MYIP`: one address. Never a range "to be safe", never `0.0.0.0` to `255.255.255.255`, never `0.0.0.0` to `0.0.0.0` (that one means "all Azure services"):
+
+   ```sh
+   az mysql flexible-server firewall-rule create -g "$RG" -n "$SRV" --rule-name "$RULE" --start-ip-address "$MYIP" --end-ip-address "$MYIP"
+   ```
+
+4. **Wait, then run your step.** A rule can take up to 5 minutes to take effect. A connection that times out with no clear error usually means the rule is not live yet, or the address is wrong. Wait 5 minutes, read the address again in the same WARP state, and only then make a new rule for the new address. The address seen over HTTPS can differ from the one used on port 3306 when WARP and Gateway are on; if the step still times out, do not widen the rule.
+
+5. **Delete the rule by its exact name, right after the step.** Do not use a `trap` in an interactive shell (it runs only when that shell exits, and not at all after a kill, a closed lid or a lost session). Delete by the name in `$RULE`, never by the `pf-operator-` prefix:
+
+   ```sh
+   az mysql flexible-server firewall-rule delete -g "$RG" -n "$SRV" --rule-name "$RULE" --yes
+   ```
+
+6. **Read back that it is gone.** Run the step 2 list again. It must print nothing of yours. A delete can take up to 5 minutes to take effect, like a create, and the command can run for minutes. A rule left behind is a defect.
+
+Two limits to know:
+
+- **A WARP address is shared.** The rule admits every user of that address for as long as it lives, and the address may already be inside the Cloudflare ranges the default firewall admits (not measured). The admin password is then the only gate, so keep the rule for one session only. A test that a laptop is refused is not valid from a WARP address.
+- **The name says who made it.** Two operators in the same second would otherwise share one rule, and one delete would cut both. Keep your name in `WHO`.
 
 ### TLS to Hyperdrive (ernst F1, measured pagefeather#2371)
 

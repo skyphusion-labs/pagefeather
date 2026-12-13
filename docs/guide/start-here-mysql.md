@@ -127,7 +127,7 @@ export MYSQL_USER MYSQL_PASSWORD
 
 The password is shown once. With the table, it is printed on the terminal, so keep it out of logs and tickets: do not run the command where the output is recorded (a CI step, a shared session log), and do not paste the password in an issue. With `--format json`, do not print the variable either. The deploy also keeps it in the Terraform state ([Terraform state holds secrets](../../deploy/README.md#terraform-state-holds-secrets)).
 
-**A new Azure database for this step.** Make a database and a user for this site on your Azure server, with `site_db.py` and the server admin login. The user can reach this one database and nothing else. Your computer must be allowed through the server firewall while it runs ([Admin access](../../deploy/azure-mysql/README.md)). The database name is lower case letters and digits only (3 to 32, no dash), so use `mystore` for the site `my-store`:
+**A new Azure database for this step.** Make a database and a user for this site on your Azure server, with `site_db.py` and the server admin login. The user can reach this one database and nothing else. Your computer must be allowed through the server firewall while it runs: make one temporary rule for one address, run the step, delete the rule by its exact name, and read back that it is gone ([reach the server from your machine](../../deploy/azure-mysql/README.md#reach-the-server-from-your-machine); read the address in the same Cloudflare WARP state you will use, and know that a WARP address is shared). The same rule is needed for `onboard azure`. The database name is lower case letters and digits only (3 to 32, no dash), so use `mystore` for the site `my-store`:
 
 ```sh
 export AZ_MYSQL_HOST=<server>.mysql.database.azure.com
