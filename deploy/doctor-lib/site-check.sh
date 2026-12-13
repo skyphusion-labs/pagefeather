@@ -28,7 +28,6 @@ set -u
 # No pathname expansion: a path from a reply or a built-in path (/?post_type=product) holds ? and must never be a glob.
 set -f
 export LC_ALL=C
-export LC_ALL=C
 ORIGIN=${1:-}
 case "$ORIGIN" in
   http://*|https://*) ;;
