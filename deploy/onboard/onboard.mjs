@@ -35,7 +35,7 @@ import { managedMysqlOrigin, managedMysqlTlsMode, sqlModeOk, providerCaps, provi
 import { scrubError } from '../provision/scrub.mjs';
 import { isMain } from '../provision/is-main.mjs';
 import { overridesSet } from '../provision/effective.mjs';
-import { preflight, formatReport } from './preflight.mjs';
+import { preflight, formatReport, checkTool, loadTools } from './preflight.mjs';
 import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE, pscaleEnv, azDbEnv, tfInitEnv, terraformEnv } from './derive.mjs';
 
 // Variables that move an onboard write target or a credential (names only are printed).
@@ -152,6 +152,17 @@ export function azureDatabaseFor(name) {
 
 async function requireSiteDb() {
   try { await stat(SITE_DB_PY); } catch { throw new Error('deploy/azure-mysql/site_db.py is not present; a real azure run needs a clone of the repository (the npm package ships no Python file)'); }
+}
+
+// pagefeather#2428: site_db.py runs the mysql client (or PF_MYSQL_BIN). The check is the same tool entry that tools.json lists,
+// run the same way as every other tool, so a box with no client fails --check instead of failing in the middle of a run.
+async function checkMysqlClient(io) {
+  const t = loadTools().find((x) => x.id === 'mysql');
+  const bin = io.env.PF_MYSQL_BIN || t.cmd;
+  const r = await checkTool({ ...t, cmd: bin }, { run: io.run, env: azDbEnv({ PATH: io.env.PATH, HOME: io.env.HOME }) });
+  if (r.level === 'pass') return null;
+  const named = bin === t.cmd ? '' : ` (PF_MYSQL_BIN=${bin})`;
+  return { msg: `the mysql client is missing${named}: ${r.msg}; site_db.py needs it`, fix: r.fix };
 }
 
 // F8 (#2306): the Hyperdrive origin is built from the per-site user that deploy/azure-mysql/site_db.py create made, and from
@@ -315,6 +326,8 @@ export async function azureCheck(io) {
   if (io.name) { try { add('ok', `database name ${azureDatabaseFor(io.name)}`); } catch (e) { add('fail', e.message); } }
   else add('info', 'no --name given: the database name is not checked');
   try { await stat(SITE_DB_PY); add('ok', 'deploy/azure-mysql/site_db.py is present'); } catch { add('fail', 'deploy/azure-mysql/site_db.py is not present: azure needs a clone of the repository', 'run it from a clone'); }
+  const my = await checkMysqlClient(io);
+  if (my) add('fail', my.msg, my.fix); else add('ok', 'the mysql client is installed (site_db.py runs it)');
   const py = await io.run('python3', ['--version'], { env: azDbEnv({ PATH: env.PATH, HOME: env.HOME }) }).catch(() => ({ code: 1 }));
   add(py.code === 0 ? 'ok' : 'fail', py.code === 0 ? 'python3 is installed' : 'python3 is not installed', 'install python3');
   return { check: true, ok: items.every((i) => i.level !== 'fail'), items };

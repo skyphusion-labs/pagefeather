@@ -103,7 +103,10 @@ The admin login stays on your machine. It goes only to the `site_db.py` child pr
     PLACEMENT                              required, or --placement: azure:<region> (the region of the server; written to --out)
     AZ_MYSQL_ADMIN_USER                    required, the admin login (never given to a site)
     AZ_MYSQL_ADMIN_PASSWORD                required (export from your local secrets store)
-    AZ_MYSQL_SSL_CA                        optional, a CA file for the client of site_db.py
+    AZ_MYSQL_SSL_CA                        optional, a CA file for the client of site_db.py. With none, site_db.py uses the DigiCert Global Root G2
+                                           PEM vendored in deploy/onboard/azure-ca.mjs (the same root the Hyperdrive step uploads), still with
+                                           --ssl-mode=VERIFY_IDENTITY. The client never falls back to a weaker mode. (Why not the system bundle, as `deploy/import/mysql-login.sh` does for an unknown host: the Azure chain root is known, so the client trusts that one root and not every public CA; and the CA file is then the same on macOS and Linux.)
+    PF_MYSQL_BIN                           optional, the mysql client to run (default: mysql on PATH)
     HYPERDRIVE_ID                          reuse an existing config, do NOT create; nothing is made on the server
 
 The database name is the config name with only lower case letters and digits (`wp-site` gives `wpsite`; a name that starts with a digit gets `pf`
@@ -112,11 +115,12 @@ and `AZ_SERVER_NAME` are not read any more.
 
     node deploy/onboard/onboard.mjs azure --name wp-acme --host srv1.mysql.database.azure.com --placement azure:westus2 --out /path/onboard.env
     node deploy/onboard/onboard.mjs azure --name wp-acme --placement azure:westus2 --dry-run      # prints the plan; no request, no command
-    node deploy/onboard/onboard.mjs azure --check                       # offline: host, admin login set, python3, site_db.py
+    node deploy/onboard/onboard.mjs azure --check                       # offline: host, admin login set, python3, the mysql client, site_db.py
 
 Limits:
 
 - Your machine must be allowed through the server firewall while `site_db.py` runs (see `deploy/azure-mysql/README.md`, "Admin access"). This step does not add or remove the rule.
+- A real run needs the `mysql` client on PATH (or `PF_MYSQL_BIN`): Ubuntu `sudo apt-get install -y mysql-client`, macOS `brew install mysql-client` and put it on your PATH as brew says. `--check` fails when it is missing; a run without it stops at the first client call, before anything is made, naming the package (pagefeather#2428).
 - A real run needs `python3` and a clone of this repository: `site_db.py` is a Python file, and the npm package ships none.
 - A run that stops after the database and the user exist (for example the Hyperdrive request fails) leaves them. The log names them and the hand command to remove them (`site_db.py drop`).
 - Not measured on a live Azure server yet: the admin login's rights, `CREATE TRIGGER` for the site user, and Hyperdrive under the server firewall. The CR for the test server records them.

@@ -2,6 +2,8 @@
 // Hyperdrive VERIFY_IDENTITY needs that root as an account CA certificate. It is vendored here, not downloaded at run time,
 // and the fingerprint below is asserted against the PEM in the azure CA tests of deploy/onboard/tests/onboard-test.mjs. A .pem file would
 // be refused by the package deny list, so the PEM is a string. It is a public root, not a secret.
+// ONE copy: deploy/azure-mysql/site_db.py reads this string (and checks it against AZURE_CA_SHA256) as the default client CA
+// for the mysql client, so keep the PEM in this form: a template literal on AZURE_CA_PEM and a quoted AZURE_CA_SHA256 (pagefeather#2428).
 export const AZURE_CA_NAME = 'pagefeather-azure-digicert-g2';
 export const AZURE_CA_SHA256 = 'CB:3C:CB:B7:60:31:E5:E0:13:8F:8D:D3:9A:23:F9:DE:47:FF:C3:5E:43:C1:14:4C:EA:27:D4:6A:5A:B1:CB:5F';
 export const AZURE_CA_PEM = `

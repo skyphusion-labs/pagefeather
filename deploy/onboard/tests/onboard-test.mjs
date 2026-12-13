@@ -316,6 +316,38 @@ await ok('azure --check: names what a run needs, offline; a missing host and a m
   return good.check === true && good.ok === true && bad.ok === false && bad.items.filter((i) => i.level === 'fail').length >= 2
     && !text.includes(ADMIN_PW) && fetchImpl.calls.length === 0 && run.calls.every((c) => c.args[0] === '--version');
 });
+// pagefeather#2428: --check judges the mysql client that site_db.py runs; a box without one fails, naming the package.
+const noMysqlRun = (bin = 'mysql') => {
+  const calls = [];
+  const f = async (cmd, args, opt) => {
+    calls.push({ cmd, args, opt });
+    if (cmd === bin) throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' });
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  f.calls = calls;
+  return f;
+};
+await ok('azure --check (#2428): no mysql client on PATH FAILS the check, names mysql-client and the brew line, and makes nothing', async () => {
+  const run = noMysqlRun(), fetchImpl = fakeFetch(cfHandler);
+  const r = await onboard('azure', { ...makeIo({ env: azEnv(), fetchImpl, run }), check: true });
+  const bad = r.items.filter((i) => i.level === 'fail');
+  const text = JSON.stringify(r);
+  return r.ok === false && bad.length === 1 && /mysql client is missing/.test(bad[0].msg) && /not found on PATH/.test(bad[0].msg)
+    && /sudo apt-get install -y mysql-client/.test(bad[0].fix) && /brew install mysql-client/.test(bad[0].fix)
+    && fetchImpl.calls.length === 0 && !text.includes(ADMIN_PW) && run.calls.every((c) => c.args[0] === '--version');
+});
+await ok('azure --check (#2428): PF_MYSQL_BIN is the client that is looked for (missing: fails and says so; present: passes)', async () => {
+  const miss = await onboard('azure', { ...makeIo({ env: azEnv({ PF_MYSQL_BIN: '/opt/nope/mysql' }), fetchImpl: fakeFetch(cfHandler), run: noMysqlRun('/opt/nope/mysql') }), check: true });
+  const run = siteDbRun();
+  const here = await onboard('azure', { ...makeIo({ env: azEnv({ PF_MYSQL_BIN: '/opt/ok/mysql' }), fetchImpl: fakeFetch(cfHandler), run }), check: true });
+  return miss.ok === false && miss.items.some((i) => i.level === 'fail' && /PF_MYSQL_BIN=\/opt\/nope\/mysql/.test(i.msg))
+    && here.ok === true && run.calls.some((c) => c.cmd === '/opt/ok/mysql') && !run.calls.some((c) => c.cmd === 'mysql');
+});
+await ok('azure: PF_MYSQL_BIN reaches the site_db.py child (the check and the run name the same client)', async () => {
+  const run = siteDbRun();
+  await onboard('azure', makeIo({ env: azEnv({ PF_MYSQL_BIN: '/opt/ok/mysql' }), fetchImpl: fakeFetch(cfHandler), run }));
+  return run.calls.find((c) => c.cmd === 'python3').opt.env.PF_MYSQL_BIN === '/opt/ok/mysql';
+});
 await ok('azure: parseArgs lists azure, keeps no default, takes --host only for azure, and allows --check', () => {
   const a = parseArgs(['azure', '--name', 'x', '--host', AZ_HOST]), c = parseArgs(['azure', '--check']);
   return a.opts.host === AZ_HOST && c.opts.check === true && throws(() => parseArgs(['external', '--host', 'h'])) && throws(() => parseArgs(['external', '--check']))

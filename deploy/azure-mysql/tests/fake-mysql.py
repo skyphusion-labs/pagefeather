@@ -17,6 +17,17 @@ st = os.environ["FAKE_MYSQL_STATE"]
 f = os.path.join(st, "server.json")
 S = json.load(open(f)) if os.path.exists(f) else {"dbs": ["information_schema", "mysql", "sys", "performance_schema"], "users": {}}
 open(os.path.join(st, "calls.log"), "a").write("%s | pwd=%s\n" % (" ".join(sys.argv[1:]), "SET" if os.environ.get("MYSQL_PWD") else "none"))
+for _a in sys.argv[1:]:  # what --ssl-ca pointed at when the client ran: its path, mode and SHA-256 of the certificate (pagefeather#2428)
+    if _a.startswith("--ssl-ca="):
+        import hashlib, ssl, stat
+        _p = _a[len("--ssl-ca="):]
+        try:
+            _fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(open(_p).read())).hexdigest().upper()
+            _fp = ":".join(_fp[i:i + 2] for i in range(0, 64, 2))
+            _mode = "%o" % stat.S_IMODE(os.stat(_p).st_mode)
+        except Exception as _e:
+            _fp, _mode = "unreadable:" + type(_e).__name__, "-"
+        open(os.path.join(st, "ca.log"), "a").write("%s | mode=%s | sha256=%s\n" % (_p, _mode, _fp))
 sql = sys.stdin.read().strip().rstrip(";")
 open(os.path.join(st, "sql.log"), "a").write(sql + "\n")
 

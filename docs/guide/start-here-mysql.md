@@ -72,7 +72,7 @@ We use two names, as on [Start here](start-here.md):
 
 ### Step 2: install the tools (in your terminal)
 
-You need git, Node.js 22 or later, and Python 3.11 or later. You also need curl, zip, unzip, and lsof. Terraform 1.5 or later is enough for local state. R2 state needs Terraform 1.10 or later ([#1488](https://github.com/skyphusion-labs/pagefeather/issues/1488)). The commands are the same as in [Start here, step 2](start-here.md#step-2-install-the-tools-in-your-terminal).
+You need git, Node.js 22 or later, and Python 3.11 or later. You also need curl, zip, unzip, and lsof. For an Azure server (`onboard azure`, `site_db.py`) you also need the MySQL client: `sudo apt-get install -y mysql-client` on Ubuntu or Debian, `brew install mysql-client` on macOS (then follow brew's note to add it to your PATH). `node deploy/onboard/onboard.mjs azure --check` fails when it is missing. Terraform 1.5 or later is enough for local state. R2 state needs Terraform 1.10 or later ([#1488](https://github.com/skyphusion-labs/pagefeather/issues/1488)). The commands are the same as in [Start here, step 2](start-here.md#step-2-install-the-tools-in-your-terminal).
 
 ### Step 3: get the code
 
