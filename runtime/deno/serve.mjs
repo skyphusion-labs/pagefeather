@@ -86,7 +86,7 @@ async function privateDatabase(path, install) {
 }
 
 async function run() {
-	const flags = new Set(['--no-option-prime', '--no-schema-prefetch', '--prime-rest-terms', '--prefetch-driver-version']);
+	const flags = new Set(['--no-option-prime', '--no-schema-prefetch', '--prime-rest-terms', '--prefetch-driver-version', '--local-sql-mode']);
 	const args = Deno.args.filter((arg) => !flags.has(arg));
 	const [command, dataDir, portArg = '8000', sqlUrl] = args;
 	const port = Number(portArg);
@@ -98,6 +98,7 @@ async function run() {
 	const httpSql = sqlUrl ? connectLocalHttpSql(sqlUrl, fetch, {
 		prefetchSchema: command === 'serve' && !Deno.args.includes('--no-schema-prefetch'),
 		prefetchDriverVersion: command === 'serve' && Deno.args.includes('--prefetch-driver-version'),
+		localSqlMode: command === 'serve' && Deno.args.includes('--local-sql-mode'),
 		token: sqlToken,
 	}) : null;
 	const plugins = [];
