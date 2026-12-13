@@ -244,6 +244,9 @@ export async function buildServerCfg(env, { kind, name, domain, demo = false, ex
   if (kind === 'a') {
     if (typeof hyperdriveId !== 'string' || !HYPERDRIVE_ID_RE.test(hyperdriveId)) throw new Error('buildServerCfg: kind a needs a Hyperdrive config id (32 lower-case hex)');
     if (typeof tablePrefix !== 'string' || !TABLE_PREFIX_RE.test(tablePrefix)) throw new Error('buildServerCfg: kind a needs a table prefix (letters, digits, underscores, ending in _, at most 40)');
+    if (env.OBJECT_CACHE_VERSIONS === '1' && providerCaps(provider)?.triggers === false) {
+      throw new BadRequest('OBJECT_CACHE_VERSIONS=1 requires a provider that supports triggers.');
+    }
     if (demo) throw new Error('buildServerCfg: a demo site is kind wp only');
     // #1063: the database's region, so the Worker runs next to it. Optional here: the caller decides when it is
     // required (the site manager requires it for a NEW store). placement: null means none on purpose (CLI --placement none).
