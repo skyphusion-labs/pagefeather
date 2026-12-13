@@ -9,6 +9,8 @@ const driverVersionSql = 'SELECT value FROM `_wp_sqlite_global_variables` WHERE 
 const driverVersionKey = '_wp_sqlite_driver_version';
 const sqlModeColumn = '@@SESSION.sql_mode';
 const sqlModeProjection = /^SELECT '((?:[A-Z][A-Z0-9_]*(?:,[A-Z][A-Z0-9_]*)*)?)' AS `@@SESSION\.sql_mode`$/;
+const foundRowsProjection = /^SELECT (0|[1-9][0-9]*) AS `FOUND_ROWS\(\)`$/;
+
 const transactionSql = new Map([
 	['commit', 'COMMIT'], ['ddl', 'COMMIT'], ['rollback', 'ROLLBACK'],
 	['savepoint', 'SAVEPOINT'], ['rollback_to', 'ROLLBACK TO'], ['release', 'RELEASE'],
@@ -48,13 +50,31 @@ function sqlReply(result) {
 	};
 }
 
-export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema = false, prefetchDriverVersion = false, localSqlMode = false, token } = {}) {
+export function connectLocalHttpSql(endpoint, fetcher = fetch, options = {}) {
 	const url = new URL(endpoint);
-	if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/v2/pipeline' ||
-		url.username || url.password || url.search || url.hash) {
+	if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !isPipelineUrl(url)) {
 		throw new Error('The local SQL endpoint must be http://127.0.0.1:<port>/v2/pipeline');
 	}
+	return connectHttpSql(url, fetcher, options);
+}
 
+export function connectBunnyHttpSql(endpoint, fetcher = fetch, options = {}) {
+	const url = new URL(endpoint);
+	if (url.protocol !== 'https:' || url.port || !/^[a-z0-9-]+\.lite\.bunnydb\.net$/.test(url.hostname) ||
+		!isPipelineUrl(url) || !options.token) {
+		throw new Error('Expected an authenticated Bunny SQL pipeline endpoint');
+	}
+	// Bunny routes interactive batons through the configured database URL.
+	// The regional base_url can vary by caller. Keep the bearer on the
+	// configured origin even when the server returns a regional URL.
+	return connectHttpSql(url, fetcher, options, true);
+}
+
+function isPipelineUrl(url) {
+	return url.pathname === '/v2/pipeline' && !url.username && !url.password && !url.search && !url.hash;
+}
+
+function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVersion = false, startupSchema, localSqlMode = false, localFoundRows = false, token }, keepConfiguredOrigin = false) {
 	const headers = { 'content-type': 'application/json' };
 	if (token) headers.authorization = 'Bearer ' + token;
 	let baton = null;
@@ -62,6 +82,7 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 	let failure = null;
 	let calls = 0;
 	let driverVersion = null;
+	let prefetchOnStartup = false;
 
 	async function pipeline(requests, closing = false, requiredStatements = requests.length) {
 		let payload;
@@ -79,7 +100,7 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 			if ((!closing && baton === null) || (closing && baton !== null)) {
 				throw new Error('Unexpected SQL session state');
 			}
-			if (payload.base_url != null && new URL(payload.base_url).origin !== url.origin) {
+			if (!keepConfiguredOrigin && payload.base_url != null && new URL(payload.base_url).origin !== url.origin) {
 				throw new Error('SQL endpoint attempted to move the session to another origin');
 			}
 			if (!Array.isArray(payload.results) || payload.results.length !== requests.length ||
@@ -143,6 +164,9 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 	}
 
 	return {
+		beginRequest(method) {
+			prefetchOnStartup = startupSchema && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+		},
 		async message(raw, localMessage) {
 			const parsed = parseMessage(raw);
 			if (!parsed.ok) return JSON.stringify(parsed);
@@ -175,10 +199,13 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 					if (prefetchDriverVersion && calls === 0 && m.sql === foreignKeysOn && params.length === 0) {
 						// The pinned translator reads its saved version after this PRAGMA.
 						// If the version table is absent, let the original read report the error.
-						const [result, version] = await pipeline([
+						const statements = prefetchOnStartup ? schema?.startupStatements(startupSchema) ?? [] : [];
+						const [result, version, ...schemaResults] = await pipeline([
 							execute(foreignKeysOn), execute(driverVersionSql, [argument(driverVersionKey)]),
+							...statements.map(([sql, args]) => execute(sql, args.map(argument))),
 						], false, 1);
 						driverVersion = version;
+						schema?.prime(startupSchema, schemaResults);
 						return JSON.stringify(sqlReply(result));
 					}
 					const mode = localSqlMode && baton && params.length === 0 ? sqlModeProjection.exec(m.sql) : null;
@@ -187,6 +214,12 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 						// projection reads only the literal supplied by the translator.
 						return JSON.stringify(sqlReply({
 							rows: [[argument(mode[1])]], cols: [{ name: sqlModeColumn }], affected_row_count: 0,
+						}));
+					}
+					const count = localFoundRows && baton && params.length === 0 ? foundRowsProjection.exec(m.sql) : null;
+					if (count && Number.isSafeInteger(Number(count[1]))) {
+						return JSON.stringify(sqlReply({
+							rows: [[argument(Number(count[1]))]], cols: [{ name: 'FOUND_ROWS()' }], affected_row_count: 0,
 						}));
 					}
 					if (schema) {
@@ -214,6 +247,7 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 				failure = null;
 				calls = 0;
 				driverVersion = null;
+				prefetchOnStartup = false;
 				schema?.reset();
 			}
 		},

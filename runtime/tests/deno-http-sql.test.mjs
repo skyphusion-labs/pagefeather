@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { connectLocalHttpSql } from '../deno/http-sql.mjs';
+import { connectBunnyHttpSql, connectLocalHttpSql } from '../deno/http-sql.mjs';
 
 const endpoint = 'http://127.0.0.1:10000/v2/pipeline';
 const driverVersion = {
@@ -290,5 +290,59 @@ test('schema reads leave mixed-case table names to the database collation', asyn
 	assert.deepEqual(result.rows, [[1]]);
 	assert.deepEqual(calls.map((pipeline) => pipeline.length), [5, 1]);
 	assert.equal(calls[1][0].stmt.sql, tableExists);
+	await client.endRequest();
+});
+
+
+test('Bunny SQL keeps the bearer on its configured endpoint', async () => {
+	const primary = 'https://example.lite.bunnydb.net/v2/pipeline';
+	const instance = 'https://example--region.instance.lite.bunnydb.net';
+	const token = 'test-bearer-token';
+	const calls = [];
+	const client = connectBunnyHttpSql(primary, (url, { headers, body, redirect }) => {
+		const { requests } = JSON.parse(body);
+		calls.push(String(url));
+		assert.equal(headers.authorization, 'Bearer ' + token);
+		assert.equal(redirect, 'error');
+		const closing = requests[0].type === 'close';
+		return Response.json({
+			baton: closing ? null : 'test-session', base_url: closing ? null : instance,
+			results: requests.map(({ type }) => ({
+				type: 'ok', response: { type, result: { rows: [], cols: [], affected_row_count: 0 } },
+			})),
+		});
+	}, { token });
+	const read = () => client.message('{"sql":"SELECT 1"}');
+	assert.equal(JSON.parse(await read()).ok, true);
+	assert.equal(JSON.parse(await read()).ok, true);
+	assert.equal(await client.endRequest(), 3);
+	assert.deepEqual(calls, [primary, primary, primary]);
+});
+
+test('fixed translator projections avoid a SQL call only in an open session', async () => {
+	const pipelines = [];
+	const client = connectLocalHttpSql(endpoint, (_url, { body }) => {
+		const { requests } = JSON.parse(body);
+		pipelines.push(requests);
+		return Response.json({
+			baton: requests[0].type === 'close' ? null : 'projection-session',
+			results: requests.map(({ type }) => ({
+				type: 'ok', response: { type, result: { rows: [], cols: [], affected_row_count: 0 } },
+			})),
+		});
+	}, { localSqlMode: true, localFoundRows: true });
+	const send = async (sql, params = []) => JSON.parse(await client.message(JSON.stringify({ sql, params })));
+	const mode = "SELECT 'STRICT_TRANS_TABLES' AS `@@SESSION.sql_mode`";
+	const count = 'SELECT 42 AS `FOUND_ROWS()`';
+
+	assert.equal((await send(mode)).ok, true);
+	assert.equal(pipelines.length, 1, 'the first request opens a real session');
+	assert.deepEqual((await send(mode)).rows, [['STRICT_TRANS_TABLES']]);
+	assert.deepEqual((await send(count)).rows, [[42]]);
+	assert.equal(pipelines.length, 1);
+	await send(count, [42]);
+	await send('SELECT 9007199254740993 AS `FOUND_ROWS()`');
+	await send('SELECT 42 AS `other`');
+	assert.equal(pipelines.length, 4);
 	await client.endRequest();
 });
