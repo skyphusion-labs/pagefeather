@@ -41,7 +41,7 @@ if ( ! function_exists( 'skyphusion_app_password_headroom_route' ) ) {
 		}
 		if ( 0 === strpos( $path, '/wp-json/' ) ) {
 			$path_route = substr( $path, strlen( '/wp-json' ) );
-			if ( '' !== $rest && $rest !== $path_route ) {
+			if ( array_key_exists( 'rest_route', $_GET ) && $rest !== $path_route ) {
 				return '';
 			}
 			$rest = $path_route;
