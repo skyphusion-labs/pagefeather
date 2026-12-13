@@ -35,6 +35,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+from http_no_redirect import urlopen_no_redirect
 
 ENV = os.environ
 UA = "wp-on-cf-wfp-snapshot"
@@ -46,6 +47,8 @@ def http(url, method="GET", data=None, headers=None, cf=False):
     try:
         if cf:
             r = cf_retry.urlopen(req, timeout=60)
+        elif req.has_header('X-spike-token'):
+            r = urlopen_no_redirect(req, timeout=60)
         else:
             r = urllib.request.urlopen(req, timeout=60)
         return r.status, r.read()

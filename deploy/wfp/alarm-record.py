@@ -24,6 +24,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+from http_no_redirect import urlopen_no_redirect
 
 # The invocations are filtered by the object's NAMESPACE id, not scriptName: a kind a site's rows carry scriptName
 # "__unknown__" (alarm and http alike; live, 2026-11-22, pfcw1), so a scriptName filter found none of them.
@@ -120,7 +121,7 @@ def http_json(url, headers=None, data=None, timeout=60, cf=False, idempotent=Fal
     if cf:
         r = cf_retry.urlopen(req, timeout=timeout, idempotent=idempotent)
     else:
-        r = urllib.request.urlopen(req, timeout=timeout)
+        r = urlopen_no_redirect(req, timeout=timeout)
     with r:
         return json.load(r)
 

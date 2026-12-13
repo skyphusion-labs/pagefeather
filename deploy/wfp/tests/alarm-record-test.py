@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """alarm-record.py's pure parts, offline (#291): UTC formatting, the alarm-only minutes, and the cpuMs verdict."""
+import http.server
 import importlib.util
 import os
 import sys
+import threading
+import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("alarm_record", os.path.join(HERE, "..", "alarm-record.py"))
@@ -54,5 +57,51 @@ ok("do_namespace_id: the PhpRuntime namespace of script site-<name>", f is not N
 ok("do_namespace_id: no namespace for the script is None (could not measure, never another site's)", f is not None and f(ns, "site-none") is None)
 src = open(os.path.join(HERE, "..", "alarm-record.py")).read()
 ok("read-only: no POST other than GraphQL, no PUT or DELETE", "method=" not in src and "PUT" not in src and "DELETE" not in src)
+# Exercise both callers against a local redirect with a synthetic site header.
+snapshot_spec = importlib.util.spec_from_file_location("snapshot", os.path.join(HERE, "..", "snapshot.py"))
+snapshot = importlib.util.module_from_spec(snapshot_spec)
+snapshot_spec.loader.exec_module(snapshot)
+requests = []
+
+
+class RedirectHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        requests.append(self.path)
+        if self.path == "/source":
+            self.send_response(302)
+            self.send_header("Location", "/destination")
+            self.end_headers()
+        else:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+
+with http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler) as server:
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = "http://127.0.0.1:%d/source" % server.server_port
+        headers = {"x-spike-token": "fixture"}
+        status, _ = snapshot.http(url, headers=headers)
+        ok("snapshot returns the redirect status without a second request", (status, requests) == (302, ["/source"]))
+        requests.clear()
+        status = None
+        try:
+            m.http_json(url, headers=headers)
+        except urllib.error.HTTPError as error:
+            status = error.code
+            error.close()
+        ok("alarm-record refuses a redirect before sending another request", (status, requests) == (302, ["/source"]))
+        requests.clear()
+        status, _ = snapshot.http(url)
+        ok("snapshot follows a redirect for a public page read", (status, requests) == (200, ["/source", "/destination"]))
+    finally:
+        server.shutdown()
+        thread.join()
+
 print("%d failing" % len(fails))
 sys.exit(1 if fails else 0)
