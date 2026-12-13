@@ -171,6 +171,15 @@ for case in "MYSQL_HOST=:MYSQL_HOST" "MYSQL_PASSWORD=:MYSQL_PASSWORD" "MYSQL=vul
   XENV=${case%%:*}; want=${case##*:}; run free; XENV=
   ok "MISSING $want: exit 2, refuses with 'set $want', no API call, nothing ran (rc $rc)" "$([ $rc = 2 ] && grep -q "set $want" "$T/out" && [ -z "$(alog)" ] && [ -z "$(calls)" ] && ! grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
 done
+for config in "aws wp.cluster-abc123.us-east-1.rds.amazonaws.com" "gcp 203.0.113.10"; do
+  provider=${config%% *}; host=${config#* }
+  XENV="HYPERDRIVE_PROVIDER=$provider MYSQL_HOST=$host MYSQL_CA_CERTIFICATE_ID=" run free
+  ok "$provider needs a CA before the Paid plan probe" "$([ "$rc" = 2 ] && grep -q MYSQL_CA_CERTIFICATE_ID "$T/out" && [ -z "$(alog)" ] && echo 1 || echo 0)"
+  XENV="HYPERDRIVE_PROVIDER=$provider MYSQL_HOST=$host MYSQL_CA_CERTIFICATE_ID=01234567-89ab-cdef-0123-456789abcdef" run free
+  ok "$provider with a CA reaches the Paid plan probe" "$(alog | grep -q '^PUT' && grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
+done
+XENV="MYSQL_HOST=wp.abc123.us-east-1.rds.amazonaws.com" run free
+ok "an existing unlabelled RDS origin needs no new input" "$(alog | grep -q '^PUT' && grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
 ok "the check runs only for variant a: b-dosql never calls it" "$(grep -q 'if \[ "\$VARIANT" = a \]; then' "$ROOT/deploy/deploy.sh" && grep -B1 -A3 'plan-check.sh' "$ROOT/deploy/deploy.sh" | grep -q 'plan_check_a' && echo 1 || echo 0)"
 [ "$fails" = 0 ] && echo "plan-check-test: all passed" || echo "plan-check-test: $fails FAILED"
 exit $((fails > 0))

@@ -63,6 +63,16 @@ variable "mysql_port" {
   default = 3306
 }
 
+variable "mysql_sslmode" {
+  type    = string
+  default = ""
+}
+
+variable "mysql_ca_certificate_id" {
+  type    = string
+  default = ""
+}
+
 variable "mysql_database" {
   type    = string
   default = "wordpress"

@@ -78,6 +78,10 @@ resource "cloudflare_hyperdrive_config" "wp" {
     access_client_secret = local.mysql_use_access ? var.mysql_access_client_secret : null
   }
   caching = { disabled = true }
+  mtls = var.mysql_sslmode == "" ? null : {
+    sslmode           = var.mysql_sslmode
+    ca_certificate_id = var.mysql_ca_certificate_id
+  }
 }
 
 # The D1 resource got a count when variant "a" came in. Without this, sites

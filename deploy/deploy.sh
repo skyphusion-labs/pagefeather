@@ -24,7 +24,7 @@
 # ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; see
 # runtime/php/hyperdrive-sql-mode.php. Unset: no change; a comma list of the
 # allowed mode names, deploy/provision/provider-caps.mjs),
-# HYPERDRIVE_PROVIDER (variant a: planetscale, azure, vultr or external; planetscale
+# HYPERDRIVE_PROVIDER (variant a: planetscale, azure, aws, gcp, vultr or external; planetscale
 # derives HYPERDRIVE_SQL_MODE and turns OBJECT_CACHE_VERSIONS off, #1721),
 # WOO_EXTRAS=off (every variant's Worker config): the b2 mu-plugin forces
 # WooCommerce order attribution, usage tracking, marketplace suggestions and
@@ -143,7 +143,16 @@ fi
 . "$ROOT/deploy/lib/provider.sh"
 # #1766: variant a with a PlanetScale MYSQL_HOST derives HYPERDRIVE_PROVIDER from the one host table, so the strict-mode
 # sql_mode and OBJECT_CACHE_VERSIONS=0 follow with nothing typed. An explicit provider wins; one that disagrees with the host is refused.
-if [ "$VARIANT" = a ]; then provider_from_host || exit 2; fi
+MYSQL_HYPERDRIVE_SSLMODE=
+if [ "$VARIANT" = a ]; then
+  provider_from_host || exit 2
+  if [ "$CODE_ONLY" != 1 ]; then
+    managed_mysql_prepare || exit 2
+    if [ -n "$MYSQL_HYPERDRIVE_SSLMODE" ] && [ "${MYSQL:-external}" = vultr ]; then
+      echo "MYSQL=vultr cannot provision an AWS or Cloud SQL database" >&2; exit 2
+    fi
+  fi
+fi
 if [ -n "${HYPERDRIVE_SQL_MODE+x}" ] || [ -n "${HYPERDRIVE_PROVIDER:-}" ]; then
   [ "$VARIANT" = a ] || { echo "HYPERDRIVE_SQL_MODE and HYPERDRIVE_PROVIDER are for variant a only" >&2; exit 2; }
   # #1721: one allowlist of sql_mode names and one provider table (deploy/provision/provider-caps.mjs), the same ones
@@ -340,6 +349,11 @@ this_inputs=$(deploy_inputs_value)
     echo "mysql_host     = \"$MYSQL_HOST\""
     echo "mysql_user     = \"$MYSQL_USER\""
     echo "mysql_database = \"$MYSQL_DATABASE\""
+    if [ -n "${MYSQL_HYPERDRIVE_SSLMODE:-}" ]; then
+      echo "mysql_port = $((10#${MYSQL_PORT:-3306}))"
+      echo "mysql_sslmode = \"$MYSQL_HYPERDRIVE_SSLMODE\""
+      echo "mysql_ca_certificate_id = \"$MYSQL_CA_CERTIFICATE_ID\""
+    fi
   fi
 } > "$TF/sites/$NAME.tfvars"
 # #1108: never delete an existing media bucket by default (deploy/lib/media-guard.sh). DESTROY_MEDIA=1 does it on purpose.

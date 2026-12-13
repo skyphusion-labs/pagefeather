@@ -191,6 +191,18 @@ VARIANT=a MYSQL=vultr VULTR_API_KEY=... MYSQL_ZONE_ID=<zone> MYSQL_HOST=mysql-my
 
 After the upload, `deploy.sh` calls `/_cron-wake` once (spike token) to pull the cron object's alarm in to now (or, on a fresh site with no alarm yet, to arm one at now, #1381), then reads `/_cron-build` for up to 10 minutes and warns if that alarm has not run the new build (#1354, #1152); a failed wake does not fail the deploy (#1360).
 
+### AWS and Google Cloud MySQL origins
+
+Use an existing **RDS for MySQL** instance, an **Aurora MySQL** writer endpoint, or a **Google Cloud SQL for MySQL** instance. This setup creates the Hyperdrive config. Create the database and a user that has access to that database only before you deploy. Live WordPress installs on these origins are not measured here.
+
+1. Set `HYPERDRIVE_PROVIDER=aws` or `HYPERDRIVE_PROVIDER=gcp`. Set `MYSQL_HOST` to the RDS instance name, the Aurora cluster writer name, or the Cloud SQL public IPv4 address or DNS name. Set `MYSQL_DATABASE`, `MYSQL_USER` and `MYSQL_PASSWORD` for the site user. `MYSQL_PORT` defaults to 3306.
+2. Allow Hyperdrive to reach the public endpoint. Upload the database CA to the same Cloudflare account and set `MYSQL_CA_CERTIFICATE_ID` to the returned ID. Use the RDS CA for AWS and the instance server CA for Cloud SQL. AWS and Cloud SQL DNS origins use `VERIFY_IDENTITY`. For Cloud SQL, use the DNS name on the server certificate. A Cloud SQL IPv4 origin uses `VERIFY_CA` and requires a per-instance CA. Use a DNS origin for an instance with a shared CA. [Cloud SQL server identity verification](https://docs.cloud.google.com/sql/docs/mysql/configure-ssl-instance#server-identity-verification)
+3. Set `PLACEMENT` to the database region, for example `aws:us-east-1` or `gcp:us-central1`. Run `VARIANT=a NAME=wp-site deploy/deploy.sh` for a standalone site. For Workers for Platforms, run `KIND=a deploy/wfp/site add wp-site` with the same database inputs.
+
+The database must use a WordPress-compatible server SQL mode. These providers leave `HYPERDRIVE_SQL_MODE` unset by default. The versions cache needs the site user to create triggers. When binary logging restricts trigger creation, use the database parameter group or flags to allow it, or set `OBJECT_CACHE_VERSIONS=0` to leave that cache off. [RDS trigger requirements](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html)
+
+The provisioning path covers public endpoints with database password authentication and server-side TLS. Existing unlabelled RDS configs keep their previous path until the operator selects `aws` or supplies a CA. The operator manages cloud networking, CA rotation and the database lifecycle. Use the Aurora writer endpoint for failover. [Aurora writer endpoint](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Endpoints.Cluster.html) [Cloud SQL connection guide](https://developers.cloudflare.com/hyperdrive/examples/connect-to-mysql/mysql-database-providers/google-cloud-sql/) [Hyperdrive TLS modes](https://developers.cloudflare.com/hyperdrive/configuration/tls-ssl-certificates-for-hyperdrive/)
+
 ### Variant `a`: the measured site (#666)
 
 A plain `VARIANT=a` deploy is the approach-A site that every #296 run measured. Before #666, deploy.sh rendered none of these settings, so the measured site could only be deployed with a hand-made config. `deploy/tests/a-render-test.sh` diffs deploy.sh's render against that bench config (`deploy/tests/a-render/`), so the two cannot drift apart again.

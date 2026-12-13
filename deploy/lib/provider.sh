@@ -29,6 +29,8 @@ provider_from_host() {
     case "$o" in resolved:*) return 0 ;; *) echo "provider table: resolve-provider gave no positive answer: refused" >&2; return 2 ;; esac
   fi
   o=$(caps_ask provider-from-host "$h") || return 2
+  # Keep existing unlabelled RDS sites on their old path until the operator supplies the CA.
+  if [ "$o" = host-provider:aws ] && [ -z "${MYSQL_CA_CERTIFICATE_ID:-}" ]; then return 0; fi
   case "$o" in
     host-provider:) return 0 ;;
     host-provider:*) HYPERDRIVE_PROVIDER=${o#host-provider:}; export HYPERDRIVE_PROVIDER
@@ -36,6 +38,24 @@ provider_from_host() {
     *) echo "provider table: provider-from-host gave no positive answer: refused" >&2; return 2 ;;
   esac
 }
+# Validate new public AWS and Cloud SQL origins before provisioning.
+managed_mysql_prepare() {
+  local answer
+  MYSQL_HYPERDRIVE_SSLMODE=
+  case "${HYPERDRIVE_PROVIDER:-}" in
+    aws|gcp) ;;
+    *) return 0 ;;
+  esac
+  if [ -n "${MYSQL_ACCESS_CLIENT_ID:-}${MYSQL_ACCESS_CLIENT_SECRET:-}" ]; then
+    echo "the aws and gcp providers need a public MySQL endpoint" >&2; return 2
+  fi
+  answer=$(caps_ask managed-mysql "$HYPERDRIVE_PROVIDER" "${MYSQL_HOST:-}" "${MYSQL_PORT:-3306}" "${MYSQL_CA_CERTIFICATE_ID:-}") || return 2
+  case "$answer" in
+    sslmode:VERIFY_IDENTITY|sslmode:VERIFY_CA) MYSQL_HYPERDRIVE_SSLMODE=${answer#sslmode:} ;;
+    *) echo "provider table: managed-mysql gave no SSL mode: refused" >&2; return 2 ;;
+  esac
+}
+
 # placement_from_host (#1766): PLACEMENT for a PlanetScale direct host `<region>.connect.psdb.cloud`, from the region table in
 # deploy/onboard/derive.mjs. An explicit PLACEMENT wins. Not a PlanetScale host, or a region not in the table: nothing is set
 # and the caller's own "PLACEMENT is required" message stands (a region not in the table also says why on stderr).

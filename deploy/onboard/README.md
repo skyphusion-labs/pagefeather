@@ -15,7 +15,7 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
 
     node deploy/onboard/onboard.mjs <provider> --name <config-name> [--out FILE] [--dry-run]
 
-- `<provider>` (required, no default): `azure`, `external`, `planetscale` or `vultr`. The tool never picks one for you. `azure` is the recommended host: a shared Azure MySQL server with one database and one least-privilege user for each site. `planetscale` is supported but slower: one Cloudflare bill, no triggers, so the versions cache is off and a page runs about twice the queries (#2083).
+- `<provider>` (required, no default): `aws`, `azure`, `external`, `gcp`, `planetscale` or `vultr`. The tool never picks one for you. `azure` is the recommended host: a shared Azure MySQL server with one database and one least-privilege user for each site. `planetscale` is supported but slower: one Cloudflare bill, no triggers, so the versions cache is off and a page runs about twice the queries (#2083).
 - `--host <server>.mysql.database.azure.com`: the Azure server (azure only; the same as `AZ_MYSQL_HOST`; the flag wins). There is no default server.
 - `--placement azure:<region>`: the Azure region of the server (azure only; the same as `PLACEMENT`; the flag wins). **Required for azure** (#2367): the region is not in the host name, so it cannot be derived. It is checked with the same pattern as `PLACEMENT` elsewhere (`host`, `smart`, or `<aws|gcp|azure>:<region>`). With none, or a bad value, the run exits 2 before any request, secret or database, also with `--dry-run`. It is written to the `--out` file as `PLACEMENT=...`.
 - `--name`: the Hyperdrive config name (lower case, digits, hyphens, 1 to 40).
@@ -68,6 +68,10 @@ not invalidated on writes) serves stale WordPress reads; the a2 measurements
 deploy with it off.
 
 ## Providers
+
+### aws and gcp
+
+Use `node deploy/onboard/onboard.mjs aws --name wp-site --out /path/onboard.env` for an existing RDS MySQL instance or Aurora MySQL writer. Use `gcp` for a Cloud SQL MySQL instance. Both read the inputs in the [AWS and Cloud SQL setup](../README.md#aws-and-google-cloud-mysql-origins). They make one Hyperdrive config with query caching off. Take the output file to `deploy/wfp/site add` with `ONBOARD_ENV`. The file contains no database password. The database and user stay under the operator's control.
 
 ### external
 

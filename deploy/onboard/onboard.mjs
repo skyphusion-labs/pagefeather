@@ -10,8 +10,8 @@
 // value is printed before anything is created; more than one account or organization is a stop that lists them.
 //
 // provider is required (#2301: no provider is the default; with none, the command prints the list and exits 2). It is one of:
-// azure (a shared Azure MySQL server: one database and one least-privilege user for each site, made here), external (your own
-// MySQL), planetscale (supported: one Cloudflare bill, but slower, about twice the queries a page, #2083), vultr. The step sets up the
+// aws (existing RDS or Aurora MySQL), azure (one site database and user on a shared server), external (your own MySQL),
+// gcp (existing Cloud SQL for MySQL), planetscale or vultr. The step sets up the
 // provider's backing (where needed), creates a Hyperdrive config with caching
 // DISABLED pointing at it, and prints the Phase 2 contract: the config id and
 // whether HYPERDRIVE_SQL_MODE is required. Phase 2 (site add --kind a <name>
@@ -31,7 +31,7 @@ import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE,
 } from './hyperdrive.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
-import { sqlModeOk, providerCaps, providerFromHost, resolveProvider } from '../provision/provider-caps.mjs';
+import { managedMysqlOrigin, managedMysqlTlsMode, sqlModeOk, providerCaps, providerFromHost, resolveProvider } from '../provision/provider-caps.mjs';
 import { scrubError } from '../provision/scrub.mjs';
 import { isMain } from '../provision/is-main.mjs';
 import { overridesSet } from '../provision/effective.mjs';
@@ -43,8 +43,10 @@ const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME'
   'PS_DIRECT_HOST', 'PS_CLUSTER_SIZE', 'PS_PASSWORD_NAME', 'MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_ACCESS_CLIENT_ID', 'MYSQL_ACCESS_CLIENT_SECRET', 'MYSQL_PLAN', 'MYSQL_REGION', 'MYSQL_ZONE_ID'];
 
 // Plain (alphabetical) order. No provider is the default (#2301).
-export const PROVIDERS = ['azure', 'external', 'planetscale', 'vultr'];
+export const PROVIDERS = ['aws', 'azure', 'external', 'gcp', 'planetscale', 'vultr'];
 export const PROVIDER_NOTES = {
+  aws: 'an existing RDS MySQL instance or Aurora MySQL writer, with an uploaded CA',
+  gcp: 'an existing Cloud SQL for MySQL instance, with an uploaded CA',
   azure: 'a shared Azure MySQL server (the recommended host): one database and one user for each site; needs AZ_MYSQL_HOST and the admin login',
   external: 'your own MySQL, reached through Hyperdrive',
   planetscale: 'supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)',
@@ -204,6 +206,15 @@ async function resolveExternal(io) {
   return { origin, host: env.MYSQL_HOST, database: env.MYSQL_DATABASE, user: env.MYSQL_USER, note };
 }
 
+async function resolveManagedMysql(io, provider) {
+  const { env } = io;
+  requireEnv(env, ['MYSQL_HOST', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_DATABASE'], provider);
+  if (env.MYSQL_ACCESS_CLIENT_ID || env.MYSQL_ACCESS_CLIENT_SECRET) throw new Error(`${provider} expects a public MySQL endpoint`);
+  const { host, port, mtls } = managedMysqlOrigin(provider, env.MYSQL_HOST, envOr(env, 'MYSQL_PORT', '3306'), env.MYSQL_CA_CERTIFICATE_ID);
+  const { MYSQL_DATABASE: database, MYSQL_USER: user, MYSQL_PASSWORD: password } = env;
+  return { origin: buildOrigin({ host, port, database, user, password }), mtls, host, database, user, note: 'the database and user are supplied by the operator' };
+}
+
 // ---- Vultr ------------------------------------------------------------------
 // #2085: `terraform init` is run by deploy/lib/tf-init.sh only: it retries a registry or network failure (and nothing else), sets the plugin cache
 // for the init child, and passes -lockfile=readonly. The same argv on every attempt; no backend flag is added.
@@ -355,6 +366,7 @@ function planFor(provider, name, env, tlsUpgrade = false) {
       admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
       note: 'a real Azure create run needs a clone of the repository with deploy/azure-mysql/site_db.py. From the clone, would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only (TLS mode VERIFY_IDENTITY with the DigiCert Global Root G2 CA certificate, reused by fingerprint or uploaded), and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
   }
+  if (provider === 'aws' || provider === 'gcp') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', tls: provider === 'gcp' && !env.MYSQL_HOST ? '(depends on MYSQL_HOST)' : managedMysqlTlsMode(provider, env.MYSQL_HOST), note: 'requires MYSQL_CA_CERTIFICATE_ID' };
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
   if (provider === 'vultr') return { ...base, hostname: env.MYSQL_HOST || '(MYSQL_HOST)', region: envOr(env, 'MYSQL_REGION', 'ord'), plan: envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb'), note: 'would terraform apply deploy/mysql, then create a config to the host' };
   const dbPlan = psDerive(name, env);
@@ -452,17 +464,19 @@ export async function onboard(provider, io) {
   }
 
   // pagefeather#2371: the CA first, so a token without Account: SSL and Certificates, Write stops here, before a database or user is made.
-  let mtls;
+  let azureTls;
   if (provider === 'azure') {
     requireEnv(io.env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure'); // the cheap input checks first, as resolveAzure does
     const ca = await ensureAzureCa(ctx);
-    mtls = { ca_certificate_id: ca.id, sslmode: AZURE_SSLMODE };
+    azureTls = { ca_certificate_id: ca.id, sslmode: AZURE_SSLMODE };
     io.log(`azure: ${ca.reused ? 'reusing' : 'uploaded'} the DigiCert Global Root G2 CA certificate ${ca.id}; the config will use ${AZURE_SSLMODE}`);
   }
   const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name) : RESOLVERS[provider];
-  const { origin, host, database, user, note, org } = await resolver(io);
+  const { origin, host, database, user, note, org, mtls } = provider === 'aws' || provider === 'gcp'
+    ? await resolveManagedMysql(io, provider) : await resolver(io);
+  const tls = azureTls ?? mtls;
   let cfg;
-  try { cfg = await createHyperdriveConfig(ctx, { name, origin, ...(mtls ? { mtls } : {}) }); }
+  try { cfg = await createHyperdriveConfig(ctx, { name, origin, ...(tls ? { mtls: tls } : {}) }); }
   catch (e) {
     // The site password lives only in memory, so the environment scrub cannot know it. Remove it from the message here.
     const pw = origin && origin.password;
