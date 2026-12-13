@@ -27,5 +27,5 @@ test('index.js: runCron resolves its runtime INSIDE the PHP lock (#603 B): no cr
 	const w = rc.indexOf('return x.withPhp(async () => {');
 	assert.ok(w >= 0);
 	assert.ok(rc.indexOf('const { php } = await getBooted();') > w, 'the cron runtime is resolved outside the lock');
-	assert.ok(!/await \(bootPromise \?\?= boot\(cronOrigin\)\)/.test(src), 'the alarm still boots outside the lock');
+	assert.ok(!/await \(rt\.bootPromise \?\?= boot\(cronOrigin\)\)/.test(src), 'the alarm still boots outside the lock');
 });

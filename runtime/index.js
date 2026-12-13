@@ -164,19 +164,36 @@ const versionsGuard = createVersionsGuard();
 // Counters only grow. A request reports the difference, so a nested request
 // (WordPress calling its own URL) cannot reset an outer one.
 const stats = newStats();
-let bootPromise;
+// The PHP runtime and its boot, retirement, reuse, and service counters.
+const rt = {
+	bootPromise: undefined,
+	// The most recently booted PHP. The /_memprobe bridge reads its live Wasm heap size.
+	lastBootedPhp: null,
+	bootGen: 0, // bumped on every drop so a late boot knows it was superseded
+	retirer: createRetirer(releaseRuntime),
+	spare: createSpare(), // retired runtime memory offered to the next boot (#598, #603)
+	memOf: new WeakMap(), // PHP runtime to its WebAssembly.Memory
+	lastSpareOffer: null,
+	droppedAtSerial: new WeakMap(), // runtime serial at each drop (#705)
+	reuseMismatchLogged: false,
+	instantiating: null, // boot between taking the spare and completing instantiation (#724)
+	gateDecisions: 0, // decision serial reported on a boot refusal (#705)
+	gateClock: createGateClock(), // duration of the current refusal streak
+	runtimeSerial: 0, // runtimes booted in this isolate
+	runtimeServed: 0, // requests served by the current runtime
+	runtimeBootAt: 0,
+	runtimeBootBytes: 0, // includes inherited memory when reuse is on (#603)
+	bootOrigin: null, // the current runtime's WP_HOME origin
+};
 // #1177: a runtime is booted or booting in this isolate, so a local run adds no boot.
 function runtimeLive() {
-	return Boolean(bootPromise);
+	return Boolean(rt.bootPromise);
 }
-// The most recently booted PHP, so the /_memprobe bridge (handleMessage probeMem) can
-// read the live WASM heap size from JS. memory_get_usage() reports 0 under USE_ZEND_ALLOC=0.
-let lastBootedPhp = null;
 // Drop every hold on a runtime that will not be used again (#394 (b)), so its WebAssembly memory can
 // be collected before the next boot grows a new one. exit() deletes php-wasm's Module reference; its
 // errors are ignored, since the runtime is finished either way.
 function releaseRuntime(php) {
-	if (lastBootedPhp === php) lastBootedPhp = null;
+	if (rt.lastBootedPhp === php) rt.lastBootedPhp = null;
 	const M = php[__private__dont__use]; // exit() deletes it: read it first
 	try {
 		php.exit(0);
@@ -190,60 +207,50 @@ function releaseRuntime(php) {
 	// With reuse off nothing here changes what the runtime does: the loader installed no guards (#598 condition 2).
 	const on = reuseActive();
 	if (M && on) {
-		const mem = memOf.get(php);
+		const mem = rt.memOf.get(php);
 		// current (#705 finding 1): a runtime was instantiated AFTER this one was dropped. It runs on a memory of
 		// its own, so this one would be held beside it for its whole life: never kept. (A runtime with no drop
 		// recorded, an orphan boot, counts as current: fail safe.)
-		const droppedAt = droppedAtSerial.get(php);
-		spare.setPending(offerWhenDrained(spare, M, mem, { on, droppedAt, serialNow: () => runtimeSerial }).then((why) => {
-			lastSpareOffer = why;
-			console.log(JSON.stringify({ m: 'mem-reuse', offer: why, spareMiB: spare.mib }));
+		const droppedAt = rt.droppedAtSerial.get(php);
+		rt.spare.setPending(offerWhenDrained(rt.spare, M, mem, { on, droppedAt, serialNow: () => rt.runtimeSerial }).then((why) => {
+			rt.lastSpareOffer = why;
+			console.log(JSON.stringify({ m: 'mem-reuse', offer: why, spareMiB: rt.spare.mib }));
 		}));
 	}
 }
-// #566: drop the runtime and RELEASE it, synchronously, at a point where nothing can be using it.
-// withPhp brackets every PHP run with retirer.runStart / runEnd (in finally, on the request's own awaited
-// path): a drop while a run executes queues the runtime, and the end of the last run releases it in that
-// call; a drop while idle releases at once. No promise continuation is involved, because workerd drops
-// those of a finished or aborted request (#568 chained one, and on pf394a the release never ran).
-let bootGen = 0; // bumped on every drop, so a boot that finishes after one knows it is an orphan
-const retirer = createRetirer(releaseRuntime);
-// #598 / #603 (memory-reuse.mjs): the retired runtime's memory, kept for the next boot (PHP_MEMORY_REUSE=on).
-const spare = createSpare();
 // #603 (C): read once, from the module, before any instantiation: a build that does not import its memory never
 // reuses (a spare handed to it would be held beside the memory it makes itself).
 const MODULE_IMPORTS_MEMORY = moduleImportsMemory(wasmModule);
-let reuseMismatchLogged = false;
 function reuseActive() {
 	const on = reuseOn(ENV);
-	if (on && !MODULE_IMPORTS_MEMORY && !reuseMismatchLogged) {
-		reuseMismatchLogged = true;
+	if (on && !MODULE_IMPORTS_MEMORY && !rt.reuseMismatchLogged) {
+		rt.reuseMismatchLogged = true;
 		console.log(JSON.stringify({ m: 'mem-reuse', off: 'the engine defines its own memory (a build without the prepare.sh transform)' }));
 	}
 	return on && MODULE_IMPORTS_MEMORY;
 }
-const memOf = new WeakMap(); // php -> its WebAssembly.Memory (instantiateWasm), for the spare
-let lastSpareOffer = null;
-// #705: the runtime serial at which each runtime was dropped (dropRuntime). An offer still waiting for the loader's
-// pfOnIdle (php.exit leaves its exit handlers in flight for one microtask) is the spare's pending offer: a boot
-// waits for it, at most PENDING_OFFER_MS (memory-reuse.mjs waitPending).
-const droppedAtSerial = new WeakMap();
+// #705: a pending spare offer waits for the loader's pfOnIdle after php.exit.
+// A boot waits for it at most PENDING_OFFER_MS (memory-reuse.mjs waitPending).
 const PENDING_OFFER_MS = 100;
+// #566: withPhp brackets each PHP run with rt.retirer.runStart / runEnd. A drop
+// while a run executes queues the runtime and the last run releases it. A drop
+// while idle releases it at once. No promise continuation is involved because
+// workerd drops those of a finished or aborted request (#568).
 function dropRuntime() {
-	const held = lastBootedPhp;
-	if (held && !droppedAtSerial.has(held)) droppedAtSerial.set(held, runtimeSerial);
-	bootGen++;
-	bootPromise = null;
-	retirer.retire(held);
+	const held = rt.lastBootedPhp;
+	if (held && !rt.droppedAtSerial.has(held)) rt.droppedAtSerial.set(held, rt.runtimeSerial);
+	rt.bootGen++;
+	rt.bootPromise = null;
+	rt.retirer.retire(held);
 }
 // #705 (findings 1, 2): a drop at the START of a request, before it has run anything on that runtime. When this
 // request's own run is the only one executing, nothing can be using the runtime, so it is released NOW: its memory
 // can be the spare of the boot that follows in this request, and is not left alive beside it until the request ends.
 // With a stale lock (another run executing) it stays queued, as dropRuntime leaves it.
 function dropRuntimeIdle() {
-	const held = lastBootedPhp;
+	const held = rt.lastBootedPhp;
 	dropRuntime();
-	if (held && reuseActive()) retirer.releaseNow(held); // #724 review, finding 3: with reuse off, queued as main
+	if (held && reuseActive()) rt.retirer.releaseNow(held); // #724 review, finding 3: with reuse off, queued as main
 }
 // One WP-CLI command in this isolate (issue #1258). php.cli exits the runtime, so the
 // page runtime is dropped, a fresh boot runs the command, and that runtime is dropped too.
@@ -299,7 +306,7 @@ const heapOf = (p) => p[__private__dont__use].HEAPU8.length; // a runtime's wasm
 const heapReaders = new WeakMap();
 let heapOk = false;
 function heapSnap() {
-	const php = lastBootedPhp;
+	const php = rt.lastBootedPhp;
 	if (!php) return { ok: false, reason: 'no runtime' };
 	try {
 		let rd = heapReaders.get(php);
@@ -321,14 +328,14 @@ if (function_exists('opcache_get_status') && is_array($st = @opcache_get_status(
 $o['extensions'] = get_loaded_extensions();
 echo json_encode($o);`;
 function ledgerSnapshot(at) {
-	const php = lastBootedPhp;
+	const php = rt.lastBootedPhp;
 	let memfs = null;
 	try {
 		memfs = php ? memfsBytes(php[__private__dont__use].FS) : null;
 	} catch (e) {
 		memfs = { error: String((e && e.message) || e).slice(0, 80) };
 	}
-	return { at, iso: ISOLATE_ID, rt: runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(runtimeSerial, !!bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: spare.mib, lastOffer: lastSpareOffer, ...spare.counts }, memfs, inflatedMiB: LEDGER_MIB(lfs.inflatedBytes), ocMiB: LEDGER_MIB(oc.objectCacheBytes), sql: sqlMeter.read(), ...(heapOk ? { heap: heapSnap() } : {}), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(lfs.inflateArena ? { arena: { mib: LEDGER_MIB(lfs.inflateArena.size), arenaEvict: lfs.inflateArena.counts.evicts - ledgerInfl0.ae, over: lfs.inflateArena.counts.over } } : {}) } };
+	return { at, iso: ISOLATE_ID, rt: rt.runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(rt.runtimeSerial, !!rt.bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: rt.spare.mib, lastOffer: rt.lastSpareOffer, ...rt.spare.counts }, memfs, inflatedMiB: LEDGER_MIB(lfs.inflatedBytes), ocMiB: LEDGER_MIB(oc.objectCacheBytes), sql: sqlMeter.read(), ...(heapOk ? { heap: heapSnap() } : {}), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(lfs.inflateArena ? { arena: { mib: LEDGER_MIB(lfs.inflateArena.size), arenaEvict: lfs.inflateArena.counts.evicts - ledgerInfl0.ae, over: lfs.inflateArena.counts.over } } : {}) } };
 }
 // #394 /_headroom: the parts of the ledger that show memory arriving during the probe loop.
 function headroomLedger() {
@@ -345,22 +352,16 @@ const ISOLATE_ID = Math.random().toString(36).slice(2, 8);
 // Set on the first request this isolate serves (#474). Date.now() reads 0 at module scope in
 // Workers (time does not move outside a request), so a module-scope value made isoAgeS epoch seconds.
 let isolateStart = 0;
-let runtimeSerial = 0; // runtimes booted in this isolate
 // Runtimes dropped without a plan (recycled for memory, crashed, a stale lock, a
 // failed request, another origin). /_activate restarts on purpose and is not
 // counted. opcache.sh needs 0, so one runtime compiled what the pages used.
 let runtimeDrops = 0;
-let runtimeServed = 0; // requests the current runtime served
-let runtimeBootAt = 0;
-let runtimeBootBytes = 0; // #603 (A): the memory's size when this runtime booted (an inherited size, with reuse)
 let phpPending = 0; // object requests in the PHP queue or running
 // When the last deploy-time spike long-op (/_install, /_activate) finished. The cron alarm
 // skips a run within SPIKE_CRON_GRACE_MS of it, so an externally-armed alarm (a visitor to the
 // public URL) cannot fire runCron in the gap between /_install and /_activate, where /_activate
 // would then reuse the cron runtime and its output (#185).
 let lastSpikeEndAt = 0;
-// The origin the current runtime booted with (WP_HOME in wp-runtime.php).
-let bootOrigin = null;
 
 // The site's own origin, for WP_HOME and every link (issue #33): the var
 // SITE_ORIGIN when it is set (deploy/deploy.sh and run.sh set it), so no first
@@ -463,7 +464,7 @@ async function abandonRun(info = {}) {
 	ocReqForget(oc, () => ENV);
 	mailState.tickMail = null;
 	cron.cronMoreGate = null;
-	if (bootPromise) runtimeDrops++;
+	if (rt.bootPromise) runtimeDrops++;
 	dropRuntime();
 	console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'run-ended', epoch: runEpoch, undone: rb ? rb.undone : null, ...info }));
 	phpLock.forceRelease({ epoch: runEpoch });
@@ -475,11 +476,11 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			// #1277 (the main measurement): with PF_TRACE_PHP_RUNS=1 only, one m: php-run line per run (php-run-trace.mjs).
 			const runTrace = phpRunTraceOn(ENV);
 			const runStart = runTrace ? Date.now() : 0;
-			retirer.runStart();
+			rt.retirer.runStart();
 			try {
 				return await withDbRun(dbHandler, fn); // #1087: approach A's MySQL connection lives exactly this run
 			} finally {
-				retirer.runEnd();
+				rt.retirer.runEnd();
 				if (runTrace) console.log(JSON.stringify(phpRunLine(ISOLATE_ID, runStart, Date.now(), tag)));
 			}
 		},
@@ -493,7 +494,7 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 			staleAction, // #1060: shed (request paths) or wait (everything else); never take over a live runtime
 			onStuck: abandonRun, // bd1201 (#1571): a stuck head is ended, not only shed around
 			onStale: () => {
-				if (bootPromise) runtimeDrops++;
+				if (rt.bootPromise) runtimeDrops++;
 				dropRuntime(); // the old runtime's state is unknown; the stale run still counts as running, so it is released when that run ends too
 			},
 		},
@@ -570,7 +571,7 @@ async function handleMessage(raw, epoch = runEpoch) {
 	if (m.dbSize) return JSON.stringify(dbState.sqlDb ? { ok: true, bytes: dbState.sqlDb.databaseSize } : { ok: false, error: 'no database in the object' });
 	if (m.oc) return JSON.stringify(await objectCacheOp(m.oc, () => ENV, oc, stats, () => dbState.undoLog, ISOLATE_ID));
 	if (m.mailDead) return JSON.stringify(await mailDeadForHealth(ENV, mailState)); // #1057: Site Health
-	if (m.probeMem) return JSON.stringify({ wasm: lastBootedPhp ? lastBootedPhp[__private__dont__use].HEAPU8.length : null });
+	if (m.probeMem) return JSON.stringify({ wasm: rt.lastBootedPhp ? rt.lastBootedPhp[__private__dont__use].HEAPU8.length : null });
 	if (m.heapRead) return JSON.stringify(heapOk ? heapSnap() : { off: true }); // hb1202 (#1591): the live heap, operator requests only
 	if (m.memTrace) { lastMemTrace = m.memTrace; return '1'; }
 	if (m.r2Trace) { lastR2Trace = m.r2Trace; return '1'; }
@@ -719,33 +720,30 @@ async function handleMessage(raw, epoch = runEpoch) {
 // new runtime's: it is the floor of the expected size instead. The ledger's WeakRefs read what is still alive; no
 // runtime is current while a boot starts, so every live memory counts. A refusal throws BootRefused: the request
 // path answers the known 503, a cron leg is deferred.
-let gateDecisions = 0; // #705: each gate decision's serial, sent on a refusal (x-runtime-wait-decision)
-const gateClock = createGateClock(); // #705 second review, finding 1: how long refusals have lasted
 function bootGate() {
 	const gate = gateSettings(ENV);
 	if (!gate.on) return;
 	const r = ledger.runtimes(-1, heapOf);
-	const d = { ...decide(Math.max(0, r.retiredMemMiB - spare.mib), gate, spare.mib, gateClock.refusingForMs()), decision: ++gateDecisions };
-	if (d.boot) gateClock.booted();
-	else gateClock.refused();
-	console.log(JSON.stringify({ m: d.boot ? 'boot-gate' : 'boot-refused', ...d, spareMiB: spare.mib, ...(gate.refused.length ? { settingsRefused: gate.refused } : {}) }));
+	const d = { ...decide(Math.max(0, r.retiredMemMiB - rt.spare.mib), gate, rt.spare.mib, rt.gateClock.refusingForMs()), decision: ++rt.gateDecisions };
+	if (d.boot) rt.gateClock.booted();
+	else rt.gateClock.refused();
+	console.log(JSON.stringify({ m: d.boot ? 'boot-gate' : 'boot-refused', ...d, spareMiB: rt.spare.mib, ...(gate.refused.length ? { settingsRefused: gate.refused } : {}) }));
 	if (!d.boot) throw new BootRefused(d);
 }
 // #724 review, finding 4: a superseded boot's callers get the current boot of THEIR origin: never a runtime booted for
 // another origin (a request for another origin drops and boots, as handle() does).
 function handOff(origin) {
-	if (bootPromise && bootOrigin !== origin) dropRuntimeIdle();
-	return (bootPromise ??= boot(origin));
+	if (rt.bootPromise && rt.bootOrigin !== origin) dropRuntimeIdle();
+	return (rt.bootPromise ??= boot(origin));
 }
-let instantiating = null; // #724 review, finding 4: the boot between its spare take and the end of instantiation
 async function boot(origin) {
 	// #603 (B): this boot's generation and origin are captured SYNCHRONOUSLY, before any await: a request that
 	// arrives during the waits below sees this origin (no second runtime for a stale one), and a drop during them
 	// is seen by the check after them.
 	const tB0 = Date.now(); // #1022 E2: the boot's start, for bootPh (boot-phases.mjs)
 	const rc0 = remoteCounters(stats); // #1022 E2: the remote pack counters at the start, for bootPh.packs
-	const gen = bootGen; // #566: a drop during this boot makes it superseded (before instantiation) or an orphan (after)
-	bootOrigin = origin;
+	const gen = rt.bootGen; // #566: a drop during this boot makes it superseded (before instantiation) or an orphan (after)
+	rt.bootOrigin = origin;
 	// #724 review, finding 3: the waits below exist only for reuse and the gate; with both off, boot() runs as main
 	// (no added await).
 	if (reuseActive() || gateSettings(ENV).on) {
@@ -753,15 +751,15 @@ async function boot(origin) {
 		await null;
 		// #724 review, finding 4: a boot still instantiating (it may hold the spare) finishes first; if a drop
 		// superseded it, its memory comes back as the offer, which this boot then takes.
-		while (instantiating) await instantiating;
+		while (rt.instantiating) await rt.instantiating;
 		// A spare still being offered (its runtime's exit handlers settle in a microtask): wait for it, bounded. If
 		// it is late, this boot goes without it, and the late offer is refused (a newer runtime then exists).
-		await spare.waitPending(PENDING_OFFER_MS);
+		await rt.spare.waitPending(PENDING_OFFER_MS);
 		// #603 (B) test seam: BOOT_TEST_DELAY_MS lengthens the wait, so a drop can land in it (boot-race-e2e.sh)
 		if (bootTestDelayMs(ENV) && bootTestDelayAt(ENV) === 'wait') await new Promise((ok) => setTimeout(ok, bootTestDelayMs(ENV)));
 		// #603 (B): a drop during the waits superseded this boot. It instantiates nothing and hands off to the
 		// current boot of ITS origin, so a superseded boot never runs beside a newer runtime.
-		if (gen !== bootGen) {
+		if (gen !== rt.bootGen) {
 			console.log(JSON.stringify({ m: 'boot-superseded', at: 'wait' }));
 			return handOff(origin);
 		}
@@ -776,19 +774,19 @@ async function boot(origin) {
 	}
 	// #598 / #603: the retired runtime's memory, zeroed, when one was kept (PHP_MEMORY_REUSE=on); else null and the
 	// loader imports a new memory of the module's own limits.
-	const reuse = reuseActive() ? spare.take() : null;
+	const reuse = reuseActive() ? rt.spare.take() : null;
 	if (reuse) console.log(JSON.stringify({ m: 'mem-reuse', taken: LEDGER_MIB(reuse.buffer.byteLength) }));
 	// The origin is WP_HOME for this runtime: log it, so a wrong one is visible.
 	console.log(JSON.stringify({ m: 'boot', origin }));
-	runtimeSerial++;
-	const serial = runtimeSerial; // this runtime's serial (the drop serial if a drop supersedes it, finding 4)
-	runtimeServed = 0;
-	runtimeBootAt = Date.now();
+	rt.runtimeSerial++;
+	const serial = rt.runtimeSerial; // this runtime's serial (the drop serial if a drop supersedes it, finding 4)
+	rt.runtimeServed = 0;
+	rt.runtimeBootAt = Date.now();
 	// #724 review, finding 4: from the take to the end of instantiation, a later boot waits for this one
 	let instDone;
 	const inst0 = reuseActive() ? new Promise((ok) => { instDone = ok; }) : null;
-	if (inst0) instantiating = inst0;
-	const instEnd = () => { if (inst0) { if (instantiating === inst0) instantiating = null; instDone(); } };
+	if (inst0) rt.instantiating = inst0;
+	const instEnd = () => { if (inst0) { if (rt.instantiating === inst0) rt.instantiating = null; instDone(); } };
 	// #724 review, finding 4, test seam: BOOT_TEST_DELAY_AT=instantiate waits here, after the spare was taken
 	if (bootTestDelayMs(ENV) && bootTestDelayAt(ENV) === 'instantiate') await new Promise((ok) => setTimeout(ok, bootTestDelayMs(ENV)));
 	const t0 = Date.now();
@@ -823,9 +821,9 @@ async function boot(origin) {
 	installPhpBasicAuth(php);
 	// #1195: PHP_SELF as stock front controllers set it (SCRIPT_NAME . PATH_INFO), so an unknown path stays a 404.
 	installPhpSelf(php);
-	lastBootedPhp = php;
-	runtimeBootBytes = php[__private__dont__use].HEAPU8.length; // #603 (A): what this runtime starts from
-	if (instMemory) memOf.set(php, instMemory); // #598: the memory the spare keeps at release
+	rt.lastBootedPhp = php;
+	rt.runtimeBootBytes = php[__private__dont__use].HEAPU8.length; // #603 (A): what this runtime starts from
+	if (instMemory) rt.memOf.set(php, instMemory); // #598: the memory the spare keeps at release
 	ledger.register(php, serial, instMemory); // #394: retired runtimes stay countable while alive, with their real memory
 	// php.ini overrides. PHP_INI (a JSON object) lets a deploy or a test change them.
 	// A deploy (WP_SALT is set) never prints PHP errors, even for a script that
@@ -1200,21 +1198,21 @@ async function boot(origin) {
 		getFileNotFoundAction: () => ({ type: 'internal-redirect', uri: '/index.php' }),
 	});
 	instEnd();
-	if (gen !== bootGen) {
+	if (gen !== rt.bootGen) {
 		if (reuseActive()) {
 			// #724 review, finding 4: superseded after instantiation (it may hold the spare). It retires through the
 			// normal path NOW (no caller has run on it: the handoff below gives them the current runtime), with its
 			// own serial as its drop serial, so its memory comes back as the offer, and the boot that waited for it
 			// (instantiating) takes it. Never orphaned beside a second memory.
 			console.log(JSON.stringify({ m: 'boot-superseded', at: 'instantiated' }));
-			if (!droppedAtSerial.has(php)) droppedAtSerial.set(php, serial);
-			retirer.retire(php, true);
-			retirer.releaseNow(php);
+			if (!rt.droppedAtSerial.has(php)) rt.droppedAtSerial.set(php, serial);
+			rt.retirer.retire(php, true);
+			rt.retirer.releaseNow(php);
 			return handOff(origin);
 		}
 		// #566: dropped while booting: nothing will reuse this runtime, but whoever awaited this boot may still use
 		// it now, so it is only queued, and the end of the next PHP run releases it.
-		retirer.retire(php, true);
+		rt.retirer.retire(php, true);
 	}
 	return { php, handler, bootMs: { wasm: tWasm, site: tSite, files: tFiles, fileCount: count, fileBytes, opcacheFiles, memAt, marks: { b0: tB0, waitDone: tWaitDone, t0, wasm: tWasm, site: tSite, files: tFiles, end: Date.now(), reused: !!reuse, salted: tSalted, check0: tCheck0, check1: tCheck1, rc0, rc1: remoteCounters(stats) } } };
 }
@@ -1260,7 +1258,7 @@ const httpContext = {
 	oc, dbState, stats, purge, toPhpObject, isolateId: ISOLATE_ID,
 	get env() { return ENV; },
 	get dbHandler() { return dbHandler; },
-	get bootOrigin() { return bootOrigin; },
+	get bootOrigin() { return rt.bootOrigin; },
 	get runCallId() { return runCallId; },
 	get ovHeld() { return ovHeld; },
 	set ovHeld(value) { ovHeld = value; },
@@ -1548,7 +1546,7 @@ export class PhpRuntime extends DurableObject {
 						if (realTxn && undo().stranded()) {
 							console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
 							cr = { deferred: 'frame-stranded' };
-						} else cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx); // bd1201 (#1581): the leg's frame lives inside runCron's lock
+						} else cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx); // bd1201 (#1581): the leg's frame lives inside runCron's lock
 					} catch (e) {
 						if (!(e && e.bootRefused)) throw e;
 						// #598 part 2: the leg is deferred, not a death: it ran nothing, the run record closes as done
@@ -1919,7 +1917,7 @@ export class PhpRuntime extends DurableObject {
 			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
 			try {
 				if (typeof this.ctx.abort !== 'function') return Response.json({ evicted: false, reason: 'ctx.abort is not available on this compatibility date', build: BUILD_ID }, { status: 501 });
-				// Drop the PHP runtime too (#279). It lives in module scope (bootPromise), and abort()
+				// Drop the PHP runtime too (#279). It lives in module scope (rt.bootPromise), and abort()
 				// resets the object, not the isolate: on fdprobe1112e (2026-11-12) the next request ran on
 				// the same isolate and the same runtime (x-perf rt 1, rtServed counting on), so
 				// plugin-memory.py never read a fresh runtime. Like /_activate, this is a restart on
@@ -2727,7 +2725,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		// not change; without SITE_ORIGIN a request for another origin boots a
 		// new runtime, in the Worker as in the object.
 		const origin = siteOrigin(env, url);
-		if (bootPromise && bootOrigin !== origin) {
+		if (rt.bootPromise && rt.bootOrigin !== origin) {
 			runtimeDrops++;
 			dropRuntimeIdle();
 		}
@@ -2741,8 +2739,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		if (url.pathname === '/_peak') {
 			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
 			try {
-				bootPromise ??= boot(origin);
-				const { php } = await bootPromise;
+				rt.bootPromise ??= boot(origin);
+				const { php } = await rt.bootPromise;
 				const r = await php.run({ code: `<?php
 					$a = memory_get_peak_usage(false); $b = memory_get_peak_usage(true);
 					register_shutdown_function(function () use ($a, $b) { while (ob_get_level()) ob_end_clean(); echo 'PEAK' . json_encode(array('before' => array($a, $b), 'peak' => memory_get_peak_usage(false), 'peak_real' => memory_get_peak_usage(true), 'limit' => ini_get('memory_limit'), 'files' => count(get_included_files()))); });
@@ -2763,7 +2761,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// runCron without it, so that leg always takes the lock. #603 (B): the runtime is resolved in
 			// runCron, under that lock.
 			const mail = tickMailFor(env, dbState.sqlStorage, () => resetFailTotal, stats, mailState);
-			const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);
+			const r = await runCron(() => (rt.bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);
 			// Drain + SEND here too (a manual run), awaiting delivery so the response reports actual
 			// sends, not enqueues (#185). The alarm uses waitUntil; a manual trigger awaits the signal.
 			const drained = mailState.pendingEmails.length;
@@ -2785,8 +2783,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
 			try {
 				// Activate a plugin, e.g. ?plugin=woocommerce/woocommerce.php. Spike only.
-				bootPromise ??= boot(origin);
-				const { php } = await bootPromise;
+				rt.bootPromise ??= boot(origin);
+				const { php } = await rt.bootPromise;
 				const plugin = url.searchParams.get('plugin') || '';
 				// Underscores are allowed (#279: All in One SEO is all-in-one-seo-pack/all_in_one_seo_pack.php).
 				// No dot, quote or second slash: the value is interpolated into the PHP below.
@@ -2886,9 +2884,9 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				// requests, so it holds the scripts real pages use.
 				// x-isolate and x-runtime-drops: opcache.sh needs the isolate it started with
 				// and 0 drops, so one runtime compiled everything the pages used.
-				const dumpHeaders = { 'x-isolate': ISOLATE_ID, 'x-runtime-drops': String(runtimeDrops), 'x-runtimes': String(runtimeSerial) };
-				if (!bootPromise) return new Response('not booted', { status: 409, headers: dumpHeaders });
-				const { php } = await bootPromise;
+				const dumpHeaders = { 'x-isolate': ISOLATE_ID, 'x-runtime-drops': String(runtimeDrops), 'x-runtimes': String(rt.runtimeSerial) };
+				if (!rt.bootPromise) return new Response('not booted', { status: 409, headers: dumpHeaders });
+				const { php } = await rt.bootPromise;
 				const files = {};
 				const walk = (dir) => {
 					for (const name of php.listFiles(dir)) {
@@ -2913,8 +2911,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 		if (url.pathname === '/_mem') {
 			// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
 			try {
-				if (!bootPromise) return Response.json({ booted: false });
-				const { php, bootMs } = await bootPromise;
+				if (!rt.bootPromise) return Response.json({ booted: false });
+				const { php, bootMs } = await rt.bootPromise;
 				const r = await php.run({ code: '<?php echo json_encode(array("opcache" => ini_get("opcache.enable"), "mc" => ini_get("opcache.memory_consumption"), "fco" => ini_get("opcache.file_cache_only"), "cached" => function_exists("opcache_get_status") && ($st = opcache_get_status(false)) ? $st["opcache_statistics"]["num_cached_scripts"] : null, "mem" => isset($st["memory_usage"]) ? $st["memory_usage"] : null, "pf" => function_exists("pagefeather_opcache_stats") ? pagefeather_opcache_stats() : null, "lb" => (isset($st) && is_array($st) && isset($st["pagefeather_lazy_bodies"])) ? $st["pagefeather_lazy_bodies"] : null));' });
 				return Response.json({ bootMs, wasmMemoryBytes: php[__private__dont__use].HEAPU8.length, fileBytes: bootMs.fileBytes, fileCount: bootMs.fileCount, memAt: bootMs.memAt, ini: JSON.parse(r.text || '{}'), remote: packs.remotePacks ? packs.remotePacks.tuning() : null, split: [...packs.segFiles.keys()].length });
 			} finally {
@@ -2928,13 +2926,13 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				// runtime first, so the reading is of a booted runtime that has served no request. The JS side (heap-reading.mjs, the
 				// memory ledger) and the PHP-visible side (OPcache, extensions). It runs one small PHP request, like /_mem.
 				if (env.HEAP_PROBE !== 'on') return new Response('Not Found', { status: 404 }); // off by default, like /_headroom
-				if (url.searchParams.get('boot') === '1') bootPromise ??= boot(origin);
-				if (!bootPromise) return Response.json({ booted: false });
-				const { php } = await bootPromise;
+				if (url.searchParams.get('boot') === '1') rt.bootPromise ??= boot(origin);
+				if (!rt.bootPromise) return Response.json({ booted: false });
+				const { php } = await rt.bootPromise;
 				const r = await php.run({ code: HEAP_PHP_PROBE });
 				let phpSide;
 				try { phpSide = JSON.parse(r.text || '{}'); } catch { phpSide = { parse_error: true }; }
-				return Response.json({ iso: ISOLATE_ID, rt: runtimeSerial, served: runtimeServed, heap: heapSnap(), ledger: ledgerSnapshot('heap-route'), php: phpSide });
+				return Response.json({ iso: ISOLATE_ID, rt: rt.runtimeSerial, served: rt.runtimeServed, heap: heapSnap(), ledger: ledgerSnapshot('heap-route'), php: phpSide });
 			} finally {
 				endPackRequest(packs, runEpochAtStart, runEpoch);
 			}
@@ -2949,8 +2947,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				// and functions; the Worker adds the WASM heap size and the cross-request object
 				// cache. Spike-token gated (every /_ path is). A measurement run: it loads
 				// WooCommerce into the runtime, so run it on an isolate you are done measuring.
-				bootPromise ??= boot(origin);
-				const { php } = await bootPromise;
+				rt.bootPromise ??= boot(origin);
+				const { php } = await rt.bootPromise;
 				const r = await php.run({ code: `<?php
 					$P = array('limit' => ini_get('memory_limit'), 'use_zend_alloc' => (memory_get_usage(true) > 0 ? '1' : '0')); // #547: not getenv, which php-wasm sets to "0" itself
 					$heap = function () {
@@ -3033,7 +3031,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes, r: stats.reinflates, ae: lfs.inflateArena ? lfs.inflateArena.counts.evicts : 0 };
 			if (ledgerActive) ledgerLog('start');
 			const tBoot = Date.now();
-			const booted = !bootPromise;
+			const booted = !rt.bootPromise;
 			// #2201: a cold boot starts the boot statements now, on a connection of their own (a warm runtime has nothing to overlap; off: nothing happens).
 			if (booted && dbHandler && typeof dbHandler.prefetchStart === 'function') dbHandler.prefetchStart(env);
 			const pf0 = dbHandler && typeof dbHandler.prefetchStats === 'function' ? dbHandler.prefetchStats() : null; // #2201 (P11)
@@ -3041,8 +3039,8 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			const remote0 = remoteCounters(stats);
 			const conn0 = dbConnStats(dbHandler); // #1169
 			const frame0 = dbState.undoLog ? dbState.undoLog.counts() : null; // #352: the frame counts, before this request
-			bootPromise ??= boot(origin);
-			const { php, handler, bootMs } = await bootPromise;
+			rt.bootPromise ??= boot(origin);
+			const { php, handler, bootMs } = await rt.bootPromise;
 			const bootWaitMs = Date.now() - tBoot;
 			const wasm0 = php[__private__dont__use].HEAPU8.length;
 			ocReqBegin(oc); // #766
@@ -3308,7 +3306,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				console.log(JSON.stringify({ '@event': 'statement-failure', m: 'statement-failure', class: 'deterministic', method: req.method, path: url.pathname, failed: d.failures.length, shapes, error: errShape, answered: r.httpStatusCode, ocDropped: f.n, ...(await memIdOf(req, env)), ...callTag(ctx) }));
 			}
 			if (purgeReset) {
-				if (bootPromise) runtimeDrops++;
+				if (rt.bootPromise) runtimeDrops++;
 				dropRuntime();
 				if (purgeRetry) purgeRetry();
 				for (const [k, v] of Object.entries(r.headers || {})) {
@@ -3345,7 +3343,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			lastMemTrace = null;
 			if (spikeOk && lastR2Trace) out.set('x-r2-trace', JSON.stringify(lastR2Trace).slice(0, 7900));
 			lastR2Trace = null;
-			if (ctx && ctx.inObject) out.set('x-boot-origin', bootOrigin);
+			if (ctx && ctx.inObject) out.set('x-boot-origin', rt.bootOrigin);
 			// The path only, never the query string: a store's URLs carry order keys and logins there.
 			console.log(JSON.stringify({ m: 'req', path: url.pathname, boot: booted, d1: d.calls, ...callTag(ctx) }));
 			if (qtrace) { console.log(JSON.stringify({ m: 'qtrace', ...(await memIdOf(req, env)), iso: ISOLATE_ID, method: req.method, status: r.httpStatusCode, ...qtrace.summary() })); qtrace = null; }
@@ -3373,7 +3371,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				recycleRefusedLogged = true;
 				console.log(JSON.stringify({ m: 'recycle-line-refused', refused: line.refused }));
 			}
-			const recycleWhy = recycleDecision({ crashed, forced: forceRecycle, wasmBytes, ocBytes: oc.objectCacheBytes, lineBytes: line.bytes, bootBytes: reuseActive() ? runtimeBootBytes : 0, recycleOff: env.PHP_RECYCLE === 'off' });
+			const recycleWhy = recycleDecision({ crashed, forced: forceRecycle, wasmBytes, ocBytes: oc.objectCacheBytes, lineBytes: line.bytes, bootBytes: reuseActive() ? rt.runtimeBootBytes : 0, recycleOff: env.PHP_RECYCLE === 'off' });
 			if (recycleWhy) {
 				runtimeDrops++;
 				dropRuntime(); // #566: queued (this run is executing); released when the run ends, after the response below is built
@@ -3381,13 +3379,13 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				out.set('x-runtime-recycled', recycleWhy);
 			}
 			if (ctx && ctx.inObject) {
-				runtimeServed++;
+				rt.runtimeServed++;
 				const now = Date.now();
 				// #1022: the MEMFS bytes the runtime holds on the JS side (the bundle zips left out). A reading only:
 				// a failed walk drops the fields, never the request. Sampled (memfs-held.mjs fsSampleWhy): the walk
 				// costs about 1 ms at a WooCommerce site's node count.
 				let fsHeld = null;
-				const fsWhy = fsSampleWhy({ boot: booted, served: runtimeServed, wasmBytes, lineBytes: line.bytes });
+				const fsWhy = fsSampleWhy({ boot: booted, served: rt.runtimeServed, wasmBytes, lineBytes: line.bytes });
 				if (fsWhy) {
 					try {
 						const FS = php[__private__dont__use].FS;
@@ -3400,9 +3398,9 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 					iso: ISOLATE_ID,
 					...(ctx && ctx.callId ? { call: ctx.callId } : {}), // #708: per request (review 2)
 					isoAgeS: Math.round((now - isolateStart) / 1000),
-					rt: runtimeSerial,
-					rtServed: runtimeServed,
-					rtAgeS: Math.round((now - runtimeBootAt) / 1000),
+					rt: rt.runtimeSerial,
+					rtServed: rt.runtimeServed,
+					rtAgeS: Math.round((now - rt.runtimeBootAt) / 1000),
 					boot: booted ? 1 : 0,
 					bootWaitMs,
 					phpMs: phpOnlyMs,
@@ -3451,7 +3449,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			} else {
 				// #1078: approach A (PHP in the Worker, index-a.js) logs the same timing line, so a tail can time a real suite
 				// request: wall, boot, PHP time, and the query count and round-trip total (one bridge call per MySQL query).
-				console.log(JSON.stringify(aPerfLine({ id: (await memIdOf(req, env)).id, method: req.method, path: url.pathname, status: r.httpStatusCode, iso: ISOLATE_ID, lockWaitMs: runLockWaitMs, isoAgeS: Math.round((Date.now() - isolateStart) / 1000), rt: runtimeSerial, rtAgeS: Math.round((Date.now() - runtimeBootAt) / 1000), boot: booted, bootWaitMs, bootPh: booted && bootMs ? bootPhases(bootMs.marks) : undefined, phpMs: phpOnlyMs, dbN: d.calls, dbMs: d.ms, dbClock: dbClockCur ? dbClockCur.summary() : undefined, ...(() => { const pf1 = dbHandler && typeof dbHandler.prefetchStats === 'function' ? dbHandler.prefetchStats() : null; return pf0 && pf1 ? { dbPfServed: pf1.served - pf0.served } : {}; })(), ...(() => { const conn1 = dbConnStats(dbHandler); return { dbConnN: conn1 ? conn1.n - conn0.n : undefined, dbConnMs: conn1 ? conn1.ms - conn0.ms : undefined }; })(), wallMs: Date.now() - tBoot, wasm1MiB: Math.round(wasmBytes / 1048576), recycled: recycleWhy || null, rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rsN: stats.rsN - remote0.rsN, rsKiB: Math.round((stats.rsBytes - remote0.rsBytes) / 1024), rsMs: stats.rsMs - remote0.rsMs, rsFail: stats.rsFail - remote0.rsFail, httpN: stats.httpCalls - start.httpCalls, httpMs: stats.httpMs - (start.httpMs || 0), r2: r2OpsDelta(stats.r2, start.r2), inflates: stats.inflates - start.inflates, inflateKiB: Math.round((stats.inflateBytes - start.inflateBytes) / 1024), ocCalls: stats.ocCalls - start.ocCalls, ocHits: stats.ocHits - start.ocHits, l2N: stats.l2N - start.l2N, l2Hits: stats.l2Hits - start.l2Hits, l2Misses: (stats.l2N - start.l2N) - (stats.l2Hits - start.l2Hits), l2Ms: stats.l2Ms - start.l2Ms, ...(op0 && op1 ? { opHits: op1.hits - op0.hits - 1, opMisses: op1.misses - op0.misses, opCached: op1.cached, opFull: op1.full, opCompiled: op0.plain === null || op1.plain === null ? undefined : op1.plain - op0.plain + (op1.rewrites - op0.rewrites) } : {}) })));
+				console.log(JSON.stringify(aPerfLine({ id: (await memIdOf(req, env)).id, method: req.method, path: url.pathname, status: r.httpStatusCode, iso: ISOLATE_ID, lockWaitMs: runLockWaitMs, isoAgeS: Math.round((Date.now() - isolateStart) / 1000), rt: rt.runtimeSerial, rtAgeS: Math.round((Date.now() - rt.runtimeBootAt) / 1000), boot: booted, bootWaitMs, bootPh: booted && bootMs ? bootPhases(bootMs.marks) : undefined, phpMs: phpOnlyMs, dbN: d.calls, dbMs: d.ms, dbClock: dbClockCur ? dbClockCur.summary() : undefined, ...(() => { const pf1 = dbHandler && typeof dbHandler.prefetchStats === 'function' ? dbHandler.prefetchStats() : null; return pf0 && pf1 ? { dbPfServed: pf1.served - pf0.served } : {}; })(), ...(() => { const conn1 = dbConnStats(dbHandler); return { dbConnN: conn1 ? conn1.n - conn0.n : undefined, dbConnMs: conn1 ? conn1.ms - conn0.ms : undefined }; })(), wallMs: Date.now() - tBoot, wasm1MiB: Math.round(wasmBytes / 1048576), recycled: recycleWhy || null, rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rsN: stats.rsN - remote0.rsN, rsKiB: Math.round((stats.rsBytes - remote0.rsBytes) / 1024), rsMs: stats.rsMs - remote0.rsMs, rsFail: stats.rsFail - remote0.rsFail, httpN: stats.httpCalls - start.httpCalls, httpMs: stats.httpMs - (start.httpMs || 0), r2: r2OpsDelta(stats.r2, start.r2), inflates: stats.inflates - start.inflates, inflateKiB: Math.round((stats.inflateBytes - start.inflateBytes) / 1024), ocCalls: stats.ocCalls - start.ocCalls, ocHits: stats.ocHits - start.ocHits, l2N: stats.l2N - start.l2N, l2Hits: stats.l2Hits - start.l2Hits, l2Misses: (stats.l2N - start.l2N) - (stats.l2Hits - start.l2Hits), l2Ms: stats.l2Ms - start.l2Ms, ...(op0 && op1 ? { opHits: op1.hits - op0.hits - 1, opMisses: op1.misses - op0.misses, opCached: op1.cached, opFull: op1.full, opCompiled: op0.plain === null || op1.plain === null ? undefined : op1.plain - op0.plain + (op1.rewrites - op0.rewrites) } : {}) })));
 				out.set('x-perf-worker', JSON.stringify({ colo: (req.cf && req.cf.colo) || null, iso: ISOLATE_ID })); // skyphusion-labs/pagefeather#2153 (R22): approach A runs PHP here, so this isolate holds the L1; operator-only (PERF_HEADERS)
 			}
 			const response = new Response(r.bytes, { status: r.httpStatusCode, headers: out });
@@ -3469,7 +3467,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			// #954: a thrown activate is not a finished request. Roll the plugin hold back before end() keeps the frame.
 			try { if (dbState.undoLog && dbState.sqlDb) dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage); } catch (err) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((err && err.message) || err).slice(0, 160) })); }
 			try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch (err) { console.log(JSON.stringify({ m: 'options-cache-drop-failed', error: String((err && err.message) || err).slice(0, 160) })); }
-			if (bootPromise) runtimeDrops++;
+			if (rt.bootPromise) runtimeDrops++;
 			dropRuntime(); // a failed runtime is not reused
 			// The stack names internal paths. It goes to the tail log for every caller, never to the body,
 			// so a leaked spike token cannot also leak stacks.

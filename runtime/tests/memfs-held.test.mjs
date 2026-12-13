@@ -104,7 +104,7 @@ test('#1022 index.js wires it: lazy nodes expose pfHeld, and the perf line carri
 	assert.match(cut(indexSrc, 'function attachLazyContents(node, size, dataFn, tag, lfs, stats) {'), /pfHeld/);
 	assert.match(indexSrc, /fsKiB: Math\.round\(fsHeld\.bytes \/ 1024\)/);
 	assert.match(indexSrc, /memfsHeld\(FS\.root, BUNDLE_BUFFERS\)/);
-	assert.match(indexSrc, /fsWhy = fsSampleWhy\(\{ boot: booted, served: runtimeServed, wasmBytes, lineBytes: line\.bytes \}\)/);
+	assert.match(indexSrc, /fsWhy = fsSampleWhy\(\{ boot: booted, served: rt\.runtimeServed, wasmBytes, lineBytes: line\.bytes \}\)/);
 	assert.match(indexSrc, /if \(fsWhy\) \{/, 'the walk runs only when the rule says so');
 	assert.match(indexSrc, /fsWhy, fsKiB: Math\.round/, 'the perf line says why this request carries fsKiB');
 });
