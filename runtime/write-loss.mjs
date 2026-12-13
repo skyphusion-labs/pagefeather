@@ -354,3 +354,11 @@ export function sqlShape(sql) {
 	}
 	return verb + ' ?';
 }
+
+// The Worker reserves these labels for its own decisions about failures and rollback.
+const LOSS_RESPONSE_HEADERS = new Set([
+	'x-write-loss', 'x-isolate-reset', 'x-sql-refused', 'x-sql-failure', 'x-write-undone', 'x-platform-error',
+]);
+export function phpCanSetLossHeader(name) {
+	return !LOSS_RESPONSE_HEADERS.has(name.toLowerCase());
+}
