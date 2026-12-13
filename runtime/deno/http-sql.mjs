@@ -8,8 +8,7 @@ const foreignKeysOn = 'PRAGMA foreign_keys = ON';
 const driverVersionSql = 'SELECT value FROM `_wp_sqlite_global_variables` WHERE name = ?';
 const driverVersionKey = '_wp_sqlite_driver_version';
 const sqlModeColumn = '@@SESSION.sql_mode';
-const sqlModeProjection = 'SELECT ? AS `' + sqlModeColumn + '`';
-const sqlModeValue = /^(?:[A-Z][A-Z0-9_]*(?:,[A-Z][A-Z0-9_]*)*)?$/;
+const sqlModeProjection = /^SELECT '((?:[A-Z][A-Z0-9_]*(?:,[A-Z][A-Z0-9_]*)*)?)' AS `@@SESSION\.sql_mode`$/;
 const transactionSql = new Map([
 	['commit', 'COMMIT'], ['ddl', 'COMMIT'], ['rollback', 'ROLLBACK'],
 	['savepoint', 'SAVEPOINT'], ['rollback_to', 'ROLLBACK TO'], ['release', 'RELEASE'],
@@ -182,12 +181,12 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 						driverVersion = version;
 						return JSON.stringify(sqlReply(result));
 					}
-					if (localSqlMode && baton && m.sql === sqlModeProjection && params.length === 1 &&
-						typeof params[0] === 'string' && sqlModeValue.test(params[0])) {
+					const mode = localSqlMode && baton && params.length === 0 ? sqlModeProjection.exec(m.sql) : null;
+					if (mode) {
 						// The translator already resolved its session mode. This
-						// projection reads only the supplied value.
+						// projection reads only the literal supplied by the translator.
 						return JSON.stringify(sqlReply({
-							rows: [[argument(params[0])]], cols: [{ name: sqlModeColumn }], affected_row_count: 0,
+							rows: [[argument(mode[1])]], cols: [{ name: sqlModeColumn }], affected_row_count: 0,
 						}));
 					}
 					if (schema) {

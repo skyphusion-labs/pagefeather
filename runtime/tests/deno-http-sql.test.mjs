@@ -79,39 +79,43 @@ test('an unused prefetched driver version expires with the SQL session', async (
 });
 
 test('local SQL mode preserves the response and skips only the exact projection on an open session', async () => {
-	const projection = 'SELECT ? AS `@@SESSION.sql_mode`';
+	const column = '@@SESSION.sql_mode';
+	const projection = (mode) => "SELECT '" + mode + "' AS `" + column + '`';
 	for (const localSqlMode of [false, true]) {
 		const calls = [];
 		const sql = connectLocalHttpSql(endpoint, (_url, { body }) => {
 			const { requests } = JSON.parse(body);
 			calls.push(...requests);
-			const results = requests.map(({ type, stmt }) => ({
-				type: 'ok',
-				response: {
-					type,
-					result: {
-						cols: [{ name: '@@SESSION.sql_mode' }],
-						rows: stmt?.args.length ? [[stmt.args[0]]] : [],
-						affected_row_count: 0,
-						last_insert_rowid: null,
+			const results = requests.map(({ type, stmt }) => {
+				const mode = stmt?.sql.split("'")[1];
+				const cell = mode === undefined ? stmt?.args[0] : { type: 'text', value: mode };
+				return {
+					type: 'ok',
+					response: {
+						type,
+						result: {
+							cols: [{ name: column }],
+							rows: cell ? [[cell]] : [],
+							affected_row_count: 0,
+							last_insert_rowid: null,
+						},
 					},
-				},
-			}));
+				};
+			});
 			return Response.json({ baton: requests[0].type === 'close' ? null : 'session', results });
 		}, { localSqlMode });
-		const project = async (value, sqlText = projection) => JSON.parse(await sql.message(JSON.stringify({
-			sql: sqlText, params: [value],
-		})));
+		const send = async (sqlText, params = []) => JSON.parse(await sql.message(JSON.stringify({ sql: sqlText, params })));
 		const modes = 'STRICT_TRANS_TABLES,NO_ZERO_DATE';
-		const expected = { ok: true, rows: [[modes]], columns: ['@@SESSION.sql_mode'], blob: false, changes: 0, last_row_id: 0 };
-		assert.deepEqual(await project(modes), expected);
+		const expected = { ok: true, rows: [[modes]], columns: [column], blob: false, changes: 0, last_row_id: 0 };
+		assert.deepEqual(await send(projection(modes)), expected);
 		assert.equal(calls.length, 1, 'an unopened session must use the endpoint');
-		assert.deepEqual(await project(modes), expected);
-		assert.deepEqual(await project(''), { ...expected, rows: [['']] });
+		assert.deepEqual(await send(projection(modes)), expected);
+		assert.deepEqual(await send(projection('')), { ...expected, rows: [['']] });
 		assert.equal(calls.length, localSqlMode ? 1 : 3);
-		assert.deepEqual(await project(42), { ...expected, rows: [[42]] });
-		await project(modes, 'SELECT ? AS `another_column`');
-		assert.deepEqual(calls.slice(-2).map(({ stmt }) => stmt.sql), [projection, 'SELECT ? AS `another_column`']);
+		const otherStatements = [projection('mixed_case'), projection(modes).replace(column, 'another_column'), 'SELECT ? AS `@@SESSION.sql_mode`'];
+		for (const statement of otherStatements.slice(0, 2)) await send(statement);
+		assert.deepEqual(await send(otherStatements[2], [42]), { ...expected, rows: [[42]] });
+		assert.deepEqual(calls.slice(-otherStatements.length).map(({ stmt }) => stmt.sql), otherStatements);
 		await sql.endRequest();
 	}
 });
