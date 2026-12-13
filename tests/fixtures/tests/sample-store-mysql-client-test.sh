@@ -292,6 +292,30 @@ login; rm -f "$T/calls" "$T/cfg-path" "$T/staged-kept"
 ( . "$IMP/mysql-login.sh"; mysql_login_stage "$T/work" && WORK=$T/work IMP=$IMP PATH="$T/bin:$PATH" && . "$IMP/mysql.sh" && a_load_client; r=$?; [ -f "$MYSQL_STAGED_CNF" ] && echo kept > "$T/staged-kept"; rm -rf "$MYSQL_STAGE_DIR"; exit $r ) >"$T/out" 2>&1; rc=$?
 check "a staged login: the client runs with the staged file and the password is not in the output" "$rc:$(mysql_calls):$(grep -c 'pw-Z9' "$T/out")" "0:1:0"
 check "a staged login: the caller's file is still there after the client (the caller owns it)" "$(cat "$T/staged-kept" 2>/dev/null)" kept
+staged_symlink_check() (
+  . "$1"
+  login
+  WORK="$T/work"
+  mysql_login_stage "$WORK" || exit 2
+  trap 'rm -rf "$MYSQL_STAGE_DIR"' EXIT
+  mv "$MYSQL_STAGED_CNF" "$MYSQL_STAGED_CNF.real"
+  ln -s "$MYSQL_STAGED_CNF.real" "$MYSQL_STAGED_CNF"
+  mysql_login_check
+)
+staged_symlink_check "$IMP/mysql-login.sh" > "$T/out" 2>&1; rc=$?
+check "a symlink at the staged option file is refused" "$rc:$(grep -c 'gone or not ours' "$T/out")" "1:1"
+sed 's/\[ ! -L "\$MYSQL_STAGED_CNF" \]/true/' "$IMP/mysql-login.sh" > "$T/mysql-login-mutant.sh"
+staged_symlink_check "$T/mysql-login-mutant.sh" > "$T/out" 2>&1; rc=$?
+check "mutant without the symlink check accepts the file" "$rc" 0
+(
+  . "$IMP/mysql-login.sh"
+  login
+  MYSQL_STAGED_CNF="$T/untrusted.cnf"
+  mysql_login_stage "$T/work" || exit 2
+  trap 'rm -rf "$MYSQL_STAGE_DIR"' EXIT
+  [ "$MYSQL_STAGED_CNF" != "$T/untrusted.cnf" ] && [ -f "$MYSQL_STAGED_CNF" ]
+); rc=$?
+check "staging ignores a caller-supplied MYSQL_STAGED_CNF" "$rc" 0
 login; MYSQL_SSL_MODE=PREFERRED run_client; rc=$?
 check "MYSQL_SSL_MODE=PREFERRED is refused" "$rc:$(grep -c 'PREFERRED' "$T/out")" "1:1"
 login; MYSQL_SSL_MODE=REQUIRED run_client; rc=$?
