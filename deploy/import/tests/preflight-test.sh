@@ -75,6 +75,33 @@ check "no db_version in the source: exit 1" "$code:$(grep -c 'no usable db_versi
 imp DUMP="$T/newer.sql" IMPORT_SKIP_VERSION_CHECK=1
 check "IMPORT_SKIP_VERSION_CHECK=1 skips it" "$code:$(grep -c '^DRY_RUN' "$T/out")" "0:1"
 
+# Default work files are private and transient. An explicit WORK keeps the files.
+mkdir "$T/default-work"
+imp WORK= TMPDIR="$T/default-work" DUMP="$T/equal.sql"
+used=$(sed -n 's/^work files: //p' "$T/out")
+check "default work: a successful dry run created a work directory" "$code:$([ -n "$used" ] && echo yes || echo no)" "0:yes"
+check "default work: the dry run leaves no work directory" "$(ls -A "$T/default-work")" ""
+imp WORK= TMPDIR="$T/default-work" DUMP="$T/newer.sql"
+check "default work: a failed import leaves no work directory" "$code:$(ls -A "$T/default-work")" "1:"
+# macOS chmod treats -- as a file operand. Use a stub to enforce that on Linux too.
+mkdir "$T/bsd-bin"
+REALCHMOD=$(command -v chmod)
+cat > "$T/bsd-bin/chmod" <<'STUB'
+#!/bin/bash
+if [ "${2:-}" = -- ]; then
+  echo 'chmod: --: No such file or directory' >&2
+  exit 1
+fi
+exec "$REALCHMOD" "$@"
+STUB
+chmod +x "$T/bsd-bin/chmod"
+pushd "$T" >/dev/null
+imp PATH="$T/bsd-bin:$PATH" REALCHMOD="$REALCHMOD" WORK=-keep-work DUMP="$T/equal.sql"
+popd >/dev/null
+check "explicit WORK: BSD chmod accepts a leading-hyphen path and the report remains" "$code:$([ -s "$T/-keep-work/report.json" ] && echo yes || echo no)" "0:yes"
+imp WORK= VARIANT=c1 DUMP="$T/equal.sql" DRY_RUN=
+check "c1 seed: requires explicit WORK to keep the verification files" "$code:$(grep -c 'c1 needs an explicit WORK' "$T/out")" "2:1"
+
 # 2b. SQLITE input: the same db_version, read from a driver-made file.
 php "$IMP/dump-to-sqlite.php" "$DRV" "$T/newer.sql" "$T/newer.sqlite" > /dev/null
 imp SQLITE="$T/newer.sqlite"
