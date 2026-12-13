@@ -186,7 +186,7 @@ export async function planDataTeardown(ctx, env, { ns, name, confirm = confirmBy
 
   // 5-6: the PlanetScale database. Without the token, the organization or the confirmation it is KEPT, loudly (never silently skipped).
   const cred = psCredentials(env);
-  if (cred.malformed.length) throw refuse(name, `${cred.malformed.join(' and ')} is malformed (printable ASCII with no space or line break); check the value and set it again.`);
+  if (cred.malformed.length) throw refuse(name, `${cred.malformed.join(' and ')} is malformed (printable ASCII with no leading, embedded or trailing whitespace); check the value and set it again.`);
   if (cred.missing.length) {
     return { hyperdrive, database: { org: cred.org || null, name, action: 'keep', why: `${cred.missing.join(', ')} not set` }, notes, preLeft: [] };
   }

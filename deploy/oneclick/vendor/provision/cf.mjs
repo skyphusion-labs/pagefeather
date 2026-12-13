@@ -52,11 +52,10 @@ export async function assetContentHash(bytes, name) {
 // exists in a Worker and in node 22+. A string body is sent verbatim (the caller
 // pre-encoded it, e.g. a KV value); a FormData body is sent as-is (multipart
 // script upload); any other object body is JSON-encoded.
-// The token shape, checked BEFORE any request: printable ASCII with no space, after the edge white space that
-// fetch trims. A line feed, carriage return or NUL inside the value makes fetch throw an error that QUOTES the
-// whole Authorization value, so the value must never reach fetch. Used by cfFetch and by the onboard preflight.
-// Scan trailing whitespace only. The header builder prepends the Bearer scheme, so leading whitespace
-// in the token would become whitespace inside the header value.
+// Check token shape before any request. Fetch trims trailing space, tab, CR and LF.
+// The Bearer prefix puts any leading token whitespace inside the header value.
+// An embedded CR, LF or NUL can make fetch quote the Authorization value in an error.
+// Used by cfFetch and the onboard preflight.
 const isEdgeWs = (c) => c === ' ' || c === '\t' || c === '\r' || c === '\n';
 const trimTrailingWs = (t) => { let end = t.length; while (end > 0 && isEdgeWs(t[end - 1])) end--; return t.slice(0, end); };
 export const cfTokenShapeOk = (t) => typeof t === 'string' && /^[\x21-\x7e]+$/.test(trimTrailingWs(t));

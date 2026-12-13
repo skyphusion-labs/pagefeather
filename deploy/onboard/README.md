@@ -138,8 +138,8 @@ macOS Homebrew and Debian/Ubuntu install lines, and installs nothing); `pscale` 
 `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` set; `PSCALE_ORG` visible; the Cloudflare token
 verifies and can list Hyperdrive configs; and `createDatabaseSignature` answers (it only signs a payload for a later
 `pscale database create`; that asking for it creates nothing is measured: the config list and the database list were identical before and after four calls, pagefeather#1742 comment 7442019038, 2026-12-05). The
-Cloudflare token must be printable ASCII with no space or line break inside; a bad value is refused before any request,
-and the value is never shown. A real `onboard planetscale` run does the same before it creates anything, limited to
+Cloudflare token must be printable ASCII with no leading or embedded whitespace. Trailing spaces, tabs and line breaks are allowed.
+Preflight refuses a malformed token before any request and keeps its value hidden. A real `onboard planetscale` run does the same before it creates anything, limited to
 the tools onboard itself needs (`node`, `pscale`), and calls `createDatabaseSignature` once, in the create step. The
 version probes run with `PATH`, `HOME` and `LANG` only, with no credential in their environment. The headless signature path is
 undocumented by the vendors: if it fails, the line names that step and points to the dashboard flow.
