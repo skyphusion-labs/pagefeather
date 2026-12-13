@@ -1,7 +1,10 @@
 # Copy to backend.hcl (git ignores it) and fill the two values. Then:
 #   terraform init -backend-config=backend.hcl
 # The R2 key pair is read from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, never from this file.
-# One key per environment: change "test" to "prod". The state holds the admin password.
+# One key per SERVER, not per environment: azure-mysql/test.tfstate, azure-mysql/prod.tfstate, or
+# azure-mysql/<sprint>.tfstate for a sprint server (README.md, "A second, separate server"). Never share
+# a key between two servers: the second plan then wants to replace the first.
+# The state holds no password (it is a write-only argument), but keep the bucket private.
 bucket                      = "pf-azure-mysql-tfstate"
 key                         = "azure-mysql/test.tfstate"
 region                      = "auto"

@@ -1,0 +1,27 @@
+#!/bin/bash
+# Offline Terraform checks of deploy/azure-mysql: fmt, validate, and plan-only `terraform test` runs
+# with both providers mocked. No credential, no backend, no network except the provider download.
+#   deploy/azure-mysql/tests/tf-test.sh
+# The runs pass the real tfvars files, so a change to test.tfvars, prod.tfvars or rc1212.tfvars that
+# moves a name fails here. Needs terraform 1.11 or later (mock_provider needs 1.7, write-only needs 1.11).
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+cd "$HERE/.." || exit 1
+# #2085: the one place that runs terraform init under deploy/ (retry, plugin cache).
+. "$HERE/../../lib/tf-init.sh"
+fails=0
+ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+tf_init "$PWD" -input=false -backend=false >/dev/null 2>&1; ok "terraform init -backend=false" "$([ $? = 0 ] && echo 1 || echo 0)"
+terraform validate -no-color >/dev/null 2>&1; ok "terraform validate" "$([ $? = 0 ] && echo 1 || echo 0)"
+terraform fmt -check -recursive >/dev/null 2>&1; ok "terraform fmt -check" "$([ $? = 0 ] && echo 1 || echo 0)"
+run_tests() { # <test file> <tfvars>
+	out=$(terraform test -no-color -filter="tests/$1" -var-file="$2" 2>&1)
+	rc=$?
+	echo "$out" | grep -E '^(Success|Failure)!|^Error' | head -3
+	ok "terraform test $1 with $2" "$([ $rc = 0 ] && echo 1 || echo 0)"
+	[ $rc = 0 ] || echo "$out" | tail -30
+}
+run_tests names.tftest.hcl test.tfvars
+run_tests names.tftest.hcl prod.tfvars
+run_tests sprint.tftest.hcl rc1212.tfvars
+[ "$fails" = 0 ] && echo "azure-mysql terraform checks: all passed" || { echo "azure-mysql terraform checks: $fails failed"; exit 1; }
