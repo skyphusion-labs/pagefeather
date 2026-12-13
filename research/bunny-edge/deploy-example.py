@@ -27,7 +27,8 @@ ROOT = HERE.parent.parent
 BUNNY_API = 'https://api.bunny.net'
 EDGE_FEED = BUNNY_API + '/system/edgeserverlist/plain'
 ARM = 'https://management.azure.com'
-MYSQL_API = '?api-version=2025-06-30'
+MYSQL_API_VERSION = '2025-06-30'
+MYSQL_API = f'?api-version={MYSQL_API_VERSION}'
 RUN_NAME = re.compile(r'pf-edge-[a-f0-9]{16}')
 SUBSCRIPTION = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 CLIENT = build_opener(NoRedirect())
@@ -66,12 +67,14 @@ def http(method, url, *, headers=None, body=None, statuses=(200,)):
 
 
 def firewall_ranges(feed, networks):
-    """Group only adjacent published IPv4 addresses selected by the operator."""
+    """Group adjacent addresses from the full feed or selected networks."""
     prefixes = [ipaddress.IPv4Network(value) for value in networks]
     addresses = {ipaddress.IPv4Address(line) for line in feed.split()}
+    if not addresses or ipaddress.IPv4Address(0) in addresses:
+        raise ValueError('The Bunny IPv4 feed is empty or contains the Azure-wide access address')
     if any(not any(ip in prefix for ip in addresses) for prefix in prefixes):
         raise ValueError('A requested Bunny network has no matching published address')
-    points = sorted(int(ip) for ip in addresses if any(ip in prefix for prefix in prefixes))
+    points = sorted(int(ip) for ip in addresses if not prefixes or any(ip in prefix for prefix in prefixes))
     groups = []
     for point in points:
         if groups and point == groups[-1][1] + 1:
@@ -173,18 +176,7 @@ class Deployment:
             time.sleep(15)
         else:
             raise RuntimeError('Azure MySQL did not become ready')
-        # Azure applies firewall rules asynchronously. The CLI waits for each change.
-        self.az('mysql', 'flexible-server', 'firewall-rule', 'create', '-g', self.group,
-                '-n', self.name, '-r', 'workstation', '--start-ip-address', workstation,
-                '--end-ip-address', workstation, '-o', 'none')
-        def allow_bunny(rule):
-            number, (start, end) = rule
-            self.az('mysql', 'flexible-server', 'firewall-rule', 'create', '-g', self.group,
-                    '-n', self.name, '-r', f'bunny{number}', '--start-ip-address', start,
-                    '--end-ip-address', end, '-o', 'none')
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(allow_bunny, enumerate(ranges, 1)))
+        self.provision_firewall(workstation, ranges)
         host = self.name + '.mysql.database.azure.com'
         # Azure can report a firewall update before it reaches the data plane.
         # Retry a read-only login before creating the schema or user.
@@ -208,6 +200,45 @@ class Deployment:
                 })
         print('Azure MySQL and scoped WordPress user ready', flush=True)
         return json.loads(credentials.read_text())
+
+    def provision_firewall(self, workstation, ranges):
+        rules = {'workstation': (workstation, workstation)}
+        rules.update({f'bunny-feed-{int(ipaddress.IPv4Address(first)):08x}': (first, last)
+                      for first, last in ranges})
+        template = {
+            '$schema': 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
+            'contentVersion': '1.0.0.0',
+            'resources': [
+                {'type': 'Microsoft.DBforMySQL/flexibleServers/firewallRules',
+                 'apiVersion': MYSQL_API_VERSION,
+                 'name': f'{self.name}/{rule}',
+                 'properties': {'startIpAddress': first, 'endIpAddress': last}}
+                for rule, (first, last) in rules.items()
+            ],
+        }
+        path = self.directory / 'azure-firewall.json'
+        private_write(path, json.dumps(template))
+        print(f'Applying {len(ranges)} Bunny IPv4 firewall ranges to Azure', flush=True)
+        scope = ('--resource-group', self.group, '--name', 'bunny-firewall')
+        self.az('deployment', 'group', 'create', *scope, '--mode', 'Incremental',
+                '--template-file', str(path), '--no-wait', '-o', 'none')
+        # Azure serializes many rules on one server. Budget for the number of rules sent.
+        deadline = time.monotonic() + max(1800, len(rules) * 120)
+        while True:
+            state = self.az('deployment', 'group', 'show', *scope,
+                            '--query', 'properties.provisioningState', '-o', 'tsv')
+            if state == 'Succeeded':
+                break
+            if state in ('Canceled', 'Failed'):
+                raise RuntimeError(f'Azure MySQL firewall deployment ended in state {state}')
+            if time.monotonic() >= deadline:
+                raise RuntimeError('Azure MySQL firewall deployment timed out')
+            time.sleep(15)
+        rows = json.loads(self.az('mysql', 'flexible-server', 'firewall-rule', 'list',
+                                  '--resource-group', self.group, '--name', self.name, '-o', 'json'))
+        applied = {row['name']: (row['startIpAddress'], row['endIpAddress']) for row in rows}
+        if any(applied.get(rule) != bounds for rule, bounds in rules.items()):
+            raise RuntimeError('Azure MySQL firewall readback does not match the requested rules')
 
     def provision_bunny(self):
         print(f'Creating Bunny resources for {self.name}', flush=True)
@@ -430,7 +461,9 @@ def main():
             entry.add_argument('--assets', type=Path, required=True, help='Directory containing php.wasm and MySQL site.zip')
             entry.add_argument('--azure-ca', type=Path, required=True, help='Public Azure MySQL CA bundle')
             entry.add_argument('--workstation-ip', type=ipaddress.IPv4Address, required=True)
-            entry.add_argument('--bunny-network', action='append', required=True, help='IPv4 address or CIDR matched against the Bunny feed')
+            coverage = entry.add_mutually_exclusive_group(required=True)
+            coverage.add_argument('--bunny-network', action='append', default=[], help='IPv4 address or CIDR from the Bunny feed (repeatable)')
+            coverage.add_argument('--all-bunny-networks', action='store_true', help='Apply every IPv4 address in the Bunny feed')
             entry.add_argument('--wordpress-only', action='store_true', help='Install the WordPress fixture without WooCommerce')
             entry.add_argument('--public-assets', type=Path, help='The runtime/build/public directory for browser conformance')
             entry.add_argument('--font', type=Path, help='Run the checkout and media smoke tests with this test WOFF2 file')

@@ -38,11 +38,15 @@ class ExampleTest(unittest.TestCase):
         feed = '192.0.2.18\n192.0.2.15\n198.51.100.1\n192.0.2.16\n192.0.2.15\n'
         self.assertEqual(example.firewall_ranges(feed, ['192.0.2.0/24']),
                          [('192.0.2.15', '192.0.2.16'), ('192.0.2.18', '192.0.2.18')])
+        self.assertEqual(example.firewall_ranges(feed, []),
+                         [('192.0.2.15', '192.0.2.16'), ('192.0.2.18', '192.0.2.18'),
+                          ('198.51.100.1', '198.51.100.1')])
         with self.assertRaisesRegex(ValueError, 'no matching'):
             example.firewall_ranges(feed, ['198.51.100.2'])
 
     def test_azure_uses_tls_site_helper_and_only_selected_firewall_rules(self):
         commands = []
+        applied = []
 
         def fake_cli(args, label, **kwargs):
             commands.append((args, kwargs))
@@ -50,6 +54,17 @@ class ExampleTest(unittest.TestCase):
                 return 'false'
             if label.startswith('Azure account get-access-token'):
                 return 'test-arm-token'
+            if args[1:4] == ['deployment', 'group', 'create']:
+                self.assertEqual(args[args.index('--mode') + 1], 'Incremental')
+                template = json.loads(Path(args[args.index('--template-file') + 1]).read_text())
+                for resource in template['resources']:
+                    self.assertEqual(resource['type'], 'Microsoft.DBforMySQL/flexibleServers/firewallRules')
+                    self.assertTrue(resource['name'].startswith(self.name + '/'))
+                    applied.append({'name': resource['name'].split('/')[1], **resource['properties']})
+            if args[1:4] == ['deployment', 'group', 'show']:
+                return 'Succeeded'
+            if args[1:5] == ['mysql', 'flexible-server', 'firewall-rule', 'list']:
+                return json.dumps(applied)
             if label == 'Azure site schema and user':
                 out = Path(args[args.index('--out') + 1])
                 out.write_text(json.dumps({'host': kwargs['env']['AZ_MYSQL_HOST'], 'port': 3306}))
@@ -65,9 +80,18 @@ class ExampleTest(unittest.TestCase):
         self.assertEqual(api.call_args_list[0].kwargs['headers'], {'Authorization': 'Bearer test-arm-token'})
         self.assertEqual(commands[-1][1]['env']['AZ_MYSQL_ADMIN_PASSWORD'], payload['administratorLoginPassword'])
         self.assertNotIn(payload['administratorLoginPassword'], str(commands[-1][0]))
-        rules = [args for args, _ in commands if 'firewall-rule' in args]
-        self.assertEqual([(r[r.index('--start-ip-address') + 1], r[r.index('--end-ip-address') + 1]) for r in rules],
+        self.assertEqual([(r['startIpAddress'], r['endIpAddress']) for r in applied],
                          [('192.0.2.80', '192.0.2.80'), ('198.51.100.1', '198.51.100.2')])
+
+    def test_azure_firewall_requires_readback_before_continuing(self):
+        with patch.object(self.run, 'az', side_effect=['', 'Succeeded', '[]']):
+            with self.assertRaisesRegex(RuntimeError, 'firewall readback'):
+                self.run.provision_firewall('192.0.2.80', [('198.51.100.1', '198.51.100.2')])
+
+    def test_azure_firewall_reports_failed_deployment(self):
+        with patch.object(self.run, 'az', side_effect=['', 'Failed']):
+            with self.assertRaisesRegex(RuntimeError, 'state Failed'):
+                self.run.provision_firewall('192.0.2.80', [('198.51.100.1', '198.51.100.2')])
 
     def test_bunny_provisions_public_assets_and_private_media_and_persists_ids(self):
         answers = [

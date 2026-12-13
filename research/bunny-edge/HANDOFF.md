@@ -26,11 +26,14 @@ First build the MySQL assets using the commands below. Sign in with
 `az login`. Keep the Bunny account API key in a private file. Set
 `azure_subscription` to your subscription UUID, `workstation_ip` to your
 public IPv4 address, and `public_ca_bundle` to the public Azure MySQL PEM
-bundle. Set `run_dir` to a new path outside the checkout. The example uses
-the three Bunny networks seen in the earlier run. Replace or extend the
-network flags for the locations that will run your probe. The script
-selects individual addresses from the published feed and combines only
-adjacent matches. [Bunny IPv4 feed](https://api.bunny.net/system/edgeserverlist/plain)
+bundle. Set `run_dir` to a new path outside the checkout. Use
+`--bunny-network` for selected locations, or `--all-bunny-networks` for
+the full published IPv4 feed. The example combines adjacent published
+addresses into exact ranges and also adds the installing workstation. On
+2026-12-13, 603 addresses fit into 355 ranges. Azure allows 500 IPv4
+firewall rules per server. The example waits for Azure to confirm the
+rules. In the full-feed trial, Azure applied about one range per minute
+before the import was canceled. [Bunny IPv4 feed](https://api.bunny.net/system/edgeserverlist/plain) and [Azure firewall rules](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-networking-public)
 
 ```sh
 python3 -B research/bunny-edge/deploy-example.py up "$run_dir" \
@@ -55,6 +58,21 @@ python3 -B research/bunny-edge/deploy-example.py down "$run_dir" \
 
 Use the manual steps below for SQLite. Run the offline example checks with
 `python3 -B research/bunny-edge/deploy-example-test.py`.
+
+### Installation stages
+
+Use the script to prove install, reusable builds, site checks, and teardown
+before packaging. Reuse the [Azure MySQL Terraform module](../../deploy/azure-mysql/README.md)
+for the managed server and the per-site database helper for a scoped
+database user. The operator can also supply a MySQL database they already
+run. Keep the database connection settings separate from site deployment.
+
+Once the scripted path works from the target locations, add the Bunny
+infrastructure to Terraform. Package the verified Bunny bundle and site
+operations in the existing CLI, `npx pagefeather@<version>`. Use the same lifecycle
+as the [Cloudflare MySQL install](../../docs/guide/start-paid.md).
+Verify the packaged install from an empty directory, then exercise
+site checks, update, and remove.
 
 ### Resources and build
 
@@ -238,9 +256,10 @@ outcomes, or `playwright.log` if Playwright setup stopped before any test ran.
 On 2026-12-13, two Linux runners in New Jersey received a WordPress
 redirect to `/wp-admin/install.php` when they checked the throwaway
 marker. The workstation verified the marker and completed an admin
-login in Chromium. Verify the marker from your runner before starting
-the suite. Keep the marker check in place and record the runner location
-and redirect if it fails. [Live results](../../docs/results.md#automated-bunny-edge-deployment)
+login in Chromium. The MySQL build now returns 503 with
+`mysql-unavailable` when it cannot connect to the database. Verify the
+marker from your runner before starting the suite. Record the runner
+location and response if it fails. [Live results](../../docs/results.md#automated-bunny-edge-deployment)
 
 Use the same handoff to extend the runner to WooCommerce and Gutenberg.
 Teardown stays with the deployment example.
