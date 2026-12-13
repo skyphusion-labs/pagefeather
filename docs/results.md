@@ -706,3 +706,9 @@ Teardown: every W5 item was deleted and read back. The stack went down through `
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
 | Bunny WordPress media and fonts | Bunny Edge Scripting, Bunny Database (NY), private Bunny Storage (NY) | 2026-12-13 | n/a | Deploy the disposable WordPress bundle with Bunny CLI 0.25.0. Run `python3 -B research/bunny-edge/media-smoke.py` as described in the [research README](../research/bunny-edge/README.md#save-media-and-fonts-in-bunny-storage). | WordPress Media saved a PNG and Font Library saved a WOFF2 file. Both returned 201. Reads through the Edge Script and the private Storage API returned the exact uploaded bytes. The private API returned 206 for a range and 304 for a matching ETag. Deleting each file through WordPress returned 200 and both reads then returned 404. |
+
+## Automated Bunny Edge deployment
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Bunny Azure deployment example | Bunny Edge Scripting, Azure MySQL Flexible Server B1ms (East US), private Bunny Storage (NY) | 2026-12-13 | n/a | Run `python3 -B research/bunny-edge/deploy-example.py up` with the MySQL build and `--font` from the [automated example](../research/bunny-edge/HANDOFF.md#automated-mysql-example). Bunny CLI 0.25.0 and Deno 2.9.9. | The example provisioned the fresh resources, installed WordPress 7.1.5 and WooCommerce 11.2.1, and published the site. Classic and Store API checkout returned 200 in 13.5 s and 16.7 s. WooCommerce read back both orders. Media and Font Library uploads returned 201. The site and private Storage returned matching bytes for the PNG and WOFF2 files, then 404 for both after deletion. |

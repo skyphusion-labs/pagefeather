@@ -1,0 +1,144 @@
+"""Offline checks for the disposable Bunny/Azure deployment example."""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location('deploy_example', Path(__file__).with_name('deploy-example.py'))
+example = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(example)
+
+
+class ExampleTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.name = 'pf-edge-0000000000000001'
+        self.run = example.Deployment(self.directory, 'test-account-key', {
+            'name': self.name, 'subscription': '00000000-0000-0000-0000-000000000001',
+        })
+
+    def test_exact_published_firewall_ranges(self):
+        feed = '192.0.2.18\n192.0.2.15\n198.51.100.1\n192.0.2.16\n192.0.2.15\n'
+        self.assertEqual(example.firewall_ranges(feed, ['192.0.2.0/24']),
+                         [('192.0.2.15', '192.0.2.16'), ('192.0.2.18', '192.0.2.18')])
+        with self.assertRaisesRegex(ValueError, 'no matching'):
+            example.firewall_ranges(feed, ['198.51.100.2'])
+
+    def test_azure_uses_tls_site_helper_and_only_selected_firewall_rules(self):
+        commands = []
+
+        def fake_cli(args, label, **kwargs):
+            commands.append((args, kwargs))
+            if label.startswith('Azure group exists'):
+                return 'false'
+            if label.startswith('Azure account get-access-token'):
+                return 'test-arm-token'
+            if label == 'Azure site schema and user':
+                out = Path(args[args.index('--out') + 1])
+                out.write_text(json.dumps({'host': kwargs['env']['AZ_MYSQL_HOST'], 'port': 3306}))
+            return ''
+
+        with (patch.object(example, 'command', side_effect=fake_cli),
+              patch.object(example, 'http', side_effect=[(202, b''), (200, b'{"properties":{"state":"Ready"}}')]) as api):
+            result = self.run.provision_azure(self.directory / 'ca.pem', '192.0.2.80',
+                                              [('198.51.100.1', '198.51.100.2')])
+        self.assertEqual(result['host'], self.name + '.mysql.database.azure.com')
+        payload = api.call_args_list[0].kwargs['body']['properties']
+        self.assertEqual(payload['network']['publicNetworkAccess'], 'Enabled')
+        self.assertEqual(api.call_args_list[0].kwargs['headers'], {'Authorization': 'Bearer test-arm-token'})
+        self.assertEqual(commands[-1][1]['env']['AZ_MYSQL_ADMIN_PASSWORD'], payload['administratorLoginPassword'])
+        self.assertNotIn(payload['administratorLoginPassword'], str(commands[-1][0]))
+        rules = [args for args, _ in commands if 'firewall-rule' in args]
+        self.assertEqual([(r[r.index('--start-ip-address') + 1], r[r.index('--end-ip-address') + 1]) for r in rules],
+                         [('192.0.2.80', '192.0.2.80'), ('198.51.100.1', '198.51.100.2')])
+
+    def test_bunny_provisions_public_assets_and_private_media_and_persists_ids(self):
+        answers = [
+            {'id': 3, 'hostname': 'https://test.bunny.run'},
+            {'Id': 4, 'PullZone': {'id': 6, 'url': 'https://test-assets.b-cdn.net'}},
+            {'Id': 5, 'StorageHostname': 'ny.storage.bunnycdn.com', 'Name': self.name + '-media'},
+        ]
+        api = [(200, {}), (200, {'Name': self.name + '-media', 'PullZones': [], 'Password': 'test-zone-key'})]
+        with (patch.object(self.run, 'bunny', side_effect=answers) as cli,
+              patch.object(self.run, 'bunny_api', side_effect=api),
+              patch.object(self.run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'})):
+            _, _, media = self.run.provision_bunny()
+        self.assertIn('--pull-zone', cli.call_args_list[1].args)
+        self.assertIn('--no-pull-zone', cli.call_args_list[2].args)
+        self.assertEqual(media['accessKey'], 'test-zone-key')
+        self.assertEqual(self.run.state['asset_zone_id'], 6)
+        self.assertNotIn('test-zone-key', (self.directory / 'run.json').read_text())
+        self.assertEqual((self.directory / 'run.json').stat().st_mode & 0o777, 0o600)
+
+    def test_up_packages_fixture_secrets_and_publishes_after_install(self):
+        for name in ('php.wasm', 'site.zip', 'ca.pem'):
+            (self.directory / name).write_bytes(b'fixture')
+        run_dir = self.directory / 'run'
+        run_dir.mkdir()
+        self.run.directory = run_dir
+        args = SimpleNamespace(assets=self.directory, azure_ca=self.directory / 'ca.pem',
+                               workstation_ip='192.0.2.8', font=None)
+        credentials = {'host': 'db.mysql.database.azure.com', 'port': 3306, 'user': 'pfwp',
+                       'database': 'wordpress', 'password': 'test-only-password'}
+        script = {'id': 7, 'hostname': 'https://test.bunny.run'}
+        asset = {'Id': 2, 'PullZone': {'url': 'https://assets.b-cdn.net'}}
+        media = {'endpoint': 'https://ny.storage.bunnycdn.com/test-media/', 'accessKey': 'test-media-key'}
+        steps = []
+        with (patch.object(self.run, 'provision_azure', return_value=credentials),
+              patch.object(self.run, 'provision_bunny', return_value=(script, asset, media)),
+              patch.object(self.run, 'bunny', side_effect=lambda *args: steps.append(args)),
+              patch.object(example, 'command', side_effect=lambda args, label, **kw: steps.append((label, args))),
+              patch.object(example, 'http', return_value=(200, b'Pagefeather Bunny research'))):
+            self.run.up(args, [])
+        self.assertEqual(steps[-3][0], 'Prepare WordPress and WooCommerce')
+        self.assertEqual(steps[-2][:3], ('scripts', 'env', 'push'))
+        self.assertEqual(steps[-1][:2], ('scripts', 'deploy'))
+        self.assertNotIn(credentials['password'], repr(steps))
+        self.assertNotIn(media['accessKey'], repr(steps))
+        self.assertIn(credentials['password'], (run_dir / 'site.env').read_text())
+        self.assertEqual((run_dir / 'site.env').stat().st_mode & 0o777, 0o600)
+        self.assertTrue(self.run.state['published'])
+
+    def test_teardown_records_script_pull_zone_and_removes_azure_after_bunny_error(self):
+        self.run.state.update(script_id=3, asset_id=4, asset_zone_id=6, media_id=5)
+        with (patch.object(self.run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'}),
+              patch.object(self.run, 'remove_bunny', side_effect=RuntimeError('Bunny error')) as remove,
+              patch.object(self.run, 'down_azure') as azure):
+            with self.assertRaisesRegex(RuntimeError, 'Teardown incomplete'):
+                self.run.down()
+        remove.assert_called_once_with('compute/script', 3, self.name)
+        azure.assert_called_once()
+        self.assertEqual(json.loads((self.directory / 'run.json').read_text())['script_zone_id'], 7)
+        self.assertFalse(self.run.state.get('removed'))
+
+    def test_teardown_refuses_unowned_resources(self):
+        with patch.object(self.run, 'bunny_api', return_value=(200, {'Name': 'different'})) as api:
+            with self.assertRaisesRegex(RuntimeError, 'unexpected name'):
+                self.run.remove_bunny('storagezone', 8, self.name + '-media')
+        api.assert_called_once_with('GET', '/storagezone/8', statuses=(200, 404, 410))
+        with patch.object(self.run, 'az', side_effect=['true', 'different']) as az:
+            with self.assertRaisesRegex(RuntimeError, 'ownership tag'):
+                self.run.down_azure()
+        self.assertEqual(az.call_count, 2)
+
+    def test_successful_teardown_uses_recorded_ids_and_removes_credentials(self):
+        self.run.state.update(script_id=3, script_zone_id=7, script_zone_name='test-edge',
+                              asset_id=4, asset_zone_id=6, media_id=5)
+        (self.directory / 'site.env').write_text('test secret')
+        with (patch.object(self.run, 'remove_bunny') as remove, patch.object(self.run, 'down_azure') as azure):
+            self.run.down()
+        self.assertEqual([call.args[1] for call in remove.call_args_list], [3, 7, 6, 4, 5])
+        azure.assert_called_once()
+        self.assertFalse((self.directory / 'site.env').exists())
+        self.assertTrue(self.run.state['removed'])
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    unittest.main()

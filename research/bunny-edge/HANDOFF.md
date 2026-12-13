@@ -13,6 +13,49 @@ WooCommerce versions, guest flags, virtual product, offline bank transfer,
 and legacy order tables for both. No real user data or payments are needed.
 The current component measurements are in [the results](../../docs/results.md#bunny-edge-scripting-media-storage).
 
+### Automated MySQL example
+
+Use [deploy-example.py](deploy-example.py) after the freeze. It creates
+the disposable Azure group and MySQL server, the scoped WordPress
+database user, the Bunny script and its pull zone, and separate asset
+and private media zones. It uploads the build, installs the fixture,
+publishes the script, and waits for the site. Supply `--font` to run both
+checkout paths plus the media and font smoke.
+
+First build the MySQL assets using the commands below. Sign in with
+`az login`. Keep the Bunny account API key in a private file. Set
+`azure_subscription` to your subscription UUID, `workstation_ip` to your
+public IPv4 address, and `public_ca_bundle` to the public Azure MySQL PEM
+bundle. Set `run_dir` to a new path outside the checkout. The example uses
+the three Bunny networks seen in the earlier run. Replace or extend the
+network flags for the locations that will run your probe. The script
+selects individual addresses from the published feed and combines only
+adjacent matches. [Bunny IPv4 feed](https://api.bunny.net/system/edgeserverlist/plain)
+
+```sh
+python3 -B research/bunny-edge/deploy-example.py up "$run_dir" \
+  --bunny-key-file "$bunny_key_file" --subscription "$azure_subscription" \
+  --assets "$fixture_dir" --azure-ca "$public_ca_bundle" \
+  --workstation-ip "$workstation_ip" \
+  --bunny-network 143.244.60.0/24 --bunny-network 169.150.236.0/24 \
+  --bunny-network 185.93.1.0/24 --font "$woff2_test_file"
+```
+
+The run directory contains the site URL, a resource ledger, and the
+private fixture files. If provisioning or a smoke fails, retain the
+directory and run teardown from it. Teardown checks the resource names
+and Azure ownership tag, removes the cloud resources, and verifies their
+deletion. The resource ledger stays available for the installation
+research. Start a fresh run directory to repeat deployment.
+
+```sh
+python3 -B research/bunny-edge/deploy-example.py down "$run_dir" \
+  --bunny-key-file "$bunny_key_file"
+```
+
+Use the manual steps below for SQLite. Run the offline example checks with
+`python3 -B research/bunny-edge/deploy-example-test.py`.
+
 ### Resources and build
 
 Use your own Bunny account. Create one disposable standalone Edge Script.

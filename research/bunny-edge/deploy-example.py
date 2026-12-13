@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Deploy the disposable Azure MySQL and Bunny Edge research fixture."""
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, build_opener
+
+from smoke import NoRedirect
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+CLI = ['npm', 'exec', '--yes', '--package=@bunny.net/cli@0.25.0', '--', 'bunny']
+BUNNY_API = 'https://api.bunny.net'
+EDGE_FEED = BUNNY_API + '/system/edgeserverlist/plain'
+ARM = 'https://management.azure.com'
+MYSQL_API = '?api-version=2025-06-30'
+RUN_NAME = re.compile(r'pf-edge-[a-f0-9]{16}')
+SUBSCRIPTION = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+CLIENT = build_opener(NoRedirect())
+
+
+def private_write(path, content):
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='.' + path.name + '-', delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(content)
+            handle.flush()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def command(args, label, *, env=None, timeout=300, quiet=True):
+    result = subprocess.run(args, env=env, capture_output=quiet, text=True, timeout=timeout, check=False)
+    if result.returncode:
+        raise RuntimeError(f'{label} exited {result.returncode}')
+    return result.stdout.strip() if quiet else ''
+
+
+def http(method, url, *, headers=None, body=None, statuses=(200,)):
+    data = json.dumps(body).encode() if body is not None else None
+    request = Request(url, data=data, headers={'Content-Type': 'application/json', **(headers or {})}, method=method)
+    try:
+        with CLIENT.open(request, timeout=30) as response:
+            status, result = response.status, response.read()
+    except HTTPError as error:
+        status, result = error.code, b''
+        error.close()
+    if status not in statuses:
+        raise RuntimeError(f'{method} {urlsplit(url).hostname} returned HTTP {status}')
+    return status, result
+
+
+def firewall_ranges(feed, networks):
+    """Group only adjacent published IPv4 addresses selected by the operator."""
+    prefixes = [ipaddress.IPv4Network(value) for value in networks]
+    addresses = {ipaddress.IPv4Address(line) for line in feed.split()}
+    if any(not any(ip in prefix for ip in addresses) for prefix in prefixes):
+        raise ValueError('A requested Bunny network has no matching published address')
+    points = sorted(int(ip) for ip in addresses if any(ip in prefix for prefix in prefixes))
+    groups = []
+    for point in points:
+        if groups and point == groups[-1][1] + 1:
+            groups[-1][1] = point
+        else:
+            groups.append([point, point])
+    if len(groups) >= 500:
+        raise ValueError('The selected Bunny ranges and workstation exceed the Azure firewall rule limit')
+    return [(str(ipaddress.IPv4Address(start)), str(ipaddress.IPv4Address(end))) for start, end in groups]
+
+
+class Deployment:
+    def __init__(self, directory, key, state):
+        self.directory = directory
+        self.key = key
+        self.state = state
+        self.name = state['name']
+        self.subscription = state['subscription']
+        if not RUN_NAME.fullmatch(self.name) or not SUBSCRIPTION.fullmatch(self.subscription):
+            raise ValueError('Invalid deployment ledger')
+        self.group = self.name + '-rg'
+
+    def save(self, **values):
+        self.state.update(values)
+        private_write(self.directory / 'run.json', json.dumps(self.state, indent=2) + '\n')
+
+    def az(self, *args, timeout=300):
+        return command(['az', *args, '--only-show-errors', '--subscription', self.subscription],
+                       'Azure ' + ' '.join(args[:2]), timeout=timeout)
+
+    def bunny(self, *args, output=False):
+        result = command([*CLI, *args, '--output', 'json'], 'Bunny ' + ' '.join(args[:2]),
+                         env={**os.environ, 'BUNNYNET_API_KEY': self.key})
+        return json.loads(result) if output else None
+
+    def bunny_api(self, method, path, *, body=None, statuses=(200,)):
+        status, response = http(method, BUNNY_API + path, headers={'AccessKey': self.key},
+                                body=body, statuses=statuses)
+        return status, json.loads(response) if response else None
+
+    def search(self, kind):
+        entries = []
+        for page in range(1, 101):
+            query = urlencode({'page': page, 'perPage': 100, 'search': self.name})
+            _, data = self.bunny_api('GET', f'/{kind}?{query}')
+            entries.extend(data['Items'])
+            if not data['HasMoreItems']:
+                return entries
+        raise RuntimeError('Bunny resource search exceeded 100 pages')
+
+    def provision_azure(self, ca_file, workstation, ranges):
+        print(f'Creating Azure group {self.group}', flush=True)
+        if self.az('group', 'exists', '--name', self.group, '-o', 'tsv') != 'false':
+            raise RuntimeError('Azure group already exists')
+        self.az('group', 'create', '--name', self.group, '--location', 'eastus',
+                '--tags', 'pagefeather-run=' + self.name, '-o', 'none')
+        password = 'Az9!' + secrets.token_urlsafe(32)
+        access = self.az('account', 'get-access-token', '--resource', ARM + '/',
+                         '--query', 'accessToken', '-o', 'tsv')
+        headers = {'Authorization': 'Bearer ' + access}
+        server = (f'{ARM}/subscriptions/{self.subscription}/resourceGroups/{self.group}'
+                  f'/providers/Microsoft.DBforMySQL/flexibleServers/{self.name}')
+        http('PUT', server + MYSQL_API, headers=headers, statuses=(200, 201, 202), body={
+            'location': 'eastus', 'sku': {'name': 'Standard_B1ms', 'tier': 'Burstable'},
+            'properties': {
+                'version': '8.0.21', 'administratorLogin': 'pftestadmin',
+                'administratorLoginPassword': password, 'createMode': 'Default',
+                'storage': {'storageSizeGB': 20, 'autoGrow': 'Disabled'},
+                'backup': {'backupRetentionDays': 7, 'geoRedundantBackup': 'Disabled'},
+                'highAvailability': {'mode': 'Disabled'},
+                'network': {'publicNetworkAccess': 'Enabled'},
+            },
+        })
+        print('Waiting for Azure MySQL', flush=True)
+        for _ in range(60):
+            status, response = http('GET', server + MYSQL_API, headers=headers, statuses=(200, 404))
+            if status == 200:
+                state = json.loads(response)['properties']['state']
+                if state == 'Ready':
+                    break
+                if state in ('Failed', 'Inaccessible'):
+                    raise RuntimeError(f'Azure MySQL entered state {state}')
+            time.sleep(15)
+        else:
+            raise RuntimeError('Azure MySQL did not become ready')
+        # Azure applies firewall rules asynchronously. The CLI waits for each change.
+        self.az('mysql', 'flexible-server', 'firewall-rule', 'create', '-g', self.group,
+                '-n', self.name, '-r', 'workstation', '--start-ip-address', workstation,
+                '--end-ip-address', workstation, '-o', 'none')
+        def allow_bunny(rule):
+            number, (start, end) = rule
+            self.az('mysql', 'flexible-server', 'firewall-rule', 'create', '-g', self.group,
+                    '-n', self.name, '-r', f'bunny{number}', '--start-ip-address', start,
+                    '--end-ip-address', end, '-o', 'none')
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(allow_bunny, enumerate(ranges, 1)))
+        host = self.name + '.mysql.database.azure.com'
+        # Azure can report a firewall update before it reaches the data plane.
+        # Retry a read-only login before creating the schema or user.
+        for _ in range(24):
+            try:
+                command(['mysql', '--protocol=TCP', '--connect-timeout=5', '--host=' + host,
+                         '--user=pftestadmin', '--ssl-mode=VERIFY_IDENTITY', '--ssl-ca=' + str(ca_file),
+                         '--execute=SELECT 1'], 'Azure TLS login',
+                        env={**os.environ, 'MYSQL_PWD': password}, timeout=10)
+                break
+            except (RuntimeError, subprocess.TimeoutExpired):
+                time.sleep(10)
+        else:
+            raise RuntimeError('The workstation could not connect to Azure MySQL over verified TLS')
+        credentials = self.directory / 'mysql-site.json'
+        command([sys.executable, str(ROOT / 'deploy/azure-mysql/site_db.py'), 'create',
+                 '--database', 'wordpress', '--user', 'pfwp', '--out', str(credentials)],
+                'Azure site schema and user', env={
+                    **os.environ, 'AZ_MYSQL_HOST': host, 'AZ_MYSQL_ADMIN_USER': 'pftestadmin',
+                    'AZ_MYSQL_ADMIN_PASSWORD': password, 'AZ_MYSQL_SSL_CA': str(ca_file),
+                })
+        print('Azure MySQL and scoped WordPress user ready', flush=True)
+        return json.loads(credentials.read_text())
+
+    def provision_bunny(self):
+        print(f'Creating Bunny resources for {self.name}', flush=True)
+        script = self.bunny('scripts', 'create', self.name, '--type', 'standalone', '--no-link', output=True)
+        self.save(script_id=script['id'], origin=script['hostname'])
+        asset = self.bunny('storage', 'zones', 'create', self.name + '-assets', '--region', 'NY',
+                           '--tier', 'hdd', '--pull-zone', '--no-link', '--force', output=True)
+        self.save(asset_id=asset['Id'], asset_zone_id=asset['PullZone']['id'])
+        media = self.bunny('storage', 'zones', 'create', self.name + '-media', '--region', 'NY',
+                            '--tier', 'hdd', '--no-pull-zone', '--no-link', '--force', output=True)
+        self.save(media_id=media['Id'])
+        script_zone = self.script_zone(script['id'])
+        if script_zone is None:
+            raise RuntimeError('Could not locate the Edge Script pull zone')
+        self.save(script_zone_id=script_zone['Id'], script_zone_name=script_zone['Name'])
+        self.bunny_api('POST', f"/pullzone/{script_zone['Id']}", body={'DisableCookies': False})
+        _, media_info = self.bunny_api('GET', f"/storagezone/{media['Id']}")
+        if media_info['Name'] != self.name + '-media' or media_info['PullZones']:
+            raise RuntimeError('The media zone must be private')
+        media_cfg = {'endpoint': f"https://{media['StorageHostname']}/{media['Name']}/",
+                     'accessKey': media_info['Password']}
+        return script, asset, media_cfg
+
+    def script_zone(self, script_id):
+        zones = [item for item in self.search('pullzone') if item.get('EdgeScriptId') == script_id]
+        if len(zones) > 1:
+            raise RuntimeError('The Edge Script has more than one linked pull zone')
+        return zones[0] if zones else None
+
+    def find(self, kind, name):
+        matches = [item for item in self.search(kind) if item['Name'] == name]
+        if len(matches) > 1:
+            raise RuntimeError(f'Multiple {kind} entries named {name}')
+        return matches[0] if matches else None
+
+    def remove_bunny(self, kind, identifier, name):
+        path = f'/{kind}/{int(identifier)}'
+        status, current = self.bunny_api('GET', path, statuses=(200, 404, 410))
+        if status in (404, 410):
+            return
+        if current['Name'] != name:
+            raise RuntimeError(f'Refusing to delete a {kind} with an unexpected name')
+        self.bunny_api('DELETE', path, statuses=(200, 204, 404, 410))
+        self.bunny_api('GET', path, statuses=(404, 410))
+
+    def down_bunny(self):
+        # Capture the automatically linked pull zone before removing the script.
+        script_id = self.state.get('script_id')
+        if script_id is None:
+            found = self.find('compute/script', self.name)
+            script_id = found['Id'] if found else None
+        if script_id is not None and 'script_zone_id' not in self.state:
+            linked = self.script_zone(script_id)
+            if linked is not None:
+                self.save(script_zone_id=linked['Id'], script_zone_name=linked['Name'])
+        if script_id is not None:
+            self.remove_bunny('compute/script', script_id, self.name)
+        if 'script_zone_id' in self.state:
+            self.remove_bunny('pullzone', self.state['script_zone_id'], self.state['script_zone_name'])
+        for kind, field, suffix in (
+            ('pullzone', 'asset_zone_id', '-assets'),
+            ('storagezone', 'asset_id', '-assets'),
+            ('storagezone', 'media_id', '-media'),
+        ):
+            name = self.name + suffix
+            identifier = self.state.get(field)
+            if identifier is None:
+                found = self.find(kind, name)
+                identifier = found['Id'] if found else None
+            if identifier is not None:
+                self.remove_bunny(kind, identifier, name)
+
+    def down_azure(self):
+        if self.az('group', 'exists', '--name', self.group, '-o', 'tsv') == 'true':
+            owner = self.az('group', 'show', '--name', self.group, '--query', 'tags."pagefeather-run"', '-o', 'tsv')
+            if owner != self.name:
+                raise RuntimeError('Refusing to delete an Azure group with a different ownership tag')
+            self.az('group', 'delete', '--name', self.group, '--yes', '--no-wait')
+            self.az('group', 'wait', '--name', self.group, '--deleted', '--timeout', '600', timeout=620)
+        if self.az('group', 'exists', '--name', self.group, '-o', 'tsv') != 'false':
+            raise RuntimeError('The Azure group still exists')
+    def down(self):
+        if self.state.get('removed'):
+            print('This run is already marked deleted', flush=True)
+            return
+        errors = []
+        for label, clean in (('Bunny', self.down_bunny), ('Azure', self.down_azure)):
+            try:
+                clean()
+            except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+                errors.append(f'{label}: {error}')
+        if errors:
+            raise RuntimeError('Teardown incomplete. ' + '. '.join(errors))
+        for name in ('site.env', 'mysql-site.json', 'admin-password', 'wp-password', 'probe-token', 'storage-access.json'):
+            (self.directory / name).unlink(missing_ok=True)
+        self.save(removed=True)
+        print('Bunny and Azure resources verified deleted', flush=True)
+
+    def up(self, args, ranges):
+        for name in ('php.wasm', 'site.zip'):
+            shutil.copyfile(args.assets / name, self.directory / name)
+        command(['bash', str(HERE / 'bundle.sh'), str(self.directory)], 'Build the Edge and fixture bundles')
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            mysql = pool.submit(self.provision_azure, args.azure_ca, str(args.workstation_ip), ranges)
+            script, asset, media = self.provision_bunny()
+            private_write(self.directory / 'storage-access.json', json.dumps(media))
+            for name in ('php.wasm', 'site.zip'):
+                self.bunny('storage', 'files', 'upload', str(self.directory / name), '-z', str(asset['Id']),
+                           '--to', '/' + name, '--checksum')
+            credentials = mysql.result()
+        token = secrets.token_hex(32)
+        private_write(self.directory / 'probe-token', token)
+        private_write(self.directory / 'admin-password', secrets.token_urlsafe(30))
+        configuration = {
+            'PROBE_ORIGIN': script['hostname'], 'PROBE_ASSETS': asset['PullZone']['url'],
+            'PROBE_DB': 'mysql', 'PROBE_TOKEN': token, 'WORDPRESS_SALT': secrets.token_hex(32),
+            'BUNNY_STORAGE_ENDPOINT': media['endpoint'], 'BUNNY_STORAGE_ACCESS_KEY': media['accessKey'],
+            'BUNNY_MYSQL_HOST': credentials['host'], 'BUNNY_MYSQL_PORT': str(credentials['port']),
+            'BUNNY_MYSQL_DATABASE': credentials['database'], 'BUNNY_MYSQL_USER': credentials['user'],
+            'BUNNY_MYSQL_PASSWORD': credentials['password'],
+        }
+        bundle = base64.b64encode(args.azure_ca.read_bytes()).decode()
+        for index, offset in enumerate(range(0, len(bundle), 1800), 1):
+            configuration[f'BUNNY_MYSQL_CA_{index}'] = bundle[offset:offset + 1800]
+        for filename, key in (('php.wasm', 'PHP_WASM_SHA256'), ('site.zip', 'SITE_ZIP_SHA256')):
+            configuration[key] = hashlib.sha256((self.directory / filename).read_bytes()).hexdigest()
+        envfile = self.directory / 'site.env'
+        if any('\r' in value or '\n' in value for value in configuration.values()):
+            raise ValueError('An environment value contains a newline')
+        private_write(envfile, ''.join(f'{name}={value}\n' for name, value in configuration.items()))
+        command(['deno', 'run', '--no-prompt', f'--env-file={envfile}', '--allow-env',
+                 f'--allow-read={self.directory}', f'--allow-write={self.directory}',
+                 f'--allow-net={credentials["host"]}:{credentials["port"]}',
+                 str(self.directory / 'prepare-fixture.mjs'), str(self.directory),
+                 str(self.directory / 'admin-password'), '--woo'],
+                'Prepare WordPress and WooCommerce', timeout=600)
+        self.bunny('scripts', 'env', 'push', str(envfile), '--id', str(script['id']), '--all',
+                   '--secrets', 'PROBE_TOKEN,WORDPRESS_SALT,BUNNY_MYSQL_PASSWORD,BUNNY_STORAGE_ACCESS_KEY')
+        self.bunny('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), str(script['id']))
+        for _ in range(25):
+            try:
+                status, body = http('GET', script['hostname'] + '/', headers={'X-Pagefeather-Probe': token},
+                                    statuses=(200, 404, 502, 503, 504))
+                if status == 200 and b'Pagefeather Bunny research' in body:
+                    break
+            except (OSError, TimeoutError):
+                pass
+            time.sleep(8)
+        else:
+            raise RuntimeError('WordPress did not become reachable on Bunny Edge')
+        self.save(published=True)
+        print(f'WordPress is ready at {script["hostname"]}', flush=True)
+        if args.font:
+            for path in ('classic', 'store-api'):
+                command([sys.executable, '-B', str(HERE / 'woo-smoke.py'), script['hostname'],
+                         '--fixture', str(self.directory), '--token-file', str(self.directory / 'probe-token'),
+                         '--path', path], f'WooCommerce {path} smoke', timeout=600, quiet=False)
+            command([sys.executable, '-B', str(HERE / 'media-smoke.py'), script['hostname'],
+                     '--token-file', str(self.directory / 'probe-token'), '--font', str(args.font),
+                     '--password-file', str(self.directory / 'wp-password'),
+                     '--storage-access-file', str(self.directory / 'storage-access.json')],
+                    'WordPress media and fonts smoke', timeout=600, quiet=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest='action', required=True)
+    for action in ('up', 'down'):
+        entry = actions.add_parser(action)
+        entry.add_argument('directory', type=Path, help='Private run directory created by up')
+        entry.add_argument('--bunny-key-file', type=Path, required=True)
+        if action == 'up':
+            entry.add_argument('--subscription', required=True, help='Azure subscription UUID')
+            entry.add_argument('--assets', type=Path, required=True, help='Directory containing php.wasm and MySQL site.zip')
+            entry.add_argument('--azure-ca', type=Path, required=True, help='Public Azure MySQL CA bundle')
+            entry.add_argument('--workstation-ip', type=ipaddress.IPv4Address, required=True)
+            entry.add_argument('--bunny-network', action='append', required=True, help='IPv4 address or CIDR matched against the Bunny feed')
+            entry.add_argument('--font', type=Path, help='Run the checkout and media smoke tests with this test WOFF2 file')
+    args = parser.parse_args()
+    os.umask(0o077)
+    path = args.directory.resolve()
+    try:
+        key = args.bunny_key_file.read_text().strip()
+        if not key or any(c.isspace() for c in key):
+            raise ValueError('The Bunny key file must contain one account API key')
+        if args.action == 'up':
+            missing = [name for name in ('az', 'npm', 'deno', 'mysql', 'bash') if not shutil.which(name)]
+            if missing:
+                raise ValueError('Missing required programs: ' + ', '.join(missing))
+            if args.workstation_ip.is_unspecified:
+                raise ValueError('Use your workstation public IP, not the Azure-wide access rule')
+            if not SUBSCRIPTION.fullmatch(args.subscription):
+                raise ValueError('Use an Azure subscription UUID')
+            for asset in ('php.wasm', 'site.zip'):
+                if not (args.assets / asset).is_file():
+                    raise ValueError(f'Missing {asset} in the asset directory')
+            ca = args.azure_ca.read_bytes()
+            if not ca.startswith(b'-----BEGIN CERTIFICATE-----') or len(base64.b64encode(ca)) > 7200:
+                raise ValueError('Use a public PEM certificate bundle that fits in the four CA variables')
+            if args.font and not args.font.read_bytes().startswith(b'wOF2'):
+                raise ValueError('Use a WOFF2 test font')
+            _, feed = http('GET', EDGE_FEED)
+            ranges = firewall_ranges(feed.decode(), args.bunny_network)
+            path.mkdir(mode=0o700)
+            deployment = Deployment(path, key, {'name': 'pf-edge-' + secrets.token_hex(8), 'subscription': args.subscription})
+            deployment.save()
+            deployment.up(args, ranges)
+        else:
+            deployment = Deployment(path, key, json.loads((path / 'run.json').read_text()))
+            deployment.down()
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        print(f'{args.action} stopped: {error}', file=sys.stderr)
+        if (path / 'run.json').is_file():
+            print(f'Keep the ledger and use down on {path} to remove these resources.', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
