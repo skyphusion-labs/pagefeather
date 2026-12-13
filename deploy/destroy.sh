@@ -20,6 +20,8 @@
 # The D1 database and all posts in it are deleted. Export first if you need
 # them: deploy/wr d1 export <name> --remote --output backup.sql
 set -euo pipefail
+# These commands use existing database bindings and never need the PlanetScale service token.
+unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # The pinned Wrangler. A test points WR at a stub.
 WR=${WR:-$ROOT/deploy/wr}

@@ -44,6 +44,24 @@ esac
 exit 0
 STUB
 chmod +x "$T/bin/terraform"
+# dirname is the first external command in each door. Record the names only.
+mkdir "$T/earlybin"
+real_dirname=$(command -v dirname)
+cat > "$T/earlybin/dirname" <<'STUB'
+#!/bin/bash
+for name in PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID; do
+  if printenv "$name" >/dev/null; then printf '%s\n' "$name" >> "$FIRST_CHILD"; fi
+done
+echo called >> "$FIRST_CHILD"
+exec "$REAL_DIRNAME" "$@"
+STUB
+chmod +x "$T/earlybin/dirname"
+for door in deploy destroy import; do
+  env -i PATH="$T/earlybin:$PATH" FIRST_CHILD="$T/first-$door" REAL_DIRNAME="$real_dirname" \
+    PLANETSCALE_SERVICE_TOKEN=fixture PLANETSCALE_SERVICE_TOKEN_ID=fixture bash "$ROOT/deploy/$door.sh" >/dev/null 2>&1
+  ok "$door starts its first child without PlanetScale credentials" \
+    "$([ "$(cat "$T/first-$door")" = called ] && echo 1 || echo 0)"
+done
 # Any other tool the run reaches is a step the test did not mean to run.
 for c in node npx curl docker wrangler; do
   printf '#!/bin/sh\necho "STUB %s called: the deploy went past the stubbed steps" >&2\nexit 97\n' "$c" > "$T/bin/$c"; chmod +x "$T/bin/$c"
