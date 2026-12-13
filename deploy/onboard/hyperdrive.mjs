@@ -149,14 +149,21 @@ export async function patchHyperdriveMtls(ctx, id, mtls) {
   return r.result;
 }
 
-// Azure only (host ends .mysql.database.azure.com). No-op when the config already has VERIFY_IDENTITY with the vendored G2 CA.
+// The ONE definition of an Azure MySQL flexible server host (pagefeather#2399): a single DNS label, then the exact suffix, whole
+// string, lower case. It refuses the bare suffix, multi-label names (so also x.privatelink.mysql.database.azure.com: a private
+// link name is not what this door makes), a trailing dot, a port, userinfo, a path or fragment, and a trailing newline (JS `$`
+// without the m flag does not match before one). Upper case is refused: the API stores the name as given and we make lower case.
+// onboard.mjs imports it (and re-exports it); it lives here because onboard.mjs imports this file.
+export const AZ_HOST_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.mysql\.database\.azure\.com$/;
+
+// Azure only (host is exactly <server>.mysql.database.azure.com, AZ_HOST_RE). No-op when the config already has VERIFY_IDENTITY with the vendored G2 CA.
 // Otherwise: reuse or upload the CA, PATCH, then READ BACK and throw unless the config now says VERIFY_IDENTITY with that CA.
 // Returns { changed, ca_id, reused_ca }.
 export async function upgradeAzureTls(ctx, id) {
   const cfg = await getHyperdriveConfig(ctx, id);
   const host = cfg.origin && cfg.origin.host;
-  if (typeof host !== 'string' || !host.toLowerCase().endsWith('.mysql.database.azure.com')) {
-    throw new Error(`refusing to upgrade TLS on config ${id}: origin host ${JSON.stringify(host)} is not an Azure MySQL host (.mysql.database.azure.com)`);
+  if (typeof host !== 'string' || !AZ_HOST_RE.test(host)) {
+    throw new Error(`refusing to upgrade TLS on config ${id}: origin host ${JSON.stringify(host)} is not an Azure MySQL host (<server>.mysql.database.azure.com)`);
   }
   const cur = cfg.mtls || {};
   if (cur.sslmode === AZURE_SSLMODE && cur.ca_certificate_id && (await azureCaIds(ctx)).includes(cur.ca_certificate_id)) {

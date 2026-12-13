@@ -10,10 +10,10 @@ import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
-import { WP_SQL_MODE, pemFingerprints } from '../hyperdrive.mjs';
+import { WP_SQL_MODE, pemFingerprints, upgradeAzureTls } from '../hyperdrive.mjs';
 import { AZURE_CA_PEM, AZURE_CA_SHA256, AZURE_CA_NAME } from '../azure-ca.mjs';
 import { X509Certificate } from 'node:crypto';
-import { parseArgs, onboard, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
+import { parseArgs, onboard, main, resolveTlsUpgrade, AZ_HOST_RE, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
 import { existsSync } from 'node:fs';
 import { derivePlacement, placementFromHost, checkDbName, deriveAccount, deriveOrg, PS_REGION_PLACEMENT } from '../derive.mjs';
 
@@ -772,7 +772,9 @@ await ok('azure REUSE: a config without VERIFY_IDENTITY gets one note line and i
 // ---- azure TLS upgrade of an existing config (pagefeather#2380) ----
 const UP_ID = 'fedcba9876543210fedcba9876543210';
 // A stateful CF mock: one config (mtls, host), a CA list, and knobs for the PATCH.
-function upgradeMock({ host = AZ_HOST, mtls = null, caList = [], patchStatus = 200, patchApplies = true } = {}) {
+function upgradeMock(o = {}) {
+  const { mtls = null, caList = [], patchStatus = 200, patchApplies = true } = o;
+  const host = 'host' in o ? o.host : AZ_HOST; // an explicit undefined must stay undefined (the origin has no host key)
   const st = { mtls, patched: [] };
   const f = fakeFetch((m, p, b) => {
     if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: UP_ID, origin: { host, database: 'wpsite', user: SITE_USER }, ...(st.mtls ? { mtls: st.mtls } : {}) }, errors: [] } };
@@ -896,5 +898,78 @@ await ok('Cloud SQL DNS onboarding and its dry run use VERIFY_IDENTITY', async (
   return body?.origin.host === env.MYSQL_HOST && body.mtls.sslmode === 'VERIFY_IDENTITY'
     && body.mtls.ca_certificate_id === env.MYSQL_CA_CERTIFICATE_ID;
 });
+
+// ---- azure TLS upgrade: host check and AZ_TLS_UPGRADE (pagefeather#2399) ----
+// One anchored AZ_HOST_RE everywhere. Privatelink names (x.privatelink.mysql.database.azure.com) are REFUSED: one label only.
+// Upper case is REFUSED too: the API stores the name as given, and this door makes lower case names.
+// Labels are srv1, never one character: AZ_HOST_RE needs 2 or more, so a one-letter label would be refused for the wrong reason.
+const BAD_HOSTS = [
+  ['suffix then a dot-label', 'srv1.mysql.database.azure.com.evil'], ['trailing dot', 'srv1.mysql.database.azure.com.'],
+  ['port', 'srv1.mysql.database.azure.com:3306'], ['userinfo', 'u@srv1.mysql.database.azure.com'],
+  ['path', 'evil.example/srv1.mysql.database.azure.com'], ['fragment', 'evil.example#.mysql.database.azure.com'],
+  ['no dot before suffix', 'srvmysql.database.azure.com'], ['bare suffix', 'mysql.database.azure.com'],
+  ['bare suffix, leading dot', '.mysql.database.azure.com'], ['trailing newline', 'srv1.mysql.database.azure.com\n'],
+  ['trailing space', 'srv1.mysql.database.azure.com '], ['multi-label', 'a.srv1.mysql.database.azure.com'],
+  ['privatelink', 'srv1.privatelink.mysql.database.azure.com'], ['upper case', 'SRV1.MYSQL.DATABASE.AZURE.COM'],
+  ['null', null], ['undefined', undefined], ['array', ['srv1.mysql.database.azure.com']],
+];
+for (const [label, host] of BAD_HOSTS) {
+  await ok(`azure TLS upgrade host refusal: ${label}: upgradeAzureTls makes exactly one GET; through onboard only GETs; no PATCH, no CA upload`, async () => {
+    const f = upgradeMock({ host, caList: [G2_CA] });
+    let m = null;
+    try { await upgradeAzureTls({ token: 'TOKEN', acct: 'ACCT', fetchImpl: f }, UP_ID); } catch (e) { m = e.message; }
+    const direct = /not an Azure MySQL host/.test(m || '') && f.calls.length === 1 && f.calls[0].method === 'GET' && f.st.patched.length === 0;
+    const g = upgradeMock({ host, caList: [G2_CA] });
+    let m2 = null;
+    try { await onboard('azure', { ...upIo(g), tlsUpgrade: true }); } catch (e) { m2 = e.message; }
+    return direct && /not an Azure MySQL host/.test(m2 || '') && g.calls.length > 0 && g.calls.every((c) => c.method === 'GET') && g.st.patched.length === 0;
+  });
+}
+await ok('azure TLS upgrade host: a plain <server>.mysql.database.azure.com is accepted (the regex is not just closed)', async () => {
+  const f = upgradeMock({ host: 'srv-1.mysql.database.azure.com', caList: [G2_CA] });
+  await onboard('azure', { ...upIo(f), tlsUpgrade: true });
+  return f.st.patched.length === 1 && AZ_HOST_RE.test('srv-1.mysql.database.azure.com');
+});
+
+// AZ_TLS_UPGRADE with main(): the merged env value is read in main, before the preflight and before any request.
+async function runMain(argv, env) {
+  const realFetch = globalThis.fetch, realLog = console.log, realErr = console.error, realExit = process.exitCode;
+  let calls = 0, printed = 0, err = null;
+  globalThis.fetch = async () => { calls++; return { status: 401, ok: false, text: async () => '{"success":false,"result":null,"errors":[]}' }; };
+  console.log = () => { printed++; }; console.error = () => {};
+  try { await main(argv, env); } catch (e) { err = e.message; }
+  finally { globalThis.fetch = realFetch; console.log = realLog; console.error = realErr; process.exitCode = realExit; }
+  return { calls, printed, err };
+}
+const AZ_CHECK_ENV = { PATH: process.env.PATH, AZ_MYSQL_HOST: AZ_HOST, CLOUDFLARE_API_TOKEN: 'TOKEN', CLOUDFLARE_ACCOUNT_ID: 'ACCT' };
+await ok('AZ_TLS_UPGRADE=1 with --check is refused, naming AZ_TLS_UPGRADE, with zero fetch calls and no report', async () => {
+  const r = await runMain(['azure', '--check'], { ...AZ_CHECK_ENV, AZ_TLS_UPGRADE: '1' });
+  return /AZ_TLS_UPGRADE/.test(r.err || '') && /--check/.test(r.err) && r.calls === 0 && r.printed === 0;
+});
+for (const [label, v] of [['unset', undefined], ['empty', ''], ['0', '0']]) {
+  await ok(`AZ_TLS_UPGRADE ${label} with --check runs the check (a report is printed)`, async () => {
+    const env = { ...AZ_CHECK_ENV }; if (v !== undefined) env.AZ_TLS_UPGRADE = v;
+    const r = await runMain(['azure', '--check'], env);
+    return r.err === null && r.printed === 1 && resolveTlsUpgrade({ check: true }, env) === false;
+  });
+}
+for (const v of ['true', 'yes', ' 1', '1 ', '01', 'on']) {
+  await ok(`AZ_TLS_UPGRADE=${JSON.stringify(v)} is refused (only unset, empty, 0 or 1), with or without --check, zero fetch calls`, async () => {
+    const a = await runMain(['azure', '--check'], { ...AZ_CHECK_ENV, AZ_TLS_UPGRADE: v });
+    const b = await runMain(['azure', '--name', 'wp-site'], { ...AZ_CHECK_ENV, HYPERDRIVE_ID: UP_ID, AZ_TLS_UPGRADE: v });
+    return [a, b].every((r) => /AZ_TLS_UPGRADE must be unset, empty, 0 or 1/.test(r.err || '') && r.calls === 0 && r.printed === 0);
+  });
+}
+await ok('AZ_TLS_UPGRADE=1 turns the upgrade on (env form); the flag still works; both off by default', async () => {
+  return resolveTlsUpgrade({}, { AZ_TLS_UPGRADE: '1' }) === true && resolveTlsUpgrade({ tlsUpgrade: true }, {}) === true
+    && resolveTlsUpgrade({}, {}) === false && resolveTlsUpgrade({}, { AZ_TLS_UPGRADE: '0' }) === false;
+});
+await ok('AZ_TLS_UPGRADE=1 left exported makes onboard planetscale throw (loud, never silent), with zero fetch calls', async () => {
+  const r = await runMain(['planetscale', '--name', 'wp-site'], { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'TOKEN', CLOUDFLARE_ACCOUNT_ID: 'ACCT', AZ_TLS_UPGRADE: '1' });
+  const f = fakeFetch(cfHandler);
+  const direct = await rejects(() => onboard('planetscale', { ...makeIo({ env: { HYPERDRIVE_ID: UP_ID }, fetchImpl: f }), tlsUpgrade: true }));
+  return /needs the azure provider and HYPERDRIVE_ID/.test(r.err || '') && r.calls === 0 && direct && f.calls.length === 0;
+});
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
