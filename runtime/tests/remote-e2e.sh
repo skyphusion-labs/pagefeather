@@ -89,7 +89,14 @@ run_case() { # run_case <label> <DEV_VARS> <python test on the perf_sum line>
   DEV_LOCAL=1 DEV_VARS="$vars" ./run.sh _ping > /dev/null || { echo "FAIL $label: wrangler dev did not start"; bad=1; return; }
   server_port || { echo "FAIL $label: no port"; bad=1; return; }
   B=http://localhost:$PORT
-  curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
+  local install_code install_rc=0
+  install_code=$(curl -q -sS -m 120 -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install") || install_rc=$?
+  if [ "$install_rc" != 0 ] || [ "$install_code" = 000 ]; then
+    echo "FAIL $label: wrangler dev on port $PORT did not answer /_install (HTTP $install_code, curl exit $install_rc)" >&2
+    if [ -r "dev.log" ]; then tail -40 dev.log >&2; fi
+    bad=1
+    return
+  fi
   curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null
   ./e2e.sh "$B" > "build/remote-e2e-$label.log" 2>&1; local e2e=$?
   ok "$label: e2e.sh (pages, login, admin, editor, REST write)" "$([ $e2e = 0 ] && echo 1 || echo 0)"
