@@ -1,4 +1,5 @@
 import { PHP, PHPRequestHandler, loadPHPRuntime, setPhpIniEntries, __private__dont__use } from 'npm:@php-wasm/universal@3.1.62';
+import { Receiver } from 'npm:@upstash/qstash@2.9.0';
 import { init } from '../../runtime/vendor/php_8_3.mjs';
 import { adminPathRefusal, xmlrpcOff } from '../../runtime/access-gate.mjs';
 import { connectBunnyHttpSql } from '../../runtime/deno/http-sql.mjs';
@@ -18,6 +19,8 @@ import { timingSafeEqualString } from '../../runtime/wp-cli-access.mjs';
 import optionPrime from '../../runtime/deno/prime-options.php';
 import { createMysqlSession, mysqlConfig } from './mysql.mjs';
 import { assetKey, servePublicAsset } from './public-assets.mjs';
+import { runWithCronClaim } from './cron-claim.mjs';
+import cronSource from './cron-run.php';
 
 const docroot = '/wordpress';
 const queue = createPhpLock({ staleAction: 'shed' });
@@ -54,11 +57,18 @@ export function config() {
 	const endpoint = Deno.env.get('BUNNY_STORAGE_ENDPOINT');
 	const accessKey = Deno.env.get('BUNNY_STORAGE_ACCESS_KEY');
 	const media = endpoint || accessKey ? createBunnyStorage(endpoint, accessKey) : null;
+	const currentSigningKey = Deno.env.get('QSTASH_CURRENT_SIGNING_KEY');
+	const nextSigningKey = Deno.env.get('QSTASH_NEXT_SIGNING_KEY');
+	const engineOnly = Deno.env.get('PROBE_ENGINE_ONLY') === '1';
+	if ((currentSigningKey || nextSigningKey) && (!currentSigningKey || !nextSigningKey || backend !== 'sqlite' || engineOnly)) {
+		throw new Error('Bunny cron requires a WordPress SQLite site and both QStash signing keys');
+	}
 	return {
 		origin: origin.origin, assets: assets.origin, salt, media, backend,
 		mysql: backend === 'mysql' ? mysqlConfig(Deno.env) : null,
 		publicAssets: Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
-		engineOnly: Deno.env.get('PROBE_ENGINE_ONLY') === '1', optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
+		engineOnly, optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
+		cron: currentSigningKey ? { currentSigningKey, nextSigningKey } : null,
 	};
 }
 
@@ -76,7 +86,7 @@ async function fetchAsset(origin, path, hash, requests) {
 	return verifyAsset(await response.arrayBuffer(), hash);
 }
 
-export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
+export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
 	const start = performance.now();
 	phase = 'assets';
 	const [module, site] = await Promise.all([
@@ -132,7 +142,8 @@ foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'A
 }
 unset( \$key );
 `);
-	php.isFile = strictIsFile(fs, php.isFile.bind(php));
+	const isFile = strictIsFile(fs, php.isFile.bind(php));
+	php.isFile = cron ? (path) => path !== docroot + '/wp-cron.php' && isFile(path) : isFile;
 	const handler = new PHPRequestHandler({
 		php, documentRoot: docroot, absoluteUrl: origin, cookieStore: false,
 		getFileNotFoundAction: () => ({ type: 'internal-redirect', uri: '/index.php' }),
@@ -140,15 +151,62 @@ unset( \$key );
 	return { handler, php, sql, bootMs: Math.round(performance.now() - start) };
 }
 
+async function handleCron(request, url, settings) {
+	if (!settings.cron || request.method !== 'POST' || url.href !== settings.origin + '/_jobs/tick') {
+		return responseJson({ error: 'not-found' }, 404);
+	}
+	const signature = request.headers.get('upstash-signature');
+	if (!signature || signature.length > 2048) return responseJson({ error: 'invalid-signature' }, 401);
+	const bytes = await boundedRequestBody(request, url, 1024);
+	if (bytes === null) return responseJson({ error: 'body-too-large' }, 413);
+	let body;
+	try {
+		body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+		if (!(await new Receiver(settings.cron).verify({ signature, body, url: url.href }))) {
+			return responseJson({ error: 'invalid-signature' }, 401);
+		}
+	} catch {
+		return responseJson({ error: 'invalid-signature' }, 401);
+	}
+	try {
+		const job = JSON.parse(body);
+		if (job?.job !== 'wp-cron' || Object.keys(job).length !== 1) {
+			return responseJson({ error: 'invalid-job' }, 400);
+		}
+	} catch {
+		return responseJson({ error: 'invalid-job' }, 400);
+	}
+	const tick = await queue.run(async () => {
+		try {
+			const requests = { assets: 0 };
+			runtime ??= await boot(settings, requests);
+			const { php, sql } = runtime;
+			const claim = await runWithCronClaim(sql, crypto.randomUUID(), async () => {
+				sql.beginRequest('POST');
+				const result = await php.run({ code: cronSource }).finally(() => sql.endRequest());
+				const ran = /\nPAGEFEATHER_CRON:([01])\n$/.exec(result.text);
+				if (result.exitCode !== 0 || !ran) throw new Error('WordPress cron did not complete');
+				return Number(ran[1]);
+			});
+			return claim.ran ? responseJson({ ran: claim.result }) : responseJson({ error: 'cron-claimed' }, 503);
+		} catch {
+			return responseJson({ error: 'cron-failed' }, 502);
+		}
+	}, { signal: request.signal, shedMs: 1000, priority: -1 });
+	return tick === PHP_SHED ? responseJson({ error: 'busy' }, 503) : tick;
+}
+
 export async function handle(request) {
+	const url = new URL(request.url);
+	if (url.pathname === '/_jobs/tick') return handleCron(request, url, config());
 	const token = Deno.env.get('PROBE_TOKEN');
 	const provided = request.headers.get('x-pagefeather-probe');
 	if (!token || !provided || !(await timingSafeEqualString(provided, token))) {
 		return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } });
 	}
 	const settings = config();
-	const url = new URL(request.url);
 	if (url.origin !== settings.origin) return responseJson({ error: 'unknown-origin' }, 404);
+	if (settings.cron && url.pathname === '/wp-cron.php') return responseJson({ error: 'not-found' }, 404);
 	const refused = adminPathRefusal(url.href);
 	if (refused) return refused;
 	if (phpSourcePath(url.pathname) || xmlrpcOff(url.href)) return new Response('Not Found', { status: 404 });

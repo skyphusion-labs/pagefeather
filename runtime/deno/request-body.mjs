@@ -3,8 +3,7 @@ import { isMediaUpload } from '../index/pure.mjs';
 
 // A null result signals a 413. Read and enforce the limit before taking the
 // PHP lock, even when the client sends no Content-Length.
-export async function boundedRequestBody(request, url) {
-	const limit = isMediaUpload(request, url) ? MAX_UPLOAD_BYTES : MAX_BODY_BYTES;
+export async function boundedRequestBody(request, url, limit = isMediaUpload(request, url) ? MAX_UPLOAD_BYTES : MAX_BODY_BYTES) {
 	if (Number(request.headers.get('content-length')) > limit) {
 		void request.body?.cancel().catch(() => {});
 		return null;

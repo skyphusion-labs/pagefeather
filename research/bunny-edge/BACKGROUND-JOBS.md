@@ -99,3 +99,31 @@ controls returned HTTP 401 and left the database empty. Teardown readback
 confirmed the schedule, script, Pull Zone, and database were deleted. The
 deployed probe source SHA-256 was
 `081a3a1b02ca898cf3e37fe960f4eae5aa4da120f426b0e69d47f09b2e711712`.
+
+## WordPress cron wiring
+
+The Bunny adapter enables `POST /_jobs/tick` on a WordPress SQLite site when
+`QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY` are both set as
+Edge Script secrets. Schedule a signed JSON message with `job` set to
+`wp-cron` at the site's exact HTTPS `/_jobs/tick` URL. Use the WordPress
+Pull Zone cache settings from the [cache smoke handoff](HANDOFF.md#verify-the-wordpress-cache-policy).
+The QStash publishing token stays with the operator. [QStash schedules](https://upstash.com/docs/qstash/features/schedules)
+
+Each tick runs at most one due WP-Cron event and returns its count. The
+runner takes the isolate's PHP lock and a SQLite claim with a unique owner.
+A completed run releases its own claim. A run whose outcome is uncertain
+leaves the claim in `_pagefeather_cron_claim` for review. The next signed
+tick reports HTTP 503 while the row exists. Before clearing the row, verify
+that the original execution has stopped and reconcile the event and its
+side effects. The direct `wp-cron.php` route is blocked while the signed
+runner is enabled.
+
+This first runner covers WP-Cron on Bunny SQLite. The Action Scheduler
+runner, mail outbox, MySQL claim implementation, and automated schedule
+provisioning are separate steps in the design.
+
+On a disposable WordPress 7.1.5 SQLite site, the unsigned request returned
+401 and the direct cron URL returned 404. A real QStash tick published the
+scheduled post while the workstation polled the database. The claim was
+released. The deployed script SHA-256 was
+`16adeaf4f56bd86fe4b17ae12c30a77e4439ad25dadda809633f1a3e5b513293`.
