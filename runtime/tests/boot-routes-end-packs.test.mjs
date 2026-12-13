@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 // Lines that boot and are not a kept-runtime route: a comment; runCron (cron.mjs ends its leg); handOff (a superseded boot's caller gets
 // the current boot, and its own route ends); runSiteWpCli (boots, runs one command and DROPS the runtime in its finally, so no pack
 // object of it is ever reused).
-const EXEMPT = /^\s*\/\/|runCron\(|return \(rt\.bootPromise \?\?= boot\(origin\)\);|const booted = await boot\(origin\);/;
+const EXEMPT = /^\s*\/\/|runCron\(|return \(rt\.bootPromise \?\?= boot\(origin, ctx\)\);|const booted = await boot\(origin\);/;
 const PAGE_BOOT = '\t\t\trt.bootPromise ??= boot(origin);\n\t\t\tconst { php, handler, bootMs } = await rt.bootPromise;';
 
 // The route blocks of the engine's request handler: [{ name, start, end, text }], offsets into src.
@@ -50,7 +50,7 @@ export function violations(src) {
 	}
 	if (!/endPackRequest\(x\.packs, runEpochAtStart, x\.runEpoch\(\)\);/.test(src)) bad.push('cron.mjs does not call endPackRequest(x.packs)');
 	// (2) every boot use is in a checked block, the page path, or a runCron line.
-	const useRe = /await rt\.bootPromise|rt\.bootPromise \?\?=|(?<!function )\bboot\(origin\)/g;
+	const useRe = /await rt\.bootPromise|rt\.bootPromise \?\?=|(?<!function )\bboot\(origin(?:, ctx)?\)/g;
 	let u;
 	while ((u = useRe.exec(src))) {
 		const inBlock = covered.some((b) => u.index >= b.start && u.index <= b.end);

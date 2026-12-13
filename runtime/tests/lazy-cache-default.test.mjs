@@ -13,5 +13,5 @@ test('LAZY_CACHE_BYTES defaults to 2 MiB', () => {
 });
 
 test('LAZY_CACHE_MB still overrides it, and a bad value keeps the default', () => {
-	assert.match(src, /if \(ENV\.LAZY_CACHE_MB\) \{\s*const mb = Number\(ENV\.LAZY_CACHE_MB\);\s*if \(Number\.isFinite\(mb\)\) lfs\.LAZY_CACHE_BYTES = Math\.max\(1, mb\) \* 1024 \* 1024;/);
+	assert.match(src, /if \(ctx\.env\.LAZY_CACHE_MB\) \{\s*const mb = Number\(ctx\.env\.LAZY_CACHE_MB\);\s*if \(Number\.isFinite\(mb\)\) lfs\.LAZY_CACHE_BYTES = Math\.max\(1, mb\) \* 1024 \* 1024;/);
 });

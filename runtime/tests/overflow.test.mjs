@@ -346,5 +346,5 @@ test('#1177 index.js: the overflow branch also takes a cold held isolate, and bo
 	assert.match(src, /\(shouldOverflow\(ovs, \{ running: phpLock\.running, waiting: phpLock\.waiting \}, url, ovUpload\) \|\| overflowHeldToPool\(ovs, ovHeld, runtimeLive\(\), url, ovUpload\)\)/);
 	assert.equal((src.match(/overflowHeldBlocksLocal\(ovs, ovHeld, runtimeLive\(\)\)/g) || []).length, 2);
 	assert.doesNotMatch(src, /overflowHeldBlocksLocal\(ovs, ovHeld\)/);
-	assert.match(src, /function runtimeLive\(\) \{\n\treturn Boolean\(rt\.bootPromise\);\n\}/);
+	assert.match(src, /function runtimeLive\(\) \{\n\t\treturn Boolean\(rt\.bootPromise\);\n\t\}/);
 });

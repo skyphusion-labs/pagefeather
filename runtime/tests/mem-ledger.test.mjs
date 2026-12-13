@@ -74,7 +74,7 @@ test('ledger.runtimes: the real WebAssembly.Memory of a retired runtime is sized
 
 test('index.js: the Memory is taken from the instance export at boot and registered with the runtime', () => {
 	// #724 review, finding 5: a LOCAL of boot(), so no later boot can see it (it was a module global, cleared after use)
-	const boot = src.slice(src.indexOf('async function boot(origin) {'), src.indexOf('\n}\n', src.indexOf('async function boot(origin) {')));
+	const boot = src.slice(src.indexOf('async function boot(origin, ctx) {'), src.indexOf('\n}\n', src.indexOf('async function boot(origin, ctx) {')));
 	assert.match(boot, /let instMemory = null;/, 'the boot memory is not a local of boot()');
 	assert.match(boot, /instMemory = inst\.exports\.memory \|\| null;/);
 	assert.match(boot, /ledger\.register\(php, serial, instMemory\);/);

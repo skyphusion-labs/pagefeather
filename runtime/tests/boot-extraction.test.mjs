@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { BootRefused, createGateClock } from '../boot-gate.mjs';
+import { boot } from '../index/boot.mjs';
+import { createRuntimeLife } from '../index/runtime-life.mjs';
+import { createSpare } from '../memory-reuse.mjs';
+import { createRetirer } from '../runtime-drop.mjs';
+
+const origin = 'https://site.example';
+
+function bootContext(rt, overrides = {}) {
+	return { rt, stats: {}, assets: {}, env: {}, reuseActive: () => false, ...overrides };
+}
+
+test('a refused boot releases the caller’s boot slot before instantiating', async () => {
+	const rt = { bootGen: 0, gateDecisions: 0, gateClock: createGateClock(), spare: createSpare() };
+	let drops = 0;
+	const ctx = bootContext(rt, {
+		env: { BOOT_GATE: 'on' },
+		ledger: { runtimes: () => ({ retiredMemMiB: 1000 }) },
+		dropRuntime() { drops++; rt.bootPromise = null; },
+	});
+	rt.bootPromise = boot(origin, ctx);
+	await assert.rejects(rt.bootPromise, BootRefused);
+	assert.equal(rt.bootOrigin, origin);
+	assert.equal(rt.gateDecisions, 1);
+	assert.equal(rt.bootPromise, null);
+	assert.equal(drops, 1);
+});
+
+test('a boot superseded during instantiation wait returns the replacement for its origin', async () => {
+	const existing = { handler: {} };
+	const { promise, resolve } = Promise.withResolvers();
+	const rt = { bootGen: 0, instantiating: promise, spare: createSpare() };
+	const ctx = bootContext(rt, { reuseActive: () => true });
+	const superseded = boot(origin, ctx);
+	await Promise.resolve();
+	rt.bootGen++;
+	rt.bootPromise = Promise.resolve(existing);
+	rt.instantiating = null;
+	resolve();
+	assert.equal(await superseded, existing);
+});
+
+test('a dropped runtime is released after the active run and changes only its own state', () => {
+	const exits = [];
+	const php = { exit: (code) => exits.push(code) };
+	const rt = {
+		bootPromise: Promise.resolve({ php }), bootGen: 0, lastBootedPhp: php,
+		runtimeSerial: 4, droppedAtSerial: new WeakMap(),
+	};
+	const life = createRuntimeLife(rt, { env: {}, importsMemory: true });
+	const other = createRuntimeLife({ bootPromise: Promise.resolve({}) }, { env: {}, importsMemory: true });
+	rt.retirer = createRetirer(life.releaseRuntime);
+
+	rt.retirer.runStart();
+	life.dropRuntime();
+	assert.equal(life.runtimeLive(), false);
+	assert.equal(other.runtimeLive(), true);
+	assert.equal(rt.bootGen, 1);
+	assert.equal(rt.droppedAtSerial.get(php), 4);
+	assert.deepEqual(exits, []);
+	rt.retirer.runEnd();
+	assert.deepEqual(exits, [0]);
+	assert.equal(rt.lastBootedPhp, null);
+});

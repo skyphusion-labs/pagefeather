@@ -255,13 +255,13 @@ test('index.js: every call into the packs passes the state it needs', () => {
 	assert.equal(count(/\bremoteCounters\(\)/g), 0);
 	assert.equal(count(/\bremoteSiteFile\(FS, full, name, size, packs, lfs, stats\);/g), 1);
 	assert.equal(count(/\bremoteFile\(FS, full, name, size, packs, lfs, stats\);/g), 1);
-	assert.equal(count(/\bawait loadBootPacks\(ENV, OPCACHE_BOOT, packs\)/g), 1);
+	assert.equal(count(/\bawait loadBootPacks\(ctx\.env, OPCACHE_BOOT, packs\)/g), 1);
 	assert.equal(count(/\bdropBootPack\(php\[__private__dont__use\]\.FS, packs, OPCACHE_BOOT\);/g), 1, 'handleInner; runCron is in cron.mjs');
 	assert.equal(count(/\bdropBootPack\(php\[x\.PRIVATE\]\.FS, x\.packs, x\.OPCACHE_BOOT\);/g), 1, 'runCron, with the state from cronCtx');
 	assert.equal(count(/\bdropBootPack\(php\[__private__dont__use\]\.FS\)/g), 0);
 	assert.equal(count(/pagefeatherOpen: \(path\) => remoteOpenHook\(path, packs, OPCACHE_DIR\)/g), 1);
 	assert.equal(count(/pagefeatherRead: \(stream, kind, position, length\) => remoteReadHook\(stream, kind, position, length, packs\)/g), 1);
-	assert.equal(count(/fetchPack: \(name\) => fetchRemotePack\(name, ENV, OPCACHE_REMOTE, SITE_REMOTE\)/g), 2, 'the OPcache packs and the site packs');
+	assert.equal(count(/fetchPack: \(name\) => fetchRemotePack\(name, ctx\.env, OPCACHE_REMOTE, SITE_REMOTE\)/g), 2, 'the OPcache packs and the site packs');
 	assert.equal(count(/fetchPack: fetchRemotePack\b/g), 0);
 	// the nine fields live on the object and nowhere else: a bare name would be an undefined name (the undef check), a stale local
 	// copy would be a second state; boot writes each through `packs.`

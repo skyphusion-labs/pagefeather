@@ -1,0 +1,84 @@
+// Retire and reuse the Worker runtime using its caller-owned state.
+import { __private__dont__use } from '@php-wasm/universal';
+import { offerWhenDrained, reuseOn } from '../memory-reuse.mjs';
+
+export function createRuntimeLife(rt, ctx) {
+	// #1177: a runtime is booted or booting in this isolate, so a local run adds no boot.
+	function runtimeLive() {
+		return Boolean(rt.bootPromise);
+	}
+	// Drop every hold on a runtime that will not be used again (#394 (b)), so its WebAssembly memory can
+	// be collected before the next boot grows a new one. exit() deletes php-wasm's Module reference; its
+	// errors are ignored, since the runtime is finished either way.
+	function releaseRuntime(php) {
+		if (rt.lastBootedPhp === php) rt.lastBootedPhp = null;
+		const M = php[__private__dont__use]; // exit() deletes it: read it first
+		try {
+			php.exit(0);
+		} catch {
+			// already exited, or exit threw: nothing more to release
+		}
+		// #598 / #603: the memory is handed on only once the runtime has DRAINED (memory-reuse.mjs drainAndRetire): no
+		// call in flight, then one macrotask so the settled calls' JS continuations are done with the heap, then pfDead,
+		// after which the loader refuses it every new call. The retirer calls this only on a clean reap (no PHP run
+		// executing). The offer is the spare's pending offer, so the next boot waits for it (bounded).
+		// With reuse off nothing here changes what the runtime does: the loader installed no guards (#598 condition 2).
+		const on = reuseActive();
+		if (M && on) {
+			const mem = rt.memOf.get(php);
+			// current (#705 finding 1): a runtime was instantiated AFTER this one was dropped. It runs on a memory of
+			// its own, so this one would be held beside it for its whole life: never kept. (A runtime with no drop
+			// recorded, an orphan boot, counts as current: fail safe.)
+			const droppedAt = rt.droppedAtSerial.get(php);
+			rt.spare.setPending(offerWhenDrained(rt.spare, M, mem, { on, droppedAt, serialNow: () => rt.runtimeSerial }).then((why) => {
+				rt.lastSpareOffer = why;
+				console.log(JSON.stringify({ m: 'mem-reuse', offer: why, spareMiB: rt.spare.mib }));
+			}));
+		}
+	}
+	function reuseActive() {
+		const on = reuseOn(ctx.env);
+		if (on && !ctx.importsMemory && !rt.reuseMismatchLogged) {
+			rt.reuseMismatchLogged = true;
+			console.log(JSON.stringify({ m: 'mem-reuse', off: 'the engine defines its own memory (a build without the prepare.sh transform)' }));
+		}
+		return on && ctx.importsMemory;
+	}
+	// #566: withPhp brackets each PHP run with rt.retirer.runStart / runEnd. A drop
+	// while a run executes queues the runtime and the last run releases it. A drop
+	// while idle releases it at once. No promise continuation is involved because
+	// workerd drops those of a finished or aborted request (#568).
+	function dropRuntime() {
+		const held = rt.lastBootedPhp;
+		if (held && !rt.droppedAtSerial.has(held)) rt.droppedAtSerial.set(held, rt.runtimeSerial);
+		rt.bootGen++;
+		rt.bootPromise = null;
+		rt.retirer.retire(held);
+	}
+	// #705 (findings 1, 2): a drop at the START of a request, before it has run anything on that runtime. When this
+	// request's own run is the only one executing, nothing can be using the runtime, so it is released NOW: its memory
+	// can be the spare of the boot that follows in this request, and is not left alive beside it until the request ends.
+	// With a stale lock (another run executing) it stays queued, as dropRuntime leaves it.
+	function dropRuntimeIdle() {
+		const held = rt.lastBootedPhp;
+		dropRuntime();
+		if (held && reuseActive()) rt.retirer.releaseNow(held); // #724 review, finding 3: with reuse off, queued as main
+	}
+	return { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropRuntimeIdle };
+}
+
+// One WP-CLI command in this isolate (issue #1258). php.cli exits the runtime, so the
+// page runtime is dropped, a fresh boot runs the command, and that runtime is dropped too.
+// The import runs only when a caller on the WP_CLI_ENDPOINT=on path reaches here.
+export async function runSiteWpCli(argv, ctl, origin, { withPhp, boot, dropRuntime, dropRuntimeIdle }) {
+	const { runWpCli } = await import('../wp-cli-run.mjs');
+	return withPhp(async () => {
+		dropRuntimeIdle();
+		const booted = await boot(origin);
+		try {
+			return await runWpCli(booted.php, argv, ctl || {});
+		} finally {
+			dropRuntime();
+		}
+	});
+}

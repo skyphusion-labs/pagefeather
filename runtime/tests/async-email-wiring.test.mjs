@@ -25,7 +25,7 @@ test('ASYNC_EMAIL=off disables both tiers', () => {
 
 test('index.js wires asyncEmailDefine at boot', () => {
 	const src = engineSrc();
-	assert.ok(src.includes("import { asyncEmailDefine } from './async-email-wiring.mjs';"));
-	assert.ok(src.includes('asyncEmailDefine(ENV, Boolean(dbHandler))'));
+	assert.ok(src.includes("import { asyncEmailDefine } from '../async-email-wiring.mjs';"));
+	assert.ok(src.includes('asyncEmailDefine(ctx.env, Boolean(ctx.dbHandler))'));
 	assert.ok(!src.includes('PHP_IN_DO === \'on\' && ENV.DB_IN_DO === \'on\' && ENV.ASYNC_EMAIL'), 'the old b-dosql-only gate must be gone');
 });
