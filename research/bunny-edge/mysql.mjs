@@ -93,11 +93,16 @@ function queryReply(result) {
 export function createMysqlSession(settings, dial = openMysql) {
 	let connection;
 	let failed;
+	let dialFailure;
 	let calls = 0;
 	return {
 		beginRequest() {
 			calls = 0;
 			failed = null;
+			dialFailure = null;
+		},
+		connectionFailure() {
+			return dialFailure;
 		},
 		async message(raw, fallback) {
 			const parsed = parseMessage(raw);
@@ -111,8 +116,10 @@ export function createMysqlSession(settings, dial = openMysql) {
 				return JSON.stringify(queryReply(await boundedQuery(connection.query(message.mysql), QUERY_MS)));
 			} catch (error) {
 				const failure = JSON.stringify({ ok: false, error: String(error.message), errno: error.errno });
+				// A failed dial can look like missing tables to WordPress during boot.
+				if (!connection) dialFailure = { errno: Number.isInteger(error.errno) ? error.errno : null };
 				// Server statement errors can be handled by WordPress. A transport loss ends this run's session.
-				if (!error.errno || error.timedOut || error.errno === 2013 || error.errno === 2006) {
+				if (dialFailure || !error.errno || error.timedOut || error.errno === 2013 || error.errno === 2006) {
 					connection?.destroy();
 					connection = undefined;
 					failed = failure;

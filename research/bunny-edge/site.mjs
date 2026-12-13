@@ -195,6 +195,8 @@ export async function handle(request) {
 				calls = await sql.endRequest();
 			}
 			phase = 'response';
+			const dialFailure = sql.connectionFailure?.();
+			if (dialFailure) return responseJson({ error: 'mysql-unavailable', ...dialFailure }, 503);
 			const headers = new Headers();
 			for (const [name, values] of Object.entries(page.headers)) {
 				for (const value of values) headers.append(name, value);

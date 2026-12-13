@@ -113,3 +113,44 @@ test('the bridge stops after transport loss and closes each request connection',
 	assert.equal(await session.endRequest(), 1);
 	assert.deepEqual(calls, ['INSERT', 'closed', 'SELECT', 'closed']);
 });
+
+test('a failed MySQL dial is flagged for the HTTP response and never retried within the request', async () => {
+	let dials = 0;
+	const session = createMysqlSession(settings, async () => {
+		dials++;
+		if (dials === 1) throw Object.assign(new Error('server rejected the connection'), { errno: 9000 });
+		return {
+			async query() { return { kind: 'ok', affectedRows: 0, insertId: 0 }; },
+			destroy() {},
+		};
+	});
+	const query = async () => JSON.parse(await session.message('{"mysql":"SELECT 1"}', () => '{}'));
+	session.beginRequest();
+	assert.deepEqual(await query(), { ok: false, error: 'server rejected the connection', errno: 9000 });
+	assert.equal((await query()).ok, false);
+	assert.equal(await session.endRequest(), 0);
+	assert.equal(dials, 1);
+	assert.deepEqual(session.connectionFailure(), { errno: 9000 });
+
+	session.beginRequest();
+	assert.equal(session.connectionFailure(), null);
+	assert.equal((await query()).ok, true);
+	assert.equal(await session.endRequest(), 1);
+});
+
+test('a statement error on an open connection is left for WordPress to handle', async () => {
+	let queries = 0;
+	const session = createMysqlSession(settings, async () => ({
+		async query() {
+			if (++queries === 1) throw Object.assign(new Error('table does not exist'), { errno: 1146 });
+			return { kind: 'ok', affectedRows: 0, insertId: 0 };
+		},
+		destroy() {},
+	}));
+	const query = async () => JSON.parse(await session.message('{"mysql":"SELECT 1"}', () => '{}'));
+	session.beginRequest();
+	assert.equal((await query()).errno, 1146);
+	assert.equal(session.connectionFailure(), null);
+	assert.equal((await query()).ok, true);
+	assert.equal(await session.endRequest(), 2);
+});
