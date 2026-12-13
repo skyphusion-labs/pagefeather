@@ -33,9 +33,9 @@ python3 -I tools/box/box.py destroy <run>                  # exit 0 only when bo
 
 ## Chain box runs
 
-Give each chain a watcher that reports the exit status to the operator. Stop the chain when the watcher ends. Put a time limit or a poll count on each wait, and log the file or marker the chain was waiting for. Use one variable for a log path in both the writer and the wait.
+Give each chain a watcher that reports the exit status to the operator. Stop the chain when the watcher ends. Put a time limit or a poll count on each wait. Log the file or marker and why the wait stopped, for example whether it found the marker or reached its limit. Use one variable for a log path in both the writer and the wait.
 
-Use `set -euo pipefail` and check the HTTP status and required response fields before moving to the next step. If a credential request fails or its response lacks the requested value, stop before creating or releasing the next box. Keep credential values out of the error output.
+Use `set -euo pipefail` and check the HTTP status and required response fields before moving to the next step. A successful pipeline exit still requires those checks. If a credential request fails or its response lacks the requested value, stop before creating or releasing the next box. Keep credential values out of the error output.
 
 ## `create --creds-late`: no creds while third-party code runs (pc1202, TM-PC1202 MUST 3 and M5; RV-CREDS-LATE)
 
