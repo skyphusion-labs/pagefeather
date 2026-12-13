@@ -28,7 +28,7 @@ import { constants as fsc } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
-  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE,
+  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE, AZ_HOST_RE,
 } from './hyperdrive.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
 import { managedMysqlOrigin, managedMysqlTlsMode, sqlModeOk, providerCaps, providerFromHost, resolveProvider } from '../provision/provider-caps.mjs';
@@ -63,7 +63,7 @@ export const CONFIG_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
 // Azure (sprint az1212, #2306). There is no default server: the host is the operator's own (AZ_MYSQL_HOST or --host), an exact
 // <server>.mysql.database.azure.com name. The server's sql_mode is set once, in Terraform (deploy/azure-mysql); this door never
 // writes a server setting (ernst F7).
-export const AZ_HOST_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.mysql\.database\.azure\.com$/;
+export { AZ_HOST_RE }; // defined in hyperdrive.mjs (one definition, also used by the TLS upgrade host check, pagefeather#2399)
 // The names of the per-site database and user: the same rule as deploy/azure-mysql/site_db.py (no underscore, ernst F5).
 export const AZ_NAME_RE = /^[a-z][a-z0-9]{2,31}$/;
 const AZ_PW_RE = /^[A-Za-z0-9]{32,64}$/;
@@ -360,7 +360,7 @@ function planFor(provider, name, env, tlsUpgrade = false) {
   const base = { provider, config_name: name, caching: 'disabled', sql_mode: providerSqlMode(provider) };
   if (provider === 'azure') {
     const reuse = env.HYPERDRIVE_ID ? { reuse_hyperdrive_id: env.HYPERDRIVE_ID } : {};
-    if (reuse.reuse_hyperdrive_id && tlsUpgrade) return { ...base, ...reuse, placement: azurePlacement(env), tls_upgrade: true, note: `would read the existing Hyperdrive config, refuse it unless its host ends .mysql.database.azure.com, and if it is not already ${AZURE_SSLMODE} with the DigiCert Global Root G2 CA, reuse or upload that CA, PATCH only the mtls setting, and read it back (nothing is made on the server; no database or user is created)` };
+    if (reuse.reuse_hyperdrive_id && tlsUpgrade) return { ...base, ...reuse, placement: azurePlacement(env), tls_upgrade: true, note: `would read the existing Hyperdrive config, refuse it unless its host is exactly <server>.mysql.database.azure.com, and if it is not already ${AZURE_SSLMODE} with the DigiCert Global Root G2 CA, reuse or upload that CA, PATCH only the mtls setting, and read it back (nothing is made on the server; no database or user is created)` };
     if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, placement: azurePlacement(env), note: 'would read the existing Hyperdrive config and reuse it (nothing is made on the server; no database or user is created)' };
     return { ...base, placement: azurePlacement(env), host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
       admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
@@ -547,6 +547,17 @@ async function finish(io, result) {
 // multi-line one, is removed from it, so a token cannot reach stderr by any path.
 export const describeError = scrubError;
 
+// AZ_TLS_UPGRADE is the env form of --tls-upgrade (pagefeather#2399). Unset, empty or 0 is off; 1 is on; ANY other value
+// (true, yes, "1 ") is refused, because a silent off on a typo is the same defect as a silent ignore. The env form with --check
+// refuses like the flag form. Called where the merged value is read (main), before the preflight and before any request.
+export function resolveTlsUpgrade(opts, env) {
+  const v = env.AZ_TLS_UPGRADE;
+  if (v !== undefined && v !== '' && v !== '0' && v !== '1') throw new Error('AZ_TLS_UPGRADE must be unset, empty, 0 or 1 (1 upgrades an existing config); refused');
+  const on = Boolean(opts.tlsUpgrade) || v === '1';
+  if (on && opts.check) throw new Error('--tls-upgrade or AZ_TLS_UPGRADE=1 changes a config: do not combine it with --check (unset AZ_TLS_UPGRADE)');
+  return on;
+}
+
 // The entry point. The bin (bin/shell.mjs) calls this directly; it never relies on the isMain guard below (#1733 T2).
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const { provider, opts } = parseArgs(argv);
@@ -555,10 +566,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (opts.host !== undefined) env = { ...env, AZ_MYSQL_HOST: opts.host };
   // --placement is the azure region of the server (a name, not a secret). The same input as PLACEMENT; the flag wins (#2367).
   if (opts.placement !== undefined) env = { ...env, PLACEMENT: opts.placement };
+  const tlsUpgrade = resolveTlsUpgrade(opts, env);
   const io = {
     env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
     acct: env.CLOUDFLARE_ACCOUNT_ID || env.ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
-    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun), check: Boolean(opts.check), tlsUpgrade: Boolean(opts.tlsUpgrade) || env.AZ_TLS_UPGRADE === '1',
+    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun), check: Boolean(opts.check), tlsUpgrade,
     mysqlTfDir: join(here, '..', 'mysql'),
   };
   const result = await onboard(provider, io);
