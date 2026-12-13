@@ -74,6 +74,11 @@ the term order after assignment and checks that clearing tags preserves the
 assigned categories. Run with and without `--prime-rest-terms` to compare
 the SQL request counts for the same workload.
 
+Add `--local-sql-mode` with `--http-sql --profile-sql` to test returning the
+translator's resolved session SQL mode from the bridge. The profile reports
+how often the projection went to SQLite. The experiment applies only to
+that projection on an open SQL session.
+
 The local HTTP SQL bridge also batches translator metadata for the five core
 tables used during post publishing. It holds the results for one request
 and refreshes after schema-changing or unrecognized writes. Databases with

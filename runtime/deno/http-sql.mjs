@@ -7,6 +7,9 @@ const execute = (sql, args = []) => ({ type: 'execute', stmt: { sql, args } });
 const foreignKeysOn = 'PRAGMA foreign_keys = ON';
 const driverVersionSql = 'SELECT value FROM `_wp_sqlite_global_variables` WHERE name = ?';
 const driverVersionKey = '_wp_sqlite_driver_version';
+const sqlModeColumn = '@@SESSION.sql_mode';
+const sqlModeProjection = 'SELECT ? AS `' + sqlModeColumn + '`';
+const sqlModeValue = /^(?:[A-Z][A-Z0-9_]*(?:,[A-Z][A-Z0-9_]*)*)?$/;
 const transactionSql = new Map([
 	['commit', 'COMMIT'], ['ddl', 'COMMIT'], ['rollback', 'ROLLBACK'],
 	['savepoint', 'SAVEPOINT'], ['rollback_to', 'ROLLBACK TO'], ['release', 'RELEASE'],
@@ -46,7 +49,7 @@ function sqlReply(result) {
 	};
 }
 
-export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema = false, prefetchDriverVersion = false, token } = {}) {
+export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema = false, prefetchDriverVersion = false, localSqlMode = false, token } = {}) {
 	const url = new URL(endpoint);
 	if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/v2/pipeline' ||
 		url.username || url.password || url.search || url.hash) {
@@ -178,6 +181,14 @@ export function connectLocalHttpSql(endpoint, fetcher = fetch, { prefetchSchema 
 						], false, 1);
 						driverVersion = version;
 						return JSON.stringify(sqlReply(result));
+					}
+					if (localSqlMode && baton && m.sql === sqlModeProjection && params.length === 1 &&
+						typeof params[0] === 'string' && sqlModeValue.test(params[0])) {
+						// The translator already resolved its session mode. This
+						// projection reads only the supplied value.
+						return JSON.stringify(sqlReply({
+							rows: [[argument(params[0])]], cols: [{ name: sqlModeColumn }], affected_row_count: 0,
+						}));
 					}
 					if (schema) {
 						const sql = m.sql.trim().replace(/\s+/g, ' ');

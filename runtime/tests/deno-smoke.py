@@ -112,6 +112,8 @@ def summarize_sql(label, profile, count, prefetch_driver_version=None):
             else:
                 exact_reads.clear()
     print(f"SQL profile for {label}: {count} HTTP calls, {dict(kinds)}")
+    sql_mode = "SELECT ? AS `@@SESSION.sql_mode`"
+    print(f"  SQL mode projections sent to SQLite: {shapes[sql_mode]}")
     print("  Calls by operation and first table:", ", ".join(
         f"{operation} {table}={n}" for (operation, table), n in families.most_common()
     ))
@@ -215,6 +217,7 @@ def check_rest_terms(client, origin, post_id, profile):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--http-sql", action="store_true")
+    parser.add_argument("--local-sql-mode", action="store_true")
     parser.add_argument("--profile-sql", action="store_true")
     parser.add_argument("--no-option-prime", action="store_true")
     parser.add_argument("--no-schema-prefetch", action="store_true")
@@ -227,6 +230,8 @@ def main():
         parser.error("--prime-rest-terms requires --http-sql --profile-sql")
     if args.prefetch_driver_version and not args.profile_sql:
         parser.error("--prefetch-driver-version requires --profile-sql to verify the batch")
+    if args.local_sql_mode and not args.http_sql:
+        parser.error("--local-sql-mode requires --http-sql")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -241,6 +246,8 @@ def main():
             serve_env[SQL_TOKEN_ENV] = secrets.token_hex(32)
             sql_address = stack.enter_context(http_sql_fixture(data, profile, serve_env))
         backend = [f"http://{sql_address}/v2/pipeline"] if sql_address else []
+        if args.local_sql_mode:
+            backend.append("--local-sql-mode")
         if args.no_option_prime:
             backend.append("--no-option-prime")
         if args.no_schema_prefetch:
