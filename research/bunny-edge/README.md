@@ -4,6 +4,9 @@ Can a single WordPress site use the Pagefeather engine in Bunny Edge Scripting
 and keep its data in Bunny Database? This research starts with a local Deno
 test. It measures SQL round trips before an edge deployment.
 
+Use the [team handoff](HANDOFF.md) for the combined MySQL and media candidate,
+its disposable fixture, and the installation and conformance research plan.
+
 ## What was tested
 
 On 2026-12-12, the pinned PHP 8.3.36 engine ran under stock Deno 2.9.9.
@@ -216,3 +219,34 @@ probe before connecting WordPress; omit it or set it to `0` for WordPress.
 Use distinct random secrets for `PROBE_TOKEN` and `WORDPRESS_SALT`, with
 64 lowercase hexadecimal digits for the salt. Keep the environment file and
 the WordPress password outside the repository.
+
+## Save media and fonts in Bunny Storage
+
+Create a private Storage zone for WordPress media. Its HTTP API endpoint
+includes the zone name and trailing slash, for example
+`https://ny.storage.bunnycdn.com/your-media-zone/`. Set
+`BUNNY_STORAGE_ENDPOINT` to that URL. Store the zone password in
+`BUNNY_STORAGE_ACCESS_KEY` as a script secret. Use the zone password from
+the Storage dashboard. [Bunny Storage HTTP API](https://bunny.net/docs/storage/http)
+
+The probe uses the existing WordPress upload stream. Media keys start with
+`uploads/`. Font Library files go under `uploads/fonts/`. WordPress serves
+both under `/wp-content/uploads/` through the token-gated Edge Script.
+The probe sends `Cache-Control: no-store` for these responses.
+
+Run the smoke test against an installed disposable site with a WordPress
+application password for the synthetic admin. Pass an independent copy
+of the Storage API URL and password in a private JSON file with the
+fields `endpoint` and `accessKey`.
+
+```sh
+python3 -B research/bunny-edge/media-smoke.py "$bunny_origin" \
+  --token-file "$probe_token_file" --password-file "$application_password_file" \
+  --storage-access-file "$storage_access_file" --font "$woff2_test_file"
+```
+
+The test sends the Media and Font Library uploads to WordPress. It reads
+the exact bytes through the Edge Script and the private Storage API, then
+checks both files disappear when deleted in WordPress. The private API
+honors byte ranges and conditional reads. The tested script's pull zone
+did not pass the browser's `Range` or `If-None-Match` headers to the script.

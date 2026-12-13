@@ -1,0 +1,186 @@
+# Bunny Edge installation and conformance handoff
+
+Start after #2421 merges and the release candidate freeze lifts. Use the
+follow-up revision for both tracks. Record its Git SHA, the engine lock,
+the asset digests, and the SQL backend in every run.
+
+## 1. Reproduce the candidate
+
+Begin with MySQL for the WooCommerce arm. Use a fresh Azure MySQL Flexible
+Server 8.0 B1ms in East US for the first replication of the measured run.
+Use a fresh Bunny Database for the SQLite arm. Use the same WordPress and
+WooCommerce versions, guest flags, virtual product, offline bank transfer,
+and legacy order tables for both. No real user data or payments are needed.
+The current component measurements are in [the results](../../docs/results.md#bunny-edge-scripting-media-storage).
+
+### Resources and build
+
+Use your own Bunny account. Create one disposable standalone Edge Script.
+Use its `bunny.run` system URL. Create a Storage zone and pull zone for the
+public engine and site archive. Create a separate private Storage zone for
+uploads and fonts. Enable cookies on the script pull zone. Keep media storage
+off the public asset pull zone.
+
+For MySQL, create a dedicated resource group and an empty schema. Give a
+site user access to that schema only. The fixture needs SELECT, INSERT,
+UPDATE, DELETE, CREATE, DROP, ALTER, and INDEX. Require TLS. Configure the
+Azure firewall for the installing workstation and the Bunny addresses used
+by the site. Check observed egress against the published address feed.
+Log the time each Azure firewall change takes to become effective. [Bunny IPv4 feed](https://api.bunny.net/system/edgeserverlist/plain) and [Azure firewall rules](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-networking-public)
+
+For the SQLite arm, create a fresh Bunny Database and a short-lived
+full-access token. Use the database's `/v2/pipeline` endpoint.
+
+From the repository root, prepare the engine and build the WooCommerce
+fixture. Copy each build before changing its backend. These commands write
+generated files under `runtime/build/`. Use a clean research checkout.
+
+```sh
+umask 077
+fixture_dir=$(mktemp -d)
+fixture_dir=$(cd "$fixture_dir" && pwd -P)
+bash runtime/deno/prepare.sh
+ENGINE=a WOO=1 bash runtime/build.sh
+cp runtime/vendor/php_8_3.wasm "$fixture_dir/php.wasm"
+cp runtime/build/site.zip "$fixture_dir/site.zip"
+bash research/bunny-edge/bundle.sh "$fixture_dir"
+shasum -a 256 "$fixture_dir/php.wasm" "$fixture_dir/site.zip"
+```
+
+Use `ENGINE=d1` for a separate SQLite fixture directory. Upload the two
+asset files to the asset zone as `/php.wasm` and `/site.zip`. Use Deno 2.9.9
+for fixture preparation and Bunny CLI 0.25.0 for the deploy. The bundle
+command pins esbuild. [Package preparation](../../runtime/deno/README.md)
+
+### Configuration and fixture install
+
+Save configuration in a mode 0600 environment file in the private fixture
+directory. Keep the administrator password in a separate mode 0600 file.
+Put no credentials in the repository or the shell command line.
+
+| Variables | Value |
+| --- | --- |
+| `PROBE_ORIGIN`, `PROBE_ASSETS` | Edge Script HTTPS system origin and the asset pull zone's HTTPS system origin. |
+| `PHP_WASM_SHA256`, `SITE_ZIP_SHA256` | The two digests from the build step. |
+| `PROBE_TOKEN`, `WORDPRESS_SALT` | Two separate random 64-character hexadecimal strings. Store them as secrets. |
+| `BUNNY_STORAGE_ENDPOINT`, `BUNNY_STORAGE_ACCESS_KEY` | The private media zone API URL with its trailing slash, and the zone password as a secret. |
+| `PROBE_DB` | `mysql` or `sqlite`. |
+| `BUNNY_MYSQL_HOST`, `BUNNY_MYSQL_PORT`, `BUNNY_MYSQL_DATABASE`, `BUNNY_MYSQL_USER`, `BUNNY_MYSQL_PASSWORD` | MySQL DNS hostname, port (default 3306), schema, site user, and site user password as a secret. Use the server's DNS name for certificate verification. |
+| `BUNNY_MYSQL_CA_1` through `BUNNY_MYSQL_CA_4` | Optional consecutive pieces of the base64-encoded public CA bundle. Keep each piece below 2 KB. Deno uses its trust store when these are absent. |
+| `BUNNY_SQL_URL`, `BUNNY_SQL_TOKEN`, `PROBE_OPTIMIZED` | For SQLite, set the pipeline URL, database token as a secret, and `1` for the measured SQL settings. |
+
+For Azure, use the recommended CA certificates. The following command
+prints only the public certificate pieces so you can append them to the
+environment file. Pass your public PEM bundle as the final argument.
+[Azure MySQL TLS guidance](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/security-tls-how-to-connect)
+
+```sh
+python3 - "$public_ca_bundle" <<'PY'
+import base64
+import sys
+from pathlib import Path
+
+encoded = base64.b64encode(Path(sys.argv[1]).read_bytes()).decode()
+assert len(encoded) <= 4 * 1800
+for index, offset in enumerate(range(0, len(encoded), 1800), 1):
+    print(f'BUNNY_MYSQL_CA_{index}={encoded[offset:offset + 1800]}')
+PY
+```
+
+Use the same origin, database settings, and asset hashes for the fixture
+and the Edge Script. Prepare the fixture from the workstation. Allow only
+the MySQL hostname and port for the MySQL arm. Omit that network permission
+for the SQLite arm, which writes a local SQLite file.
+
+```sh
+deno run --no-prompt --env-file="$fixture_dir/site.env" \
+  --allow-env --allow-read="$fixture_dir" --allow-write="$fixture_dir" \
+  --allow-net="$mysql_host:$mysql_port" \
+  "$fixture_dir/prepare-fixture.mjs" "$fixture_dir" "$admin_password_file" --woo
+```
+
+The command installs WordPress, activates WooCommerce, creates the
+synthetic product, and writes `product.json` and a private application
+password file named `wp-password`. The fixture does not enable a browser
+installer. For SQLite, run [seed.py](seed.py) to import the local database
+into the empty Bunny Database as shown in [the probe reproduction steps](README.md#reproduce-the-disposable-run).
+
+Push the environment to the disposable script with Bunny CLI. Mark the
+probe token, salt, database password or token, and private media zone
+password as secrets. Publish the bundle with
+`bunny scripts deploy "$fixture_dir/wordpress.mjs" "$script_id"`. Wait for
+that deployment to respond before starting the smoke tests.
+
+### Release to the two research tracks
+
+Run both checkout commands and the media smoke on the fresh site. Use the
+same authorized fixture file for reads of the saved order and the
+synthetic attachment. Keep the media checks for SQLite and MySQL.
+
+```sh
+for checkout_path in classic store-api; do
+  python3 -B research/bunny-edge/woo-smoke.py "$bunny_origin" \
+    --fixture "$fixture_dir" --token-file "$probe_token_file" --path "$checkout_path"
+done
+python3 -B research/bunny-edge/media-smoke.py "$bunny_origin" \
+  --token-file "$probe_token_file" --password-file "$fixture_dir/wp-password" \
+  --storage-access-file "$storage_access_file" --font "$woff2_test_file"
+```
+
+The storage access file contains the private API endpoint and zone password
+as shown in [the media instructions](README.md#save-media-and-fonts-in-bunny-storage).
+Success means checkout confirms the order, the order read confirms its
+status and line item, and Media and Font Library files are readable and
+removable through the saved site URLs. After the run, remove the script,
+its pull zone, the asset pull zone and Storage zone, the private media
+zone, and the SQLite database or Azure resource group. Verify each deletion.
+Keep the provisioned resource IDs in a private run ledger until then.
+
+## 2. Conformance research
+
+Start one worker per disposable site. Use the pins in
+[tests/conformance/pins.env](../../tests/conformance/pins.env) and the
+[conformance run rules](../../docs/engineering/conformance.md). Run WordPress,
+WooCommerce browser and API, and Gutenberg. Use local Chromium for the
+first arm and for Gutenberg keyboard tests. Record the upstream pin,
+browser version, profile, and known exclusions beside each result. Stock
+is a separate run at the same pins.
+
+The existing runner provisions Cloudflare sites. The first Bunny task
+is to attach its suite runners to an installed Bunny fixture. Keep that
+handoff separate from provisioning changes. Supply the probe header only
+for the exact site origin, including browser contexts and the seed
+client. Redact it from traces alongside cookies and Authorization. Check
+that cross-origin requests get no probe header before the first suite run.
+
+Keep the SQLite Store API timeout as a named case. A 504 can follow a
+committed order. On a fresh disposable fixture, run `woo-smoke.py` with
+`--path store-api --observe-retry`. This reports orders for that synthetic
+buyer before and after submitting the same cart again. Record the
+customer-visible result, order count, stock, and final cart state. The
+command still reports the original checkout failure. No result is
+excluded solely because its checkout timed out.
+
+Use one store state per arm. Include the media and font smoke because the
+upstream WordPress suite's media coverage does not prove persistence. Save
+pass, fail, skipped, and classified failure counts using the existing
+[run rules](../../docs/engineering/conformance.md).
+
+## 3. Installation research
+
+Start from a fresh account and checkout at the same revision. Have the
+installer follow this runbook without the prototype's local files or
+credentials. Record time to create resources, obtain credentials, build and
+upload assets, get the first home page, place the first order, and remove
+all resources. Record the first error and the exact recovery command at
+each failed step.
+
+Interrupt a fixture install before it writes `wp-password`. Keep its
+resource IDs and note the last completed step. Run the same preparation
+command against the same resources and check the site, product, and
+asset URLs. For SQLite, import only after local preparation and into an
+empty remote database. If the remote import fails, verify it rolled back
+before retrying. Use a fresh database if remote state is uncertain.
+After the successful checkout, perform and verify teardown. Repeat on a
+second fresh run so a leftover firewall rule or fixture cannot hide a
+missing step.

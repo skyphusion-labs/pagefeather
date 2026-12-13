@@ -7,6 +7,7 @@
 //
 // Values come back as php/hyperdrive-db.php expects: a text column as a UTF-8
 // string, a binary-charset column (63) as {"$b": base64}, NULL as null.
+import { connect } from 'cloudflare:sockets';
 import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
