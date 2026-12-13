@@ -23,7 +23,7 @@ mkcopy() {
 run() {
   local c=$1; shift
   : > "$T/tf.log"
-  OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" TF_LOG="$T/tf.log" ACCOUNT_ID=test-account "$@" 2>&1)
+  OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" TF_LOG="$T/tf.log" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$@" 2>&1)
   RC=$?
 }
 tfcalls() { wc -l < "$T/tf.log" | tr -d ' '; }

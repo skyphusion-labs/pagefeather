@@ -76,8 +76,8 @@ if [ ! -s "$T/port" ] || ! kill -0 "$SRV" 2>/dev/null; then
   echo "$fails failing case(s)"
   exit 1
 fi
-export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=test
-ACCOUNT_ID=test
+export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 . "$HERE/../lib.sh"
 B=wp-wfp-t-media
 

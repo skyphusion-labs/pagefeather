@@ -36,7 +36,7 @@ IN_CI = bool(os.environ.get("CI"))
 BASE_PATH = os.environ.get("PATH", "/usr/bin:/bin")
 BASE_ENV = {"PATH": BASE_PATH, "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
 Z = "0123456789abcdef0123456789abcdef"
-ACC = "acc1"
+ACC = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 FB = "fallback.zone.example"
 CH = "GET /zones/%s/custom_hostnames?per_page=1" % Z
 fails = 0

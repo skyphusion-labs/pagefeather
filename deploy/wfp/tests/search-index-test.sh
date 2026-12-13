@@ -43,7 +43,7 @@ run_case() { # run_case <label> <fn> <site> <state json> <want rc> <want writes>
 	local label=$1 fn=$2 s=$3 state=$4 want_rc=$5 want_w=$6 want_text=${7:-} extra=${8:-} rc out w
 	echo "$state" > "$T/state.json"; rm -f "$T/state.json.writes"
 	out=$(
-		WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test ACCOUNT_ID=test-account
+		WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 		export WFP_API CLOUDFLARE_API_TOKEN ACCOUNT_ID
 		# shellcheck disable=SC2163
 		[ -z "$extra" ] || export "$extra"
@@ -90,7 +90,7 @@ run_case "S1 the description read fails after the state read answered present: e
 run_case "no snapshot_token to make the marker from: stops before the create, zero writes" ensure_search_index one '{"indexes": []}' 1 0 "marker cannot be made" TF_NOTOKEN=1
 # Another site's index is never touched: after "remove present", two's is still there.
 echo '{"indexes": ["wp-wfp-one-search", "wp-wfp-two-search"]}' > "$T/state.json"
-( WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test ACCOUNT_ID=test-account; export WFP_API CLOUDFLARE_API_TOKEN ACCOUNT_ID
+( WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; export WFP_API CLOUDFLARE_API_TOKEN ACCOUNT_ID
   # shellcheck disable=SC1090
   . "$LIB"; remove_search_index one >/dev/null 2>&1 )
 if python3 -I -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["indexes"] == ["wp-wfp-two-search"] else 1)' "$T/state.json"; then echo "PASS remove leaves another site index"; else echo "FAIL remove leaves another site index"; fails=$((fails + 1)); fi
@@ -118,7 +118,7 @@ assert s.count(old) == 1, "the text to mutate is not in lib.sh"
 open(sys.argv[1], "w").write(s.replace(old, '  echo "  search index $n exists"; return 0\n' + old))
 PY
 echo '{"indexes": ["wp-wfp-one-search"], "descs": {"wp-wfp-one-search": "pagefeather-site:one:0000"}}' > "$T/state.json"; rm -f "$T/state.json.writes"
-mout=$( WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test ACCOUNT_ID=test-account; export WFP_API CLOUDFLARE_API_TOKEN ACCOUNT_ID
+mout=$( WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; export WFP_API CLOUDFLARE_API_TOKEN ACCOUNT_ID
   # shellcheck disable=SC1091
   . "$mut/wfp/lib.sh"; ensure_search_index one 2>&1 ); mrc=$?
 if [ "$mrc" = 0 ]; then echo "PASS MUTANT the old 'present is kept': another site index is bound (exit 0), so case 27a goes red"; else echo "FAIL MUTANT did not load (exit $mrc)"; fails=$((fails + 1)); fi

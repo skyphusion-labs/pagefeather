@@ -23,8 +23,8 @@ T=$(cd "$(mktemp -d)" && pwd -P)   # physical, as lib.sh ROOT and the rollback m
 python3 -I "$HERE/fake-s3.py" "$T/port" & S3PID=$!
 trap 'kill $S3PID 2>/dev/null; wait $S3PID 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
-export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=test
-ACCOUNT_ID=test
+export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 # shellcheck disable=SC1091
 . "$HERE/../lib.sh"
 ROOT=$T/root; mkdir -p "$ROOT/deploy/wfp"; cp -p "$REPO/deploy/wr" "$ROOT/deploy/wr"; cp -p "$REPO/deploy/wfp/obs_settings.py" "$ROOT/deploy/wfp/"

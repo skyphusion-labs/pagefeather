@@ -24,7 +24,7 @@ WFP = os.path.normpath(os.path.join(HERE, ".."))
 BASE_PATH = os.environ.get("PATH", "/usr/bin:/bin")
 Z1 = "0123456789abcdef0123456789abcdef"
 Z2 = "fedcba9876543210fedcba9876543210"
-ACC = "acc1"
+ACC = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 fails = 0
 hits = []
 
