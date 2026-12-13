@@ -8,7 +8,7 @@
 # Each zip is checked against its pinned SHA-256. Refused (non-zero exit, so the build stops):
 #   - a slug that is not in the list (#457: it was skipped with exit 0, so a mistyped PLUGINS
 #     slug shipped a build without that plugin and no message);
-#   - a SHA-256 mismatch;
+#   - a SHA-256 mismatch or a zip entry outside the pinned slug directory;
 #   - a symbolic link in an unzipped tree (zip follows links; content.sh refuses them too);
 #   - a child theme whose parent (Template: in style.css) is neither fetched in this run nor
 #     already in the themes directory.
@@ -57,6 +57,30 @@ while read -r slug ver sha _; do
   # The SHA-256 check below refuses the fallback once the plugin moves on.
   fetch_zip "$z" "$sha" "https://downloads.wordpress.org/$kind/$slug.$ver.zip" \
     "https://downloads.wordpress.org/$kind/$slug.zip" || { echo "fetch: $kind $slug $ver: the zip could not be fetched or does not match the pinned SHA-256; refused" >&2; exit 1; }
+  # Inspect the pinned archive before touching the existing install.
+  if ! python3 -I - "$z" "$slug" <<'PYZIP'
+import sys
+import zipfile
+
+path, slug = sys.argv[1:]
+try:
+    with zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+        for entry in entries:
+            name = entry.orig_filename
+            parts = name.removesuffix("/").split("/")
+            if (not name.startswith(slug + "/") or "\\" in name or "\x00" in name
+                    or any(part in ("", ".", "..") for part in parts)):
+                sys.exit(1)
+        if not entries:
+            sys.exit(1)
+except (OSError, ValueError, zipfile.BadZipFile):
+    sys.exit(1)
+PYZIP
+  then
+    echo "fetch: $kind $slug: the zip is unreadable, empty or has an entry outside $slug/; refused" >&2
+    exit 1
+  fi
   rm -rf "${dest:?}/$slug"
   unzip -q "$z" -d "$dest"
   [ -d "$dest/$slug" ] || { echo "fetch: $kind $slug: the zip has no $slug/ directory; refused" >&2; exit 1; }

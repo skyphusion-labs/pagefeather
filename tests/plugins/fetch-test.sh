@@ -8,13 +8,15 @@ fails=0
 check() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: got '$2', want '$3'"; fails=$((fails + 1)); fi; }
 export FETCH_CACHE="$T/cache"
 mkdir -p "$FETCH_CACHE/plugins" "$FETCH_CACHE/themes"
-# mkzip <kind> <slug> <ver> [style.css text] [link]: a zip with <slug>/ in the cache; prints its SHA-256.
+# mkzip <kind> <slug> <ver> [style.css text] [link] [extra entry]: a zip with <slug>/ in the cache; prints its SHA-256.
 mkzip() {
-  python3 -I - "$FETCH_CACHE/$1s/$2-$3.zip" "$2" "${4:-}" "${5:-}" <<'PY'
+  python3 -I - "$FETCH_CACHE/$1s/$2-$3.zip" "$2" "${4:-}" "${5:-}" "${6:-}" <<'PY'
 import hashlib, sys, zipfile
-out, slug, style, link = sys.argv[1:5]
+out, slug, style, link, extra = sys.argv[1:6]
 with zipfile.ZipFile(out, "w") as z:
     z.writestr(slug + "/main.php", "<?php // " + slug + "\n")
+    if extra:
+        z.writestr(extra, "extra file")
     if style:
         z.writestr(slug + "/style.css", style)
     if link:
@@ -94,6 +96,15 @@ check "a persistent mismatch costs three attempts" "$(grep -c '^call$' "$T/bad" 
 check "a persistent mismatch leaves no cache entry or partial" "$(find "$FETCH_CACHE/plugins" -name 'bad-sha-*' | wc -l | tr -d ' ')" 0
 D=$T/p4; check "a symbolic link in the zip is refused" "$(run "$D" "$D" linked-plugin)" 1
 check "  and the linked tree is removed" "$(ls -A "$D" | wc -l | tr -d ' ')" 0
+for extra in foreign/main.php foreign.php; do
+  hash=$(mkzip plugin extra-plugin 1.0 "" "" "$extra")
+  echo "extra-plugin 1.0 $hash" > "$T/extra.txt"
+  D="$T/extra-$extra"
+  mkdir -p "$D/extra-plugin"
+  touch "$D/extra-plugin/keep.php"
+  check "zip with $extra is refused" "$(SUITE=$T/extra.txt run "$D" "$D" extra-plugin)" 1
+  check "zip with $extra leaves only the installed plugin" "$(find "$D" -type f | sed "s|^$D/||")" extra-plugin/keep.php
+done
 D=$T/p5; check "no slug: every plugin of the list is tried (the c1 build) and the bad pins stop it" "$(run "$D" "$D")" 1
 D=$T/t1; check "control: a pinned theme installs" "$(run "$D" --themes "$D" base-theme)" 0
 check "  its files are there" "$(ls "$D")" "base-theme"
