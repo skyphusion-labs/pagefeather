@@ -100,6 +100,7 @@ MYSQL_PROVIDER=${MYSQL_PROVIDER:-planetscale}   # az1212 #2309: planetscale (def
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
 OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""   # ab1210 #2154
 BOOT_SQL_PREFETCH=${BOOT_SQL_PREFETCH:-}   # bq1211 #2201 item 3, #2246
+ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 FORBID_TAG=pc1202; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
@@ -311,6 +312,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   case $WP_STORE in ""|preloaded) ;; *) echo "WP_STORE must be unset or preloaded, not $WP_STORE"; bad=1;; esac
   [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: b-dosql loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
+  [[ $ARM_SECS =~ ^[1-9][0-9]{3,4}$ ]] && [ "$ARM_SECS" -ge 1800 ] && [ "$ARM_SECS" -le 36000 ] || { echo "ARM_SECS must be a whole number of seconds from 1800 to 36000: refused (its value is not printed)"; bad=1; }   # rc1212 #2232
   for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache) ;; *) echo "ARMS may name wp, wc, wc-api, serial and cache, not $a"; bad=1;; esac; done
   case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off: refused"; bad=1;; esac   # pq1210 #2101
   [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }
@@ -399,6 +401,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "pagefeather_sha=$(git -C "$PFD" rev-parse HEAD 2>/dev/null) requested=${PF_SHA:-unset}"
     echo "job_script_sha256=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)"
     echo "sites: wp=$SITE_WP wc=$SITE_WC wc-api=$SITE_WCAPI; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
+    echo "arm time limit: ARM_SECS=$ARM_SECS s per suite arm (rc1212 #2232)"
     echo "tier: kind=$SITE_KIND PF_TIER=$PF_TIER_VAL arms=$ARMS (b-dosql: WfP; kind a and approach A: Hyperdrive, BL1681-ANSWER)"
     echo "stack: account $(cred CLOUDFLARE_ACCOUNT_ID | cut -c1-8)... (a test account; the production account is refused) tag=$SITE_TAG namespace=${NAMESPACE:-none} outbound=${OUTBOUND_NAME:-none} sitemap_title=${SITEMAP_TITLE:-none} site_map_id=${STACK_SITEMAP:+${STACK_SITEMAP:0:8}...} state_bucket=$STATE_BUCKET_NAME"
     [ "$SITE_KIND" = b-dosql ] || echo "database: $MYSQL_PROVIDER, one database per site (made by the lead); HYPERDRIVE_PROVIDER=$MYSQL_PROVIDER, object-cache versions cache expected $([ "$MYSQL_PROVIDER" = azure ] && echo ON || echo OFF); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
@@ -542,7 +545,9 @@ ver=$(cfapi tokens/verify) || ver=""
 tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 # RV-1629c: the token must outlive the run (the job's own time budget). Refuse to start if its expiry is earlier; say so if it cannot be read.
-ARM_SECS=36000; BUDGET=$((3 * ARM_SECS + 7200))   # three arms at their time limit, plus installs, adds and the finalize
+NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial) XTRA=$((XTRA + 1800));; cache) XTRA=$((XTRA + 2700));; esac; done   # rc1212 #2232: the serial and cache arm bounds (1800; 2400 plus the 300 evidence read)
+BUDGET=$((NSUITE * ARM_SECS + XTRA + 7200))   # each named suite arm at its time limit (ARM_SECS), the serial and cache bounds, plus installs, adds and the finalize
+log "token budget: $BUDGET s (ARM_SECS=$ARM_SECS per suite arm, $NSUITE suite arms)"
 printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
 [ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }
 AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1)
