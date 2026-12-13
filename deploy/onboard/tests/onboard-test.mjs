@@ -264,6 +264,19 @@ await ok('azure REUSE: with HYPERDRIVE_ID it verifies and does NOT recreate, run
   return r.reused === true && r.hyperdrive_id === id && !fetchImpl.calls.some((c) => c.method === 'POST') && run.calls.length === 0 && !/MADE_BY|AZ_/.test(text)
     && fetchImpl.calls.find((c) => c.method === 'GET').path.endsWith(id);
 });
+await ok('azure REUSE: a missing or non-Azure origin host is refused before any write', async () => {
+  const id = 'fedcba9876543210fedcba9876543210';
+  for (const host of [undefined, 'db.example.com', 'srv1.mysql.database.azure.com.example.com']) {
+    const fetchImpl = fakeFetch(() => ({ obj: { success: true, result: { id, origin: { host, user: SITE_USER } } } }));
+    const run = siteDbRun();
+    const io = makeIo({ env: { HYPERDRIVE_ID: id, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run });
+    let message;
+    try { await onboard('azure', io); } catch (error) { message = error.message; }
+    if (!/origin host must be/.test(message || '') || fetchImpl.calls.length !== 1
+      || fetchImpl.calls[0].method !== 'GET' || run.calls.length !== 0) return false;
+  }
+  return true;
+});
 await ok('azure REUSE: a config that runs as the admin login is refused', async () => {
   const fetchImpl = fakeFetch(cfHandler);
   let m = null;
