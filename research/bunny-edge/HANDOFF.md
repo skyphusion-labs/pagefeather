@@ -264,6 +264,15 @@ same New Jersey runner received 503 for all nine requests with egress
 blocked and 200 for all nine with a temporary open rule. Keep that rule
 limited to disposable diagnostics. [Live results](../../docs/results.md#automated-bunny-edge-deployment)
 
+For the December 13 New Jersey runner, the three networks in the example
+also needed `--bunny-network 79.127.243.187/32` and
+`--bunny-network 138.199.40.58/32`. Both addresses were in the Bunny
+feed. The site passed three rounds of the home, login, REST index, and
+both marker checks with those scoped rules. The full WordPress suite ran
+22 tests. Nineteen passed and three failed their cache-control assertions.
+The observation applies to that runner location. Check egress and run the
+marker check again when you change locations. [Live results](../../docs/results.md#automated-bunny-edge-deployment)
+
 Use the same handoff to extend the runner to WooCommerce and Gutenberg.
 Teardown stays with the deployment example.
 
