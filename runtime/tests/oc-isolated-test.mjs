@@ -15,7 +15,7 @@ const ok = (name, cond) => { console.log((cond ? 'PASS ' : 'FAIL ') + name); if 
 // The object cache is defined for approach A (dbHandler set), off by default, and
 // only when it is NOT a b-dosql deploy.
 ok('approach-A object cache is gated on dbHandler + OBJECT_CACHE=on, not DB_IN_DO',
-	src.includes("dbHandler && ENV.DB_IN_DO !== 'on' && ENV.OBJECT_CACHE === 'on'"));
+	src.includes("ctx.dbHandler && ctx.env.DB_IN_DO !== 'on' && ctx.env.OBJECT_CACHE === 'on'"));
 ok("approach A defines JS_OBJECT_CACHE", src.includes("define('JS_OBJECT_CACHE', true);"));
 ok('approach A sets the persist-group allowlist', src.includes("define('JS_OBJECT_CACHE_PERSIST_GROUPS', "));
 ok('approach A sets the bounded TTL', src.includes("define('JS_OBJECT_CACHE_TTL', "));
