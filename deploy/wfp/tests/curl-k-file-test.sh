@@ -1,8 +1,7 @@
 #!/bin/bash
-# The curl config used by deploy/wfp/lib.sh api (#581).
-# The token is written to a mode-600 file from mktemp and passed with -K.
-# It is never on curl's argv. The file is removed when the call's shell exits,
-# including when curl fails and the script exits non-zero.
+# deploy/wfp/lib.sh api sends curl its authorization config on stdin (#2207).
+# The token is absent from curl's argv and temporary files while the request is in flight.
+# The temporary directory is cleaned up on success and failure.
 #   deploy/wfp/tests/curl-k-file-test.sh [another lib.sh]
 # Needs bash, curl, python3. Exits 0 only when every case holds.
 set -u
@@ -71,7 +70,7 @@ child=$!
 args=""
 kpid=""
 for _ in $(seq 1 40); do
-  kpid=$(ps -ax -o pid=,args= | awk -v p=":$PORT/slow" 'index($0, p) && index($0, "curl") {print $1; exit}')
+  kpid=$(ps -ax -o pid=,args= | awk -v p=":$PORT/slow" 'index($0, p) && $2 ~ /(^|\/)curl$/ {print $1; exit}')
   if [ -n "$kpid" ]; then
     args=$(ps -o args= -p "$kpid" 2>/dev/null || true)
     [ -n "$args" ] && break
@@ -79,31 +78,13 @@ for _ in $(seq 1 40); do
   sleep 0.05
 done
 check "curl was running while its argv was read" "$([ -n "$args" ] && echo yes || echo no)" "yes"
-kpath=$(printf '%s\n' "$args" | sed -n 's/.* -K \([^ ]*\).*/\1/p')
-check "curl argv has a -K path" "$([ -n "$kpath" ] && echo yes || echo no)" "yes"
-
-mode="missing"
-if [ -n "$kpath" ] && [ -e "$kpath" ]; then
-  mode=$(python3 -I -c 'import os, stat, sys
-p = sys.argv[1]
-st = os.lstat(p)
-if not stat.S_ISREG(st.st_mode):
-    print("not-file")
-else:
-    print(oct(stat.S_IMODE(st.st_mode)))' "$kpath")
-fi
-check "the curl config file is mode 600" "$mode" "0o600"
-
+config_arg=$(printf '%s\n' "$args" | sed -n 's/.* -K \([^ ]*\).*/\1/p')
+check "curl reads its config from stdin (-K -)" "$config_arg" "-"
 in_argv=$(printf '%s' "$args" | grep -c -F -- "$TOK" || true)
 check "the token is not in curl's argv" "$in_argv" "0"
-in_path=$(printf '%s' "$kpath" | grep -c -F -- "$TOK" || true)
-check "the token is not in the config path" "$in_path" "0"
-
-holds=no
-if [ "$mode" = "0o600" ] && grep -q -F -- "Authorization: Bearer $TOK" "$kpath"; then
-  holds=yes
-fi
-check "the config file holds the Authorization header" "$holds" "yes"
+on_disk=$(grep -rlF -- "$TOK" "$T/tmp")
+scan_rc=$?
+check "no temporary file holds the token during the request" "$scan_rc:$on_disk" "1:"
 
 got_hdr=no
 for _ in $(seq 1 40); do
@@ -116,13 +97,11 @@ wait "$child" 2>/dev/null
 rc=$?
 child=""
 check "api exits 0 when the server answers" "$rc" "0"
-gone=yes
-if [ -n "$kpath" ] && [ -e "$kpath" ]; then gone=no; fi
-check "the config file is removed after a successful exit" "$gone" "yes"
+check "no temporary directory remains after a successful exit" "$(find "$T/tmp" -mindepth 1 -print)" ""
 code=$(tail -n 1 "$T/body" 2>/dev/null || true)
 check "api prints the HTTP code" "$code" "200"
 
-# Failing exit: curl cannot connect. set -e ends the script. No config file remains.
+# Failing exit: curl cannot connect. set -e ends the script. No temporary directory remains.
 d=$(mktemp -d "$T/fail.XXXXXX")
 closed=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 TMPDIR="$d" WFP_API="http://127.0.0.1:$closed" CLOUDFLARE_API_TOKEN="$TOK" /bin/bash -c '
@@ -132,10 +111,10 @@ api GET "/nope" >/dev/null
 echo UNREACHED
 ' bash "$LIB" > "$T/fail.out" 2> "$T/fail.err"
 frc=$?
-left=$(find "$d" -type f 2>/dev/null | wc -l | tr -d ' ')
+left=$(find "$d" -mindepth 1 -print)
 check "a failing api exits non-zero" "$([ "$frc" -ne 0 ] && echo yes || echo no)" "yes"
 check "a failing api does not continue" "$(grep -c UNREACHED "$T/fail.out" || true)" "0"
-check "the config file is removed after a failing exit" "$left" "0"
+check "no temporary directory remains after a failing exit" "$left" ""
 
 printf '%s\n' "$fails failing case(s)"
 exit "$fails"
