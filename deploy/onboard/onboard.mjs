@@ -31,7 +31,7 @@ import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE, AZ_HOST_RE,
 } from './hyperdrive.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
-import { managedMysqlOrigin, managedMysqlTlsMode, sqlModeOk, providerCaps, providerFromHost, resolveProvider } from '../provision/provider-caps.mjs';
+import { managedMysqlOrigin, managedMysqlTlsMode, sqlModeOk, providerCaps, providerFromHost, resolveProvider, normalizeHost } from '../provision/provider-caps.mjs';
 import { scrubError } from '../provision/scrub.mjs';
 import { isMain } from '../provision/is-main.mjs';
 import { overridesSet } from '../provision/effective.mjs';
@@ -265,6 +265,11 @@ async function resolvePlanetscale(io) {
   const region = envOr(env, 'PS_REGION', PS_DEFAULT_REGION);
   const clusterSize = envOr(env, 'PS_CLUSTER_SIZE', 'PS-10');
   const pwName = envOr(env, 'PS_PASSWORD_NAME', 'hyperdrive');
+  const host = normalizeHost(env.PS_DIRECT_HOST || psDirectHost(region));
+  if (!host) throw new Error('PS_DIRECT_HOST must be a hostname in plain form');
+  if (host === PS_ANYCAST_HOST) {
+    throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
+  }
   // 1. CF-billed signature (one Cloudflare bill). Works with the CF API token.
   log('cf: createDatabaseSignature (one Cloudflare bill)');
   const sigRes = await cfFetch(io.token, 'POST',
@@ -291,11 +296,6 @@ async function resolvePlanetscale(io) {
   const user = creds.username || creds.user;
   const password = creds.plain_text || creds.plaintext || creds.password;
   if (!user || !password) throw new Error('pscale password create JSON had no username/password');
-  // 4. DIRECT region host, never the anycast optimized host.
-  const host = env.PS_DIRECT_HOST || psDirectHost(region);
-  if (host === PS_ANYCAST_HOST) {
-    throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
-  }
   const origin = buildOrigin({ host, database: db, user, password, port: 3306 });
   return { origin, host, database: db, user, org, note: `PlanetScale Vitess (${clusterSize}, ${region}), CF-billed; direct host. HYPERDRIVE_SQL_MODE required (Vitess strict). Vitess schema-propagation lag: install/activate may need a re-run.` };
 }

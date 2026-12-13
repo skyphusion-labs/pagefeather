@@ -418,6 +418,17 @@ await ok('planetscale DEFAULT (ps1204, #1707): no PS_REGION gives us-east, the d
     && r.host === 'us-east.connect.psdb.cloud' && post.body.origin.host === 'us-east.connect.psdb.cloud'
     && r.host !== PS_ANYCAST_HOST && post.body.origin.host !== PS_ANYCAST_HOST;
 });
+await ok('planetscale: anycast spelling variants are refused before running the provider CLI', async () => {
+  for (const host of ['AWS.connect.psdb.cloud', 'aws.connect.psdb.cloud.', ' aws.connect.psdb.cloud ']) {
+    const args = [];
+    await assert.rejects(onboard('planetscale', makeIo({
+      env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_DIRECT_HOST: host },
+      fetchImpl: fakeFetch(cfHandler), run: async (...call) => { args.push(call); return psRun()(...call); },
+    })), /refusing the anycast host/);
+    assert.deepEqual(args, []);
+  }
+  return true;
+});
 await ok('planetscale: refuses the anycast optimized host', async () =>
   rejects(() => onboard('planetscale', makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_DIRECT_HOST: PS_ANYCAST_HOST }, fetchImpl: fakeFetch(cfHandler), run: psRun() }))));
 
