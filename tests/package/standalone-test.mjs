@@ -90,6 +90,7 @@ function makeCf(init = {}) {
         if (st.doShared && st.doShared.includes(n) && !query.includes('force=true')) return bad(403, 10064);
         if (st.breakOnDelete) (st.brokenSettings = st.brokenSettings || new Set()).add(n);
         if (!st.deleteStuck || n.startsWith('pf-plancheck-')) st.scripts.delete(n);
+        if (st.delete404) return nf(10007);
         return okJ({});
       }
       if (method === 'PUT') {
@@ -437,6 +438,12 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const ru = makeCf({ unreadable: ['other'] }); seed(ru, 'blog', [sa.TAG], WP); ru.buckets.add('pf-sa-blog-media'); seed(ru, 'other', [], []);
   const rru = await go(['remove', 'blog', '--delete-data'], ru);
   ok('another script whose bindings cannot be read counts as sharing: the bucket is kept, exit 3 (R3)', rru.code === 3 && ru.buckets.has('pf-sa-blog-media') && !deletes(ru).some((c) => c.includes('/r2/')) && /could not be read/.test(rru.err), `${rru.code} ${rru.err}`);
+  const missing = makeCf({ delete404: true });
+  seed(missing, 'blog', [sa.TAG], [...WP, A[2]]);
+  missing.buckets.add('pf-sa-blog-media');
+  missing.kvs.set(kvA, 'pf-sa-blog-oc');
+  const rm = await go(['remove', 'blog', '--delete-data'], missing);
+  ok('a Worker DELETE 404 stops with exit 3 and sends no data DELETE', (rm.thrown?.exitCode ?? rm.code) === 3 && deletes(missing).length === 1 && missing.buckets.has('pf-sa-blog-media') && missing.kvs.has(kvA) && !rm.out.includes('database went with it'), JSON.stringify(deletes(missing)));
   const stuck = makeCf({ deleteStuck: true }); seed(stuck, 'blog', [sa.TAG], WP);
   const rs = await go(['remove', 'blog', '--delete-data'], stuck);
   ok('a Worker that does not read back gone: an error with exit code 3, and no data delete', rs.thrown && rs.thrown.exitCode === 3 && /did not read back gone/.test(rs.thrown.message) && deletes(stuck).length === 1, `${rs.code} ${rs.thrown && rs.thrown.message}`);
