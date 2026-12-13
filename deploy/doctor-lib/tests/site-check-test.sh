@@ -56,6 +56,7 @@ fi
 case "$path" in
   /wp-json/wc/store/v1/products*)
     body='[{"id":7,"permalink":"https://evil.example/product/hoodie/"}]'
+    [ "$FAKE_SCN" = oddstore ] && body='[null]'
     [ "$FAKE_SCN" = opproduct ] && body='[{"id":7,"permalink":"https://shop.example/_install"}]'
     [ -n "${FAKE_PERMA:-}" ] && body='[{"id":7,"permalink":"https://shop.example'"$FAKE_PERMA"'"}]' ;;
   /_ocversions)
@@ -152,6 +153,12 @@ check "good: exit 0" "$rc" 0
 check "good: names a pass" "$(has x 'site check: passed' "$T/out.good")" yes
 check "good: the product page came from the Store API, as a path on the named origin" "$(has x 'guest GET /product/hoodie/: second answer cf-cache-status HIT' "$T/out.good")" yes
 check "good: a guest page was fetched twice (first, then the second)" "$(grep -c '^guest /shop/$' "$T/fake.good/curl.reqs")" 2
+
+caller_locale=$(locale -a | awk 'tolower($0) ~ /utf-?8/ { print; exit }')
+if [ -n "$caller_locale" ]; then
+  run locale "LC_ALL=$caller_locale"
+  check "UTF-8 caller: the checker uses the C locale for product validation" "$rc/$(grep -qx 'LC_ALL=C' "$T/fake.locale/python.env" && echo yes || echo no)" "0/yes"
+fi
 
 # pagefeather#1960: a MISS or EXPIRED second answer is re-read until HIT or the cap (SITE_CHECK_HIT_WAIT_S, step SITE_CHECK_HIT_STEP_S).
 # UPDATING, STALE and REVALIDATED are served from the edge cache: a pass, no re-read (PAGE_CACHE_TTL 120 s, the measured cause).
@@ -261,6 +268,10 @@ check "product path [/product/a.b_zq/]: a plain path is requested" "$rc/$(grep -
 pp=$(python3 -c 'print("/product/" + "zq" * 101)')
 run opperma "FAKE_PERMA=$pp"; rules opperma
 check "a product path over 200 characters is never requested" "$rc/$(has x 'WARN  product page' "$T/out.opperma")/$(grep -c 'zq' "$T/fake.opperma/curl.reqs")" "0/yes/0"
+run opperma 'FAKE_PERMA=/product/zq\n'
+check "a product permalink ending in LF is never requested" "$rc/$(has x 'WARN  product page' "$T/out.opperma")/$(grep -c 'zq' "$T/fake.opperma/curl.reqs")" "0/yes/0"
+run oddstore
+check "a valid Store API list with an unusable first product warns" "$rc/$(has x 'WARN  product page' "$T/out.oddstore")" "0/yes"
 # pagefeather#1799: the shop and product paths follow the permalink mode the product permalink shows.
 # plain mode: the query-form permalink, /shop/ is a 404 on this fake, the archive and /?product=<slug> are the paths
 run plain 'FAKE_PLAIN=1' 'FAKE_PERMA=/?product=edge-mug-1794219179'; rules plain
