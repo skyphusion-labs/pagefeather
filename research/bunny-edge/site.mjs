@@ -201,7 +201,6 @@ export async function handle(request) {
 			for (const [name, values] of Object.entries(page.headers)) {
 				for (const value of values) headers.append(name, value);
 			}
-			headers.set('cache-control', 'no-store');
 			headers.set('x-pagefeather-probe-cold', cold ? '1' : '0');
 			headers.set('x-pagefeather-boot-ms', String(cold ? bootMs : 0));
 			headers.set('x-pagefeather-wasm-bytes', String(php[__private__dont__use].HEAPU8.length));
