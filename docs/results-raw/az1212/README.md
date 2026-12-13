@@ -6,7 +6,7 @@ Gate item 2 of #2300: the same approach A wp and serial arms on Azure Database f
 
 - Code: `ed4f122c` (main after #2313). `tests/conformance/box-job.sh` at that sha, `SITE_KIND=approach-a`, `ARMS="serial wp"`, `WP_STORE=preloaded`, `PLACEMENT=aws:us-east-1`. No seqlock, L2, prefetch or clock-tick override.
 - Account: paid test account 32ce15b8. Window on #1751 c7647695990 and c7649408506. Box: Vultr `vhp-8c-16gb-amd`, `lax`, one per run, destroyed and read back.
-- Azure arm: runs `z1` and `z2`, site `az1212aa`, `MYSQL_PROVIDER=azure`. Server `pf-mysql-test` (eastus, B1ms, CR #2314), database `az1212aa`, user with the ernst grant set (#2300 c7646061321).
+- Azure arm: runs `z1` and `z2`, site `az1212aa`, `MYSQL_PROVIDER=azure`. Server `pf-mysql-test` (eastus, B1ms, CR #2314), database `az1212aa`, user with the reviewed grant set (#2300 c7646061321).
 - PlanetScale arm: runs `p1` and `p2`, site `az1212pa`, `MYSQL_PROVIDER=planetscale`. Database `az1212pa` (skyphusion-testing, us-east, PS-10, Cloudflare-billed), direct host `us-east.connect.psdb.cloud`.
 - The lead reloaded the sample store (52 tables, 2,609 products, 900 orders, 1 user, read back) before each run.
 - `z1` ran at the same time as `p1`, and `z2` at the same time as `p2`. The sites, databases and boxes are separate. The two arms share the account and Browser Run.
