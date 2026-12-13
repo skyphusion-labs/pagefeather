@@ -26,8 +26,9 @@ real_nonce = redact.WP_NONCE
 redact.WP_NONCE = re.compile(r"(?!)")
 f_nonce = scan.control()
 redact.WP_NONCE = real_nonce
-ok("the control goes RED when either WordPress nonce shape can ship",
-   all(any(name in failure for failure in f_nonce) for name in ("shape-nonce-query.log", "shape-nonce-header.log")))
+nonce_kinds = ("query", "header", "input", "script", "ajax", "security", "suffix", "encoded", "redirect", "encoded-ampersand")
+ok("the control goes RED when WordPress nonce shapes can ship",
+   all(any("shape-nonce-" + kind + ".log" in failure for failure in f_nonce) for kind in nonce_kinds))
 real_al = redact.allowed
 redact.allowed = lambda p: True                       # mutant: the allowlist lets everything out
 f3 = scan.control()
