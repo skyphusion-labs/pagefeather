@@ -64,6 +64,7 @@ for b in $BASHES; do
   run "$b" WOO_ACTIVE=1; check "$L: WOO_ACTIVE=1 reaches the check as 1" "$rc/$(line WOO_ACTIVE=1)" "0/1"
   run "$b" WOO_ACTIVE=0; check "$L: WOO_ACTIVE=0 reaches the check as 0" "$rc/$(line WOO_ACTIVE=0)" "0/1"
   run "$b" WOO_ACTIVE=junk; check "$L: WOO_ACTIVE=junk reaches the check as empty" "$rc/$(line WOO_ACTIVE=)/$(line WOO_ACTIVE=junk)" "0/1/0"
+  check "$L: #2377: the check is told VERSIONS_REQUIRED=1 (this door installs the table, so none is red)" "$(line VERSIONS_REQUIRED=1)" 1
   run "$b" OBJECT_CACHE_VERSIONS=0; check "$L: OBJECT_CACHE_VERSIONS=0 reaches the check as 0" "$(line OBJECT_CACHE_VERSIONS=0)" 1
   run "$b" POST_CHECK=0
   check "$L: POST_CHECK=0 skips the check, says so, and succeeds" "$rc/$(wc -l < "$FAKE_DIR/doctor.args" | tr -d ' ')/$(grep -c 'SKIPPED (POST_CHECK=0)' "$T/out")" "0/0/1"

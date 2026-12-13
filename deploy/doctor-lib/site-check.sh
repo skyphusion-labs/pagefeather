@@ -1,7 +1,7 @@
 #!/bin/bash
 # deploy/doctor --check <origin>   (psi1205, pagefeather#1723)
 # The post-install check of ONE site: the instrument ggc.sh lacked when every page was BYPASS for hours.
-#   SPIKE_TOKEN=<site operator token> [CHECK_KIND=a|b-dosql] [WOO_ACTIVE=0|1] [OBJECT_CACHE_VERSIONS=0|1] \
+#   SPIKE_TOKEN=<site operator token> [CHECK_KIND=a|b-dosql] [WOO_ACTIVE=0|1] [OBJECT_CACHE_VERSIONS=0|1] [VERSIONS_REQUIRED=0|1] \
 #     deploy/doctor --check https://site.example
 # Three checks, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does not parse is red):
 #   1. operator GET of /, the shop (WooCommerce active) and one product page: x-d1-failures must be 0.
@@ -13,7 +13,9 @@
 #      setting, objectCacheVersions in the /_ocversions answer (pagefeather#1840). There is no default in either direction: a
 #      setting that cannot be read (non-200, a timeout, a body that does not parse, no or a bad objectCacheVersions) is red,
 #      "could not check", never a pass. Flag on and the table not complete is red.
-#      table false, with the Worker answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN.
+#      table false, with the Worker answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN, unless
+#      VERSIONS_REQUIRED=1 (pagefeather#2377; deploy/wfp/site post_check sets it, the bash twin of versionsRequired in
+#      site-check.mjs): that door installs the table itself, so no table is a FAIL there. A standalone run keeps the WARN.
 #      table true with a missing trigger is red always.
 # Hardening: every curl call starts with -q, so the caller's curl config (~/.curlrc, CURL_HOME) cannot add -L, -v or anything else.
 # An http:// origin is refused unless the host is localhost or 127.0.0.1. Reply values are printed as printable ASCII only.
@@ -53,6 +55,8 @@ esac
 KIND=${CHECK_KIND:-a}
 VERS=${OBJECT_CACHE_VERSIONS:-}
 case "$VERS" in ""|0|1) ;; *) echo "check: OBJECT_CACHE_VERSIONS is 0 or 1 (or unset: the check reads the site's own setting)" >&2; exit 2 ;; esac
+REQ=${VERSIONS_REQUIRED:-}
+case "$REQ" in ""|0|1) ;; *) echo "check: VERSIONS_REQUIRED is 0 or 1" >&2; exit 2 ;; esac
 case "$KIND" in a|b-dosql) ;; *) echo "check: CHECK_KIND is a or b-dosql" >&2; exit 2 ;; esac
 case "${WOO_ACTIVE:-}" in ""|0|1) ;; *) echo "check: WOO_ACTIVE is 0 or 1" >&2; exit 2 ;; esac
 T=${SITE_CHECK_TIMEOUT_S:-60}
@@ -257,6 +261,7 @@ print(("T" if d["table"] else "F") + ("T" if d["complete"] else "F") + ("o" if f
          fi
          if [ -z "$v" ]; then fail "could not check the versions table: /_ocversions has no table, and the answer does not say whether the site has OBJECT_CACHE_VERSIONS on or off (no objectCacheVersions of on or off); set OBJECT_CACHE_VERSIONS=0 or 1 to say which"
          elif [ "$v" = 0 ]; then pass "/_ocversions: no versions table, $vsrc (options stay per request)"
+         elif [ "$NO_TABLE" = 1 ] && [ "$REQ" = 1 ]; then fail "/_ocversions: $vsrc and there is no versions table (the Worker answers x-oc-versions: no-table); this door installs the table itself, so a missing table is a failed or inert install (a provider that cannot make triggers), not a safe state. Set OBJECT_CACHE_VERSIONS=0 and run the update again, or finish with POST /_ocversions?op=install"
          elif [ "$NO_TABLE" = 1 ]; then warn "/_ocversions: $vsrc and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe). Set OBJECT_CACHE_VERSIONS=0 to say so"
          else fail "/_ocversions: $vsrc and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached. Set OBJECT_CACHE_VERSIONS=0 or install the table (POST /_ocversions?op=install)"
          fi ;;

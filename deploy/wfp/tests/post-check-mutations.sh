@@ -42,6 +42,7 @@ mutate "POST_CHECK=0 does not skip" '"${POST_CHECK:-1}" = 0 ]' '"${POST_CHECK:-1
 mutate "a red check is swallowed" '--check "$1"
 }' '--check "$1" || return 0
 }'
+mutate "the check is not told the table is required (#2377)" ' VERSIONS_REQUIRED=1 ' ' '
 mutate "the kind is not passed" 'CHECK_KIND=$2 ' ''
 "$HERE/post-check-test.sh" "$SRC" > "$T/after" 2>&1 && echo "PASS the original is green after the mutations (restored)" || { echo "FAIL the original is not green after the mutations"; bad=$((bad + 1)); }
 echo "$n mutants, $bad problem(s)"

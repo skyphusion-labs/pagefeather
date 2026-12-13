@@ -77,8 +77,8 @@ echo "1b. #734: a_ocv_install, against a local stub of /_ocversions (status, the
 STUB="$T/ocv-stub.py"
 cat > "$STUB" <<'PYSTUB'
 # A stand-in for /_ocversions. MODE: fresh (no table; install completes), done (complete), notrig (install says
-# versioned false), down (500). It records each call in LOG, and needs the right x-spike-token.
-import http.server, json, sys
+# versioned false), down (500), redirect (302), html (200, not JSON), slow (the install finishes after 3 s). It records each call in LOG, and needs the right x-spike-token.
+import http.server, json, sys, time
 port, mode, log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 state = {'complete': mode == 'done'}
 class H(http.server.BaseHTTPRequestHandler):
@@ -89,10 +89,15 @@ class H(http.server.BaseHTTPRequestHandler):
     def handle_one(self, method):
         open(log, 'a').write(method + ' ' + self.path + '\n')
         if self.headers.get('x-spike-token') != 'tok': return self.answer(403, {'ok': False})
+        if mode == 'redirect':
+            self.send_response(302); self.send_header('location', 'http://127.0.0.1:1/'); self.send_header('content-length', '0'); self.end_headers(); return
+        if mode == 'html':
+            b = b'<html>sign in</html>'; self.send_response(200); self.send_header('content-type', 'text/html'); self.send_header('content-length', str(len(b))); self.end_headers(); self.wfile.write(b); return
         if mode == 'down': return self.answer(500, {'ok': False, 'error': 'db down'})
         if self.path.endswith('op=install') and method == 'POST':
             if mode == 'notrig': return self.answer(200, {'ok': True, 'versioned': False, 'reason': 'the trigger x: no triggers'})
             state['complete'] = True
+            if mode == 'slow': time.sleep(3)
             return self.answer(200, {'ok': True, 'versioned': True, 'status': {'complete': True}})
         if self.path.endswith('op=status'):
             return self.answer(200, {'ok': True, 'table': state['complete'], 'triggers': [], 'complete': state['complete']})
@@ -114,6 +119,31 @@ ok "done: ONE status read and NO install (a re-deploy never drops and re-makes t
 ok "notrig: rc 0, and a loud WARNING that the var is inert" "$([ "$(cat "$T/ocv-notrig.rc")" = 0 ] && grep -q 'WARNING: OBJECT_CACHE_VERSIONS is on but INERT' "$T/ocv-notrig.out" && echo 1 || echo 0)"
 ok "down: rc 1 (the deploy stops: the default's state is unknown)" "$([ "$(cat "$T/ocv-down.rc")" = 1 ] && echo 1 || echo 0)"
 ok "the output never prints the token" "$(cat "$T"/ocv-*.out | grep -q tok && echo 0 || echo 1)"
+# skyphusion-labs/pagefeather#2377 (ernst threat model, items 10, 11, 9): a redirect or an HTML answer fails closed, the token is
+# checked and https is the only scheme (plain http for localhost), and a rerun after a client timeout converges with no second POST.
+# Outputs go to ocx-*.out; the token is judged as a whole word (the text says "token" and that is not it).
+ocx_run() { # ocx_run <name> <port> <url host:port or full url> <token> [env...]: rc in $T/ocx-<name>.rc, output appended to ocx-<name>.out
+  local name=$1 port=$2 url=$3 tok=$4; shift 4
+  env -i PATH="$PATH" "$@" bash -c ". '$ROOT/deploy/a-settings.sh' && a_ocv_install \"\$1\" \"\$2\"" x "$url" "$tok" >> "$T/ocx-$name.out" 2>&1; echo $? > "$T/ocx-$name.rc"
+}
+ocx_serve() { : > "$T/ocv-$1.log"; python3 -I "$STUB" "$2" "$1" "$T/ocv-$1.log" & OCX_PID=$!; for _ in $(seq 1 50); do curl -q -s -o /dev/null "http://127.0.0.1:$2/" && break; sleep 0.1; done; }
+ocx_serve redirect 18735; ocx_run redirect 18735 http://127.0.0.1:18735 tok; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#2377 redirect: a 302 to the status read is rc 1, NO POST, and no 'installed, complete' line" "$([ "$(cat "$T/ocx-redirect.rc")" = 1 ] && ! grep -q 'POST' "$T/ocv-redirect.log" && [ "$(grep -c _ocversions "$T/ocv-redirect.log")" = 1 ] && ! grep -q 'installed, complete' "$T/ocx-redirect.out" && grep -q 'HTTP 302' "$T/ocx-redirect.out" && echo 1 || echo 0)"
+ocx_serve html 18736; ocx_run html 18736 http://127.0.0.1:18736 tok; kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#2377 html: a 200 HTML answer to the status read is rc 1, NO POST, no 'installed, complete' line" "$([ "$(cat "$T/ocx-html.rc")" = 1 ] && ! grep -q 'POST' "$T/ocv-html.log" && ! grep -q 'installed, complete' "$T/ocx-html.out" && grep -q 'not a JSON object' "$T/ocx-html.out" && echo 1 || echo 0)"
+ocx_serve fresh 18737; : > "$T/ocv-fresh.log"
+ocx_run badtok 18737 http://127.0.0.1:18737 'to k"en'; ocx_run emptytok 18737 http://127.0.0.1:18737 ''
+ok "#2377 token charset: a token with a quote or a space, or an empty one, is refused (rc 1) and nothing is sent" "$([ "$(cat "$T/ocx-badtok.rc")" = 1 ] && [ "$(cat "$T/ocx-emptytok.rc")" = 1 ] && [ ! -s "$T/ocv-fresh.log" ] && grep -q 'outside A-Za-z0-9' "$T/ocx-badtok.out" && echo 1 || echo 0)"
+ocx_run plainhttp 18737 http://203.0.113.9 tok; ocx_run userinfo 18737 'http://127.0.0.1:18737@203.0.113.9' tok; ocx_run ftp 18737 'ftp://127.0.0.1' tok
+ok "#2377 scheme: http:// to a remote host (also with localhost userinfo tricks) and other schemes are refused (rc 1), nothing is sent" "$([ "$(cat "$T/ocx-plainhttp.rc")" = 1 ] && [ "$(cat "$T/ocx-userinfo.rc")" = 1 ] && [ "$(cat "$T/ocx-ftp.rc")" = 1 ] && [ ! -s "$T/ocv-fresh.log" ] && grep -q 'must be https' "$T/ocx-plainhttp.out" && echo 1 || echo 0)"
+kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ocx_serve slow 18738
+ocx_run slow1 18738 http://127.0.0.1:18738 tok A_OCV_INSTALL_TIMEOUT_S=1
+sleep 3
+ocx_run slow2 18738 http://127.0.0.1:18738 tok
+kill $OCX_PID 2>/dev/null; wait $OCX_PID 2>/dev/null
+ok "#2377 converge: the first call times out at the client (rc 1), the second reads complete (rc 0) and makes NO POST (one POST in all)" "$([ "$(cat "$T/ocx-slow1.rc")" = 1 ] && [ "$(cat "$T/ocx-slow2.rc")" = 0 ] && [ "$(grep -c '^POST' "$T/ocv-slow.log")" = 1 ] && grep -q 'already complete' "$T/ocx-slow2.out" && echo 1 || echo 0)"
+ok "#2377 the new cases never print the token (whole word)" "$(cat "$T"/ocx-*.out | grep -qw tok && echo 0 || echo 1)"
 ok "deploy.sh runs it after the install, for variant a unless OBJECT_CACHE_VERSIONS=0" "$(grep -q 'if \[ "\$VARIANT" = a \] && \[ "\${OBJECT_CACHE_VERSIONS:-1}" != 0 \]; then a_ocv_install "\$URL" "\$SPIKE_TOKEN" || exit 1; fi' "$ROOT/deploy/deploy.sh" && [ "$(grep -n 'a_ocv_install "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" -gt "$(grep -n 'install_wordpress "\$URL"' "$ROOT/deploy/deploy.sh" | cut -d: -f1)" ] && echo 1 || echo 0)"
 # skyphusion-labs/pagefeather#2307: deploy.sh's OWN install line, run after provider_apply (a_ocv_install stubbed to print): Azure takes the
 # table install path, with the provider named or only the host known (no provider is derived from an Azure host); PlanetScale (no triggers) does not.
