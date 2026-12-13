@@ -259,7 +259,10 @@ marker. The workstation verified the marker and completed an admin
 login in Chromium. The MySQL build now returns 503 with
 `mysql-unavailable` when it cannot connect to the database. Verify the
 marker from your runner before starting the suite. Record the runner
-location and response if it fails. [Live results](../../docs/results.md#automated-bunny-edge-deployment)
+location and response if it fails. In the firewall control test, the
+same New Jersey runner received 503 for all nine requests with egress
+blocked and 200 for all nine with a temporary open rule. Keep that rule
+limited to disposable diagnostics. [Live results](../../docs/results.md#automated-bunny-edge-deployment)
 
 Use the same handoff to extend the runner to WooCommerce and Gutenberg.
 Teardown stays with the deployment example.

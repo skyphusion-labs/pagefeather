@@ -722,6 +722,8 @@ Teardown: every W5 item was deleted and read back. The stack went down through `
 
 | Bunny Azure full IPv4 feed trial | Azure MySQL Flexible Server B1ms (East US) | 2026-12-13 | n/a | Submit the missing exact ranges from the Bunny IPv4 feed with `az deployment group create --mode Incremental`. Read back the rules with `az mysql flexible-server firewall-rule list`. | The 603 published addresses grouped into 355 exact ranges. Azure applied rules at about one per minute and retried internal errors during the batch. The deployment was canceled while readback covered 33 published addresses. |
 
+| Bunny Azure firewall control | Bunny Edge Scripting, Azure MySQL Flexible Server B1ms (East US) | 2026-12-13 | n/a (Bunny CLI 0.25.0) | Deploy the same `ba753e5c` bundle against a fresh server. From one Linux runner in New Jersey, read the home and both throwaway marker URLs three times with only the workstation rule, then repeat after `az mysql flexible-server firewall-rule create` enables the temporary IPv4 control. | The restricted firewall returned 503 for all nine requests. With the temporary rule, all nine returned 200. All six marker responses named the correct host and the home requests ran MySQL statements. This confirms that the firewall blocked the tested route. The temporary rule was deleted and verified absent. No conformance suite ran during the open window. |
+
 The `91abcbdc` fixture used engine lock Git blob
 `fb58704ca160ea2bb12ebc2755eb8d3ad91fda76`. Its asset SHA-256 digests are
 `63a6332fa153db6fc0720e61062e3f9b462b64d731e2e00642af0248ed47b2a5`
