@@ -1129,9 +1129,11 @@ for v in 1799 36001 0 01800 abc "1800;x" armSecsFixture2232 ""; do
   ok "ARM_SECS=$v is refused before any API call and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'ARM_SECS must be a whole number' "$R/out/STOP.txt" && ! grep -Fq 'armSecsFixture2232' "$R/out/STOP.txt" && echo 0 || echo 1)"
 done
 budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
-ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 54000 s (fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 54000 ] && echo 0 || echo 1)"
+ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 52200 s (fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 52200 ] && echo 0 || echo 1)"
 ok "budget: the default three arms at 36000 is 115200 s, as before" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 115200 ] && echo 0 || echo 1)"
 ok "budget: wp alone at 36000 is 43200 s" "$([ "$(budget_of 'wp' 36000)" = 43200 ] && echo 0 || echo 1)"
+ok "budget: serial cache wp at ARM_SECS=1800 is 13500 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 13500 ] && echo 0 || echo 1)"
+ok "the job hands \$BUDGET itself to token-expiry.py (structural, ernst #2450 MUST 1)" "$(grep -Fq 'token-expiry.py" --budget "$BUDGET"' "$here/box-job.sh" && echo 0 || echo 1)"
 ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq 'timeout "$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && echo 0 || echo 1)"
 
 echo "-- pq1210 (#2101): DB_CLOCK_TICK and the serial arm, approach-a only; refused before any API call"
