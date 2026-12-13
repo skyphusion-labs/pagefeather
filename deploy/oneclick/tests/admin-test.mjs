@@ -1174,6 +1174,7 @@ await ok('1767: the Add Site screen script shows the check line, FAILED or passe
   // Run the screen's own expression for each check and read which string each branch shows.
   const m = /line\.textContent = ([^\n]*);\n/.exec(JS);
   assert(m, 'the check line expression is not in the script');
+  assert(!/\bline\s*\.\s*innerHTML\b/.test(JS), 'the check line must render as text');
   const show = (check) => new Function('r', 'bad', `return (${m[1]});`)({ check }, []);
   const passedT = show({ passed: true, items: [] }), ncT = show({ passed: false, notChecked: true, items: [] }), pendT = show({ passed: false, pending: true, items: [] }), failT = show({ passed: false, items: [] });
   assert(/^Site check: passed\.$/.test(passedT), `passed shows [${passedT}]`);

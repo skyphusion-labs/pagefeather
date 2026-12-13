@@ -27,6 +27,8 @@ PY
   if [ $? != 0 ]; then echo "PASS $1: red ($(grep -c '^FAIL' "$T/out.$n") case(s))"; else echo "FAIL $1: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
 }
 mutate "token in the URL" 'await fetchImpl(origin + path, {' "await fetchImpl(origin + path + (mode === 'op' ? (path.includes('?') ? '&' : '?') + 't=' + token : ''), {"
+mutate "readiness sends the operator token" "await get('guest', '/')" "await get('op', '/')"
+mutate "readiness failure proceeds to the other probes" 'return { ok: false, results };' 'break;'
 mutate "a request follows redirects" "method: 'GET', redirect: 'manual'" "method: 'GET', redirect: 'follow'"
 mutate "a guest request carries the token" "headers: mode === 'op' ? {" "headers: true ? {"
 mutate "failures other than 0 pass" "if (f !== '0') {" "if (f === 'never') {"
