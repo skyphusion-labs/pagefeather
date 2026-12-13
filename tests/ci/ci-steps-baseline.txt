@@ -44,6 +44,8 @@ R2 bridge per-call trace is operator-only and keeps no file names (#1424)
 R2 stat cache keeps a real head and a short list (#1424)
 A downloadable product file stored in R2 opens through WooCommerce's force download
 A deleted upload frees its reserved file name (#946)
+Approach A SQL mode tests (issue #50)
+Engine libgd feature patch (issues #582 and #590)
 Approach A literal tests (issue #79)
 A PHP fatal or a 500 wp_die reaches the Worker as one scrubbed line (#1153)
 A fatal line has stack frames and no argument values (#1636)
