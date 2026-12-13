@@ -122,12 +122,12 @@ for s in $SITES; do "$WFP/site.sh" up "$s"; done
 # The stale-entry probe (#35 condition b): a dispatcher copy whose entry names
 # a script that is not in the namespace must answer 404 not-deployed. The entry
 # is written before the hostname exists, as for a site.
-log "probe wp-probe: an entry for a script that does not exist"
-PROBE_HOST="wp-probe.$SUB.workers.dev"
+log "probe $WFP_PROBE: an entry for a script that does not exist"
+PROBE_HOST="$WFP_PROBE.$SUB.workers.dev"
 c=$(api_code PUT "/storage/kv/namespaces/$KV_ID/values/$PROBE_HOST" -H 'content-type: text/plain' --data '{"script": "site-probe", "outbound": true}')
 [ "$c" = 200 ] || { echo "the probe entry was not written (HTTP $c)" >&2; exit 1; }
-render_dispatcher probe "$KV_ID" > "$GEN/wp-probe.toml"
-wrangler_deploy "$GEN" "$W/probe.log" --config wp-probe.toml || { tail -20 "$W/probe.log"; exit 1; }
+render_dispatcher "${WFP_PROBE#wp-}" "$KV_ID" > "$GEN/$WFP_PROBE.toml"
+wrangler_deploy "$GEN" "$W/probe.log" --config "$WFP_PROBE.toml" || { tail -20 "$W/probe.log"; exit 1; }
 
 # The Workers Cache probe (docs/research/wfp.md open (b)): the same tiny cached Worker in
 # the namespace (behind wp-cacheprobe) and as a normal Worker (the control).

@@ -20,7 +20,7 @@ setup() { # setup <dir> <up.sh> <down.sh>
   cp "$2" "$w/up.sh"; cp "$3" "$w/down.sh"
   cat > "$w/lib.sh" <<'LIB'
 WFP=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-ROOT=$WFP/root; APP=$WFP/app; GEN=$WFP/gen; NAMESPACE=wp-test; OUTBOUND=wp-wfp-outbound; PURGE_BUDGET_SCRIPT=pf-purge-budget; SHARED_DISPATCHER=wp-dispatch
+ROOT=$WFP/root; APP=$WFP/app; GEN=$WFP/gen; NAMESPACE=wp-test; OUTBOUND=wp-wfp-outbound; PURGE_BUDGET_SCRIPT=pf-purge-budget; WFP_PROBE=${WFP_PROBE:-wp-probe}; SHARED_DISPATCHER=wp-dispatch
 ev() { echo "$*" >> "$WFP/events"; }
 need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary() { :; }; saas_zone_check() { :; }; saas_down_guard() { :; }
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }; list_sites() { :; }
@@ -154,6 +154,11 @@ PY
   local nf=$((fails - f0)); fails=$f0 # the mutant's own failures are the EXPECTED result, not this test's
   if [ "$nf" -gt 0 ]; then echo "  ok   mutant $name: RED ($nf check(s) failed)"; else echo "  FAIL mutant $name: stayed GREEN"; fails=$((fails + 1)); fi
 }
+runup "$T/real" WFP_PROBE=wp-wfp-probe-fixture
+ok "up deploys the named probe" "$([ "$RC" = 0 ] && [ "$(count 'deploy --config wp-wfp-probe-fixture.toml')" = 1 ] && echo 1 || echo 0)"
+rundown "$T/real" WFP_PROBE=wp-wfp-probe-fixture
+ok "down deletes and reads back the named probe" "$([ "$RC" = 0 ] && [ "$(count 'wr delete --name wp-wfp-probe-fixture --force')" = 1 ] && [ "$(count 'gone dispatcher wp-wfp-probe-fixture')" = 1 ] && echo 1 || echo 0)"
+
 echo "== mutants"
 # 1: the dispatcher deployed only after the full apply (the pre-fix order): drop the early call
 mutant dispatcher-after-route up 's.replace("  deploy_shared_dispatcher; DISPATCHER_DONE=1\n", "", 1).replace("[ \"${WFP_CUSTOM_DOMAIN:-0}\" = 1 ] && [ \"$DISPATCHER_DONE\" != 1 ]", "[ -n \"${TF_VAR_saas_zone_id:-}\" ] || [ \"${WFP_CUSTOM_DOMAIN:-0}\" = 1 ]")'
