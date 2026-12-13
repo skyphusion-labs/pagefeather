@@ -31,6 +31,12 @@ python3 -I tools/box/box.py destroy <run>                  # exit 0 only when bo
 - Set `BOX_BUILD_TIMEOUT_S` to change the time limit for an untrusted build. The default is 7200 seconds. The accepted range is 60 to 21600 seconds. If you use `--creds2`, the build time and job time must fit the 12-hour credential URL limit ([#1897](https://github.com/skyphusion-labs/pagefeather/issues/1897)).
 - The presigned urls last 6 days, the S3 presign maximum is 7. The box keeps them only for its own life, and destroying it ends that.
 
+## Chain box runs
+
+Give each chain a watcher that reports the exit status to the operator. Stop the chain when the watcher ends. Put a time limit or a poll count on each wait, and log the file or marker the chain was waiting for. Use one variable for a log path in both the writer and the wait.
+
+Use `set -euo pipefail` and check the HTTP status and required response fields before moving to the next step. If a credential request fails or its response lacks the requested value, stop before creating or releasing the next box. Keep credential values out of the error output.
+
 ## `create --creds-late`: no creds while third-party code runs (pc1202, TM-PC1202 MUST 3 and M5; RV-CREDS-LATE)
 
 With `--creds`, the creds are on the box before the job starts. A job that fetches and builds third-party code (plugin zips) must not have them. `--creds-late` splits the job in three and puts the creds between the second and the third:
