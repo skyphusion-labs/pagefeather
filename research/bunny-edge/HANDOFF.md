@@ -235,6 +235,13 @@ and screenshots, masks known secrets in the log and report, and
 removes the saved login state. Read `results.json` for the suite
 outcomes, or `playwright.log` if Playwright setup stopped before any test ran.
 
+On 2026-12-13, two Linux runners in New Jersey received a WordPress
+redirect to `/wp-admin/install.php` when they checked the throwaway
+marker. The workstation verified the marker and completed an admin
+login in Chromium. Verify the marker from your runner before starting
+the suite. Keep the marker check in place and record the runner location
+and redirect if it fails. [Live results](../../docs/results.md#automated-bunny-edge-deployment)
+
 Use the same handoff to extend the runner to WooCommerce and Gutenberg.
 Teardown stays with the deployment example.
 
