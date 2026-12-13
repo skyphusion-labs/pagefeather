@@ -10,7 +10,8 @@ A failing request's dump (Axios in the WooCommerce suite, Playwright's error con
     wp-settings-time-<n>=, and the whole value of a Cookie or Set-Cookie header, becomes ***.
   - a secret-named key (#1630): password: '<v>', "password":"<v>", admin_password=<v>, consumer_key=<v>, token: <v>,
     in a config echo, a JSON body or a query string, becomes ...: '***'.
-  - common WordPress nonce fields and the X-WP-Nonce header become ***. HTML input fields\n    with name within 512 characters before value and URL-encoded equals signs are also covered.
+  - common WordPress nonce fields and the X-WP-Nonce header become ***. HTML input fields
+    with name within 512 characters before value and URL-encoded equals signs are also covered.
 A pattern is never the gate (TM-WC1202 T14). Two more layers, both opt-in so the collect step keeps its old behaviour:
   --values-file F   a file of known secret values, one per line. Every occurrence of each value is masked in four
                     encodings: raw, URL-encoded (quote and quote_plus), JSON-escaped, and base64 of the value at all 3
@@ -43,10 +44,10 @@ SECRET_KV = re.compile(
     r"(?i)(" + _Q + r"[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key)[\w.-]*" + _Q
     + r"\s*[:=]\s*" + _Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
 WP_NONCE = re.compile(
-    r"(?i)(?<![\w.-])(" + _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce|x-wp-nonce|nonce|security)" + _Q
+    r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))(" + _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce|x-wp-nonce|nonce|security)" + _Q
     + r"\s*(?:[:=]|%3D)\s*" + _Q
     + r"|\bname\s*=\s*[\"'](?:_wpnonce(?:_[\w-]+)?|_ajax_nonce)[\"'][^<>]{0,512}?\svalue\s*=\s*[\"'])"
-    + r"(?!\*\*\*)([^%\"'\s,;&}\])\\<>]{3,})")
+    + r"(?!\*\*\*)((?:[^%\"'\s,;&}\])\\<>]|%(?!26)){3,})")
 BINARY_EXT = (".zip", ".png", ".webm", ".jpg", ".jpeg", ".gz", ".tgz")
 ALLOW_EXT = (".log", ".json", ".txt")
 # RULING S2H3: the ONE .jsonl that may leave the box is the harness rows file, by its exact name (rows-<slug>.jsonl, rows-<site>.jsonl).
