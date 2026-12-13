@@ -85,6 +85,26 @@ const mutating = (calls) => calls.filter((c) => c.method !== 'GET');
   ok('wp: an anti-clobber script check happened before any create', rec.calls.some((c) => c.method === 'GET' && /\/scripts\/site-blog$/.test(c.url)));
 }
 
+// Retry a failed kind wp add over the same SQLite migration tag.
+{
+  const existing = { script: 'site-blog', kind: 'wp', provisioning: {
+    runId: 'failed-run', startedAt: '2026-01-01T00:00:00Z', failedAt: '2026-01-01T00:01:00Z',
+  } };
+  const rec = recorder({ existing, scriptExists: true });
+  const r = await provisionSite({ acct: ACCT, token: 'T', fetchImpl: rec.fetchImpl }, {
+    kind: 'wp', name: 'blog', namespace: 'wp-wfp', kvId: 'KV', hostname: 'wp-blog.sub.workers.dev',
+    mainModule: 'index.js', modules: [{ name: 'index.js', content: 'export default {}' }],
+    sqliteClasses: ['PhpRuntime'], secrets: { SPIKE_TOKEN: 'fixture-new-token' },
+    buckets: { media: 'wp-wfp-blog-media' },
+  });
+  const uploads = rec.calls.filter((c) => c.method === 'PUT' && /\/scripts\/site-blog$/.test(c.url));
+  const meta = uploads.length === 1 ? await metaOf(uploads[0]) : {};
+  ok('1925: kind wp takeover uploads once with the existing v1 migration tag and class',
+    meta.migrations?.new_tag === 'v1' && meta.migrations?.new_sqlite_classes?.join(',') === 'PhpRuntime');
+  ok('1925: kind wp takeover completes instead of returning the half-made entry',
+    !r.existing && r.entry.provisioning === undefined && r.script === 'site-blog');
+}
+
 // wp with a SaaS zone: the core also places the proxied routing record.
 {
   const rec = recorder();
