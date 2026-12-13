@@ -239,7 +239,7 @@ update_one_inner() {
     snap_key="$s/${rollback:-unknown}-$(date -u +%Y%m%dT%H%M%SZ).ndjson"
     echo "site $s: snapshot the data to $bucket/_snapshots/$snap_key"
     WFP_S3_ENDPOINT="$EP" NAMESPACE=$NAMESPACE KV_ID=$KV_ID SUB=$SUB \
-      python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbsnapshot "$ORIGIN" "$TOK" "$bucket" "$snap_key" \
+      SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbsnapshot "$ORIGIN" "$bucket" "$snap_key" \
       || { echo "site $s: the snapshot did not store; aborting (a rollback would have no way back)" >&2; return 1; }
   fi
   # Save the live code before rebuilding, so a rollback re-uploads the code
@@ -360,7 +360,7 @@ update_one_inner() {
   fi
   local restore_failed=0 rb_left=0
   if [ -n "$snap_key" ]; then
-    WFP_S3_ENDPOINT="$EP" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$TOK" "$bucket" "$snap_key" \
+    WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$snap_key" \
       || { restore_failed=1; echo "site $s: the data restore FAILED; the snapshot is $bucket/_snapshots/$snap_key" >&2; }
   fi
   # The saved build must still be this site's live one (#464): never re-deploy another build.
@@ -449,7 +449,7 @@ restore_one() {
   [ -n "$key" ] || { echo "site $s: no hold is recorded; pass the snapshot key: site restore $s <key under _snapshots/>" >&2; return 2; }
   case "$key" in *[!A-Za-z0-9._/-]*|*..*) echo "site $s: $key is not a snapshot key" >&2; return 2 ;; esac
   echo "site $s: restore the data from $bucket/_snapshots/$key (replaces the whole database)"
-  WFP_S3_ENDPOINT="$EP" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$TOK" "$bucket" "$key" || {
+  WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$key" || {
     echo "site $s: the restore FAILED; the hold stays${hold:+ (data_hold=$hold)}" >&2; return 1; }
   echo "site $s: rows now: $(row_count "$ORIGIN" "$TOK")"
   if [ -n "$hold" ]; then
