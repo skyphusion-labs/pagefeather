@@ -294,6 +294,24 @@ test('schema reads leave mixed-case table names to the database collation', asyn
 });
 
 
+test('Bunny SQL rejects malformed endpoints and missing tokens', () => {
+	const token = 'test-bearer-token';
+	for (const url of [
+		'http://example.lite.bunnydb.net/v2/pipeline',
+		'https://example.lite.bunnydb.net.invalid/v2/pipeline',
+		'https://another.example.lite.bunnydb.net/v2/pipeline',
+		'https://example.lite.bunnydb.net./v2/pipeline',
+		'https://user@example.lite.bunnydb.net/v2/pipeline',
+		'https://example.lite.bunnydb.net:8443/v2/pipeline',
+		'https://example.lite.bunnydb.net/v2/pipeline?other=1',
+		'https://example.lite.bunnydb.net/v2/pipeline#other',
+		'https://example.lite.bunnydb.net/v2/query',
+	]) {
+		assert.throws(() => connectBunnyHttpSql(url, undefined, { token }), /authenticated Bunny SQL/, url);
+	}
+	assert.throws(() => connectBunnyHttpSql('https://example.lite.bunnydb.net/v2/pipeline'), /authenticated Bunny SQL/);
+});
+
 test('Bunny SQL keeps the bearer on its configured endpoint', async () => {
 	const primary = 'https://example.lite.bunnydb.net/v2/pipeline';
 	const instance = 'https://example--region.instance.lite.bunnydb.net';
@@ -340,9 +358,16 @@ test('fixed translator projections avoid a SQL call only in an open session', as
 	assert.deepEqual((await send(mode)).rows, [['STRICT_TRANS_TABLES']]);
 	assert.deepEqual((await send(count)).rows, [[42]]);
 	assert.equal(pipelines.length, 1);
-	await send(count, [42]);
-	await send('SELECT 9007199254740993 AS `FOUND_ROWS()`');
-	await send('SELECT 42 AS `other`');
-	assert.equal(pipelines.length, 4);
+	const forwarded = [
+		[count, [42]],
+		['SELECT 9007199254740993 AS `FOUND_ROWS()`'],
+		['SELECT 42 AS `other`'],
+		[mode + '\n'],
+		[count + '\n'],
+		[mode + '; SELECT 1'],
+		[count + '; SELECT 1'],
+	];
+	for (const [sql, params] of forwarded) await send(sql, params);
+	assert.deepEqual(pipelines.slice(1).map(([{ stmt }]) => stmt.sql), forwarded.map(([sql]) => sql));
 	await client.endRequest();
 });

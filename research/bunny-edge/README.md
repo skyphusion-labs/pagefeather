@@ -177,13 +177,14 @@ separate tests. [Bunny scripting limits](https://bunny.net/docs/scripting/limits
 
 Prepare the [local Deno runtime](../../runtime/deno/README.md) and install a
 disposable WordPress site with a synthetic password. Bundle the Edge Script
-from the repository root.
+from the repository root and keep the bundle in the private fixture directory
+(mode 0700).
 
 ```sh
 npm exec --yes --package=esbuild@0.28.2 -- esbuild \
   research/bunny-edge/wordpress.mjs --bundle --format=esm --minify \
   '--external:npm:*' --external:events --loader:.php=text \
-  --log-override:duplicate-object-key=silent --outfile=/tmp/pagefeather-bunny.mjs
+  --log-override:duplicate-object-key=silent --outfile="$fixture_dir/pagefeather-bunny.mjs"
 ```
 
 Use a standalone script with its system hostname, an empty Bunny Database,
@@ -201,7 +202,7 @@ python3 -I research/bunny-edge/seed.py "$fixture_dir/wordpress.sqlite" \
   "$bunny_origin" "$database_url" --token-file "$database_token_file"
 bunny scripts env push "$probe_env_file" --id "$script_id" --all \
   --secrets PROBE_TOKEN,WORDPRESS_SALT,BUNNY_SQL_TOKEN
-bunny scripts deploy /tmp/pagefeather-bunny.mjs "$script_id"
+bunny scripts deploy "$fixture_dir/pagefeather-bunny.mjs" "$script_id"
 python3 -I research/bunny-edge/smoke.py "$bunny_origin" \
   --token-file "$probe_token_file" --password-file "$wordpress_password_file"
 ```

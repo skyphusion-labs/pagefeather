@@ -4,6 +4,7 @@ from contextlib import closing
 import http.cookiejar
 import json
 from pathlib import Path
+import re
 import time
 from urllib import error, parse, request
 
@@ -21,7 +22,7 @@ def main():
     args = parser.parse_args()
     url = parse.urlsplit(args.origin)
     if (
-        url.scheme != "https" or not url.hostname or not url.hostname.endswith(".bunny.run")
+        url.scheme != "https" or not re.fullmatch(r"[a-z0-9-]+\.bunny\.run", url.hostname or "")
         or url.username or url.password or url.port or url.path not in ("", "/") or url.query or url.fragment
     ):
         parser.error("Use the disposable script's HTTPS bunny.run origin")

@@ -8,6 +8,11 @@ import sqlite3
 from urllib import parse, request
 
 
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path)
@@ -30,6 +35,7 @@ def main():
         "Authorization": "Bearer " + args.token_file.read_text().strip(),
         "Content-Type": "application/json",
     }
+    client = request.build_opener(NoRedirect())
     baton = None
 
     def pipeline(statements=(), close=False):
@@ -38,7 +44,7 @@ def main():
         if close:
             requests.append({"type": "close"})
         payload = json.dumps({"baton": baton, "requests": requests}).encode()
-        with request.urlopen(request.Request(endpoint, data=payload, headers=headers), timeout=30) as response:
+        with client.open(request.Request(endpoint, data=payload, headers=headers), timeout=30) as response:
             result = json.load(response)
         baton = result.get("baton")
         replies = result["results"]
