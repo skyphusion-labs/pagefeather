@@ -115,7 +115,8 @@ export async function checkSite({
           add('PENDING', `GET / still answers 404 x-wfp-error no-site after ${Math.round(elapsed / 1000)}s: the site map entry has not reached this edge yet (KV reads can lag a write by about 60 s). The site was not judged. Re-run the check in a minute`);
           return { ok: false, pending: true, results };
         }
-        break;
+        notOk('guest GET / (readiness check)', r);
+        return { ok: false, results };
       }
       if (ns) waitedNoSite = true;
       log(`site check: GET / after ${Math.round(elapsed / 1000)}s: HTTP ${r.status || 'no answer'}, x-wfp-error ${san(r.h.get('x-wfp-error') || 'none').slice(0, 40)}${ns ? ' (site map still propagating)' : ''}; retrying in ${Math.round(retryMs / 1000)}s`);

@@ -215,6 +215,12 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
     const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl, settleMs: 0, log: (m) => logs.push(m), ...waitCfg, ...extra });
     return { r, text: formatCheck(r), logs, seen, clock: t };
   };
+  const down = await gatedRun(() => ({ status: 503 }));
+  ok('a site unavailable through the wait produces one failure and only guest root probes',
+    !down.r.ok && down.r.results.length === 1 && down.r.results[0].level === 'FAIL'
+      && /HTTP 503/.test(down.text) && down.seen.length === 11
+      && down.seen.every((q) => !q.op && q.path === '/'));
+
   const NOSITE = { status: 404, headers: { 'x-wfp-error': 'no-site' } };
 
   let g = await gatedRun((now) => (now < 45000 ? NOSITE : null));
