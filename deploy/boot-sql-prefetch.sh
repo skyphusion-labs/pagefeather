@@ -25,6 +25,8 @@ boot_sql_prefetch_check() {
   if marker=$(live_site_marker "$n"); then
     echo "BOOT_SQL_PREFETCH=on is refused for $n because it is a live site ($marker)" >&2
     return 2
+  elif [ "$?" != 1 ]; then
+    return 2
   fi
   return 0
 }

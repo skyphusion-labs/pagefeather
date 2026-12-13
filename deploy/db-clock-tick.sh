@@ -29,6 +29,8 @@ db_clock_tick_check() {
   if marker=$(live_site_marker "$n"); then
     echo "DB_CLOCK_TICK=on is for throwaways, and $n is a live site ($marker)" >&2
     return 2
+  elif [ "$?" != 1 ]; then
+    return 2
   fi
   return 0
 }
