@@ -4,6 +4,9 @@ Start after #2421 merges and the release candidate freeze lifts. Use the
 follow-up revision for both tracks. Record its Git SHA, the engine lock,
 the asset digests, and the SQL backend in every run.
 
+The [Bunny platform design](PLATFORM.md) maps the services to Pagefeather
+and records the release checks for an operator-owned install.
+
 ## 1. Reproduce the candidate
 
 Begin with MySQL for the WooCommerce arm. Use a fresh Azure MySQL Flexible
