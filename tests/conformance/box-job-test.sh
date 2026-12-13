@@ -1118,6 +1118,22 @@ R=$T/expected-db-mutant; mkroot "$R" "$here"; mysql_creds "$R"
 prerun "$R" "$T/m/expected-db.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=wp EXPECT_DB_WP=bl1203other
 ok "MUTANT a mismatched database reaches apt-get when the guard is removed" "$(wentOn "$R")"
 
+echo "-- rc1212 (#2232): ARM_SECS is a bounded job input, and the token budget counts only the suite arms named"
+for v in 1800 14400 36000; do
+  R=$T/p-arms-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARM_SECS=$v
+  ok "ARM_SECS=$v passes the preflight (reaches apt-get)" "$(wentOn "$R")"
+done
+for v in 1799 36001 0 01800 abc "1800;x" armSecsFixture2232 ""; do
+  R=$T/p-arms-bad-x$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARM_SECS="$v"
+  [ -z "$v" ] && { ok "ARM_SECS set empty takes the default 36000 and passes the preflight" "$(wentOn "$R")"; continue; }
+  ok "ARM_SECS=$v is refused before any API call and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'ARM_SECS must be a whole number' "$R/out/STOP.txt" && ! grep -Fq 'armSecsFixture2232' "$R/out/STOP.txt" && echo 0 || echo 1)"
+done
+budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
+ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 54000 s (fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 54000 ] && echo 0 || echo 1)"
+ok "budget: the default three arms at 36000 is 115200 s, as before" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 115200 ] && echo 0 || echo 1)"
+ok "budget: wp alone at 36000 is 43200 s" "$([ "$(budget_of 'wp' 36000)" = 43200 ] && echo 0 || echo 1)"
+ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq 'timeout "$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && echo 0 || echo 1)"
+
 echo "-- pq1210 (#2101): DB_CLOCK_TICK and the serial arm, approach-a only; refused before any API call"
 for v in on off; do
   R=$T/p-dct-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded DB_CLOCK_TICK=$v

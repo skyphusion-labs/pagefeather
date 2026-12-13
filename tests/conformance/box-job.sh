@@ -100,6 +100,7 @@ MYSQL_PROVIDER=${MYSQL_PROVIDER:-planetscale}   # az1212 #2309: planetscale (def
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
 OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""   # ab1210 #2154
 BOOT_SQL_PREFETCH=${BOOT_SQL_PREFETCH:-}   # bq1211 #2201 item 3, #2246
+ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 FORBID_TAG=pc1202; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
@@ -311,6 +312,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   case $WP_STORE in ""|preloaded) ;; *) echo "WP_STORE must be unset or preloaded, not $WP_STORE"; bad=1;; esac
   [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: b-dosql loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
+  [[ $ARM_SECS =~ ^[1-9][0-9]{3,4}$ ]] && [ "$ARM_SECS" -ge 1800 ] && [ "$ARM_SECS" -le 36000 ] || { echo "ARM_SECS must be a whole number of seconds from 1800 to 36000: refused (its value is not printed)"; bad=1; }   # rc1212 #2232
   for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache) ;; *) echo "ARMS may name wp, wc, wc-api, serial and cache, not $a"; bad=1;; esac; done
   case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off: refused"; bad=1;; esac   # pq1210 #2101
   [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }
@@ -542,7 +544,8 @@ ver=$(cfapi tokens/verify) || ver=""
 tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 # RV-1629c: the token must outlive the run (the job's own time budget). Refuse to start if its expiry is earlier; say so if it cannot be read.
-ARM_SECS=36000; BUDGET=$((3 * ARM_SECS + 7200))   # three arms at their time limit, plus installs, adds and the finalize
+NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial|cache) XTRA=3600;; esac; done   # rc1212 #2232
+BUDGET=$((NSUITE * ARM_SECS + XTRA + 7200))   # each named suite arm at its time limit (ARM_SECS), one hour for serial and cache, plus installs, adds and the finalize
 printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
 [ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }
 AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1)
