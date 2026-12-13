@@ -2,7 +2,7 @@
 # <file> | <text on the line> | <count of lines> | <reason>. An entry must match exactly its count of lines.
 
 # The helpers themselves.
-deploy/lib/cf-api.sh | curl -q -K "$w/cfg" -D "$w/h" | 2 | the helper: cf_curl's own curl
+deploy/lib/cf-api.sh | curl -q -K - -D "$w/h" | 2 | the helper: cf_curl's own curl
 deploy/lib/cf-api.sh | authorization:*) refuse | 1 | the helper refusing a caller Authorization header, not a call
 deploy/provision/cf.mjs | res = await fetchImpl(url, init); | 1 | the helper: cfRetryFetch's own fetch
 
