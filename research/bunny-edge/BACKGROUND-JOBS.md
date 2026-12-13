@@ -75,3 +75,27 @@ per-object alarm that covers these uses. [Bunny documentation index](https://bun
    Consumption is an alternative for operators already deploying Azure MySQL.
    Keep missed-run recovery in the site database on either scheduler.
    [QStash Terraform resource](https://upstash.com/docs/devops/terraform/resources/upstash_qstash_schedule), [QStash pricing](https://upstash.com/pricing/qstash), [Azure Recurrence](https://learn.microsoft.com/azure/connectors/connectors-native-recurrence)
+
+## Signed delivery probe
+
+The 2026-12-13 probe uses a disposable US East QStash schedule and a Bunny
+Edge Script with a Bunny Database in New York. It sends synthetic job names
+only. The script uses QStash's `Receiver` at version 2.9.0 to verify the raw
+body and exact destination. It writes receipt and completion rows in one
+SQLite transaction. A unique logical job key keeps repeated scheduled
+deliveries from recording extra completions. The workstation reads the
+results directly from Bunny Database. [Signature verification](https://upstash.com/docs/qstash/howto/signature)
+
+The delayed test message returns HTTP 503 on its first delivery and HTTP 204
+on a successful retry. The two-minute schedule sends the same synthetic job
+on each tick. Unsigned and invalid signatures are sent directly as controls
+and must produce no receipt rows. This probe exercises transport and durable
+completion. PHP, WooCommerce, and recovery of an interrupted PHP runner are
+the next implementation checks. [QStash delivery and retries](https://upstash.com/docs/qstash/features/retry)
+
+Two signed ticks recorded one logical completion. The delayed message
+returned HTTP 503 on attempt 0 and HTTP 204 on attempt 1. Both signature
+controls returned HTTP 401 and left the database empty. Teardown readback
+confirmed the schedule, script, Pull Zone, and database were deleted. The
+deployed probe source SHA-256 was
+`081a3a1b02ca898cf3e37fe960f4eae5aa4da120f426b0e69d47f09b2e711712`.
