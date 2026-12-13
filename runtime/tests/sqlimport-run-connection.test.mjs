@@ -46,6 +46,7 @@ function fakeLeanBridge() {
 			if (conn.owner !== ctx) throw new Error('Cannot perform I/O on behalf of a different request');
 			if (sql === 'SELECT VERSION()') return { ok: true, rows: [['10.11.6-MariaDB']] };
 			if (sql === 'SELECT @@max_allowed_packet') return { ok: true, rows: [['16777216']] };
+			if (sql === 'SELECT @@character_set_client') return { ok: true, rows: [['utf8mb4']] };
 			if (sql === 'SELECT @@SESSION.sql_mode') return { ok: true, rows: [['NO_AUTO_VALUE_ON_ZERO']] };
 			return { ok: true, rows: [] };
 		},

@@ -54,6 +54,7 @@ function fakeDb() {
 			if (sql === 'BEGIN' || sql === 'COMMIT' || sql.startsWith('SET SESSION')) return { ok: true };
 			if (sql === 'SELECT VERSION()') return { ok: true, rows: [['10.11.6-MariaDB-0+deb12u1']] };
 			if (sql === 'SELECT @@max_allowed_packet') return { ok: true, rows: [['16777216']] };
+			if (sql === 'SELECT @@character_set_client') return { ok: true, rows: [['utf8mb4']] };
 			if (sql === 'SELECT @@SESSION.sql_mode') return { ok: true, rows: [['NO_AUTO_VALUE_ON_ZERO']] };
 			if (sql === 'SHOW TABLES') return { ok: true, rows: [...tables.keys()].map((t) => [t]) };
 			const count = sql.match(/^SELECT COUNT\(\*\) FROM `([^`]+)`$/);

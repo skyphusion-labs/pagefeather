@@ -21,6 +21,7 @@ function sharedDb() {
 			if (sql === 'BEGIN' || sql === 'COMMIT' || sql.startsWith('SET SESSION')) return { ok: true };
 			if (sql === 'SELECT VERSION()') return { ok: true, rows: [['10.11.6-MariaDB']] };
 			if (sql === 'SELECT @@max_allowed_packet') return { ok: true, rows: [['16777216']] };
+			if (sql === 'SELECT @@character_set_client') return { ok: true, rows: [['utf8mb4']] };
 			if (sql === 'SELECT @@SESSION.sql_mode') return { ok: true, rows: [['STRICT_TRANS_TABLES']] };
 			if (sql === 'SHOW TABLES') return { ok: true, rows: [...tables.keys()].map((t) => [t]) };
 			if ((x = sql.match(/^SELECT COUNT\(\*\) FROM `([^`]+)`$/))) return { ok: true, rows: [[String(tables.get(x[1]))]] };
@@ -66,7 +67,7 @@ check('counts (wp_ggc_): only its own', Object.keys(r.o.tables), ['wp_ggc_option
 db = sharedDb();
 r = await call(db, 'POST', '/_sqlimport?replace=1', line('CREATE TABLE `wp_options` (`a` int)') + line('INSERT INTO `wp_ggc_options` VALUES (9)'), envFor('wp_'));
 check('a foreign-prefix table in the dump (wp_ggc_ into wp_): 400 at its line', [r.status, r.o.line], [400, 2]);
-check('  nothing dropped or written: only SHOW TABLES ran', db.ran, ['SHOW TABLES']);
+check('  nothing dropped or written: only SHOW TABLES ran', db.ran, ['SELECT @@character_set_client', 'SELECT @@SESSION.sql_mode', 'SHOW TABLES']);
 db = sharedDb();
 r = await call(db, 'POST', '/_sqlimport?replace=1', line('DROP TABLE IF EXISTS `wp_options`'), envFor('wp_ggc_'));
 check('a table outside the prefix (wp_options into wp_ggc_): 400 before any database call', [r.status, db.ran], [400, []]);
