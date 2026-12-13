@@ -30,6 +30,7 @@ class Site:
         self.udel = udel      # M1: None = a user DELETE works; "500" = it answers 500 and removes nothing; "noop" = it answers 200 and removes nothing
         self.ajax0 = ajax0    # S2: admin-ajax answers "0" (a page, not a nonce) to any session but the admin's
         self.secrets = set()  # S1: every secret this site made (session ids, passwords, application passwords), for the output scan
+        self.version_writes = []
         self.nonce_in_path = 0  # S1: requests that carried the nonce in the URL
 
         self.opt = {"description": "orig-desc"}   # the options of the site: only the one the A12 case writes (#2200)
@@ -184,6 +185,8 @@ def make_handler(site):
                     return self.send(404, b"", **kw)
                 op = qs.get("op", "status")
                 with site.lock:
+                    if op in ("remove", "install"):
+                        site.version_writes.append(op)
                     if op == "remove":
                         site.ver = {"posts": None, "post_meta": None, "options": None}
                     elif op == "install":
@@ -391,7 +394,7 @@ def run_check(mode, extra_env=None, token=True, timeout=300, tests_dir=HERE, **o
     site = Site(mode, **opts)
     srv = Srv(("127.0.0.1", 0), make_handler(site))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    env = {k: v for k, v in os.environ.items() if k not in ("SPIKE_TOKEN", "A11_EXPECT_RED", "STRICT_SKIPS", "CACHE_EXPECT", "CACHE_ARM_L2", "A_ISOLATES")}
+    env = {k: v for k, v in os.environ.items() if k not in ("SPIKE_TOKEN", "A11_EXPECT_RED", "STRICT_SKIPS", "CACHE_EXPECT", "CACHE_ARM_L2", "A_ISOLATES", "A8_ALLOW_REMOVE")}
     env.update({"B": f"http://127.0.0.1:{srv.server_port}", "ADMIN_PASSWORD": "admin-pw", "CACHE_CHECK_ONLY_A": "1",
                 "A_ISOLATES": "3", "A_WRITES": "6", "A_READERS": "4"})
     if token:
@@ -422,10 +425,12 @@ def counts(out):
 
 
 # 1. a correct signal: every A check that can run passes, the rest are named SKIPs
-rc, out, site = run_check("correct")
+rc, out, site = run_check("correct", {"A8_ALLOW_REMOVE": "1"})
 expect("correct: exit 0", rc == 0, out[-1500:])
 for a in ("A1 the cache was live", "A2 at least 3 isolates", "A3 no stale read", "A4 after the write", "A5 a demoted editor", "A6 no lost update", "A8 with the version store removed", "A9 no persistent", "A10 x-oc-off reads bypass", "A10 x-oc-off gives the same answers"):
     expect("correct: PASS " + a, has(out, r"^PASS " + re.escape(a)), out[-1500:])
+expect("A8 opt-in removes then reinstalls the versions table",
+       site.version_writes == ["remove", "install", "install"], str(site.version_writes))
 expect("correct: the checks that cannot run say SKIP and why", has(out, r"^SKIP A7 /_pf/wp-cli  .*allowlist") and has(out, r"^SKIP A11  "), out[-800:])
 c = counts(out)
 expect("correct: the summary count equals the PASS lines (a SKIP adds no pass)", c is not None and c[0] == c[1] == len(re.findall(r"^PASS ", out, re.M)) and c[0] > 10, f"{c} {out[-300:]}")
@@ -502,7 +507,9 @@ expect("no isolate id in any answer: A2 FAIL and says the build does not send it
 rc, out, _ = run_check("correct", token=False, timeout=60)
 c = counts(out)
 expect("no SPIKE_TOKEN: 12 named SKIPs, no PASS, exit 1", rc == 1 and out.count("SKIP A") == 12 and not has(out, r"^PASS") and c == (0, 12, 12), f"{c} {out[-600:]}")
-rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1", "CACHE_ARM_L2": "on"})
+rc, out, site = run_check("correct", {"STRICT_SKIPS": "1", "CACHE_ARM_L2": "on"})
+expect("A8 without opt-in skips without changing the versions table",
+       has(out, r"^SKIP A8 .*A8_ALLOW_REMOVE=1") and not site.version_writes, out[-1500:])
 expect("STRICT_SKIPS=1 with every optional SKIP waived (CACHE_ARM_L2 set): exit 0, only the fixed SKIPs remain", rc == 0, out[-1500:])
 rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1"})
 expect("STRICT_SKIPS=1 with a SKIP outside the fixed list (no CACHE_ARM_L2): exit 1", rc == 1 and has(out, r"^SKIP A10 L2 arm"), out[-800:])
