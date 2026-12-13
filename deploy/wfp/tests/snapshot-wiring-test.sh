@@ -85,8 +85,8 @@ for failure in http envelope; do
   got=$(
     api() {
       case "$failure" in
-        http) printf '%s\n403' '{"success":true,"result":[{"name":"SNAPSHOT_TOKEN"}]}' ;;
-        envelope) printf '%s\n200' '{"success":false,"result":[]}' ;;
+        (http) printf '%s\n403' '{"success":true,"result":[{"name":"SNAPSHOT_TOKEN"}]}' ;;
+        (envelope) printf '%s\n200' '{"success":false,"result":[]}' ;;
       esac
     }
     ns_secret_names site-one 2>/dev/null
@@ -112,9 +112,9 @@ for response in ok http envelope; do
     obs_redact_site() { :; }
     api() {
       case "$response" in
-        ok) printf '%s\n200' '{"success":true,"result":{"schedules":[]}}' ;;
-        http) printf '%s\n403' '{"success":true,"result":{"schedules":[]}}' ;;
-        envelope) printf '%s\n200' '{"success":false,"result":{"schedules":[]}}' ;;
+        (ok) printf '%s\n200' '{"success":true,"result":{"schedules":[]}}' ;;
+        (http) printf '%s\n403' '{"success":true,"result":{"schedules":[]}}' ;;
+        (envelope) printf '%s\n200' '{"success":false,"result":{"schedules":[]}}' ;;
       esac
     }
     schedule_one one
