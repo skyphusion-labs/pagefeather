@@ -189,12 +189,54 @@ first arm and for Gutenberg keyboard tests. Record the upstream pin,
 browser version, profile, and known exclusions beside each result. Stock
 is a separate run at the same pins.
 
-The existing runner provisions Cloudflare sites. The first Bunny task
-is to attach its suite runners to an installed Bunny fixture. Keep that
-handoff separate from provisioning changes. Supply the probe header only
-for the exact site origin, including browser contexts and the seed
-client. Redact it from traces alongside cookies and Authorization. Check
-that cross-origin requests get no probe header before the first suite run.
+### Run the pinned WordPress suite against an existing Bunny site
+
+Use a fresh disposable WordPress-only deployment. Build the site archive
+with the conformance marker and the pinned Twenty Twenty-One theme.
+Keep the generated public directory beside the archive. Pass it to the
+deployment example so the browser can load the admin and editor assets.
+
+```sh
+umask 077
+fixture_dir=$(mktemp -d)
+fixture_dir=$(cd "$fixture_dir" && pwd -P)
+bash runtime/deno/prepare.sh
+CONFORMANCE=on ENGINE=a WOO=0 THEMES=twentytwentyone \
+  THEME_SUITE="$PWD/tests/conformance/themes-wp.txt" bash runtime/build.sh
+cp runtime/vendor/php_8_3.wasm "$fixture_dir/php.wasm"
+cp runtime/build/site.zip "$fixture_dir/site.zip"
+```
+
+Run the [automated deployment example](#automated-mysql-example) with
+`--wordpress-only --public-assets runtime/build/public`. Pass `--font`
+if you want a media and fonts smoke. Read the site URL from the deployment
+output and set `bunny_origin` to that URL.
+
+On a Linux runner, install the pinned upstream checkout and Chromium.
+Run one spec first to check the site and saved admin login. Remove
+`--spec` for the full pinned WordPress suite. Use a new results directory
+for each run.
+
+```sh
+bash tests/conformance/vps-run.sh install wp "$suite_work_dir"
+python3 -B research/bunny-edge/wp-conformance.py "$bunny_origin" \
+  --work-dir "$suite_work_dir" --run-dir "$results_dir" \
+  --probe-token-file "$run_dir/probe-token" --password-file "$run_dir/admin-password" \
+  --spec tests/e2e/specs/hello.test.js
+```
+
+The runner checks the site's throwaway marker before seeding editor
+preferences or allowing tests to delete content. It checks
+REST routing, the editor assets, and the pinned theme. It uses the existing
+WordPress exclusions, one local Chromium worker, and a verified form
+login. The probe token is scoped to exact-origin browser and API
+requests, including redirect hops. The runner disables traces, videos,
+and screenshots, masks known secrets in the log and report, and
+removes the saved login state. Read `results.json` for the suite
+outcomes, or `playwright.log` if Playwright setup stopped before any test ran.
+
+Use the same handoff to extend the runner to WooCommerce and Gutenberg.
+Teardown stays with the deployment example.
 
 Keep the SQLite Store API timeout as a named case. A 504 can follow a
 committed order. On a fresh disposable fixture, run `woo-smoke.py` with

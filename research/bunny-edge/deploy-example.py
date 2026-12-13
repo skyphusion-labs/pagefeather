@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import ipaddress
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -16,7 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener
 
 from smoke import NoRedirect
@@ -81,6 +82,21 @@ def firewall_ranges(feed, networks):
     if len(groups) >= 500:
         raise ValueError('The selected Bunny ranges and workstation exceed the Azure firewall rule limit')
     return [(str(ipaddress.IPv4Address(start)), str(ipaddress.IPv4Address(end))) for start, end in groups]
+
+
+PUBLIC_EXTENSIONS = frozenset('.avif .css .gif .ico .jpg .jpeg .js .json .mjs .png .svg .webp .woff .woff2 .ttf .otf .eot'.split())
+
+
+def public_files(directory):
+    result = []
+    for top in ('wp-admin', 'wp-includes', 'wp-content'):
+        for path in (directory / top).rglob('*'):
+            key = path.relative_to(directory)
+            if (path.suffix.lower() not in PUBLIC_EXTENSIONS or not path.is_file() or path.is_symlink()
+                    or any(part.startswith('.') for part in key.parts) or key.parts[:2] == ('wp-content', 'uploads')):
+                continue
+            result.append((key.as_posix(), path))
+    return sorted(result)
 
 
 class Deployment:
@@ -215,6 +231,34 @@ class Deployment:
                      'accessKey': media_info['Password']}
         return script, asset, media_cfg
 
+    def upload_public(self, directory, asset):
+        _, details = self.bunny_api('GET', f"/storagezone/{asset['Id']}")
+        if details['Name'] != self.name + '-assets':
+            raise RuntimeError('The public assets zone has an unexpected name')
+        host = asset['StorageHostname']
+        if not re.fullmatch(r"(?:[a-z]+\.)?storage\.bunnycdn\.com", host):
+            raise RuntimeError('The public assets zone has an unexpected API host')
+        endpoint = f"https://{host}/{details['Name']}/public/"
+        candidates = public_files(directory)
+        print(f'Uploading {len(candidates)} public assets to Bunny', flush=True)
+
+        def upload(item):
+            key, path = item
+            body = path.read_bytes()
+            headers = {
+                'AccessKey': details['Password'],
+                'Content-Type': mimetypes.guess_type(path.name)[0] or 'application/octet-stream',
+                'Checksum': hashlib.sha256(body).hexdigest().upper(),
+            }
+            request = Request(endpoint + quote(key, safe='/'), data=body, headers=headers, method='PUT')
+            with CLIENT.open(request, timeout=25) as response:
+                if response.status != 201:
+                    raise RuntimeError('Bunny did not create a public asset')
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            for _ in pool.map(upload, candidates):
+                pass
+
     def script_zone(self, script_id):
         zones = [item for item in self.search('pullzone') if item.get('EdgeScriptId') == script_id]
         if len(zones) > 1:
@@ -301,6 +345,8 @@ class Deployment:
             for name in ('php.wasm', 'site.zip'):
                 self.bunny('storage', 'files', 'upload', str(self.directory / name), '-z', str(asset['Id']),
                            '--to', '/' + name, '--checksum')
+            if args.public_assets:
+                self.upload_public(args.public_assets, asset)
             credentials = mysql.result()
         token = secrets.token_hex(32)
         private_write(self.directory / 'probe-token', token)
@@ -313,6 +359,8 @@ class Deployment:
             'BUNNY_MYSQL_DATABASE': credentials['database'], 'BUNNY_MYSQL_USER': credentials['user'],
             'BUNNY_MYSQL_PASSWORD': credentials['password'],
         }
+        if args.public_assets:
+            configuration['PROBE_PUBLIC_ASSETS'] = '1'
         bundle = base64.b64encode(args.azure_ca.read_bytes()).decode()
         for index, offset in enumerate(range(0, len(bundle), 1800), 1):
             configuration[f'BUNNY_MYSQL_CA_{index}'] = bundle[offset:offset + 1800]
@@ -326,8 +374,8 @@ class Deployment:
                  f'--allow-read={self.directory}', f'--allow-write={self.directory}',
                  f'--allow-net={credentials["host"]}:{credentials["port"]}',
                  str(self.directory / 'prepare-fixture.mjs'), str(self.directory),
-                 str(self.directory / 'admin-password'), '--woo'],
-                'Prepare WordPress and WooCommerce', timeout=600)
+                 str(self.directory / 'admin-password'), *([] if args.wordpress_only else ['--woo'])],
+                'Prepare WordPress' if args.wordpress_only else 'Prepare WordPress and WooCommerce', timeout=600)
         self.bunny('scripts', 'env', 'push', str(envfile), '--id', str(script['id']), '--all',
                    '--secrets', 'PROBE_TOKEN,WORDPRESS_SALT,BUNNY_MYSQL_PASSWORD,BUNNY_STORAGE_ACCESS_KEY')
         self.bunny('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), str(script['id']))
@@ -345,7 +393,7 @@ class Deployment:
         self.save(published=True)
         print(f'WordPress is ready at {script["hostname"]}', flush=True)
         if args.font:
-            for path in ('classic', 'store-api'):
+            for path in (() if args.wordpress_only else ('classic', 'store-api')):
                 command([sys.executable, '-B', str(HERE / 'woo-smoke.py'), script['hostname'],
                          '--fixture', str(self.directory), '--token-file', str(self.directory / 'probe-token'),
                          '--path', path], f'WooCommerce {path} smoke', timeout=600, quiet=False)
@@ -369,6 +417,8 @@ def main():
             entry.add_argument('--azure-ca', type=Path, required=True, help='Public Azure MySQL CA bundle')
             entry.add_argument('--workstation-ip', type=ipaddress.IPv4Address, required=True)
             entry.add_argument('--bunny-network', action='append', required=True, help='IPv4 address or CIDR matched against the Bunny feed')
+            entry.add_argument('--wordpress-only', action='store_true', help='Install the WordPress fixture without WooCommerce')
+            entry.add_argument('--public-assets', type=Path, help='The runtime/build/public directory for browser conformance')
             entry.add_argument('--font', type=Path, help='Run the checkout and media smoke tests with this test WOFF2 file')
     args = parser.parse_args()
     os.umask(0o077)
@@ -391,6 +441,9 @@ def main():
             ca = args.azure_ca.read_bytes()
             if not ca.startswith(b'-----BEGIN CERTIFICATE-----') or len(base64.b64encode(ca)) > 7200:
                 raise ValueError('Use a public PEM certificate bundle that fits in the four CA variables')
+            if args.public_assets:
+                if not (args.public_assets / 'wp-includes/js/jquery/jquery.min.js').is_file():
+                    raise ValueError('Use a generated WordPress public asset directory')
             if args.font and not args.font.read_bytes().startswith(b'wOF2'):
                 raise ValueError('Use a WOFF2 test font')
             _, feed = http('GET', EDGE_FEED)

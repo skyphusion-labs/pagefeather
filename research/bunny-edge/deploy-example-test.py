@@ -23,6 +23,15 @@ class ExampleTest(unittest.TestCase):
             'name': self.name, 'subscription': '00000000-0000-0000-0000-000000000001',
         })
 
+    def test_public_asset_inventory_excludes_uploads_and_php(self):
+        for key in ('wp-admin/css/common.css', 'wp-includes/js/jquery.js', 'wp-content/uploads/private.png',
+                    'wp-content/plugins/example/config.php', 'wp-content/.hidden.json'):
+            path = self.directory / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.assertEqual([key for key, _ in example.public_files(self.directory)],
+                         ['wp-admin/css/common.css', 'wp-includes/js/jquery.js'])
+
     def test_exact_published_firewall_ranges(self):
         feed = '192.0.2.18\n192.0.2.15\n198.51.100.1\n192.0.2.16\n192.0.2.15\n'
         self.assertEqual(example.firewall_ranges(feed, ['192.0.2.0/24']),
@@ -83,7 +92,7 @@ class ExampleTest(unittest.TestCase):
         run_dir.mkdir()
         self.run.directory = run_dir
         args = SimpleNamespace(assets=self.directory, azure_ca=self.directory / 'ca.pem',
-                               workstation_ip='192.0.2.8', font=None)
+                               workstation_ip='192.0.2.8', font=None, public_assets=None, wordpress_only=False)
         credentials = {'host': 'db.mysql.database.azure.com', 'port': 3306, 'user': 'pfwp',
                        'database': 'wordpress', 'password': 'test-only-password'}
         script = {'id': 7, 'hostname': 'https://test.bunny.run'}

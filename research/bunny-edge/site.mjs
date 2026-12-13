@@ -18,6 +18,7 @@ import { sealTokenHeaders } from '../../runtime/token-headers.mjs';
 import { timingSafeEqualString } from '../../runtime/wp-cli-access.mjs';
 import optionPrime from '../../runtime/deno/prime-options.php';
 import { createMysqlSession, mysqlConfig } from './mysql.mjs';
+import { assetKey, servePublicAsset } from './public-assets.mjs';
 
 const docroot = '/wordpress';
 const queue = createPhpLock({ staleAction: 'shed' });
@@ -57,6 +58,7 @@ export function config() {
 	return {
 		origin: origin.origin, assets: assets.origin, salt, media, backend,
 		mysql: backend === 'mysql' ? mysqlConfig(Deno.env) : null,
+		publicAssets: Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
 		engineOnly: Deno.env.get('PROBE_ENGINE_ONLY') === '1', optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
 	};
 }
@@ -75,7 +77,7 @@ async function fetchAsset(origin, path, hash, requests) {
 	return verifyAsset(await response.arrayBuffer(), hash);
 }
 
-export async function boot({ origin, assets, salt, media, backend, mysql, engineOnly, optimized }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
+export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
 	const start = performance.now();
 	phase = 'assets';
 	const [module, site] = await Promise.all([
@@ -120,6 +122,7 @@ define( 'WP_SITEURL', '${origin}' );
 define( 'WP_DEBUG', false );
 define( 'DISALLOW_FILE_MODS', true );
 define( 'JS_REAL_TRANSACTIONS', true );
+${publicAssets ? "define( 'CONCATENATE_SCRIPTS', false );" : ''}
 ${media ? "define( 'R2_UPLOADS', true );" : ''}
 ${backend === 'mysql' ? `define( 'DB_NAME', '${mysql.database}' );` : ''}
 define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );
@@ -154,6 +157,10 @@ export async function handle(request) {
 		const response = await serveUpload(request, { MEDIA: settings.media }, url);
 		response.headers.set('cache-control', 'no-store');
 		return response;
+	}
+	if (settings.publicAssets && ['GET', 'HEAD'].includes(request.method)) {
+		const key = assetKey(url.pathname);
+		if (key) return servePublicAsset(request, settings.assets, key).catch(() => responseJson({ error: 'asset-unavailable' }, 502));
 	}
 	const body = await boundedRequestBody(request, url);
 	if (body === null) return new Response('Request too large', { status: 413 });
