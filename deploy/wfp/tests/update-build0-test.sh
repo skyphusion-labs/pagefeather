@@ -147,7 +147,7 @@ run_all_script() {  # run_all_script <BUILD value or UNSET> <arg>: sets rc and O
   local d s benv=(); d=$(mktemp -d -p "$T"); mkdir -p "$d/bin"; printf '#!/bin/sh\necho "TERRAFORM STUB $*" >&2\nexit 99\n' > "$d/bin/terraform"; chmod +x "$d/bin/terraform"
   [ "$1" = UNSET ] || benv=("BUILD=$1")
   s="$WFP/.b0-site-$$"; cp "$SITE" "$s"
-  env -u BUILD ${benv[@]+"${benv[@]}"} PATH="$d/bin:$PATH" ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=x WFP_STATE=local bash "$s" update "$2" > "$d/out" 2>&1; rc=$?
+  env -u BUILD ${benv[@]+"${benv[@]}"} PATH="$d/bin:$PATH" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLOUDFLARE_API_TOKEN=x WFP_STATE=local bash "$s" update "$2" > "$d/out" 2>&1; rc=$?
   rm -f "$s"; OUT=$(cat "$d/out"); STUBBED=0; grep -q 'TERRAFORM STUB' "$d/out" && STUBBED=1
 }
 run_all_cases() {

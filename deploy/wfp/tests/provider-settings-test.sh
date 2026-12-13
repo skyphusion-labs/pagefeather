@@ -361,7 +361,7 @@ echo "11. end to end through the real record_settings and keep_settings (a stand
 python3 -I "$HERE/fake-s3.py" "$T/s3port" & S3PID=$!
 for _ in $(seq 1 50); do [ -s "$T/s3port" ] && break; sleep 0.1; done
 (
-  export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/s3port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=test ACCOUNT_ID=test
+  export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/s3port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   # shellcheck disable=SC1091
   . "$WFP/lib.sh"
   W=$T/e2e; mkdir -p "$W"; B=pf-e2e-bucket
@@ -413,7 +413,7 @@ esac
 CURL
 chmod +x "$FB"/*
 printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\nPROVIDER=planetscale\n' "$ID" "$PS_MODE" > "$T/n4.env"; chmod 600 "$T/n4.env"
-env -i PATH="$FB:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" HOME="$T" ACCOUNT_ID=acct CLOUDFLARE_API_TOKEN=tok CLOUDFLARE_ACCOUNT_ID=acct \
+env -i PATH="$FB:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" HOME="$T" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLOUDFLARE_API_TOKEN=tok CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
   KIND=a PLACEMENT=aws:us-east-1 ONBOARD_ENV="$T/n4.env" MYSQL_PASSWORD="$CANARY" bash "$WFP/site" add pwtest > "$T/n4.out" 2> "$T/n4.err"; rc=$?
 ok "the real site add reached the adopt step and removed the login from the run (rc $rc)" "$(grep -q 'adopt: MYSQL_PASSWORD is not used' "$T/n4.out" && grep -q 'adopt: Hyperdrive config' "$T/n4.out" && echo 1 || echo 0)"
 ok "positive control: the first child (terraform init) did see the canary, so the recorder can" "$(awk '/^== /{n++} n==1' "$T/envlog" | grep -q "MYSQL_PASSWORD=$CANARY" && echo 1 || echo 0)"

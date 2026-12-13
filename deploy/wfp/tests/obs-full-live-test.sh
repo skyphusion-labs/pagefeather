@@ -90,7 +90,7 @@ run() { # run <command> [args...]; prints rc, writes, tf-lines, then the output
   local out rc writes tf
   out=$(env -i PATH="$T/bin:$PATH" HOME="${HOME:-/tmp}" TMPDIR="${TMPDIR:-/tmp}" \
     WFP_API="http://127.0.0.1:$PORT" WFP_STATE=local CLOUDFLARE_API_TOKEN=test \
-    ACCOUNT_ID=test-account NAMESPACE=wp-wfp \
+    ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa NAMESPACE=wp-wfp \
     "$@" 2>&1); rc=$?
   writes=$(cat "$T/state.json.writes" 2>/dev/null | wc -l | tr -d ' ')
   tf=0; [ -f "$T/tf.log" ] && tf=$(wc -l < "$T/tf.log" | tr -d ' ')

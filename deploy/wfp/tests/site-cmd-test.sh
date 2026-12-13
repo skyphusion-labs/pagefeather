@@ -49,7 +49,7 @@ case "$*" in
 esac
 SH
 chmod +x "$T/bin/terraform"
-export PATH="$T/bin:$PATH" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=test-account
+export PATH="$T/bin:$PATH" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 unset CLOUDFLARE_ACCOUNT_ID
 A1=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; A2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 export DERIVE_CF_API="http://127.0.0.1:$(cat "$T/aport")"
@@ -73,8 +73,8 @@ ACCOUNT_ID= run_case "add one" "can see 2 accounts"
 out=$(ACCOUNT_ID= "$SITE" add one 2>&1)
 if printf '%s' "$out" | grep -q "$A1" && printf '%s' "$out" | grep -q "$A2"; then echo "PASS site add one: both accounts are listed in the refusal"; else echo "FAIL the refusal does not list both accounts"; fails=$((fails + 1)); fi
 : > "$T/accts.json.hits"
-ACCOUNT_ID=test-account run_case "add one" "already exists"
-ACCOUNT_ID= CLOUDFLARE_ACCOUNT_ID=test-account run_case "add one" "already exists"
+ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa run_case "add one" "already exists"
+ACCOUNT_ID= CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa run_case "add one" "already exists"
 if [ ! -s "$T/accts.json.hits" ]; then echo "PASS a given ACCOUNT_ID or CLOUDFLARE_ACCOUNT_ID makes no /accounts call"; else echo "FAIL an account was listed although one was given"; fails=$((fails + 1)); fi
 echo '[]' > "$T/accts.json"
 run_case "add one" "already exists"

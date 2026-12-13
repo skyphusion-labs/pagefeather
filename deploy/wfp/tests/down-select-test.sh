@@ -91,7 +91,7 @@ run() {
   reset_state
   rm -f "$T/state.json.writes"; : > "$T/tf.log"; : > "$T/wr.log"; printf '%s\n' "$sel" > "$T/sel"; printf '%s\n' "$lst" > "$T/lst"
   OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:$(cat "$T/port")" \
-    CLOUDFLARE_API_TOKEN=tok NAMESPACE=wp-wfp ACCOUNT_ID=test-account CF_RETRY_BASE_S=0 GONE_WAIT_S=1 GONE_POLL_S=1 \
+    CLOUDFLARE_API_TOKEN=tok NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CF_RETRY_BASE_S=0 GONE_WAIT_S=1 GONE_POLL_S=1 \
     TF_LOG="$T/tf.log" SEL_PLAN="$T/sel" LIST_PLAN="$T/lst" STUB_WR="$T/wr.log" STATE="$T/state.json" PF_TF_INIT_DELAY_S=0 PF_TF_INIT_TRIES=1 "$@" \
     bash "$T/root/deploy/wfp/site.sh" down one 2>&1)
   RC=$?

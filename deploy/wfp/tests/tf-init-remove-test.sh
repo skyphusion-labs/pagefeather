@@ -102,7 +102,7 @@ run_site() {
   rm -f "$T/state.json.writes" "$T/tf.log" "$T/stub.log" "$T/wr.log" "$T/ps.log"; : > "$T/tf.log"; : > "$T/stub.log"; : > "$T/wr.log"; : > "$T/ps.log"
   printf '%s\n' "$plan" > "$T/plan"
   OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:$(cat "$T/port")" \
-    CLOUDFLARE_API_TOKEN="$CT" NAMESPACE=wp-wfp ACCOUNT_ID=test-account CF_RETRY_BASE_S=0 GONE_WAIT_S=1 GONE_POLL_S=1 \
+    CLOUDFLARE_API_TOKEN="$CT" NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CF_RETRY_BASE_S=0 GONE_WAIT_S=1 GONE_POLL_S=1 \
     TF_LOG="$T/tf.log" TF_PLAN="$T/plan" STUB_LOG="$T/stub.log" STUB_WR="$T/wr.log" STUB_PS="$T/ps.log" STATE="$T/state.json" STUB_CLEAR="${STUB_CLEAR:-0}" \
     ${SITE_REMOVE_DONE_BEFORE+SITE_REMOVE_DONE_BEFORE="$SITE_REMOVE_DONE_BEFORE"} \
     PF_TF_INIT_DELAY_S=0 PF_TF_INIT_TRIES="$tries" bash "$T/root$tree/deploy/wfp/site" "$@" 2>&1)
@@ -133,7 +133,7 @@ printf '%s\n' "$OUT" | sed 's/^/   /' | head -30
 
 # R9: the API is down too: every line unknown, still non-zero.
 reset_state
-OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:1" CLOUDFLARE_API_TOKEN="$CT" NAMESPACE=wp-wfp ACCOUNT_ID=test-account \
+OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:1" CLOUDFLARE_API_TOKEN="$CT" NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
   CF_RETRY_BASE_S=0 TF_LOG="$T/tf.log" TF_PLAN="$T/plan" PF_TF_INIT_DELAY_S=0 PF_TF_INIT_TRIES=1 bash "$T/rootA/deploy/wfp/site" remove one 2>&1); RC=$?
 ok "R9: the API is down too: exit non-zero (rc $RC)" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
 ok "R9: ...every part reads unknown, none reads yes or no or present or gone" "$(printf '%s' "$OUT" | grep -cE '^  [a-z]+: (yes|no|present|gone)$' | grep -qx 0 && printf '%s' "$OUT" | grep -qE '^  (dispatcher|script|bucket|entry): unknown' && echo 1 || echo 0)"
@@ -179,7 +179,7 @@ json.dump(s, open(sys.argv[1], "w"))
 PY
 run_site B "ok cfg" 1 down one
 rm -f "$T/rc.tmp"
-OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN="$CT" NAMESPACE=wp-wfp ACCOUNT_ID=test-account CF_RETRY_BASE_S=0 GONE_WAIT_S=1 GONE_POLL_S=1 \
+OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN="$CT" NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CF_RETRY_BASE_S=0 GONE_WAIT_S=1 GONE_POLL_S=1 \
   TF_LOG="$T/tf.log" TF_PLAN="$T/plan" STUB_WR="$T/wr.log" STATE="$T/state.json" PF_TF_INIT_DELAY_S=0 PF_TF_INIT_TRIES=1 bash "$T/rootB/deploy/wfp/site.sh" down one 2>&1); RC=$?
 ok "R8: site.sh down: init fails after the dispatcher was deleted: exit 1 (rc $RC)" "$([ "$RC" = 1 ] && echo 1 || echo 0)"
 ok "R8: ...it says what this run removed: the dispatcher, the user Worker, the search index, the Hyperdrive config" "$(printf '%s' "$OUT" | grep -q 'removed by this remove so far: dispatcher wp-one, user Worker site-one, search index, Hyperdrive config' && echo 1 || echo 0)"
@@ -196,7 +196,7 @@ s = json.load(open(sys.argv[1])); s["sites"]["one"]["script"] = None; s["sites"]
 json.dump(s, open(sys.argv[1], "w"))
 PY
 printf 'cfg\n' > "$T/plan"; : > "$T/tf.log"
-OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN="$CT" NAMESPACE=wp-wfp ACCOUNT_ID=test-account CF_RETRY_BASE_S=0 \
+OUT=$(env -i PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN="$CT" NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CF_RETRY_BASE_S=0 \
   TF_LOG="$T/tf.log" TF_PLAN="$T/plan" STUB_WR="$T/wr.log" STATE="$T/state.json" PF_TF_INIT_DELAY_S=0 PF_TF_INIT_TRIES=1 SITE_REMOVE_DONE_BEFORE="the dispatcher, the user Worker (first pass)" bash "$T/rootB/deploy/wfp/site.sh" down one 2>&1); RC=$?
 printf '%s\n' "$OUT" | sed 's/^/   /' | tail -12
 ok "R8: the second pass fails at its first init: exit 1, and the first pass is named" "$([ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'removed by this remove so far: the dispatcher, the user Worker (first pass); then nothing in this pass' && echo 1 || echo 0)"

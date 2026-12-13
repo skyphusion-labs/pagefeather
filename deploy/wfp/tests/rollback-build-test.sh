@@ -20,7 +20,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SITE=${1:-$HERE/../site}
-ACCOUNT_ID=test
+ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 # shellcheck disable=SC1091
 . "$HERE/../lib.sh"
 fails=0
@@ -30,7 +30,7 @@ FA=$T/app; mkdir -p "$FA/build" "$FA/vendor"; echo "// current tree" > "$FA/inde
 python3 -I "$HERE/fake-s3.py" "$T/port" & S3PID=$!
 trap 'kill $S3PID 2>/dev/null; wait $S3PID 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
-export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=test
+export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 setid() { printf 'export default "%s";\n' "$1" > "$FA/build/build-id.js"; }
 
 # save_live_build and rollback_build_ok.

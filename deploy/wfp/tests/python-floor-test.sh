@@ -6,7 +6,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SITE=${1:-$HERE/../site}
-ACCOUNT_ID=test
+ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 # shellcheck disable=SC1091
 . "$HERE/../lib.sh"
 fails=0

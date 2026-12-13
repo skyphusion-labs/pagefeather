@@ -110,7 +110,7 @@ srvhas() { python3 -I -c 'import json,sys; S=json.load(open(sys.argv[1])); print
 python3 -I "$HERE/fake-account.py" "$T/port" "$STATE" & pid=$!
 trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
-export PATH="$T/bin:$PATH" PF_MYSQL_BIN="$T/bin/mysql" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=test-account
+export PATH="$T/bin:$PATH" PF_MYSQL_BIN="$T/bin/mysql" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export GONE_WAIT_S=1 GONE_POLL_S=1
 export AZ_MYSQL_ADMIN_USER=pfadmin AZ_MYSQL_ADMIN_PASSWORD=AdminSecretPw0123456789abcdefghijkl
 unset CLOUDFLARE_ACCOUNT_ID WFP_STATE DELETE_DATABASE WFP_NO_DB_DELETE WFP_CONFIRM_TTY
