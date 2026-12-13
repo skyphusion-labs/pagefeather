@@ -71,7 +71,7 @@ export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
 node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 ```
 
-**Azure checks the server name.** `onboard azure` makes the config with Hyperdrive TLS mode `VERIFY_IDENTITY` and the DigiCert Global Root G2 CA certificate. If Azure moves the server to a chain under another root, connections fail until the CA changes; the CA certificate cannot be deleted once used. Read [TLS to Hyperdrive](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-ernst-f1-measured-pagefeather2371) before you rely on it.
+**Azure checks the server name.** `onboard azure` makes the config with Hyperdrive TLS mode `VERIFY_IDENTITY` and the DigiCert Global Root G2 CA certificate. If Azure moves the server to a chain under another root, connections fail until the CA changes; the CA certificate cannot be deleted once used. Read [TLS to Hyperdrive](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-measured-pagefeather2371) before you rely on it.
 
 **Azure needs the region.** The region is not in the host name, so `onboard azure` cannot work it out. Give it with `--placement azure:<region>` (or `PLACEMENT=azure:<region>`), the region of your Azure MySQL server. It is required. With none, or a value that is not `<aws|gcp|azure>:<region>`, the command exits 2 and makes nothing: no request, no database. The command writes it to `onboard.env`, and step 3 reads it from there:
 

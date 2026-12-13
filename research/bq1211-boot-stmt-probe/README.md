@@ -33,7 +33,7 @@ Cold against warm: a sample is **cold** when the probe says `seq` 1 and an `iso`
 
 After each cold sample the runner sends `--warm-per-deploy` more requests (default 2) of the same cell to the same version: warm samples on a warm isolate, each still on a fresh connection.
 
-## Controls (ernst TM-BQ1211, #2203 comment 7625454082)
+## Controls (TM-BQ1211, #2203 comment 7625454082)
 
 | Row | Control | Where |
 | --- | --- | --- |

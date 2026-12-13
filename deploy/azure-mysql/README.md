@@ -22,9 +22,9 @@ This directory makes ONE Azure Database for MySQL flexible server for ONE enviro
 | `require_secure_transport` | `ON` | Every client must use TLS. This is the Azure default; it is set here so a change shows in a plan. |
 | `tls_version` | `TLSv1.2,TLSv1.3` | No TLS 1.0 or 1.1. |
 | `log_bin_trust_function_creators` | `ON` | The versions cache makes triggers. Azure gives the admin no SUPER privilege. With the binary log on, MySQL refuses `CREATE TRIGGER` for a user without SUPER unless this is ON (MySQL manual, "Stored Program Binary Logging"). Azure lists it as a parameter you can set. |
-| `sql_mode` | `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` | The WordPress value (`WP_SQL_MODE` in `deploy/provision/provider-caps.mjs`). It drops the strict modes so WordPress zero dates work. It is server-wide: every database on this server gets it. Terraform is the only place that sets it; `deploy/onboard/onboard.mjs azure` and `site_db.py` write no server parameter (ernst F7, #2306). |
+| `sql_mode` | `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` | The WordPress value (`WP_SQL_MODE` in `deploy/provision/provider-caps.mjs`). It drops the strict modes so WordPress zero dates work. It is server-wide: every database on this server gets it. Terraform is the only place that sets it; `deploy/onboard/onboard.mjs azure` and `site_db.py` write no server parameter (#2306). |
 
-### Network access (child B, #2304; ernst threat model, comment on #2300)
+### Network access (child B, #2304)
 
 The server has a public endpoint, with TLS required, a generated admin password and a firewall. A managed database has no shell and no OS for us to patch, so the estate rule for boxes (a tunnel behind Access) does not apply. Port 3306 is the product interface, as it is for PlanetScale.
 
@@ -53,7 +53,7 @@ sleep 300    # a new rule can take up to 5 minutes
 
 After the trap runs, read back: the same `firewall-rule list` query prints nothing. A rule left behind is a defect.
 
-### TLS to Hyperdrive (ernst F1, measured pagefeather#2371)
+### TLS to Hyperdrive (measured pagefeather#2371)
 
 The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyperdrive's MySQL default mode, `REQUIRED`, checks the server certificate chain against WebPKI but **not the host name**. Measured on 2026-12-12 on `pf-mysql-test`: a config to the server's bare IP address, with the default mode, connected. So any publicly trusted certificate would pass, and a party on the path with one could stand in for the server.
 
@@ -75,8 +75,8 @@ The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyp
 
 ### Not made here
 
-- **Defender for Cloud** for MySQL is off. It detects, it does not block, and it costs money (not priced here). `prod` is Conrad's choice; state the price in the CR.
-- **A storage alert** (ernst: a full disk makes the server read-only for every site) is not made here. It needs an action group, which is a decision for the CR.
+- **Defender for Cloud** for MySQL is off. It detects, it does not block, and it costs money (not priced here). State the price for `prod` in the CR.
+- **A storage alert** is not made here. A full disk makes the server read-only for every site. It needs an action group, which is a decision for the CR.
 
 ## Per-site database and user (child C, #2305)
 
@@ -168,7 +168,7 @@ Check that the SKU exists in the region for your subscription before the first a
 az mysql flexible-server list-skus -l eastus -o table
 ```
 
-## Admin password and state (ernst F3)
+## Admin password and state
 
 The admin password is a write-only argument (`administrator_password_wo`, azurerm 4.81). Terraform sends it to Azure and **does not write it to the state or the plan**. The module does not make it: you do, once, into a mode 600 file that only the lead can read.
 
