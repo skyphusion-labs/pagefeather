@@ -83,6 +83,6 @@ mutate "a removal that throws part way still names the config and the database" 
 mutate "PlanetScale redirects are never followed" $D "redirect: 'manual'" "redirect: 'follow'"
 mutate "the token goes out as id:token" $D "authorization: \`\${cred.id}:\${cred.token}\`" "authorization: cred.token"
 mutate "six full namespace pages must refuse" $D "throw new Error('too many');" "return out;"
-mutate "an unacknowledged delete keeps the strong warning" $D 'if (sentStatus === undefined) keepDb(detail);' 'if (false) keepDb(detail);'
+mutate "an unacknowledged delete reports the unknown outcome" $D 'deleteAttempted = true;' 'deleteAttempted = false;'
 echo "$n mutants, $bad not killed"
 [ "$bad" = 0 ]
