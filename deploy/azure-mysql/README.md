@@ -42,14 +42,19 @@ The admin login is for `CREATE DATABASE`, `CREATE USER`, `GRANT` and the drops. 
 
 These steps connect to the server from your machine, so each needs the rule below: `onboard azure`, `site_db.py` (create, verify, drop) and `site remove` when it drops the database. Make the rule, run the step, delete the rule. The admin password never goes on a command line: it stays in the mode 600 file and in the environment of the one `site_db.py` or `site` call.
 
-1. **Read your egress IPv4 address.** This is the address the server sees, not always the address of your home or office. With Cloudflare WARP connected it is a Cloudflare egress address, and it changes when WARP connects or disconnects. Read it in the same WARP state you will use for the step, and read it again after any WARP change. Print only the `ip=` line, force IPv4 (an Azure rule is IPv4 only), and refuse anything that is not one dotted quad:
+1. **Read your egress IPv4 address.** This is the address the server sees, not always the address of your home or office. With Cloudflare WARP connected it is a Cloudflare egress address, and it changes when WARP connects or disconnects. Read it in the same WARP state you will use for the step, and read it again after any WARP change. Print only the `ip=` line, force IPv4 (an Azure rule is IPv4 only), and refuse anything that is not one dotted quad with each part from 0 to 255, and refuse `0.0.0.0` and `255.255.255.255`. **Keep `RG`, `SRV`, `WHO`, `RULE` and `MYIP` set in this one shell from step 1 to step 6** (a new terminal tab loses them). If the check prints `STOP`, do not go on: `MYIP` is now empty, and step 3 refuses to run with an empty `MYIP`.
 
    ```sh
    RG=<your-resource-group>; SRV=<your-server>   # your names: `terraform output`
    WHO=<your-name>                               # lower case letters, digits and hyphens
    MYIP=$(curl -4 -s https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^ip=//p' | tr -d '[:space:]')
-   printf '%s' "$MYIP" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || { echo "not an IPv4 address: $MYIP"; false; }
-   RULE=pf-operator-$WHO-$(date -u +%Y%m%dT%H%M%S)
+   O='([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])'
+   if printf '%s\n' "$MYIP" | grep -Eq "^$O\.$O\.$O\.$O$" \
+      && [ "$MYIP" != 0.0.0.0 ] && [ "$MYIP" != 255.255.255.255 ]; then
+     RULE=pf-operator-$WHO-$(date -u +%Y%m%dT%H%M%S); echo "ok: $MYIP, rule $RULE"
+   else
+     echo "STOP: not a usable IPv4 address: '$MYIP'"; MYIP=; RULE=
+   fi
    ```
 
 2. **Look for rules that are already there.** The list must print nothing. A rule you did not make is someone's live session until they say otherwise: do not delete it, and wait or ask. A rule of yours from an earlier session is deleted by its exact name (step 5):
@@ -61,7 +66,7 @@ These steps connect to the server from your machine, so each needs the rule belo
 3. **Make the rule.** The start address and the end address are both `$MYIP`: one address. Never a range "to be safe", never `0.0.0.0` to `255.255.255.255`, never `0.0.0.0` to `0.0.0.0` (that one means "all Azure services"):
 
    ```sh
-   az mysql flexible-server firewall-rule create -g "$RG" -n "$SRV" --rule-name "$RULE" --start-ip-address "$MYIP" --end-ip-address "$MYIP"
+   az mysql flexible-server firewall-rule create -g "$RG" -n "$SRV" --rule-name "${RULE:?}" --start-ip-address "${MYIP:?}" --end-ip-address "$MYIP"
    ```
 
 4. **Wait, then run your step.** A rule can take up to 5 minutes to take effect. A connection that times out with no clear error usually means the rule is not live yet, or the address is wrong. Wait 5 minutes, read the address again in the same WARP state, and only then make a new rule for the new address. The address seen over HTTPS can differ from the one used on port 3306 when WARP and Gateway are on; if the step still times out, do not widen the rule.
