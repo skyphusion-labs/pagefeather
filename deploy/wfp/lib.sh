@@ -59,7 +59,14 @@ if [ -n "${WFP_SITEMAP_TITLE:-}" ]; then export TF_VAR_sitemap_title=$WFP_SITEMA
 # DERIVE_CF_API is a test seam. The derivation child runs with the PlanetScale service token OUT of its environment (#1749).
 if [ -z "${_ACCT_CONFLICT+x}" ]; then
   _ACCT_CONFLICT=""
-  if [ -n "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$ACCOUNT_ID" != "$CLOUDFLARE_ACCOUNT_ID" ]; then
+  for _acct_var in ACCOUNT_ID CLOUDFLARE_ACCOUNT_ID; do
+    if [ -n "${!_acct_var:-}" ] && ! [[ "${!_acct_var}" =~ ^[0123456789abcdef]{32}$ ]]; then
+      _ACCT_CONFLICT="$_acct_var must be 32 lower-case hex characters. Nothing was changed."
+      break
+    fi
+  done
+  unset _acct_var
+  if [ -z "$_ACCT_CONFLICT" ] && [ -n "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$ACCOUNT_ID" != "$CLOUDFLARE_ACCOUNT_ID" ]; then
     _ACCT_CONFLICT="ACCOUNT_ID ($ACCOUNT_ID) and CLOUDFLARE_ACCOUNT_ID ($CLOUDFLARE_ACCOUNT_ID) are both set and differ: unset the stale one, and nothing was changed"
   fi
 fi
