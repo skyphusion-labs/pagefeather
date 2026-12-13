@@ -376,10 +376,11 @@ with os.fdopen(fd, "w") as f:
 }
 # The secret NAMES a namespace script holds (one per line), from the API; never a value.
 ns_secret_names() { # ns_secret_names <script>
-  api GET "/workers/dispatch/namespaces/$NAMESPACE/scripts/$1/secrets" | sed '$d' | python3 -I -c 'import json, sys
+  api_get_200 "/workers/dispatch/namespaces/$NAMESPACE/scripts/$1/secrets" | python3 -I -c 'import json, sys
 try:
-    r = json.load(sys.stdin).get("result")
-except ValueError:
+    data = json.load(sys.stdin)
+    r = data["result"] if data["success"] is True else None
+except (KeyError, TypeError, ValueError):
     sys.exit(1)
 if not isinstance(r, list):
     sys.exit(1)
@@ -1617,6 +1618,15 @@ api() { # api [--cf-idempotent] <method> <path> [curl args...]: prints the body,
   cf_curl $idem -s -m 60 -X "$m" -w '\n%{http_code}' "$API$p" "$@"
 }
 api_code() { api "$@" | tail -1; }
+# The API applies the retry rule. Only pass a successful HTTP read to a body parser.
+api_get_200() {
+  local reply code
+  reply=$(api GET "$1") || return 1
+  code=${reply##*$'\n'}
+  [[ $code =~ ^[0-9]{3}$ ]] || code=000
+  [ "$code" = 200 ] || { printf 'Cloudflare GET could not be read (HTTP %s)\n' "$code" >&2; return 1; }
+  printf '%s' "${reply%$'\n'*}"
+}
 # The bounded gone checks (#789, deploy/lib/gone-wait.sh): a just-deleted script can read back as present for 30 s
 # or more, so each check polls up to GONE_WAIT_S (90) and an unreadable read (000, 5xx, unknown) is never gone.
 # shellcheck source=../lib/gone-wait.sh
