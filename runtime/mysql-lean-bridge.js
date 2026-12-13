@@ -25,7 +25,7 @@ const openLean = (env) => () =>
 		password: env.HYPERDRIVE.password,
 		database: env.HYPERDRIVE.database,
 		port: env.HYPERDRIVE.port,
-	});
+	}, connect);
 let ENV_FOR_CONNECT = null;
 // #1169: the run connections' opens, counted for the perf line (dbConnN, dbConnMs: the first MySQL connect of a booted
 // isolate hid inside its first statement's time).

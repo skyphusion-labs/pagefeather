@@ -24,7 +24,6 @@ from smoke import NoRedirect
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-CLI = ['npm', 'exec', '--yes', '--package=@bunny.net/cli@0.25.0', '--', 'bunny']
 BUNNY_API = 'https://api.bunny.net'
 EDGE_FEED = BUNNY_API + '/system/edgeserverlist/plain'
 ARM = 'https://management.azure.com'
@@ -119,7 +118,8 @@ class Deployment:
                        'Azure ' + ' '.join(args[:2]), timeout=timeout)
 
     def bunny(self, *args, output=False):
-        result = command([*CLI, *args, '--output', 'json'], 'Bunny ' + ' '.join(args[:2]),
+        cli = self.directory / 'tools/node_modules/.bin/bunny'
+        result = command([str(cli), *args, '--output', 'json'], 'Bunny ' + ' '.join(args[:2]),
                          env={**os.environ, 'BUNNYNET_API_KEY': self.key})
         return json.loads(result) if output else None
 
@@ -271,13 +271,22 @@ class Deployment:
             raise RuntimeError(f'Multiple {kind} entries named {name}')
         return matches[0] if matches else None
 
-    def remove_bunny(self, kind, identifier, name):
+    def owned_bunny(self, kind, identifier, name):
         path = f'/{kind}/{int(identifier)}'
         status, current = self.bunny_api('GET', path, statuses=(200, 404, 410))
         if status in (404, 410):
-            return
+            return None
         if current['Name'] != name:
             raise RuntimeError(f'Refusing to delete a {kind} with an unexpected name')
+        return current
+
+    def remove_bunny(self, kind, identifier, name, *, edge_script_id=None):
+        current = self.owned_bunny(kind, identifier, name)
+        if current is None:
+            return
+        if edge_script_id is not None and current.get('EdgeScriptId') != edge_script_id:
+            raise RuntimeError('Refusing to delete a pull zone linked to a different Edge Script')
+        path = f'/{kind}/{int(identifier)}'
         self.bunny_api('DELETE', path, statuses=(200, 204, 404, 410))
         self.bunny_api('GET', path, statuses=(404, 410))
 
@@ -291,10 +300,15 @@ class Deployment:
             linked = self.script_zone(script_id)
             if linked is not None:
                 self.save(script_zone_id=linked['Id'], script_zone_name=linked['Name'])
+        if 'script_zone_id' in self.state:
+            zone_id = self.state['script_zone_id']
+            zone_name = self.state['script_zone_name']
+            if script_id is not None and self.owned_bunny('compute/script', script_id, self.name) is not None:
+                self.remove_bunny('pullzone', zone_id, zone_name, edge_script_id=int(script_id))
+            elif self.owned_bunny('pullzone', zone_id, zone_name) is not None:
+                raise RuntimeError('Refusing to delete a pull zone without its fixture Edge Script')
         if script_id is not None:
             self.remove_bunny('compute/script', script_id, self.name)
-        if 'script_zone_id' in self.state:
-            self.remove_bunny('pullzone', self.state['script_zone_id'], self.state['script_zone_name'])
         for kind, field, suffix in (
             ('pullzone', 'asset_zone_id', '-assets'),
             ('storagezone', 'asset_id', '-assets'),

@@ -92,8 +92,8 @@ shasum -a 256 "$fixture_dir/php.wasm" "$fixture_dir/site.zip"
 
 Use `ENGINE=d1` for a separate SQLite fixture directory. Upload the two
 asset files to the asset zone as `/php.wasm` and `/site.zip`. Use Deno 2.9.9
-for fixture preparation and Bunny CLI 0.25.0 for the deploy. The bundle
-command pins esbuild. [Package preparation](../../runtime/deno/README.md)
+for fixture preparation and Bunny CLI 0.25.0 for the deploy. The bundle command installs the locked tool packages before it runs esbuild.
+The deployment passes the account key to the installed Bunny CLI. [Package preparation](../../runtime/deno/README.md)
 
 ### Configuration and fixture install
 

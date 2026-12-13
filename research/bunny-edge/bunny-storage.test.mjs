@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createBunnyStorage } from './bunny-storage.mjs';
+import { createBunnyStorage, serveBunnyUpload } from './bunny-storage.mjs';
 
 const endpoint = 'https://ny.storage.bunnycdn.com/test-media/';
 const accessKey = 'test-zone-key';
@@ -22,6 +22,19 @@ test('uploads and fonts share an encoded, authenticated storage namespace', asyn
 		await assert.rejects(bucket.delete(key), /storage key/);
 	}
 	assert.equal(calls.length, 1);
+});
+
+test('the public Bunny route refuses aliases of reserved WooCommerce folders before reading storage', async () => {
+	const seen = [];
+	const storage = { get: async (key) => { seen.push(key); return null; } };
+	for (const folder of ['woocommerce_uploads', 'WooCommerce_Uploads . ', 'wc-logs.', 'ｗｃ-ｌｏｇｓ', 'woocommerce_transient_files　']) {
+		const request = new Request('https://test.bunny.run/wp-content/uploads/' + encodeURIComponent(folder) + '/sample');
+		assert.equal((await serveBunnyUpload(request, storage, new URL(request.url))).status, 403);
+	}
+	assert.deepEqual(seen, []);
+	const request = new Request('https://test.bunny.run/wp-content/uploads/fonts/%EF%BC%A1.woff2');
+	assert.equal((await serveBunnyUpload(request, storage, new URL(request.url))).status, 404);
+	assert.deepEqual(seen, ['uploads/fonts/Ａ.woff2']);
 });
 
 test('storage range metadata supports stat, browser range responses and validation', async () => {

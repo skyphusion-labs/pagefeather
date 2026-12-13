@@ -30,6 +30,41 @@ const ENV = { HYPERDRIVE: { host: 'h', user: 'u', password: 'p', database: 'd', 
 const never = () => new Promise(() => {});
 const okConn = (extra = {}) => ({ query: async () => ({ kind: 'ok', affectedRows: 1, insertId: 0 }), end: async () => {}, destroy: () => {}, ...extra });
 
+live('the shipped bridge passes Hyperdrive to the socket factory and runs a query with the real client', async () => {
+	const realBridge = await import('../mysql-lean-bridge.js');
+	const greeting = Buffer.concat([
+		Buffer.from('\x0a8.0.0\x00'), Buffer.from([1, 0, 0, 0]), Buffer.from('abcdefgh\x00'),
+		Buffer.from([0x09, 0x82, 45, 2, 0, 8, 0, 21]), Buffer.alloc(10),
+		Buffer.from('123456789012\x00mysql_native_password\x00'),
+	]);
+	const ok = Buffer.from([0, 1, 0, 2, 0, 0, 0]);
+	const packets = [[0, greeting], [2, ok], [1, ok]].map(([seq, payload]) =>
+		Buffer.concat([Buffer.from([payload.length, 0, 0, seq]), payload]));
+	const sent = [];
+	let closed = 0;
+	globalThis.__leanSocket = (address) => {
+		assert.deepEqual(address, { hostname: 'h', port: 3306 });
+		return {
+			readable: new ReadableStream({ start(controller) {
+				for (const packet of packets) controller.enqueue(packet);
+				controller.close();
+			} }),
+			writable: new WritableStream({ write: (packet) => { sent.push(packet); } }),
+			close: () => { closed++; },
+		};
+	};
+	try {
+		assert.deepEqual(await realBridge.mysqlQuery(ENV, { mysql: 'UPDATE t SET a = 1' }),
+			{ ok: true, affected: 1, insert_id: 0 });
+		assert.equal(sent[1][4], 0x03);
+		assert.equal(Buffer.from(sent[1].subarray(5)).toString(), 'UPDATE t SET a = 1');
+	} finally {
+		await realBridge.mysqlEnd();
+		delete globalThis.__leanSocket;
+	}
+	assert.equal(closed, 1);
+});
+
 live('LeanMysql.destroy() closes the socket at once, even when a write would never settle', () => {
 	let closed = 0;
 	const socket = { writable: { getWriter: () => ({ write: never, releaseLock: () => {} }) }, readable: { getReader: () => ({ read: never, releaseLock: () => {} }) }, close: () => { closed++; return never(); } };

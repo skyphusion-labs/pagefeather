@@ -4,8 +4,7 @@ import { adminPathRefusal, xmlrpcOff } from '../../runtime/access-gate.mjs';
 import { connectBunnyHttpSql } from '../../runtime/deno/http-sql.mjs';
 import { boundedRequestBody } from '../../runtime/deno/request-body.mjs';
 import { r2op } from '../../runtime/index/r2-ops.mjs';
-import { serveUpload } from '../../runtime/upload-scope.mjs';
-import { createBunnyStorage } from './bunny-storage.mjs';
+import { createBunnyStorage, serveBunnyUpload } from './bunny-storage.mjs';
 import { createLfs, mountLazyZip } from '../../runtime/index/lazy-fs.mjs';
 import { newStats } from '../../runtime/index/pure.mjs';
 import { stripOperatorHeaders } from '../../runtime/operator-headers.mjs';
@@ -154,7 +153,7 @@ export async function handle(request) {
 	if (refused) return refused;
 	if (phpSourcePath(url.pathname) || xmlrpcOff(url.href)) return new Response('Not Found', { status: 404 });
 	if (settings.media && ['GET', 'HEAD'].includes(request.method) && url.pathname.startsWith('/wp-content/uploads/')) {
-		const response = await serveUpload(request, { MEDIA: settings.media }, url);
+		const response = await serveBunnyUpload(request, settings.media, url);
 		response.headers.set('cache-control', 'no-store');
 		return response;
 	}

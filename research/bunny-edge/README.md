@@ -184,10 +184,7 @@ from the repository root and keep the bundle in the private fixture directory
 (mode 0700).
 
 ```sh
-npm exec --yes --package=esbuild@0.28.2 -- esbuild \
-  research/bunny-edge/wordpress.mjs --bundle --format=esm --minify \
-  '--external:npm:*' --external:events --loader:.php=text \
-  --log-override:duplicate-object-key=silent --outfile="$fixture_dir/pagefeather-bunny.mjs"
+bash research/bunny-edge/bundle.sh "$fixture_dir"
 ```
 
 Use a standalone script with its system hostname, an empty Bunny Database,
@@ -203,9 +200,9 @@ resource addresses and local file paths.
   ../research/bunny-edge/warm-fixture.mjs "$fixture_dir" "$bunny_origin")
 python3 -I research/bunny-edge/seed.py "$fixture_dir/wordpress.sqlite" \
   "$bunny_origin" "$database_url" --token-file "$database_token_file"
-bunny scripts env push "$probe_env_file" --id "$script_id" --all \
+"$fixture_dir/tools/node_modules/.bin/bunny" scripts env push "$probe_env_file" --id "$script_id" --all \
   --secrets PROBE_TOKEN,WORDPRESS_SALT,BUNNY_SQL_TOKEN
-bunny scripts deploy "$fixture_dir/pagefeather-bunny.mjs" "$script_id"
+"$fixture_dir/tools/node_modules/.bin/bunny" scripts deploy "$fixture_dir/wordpress.mjs" "$script_id"
 python3 -I research/bunny-edge/smoke.py "$bunny_origin" \
   --token-file "$probe_token_file" --password-file "$wordpress_password_file"
 ```

@@ -1,3 +1,14 @@
+import { protectedUploadKey, serveUpload } from '../../runtime/upload-scope.mjs';
+
+export function serveBunnyUpload(request, storage, url) {
+	return serveUpload(request, { MEDIA: storage }, url, (key) => {
+		// Check spelling aliases of the reserved folders without changing the storage key.
+		const canonical = key.normalize('NFKC').replace(/\\/g, '/').split('/')
+			.map((part) => part.trimStart().replace(/[.\s]+$/u, '')).join('/');
+		return protectedUploadKey(key) || protectedUploadKey(canonical);
+	});
+}
+
 // Adapt the Bunny Storage HTTP API to the media operations used by the PHP bridge.
 function objectPath(key, directory) {
 	const parts = (directory && key.endsWith('/') ? key.slice(0, -1) : key).split('/');

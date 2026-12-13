@@ -128,10 +128,12 @@ def main():
         try:
             seed_wordpress(args.origin, password)
             runner.cmd_prepare(SimpleNamespace(base_url=args.origin, cache='off', suite='wp', run_dir=str(args.run_dir)))
-        finally:
+            forms = redact.all_forms([token, password])
             os.environ.pop('WP_PASSWORD', None)
-        forms = redact.all_forms([token, password])
-        return run_suite(args, forms)
+            return run_suite(args, forms)
+        finally:
+            (args.run_dir / 'env').unlink(missing_ok=True)
+            os.environ.pop('WP_PASSWORD', None)
     except (runner.Stop, OSError, ValueError) as error:
         print(f'Bunny conformance stopped: {error}', file=sys.stderr)
         return 3

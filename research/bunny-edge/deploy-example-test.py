@@ -2,9 +2,11 @@
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -117,11 +119,12 @@ class ExampleTest(unittest.TestCase):
     def test_teardown_records_script_pull_zone_and_removes_azure_after_bunny_error(self):
         self.run.state.update(script_id=3, asset_id=4, asset_zone_id=6, media_id=5)
         with (patch.object(self.run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'}),
+              patch.object(self.run, 'owned_bunny', return_value={'Name': self.name}),
               patch.object(self.run, 'remove_bunny', side_effect=RuntimeError('Bunny error')) as remove,
               patch.object(self.run, 'down_azure') as azure):
             with self.assertRaisesRegex(RuntimeError, 'Teardown incomplete'):
                 self.run.down()
-        remove.assert_called_once_with('compute/script', 3, self.name)
+        remove.assert_called_once_with('pullzone', 7, 'test-edge', edge_script_id=3)
         azure.assert_called_once()
         self.assertEqual(json.loads((self.directory / 'run.json').read_text())['script_zone_id'], 7)
         self.assertFalse(self.run.state.get('removed'))
@@ -136,13 +139,50 @@ class ExampleTest(unittest.TestCase):
                 self.run.down_azure()
         self.assertEqual(az.call_count, 2)
 
+    def test_teardown_rejects_a_recorded_pull_zone_for_another_script(self):
+        self.run.state.update(script_id=3, script_zone_id=7, script_zone_name='test-edge')
+        with patch.object(self.run, 'bunny_api', side_effect=[
+            (200, {'Name': self.name}),
+            (200, {'Name': 'test-edge', 'EdgeScriptId': 4}),
+        ]) as api:
+            with self.assertRaisesRegex(RuntimeError, 'different Edge Script'):
+                self.run.down_bunny()
+        self.assertEqual([call.args for call in api.call_args_list],
+                         [('GET', '/compute/script/3'), ('GET', '/pullzone/7')])
+
+    def test_conformance_prepare_failure_removes_the_private_environment_file(self):
+        spec = importlib.util.spec_from_file_location('wp_conformance', Path(__file__).with_name('wp-conformance.py'))
+        conformance = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(conformance)
+        probe = self.directory / 'probe'
+        password = self.directory / 'password'
+        run = self.directory / 'results'
+        probe.write_text('a' * 64)
+        password.write_text('synthetic-password')
+        (self.directory / f'wp-{conformance.PIN}/node_modules/playwright-core').mkdir(parents=True)
+        args = ['wp-conformance.py', 'https://test.bunny.run', '--probe-token-file', str(probe),
+                '--password-file', str(password), '--work-dir', str(self.directory), '--run-dir', str(run)]
+
+        def stop_after_write(_args):
+            (run / 'env').write_text(password.read_text())
+            raise conformance.runner.Stop('test setup failure')
+
+        with (patch.object(sys, 'argv', args), patch.dict(os.environ),
+              patch.object(conformance.subprocess, 'run', return_value=CompletedProcess([], 0, conformance.PIN)),
+              patch.object(conformance, 'seed_wordpress'),
+              patch.object(conformance.runner, 'cmd_prepare', side_effect=stop_after_write)):
+            self.assertEqual(conformance.main(), 3)
+            self.assertNotIn('WP_PASSWORD', os.environ)
+        self.assertFalse((run / 'env').exists())
+
     def test_successful_teardown_uses_recorded_ids_and_removes_credentials(self):
         self.run.state.update(script_id=3, script_zone_id=7, script_zone_name='test-edge',
                               asset_id=4, asset_zone_id=6, media_id=5)
         (self.directory / 'site.env').write_text('test secret')
-        with (patch.object(self.run, 'remove_bunny') as remove, patch.object(self.run, 'down_azure') as azure):
+        with (patch.object(self.run, 'owned_bunny', return_value={'Name': self.name}),
+              patch.object(self.run, 'remove_bunny') as remove, patch.object(self.run, 'down_azure') as azure):
             self.run.down()
-        self.assertEqual([call.args[1] for call in remove.call_args_list], [3, 7, 6, 4, 5])
+        self.assertEqual([call.args[1] for call in remove.call_args_list], [7, 3, 6, 4, 5])
         azure.assert_called_once()
         self.assertFalse((self.directory / 'site.env').exists())
         self.assertTrue(self.run.state['removed'])
