@@ -6,6 +6,7 @@
 // --dry-run leaking no secret, and that a password never reaches a log or stdout.
 process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import assert from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +23,22 @@ async function ok(n, fn) {
   try { const r = await fn(); if (r) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } }
   catch (e) { fail++; console.log('FAIL', n, '- threw -', e.message); }
 }
+await ok('Azure server-host boundaries agree with the conformance box', async () => {
+  const job = await readFile(new URL('../../../tests/conformance/box-job.sh', import.meta.url), 'utf8');
+  const [, pattern] = /^AZ_HOST_RE='([^']+)'/m.exec(job);
+  const suffix = '.mysql.database.azure.com';
+  const rows = [['ab', false], ['abc', true], ['a-b', true], ['a'.repeat(63), true],
+    ['a'.repeat(64), false], ['-abc', false], ['abc-', false], ['ab.c', false]];
+  const hosts = rows.map(([label]) => label + suffix).concat('abc.example.com');
+  const shell = spawnSync('bash', ['-c',
+    're=$1; shift; for host; do if [[ $host =~ $re ]]; then echo yes; else echo no; fi; done',
+    'bash', pattern, ...hosts], { encoding: 'utf8' });
+  assert.equal(shell.status, 0, shell.stderr);
+  const expected = rows.map(([, allowed]) => allowed).concat(false);
+  assert.deepEqual(shell.stdout.trim().split('\n').map((result) => result === 'yes'), expected);
+  assert.deepEqual(hosts.map((host) => AZ_HOST_RE.test(host)), expected);
+  return true;
+});
 const throws = (fn) => { try { fn(); return false; } catch { return true; } };
 async function rejects(fn) { try { await fn(); return false; } catch { return true; } }
 
