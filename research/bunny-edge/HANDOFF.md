@@ -62,6 +62,32 @@ python3 -B research/bunny-edge/deploy-example.py down "$run_dir" \
 Use the manual steps below for SQLite. Run the offline example checks with
 `python3 -B research/bunny-edge/deploy-example-test.py`.
 
+### Verify the WordPress cache policy
+
+The automated example disables CDN caching on the WordPress Pull Zone and
+leaves the separate asset zone available for caching. It installs two Edge
+Rules to restore WordPress's browser `Cache-Control` value or remove the
+header when WordPress omitted it. The script sends the original value in
+`X-Pagefeather-Cache-Control` for the rules to read.
+
+For a manual SQLite fixture, apply the same settings before running the
+smoke. Set the WordPress Pull Zone's cache time override to zero, browser
+cache time to match server cache expiration, error caching off, and cookies
+enabled. Use the response-header conditions and actions in
+[`configure_wordpress_cache`](deploy-example.py). The asset Pull Zone uses
+its own cache settings.
+
+```sh
+python3 -B research/bunny-edge/cache-smoke.py "$bunny_origin" \
+  --token-file "$probe_token_file" --password-file "$admin_password_file"
+```
+
+The smoke exercises the fixture's default published post as a guest and as
+the administrator. It checks the dashboard and a missing URL, then reads
+the guest post again. It fails if a dynamic response is served from cache,
+the browser policy is wrong, or the guest sees the administrator toolbar.
+The command does not run the upstream suite.
+
 ### Installation stages
 
 Use the script to prove install, reusable builds, site checks, and teardown

@@ -99,17 +99,48 @@ class ExampleTest(unittest.TestCase):
             {'Id': 4, 'PullZone': {'id': 6, 'url': 'https://test-assets.b-cdn.net'}},
             {'Id': 5, 'StorageHostname': 'ny.storage.bunnycdn.com', 'Name': self.name + '-media'},
         ]
-        api = [(200, {}), (200, {'Name': self.name + '-media', 'PullZones': [], 'Password': 'test-zone-key'})]
+        api = [(200, {'Name': self.name + '-media', 'PullZones': [], 'Password': 'test-zone-key'})]
         with (patch.object(self.run, 'bunny', side_effect=answers) as cli,
+              patch.object(self.run, 'configure_wordpress_cache') as cache,
               patch.object(self.run, 'bunny_api', side_effect=api),
               patch.object(self.run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'})):
             _, _, media = self.run.provision_bunny()
+        cache.assert_called_once_with(7)
         self.assertIn('--pull-zone', cli.call_args_list[1].args)
         self.assertIn('--no-pull-zone', cli.call_args_list[2].args)
         self.assertEqual(media['accessKey'], 'test-zone-key')
         self.assertEqual(self.run.state['asset_zone_id'], 6)
         self.assertNotIn('test-zone-key', (self.directory / 'run.json').read_text())
         self.assertEqual((self.directory / 'run.json').stat().st_mode & 0o777, 0o600)
+
+    def test_wordpress_cache_setup_is_confined_to_the_script_zone(self):
+        settings = {'CacheControlMaxAgeOverride': 0, 'CacheControlPublicMaxAgeOverride': -1,
+                    'CacheErrorResponses': False, 'DisableCookies': False}
+        rules = []
+
+        def zone_api(method, path, **kwargs):
+            self.assertIn(path, ('/pullzone/7', '/pullzone/7/edgerules/addOrUpdate'))
+            if method == 'GET':
+                return 200, {**settings, 'EdgeRules': rules.copy()}
+            if path.endswith('addOrUpdate'):
+                rules.append(kwargs['body'])
+            else:
+                self.assertEqual(kwargs['body'], settings)
+            return 200, None
+
+        with patch.object(self.run, 'bunny_api', side_effect=zone_api):
+            self.run.configure_wordpress_cache(7)
+        self.assertEqual([rule['ActionType'] for rule in rules], [5, 26])
+        self.assertEqual(rules[0]['ActionParameter1'], 'Cache-Control')
+        self.assertEqual(rules[0]['ActionParameter2'], '%{ResponseHeaders.X-Pagefeather-Cache-Control}')
+        self.assertEqual(rules[1]['Triggers'][0]['PatternMatches'], ['(absent)'])
+
+    def test_wordpress_cache_setup_requires_rule_readback(self):
+        settings = {'CacheControlMaxAgeOverride': 0, 'CacheControlPublicMaxAgeOverride': -1,
+                    'CacheErrorResponses': False, 'DisableCookies': False, 'EdgeRules': []}
+        with patch.object(self.run, 'bunny_api', return_value=(200, settings)):
+            with self.assertRaisesRegex(RuntimeError, 'Edge Rule'):
+                self.run.configure_wordpress_cache(7)
 
     def test_up_packages_fixture_secrets_and_publishes_after_install(self):
         for name in ('php.wasm', 'site.zip', 'ca.pem'):

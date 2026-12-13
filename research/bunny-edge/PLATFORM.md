@@ -27,14 +27,14 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
 
 ## Where the deployment needs more evidence
 
-- **Cache policy.** The live adapter passed through WordPress's headers at the
-  script boundary. The standalone endpoint returned `no-cache` to the client for
-  all five cases. Test explicit Pull Zone bypass and, if needed, a pre-cache
-  middleware response hook. Verify the actual guest and logged-in headers,
-  guest 404, cookie handling, cart and checkout, and publish/update invalidation.
-  Use two locations when testing purge. The cache is for eligible HTTP
-  responses. Keep WordPress object-cache consistency in the runtime contract.
-  [Header results](../../docs/results.md#bunny-edge-scripting-media-storage), [Pre-cache hooks](https://bunny.net/docs/changelog)
+- **Cache policy.** The installer now bypasses CDN caching for WordPress and
+  preserves the browser header with Edge Rules. The live SQLite smoke passed
+  guest and logged-in post reads, the dashboard, a guest 404, and a second
+  guest read after login. Static content still cached on the separate asset
+  zone. Before enabling guest HTML caching, verify cart and checkout,
+  publish/update invalidation, and purge across two locations. Keep WordPress
+  object-cache consistency in the runtime contract.
+  [Cache smoke handoff](HANDOFF.md#verify-the-wordpress-cache-policy), [Live results](../../docs/results.md#bunny-edge-scripting-media-storage)
 - **SQLite round trips.** All 30 plugins installed and 26 completed their
   lifecycles. LiteSpeed Cache completed at 516 measured SQL HTTP calls in its
   invocation. Bunny publishes a 50-subrequest limit. Explain the difference on a

@@ -240,6 +240,42 @@ class Deployment:
         if any(applied.get(rule) != bounds for rule, bounds in rules.items()):
             raise RuntimeError('Azure MySQL firewall readback does not match the requested rules')
 
+    def configure_wordpress_cache(self, zone_id):
+        path = f'/pullzone/{zone_id}'
+        settings = {'CacheControlMaxAgeOverride': 0, 'CacheControlPublicMaxAgeOverride': -1,
+                    'CacheErrorResponses': False, 'DisableCookies': False}
+        self.bunny_api('POST', path, body=settings)
+        header = 'X-Pagefeather-Cache-Control'
+        has_policy = {'Type': 2, 'Parameter1': header, 'PatternMatchingType': 0, 'PatternMatches': ['*']}
+        absent = {**has_policy, 'PatternMatches': ['(absent)']}
+        rules = (
+            {'Description': 'Pagefeather browser cache policy', 'ActionType': 5,
+             'ActionParameter1': 'Cache-Control', 'ActionParameter2': f'%{{ResponseHeaders.{header}}}',
+             'Triggers': [has_policy, {**absent, 'PatternMatchingType': 2}]},
+            {'Description': 'Pagefeather absent cache policy', 'ActionType': 26, 'Triggers': [absent]},
+        )
+        _, zone = self.bunny_api('GET', path)
+        for rule in rules:
+            existing = [item for item in zone['EdgeRules'] if item['Description'] == rule['Description']]
+            if len(existing) > 1:
+                raise RuntimeError('Duplicate Pagefeather cache Edge Rule')
+            identity = {'Guid': existing[0]['Guid']} if existing else {}
+            self.bunny_api('POST', path + '/edgerules/addOrUpdate',
+                           body={**rule, **identity, 'Enabled': True, 'TriggerMatchingType': 1},
+                           statuses=(200, 201, 204))
+        _, zone = self.bunny_api('GET', path)
+        if any(zone.get(key) != value for key, value in settings.items()):
+            raise RuntimeError('Bunny did not apply the WordPress Pull Zone cache settings')
+        for rule in rules:
+            saved = next((item for item in zone['EdgeRules'] if item['Description'] == rule['Description']), {})
+            triggers = saved.get('Triggers', [])
+            if (not saved.get('Enabled') or saved.get('TriggerMatchingType') != 1
+                    or any(saved.get(key) != value for key, value in rule.items() if key != 'Triggers')
+                    or len(triggers) != len(rule['Triggers'])
+                    or any(actual.get(key) != value for actual, expected in zip(triggers, rule['Triggers'])
+                           for key, value in expected.items())):
+                raise RuntimeError('Bunny did not apply a WordPress cache Edge Rule')
+
     def provision_bunny(self):
         print(f'Creating Bunny resources for {self.name}', flush=True)
         script = self.bunny('scripts', 'create', self.name, '--type', 'standalone', '--no-link', output=True)
@@ -254,7 +290,7 @@ class Deployment:
         if script_zone is None:
             raise RuntimeError('Could not locate the Edge Script pull zone')
         self.save(script_zone_id=script_zone['Id'], script_zone_name=script_zone['Name'])
-        self.bunny_api('POST', f"/pullzone/{script_zone['Id']}", body={'DisableCookies': False})
+        self.configure_wordpress_cache(script_zone['Id'])
         _, media_info = self.bunny_api('GET', f"/storagezone/{media['Id']}")
         if media_info['Name'] != self.name + '-media' or media_info['PullZones']:
             raise RuntimeError('The media zone must be private')
