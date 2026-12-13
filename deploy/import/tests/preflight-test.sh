@@ -123,4 +123,26 @@ rm -f "$R/runtime/build/cache/wordpress-$PIN.zip"
 imp DUMP="$T/equal.sql"
 check "no build and no zip: exit 1, never a pass" "$code:$(grep -c 'cannot read the build' "$T/out")" "1:1"
 
+# 3. A dry run with CONTENT and no WORK (README step 2): the printed IMPORT_CONTENT path must still exist after it exits
+# (pagefeather#2422), so step 3 can use it. It holds the site's data, so it is kept only then; every other default run removes it.
+mkdir -p "$T/arc/wp-content/themes/t1" "$T/arc/wp-content/plugins"
+echo x > "$T/arc/wp-content/themes/t1/style.css"
+tar czf "$T/wp-content.tar.gz" -C "$T/arc" wp-content
+fake_build 60000
+mkdir "$T/kept-work"
+imp WORK= TMPDIR="$T/kept-work" DUMP="$T/equal.sql" CONTENT="$T/wp-content.tar.gz" ALLOW_MISSING=
+line=$(sed -n 's/^to build the site.s theme and plugins in, deploy with: \(IMPORT_CONTENT=.*\) \.\/deploy\/deploy\.sh$/\1/p' "$T/out")
+src=$(printf '%s\n' "$line" | sed -n 's/^IMPORT_CONTENT=\([^ ]*\) .*/\1/p')
+check "content dry run: the deploy line is printed" "$([ -n "$src" ] && echo yes || echo no)" "yes"
+check "content dry run: the IMPORT_CONTENT path exists after the dry run exits" "$([ -d "$src" ] && echo yes || echo no)" "yes"
+check "content dry run: the archive's theme is there" "$([ -f "$src/themes/t1/style.css" ] && echo yes || echo no)" "yes"
+kept=$(dirname "$(dirname "$src")")
+check "content dry run: the output names the kept directory and its rm -rf line" "$(grep -c "rm -rf -- $kept" "$T/out")" "1"
+rm -rf "$kept"
+# A dry run that stops before the line is printed (no CONTENT), and a run that is not a dry run, keep nothing.
+imp WORK= TMPDIR="$T/kept-work" DUMP="$T/equal.sql" CONTENT=
+check "dry run with no CONTENT: nothing is kept" "$(ls -A "$T/kept-work")" ""
+imp WORK= TMPDIR="$T/kept-work" DUMP="$T/newer.sql" CONTENT="$T/wp-content.tar.gz"
+check "refused dry run (source newer): nothing is kept" "$code:$(ls -A "$T/kept-work")" "1:"
+
 [ "$fails" = 0 ] && echo "preflight tests: all ok" || { echo "preflight tests: $fails failed"; exit 1; }
