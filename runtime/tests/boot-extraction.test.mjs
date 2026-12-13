@@ -5,6 +5,7 @@ import { boot } from '../index/boot.mjs';
 import { createRuntimeLife } from '../index/runtime-life.mjs';
 import { createSpare } from '../memory-reuse.mjs';
 import { createRetirer } from '../runtime-drop.mjs';
+import { engineSrc } from './engine-src.mjs';
 
 const origin = 'https://site.example';
 
@@ -63,4 +64,13 @@ test('a dropped runtime is released after the active run and changes only its ow
 	rt.retirer.runEnd();
 	assert.deepEqual(exits, [0]);
 	assert.equal(rt.lastBootedPhp, null);
+});
+
+
+test('the Worker boot context reads the current environment, DB handler and run epoch', () => {
+	const context = engineSrc().match(/^const bootContext = \{\n[\s\S]*?^\};/m);
+	assert.ok(context, 'the Worker declares the boot context');
+	assert.match(context[0], /get env\(\) \{ return ENV; \}/);
+	assert.match(context[0], /get dbHandler\(\) \{ return dbHandler; \}/);
+	assert.match(context[0], /get runEpoch\(\) \{ return runEpoch; \}/);
 });
