@@ -18,7 +18,8 @@ async function ok(n, fn) {
 }
 async function rejects(fn) { try { await fn(); return false; } catch { return true; } }
 
-const TOOLS = loadTools();
+const ALL_TOOLS = loadTools();
+const TOOLS = ALL_TOOLS.filter((t) => !t.onlyFor || t.onlyFor === 'planetscale'); // the planetscale preflight; the azure tool is in onboard-test.mjs
 const GOOD = { git: 'git version 2.43.0', node: 'v22.3.0', python3: 'Python 3.12.1', curl: 'curl 8.4.0', zip: 'Zip 3.0', unzip: 'UnZip 6.00', lsof: 'lsof 4.99', terraform: 'Terraform v1.10.2', pscale: 'pscale version 0.250.0' };
 
 // A fake PATH: a temp dir holding one script per tool, each printing the given text.
@@ -75,8 +76,10 @@ await ok('parseVersion and cmpVersion read the shapes the tools print', () =>
 // ---- local tools, real runner, fake PATH ---------------------------------------
 await ok('tools: the one list names every tool the issue lists, with both install lines', () => {
   const ids = TOOLS.map((t) => t.id).sort().join(',');
+  const my = ALL_TOOLS.find((t) => t.id === 'mysql');
   return ids === 'curl,git,lsof,node,pscale,python3,terraform,unzip,zip'
-    && TOOLS.every((t) => t.brew && t.apt) && TOOLS.find((t) => t.id === 'node').floor === '22'
+    && my.onlyFor === 'azure' && /mysql-client/.test(my.apt) && /mysql-client/.test(my.brew)
+    && ALL_TOOLS.every((t) => t.brew && t.apt) && TOOLS.find((t) => t.id === 'node').floor === '22'
     && TOOLS.find((t) => t.id === 'python3').floor === '3.11' && TOOLS.find((t) => t.id === 'terraform').floor === '1.5'
     && TOOLS.find((t) => t.id === 'terraform').floorWhen.floor === '1.10';
 });

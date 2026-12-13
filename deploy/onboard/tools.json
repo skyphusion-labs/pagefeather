@@ -1,5 +1,5 @@
 {
-  "_comment": "The ONE list of local tools and version floors for the MySQL install (#1746). deploy/onboard/preflight.mjs reads it; docs/guide cites it. floor is a minimum version string or null (presence only). floorWhen raises the floor when an env var has a value. scope: install = checked by --check only; onboard = also checked before onboard creates anything. onlyFor limits a tool to one provider. Nothing here installs anything.",
+  "_comment": "The ONE list of local tools and version floors for the MySQL install (#1746). deploy/onboard/preflight.mjs reads it; docs/guide cites it. floor is a minimum version string or null (presence only). floorWhen raises the floor when an env var has a value. scope: install = checked by --check only; onboard = also checked before onboard creates anything. onlyFor limits a tool to one provider (mysql is the client that deploy/azure-mysql/site_db.py runs; PF_MYSQL_BIN names another). Nothing here installs anything.",
   "tools": [
     { "id": "git", "cmd": "git", "args": ["--version"], "floor": null, "scope": "install",
       "brew": "brew install git", "apt": "sudo apt-get install -y git" },
@@ -17,6 +17,8 @@
       "brew": "brew install lsof", "apt": "sudo apt-get install -y lsof" },
     { "id": "terraform", "cmd": "terraform", "args": ["version"], "floor": "1.5", "floorWhen": { "env": "WFP_STATE", "value": "r2", "floor": "1.10" }, "scope": "install",
       "brew": "brew tap hashicorp/tap && brew install hashicorp/tap/terraform", "apt": "add the HashiCorp apt repository, then sudo apt-get install -y terraform; see https://developer.hashicorp.com/terraform/install" },
+    { "id": "mysql", "cmd": "mysql", "args": ["--version"], "floor": null, "scope": "onboard", "onlyFor": "azure",
+      "brew": "brew install mysql-client, then follow brew's note to put it on your PATH", "apt": "sudo apt-get install -y mysql-client" },
     { "id": "pscale", "cmd": "pscale", "args": ["version"], "floor": null, "scope": "onboard", "onlyFor": "planetscale",
       "brew": "brew install planetscale/tap/pscale", "apt": "download pscale_<version>_linux_<arch>.deb (arch: amd64 or arm64; latest version, 0.362.0 when measured) from https://github.com/planetscale/cli/releases and run sudo dpkg -i <file>" }
   ]

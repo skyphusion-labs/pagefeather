@@ -71,7 +71,7 @@ Limit of this page: Free was measured on 2026-11-15 for the memory limit ([#638]
 
 ### Step 2: install the tools (in your terminal)
 
-You need git, Node.js 22 or later, and Python 3.11 or later. You also need curl, zip, unzip, and lsof. Terraform 1.5 or later is enough for local state. R2 state needs Terraform 1.10 or later ([#1488](https://github.com/skyphusion-labs/pagefeather/issues/1488)). macOS already has curl, zip, unzip and lsof.
+You need git, Node.js 22 or later, and Python 3.11 or later. You also need curl, zip, unzip, and lsof. Terraform 1.5 or later is enough for local state. R2 state needs Terraform 1.10 or later ([#1488](https://github.com/skyphusion-labs/pagefeather/issues/1488)). macOS already has curl, zip, unzip and lsof. If you use an Azure MySQL server (`onboard azure` or `site_db.py`), you also need the MySQL client: `sudo apt-get install -y mysql-client` on Ubuntu or Debian, `brew install mysql-client` on macOS (then follow brew's note to add it to your PATH).
 
 On **macOS**, with [Homebrew](https://brew.sh):
 

@@ -17,7 +17,10 @@ Environment (the admin login; read once, then removed from this process):
   AZ_MYSQL_ADMIN_USER        the admin login
   AZ_MYSQL_ADMIN_PASSWORD    its password (reaches the mysql client through MYSQL_PWD only, never argv)
   PF_MYSQL_BIN               the mysql client (default: mysql). A test seam.
-  AZ_MYSQL_SSL_CA            a CA file for the client (optional); the client uses --ssl-mode=VERIFY_IDENTITY.
+  AZ_MYSQL_SSL_CA            a CA file for the client (optional); the client uses --ssl-mode=VERIFY_IDENTITY. With none, the
+                             DigiCert Global Root G2 PEM vendored in deploy/onboard/azure-ca.mjs is written to a private temp
+                             file for each client call and removed after it (the MySQL 8 client on Linux needs a CA file for
+                             that mode and does not read the system store). The mode is never weakened.
 
 Exit codes: 0 done, 1 REFUSED (a rule said no; create rolled back what it made), 2 could not check or could not finish
 (a database error, a missing setting, a leftover). FAIL CLOSED: an answer that is not understood is never a pass.
@@ -42,9 +45,12 @@ import argparse
 import json
 import os
 import re
+import hashlib
 import secrets
+import ssl
 import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,6 +65,9 @@ RESERVED_EXACT = frozenset(("mysql", "sys", "information_schema", "performance_s
 PRIVS = ("SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, "
          "CREATE TEMPORARY TABLES, LOCK TABLES")
 DEFAULT_MAX_CONNECTIONS = 20
+# The ONE copy of the Azure MySQL chain root (pagefeather#2371) is the string in deploy/onboard/azure-ca.mjs; onboard uploads
+# it to Hyperdrive and this file reads it, so the two cannot drift. Python cannot import the .mjs, so it reads the text.
+CA_MJS = os.path.join(HERE, "..", "onboard", "azure-ca.mjs")
 
 
 class Refused(Exception):
@@ -133,6 +142,29 @@ def create_statements(database, user, password, max_connections=DEFAULT_MAX_CONN
     ]
 
 
+def vendored_ca_pem(path=CA_MJS):
+    """The vendored DigiCert Global Root G2 PEM, read from azure-ca.mjs and checked against the SHA-256 that file pins.
+    Anything that does not match is an error, never a fallback to a weaker mode or an unchecked file."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+    except OSError:
+        raise DbError("the vendored CA file %s could not be read; run from a clone of the repository or set AZ_MYSQL_SSL_CA" % os.path.basename(path))
+    m = re.search(r"AZURE_CA_PEM = `\s*(-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----)\s*`", src)
+    fp = re.search(r"AZURE_CA_SHA256 = '([0-9A-F]{2}(?::[0-9A-F]{2}){31})'", src)
+    if not (m and fp):
+        raise DbError("the vendored CA file has no PEM and fingerprint in the expected form; set AZ_MYSQL_SSL_CA")
+    pem = m.group(1).strip() + "\n"
+    try:
+        der = ssl.PEM_cert_to_DER_cert(pem)
+    except ValueError:
+        raise DbError("the vendored CA PEM is not a certificate; set AZ_MYSQL_SSL_CA")
+    got = hashlib.sha256(der).hexdigest().upper()
+    if ":".join(got[i:i + 2] for i in range(0, 64, 2)) != fp.group(1):
+        raise DbError("the vendored CA PEM does not match its pinned SHA-256; set AZ_MYSQL_SSL_CA")
+    return pem
+
+
 class MysqlCli:
     """The admin session: one mysql client call for each statement. The password goes in MYSQL_PWD, the SQL on stdin."""
 
@@ -143,15 +175,31 @@ class MysqlCli:
         self.ssl_ca = ssl_ca
 
     def __call__(self, sql):
-        argv = [self.binary, "--batch", "--raw", "--skip-column-names", "--ssl-mode=" + self.ssl_mode,
-                "-h", self.host, "-P", str(self.port), "-u", self.admin]
-        if self.ssl_ca:
-            argv.append("--ssl-ca=" + self.ssl_ca)
-        env = dict(os.environ, MYSQL_PWD=self.password)
+        ca, tmp = self.ssl_ca, None
+        if not ca:
+            # No CA given: pass the vendored root, so VERIFY_IDENTITY still holds on a client that has no CA bundle to use.
+            pem = vendored_ca_pem()
+            fd, tmp = tempfile.mkstemp(prefix="pf-azure-ca-", suffix=".pem")
+            with os.fdopen(fd, "w") as f:
+                f.write(pem)
+            ca = tmp
         try:
-            r = subprocess.run(argv, input=sql + "\n", capture_output=True, text=True, env=env, timeout=120)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise DbError("the mysql client did not run: %s" % type(e).__name__)
+            argv = [self.binary, "--batch", "--raw", "--skip-column-names", "--ssl-mode=" + self.ssl_mode,
+                    "--ssl-ca=" + ca, "-h", self.host, "-P", str(self.port), "-u", self.admin]
+            env = dict(os.environ, MYSQL_PWD=self.password)
+            try:
+                r = subprocess.run(argv, input=sql + "\n", capture_output=True, text=True, env=env, timeout=120)
+            except FileNotFoundError:
+                raise DbError("the mysql client was not found (%s): install it (Ubuntu: sudo apt-get install -y mysql-client; "
+                              "macOS: brew install mysql-client, then put it on your PATH) or set PF_MYSQL_BIN" % self.binary)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                raise DbError("the mysql client did not run: %s" % type(e).__name__)
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
         if r.returncode != 0:
             err = (r.stderr or "").replace(self.password, "***").strip().splitlines()
             raise DbError("mysql exited %d: %s" % (r.returncode, err[0][:200] if err else "no message"))

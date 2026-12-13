@@ -288,6 +288,51 @@ s6 = server("rb")
 r = run(s6, ["create", "--database", "pfrb1", "--user", "urb1", "--out", os.path.join(T, "rb.json")], env_extra={"FAKE_FAIL_ON": "GRANT "})
 ok("a failed GRANT rolls back the user and the database (exit 2, nothing left)", r.returncode == 2 and "pfrb1" not in srv(s6)["dbs"] and "urb1" not in srv(s6)["users"] and not os.path.exists(os.path.join(T, "rb.json")))
 
+# ---- #2428: no AZ_MYSQL_SSL_CA still means a CA file, with VERIFY_IDENTITY, never a weaker mode
+G2_SHA = "CB:3C:CB:B7:60:31:E5:E0:13:8F:8D:D3:9A:23:F9:DE:47:FF:C3:5E:43:C1:14:4C:EA:27:D4:6A:5A:B1:CB:5F"  # DigiCert Global Root G2
+sca = server("noca")
+r = run(sca, ["create", "--database", "pfca1", "--user", "uca1", "--out", os.path.join(T, "ca1.json")])
+ok("#2428 no CA given: create still exits 0 (%s)" % (r.stderr.strip()[:80] or "ok"), r.returncode == 0)
+ncalls = open(os.path.join(sca, "calls.log")).read().strip().splitlines()
+ok("#2428 no CA given: every client call carries --ssl-ca= and --ssl-mode=VERIFY_IDENTITY", len(ncalls) > 0 and all("--ssl-ca=" in c and "--ssl-mode=VERIFY_IDENTITY" in c for c in ncalls))
+ok("#2428 no CA given: no client call used a weaker mode", all(m not in " ".join(ncalls) for m in ("VERIFY_CA", "REQUIRED", "PREFERRED", "DISABLED")))
+calog = open(os.path.join(sca, "ca.log")).read().strip().splitlines() if os.path.exists(os.path.join(sca, "ca.log")) else []
+ok("#2428 no CA given: the file the client got is the DigiCert Global Root G2 (SHA-256 pinned in the test), one per call", len(calog) == len(ncalls) and all(l.endswith("sha256=" + G2_SHA) for l in calog))
+ok("#2428 no CA given: the CA file is mode 600 and is removed after each call", all("mode=600" in l and not os.path.exists(l.split(" | ")[0]) for l in calog))
+# an explicit CA wins and is not replaced
+sx = server("explicitca")
+explicit = os.path.join(T, "my-ca.pem")
+open(explicit, "w").write(open(os.path.join(AZ, "..", "onboard", "azure-ca.mjs")).read().split("`")[1].strip() + "\n")
+r = run(sx, ["create", "--database", "pfca2", "--user", "uca2", "--out", os.path.join(T, "ca2.json")], env_extra={"AZ_MYSQL_SSL_CA": explicit})
+xcalls = open(os.path.join(sx, "calls.log")).read().strip().splitlines()
+ok("#2428 an explicit AZ_MYSQL_SSL_CA wins: every call uses exactly that file, and VERIFY_IDENTITY holds", r.returncode == 0 and xcalls and all(("--ssl-ca=" + explicit) in c and c.count("--ssl-ca=") == 1 and "--ssl-mode=VERIFY_IDENTITY" in c for c in xcalls))
+# the vendored PEM is checked: a changed PEM or fingerprint is an error, never an unchecked file
+sys.path.insert(0, AZ)
+_sp2 = importlib.util.spec_from_file_location("site_db_ca", SRC); _m2 = importlib.util.module_from_spec(_sp2); _sp2.loader.exec_module(_m2)
+good_mjs = open(os.path.join(AZ, "..", "onboard", "azure-ca.mjs")).read()
+ok("#2428 vendored_ca_pem reads the one PEM from azure-ca.mjs", _m2.vendored_ca_pem().startswith("-----BEGIN CERTIFICATE-----") and _m2.vendored_ca_pem().endswith("-----END CERTIFICATE-----\n"))
+bad = os.path.join(T, "bad-ca.mjs")
+open(bad, "w").write(good_mjs.replace("MIIDjjCCAnagAwIBAgIQ", "MIIDjjCCAnagAwIBAgIR", 1))
+try:
+    _m2.vendored_ca_pem(bad); tampered = False
+except _m2.DbError:
+    tampered = True
+ok("#2428 a PEM that no longer matches its pinned SHA-256 is refused (DbError)", tampered)
+open(bad, "w").write(good_mjs.replace(G2_SHA, "00" + G2_SHA[2:], 1))
+try:
+    _m2.vendored_ca_pem(bad); tampered = False
+except _m2.DbError:
+    tampered = True
+ok("#2428 a changed pinned fingerprint is refused too", tampered)
+try:
+    _m2.vendored_ca_pem(os.path.join(T, "absent.mjs")); gone = False
+except _m2.DbError:
+    gone = True
+ok("#2428 a missing vendored file is an error naming the way out, not a fallback", gone)
+
+r = run(server("noclient"), ["create", "--database", "pfnc1", "--user", "unc1", "--out", os.path.join(T, "nc.json")], env_extra={"PF_MYSQL_BIN": os.path.join(T, "no-such-mysql")})
+ok("#2428 no mysql client: exit 2, the message names mysql-client and brew, nothing written", r.returncode == 2 and "mysql-client" in r.stderr and "brew install" in r.stderr and not os.path.exists(os.path.join(T, "nc.json")))
+
 shutil.rmtree(T)
 print("site-db-test: " + ("all ok" if not fails else "%d failed" % fails))
 sys.exit(1 if fails else 0)
