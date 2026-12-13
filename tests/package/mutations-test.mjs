@@ -163,6 +163,8 @@ mutant('worker update: the cache metadata is missing (#2285)', SA, [[SF, '    ..
 mutant('worker add: the cache metadata is sent for kind a only, a wp upload has none (#2285)', SA, [[SF, '      ...pageCacheMetadata(), // #2285: both kinds. b-dosql via wrangler has the Workers Cache config, so a standalone wp upload must too', "      ...(a.kind === 'a' ? pageCacheMetadata() : {}),"]]);
 mutant('worker update: the cache metadata is sent for kind a only (#2285)', SA, [[SF, '    ...pageCacheMetadata(), // #2285: both kinds; an upload replaces the script, so the cache config is sent again', "    ...(kind === 'a' ? pageCacheMetadata() : {}),"]]);
 mutant('worker: the mark repair drops the approach A Pages exports', SA, [[SF, "{ tags: [...new Set([...cur, TAG])], exports }", "{ tags: [...new Set([...cur, TAG])] }"]]);
+mutant('worker update: the mark is not read back after upload', SA, [[SF, '  await ensureMark(ctx, io, a.name, metadata.exports); // an upload that drops the tags would orphan the site from remove', '  // mutant skips the read-back']]);
+mutant('worker update: a failed repair PATCH is accepted', SA, [[SF, '    if (!patch.ok) throw new Error(`tagWorker', '    if (!patch.ok) return; if (false) throw new Error(`tagWorker']]);
 mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
 // the admin password never reaches stdout or stderr; it goes to a new 0600 file
 mutant('worker add: the admin password is printed in the JSON on stdout', SA, [[SF, "admin: { user: 'admin', passwordFile: a.adminFile }", "admin: { user: 'admin', password: adminPassword, passwordFile: a.adminFile }"]]);
