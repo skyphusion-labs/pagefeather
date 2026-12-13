@@ -74,8 +74,11 @@ tfr_init shared -input=false >/dev/null || {
   if [ "$cmd" = remove ]; then remove_stop "terraform init of the shared root failed (read the error above)"; fi
   echo "site $cmd: terraform init of the shared root failed (read the error above); nothing was changed" >&2; exit 1
 }
-KV_ID=$(tfr shared output -raw kv_namespace_id 2>/dev/null) || { echo "no shared pieces (run up.sh first)" >&2; exit 2; }
-[ -n "$KV_ID" ] || { echo "no shared pieces (run up.sh first)" >&2; exit 2; }
+if ! KV_ID=$(tfr shared output -raw kv_namespace_id 2>/dev/null) || [ -z "$KV_ID" ]; then
+  echo "site $cmd: no shared site map was read (WFP_STATE=${WFP_STATE:-local}). Nothing was changed." >&2
+  echo "If this stack keeps its state in R2, use WFP_STATE=r2 and the same state settings as setup." >&2
+  exit 2
+fi
 SUB=$(subdomain)
 # has_ws <site>: 0 the workspace is there, 1 it is not, 2 the list could not be read (init or workspace list failed). The third answer is
 # never "no workspace" and never "the workspace is gone" (#2085, R6).
