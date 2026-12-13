@@ -27,6 +27,7 @@
 set -u
 # No pathname expansion: a path from a reply or a built-in path (/?post_type=product) holds ? and must never be a glob.
 set -f
+export LC_ALL=C
 ORIGIN=${1:-}
 case "$ORIGIN" in
   http://*|https://*) ;;
@@ -177,7 +178,7 @@ if [ "$woo" != 0 ]; then
     elif pout=$(python3 -I -c 'import json, re, sys
 try:
     d = json.load(sys.stdin)
-    p = d[0]["permalink"] if isinstance(d, list) and d else ""
+    p = d[0].get("permalink") if isinstance(d, list) and d and isinstance(d[0], dict) else ""
 except Exception:
     raise SystemExit(3)
 if not isinstance(p, str):
@@ -187,7 +188,7 @@ if h and "?" in h.group(1):
     # query form (plain permalinks): exactly /?product=<slug>, nothing else
     print("Q" + (h.group(1) if re.fullmatch(r"/\?product=[a-z0-9][a-z0-9-]{0,199}", h.group(1)) else ""))
 else:
-    m = re.match(r"^https?://[^/]+(/[A-Za-z0-9._~%/-]*)?$", p)
+    m = re.match(r"^https?://[^/]+(/[A-Za-z0-9._~%/-]*)?\Z", p)
     print("P" + ((m.group(1) or "") if m else ""))' < "$W/b"); then
       # Only the PATH of the permalink is used: the origin is the one the caller named, never one read from a reply.
       # The first character of the answer is the permalink mode: P path form (pretty permalinks), Q query form (plain permalinks).

@@ -108,7 +108,11 @@ mutate "a product path with an empty segment (//) is requested" 'in *//*) ppbad=
 mutate "a product path with a . segment is requested" 'in */.|*/./*) ppbad=1' 'in */.never) ppbad=1'
 mutate "a product path with a .. segment is requested" 'in */..|*/../*) ppbad=1' 'in */..never) ppbad=1'
 mutate "a product path with a % is requested" 'in *%*) ppbad=1' 'in *%never*) ppbad=1'
-mutate "the path charset admits a backslash or a control character" '[A-Za-z0-9._~%/-]*)?$' '[^?#]*)?$'
+if locale -a | awk 'tolower($0) ~ /utf-?8/ { found=1 } END { exit !found }'; then
+  mutate "the checker inherits the caller locale" 'export LC_ALL=C' ':'
+fi
+mutate "a trailing LF is accepted in a product permalink" '[A-Za-z0-9._~%/-]*)?\Z' '[A-Za-z0-9._~%/-]*)?$'
+mutate "the path charset admits a backslash or a control character" '[A-Za-z0-9._~%/-]*)?\Z' '[^?#]*)?\Z'
 mutate "only CI withholds the first failure, not GITHUB_ACTIONS" '"${CI:-}${GITHUB_ACTIONS:-}"' '"${CI:-}"'
 mutate "only GITHUB_ACTIONS withholds the first failure, not CI" '"${CI:-}${GITHUB_ACTIONS:-}"' '"${GITHUB_ACTIONS:-}"'
 mutate "the Location host is printed raw" 'host=$(san "$loc" |' 'host=$(printf '"'"'%s'"'"' "$loc" |'
