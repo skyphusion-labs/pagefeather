@@ -589,3 +589,11 @@ test('PHP cannot set Worker write-loss response headers', () => {
 	}
 	assert.equal(phpCanSetLossHeader('set-cookie'), true);
 });
+
+test('the normal PHP response filters Worker labels before appending headers', () => {
+	assert.match(engineSrc(), /for \(const \[k, v\] of Object\.entries\(r\.headers\)\) \{\s+if \(!phpCanSetLossHeader\(k\)\) continue;\s+for \(const one of \[\]\.concat\(v\)\) out\.append\(k, one\);/);
+});
+
+test('the purge-reset response filters Worker labels before appending PHP headers', () => {
+	assert.match(engineSrc(), /for \(const \[k, v\] of Object\.entries\(r\.headers \|\| \{\}\)\) \{\s+if \(!phpCanSetLossHeader\(k\)\) continue;\s+for \(const one of \[\]\.concat\(v\)\) \{\s+try \{ out\.append\(String\(k\), String\(one\)\);/);
+});
