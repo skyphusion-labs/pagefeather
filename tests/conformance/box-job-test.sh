@@ -134,6 +134,8 @@ echo "== B2: the removal fails (the credential stays live) and the values are st
 R=$T/rmfail; mkroot "$R" "$here"; echo 1 > "$R/remove.rc"; run "$R"
 ok "rc is 21 and /root/out has the redacted result, not a STOP" "$([ "$(cat "$R/rc")" = 21 ] && [ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
 ok "0 canaries in out and tar, and the log says the site is STILL UP" "$(! leak "$R/out" "$R/box.log" && grep -q 'STILL UP' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/jobfail-rmfail; mkroot "$R" "$here"; echo 1 > "$R/remove.rc"; echo 'exit 22' >> "$R/body.sh"; run "$R"
+ok "a failed job with a failed remove exits 21 and records the original job status" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'finalize start (job rc 22)' "$R/out/job.log" && grep -q 'STILL UP' "$R/out/job.log" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/noreg.sh" '  for s in $ADDED; do register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; done' ':'
 R=$T/m-reg; mkroot "$R" "$here"; run "$R" "$T/m/noreg.sh"
 ok "MUTANT finalize does not read the site outputs: the 5 site values LEAK (the test can go red)" "$(grep -rEa "$APW|$SPK|$SNP|$INV|$SLT" "$R/out" > /dev/null && echo 0 || echo 1)"
