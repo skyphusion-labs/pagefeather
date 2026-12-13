@@ -2,14 +2,17 @@
 # List what of the spike exists, by exact name, from the API (read only).
 # destroy.sh runs it at the end: after a teardown every line must say "gone".
 #
-#   CLOUDFLARE_API_TOKEN=... ./tests/wfp/list.sh
+#   ACCOUNT_ID=<test account id> CLOUDFLARE_API_TOKEN=... ./tests/wfp/list.sh
 #
 # PREFIX (default wp-on-cf-wfp), NS (default wp-on-cf-spike), SITES (default
 # wp-dosql). Exit 0 when all are gone, 1 when any exists, 2 when the API
 # (or Wrangler, for the image) could not answer (then nothing is known).
 set -uo pipefail
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
-A=${ACCOUNT_ID:-fabcb25d9c7eb087110ec474a03e50d2}
+# shellcheck source=../prod-guard.sh
+. "$(dirname "$0")/../prod-guard.sh" || exit 23
+A=${ACCOUNT_ID:-}
+pg_check_account "$A" || exit 23
 PREFIX=${PREFIX:-wp-on-cf-wfp}; NS=${NS:-wp-on-cf-spike}; SITES=${SITES:-wp-dosql}
 B="https://api.cloudflare.com/client/v4/accounts/$A"
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT

@@ -166,6 +166,15 @@ for sc in deploy/wfp/cross.sh deploy/wfp/isolation.sh deploy/wfp/measure-activat
   plan ok held "$TEST_K"; RR=$RR hrun "$sc" ${a[@]+"${a[@]}"} -- ${x[@]+"${x[@]}"} ACCOUNT_ID=$TEST_A
   ok "$sc: a test account and a test site map: the guard passes (the script goes on and stops on its own later step, rc $RC)" "$([ "$RC" != 23 ] && ! printf '%s' "$OUT" | grep -q 'harness guard' && echo 1 || echo 0)"
 done
+# These helpers use the selected account directly in their request URLs.
+for sc in tests/wfp/list.sh tests/wfp/container-app.sh; do
+  for account in "" "$PROD_A"; do
+    plan ok held "$TEST_K"; RR=$ROOT hrun "$sc" fixture Box -- ACCOUNT_ID="$account"
+    ok "$sc: missing or production account refused before any API call" "$([ "$RC" = 23 ] && [ ! -s "$T/curl.log" ] && echo 1 || echo 0)"
+  done
+  plan ok held "$TEST_K"; RR=$ROOT hrun "$sc" fixture Box -- ACCOUNT_ID="$TEST_A"
+  ok "$sc: a test account reaches the API stand-in" "$([ "$RC" != 23 ] && grep -qF "/accounts/$TEST_A/" "$T/curl.log" && echo 1 || echo 0)"
+done
 # the loaders on the other two sources (a deploy.sh site, a registry site)
 plan ok held "$TEST_K"; RR=$FX hrun tests/fixtures/load-sample-store.sh somesite -- "${FXENV[@]}" ACCOUNT_ID=$PROD_A SITE_SOURCE=deploy
 ok "load-sample-store.sh SITE_SOURCE=deploy on the production account: refused with exit 23" "$([ "$RC" = 23 ] && echo 1 || echo 0)"
