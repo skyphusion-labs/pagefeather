@@ -25,6 +25,14 @@ class ExampleTest(unittest.TestCase):
             'name': self.name, 'subscription': '00000000-0000-0000-0000-000000000001',
         })
 
+    def test_build_asset_upload_retries_the_same_object(self):
+        with patch.object(self.run, 'bunny', side_effect=[RuntimeError('temporary'), None]) as upload, \
+                patch.object(example.time, 'sleep') as sleep:
+            self.run.upload_build_asset('site.zip', {'Id': 42})
+        sleep.assert_called_once_with(3)
+        self.assertEqual(upload.call_count, 2)
+        self.assertEqual(upload.call_args_list[0], upload.call_args_list[1])
+
     def test_public_asset_inventory_excludes_uploads_and_php(self):
         for key in ('wp-admin/css/common.css', 'wp-includes/js/jquery.js', 'wp-content/uploads/private.png',
                     'wp-content/plugins/example/config.php', 'wp-content/.hidden.json'):

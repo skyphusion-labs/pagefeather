@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runWithCronClaim } from './cron-claim.mjs';
+import { jobQuery, runWithCronClaim } from './cron-claim.mjs';
 
 function session(changes) {
 	const operations = [];
@@ -33,4 +33,14 @@ test('an interrupted execution keeps the claim for reconciliation', async () => 
 	const sql = session([1]);
 	await assert.rejects(runWithCronClaim(sql, 'owner', async () => { throw new Error('interrupted'); }), /interrupted/);
 	assert.equal(sql.operations.length, 3);
+});
+
+
+test('MySQL jobs decode numeric wire values and encode parameters outside SQL syntax', async () => {
+	const sql = { async message(raw) {
+		assert.equal(JSON.parse(raw).mysql, "SELECT attempts FROM outbox WHERE id = CONVERT(X'7127' USING utf8mb4)");
+		return JSON.stringify({ ok: true, rows: [[{ $b: 'Nw==' }]] });
+	} };
+	const result = await jobQuery(sql, 'mysql', 'SELECT attempts FROM outbox WHERE id = ?', ["q'"]);
+	assert.deepEqual(result.rows, [['7']]);
 });

@@ -7,6 +7,7 @@ import { boundedRequestBody } from '../../runtime/deno/request-body.mjs';
 import { r2op } from '../../runtime/index/r2-ops.mjs';
 import { createBunnyStorage, serveBunnyUpload } from './bunny-storage.mjs';
 import { createLfs, mountLazyZip } from '../../runtime/index/lazy-fs.mjs';
+import { wpCronState } from '../../runtime/cron-idle.mjs';
 import { newStats } from '../../runtime/index/pure.mjs';
 import { stripOperatorHeaders } from '../../runtime/operator-headers.mjs';
 import { installPhpBasicAuth } from '../../runtime/php-auth.mjs';
@@ -19,8 +20,10 @@ import { timingSafeEqualString } from '../../runtime/wp-cli-access.mjs';
 import optionPrime from '../../runtime/deno/prime-options.php';
 import { createMysqlSession, mysqlConfig } from './mysql.mjs';
 import { assetKey, servePublicAsset } from './public-assets.mjs';
-import { runWithCronClaim } from './cron-claim.mjs';
+import { jobQuery, runWithCronClaim } from './cron-claim.mjs';
 import cronSource from './cron-run.php';
+import { deadMailCount, drainMail, enqueueMail, mailConfig, prepareOutbox, siteMailId } from './mail-outbox.mjs';
+import { uploadSqliteSnapshot } from './sqlite-snapshot.mjs';
 
 const docroot = '/wordpress';
 const queue = createPhpLock({ staleAction: 'shed' });
@@ -59,9 +62,18 @@ export function config() {
 	const media = endpoint || accessKey ? createBunnyStorage(endpoint, accessKey) : null;
 	const currentSigningKey = Deno.env.get('QSTASH_CURRENT_SIGNING_KEY');
 	const nextSigningKey = Deno.env.get('QSTASH_NEXT_SIGNING_KEY');
+	const wakeToken = Deno.env.get('QSTASH_WAKE_TOKEN');
+	const qstashRegion = Deno.env.get('QSTASH_REGION') ?? 'us-east-1';
 	const engineOnly = Deno.env.get('PROBE_ENGINE_ONLY') === '1';
-	if ((currentSigningKey || nextSigningKey) && (!currentSigningKey || !nextSigningKey || backend !== 'sqlite' || engineOnly)) {
-		throw new Error('Bunny cron requires a WordPress SQLite site and both QStash signing keys');
+	if ((currentSigningKey || nextSigningKey || wakeToken) && (!currentSigningKey || !nextSigningKey || engineOnly ||
+		!['us-east-1', 'eu-central-1'].includes(qstashRegion))) {
+		throw new Error('Bunny cron requires a WordPress site, both QStash signing keys and a supported region');
+	}
+	const mail = mailConfig(Deno.env);
+	if (mail && !currentSigningKey) throw new Error('Bunny mail requires a configured cron runner');
+	const snapshots = Deno.env.get('BUNNY_JOB_SNAPSHOTS') === '1';
+	if (snapshots && (!currentSigningKey || !media || backend !== 'sqlite')) {
+		throw new Error('Bunny snapshots require signed jobs, SQLite and private Storage');
 	}
 	return {
 		origin: origin.origin, assets: assets.origin, salt, media, backend,
@@ -69,6 +81,8 @@ export function config() {
 		publicAssets: Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
 		engineOnly, optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
 		cron: currentSigningKey ? { currentSigningKey, nextSigningKey } : null,
+		wake: wakeToken ? { token: wakeToken, region: qstashRegion } : null, mail,
+		backup: snapshots ? createBunnyStorage(endpoint, accessKey, fetch, '_snapshots') : null,
 	};
 }
 
@@ -86,7 +100,14 @@ async function fetchAsset(origin, path, hash, requests) {
 	return verifyAsset(await response.arrayBuffer(), hash);
 }
 
-export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
+function siteSql({ backend, mysql, optimized }) {
+	return backend === 'mysql' ? createMysqlSession(mysql) : connectBunnyHttpSql(Deno.env.get('BUNNY_SQL_URL'), fetch, {
+		token: Deno.env.get('BUNNY_SQL_TOKEN'), prefetchSchema: true, prefetchDriverVersion: true,
+		startupSchema: optimized ? 'wordpress' : undefined, localSqlMode: optimized, localFoundRows: optimized,
+	});
+}
+
+export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, mail }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
 	const start = performance.now();
 	phase = 'assets';
 	const [module, site] = await Promise.all([
@@ -111,14 +132,30 @@ export async function boot({ origin, assets, salt, media, backend, mysql, public
 	}
 	installPhpBasicAuth(php);
 	installPhpSelf(php);
-	const sql = sqlOverride ?? (backend === 'mysql' ? createMysqlSession(mysql) : connectBunnyHttpSql(Deno.env.get('BUNNY_SQL_URL'), fetch, {
-		token: Deno.env.get('BUNNY_SQL_TOKEN'), prefetchSchema: true, prefetchDriverVersion: true,
-		startupSchema: optimized ? 'wordpress' : undefined, localSqlMode: optimized, localFoundRows: optimized,
-	}));
+	const sql = sqlOverride ?? siteSql({ backend, mysql, optimized });
+	if (mail) {
+		try { await prepareOutbox(sql, backend); }
+		finally { await sql.endRequest(); }
+	}
+	const jobs = { due: false, cronPhase: 'boot' };
 	const mediaState = { dbState: {}, env: { MEDIA: media }, stats: newStats() };
 	php.onMessage((raw) => sql.message(raw, async (message) => {
 		const parsed = parseMessage(message);
 		if (media && parsed.ok && parsed.m.r2) return JSON.stringify(await r2op(parsed.m.r2, mediaState));
+		if (cron && parsed.ok && ['loaded', 'action-claim', 'action-run', 'action-release', 'wp-event'].includes(parsed.m.bunnyCronPhase)) {
+			jobs.cronPhase = parsed.m.bunnyCronPhase;
+			return '{}';
+		}
+		if (cron && parsed.ok && parsed.m.emailDue) { jobs.due = true; return '{"ok":true}'; }
+		if (mail && parsed.ok && parsed.m.email) {
+			const email = parsed.m.email;
+			try {
+				const result = await enqueueMail(sql, backend, mail, email, await siteMailId(origin, email));
+				jobs.due ||= Boolean(result.queued);
+				return JSON.stringify(result);
+			} catch { return '{"ok":false,"error":"Outbox write failed"}'; }
+		}
+		if (mail && parsed.ok && parsed.m.mailDead) return JSON.stringify({ ok: true, count: await deadMailCount(sql, backend) });
 		return '{"ok":false,"error":"Unsupported operation"}';
 	}));
 	phase = 'mount';
@@ -134,6 +171,7 @@ define( 'JS_REAL_TRANSACTIONS', true );
 ${publicAssets ? "define( 'CONCATENATE_SCRIPTS', false );" : ''}
 ${media ? "define( 'R2_UPLOADS', true );" : ''}
 ${backend === 'mysql' ? `define( 'DB_NAME', '${mysql.database}' );` : ''}
+${mail ? "define( 'SKYPHUSION_ASYNC_EMAIL', true );" : ''}
 define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );
 define( 'WP_HTTP_BLOCK_EXTERNAL', true );
 \$_SERVER['HTTPS'] = 'on';
@@ -148,11 +186,79 @@ unset( \$key );
 		php, documentRoot: docroot, absoluteUrl: origin, cookieStore: false,
 		getFileNotFoundAction: () => ({ type: 'internal-redirect', uri: '/index.php' }),
 	});
-	return { handler, php, sql, bootMs: Math.round(performance.now() - start) };
+	return { handler, php, sql, jobs, bootMs: Math.round(performance.now() - start) };
+}
+
+async function wakeCron(settings) {
+	const { token, region } = settings.wake;
+	try {
+		const response = await fetch(`https://qstash-${region}.upstash.io/v2/publish/${settings.origin}/_jobs/tick`, {
+			method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500),
+			headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+				'Upstash-Retries': '1', 'Upstash-Timeout': '35s',
+				'Upstash-Deduplication-Id': `pf-${new URL(settings.origin).hostname}-${Math.floor(Date.now() / 5000)}` },
+			body: '{"job":"wp-cron"}',
+		});
+		await response.body?.cancel();
+		if (response.ok) return;
+	} catch { /* The scheduled tick will find due work. */ }
+	console.log(JSON.stringify({ event: 'cron-wake-failed' }));
+}
+
+async function hasDuePhpWork(sql, backend, now = Date.now()) {
+	const query = (statement, params) => jobQuery(sql, backend, statement, params);
+	try {
+		const cron = await query("SELECT option_value FROM wp_options WHERE option_name = 'cron'");
+		if (wpCronState(cron.rows[0]?.[0], Math.floor(now / 1000))?.due !== false) return true;
+		const table = backend === 'sqlite'
+			? "SELECT 1 FROM sqlite_schema WHERE name = 'wp_actionscheduler_actions'"
+			: "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'wp_actionscheduler_actions'";
+		if (!(await query(table)).rows.length) return false;
+		const time = new Date(now).toISOString().slice(0, 19).replace('T', ' ');
+		return (await query("SELECT 1 FROM wp_actionscheduler_actions WHERE status = 'pending' AND claim_id = 0 AND scheduled_date_gmt <= ? LIMIT 1", [time])).rows.length > 0;
+	} catch {
+		return true;
+	} finally {
+		await sql.endRequest();
+	}
+}
+
+async function recordTick(sql, backend, result) {
+	const query = (statement, params) => jobQuery(sql, backend, statement, params);
+	await query('CREATE TABLE IF NOT EXISTS _pagefeather_cron_status (id INTEGER PRIMARY KEY, completed_at BIGINT NOT NULL, wp_events INTEGER NOT NULL, actions INTEGER NOT NULL)');
+	const update = backend === 'mysql'
+		? 'ON DUPLICATE KEY UPDATE completed_at = VALUES(completed_at), wp_events = VALUES(wp_events), actions = VALUES(actions)'
+		: 'ON CONFLICT (id) DO UPDATE SET completed_at = excluded.completed_at, wp_events = excluded.wp_events, actions = excluded.actions';
+	await query('INSERT INTO _pagefeather_cron_status (id, completed_at, wp_events, actions) VALUES (1, ?, ?, ?) ' + update,
+		[Date.now(), result.ran, result.actions]);
+}
+
+async function cronStatus(settings) {
+	const sql = siteSql(settings);
+	try {
+		const query = (statement) => jobQuery(sql, settings.backend, statement);
+		const status = (await query('SELECT completed_at, wp_events, actions FROM _pagefeather_cron_status WHERE id = 1')).rows[0];
+		const claim = (await query('SELECT started_at FROM _pagefeather_cron_claim WHERE id = 1')).rows[0];
+		const dead = settings.mail ? await deadMailCount(sql, settings.backend) : 0;
+		const oldest = settings.mail ? (await query("SELECT MIN(created_at) FROM _pagefeather_mail_outbox WHERE state = 'pending'")).rows[0]?.[0] : null;
+		let snapshotAt = null;
+		if (settings.backup) {
+			const tables = await query("SELECT name FROM sqlite_schema WHERE name = '_pagefeather_snapshot_status'");
+			if (tables.rows.length) snapshotAt = Number((await query('SELECT completed_at FROM _pagefeather_snapshot_status WHERE id = 1')).rows[0]?.[0]) || null;
+		}
+		return responseJson({ completedAt: status ? Number(status[0]) : null, wpEvents: status ? Number(status[1]) : null,
+			actions: status ? Number(status[2]) : null, claimStartedAt: claim ? Number(claim[0]) : null, deadMail: dead, oldestMailAt: oldest === null ? null : Number(oldest), snapshotAt });
+	} catch {
+		return responseJson({ error: 'job-status-unavailable' }, 503);
+	} finally {
+		await sql.endRequest().catch(() => {});
+	}
 }
 
 async function handleCron(request, url, settings) {
-	if (!settings.cron || request.method !== 'POST' || url.href !== settings.origin + '/_jobs/tick') {
+	const snapshot = url.pathname === '/_jobs/snapshot';
+	if (!settings.cron || (snapshot && !settings.backup) || request.method !== 'POST' ||
+		url.href !== settings.origin + url.pathname) {
 		return responseJson({ error: 'not-found' }, 404);
 	}
 	const signature = request.headers.get('upstash-signature');
@@ -170,35 +276,93 @@ async function handleCron(request, url, settings) {
 	}
 	try {
 		const job = JSON.parse(body);
-		if (job?.job !== 'wp-cron' || Object.keys(job).length !== 1) {
+		if (job?.job !== (snapshot ? 'snapshot' : 'wp-cron') || Object.keys(job).length !== 1) {
 			return responseJson({ error: 'invalid-job' }, 400);
 		}
 	} catch {
 		return responseJson({ error: 'invalid-job' }, 400);
 	}
+	if (snapshot) {
+		const sql = siteSql(settings);
+		try {
+			const snapshotClaim = await runWithCronClaim(sql, crypto.randomUUID(), async () => {
+				try { return await uploadSqliteSnapshot(sql, settings.backup); }
+				catch { return null; }
+			}, 'sqlite');
+			if (!snapshotClaim.ran) return responseJson({ error: 'cron-claimed' }, 503);
+			const saved = snapshotClaim.result;
+			if (!saved) return responseJson({ error: 'snapshot-failed' }, 502);
+			await jobQuery(sql, 'sqlite', 'CREATE TABLE IF NOT EXISTS _pagefeather_snapshot_status (id INTEGER PRIMARY KEY, completed_at BIGINT NOT NULL, object_key TEXT NOT NULL)');
+			await jobQuery(sql, 'sqlite', 'INSERT INTO _pagefeather_snapshot_status VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET completed_at = excluded.completed_at, object_key = excluded.object_key',
+				[Date.now(), saved.key]);
+			return responseJson(saved);
+		} catch {
+			return responseJson({ error: 'snapshot-failed' }, 502);
+		} finally {
+			await sql.endRequest().catch(() => {});
+		}
+	}
 	const tick = await queue.run(async () => {
 		try {
-			const requests = { assets: 0 };
-			runtime ??= await boot(settings, requests);
-			const { php, sql } = runtime;
+			const sql = siteSql(settings);
 			const claim = await runWithCronClaim(sql, crypto.randomUUID(), async () => {
-				sql.beginRequest('POST');
-				const result = await php.run({ code: cronSource }).finally(() => sql.endRequest());
-				const ran = /\nPAGEFEATHER_CRON:([01])\n$/.exec(result.text);
-				if (result.exitCode !== 0 || !ran) throw new Error('WordPress cron did not complete');
-				return Number(ran[1]);
-			});
-			return claim.ran ? responseJson({ ran: claim.result }) : responseJson({ error: 'cron-claimed' }, 503);
+				const outcome = { ran: 0, actions: 0, mail: 'disabled' };
+				if (await hasDuePhpWork(sql, settings.backend)) {
+					const requests = { assets: 0 };
+					runtime ??= await boot(settings, requests);
+					const { php, jobs, sql: phpSql } = runtime;
+					jobs.due = false;
+					jobs.cronPhase = 'boot';
+					phpSql.beginRequest('POST');
+					let result;
+					try {
+						result = await php.run({ code: cronSource });
+					} catch (error) {
+						result = error?.response;
+						if (!result) throw error;
+					} finally {
+						await phpSql.endRequest();
+					}
+					const ran = /\nPAGEFEATHER_CRON:([01]):([012])\n$/.exec(result.text);
+					if (result.exitCode !== 0 || !ran) {
+						const diagnostic = /(?:undefined function|undefined method|class .* not found)/i.test(result.errors) ? 'undefined-symbol'
+							: /out of memory|Allowed memory size/i.test(result.errors) ? 'memory' : 'incomplete';
+						console.log(JSON.stringify({ event: 'cron-php-failed', phase: jobs.cronPhase, exit: result.exitCode, diagnostic }));
+						throw new Error('WordPress cron did not complete');
+					}
+					outcome.ran = Number(ran[1]);
+					outcome.actions = Number(ran[2]);
+				}
+
+				try {
+					try {
+						if (settings.mail) {
+							await prepareOutbox(sql, settings.backend);
+							outcome.mail = await drainMail(sql, settings.backend, settings.mail);
+						}
+						await recordTick(sql, settings.backend, outcome);
+					} finally {
+						await sql.endRequest();
+					}
+				} catch {
+					// The PHP leg finished or was skipped. The mail retry has its own durable state.
+					sql.beginRequest('GET');
+					return { error: 'job-state-unavailable' };
+				}
+				return outcome;
+			}, settings.backend);
+			if (!claim.ran) return responseJson({ error: 'cron-claimed' }, 503);
+			return responseJson(claim.result, claim.result.error ? 502 : 200);
 		} catch {
-			return responseJson({ error: 'cron-failed' }, 502);
+			return responseJson({ error: 'cron-failed', phase: runtime?.jobs?.cronPhase ?? 'boot' }, 502);
 		}
 	}, { signal: request.signal, shedMs: 1000, priority: -1 });
 	return tick === PHP_SHED ? responseJson({ error: 'busy' }, 503) : tick;
 }
 
-export async function handle(request) {
+export async function handle(request, waitUntil) {
 	const url = new URL(request.url);
-	if (url.pathname === '/_jobs/tick') return handleCron(request, url, config());
+	if (url.pathname === '/_jobs/tick' || url.pathname === '/_jobs/snapshot') return handleCron(request, url, config());
 	const token = Deno.env.get('PROBE_TOKEN');
 	const provided = request.headers.get('x-pagefeather-probe');
 	if (!token || !provided || !(await timingSafeEqualString(provided, token))) {
@@ -206,6 +370,7 @@ export async function handle(request) {
 	}
 	const settings = config();
 	if (url.origin !== settings.origin) return responseJson({ error: 'unknown-origin' }, 404);
+	if (url.pathname === '/_jobs/status' && settings.cron && request.method === 'GET') return cronStatus(settings);
 	if (settings.cron && url.pathname === '/wp-cron.php') return responseJson({ error: 'not-found' }, 404);
 	const refused = adminPathRefusal(url.href);
 	if (refused) return refused;
@@ -226,7 +391,7 @@ export async function handle(request) {
 		try {
 			const cold = !runtime;
 			runtime ??= await boot(settings, requests);
-			const { handler, php, sql, bootMs } = runtime;
+			const { handler, php, sql, jobs, bootMs } = runtime;
 			phase = 'php';
 			if (settings.engineOnly) {
 				const start = performance.now();
@@ -239,6 +404,7 @@ export async function handle(request) {
 			}
 			let page;
 			let calls;
+			jobs.due = false;
 			try {
 				const headers = Object.fromEntries(request.headers);
 				delete headers['x-pagefeather-probe'];
@@ -255,6 +421,10 @@ export async function handle(request) {
 			phase = 'response';
 			const dialFailure = sql.connectionFailure?.();
 			if (dialFailure) return responseJson({ error: 'mysql-unavailable', ...dialFailure }, 503);
+			if (jobs.due && settings.wake && page.httpStatusCode < 500 && waitUntil) {
+				try { waitUntil(wakeCron(settings)); }
+				catch { console.log(JSON.stringify({ event: 'cron-wake-unavailable' })); }
+			}
 			const headers = new Headers();
 			for (const [name, values] of Object.entries(page.headers)) {
 				for (const value of values) headers.append(name, value);

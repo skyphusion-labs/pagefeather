@@ -59,7 +59,12 @@ python3 -B research/bunny-edge/deploy-example.py down "$run_dir" \
   --bunny-key-file "$bunny_key_file"
 ```
 
-Use the manual steps below for SQLite. Run the offline example checks with
+Use `--sqlite` with the SQLite build assets to provision Bunny Database
+instead of Azure. Omit the Azure and firewall arguments. To enable managed
+background jobs on either backend, add `--qstash-token-file FILE` to both
+commands. SQLite also accepts `--snapshot` for daily backups. See the
+[background jobs guide](BACKGROUND-JOBS.md#deploy-and-monitor) for mail and
+monitoring. Run the offline example checks with
 `python3 -B research/bunny-edge/deploy-example-test.py`.
 
 ### Verify the WordPress cache policy

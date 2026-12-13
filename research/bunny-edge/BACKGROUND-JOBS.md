@@ -9,72 +9,10 @@ per-object alarm that covers these uses. [Bunny documentation index](https://bun
 
 | Current function | Bunny design |
 | --- | --- |
-| Cron Trigger wakes the MySQL site's cron object, and dispatcher cron starts SQLite snapshots. | A per-site schedule calls an authenticated `POST /_jobs/tick`, initially once a minute. SQLite snapshots use a separate daily schedule and credential. Managed MySQL keeps the database provider's backup path. [Cron trigger](../../runtime/a-cron.mjs), [Snapshot schedule](../../deploy/wfp/README.md#the-scheduled-snapshot-533), [QStash schedules](https://upstash.com/docs/qstash/features/schedules) |
-| Durable Object alarm runs bounded WP-Cron and Action Scheduler, including deferred WooCommerce email. It wakes early for urgent work and recovers missing alarms. | The periodic tick reads due work even when the site is idle. Store the next due time in the database. Add a delayed or immediate HTTP wake for new orders and remaining work. The next periodic tick catches a missed wake. Preserve the bounded PHP runner and idle checks. [Cron leg](../../runtime/index/cron.mjs), [Alarm policy](../../runtime/alarm-arm.mjs), [QStash delayed delivery](https://upstash.com/docs/qstash/features/delay) |
-| Workers Queue hands off mail for retry and dead-letter handling. The alarm can also drain the durable mail retry store. | Use a private per-site SQL mail outbox. Each row carries the payload, stable message ID, due time, lease, attempts, and outcome. Deliver through the configured mail API and keep exhausted items for operator review. Send QStash only a wake signal. Its dead-letter queue tells us about failed HTTP delivery. The outbox tells us about failed mail. [Current mail consumer](../../runtime/index/email.mjs), [QStash dead-letter delivery](https://upstash.com/docs/qstash/features/dlq) |
+| Cron Trigger wakes the MySQL site's cron object, and dispatcher cron starts SQLite snapshots. | A per-site schedule calls an authenticated `POST /_jobs/tick`, every two minutes by default. SQLite snapshots use a separate daily schedule. Managed MySQL keeps the database provider's backup path. [Cron trigger](../../runtime/a-cron.mjs), [Snapshot schedule](../../deploy/wfp/README.md#the-scheduled-snapshot-533), [QStash schedules](https://upstash.com/docs/qstash/features/schedules) |
+| Durable Object alarm runs bounded WP-Cron and Action Scheduler, including deferred WooCommerce email. It wakes early for urgent work and recovers missing alarms. | The periodic tick reads due work from SQL and skips PHP when no WordPress work is due. Checkout also publishes an immediate wake. The periodic tick catches a missed wake. [Cron leg](../../runtime/index/cron.mjs), [Alarm policy](../../runtime/alarm-arm.mjs), [QStash delayed delivery](https://upstash.com/docs/qstash/features/delay) |
+| Workers Queue hands off mail for retry and dead-letter handling. The alarm can also drain the durable mail retry store. | Use a private per-site SQL mail outbox. Each row carries the payload, stable message ID, due time, attempts, and outcome. The SQL claim allows one runner to drain the outbox at a time. Deliver through the configured mail API and keep exhausted items for operator review. Send QStash only a wake signal. Its dead-letter queue tells us about failed HTTP delivery. The outbox tells us about failed mail. [Current mail consumer](../../runtime/index/email.mjs), [QStash dead-letter delivery](https://upstash.com/docs/qstash/features/dlq) |
 | Durable Object alarm coalesces page purges and retries rejected purges. | Enable this work when Bunny guest HTML caching ships. Persist the latest requested purge generation and retry time. A delayed wake sends the due purge, and an older successful purge cannot clear a newer request. [Current purge policy](../../runtime/purge-state.mjs), [Bunny purge API guide](https://bunny.net/docs/cdn/purge-cache) |
-
-## Tick and retry contract
-
-- Route the exact POST to a dedicated handler before normal WordPress routing.
-  Return uncached status, verify the configured destination and raw request
-  body with the QStash receiver, and support a separate per-site credential for
-  an operator-run scheduler. The request can ask the site to check for work.
-  The database chooses which work to run. [QStash signature verification](https://upstash.com/docs/qstash/howto/signature)
-- Read due WP-Cron and Action Scheduler work from their existing tables and
-  options. Keep `DISABLE_WP_CRON` and the Action Scheduler request-runner block
-  enabled. Adapt the bounded runner to the Bunny PHP lock and SQL request
-  lifecycle. Apply the import and move holds. Check new WooCommerce emails
-  promptly while still making progress on old jobs and ordinary WP-Cron hooks.
-  Idle checks should avoid booting PHP. [Idle gate](../../runtime/cron-idle.mjs), [Runner guard](../../runtime/php/action-scheduler-alarm-only.php)
-- Claim a short per-site runner lease with one conditional write against the
-  database primary. Store an owner and generation. Guard lease renewals and
-  job completion with the current owner. Keep the PHP lock inside each isolate.
-  A scheduler timeout alone does not establish that the previous PHP request
-  stopped. Verify termination and expiry behavior on Bunny before automatically
-  reclaiming arbitrary PHP executions. Reconcile ambiguous runs and avoid
-  clearing all Action Scheduler claims across isolates. [Bunny Database client](https://bunny.net/docs/database/tools/database-client)
-- Write mail to the database before acknowledging handoff. Join the originating
-  transaction where available. Verify ordering on split-transaction paths and
-  replay with the same stable mail ID. Claim a due outbox row atomically, use
-  the same provider idempotency key on every retry, and record the provider's
-  result before completing it. If delivery is uncertain after the provider's
-  dedupe window, leave it for reconciliation. Plugin hooks can have effects
-  outside the database and need their own replay rules. [At-least-once delivery](https://upstash.com/docs/qstash/features/at-least-once), [Example mail idempotency window](https://resend.com/changelog/idempotency-keys)
-- Budget elapsed time, Wasm memory, and outbound calls per invocation. Check
-  the budget before starting another job. Report the oldest due work, last
-  successful tick, retry count, and latest snapshot from an independent monitor.
-  Keep credentials, recipients, and message bodies out of operational logs.
-  [Bunny limits](https://bunny.net/docs/scripting/limits)
-
-## Implementation order
-
-1. **Prove the tick on both databases.** Add one authenticated route and a
-   narrow SQL lease. Test concurrent deliveries from two locations and cold
-   restarts. Schedule a WordPress post and a WooCommerce action and verify that
-   both run on a site with zero visitor traffic. Verify that invalid signatures
-   and import holds keep PHP work from starting. Test missed and duplicate ticks.
-2. **Add the managed wake and mail outbox.** Use QStash for the periodic tick
-   and prompt wake after a committed order. Verify that a new order's email
-   is delivered within the existing 30-second smoke-test window even with a
-   backlog. This is a proposed release check. Inject a send failure and a crash
-   after provider acceptance to test retry, duplicate suppression, and recovery.
-   If the fast wake cannot be sent, leave work due for the next regular tick.
-3. **Add the daily SQLite snapshot and readback.** Use a consistent database
-   export, write it to private Bunny Storage, and restore it into a fresh
-   fixture. Keep the daily snapshot schedule independent of the minute runner.
-   Pause the schedule on teardown and verify the snapshot's retention policy.
-4. **Package and measure.** Create or import the operator's schedule through
-   the same install/update/remove workflow as the site. Keep the schedule ID
-   in the deployment ledger. A one-minute schedule makes 1,440 deliveries per
-   day and 43,200 per 30-day month per site before retries and fast wakes. That
-   exceeds QStash's published free limit of 1,000 messages per day. At its
-   usage-based rate, the periodic messages alone cost about $0.43 per site per
-   30-day month, before Bunny usage. Measure idle SQL cost and wake delay
-   before choosing a fleet cadence. Azure Logic Apps
-   Consumption is an alternative for operators already deploying Azure MySQL.
-   Keep missed-run recovery in the site database on either scheduler.
-   [QStash Terraform resource](https://upstash.com/docs/devops/terraform/resources/upstash_qstash_schedule), [QStash pricing](https://upstash.com/pricing/qstash), [Azure Recurrence](https://learn.microsoft.com/azure/connectors/connectors-native-recurrence)
 
 ## Signed delivery probe
 
@@ -100,30 +38,84 @@ confirmed the schedule, script, Pull Zone, and database were deleted. The
 deployed probe source SHA-256 was
 `081a3a1b02ca898cf3e37fe960f4eae5aa4da120f426b0e69d47f09b2e711712`.
 
-## WordPress cron wiring
+## Deploy and monitor
 
-The Bunny adapter enables `POST /_jobs/tick` on a WordPress SQLite site when
-`QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY` are both set as
-Edge Script secrets. Schedule a signed JSON message with `job` set to
-`wp-cron` at the site's exact HTTPS `/_jobs/tick` URL. Use the WordPress
-Pull Zone cache settings from the [cache smoke handoff](HANDOFF.md#verify-the-wordpress-cache-policy).
-The QStash publishing token stays with the operator. [QStash schedules](https://upstash.com/docs/qstash/features/schedules)
+The [disposable installer](HANDOFF.md#automated-mysql-example) sets the two QStash signing keys and
+registers the periodic tick for either `--sqlite` or the Azure MySQL fixture.
+Pass `--qstash-token-file FILE`. The default `--cron '*/2 * * * *'` sends 720
+periodic requests each day, plus retries and immediate wakes. The token is
+also installed as an Edge Script secret for immediate wakes. Use a dedicated
+QStash instance or token for the site when available. [QStash pricing](https://upstash.com/pricing/qstash)
 
-Each tick runs at most one due WP-Cron event and returns its count. The
-runner takes the isolate's PHP lock and a SQLite claim with a unique owner.
-A completed run releases its own claim. A run whose outcome is uncertain
-leaves the claim in `_pagefeather_cron_claim` for review. The next signed
-tick reports HTTP 503 while the row exists. Before clearing the row, verify
-that the original execution has stopped and reconcile the event and its
-side effects. The direct `wp-cron.php` route is blocked while the signed
-runner is enabled.
+The packaged CLI can reconcile schedules on an installed example using its
+private `run.json` ledger. Set `QSTASH_TOKEN` through your local secret store.
+Set `BUNNY_PROBE_TOKEN` to the site's probe secret for `check`. Run that check
+from an independent monitor. It exits nonzero for a missing schedule, a stale
+heartbeat, a stuck claim, overdue or exhausted mail, or a missing or stale configured
+snapshot. The default heartbeat threshold is 900 seconds. The first check can
+fail until the scheduler records a successful tick and any configured backup.
 
-This first runner covers WP-Cron on Bunny SQLite. The Action Scheduler
-runner, mail outbox, MySQL claim implementation, and automated schedule
-provisioning are separate steps in the design.
+```sh
+npx pagefeather bunny-jobs start --ledger /path/to/run.json
+npx pagefeather bunny-jobs check --ledger /path/to/run.json --max-age-seconds 900
+npx pagefeather bunny-jobs stop --ledger /path/to/run.json
+```
+
+The signed `POST /_jobs/tick` verifies the request body and destination.
+It runs up to two due Action Scheduler actions and one due WP-Cron event.
+WooCommerce mail gets priority in the first action slot. The runner sends at
+most one outbox message per tick. Checkout asks QStash for an
+immediate wake after the response's database work finishes. A periodic tick
+also checks the database. The signed runner disables the direct `wp-cron.php`
+route. [QStash delivery logs](https://upstash.com/docs/qstash/api-reference/logs/list-logs)
+
+A completed run releases its SQL claim. When the outcome is uncertain, the
+claim persists and signed ticks return HTTP 503. Pause delivery and confirm
+that the PHP invocation has stopped. Reconcile its Action Scheduler claim,
+WP-Cron changes, and pending mail before deleting the corresponding owner row
+from `_pagefeather_cron_claim`. Match the specific owner when deleting.
+Automatic expiry could start a second copy of a PHP action whose outcome is
+unknown.
+
+## Mail
+
+Pass `--resend-token-file FILE --mail-from ADDRESS` to enable the durable
+outbox. The sender must be verified by the provider. Use `--mail-allowed-to`
+with a test recipient when running a fixture. The outbox stores the message
+before accepting the PHP handoff. Retries use the same provider idempotency
+key. A successful send clears the stored payload. The runner marks permanent
+failures, seven failed attempts, or a delivery beyond the retry window for
+operator review. Attachments and CC/BCC are unsupported. The encoded message
+limit is 60,000 bytes. [Resend idempotency keys](https://resend.com/changelog/idempotency-keys)
+
+## SQLite snapshots
+
+Pass `--snapshot` with `--sqlite` to schedule one daily logical backup at
+07:17 UTC. The signed `POST /_jobs/snapshot` writes a gzip-compressed SQL dump
+to the private Storage Zone's `_snapshots/` prefix. The adapter reads the
+object back and verifies its size and SHA-256 before recording completion.
+Use the Storage Zone credentials to download the object and restore it into
+an empty SQLite database. Keep the SQL dump private because it contains site
+data. Set a retention policy for your zone. MySQL backup and restore use the
+database provider's tools.
+
+The SQLite path is bounded to 40 ordinary tables, 500 rows and 200,000 dump
+bytes per table, and 6 MiB of total SQL. A site that exceeds those limits
+gets a failed snapshot and an aging heartbeat instead of an incomplete
+backup. Restore includes application data and SQLite sequence counters.
+A cron claim for the exporting invocation never becomes live on restore.
+
+## Measured checks
 
 On a disposable WordPress 7.1.5 SQLite site, the unsigned request returned
 401 and the direct cron URL returned 404. A real QStash tick published the
 scheduled post while the workstation polled the database. The claim was
 released. The deployed script SHA-256 was
 `16adeaf4f56bd86fe4b17ae12c30a77e4439ad25dadda809633f1a3e5b513293`.
+
+A disposable WooCommerce 11.2.1 checkout on SQLite created one on-hold
+order. The workstation polled only the database after checkout. The fast
+wake completed two actions and the outbox recorded one delivery to a
+synthetic HTTPS receiver. The workstation saw the delivery 21.1 seconds
+after the checkout command returned. The script SHA-256 was
+`946bf4290f0e56fcefde36adeb2adb23c1fb27c48f661daee0d1744d6aa47eac`.

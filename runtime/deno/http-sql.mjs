@@ -164,6 +164,10 @@ function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVe
 	}
 
 	return {
+		async batchStatements(statements) {
+			const results = await pipeline(statements.map((sql) => execute(sql)));
+			return results.map(sqlReply);
+		},
 		beginRequest(method) {
 			prefetchOnStartup = startupSchema && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
 		},

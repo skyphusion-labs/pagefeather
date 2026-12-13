@@ -10,11 +10,11 @@ export function serveBunnyUpload(request, storage, url) {
 }
 
 // Adapt the Bunny Storage HTTP API to the media operations used by the PHP bridge.
-function objectPath(key, directory) {
+function objectPath(key, directory, namespace) {
 	const parts = (directory && key.endsWith('/') ? key.slice(0, -1) : key).split('/');
-	if (parts[0] !== 'uploads' || (!directory && parts.length < 2) ||
+	if (parts[0] !== namespace || (!directory && parts.length < 2) ||
 		parts.some((part) => !part || part === '.' || part === '..' || /[\\\u0000-\u001f\u007f]/.test(part))) {
-		throw new Error('Invalid Bunny storage key: expected an uploads path');
+		throw new Error(`Invalid Bunny storage key: expected a ${namespace} path`);
 	}
 	return parts.map(encodeURIComponent).join('/') + (directory ? '/' : '');
 }
@@ -39,7 +39,7 @@ function responseMetadata(response) {
 	return result;
 }
 
-export function createBunnyStorage(endpoint, accessKey, fetcher = fetch) {
+export function createBunnyStorage(endpoint, accessKey, fetcher = fetch, namespace = 'uploads') {
 	const origin = new URL(endpoint);
 	if (origin.protocol !== 'https:' || !/^(?:[a-z]+\.)?storage\.bunnycdn\.com$/.test(origin.hostname) ||
 		origin.port || origin.username || origin.password || origin.search || origin.hash ||
@@ -49,7 +49,7 @@ export function createBunnyStorage(endpoint, accessKey, fetcher = fetch) {
 
 	async function call(method, key, { directory = false, headers = new Headers(), body } = {}) {
 		headers.set('AccessKey', accessKey);
-		const response = await fetcher(new URL(objectPath(key, directory), origin), {
+		const response = await fetcher(new URL(objectPath(key, directory, namespace), origin), {
 			method, headers, body, redirect: 'error', signal: AbortSignal.timeout(12000),
 			...(body instanceof ReadableStream ? { duplex: 'half' } : {}),
 		});

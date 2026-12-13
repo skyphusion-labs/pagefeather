@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy the disposable Azure MySQL and Bunny Edge research fixture."""
+"""Deploy a disposable Bunny Edge fixture with SQLite or Azure MySQL."""
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 import time
 from pathlib import Path
 from urllib.error import HTTPError
@@ -31,6 +32,7 @@ MYSQL_API_VERSION = '2025-06-30'
 MYSQL_API = f'?api-version={MYSQL_API_VERSION}'
 RUN_NAME = re.compile(r'pf-edge-[a-f0-9]{16}')
 SUBSCRIPTION = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+DATABASE_ID = re.compile(r'db_[A-Za-z0-9]+')
 CLIENT = build_opener(NoRedirect())
 
 
@@ -43,6 +45,13 @@ def private_write(path, content):
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def secret_file(path):
+    value = path.read_text().strip()
+    if not value or any(c.isspace() for c in value):
+        raise ValueError('A credential file must contain one token')
+    return value
 
 
 def command(args, label, *, env=None, timeout=300, quiet=True):
@@ -106,19 +115,67 @@ class Deployment:
         self.directory = directory
         self.key = key
         self.state = state
+        self.ledger_lock = Lock()
         self.name = state['name']
-        self.subscription = state['subscription']
-        if not RUN_NAME.fullmatch(self.name) or not SUBSCRIPTION.fullmatch(self.subscription):
+        self.backend = state.get('backend', 'mysql')
+        self.subscription = state.get('subscription')
+        if (not RUN_NAME.fullmatch(self.name) or self.backend not in ('mysql', 'sqlite')
+                or (self.backend == 'mysql' and not SUBSCRIPTION.fullmatch(self.subscription or ''))):
             raise ValueError('Invalid deployment ledger')
         self.group = self.name + '-rg'
 
     def save(self, **values):
-        self.state.update(values)
-        private_write(self.directory / 'run.json', json.dumps(self.state, indent=2) + '\n')
+        with self.ledger_lock:
+            self.state.update(values)
+            private_write(self.directory / 'run.json', json.dumps(self.state, indent=2) + '\n')
 
     def az(self, *args, timeout=300):
         return command(['az', *args, '--only-show-errors', '--subscription', self.subscription],
                        'Azure ' + ' '.join(args[:2]), timeout=timeout)
+
+    def jobs(self, action, token, region, *, cron=None, snapshot=False):
+        args = ['node', str(ROOT / 'bin/pagefeather.mjs'), 'bunny-jobs', action,
+                '--ledger', str(self.directory / 'run.json'), '--region', region]
+        if cron:
+            args.extend(['--cron', cron])
+        if snapshot:
+            args.append('--snapshot')
+        command(args, f'Bunny jobs {action}', env={**os.environ, 'QSTASH_TOKEN': token})
+        self.state.update(json.loads((self.directory / 'run.json').read_text()))
+
+    def sqlite_name(self):
+        return 'pf-site-' + self.name[-8:]
+
+    def provision_sqlite(self):
+        name = self.sqlite_name()
+        _, created = self.bunny_api('POST', '/database/v2/databases', body={
+            'name': name, 'storage_region': 'us-east-1', 'primary_regions': ['NY'], 'replicas_regions': [],
+        }, statuses=(200, 201))
+        identifier = created['db_id']
+        if not DATABASE_ID.fullmatch(identifier):
+            raise RuntimeError('Unexpected Bunny Database identifier')
+        self.save(database_id=identifier)
+        _, detail = self.bunny_api('GET', f'/database/v2/databases/{identifier}')
+        host = urlsplit(detail['db']['url']).hostname
+        if detail['db']['name'] != name or not re.fullmatch(r'[a-z0-9-]+\.lite\.bunnydb\.net', host or ''):
+            raise RuntimeError('Unexpected Bunny Database configuration')
+        # This site credential must survive restarts. Rotate it with the other site secrets.
+        token = self.bunny('db', 'tokens', 'create', identifier, '--no-save', '--force', output=True)['token']
+        return {'BUNNY_SQL_URL': f'https://{host}/v2/pipeline', 'BUNNY_SQL_TOKEN': token, 'PROBE_OPTIMIZED': '1'}
+
+    def down_sqlite(self):
+        identifier = self.state.get('database_id')
+        if not identifier:
+            return
+        if not DATABASE_ID.fullmatch(identifier):
+            raise RuntimeError('Invalid Bunny Database identifier in the ledger')
+        path = f'/database/v2/databases/{identifier}'
+        status, detail = self.bunny_api('GET', path, statuses=(200, 404, 410))
+        if status == 200:
+            if detail['db']['name'] != self.sqlite_name():
+                raise RuntimeError('Refusing to delete an unrelated Bunny Database')
+            self.bunny_api('DELETE', path, statuses=(200, 204, 404, 410))
+            self.bunny_api('GET', path, statuses=(404, 410))
 
     def bunny(self, *args, output=False):
         cli = self.directory / 'tools/node_modules/.bin/bunny'
@@ -286,8 +343,12 @@ class Deployment:
         media = self.bunny('storage', 'zones', 'create', self.name + '-media', '--region', 'NY',
                             '--tier', 'hdd', '--no-pull-zone', '--no-link', '--force', output=True)
         self.save(media_id=media['Id'])
-        script_zone = self.script_zone(script['id'])
-        if script_zone is None:
+        for _ in range(15):
+            script_zone = self.script_zone(script['id'])
+            if script_zone is not None:
+                break
+            time.sleep(2)
+        else:
             raise RuntimeError('Could not locate the Edge Script pull zone')
         self.save(script_zone_id=script_zone['Id'], script_zone_name=script_zone['Name'])
         self.configure_wordpress_cache(script_zone['Id'])
@@ -297,6 +358,18 @@ class Deployment:
         media_cfg = {'endpoint': f"https://{media['StorageHostname']}/{media['Name']}/",
                      'accessKey': media_info['Password']}
         return script, asset, media_cfg
+
+    def upload_build_asset(self, filename, asset):
+        for delay in (3, 8, None):
+            try:
+                self.bunny('storage', 'files', 'upload', str(self.directory / filename), '-z', str(asset['Id']),
+                           '--to', '/' + filename, '--checksum')
+                return
+            except (RuntimeError, subprocess.TimeoutExpired):
+                if delay is None:
+                    raise
+                print(f'Retrying Bunny asset upload for {filename}', flush=True)
+                time.sleep(delay)
 
     def upload_public(self, directory, asset):
         _, details = self.bunny_api('GET', f"/storagezone/{asset['Id']}")
@@ -398,53 +471,78 @@ class Deployment:
             self.az('group', 'wait', '--name', self.group, '--deleted', '--timeout', '600', timeout=620)
         if self.az('group', 'exists', '--name', self.group, '-o', 'tsv') != 'false':
             raise RuntimeError('The Azure group still exists')
-    def down(self):
+    def down(self, qstash_token=None):
         if self.state.get('removed'):
             print('This run is already marked deleted', flush=True)
             return
+        if self.state.get('jobs'):
+            if not qstash_token:
+                raise RuntimeError('Supply the QStash token to remove the recorded schedules first')
+            self.jobs('stop', qstash_token, self.state['jobs']['region'])
         errors = []
-        for label, clean in (('Bunny', self.down_bunny), ('Azure', self.down_azure)):
+        database_cleanup = ('Bunny Database', self.down_sqlite) if self.backend == 'sqlite' else ('Azure', self.down_azure)
+        for label, clean in (('Bunny', self.down_bunny), database_cleanup):
             try:
                 clean()
             except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as error:
                 errors.append(f'{label}: {error}')
         if errors:
             raise RuntimeError('Teardown incomplete. ' + '. '.join(errors))
-        for name in ('site.env', 'mysql-site.json', 'admin-password', 'wp-password', 'probe-token', 'storage-access.json'):
+        for name in ('site.env', 'mysql-site.json', 'admin-password', 'wp-password', 'probe-token', 'storage-access.json',
+                     'sqlite-token', 'wordpress.sqlite', 'wordpress.sqlite-wal', 'wordpress.sqlite-shm'):
             (self.directory / name).unlink(missing_ok=True)
         self.save(removed=True)
-        print('Bunny and Azure resources verified deleted', flush=True)
+        print('Fixture resources verified deleted', flush=True)
 
     def up(self, args, ranges):
         for name in ('php.wasm', 'site.zip'):
             shutil.copyfile(args.assets / name, self.directory / name)
         command(['bash', str(HERE / 'bundle.sh'), str(self.directory)], 'Build the Edge and fixture bundles')
         with ThreadPoolExecutor(max_workers=1) as pool:
-            mysql = pool.submit(self.provision_azure, args.azure_ca, str(args.workstation_ip), ranges)
+            sqlite = self.backend == 'sqlite'
+            database = (pool.submit(self.provision_sqlite) if sqlite else
+                        pool.submit(self.provision_azure, args.azure_ca, str(args.workstation_ip), ranges))
             script, asset, media = self.provision_bunny()
             private_write(self.directory / 'storage-access.json', json.dumps(media))
             for name in ('php.wasm', 'site.zip'):
-                self.bunny('storage', 'files', 'upload', str(self.directory / name), '-z', str(asset['Id']),
-                           '--to', '/' + name, '--checksum')
+                self.upload_build_asset(name, asset)
             if args.public_assets:
                 self.upload_public(args.public_assets, asset)
-            credentials = mysql.result()
+            credentials = database.result()
         token = secrets.token_hex(32)
         private_write(self.directory / 'probe-token', token)
         private_write(self.directory / 'admin-password', secrets.token_urlsafe(30))
         configuration = {
             'PROBE_ORIGIN': script['hostname'], 'PROBE_ASSETS': asset['PullZone']['url'],
-            'PROBE_DB': 'mysql', 'PROBE_TOKEN': token, 'WORDPRESS_SALT': secrets.token_hex(32),
+            'PROBE_DB': self.backend, 'PROBE_TOKEN': token, 'WORDPRESS_SALT': secrets.token_hex(32),
             'BUNNY_STORAGE_ENDPOINT': media['endpoint'], 'BUNNY_STORAGE_ACCESS_KEY': media['accessKey'],
-            'BUNNY_MYSQL_HOST': credentials['host'], 'BUNNY_MYSQL_PORT': str(credentials['port']),
-            'BUNNY_MYSQL_DATABASE': credentials['database'], 'BUNNY_MYSQL_USER': credentials['user'],
-            'BUNNY_MYSQL_PASSWORD': credentials['password'],
         }
+        net = []
+        if sqlite:
+            configuration.update(credentials)
+        else:
+            configuration.update(BUNNY_MYSQL_HOST=credentials['host'], BUNNY_MYSQL_PORT=str(credentials['port']),
+                                 BUNNY_MYSQL_DATABASE=credentials['database'], BUNNY_MYSQL_USER=credentials['user'],
+                                 BUNNY_MYSQL_PASSWORD=credentials['password'])
+            net.append(f'--allow-net={credentials["host"]}:{credentials["port"]}')
+            bundle = base64.b64encode(args.azure_ca.read_bytes()).decode()
+            for index, offset in enumerate(range(0, len(bundle), 1800), 1):
+                configuration[f'BUNNY_MYSQL_CA_{index}'] = bundle[offset:offset + 1800]
+        qstash_token = getattr(args, 'qstash_token', None)
+        if qstash_token:
+            _, raw = http('GET', f'https://qstash-{args.qstash_region}.upstash.io/v2/keys',
+                          headers={'Authorization': 'Bearer ' + qstash_token})
+            keys = json.loads(raw)
+            configuration.update(QSTASH_CURRENT_SIGNING_KEY=keys['current'], QSTASH_NEXT_SIGNING_KEY=keys['next'],
+                                 QSTASH_WAKE_TOKEN=qstash_token, QSTASH_REGION=args.qstash_region)
+            if args.snapshot:
+                configuration['BUNNY_JOB_SNAPSHOTS'] = '1'
+        if getattr(args, 'resend_token', None):
+            configuration.update(BUNNY_RESEND_TOKEN=args.resend_token, MAIL_FROM=args.mail_from)
+            if args.mail_allowed_to:
+                configuration['MAIL_ALLOWED_TO'] = args.mail_allowed_to
         if args.public_assets:
             configuration['PROBE_PUBLIC_ASSETS'] = '1'
-        bundle = base64.b64encode(args.azure_ca.read_bytes()).decode()
-        for index, offset in enumerate(range(0, len(bundle), 1800), 1):
-            configuration[f'BUNNY_MYSQL_CA_{index}'] = bundle[offset:offset + 1800]
         for filename, key in (('php.wasm', 'PHP_WASM_SHA256'), ('site.zip', 'SITE_ZIP_SHA256')):
             configuration[key] = hashlib.sha256((self.directory / filename).read_bytes()).hexdigest()
         envfile = self.directory / 'site.env'
@@ -453,12 +551,19 @@ class Deployment:
         private_write(envfile, ''.join(f'{name}={value}\n' for name, value in configuration.items()))
         command(['deno', 'run', '--no-prompt', f'--env-file={envfile}', '--allow-env',
                  f'--allow-read={self.directory}', f'--allow-write={self.directory}',
-                 f'--allow-net={credentials["host"]}:{credentials["port"]}',
+                 *net,
                  str(self.directory / 'prepare-fixture.mjs'), str(self.directory),
                  str(self.directory / 'admin-password'), *([] if args.wordpress_only else ['--woo'])],
                 'Prepare WordPress' if args.wordpress_only else 'Prepare WordPress and WooCommerce', timeout=600)
+        if sqlite:
+            token_file = self.directory / 'sqlite-token'
+            private_write(token_file, credentials['BUNNY_SQL_TOKEN'])
+            command([sys.executable, '-I', str(HERE / 'seed.py'), str(self.directory / 'wordpress.sqlite'),
+                     script['hostname'], credentials['BUNNY_SQL_URL'], '--token-file', str(token_file)], 'Import SQLite fixture')
+        secrets_names = ('PROBE_TOKEN', 'WORDPRESS_SALT', 'BUNNY_MYSQL_PASSWORD', 'BUNNY_STORAGE_ACCESS_KEY',
+                         'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'QSTASH_WAKE_TOKEN', 'BUNNY_RESEND_TOKEN')
         self.bunny('scripts', 'env', 'push', str(envfile), '--id', str(script['id']), '--all',
-                   '--secrets', 'PROBE_TOKEN,WORDPRESS_SALT,BUNNY_MYSQL_PASSWORD,BUNNY_STORAGE_ACCESS_KEY')
+                   '--secrets', ','.join(name for name in secrets_names if name in configuration))
         self.bunny('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), str(script['id']))
         for _ in range(25):
             try:
@@ -472,6 +577,8 @@ class Deployment:
         else:
             raise RuntimeError('WordPress did not become reachable on Bunny Edge')
         self.save(published=True)
+        if qstash_token:
+            self.jobs('start', qstash_token, args.qstash_region, cron=args.cron, snapshot=args.snapshot)
         print(f'WordPress is ready at {script["hostname"]}', flush=True)
         if args.font:
             for path in (() if args.wordpress_only else ('classic', 'store-api')):
@@ -492,52 +599,70 @@ def main():
         entry = actions.add_parser(action)
         entry.add_argument('directory', type=Path, help='Private run directory created by up')
         entry.add_argument('--bunny-key-file', type=Path, required=True)
+        entry.add_argument('--qstash-token-file', type=Path)
         if action == 'up':
-            entry.add_argument('--subscription', required=True, help='Azure subscription UUID')
-            entry.add_argument('--assets', type=Path, required=True, help='Directory containing php.wasm and MySQL site.zip')
-            entry.add_argument('--azure-ca', type=Path, required=True, help='Public Azure MySQL CA bundle')
-            entry.add_argument('--workstation-ip', type=ipaddress.IPv4Address, required=True)
-            coverage = entry.add_mutually_exclusive_group(required=True)
+            entry.add_argument('--sqlite', action='store_true', help='Use a fresh Bunny Database with the SQLite build')
+            entry.add_argument('--subscription', help='Azure subscription UUID')
+            entry.add_argument('--assets', type=Path, required=True, help='Directory containing php.wasm and the matching site.zip')
+            entry.add_argument('--azure-ca', type=Path, help='Public Azure MySQL CA bundle')
+            entry.add_argument('--workstation-ip', type=ipaddress.IPv4Address)
+            coverage = entry.add_mutually_exclusive_group()
             coverage.add_argument('--bunny-network', action='append', default=[], help='IPv4 address or CIDR from the Bunny feed (repeatable)')
             coverage.add_argument('--all-bunny-networks', action='store_true', help='Apply every IPv4 address in the Bunny feed')
             entry.add_argument('--wordpress-only', action='store_true', help='Install the WordPress fixture without WooCommerce')
             entry.add_argument('--public-assets', type=Path, help='The runtime/build/public directory for browser conformance')
             entry.add_argument('--font', type=Path, help='Run the checkout and media smoke tests with this test WOFF2 file')
+            entry.add_argument('--qstash-region', choices=('us-east-1', 'eu-central-1'), default='us-east-1')
+            entry.add_argument('--cron', default='*/2 * * * *')
+            entry.add_argument('--snapshot', action='store_true', help='Schedule a daily private SQLite snapshot')
+            entry.add_argument('--resend-token-file', type=Path)
+            entry.add_argument('--mail-from')
+            entry.add_argument('--mail-allowed-to')
     args = parser.parse_args()
     os.umask(0o077)
     path = args.directory.resolve()
     try:
-        key = args.bunny_key_file.read_text().strip()
-        if not key or any(c.isspace() for c in key):
-            raise ValueError('The Bunny key file must contain one account API key')
+        key = secret_file(args.bunny_key_file)
+        args.qstash_token = secret_file(args.qstash_token_file) if args.qstash_token_file else None
         if args.action == 'up':
-            missing = [name for name in ('az', 'npm', 'deno', 'mysql', 'bash') if not shutil.which(name)]
+            programs = ('npm', 'deno', 'bash', 'node') + (() if args.sqlite else ('az', 'mysql'))
+            missing = [name for name in programs if not shutil.which(name)]
             if missing:
                 raise ValueError('Missing required programs: ' + ', '.join(missing))
-            if args.workstation_ip.is_unspecified:
-                raise ValueError('Use your workstation public IP, not the Azure-wide access rule')
-            if not SUBSCRIPTION.fullmatch(args.subscription):
-                raise ValueError('Use an Azure subscription UUID')
+            azure_options = (args.subscription, args.azure_ca, args.workstation_ip, args.bunny_network or args.all_bunny_networks)
+            if args.sqlite and any(azure_options):
+                raise ValueError('SQLite uses Bunny Database and accepts no Azure options')
+            if not args.sqlite and (not all(azure_options) or not SUBSCRIPTION.fullmatch(args.subscription) or args.workstation_ip.is_unspecified):
+                raise ValueError('MySQL needs an Azure subscription, CA bundle, workstation IP and Bunny firewall coverage')
+            if args.snapshot and not (args.sqlite and args.qstash_token):
+                raise ValueError('Daily snapshots need SQLite and a QStash token')
+            if bool(args.resend_token_file) != bool(args.mail_from) or (args.mail_from and not args.qstash_token) or (args.mail_allowed_to and not args.mail_from):
+                raise ValueError('Mail requires a Resend token file, a verified sender and a QStash token')
+            args.resend_token = secret_file(args.resend_token_file) if args.resend_token_file else None
             for asset in ('php.wasm', 'site.zip'):
                 if not (args.assets / asset).is_file():
                     raise ValueError(f'Missing {asset} in the asset directory')
-            ca = args.azure_ca.read_bytes()
-            if not ca.startswith(b'-----BEGIN CERTIFICATE-----') or len(base64.b64encode(ca)) > 7200:
-                raise ValueError('Use a public PEM certificate bundle that fits in the four CA variables')
+            if args.azure_ca:
+                ca = args.azure_ca.read_bytes()
+                if not ca.startswith(b'-----BEGIN CERTIFICATE-----') or len(base64.b64encode(ca)) > 7200:
+                    raise ValueError('Use a public PEM certificate bundle that fits in the four CA variables')
             if args.public_assets:
                 if not (args.public_assets / 'wp-includes/js/jquery/jquery.min.js').is_file():
                     raise ValueError('Use a generated WordPress public asset directory')
             if args.font and not args.font.read_bytes().startswith(b'wOF2'):
                 raise ValueError('Use a WOFF2 test font')
-            _, feed = http('GET', EDGE_FEED)
-            ranges = firewall_ranges(feed.decode(), args.bunny_network)
+            ranges = []
+            if not args.sqlite:
+                _, feed = http('GET', EDGE_FEED)
+                ranges = firewall_ranges(feed.decode(), args.bunny_network)
             path.mkdir(mode=0o700)
-            deployment = Deployment(path, key, {'name': 'pf-edge-' + secrets.token_hex(8), 'subscription': args.subscription})
+            deployment = Deployment(path, key, {'name': 'pf-edge-' + secrets.token_hex(8), 'subscription': args.subscription,
+                                               'backend': 'sqlite' if args.sqlite else 'mysql'})
             deployment.save()
             deployment.up(args, ranges)
         else:
             deployment = Deployment(path, key, json.loads((path / 'run.json').read_text()))
-            deployment.down()
+            deployment.down(args.qstash_token)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
         print(f'{args.action} stopped: {error}', file=sys.stderr)
         if (path / 'run.json').is_file():
