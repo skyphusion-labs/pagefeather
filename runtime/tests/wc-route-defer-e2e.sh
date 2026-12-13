@@ -2,7 +2,7 @@
 # #768: WooCommerce's REST routes are deferred, never removed (php/wc-route-defer.php). dosql-local, a WooCommerce
 # site with a product; every comparison is the same build with the deferral on and off (x-pf-wc-defer: off, an
 # operator switch):
-#   1. post-new.php: the deferral's direct effect. With it on, the 13 mapped WooCommerce REST callbacks are taken off
+#   1. post-new.php and post.php: the deferral's direct effect. With it on, the 13 mapped WooCommerce REST callbacks are taken off
 #      rest_api_init (wc_routes_deferred in the operator-only x-mem-trace header, php/mem-trace.php: 13); with it off, 0.
 #      This replaced a peak bar (on at least 8 MiB under off): with the lazy-body engine as the default (#1556) the gain
 #      shrank to 4 to 6 MiB, because lazy bodies already skip the unused route code. The peaks are still measured and printed.
@@ -26,7 +26,7 @@ DEV_LOCAL=1 DEV_VARS="PHP_RECYCLE:off" ./run.sh _ping > /dev/null || { echo "wc-
 curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "wc-route-defer: /_install failed"; exit 1; }
 [ "$(curl -q -s -o /dev/null -w '%{http_code}' -H "x-spike-token: $TOK" -X POST "$B/_activate?plugin=woocommerce/woocommerce.php")" = 200 ] || { echo "wc-route-defer: activating WooCommerce failed"; exit 1; }
 B=$B SPIKE_TOKEN=$TOK ADMIN_PASSWORD=$PW python3 -I - <<'PY'
-import json, os, re, statistics, sys, time
+import json, os, re, sys, time
 sys.path.insert(0, os.path.join(os.getcwd(), "tests")); import break_lib as BL
 o = BL.login()
 r = BL.rest(o, "/wc/v3/products", {"name": "Defer Mug %d" % time.time(), "type": "simple", "regular_price": "9.00", "status": "publish"})
@@ -36,25 +36,25 @@ FORCE = {"x-pf-wc-defer": "force"}
 fails = []
 def check(name, cond, detail=""):
     print(("  ok   " if cond else "  FAIL ") + name + (("  (" + detail + ")") if detail else "")); cond or fails.append(name)
-def peak(h):
+def peak(path, h):
     BL.req(o, "/wp-login.php", headers={"x-runtime-recycle": "force"})
-    x = BL.req(o, "/wp-admin/post-new.php", headers={"x-mem-ledger": "1", **h}, timeout=300)
+    x = BL.req(o, path, headers={"x-mem-ledger": "1", **h}, timeout=300)
     return json.loads((x["h"] or {}).get("x-perf") or "{}").get("wasm1MiB")
-def deferred(h):
+def deferred(path, h):
     BL.req(o, "/wp-login.php", headers={"x-runtime-recycle": "force"})
-    x = BL.req(o, "/wp-admin/post-new.php", headers={"x-mem-trace": "1", **h}, timeout=300)
+    x = BL.req(o, path, headers={"x-mem-trace": "1", **h}, timeout=300)
     try: return json.loads((x["h"] or {}).get("x-mem-trace") or "{}").get("wc_routes_deferred")
     except ValueError: return None
-on = [peak({}) for _ in range(3)]; off = [peak(OFF) for _ in range(3)]
-d_on, d_off = deferred({}), deferred(OFF)
-check("1. post-new.php: the deferral takes the 13 mapped callbacks off rest_api_init on, none off", d_on == 13 and d_off == 0, "deferred on %s, off %s; peak MiB on %s, off %s (a measurement, not a bar)" % (d_on, d_off, on, off))
+def check_editor(name, path):
+    on = [peak(path, {}) for _ in range(3)]
+    off = [peak(path, OFF) for _ in range(3)]
+    d_on, d_off = deferred(path, {}), deferred(path, OFF)
+    check("1. %s: the deferral takes the 13 mapped callbacks off rest_api_init on, none off" % name,
+          d_on == 13 and d_off == 0, "deferred on %s, off %s. Peak MiB on %s, off %s" % (d_on, d_off, on, off))
+
+check_editor("post-new.php", "/wp-admin/post-new.php")
 pid = json.loads(BL.rest(o, "/wp/v2/posts", {"title": "defer edit %d" % time.time(), "status": "draft", "content": "x"})["body"])["id"]
-def peak_edit(h):
-    BL.req(o, "/wp-login.php", headers={"x-runtime-recycle": "force"})
-    x = BL.req(o, "/wp-admin/post.php?post=%d&action=edit" % pid, headers={"x-mem-ledger": "1", **h}, timeout=300)
-    return json.loads((x["h"] or {}).get("x-perf") or "{}").get("wasm1MiB")
-eon = [peak_edit({}) for _ in range(3)]; eoff = [peak_edit(OFF) for _ in range(3)]
-check("1. post.php (edit) is in scope too: its peak, deferred, is lower than not deferred", all(isinstance(v, (int, float)) for v in eon + eoff) and statistics.median(eon) < statistics.median(eoff), "on %s, off %s" % (eon, eoff))
+check_editor("post.php (edit)", "/wp-admin/post.php?post=%d&action=edit" % pid)
 def preload(h):
     x = BL.req(o, "/wp-admin/post-new.php", headers=h, timeout=300)
     b = x["body"].decode("utf-8", "replace"); i = b.find("wp.apiFetch.createPreloadingMiddleware(")
