@@ -43,6 +43,24 @@ await ok('client refuses a missing token or a bad account id', async () => {
   assert(n === 2, `${n} of 2 refused`);
 });
 
+await ok('client refuses malformed tokens before building a request', async () => {
+  for (const token of ['fixture\nmore', '\nfixture', ' fixture']) {
+    let rejected = false;
+    try { client({ token, account: ACCT }); }
+    catch (e) { rejected = /token is malformed/.test(e.message); }
+    assert(rejected, 'malformed token must stop at client creation');
+  }
+});
+
+await ok('client reports a safe network error', async () => {
+  const c = client({ token: 'fixture-credential', account: ACCT,
+    fetchImpl: async () => { throw new Error('transport details: fixture-credential'); } });
+  let message = '';
+  try { await c.call('GET', '/workers/subdomain'); }
+  catch (e) { message = e.message; }
+  assert(message === 'Cloudflare request failed (error)', 'unexpected network error message');
+});
+
 await ok('prepare: both there, nothing made (control)', async () => {
   const { c, calls } = stub({ 'GET /workers/dispatch/namespaces/pagefeather': { result: {} }, 'GET /r2/buckets/pagefeather-bundles': { result: {} } });
   const r = await prepare(c, { namespace: 'pagefeather', bucket: 'pagefeather-bundles' });

@@ -1,6 +1,6 @@
 // Deploy-time steps for OUR live site manager (issue #419). Run by
 // .github/workflows/deploy-oneclick.yml only; never by an owner's button.
-// Pure fetch against the Cloudflare API, with an injectable fetchImpl for tests.
+// API calls to api.cloudflare.com/client/v4 use cfFetch, with an injectable fetchImpl for tests.
 //
 //   node live.mjs prepare   the dispatch namespace and the R2 bucket exist (made if missing)
 //   node live.mjs url       print the Worker's workers.dev URL
@@ -12,9 +12,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { cfRetryFetch } from '../provision/cf.mjs'; // #2078: the retry rule
-
-const API = 'https://api.cloudflare.com/client/v4';
+import { BAD_TOKEN_SHAPE, cfFetch, cfTokenShapeOk } from '../provision/cf.mjs'; // #2078: the retry rule
 
 export function readConfig(toml) {
   const top = toml.split(/\n\[/)[0];
@@ -27,16 +25,12 @@ export function readConfig(toml) {
 
 export function client({ token, account, fetchImpl = fetch }) {
   if (!token) throw new Error('CF_TOKEN is not set');
+  if (!cfTokenShapeOk(token) || /^[ \t\r\n]/.test(token)) throw new Error(BAD_TOKEN_SHAPE);
   if (!/^[0-9a-f]{32}$/.test(account || '')) throw new Error('CLOUDFLARE_ACCOUNT_ID is not a 32-hex account id');
   const call = async (method, path, body) => {
     // The three POSTs (dispatch namespace, R2 bucket, Access application) are not marked idempotent: a repeat after a created-but-lost answer would read as a failure or a second application.
-    const res = await cfRetryFetch(`${API}/accounts/${account}${path}`, {
-      method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    }, { fetchImpl });
-    let json = null;
-    try { json = await res.json(); } catch { json = null; }
-    return { status: res.status, ok: res.ok && !(json && json.success === false), json, result: json && json.result };
+    const res = await cfFetch(token, method, `/accounts/${account}${path}`, { body, fetchImpl });
+    return { status: res.status, ok: res.ok && res.json?.success !== false, json: res.json, result: res.result };
   };
   return { call, account };
 }
