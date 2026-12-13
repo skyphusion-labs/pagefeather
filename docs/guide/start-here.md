@@ -95,7 +95,9 @@ echo "deb [signed-by=/usr/share/keyrings/hashicorp.gpg] https://apt.releases.has
 sudo apt-get update && sudo apt-get install -y terraform
 ```
 
-### Step 3: get the code
+#If you will import an existing site, install the PHP CLI with SQLite support before you run the import. On macOS, use `brew install php`. On Debian or Ubuntu, use `sudo apt-get install -y php-cli php-sqlite3`. Check that `php -m` lists `pdo_sqlite`.
+
+## Step 3: get the code
 
 This page makes one site from a clone. To make sites on a SaaS zone with no clone, use the npm package instead: [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone). It makes approach A sites only, so it is not the built-in database path on this page.
 
