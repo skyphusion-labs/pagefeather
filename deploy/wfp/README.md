@@ -397,6 +397,8 @@ A site's code is built from inputs: `PLUGINS`, `THEMES`, `IMPORT_CONTENT` with `
 
 The build id carries what was built: the sha, `-dirty`, `-c<8 hex>` (the content id) and `-wooprimed` (`WOO_ACTIVE=1`), so a different build of one sha is never skipped as "already at build" (`runtime/build-id.sh`). The content id (`runtime/content-id.py`) covers the content inputs and every file under the built `wp-content` plugins, themes and mu-plugins. That includes the engine mu-plugins `build.sh` copies in (`MU_PLUGINS`) before the id is computed, so a change to one of those engine files changes the content id. `SUITE` and `THEME_SUITE` are hashed as the pin file's bytes, not as its path, so the same pins at another path are the same id. Tests: `tests/build-inputs-test.sh`, `tests/update-inputs-test.sh`, `runtime/tests/build-id-test.sh`, `runtime/tests/content-id-test.py`, `runtime/tests/content-id-pins-test.py`.
 
+When an update reuses the stored tree, the build still uses runtime files from the current checkout. The content id can change even when the imported files and their input settings are the same (#1956). If it changes, the update stores the imported tree under the new id. After an update, check the `build inputs recorded` line for the content id and archive key. The content id should match the `-c<8 hex>` suffix in the deployed build id. The archive key identifies the imported files to replay on the next update.
+
 `update --all` runs the sites in `site list` order, one at a time, and stops at the first failure: the failed site is rolled back and the sites after it are left on their old version, so a bad version never rolls across the estate.
 
 ### PHP settings for one site: PHP_INI (#394)
