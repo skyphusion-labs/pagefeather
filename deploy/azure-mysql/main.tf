@@ -67,6 +67,11 @@ resource "azurerm_mysql_flexible_server" "this" {
   tags = local.tags
 
   lifecycle {
+    precondition {
+      condition     = var.firewall_open_all || length(local.cf_rules) > 0
+      error_message = "The Cloudflare IPv4 range list is empty. Refusing to configure a server without its firewall allowlist."
+    }
+
     # Azure picks the zones; a plan must not try to move them back.
     ignore_changes = [zone, high_availability[0].standby_availability_zone]
   }
