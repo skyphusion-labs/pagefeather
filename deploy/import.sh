@@ -15,7 +15,7 @@
 # Steps: driver checkout -> dump to SQLite (wp_ prefix) -> site address to the
 # new origin -> SQLite to a dbmove dump -> import into the object (replaces its
 # database) -> export again and compare the rows of each table -> GET / and
-# check the title. Work files go to WORK (default $TMPDIR/wp-import-<time>);
+# check the title. Work files go to WORK (default a private directory removed on exit);
 # they hold the site's data (user e-mail addresses, password hashes), so the
 # script makes the directory mode 700 and tells you to remove it.
 #
@@ -101,8 +101,28 @@ export SPIKE_TOKEN
 NEW_ORIGIN=$(python3 -c 'import sys,urllib.parse as u; p=u.urlsplit(sys.argv[1]); print(f"{p.scheme}://{p.netloc}")' "$URL")
 URL=$NEW_ORIGIN
 
-WORK=${WORK:-${TMPDIR:-/tmp}/wp-import-$(date -u +%Y%m%dT%H%M%SZ)}
-mkdir -p "$WORK"; chmod 700 "$WORK"
+umask 077
+DEFAULT_WORK=
+MYSQL_STAGE_DIR=
+cleanup_import() {
+  [ -z "$MYSQL_STAGE_DIR" ] || rm -rf -- "$MYSQL_STAGE_DIR"
+  [ -z "$DEFAULT_WORK" ] || rm -rf -- "$DEFAULT_WORK"
+}
+trap cleanup_import EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+if [ -z "${WORK:-}" ]; then
+  if [ "$VARIANT" = c1 ] && { [ -n "${VERIFY:-}" ] || [ -z "${DRY_RUN:-}" ]; }; then
+    echo "c1 needs an explicit WORK directory for both the seed and verification steps" >&2
+    exit 2
+  fi
+  DEFAULT_WORK=$(mktemp -d "${TMPDIR:-/tmp}/wp-import.XXXXXX")
+  WORK=$DEFAULT_WORK
+else
+  mkdir -p -- "$WORK"
+  chmod 700 -- "$WORK"
+fi
 echo "work files: $WORK"
 
 # Kind a client load (#1478): write the login into a mode-600 option file NOW and unset MYSQL_PASSWORD, so no later child
@@ -112,9 +132,6 @@ echo "work files: $WORK"
 if [ "$VARIANT" = a ] && [ "${A_LOAD_VIA:-}" = mysql ] && [ -z "${MYSQL_STAGED_CNF:-}" ]; then
   # shellcheck source=SCRIPTDIR/import/mysql-login.sh
   . "$IMP/mysql-login.sh"
-  MYSQL_STAGE_DIR=""
-  trap '[ -z "$MYSQL_STAGE_DIR" ] || rm -rf "$MYSQL_STAGE_DIR"' EXIT
-  trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
   mysql_login_stage "$WORK" || exit 1
 fi
 # A staged login from the environment (the loader made it) is checked NOW, before any step: it must be this run's own.
@@ -343,4 +360,5 @@ code=$(curl -q -s -m 120 -A wp-on-cf-import/1 -o "$WORK/home.html" -w '%{http_co
 title=$(python3 -c 'import re,sys,html; m=re.search(r"<title[^>]*>(.*?)</title>", open(sys.argv[1], encoding="utf-8", errors="replace").read(), re.S); print(html.unescape(m.group(1).strip()) if m else "")' "$WORK/home.html")
 echo "GET / -> $code, title: $title"
 [ "$code" = 200 ] || { echo "the home page is not 200" >&2; exit 1; }
-echo "done. Log in with the source site's users. Remove $WORK when you are done: it holds the site's data."
+echo "done. Log in with the source site's users."
+[ -n "$DEFAULT_WORK" ] || echo "Remove $WORK when you are done: it holds the site's data."

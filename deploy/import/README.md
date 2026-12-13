@@ -66,7 +66,7 @@ The import replaces the whole database of the target site. Log in with the users
 
 **The source WordPress must not be newer than the build's.** See "Rules and limits" below. Run `wp core version` on the source first.
 
-Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for the work files.
+Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for work files you want to keep. With no `WORK`, the import makes a private temporary directory and removes it when the command exits. The two-step `c1` import needs an explicit `WORK` for both steps.
 
 ## A source that is already SQLite
 
@@ -161,7 +161,7 @@ Variant `a` (MySQL) builds its statements from the dump, not from the SQLite cop
 
 `c1` keeps its database in SQLite on the container disk, and Litestream replicates it to R2 at `REPLICA_PATH` (default `store`) in the replica bucket. The import does not change that replica. It runs in two phases:
 
-1. **Seed.** `VARIANT=c1 URL=... NAME=my-store DUMP=site.sql ./deploy/import.sh`, with `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`. The script makes the database as for `b-dosql` (steps 1 to 3), with no WAL beside it. It puts the file at `<new path>.seed.sqlite` in the replica bucket, with the site's Litestream key (object read and write on the replica bucket only; `deploy/terraform/c1.tf`). The new path is `import-<time>`. Then it prints two lines: the `deploy.sh` line and the check line.
+1. **Seed.** `VARIANT=c1 URL=... NAME=my-store WORK=./import-work DUMP=site.sql ./deploy/import.sh`, with `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`. The script makes the database as for `b-dosql` (steps 1 to 3), with no WAL beside it. It puts the file at `<new path>.seed.sqlite` in the replica bucket, with the site's Litestream key (object read and write on the replica bucket only; `deploy/terraform/c1.tf`). The new path is `import-<time>`. Then it prints two lines: the `deploy.sh` line and the check line.
 2. **Deploy** with `REPLICA_PATH=<new path> SEED_SHA256=<sha>`, and with your other `c1` options the same as before. The next container finds no replica at the new path, so it loads the seed (`research/c1-woo-container/container/seed.sh`). Then Litestream replicates it, and every later start restores it.
 3. **Check.** `VARIANT=c1 VERIFY=1 WORK=<the same WORK> ... ./deploy/import.sh` reads `/_stats.php?what=seed`: the SHA-256 and the rows of each table that the container loaded before PHP ran. It compares them with the seed, then gets `/`.
 
@@ -274,7 +274,7 @@ So the hint keeps id 0 on both servers, and without it both renumber.
 - **The site address.** `home` and `siteurl` must be the same origin with no path. WordPress in a subdirectory is not supported. Both schemes (`http://` and `https://`) of the old host change to the new origin. So does the JSON form (`https:\/\/`). A longer host (`old.example.com.other.net`) or another port does not change. The `guid` column does not change (WordPress uses it as an identifier). A `C:` serialized value (custom serialization) does not change, and the output counts it.
 - **The source WordPress version must not be newer than the build's.** `import.sh` checks it after the dump is read (`version-check.py`): the source's `db_version` option (the same for `DUMP`, `SSH` and `SQLITE`) against `$wp_db_version` in the build's own `wp-includes/version.php` (`runtime/build/wordpress`, else the cached `wordpress-<WP_VERSION>.zip`; for c1 the c1 build). A newer source stops the import with exit 1 and a message naming both numbers; a source with no `db_version`, or a build it cannot read (run `runtime/build.sh`), also stops it. The reason, measured (import3, [row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618207661)): a WordPress 7.2 source on the 7.1.5 build logged in and served pages, but every admin page redirected to `/wp-admin/upgrade.php`. Not tested: whether `upgrade.php` completes, and what it does to a newer database. An older source passes (not tested). `IMPORT_SKIP_VERSION_CHECK=1` skips the check; the offline tests use it.
 - **Not supported:** a multisite network (a `<prefix>blogs` table), and a dump that is not one site.
-- **The work files hold the site's data** (user e-mail addresses and password hashes). The directory is mode 700. Remove it when you are done.
+- **The work files hold the site's data** (user e-mail addresses and password hashes). The directory is mode 700. If you set `WORK`, remove it when you are done.
 - **Numbers.** A dump file from `dbmove-file.py` writes a whole REAL value as `1.0`. The Worker writes it as `1`. The columns are REAL, so SQLite stores both as REAL. That is why step 6 compares row counts, not the text of the rows.
 
 ## Terraform state

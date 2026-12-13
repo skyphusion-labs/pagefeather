@@ -427,6 +427,10 @@ Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were
 
 #1022 and #1253 are open. #1022 is the memory reset when `post-new.php` runs on a hot isolate. #1253 is the compiled-script set a cold boot opens.
 
+## Database move checks row counts (#2374)
+
+The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a change to invalid UTF-8 during export. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.
+
 ## A killed media upload on approach A (#1039)
 
 On approach A, an upload writes its files and then writes the attachment row. Those are separate steps. If the isolate is killed between them, the files can remain with no attachment, and the file name stays taken.
