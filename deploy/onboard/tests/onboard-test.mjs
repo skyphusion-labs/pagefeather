@@ -233,7 +233,7 @@ await ok('azure: a stopped run (the Hyperdrive create fails) names the hand drop
   return m !== null && io._logs.some((l) => l.includes(`to undo by hand: site_db.py drop --database wpsite --user ${SITE_USER}`)) && !wrote && !cred
     && !m.includes(SITE_PW) && !io._logs.join('\n').includes(SITE_PW) && !m.includes(ADMIN_PW);
 });
-await ok('azure: with no site_db.py (the package) a real run stops first, before any secret is required, any request or any command (item 3)', async () => {
+await ok('azure: with no site_db.py (the package) the dry run names the clone requirement and a real run stops before any request or command', async () => {
   const { cp } = await import('node:fs/promises');
   const root = await mkdtemp(join(tmpdir(), 'az-pkg-'));
   const here = new URL('..', import.meta.url).pathname; // deploy/onboard/
@@ -241,10 +241,11 @@ await ok('azure: with no site_db.py (the package) a real run stops first, before
   await cp(join(here, '..', 'provision'), join(root, 'deploy', 'provision'), { recursive: true });
   const mod = await import(join(root, 'deploy', 'onboard', 'onboard.mjs'));
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  const plan = await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run, dryRun: true }));
   let m = null;
   try { await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run })); } catch (e) { m = e.message; }
   await rm(root, { recursive: true, force: true });
-  return /site_db\.py is not present/.test(m || '') && !/AZ_MYSQL_ADMIN/.test(m || '') && fetchImpl.calls.length === 0 && run.calls.length === 0;
+  return plan.dryRun === true && /real.*needs a clone/.test(plan.note) && /site_db\.py is not present/.test(m || '') && !/AZ_MYSQL_ADMIN/.test(m || '') && fetchImpl.calls.length === 0 && run.calls.length === 0;
 });
 await ok('azure: --host with no value, or followed by an option, is an error', () =>
   throws(() => parseArgs(['azure', '--name', 'x', '--host'])) && throws(() => parseArgs(['azure', '--host', '--dry-run'])));
