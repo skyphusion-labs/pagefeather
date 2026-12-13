@@ -591,7 +591,8 @@ async function removeCmd(ctx, a, io) {
   // this code). A 403 with code 10064 means another Worker binds the class: refuse and name it. Force is never sent.
   const del = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/workers/scripts/${name}`);
   if (del.status === 403 && (del.errors || []).some((e) => e.code === 10064)) refuse(`worker remove: Cloudflare refused to delete ${name} (403, code 10064): another Worker binds its Durable Object class (a shared namespace). Deleting it would break that Worker, so this command never forces it. Nothing was deleted. Remove or change the other Worker first.`);
-  if (!del.ok && del.status !== 404) throw opError('worker remove', name, del);
+  if (del.status === 404) throw Object.assign(new Error(`worker remove: DELETE for ${name} answered HTTP 404. Its data was NOT touched. Check the Worker before retrying.`), { exitCode: EXIT_INCOMPLETE });
+  if (!del.ok) throw opError('worker remove', name, del);
   const gone = await poll(io, READBACK_BOUND_MS, async () => (await ownership(ctx, name)).state === 'absent');
   if (!gone) throw Object.assign(new Error(`worker remove: the Worker ${name} did not read back gone after the delete. Its data was NOT touched. Run worker remove again, or delete ${name} by hand.`), { exitCode: EXIT_INCOMPLETE });
   io.out(`deleted the Worker ${name} (read back gone)${kind === 'wp' ? '; its database went with it' : ''}`);
