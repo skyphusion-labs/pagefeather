@@ -15,7 +15,7 @@
 # Steps: driver checkout -> dump to SQLite (wp_ prefix) -> site address to the
 # new origin -> SQLite to a dbmove dump -> import into the object (replaces its
 # database) -> export again and compare the rows of each table -> GET / and
-# check the title. Work files go to WORK (default a private directory removed on exit);
+# check the title. Work files go to WORK (default a private directory removed on exit, except after a DRY_RUN that printed the deploy.sh line: that one is kept, and its path and rm line are printed);
 # they hold the site's data (user e-mail addresses, password hashes), so the
 # script makes the directory mode 700 and tells you to remove it.
 #
@@ -106,7 +106,14 @@ DEFAULT_WORK=
 MYSQL_STAGE_DIR=
 cleanup_import() {
   [ -z "$MYSQL_STAGE_DIR" ] || rm -rf -- "$MYSQL_STAGE_DIR"
-  [ -z "$DEFAULT_WORK" ] || rm -rf -- "$DEFAULT_WORK"
+  [ -z "$DEFAULT_WORK" ] && return 0
+  # A dry run that printed the deploy.sh line (it writes import-line.txt) keeps its work directory: the line's
+  # IMPORT_CONTENT path is in it, and step 3 of the README needs that path to exist (pagefeather#2422).
+  if [ -n "${DRY_RUN:-}" ] && [ -s "$DEFAULT_WORK/import-line.txt" ]; then
+    printf 'kept for the deploy line above (it holds the site data): %s\nremove it after the deploy: rm -rf -- %q\n' "$DEFAULT_WORK" "$DEFAULT_WORK"
+  else
+    rm -rf -- "$DEFAULT_WORK"
+  fi
 }
 trap cleanup_import EXIT
 trap 'exit 130' INT

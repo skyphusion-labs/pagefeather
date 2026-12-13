@@ -38,9 +38,9 @@ The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `t
    URL=https://my-site.acct.workers.dev DUMP=site.sql CONTENT=wp-content.tar.gz SPIKE_TOKEN=x DRY_RUN=1 ./deploy/import.sh
    ```
 
-   **On a first run the dry run exits 1. That is expected.** The theme and the plugins are not in the build yet, so it prints `NOT IN THE BUILD (the site will not look or work the same): ...` and stops with exit 1 (measured, import2). The deploy line is printed before that. Read it, then go to step 3. A script with `set -e` stops at this line. `ALLOW_MISSING=1` makes the dry run exit 0, and it also imports without this check, so set it only for a dry run.
+   **On a first run the dry run exits 1. That is expected.** The theme and the plugins are not in the build yet, so it prints `NOT IN THE BUILD (the site will not look or work the same): ...` and stops with exit 1 (measured, import2). The deploy line is printed before that. Read it, then go to step 3. With no `WORK`, a dry run that prints the deploy line keeps its private work directory, because the line's `IMPORT_CONTENT` path is inside it, and the last lines print `kept for the deploy line above: <dir>` and the `rm -rf` line that removes it. Do not remove it before step 3 ends. It holds the site's data (mode 700). A script with `set -e` stops at this line. `ALLOW_MISSING=1` makes the dry run exit 0, and it also imports without this check, so set it only for a dry run.
 
-3. Make the target site with that line. The printed line holds only `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`. Copy the whole line, with its quotes (`IMPORT_PLUGINS='a b'`), and put `VARIANT=b-dosql MEDIA=1 NAME=my-site` before `./deploy/deploy.sh`. `NAME` is the site name you use again in step 4. `MEDIA=1` makes the R2 media bucket for the uploads. Export `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID` first, as in [Start here, step 4](../../docs/guide/start-here.md#step-4-make-your-site). The result:
+3. Make the target site with that line. The printed line holds only `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`. The `IMPORT_CONTENT` path must still exist: it is the kept directory of step 2 (or your `WORK`). Copy the whole line, with its quotes (`IMPORT_PLUGINS='a b'`), and put `VARIANT=b-dosql MEDIA=1 NAME=my-site` before `./deploy/deploy.sh`. `NAME` is the site name you use again in step 4. `MEDIA=1` makes the R2 media bucket for the uploads. Export `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID` first, as in [Start here, step 4](../../docs/guide/start-here.md#step-4-make-your-site). The result:
 
    ```sh
    IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... VARIANT=b-dosql MEDIA=1 NAME=my-site ./deploy/deploy.sh
@@ -54,6 +54,8 @@ The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `t
    URL=https://my-site.acct.workers.dev NAME=my-site DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/import.sh
    ```
 
+   When step 3 has ended with exit 0, remove the directory that step 2 kept, with the `rm -rf` line the dry run printed. The import of this step makes and removes its own work directory.
+
    With `CONTENT`, the uploads go to the media bucket. That needs `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`, as for `deploy.sh`.
 
    `NAME` reads `SPIKE_TOKEN` from the Terraform workspace of `deploy.sh`. You can set `SPIKE_TOKEN` instead.
@@ -66,7 +68,7 @@ The import replaces the whole database of the target site. Log in with the users
 
 **The source WordPress must not be newer than the build's.** See "Rules and limits" below. Run `wp core version` on the source first.
 
-Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for work files you want to keep. With no `WORK`, the import makes a private temporary directory and removes it when the command exits. The two-step `c1` import needs an explicit `WORK` for both steps.
+Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for work files you want to keep. With no `WORK`, the import makes a private temporary directory and removes it when the command exits, except after a dry run that prints the deploy line (step 2): that directory is kept, and the dry run prints its path and the `rm -rf` line. The two-step `c1` import needs an explicit `WORK` for both steps.
 
 ## A source that is already SQLite
 
