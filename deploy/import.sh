@@ -120,8 +120,9 @@ if [ -z "${WORK:-}" ]; then
   DEFAULT_WORK=$(mktemp -d "${TMPDIR:-/tmp}/wp-import.XXXXXX")
   WORK=$DEFAULT_WORK
 else
+  case "$WORK" in -*) WORK=./$WORK ;; esac
   mkdir -p -- "$WORK"
-  chmod 700 -- "$WORK"
+  chmod 700 "$WORK"
 fi
 echo "work files: $WORK"
 

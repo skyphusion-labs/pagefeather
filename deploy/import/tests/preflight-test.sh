@@ -83,8 +83,22 @@ check "default work: a successful dry run created a work directory" "$code:$([ -
 check "default work: the dry run leaves no work directory" "$(ls -A "$T/default-work")" ""
 imp WORK= TMPDIR="$T/default-work" DUMP="$T/newer.sql"
 check "default work: a failed import leaves no work directory" "$code:$(ls -A "$T/default-work")" "1:"
-imp WORK="$T/keep-work" DUMP="$T/equal.sql"
-check "explicit WORK: the report remains after exit" "$code:$([ -s "$T/keep-work/report.json" ] && echo yes || echo no)" "0:yes"
+# macOS chmod treats -- as a file operand. Use a stub to enforce that on Linux too.
+mkdir "$T/bsd-bin"
+REALCHMOD=$(command -v chmod)
+cat > "$T/bsd-bin/chmod" <<'STUB'
+#!/bin/bash
+if [ "${2:-}" = -- ]; then
+  echo 'chmod: --: No such file or directory' >&2
+  exit 1
+fi
+exec "$REALCHMOD" "$@"
+STUB
+chmod +x "$T/bsd-bin/chmod"
+pushd "$T" >/dev/null
+imp PATH="$T/bsd-bin:$PATH" REALCHMOD="$REALCHMOD" WORK=-keep-work DUMP="$T/equal.sql"
+popd >/dev/null
+check "explicit WORK: BSD chmod accepts a leading-hyphen path and the report remains" "$code:$([ -s "$T/-keep-work/report.json" ] && echo yes || echo no)" "0:yes"
 imp WORK= VARIANT=c1 DUMP="$T/equal.sql" DRY_RUN=
 check "c1 seed: requires explicit WORK to keep the verification files" "$code:$(grep -c 'c1 needs an explicit WORK' "$T/out")" "2:1"
 
