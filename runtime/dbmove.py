@@ -26,6 +26,9 @@ import os
 import sys
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "deploy", "lib"))
+from http_no_redirect import urlopen_no_redirect  # noqa: E402
+
 PART_BYTES = 1_500_000
 USER_AGENT = "wp-on-cf-import/1"
 
@@ -37,7 +40,7 @@ def call(method, url, body=None):
         req.add_header("x-spike-token", token)
     if body is not None:
         req.add_header("content-type", "application/x-ndjson")
-    return urllib.request.urlopen(req, timeout=300)
+    return urlopen_no_redirect(req, timeout=300)
 
 
 def export(base, path, from_d1):

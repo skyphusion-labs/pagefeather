@@ -97,8 +97,11 @@ with http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler) as server:
             error.close()
         ok("alarm-record refuses a redirect before sending another request", (status, requests) == (302, ["/source"]))
         requests.clear()
-        status, _ = snapshot.http(url)
-        ok("snapshot follows a redirect for a public page read", (status, requests) == (200, ["/source", "/destination"]))
+        status, _ = snapshot.http(url, headers={"x-fixture": "fixture"})
+        ok("snapshot refuses redirects by default", (status, requests) == (302, ["/source"]))
+        requests.clear()
+        status, _ = snapshot.http(url, follow_redirects=True)
+        ok("snapshot follows a redirect when the public page read opts in", (status, requests) == (200, ["/source", "/destination"]))
     finally:
         server.shutdown()
         thread.join()
