@@ -49,13 +49,10 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
   Reconcile actual egress with the published list before choosing an automated
   firewall setup. Measure connection time, cold start, and concurrent writes.
   [Live connectivity and checkout results](../../docs/results.md#bunny-edge-scripting-media-storage), [Published IPv4 feed](https://api.bunny.net/system/edgeserverlist/plain)
-- **Durable jobs and recovery.** A comparable managed scheduler, queue, and
-  per-site Durable Object alarm were unverified in Bunny's public docs. Start
-  with an operator-supplied scheduler calling a dedicated authenticated tick
-  route. Give WordPress cron and Action Scheduler a bounded run and use a
-  database lease to prevent overlapping ticks. Prove retries, missed-tick
-  recovery, and an import from backup before relying on these operations.
-  [Bunny documentation index](https://bunny.net/docs/llms.txt)
+- **Durable jobs and recovery.** Keep the job state with each site. Use an
+  authenticated HTTP tick, a database lease, and a SQL mail outbox. The
+  [background jobs design](BACKGROUND-JOBS.md) covers the managed wake,
+  retry, snapshot, and failure checks.
 - **Access and multi-site.** Shield controls traffic. An admin identity gate
   would need its own identity provider and verification in the Edge Script.
   Keep the first multi-site model one script, database, and media zone per site.
