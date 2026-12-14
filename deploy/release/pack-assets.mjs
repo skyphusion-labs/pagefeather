@@ -1,11 +1,12 @@
 // Package the remote packs as release assets (#1036). The packs themselves are what
 // opcache-remote.py and site-remote.py write under build/public/_pf/<id>/ (deploy/lib/remote-packs.sh).
-// This only copies them, with the index those scripts wrote, so the one-click admin can upload them.
+// This writes one archive and an index so the installers can upload the packs.
 // A null index and no _pf tree is the opt-out (OPCACHE_REMOTE=0): write nothing.
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assetContentHash } from '../provision/cf.mjs';
+import { PACK_ARCHIVE, packArchiveSize, packTarHeader } from './pack-archive.mjs';
 
 const ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -48,7 +49,7 @@ function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-// Writes <prefix>remote-packs-index.json and one <prefix><asset> per pack into releaseDir.
+// Writes <prefix>remote-packs-index.json and <prefix>remote-packs.tar into releaseDir.
 // Returns { wrote, files, indexSha256 }. The caller stamps the module manifest.
 export async function packagePacks({ buildDir, releaseDir, prefix = '' }) {
   const opcache = await readIndex(buildDir, 'opcache-remote-index.js');
@@ -69,7 +70,7 @@ export async function packagePacks({ buildDir, releaseDir, prefix = '' }) {
     if (!ASSET_NAME.test(f.name)) throw new Error(`pack name ${JSON.stringify(f.name)} is not a release asset name`);
     const kind = /^(st-|site-)/.test(f.name) ? 'site' : 'opcache';
     if (kind === 'site' && !site) throw new Error('site-remote-index.js is null but a site pack is in build/public/_pf');
-    const bytes = new Uint8Array(await readFile(f.full));
+    const bytes = await readFile(f.full);
     files.push({
       asset: f.name,
       path: `/_pf/${id}/${f.name}`,
@@ -83,14 +84,24 @@ export async function packagePacks({ buildDir, releaseDir, prefix = '' }) {
   if (site && !files.some((f) => f.kind === 'site')) throw new Error('site-remote-index.js is set but build/public/_pf has no site pack');
   const index = {
     schema: 1,
+    archive: PACK_ARCHIVE,
     buildId: id,
     opcache,
     site: site || null,
     files: files.map(({ asset, path, size, sha256: sum, hash, kind }) => ({ asset, path, size, sha256: sum, hash, kind })),
   };
+  const archive = new Uint8Array(packArchiveSize(index));
+  let offset = 0;
+  for (const f of files) {
+    const header = packTarHeader(f);
+    archive.set(header, offset);
+    offset += header.length;
+    archive.set(f.bytes, offset);
+    offset += Math.ceil(f.size / header.length) * header.length;
+  }
   const indexBytes = new TextEncoder().encode(JSON.stringify(index) + '\n');
   await mkdir(releaseDir, { recursive: true });
   await writeFile(join(releaseDir, prefix + 'remote-packs-index.json'), indexBytes);
-  for (const f of files) await writeFile(join(releaseDir, prefix + f.asset), f.bytes);
+  await writeFile(join(releaseDir, prefix + PACK_ARCHIVE), archive);
   return { wrote: true, files: files.length, indexSha256: sha256(indexBytes) };
 }

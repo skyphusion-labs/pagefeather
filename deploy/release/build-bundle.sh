@@ -24,8 +24,8 @@
 #                          build id, and the Wrangler, WordPress and WooCommerce versions
 #   wordpress-static.tar.gz  build/public (the static files). Nothing reads it yet (#328 item 2).
 #   remote-packs-index.json  the opcache and site indexes, and each pack's path, size and hashes (#1036)
-#   oc-*.zip, st-*.zip, site-hot.zip  the packs under /_pf/, named in that index. Omitted when
-#                          OPCACHE_REMOTE=0 (the zips stay Worker modules). Approach A prefixes a.
+#   remote-packs.tar       the packs under /_pf/, named in the index. Omitted with the index
+#                          when OPCACHE_REMOTE=0 (the zips stay Worker modules).
 #   NOTICE, SOURCE, LICENSES.tar.gz  engine notices (#584): acknowledgments, source
 #                          pointers, and the licence texts of each linked component
 #   SHA256SUMS             sha256 of every other file in release/
@@ -136,13 +136,14 @@ git_sha=$(git -C "$ROOT" rev-parse HEAD)
 node "$REL/bundle-cli.mjs" make "$OUT/modules" "$OUT/release/manifest.json" \
   "version=$version" "gitSha=$git_sha" "buildId=$build_id" "wrangler=$wr_version" \
   "wordpress=$wp_version" "woocommerce=$woo_version" "compatibilityDate=$(compat_date)" "mainModule=$main"
-# #1036: the packs and their index, as release assets. Stamps the manifest when there are packs.
+# The pack archive and its index. Stamps the manifest when there are packs.
 node "$REL/bundle-cli.mjs" packs "$APP/build" "$OUT/release" "$prefix" "$OUT/release/manifest.json" || exit 1
 # Check what was just described before anything is published (the same check the admin runs).
 node "$REL/bundle-cli.mjs" verify "$OUT/modules" "$OUT/release/manifest.json"
 
 for f in "$OUT/modules"/*; do cp "$f" "$OUT/release/${prefix}$(basename "$f")"; done
 if [ -n "$prefix" ]; then mv "$OUT/release/manifest.json" "$OUT/release/${prefix}manifest.json"; fi
+node "$REL/bundle-cli.mjs" verify-packs "$OUT/release" "$prefix"
 tar -czf "$OUT/release/${prefix}wordpress-static.tar.gz" -C "$APP/build" public
 # #584: notices, SOURCE and LICENSES.tar.gz sit next to the wasm. SHA256SUMS
 # hashes every other file in release/, so these cannot be omitted once they are here.

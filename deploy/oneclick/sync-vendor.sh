@@ -30,6 +30,7 @@ PAIRS=(
   "deploy/provision/site-check.mjs vendor/provision/site-check.mjs"
   "deploy/provision/wp-site-config.mjs vendor/provision/wp-site-config.mjs"
   "deploy/release/bundle-manifest.mjs vendor/release/bundle-manifest.mjs"
+  "deploy/release/pack-archive.mjs vendor/release/pack-archive.mjs"
   "deploy/wfp/dispatcher/worker.js vendor/wfp-dispatcher/worker.js"
 )
 if [ "${1:-}" = --list ]; then printf '%s\n' "${PAIRS[@]}"; exit 0; fi

@@ -49,7 +49,8 @@ check "approach A: packs exits 0 (assets prefixed a.)" "$rc" 0
 [ "$rc" = 0 ] || echo "$out" | head -20
 
 node --input-type=module - "$T" <<'JS'
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 const T = process.argv[2];
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -62,6 +63,7 @@ function look(label, dir, prefix, manifestPath) {
   const raw = readFileSync(indexPath);
   let idx;
   try { idx = JSON.parse(raw); } catch (e) { fail(label + ': index is not JSON'); return; }
+  if (idx.archive !== 'remote-packs.tar') fail(label + ': missing archive declaration');
   const id = 'bid-wooprimed';
   if (idx.schema !== 1) fail(label + ': schema ' + idx.schema);
   else ok(label + ': index schema 1');
@@ -73,11 +75,17 @@ function look(label, dir, prefix, manifestPath) {
   const got = (idx.files || []).map((f) => f.path).sort();
   if (got.join(',') !== want.slice().sort().join(',')) fail(label + ': paths ' + got.join(','));
   else ok(label + ': both pack paths');
+  const archive = dir + '/' + prefix + 'remote-packs.tar';
+  const assets = readdirSync(dir).sort();
+  if (assets.join(',') !== [prefix + 'remote-packs-index.json', prefix + 'remote-packs.tar'].join(',')) {
+    fail(label + ': release must contain only the index and one pack archive: ' + assets.join(','));
+    return;
+  }
+  const members = execFileSync('tar', ['-tf', archive], { encoding: 'utf8' }).trim().split('\n');
+  if (members.join(',') !== idx.files.map((f) => f.asset).join(',')) fail(label + ': archive members ' + members.join(','));
   for (const f of idx.files || []) {
-    const name = prefix + f.asset;
-    const p = dir + '/' + name;
-    if (!existsSync(p)) { fail(label + ': missing asset ' + name); continue; }
-    const bytes = readFileSync(p);
+    const name = f.asset;
+    const bytes = execFileSync('tar', ['-xOf', archive, name]);
     if (sha(bytes) !== f.sha256) fail(label + ': ' + name + ' sha256');
     else ok(label + ': ' + name + ' sha256');
     if (typeof f.hash !== 'string' || !/^[0-9a-f]{32}$/.test(f.hash)) fail(label + ': ' + name + ' asset hash');
@@ -93,6 +101,15 @@ look('approach A', T + '/a', 'a.', T + '/a-manifest.json');
 process.exit(bad === 0 ? 0 : 1);
 JS
 check "the index and the pack bytes check out for both engines" "$?" 0
+
+# Use the same verification command as the release workflow, including the pinned index.
+for pfx in "" a.; do
+  variant=dosql
+  [ -z "$pfx" ] || variant=a
+  cp "$T/$variant-manifest.json" "$T/$variant/${pfx}manifest.json"
+  node "$CLI" verify-packs "$T/$variant" "$pfx"
+  check "$variant: release verification accepts the pack archive" "$?" 0
+done
 
 echo "2. opt-out, and a pack tree with no index is refused"
 tree "$T/off" bid-wooprimed off

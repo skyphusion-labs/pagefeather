@@ -13,7 +13,7 @@
 //   2. strict parse: `<64 lower hex><two spaces><name>`, no duplicate, no path separator; the name has the kind's prefix (kind wp:
 //      none, and never `a.`, so the two sets cannot be mixed);
 //   3. the manifest and the remote-packs index against their lines;
-//   4. only the files those two name, each against its line, each capped at the size the verified file declares;
+//   4. modules and the pack archive (or individual packs on older releases), against their sums and the declared sizes;
 //   5. verifyBundle (bundle-manifest.mjs, the check `bundle-cli.mjs verify` makes) and the pack checks of local-packs.mjs.
 // Any failure deletes the cache folder and throws. The caller runs this before its first Cloudflare call.
 //
@@ -27,6 +27,7 @@ import { homedir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MODULE_NAME_RE, moduleType, verifyBundle } from '../release/bundle-manifest.mjs';
+import { PACK_ARCHIVE, packArchiveSize } from '../release/pack-archive.mjs';
 import { packsFromReader } from './local-packs.mjs';
 import { assertPackIndex, assertPackPath } from './remote-packs.mjs';
 
@@ -273,17 +274,18 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
       if (!Number.isInteger(m.size) || m.size < 1 || m.size > limits.fileBytes) throw refuse(`${MANIFEST} gives ${m.name} a bad size`);
       wanted.push({ name: `${k.prefix}${m.name}`, size: m.size });
     }
-    let indexBuf = null;
     if (sums.has(INDEX)) {
-      indexBuf = await take(INDEX, limits.indexBytes, line(INDEX));
+      const indexBuf = await take(INDEX, limits.indexBytes, line(INDEX));
       let index;
       try { index = JSON.parse(indexBuf.toString('utf8')); } catch { throw refuse(`${INDEX} is not JSON`); }
       assertPackIndex(index);
+      const archiveSize = packArchiveSize(index);
+      if (archiveSize !== null) wanted.push({ name: k.prefix + PACK_ARCHIVE, size: archiveSize });
       for (const f of index.files) {
         assertPackPath(f);
         if (typeof f.asset !== 'string' || !k.nameRe.test(`${k.prefix}${f.asset}`)) throw refuse(`${INDEX} has a bad asset name`);
         if (!Number.isInteger(f.size) || f.size < 1 || f.size > limits.fileBytes) throw refuse(`${INDEX} gives ${f.asset} a bad size`);
-        wanted.push({ name: `${k.prefix}${f.asset}`, size: f.size });
+        if (archiveSize === null) wanted.push({ name: `${k.prefix}${f.asset}`, size: f.size });
       }
     }
     if (new Set(wanted.map((w) => w.name)).size !== wanted.length) throw refuse('the manifest and the pack index name one file twice');
@@ -295,7 +297,7 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
     const v = await verifyBundle(files, manifest);
     if (!v.ok) throw refuse(`the bundle does not match its manifest: ${v.errors.join('; ')}`);
     let packs;
-    try { packs = await packsFromReader(async (n) => got.get(n) || null, `release ${tag}`); }
+    try { packs = await packsFromReader(async (n) => got.get(n) || null, `release ${tag}`, [k.prefix]); }
     catch (e) { throw refuse(`the remote packs are not usable: ${e.message}`); }
     const modules = manifest.modules.map((m) => ({ name: m.name, content: got.get(`${k.prefix}${m.name}`), type: moduleType(m.name) }));
     log(`bundle: ${tag} ${k.label} bundle verified against the pin (${modules.length} modules${packs ? `, ${packs.files.length} packs` : ''}; ${downloaded} downloaded, ${cached} from the cache)`);
