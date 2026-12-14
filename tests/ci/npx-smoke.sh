@@ -85,7 +85,7 @@ check "npx bunny remove requires --delete-data" 2 "$rc"
 case "$out" in *'requires --delete-data'*) echo "PASS remove refuses before the installer without the deletion flag";; *) echo "FAIL remove refusal: $out"; fail=1;; esac
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data); rc=$?
 check "npx bunny remove exits 0" 0 "$rc"
-check "npx bunny remove passes the existing run to teardown" "down|$empty/run|--bunny-key-file|$empty/keyfile" "$out"
+check "npx bunny remove forwards the run directory" "down|$empty/run|--bunny-key-file|$empty/keyfile" "$out"
 touch "$source_dir/stop-installer"
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data 2>&1); rc=$?
 check "npx bunny propagates a failed installer exit" 7 "$rc"
