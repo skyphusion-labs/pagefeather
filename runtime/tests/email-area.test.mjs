@@ -231,5 +231,5 @@ test('the object route refuses a request without the retry header, or with appro
 	const at = src.indexOf("if (objectUrl.pathname === MAIL_RETRY_PATH) {");
 	assert.ok(at > 0);
 	assert.ok(src.indexOf(gate, at) > at && src.indexOf(gate, at) < src.indexOf('mailDeadCount(this.ctx.storage)', at), 'the header check is the first thing in the route');
-	assert.match(src, /import \{[^}]*\bMAIL_RETRY_HEADER\b[^}]*\} from '\.\/index\/email\.mjs';/);
+	assert.match(src, /import \{[^}]*\bMAIL_RETRY_HEADER\b[^}]*\} from '\.\/email\.mjs';/);
 });

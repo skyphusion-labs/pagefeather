@@ -110,7 +110,7 @@ test('a script block whose end tag has a space is stripped, so its text is never
 
 test('index.js: the cron catch logs errMsg, errFile, errLine and stderrHead from cronFailureLine', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ cronFailureLine \} from '\.\/cron-error\.mjs'/);
+	assert.match(src, /import \{ cronFailureLine \} from '\.\.\/cron-error\.mjs'/);
 	const i = src.indexOf("console.log(JSON.stringify({ m: 'cron', error:");
 	assert.ok(i >= 0, 'the cron error log line');
 	const block = src.slice(Math.max(0, i - 250), i + 900);

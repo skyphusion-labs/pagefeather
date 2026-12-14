@@ -33,10 +33,10 @@ test('a failure without a sequence number (none should exist) is never counted a
 });
 test('index.js wiring: noteFailure numbers each failure; /_activate returns its own failures', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ failuresSince \} from '\.\/activate-report\.mjs';/);
+	assert.match(src, /import \{ failuresSince \} from '\.\.\/activate-report\.mjs';/);
 	const nf = src.slice(src.indexOf('function noteFailure('), src.indexOf('function noteFailure(') + 300);
 	assert.match(nf, /f\.seq = \+\+failureSeq;/, 'each failure gets the next sequence number');
 	const act = src.slice(src.indexOf("if (url.pathname === '/_activate') {"), src.indexOf("if (url.pathname === '/_opcache-dump')"));
-	assert.match(act, /const failSeq0 = failureSeq;/, 'the sequence at the start of the run');
+	assert.match(act, /const failSeq0 = workerState\.failureSeq;/, 'the sequence at the start of the run');
 	assert.match(act, /dbFailures: failuresSince\(stats\.failures, failSeq0\)/, 'the answer carries them');
 });

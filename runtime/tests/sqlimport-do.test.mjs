@@ -5,7 +5,7 @@
 // import runs from a .mjs copy, against a fake MySQL client: no Cloudflare
 // account and no live site.
 //   node --test runtime/tests/sqlimport-do.test.mjs
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, copyFileSync, rmSync } from 'node:fs';
@@ -33,7 +33,7 @@ function workerSqlImportBranch() {
 }
 
 function objectFetch() {
-	return between('async fetch(raw) {', '\n}\n\n// Which object serves');
+	return engineModuleSrc('object-request');
 }
 
 // A stand-in for the object's MySQL client (index-a-lean.js dbHandler).
@@ -129,7 +129,7 @@ test('with PHP_IN_DO=on, /_sqlimport reaches the PhpRuntime object and not the 4
 	assert.ok(refusedAt > at && refusedAt < fetch.indexOf('|| sqlImport(', at), 'the object refuses (sqlImportRefusal) before it calls sqlImport, on one expression');
 	assert.match(
 		fetch.slice(at, fetch.indexOf('\n', at)),
-		/\|\| sqlImport\(req, env, url, dbHandler\);/,
+		/\|\| sqlImport\(req, env, url, workerState\.dbHandler\);/,
 		'the object runs the import with its own MySQL client',
 	);
 

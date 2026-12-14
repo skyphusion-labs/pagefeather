@@ -155,7 +155,7 @@ test('index.js wiring: the statement path counts a failure only when the guard s
 	const src = engineSrc();
 	assert.match(src, /import \{ createVersionsGuard \} from '\.\/versions-guard\.mjs'/);
 	// pq1210 (#2099): the guard's run is timed by the db clock (runtime/db-clock.mjs); the verdict is its value.
-	assert.match(src, /\.time\(\(\) => versionsGuard\.run\(sql, tablePrefix\(ENV\), \(\) => dbHandler\.query\(ENV, m\)\), \(v\) => v\.skipped\)/);
+	assert.match(src, /\.time\(\(\) => versionsGuard\.run\(sql, tablePrefix\(workerState\.ENV\), \(\) => workerState\.dbHandler\.query\(workerState\.ENV, m\)\), \(v\) => v\.skipped\)/);
 	assert.match(src, /const verdict = timed\.value;/);
 	assert.match(src, /if \(verdict\.noTable\) stats\.log\.push\([^\n]*\n\t\telse if \(reply\.ok\) stats\.log\.push\([^\n]*\n\t\telse \{\n\t\t\tnoteFailure\(\{ sql: sql\.slice\(0, 400\), error: reply\.error \}\);/);
 	assert.match(src, /if \(op !== 'status'\) versionsGuard\.reset\(\)/);

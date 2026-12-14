@@ -95,7 +95,7 @@ test('wiring: the wrapper is the only one around the handler, and prefetchStart 
 	assert.match(idx, /dbHandler = h \? withBootPrefetch\(h, \{ tablePrefix \}\) : h;/);
 	const calls = idx.split('\n').filter((l) => /prefetchStart\(/.test(l));
 	assert.equal(calls.length, 1);
-	assert.match(calls[0], /if \(booted && dbHandler/);
+	assert.match(calls[0], /if \(booted && workerState\.dbHandler/);
 	const lean = fs.readFileSync(path.join(HERE, '..', 'index-a-lean.js'), 'utf8');
 	assert.match(lean, /openAux: mysqlOpenAux/);
 });

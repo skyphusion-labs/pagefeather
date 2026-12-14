@@ -149,7 +149,7 @@ test('#1360 #1381 the wake function arms or pulls the alarm; it does not run a c
 
 test('#1360 the gateway route is after the spike gate, cron off does not fetch, and neither side runs a leg', () => {
 	const src = engineSrc();
-	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });");
+	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });", src.indexOf('export class Pages'));
 	const route = src.indexOf('if (url.pathname === CRON_WAKE_PATH)');
 	assert.ok(gate > 0 && route > gate, 'public /_cron-wake is after the gateway spike gate (no token: 403)');
 	const block = src.slice(route, src.indexOf('if (env.MEDIA &&', route));
@@ -158,7 +158,7 @@ test('#1360 the gateway route is after the spike gate, cron off does not fetch, 
 	assert.doesNotMatch(block, /runCron|this\.alarm\(|cronIdle\(/);
 	const obj = src.indexOf('objectUrl.pathname === CRON_WAKE_PATH');
 	// Stop before the tick's own comment: that comment names armBeforeRun and snapshotRearm, and it is not this route.
-	const objBlock = src.slice(obj, src.indexOf('\t\t// #855:', obj));
+	const objBlock = src.slice(obj, src.indexOf('\t// #855:', obj));
 	assert.match(objBlock, /cronObjectWake\(/);
 	assert.doesNotMatch(objBlock, /runCron|this\.alarm\(|cronIdle\(|snapshotRearm|runMediaSweep|armBeforeRun/);
 	assert.ok(obj < src.indexOf('objectUrl.pathname === CRON_TICK_PATH'), 'the wake is not the cron tick');

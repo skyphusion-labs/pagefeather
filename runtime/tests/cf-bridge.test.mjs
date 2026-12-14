@@ -273,10 +273,10 @@ test('SKYPHUSION_AI_CF_BRIDGE is on only when both AI and SEARCH_INDEX are bound
 
 test('index.js serves the two arms and boot writes the constant through the gate', () => {
 	const src = engineSrc();
-	assert.ok(src.includes("import { aiEmbedOp, vectorizeOp } from './cf-bridge.mjs';"));
+	assert.ok(src.includes("import { aiEmbedOp, vectorizeOp } from '../cf-bridge.mjs';"));
 	assert.ok(src.includes("import { cfBridgeEnabled } from '../cf-bridge.mjs';"));
-	assert.ok(src.includes('if (m.aiEmbed) return JSON.stringify(await aiEmbedOp(ENV && ENV.AI, m.aiEmbed));'));
-	assert.ok(src.includes('if (m.vectorize) return JSON.stringify(await vectorizeOp(ENV && ENV.SEARCH_INDEX, m.vectorize));'));
+	assert.ok(src.includes('if (m.aiEmbed) return JSON.stringify(await aiEmbedOp(workerState.ENV && workerState.ENV.AI, m.aiEmbed));'));
+	assert.ok(src.includes('if (m.vectorize) return JSON.stringify(await vectorizeOp(workerState.ENV && workerState.ENV.SEARCH_INDEX, m.vectorize));'));
 	const gate = "if (cfBridgeEnabled(ctx.env)) lines.push(`define('SKYPHUSION_AI_CF_BRIDGE', true);`);";
 	assert.equal(src.split(gate).length, 2);
 	const alt = src.indexOf("define('SKYPHUSION_AI_ALT', true);");

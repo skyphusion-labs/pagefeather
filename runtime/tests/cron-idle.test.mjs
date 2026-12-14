@@ -2,7 +2,7 @@
 // cold-booted PHP on about 9 of 12 ticks (about 1.9 s CPU each) to find nothing due. The idle gate decides from the
 // site's own state, BEFORE any PHP boot: WP-Cron's next event (the cron option), and Action Scheduler's next pending
 // action. Nothing due: no boot, and the alarm backs off (2x per idle tick, at most 5 min, never past the next due).
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phpUnserialize, wpCronState, idleDecision, IDLE_MAX_MS, AS_RUNNER_HOOK, parseGmt } from '../cron-idle.mjs';
@@ -72,11 +72,12 @@ test('the idle back-off doubles per idle tick, caps at 5 minutes, and never pass
 });
 
 test('index.js: the gate runs before any PHP boot, a request pulls a backed-off alarm back in, CRON_IDLE_GATE=off is the opt-out', () => {
-	const src = engineSrc();
-	const run = src.slice(src.indexOf('async alarmRun() {'), src.indexOf('if (cronGo) {'));
+	const alarm = engineModuleSrc('alarm-driver');
+	const run = alarm.slice(0, alarm.indexOf('if (cronGo) {'));
+	const request = engineModuleSrc('object-request');
 	assert.match(run, /const idle = legDue && !emailRush && this\.env\.CRON_IDLE_GATE !== 'off' \? await this\.cronIdle\(/, 'decided before cronGo');
 	assert.match(run, /m: 'cron', skipped: 'idle'/);
-	assert.match(src, /const ra = await rearm\(this\.ctx\.storage[^\n]*\n[\s\S]{0,400}await pullIn\(this\.ctx\.storage, Date\.now\(\), Number\(\(ENV && ENV\.CRON_INTERVAL_MS\) \|\| 60000\)\)/, 'a request pulls a backed-off alarm back in');
+	assert.match(request, /const ra = await rearm\(this\.ctx\.storage[^\n]*\n[\s\S]{0,400}await pullIn\(this\.ctx\.storage, Date\.now\(\), Number\(\(workerState\.ENV && workerState\.ENV\.CRON_INTERVAL_MS\) \|\| 60000\)\)/, 'a request pulls a backed-off alarm back in');
 });
 
 import { extendIfOurs } from '../alarm-arm.mjs';

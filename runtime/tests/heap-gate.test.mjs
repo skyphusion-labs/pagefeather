@@ -10,11 +10,11 @@ const src = engineSrc();
 const php = readFileSync(new URL('../php/mem-trace.php', import.meta.url), 'utf8');
 
 test('the heapRead bridge message answers {off:true} unless an operator request armed it', () => {
-	assert.ok(src.includes("if (m.heapRead) return JSON.stringify(heapOk ? heapSnap() : { off: true });"));
+	assert.ok(src.includes("if (m.heapRead) return JSON.stringify(workerState.heapOk ? heapSnap() : { off: true });"));
 });
 
 test('heapOk is armed by the spike token itself and the heap value, never by PERF_HEADERS=on, and only on the PHP request path', () => {
-	const lines = src.split('\n').filter((l) => /\bheapOk\s*(?:\|\||&&|\?\?|\*\*|<<|>>>?|[-+*\/%|&^])?=(?!=)/.test(l) && !/^\s*\/\//.test(l));
+	const lines = src.split('\n').filter((l) => /\bheapOk\s*(?:\|\||&&|\?\?|\*\*|<<|>>>?|[-+*\/%|&^])?=(?!=)/.test(l) && !/^\s*\/\/|^\s*set heapOk\(/.test(l));
 	const arm = lines.filter((l) => /heapOk = spikeOk &&/.test(l));
 	assert.equal(arm.length, 1, 'one arming site');
 	assert.match(arm[0], /x-mem-trace/);
@@ -24,7 +24,7 @@ test('heapOk is armed by the spike token itself and the heap value, never by PER
 	const others = lines.filter((l) => !/heapOk = spikeOk &&/.test(l));
 	for (const l of others) assert.match(l, /heapOk = false/, l);
 	assert.ok(others.length >= 3, 'initial, cron leg and finally');
-	assert.ok(src.includes('} finally {\n\t\t\theapOk = false;'), 'cleared when the request ends, thrown or not');
+	assert.ok(src.includes('} finally {\n\t\t\tworkerState.heapOk = false;'), 'cleared when the request ends, thrown or not');
 });
 
 test('the heap rides the ledger snapshot only when heapOk', () => {

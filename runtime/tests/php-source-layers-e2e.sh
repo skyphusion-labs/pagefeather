@@ -1,6 +1,6 @@
 #!/bin/bash
 # PHP source is never sent, and each of the two layers holds ALONE (php-source-guard.mjs):
-#   the filter   index.js answers 404 before the request handler for a path that names a PHP file without ending .php
+#   the filter   index/php-request.mjs answers 404 before the request handler for a path that names a PHP file without ending .php
 #   the wrap     php.isFile is strictIsFile, so the handler has no file to send for a spelling the file system forgives
 # The deploy-flow test sees only "404", which one layer is enough for. This test takes each layer out in turn, on the
 # real built site in wrangler dev, and asks for wp-runtime.php (the site's keys) in six spellings:
@@ -14,11 +14,11 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 export DEV_ENV=${DEV_ENV:-dosql-local}
 KEEP=$(mktemp -d "${TMPDIR:-/tmp}/php-source-layers.XXXXXX") || exit 1
-INDEX=index.js
+REQUEST=index/php-request.mjs
 BOOT=index/boot.mjs
 STATE=""
-cp "$INDEX" "$KEEP/index.js" && cp "$BOOT" "$KEEP/boot.mjs" || { rm -rf "$KEEP"; exit 1; }
-restore_files() { cp "$KEEP/index.js" "$INDEX" && cp "$KEEP/boot.mjs" "$BOOT"; }
+cp "$REQUEST" "$KEEP/php-request.mjs" && cp "$BOOT" "$KEEP/boot.mjs" || { rm -rf "$KEEP"; exit 1; }
+restore_files() { cp "$KEEP/php-request.mjs" "$REQUEST" && cp "$KEEP/boot.mjs" "$BOOT"; }
 cleanup() {
 	./run.sh --stop > /dev/null 2>&1
 	if ! restore_files; then
@@ -36,7 +36,7 @@ FAIL=0
 remove_layer() {
 	local arm_name=$1 layer=$2 file saved line
 	case "$layer" in
-		filter) file=$INDEX; saved=$KEEP/index.js; line=$FILTER ;;
+		filter) file=$REQUEST; saved=$KEEP/php-request.mjs; line=$FILTER ;;
 		wrap) file=$BOOT; saved=$KEEP/boot.mjs; line=$WRAP ;;
 		*) echo "php-source-layers: FAIL: arm $arm_name: unknown layer $layer"; return 1 ;;
 	esac

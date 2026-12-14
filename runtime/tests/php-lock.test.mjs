@@ -446,7 +446,7 @@ test('#1060: without stallMs and staleAction the old takeover still works (the c
 
 test('#1060 index.js: progress on every bridge message, stallMs on the lock, shed on both request paths, nothing takes over', () => {
 	const src = engineSrc();
-	assert.match(src, /async function handleMessage\(raw, epoch = runEpoch\) \{\n\tphpLock\.progress\(\);/);
+	assert.match(src, /async function routePhpMessage\(workerState, raw, epoch\) \{\n\tconst \{[^}]*\} = workerState;\n\tphpLock\.progress\(\);/);
 	assert.match(src, /createPhpLock\(\{ staleMs: LOCK_STALE_MS, stallMs: LOCK_STALL_MS, staleAction: 'wait',/);
 	assert.equal((src.match(/staleAction: 'shed'/g) || []).length, 2, 'the object run and the Worker run');
 	assert.match(src, /function withPhp\(fn, \{[^}]*staleAction = 'wait' \} = \{\}\)/, 'every other run waits');
@@ -597,6 +597,6 @@ test('#1571 progressWhileInFlight: progress every second while a call is in flig
 });
 test('#1571 index.js: the outbound call keeps the lock alive through the capped helper, for the run that sent it only', () => {
 	const src = engineSrc();
-	assert.match(src, /const stopKeep = progressWhileInFlight\(\(\) => \{ if \(epoch === runEpoch\) phpLock\.progress\(\); \}\);/);
+	assert.match(src, /const stopKeep = progressWhileInFlight\(\(\) => \{ if \(epoch === workerState\.runEpoch\) phpLock\.progress\(\); \}\);/);
 	assert.match(src, /try \{ return JSON\.stringify\(await httpOp\(m\.http, httpContext\)\); \} finally \{ stopKeep\(\); \}/);
 });

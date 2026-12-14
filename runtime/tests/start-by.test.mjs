@@ -3,7 +3,7 @@
 // handler only with enable_request_signal, and Cloudflare does not say a Durable Object sees its caller's stub.fetch
 // abort). So the Worker stamps a start-by on each forwarded request, and the object sheds (never runs) a request not
 // granted by then: the lock's pre-run shed is provably "not run". #703's deadline then bounds only started runs.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -68,7 +68,7 @@ test('index.js wires it on both sides (index.js imports the wasm engine, so it c
 	// review 5: the client sees the call id on every answer of the object path (the wrapper tags what comes back).
 	assert.ok(/async function toPhpObject\(req, env, url, ctx, target = null\) \{[\s\S]{0,400}tagCallId\(/.test(src), 'toPhpObject tags its answer');
 	// review 7: a request refused on arrival writes nothing: the refusal comes before the origin write and the cron rearm.
-	const obj = src.slice(src.indexOf('	async fetch(raw) {'));
+	const obj = engineModuleSrc('object-request');
 	const refuse = obj.indexOf('startByResponse()'); const write = obj.indexOf('this.ctx.storage.put(ORIGIN_KEY, origin)');
 	assert.ok(refuse > 0 && write > 0 && refuse < write, 'the arrive-time refusal precedes any storage write');
 	assert.ok(/objectShedPlan\(/.test(obj) && /req\.headers\.delete\(START_BY_HEADER\)/.test(obj) && /req\.headers\.delete\(CALL_HEADER\)/.test(obj), 'the object plans, and PHP never sees the headers');
@@ -117,7 +117,7 @@ test('review2 10: one shed answer for both sheds: never stored, overloaded, Retr
 });
 test('review2 wiring: one arrival refusal and no write before the run; the shed says why; the call id on overflow-local; the deadline line names its answer', () => {
 	const src = engineSrc();
-	const obj = src.slice(src.indexOf('	async fetch(raw) {'), src.indexOf('function phpObjectName('));
+	const obj = engineModuleSrc('object-request');
 	// review2 5 and 9: exactly one refusal, and the origin write and the cron rearm happen INSIDE the run (a shed never writes).
 	assert.equal(obj.split('startByResponse()').length - 1, 2, 'one arrival refusal, one lock-shed answer');
 	const run = obj.indexOf('const objectRun = await withPhp(');
@@ -156,7 +156,7 @@ test('review2 4: a request granted on a stale clock reads it again after a tick,
 });
 test('review2 4 wiring: the object rechecks before the writes and before PHP, only when it queued behind another run', () => {
 	const src = engineSrc();
-	const obj = src.slice(src.indexOf('	async fetch(raw) {'), src.indexOf('function phpObjectName('));
+	const obj = engineModuleSrc('object-request');
 	const run = obj.indexOf('const objectRun = await withPhp(');
 	// review3 5: the lock runs the recheck at its grant (php-lock.mjs recheck), through its own tagged logger.
 	assert.ok(/recheck: plan\.startBy > 0 \? async \(\) => \{[^\n]*recheckStartBy\(plan\.startBy, \{/.test(obj), 'the object hands the recheck to the lock');
@@ -194,7 +194,7 @@ test('review3 7 and 8: one start-by parser (objectShedPlan returns it), no dead 
 
 test('#721 wiring: the object hands its request.signal to the lock, refuses a request already gone, and every site Worker emitter sets the flag', () => {
 	const src = engineSrc();
-	const obj = src.slice(src.indexOf('	async fetch(raw) {'), src.indexOf('function phpObjectName('));
+	const obj = engineModuleSrc('object-request');
 	assert.ok(/signal: callerSignal,/.test(obj), 'the object passes its caller signal (disconnectSignal) to withPhp');
 	assert.ok(/function withPhp\(fn, \{[^}]*signal = null[^}]*\} = \{\}\)/.test(src) && /\t\t\tsignal,[^\n]*\n/.test(src), 'withPhp forwards it to the lock');
 	const refuse = obj.indexOf('if (plan.refuseNow || gone) {');
@@ -247,7 +247,7 @@ test('OBJECT_DISCONNECT_SHED: on by default; off hands the lock no signal, so a 
 });
 test('OBJECT_DISCONNECT_SHED wiring: the object takes both the lock signal and the arrival check from disconnectSignal', () => {
 	const src = engineSrc();
-	const obj = src.slice(src.indexOf('	async fetch(raw) {'), src.indexOf('function phpObjectName('));
+	const obj = engineModuleSrc('object-request');
 	assert.ok(/const callerSignal = disconnectSignal\(env, raw\.signal\);/.test(obj), 'one decision');
 	assert.ok(/const gone = !!\(callerSignal && callerSignal\.aborted\);/.test(obj), 'the arrival check follows it');
 	assert.ok(/signal: callerSignal,/.test(obj) && !/signal: raw\.signal,/.test(obj), 'the lock gets it, never raw.signal directly');
@@ -300,7 +300,7 @@ test('#752 wiring: the front Worker answers /_tick FIRST; the object ticks again
 	const entry = src.slice(src.lastIndexOf('export default {'));
 	const tick = entry.indexOf('if (url.pathname === TICK_PATH) return tickResponse();');
 	assert.ok(tick > 0 && tick < entry.indexOf('pageCacheRoute('), 'before the page cache, before any object call');
-	const obj = src.slice(src.indexOf('	async fetch(raw) {'), src.indexOf('function phpObjectName('));
+	const obj = engineModuleSrc('object-request');
 	assert.ok(/recheckStartBy\(plan\.startBy, \{ tick: \(\) => tickFetch\(origin\), signal: callerSignal \}\)/.test(obj), 'a real tick to the own origin, with the caller signal');
 });
 

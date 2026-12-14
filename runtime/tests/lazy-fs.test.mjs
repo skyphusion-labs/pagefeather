@@ -320,7 +320,7 @@ test('index.js: every call into the lazy file system passes the state it needs',
 	assert.equal(count(/\bevictLazy\(lfs, packs\);/g), 1, 'handleInner; runCron is in cron.mjs');
 	assert.equal(count(/\bevictLazy\(x\.lfs, x\.packs\);/g), 1, 'runCron, with the state from cronCtx');
 	assert.equal(count(/\bevictLazy\(\)(?! drops)/g), 0, 'no call without the state (a comment names it)');
-	assert.equal(count(/\btracing\(ENV\)/g), 3, 'the trace route, the begin and the end of a request');
+	assert.equal(count(/\btracing\(workerState\.ENV\)/g), 3, 'the trace route, the begin and the end of a request');
 	assert.equal(count(/\btracing\(\)/g), 0);
 	assert.equal(count(/\blazyFile\(FS, full, e, '(?:site|opcache)', lfs, stats\);/g), 3);
 	assert.equal(count(/\blazyFile\(FS, full, e, '[a-z]+'\);/g), 0);

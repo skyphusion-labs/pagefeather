@@ -164,7 +164,7 @@ foreach ( $configs as $which => $pair ) {
 
 $idx = engine_src( $root );
 $installer = file_get_contents( $root . '/install-wordpress.mjs' );
-ok( 'index.js: /_install still runs wp_install() from its own code, not the browser installer', false !== strpos( $idx, "import { INSTALL } from './install-wordpress.mjs';" ) && false !== strpos( $idx, "php.run({ code: INSTALL })" ) && false !== strpos( $installer, "require '/wordpress/wp-load.php';\nrequire_once ABSPATH . 'wp-admin/includes/upgrade.php';\nif ( is_blog_installed() )" ) && false === strpos( $idx, "wp-admin/install.php'" ) );
+ok( 'PHP request: /_install still runs wp_install() from its own code, not the browser installer', false !== strpos( $idx, "import { INSTALL } from '../install-wordpress.mjs';" ) && false !== strpos( $idx, "php.run({ code: INSTALL })" ) && false !== strpos( $installer, "require '/wordpress/wp-load.php';\nrequire_once ABSPATH . 'wp-admin/includes/upgrade.php';\nif ( is_blog_installed() )" ) && false === strpos( $idx, "wp-admin/install.php'" ) );
 $c1 = file_get_contents( $research . '/c1-woo-container/php/install.php' );
 ok( 'c1: the container installer calls wp_install() itself and does not load the browser installer', false !== strpos( $c1, 'wp_install(' ) && false === strpos( $c1, 'wp-admin/install.php' ) );
 

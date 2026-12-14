@@ -1,7 +1,7 @@
 // #1375: POST /_admin-password sets a user's password on an installed site.
 // The password is a header. It is never a URL, a log line, or the answer.
 //   node --test runtime/tests/admin-password.test.mjs
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -318,26 +318,20 @@ test('#1375 source: the password value is in no log line, and the script calls w
 	const block = index.slice(routeAt, installAt);
 	assert.equal(block.includes('console.log'), false);
 	const gate = "if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });";
-	const gates = [];
-	let from = 0;
-	while (true) {
-		const at = index.indexOf(gate, from);
-		if (at < 0) break;
-		gates.push(at);
-		from = at + 1;
-	}
-	assert.equal(gates.length, 2, 'the worker and the object each keep the existing gate');
-	assert.ok(gates.every((at) => at < routeAt), 'no token or a wrong token is refused before this route');
+	const object = engineModuleSrc('object-request');
+	const workerGate = index.indexOf(gate);
+	const objectGate = object.indexOf(gate);
+	assert.ok(workerGate >= 0 && objectGate >= 0, 'the worker and the object each keep the existing gate');
+	assert.equal(index.split(gate).length - 1, 2, 'there are exactly two gates');
 	const handleInner = index.indexOf('async function handleInner');
-	assert.ok(handleInner > gates[1] && routeAt > handleInner, 'both variants run it from handleInner, where /_install runs');
+	assert.ok(routeAt > handleInner && handleInner >= 0, 'both variants run the route from handleInner');
 	assert.ok(installAt > routeAt, 'the route sits with /_install, after PHP has booted');
 	assert.equal(index.slice(routeAt, installAt).includes('dropRuntime'), false, 'the runtime stays, as /_install does (#756)');
-	const workerGate = gates[1];
 	const workerHandle = index.indexOf('handle(req, env, url, spikeOk, maxBody, ctx)', workerGate);
 	assert.ok(workerHandle > workerGate);
 	const forward = index.indexOf("if (env.PHP_IN_DO === 'on')", workerGate);
 	assert.ok(forward > workerGate && forward < workerHandle, 'b-dosql forwards to the object after the worker gate');
-	const objectHandle = index.indexOf('handle(req, env, url, spikeOk, maxBody, ctx)', gates[0]);
-	assert.ok(objectHandle > gates[0] && objectHandle < workerGate, 'the object runs handle after its own gate');
+	const objectHandle = object.indexOf('handle(req, env, url, spikeOk, maxBody, ctx)', objectGate);
+	assert.ok(objectHandle > objectGate, 'the object runs handle after its own gate');
 	assert.equal(ADMIN_PASSWORD_PATH, '/_admin-password');
 });

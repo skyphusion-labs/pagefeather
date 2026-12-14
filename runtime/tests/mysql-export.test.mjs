@@ -91,7 +91,7 @@ test('refusals: an unknown or internal table, and a bad after or limit, are a 40
 
 test('index.js serves /_mysqlexport only in the object, behind the spike-token gate, from raw SQL', () => {
 	const src = engineSrc();
-	assert.ok(src.includes("import { exportRequest } from './mysql-export.mjs';"));
+	assert.ok(src.includes("import { exportRequest } from '../mysql-export.mjs';"));
 	const at = src.indexOf("if (url.pathname === '/_mysqlexport' && req.method === 'GET') {");
 	assert.ok(at > 0, 'the route exists');
 	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });", at);

@@ -511,7 +511,7 @@ test('Retry-After only for a Store API outage answered 503', () => {
 
 test('index.js: the object never verifies, and the front Worker sets the answer before the object', () => {
 	const src = engineSrc();
-	assert.match(src, /turnstileOp\(m\.turnstile, ENV, stats, turnstileSlot\)/);
+	assert.match(src, /turnstileOp\(m\.turnstile, workerState\.ENV, stats, turnstileSlot\)/);
 	const op = src.slice(src.indexOf('async function turnstileOp('), src.indexOf('// Record one anonymized pageview'));
 	const objectBranch = op.slice(op.indexOf("if (env.PHP_IN_DO === 'on') {"), op.indexOf('} else {'));
 	assert.match(objectBranch, /res = turnstileSlot\.take\(op && op\.token\);/);
