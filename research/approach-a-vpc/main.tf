@@ -67,7 +67,7 @@ resource "azurerm_subnet" "connector" {
 }
 
 resource "azurerm_private_dns_zone" "mysql" {
-  name                = "${var.name}.mysql.database.azure.com"
+  name                = "${var.name}-dns.mysql.database.azure.com"
   resource_group_name = azurerm_resource_group.test.name
 }
 
@@ -152,7 +152,7 @@ resource "azurerm_linux_virtual_machine" "connector" {
   name                  = "connector"
   resource_group_name   = azurerm_resource_group.test.name
   location              = azurerm_resource_group.test.location
-  size                  = "Standard_B2as_v2"
+  size                  = "Standard_D4as_v4"
   admin_username        = "pfconnector"
   network_interface_ids = [azurerm_network_interface.connector.id]
   depends_on            = [azurerm_network_interface_security_group_association.connector]
