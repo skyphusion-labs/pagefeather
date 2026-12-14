@@ -2,7 +2,7 @@
 # Item 2 of issue #35: give a namespace script's Durable Object class a
 # container application, through the API.
 #
-#   CLOUDFLARE_API_TOKEN=... ./tests/wfp/container-app.sh <script> <class> [image] [instance-type]
+#   ACCOUNT_ID=<test account id> CLOUDFLARE_API_TOKEN=... ./tests/wfp/container-app.sh <script> <class> [image] [instance-type]
 #
 # Why: `wrangler deploy --dispatch-namespace` (4.107.0) uploads the script but
 # then looks the script up at /workers/scripts/<name>/versions/<id> (account
@@ -13,7 +13,10 @@
 # (POST /accounts/{id}/containers/applications with durable_objects.namespace_id).
 set -euo pipefail
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
-A=${ACCOUNT_ID:-fabcb25d9c7eb087110ec474a03e50d2}
+# shellcheck source=../prod-guard.sh
+. "$(dirname "$0")/../prod-guard.sh" || exit 23
+A=${ACCOUNT_ID:-}
+pg_check_account "$A" || exit 23
 SCRIPT=${1:?script}; CLASS=${2:?class}
 IMAGE=${3:-docker.io/library/httpd:2.4}; TYPE=${4:-lite}
 api() { curl -q -sS -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") "$@"; }

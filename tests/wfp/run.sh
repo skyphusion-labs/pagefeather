@@ -175,7 +175,7 @@ print(m[0] if len(m) == 1 and m[0] else "")' "$PREFIX-cdirect-box")
   #    upload without it, then make it through the API with the same image.
   deploy ns-tenant-c --config user-container.toml --dispatch-namespace "$NS" --containers-rollout none --var "BOX_PORT:$BOX_PORT"
   if [ -n "$IMG" ]; then
-    "$H/container-app.sh" tenant-c Box "$IMG" lite || echo "container-app.sh failed"
+    ACCOUNT_ID="$ACCOUNT_ID" "$H/container-app.sh" tenant-c Box "$IMG" lite || echo "container-app.sh failed"
   else
     echo "no image for tenant-c: the control did not deploy a container application"
   fi
