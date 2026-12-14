@@ -47,7 +47,7 @@ What is different on Workers Free ([plan limits](cost.md#plan-limits)):
 - **The Worker has 10 ms of CPU time for each request.** The site's Worker used 1 to 4 ms when measured; PHP runs in a Durable Object ([deploy reference](../../deploy/README.md)).
 - **Other paths need Workers Paid.** The MySQL option stops at Free's CPU limit, and many sites on Workers for Platforms need a paid plan ([cost](cost.md)).
 
-Limit of this page: Free was measured on 2026-11-15 for the memory limit ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638), [From a LAMP host](from-lamp.md)). The steps on this page were not run again on a fresh Free account for this text, and a plan limit can change ([cost](cost.md)).
+Limit of this page: Free was measured on 2026-11-15 for the memory limit ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638), [From a LAMP host](from-lamp.md)). The steps on this page ran again on 2026-12-13 at RC2, on the Free test account ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7673759519)). That was one run, on a test account with earlier residents, not a new sign-up, and the macOS lines of step 2 did not run. A plan limit can change ([cost](cost.md)).
 
 ### Step 1: set up Cloudflare (in your browser)
 
@@ -58,9 +58,8 @@ Limit of this page: Free was measured on 2026-11-15 for the memory limit ([#638]
 5. Make an API token: go to **My Profile**, then **API Tokens**, then **Create Token**, then **Create Custom Token**. Give it these permissions, for your account:
    - Account, **Workers Scripts**, Edit
    - Account, **Workers R2 Storage**, Edit
-   - Account, **Account Settings**, Read (in the measured token; not shown to be needed: a Workers for Platforms deploy ran without any call to it, [the measured list](../../deploy/wfp/README.md#the-deploy-token))
 
-   There is no D1 permission: this option has no D1 database. Measured: a token with exactly these three permissions was enough for `VARIANT=b-dosql MEDIA=1` ([row plain1](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870), pi1211 stranger run). That run does not show which of the three the deploy needs.
+   There is no D1 permission: this option has no D1 database. Measured on Free at RC2: a token with exactly these two permissions was enough for `VARIANT=b-dosql MEDIA=1 BENCH=0`, from deploy to login to destroy ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7673759519)). No Cloudflare call in the deploy and destroy scripts needs Account Settings Read. An earlier run also had that permission ([row plain1](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870)); it is not needed.
 
    The dashboard calls a permission **Edit**. The account's permission group list (`GET /accounts/{id}/tokens/permission_groups`) calls the same group **Write**: Workers Scripts Edit is the group `Workers Scripts Write`. [deploy/wfp/README.md](../../deploy/wfp/README.md#the-deploy-token) uses the API names.
 
