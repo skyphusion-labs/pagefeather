@@ -9,9 +9,7 @@
 // namespace stays in step. Idempotent: an existing namespace is success.
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { cfRetryFetch } from '../vendor/provision/cf.mjs'; // #2078: the retry rule; deploy/oneclick is self-contained, so the vendored copy
-
-const API = 'https://api.cloudflare.com/client/v4';
+import { BAD_TOKEN_SHAPE, cfFetch, cfTokenShapeOk } from '../vendor/provision/cf.mjs'; // #2078: the retry rule; deploy/oneclick is self-contained, so the vendored copy
 
 export function namespaceFromToml(toml) {
   const block = toml.split(/\n(?=\[)/).find((b) => /^\[\[dispatch_namespaces\]\]/.test(b.trim()));
@@ -22,19 +20,13 @@ export function namespaceFromToml(toml) {
 
 async function call(fetchImpl, token, method, path, body) {
   // The namespace POST is not marked idempotent: a repeat after a created-but-lost answer would read as a failure below.
-  const res = await cfRetryFetch(`${API}${path}`, {
-    method,
-    headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  }, { fetchImpl });
-  let json = null;
-  try { json = await res.json(); } catch { json = null; }
-  return { status: res.status, ok: res.ok, json };
+  return cfFetch(token, method, path, { body, fetchImpl });
 }
 const why = (r) => ((r.json && r.json.errors) || []).map((e) => `${e.code} ${e.message}`).join('; ') || `HTTP ${r.status}`;
 
 export async function ensureNamespace({ token, account, name, fetchImpl = fetch }) {
   if (!token) throw new Error('CLOUDFLARE_API_TOKEN is not set');
+  if (!cfTokenShapeOk(token) || /^[ \t\r\n]/.test(token)) throw new Error(BAD_TOKEN_SHAPE);
   let acct = account;
   if (!acct) {
     const r = await call(fetchImpl, token, 'GET', '/accounts?per_page=5');
