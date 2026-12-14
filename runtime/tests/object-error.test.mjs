@@ -1,7 +1,7 @@
 // Tests of object-error.mjs (issue #335): an isolate memory reset is not a full queue.
 // The messages are the platform's own, from Workers Logs on fdprobe1112g (2026-11-12) and
 // docs/research/perf-dosql.md (2026-11-05).
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyObjectError, objectErrorHeaders, shouldRetryObjectError, shouldRetryObjectDeadline, isObjectCallDeadlineError, fetchWithMemoryRetry } from '../object-error.mjs';
@@ -38,9 +38,9 @@ test('the headers name the kind: x-isolate-reset for memory, x-overloaded for a 
 });
 
 test('index.js answers through fetchWithMemoryRetry, and never tags a memory reset x-overloaded', () => {
-	const src = engineSrc();
+	const src = engineModuleSrc('object-transport');
 	// #398: the write-loss decision is objectErrorOutcome (it holds #350's mayHaveWritten), and isResetKind names the log line.
-	assert.match(src, /import \{ classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetKind, objectErrorOutcome \} from '\.\/object-error\.mjs';/);
+	assert.match(src, /import \{ classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetKind, objectErrorOutcome \} from '\.\.\/object-error\.mjs';/);
 	const i = src.indexOf('async function toPhpObjectCall(') /* #708: the body behind the toPhpObject wrapper */;
 	const body = src.slice(i, src.indexOf('\n}\n', i));
 	assert.match(body, /const res = await fetchWithMemoryRetry\(/);

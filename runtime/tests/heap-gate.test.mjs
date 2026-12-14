@@ -28,7 +28,7 @@ test('heapOk is armed by the spike token itself and the heap value, never by PER
 });
 
 test('the heap rides the ledger snapshot only when heapOk', () => {
-	assert.ok(src.includes('...(heapOk ? { heap: heapSnap() } : {})'));
+	assert.ok(src.includes('...(live.heapOk ? { heap: heapSnap() } : {})'));
 });
 
 test('/_heap sits behind the /_ spike gate and boots only on ?boot=1', () => {

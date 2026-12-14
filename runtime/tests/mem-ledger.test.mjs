@@ -1,5 +1,5 @@
 // node --test runtime/tests/mem-ledger.test.mjs (#394, the isolate memory ledger)
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, currentSerial } from '../mem-ledger.mjs';
@@ -83,12 +83,17 @@ test('index.js: the Memory is taken from the instance export at boot and registe
 
 test('index.js: every snapshot carries what was inflated so far in the request and in the isolate', () => {
 	// #485's fields first; the arena (#394 step 2) adds reinflateN and arena after them.
-	assert.match(src, /inflate: \{ reqN: stats\.inflates - ledgerInfl0\.n, reqMiB: LEDGER_MIB\(stats\.inflateBytes - ledgerInfl0\.b\), isoN: stats\.inflates, isoMiB: LEDGER_MIB\(stats\.inflateBytes\)[ ,]/);
+	assert.match(src, /inflate: \{ reqN: stats\.inflates - live\.ledgerInfl0\.n, reqMiB: LEDGER_MIB\(stats\.inflateBytes - live\.ledgerInfl0\.b\), isoN: stats\.inflates, isoMiB: LEDGER_MIB\(stats\.inflateBytes\)[ ,]/);
 	// The baseline is taken at the request start, before the boot, and at the cron leg start.
-	const reqStart = src.indexOf("if (ledgerActive) ledgerLog('start');");
-	assert.ok(src.lastIndexOf('ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes', reqStart) > reqStart - 200, 'reset just before the start snapshot');
-	const cron = src.indexOf("ledgerActive = this.env.MEM_LEDGER === 'on';");
-	assert.ok(src.indexOf('ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes', cron) - cron < 200, 'reset at the cron leg start');
+	const reset = 'workerState.ledgerInfl0 = { n: stats.inflates, b: stats.inflateBytes';
+	const request = engineModuleSrc('php-request');
+	const reqStart = request.indexOf("if (workerState.ledgerActive) ledgerLog('start');");
+	const reqReset = request.lastIndexOf(reset, reqStart);
+	assert.ok(reqReset >= 0 && reqStart > reqReset && reqStart - reqReset < 200, 'reset just before the start snapshot');
+	const alarm = engineModuleSrc('alarm-driver');
+	const cron = alarm.indexOf("workerState.ledgerActive = this.env.MEM_LEDGER === 'on';");
+	const cronReset = alarm.indexOf(reset, cron);
+	assert.ok(cron >= 0 && cronReset > cron && cronReset - cron < 200, 'reset at the cron leg start');
 });
 
 test('sqlMeter and ledgerOn', () => {

@@ -134,5 +134,5 @@ test('index.js: on by default (hb1202 #1607), LAZY_ARENA=off opts out; both infl
 	assert.match(src, /const out = arenaOn\(lfs\.env\(\)\) && !pin \? \(n\) => \{ const v = getArena\(lfs\.env\(\), lfs\)\.alloc\(n, drop\); inArena = !!v; return v; \} : null;/);
 	assert.match(src, /if \(lfs\.inflateArena\) lfs\.inflateArena\.evictAll\(\);/);
 	assert.match(src, /reinflates: stats\.reinflates - start\.reinflates/);
-	assert.match(src, /arenaEvict: lfs\.inflateArena\.counts\.evicts - ledgerInfl0\.ae/);
+	assert.match(src, /arenaEvict: lfs\.inflateArena\.counts\.evicts - live\.ledgerInfl0\.ae/);
 });
