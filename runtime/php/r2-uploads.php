@@ -802,6 +802,9 @@ add_filter(
 		if ( defined( 'CF_IMAGES' ) && CF_IMAGES ) {
 			require_once __DIR__ . '/r2-uploads/cf-images-editor.php';
 			array_unshift( $editors, 'CF_Images_Editor' );
+		} elseif ( defined( 'PAGEFEATHER_BUNNY_IMAGES' ) && PAGEFEATHER_BUNNY_IMAGES ) {
+			require_once __DIR__ . '/r2-uploads/bunny-images-editor.php';
+			array_unshift( $editors, 'Pagefeather_Bunny_Images_Editor' );
 		}
 		return $editors;
 	}

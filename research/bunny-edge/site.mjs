@@ -19,6 +19,7 @@ import { sealTokenHeaders } from '../../runtime/token-headers.mjs';
 import { timingSafeEqualString } from '../../runtime/wp-cli-access.mjs';
 import optionPrime from '../../runtime/deno/prime-options.php';
 import { createMysqlSession, mysqlConfig } from './mysql.mjs';
+import { bunnyImageConfig } from './bunny-images.mjs';
 import { applyBrowserCachePolicy } from './cache-policy.mjs';
 import { assetKey, servePublicAsset } from './public-assets.mjs';
 import { jobQuery, runWithCronClaim } from './cron-claim.mjs';
@@ -78,6 +79,7 @@ export function config() {
 	}
 	return {
 		origin: origin.origin, assets: assets.origin, salt, media, backend,
+		images: bunnyImageConfig(Deno.env, media),
 		mysql: backend === 'mysql' ? mysqlConfig(Deno.env) : null,
 		publicAssets: Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
 		engineOnly, optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
@@ -108,7 +110,7 @@ function siteSql({ backend, mysql, optimized }) {
 	});
 }
 
-export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, mail }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
+export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, mail, images }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
 	const start = performance.now();
 	phase = 'assets';
 	const [module, site] = await Promise.all([
@@ -142,7 +144,13 @@ export async function boot({ origin, assets, salt, media, backend, mysql, public
 	const mediaState = { dbState: {}, env: { MEDIA: media }, stats: newStats() };
 	php.onMessage((raw) => sql.message(raw, async (message) => {
 		const parsed = parseMessage(message);
-		if (media && parsed.ok && parsed.m.r2) return JSON.stringify(await r2op(parsed.m.r2, mediaState));
+		if (media && parsed.ok && parsed.m.r2) {
+			if (images && parsed.m.r2.op === 'bunnyImage') {
+				try { return JSON.stringify(await images(parsed.m.r2)); }
+				catch { return '{"ok":false,"error":"Bunny image transform failed"}'; }
+			}
+			return JSON.stringify(await r2op(parsed.m.r2, mediaState));
+		}
 		if (cron && parsed.ok && ['loaded', 'action-claim', 'action-run', 'action-release', 'wp-event'].includes(parsed.m.bunnyCronPhase)) {
 			jobs.cronPhase = parsed.m.bunnyCronPhase;
 			return '{}';
@@ -171,6 +179,7 @@ define( 'DISALLOW_FILE_MODS', true );
 define( 'JS_REAL_TRANSACTIONS', true );
 ${publicAssets ? "define( 'CONCATENATE_SCRIPTS', false );" : ''}
 ${media ? "define( 'R2_UPLOADS', true );" : ''}
+${media && images ? "define( 'PAGEFEATHER_BUNNY_IMAGES', true );" : ''}
 ${backend === 'mysql' ? `define( 'DB_NAME', '${mysql.database}' );` : ''}
 ${mail ? "define( 'SKYPHUSION_ASYNC_EMAIL', true );" : ''}
 define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );

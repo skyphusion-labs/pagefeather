@@ -79,16 +79,35 @@ def mysql_ca_payload(path):
     return payload
 
 
-def external_mysql_config(path, ca_path):
+def private_json(path, label):
     # Open first and check the descriptor to avoid reading a replaced or public credential file.
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as source:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError('Use a private MySQL credential file owned by the current user')
+            raise ValueError(f'Use a private {label} file owned by the current user')
         try:
-            data = json.load(source)
+            return json.load(source)
         except (ValueError, UnicodeError):
-            raise ValueError('Invalid MySQL credential JSON') from None
+            raise ValueError(f'Invalid {label} JSON') from None
+
+
+def optimizer_config(path):
+    values = private_json(path, 'Bunny Optimizer credential')
+    fields = {
+        'BUNNY_OPTIMIZER_ORIGIN': r'https://[a-z0-9-]+\.b-cdn\.net/?',
+        'BUNNY_OPTIMIZER_TOKEN': r'[A-Za-z0-9_-]{16,256}',
+        'BUNNY_OPTIMIZER_STORAGE_ENDPOINT': r'https://(?:[a-z]+\.)?storage\.bunnycdn\.com/[a-z0-9-]+/',
+        'BUNNY_OPTIMIZER_STORAGE_KEY': r'[A-Za-z0-9_-]{16,256}',
+    }
+    if not isinstance(values, dict) or set(values) != set(fields) or any(
+            not isinstance(values[field], str) or not re.fullmatch(pattern, values[field])
+            for field, pattern in fields.items()):
+        raise ValueError('Invalid Bunny Optimizer credential fields')
+    return values
+
+
+def external_mysql_config(path, ca_path):
+    data = private_json(path, 'MySQL credential')
     if not isinstance(data, dict) or set(data) != {'host', 'port', 'database', 'user', 'password'}:
         raise ValueError('MySQL credentials need host, port, database, user and password')
     host, database, user, password = (data[key] for key in ('host', 'database', 'user', 'password'))
@@ -708,6 +727,7 @@ class Deployment:
             'PROBE_DB': self.backend, 'PROBE_TOKEN': token, 'WORDPRESS_SALT': secrets.token_hex(32),
             'BUNNY_STORAGE_ENDPOINT': media['endpoint'], 'BUNNY_STORAGE_ACCESS_KEY': media['accessKey'],
         }
+        configuration.update(getattr(args, 'optimizer', {}))
         net = []
         if sqlite:
             configuration.update(credentials)
@@ -758,7 +778,7 @@ class Deployment:
             command([sys.executable, '-I', str(HERE / 'seed.py'), str(self.directory / 'wordpress.sqlite'),
                      script['hostname'], credentials['BUNNY_SQL_URL'], '--token-file', str(token_file)], 'Import SQLite fixture')
         secrets_names = ('PROBE_TOKEN', 'WORDPRESS_SALT', 'BUNNY_MYSQL_PASSWORD', 'BUNNY_MYSQL_PASSWORD_B64', 'BUNNY_STORAGE_ACCESS_KEY',
-                         'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'QSTASH_WAKE_TOKEN', 'BUNNY_RESEND_TOKEN')
+                         'BUNNY_OPTIMIZER_TOKEN', 'BUNNY_OPTIMIZER_STORAGE_KEY', 'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'QSTASH_WAKE_TOKEN', 'BUNNY_RESEND_TOKEN')
         self.bunny('scripts', 'env', 'push', str(envfile), '--id', str(script['id']), '--all',
                    '--secrets', ','.join(name for name in secrets_names if name in configuration))
         self.bunny('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), str(script['id']))
@@ -815,6 +835,7 @@ def main():
             entry.add_argument('--qstash-region', choices=('us-east-1', 'eu-central-1'), default='us-east-1')
             entry.add_argument('--cron', default='*/2 * * * *')
             entry.add_argument('--snapshot', action='store_true', help='Schedule a daily private SQLite snapshot')
+            entry.add_argument('--optimizer-config', type=Path, help='Private JSON credentials for an operator-owned Optimizer staging zone')
             entry.add_argument('--resend-token-file', type=Path)
             entry.add_argument('--mail-from')
             entry.add_argument('--mail-allowed-to')
@@ -843,6 +864,7 @@ def main():
             if bool(args.resend_token_file) != bool(args.mail_from) or (args.mail_from and not args.qstash_token) or (args.mail_allowed_to and not args.mail_from):
                 raise ValueError('Mail requires a Resend token file, a verified sender and a QStash token')
             args.resend_token = secret_file(args.resend_token_file) if args.resend_token_file else None
+            args.optimizer = optimizer_config(args.optimizer_config) if args.optimizer_config else {}
             for asset in ('php.wasm', 'site.zip'):
                 if not (args.assets / asset).is_file():
                     raise ValueError(f'Missing {asset} in the asset directory')

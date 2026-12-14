@@ -69,6 +69,25 @@ class ExampleTest(unittest.TestCase):
                   self.assertRaises(ValueError)):
                 example.check_external_mysql(credentials, ca)
 
+    def test_optimizer_config_requires_a_private_complete_credential_file(self):
+        config = self.directory / 'optimizer.json'
+        values = {
+            'BUNNY_OPTIMIZER_ORIGIN': 'https://image-zone.b-cdn.net',
+            'BUNNY_OPTIMIZER_TOKEN': 'test-optimizer-token',
+            'BUNNY_OPTIMIZER_STORAGE_ENDPOINT': 'https://ny.storage.bunnycdn.com/staging-zone/',
+            'BUNNY_OPTIMIZER_STORAGE_KEY': 'test-optimizer-storage-key',
+        }
+        config.write_text(json.dumps(values))
+        config.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, 'private'):
+            example.optimizer_config(config)
+        config.chmod(0o600)
+        self.assertEqual(example.optimizer_config(config), values)
+        values['BUNNY_OPTIMIZER_ORIGIN'] = 'https://image-zone.b-cdn.net/path'
+        config.write_text(json.dumps(values))
+        with self.assertRaisesRegex(ValueError, 'credential fields'):
+            example.optimizer_config(config)
+
     def test_external_mysql_teardown_never_removes_the_database(self):
         run = example.Deployment(self.directory, 'test-key', {
             'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
@@ -290,7 +309,9 @@ class ExampleTest(unittest.TestCase):
         credentials = {'host': 'db.example.test', 'port': 3307, 'user': 'pfwp',
                        'database': 'wordpress', 'password': 'fixture # password\n'}
         args = SimpleNamespace(assets=self.directory, external_mysql=credentials, mysql_ca=ca,
-                               font=None, public_assets=None, wordpress_only=True)
+                               font=None, public_assets=None, wordpress_only=True,
+                               optimizer={'BUNNY_OPTIMIZER_TOKEN': 'test-only-signing-token',
+                                          'BUNNY_OPTIMIZER_STORAGE_KEY': 'test-only-storage-secret'})
         script = {'id': 7, 'hostname': 'https://test.bunny.run'}
         asset = {'Id': 2, 'PullZone': {'url': 'https://assets.b-cdn.net'}}
         media = {'endpoint': 'https://ny.storage.bunnycdn.com/test-media/', 'accessKey': 'test-media-key'}
@@ -308,7 +329,11 @@ class ExampleTest(unittest.TestCase):
         self.assertEqual(steps[-3][0], 'Prepare WordPress')
         self.assertIn('--allow-net=db.example.test:3307', steps[-3])
         self.assertEqual(steps[-2][:3], ('scripts', 'env', 'push'))
-        self.assertIn('BUNNY_MYSQL_PASSWORD_B64', steps[-2][-1].split(','))
+        secret_names = steps[-2][-1].split(',')
+        self.assertIn('BUNNY_MYSQL_PASSWORD_B64', secret_names)
+        self.assertIn('BUNNY_OPTIMIZER_TOKEN', secret_names)
+        self.assertIn('BUNNY_OPTIMIZER_STORAGE_KEY', secret_names)
+        self.assertNotIn('test-only-signing-token', repr(steps))
         env = dict(line.split('=', 1) for line in (directory / 'site.env').read_text().splitlines())
         self.assertNotIn('BUNNY_MYSQL_PASSWORD', env)
         self.assertEqual(base64.b64decode(env['BUNNY_MYSQL_PASSWORD_B64']).decode(), credentials['password'])

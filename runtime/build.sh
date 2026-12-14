@@ -104,7 +104,7 @@ cp php/turnstile-block-checkout.js "$wp/wp-content/mu-plugins/turnstile-forms/bl
 # The classic checkout Turnstile script (issue #400), beside it.
 cp php/turnstile-classic-checkout.js "$wp/wp-content/mu-plugins/turnstile-forms/classic-checkout.js"
 mkdir -p "$wp/wp-content/mu-plugins/r2-uploads"
-cp php/cf-images-editor.php "$wp/wp-content/mu-plugins/r2-uploads/"
+cp php/cf-images-editor.php php/bunny-images-editor.php "$wp/wp-content/mu-plugins/r2-uploads/"
 # IMPORT_MU_PLUGINS: the existing site's own mu-plugins, by name, after the
 # build's (so a name the build has is refused, never replaced). content.sh --mu.
 [ -z "${IMPORT_CONTENT:-}" ] || [ -z "${IMPORT_MU_PLUGINS:-}" ] || ../deploy/import/content.sh --mu "$IMPORT_CONTENT" "$wp/wp-content"

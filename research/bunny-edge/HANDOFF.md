@@ -140,6 +140,35 @@ inspection so WordPress uploads can use the applicable runtime limit.
 Bunny Shield Basic includes two rate limit rules and no custom WAF
 rules. [Bunny Shield plans](https://bunny.net/shield/)
 
+### Offload image editing to Bunny Optimizer
+
+Use a separate Bunny Storage zone for temporary image inputs. Connect it
+to an Optimizer-enabled Pull Zone with Advanced Token Authentication
+and query strings enabled. Keep the site's private media Storage zone
+separate. The image editor checks that unsigned requests are denied
+before it stages input bytes. It signs each transform request, removes
+the temporary object, checks the result's format and dimensions, and
+saves the derivative in the private site media zone.
+
+Pass `--optimizer-config FILE` to `deploy-example.py up` to enable the editor.
+Use a private JSON file with mode `0600` and these string fields.
+
+| Field | Value |
+| --- | --- |
+| `BUNNY_OPTIMIZER_ORIGIN` | The HTTPS `b-cdn.net` URL of the processing Pull Zone. |
+| `BUNNY_OPTIMIZER_TOKEN` | Its Advanced Token Authentication signing key. |
+| `BUNNY_OPTIMIZER_STORAGE_ENDPOINT` | The HTTPS Storage API URL for the staging zone, including the zone name and trailing slash. |
+| `BUNNY_OPTIMIZER_STORAGE_KEY` | The staging zone's Storage API password. |
+
+The editor accepts JPEG, PNG, WebP, and GIF. The current bridge limits
+input and transformed images to 10 MiB and previews returned to PHP to
+2 MiB. Save and thumbnail calls return the metadata for files that have
+been written. The processing Pull Zone and staging Storage belong to the
+operator. The example uses them only for image transforms. Optimizer is
+a paid feature. [Optimizer pricing](https://bunny.net/pricing/optimizer/),
+[Dynamic Images](https://bunny.net/docs/optimizer/dynamic-images/overview),
+[Advanced Token Authentication](https://bunny.net/docs/cdn/security/token-authentication/advanced)
+
 ### Installation stages
 
 Use the script to prove install, reusable builds, site checks, and teardown
