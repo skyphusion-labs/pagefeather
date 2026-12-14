@@ -423,6 +423,13 @@ jobs:
         run: |
           node --test runtime/tests/r2-reserve.test.mjs
           php runtime/tests/r2-reserve-release-test.php
+      - name: Approach A SQL mode tests (issue #50)
+        run: |
+          for mode in off on bad const; do
+            php tests/a2/sql-mode-test.php "$mode"
+          done
+      - name: Engine libgd feature patch (issues #582 and #590)
+        run: python3 -I engine/patches/libgd-noavif-test.py
       - name: Approach A literal tests (issue #79)
         run: php tests/a/literals-test.php
       - name: "A PHP fatal or a 500 wp_die reaches the Worker as one scrubbed line (#1153)"
