@@ -15,6 +15,12 @@ Pagefeather is a framework for WordPress and WooCommerce on Cloudflare. There ar
 
 WooCommerce on b-dosql is a light storefront. A real store uses approach A ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
 
+## Bunny Edge research
+
+Follow the [Bunny CLI setup guide](https://bunny.net/agent-setup.md) for Bunny Edge research. Run `bunny whoami` to verify the account and profile before changing remote resources.
+
+Run `bunny skills install` to add the project-local agent skill. The installer also updates `AGENTS.md`. Submit repository guidance changes through a pull request.
+
 ## Repository layout
 
 Put a file where its kind goes. The inventory and the rulings behind this layout are in [docs/engineering/layout.md](docs/engineering/layout.md) ([#1841](https://github.com/skyphusion-labs/pagefeather/issues/1841)).
