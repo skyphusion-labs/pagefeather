@@ -166,3 +166,15 @@ export function stallNeedle(env, spikeOk, headers) {
 export function stallReleaseNow(env, spikeOk, headers) {
 	return Boolean(env) && env.FAULT_INJECT === FAULT_SQL_FAIL && spikeOk === true && Boolean(headers) && headers.get(FAULT_HEADER) === FAULT_SQL_FAIL && headers.get(FAULT_STALL_RELEASE_HEADER) === '1';
 }
+
+// The caller has already checked the fault-injection gate. A named release leaves other stalled statements waiting.
+export function releaseStalledStatements(resumes, only) {
+	let released = 0;
+	for (const [needle, resume] of resumes) {
+		if (only && needle !== only) continue;
+		resumes.delete(needle);
+		resume();
+		released++;
+	}
+	return released;
+}

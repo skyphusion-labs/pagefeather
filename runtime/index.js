@@ -64,7 +64,7 @@ import { tablePrefix, readFailed, ocGroupOf, dbTableOf, diffCounts, ocKvKey, Run
 import { createLfs, tracing, evictLazy, lazyFile, mountLazyZip } from './index/lazy-fs.mjs'; // #2012: the lazy file system
 import { createPacks, remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, remoteSiteFile, remoteFile, loadBootPacks, dropBootPack, endPackRequest } from './index/packs.mjs'; // #2012: the remote and site packs
 import { headroomStream } from './headroom.mjs';
-import { faultArmed, sqlFailNeedle, sqlFailMessage, undoFailSet, endFailNow, killNow, sqlFailSticky, stallNeedle, stallReleaseNow } from './fault-inject.mjs';
+import { faultArmed, sqlFailNeedle, sqlFailMessage, undoFailSet, endFailNow, killNow, sqlFailSticky, stallNeedle, stallReleaseNow, releaseStalledStatements } from './fault-inject.mjs';
 import { failuresSince } from './activate-report.mjs';
 import { createVersionsGuard } from './versions-guard.mjs';
 import { createRetirer } from './runtime-drop.mjs';
@@ -1572,6 +1572,8 @@ export class PhpRuntime extends DurableObject {
 					// frame kept, by cronFrame's txnEnd INSIDE runCron's PHP lock (a close out here could only hit the transaction of a request
 					// that had already queued behind the leg).
 				}
+				// Keep the ended leg's completion in the log even if a later tick replaces its run record (#2179).
+				if (cr && cr.deferred === 'ended') console.log(JSON.stringify({ m: 'cron', deferred: 'ended', startedAt: runStart.rec.startedAt }));
 				// Send what runCron just enqueued (the deferred WC order mails). The request path drains
 				// pendingEmails at the end of a request; the alarm is the ONLY drain when no request
 				// follows (a low-traffic store), so without this the queued order emails sit in the
@@ -1889,6 +1891,11 @@ export class PhpRuntime extends DurableObject {
 		// Spike: the URL the object got, and the origin it uses.
 		if (url.pathname === '/_origin') return Response.json({ objectUrl: raw.url, publicOrigin: origin, used: url.href });
 		// The purge state of this object (issue #78): pending, last sent, the last 20 sends, the next alarm.
+		// Local tests can resume one stalled statement while another request still holds the PHP lock (#2179).
+		if (url.pathname === '/_purgestate' && env.DEV_LOCAL === '1' && req.method === 'POST' && stallReleaseNow(env, spikeOk, req.headers)) {
+			const only = req.headers.get('x-pf-fault-stall-release-needle');
+			return Response.json({ released: only ? releaseStalledStatements(fault.stallResumes, only) : 0 });
+		}
 		if (url.pathname === '/_purgestate') return Response.json({ ...((await this.ctx.storage.get(PURGE_STATE_KEY)) || {}), alarm: await this.ctx.storage.getAlarm(), alarmSet: (await this.ctx.storage.get(ALARM_SET_KEY)) || null, alarmFatal: (await this.ctx.storage.get(ALARM_FATAL_KEY)) || null, cronSkip: (await this.ctx.storage.get(CRON_SKIP_KEY)) || null, cronRun: (await this.ctx.storage.get(CRON_RUN_KEY)) || null, now: Date.now() });
 		// The build this OBJECT is running (issue #35 slice 5). After a re-upload a
 		// warm object keeps the old code until it is evicted, so this reports the
@@ -2042,7 +2049,13 @@ export class PhpRuntime extends DurableObject {
 			fault.faultReq = fault.faultPending ? req.headers.get('x-pf-req') : null;
 			{ const needle = sqlFailNeedle(env, spikeOk, req.headers); if (needle !== null || !fault.sqlFailCron) fault.sqlFailAt = needle; } // #766 (bd1201: an armed cron-seam needle outlives ordinary requests until a statement consumes it)
 			fault.sqlFailMsg = sqlFailMessage(req.headers);
-			{ const sn = stallNeedle(env, spikeOk, req.headers); if (sn !== null) { fault.stallAt = sn; fault.stallAtMs = Math.min(60000, Math.max(0, Number.parseInt(req.headers.get('x-pf-fault-stall-ms') || '0', 10) || 0)); } if (stallReleaseNow(env, spikeOk, req.headers)) { const only = req.headers.get('x-pf-fault-stall-release-needle'); for (const [k, r] of [...fault.stallResumes]) { if (!only || only === k) { fault.stallResumes.delete(k); r(); } } } } // bd1201 (#1571) seam
+			// bd1201 (#1571): arm a stall or resume one from this request's run.
+			const sn = stallNeedle(env, spikeOk, req.headers);
+			if (sn !== null) {
+				fault.stallAt = sn;
+				fault.stallAtMs = Math.min(60000, Math.max(0, Number.parseInt(req.headers.get('x-pf-fault-stall-ms') || '0', 10) || 0));
+			}
+			if (stallReleaseNow(env, spikeOk, req.headers)) releaseStalledStatements(fault.stallResumes, req.headers.get('x-pf-fault-stall-release-needle'));
 			fault.sqlFailCron = fault.sqlFailAt !== null && (fault.sqlFailCron || sqlFailSticky(req.headers));
 			fault.endFailOn = endFailNow(env, spikeOk, req.headers);
 			fault.killMsg = killNow(env, spikeOk, req.headers, req.headers.get('x-pf-req'));
