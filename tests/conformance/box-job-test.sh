@@ -303,6 +303,26 @@ echo 'not json' | python3 -I "$TE" --budget 5000 --now $NOW > /dev/null; ok "an 
 mutate "$TE" "$T/m/te.py" 'if left < a.budget:' 'if left < 0:'
 exp_at $((NOW+1000)) | python3 -I "$T/m/te.py" --budget 5000 --now $NOW > /dev/null; ok "MUTANT the comparison weakened: the expiring token is NOT refused (the test can go red)" "$([ $? = 0 ] && echo 0 || echo 1)"
 ok "box-job.sh runs token-expiry.py before any site is added and exits 18 on its exit 4 (structural: the real path needs a Cloudflare token)" "$(awk '/token-expiry.py" --budget/{a=NR} /exit 18/{b=NR} /site add \$s start/{c=NR} END{exit !(a&&b&&c&&a<b&&b<c)}' "$here/box-job.sh" && echo 0 || echo 1)"
+# Run the real preflight lines with a fake token verification response.
+token_preflight() (
+  local script=$1
+  S=$here ARMS=wp ARM_SECS=3600
+  cfapi() { cat "$T/verify.json"; }
+  log() { printf '%s\n' "$*"; }
+  sed -n '/^ver=$(cfapi tokens\/verify)/,/exit 18; }$/p' "$script" > "$T/token-preflight.sh"
+  [ -s "$T/token-preflight.sh" ] || exit 1
+  . "$T/token-preflight.sh"
+  exit 0
+)
+exp_at "$(($(date +%s) + 3600))" | jq '.result.id = "fixture-id"' > "$T/verify.json"
+token_preflight "$here/box-job.sh" > "$T/token-preflight.out"; ec=$?
+ok "the job preflight exits 18 on a token that expires inside its budget" "$([ "$ec" = 18 ] && grep -q 'token expires before the run can end' "$T/token-preflight.out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/expiry.sh" '[ $texp != 4 ]' '[ $texp != 9 ]'
+token_preflight "$T/m/expiry.sh" > "$T/token-preflight.out"; ec=$?
+ok "MUTANT checking the wrong expiry status bypasses exit 18" "$([ "$ec" = 0 ] && echo 0 || echo 1)"
+exp_at "$(($(date +%s) + 86400))" | jq '.result.id = "fixture-id"' > "$T/verify.json"
+token_preflight "$here/box-job.sh" > "$T/token-preflight.out"
+ok "the job preflight permits a token that outlives its budget" $?
 echo "== #1656: the sample store path survives sourcing lib.sh, and a failed load stops the arm"
 samplebody() {  # samplebody <root> <with fixture 1|0>: the job body calls load_sample, then runs a stand-in arm only when it returned 0
   local r=$1
