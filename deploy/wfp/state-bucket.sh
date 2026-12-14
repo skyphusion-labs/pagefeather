@@ -17,7 +17,7 @@ API=${CF_API:-https://api.cloudflare.com/client/v4}
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 S3=${S3_ENDPOINT:-https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com}
 cmd=${1:-check}
-# The call goes through cf_curl (#2078): the token in a mode-600 -K config, never on the command line (ernst B1), and the
+# The call goes through cf_curl (#2078): the token through curl config on stdin (ernst B1), and the
 # bounded retry rule. Every method here is GET, PUT or DELETE, so each is retried by the rule (none is a POST or PATCH).
 # shellcheck source=../lib/cf-api.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/cf-api.sh"

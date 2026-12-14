@@ -58,7 +58,7 @@ if ! [[ "$EDGE_TTL" =~ ^[1-9][0-9]*$ ]] || [ "$EDGE_TTL" -gt 31536000 ]; then
 fi
 
 # One Cloudflare API call. Prints the body, then a final line with the HTTP code.
-# The call goes through cf_curl (#2078): the token in a mode-600 -K config, never in argv, and the bounded retry rule.
+# The call goes through cf_curl (#2078): the token through curl config on stdin, and the bounded retry rule.
 # shellcheck source=../lib/cf-api.sh
 . "$SCRIPT_DIR/../lib/cf-api.sh"
 cf() { # cf [--cf-idempotent] <METHOD> <PATH> [curl args...]

@@ -39,6 +39,7 @@ cf_curl() {
   local idem=0
   if [ "${1:-}" = --cf-idempotent ]; then idem=1; shift; fi
   (
+    { set +x; } 2>/dev/null
     set +e
     set +o pipefail  # preserve curl's status if it stops reading the config early
     umask 077
@@ -67,6 +68,8 @@ cf_curl() {
     tries=$((10#$tries)); base=$((10#$base)); ramax=$((10#$ramax))
     [ "$tries" -ge 1 ] || tries=1; [ "$tries" -le 10 ] || tries=10
     refuse() { echo "cf_curl: refused: $1 (deploy/lib/cf-api.sh, #2078)" >&2; exit 2; }
+    token=${CF_CURL_TOKEN:-${CLOUDFLARE_API_TOKEN:-}}
+    [[ "$token" =~ ^[A-Za-z0-9._-]+$ ]] || refuse "malformed Cloudflare API token"
     out=""; method=""; url=""; data=""; head=0; stdin=0; args=()
     while [ $# -gt 0 ]; do
       a=$1; shift
@@ -121,7 +124,7 @@ cf_curl() {
     case "$method" in GET|HEAD|PUT|DELETE|OPTIONS) idem=1 ;; esac
     path=$(cf_api_path "$url")
     auth_config() {
-      printf 'header = "Authorization: Bearer %s"\n' "${CF_CURL_TOKEN:-${CLOUDFLARE_API_TOKEN:-}}"
+      printf 'header = "Authorization: Bearer %s"\n' "$token"
     }
     try=1
     while :; do

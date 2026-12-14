@@ -25,7 +25,7 @@ ACCOUNT_ID=${ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-}}
 : "${ACCOUNT_ID:?set ACCOUNT_ID (or CLOUDFLARE_ACCOUNT_ID)}"
 : "${ZONE_ID:?set ZONE_ID}"
 
-# The call goes through cf_curl (#2078): the token in a mode-600 -K config, never in argv, and the bounded retry rule.
+# The call goes through cf_curl (#2078): the token through curl config on stdin, and the bounded retry rule.
 # shellcheck source=../lib/cf-api.sh
 . "$SCRIPT_DIR/../lib/cf-api.sh"
 cf() { # cf <METHOD> <PATH> [curl args...]
