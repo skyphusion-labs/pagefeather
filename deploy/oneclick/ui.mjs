@@ -92,6 +92,7 @@ export function addScreen({ subdomain, databases = [] }) {
 <div id="creating" class="card" hidden><h2>Creating your site</h2><p>This can take a minute. Please do not leave this page.</p>
 <ul class="steps"><li>Making storage</li><li>Copying WordPress</li><li>Installing WordPress</li><li id="step-woo" hidden>Turning on WooCommerce</li></ul></div>
 <div id="success" class="install" hidden><h1>Success!</h1><p>WordPress has been installed. Thank you, and enjoy!</p><p id="s-check" hidden></p>
+<ul id="s-check-items" hidden></ul>
 <table class="form-table" role="presentation"><tr><th>Username</th><td id="s-user"></td></tr>
 <tr><th>Password</th><td><code id="s-pass"></code><p class="description"><b>Important:</b> Copy this password now. It is shown only once.</p></td></tr>
 <tr><th>Address</th><td id="s-url"></td></tr></table>
@@ -290,10 +291,18 @@ export const JS = `(function () {
         if (r.note) note.push(r.note);
         if (r.store && r.woo && !r.woo.activated) note.push('WooCommerce did not turn on. Turn it on in Plugins.');
         if (r.check) {
-          var bad = (r.check.items || []).filter(function (i) { return i.status === 'FAIL'; });
           var line = document.getElementById('s-check');
-          line.textContent = r.check.passed ? 'Site check: passed.' : r.check.notChecked ? 'Site check: not checked. A Worker cannot reach a site in its own account on workers.dev, so the check did not run. The site is made and stays. Run deploy/doctor --check on it from outside.' : r.check.pending ? 'Site check: not reachable yet. The new site is still reaching Cloudflare edge, so it was not judged. The site is made and stays. Open it again in a minute.' : 'Site check: FAILED. The site is made and stays. ' + bad.map(function (i) { return i.detail; }).join(' ');
+          line.textContent = r.check.passed ? 'Site check: passed.' : r.check.notChecked ? 'Site check: not checked. A Worker cannot reach a site in its own account on workers.dev, so the check did not run. The site is made and stays. Run deploy/doctor --check on it from outside.' : r.check.pending ? 'Site check: not reachable yet. The new site is still reaching Cloudflare edge, so it was not judged. The site is made and stays. Open it again in a minute.' : 'Site check: FAILED. The site is made and stays.';
           line.hidden = false;
+          var items = r.check.items || [];
+          var details = document.getElementById('s-check-items');
+          details.replaceChildren();
+          items.forEach(function (i) {
+            var item = document.createElement('li');
+            item.textContent = i.status + ' ' + i.detail;
+            details.append(item);
+          });
+          details.hidden = !items.length;
         }
         if (note.length) { var n = document.getElementById('s-note'); n.textContent = note.join(' '); n.hidden = false; }
         document.getElementById('success').hidden = false;
