@@ -52,6 +52,8 @@
 # before the import; print what would change), SKIP_MEDIA=1 (do not send the
 # uploads; the script says that the images are missing).
 set -euo pipefail
+# These commands use existing database bindings and never need the PlanetScale service token.
+unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP="$ROOT/runtime"
 IMP="$ROOT/deploy/import"
