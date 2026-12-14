@@ -1368,10 +1368,14 @@ record_settings() {
 # used that same recorded tree (REC_TREE).
 record_build_inputs() {
   local b=$1 id=$2 w=$3 cid key="" woo want
-  # The same two trees build-id.sh hashes, AND the same WOO: build_dosql runs build.sh with
-  # WOO=$(woo_active_for_build), and content-id.py hashes WOO. Without it the record named another
-  # content id than the live build (cf759a, 2026-11-20: c7a1d63b0 live, cceae63d2 recorded, #1003).
-  woo=$(woo_active_for_build) || return 1
+  # Hash the two trees and the WOO value that build.sh used. On kind a, the bundled
+  # plugins can differ from the plugins active during priming (#2511).
+  if [ -f "$APP/build/build-woo" ]; then
+    IFS= read -r woo < "$APP/build/build-woo" || return 1
+  else
+    # Older b-dosql builds set WOO from the priming flag (#1003).
+    woo=$(woo_active_for_build) || return 1
+  fi
   cid=$(cd "$APP" && WOO=$woo python3 -I content-id.py build/wordpress/wp-content build/public/wp-content) || return 1
   # A build id that carries a content id must carry THIS one, or the record would describe other
   # content than the site runs: refused, so the update reports its inputs as not recorded.
