@@ -4,7 +4,7 @@
 A fake curl on PATH answers each case's answers in order: it writes the -D header file, the body to -o or stdout, the
 -w http_code, and exits as curl would (28 on a timeout, 56 on a drop, 7 on no connection). cf_retry_sleep is redefined
 to record the waits. Each case checks the requests sent, the waits, the code the caller sees, one stderr line per
-retry with method, masked path, code and try, that the token is in the -K file and never in argv or on stderr, and
+retry with method, masked path, code and try, that the token is on curl stdin and never in argv or on stderr, and
 that a body on stdin (-d @-) reaches every try. CF_API_SH points it at another copy (the mutation runs).
 
   python3 -I deploy/tests/cf-retry-shell-test.py
@@ -47,7 +47,7 @@ while i < len(argv):
         continue
     if x.startswith("-") and not x.startswith("--") and "f" in x[1:]: fail = True
     i += 1
-rec = {"argv": argv, "cfg": open(cfg).read() if cfg else "", "cfg_mode": oct(os.stat(cfg).st_mode & 0o777) if cfg else "", "data": data}
+rec = {"argv": argv, "cfg": sys.stdin.read() if cfg == "-" else open(cfg).read() if cfg else "", "cfg_from_stdin": cfg == "-", "data": data}
 open(os.path.join(d, "calls"), "a").write(json.dumps(rec) + "\n")
 if "error" in a:
     if wfmt: sys.stdout.write(wfmt.replace("\\n", "\n").replace("%{http_code}", "000"))
@@ -125,7 +125,7 @@ for c in VEC["cases"]:
         ok = m.startswith("cf api: %s /accounts/<acct>/workers/scripts/wp-one answered %s" % (c["method"], label)) and ("try %d of 4" % i) in m
         check(c["name"] + ": retry line %d names method, path, code and try" % i, ok, True)
     check(c["name"] + ": stderr never holds the token, the account id or the query", any(s in pr.stderr for s in (TOKEN, "0123abcd", "x=1")), False)
-    check(c["name"] + ": the token is in a mode-600 -K file on every try", all(TOKEN in k["cfg"] and k["cfg_mode"] == "0o600" for k in calls), True)
+    check(c["name"] + ": the token arrives through a pipe on every try", all(TOKEN in k["cfg"] and k["cfg_from_stdin"] for k in calls), True)
     check(c["name"] + ": the token is never in argv", any(TOKEN in " ".join(k["argv"]) for k in calls), False)
     check(c["name"] + ": the temp dir is removed", left, [])
 

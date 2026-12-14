@@ -5,7 +5,7 @@
 #
 # cf_curl [--cf-idempotent] <curl args...>
 #   A drop-in for `curl -q <curl args...>` on a Cloudflare API URL. It adds the Authorization header itself, from
-#   CLOUDFLARE_API_TOKEN (or CF_CURL_TOKEN when set), in a mode-600 config file, never in argv; do not pass -K for it.
+#   CLOUDFLARE_API_TOKEN (or CF_CURL_TOKEN when set), through curl config on stdin, never in a file or argv; do not pass -K for it.
 #   Stdout, the -o file and the exit code are those of the LAST try, so a caller's own checks run unchanged.
 #   A body on stdin (-d @-, --data-binary @-, -T -) is read once into a mode-600 file, so every try sends it.
 #
@@ -40,9 +40,10 @@ cf_curl() {
   if [ "${1:-}" = --cf-idempotent ]; then idem=1; shift; fi
   (
     set +e
+    set +o pipefail  # preserve curl's status if it stops reading the config early
     umask 077
     w=$(mktemp -d "${TMPDIR:-/tmp}/pf-cfapi.XXXXXX") || exit 1
-    # The path is written into the trap text now; the subshell's EXIT removes the token file, the body and the stdin copy.
+    # The path is written into the trap text now; the subshell's EXIT removes the response files and the stdin copy.
     trap "rm -rf $(printf '%q' "$w")" EXIT
     chmod 700 "$w" || exit 1
     # Temp-file hygiene under bash 3.2 (the shebang of deploy.sh on macOS): it runs no EXIT trap for a subshell that is
@@ -80,7 +81,7 @@ cf_curl() {
         -K|--config|-D|--dump-header|-u|--user|--oauth2-bearer) refuse "$a: cf_curl sends the token itself and reads the headers itself" ;;
         -H|--header)
           case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
-            authorization:*) refuse "an Authorization header: cf_curl adds it, from a file, never on argv" ;;
+            authorization:*) refuse "an Authorization header: cf_curl adds it, through stdin, never on argv" ;;
           esac
           args+=("$a" "${1:-}"); shift; continue ;;
         -o|--output) out=${1:-}; shift; continue ;;
@@ -119,15 +120,17 @@ cf_curl() {
     method=$(printf '%s' "$method" | tr '[:lower:]' '[:upper:]')
     case "$method" in GET|HEAD|PUT|DELETE|OPTIONS) idem=1 ;; esac
     path=$(cf_api_path "$url")
-    printf 'header = "Authorization: Bearer %s"\n' "${CF_CURL_TOKEN:-${CLOUDFLARE_API_TOKEN:-}}" > "$w/cfg" || exit 1
+    auth_config() {
+      printf 'header = "Authorization: Bearer %s"\n' "${CF_CURL_TOKEN:-${CLOUDFLARE_API_TOKEN:-}}"
+    }
     try=1
     while :; do
       : > "$w/h"; : > "$w/out"; rm -f "$w/body"
       rc=0
       if [ -n "$out" ]; then
-        curl -q -K "$w/cfg" -D "$w/h" -o "$w/body" ${args[@]+"${args[@]}"} > "$w/out" || rc=$?
+        auth_config | curl -q -K - -D "$w/h" -o "$w/body" ${args[@]+"${args[@]}"} > "$w/out" || rc=$?
       else
-        curl -q -K "$w/cfg" -D "$w/h" ${args[@]+"${args[@]}"} > "$w/out" || rc=$?
+        auth_config | curl -q -K - -D "$w/h" ${args[@]+"${args[@]}"} > "$w/out" || rc=$?
       fi
       code=$(tr -d '\r' < "$w/h" | sed -n 's#^HTTP/[0-9.]* \([0-9][0-9][0-9]\).*#\1#p' | tail -1)
       [ -n "$code" ] || code=000

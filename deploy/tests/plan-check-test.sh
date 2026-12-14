@@ -57,15 +57,33 @@ class H(http.server.BaseHTTPRequestHandler):
         else: self.send(404, '{"success":false,"errors":[{"code":10007,"message":"not found"}]}')
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
-# Signal driver: runs argv in its OWN process group, sends the signal to the whole group after 1 s (a box job's timeout, Ctrl-C).
+# Signal driver: runs argv in its own process group. For a plan probe, wait until the stub sees the
+# request that should be in flight. The standalone cf_curl cases use a slow curl stub.
 cat > "$T/drv.py" <<'DRV'
-import os, signal, subprocess, sys, time
-sig = getattr(signal, sys.argv[1]); p = subprocess.Popen(sys.argv[2:], start_new_session=True)
-time.sleep(1); os.killpg(p.pid, sig); p.wait()
+import os, pathlib, signal, subprocess, sys, time
+
+sig = getattr(signal, sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+method = os.environ.get("SIGNAL_METHOD")
+if method:
+    log = pathlib.Path(os.environ["SIGNAL_API_LOG"])
+    until = time.monotonic() + 10
+    while not (log.exists() and any(row.startswith(method + " ") for row in log.read_text().splitlines())):
+        if p.poll() is not None or time.monotonic() >= until:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            sys.exit("signal driver did not see " + method)
+        time.sleep(0.05)
+else:
+    time.sleep(1)
+os.killpg(p.pid, sig)
+p.wait()
 DRV
 # deploy.sh VARIANT=a must get past every local check to the plan check: npm engine (no fetch), an external MySQL host.
 run() { # run <scenario> [port override] ; sets rc, $T/out, $T/calls, $T/api.log
-  local scen=$1 port=${2:-}
+  local scen=$1 port=${2:-} signal_method=
+  case "$scen" in slowput) signal_method=PUT ;; slowdel) signal_method=DELETE ;; esac
   rm -f "$T/calls" "$T/api.log" "$T/api.log.put"; : > "$T/out"; rm -rf "$T"/pf-cfapi.* "$T"/pf-plancheck.*
   if [ -z "$port" ]; then
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
@@ -73,7 +91,7 @@ run() { # run <scenario> [port override] ; sets rc, $T/out, $T/calls, $T/api.log
     for _ in 1 2 3 4 5 6 7 8 9 10; do python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1",int(sys.argv[1])),1)' "$port" 2>/dev/null && break; sleep 0.3; done
   fi
   rm -f "$T/bin/od"; [ -z "${ODFAIL:-}" ] || { printf '#!/bin/bash\nexit 1\n' > "$T/bin/od"; chmod +x "$T/bin/od"; }
-  ( cd "$ROOT" && ${SIG:+python3 "$T/drv.py" $SIG} env -i HOME="$T" PATH="$T/bin:$PATH" TMPDIR="$T" GONE_WAIT_S=${GW:-2} GONE_POLL_S=0.3 CLOUDFLARE_API_TOKEN=test-token ACCOUNT_ID=acct0000 NAME=plancheck \
+  ( cd "$ROOT" && SIGNAL_METHOD="$signal_method" SIGNAL_API_LOG="$T/api.log" ${SIG:+python3 "$T/drv.py" $SIG} env -i HOME="$T" PATH="$T/bin:$PATH" TMPDIR="$T" GONE_WAIT_S=${GW:-2} GONE_POLL_S=0.3 CLOUDFLARE_API_TOKEN=test-token ACCOUNT_ID=acct0000 NAME=plancheck \
       VARIANT=a MYSQL=external MYSQL_HOST=db.example.com MYSQL_USER=u MYSQL_PASSWORD=p MYSQL_DATABASE=d PLACEMENT=smart PHP_ENGINE=npm \
       PF_CF_API_BASE="http://127.0.0.1:$port" CF_RETRY_BASE_S=0 CF_RETRY_TRIES=2 ${XENV:-} \
       "$BASH" deploy/deploy.sh ) > "$T/out" 2>&1; rc=$?
