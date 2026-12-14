@@ -307,6 +307,9 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   const pv = await varsOfRun(ps);
   ok('1722: a PlanetScale host, no provider in the body: the WordPress sql_mode', ps.res.status === 200 && pv && pv.HYPERDRIVE_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION');
   ok('1722: a PlanetScale host: OBJECT_CACHE_VERSIONS is absent (no triggers on Vitess)', pv && !('OBJECT_CACHE_VERSIONS' in pv));
+  const forced = await run(makeEnv({ OBJECT_CACHE_VERSIONS: '1' }), req(base), { hyperdriveHost: PS_HOST });
+  ok('1753: forcing cache versions without provider triggers returns 400 before any write',
+    forced.res.status === 400 && forced.json.error === 'OBJECT_CACHE_VERSIONS=1 requires a provider that supports triggers.' && !wrote(forced));
   // an explicit matching provider
   const ps2 = await run(makeEnv(), req({ ...base, provider: 'planetscale' }), { hyperdriveHost: PS_HOST });
   ok('1722: body provider planetscale on a PlanetScale host: same mode', ps2.res.status === 200 && (await varsOfRun(ps2)).HYPERDRIVE_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION');
