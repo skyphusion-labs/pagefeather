@@ -453,6 +453,7 @@ jobs:
           php runtime/tests/wc-admin-preload-test.php
           node --test runtime/tests/object-cache-cap.test.mjs
           bash runtime/tests/same-site-test.sh
+          bash runtime/tests/asset-body-test.sh
           bash runtime/tests/local-https-test.sh
           php runtime/tests/table-status-size-test.php
           php runtime/tests/plain-404-test.php

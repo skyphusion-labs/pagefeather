@@ -23,6 +23,10 @@ T=$(mktemp -d); J=$T/jar; H=$T/h; bad=0
 # A redirect must stay on this site (same-site.sh: a protocol-relative //other/ is off site, #760).
 # shellcheck source=same-site.sh
 . "$(dirname "$0")/same-site.sh"
+# A short asset body passes only when the build's own copy has that size (asset-body.sh, #2497).
+# shellcheck source=asset-body.sh
+. "$(dirname "$0")/asset-body.sh"
+PUB=${E2E_PUBLIC:-$(cd "$(dirname "$0")" && pwd)/build/public}
 val() { grep -i "^$1:" "$H" | head -1 | cut -d: -f2- | tr -d ' \r'; }
 row() {
   local code; code=$(head -1 "$H" | cut -d' ' -f2)
@@ -70,7 +74,7 @@ for s in sorted(set(html.unescape(m) for m in found)):
     # exhausted the descriptor limit and the build died with SIGTRAP (Trace/BPT trap: 5).
     out=$(curl -q -s -b "$J" -o /dev/null -w '%{http_code} %{size_download}' "$u")
     code=${out%% *}; size=${out##* }
-    if [ "$code" != 200 ] || [ "$size" -lt 32 ]; then echo "   $label file answered $code with $size bytes: $u"; bad=1; fi
+    if ! asset_body_ok "$code" "$size" "$u" "$B" "$PUB"; then echo "   $label file answered $code with $size bytes: $u"; bad=1; fi
   done
   echo "$label: $n scripts and stylesheets from this site checked"
   [ "$n" -gt 0 ] || { echo "   $label loads no script from this site"; bad=1; }
