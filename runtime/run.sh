@@ -157,6 +157,16 @@ signal_recorded() {
 	done
 }
 
+# A record can outlive its listening socket. A zombie has already exited.
+recorded_process_running() {
+	local p state
+	for p in $PIDS; do
+		state=$(ps -o stat= -p "$p" 2>/dev/null) || continue
+		case "$state" in *Z*) ;; *) return 0 ;; esac
+	done
+	return 1
+}
+
 # Stop the server recorded for this port, then prove nothing is listening.
 # 20 waits of 0.5 s is the 10 s bound. No pid file: say so and check the
 # port, and do not signal whatever is listening.
@@ -188,7 +198,7 @@ stop_port() {
 	signal_recorded TERM
 	i=0
 	while [ "$i" -lt 20 ]; do
-		if [ -z "$(listener_on "$port")" ]; then
+		if [ -z "$(listener_on "$port")" ] && ! recorded_process_running; then
 			rm -f "$pidf"
 			clear_recorded_port "$port"
 			return 0
@@ -201,7 +211,11 @@ stop_port() {
 		sleep 0.5
 	done
 	line=$(listener_list "$port")
-	echo "port $port still has a listener after stop (pids: $line)" >&2
+	if [ -n "$line" ]; then
+		echo "port $port still has a listener after stop (pids: $line)" >&2
+	else
+		echo "server processes for port $port did not exit after stop" >&2
+	fi
 	return 1
 }
 if [ "${1:-}" = --stop ]; then
