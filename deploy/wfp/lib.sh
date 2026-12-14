@@ -1622,7 +1622,7 @@ curl_cfg() {
     curl -q -K "$cfg" "$@"
   )
 }
-# API calls go through cf_curl (#2078): the token in a mode-600 -K file, never in argv, and the bounded retry rule
+# API calls go through cf_curl (#2078): the token through curl config on stdin, and the bounded retry rule
 # (5xx, Cloudflare 10002, 429, a drop, a timeout) of deploy/lib/cf-api.sh.
 # shellcheck source=../lib/cf-api.sh
 . "$WFP/../lib/cf-api.sh"
