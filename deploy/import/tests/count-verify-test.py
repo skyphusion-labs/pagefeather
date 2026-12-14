@@ -48,8 +48,18 @@ ok("missing table: exit 1, MISSING", r.returncode == 1 and "wp_postmeta" in r.st
 
 # dbmove.py counts against a stub /_dbcounts
 class H(BaseHTTPRequestHandler):
+    redirect_status = None
+    redirected = []
+
     def log_message(self, *a): pass
     def do_GET(self):
+        if self.path == "/redirect-target":
+            self.redirected.append(self.path)
+        if self.path == "/_dbcounts" and self.redirect_status is not None:
+            self.send_response(self.redirect_status)
+            self.send_header("Location", "/redirect-target")
+            self.end_headers()
+            return
         if self.path == "/_dbcounts":
             b = json.dumps({"rows": {"wp_posts": 5, "wp_postmeta": 200}, "databaseBytes": 54538240}).encode()
             self.send_response(200); self.send_header("content-type", "application/json")
@@ -60,15 +70,26 @@ class H(BaseHTTPRequestHandler):
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 port = srv.server_address[1]
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-r = subprocess.run([sys.executable, "-I", DBMOVE, "counts", "http://127.0.0.1:%d" % port],
-                   capture_output=True, text=True, env=dict(os.environ, SPIKE_TOKEN="t"))
-srv.shutdown()
+def run_counts():
+    return subprocess.run([sys.executable, "-I", DBMOVE, "counts", "http://127.0.0.1:%d" % port],
+                          capture_output=True, text=True, env=dict(os.environ, SPIKE_TOKEN="t"), timeout=10)
+
+r = run_counts()
 try:
     out = json.loads(r.stdout.strip())
 except Exception:
     out = None
 ok("dbmove counts: GETs /_dbcounts and prints the rows form",
    r.returncode == 0 and out is not None and out.get("rows") == {"wp_posts": 5, "wp_postmeta": 200} and out.get("databaseBytes") == 54538240)
+
+for status in (301, 302, 303, 307, 308):
+    H.redirect_status = status
+    H.redirected.clear()
+    r = run_counts()
+    ok("dbmove counts stops at HTTP %d" % status,
+       r.returncode != 0 and "HTTP Error %d" % status in r.stderr and not H.redirected)
+srv.shutdown()
+srv.server_close()
 
 print("%d failing check(s)" % fails)
 sys.exit(fails)
