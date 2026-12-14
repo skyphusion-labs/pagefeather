@@ -510,12 +510,18 @@ schedule_one() {
   rm -rf "$W"
   # #767: the dispatcher's logs follow OBSERVABILITY; with them on, its query strings are redacted, or they go off.
   obs_redact_site - "$D" "$GEN/$D.toml" || { echo "site $s: DEPLOYED, but the query-string redaction of $D did NOT read back, so its logs are now OFF (or could not be turned off: check)" >&2; return 1; }
-  got=$(api GET "/workers/scripts/$D/schedules" | sed '$d' | python3 -I -c 'import json, sys
+  got=$(api_get_200 "/workers/scripts/$D/schedules" | python3 -I -c 'import json, sys
 try:
-    r = json.load(sys.stdin).get("result") or {}
-except ValueError:
+    data = json.load(sys.stdin)
+    rows = data["result"]["schedules"] if data["success"] is True else None
+    if not isinstance(rows, list):
+        sys.exit(1)
+    crons = [row["cron"] for row in rows]
+    if not all(isinstance(cron, str) and cron for cron in crons):
+        sys.exit(1)
+except (KeyError, TypeError, ValueError):
     sys.exit(1)
-print(" ".join(sorted(x.get("cron", "") for x in r.get("schedules") or [])))') || { echo "site $s: DEPLOYED, but the schedules of $D cannot be read back" >&2; return 1; }
+print(" ".join(sorted(crons)))') || { echo "site $s: DEPLOYED, but the schedules of $D cannot be read back" >&2; return 1; }
   [ "$got" = "$want" ] || { echo "site $s: DEPLOYED, but $D reads schedules [$got], not [$want]" >&2; return 1; }
   if [ "$mode" = cron-only ]; then cron_copy_check "$D" || { echo "site $s: DEPLOYED, but the cron-only copy $D is reachable: delete it (wr delete --name $D)" >&2; return 1; }; echo "site $s: $D is cron-only (phase B): workers.dev and previews off, no Custom Domain (read back)"; fi
   echo "site $s: $D schedules read back [$got]; the first run can come up to 15 minutes after a change"
