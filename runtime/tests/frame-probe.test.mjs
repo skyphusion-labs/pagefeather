@@ -2,7 +2,7 @@
 // "nothing saved" without the /_frame probe's proof. Only a frame that is rolled-back with NO commit point
 // proves it; anything else (unknown, still open, kept, rolled back after a commit point) keeps today's
 // "some changes may have been saved" answer.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { frameProvesRollback, rolledBackResponse, writeLossResponse, ROLLED_BACK_MESSAGE, WRITE_LOSS_MESSAGE } from '../write-loss.mjs';
@@ -65,10 +65,7 @@ test('index.js: the Worker logs the /_frame probe raw result, and /_frame answer
 // but every /_frame call answered 500 "missing x-wp-public-origin": the object's fetch refuses a request
 // with no public origin BEFORE it routes, and the Worker's probe sends none. /_frame needs no origin.
 test('index.js: the object answers /_frame BEFORE its public-origin guard (the probe carries no origin)', () => {
-	const src = engineSrc();
-	const f = src.indexOf('async fetch(raw) {');
-	assert.ok(f > 0);
-	const body = src.slice(f, f + 20000);
+	const body = engineModuleSrc('object-request');
 	const frame = body.indexOf("objectUrl.pathname === '/_frame'");
 	const guard = body.indexOf("'missing ' + ORIGIN_HEADER");
 	assert.ok(frame > 0, 'the object routes /_frame on its own URL');

@@ -105,7 +105,7 @@ test('withBootRefusal: a refused boot on any route is the known 503; anything el
 
 test('index.js: ONE conversion of a refused boot, at handle() itself, for the object and the Worker (variant a)', async () => {
 	const src = engineSrc();
-	assert.match(src, /async function handle\(req, env, url, spikeOk, maxBody, ctx\) \{\n\treturn withBootRefusal\(\(\) => handleInner\(req, env, url, spikeOk, maxBody, ctx\)\);\n\}/);
+	assert.match(src, /async function handle\(req, env, url, spikeOk, maxBody, ctx\) \{\n\treturn withBootRefusal\(\(\) => handleInner\(phpRequestContext, req, env, url, spikeOk, maxBody, ctx\)\);\n\}/);
 	assert.equal([...src.matchAll(/withBootRefusal\(/g)].length, 1, 'more than one conversion point');
 	assert.equal([...src.matchAll(/(?<!function )handle\(req, env, url, spikeOk, maxBody, ctx\)/g)].length, 2, 'the object and the Worker call handle()');
 });

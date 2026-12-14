@@ -3,7 +3,7 @@
 // does not place) to the gateway's fetch handler through ctx.exports.default.fetch run at the placed colo?
 // Rule set before the data: #1277 issuecomment-7064641735. Off unless PLACEMENT_PROBE_KEY (16+ characters) is set;
 // a request without the right key behaves exactly as today.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -78,8 +78,8 @@ test('#1277 index.js wires the object arms: forwarded with the pool hint before 
 	const ovAt = src.indexOf('const ovs = overflowSettings(env);');
 	const fwd = src.indexOf("return toPhpObject(req, env, url, ctx, { name: objProbe === 'object' ? overflowName(0) : probeObjectName(env), hint: ovs.hint, overflow: true, callId: crypto.randomUUID() });");
 	assert.ok(fwd > ovAt && fwd < src.indexOf('if (ovs.on && env.PHP_RUNTIME', ovAt), 'forwarded with the pool hint, before the overflow decision');
-	const obj = src.slice(src.indexOf('export class PhpRuntime extends DurableObject {'));
-	const at = obj.indexOf('async fetch(raw) {');
+	const obj = engineModuleSrc('object-request');
+	const at = obj.indexOf('async function fetchRuntimeObject(');
 	const body = obj.slice(at, at + 2500);
 	assert.match(body, /!raw\.headers\.has\(PROBE_TRACED_HEADER\)/, 'the object traces once (no recursion)');
 	assert.match(body, /x-pf-probe-colo-object/);

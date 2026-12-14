@@ -159,23 +159,23 @@ test('TM-PQ1210-3/4 wiring: the clock is set per request after the lock, cleared
 	for (const l of uses) assert.ok(!/headers|\.set\(|new Response|Response\.json/.test(l.replace(/req\.headers/g, '')), 'dbClockCur is never near a response: ' + l.trim().slice(0, 100));
 	assert.equal(lines.filter((l) => /dbClockCur = \(await dbClockOn\(env, req\.headers\)\)/.test(l)).length, 1, 'one place turns it on, through dbClockOn');
 	// Exactly three assignments after the declaration: the one gate, the clear in handleInner's finally, the clear at the cron leg start.
-	const assigns = lines.filter((l) => /\bdbClockCur\s*(\|\||&&|\?\?)?=(?!=)/.test(l) && !/^\s*let dbClockCur = null;/.test(l));
+	const assigns = lines.filter((l) => /\bdbClockCur\s*(\|\||&&|\?\?)?=(?!=)/.test(l) && !/^\s*(?:let dbClockCur = null;|set dbClockCur\()/.test(l));
 	assert.equal(assigns.length, 3, 'dbClockCur is assigned in exactly three places: ' + assigns.map((l) => l.trim().slice(0, 60)).join(' | '));
 	assert.equal(assigns.filter((l) => /dbClockCur = null;/.test(l)).length, 2, 'two clears (the request finally, the cron leg start)');
 	assert.equal(assigns.filter((l) => /dbClockCur = \(await dbClockOn\(env, req\.headers\)\)/.test(l)).length, 1, 'one gate');
-	assert.match(src, /heapOk = false; dbClockCur = null; ledgerActive = this\.env\.MEM_LEDGER === 'on';/, 'cleared at the cron leg start');
+	assert.match(src, /workerState\.heapOk = false; workerState\.dbClockCur = null; workerState\.ledgerActive = this\.env\.MEM_LEDGER === 'on';/, 'cleared at the cron leg start');
 	assert.ok(!/env\.DB_CLOCK_TICK|get\('x-pf-db-clock'\)|ENV\.DB_CLOCK_TICK/.test(src), 'the var and the header are read only in db-clock.mjs');
 	// cleared in the finally that already clears heapOk
-	assert.match(src, /finally \{\n\t+heapOk = false;[^\n]*\n\t+dbClockCur = null;/);
+	assert.match(src, /finally \{\n\t+workerState\.heapOk = false;[^\n]*\n\t+workerState\.dbClockCur = null;/);
 	// the in-flight counter goes down in a finally
 	assert.match(src, /fetchesInFlight\+\+;\n\t+try \{ r = await site\.fetch\(req, env, ctx\); \} finally \{ fetchesInFlight--; \}/);
 	assert.equal(lines.filter((l) => /fetchesInFlight\+\+/.test(l)).length, 1, 'one increment, one decrement');
 	assert.equal(lines.filter((l) => /fetchesInFlight--/.test(l)).length, 1);
 	// the var form makes no qtrace: the qtrace gate is untouched (token AND x-pf-qtrace: 1) and nothing else assigns it
 	assert.match(src, /qtrace = \(await tokensEqual\(req\.headers\.get\('x-spike-token'\), env\.SPIKE_TOKEN\)\) && req\.headers\.get\('x-pf-qtrace'\) === '1' \? createQueryTrace\(\) : null;/);
-	assert.equal(lines.filter((l) => /\bqtrace = /.test(l)).length, 3, 'qtrace: the declaration, one gate that sets it, the clear after its log line (nothing else)');
+	assert.equal(lines.filter((l) => /\bqtrace = /.test(l) && !/^\s*set qtrace\(/.test(l)).length, 3, 'qtrace: the declaration, one gate that sets it, the clear after its log line (nothing else)');
 	// one perf line per request: the clock's summary rides the existing line
 	assert.equal(lines.filter((l) => /dbClockCur\.summary\(\)/.test(l)).length, 1);
 	// the statement path calls time() once, and the old stamps are gone from it
-	assert.equal(lines.filter((l) => /\(dbClockCur \|\| dbClockOff\)\.time\(/.test(l)).length, 1);
+	assert.equal(lines.filter((l) => /\(workerState\.dbClockCur \|\| dbClockOff\)\.time\(/.test(l)).length, 1);
 });

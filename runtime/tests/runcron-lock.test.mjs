@@ -4,7 +4,7 @@
 // dropped the runtime. index.js cannot be imported under node (it imports the wasm engine),
 // so this reads the call shape from source and replays it on the real lock with a fake clock.
 // The overlap replay is the same idea: a module flag is shared by every caller, an explicit { held } is not.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -95,9 +95,7 @@ function holdMode(code) {
 	const runCronEnd = code.indexOf('}, { held });', runCronFn) + '}, { held });'.length;
 	const runCron = runCronFn >= 0 && runCronEnd > runCronFn ? code.slice(runCronFn, runCronEnd) : '';
 	const forwards = /\},\s*\{\s*held\s*\}\s*\);/.test(runCron);
-	const alarmStart = code.indexOf('async alarmRun()');
-	const alarmEnd = code.indexOf('\tasync fetch(raw) {', alarmStart);
-	const alarm = alarmStart >= 0 && alarmEnd > alarmStart ? code.slice(alarmStart, alarmEnd) : '';
+	const alarm = engineModuleSrc('alarm-driver');
 	const alarmPlain = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);') && !alarm.includes('{ held');
 	if (explicit && forwards && alarmPlain) return 'explicit';
 	return 'unknown';
@@ -194,13 +192,12 @@ function lockShape(code) {
 	const withPhpFn = code.slice(code.indexOf('function withPhp('), code.indexOf('// The type of a file from its first bytes'));
 	const heldReturn = /held = false[\s\S]{0,500}?if \(held\) return fn\(\);/.test(withPhpFn);
 
-	const fetchBody = code.slice(code.indexOf('\tasync fetch(raw) {'), code.indexOf('function phpObjectName('));
+	const fetchBody = engineModuleSrc('object-request');
 	const objectWith = fetchBody.indexOf('const objectRun = await withPhp(');
 	const objectNests = objectWith >= 0 && fetchBody.indexOf('await handle(', objectWith) > objectWith;
 	const workerNests = code.includes('const workerRun = await withPhp(() => withRunCall(callId, () => handle(req, env, url, spikeOk, maxBody, ctx), Date.now() - lockT0)');
 
-	const alarmStart = code.indexOf('async alarmRun()');
-	const alarm = code.slice(alarmStart, code.indexOf('\tasync fetch(raw) {', alarmStart));
+	const alarm = engineModuleSrc('alarm-driver');
 	const alarmUntouched = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);')
 		&& !alarm.includes('runcronHoldsLock')
 		&& !alarm.includes('{ held')

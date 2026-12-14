@@ -13,8 +13,8 @@ test('isolateStart is not Date.now() at module scope', () => {
 });
 
 test('it is set on the first request, before the perf block reads it', () => {
-	const set = src.indexOf('if (!isolateStart) isolateStart = Date.now();');
-	const read = src.indexOf('isoAgeS: Math.round((now - isolateStart) / 1000),');
+	const set = src.indexOf('if (!workerState.isolateStart) workerState.isolateStart = Date.now();');
+	const read = src.indexOf('isoAgeS: Math.round((now - workerState.isolateStart) / 1000),');
 	assert.ok(set > 0 && read > set, 'set before read');
 	// inside the request handler: after the boot decision is reached from a request, not module scope
 	const fnStart = src.lastIndexOf('\n\t\ttry {\n', set);

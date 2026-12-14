@@ -387,7 +387,8 @@ test('the PHP choke point statements of index.js: a non-canonical admin path is 
 
 test('index.js runs the gate first in the gateway, hands PHP an absolute URL, and reads xmlrpc.php the same way', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ adminGate, adminPathRefusal, handoffUrl, xmlrpcOff \} from '\.\/access-gate\.mjs';/);
+	assert.match(src, /import \{ adminGate, xmlrpcOff \} from '\.\/access-gate\.mjs';/);
+	assert.match(src, /import \{ adminPathRefusal, handoffUrl \} from '\.\.\/access-gate\.mjs';/);
 	const gate = src.indexOf('const adminRefused = await adminGate(req, env);');
 	assert.ok(gate > 0);
 	for (const later of ['kickPurge(ctx, ENV, purge); // #837', 'collapsedSlashRedirect(req.url, req.method)', 'if (pageCacheRoute(req, url, env)) {', 'try { r = await site.fetch(req, env, ctx); }']) {

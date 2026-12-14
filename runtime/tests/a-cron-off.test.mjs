@@ -33,7 +33,7 @@ test('#1186 index.js: the alarm checks FIRST, deletes itself and returns, loggin
 test('#1186 the email-due wake never arms from an overflowed request or on a cron-off approach A build', () => {
 	const src = engineSrc();
 	// #1215: the guard is emailDueRoute (a-cron.mjs, tests/email-due-route.test.mjs): an overflowed request is never 'local', and a cron-off build is 'none'.
-	assert.match(src, /const route = emailDueRoute\(\{ storage: ctx && ctx\.storage, overflowed: Boolean\(ctx && ctx\.overflowed\), env: ENV \}\);/);
+	assert.match(src, /const route = emailDueRoute\(\{ storage: ctx && ctx\.storage, overflowed: Boolean\(ctx && ctx\.overflowed\), env: workerState\.ENV \}\);/);
 });
 // #1194 review (rollins): the email-due guard reads ctx.overflowed, but on main the object's ctx did not carry it (it
 // came with #1157's self-fetch work), so the pool half of the guard was always true. Pin both ends: the object puts the
@@ -42,5 +42,5 @@ test('#1186 the object ctx carries overflowed, so the email-due guard can see a 
 	const src = engineSrc();
 	assert.match(src, /const ctx = \{ inObject: true, overflowed, storage: this\.ctx\.storage,/);
 	// #1215: the guard is emailDueRoute (a-cron.mjs, tests/email-due-route.test.mjs): an overflowed request is never 'local', and a cron-off build is 'none'.
-	assert.match(src, /const route = emailDueRoute\(\{ storage: ctx && ctx\.storage, overflowed: Boolean\(ctx && ctx\.overflowed\), env: ENV \}\);/);
+	assert.match(src, /const route = emailDueRoute\(\{ storage: ctx && ctx\.storage, overflowed: Boolean\(ctx && ctx\.overflowed\), env: workerState\.ENV \}\);/);
 });

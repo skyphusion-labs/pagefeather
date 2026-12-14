@@ -370,9 +370,9 @@ test('index.js: mark before the put and the copy, clear on any PHP answer, sweep
 	assert.match(src, /await uploadIntentMark\(B, op\.to, state\);/);
 	assert.match(src, /await uploadIntentMark\(B, job\.dest, state\);/);
 	assert.match(src, /markNewKey\(B, key, \{ reqId: state\.runCallId \|\| ''/);
-	assert.match(src, /if \(dbHandler && isMediaUploadRequest\(req\.method, url\.pathname, url\.search\)\) await uploadSweepThrottled\(env, r2State\);/);
-	assert.match(src, /r2State\.uploadRun = dbHandler \? \[\] : null;\n\t+lastMemTrace = null;\n\t+const r = await handler\.request/);
-	assert.match(src, /const p = clearMarkers\(ENV\.MEDIA, keys\);\n\t+if \(ctx && typeof ctx\.waitUntil === 'function'\) ctx\.waitUntil\(p\);\n\t+else await p;/);
+	assert.match(src, /if \(workerState\.dbHandler && isMediaUploadRequest\(req\.method, url\.pathname, url\.search\)\) await uploadSweepThrottled\(env, r2State\);/);
+	assert.match(src, /r2State\.uploadRun = workerState\.dbHandler \? \[\] : null;\n\t+workerState\.lastMemTrace = null;\n\t+const r = await handler\.request/);
+	assert.match(src, /const p = clearMarkers\(workerState\.ENV\.MEDIA, keys\);\n\t+if \(ctx && typeof ctx\.waitUntil === 'function'\) ctx\.waitUntil\(p\);\n\t+else await p;/);
 	assert.doesNotMatch(src, /dropMarkersOn/);
 	assert.match(src, /expirationTtl: 600/);
 	assert.match(src, /pf:upload-sweep/);

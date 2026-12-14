@@ -20,12 +20,12 @@ const PAGE_BOOT = '\t\t\trt.bootPromise ??= boot(origin);\n\t\t\tconst { php, ha
 // The route blocks of the engine's request handler: [{ name, start, end, text }], offsets into src.
 export function routeBlocks(src) {
 	const blocks = [];
-	const re = /^\t\tif \(url\.pathname === '(\/[^']+)'[^\n]*\) \{$/gm;
+	const re = /^(\t{1,2})if \(url\.pathname === '(\/[^']+)'[^\n]*\) \{$/gm;
 	let m;
 	while ((m = re.exec(src))) {
-		const end = src.indexOf('\n\t\t}\n', m.index);
-		assert.ok(end > 0, 'the block of ' + m[1] + ' closes');
-		blocks.push({ name: m[1], start: m.index, end, text: src.slice(m.index, end) });
+		const end = src.indexOf('\n' + m[1] + '}\n', m.index);
+		assert.ok(end > 0, 'the block of ' + m[2] + ' closes');
+		blocks.push({ name: m[2], start: m.index, end, text: src.slice(m.index, end) });
 	}
 	return blocks;
 }
@@ -40,13 +40,13 @@ export function violations(src) {
 		if (!/rt\.bootPromise/.test(b.text) || /runCron\(/.test(b.text)) continue;
 		checked++;
 		covered.push(b);
-		if (!/endPackRequest\(packs, runEpochAtStart, runEpoch\);/.test(b.text)) bad.push('route ' + b.name + ' uses bootPromise and never calls endPackRequest(packs)');
+		if (!/endPackRequest\(packs, runEpochAtStart, workerState\.runEpoch\);/.test(b.text)) bad.push('route ' + b.name + ' uses bootPromise and never calls endPackRequest(packs)');
 	}
 	const page = src.indexOf(PAGE_BOOT);
 	if (page < 0) bad.push('the page path boot lines moved: update PAGE_BOOT in this test');
 	else {
 		const tail = src.slice(page);
-		if ((tail.match(/endPackRequest\(packs, runEpochAtStart, runEpoch\);/g) || []).length < 2) bad.push('the page path has fewer than 2 endPackRequest(packs) calls (the end before the response, the backstop in its finally)');
+		if ((tail.match(/endPackRequest\(packs, runEpochAtStart, workerState\.runEpoch\);/g) || []).length < 2) bad.push('the page path has fewer than 2 endPackRequest(packs) calls (the end before the response, the backstop in its finally)');
 	}
 	if (!/endPackRequest\(x\.packs, runEpochAtStart, x\.runEpoch\(\)\);/.test(src)) bad.push('cron.mjs does not call endPackRequest(x.packs)');
 	// (2) every boot use is in a checked block, the page path, or a runCron line.
@@ -72,8 +72,8 @@ test('the gate goes red when one route loses its end (a mutant, in the text)', (
 	const src = engineSrc();
 	const at = src.indexOf("if (url.pathname === '/_peak') {");
 	assert.ok(at > 0);
-	const stop = src.indexOf('endPackRequest(packs, runEpochAtStart, runEpoch);', at);
-	const mutant = src.slice(0, stop) + src.slice(stop + 'endPackRequest(packs, runEpochAtStart, runEpoch);'.length);
+	const stop = src.indexOf('endPackRequest(packs, runEpochAtStart, workerState.runEpoch);', at);
+	const mutant = src.slice(0, stop) + src.slice(stop + 'endPackRequest(packs, runEpochAtStart, workerState.runEpoch);'.length);
 	const r = violations(mutant);
 	assert.deepEqual(r.bad, ['route /_peak uses bootPromise and never calls endPackRequest(packs)']);
 });

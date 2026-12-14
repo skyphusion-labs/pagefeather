@@ -46,7 +46,7 @@ test('#1156 hostIsPublic caches by host for the record TTL (at most 300 s), so a
 });
 test('#1156 index.js answers the dnsPublic bridge op with hostIsPublic', async () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ hostIsPublic \} from '\.\/dns-public\.mjs';/);
+	assert.match(src, /import \{ hostIsPublic \} from '\.\.\/dns-public\.mjs';/);
 	assert.match(src, /if \(m\.dnsPublic\) return \(await hostIsPublic\(m\.dnsPublic && m\.dnsPublic\.host\)\) \? '1' : '0';/);
 });
 // #1156 review (the lead): privacy first, so the resolver is Cloudflare's own DoH and nothing else; a short bound, so a

@@ -32,7 +32,7 @@ test('path only: a query string never reaches the log', () => {
 });
 test('index.js: approach A (not in the object) logs aPerfLine with this request d.calls and d.ms', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ aPerfLine[ ,}][^\n]*from '\.\/perf-line\.mjs';/);
+	assert.match(src, /import \{ aPerfLine[ ,}][^\n]*from '\.\.\/perf-line\.mjs';/);
 	assert.match(src, /\} else \{\n\t\t\t\t\/\/ #1078[^\n]*\n(?:\t\t\t\t\/\/[^\n]*\n)*\t\t\t\tconsole\.log\(JSON\.stringify\(aPerfLine\(\{[^\n]*dbN: d\.calls, dbMs: d\.ms/);
 });
 
@@ -76,7 +76,7 @@ test('#1119 aPerfLine carries lockWaitMs', () => {
 test('#1119 index.js: the worker run measures its lock wait at the grant and the A perf line logs it', () => {
 	const src = engineSrc();
 	assert.match(src, /const lockT0 = Date\.now\(\);\n\t+const workerRun = await withPhp\(\(\) => withRunCall\(callId, \(\) => handle\(req, env, url, spikeOk, maxBody, ctx\), Date\.now\(\) - lockT0\)/);
-	assert.match(src, /lockWaitMs: runLockWaitMs, /);
+	assert.match(src, /lockWaitMs: workerState\.runLockWaitMs, /);
 });
 
 // #1153: php/php-fatal-line.php sends a PHP fatal (or a 500 wp_die) through the bridge; the Worker logs php-fatal.
@@ -85,7 +85,7 @@ test('#1153 index.js logs a PHP fatal as php-fatal, with its fields (bounded) an
 	const at = src.indexOf('if (m.phpFatal) {');
 	assert.ok(at > 0);
 	const line = src.slice(at, src.indexOf('\n', at));
-	assert.match(line, /'@event': 'php-fatal', m: 'php-fatal', iso: ISOLATE_ID, \.\.\.\(runCallId \? \{ call: runCallId \} : \{\}\)/);
+	assert.match(line, /'@event': 'php-fatal', m: 'php-fatal', iso: ISOLATE_ID, \.\.\.\(workerState\.runCallId \? \{ call: workerState\.runCallId \} : \{\}\)/);
 	for (const f of ['type: str(f.type, 10)', 'msg: str(f.msg, 300)', 'file: str(f.file, 160)', 'line: Number(f.line)', 'method: str(f.method, 10)', 'path: str(f.path, 160)']) assert.ok(line.includes(f), f);
 	assert.match(line, /return '1'; \}$/);
 });
@@ -104,7 +104,7 @@ test('#1169 aPerfLine carries dbConnN and dbConnMs, and index.js passes the per-
 	assert.deepEqual([l.dbConnN, l.dbConnMs], [1, 412]);
 	assert.equal(aPerfLine({ path: '/', status: 200 }).dbConnN, undefined, 'absent stays absent (the D1 tiers)');
 	const src = engineSrc();
-	assert.match(src, /const conn0 = dbConnStats\(dbHandler\);/);
+	assert.match(src, /const conn0 = dbConnStats\(workerState\.dbHandler\);/);
 	assert.match(src, /dbConnN: conn1 \? conn1\.n - conn0\.n : undefined, dbConnMs: conn1 \? conn1\.ms - conn0\.ms : undefined/);
 });
 // #1402: the R2 and Images bridge ops are per request, as a delta against the request's start.

@@ -4,7 +4,7 @@
 // client sends x-pf-probe: <id>; the Worker logs m: probe-trace with that id at each entrypoint it reaches: the gateway's
 // entry (and whether it is the placed loopback), the Pages entrypoint, and the start of a PHP run. A GET whose id appears on
 // NO line was answered before our code ran (a cache in front); one with lines shows which entrypoints served it.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -40,7 +40,7 @@ test('index.js logs it at the gateway entry, the Pages entry and the PHP run sta
 	assert.match(gw, /async fetch\(req, env, ctx\) \{\n\t\tprobeTrace\(req, 'gateway', \{ iso: ISOLATE_ID \}\);/, 'the first line of the gateway');
 	const pages = src.slice(src.indexOf('export class Pages extends WorkerEntrypoint {'), src.indexOf('export default {'));
 	assert.match(pages, /async fetch\(req\) \{\n\t\tprobeTrace\(req, 'pages', \{ iso: ISOLATE_ID \}\);/, 'the first line of Pages');
-	const h = src.slice(src.indexOf('async function handleInner(req, env, url, spikeOk, maxBody, ctx) {'), src.indexOf('async function handleInner(req, env, url, spikeOk, maxBody, ctx) {') + 300);
+	const h = engineModuleSrc('php-request');
 	assert.match(h, /probeTrace\(req, 'php', \{ iso: ISOLATE_ID \}\);/, 'a PHP run');
 });
 

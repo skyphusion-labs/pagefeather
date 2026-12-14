@@ -110,11 +110,11 @@ test('index.js: off by default, per request, and snapshots at the memory-limit S
 	assert.match(src, /ledger\.register\(php, serial, instMemory\);/);
 	const sql = src.indexOf('const reply = sqlStatement(dbState.sqlDb, m, dbState, fault, stats, noteFailure);');
 	const blk = src.slice(sql, src.indexOf('return out;', sql));
-	assert.match(blk, /if \(ledgerActive\) \{/);
-	assert.match(blk, /MEMORY_RESET\.test\(String\(reply\.error \|\| ''\)\) && !ledgerFailLogged/);
+	assert.match(blk, /if \(workerState\.ledgerActive\) \{/);
+	assert.match(blk, /MEMORY_RESET\.test\(String\(reply\.error \|\| ''\)\) && !workerState\.ledgerFailLogged/);
 	assert.match(blk, /ledgerLog\('sql-memory-fail'/);
-	assert.match(src, /if \(lost\) \{\s*if \(ledgerActive\) ledgerLog\('write-loss'/);
-	assert.match(src, /\.\.\.\(ledgerActive \? \{ mem: ledgerSnapshot\('end'\) \} : \{\}\)/);
+	assert.match(src, /if \(lost\) \{\s*if \(workerState\.ledgerActive\) ledgerLog\('write-loss'/);
+	assert.match(src, /\.\.\.\(workerState\.ledgerActive \? \{ mem: ledgerSnapshot\('end'\) \} : \{\}\)/);
 	assert.match(src, /ledgerActive = this\.env\.MEM_LEDGER === 'on';/);
 });
 

@@ -25,10 +25,10 @@ test('the trace response header is a perf header: a visitor never gets it', () =
 });
 
 test('the Worker keeps the trace only for the request, sets the header only with a valid spike token, and clears it', () => {
-	assert.ok(src.includes("if (m.r2Trace) { lastR2Trace = m.r2Trace; return '1'; }"));
-	assert.ok(src.includes("if (spikeOk && lastR2Trace) out.set('x-r2-trace', JSON.stringify(lastR2Trace).slice(0, 7900));"));
+	assert.ok(src.includes("if (m.r2Trace) { workerState.lastR2Trace = m.r2Trace; return '1'; }"));
+	assert.ok(src.includes("if (spikeOk && workerState.lastR2Trace) out.set('x-r2-trace', JSON.stringify(workerState.lastR2Trace).slice(0, 7900));"));
 	assert.ok(src.indexOf('lastR2Trace = null; // #1424') > 0 && src.indexOf('lastR2Trace = null; // #1424') < src.indexOf('const r = await handler.request('), 'reset before PHP runs');
-	assert.ok(/x-r2-trace'[^\n]*\n\t+lastR2Trace = null;/.test(src), 'cleared after it is read');
+	assert.ok(/x-r2-trace'[^\n]*\n\t+workerState\.lastR2Trace = null;/.test(src), 'cleared after it is read');
 });
 
 test('PHP records only on the operator header, and only the bridge call (not a cached head)', () => {

@@ -65,8 +65,8 @@ test('every N MiB, a ledger line from the probe callback (a runtime appearing mi
 test('index.js: /_headroom holds phpPending while it runs (the alarm cron gate skips) and streams the live ledger every 16 MiB', () => {
 	const at = src.indexOf("if (url.pathname === '/_headroom')");
 	const block = src.slice(at, at + 1600);
-	assert.match(block, /\n\t+phpPending\+\+;\n/, 'counted as a PHP-pending holder (a statement, not a comment)');
-	assert.match(block, /job\.finally\(\(\) => \{ phpPending--; \}\)/, 'released when the job ends');
+	assert.match(block, /\n\t+workerState\.phpPending\+\+;\n/, 'counted as a PHP-pending holder (a statement, not a comment)');
+	assert.match(block, /job\.finally\(\(\) => \{ workerState\.phpPending--; \}\)/, 'released when the job ends');
 	assert.match(block, /every: 16/);
 	assert.match(block, /probe: \(\) => headroomLedger\(\)/);
 	assert.match(src, /function headroomLedger\(\) \{/);
