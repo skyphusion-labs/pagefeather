@@ -781,3 +781,32 @@ for `site.zip`.
 Gutenberg was stopped at the operator's request.
 
 The [results data](results-raw/workers-vpc-2529/summary.json) records the measured stages, upstream revisions and conformance failure locations.
+
+## Standalone Approach A and b-dosql on WordPress 7.2
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #2536 Standalone Approach A WordPress browser | Workers Paid, Azure Flexible Server B1ms, East US | 2026-12-14 | 4.107.0 | At 64614790, run the WordPress Develop suite at 790d8baf with one local Chromium worker and a verified cache hit. | 104 expected, 14 unexpected, 0 skipped, 0 flaky in 16.9 min. |
+| #2536 Standalone Approach A nocache load | Workers Paid, Azure Flexible Server B1ms, East US | 2026-12-14 | 4.107.0 | Run the six-page WordPress workload through the load harness at 1, 5, 10, 25, 50, and 100 clients with 30-second target windows. | 3,080 requests and 293 errors. At 100 clients, 25.41 requests/s. Browse p50/p95/p99/max was 1.638/11.691/16.449/29.444 s. |
+| #2536 Standalone Approach A cached load | Workers Paid, Azure Flexible Server B1ms, East US | 2026-12-14 | 4.107.0 | Run the same workload with reusable URLs and 10 clients for 30 seconds. | 1,804 requests and 0 errors. At 10 clients, 59.87 requests/s. Browse p50/p95/p99/max was 0.142/0.276/0.444/0.879 s. 1747 of 1804 responses reported HIT. |
+| #2536 Standalone Approach A admin timing | Workers Paid, Azure Flexible Server B1ms, East US | 2026-12-14 | 4.107.0 | Run `tests/load/admin-timing.py` with five repetitions. The fixture performs real draft, Quick Edit, and trash operations. | Post editor p50 1.240 s and p95 1.470 s across 5 samples. 1 PHP boots were reported across 30 timed requests. |
+| #2536 b-dosql WordPress browser | Workers Paid, SQLite Durable Object, ENAM | 2026-12-14 | 4.107.0 | At 64614790, run the WordPress Develop suite at 790d8baf with one local Chromium worker and a verified cache hit. | 104 expected, 14 unexpected, 0 skipped, 0 flaky in 10.2 min. |
+| #2536 b-dosql nocache load | Workers Paid, SQLite Durable Object, ENAM | 2026-12-14 | 4.107.0 | Run the six-page WordPress workload through the load harness at 1, 5, 10, 25, 50, and 100 clients with 30-second target windows. | 1,185 requests and 0 errors. At 100 clients, 5.76 requests/s. Browse p50/p95/p99/max was 17.013/17.417/17.449/17.455 s. |
+| #2536 b-dosql cached load | Workers Paid, SQLite Durable Object, ENAM | 2026-12-14 | 4.107.0 | Run the same workload with reusable URLs and 10 clients for 30 seconds. | 2,155 requests and 0 errors. At 10 clients, 71.61 requests/s. Browse p50/p95/p99/max was 0.109/0.273/0.412/0.640 s. 2155 of 2155 responses reported HIT. |
+| #2536 b-dosql admin timing | Workers Paid, SQLite Durable Object, ENAM | 2026-12-14 | 4.107.0 | Run `tests/load/admin-timing.py` with five repetitions. The fixture performs real draft, Quick Edit, and trash operations. | Post editor p50 0.650 s and p95 1.400 s across 5 samples. 0 PHP boots were reported across 30 timed requests. |
+
+The same Mac runner drove the performance arms in sequence. The Azure test user used the repository default of 20 maximum connections. Both deployments used the pinned lean engine `e43d4cb15` and kept WooCommerce inactive. The Approach A priming script still included inactive WooCommerce files at the tested revision. The b-dosql build omitted those files. The Approach A build ID includes `dirty` due to an untracked deploy summary from the b-dosql smoke check. The runtime source matched the tested main revision.
+
+Both WordPress runs failed the same 14 tests. Three failures came from upstream checks that call local wp-env through Docker. Docker was not running on the Mac.
+
+Browse latency includes failed responses. At 100 uncached clients, Approach A completed 20.22 successful requests per second and returned 182 HTTP 500, 22 HTTP 404 and 5 HTTP 503 responses. In the same window, the Azure server recorded a one-minute sample with 377 aborted connections and a peak CPU sample of 67.31 percent. The Azure metrics cover the entire sprint server.
+
+The [results data](results-raw/main-compare-2536/summary.json) has the Worker version IDs, per-stage latencies, admin timings, and exact failure locations.
+
+### Comparison with the v0.5.0 release candidate
+
+The [v0.5.0 baseline](results-raw/rc1212/README.md#rc1212-b11-failure-classes-approach-a-azure-mysql-eastus-rc2-5c54b93d) passed 19 of 22 WordPress tests on standalone Approach A. That run used WordPress 7.1.5, a preloaded store, and Cloudflare Browser Run. This run used WordPress 7.2, a plain site, and local Chromium.
+
+Of 19 tests with matching Playwright suite and test titles, 16 passed on the release candidate and 14 passed on current main. Moving a post to Trash and revoking all application passwords passed on main after failing on the release candidate. The logged-out cache header and Empty Trash checks went from pass to fail. The Empty Trash spec moved files between suite versions. All three invalid-timezone cases needed local Docker for setup on the current runner. The different suite and runner limit what this comparison can show about product regressions.
+
+Both comparison Workers returned HTTP 404 after teardown. The temporary Hyperdrive configuration, KV namespaces, R2 buckets, Azure database and user, and firewall rules were gone on read-back. The scoped Cloudflare API token was revoked. The shared Azure server remained Ready.
