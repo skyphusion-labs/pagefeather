@@ -6,14 +6,15 @@ workers.dev subdomain), NAMESPACE, KV_ID, SITES_FILE (one JSON line per site:
 site, admin_password, spike_token; a file of the run, 0600). Phase B (#138):
 WFP_CUSTOM_DOMAIN=1 and WFP_SUBDOMAIN (no default, #1889) make a
 site's own URL its Custom Domain instead of workers.dev; the probe and the
-cache probe stay on workers.dev, which is where they are deployed.
+cache probe stay on workers.dev. WFP_PROBE sets the stale-entry Worker name
+(default wp-probe).
 
 1. one script: every dispatcher copy (wp-<site> in phase A, or the one
-   wp-dispatch in phase B, plus wp-probe) has the same script hash (condition a)
+   wp-dispatch in phase B, plus the stale-entry probe) has the same script hash (condition a)
 2. own content: each site answers 200 from its user Worker; its title is set
    to "WfP site <name>" through REST (login, nonce), and then each site's
    front page shows its own title and not the other's (two databases)
-3. the stale entry: wp-probe answers 404 with x-wfp-error not-deployed (condition b); waits up to PROBE_WAIT
+3. the stale entry: the probe answers 404 with x-wfp-error not-deployed (condition b); waits up to PROBE_WAIT
    (90 s) for a fresh account's propagation (404 with no x-wfp-error, or no TLS yet), then judges (#1932)
 4. the Workers Cache in a namespace script (docs/research/wfp.md open (b)): one
    logged-out b-dosql page read twice, recorded; and (CACHE_PROBE=1) a tiny
@@ -33,6 +34,7 @@ import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare A
 
 ACC, SUB = os.environ.get("CLOUDFLARE_ACCOUNT_ID", ""), os.environ.get("SUB", "")
 TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "")
+PROBE = os.environ.get("WFP_PROBE") or "wp-probe"
 # Phase B (#138): a site's own URL is its Custom Domain; the probe and the
 # cache probe (checks 3 and 4b) stay on workers.dev regardless.
 PHASE_B = os.environ.get("WFP_CUSTOM_DOMAIN", "0") == "1"
@@ -155,7 +157,7 @@ def main():
     st, d = api("/workers/scripts")
     probe_on = os.environ.get("CACHE_PROBE", "1") == "1"
     disp = ["wp-dispatch"] if PHASE_B else ["wp-" + s["site"] for s in sites]
-    names = disp + ["wp-probe"] + (["wp-cacheprobe"] if probe_on else [])
+    names = disp + [PROBE] + (["wp-cacheprobe"] if probe_on else [])
     etags = {x["id"]: x.get("etag") for x in d.get("result", []) if x["id"] in names}
     out["dispatcher_etags"] = etags
     if len(etags) != len(set(names)) or len(set(etags.values())) != 1 or None in etags.values():
@@ -192,7 +194,7 @@ def main():
             bad.append("2 site %s: front %s, title %r" % (s["site"], st, t))
 
     # 3. The stale entry (always on workers.dev).
-    st, h, b = probe_get("https://wp-probe.%s.workers.dev/" % SUB)
+    st, h, b = probe_get("https://%s.%s.workers.dev/" % (PROBE, SUB))
     out["probe"] = {"status": st, "x_wfp_error": h.get("x-wfp-error")}
     if st != 404 or h.get("x-wfp-error") != "not-deployed":
         bad.append("3 the probe answered %s %s, not 404 not-deployed" % (st, h.get("x-wfp-error")))

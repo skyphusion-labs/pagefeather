@@ -2,7 +2,7 @@
 # Offline test of deploy/wfp/check.py helpers (issue #138): the phase-aware
 # origin, site_wait_cap, and front_get's Custom Domain propagation retry. No
 # network: front_get is driven with a stub req.
-import importlib.util, os, sys
+import importlib.util, json, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, "..", "check.py")
@@ -144,7 +144,7 @@ for k in ("PROBE_WAIT", "PROBE_WAIT_STEP"):
 import subprocess, tempfile as _tf
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 RES = os.path.join(REPO, "deploy", "wfp", "results")
-def run_main(extra_env):
+def run_main(extra_env, request=None):
     sfile = _tf.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
     sfile.write('{"site": "blog", "admin_password": "p", "spike_token": "t"}\n'); sfile.close()
     os.environ.update({"SITES_FILE": sfile.name, "NAMESPACE": "wp-wfp", "KV_ID": "kv1", "CACHE_PROBE": "0"})
@@ -152,7 +152,7 @@ def run_main(extra_env):
         os.environ.pop(k, None)
     os.environ.update(extra_env)
     m = load(False)
-    m.req = lambda url, *a, **k: (200, {}, "{}")
+    m.req = request or (lambda url, *a, **k: (200, {}, "{}"))
     old_sleep = m.time.sleep; m.time.sleep = lambda s: None
     buf = io.StringIO(); old = sys.stdout; sys.stdout = buf
     try:
@@ -187,6 +187,32 @@ for f in os.listdir(rd):
 os.rmdir(rd)
 for k in ("SITES_FILE", "NAMESPACE", "KV_ID", "CACHE_PROBE", "RESULTS_DIR"):
     os.environ.pop(k, None)
+
+# #2226: only the configured probe shares the dispatcher's script hash and answers on its hostname.
+def probe_stack_request(url, *args, **kwargs):
+    if url.endswith("/workers/scripts"):
+        return 200, {}, json.dumps({"result": [
+            {"id": "wp-blog", "etag": "stack"},
+            {"id": "wp-wfp-probe-fixture", "etag": "stack"},
+            {"id": "wp-probe", "etag": "other-stack"},
+        ]})
+    if url == "https://wp-wfp-probe-fixture.sub123.workers.dev/":
+        return 404, {"x-wfp-error": "not-deployed"}, ""
+    if url == "https://wp-probe.sub123.workers.dev/":
+        return 404, {"x-wfp-error": "no-site"}, ""
+    return 200, {}, "{}"
+
+
+_, path = run_main({"WFP_PROBE": "wp-wfp-probe-fixture"}, probe_stack_request)
+with open(path) as result_file:
+    result = json.load(result_file)
+os.unlink(path)
+os.environ.pop("WFP_PROBE", None)
+eq("check 1 compares the configured probe's script hash", result["dispatcher_etags"],
+   {"wp-blog": "stack", "wp-wfp-probe-fixture": "stack"})
+eq("check 3 visits the configured probe's hostname", result["probe"],
+   {"status": 404, "x_wfp_error": "not-deployed"})
+eq("both configured probe checks pass", [failure for failure in result["failed"] if failure.startswith(("1 ", "3 "))], [])
 
 # #1889 D3: no default subdomain. check.py sends each site's admin password and spike token to https://<site>.<WFP_SUBDOMAIN>,
 # so phase B with an empty or invalid value exits 2 BEFORE the first request; phase A needs none.

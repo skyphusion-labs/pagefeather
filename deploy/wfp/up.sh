@@ -122,12 +122,12 @@ for s in $SITES; do "$WFP/site.sh" up "$s"; done
 # The stale-entry probe (#35 condition b): a dispatcher copy whose entry names
 # a script that is not in the namespace must answer 404 not-deployed. The entry
 # is written before the hostname exists, as for a site.
-log "probe wp-probe: an entry for a script that does not exist"
-PROBE_HOST="wp-probe.$SUB.workers.dev"
+log "probe $WFP_PROBE: an entry for a script that does not exist"
+PROBE_HOST="$WFP_PROBE.$SUB.workers.dev"
 c=$(api_code PUT "/storage/kv/namespaces/$KV_ID/values/$PROBE_HOST" -H 'content-type: text/plain' --data '{"script": "site-probe", "outbound": true}')
 [ "$c" = 200 ] || { echo "the probe entry was not written (HTTP $c)" >&2; exit 1; }
-render_dispatcher probe "$KV_ID" > "$GEN/wp-probe.toml"
-wrangler_deploy "$GEN" "$W/probe.log" --config wp-probe.toml || { tail -20 "$W/probe.log"; exit 1; }
+render_dispatcher "${WFP_PROBE#wp-}" "$KV_ID" > "$GEN/$WFP_PROBE.toml"
+wrangler_deploy "$GEN" "$W/probe.log" --config "$WFP_PROBE.toml" || { tail -20 "$W/probe.log"; exit 1; }
 
 # The Workers Cache probe (docs/research/wfp.md open (b)): the same tiny cached Worker in
 # the namespace (behind wp-cacheprobe) and as a normal Worker (the control).
@@ -165,7 +165,7 @@ elif [ "${CHECK:-1}" = 1 ]; then
       | python3 -c 'import json, sys; o = {k: v["value"] for k, v in json.load(sys.stdin).items()}; print(json.dumps({"site": sys.argv[1], "admin_password": o["admin_password"], "spike_token": o["spike_token"]}))' "$s"
   done > "$W/sites.jsonl"
   (cd "$WFP/terraform/site" && terraform workspace select default >/dev/null)
-  CACHE_PROBE=${CACHE_PROBE:-1} SUB=$SUB NAMESPACE=$NAMESPACE KV_ID=$KV_ID SITES_FILE="$W/sites.jsonl" WFP_CUSTOM_DOMAIN=${WFP_CUSTOM_DOMAIN:-0} WFP_SUBDOMAIN="$WFP_SUBDOMAIN" python3 -I "$WFP/check.py"
+  CACHE_PROBE=${CACHE_PROBE:-1} SUB=$SUB NAMESPACE=$NAMESPACE KV_ID=$KV_ID SITES_FILE="$W/sites.jsonl" WFP_CUSTOM_DOMAIN=${WFP_CUSTOM_DOMAIN:-0} WFP_SUBDOMAIN="$WFP_SUBDOMAIN" WFP_PROBE="$WFP_PROBE" python3 -I "$WFP/check.py"
 fi
 echo
 if [ -n "$SITES" ]; then echo "up: $(for s in $SITES; do printf '%s ' "https://$(site_host "$s" "$SUB")"; done)"; else echo "up: shared pieces only (SITES=none); add a site with deploy/wfp/site add"; fi

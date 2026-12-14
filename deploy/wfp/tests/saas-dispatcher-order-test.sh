@@ -20,7 +20,7 @@ setup() { # setup <dir> <up.sh> <down.sh>
   cp "$2" "$w/up.sh"; cp "$3" "$w/down.sh"
   cat > "$w/lib.sh" <<'LIB'
 WFP=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-ROOT=$WFP/root; APP=$WFP/app; GEN=$WFP/gen; NAMESPACE=wp-test; OUTBOUND=wp-wfp-outbound; PURGE_BUDGET_SCRIPT=pf-purge-budget; SHARED_DISPATCHER=wp-dispatch
+ROOT=$WFP/root; APP=$WFP/app; GEN=$WFP/gen; NAMESPACE=wp-test; OUTBOUND=wp-wfp-outbound; PURGE_BUDGET_SCRIPT=pf-purge-budget; WFP_PROBE=${WFP_PROBE:-wp-probe}; SHARED_DISPATCHER=wp-dispatch
 ev() { echo "$*" >> "$WFP/events"; }
 need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary() { :; }; saas_zone_check() { :; }; saas_down_guard() { :; }
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }; list_sites() { :; }
@@ -38,12 +38,23 @@ subdomain() { echo sub; }; render_outbound() { :; }; render_shared_dispatcher() 
 wrangler_deploy() { shift 2; ev "deploy $*"; }
 purge_budget_present() { echo yes; }; render_purge_budget() { :; }; api_code() { case "$*" in *"/workers/scripts/wp-dispatch"*) if [ -n "${FAKE_DISP_CODE:-}" ]; then echo "$FAKE_DISP_CODE"; elif [ -n "${FAKE_DISP:-}" ]; then echo 200; else echo 404; fi ;; *) echo 200 ;; esac; }; api() { :; }
 render_dispatcher() { :; }; render_cacheprobe() { :; }; bindings_args() { :; }
+WFP_SUBDOMAIN=
+terraform() {
+  case "$1" in output) echo '{"admin_password":{"value":"fixture"},"spike_token":{"value":"fixture"}}' ;; esac
+}
 site_host() { echo "wp-$1.$2.workers.dev"; }
 gone() { ev "gone $1"; }; ns_gone() { :; }
 LIB
   printf 'engine_build_check() { :; }\n' > "$w/app/engine.sh"
   printf '#!/bin/sh\necho "site $*" >> "%s/events"\n' "$w" > "$w/site.sh"
   printf '#!/bin/sh\necho "wr $*" >> "%s/events"\n' "$w" > "$w/root/deploy/wr"
+  : > "$w/bindings.py"
+  cat > "$w/check.py" <<'PYTEST'
+import os
+from pathlib import Path
+with Path(__file__).with_name("events").open("a") as events:
+    print("check probe", os.environ.get("WFP_PROBE", ""), file=events)
+PYTEST
   chmod +x "$w/site.sh" "$w/root/deploy/wr" "$w/up.sh" "$w/down.sh"
 }
 runup() { # runup <dir> <VAR=value...>: EVENTS, RC
@@ -154,6 +165,16 @@ PY
   local nf=$((fails - f0)); fails=$f0 # the mutant's own failures are the EXPECTED result, not this test's
   if [ "$nf" -gt 0 ]; then echo "  ok   mutant $name: RED ($nf check(s) failed)"; else echo "  FAIL mutant $name: stayed GREEN"; fails=$((fails + 1)); fi
 }
+runup "$T/real" CHECK=1 SITES=one WFP_PROBE=wp-wfp-probe-fixture
+ok "up passes the named probe to check.py" "$([ "$RC" = 0 ] && [ "$(count '^check probe wp-wfp-probe-fixture$')" = 1 ] && echo 1 || echo 0)"
+ok "up deploys the named probe" "$([ "$RC" = 0 ] && [ "$(count 'deploy --config wp-wfp-probe-fixture.toml')" = 1 ] && echo 1 || echo 0)"
+ok "up passes the default probe name to check.py" "$(
+  runup "$T/real" CHECK=1 SITES=one
+  [ "$RC" = 0 ] && [ "$(count '^check probe wp-probe$')" = 1 ] && echo 1 || echo 0
+)"
+rundown "$T/real" WFP_PROBE=wp-wfp-probe-fixture
+ok "down deletes and reads back the named probe" "$([ "$RC" = 0 ] && [ "$(count 'wr delete --name wp-wfp-probe-fixture --force')" = 1 ] && [ "$(count 'gone dispatcher wp-wfp-probe-fixture')" = 1 ] && echo 1 || echo 0)"
+
 echo "== mutants"
 # 1: the dispatcher deployed only after the full apply (the pre-fix order): drop the early call
 mutant dispatcher-after-route up 's.replace("  deploy_shared_dispatcher; DISPATCHER_DONE=1\n", "", 1).replace("[ \"${WFP_CUSTOM_DOMAIN:-0}\" = 1 ] && [ \"$DISPATCHER_DONE\" != 1 ]", "[ -n \"${TF_VAR_saas_zone_id:-}\" ] || [ \"${WFP_CUSTOM_DOMAIN:-0}\" = 1 ]")'

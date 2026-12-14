@@ -42,10 +42,19 @@ NAMESPACE=${NAMESPACE:-wp-wfp}
 #   WFP_SITEMAP_TITLE  the site map KV title (default wp-wfp-sites; terraform/shared reads TF_VAR_sitemap_title)
 #   WFP_STATE_BUCKET   the R2 state bucket of WFP_STATE=r2 (default wp-on-cf-tfstate)
 # A value that is not a lower-case name of 3 to 52 characters (a-z, 0-9, hyphen) stops the caller before any write (exit 2).
-for _n in WFP_OUTBOUND WFP_SITEMAP_TITLE WFP_STATE_BUCKET; do
+for _n in WFP_OUTBOUND WFP_SITEMAP_TITLE WFP_STATE_BUCKET WFP_PROBE; do
   if [ -n "${!_n:-}" ] && ! [[ "${!_n}" =~ ^[a-z0-9][a-z0-9-]{1,50}[a-z0-9]$ ]]; then echo "$_n is not a lower-case name of 3 to 52 characters (a-z, 0-9, hyphen): [${!_n}]. Nothing was changed." >&2; exit 2; fi
 done
 OUTBOUND=${WFP_OUTBOUND:-wp-wfp-outbound}
+WFP_PROBE=${WFP_PROBE:-wp-probe}
+case "$WFP_PROBE" in
+  wp-probe|wp-wfp-probe-*) ;;
+  *) echo "WFP_PROBE must be wp-probe or start with wp-wfp-probe-. Nothing was changed." >&2; exit 2 ;;
+esac
+if [ "$WFP_PROBE" = "$OUTBOUND" ]; then
+  echo "WFP_PROBE and the outbound Worker must have different names. Nothing was changed." >&2
+  exit 2
+fi
 STATE_BUCKET_WFP=${WFP_STATE_BUCKET:-wp-on-cf-tfstate}
 if [ -n "${WFP_SITEMAP_TITLE:-}" ]; then export TF_VAR_sitemap_title=$WFP_SITEMAP_TITLE; else unset TF_VAR_sitemap_title; fi
 # The account has NO default: a deploy that forgot it would otherwise send its

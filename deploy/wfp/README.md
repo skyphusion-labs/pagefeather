@@ -34,9 +34,11 @@ export ACCOUNT_ID=...             # your Cloudflare account id. No default: ever
 ./deploy/wfp/down.sh              # removes all of it; every step is checked against the API (a SaaS home in the state needs WFP_SAAS_DOWN=<zone id>, see Limits)
 ```
 
-**Names, and the three you can change.** The scripts use fixed names: the dispatch namespace `wp-wfp`, the outbound Worker `wp-wfp-outbound`, the site map (a KV namespace) `wp-wfp-sites`, the purge budget Worker `pf-purge-budget`, the stale-entry probe `wp-probe`, and for each site `<name>` the dispatcher `wp-<name>`, the user Worker `site-<name>` and the media bucket `wp-wfp-<name>-media`. Three of them have an override, for an account that holds another stack: `NAMESPACE` (the dispatch namespace), `WFP_OUTBOUND` (the outbound Worker) and `WFP_SITEMAP_TITLE` (the site map title). `WFP_OUTBOUND` and `WFP_SITEMAP_TITLE` must be a lower case name of 3 to 52 characters (a-z, 0-9, hyphen); a bad value stops the command with exit 2 before any write (`deploy/wfp/lib.sh`, the block that starts "cf1209"). Set the same values for every command of that stack: `up.sh`, `site` and `down.sh`. A `down.sh` run with other values looks for the default names, not your stack.
+**Stack names and overrides.** Default names include the dispatch namespace `wp-wfp`, the outbound Worker `wp-wfp-outbound`, the site map (a KV namespace) `wp-wfp-sites`, the purge budget Worker `pf-purge-budget`, the stale-entry probe `wp-probe`, and for each site `<name>` the dispatcher `wp-<name>`, the user Worker `site-<name>` and the media bucket `wp-wfp-<name>-media`. For an account that holds another stack, set `NAMESPACE` (the dispatch namespace), `WFP_OUTBOUND` (the outbound Worker) and `WFP_SITEMAP_TITLE` (the site map title). `WFP_OUTBOUND` and `WFP_SITEMAP_TITLE` must be a lower case name of 3 to 52 characters (a-z, 0-9, hyphen); a bad value stops the command with exit 2 before any write (`deploy/wfp/lib.sh`, the block that starts "cf1209"). Set the same values for every command of that stack: `up.sh`, `site` and `down.sh`. A `down.sh` run with other values looks for the default names, not your stack.
 
-Known limit: `pf-purge-budget`, `wp-probe`, the `wp-` and `site-` prefixes and the media bucket pattern have no override. On an account that holds another pagefeather stack, they are the same names, so the two stacks collide on them. `pf-purge-budget` is one per account by design. This needs a code change; it is tracked in [#2226](https://github.com/skyphusion-labs/pagefeather/issues/2226).
+Set `WFP_PROBE=wp-wfp-probe-<stack>` to give the stale-entry probe a separate name. Use the same value for `up.sh` and `down.sh`. By default it is `wp-probe`.
+
+Known limit: `pf-purge-budget`, the `wp-` and `site-` prefixes and the media bucket pattern have no override. On an account that holds another pagefeather stack, they are the same names, so the two stacks collide on them. `pf-purge-budget` is one per account by design. This needs a code change; it is tracked in [#2226](https://github.com/skyphusion-labs/pagefeather/issues/2226).
 
 A Worker configured with `tail_consumers` can send unredacted events to another Worker. The query-string redaction for Workers Logs does not cover that stream. The deploy warns when the selected configuration names a tail consumer (#1951).
 
@@ -46,7 +48,7 @@ A Worker configured with `tail_consumers` can send unredacted events to another 
 3. deploys the outbound Worker (before the dispatcher, whose config binds it, when a SaaS zone is set);
 4. deploys the account's purge budget `pf-purge-budget` when it is absent (see below);
 5. runs `site.sh up <name>` for each site;
-6. makes the stale-entry probe `wp-probe`;
+6. makes the stale-entry probe with the name in `WFP_PROBE`;
 7. runs `check.py`, which prints its record and writes it to a private temp file outside the clone (the last line names it), so a plain `up.sh` leaves the clone clean (#1933). To keep the record as `day1-<time>.json` in a directory, set `RESULTS_DIR=<dir>` (for a research record, `deploy/wfp/results`).
 
 `site.sh up <name>` keeps the order that the site map's caching needs (KV can take 60 s or more, and it caches "absent"):

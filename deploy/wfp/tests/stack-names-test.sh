@@ -24,6 +24,16 @@ d=$(render ACCOUNT_ID=a)
 ok "default: the outbound Worker is wp-wfp-outbound in its own config and in the dispatcher's, no placeholder left" "$([ "$d" = "wp-wfp-outbound|wp-wfp-outbound|0" ] && echo 1 || echo 0)"
 d=$(render ACCOUNT_ID=a WFP_OUTBOUND=cf1209-wfp-outbound)
 ok "WFP_OUTBOUND=cf1209-wfp-outbound renames both" "$([ "$d" = "cf1209-wfp-outbound|cf1209-wfp-outbound|0" ] && echo 1 || echo 0)"
+probe() {
+  env -i PATH="$PATH" HOME="$HOME" ACCOUNT_ID=a "$@" bash -c '
+    . "$1/../lib.sh" || exit 2
+    render_dispatcher "${WFP_PROBE#wp-}" kvid | sed -n "s/^name = //p"
+  ' _ "$HERE"
+}
+ok "default stale-entry probe is wp-probe" "$([ "$(probe)" = '"wp-probe"' ] && echo 1 || echo 0)"
+ok "dedicated stale-entry probe gets its own name" "$([ "$(probe WFP_PROBE=wp-wfp-probe-fixture)" = '"wp-wfp-probe-fixture"' ] && echo 1 || echo 0)"
+probe WFP_PROBE=wp-site1 >/dev/null 2>&1
+ok "a probe override cannot take a site dispatcher name" "$([ $? = 2 ] && echo 1 || echo 0)"
 tv() { env -i PATH="$PATH" HOME="$HOME" "$@" bash -c '. "$1/../lib.sh" || exit 2; echo "${TF_VAR_sitemap_title:-unset}"' _ "$HERE" 2>/dev/null; }
 ok "default: no TF_VAR_sitemap_title (the Terraform default wp-wfp-sites stands)" "$([ "$(tv ACCOUNT_ID=a)" = unset ] && echo 1 || echo 0)"
 ok "WFP_SITEMAP_TITLE=cf1209-wfp-sites becomes TF_VAR_sitemap_title" "$([ "$(tv ACCOUNT_ID=a WFP_SITEMAP_TITLE=cf1209-wfp-sites)" = cf1209-wfp-sites ] && echo 1 || echo 0)"
