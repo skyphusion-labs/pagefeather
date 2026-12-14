@@ -3,7 +3,7 @@ import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { resetFailures, writeLossResponse, WRITE_LOSS_BODY, statementFailureResponse, PLATFORM_FAILURE, platformFailures } from '../write-loss.mjs';
+import { resetFailures, writeLossResponse, WRITE_LOSS_BODY, phpCanSetLossHeader, statementFailureResponse, PLATFORM_FAILURE, platformFailures } from '../write-loss.mjs';
 
 const RESET = "Durable Object's isolate exceeded its memory limit and was reset.";
 test('THE FDPROBE1112H CASE: the session_tokens UPDATE failed in a reset, so the run has lost writes', () => {
@@ -581,4 +581,19 @@ test('#1619 index.js registers the table-name provider and reads it once before 
 	assert.match(src, /setShapeTables\(\(\) => shapeTableNames\(dbState\)\);/);
 	assert.match(src, /FROM sqlite_master WHERE type = 'table'/);
 	assert.ok(src.indexOf('shapeTableNames(dbState); // #1619') > src.indexOf('isolateStart = Date.now(); // #474'), 'warmed at the start of a request');
+});
+
+test('PHP cannot set Worker write-loss response headers', () => {
+	for (const name of ['X-Write-Loss', 'x-isolate-reset', 'x-sql-refused', 'x-sql-failure', 'x-write-undone', 'x-platform-error']) {
+		assert.equal(phpCanSetLossHeader(name), false, name);
+	}
+	assert.equal(phpCanSetLossHeader('set-cookie'), true);
+});
+
+test('the normal PHP response filters Worker labels before appending headers', () => {
+	assert.match(engineSrc(), /for \(const \[k, v\] of Object\.entries\(r\.headers\)\) \{\s+if \(!phpCanSetLossHeader\(k\)\) continue;\s+for \(const one of \[\]\.concat\(v\)\) out\.append\(k, one\);/);
+});
+
+test('the purge-reset response filters Worker labels before appending PHP headers', () => {
+	assert.match(engineSrc(), /for \(const \[k, v\] of Object\.entries\(r\.headers \|\| \{\}\)\) \{\s+if \(!phpCanSetLossHeader\(k\)\) continue;\s+for \(const one of \[\]\.concat\(v\)\) \{\s+try \{ out\.append\(String\(k\), String\(one\)\);/);
 });

@@ -43,7 +43,7 @@ import { createTrace as createQueryTrace } from './qtrace.mjs';
 import { asyncEmailDefine } from './async-email-wiring.mjs';
 import { hostIsPublic } from './dns-public.mjs';
 import { hposCacheDefine } from './woo-hpos-cache.mjs';
-import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, lossKindOf, frontProbesAnswer, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown } from './write-loss.mjs';
+import { resetFailures, platformFailures, writeLossResponse, rolledBackResponse, lossKindOf, frontProbesAnswer, frameProvesRollback, statementFailureResponse, wantsJson, heldRequestMail, sqlShape, setShapeTables, failedStatements, readRefusal, writeRefusal, refusedReadResponse, writeOutcomeUnknown, phpCanSetLossHeader } from './write-loss.mjs';
 import { MEMORY_RESET } from './object-error.mjs';
 import { createMailGate, failedAnswerCount, holdPending } from './mail-gate.mjs'; // #1633: a request's mail is decided after its last failure point
 import { createLedger, memfsBytes, createSqlMeter, ledgerOn, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
@@ -3312,6 +3312,7 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 				dropRuntime();
 				if (purgeRetry) purgeRetry();
 				for (const [k, v] of Object.entries(r.headers || {})) {
+					if (!phpCanSetLossHeader(k)) continue;
 					for (const one of [].concat(v)) {
 						try { out.append(String(k), String(one)); } catch { /* a header value the Headers API refuses stays off the answer */ }
 					}
@@ -3322,7 +3323,10 @@ async function handleInner(req, env, url, spikeOk, maxBody, ctx) {
 			}
 			// #1007: a purge that failed without a reset is asked once more, off the response path.
 			if (purgeRetry) purgeRetry();
-			for (const [k, v] of Object.entries(r.headers)) for (const one of [].concat(v)) out.append(k, one);
+			for (const [k, v] of Object.entries(r.headers)) {
+				if (!phpCanSetLossHeader(k)) continue;
+				for (const one of [].concat(v)) out.append(k, one);
+			}
 			const ocTables = diffCounts(stats.dbTables, start.dbTables);
 			const ocGroupStats = diffCounts(stats.ocGroups, start.ocGroups);
 			pageCacheHeaders(req, url, r, out, env, d.failures.length);
