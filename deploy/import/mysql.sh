@@ -164,15 +164,35 @@ if [ "${A_LOAD_VIA:-}" = mysql ]; then
   a_load_client
 else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
 python3 "$IMP/sqlimport.py" counts "$URL" > "$WORK/counts.json"
-python3 - "$WORK/mysql.json" "$WORK/counts.json" "$WORK/mysql.jsonl" <<'PY'
+python3 - "$WORK/mysql.json" "$WORK/counts.json" "$WORK/mysql.jsonl" "$TO_PREFIX" \
+  "${SAMPLE_STORE_ALLOW_CRON_ROWS:-}" <<'PY'
 import json, re, sys
 want = json.load(open(sys.argv[1]))["rows"]
 got = json.load(open(sys.argv[2]))["tables"]
 made = {re.match(r"CREATE TABLE `([^`]+)`", json.loads(l)["sql"]).group(1) for l in open(sys.argv[3]) if json.loads(l)["sql"].startswith("CREATE TABLE")}
-diff = {t: (want.get(t, 0), got.get(t, {}).get("rows")) for t in made if want.get(t, 0) != got.get(t, {}).get("rows")}
+# Only the pinned sample-store loader allows growth in these six cron-written tables (#1829).
+prefix, sample_store = sys.argv[4:]
+cron_tables = {prefix + suffix for suffix in (
+    "actionscheduler_claims", "actionscheduler_logs", "options",
+    "wc_order_product_lookup", "wc_customer_lookup", "wc_order_stats",
+)} if sample_store == "1" else set()
+diff = {}
+extra = {}
+for table in sorted(made):
+    expected = want.get(table, 0)
+    actual = got.get(table, {}).get("rows")
+    if type(actual) is int and actual == expected:
+        continue
+    if table in cron_tables and type(actual) is int and actual > expected:
+        extra[table] = actual - expected
+    else:
+        diff[table] = (expected, actual)
 if diff:
     sys.exit(f"a: ROWS DIFFER (dump, database): {diff}")
-print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tables)")
+if extra:
+    print(f"rows: accepted extra rows in sample-store cron tables: {extra}")
+else:
+    print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tables)")
 PY
 # Install a fresh versions table and triggers (#1659) and read them back, or the site runs without them and no error
 # shows. Each new group starts at the install time in milliseconds. An isolate that still holds an entry under an old
