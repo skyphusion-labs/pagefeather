@@ -1,10 +1,13 @@
 # Pinned wordpress.org themes for a conformance build that names the wp suite (#1335).
 # tests/plugins/fetch.sh --themes reads THEME_SUITE. prepare-content.sh points it
 # here when the build names wp. Never for a real site.
-# Twenty Twenty-One is the version wordpress-develop bundles at WP_DEVELOP_SHA
-# (984163c92ef66b6186538ecf01bacb97fc097541). That tree's
+# Twenty Twenty-One is the version wordpress-develop bundles at WP_DEVELOP_SHA.
+# At 984163c92ef66b6186538ecf01bacb97fc097541 (7.1.5) that tree's
 # src/wp-content/themes/twentytwentyone/style.css says Version: 2.9.
 # The sha256 is of the wordpress.org zip twentytwentyone.2.9.zip.
+# KNOWN GAP (#2497): at 7.2.0 (790d8bafc313) the tree says Version: 3.0, but on
+# 2026-12-14 wordpress.org serves no twentytwentyone.3.0.zip (404; the theme API
+# names 2.9). The pin stays 2.9 until wordpress.org publishes 3.0.
 # Every other slug matches themes.txt. A build that names gb and not wp keeps
 # 2.1 in themes.txt, the zip Gutenberg's e2e environment mounts.
 # slug version sha256-of-zip

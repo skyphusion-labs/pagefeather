@@ -18,7 +18,7 @@ operator; no public route needed (measured from localhost).
    `LAMP_WORKDIR` to the directory that holds `lamp-ready.txt`, `woo.py`, and
    `break_lib.py`. Set `SSH_IDENTITY_FILE` when the SSH key is not
    `$HOME/.ssh/id_ed25519`. The script creates two installs, wp-plain (`:8081`)
-   and wp-woo (`:8082`) at WordPress 7.1.5 + WooCommerce 11.2.1, then measures
+   and wp-woo (`:8082`) at WordPress 7.2 + WooCommerce 11.2.1, then measures
    server-side time from localhost (`curl %{time_total}` and `woo.py`, the same
    checkout flow used for b-dosql).
 
