@@ -21,6 +21,7 @@
   "files": [
     "bin/pagefeather.mjs",
     "bin/shell.mjs",
+    "deploy/bunny/cli.mjs",
     "deploy/onboard/azure-ca.mjs",
     "deploy/onboard/derive.mjs",
     "deploy/onboard/hyperdrive.mjs",

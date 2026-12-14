@@ -5,8 +5,7 @@ install a disposable, single-site WordPress or WooCommerce fixture at a
 `bunny.run` system URL. Send the generated probe token in the
 `X-Pagefeather-Probe` header on site requests. Use
 synthetic data and offline payments. Public sites, custom domains, updates,
-and rollback still need installation work. The Bunny path has no
-`npx pagefeather` command yet.
+and rollback still need installation work.
 
 ## Choose a deployment path
 
@@ -66,6 +65,53 @@ as `origin` in `"$run_dir/run.json"`. Use the [cache smoke](../../research/bunny
 with `"$run_dir/probe-token"` and `"$run_dir/admin-password"` to check the site
 from the workstation. For checkout, uploads, and fonts, pass `--font` during
 install as described below.
+
+## Run the initial npm command
+
+The experimental `pagefeather bunny` command uses the installer in a trusted
+checkout. Use a checkout of the same revision as the CLI and build the
+matching assets first. The first version accepts Bunny Database (SQLite) or
+an existing MySQL schema. Use the Python examples for disposable Azure
+provisioning, Terraform-managed Storage, and optional services.
+
+From the checkout where you built the assets, pack the command locally.
+This example uses the tarball directly.
+
+```sh
+source_dir=$(pwd -P)
+package_name=$(npm pack --silent --ignore-scripts --pack-destination "$scratch_dir")
+package_spec="file:$scratch_dir/$package_name"
+```
+
+For SQLite, use the `ENGINE=d1` build. Include the public assets from that
+build to use the browser and editor.
+
+```sh
+npx --yes "$package_spec" bunny add --kind sqlite "$run_dir" \
+  --source "$source_dir" --bunny-key-file "$bunny_key_file" \
+  --assets "$fixture_dir" --public-assets "$source_dir/runtime/build/public"
+```
+
+For MySQL, use a separate asset directory from an `ENGINE=a` build and a fresh
+run path. Set up an existing database with the
+[required grants, TLS, and firewall rules](../../research/bunny-edge/HANDOFF.md#use-an-existing-mysql-server).
+
+```sh
+npx --yes "$package_spec" bunny add --kind mysql "$run_dir" \
+  --source "$source_dir" --bunny-key-file "$bunny_key_file" \
+  --assets "$fixture_dir" --public-assets "$source_dir/runtime/build/public" \
+  --mysql-config "$mysql_config" --mysql-ca "$public_ca_bundle"
+```
+
+Both commands install WordPress. To test WooCommerce, build with `WOO=1`
+and add `--woocommerce`. Keep the run directory to remove the fixture.
+The removal flag authorizes deletion of fixture-owned data, including the
+SQLite database. The installer leaves an existing MySQL schema in place.
+
+```sh
+npx --yes "$package_spec" bunny remove "$run_dir" --delete-data \
+  --source "$source_dir" --bunny-key-file "$bunny_key_file"
+```
 
 ## Configuration files and options
 
