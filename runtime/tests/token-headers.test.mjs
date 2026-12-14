@@ -2,7 +2,7 @@
 // The three operator token headers never reach PHP, valid token or not, under every spelling PHP derives the same key
 // from; the Worker-set marker is the only thing a PHP test fixture trusts, and a client cannot send it. What a plugin
 // sees is read from REAL php-wasm (the pinned @php-wasm/web-8-3 binary behind PHPRequestHandler), not from a model of it.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -63,13 +63,14 @@ test('the marker is set only when the Worker verified the token, and a client-se
 });
 test('index.js: one call, after the copy and the operator strip, before the only handler.request; nothing earlier strips the token', () => {
 	const src = engineSrc();
-	const copy = src.indexOf('req.headers.forEach((v, k) => (headers[k] = v));');
-	const op = src.indexOf('stripOperatorHeaders(headers, spikeOk);');
-	const seal = src.indexOf('sealTokenHeaders(headers, spikeOk);');
-	const run = src.indexOf('await handler.request({ url: handoffUrl(');
+	const request = engineModuleSrc('php-request');
+	const copy = request.indexOf('req.headers.forEach((v, k) => (headers[k] = v));');
+	const op = request.indexOf('stripOperatorHeaders(headers, spikeOk);');
+	const seal = request.indexOf('sealTokenHeaders(headers, spikeOk);');
+	const run = request.indexOf('await handler.request({ url: handoffUrl(');
 	assert.ok(copy > 0 && op > copy && seal > op && run > seal, 'order');
 	assert.equal(src.split('sealTokenHeaders(').length - 1, 1, 'one call');
-	assert.ok(src.includes("import { sealTokenHeaders } from './token-headers.mjs';"));
+	assert.ok(request.includes("import { sealTokenHeaders } from '../token-headers.mjs';"));
 	assert.equal([...src.matchAll(/handler\.request\(/g)].length, 1, 'one handler.request');
 	assert.ok(!/delete headers\[['"]x-(spike|snapshot)-token/.test(src), 'no hand-written strip');
 	assert.equal([...src.matchAll(/tokensEqual\(req\.headers\.get\('x-spike-token'\)/g)].length >= 2, true, 'the hops that recompute spikeOk still read the token');
