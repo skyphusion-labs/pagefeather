@@ -32,6 +32,11 @@ function world(scn, perma = '', plain = false) {
     // Plain permalinks: /shop/ is a correct 404. Pretty permalinks: the query paths are 404.
     if (plain ? path === '/shop/' : (path === '/?post_type=product' || path.startsWith('/?product='))) return j('<html>nope', 404);
     if (u.pathname === '/wp-json/wc/store/v1/products') return j([{ id: 7, permalink: perma ? 'https://shop.example' + perma : scn === 'opproduct' ? 'https://shop.example/_install' : 'https://evil.example/product/hoodie/' }]);
+    if (u.pathname === '/_cron-build') {
+      if (scn === 'build-missing') return j({ cron: 'abc-wooprimed' });
+      return j({ worker: scn === 'unprimed' ? 'abc' : 'abc-wooprimed', cron: 'old-wooprimed' });
+    }
+    if (u.pathname === '/_build') return j({ build: 'abc-wooprimed', alarmBuild: 'old' });
     if (u.pathname === '/_ocversions') {
       if (scn === 'notable' || scn === 'notable_hdr') return j({ ok: true, table: false, triggers: [], versions: null, complete: false });
       if (scn === 'tableincomplete') return j({ ok: true, table: true, triggers: ['a'], versions: { posts: 1 }, complete: false });
@@ -61,7 +66,10 @@ function world(scn, perma = '', plain = false) {
 }
 const run = async (scn, { perma, plain, ...extra } = {}) => {
   const w = world(scn, perma, plain);
-  const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl: w.fetchImpl, settleMs: 0, ...extra });
+  // Keep cache-wait mutants offline and bounded even for worlds that expect no waits.
+  let waits = 0;
+  const sleep = async () => { if (++waits > 100) throw new Error('the re-read loop never ended'); };
+  const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl: w.fetchImpl, settleMs: 0, sleep, ...extra });
   const text = formatCheck(r);
   return { r, text, w };
 };
@@ -79,6 +87,15 @@ let x = await run('good'); rules('good', x);
 ok('good: ok', x.r.ok === true);
 ok('good: the product page is a path on the named origin', x.text.includes('guest GET /product/hoodie/: second answer cf-cache-status HIT'));
 ok('good: a guest page is fetched twice', x.w.reqs.filter((q) => !q.op && q.url.endsWith('/shop/')).length === 2);
+
+let build = await run('unprimed');
+ok('unprimed approach A fails even when cron is primed', !build.r.ok && build.text.includes('WOO_ACTIVE=1'));
+build = await run('build-missing');
+ok('missing worker build fails closed', !build.r.ok && build.text.includes('cannot verify the build id'));
+build = await run('good', { kind: 'b-dosql' });
+ok('b-dosql uses the operator build route', build.r.ok && build.w.reqs.some((q) => q.op && q.url.endsWith('/_build')));
+build = await run('unprimed', { woo: false });
+ok('no build request with WooCommerce checks disabled', build.r.ok && !build.w.reqs.some((q) => /\/_(?:cron-)?build$/.test(q.url)));
 
 x = await run('failures2'); rules('failures2', x);
 ok('failures2: red, names x-d1-failures 2', !x.r.ok && x.text.includes('x-d1-failures is 2'));
@@ -156,7 +173,7 @@ x = await run('good', { perma: '/product/hoodie/' }); rules('pretty', x);
 ok('pretty mode: ok, /shop/ and the product path asked, no query path asked', x.r.ok && x.w.reqs.some((q) => q.op && q.url.endsWith('/shop/')) && x.w.reqs.some((q) => q.op && q.url.endsWith('/product/hoodie/')) && !x.w.reqs.some((q) => q.url.includes('/?post_type') || q.url.includes('/?product')));
 for (const q of ['/?product=x&rest_route=/x', '/?product=../x', '/?product=x/y', '/?product=x%2fy', '/?product=x#z', '/?product=X', '/?product=-x', '/?product=', '/?product=a=b', '/?page_id=1', '/?p=7', '/?product=x&product=y', '/index.php?product=x', '/a/?product=x', '/?post_type=product', '/?product=x\n', '/?product=x\u0001']) {
   x = await run('good', { plain: true, perma: q }); rules('qloose', x);
-  ok(`query permalink [${JSON.stringify(q)}]: ok, a WARN, nothing but / and the archive was requested`, x.r.ok && x.text.includes('WARN  product page') && x.w.reqs.filter((r) => !r.url.includes('/wp-json/') && !r.url.includes('/_ocversions')).every((r) => ['/', '/?post_type=product'].includes(new URL(r.url).pathname + new URL(r.url).search)));
+  ok(`query permalink [${JSON.stringify(q)}]: ok, a WARN, only the home page and archive were checked as pages`, x.r.ok && x.text.includes('WARN  product page') && x.w.reqs.filter((r) => !r.url.includes('/wp-json/') && !r.url.includes('/_ocversions') && !r.url.includes('/_cron-build')).every((r) => ['/', '/?post_type=product'].includes(new URL(r.url).pathname + new URL(r.url).search)));
 }
 const s200 = 'a'.repeat(200);
 x = await run('good', { plain: true, perma: `/?product=${s200}` });

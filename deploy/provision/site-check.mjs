@@ -1,5 +1,5 @@
 // The post-install check of one site (psi1205, pagefeather#1723), the node twin of deploy/doctor-lib/site-check.sh.
-// The same three checks, the same rules, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does
+// The same checks, the same rules, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does
 // not parse is red, never green):
 //   1. operator GET of /, the shop (WooCommerce on) and one product page: x-d1-failures must be 0. The shop and product paths follow
 //      the permalink mode the Store API shows (pagefeather#1799), the same rule as site-check.sh: path form (pretty) is /shop/ and the
@@ -8,6 +8,7 @@
 //   2. guest GET of each, twice: the second must answer cf-cache-status HIT (UPDATING, STALE, REVALIDATED also pass). A MISS or EXPIRED is read again until HIT or hitWaitMs (30 s; 0 = no wait), pagefeather#1960.
 //   3. approach A: /_ocversions. OBJECT_CACHE_VERSIONS on and the table not complete is red. No table, with the Worker
 //      answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN. Table true with a missing trigger is red always.
+//   4. active WooCommerce: the deployed build id must end in -wooprimed (#1830).
 // The token lives in memory and goes only in the x-spike-token header of an operator request. It is never in the result,
 // in a URL or in a log line. No request that carries it follows a redirect (redirect: 'manual'); a 3xx is red and names
 // the Location host. The origin is the caller's, never one read from a reply (the product page is only a PATH).
@@ -138,6 +139,19 @@ export async function checkSite({
       paths = ['/', '/shop/'];
       if (r.status !== 200) fail(`product page: GET /wp-json/wc/store/v1/products answered [${r.status}] (WooCommerce is on); no product page to check`);
       else {
+        const [path, field] = kind === 'a' ? ['/_cron-build', 'worker'] : ['/_build', 'build'];
+        const reply = await get('op', path);
+        let build;
+        if (reply.status === 200) {
+          try { build = JSON.parse(reply.text)?.[field]; } catch {}
+        }
+        if (typeof build !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(build)) {
+          fail(`WooCommerce OPcache: cannot verify the build id from ${path} (HTTP ${reply.status}); check the deployed build and the operator token`);
+        } else if (build.endsWith('-wooprimed')) {
+          add('PASS', 'WooCommerce OPcache: the deployed build is primed');
+        } else {
+          fail('WooCommerce OPcache: WooCommerce is active on an unprimed build. Rebuild and deploy with WOO_ACTIVE=1');
+        }
         let permalink = '';
         try { const d = JSON.parse(r.text); permalink = Array.isArray(d) && d[0] && typeof d[0].permalink === 'string' ? d[0].permalink : ''; }
         catch { fail('product page: the Store API answer did not parse (fail closed)'); permalink = null; }
