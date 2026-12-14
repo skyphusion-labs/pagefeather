@@ -18,10 +18,10 @@ class CF_Images_Editor extends WP_Image_Editor {
 	const MIME_TYPES = array( 'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif' );
 
 	/** @var string R2 key of the source file. */
-	private $key;
+	protected $key;
 
 	/** @var array Transforms for the Images binding, applied in order. */
-	private $ops = array();
+	protected $ops = array();
 
 	/**
 	 * Sub-sizes waiting to be made. WordPress makes them one at a time; each
@@ -148,7 +148,7 @@ class CF_Images_Editor extends WP_Image_Editor {
 		return $job;
 	}
 
-	private function render( $dest_key, $mime, $return_body ) {
+	protected function render( $dest_key, $mime, $return_body ) {
 		$op = array(
 			'op'     => 'image',
 			'src'    => $this->key,
@@ -171,7 +171,7 @@ class CF_Images_Editor extends WP_Image_Editor {
 			$filename = $this->generate_filename( null, null, $extension );
 		}
 		if ( 0 !== strpos( $filename, 'r2://' ) ) {
-			return new WP_Error( 'image_save_error', 'CF_Images_Editor: the destination is not on R2.', $filename );
+			return new WP_Error( 'image_save_error', __( 'The image editor destination must be in object storage.' ), $filename );
 		}
 		$r = $this->render( R2_Uploads_Stream::key( $filename ), $mime_type, false );
 		if ( ! $r ) {
@@ -227,7 +227,7 @@ class CF_Images_Editor extends WP_Image_Editor {
 		list( , , $mime_type ) = $this->get_output_format( null, $mime_type );
 		$r = $this->render( null, $mime_type, true );
 		if ( ! $r ) {
-			return new WP_Error( 'image_stream_error', 'CF_Images_Editor: render failed.' );
+			return new WP_Error( 'image_stream_error', __( 'Image Editor Save Failed' ) );
 		}
 		header( 'Content-Type: ' . $mime_type );
 		echo base64_decode( $r['body'] ); // phpcs:ignore

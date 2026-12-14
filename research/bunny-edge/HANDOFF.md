@@ -67,13 +67,47 @@ commands. SQLite also accepts `--snapshot` for daily backups. See the
 monitoring. Run the offline example checks with
 `python3 -B research/bunny-edge/deploy-example-test.py`.
 
+### Use an existing MySQL server
+
+Use the same MySQL build with a dedicated, empty schema and a user scoped
+to that schema. Grant the user `SELECT`, `INSERT`, `UPDATE`, `DELETE`,
+`CREATE`, `DROP`, `ALTER`, and `INDEX` on the schema. Use direct grants
+without delegation. Allow MySQL connections from the installing
+workstation and the Bunny locations that serve the site.
+
+Set `mysql_config` to a JSON file owned by the current user with mode
+`0600`. Include `host`, `port` (an integer), `database`, `user`, and
+`password`. The [Azure database helper](../../deploy/azure-mysql/README.md)
+can produce this file for a server you manage. Set `public_ca_bundle` to
+the public PEM bundle that verifies the server hostname.
+
+```sh
+python3 -B research/bunny-edge/deploy-example.py up "$run_dir" \
+  --bunny-key-file "$bunny_key_file" --assets "$fixture_dir" \
+  --mysql-config "$mysql_config" --mysql-ca "$public_ca_bundle"
+```
+
+The installer checks TLS, schema scope, and emptiness before creating
+Bunny resources. It checks the schema again before installing WordPress.
+The same `down` command removes the Bunny resources and keeps your MySQL
+server, schema, and user. If a failed run wrote tables, use a new empty
+schema for the next attempt.
+
 ### Verify the WordPress cache policy
 
-The automated example disables CDN caching on the WordPress Pull Zone and
-leaves the separate asset zone available for caching. It installs two Edge
-Rules to restore WordPress's browser `Cache-Control` value or remove the
-header when WordPress omitted it. The script sends the original value in
-`X-Pagefeather-Cache-Control` for the rules to read.
+The installer sets the public asset Pull Zone to a one-hour CDN cache
+and keeps the WordPress Pull Zone uncached. The same defaults apply
+with WooCommerce. WordPress marks logged-in, preview, and private pages,
+including the configured cart, checkout, and account pages. The script
+also applies Pagefeather's request rules for WordPress and WooCommerce
+cookies, sensitive URLs, and authenticated requests. Responses that set
+cookies receive a private, no-store browser policy.
+
+Two Edge Rules restore the resulting browser `Cache-Control` header or
+remove that header when WordPress omitted it. The script sends the
+policy in `X-Pagefeather-Cache-Control` for the rules to read. Guest HTML
+stays dynamic until content changes can invalidate cached pages across
+Bunny locations.
 
 For a manual SQLite fixture, apply the same settings before running the
 smoke. Set the WordPress Pull Zone's cache time override to zero, browser
@@ -92,6 +126,48 @@ the administrator. It checks the dashboard and a missing URL, then reads
 the guest post again. It fails if a dynamic response is served from cache,
 the browser policy is wrong, or the guest sees the administrator toolbar.
 The command does not run the upstream suite.
+
+### Verify the WordPress firewall
+
+The installer adds Edge Rules that block sensitive WordPress paths and
+XML-RPC. It also enables Bunny Shield Basic on the site Pull Zone.
+Shield applies its managed WAF in block mode and limits login form
+submissions to five per IP in ten seconds, with a thirty-second block.
+Keep the admin login page, REST, checkout, and scheduled job routes
+available for normal traffic. The installer disables WAF request header
+and body logging and lets larger bodies proceed without Shield
+inspection so WordPress uploads can use the applicable runtime limit.
+Bunny Shield Basic includes two rate limit rules and no custom WAF
+rules. [Bunny Shield plans](https://bunny.net/shield/)
+
+### Offload image editing to Bunny Optimizer
+
+Use a separate Bunny Storage zone for temporary image inputs. Connect it
+to an Optimizer-enabled Pull Zone with Advanced Token Authentication
+and query strings enabled. Keep the site's private media Storage zone
+separate. The image editor checks that unsigned requests are denied
+before it stages input bytes. It signs each transform request, removes
+the temporary object, checks the result's format and dimensions, and
+saves the derivative in the private site media zone.
+
+Pass `--optimizer-config FILE` to `deploy-example.py up` to enable the editor.
+Use a private JSON file with mode `0600` and these string fields.
+
+| Field | Value |
+| --- | --- |
+| `BUNNY_OPTIMIZER_ORIGIN` | The HTTPS `b-cdn.net` URL of the processing Pull Zone. |
+| `BUNNY_OPTIMIZER_TOKEN` | Its Advanced Token Authentication signing key. |
+| `BUNNY_OPTIMIZER_STORAGE_ENDPOINT` | The HTTPS Storage API URL for the staging zone, including the zone name and trailing slash. |
+| `BUNNY_OPTIMIZER_STORAGE_KEY` | The staging zone's Storage API password. |
+
+The editor accepts JPEG, PNG, WebP, and GIF. The current bridge limits
+input and transformed images to 10 MiB and previews returned to PHP to
+2 MiB. Save and thumbnail calls return the metadata for files that have
+been written. The processing Pull Zone and staging Storage belong to the
+operator. The example uses them only for image transforms. Optimizer is
+a paid feature. [Optimizer pricing](https://bunny.net/pricing/optimizer/),
+[Dynamic Images](https://bunny.net/docs/optimizer/dynamic-images/overview),
+[Advanced Token Authentication](https://bunny.net/docs/cdn/security/token-authentication/advanced)
 
 ### Installation stages
 

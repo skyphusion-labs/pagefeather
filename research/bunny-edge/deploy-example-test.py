@@ -1,4 +1,5 @@
 """Offline checks for the disposable Bunny/Azure deployment example."""
+import base64
 import importlib.util
 import json
 import os
@@ -41,6 +42,69 @@ class ExampleTest(unittest.TestCase):
             path.touch()
         self.assertEqual([key for key, _ in example.public_files(self.directory)],
                          ['wp-admin/css/common.css', 'wp-includes/js/jquery.js'])
+
+    def test_external_mysql_preflight_accepts_only_a_private_empty_scoped_schema(self):
+        config = self.directory / 'external.json'
+        config.write_text(json.dumps({
+            'host': 'db.example.test', 'port': 3307, 'database': 'wordpress',
+            'user': 'pfwp', 'password': 'fixture # password',
+        }))
+        config.chmod(0o644)
+        ca = self.directory / 'ca.pem'
+        with self.assertRaisesRegex(ValueError, 'private'):
+            example.external_mysql_config(config, ca)
+        config.chmod(0o600)
+        ca.write_text('-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n')
+        credentials = example.external_mysql_config(config, ca)
+        scoped = 'GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX ON `wordpress`.* TO `pfwp`@`%`'
+        with patch.object(example, 'command', return_value='wordpress\t0\n' + scoped) as cli:
+            example.check_external_mysql(credentials, ca)
+        argv, _ = cli.call_args.args
+        self.assertIn('--ssl-mode=VERIFY_IDENTITY', argv)
+        self.assertNotIn(credentials['password'], repr(argv))
+        self.assertEqual(cli.call_args.kwargs['env']['MYSQL_PWD'], credentials['password'])
+        for output in ('wordpress\t1\n' + scoped, 'other\t0\n' + scoped,
+                       'wordpress\t0\nGRANT ALL PRIVILEGES ON *.* TO `pfwp`@`%`'):
+            with (patch.object(example, 'command', return_value=output),
+                  self.assertRaises(ValueError)):
+                example.check_external_mysql(credentials, ca)
+
+    def test_optimizer_config_requires_a_private_complete_credential_file(self):
+        config = self.directory / 'optimizer.json'
+        values = {
+            'BUNNY_OPTIMIZER_ORIGIN': 'https://image-zone.b-cdn.net',
+            'BUNNY_OPTIMIZER_TOKEN': 'test-optimizer-token',
+            'BUNNY_OPTIMIZER_STORAGE_ENDPOINT': 'https://ny.storage.bunnycdn.com/staging-zone/',
+            'BUNNY_OPTIMIZER_STORAGE_KEY': 'test-optimizer-storage-key',
+        }
+        config.write_text(json.dumps(values))
+        config.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, 'private'):
+            example.optimizer_config(config)
+        config.chmod(0o600)
+        self.assertEqual(example.optimizer_config(config), values)
+        values['BUNNY_OPTIMIZER_ORIGIN'] = 'https://image-zone.b-cdn.net/path'
+        config.write_text(json.dumps(values))
+        with self.assertRaisesRegex(ValueError, 'credential fields'):
+            example.optimizer_config(config)
+
+    def test_external_mysql_teardown_never_removes_the_database(self):
+        run = example.Deployment(self.directory, 'test-key', {
+            'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
+        })
+        with (patch.object(run, 'down_bunny') as bunny,
+              patch.object(run, 'down_sqlite') as sqlite,
+              patch.object(run, 'down_azure') as azure):
+            run.down()
+        bunny.assert_called_once()
+        sqlite.assert_not_called()
+        azure.assert_not_called()
+        self.assertTrue(run.state['removed'])
+        with self.assertRaisesRegex(ValueError, 'ledger'):
+            example.Deployment(self.directory, 'test-key', {
+                'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
+                'subscription': self.run.subscription,
+            })
 
     def test_exact_published_firewall_ranges(self):
         feed = '192.0.2.18\n192.0.2.15\n198.51.100.1\n192.0.2.16\n192.0.2.15\n'
@@ -101,6 +165,54 @@ class ExampleTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'state Failed'):
                 self.run.provision_firewall('192.0.2.80', [('198.51.100.1', '198.51.100.2')])
 
+    def test_reads_only_the_terraform_deployment_output(self):
+        values = {'site_name': self.name, 'asset_id': 4, 'asset_zone_id': 6, 'media_id': 5}
+        with patch.object(example, 'command', return_value=json.dumps(values)) as terraform:
+            self.assertEqual(example.terraform_storage(self.directory), values)
+        self.assertEqual(terraform.call_args.args[0][2:], ['output', '-json', 'deployment'])
+        for invalid in ({**values, 'media_id': True}, {**values, 'asset_id': 5}, {**values, 'site_name': 'other'}):
+            with (patch.object(example, 'command', return_value=json.dumps(invalid)),
+                  self.assertRaisesRegex(ValueError, 'Terraform deployment output')):
+                example.terraform_storage(self.directory)
+
+    def test_terraform_storage_is_verified_and_retained(self):
+        run = example.Deployment(self.directory, 'key', {
+            'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
+            'storage_owner': 'terraform', 'asset_id': 4, 'asset_zone_id': 6, 'media_id': 5,
+        })
+        asset = {'Id': 4, 'Name': self.name + '-assets', 'StorageHostname': 'ny.storage.bunnycdn.com'}
+        media = {'Id': 5, 'Name': self.name + '-media', 'StorageHostname': 'ny.storage.bunnycdn.com',
+                 'PullZones': [], 'Password': 'test-zone-key'}
+        zone = {'Id': 6, 'Name': asset['Name'], 'StorageZoneId': 4,
+                'CacheControlMaxAgeOverride': 3600, 'CacheErrorResponses': False}
+        script = {'id': 3, 'hostname': 'https://site.bunny.run'}
+        with (patch.object(run, 'bunny', return_value=script) as cli,
+              patch.object(run, 'find', return_value=None),
+              patch.object(run, 'bunny_api', side_effect=[(200, asset), (200, media), (200, zone), (200, media)]),
+              patch.object(run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'}),
+              patch.object(run, 'configure_asset_cache') as asset_cache,
+              patch.object(run, 'configure_wordpress_cache'),
+              patch.object(run, 'configure_wordpress_security')):
+            _, found, media_cfg = run.provision_bunny()
+        self.assertEqual(found['PullZone']['id'], 6)
+        self.assertEqual(media_cfg['accessKey'], 'test-zone-key')
+        self.assertEqual(cli.call_count, 1)
+        asset_cache.assert_not_called()
+        with (patch.object(run, 'terraform_zones', return_value=(asset, media)),
+              patch.object(run, 'find', return_value=script),
+              patch.object(run, 'bunny') as create,
+              self.assertRaisesRegex(RuntimeError, 'already uses')):
+            run.provision_bunny()
+        create.assert_not_called()
+
+        with (patch.object(run, 'remove_bunny') as delete, patch.object(run, 'owned_bunny', return_value=script)):
+            run.down_bunny()
+        self.assertEqual([call.args[:2] for call in delete.call_args_list], [('pullzone', 7), ('compute/script', 3)])
+
+        with (patch.object(run, 'bunny_api', side_effect=[(200, asset), (200, media), (200, {**zone, 'StorageZoneId': 5})]),
+              self.assertRaisesRegex(RuntimeError, 'do not match Terraform')):
+            run.terraform_zones()
+
     def test_bunny_provisions_public_assets_and_private_media_and_persists_ids(self):
         answers = [
             {'id': 3, 'hostname': 'https://test.bunny.run'},
@@ -110,10 +222,14 @@ class ExampleTest(unittest.TestCase):
         api = [(200, {'Name': self.name + '-media', 'PullZones': [], 'Password': 'test-zone-key'})]
         with (patch.object(self.run, 'bunny', side_effect=answers) as cli,
               patch.object(self.run, 'configure_wordpress_cache') as cache,
+              patch.object(self.run, 'configure_asset_cache') as asset_cache,
+              patch.object(self.run, 'configure_wordpress_security') as security,
               patch.object(self.run, 'bunny_api', side_effect=api),
               patch.object(self.run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'})):
             _, _, media = self.run.provision_bunny()
         cache.assert_called_once_with(7)
+        asset_cache.assert_called_once_with(6)
+        security.assert_called_once_with(7)
         self.assertIn('--pull-zone', cli.call_args_list[1].args)
         self.assertIn('--no-pull-zone', cli.call_args_list[2].args)
         self.assertEqual(media['accessKey'], 'test-zone-key')
@@ -150,6 +266,55 @@ class ExampleTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'Edge Rule'):
                 self.run.configure_wordpress_cache(7)
 
+    def test_asset_cache_is_applied_and_verified_on_the_asset_zone(self):
+        settings = {'CacheControlMaxAgeOverride': 3600, 'CacheErrorResponses': False}
+        with patch.object(self.run, 'bunny_api', return_value=(200, settings)) as api:
+            self.run.configure_asset_cache(6)
+        api.assert_any_call('POST', '/pullzone/6', body=settings)
+        api.assert_any_call('GET', '/pullzone/6')
+        with patch.object(self.run, 'bunny_api', return_value=(200, {})), self.assertRaisesRegex(
+                RuntimeError, 'asset Pull Zone'):
+            self.run.configure_asset_cache(6)
+
+    def test_shield_is_basic_with_managed_rules_and_post_login_limit(self):
+        zone = {'shieldZoneId': 11, 'pullZoneId': 7, 'planType': 0, 'wafEnabled': True,
+                'wafExecutionMode': 1, 'learningMode': False, 'wafRequestHeaderLoggingEnabled': False,
+                'requestBodyLoggingEnabled': False, 'wafRequestBodyLimitAction': 2,
+                'wafResponseBodyLimitAction': 2}
+        rate_limits = []
+        calls = []
+        zone_created = False
+
+        def api(method, path, **kwargs):
+            nonlocal zone_created
+            calls.append((method, path))
+            if path == '/shield/shield-zone/get-by-pullzone/7':
+                if zone_created:
+                    return 200, {'data': zone}
+                return 202, {'error': {'errorKey': 'not_found_or_unauthorised_access.shieldzone'}}
+            if path == '/shield/shield-zone' and method == 'POST':
+                self.assertEqual(kwargs['body']['pullZoneId'], 7)
+                self.assertEqual(kwargs['body']['shieldZone']['planType'], 0)
+                zone_created = True
+                return 200, {}
+            if path == '/shield/rate-limits/11':
+                return 200, {'data': rate_limits}
+            self.assertEqual((method, path), ('POST', '/shield/rate-limit'))
+            body = kwargs['body']
+            self.assertEqual(body['shieldZoneId'], 11)
+            rule = body['ruleConfiguration']
+            self.assertEqual(rule['counterKeyType'], 0)
+            self.assertEqual(rule['requestCount'], 5)
+            self.assertEqual(rule['chainedRuleConditions'][0]['value'], 'POST')
+            rate_limits.append({**body, 'id': 13})
+            return 200, rate_limits[0]
+
+        with patch.object(self.run, 'bunny_api', side_effect=api):
+            self.run.configure_shield(7)
+            self.run.configure_shield(7)
+        self.assertEqual(calls.count(('POST', '/shield/shield-zone')), 1)
+        self.assertEqual(calls.count(('POST', '/shield/rate-limit')), 1)
+
     def test_up_packages_fixture_secrets_and_publishes_after_install(self):
         for name in ('php.wasm', 'site.zip', 'ca.pem'):
             (self.directory / name).write_bytes(b'fixture')
@@ -178,6 +343,48 @@ class ExampleTest(unittest.TestCase):
         self.assertIn(credentials['password'], (run_dir / 'site.env').read_text())
         self.assertEqual((run_dir / 'site.env').stat().st_mode & 0o777, 0o600)
         self.assertTrue(self.run.state['published'])
+
+    def test_up_installs_on_external_mysql_using_only_a_site_secret(self):
+        for name in ('php.wasm', 'site.zip'):
+            (self.directory / name).touch()
+        ca = self.directory / 'ca.pem'
+        ca.write_text('-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n')
+        directory = self.directory / 'run'
+        directory.mkdir()
+        run = example.Deployment(directory, 'test-key', {
+            'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
+        })
+        credentials = {'host': 'db.example.test', 'port': 3307, 'user': 'pfwp',
+                       'database': 'wordpress', 'password': 'fixture # password\n'}
+        args = SimpleNamespace(assets=self.directory, external_mysql=credentials, mysql_ca=ca,
+                               font=None, public_assets=None, wordpress_only=True,
+                               optimizer={'BUNNY_OPTIMIZER_TOKEN': 'test-only-signing-token',
+                                          'BUNNY_OPTIMIZER_STORAGE_KEY': 'test-only-storage-secret'})
+        script = {'id': 7, 'hostname': 'https://test.bunny.run'}
+        asset = {'Id': 2, 'PullZone': {'url': 'https://assets.b-cdn.net'}}
+        media = {'endpoint': 'https://ny.storage.bunnycdn.com/test-media/', 'accessKey': 'test-media-key'}
+        steps = []
+        with (patch.object(run, 'provision_azure') as azure, patch.object(run, 'provision_sqlite') as sqlite,
+              patch.object(run, 'provision_bunny', return_value=(script, asset, media)),
+              patch.object(run, 'bunny', side_effect=lambda *args: steps.append(args)),
+              patch.object(example, 'check_external_mysql', side_effect=lambda *args: steps.append(('preflight',))),
+              patch.object(example, 'command', side_effect=lambda args, label, **kw: steps.append((label, *args))),
+              patch.object(example, 'http', return_value=(200, b'Pagefeather Bunny research'))):
+            run.up(args, [])
+        azure.assert_not_called()
+        sqlite.assert_not_called()
+        self.assertEqual(steps[-4], ('preflight',))
+        self.assertEqual(steps[-3][0], 'Prepare WordPress')
+        self.assertIn('--allow-net=db.example.test:3307', steps[-3])
+        self.assertEqual(steps[-2][:3], ('scripts', 'env', 'push'))
+        secret_names = steps[-2][-1].split(',')
+        self.assertIn('BUNNY_MYSQL_PASSWORD_B64', secret_names)
+        self.assertIn('BUNNY_OPTIMIZER_TOKEN', secret_names)
+        self.assertIn('BUNNY_OPTIMIZER_STORAGE_KEY', secret_names)
+        self.assertNotIn('test-only-signing-token', repr(steps))
+        env = dict(line.split('=', 1) for line in (directory / 'site.env').read_text().splitlines())
+        self.assertNotIn('BUNNY_MYSQL_PASSWORD', env)
+        self.assertEqual(base64.b64decode(env['BUNNY_MYSQL_PASSWORD_B64']).decode(), credentials['password'])
 
     def test_teardown_records_script_pull_zone_and_removes_azure_after_bunny_error(self):
         self.run.state.update(script_id=3, asset_id=4, asset_zone_id=6, media_id=5)
@@ -238,14 +445,30 @@ class ExampleTest(unittest.TestCase):
             self.assertNotIn('WP_PASSWORD', os.environ)
         self.assertFalse((run / 'env').exists())
 
+    def test_removes_login_limit_and_disables_detached_shield(self):
+        self.run.state['shield_zone_id'] = 11
+        zone = {'pullZoneId': 7, 'shieldZoneId': 11, 'planType': 0, 'wafEnabled': True}
+        rule = {'id': 13, 'shieldZoneId': 11, 'ruleName': 'Pagefeather WordPress login submissions'}
+        with patch.object(self.run, 'bunny_api', side_effect=[
+            (200, {'data': zone}), (200, {'data': [rule]}), (200, None), (200, None),
+            (200, {'data': {**zone, 'wafEnabled': False}}), (200, {'data': []}),
+        ]) as api:
+            self.run.down_shield(7)
+        api.assert_any_call('DELETE', '/shield/rate-limit/13', statuses=(200, 202, 204, 404))
+        api.assert_any_call('PATCH', '/shield/shield-zone',
+                            body={'shieldZoneId': 11, 'shieldZone': {'wafEnabled': False}}, statuses=(200, 202))
+
     def test_successful_teardown_uses_recorded_ids_and_removes_credentials(self):
         self.run.state.update(script_id=3, script_zone_id=7, script_zone_name='test-edge',
-                              asset_id=4, asset_zone_id=6, media_id=5)
+                              asset_id=4, asset_zone_id=6, media_id=5, shield_zone_id=11)
         (self.directory / 'site.env').write_text('test secret')
         with (patch.object(self.run, 'owned_bunny', return_value={'Name': self.name}),
-              patch.object(self.run, 'remove_bunny') as remove, patch.object(self.run, 'down_azure') as azure):
+              patch.object(self.run, 'remove_bunny') as remove,
+              patch.object(self.run, 'bunny_api', return_value=(202, {})) as api,
+              patch.object(self.run, 'down_azure') as azure):
             self.run.down()
         self.assertEqual([call.args[1] for call in remove.call_args_list], [7, 3, 6, 4, 5])
+        api.assert_called_once_with('GET', '/shield/shield-zone/get-by-pullzone/7', statuses=(200, 202, 404))
         azure.assert_called_once()
         self.assertFalse((self.directory / 'site.env').exists())
         self.assertTrue(self.run.state['removed'])

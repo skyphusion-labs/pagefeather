@@ -13,6 +13,25 @@ if ( ! function_exists( 'post_message_to_js' ) ) {
 	return;
 }
 
+// WordPress knows the actual WooCommerce pages even when the merchant changes their slugs.
+if ( defined( 'PAGEFEATHER_BUNNY_CACHE_POLICY' ) && PAGEFEATHER_BUNNY_CACHE_POLICY ) {
+	function skyphusion_bunny_private_page() {
+		return is_user_logged_in() || is_admin() || is_preview() || is_404()
+			|| ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE )
+			|| ( function_exists( 'is_cart' ) && ( is_cart() || is_checkout() || is_account_page() ) );
+	}
+
+	add_filter( 'wp_headers', static function ( $headers ) {
+		return skyphusion_bunny_private_page() ? array_merge( $headers, wp_get_nocache_headers() ) : $headers;
+	}, PHP_INT_MAX );
+
+	add_action( 'template_redirect', static function () {
+		if ( skyphusion_bunny_private_page() ) {
+			nocache_headers();
+		}
+	}, PHP_INT_MAX );
+}
+
 /*
  * Why a purge was asked (#704): a hook and a NAME only, never a value. An ordinary checkout asked
  * about one purge per order on pf628 (2026-11-15), and every sent purge empties every cached page of

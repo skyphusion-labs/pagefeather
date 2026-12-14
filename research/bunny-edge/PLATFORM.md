@@ -28,7 +28,8 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
 ## Where the deployment needs more evidence
 
 - **Cache policy.** The installer now bypasses CDN caching for WordPress and
-  preserves the browser header with Edge Rules. The live SQLite smoke passed
+  enforces private browser responses in WordPress and the runtime, and
+  restores the browser policy with Edge Rules. The live SQLite smoke passed
   guest and logged-in post reads, the dashboard, a guest 404, and a second
   guest read after login. Static content still cached on the separate asset
   zone. Before enabling guest HTML caching, verify cart and checkout,
@@ -53,7 +54,8 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
   authenticated HTTP tick, a database lease, and a SQL mail outbox. The
   [background jobs design](BACKGROUND-JOBS.md) covers the managed wake,
   retry, snapshot, and failure checks.
-- **Access and multi-site.** Shield controls traffic. An admin identity gate
+- **Access and multi-site.** The installer enables Shield Basic and checks
+  the POST login limit on the site Pull Zone. An admin identity gate
   would need its own identity provider and verification in the Edge Script.
   Keep the first multi-site model one script, database, and media zone per site.
   Read account quotas before provisioning. Validate release rollback and
@@ -61,13 +63,16 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
 
 ## Installation sequence
 
-1. **Unify the research installer.** Add Bunny Database and bring-your-own
-   MySQL as explicit choices alongside the Azure example. Reuse the resource
-   ledger, artifact digests, and health checks. Verify that a second invocation
-   can resume after partial provisioning. Use the system hostname for this pass.
-2. **Add Terraform and package commands.** Follow the existing split between
-   infrastructure and artifact deployment. Pin the Bunny provider, verify its
-   resource behavior, and write explicit database regions into state. Import the
+1. **Unify the research installer.** The example accepts Bunny Database,
+   a disposable Azure server, or an operator-owned MySQL schema. All three use
+   the resource ledger, artifact digests, and health checks. Verify that a
+   second invocation can resume after partial provisioning. Use the system
+   hostname for this pass.
+2. **Add Terraform and package commands.** The [initial deployment](../../deploy/bunny/README.md)
+   manages Storage and the asset Pull Zone in Terraform. The installer manages
+   the script, its site policy, and the WordPress fixture. A fresh Storage
+   apply passed API readback and the second plan had no changes. Write
+   explicit database regions into state when Terraform takes ownership. Import the
    script's generated Pull Zone when needed so one owner manages it. Upload and
    publish versioned artifacts from the operator CLI. Use site credentials in
    scripts and keep the provisioning key out of the data plane. Expose the
