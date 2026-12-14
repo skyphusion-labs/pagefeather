@@ -580,10 +580,14 @@ if __name__ == "__main__":
         sys.exit(diff(sys.argv[2], sys.argv[3]))
     elif cmd == "seed":
         seed(sys.argv[2:])
-    elif cmd == "dbsnapshot":
-        sys.exit(dbsnapshot(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]))
-    elif cmd == "dbrestore":
-        sys.exit(dbrestore(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]))
+    elif cmd in ("dbsnapshot", "dbrestore"):
+        if len(sys.argv) != 5:
+            sys.exit(f"usage: snapshot.py {cmd} ORIGIN BUCKET KEY (set SPIKE_TOKEN)")
+        token = os.environ.get("SPIKE_TOKEN")
+        if not token:
+            sys.exit("SPIKE_TOKEN is required")
+        action = dbsnapshot if cmd == "dbsnapshot" else dbrestore
+        sys.exit(action(sys.argv[2], token, sys.argv[3], sys.argv[4]))
     elif cmd == "fresh":
         sys.exit(fresh(sys.argv[2:]))
     else:

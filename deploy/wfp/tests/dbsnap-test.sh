@@ -29,8 +29,8 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 start() { rm -f "$T/port"; python3 -I "$HERE/fake-dbsnap.py" "$T/port" "$1" >/dev/null 2>&1 & echo $!; for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done; }
-snap() { WFP_S3_ENDPOINT="$1" WFP_S3_KEY_ID=k WFP_S3_SECRET=s python3 -I "$SNAP" dbsnapshot "$1" tok b "$2"; }
-restore() { WFP_S3_ENDPOINT="$1" WFP_S3_KEY_ID=k WFP_S3_SECRET=s python3 -I "$SNAP" dbrestore "$1" tok b "$2"; }
+snap() { WFP_S3_ENDPOINT="$1" WFP_S3_KEY_ID=k WFP_S3_SECRET=s SPIKE_TOKEN=tok python3 -I "$SNAP" dbsnapshot "$1" b "$2"; }
+restore() { WFP_S3_ENDPOINT="$1" WFP_S3_KEY_ID=k WFP_S3_SECRET=s SPIKE_TOKEN=tok python3 -I "$SNAP" dbrestore "$1" b "$2"; }
 
 for c in ok:0:true big:0:'"rows": 40000' export-empty:1:export export-500:1:export readback-truncate:1:readback put-500:1:put; do
   mode=${c%%:*}; rest=${c#*:}; rc=${rest%%:*}; want=${rest#*:}

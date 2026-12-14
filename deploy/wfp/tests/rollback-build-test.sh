@@ -90,6 +90,7 @@ entry_data_hold() { cat "$T/hold" 2>/dev/null; }
 # The stand-in snapshot.py (#515): dbsnapshot stores, dbrestore exits STUB_RESTORE (0 by default).
 cat > "$T/snap.py" <<'PY2'
 import json, os, sys
+assert len(sys.argv) == 5 and os.environ.get("SPIKE_TOKEN") == "SECRET-SPIKE-TOKEN"
 open(os.environ["SNAPLOG"], "a").write(sys.argv[1] + "\n")
 if sys.argv[1] == "dbrestore" and os.environ.get("STUB_RESTORE", "0") != "0":
     print(json.dumps({"ok": False, "stage": "import", "part": 6, "parts": 17, "status": 502, "attempts": 3})); sys.exit(1)
@@ -215,7 +216,7 @@ key=$(cat "$T/hold" 2>/dev/null)
 check "  the entry is marked with the snapshot key" "$([[ $key == siteb/$LIVE_B-*.ndjson ]] && echo marked || echo "[$key]")" marked
 check "  the log says the hold is recorded (read back)" "$(grep -c "the hold is recorded (data_hold=$key, read back)" "$T/out")" 1
 check "  it prints the restore command" "$(grep -c '  restore it:  deploy/wfp/site restore siteb ' "$T/out")" 1
-check "  and the by-hand dbrestore with the bucket and key" "$(grep -c "snapshot.py dbrestore https://127.0.0.1:9 .* ${BKT:-wp-wfp}-siteb-media $key" "$T/out")" 1
+check "  and the by-hand dbrestore with the bucket and key" "$(grep -c "SPIKE_TOKEN=.*snapshot.py dbrestore https://127.0.0.1:9 ${BKT:-wp-wfp}-siteb-media $key" "$T/out")" 1
 check "  no secret is printed (the spike token)" "$(grep -c 'SECRET-SPIKE-TOKEN' "$T/out")" 0
 : > "$T/snap.log"
 run_update "$LIVE_B" NO_SNAPSHOT=0

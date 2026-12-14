@@ -248,7 +248,7 @@ entry_data_hold() { # entry_data_hold <site>
 # secret: the token is read from the workspace when the command runs.
 print_restore_help() { # print_restore_help <site> <origin> <bucket> <snapshot key>
   echo "  restore it:  deploy/wfp/site restore $1            (restores $3/_snapshots/$4, then clears the hold)" >&2
-  echo "  or by hand:  python3 -I deploy/wfp/snapshot.py dbrestore $2 \"\$(cd deploy/wfp/terraform/site && terraform workspace select $1 >/dev/null && terraform output -raw spike_token)\" $3 $4" >&2
+  echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && terraform workspace select $1 >/dev/null && terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $2 $3 $4" >&2
   echo "               (then clear the hold: deploy/wfp/site restore $1, or an apply with -var data_hold=)" >&2
 }
 # sha256 of the rendered user config and the sorted secret key names (#421).
