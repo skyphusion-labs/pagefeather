@@ -70,8 +70,9 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
    hostname for this pass.
 2. **Add Terraform and package commands.** The [initial deployment](../../deploy/bunny/README.md)
    manages Storage and the asset Pull Zone in Terraform. The installer manages
-   the script, its site policy, and the WordPress fixture. Verify the provider's
-   behavior on a fresh apply and write explicit database regions into state. Import the
+   the script, its site policy, and the WordPress fixture. A fresh Storage
+   apply passed API readback and the second plan had no changes. Write
+   explicit database regions into state when Terraform takes ownership. Import the
    script's generated Pull Zone when needed so one owner manages it. Upload and
    publish versioned artifacts from the operator CLI. Use site credentials in
    scripts and keep the provisioning key out of the data plane. Expose the
