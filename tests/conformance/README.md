@@ -178,3 +178,8 @@ Gutenberg 23.6 runs `npm run build`. Its `build.mjs` runs parallel `tsc --build`
     bash tests/conformance/gaps-php-test.sh
 
 Each guard was checked by a mutation: with the guard removed, its own test case fails.
+
+
+### Nonce redaction limits (#2419)
+
+The shape check covers common named nonce fields, including quoted HTML inputs with the name before the value. It has no HTML, multipart, or nested URL parser. It can miss inputs with reversed or unquoted attributes, multipart fields, and nonce keys inside encoded JSON, double-encoded strings, or header arrays. A bare nonce without a key also has no shape to match. The values file masks known values independently of their field name.

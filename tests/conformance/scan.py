@@ -97,6 +97,8 @@ def control():
             "shape-nonce-encoded.log": 'data=_wpnonce%3Daabbccddee%26foo%3D1\n',
             "shape-nonce-redirect.log": 'redirect_to=%2Fwp-admin%2F%3F_wpnonce%3Daabbccddee\n',
             "shape-nonce-encoded-ampersand.log": 'r=a%26_wpnonce%3Daabbccddee%26next%3D1\n',
+            "shape-nonce-prefixed.log": 'wc_ajax_nonce=aabbccddee&closedpostboxesnonce=1122334455\n',
+            "shape-nonce-woocommerce-input.log": '<input name="woocommerce-cart-nonce" value="aabbccddee">\n',
             "shape-nonce-header.log": 'request headers: {"X-WP-Nonce": "5e4d3c2b1a"}\n',
         }
         for n, t in plant.items():

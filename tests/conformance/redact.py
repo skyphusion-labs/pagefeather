@@ -44,9 +44,9 @@ SECRET_KV = re.compile(
     r"(?i)(" + _Q + r"[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|consumer[_-]?key)[\w.-]*" + _Q
     + r"\s*[:=]\s*" + _Q + r")(?!\*\*\*)([^\"'\s,;&}\])\\]{3,})")
 WP_NONCE = re.compile(
-    r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))(" + _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce|x-wp-nonce|nonce|security)" + _Q
+    r"(?i)(?:(?<![\w.-])|(?<=%26)|(?<=%3F))(" + _Q + r"(?:_wpnonce(?:_[\w-]+)?|_ajax_nonce(?:-[\w-]+)?|[\w-]*_nonce|ajax_nonce|closedpostboxesnonce|x-wp-nonce|nonce|security)" + _Q
     + r"\s*(?:[:=]|%3D)\s*" + _Q
-    + r"|\bname\s*=\s*[\"'](?:_wpnonce(?:_[\w-]+)?|_ajax_nonce)[\"'][^<>]{0,512}?\svalue\s*=\s*[\"'])"
+    + r"|\bname\s*=\s*[\"'](?:_wpnonce(?:_[\w-]+)?|_ajax_nonce|nonce|security|woocommerce-[\w-]+-nonce)[\"'][^<>]{0,512}?\svalue\s*=\s*[\"'])"
     + r"(?!\*\*\*)((?:[^%\"'\s,;&}\])\\<>]|%(?!26)){3,})")
 BINARY_EXT = (".zip", ".png", ".webm", ".jpg", ".jpeg", ".gz", ".tgz")
 ALLOW_EXT = (".log", ".json", ".txt")

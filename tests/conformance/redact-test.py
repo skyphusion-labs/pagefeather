@@ -37,6 +37,12 @@ for label, text, expected in (
 ):
     ok("nonce: " + label, redact.redact_text(text) == (expected, 1))
     ok("nonce: " + label + " is idempotent", redact.redact_text(expected) == (expected, 0))
+for name in ('ajax_nonce', 'wc_ajax_nonce', 'my_plugin_nonce', 'closedpostboxesnonce', '_ajax_nonce-add-meta'):
+    value = f'{name}=aabbccddee'
+    ok("nonce: masks the named field " + name, redact.redact_text(value) == (f'{name}=***', 1))
+for name in ('nonce', 'security', 'woocommerce-cart-nonce'):
+    value = f'<input name="{name}" value="aabbccddee">'
+    ok("nonce: masks the input " + name, redact.redact_text(value) == (f'<input name="{name}" value="***">', 1))
 # ---- #1630 / TM-WC1202 T14: the config-echo shape, mask by value in four encodings, the allowlist ----
 import base64, json, tempfile, urllib.parse, shutil
 echo = ("{ user: 'admin', password: 'DUMMYsitePW12345', \"password\":\"DUMMYsitePW12345\", admin_password=DUMMYsitePW12345, "
