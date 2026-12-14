@@ -218,6 +218,21 @@ check "notable with OBJECT_CACHE_VERSIONS=0: not red" "$rc" 0
 run notable_hdr; rules notable_hdr
 check "notable_hdr: exit 0 (the fail-safe)" "$rc" 0
 check "notable_hdr: a WARN says options stay per request" "$(has x 'WARN  /_ocversions' "$T/out.notable_hdr")" yes
+# pagefeather#2377: the FAIL is opt-in (VERSIONS_REQUIRED=1, set by deploy/wfp/site post_check), never global. A standalone run
+# (unset, empty, 0) keeps the WARN above; required turns the inert or failed install into a FAIL that names the fix.
+for vr in "" 0; do
+  run notable_hdr VERSIONS_REQUIRED=$vr; rules notable_hdr
+  check "notable_hdr, VERSIONS_REQUIRED=[$vr]: still a WARN, exit 0 (a standalone check keeps it)" "$rc/$(has x 'WARN  /_ocversions' "$T/out.notable_hdr")" 0/yes
+done
+run notable_hdr VERSIONS_REQUIRED=1; rules notable_hdr
+check "notable_hdr, VERSIONS_REQUIRED=1: red (exit 1), a FAIL that says the table is a failed or inert install" "$rc/$(has x 'FAIL  /_ocversions' "$T/out.notable_hdr")/$(has x 'failed or inert install' "$T/out.notable_hdr")" 1/yes/yes
+check "notable_hdr, VERSIONS_REQUIRED=1: the FAIL names the way out (OBJECT_CACHE_VERSIONS=0)" "$(has x 'Set OBJECT_CACHE_VERSIONS=0 and run the update again' "$T/out.notable_hdr")" yes
+run notable_hdr VERSIONS_REQUIRED=1 OBJECT_CACHE_VERSIONS=0; rules notable_hdr
+check "notable_hdr, VERSIONS_REQUIRED=1 with OBJECT_CACHE_VERSIONS=0: not red (versions off is a choice, not an inert install)" "$rc" 0
+run good VERSIONS_REQUIRED=1; rules good
+check "good, VERSIONS_REQUIRED=1: a complete table still passes" "$rc" 0
+run good VERSIONS_REQUIRED=2
+check "VERSIONS_REQUIRED=2: refused (exit 2)" "$rc" 2
 
 # pagefeather#1840: with OBJECT_CACHE_VERSIONS unset the doctor reads the site's own setting (objectCacheVersions in the
 # /_ocversions answer) and has no default. An operator value still wins. A setting it cannot read is "could not check", never a pass.

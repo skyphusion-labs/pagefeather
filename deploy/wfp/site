@@ -105,7 +105,20 @@ post_check() {
   if [ "${POST_CHECK:-1}" = 0 ]; then echo "site ${s:-}: the post-install check is SKIPPED (POST_CHECK=0)"; return 0; fi
   # No case inside a $( ): bash 3.2 (macOS /bin/bash, this shebang) ends the $( at the ) of the first case pattern.
   if [ "${WOO_ACTIVE:-}" = 0 ] || [ "${WOO_ACTIVE:-}" = 1 ]; then woo=$WOO_ACTIVE; fi
-  SPIKE_TOKEN=$3 CHECK_KIND=$2 WOO_ACTIVE=$woo OBJECT_CACHE_VERSIONS="${OBJECT_CACHE_VERSIONS:-}" "$ROOT/deploy/doctor" --check "$1"
+  # #2377: this door installs the versions table itself (ocv_install, site.sh up), so a missing table is red here (VERSIONS_REQUIRED=1).
+  # A standalone deploy/doctor --check does not set it and keeps the warning.
+  SPIKE_TOKEN=$3 CHECK_KIND=$2 WOO_ACTIVE=$woo OBJECT_CACHE_VERSIONS="${OBJECT_CACHE_VERSIONS:-}" VERSIONS_REQUIRED=1 "$ROOT/deploy/doctor" --check "$1"
+}
+# #2377: the options versions table of a kind a site with versions on, installed by site update as site.sh up installs it for site
+# add. ocv_install <origin> <kind a|b-dosql> <token>. The gate reads OBJECT_CACHE_VERSIONS as it stands AFTER keep_settings and
+# provider_apply (a PlanetScale site derives 0: no POST), unset counts as on (the render default, as site.sh and deploy.sh read it).
+# It is NOT part of post_check: POST_CHECK=0 skips the check, never the install. The token is an argument of a_ocv_install inside a
+# subshell that sources a-settings.sh, never an exported variable. A complete table is one status read and no POST (a_ocv_install).
+ocv_install() {
+  [ "$2" = a ] || return 0
+  if [ "${OBJECT_CACHE_VERSIONS:-1}" = 0 ]; then echo "site ${s:-}: options versions table: OBJECT_CACHE_VERSIONS=0, none installed"; return 0; fi
+  echo "site ${s:-}: options versions table (kind a, versions on)"
+  ( . "$ROOT/deploy/a-settings.sh" && a_ocv_install "$1" "$3" ) || return 1
 }
 # The operator's PLACEMENT, before a kind a update assigns PLACEMENT for one site (#1502).
 WFP_PLACEMENT_RUN=${PLACEMENT-}
@@ -305,7 +318,11 @@ update_one_inner() {
     # The next update then refused when the live body was {} or targeted.
     kind_a_stamp_placement_record "$bucket" "$WDIR" || echo "site $s: its placement was NOT recorded" >&2
     [ "$SETTINGS_RECORDED" = 1 ] || record_settings "$bucket" "$WDIR" || echo "site $s: its settings were NOT recorded (#558)" >&2
-    rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return 0
+    # #2377: nothing is uploaded, but a site with versions on and no table stays without one unless this installs it. One status
+    # read when the table is complete. Nothing was changed, so a failure has nothing to roll back: the update fails (exit 1).
+    local noop_rc=0
+    ocv_install "$ORIGIN" "$SITE_KIND" "$TOK" || { echo "site $s: nothing to upload, but the options versions table install FAILED (read it above). Fix the cause and run the update again" >&2; noop_rc=1; }
+    rm -rf "$W"; [ -n "$SAVED" ] && rm -rf "$SAVED"; return "$noop_rc"
   fi
   # #558: never upload a config that drops a setting or a secret the LIVE script has, unless
   # DROP_SETTINGS names it. The guard for a site with no record yet, and for any miss of the merge.
@@ -348,6 +365,10 @@ update_one_inner() {
     # The rollback artifact of the build now live (#466), also when the record failed: the code is
     # live either way. Keeps this one and $rollback.
     write_rollback_artifact "$bucket" "$new" "${rollback:-}"
+    # #2377: the options versions table, AFTER the build is verified live and recorded and the rollback artifact is written: a
+    # failed install must not leave a live build with no record. It FAILS the update (rec_rc) and does NOT roll back: the code is
+    # good, and a kind a rollback has nothing to do with a table. A rerun converges (a_ocv_install reads the status first).
+    ocv_install "$ORIGIN" "$SITE_KIND" "$TOK" || { echo "site $s: UPDATED and recorded, but the options versions table install FAILED (read it above); the new build stays live and is NOT rolled back. Fix the cause and run the update again" >&2; rec_rc=1; }
     # psi1205 (#1723): the new build is live and recorded; judge it as a visitor and as the operator. A red check does not roll
     # the code back (the cause is usually a setting, not the code) but the update FAILS, so nothing reads it as done.
     post_check "$ORIGIN" "$SITE_KIND" "$TOK" || { echo "site $s: UPDATED, but the post-install check FAILED (read it above); the new build stays live. Fix the cause and run: SPIKE_TOKEN=... deploy/doctor --check $ORIGIN" >&2; rec_rc=1; }

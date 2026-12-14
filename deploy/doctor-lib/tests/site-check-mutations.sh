@@ -78,6 +78,10 @@ mutate "a wait of 0 still waits" '[ "$waited" -lt "$HIT_WAIT" ] || break' '[ "$w
 mutate "a step of 0 is accepted" '""|*[!0-9]*|0|0[0-9]*) echo "check: SITE_CHECK_HIT_STEP_S' '""|*[!0-9]*) echo "check: SITE_CHECK_HIT_STEP_S'
 mutate "table true, complete false passes" 'TF?) fail' 'TF?) warn'
 mutate "no table passes without the fail-safe header" 'else fail "/_ocversions: $vsrc and the table is incomplete (table false)' 'else warn "/_ocversions: $vsrc and the table is incomplete (table false)'
+# pagefeather#2377: the opt-in FAIL (a required door), and only when asked
+mutate "VERSIONS_REQUIRED=1 still warns on an inert table" '[ "$NO_TABLE" = 1 ] && [ "$REQ" = 1 ]; then fail' '[ "$NO_TABLE" = 1 ] && [ "$REQ" = never ]; then fail'
+mutate "a standalone check fails on an inert table (the FAIL is global)" '[ "$NO_TABLE" = 1 ] && [ "$REQ" = 1 ]; then fail' '[ "$NO_TABLE" = 1 ]; then fail'
+mutate "VERSIONS_REQUIRED is not validated" 'case "$REQ" in ""|0|1) ;; *) echo "check: VERSIONS_REQUIRED is 0 or 1" >&2; exit 2 ;; esac' ':'
 # pagefeather#1840: no default; the site's own setting; an unreadable setting is "could not check", never a pass
 mutate "an unreadable site setting passes" 'if [ -z "$v" ]; then fail "could not check the versions table: /_ocversions has no table' 'if [ -z "$v" ]; then pass "could not check the versions table: /_ocversions has no table'
 mutate "an unset OBJECT_CACHE_VERSIONS defaults to on" 'v=$VERS; vsrc=' 'v=${VERS:-1}; vsrc='
