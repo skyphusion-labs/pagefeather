@@ -86,7 +86,10 @@ tfr() { case "$*" in
     "site apply"*) # the stand-in site map entry: an apply records its data_hold (#515)
       echo "$*" >> "$T/tfr.log"; local a; for a in "$@"; do case "$a" in data_hold=*) printf '%s' "${a#data_hold=}" > "$T/hold" ;; esac; done ;;
     *) return 0 ;; esac; }
-entry_data_hold() { cat "$T/hold" 2>/dev/null; }
+entry_data_hold() {
+  [ "${KV_READ_ERROR:-0}" = 0 ] || return 1
+  [ ! -f "$T/hold" ] || cat "$T/hold"
+}
 # The stand-in snapshot.py (#515): dbsnapshot stores, dbrestore exits STUB_RESTORE (0 by default).
 cat > "$T/snap.py" <<'PY2'
 import json, os, sys
@@ -132,6 +135,10 @@ run_update() { # run_update <id build/ holds at the start> [env...]
   ( export TMPDIR=$TT; APP=$FA; WDIR=$(mktemp -d "$TT/wdir.XXXXXX"); export NO_SNAPSHOT=1 "$@"; rc=0; update_one_inner siteb || rc=$?
     rm -rf "$WDIR"; echo "rc=$rc" ) > "$T/out" 2>&1   # as update_one removes its work dir
 }
+# #2482: a failed read of the hold must leave the site and its data alone.
+: > "$T/snap.log"; : > "$T/tfr.log"
+run_update "$LIVE_B" KV_READ_ERROR=1 NO_SNAPSHOT=0
+check "an unreadable hold refuses update before snapshot, upload or apply" "$(grep -c '^rc=2$' "$T/out"):$(wc -l < "$T/snap.log" | tr -d ' '):$(wc -l < "$WRLOG" | tr -d ' '):$(wc -l < "$T/tfr.log" | tr -d ' ')" "1:0:0:0"
 # THE #464 CASE: the clone last built site A (pf394a's build in the measured run), B is updated,
 # the verify fails. Before the fix, the rollback uploaded A's build to B.
 run_update aaaaaaaaaaaa-wooprimed FORCE_FAIL=verify BKT=c464
