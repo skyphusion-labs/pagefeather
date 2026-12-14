@@ -1,0 +1,9 @@
+resource "cloudflare_hyperdrive_config" "wp" {
+  origin = {
+    scheme     = "mysql"
+    database   = var.mysql_database
+    user       = var.mysql_user
+    password   = var.mysql_password
+    service_id = var.mysql_vpc_service_id
+  }
+}
