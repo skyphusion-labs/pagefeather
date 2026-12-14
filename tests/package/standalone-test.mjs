@@ -61,6 +61,7 @@ function makeCf(init = {}) {
       }
       if (method === 'PATCH') {
         if (!s) return nf(10007);
+        if (st.failTagRepair) return bad(400, 10000);
         const parts = [...init2.body.keys()];
         const settings = JSON.parse(await init2.body.get('settings').text());
         (st.patches = st.patches || []).push({ path, parts, settings, type: init2.body.get('settings').type });
@@ -406,6 +407,22 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const ur = makeCf({ untag: { name: 'blog', afterReads: 1 } }); seed(ur, 'blog', [sa.TAG], WP);
   const rur = await go(['update', 'blog'], ur);
   ok('update: the mark is read again right before the upload', rur.code === 2 && ur.writes().length === 0, `${rur.code} ${ur.writes()}`);
+}
+
+// #2255: update must restore an ownership mark dropped by the upload.
+{
+  const repair = makeCf({ dropTags: true });
+  seed(repair, 'blog', [sa.TAG], WP);
+  const result = await go(['update', 'blog'], repair);
+  ok('update repairs the missing ownership mark and preserves the page cache exports',
+    result.code === 0 && repair.scripts.get('blog').tags.includes(sa.TAG)
+      && repair.patches?.length === 1 && repair.patches[0].settings.exports?.Pages?.cache?.enabled === true);
+
+  const failed = makeCf({ dropTags: true, failTagRepair: true });
+  seed(failed, 'blog', [sa.TAG], WP);
+  const refused = await go(['update', 'blog'], failed);
+  ok('update reports a refused tag repair as an error',
+    /tagWorker.*uploaded WITHOUT/.test(refused.thrown?.message || '') && !failed.scripts.get('blog').tags.includes(sa.TAG));
 }
 
 // ---- R4: a b-dosql remove without --delete-data refuses and names the flag
