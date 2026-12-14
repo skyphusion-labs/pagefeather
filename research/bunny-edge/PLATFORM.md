@@ -68,9 +68,10 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
    the resource ledger, artifact digests, and health checks. Verify that a
    second invocation can resume after partial provisioning. Use the system
    hostname for this pass.
-2. **Add Terraform and package commands.** Follow the existing split between
-   infrastructure and artifact deployment. Pin the Bunny provider, verify its
-   resource behavior, and write explicit database regions into state. Import the
+2. **Add Terraform and package commands.** The [initial deployment](../../deploy/bunny/README.md)
+   manages Storage and the asset Pull Zone in Terraform. The installer manages
+   the script, its site policy, and the WordPress fixture. Verify the provider's
+   behavior on a fresh apply and write explicit database regions into state. Import the
    script's generated Pull Zone when needed so one owner manages it. Upload and
    publish versioned artifacts from the operator CLI. Use site credentials in
    scripts and keep the provisioning key out of the data plane. Expose the

@@ -106,6 +106,18 @@ def optimizer_config(path):
     return values
 
 
+def terraform_storage(directory):
+    data = json.loads(command(['terraform', f'-chdir={directory.resolve()}', 'output', '-json', 'deployment'],
+                              'Read Bunny Terraform outputs'))
+    identifiers = {'asset_id', 'asset_zone_id', 'media_id'}
+    if (not isinstance(data, dict) or set(data) != identifiers | {'site_name'}
+            or not isinstance(data['site_name'], str) or not RUN_NAME.fullmatch(data['site_name'])
+            or any(type(data[key]) is not int or data[key] < 1 for key in identifiers)
+            or data['asset_id'] == data['media_id']):
+        raise ValueError('Invalid Bunny Terraform deployment output')
+    return data
+
+
 def external_mysql_config(path, ca_path):
     data = private_json(path, 'MySQL credential')
     if not isinstance(data, dict) or set(data) != {'host', 'port', 'database', 'user', 'password'}:
@@ -224,6 +236,9 @@ class Deployment:
         self.name = state['name']
         self.backend = state.get('backend', 'mysql')
         self.subscription = state.get('subscription')
+        self.storage_owner = state.get('storage_owner', 'fixture')
+        if self.storage_owner not in ('fixture', 'terraform'):
+            raise ValueError('Invalid Storage owner in the deployment ledger')
         self.database_owner = state.get('database_owner', 'bunny' if self.backend == 'sqlite' else 'azure')
         expected = {'sqlite': ('bunny',), 'mysql': ('azure', 'external')}
         if (not RUN_NAME.fullmatch(self.name) or self.database_owner not in expected.get(self.backend, ())
@@ -503,16 +518,36 @@ class Deployment:
                 raise RuntimeError('Bunny did not apply a Pagefeather Edge Rule')
         return zone
 
+    def terraform_zones(self):
+        _, asset = self.bunny_api('GET', f"/storagezone/{self.state['asset_id']}")
+        _, media = self.bunny_api('GET', f"/storagezone/{self.state['media_id']}")
+        _, zone = self.bunny_api('GET', f"/pullzone/{self.state['asset_zone_id']}")
+        host_pattern = r'(?:[a-z]+\.)?storage\.bunnycdn\.com'
+        if (asset['Name'] != self.name + '-assets' or media['Name'] != self.name + '-media'
+                or zone['Name'] != asset['Name'] or zone.get('StorageZoneId') != asset['Id']
+                or media['PullZones'] or zone.get('CacheControlMaxAgeOverride') != 3600
+                or zone.get('CacheErrorResponses') is not False
+                or any(not re.fullmatch(host_pattern, item['StorageHostname']) for item in (asset, media))):
+            raise RuntimeError('Bunny Storage and Pull Zones do not match Terraform deployment outputs')
+        asset['PullZone'] = {'id': zone['Id'], 'url': f"https://{zone['Name']}.b-cdn.net"}
+        return asset, media
+
+
     def provision_bunny(self):
         print(f'Creating Bunny resources for {self.name}', flush=True)
+        if self.storage_owner == 'terraform':
+            asset, media = self.terraform_zones()
+            if self.find('compute/script', self.name) is not None:
+                raise RuntimeError('A Bunny site already uses this Terraform deployment')
         script = self.bunny('scripts', 'create', self.name, '--type', 'standalone', '--no-link', output=True)
         self.save(script_id=script['id'], origin=script['hostname'])
-        asset = self.bunny('storage', 'zones', 'create', self.name + '-assets', '--region', 'NY',
-                           '--tier', 'hdd', '--pull-zone', '--no-link', '--force', output=True)
-        self.save(asset_id=asset['Id'], asset_zone_id=asset['PullZone']['id'])
-        media = self.bunny('storage', 'zones', 'create', self.name + '-media', '--region', 'NY',
-                            '--tier', 'hdd', '--no-pull-zone', '--no-link', '--force', output=True)
-        self.save(media_id=media['Id'])
+        if self.storage_owner == 'fixture':
+            asset = self.bunny('storage', 'zones', 'create', self.name + '-assets', '--region', 'NY',
+                               '--tier', 'hdd', '--pull-zone', '--no-link', '--force', output=True)
+            self.save(asset_id=asset['Id'], asset_zone_id=asset['PullZone']['id'])
+            media = self.bunny('storage', 'zones', 'create', self.name + '-media', '--region', 'NY',
+                               '--tier', 'hdd', '--no-pull-zone', '--no-link', '--force', output=True)
+            self.save(media_id=media['Id'])
         for _ in range(15):
             script_zone = self.script_zone(script['id'])
             if script_zone is not None:
@@ -522,7 +557,8 @@ class Deployment:
             raise RuntimeError('Could not locate the Edge Script pull zone')
         self.save(script_zone_id=script_zone['Id'], script_zone_name=script_zone['Name'])
         self.configure_wordpress_cache(script_zone['Id'])
-        self.configure_asset_cache(asset['PullZone']['id'])
+        if self.storage_owner == 'fixture':
+            self.configure_asset_cache(asset['PullZone']['id'])
         self.configure_wordpress_security(script_zone['Id'])
         _, media_info = self.bunny_api('GET', f"/storagezone/{media['Id']}")
         if media_info['Name'] != self.name + '-media' or media_info['PullZones']:
@@ -605,7 +641,7 @@ class Deployment:
     def down_bunny(self):
         # Capture the automatically linked pull zone before removing the script.
         script_id = self.state.get('script_id')
-        if script_id is None:
+        if script_id is None and self.storage_owner == 'fixture':
             found = self.find('compute/script', self.name)
             script_id = found['Id'] if found else None
         if script_id is not None and 'script_zone_id' not in self.state:
@@ -621,18 +657,19 @@ class Deployment:
                 raise RuntimeError('Refusing to delete a pull zone without its fixture Edge Script')
         if script_id is not None:
             self.remove_bunny('compute/script', script_id, self.name)
-        for kind, field, suffix in (
-            ('pullzone', 'asset_zone_id', '-assets'),
-            ('storagezone', 'asset_id', '-assets'),
-            ('storagezone', 'media_id', '-media'),
-        ):
-            name = self.name + suffix
-            identifier = self.state.get(field)
-            if identifier is None:
-                found = self.find(kind, name)
-                identifier = found['Id'] if found else None
-            if identifier is not None:
-                self.remove_bunny(kind, identifier, name)
+        if self.storage_owner == 'fixture':
+            for kind, field, suffix in (
+                ('pullzone', 'asset_zone_id', '-assets'),
+                ('storagezone', 'asset_id', '-assets'),
+                ('storagezone', 'media_id', '-media'),
+            ):
+                name = self.name + suffix
+                identifier = self.state.get(field)
+                if identifier is None:
+                    found = self.find(kind, name)
+                    identifier = found['Id'] if found else None
+                if identifier is not None:
+                    self.remove_bunny(kind, identifier, name)
         self.down_shield(self.state.get('script_zone_id'))
 
     def down_shield(self, zone_id):
@@ -698,6 +735,8 @@ class Deployment:
             (self.directory / name).unlink(missing_ok=True)
         self.save(removed=True)
         print('Fixture resources verified deleted', flush=True)
+        if self.storage_owner == 'terraform':
+            print('Terraform-owned Bunny Storage and asset Pull Zone retained', flush=True)
         if self.database_owner == 'external':
             print('Operator-owned MySQL database and user retained', flush=True)
 
@@ -823,6 +862,7 @@ def main():
             backend.add_argument('--mysql-config', type=Path, help='Private JSON credentials for an empty operator-owned MySQL schema')
             entry.add_argument('--mysql-ca', type=Path, help='Public PEM CA bundle for --mysql-config')
             entry.add_argument('--subscription', help='Azure subscription UUID')
+            entry.add_argument('--terraform-storage', type=Path, help='Applied Bunny Terraform storage root')
             entry.add_argument('--assets', type=Path, required=True, help='Directory containing php.wasm and the matching site.zip')
             entry.add_argument('--azure-ca', type=Path, help='Public Azure MySQL CA bundle')
             entry.add_argument('--workstation-ip', type=ipaddress.IPv4Address)
@@ -848,6 +888,10 @@ def main():
         if args.action == 'up':
             external = args.mysql_config is not None
             programs = ('npm', 'deno', 'bash', 'node') + (() if args.sqlite else ('mysql',) if external else ('az', 'mysql'))
+            if args.terraform_storage:
+                programs += ('terraform',)
+                if not (external or args.sqlite):
+                    raise ValueError('Terraform-backed storage requires --mysql-config or --sqlite')
             missing = [name for name in programs if not shutil.which(name)]
             if missing:
                 raise ValueError('Missing required programs: ' + ', '.join(missing))
@@ -882,8 +926,14 @@ def main():
             elif not args.sqlite:
                 _, feed = http('GET', EDGE_FEED)
                 ranges = firewall_ranges(feed.decode(), args.bunny_network)
+            state = {}
+            name = 'pf-edge-' + secrets.token_hex(8)
+            if args.terraform_storage:
+                state = terraform_storage(args.terraform_storage)
+                name = state.pop('site_name')
+                state['storage_owner'] = 'terraform'
             path.mkdir(mode=0o700)
-            deployment = Deployment(path, key, {'name': 'pf-edge-' + secrets.token_hex(8), 'subscription': args.subscription,
+            deployment = Deployment(path, key, {**state, 'name': name, 'subscription': args.subscription,
                                                'backend': 'sqlite' if args.sqlite else 'mysql',
                                                'database_owner': 'bunny' if args.sqlite else 'external' if external else 'azure'})
             deployment.save()

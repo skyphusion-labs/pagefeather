@@ -165,6 +165,54 @@ class ExampleTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'state Failed'):
                 self.run.provision_firewall('192.0.2.80', [('198.51.100.1', '198.51.100.2')])
 
+    def test_reads_only_the_terraform_deployment_output(self):
+        values = {'site_name': self.name, 'asset_id': 4, 'asset_zone_id': 6, 'media_id': 5}
+        with patch.object(example, 'command', return_value=json.dumps(values)) as terraform:
+            self.assertEqual(example.terraform_storage(self.directory), values)
+        self.assertEqual(terraform.call_args.args[0][2:], ['output', '-json', 'deployment'])
+        for invalid in ({**values, 'media_id': True}, {**values, 'asset_id': 5}, {**values, 'site_name': 'other'}):
+            with (patch.object(example, 'command', return_value=json.dumps(invalid)),
+                  self.assertRaisesRegex(ValueError, 'Terraform deployment output')):
+                example.terraform_storage(self.directory)
+
+    def test_terraform_storage_is_verified_and_retained(self):
+        run = example.Deployment(self.directory, 'key', {
+            'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
+            'storage_owner': 'terraform', 'asset_id': 4, 'asset_zone_id': 6, 'media_id': 5,
+        })
+        asset = {'Id': 4, 'Name': self.name + '-assets', 'StorageHostname': 'ny.storage.bunnycdn.com'}
+        media = {'Id': 5, 'Name': self.name + '-media', 'StorageHostname': 'ny.storage.bunnycdn.com',
+                 'PullZones': [], 'Password': 'test-zone-key'}
+        zone = {'Id': 6, 'Name': asset['Name'], 'StorageZoneId': 4,
+                'CacheControlMaxAgeOverride': 3600, 'CacheErrorResponses': False}
+        script = {'id': 3, 'hostname': 'https://site.bunny.run'}
+        with (patch.object(run, 'bunny', return_value=script) as cli,
+              patch.object(run, 'find', return_value=None),
+              patch.object(run, 'bunny_api', side_effect=[(200, asset), (200, media), (200, zone), (200, media)]),
+              patch.object(run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'}),
+              patch.object(run, 'configure_asset_cache') as asset_cache,
+              patch.object(run, 'configure_wordpress_cache'),
+              patch.object(run, 'configure_wordpress_security')):
+            _, found, media_cfg = run.provision_bunny()
+        self.assertEqual(found['PullZone']['id'], 6)
+        self.assertEqual(media_cfg['accessKey'], 'test-zone-key')
+        self.assertEqual(cli.call_count, 1)
+        asset_cache.assert_not_called()
+        with (patch.object(run, 'terraform_zones', return_value=(asset, media)),
+              patch.object(run, 'find', return_value=script),
+              patch.object(run, 'bunny') as create,
+              self.assertRaisesRegex(RuntimeError, 'already uses')):
+            run.provision_bunny()
+        create.assert_not_called()
+
+        with (patch.object(run, 'remove_bunny') as delete, patch.object(run, 'owned_bunny', return_value=script)):
+            run.down_bunny()
+        self.assertEqual([call.args[:2] for call in delete.call_args_list], [('pullzone', 7), ('compute/script', 3)])
+
+        with (patch.object(run, 'bunny_api', side_effect=[(200, asset), (200, media), (200, {**zone, 'StorageZoneId': 5})]),
+              self.assertRaisesRegex(RuntimeError, 'do not match Terraform')):
+            run.terraform_zones()
+
     def test_bunny_provisions_public_assets_and_private_media_and_persists_ids(self):
         answers = [
             {'id': 3, 'hostname': 'https://test.bunny.run'},
