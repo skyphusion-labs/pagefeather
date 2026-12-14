@@ -374,7 +374,7 @@ function planFor(provider, name, env, tlsUpgrade = false) {
   if (provider === 'azure') {
     const reuse = env.HYPERDRIVE_ID ? { reuse_hyperdrive_id: env.HYPERDRIVE_ID } : {};
     if (reuse.reuse_hyperdrive_id && tlsUpgrade) return { ...base, ...reuse, placement: azurePlacement(env), tls_upgrade: true, note: `would read the existing Hyperdrive config, refuse it unless its host is exactly <server>.mysql.database.azure.com, and if it is not already ${AZURE_SSLMODE} with the DigiCert Global Root G2 CA, reuse or upload that CA, PATCH only the mtls setting, and read it back (nothing is made on the server; no database or user is created)` };
-    if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, placement: azurePlacement(env), note: 'would read the existing Hyperdrive config and reuse it (nothing is made on the server; no database or user is created)' };
+    if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, placement: azurePlacement(env), note: 'would read the existing Hyperdrive config and reuse it if its origin host is <server>.mysql.database.azure.com (nothing is made on the server; no database or user is created)' };
     return { ...base, placement: azurePlacement(env), host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
       admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
       note: 'a real Azure create run needs a clone of the repository with deploy/azure-mysql/site_db.py. From the clone, would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only (TLS mode VERIFY_IDENTITY with the DigiCert Global Root G2 CA certificate, reused by fingerprint or uploaded), and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
@@ -465,6 +465,9 @@ export async function onboard(provider, io) {
   // A config that runs as the admin login is refused (F8).
   if (provider === 'azure' && io.env.HYPERDRIVE_ID) {
     const existing = await getHyperdriveConfig(ctx, io.env.HYPERDRIVE_ID);
+    if (!io.tlsUpgrade && (typeof existing.origin?.host !== 'string' || !AZ_HOST_RE.test(existing.origin.host))) {
+      throw new Error('refusing to reuse Azure Hyperdrive config: origin host must be <server>.mysql.database.azure.com');
+    }
     if (io.env.AZ_MYSQL_ADMIN_USER && existing.origin && existing.origin.user === io.env.AZ_MYSQL_ADMIN_USER) {
       throw new Error('refusing: the existing Hyperdrive config runs as the admin login; make a per-site user with site_db.py and a new config');
     }
