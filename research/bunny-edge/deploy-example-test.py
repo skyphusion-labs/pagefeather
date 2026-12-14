@@ -1,4 +1,5 @@
 """Offline checks for the disposable Bunny/Azure deployment example."""
+import base64
 import importlib.util
 import json
 import os
@@ -41,6 +42,50 @@ class ExampleTest(unittest.TestCase):
             path.touch()
         self.assertEqual([key for key, _ in example.public_files(self.directory)],
                          ['wp-admin/css/common.css', 'wp-includes/js/jquery.js'])
+
+    def test_external_mysql_preflight_accepts_only_a_private_empty_scoped_schema(self):
+        config = self.directory / 'external.json'
+        config.write_text(json.dumps({
+            'host': 'db.example.test', 'port': 3307, 'database': 'wordpress',
+            'user': 'pfwp', 'password': 'fixture # password',
+        }))
+        config.chmod(0o644)
+        ca = self.directory / 'ca.pem'
+        with self.assertRaisesRegex(ValueError, 'private'):
+            example.external_mysql_config(config, ca)
+        config.chmod(0o600)
+        ca.write_text('-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n')
+        credentials = example.external_mysql_config(config, ca)
+        scoped = 'GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX ON `wordpress`.* TO `pfwp`@`%`'
+        with patch.object(example, 'command', return_value='wordpress\t0\n' + scoped) as cli:
+            example.check_external_mysql(credentials, ca)
+        argv, _ = cli.call_args.args
+        self.assertIn('--ssl-mode=VERIFY_IDENTITY', argv)
+        self.assertNotIn(credentials['password'], repr(argv))
+        self.assertEqual(cli.call_args.kwargs['env']['MYSQL_PWD'], credentials['password'])
+        for output in ('wordpress\t1\n' + scoped, 'other\t0\n' + scoped,
+                       'wordpress\t0\nGRANT ALL PRIVILEGES ON *.* TO `pfwp`@`%`'):
+            with (patch.object(example, 'command', return_value=output),
+                  self.assertRaises(ValueError)):
+                example.check_external_mysql(credentials, ca)
+
+    def test_external_mysql_teardown_never_removes_the_database(self):
+        run = example.Deployment(self.directory, 'test-key', {
+            'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
+        })
+        with (patch.object(run, 'down_bunny') as bunny,
+              patch.object(run, 'down_sqlite') as sqlite,
+              patch.object(run, 'down_azure') as azure):
+            run.down()
+        bunny.assert_called_once()
+        sqlite.assert_not_called()
+        azure.assert_not_called()
+        self.assertTrue(run.state['removed'])
+        with self.assertRaisesRegex(ValueError, 'ledger'):
+            example.Deployment(self.directory, 'test-key', {
+                'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
+                'subscription': self.run.subscription,
+            })
 
     def test_exact_published_firewall_ranges(self):
         feed = '192.0.2.18\n192.0.2.15\n198.51.100.1\n192.0.2.16\n192.0.2.15\n'
@@ -178,6 +223,42 @@ class ExampleTest(unittest.TestCase):
         self.assertIn(credentials['password'], (run_dir / 'site.env').read_text())
         self.assertEqual((run_dir / 'site.env').stat().st_mode & 0o777, 0o600)
         self.assertTrue(self.run.state['published'])
+
+    def test_up_installs_on_external_mysql_using_only_a_site_secret(self):
+        for name in ('php.wasm', 'site.zip'):
+            (self.directory / name).touch()
+        ca = self.directory / 'ca.pem'
+        ca.write_text('-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n')
+        directory = self.directory / 'run'
+        directory.mkdir()
+        run = example.Deployment(directory, 'test-key', {
+            'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
+        })
+        credentials = {'host': 'db.example.test', 'port': 3307, 'user': 'pfwp',
+                       'database': 'wordpress', 'password': 'fixture # password\n'}
+        args = SimpleNamespace(assets=self.directory, external_mysql=credentials, mysql_ca=ca,
+                               font=None, public_assets=None, wordpress_only=True)
+        script = {'id': 7, 'hostname': 'https://test.bunny.run'}
+        asset = {'Id': 2, 'PullZone': {'url': 'https://assets.b-cdn.net'}}
+        media = {'endpoint': 'https://ny.storage.bunnycdn.com/test-media/', 'accessKey': 'test-media-key'}
+        steps = []
+        with (patch.object(run, 'provision_azure') as azure, patch.object(run, 'provision_sqlite') as sqlite,
+              patch.object(run, 'provision_bunny', return_value=(script, asset, media)),
+              patch.object(run, 'bunny', side_effect=lambda *args: steps.append(args)),
+              patch.object(example, 'check_external_mysql', side_effect=lambda *args: steps.append(('preflight',))),
+              patch.object(example, 'command', side_effect=lambda args, label, **kw: steps.append((label, *args))),
+              patch.object(example, 'http', return_value=(200, b'Pagefeather Bunny research'))):
+            run.up(args, [])
+        azure.assert_not_called()
+        sqlite.assert_not_called()
+        self.assertEqual(steps[-4], ('preflight',))
+        self.assertEqual(steps[-3][0], 'Prepare WordPress')
+        self.assertIn('--allow-net=db.example.test:3307', steps[-3])
+        self.assertEqual(steps[-2][:3], ('scripts', 'env', 'push'))
+        self.assertIn('BUNNY_MYSQL_PASSWORD_B64', steps[-2][-1].split(','))
+        env = dict(line.split('=', 1) for line in (directory / 'site.env').read_text().splitlines())
+        self.assertNotIn('BUNNY_MYSQL_PASSWORD', env)
+        self.assertEqual(base64.b64decode(env['BUNNY_MYSQL_PASSWORD_B64']).decode(), credentials['password'])
 
     def test_teardown_records_script_pull_zone_and_removes_azure_after_bunny_error(self):
         self.run.state.update(script_id=3, asset_id=4, asset_zone_id=6, media_id=5)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy a disposable Bunny Edge fixture with SQLite or Azure MySQL."""
+"""Deploy a disposable Bunny Edge fixture with SQLite or managed MySQL."""
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,9 @@ from smoke import NoRedirect
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+sys.path.insert(0, str(ROOT / 'deploy/wfp'))
+import grants_check
+
 BUNNY_API = 'https://api.bunny.net'
 EDGE_FEED = BUNNY_API + '/system/edgeserverlist/plain'
 ARM = 'https://management.azure.com'
@@ -59,6 +63,78 @@ def command(args, label, *, env=None, timeout=300, quiet=True):
     if result.returncode:
         raise RuntimeError(f'{label} exited {result.returncode}')
     return result.stdout.strip() if quiet else ''
+
+
+MYSQL_NAME = re.compile(r'[A-Za-z0-9_]{1,64}')
+MYSQL_USER = re.compile(r'[A-Za-z0-9_.@-]{1,128}')
+MYSQL_HOST = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?')
+FIXTURE_PRIVILEGES = frozenset(('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'INDEX'))
+
+
+def mysql_ca_payload(path):
+    contents = path.read_bytes()
+    payload = base64.b64encode(contents).decode()
+    if not contents.startswith(b'-----BEGIN CERTIFICATE-----') or len(payload) > 7200:
+        raise ValueError('Use a public PEM certificate bundle that fits in the four CA variables')
+    return payload
+
+
+def external_mysql_config(path, ca_path):
+    # Open first and check the descriptor to avoid reading a replaced or public credential file.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('Use a private MySQL credential file owned by the current user')
+        try:
+            data = json.load(source)
+        except (ValueError, UnicodeError):
+            raise ValueError('Invalid MySQL credential JSON') from None
+    if not isinstance(data, dict) or set(data) != {'host', 'port', 'database', 'user', 'password'}:
+        raise ValueError('MySQL credentials need host, port, database, user and password')
+    host, database, user, password = (data[key] for key in ('host', 'database', 'user', 'password'))
+    if (not all(isinstance(value, str) for value in (host, database, user, password))
+            or not MYSQL_HOST.fullmatch(host) or len(host) > 253 or not MYSQL_NAME.fullmatch(database)
+            or database.lower() in grants_check.VITESS_SYSTEM or not MYSQL_USER.fullmatch(user)
+            or not password or chr(0) in password or type(data['port']) is not int or not 1 <= data['port'] <= 65535):
+        raise ValueError('Invalid MySQL credential fields')
+    mysql_ca_payload(ca_path)
+    # Base64 keeps arbitrary password characters intact through both dotenv readers.
+    try:
+        size = len(base64.b64encode(password.encode()))
+    except UnicodeError:
+        raise ValueError('MySQL password must be valid UTF-8') from None
+    if size > 1800:
+        raise ValueError('MySQL password exceeds the site secret size budget')
+    return data
+
+
+def check_external_mysql(credentials, ca_path):
+    database = credentials['database']
+    sql = ('SELECT DATABASE(), (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()); '
+           'SHOW GRANTS FOR CURRENT_USER()')
+    env = {name: os.environ[name] for name in ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR') if name in os.environ}
+    env['MYSQL_PWD'] = credentials['password']
+    lines = command(['mysql', '--no-defaults', '--no-login-paths', '--protocol=TCP', '--connect-timeout=5',
+                     '--ssl-mode=VERIFY_IDENTITY', '--ssl-ca=' + str(ca_path.resolve()),
+                     '--host=' + credentials['host'], '--port=' + str(credentials['port']), '--user=' + credentials['user'],
+                     '--database=' + database, '--batch', '--raw', '--skip-column-names', '--execute=' + sql],
+                    'External MySQL TLS preflight', env=env, timeout=15).splitlines()
+    if not lines or lines[0] != f'{database}\t0':
+        raise ValueError('External MySQL must be connected to the selected empty schema')
+    grants = lines[1:]
+    if grants_check.check(database, {'database': database, 'grants': grants}):
+        raise ValueError('External MySQL needs a user scoped to the selected schema')
+    granted = set()
+    for grant in grants:
+        if grants_check.GRANT_OPTION.search(grant):
+            raise ValueError('External MySQL grant delegation is not supported')
+        match = grants_check.LINE.match(grant.strip())
+        if match and match.group(3) and match.group(4) == '*':
+            if match.group(3) != database.replace('_', r'\_'):
+                raise ValueError('External MySQL schema grants must escape underscores')
+            granted.update(value.strip().upper() for value in match.group(1).split(','))
+    if 'ALL PRIVILEGES' not in granted and not FIXTURE_PRIVILEGES <= granted:
+        raise ValueError('External MySQL needs install privileges at schema scope')
 
 
 def http(method, url, *, headers=None, body=None, statuses=(200,)):
@@ -119,8 +195,11 @@ class Deployment:
         self.name = state['name']
         self.backend = state.get('backend', 'mysql')
         self.subscription = state.get('subscription')
-        if (not RUN_NAME.fullmatch(self.name) or self.backend not in ('mysql', 'sqlite')
-                or (self.backend == 'mysql' and not SUBSCRIPTION.fullmatch(self.subscription or ''))):
+        self.database_owner = state.get('database_owner', 'bunny' if self.backend == 'sqlite' else 'azure')
+        expected = {'sqlite': ('bunny',), 'mysql': ('azure', 'external')}
+        if (not RUN_NAME.fullmatch(self.name) or self.database_owner not in expected.get(self.backend, ())
+                or (self.database_owner == 'azure' and not SUBSCRIPTION.fullmatch(self.subscription or ''))
+                or (self.database_owner == 'external' and self.subscription is not None)):
             raise ValueError('Invalid deployment ledger')
         self.group = self.name + '-rg'
 
@@ -480,8 +559,12 @@ class Deployment:
                 raise RuntimeError('Supply the QStash token to remove the recorded schedules first')
             self.jobs('stop', qstash_token, self.state['jobs']['region'])
         errors = []
-        database_cleanup = ('Bunny Database', self.down_sqlite) if self.backend == 'sqlite' else ('Azure', self.down_azure)
-        for label, clean in (('Bunny', self.down_bunny), database_cleanup):
+        cleanup = [('Bunny', self.down_bunny)]
+        if self.database_owner == 'bunny':
+            cleanup.append(('Bunny Database', self.down_sqlite))
+        elif self.database_owner == 'azure':
+            cleanup.append(('Azure', self.down_azure))
+        for label, clean in cleanup:
             try:
                 clean()
             except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as error:
@@ -493,6 +576,8 @@ class Deployment:
             (self.directory / name).unlink(missing_ok=True)
         self.save(removed=True)
         print('Fixture resources verified deleted', flush=True)
+        if self.database_owner == 'external':
+            print('Operator-owned MySQL database and user retained', flush=True)
 
     def up(self, args, ranges):
         for name in ('php.wasm', 'site.zip'):
@@ -500,15 +585,18 @@ class Deployment:
         command(['bash', str(HERE / 'bundle.sh'), str(self.directory)], 'Build the Edge and fixture bundles')
         with ThreadPoolExecutor(max_workers=1) as pool:
             sqlite = self.backend == 'sqlite'
-            database = (pool.submit(self.provision_sqlite) if sqlite else
-                        pool.submit(self.provision_azure, args.azure_ca, str(args.workstation_ip), ranges))
+            external = self.database_owner == 'external'
+            if sqlite:
+                database = pool.submit(self.provision_sqlite)
+            elif not external:
+                database = pool.submit(self.provision_azure, args.azure_ca, str(args.workstation_ip), ranges)
             script, asset, media = self.provision_bunny()
             private_write(self.directory / 'storage-access.json', json.dumps(media))
             for name in ('php.wasm', 'site.zip'):
                 self.upload_build_asset(name, asset)
             if args.public_assets:
                 self.upload_public(args.public_assets, asset)
-            credentials = database.result()
+            credentials = args.external_mysql if external else database.result()
         token = secrets.token_hex(32)
         private_write(self.directory / 'probe-token', token)
         private_write(self.directory / 'admin-password', secrets.token_urlsafe(30))
@@ -522,10 +610,13 @@ class Deployment:
             configuration.update(credentials)
         else:
             configuration.update(BUNNY_MYSQL_HOST=credentials['host'], BUNNY_MYSQL_PORT=str(credentials['port']),
-                                 BUNNY_MYSQL_DATABASE=credentials['database'], BUNNY_MYSQL_USER=credentials['user'],
-                                 BUNNY_MYSQL_PASSWORD=credentials['password'])
+                                 BUNNY_MYSQL_DATABASE=credentials['database'], BUNNY_MYSQL_USER=credentials['user'])
+            if external:
+                configuration['BUNNY_MYSQL_PASSWORD_B64'] = base64.b64encode(credentials['password'].encode()).decode()
+            else:
+                configuration['BUNNY_MYSQL_PASSWORD'] = credentials['password']
             net.append(f'--allow-net={credentials["host"]}:{credentials["port"]}')
-            bundle = base64.b64encode(args.azure_ca.read_bytes()).decode()
+            bundle = mysql_ca_payload(args.mysql_ca) if external else base64.b64encode(args.azure_ca.read_bytes()).decode()
             for index, offset in enumerate(range(0, len(bundle), 1800), 1):
                 configuration[f'BUNNY_MYSQL_CA_{index}'] = bundle[offset:offset + 1800]
         qstash_token = getattr(args, 'qstash_token', None)
@@ -549,6 +640,9 @@ class Deployment:
         if any('\r' in value or '\n' in value for value in configuration.values()):
             raise ValueError('An environment value contains a newline')
         private_write(envfile, ''.join(f'{name}={value}\n' for name, value in configuration.items()))
+        if external:
+            # The schema must still be empty when the fixture installer starts.
+            check_external_mysql(credentials, args.mysql_ca)
         command(['deno', 'run', '--no-prompt', f'--env-file={envfile}', '--allow-env',
                  f'--allow-read={self.directory}', f'--allow-write={self.directory}',
                  *net,
@@ -560,7 +654,7 @@ class Deployment:
             private_write(token_file, credentials['BUNNY_SQL_TOKEN'])
             command([sys.executable, '-I', str(HERE / 'seed.py'), str(self.directory / 'wordpress.sqlite'),
                      script['hostname'], credentials['BUNNY_SQL_URL'], '--token-file', str(token_file)], 'Import SQLite fixture')
-        secrets_names = ('PROBE_TOKEN', 'WORDPRESS_SALT', 'BUNNY_MYSQL_PASSWORD', 'BUNNY_STORAGE_ACCESS_KEY',
+        secrets_names = ('PROBE_TOKEN', 'WORDPRESS_SALT', 'BUNNY_MYSQL_PASSWORD', 'BUNNY_MYSQL_PASSWORD_B64', 'BUNNY_STORAGE_ACCESS_KEY',
                          'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'QSTASH_WAKE_TOKEN', 'BUNNY_RESEND_TOKEN')
         self.bunny('scripts', 'env', 'push', str(envfile), '--id', str(script['id']), '--all',
                    '--secrets', ','.join(name for name in secrets_names if name in configuration))
@@ -601,7 +695,10 @@ def main():
         entry.add_argument('--bunny-key-file', type=Path, required=True)
         entry.add_argument('--qstash-token-file', type=Path)
         if action == 'up':
-            entry.add_argument('--sqlite', action='store_true', help='Use a fresh Bunny Database with the SQLite build')
+            backend = entry.add_mutually_exclusive_group()
+            backend.add_argument('--sqlite', action='store_true', help='Use a fresh Bunny Database with the SQLite build')
+            backend.add_argument('--mysql-config', type=Path, help='Private JSON credentials for an empty operator-owned MySQL schema')
+            entry.add_argument('--mysql-ca', type=Path, help='Public PEM CA bundle for --mysql-config')
             entry.add_argument('--subscription', help='Azure subscription UUID')
             entry.add_argument('--assets', type=Path, required=True, help='Directory containing php.wasm and the matching site.zip')
             entry.add_argument('--azure-ca', type=Path, help='Public Azure MySQL CA bundle')
@@ -625,15 +722,19 @@ def main():
         key = secret_file(args.bunny_key_file)
         args.qstash_token = secret_file(args.qstash_token_file) if args.qstash_token_file else None
         if args.action == 'up':
-            programs = ('npm', 'deno', 'bash', 'node') + (() if args.sqlite else ('az', 'mysql'))
+            external = args.mysql_config is not None
+            programs = ('npm', 'deno', 'bash', 'node') + (() if args.sqlite else ('mysql',) if external else ('az', 'mysql'))
             missing = [name for name in programs if not shutil.which(name)]
             if missing:
                 raise ValueError('Missing required programs: ' + ', '.join(missing))
             azure_options = (args.subscription, args.azure_ca, args.workstation_ip, args.bunny_network or args.all_bunny_networks)
-            if args.sqlite and any(azure_options):
-                raise ValueError('SQLite uses Bunny Database and accepts no Azure options')
-            if not args.sqlite and (not all(azure_options) or not SUBSCRIPTION.fullmatch(args.subscription) or args.workstation_ip.is_unspecified):
-                raise ValueError('MySQL needs an Azure subscription, CA bundle, workstation IP and Bunny firewall coverage')
+            if (args.sqlite or external) and any(azure_options):
+                raise ValueError('SQLite and operator-owned MySQL accept no Azure provisioning options')
+            if external != bool(args.mysql_ca):
+                raise ValueError('--mysql-config and --mysql-ca must be used together')
+            if not args.sqlite and not external and (
+                    not all(azure_options) or not SUBSCRIPTION.fullmatch(args.subscription) or args.workstation_ip.is_unspecified):
+                raise ValueError('Azure MySQL needs a subscription, CA bundle, workstation IP and Bunny firewall coverage')
             if args.snapshot and not (args.sqlite and args.qstash_token):
                 raise ValueError('Daily snapshots need SQLite and a QStash token')
             if bool(args.resend_token_file) != bool(args.mail_from) or (args.mail_from and not args.qstash_token) or (args.mail_allowed_to and not args.mail_from):
@@ -643,21 +744,23 @@ def main():
                 if not (args.assets / asset).is_file():
                     raise ValueError(f'Missing {asset} in the asset directory')
             if args.azure_ca:
-                ca = args.azure_ca.read_bytes()
-                if not ca.startswith(b'-----BEGIN CERTIFICATE-----') or len(base64.b64encode(ca)) > 7200:
-                    raise ValueError('Use a public PEM certificate bundle that fits in the four CA variables')
+                mysql_ca_payload(args.azure_ca)
             if args.public_assets:
                 if not (args.public_assets / 'wp-includes/js/jquery/jquery.min.js').is_file():
                     raise ValueError('Use a generated WordPress public asset directory')
             if args.font and not args.font.read_bytes().startswith(b'wOF2'):
                 raise ValueError('Use a WOFF2 test font')
             ranges = []
-            if not args.sqlite:
+            if external:
+                args.external_mysql = external_mysql_config(args.mysql_config, args.mysql_ca)
+                check_external_mysql(args.external_mysql, args.mysql_ca)
+            elif not args.sqlite:
                 _, feed = http('GET', EDGE_FEED)
                 ranges = firewall_ranges(feed.decode(), args.bunny_network)
             path.mkdir(mode=0o700)
             deployment = Deployment(path, key, {'name': 'pf-edge-' + secrets.token_hex(8), 'subscription': args.subscription,
-                                               'backend': 'sqlite' if args.sqlite else 'mysql'})
+                                               'backend': 'sqlite' if args.sqlite else 'mysql',
+                                               'database_owner': 'bunny' if args.sqlite else 'external' if external else 'azure'})
             deployment.save()
             deployment.up(args, ranges)
         else:

@@ -61,10 +61,11 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
 
 ## Installation sequence
 
-1. **Unify the research installer.** Add Bunny Database and bring-your-own
-   MySQL as explicit choices alongside the Azure example. Reuse the resource
-   ledger, artifact digests, and health checks. Verify that a second invocation
-   can resume after partial provisioning. Use the system hostname for this pass.
+1. **Unify the research installer.** The example accepts Bunny Database,
+   a disposable Azure server, or an operator-owned MySQL schema. All three use
+   the resource ledger, artifact digests, and health checks. Verify that a
+   second invocation can resume after partial provisioning. Use the system
+   hostname for this pass.
 2. **Add Terraform and package commands.** Follow the existing split between
    infrastructure and artifact deployment. Pin the Bunny provider, verify its
    resource behavior, and write explicit database regions into state. Import the

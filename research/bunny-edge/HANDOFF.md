@@ -67,6 +67,32 @@ commands. SQLite also accepts `--snapshot` for daily backups. See the
 monitoring. Run the offline example checks with
 `python3 -B research/bunny-edge/deploy-example-test.py`.
 
+### Use an existing MySQL server
+
+Use the same MySQL build with a dedicated, empty schema and a user scoped
+to that schema. Grant the user `SELECT`, `INSERT`, `UPDATE`, `DELETE`,
+`CREATE`, `DROP`, `ALTER`, and `INDEX` on the schema. Use direct grants
+without delegation. Allow MySQL connections from the installing
+workstation and the Bunny locations that serve the site.
+
+Set `mysql_config` to a JSON file owned by the current user with mode
+`0600`. Include `host`, `port` (an integer), `database`, `user`, and
+`password`. The [Azure database helper](../../deploy/azure-mysql/README.md)
+can produce this file for a server you manage. Set `public_ca_bundle` to
+the public PEM bundle that verifies the server hostname.
+
+```sh
+python3 -B research/bunny-edge/deploy-example.py up "$run_dir" \
+  --bunny-key-file "$bunny_key_file" --assets "$fixture_dir" \
+  --mysql-config "$mysql_config" --mysql-ca "$public_ca_bundle"
+```
+
+The installer checks TLS, schema scope, and emptiness before creating
+Bunny resources. It checks the schema again before installing WordPress.
+The same `down` command removes the Bunny resources and keeps your MySQL
+server, schema, and user. If a failed run wrote tables, use a new empty
+schema for the next attempt.
+
 ### Verify the WordPress cache policy
 
 The automated example disables CDN caching on the WordPress Pull Zone and

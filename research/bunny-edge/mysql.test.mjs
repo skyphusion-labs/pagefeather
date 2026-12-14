@@ -1,11 +1,31 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createMysqlSession, openMysql } from './mysql.mjs';
+import { createMysqlSession, mysqlConfig, openMysql } from './mysql.mjs';
 
 const settings = {
 	host: 'test.mysql.database.azure.com', port: 3306, user: 'fixture',
 	password: 'test-only', database: 'wordpress', caCerts: ['test CA'],
 };
+
+test('MySQL dotenv credentials preserve encoded passwords and accept legacy passwords', () => {
+	const env = new Map([
+		['BUNNY_MYSQL_HOST', settings.host], ['BUNNY_MYSQL_USER', settings.user],
+		['BUNNY_MYSQL_DATABASE', settings.database],
+	]);
+	const raw = 'BUNNY_MYSQL_PASSWORD';
+	const encoded = 'BUNNY_MYSQL_PASSWORD_B64';
+	env.set(raw, settings.password);
+	assert.equal(mysqlConfig(env).password, settings.password);
+	const password = '\ufeffa # "quoted" café\n';
+	env.set(encoded, Buffer.from(password).toString('base64'));
+	assert.throws(() => mysqlConfig(env), /Use one/);
+	env.delete(raw);
+	assert.equal(mysqlConfig(env).password, password);
+	env.set(encoded, '//8=');
+	assert.throws(() => mysqlConfig(env), /Invalid encoded/);
+	env.set(encoded, 'YQA=');
+	assert.throws(() => mysqlConfig(env), /Invalid Bunny MySQL configuration/);
+});
 
 function packet(sequence, data) {
 	return Buffer.concat([Buffer.from([data.length, 0, 0, sequence]), Buffer.from(data)]);

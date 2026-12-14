@@ -11,10 +11,20 @@ export function mysqlConfig(env) {
 	const host = env.get('BUNNY_MYSQL_HOST');
 	const port = Number(env.get('BUNNY_MYSQL_PORT') ?? 3306);
 	const user = env.get('BUNNY_MYSQL_USER');
-	const password = env.get('BUNNY_MYSQL_PASSWORD');
+	let password = env.get('BUNNY_MYSQL_PASSWORD');
+	const encodedPassword = env.get('BUNNY_MYSQL_PASSWORD_B64');
+	if (encodedPassword !== undefined) {
+		if (password !== undefined) throw new Error('Use one Bunny MySQL password setting');
+		try {
+			password = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+				.decode(Uint8Array.from(atob(encodedPassword), (byte) => byte.charCodeAt(0)));
+		} catch {
+			throw new Error('Invalid encoded Bunny MySQL password');
+		}
+	}
 	const database = env.get('BUNNY_MYSQL_DATABASE');
 	if (!host || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(host) || !Number.isInteger(port) ||
-		port < 1 || port > 65535 || !user || !password || !database || !/^\w+$/.test(database)) {
+		port < 1 || port > 65535 || !user || !password || password.includes('\x00') || !database || !/^\w+$/.test(database)) {
 		throw new Error('Invalid Bunny MySQL configuration');
 	}
 	const encoded = [1, 2, 3, 4].map((part) => env.get('BUNNY_MYSQL_CA_' + part) ?? '').join('');
